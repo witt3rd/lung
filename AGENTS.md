@@ -6,7 +6,7 @@ Architecture: `~/donald-azkg/lean4c.md`. Review/CI model: `~/donald-azkg/lean4c-
 Integration: `~/donald-azkg/trunk-based-dev.md`. This file is the operative summary.
 
 ## Status
-Greenfield. Toolchain: Lean 4.35.0 pinned in `mise.toml` (release tarball via mise; no elan) and `lean-toolchain`. Run gates with `mise exec -- scripts/tier1.sh`. Build is `lakefile.lean` (no C substrate yet; HTTP is a `curl` subprocess, see `docs/trust-boundary.md`).
+Greenfield. Toolchain: Lean 4.35.0 pinned in `mise.toml` (release tarball via mise; no elan) and `lean-toolchain`. Run gates with `mise exec -- scripts/tier1.sh`. Build is `lakefile.lean` (C23 substrate in `substrate/http.c`: HTTP/1.1 over TLS via the toolchain's static OpenSSL; see `docs/trust-boundary.md`).
 First call: `doppler run -p fleet -c dev_work -- mise exec -- lake build lung-agent && LUNG_MODEL='~deepseek/deepseek-v4-flash-latest' doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "prompt"`.
 Done: toolchain, `lakefile.toml`, Tier 1 gate (`scripts/tier1.sh`). Next (0001 staging): walking-skeleton stub agent with bytes/agent measurement, then the loop spec.
 

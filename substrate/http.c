@@ -1,0 +1,302 @@
+// Trusted substrate: one HTTP/1.1 POST over TLS (docs/trust-boundary.md).
+// Small by design: no redirects, no proxies, no cookies, no keep-alive, no compression, hard
+// overall deadline, bounded response. Nothing here is verified; everything the proofs assume
+// about it is listed in the trust boundary. TLS: OpenSSL (statically linked from the Lean
+// toolchain), TLS >= 1.2, peer certificate and hostname verified.
+#define _POSIX_C_SOURCE 200809L
+#include <lean/lean.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { MAX_RESPONSE = 8 * 1024 * 1024, MAX_ERR = 200 };
+
+typedef struct { char *p; size_t n, cap; } buf_t;
+typedef struct { int fd; SSL *ssl; SSL_CTX *ctx; long long deadline; char err[256]; } conn_t;
+
+static long long now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static int fail(conn_t *c, const char *msg) {
+  if (!c->err[0]) snprintf(c->err, sizeof c->err, "%s", msg);
+  return -1;
+}
+
+static int buf_add(buf_t *b, const char *s, size_t n) {
+  if (b->n + n + 1 > b->cap) {
+    size_t cap = b->cap ? b->cap : 4096;
+    while (cap < b->n + n + 1) cap *= 2;
+    char *q = realloc(b->p, cap);
+    if (!q) return -1;
+    b->p = q; b->cap = cap;
+  }
+  memcpy(b->p + b->n, s, n);
+  b->n += n;
+  b->p[b->n] = '\0';
+  return 0;
+}
+
+// Wait for `events` on fd until the overall deadline.
+static int wait_fd(conn_t *c, short events) {
+  for (;;) {
+    long long left = c->deadline - now_ms();
+    if (left <= 0) return fail(c, "timeout");
+    struct pollfd p = { .fd = c->fd, .events = events };
+    int r = poll(&p, 1, left > 1000000 ? 1000000 : (int)left);
+    if (r > 0) return 0;
+    if (r < 0 && errno != EINTR) return fail(c, "poll failed");
+  }
+}
+
+static int conn_write(conn_t *c, const char *s, size_t n) {
+  while (n > 0) {
+    if (c->ssl) {
+      int r = SSL_write(c->ssl, s, (int)(n > 1 << 20 ? 1 << 20 : n));
+      if (r > 0) { s += r; n -= (size_t)r; continue; }
+      int e = SSL_get_error(c->ssl, r);
+      if (e == SSL_ERROR_WANT_READ) { if (wait_fd(c, POLLIN)) return -1; }
+      else if (e == SSL_ERROR_WANT_WRITE) { if (wait_fd(c, POLLOUT)) return -1; }
+      else return fail(c, "tls write failed");
+    } else {
+      ssize_t r = write(c->fd, s, n);
+      if (r > 0) { s += r; n -= (size_t)r; continue; }
+      if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { if (wait_fd(c, POLLOUT)) return -1; }
+      else if (r < 0 && errno == EINTR) continue;
+      else return fail(c, "write failed");
+    }
+  }
+  return 0;
+}
+
+// Returns bytes read, 0 on clean EOF, -1 on error.
+static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
+  for (;;) {
+    if (c->ssl) {
+      int r = SSL_read(c->ssl, out, (int)cap);
+      if (r > 0) return r;
+      int e = SSL_get_error(c->ssl, r);
+      if (e == SSL_ERROR_ZERO_RETURN) return 0;
+      if (e == SSL_ERROR_WANT_READ) { if (wait_fd(c, POLLIN)) return -1; }
+      else if (e == SSL_ERROR_WANT_WRITE) { if (wait_fd(c, POLLOUT)) return -1; }
+      else if (e == SSL_ERROR_SYSCALL && r == 0) return 0;  // peer closed without close_notify
+      else return fail(c, "tls read failed");
+    } else {
+      ssize_t r = read(c->fd, out, cap);
+      if (r >= 0) return r;
+      if (errno == EAGAIN || errno == EWOULDBLOCK) { if (wait_fd(c, POLLIN)) return -1; }
+      else if (errno != EINTR) return fail(c, "read failed");
+    }
+  }
+}
+
+// Own decimal parser: avoids glibc's C23 strtol redirect (__isoc23_*), which the toolchain's
+// bundled older glibc does not provide.
+static long long dec_ll(const char *s) {
+  while (*s == ' ' || *s == '\t') s++;
+  long long v = 0;
+  while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); if (v > (1LL << 40)) return -1; s++; }
+  return v;
+}
+
+static int has_ctl(const char *s) {
+  for (; *s; s++) if ((unsigned char)*s < 0x20 || *s == 0x7f) return 1;
+  return 0;
+}
+
+typedef struct { int tls; char host[256]; char port[8]; char path[2048]; } url_t;
+
+static int parse_url(const char *u, url_t *o) {
+  const char *p;
+  if (strncmp(u, "https://", 8) == 0) { o->tls = 1; p = u + 8; strcpy(o->port, "443"); }
+  else if (strncmp(u, "http://", 7) == 0) { o->tls = 0; p = u + 7; strcpy(o->port, "80"); }
+  else return -1;
+  const char *slash = strchr(p, '/');
+  size_t alen = slash ? (size_t)(slash - p) : strlen(p);
+  if (alen == 0 || alen >= 256) return -1;
+  char auth[256]; memcpy(auth, p, alen); auth[alen] = '\0';
+  char *colon = strrchr(auth, ':');
+  if (colon && auth[0] != '[') {
+    *colon = '\0';
+    if (strlen(colon + 1) == 0 || strlen(colon + 1) >= sizeof o->port) return -1;
+    strcpy(o->port, colon + 1);
+  }
+  if (strlen(auth) == 0) return -1;
+  strcpy(o->host, auth);
+  const char *path = slash ? slash : "/";
+  if (strlen(path) >= sizeof o->path) return -1;
+  strcpy(o->path, path);
+  return 0;
+}
+
+static int tcp_connect(conn_t *c, const url_t *u) {
+  struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM }, *res = NULL;
+  if (getaddrinfo(u->host, u->port, &hints, &res) != 0) return fail(c, "dns lookup failed");
+  int rc = -1;
+  for (struct addrinfo *a = res; a; a = a->ai_next) {
+    int fd = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, a->ai_protocol);
+    if (fd < 0) continue;
+    int fl = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    c->fd = fd;
+    int r = connect(fd, a->ai_addr, a->ai_addrlen);
+    if (r == 0 || (r < 0 && errno == EINPROGRESS)) {
+      if (r < 0 && wait_fd(c, POLLOUT) == 0) {
+        int err = 0; socklen_t l = sizeof err;
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &l);
+        if (err == 0) { rc = 0; break; }
+      } else if (r == 0) { rc = 0; break; }
+    }
+    close(fd); c->fd = -1;
+    if (c->err[0]) break;  // timeout: do not try more addresses
+  }
+  freeaddrinfo(res);
+  return rc == 0 ? 0 : fail(c, "connect failed");
+}
+
+static int tls_start(conn_t *c, const url_t *u) {
+  c->ctx = SSL_CTX_new(TLS_client_method());
+  if (!c->ctx) return fail(c, "ssl ctx failed");
+  SSL_CTX_set_min_proto_version(c->ctx, TLS1_2_VERSION);
+  SSL_CTX_set_verify(c->ctx, SSL_VERIFY_PEER, NULL);
+  const char *cands[] = { getenv("SSL_CERT_FILE"), "/etc/ssl/certs/ca-certificates.crt",
+                          "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem" };
+  int loaded = 0;
+  for (size_t i = 0; i < sizeof cands / sizeof *cands && !loaded; i++)
+    if (cands[i] && cands[i][0] && SSL_CTX_load_verify_locations(c->ctx, cands[i], NULL) == 1) loaded = 1;
+  if (!loaded) return fail(c, "no CA bundle found");
+  c->ssl = SSL_new(c->ctx);
+  if (!c->ssl) return fail(c, "ssl new failed");
+  SSL_set_fd(c->ssl, c->fd);
+  SSL_set_tlsext_host_name(c->ssl, u->host);
+  if (SSL_set1_host(c->ssl, u->host) != 1) return fail(c, "ssl set host failed");
+  for (;;) {
+    int r = SSL_connect(c->ssl);
+    if (r == 1) return 0;
+    int e = SSL_get_error(c->ssl, r);
+    if (e == SSL_ERROR_WANT_READ) { if (wait_fd(c, POLLIN)) return -1; }
+    else if (e == SSL_ERROR_WANT_WRITE) { if (wait_fd(c, POLLOUT)) return -1; }
+    else {
+      long v = SSL_get_verify_result(c->ssl);
+      if (v != X509_V_OK) snprintf(c->err, sizeof c->err, "tls verify failed: %s", X509_verify_cert_error_string(v));
+      return fail(c, "tls handshake failed");
+    }
+  }
+}
+
+static int ci_prefix(const char *s, const char *name) {
+  size_t n = strlen(name);
+  for (size_t i = 0; i < n; i++) if (tolower((unsigned char)s[i]) != name[i]) return 0;
+  return 1;
+}
+
+// Decode a chunked body in place into out; returns 0 on a complete, well-formed body.
+static int dechunk(const char *p, size_t n, buf_t *out) {
+  size_t i = 0;
+  for (;;) {
+    size_t sz = 0; int digits = 0;
+    while (i < n && isxdigit((unsigned char)p[i])) {
+      sz = sz * 16 + (size_t)(isdigit((unsigned char)p[i]) ? p[i] - '0' : tolower((unsigned char)p[i]) - 'a' + 10);
+      if (sz > MAX_RESPONSE) return -1;
+      i++; digits++;
+    }
+    if (!digits) return -1;
+    while (i < n && p[i] != '\n') i++;       // skip chunk extensions
+    if (i >= n) return -1;
+    i++;
+    if (sz == 0) return 0;                   // last chunk (trailers ignored)
+    if (i + sz + 2 > n) return -1;
+    if (buf_add(out, p + i, sz)) return -1;
+    i += sz;
+    if (p[i] != '\r' || p[i + 1] != '\n') return -1;
+    i += 2;
+  }
+}
+
+static lean_obj_res io_err(const char *msg) {
+  return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg)));
+}
+
+LEAN_EXPORT lean_obj_res lung_http_post(b_lean_obj_arg url, b_lean_obj_arg bearer,
+                                        b_lean_obj_arg body, uint32_t timeout_ms,
+                                        lean_obj_arg w) {
+  (void)w;
+  conn_t c = { .fd = -1, .deadline = now_ms() + (timeout_ms ? timeout_ms : 120000) };
+  buf_t raw = {0}, dec = {0};
+  char *req = NULL;
+  lean_obj_res result = NULL;
+  const char *tok = lean_string_cstr(bearer);
+  const char *bd = lean_string_cstr(body);
+  size_t bl = lean_string_size(body) - 1;
+  url_t u;
+
+  if (parse_url(lean_string_cstr(url), &u) != 0) { fail(&c, "unsupported or malformed url"); goto out; }
+  if (has_ctl(u.host) || has_ctl(u.path) || has_ctl(tok)) { fail(&c, "control character in url or credential"); goto out; }
+  if (tcp_connect(&c, &u) != 0) goto out;
+  if (u.tls && tls_start(&c, &u) != 0) goto out;
+
+  size_t rl = strlen(u.path) + strlen(u.host) + strlen(tok) + bl + 256;
+  req = malloc(rl);
+  if (!req) { fail(&c, "oom"); goto out; }
+  int hn = snprintf(req, rl,
+    "POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: lung\r\nAccept: application/json\r\n"
+    "Content-Type: application/json\r\n%s%s%sContent-Length: %zu\r\nConnection: close\r\n\r\n",
+    u.path, u.host, tok[0] ? "Authorization: Bearer " : "", tok, tok[0] ? "\r\n" : "", bl);
+  if (hn < 0 || (size_t)hn >= rl) { fail(&c, "request too large"); goto out; }
+  if (conn_write(&c, req, (size_t)hn) || conn_write(&c, bd, bl)) goto out;
+
+  char tmp[16384];
+  for (;;) {
+    ssize_t r = conn_read(&c, tmp, sizeof tmp);
+    if (r < 0) goto out;
+    if (r == 0) break;
+    if (raw.n + (size_t)r > MAX_RESPONSE) { fail(&c, "response too large"); goto out; }
+    if (buf_add(&raw, tmp, (size_t)r)) { fail(&c, "oom"); goto out; }
+  }
+
+  // Parse status line + headers.
+  char *hend = raw.p ? strstr(raw.p, "\r\n\r\n") : NULL;
+  if (!hend || strncmp(raw.p, "HTTP/1.", 7) != 0) { fail(&c, "malformed http response"); goto out; }
+  int status = (int)dec_ll(raw.p + 9);
+  *hend = '\0';
+  char *bodyp = hend + 4;
+  size_t bodyn = raw.n - (size_t)(bodyp - raw.p);
+  int chunked = 0; long long clen = -1;
+  for (char *l = strchr(raw.p, '\n'); l; l = strchr(l + 1, '\n')) {
+    const char *h = l + 1;
+    if (ci_prefix(h, "transfer-encoding:") && strstr(h, "chunked")) chunked = 1;
+    else if (ci_prefix(h, "content-length:")) clen = dec_ll(h + 15);
+  }
+  const char *outp = bodyp; size_t outn = bodyn;
+  if (chunked) {
+    if (dechunk(bodyp, bodyn, &dec) != 0) { fail(&c, "malformed chunked body"); goto out; }
+    outp = dec.p ? dec.p : ""; outn = dec.n;
+  } else if (clen >= 0 && (size_t)clen != bodyn) {
+    fail(&c, "truncated response body"); goto out;
+  }
+  if (status < 200 || status >= 300) {
+    snprintf(c.err, sizeof c.err, "http status %d: %.*s", status, (int)(outn < MAX_ERR ? outn : MAX_ERR), outp);
+    goto out;
+  }
+  result = lean_io_result_mk_ok(lean_mk_string_from_bytes(outp, outn));
+
+out:
+  if (c.ssl) SSL_free(c.ssl);
+  if (c.ctx) SSL_CTX_free(c.ctx);
+  if (c.fd >= 0) close(c.fd);
+  free(raw.p); free(dec.p); free(req);
+  return result ? result : io_err(c.err[0] ? c.err : "http failed");
+}

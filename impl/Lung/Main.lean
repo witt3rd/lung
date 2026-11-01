@@ -80,6 +80,7 @@ def main (args : List String) : IO UInt32 := do
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
   let model := (← IO.getEnv "LUNG_MODEL").getD "openai/gpt-4o-mini"
   let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
+  let timeoutMs : UInt32 := ((← IO.getEnv "LUNG_TIMEOUT_MS").bind String.toNat?).getD 120000 |>.toUInt32
   let jpath := (← IO.getEnv "LUNG_JOURNAL").getD "lung.journal"
   IO.FS.writeFile jpath ""
   let jh ← IO.FS.Handle.mk jpath .append
@@ -107,7 +108,7 @@ def main (args : List String) : IO UInt32 := do
       | some (.ref pid) =>
         let p := (← store.get)[pid]!
         IO.eprintln s!"[agent {a}] LLM call ({p.length} chars) -> {model}"
-        let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model p)).toBaseIO
+        let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model p) timeoutMs).toBaseIO
         let r : Option Payload ← match res with
           | .error e => IO.eprintln s!"[agent {a}] transport error: {e}"; pure none
           | .ok body =>

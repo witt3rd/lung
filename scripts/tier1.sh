@@ -13,6 +13,6 @@ if [ -n "$bad" ]; then
 fi
 
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
-lake build
+lake build Lung LungSpec lung-agent skeleton
 
 echo "tier1: ok"
