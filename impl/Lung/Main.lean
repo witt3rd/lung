@@ -1,4 +1,5 @@
 import Lung.Runtime
+import Lung.JournalIO
 import Lung.Http
 import Lean.Data.Json
 /-! `lung-agent "prompt"`: the first real LLM call through the verified loop.
@@ -40,25 +41,66 @@ def parseReply (resp : String) : Except String String := do
   let m ← (← c.getArrVal? 0).getObjVal? "message"
   (← m.getObjVal? "content").getStr?
 
+def cap : Nat := 8
+def nActors : Nat := 4
+
+def initRt : Lung.Rt Beh :=
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 3)],
+    mail := Array.replicate nActors [], sys := Array.replicate nActors [],
+    llm := Array.replicate nActors none }
+
+def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
+  match rt.st[2]! with
+  | .sink (some (.ref rid)) => do IO.println s!"report from agent: {store[rid]!}"; return 0
+  | .sink (some (.status c)) => do IO.eprintln s!"agent reported failure: {repr c}"; return 2
+  | _ => do IO.eprintln "no report received"; return 1
+
+/-- Rebuild the world from a journal alone (crash recovery). -/
+def recover (path : String) : IO UInt32 := do
+  let entries ← Lung.readJournal path
+  let mut store : Array String := #[]
+  let mut rt := initRt
+  let mut n := 0
+  for e in entries do
+    match e with
+    | .put h t =>
+      if h != store.size then throw (IO.userError s!"journal: put {h} out of order")
+      store := store.push t
+    | .act x =>
+      if x.actor ≥ nActors then throw (IO.userError "journal: actor out of range")
+      rt := Lung.applyAction step topo cap rt x
+      n := n + 1
+  IO.eprintln s!"[recover] replayed {n} actions from {path}"
+  report rt store
+
 def main (args : List String) : IO UInt32 := do
+  if args.head? == some "--replay" then
+    return ← recover (args.getD 1 "lung.journal")
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
   let model := (← IO.getEnv "LUNG_MODEL").getD "openai/gpt-4o-mini"
   let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
-  let cap := 8
+  let jpath := (← IO.getEnv "LUNG_JOURNAL").getD "lung.journal"
+  IO.FS.writeFile jpath ""
+  let jh ← IO.FS.Handle.mk jpath .append
   let store ← IO.mkRef (#[] : Array String)
-  let put (s : String) : IO Nat := store.modifyGet fun a => (a.size, a.push s)
+  -- write-ahead: record, then apply
+  let log (e : Lung.Entry) : IO Unit := do
+    jh.putStrLn e.toJson.compress; jh.flush
+  let put (s : String) : IO Nat := do
+    let h ← store.modifyGet fun a => (a.size, a.push s)
+    log (.put h s); pure h
+  let mut rt := initRt
+  let exec (x : Action) (rt : Lung.Rt Beh) : IO (Lung.Rt Beh) := do
+    log (.act x); pure (Lung.applyAction step topo cap rt x)
+  -- commission: steward (2) -> agent (3)
   let promptId ← put prompt
-  let mk (b : Beh) := b
-  let n := 4
-  let mut rt : Lung.Rt Beh :=
-    { st := #[mk (.sink none), mk (.sink none), mk (.sink none), mk (.agent (Agent.init 3))],
-      mail := (Array.replicate n []).set! 3 [⟨2, .ref promptId⟩],   -- commission: steward -> agent
-      sys := Array.replicate n [], llm := Array.replicate n none }
-  -- run to quiescence
+  rt ← exec (.inject 3 ⟨2, .ref promptId⟩) rt
   for _ in [0:100] do
-    for a in [0:n] do
-      rt := Lung.runOne step topo cap rt a
+    for a in [0:nActors] do
+      -- only schedule an actor that has work (no-op runs are not journaled)
+      if (rt.sys.getD a []).isEmpty && (rt.mail.getD a []).isEmpty then continue
+      rt ← exec (.run a) rt
       match rt.llm.getD a none with
       | none => pure ()
       | some (.status _) => pure ()
@@ -72,14 +114,5 @@ def main (args : List String) : IO UInt32 := do
             match parseReply body with
             | .error e => IO.eprintln s!"[agent {a}] bad reply: {e}"; pure none
             | .ok text => do let h ← put text; pure (some (Payload.ref h))
-        rt := Lung.llmComplete cap rt a r
-  match rt.st[2]! with
-  | .sink (some (.ref rid)) =>
-    IO.println s!"report from agent: {(← store.get)[rid]!}"
-    return 0
-  | .sink (some (.status c)) =>
-    IO.eprintln s!"agent reported failure: {repr c}"
-    return 2
-  | _ =>
-    IO.eprintln "no report received"
-    return 1
+        rt ← exec (.complete a r) rt
+  report rt (← store.get)

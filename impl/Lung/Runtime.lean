@@ -254,4 +254,71 @@ theorem runOne_refines {S : Type} [Inhabited S] (step : S → Event → S × Lis
         funext j; rw [getD_set _ _ _ _ _ hsy]; simp [upd]
     rw [habs]
 
+/-- External injection (mirrors `LungSpec.inject`). -/
+def inject {S : Type} (t : Topology) (cap : Nat) (rt : Rt S) (a : ActorId) (e : Envelope) :
+    Rt S :=
+  if MayTalk t e.sender a ∧ (rt.mail.getD a []).length < cap then
+    { rt with mail := rt.mail.modify a (· ++ [e]) }
+  else rt
+
+def applyAction {S : Type} [Inhabited S] (step : S → Event → S × List Effect) (t : Topology)
+    (cap : Nat) (rt : Rt S) : Action → Rt S
+  | .run a => runOne step t cap rt a
+  | .complete a r => llmComplete cap rt a r
+  | .inject a e => inject t cap rt a e
+
+def replay {S : Type} [Inhabited S] (step : S → Event → S × List Effect) (t : Topology)
+    (cap : Nat) (rt : Rt S) (log : List Action) : Rt S :=
+  log.foldl (applyAction step t cap) rt
+
+theorem inject_inv {S : Type} {t : Topology} {cap n : Nat} {rt : Rt S} (hi : Inv t n rt)
+    (a : ActorId) (e : Envelope) : Inv t n (inject t cap rt a e) := by
+  unfold inject
+  split
+  · exact ⟨hi.st_size, by simpa [Array.size_modify] using hi.mail_size, hi.sys_size,
+      hi.llm_size, hi.range⟩
+  · exact hi
+
+theorem inject_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {rt : Rt S}
+    (hi : Inv t n rt) (a : ActorId) (e : Envelope) :
+    (inject t cap rt a e).abs d = LungSpec.inject t cap (rt.abs d) a e := by
+  by_cases h : MayTalk t e.sender a ∧ (rt.mail.getD a []).length < cap
+  · have ha : a < rt.mail.size := hi.mail_size ▸ hi.range _ _ h.1
+    simp only [inject, LungSpec.inject, h, ite_true, Rt.abs, World.mk.injEq, true_and,
+      and_true]
+    funext j
+    rw [getD_modify _ _ _ _ _ ha]
+    simp [upd]
+  · have h' : ¬ (MayTalk t e.sender a ∧ ((rt.abs d).mail a).length < cap) := h
+    simp only [inject, LungSpec.inject, h, h', ite_false]
+
+theorem applyAction_refines {S : Type} [Inhabited S] (step : S → Event → S × List Effect)
+    {t : Topology} {cap n : Nat} {rt : Rt S} (hi : Inv t n rt) (x : Action)
+    (hx : x.actor < n) :
+    Inv t n (applyAction step t cap rt x) ∧
+    (applyAction step t cap rt x).abs default =
+      LungSpec.applyAction step t cap (rt.abs default) x := by
+  cases x with
+  | run a => exact runOne_refines step hi hx
+  | complete a r => exact ⟨llmComplete_inv hi a r, llmComplete_refines default hi hx r⟩
+  | inject a e => exact ⟨inject_inv hi a e, inject_refines default hi a e⟩
+
+/-- **Recovery.** Replaying a journal on the array runtime yields exactly the spec's replayed
+world. So crash recovery in the implementation is the verified recovery of the spec. -/
+theorem replay_refines {S : Type} [Inhabited S] (step : S → Event → S × List Effect)
+    {t : Topology} {cap n : Nat} (log : List Action) :
+    ∀ {rt : Rt S}, Inv t n rt → (∀ x ∈ log, x.actor < n) →
+    Inv t n (replay step t cap rt log) ∧
+    (replay step t cap rt log).abs default =
+      LungSpec.replay step t cap (rt.abs default) log := by
+  induction log with
+  | nil => intro rt hi _; exact ⟨hi, rfl⟩
+  | cons x rest ih =>
+    intro rt hi hall
+    have h1 := applyAction_refines step (cap := cap) hi x (hall x (List.mem_cons_self ..))
+    have h2 := ih h1.1 (fun y hy => hall y (List.mem_cons_of_mem _ hy))
+    refine ⟨h2.1, ?_⟩
+    simp only [replay, LungSpec.replay, List.foldl_cons] at h2 ⊢
+    rw [h2.2, h1.2]
+
 end Lung
