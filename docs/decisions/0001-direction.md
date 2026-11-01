@@ -42,9 +42,8 @@ carries sender identity, provenance and a trust label from the first version.
 - Workspaces are isolated until an explicit sync; merge semantics deferred.
 
 ## Composition: supervision tree + typed protocols
-Hierarchical topology with three roles: **chief** (root; the one the captain talks to),
-**stewards** (one per project/domain, supervised by the chief), **crew** (elastic specialists,
-supervised by a steward). The tree is **enforced by the runtime** (hierarchy only in a
+Hierarchical topology: **principal** (external root of trust) -> **chief** -> **stewards**
+(one per project/domain, supervised by a chief) -> **crew** (elastic specialists, supervised by a steward). The tree is **enforced by the runtime** (hierarchy only in a
 prompt does not hold — Anthropic multiagent study).
 
 **Channel rule (a theorem of the runtime, not a convention):** actors `a` and `b` may
@@ -55,7 +54,22 @@ exchange messages iff they are **parent/child or siblings** (same parent). Hence
   directly: cross-branch needs go up to the steward, sideways between stewards, and down.
 Nothing else is routable; a channel is created by the runtime from the tree, never by an agent.
 Cross-branch crew access to the same resource is mediated by exclusive ownership (below).
-Open: peer chiefs (fleet level) — the same sibling rule applied one level up, decided at fleet stage.
+
+**Principal, chief, mandate.** A *principal* is a human (the captain) or external authority:
+outside the runtime, no `step`, authenticated by credentials agents cannot forge. A **chief is an
+actor holding a mandate directly from a principal**. Chiefs are the principal's children, so they
+are **peers automatically** by the same rule (peer chiefs may coordinate; across nodes they are
+siblings under one principal, or under peer principals via an explicit grant). A chief differs from
+a steward in what it holds, not in the channel rule: (1) a **mandate**: bounded authority (budget,
+capabilities, resource ownership) granted by the principal; everything below is an *attenuation* of
+it (no amplification; disjoint across chiefs unless the principal says otherwise); (2) the only
+principal-facing interface (takes commissions from, reports to, a principal); (3) last-resort
+supervision of its subtree. A chief is a unit of **authority delegation, not location**: placement
+and leases decide the node; one chief's subtree may span nodes.
+**Root supervisor:** a small fixed runtime component, not an agent (no model, no untrusted-text
+`step`), that restarts chiefs and enforces mandates. It is the most heavily verified component.
+Tree depth is not fixed: roles are named types (distinct spec obligations) but channel and mandate
+rules are written over a tree of any depth.
 
 Commission is a message down; reports (`succeeded`, `failed`, `blocked`, `needs-decision`)
 are messages up; restart policy is part of the spec. The work-item lifecycle (commissioned,
@@ -103,7 +117,7 @@ labels require explicit declassification to combine sensitive items; the policy 
 
 ## Staging (each step lands alone)
 1. Toolchain (elan, lake) + Tier 1 gate.
-2. Walking skeleton: **a chief, two sibling stewards and a crew member under each (commission/report, sibling and parent/child channels, a refused cross-branch send)** with runtime-stamped
+2. Walking skeleton: **a principal stub, a chief (with mandate), two sibling stewards and a crew member under each, plus a root supervisor (commission/report, sibling and parent/child channels, a refused cross-branch send)** with runtime-stamped
    identity, in Lean, extracted to C; 10k stub actors in one arena; measure bytes/actor.
 3. Loop spec (events, effects, budget/pairing invariants); `LlmCall` retry kernel.
 4. Journal + replay (observation/effect entries, reversibility). 5. Context, compaction, redaction.
