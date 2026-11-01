@@ -1,6 +1,6 @@
-import LungSpec
+import Lung.Runtime
 /-! Walking skeleton: N stub actors under a chief/steward/crew tree, gated by the spec's
-channel rule, measuring resident memory per actor. Not yet proven to refine `runOne`. -/
+channel rule, measuring resident memory per actor. Runs `Lung.runOne`, proven to refine the spec's `runOne` (Lung.Runtime). -/
 open LungSpec
 
 /-- Stub actor state. -/
@@ -37,23 +37,6 @@ def rssKB : IO Nat := do
       return d.toNat!
   return 0
 
-def runOne (t : Topology) (st : Array S) (mail : Array (List Envelope)) (a : Nat) :
-    Array S × Array (List Envelope) := Id.run do
-  let mut st := st
-  let mut mail := mail
-  match mail[a]! with
-  | [] => return (st, mail)
-  | e :: rest =>
-    mail := mail.set! a rest
-    let r := stub st[a]! (.deliver e)
-    st := st.set! a r.1
-    for eff in r.2 do
-      match eff with
-      | .send to p =>
-        if MayTalk t a to then
-          mail := mail.modify to (· ++ [⟨a, p⟩])
-    return (st, mail)
-
 def main (args : List String) : IO Unit := do
   let N := (args.headD "10000").toNat!
   let K := 100
@@ -63,20 +46,20 @@ def main (args : List String) : IO Unit := do
   let mut st : Array S := Array.mkEmpty N
   for a in [0:N] do
     st := st.push { next := nextSibling K N a, n := 0 }
-  let mut mail : Array (List Envelope) := Array.replicate N []
+  let mut rt : Lung.Rt S := { st := st, mail := Array.replicate N [] }
+  st := #[]
   let built ← rssKB
   -- one token per crew actor, hops = 20
   for a in [crew0:N] do
-    mail := mail.set! a [⟨0, 20⟩]
+    rt := { rt with mail := rt.mail.set! a [⟨0, 20⟩] }
   let mut handled := 0
   let mut busy := true
   while busy do
     busy := false
     for a in [crew0:N] do
-      if !(mail[a]!).isEmpty then
+      if !(rt.mail[a]!).isEmpty then
         busy := true
-        let (s', m') := runOne t st mail a
-        st := s'; mail := m'
+        rt := Lung.runOne stub t rt a
         handled := handled + 1
   let after ← rssKB
   IO.println s!"actors={N} handled={handled}"

@@ -13,5 +13,7 @@ sends gated by the spec's `MayTalk`. Each crew actor gets one token with 20 hops
 Reading: idle cost is ~40-50 B/actor (boxed state object + array slot) — far under the
 256 B target. Run growth (+~40 B/actor) is allocator retention, steady-state stable.
 **Not zero-alloc**: each message allocates (envelope, list append, effect list, tuple). The
-hot path needs FBIP/arena work before the zero-alloc claim in 0001 can be made. Skeleton does
-not yet carry a refinement proof to the spec's `runOne` (mailbox `List` vs array queue).
+hot path needs FBIP/arena work before the zero-alloc claim in 0001 can be made. The skeleton runs `Lung.runOne` (impl/Lung/Runtime.lean), which is **proven to refine** the
+spec's `runOne` (`Lung.runOne_refines`); numbers above were re-taken on that verified code
+(10k: 216 B, 100k: 83 B per actor after run; 0.42 s for 2.1 M messages). Next: ring-buffer
+mailbox + in-place step to remove per-message allocation, re-proving refinement.
