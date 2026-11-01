@@ -1,0 +1,81 @@
+# Build order
+
+Derived from the evidence in `docs/studies/loop-coverage.md` (rung, pi, codex, opencode, prime-agent) and the
+direction in `docs/decisions/0001-direction.md`. Ordered by dependency and by cost of getting it wrong later. Each stage
+lands as small commits, each with its theorems; "done" means spec + proofs + runtime refinement + a demo.
+
+## Done
+Topology and channel rule; actor core with runtime-stamped sends; bounded mailboxes; runtime events; one in-flight call per
+agent; agent loop (token budget with per-reply debit, grace and final call, bounded retry, closed failure taxonomy);
+no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement; C23 HTTP/TLS client; real model call.
+
+## S1 — Repair what exists (defects and gaps the studies exposed)
+1. **Mid-run messages are dropped.** `agentStep` consumes a `deliver` outside `idle` and discards it. Add a pending buffer to the
+   agent; classes **steer** (delivered at the next turn boundary) and **follow-up** (delivered only at would-stop); one-at-a-time
+   vs all. *Theorem: no delivered message is lost.* (pi, codex, opencode)
+2. **Recovery must settle in-flight work.** After replay, an agent that was `awaitLlm` has lost its call. Define `settle`: every
+   outstanding request is failed as `interrupted`/`transport` (or re-issued by explicit policy), then prove `Live` holds after
+   recovery. Write-ahead claim: shutdown keeps it, crash is a claim without terminal. (opencode, prime-agent)
+3. **Drop is silent when a mailbox is full.** Replace by a typed `overloaded` refusal that is never queued; internal traffic waits.
+   *Theorem: a refused send leaves no trace; a retry cannot duplicate.* (prime-agent)
+4. **Journal durability.** fsync per record, all-or-nothing batch, truncated tail skipped on load, hash chain. *Theorem:
+   replay of any valid prefix of the file is a valid journal.* (prime-agent)
+
+## S2 — Scheduling and input model
+5. **Doorbell scheduler:** one execution per actor, coalesced wakes with widest scope, interrupt claims earlier wakes.
+   *No wake is lost; at most one execution per actor.* (opencode)
+6. **Inbox semantics:** trigger vs queue-only mail, steer precedence, preemption of an in-flight call, controls through the inbox.
+7. **Cancellation:** sticky cancel flag checked first; abort of the in-flight HTTP call; acknowledge now, settle later;
+   a parked interrupt is delivered when its request starts. *No lost interrupt; Live preserved.* (all)
+
+## S3 — Tool runtime
+8. Tool call/result **pairing invariant** (exactly one result per call before the next request, in call order), including under abort,
+   decline, missing result, invalid arguments. (pi, codex, opencode)
+9. **Never execute from a truncated (`length`) message.** (pi, opencode)
+10. **Total pipeline:** unknown tool / bad arguments / denied -> error result; fatal vs recoverable; duplicate tool name is a hard error.
+11. **Capabilities and permissions:** last-match-wins ruleset, all-allow/any-deny, unattended = deny, escalation needs fresh review,
+    authority attenuation down the tree. *Theorem: no tool runs without a capability.* (opencode, codex)
+12. **Parallel/exclusive gate;** pipelined start while streaming; results in order. (codex, opencode)
+13. **Reversible/irreversible effect typing** in the journal; per-step workspace snapshot and revert. (opencode, Delta)
+14. **Tool-runtime protocol** (if tools run in a language runtime): ordering, exactly-once done, caps, handshake, untrusted
+    host requests. (prime-agent RLM kernel)
+
+## S4 — Context
+15. **Projection:** context = fold of the journal; tombstones for failed attempts; tool set journaled.
+16. **Overflow and compaction:** once per step, before durable output only; reserve + verbatim tail; cut points never split call/result;
+    partial (length) summaries rejected; shrink ladder for the summarizer; background pre-compute with a failure cap.
+    *Decide:* failed compaction fails the step (opencode) or preserves the turn (codex).
+17. **Redaction** at every door: linear time, replaces never drops, idempotent. (rung)
+18. **Accepted input and completed answers survive any later failure.** (codex)
+
+## S5 — Supervision, mandate, fleet
+19. **Work-item lifecycle** between actors (commissioned, working, blocked, needs-decision, paused, usage/budget-limited, failed,
+    succeeded) as a typed protocol; supervisor restart policy; root supervisor.
+20. **Mandate and subtree budget:** usage of a subtree never exceeds its mandate; low-budget reminder; depth and live-agent caps;
+    spawn ledger as the source of topology (append-only, bounded, admission checks). (codex, prime-agent)
+21. **Leases and revival:** one owner per identity (pid + start id), stale reclaim; revival gate with "stopped never revives" and
+    "uncertainty never revives"; paced recovery; graceful drain then force. (prime-agent)
+22. **Peer channels:** single-use, short-TTL, burn-before-check grants; shared board that never wakes idle agents. (prime-agent, codex)
+
+## S6 — Bounded autonomy
+23. **Progress requirement** on repetition (doom-loop watch; gates not re-run over an unchanged workspace). (rung, prime-agent)
+24. **Continuation ladder** steer > follow-up > goal > autonomous, with bounded hook continuation and no continuation past
+    unsettled descendants (structured concurrency). Verifier gates the agent cannot end. (prime-agent, codex)
+
+## S7 — Provider layer
+25. **Failover chain** with restore; permanent failures never walk it; server retry deadline never undercut; quota park;
+    replay-vs-continue at "durable output started"; one-shot recovery flags per step; output-limit continuation bounded;
+    billed one-shot calls retry only when provably not run. (prime-agent, codex, opencode)
+26. Credentials resolved per request; classification table tested against recorded provider responses.
+
+## S8 — Assurance and scale
+27. **Tier 2 gate:** `leanchecker --fresh`, axiom export, symbol gate, FBIP/zero-alloc check; CI and merge queue; push the repo.
+28. **Allocation-free hot path** (ring mailbox, flat envelopes), refinement re-proved; **completion-driven I/O** (`io_uring`) and a mock-LLM
+    swarm test at 1,000s of agents; measure bytes/agent, calls/s, recovery time.
+29. **Council** roles on the spec diff; fleet leases and placement across nodes.
+
+## Open decisions (need a ruling before the stage that depends on them)
+- Failed compaction: fail the step or preserve the turn (S4-16).
+- In-flight call at recovery: fail as interrupted, or re-issue (S1-2). Re-issue is only safe for calls not billed per attempt.
+- Whether a steer preempts the in-flight call (codex) or waits for it (opencode, current lung) (S2-6).
+- Whether tools run in a language runtime (prime-agent) or as typed functions (S3-14).
