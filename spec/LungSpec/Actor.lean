@@ -14,61 +14,120 @@ abbrev Payload := Nat
 /-- What an agent may request. Note: no sender field. -/
 inductive Effect where
   | send (to : ActorId) (payload : Payload)
+  | callLlm (prompt : Payload)
 
 /-- What the runtime hands to an actor. `sender` is stamped by the runtime. -/
 structure Envelope where
   sender  : ActorId
   payload : Payload
 
+/-- Events raised by the runtime itself, never by another agent. -/
+inductive SysEvent where
+  | refused (to : ActorId) (payload : Payload)  -- a send of ours was not delivered
+  | llmReply (text : Payload)
+  | llmFailed
+
 inductive Event where
   | deliver (e : Envelope)
+  | sys (s : SysEvent)
 
 /-- Total update of a function at one point. -/
 def upd {β : Type} (f : ActorId → β) (k : ActorId) (v : β) : ActorId → β :=
   fun x => if x = k then v else f x
 
-/-- All actors' private state and mailboxes. -/
+/-- All actors' private state, mailboxes, runtime-event queues, and the (at most one) LLM
+request each actor has in flight. -/
 structure World (S : Type) where
   state : ActorId → S
   mail  : ActorId → List Envelope
+  sys   : ActorId → List SysEvent
+  llm   : ActorId → Option Payload
 
 /-- Soundness: every queued envelope came over a channel the rule allows. -/
 def Sound {S : Type} (t : Topology) (w : World S) : Prop :=
   ∀ a e, e ∈ w.mail a → MayTalk t e.sender a
 
-/-- Boundedness: no mailbox holds more than `cap` envelopes. -/
+/-- Boundedness: no mailbox or runtime-event queue holds more than `cap` entries. -/
 def Bounded {S : Type} (cap : Nat) (w : World S) : Prop :=
-  ∀ a, (w.mail a).length ≤ cap
+  (∀ a, (w.mail a).length ≤ cap) ∧ (∀ a, (w.sys a).length ≤ cap)
+
+/-- Queue a refusal notice for `a`. Refusals leave one slot free so a completion always fits;
+if even that is full the notice is dropped (an actor flooding itself loses its own notices). -/
+def pushRefusal {S : Type} (cap : Nat) (w : World S) (a : ActorId) (s : SysEvent) : World S :=
+  if (w.sys a).length + 1 < cap then { w with sys := upd w.sys a (w.sys a ++ [s]) } else w
 
 /-- The runtime performs one effect requested by `origin`. A send is delivered, stamped with
-`origin`, iff the channel rule allows it **and** the destination mailbox has room; otherwise it
-is dropped (a later spec turns the drop into an explicit refusal event for the sender). -/
+`origin`, iff the channel rule allows it and the destination has room; otherwise the origin is
+told (`refused`). An LLM call is accepted if none is in flight; otherwise `llmFailed`. -/
 def perform {S : Type} (t : Topology) (cap : Nat) (origin : ActorId) (w : World S) :
     Effect → World S
   | .send to p =>
     if MayTalk t origin to ∧ (w.mail to).length < cap then
       { w with mail := upd w.mail to (w.mail to ++ [⟨origin, p⟩]) }
-    else w
+    else pushRefusal cap w origin (.refused to p)
+  | .callLlm p =>
+    match w.llm origin with
+    | none => { w with llm := upd w.llm origin (some p) }
+    | some _ => pushRefusal cap w origin .llmFailed
 
-/-- Run one actor on the head of its mailbox (no-op if empty). -/
+/-- The outside world finishes `a`'s LLM call (`some text` = reply, `none` = failure): the
+request is cleared and a runtime event is queued. Completion always has room (see
+`pushRefusal`'s reserved slot, proven in the loop spec). -/
+def llmComplete {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r : Option Payload) :
+    World S :=
+  match w.llm a with
+  | none => w
+  | some _ =>
+    let w1 : World S := { w with llm := upd w.llm a none }
+    if (w1.sys a).length < cap then
+      { w1 with sys := upd w1.sys a (w1.sys a ++
+          [match r with | some x => .llmReply x | none => .llmFailed]) }
+    else w1
+
+/-- Run one actor on its next event (runtime events first, then mail; no-op if both empty). -/
 def runOne {S : Type} (step : S → Event → S × List Effect) (t : Topology) (cap : Nat)
     (w : World S) (a : ActorId) : World S :=
-  match w.mail a with
-  | [] => w
-  | e :: rest =>
-    let r := step (w.state a) (.deliver e)
-    let w1 : World S := { state := upd w.state a r.1, mail := upd w.mail a rest }
-    r.2.foldl (perform t cap a) w1
+  let run (ev : Event) (w1 : World S) : World S :=
+    let r := step (w.state a) ev
+    r.2.foldl (perform t cap a) { w1 with state := upd w.state a r.1 }
+  match w.sys a, w.mail a with
+  | s :: rest, _ => run (.sys s) { w with sys := upd w.sys a rest }
+  | [], e :: rest => run (.deliver e) { w with mail := upd w.mail a rest }
+  | [], [] => w
 
-/-- A refused send changes nothing. -/
+theorem pushRefusal_mail {S : Type} (cap : Nat) (w : World S) (a : ActorId) (s : SysEvent) :
+    (pushRefusal cap w a s).mail = w.mail := by
+  unfold pushRefusal; split <;> rfl
+
+theorem pushRefusal_bounded {S : Type} {cap : Nat} {w : World S} (hb : Bounded cap w)
+    (a : ActorId) (s : SysEvent) : Bounded cap (pushRefusal cap w a s) := by
+  unfold pushRefusal
+  split
+  · rename_i h
+    refine ⟨hb.1, fun b => ?_⟩
+    simp only [upd]
+    by_cases hba : b = a
+    · subst hba; simp only [ite_true, List.length_append, List.length_singleton]; omega
+    · simpa [hba] using hb.2 b
+  · exact hb
+
+/-- A send the channel rule forbids is never queued. -/
 theorem perform_refused {S : Type} {t : Topology} {cap : Nat} {a to : ActorId} {p : Payload}
-    (w : World S) (h : ¬ MayTalk t a to) : perform t cap a w (.send to p) = w := by
-  simp [perform, h]
+    (w : World S) (h : ¬ MayTalk t a to) : (perform t cap a w (.send to p)).mail = w.mail := by
+  simp [perform, h, pushRefusal_mail]
 
-/-- A send to a full mailbox changes nothing. -/
+/-- A send to a full mailbox is never queued. -/
 theorem perform_full {S : Type} {t : Topology} {cap : Nat} {a to : ActorId} {p : Payload}
-    (w : World S) (h : ¬ (w.mail to).length < cap) : perform t cap a w (.send to p) = w := by
-  simp [perform, h]
+    (w : World S) (h : ¬ (w.mail to).length < cap) :
+    (perform t cap a w (.send to p)).mail = w.mail := by
+  simp [perform, h, pushRefusal_mail]
+
+/-- The origin is told about a refused send (when its notice queue has room). -/
+theorem perform_refusal_notified {S : Type} {t : Topology} {cap : Nat} {a to : ActorId}
+    {p : Payload} (w : World S) (h : ¬ (MayTalk t a to ∧ (w.mail to).length < cap))
+    (hr : (w.sys a).length + 1 < cap) :
+    (perform t cap a w (.send to p)).sys a = w.sys a ++ [.refused to p] := by
+  simp only [perform, h, ite_false, pushRefusal, hr, ite_true, upd]
 
 /-- A delivered send is stamped with its true origin and was permitted by the rule. -/
 theorem perform_delivers {S : Type} {t : Topology} {cap : Nat} {a to : ActorId} {p : Payload}
@@ -91,20 +150,35 @@ theorem perform_sound {S : Type} {t : Topology} {cap : Nat} {a : ActorId} {w : W
         · exact h.1
       · simp only [hbt, ite_false] at hb
         exact hs b e hb
-    · simpa [perform, h] using hs
+    · intro b e hb
+      simp only [perform, h, ite_false, pushRefusal_mail] at hb
+      exact hs b e hb
+  | callLlm p =>
+    intro b e hb
+    simp only [perform] at hb
+    split at hb
+    · exact hs b e hb
+    · rw [pushRefusal_mail] at hb; exact hs b e hb
 
-/-- Delivery never overfills a mailbox. -/
+/-- Delivery never overfills a mailbox or queue. -/
 theorem perform_bounded {S : Type} {t : Topology} {cap : Nat} {a : ActorId} {w : World S}
     (hb : Bounded cap w) (eff : Effect) : Bounded cap (perform t cap a w eff) := by
   cases eff with
   | send to p =>
     by_cases h : MayTalk t a to ∧ (w.mail to).length < cap
-    · intro b
-      simp only [perform, h.1, h.2, and_self, ite_true, upd]
-      by_cases hbt : b = to
-      · subst hbt; simp only [ite_true, List.length_append, List.length_singleton]; omega
-      · simpa [hbt] using hb b
-    · simpa [perform, h] using hb
+    · refine ⟨fun b => ?_, fun b => ?_⟩
+      · simp only [perform, h.1, h.2, and_self, ite_true, upd]
+        by_cases hbt : b = to
+        · subst hbt; simp only [ite_true, List.length_append, List.length_singleton]; omega
+        · simpa [hbt] using hb.1 b
+      · simp only [perform, h.1, h.2, and_self, ite_true]; exact hb.2 b
+    · simp only [perform, h, ite_false]
+      exact pushRefusal_bounded hb _ _
+  | callLlm p =>
+    simp only [perform]
+    split
+    · exact ⟨hb.1, hb.2⟩
+    · exact pushRefusal_bounded hb _ _
 
 theorem foldl_perform_sound {S : Type} {t : Topology} {cap : Nat} {a : ActorId}
     (effs : List Effect) :
@@ -127,7 +201,8 @@ theorem runOne_sound {S : Type} (step : S → Event → S × List Effect) {t : T
     Sound t (runOne step t cap w a) := by
   unfold runOne
   split
-  · exact hs
+  · apply foldl_perform_sound
+    intro b e hb; exact hs b e hb
   · rename_i e rest hm
     apply foldl_perform_sound
     intro b e' hb
@@ -138,23 +213,60 @@ theorem runOne_sound {S : Type} (step : S → Event → S × List Effect) {t : T
       exact hs b e' (by rw [hm]; exact List.mem_cons_of_mem _ hb)
     · simp only [hba, ite_false] at hb
       exact hs b e' hb
+  · exact hs
 
-/-- The runtime preserves boundedness: no mailbox ever exceeds `cap`, whatever `step` does. -/
+/-- The runtime preserves boundedness: no mailbox or queue ever exceeds `cap`. -/
 theorem runOne_bounded {S : Type} (step : S → Event → S × List Effect) {t : Topology}
     {cap : Nat} {w : World S} (hb : Bounded cap w) (a : ActorId) :
     Bounded cap (runOne step t cap w a) := by
   unfold runOne
   split
-  · exact hb
-  · rename_i e rest hm
+  · rename_i s rest hs
     apply foldl_perform_bounded
-    intro b
+    refine ⟨hb.1, fun b => ?_⟩
     simp only [upd]
     by_cases hba : b = a
     · subst hba
-      have := hb b
+      have := hb.2 b
+      rw [hs] at this
+      simpa using Nat.le_of_succ_le this
+    · simpa [hba] using hb.2 b
+  · rename_i e rest hs hm
+    apply foldl_perform_bounded
+    refine ⟨fun b => ?_, hb.2⟩
+    simp only [upd]
+    by_cases hba : b = a
+    · subst hba
+      have := hb.1 b
       rw [hm] at this
       simpa using Nat.le_of_succ_le this
-    · simpa [hba] using hb b
+    · simpa [hba] using hb.1 b
+  · exact hb
+
+theorem llmComplete_mail {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r : Option Payload) :
+    (llmComplete cap w a r).mail = w.mail := by
+  unfold llmComplete; split
+  · rfl
+  · dsimp only; split <;> rfl
+
+/-- The outside world's completion cannot break soundness or boundedness. -/
+theorem llmComplete_sound {S : Type} {t : Topology} {cap : Nat} {w : World S}
+    (hs : Sound t w) (a : ActorId) (r : Option Payload) : Sound t (llmComplete cap w a r) := by
+  intro b e hb; rw [llmComplete_mail] at hb; exact hs b e hb
+
+theorem llmComplete_bounded {S : Type} {cap : Nat} {w : World S} (hb : Bounded cap w)
+    (a : ActorId) (r : Option Payload) : Bounded cap (llmComplete cap w a r) := by
+  refine ⟨fun b => by rw [llmComplete_mail]; exact hb.1 b, fun b => ?_⟩
+  unfold llmComplete
+  split
+  · exact hb.2 b
+  · dsimp only
+    split
+    · rename_i h
+      simp only [upd]
+      by_cases hba : b = a
+      · subst hba; simp only [ite_true, List.length_append, List.length_singleton]; omega
+      · simp only [hba, ite_false]; exact hb.2 b
+    · exact hb.2 b
 
 end LungSpec

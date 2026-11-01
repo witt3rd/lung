@@ -14,6 +14,7 @@ def stub (s : S) : Event → S × List Effect
   | .deliver e =>
     ({ s with n := s.n + 1 },
      if e.payload > 0 then [.send s.next (e.payload - 1)] else [])
+  | .sys _ => (s, [])
 
 /-- Layout: 0 principal; 1 chief; 2..(1+K) stewards; crew above, round-robin under stewards. -/
 def topo (K : Nat) : Topology where
@@ -46,7 +47,8 @@ def main (args : List String) : IO Unit := do
   let mut st : Array S := Array.mkEmpty N
   for a in [0:N] do
     st := st.push { next := nextSibling K N a, n := 0 }
-  let mut rt : Lung.Rt S := { st := st, mail := Array.replicate N [] }
+  let mut rt : Lung.Rt S := { st := st, mail := Array.replicate N [],
+                         sys := Array.replicate N [], llm := Array.replicate N none }
   st := #[]
   let built ← rssKB
   -- one token per crew actor, hops = 20
