@@ -38,17 +38,30 @@ carries sender identity, provenance and a trust label from the first version.
 - Replay of the journal reconstructs state (crash-only; passivation is invisible).
 - Rewind consistency: for any index i, conversation prefix and workspace snapshot agree.
 - Revert states what it does with irreversible effects (refuse / compensate / past point of no return).
-- Fork = journal prefix + new identity; a crewmate is commissioned from a snapshot.
+- Fork = journal prefix + new identity; a crew member is commissioned from a snapshot.
 - Workspaces are isolated until an explicit sync; merge semantics deferred.
 
 ## Composition: supervision tree + typed protocols
-firstmate -> secondmates -> crewmates is a supervision tree **enforced by the runtime**
-(hierarchy only in a prompt does not hold — Anthropic multiagent study). Commission is a
-message; reports (`succeeded`, `failed`, `blocked`, `needs-decision`) are messages up;
-restart policy is part of the spec. The work-item lifecycle (commissioned, working,
-blocked, failed, succeeded, needs-decision) is a typed protocol **between two actors**,
-separate from an agent's own control state. Fleet = the same structure across nodes
-with leases (no agent runs on two nodes).
+Hierarchical topology with three roles: **chief** (root; the one the captain talks to),
+**stewards** (one per project/domain, supervised by the chief), **crew** (elastic specialists,
+supervised by a steward). The tree is **enforced by the runtime** (hierarchy only in a
+prompt does not hold — Anthropic multiagent study).
+
+**Channel rule (a theorem of the runtime, not a convention):** actors `a` and `b` may
+exchange messages iff they are **parent/child or siblings** (same parent). Hence:
+- chief <-> its stewards; stewards <-> each other (siblings under the chief);
+- steward <-> its own crew; crew <-> each other (siblings under one steward);
+- **crew never talk across steward branches**, and crew do not talk to the chief
+  directly: cross-branch needs go up to the steward, sideways between stewards, and down.
+Nothing else is routable; a channel is created by the runtime from the tree, never by an agent.
+Cross-branch crew access to the same resource is mediated by exclusive ownership (below).
+Open: peer chiefs (fleet level) — the same sibling rule applied one level up, decided at fleet stage.
+
+Commission is a message down; reports (`succeeded`, `failed`, `blocked`, `needs-decision`)
+are messages up; restart policy is part of the spec. The work-item lifecycle (commissioned,
+working, blocked, failed, succeeded, needs-decision) is a typed protocol **between two
+actors** (delegator, delegatee), separate from an agent's own control state. Fleet = the same
+structure across nodes with leases (no agent runs on two nodes).
 
 ## Swarm threat model
 Every agent is potentially adversarial; every channel is an attack surface.
@@ -57,7 +70,7 @@ Mechanism-level, provable:
 | Concern | Property |
 |---|---|
 | Identity | runtime stamps sender; `Send` has no agent-settable sender; per-actor identity; never read from agent text |
-| Isolation != independence | all channels declared and typed; noninterference modulo declared channels; no ambient shared state |
+| Isolation != independence | all channels derived from the tree (parent/child or sibling only) and typed; noninterference modulo declared channels; no ambient shared state |
 | Shared memory as collective | every shared read carries writer provenance + trust label, retained in context |
 | Capability composition | authority is a graph; transitive closure bounded; no amplification by message passing; least privilege via proof-carrying actions |
 | Correlated floods | per-actor quotas/admission control and jittered backoff in the runtime, not prompts; budget conservation |
@@ -90,7 +103,7 @@ labels require explicit declassification to combine sensitive items; the policy 
 
 ## Staging (each step lands alone)
 1. Toolchain (elan, lake) + Tier 1 gate.
-2. Walking skeleton: **two actors (commission/report) under a supervisor** with runtime-stamped
+2. Walking skeleton: **a chief, two sibling stewards and a crew member under each (commission/report, sibling and parent/child channels, a refused cross-branch send)** with runtime-stamped
    identity, in Lean, extracted to C; 10k stub actors in one arena; measure bytes/actor.
 3. Loop spec (events, effects, budget/pairing invariants); `LlmCall` retry kernel.
 4. Journal + replay (observation/effect entries, reversibility). 5. Context, compaction, redaction.
