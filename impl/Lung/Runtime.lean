@@ -42,7 +42,7 @@ def llmComplete {S : Type} (cap : Nat) (rt : Rt S) (a : ActorId) (r : Completion
     let rt1 : Rt S := { rt with llm := rt.llm.set! a none }
     if (rt1.sys.getD a []).length < cap then
       { rt1 with sys := rt1.sys.modify a (· ++
-          [match r with | .reply x => .llmReply x | .failed f => .llmFailed f]) }
+          [match r with | .reply x u => .llmReply x u | .failed f => .llmFailed f]) }
     else rt1
 
 def runOne {S : Type} [Inhabited S] (step : S → Event → S × List Effect) (t : Topology)

@@ -11,7 +11,7 @@ def failureKinds : List (String × FailureKind) :=
   [("content_policy", .contentPolicy), ("refusal", .refusal), ("auth", .auth),
    ("forbidden", .forbidden), ("overflow", .overflow), ("quota", .quota), ("config", .config),
    ("provider", .provider), ("doom_loop", .doomLoop), ("interrupted", .interrupted),
-   ("max_iterations", .maxIterations), ("budget_exhausted", .budgetExhausted)]
+   ("budget_exhausted", .budgetExhausted)]
 
 def providerClasses : List (String × ProviderClass) :=
   [("rate_limit", .rateLimit), ("overloaded", .overloaded), ("transport", .transport),
@@ -37,14 +37,15 @@ def Payload.ofJson (j : Json) : Except String Payload :=
     pure (.failure (← ofName "failure kind" failureKinds (← (← j.getObjVal? "failure").getStr?)))
 
 def Completion.toJson : Completion → Json
-  | .reply p => Json.mkObj [("reply", Payload.toJson p)]
+  | .reply p u => Json.mkObj [("reply", Payload.toJson p), ("usage", u)]
   | .failed f =>
     Json.mkObj [("failed", Json.mkObj [("cls", nameOf providerClasses f.cls),
       ("retry_after_ms", match f.retryAfterMs with | some n => Json.num n | none => Json.null)])]
 
 def Completion.ofJson (j : Json) : Except String Completion :=
   match j.getObjVal? "reply" with
-  | .ok p => do pure (.reply (← Payload.ofJson p))
+  | .ok p => do
+    pure (.reply (← Payload.ofJson p) (← (← j.getObjVal? "usage").getNat?))
   | .error _ => do
     let f ← j.getObjVal? "failed"
     let cls ← ofName "provider class" providerClasses (← (← f.getObjVal? "cls").getStr?)

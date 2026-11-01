@@ -6,8 +6,8 @@ One column per harness studied (see `docs/studies/`): rung, pi, codex, opencode,
 
 | Concern | rung | pi | codex | opencode | prime-agent | lung |
 |---|---|---|---|---|---|---|
-| Iteration cap | yes (`max_iterations`) | none | none (token-bounded) | `steps` per agent; at limit tools off + prompt | autonomous: max turns 12 | spec+proof |
-| Call budget + grace + final text-only call | yes | none | shared rollout token budget + reminder | max-steps final step; cost/budget meters | autonomous: max tokens 80k, 30 min, 3 continuations | spec+proof |
+| Iteration cap | yes (`max_iterations`) | none | none (token-bounded) | `steps` per agent; at limit tools off + prompt | autonomous: max turns 12 | **dropped by decision (2026-11)**: bounded by budget, progress and time instead |
+| Call budget + grace + final text-only call | yes | none | shared rollout token budget + reminder | max-steps final step; cost/budget meters | autonomous: max tokens 80k, 30 min, 3 continuations | spec+proof: token budget, every reply debits >= 1, grace call, final call at reserve; `loop_call_spends` is the termination argument |
 | Failure taxonomy (closed) | `FailureKind` 12, `ProviderClass` 11 | string patterns on `errorMessage` | ~45 `CodexErrorDetails`, typed per-variant retry table | `AIError` reasons (RateLimit, ProviderInternal, Transport, InvalidProviderOutput, ...) + `SessionError` |  | spec+proof (rung's) |
 | Retry transient provider errors | in LlmCall, 3 attempts, Retry-After, jitter | session layer, `maxRetries`, 60 s cap, no jitter | per-variant policy; server deadline never undercut; transport fallback | 2s..10s x10 jittered; retry-after floor, 15 min cap; timeouts <=3; hook override sanitized | +-20% jitter; failover chain; quota park | spec+proof (3 attempts, delay bound); jitter in runtime |
 | Non-retryable limits (quota/billing) tested first | by class | regex list first | by variant (quota, usage limit, budget) | by reason; `x-should-retry` header |  | by class |

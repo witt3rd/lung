@@ -35,17 +35,22 @@ def chatBody (model prompt : String) : String :=
     ("messages", Json.arr #[Json.mkObj [("role", "user"), ("content", prompt)]]),
     ("max_tokens", (1024 : Nat))]).compress
 
-def parseReply (resp : String) : Except String String := do
+/-- The reply text and the call's cost in tokens (`usage.total_tokens`; 0 if absent, which the
+spec still charges as one unit). -/
+def parseReply (resp : String) : Except String (String × Nat) := do
   let j ← Json.parse resp
   let c ← j.getObjVal? "choices"
   let m ← (← c.getArrVal? 0).getObjVal? "message"
-  (← m.getObjVal? "content").getStr?
+  let text ← (← m.getObjVal? "content").getStr?
+  let cost := ((j.getObjVal? "usage").toOption.bind fun u => (u.getObjVal? "total_tokens").toOption.bind
+    fun t => t.getNat?.toOption).getD 0
+  pure (text, cost)
 
 def cap : Nat := 8
 def nActors : Nat := 4
 
 def initRt : Lung.Rt Beh :=
-  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 3 5)],
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000)],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none }
 
@@ -127,6 +132,6 @@ def main (args : List String) : IO UInt32 := do
               | .error e =>
                 IO.eprintln s!"[agent {a}] bad reply: {e}"
                 pure (.failed ⟨.output, none⟩)
-              | .ok text => do let h ← put text; pure (.reply (.ref h))
+              | .ok (text, cost) => do let h ← put text; pure (.reply (.ref h) cost)
           rt ← exec (.complete a r) rt
   report rt (← store.get)

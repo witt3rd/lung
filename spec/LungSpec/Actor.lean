@@ -12,7 +12,7 @@ namespace LungSpec
 (mirrors rung's `FailureKind`). -/
 inductive FailureKind where
   | contentPolicy | refusal | auth | forbidden | overflow | quota | config | provider
-  | doomLoop | interrupted | maxIterations | budgetExhausted
+  | doomLoop | interrupted | budgetExhausted
   deriving DecidableEq, Repr
 
 /-- What kind of provider failure stopped or interrupted a call (mirrors rung's
@@ -43,9 +43,10 @@ structure LlmReq where
   delayMs : Nat
   deriving DecidableEq, Repr
 
-/-- How the outside world finishes a call. -/
+/-- How the outside world finishes a call. `usage` is what the call cost in budget units
+(tokens); the agent debits at least one unit per reply. -/
 inductive Completion where
-  | reply (text : Payload)
+  | reply (text : Payload) (usage : Nat)
   | failed (f : ProviderFailure)
   deriving DecidableEq, Repr
 
@@ -62,7 +63,7 @@ structure Envelope where
 /-- Events raised by the runtime itself, never by another agent. -/
 inductive SysEvent where
   | refused (to : ActorId) (payload : Payload)  -- a send of ours was not delivered
-  | llmReply (text : Payload)
+  | llmReply (text : Payload) (usage : Nat)
   | llmFailed (f : ProviderFailure)
 
 inductive Event where
@@ -119,7 +120,7 @@ def llmComplete {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r : Completi
     let w1 : World S := { w with llm := upd w.llm a none }
     if (w1.sys a).length < cap then
       { w1 with sys := upd w1.sys a (w1.sys a ++
-          [match r with | .reply x => .llmReply x | .failed f => .llmFailed f]) }
+          [match r with | .reply x u => .llmReply x u | .failed f => .llmFailed f]) }
     else w1
 
 /-- Run one actor on its next event (runtime events first, then mail; no-op if both empty). -/

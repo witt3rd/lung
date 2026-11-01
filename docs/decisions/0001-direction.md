@@ -96,6 +96,16 @@ calibration, purely semantic pooling across legitimate channels. Policy: bound b
 make observable (journal), review with a different model than the author. Information-flow
 labels require explicit declassification to combine sensitive items; the policy is judgmental.
 
+## Bounding the loop (decision, 2026-11)
+No iteration-count cap. The studies (pi, Codex: none; rung, opencode: a soft cap) show caps are a proxy for
+the real bounds. lung bounds an agent by: (1) a **token-denominated budget** that every model reply must debit
+by at least one unit, with a final text-only call once the budget is down to its reserve and a one-shot grace
+call (`loop_call_spends`: each loop-issued call strictly lowers what is left to spend, so termination follows from
+the budget); (2) a **progress requirement** on repetition (rung's doom-loop watch, prime-agent's
+"failing gate not re-run over an unchanged workspace"), added with tools; (3) **wall-clock** bounds that come from
+per-call deadlines, bounded retry and the budget, plus mandate deadlines; (4) the **mandate's subtree budget**
+(Codex's shared rollout budget). A host may still impose its own limits as `budgetExhausted`.
+
 ## Verification surface
 | Area | Properties (sketch) |
 |---|---|

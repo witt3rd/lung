@@ -1,9 +1,12 @@
 import LungSpec.Actor
 /-! # The agent loop (docs/decisions/0001-direction.md)
 
-A single agent as a pure total `step`, following rung's loop semantics: an iteration cap, a call
-budget with a one-shot grace call, a final text-only call, bounded retry of transient provider
-failures, and a closed failure taxonomy. Locked specification.
+A single agent as a pure total `step`. There is **no iteration cap**: the loop is bounded by a
+token-denominated *budget* that every model reply must consume (at least one unit), plus a
+one-shot grace call, a final text-only call once the budget is down to its reserve, bounded
+retry of transient provider failures, and a closed failure taxonomy. Termination follows from
+the budget, not from a count. (Progress requirements and wall-clock bounds are separate
+mechanisms; see docs/studies/loop-coverage.md.) Locked specification.
 -/
 namespace LungSpec
 
@@ -14,10 +17,9 @@ inductive Phase where
 structure Agent where
   phase    : Phase
   parent   : ActorId   -- who commissioned us; the only actor we ever address
-  budget   : Nat       -- model calls remaining (before the grace call)
-  grace    : Bool      -- the one-shot extra call is still available
-  calls    : Nat       -- model calls made so far (retries are not counted)
-  maxIter  : Nat       -- iteration cap
+  budget   : Nat       -- budget units (tokens) left
+  reserve  : Nat       -- at or below this the next call is the final text-only call
+  grace    : Bool      -- the one-shot call allowed when the budget is spent
   attempts : Nat       -- attempts left for the call in flight
   req      : LlmReq    -- the call in flight (kept so it can be retried)
   deriving Repr
@@ -25,33 +27,31 @@ structure Agent where
 /-- rung's `DEFAULT_MAX_ATTEMPTS`. -/
 def maxAttempts : Nat := 3
 
-def Agent.init (budget maxIter : Nat) (grace : Bool := true) : Agent :=
-  ⟨.idle, 0, budget, grace, 0, maxIter, 0, ⟨.ref 0, false, 0⟩⟩
+def Agent.init (budget reserve : Nat) (grace : Bool := true) : Agent :=
+  ⟨.idle, 0, budget, reserve, grace, 0, ⟨.ref 0, false, 0⟩⟩
 
-/-- Calls still available: under the cap, and budget left or the grace call unspent. -/
-def Agent.canCall (s : Agent) : Bool :=
-  decide (s.calls < s.maxIter) && (decide (0 < s.budget) || s.grace)
+/-- A call is allowed while budget remains or the grace call is unspent. -/
+def Agent.canCall (s : Agent) : Bool := decide (0 < s.budget) || s.grace
 
-/-- The next call is the last allowed one (rung's `is_last_call`): tools off, text only. -/
-def Agent.isFinal (s : Agent) : Bool :=
-  decide (s.maxIter ≤ s.calls + 1) || (decide (s.budget = 0) && s.grace)
+/-- The next call is the last: tools off, text only. -/
+def Agent.isFinal (s : Agent) : Bool := decide (s.budget ≤ s.reserve)
 
 /-- Budget plus the grace call: what is left to spend. -/
 def Agent.spent (s : Agent) : Nat := s.budget + (if s.grace then 1 else 0)
 
 /-- Why no further call is possible. -/
-def Agent.noCallKind (s : Agent) : FailureKind :=
-  if s.maxIter ≤ s.calls then .maxIterations else .budgetExhausted
+def Agent.noCallKind (_ : Agent) : FailureKind := .budgetExhausted
 
-/-- Start a new model call (precondition: `canCall`). Spends one unit of budget, or the grace
-call when the budget is zero. -/
+/-- Start a new model call (precondition: `canCall`). A call at zero budget spends the grace call. -/
 def Agent.issue (s : Agent) (prompt : Payload) : Agent × List Effect :=
   let r : LlmReq := ⟨prompt, s.isFinal, 0⟩
-  ({ s with phase := .awaitLlm, calls := s.calls + 1,
-            budget := if 0 < s.budget then s.budget - 1 else s.budget,
-            grace := if 0 < s.budget then s.grace else false,
+  ({ s with phase := .awaitLlm, grace := if 0 < s.budget then s.grace else false,
             attempts := maxAttempts, req := r },
    [.callLlm r])
+
+/-- Charge a reply: at least one unit, whatever it reported, so budget strictly falls. -/
+def Agent.charge (s : Agent) (usage : Nat) : Agent :=
+  { s with budget := s.budget - max 1 usage }
 
 /-- Stop with a failure report to `to`. -/
 def Agent.failWith (s : Agent) (k : FailureKind) (to : ActorId) : Agent × List Effect :=
@@ -90,12 +90,12 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
         ({ s with parent := e.sender } : Agent).issue e.payload
       else ({ s with parent := e.sender } : Agent).failWith s.noCallKind e.sender
     | _ => (s, [])
-  | .sys (.llmReply x) =>
+  | .sys (.llmReply x u) =>
     match s.phase with
     | .awaitLlm =>
-      if s.req.final || !continues x then ({ s with phase := .done }, [.send s.parent x])
-      else if s.canCall then s.issue x
-      else s.failWith s.noCallKind s.parent
+      if s.req.final || !continues x then ({ s.charge u with phase := .done }, [.send s.parent x])
+      else if (s.charge u).canCall then (s.charge u).issue x
+      else (s.charge u).failWith s.noCallKind s.parent
     | _ => (s, [])
   | .sys (.llmFailed f) =>
     match s.phase with
@@ -106,6 +106,17 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
       else s.failWith f.cls.kind s.parent
     | _ => (s, [])
   | .sys (.refused _ _) => (s, [])
+
+theorem issue_spent_le (t : Agent) (p : Payload) : (t.issue p).1.spent ≤ t.spent := by
+  by_cases hg : t.grace = true <;> by_cases hb : 0 < t.budget <;>
+    simp [Agent.issue, Agent.spent, hg, hb]
+
+theorem charge_spent_le (t : Agent) (u : Nat) : (t.charge u).spent ≤ t.spent := by
+  by_cases hg : t.grace = true <;> simp [Agent.charge, Agent.spent, hg] <;> omega
+
+theorem charge_spent_lt (t : Agent) (u : Nat) (hb : 0 < t.budget) :
+    (t.charge u).spent < t.spent := by
+  by_cases hg : t.grace = true <;> simp [Agent.charge, Agent.spent, hg] <;> omega
 
 section
 variable (continues : Payload → Bool) (s : Agent) (ev : Event)
@@ -121,109 +132,113 @@ theorem step_at_most_one : ((agentStep continues s ev).2).length ≤ 1 := by
     cases se <;> simp only [agentStep] <;> (try split) <;> (try split) <;> (try split) <;>
       simp [Agent.issue, Agent.failWith]
 
-
-/-- Well-formedness: the counters stay within their bounds. -/
+/-- Well-formedness: attempt counters in bounds, and a non-final call in flight means budget
+above the reserve (nothing is debited until its reply). -/
 def Agent.Wf (s : Agent) : Prop :=
-  s.calls ≤ s.maxIter ∧ s.attempts ≤ maxAttempts ∧ (s.phase = .awaitLlm → 1 ≤ s.attempts)
+  s.attempts ≤ maxAttempts ∧ (s.phase = .awaitLlm → 1 ≤ s.attempts) ∧
+  (s.phase = .awaitLlm → s.req.final = false → s.reserve < s.budget)
 
-theorem Agent.init_wf (budget maxIter : Nat) (grace : Bool) : (Agent.init budget maxIter grace).Wf := by
+theorem Agent.init_wf (budget reserve : Nat) (grace : Bool) :
+    (Agent.init budget reserve grace).Wf := by
   simp [Agent.Wf, Agent.init]
 
-theorem issue_wf {s : Agent} (hc : s.canCall = true) (p : Payload) :
-    (s.issue p).1.Wf := by
-  simp only [Agent.canCall, Bool.and_eq_true, decide_eq_true_eq] at hc
-  simp [Agent.issue, Agent.Wf, maxAttempts]
+theorem issue_wf {t : Agent} (p : Payload) : (t.issue p).1.Wf := by
+  simp only [Agent.issue, Agent.Wf, maxAttempts, Agent.isFinal]
+  refine ⟨by omega, by omega, ?_⟩
+  intro _ h
+  simp only [decide_eq_false_iff_not] at h
   omega
 
-/-- The counters stay in bounds across any step. -/
+/-- The invariant holds across any step. -/
 theorem step_wf (hw : s.Wf) : (agentStep continues s ev).1.Wf := by
   obtain ⟨hw1, hw2, hw3⟩ := hw
-  have hw : s.Wf := ⟨hw1, hw2, hw3⟩
   cases ev with
   | deliver e =>
     simp only [agentStep]; split
     · split
-      · rename_i hc
-        exact issue_wf (s := { s with parent := e.sender }) hc _
-      · simp [Agent.failWith, Agent.Wf, hw.1, hw.2.1]
-    · exact hw
+      · exact issue_wf _
+      · simp [Agent.failWith, Agent.Wf, hw1]
+    · exact ⟨hw1, hw2, hw3⟩
   | sys se =>
     cases se with
-    | refused _ _ => exact hw
-    | llmReply x =>
+    | refused _ _ => exact ⟨hw1, hw2, hw3⟩
+    | llmReply x u =>
       simp only [agentStep]; split
       · split
-        · simp [Agent.Wf, hw.1, hw.2.1]
+        · simp [Agent.Wf, Agent.charge, hw1]
         · split
-          · rename_i hc; exact issue_wf hc _
-          · simp [Agent.failWith, Agent.Wf, hw.1, hw.2.1]
-      · exact hw
+          · exact issue_wf _
+          · simp [Agent.failWith, Agent.Wf, Agent.charge, hw1]
+      · exact ⟨hw1, hw2, hw3⟩
     | llmFailed f =>
       simp only [agentStep]; split
-      · split
+      · rename_i hp
+        split
         · rename_i hr
           simp only [Bool.and_eq_true, decide_eq_true_eq] at hr
-          simp [Agent.Wf, hw1]
-          omega
-        · simp [Agent.failWith, Agent.Wf, hw.1, hw.2.1]
-      · exact hw
+          exact ⟨(by show s.attempts - 1 ≤ maxAttempts; omega),
+            (by intro _; show 1 ≤ s.attempts - 1; omega),
+            (by intro _ hf; exact hw3 hp hf)⟩
+        · simp [Agent.failWith, Agent.Wf, hw1]
+      · exact ⟨hw1, hw2, hw3⟩
 
-theorem issue_account (t : Agent) (p : Payload) (hc : t.canCall = true) :
-    (t.issue p).1.calls = t.calls + 1 ∧ (t.issue p).1.spent + 1 = t.spent := by
-  simp only [Agent.canCall, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hc
-  refine ⟨rfl, ?_⟩
-  by_cases hb : 0 < t.budget
-  · simp only [Agent.issue, Agent.spent, hb, ite_true]
-    omega
-  · have hg : t.grace = true := by
-      rcases hc.2 with h | h
-      · exact absurd h hb
-      · exact h
-    have hb0 : t.budget = 0 := by omega
-    simp [Agent.issue, Agent.spent, hg, hb0]
-
-/-- Accounting: either nothing is spent and no call starts, or exactly one call starts and
-exactly one unit of budget (or the grace call) is spent. Retries are free. -/
-theorem step_account :
-    ((agentStep continues s ev).1.calls = s.calls ∧ (agentStep continues s ev).1.spent = s.spent) ∨
-    ((agentStep continues s ev).1.calls = s.calls + 1 ∧
-      (agentStep continues s ev).1.spent + 1 = s.spent) := by
+/-- Spending never increases. -/
+theorem step_spent_le : (agentStep continues s ev).1.spent ≤ s.spent := by
   cases ev with
   | deliver e =>
     simp only [agentStep]; split
     · split
-      · rename_i hc
-        right; exact issue_account _ _ hc
-      · left; exact ⟨rfl, rfl⟩
-    · left; exact ⟨rfl, rfl⟩
+      · exact issue_spent_le _ _
+      · exact Nat.le_refl _
+    · exact Nat.le_refl _
   | sys se =>
     cases se with
-    | refused _ _ => left; exact ⟨rfl, rfl⟩
-    | llmReply x =>
+    | refused _ _ => exact Nat.le_refl _
+    | llmReply x u =>
       simp only [agentStep]; split
       · split
-        · left; exact ⟨rfl, rfl⟩
+        · exact charge_spent_le _ _
         · split
-          · rename_i hc; right; exact issue_account _ _ hc
-          · left; exact ⟨rfl, rfl⟩
-      · left; exact ⟨rfl, rfl⟩
+          · exact Nat.le_trans (issue_spent_le _ _) (charge_spent_le _ _)
+          · exact charge_spent_le _ _
+      · exact Nat.le_refl _
     | llmFailed f =>
       simp only [agentStep]; split
       · split
-        · left; exact ⟨rfl, rfl⟩
-        · left; exact ⟨rfl, rfl⟩
-      · left; exact ⟨rfl, rfl⟩
+        · exact Nat.le_refl _
+        · exact Nat.le_refl _
+      · exact Nat.le_refl _
 
-/-- A retry consumes an attempt, not a call. -/
+/-- **Termination.** Every call the loop issues after the first (one started by a reply, not by
+a commission) strictly decreases what is left to spend. So the number of such calls is at most
+the initial budget plus the grace call: a finite budget bounds the loop with no iteration count. -/
+theorem loop_call_spends {x : Payload} {u : Nat} {r : LlmReq} (hp : s.phase = .awaitLlm)
+    (hw : s.Wf) (h : Effect.callLlm r ∈ (agentStep continues s (.sys (.llmReply x u))).2) :
+    (agentStep continues s (.sys (.llmReply x u))).1.spent < s.spent := by
+  obtain ⟨_, _, hw3⟩ := hw
+  simp only [agentStep, hp] at h ⊢
+  by_cases hc1 : (s.req.final || !continues x) = true
+  · simp [hc1] at h
+  · by_cases hc2 : (s.charge u).canCall = true
+    · have hc1' : s.req.final = false ∧ continues x = true := by simpa using hc1
+      have hf : s.req.final = false := hc1'.1
+      have hres := hw3 hp hf
+      have hb : 0 < s.budget := by omega
+      simp only [hc1, hc2, ite_true]
+      exact Nat.lt_of_le_of_lt (issue_spent_le _ _) (charge_spent_lt s u hb)
+    · simp [hc1, hc2, Agent.failWith] at h
+
+/-- A retry consumes an attempt, not budget. -/
 theorem retry_step (hp : s.phase = .awaitLlm) (f : ProviderFailure) (hr : f.cls.retryable = true)
     (ha : 1 < s.attempts) :
     (agentStep continues s (.sys (.llmFailed f))).1.attempts + 1 = s.attempts ∧
-    (agentStep continues s (.sys (.llmFailed f))).1.calls = s.calls := by
+    (agentStep continues s (.sys (.llmFailed f))).1.budget = s.budget := by
   simp [agentStep, hp, hr, ha]; omega
 
-/-- On the final call the reply ends the turn; the loop never starts another call. -/
-theorem final_reply_done (hp : s.phase = .awaitLlm) (hf : s.req.final = true) (x : Payload) :
-    agentStep continues s (.sys (.llmReply x)) = ({ s with phase := .done }, [.send s.parent x]) := by
+/-- On the final call the reply ends the turn; the loop never starts another. -/
+theorem final_reply_done (hp : s.phase = .awaitLlm) (hf : s.req.final = true) (x : Payload) (u : Nat) :
+    agentStep continues s (.sys (.llmReply x u)) =
+      ({ s.charge u with phase := .done }, [.send s.parent x]) := by
   simp [agentStep, hp, hf]
 
 /-- A non-retryable (or exhausted) provider failure ends the turn with exactly the kind the
@@ -245,7 +260,8 @@ theorem retryDelay_le (i : Nat) (f : ProviderFailure) : retryDelay i f ≤ 12000
 outcome of the previous call. So calls never overlap. -/
 theorem call_only_when_ready {r : LlmReq} (h : Effect.callLlm r ∈ (agentStep continues s ev).2) :
     (s.phase = .idle ∧ ∃ e, ev = .deliver e) ∨
-    (s.phase = .awaitLlm ∧ ((∃ x, ev = .sys (.llmReply x)) ∨ (∃ f, ev = .sys (.llmFailed f)))) := by
+    (s.phase = .awaitLlm ∧
+      ((∃ x u, ev = .sys (.llmReply x u)) ∨ (∃ f, ev = .sys (.llmFailed f)))) := by
   cases ev with
   | deliver e =>
     left
@@ -260,9 +276,9 @@ theorem call_only_when_ready {r : LlmReq} (h : Effect.callLlm r ∈ (agentStep c
       simp only [agentStep] at h; split at h
       · rename_i hp; exact ⟨hp, Or.inr ⟨f, rfl⟩⟩
       · simp at h
-    | llmReply x =>
+    | llmReply x u =>
       simp only [agentStep] at h; split at h
-      · rename_i hp; exact ⟨hp, Or.inl ⟨x, rfl⟩⟩
+      · rename_i hp; exact ⟨hp, Or.inl ⟨x, u, rfl⟩⟩
       · simp at h
 
 /-- Issuing a call puts the agent in `awaitLlm`. -/
@@ -277,11 +293,12 @@ theorem call_sets_await {r : LlmReq} (h : Effect.callLlm r ∈ (agentStep contin
   | sys se =>
     cases se with
     | refused _ _ => simp [agentStep] at h
-    | llmReply x =>
+    | llmReply x u =>
       rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢ <;>
         first | (simp at h; done) | skip
       all_goals (by_cases hc1 : (s.req.final || !continues x) = true <;>
-        by_cases hc2 : s.canCall = true <;> simp_all [Agent.issue, Agent.failWith])
+        by_cases hc2 : (s.charge u).canCall = true <;>
+        simp_all [Agent.issue, Agent.failWith, Agent.charge])
     | llmFailed f =>
       rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢ <;>
         first | (simp at h; done) | skip
@@ -309,11 +326,12 @@ theorem sends_only_to_parent {to : ActorId} {p : Payload}
   | sys se =>
     cases se with
     | refused _ _ => simp [agentStep] at h
-    | llmReply x =>
+    | llmReply x u =>
       rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢ <;>
         first | (simp at h; done) | skip
       all_goals (by_cases hc1 : (s.req.final || !continues x) = true <;>
-        by_cases hc2 : s.canCall = true <;> simp_all [Agent.issue, Agent.failWith])
+        by_cases hc2 : (s.charge u).canCall = true <;>
+        simp_all [Agent.issue, Agent.failWith, Agent.charge])
     | llmFailed f =>
       rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢ <;>
         first | (simp at h; done) | skip
@@ -326,9 +344,9 @@ theorem sends_only_to_parent {to : ActorId} {p : Payload}
 end
 
 /-! Sanity: the spec is not vacuous. -/
-example : (agentStep (fun _ => false) (Agent.init 2 5) (.deliver ⟨7, .ref 42⟩)).1.phase = .awaitLlm := by
+example : (agentStep (fun _ => false) (Agent.init 100 10) (.deliver ⟨7, .ref 42⟩)).1.phase = .awaitLlm := by
   decide
-example : (agentStep (fun _ => false) (Agent.init 0 5 false) (.deliver ⟨7, .ref 42⟩)).1.phase = .failed := by
+example : (agentStep (fun _ => false) (Agent.init 0 0 false) (.deliver ⟨7, .ref 42⟩)).1.phase = .failed := by
   decide
 
 end LungSpec

@@ -9,7 +9,7 @@ Locked specification.
 namespace LungSpec
 
 def isLlm : SysEvent → Bool
-  | .llmReply _ => true
+  | .llmReply _ _ => true
   | .llmFailed _ => true
   | .refused _ _ => false
 
@@ -103,11 +103,11 @@ theorem agentStep_noeffect (h : (agentStep c s ev).2 = []) : (agentStep c s ev).
   | sys se =>
     cases se with
     | refused _ _ => rfl
-    | llmReply x =>
+    | llmReply x u =>
       rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
       all_goals
         by_cases hc1 : (s.req.final || !c x) = true <;>
-          by_cases hc2 : s.canCall = true <;> simp_all [Agent.issue, Agent.failWith]
+          by_cases hc2 : (s.charge u).canCall = true <;> simp_all [Agent.issue, Agent.failWith, Agent.charge]
     | llmFailed f =>
       rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
       all_goals
@@ -128,11 +128,11 @@ theorem agentStep_send {to : ActorId} {p : Payload}
   | sys se =>
     cases se with
     | refused _ _ => simp [agentStep] at h
-    | llmReply x =>
+    | llmReply x u =>
       rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
       all_goals
         by_cases hc1 : (s.req.final || !c x) = true <;>
-          by_cases hc2 : s.canCall = true <;> simp_all [Agent.issue, Agent.failWith, isLlm]
+          by_cases hc2 : (s.charge u).canCall = true <;> simp_all [Agent.issue, Agent.failWith, isLlm, Agent.charge]
     | llmFailed f =>
       rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
       all_goals
@@ -148,18 +148,18 @@ theorem agentStep_llm_nonempty (hph : s.phase = .awaitLlm) (se : SysEvent) (hl :
   | llmFailed f =>
     simp only [agentStep, hph]
     by_cases hr : f.cls.retryable = true ∧ 1 < s.attempts <;> simp [hr, Agent.failWith]
-  | llmReply x =>
+  | llmReply x u =>
     simp only [agentStep, hph]
-    by_cases hc1 : (s.req.final || !c x) = true <;> by_cases hc2 : s.canCall = true <;>
-      simp_all [Agent.issue, Agent.failWith]
+    by_cases hc1 : (s.req.final || !c x) = true <;> by_cases hc2 : (s.charge u).canCall = true <;>
+      simp_all [Agent.issue, Agent.failWith, Agent.charge]
 
 /-- The two ways a call can be issued, in the terms the invariant needs. -/
 theorem call_ready {r : LlmReq} (h : Effect.callLlm r ∈ (agentStep c s ev).2) :
     (s.phase = .idle ∧ ∃ e, ev = .deliver e) ∨
     (s.phase = .awaitLlm ∧ ∃ se, ev = .sys se ∧ isLlm se = true) := by
-  rcases call_only_when_ready c s ev h with h1 | ⟨hp, ⟨x, he⟩ | ⟨f, he⟩⟩
+  rcases call_only_when_ready c s ev h with h1 | ⟨hp, ⟨x, u, he⟩ | ⟨f, he⟩⟩
   · exact Or.inl h1
-  · exact Or.inr ⟨hp, .llmReply x, he, rfl⟩
+  · exact Or.inr ⟨hp, .llmReply x u, he, rfl⟩
   · exact Or.inr ⟨hp, .llmFailed f, he, rfl⟩
 
 end
