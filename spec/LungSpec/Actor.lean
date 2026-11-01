@@ -13,6 +13,8 @@ namespace LungSpec
 inductive FailureKind where
   | contentPolicy | refusal | auth | forbidden | overflow | quota | config | provider
   | doomLoop | interrupted | budgetExhausted
+  | oversized      -- an input exceeded the receiver's admission cap
+  | notAccepting   -- the receiver has finished and takes no further input
   deriving DecidableEq, Repr
 
 /-- What kind of provider failure stopped or interrupted a call (mirrors rung's
@@ -28,17 +30,36 @@ structure ProviderFailure where
   retryAfterMs : Option Nat
   deriving DecidableEq, Repr
 
-/-- Message payload: a handle into the out-of-line content store, or a failure report. The two
-spaces are disjoint by construction. -/
+/-- Message payload: a handle into the out-of-line content store together with its size estimate
+(fixed when the content is admitted and immutable after), or a failure report. The two spaces
+are disjoint by construction. -/
 inductive Payload where
-  | ref (handle : Nat)
+  | ref (handle size : Nat)
   | failure (kind : FailureKind)
   deriving DecidableEq, Repr
 
-/-- One model call as the runtime sees it. `final` = the last allowed turn (tools off, text
-only); `delayMs` = wait before sending (retry backoff; the runtime adds bounded jitter). -/
+/-- Estimated context cost of a payload (tokens). -/
+def Payload.size : Payload → Nat
+  | .ref _ s => s
+  | .failure _ => 0
+
+/-- One immutable block of an agent's context. -/
+inductive Block where
+  | user (src : ActorId) (payload : Payload)   -- an admitted input, with its stamped sender
+  | assistant (payload : Payload)              -- the model's reply
+  deriving DecidableEq, Repr
+
+def Block.payload : Block → Payload
+  | .user _ p => p
+  | .assistant p => p
+
+def Block.size (b : Block) : Nat := b.payload.size
+
+/-- One model call as the runtime sees it. `context` is the whole prompt (append-only across an
+agent's calls); `final` = the last allowed turn (tools off, text only); `delayMs` = wait before
+sending (retry backoff; the runtime adds bounded jitter). -/
 structure LlmReq where
-  prompt  : Payload
+  context : List Block
   final   : Bool
   delayMs : Nat
   deriving DecidableEq, Repr

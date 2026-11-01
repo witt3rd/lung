@@ -14,7 +14,7 @@ def stub (s : S) : Event → S × List Effect
   | .deliver e =>
     ({ s with n := s.n + 1 },
      match e.payload with
-     | .ref h => if h > 0 then [.send s.next (.ref (h - 1))] else []
+     | .ref h sz => if h > 0 then [.send s.next (.ref (h - 1) sz)] else []
      | .failure _ => [])
   | .sys _ => (s, [])
 
@@ -56,7 +56,7 @@ def main (args : List String) : IO Unit := do
   let built ← rssKB
   -- one token per crew actor, hops = 20
   for a in [crew0:N] do
-    rt := { rt with mail := rt.mail.set! a [⟨0, .ref 20⟩] }
+    rt := { rt with mail := rt.mail.set! a [⟨0, .ref 20 1⟩] }
   let mut handled := 0
   let mut busy := true
   while busy do

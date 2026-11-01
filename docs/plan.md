@@ -10,7 +10,7 @@ agent; agent loop (token budget with per-reply debit, grace and final call, boun
 no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement; C23 HTTP/TLS client; real model call.
 
 ## S1 — Repair what exists (defects and gaps the studies exposed)
-1. **Mid-run messages are dropped.** `agentStep` consumes a `deliver` outside `idle` and discards it. Add a pending buffer to the
+1. ~~**Mid-run messages are dropped.**~~ **Done** (pending buffer, `deliver_accounted`, `pending_kept`; steer vs follow-up classes remain in S2-6). `agentStep` consumes a `deliver` outside `idle` and discards it. Add a pending buffer to the
    agent; classes **steer** (delivered at the next turn boundary) and **follow-up** (delivered only at would-stop); one-at-a-time
    vs all. *Theorem: no delivered message is lost.* (pi, codex, opencode)
 2. **Recovery must settle in-flight work.** After replay, an agent that was `awaitLlm` has lost its call. Define `settle`: every
@@ -29,7 +29,7 @@ no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement;
    a parked interrupt is delivered when its request starts. *No lost interrupt; Live preserved.* (all)
 
 ## S3 — Context economy (decision 0002; precedes the tool runtime)
-- Context model: an append-only list of blocks with immutable bytes and size estimates; the prompt is a fold of the journal.
+- Context model: an append-only list of blocks with immutable bytes and size estimates; the prompt is a fold of the journal. **First cut done:** the agent's `ctx : List Block`, `request_extends`, admission cap, sizes in `Payload.ref`; per-call prefix and cached-token log.
 - **Prefix invariant** `prompt_extends` and explicit `CacheBreak` entries; `break_is_explicit`.
 - **Admission control** with deterministic, idempotent truncation and out-of-line full content; `admitted_le_cap`.
 - Paged retrieval contract for bounded tools; tool results never exceed their declared cap.

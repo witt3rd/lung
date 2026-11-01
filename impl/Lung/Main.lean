@@ -30,9 +30,14 @@ def topo : Topology where
   parent a := match a with
     | 1 => some 0 | 2 => some 1 | 3 => some 2 | _ => none
 
-def chatBody (model prompt : String) : String :=
+/-- Rough token estimate (bytes / 3, deliberately high; rung's rule). Fixed at admission. -/
+def estimateTokens (text : String) : Nat := (text.utf8ByteSize + 2) / 3
+
+/-- The request body for a context: each block is a message, in order, byte for byte. -/
+def chatBody (model : String) (msgs : Array (String × String)) : String :=
   (Json.mkObj [("model", model),
-    ("messages", Json.arr #[Json.mkObj [("role", "user"), ("content", prompt)]]),
+    ("messages", Json.arr (msgs.map fun (role, text) =>
+      Json.mkObj [("role", role), ("content", text)])),
     ("max_tokens", (1024 : Nat))]).compress
 
 /-- The reply text and the call's cost in tokens (`usage.total_tokens`; 0 if absent, which the
@@ -46,17 +51,26 @@ def parseReply (resp : String) : Except String (String × Nat) := do
     fun t => t.getNat?.toOption).getD 0
   pure (text, cost)
 
+/-- Provider-reported prompt tokens and cached prompt tokens, when present (cache coherence, M2). -/
+def parseCache (resp : String) : Option (Nat × Nat) := do
+  let j ← (Json.parse resp).toOption
+  let u ← (j.getObjVal? "usage").toOption
+  let pt ← (u.getObjVal? "prompt_tokens").toOption >>= fun t => t.getNat?.toOption
+  let ct := ((u.getObjVal? "prompt_tokens_details").toOption.bind fun d =>
+    (d.getObjVal? "cached_tokens").toOption.bind fun t => t.getNat?.toOption).getD 0
+  pure (pt, ct)
+
 def cap : Nat := 8
 def nActors : Nat := 4
 
 def initRt : Lung.Rt Beh :=
-  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000)],
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000 4000)],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none }
 
 def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
   match rt.st[2]! with
-  | .sink (some (.ref rid)) => do IO.println s!"report from agent: {store[rid]!}"; return 0
+  | .sink (some (.ref rid _)) => do IO.println s!"report from agent: {store[rid]!}"; return 0
   | .sink (some (.failure k)) => do IO.eprintln s!"agent reported failure: {repr k}"; return 2
   | _ => do IO.eprintln "no report received"; return 1
 
@@ -93,15 +107,17 @@ def main (args : List String) : IO UInt32 := do
   -- write-ahead: record, then apply
   let log (e : Lung.Entry) : IO Unit := do
     jh.putStrLn e.toJson.compress; jh.flush
-  let put (s : String) : IO Nat := do
+  let put (s : String) : IO Payload := do
     let h ← store.modifyGet fun a => (a.size, a.push s)
-    log (.put h s); pure h
+    log (.put h s); pure (.ref h (estimateTokens s))
   let mut rt := initRt
   let exec (x : Action) (rt : Lung.Rt Beh) : IO (Lung.Rt Beh) := do
     log (.act x); pure (Lung.applyAction step topo cap rt x)
   -- commission: steward (2) -> agent (3)
-  let promptId ← put prompt
-  rt ← exec (.inject 3 ⟨2, .ref promptId⟩) rt
+  let steer := (← IO.getEnv "LUNG_STEER")
+  let mut steerPending := steer.isSome
+  let mut prevCtx : List Block := []
+  rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
   for _ in [0:100] do
     for a in [0:nActors] do
       -- only schedule an actor that has work (no-op runs are not journaled)
@@ -110,28 +126,42 @@ def main (args : List String) : IO UInt32 := do
       match rt.llm.getD a none with
       | none => pure ()
       | some req =>
-        match req.prompt with
-        | .failure _ => pure ()
-        | .ref pid =>
-          let p := (← store.get)[pid]!
-          -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
-          if req.delayMs > 0 then
-            let j ← IO.rand 80 120
-            let ms := min (req.delayMs * j / 100) (max req.delayMs 120000)
-            IO.eprintln s!"[agent {a}] retrying after {ms} ms"
-            IO.sleep ms.toUInt32
-          IO.eprintln s!"[agent {a}] LLM call ({p.length} chars){if req.final then " [final]" else ""} -> {model}"
-          let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model p) timeoutMs).toBaseIO
-          let r : Completion ← match res with
+        -- cache coherence (decision 0002): each request must extend the previous one
+        let st ← store.get
+        let extends_ := prevCtx.isPrefixOf req.context
+        IO.eprintln s!"[agent {a}] request: {req.context.length} blocks, ~{(req.context.map Block.size).foldl (· + ·) 0} tokens, extends previous: {extends_}{if req.final then " [final]" else ""}"
+        prevCtx := req.context
+        -- a message arriving mid-run is buffered, never lost
+        if steerPending then
+          steerPending := false
+          rt ← exec (.inject a ⟨2, ← put (steer.getD "")⟩) rt
+          rt ← exec (.run a) rt   -- the agent takes the message into its pending buffer while the call is out
+        let msgs : Array (String × String) := req.context.toArray.map fun
+          | .user _ (.ref h _) => ("user", st[h]!)
+          | .user _ (.failure k) => ("user", s!"[{repr k}]")
+          | .assistant (.ref h _) => ("assistant", st[h]!)
+          | .assistant (.failure k) => ("assistant", s!"[{repr k}]")
+        -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
+        if req.delayMs > 0 then
+          let j ← IO.rand 80 120
+          let ms := min (req.delayMs * j / 100) (max req.delayMs 120000)
+          IO.eprintln s!"[agent {a}] retrying after {ms} ms"
+          IO.sleep ms.toUInt32
+        IO.eprintln s!"[agent {a}] LLM call -> {model}"
+        let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model msgs) timeoutMs).toBaseIO
+        let r : Completion ← match res with
+          | .error e =>
+            let (f, msg) := Lung.classifyError (toString e)
+            IO.eprintln s!"[agent {a}] provider failure ({repr f.cls}): {msg}"
+            pure (.failed f)
+          | .ok body =>
+            match parseReply body with
             | .error e =>
-              let (f, msg) := Lung.classifyError (toString e)
-              IO.eprintln s!"[agent {a}] provider failure ({repr f.cls}): {msg}"
-              pure (.failed f)
-            | .ok body =>
-              match parseReply body with
-              | .error e =>
-                IO.eprintln s!"[agent {a}] bad reply: {e}"
-                pure (.failed ⟨.output, none⟩)
-              | .ok (text, cost) => do let h ← put text; pure (.reply (.ref h) cost)
-          rt ← exec (.complete a r) rt
+              IO.eprintln s!"[agent {a}] bad reply: {e}"
+              pure (.failed ⟨.output, none⟩)
+            | .ok (text, cost) => do
+              if let some (pt, ct) := parseCache body then
+                IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"
+              pure (.reply (← put text) cost)
+        rt ← exec (.complete a r) rt
   report rt (← store.get)

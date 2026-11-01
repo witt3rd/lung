@@ -11,7 +11,7 @@ def failureKinds : List (String × FailureKind) :=
   [("content_policy", .contentPolicy), ("refusal", .refusal), ("auth", .auth),
    ("forbidden", .forbidden), ("overflow", .overflow), ("quota", .quota), ("config", .config),
    ("provider", .provider), ("doom_loop", .doomLoop), ("interrupted", .interrupted),
-   ("budget_exhausted", .budgetExhausted)]
+   ("budget_exhausted", .budgetExhausted), ("oversized", .oversized), ("not_accepting", .notAccepting)]
 
 def providerClasses : List (String × ProviderClass) :=
   [("rate_limit", .rateLimit), ("overloaded", .overloaded), ("transport", .transport),
@@ -27,12 +27,12 @@ def ofName {α : Type} (what : String) (tbl : List (String × α)) (n : String) 
   | none => throw s!"unknown {what} {n}"
 
 def Payload.toJson : Payload → Json
-  | .ref h => Json.mkObj [("ref", h)]
+  | .ref h sz => Json.mkObj [("ref", h), ("size", sz)]
   | .failure k => Json.mkObj [("failure", nameOf failureKinds k)]
 
 def Payload.ofJson (j : Json) : Except String Payload :=
   match j.getObjVal? "ref" with
-  | .ok h => do pure (.ref (← h.getNat?))
+  | .ok h => do pure (.ref (← h.getNat?) (← (← j.getObjVal? "size").getNat?))
   | .error _ => do
     pure (.failure (← ofName "failure kind" failureKinds (← (← j.getObjVal? "failure").getStr?)))
 

@@ -6,6 +6,8 @@ an agent is `awaitLlm` exactly when its call is in flight or its completion is q
 completion always has room to be queued. So an awaiting agent is never stranded.
 Locked specification.
 -/
+set_option linter.unusedSimpArgs false
+
 namespace LungSpec
 
 def isLlm : SysEvent → Bool
@@ -93,52 +95,56 @@ theorem perform_call_origin {S : Type} {t : Topology} {cap : Nat} {a : ActorId} 
 section
 variable (c : Payload → Bool) (s : Agent) (ev : Event)
 
-theorem agentStep_noeffect (h : (agentStep c s ev).2 = []) : (agentStep c s ev).1 = s := by
+theorem agentStep_noeffect (h : (agentStep c s ev).2 = []) : (agentStep c s ev).1.phase = s.phase := by
+  revert h
   cases ev with
   | deliver e =>
-    rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
-    all_goals
-      by_cases hc : ({ s with parent := e.sender } : Agent).canCall = true <;>
-        simp_all [Agent.issue, Agent.failWith]
+    simp only [agentStep]
+    repeat' split
+    all_goals intro h
+    all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
+    all_goals simp
   | sys se =>
-    cases se with
-    | refused _ _ => rfl
-    | llmReply x u =>
-      rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
-      all_goals
-        by_cases hc1 : (s.req.final || !c x) = true <;>
-          by_cases hc2 : (s.charge u).canCall = true <;> simp_all [Agent.issue, Agent.failWith, Agent.charge]
-    | llmFailed f =>
-      rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
-      all_goals
-        by_cases hr : f.cls.retryable = true ∧ 1 < s.attempts <;>
-          simp_all [Agent.failWith]
+    cases se
+    all_goals (simp only [agentStep]; repeat' split)
+    all_goals intro h
+    all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
+    all_goals first | (simp at h; done) | skip
+    all_goals simp
 
+/-- A single `send` is either a phase transition out of `awaitLlm` (commission failure, a reply
+or failure that ends the turn) or a refusal notice that leaves the phase unchanged. -/
 theorem agentStep_send {to : ActorId} {p : Payload}
     (h : (agentStep c s ev).2 = [.send to p]) :
-    (agentStep c s ev).1.phase ≠ .awaitLlm ∧
-    ((s.phase = .idle ∧ ∃ e, ev = .deliver e) ∨
-     (s.phase = .awaitLlm ∧ ∃ se, ev = .sys se ∧ isLlm se = true)) := by
+    ((agentStep c s ev).1.phase ≠ .awaitLlm ∧
+      ((s.phase = .idle ∧ ∃ e, ev = .deliver e) ∨
+       (s.phase = .awaitLlm ∧ ∃ se, ev = .sys se ∧ isLlm se = true))) ∨
+    ((agentStep c s ev).1.phase = s.phase ∧ ∃ e, ev = .deliver e) := by
+  revert h
   cases ev with
   | deliver e =>
-    rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
-    all_goals
-      by_cases hc : ({ s with parent := e.sender } : Agent).canCall = true <;>
-        simp_all [Agent.issue, Agent.failWith]
+    simp only [agentStep]
+    repeat' split
+    all_goals intro h
+    all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
+    all_goals simp_all [Agent.failWith]
   | sys se =>
     cases se with
-    | refused _ _ => simp [agentStep] at h
+    | refused _ _ => simp [agentStep]
     | llmReply x u =>
-      rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
-      all_goals
-        by_cases hc1 : (s.req.final || !c x) = true <;>
-          by_cases hc2 : (s.charge u).canCall = true <;> simp_all [Agent.issue, Agent.failWith, isLlm, Agent.charge]
+      simp only [agentStep]
+      repeat' split
+      all_goals intro h
+      all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
+      all_goals first | (simp at h; done) | skip
+      all_goals simp_all [Agent.failWith, Agent.charge, isLlm]
     | llmFailed f =>
-      rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
-      all_goals
-        by_cases hr : f.cls.retryable = true ∧ 1 < s.attempts
-        · simp [hr] at h
-        · simp [hr, Agent.failWith, isLlm] at h ⊢
+      simp only [agentStep]
+      repeat' split
+      all_goals intro h
+      all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
+      all_goals first | (simp at h; done) | skip
+      all_goals simp_all [Agent.failWith, isLlm]
 
 theorem agentStep_llm_nonempty (hph : s.phase = .awaitLlm) (se : SysEvent) (hl : isLlm se = true)
     (hev : ev = .sys se) : (agentStep c s ev).2 ≠ [] := by
@@ -147,11 +153,12 @@ theorem agentStep_llm_nonempty (hph : s.phase = .awaitLlm) (se : SysEvent) (hl :
   | refused _ _ => simp [isLlm] at hl
   | llmFailed f =>
     simp only [agentStep, hph]
-    by_cases hr : f.cls.retryable = true ∧ 1 < s.attempts <;> simp [hr, Agent.failWith]
+    repeat' split
+    all_goals simp [Agent.failWith]
   | llmReply x u =>
     simp only [agentStep, hph]
-    by_cases hc1 : (s.req.final || !c x) = true <;> by_cases hc2 : (s.charge u).canCall = true <;>
-      simp_all [Agent.issue, Agent.failWith, Agent.charge]
+    repeat' split
+    all_goals simp [Agent.issue, Agent.failWith]
 
 /-- The two ways a call can be issued, in the terms the invariant needs. -/
 theorem call_ready {r : LlmReq} (h : Effect.callLlm r ∈ (agentStep c s ev).2) :
@@ -202,35 +209,52 @@ theorem run_shape_origin (c : Payload → Bool) (t : Topology) (cap : Nat)
     simp only [List.foldl_cons, List.foldl_nil]
     cases eff with
     | send to p =>
-      obtain ⟨hph', hcases⟩ := agentStep_send c (w.state a) ev hl
       have hP := perform_send_origin (t := t) (cap := cap) (a := a) (to := to) (p := p)
         (w := { w1 with state := upd w.state a (agentStep c (w.state a) ev).1 }) hlen
       have hst := perform_state t cap a
         { w1 with state := upd w.state a (agentStep c (w.state a) ev).1 } (.send to p)
-      -- all sends land in the idle-like shape
-      refine Or.inl ⟨?_, ?_, ?_⟩
-      · rw [hst]; simpa [upd] using hph'
-      · rw [hP.1]
-        show w1.llm a = none
-        rw [hll]
-        rcases hcases with ⟨hp, e, he⟩ | ⟨hp, se, he, hse⟩
-        · rcases hsh with ⟨_, hn, _⟩ | ⟨hph, _⟩ | ⟨hph, _⟩
-          · exact hn
-          · rw [hp] at hph; cases hph
-          · rw [hp] at hph; cases hph
-        · rcases hsh with ⟨hph, _⟩ | ⟨_, _, hc, _⟩ | ⟨_, hn, _⟩
-          · rw [hp] at hph; exact absurd hph (by decide)
-          · subst he; simp [evw, hse] at hcnt; omega
-          · exact hn
-      · rw [hP.2.1]
-        show llmCount (w1.sys a) = 0
-        rcases hcases with ⟨hp, e, he⟩ | ⟨hp, se, he, hse⟩
-        · have := hdel ⟨e, he⟩; have := hevw ⟨e, he⟩; omega
-        · subst he; simp [evw, hse] at hcnt
-          rcases hsh with ⟨hph, _⟩ | ⟨_, _, hc, _⟩ | ⟨_, _, hc⟩
-          · rw [hp] at hph; exact absurd hph (by decide)
-          · omega
-          · omega
+      rcases agentStep_send c (w.state a) ev hl with ⟨hph', hcases⟩ | ⟨hphsame, e, he⟩
+      · -- all sends land in the idle-like shape
+        refine Or.inl ⟨?_, ?_, ?_⟩
+        · rw [hst]; simpa [upd] using hph'
+        · rw [hP.1]
+          show w1.llm a = none
+          rw [hll]
+          rcases hcases with ⟨hp, e, he⟩ | ⟨hp, se, he, hse⟩
+          · rcases hsh with ⟨_, hn, _⟩ | ⟨hph, _⟩ | ⟨hph, _⟩
+            · exact hn
+            · rw [hp] at hph; cases hph
+            · rw [hp] at hph; cases hph
+          · rcases hsh with ⟨hph, _⟩ | ⟨_, _, hc, _⟩ | ⟨_, hn, _⟩
+            · rw [hp] at hph; exact absurd hph (by decide)
+            · subst he; simp [evw, hse] at hcnt; omega
+            · exact hn
+        · rw [hP.2.1]
+          show llmCount (w1.sys a) = 0
+          rcases hcases with ⟨hp, e, he⟩ | ⟨hp, se, he, hse⟩
+          · have := hdel ⟨e, he⟩; have := hevw ⟨e, he⟩; omega
+          · subst he; simp [evw, hse] at hcnt
+            rcases hsh with ⟨hph, _⟩ | ⟨_, _, hc, _⟩ | ⟨_, _, hc⟩
+            · rw [hp] at hph; exact absurd hph (by decide)
+            · omega
+            · omega
+
+      · -- a refusal notice: the phase is unchanged, the call state is untouched
+        subst he
+        have hc0 : llmCount (w.sys a) = 0 := hdel ⟨e, rfl⟩
+        have hcnt' : llmCount (w1.sys a) = 0 := by simp [evw] at hcnt; omega
+        have hphw : ((perform t cap a
+            { w1 with state := upd w.state a (agentStep c (w.state a) (.deliver e)).1 } (.send to p)).state a).phase
+              = (w.state a).phase := by
+          rw [hst]; simp only [upd, ite_true]; exact hphsame
+        rcases hsh with ⟨hph, hn, hc⟩ | ⟨hph, ⟨q, hq⟩, hc, hlw⟩ | ⟨hph, hn, hc⟩
+        · refine Or.inl ⟨by rw [hphw]; exact hph, ?_, ?_⟩
+          · rw [hP.1]; show w1.llm a = none; rw [hll]; exact hn
+          · rw [hP.2.1]; exact hcnt'
+        · refine Or.inr (Or.inl ⟨by rw [hphw]; exact hph, ⟨q, ?_⟩, ?_, hP.2.2⟩)
+          · rw [hP.1]; show w1.llm a = some q; rw [hll]; exact hq
+          · rw [hP.2.1]; exact hcnt'
+        · omega
     | callLlm p =>
       have hph' := call_sets_await c (w.state a) ev (r := p) (by rw [hl]; simp)
       have hcases := call_ready c (w.state a) ev (r := p) (by rw [hl]; simp)
