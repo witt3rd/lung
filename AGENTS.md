@@ -1,12 +1,13 @@
 # AGENTS.md — lung
 
-Lean 4 + C23 verified bare-metal system (VBMA). Agent-built, no human code review.
+Lean 4 + C23 **verified bare-metal agent harness** (VBMA). Agent-built, no human code review.
+Direction and scope: `docs/decisions/0001-direction.md` (read first).
 Architecture: `~/donald-azkg/lean4c.md`. Review/CI model: `~/donald-azkg/lean4c-sdlc.md`.
 Integration: `~/donald-azkg/trunk-based-dev.md`. This file is the operative summary.
 
 ## Status
 Greenfield; no toolchain yet (`lean`/`lake` not installed — install via elan, pin in `lean-toolchain`).
-Open first tasks: toolchain + `lakefile.toml`, gate scripts, first spec module.
+Open first tasks (see 0001 staging): toolchain + `lakefile.toml`, Tier 1 gate, walking-skeleton stub agent with bytes/agent measurement, then the loop spec.
 
 ## Topology
 **Topology A** (ephemeral branch + merge queue) until throughput exceeds ~60 commits/day

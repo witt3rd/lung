@@ -1,8 +1,11 @@
 # lung
 
-A Verified Bare-Metal Architecture (VBMA) project: Lean 4 proof/control plane,
-C23 execution substrate. Developed by autonomous agents under trunk-based
-development.
+**A verified bare-metal agent harness.** Lean 4 proof/control plane, C23
+execution substrate; the agent loop, context, tool calling, error handling and
+fleet coordination are verified. Built to run thousands of concurrent
+(mostly LLM-waiting) agents with rock-solid uptime and small per-agent memory.
+Successor in spirit to `rung` (agent first, no macro formalism). Developed by
+autonomous agents under trunk-based development. See `docs/decisions/0001-direction.md`.
 
 Method notes (azkg): `~/donald-azkg/lean4c.md` (architecture),
 `lean4c-sdlc.md` (review/CI), `trunk-based-dev.md` (integration).
