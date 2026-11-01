@@ -8,8 +8,17 @@ Locked specification.
 -/
 namespace LungSpec
 
-/-- Opaque message payload (refined by later specs). -/
-abbrev Payload := Nat
+/-- Status codes the runtime and agents exchange. -/
+inductive Code where
+  | failed | exhausted
+  deriving DecidableEq, Repr
+
+/-- Message payload: either a handle into the out-of-line content store, or a status code.
+The two spaces are disjoint by construction (a code can never be mistaken for a handle). -/
+inductive Payload where
+  | ref (handle : Nat)
+  | status (code : Code)
+  deriving DecidableEq, Repr
 
 /-- What an agent may request. Note: no sender field. -/
 inductive Effect where

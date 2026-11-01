@@ -157,6 +157,39 @@ theorem foldl_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {a : Actor
     refine ⟨this.1, ?_⟩
     rw [List.foldl_cons, List.foldl_cons, this.2, perform_refines (cap := cap) d hi ha]
 
+theorem llmComplete_inv {S : Type} {t : Topology} {cap n : Nat} {rt : Rt S}
+    (hi : Inv t n rt) (a : ActorId) (r : Option Payload) : Inv t n (llmComplete cap rt a r) := by
+  unfold llmComplete
+  split
+  · exact hi
+  · dsimp only
+    split
+    · exact ⟨hi.st_size, hi.mail_size, by simpa [Array.size_modify] using hi.sys_size,
+        by simpa [Array.set!_eq_setIfInBounds] using hi.llm_size, hi.range⟩
+    · exact ⟨hi.st_size, hi.mail_size, hi.sys_size,
+        by simpa [Array.set!_eq_setIfInBounds] using hi.llm_size, hi.range⟩
+
+/-- The driver's completion step refines the spec's `llmComplete`. -/
+theorem llmComplete_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {rt : Rt S}
+    (hi : Inv t n rt) {a : ActorId} (ha : a < n) (r : Option Payload) :
+    (llmComplete cap rt a r).abs d = LungSpec.llmComplete cap (rt.abs d) a r := by
+  have hl : a < rt.llm.size := hi.llm_size ▸ ha
+  have hy : a < rt.sys.size := hi.sys_size ▸ ha
+  have hd : (rt.abs d).llm a = rt.llm.getD a none := rfl
+  unfold llmComplete LungSpec.llmComplete
+  rw [hd]
+  rcases hL : rt.llm.getD a none with _ | q
+  · rfl
+  · dsimp only
+    by_cases c : (rt.sys.getD a []).length < cap
+    · simp only [Rt.abs, c, ite_true, World.mk.injEq]
+      refine ⟨trivial, trivial, ?_, ?_⟩
+      · funext j; rw [getD_modify _ _ _ _ _ hy]; cases r <;> simp [upd]
+      · funext j; rw [getD_set _ _ _ _ _ hl]; simp [upd]
+    · simp only [Rt.abs, c, ite_false, World.mk.injEq]
+      refine ⟨trivial, trivial, trivial, ?_⟩
+      funext j; rw [getD_set _ _ _ _ _ hl]; simp [upd]
+
 /-- **Refinement.** The array runtime computes exactly the spec's `runOne` (seen through `abs`)
 and keeps its representation invariant. Spec theorems therefore transfer to the runtime. -/
 theorem runOne_refines {S : Type} [Inhabited S] (step : S → Event → S × List Effect)

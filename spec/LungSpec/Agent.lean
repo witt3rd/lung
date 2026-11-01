@@ -19,9 +19,8 @@ structure Agent where
 
 def Agent.init (budget : Nat) : Agent := ⟨.idle, 0, budget⟩
 
-/-- Report codes (placeholder encoding until payloads are structured). -/
-def failedCode : Payload := 0
-def exhaustedCode : Payload := 1
+def failedCode : Payload := .status .failed
+def exhaustedCode : Payload := .status .exhausted
 
 /-- `continues x` : does reply `x` ask for another model call (e.g. a tool round-trip)? -/
 def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × List Effect
@@ -124,7 +123,7 @@ theorem terminal_absorbing (h : s.phase = .done ∨ s.phase = .failed) :
     | sys se => cases se <;> simp [agentStep, h]
 
 /-- The agent only ever addresses its commissioner. -/
-theorem sends_only_to_parent {to p : Payload} (h : Effect.send to p ∈ (agentStep continues s ev).2) :
+theorem sends_only_to_parent {to : ActorId} {p : Payload} (h : Effect.send to p ∈ (agentStep continues s ev).2) :
     to = (agentStep continues s ev).1.parent := by
   cases ev with
   | deliver e =>
@@ -137,9 +136,9 @@ theorem sends_only_to_parent {to p : Payload} (h : Effect.send to p ∈ (agentSt
 end
 
 /-! Sanity: the spec is not vacuous. -/
-example : (agentStep (fun _ => false) (Agent.init 2) (.deliver ⟨7, 42⟩)).1.phase = .awaitLlm := rfl
-example : (agentStep (fun _ => false) (Agent.init 0) (.deliver ⟨7, 42⟩)).1.phase = .failed := rfl
-example : (agentStep (fun _ => false) ⟨.awaitLlm, 7, 1⟩ (.sys (.llmReply 5))).1.phase = .done := rfl
-example : (agentStep (fun _ => true) ⟨.awaitLlm, 7, 1⟩ (.sys (.llmReply 5))).1.budget = 0 := rfl
+example : (agentStep (fun _ => false) (Agent.init 2) (.deliver ⟨7, .ref 42⟩)).1.phase = .awaitLlm := rfl
+example : (agentStep (fun _ => false) (Agent.init 0) (.deliver ⟨7, .ref 42⟩)).1.phase = .failed := rfl
+example : (agentStep (fun _ => false) ⟨.awaitLlm, 7, 1⟩ (.sys (.llmReply (.ref 5)))).1.phase = .done := rfl
+example : (agentStep (fun _ => true) ⟨.awaitLlm, 7, 1⟩ (.sys (.llmReply (.ref 5)))).1.budget = 0 := rfl
 
 end LungSpec

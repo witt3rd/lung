@@ -53,7 +53,7 @@ def main (args : List String) : IO UInt32 := do
   let n := 4
   let mut rt : Lung.Rt Beh :=
     { st := #[mk (.sink none), mk (.sink none), mk (.sink none), mk (.agent (Agent.init 3))],
-      mail := (Array.replicate n []).set! 3 [⟨2, promptId⟩],   -- commission: steward -> agent
+      mail := (Array.replicate n []).set! 3 [⟨2, .ref promptId⟩],   -- commission: steward -> agent
       sys := Array.replicate n [], llm := Array.replicate n none }
   -- run to quiescence
   for _ in [0:100] do
@@ -61,7 +61,8 @@ def main (args : List String) : IO UInt32 := do
       rt := Lung.runOne step topo cap rt a
       match rt.llm.getD a none with
       | none => pure ()
-      | some pid =>
+      | some (.status _) => pure ()
+      | some (.ref pid) =>
         let p := (← store.get)[pid]!
         IO.eprintln s!"[agent {a}] LLM call ({p.length} chars) -> {model}"
         let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model p)).toBaseIO
@@ -70,12 +71,15 @@ def main (args : List String) : IO UInt32 := do
           | .ok body =>
             match parseReply body with
             | .error e => IO.eprintln s!"[agent {a}] bad reply: {e}"; pure none
-            | .ok text => some <$> put text
+            | .ok text => do let h ← put text; pure (some (Payload.ref h))
         rt := Lung.llmComplete cap rt a r
   match rt.st[2]! with
-  | .sink (some rid) =>
+  | .sink (some (.ref rid)) =>
     IO.println s!"report from agent: {(← store.get)[rid]!}"
     return 0
+  | .sink (some (.status c)) =>
+    IO.eprintln s!"agent reported failure: {repr c}"
+    return 2
   | _ =>
     IO.eprintln "no report received"
     return 1
