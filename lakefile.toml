@@ -12,3 +12,8 @@ srcDir = "impl"
 [[lean_lib]]
 name = "LungSpec"
 srcDir = "spec"
+
+[[lean_exe]]
+name = "skeleton"
+root = "Lung.Skeleton"
+srcDir = "impl"
