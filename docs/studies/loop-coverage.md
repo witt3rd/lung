@@ -64,9 +64,9 @@ One column per harness studied (see `docs/studies/`): rung, pi, codex, opencode,
 | Process isolation per child agent | n/a | n/a | sub-agent threads | child sessions | worker process per child | design (arena/actor) |
 | Revival gate: stopped never revives; uncertainty never revives | n/a | n/a | n/a | claim + restart resumes | 4 vetoes, skew bound | **todo (recovery spec)** |
 | Recovery fan-out paced | n/a | n/a | n/a | n/a | yes | todo |
-| Journal durability: fsync, atomic batch, truncated tail skipped | n/a | n/a | rollout | SQLite | yes | todo (journal hardening) |
+| Journal durability: fsync, atomic batch, truncated tail skipped | n/a | n/a | rollout | SQLite | yes | spec+impl: fsync per record, hash chain, torn tail dropped, chain break fails closed (`replay_prefix_good`); signed chain head todo |
 | Orphan-process journal and reap | n/a | n/a | n/a | n/a | yes | todo (tool processes) |
-| Backpressure: typed refusal, never queued; internal waits | n/a | n/a | channel caps | n/a | yes (128/4096/32K) | partial (bounded mailbox drops silently) |
+| Backpressure: typed refusal, never queued; internal waits | n/a | n/a | channel caps | n/a | yes (128/4096/32K) | spec+proof: typed `RefuseReason` (noChannel/full), refusal leaves no trace, a send never duplicates; completions use a reserved slot |
 | Single-use short-TTL burn-before-check grants for peer channels | n/a | n/a | n/a | n/a | yes (10 s) | todo (channels) |
 | Topology from an append-only bounded ledger; admission checks | n/a | n/a | thread registry | n/a | spawn ledger (32 MiB / 100k) | todo (supervision tree) |
 | Tool-runtime protocol: order, one `done`, parked interrupt, caps | n/a | n/a | n/a | n/a | RLM kernel v3 | todo (tool spec) |

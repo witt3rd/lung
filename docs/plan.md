@@ -16,9 +16,9 @@ no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement;
 2. ~~**Recovery must settle in-flight work.**~~ **Done** (`Recovery.lean`: `settle_clears`, `settle_good`, `settle_notifies`, `recover_idempotent`; `lung-agent --recover`; lost calls fail as `interrupted`, never retried). After replay, an agent that was `awaitLlm` has lost its call. Define `settle`: every
    outstanding request is failed as `interrupted`/`transport` (or re-issued by explicit policy), then prove `Live` holds after
    recovery. Write-ahead claim: shutdown keeps it, crash is a claim without terminal. (opencode, prime-agent)
-3. **Drop is silent when a mailbox is full.** Replace by a typed `overloaded` refusal that is never queued; internal traffic waits.
+3. ~~**Drop is silent when a mailbox is full.**~~ **Done** (typed `RefuseReason` noChannel/full on the `refused` event; `injectOutcome` for external injects; `perform_send_all_or_nothing`, `inject_refused_unchanged`, `inject_delivered`). Replace by a typed `overloaded` refusal that is never queued; internal traffic waits.
    *Theorem: a refused send leaves no trace; a retry cannot duplicate.* (prime-agent)
-4. **Journal durability.** fsync per record, all-or-nothing batch, truncated tail skipped on load, hash chain. *Theorem:
+4. ~~**Journal durability.**~~ **Done** (C substrate: one write + fsync per record, dir fsync on create; hash chain over every record; torn tail dropped and truncated before appending; chain break fails closed; `replay_prefix_good`). fsync per record, all-or-nothing batch, truncated tail skipped on load, hash chain. *Theorem:
    replay of any valid prefix of the file is a valid journal.* (prime-agent)
 
 ## S2 — Scheduling and input model

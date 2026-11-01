@@ -29,6 +29,36 @@ def inject {S : Type} (t : Topology) (cap : Nat) (w : World S) (a : ActorId) (e 
     { w with mail := upd w.mail a (w.mail a ++ [e]) }
   else w
 
+/-- The typed outcome of an injection: `none` = delivered; otherwise why it was refused. The caller
+(principal, host) sees it immediately; a refused injection leaves no trace, so retrying it cannot
+duplicate (`inject_refused_unchanged`). -/
+def injectOutcome {S : Type} (t : Topology) (cap : Nat) (w : World S) (a : ActorId) (e : Envelope) :
+    Option RefuseReason :=
+  if MayTalk t e.sender a then (if (w.mail a).length < cap then none else some .full)
+  else some .noChannel
+
+theorem inject_refused_unchanged {S : Type} {t : Topology} {cap : Nat} {w : World S} {a : ActorId}
+    {e : Envelope} {r : RefuseReason} (h : injectOutcome t cap w a e = some r) :
+    inject t cap w a e = w := by
+  unfold injectOutcome at h
+  unfold inject
+  by_cases hm : MayTalk t e.sender a
+  · by_cases hl : (w.mail a).length < cap
+    · simp [hm, hl] at h
+    · simp [hm, hl]
+  · simp [hm]
+
+theorem inject_delivered {S : Type} {t : Topology} {cap : Nat} {w : World S} {a : ActorId}
+    {e : Envelope} (h : injectOutcome t cap w a e = none) :
+    (inject t cap w a e).mail a = w.mail a ++ [e] := by
+  unfold injectOutcome at h
+  unfold inject
+  by_cases hm : MayTalk t e.sender a
+  · by_cases hl : (w.mail a).length < cap
+    · simp [hm, hl, upd]
+    · simp [hm, hl] at h
+  · simp [hm] at h
+
 def applyAction {S : Type} (step : S → Event → S × List Effect) (t : Topology) (cap : Nat)
     (w : World S) : Action → World S
   | .run a => runOne step t cap w a
@@ -110,5 +140,19 @@ theorem replay_good (c : Payload → Bool) {t : Topology} {cap : Nat} (hcap : 0 
   induction log generalizing w with
   | nil => exact hg
   | cons x rest ih => exact ih (apply_good c hcap hg x)
+
+
+/-- **Durable prefixes are valid.** Whatever prefix of a journal survives a crash (a torn tail
+just removes the last record), replaying it yields a good world. -/
+theorem replay_prefix_good (c : Payload → Bool) {t : Topology} {cap : Nat} (hcap : 0 < cap)
+    {w : World Agent} (hg : Good t cap w) (log : List Action) (k : Nat) :
+    Good t cap (replay (agentStep c) t cap w (log.take k)) :=
+  replay_good c hcap hg _
+
+/-! Sanity on the skeleton tree: a chief cannot inject into a crew member; a steward can. -/
+private def emptyWorld : World Unit := ⟨fun _ => (), fun _ => [], fun _ => [], fun _ => none⟩
+example : injectOutcome skeleton 8 emptyWorld 4 ⟨1, .ref 0 1⟩ = some .noChannel := by decide
+example : injectOutcome skeleton 8 emptyWorld 4 ⟨2, .ref 0 1⟩ = none := by decide
+example : injectOutcome skeleton 0 emptyWorld 4 ⟨2, .ref 0 1⟩ = some .full := by decide
 
 end LungSpec

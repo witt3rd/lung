@@ -28,7 +28,7 @@ def perform {S : Type} (t : Topology) (cap : Nat) (a : ActorId) (rt : Rt S) : Ef
   | .send to p =>
     if MayTalk t a to ∧ (rt.mail.getD to []).length < cap then
       { rt with mail := rt.mail.modify to (· ++ [⟨a, p⟩]) }
-    else pushRefusal cap rt a (.refused to p)
+    else pushRefusal cap rt a (.refused to p (if MayTalk t a to then .full else .noChannel))
   | .callLlm p =>
     match rt.llm.getD a none with
     | none => { rt with llm := rt.llm.set! a (some p) }

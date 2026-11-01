@@ -11,17 +11,21 @@ lean_lib Lung where
 lean_lib LungSpec where
   srcDir := "spec"
 
-/-- Trusted C23 substrate (docs/trust-boundary.md): HTTP/1.1 over TLS, OpenSSL linked statically
-from the Lean toolchain. -/
-target substrate.o pkg : FilePath := do
-  let oFile := pkg.buildDir / "substrate" / "http.o"
-  let src ← inputTextFile (pkg.dir / "substrate" / "http.c")
-  buildO oFile src #["-I", (← getLeanIncludeDir).toString]
+/-- Trusted C23 substrate (docs/trust-boundary.md): HTTP/1.1 over TLS and durable journal
+appends, OpenSSL linked statically from the Lean toolchain. -/
+def substrateObj (name : String) : FetchM (Job FilePath) := do
+  let pkg ← getRootPackage
+  let src ← inputTextFile (pkg.dir / "substrate" / s!"{name}.c")
+  buildO (pkg.buildDir / "substrate" / s!"{name}.o") src #["-I", (← getLeanIncludeDir).toString]
     #["-std=c23", "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror"] "cc"
 
+target httpO pkg : FilePath := substrateObj "http"
+target journalO pkg : FilePath := substrateObj "journal"
+
 extern_lib liblungsubstrate pkg := do
-  let o ← substrate.o.fetch
-  buildStaticLib (pkg.staticLibDir / nameToStaticLib "lungsubstrate") #[o]
+  let a ← httpO.fetch
+  let b ← journalO.fetch
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "lungsubstrate") #[a, b]
 
 lean_exe skeleton where
   root := `Lung.Skeleton

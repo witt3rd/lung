@@ -1,4 +1,5 @@
 import Lung.Runtime
+import Lung.Durable
 import Lean.Data.Json
 /-! On-disk journal: one JSON object per line (JSONL), write-ahead. Entries are runtime actions
 (`LungSpec.Action`) and `put` records for the out-of-line content store. Parsing is untrusted
@@ -83,14 +84,66 @@ def Entry.ofJson (j : Json) : Except String Entry := do
   | "put" => pure (.put (← (← j.getObjVal? "h").getNat?) (← (← j.getObjVal? "t").getStr?))
   | k => throw s!"unknown journal entry kind {k}"
 
-def readJournal (path : String) : IO (Array Entry) := do
+/-! ### Durable, tamper-evident framing
+
+Each record is one line: the entry's JSON plus a field `c`, the **chain hash**
+`c_i = sha256(c_{i-1} ++ "\n" ++ body_i)` where `body_i` is the entry's compact JSON without `c`
+and `c_0 = sha256("lung-journal-v1")`. Appends are one `write` + `fsync`. A reader verifies the whole
+chain: an edited, deleted, reordered or inserted record breaks it (fail closed). A final fragment
+without a newline is a **torn tail** (a crash mid-write) and is dropped. -/
+
+def genesis : String := sha256Hex "lung-journal-v1"
+
+private def dropChain (j : Json) : Json :=
+  match j with
+  | .obj kvs => Json.mkObj (kvs.toList.filter (fun kv => kv.1 != "c"))
+  | other => other
+
+/-- The line for an entry after chain hash `prev`, and the new chain hash. -/
+def sealLine (prev : String) (e : Entry) : String × String :=
+  let body := e.toJson
+  let c := sha256Hex (prev ++ "\n" ++ body.compress)
+  ((body.setObjVal! "c" (Json.str c)).compress ++ "\n", c)
+
+/-- Append one entry durably and advance the chain. -/
+def appendEntry (path : String) (chain : IO.Ref String) (e : Entry) : IO Unit := do
+  let (line, c) := sealLine (← chain.get) e
+  journalAppend path line
+  chain.set c
+
+/-- What a journal file holds after verification. -/
+structure Loaded where
+  entries   : Array Entry
+  chain     : String   -- chain hash after the last good record
+  goodBytes : Nat      -- bytes of verified records
+  tornBytes : Nat      -- bytes of a dropped torn tail
+
+def loadJournal (path : String) : IO Loaded := do
   let s ← IO.FS.readFile path
+  let pieces := s.splitOn "\n"
+  let tail := pieces.getLast?.getD ""
+  let complete := pieces.dropLast
   let mut out := #[]
-  for l in s.splitOn "\n" do
-    if l.trimAscii.isEmpty then continue
-    match Json.parse l >>= Entry.ofJson with
+  let mut chain := genesis
+  let mut good := 0
+  let mut i := 0
+  for l in complete do
+    i := i + 1
+    if l.trimAscii.isEmpty then throw (IO.userError s!"journal: empty record at line {i}")
+    let j ← match Json.parse l with
+      | .ok j => pure j
+      | .error err => throw (IO.userError s!"journal: unparseable record at line {i} ({err})")
+    let c ← match j.getObjVal? "c" >>= Json.getStr? with
+      | .ok c => pure c
+      | .error _ => throw (IO.userError s!"journal: record {i} has no chain hash")
+    let body := dropChain j
+    if sha256Hex (chain ++ "\n" ++ body.compress) != c then
+      throw (IO.userError s!"journal: chain broken at record {i} (edited, reordered, or missing record)")
+    match Entry.ofJson body with
     | .ok e => out := out.push e
-    | .error err => throw (IO.userError s!"journal: bad line ({err}): {l.take 80}")
-  return out
+    | .error err => throw (IO.userError s!"journal: bad record {i} ({err})")
+    chain := c
+    good := good + l.utf8ByteSize + 1
+  return { entries := out, chain, goodBytes := good, tornBytes := tail.utf8ByteSize }
 
 end Lung

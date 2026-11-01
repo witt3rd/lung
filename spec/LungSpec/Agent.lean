@@ -127,7 +127,7 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
         ({ s with attempts := s.attempts - 1, req := r }, [.callLlm r])
       else s.failWith f.cls.kind s.parent
     | _ => (s, [])
-  | .sys (.refused _ _) => (s, [])
+  | .sys (.refused _ _ _) => (s, [])
 
 theorem issue_spent_le (t : Agent) : t.issue.1.spent ≤ t.spent := by
   by_cases hg : t.grace = true <;> by_cases hb : 0 < t.budget <;>
@@ -269,7 +269,7 @@ theorem call_only_when_ready {r : LlmReq} (h : Effect.callLlm r ∈ (agentStep c
   | sys se =>
     right
     cases se with
-    | refused _ _ => simp [agentStep] at h
+    | refused _ _ _ => simp [agentStep] at h
     | llmFailed f =>
       revert h
       simp only [agentStep]

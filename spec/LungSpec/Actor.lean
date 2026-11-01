@@ -82,9 +82,16 @@ structure Envelope where
   sender  : ActorId
   payload : Payload
 
+/-- Why a send was not delivered. Typed, so a sender can tell a forbidden channel from a full
+mailbox (and know that a retry of the latter cannot duplicate: nothing was queued). -/
+inductive RefuseReason where
+  | noChannel   -- the channel rule forbids it
+  | full        -- the destination mailbox is at capacity
+  deriving DecidableEq, Repr
+
 /-- Events raised by the runtime itself, never by another agent. -/
 inductive SysEvent where
-  | refused (to : ActorId) (payload : Payload)  -- a send of ours was not delivered
+  | refused (to : ActorId) (payload : Payload) (reason : RefuseReason)  -- a send of ours was not delivered
   | llmReply (text : Payload) (usage : Nat)
   | llmFailed (f : ProviderFailure)
 
@@ -125,7 +132,7 @@ def perform {S : Type} (t : Topology) (cap : Nat) (origin : ActorId) (w : World 
   | .send to p =>
     if MayTalk t origin to ∧ (w.mail to).length < cap then
       { w with mail := upd w.mail to (w.mail to ++ [⟨origin, p⟩]) }
-    else pushRefusal cap w origin (.refused to p)
+    else pushRefusal cap w origin (.refused to p (if MayTalk t origin to then .full else .noChannel))
   | .callLlm r =>
     match w.llm origin with
     | none => { w with llm := upd w.llm origin (some r) }
@@ -187,7 +194,8 @@ theorem perform_full {S : Type} {t : Topology} {cap : Nat} {a to : ActorId} {p :
 theorem perform_refusal_notified {S : Type} {t : Topology} {cap : Nat} {a to : ActorId}
     {p : Payload} (w : World S) (h : ¬ (MayTalk t a to ∧ (w.mail to).length < cap))
     (hr : (w.sys a).length + 1 < cap) :
-    (perform t cap a w (.send to p)).sys a = w.sys a ++ [.refused to p] := by
+    (perform t cap a w (.send to p)).sys a =
+      w.sys a ++ [.refused to p (if MayTalk t a to then .full else .noChannel)] := by
   simp only [perform, h, ite_false, pushRefusal, hr, ite_true, upd]
 
 /-- A delivered send is stamped with its true origin and was permitted by the rule. -/
@@ -195,6 +203,16 @@ theorem perform_delivers {S : Type} {t : Topology} {cap : Nat} {a to : ActorId} 
     (w : World S) (h : MayTalk t a to) (hr : (w.mail to).length < cap) :
     (perform t cap a w (.send to p)).mail to = w.mail to ++ [⟨a, p⟩] := by
   simp [perform, h, hr, upd]
+
+/-- A send is all-or-nothing: either every mailbox is unchanged (it was refused) or exactly one
+envelope, stamped with the origin, was appended to the destination. It can never duplicate. -/
+theorem perform_send_all_or_nothing {S : Type} {t : Topology} {cap : Nat} {a to : ActorId}
+    {p : Payload} (w : World S) :
+    (perform t cap a w (.send to p)).mail = w.mail ∨
+    (perform t cap a w (.send to p)).mail = upd w.mail to (w.mail to ++ [⟨a, p⟩]) := by
+  by_cases h : MayTalk t a to ∧ (w.mail to).length < cap
+  · right; simp [perform, h.1, h.2]
+  · left; simp only [perform, h, ite_false, pushRefusal_mail]
 
 theorem perform_sound {S : Type} {t : Topology} {cap : Nat} {a : ActorId} {w : World S}
     (hs : Sound t w) (eff : Effect) : Sound t (perform t cap a w eff) := by

@@ -1,5 +1,6 @@
 import Lung.Runtime
 import Lung.JournalIO
+import Lung.Durable
 import Lung.Http
 import Lean.Data.Json
 /-! `lung-agent "prompt"`: the first real LLM call through the verified loop.
@@ -76,7 +77,10 @@ def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
 
 /-- Rebuild the world from a journal alone (crash recovery). -/
 def recover (path : String) : IO UInt32 := do
-  let entries ← Lung.readJournal path
+  let loaded ← Lung.loadJournal path
+  if loaded.tornBytes > 0 then
+    IO.eprintln s!"[recover] ignoring a torn tail of {loaded.tornBytes} bytes"
+  let entries := loaded.entries
   let mut store : Array String := #[]
   let mut rt := initRt
   let mut n := 0
@@ -118,19 +122,28 @@ def main (args : List String) : IO UInt32 := do
   let jenv := (← IO.getEnv "LUNG_JOURNAL").getD "lung.journal"
   let jpath := if recovering then args.getD 1 "lung.journal" else jenv
   let crash := (← IO.getEnv "LUNG_CRASH").isSome
+  let chain ← IO.mkRef Lung.genesis
   let recovered ← if recovering then
-      do let (st, r) ← rebuild (← Lung.readJournal jpath); pure (some (st, r))
+      do
+        let loaded ← Lung.loadJournal jpath
+        if loaded.tornBytes > 0 then
+          IO.eprintln s!"[recover] dropping a torn tail of {loaded.tornBytes} bytes"
+          Lung.journalTruncate jpath loaded.goodBytes.toUInt64
+        chain.set loaded.chain
+        let (st, r) ← rebuild loaded.entries
+        pure (some (st, r))
     else do IO.FS.writeFile jpath ""; pure none
-  let jh ← IO.FS.Handle.mk jpath .append
   let store ← IO.mkRef ((recovered.map (·.1)).getD #[])
   -- write-ahead: record, then apply
-  let log (e : Lung.Entry) : IO Unit := do
-    jh.putStrLn e.toJson.compress; jh.flush
+  let log (e : Lung.Entry) : IO Unit := Lung.appendEntry jpath chain e
   let put (s : String) : IO Payload := do
     let h ← store.modifyGet fun a => (a.size, a.push s)
     log (.put h s); pure (.ref h (estimateTokens s))
   let mut rt := (recovered.map (·.2)).getD initRt
   let exec (x : Action) (rt : Lung.Rt Beh) : IO (Lung.Rt Beh) := do
+    if let .inject a e := x then
+      if let some why := LungSpec.injectOutcome topo cap (rt.abs default) a e then
+        IO.eprintln s!"[inject] refused ({repr why}); nothing was queued"
     log (.act x); pure (Lung.applyAction step topo cap rt x)
   -- commission: steward (2) -> agent (3)
   let steer := (← IO.getEnv "LUNG_STEER")

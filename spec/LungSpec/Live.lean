@@ -13,7 +13,7 @@ namespace LungSpec
 def isLlm : SysEvent → Bool
   | .llmReply _ _ => true
   | .llmFailed _ => true
-  | .refused _ _ => false
+  | .refused _ _ _ => false
 
 def llmCount (l : List SysEvent) : Nat := l.countP isLlm
 
@@ -130,7 +130,7 @@ theorem agentStep_send {to : ActorId} {p : Payload}
     all_goals simp_all [Agent.failWith]
   | sys se =>
     cases se with
-    | refused _ _ => simp [agentStep]
+    | refused _ _ _ => simp [agentStep]
     | llmReply x u =>
       simp only [agentStep]
       repeat' split
@@ -150,7 +150,7 @@ theorem agentStep_llm_nonempty (hph : s.phase = .awaitLlm) (se : SysEvent) (hl :
     (hev : ev = .sys se) : (agentStep c s ev).2 ≠ [] := by
   subst hev
   cases se with
-  | refused _ _ => simp [isLlm] at hl
+  | refused _ _ _ => simp [isLlm] at hl
   | llmFailed f =>
     simp only [agentStep, hph]
     repeat' split
