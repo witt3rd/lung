@@ -1,0 +1,42 @@
+# AGENTS.md — lung
+
+Lean 4 + C23 verified bare-metal system (VBMA). Agent-built, no human code review.
+Architecture: `~/donald-azkg/lean4c.md`. Review/CI model: `~/donald-azkg/lean4c-sdlc.md`.
+Integration: `~/donald-azkg/trunk-based-dev.md`. This file is the operative summary.
+
+## Status
+Greenfield; no toolchain yet (`lean`/`lake` not installed — install via elan, pin in `lean-toolchain`).
+Open first tasks: toolchain + `lakefile.toml`, gate scripts, first spec module.
+
+## Topology
+**Topology A** (ephemeral branch + merge queue) until throughput exceeds ~60 commits/day
+and the queue becomes the bottleneck; then record a decision in `docs/decisions/` and move to B.
+Until a remote exists, `main` is local: land by fast-forward only after Tier 1 passes.
+
+## Workspace & branches
+- Fresh worktree per task: `git fetch origin && git worktree add ../lung.wt/<task-id> -b agent/<task-id> origin/main`.
+- Rebase on `origin/main` before landing. Never force-push `main`; ephemeral branches use `--force-with-lease`.
+- TTL 45 min without a passing build: abort, decompose. Diff ≤150 lines of production code; larger → decomposition plan.
+- Conventional Commits `type(scope): summary` with trailers `Task-ID:`, `Agent-Run:`, `Feature-Flag:`.
+
+## Defensive coding
+- Every commit builds with zero warnings and passes Tier 1.
+- New behavior behind a feature flag defaulting off. Branch by abstraction; expand-and-contract for any schema/interface change.
+
+## Verification gates (VBMA replaces tests with proofs)
+- **Tier 1 (pre-land, <60s):** `lake build` incremental (.olean), zero warnings, spec-lock + axiom scan.
+- **Tier 2 (post-merge, <5m):** `leanchecker --fresh`, FBIP linearity / C-IR diff, symbol gate
+  (no `lean_panic`/`malloc` in hot path), then hardware telemetry (`perf`) on bare-metal.
+- No ASan/TSan/soak tests: proofs replace them. Tier 2 failure on main → auto-revert, then fix in a worktree.
+
+## The spec lock (most important rule)
+- `spec/` and the FFI trust boundary (`@[extern]` decls, `docs/trust-boundary.md`) are the governance surface.
+  Changes need the captain's approval (CODEOWNERS); implementation agents must not edit them to make a proof pass.
+- Forbidden anywhere without a spec-level change: `sorry`, `admit`, new `axiom`, `unsafe`,
+  `[implemented_by]`/`[csimp]` without an equivalence proof.
+- Spec PRs are reviewed by the council on the **spec diff only**: Soundness Auditor (vacuity, axioms),
+  Intent Alignment (blind back-translation), Adversarial Spec-Fuzzer (liveness gaps), Substrate Reviewer (lowering/FBIP).
+- A proof is hard? Decompose the task; never weaken the statement.
+
+## Layout
+`spec/` locked specs · `impl/` Lean + `impl/c/` C23 · `docs/` decisions, trust boundary · `scripts/` gates.
