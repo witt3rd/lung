@@ -11,6 +11,7 @@ structure Rt (S : Type) where
   mail : Array (List Envelope)
   sys  : Array (List SysEvent)
   llm  : Array (Option LlmReq)
+  cancel : Array Bool
 
 /-- Abstraction: read the arrays as the spec's total functions. -/
 def Rt.abs {S : Type} (d : S) (rt : Rt S) : World S where
@@ -18,6 +19,7 @@ def Rt.abs {S : Type} (d : S) (rt : Rt S) : World S where
   mail  i := rt.mail.getD i []
   sys   i := rt.sys.getD i []
   llm   i := rt.llm.getD i none
+  cancel i := rt.cancel.getD i false
 
 def pushRefusal {S : Type} (cap : Nat) (rt : Rt S) (a : ActorId) (s : SysEvent) : Rt S :=
   if (rt.sys.getD a []).length + 1 < cap then
@@ -47,14 +49,22 @@ def llmComplete {S : Type} (cap : Nat) (rt : Rt S) (a : ActorId) (r : Completion
 
 def runOne {S : Type} [Inhabited S] (step : S → Event → S × List Effect) (t : Topology)
     (cap : Nat) (rt : Rt S) (a : ActorId) : Rt S :=
-  match rt.sys.getD a [], rt.mail.getD a [] with
-  | s :: rest, _ =>
-    let r := step rt.st[a]! (.sys s)
-    r.2.foldl (perform t cap a) { rt with st := rt.st.set! a r.1, sys := rt.sys.set! a rest }
-  | [], e :: rest =>
-    let r := step rt.st[a]! (.deliver e)
-    r.2.foldl (perform t cap a) { rt with st := rt.st.set! a r.1, mail := rt.mail.set! a rest }
-  | [], [] => rt
+  if rt.cancel.getD a false = true then
+    let r := step rt.st[a]! .cancel
+    r.2.foldl (perform t cap a) { rt with st := rt.st.set! a r.1, cancel := rt.cancel.set! a false }
+  else
+    match rt.sys.getD a [], rt.mail.getD a [] with
+    | s :: rest, _ =>
+      let r := step rt.st[a]! (.sys s)
+      r.2.foldl (perform t cap a) { rt with st := rt.st.set! a r.1, sys := rt.sys.set! a rest }
+    | [], e :: rest =>
+      let r := step rt.st[a]! (.deliver e)
+      r.2.foldl (perform t cap a) { rt with st := rt.st.set! a r.1, mail := rt.mail.set! a rest }
+    | [], [] => rt
+
+/-- Ask `a` to stop (mirrors `LungSpec.requestCancel`). -/
+def requestCancel {S : Type} (rt : Rt S) (a : ActorId) : Rt S :=
+  { rt with cancel := rt.cancel.set! a true }
 
 /-- Representation invariant: all arrays cover exactly the `n` actors, and every channel the
 rule allows leads to one of them. -/
@@ -63,6 +73,7 @@ structure Inv {S : Type} (t : Topology) (n : Nat) (rt : Rt S) : Prop where
   mail_size : rt.mail.size = n
   sys_size  : rt.sys.size = n
   llm_size  : rt.llm.size = n
+  cancel_size : rt.cancel.size = n
   range     : ∀ a b, MayTalk t a b → b < n
 
 theorem getD_set {α : Type} (arr : Array α) (i j : Nat) (v d : α) (h : i < arr.size) :
@@ -83,7 +94,7 @@ theorem pushRefusal_inv {S : Type} {t : Topology} {cap n : Nat} {rt : Rt S}
   unfold pushRefusal
   split
   · exact ⟨hi.st_size, hi.mail_size, by simpa [Array.size_modify] using hi.sys_size,
-      hi.llm_size, hi.range⟩
+      hi.llm_size, hi.cancel_size, hi.range⟩
   · exact hi
 
 theorem pushRefusal_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {rt : Rt S}
@@ -107,14 +118,14 @@ theorem perform_inv {S : Type} {t : Topology} {cap n : Nat} {a : ActorId} {rt : 
     by_cases h : MayTalk t a to ∧ (rt.mail.getD to []).length < cap
     · simp only [perform, h.1, h.2, and_self, ite_true]
       exact ⟨hi.st_size, by simpa [Array.size_modify] using hi.mail_size, hi.sys_size,
-        hi.llm_size, hi.range⟩
+        hi.llm_size, hi.cancel_size, hi.range⟩
     · simp only [perform, h, ite_false]
       exact pushRefusal_inv hi _ _
   | callLlm p =>
     simp only [perform]
     split
     · exact ⟨hi.st_size, hi.mail_size, hi.sys_size,
-        by simpa [Array.set!_eq_setIfInBounds] using hi.llm_size, hi.range⟩
+        by simpa [Array.set!_eq_setIfInBounds] using hi.llm_size, hi.cancel_size, hi.range⟩
     · exact pushRefusal_inv hi _ _
 
 theorem perform_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {a : ActorId}
@@ -137,7 +148,7 @@ theorem perform_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {a : Act
     have hd : (rt.abs d).llm a = rt.llm.getD a none := rfl
     rcases hL : rt.llm.getD a none with _ | q
     · simp only [perform, LungSpec.perform, hd, hL]
-      simp only [Rt.abs, World.mk.injEq, true_and]
+      simp only [Rt.abs, World.mk.injEq, true_and, and_true]
       funext j
       rw [getD_set _ _ _ _ _ hl]
       simp [upd]
@@ -165,9 +176,9 @@ theorem llmComplete_inv {S : Type} {t : Topology} {cap n : Nat} {rt : Rt S}
   · dsimp only
     split
     · exact ⟨hi.st_size, hi.mail_size, by simpa [Array.size_modify] using hi.sys_size,
-        by simpa [Array.set!_eq_setIfInBounds] using hi.llm_size, hi.range⟩
+        by simpa [Array.set!_eq_setIfInBounds] using hi.llm_size, hi.cancel_size, hi.range⟩
     · exact ⟨hi.st_size, hi.mail_size, hi.sys_size,
-        by simpa [Array.set!_eq_setIfInBounds] using hi.llm_size, hi.range⟩
+        by simpa [Array.set!_eq_setIfInBounds] using hi.llm_size, hi.cancel_size, hi.range⟩
 
 /-- The driver's completion step refines the spec's `llmComplete`. -/
 theorem llmComplete_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {rt : Rt S}
@@ -183,11 +194,11 @@ theorem llmComplete_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {rt 
   · dsimp only
     by_cases c : (rt.sys.getD a []).length < cap
     · simp only [Rt.abs, c, ite_true, World.mk.injEq]
-      refine ⟨trivial, trivial, ?_, ?_⟩
+      refine ⟨trivial, trivial, ?_, ?_, trivial⟩
       · funext j; rw [getD_modify _ _ _ _ _ hy]; cases r <;> simp [upd]
       · funext j; rw [getD_set _ _ _ _ _ hl]; simp [upd]
     · simp only [Rt.abs, c, ite_false, World.mk.injEq]
-      refine ⟨trivial, trivial, trivial, ?_⟩
+      refine ⟨trivial, trivial, trivial, ?_, trivial⟩
       funext j; rw [getD_set _ _ _ _ _ hl]; simp [upd]
 
 /-- **Refinement.** The array runtime computes exactly the spec's `runOne` (seen through `abs`)
@@ -204,8 +215,32 @@ theorem runOne_refines {S : Type} [Inhabited S] (step : S → Event → S × Lis
   have hm' : (rt.abs default).mail a = rt.mail.getD a [] := rfl
   have hy' : (rt.abs default).sys a = rt.sys.getD a [] := rfl
   have hs' : (rt.abs default).state a = rt.st.getD a default := rfl
+  have hc' : (rt.abs default).cancel a = rt.cancel.getD a false := rfl
+  have hcl : a < rt.cancel.size := hi.cancel_size ▸ ha
   unfold runOne LungSpec.runOne
-  rw [hy', hm']
+  rw [hc', hy', hm']
+  by_cases hcn : rt.cancel.getD a false = true
+  · simp only [hcn, ite_true, hs, hs']
+    have hi1 : Inv t n { rt with st := rt.st.set! a (step (rt.st.getD a default) .cancel).1,
+                                 cancel := rt.cancel.set! a false } :=
+      ⟨by simpa [Array.set!_eq_setIfInBounds] using hi.st_size, hi.mail_size, hi.sys_size,
+       hi.llm_size, by simpa [Array.set!_eq_setIfInBounds] using hi.cancel_size, hi.range⟩
+    have key := foldl_refines (default : S) (cap := cap) ha
+      (step (rt.st.getD a default) .cancel).2 hi1
+    refine ⟨key.1, ?_⟩
+    rw [key.2]
+    have habs : Rt.abs default { rt with
+          st := rt.st.set! a (step (rt.st.getD a default) .cancel).1,
+          cancel := rt.cancel.set! a false } =
+        ({ rt.abs default with
+            state := upd (rt.abs default).state a (step (rt.st.getD a default) .cancel).1,
+            cancel := upd (rt.abs default).cancel a false } : World S) := by
+      simp only [Rt.abs, World.mk.injEq, true_and]
+      constructor
+      · funext j; rw [getD_set _ _ _ _ _ hst]; simp [upd]
+      · funext j; rw [getD_set _ _ _ _ _ hcl]; simp [upd]
+    rw [habs]
+  simp only [hcn, Bool.false_eq_true, ite_false]
   rcases hY : rt.sys.getD a [] with _ | ⟨y, ys⟩
   · rcases hL : rt.mail.getD a [] with _ | ⟨e, rest⟩
     · exact ⟨hi, rfl⟩
@@ -214,7 +249,7 @@ theorem runOne_refines {S : Type} [Inhabited S] (step : S → Event → S × Lis
                                    mail := rt.mail.set! a rest } :=
         ⟨by simpa [Array.set!_eq_setIfInBounds] using hi.st_size,
          by simpa [Array.set!_eq_setIfInBounds] using hi.mail_size,
-         hi.sys_size, hi.llm_size, hi.range⟩
+         hi.sys_size, hi.llm_size, hi.cancel_size, hi.range⟩
       have key := foldl_refines (default : S) (cap := cap) ha
         (step (rt.st.getD a default) (.deliver e)).2 hi1
       refine ⟨key.1, ?_⟩
@@ -235,7 +270,7 @@ theorem runOne_refines {S : Type} [Inhabited S] (step : S → Event → S × Lis
     have hi1 : Inv t n { rt with st := rt.st.set! a (step (rt.st.getD a default) (.sys y)).1,
                                  sys := rt.sys.set! a ys } :=
       ⟨by simpa [Array.set!_eq_setIfInBounds] using hi.st_size, hi.mail_size,
-       by simpa [Array.set!_eq_setIfInBounds] using hi.sys_size, hi.llm_size, hi.range⟩
+       by simpa [Array.set!_eq_setIfInBounds] using hi.sys_size, hi.llm_size, hi.cancel_size, hi.range⟩
     have key := foldl_refines (default : S) (cap := cap) ha
       (step (rt.st.getD a default) (.sys y)).2 hi1
     refine ⟨key.1, ?_⟩
@@ -266,17 +301,32 @@ def applyAction {S : Type} [Inhabited S] (step : S → Event → S × List Effec
   | .run a => runOne step t cap rt a
   | .complete a r => llmComplete cap rt a r
   | .inject a e => inject t cap rt a e
+  | .cancel a => requestCancel rt a
 
 def replay {S : Type} [Inhabited S] (step : S → Event → S × List Effect) (t : Topology)
     (cap : Nat) (rt : Rt S) (log : List Action) : Rt S :=
   log.foldl (applyAction step t cap) rt
+
+theorem requestCancel_inv {S : Type} {t : Topology} {n : Nat} {rt : Rt S} (hi : Inv t n rt)
+    (a : ActorId) : Inv t n (requestCancel rt a) :=
+  ⟨hi.st_size, hi.mail_size, hi.sys_size, hi.llm_size,
+   by simpa [requestCancel, Array.set!_eq_setIfInBounds] using hi.cancel_size, hi.range⟩
+
+theorem requestCancel_refines {S : Type} (d : S) {n : Nat} {t : Topology} {rt : Rt S}
+    (hi : Inv t n rt) {a : ActorId} (ha : a < n) :
+    (requestCancel rt a).abs d = LungSpec.requestCancel (rt.abs d) a := by
+  have hcl : a < rt.cancel.size := hi.cancel_size ▸ ha
+  simp only [requestCancel, LungSpec.requestCancel, Rt.abs, World.mk.injEq, true_and]
+  funext j
+  rw [getD_set _ _ _ _ _ hcl]
+  simp [upd]
 
 theorem inject_inv {S : Type} {t : Topology} {cap n : Nat} {rt : Rt S} (hi : Inv t n rt)
     (a : ActorId) (e : Envelope) : Inv t n (inject t cap rt a e) := by
   unfold inject
   split
   · exact ⟨hi.st_size, by simpa [Array.size_modify] using hi.mail_size, hi.sys_size,
-      hi.llm_size, hi.range⟩
+      hi.llm_size, hi.cancel_size, hi.range⟩
   · exact hi
 
 theorem inject_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {rt : Rt S}
@@ -302,6 +352,7 @@ theorem applyAction_refines {S : Type} [Inhabited S] (step : S → Event → S �
   | run a => exact runOne_refines step hi hx
   | complete a r => exact ⟨llmComplete_inv hi a r, llmComplete_refines default hi hx r⟩
   | inject a e => exact ⟨inject_inv hi a e, inject_refines default hi a e⟩
+  | cancel a => exact ⟨requestCancel_inv hi a, requestCancel_refines default hi hx⟩
 
 /-- **Recovery.** Replaying a journal on the array runtime yields exactly the spec's replayed
 world. So crash recovery in the implementation is the verified recovery of the spec. -/

@@ -23,6 +23,7 @@ def step (b : Beh) (ev : Event) : Beh × List Effect :=
     match ev with
     | .deliver e => (.sink (some e.payload), [])
     | .sys _ => (b, [])
+    | .cancel => (b, [])
 
 /-- 0 principal, 1 chief, 2 steward, 3 crew (all under the steward). -/
 def topo : Topology where
@@ -67,7 +68,7 @@ def nActors : Nat := 5
 def initRt : Lung.Rt Beh :=
   { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000 4000), .sink none],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
-    llm := Array.replicate nActors none }
+    llm := Array.replicate nActors none, cancel := Array.replicate nActors false }
 
 def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
   match rt.st[2]! with
@@ -148,6 +149,7 @@ def main (args : List String) : IO UInt32 := do
   -- commission: steward (2) -> agent (3)
   let steer := (← IO.getEnv "LUNG_STEER")
   let mut steerPending := steer.isSome
+  let mut cancelled := false
   let followUp := (← IO.getEnv "LUNG_FOLLOWUP")   -- sent by sibling 4: a follow-up, not a steer
   let mut prevCtx : List Block := []
   if recovering then
@@ -188,6 +190,17 @@ def main (args : List String) : IO UInt32 := do
           if prevCtx.length ≤ 1 then
             rt ← exec (.inject a ⟨4, ← put fu⟩) rt
             rt ← exec (.run a) rt
+        -- cancellation demo: a cancel arrives while the call is out
+        let cancelMode := (← IO.getEnv "LUNG_CANCEL")
+        if cancelMode.isSome && !cancelled then
+          cancelled := true
+          IO.eprintln s!"[agent {a}] cancel requested ({cancelMode.getD ""})"
+          rt ← exec (.cancel a) rt
+          rt ← exec (.run a) rt
+          if cancelMode == some "abort" then
+            IO.eprintln s!"[agent {a}] call aborted by the runtime; settled as interrupted"
+            rt ← exec (.complete a (.failed ⟨.interrupted, none⟩)) rt
+            continue
         let msgs : Array (String × String) := req.context.toArray.map fun
           | .user _ (.ref h _) => ("user", st[h]!)
           | .user _ (.failure k) => ("user", s!"[{repr k}]")

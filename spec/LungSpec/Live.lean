@@ -73,6 +73,7 @@ theorem perform_state {S : Type} (t : Topology) (cap : Nat) (a : ActorId) (w : W
 def evw : Event → Nat
   | .sys s => if isLlm s then 1 else 0
   | .deliver _ => 0
+  | .cancel => 0
 
 theorem perform_send_origin {S : Type} {t : Topology} {cap : Nat} {a to : ActorId} {p : Payload}
     {w : World S} (hlen : (w.sys a).length < cap) :
@@ -95,7 +96,8 @@ theorem perform_call_origin {S : Type} {t : Topology} {cap : Nat} {a : ActorId} 
 section
 variable (c : Payload → Bool) (s : Agent) (ev : Event)
 
-theorem agentStep_noeffect (h : (agentStep c s ev).2 = []) : (agentStep c s ev).1.phase = s.phase := by
+theorem agentStep_noeffect (h : (agentStep c s ev).2 = []) :
+    ((agentStep c s ev).1.phase = .awaitLlm ↔ s.phase = .awaitLlm) := by
   revert h
   cases ev with
   | deliver e =>
@@ -104,6 +106,10 @@ theorem agentStep_noeffect (h : (agentStep c s ev).2 = []) : (agentStep c s ev).
     all_goals intro h
     all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
     all_goals simp
+  | cancel =>
+    simp only [agentStep]
+    repeat' split
+    all_goals (intro h; simp_all)
   | sys se =>
     cases se
     all_goals (simp only [agentStep]; repeat' split)
@@ -128,6 +134,10 @@ theorem agentStep_send {to : ActorId} {p : Payload}
     all_goals intro h
     all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
     all_goals simp_all [Agent.failWith]
+  | cancel =>
+    simp only [agentStep]
+    repeat' split
+    all_goals (intro h; simp at h)
   | sys se =>
     cases se with
     | refused _ _ _ => simp [agentStep]
@@ -191,6 +201,7 @@ theorem run_shape_origin (c : Payload → Bool) (t : Topology) (cap : Nat)
     have hev0 : evw ev = 0 := by
       cases ev with
       | deliver e => rfl
+      | cancel => rfl
       | sys se =>
         refine Decidable.byContradiction fun hne => ?_
         have hse : isLlm se = true := by simp [evw] at hne; exact hne
@@ -198,11 +209,11 @@ theorem run_shape_origin (c : Payload → Bool) (t : Topology) (cap : Nat)
         · simp [evw, hse] at hcnt; omega
         · simp [evw, hse] at hcnt; omega
         · exact agentStep_llm_nonempty c (w.state a) (.sys se) hph se hse rfl hl
-    simp only [List.foldl_nil, Shape, upd, ite_true, hno]
+    simp only [List.foldl_nil, Shape, upd, ite_true]
     rcases hsh with ⟨hph, hn, hc⟩ | ⟨hph, hq, hc, hlw⟩ | ⟨hph, hn, hc⟩
-    · exact Or.inl ⟨hph, by rw [hll, hn], by omega⟩
-    · exact Or.inr (Or.inl ⟨hph, by rw [hll]; exact hq, by omega, hlen⟩)
-    · exact Or.inr (Or.inr ⟨hph, by rw [hll, hn], by omega⟩)
+    · exact Or.inl ⟨fun h => hph (hno.mp h), by rw [hll, hn], by omega⟩
+    · exact Or.inr (Or.inl ⟨hno.mpr hph, by rw [hll]; exact hq, by omega, hlen⟩)
+    · exact Or.inr (Or.inr ⟨hno.mpr hph, by rw [hll, hn], by omega⟩)
   · have hrest : rest = [] := by
       rw [hl] at hle; simpa using hle
     subst hrest
@@ -361,37 +372,56 @@ theorem live_runOne (c : Payload → Bool) {t : Topology} {cap : Nat} (hcap : 0 
   unfold runOne
   dsimp only
   split
-  · rename_i s rest hs
+  · -- a pending cancel: the step has no effects and keeps the awaiting/not-awaiting class
+    rename_i hcn
+    have hno := (cancel_step c (w.state a)).1
+    rw [hno]
+    simp only [List.foldl_nil]
     intro b
     by_cases hba : b = a
     · subst hba
-      have hlen : rest.length < cap := by
-        have := hb.2 b; rw [hs] at this; simp at this; omega
-      refine run_shape_origin c t cap w { w with sys := upd w.sys b rest } b (.sys s) (hl b) rfl
-        ?_ (by simpa [upd] using hlen) (by rintro ⟨e, he⟩; cases he)
-      simp only [upd, ite_true, hs, llmCount, List.countP_cons, evw]
-    · obtain ⟨h1, h2, h3⟩ := foldl_other (t := t) (cap := cap) hba
-        (agentStep c (w.state a) (.sys s)).2
-        { { w with sys := upd w.sys a rest } with
-          state := upd w.state a (agentStep c (w.state a) (.sys s)).1 }
-      apply shape_congr (w := w) _ _ _ (hl b)
-      · rw [h3]; simp [upd, hba]
-      · rw [h1]
-      · rw [h2]; simp [upd, hba]
-  · rename_i e rest hs hm
-    intro b
-    by_cases hba : b = a
-    · subst hba
-      refine run_shape_origin c t cap w { w with mail := upd w.mail b rest } b (.deliver e)
-        (hl b) rfl (by simp [evw]) (by simp [hs, hcap]) (fun _ => by simp [hs, llmCount])
-    · obtain ⟨h1, h2, h3⟩ := foldl_other (t := t) (cap := cap) hba
-        (agentStep c (w.state a) (.deliver e)).2
-        { { w with mail := upd w.mail a rest } with
-          state := upd w.state a (agentStep c (w.state a) (.deliver e)).1 }
-      apply shape_congr (w := w) _ _ _ (hl b)
-      · rw [h3]; simp [upd, hba]
-      · rw [h1]
-      · rw [h2]
-  · exact hl
+      have hcls := (cancel_step c (w.state b)).2
+      rcases hl b with ⟨hph, hn, hc⟩ | ⟨hph, hq, hc, hlw⟩ | ⟨hph, hn, hc⟩
+      · exact Or.inl ⟨by simpa [upd] using hcls.2 hph, hn, hc⟩
+      · exact Or.inr (Or.inl ⟨by simpa [upd] using hcls.1 hph, hq, hc, hlw⟩)
+      · exact Or.inr (Or.inr ⟨by simpa [upd] using hcls.1 hph, hn, hc⟩)
+    · refine shape_congr ?_ ?_ ?_ (hl b)
+      · simp [upd, hba]
+      · rfl
+      · rfl
+  · split
+    · rename_i s rest hs
+      intro b
+      by_cases hba : b = a
+      · subst hba
+        have hlen : rest.length < cap := by
+          have := hb.2 b; rw [hs] at this; simp at this; omega
+        refine run_shape_origin c t cap w { w with sys := upd w.sys b rest } b (.sys s) (hl b) rfl
+          ?_ (by simpa [upd] using hlen) (by rintro ⟨e, he⟩; cases he)
+        simp only [upd, ite_true, hs, llmCount, List.countP_cons, evw]
+      · obtain ⟨h1, h2, h3⟩ := foldl_other (t := t) (cap := cap) hba
+          (agentStep c (w.state a) (.sys s)).2
+          { { w with sys := upd w.sys a rest } with
+            state := upd w.state a (agentStep c (w.state a) (.sys s)).1 }
+        apply shape_congr (w := w) _ _ _ (hl b)
+        · rw [h3]; simp [upd, hba]
+        · rw [h1]
+        · rw [h2]; simp [upd, hba]
+    · rename_i e rest hs hm
+      intro b
+      by_cases hba : b = a
+      · subst hba
+        refine run_shape_origin c t cap w { w with mail := upd w.mail b rest } b (.deliver e)
+          (hl b) rfl (by simp [evw]) (by simp [hs, hcap]) (fun _ => by simp [hs, llmCount])
+      · obtain ⟨h1, h2, h3⟩ := foldl_other (t := t) (cap := cap) hba
+          (agentStep c (w.state a) (.deliver e)).2
+          { { w with mail := upd w.mail a rest } with
+            state := upd w.state a (agentStep c (w.state a) (.deliver e)).1 }
+        apply shape_congr (w := w) _ _ _ (hl b)
+        · rw [h3]; simp [upd, hba]
+        · rw [h1]
+        · rw [h2]
+    · exact hl
+
 
 end LungSpec

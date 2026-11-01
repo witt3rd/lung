@@ -61,6 +61,7 @@ def Action.toJson : Action → Json
   | .complete a r => Json.mkObj [("k", "complete"), ("a", a), ("r", Completion.toJson r)]
   | .inject a e =>
     Json.mkObj [("k", "inject"), ("a", a), ("s", e.sender), ("p", Payload.toJson e.payload)]
+  | .cancel a => Json.mkObj [("k", "cancel"), ("a", a)]
 
 /-- A journal line: an action, or a content-store record. -/
 inductive Entry where
@@ -81,6 +82,7 @@ def Entry.ofJson (j : Json) : Except String Entry := do
     let a ← (← j.getObjVal? "a").getNat?
     let s ← (← j.getObjVal? "s").getNat?
     pure (.act (.inject a ⟨s, ← Payload.ofJson (← j.getObjVal? "p")⟩))
+  | "cancel" => pure (.act (.cancel (← (← j.getObjVal? "a").getNat?)))
   | "put" => pure (.put (← (← j.getObjVal? "h").getNat?) (← (← j.getObjVal? "t").getStr?))
   | k => throw s!"unknown journal entry kind {k}"
 

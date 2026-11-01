@@ -14,12 +14,14 @@ inductive Action where
   | run (a : ActorId)
   | complete (a : ActorId) (r : Completion)
   | inject (a : ActorId) (e : Envelope)
+  | cancel (a : ActorId)
 
 /-- The actor an action concerns. -/
 def Action.actor : Action → ActorId
   | .run a => a
   | .complete a _ => a
   | .inject a _ => a
+  | .cancel a => a
 
 /-- An external message (e.g. a principal's commission) entering `a`'s mailbox. It obeys the same
 channel rule and capacity as any send. The caller vouches for `e.sender` (trust boundary). -/
@@ -64,6 +66,7 @@ def applyAction {S : Type} (step : S → Event → S × List Effect) (t : Topolo
   | .run a => runOne step t cap w a
   | .complete a r => llmComplete cap w a r
   | .inject a e => inject t cap w a e
+  | .cancel a => requestCancel w a
 
 def replay {S : Type} (step : S → Event → S × List Effect) (t : Topology) (cap : Nat)
     (w : World S) (log : List Action) : World S :=
@@ -130,6 +133,9 @@ theorem apply_good (c : Payload → Bool) {t : Topology} {cap : Nat} (hcap : 0 <
       live_llmComplete hg.live a r⟩
   | inject a e =>
     exact ⟨inject_sound hg.sound a e, inject_bounded hg.bounded a e, inject_live hg.live a e⟩
+  | cancel a =>
+    refine ⟨hg.sound, hg.bounded, fun b => ?_⟩
+    exact shape_congr (w := w) rfl rfl rfl (hg.live b)
 
 /-- Every world reachable by replaying any journal from a good world is good: sound channels,
 bounded queues, and no lost wakeup. -/
@@ -150,7 +156,7 @@ theorem replay_prefix_good (c : Payload → Bool) {t : Topology} {cap : Nat} (hc
   replay_good c hcap hg _
 
 /-! Sanity on the skeleton tree: a chief cannot inject into a crew member; a steward can. -/
-private def emptyWorld : World Unit := ⟨fun _ => (), fun _ => [], fun _ => [], fun _ => none⟩
+private def emptyWorld : World Unit := ⟨fun _ => (), fun _ => [], fun _ => [], fun _ => none, fun _ => false⟩
 example : injectOutcome skeleton 8 emptyWorld 4 ⟨1, .ref 0 1⟩ = some .noChannel := by decide
 example : injectOutcome skeleton 8 emptyWorld 4 ⟨2, .ref 0 1⟩ = none := by decide
 example : injectOutcome skeleton 0 emptyWorld 4 ⟨2, .ref 0 1⟩ = some .full := by decide

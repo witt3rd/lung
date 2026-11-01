@@ -98,6 +98,7 @@ inductive SysEvent where
 inductive Event where
   | deliver (e : Envelope)
   | sys (s : SysEvent)
+  | cancel      -- the actor was asked to stop (sticky flag in the world, highest priority)
 
 /-- Total update of a function at one point. -/
 def upd {β : Type} (f : ActorId → β) (k : ActorId) (v : β) : ActorId → β :=
@@ -110,6 +111,7 @@ structure World (S : Type) where
   mail  : ActorId → List Envelope
   sys   : ActorId → List SysEvent
   llm   : ActorId → Option LlmReq
+  cancel : ActorId → Bool   -- sticky: set by a cancel request, cleared when the actor handles it
 
 /-- Soundness: every queued envelope came over a channel the rule allows. -/
 def Sound {S : Type} (t : Topology) (w : World S) : Prop :=
@@ -152,16 +154,24 @@ def llmComplete {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r : Completi
           [match r with | .reply x u => .llmReply x u | .failed f => .llmFailed f]) }
     else w1
 
-/-- Run one actor on its next event (runtime events first, then mail; no-op if both empty). -/
+/-- Run one actor on its next event: a pending cancel first (it must not wait behind queued work
+and cannot be lost to a full queue: it is a flag, not a queue entry), then runtime events, then mail;
+no-op if there is none. -/
 def runOne {S : Type} (step : S → Event → S × List Effect) (t : Topology) (cap : Nat)
     (w : World S) (a : ActorId) : World S :=
   let run (ev : Event) (w1 : World S) : World S :=
     let r := step (w.state a) ev
     r.2.foldl (perform t cap a) { w1 with state := upd w.state a r.1 }
-  match w.sys a, w.mail a with
-  | s :: rest, _ => run (.sys s) { w with sys := upd w.sys a rest }
-  | [], e :: rest => run (.deliver e) { w with mail := upd w.mail a rest }
-  | [], [] => w
+  if w.cancel a = true then run .cancel { w with cancel := upd w.cancel a false }
+  else
+    match w.sys a, w.mail a with
+    | s :: rest, _ => run (.sys s) { w with sys := upd w.sys a rest }
+    | [], e :: rest => run (.deliver e) { w with mail := upd w.mail a rest }
+    | [], [] => w
+
+/-- Ask `a` to stop: sets its sticky cancel flag (idempotent; always succeeds). -/
+def requestCancel {S : Type} (w : World S) (a : ActorId) : World S :=
+  { w with cancel := upd w.cancel a true }
 
 theorem pushRefusal_mail {S : Type} (cap : Nat) (w : World S) (a : ActorId) (s : SysEvent) :
     (pushRefusal cap w a s).mail = w.mail := by
@@ -282,17 +292,20 @@ theorem runOne_sound {S : Type} (step : S → Event → S × List Effect) {t : T
   split
   · apply foldl_perform_sound
     intro b e hb; exact hs b e hb
-  · rename_i e rest hm
-    apply foldl_perform_sound
-    intro b e' hb
-    simp only [upd] at hb
-    by_cases hba : b = a
-    · subst hba
-      simp only [ite_true] at hb
-      exact hs b e' (by rw [hm]; exact List.mem_cons_of_mem _ hb)
-    · simp only [hba, ite_false] at hb
-      exact hs b e' hb
-  · exact hs
+  · split
+    · apply foldl_perform_sound
+      intro b e hb; exact hs b e hb
+    · rename_i e rest hm
+      apply foldl_perform_sound
+      intro b e' hb
+      simp only [upd] at hb
+      by_cases hba : b = a
+      · subst hba
+        simp only [ite_true] at hb
+        exact hs b e' (by rw [hm]; exact List.mem_cons_of_mem _ hb)
+      · simp only [hba, ite_false] at hb
+        exact hs b e' hb
+    · exact hs
 
 /-- The runtime preserves boundedness: no mailbox or queue ever exceeds `cap`. -/
 theorem runOne_bounded {S : Type} (step : S → Event → S × List Effect) {t : Topology}
@@ -300,27 +313,30 @@ theorem runOne_bounded {S : Type} (step : S → Event → S × List Effect) {t :
     Bounded cap (runOne step t cap w a) := by
   unfold runOne
   split
-  · rename_i s rest hs
-    apply foldl_perform_bounded
-    refine ⟨hb.1, fun b => ?_⟩
-    simp only [upd]
-    by_cases hba : b = a
-    · subst hba
-      have := hb.2 b
-      rw [hs] at this
-      simpa using Nat.le_of_succ_le this
-    · simpa [hba] using hb.2 b
-  · rename_i e rest hs hm
-    apply foldl_perform_bounded
-    refine ⟨fun b => ?_, hb.2⟩
-    simp only [upd]
-    by_cases hba : b = a
-    · subst hba
-      have := hb.1 b
-      rw [hm] at this
-      simpa using Nat.le_of_succ_le this
-    · simpa [hba] using hb.1 b
-  · exact hb
+  · apply foldl_perform_bounded
+    exact hb
+  · split
+    · rename_i s rest hs
+      apply foldl_perform_bounded
+      refine ⟨hb.1, fun b => ?_⟩
+      simp only [upd]
+      by_cases hba : b = a
+      · subst hba
+        have := hb.2 b
+        rw [hs] at this
+        simpa using Nat.le_of_succ_le this
+      · simpa [hba] using hb.2 b
+    · rename_i e rest hs hm
+      apply foldl_perform_bounded
+      refine ⟨fun b => ?_, hb.2⟩
+      simp only [upd]
+      by_cases hba : b = a
+      · subst hba
+        have := hb.1 b
+        rw [hm] at this
+        simpa using Nat.le_of_succ_le this
+      · simpa [hba] using hb.1 b
+    · exact hb
 
 theorem llmComplete_mail {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r : Completion) :
     (llmComplete cap w a r).mail = w.mail := by

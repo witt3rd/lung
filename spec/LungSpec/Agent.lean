@@ -31,6 +31,7 @@ structure Agent where
   req      : LlmReq     -- the call in flight (kept so it can be retried)
   admitCap : Nat        -- largest input block this agent admits to its context
   ctx      : List Block -- the context: append-only, every block immutable once added
+  cancelled : Bool      -- a cancel arrived while a call was in flight: no further call; end `interrupted`
   pending  : List Block -- steers: admitted inputs from the commissioner that arrived mid-run,
                         -- delivered at the next turn boundary
   later    : List Block -- follow-ups: admitted inputs from anyone else that arrived mid-run,
@@ -41,7 +42,7 @@ structure Agent where
 def maxAttempts : Nat := 3
 
 def Agent.init (budget reserve admitCap : Nat) (grace : Bool := true) : Agent :=
-  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0⟩, admitCap, [], [], []⟩
+  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0⟩, admitCap, [], false, [], []⟩
 
 /-- A call is allowed while budget remains or the grace call is unspent. -/
 def Agent.canCall (s : Agent) : Bool := decide (0 < s.budget) || s.grace
@@ -121,9 +122,15 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
         else ({ s with later := s.later ++ [.user e.sender e.payload] }, [])
       else (s, [.send e.sender (.failure .oversized)])
     | _ => (s, [.send e.sender (.failure .notAccepting)])
+  | .cancel =>
+    match s.phase with
+    | .idle => ({ s with phase := .failed }, [])          -- never started: take no commission later
+    | .awaitLlm => ({ s with cancelled := true }, [])     -- no further call; end when this one settles
+    | _ => (s, [])
   | .sys (.llmReply x u) =>
     match s.phase with
     | .awaitLlm =>
+      if s.cancelled then (s.charge u).failWith .interrupted s.parent else
       let s2 : Agent := { s.charge u with ctx := (s.charge u).ctx ++ [.assistant x] }
       if s.req.final then ({ s2 with phase := .done }, [.send s.parent x])
       else if s2.wouldStop continues x = true then
@@ -140,7 +147,8 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
   | .sys (.llmFailed f) =>
     match s.phase with
     | .awaitLlm =>
-      if f.cls.retryable && decide (1 < s.attempts) then
+      if s.cancelled then s.failWith .interrupted s.parent
+      else if f.cls.retryable && decide (1 < s.attempts) then
         let r := { s.req with delayMs := retryDelay (maxAttempts - s.attempts) f }
         ({ s with attempts := s.attempts - 1, req := r }, [.callLlm r])
       else s.failWith f.cls.kind s.parent
@@ -168,6 +176,10 @@ theorem step_at_most_one : ((agentStep continues s ev).2).length ≤ 1 := by
     simp only [agentStep]
     repeat' split
     all_goals simp [Agent.issue, Agent.failWith]
+  | cancel =>
+    simp only [agentStep]
+    repeat' split
+    all_goals simp
   | sys se =>
     cases se
     all_goals (simp only [agentStep]; repeat' split)
@@ -210,11 +222,11 @@ def Agent.afterReply (continues : Payload → Bool) (s2 : Agent) (isFinal : Bool
   else Agent.proceed { s2 with ctx := s2.ctx ++ s2.pending, pending := [] }
 
 theorem agentStep_reply (continues : Payload → Bool) (s : Agent) (x : Payload) (u : Nat)
-    (hp : s.phase = .awaitLlm) :
+    (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) :
     agentStep continues s (.sys (.llmReply x u)) =
       Agent.afterReply continues { s.charge u with ctx := (s.charge u).ctx ++ [.assistant x] }
         s.req.final x := by
-  simp only [agentStep, hp]
+  simp only [agentStep, hp, hc]
   rfl
 
 theorem proceed_wf {t : Agent} (hA : t.attempts ≤ maxAttempts)
@@ -263,12 +275,25 @@ theorem step_wf (hw : s.Wf) : (agentStep continues s ev).1.Wf := by
     all_goals (cases hr)
     all_goals (simp only [Agent.Wf, Agent.issue, Agent.failWith, Agent.charge, maxAttempts, Agent.isFinal, Block.admitted])
     all_goals grind
+  | cancel =>
+    rcases hr : agentStep continues s .cancel with ⟨s', effs⟩
+    show s'.Wf
+    simp only [agentStep] at hr
+    repeat' split at hr
+    all_goals (cases hr)
+    all_goals (simp only [Agent.Wf, Agent.failWith, Agent.charge, maxAttempts, Block.admitted])
+    all_goals grind
   | sys se =>
     cases se with
     | refused _ _ _ => simpa [agentStep] using hw0
     | llmReply x u =>
       by_cases hp : s.phase = .awaitLlm
-      · rw [agentStep_reply continues s x u hp]
+      · by_cases hcn : s.cancelled = true
+        · simp only [agentStep, hp, hcn, ite_true, Agent.failWith, Agent.charge]
+          refine ⟨by simpa [hmax] using hw1, by simp, by simp, by simp, ?_⟩
+          simpa [Block.admitted] using hw5
+        have hcn' : s.cancelled = false := by simpa using hcn
+        rw [agentStep_reply continues s x u hp hcn']
         refine afterReply_wf continues _ x (by simp [Agent.charge]; omega) ?_
         intro b hb
         have h5 := hw5 b
@@ -293,6 +318,10 @@ theorem step_spent_le : (agentStep continues s ev).1.spent ≤ s.spent := by
     repeat' split
     all_goals simp only [Agent.spent, Agent.issue, Agent.failWith]
     all_goals grind
+  | cancel =>
+    simp only [agentStep]
+    repeat' split
+    all_goals simp [Agent.spent]
   | sys se =>
     cases se
     all_goals (simp only [agentStep]; repeat' split)
@@ -316,25 +345,25 @@ theorem loop_call_spends {x : Payload} {u : Nat} {r : LlmReq} (hp : s.phase = .a
   all_goals grind
 
 /-- A retry consumes an attempt, not budget. -/
-theorem retry_step (hp : s.phase = .awaitLlm) (f : ProviderFailure) (hr : f.cls.retryable = true)
+theorem retry_step (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) (f : ProviderFailure) (hr : f.cls.retryable = true)
     (ha : 1 < s.attempts) :
     (agentStep continues s (.sys (.llmFailed f))).1.attempts + 1 = s.attempts ∧
     (agentStep continues s (.sys (.llmFailed f))).1.budget = s.budget := by
-  simp [agentStep, hp, hr, ha]; omega
+  simp [agentStep, hp, hc, hr, ha]; omega
 
 /-- On the final call the reply ends the turn; the loop never starts another. -/
-theorem final_reply_done (hp : s.phase = .awaitLlm) (hf : s.req.final = true) (x : Payload) (u : Nat) :
+theorem final_reply_done (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) (hf : s.req.final = true) (x : Payload) (u : Nat) :
     (agentStep continues s (.sys (.llmReply x u))).1.phase = .done ∧
     (agentStep continues s (.sys (.llmReply x u))).2 = [.send s.parent x] := by
-  simp [agentStep, hp, hf]
+  simp [agentStep, hp, hc, hf]
 
 /-- A non-retryable (or exhausted) provider failure ends the turn with exactly the kind the
 closed mapping assigns. -/
-theorem failure_reported (hp : s.phase = .awaitLlm) (f : ProviderFailure)
+theorem failure_reported (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) (f : ProviderFailure)
     (hn : ¬ (f.cls.retryable = true ∧ 1 < s.attempts)) :
     agentStep continues s (.sys (.llmFailed f)) = s.failWith f.cls.kind s.parent := by
   have hn' : ¬ ((f.cls.retryable && decide (1 < s.attempts)) = true) := by simpa using hn
-  simp [agentStep, hp, hn']
+  simp [agentStep, hp, hc, hn']
 
 /-- Backoff never exceeds the longest wait the loop honours (120 s, a rate limit's). -/
 theorem retryDelay_le (i : Nat) (f : ProviderFailure) : retryDelay i f ≤ 120000 := by
@@ -358,6 +387,11 @@ theorem call_only_when_ready {r : LlmReq} (h : Effect.callLlm r ∈ (agentStep c
     all_goals intro h
     all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
     all_goals exact ⟨by grind, e, rfl⟩
+  | cancel =>
+    left
+    simp only [agentStep] at h
+    repeat' split at h
+    all_goals simp at h
   | sys se =>
     right
     cases se with
@@ -389,6 +423,10 @@ theorem call_sets_await {r : LlmReq} (h : Effect.callLlm r ∈ (agentStep contin
     all_goals intro h
     all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
     all_goals (simp [Agent.issue]; try grind)
+  | cancel =>
+    simp only [agentStep]
+    repeat' split
+    all_goals (intro h; simp at h)
   | sys se =>
     cases se
     all_goals (simp only [agentStep]; repeat' split)
@@ -403,6 +441,7 @@ theorem terminal_absorbing (h : s.phase = .done ∨ s.phase = .failed) :
   rcases h with h | h <;>
   · cases ev with
     | deliver e => simp [agentStep, h]
+    | cancel => simp [agentStep, h]
     | sys se => cases se <;> simp [agentStep, h]
 
 /-- The agent addresses its commissioner, or tells a sender its input was not accepted. -/
@@ -417,6 +456,10 @@ theorem sends_only_to_parent_or_sender {to : ActorId} {p : Payload}
     all_goals intro h
     all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
     all_goals simp_all [Agent.failWith]
+  | cancel =>
+    simp only [agentStep]
+    repeat' split
+    all_goals (intro h; simp at h)
   | sys se =>
     cases se
     all_goals (simp only [agentStep]; repeat' split)
@@ -432,6 +475,10 @@ theorem step_ctx_extends : s.ctx <+: (agentStep continues s ev).1.ctx := by
     simp only [agentStep]
     repeat' split
     all_goals simp [Agent.issue, Agent.failWith]
+  | cancel =>
+    simp only [agentStep]
+    repeat' split
+    all_goals simp
   | sys se =>
     cases se
     all_goals (simp only [agentStep]; repeat' split)
@@ -455,6 +502,10 @@ theorem request_extends (hw : s.Wf) (hp : s.phase = .awaitLlm) {r : LlmReq}
     all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
     all_goals first | (simp at h; done) | skip
     all_goals grind
+  | cancel =>
+    simp only [agentStep]
+    repeat' split
+    all_goals (intro h; simp at h)
   | sys se =>
     cases se
     all_goals (simp only [agentStep]; repeat' split)
@@ -485,10 +536,57 @@ theorem pending_kept {b : Block} (hb : b ∈ s.pending ∨ b ∈ s.later) :
     simp only [agentStep]
     repeat' split
     all_goals (simp [Agent.issue, Agent.failWith, hb]; try grind)
+  | cancel =>
+    simp only [agentStep]
+    repeat' split
+    all_goals (simp [Agent.failWith, hb]; try grind)
   | sys se =>
     cases se
     all_goals (simp only [agentStep, Agent.charge]; repeat' split)
     all_goals (simp [Agent.issue, Agent.failWith, hb]; try grind)
+
+/-- A cancel never emits an effect and never moves an agent into or out of `awaitLlm`: an idle agent
+is closed (it will take no commission), an awaiting agent is marked and stays awaiting. -/
+theorem cancel_step :
+    (agentStep continues s .cancel).2 = [] ∧
+    ((s.phase = .awaitLlm → (agentStep continues s .cancel).1.phase = .awaitLlm) ∧
+     (s.phase ≠ .awaitLlm → (agentStep continues s .cancel).1.phase ≠ .awaitLlm)) := by
+  simp only [agentStep]
+  repeat' split
+  all_goals simp_all
+
+/-- Once cancelled, a call in flight is the last: its outcome never starts another. -/
+theorem cancelled_issues_no_call (hp : s.phase = .awaitLlm) (hc : s.cancelled = true) {r : LlmReq} :
+    Effect.callLlm r ∉ (agentStep continues s ev).2 := by
+  cases ev with
+  | deliver e =>
+    simp only [agentStep, hp]
+    repeat' split
+    all_goals simp
+  | cancel => simp [agentStep, hp]
+  | sys se =>
+    cases se with
+    | refused _ _ _ => simp [agentStep]
+    | llmReply x u => simp [agentStep, hp, hc, Agent.failWith]
+    | llmFailed f => simp [agentStep, hp, hc, Agent.failWith]
+
+/-- A cancelled agent ends with `interrupted`, reported to its commissioner, whatever the call
+returns (reply, failure, or the substrate's abort). -/
+theorem cancelled_reports_interrupted (hp : s.phase = .awaitLlm) (hc : s.cancelled = true)
+    (x : Payload) (u : Nat) :
+    agentStep continues s (.sys (.llmReply x u)) = (s.charge u).failWith .interrupted s.parent := by
+  simp [agentStep, hp, hc]
+
+theorem cancelled_failed_reports_interrupted (hp : s.phase = .awaitLlm) (hc : s.cancelled = true)
+    (f : ProviderFailure) :
+    agentStep continues s (.sys (.llmFailed f)) = s.failWith .interrupted s.parent := by
+  simp [agentStep, hp, hc]
+
+/-- Cancelling twice is the same as cancelling once. -/
+theorem cancel_idempotent :
+    (agentStep continues (agentStep continues s .cancel).1 .cancel).1 =
+      (agentStep continues s .cancel).1 := by
+  rcases hph : s.phase with _ | _ | _ | _ <;> simp [agentStep, hph]
 
 end
 

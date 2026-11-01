@@ -11,16 +11,16 @@ specification.
 -/
 namespace LungSpec
 
-/-- No actor below `n` has queued work. -/
+/-- No actor below `n` has queued work (events, messages, or a pending cancel). -/
 def Quiescent {S : Type} (n : Nat) (w : World S) : Prop :=
-  ∀ a, a < n → w.sys a = [] ∧ w.mail a = []
+  ∀ a, a < n → w.sys a = [] ∧ w.mail a = [] ∧ w.cancel a = false
 
 /-- Decidable form, used by the runtime to assert the policy before it blocks. -/
 def quiescentB {S : Type} (n : Nat) (w : World S) : Bool :=
-  (List.range n).all fun a => (w.sys a).isEmpty && (w.mail a).isEmpty
+  (List.range n).all fun a => (w.sys a).isEmpty && (w.mail a).isEmpty && !(w.cancel a)
 
 theorem quiescentB_iff {S : Type} (n : Nat) (w : World S) : quiescentB n w = true ↔ Quiescent n w := by
-  simp [quiescentB, Quiescent, List.all_eq_true, List.isEmpty_iff]
+  simp [quiescentB, Quiescent, List.all_eq_true, List.isEmpty_iff, and_assoc]
 
 /-- An action that blocks on the outside world and then feeds its result in. -/
 def Action.blocking : Action → Prop
@@ -49,7 +49,7 @@ theorem wellScheduled_append {S : Type} (step : S → Event → S × List Effect
 
 /-- The first actor below `n` with queued work. -/
 def readyActor {S : Type} (n : Nat) (w : World S) : Option ActorId :=
-  (List.range n).find? fun a => !((w.sys a).isEmpty && (w.mail a).isEmpty)
+  (List.range n).find? fun a => !((w.sys a).isEmpty && (w.mail a).isEmpty && !(w.cancel a))
 
 /-- Run ready actors (lowest id first) until none is ready or the fuel is spent. Returns the
 journal actions it performed and the resulting world. -/
@@ -93,7 +93,8 @@ theorem drain_quiescent {S : Type} (step : S → Event → S × List Effect) (t 
       intro a ha
       simp only [readyActor, List.find?_eq_none] at hnone
       have := hnone a (List.mem_range.mpr ha)
-      simpa using this
+      simp only [Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff] at this
+      simp_all
     · rename_i a ha
       rcases ih (runOne step t cap w a) with h | h
       · left; exact h
