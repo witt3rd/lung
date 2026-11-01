@@ -172,6 +172,8 @@ def main (args : List String) : IO UInt32 := do
   let mut cancelled := false
   let followUp := (← IO.getEnv "LUNG_FOLLOWUP")   -- sent by sibling 4: a follow-up, not a steer
   let mut prevCtx : List Block := []
+  let mut prevEpoch : Nat := 0
+  let mut breaks : Nat := 0   -- explicit cache breaks (epoch bumps) this run
   if recovering then
     -- settle every call the crash left in flight (journaled, so recovery is replayable)
     let acts := LungSpec.settleActions nActors (rt.abs default)
@@ -200,6 +202,12 @@ def main (args : List String) : IO UInt32 := do
         let st ← store.get
         let extends_ := prevCtx.isPrefixOf req.context
         IO.eprintln s!"[agent {a}] request: {req.context.length} blocks, ~{ctxSize req.context} tokens (limit {limit}), epoch {req.epoch}, extends previous: {extends_}{if req.final then " [final]" else ""}"
+        -- spec `request_extends_or_break`: a request that does not extend the last must carry a higher epoch
+        if !extends_ && !(req.epoch > prevEpoch) && prevCtx.length > 0 then
+          IO.eprintln s!"[agent {a}] SPEC VIOLATION: silent cache break"
+          return 70
+        if req.epoch > prevEpoch then breaks := breaks + 1
+        prevEpoch := req.epoch
         prevCtx := req.context
         -- a message arriving mid-run is buffered, never lost
         if steerPending then
