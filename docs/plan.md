@@ -22,10 +22,9 @@ no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement;
    replay of any valid prefix of the file is a valid journal.* (prime-agent)
 
 ## S2 — Scheduling and input model
-5. **Doorbell scheduler:** one execution per actor, coalesced wakes with widest scope, interrupt claims earlier wakes.
-   *No wake is lost; at most one execution per actor.* (opencode)
-6. **Inbox semantics:** trigger vs queue-only mail, steer precedence, preemption of an in-flight call, controls through the inbox.
-7. **Cancellation:** sticky cancel flag checked first; abort of the in-flight HTTP call; acknowledge now, settle later;
+5. ~~**Scheduler:**~~ **Done for the single-threaded core** (`Schedule.lean`: `Quiescent`, `WellScheduled` (quiescent at every blocking completion), `drain` with `drain_replay`, `drain_quiescent`, `drain_wellScheduled`; the driver runs ready actors to quiescence before it ever blocks and asserts it). The concurrent **doorbell** (coalesced wakes, widest scope, interrupt claims earlier wakes) belongs with worker threads / `io_uring` in S8. (opencode)
+6. ~~**Inbox semantics:**~~ **Done**: input mid-run is a **steer** (from the commissioner: buffered, delivered all at the next turn boundary, keeps the loop going) or a **follow-up** (from anyone else: buffered, delivered only when the agent would stop); steers take precedence; an idle agent's first input is the commission (trigger); nothing is lost (`pending_kept`, `deliver_accounted`). **Ruled:** a steer does *not* preempt the in-flight call (it waits, as opencode; preemption can be added later). Controls through the inbox remain with cancellation.
+7. **Cancellation (next):** design: a cancel is a runtime event with a reserved queue slot (like the completion) so it cannot be lost to a full queue; while awaiting it sets a flag so no further call is issued and the agent ends `interrupted` when the call settles; the HTTP call is aborted by the substrate and settled as `interrupted`; idle agents refuse later commissions. Needs the reserve rule in `pushRefusal` widened by one slot and `Live` re-proved. sticky cancel flag checked first; abort of the in-flight HTTP call; acknowledge now, settle later;
    a parked interrupt is delivered when its request starts. *No lost interrupt; Live preserved.* (all)
 
 ## S3 — Context economy (decision 0002; precedes the tool runtime)
@@ -86,5 +85,5 @@ no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement;
 ## Open decisions (need a ruling before the stage that depends on them)
 - Failed compaction: fail the step or preserve the turn (S4-16).
 - ~~In-flight call at recovery~~ **Ruled (2026-11):** fail as `interrupted`, not retried (the provider may have billed it); the commissioner decides whether to commission again. Re-issue stays possible later for calls known not to be billed per attempt.
-- Whether a steer preempts the in-flight call (codex) or waits for it (opencode, current lung) (S2-6).
+- ~~Whether a steer preempts the in-flight call~~ **Ruled (2026-11):** waits for it; revisit with `io_uring` abort.
 - Whether tools run in a language runtime (prime-agent) or as typed functions (S3-14).

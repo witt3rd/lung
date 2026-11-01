@@ -27,9 +27,9 @@ def step (b : Beh) (ev : Event) : Beh × List Effect :=
 /-- 0 principal, 1 chief, 2 steward, 3 crew (all under the steward). -/
 def topo : Topology where
   role a := match a with
-    | 0 => some .principal | 1 => some .chief | 2 => some .steward | 3 => some .crew | _ => none
+    | 0 => some .principal | 1 => some .chief | 2 => some .steward | 3 => some .crew | 4 => some .crew | _ => none
   parent a := match a with
-    | 1 => some 0 | 2 => some 1 | 3 => some 2 | _ => none
+    | 1 => some 0 | 2 => some 1 | 3 => some 2 | 4 => some 2 | _ => none
 
 /-- Rough token estimate (bytes / 3, deliberately high; rung's rule). Fixed at admission. -/
 def estimateTokens (text : String) : Nat := (text.utf8ByteSize + 2) / 3
@@ -62,10 +62,10 @@ def parseCache (resp : String) : Option (Nat × Nat) := do
   pure (pt, ct)
 
 def cap : Nat := 8
-def nActors : Nat := 4
+def nActors : Nat := 5
 
 def initRt : Lung.Rt Beh :=
-  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000 4000)],
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000 4000), .sink none],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none }
 
@@ -148,6 +148,7 @@ def main (args : List String) : IO UInt32 := do
   -- commission: steward (2) -> agent (3)
   let steer := (← IO.getEnv "LUNG_STEER")
   let mut steerPending := steer.isSome
+  let followUp := (← IO.getEnv "LUNG_FOLLOWUP")   -- sent by sibling 4: a follow-up, not a steer
   let mut prevCtx : List Block := []
   if recovering then
     -- settle every call the crash left in flight (journaled, so recovery is replayable)
@@ -156,11 +157,17 @@ def main (args : List String) : IO UInt32 := do
     for x in acts do rt ← exec x rt
   else
     rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
-  for _ in [0:100] do
-    for a in [0:nActors] do
-      -- only schedule an actor that has work (no-op runs are not journaled)
-      if (rt.sys.getD a []).isEmpty && (rt.mail.getD a []).isEmpty then continue
-      rt ← exec (.run a) rt
+  for _ in [0:1000] do
+    -- scheduling policy (Schedule.lean): never block with ready work. Run ready actors until the
+    -- world is quiescent, then (and only then) wait on the outside world for one call.
+    let mut ready := true
+    while ready do
+      match LungSpec.readyActor nActors (rt.abs default) with
+      | some a => rt ← exec (.run a) rt
+      | none => ready := false
+    let inflight := (List.range nActors).find? fun a => (rt.llm.getD a none).isSome
+    if inflight.isNone then break
+    for a in inflight.toList do
       match rt.llm.getD a none with
       | none => pure ()
       | some req =>
@@ -177,6 +184,10 @@ def main (args : List String) : IO UInt32 := do
           steerPending := false
           rt ← exec (.inject a ⟨2, ← put (steer.getD "")⟩) rt
           rt ← exec (.run a) rt   -- the agent takes the message into its pending buffer while the call is out
+        if let some fu := followUp then
+          if prevCtx.length ≤ 1 then
+            rt ← exec (.inject a ⟨4, ← put fu⟩) rt
+            rt ← exec (.run a) rt
         let msgs : Array (String × String) := req.context.toArray.map fun
           | .user _ (.ref h _) => ("user", st[h]!)
           | .user _ (.failure k) => ("user", s!"[{repr k}]")
@@ -204,5 +215,7 @@ def main (args : List String) : IO UInt32 := do
               if let some (pt, ct) := parseCache body then
                 IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"
               pure (.reply (← put text) cost)
+        unless LungSpec.quiescentB nActors (rt.abs default) do
+          throw (IO.userError "scheduling violation: blocking completion with ready work")
         rt ← exec (.complete a r) rt
   report rt (← store.get)

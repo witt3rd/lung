@@ -31,14 +31,17 @@ structure Agent where
   req      : LlmReq     -- the call in flight (kept so it can be retried)
   admitCap : Nat        -- largest input block this agent admits to its context
   ctx      : List Block -- the context: append-only, every block immutable once added
-  pending  : List Block -- admitted inputs that arrived mid-run, delivered at the next turn boundary
+  pending  : List Block -- steers: admitted inputs from the commissioner that arrived mid-run,
+                        -- delivered at the next turn boundary
+  later    : List Block -- follow-ups: admitted inputs from anyone else that arrived mid-run,
+                        -- delivered only when the agent would otherwise stop
   deriving Repr
 
 /-- rung's `DEFAULT_MAX_ATTEMPTS`. -/
 def maxAttempts : Nat := 3
 
 def Agent.init (budget reserve admitCap : Nat) (grace : Bool := true) : Agent :=
-  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0⟩, admitCap, [], []⟩
+  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0⟩, admitCap, [], [], []⟩
 
 /-- A call is allowed while budget remains or the grace call is unspent. -/
 def Agent.canCall (s : Agent) : Bool := decide (0 < s.budget) || s.grace
@@ -60,6 +63,11 @@ def Agent.issue (s : Agent) : Agent × List Effect :=
 /-- Charge a reply: at least one unit, whatever it reported, so budget strictly falls. -/
 def Agent.charge (s : Agent) (usage : Nat) : Agent :=
   { s with budget := s.budget - max 1 usage }
+
+/-- The model would stop and no steer is waiting. (A named predicate: keeps proofs about the
+step from unfolding a compound boolean.) -/
+def Agent.wouldStop (s : Agent) (continues : Payload → Bool) (x : Payload) : Bool :=
+  !continues x && s.pending.isEmpty
 
 /-- Stop with a failure report to `to`. -/
 def Agent.failWith (s : Agent) (k : FailureKind) (to : ActorId) : Agent × List Effect :=
@@ -92,9 +100,11 @@ def retryDelay (attemptIdx : Nat) (f : ProviderFailure) : Nat :=
 
 /-- `continues x` : does reply `x` ask for another model call (e.g. a tool round-trip)?
 
-Input that arrives while a call is in flight is **buffered** (`pending`) and delivered at the next
-turn boundary; it is never dropped. When the model would stop but input is waiting, the loop
-continues with that input instead of stopping. -/
+Input that arrives while a call is in flight is **buffered**, never dropped, in one of two classes
+chosen by who sent it: from the commissioner it is a **steer** (`pending`: delivered, all of it, at
+the next turn boundary, and it keeps the loop going if the model would stop); from anyone else it is a
+**follow-up** (`later`: delivered, all of it, only when the agent would otherwise stop). Steers take
+precedence over follow-ups. -/
 def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × List Effect
   | .deliver e =>
     match s.phase with
@@ -106,7 +116,9 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
       else s0.failWith .oversized e.sender
     | .awaitLlm =>
       if e.payload.size ≤ s.admitCap then
-        ({ s with pending := s.pending ++ [.user e.sender e.payload] }, [])
+        if e.sender = s.parent then
+          ({ s with pending := s.pending ++ [.user e.sender e.payload] }, [])
+        else ({ s with later := s.later ++ [.user e.sender e.payload] }, [])
       else (s, [.send e.sender (.failure .oversized)])
     | _ => (s, [.send e.sender (.failure .notAccepting)])
   | .sys (.llmReply x u) =>
@@ -114,8 +126,14 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
     | .awaitLlm =>
       let s2 : Agent := { s.charge u with ctx := (s.charge u).ctx ++ [.assistant x] }
       if s.req.final then ({ s2 with phase := .done }, [.send s.parent x])
-      else if !continues x && s2.pending.isEmpty then ({ s2 with phase := .done }, [.send s.parent x])
+      else if s2.wouldStop continues x = true then
+        if s2.later.isEmpty then ({ s2 with phase := .done }, [.send s.parent x])
+        else
+          -- would stop, no steers: deliver the follow-ups
+          let s3 : Agent := { s2 with ctx := s2.ctx ++ s2.later, later := [] }
+          if s3.canCall then s3.issue else s3.failWith .budgetExhausted s.parent
       else
+        -- the model asked to continue, or steers are waiting: deliver the steers
         let s3 : Agent := { s2 with ctx := s2.ctx ++ s2.pending, pending := [] }
         if s3.canCall then s3.issue else s3.failWith .budgetExhausted s.parent
     | _ => (s, [])
@@ -162,36 +180,110 @@ def Agent.Wf (s : Agent) : Prop :=
   s.attempts ≤ maxAttempts ∧ (s.phase = .awaitLlm → 1 ≤ s.attempts) ∧
   (s.phase = .awaitLlm → s.req.final = false → s.reserve < s.budget) ∧
   (s.phase = .awaitLlm → s.req.context <+: s.ctx) ∧
-  (∀ b ∈ s.ctx ++ s.pending, b.admitted s.admitCap)
+  (∀ b ∈ s.ctx ++ s.pending ++ s.later, b.admitted s.admitCap)
 
 theorem Agent.init_wf (budget reserve admitCap : Nat) (grace : Bool) :
     (Agent.init budget reserve admitCap grace).Wf := by
   simp [Agent.Wf, Agent.init]
 
-theorem issue_wf {t : Agent} (h : ∀ b ∈ t.ctx ++ t.pending, b.admitted t.admitCap) : t.issue.1.Wf := by
+theorem issue_wf {t : Agent} (h : ∀ b ∈ t.ctx ++ t.pending ++ t.later, b.admitted t.admitCap) :
+    t.issue.1.Wf := by
   simp only [Agent.issue, Agent.Wf, maxAttempts, Agent.isFinal]
   refine ⟨by omega, by omega, ?_, by simp, h⟩
   intro _ hf
   simp only [decide_eq_false_iff_not] at hf
   omega
 
+/-- Continue the loop from `s3`: start the next call, or stop because the budget is spent. -/
+def Agent.proceed (s3 : Agent) : Agent × List Effect :=
+  if s3.canCall then s3.issue else s3.failWith .budgetExhausted s3.parent
+
+/-- What the loop does with a reply: end (final call, nothing waiting), or deliver buffered input
+and continue. `s2` already has the reply charged and appended to its context. (`agentStep`'s
+reply branch is exactly this; see `agentStep_reply`.) -/
+def Agent.afterReply (continues : Payload → Bool) (s2 : Agent) (isFinal : Bool) (x : Payload) :
+    Agent × List Effect :=
+  if isFinal then ({ s2 with phase := .done }, [.send s2.parent x])
+  else if s2.wouldStop continues x = true then
+    if s2.later.isEmpty then ({ s2 with phase := .done }, [.send s2.parent x])
+    else Agent.proceed { s2 with ctx := s2.ctx ++ s2.later, later := [] }
+  else Agent.proceed { s2 with ctx := s2.ctx ++ s2.pending, pending := [] }
+
+theorem agentStep_reply (continues : Payload → Bool) (s : Agent) (x : Payload) (u : Nat)
+    (hp : s.phase = .awaitLlm) :
+    agentStep continues s (.sys (.llmReply x u)) =
+      Agent.afterReply continues { s.charge u with ctx := (s.charge u).ctx ++ [.assistant x] }
+        s.req.final x := by
+  simp only [agentStep, hp]
+  rfl
+
+theorem proceed_wf {t : Agent} (hA : t.attempts ≤ maxAttempts)
+    (h : ∀ b ∈ t.ctx ++ t.pending ++ t.later, b.admitted t.admitCap) :
+    t.proceed.1.Wf := by
+  unfold Agent.proceed
+  split
+  · exact issue_wf h
+  · simp only [Agent.failWith, Agent.Wf]
+    exact ⟨hA, by simp, by simp, by simp, h⟩
+
+theorem afterReply_wf (continues : Payload → Bool) {s2 : Agent} (isFinal : Bool) (x : Payload)
+    (hA : s2.attempts ≤ maxAttempts)
+    (h : ∀ b ∈ s2.ctx ++ s2.pending ++ s2.later, b.admitted s2.admitCap) :
+    (Agent.afterReply continues s2 isFinal x).1.Wf := by
+  unfold Agent.afterReply
+  split
+  · exact ⟨hA, by simp, by simp, by simp, h⟩
+  · split
+    · split
+      · exact ⟨hA, by simp, by simp, by simp, h⟩
+      · refine proceed_wf hA ?_
+        intro b hb
+        apply h
+        simp only [List.mem_append] at hb ⊢
+        grind
+    · refine proceed_wf hA ?_
+      intro b hb
+      apply h
+      simp only [List.mem_append] at hb ⊢
+      grind
+
 /-- The invariant holds across any step. -/
 theorem step_wf (hw : s.Wf) : (agentStep continues s ev).1.Wf := by
+  have hw0 := hw
   obtain ⟨hw1, hw2, hw3, hw4, hw5⟩ := hw
   have hmax : maxAttempts = 3 := rfl
   simp only [Block.admitted] at hw5
   simp only [hmax] at hw1
   cases ev with
   | deliver e =>
-    simp only [agentStep]
-    repeat' split
-    all_goals (simp_all [Agent.Wf, Agent.issue, Agent.failWith, maxAttempts, Agent.isFinal, Block.admitted])
-    all_goals grind
-  | sys se =>
-    cases se
-    all_goals (simp only [agentStep]; repeat' split)
+    rcases hr : agentStep continues s (.deliver e) with ⟨s', effs⟩
+    show s'.Wf
+    simp only [agentStep] at hr
+    repeat' split at hr
+    all_goals (cases hr)
     all_goals (simp only [Agent.Wf, Agent.issue, Agent.failWith, Agent.charge, maxAttempts, Agent.isFinal, Block.admitted])
     all_goals grind
+  | sys se =>
+    cases se with
+    | refused _ _ _ => simpa [agentStep] using hw0
+    | llmReply x u =>
+      by_cases hp : s.phase = .awaitLlm
+      · rw [agentStep_reply continues s x u hp]
+        refine afterReply_wf continues _ x (by simp [Agent.charge]; omega) ?_
+        intro b hb
+        have h5 := hw5 b
+        simp only [List.mem_append] at h5
+        simp only [Agent.charge, List.mem_append, List.mem_singleton, Block.admitted] at hb ⊢
+        grind
+      · simpa [agentStep, hp] using hw0
+    | llmFailed f =>
+      rcases hr : agentStep continues s (.sys (.llmFailed f)) with ⟨s', effs⟩
+      show s'.Wf
+      simp only [agentStep] at hr
+      repeat' split at hr
+      all_goals (cases hr)
+      all_goals (simp only [Agent.Wf, Agent.issue, Agent.failWith, Agent.charge, maxAttempts, Agent.isFinal, Block.admitted])
+      all_goals grind
 
 /-- Spending never increases. -/
 theorem step_spent_le : (agentStep continues s ev).1.spent ≤ s.spent := by
@@ -377,24 +469,26 @@ is explicitly refused to its sender with a typed reason. -/
 theorem deliver_accounted (e : Envelope) :
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.ctx ∨
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.pending ∨
+    Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.later ∨
     Effect.send e.sender (.failure .oversized) ∈ (agentStep continues s (.deliver e)).2 ∨
     Effect.send e.sender (.failure .notAccepting) ∈ (agentStep continues s (.deliver e)).2 := by
   simp only [agentStep]
   repeat' split
   all_goals simp [Agent.issue, Agent.failWith]
 
-/-- Buffered input is never discarded: it moves to the context or stays pending. -/
-theorem pending_kept {b : Block} (hb : b ∈ s.pending) :
-    b ∈ (agentStep continues s ev).1.ctx ∨ b ∈ (agentStep continues s ev).1.pending := by
+/-- Buffered input is never discarded: it moves to the context or stays buffered. -/
+theorem pending_kept {b : Block} (hb : b ∈ s.pending ∨ b ∈ s.later) :
+    b ∈ (agentStep continues s ev).1.ctx ∨ b ∈ (agentStep continues s ev).1.pending ∨
+      b ∈ (agentStep continues s ev).1.later := by
   cases ev with
   | deliver e =>
     simp only [agentStep]
     repeat' split
-    all_goals simp [Agent.issue, Agent.failWith, hb]
+    all_goals (simp [Agent.issue, Agent.failWith, hb]; try grind)
   | sys se =>
     cases se
-    all_goals (simp only [agentStep]; repeat' split)
-    all_goals simp [Agent.issue, Agent.failWith, Agent.charge, hb]
+    all_goals (simp only [agentStep, Agent.charge]; repeat' split)
+    all_goals (simp [Agent.issue, Agent.failWith, hb]; try grind)
 
 end
 
