@@ -6,8 +6,8 @@ Architecture: `~/donald-azkg/lean4c.md`. Review/CI model: `~/donald-azkg/lean4c-
 Integration: `~/donald-azkg/trunk-based-dev.md`. This file is the operative summary.
 
 ## Status
-Greenfield; no toolchain yet (`lean`/`lake` not installed — install via elan, pin in `lean-toolchain`).
-Open first tasks (see 0001 staging): toolchain + `lakefile.toml`, Tier 1 gate, walking-skeleton stub agent with bytes/agent measurement, then the loop spec.
+Greenfield. Toolchain: Lean 4.35.0 pinned in `mise.toml` (release tarball via mise; no elan) and `lean-toolchain`. Run gates with `mise exec -- scripts/tier1.sh`.
+Done: toolchain, `lakefile.toml`, Tier 1 gate (`scripts/tier1.sh`). Next (0001 staging): walking-skeleton stub agent with bytes/agent measurement, then the loop spec.
 
 ## Topology
 **Topology A** (ephemeral branch + merge queue) until throughput exceeds ~60 commits/day

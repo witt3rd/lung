@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Tier 1 (pre-landing gate, target < 60 s): incremental build, zero warnings,
+# no forbidden tokens, spec lock respected. Run from the repo root.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# 1. Forbidden constructs anywhere in Lean sources (AGENTS.md "spec lock").
+#    Comments are allowed to mention them only on lines marked `-- tier1-allow`.
+bad=$(grep -rnE '\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\b' \
+        --include='*.lean' spec impl | grep -v 'tier1-allow' || true)
+if [ -n "$bad" ]; then
+  echo "tier1: forbidden construct(s):" >&2; echo "$bad" >&2; exit 1
+fi
+
+# 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
+lake build
+
+echo "tier1: ok"
