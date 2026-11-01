@@ -1,6 +1,7 @@
 import Lung.Runtime
 import Lung.JournalIO
 import Lung.Durable
+import Lung.Admission
 import Lung.Http
 import Lean.Data.Json
 /-! `lung-agent "prompt"`: the first real LLM call through the verified loop.
@@ -65,8 +66,8 @@ def parseCache (resp : String) : Option (Nat × Nat) := do
 def cap : Nat := 8
 def nActors : Nat := 5
 
-def initRt : Lung.Rt Beh :=
-  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000 4000), .sink none],
+def initRt (limit : Nat) : Lung.Rt Beh :=
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000 4000 limit), .sink none],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none, cancel := Array.replicate nActors false }
 
@@ -77,13 +78,13 @@ def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
   | _ => do IO.eprintln "no report received"; return 1
 
 /-- Rebuild the world from a journal alone (crash recovery). -/
-def recover (path : String) : IO UInt32 := do
+def recover (limit : Nat) (path : String) : IO UInt32 := do
   let loaded ← Lung.loadJournal path
   if loaded.tornBytes > 0 then
     IO.eprintln s!"[recover] ignoring a torn tail of {loaded.tornBytes} bytes"
   let entries := loaded.entries
   let mut store : Array String := #[]
-  let mut rt := initRt
+  let mut rt := initRt limit
   let mut n := 0
   for e in entries do
     match e with
@@ -98,9 +99,9 @@ def recover (path : String) : IO UInt32 := do
   report rt store
 
 /-- Rebuild store and runtime from a journal's entries. -/
-def rebuild (entries : Array Lung.Entry) : IO (Array String × Lung.Rt Beh) := do
+def rebuild (limit : Nat) (entries : Array Lung.Entry) : IO (Array String × Lung.Rt Beh) := do
   let mut store : Array String := #[]
-  let mut rt := initRt
+  let mut rt := initRt limit
   for e in entries do
     match e with
     | .put h t =>
@@ -111,9 +112,28 @@ def rebuild (entries : Array Lung.Entry) : IO (Array String × Lung.Rt Beh) := d
       rt := Lung.applyAction step topo cap rt x
   return (store, rt)
 
+/-- `--intake FILE CAP`: show what admission keeps of a file, and check the properties the spec proves. -/
+def admitDemo (file : String) (cap : Nat) : IO UInt32 := do
+  let text ← IO.FS.readFile file
+  let (shown, cut) := Lung.admitText cap 7 text
+  IO.println s!"content: {text.length} chars (~{Lung.estimateTokens text} tokens); cap {cap} chars; truncated: {cut}"
+  IO.println s!"admitted: {shown.length} chars (~{Lung.estimateTokens shown} tokens)"
+  IO.println "----- what the model sees -----"
+  IO.println ((shown.take 600).toString ++ (if shown.length > 600 then "\n[... demo output clipped ...]" else ""))
+  IO.println "----- checks -----"
+  let kept := (LungSpec.intake cap text.toList).kept
+  IO.println s!"kept <= cap: {decide (kept.length ≤ cap)}"
+  IO.println s!"re-admitting the kept units changes nothing: {decide ((LungSpec.intake cap kept).kept = kept)}"
+  let pgs := Lung.pageList text (max 1 cap)
+  IO.println s!"{pgs.length} pages of <= {cap} chars reassemble the original: {decide (String.join pgs = text)}"
+  return 0
+
 def main (args : List String) : IO UInt32 := do
+  let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
+  if args.head? == some "--intake" then
+    return ← admitDemo (args.getD 1 "") ((args.getD 2 "2000").toNat!)
   if args.head? == some "--replay" then
-    return ← recover (args.getD 1 "lung.journal")
+    return ← recover limit (args.getD 1 "lung.journal")
   let recovering := args.head? == some "--recover"
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
@@ -131,7 +151,7 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"[recover] dropping a torn tail of {loaded.tornBytes} bytes"
           Lung.journalTruncate jpath loaded.goodBytes.toUInt64
         chain.set loaded.chain
-        let (st, r) ← rebuild loaded.entries
+        let (st, r) ← rebuild limit loaded.entries
         pure (some (st, r))
     else do IO.FS.writeFile jpath ""; pure none
   let store ← IO.mkRef ((recovered.map (·.1)).getD #[])
@@ -140,7 +160,7 @@ def main (args : List String) : IO UInt32 := do
   let put (s : String) : IO Payload := do
     let h ← store.modifyGet fun a => (a.size, a.push s)
     log (.put h s); pure (.ref h (estimateTokens s))
-  let mut rt := (recovered.map (·.2)).getD initRt
+  let mut rt := (recovered.map (·.2)).getD (initRt limit)
   let exec (x : Action) (rt : Lung.Rt Beh) : IO (Lung.Rt Beh) := do
     if let .inject a e := x then
       if let some why := LungSpec.injectOutcome topo cap (rt.abs default) a e then
@@ -179,7 +199,7 @@ def main (args : List String) : IO UInt32 := do
         -- cache coherence (decision 0002): each request must extend the previous one
         let st ← store.get
         let extends_ := prevCtx.isPrefixOf req.context
-        IO.eprintln s!"[agent {a}] request: {req.context.length} blocks, ~{(req.context.map Block.size).foldl (· + ·) 0} tokens, extends previous: {extends_}{if req.final then " [final]" else ""}"
+        IO.eprintln s!"[agent {a}] request: {req.context.length} blocks, ~{ctxSize req.context} tokens (limit {limit}), epoch {req.epoch}, extends previous: {extends_}{if req.final then " [final]" else ""}"
         prevCtx := req.context
         -- a message arriving mid-run is buffered, never lost
         if steerPending then
@@ -201,11 +221,18 @@ def main (args : List String) : IO UInt32 := do
             IO.eprintln s!"[agent {a}] call aborted by the runtime; settled as interrupted"
             rt ← exec (.complete a (.failed ⟨.interrupted, none⟩)) rt
             continue
+        -- the spec's `issue_request_fits_or_stuck`: elision did all it could and it still does not fit
+        if ctxSize req.context > limit then
+          IO.eprintln s!"[agent {a}] request does not fit the prompt limit even after elision; not sent (overflow)"
+          rt ← exec (.complete a (.failed ⟨.overflow, none⟩)) rt
+          continue
         let msgs : Array (String × String) := req.context.toArray.map fun
           | .user _ (.ref h _) => ("user", st[h]!)
           | .user _ (.failure k) => ("user", s!"[{repr k}]")
           | .assistant (.ref h _) => ("assistant", st[h]!)
           | .assistant (.failure k) => ("assistant", s!"[{repr k}]")
+          | .elided true => ("user", "[earlier input elided to save context; the full text is in the journal]")
+          | .elided false => ("assistant", "[earlier reply elided to save context]")
         -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
         if req.delayMs > 0 then
           let j ← IO.rand 80 120

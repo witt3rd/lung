@@ -88,3 +88,15 @@ no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement;
 - ~~In-flight call at recovery~~ **Ruled (2026-11):** fail as `interrupted`, not retried (the provider may have billed it); the commissioner decides whether to commission again. Re-issue stays possible later for calls known not to be billed per attempt.
 - ~~Whether a steer preempts the in-flight call~~ **Ruled (2026-11):** waits for it; revisit with `io_uring` abort.
 - Whether tools run in a language runtime (prime-agent) or as typed functions (S3-14).
+
+## S3 progress (context economy)
+
+Done: append-only context with explicit breaks (`request_extends_or_break`, `fit_unchanged_or_break`);
+intake (`LungSpec.intake`: deterministic, idempotent head/tail excerpt, `intake_rendered_le`) and paging
+(`pages_cover`); fitting by elision as the one sanctioned cache break (`Context.lean`, `Agent.fit`,
+`issue_request_fits_or_stuck`, `fit_noop`: no needless break). The commission (first block) and the latest
+turn (last block) are protected: a live run showed that eliding the commission makes the model lose the task.
+When nothing elidable remains and the request still does not fit, the runtime refuses it as `overflow`
+rather than sending it. `LUNG_LIMIT` sets the prompt limit (tokens).
+Remaining: elision with a summary (compaction) and its failure policy, hysteresis, cache-coherence and
+context-economy measurements, cost-weighted budget.

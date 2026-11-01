@@ -48,13 +48,16 @@ def Payload.size : Payload → Nat
 inductive Block where
   | user (src : ActorId) (payload : Payload)   -- an admitted input, with its stamped sender
   | assistant (payload : Payload)              -- the model's reply
+  | elided (user : Bool)                       -- a bulky block replaced by a placeholder (a cache break)
   deriving DecidableEq, Repr
 
-def Block.payload : Block → Payload
-  | .user _ p => p
-  | .assistant p => p
+/-- What an elided block costs in context: a one-line placeholder. -/
+def elidedSize : Nat := 8
 
-def Block.size (b : Block) : Nat := b.payload.size
+def Block.size : Block → Nat
+  | .user _ p => p.size
+  | .assistant p => p.size
+  | .elided _ => elidedSize
 
 /-- One model call as the runtime sees it. `context` is the whole prompt (append-only across an
 agent's calls); `final` = the last allowed turn (tools off, text only); `delayMs` = wait before
@@ -63,6 +66,7 @@ structure LlmReq where
   context : List Block
   final   : Bool
   delayMs : Nat
+  epoch   : Nat   -- cache epoch: it rises exactly when the prompt may stop extending the previous one
   deriving DecidableEq, Repr
 
 /-- How the outside world finishes a call. `usage` is what the call cost in budget units

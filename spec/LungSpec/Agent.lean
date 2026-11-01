@@ -1,4 +1,5 @@
 import LungSpec.Actor
+import LungSpec.Context
 /-! # The agent loop (docs/decisions/0001-direction.md)
 
 A single agent as a pure total `step`. There is **no iteration cap**: the loop is bounded by a
@@ -20,6 +21,7 @@ inductive Phase where
 def Block.admitted (cap : Nat) : Block → Prop
   | .user _ p => p.size ≤ cap
   | .assistant _ => True
+  | .elided _ => True
 
 structure Agent where
   phase    : Phase
@@ -30,7 +32,9 @@ structure Agent where
   attempts : Nat        -- attempts left for the call in flight
   req      : LlmReq     -- the call in flight (kept so it can be retried)
   admitCap : Nat        -- largest input block this agent admits to its context
-  ctx      : List Block -- the context: append-only, every block immutable once added
+  limit    : Nat        -- largest prompt (tokens) a request may carry
+  ctx      : List Block -- the context: append-only, except elision (which raises `epoch`)
+  epoch    : Nat        -- cache epoch: the number of times the context was elided
   cancelled : Bool      -- a cancel arrived while a call was in flight: no further call; end `interrupted`
   pending  : List Block -- steers: admitted inputs from the commissioner that arrived mid-run,
                         -- delivered at the next turn boundary
@@ -41,8 +45,8 @@ structure Agent where
 /-- rung's `DEFAULT_MAX_ATTEMPTS`. -/
 def maxAttempts : Nat := 3
 
-def Agent.init (budget reserve admitCap : Nat) (grace : Bool := true) : Agent :=
-  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0⟩, admitCap, [], false, [], []⟩
+def Agent.init (budget reserve admitCap limit : Nat) (grace : Bool := true) : Agent :=
+  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0, 0⟩, admitCap, limit, [], 0, false, [], []⟩
 
 /-- A call is allowed while budget remains or the grace call is unspent. -/
 def Agent.canCall (s : Agent) : Bool := decide (0 < s.budget) || s.grace
@@ -53,13 +57,100 @@ def Agent.isFinal (s : Agent) : Bool := decide (s.budget ≤ s.reserve)
 /-- Budget plus the grace call: what is left to spend. -/
 def Agent.spent (s : Agent) : Nat := s.budget + (if s.grace then 1 else 0)
 
-/-- Start a new model call over the current context (precondition: `canCall`). A call at zero
-budget spends the grace call. -/
+/-- Stop with a failure report to `to`. -/
+def Agent.failWith (s : Agent) (k : FailureKind) (to : ActorId) : Agent × List Effect :=
+  ({ s with phase := .failed }, [.send to (.failure k)])
+
+/-- Make the context fit the prompt limit by eliding the oldest bulky blocks, in one batch. Raises
+`epoch` exactly when something was elided (an explicit cache break); a context that already fits is
+returned untouched. -/
+def Agent.fit (s : Agent) : Agent :=
+  let r := elideUntil s.limit s.ctx.length s.ctx
+  { s with ctx := r.1, epoch := s.epoch + (if r.2 then 1 else 0) }
+
+@[simp] theorem fit_phase (t : Agent) : t.fit.phase = t.phase := rfl
+@[simp] theorem fit_parent (t : Agent) : t.fit.parent = t.parent := rfl
+@[simp] theorem fit_budget (t : Agent) : t.fit.budget = t.budget := rfl
+@[simp] theorem fit_reserve (t : Agent) : t.fit.reserve = t.reserve := rfl
+@[simp] theorem fit_grace (t : Agent) : t.fit.grace = t.grace := rfl
+@[simp] theorem fit_attempts (t : Agent) : t.fit.attempts = t.attempts := rfl
+@[simp] theorem fit_req (t : Agent) : t.fit.req = t.req := rfl
+@[simp] theorem fit_admitCap (t : Agent) : t.fit.admitCap = t.admitCap := rfl
+@[simp] theorem fit_limit (t : Agent) : t.fit.limit = t.limit := rfl
+@[simp] theorem fit_cancelled (t : Agent) : t.fit.cancelled = t.cancelled := rfl
+@[simp] theorem fit_pending (t : Agent) : t.fit.pending = t.pending := rfl
+@[simp] theorem fit_later (t : Agent) : t.fit.later = t.later := rfl
+
+/-- Fitting either leaves the context exactly as it was (no epoch change) or raises the epoch by one:
+a cache break is never silent. -/
+theorem fit_unchanged_or_break (t : Agent) :
+    (t.fit.ctx = t.ctx ∧ t.fit.epoch = t.epoch) ∨ t.fit.epoch = t.epoch + 1 := by
+  unfold Agent.fit
+  simp only []
+  by_cases h : (elideUntil t.limit t.ctx.length t.ctx).2 = true
+  · right; simp [h]
+  · left
+    have h' : (elideUntil t.limit t.ctx.length t.ctx).2 = false := by simpa using h
+    exact ⟨elideUntil_changed _ _ _ h', by simp [h']⟩
+
+theorem fit_prefix_or_epoch (t : Agent) : t.ctx <+: t.fit.ctx ∨ t.epoch < t.fit.epoch := by
+  rcases fit_unchanged_or_break t with ⟨h1, _⟩ | h
+  · left; rw [h1]; exact List.prefix_refl _
+  · right; omega
+
+/-- A prefix of the context survives fitting, or the epoch rises (the explicit break). -/
+theorem fit_ctx' (t : Agent) (c0 : List Block) (e0 : Nat) (hc : c0 <+: t.ctx) (he : e0 ≤ t.epoch) :
+    c0 <+: t.fit.ctx ∨ e0 < t.fit.epoch := by
+  rcases fit_unchanged_or_break t with ⟨h1, _⟩ | h
+  · left; rw [h1]; exact hc
+  · right; omega
+
+/-- Nothing in the context vanishes when fitting: the block survives or a placeholder stands in. -/
+theorem fit_keep (t : Agent) {b : Block} (hb : b ∈ t.ctx) :
+    b ∈ t.fit.ctx ∨ ∃ u, Block.elided u ∈ t.fit.ctx := by
+  simpa [Agent.fit] using elideUntil_keep t.limit t.ctx.length t.ctx hb
+
+theorem fit_keep_or (t : Agent) (b : Block) (hb : b ∈ t.ctx) (P : Prop) :
+    b ∈ t.fit.ctx ∨ (∃ u, Block.elided u ∈ t.fit.ctx) ∨ P := by
+  rcases fit_keep t hb with h | h
+  · exact Or.inl h
+  · exact Or.inr (Or.inl h)
+
+/-- Elision is the only thing that can leave a request over the limit: either the fitted context
+fits, or nothing bulky is left to elide (the runtime then refuses to send it as `overflow`). -/
+theorem fit_fits_or_stuck (t : Agent) :
+    ctxSize t.fit.ctx ≤ t.limit ∨ bulkyCount t.fit.ctx = 0 := by
+  have := elideUntil_fits_or_stuck t.limit t.ctx.length t.ctx (by
+    exact bulkyCount_le _)
+  simpa [Agent.fit] using this
+
+/-- A context that already fits is left exactly as it is: fitting never causes a needless break. -/
+theorem fit_noop {t : Agent} (h : ctxSize t.ctx ≤ t.limit) : t.fit = t := by
+  have h1 := elideUntil_noop h t.ctx.length
+  cases t
+  simp [Agent.fit] at h1 ⊢
+  simp [h1]
+
+/-- Start a new model call over the current context (precondition: `canCall`). The context is first
+fitted to the limit (an explicit, counted cache break when anything is elided). If nothing bulky is
+left to elide and it still does not fit, the request is still issued as is and the **runtime refuses
+to send it**, completing it as an `overflow` failure (`issue_fits_or_stuck` says elision did all it
+could). A call at zero budget spends the grace call. -/
 def Agent.issue (s : Agent) : Agent × List Effect :=
-  let r : LlmReq := ⟨s.ctx, s.isFinal, 0⟩
-  ({ s with phase := .awaitLlm, grace := if 0 < s.budget then s.grace else false,
+  let f := s.fit
+  let r : LlmReq := ⟨f.ctx, f.isFinal, 0, f.epoch⟩
+  ({ f with phase := .awaitLlm, grace := if 0 < f.budget then f.grace else false,
             attempts := maxAttempts, req := r },
    [.callLlm r])
+
+/-- **The request fits, or elision did all it could.** Every call the loop issues carries a context
+that fits the prompt limit, or one with nothing bulky left to elide; in that case the runtime
+refuses to send it and completes it as an `overflow` failure instead of wasting a call. -/
+theorem issue_request_fits_or_stuck (t : Agent) {r : LlmReq} (h : Effect.callLlm r ∈ t.issue.2) :
+    ctxSize r.context ≤ t.limit ∨ bulkyCount r.context = 0 := by
+  simp only [Agent.issue, List.mem_singleton, Effect.callLlm.injEq] at h
+  subst h
+  simpa using fit_fits_or_stuck t
 
 /-- Charge a reply: at least one unit, whatever it reported, so budget strictly falls. -/
 def Agent.charge (s : Agent) (usage : Nat) : Agent :=
@@ -69,10 +160,6 @@ def Agent.charge (s : Agent) (usage : Nat) : Agent :=
 step from unfolding a compound boolean.) -/
 def Agent.wouldStop (s : Agent) (continues : Payload → Bool) (x : Payload) : Bool :=
   !continues x && s.pending.isEmpty
-
-/-- Stop with a failure report to `to`. -/
-def Agent.failWith (s : Agent) (k : FailureKind) (to : ActorId) : Agent × List Effect :=
-  ({ s with phase := .failed }, [.send to (.failure k)])
 
 /-- Transient failures are retried; the rest end the turn. -/
 def ProviderClass.retryable : ProviderClass → Bool
@@ -133,8 +220,8 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
       if s.cancelled then (s.charge u).failWith .interrupted s.parent else
       let s2 : Agent := { s.charge u with ctx := (s.charge u).ctx ++ [.assistant x] }
       if s.req.final then ({ s2 with phase := .done }, [.send s.parent x])
-      else if s2.wouldStop continues x = true then
-        if s2.later.isEmpty then ({ s2 with phase := .done }, [.send s.parent x])
+      else if s.wouldStop continues x = true then
+        if s.later.isEmpty then ({ s2 with phase := .done }, [.send s.parent x])
         else
           -- would stop, no steers: deliver the follow-ups
           let s3 : Agent := { s2 with ctx := s2.ctx ++ s2.later, later := [] }
@@ -192,19 +279,33 @@ def Agent.Wf (s : Agent) : Prop :=
   s.attempts ≤ maxAttempts ∧ (s.phase = .awaitLlm → 1 ≤ s.attempts) ∧
   (s.phase = .awaitLlm → s.req.final = false → s.reserve < s.budget) ∧
   (s.phase = .awaitLlm → s.req.context <+: s.ctx) ∧
+  (s.phase = .awaitLlm → s.req.epoch = s.epoch) ∧
   (∀ b ∈ s.ctx ++ s.pending ++ s.later, b.admitted s.admitCap)
 
-theorem Agent.init_wf (budget reserve admitCap : Nat) (grace : Bool) :
-    (Agent.init budget reserve admitCap grace).Wf := by
+theorem Agent.init_wf (budget reserve admitCap limit : Nat) (grace : Bool) :
+    (Agent.init budget reserve admitCap limit grace).Wf := by
   simp [Agent.Wf, Agent.init]
+
+/-- Fitting keeps every block admitted: it only ever swaps a block for a placeholder. -/
+theorem fit_admitted {t : Agent} (h : ∀ b ∈ t.ctx ++ t.pending ++ t.later, b.admitted t.admitCap) :
+    ∀ b ∈ t.fit.ctx ++ t.pending ++ t.later, b.admitted t.admitCap := by
+  intro b hb
+  simp only [Agent.fit, List.mem_append] at hb
+  rcases hb with (hb | hb) | hb
+  · rcases elideUntil_mem t.limit t.ctx.length t.ctx hb with h1 | ⟨u, rfl⟩
+    · exact h b (by simp [h1])
+    · simp [Block.admitted]
+  · exact h b (by simp [hb])
+  · exact h b (by simp [hb])
 
 theorem issue_wf {t : Agent} (h : ∀ b ∈ t.ctx ++ t.pending ++ t.later, b.admitted t.admitCap) :
     t.issue.1.Wf := by
-  simp only [Agent.issue, Agent.Wf, maxAttempts, Agent.isFinal]
-  refine ⟨by omega, by omega, ?_, by simp, h⟩
-  intro _ hf
-  simp only [decide_eq_false_iff_not] at hf
-  omega
+  refine ⟨by simp [Agent.issue, maxAttempts], by simp [Agent.issue, maxAttempts], ?_,
+    by simp [Agent.issue], by simp [Agent.issue], ?_⟩
+  · intro _ hf
+    simp only [Agent.issue, Agent.isFinal] at hf ⊢
+    exact Nat.lt_of_not_le (of_decide_eq_false hf)
+  · simpa [Agent.issue] using fit_admitted h
 
 /-- Continue the loop from `s3`: start the next call, or stop because the budget is spent. -/
 def Agent.proceed (s3 : Agent) : Agent × List Effect :=
@@ -236,7 +337,7 @@ theorem proceed_wf {t : Agent} (hA : t.attempts ≤ maxAttempts)
   split
   · exact issue_wf h
   · simp only [Agent.failWith, Agent.Wf]
-    exact ⟨hA, by simp, by simp, by simp, h⟩
+    exact ⟨hA, by simp, by simp, by simp, by simp, h⟩
 
 theorem afterReply_wf (continues : Payload → Bool) {s2 : Agent} (isFinal : Bool) (x : Payload)
     (hA : s2.attempts ≤ maxAttempts)
@@ -244,10 +345,10 @@ theorem afterReply_wf (continues : Payload → Bool) {s2 : Agent} (isFinal : Boo
     (Agent.afterReply continues s2 isFinal x).1.Wf := by
   unfold Agent.afterReply
   split
-  · exact ⟨hA, by simp, by simp, by simp, h⟩
+  · exact ⟨hA, by simp, by simp, by simp, by simp, h⟩
   · split
     · split
-      · exact ⟨hA, by simp, by simp, by simp, h⟩
+      · exact ⟨hA, by simp, by simp, by simp, by simp, h⟩
       · refine proceed_wf hA ?_
         intro b hb
         apply h
@@ -262,7 +363,7 @@ theorem afterReply_wf (continues : Payload → Bool) {s2 : Agent} (isFinal : Boo
 /-- The invariant holds across any step. -/
 theorem step_wf (hw : s.Wf) : (agentStep continues s ev).1.Wf := by
   have hw0 := hw
-  obtain ⟨hw1, hw2, hw3, hw4, hw5⟩ := hw
+  obtain ⟨hw1, hw2, hw3, hw4, hw4e, hw5⟩ := hw
   have hmax : maxAttempts = 3 := rfl
   simp only [Block.admitted] at hw5
   simp only [hmax] at hw1
@@ -273,8 +374,14 @@ theorem step_wf (hw : s.Wf) : (agentStep continues s ev).1.Wf := by
     simp only [agentStep] at hr
     repeat' split at hr
     all_goals (cases hr)
-    all_goals (simp only [Agent.Wf, Agent.issue, Agent.failWith, Agent.charge, maxAttempts, Agent.isFinal, Block.admitted])
-    all_goals grind
+    all_goals first
+      | exact issue_wf (fun b hb => by
+          simp only [List.mem_append, List.mem_singleton] at hb
+          have := hw5 b
+          simp only [List.mem_append] at this
+          simp only [Block.admitted]
+          grind)
+      | (simp only [Agent.Wf, Agent.failWith, Agent.charge, maxAttempts, Block.admitted]; grind)
   | cancel =>
     rcases hr : agentStep continues s .cancel with ⟨s', effs⟩
     show s'.Wf
@@ -290,7 +397,7 @@ theorem step_wf (hw : s.Wf) : (agentStep continues s ev).1.Wf := by
       by_cases hp : s.phase = .awaitLlm
       · by_cases hcn : s.cancelled = true
         · simp only [agentStep, hp, hcn, ite_true, Agent.failWith, Agent.charge]
-          refine ⟨by simpa [hmax] using hw1, by simp, by simp, by simp, ?_⟩
+          refine ⟨by simpa [hmax] using hw1, by simp, by simp, by simp, by simp, ?_⟩
           simpa [Block.admitted] using hw5
         have hcn' : s.cancelled = false := by simpa using hcn
         rw [agentStep_reply continues s x u hp hcn']
@@ -316,7 +423,7 @@ theorem step_spent_le : (agentStep continues s ev).1.spent ≤ s.spent := by
   | deliver e =>
     simp only [agentStep]
     repeat' split
-    all_goals simp only [Agent.spent, Agent.issue, Agent.failWith]
+    all_goals simp only [Agent.spent, Agent.issue, Agent.failWith, fit_budget, fit_grace]
     all_goals grind
   | cancel =>
     simp only [agentStep]
@@ -325,7 +432,7 @@ theorem step_spent_le : (agentStep continues s ev).1.spent ≤ s.spent := by
   | sys se =>
     cases se
     all_goals (simp only [agentStep]; repeat' split)
-    all_goals simp only [Agent.spent, Agent.issue, Agent.failWith, Agent.charge]
+    all_goals simp only [Agent.spent, Agent.issue, Agent.failWith, Agent.charge, fit_budget, fit_grace]
     all_goals grind
 
 /-- **Termination.** Every call the loop issues after the first (one started by a reply, not by
@@ -334,14 +441,14 @@ the initial budget plus the grace call: a finite budget bounds the loop with no 
 theorem loop_call_spends {x : Payload} {u : Nat} {r : LlmReq} (hp : s.phase = .awaitLlm)
     (hw : s.Wf) (h : Effect.callLlm r ∈ (agentStep continues s (.sys (.llmReply x u))).2) :
     (agentStep continues s (.sys (.llmReply x u))).1.spent < s.spent := by
-  obtain ⟨_, _, hw3, _, _⟩ := hw
+  obtain ⟨_, _, hw3, _, _, _⟩ := hw
   revert h
   simp only [agentStep, hp]
   repeat' split
   all_goals intro h
   all_goals first | (simp [Agent.failWith] at h; done) | skip
   all_goals first | (simp at h; done) | skip
-  all_goals simp only [Agent.spent, Agent.issue, Agent.charge]
+  all_goals simp only [Agent.spent, Agent.issue, Agent.charge, fit_budget, fit_grace]
   all_goals grind
 
 /-- A retry consumes an attempt, not budget. -/
@@ -468,13 +575,19 @@ theorem sends_only_to_parent_or_sender {to : ActorId} {p : Payload}
     all_goals first | (simp at h; done) | skip
     all_goals simp_all [Agent.failWith, Agent.charge]
 
-/-- The context is append-only: a step only ever extends it (no block is changed or removed). -/
-theorem step_ctx_extends : s.ctx <+: (agentStep continues s ev).1.ctx := by
+/-- The context is append-only except for elision: a step either extends it (no block changed or
+removed) or raises the epoch, the explicit cache break. -/
+theorem step_ctx_extends_or_break : s.ctx <+: (agentStep continues s ev).1.ctx ∨
+    s.epoch < (agentStep continues s ev).1.epoch := by
   cases ev with
   | deliver e =>
     simp only [agentStep]
     repeat' split
-    all_goals simp [Agent.issue, Agent.failWith]
+    all_goals (try simp only [Agent.issue, Agent.failWith])
+    all_goals first
+      | exact Or.inl (by simp)
+      | (refine fit_ctx' _ s.ctx s.epoch ?_ ?_ <;> simp)
+      | simp
   | cancel =>
     simp only [agentStep]
     repeat' split
@@ -482,17 +595,22 @@ theorem step_ctx_extends : s.ctx <+: (agentStep continues s ev).1.ctx := by
   | sys se =>
     cases se
     all_goals (simp only [agentStep]; repeat' split)
-    all_goals simp [Agent.issue, Agent.failWith, Agent.charge]
+    all_goals (try simp only [Agent.issue, Agent.failWith, Agent.charge])
+    all_goals first
+      | (refine fit_ctx' _ s.ctx s.epoch ?_ ?_ <;> simp)
+      | exact Or.inl (by simp)
+      | simp
 
 /-- **Prefix invariant for requests (decision 0002).** Every model call the loop issues extends the
-previous request's context: same blocks, same bytes, in the same order, then more. (A retry
-reissues exactly the same context.) Nothing in this spec edits an earlier block; compaction, the
-only sanctioned break, does not exist yet and will arrive as an explicit event. -/
-theorem request_extends (hw : s.Wf) (hp : s.phase = .awaitLlm) {r : LlmReq}
+previous request's context (same blocks, same bytes, in the same order, then more), or carries a
+higher cache epoch: the break is explicit, counted, and caused only by elision. A retry reissues
+exactly the same request. -/
+theorem request_extends_or_break (hw : s.Wf) (hp : s.phase = .awaitLlm) {r : LlmReq}
     (h : Effect.callLlm r ∈ (agentStep continues s ev).2) :
-    s.req.context <+: r.context := by
-  obtain ⟨_, _, _, hw4, _⟩ := hw
+    s.req.context <+: r.context ∨ s.req.epoch < r.epoch := by
+  obtain ⟨_, _, _, hw4, hw4e, _⟩ := hw
   have hpre := hw4 hp
+  have hep := hw4e hp
   revert h
   cases ev with
   | deliver e =>
@@ -512,38 +630,51 @@ theorem request_extends (hw : s.Wf) (hp : s.phase = .awaitLlm) {r : LlmReq}
     all_goals intro h
     all_goals first | (simp [Agent.issue, Agent.failWith] at h; done) | skip
     all_goals first | (simp at h; done) | skip
-    all_goals (simp [Agent.issue] at h; subst h)
-    all_goals first | exact List.prefix_refl _ | exact hpre.trans (by simp [Agent.charge]) | (simp [Agent.charge]; exact hpre.trans (by simp))
+    all_goals (simp only [Agent.issue, List.mem_singleton, Effect.callLlm.injEq] at h; subst h)
+    all_goals first
+      | exact Or.inl (List.prefix_refl _)
+      | exact fit_ctx' _ s.req.context s.req.epoch (hpre.trans (by simp [Agent.charge])) (by simp [Agent.charge]; omega)
 
 /-- **No input is lost.** A delivered envelope ends up in the context, in the pending buffer, or
 is explicitly refused to its sender with a typed reason. -/
 theorem deliver_accounted (e : Envelope) :
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.ctx ∨
+    (∃ u, Block.elided u ∈ (agentStep continues s (.deliver e)).1.ctx) ∨
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.pending ∨
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.later ∨
     Effect.send e.sender (.failure .oversized) ∈ (agentStep continues s (.deliver e)).2 ∨
     Effect.send e.sender (.failure .notAccepting) ∈ (agentStep continues s (.deliver e)).2 := by
   simp only [agentStep]
   repeat' split
-  all_goals simp [Agent.issue, Agent.failWith]
+  all_goals simp only [Agent.issue, Agent.failWith]
+  all_goals first
+    | grind [fit_keep]
+    | simp
 
 /-- Buffered input is never discarded: it moves to the context or stays buffered. -/
 theorem pending_kept {b : Block} (hb : b ∈ s.pending ∨ b ∈ s.later) :
-    b ∈ (agentStep continues s ev).1.ctx ∨ b ∈ (agentStep continues s ev).1.pending ∨
-      b ∈ (agentStep continues s ev).1.later := by
-  cases ev with
-  | deliver e =>
-    simp only [agentStep]
-    repeat' split
-    all_goals (simp [Agent.issue, Agent.failWith, hb]; try grind)
-  | cancel =>
-    simp only [agentStep]
-    repeat' split
-    all_goals (simp [Agent.failWith, hb]; try grind)
-  | sys se =>
-    cases se
-    all_goals (simp only [agentStep, Agent.charge]; repeat' split)
-    all_goals (simp [Agent.issue, Agent.failWith, hb]; try grind)
+    b ∈ (agentStep continues s ev).1.ctx ∨ (∃ u, Block.elided u ∈ (agentStep continues s ev).1.ctx) ∨
+      b ∈ (agentStep continues s ev).1.pending ∨ b ∈ (agentStep continues s ev).1.later := by
+  rcases hb with hb | hb <;>
+  · cases ev with
+    | deliver e =>
+      simp only [agentStep]
+      repeat' split
+      all_goals (try simp only [Agent.issue, Agent.failWith])
+      all_goals first
+        | (simp [hb]; done)
+        | exact fit_keep_or _ b (by simp [hb]) _
+    | cancel =>
+      simp only [agentStep]
+      repeat' split
+      all_goals (simp [Agent.failWith, hb]; try grind)
+    | sys se =>
+      cases se
+      all_goals (simp only [agentStep]; repeat' split)
+      all_goals (try simp only [Agent.issue, Agent.failWith, Agent.charge])
+      all_goals first
+        | (simp [hb]; done)
+        | exact fit_keep_or _ b (by simp [hb]) _
 
 /-- A cancel never emits an effect and never moves an agent into or out of `awaitLlm`: an idle agent
 is closed (it will take no commission), an awaiting agent is marked and stays awaiting. -/
@@ -591,11 +722,11 @@ theorem cancel_idempotent :
 end
 
 /-! Sanity: the spec is not vacuous. -/
-example : (agentStep (fun _ => false) (Agent.init 100 10 50) (.deliver ⟨7, .ref 42 5⟩)).1.phase = .awaitLlm := by
+example : (agentStep (fun _ => false) (Agent.init 100 10 50 1000) (.deliver ⟨7, .ref 42 5⟩)).1.phase = .awaitLlm := by
   decide
-example : (agentStep (fun _ => false) (Agent.init 100 10 50) (.deliver ⟨7, .ref 42 500⟩)).1.phase = .failed := by
+example : (agentStep (fun _ => false) (Agent.init 100 10 50 1000) (.deliver ⟨7, .ref 42 500⟩)).1.phase = .failed := by
   decide
-example : (agentStep (fun _ => false) (Agent.init 0 0 50 false) (.deliver ⟨7, .ref 42 5⟩)).1.phase = .failed := by
+example : (agentStep (fun _ => false) (Agent.init 0 0 50 1000 false) (.deliver ⟨7, .ref 42 5⟩)).1.phase = .failed := by
   decide
 
 end LungSpec
