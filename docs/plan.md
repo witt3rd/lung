@@ -13,7 +13,7 @@ no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement;
 1. ~~**Mid-run messages are dropped.**~~ **Done** (pending buffer, `deliver_accounted`, `pending_kept`; steer vs follow-up classes remain in S2-6). `agentStep` consumes a `deliver` outside `idle` and discards it. Add a pending buffer to the
    agent; classes **steer** (delivered at the next turn boundary) and **follow-up** (delivered only at would-stop); one-at-a-time
    vs all. *Theorem: no delivered message is lost.* (pi, codex, opencode)
-2. **Recovery must settle in-flight work.** After replay, an agent that was `awaitLlm` has lost its call. Define `settle`: every
+2. ~~**Recovery must settle in-flight work.**~~ **Done** (`Recovery.lean`: `settle_clears`, `settle_good`, `settle_notifies`, `recover_idempotent`; `lung-agent --recover`; lost calls fail as `interrupted`, never retried). After replay, an agent that was `awaitLlm` has lost its call. Define `settle`: every
    outstanding request is failed as `interrupted`/`transport` (or re-issued by explicit policy), then prove `Live` holds after
    recovery. Write-ahead claim: shutdown keeps it, crash is a claim without terminal. (opencode, prime-agent)
 3. **Drop is silent when a mailbox is full.** Replace by a typed `overloaded` refusal that is never queued; internal traffic waits.
@@ -85,6 +85,6 @@ no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement;
 
 ## Open decisions (need a ruling before the stage that depends on them)
 - Failed compaction: fail the step or preserve the turn (S4-16).
-- In-flight call at recovery: fail as interrupted, or re-issue (S1-2). Re-issue is only safe for calls not billed per attempt.
+- ~~In-flight call at recovery~~ **Ruled (2026-11):** fail as `interrupted`, not retried (the provider may have billed it); the commissioner decides whether to commission again. Re-issue stays possible later for calls known not to be billed per attempt.
 - Whether a steer preempts the in-flight call (codex) or waits for it (opencode, current lung) (S2-6).
 - Whether tools run in a language runtime (prime-agent) or as typed functions (S3-14).

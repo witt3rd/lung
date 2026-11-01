@@ -16,7 +16,8 @@ def failureKinds : List (String × FailureKind) :=
 def providerClasses : List (String × ProviderClass) :=
   [("rate_limit", .rateLimit), ("overloaded", .overloaded), ("transport", .transport),
    ("timeout", .timeout), ("auth", .auth), ("quota", .quota), ("config", .config),
-   ("refused", .refused), ("overflow", .overflow), ("invalid", .invalid), ("output", .output)]
+   ("refused", .refused), ("overflow", .overflow), ("invalid", .invalid), ("output", .output),
+   ("interrupted", .interrupted)]
 
 def nameOf {α : Type} [DecidableEq α] (tbl : List (String × α)) (x : α) : String :=
   (tbl.find? (·.2 == x)).map (·.1) |>.getD "?"

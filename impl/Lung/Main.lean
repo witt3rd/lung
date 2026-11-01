@@ -92,32 +92,57 @@ def recover (path : String) : IO UInt32 := do
   IO.eprintln s!"[recover] replayed {n} actions from {path}"
   report rt store
 
+/-- Rebuild store and runtime from a journal's entries. -/
+def rebuild (entries : Array Lung.Entry) : IO (Array String × Lung.Rt Beh) := do
+  let mut store : Array String := #[]
+  let mut rt := initRt
+  for e in entries do
+    match e with
+    | .put h t =>
+      if h != store.size then throw (IO.userError s!"journal: put {h} out of order")
+      store := store.push t
+    | .act x =>
+      if x.actor ≥ nActors then throw (IO.userError "journal: actor out of range")
+      rt := Lung.applyAction step topo cap rt x
+  return (store, rt)
+
 def main (args : List String) : IO UInt32 := do
   if args.head? == some "--replay" then
     return ← recover (args.getD 1 "lung.journal")
+  let recovering := args.head? == some "--recover"
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
   let model := (← IO.getEnv "LUNG_MODEL").getD "openai/gpt-4o-mini"
   let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
   let timeoutMs : UInt32 := ((← IO.getEnv "LUNG_TIMEOUT_MS").bind String.toNat?).getD 120000 |>.toUInt32
-  let jpath := (← IO.getEnv "LUNG_JOURNAL").getD "lung.journal"
-  IO.FS.writeFile jpath ""
+  let jenv := (← IO.getEnv "LUNG_JOURNAL").getD "lung.journal"
+  let jpath := if recovering then args.getD 1 "lung.journal" else jenv
+  let crash := (← IO.getEnv "LUNG_CRASH").isSome
+  let recovered ← if recovering then
+      do let (st, r) ← rebuild (← Lung.readJournal jpath); pure (some (st, r))
+    else do IO.FS.writeFile jpath ""; pure none
   let jh ← IO.FS.Handle.mk jpath .append
-  let store ← IO.mkRef (#[] : Array String)
+  let store ← IO.mkRef ((recovered.map (·.1)).getD #[])
   -- write-ahead: record, then apply
   let log (e : Lung.Entry) : IO Unit := do
     jh.putStrLn e.toJson.compress; jh.flush
   let put (s : String) : IO Payload := do
     let h ← store.modifyGet fun a => (a.size, a.push s)
     log (.put h s); pure (.ref h (estimateTokens s))
-  let mut rt := initRt
+  let mut rt := (recovered.map (·.2)).getD initRt
   let exec (x : Action) (rt : Lung.Rt Beh) : IO (Lung.Rt Beh) := do
     log (.act x); pure (Lung.applyAction step topo cap rt x)
   -- commission: steward (2) -> agent (3)
   let steer := (← IO.getEnv "LUNG_STEER")
   let mut steerPending := steer.isSome
   let mut prevCtx : List Block := []
-  rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
+  if recovering then
+    -- settle every call the crash left in flight (journaled, so recovery is replayable)
+    let acts := LungSpec.settleActions nActors (rt.abs default)
+    IO.eprintln s!"[recover] {acts.length} in-flight call(s) settled as interrupted"
+    for x in acts do rt ← exec x rt
+  else
+    rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
   for _ in [0:100] do
     for a in [0:nActors] do
       -- only schedule an actor that has work (no-op runs are not journaled)
@@ -126,6 +151,9 @@ def main (args : List String) : IO UInt32 := do
       match rt.llm.getD a none with
       | none => pure ()
       | some req =>
+        if crash then
+          IO.eprintln "[crash] simulated process death with a call in flight"
+          IO.Process.exit 9
         -- cache coherence (decision 0002): each request must extend the previous one
         let st ← store.get
         let extends_ := prevCtx.isPrefixOf req.context

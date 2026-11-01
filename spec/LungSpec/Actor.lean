@@ -22,6 +22,7 @@ inductive FailureKind where
 inductive ProviderClass where
   | rateLimit | overloaded | transport | timeout | auth | quota | config | refused
   | overflow | invalid | output
+  | interrupted   -- the call was lost (crash, shutdown): never retried, it may have been billed
   deriving DecidableEq, Repr
 
 /-- A classified provider failure; `retryAfterMs` is the wait the provider asked for. -/

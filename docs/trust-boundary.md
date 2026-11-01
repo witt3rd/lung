@@ -12,6 +12,7 @@ Everything the proofs *assume* and do not prove. Changes are spec-level (locked,
 | Synchronous driver loop | `impl/Lung/Main.lean` | Calls `llmComplete` exactly once per in-flight request after the HTTP call returns. (`Lung.llmComplete` is proven to refine the spec; the driver's *calling discipline* is the assumption.) | Move calls to worker threads; model the driver's obligation in the spec. |
 | Journal file | `impl/Lung/JournalIO.lean`, `Main.lean` | Write-ahead discipline: each action is appended and flushed *before* it is applied; the file is not tampered with; `Json.parse` is total. A bad line or out-of-range actor aborts recovery (fail closed). The content store (`put` records) is trusted to be append-only and in order. | Checksummed/hash-chained entries; fsync policy; journal as the content store. |
 | `inject` sender | `LungSpec.inject` | The caller vouches for `e.sender` (the principal/steward on whose behalf it injects). | Authenticated principal identity. |
+| Crash detection | `lung-agent --recover`, journal | A journal with a call in flight and no completion means the process died (write-ahead discipline). Recovery settles it as `interrupted`; the proofs assume the journal is intact (hash chain: S1-4). | Write-ahead claim with terminal records; supervisor-driven recovery. |
 | Lean runtime / compiler / kernel | toolchain | Sound; extraction preserves semantics. | `leanchecker` replay in Tier 2. |
 
 (Resolved: payloads are now `ref handle | status code`; the spaces are disjoint by construction.)
