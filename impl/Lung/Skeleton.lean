@@ -47,8 +47,9 @@ def main (args : List String) : IO Unit := do
   let mut st : Array S := Array.mkEmpty N
   for a in [0:N] do
     st := st.push { next := nextSibling K N a, n := 0 }
-  let mut rt : Lung.Rt S := { st := st, mail := Array.replicate N [],
-                         sys := Array.replicate N [], llm := Array.replicate N none }
+  let mut rt : Lung.Rt S :=
+    { st := st, mail := Array.replicate N [], sys := Array.replicate N [],
+      llm := Array.replicate N none }
   st := #[]
   let built ← rssKB
   -- one token per crew actor, hops = 20
