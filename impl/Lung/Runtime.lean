@@ -34,6 +34,17 @@ def perform {S : Type} (t : Topology) (cap : Nat) (a : ActorId) (rt : Rt S) : Ef
     | none => { rt with llm := rt.llm.set! a (some p) }
     | some _ => pushRefusal cap rt a .llmFailed
 
+/-- The outside world finishes `a`'s LLM call (mirrors `LungSpec.llmComplete`). -/
+def llmComplete {S : Type} (cap : Nat) (rt : Rt S) (a : ActorId) (r : Option Payload) : Rt S :=
+  match rt.llm.getD a none with
+  | none => rt
+  | some _ =>
+    let rt1 : Rt S := { rt with llm := rt.llm.set! a none }
+    if (rt1.sys.getD a []).length < cap then
+      { rt1 with sys := rt1.sys.modify a (· ++
+          [match r with | some x => .llmReply x | none => .llmFailed]) }
+    else rt1
+
 def runOne {S : Type} [Inhabited S] (step : S → Event → S × List Effect) (t : Topology)
     (cap : Nat) (rt : Rt S) (a : ActorId) : Rt S :=
   match rt.sys.getD a [], rt.mail.getD a [] with
