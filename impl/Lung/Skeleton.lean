@@ -59,7 +59,7 @@ def main (args : List String) : IO Unit := do
     for a in [crew0:N] do
       if !(rt.mail[a]!).isEmpty then
         busy := true
-        rt := Lung.runOne stub t rt a
+        rt := Lung.runOne stub t 8 rt a
         handled := handled + 1
   let after ← rssKB
   IO.println s!"actors={N} handled={handled}"
