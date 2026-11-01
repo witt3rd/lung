@@ -72,3 +72,11 @@ One column per harness studied (see `docs/studies/`): rung, pi, codex, opencode,
 | Tool-runtime protocol: order, one `done`, parked interrupt, caps | n/a | n/a | n/a | n/a | RLM kernel v3 | todo (tool spec) |
 | Immutable base + gated, rollbackable supplements | n/a | n/a | n/a | n/a | continual harness | spec lock (spec/) analogue |
 | Graceful drain, then force | n/a | n/a | n/a | shutdown keeps claim | yes (signal drain) | todo |
+| Tool result bounded at admission, immutable after | caps; elide in one batch | 2000 lines / 50 KB per tool | token/byte `TruncationPolicy`, middle-out | `toolOutput.truncate` | output caps (1 MiB result, 6000 chars gates) | **todo (decision 0002)** |
+| Full output kept out of line; live window truncated only | n/a | temp file + path | rollout keeps full payload | blob store | session files | design (journal + `Payload.ref`) |
+| Request extends previous byte for byte (prefix invariant) | measured, defects fixed | affinity, retention, miss stats | incremental delta; named non-incremental reasons | identical values render identical bytes | n/a | **todo (theorem `prompt_extends`)** |
+| Context diffs not re-injection | tail-only volatile text | n/a | `WorldState` updates | n/a | n/a | todo |
+| Prompt projection leaves history untouched | n/a | n/a | strip images, drop orphans in projection | n/a | n/a | todo |
+| Cache-aware idle / warming / miss telemetry | probe scripts | cache warmer, miss accounting (1024 noise floor) | n/a | n/a | n/a | todo (M2) |
+| Persist system text and tool definitions with the session | fixed (C1/C2 fixes) | n/a | instruction state | n/a | n/a | todo |
+| Heavy exploration delegated, only a bounded result returns | `task` tool | n/a | sub-agents | subagent sessions | `rlm.spawn` | design (crew under steward) |

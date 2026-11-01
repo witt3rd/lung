@@ -40,5 +40,8 @@ Until a remote exists, `main` is local: land by fast-forward only after Tier 1 p
   Intent Alignment (blind back-translation), Adversarial Spec-Fuzzer (liveness gaps), Substrate Reviewer (lowering/FBIP).
 - A proof is hard? Decompose the task; never weaken the statement.
 
+## Context is golden
+Context window economy and prompt-cache coherence are first-class goals alongside safety, correctness and efficiency (`docs/decisions/0002-context-economy.md`): every request extends the previous one byte for byte; tool results are bounded at admission and immutable afterwards; full content lives out of line.
+
 ## Layout
 `spec/` locked specs · `impl/` Lean + `impl/c/` C23 · `docs/` decisions, trust boundary · `scripts/` gates.

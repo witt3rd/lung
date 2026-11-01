@@ -28,7 +28,16 @@ no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement;
 7. **Cancellation:** sticky cancel flag checked first; abort of the in-flight HTTP call; acknowledge now, settle later;
    a parked interrupt is delivered when its request starts. *No lost interrupt; Live preserved.* (all)
 
-## S3 — Tool runtime
+## S3 — Context economy (decision 0002; precedes the tool runtime)
+- Context model: an append-only list of blocks with immutable bytes and size estimates; the prompt is a fold of the journal.
+- **Prefix invariant** `prompt_extends` and explicit `CacheBreak` entries; `break_is_explicit`.
+- **Admission control** with deterministic, idempotent truncation and out-of-line full content; `admitted_le_cap`.
+- Paged retrieval contract for bounded tools; tool results never exceed their declared cap.
+- Persisted, deterministic stable prefix (system text, tool definitions, model, settings); volatile text at the tail only.
+- `request_fits`; compaction and elision as the only sanctioned breaks; hysteresis; background pre-compute.
+- M2 cache-coherence check and M3 context-economy measurements; cost-weighted budget.
+
+## S4 — Tool runtime
 8. Tool call/result **pairing invariant** (exactly one result per call before the next request, in call order), including under abort,
    decline, missing result, invalid arguments. (pi, codex, opencode)
 9. **Never execute from a truncated (`length`) message.** (pi, opencode)
@@ -40,7 +49,7 @@ no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement;
 14. **Tool-runtime protocol** (if tools run in a language runtime): ordering, exactly-once done, caps, handshake, untrusted
     host requests. (prime-agent RLM kernel)
 
-## S4 — Context
+## S4b — Context lifecycle (remaining items after S3)
 15. **Projection:** context = fold of the journal; tombstones for failed attempts; tool set journaled.
 16. **Overflow and compaction:** once per step, before durable output only; reserve + verbatim tail; cut points never split call/result;
     partial (length) summaries rejected; shrink ladder for the summarizer; background pre-compute with a failure cap.
