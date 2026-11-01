@@ -15,7 +15,7 @@ def stub (s : S) : Event → S × List Effect
     ({ s with n := s.n + 1 },
      match e.payload with
      | .ref h => if h > 0 then [.send s.next (.ref (h - 1))] else []
-     | .status _ => [])
+     | .failure _ => [])
   | .sys _ => (s, [])
 
 /-- Layout: 0 principal; 1 chief; 2..(1+K) stewards; crew above, round-robin under stewards. -/

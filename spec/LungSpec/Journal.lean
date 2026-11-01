@@ -12,7 +12,7 @@ namespace LungSpec
 
 inductive Action where
   | run (a : ActorId)
-  | complete (a : ActorId) (r : Option Payload)
+  | complete (a : ActorId) (r : Completion)
   | inject (a : ActorId) (e : Envelope)
 
 /-- The actor an action concerns. -/

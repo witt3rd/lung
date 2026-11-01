@@ -45,14 +45,14 @@ def cap : Nat := 8
 def nActors : Nat := 4
 
 def initRt : Lung.Rt Beh :=
-  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 3)],
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 3 5)],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none }
 
 def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
   match rt.st[2]! with
   | .sink (some (.ref rid)) => do IO.println s!"report from agent: {store[rid]!}"; return 0
-  | .sink (some (.status c)) => do IO.eprintln s!"agent reported failure: {repr c}"; return 2
+  | .sink (some (.failure k)) => do IO.eprintln s!"agent reported failure: {repr k}"; return 2
   | _ => do IO.eprintln "no report received"; return 1
 
 /-- Rebuild the world from a journal alone (crash recovery). -/
@@ -104,16 +104,29 @@ def main (args : List String) : IO UInt32 := do
       rt ← exec (.run a) rt
       match rt.llm.getD a none with
       | none => pure ()
-      | some (.status _) => pure ()
-      | some (.ref pid) =>
-        let p := (← store.get)[pid]!
-        IO.eprintln s!"[agent {a}] LLM call ({p.length} chars) -> {model}"
-        let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model p) timeoutMs).toBaseIO
-        let r : Option Payload ← match res with
-          | .error e => IO.eprintln s!"[agent {a}] transport error: {e}"; pure none
-          | .ok body =>
-            match parseReply body with
-            | .error e => IO.eprintln s!"[agent {a}] bad reply: {e}"; pure none
-            | .ok text => do let h ← put text; pure (some (Payload.ref h))
-        rt ← exec (.complete a r) rt
+      | some req =>
+        match req.prompt with
+        | .failure _ => pure ()
+        | .ref pid =>
+          let p := (← store.get)[pid]!
+          -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
+          if req.delayMs > 0 then
+            let j ← IO.rand 80 120
+            let ms := min (req.delayMs * j / 100) (max req.delayMs 120000)
+            IO.eprintln s!"[agent {a}] retrying after {ms} ms"
+            IO.sleep ms.toUInt32
+          IO.eprintln s!"[agent {a}] LLM call ({p.length} chars){if req.final then " [final]" else ""} -> {model}"
+          let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model p) timeoutMs).toBaseIO
+          let r : Completion ← match res with
+            | .error e =>
+              let (f, msg) := Lung.classifyError (toString e)
+              IO.eprintln s!"[agent {a}] provider failure ({repr f.cls}): {msg}"
+              pure (.failed f)
+            | .ok body =>
+              match parseReply body with
+              | .error e =>
+                IO.eprintln s!"[agent {a}] bad reply: {e}"
+                pure (.failed ⟨.output, none⟩)
+              | .ok text => do let h ← put text; pure (.reply (.ref h))
+          rt ← exec (.complete a r) rt
   report rt (← store.get)

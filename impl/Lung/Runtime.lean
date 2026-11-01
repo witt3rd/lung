@@ -10,7 +10,7 @@ structure Rt (S : Type) where
   st   : Array S
   mail : Array (List Envelope)
   sys  : Array (List SysEvent)
-  llm  : Array (Option Payload)
+  llm  : Array (Option LlmReq)
 
 /-- Abstraction: read the arrays as the spec's total functions. -/
 def Rt.abs {S : Type} (d : S) (rt : Rt S) : World S where
@@ -32,17 +32,17 @@ def perform {S : Type} (t : Topology) (cap : Nat) (a : ActorId) (rt : Rt S) : Ef
   | .callLlm p =>
     match rt.llm.getD a none with
     | none => { rt with llm := rt.llm.set! a (some p) }
-    | some _ => pushRefusal cap rt a .llmFailed
+    | some _ => pushRefusal cap rt a (.llmFailed ⟨.config, none⟩)
 
 /-- The outside world finishes `a`'s LLM call (mirrors `LungSpec.llmComplete`). -/
-def llmComplete {S : Type} (cap : Nat) (rt : Rt S) (a : ActorId) (r : Option Payload) : Rt S :=
+def llmComplete {S : Type} (cap : Nat) (rt : Rt S) (a : ActorId) (r : Completion) : Rt S :=
   match rt.llm.getD a none with
   | none => rt
   | some _ =>
     let rt1 : Rt S := { rt with llm := rt.llm.set! a none }
     if (rt1.sys.getD a []).length < cap then
       { rt1 with sys := rt1.sys.modify a (· ++
-          [match r with | some x => .llmReply x | none => .llmFailed]) }
+          [match r with | .reply x => .llmReply x | .failed f => .llmFailed f]) }
     else rt1
 
 def runOne {S : Type} [Inhabited S] (step : S → Event → S × List Effect) (t : Topology)
@@ -158,7 +158,7 @@ theorem foldl_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {a : Actor
     rw [List.foldl_cons, List.foldl_cons, this.2, perform_refines (cap := cap) d hi ha]
 
 theorem llmComplete_inv {S : Type} {t : Topology} {cap n : Nat} {rt : Rt S}
-    (hi : Inv t n rt) (a : ActorId) (r : Option Payload) : Inv t n (llmComplete cap rt a r) := by
+    (hi : Inv t n rt) (a : ActorId) (r : Completion) : Inv t n (llmComplete cap rt a r) := by
   unfold llmComplete
   split
   · exact hi
@@ -171,7 +171,7 @@ theorem llmComplete_inv {S : Type} {t : Topology} {cap n : Nat} {rt : Rt S}
 
 /-- The driver's completion step refines the spec's `llmComplete`. -/
 theorem llmComplete_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {rt : Rt S}
-    (hi : Inv t n rt) {a : ActorId} (ha : a < n) (r : Option Payload) :
+    (hi : Inv t n rt) {a : ActorId} (ha : a < n) (r : Completion) :
     (llmComplete cap rt a r).abs d = LungSpec.llmComplete cap (rt.abs d) a r := by
   have hl : a < rt.llm.size := hi.llm_size ▸ ha
   have hy : a < rt.sys.size := hi.sys_size ▸ ha

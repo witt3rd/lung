@@ -4,6 +4,8 @@ Everything the proofs *assume* and do not prove. Changes are spec-level (locked,
 
 | Component | Where | What we assume | Plan |
 |---|---|---|---|
+| Error classification | `substrate/http.c` tags, `Lung.classifyError` | HTTP status / transport condition is mapped to the right `ProviderClass` (401/403 auth, 402 quota, 429 rate limit with `Retry-After` capped at 120 s, 5xx overloaded, context-overflow text on 4xx, ...). A misclassification changes only retry vs stop, never safety. | Table-driven tests against recorded provider responses. |
+| Retry jitter and sleep | `impl/Lung/Main.lean` | The runtime sleeps the spec's `delayMs` with 80-120% jitter, never above `max delayMs 120000`. | Move into the scheduler. |
 | C23 HTTP client | `substrate/http.c`, `impl/Lung/Http.lean` | One POST per call over TCP; TLS (OpenSSL 3.6, statically from the Lean toolchain) >= 1.2 with peer certificate and hostname verified against the system CA bundle (`SSL_CERT_FILE` or `/etc/ssl/certs/ca-certificates.crt`); hard overall deadline; response bounded (8 MiB); chunked and Content-Length bodies decoded and checked for truncation; non-2xx is an error; CR/LF in url/credential rejected; no redirects, proxies, or keep-alive. DNS lookup (`getaddrinfo`) is blocking and outside the deadline. | `io_uring` completion loop (no blocking per agent); fuzz the response parser; replace blocking DNS. |
 | `Lean.Json.parse` | `impl/Lung/Main.lean` | Total, returns `Except`; extracts `choices[0].message.content`. | Verified JSON parser (adversarial input). |
 | Payload store | `impl/Lung/Main.lean` | Handle -> string map, append-only, in the driver. | Out-of-line context store with journal. |

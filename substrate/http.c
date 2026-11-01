@@ -23,7 +23,12 @@
 enum { MAX_RESPONSE = 8 * 1024 * 1024, MAX_ERR = 200 };
 
 typedef struct { char *p; size_t n, cap; } buf_t;
-typedef struct { int fd; SSL *ssl; SSL_CTX *ctx; long long deadline; char err[256]; } conn_t;
+typedef struct {
+  int fd; SSL *ssl; SSL_CTX *ctx; long long deadline;
+  char err[512];        // message
+  char tag[24];         // classification tag: transport | timeout | output | http<status>
+  long long retry_ms;   // provider-requested wait (Retry-After), -1 if none
+} conn_t;
 
 static long long now_ms(void) {
   struct timespec t;
@@ -31,10 +36,14 @@ static long long now_ms(void) {
   return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static int fail(conn_t *c, const char *msg) {
-  if (!c->err[0]) snprintf(c->err, sizeof c->err, "%s", msg);
+static int fail_t(conn_t *c, const char *tag, const char *msg) {
+  if (!c->err[0]) {
+    snprintf(c->err, sizeof c->err, "%s", msg);
+    snprintf(c->tag, sizeof c->tag, "%s", tag);
+  }
   return -1;
 }
+static int fail(conn_t *c, const char *msg) { return fail_t(c, "transport", msg); }
 
 static int buf_add(buf_t *b, const char *s, size_t n) {
   if (b->n + n + 1 > b->cap) {
@@ -54,7 +63,7 @@ static int buf_add(buf_t *b, const char *s, size_t n) {
 static int wait_fd(conn_t *c, short events) {
   for (;;) {
     long long left = c->deadline - now_ms();
-    if (left <= 0) return fail(c, "timeout");
+    if (left <= 0) return fail_t(c, "timeout", "timeout");
     struct pollfd p = { .fd = c->fd, .events = events };
     int r = poll(&p, 1, left > 1000000 ? 1000000 : (int)left);
     if (r > 0) return 0;
@@ -234,7 +243,7 @@ LEAN_EXPORT lean_obj_res lung_http_post(b_lean_obj_arg url, b_lean_obj_arg beare
                                         b_lean_obj_arg body, uint32_t timeout_ms,
                                         lean_obj_arg w) {
   (void)w;
-  conn_t c = { .fd = -1, .deadline = now_ms() + (timeout_ms ? timeout_ms : 120000) };
+  conn_t c = { .fd = -1, .retry_ms = -1, .deadline = now_ms() + (timeout_ms ? timeout_ms : 120000) };
   buf_t raw = {0}, dec = {0};
   char *req = NULL;
   lean_obj_res result = NULL;
@@ -263,13 +272,13 @@ LEAN_EXPORT lean_obj_res lung_http_post(b_lean_obj_arg url, b_lean_obj_arg beare
     ssize_t r = conn_read(&c, tmp, sizeof tmp);
     if (r < 0) goto out;
     if (r == 0) break;
-    if (raw.n + (size_t)r > MAX_RESPONSE) { fail(&c, "response too large"); goto out; }
+    if (raw.n + (size_t)r > MAX_RESPONSE) { fail_t(&c, "output", "response too large"); goto out; }
     if (buf_add(&raw, tmp, (size_t)r)) { fail(&c, "oom"); goto out; }
   }
 
   // Parse status line + headers.
   char *hend = raw.p ? strstr(raw.p, "\r\n\r\n") : NULL;
-  if (!hend || strncmp(raw.p, "HTTP/1.", 7) != 0) { fail(&c, "malformed http response"); goto out; }
+  if (!hend || strncmp(raw.p, "HTTP/1.", 7) != 0) { fail_t(&c, "output", "malformed http response"); goto out; }
   int status = (int)dec_ll(raw.p + 9);
   *hend = '\0';
   char *bodyp = hend + 4;
@@ -279,16 +288,23 @@ LEAN_EXPORT lean_obj_res lung_http_post(b_lean_obj_arg url, b_lean_obj_arg beare
     const char *h = l + 1;
     if (ci_prefix(h, "transfer-encoding:") && strstr(h, "chunked")) chunked = 1;
     else if (ci_prefix(h, "content-length:")) clen = dec_ll(h + 15);
+    else if (ci_prefix(h, "retry-after:")) {
+      long long secs = dec_ll(h + 12);
+      if (secs >= 0) c.retry_ms = (secs > 120 ? 120 : secs) * 1000;  // honour, capped at 120 s
+    }
   }
   const char *outp = bodyp; size_t outn = bodyn;
   if (chunked) {
-    if (dechunk(bodyp, bodyn, &dec) != 0) { fail(&c, "malformed chunked body"); goto out; }
+    if (dechunk(bodyp, bodyn, &dec) != 0) { fail_t(&c, "output", "malformed chunked body"); goto out; }
     outp = dec.p ? dec.p : ""; outn = dec.n;
   } else if (clen >= 0 && (size_t)clen != bodyn) {
-    fail(&c, "truncated response body"); goto out;
+    fail_t(&c, "output", "truncated response body"); goto out;
   }
   if (status < 200 || status >= 300) {
-    snprintf(c.err, sizeof c.err, "http status %d: %.*s", status, (int)(outn < MAX_ERR ? outn : MAX_ERR), outp);
+    char t[24]; snprintf(t, sizeof t, "http%d", status);
+    char m[MAX_ERR + 40];
+    snprintf(m, sizeof m, "http status %d: %.*s", status, (int)(outn < MAX_ERR ? outn : MAX_ERR), outp);
+    fail_t(&c, t, m);
     goto out;
   }
   result = lean_io_result_mk_ok(lean_mk_string_from_bytes(outp, outn));
@@ -298,5 +314,9 @@ out:
   if (c.ctx) SSL_CTX_free(c.ctx);
   if (c.fd >= 0) close(c.fd);
   free(raw.p); free(dec.p); free(req);
-  return result ? result : io_err(c.err[0] ? c.err : "http failed");
+  if (result) return result;
+  char final[1100];
+  snprintf(final, sizeof final, "lung:%s:%lld:%s", c.tag[0] ? c.tag : "transport", c.retry_ms,
+           c.err[0] ? c.err : "http failed");
+  return io_err(final);
 }

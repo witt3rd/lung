@@ -10,7 +10,7 @@ namespace LungSpec
 
 def isLlm : SysEvent → Bool
   | .llmReply _ => true
-  | .llmFailed  => true
+  | .llmFailed _ => true
   | .refused _ _ => false
 
 def llmCount (l : List SysEvent) : Nat := l.countP isLlm
@@ -82,10 +82,10 @@ theorem perform_send_origin {S : Type} {t : Topology} {cap : Nat} {a to : ActorI
   · exact ⟨rfl, rfl, hlen⟩
   · refine ⟨by rw [pushRefusal_llm], pushRefusal_count rfl, pushRefusal_sys_len _ hlen⟩
 
-theorem perform_call_origin {S : Type} {t : Topology} {cap : Nat} {a : ActorId} {p : Payload}
+theorem perform_call_origin {S : Type} {t : Topology} {cap : Nat} {a : ActorId} {r : LlmReq}
     {w : World S} (hnone : w.llm a = none) :
-    (perform t cap a w (.callLlm p)).llm a = some p ∧
-    (perform t cap a w (.callLlm p)).sys a = w.sys a := by
+    (perform t cap a w (.callLlm r)).llm a = some r ∧
+    (perform t cap a w (.callLlm r)).sys a = w.sys a := by
   simp only [perform, hnone]
   simp [upd]
 
@@ -96,10 +96,23 @@ variable (c : Payload → Bool) (s : Agent) (ev : Event)
 theorem agentStep_noeffect (h : (agentStep c s ev).2 = []) : (agentStep c s ev).1 = s := by
   cases ev with
   | deliver e =>
-    simp only [agentStep] at h ⊢; split at h <;> (try split at h) <;> simp_all
+    rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
+    all_goals
+      by_cases hc : ({ s with parent := e.sender } : Agent).canCall = true <;>
+        simp_all [Agent.issue, Agent.failWith]
   | sys se =>
-    cases se <;> simp only [agentStep] at h ⊢ <;> (try split at h) <;> (try split at h)
-      <;> (try split at h) <;> simp_all
+    cases se with
+    | refused _ _ => rfl
+    | llmReply x =>
+      rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
+      all_goals
+        by_cases hc1 : (s.req.final || !c x) = true <;>
+          by_cases hc2 : s.canCall = true <;> simp_all [Agent.issue, Agent.failWith]
+    | llmFailed f =>
+      rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
+      all_goals
+        by_cases hr : f.cls.retryable = true ∧ 1 < s.attempts <;>
+          simp_all [Agent.failWith]
 
 theorem agentStep_send {to : ActorId} {p : Payload}
     (h : (agentStep c s ev).2 = [.send to p]) :
@@ -108,29 +121,46 @@ theorem agentStep_send {to : ActorId} {p : Payload}
      (s.phase = .awaitLlm ∧ ∃ se, ev = .sys se ∧ isLlm se = true)) := by
   cases ev with
   | deliver e =>
-    simp only [agentStep] at h ⊢; split at h
-    · rename_i hp; split at h <;> simp_all
-    · simp at h
+    rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
+    all_goals
+      by_cases hc : ({ s with parent := e.sender } : Agent).canCall = true <;>
+        simp_all [Agent.issue, Agent.failWith]
   | sys se =>
     cases se with
     | refused _ _ => simp [agentStep] at h
-    | llmFailed =>
-      simp only [agentStep] at h ⊢; split at h <;> simp_all [isLlm]
     | llmReply x =>
-      simp only [agentStep] at h ⊢; split at h
-      · rename_i hp
-        split at h <;> (try split at h) <;> simp_all [isLlm]
-      · simp at h
+      rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
+      all_goals
+        by_cases hc1 : (s.req.final || !c x) = true <;>
+          by_cases hc2 : s.canCall = true <;> simp_all [Agent.issue, Agent.failWith, isLlm]
+    | llmFailed f =>
+      rcases hph : s.phase with _ | _ | _ | _ <;> simp only [agentStep, hph] at h ⊢
+      all_goals
+        by_cases hr : f.cls.retryable = true ∧ 1 < s.attempts
+        · simp [hr] at h
+        · simp [hr, Agent.failWith, isLlm] at h ⊢
 
 theorem agentStep_llm_nonempty (hph : s.phase = .awaitLlm) (se : SysEvent) (hl : isLlm se = true)
     (hev : ev = .sys se) : (agentStep c s ev).2 ≠ [] := by
   subst hev
   cases se with
   | refused _ _ => simp [isLlm] at hl
-  | llmFailed => simp [agentStep, hph]
+  | llmFailed f =>
+    simp only [agentStep, hph]
+    by_cases hr : f.cls.retryable = true ∧ 1 < s.attempts <;> simp [hr, Agent.failWith]
   | llmReply x =>
     simp only [agentStep, hph]
-    split <;> (try split) <;> simp
+    by_cases hc1 : (s.req.final || !c x) = true <;> by_cases hc2 : s.canCall = true <;>
+      simp_all [Agent.issue, Agent.failWith]
+
+/-- The two ways a call can be issued, in the terms the invariant needs. -/
+theorem call_ready {r : LlmReq} (h : Effect.callLlm r ∈ (agentStep c s ev).2) :
+    (s.phase = .idle ∧ ∃ e, ev = .deliver e) ∨
+    (s.phase = .awaitLlm ∧ ∃ se, ev = .sys se ∧ isLlm se = true) := by
+  rcases call_only_when_ready c s ev h with h1 | ⟨hp, ⟨x, he⟩ | ⟨f, he⟩⟩
+  · exact Or.inl h1
+  · exact Or.inr ⟨hp, .llmReply x, he, rfl⟩
+  · exact Or.inr ⟨hp, .llmFailed f, he, rfl⟩
 
 end
 
@@ -202,20 +232,20 @@ theorem run_shape_origin (c : Payload → Bool) (t : Topology) (cap : Nat)
           · omega
           · omega
     | callLlm p =>
-      have hph' := call_sets_await c (w.state a) ev (p := p) (by rw [hl]; simp)
-      have hcases := call_only_when_ready c (w.state a) ev (p := p) (by rw [hl]; simp)
+      have hph' := call_sets_await c (w.state a) ev (r := p) (by rw [hl]; simp)
+      have hcases := call_ready c (w.state a) ev (r := p) (by rw [hl]; simp)
       have hnone : w1.llm a = none := by
         rw [hll]
-        rcases hcases with ⟨hp, e, he⟩ | ⟨hp, x, he⟩
+        rcases hcases with ⟨hp, e, he⟩ | ⟨hp, se, he, hse⟩
         · rcases hsh with ⟨_, hn, _⟩ | ⟨hph, _⟩ | ⟨hph, _⟩
           · exact hn
           · rw [hp] at hph; cases hph
           · rw [hp] at hph; cases hph
         · rcases hsh with ⟨hph, _⟩ | ⟨_, _, hc, _⟩ | ⟨_, hn, _⟩
           · rw [hp] at hph; exact absurd hph (by decide)
-          · subst he; simp [evw, isLlm] at hcnt; omega
+          · subst he; simp [evw, hse] at hcnt; omega
           · exact hn
-      have hP := perform_call_origin (t := t) (cap := cap) (a := a) (p := p)
+      have hP := perform_call_origin (t := t) (cap := cap) (a := a) (r := p)
         (w := { w1 with state := upd w.state a (agentStep c (w.state a) ev).1 }) hnone
       have hst := perform_state t cap a
         { w1 with state := upd w.state a (agentStep c (w.state a) ev).1 } (.callLlm p)
@@ -223,9 +253,9 @@ theorem run_shape_origin (c : Payload → Bool) (t : Topology) (cap : Nat)
       · rw [hst]; simpa [upd] using hph'
       · rw [hP.2]
         show llmCount (w1.sys a) = 0
-        rcases hcases with ⟨hp, e, he⟩ | ⟨hp, x, he⟩
+        rcases hcases with ⟨hp, e, he⟩ | ⟨hp, se, he, hse⟩
         · have := hdel ⟨e, he⟩; have := hevw ⟨e, he⟩; omega
-        · subst he; simp [evw, isLlm] at hcnt
+        · subst he; simp [evw, hse] at hcnt
           rcases hsh with ⟨hph, _⟩ | ⟨_, _, hc, _⟩ | ⟨_, _, hc⟩
           · rw [hp] at hph; exact absurd hph (by decide)
           · omega
@@ -266,7 +296,7 @@ theorem foldl_other {S : Type} {t : Topology} {cap : Nat} {a b : ActorId} (hb : 
 
 /-- The outside world completing an LLM call preserves the invariant. -/
 theorem live_llmComplete {cap : Nat} {w : World Agent} (hl : Live cap w) (a : ActorId)
-    (r : Option Payload) : Live cap (llmComplete cap w a r) := by
+    (r : Completion) : Live cap (llmComplete cap w a r) := by
   intro b
   by_cases hb : b = a
   · subst hb

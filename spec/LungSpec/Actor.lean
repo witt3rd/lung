@@ -8,22 +8,51 @@ Locked specification.
 -/
 namespace LungSpec
 
-/-- Status codes the runtime and agents exchange. -/
-inductive Code where
-  | failed | exhausted
+/-- Why a turn stopped without an answer. Closed: every failure has exactly one kind
+(mirrors rung's `FailureKind`). -/
+inductive FailureKind where
+  | contentPolicy | refusal | auth | forbidden | overflow | quota | config | provider
+  | doomLoop | interrupted | maxIterations | budgetExhausted
   deriving DecidableEq, Repr
 
-/-- Message payload: either a handle into the out-of-line content store, or a status code.
-The two spaces are disjoint by construction (a code can never be mistaken for a handle). -/
+/-- What kind of provider failure stopped or interrupted a call (mirrors rung's
+`ProviderClass`). -/
+inductive ProviderClass where
+  | rateLimit | overloaded | transport | timeout | auth | quota | config | refused
+  | overflow | invalid | output
+  deriving DecidableEq, Repr
+
+/-- A classified provider failure; `retryAfterMs` is the wait the provider asked for. -/
+structure ProviderFailure where
+  cls : ProviderClass
+  retryAfterMs : Option Nat
+  deriving DecidableEq, Repr
+
+/-- Message payload: a handle into the out-of-line content store, or a failure report. The two
+spaces are disjoint by construction. -/
 inductive Payload where
   | ref (handle : Nat)
-  | status (code : Code)
+  | failure (kind : FailureKind)
+  deriving DecidableEq, Repr
+
+/-- One model call as the runtime sees it. `final` = the last allowed turn (tools off, text
+only); `delayMs` = wait before sending (retry backoff; the runtime adds bounded jitter). -/
+structure LlmReq where
+  prompt  : Payload
+  final   : Bool
+  delayMs : Nat
+  deriving DecidableEq, Repr
+
+/-- How the outside world finishes a call. -/
+inductive Completion where
+  | reply (text : Payload)
+  | failed (f : ProviderFailure)
   deriving DecidableEq, Repr
 
 /-- What an agent may request. Note: no sender field. -/
 inductive Effect where
   | send (to : ActorId) (payload : Payload)
-  | callLlm (prompt : Payload)
+  | callLlm (req : LlmReq)
 
 /-- What the runtime hands to an actor. `sender` is stamped by the runtime. -/
 structure Envelope where
@@ -34,7 +63,7 @@ structure Envelope where
 inductive SysEvent where
   | refused (to : ActorId) (payload : Payload)  -- a send of ours was not delivered
   | llmReply (text : Payload)
-  | llmFailed
+  | llmFailed (f : ProviderFailure)
 
 inductive Event where
   | deliver (e : Envelope)
@@ -50,7 +79,7 @@ structure World (S : Type) where
   state : ActorId → S
   mail  : ActorId → List Envelope
   sys   : ActorId → List SysEvent
-  llm   : ActorId → Option Payload
+  llm   : ActorId → Option LlmReq
 
 /-- Soundness: every queued envelope came over a channel the rule allows. -/
 def Sound {S : Type} (t : Topology) (w : World S) : Prop :=
@@ -74,15 +103,15 @@ def perform {S : Type} (t : Topology) (cap : Nat) (origin : ActorId) (w : World 
     if MayTalk t origin to ∧ (w.mail to).length < cap then
       { w with mail := upd w.mail to (w.mail to ++ [⟨origin, p⟩]) }
     else pushRefusal cap w origin (.refused to p)
-  | .callLlm p =>
+  | .callLlm r =>
     match w.llm origin with
-    | none => { w with llm := upd w.llm origin (some p) }
-    | some _ => pushRefusal cap w origin .llmFailed
+    | none => { w with llm := upd w.llm origin (some r) }
+    | some _ => pushRefusal cap w origin (.llmFailed ⟨.config, none⟩)
 
-/-- The outside world finishes `a`'s LLM call (`some text` = reply, `none` = failure): the
+/-- The outside world finishes `a`'s LLM call (a reply or a classified failure): the
 request is cleared and a runtime event is queued. Completion always has room (see
 `pushRefusal`'s reserved slot, proven in the loop spec). -/
-def llmComplete {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r : Option Payload) :
+def llmComplete {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r : Completion) :
     World S :=
   match w.llm a with
   | none => w
@@ -90,7 +119,7 @@ def llmComplete {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r : Option P
     let w1 : World S := { w with llm := upd w.llm a none }
     if (w1.sys a).length < cap then
       { w1 with sys := upd w1.sys a (w1.sys a ++
-          [match r with | some x => .llmReply x | none => .llmFailed]) }
+          [match r with | .reply x => .llmReply x | .failed f => .llmFailed f]) }
     else w1
 
 /-- Run one actor on its next event (runtime events first, then mail; no-op if both empty). -/
@@ -252,7 +281,7 @@ theorem runOne_bounded {S : Type} (step : S → Event → S × List Effect) {t :
     · simpa [hba] using hb.1 b
   · exact hb
 
-theorem llmComplete_mail {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r : Option Payload) :
+theorem llmComplete_mail {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r : Completion) :
     (llmComplete cap w a r).mail = w.mail := by
   unfold llmComplete; split
   · rfl
@@ -260,11 +289,11 @@ theorem llmComplete_mail {S : Type} (cap : Nat) (w : World S) (a : ActorId) (r :
 
 /-- The outside world's completion cannot break soundness or boundedness. -/
 theorem llmComplete_sound {S : Type} {t : Topology} {cap : Nat} {w : World S}
-    (hs : Sound t w) (a : ActorId) (r : Option Payload) : Sound t (llmComplete cap w a r) := by
+    (hs : Sound t w) (a : ActorId) (r : Completion) : Sound t (llmComplete cap w a r) := by
   intro b e hb; rw [llmComplete_mail] at hb; exact hs b e hb
 
 theorem llmComplete_bounded {S : Type} {cap : Nat} {w : World S} (hb : Bounded cap w)
-    (a : ActorId) (r : Option Payload) : Bounded cap (llmComplete cap w a r) := by
+    (a : ActorId) (r : Completion) : Bounded cap (llmComplete cap w a r) := by
   refine ⟨fun b => by rw [llmComplete_mail]; exact hb.1 b, fun b => ?_⟩
   unfold llmComplete
   split

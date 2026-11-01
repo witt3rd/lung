@@ -7,25 +7,55 @@ open LungSpec Lean
 
 namespace Lung
 
+def failureKinds : List (String × FailureKind) :=
+  [("content_policy", .contentPolicy), ("refusal", .refusal), ("auth", .auth),
+   ("forbidden", .forbidden), ("overflow", .overflow), ("quota", .quota), ("config", .config),
+   ("provider", .provider), ("doom_loop", .doomLoop), ("interrupted", .interrupted),
+   ("max_iterations", .maxIterations), ("budget_exhausted", .budgetExhausted)]
+
+def providerClasses : List (String × ProviderClass) :=
+  [("rate_limit", .rateLimit), ("overloaded", .overloaded), ("transport", .transport),
+   ("timeout", .timeout), ("auth", .auth), ("quota", .quota), ("config", .config),
+   ("refused", .refused), ("overflow", .overflow), ("invalid", .invalid), ("output", .output)]
+
+def nameOf {α : Type} [DecidableEq α] (tbl : List (String × α)) (x : α) : String :=
+  (tbl.find? (·.2 == x)).map (·.1) |>.getD "?"
+
+def ofName {α : Type} (what : String) (tbl : List (String × α)) (n : String) : Except String α :=
+  match tbl.find? (·.1 == n) with
+  | some (_, v) => pure v
+  | none => throw s!"unknown {what} {n}"
+
 def Payload.toJson : Payload → Json
   | .ref h => Json.mkObj [("ref", h)]
-  | .status .failed => Json.mkObj [("status", "failed")]
-  | .status .exhausted => Json.mkObj [("status", "exhausted")]
+  | .failure k => Json.mkObj [("failure", nameOf failureKinds k)]
 
 def Payload.ofJson (j : Json) : Except String Payload :=
   match j.getObjVal? "ref" with
   | .ok h => do pure (.ref (← h.getNat?))
   | .error _ => do
-    match (← (← j.getObjVal? "status").getStr?) with
-    | "failed" => pure (.status .failed)
-    | "exhausted" => pure (.status .exhausted)
-    | s => throw s!"unknown status {s}"
+    pure (.failure (← ofName "failure kind" failureKinds (← (← j.getObjVal? "failure").getStr?)))
+
+def Completion.toJson : Completion → Json
+  | .reply p => Json.mkObj [("reply", Payload.toJson p)]
+  | .failed f =>
+    Json.mkObj [("failed", Json.mkObj [("cls", nameOf providerClasses f.cls),
+      ("retry_after_ms", match f.retryAfterMs with | some n => Json.num n | none => Json.null)])]
+
+def Completion.ofJson (j : Json) : Except String Completion :=
+  match j.getObjVal? "reply" with
+  | .ok p => do pure (.reply (← Payload.ofJson p))
+  | .error _ => do
+    let f ← j.getObjVal? "failed"
+    let cls ← ofName "provider class" providerClasses (← (← f.getObjVal? "cls").getStr?)
+    let ra ← match (← f.getObjVal? "retry_after_ms") with
+      | .null => pure none
+      | n => some <$> n.getNat?
+    pure (.failed ⟨cls, ra⟩)
 
 def Action.toJson : Action → Json
   | .run a => Json.mkObj [("k", "run"), ("a", a)]
-  | .complete a r =>
-    Json.mkObj [("k", "complete"), ("a", a),
-      ("r", match r with | some p => Payload.toJson p | none => Json.null)]
+  | .complete a r => Json.mkObj [("k", "complete"), ("a", a), ("r", Completion.toJson r)]
   | .inject a e =>
     Json.mkObj [("k", "inject"), ("a", a), ("s", e.sender), ("p", Payload.toJson e.payload)]
 
@@ -43,11 +73,7 @@ def Entry.ofJson (j : Json) : Except String Entry := do
   | "run" => pure (.act (.run (← (← j.getObjVal? "a").getNat?)))
   | "complete" =>
     let a ← (← j.getObjVal? "a").getNat?
-    let rj ← j.getObjVal? "r"
-    let r ← match rj with
-      | .null => pure none
-      | _ => some <$> Payload.ofJson rj
-    pure (.act (.complete a r))
+    pure (.act (.complete a (← Completion.ofJson (← j.getObjVal? "r"))))
   | "inject" =>
     let a ← (← j.getObjVal? "a").getNat?
     let s ← (← j.getObjVal? "s").getNat?
