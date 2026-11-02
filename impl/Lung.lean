@@ -4,6 +4,7 @@ import Lung.ClassifyTest
 import Lung.Durable
 import Lung.Admission
 import Lung.Cost
+import Lung.Breaker
 import Lung.Redact
 import Lung.Copilot
 import Lung.Python

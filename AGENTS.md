@@ -21,6 +21,13 @@ Until a remote exists, `main` is local: land by fast-forward only after Tier 1 p
 - TTL 45 min without a passing build: abort, decompose. Diff ≤150 lines of production code; larger → decomposition plan.
 - Conventional Commits `type(scope): summary` with trailers `Task-ID:`, `Agent-Run:`, `Feature-Flag:`.
 
+## Live model calls cost money: rules for anything that spawns agents
+- Never test a component that **starts agents** (stewards, crews, schedulers) against a live paid model without hard caps in
+  place and a watcher: `LUNG_MAX_TASKS`, the fleet depth guard, the call breaker (`LUNG_CALLS_PER_HOUR`, default 300, machine-wide),
+  and a short `timeout`. Test orchestration with caps of 1-3 first.
+- Check a build succeeded (`&&`, not `;`) before running what it built, and read the first minute of output, not the last.
+- A guard that exists only as a theorem does not count until the runtime enforces it at the process boundary and Tier 1 checks it.
+
 ## Defensive coding
 - Every commit builds with zero warnings and passes Tier 1.
 - New behavior behind a feature flag defaulting off. Branch by abstraction; expand-and-contract for any schema/interface change.

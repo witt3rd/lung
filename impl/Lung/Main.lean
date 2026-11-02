@@ -3,6 +3,7 @@ import Lung.JournalIO
 import Lung.Durable
 import Lung.Admission
 import Lung.Cost
+import Lung.Breaker
 import Lung.Redact
 import Lung.Copilot
 import Lung.Python
@@ -89,7 +90,11 @@ def parseCache (resp : String) : Option (Nat × Nat) := do
 credential is minted on demand), the editor headers are added, and a 401 forces one refresh and one retry
 (never a loop). A missing login or a refused exchange is an `auth` failure naming the fix. -/
 def chat (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
-    (cancel : UInt32 := Lung.Cancel.none) : IO String :=
+    (cancel : UInt32 := Lung.Cancel.none) : IO String := do
+  -- the machine-wide call breaker (Lung.Breaker): every model call from any lung process passes it first
+  match ← Lung.Breaker.check with
+  | .error why => throw (IO.userError s!"lung:http402:-1:{why}")     -- a quota failure: never retried
+  | .ok () => pure ()
   match cp with
   | none => Lung.httpPost (base ++ "/chat/completions") key body timeoutMs cancel
   | some prof => do
