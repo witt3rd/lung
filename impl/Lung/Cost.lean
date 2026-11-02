@@ -20,4 +20,8 @@ theorem cost_cached_mono (p c1 c2 o : Nat) (h : c1 ≤ c2) (hp : c2 ≤ p) :
   rw [h1, this]
   omega
 
+/-- A call with no tokens costs nothing. -/
+theorem weightedCost_zero : weightedCost 0 0 0 = 0 := by
+  simp [weightedCost, outputWeight]
+
 end Lung
