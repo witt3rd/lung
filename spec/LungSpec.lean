@@ -18,4 +18,5 @@ import LungSpec.PeerGrant
 import LungSpec.Continuation
 import LungSpec.Provider
 import LungSpec.Gate
+import LungSpec.Async
 import LungSpec.Context

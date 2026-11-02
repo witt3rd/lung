@@ -117,6 +117,18 @@ def parseToolCall (text : String) : Option (Nat × String × Nat) :=
   | some ["TOOL", "recall", h, page] => page.toNat?.bind fun p => h.toNat?.map fun hh => (Lung.recallTool, toString hh, p)
   | _ => none
 
+/-- Asynchronous tools (spec `Async.lean`): `TOOL start wait MS` returns at once and the result arrives later as a
+message; `TOOL stop J` ends a running job. -/
+inductive AsyncCall where
+  | startWait (ms : Nat)
+  | stop (job : Nat)
+
+def parseAsync (text : String) : Option AsyncCall :=
+  match (text.trimAscii.toString.splitOn "\n").head?.map (fun l => l.trimAscii.toString.splitOn " ") with
+  | some ["TOOL", "start", "wait", ms] => ms.toNat?.map fun m => .startWait (min m 600000)
+  | some ["TOOL", "stop", j] => j.toNat?.map .stop
+  | _ => none
+
 /-- The note is capped at an eighth of the limit (the verbatim tail takes a quarter). -/
 def noteWords (limit : Nat) : Nat := limit / 8 * 3 / 5
 
@@ -138,6 +150,7 @@ def handoffPrompt (limit : Nat) : String :=
 
 def toolPreamble : String :=
   "You may read files. To read page N (0-based) of a file, reply with exactly one line: TOOL read_file PATH N . " ++
+  "A long job can run in the background: reply with exactly one line TOOL start wait MS to start a timer job (you get a job id at once and its result later as a message; you may keep working meanwhile), and TOOL stop J to stop job J. " ++
   "Earlier messages may be replaced by a marker naming a handle H; to read the full text again, reply with exactly one line: TOOL recall H N . " ++
   "You will receive that page (2000 characters) with its page count. When you have what you need, answer in plain text without any TOOL line.\n\n"
 
@@ -413,6 +426,7 @@ def main (args : List String) : IO UInt32 := do
   let toolsEnv := (← IO.getEnv "LUNG_TOOLS").isSome
   let mut toolId := 0
   let mut toolHist : List (String × Nat) := []
+  let mut jobs : Array (Nat × Task (Except IO.Error String)) := #[]   -- running asynchronous jobs (spec `Async.lean`)
   let mut breaks : Nat := 0   -- explicit cache breaks (epoch bumps) this run
   let mut sumPrompt := 0      -- M2/M3 metrics
   let mut sumCached := 0
@@ -542,6 +556,30 @@ def main (args : List String) : IO UInt32 := do
                 -- tool turn (decision 0003): the result is steered into the agent's pending buffer *before*
                 -- the reply is applied, so the context grows append-only: assistant(call), then result.
                 if toolsOn && !req.handoff && !req.final then
+                  -- asynchronous tools: `start` is answered at once (the paired result); `stop` ends a job
+                  match parseAsync text with
+                  | some (.startWait ms) => do
+                    let jid := toolId
+                    toolId := toolId + 1
+                    -- a cancellable wait: it polls for cancellation every 50 ms (a plain sleep cannot be stopped)
+                    let t ← IO.asTask (do
+                      let mut left := ms
+                      while left > 0 && !(← IO.checkCanceled) do
+                        IO.sleep 50
+                        left := left - min left 50
+                      pure s!"waited {ms - left} of {ms} ms")
+                    jobs := jobs.push (jid, t)
+                    IO.eprintln s!"[tool] started job {jid} (wait {ms} ms)"
+                    rt ← exec (.inject a ⟨2, ← put s!"[started job {jid}: it runs in the background; its result will arrive as a message; reply TOOL stop {jid} to end it]"⟩) rt
+                    rt ← exec (.run a) rt
+                  | some (.stop jid) => do
+                    let known := jobs.any (·.1 == jid)
+                    if let some (_, t) := jobs.find? (·.1 == jid) then IO.cancel t
+                    jobs := jobs.filter (·.1 != jid)    -- a stopped job never delivers (`stopped_never_delivers`)
+                    IO.eprintln s!"[tool] stop job {jid} ({if known then "stopped" else "not running"})"
+                    rt ← exec (.inject a ⟨2, ← put (if known then s!"[job {jid} stopped]" else s!"[job {jid} is not running]")⟩) rt
+                    rt ← exec (.run a) rt
+                  | none => pure ()
                   match parseToolCall text with
                   | none => pure ()
                   | some (tool, path, page) => do
@@ -576,6 +614,20 @@ def main (args : List String) : IO UInt32 := do
                     if (← IO.getEnv "LUNG_CRASH") == some "tool" then
                       IO.eprintln "[crash] simulated process death after the tool ran, before the reply was applied"
                       IO.Process.exit 9
+                -- deliver finished jobs as messages; a model about to stop with jobs still running does not
+                -- finish past them (spec `finish_needs_jobs_done`): wait for them and hand over their results
+                if toolsOn && !req.handoff && !req.final then
+                  let hasCall := (parseToolCall text).isSome || (parseAsync text).isSome
+                  let mut keep : Array (Nat × Task (Except IO.Error String)) := #[]
+                  for (jid, t) in jobs do
+                    if (← IO.hasFinished t) || !hasCall then
+                      let res ← IO.wait t
+                      let m := match res with | .ok v => v | .error e => s!"failed: {e}"
+                      IO.eprintln s!"[tool] job {jid} finished: {m}"
+                      rt ← exec (.inject a ⟨2, ← put s!"[job {jid} finished: {m}]"⟩) rt
+                      rt ← exec (.run a) rt
+                    else keep := keep.push (jid, t)
+                  jobs := keep
                 pure (.reply (← put text) cost)
           unless LungSpec.quiescentB nActors (rt.abs default) do
             throw (IO.userError "scheduling violation: blocking completion with ready work")

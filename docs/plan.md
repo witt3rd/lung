@@ -320,3 +320,12 @@ is recallable only if the agent wrote the handle in its note.
 Done: a compaction request now lists the handles of the messages it is about to drop (appended at the tail of the
 instruction, so the cached prefix is untouched). Live: the handoff note cited them ("page 0 (handle 2) and page 1
 (handle 4)"), so dropped content stays recallable.
+Done (super-agent item 2): asynchronous tools. Spec `Async.lean`: `finish_once` (a completion is delivered exactly once),
+`stopped_never_delivers`, `stop_idempotent`, `stop_keeps_finished`, `start_fresh_only` (ids never reused),
+`finish_needs_jobs_done` (an agent may not finish while a job runs). Driver: `TOOL start wait MS` is answered at once
+("started job J", the paired result) and the job runs on its own thread; its outcome is steered into the agent's pending
+buffer at the next reply boundary; `TOOL stop J` cancels it (the wait polls for cancellation) and its late result is
+dropped; a model about to stop with jobs still running gets their results first, so it never finishes past them. No new
+agent phase and no change to `Agent`. Live: the agent started a 4 s job, read a file while it ran, then reported both;
+a 60 s job stopped by the agent let the run finish in 4.5 s; replay agrees. The only async tool is a timer; real jobs
+(builds, tests) are the next tools to add. Job results are journaled as messages, so replay never re-runs a job.
