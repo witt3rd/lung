@@ -280,3 +280,8 @@ Done (spec, S4-12): `Gate.lean`, the parallel/exclusive gate. `gate` groups a tu
 `gate_flatten` (the batches in order are exactly the calls: nothing lost, repeated or reordered, so results can
 be returned in call order) and `gate_good` (an exclusive call is always alone in its batch). Not wired: the driver
 runs at most one tool call per reply.
+Done (S8, concurrency demo): `lung-agent --fleet N PROMPT` runs N real agents with their model calls all in
+flight at once (one thread per call; completions applied as they arrive, through the same verified step).
+Live (deepseek-v4-flash via OpenRouter): 1 agent 1.1 s; 20 agents 3.9 s wall (sequential would be ~22 s); 100
+agents 20.8 s, all finished. The tail is the provider's (first reply at 0.7 s, last at 20.8 s). Caveats: no
+journal, no tools, a polling loop (5 ms) instead of completion-driven I/O, a thread per call (not `io_uring`).

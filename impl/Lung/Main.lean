@@ -236,10 +236,76 @@ def swarm (n rounds : Nat) : IO UInt32 := do
   IO.println s!"memory: {rss1 - rss0} KB for state ({if n > 0 then (rss1 - rss0) * 1024 / n else 0} bytes/agent, incl. contexts)"
   return if done == n then 0 else 1
 
+/-- `--fleet N PROMPT`: N real agents, each with its own real model call, **in flight at the same time**
+(one thread per call); completions are applied as they arrive. Shows that waiting on the model costs
+no scheduler time. In-memory (no journal) and no tools: a throughput demonstration. -/
+def fleet (n : Nat) (prompt : String) (base model key : String) (maxTokens : Nat) : IO UInt32 := do
+  let total := n + 3
+  let topoN : Topology :=
+    { role := fun a => if a = 0 then some .principal else if a = 1 then some .chief else if a = 2 then some .steward else some .crew
+      parent := fun a => if a = 1 then some 0 else if a = 2 then some 1 else if 3 ≤ a then some 2 else none }
+  let mk : Beh := .agent (Agent.init 200000 2000 4000 100000)
+  let mut rt : Lung.Rt Beh :=
+    { st := #[.sink none, .sink none, .sink none] ++ Array.replicate n mk,
+      mail := Array.replicate total [], sys := Array.replicate total [],
+      llm := Array.replicate total none, cancel := Array.replicate total false }
+  let store ← IO.mkRef (#[] : Array String)
+  let put (t : String) : IO Payload := do
+    let h ← store.modifyGet fun a => (a.size, a.push t)
+    pure (.ref h ((t.length + 2) / 3))
+  let ex (x : Action) (rt : Lung.Rt Beh) : Lung.Rt Beh := Lung.applyAction step topoN 8 rt x
+  let t0 ← IO.monoMsNow
+  for i in [0:n] do
+    let a := 3 + i
+    rt := ex (.inject a ⟨2, ← put s!"{prompt} (agent {i})"⟩) rt
+    rt := ex (.run a) rt
+  -- start every call at once
+  let mut tasks : Array (Nat × Task (Except IO.Error String)) := #[]
+  for i in [0:n] do
+    let a := 3 + i
+    if let some req := rt.llm.getD a none then
+      let st ← store.get
+      let msgs : Array (String × String) := req.context.toArray.filterMap fun
+        | .user _ (.ref h _) => some ("user", st[h]!)
+        | .assistant (.ref h _) => some ("assistant", st[h]!)
+        | _ => none
+      tasks := tasks.push (a, ← IO.asTask (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) 120000))
+  IO.eprintln s!"[fleet] {tasks.size} calls in flight at once"
+  let mut doneAt : Array Nat := #[]
+  let mut pending := tasks
+  while !pending.isEmpty do
+    let mut still : Array (Nat × Task (Except IO.Error String)) := #[]
+    let mut progressed := false
+    for (a, t) in pending do
+      if (← IO.hasFinished t) then
+        progressed := true
+        let r : Completion ← match t.get with
+          | .error e => pure (.failed (Lung.classifyError (toString e)).1)
+          | .ok body => match parseReply body with
+            | .error _ => pure (.failed ⟨.output, none⟩)
+            | .ok (text, cost) => do pure (.reply (← put text) cost)
+        rt := ex (.complete a r) rt
+        rt := ex (.run a) rt
+        rt := ex (.run 2) rt
+        doneAt := doneAt.push ((← IO.monoMsNow) - t0)
+      else still := still.push (a, t)
+    pending := still
+    if !progressed then IO.sleep 5
+  let t1 ← IO.monoMsNow
+  let done := (List.range n).countP fun i => match rt.st[3 + i]! with
+    | .agent a => a.phase == .done | _ => false
+  IO.println s!"fleet: {n} agents, {done} finished, wall {t1 - t0} ms (first reply at {doneAt.getD 0 0} ms, last at {doneAt.getD (doneAt.size - 1) 0} ms)"
+  return if done == n then 0 else 1
+
 def main (args : List String) : IO UInt32 := do
   let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
   let maxTokens := ((← IO.getEnv "LUNG_MAX_TOKENS").bind String.toNat?).getD 4096   -- reasoning models spend output tokens thinking; 1024 gave empty replies
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
+  if args.head? == some "--fleet" then
+    let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
+    let model := (← IO.getEnv "LUNG_MODEL").getD "openai/gpt-4o-mini"
+    let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
+    return ← fleet ((args.getD 1 "5").toNat!) (args.getD 2 "Say hello.") base model key maxTokens
   if args.head? == some "--swarm" then
     return ← swarm ((args.getD 1 "1000").toNat!) ((args.getD 2 "1").toNat!)
   if args.head? == some "--selftest" then
