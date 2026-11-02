@@ -104,3 +104,15 @@ argument parsing, performing acts and wording, which is handler code with a suit
 checks that each verb name appears in the recorded suite, and that Tier 1 runs it). The suite found a latent bug the day it was widened:
 `rework_task` ignored `LUNG_CREW_CMD`. Handler mass (46.6k before, 82.3k now) is ratcheted too: a bigger trust boundary is a deliberate
 re-base, not a drift. Unverified mass is 44.5k (it was 134.8k before today's extraction and suites).
+
+**Closure, state of 2026-11-02 (end of day).** Every definition `lung-agent` executes is now spec (242 definitions, 31.7k expression nodes), a named
+handler with a recorded suite that Tier 1 runs (393 definitions, 124.5k), our C boundary (4), the toolchain, or **unverified: 6
+definitions, 2.6k nodes, all in `Lung.CopilotNet`** (the token exchange and the device login, which need the real GitHub service and
+have no offline suite). What this does and does not say:
+- A *handler* is code outside the proofs whose behaviour is pinned by a suite. The gate checks the suite exists, that Tier 1 runs it, and
+  for the verb handlers that every verb is exercised; it does not check that the suite is *good*. "Exempt" means "named and tested", not
+  "verified". The trust base is therefore the handlers (124.5k nodes, ratcheted) plus the C substrate plus Lean's compiler; the proofs
+  cover the machine, the policies, the delegation protocols and the journal/inbox/gate/recovery laws (spec, 31.7k).
+- The next reduction is of the handlers themselves: move what is still decision into spec (the task and item tables as journal
+  projections, the ledger's work-tracker port, argument parsing and wording as total functions with exhaustiveness), and replace script
+  suites by conformance suites inside `lung-check` where a contract can be stated once for any implementation.
