@@ -51,7 +51,7 @@ def ledger : List Obligation := [
   O "the-durable-record-is-the-delivery" (.partly [``receipt_names_the_line, ``deliver_append_only] "durability is the persist handler's promise"),
   O "an-unconsumed-receipt-does-not-compile" (.partly [``consume_once, ``consume_needs_issue] "consumption by state is proved; the compile-fail form is not"),
   O "duplicate-delivery-is-idempotent" (.proved [``deliver_idempotent, ``deliver_many]),
-  O "a-kill-loses-no-completion" (.partly [``settle_clears, ``settle_notifies, ``recover_idempotent] "stated for in-flight model calls; completions of commissions are not yet in the journal model"),
+  O "a-kill-loses-no-completion" (.partly [``settle_clears, ``settle_notifies, ``recover_idempotent, ``recover_eq, ``settle_quiet] "an acknowledged event survives and nothing in flight is left waiting or re-run (proved over the Core); delivery of a commission's completion between hosts is not yet in the model"),
   O "crew-record-kinds-are-fleet-owned" (.open_ "journal schema evolution law (addendum A.6)"),
   -- 5 verbs and attachment
   O "fleet-verbs" (.open_ "verbs are tools in the registry (0007 step 2)"),
@@ -91,7 +91,7 @@ def ledger : List Obligation := [
   O "system.no-call-runs-unless-permitted" (.proved [``refusal_none, ``turnStep_effOk]),
   O "system.replay-reproduces-state" (.partly [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append] "proved for the Core over any LogPort once every event is acknowledged; settling the calls in flight at the crash is not yet restated over the Core"),
   O "system.journal-before-effect" (.partly [``journaled_persists_first, ``journaled_inv_reach] "the interpreter's promise that a step's later effects wait for the persist ack is a HandlerSpec obligation, not a theorem (the interpreter handles a step's effects in list order, tested by the crash-after-persist cases in test_core_recover.sh)"),
-  O "system.recovery-settles-in-flight-over-the-core" (.open_ "Turn.settleEvents is defined and tested (crash before a call, crash with a tool turn held, finished run) but not yet proved to leave nothing waiting; the old-alphabet theorem is settle_clears"),
+  O "system.recovery-settles-in-flight-over-the-core" (.proved [``settle_quiet, ``settle_cancelled, ``settleFold_held, ``settleFold_idle]),
   O "system.journal-backend-is-any-compliant-port" (.proved [``recover_eq, ``head_pins_state, ``read_logAll]),
   O "system.memory-and-allocation-bounded" (.open_ "allocation ratchet only (a ratchet, not a proof)"),
   O "system.every-commission-ends" (.partly [``settle_clears] "liveness under a fair scheduler"),

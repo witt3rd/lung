@@ -194,3 +194,6 @@ replace, because it *is* the proof.
   or fail the model call as `interrupted`); nothing is run again. Tested with a crash injected after the n-th persisted event
   (`LUNG_CRASH_AFTER`). Not yet: the head signature (HMAC) over the new journal, the theorem that settling leaves nothing waiting
   (`system.recovery-settles-in-flight-over-the-core`, open), a second backend run through the interpreter.
+- **`settle_quiet`** (proved): after the events recovery injects (`Turn.settleEvents`), no tool turn is held, no model call is in
+  flight, and nothing was started: the only effects are the agent's report. The proof needed one more invariant (a held turn is
+  waiting for at least one answer) and a duplicate-id argument (a reply with a call left to run has distinct call ids).

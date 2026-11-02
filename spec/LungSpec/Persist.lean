@@ -116,4 +116,164 @@ def Turn.settleEvents (t : Turn) (h n : Nat) : List SEvent :=
   else if t.agent.phase = .awaitLlm then [SEvent.llmFailed ⟨.interrupted, none⟩]
   else []
 
+/-! ## Settling leaves nothing waiting -/
+
+/-- Run the machine over events, collecting the effects it asks for. -/
+def settleFold (p : Profile) : Turn → List SEvent → Turn × List SEffect
+  | t, [] => (t, [])
+  | t, e :: es =>
+    let r := turnStep p t e
+    let r2 := settleFold p r.1 es
+    (r2.1, r.2 ++ r2.2)
+
+/-- With nothing held, answers to tool calls change nothing. -/
+theorem settleFold_idle (p : Profile) : ∀ (es : List SEvent) (t : Turn), t.held = none →
+    (∀ e ∈ es, ∃ r h n, e = SEvent.toolDone r h n) → settleFold p t es = (t, []) := by
+  intro es
+  induction es with
+  | nil => intro t _ _; rfl
+  | cons e es ih =>
+    intro t hn he
+    obtain ⟨r, h, n, rfl⟩ := he e (by simp)
+    have : turnStep p t (.toolDone r h n) = (t, []) := by simp [turnStep, outstanding, hn]
+    simp only [settleFold, this]
+    rw [ih t hn (fun e' he' => he e' (by simp [he']))]
+    simp
+
+/-- A delivery to an agent waiting on a call leaves it waiting, and does not change whether it was cancelled. -/
+theorem stepH_deliver_keeps (a : Agent) (e : Envelope) (h : a.phase = .awaitLlm) :
+    (agentStepH (fun _ => false) a (.deliver e)).1.phase = .awaitLlm ∧
+    (agentStepH (fun _ => false) a (.deliver e)).1.cancelled = a.cancelled := by
+  simp only [agentStepH, agentStep, h]
+  repeat' split
+  all_goals simp_all
+
+theorem injectAll_keeps (ps : List Payload) : ∀ (a : Agent), a.phase = .awaitLlm →
+    (injectAll a ps).phase = .awaitLlm ∧ (injectAll a ps).cancelled = a.cancelled := by
+  induction ps with
+  | nil => intro a h; simp [injectAll, h]
+  | cons x xs ih =>
+    intro a h
+    have k := stepH_deliver_keeps a ⟨a.parent, x⟩ h
+    have ih' := ih (agentStepH (fun _ => false) a (.deliver ⟨a.parent, x⟩)).1 k.1
+    simp only [injectAll, List.foldl_cons] at ih' ⊢
+    exact ⟨ih'.1, by rw [ih'.2, k.2]⟩
+
+/-- Settling a held reply whose agent was cancelled ends the agent as interrupted and holds nothing. -/
+theorem settle_cancelled (t : Turn) (x : Payload) (u : Nat) (hh : t.held = some (x, u))
+    (hph : t.agent.phase = .awaitLlm) (hc : t.agent.cancelled = true) :
+    (Turn.settle t).1.held = none ∧ (Turn.settle t).1.agent.phase = .failed ∧
+    ∀ y ∈ (Turn.settle t).2, y.acts = false := by
+  have k := injectAll_keeps (orderedResults t.batch t.got) t.agent hph
+  have hp1 := k.1
+  have hc1 : (injectAll t.agent (orderedResults t.batch t.got)).cancelled = true := by rw [k.2]; exact hc
+  simp only [Turn.settle, hh, agentStepH]
+  simp [agentStep, hp1, hc1, Agent.failWith, SEffect.acts, liftEff]
+
+/-- Failing each unanswered call of a cancelled, held turn settles it: nothing is held, the agent has ended, and nothing was started. -/
+theorem settleFold_held (p : Profile) (h n : Nat) : ∀ (L : List ToolCall) (s : Turn),
+    s.held.isSome = true → s.agent.phase = .awaitLlm → s.agent.cancelled = true → complete s = false →
+    (∀ c ∈ L, c ∈ s.batch) → (∀ c ∈ s.batch, s.got.any (·.1.callId == c.id) = true ∨ c ∈ L) →
+    (settleFold p s (L.map fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n)).1.held = none ∧
+    (settleFold p s (L.map fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n)).1.agent.phase = .failed ∧
+    ∀ y ∈ (settleFold p s (L.map fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n)).2, y.acts = false := by
+  intro L
+  induction L with
+  | nil =>
+    intro s _ _ _ hnc _ hcov
+    exfalso
+    have : complete s = true := by
+      simp only [complete, List.all_eq_true]
+      intro c hc
+      rcases hcov c hc with h1 | h1
+      · exact h1
+      · simp at h1
+    simp [this] at hnc
+  | cons c rest ih =>
+    intro s hh hph hcan hnc hL hcov
+    obtain ⟨x, u, hxu⟩ : ∃ x u, s.held = some (x, u) := by
+      cases hs : s.held with
+      | none => simp [hs] at hh
+      | some v => exact ⟨v.1, v.2, rfl⟩
+    have hcb : c ∈ s.batch := hL c (by simp)
+    simp only [List.map_cons, settleFold]
+    by_cases hout : outstanding s c.id = true
+    · have hstep : turnStep p s (SEvent.toolDone ⟨c.id, .failed⟩ h n) =
+          (let t1 : Turn := { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] }
+           if complete t1 then t1.settle else (t1, [])) := by
+        simp [turnStep, hout]
+      rw [hstep]
+      by_cases hcomp : complete { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] } = true
+      · simp only [hcomp, ite_true]
+        have hs := settle_cancelled { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] } x u (by simpa using hxu) hph hcan
+        have hidle := settleFold_idle p (rest.map fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n)
+          (Turn.settle { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] }).1 hs.1
+          (by intro e he; simp only [List.mem_map] at he; obtain ⟨c', _, rfl⟩ := he; exact ⟨_, _, _, rfl⟩)
+        rw [hidle]
+        refine ⟨hs.1, hs.2.1, ?_⟩
+        intro y hy; simp at hy; exact hs.2.2 y hy
+      · have hnc1 : complete { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] } = false := by simpa using hcomp
+        simp only [hcomp]
+        simp only [Bool.false_eq_true, ite_false]
+        have := ih { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] }
+          (by simpa using hh) hph hcan hnc1 (fun c' hc' => hL c' (by simp [hc'])) (by
+            intro c' hc'
+            rcases hcov c' hc' with h1 | h1
+            · left; simp [List.any_append, h1]
+            · simp only [List.mem_cons] at h1
+              rcases h1 with rfl | h1
+              · left; simp [List.any_append]
+              · right; exact h1)
+        simpa using this
+    · have hno : turnStep p s (SEvent.toolDone ⟨c.id, .failed⟩ h n) = (s, []) := by
+        simp [turnStep, hout]
+      rw [hno]
+      have hans : s.got.any (·.1.callId == c.id) = true := by
+        simp only [outstanding, hh, Bool.true_and, Bool.and_eq_true, Bool.not_eq_true'] at hout
+        have hb : s.batch.any (·.id == c.id) = true := by
+          simp only [List.any_eq_true, beq_iff_eq]; exact ⟨c, hcb, rfl⟩
+        simp only [hb] at hout
+        simpa using hout
+      have := ih s hh hph hcan hnc (fun c' hc' => hL c' (by simp [hc'])) (by
+        intro c' hc'
+        rcases hcov c' hc' with h1 | h1
+        · left; exact h1
+        · simp only [List.mem_cons] at h1
+          rcases h1 with rfl | h1
+          · left; exact hans
+          · right; exact h1)
+      simpa using this
+
+/-- **Recovery leaves nothing waiting.** After the events recovery injects, no tool turn is held and no model call is in flight,
+and nothing was started: the effects are only the report to the commissioner. A crash never causes a call to be re-issued. -/
+theorem settle_quiet (p : Profile) (t : Turn) (h n : Nat) (hI : Turn.Inv p t) :
+    (settleFold p t (t.settleEvents h n)).1.held = none ∧
+    (settleFold p t (t.settleEvents h n)).1.agent.phase ≠ .awaitLlm ∧
+    ∀ y ∈ (settleFold p t (t.settleEvents h n)).2, y.acts = false := by
+  obtain ⟨_, _, h2, h3⟩ := hI
+  by_cases hh : t.held.isSome = true
+  · have hph := h2 hh
+    have hnc := h3 hh
+    have hev : t.settleEvents h n = SEvent.cancel :: ((t.batch.filter fun c => !(t.got.any (·.1.callId == c.id))).map
+        fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n) := by simp [Turn.settleEvents, hh]
+    have hcan : turnStep p t .cancel = ({ t with agent := { t.agent with cancelled := true } }, []) := by
+      simp [turnStep, delegate, agentStepH, agentStep, hph]
+    rw [hev]
+    simp only [settleFold, hcan, List.nil_append]
+    have := settleFold_held p h n (t.batch.filter fun c => !(t.got.any (·.1.callId == c.id)))
+      { t with agent := { t.agent with cancelled := true } } (by simpa using hh) hph rfl (by simpa [complete] using hnc)
+      (by intro c hc; simpa using (List.mem_filter.mp hc).1)
+      (by
+        intro c hc
+        by_cases ha : t.got.any (·.1.callId == c.id) = true
+        · left; simpa using ha
+        · right; exact List.mem_filter.mpr ⟨hc, by simpa using ha⟩)
+    exact ⟨this.1, by rw [this.2.1]; simp, this.2.2⟩
+  · have hnone : t.held = none := by simpa using hh
+    by_cases hph : t.agent.phase = .awaitLlm
+    · by_cases hcn : t.agent.cancelled = true <;>
+        simp [Turn.settleEvents, hph, settleFold, turnStep, delegate, agentStepH, overflowApplies, agentStep, hnone, hcn,
+          Agent.failWith, ProviderClass.retryable, SEffect.acts, liftEff]
+    · simp [Turn.settleEvents, hph, settleFold, hnone]
+
 end LungSpec.System

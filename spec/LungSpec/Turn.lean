@@ -105,7 +105,8 @@ def turnStep (p : Profile) (t : Turn) : SEvent → Turn × List SEffect
 def Turn.Inv (p : Profile) (t : Turn) : Prop :=
   agentInv p t.agent ∧
   (t.held = none → t.batch = [] ∧ t.got = []) ∧
-  (t.held.isSome → t.agent.phase = .awaitLlm)
+  (t.held.isSome → t.agent.phase = .awaitLlm) ∧
+  (t.held.isSome → complete t = false)             -- a held turn is waiting for at least one answer
 
 theorem injectAll_wf (ps : List Payload) : ∀ (a : Agent), a.Wf → (injectAll a ps).Wf := by
   induction ps with
@@ -135,16 +136,17 @@ theorem stepH_cancel_phase (a : Agent) (h : a.phase = .awaitLlm) :
   simp only [agentStepH]
   exact (cancel_step (fun _ => false) a).2.1 h
 
-theorem settle_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) : (Turn.settle t).1.Inv p := by
+theorem settle_inv (p : Profile) (t : Turn) (h : agentInv p t.agent) (hh : t.held.isSome) : (Turn.settle t).1.Inv p := by
   unfold Turn.settle
   split
-  · exact h
-  · rename_i x u hh
-    obtain ⟨⟨hw, hs⟩, _, _⟩ := h
+  · rename_i hn; simp [hn] at hh
+  · rename_i x u _
+    obtain ⟨hw, hs⟩ := h
     have w1 := injectAll_wf (orderedResults t.batch t.got) t.agent hw
     have s1 := injectAll_spent (orderedResults t.batch t.got) t.agent
-    refine ⟨⟨stepH_wf w1, Nat.le_trans (stepH_spent_le _ _ _) (Nat.le_trans s1 hs)⟩, ?_, ?_⟩
+    refine ⟨⟨stepH_wf w1, Nat.le_trans (stepH_spent_le _ _ _) (Nat.le_trans s1 hs)⟩, ?_, ?_, ?_⟩
     · intro _; exact ⟨rfl, rfl⟩
+    · intro h; simp at h
     · intro h; simp at h
 
 /-- Delegating an event to the agent keeps the invariant when no reply is being held (so any phase is fine), or when the event
@@ -152,17 +154,55 @@ leaves a waiting agent waiting. -/
 theorem delegate_inv (p : Profile) (t : Turn) (ev : Event) (h : Turn.Inv p t)
     (hph : t.held.isSome → (agentStepH (fun _ => false) t.agent ev).1.phase = .awaitLlm) :
     (delegate t (agentStepH (fun _ => false) t.agent ev)).1.Inv p := by
-  obtain ⟨⟨hw, hs⟩, h1, h2⟩ := h
-  refine ⟨⟨stepH_wf hw, Nat.le_trans (stepH_spent_le _ _ _) hs⟩, ?_, ?_⟩
+  obtain ⟨⟨hw, hs⟩, h1, h2, h3⟩ := h
+  refine ⟨⟨stepH_wf hw, Nat.le_trans (stepH_spent_le _ _ _) hs⟩, ?_, ?_, ?_⟩
   · intro hn; simpa [delegate] using h1 hn
   · intro hh; simpa [delegate] using hph hh
+  · intro hh; simpa [delegate, complete] using h3 hh
 
 theorem inv_held (p : Profile) (t1 : Turn) (hi : agentInv p t1.agent) (hph : t1.agent.phase = .awaitLlm)
-    (hh : t1.held.isSome) : Turn.Inv p t1 :=
-  ⟨hi, fun hn => by simp [hn] at hh, fun _ => hph⟩
+    (hh : t1.held.isSome) (hc : complete t1 = false) : Turn.Inv p t1 :=
+  ⟨hi, fun hn => by simp [hn] at hh, fun _ => hph, fun _ => hc⟩
+
+theorem nodup_map_inj {α β : Type} (f : α → β) : ∀ (l : List α), (l.map f).Nodup → ∀ x ∈ l, ∀ y ∈ l, f x = f y → x = y := by
+  intro l
+  induction l with
+  | nil => intro _ x hx; simp at hx
+  | cons a l ih =>
+    intro hnd x hx y hy hxy
+    rw [List.map_cons, List.nodup_cons] at hnd
+    simp only [List.mem_cons] at hx hy
+    rcases hx with rfl | hx <;> rcases hy with rfl | hy
+    · rfl
+    · exact absurd (by rw [hxy]; exact List.mem_map_of_mem hy) hnd.1
+    · exact absurd (by rw [← hxy]; exact List.mem_map_of_mem hx) hnd.1
+    · exact ih hnd.2 x hx y hy hxy
+
+/-- A reply that leaves a call to run is waiting: some call has no answer yet. -/
+theorem not_complete_of_todo (p : Profile) (hist : List (ToolName × Nat)) (trunc : Bool) (calls : List ToolCall)
+    (hne : (calls.filter fun c => (refusal p hist (batchOk calls trunc) c).isNone) ≠ []) :
+    (calls.all fun c => (calls.filterMap fun c => (refusal p hist (batchOk calls trunc) c).map
+      fun o => ((⟨c.id, o⟩ : ToolResult), refusalPayload o)).any (·.1.callId == c.id)) = false := by
+  obtain ⟨c, hc⟩ := List.exists_mem_of_ne_nil _ hne
+  rw [List.mem_filter] at hc
+  have hnone : refusal p hist (batchOk calls trunc) c = none := by simpa using hc.2
+  have hok : batchOk calls trunc = true := by
+    cases hb : batchOk calls trunc
+    · simp [refusal, hb] at hnone
+    · rfl
+  have hnd : (calls.map (·.id)).Nodup := by
+    simp only [batchOk, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hok
+    exact hok.2
+  rw [Bool.eq_false_iff]
+  intro hall
+  simp only [List.all_eq_true, List.any_eq_true, List.mem_filterMap, beq_iff_eq, Option.map_eq_some_iff] at hall
+  obtain ⟨g, ⟨c', hc', o, ho, rfl⟩, hg⟩ := hall c hc.1
+  have : c' = c := nodup_map_inj _ calls hnd c' hc' c hc.1 hg
+  subst this
+  simp [hnone] at ho
 
 theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : (turnStep p t e).1.Inv p := by
-  have hheld : t.held.isSome → t.agent.phase = .awaitLlm := h.2.2
+  have hheld : t.held.isSome → t.agent.phase = .awaitLlm := h.2.2.1
   cases e with
   | deliver ch env =>
     cases ch
@@ -182,8 +222,11 @@ theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : 
           simp only [toolTurn, Bool.and_eq_true, decide_eq_true_eq] at htt; exact htt.1.1.1.1.1
         have hi := h.1
         split
-        · exact settle_inv p _ (inv_held p _ hi hph (by simp))
-        · exact inv_held p _ hi hph (by simp)
+        · exact settle_inv p _ hi (by simp)
+        · rename_i hne
+          exact inv_held p _ hi hph (by simp) (by
+            simp only [complete]
+            exact not_complete_of_todo p t.hist trunc calls (by simpa using hne))
       · exact delegate_inv p t _ h (fun hh => by simp [hnone] at hh)
   | llmFailed f =>
     simp only [turnStep]
@@ -197,11 +240,12 @@ theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : 
     split
     · rename_i hout
       have hh : t.held.isSome := by simp [outstanding] at hout; exact hout.1.1
-      obtain ⟨hi, _, hp⟩ := h
+      obtain ⟨hi, _, hp, _⟩ := h
       have hph : t.agent.phase = .awaitLlm := hp hh
       split
-      · exact settle_inv p _ (inv_held p _ hi hph hh)
-      · exact inv_held p _ hi hph hh
+      · exact settle_inv p _ hi (by simpa using hh)
+      · rename_i hnc
+        exact inv_held p _ hi hph hh (by simpa using hnc)
     · exact h
   | memoryReply _ _ => simpa [turnStep] using h
   | tick _ => simpa [turnStep] using h
@@ -332,7 +376,7 @@ def turnCore : Core where
   Inv := Turn.Inv
   left t := t.agent.spent
   inv_init := fun p hp =>
-    ⟨(agentCore (fun _ => false)).inv_init p hp, fun _ => ⟨rfl, rfl⟩, fun h => by simp at h⟩
+    ⟨(agentCore (fun _ => false)).inv_init p hp, fun _ => ⟨rfl, rfl⟩, fun h => by simp at h, fun h => by simp at h⟩
   left_init := fun p hp => (agentCore (fun _ => false)).left_init p hp
   inv_step := fun p t e h => turnStep_inv p t h e
   effects_permitted := fun p t e _ x hx => by
