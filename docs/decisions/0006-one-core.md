@@ -3,6 +3,8 @@
 **Status: decided (the captain, 2026-11-02).** Two invariants, stated first, then an honest audit of where the code stands against
 them and the order in which it is brought into line.
 
+See also 0007 (the system proof architecture) for how the invariants are made structural.
+
 ## The invariants
 1. **Lean and formal verification are at the core of everything we do.** The verified core is small and everything else is
    behind a named, audited boundary (`docs/trust-boundary.md`). New behaviour lands as a spec and its proofs first; driver code is
