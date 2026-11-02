@@ -46,3 +46,11 @@ Everything the proofs *assume* and do not prove. Changes are spec-level (locked,
   "tamper-evident, not tamper-proof" gap *against anyone without the key*. It does not cover: a holder of the key (the key is the
   root of trust), deleting a journal whole, or anchoring the head anywhere outside the machine. The HMAC is hand-built from the
   EVP digest calls (RFC 2104, block 64); it is in the C substrate, so it is unverified code (CODEOWNERS covers `substrate/`).
+
+## Closure (measured by `scripts/ClosureGate.lean`, Tier 2)
+The premise of the project is that what executes is closed under the proofs. The closure gate walks every definition reachable from
+`main` and classifies it: `spec` (a `LungSpec` definition), `refined` (an impl module with a refinement theorem, listed in
+`scripts/closure-refined.txt`), `boundary` (an `@[extern]` of ours), `toolchain` (Lean's own, trusted) or **UNVERIFIED** (an impl
+definition with no proof behind it). The first run (2026-11-02) found 386 unverified definitions against 163 spec and 13 refined, led
+by `Lung.Main` (100), `Fleet` (48), `Chief` (34), `Copilot` (32), `JournalIO` (28), `Python` (24). The per-module count is the
+ratchet in `scripts/closure-baseline.txt`: it may only fall, and the goal is zero (decision 0007).

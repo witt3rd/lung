@@ -1,0 +1,94 @@
+import Lean
+import LungSpec
+import Lung
+/-! Tier 2 closure gate (decision 0007, section 5): what the `lung-agent` binary executes, classified.
+
+Walks every definition reachable from `main` and sorts it by where it comes from:
+  spec       a `LungSpec` definition (specified and proved)
+  refined    an impl module listed in `scripts/closure-refined.txt` (has a refinement theorem to a spec definition)
+  boundary   an `@[extern]` declaration (the C substrate: a named trust-boundary item)
+  toolchain  Lean's own Init/Std/Lean (trusted, as in lean4c.md)
+  UNVERIFIED an impl definition with no proof behind it
+The unverified count per module may only fall (`scripts/closure-baseline.txt`); the goal is zero. Exit 1 on growth. -/
+open Lean
+
+def classify (env : Environment) (n : Name) : String :=
+  match env.getModuleIdxFor? n with
+  | none => "local"
+  | some idx =>
+    let m := env.header.moduleNames[idx.toNat]!
+    let r := m.getRoot
+    if r == `LungSpec then "spec"
+    else if r == `Lung then "impl"
+    else "toolchain"
+
+def isAux (env : Environment) (n : Name) : Bool :=
+  isAuxRecursor env n || isNoConfusion env n || (Meta.isMatcherCore env n) ||
+  (match env.find? n with
+   | some (.ctorInfo _) | some (.recInfo _) | some (.inductInfo _) | some (.quotInfo _) | some (.thmInfo _) | some (.axiomInfo _) => true
+   | _ => false) ||
+  n.isInternal || (env.getProjectionFnInfo? n).isSome
+
+partial def walk (env : Environment) (todo : List Name) (seen : NameSet) : NameSet :=
+  match todo with
+  | [] => seen
+  | n :: rest =>
+    if seen.contains n then walk env rest seen else
+    let seen := seen.insert n
+    match env.find? n with
+    | none => walk env rest seen
+    | some ci =>
+      let used : Array Name := (match ci.value? true with | some v => v.getUsedConstants | none => #[])
+      let impl := match Compiler.getImplementedBy? env n with | some i => [i] | none => []
+      walk env (used.toList ++ impl ++ rest) seen
+
+def readLines (p : String) : IO (List String) := do
+  if !(← System.FilePath.pathExists p) then return []
+  return (← IO.FS.readFile p).splitOn "\n" |>.map String.trimAscii |>.map (·.toString) |>.filter (fun l => l != "" && !l.startsWith "#")
+
+def main (args : List String) : IO UInt32 := do
+  initSearchPath (← findSysroot)
+  let env ← importModules #[{ module := `LungSpec }, { module := `Lung }, { module := `Lung.Main }] {}
+  let refined ← readLines "scripts/closure-refined.txt"
+  let base ← readLines "scripts/closure-baseline.txt"
+  let reach := walk env [`main] {}
+  let mut counts : Std.HashMap String Nat := {}
+  let mut perModule : Std.HashMap String Nat := {}
+  for n in reach.toList do
+    if isAux env n then continue
+    let some ci := env.find? n | continue
+    if !(match ci with | .defnInfo _ | .opaqueInfo _ => true | _ => false) then continue
+    let cls :=
+      match classify env n with
+      | "spec" => "spec"
+      | "toolchain" => "toolchain"
+      | "impl" =>
+        if isExtern env n then "boundary" else
+        let m := (env.header.moduleNames[(env.getModuleIdxFor? n).get!.toNat]!).toString
+        if refined.contains m then "refined" else "UNVERIFIED"
+      | _ => "UNVERIFIED"
+    counts := counts.insert cls (counts.getD cls 0 + 1)
+    if cls == "UNVERIFIED" then
+      let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
+      perModule := perModule.insert m (perModule.getD m 0 + 1)
+  IO.println "closure gate: definitions reachable from main, by class"
+  for c in ["spec", "refined", "boundary", "toolchain", "UNVERIFIED"] do
+    IO.println s!"  {c}: {counts.getD c 0}"
+  let mods := perModule.toList.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1))
+  IO.println "unverified by module:"
+  for (m, k) in mods do IO.println s!"  {m} {k}"
+  let baseMap : Std.HashMap String Nat := base.foldl (init := {}) fun acc l =>
+    match l.splitOn " " with | [m, k] => acc.insert m (k.toNat!) | _ => acc
+  let mut bad := 0
+  for (m, k) in mods do
+    match baseMap.get? m with
+    | none => IO.eprintln s!"closure gate: {m} is new unverified code ({k} definitions); the unverified set may only shrink"; bad := bad + 1
+    | some b => if k > b then IO.eprintln s!"closure gate: {m} grew from {b} to {k} unverified definitions"; bad := bad + 1
+  if args.contains "--write" then
+    IO.FS.writeFile "scripts/closure-baseline.txt" ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ "\n")
+    IO.println "closure gate: baseline written"
+    return 0
+  if bad == 0 then
+    let total := mods.foldl (fun a (_, k) => a + k) 0
+    IO.println s!"closure gate: ok ({total} unverified definitions; the baseline may be lowered by running with --write)"
+  return if bad == 0 then 0 else 1

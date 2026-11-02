@@ -3,6 +3,7 @@
 #  1. Tier 1 (forbidden constructs, build, self-tests, scale smoke).
 #  2. The independent kernel re-check: `leanchecker --fresh` replays every declaration of LungSpec in a
 #     fresh environment (guards against a tampered or stale .olean).
+#  3b. The closure gate (scripts/ClosureGate.lean): every definition `main` reaches, as spec / refined / boundary / toolchain / UNVERIFIED; the unverified count per module may only fall.
 #  3. The axiom gate: every LungSpec constant depends only on propext, Classical.choice, Quot.sound.
 #  4. An independent external checker (nanoda) over the exported proof of LungSpec and its dependencies.
 #  5. The C substrate symbol gate: no unbounded/unsafe libc symbol (scripts/symbols.deny) in the objects.
@@ -28,6 +29,8 @@ echo "tier2: leanchecker --fresh Lung (implementation refinement proofs)"
 lake env "$LEAN_PREFIX/bin/leanchecker" --fresh Lung
 echo "tier2: axiom gate"
 lake env lean --run scripts/AxiomGate.lean
+echo "tier2: closure gate (what main executes; the unverified set may only shrink)"
+lake env lean --run scripts/ClosureGate.lean
 echo "tier2: external checker (nanoda) over the exported proof"
 exp=$(mktemp); cfg=$(mktemp)
 trap 'rm -f "$exp" "$cfg"' EXIT
