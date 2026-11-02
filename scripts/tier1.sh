@@ -42,13 +42,9 @@ else
 fi
 
 # 7. The call breaker: a hard machine-wide ceiling on model calls (a recursive steward once made 585+ paid calls).
-rm -rf /tmp/tier1-breaker
-breaker_out=$(LUNG_HOME=/tmp/tier1-breaker LUNG_CALLS_PER_HOUR=1 LUNG_BASE_URL=http://127.0.0.1:9/v1 LUNG_JOURNAL=/tmp/tier1-breaker.journal .lake/build/bin/lung-agent "hi" 2>&1 || true)
-if printf '%s' "$breaker_out" | grep -q "call breaker open"; then
-  echo "call breaker: refuses past its cap: ok"
-else
-  echo "tier1: the call breaker did not open" >&2; exit 1
-fi
+scripts/test_breaker.sh
+# 7b. The limits: window from the environment, then the provider, then a fallback; caps derived; no max_tokens invented.
+scripts/test_limits.sh
 
 # 8. Provider overflow is recovered from (mock model, offline).
 scripts/test_overflow.sh

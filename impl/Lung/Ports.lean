@@ -82,4 +82,27 @@ def chiefMembers (ch : Lung.Chief.Chief) : Lung.Verifier.Members where
   awaitAll := do pure (← ch.awaitAll).toList
   unsettled := do pure ((← ch.unsettled).toList.map fun r => s!"#{r.issue} is '{Lung.Fleet.stageToString r.stage}'")
 
+/-! ## The conformance suite (the recall port; the python port is covered by the python executor's suite) -/
+
+def selfTest : IO UInt32 := do
+  let mut ok := true
+  let chk (what : String) (c : Bool) : IO Bool := do
+    unless c do IO.eprintln s!"[ports conformance] FAILED: {what}"
+    pure c
+  let store ← IO.mkRef #["sys", String.ofList (List.replicate 4500 'a')]
+  let r := recallPort store
+  ok := (← chk "recall declares its own name and a handle argument" (r.name == "recall" && r.valid (Json.mkObj [("handle", 1)]) && !r.valid (Json.mkObj []))) && ok
+  let (ok0, p0) ← r.run "{\"handle\":1}"
+  ok := (← chk "page 0 is the first 2000 characters, with the page count" (ok0 && p0.contains "page 1 of 3" && p0.length < 2100)) && ok
+  let (ok2, p2) ← r.run "{\"handle\":1,\"page\":2}"
+  ok := (← chk "the last page is the rest" (ok2 && p2.contains "page 3 of 3")) && ok
+  let (okp, _) ← r.run "{\"handle\":1,\"page\":3}"
+  ok := (← chk "a page past the end is refused" (!okp)) && ok
+  let (oku, _) ← r.run "{\"handle\":99}"
+  ok := (← chk "an unknown handle is refused" (!oku)) && ok
+  let ps := verbPorts "t" (Json.arr #[Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "v1")])]]) (fun n a => pure s!"{n}:{a}")
+  ok := (← chk "a verb port takes its name from the schema and passes the arguments through" (ps.size == 1 && ps[0]!.name == "v1" && (← ps[0]!.run "{}") == (true, "v1:{}"))) && ok
+  if ok then IO.println "ports conformance: recall pages a stored text and refuses a bad handle or page; a verb port keeps its name and arguments: ok"; return 0
+  else return 1
+
 end Lung.Ports

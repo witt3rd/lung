@@ -146,4 +146,32 @@ def stewardPreamble : String :=
   "what did not and why, and what needs the principal's decision. Name each task's branch (for example agent/t1) and its worktree in that report, so whoever verifies it can find the delivered work. State outcomes, not machinery.\n\n"
 
 
+/-! ## The conformance suite -/
+
+def selfTest : IO UInt32 := do
+  let mut ok := true
+  let chk (what : String) (c : Bool) : IO Bool := do
+    unless c do IO.eprintln s!"[model-call conformance] FAILED: {what}"
+    pure c
+  let msgs : Array (String × String) := #[("system", "sys"), ("user", "hi"), ("@json", "{\"role\":\"tool\",\"content\":\"r\"}")]
+  let j (body : String) : Json := (Json.parse body).toOption.getD Json.null
+  let get (x : Json) (k : String) : Option Json := (x.getObjVal? k).toOption
+  let b := j (chatBody "m" none msgs)
+  let arr := ((get b "messages").bind (·.getArr?.toOption)).getD #[]
+  ok := (← chk "the model and the messages go in order, one message per block" ((get b "model") == some (Json.str "m") && arr.size == 3)) && ok
+  ok := (← chk "a role of @json carries a whole provider message" ((arr[2]?.bind fun m => get m "role") == some (Json.str "tool"))) && ok
+  ok := (← chk "no max_tokens unless one was asked for (lung does not limit what a model may produce)" ((get b "max_tokens").isNone)) && ok
+  ok := (← chk "streaming is on by default, with usage included" ((get b "stream") == some (Json.bool true) && (get b "stream_options").isSome)) && ok
+  ok := (← chk "no tools are declared unless given" ((get b "tools").isNone)) && ok
+  let b2 := j (chatBody "m" (some 4000) msgs (some (Json.arr #[Json.mkObj [("type", "function")]])) true false)
+  ok := (← chk "an asked-for max_tokens is sent" ((get b2 "max_tokens") == some (Json.num 4000))) && ok
+  ok := (← chk "tools are declared, and tool_choice none on the final or a compaction call" ((get b2 "tools").isSome && (get b2 "tool_choice") == some (Json.str "none") && (get b2 "stream").isNone)) && ok
+  let usage := "{\"usage\":{\"prompt_tokens\":120,\"prompt_tokens_details\":{\"cached_tokens\":100}}}"
+  ok := (← chk "the provider's prompt and cached tokens are read" (parseCache usage == some (120, 100))) && ok
+  ok := (← chk "a reply without usage reports none" (parseCache "{}" == none)) && ok
+  ok := (← chk "the compaction prompts ask for a bounded note" ((handoffPrompt 8000).contains "words" && (summaryPrompt 8000).contains "words")) && ok
+  ok := (← chk "the handle index names the dropped messages" ((handleIndex [.user 1 (.ref 5 10), .assistant (.ref 6 10)]).contains "5 (user)")) && ok
+  if ok then IO.println "model-call conformance: the request body (order, @json, no invented max_tokens, streaming, tools), usage parsing and the compaction prompts keep the contract: ok"; return 0
+  else return 1
+
 end Lung.Llm
