@@ -13,31 +13,50 @@
 # Model: claude-sonnet-5.5 through GitHub Copilot when a login exists (preferred), else
 # deepseek/deepseek-v4.1-flash-1017 through OpenRouter. Override with LUNG_PROVIDER / LUNG_MODEL.
 # Env: LUNG_BUDGET (default 1500000), LUNG_VERIFY_ROUNDS, LUNG_PY_TIMEOUT_MS, LUNG_JAIL_PROTECT.
+#
+# Another repository: LUNG_TASK_REPO=/path/to/repo scripts/task <id> "<prompt>". The worktree is a plain
+# `git worktree` at <repo>.wt/agent-<id> (the fleet-git layout), the agent is oriented by that repo's AGENTS.md (plus
+# LUNG_ORIENT_FILES), nothing is protected unless LUNG_JAIL_PROTECT says so, there is no verifier unless LUNG_TASK_VERIFY
+# names one (run in the jail), and --land is refused: landing in another repo follows that repo's own rules. The harness
+# commits on the branch; a human reviews and lands.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 id=${1:?usage: scripts/task <task-id> "<prompt>" [--land]}
 prompt=${2:?usage: scripts/task <task-id> "<prompt>" [--land]}
 land=${3:-}
 repo=$PWD
+target=${LUNG_TASK_REPO:-$repo}
 toolchain=$(mise exec -- lean --print-prefix)
+if [ "$target" != "$repo" ] && [ "$land" = "--land" ]; then
+  echo "task: --land is only for this repository; landing in $target follows its own rules" >&2; exit 2
+fi
 if [ -z "${LUNG_PROVIDER:-}" ] && .lake/build/bin/lung-agent auth status >/dev/null 2>&1; then
   export LUNG_PROVIDER=github-copilot          # a Copilot login exists: use it (preferred)
 fi
 
-if ! git worktree list --porcelain | grep -qx "branch refs/heads/agent/$id"; then
-  scripts/wt switch -c "agent/$id" --yes >/dev/null     # a new task; a rework reuses its existing worktree
+if ! git -C "$target" worktree list --porcelain | grep -qx "branch refs/heads/agent/$id"; then
+  if [ "$target" = "$repo" ]; then
+    scripts/wt switch -c "agent/$id" --yes >/dev/null     # a new task; a rework reuses its existing worktree
+  else
+    git -C "$target" worktree add -q "$target.wt/agent-$id" -b "agent/$id" main   # fleet-git layout; from the default branch
+  fi
 fi
-work=$(git worktree list --porcelain | awk -v b="refs/heads/agent/$id" '$1=="worktree"{w=$2} $1=="branch" && $2==b {print w}')
+work=$(git -C "$target" worktree list --porcelain | awk -v b="refs/heads/agent/$id" '$1=="worktree"{w=$2} $1=="branch" && $2==b {print w}')
 [ -d "$work" ] || { echo "task: no worktree for agent/$id" >&2; exit 1; }
 echo "task: worktree $work"
 
 journal="${LUNG_TASK_JOURNALS:-/tmp}/task-$id.journal"
+if [ "$target" = "$repo" ]; then
+  verify=${LUNG_TASK_VERIFY:-scripts/tier1.sh}
+  protect=${LUNG_JAIL_PROTECT:-spec:substrate:CODEOWNERS:AGENTS.md:scripts:.config:.github}
+else
+  verify=${LUNG_TASK_VERIFY:-}
+  protect=${LUNG_JAIL_PROTECT:-}
+fi
 set +e
-LUNG_PYTHON=1 LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain" LUNG_JAIL_PATH="$toolchain/bin" \
-LUNG_JAIL_PROTECT="${LUNG_JAIL_PROTECT:-spec:substrate:CODEOWNERS:AGENTS.md:scripts:.config:.github}" \
-LUNG_VERIFY="scripts/tier1.sh" LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" \
-LUNG_PY_TIMEOUT_MS="${LUNG_PY_TIMEOUT_MS:-900000}" LUNG_BUDGET="${LUNG_BUDGET:-1500000}" \
-LUNG_JOURNAL="$journal" \
+env LUNG_PYTHON=1 LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain" LUNG_JAIL_PATH="$toolchain/bin" \
+  LUNG_JAIL_PROTECT="$protect" ${verify:+LUNG_VERIFY="$verify"} LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" \
+  LUNG_PY_TIMEOUT_MS="${LUNG_PY_TIMEOUT_MS:-900000}" LUNG_BUDGET="${LUNG_BUDGET:-1500000}" LUNG_JOURNAL="$journal" \
   doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "$prompt"
 rc=$?
 set -e
@@ -56,5 +75,6 @@ git -C "$work" log --stat --oneline -1
 if [ "$land" = "--land" ]; then
   (cd "$work" && "$repo/scripts/wt" merge --yes)
 else
-  echo "task: committed on agent/$id for review. Land: (cd $work && $repo/scripts/wt merge)"
+  if [ "$target" = "$repo" ]; then echo "task: committed on agent/$id for review. Land: (cd $work && $repo/scripts/wt merge)"
+  else echo "task: committed on agent/$id in $target for review (worktree $work). Nothing is pushed or merged."; fi
 fi

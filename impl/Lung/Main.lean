@@ -564,6 +564,24 @@ def speculateDemo (n : Nat) : IO UInt32 := do
   IO.println s!"  budget left {budget} (never overdrawn); violations of the spec's guarantees: {bad}"
   return if bad == 0 then 0 else 1
 
+/-- The owners' standing instructions for the workspace: its `AGENTS.md`, plus any files the harness names in
+`LUNG_ORIENT_FILES` (colon-separated, e.g. the machine-level `~/AGENTS.md`, which the jail hides). They are appended to the
+system text, which is persisted as the journal's first record, so they stay the same byte for byte for the whole run and
+across restarts. `LUNG_ORIENT=0` turns it off. -/
+def orientation (workdir : Option String) : IO String := do
+  if (← IO.getEnv "LUNG_ORIENT") == some "0" then return ""
+  let mut files : Array String := #[]
+  if let some w := workdir then
+    let p := w ++ "/AGENTS.md"
+    if ← System.FilePath.pathExists p then files := files.push p
+  for f in ((← IO.getEnv "LUNG_ORIENT_FILES").getD "").splitOn ":" do
+    if !f.isEmpty && (← System.FilePath.pathExists f) then files := files.push f
+  if files.isEmpty then return ""
+  let mut out := "\n\n---\nINSTRUCTIONS FROM THE OWNERS OF THIS WORKSPACE (AGENTS.md files). They bind you: where they conflict with the task, follow them and say so.\n"
+  for f in files do
+    out := out ++ s!"\n### {f}\n\n" ++ (← IO.FS.readFile f) ++ "\n"
+  pure out
+
 def main (args : List String) : IO UInt32 := do
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
   if args.head? == some "limits" then
@@ -719,7 +737,8 @@ def main (args : List String) : IO UInt32 := do
   else
     -- the stable prefix (decision 0002): the system text is persisted as the journal's first record
     -- (handle 0), and every request starts with it, byte for byte, across restarts
-    let _ ← put (if chiefEnv then chiefPreamble else if stewardEnv then stewardPreamble else if pyEnv then (if fencedEnv then pythonPreamble else nativePreamble) else if toolsEnv then toolPreamble else "")
+    let orient ← orientation ((← IO.getEnv "LUNG_WORKDIR"))
+    let _ ← put ((if chiefEnv then chiefPreamble else if stewardEnv then stewardPreamble else if pyEnv then (if fencedEnv then pythonPreamble else nativePreamble) else if toolsEnv then toolPreamble else "") ++ (if pyEnv || stewardEnv || chiefEnv then orient else ""))
     let _ ← put lim.toJson.compress     -- record 1: the limits this run has (a replay or recovery uses these)
     rt ← exec (.inject 3 ⟨2, ← putEx prompt⟩) rt
   let sysText := (← store.get)[0]!
