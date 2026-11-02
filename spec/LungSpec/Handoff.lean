@@ -97,4 +97,19 @@ theorem handoff_spends {x : Payload} {u : Nat} {r : LlmReq} (hw : s.Wf)
     · simp [Agent.failWith] at h
   · simp [Agent.failWith] at h
 
+/-- **A handoff always shrinks the context** (when the note respects its cap of an eighth of the limit):
+with the hysteresis guard in `Agent.issue`, a rebased context is strictly smaller than the one it
+replaces, so compaction cannot thrash on a context it cannot shrink. -/
+theorem handoff_shrinks {note : Payload} (hnote : note.size ≤ s.limit / 8)
+    (hc : ctxSize (s.ctx.take 1) + s.limit / 8 + s.limit / 4 < ctxSize s.ctx) :
+    ctxSize (s.rebase note).ctx < ctxSize s.ctx := by
+  cases hx : s.ctx with
+  | nil => simp [hx, ctxSize] at hc
+  | cons c cs =>
+    have h1 := rebase_size_le (note := note) hx
+    rw [hx] at hc
+    simp [ctxSize] at hc ⊢
+    simp [ctxSize] at h1
+    omega
+
 end LungSpec

@@ -140,8 +140,11 @@ could). A call at zero budget spends the grace call. -/
 def Agent.issue (s : Agent) : Agent × List Effect :=
   let f := s.fit
   -- past the high-water mark (3/4 of the limit; the headroom holds the handoff instruction and note),
-  -- with more than a handoff's worth of blocks: ask for a handoff instead of a turn
-  let r : LlmReq := ⟨f.ctx, f.isFinal, 0, f.epoch, decide (f.limit * 3 / 4 < ctxSize f.ctx ∧ 2 < f.ctx.length ∧ f.isFinal = false), f.bySummary⟩
+  -- with more than a handoff's worth of blocks, and only if a handoff can actually shrink it (hysteresis:
+  -- the largest rebased context is the commission, a note of an eighth and a tail of a quarter of the
+  -- limit): ask for a handoff instead of a turn
+  let r : LlmReq := ⟨f.ctx, f.isFinal, 0, f.epoch, decide (f.limit * 3 / 4 < ctxSize f.ctx ∧ 2 < f.ctx.length ∧ f.isFinal = false ∧
+      ctxSize (f.ctx.take 1) + f.limit / 8 + f.limit / 4 < ctxSize f.ctx), f.bySummary⟩
   ({ f with phase := .awaitLlm, grace := if 0 < f.budget then f.grace else false,
             attempts := maxAttempts, req := r },
    [.callLlm r])
@@ -711,6 +714,17 @@ theorem rebase_wf {s : Agent} {note : Payload} (hw : s.Wf) (hp : s.phase ≠ .aw
         · exact h6 _ (by simp [hc, tailOf_mem hb2])
       · exact h6 _ (by simp [hb])
     · exact h6 _ (by simp [hb])
+
+/-- **Hysteresis**: a handoff is only requested when it is guaranteed to shrink the context, so a
+rebased context that is still near the mark never triggers another handoff in a loop. -/
+theorem issue_handoff_shrinks (t : Agent) {r : LlmReq} (h : Effect.callLlm r ∈ t.issue.2)
+    (hh : r.handoff = true) :
+    ctxSize (r.context.take 1) + t.limit / 8 + t.limit / 4 < ctxSize r.context := by
+  simp only [Agent.issue, List.mem_singleton, Effect.callLlm.injEq] at h
+  subst h
+  simp only [fit_limit] at hh
+  obtain ⟨_, _, _, h4⟩ := of_decide_eq_true hh
+  exact h4
 
 /-- **Accepted input and completed answers survive any later failure.** Whatever a step does,
 including failing or being cancelled, every block already in the context is still there or has been

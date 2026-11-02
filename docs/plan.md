@@ -239,3 +239,6 @@ check, CI and the merge queue, pushing the repo.
 Done: C substrate symbol gate (`scripts/symbols.deny`, in Tier 2). It found a real weakness: `http.c` used
 `strcpy` (each call was preceded by a length check, but unbounded by construction); replaced with a bounded
 `copy_into`. Remaining in S8-27: the FBIP / zero-allocation check, CI and the merge queue, pushing the repo.
+Done: hysteresis (`issue_handoff_shrinks`, `handoff_shrinks`): a handoff is only requested when the largest possible
+rebased context (commission + a note of an eighth + a tail of a quarter of the limit) is smaller than the current
+one, and then the rebase provably shrinks it; compaction cannot thrash on a context it cannot shrink.
