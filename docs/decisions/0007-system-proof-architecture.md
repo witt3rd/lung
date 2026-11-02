@@ -77,3 +77,54 @@ set.
 4. Migrate by layer: tools and the batch into `step`; commission and delegation into protocols; queues and ledgers into journal
    projections; the driver shrinks to the interpreter; role branches are deleted.
 5. Memory (Prospecta) and the continuous host land as an Effect, a handler and a Profile each, not as new machinery.
+
+## 9. Addendum A: coverage of the rung-fleet paradigm
+Source: rung's `docs/rung-fleet-props.md` (normative, 10 sections), `rung-fleet-notes.md`, `rung-fleet-paradigm-port.md` (a 14-section
+supervisor deployment mapped kept/changed/dropped) and `records/rung-fleet/r1-two-hosts.md` (measured). lung keeps that paradigm and
+replaces the implementation. Checked against sections 1 to 8 above: most of it is covered; nine gaps are closed here.
+
+**Covered.** Roles, the brief, the validator disjoint from the author, the landed proof, authority tokens and the keyed hold are L3
+protocols between identical cores (specs exist: `Delegation`, `Validator`, `Mandate`). The tree of depth three, the one interface to the
+principal and escalation one level at a time are the L3 topology and channel rule. Delivery idempotent by correlation id, a kill losing no
+completion, and recovery from the record are L3 journal, replay and recovery. A subset policy is L2 (`attenuated`). No consumer names and
+chief instructions as text are the profile being data. The queue being the host's own with one writer is L3 once queues are journal projections.
+
+**Gaps and their resolution (each becomes obligations in the ledger, keyed by the rung prop slug).**
+1. **A named Host layer (L3b).** A host is a world slice plus: the journal's **single-writer lock** (`one live host per state
+   directory`, a `persist` HandlerSpec obligation), a **stop authority** that records who stopped it and why (`stop-records-why`;
+   a stopped member stays listed), an **instance index** (a projection of the world), and the **calendar** (a heartbeat is a calendar
+   item; the `timer` effect and the `tick` event).
+2. **Channel roles and observation.** `deliver` carries a channel role: `owner`, `peer` or `observer`. Obligations:
+   `an-observer-cannot-prompt` (an observer's delivery is refused), `one-interface-to-the-principal` (no non-chief holds an owner
+   channel to the principal; checked at admission), `a-read-only-role-watches-the-fleet` (list, read and follow the journal stream are
+   pure projections; no effect). `read` and `list` are observations with no effect.
+3. **Governor, quota, spend cap.** `Profile.limits` has **no default**: pace (turns per minute), a quota and a hard **spend cap** are
+   required fields, so an unbounded agent cannot be constructed (R1 measured an idle host burning 600 turns per minute, about 1.5 GB of
+   record per day, without a quota). The cap is a hard stop that records why (`a-spend-cap-stops-and-says-why`); an idle agent with
+   nothing to do takes **no** turns (event-driven; the idle floor is zero by construction).
+4. **The typed ladder, stated in Lean's terms.** `a-skipped-transition-does-not-compile` becomes an **indexed family**
+   (`Task : Rung → Type`, transitions as functions between indices), so a skipped step is not constructible. Lean has no linear types,
+   so `an-unconsumed-receipt-does-not-compile` and the single-use authority become **consumption by state**: a receipt or token is
+   removed from the state by the transition that uses it, with a proof that each id is consumed at most once. The current `Delegation`
+   spec is a runtime-checked step function and is to be rebuilt this way.
+5. **Model policy as spec.** `models-are-resolved-in-one-place` (default, then role, then instance), `a-call-is-checked-against-its-
+   configuration` (drift is a hard failure, not a warning) and `a-model-downgrade-needs-authority` move from `Models.lean` (no spec
+   behind it) into an L1 kernel and an L2 check on the `callLlm` effect.
+6. **Schema evolution of journal kinds** (`crew-record-kinds-are-fleet-owned`): kinds are append-only and a reader **skips a kind it
+   does not know**. An L1 journal law, proved.
+7. **Obligations and the away state in `State`** (`an-obligation-closes-by-a-record`, `away-state-is-a-record-fact`): a promised reply,
+   an open hold and a queued item are fields of `State`, closed only by the durable event that answers them; the away state is a
+   journal fact that survives a restart and limits what is surfaced to the principal.
+8. **Limits by design.** The ledger has three statuses: **proved**, **open**, **limit**. A limit is a claim no machine decides
+   (`principal-facing-text-states-outcomes`); it is recorded with who carries it (the profile's text), and a report may not call a
+   limit verified.
+9. **Placement is not a guarantee** (`placement-is-local-first`, `remote-uses-the-same-verbs`): the `commission` and `send` handlers
+   are transport-agnostic (in-process, a process, stdio over SSH, later a scheduler), and no proof depends on where a member runs.
+
+**Traceability.** Every obligation is named by the rung prop slug it discharges (for example `unlanded_work_is_never_retired`), so
+rung-fleet's conformance view and lung's ledger are the same list, and the numbered tree in `rung-fleet-props.md` is the checklist for
+the paradigm. Props that are consumer text (the chief's instructions, sections 1, 9, 13 of the paradigm port) are **profile data**, not spec.
+
+**Acceptance baselines from R1** (rung, Rust, native hosts): about 20 MB resident per host, about 5% CPU and 1 MB per minute of record
+growth per active host, 0.5% CPU when paced, a 5.5 MB gateway for ten instances. A lung member is an actor in one process; the targets
+are an order of magnitude or more below these (the mock swarm measured about 500 B per agent), and an idle member's floor is zero turns.
