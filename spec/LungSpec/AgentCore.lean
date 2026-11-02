@@ -21,7 +21,7 @@ def agentInit (p : Profile) : Agent :=
 def agentStepS (continues : Payload → Bool) (s : Agent) : SEvent → Agent × List SEffect
   | .deliver .observer e => (s, [.send e.sender (.failure .forbidden)])
   | .deliver _ e => liftStep (agentStepH continues s (.deliver e))
-  | .llmReply t u => liftStep (agentStepH continues s (.sys (.llmReply t u)))
+  | .llmReply t u _ _ => liftStep (agentStepH continues s (.sys (.llmReply t u)))
   | .llmFailed f => liftStep (agentStepH continues s (.sys (.llmFailed f)))
   | .cancel => liftStep (agentStepH continues s .cancel)
   | _ => (s, [])
@@ -81,10 +81,10 @@ theorem agentStepS_effs (continues : Payload → Bool) (s : Agent) (e : SEvent) 
   | deliver ch env =>
     cases ch <;> simp only [agentStepS] at hx
     all_goals first | exact key _ hx | (simp at hx; subst hx; left; exact ⟨_, _, rfl⟩)
-  | llmReply t u => exact key _ hx
+  | llmReply t u _ _ => exact key _ hx
   | llmFailed f => exact key _ hx
   | cancel => exact key _ hx
-  | toolDone _ => simp [agentStepS] at hx
+  | toolDone _ _ _ => simp [agentStepS] at hx
   | memoryReply _ _ => simp [agentStepS] at hx
   | tick _ => simp [agentStepS] at hx
 
@@ -94,10 +94,10 @@ theorem agentStepS_state (continues : Payload → Bool) (s : Agent) (e : SEvent)
     fun ev => ⟨stepH_wf hw, stepH_spent_le continues s ev⟩
   cases e with
   | deliver ch env => cases ch <;> simp only [agentStepS] <;> first | exact key _ | exact ⟨hw, Nat.le_refl _⟩
-  | llmReply t u => exact key _
+  | llmReply t u _ _ => exact key _
   | llmFailed f => exact key _
   | cancel => exact key _
-  | toolDone _ => exact ⟨hw, Nat.le_refl _⟩
+  | toolDone _ _ _ => exact ⟨hw, Nat.le_refl _⟩
   | memoryReply _ _ => exact ⟨hw, Nat.le_refl _⟩
   | tick _ => exact ⟨hw, Nat.le_refl _⟩
 

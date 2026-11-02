@@ -33,7 +33,7 @@ structure Limits where
 
 structure Profile where
   id        : Nat                                  -- a name in a table; the machine never matches on it
-  tools     : List ToolName                        -- the bundle this profile may be offered
+  reg       : Registry                             -- the tools that exist for this profile, and whether arguments validate
   rules     : List (ToolName → Option Verdict)     -- capability policy (last match wins; no match denies)
   route     : Nat                                  -- model route id (resolved in one place: 9)
   limits    : Limits
@@ -51,9 +51,9 @@ inductive MemOp where
 
 inductive SEvent where
   | deliver (ch : Channel) (e : Envelope)
-  | llmReply (text : Payload) (usage : Nat)
+  | llmReply (text : Payload) (usage : Nat) (calls : List ToolCall) (truncated : Bool)
   | llmFailed (f : ProviderFailure)
-  | toolDone (r : ToolResult)
+  | toolDone (r : ToolResult) (handle : Nat) (size : Nat)   -- one call's result; `handle` names its (excerpted) text in the store
   | memoryReply (key : Nat) (payload : Nat)
   | tick (now : Nat)
   | cancel
@@ -117,9 +117,9 @@ structure HandlerSpec where
   answers : SEffect → SEvent → Prop
   -- `callLlm` is answered by exactly one completion (a reply or a typed failure)
   llm_completes : ∀ r e, answers (.callLlm r) e →
-    (∃ t u, e = .llmReply t u) ∨ (∃ f, e = .llmFailed f)
+    (∃ t u cs tr, e = .llmReply t u cs tr) ∨ (∃ f, e = .llmFailed f)
   -- a tool batch is answered per call, by that call's id (pairing)
-  tools_paired : ∀ b e, answers (.runTools b) e → ∃ r, e = .toolDone r ∧ ∃ c ∈ b, c.id = r.callId
+  tools_paired : ∀ b e, answers (.runTools b) e → ∃ r h n, e = .toolDone r h n ∧ ∃ c ∈ b, c.id = r.callId
 
 /-! ## Executions -/
 

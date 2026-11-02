@@ -81,16 +81,18 @@ def ledger : List Obligation := [
   -- 9 models and spend
   O "models-are-resolved-in-one-place" (.open_ "Models.lean has no spec behind it (addendum A.5)"),
   O "a-call-is-checked-against-its-configuration" (.open_ "drift as a hard failure (addendum A.5)"),
-  O "a-spend-cap-stops-and-says-why" (.partly [``agent_left_within_cap] "calls need budget (CallsNeedBudget) and the stop being reported"),
+  O "a-spend-cap-stops-and-says-why" (.partly [``agent_left_within_cap, ``turn_left_within_cap] "calls need budget (CallsNeedBudget) and the stop being reported"),
   -- 10 placement
   O "placement-is-local-first" (.limit "placement is not a guarantee"),
   -- the system theorem (0007 section 3)
-  O "system.invariant-holds" (.proved [``agent_inv_reach]),
-  O "system.effects-permitted" (.partly [``reach_inv] "proved per step for the agent core; the policy is only send/callLlm until tools move into step"),
+  O "system.invariant-holds" (.proved [``agent_inv_reach, ``turn_inv_reach]),
+  O "system.effects-permitted" (.partly [``turnStep_effOk] "proved for sends, model calls and tool batches; memory, persist, timer and commission are not emitted yet"),
+  O "system.tool-turn-pairs-results-in-order" (.partly [``orderedResults_length, ``refused_all_complete, ``toolDone_once, ``injectAll_pending, ``turnStep_inv] "the handler's promise (one answer per call, within the admission cap) is a HandlerSpec obligation; effect typing (irreversible once) is not in the turn yet"),
+  O "system.no-call-runs-unless-permitted" (.proved [``refusal_none, ``turnStep_effOk]),
   O "system.replay-reproduces-state" (.partly [``replay_good, ``replay_append] "for the old alphabets; to be restated over the Core"),
   O "system.memory-and-allocation-bounded" (.open_ "allocation ratchet only (a ratchet, not a proof)"),
   O "system.every-commission-ends" (.partly [``settle_clears] "liveness under a fair scheduler"),
-  O "system.tool-calls-paired-and-irreversible-once" (.partly [``dispatchAll_paired, ``settleTools_paired, ``irreversible_once, ``turn_settled] "tools are not yet in step"),
+  O "system.tool-calls-paired-and-irreversible-once" (.partly [``dispatchAll_paired, ``settleTools_paired, ``irreversible_once, ``turn_settled, ``orderedResults_length] "irreversible-once is proved for the tool log (Tools) but not yet wired into the turn"),
   O "system.no-forbidden-channel" (.partly [``crew_cross_branch_refused, ``inject_sound] "restated over the closed alphabets"),
-  O "system.budget-never-exceeded" (.partly [``agent_left_within_cap] "CallsNeedBudget")
+  O "system.budget-never-exceeded" (.partly [``agent_left_within_cap, ``turn_left_within_cap] "CallsNeedBudget")
 ]

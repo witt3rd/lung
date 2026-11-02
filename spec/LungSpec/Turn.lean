@@ -1,0 +1,418 @@
+import LungSpec.AgentCore
+/-! # The tool turn, inside the step (decision 0007, migration step 2)
+
+Today the driver runs tools around the agent: it steers each result into the agent's pending buffer *before* applying the
+model's reply, so the context stays append-only (assistant call, then results). This module is that protocol as a pure
+state machine, so it is proved instead of trusted:
+
+* a reply with tool calls is **held**; every call is checked (known, valid, granted, not a repeat, batch well-formed) and the
+  refused ones are answered at once; the runnable ones leave as **one batch** (`runTools`), to run in parallel;
+* results arrive in any order, one `toolDone` per call; when every call is answered the results are delivered to the agent in
+  **call order** and the held reply is applied, so the next model call sees assistant, then result 1..n;
+* no call runs unless the profile permits it; no call is answered twice; nothing is lost. -/
+namespace LungSpec.System
+open LungSpec
+
+/-- A call repeated this many times is refused (the doom-loop guard). -/
+def doomLimit : Nat := 2
+
+structure Turn where
+  agent : Agent
+  batch : List ToolCall := []                    -- the calls of the reply being held, in the model's order
+  got   : List (ToolResult × Payload) := []      -- answers so far (refusals first), with the payload that goes in the context
+  held  : Option (Payload × Nat) := none         -- the reply (text, usage), applied once every call is answered
+  hist  : List (ToolName × Nat) := []            -- calls already made, for the doom-loop guard
+
+/-- A batch is well formed when the reply was not cut off and its call ids are distinct. -/
+def batchOk (calls : List ToolCall) (truncated : Bool) : Bool :=
+  !truncated && decide ((calls.map (·.id)).Nodup)
+
+/-- Why a call is answered without running, if it is. -/
+def refusal (p : Profile) (hist : List (ToolName × Nat)) (ok : Bool) (c : ToolCall) : Option ToolOutcome :=
+  if ok = false then some .badArgs
+  else if doomLimit ≤ timesSeen hist c then some .repeated
+  else if p.reg.known c.tool = false then some .unknownTool
+  else if p.reg.valid c.tool c.args = false then some .badArgs
+  else if verdict p.rules c.tool = .deny then some .denied
+  else none
+
+/-- The context payload of a refusal: a typed failure, never nothing (pairing needs a result for every call). -/
+def refusalPayload : ToolOutcome → Payload
+  | .denied => .failure .forbidden
+  | .repeated => .failure .doomLoop
+  | _ => .failure .config
+
+/-- A result from a handler: its excerpted text if it fits the agent's admission cap, a typed failure otherwise, so
+admission can never refuse it and the call stays paired. -/
+def resultPayload (cap handle size : Nat) : Payload :=
+  if size ≤ cap then .ref handle size else .failure .oversized
+
+def toolTurn (t : Turn) (calls : List ToolCall) : Bool :=
+  decide (t.agent.phase = .awaitLlm) && !t.agent.cancelled && !t.agent.req.final && !t.agent.req.handoff &&
+    !calls.isEmpty && t.held.isNone
+
+def outstanding (t : Turn) (id : Nat) : Bool :=
+  t.held.isSome && t.batch.any (·.id == id) && !t.got.any (·.1.callId == id)
+
+def complete (t : Turn) : Bool := t.batch.all fun c => t.got.any (·.1.callId == c.id)
+
+/-- The payloads of the answers, in the order of the calls. -/
+def orderedResults (batch : List ToolCall) (got : List (ToolResult × Payload)) : List Payload :=
+  batch.filterMap fun c => (got.find? (·.1.callId == c.id)).map (·.2)
+
+/-- Deliver each result to the agent as a steer from its commissioner (buffered, in order). -/
+def injectAll (a : Agent) (ps : List Payload) : Agent :=
+  ps.foldl (fun a x => (agentStepH (fun _ => false) a (.deliver ⟨a.parent, x⟩)).1) a
+
+def delegate (t : Turn) (r : Agent × List Effect) : Turn × List SEffect :=
+  ({ t with agent := r.1 }, r.2.map liftEff)
+
+/-- Every call is answered: deliver the results in call order, then apply the held reply, which continues the loop. -/
+def Turn.settle (t : Turn) : Turn × List SEffect :=
+  match t.held with
+  | none => (t, [])
+  | some (x, u) =>
+    let r := agentStepH (fun _ => true) (injectAll t.agent (orderedResults t.batch t.got)) (.sys (.llmReply x u))
+    ({ t with agent := r.1, batch := [], got := [], held := none }, r.2.map liftEff)
+
+def turnStep (p : Profile) (t : Turn) : SEvent → Turn × List SEffect
+  | .deliver .observer e => (t, [.send e.sender (.failure .forbidden)])
+  | .deliver _ e => delegate t (agentStepH (fun _ => false) t.agent (.deliver e))
+  | .cancel => delegate t (agentStepH (fun _ => false) t.agent .cancel)
+  | .llmReply x u calls trunc =>
+    if t.held.isSome then (t, [])          -- no call is in flight
+    else if toolTurn t calls then
+      let ok := batchOk calls trunc
+      let imm : List (ToolResult × Payload) :=
+        calls.filterMap fun c => (refusal p t.hist ok c).map fun o => (⟨c.id, o⟩, refusalPayload o)
+      let todo := calls.filter fun c => (refusal p t.hist ok c).isNone
+      let t1 : Turn := { t with batch := calls, got := imm, held := some (x, u),
+                                hist := t.hist ++ todo.map fun c => (c.tool, c.args) }
+      if todo.isEmpty then t1.settle else (t1, [.runTools todo])
+    else delegate t (agentStepH (fun _ => false) t.agent (.sys (.llmReply x u)))
+  | .llmFailed f =>
+    if t.held.isSome then (t, [])
+    else delegate t (agentStepH (fun _ => false) t.agent (.sys (.llmFailed f)))
+  | .toolDone r h n =>
+    if outstanding t r.callId then
+      let t1 : Turn := { t with got := t.got ++ [(r, resultPayload t.agent.admitCap h n)] }
+      if complete t1 then t1.settle else (t1, [])
+    else (t, [])
+  | _ => (t, [])
+
+/-! ## Invariant -/
+
+def Turn.Inv (p : Profile) (t : Turn) : Prop :=
+  agentInv p t.agent ∧
+  (t.held = none → t.batch = [] ∧ t.got = []) ∧
+  (t.held.isSome → t.agent.phase = .awaitLlm)
+
+theorem injectAll_wf (ps : List Payload) : ∀ (a : Agent), a.Wf → (injectAll a ps).Wf := by
+  induction ps with
+  | nil => intro a h; simpa [injectAll] using h
+  | cons x xs ih =>
+    intro a h
+    simp only [injectAll, List.foldl_cons]
+    exact ih _ (stepH_wf h)
+
+theorem injectAll_spent (ps : List Payload) : ∀ (a : Agent), (injectAll a ps).spent ≤ a.spent := by
+  induction ps with
+  | nil => intro a; simp [injectAll]
+  | cons x xs ih =>
+    intro a
+    simp only [injectAll, List.foldl_cons]
+    exact Nat.le_trans (ih _) (stepH_spent_le _ _ _)
+
+/-- A delivery or a cancel to an agent waiting on a call leaves it waiting (input is buffered, a cancel only flags). -/
+theorem stepH_deliver_phase (a : Agent) (e : Envelope) (h : a.phase = .awaitLlm) :
+    (agentStepH (fun _ => false) a (.deliver e)).1.phase = .awaitLlm := by
+  simp only [agentStepH, agentStep, h]
+  repeat' split
+  all_goals simp_all
+
+theorem stepH_cancel_phase (a : Agent) (h : a.phase = .awaitLlm) :
+    (agentStepH (fun _ => false) a .cancel).1.phase = .awaitLlm := by
+  simp only [agentStepH]
+  exact (cancel_step (fun _ => false) a).2.1 h
+
+theorem settle_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) : (Turn.settle t).1.Inv p := by
+  unfold Turn.settle
+  split
+  · exact h
+  · rename_i x u hh
+    obtain ⟨⟨hw, hs⟩, _, _⟩ := h
+    have w1 := injectAll_wf (orderedResults t.batch t.got) t.agent hw
+    have s1 := injectAll_spent (orderedResults t.batch t.got) t.agent
+    refine ⟨⟨stepH_wf w1, Nat.le_trans (stepH_spent_le _ _ _) (Nat.le_trans s1 hs)⟩, ?_, ?_⟩
+    · intro _; exact ⟨rfl, rfl⟩
+    · intro h; simp at h
+
+/-- Delegating an event to the agent keeps the invariant when no reply is being held (so any phase is fine), or when the event
+leaves a waiting agent waiting. -/
+theorem delegate_inv (p : Profile) (t : Turn) (ev : Event) (h : Turn.Inv p t)
+    (hph : t.held.isSome → (agentStepH (fun _ => false) t.agent ev).1.phase = .awaitLlm) :
+    (delegate t (agentStepH (fun _ => false) t.agent ev)).1.Inv p := by
+  obtain ⟨⟨hw, hs⟩, h1, h2⟩ := h
+  refine ⟨⟨stepH_wf hw, Nat.le_trans (stepH_spent_le _ _ _) hs⟩, ?_, ?_⟩
+  · intro hn; simpa [delegate] using h1 hn
+  · intro hh; simpa [delegate] using hph hh
+
+theorem inv_held (p : Profile) (t1 : Turn) (hi : agentInv p t1.agent) (hph : t1.agent.phase = .awaitLlm)
+    (hh : t1.held.isSome) : Turn.Inv p t1 :=
+  ⟨hi, fun hn => by simp [hn] at hh, fun _ => hph⟩
+
+theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : (turnStep p t e).1.Inv p := by
+  have hheld : t.held.isSome → t.agent.phase = .awaitLlm := h.2.2
+  cases e with
+  | deliver ch env =>
+    cases ch
+    · exact delegate_inv p t _ h (fun hh => stepH_deliver_phase _ _ (hheld hh))
+    · exact delegate_inv p t _ h (fun hh => stepH_deliver_phase _ _ (hheld hh))
+    · simpa [turnStep] using h
+  | cancel => exact delegate_inv p t _ h (fun hh => stepH_cancel_phase _ (hheld hh))
+  | llmReply x u calls trunc =>
+    simp only [turnStep]
+    split
+    · exact h
+    · rename_i hn
+      have hnone : t.held = none := by simpa using hn
+      split
+      · rename_i htt
+        have hph : t.agent.phase = .awaitLlm := by
+          simp only [toolTurn, Bool.and_eq_true, decide_eq_true_eq] at htt; exact htt.1.1.1.1.1
+        have hi := h.1
+        split
+        · exact settle_inv p _ (inv_held p _ hi hph (by simp))
+        · exact inv_held p _ hi hph (by simp)
+      · exact delegate_inv p t _ h (fun hh => by simp [hnone] at hh)
+  | llmFailed f =>
+    simp only [turnStep]
+    split
+    · exact h
+    · rename_i hn
+      have hnone : t.held = none := by simpa using hn
+      exact delegate_inv p t _ h (fun hh => by simp [hnone] at hh)
+  | toolDone r hd n =>
+    simp only [turnStep]
+    split
+    · rename_i hout
+      have hh : t.held.isSome := by simp [outstanding] at hout; exact hout.1.1
+      obtain ⟨hi, _, hp⟩ := h
+      have hph : t.agent.phase = .awaitLlm := hp hh
+      split
+      · exact settle_inv p _ (inv_held p _ hi hph hh)
+      · exact inv_held p _ hi hph hh
+    · exact h
+  | memoryReply _ _ => simpa [turnStep] using h
+  | tick _ => simpa [turnStep] using h
+
+/-! ## Policy: what the turn may ask the world to do -/
+
+def turnPolicy : Policy Turn where
+  permitted p _ x := match x with
+    | .send _ _ => True
+    | .callLlm _ => True
+    | .runTools b => b ≠ [] ∧ ∀ c ∈ b, p.reg.known c.tool = true ∧ p.reg.valid c.tool c.args = true ∧ verdict p.rules c.tool = .allow
+    | _ => False
+
+/-- A call that was not refused is known, valid and granted. -/
+theorem refusal_none {p : Profile} {hist : List (ToolName × Nat)} {ok : Bool} {c : ToolCall}
+    (h : refusal p hist ok c = none) :
+    p.reg.known c.tool = true ∧ p.reg.valid c.tool c.args = true ∧ verdict p.rules c.tool = .allow := by
+  unfold refusal at h
+  split at h <;> try (simp at h; done)
+  split at h <;> try (simp at h; done)
+  split at h <;> try (simp at h; done)
+  split at h <;> try (simp at h; done)
+  split at h <;> try (simp at h; done)
+  rename_i h1 h2 h3 h4 h5
+  refine ⟨by simpa using h3, by simpa using h4, ?_⟩
+  cases hv : verdict p.rules c.tool <;> simp_all
+
+def EffOk (p : Profile) (x : SEffect) : Prop :=
+  (∃ t q, x = SEffect.send t q) ∨ (∃ r, x = SEffect.callLlm r) ∨
+  (∃ b, x = SEffect.runTools b ∧ b ≠ [] ∧ ∀ c ∈ b, p.reg.known c.tool = true ∧ p.reg.valid c.tool c.args = true ∧ verdict p.rules c.tool = .allow)
+
+theorem liftStep_effOk (p : Profile) (r : Agent × List Effect) : ∀ x ∈ r.2.map liftEff, EffOk p x := by
+  intro x hx
+  simp only [List.mem_map] at hx
+  obtain ⟨y, _, rfl⟩ := hx
+  cases y <;> simp [liftEff, EffOk]
+
+theorem turnStep_effOk (p : Profile) (t : Turn) (e : SEvent) : ∀ x ∈ (turnStep p t e).2, EffOk p x := by
+  intro x hx
+  have settle : ∀ t1 : Turn, ∀ x ∈ (Turn.settle t1).2, EffOk p x := by
+    intro t1 x hx
+    unfold Turn.settle at hx
+    split at hx
+    · simp at hx
+    · exact liftStep_effOk p _ x hx
+  cases e with
+  | deliver ch env =>
+    cases ch <;> simp only [turnStep] at hx
+    all_goals first
+      | exact liftStep_effOk p _ x hx
+      | (simp at hx; subst hx; exact Or.inl ⟨_, _, rfl⟩)
+  | cancel => exact liftStep_effOk p _ x hx
+  | llmReply xx u calls trunc =>
+    simp only [turnStep] at hx
+    split at hx
+    · simp at hx
+    · split at hx
+      · split at hx
+        · exact settle _ x hx
+        · rename_i htodo
+          simp at hx; subst hx
+          refine Or.inr (Or.inr ⟨_, rfl, ?_, ?_⟩)
+          · intro hnil; simp [hnil] at htodo
+          · intro c hc
+            simp only [List.mem_filter, Option.isNone_iff_eq_none] at hc
+            exact refusal_none hc.2
+      · exact liftStep_effOk p _ x hx
+  | llmFailed f =>
+    simp only [turnStep] at hx
+    split at hx
+    · simp at hx
+    · exact liftStep_effOk p _ x hx
+  | toolDone r hd n =>
+    simp only [turnStep] at hx
+    split at hx
+    · split at hx
+      · exact settle _ x hx
+      · simp at hx
+    · simp at hx
+  | memoryReply _ _ => simp [turnStep] at hx
+  | tick _ => simp [turnStep] at hx
+
+/-! ## Spending never rises -/
+
+theorem settle_spent (t : Turn) : (Turn.settle t).1.agent.spent ≤ t.agent.spent := by
+  unfold Turn.settle
+  split
+  · exact Nat.le_refl _
+  · exact Nat.le_trans (stepH_spent_le _ _ _) (injectAll_spent _ _)
+
+theorem turnStep_spent (p : Profile) (t : Turn) (e : SEvent) : (turnStep p t e).1.agent.spent ≤ t.agent.spent := by
+  have dl : ∀ ev : Event, (delegate t (agentStepH (fun _ => false) t.agent ev)).1.agent.spent ≤ t.agent.spent :=
+    fun ev => stepH_spent_le _ _ _
+  cases e with
+  | deliver ch env => cases ch <;> simp only [turnStep] <;> first | exact dl _ | exact Nat.le_refl _
+  | cancel => exact dl _
+  | llmReply x u calls trunc =>
+    simp only [turnStep]
+    split
+    · exact Nat.le_refl _
+    · split
+      · split
+        · exact settle_spent _
+        · exact Nat.le_refl _
+      · exact dl _
+  | llmFailed f =>
+    simp only [turnStep]
+    split
+    · exact Nat.le_refl _
+    · exact dl _
+  | toolDone r hd n =>
+    simp only [turnStep]
+    split
+    · split
+      · exact settle_spent _
+      · exact Nat.le_refl _
+    · exact Nat.le_refl _
+  | memoryReply _ _ => simp [turnStep]
+  | tick _ => simp [turnStep]
+
+/-! ## The turn machine is a `Core` -/
+
+def turnCore : Core where
+  State := Turn
+  init p := { agent := agentInit p }
+  step := turnStep
+  policy := turnPolicy
+  Inv := Turn.Inv
+  left t := t.agent.spent
+  inv_init := fun p hp =>
+    ⟨(agentCore (fun _ => false)).inv_init p hp, fun _ => ⟨rfl, rfl⟩, fun h => by simp at h⟩
+  left_init := fun p hp => (agentCore (fun _ => false)).left_init p hp
+  inv_step := fun p t e h => turnStep_inv p t h e
+  effects_permitted := fun p t e _ x hx => by
+    rcases turnStep_effOk p t e x hx with ⟨a, b, rfl⟩ | ⟨r, rfl⟩ | ⟨b, rfl, hb, hc⟩ <;> simp [turnPolicy]
+    exact ⟨hb, hc⟩
+  an_observer_cannot_prompt := fun p t env _ x hx => by simp [turnStep, SEffect.acts] at hx ⊢; subst hx; rfl
+  left_step := fun p t e _ => turnStep_spent p t e
+  commission_is_a_kid := fun p t e _ x hx q b hxb => by
+    rcases turnStep_effOk p t e x hx with ⟨a, c, rfl⟩ | ⟨r, rfl⟩ | ⟨b', rfl, _, _⟩ <;> cases hxb
+  cancel_starts_nothing := fun p t _ x hx => by
+    have := (cancel_step (continues := fun _ => false) (s := t.agent)).1
+    simp [turnStep, delegate, agentStepH, this] at hx
+
+/-! ## Pairing and order (the protocol's point) -/
+
+/-- **Every call has exactly one answer slot, in call order**: once every call is answered, the payloads handed on are one per
+call. -/
+theorem orderedResults_length (batch : List ToolCall) (got : List (ToolResult × Payload))
+    (h : batch.all (fun c => got.any (·.1.callId == c.id)) = true) :
+    (orderedResults batch got).length = batch.length := by
+  induction batch with
+  | nil => simp [orderedResults]
+  | cons c cs ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    have hs : (got.find? (·.1.callId == c.id)).isSome = true := by
+      rw [List.find?_isSome]; simpa using h.1
+    obtain ⟨g, hg⟩ := Option.isSome_iff_exists.mp hs
+    have := ih h.2
+    simp only [orderedResults, List.filterMap_cons, hg, Option.map_some, List.length_cons] at this ⊢
+    exact congrArg Nat.succ this
+
+/-- A reply whose calls are all refused is settled at once: every call already has its answer. -/
+theorem refused_all_complete (p : Profile) (hist : List (ToolName × Nat)) (ok : Bool) (calls : List ToolCall)
+    (h : (calls.filter fun c => (refusal p hist ok c).isNone) = []) :
+    calls.all (fun c => (calls.filterMap fun c => (refusal p hist ok c).map fun o => ((⟨c.id, o⟩ : ToolResult), refusalPayload o)).any
+      (·.1.callId == c.id)) = true := by
+  simp only [List.all_eq_true, List.any_eq_true, List.mem_filterMap, beq_iff_eq]
+  intro c hc
+  have : (refusal p hist ok c).isNone = false := by
+    cases hr : (refusal p hist ok c).isNone
+    · rfl
+    · have : c ∈ calls.filter fun c => (refusal p hist ok c).isNone := List.mem_filter.mpr ⟨hc, by simpa using hr⟩
+      simp [h] at this
+  obtain ⟨o, ho⟩ := Option.isSome_iff_exists.mp (by simpa using this : (refusal p hist ok c).isSome = true)
+  exact ⟨(⟨c.id, o⟩, refusalPayload o), ⟨c, hc, by simp [ho]⟩, rfl⟩
+
+/-- An answer is taken once: after it, the same answer again changes nothing and runs nothing. -/
+theorem toolDone_once (p : Profile) (t : Turn) (r : ToolResult) (h n : Nat) :
+    turnStep p { t with got := t.got ++ [(r, resultPayload t.agent.admitCap h n)] } (.toolDone r h n) =
+      ({ t with got := t.got ++ [(r, resultPayload t.agent.admitCap h n)] }, []) := by
+  have : outstanding { t with got := t.got ++ [(r, resultPayload t.agent.admitCap h n)] } r.callId = false := by
+    simp [outstanding]
+  simp [turnStep, this]
+
+/-- **Order.** Delivering the answers to a waiting agent buffers them, in order, as steers from its commissioner: the context
+then reads assistant (the calls), result 1, ..., result n, and the cache stays append-only. -/
+theorem injectAll_pending (ps : List Payload) : ∀ (a : Agent), a.phase = .awaitLlm → (∀ x ∈ ps, x.size ≤ a.admitCap) →
+    (injectAll a ps).pending = a.pending ++ ps.map (fun x => Block.user a.parent x) ∧
+    (injectAll a ps).phase = .awaitLlm ∧ (injectAll a ps).parent = a.parent ∧ (injectAll a ps).admitCap = a.admitCap := by
+  induction ps with
+  | nil => intro a hp _; simp [injectAll, hp]
+  | cons x xs ih =>
+    intro a hp hx
+    have hx0 : x.size ≤ a.admitCap := hx x (by simp)
+    have step : (agentStepH (fun _ => false) a (.deliver ⟨a.parent, x⟩)).1 =
+        { a with pending := a.pending ++ [Block.user a.parent x] } := by
+      simp [agentStepH, agentStep, hp, hx0]
+    have ih' := ih { a with pending := a.pending ++ [Block.user a.parent x] } (by simpa using hp) (by simpa using fun y hy => hx y (by simp [hy]))
+    simp only [injectAll, List.foldl_cons, step]
+    simp only [injectAll] at ih'
+    simp only [List.map_cons] at *
+    refine ⟨?_, ih'.2.1, ih'.2.2.1, ih'.2.2.2⟩
+    rw [ih'.1]; simp [List.append_assoc]
+
+/-- The system theorem for the tool-carrying agent: its invariant holds in every execution, and it never overruns its cap. -/
+theorem turn_inv_reach (p : Profile) (hp : p.Wf) {t : Turn} (h : Reach turnCore p t) : Turn.Inv p t :=
+  reach_inv turnCore p hp h
+
+theorem turn_left_within_cap (p : Profile) (hp : p.Wf) {t : Turn} (h : Reach turnCore p t) :
+    t.agent.spent ≤ p.limits.spendCap :=
+  reach_left_within_cap turnCore p hp h
+
+end LungSpec.System

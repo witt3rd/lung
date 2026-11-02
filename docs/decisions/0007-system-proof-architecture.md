@@ -128,3 +128,15 @@ the paradigm. Props that are consumer text (the chief's instructions, sections 1
 **Acceptance baselines from R1** (rung, Rust, native hosts): about 20 MB resident per host, about 5% CPU and 1 MB per minute of record
 growth per active host, 0.5% CPU when paced, a 5.5 MB gateway for ten instances. A lung member is an actor in one process; the targets
 are an order of magnitude or more below these (the mock swarm measured about 500 B per agent), and an idle member's floor is zero turns.
+
+## 10. Progress log
+- **2026-11-02, `System.lean`**: the closed alphabets, `Profile`, `Core`, `Reach`; `reach_inv`, `reach_left_within_cap`.
+- **`AgentCore.lean`**: today's agent step is a `Core` (`agentCore`); every law proved from the existing theorems.
+- **`Ledger.lean`** and `docs/proof-ledger.md`: every claim with its status, ratcheted in Tier 1.
+- **`Turn.lean`**: the tool turn moved from the driver into the step. A reply with tool calls is held; every call is checked
+  (known, valid, granted, not a repeat, batch well formed) and the refused ones are answered at once; the runnable ones leave as
+  **one batch**; results return in any order, once each; when all are answered they are delivered in call order and the held reply
+  is applied. `turnCore` is a `Core` (all laws proved); pairing, order, answer-once and "no call runs unless permitted" are
+  theorems. The driver's remaining job for tools is the `runTools` handler.
+- Next: the interpreter (the driver as handlers over `turnCore`); then steering and the inbox, the verifier gate and the nudges
+  (all policy now in `Main.lean`) as events and laws; then fleet and chief verbs as tools in the registry.
