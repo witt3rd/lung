@@ -242,3 +242,11 @@ replace, because it *is* the proof.
   flight). `lung-sim` keeps the scale and fleet simulations of the verified actor runtime (`--swarm`, `--watchdog`, `--ingress`,
   `--speculate`, `--fleet`), which exercise the spec's runtime refinement and are not the agent. The closure gate now measures one
   binary: 182 spec, 68 handler, 346 unverified definitions (mass: 23.0k spec, 23.3k handler, 133.2k unverified).
+- **The steward's decisions are spec** (`Steward.lean`; `Fleet.lean` shrinks to I/O). Each verb is a pure `Steward.verb` returning the
+  new state, a symbolic reply and the acts to perform; a member's result is `Steward.memberDone`. Every stage change goes through the
+  proved ladder. Proved of the code that runs: the cap holds (`verb_cap`), a task is assigned only with a complete brief
+  (`delegate_needs_complete_brief`), a validator is never the author (`validator_not_author`), landing is started only for a done task
+  and only with the principal's authority (`land_needs_authority`), no verb marks a task done or retired (`verb_never_done`), a task is
+  done only on a validator's pass (`memberDone_done`) and retired only by a landing that merged (`memberDone_retired`). The handler
+  parses arguments, performs the acts and writes the words. Next: the same for the chief's verbs, then the task and item tables as
+  projections of the journal (the files go).

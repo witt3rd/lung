@@ -87,3 +87,8 @@ jail and to git.
 this one binary: 182 spec, 68 handler, 346 unverified definitions; by mass 23.0k spec, 23.3k handler, 133.2k unverified (the unverified
 part is dominated by `Fleet`, `Chief`, `Ledger` and the provider plumbing). `lung-sim` is a simulation of the verified actor runtime,
 not the agent, and is not measured.
+
+**Steward decisions moved to spec (2026-11-02).** `Fleet.lean` now parses, performs and words; the decisions are `Steward.verb` and
+`Steward.memberDone`. The closure numbers do not fall yet (359 unverified definitions, mass 135.0k, up 1.8k from the glue that
+converts between records and the spec's state, against 25.9k of spec): the saving comes when the task table stops being a file and
+becomes a projection of the journal, and when the chief's decisions move too.

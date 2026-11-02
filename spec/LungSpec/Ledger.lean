@@ -8,7 +8,7 @@ elaboration, so a renamed or deleted theorem breaks this file), `partial` when t
 which part is open), `open` when nothing is proved, or `limit` when no machine decides it (the note says who carries it).
 `scripts/LedgerGate.lean` renders `docs/proof-ledger.md` from this list and ratchets it: proved may only rise, open may
 only fall. A report may not call anything verified that is not `proved`. -/
-open Lean LungSpec LungSpec.System
+open Lean LungSpec LungSpec.System LungSpec.Steward
 
 inductive Status where
   | proved (thms : List Name)
@@ -35,7 +35,7 @@ def ledger : List Obligation := [
   O "chief-is-a-host-per-session" (.open_ "Host layer (0007 addendum A.1)"),
   O "steward-is-a-host-per-project" (.open_ "Host layer (0007 addendum A.1)"),
   O "crew-is-an-agent-in-isolation" (.open_ "isolation is a runTools/commission handler obligation"),
-  O "reporting-line-is-a-tree" (.partly [``crew_cross_branch_refused, ``crew_chief_refused, ``spawn_depth_bounded] "depth three as a trace property of commissions"),
+  O "reporting-line-is-a-tree" (.partly [``crew_cross_branch_refused, ``crew_chief_refused, ``spawn_depth_bounded, ``verb_cap] "depth three as a trace property of commissions"),
   O "one-interface-to-the-principal" (.partly [``crew_chief_refused] "the principal's channel and owner-role admission are not modelled"),
   O "chiefs-do-not-share-context" (.open_ "per-core journal isolation as a world property"),
   O "a-member-is-named-by-its-role" (.limit "naming convention in the instance index (data)"),
@@ -43,10 +43,10 @@ def ledger : List Obligation := [
   O "delegation-is-a-ladder" (.partly [``active_from_assigned_or_back] "the ladder is a runtime-checked step, not yet an indexed family"),
   O "a-skipped-transition-does-not-compile" (.open_ "rebuild Delegation as an indexed family (addendum A.4)"),
   O "held-and-stalled-are-recoverable" (.proved [``held_has_exit, ``stalled_has_exit, ``hold_then_resolve, ``stall_then_recover]),
-  O "a-brief-is-a-typed-contract" (.proved [``assign_needs_complete_brief]),
+  O "a-brief-is-a-typed-contract" (.proved [``assign_needs_complete_brief, ``delegate_needs_complete_brief]),
   O "a-stalled-crew-is-escalated-not-looped" (.partly [``restart_bounded, ``guarded_no_run] "stall bound as a clock event; escalate-after-second-obstacle"),
-  O "completion-is-judged-apart-from-its-author" (.proved [``done_needs_disjoint_validator, ``author_cannot_complete, ``coder_cannot_complete]),
-  O "unlanded-work-is-never-retired" (.proved [``retire_needs_proof, ``retire_only_from_finished]),
+  O "completion-is-judged-apart-from-its-author" (.proved [``done_needs_disjoint_validator, ``author_cannot_complete, ``coder_cannot_complete, ``validator_not_author, ``memberDone_done]),
+  O "unlanded-work-is-never-retired" (.proved [``retire_needs_proof, ``retire_only_from_finished, ``memberDone_retired]),
   -- 4 delivery
   O "the-durable-record-is-the-delivery" (.partly [``receipt_names_the_line, ``deliver_append_only] "durability is the persist handler's promise"),
   O "an-unconsumed-receipt-does-not-compile" (.partly [``consume_once, ``consume_needs_issue] "consumption by state is proved; the compile-fail form is not"),
@@ -64,7 +64,7 @@ def ledger : List Obligation := [
   O "remote-uses-the-same-verbs" (.limit "placement is not a guarantee (addendum A.9)"),
   -- 6 authority and policy
   O "authority-is-explicit-and-typed" (.proved [``only_principal_mints, ``no_token_only_ordinary]),
-  O "irreversible-action-needs-authority" (.partly [``permittedB_iff, ``token_does_not_widen, ``irreversible_once] "the standing grant's scope to a project and request is in the token; landing is not yet an effect"),
+  O "irreversible-action-needs-authority" (.partly [``permittedB_iff, ``token_does_not_widen, ``irreversible_once, ``land_needs_authority] "the standing grant's scope to a project and request is in the token; landing is not yet an effect"),
   O "a-member-cannot-widen-its-own-policy" (.partly [``attenuated_le_parent, ``attenuated_le_child, ``validator_attenuated] "commission_is_a_kid is proved for the agent core; the profile table is not written"),
   O "a-model-downgrade-needs-authority" (.open_ "model policy as spec (addendum A.5)"),
   -- 7 the work queue
@@ -93,6 +93,7 @@ def ledger : List Obligation := [
   O "system.replay-reproduces-state" (.partly [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append] "proved for the Core over any LogPort once every event is acknowledged; settling the calls in flight at the crash is not yet restated over the Core"),
   O "system.journal-before-effect" (.partly [``journaled_persists_first, ``journaled_inv_reach, ``hostStep_record_first, ``hostStep_ack, ``hostStep_one_record, ``hostStep_fresh_first] "proved on the action list the host loop produces; the interpreter's one remaining promise is to perform the list in order (tested by the crash-after-persist cases)"),
   O "system.host-loop-consistent" (.proved [``hostStep_consistent, ``hostStep_queue]),
+  O "system.steward-verbs-are-the-spec" (.proved [``verb_cap, ``verb_never_done, ``delegate_needs_complete_brief, ``land_needs_authority, ``memberDone_done, ``memberDone_retired, ``validator_not_author]),
   O "system.finish-gate-asks-before-finishing" (.proved [``gate_holds_finish, ``gate_pass_is_ungated]),
   O "system.finish-gate-refusal-feeds-back-and-counts" (.proved [``gate_refusal_buffers, ``gate_refusal_counts]),
   O "system.finish-gate-bounded" (.proved [``turn_rounds_reach, ``gate_stops]),
