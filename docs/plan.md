@@ -169,3 +169,7 @@ Done: verbatim tail and two compaction strategies (decision 0004 amendment): `ta
 the tail (<= 400 tokens) never fit a 600-token page, so the tail was empty in these runs; the summary strategy
 lost the read-sequence and re-read (a tool-using task wants the handoff style); a final (text-only) call can
 still come back as a `TOOL` line, since the prompt never says the last call must be an answer.
+Fixed: the final (text-only) call now carries "answer in plain text" and is never parsed for a tool call;
+`max_tokens` default raised 1024 -> 4096 (`LUNG_MAX_TOKENS`): the repeated "bad reply: String expected" was a
+reasoning model spending its whole output budget thinking, so `content` came back null. After the change a
+three-page read with compaction runs without a single bad reply.

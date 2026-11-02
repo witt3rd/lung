@@ -40,11 +40,11 @@ def topo : Topology where
 def estimateTokens (text : String) : Nat := (text.utf8ByteSize + 2) / 3
 
 /-- The request body for a context: each block is a message, in order, byte for byte. -/
-def chatBody (model : String) (msgs : Array (String × String)) : String :=
+def chatBody (model : String) (maxTokens : Nat) (msgs : Array (String × String)) : String :=
   (Json.mkObj [("model", model),
     ("messages", Json.arr (msgs.map fun (role, text) =>
       Json.mkObj [("role", role), ("content", text)])),
-    ("max_tokens", (1024 : Nat))]).compress
+    ("max_tokens", maxTokens)]).compress
 
 /-- The reply text and the call's cost in tokens (`usage.total_tokens`; 0 if absent, which the
 spec still charges as one unit). -/
@@ -176,6 +176,7 @@ def toolDemo (file : String) : IO UInt32 := do
 
 def main (args : List String) : IO UInt32 := do
   let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
+  let maxTokens := ((← IO.getEnv "LUNG_MAX_TOKENS").bind String.toNat?).getD 4096   -- reasoning models spend output tokens thinking; 1024 gave empty replies
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
   if args.head? == some "--redact" then
     IO.println (Lung.redactText (args.getD 1 ""))
@@ -298,7 +299,10 @@ def main (args : List String) : IO UInt32 := do
           | .elided true => ("user", "[earlier input elided to save context; the full text is in the journal]")
           | .elided false => ("assistant", "[earlier reply elided to save context]")
         -- decision 0004: a handoff request appends the instruction (not part of the agent's context)
-        let msgs := if req.handoff then msgs0.push ("user", if req.summary then summaryPrompt limit else handoffPrompt limit) else msgs0
+        let msgs1 := if req.final && !req.handoff then
+            msgs0.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
+          else msgs0
+        let msgs := if req.handoff then msgs0.push ("user", if req.summary then summaryPrompt limit else handoffPrompt limit) else msgs1
         if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
         -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
         if req.delayMs > 0 then
@@ -307,7 +311,7 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"[agent {a}] retrying after {ms} ms"
           IO.sleep ms.toUInt32
         IO.eprintln s!"[agent {a}] LLM call -> {model}"
-        let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model msgs) timeoutMs).toBaseIO
+        let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) timeoutMs).toBaseIO
         let r : Completion ← match res with
           | .error e =>
             let (f, msg) := Lung.classifyError (toString e)
@@ -325,7 +329,7 @@ def main (args : List String) : IO UInt32 := do
                 IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"
               -- tool turn (decision 0003): the result is steered into the agent's pending buffer *before*
               -- the reply is applied, so the context grows append-only: assistant(call), then result.
-              if toolsOn && !req.handoff then
+              if toolsOn && !req.handoff && !req.final then
                 match parseToolCall text with
                 | none => pure ()
                 | some (path, page) => do
