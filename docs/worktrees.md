@@ -32,7 +32,7 @@ scripts/wt remove                   # abandon one (never destructive without con
 ## Agents: `scripts/task`
 `scripts/task <id> "<prompt>" [--land]` runs lung's own agent on a task: it makes the worktree with `scripts/wt`, runs
 the agent in the Python jail with the worktree as its workspace, and then the **harness** (not the agent) commits.
-The governance surface (`spec/`, `CODEOWNERS`, `AGENTS.md`, `scripts/`, `.config/`, `.github/`) is mounted read-only to the
+The governance surface (`spec/`, `substrate/`, `CODEOWNERS`, `AGENTS.md`, `scripts/`, `.config/`, `.github/`) is mounted read-only to the
 agent (`LUNG_JAIL_PROTECT`), so it cannot edit a spec, weaken a gate or change a hook. It may not finish until Tier 1
 passes and it changed something (`LUNG_VERIFY`, `LUNG_REQUIRE_CHANGE`). Without `--land` the commit waits on its branch
 for review; with it, `scripts/wt merge` runs Tier 1 again as the `pre-merge` hook and lands it.

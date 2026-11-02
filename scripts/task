@@ -34,7 +34,7 @@ echo "task: worktree $work"
 journal="${LUNG_TASK_JOURNALS:-/tmp}/task-$id.journal"
 set +e
 LUNG_PYTHON=1 LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain" LUNG_JAIL_PATH="$toolchain/bin" \
-LUNG_JAIL_PROTECT="${LUNG_JAIL_PROTECT:-spec:CODEOWNERS:AGENTS.md:scripts:.config:.github}" \
+LUNG_JAIL_PROTECT="${LUNG_JAIL_PROTECT:-spec:substrate:CODEOWNERS:AGENTS.md:scripts:.config:.github}" \
 LUNG_VERIFY="scripts/tier1.sh" LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" \
 LUNG_PY_TIMEOUT_MS="${LUNG_PY_TIMEOUT_MS:-900000}" LUNG_BUDGET="${LUNG_BUDGET:-1500000}" \
 LUNG_JOURNAL="$journal" \

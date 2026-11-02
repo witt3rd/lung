@@ -51,4 +51,4 @@ Until a remote exists, `main` is local: land by fast-forward only after Tier 1 p
 Context window economy and prompt-cache coherence are first-class goals alongside safety, correctness and efficiency (`docs/decisions/0002-context-economy.md`): every request extends the previous one byte for byte; tool results are bounded at admission and immutable afterwards; full content lives out of line.
 
 ## Layout
-`spec/` locked specs · `impl/` Lean + `impl/c/` C23 · `docs/` decisions, trust boundary · `scripts/` gates.
+`spec/` locked specs · `impl/` Lean · `substrate/` C23 (the trusted, unverified part) · `docs/` decisions, trust boundary · `scripts/` gates.

@@ -12,7 +12,8 @@ Method notes (azkg): `~/donald-azkg/lean4c.md` (architecture),
 
 ## Layout
 - `spec/`  — Lean 4 specification: state spaces, invariants, theorems. **Locked**: governance surface.
-- `impl/`  — Lean implementations and C23 substrate (`impl/c/`). Agents merge freely if gates pass.
+- `impl/`  — Lean implementations. Agents merge freely if gates pass.
+- `substrate/` — the C23 execution substrate (HTTP/TLS client, durable journal): trusted and unverified, so it is on the trust boundary (`docs/trust-boundary.md`) and read-only to agents.
 - `docs/`  — decisions (`docs/decisions/`), trust-boundary ledger.
 - `scripts/` — gate scripts (tier1, tier2, audit).
 
