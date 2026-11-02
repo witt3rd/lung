@@ -64,4 +64,10 @@ PATH="$T/bin:$PATH" LUNG_ROLE=chief LUNG_CHIEF_DIR="$T/chief-gh" LUNG_LEDGER="gh
 kill $srv 2>/dev/null || true
 grep -q "#42 \[not taken\] Fix the login" "$T/out4" && grep -q "Done when: logging" "$T/out4" && ! grep -q "#43" "$T/out4" \
   || { echo "tier1: the GitHub ledger did not parse the charter's sub-issues" >&2; cat "$T/out4" >&2; exit 1; }
+# 7: a running steward can be steered (steer_steward), then reports; the chief reads the item
+echo '{"issue":7,"title":"Slow","intent":"Do the slow thing.","done_when":"it is done","open":true}' > "$T/ledger/asks/7.json"
+printf '#!/usr/bin/env bash\nsleep 4\necho "slow steward done"\n' > "$T/slow"; chmod +x "$T/slow"
+LUNG_STEWARD_CMD="$T/slow" run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":7}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":7}}]},{"tool_calls":[{"name":"steer_steward","arguments":{"issue":7,"message":"please hurry"}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":7}}]},"Steered."]' "$T/out7"
+grep -q "steer queued for #7's steward" "$T/out7" || { echo "tier1: steer_steward did not queue a steer" >&2; cat "$T/out7" >&2; exit 1; }
+grep -q "#7 Slow" "$T/out7" || { echo "tier1: read_item did not show the item" >&2; cat "$T/out7" >&2; exit 1; }
 echo "chief: take, steward, validator pass, close; a held decision waits for its key; an ask without a Done when is refused: ok"

@@ -28,4 +28,23 @@ grep -q "the crew coder finished and committed" "$T/out" || fail "the crew's rep
 grep -q "validator PASSED it" "$T/out" || fail "the validator's verdict did not arrive"
 grep -q "\[fleet\] land_task -> .*authority" "$T/out" || fail "land_task must be refused without the principal's authority"
 grep -q "report from agent: Task 1 is done and validated" "$T/out" || fail "no final report"
+# B: rework, read and stop (the verbs the first run does not reach)
+kill $srv 2>/dev/null || true; rm -rf "$T/fleet2"; mkdir -p "$T/fleet2"
+port=$((30600 + RANDOM % 300))
+R2='{"delay_ms":600,"replies":[
+ {"tool_calls":[{"name":"delegate","arguments":{"goal":"Do it","done_when":"done","delivery":"branch","autonomy":"edit"}}]},
+ {"tool_calls":[{"name":"list_tasks"}]},
+ {"tool_calls":[{"name":"rework_task","arguments":{"task":1,"instructions":"fix the thing"}}]},
+ {"tool_calls":[{"name":"read_task","arguments":{"task":1}}]},
+ {"tool_calls":[{"name":"stop_task","arguments":{"task":1}}]},
+ {"tool_calls":[{"name":"read_task","arguments":{"task":1}}]},
+ "Stopped."]}'
+MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "$R2" & srv=$!
+sleep 1
+LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet2" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=2 LUNG_CREW_CMD="$T/crew" LUNG_HOME="$T/home" \
+  LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j2" LUNG_CALLS_PER_HOUR=1000 \
+  timeout 90 .lake/build/bin/lung-agent "Do it." > "$T/out" 2>&1 || true
+grep -q "\[fleet\] rework_task -> \[task 1 sent back to its crew coder" "$T/out" || fail "rework_task did not send the task back"
+grep -q "\[fleet\] stop_task -> \[task 1 stopped and recorded as failed" "$T/out" || fail "stop_task did not stop the task"
+grep -q "task 1 (failed)" "$T/out" || fail "read_task did not show the stopped task as failed"
 echo "core steward: the fleet verbs run as tools of the same machine; members' reports arrive through the inbox; landing is refused without authority: ok"

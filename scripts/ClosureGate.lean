@@ -64,12 +64,23 @@ def main (args : List String) : IO UInt32 := do
   let mut handlerList : List String := []
   for l in handlerLines do
     match l.splitOn " " with
-    | m :: _port :: suite :: _ =>
-      let real ← (if suite.startsWith "lung-check" then pure (tier1.contains "lung-check")
-                  else if suite.startsWith "scripts/" then
-                    do pure ((← System.FilePath.pathExists suite) && tier1.contains ((suite.splitOn "/").getLast!))
-                  else pure false)
-      if real then handlerList := m :: handlerList else IO.eprintln s!"closure gate: handler {m}: its suite '{suite}' does not exist or Tier 1 does not run it"
+    | m :: _port :: suite :: rest =>
+      -- a suite is `lung-check(...)` or script files joined by `+`; an optional `needs=a,b` lists the verbs it must exercise
+      let mut real := true
+      let mut text := ""
+      for part in suite.splitOn "+" do
+        if part.startsWith "lung-check" then real := real && tier1.contains "lung-check"
+        else if part.startsWith "scripts/" then
+          let ex ← System.FilePath.pathExists part
+          real := real && ex && tier1.contains ((part.splitOn "/").getLast!)
+          if ex then text := text ++ (← IO.FS.readFile part)
+        else real := false
+      let needs := match rest.head? with | some r => if r.startsWith "needs=" then (String.ofList (r.toList.drop 6)).splitOn "," else [] | none => []
+      for n in needs do
+        unless (text.splitOn n).length > 1 do
+          IO.eprintln s!"closure gate: handler {m}: its suite never exercises '{n}'"
+          real := false
+      if real then handlerList := m :: handlerList else IO.eprintln s!"closure gate: handler {m} is not exempt (its suite '{suite}' is missing, not run by Tier 1, or incomplete)"
     | _ => pure ()
   let handlers : List String := handlerList
   let base ← readLines baseFile
@@ -131,11 +142,15 @@ def main (args : List String) : IO UInt32 := do
     match baseMap.get? m with
     | none => IO.eprintln s!"closure gate: {m} is new unverified code ({k} definitions); the unverified set may only shrink"; bad := bad + 1
     | some b => if k > b then IO.eprintln s!"closure gate: {m} grew from {b} to {k} unverified definitions"; bad := bad + 1
+  -- the trust boundary itself is bounded: handler mass may not grow without a deliberate re-base in the diff
+  match baseMap.get? "handler_mass" with
+  | some b => if mass.getD "handler" 0 > b then IO.eprintln s!"closure gate: handler mass grew from {b} to {mass.getD "handler" 0} expression nodes (a new or bigger handler: re-base on purpose)"; bad := bad + 1
+  | none => pure ()
   match baseMap.get? "mass" with
   | some b => if mass.getD "UNVERIFIED" 0 > b then IO.eprintln s!"closure gate: unverified code mass grew from {b} to {mass.getD "UNVERIFIED" 0} expression nodes"; bad := bad + 1
   | none => pure ()
   if args.contains "--write" then
-    IO.FS.writeFile baseFile ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ s!"\nmass {mass.getD "UNVERIFIED" 0}\n")
+    IO.FS.writeFile baseFile ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ s!"\nmass {mass.getD "UNVERIFIED" 0}\nhandler_mass {mass.getD "handler" 0}\n")
     IO.println "closure gate: baseline written"
     return 0
   if bad == 0 then

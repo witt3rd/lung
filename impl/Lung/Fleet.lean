@@ -319,7 +319,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
       f.sync st'
       for a in acts do
         if let .startCrew _ := a then
-          f.start id "crew" (f.repo / "scripts" / "task").toString #[s!"t{id}", briefPrompt r ++ "\n\nRework requested. Validator said: " ++ r.verdict ++ "\nInstructions: " ++ argStr j "instructions"]
+          f.start id "crew" ((← IO.getEnv "LUNG_CREW_CMD").getD (f.repo / "scripts" / "task").toString) #[s!"t{id}", briefPrompt r ++ "\n\nRework requested. Validator said: " ++ r.verdict ++ "\nInstructions: " ++ argStr j "instructions"]
       return s!"[task {id} sent back to its crew coder. Its result arrives as a message.]"
     | other => renderRefusal f name other
   | "steer_task" =>

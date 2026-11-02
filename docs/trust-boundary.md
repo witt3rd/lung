@@ -98,3 +98,9 @@ becomes a projection of the journal, and when the chief's decisions move too.
 unverified mass is flat (the conversion glue offsets the decision code that left), so the reduction still waits for the files
 (`items.jsonl`, `tasks.jsonl`, the resolutions directory) to become projections of the journal and for the ledger backends to become
 ports with a suite.
+
+**Verb handlers (2026-11-02).** `Fleet` and `Chief` contain no decisions any more (they are `Steward.verb` and `Chief.verb`); what is left is
+argument parsing, performing acts and wording, which is handler code with a suite that must exercise every verb (the closure gate
+checks that each verb name appears in the recorded suite, and that Tier 1 runs it). The suite found a latent bug the day it was widened:
+`rework_task` ignored `LUNG_CREW_CMD`. Handler mass (46.6k before, 82.3k now) is ratcheted too: a bigger trust boundary is a deliberate
+re-base, not a drift. Unverified mass is 44.5k (it was 134.8k before today's extraction and suites).
