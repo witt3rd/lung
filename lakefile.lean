@@ -17,7 +17,7 @@ def substrateObj (name : String) : FetchM (Job FilePath) := do
   let pkg ← getRootPackage
   let src ← inputTextFile (pkg.dir / "substrate" / s!"{name}.c")
   buildO (pkg.buildDir / "substrate" / s!"{name}.o") src #["-I", (← getLeanIncludeDir).toString]
-    #["-std=c23", "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror"] "cc"
+    #["-std=c2x", "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror"] "cc"
 
 target httpO pkg : FilePath := substrateObj "http"
 target journalO pkg : FilePath := substrateObj "journal"
