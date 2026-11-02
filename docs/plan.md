@@ -242,3 +242,6 @@ Done: C substrate symbol gate (`scripts/symbols.deny`, in Tier 2). It found a re
 Done: hysteresis (`issue_handoff_shrinks`, `handoff_shrinks`): a handoff is only requested when the largest possible
 rebased context (commission + a note of an eighth + a tail of a quarter of the limit) is smaller than the current
 one, and then the rebase provably shrinks it; compaction cannot thrash on a context it cannot shrink.
+Done (spec): authority attenuation (`attenuated`: a child needs its own allow and its parent's;
+`attenuated_le_parent`, `attenuated_le_child`) and tool-name collision as a hard error (`register`,
+`register_unique`, `register_collision`). Not wired (the driver has a fixed two-tool function).

@@ -103,6 +103,41 @@ theorem verdict_last (rules : List (ToolName → Option Verdict)) (r : ToolName 
     (t : ToolName) (v : Verdict) (h : r t = some v) : verdict (rules ++ [r]) t = v := by
   simp [verdict, h]
 
+/-! ### Authority attenuation and name collisions -/
+
+/-- A child's effective verdict: it needs the allow of its own rules *and* of its parent's. So a child
+can never do what its parent could not (authority attenuates down the tree). -/
+def attenuated (parent child : List (ToolName → Option Verdict)) (t : ToolName) : Verdict :=
+  if verdict parent t = .allow ∧ verdict child t = .allow then .allow else .deny
+
+theorem attenuated_le_parent (parent child : List (ToolName → Option Verdict)) (t : ToolName)
+    (h : attenuated parent child t = .allow) : verdict parent t = .allow := by
+  unfold attenuated at h; split at h
+  · rename_i hc; exact hc.1
+  · cases h
+
+theorem attenuated_le_child (parent child : List (ToolName → Option Verdict)) (t : ToolName)
+    (h : attenuated parent child t = .allow) : verdict child t = .allow := by
+  unfold attenuated at h; split at h
+  · rename_i hc; exact hc.2
+  · cases h
+
+/-- Registering a tool whose name is already taken is a hard error (`none`), never a silent shadow. -/
+def register (names : List ToolName) (t : ToolName) : Option (List ToolName) :=
+  if t ∈ names then none else some (names ++ [t])
+
+theorem register_unique (names : List ToolName) (t : ToolName) (hn : names.Nodup)
+    (names' : List ToolName) (h : register names t = some names') : names'.Nodup := by
+  unfold register at h
+  split at h
+  · cases h
+  · rename_i hc; cases h
+    simp [List.nodup_append, hn]
+    intro a ha; exact fun e => hc (e ▸ ha)
+
+theorem register_collision (names : List ToolName) (t : ToolName) (h : t ∈ names) :
+    register names t = none := by simp [register, h]
+
 /-! ### Doom-loop guard (progress requirement) -/
 
 /-- How many times this exact call (tool and arguments) was already made. -/
