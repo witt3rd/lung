@@ -100,3 +100,10 @@ When nothing elidable remains and the request still does not fit, the runtime re
 rather than sending it. `LUNG_LIMIT` sets the prompt limit (tokens).
 Remaining: elision with a summary (compaction) and its failure policy, hysteresis, cache-coherence and
 context-economy measurements, cost-weighted budget.
+
+## S4 progress (tool runtime)
+
+`spec/LungSpec/Tools.lean`: total dispatch (unknown tool, bad args, denied, failed all yield a result),
+`dispatchAll_paired` (one result per call, in order), `truncated_runs_nothing`, `ok_requires_grant`,
+default-deny (`no_rules_no_run`), last-match-wins (`verdict_last`). Not yet wired into `Agent`
+(tool-call/result blocks in the context, effect typing, doom-loop progress requirement) or the driver.
