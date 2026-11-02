@@ -251,9 +251,10 @@ static lean_obj_res io_err(const char *msg) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg)));
 }
 
-LEAN_EXPORT lean_obj_res lung_http_post(b_lean_obj_arg url, b_lean_obj_arg bearer,
-                                        b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
-                                        lean_obj_arg w) {
+LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
+                                           b_lean_obj_arg headers, b_lean_obj_arg ctype,
+                                           b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
+                                           lean_obj_arg w) {
   (void)w;
   conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .retry_ms = -1, .deadline = now_ms() + (timeout_ms ? timeout_ms : 120000) };
   buf_t raw = {0}, dec = {0};
@@ -263,19 +264,54 @@ LEAN_EXPORT lean_obj_res lung_http_post(b_lean_obj_arg url, b_lean_obj_arg beare
   const char *bd = lean_string_cstr(body);
   size_t bl = lean_string_size(body) - 1;
   url_t u;
+  const char *meth = lean_string_cstr(method);
+  const char *ct = lean_string_cstr(ctype);
+  const char *xh = lean_string_cstr(headers);   // extra header lines, separated by '\n'
+  char *xhc = NULL;                              // the same with CRLF separators
 
+  if (strcmp(meth, "GET") != 0 && strcmp(meth, "POST") != 0) { fail(&c, "unsupported method"); goto out; }
   if (parse_url(lean_string_cstr(url), &u) != 0) { fail(&c, "unsupported or malformed url"); goto out; }
-  if (has_ctl(u.host) || has_ctl(u.path) || has_ctl(tok)) { fail(&c, "control character in url or credential"); goto out; }
+  if (has_ctl(u.host) || has_ctl(u.path) || has_ctl(tok) || has_ctl(ct)) { fail(&c, "control character in url or credential"); goto out; }
+  {
+    // each extra header line is `Name: value` with no control byte (a '\n' only separates lines)
+    size_t xl = strlen(xh);
+    xhc = malloc(2 * xl + 3);
+    if (!xhc) { fail(&c, "oom"); goto out; }
+    size_t k = 0, linelen = 0;
+    for (size_t i = 0; i < xl; i++) {
+      unsigned char ch = (unsigned char)xh[i];
+      if (ch == '\n') {
+        if (linelen == 0 || !memchr(xhc + k - linelen, ':', linelen)) { fail(&c, "malformed header line"); goto out; }
+        xhc[k++] = '\r'; xhc[k++] = '\n'; linelen = 0;
+      } else if (ch < 0x20 || ch == 0x7f) { fail(&c, "control character in header"); goto out; }
+      else { xhc[k++] = (char)ch; linelen++; }
+    }
+    if (linelen > 0) {
+      if (!memchr(xhc + k - linelen, ':', linelen)) { fail(&c, "malformed header line"); goto out; }
+      xhc[k++] = '\r'; xhc[k++] = '\n';
+    }
+    xhc[k] = '\0';
+  }
   if (tcp_connect(&c, &u) != 0) goto out;
   if (u.tls && tls_start(&c, &u) != 0) goto out;
 
-  size_t rl = strlen(u.path) + strlen(u.host) + strlen(tok) + bl + 256;
+  size_t rl = strlen(u.path) + strlen(u.host) + strlen(tok) + strlen(ct) + strlen(xhc) + bl + 256;
   req = malloc(rl);
   if (!req) { fail(&c, "oom"); goto out; }
+  int is_get = strcmp(meth, "GET") == 0;
+  if (is_get) bl = 0;
+  char clen_hdr[48] = "";
+  if (!is_get) snprintf(clen_hdr, sizeof clen_hdr, "Content-Length: %zu\r\n", bl);
   int hn = snprintf(req, rl,
-    "POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: lung\r\nAccept: application/json\r\n"
-    "Content-Type: application/json\r\n%s%s%sContent-Length: %zu\r\nConnection: close\r\n\r\n",
-    u.path, u.host, tok[0] ? "Authorization: Bearer " : "", tok, tok[0] ? "\r\n" : "", bl);
+    "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: lung\r\nAccept: application/json\r\n"
+    "%s%s%s%s%s%sConnection: close\r\n\r\n",
+    meth, u.path, u.host,
+    is_get ? "" : "Content-Type: ", is_get ? "" : ct, is_get ? "" : "\r\n",
+    tok[0] ? "Authorization: Bearer " : "", tok, tok[0] ? "\r\n" : "");
+  if (hn > 0 && (size_t)hn < rl) {
+    int h2 = snprintf(req + hn - 2, rl - (size_t)hn + 2, "%s%s\r\n", xhc, clen_hdr);
+    if (h2 < 0 || (size_t)h2 >= rl - (size_t)hn + 2) hn = -1; else hn = hn - 2 + h2;
+  }
   if (hn < 0 || (size_t)hn >= rl) { fail(&c, "request too large"); goto out; }
   if (conn_write(&c, req, (size_t)hn) || conn_write(&c, bd, bl)) goto out;
 
@@ -325,7 +361,7 @@ out:
   if (c.ssl) SSL_free(c.ssl);
   if (c.ctx) SSL_CTX_free(c.ctx);
   if (c.fd >= 0) close(c.fd);
-  free(raw.p); free(dec.p); free(req);
+  free(raw.p); free(dec.p); free(req); free(xhc);
   if (result) return result;
   char final[1100];
   snprintf(final, sizeof final, "lung:%s:%lld:%s", c.tag[0] ? c.tag : "transport", c.retry_ms,
@@ -333,7 +369,7 @@ out:
   return io_err(final);
 }
 
-// A cancel handle: an eventfd. Firing it makes a call in `lung_http_post` that polls it fail as
+// A cancel handle: an eventfd. Firing it makes a call in `lung_http_request` that polls it fail as
 // `interrupted` promptly (a blocking getaddrinfo is the one stage it cannot interrupt).
 #include <sys/eventfd.h>
 #include <stdint.h>

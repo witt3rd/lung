@@ -3,8 +3,9 @@ import LungSpec
 docs/trust-boundary.md). UNVERIFIED: part of the trust boundary. -/
 namespace Lung
 
-@[extern "lung_http_post"]
-private opaque httpPostC (url : @& String) (bearer : @& String) (body : @& String)
+@[extern "lung_http_request"]
+private opaque httpRequestC (method : @& String) (url : @& String) (bearer : @& String)
+    (headers : @& String) (ctype : @& String) (body : @& String)
     (timeoutMs : UInt32) (cancelFd : UInt32) : IO String
 
 /-- A cancel handle (an eventfd). `Cancel.fire` makes a call using it fail promptly as `interrupted`. -/
@@ -20,7 +21,13 @@ Authorization header. Hard overall deadline `timeoutMs`. Errors on transport fai
 verification failure, or any non-2xx status. -/
 def httpPost (url bearer body : String) (timeoutMs : UInt32 := 120000) (cancel : UInt32 := Cancel.none) :
     IO String :=
-  httpPostC url bearer body timeoutMs cancel
+  httpRequestC "POST" url bearer "" "application/json" body timeoutMs cancel
+
+/-- A general request: method `GET` or `POST`, extra header lines (`Name: value`, separated by `\n`, no
+control bytes), a content type, and a body. Same deadline, cancel and error classification as `httpPost`. -/
+def httpRequest (method url bearer headers ctype body : String) (timeoutMs : UInt32 := 120000)
+    (cancel : UInt32 := Cancel.none) : IO String :=
+  httpRequestC method url bearer headers ctype body timeoutMs cancel
 
 open LungSpec in
 /-- Map the substrate's `lung:<tag>:<retry_after_ms>:<message>` error to a classified provider

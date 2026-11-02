@@ -5,6 +5,7 @@ import Lung.Durable
 import Lung.Admission
 import Lung.Cost
 import Lung.Redact
+import Lung.Copilot
 import Lung.ToolRead
 import Lung.JournalIO
 import Lung.Runtime

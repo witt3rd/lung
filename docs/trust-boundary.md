@@ -20,3 +20,11 @@ Everything the proofs *assume* and do not prove. Changes are spec-level (locked,
 
 - **Redaction detector** (`Lung.secretWord`): the spec proves redaction is total, idempotent and replacing,
   but not that the heuristic recognises every secret. A credential that does not look like one passes.
+
+- **Copilot credential** (`impl/Lung/Copilot.lean`, `substrate/http.c`): a long-lived GitHub token is kept at
+  `~/.lung/oauth/github-copilot--<profile>.json` (dir 0700, file 0600, replaced whole; created empty and restricted
+  before the secret is written) and exchanged on demand for a short-lived bearer that also names the API host. A token is
+  never printed (`ToString Login` shows only its shape; errors name the fix, not the token). It is an unverified
+  component: the spec does not prove it. Whether GitHub's terms allow a non-editor client to present an editor's
+  identity is the owner's decision (rung's O18); pi does the same with the same app id and headers.
+- **Extra request headers** (`lung_http_request`): header lines are validated in C (no control bytes, `Name: value`).

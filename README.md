@@ -30,5 +30,5 @@ five other harnesses.
 
 ## Try it
 `doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "prompt"`
-(env knobs: `LUNG_MODEL`, `LUNG_TOOLS`, `LUNG_LIMIT`, `LUNG_COMPACT`, `LUNG_JOURNAL`, `LUNG_CANCEL`, `LUNG_CRASH`);
+(env knobs: `LUNG_PROVIDER=github-copilot` (after `lung-agent auth login` or `auth import-pi`), `LUNG_MODEL`, `LUNG_TOOLS`, `LUNG_LIMIT`, `LUNG_COMPACT`, `LUNG_JOURNAL`, `LUNG_CANCEL`, `LUNG_CRASH`);
 `--replay FILE`, `--recover FILE`, `--fleet N`, `--swarm N`, `--selftest`.

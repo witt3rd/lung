@@ -290,3 +290,13 @@ Done: the repo exists, private, at github.com/witt3rd/lung (`main` pushed). CI r
 (Tier 1 and Tier 2 on the runner). The first run failed because the runner's gcc 13 does not accept `-std=c23`;
 the substrate now builds with `-std=c2x`. Merge-queue and required-check branch protection are not enabled yet
 (they need repo settings; a private repo on this plan may not offer a merge queue).
+
+Done (S7-26, credentials per request): GitHub Copilot as an OAuth credential, the rung/pi approach
+(`impl/Lung/Copilot.lean`). The substrate gained a general request (`lung_http_request`: method GET/POST, validated extra
+headers, content type). `lung-agent auth login` (device code, works over SSH), `auth import-pi` (reads pi's GitHub token,
+read-only), `auth status`. `LUNG_PROVIDER=github-copilot [LUNG_PROFILE=p]` resolves the bearer and API host *per request*
+(minted on demand, renewed 5 minutes ahead, stored 0600), adds the editor and `X-Initiator`/`Openai-Intent` headers, and a
+stale bearer (401, or a malformed Authorization header) forces one refresh and one retry, never a loop. Live: a pi login
+imported, `claude-haiku-4.5` through Copilot answered, a tool-using run worked, and a deliberately corrupted stored bearer
+was recovered by the refresh. Redaction now knows GitHub token prefixes and `tid=`. Not done: model-list fetch and policy
+enabling (pi does it at login), enterprise domains, a lock across processes (one process is assumed), and a terms decision.

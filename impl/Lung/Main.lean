@@ -4,6 +4,7 @@ import Lung.Durable
 import Lung.Admission
 import Lung.Cost
 import Lung.Redact
+import Lung.Copilot
 import Lung.ToolRead
 import Lung.Http
 import Lung.ClassifyTest
@@ -72,6 +73,25 @@ def parseCache (resp : String) : Option (Nat × Nat) := do
   let ct := ((u.getObjVal? "prompt_tokens_details").toOption.bind fun d =>
     (d.getObjVal? "cached_tokens").toOption.bind fun t => t.getNat?.toOption).getD 0
   pure (pt, ct)
+
+/-- One chat-completions call. With a Copilot profile the bearer and host are resolved *per request* (the
+credential is minted on demand), the editor headers are added, and a 401 forces one refresh and one retry
+(never a loop). A missing login or a refused exchange is an `auth` failure naming the fix. -/
+def chat (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (cancel : UInt32 := Lung.Cancel.none) : IO String :=
+  match cp with
+  | none => Lung.httpPost (base ++ "/chat/completions") key body timeoutMs cancel
+  | some prof => do
+    let go (force : Bool) : IO String := do
+      let (tok, b) ← try Lung.Copilot.bearer prof force
+        catch e => throw (IO.userError s!"lung:http401:-1:{e}")
+      Lung.httpRequest "POST" (b ++ "/chat/completions") tok (Lung.Copilot.requestHeaders agentInit)
+        "application/json" body timeoutMs cancel
+    try go false
+    catch e =>
+      -- a stale bearer is refused as 401, or as a malformed Authorization header: refresh once
+      let (f, msg) := Lung.classifyError (toString e)
+      if f.cls == .auth || (f.cls == .invalid && msg.contains "uthorization") then go true else throw e
 
 def cap : Nat := 8
 
@@ -239,7 +259,7 @@ def swarm (n rounds : Nat) : IO UInt32 := do
 /-- `--fleet N PROMPT`: N real agents, each with its own real model call, **in flight at the same time**
 (one thread per call); completions are applied as they arrive. Shows that waiting on the model costs
 no scheduler time. In-memory (no journal) and no tools: a throughput demonstration. -/
-def fleet (n : Nat) (prompt : String) (base model key : String) (maxTokens : Nat) : IO UInt32 := do
+def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : String) (maxTokens : Nat) : IO UInt32 := do
   let total := n + 3
   let topoN : Topology :=
     { role := fun a => if a = 0 then some .principal else if a = 1 then some .chief else if a = 2 then some .steward else some .crew
@@ -269,7 +289,7 @@ def fleet (n : Nat) (prompt : String) (base model key : String) (maxTokens : Nat
         | .user _ (.ref h _) => some ("user", st[h]!)
         | .assistant (.ref h _) => some ("assistant", st[h]!)
         | _ => none
-      tasks := tasks.push (a, ← IO.asTask (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) 120000))
+      tasks := tasks.push (a, ← IO.asTask (chat cp base key (chatBody model maxTokens msgs) 120000 false))
   IO.eprintln s!"[fleet] {tasks.size} calls in flight at once"
   let mut doneAt : Array Nat := #[]
   let mut pending := tasks
@@ -301,11 +321,26 @@ def main (args : List String) : IO UInt32 := do
   let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
   let maxTokens := ((← IO.getEnv "LUNG_MAX_TOKENS").bind String.toNat?).getD 4096   -- reasoning models spend output tokens thinking; 1024 gave empty replies
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
+  if args.head? == some "auth" then
+    let prof := (← IO.getEnv "LUNG_PROFILE").getD "default"
+    match args.getD 1 "" with
+    | "login" => Lung.Copilot.login prof; return 0
+    | "import-pi" =>
+      Lung.Copilot.importFromPi prof
+      IO.eprintln s!"imported the GitHub token from pi into profile '{prof}' (read-only on pi's store)"
+      return 0
+    | "status" =>
+      match ← Lung.Copilot.load prof with
+      | none => IO.eprintln s!"no copilot login for profile '{prof}'"; return 1
+      | some l => IO.println s!"profile '{prof}': {l}"; return 0
+    | _ => IO.eprintln "usage: lung-agent auth login|import-pi|status   (LUNG_PROFILE selects the profile)"; return 2
   if args.head? == some "--fleet" then
     let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
     let model := (← IO.getEnv "LUNG_MODEL").getD "openai/gpt-4o-mini"
     let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
-    return ← fleet ((args.getD 1 "5").toNat!) (args.getD 2 "Say hello.") base model key maxTokens
+    let prof0 := (← IO.getEnv "LUNG_PROFILE").getD "default"
+    let cpf : Option String := if (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot" then some prof0 else none
+    return ← fleet ((args.getD 1 "5").toNat!) (args.getD 2 "Say hello.") cpf base model key maxTokens
   if args.head? == some "--swarm" then
     return ← swarm ((args.getD 1 "1000").toNat!) ((args.getD 2 "1").toNat!)
   if args.head? == some "--selftest" then
@@ -324,6 +359,9 @@ def main (args : List String) : IO UInt32 := do
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
   let model := (← IO.getEnv "LUNG_MODEL").getD "openai/gpt-4o-mini"
   let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
+  -- LUNG_PROVIDER=github-copilot: an OAuth credential (profile LUNG_PROFILE, default "default")
+  let profileEnv := (← IO.getEnv "LUNG_PROFILE").getD "default"
+  let cp : Option String := if (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot" then some profileEnv else none
   let timeoutMs : UInt32 := ((← IO.getEnv "LUNG_TIMEOUT_MS").bind String.toNat?).getD 120000 |>.toUInt32
   let jenv := (← IO.getEnv "LUNG_JOURNAL").getD "lung.journal"
   let jpath := if recovering then args.getD 1 "lung.journal" else jenv
@@ -457,12 +495,12 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"[agent {a}] LLM call -> {model}"
           let res ← match realMs with
             | some ms =>
-              if cancelled then (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) timeoutMs).toBaseIO
+              if cancelled then (chat cp base key (chatBody model maxTokens msgs) timeoutMs (msgs.back?.map (·.1) != some "user")).toBaseIO
               else do
                 -- a real abort: the call runs on its own thread; the cancel arrives while it is in flight
                 cancelled := true
                 let fd ← Lung.Cancel.new
-                let t ← IO.asTask (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) timeoutMs fd)
+                let t ← IO.asTask (chat cp base key (chatBody model maxTokens msgs) timeoutMs (msgs.back?.map (·.1) != some "user") fd)
                 IO.sleep ms.toUInt32
                 IO.eprintln s!"[agent {a}] cancel arrives {ms} ms into the call; aborting it for real"
                 rt ← exec (.cancel a) rt
@@ -471,7 +509,7 @@ def main (args : List String) : IO UInt32 := do
                 let r ← IO.wait t
                 Lung.Cancel.close fd
                 pure r
-            | none => (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) timeoutMs).toBaseIO
+            | none => (chat cp base key (chatBody model maxTokens msgs) timeoutMs (msgs.back?.map (·.1) != some "user")).toBaseIO
           let r : Completion ← match res with
             | .error e =>
               let (f, msg) := Lung.classifyError (toString e)

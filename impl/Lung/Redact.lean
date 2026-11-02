@@ -11,7 +11,9 @@ def hasSub (w pre : String) : Bool := (w.splitOn pre).length > 1
 
 /-- A credential-looking word. The mask is not one (`mask_clean`). -/
 def secretWord (w : String) : Bool :=
-  w.length ≥ 20 && (hasSub w "sk-" || hasSub w "ghp_" || hasSub w "AKIA" || hasSub w "xox" || hasSub w "eyJ")
+  w.length ≥ 20 && (hasSub w "sk-" || hasSub w "ghp_" || hasSub w "AKIA" || hasSub w "xox" || hasSub w "eyJ" ||
+    hasSub w "gho_" || hasSub w "ghu_" || hasSub w "ghs_" || hasSub w "ghr_" || hasSub w "github_pat_" ||
+    hasSub w "tid=")   -- GitHub tokens and a minted Copilot token (`tid=…;exp=…;…`)
 
 theorem mask_clean : secretWord mask = false := by decide
 

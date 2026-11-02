@@ -22,6 +22,8 @@ def classifyCases : List (String × ProviderClass × Option Nat) := [
   ("lung:http400:-1:prompt is too long: context window exceeded", .overflow, none),
   ("lung:http400:-1:Invalid request: unknown parameter", .invalid, none),
   ("lung:http404:-1:No endpoints found for model", .invalid, none),
+  ("lung:http404:-1:copilot token exchange: not found", .invalid, none),
+  ("lung:http400:-1:bad request: Authorization header is badly formatted", .invalid, none),
   ("lung:timeout:-1:deadline exceeded", .timeout, none),
   ("lung:output:-1:malformed response", .output, none),
   ("lung:transport:-1:connection reset by peer", .transport, none),
