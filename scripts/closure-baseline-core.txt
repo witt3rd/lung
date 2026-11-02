@@ -1,0 +1,13 @@
+# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall
+Lung.Native 35
+Lung.Copilot 22
+Lung.Python 18
+Lung.Interp 17
+Lung.Llm 15
+Lung.Models 13
+Lung.Limits 11
+Lung.Http 7
+Lung.Breaker 5
+Lung.Redact 4
+Lung.CoreMain 3
+Lung.Cost 2

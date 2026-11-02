@@ -27,7 +27,7 @@ def isAux (env : Environment) (n : Name) : Bool :=
   (match env.find? n with
    | some (.ctorInfo _) | some (.recInfo _) | some (.inductInfo _) | some (.quotInfo _) | some (.thmInfo _) | some (.axiomInfo _) => true
    | _ => false) ||
-  n.isInternal || (env.getProjectionFnInfo? n).isSome
+  (n.isInternal && !(n.toString.endsWith "._unsafe_rec")) || (env.getProjectionFnInfo? n).isSome
 
 partial def walk (env : Environment) (todo : List Name) (seen : NameSet) : NameSet :=
   match todo with
@@ -39,7 +39,9 @@ partial def walk (env : Environment) (todo : List Name) (seen : NameSet) : NameS
     | none => walk env rest seen
     | some ci =>
       let used : Array Name := (match ci.value? true with | some v => v.getUsedConstants | none => #[])
-      let impl := match Compiler.getImplementedBy? env n with | some i => [i] | none => []
+      let impl := (match Compiler.getImplementedBy? env n with | some i => [i] | none => []) ++
+        -- a `partial def` is an opaque constant; its body lives in `<name>._unsafe_rec`
+        (if (env.find? (Name.str n "_unsafe_rec")).isSome then [Name.str n "_unsafe_rec"] else [])
       walk env (used.toList ++ impl ++ rest) seen
 
 def readLines (p : String) : IO (List String) := do
@@ -48,9 +50,13 @@ def readLines (p : String) : IO (List String) := do
 
 def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
-  let env ← importModules #[{ module := `LungSpec }, { module := `Lung }, { module := `Lung.Main }] {}
+  -- `--module M` selects the binary's root module (default Lung.Main); `--baseline F` its ratchet file
+  let arg (k : String) (d : String) : String := match args.dropWhile (· != k) with | _ :: v :: _ => v | _ => d
+  let modName := (arg "--module" "Lung.Main").toName
+  let baseFile := arg "--baseline" "scripts/closure-baseline.txt"
+  let env ← importModules #[{ module := `LungSpec }, { module := `Lung }, { module := modName }] {}
   let refined ← readLines "scripts/closure-refined.txt"
-  let base ← readLines "scripts/closure-baseline.txt"
+  let base ← readLines baseFile
   let reach := walk env [`main] {}
   let mut counts : Std.HashMap String Nat := {}
   let mut perModule : Std.HashMap String Nat := {}
@@ -68,6 +74,7 @@ def main (args : List String) : IO UInt32 := do
         if refined.contains m then "refined" else "UNVERIFIED"
       | _ => "UNVERIFIED"
     counts := counts.insert cls (counts.getD cls 0 + 1)
+    if cls == arg "--show" "" then IO.println s!"  [{cls}] {n}"
     if cls == "UNVERIFIED" then
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
       perModule := perModule.insert m (perModule.getD m 0 + 1)
@@ -85,7 +92,7 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln s!"closure gate: {m} is new unverified code ({k} definitions); the unverified set may only shrink"; bad := bad + 1
     | some b => if k > b then IO.eprintln s!"closure gate: {m} grew from {b} to {k} unverified definitions"; bad := bad + 1
   if args.contains "--write" then
-    IO.FS.writeFile "scripts/closure-baseline.txt" ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ "\n")
+    IO.FS.writeFile baseFile ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ "\n")
     IO.println "closure gate: baseline written"
     return 0
   if bad == 0 then

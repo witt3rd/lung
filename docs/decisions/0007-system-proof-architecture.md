@@ -140,3 +140,8 @@ are an order of magnitude or more below these (the mock swarm measured about 500
   theorems. The driver's remaining job for tools is the `runTools` handler.
 - Next: the interpreter (the driver as handlers over `turnCore`); then steering and the inbox, the verifier gate and the nudges
   (all policy now in `Main.lean`) as events and laws; then fleet and chief verbs as tools in the registry.
+- **`Lung.Interp` and the `lung-core` binary** (migration step 3): the interpreter over `turnStep`. `callLlm` and `runTools` are
+  handlers; the loop, budget, checks, pairing and order are the proved step. Tested offline (`scripts/test_core.sh`): one reply
+  with three calls, two run as a batch, the unknown tool refused by the machine, results paired in call order. It has no journal,
+  steering, compaction wiring beyond the step's own, fleet verbs or chief verbs yet; `lung-agent` is unchanged. The model-call
+  plumbing was moved out of `Main.lean` into `Lung.Llm`.

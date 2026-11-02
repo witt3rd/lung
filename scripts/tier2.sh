@@ -31,6 +31,7 @@ echo "tier2: axiom gate"
 lake env lean --run scripts/AxiomGate.lean
 echo "tier2: closure gate (what main executes; the unverified set may only shrink)"
 lake env lean --run scripts/ClosureGate.lean
+lake env lean --run scripts/ClosureGate.lean --module Lung.CoreMain --baseline scripts/closure-baseline-core.txt
 echo "tier2: external checker (nanoda) over the exported proof"
 exp=$(mktemp); cfg=$(mktemp)
 trap 'rm -f "$exp" "$cfg"' EXIT

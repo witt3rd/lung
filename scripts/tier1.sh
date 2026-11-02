@@ -13,7 +13,7 @@ if [ -n "$bad" ]; then
 fi
 
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
-lake build Lung LungSpec lung-agent skeleton
+lake build Lung LungSpec lung-agent lung-core skeleton
 
 # 2b. The obligation ledger (decision 0007): named theorems exist; proved may only rise, open may only fall. Renders docs/proof-ledger.md.
 lake env lean --run scripts/LedgerGate.lean
@@ -55,6 +55,7 @@ scripts/test_stream.sh
 
 # 10. The chief (mock model, file and gh-shim ledgers, stub members): verified path, keyed hold, refusal of a vague ask.
 scripts/test_chief.sh
+scripts/test_core.sh
 
 # 11. Instructions: stacked AGENTS.md along the path tree, skills discovered along it (mock model, offline).
 scripts/test_instructions.sh

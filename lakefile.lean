@@ -33,6 +33,12 @@ lean_exe skeleton where
   root := `Lung.Skeleton
   srcDir := "impl"
 
+/-- The interpreter over the proved machine (decision 0007): the target the driver is migrating to. -/
+lean_exe «lung-core» where
+  root := `Lung.CoreMain
+  srcDir := "impl"
+  moreLinkArgs := #["-lssl", "-lcrypto"]
+
 lean_exe «lung-agent» where
   root := `Lung.Main
   srcDir := "impl"

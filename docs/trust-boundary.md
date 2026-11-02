@@ -54,3 +54,10 @@ The premise of the project is that what executes is closed under the proofs. The
 definition with no proof behind it). The first run (2026-11-02) found 386 unverified definitions against 163 spec and 13 refined, led
 by `Lung.Main` (100), `Fleet` (48), `Chief` (34), `Copilot` (32), `JournalIO` (28), `Python` (24). The per-module count is the
 ratchet in `scripts/closure-baseline.txt`: it may only fall, and the goal is zero (decision 0007).
+
+**Correction (same day).** The first measurement undercounted: a `partial def` is an opaque constant whose body lives in
+`<name>._unsafe_rec`, which the walk did not follow, so every partial function's callees were missed. With that fixed the
+`lung-agent` figures are 168 spec, 13 refined, 406 unverified (baseline re-based). The new interpreter binary `lung-core`
+(`Lung.Interp`, decision 0007) is measured separately: 99 spec and 152 unverified definitions, with the loop, the budget, the tool
+checks, the pairing and the context all inside the proved step (`scripts/closure-baseline-core.txt`). Its unverified part is the
+handlers (model call, Python jail, Copilot credential, limits discovery, the store and redaction) and the Native JSON codec.
