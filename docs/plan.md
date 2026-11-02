@@ -401,3 +401,7 @@ lambdas and specialisations Lean splits them into) and counts allocation sites (
 strings). `scripts/alloc-baseline.txt` records 76 today (the agent step alone is 43); Tier 2 fails if any hot function's count
 goes UP and says when one went down so the baseline is lowered. It is a **ratchet, not a proof**: the array runtime still allocates
 and the target is 0, reached with the ring mailbox. A hot function that is not found fails the gate rather than reading as zero.
+
+Done (this stretch): per-role models and drift (`Lung/Models.lean`, `lung-agent models`), `steer_task` / `steer_steward` over a durable
+idempotent inbox (`Lung/Inbox.lean`), the allocation ratchet (Tier 2), and the signed journal head (`Lung/Sign.lean`). Each is
+tested offline in Tier 1 (`test_models.sh`, `test_steer.sh`, `test_journal_sig.sh`) or Tier 2 (`alloc_ratchet.py`).
