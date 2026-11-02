@@ -3,6 +3,7 @@ import Lung.Models
 import Lung.Instructions
 import Lung.Jnl
 import Lung.Ledger
+import Lung.CopilotNet
 /-! `lung-agent`: the interpreter over the proved machine, as an executable (decision 0007). One agent core; a role is a profile: a
 list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `steward`, or a solo coder). The machine is the same
 for all of them. Journal, recovery, steering, the finish gate: all in the machine. `lung-agent` is the older binary, being retired. -/
@@ -153,9 +154,9 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "auth" then
     let prof := (← IO.getEnv "LUNG_PROFILE").getD "default"
     match args.getD 1 "" with
-    | "login" => Lung.Copilot.login prof; return 0
+    | "login" => Lung.CopilotNet.login prof; return 0
     | "import-pi" =>
-      Lung.Copilot.importFromPi prof
+      Lung.Copilot.importFromPi prof ((← IO.getEnv "HOME").getD "." ++ "/.pi/agent/auth.json")
       IO.eprintln s!"imported the GitHub token from pi into profile '{prof}' (read-only on pi's store)"
       return 0
     | "status" =>

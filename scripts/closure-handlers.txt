@@ -19,3 +19,4 @@ Lung.Ports tool-ports lung-check(scripts/tier1.sh)
 Lung.Limits limits scripts/test_limits.sh
 Lung.Models model-route scripts/test_models.sh
 Lung.Breaker call-breaker scripts/test_breaker.sh
+Lung.Copilot credentials lung-check(scripts/tier1.sh)

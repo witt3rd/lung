@@ -3,6 +3,7 @@ import LungSpec
 import Lung.Breaker
 import Lung.Http
 import Lung.Copilot
+import Lung.CopilotNet
 import LungSpec.Policy
 import Lung.Native
 /-! The model-call plumbing shared by every driver: the chat-completions request body, the call (with the Copilot bearer
@@ -73,7 +74,7 @@ def chatRaw (cp : Option String) (base key body : String) (timeoutMs : UInt32) (
   | none => Lung.httpPost (base ++ "/chat/completions") key body timeoutMs cancel
   | some prof => do
     let go (force : Bool) : IO String := do
-      let (tok, b) ← try Lung.Copilot.bearer prof force
+      let (tok, b) ← try Lung.Copilot.bearer prof force Lung.CopilotNet.mint
         catch e => throw (IO.userError s!"lung:http401:-1:{e}")
       Lung.httpRequest "POST" (b ++ "/chat/completions") tok (Lung.Copilot.requestHeaders agentInit)
         "application/json" body timeoutMs cancel

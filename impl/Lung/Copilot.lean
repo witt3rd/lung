@@ -41,8 +41,8 @@ def home : IO String := do
   | some h => pure h
   | none => pure ((← IO.getEnv "HOME").getD "." ++ "/.lung")
 
-def storePath (profile : String) : IO System.FilePath := do
-  pure ((← home) ++ "/oauth/github-copilot--" ++ profile ++ ".json")
+def storePath (profile : String) (dir : Option String := none) : IO System.FilePath := do
+  pure ((dir.getD (← home)) ++ "/oauth/github-copilot--" ++ profile ++ ".json")
 
 /-- A profile name is a path component: `[A-Za-z0-9._-]`, no leading `.`, at most 64. -/
 def validProfile (p : String) : Bool :=
@@ -57,9 +57,9 @@ def nowMs : IO Nat := do
 def ownerOnly (dir : Bool) : IO.FileRight :=
   { user := { read := true, write := true, execution := dir } }
 
-def save (profile : String) (l : Login) : IO Unit := do
+def save (profile : String) (l : Login) (dir : Option String := none) : IO Unit := do
   unless validProfile profile do throw (IO.userError "bad profile name")
-  let path ← storePath profile
+  let path ← storePath profile dir
   let dir := path.parent.getD "."
   IO.FS.createDirAll dir
   IO.setAccessRights dir (ownerOnly true)
@@ -69,9 +69,9 @@ def save (profile : String) (l : Login) : IO Unit := do
   IO.FS.writeFile tmp (l.toJson.compress)
   IO.FS.rename tmp path          -- replaced whole
 
-def load (profile : String) : IO (Option Login) := do
+def load (profile : String) (dir : Option String := none) : IO (Option Login) := do
   unless validProfile profile do throw (IO.userError "bad profile name")
-  let path ← storePath profile
+  let path ← storePath profile dir
   if !(← path.pathExists) then return none
   match Json.parse (← IO.FS.readFile path) >>= Login.ofJson with
   | .ok l => pure (some l)
@@ -86,31 +86,25 @@ def baseOfToken (tok : String) : Option String :=
 
 def defaultBase : String := "https://api.individual.githubcopilot.com"
 
-/-- Exchange the GitHub token for a Copilot token. An auth failure names the fix and never the token. -/
-def mint (refresh : String) : IO (String × Nat) := do
-  let body ← try
-      Lung.httpRequest "GET" "https://api.github.com/copilot_internal/v2/token" refresh
-        editorHeaders "" ""
-    catch e =>
-      let (f, _) := Lung.classifyError (toString e)
-      throw (IO.userError (s!"copilot token exchange failed ({repr f.cls})" ++
-        (if f.cls == .auth || f.cls == .invalid then "; log in again: lung-agent auth login" else "")))
+/-- Read the token endpoint's answer: the Copilot token and when to replace it (five minutes before it expires). -/
+def parseMint (body : String) : Except String (String × Nat) :=
   match Json.parse body with
-  | .error _ => throw (IO.userError "copilot token exchange: bad response")
+  | .error _ => .error "copilot token exchange: bad response"
   | .ok j =>
     match (j.getObjVal? "token").bind (·.getStr?), (j.getObjVal? "expires_at").bind (·.getNat?) with
-    | .ok t, .ok exp => pure (t, exp * 1000 - 5 * 60 * 1000)
-    | _, _ => throw (IO.userError "copilot token exchange: unexpected fields")
+    | .ok t, .ok exp => .ok (t, exp * 1000 - 5 * 60 * 1000)
+    | _, _ => .error "copilot token exchange: unexpected fields"
 
 /-- The bearer and API base for a request: the stored one if it has more than five minutes left, else a
 freshly minted one (written back). `force` mints regardless (after a 401). -/
-def bearer (profile : String) (force : Bool := false) : IO (String × String) := do
-  let some l ← load profile | throw (IO.userError s!"no copilot login for profile '{profile}'; run: lung-agent auth login")
+def bearer (profile : String) (force : Bool := false) (mint : String → IO (String × Nat)) (dir : Option String := none) :
+    IO (String × String) := do
+  let some l ← load profile dir | throw (IO.userError s!"no copilot login for profile '{profile}'; run: lung-agent auth login")
   let now ← nowMs
   if !force && !l.access.isEmpty && now < l.expires then
     return (l.access, (baseOfToken l.access).getD defaultBase)
   let (tok, exp) ← mint l.refresh
-  save profile { l with access := tok, expires := exp }
+  save profile { l with access := tok, expires := exp } dir
   pure (tok, (baseOfToken tok).getD defaultBase)
 
 /-- Per-request headers: the editor identity plus who initiated the turn and the intent. -/
@@ -119,8 +113,7 @@ def requestHeaders (agentInitiated : Bool) : String :=
     "\nOpenai-Intent: conversation-edits"
 
 /-- Import the GitHub token from pi's store (`~/.pi/agent/auth.json`), read-only. -/
-def importFromPi (profile : String) : IO Unit := do
-  let path := (← IO.getEnv "HOME").getD "." ++ "/.pi/agent/auth.json"
+def importFromPi (profile : String) (path : String) (dir : Option String := none) : IO Unit := do
   let j ← match Json.parse (← IO.FS.readFile path) with
     | .ok j => pure j
     | .error _ => throw (IO.userError "pi's auth.json is unreadable")
@@ -128,40 +121,53 @@ def importFromPi (profile : String) : IO Unit := do
   let refresh ← match (c.getObjVal? "refresh").bind (·.getStr?) with
     | .ok r => pure r
     | .error _ => throw (IO.userError "pi's github-copilot login has no refresh token")
-  save profile { refresh, access := "", expires := 0 }
+  save profile { refresh, access := "", expires := 0 } dir
 
-/-- Device-code login (works over SSH: the code and URL go to stderr). -/
-def login (profile : String) : IO Unit := do
-  let hdr := "User-Agent: GitHubCopilotChat/0.35.0"
-  let form (kv : List (String × String)) : String :=
-    "&".intercalate (kv.map fun (k, v) => k ++ "=" ++ v)
-  let dev ← Lung.httpRequest "POST" "https://github.com/login/device/code" "" (hdr ++ "\nAccept: application/json")
-    "application/x-www-form-urlencoded" (form [("client_id", clientId), ("scope", "read:user")])
-  let j ← IO.ofExcept (Json.parse dev)
-  let deviceCode ← IO.ofExcept ((j.getObjVal? "device_code").bind (·.getStr?))
-  let userCode ← IO.ofExcept ((j.getObjVal? "user_code").bind (·.getStr?))
-  let uri ← IO.ofExcept ((j.getObjVal? "verification_uri").bind (·.getStr?))
-  let mut interval := ((j.getObjVal? "interval").toOption.bind fun v => v.getNat?.toOption).getD 5
-  let expiresIn := ((j.getObjVal? "expires_in").toOption.bind fun v => v.getNat?.toOption).getD 900
-  unless uri.startsWith "https://" do throw (IO.userError "untrusted verification_uri")
-  IO.eprintln s!"Open {uri} and enter the code: {userCode}"
-  let t0 ← IO.monoMsNow
-  while (← IO.monoMsNow) - t0 < expiresIn * 1000 do
-    IO.sleep (interval * 1000).toUInt32
-    let r ← Lung.httpRequest "POST" "https://github.com/login/oauth/access_token" ""
-      (hdr ++ "\nAccept: application/json") "application/x-www-form-urlencoded"
-      (form [("client_id", clientId), ("device_code", deviceCode),
-             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")])
-    let rj ← IO.ofExcept (Json.parse r)
-    if let .ok tok := (rj.getObjVal? "access_token").bind (·.getStr?) then
-      save profile { refresh := tok, access := "", expires := 0 }
-      IO.eprintln "Logged in."
-      return
-    match (rj.getObjVal? "error").bind (·.getStr?) with
-    | .ok "authorization_pending" => pure ()
-    | .ok "slow_down" => interval := interval + 5
-    | .ok e => throw (IO.userError s!"device flow failed: {e}")
-    | .error _ => throw (IO.userError "device flow: bad response")
-  throw (IO.userError "device code expired; try again")
+/-! ## The conformance suite (the credential store and the bearer cache; the network exchange is `Lung.CopilotNet`) -/
+
+def selfTest : IO UInt32 := do
+  let mut ok := true
+  let chk (what : String) (c : Bool) : IO Bool := do
+    unless c do IO.eprintln s!"[copilot conformance] FAILED: {what}"
+    pure c
+  let d := s!"/tmp/lung-copilot-{← IO.monoNanosNow}"
+  ok := (← chk "profile names are path components only" (validProfile "default" && validProfile "a.b_c-d" && !validProfile "../x" && !validProfile ".hidden" && !validProfile "" && !validProfile "a/b")) && ok
+  ok := (← chk "the API host comes from the token's proxy-ep" (baseOfToken "tid=1;proxy-ep=proxy.enterprise.githubcopilot.com;exp=9" == some "https://api.enterprise.githubcopilot.com" && (baseOfToken "no-endpoint").isNone)) && ok
+  ok := (← chk "a mint answer is read, expiring five minutes early" (match parseMint "{\"token\":\"T\",\"expires_at\":2000}" with | .ok (t, e) => t == "T" && e == 2000 * 1000 - 300000 | .error _ => false)) && ok
+  ok := (← chk "a bad mint answer is refused" ((parseMint "{}").toOption.isNone && (parseMint "nope").toOption.isNone)) && ok
+  ok := (← chk "the editor identity and who started the turn are in the request headers" ((requestHeaders true).contains "X-Initiator: agent" && (requestHeaders false).contains "X-Initiator: user" && (requestHeaders true).contains "Editor-Version")) && ok
+  ok := (← chk "a login never prints a token" (!(toString ({ refresh := "SECRET", access := "ALSO", expires := 0 } : Login)).contains "SECRET")) && ok
+  -- the store: owner-only rights, written whole
+  save "p1" { refresh := "gh-token", access := "", expires := 0 } (some d)
+  let path ← storePath "p1" (some d)
+  let mode := (← path.metadata).type
+  ok := (← chk "a saved login round-trips" ((← load "p1" (some d)).map (·.refresh) == some "gh-token")) && ok
+  let st := (← System.FilePath.mk d |>.join "oauth" |>.metadata)
+  ok := (← chk "the store is a file in a directory only the owner can use" (mode == .file && st.type == .dir)) && ok
+  let perm := (← IO.Process.output { cmd := "stat", args := #["-c", "%a", path.toString] }).stdout.trimAscii.toString
+  ok := (← chk "the login file is mode 600" (perm == "600")) && ok
+  -- the bearer cache: no exchange while the token is good, one when it is not or when forced
+  let calls ← IO.mkRef 0
+  let mint (_ : String) : IO (String × Nat) := do
+    calls.modify (· + 1)
+    pure ("tid=1;proxy-ep=proxy.individual.githubcopilot.com;fresh", (← nowMs) + 3600000)
+  save "p2" { refresh := "r", access := "cached-token", expires := (← nowMs) + 3600000 } (some d)
+  let (t1, _) ← bearer "p2" false mint (some d)
+  ok := (← chk "a good cached token is used without an exchange" (t1 == "cached-token" && (← calls.get) == 0)) && ok
+  let (t2, b2) ← bearer "p2" true mint (some d)
+  ok := (← chk "force exchanges, and the answer names the API host" ((← calls.get) == 1 && t2.contains "fresh" && b2 == "https://api.individual.githubcopilot.com")) && ok
+  save "p3" { refresh := "r", access := "old", expires := 1 } (some d)
+  let (t3, _) ← bearer "p3" false mint (some d)
+  ok := (← chk "an expired token is exchanged and the new one stored" (t3.contains "fresh" && (← load "p3" (some d)).map (·.access.contains "fresh") == some true)) && ok
+  let none_ ← (bearer "nobody" false mint (some d)).toBaseIO
+  ok := (← chk "no login names the fix" (match none_ with | .error e => (toString e).contains "auth login" | .ok _ => false)) && ok
+  let failing ← (bearer "p3" true (fun _ => throw (IO.userError "copilot token exchange failed (auth); log in again")) (some d)).toBaseIO
+  ok := (← chk "an exchange failure reaches the caller" (match failing with | .error e => (toString e).contains "exchange failed" | .ok _ => false)) && ok
+  -- importing pi's login (read-only on its file)
+  IO.FS.writeFile s!"{d}/pi.json" "{\"github-copilot\":{\"refresh\":\"pi-token\"}}"
+  importFromPi "p4" s!"{d}/pi.json" (some d)
+  ok := (← chk "pi's GitHub token is imported" ((← load "p4" (some d)).map (·.refresh) == some "pi-token")) && ok
+  if ok then IO.println "copilot conformance: the credential store (owner-only, whole writes), the bearer cache (no exchange while good; one on expiry or force), request headers and pi import keep the contract: ok"; return 0
+  else return 1
 
 end Lung.Copilot

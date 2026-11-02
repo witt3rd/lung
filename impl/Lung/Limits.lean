@@ -2,6 +2,7 @@ import Lean.Data.Json
 import LungSpec.Policy
 import Lung.Http
 import Lung.Copilot
+import Lung.CopilotNet
 /-! Every limit of a run, in one place.
 
 Principle: **lung does not limit what a model may produce or read.** There is no `max_tokens` unless one is asked for, the
@@ -79,7 +80,7 @@ def discoverWindow (base key model : String) (copilot : Option String) : IO (Opt
           if let some n := (m.getObjVal? "context_length").toOption.bind (·.getNat?.toOption) then return some n
       return none
     | some prof =>
-      let (tok, b) ← Lung.Copilot.bearer prof
+      let (tok, b) ← Lung.Copilot.bearer prof false Lung.CopilotNet.mint
       let body ← Lung.httpRequest "GET" (b ++ "/models") tok (Lung.Copilot.requestHeaders false) "" "" (timeoutMs := 20000)
       let j ← IO.ofExcept (Json.parse body)
       let data := ((j.getObjVal? "data").toOption.bind (·.getArr?.toOption)).getD #[]
