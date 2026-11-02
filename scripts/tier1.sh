@@ -59,4 +59,7 @@ scripts/test_instructions.sh
 # 12. Models resolved per role in one place; drift reported (mock model, offline).
 scripts/test_models.sh
 
+# 13. Steering: a durable inbox read at the next boundary; steer_task (mock model, stub crew, offline).
+scripts/test_steer.sh
+
 echo "tier1: ok"

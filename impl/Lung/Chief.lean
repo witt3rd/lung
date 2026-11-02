@@ -2,6 +2,7 @@ import Lean.Data.Json
 import LungSpec.Delegation
 import Lung.Ledger
 import Lung.Fleet
+import Lung.Inbox
 /-! The chief: the principal's chief-of-staff (rung-fleet props 2.1, 7, 8).
 
 It does no project work. It takes asks from the ledger into **its own record** (`items.jsonl`, append-only, the queue),
@@ -200,8 +201,20 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     let commission := s!"Work item #{n}: {i.title}\nIntent: {i.intent}\nDone when: {i.doneWhen}\nDelegate this to crew, have it validated, and report the outcome."
     c.start n "steward" cmd #[commission] #[("LUNG_ROLE", some "steward"), ("LUNG_DEPTH", some "1"), ("LUNG_PROJECT", some (toString c.project)),
       ("LUNG_REQUEST", some (toString n)), ("LUNG_FLEET_DIR", some ((c.dir / "stewards" / toString n).toString)),
-      ("LUNG_JOURNAL", some ((c.dir / s!"steward-{n}.journal").toString))]
+      ("LUNG_JOURNAL", some ((c.dir / s!"steward-{n}.journal").toString)),
+      ("LUNG_INBOX", some ((c.dir / "inbox" / toString n).toString))]
     return s!"[steward #{sid} started for #{n} (one level down). Its report arrives as a message.]"
+  | "steer_steward" =>
+    let some n := issueArg | return "[tool error: steer_steward needs `issue`]"
+    let msg := Fleet.argStr j "message"
+    if msg.isEmpty then return "[tool error: steer_steward needs a `message`]"
+    let some i ← c.get n | return s!"[#{n} is not in the record]"
+    let running := (← c.procs.get).any fun (x, k, _, _) => x == n && k == "steward"
+    if i.stage != .active || !running then return s!"[refused: #{n} is '{Fleet.stageToString i.stage}'{if running then "" else " and its steward is not running"}; only a running steward can be steered]"
+    let inbox := c.dir / "inbox" / toString n
+    let k ← Lung.Inbox.count inbox
+    let fresh ← Lung.Inbox.send inbox s!"{n}-{k + 1}" msg
+    return s!"[steer queued for #{n}'s steward{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
   | "verify_ask" =>
     let some n := issueArg | return "[tool error: verify_ask needs `issue`]"
     let some i ← c.get n | return s!"[#{n} is not in the record]"
@@ -249,6 +262,7 @@ def tools : Json := Json.arr #[
   tool "take_ask" "Copy an ask into your own record (the queue). Refused if the ask lacks an Intent or a Done when: never guessed." [("issue", "Ask number")] ["issue"],
   tool "start_steward" "Hand a taken ask to a steward (a separate agent one level down). Its report arrives as a message." [("issue", "Ask number")] ["issue"],
   tool "verify_ask" "Have a validator, who is not the steward, judge whether the ask's Done when is met. Only its PASS lets you close the ask." [("issue", "Ask number")] ["issue"],
+  tool "steer_steward" "Send a running steward a message it will read at its next turn boundary (a durable inbox item, not an interruption)." [("issue", "Ask number"), ("message", "What it should do or change")] ["issue", "message"],
   tool "ask_principal" "Hold an ask for a decision only the principal can make. State it so it stands alone: lead with the evidence, give options and a recommendation." [("issue", "Ask number"), ("question", "The decision needed"), ("options", "The options"), ("recommendation", "What you recommend")] ["issue", "question"],
   tool "close_ask" "Close a verified ask and note it on the ledger. Refused unless a validator passed it." [("issue", "Ask number")] ["issue"],
   tool "list_items" "List everything in your record with its stage." [] [],

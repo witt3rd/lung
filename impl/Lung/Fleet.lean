@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.Delegation
+import Lung.Inbox
 /-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
 state change going through the spec's `Task.step` (so a skipped step, an unvalidated "done", an unlanded retirement
 or an unauthorised merge is *refused by the proved transition function*, not by a prompt).
@@ -138,7 +139,9 @@ def Fleet.start (f : Fleet) (id : Nat) (kind : String) (cmd : String) (args : Ar
   -- steward mode at depth >= 1, so "a crew member cannot start crew" holds even if its environment is wrong)
   let depthEnv : Array (String × Option String) := #[("LUNG_DEPTH", some (toString (f.depth + 1)))]
   let unset : Array (String × Option String) := #[("LUNG_ROLE", none), ("LUNG_FLEET_DIR", none), ("LUNG_JOURNAL", none), ("LUNG_PROJECT", none), ("LUNG_REQUEST", none)]
-  let child ← IO.Process.spawn { cmd, args, cwd := some f.repo, stdout := .piped, stderr := .piped, stdin := .null, env := unset ++ depthEnv }
+  -- a crew coder's inbox: where `steer_task` puts what the steward wants it to read next
+  let inboxEnv : Array (String × Option String) := if kind == "crew" then #[("LUNG_INBOX", some (f.dir / "inbox" / s!"t{id}").toString)] else #[]
+  let child ← IO.Process.spawn { cmd, args, cwd := some f.repo, stdout := .piped, stderr := .piped, stdin := .null, env := unset ++ depthEnv ++ inboxEnv }
   let t ← IO.asTask (do
     let out ← child.stdout.readToEnd
     let err ← child.stderr.readToEnd
@@ -271,7 +274,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
       | .error e => return s!"[{e}]"
       | .ok r2 =>
         f.save { r2 with author }
-        f.start id "crew" (f.repo / "scripts" / "task").toString #[s!"t{id}", briefPrompt r0]
+        f.start id "crew" ((← IO.getEnv "LUNG_CREW_CMD").getD (f.repo / "scripts" / "task").toString) #[s!"t{id}", briefPrompt r0]
         return s!"[task {id} assigned to crew coder #{author}; it runs in its own worktree. Its result arrives as a message.]"
   | "validate_task" =>
     let some id := argNat j "task" | return "[tool error: validate_task needs `task`]"
@@ -286,6 +289,18 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     f.save { r with crewDone := false }
     f.start id "crew" (f.repo / "scripts" / "task").toString #[s!"t{id}", briefPrompt r ++ "\n\nRework requested. Validator said: " ++ r.verdict ++ "\nInstructions: " ++ argStr j "instructions"]
     return s!"[task {id} sent back to its crew coder. Its result arrives as a message.]"
+  | "steer_task" =>
+    let some id := argNat j "task" | return "[tool error: steer_task needs `task`]"
+    let msg := argStr j "message"
+    if msg.isEmpty then return "[tool error: steer_task needs a `message`]"
+    let some r ← f.get id | return s!"[no task {id}]"
+    let running := (← f.procs.get).any fun (i, k, _, _) => i == id && k == "crew"
+    if r.stage != .active || !running then return s!"[refused: task {id} is '{stageToString r.stage}'{if running then "" else " and its crew is not running"}; only a running crew member can be steered]"
+    -- a durable item in the member's inbox, read at its next boundary (props 5.1), idempotent by correlation id
+    let inbox := f.dir / "inbox" / s!"t{id}"
+    let n ← Lung.Inbox.count inbox
+    let fresh ← Lung.Inbox.send inbox s!"{id}-{n + 1}" msg
+    return s!"[steer queued for task {id}'s crew coder{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
   | "land_task" =>
     let some id := argNat j "task" | return "[tool error: land_task needs `task`]"
     let some r ← f.get id | return s!"[no task {id}]"
@@ -327,6 +342,7 @@ def tools : Json := Json.arr #[
      ("delivery", "branch | pr | none"), ("autonomy", "read_only | edit | edit_and_commit")] ["goal", "done_when", "delivery", "autonomy"],
   tool "validate_task" "Have a read-only validator, who is not the author, judge a finished task. Only a validator's PASS makes a task done." [("task", "Task id")] ["task"],
   tool "rework_task" "Send an active task back to its crew coder with instructions." [("task", "Task id"), ("instructions", "What to fix")] ["task", "instructions"],
+  tool "steer_task" "Send a running crew coder a message it will read at its next turn boundary (a durable inbox item, not an interruption)." [("task", "Task id"), ("message", "What it should do or change")] ["task", "message"],
   tool "land_task" "Merge a done task to main. Needs the principal's authority; refused without it." [("task", "Task id")] ["task"],
   tool "list_tasks" "List every task and its stage." [] [],
   tool "read_task" "Show one task: brief, stage, author, verdict and last report." [("task", "Task id")] ["task"],

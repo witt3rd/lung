@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Offline test (mock model, stub crew): a steer is a durable inbox item read at the member's next boundary.
+#  A. the driver drains its inbox and hands the item to the agent, which carries on instead of stopping;
+#  B. a steward's steer_task reaches a running crew member (and is refused once it is not running).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
+serve() { port=$((25000 + RANDOM % 1000)); MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "$1" & srv=$!; sleep 1; }
+# A
+mkdir -p "$T/inbox"; echo "use the blue one" > "$T/inbox/1-1.msg"
+serve '{"delay_ms": 200, "replies": ["first answer", "second answer after the steer"]}'
+LUNG_INBOX="$T/inbox" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/ja" \
+  LUNG_CALLS_PER_HOUR=1000 timeout 60 .lake/build/bin/lung-agent "Work." > "$T/outA" 2>&1 || true
+kill $srv 2>/dev/null || true
+grep -q "report from agent: second answer after the steer" "$T/outA" && grep -q "use the blue one" "$T/ja" && [ -f "$T/inbox/done/1-1.msg" ] \
+  || { echo "tier1: the inbox item did not reach the agent" >&2; cat "$T/outA" >&2; exit 1; }
+# B
+printf '#!/usr/bin/env bash\nfor i in $(seq 1 150); do f=$(ls "$LUNG_INBOX"/*.msg 2>/dev/null | head -1); [ -n "$f" ] && break; sleep 0.2; done\necho "task: worktree /tmp/none"\necho "got: $(cat "$f")"\necho "task: committed on agent/t1"\n' > "$T/crew"; chmod +x "$T/crew"
+serve '{"delay_ms": 800, "replies": [{"tool_calls":[{"name":"delegate","arguments":{"goal":"g","done_when":"d","delivery":"branch","autonomy":"edit"}}]},{"tool_calls":[{"name":"steer_task","arguments":{"task":1,"message":"switch to blue"}}]},{"tool_calls":[{"name":"list_tasks"}]},{"tool_calls":[{"name":"read_task","arguments":{"task":1}}]},{"tool_calls":[{"name":"steer_task","arguments":{"task":1,"message":"too late"}}]},{"tool_calls":[{"name":"stop_task","arguments":{"task":1}}]},"done"]}'
+LUNG_ROLE=steward LUNG_MAX_TASKS=2 LUNG_REPO="$PWD" LUNG_CREW_CMD="$T/crew" LUNG_FLEET_DIR="$T/fleet" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock \
+  LUNG_API_KEY=x LUNG_JOURNAL="$T/jb" LUNG_CALLS_PER_HOUR=1000 timeout 90 .lake/build/bin/lung-agent "Run the task." > "$T/outB" 2>&1 || true
+kill $srv 2>/dev/null || true
+grep -q "steer queued for task 1" "$T/outB" && grep -q "got: switch to blue" "$T/fleet/tasks.jsonl" && grep -q "only a running crew member can be steered" "$T/outB" \
+  || { echo "tier1: steer_task failed" >&2; cat "$T/outB" >&2; tail -3 "$T/fleet/tasks.jsonl" >&2; exit 1; }
+echo "steer: an inbox item reaches the agent at its next boundary; steer_task reaches a running crew member and is refused after: ok"

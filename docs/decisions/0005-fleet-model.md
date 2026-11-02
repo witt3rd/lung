@@ -126,3 +126,15 @@ chief or steward is `LUNG_ROLE`). `lung-agent models` prints the resolution for 
 resolve to dated ids, so the comparison drops `~`/`-latest` and accepts a prefix); a mismatch prints `[drift]` and is counted in
 the run's `[metrics]` line. Not done: making drift a hard failure (`LUNG_MODEL_STRICT`), and props 6.3 (no model downgrade
 without the principal's authority; it needs a ranking of models, which is a policy decision).
+
+## Steering (props 5.1): `steer_task` and `steer_steward`
+A steer is a **durable item in the target's inbox, read at its next boundary**, not an interruption (`Lung/Inbox.lean`). The inbox
+is a directory (`LUNG_INBOX`, set by the parent when it starts a member); an item is a file named by its correlation id, written
+whole by a rename, so delivery is idempotent by id (an id already queued or consumed changes nothing) and each item is
+delivered once (moved to `done/`). The member's driver drains it at each model-reply boundary and hands the items to the agent as
+steers (the agent's existing buffer: delivered at the next turn boundary, never lost, `pending_kept`). A steward steers a running
+crew coder with `steer_task`; a chief steers a running steward with `steer_steward`; both are refused unless the member is
+running and active. Tested offline in Tier 1 (`scripts/test_steer.sh`: the driver reads its inbox and the agent carries on
+instead of stopping; a steward's `steer_task` reaches a stub crew process, and is refused once it has finished).
+Not done: steering a member that is blocked inside a long model call is still only read at its next boundary (that is the
+design); a message to a member that has already exited is refused, not queued for a restart.

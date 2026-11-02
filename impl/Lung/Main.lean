@@ -6,6 +6,7 @@ import Lung.Cost
 import Lung.Breaker
 import Lung.Limits
 import Lung.Models
+import Lung.Inbox
 import Lung.Redact
 import Lung.Copilot
 import Lung.Python
@@ -192,7 +193,7 @@ def chiefPreamble : String :=
   "`start_steward`; its report arrives as a message. Never accept a steward's own word that work is done: call `verify_ask`, " ++
   "which has a validator that is not the steward judge it, and only after its PASS call `close_ask`. A decision only the " ++
   "principal can make is held with `ask_principal`: state it so it stands alone, lead with the evidence, give the options and " ++
-  "your recommendation; it stays open until a resolution carrying its key arrives. Work one ask at a time unless they are " ++
+  "your recommendation; it stays open until a resolution carrying its key arrives. To redirect a steward that is still running, use `steer_steward`. Work one ask at a time unless they are " ++
   "independent. When every ask is settled or held for the principal, answer in plain text: what is done and verified, what is " ++
   "held for a decision (with its key), and what failed and why. Outcomes, consequences and decisions, not machinery.\n\n"
 
@@ -203,7 +204,7 @@ def stewardPreamble : String :=
   "checkable), delivery (branch|pr|none) and autonomy (read_only|edit|edit_and_commit); you may not guess a missing field. " ++
   "A crew coder works in its own git worktree and reports back to you as a message. When it has finished, call " ++
   "`validate_task`: a separate read-only validator, never the author, judges the work, and only its PASS makes the task done. " ++
-  "If it does not pass, use `rework_task` with specific instructions, or `stop_task`. Merging (`land_task`) needs the principal's " ++
+  "If it does not pass, use `rework_task` with specific instructions, or `stop_task`. To redirect a crew coder that is still running, use `steer_task`: it reads the message at its next turn boundary. Merging (`land_task`) needs the principal's " ++
   "authority and is refused without it: if it is refused, say so plainly and stop. Use `list_tasks` and `read_task` to " ++
   "check state. Several tasks may run at once. When every task is settled, answer in plain text with the outcome: what landed, " ++
   "what did not and why, and what needs the principal's decision. State outcomes, not machinery.\n\n"
@@ -788,6 +789,7 @@ def main (args : List String) : IO UInt32 := do
       { skills := skills.map (fun k => (k.mount, k.dir)), agentsSeen := ":".intercalate seen, store := state, workdir := work, workReadOnly := wro, protect := prot, roExtra := ro, pathExtra := jpath2, network := jnet, timeoutMs := jto }
     pure (some (← Lung.Py.Sandbox.new cfg))
   let mut pyHist : List UInt64 := []
+  let inboxDir : Option System.FilePath := (← IO.getEnv "LUNG_INBOX").map System.FilePath.mk   -- where a parent steers us
   let mut stewardNudges := 0
   -- (excerptOut / putEx are defined where `put` is: text steered into the context is never refused for being big)
   if let some sb := sandbox then spillRef.set (sb.cfg.store / "spill")
@@ -930,6 +932,13 @@ def main (args : List String) : IO UInt32 := do
                 -- the reply is applied, so the context grows append-only: assistant(call), then result.
                 -- the Python action channel: a fenced ```python block is run in the jail and its result is
                 -- steered back like any tool result (so the context stays append-only)
+                -- the inbox (rung-fleet props 5.1): what this agent's parent steered, read at this boundary and handed to the
+                -- agent as steers (buffered, delivered at its next turn boundary, never lost)
+                if let some ib := inboxDir then
+                  for m in (← Lung.Inbox.drain ib) do
+                    IO.eprintln s!"[steer] from the parent: {m.take 100}"
+                    rt ← exec (.inject a ⟨2, ← putEx s!"[steer from your parent: {m}]"⟩) rt
+                    rt ← exec (.run a) rt
                 -- the chief's verbs (spec transitions; the queue is its own record, the ledger a reference)
                 if let some ch := chiefO then
                   for c in calls do
