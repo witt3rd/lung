@@ -297,6 +297,9 @@ def main (args : List String) : IO UInt32 := do
   let mut toolId := 0
   let mut toolHist : List (String × Nat) := []
   let mut breaks : Nat := 0   -- explicit cache breaks (epoch bumps) this run
+  let mut sumPrompt := 0      -- M2/M3 metrics
+  let mut sumCached := 0
+  let mut llmCalls := 0
   if recovering then
     -- settle every call the crash left in flight (journaled, so recovery is replayable)
     let acts := LungSpec.settleActions nActors (rt.abs default)
@@ -401,6 +404,7 @@ def main (args : List String) : IO UInt32 := do
                 let text := if req.handoff then (text0.take (min 11997 (3 * (limit / 8) - 3))).toString else text0
                 if let some (pt, ct) := parseCache body then
                   IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"
+                  sumPrompt := sumPrompt + pt; sumCached := sumCached + ct; llmCalls := llmCalls + 1
                 -- tool turn (decision 0003): the result is steered into the agent's pending buffer *before*
                 -- the reply is applied, so the context grows append-only: assistant(call), then result.
                 if toolsOn && !req.handoff && !req.final then
@@ -450,4 +454,5 @@ def main (args : List String) : IO UInt32 := do
         rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
       else break
     | _ => break
+  IO.eprintln s!"[metrics] model calls {llmCalls}, prompt tokens {sumPrompt}, cached {sumCached} ({if sumPrompt > 0 then sumCached * 100 / sumPrompt else 0}%), explicit cache breaks {breaks}, store {(← store.get).size} records"
   report rt (← store.get)

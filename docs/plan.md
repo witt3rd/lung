@@ -257,3 +257,9 @@ for byte, across crashes and restarts (recovery uses the persisted text, not the
 The commission is now just the user's prompt, so the volatile part is at the tail. Journals written before this
 change are not replayable (handle 0 was the commission). Not yet: tool definitions and model/settings in that
 record, and a check that the provider's reported cached-token count actually covers the system prefix (M2).
+Done (M2/M3 measurement): the driver prints `[metrics]` at the end: model calls, prompt tokens, cached tokens (%),
+explicit cache breaks, store size. First measurement (deepseek-v4-flash via OpenRouter, three requests of 171, 745
+and 1279 prompt tokens, each extending the last): **0% cached**. The prefix invariant holds (every request extends the
+previous one), so the miss is the provider's: this route shows no automatic prefix caching at ~1.3k tokens (a
+minimum prefix and/or per-provider cache controls are needed). Still to do: find a route and size where the cache
+engages, then record the hit rate as the baseline.
