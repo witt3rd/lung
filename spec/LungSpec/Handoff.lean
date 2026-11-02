@@ -13,10 +13,26 @@ def handoffReply (s : Agent) (x : Payload) (u : Nat) : Agent × List Effect :=
   if x.size ≤ s.admitCap then ((s.charge u).rebase x).proceed
   else (s.charge u).failWith .oversized s.parent
 
+/-- The provider said the prompt was too big. Believe it: lower the agent's own limit to three quarters of the context it
+just sent and issue again, which elides or asks for a handoff (decision 0004). A correction costs an attempt, so a
+provider that keeps refusing ends the turn (`overflow`) after at most `maxAttempts` corrections. -/
+def overflowRecover (s : Agent) : Agent × List Effect :=
+  let r := ({ s with limit := ctxSize s.ctx * 3 / 4 } : Agent).issue
+  ({ r.1 with attempts := s.attempts - 1 }, r.2)
+
+def overflowApplies (s : Agent) (f : ProviderFailure) : Prop :=
+  s.phase = .awaitLlm ∧ s.cancelled = false ∧ f.cls = .overflow ∧ s.req.handoff = false ∧ 1 < s.attempts ∧ 2 < s.ctx.length
+
+instance (s : Agent) (f : ProviderFailure) : Decidable (overflowApplies s f) := by
+  unfold overflowApplies; infer_instance
+
 def agentStepH (continues : Payload → Bool) (s : Agent) : Event → Agent × List Effect
   | .sys (.llmReply x u) =>
     if s.phase = .awaitLlm ∧ s.cancelled = false ∧ s.req.handoff = true then handoffReply s x u
     else agentStep continues s (.sys (.llmReply x u))
+  | .sys (.llmFailed f) =>
+    if overflowApplies s f then overflowRecover s
+    else agentStep continues s (.sys (.llmFailed f))
   | ev => agentStep continues s ev
 
 variable {continues : Payload → Bool} {s : Agent} {ev : Event}
@@ -58,6 +74,21 @@ theorem stepH_wf (hw : s.Wf) : (agentStepH continues s ev).1.Wf := by
       · simp only [Agent.failWith, Agent.charge, Agent.Wf, maxAttempts]
         refine ⟨by simpa [maxAttempts] using h1, by simp, by simp, by simp, by simp, ?_⟩
         simpa [Block.admitted] using h6
+    · exact step_wf _ _ _ hw
+  · rename_i f
+    split
+    · rename_i hov
+      obtain ⟨hph, hc, hcls, hh, hatt, hlen⟩ := hov
+      obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hw
+      have hi := issue_wf (t := ({ s with limit := ctxSize s.ctx * 3 / 4 } : Agent)) (by simpa using h6)
+      obtain ⟨i1, i2, i3, i4, i5, i6⟩ := hi
+      unfold overflowRecover
+      refine ⟨by simp; omega, ?_, ?_, ?_, ?_, ?_⟩
+      · intro hp; simp; omega
+      · intro hp; exact i3 hp
+      · intro hp; exact i4 hp
+      · intro hp; exact i5 hp
+      · exact i6
     · exact step_wf _ _ _ hw
   · exact step_wf _ _ _ hw
 
@@ -111,5 +142,15 @@ theorem handoff_shrinks {note : Payload} (hnote : note.size ≤ s.limit / 8)
     simp [ctxSize] at hc ⊢
     simp [ctxSize] at h1
     omega
+
+/-- **Overflow recovery terminates**: each correction uses up an attempt, so a provider that keeps refusing
+ends the turn after at most `maxAttempts` corrections (and never spends budget doing so). -/
+theorem overflowRecover_uses_attempt (s : Agent) (h : 1 < s.attempts) :
+    (overflowRecover s).1.attempts < s.attempts := by
+  simp [overflowRecover]; omega
+
+/-- It re-issues exactly one call (nothing is dropped, no call is made without being recorded as the in-flight one). -/
+theorem overflowRecover_issues_one (s : Agent) : ∃ r, (overflowRecover s).2 = [Effect.callLlm r] := by
+  simp [overflowRecover, Agent.issue]
 
 end LungSpec

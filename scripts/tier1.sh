@@ -44,4 +44,7 @@ else
   echo "tier1: the call breaker did not open" >&2; exit 1
 fi
 
+# 8. Provider overflow is recovered from (mock model, offline).
+scripts/test_overflow.sh
+
 echo "tier1: ok"

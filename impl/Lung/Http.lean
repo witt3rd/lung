@@ -54,7 +54,10 @@ def classifyError (e : String) : ProviderFailure × String :=
         | some n =>
           if n ≥ 500 then .overloaded
           else if (lower.contains "context" && (lower.contains "length" || lower.contains "window"
-              || lower.contains "too long" || lower.contains "maximum")) then .overflow
+              || lower.contains "too long" || lower.contains "maximum"))
+              || lower.contains "prompt token count" || lower.contains "prompt is too long"
+              || lower.contains "input is too long" || lower.contains "too many tokens"
+              || (lower.contains "exceeds" && lower.contains "limit" && lower.contains "token") then .overflow
           else .invalid
         | none => .transport
     (⟨cls, retry⟩, msg)

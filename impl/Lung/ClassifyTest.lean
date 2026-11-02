@@ -20,6 +20,8 @@ def classifyCases : List (String × ProviderClass × Option Nat) := [
   ("lung:http525:-1:SSL handshake failed", .invalid, none),
   ("lung:http400:-1:This model's maximum context length is 8192 tokens", .overflow, none),
   ("lung:http400:-1:prompt is too long: context window exceeded", .overflow, none),
+  ("lung:http400:-1:prompt token count of 163000 exceeds the limit of 136000", .overflow, none),
+  ("lung:http400:-1:Input is too long for requested model", .overflow, none),
   ("lung:http400:-1:Invalid request: unknown parameter", .invalid, none),
   ("lung:http404:-1:No endpoints found for model", .invalid, none),
   ("lung:http404:-1:copilot token exchange: not found", .invalid, none),
