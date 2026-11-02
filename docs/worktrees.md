@@ -1,0 +1,36 @@
+# Worktree discipline (Worktrunk)
+
+Every lung change, by a person or an agent, is made in its own git worktree, created and landed with
+[Worktrunk](https://worktrunk.dev) (`wt`). The primary clone (`~/src/witt3rd/lung`) stays on `main` and is never
+edited by hand; it only moves when a worktree lands. `wt` is pinned in `mise.toml`; `scripts/wt` runs it with lung's
+layout, so worktrees live in `~/src/witt3rd/lung.wt/<branch>` (fleet-git's house rule).
+
+## The loop
+```
+scripts/wt switch -c agent/<task>   # new branch + worktree; the post-start hook copies the .lake build cache
+cd ~/src/witt3rd/lung.wt/agent-<task>
+...edit, build, commit small...
+scripts/wt merge                    # squash/rebase onto main, run Tier 1 (pre-merge), merge, remove the worktree
+scripts/wt list                     # every worktree with its status
+scripts/wt remove                   # abandon one (never destructive without consent)
+```
+`.config/wt.toml` holds the hooks, `.worktreeinclude` the cache to copy.
+
+| Hook | What lung runs | Why |
+|---|---|---|
+| `post-start` | `wt step copy-ignored` | `.lake/` is copied (reflinked where the filesystem allows): a new worktree builds in seconds, not minutes |
+| `pre-merge` | `scripts/tier1.sh` | nothing reaches main without Tier 1; a failure aborts the merge |
+| `post-merge` | `scripts/tier2.sh` (background, on main) | the slow independent re-check; a failure on main means revert, then fix in a worktree |
+
+## Why this discipline
+- **Isolation**: parallel agents cannot step on each other's files, builds or half-edited proofs.
+- **The gate is the merge**: Tier 1 is a `pre-merge` hook, so it cannot be skipped by forgetting.
+- **Cheap to throw away**: a worktree is disposable; a failed attempt is `wt remove`, not a cleanup of main.
+- **Agent safety**: the lung agent works in a throwaway worktree inside a jail; the harness, not the agent, commits
+  and merges (see `scripts/task`), and `spec/` is mounted read-only to it.
+
+## Rules
+1. Never commit on `main` in the primary clone, and never check a feature branch out there.
+2. One worktree per task; branch names `agent/<task>` (agents) or `feat/<topic>` (people).
+3. Land only with `scripts/wt merge` (not `git merge`/`git push origin main`).
+4. A merge that touches `spec/` or `CODEOWNERS` goes through review (a PR), not `wt merge`, even with Tier 1 green.

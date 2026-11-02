@@ -16,7 +16,7 @@ and the queue becomes the bottleneck; then record a decision in `docs/decisions/
 Until a remote exists, `main` is local: land by fast-forward only after Tier 1 passes.
 
 ## Workspace & branches
-- Fresh worktree per task: `git fetch origin && git worktree add ../lung.wt/<task-id> -b agent/<task-id> origin/main`.
+- **Every change is made in a worktree created by Worktrunk**, through `scripts/wt` (docs/worktrees.md): `scripts/wt switch -c agent/<task-id>`. The primary clone stays on `main` and is never edited directly. Land with `scripts/wt merge` (rebase, Tier 1 as the `pre-merge` gate, merge, remove the worktree; Tier 2 runs after on main).
 - Rebase on `origin/main` before landing. Never force-push `main`; ephemeral branches use `--force-with-lease`.
 - TTL 45 min without a passing build: abort, decompose. Diff ≤150 lines of production code; larger → decomposition plan.
 - Conventional Commits `type(scope): summary` with trailers `Task-ID:`, `Agent-Run:`, `Feature-Flag:`.
