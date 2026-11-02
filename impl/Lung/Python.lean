@@ -19,6 +19,7 @@ def guestSource : String := include_str "guest.py"
 structure Config where
   store    : System.FilePath          -- the guest's state dir (rw)
   workdir  : System.FilePath          -- the workspace (rw), also the guest's cwd
+  protect  : Array System.FilePath := #[]   -- paths inside workdir that must be read-only
   roExtra  : Array System.FilePath := #[]   -- extra read-only trees (e.g. the Lean toolchain)
   pathExtra : String := ""            -- extra PATH entries inside the jail
   network  : Bool := false
@@ -62,6 +63,7 @@ def bwrapArgs (cfg : Config) (home : String) : Array String := Id.run do
   for p in cfg.roExtra do a := a ++ #["--ro-bind", p.toString, p.toString]
   a := a ++ #["--bind", cfg.store.toString, cfg.store.toString]
   a := a ++ #["--bind", cfg.workdir.toString, cfg.workdir.toString, "--chdir", cfg.workdir.toString]
+  for p in cfg.protect do a := a ++ #["--ro-bind", p.toString, p.toString]
   if !cfg.network then a := a ++ #["--unshare-net"]
   let path := "/usr/local/bin:/usr/bin:/bin" ++ (if cfg.pathExtra.isEmpty then "" else ":" ++ cfg.pathExtra)
   a := a ++ #["--setenv", "PATH", path, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
@@ -79,7 +81,8 @@ def Sandbox.spawn (sb : Sandbox) : IO Child := do
   let script := sb.cfg.store / "guest.py"
   IO.FS.writeFile script guestSource
   let home := (← IO.getEnv "HOME").getD ""
-  let args := bwrapArgs sb.cfg home ++ #["--", "/usr/bin/python3", script.toString]
+  let protect ← sb.cfg.protect.toList.filterM (fun p => p.pathExists)
+  let args := bwrapArgs { sb.cfg with protect := protect.toArray } home ++ #["--", "/usr/bin/python3", script.toString]
   let c ← IO.Process.spawn { cmd := "bwrap", args, stdin := .piped, stdout := .piped, stderr := .null }
   sb.child.set (some c)
   pure c
@@ -155,6 +158,8 @@ def selfTest : IO UInt32 := do
   let tmp := (← IO.currentDir) / ".lake" / "pytest"
   IO.FS.removeDirAll tmp |>.catchExceptions fun _ => pure ()
   let cfg : Config := { store := tmp / "store", workdir := tmp / "work", timeoutMs := 3000 }
+  IO.FS.createDirAll (cfg.workdir / "prot")
+  let cfg := { cfg with protect := #[cfg.workdir / "prot"] }
   let sb ← Sandbox.new cfg
   let mut bad := 0
   let check (name : String) (ok : Bool) : IO Nat := do
@@ -172,6 +177,9 @@ def selfTest : IO UInt32 := do
   let home := (← IO.getEnv "HOME").getD "/root"
   bad := bad + (← check "home is hidden" ((← run s!"import os; os.path.exists({repr (home ++ "/.lung")}) or os.path.exists({repr (home ++ "/.ssh")})") == "false"))
   bad := bad + (← check "host is read-only" ((← run "write('/usr/lung-test', 'x')").contains "[error]"))
+  let protFile := (cfg.workdir / "prot" / "x.txt").toString
+  let okFile := (cfg.workdir / "ok.txt").toString
+  bad := bad + (← check "protected path is read-only" ((← run s!"write({repr protFile}, 'x')").contains "[error]" && (← run s!"write({repr okFile}, 'y')").contains "wrote"))
   bad := bad + (← check "no network" ((← run "import socket; socket.create_connection(('1.1.1.1', 53), 2)").contains "[error]"))
   bad := bad + (← check "output is capped" ((← run "sh('seq 1 5000')").contains "truncated"))
   bad := bad + (← check "env is cleared" ((← run "import os; 'OPENROUTER_API_KEY' in os.environ or 'DOPPLER_TOKEN' in os.environ") == "false"))

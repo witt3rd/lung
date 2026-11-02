@@ -606,11 +606,13 @@ def main (args : List String) : IO UInt32 := do
     let state : System.FilePath := (← IO.getEnv "LUNG_PY_STATE").getD ((← IO.getEnv "HOME").getD "." ++ "/.lung/py/" ++ (System.FilePath.mk jpath).fileName.getD "session")
     let roEnv := (← IO.getEnv "LUNG_JAIL_RO").getD ""
     let ro : Array System.FilePath := (roEnv.splitOn ":").filter (· != "") |>.map System.FilePath.mk |>.toArray
+    let protEnv := (← IO.getEnv "LUNG_JAIL_PROTECT").getD ""
+    let prot : Array System.FilePath := (protEnv.splitOn ":").filter (· != "") |>.map (fun p => work / System.FilePath.mk p) |>.toArray
     let jpath2 := (← IO.getEnv "LUNG_JAIL_PATH").getD ""
     let jnet := (← IO.getEnv "LUNG_JAIL_NET").isSome
     let jto := ((← IO.getEnv "LUNG_PY_TIMEOUT_MS").bind String.toNat?).getD 120000
     let cfg : Lung.Py.Config :=
-      { store := state, workdir := work, roExtra := ro, pathExtra := jpath2, network := jnet, timeoutMs := jto }
+      { store := state, workdir := work, protect := prot, roExtra := ro, pathExtra := jpath2, network := jnet, timeoutMs := jto }
     pure (some (← Lung.Py.Sandbox.new cfg))
   let mut pyHist : List UInt64 := []
   let verifyCmd ← IO.getEnv "LUNG_VERIFY"
