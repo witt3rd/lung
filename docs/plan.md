@@ -141,3 +141,6 @@ Done: redaction (`spec/LungSpec/Redact.lean`, `impl/Lung/Redact.lean`): replaces
 Applied at `put`, the single door into the store and journal (prompt, tool results, replies). The detector is a
 word-level heuristic (`sk-`, `ghp_`, `AKIA`, `xox`, `eyJ`, length >= 20): it can miss a secret that does not look
 like one, and over-redacts; it is listed in the trust boundary as an assumption.
+Done: `ctx_kept` (Agent.lean): accepted input and completed answers survive any later step, failure and
+cancel included: every block already in the context is still there or replaced by an elision marker
+(the full text stays in the journal; `Wf`/`replay` keep the store append-only).

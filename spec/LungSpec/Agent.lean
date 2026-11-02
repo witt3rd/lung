@@ -651,6 +651,31 @@ theorem deliver_accounted (e : Envelope) :
     | grind [fit_keep]
     | simp
 
+/-- **Accepted input and completed answers survive any later failure.** Whatever a step does,
+including failing or being cancelled, every block already in the context is still there or has been
+replaced by an elision marker (its full content stays in the journal). -/
+theorem ctx_kept {b : Block} (hb : b ∈ s.ctx) :
+    b ∈ (agentStep continues s ev).1.ctx ∨ ∃ u, Block.elided u ∈ (agentStep continues s ev).1.ctx := by
+  cases ev with
+  | deliver e =>
+    simp only [agentStep]
+    repeat' split
+    all_goals (try simp only [Agent.issue, Agent.failWith])
+    all_goals first
+      | (simp [hb]; done)
+      | exact fit_keep _ (by simp [hb])
+  | cancel =>
+    simp only [agentStep]
+    repeat' split
+    all_goals (simp [Agent.failWith, hb]; try grind)
+  | sys se =>
+    cases se
+    all_goals (simp only [agentStep]; repeat' split)
+    all_goals (try simp only [Agent.issue, Agent.failWith, Agent.charge])
+    all_goals first
+      | (simp [hb]; done)
+      | exact fit_keep _ (by simp [hb])
+
 /-- Buffered input is never discarded: it moves to the context or stays buffered. -/
 theorem pending_kept {b : Block} (hb : b ∈ s.pending ∨ b ∈ s.later) :
     b ∈ (agentStep continues s ev).1.ctx ∨ (∃ u, Block.elided u ∈ (agentStep continues s ev).1.ctx) ∨
