@@ -3,7 +3,6 @@ import Lung.Models
 import Lung.Instructions
 import Lung.Jnl
 import Lung.Ledger
-import Lung.ClassifyTest
 /-! `lung-agent`: the interpreter over the proved machine, as an executable (decision 0007). One agent core; a role is a profile: a
 list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `steward`, or a solo coder). The machine is the same
 for all of them. Journal, recovery, steering, the finish gate: all in the machine. `lung-agent` is the older binary, being retired. -/
@@ -127,14 +126,6 @@ def recover (path : String) : IO UInt32 := do
     | none => IO.eprintln "[recover] settled; no report"; return 0
 
 def main (args : List String) : IO UInt32 := do
-  if args.head? == some "--selftest" then
-    let a ← Lung.Jnl.selfTest
-    let b ← Lung.InboxPort.selfTest
-    let c ← Lung.Verifier.selfTest
-    let d ← Lung.runClassifyTests        -- provider errors classified against recorded substrate errors
-    let e ← Lung.Py.selfTest
-    let f ← Lung.Native.selfTest
-    return if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 then 0 else 1
   if args.head? == some "--recover" then return ← recover (args.getD 1 "lung-agent.journal")
   if args.head? == some "models" then
     for k in [Lung.Models.Kind.chief, .steward, .crew, .validator, .solo] do

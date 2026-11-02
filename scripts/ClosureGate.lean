@@ -73,6 +73,7 @@ def main (args : List String) : IO UInt32 := do
   let mut mass : Std.HashMap String Nat := {}
   let mut counts : Std.HashMap String Nat := {}
   let mut perModule : Std.HashMap String Nat := {}
+  let mut perModuleMass : Std.HashMap String Nat := {}
   for n in reach.toList do
     if isAux env n then continue
     let some ci := env.find? n | continue
@@ -94,6 +95,7 @@ def main (args : List String) : IO UInt32 := do
     if cls == "UNVERIFIED" then
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
       perModule := perModule.insert m (perModule.getD m 0 + 1)
+      perModuleMass := perModuleMass.insert m (perModuleMass.getD m 0 + size)
   IO.println "closure gate: definitions reachable from main, by class"
   for c in ["spec", "refined", "handler", "boundary", "toolchain", "UNVERIFIED"] do
     IO.println s!"  {c}: {counts.getD c 0}"
@@ -105,7 +107,7 @@ def main (args : List String) : IO UInt32 := do
   for n in uncovered.toList.take 8 do IO.println s!"    {n}"
   IO.println "NOT in these counts (executed, outside Lean, unverified): the C substrate (substrate/*.c, bound by the extern declarations above) and the Python guest (impl/Lung/guest.py)."
   IO.println "unverified by module:"
-  for (m, k) in mods do IO.println s!"  {m} {k}"
+  for (m, k) in mods do IO.println s!"  {m} {k}  (mass {perModuleMass.getD m 0})"
   let baseMap : Std.HashMap String Nat := base.foldl (init := {}) fun acc l =>
     match l.splitOn " " with | [m, k] => acc.insert m (k.toNat!) | _ => acc
   let mut bad := 0

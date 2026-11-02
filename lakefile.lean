@@ -44,3 +44,9 @@ lean_exe «lung-sim» where
   root := `Lung.Sim
   srcDir := "impl"
   moreLinkArgs := #["-lssl", "-lcrypto"]
+
+/-- The conformance suites of the ports (Tier 1); the agent itself carries no test code. -/
+lean_exe «lung-check» where
+  root := `Lung.Check
+  srcDir := "impl"
+  moreLinkArgs := #["-lssl", "-lcrypto"]

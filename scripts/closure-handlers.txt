@@ -1,7 +1,10 @@
 # Port implementations with a generic conformance suite (decision 0007 section 11). `Module port suite`.
 # A handler is exempt from the unverified ratchet only while its suite exists and passes in Tier 1.
-Lung.Jnl journal lung-agent--selftest(scripts/tier1.sh)
-Lung.JournalIO journal lung-agent--selftest(scripts/tier1.sh)
-Lung.InboxPort inbox lung-agent--selftest(scripts/tier1.sh)
-Lung.Inbox inbox lung-agent--selftest(scripts/tier1.sh)
-Lung.Verifier verifier lung-agent--selftest(scripts/tier1.sh)
+Lung.Jnl journal lung-check(scripts/tier1.sh)
+Lung.JournalIO journal lung-check(scripts/tier1.sh)
+Lung.InboxPort inbox lung-check(scripts/tier1.sh)
+Lung.Inbox inbox lung-check(scripts/tier1.sh)
+Lung.Verifier verifier lung-check(scripts/tier1.sh)
+Lung.Native callLlm-codec lung-check(scripts/tier1.sh)
+Lung.Python tool-python lung-check(scripts/tier1.sh)
+Lung.Http callLlm-transport lung-check(scripts/tier1.sh)
