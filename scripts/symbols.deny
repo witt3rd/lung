@@ -1,0 +1,17 @@
+# Symbols the trusted C substrate must never reference (unbounded or unsafe by construction).
+strcpy
+strcat
+sprintf
+vsprintf
+gets
+system
+popen
+execve
+execv
+execvp
+fork
+vfork
+alloca
+mktemp
+tmpnam
+strtok

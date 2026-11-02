@@ -128,10 +128,18 @@ static int has_ctl(const char *s) {
 
 typedef struct { int tls; char host[256]; char port[8]; char path[2048]; } url_t;
 
+/* Bounded copy: the caller has checked strlen(src) < cap (the symbol gate bans strcpy). */
+static void copy_into(char *dst, size_t cap, const char *src) {
+  size_t n = strlen(src);
+  if (n >= cap) n = cap - 1;
+  memcpy(dst, src, n);
+  dst[n] = '\0';
+}
+
 static int parse_url(const char *u, url_t *o) {
   const char *p;
-  if (strncmp(u, "https://", 8) == 0) { o->tls = 1; p = u + 8; strcpy(o->port, "443"); }
-  else if (strncmp(u, "http://", 7) == 0) { o->tls = 0; p = u + 7; strcpy(o->port, "80"); }
+  if (strncmp(u, "https://", 8) == 0) { o->tls = 1; p = u + 8; copy_into(o->port, sizeof o->port, "443"); }
+  else if (strncmp(u, "http://", 7) == 0) { o->tls = 0; p = u + 7; copy_into(o->port, sizeof o->port, "80"); }
   else return -1;
   const char *slash = strchr(p, '/');
   size_t alen = slash ? (size_t)(slash - p) : strlen(p);
@@ -141,13 +149,13 @@ static int parse_url(const char *u, url_t *o) {
   if (colon && auth[0] != '[') {
     *colon = '\0';
     if (strlen(colon + 1) == 0 || strlen(colon + 1) >= sizeof o->port) return -1;
-    strcpy(o->port, colon + 1);
+    copy_into(o->port, sizeof o->port, colon + 1);
   }
   if (strlen(auth) == 0) return -1;
-  strcpy(o->host, auth);
+  copy_into(o->host, sizeof o->host, auth);
   const char *path = slash ? slash : "/";
   if (strlen(path) >= sizeof o->path) return -1;
-  strcpy(o->path, path);
+  copy_into(o->path, sizeof o->path, path);
   return 0;
 }
 

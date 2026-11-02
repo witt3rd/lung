@@ -236,3 +236,6 @@ independent external kernel, nanoda, over the `leanexport` of both libraries (69
 errors). Correction: `leanexport`, `leanchecker`, `nanoda_bin` and `lean4lean` ARE in the toolchain (the earlier
 note that lean4export was missing was wrong). Still to do: the C-substrate symbol gate, the FBIP / zero-alloc
 check, CI and the merge queue, pushing the repo.
+Done: C substrate symbol gate (`scripts/symbols.deny`, in Tier 2). It found a real weakness: `http.c` used
+`strcpy` (each call was preceded by a length check, but unbounded by construction); replaced with a bounded
+`copy_into`. Remaining in S8-27: the FBIP / zero-allocation check, CI and the merge queue, pushing the repo.
