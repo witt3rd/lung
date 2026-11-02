@@ -30,7 +30,7 @@ five other harnesses.
 
 ## Try it
 `doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "prompt"`
-(default model: `claude-sonnet-5.5` via Copilot, else `deepseek/deepseek-v4.1-flash-1017` via OpenRouter; env knobs: `LUNG_PYTHON=1` `LUNG_WORKDIR` `LUNG_VERIFY` `LUNG_BUDGET` (the self-hosting toolset), `LUNG_PROVIDER=github-copilot` (after `lung-agent auth login` or `auth import-pi`), `LUNG_MODEL`, `LUNG_TOOLS`, `LUNG_LIMIT`, `LUNG_COMPACT`, `LUNG_JOURNAL`, `LUNG_CANCEL`, `LUNG_CRASH`, `LUNG_JAIL_PROTECT` (colon-separated paths inside the workspace that the jail mounts read-only), `LUNG_REQUIRE_CHANGE`);
+(default model: `claude-sonnet-5.5` via Copilot, else `deepseek/deepseek-v4.1-flash-1017` via OpenRouter; env knobs: `LUNG_PYTHON=1` `LUNG_WORKDIR` `LUNG_VERIFY` `LUNG_BUDGET` (the self-hosting toolset), `LUNG_PROVIDER=github-copilot` (after `lung-agent auth login` or `auth import-pi`), `LUNG_MODEL`, `LUNG_TOOLS`, `LUNG_COMPACT`, `LUNG_JOURNAL`, `LUNG_CANCEL`, `LUNG_CRASH`, `LUNG_JAIL_PROTECT` (colon-separated paths inside the workspace that the jail mounts read-only), `LUNG_REQUIRE_CHANGE`);
 `--replay FILE`, `--recover FILE`, `--fleet N`, `--swarm N`, `--selftest`.
 
 `scripts/task` runs lung's own agent on a task in a Worktrunk worktree; see `docs/worktrees.md`.

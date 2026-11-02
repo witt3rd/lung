@@ -4,6 +4,7 @@ import Lung.Durable
 import Lung.Admission
 import Lung.Cost
 import Lung.Breaker
+import Lung.Limits
 import Lung.Redact
 import Lung.Copilot
 import Lung.Python
@@ -46,14 +47,16 @@ def topo : Topology where
 def estimateTokens (text : String) : Nat := (text.utf8ByteSize + 2) / 3
 
 /-- The request body for a context: each block is a message, in order, byte for byte. -/
-def chatBody (model : String) (maxTokens : Nat) (msgs : Array (String × String))
+def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array (String × String))
     (tools : Option Json := none) (toolsOff : Bool := false) : String :=
   -- a role of `@json` carries a whole provider message (a native assistant turn with tool calls, or a tool result)
   let base := [("model", Json.str model),
     ("messages", Json.arr (msgs.map fun (role, text) =>
       if role == "@json" then ((Json.parse text).toOption.getD Json.null)
       else Json.mkObj [("role", role), ("content", text)])),
-    ("max_tokens", Json.num maxTokens)]
+    ]
+  -- no `max_tokens` unless one was asked for: lung does not limit what a model may produce
+  let base := match maxTokens with | some n => base ++ [("max_tokens", Json.num n)] | none => base
   let extra := match tools with
     | some t => [("tools", t)] ++ (if toolsOff then [("tool_choice", Json.str "none")] else [])
     | none => []
@@ -125,8 +128,8 @@ def applyRestart (rt : Lung.Rt Beh) (a : Nat) : Lung.Rt Beh :=
 
 def nActors : Nat := 5
 
-def initRt (limit : Nat) (bySum : Bool) (budget : Nat) : Lung.Rt Beh :=
-  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init budget (budget / 10) 4000 limit true bySum), .sink none],
+def initRt (lim : Lung.Limits) (bySum : Bool) : Lung.Rt Beh :=
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init lim.budget lim.reserve lim.admitCap lim.window true bySum), .sink none],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none, cancel := Array.replicate nActors false }
 
@@ -217,14 +220,20 @@ def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
   | .sink (some (.failure k)) => do IO.eprintln s!"agent reported failure: {repr k}"; return 2
   | _ => do IO.eprintln "no report received"; return 1
 
+/-- The limits a run recorded: record 1 of its journal. -/
+def limitsOfEntries (entries : Array Lung.Entry) : Option Lung.Limits :=
+  entries.findSome? fun e => match e with
+    | .put 1 t => (Lean.Json.parse t).toOption.bind Lung.Limits.ofJson
+    | _ => none
+
 /-- Rebuild the world from a journal alone (crash recovery). -/
-def recover (limit : Nat) (bySum : Bool) (budget : Nat) (path : String) : IO UInt32 := do
+def recover (bySum : Bool) (path : String) : IO UInt32 := do
   let loaded ← Lung.loadJournal path
   if loaded.tornBytes > 0 then
     IO.eprintln s!"[recover] ignoring a torn tail of {loaded.tornBytes} bytes"
   let entries := loaded.entries
   let mut store : Array String := #[]
-  let mut rt := initRt limit bySum budget
+  let mut rt := initRt ((limitsOfEntries entries).getD {}) bySum
   let mut n := 0
   for e in entries do
     match e with
@@ -240,9 +249,9 @@ def recover (limit : Nat) (bySum : Bool) (budget : Nat) (path : String) : IO UIn
   report rt store
 
 /-- Rebuild store and runtime from a journal's entries. -/
-def rebuild (limit : Nat) (bySum : Bool) (budget : Nat) (entries : Array Lung.Entry) : IO (Array String × Lung.Rt Beh) := do
+def rebuild (lim : Lung.Limits) (bySum : Bool) (entries : Array Lung.Entry) : IO (Array String × Lung.Rt Beh) := do
   let mut store : Array String := #[]
-  let mut rt := initRt limit bySum budget
+  let mut rt := initRt lim bySum
   for e in entries do
     match e with
     | .put h t =>
@@ -342,7 +351,7 @@ def swarm (n rounds : Nat) : IO UInt32 := do
 /-- `--fleet N PROMPT`: N real agents, each with its own real model call, **in flight at the same time**
 (one thread per call); completions are applied as they arrive. Shows that waiting on the model costs
 no scheduler time. In-memory (no journal) and no tools: a throughput demonstration. -/
-def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : String) (maxTokens : Nat) : IO UInt32 := do
+def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : String) (lim : Lung.Limits) : IO UInt32 := do
   let total := n + 3
   let topoN : Topology :=
     { role := fun a => if a = 0 then some .principal else if a = 1 then some .chief else if a = 2 then some .steward else some .crew
@@ -372,7 +381,7 @@ def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : Str
         | .user _ (.ref h _) => some ("user", st[h]!)
         | .assistant (.ref h _) => some ("assistant", st[h]!)
         | _ => none
-      tasks := tasks.push (a, ← IO.asTask (chat cp base key (chatBody model maxTokens msgs) 120000 false))
+      tasks := tasks.push (a, ← IO.asTask (chat cp base key (chatBody model lim.maxTokens msgs) lim.httpMs.toUInt32 false))
   IO.eprintln s!"[fleet] {tasks.size} calls in flight at once"
   let mut doneAt : Array Nat := #[]
   let mut pending := tasks
@@ -534,10 +543,17 @@ def speculateDemo (n : Nat) : IO UInt32 := do
   return if bad == 0 then 0 else 1
 
 def main (args : List String) : IO UInt32 := do
-  let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
-  let maxTokens := ((← IO.getEnv "LUNG_MAX_TOKENS").bind String.toNat?).getD 4096   -- reasoning models spend output tokens thinking; 1024 gave empty replies
-  let budget := ((← IO.getEnv "LUNG_BUDGET").bind String.toNat?).getD 20000   -- cost-weighted units (Lung.Cost); coding tasks want 500000+
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
+  if args.head? == some "limits" then
+    -- print the effective limits of a run and where each came from (environment, the provider, the fallback)
+    let profL := (← IO.getEnv "LUNG_PROFILE").getD "default"
+    let cpL : Option String := if (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot" then some profL else none
+    let baseL := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
+    let modelL := (← IO.getEnv "LUNG_MODEL").getD (defaultModel cpL.isSome)
+    let keyL := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
+    IO.println s!"model: {modelL} ({if cpL.isSome then "github-copilot" else baseL})"
+    IO.println (← Lung.resolveLimits baseL keyL modelL cpL).describe
+    return 0
   if args.head? == some "grant" then
     -- the principal's channel: `lung-agent grant PROJECT REQUEST merge[,discard,...]` (never run by an agent)
     let (p, r, acts) := (args.getD 1 "", args.getD 2 "", args.getD 3 "")
@@ -564,7 +580,8 @@ def main (args : List String) : IO UInt32 := do
     let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
     let prof0 := (← IO.getEnv "LUNG_PROFILE").getD "default"
     let cpf : Option String := if (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot" then some prof0 else none
-    return ← fleet ((args.getD 1 "5").toNat!) (args.getD 2 "Say hello.") cpf base model key maxTokens
+    let limF ← Lung.resolveLimits base key model cpf
+    return ← fleet ((args.getD 1 "5").toNat!) (args.getD 2 "Say hello.") cpf base model key limF
   if args.head? == some "--ingress" then
     return ← ingressDemo ((args.getD 1 "100000").toNat!)
   if args.head? == some "--watchdog" then
@@ -585,7 +602,7 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "--intake" then
     return ← admitDemo (args.getD 1 "") ((args.getD 2 "2000").toNat!)
   if args.head? == some "--replay" then
-    return ← recover limit bySum budget (args.getD 1 "lung.journal")
+    return ← recover bySum (args.getD 1 "lung.journal")
   let recovering := args.head? == some "--recover"
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
@@ -594,7 +611,6 @@ def main (args : List String) : IO UInt32 := do
   -- LUNG_PROVIDER=github-copilot: an OAuth credential (profile LUNG_PROFILE, default "default")
   let profileEnv := (← IO.getEnv "LUNG_PROFILE").getD "default"
   let cp : Option String := if (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot" then some profileEnv else none
-  let timeoutMs : UInt32 := ((← IO.getEnv "LUNG_TIMEOUT_MS").bind String.toNat?).getD 120000 |>.toUInt32
   let jenv := (← IO.getEnv "LUNG_JOURNAL").getD "lung.journal"
   let jpath := if recovering then args.getD 1 "lung.journal" else jenv
   let crash := (← IO.getEnv "LUNG_CRASH").isSome
@@ -606,9 +622,15 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"[recover] dropping a torn tail of {loaded.tornBytes} bytes"
           Lung.journalTruncate jpath loaded.goodBytes.toUInt64
         chain.set loaded.chain
-        let (st, r) ← rebuild limit bySum budget loaded.entries
-        pure (some (st, r))
+        let limR := (limitsOfEntries loaded.entries).getD {}
+        let (st, r) ← rebuild limR bySum loaded.entries
+        pure (some (st, r, limR))
     else do IO.FS.writeFile jpath ""; pure none
+  -- the limits of this run: a recovered run keeps the ones it had; a new run resolves them (environment, then the provider)
+  let lim : Lung.Limits ← match recovered with
+    | some (_, _, l) => pure l
+    | none => Lung.resolveLimits base key model cp
+  let timeoutMs : UInt32 := lim.httpMs.toUInt32
   let store ← IO.mkRef ((recovered.map (·.1)).getD #[])
   -- write-ahead: record, then apply
   let log (e : Lung.Entry) : IO Unit := Lung.appendEntry jpath chain e
@@ -616,7 +638,24 @@ def main (args : List String) : IO UInt32 := do
     let s := Lung.redactText s0   -- the one door into the store and the journal
     let h ← store.modifyGet fun a => (a.size, a.push s)
     log (.put h s); pure (.ref h (estimateTokens s))
-  let mut rt := (recovered.map (·.2)).getD (initRt limit bySum budget)
+  -- Text steered into the context is never refused for being big. Past the admission cap its head and tail are kept and
+  -- the whole is written where the agent can read it back (the python state dir is visible in the jail; set once the
+  -- sandbox exists).
+  let homeDir := (← IO.getEnv "HOME").getD "."
+  let spillRef ← IO.mkRef (System.FilePath.mk homeDir / ".lung" / "spill")
+  let spillN ← IO.mkRef 0
+  let excerptOut (out : String) : IO String := do
+    if out.length ≤ lim.excerptChars then return out
+    let dir ← spillRef.get
+    IO.FS.createDirAll dir
+    let n ← spillN.modifyGet fun n => (n, n + 1)
+    let path := dir / s!"out-{n}.txt"
+    IO.FS.writeFile path out
+    let half := lim.excerptChars / 2
+    pure ((out.take half).toString ++ s!"\n[... {out.length - 2 * half} characters omitted; the full text ({out.length} characters) is saved at {path}: read(path, offset=..) pages it ...]\n" ++ (out.drop (out.length - half)).toString)
+  -- `put` for anything steered into an agent: excerpted first, so admission never refuses it
+  let putEx (text : String) : IO Payload := do put (← excerptOut text)
+  let mut rt := (recovered.map (·.2.1)).getD (initRt lim bySum)
   let exec (x : Action) (rt : Lung.Rt Beh) : IO (Lung.Rt Beh) := do
     if let .inject a e := x then
       if let some why := LungSpec.injectOutcome topo cap (rt.abs default) a e then
@@ -649,7 +688,8 @@ def main (args : List String) : IO UInt32 := do
     -- the stable prefix (decision 0002): the system text is persisted as the journal's first record
     -- (handle 0), and every request starts with it, byte for byte, across restarts
     let _ ← put (if stewardEnv then stewardPreamble else if pyEnv then (if fencedEnv then pythonPreamble else nativePreamble) else if toolsEnv then toolPreamble else "")
-    rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
+    let _ ← put lim.toJson.compress     -- record 1: the limits this run has (a replay or recovery uses these)
+    rt ← exec (.inject 3 ⟨2, ← putEx prompt⟩) rt
   let sysText := (← store.get)[0]!
   let toolsOn := !sysText.isEmpty   -- tools are on iff the persisted system text says so
   let pyOn := sysText.startsWith "PYTHON-MODE"
@@ -674,12 +714,14 @@ def main (args : List String) : IO UInt32 := do
     let jpath2 := (← IO.getEnv "LUNG_JAIL_PATH").getD ""
     let jnet := (← IO.getEnv "LUNG_JAIL_NET").isSome
     let wro := (← IO.getEnv "LUNG_JAIL_WORK_RO").isSome   -- a validator: the workspace is read-only
-    let jto := ((← IO.getEnv "LUNG_PY_TIMEOUT_MS").bind String.toNat?).getD 120000
+    let jto := lim.pyMs
     let cfg : Lung.Py.Config :=
       { store := state, workdir := work, workReadOnly := wro, protect := prot, roExtra := ro, pathExtra := jpath2, network := jnet, timeoutMs := jto }
     pure (some (← Lung.Py.Sandbox.new cfg))
   let mut pyHist : List UInt64 := []
   let mut stewardNudges := 0
+  -- (excerptOut / putEx are defined where `put` is: text steered into the context is never refused for being big)
+  if let some sb := sandbox then spillRef.set (sb.cfg.store / "spill")
   let verifyCmd ← IO.getEnv "LUNG_VERIFY"
   let verifyMax := ((← IO.getEnv "LUNG_VERIFY_ROUNDS").bind String.toNat?).getD 5
   let mut verifyRounds := 0
@@ -689,7 +731,7 @@ def main (args : List String) : IO UInt32 := do
   let requirePattern ← IO.getEnv "LUNG_REQUIRE_PATTERN"
   let mut restartsUsed := 0
   for _ in [0:8] do   -- supervision rounds: the steward may restart the failed child (bounded)
-    for _ in [0:1000] do
+    repeat   -- no iteration cap: the agent's budget, the call breaker and the timeouts are the bounds
       -- scheduling policy (Schedule.lean): never block with ready work. Run ready actors until the
       -- world is quiescent, then (and only then) wait on the outside world for one call.
       let mut ready := true
@@ -709,7 +751,7 @@ def main (args : List String) : IO UInt32 := do
           -- cache coherence (decision 0002): each request must extend the previous one
           let st ← store.get
           let extends_ := prevCtx.isPrefixOf req.context
-          IO.eprintln s!"[agent {a}] request: {req.context.length} blocks, ~{ctxSize req.context} tokens (limit {limit}), epoch {req.epoch}, extends previous: {extends_}{if req.final then " [final]" else ""}"
+          IO.eprintln s!"[agent {a}] request: {req.context.length} blocks, ~{ctxSize req.context} tokens (window {lim.window}), epoch {req.epoch}, extends previous: {extends_}{if req.final then " [final]" else ""}"
           -- spec `request_extends_or_break`: a request that does not extend the last must carry a higher epoch
           if !extends_ && !(req.epoch > prevEpoch) && prevCtx.length > 0 then
             IO.eprintln s!"[agent {a}] SPEC VIOLATION: silent cache break"
@@ -720,7 +762,7 @@ def main (args : List String) : IO UInt32 := do
           -- a message arriving mid-run is buffered, never lost
           if steerPending then
             steerPending := false
-            rt ← exec (.inject a ⟨2, ← put (steer.getD "")⟩) rt
+            rt ← exec (.inject a ⟨2, ← putEx (steer.getD "")⟩) rt
             rt ← exec (.run a) rt   -- the agent takes the message into its pending buffer while the call is out
           if let some fu := followUp then
             if prevCtx.length ≤ 1 then
@@ -739,7 +781,7 @@ def main (args : List String) : IO UInt32 := do
               rt ← exec (.complete a (.failed ⟨.interrupted, none⟩)) rt
               continue
           -- the spec's `issue_request_fits_or_stuck`: elision did all it could and it still does not fit
-          if ctxSize req.context > limit then
+          if ctxSize req.context > lim.window then
             IO.eprintln s!"[agent {a}] request does not fit the prompt limit even after elision; not sent (overflow)"
             rt ← exec (.complete a (.failed ⟨.overflow, none⟩)) rt
             continue
@@ -755,8 +797,8 @@ def main (args : List String) : IO UInt32 := do
           let msgs1 := if req.final && !req.handoff then
               msgs2.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
             else msgs2
-          let msgs := if req.handoff then msgs2.push ("user", (if req.summary then summaryPrompt limit else handoffPrompt limit) ++ handleIndex req.context) else msgs1
-          let body := chatBody model maxTokens msgs (if stewardOn then some Lung.Fleet.tools else if nativeOn then some Lung.Native.tools else none) (req.final || req.handoff)
+          let msgs := if req.handoff then msgs2.push ("user", (if req.summary then summaryPrompt lim.window else handoffPrompt lim.window) ++ handleIndex req.context) else msgs1
+          let body := chatBody model lim.maxTokens msgs (if stewardOn then some Lung.Fleet.tools else if nativeOn then some Lung.Native.tools else none) (req.final || req.handoff)
           if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
           -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
           if req.delayMs > 0 then
@@ -797,7 +839,7 @@ def main (args : List String) : IO UInt32 := do
                 pure (.failed ⟨.output, none⟩)
               | .ok (text0, calls0, cost) => do
                 -- a handoff note is capped so it is admitted (size <= admitCap tokens)
-                let text := if req.handoff then (text0.take (min 11997 (3 * (limit / 8) - 3))).toString else text0
+                let text := if req.handoff then (text0.take (3 * (lim.window / 8) - 3)).toString else text0
                 -- native tool calls count only on an ordinary turn (never on the final or a compaction call)
                 let calls := if req.handoff || req.final then #[] else calls0
                 let hasAct := !calls.isEmpty || (!nativeOn && (Lung.Py.extractPython text).isSome)
@@ -813,13 +855,13 @@ def main (args : List String) : IO UInt32 := do
                   for c in calls do
                     let msg ← fl.call c.name c.args
                     IO.eprintln s!"[fleet] {c.name} -> {msg.take 110}"
-                    rt ← exec (.inject a ⟨2, ← put (Lung.Native.encodeToolResult c.id msg)⟩) rt
+                    rt ← exec (.inject a ⟨2, ← putEx (Lung.Native.encodeToolResult c.id msg)⟩) rt
                     rt ← exec (.run a) rt
                   -- messages from members that finished; a steward about to stop does not leave members unsettled
                   let fin ← (if hasAct then fl.poll else fl.awaitAll)
                   for m in fin do
                     IO.eprintln s!"[fleet] {m.take 140}"
-                    rt ← exec (.inject a ⟨2, ← put m⟩) rt
+                    rt ← exec (.inject a ⟨2, ← putEx m⟩) rt
                     rt ← exec (.run a) rt
                   -- no finishing past unsettled tasks: tell the steward what is still open (bounded)
                   if !hasAct && fin.isEmpty && !req.final && !req.handoff && stewardNudges < 6 then
@@ -828,7 +870,7 @@ def main (args : List String) : IO UInt32 := do
                       stewardNudges := stewardNudges + 1
                       let which := ", ".intercalate (open_.toList.map fun r => s!"task {r.id} is '{Lung.Fleet.stageToString r.stage}'")
                       IO.eprintln s!"[fleet] steward tried to finish with open work ({which})"
-                      rt ← exec (.inject a ⟨2, ← put s!"[you may not finish yet: {which}. Call a tool: validate_task, rework_task or stop_task; do not just say what you will do.]"⟩) rt
+                      rt ← exec (.inject a ⟨2, ← putEx s!"[you may not finish yet: {which}. Call a tool: validate_task, rework_task or stop_task; do not just say what you will do.]"⟩) rt
                       rt ← exec (.run a) rt
                 -- native tool calls: each call is answered by exactly one result (the total pipeline: an unknown tool
                 -- or bad arguments is an error result), in call order, steered before the reply is applied
@@ -845,9 +887,9 @@ def main (args : List String) : IO UInt32 := do
                             pyHist := h :: pyHist
                             let r ← sb.strike code
                             let out := r.render
-                            pure (if out.length > 10000 then (Lung.admitText 10000 0 out).1 else out)
+                            pure (← excerptOut out)
                     IO.eprintln s!"[python] native call {c.id} -> {msg.length} chars"
-                    rt ← exec (.inject a ⟨2, ← put (Lung.Native.encodeToolResult c.id msg)⟩) rt
+                    rt ← exec (.inject a ⟨2, ← putEx (Lung.Native.encodeToolResult c.id msg)⟩) rt
                     rt ← exec (.run a) rt
                 if let some sb := sandbox then
                   if !nativeOn && !req.handoff && !req.final then
@@ -858,10 +900,10 @@ def main (args : List String) : IO UInt32 := do
                         else do
                           let r ← sb.strike code
                           let out := r.render
-                          pure (if out.length > 10000 then (Lung.admitText 10000 0 out).1 else out)
+                          pure (← excerptOut out)
                       pyHist := h :: pyHist
                       IO.eprintln s!"[python] strike ({code.length} chars) -> {msg.length} chars"
-                      rt ← exec (.inject a ⟨2, ← put msg⟩) rt
+                      rt ← exec (.inject a ⟨2, ← putEx msg⟩) rt
                       rt ← exec (.run a) rt
                 -- the verifier gate (spec `finish_needs_verifier`): the agent may not finish until the verify command
                 -- (run in the jail, in the workspace) passes; each failure goes back to it, a bounded number of times
@@ -870,7 +912,7 @@ def main (args : List String) : IO UInt32 := do
                     if !hasAct && !req.handoff && !req.final && !text.contains pat && verifyRounds < verifyMax then
                       verifyRounds := verifyRounds + 1
                       IO.eprintln s!"[verify] the final answer lacks '{pat}' ({verifyRounds}/{verifyMax})"
-                      rt ← exec (.inject a ⟨2, ← put s!"[your answer must contain '{pat}'. If you still need to check something, call the tool; otherwise finish your answer with it.]"⟩) rt
+                      rt ← exec (.inject a ⟨2, ← putEx s!"[your answer must contain '{pat}'. If you still need to check something, call the tool; otherwise finish your answer with it.]"⟩) rt
                       rt ← exec (.run a) rt
                 if sandbox.isSome then
                   if requireChange && !req.handoff && !req.final && !hasAct && verifyRounds < verifyMax then
@@ -880,7 +922,7 @@ def main (args : List String) : IO UInt32 := do
                     if st.stdout.trimAscii.isEmpty then
                       verifyRounds := verifyRounds + 1
                       IO.eprintln s!"[verify] nothing changed in the workspace ({verifyRounds}/{verifyMax})"
-                      rt ← exec (.inject a ⟨2, ← put "[you have not changed any file yet. The task is to modify the workspace; make the change and then finish.]"⟩) rt
+                      rt ← exec (.inject a ⟨2, ← putEx "[you have not changed any file yet. The task is to modify the workspace; make the change and then finish.]"⟩) rt
                       rt ← exec (.run a) rt
                 if let some sb := sandbox then
                   if let some vcmd := verifyCmd then
@@ -890,8 +932,8 @@ def main (args : List String) : IO UInt32 := do
                       if out.startsWith "[exit " || !r.ok then
                         verifyRounds := verifyRounds + 1
                         IO.eprintln s!"[verify] failed ({verifyRounds}/{verifyMax}); the agent may not finish yet"
-                        let shown := if out.length > 6000 then (Lung.admitText 6000 0 out).1 else out
-                        rt ← exec (.inject a ⟨2, ← put s!"[verifier failed: `{vcmd}`. You may not finish until it passes. Output:\n{shown}]"⟩) rt
+                        let shown ← excerptOut out
+                        rt ← exec (.inject a ⟨2, ← putEx s!"[verifier failed: `{vcmd}`. You may not finish until it passes. Output:\n{shown}]"⟩) rt
                         rt ← exec (.run a) rt
                       else IO.eprintln "[verify] passed"
                 if toolsOn && !req.handoff && !req.final then
@@ -909,14 +951,14 @@ def main (args : List String) : IO UInt32 := do
                       pure s!"waited {ms - left} of {ms} ms")
                     jobs := jobs.push (jid, t)
                     IO.eprintln s!"[tool] started job {jid} (wait {ms} ms)"
-                    rt ← exec (.inject a ⟨2, ← put s!"[started job {jid}: it runs in the background; its result will arrive as a message; reply TOOL stop {jid} to end it]"⟩) rt
+                    rt ← exec (.inject a ⟨2, ← putEx s!"[started job {jid}: it runs in the background; its result will arrive as a message; reply TOOL stop {jid} to end it]"⟩) rt
                     rt ← exec (.run a) rt
                   | some (.stop jid) => do
                     let known := jobs.any (·.1 == jid)
                     if let some (_, t) := jobs.find? (·.1 == jid) then IO.cancel t
                     jobs := jobs.filter (·.1 != jid)    -- a stopped job never delivers (`stopped_never_delivers`)
                     IO.eprintln s!"[tool] stop job {jid} ({if known then "stopped" else "not running"})"
-                    rt ← exec (.inject a ⟨2, ← put (if known then s!"[job {jid} stopped]" else s!"[job {jid} is not running]")⟩) rt
+                    rt ← exec (.inject a ⟨2, ← putEx (if known then s!"[job {jid} stopped]" else s!"[job {jid} is not running]")⟩) rt
                     rt ← exec (.run a) rt
                   | none => pure ()
                   match parseToolCall text with
@@ -948,7 +990,7 @@ def main (args : List String) : IO UInt32 := do
                     toolId := toolId + 1
                     toolHist := (path, page) :: toolHist
                     IO.eprintln s!"[tool] {if tool == Lung.recallTool then "recall" else "read_file"} {path} page {page} -> {msg.length} chars"
-                    rt ← exec (.inject a ⟨2, ← put msg⟩) rt
+                    rt ← exec (.inject a ⟨2, ← putEx msg⟩) rt
                     rt ← exec (.run a) rt
                     if (← IO.getEnv "LUNG_CRASH") == some "tool" then
                       IO.eprintln "[crash] simulated process death after the tool ran, before the reply was applied"
@@ -963,7 +1005,7 @@ def main (args : List String) : IO UInt32 := do
                       let res ← IO.wait t
                       let m := match res with | .ok v => v | .error e => s!"failed: {e}"
                       IO.eprintln s!"[tool] job {jid} finished: {m}"
-                      rt ← exec (.inject a ⟨2, ← put s!"[job {jid} finished: {m}]"⟩) rt
+                      rt ← exec (.inject a ⟨2, ← putEx s!"[job {jid} finished: {m}]"⟩) rt
                       rt ← exec (.run a) rt
                     else keep := keep.push (jid, t)
                   jobs := keep
@@ -987,7 +1029,7 @@ def main (args : List String) : IO UInt32 := do
         log (.restart 3)
         rt := applyRestart rt 3
         prevCtx := []; prevEpoch := 0   -- a fresh agent starts a new cache lineage
-        rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
+        rt ← exec (.inject 3 ⟨2, ← putEx prompt⟩) rt
       else break
     | _ => break
   IO.eprintln s!"[metrics] model calls {llmCalls}, prompt tokens {sumPrompt}, cached {sumCached} ({if sumPrompt > 0 then sumCached * 100 / sumPrompt else 0}%), explicit cache breaks {breaks}, store {(← store.get).size} records"

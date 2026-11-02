@@ -1,5 +1,49 @@
 # Every limit in lung, where it lives, and why
 
+**Principle (decided): lung does not limit what a model may produce or read.** No `max_tokens` is sent unless one is asked for;
+the context window is the *model's*, discovered from the provider (OpenRouter `context_length`, Copilot
+`max_context_window_tokens`); nothing is refused for being big, it is excerpted (head and tail) while the whole is kept
+and can be read back. What remains are *safety* limits (a hung connection, a runaway process, runaway spend), generous,
+named and printed.
+
+All of them now live in **one record, `Lung.Limits`** (`impl/Lung/Limits.lean`):
+`lung-agent limits` prints the effective values and where each came from (environment, the provider, a fallback); the
+journal's **record 1** stores them, so a replay or a recovery uses the limits the run had; derived values are computed from
+the value they depend on (`excerpt_fits` is a theorem), never typed twice.
+
+```
+$ LUNG_PROVIDER=github-copilot lung-agent limits
+model: claude-sonnet-5.5 (github-copilot)
+max output tokens : none sent: the model decides
+context window    : 1000000 tokens (the provider's model list)
+admission cap     : 250000 tokens per input (a quarter of the window; larger inputs are excerpted, the whole is kept)
+excerpt size      : 749700 chars (derived from the admission cap)
+budget            : 5000000 cost units, reserve 500000 for the final call
+http deadline     : 1800 s per model call
+python strike     : 600 s
+model calls/hour  : 300 on this machine (the breaker)
+```
+
+## What changed from the audit below (2026-11-01)
+| Was | Now |
+|---|---|
+| `max_tokens` 4096 | **none sent** (`LUNG_MAX_TOKENS` only if you ask) |
+| prompt window 20000 | **the model's window** (`LUNG_WINDOW`, alias `LUNG_LIMIT`, overrides) |
+| admission cap 4000 tokens (inputs over it refused as `oversized`) | **a quarter of the window**, and anything over it is **excerpted, never refused**; every text steered into an agent (tool results, verifier output, messages, the commission) goes through it |
+| python output hand-capped at 10000 chars | `excerptChars`, **derived** from the admission cap; the whole output is saved to a file the agent can `read()` |
+| token budget 20000 | 5,000,000 (`LUNG_BUDGET`); still the thing that bounds a loop |
+| HTTP deadline 120 s | 1800 s (it is a hung-connection guard, not a cap on answer length) |
+| python strike 120 s | 600 s |
+| driver loop `for _ in [0:1000]` | **removed**: the budget, the call breaker and the timeouts are the bounds |
+| handoff note capped at `min 11997 ..` chars | `3 * (window / 8)` (derived) |
+
+Still limits, on purpose: the call breaker (300/hour, machine-wide), the fleet depth guard, tasks per steward (8),
+retries (3, backoff up to 10 s), the HTTP response size (8 MiB, memory safety), mailbox size (8, proved), the doom-loop and
+repeated-call guards, and the compaction thresholds (3/4, 1/8, 1/4 of the *actual* window).
+
+Not done: when a provider reports a context overflow the agent fails (`overflow`); it should compact and retry instead.
+
+# The audit this replaced (what was scattered where)
 There is **no single place**: limits are scattered across the spec, the driver, the guest, the C substrate and the scripts.
 This is the inventory (audited from the source, not from memory). Columns: *kind* = **proved** (a theorem relates it to
 something), **safety** (stops a runaway or protects the machine), **fit** (keeps a request inside what a provider or

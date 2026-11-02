@@ -1,0 +1,113 @@
+import Lean.Data.Json
+import Lung.Http
+import Lung.Copilot
+/-! Every limit of a run, in one place.
+
+Principle: **lung does not limit what a model may produce or read.** There is no `max_tokens` unless one is asked for, the
+context window is the *model's* (discovered from the provider, not typed in), and anything larger than a single input may be
+(a tool result, a pasted spec) is excerpted into the context while its full text is kept and can be read back: nothing is
+refused for being big. What remains are *safety* limits (a hung connection, a runaway process, a runaway spend) and they are
+generous, named, and printed (`lung-agent limits`). The effective limits of a run are stored in its journal (record 1), so a
+replay or a recovery uses the limits the run had.
+
+Derived values are computed from the value they depend on, never typed twice (a hand-coupled pair once crashed a run). -/
+open Lean
+
+namespace Lung
+
+structure Limits where
+  /-- Output cap sent to the provider. `none` (the default) sends no `max_tokens`: the model decides. -/
+  maxTokens   : Option Nat := none
+  /-- The model's context window, in tokens. -/
+  window      : Nat := 128000
+  /-- Where `window` came from (`LUNG_WINDOW`, the provider's model list, or the fallback). -/
+  windowFrom  : String := "fallback"
+  /-- Cost units an agent may spend (cost-weighted tokens). Bounds a run; generous by default. -/
+  budget      : Nat := 5000000
+  /-- HTTP deadline per model call: a hung connection, not a long answer. -/
+  httpMs      : Nat := 1800000
+  /-- Python strike wall clock. -/
+  pyMs        : Nat := 600000
+  /-- Model calls per hour on this machine, all processes (a safety breaker, `Breaker.lean`). -/
+  callsPerHour : Nat := 300
+  deriving Repr
+
+/-- The largest single input the agent admits, in tokens: a quarter of the window. Bigger inputs are excerpted
+(head and tail kept, the whole stored and readable), never refused. -/
+def Limits.admitCap (l : Limits) : Nat := l.window / 4
+
+/-- The same, in characters, for text steered into the context (3 chars per token, with room for the excerpt header).
+Derived from `admitCap`, so the two cannot drift apart. -/
+def Limits.excerptChars (l : Limits) : Nat := 3 * l.admitCap - 300
+
+/-- Reserve kept for the final call. -/
+def Limits.reserve (l : Limits) : Nat := l.budget / 10
+
+/-- Derived values are consistent: an excerpt always fits the admission cap (`estimateTokens` is chars/3, rounded up). -/
+theorem excerpt_fits (l : Limits) : (l.excerptChars + 2) / 3 ≤ l.admitCap := by
+  unfold Limits.excerptChars; omega
+
+def Limits.toJson (l : Limits) : Json :=
+  Json.mkObj [("window", l.window), ("window_from", l.windowFrom), ("budget", l.budget), ("http_ms", l.httpMs),
+    ("py_ms", l.pyMs), ("calls_per_hour", l.callsPerHour),
+    ("max_tokens", match l.maxTokens with | some n => Json.num n | none => Json.null)]
+
+def Limits.ofJson (j : Json) : Option Limits := do
+  let n (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
+  pure { window := ← n "window", windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
+         budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour",
+         maxTokens := n "max_tokens" }
+
+def Limits.describe (l : Limits) : String :=
+  let mt := match l.maxTokens with | some n => s!"{n} (LUNG_MAX_TOKENS)" | none => "none sent: the model decides"
+  s!"max output tokens : {mt}
+context window    : {l.window} tokens ({l.windowFrom})
+admission cap     : {l.admitCap} tokens per input (a quarter of the window; larger inputs are excerpted, the whole is kept)
+excerpt size      : {l.excerptChars} chars (derived from the admission cap)
+budget            : {l.budget} cost units, reserve {l.reserve} for the final call
+http deadline     : {l.httpMs / 1000} s per model call
+python strike     : {l.pyMs / 1000} s
+model calls/hour  : {l.callsPerHour} on this machine (the breaker)"
+
+/-- The context window the provider reports for `model`, if it says. -/
+def discoverWindow (base key model : String) (copilot : Option String) : IO (Option Nat) := do
+  try
+    match copilot with
+    | none =>
+      let body ← Lung.httpRequest "GET" (base ++ "/models") key "" "" ""  (timeoutMs := 20000)
+      let j ← IO.ofExcept (Json.parse body)
+      let data := ((j.getObjVal? "data").toOption.bind (·.getArr?.toOption)).getD #[]
+      for m in data do
+        if ((m.getObjVal? "id").toOption.bind (·.getStr?.toOption)) == some model then
+          if let some n := (m.getObjVal? "context_length").toOption.bind (·.getNat?.toOption) then return some n
+      return none
+    | some prof =>
+      let (tok, b) ← Lung.Copilot.bearer prof
+      let body ← Lung.httpRequest "GET" (b ++ "/models") tok (Lung.Copilot.requestHeaders false) "" "" (timeoutMs := 20000)
+      let j ← IO.ofExcept (Json.parse body)
+      let data := ((j.getObjVal? "data").toOption.bind (·.getArr?.toOption)).getD #[]
+      for m in data do
+        if ((m.getObjVal? "id").toOption.bind (·.getStr?.toOption)) == some model then
+          let lim := (m.getObjVal? "capabilities").toOption.bind (·.getObjVal? "limits" |>.toOption)
+          if let some n := lim.bind (·.getObjVal? "max_context_window_tokens" |>.toOption) |>.bind (·.getNat?.toOption) then
+            return some n
+      return none
+  catch _ => return none
+
+/-- Resolve the limits of a run: environment overrides first, then what the provider says, then the fallback. -/
+def resolveLimits (base key model : String) (copilot : Option String) : IO Limits := do
+  let nat (k : String) : IO (Option Nat) := do pure ((← IO.getEnv k).bind String.toNat?)
+  let d : Limits := {}
+  let w1 ← nat "LUNG_WINDOW"
+  let w2 ← nat "LUNG_LIMIT"          -- the old name
+  let winEnv := w1 <|> w2
+  let (window, from_) ← match winEnv with
+    | some w => pure (w, "LUNG_WINDOW")
+    | none => match ← discoverWindow base key model copilot with
+      | some w => pure (w, "the provider's model list")
+      | none => pure (d.window, "fallback: the provider did not say")
+  pure { maxTokens := ← nat "LUNG_MAX_TOKENS", window, windowFrom := from_,
+         budget := (← nat "LUNG_BUDGET").getD d.budget, httpMs := (← nat "LUNG_TIMEOUT_MS").getD d.httpMs,
+         pyMs := (← nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (← nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour }
+
+end Lung
