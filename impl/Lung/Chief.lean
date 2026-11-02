@@ -235,7 +235,10 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     let some i ← c.get n | return s!"[#{n} is not in the record]"
     if i.stage != .active || i.report == "" then return s!"[refused: #{n} is '{Fleet.stageToString i.stage}'{if i.report == "" then " and its steward has not reported" else ""}]"
     let vcmd := (← IO.getEnv "LUNG_VALIDATE_CMD").getD (c.repo / "scripts" / "validate_repo").toString
-    c.start n "validator" vcmd #[i.doneWhen] #[]
+    -- delivered but not landed work lives on a branch, not on main: the validator must judge that ref (found live: judging main
+    -- failed a correct change that had not landed)
+    let ref := Fleet.argStr j "ref"
+    c.start n "validator" vcmd (if ref.isEmpty then #[i.doneWhen] else #[i.doneWhen, ref]) #[]
     return s!"[a validator, not the steward, is judging #{n} against its Done when. Its verdict arrives as a message.]"
   | "ask_principal" =>
     let some n := issueArg | return "[tool error: ask_principal needs `issue`]"
@@ -276,7 +279,7 @@ def tools : Json := Json.arr #[
   tool "list_asks" "List the open asks in the ledger, and which are already in your record." [] [],
   tool "take_ask" "Copy an ask into your own record (the queue). Refused if the ask lacks an Intent or a Done when: never guessed." [("issue", "Ask number")] ["issue"],
   tool "start_steward" "Hand a taken ask to a steward (a separate agent one level down). Its report arrives as a message." [("issue", "Ask number")] ["issue"],
-  tool "verify_ask" "Have a validator, who is not the steward, judge whether the ask's Done when is met. Only its PASS lets you close the ask." [("issue", "Ask number")] ["issue"],
+  tool "verify_ask" "Have a validator, who is not the steward, judge whether the ask's Done when is met. Only its PASS lets you close the ask. If the work is delivered on a branch and not yet landed, pass that branch as `ref` (the steward's report names it, e.g. agent/t1): the validator then judges that ref, not main." [("issue", "Ask number"), ("ref", "The branch holding the delivered work, from the steward's report; omit once it has landed on main")] ["issue"],
   tool "steer_steward" "Send a running steward a message it will read at its next turn boundary (a durable inbox item, not an interruption)." [("issue", "Ask number"), ("message", "What it should do or change")] ["issue", "message"],
   tool "ask_principal" "Hold an ask for a decision only the principal can make. State it so it stands alone: lead with the evidence, give options and a recommendation." [("issue", "Ask number"), ("question", "The decision needed"), ("options", "The options"), ("recommendation", "What you recommend")] ["issue", "question"],
   tool "close_ask" "Close a verified ask and note it on the ledger. Refused unless a validator passed it." [("issue", "Ask number")] ["issue"],

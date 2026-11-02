@@ -11,7 +11,7 @@ echo '{"issue":1,"title":"Add the thing","intent":"Add the thing.","done_when":"
 echo '{"issue":2,"title":"Pick a colour","intent":"Pick a colour for the logo.","done_when":"a colour is chosen","open":true}' > "$T/ledger/asks/2.json"
 echo '{"issue":3,"title":"Vague","intent":"Make it better.","done_when":"","open":true}' > "$T/ledger/asks/3.json"
 printf '#!/usr/bin/env bash\necho "stub steward: the thing was added and landed"\n' > "$T/steward"; chmod +x "$T/steward"
-printf '#!/usr/bin/env bash\necho "checked"\necho "VERDICT: PASS"\n' > "$T/validator"; chmod +x "$T/validator"
+printf '#!/usr/bin/env bash\necho "validator args: $*"\necho "VERDICT: PASS"\n' > "$T/validator"; chmod +x "$T/validator"
 run() {   # $1 = scripted replies (JSON list), $2 = output file
   port=$((21000 + RANDOM % 1000))
   MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "{\"delay_ms\": 500, \"replies\": $1}" & srv=$!
@@ -22,9 +22,10 @@ run() {   # $1 = scripted replies (JSON list), $2 = output file
   kill $srv 2>/dev/null || true
 }
 # 1 + 3: verified path for ask 1, the vague ask refused
-run '[{"tool_calls":[{"name":"list_asks"}]},{"tool_calls":[{"name":"take_ask","arguments":{"issue":1}},{"name":"take_ask","arguments":{"issue":3}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":1}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"verify_ask","arguments":{"issue":1}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":1}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":1}}]},"Ask 1 is done and verified; ask 3 needs a Done when."]' "$T/out1"
+run '[{"tool_calls":[{"name":"list_asks"}]},{"tool_calls":[{"name":"take_ask","arguments":{"issue":1}},{"name":"take_ask","arguments":{"issue":3}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":1}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"verify_ask","arguments":{"issue":1,"ref":"agent/t1"}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":1}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":1}}]},"Ask 1 is done and verified; ask 3 needs a Done when."]' "$T/out1"
 grep -q "steward for #1 finished" "$T/out1" && grep -q "PASSED it" "$T/out1" && grep -q "#1 closed" "$T/out1" || { echo "tier1: chief verified path failed" >&2; cat "$T/out1" >&2; exit 1; }
 grep -q "has no Done when" "$T/out1" || { echo "tier1: the vague ask was not refused" >&2; cat "$T/out1" >&2; exit 1; }
+grep -q "validator args: the thing exists agent/t1" "$T/chief/validator-1.log" || { echo "tier1: the validator was not given the ref" >&2; cat "$T/chief/validator-1.log" >&2; exit 1; }
 grep -q "done and verified" "$T/ledger/out/1.log" || { echo "tier1: ledger note missing" >&2; exit 1; }
 # 2: hold for the principal, then a resolution with the key closes the hold
 run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":2}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":2}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":2}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":2,"question":"Which colour?","options":"red or blue","recommendation":"blue"}}]},"Ask 2 is held for the principal (key 1)."]' "$T/out2"

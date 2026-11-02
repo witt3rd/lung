@@ -152,3 +152,10 @@ ask, `LUNG_MAX_ITEMS=1`, call breaker 200/hour, merge authority withheld. Two re
    (blue/green promotion), not from the tree that gets rebuilt.
 What the chief did well with a broken steward: it did not invent a result, it held the ask for the principal with a decision that
 stood alone (evidence, options, a recommendation, what stays stopped), exactly as the props ask.
+
+Second live run (after those two fixes): the whole chain ran: chief -> steward (one task) -> crew coder (committed one correct line on
+`agent/t1`) -> steward's validator PASS, in about 57 model calls across four processes. It then found a design flaw: **the chief's
+validator judged `main`, but delivered work waits on a branch until it is landed**, so a correct change was failed (and the
+validator invented an unrelated `lung.journal` change). The chief escalated, again honestly, with a stand-alone decision. Fix:
+`verify_ask` takes the delivered `ref` (the steward's report must name each task's branch), and `validate_repo` then judges that ref
+(`git diff main...<ref>`), not main. Lesson: verify the artifact that was delivered, not where it will end up.
