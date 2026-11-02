@@ -250,3 +250,10 @@ replace, because it *is* the proof.
   done only on a validator's pass (`memberDone_done`) and retired only by a landing that merged (`memberDone_retired`). The handler
   parses arguments, performs the acts and writes the words. Next: the same for the chief's verbs, then the task and item tables as
   projections of the journal (the files go).
+- **The chief's decisions are spec too** (`Chief.lean`). `LungSpec.Chief.verb` decides take, start_steward, steer, verify, ask_principal
+  and close; `memberDone` and `resolve` are what a finished member and the principal's answer change. Proved of the code that runs: the
+  record has a cap (`verb_cap`), an ask is taken only with an Intent and a Done when (`take_needs_complete_ask`), an ask is closed only
+  with proof its work landed (`close_needs_landed`: the git check is the handler's input, the decision is the spec's), a decision's
+  key is fresh (`hold_key_fresh`), a dead steward is restarted only while it has restarts left (`restart_guard`), the validator is not
+  the steward, and an ask is done only on a validator's pass (`memberDone_done`). The whole chief suite passes unchanged on the new
+  path. Not yet proved for the chief: that no verb ever marks an ask retired or done (the steward has the general form).

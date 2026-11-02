@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.Delegation
+import LungSpec.Chief
 import Lung.Ledger
 import Lung.Fleet
 import Lung.Inbox
@@ -76,6 +77,23 @@ def stepItem (i : Item) (ev : Ev) (what : String) : Except String Item :=
   | some t => .ok { i with stage := t.stage, steward := (t.author.getD i.steward), holdKey := (t.key.getD 0) }
   | none => .error s!"refused: {what} is not a legal transition from '{Fleet.stageToString i.stage}'"
 
+/-- The chief's state as the spec sees it (`LungSpec.Chief`): the record and the processes alive. -/
+def Chief.state (c : Chief) : IO LungSpec.Chief.State := do
+  let items ← c.items.get
+  let procs ← c.procs.get
+  pure { maxItems := c.maxItems,
+         items := items.toList.map fun i => { issue := i.issue, task := i.task, hasReport := i.report != "", restarts := i.restarts },
+         running := procs.toList.map fun (n, kind, _, _) => (n, if kind == "steward" then LungSpec.Chief.Member.steward else .validator) }
+
+/-- Write back what a spec step changed on the existing records. -/
+def Chief.sync (c : Chief) (st : LungSpec.Chief.State) : IO Unit := do
+  for it in st.items do
+    if let some i ← c.get it.issue then
+      let key := it.task.key.getD 0
+      let steward := it.task.author.getD i.steward
+      if i.stage != it.task.stage || i.holdKey != key || i.steward != steward || i.restarts != it.restarts then
+        c.save { i with stage := it.task.stage, holdKey := key, steward := steward, restarts := it.restarts }
+
 private def lastLines (s : String) (n : Nat) : String :=
   let ls := (s.splitOn "\n").filter (fun l => !l.trimAscii.isEmpty)
   "\n".intercalate (ls.drop (ls.length - n))
@@ -93,28 +111,30 @@ def Chief.start (c : Chief) (issue : Nat) (kind cmd : String) (args : Array Stri
 def Chief.settle (c : Chief) (issue : Nat) (kind : String) (rc : UInt32) (out err : String) : IO String := do
   (IO.FS.writeFile (c.dir / s!"{kind}-{issue}.log") (out ++ "\n--- stderr ---\n" ++ err)) |>.catchExceptions fun _ => pure ()
   let some i ← c.get issue | pure s!"[#{issue}: a member finished, but the chief has no such item]"
+  let st ← c.state
   match kind with
   | "steward" =>
     let rep := lastLines out 12
-    if rc != 0 && rep.isEmpty then
-      -- the steward process died without reporting: it can be started again (bounded, like `Supervisor.supervise`)
+    let died := rc != 0 && rep.isEmpty
+    c.sync (LungSpec.Chief.memberDone st (.stewardDone issue died))
+    if died then
+      -- the steward process died without reporting: it can be started again (bounded, `LungSpec.Chief.restart_guard`)
       c.ledger.note issue s!"steward died (exit {rc}) without a report: {lastLines err 3}"
       pure s!"[the steward for #{issue} DIED (exit {rc}) without a report: {lastLines err 3}. Restarts used: {i.restarts} of 2. Start it again with start_steward {issue}, or ask_principal.]"
     else
-      c.save { i with report := rep }
+      if let some i1 ← c.get issue then c.save { i1 with report := rep }
       c.ledger.note issue s!"steward finished (exit {rc}). Report:\n{rep}"
       pure s!"[steward for #{issue} finished (exit {rc}). Its report:\n{rep}\nNext: verify_ask {issue}, or ask_principal if a decision is needed.]"
   | _ =>   -- "validator"
     let line := (out.splitOn "\n").reverse.find? (·.contains "VERDICT:") |>.getD ""
     let pass := line.contains "VERDICT: PASS" || line.contains "VERDICT:PASS"
-    let vid := issue * 10 + 7
+    c.sync (LungSpec.Chief.memberDone st (.validatorDone issue pass))
+    let some i1 ← c.get issue | pure s!"[#{issue}: a member finished, but the chief has no such item]"
     if pass then
-      match stepItem i (.complete vid .validator true) "completing the ask" with
-      | .ok i' => c.save { i' with verdict := line.trimAscii.toString }
-                  pure s!"[#{issue}: a validator (#{vid}, not the steward) PASSED it. Next: close_ask {issue}.]"
-      | .error e => pure s!"[#{issue}: {e}]"
+      c.save { i1 with verdict := line.trimAscii.toString }
+      pure s!"[#{issue}: a validator (#{LungSpec.Chief.validatorOf issue}, not the steward) PASSED it. Next: close_ask {issue}.]"
     else
-      c.save { i with verdict := if line.isEmpty then s!"no VERDICT line: {lastLines out 3}" else line.trimAscii.toString }
+      c.save { i1 with verdict := if line.isEmpty then s!"no VERDICT line: {lastLines out 3}" else line.trimAscii.toString }
       pure s!"[#{issue}: the validator did NOT pass it: {if line.isEmpty then lastLines out 3 else line.trimAscii.toString}. Send it back (start_steward again with what is missing) or ask_principal.]"
 
 /-- The principal's resolutions: `resolutions/KEY.txt`, written by `lung-agent resolve KEY "answer"`. Only a resolution
@@ -124,22 +144,15 @@ def Chief.resolutions (c : Chief) : IO (Array String) := do
   let mut msgs := #[]
   if !(← d.pathExists) then return msgs
   for i in (← c.items.get) do
-    if i.stage == .done && i.holdKey != 0 then
+    if i.holdKey != 0 && (i.stage == .done || i.stage == .held) then
       let f := d / s!"{i.holdKey}.txt"
       if ← f.pathExists then
         let answer := (← IO.FS.readFile f).trimAscii.toString
-        c.save { i with holdKey := 0, holdText := "" }
+        -- what the answer changes is `LungSpec.Chief.resolve` (a held ask goes back to active; a done ask loses its decision)
+        c.sync (LungSpec.Chief.resolve (← c.state) i.issue)
+        if let some i' ← c.get i.issue then c.save { i' with holdText := "" }
         c.ledger.note i.issue s!"decision {i.holdKey} resolved by the principal: {answer}"
         msgs := msgs.push s!"[decision {i.holdKey} for #{i.issue} was resolved by the principal: {answer}]"
-    if i.stage == .held then
-      let f := d / s!"{i.holdKey}.txt"
-      if ← f.pathExists then
-        let answer := (← IO.FS.readFile f).trimAscii.toString
-        match stepItem i (.resolve i.holdKey) "resolving the hold" with
-        | .ok i' => c.save { i' with holdText := "" }
-                    c.ledger.note i.issue s!"decision {i.holdKey} resolved by the principal: {answer}"
-                    msgs := msgs.push s!"[decision {i.holdKey} for #{i.issue} was resolved by the principal: {answer}]"
-        | .error e => msgs := msgs.push s!"[{e}]"
   pure msgs
 
 def Chief.poll (c : Chief) : IO (Array String) := do
@@ -178,6 +191,34 @@ def stewardCmd : IO String := do
     let p := (← IO.appPath).toString
     pure (if p.endsWith " (deleted)" then "/proc/self/exe" else p)
 
+/-- The words for a spec reply that refused. -/
+def renderRefusal (c : Chief) (verbName : String) (r : LungSpec.Chief.Reply) : IO String := do
+  let procs ← c.procs.get
+  let running (n : Nat) : Bool := procs.any fun (x, k, _, _) => x == n && k == "steward"
+  match r with
+  | .alreadyTaken n => pure s!"[#{n} is already in the record]"
+  | .refusedCap => pure s!"[refused: the record already holds {c.maxItems} items (the cap)]"
+  | .noSuchAsk n => pure s!"[no open ask #{n} in the ledger]"
+  | .refusedIncomplete intentMissing =>
+    pure s!"[refused: ask has no {if intentMissing then "Intent" else "Done when"}. I will not guess it: ask the principal to complete the ask.]"
+  | .notInRecord n => pure (if verbName == "start_steward" then s!"[#{n} is not in the record; take_ask {n} first]" else s!"[#{n} is not in the record]")
+  | .refusedRunning n => pure s!"[refused: the steward for #{n} is still running; steer it with steer_steward, or wait for its report]"
+  | .refusedStage n st =>
+    pure (if verbName == "close_ask" then s!"[refused: closing the ask is not a legal transition from '{Fleet.stageToString st}' (only an ask a validator has passed can be closed)]"
+          else if verbName == "ask_principal" then s!"[refused: holding the ask for the principal is not a legal transition from '{Fleet.stageToString st}']"
+          else s!"[refused: #{n} is '{Fleet.stageToString st}']")
+  | .refusedRestarts n k => pure s!"[refused: the steward for #{n} was already restarted {k} times; ask_principal instead]"
+  | .refusedNotRunning n st =>
+    pure s!"[refused: #{n} is '{Fleet.stageToString st}'{if running n then "" else " and its steward is not running"}; only a running steward can be steered]"
+  | .needsMessage => pure "[tool error: steer_steward needs a `message`]"
+  | .refusedVerify n st reportMissing =>
+    pure s!"[refused: #{n} is '{Fleet.stageToString st}'{if reportMissing then " and its steward has not reported" else ""}]"
+  | .needsQuestion => pure "[refused: a decision needs a question; it must stand alone and lead with the evidence]"
+  | .refusedNotLanded n =>
+    let refOf := ((← c.get n).map (·.ref)).getD ""
+    pure s!"[refused: the work on {refOf} has not landed on main, and retiring an ask needs proof that it landed. It is verified and done; the principal's authority is needed to merge it: use ask_principal (merge authority), and close_ask once it has landed.]"
+  | _ => pure "[tool error: unexpected reply]"
+
 def Chief.call (c : Chief) (name args : String) : IO String := do
   let some j := (Json.parse args).toOption | return "[tool error: the arguments are not valid JSON]"
   let key := name ++ "|" ++ args
@@ -186,6 +227,9 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
   if times ≥ 2 && (name == "list_asks" || name == "list_items" || name == "read_item") then
     return "[refused: that exact call already ran twice and nothing has changed; wait for a message from a member, or answer]"
   let issueArg := Fleet.argNat j "issue"
+  let st ← c.state
+  -- every decision below is `LungSpec.Chief.verb` (proved: the cap, an ask taken only with Intent and Done when, closed only with proof
+  -- it landed, a fresh hold key, bounded restarts); this function parses arguments, performs the acts and writes the words
   match name with
   | "list_asks" =>
     let asks ← c.ledger.list
@@ -196,89 +240,84 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       s!"#{a.issue} [{st}] {a.title}\n   Intent: {a.intent}\n   Done when: {a.doneWhen}")
   | "take_ask" =>
     let some n := issueArg | return "[tool error: take_ask needs `issue`]"
-    if (← c.get n).isSome then return s!"[#{n} is already in the record]"
-    if (← c.items.get).size ≥ c.maxItems then return s!"[refused: the record already holds {c.maxItems} items (the cap)]"
-    let some a := (← c.ledger.list).find? (·.issue == n) | return s!"[no open ask #{n} in the ledger]"
-    let i0 : Item := { issue := n, title := a.title, intent := a.intent, doneWhen := a.doneWhen, stage := .spawned }
-    let brief : Brief := { goal := if a.intent.isEmpty then none else some 1, doneWhen := if a.doneWhen.isEmpty then none else some 1,
-                           delivery := some .pullRequest, autonomy := some .editAndCommit }
-    match i0.task.step (.assign brief) with
-    | none => return s!"[refused: ask #{n} has no {if a.intent.isEmpty then "Intent" else "Done when"}. I will not guess it: ask the principal to complete the ask.]"
-    | some _ => c.save { i0 with stage := .assigned }; return s!"[#{n} taken into the record (assigned). Next: start_steward {n}.]"
+    let ask := (← c.ledger.list).find? (·.issue == n)
+    let (st', reply, _) := LungSpec.Chief.verb st (.take n ask.isSome ((ask.map (·.intent)).getD "" != "") ((ask.map (·.doneWhen)).getD "" != ""))
+    match reply, ask with
+    | .taken _, some a =>
+      let stage := ((st'.find n).map (·.task.stage)).getD .assigned
+      c.save { issue := n, title := a.title, intent := a.intent, doneWhen := a.doneWhen, stage := stage }
+      return s!"[#{n} taken into the record (assigned). Next: start_steward {n}.]"
+    | .refusedIncomplete m, _ => return s!"[refused: ask #{n} has no {if m then "Intent" else "Done when"}. I will not guess it: ask the principal to complete the ask.]"
+    | other, _ => renderRefusal c name other
   | "start_steward" =>
     let some n := issueArg | return "[tool error: start_steward needs `issue`]"
-    let some i ← c.get n | return s!"[#{n} is not in the record; take_ask {n} first]"
-    let running := (← c.procs.get).any fun (x, k, _, _) => x == n && k == "steward"
-    if running then return s!"[refused: the steward for #{n} is still running; steer it with steer_steward, or wait for its report]"
-    -- an active ask whose steward process is gone (it died, or it reported and more is needed) may be started again, at most twice
-    let restart := i.stage == .active
-    if i.stage != .assigned && !restart then return s!"[refused: #{n} is '{Fleet.stageToString i.stage}']"
-    if restart && i.restarts ≥ 2 then return s!"[refused: the steward for #{n} was already restarted {i.restarts} times; ask_principal instead]"
-    let sid := n * 10 + 1
-    let i2 ← match i.stage with
-      | .assigned => match stepItem i (.activate sid) "activating the ask" with | .ok x => pure (some x) | .error _ => pure none
-      | _ => pure (some { i with restarts := i.restarts + 1 })
-    let some i2 := i2 | return "[refused]"
-    c.save i2
-    let cmd ← stewardCmd
-    let commission := s!"Work item #{n}: {i.title}\nIntent: {i.intent}\nDone when: {i.doneWhen}\nDelegate this to crew, have it validated, and report the outcome."
-    c.start n "steward" cmd #[commission] #[("LUNG_ROLE", some "steward"), ("LUNG_DEPTH", some "1"), ("LUNG_PROJECT", some (toString c.project)),
-      ("LUNG_REQUEST", some (toString n)), ("LUNG_FLEET_DIR", some ((c.dir / "stewards" / toString n).toString)),
-      ("LUNG_JOURNAL", some ((c.dir / s!"steward-{n}.journal").toString)),
-      ("LUNG_INBOX", some ((c.dir / "inbox" / toString n).toString))]
-    return s!"[steward #{sid} started for #{n} (one level down). Its report arrives as a message.]"
+    let (st', reply, _) := LungSpec.Chief.verb st (.startSteward n)
+    match reply with
+    | .started _ sid =>
+      let some i ← c.get n | return s!"[#{n} is not in the record; take_ask {n} first]"
+      c.sync st'
+      let cmd ← stewardCmd
+      let commission := s!"Work item #{n}: {i.title}\nIntent: {i.intent}\nDone when: {i.doneWhen}\nDelegate this to crew, have it validated, and report the outcome."
+      c.start n "steward" cmd #[commission] #[("LUNG_ROLE", some "steward"), ("LUNG_DEPTH", some "1"), ("LUNG_PROJECT", some (toString c.project)),
+        ("LUNG_REQUEST", some (toString n)), ("LUNG_FLEET_DIR", some ((c.dir / "stewards" / toString n).toString)),
+        ("LUNG_JOURNAL", some ((c.dir / s!"steward-{n}.journal").toString)),
+        ("LUNG_INBOX", some ((c.dir / "inbox" / toString n).toString))]
+      return s!"[steward #{sid} started for #{n} (one level down). Its report arrives as a message.]"
+    | other => renderRefusal c name other
   | "steer_steward" =>
     let some n := issueArg | return "[tool error: steer_steward needs `issue`]"
     let msg := Fleet.argStr j "message"
-    if msg.isEmpty then return "[tool error: steer_steward needs a `message`]"
-    let some i ← c.get n | return s!"[#{n} is not in the record]"
-    let running := (← c.procs.get).any fun (x, k, _, _) => x == n && k == "steward"
-    if i.stage != .active || !running then return s!"[refused: #{n} is '{Fleet.stageToString i.stage}'{if running then "" else " and its steward is not running"}; only a running steward can be steered]"
-    let inbox := c.dir / "inbox" / toString n
-    let k ← Lung.Inbox.count inbox
-    let fresh ← Lung.Inbox.send inbox s!"{n}-{k + 1}" msg
-    return s!"[steer queued for #{n}'s steward{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
+    let (_, reply, _) := LungSpec.Chief.verb st (.steer n (msg != ""))
+    match reply with
+    | .steerQueued _ =>
+      let inbox := c.dir / "inbox" / toString n
+      let k ← Lung.Inbox.count inbox
+      let fresh ← Lung.Inbox.send inbox s!"{n}-{k + 1}" msg
+      return s!"[steer queued for #{n}'s steward{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
+    | other => renderRefusal c name other
   | "verify_ask" =>
     let some n := issueArg | return "[tool error: verify_ask needs `issue`]"
-    let some i ← c.get n | return s!"[#{n} is not in the record]"
-    if i.stage != .active || i.report == "" then return s!"[refused: #{n} is '{Fleet.stageToString i.stage}'{if i.report == "" then " and its steward has not reported" else ""}]"
-    let vcmd := (← IO.getEnv "LUNG_VALIDATE_CMD").getD (c.repo / "scripts" / "validate_repo").toString
-    -- delivered but not landed work lives on a branch, not on main: the validator must judge that ref (found live: judging main
-    -- failed a correct change that had not landed)
-    let ref := Fleet.argStr j "ref"
-    c.save { i with ref := ref }
-    c.start n "validator" vcmd (if ref.isEmpty then #[i.doneWhen] else #[i.doneWhen, ref]) #[]
-    return s!"[a validator, not the steward, is judging #{n} against its Done when. Its verdict arrives as a message.]"
+    let (_, reply, _) := LungSpec.Chief.verb st (.verify n)
+    match reply with
+    | .validating _ =>
+      let some i ← c.get n | return s!"[#{n} is not in the record]"
+      let vcmd := (← IO.getEnv "LUNG_VALIDATE_CMD").getD (c.repo / "scripts" / "validate_repo").toString
+      -- delivered but not landed work lives on a branch, not on main: the validator must judge that ref
+      let ref := Fleet.argStr j "ref"
+      c.save { i with ref := ref }
+      c.start n "validator" vcmd (if ref.isEmpty then #[i.doneWhen] else #[i.doneWhen, ref]) #[]
+      return s!"[a validator, not the steward, is judging #{n} against its Done when. Its verdict arrives as a message.]"
+    | other => renderRefusal c name other
   | "ask_principal" =>
     let some n := issueArg | return "[tool error: ask_principal needs `issue`]"
-    let some i ← c.get n | return s!"[#{n} is not in the record]"
     let q := Fleet.argStr j "question"; let opts := Fleet.argStr j "options"; let rec_ := Fleet.argStr j "recommendation"
-    if q.isEmpty then return "[refused: a decision needs a question; it must stand alone and lead with the evidence]"
-    let k := (← c.items.get).foldl (fun m x => max m x.holdKey) 0 + 1
-    -- an active ask is held (the ladder's `held` stage). A verified (`done`) ask whose merge needs the principal keeps its stage:
-    -- the decision is a keyed hold recorded on the item, closed only by a resolution carrying the key (props 7.3).
-    let stepped : Except String Item := if i.stage == .done then .ok i else stepItem i (.hold k) "holding the ask for the principal"
-    match stepped with
-    | .error e => return s!"[{e}]"
-    | .ok i' =>
+    let (st', reply, _) := LungSpec.Chief.verb st (.askPrincipal n (q != ""))
+    match reply with
+    | .held _ k =>
+      c.sync st'
       let text := s!"{q}\n\nOptions: {opts}\n\nRecommendation: {rec_}\n\nStays stopped until answered: #{n}."
-      c.save { i' with holdKey := k, holdText := text }
+      if let some i ← c.get n then c.save { i with holdKey := k, holdText := text }
       c.ledger.decision n k text
       return s!"[#{n} is held for the principal (key {k}). Only a resolution carrying key {k} closes it: they answer with `lung-agent resolve {k} \"...\"`.]"
+    | other => renderRefusal c name other
   | "close_ask" =>
     let some n := issueArg | return "[tool error: close_ask needs `issue`]"
-    let some i ← c.get n | return s!"[#{n} is not in the record]"
-    -- retiring consumes proof the work LANDED (props 3.6): the delivered ref must be reachable from main. A verified change that
-    -- is still only on a branch is `done`, not retired (found live: an ask was closed with its work unmerged).
-    if i.stage == .done then
-      let landed ← if i.ref.isEmpty then pure true else do   -- no ref: it was verified on main itself
-        let out ← IO.Process.output { cmd := "git", args := #["-C", c.repo.toString, "merge-base", "--is-ancestor", i.ref, "main"] }
-        pure (out.exitCode == 0)
-      if !landed then
-        return s!"[refused: the work on {i.ref} has not landed on main, and retiring an ask needs proof that it landed. It is verified and done; the principal's authority is needed to merge it: use ask_principal (merge authority), and close_ask once it has landed.]"
-    match stepItem i (.retire (some .merged)) "closing the ask" with
-    | .error e => return s!"[{e} (only an ask a validator has passed can be closed)]"
-    | .ok i' => c.save i'; c.ledger.note n s!"done and verified: {i.verdict}"; return s!"[#{n} closed (verified by a validator, noted on the ledger).]"
+    -- the handler's part of the proof that the work landed: the delivered ref is reachable from main (no ref: verified on main itself)
+    let landed ← match ← c.get n with
+      | some i =>
+        if i.stage == .done && !i.ref.isEmpty then do
+          let out ← IO.Process.output { cmd := "git", args := #["-C", c.repo.toString, "merge-base", "--is-ancestor", i.ref, "main"] }
+          pure (out.exitCode == 0)
+        else pure true
+      | none => pure true
+    let (st', reply, _) := LungSpec.Chief.verb st (.close n landed)
+    match reply with
+    | .closed _ =>
+      let verdict := ((← c.get n).map (·.verdict)).getD ""
+      c.sync st'
+      c.ledger.note n s!"done and verified: {verdict}"
+      return s!"[#{n} closed (verified by a validator, noted on the ledger).]"
+    | other => renderRefusal c name other
   | "list_items" =>
     let items ← c.items.get
     if items.isEmpty then return "(the record is empty)"

@@ -35,3 +35,4 @@ import LungSpec.InboxIntake
 import LungSpec.Host
 import LungSpec.Verifier
 import LungSpec.Steward
+import LungSpec.Chief

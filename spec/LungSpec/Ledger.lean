@@ -9,6 +9,7 @@ which part is open), `open` when nothing is proved, or `limit` when no machine d
 `scripts/LedgerGate.lean` renders `docs/proof-ledger.md` from this list and ratchets it: proved may only rise, open may
 only fall. A report may not call anything verified that is not `proved`. -/
 open Lean LungSpec LungSpec.System LungSpec.Steward
+open LungSpec.Chief (take_needs_complete_ask close_needs_landed hold_key_fresh restart_guard)
 
 inductive Status where
   | proved (thms : List Name)
@@ -46,7 +47,7 @@ def ledger : List Obligation := [
   O "a-brief-is-a-typed-contract" (.proved [``assign_needs_complete_brief, ``delegate_needs_complete_brief]),
   O "a-stalled-crew-is-escalated-not-looped" (.partly [``restart_bounded, ``guarded_no_run] "stall bound as a clock event; escalate-after-second-obstacle"),
   O "completion-is-judged-apart-from-its-author" (.proved [``done_needs_disjoint_validator, ``author_cannot_complete, ``coder_cannot_complete, ``validator_not_author, ``memberDone_done]),
-  O "unlanded-work-is-never-retired" (.proved [``retire_needs_proof, ``retire_only_from_finished, ``memberDone_retired]),
+  O "unlanded-work-is-never-retired" (.proved [``retire_needs_proof, ``retire_only_from_finished, ``memberDone_retired, ``close_needs_landed]),
   -- 4 delivery
   O "the-durable-record-is-the-delivery" (.partly [``receipt_names_the_line, ``deliver_append_only] "durability is the persist handler's promise"),
   O "an-unconsumed-receipt-does-not-compile" (.partly [``consume_once, ``consume_needs_issue] "consumption by state is proved; the compile-fail form is not"),
@@ -71,7 +72,7 @@ def ledger : List Obligation := [
   O "the-queue-is-the-hosts-own" (.open_ "journal-projected queues (0007 step 4)"),
   O "a-queue-has-one-writer" (.open_ "single-writer lock is a persist handler obligation (addendum A.1)"),
   O "an-external-reference-is-not-state" (.open_ "ledger reference as data on an item"),
-  O "a-decision-is-a-held-item" (.proved [``hold_then_resolve, ``wrong_key_keeps_hold]),
+  O "a-decision-is-a-held-item" (.proved [``hold_then_resolve, ``wrong_key_keeps_hold, ``hold_key_fresh]),
   -- 8 supervision
   O "recovery-from-the-record" (.partly [``replay_good, ``settle_good, ``recover_idempotent, ``recover_eq] "obligations, holds and the away state are not in the journal model"),
   O "supervision-reconciles-from-disk" (.open_ "reconcile with the instance index (addendum A.1)"),
@@ -93,6 +94,7 @@ def ledger : List Obligation := [
   O "system.replay-reproduces-state" (.partly [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append] "proved for the Core over any LogPort once every event is acknowledged; settling the calls in flight at the crash is not yet restated over the Core"),
   O "system.journal-before-effect" (.partly [``journaled_persists_first, ``journaled_inv_reach, ``hostStep_record_first, ``hostStep_ack, ``hostStep_one_record, ``hostStep_fresh_first] "proved on the action list the host loop produces; the interpreter's one remaining promise is to perform the list in order (tested by the crash-after-persist cases)"),
   O "system.host-loop-consistent" (.proved [``hostStep_consistent, ``hostStep_queue]),
+  O "system.chief-verbs-are-the-spec" (.proved [``LungSpec.Chief.verb_cap, ``take_needs_complete_ask, ``close_needs_landed, ``hold_key_fresh, ``restart_guard, ``LungSpec.Chief.validator_not_steward, ``LungSpec.Chief.memberDone_done]),
   O "system.steward-verbs-are-the-spec" (.proved [``verb_cap, ``verb_never_done, ``delegate_needs_complete_brief, ``land_needs_authority, ``memberDone_done, ``memberDone_retired, ``validator_not_author]),
   O "system.finish-gate-asks-before-finishing" (.proved [``gate_holds_finish, ``gate_pass_is_ungated]),
   O "system.finish-gate-refusal-feeds-back-and-counts" (.proved [``gate_refusal_buffers, ``gate_refusal_counts]),

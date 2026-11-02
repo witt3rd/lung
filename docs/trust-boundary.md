@@ -92,3 +92,9 @@ not the agent, and is not measured.
 `Steward.memberDone`. The closure numbers do not fall yet (359 unverified definitions, mass 135.0k, up 1.8k from the glue that
 converts between records and the spec's state, against 25.9k of spec): the saving comes when the task table stops being a file and
 becomes a projection of the journal, and when the chief's decisions move too.
+
+**Chief decisions moved to spec (2026-11-02).** `Chief.lean` (the impl) parses, performs and words; the decisions are
+`LungSpec.Chief.verb`, `memberDone` and `resolve`. Closure: 220 spec definitions (30.1k mass) against 363 unverified (134.8k); the
+unverified mass is flat (the conversion glue offsets the decision code that left), so the reduction still waits for the files
+(`items.jsonl`, `tasks.jsonl`, the resolutions directory) to become projections of the journal and for the ledger backends to become
+ports with a suite.
