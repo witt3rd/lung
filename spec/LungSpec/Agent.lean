@@ -174,7 +174,8 @@ def ProviderClass.retryable : ProviderClass → Bool
 
 /-- The closed mapping from a provider failure to why the turn stopped. -/
 def ProviderClass.kind : ProviderClass → FailureKind
-  | .rateLimit | .overloaded | .transport | .timeout | .invalid | .output => .provider
+  | .rateLimit | .overloaded | .transport | .timeout | .output => .provider
+  | .invalid => .config   -- a request no provider will accept is about us, not a transient outage: never restarted
   | .auth => .auth
   | .quota => .quota
   | .config => .config

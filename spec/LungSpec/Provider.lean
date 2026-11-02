@@ -23,6 +23,12 @@ theorem permanent_never_walks (c : ProviderClass)
 theorem walks_implies_retryable (c : ProviderClass) (h : c.walksChain = true) : c.retryable = true := by
   cases c <;> simp_all [ProviderClass.walksChain, ProviderClass.retryable]
 
+/-- **The link that makes restart safe**: the only provider class reported as the (restartable) kind
+`provider` is one that is transient. A permanent class can never be mistaken for a transient outage
+(found live: a 404 `invalid` used to be reported as `provider` and was restarted). -/
+theorem kind_provider_is_transient (c : ProviderClass) (h : c.kind = .provider) : c.walksChain = true := by
+  cases c <;> simp_all [ProviderClass.kind, ProviderClass.walksChain]
+
 /-- Where to go after a failure: stay in bounds, advance at most one step, only on a chain-walking class. -/
 def failover (pos len : Nat) (c : ProviderClass) : Nat :=
   if c.walksChain ∧ pos + 1 < len then pos + 1 else pos

@@ -263,3 +263,7 @@ and 1279 prompt tokens, each extending the last): **0% cached**. The prefix inva
 previous one), so the miss is the provider's: this route shows no automatic prefix caching at ~1.3k tokens (a
 minimum prefix and/or per-provider cache controls are needed). Still to do: find a route and size where the cache
 engages, then record the hit rate as the baseline.
+Bug found live and fixed: a permanent `invalid` failure (HTTP 404 for an unavailable model) was reported as the
+kind `provider` and so restarted twice by the steward. `ProviderClass.invalid` now reports as `config`, and
+`kind_provider_is_transient` proves the link that was missing: the only class reported as `provider` is a
+transient one, so the supervisor can never restart a permanent failure.
