@@ -15,3 +15,20 @@ Method notes (azkg): `~/donald-azkg/lean4c.md` (architecture),
 - `impl/`  — Lean implementations and C23 substrate (`impl/c/`). Agents merge freely if gates pass.
 - `docs/`  — decisions (`docs/decisions/`), trust-boundary ledger.
 - `scripts/` — gate scripts (tier1, tier2, audit).
+
+## Status
+Spec, proofs, runtime and a real-model driver exist for the agent loop (budget, retry, cancel, steer/follow-up,
+compaction by handoff or summary with a verbatim tail), tools (total dispatch, paging, doom-loop guard, effect
+typing), the journal (hash-chained, replayable, crash-recoverable), and a supervising steward. Fleet coordination
+(mandate, leases, grants, continuation ladder, provider failover) is specified and proved but not yet wired.
+`docs/plan.md` is the ledger of what is done and what is left; `docs/studies/loop-coverage.md` compares against
+five other harnesses.
+
+## Gates
+- `scripts/tier1.sh`: forbidden-construct grep, full build, offline self-tests, 20,000-agent smoke.
+- `scripts/tier2.sh`: Tier 1 + `leanchecker --fresh` + axiom gate + external kernel (nanoda) + C symbol gate.
+
+## Try it
+`doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "prompt"`
+(env knobs: `LUNG_MODEL`, `LUNG_TOOLS`, `LUNG_LIMIT`, `LUNG_COMPACT`, `LUNG_JOURNAL`, `LUNG_CANCEL`, `LUNG_CRASH`);
+`--replay FILE`, `--recover FILE`, `--fleet N`, `--swarm N`, `--selftest`.
