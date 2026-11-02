@@ -56,6 +56,7 @@ def parseReply (resp : String) : Except String (String × Nat) := do
   let c ← j.getObjVal? "choices"
   let m ← (← c.getArrVal? 0).getObjVal? "message"
   let text ← (← m.getObjVal? "content").getStr?
+  if text.trimAscii.isEmpty then throw "empty reply"   -- an empty answer is a failed call (retried), never an answer
   let u := (j.getObjVal? "usage").toOption
   let nat (k : String) : Option Nat := u.bind fun u => (u.getObjVal? k).toOption.bind fun t => t.getNat?.toOption
   let cached := (u.bind fun u => (u.getObjVal? "prompt_tokens_details").toOption.bind fun d =>
@@ -615,6 +616,8 @@ def main (args : List String) : IO UInt32 := do
   let verifyCmd ← IO.getEnv "LUNG_VERIFY"
   let verifyMax := ((← IO.getEnv "LUNG_VERIFY_ROUNDS").bind String.toNat?).getD 5
   let mut verifyRounds := 0
+  -- LUNG_REQUIRE_CHANGE=1: a task that edits the workspace is not done while the workspace is unchanged
+  let requireChange := (← IO.getEnv "LUNG_REQUIRE_CHANGE").isSome
   let mut restartsUsed := 0
   for _ in [0:8] do   -- supervision rounds: the steward may restart the failed child (bounded)
     for _ in [0:1000] do
@@ -745,6 +748,16 @@ def main (args : List String) : IO UInt32 := do
                       rt ← exec (.run a) rt
                 -- the verifier gate (spec `finish_needs_verifier`): the agent may not finish until the verify command
                 -- (run in the jail, in the workspace) passes; each failure goes back to it, a bounded number of times
+                if sandbox.isSome then
+                  if requireChange && !req.handoff && !req.final && (Lung.Py.extractPython text).isNone && verifyRounds < verifyMax then
+                    -- the harness (not the jail) asks git whether anything changed
+                    let wd := (← IO.getEnv "LUNG_WORKDIR").getD "."
+                    let st ← IO.Process.output { cmd := "git", args := #["-C", wd, "status", "--porcelain"] }
+                    if st.stdout.trimAscii.isEmpty then
+                      verifyRounds := verifyRounds + 1
+                      IO.eprintln s!"[verify] nothing changed in the workspace ({verifyRounds}/{verifyMax})"
+                      rt ← exec (.inject a ⟨2, ← put "[you have not changed any file yet. The task is to modify the workspace; make the change and then finish.]"⟩) rt
+                      rt ← exec (.run a) rt
                 if let some sb := sandbox then
                   if let some vcmd := verifyCmd then
                     if !req.handoff && !req.final && (Lung.Py.extractPython text).isNone && verifyRounds < verifyMax then

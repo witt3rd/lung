@@ -12,4 +12,5 @@ tier1 = "mise exec -- scripts/tier1.sh"
 # After a merge, the slower independent re-check runs in the background on main (AGENTS.md: a Tier 2 failure
 # on main means revert, then fix in a worktree). Its log: `wt config state logs`.
 [post-merge]
+push = "git push origin main"
 tier2 = "mise exec -- scripts/tier2.sh"
