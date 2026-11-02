@@ -276,3 +276,7 @@ Done (S8-27, CI as code): `.github/workflows/ci.yml` runs Tier 1 on every pull r
 Tier 2 on main after merge. It has never run: there is no remote yet. To activate: create `witt3rd/lung`, push `main`,
 enable "require merge queue" and the `tier1` check on `main`. (Not done by me: creating a repo and pushing are
 outward-facing actions that were never explicitly authorised.)
+Done (spec, S4-12): `Gate.lean`, the parallel/exclusive gate. `gate` groups a turn's flagged calls into batches;
+`gate_flatten` (the batches in order are exactly the calls: nothing lost, repeated or reordered, so results can
+be returned in call order) and `gate_good` (an exclusive call is always alone in its batch). Not wired: the driver
+runs at most one tool call per reply.
