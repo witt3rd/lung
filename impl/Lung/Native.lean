@@ -126,7 +126,9 @@ def parseReply (resp : String) : Except String Reply := do
       let id ← (c.getObjVal? "id").toOption.bind (·.getStr?.toOption)
       let f ← (c.getObjVal? "function").toOption
       let name ← (f.getObjVal? "name").toOption.bind (·.getStr?.toOption)
-      let args := ((f.getObjVal? "arguments").toOption.bind (·.getStr?.toOption)).getD "{}"
+      -- a tool with no parameters is called with `""` by some providers (found live): that means `{}`
+      let args0 := ((f.getObjVal? "arguments").toOption.bind (·.getStr?.toOption)).getD "{}"
+      let args := if args0.trimAscii.isEmpty then "{}" else args0
       pure ⟨id, name, args⟩
   if calls.isEmpty && content.trimAscii.isEmpty then throw "empty reply"
   let u := (j.getObjVal? "usage").toOption
@@ -180,7 +182,7 @@ def normalize (resp : String) : String := Id.run do
         | none => calls := calls.push (idx, id, name, args)
   if let some e := err then return (Json.mkObj [("stream_error", e)]).compress
   let toolCalls := Json.arr (calls.map fun (_, id, name, args) =>
-    Json.mkObj [("id", id), ("type", "function"), ("function", Json.mkObj [("name", name), ("arguments", args)])])
+    Json.mkObj [("id", id), ("type", "function"), ("function", Json.mkObj [("name", name), ("arguments", if args.trimAscii.isEmpty then "{}" else args)])])
   let msg := Json.mkObj ([("role", Json.str "assistant"), ("content", if content.isEmpty then Json.null else Json.str content)] ++
     (if calls.isEmpty then [] else [("tool_calls", toolCalls)]))
   (Json.mkObj ([("choices", Json.arr #[Json.mkObj [("message", msg), ("finish_reason", match finish with | some f => Json.str f | none => Json.null)]])] ++
@@ -220,7 +222,12 @@ def selfTest : IO UInt32 := do
   let plain := "{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}"
   let ok4 := normalize plain == plain
   let ok5 := (normalize "data: {\"error\":{\"message\":\"boom\"}}\n").startsWith "{\"stream_error\""
-  let bad := [ok1, ok2, ok3, ok4, ok5].filter (!·) |>.length
+  -- a parameterless tool call arrives with empty arguments: it means {}
+  let emptyArgs := "{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"list_asks\",\"arguments\":\"\"}}]}}]}"
+  let ok6 := match parseReply emptyArgs with | .ok r => r.calls.size == 1 && r.calls[0]!.args == "{}" | .error _ => false
+  let sseEmpty := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"list_asks\",\"arguments\":\"\"}}]}}]}\n\ndata: [DONE]\n"
+  let ok7 := match parseReply (normalize sseEmpty) with | .ok r => r.calls.size == 1 && r.calls[0]!.args == "{}" | .error _ => false
+  let bad := [ok1, ok2, ok3, ok4, ok5, ok6, ok7].filter (!·) |>.length
   IO.println s!"stream folding: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
   return if bad == 0 then 0 else 1
 
