@@ -42,3 +42,5 @@ for review; with it, `scripts/wt merge` runs Tier 1 again as the `pre-merge` hoo
 2. One worktree per task; branch names `agent/<task>` (agents) or `feat/<topic>` (people).
 3. Land only with `scripts/wt merge` (not `git merge`/`git push origin main`).
 4. A merge that touches `spec/` or `CODEOWNERS` goes through review (a PR), not `wt merge`, even with Tier 1 green.
+
+Each worktree is removed by `wt merge` after landing, or by `scripts/wt remove` when abandoned.
