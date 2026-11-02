@@ -67,10 +67,12 @@ def Action.toJson : Action → Json
 inductive Entry where
   | act (x : Action)
   | put (h : Nat) (text : String)
+  | restart (a : Nat)          -- the supervisor replaced a failed child (`Agent.restart`)
 
 def Entry.toJson : Entry → Json
   | .act x => Action.toJson x
   | .put h t => Json.mkObj [("k", "put"), ("h", h), ("t", t)]
+  | .restart a => Json.mkObj [("k", "restart"), ("a", a)]
 
 def Entry.ofJson (j : Json) : Except String Entry := do
   match (← (← j.getObjVal? "k").getStr?) with
@@ -84,6 +86,7 @@ def Entry.ofJson (j : Json) : Except String Entry := do
     pure (.act (.inject a ⟨s, ← Payload.ofJson (← j.getObjVal? "p")⟩))
   | "cancel" => pure (.act (.cancel (← (← j.getObjVal? "a").getNat?)))
   | "put" => pure (.put (← (← j.getObjVal? "h").getNat?) (← (← j.getObjVal? "t").getStr?))
+  | "restart" => pure (.restart (← (← j.getObjVal? "a").getNat?))
   | k => throw s!"unknown journal entry kind {k}"
 
 /-! ### Durable, tamper-evident framing

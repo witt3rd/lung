@@ -245,3 +245,9 @@ one, and then the rebase provably shrinks it; compaction cannot thrash on a cont
 Done (spec): authority attenuation (`attenuated`: a child needs its own allow and its parent's;
 `attenuated_le_parent`, `attenuated_le_child`) and tool-name collision as a hard error (`register`,
 `register_unique`, `register_collision`). Not wired (the driver has a fixed two-tool function).
+Done (wired, S5): the steward is a real supervisor in the driver. A child that fails with a transient provider
+failure (after its own 3 attempts) is restarted by `Agent.restart` (fresh state, exactly the budget it had left:
+`restart_conserves_budget`, `restart_wf`, `restart_fresh`), at most twice (`supervise`: `restart_bounded`); any
+other failure, or exhausted restarts, is the final report (escalated to the principal). Journaled as
+`Entry.restart`, so replay reproduces it. Live against an unreachable provider: 2 restarts, then the failure is
+reported; replay gives the same result. Remaining wiring: lease/revival across processes, spawn ledger topology.

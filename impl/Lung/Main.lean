@@ -74,6 +74,14 @@ def parseCache (resp : String) : Option (Nat × Nat) := do
   pure (pt, ct)
 
 def cap : Nat := 8
+
+/-- Supervisor restart (`Agent.restart`): replace the failed child by a fresh agent with the budget it had
+left, and clear the steward's last report. Journaled as `Entry.restart`, so replay reproduces it. -/
+def applyRestart (rt : Lung.Rt Beh) (a : Nat) : Lung.Rt Beh :=
+  match rt.st[a]? with
+  | some (.agent old) => { rt with st := (rt.st.set! a (.agent (Agent.restart old))).set! 2 (.sink none) }
+  | _ => rt
+
 def nActors : Nat := 5
 
 def initRt (limit : Nat) (bySum : Bool) : Lung.Rt Beh :=
@@ -120,6 +128,7 @@ def recover (limit : Nat) (bySum : Bool) (path : String) : IO UInt32 := do
     | .put h t =>
       if h != store.size then throw (IO.userError s!"journal: put {h} out of order")
       store := store.push t
+    | .restart a => rt := applyRestart rt a
     | .act x =>
       if x.actor ≥ nActors then throw (IO.userError "journal: actor out of range")
       rt := Lung.applyAction step topo cap rt x
@@ -136,6 +145,7 @@ def rebuild (limit : Nat) (bySum : Bool) (entries : Array Lung.Entry) : IO (Arra
     | .put h t =>
       if h != store.size then throw (IO.userError s!"journal: put {h} out of order")
       store := store.push t
+    | .restart a => rt := applyRestart rt a
     | .act x =>
       if x.actor ≥ nActors then throw (IO.userError "journal: actor out of range")
       rt := Lung.applyAction step topo cap rt x
@@ -294,130 +304,144 @@ def main (args : List String) : IO UInt32 := do
     for x in acts do rt ← exec x rt
   else
     rt ← exec (.inject 3 ⟨2, ← put ((if toolsOn then toolPreamble else "") ++ prompt)⟩) rt
-  for _ in [0:1000] do
-    -- scheduling policy (Schedule.lean): never block with ready work. Run ready actors until the
-    -- world is quiescent, then (and only then) wait on the outside world for one call.
-    let mut ready := true
-    while ready do
-      match LungSpec.readyActor nActors (rt.abs default) with
-      | some a => rt ← exec (.run a) rt
-      | none => ready := false
-    let inflight := (List.range nActors).find? fun a => (rt.llm.getD a none).isSome
-    if inflight.isNone then break
-    for a in inflight.toList do
-      match rt.llm.getD a none with
-      | none => pure ()
-      | some req =>
-        if crash && (← IO.getEnv "LUNG_CRASH") != some "tool" then
-          IO.eprintln "[crash] simulated process death with a call in flight"
-          IO.Process.exit 9
-        -- cache coherence (decision 0002): each request must extend the previous one
-        let st ← store.get
-        let extends_ := prevCtx.isPrefixOf req.context
-        IO.eprintln s!"[agent {a}] request: {req.context.length} blocks, ~{ctxSize req.context} tokens (limit {limit}), epoch {req.epoch}, extends previous: {extends_}{if req.final then " [final]" else ""}"
-        -- spec `request_extends_or_break`: a request that does not extend the last must carry a higher epoch
-        if !extends_ && !(req.epoch > prevEpoch) && prevCtx.length > 0 then
-          IO.eprintln s!"[agent {a}] SPEC VIOLATION: silent cache break"
-          return 70
-        if req.epoch > prevEpoch then breaks := breaks + 1
-        prevEpoch := req.epoch
-        prevCtx := req.context
-        -- a message arriving mid-run is buffered, never lost
-        if steerPending then
-          steerPending := false
-          rt ← exec (.inject a ⟨2, ← put (steer.getD "")⟩) rt
-          rt ← exec (.run a) rt   -- the agent takes the message into its pending buffer while the call is out
-        if let some fu := followUp then
-          if prevCtx.length ≤ 1 then
-            rt ← exec (.inject a ⟨4, ← put fu⟩) rt
+  let mut restartsUsed := 0
+  for _ in [0:8] do   -- supervision rounds: the steward may restart the failed child (bounded)
+    for _ in [0:1000] do
+      -- scheduling policy (Schedule.lean): never block with ready work. Run ready actors until the
+      -- world is quiescent, then (and only then) wait on the outside world for one call.
+      let mut ready := true
+      while ready do
+        match LungSpec.readyActor nActors (rt.abs default) with
+        | some a => rt ← exec (.run a) rt
+        | none => ready := false
+      let inflight := (List.range nActors).find? fun a => (rt.llm.getD a none).isSome
+      if inflight.isNone then break
+      for a in inflight.toList do
+        match rt.llm.getD a none with
+        | none => pure ()
+        | some req =>
+          if crash && (← IO.getEnv "LUNG_CRASH") != some "tool" then
+            IO.eprintln "[crash] simulated process death with a call in flight"
+            IO.Process.exit 9
+          -- cache coherence (decision 0002): each request must extend the previous one
+          let st ← store.get
+          let extends_ := prevCtx.isPrefixOf req.context
+          IO.eprintln s!"[agent {a}] request: {req.context.length} blocks, ~{ctxSize req.context} tokens (limit {limit}), epoch {req.epoch}, extends previous: {extends_}{if req.final then " [final]" else ""}"
+          -- spec `request_extends_or_break`: a request that does not extend the last must carry a higher epoch
+          if !extends_ && !(req.epoch > prevEpoch) && prevCtx.length > 0 then
+            IO.eprintln s!"[agent {a}] SPEC VIOLATION: silent cache break"
+            return 70
+          if req.epoch > prevEpoch then breaks := breaks + 1
+          prevEpoch := req.epoch
+          prevCtx := req.context
+          -- a message arriving mid-run is buffered, never lost
+          if steerPending then
+            steerPending := false
+            rt ← exec (.inject a ⟨2, ← put (steer.getD "")⟩) rt
+            rt ← exec (.run a) rt   -- the agent takes the message into its pending buffer while the call is out
+          if let some fu := followUp then
+            if prevCtx.length ≤ 1 then
+              rt ← exec (.inject a ⟨4, ← put fu⟩) rt
+              rt ← exec (.run a) rt
+          -- cancellation demo: a cancel arrives while the call is out
+          let cancelMode := (← IO.getEnv "LUNG_CANCEL")
+          if cancelMode.isSome && !cancelled then
+            cancelled := true
+            IO.eprintln s!"[agent {a}] cancel requested ({cancelMode.getD ""})"
+            rt ← exec (.cancel a) rt
             rt ← exec (.run a) rt
-        -- cancellation demo: a cancel arrives while the call is out
-        let cancelMode := (← IO.getEnv "LUNG_CANCEL")
-        if cancelMode.isSome && !cancelled then
-          cancelled := true
-          IO.eprintln s!"[agent {a}] cancel requested ({cancelMode.getD ""})"
-          rt ← exec (.cancel a) rt
-          rt ← exec (.run a) rt
-          if cancelMode == some "abort" then
-            IO.eprintln s!"[agent {a}] call aborted by the runtime; settled as interrupted"
-            rt ← exec (.complete a (.failed ⟨.interrupted, none⟩)) rt
+            if cancelMode == some "abort" then
+              IO.eprintln s!"[agent {a}] call aborted by the runtime; settled as interrupted"
+              rt ← exec (.complete a (.failed ⟨.interrupted, none⟩)) rt
+              continue
+          -- the spec's `issue_request_fits_or_stuck`: elision did all it could and it still does not fit
+          if ctxSize req.context > limit then
+            IO.eprintln s!"[agent {a}] request does not fit the prompt limit even after elision; not sent (overflow)"
+            rt ← exec (.complete a (.failed ⟨.overflow, none⟩)) rt
             continue
-        -- the spec's `issue_request_fits_or_stuck`: elision did all it could and it still does not fit
-        if ctxSize req.context > limit then
-          IO.eprintln s!"[agent {a}] request does not fit the prompt limit even after elision; not sent (overflow)"
-          rt ← exec (.complete a (.failed ⟨.overflow, none⟩)) rt
-          continue
-        let msgs0 : Array (String × String) := req.context.toArray.map fun
-          | .user _ (.ref h _) => ("user", st[h]!)
-          | .user _ (.failure k) => ("user", s!"[{repr k}]")
-          | .assistant (.ref h _) => ("assistant", st[h]!)
-          | .assistant (.failure k) => ("assistant", s!"[{repr k}]")
-          | .elided true => ("user", "[earlier input elided to save context; the full text is in the journal]")
-          | .elided false => ("assistant", "[earlier reply elided to save context]")
-        -- decision 0004: a handoff request appends the instruction (not part of the agent's context)
-        let msgs1 := if req.final && !req.handoff then
-            msgs0.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
-          else msgs0
-        let msgs := if req.handoff then msgs0.push ("user", if req.summary then summaryPrompt limit else handoffPrompt limit) else msgs1
-        if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
-        -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
-        if req.delayMs > 0 then
-          let j ← IO.rand 80 120
-          let ms := min (req.delayMs * j / 100) (max req.delayMs 120000)
-          IO.eprintln s!"[agent {a}] retrying after {ms} ms"
-          IO.sleep ms.toUInt32
-        IO.eprintln s!"[agent {a}] LLM call -> {model}"
-        let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) timeoutMs).toBaseIO
-        let r : Completion ← match res with
-          | .error e =>
-            let (f, msg) := Lung.classifyError (toString e)
-            IO.eprintln s!"[agent {a}] provider failure ({repr f.cls}): {msg}"
-            pure (.failed f)
-          | .ok body =>
-            match parseReply body with
+          let msgs0 : Array (String × String) := req.context.toArray.map fun
+            | .user _ (.ref h _) => ("user", st[h]!)
+            | .user _ (.failure k) => ("user", s!"[{repr k}]")
+            | .assistant (.ref h _) => ("assistant", st[h]!)
+            | .assistant (.failure k) => ("assistant", s!"[{repr k}]")
+            | .elided true => ("user", "[earlier input elided to save context; the full text is in the journal]")
+            | .elided false => ("assistant", "[earlier reply elided to save context]")
+          -- decision 0004: a handoff request appends the instruction (not part of the agent's context)
+          let msgs1 := if req.final && !req.handoff then
+              msgs0.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
+            else msgs0
+          let msgs := if req.handoff then msgs0.push ("user", if req.summary then summaryPrompt limit else handoffPrompt limit) else msgs1
+          if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
+          -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
+          if req.delayMs > 0 then
+            let j ← IO.rand 80 120
+            let ms := min (req.delayMs * j / 100) (max req.delayMs 120000)
+            IO.eprintln s!"[agent {a}] retrying after {ms} ms"
+            IO.sleep ms.toUInt32
+          IO.eprintln s!"[agent {a}] LLM call -> {model}"
+          let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) timeoutMs).toBaseIO
+          let r : Completion ← match res with
             | .error e =>
-              IO.eprintln s!"[agent {a}] bad reply: {e}"
-              pure (.failed ⟨.output, none⟩)
-            | .ok (text0, cost) => do
-              -- a handoff note is capped so it is admitted (size <= admitCap tokens)
-              let text := if req.handoff then (text0.take (min 11997 (3 * (limit / 8) - 3))).toString else text0
-              if let some (pt, ct) := parseCache body then
-                IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"
-              -- tool turn (decision 0003): the result is steered into the agent's pending buffer *before*
-              -- the reply is applied, so the context grows append-only: assistant(call), then result.
-              if toolsOn && !req.handoff && !req.final then
-                match parseToolCall text with
-                | none => pure ()
-                | some (path, page) => do
-                  let safe := !path.startsWith "/" && !((path.splitOn "/").contains "..")
-                  let file ← if safe then (do (some <$> IO.FS.readFile path).catchExceptions fun _ => pure none)
-                    else pure none
-                  let c : ToolCall := ⟨toolId, Lung.readTool, page⟩
-                  let msg := match file with
-                    | none => "[tool error: no such readable file]"
-                    | some f =>
-                      let (out, o) := Lung.runRead f c
-                      -- doom-loop guard (spec `dispatchGuarded`): the same call a 3rd time is refused
-                      let g := LungSpec.dispatchGuarded 3 (toolHist.map fun (p, n) => (Lung.readTool, n + 1000 * p.hash.toNat % 1000003))
-                        (Lung.registry 1000000) Lung.grants (fun _ => some 0)
-                        ⟨toolId, Lung.readTool, page + 1000 * path.hash.toNat % 1000003⟩
-                      match (if g.outcome == .repeated then ToolOutcome.repeated else o) with
-                      | .ok _ => out
-                      | .badArgs => "[tool error: page out of range]"
-                      | .denied => "[tool error: denied]"
-                      | .unknownTool => "[tool error: unknown tool]"
-                      | .failed => "[tool error: failed]"
-                      | .repeated => "[tool error: repeated]"
-                  toolId := toolId + 1
-                  toolHist := (path, page) :: toolHist
-                  IO.eprintln s!"[tool] read_file {path} page {page} -> {msg.length} chars"
-                  rt ← exec (.inject a ⟨2, ← put msg⟩) rt
-                  rt ← exec (.run a) rt
-                  if (← IO.getEnv "LUNG_CRASH") == some "tool" then
-                    IO.eprintln "[crash] simulated process death after the tool ran, before the reply was applied"
-                    IO.Process.exit 9
-              pure (.reply (← put text) cost)
-        unless LungSpec.quiescentB nActors (rt.abs default) do
-          throw (IO.userError "scheduling violation: blocking completion with ready work")
-        rt ← exec (.complete a r) rt
+              let (f, msg) := Lung.classifyError (toString e)
+              IO.eprintln s!"[agent {a}] provider failure ({repr f.cls}): {msg}"
+              pure (.failed f)
+            | .ok body =>
+              match parseReply body with
+              | .error e =>
+                IO.eprintln s!"[agent {a}] bad reply: {e}"
+                pure (.failed ⟨.output, none⟩)
+              | .ok (text0, cost) => do
+                -- a handoff note is capped so it is admitted (size <= admitCap tokens)
+                let text := if req.handoff then (text0.take (min 11997 (3 * (limit / 8) - 3))).toString else text0
+                if let some (pt, ct) := parseCache body then
+                  IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"
+                -- tool turn (decision 0003): the result is steered into the agent's pending buffer *before*
+                -- the reply is applied, so the context grows append-only: assistant(call), then result.
+                if toolsOn && !req.handoff && !req.final then
+                  match parseToolCall text with
+                  | none => pure ()
+                  | some (path, page) => do
+                    let safe := !path.startsWith "/" && !((path.splitOn "/").contains "..")
+                    let file ← if safe then (do (some <$> IO.FS.readFile path).catchExceptions fun _ => pure none)
+                      else pure none
+                    let c : ToolCall := ⟨toolId, Lung.readTool, page⟩
+                    let msg := match file with
+                      | none => "[tool error: no such readable file]"
+                      | some f =>
+                        let (out, o) := Lung.runRead f c
+                        -- doom-loop guard (spec `dispatchGuarded`): the same call a 3rd time is refused
+                        let g := LungSpec.dispatchGuarded 3 (toolHist.map fun (p, n) => (Lung.readTool, n + 1000 * p.hash.toNat % 1000003))
+                          (Lung.registry 1000000) Lung.grants (fun _ => some 0)
+                          ⟨toolId, Lung.readTool, page + 1000 * path.hash.toNat % 1000003⟩
+                        match (if g.outcome == .repeated then ToolOutcome.repeated else o) with
+                        | .ok _ => out
+                        | .badArgs => "[tool error: page out of range]"
+                        | .denied => "[tool error: denied]"
+                        | .unknownTool => "[tool error: unknown tool]"
+                        | .failed => "[tool error: failed]"
+                        | .repeated => "[tool error: repeated]"
+                    toolId := toolId + 1
+                    toolHist := (path, page) :: toolHist
+                    IO.eprintln s!"[tool] read_file {path} page {page} -> {msg.length} chars"
+                    rt ← exec (.inject a ⟨2, ← put msg⟩) rt
+                    rt ← exec (.run a) rt
+                    if (← IO.getEnv "LUNG_CRASH") == some "tool" then
+                      IO.eprintln "[crash] simulated process death after the tool ran, before the reply was applied"
+                      IO.Process.exit 9
+                pure (.reply (← put text) cost)
+          unless LungSpec.quiescentB nActors (rt.abs default) do
+            throw (IO.userError "scheduling violation: blocking completion with ready work")
+          rt ← exec (.complete a r) rt
+    -- the steward supervises (spec `supervise`): restart only a transient provider failure, within budget
+    match rt.st[2]! with
+    | .sink (some (.failure k)) =>
+      if LungSpec.supervise 2 restartsUsed k == .restart then
+        restartsUsed := restartsUsed + 1
+        IO.eprintln s!"[steward] child failed ({repr k}); restarting it ({restartsUsed}/2) with the budget it had left"
+        log (.restart 3)
+        rt := applyRestart rt 3
+        prevCtx := []; prevEpoch := 0   -- a fresh agent starts a new cache lineage
+        rt ← exec (.inject 3 ⟨2, ← put ((if toolsOn then toolPreamble else "") ++ prompt)⟩) rt
+      else break
+    | _ => break
   report rt (← store.get)

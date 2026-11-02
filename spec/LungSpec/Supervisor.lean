@@ -1,4 +1,5 @@
 import LungSpec.WorkItem
+import LungSpec.Agent
 /-! # Supervisor policy (docs/plan.md S5-19, S5-21)
 
 How a parent reads a child's report and decides what to do about a failure. Only a transient provider
@@ -61,6 +62,20 @@ theorem live_never_restarted (m u : Nat) (k : FailureKind) (s : WStatus) (h : s 
 state the parent can top up, everything else is a failure. -/
 theorem reply_is_success (h n : Nat) : reportEvent (.ref h n) = .succeed := rfl
 theorem budget_is_limited : reportEvent (.failure .budgetExhausted) = .exhaust := rfl
+
+/-! ### Restarting a child -/
+
+/-- The replacement for a failed child: a fresh agent with the same configuration and exactly the
+budget the old one had left (a restart never creates budget; the mandate is conserved). -/
+def Agent.restart (old : Agent) : Agent :=
+  Agent.init old.budget old.reserve old.admitCap old.limit true old.bySummary
+
+theorem restart_conserves_budget (old : Agent) : (Agent.restart old).budget = old.budget := rfl
+
+theorem restart_wf (old : Agent) : (Agent.restart old).Wf := Agent.init_wf old.budget old.reserve old.admitCap old.limit true
+
+theorem restart_fresh (old : Agent) : (Agent.restart old).ctx = [] ∧ (Agent.restart old).phase = .idle :=
+  ⟨rfl, rfl⟩
 
 /-! ### Low-budget reminder -/
 
