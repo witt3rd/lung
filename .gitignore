@@ -4,3 +4,4 @@ build/
 *.ilean
 *.o
 *.so
+*.journal

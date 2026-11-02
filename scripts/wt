@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # `wt` (worktrunk) with lung's house layout: worktrees live in ~/src/<org>/<repo>.wt/<branch> (fleet-git),
 # never as a branch checked out in the primary clone. Every lung worktree is made through this wrapper.
+# merge.commit=false: `wt merge` never auto-commits stray files (a demo journal once got committed that way); commit deliberately.
 # Usage: scripts/wt switch -c agent/<task>   |   scripts/wt list   |   scripts/wt merge   |   scripts/wt remove
 set -euo pipefail
 # runs in the caller's directory: from inside a worktree it operates on that worktree
-exec mise exec -- wt --config-set 'worktree-path="{{ repo_path }}/../{{ repo }}.wt/{{ branch | sanitize }}"' --config-set 'merge.squash=false' "$@"
+exec mise exec -- wt --config-set 'worktree-path="{{ repo_path }}/../{{ repo }}.wt/{{ branch | sanitize }}"' --config-set 'merge.squash=false' --config-set 'merge.commit=false' "$@"
