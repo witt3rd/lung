@@ -4,6 +4,7 @@ import Lung.Llm
 import Lung.Python
 import Lung.Limits
 import Lung.Redact
+import Lung.Jnl
 /-! # The interpreter (decision 0007, migration step 3)
 
 The whole driver, as it ought to be: run the proved machine (`LungSpec.System.turnCore`'s step) and answer its effects with
@@ -44,10 +45,14 @@ structure Env where
   key     : String
   cp      : Option String
   sysText : String
+  journal : Option Lung.Jnl.Journal := none     -- every input event and every stored text is recorded here first
+  crashAfter : Option Nat := none               -- test hook: die right after the n-th persisted event, before its effects
+  persisted : IO.Ref Nat
 
 def put (e : Env) (s0 : String) : IO Payload := do
   let s := Lung.redactText s0                    -- the one door into the store
   let h ← e.store.modifyGet fun a => (a.size, a.push s)
+  if let some j := e.journal then j.append (.put h s)      -- write-ahead: the text is durable before anything refers to it
   pure (.ref h (Lung.Llm.estimateTokens s))
 
 /-- Text that goes into the context is never refused for being big: past the cap its head and tail are kept and the whole is
@@ -126,15 +131,35 @@ partial def drive (p : Profile) (e : Env) (t : Turn) (q : List SEvent) (report :
   match q with
   | [] => pure t
   | ev :: rest =>
-    let (t', effs) := turnStep p t ev
+    let (t', effs) := (journaled turnCore).step p t ev
     let mut more : List SEvent := []
     for x in effs do
       match x with
       | .send _ (.ref h _) => report.set (some ((← e.store.get)[h]!))
       | .send _ (.failure k) => report.set (some s!"[failed: {repr k}]")
+      | .persist ev =>
+        -- the first effect of every step: the input is durable before any other effect of the step runs
+        if let some j := e.journal then j.append (.ev ev)
+        let n ← e.persisted.modifyGet fun n => (n + 1, n + 1)
+        if e.crashAfter == some n then
+          IO.eprintln s!"[crash] simulated process death after persisting event {n}, before its effects"
+          IO.Process.exit 9
       | .callLlm req => more := more ++ [← callModel e req]
       | .runTools b => more := more ++ (← runBatch e b)
       | _ => pure ()
     drive p e t' (rest ++ more) report
+
+/-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. -/
+def rebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Array String × List SEvent) := do
+  let some (.header hj) := entries.find? (fun | .header _ => true | _ => false) | throw "journal has no header record"
+  let some lim := (Json.parse hj).toOption.bind Lung.Limits.ofJson | throw "journal header is not a limits record"
+  let mut store : Array String := #[]
+  let mut evs : Array SEvent := #[]
+  for en in entries do
+    match en with
+    | .put h t => if h != store.size then throw s!"journal: store record {h} out of order" else store := store.push t
+    | .ev x => evs := evs.push x
+    | .header _ => pure ()
+  pure (lim, store, evs.toList)
 
 end Lung.Interp

@@ -66,3 +66,9 @@ handlers (model call, Python jail, Copilot credential, limits discovery, the sto
 expression nodes: `lung-agent` is 9% spec or refined (21.9k) against 232k unverified; `lung-core` is 24% (12.5k against 38.6k).
 Outside Lean and outside these figures: the C substrate (522 lines) and the Python guest (427 lines). 40 of the 168 spec
 definitions `lung-agent` reaches (17 of 99 for `lung-core`) are mentioned by no theorem statement: spec in name only.
+
+**Handlers, and the journal step (2026-11-02).** A port implementation is classed `handler` (exempt from the unverified ratchet)
+only when a generic conformance suite for its contract is recorded in `scripts/closure-handlers.txt`; otherwise it is unverified code
+with a label. Today only the journal (`Lung.Jnl`, `Lung.JournalIO`, suite: `lung-core --selftest`) qualifies. Adding journaling and
+recovery to `lung-core` raised its glue (the recovery code in `CoreMain`, `Interp.rebuild`) and re-based the ratchet upward, on
+purpose and in this commit; it comes down when replay-from-journal and the settle step move behind the port and the spec.

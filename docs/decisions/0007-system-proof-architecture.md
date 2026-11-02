@@ -187,3 +187,10 @@ replace, because it *is* the proof.
   compliant backend: recovery by replay reproduces the live state (`recover_eq`), a verified head pins the state (`head_pins_state`),
   and the journaled machine keeps the invariant and the spend cap. Open: the interpreter's promise that later effects wait for the
   persist acknowledgement, and settling the calls in flight at a crash over the Core.
+- **Journal in `lung-core`** (migration step 4b): `Lung.Jnl` (a `LogBackend` port with file and memory instances, a chained `Journal`
+  decorator, the event codec, the conformance suite) and the interpreter running `journaled turnCore`: the first effect of every
+  step is `persist` of its input, handled before any other effect of the step. `lung-core --recover JOURNAL` replays the machine
+  over the journal and settles what was in flight (`Turn.settleEvents`: cancel the held tool turn and fail its unanswered calls,
+  or fail the model call as `interrupted`); nothing is run again. Tested with a crash injected after the n-th persisted event
+  (`LUNG_CRASH_AFTER`). Not yet: the head signature (HMAC) over the new journal, the theorem that settling leaves nothing waiting
+  (`system.recovery-settles-in-flight-over-the-core`, open), a second backend run through the interpreter.

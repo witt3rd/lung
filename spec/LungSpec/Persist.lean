@@ -105,4 +105,15 @@ theorem journaled_inv_reach (C : Core) (p : Profile) (hp : p.Wf) {s : C.State} (
 theorem journaled_left_within_cap (C : Core) (p : Profile) (hp : p.Wf) {s : C.State} (h : Reach (journaled C) p s) :
     C.left s ≤ p.limits.spendCap := reach_left_within_cap (journaled C) p hp h
 
+/-! ## What recovery injects -/
+
+/-- Nothing may wait on a call that died with the process. Recovery cancels the turn and fails each call that never answered
+(`h`, `n` name the stored text that says so), or fails the model call that was in flight as `interrupted`: never re-issued, it
+may have been billed. The settled turn then reports, it does not continue. -/
+def Turn.settleEvents (t : Turn) (h n : Nat) : List SEvent :=
+  if t.held.isSome then
+    SEvent.cancel :: (t.batch.filter fun c => !(t.got.any (·.1.callId == c.id))).map fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n
+  else if t.agent.phase = .awaitLlm then [SEvent.llmFailed ⟨.interrupted, none⟩]
+  else []
+
 end LungSpec.System

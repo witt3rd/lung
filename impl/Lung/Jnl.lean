@@ -71,15 +71,18 @@ def SEvent.ofJson (j : Json) : Except String SEvent := do
 inductive Entry where
   | ev (e : SEvent)
   | put (h : Nat) (text : String)
+  | header (text : String)             -- the run's limits, written first (a replay needs the profile it ran under)
 
 def Entry.toJson : Entry → Json
   | .ev e => Json.mkObj [("k", "ev"), ("e", SEvent.toJson e)]
   | .put h t => Json.mkObj [("k", "put"), ("h", h), ("t", t)]
+  | .header t => Json.mkObj [("k", "meta"), ("t", t)]
 
 def Entry.ofJson (j : Json) : Except String Entry := do
   match (← (← j.getObjVal? "k").getStr?) with
   | "ev" => pure (.ev (← SEvent.ofJson (← j.getObjVal? "e")))
   | "put" => pure (.put (← (← j.getObjVal? "h").getNat?) (← (← j.getObjVal? "t").getStr?))
+  | "meta" => pure (.header (← (← j.getObjVal? "t").getStr?))
   | k => throw s!"unknown journal record kind {k}"
 
 /-! ## The raw log port -/

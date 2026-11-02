@@ -56,6 +56,10 @@ def main (args : List String) : IO UInt32 := do
   let baseFile := arg "--baseline" "scripts/closure-baseline.txt"
   let env ← importModules #[{ module := `LungSpec }, { module := `Lung }, { module := modName }] {}
   let refined ← readLines "scripts/closure-refined.txt"
+  -- a port implementation counts as a `handler` (named trust boundary, exempt from the unverified ratchet) only when a generic
+  -- conformance suite for its contract is recorded: `Module port suite`. Without a suite it is just unverified code with a label.
+  let handlerLines ← readLines "scripts/closure-handlers.txt"
+  let handlers : List String := handlerLines.filterMap fun l => match l.splitOn " " with | m :: _port :: suite :: _ => if suite.isEmpty then none else some m | _ => none
   let base ← readLines baseFile
   let reach := walk env [`main] {}
   -- Which constants do the statements of LungSpec theorems mention? A spec definition that no theorem mentions is "spec" in name only.
@@ -80,7 +84,7 @@ def main (args : List String) : IO UInt32 := do
       | "impl" =>
         if isExtern env n then "boundary" else
         let m := (env.header.moduleNames[(env.getModuleIdxFor? n).get!.toNat]!).toString
-        if refined.contains m then "refined" else "UNVERIFIED"
+        if refined.contains m then "refined" else if handlers.contains m then "handler" else "UNVERIFIED"
       | _ => "UNVERIFIED"
     counts := counts.insert cls (counts.getD cls 0 + 1)
     let size := (ci.value?.map (·.sizeWithoutSharing)).getD 0
@@ -91,11 +95,11 @@ def main (args : List String) : IO UInt32 := do
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
       perModule := perModule.insert m (perModule.getD m 0 + 1)
   IO.println "closure gate: definitions reachable from main, by class"
-  for c in ["spec", "refined", "boundary", "toolchain", "UNVERIFIED"] do
+  for c in ["spec", "refined", "handler", "boundary", "toolchain", "UNVERIFIED"] do
     IO.println s!"  {c}: {counts.getD c 0}"
   let mods := perModule.toList.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1))
   IO.println "code mass (expression nodes; a count of definitions can be moved by merging or splitting, mass cannot):"
-  for c in ["spec", "refined", "UNVERIFIED"] do
+  for c in ["spec", "refined", "handler", "UNVERIFIED"] do
     IO.println s!"  {c}: {mass.getD c 0}"
   IO.println s!"spec definitions reachable from main that no LungSpec theorem statement mentions: {uncovered.size} of {counts.getD "spec" 0} (spec in name only until a theorem constrains them)"
   for n in uncovered.toList.take 8 do IO.println s!"    {n}"

@@ -37,8 +37,9 @@ def main (args : List String) : IO UInt32 := do
   let baseL := baseTxt.splitOn "\n"
   let get (k : String) : Nat := (baseL.filterMap fun l => match l.splitOn " " with | [a, b] => if a == k then b.toNat? else none | _ => none).headD 0
   if args.contains "--write" then
-    IO.FS.writeFile baseFile s!"proved {proved}\nopen {openN}\n"
+    IO.FS.writeFile baseFile s!"proved {proved}\nopen {openN}\ntotal {total}\n"
     return 0
   if proved < get "proved" then IO.eprintln s!"ledger: proved fell from {get "proved"} to {proved}"; bad := bad + 1
-  if baseL.length > 1 && openN > get "open" then IO.eprintln s!"ledger: open rose from {get "open"} to {openN}"; bad := bad + 1
+  -- open may rise only by the claims newly written down (a discovered obligation is honest; an old one silently reopened is not)
+  if baseL.length > 1 && openN > get "open" + (total - get "total") then IO.eprintln s!"ledger: open rose from {get "open"} to {openN} with {total - get "total"} new claim(s)"; bad := bad + 1
   return if bad == 0 then 0 else 1
