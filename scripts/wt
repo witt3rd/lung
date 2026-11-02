@@ -4,4 +4,4 @@
 # Usage: scripts/wt switch -c agent/<task>   |   scripts/wt list   |   scripts/wt merge   |   scripts/wt remove
 set -euo pipefail
 cd "$(dirname "$0")/.."
-exec mise exec -- wt --config-set 'worktree-path="{{ repo_path }}/../{{ repo }}.wt/{{ branch | sanitize }}"' "$@"
+exec mise exec -- wt --config-set 'worktree-path="{{ repo_path }}/../{{ repo }}.wt/{{ branch | sanitize }}"' --config-set 'merge.squash=false' "$@"

@@ -741,7 +741,7 @@ def main (args : List String) : IO UInt32 := do
                         else do
                           let r ← sb.strike code
                           let out := r.render
-                          pure (if out.length > 12000 then (Lung.admitText 12000 0 out).1 else out)
+                          pure (if out.length > 10000 then (Lung.admitText 10000 0 out).1 else out)
                       pyHist := h :: pyHist
                       IO.eprintln s!"[python] strike ({code.length} chars) -> {msg.length} chars"
                       rt ← exec (.inject a ⟨2, ← put msg⟩) rt
@@ -844,6 +844,13 @@ def main (args : List String) : IO UInt32 := do
                     else keep := keep.push (jid, t)
                   jobs := keep
                 pure (.reply (← put text) cost)
+          -- scheduling policy (Schedule.lean): never block with ready work. Work made ready since the loop head
+          -- (a steer, a refusal sent to the steward) is run first; then the world is quiescent.
+          let mut ready2 := true
+          while ready2 do
+            match LungSpec.readyActor nActors (rt.abs default) with
+            | some b => rt ← exec (.run b) rt
+            | none => ready2 := false
           unless LungSpec.quiescentB nActors (rt.abs default) do
             throw (IO.userError "scheduling violation: blocking completion with ready work")
           rt ← exec (.complete a r) rt
