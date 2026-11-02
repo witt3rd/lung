@@ -29,6 +29,14 @@ scripts/wt remove                   # abandon one (never destructive without con
 - **Agent safety**: the lung agent works in a throwaway worktree inside a jail; the harness, not the agent, commits
   and merges (see `scripts/task`), and `spec/` is mounted read-only to it.
 
+## Agents: `scripts/task`
+`scripts/task <id> "<prompt>" [--land]` runs lung's own agent on a task: it makes the worktree with `scripts/wt`, runs
+the agent in the Python jail with the worktree as its workspace, and then the **harness** (not the agent) commits.
+The governance surface (`spec/`, `CODEOWNERS`, `AGENTS.md`, `scripts/`, `.config/`, `.github/`) is mounted read-only to the
+agent (`LUNG_JAIL_PROTECT`), so it cannot edit a spec, weaken a gate or change a hook. It may not finish until Tier 1
+passes and it changed something (`LUNG_VERIFY`, `LUNG_REQUIRE_CHANGE`). Without `--land` the commit waits on its branch
+for review; with it, `scripts/wt merge` runs Tier 1 again as the `pre-merge` hook and lands it.
+
 ## Rules
 1. Never commit on `main` in the primary clone, and never check a feature branch out there.
 2. One worktree per task; branch names `agent/<task>` (agents) or `feat/<topic>` (people).
