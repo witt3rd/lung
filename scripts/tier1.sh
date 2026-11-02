@@ -56,4 +56,7 @@ scripts/test_chief.sh
 # 11. Instructions: stacked AGENTS.md along the path tree, skills discovered along it (mock model, offline).
 scripts/test_instructions.sh
 
+# 12. Models resolved per role in one place; drift reported (mock model, offline).
+scripts/test_models.sh
+
 echo "tier1: ok"

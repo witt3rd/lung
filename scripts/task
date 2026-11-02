@@ -26,6 +26,7 @@ prompt=${2:?usage: scripts/task <task-id> "<prompt>" [--land]}
 land=${3:-}
 repo=$PWD
 target=${LUNG_TASK_REPO:-$repo}
+export LUNG_AGENT_KIND=crew     # the model comes from LUNG_MODEL_CREW (Lung.Models)
 toolchain=$(mise exec -- lean --print-prefix)
 if [ "$target" != "$repo" ] && [ "$land" = "--land" ]; then
   echo "task: --land is only for this repository; landing in $target follows its own rules" >&2; exit 2

@@ -5,6 +5,7 @@ import Lung.Admission
 import Lung.Cost
 import Lung.Breaker
 import Lung.Limits
+import Lung.Models
 import Lung.Redact
 import Lung.Copilot
 import Lung.Python
@@ -583,12 +584,17 @@ def orientation (workdir : Option String) (withSkills : Bool) : IO String := do
 
 def main (args : List String) : IO UInt32 := do
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
+  if args.head? == some "models" then
+    -- the model each kind of agent would run, and which setting decided it
+    for k in [Lung.Models.Kind.chief, .steward, .crew, .validator, .solo] do
+      IO.println s!"{k.name}: {(← Lung.Models.resolve k).describe}"
+    return 0
   if args.head? == some "limits" then
     -- print the effective limits of a run and where each came from (environment, the provider, the fallback)
-    let profL := (← IO.getEnv "LUNG_PROFILE").getD "default"
-    let cpL : Option String := if (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot" then some profL else none
+    let routeL ← Lung.Models.resolve (← Lung.Models.thisKind)
+    let cpL := routeL.copilot
     let baseL := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
-    let modelL := (← IO.getEnv "LUNG_MODEL").getD (defaultModel cpL.isSome)
+    let modelL := routeL.model
     let keyL := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
     IO.println s!"model: {modelL} ({if cpL.isSome then "github-copilot" else baseL})"
     IO.println (← Lung.resolveLimits baseL keyL modelL cpL).describe
@@ -621,11 +627,10 @@ def main (args : List String) : IO UInt32 := do
     | _ => IO.eprintln "usage: lung-agent auth login|import-pi|status   (LUNG_PROFILE selects the profile)"; return 2
   if args.head? == some "--fleet" then
     let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
-    let isCp := (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot"
-    let model := (← IO.getEnv "LUNG_MODEL").getD (defaultModel isCp)
+    let routeF ← Lung.Models.resolve (← Lung.Models.thisKind)
+    let model := routeF.model
     let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
-    let prof0 := (← IO.getEnv "LUNG_PROFILE").getD "default"
-    let cpf : Option String := if (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot" then some prof0 else none
+    let cpf := routeF.copilot
     let limF ← Lung.resolveLimits base key model cpf
     return ← fleet ((args.getD 1 "5").toNat!) (args.getD 2 "Say hello.") cpf base model key limF
   if args.head? == some "--ingress" then
@@ -653,11 +658,12 @@ def main (args : List String) : IO UInt32 := do
   let recovering := args.head? == some "--recover"
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
-  let model := (← IO.getEnv "LUNG_MODEL").getD (defaultModel ((← IO.getEnv "LUNG_PROVIDER") == some "github-copilot"))
+  let route ← Lung.Models.resolve (← Lung.Models.thisKind)
+  let model := route.model
   let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
   -- LUNG_PROVIDER=github-copilot: an OAuth credential (profile LUNG_PROFILE, default "default")
-  let profileEnv := (← IO.getEnv "LUNG_PROFILE").getD "default"
-  let cp : Option String := if (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot" then some profileEnv else none
+  let cp : Option String := route.copilot
+  IO.eprintln s!"[model] {route.describe}"
   let jenv := (← IO.getEnv "LUNG_JOURNAL").getD "lung.journal"
   let jpath := if recovering then args.getD 1 "lung.journal" else jenv
   let crash := (← IO.getEnv "LUNG_CRASH").isSome
@@ -728,6 +734,7 @@ def main (args : List String) : IO UInt32 := do
   let mut sumPrompt := 0      -- M2/M3 metrics
   let mut sumCached := 0
   let mut llmCalls := 0
+  let mut modelDrift := 0     -- calls the provider served with a different model than configured
   if recovering then
     -- settle every call the crash left in flight (journaled, so recovery is replayable)
     let acts := LungSpec.settleActions nActors (rt.abs default)
@@ -904,6 +911,11 @@ def main (args : List String) : IO UInt32 := do
                 let text := if req.handoff then (text0.take (3 * (lim.window / 8) - 3)).toString else text0
                 -- native tool calls count only on an ordinary turn (never on the final or a compaction call)
                 -- a reply the provider cut off (finish_reason `length`) runs nothing (spec `truncated_runs_nothing`)
+                -- drift: the model the provider says it served against the one configured (rung-fleet props 9.1)
+                if let some served := Lung.Native.servedModel body then
+                  unless Lung.Models.sameModel model served do
+                    modelDrift := modelDrift + 1
+                    IO.eprintln s!"[drift] configured {model}, the provider served {served}"
                 let cutOff := Lung.Native.finishReason body == some "length" && !req.handoff && !req.final
                 let calls := if req.handoff || req.final || cutOff then #[] else calls0
                 if cutOff then
@@ -1120,5 +1132,5 @@ def main (args : List String) : IO UInt32 := do
         rt ← exec (.inject 3 ⟨2, ← putEx prompt⟩) rt
       else break
     | _ => break
-  IO.eprintln s!"[metrics] model calls {llmCalls}, prompt tokens {sumPrompt}, cached {sumCached} ({if sumPrompt > 0 then sumCached * 100 / sumPrompt else 0}%), explicit cache breaks {breaks}, store {(← store.get).size} records"
+  IO.eprintln s!"[metrics] model calls {llmCalls}, prompt tokens {sumPrompt}, cached {sumCached} ({if sumPrompt > 0 then sumCached * 100 / sumPrompt else 0}%), explicit cache breaks {breaks}, model drift {modelDrift}, store {(← store.get).size} records"
   report rt (← store.get)

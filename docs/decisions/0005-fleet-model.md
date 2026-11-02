@@ -113,3 +113,16 @@ Still open: `steer_task` to a running member (needs an inbox for members), keyed
 - Not done: closing the GitHub issue itself (a note is written; the principal or charter owner closes), the away state,
   `steer_task`, model per role, and a chief process that stays up between principal messages (today a chief run ends when its
   asks are settled or held; a held ask resumes in the next run, from the record).
+
+## Per-role models and the drift check (props 9, 9.1)
+`Lung/Models.lean`: the model each kind of agent runs is resolved in one place. Precedence, most specific first:
+`LUNG_MODEL_<KIND>` (chief, steward, crew, validator), then `LUNG_MODEL`, then the house default for the route (Copilot
+`claude-sonnet-5.5`, else OpenRouter `deepseek/deepseek-v4.1-flash-1017`). A spec may name its provider
+(`copilot:claude-sonnet-5.5`, `openrouter:deepseek/...`), so the validator can run on a different provider than the coder, which is
+the point: a validator that shares the coder's model shares its blind spots. Members inherit the environment, so one set of
+variables configures the whole tree and each process resolves only its own kind (the scripts set `LUNG_AGENT_KIND`; a
+chief or steward is `LUNG_ROLE`). `lung-agent models` prints the resolution for every kind and what decided it.
+**Drift:** after each call the model the provider says it served is compared with the configured one (aliases such as `~x-latest`
+resolve to dated ids, so the comparison drops `~`/`-latest` and accepts a prefix); a mismatch prints `[drift]` and is counted in
+the run's `[metrics]` line. Not done: making drift a hard failure (`LUNG_MODEL_STRICT`), and props 6.3 (no model downgrade
+without the principal's authority; it needs a ranking of models, which is a policy decision).

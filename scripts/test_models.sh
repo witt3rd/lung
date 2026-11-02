@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Offline test: which model each kind of agent runs is resolved in one place (per-role override > fleet default > house default,
+# provider by prefix), and a provider that serves a different model than configured is reported as drift (mock model).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bin=.lake/build/bin/lung-agent
+models() { env -u LUNG_PROVIDER -u LUNG_MODEL -u LUNG_MODEL_CHIEF -u LUNG_MODEL_STEWARD -u LUNG_MODEL_CREW -u LUNG_MODEL_VALIDATOR "$@" "$bin" models; }
+out=$(models)
+echo "$out" | grep -q "^validator: deepseek/deepseek-v4.1-flash-1017 via openrouter (from the house default)" || { echo "tier1: house default wrong: $out" >&2; exit 1; }
+out=$(models LUNG_PROVIDER=github-copilot)
+echo "$out" | grep -q "^crew: claude-sonnet-5.5 via github-copilot (from the house default)" || { echo "tier1: copilot default wrong: $out" >&2; exit 1; }
+out=$(models LUNG_PROVIDER=github-copilot LUNG_MODEL=claude-z LUNG_MODEL_VALIDATOR=openrouter:deepseek/y LUNG_MODEL_CHIEF=copilot:claude-c)
+echo "$out" | grep -q "^validator: deepseek/y via openrouter (from LUNG_MODEL_VALIDATOR)" || { echo "tier1: per-role override wrong: $out" >&2; exit 1; }
+echo "$out" | grep -q "^crew: claude-z via github-copilot (from LUNG_MODEL)" || { echo "tier1: fleet default wrong: $out" >&2; exit 1; }
+echo "$out" | grep -q "^chief: claude-c via github-copilot (from LUNG_MODEL_CHIEF)" || { echo "tier1: chief override wrong: $out" >&2; exit 1; }
+# drift: the provider answers with a different model
+T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
+run() {  # $1 = served model, $2 = out file
+  port=$((24000 + RANDOM % 1000))
+  MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "{\"replies\": [\"ok\"], \"served_model\": \"$1\"}" & srv=$!
+  sleep 1
+  LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=configured-model LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
+    timeout 60 "$bin" "Hi." > "$2" 2>&1 || true
+  kill $srv 2>/dev/null || true
+}
+run configured-model "$T/same"; run some-other-model "$T/diff"
+grep -q "\[drift\]" "$T/same" && { echo "tier1: false drift report" >&2; exit 1; }
+grep -q "\[drift\] configured configured-model, the provider served some-other-model" "$T/diff" && grep -q "model drift 1" "$T/diff" \
+  || { echo "tier1: drift not reported" >&2; cat "$T/diff" >&2; exit 1; }
+echo "models: per-role resolution and drift reporting: ok"

@@ -49,19 +49,19 @@ class H(BaseHTTPRequestHandler):
             if calls:
                 for k, c in enumerate(calls):
                     first = {"index": k, "id": c["id"], "type": "function", "function": {"name": c["function"]["name"], "arguments": ""}}
-                    self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"tool_calls": [first]}}]}) + "\n\n").encode())
+                    self.wfile.write(("data: " + json.dumps({"model": script.get("served_model", "mock"), "choices": [{"delta": {"tool_calls": [first]}}]}) + "\n\n").encode())
                     a = c["function"]["arguments"]
                     for i in range(0, len(a), 7):
                         part = {"index": k, "function": {"arguments": a[i:i+7]}}
                         self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"tool_calls": [part]}}]}) + "\n\n").encode())
             for i in range(0, len(text), piece):
-                self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": text[i:i+piece]}}]}) + "\n\n").encode())
+                self.wfile.write(("data: " + json.dumps({"model": script.get("served_model", "mock"), "choices": [{"delta": {"content": text[i:i+piece]}}]}) + "\n\n").encode())
             self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": fr}]}) + "\n\n").encode())
             self.wfile.write(("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": len(text)//3, "total_tokens": len(raw)//3 + len(text)//3}}) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n"); return
         msg = {"role": "assistant", "content": text or None}
         if calls: msg["tool_calls"] = calls
-        out = json.dumps({"choices": [{"message": msg}],
+        out = json.dumps({"model": script.get("served_model", "mock"), "choices": [{"message": msg}],
                           "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": 5, "total_tokens": len(raw)//3 + 5}}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
 

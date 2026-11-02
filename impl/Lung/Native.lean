@@ -153,6 +153,7 @@ def normalize (resp : String) : String := Id.run do
   let mut finish : Option String := none
   let mut usage : Option Json := none
   let mut err : Option String := none
+  let mut served : Option String := none
   for line in resp.splitOn "\n" do
     let l := line.trimAscii.toString
     unless l.startsWith "data:" do continue
@@ -160,6 +161,7 @@ def normalize (resp : String) : String := Id.run do
     if payload == "[DONE]" || payload.isEmpty then continue
     let some j := (Json.parse payload).toOption | continue
     if let some e := (j.getObjVal? "error").toOption then err := some e.compress
+    if served.isNone then served := (j.getObjVal? "model").toOption.bind (·.getStr?.toOption)
     if let some u := (j.getObjVal? "usage").toOption then
       if u != Json.null then usage := some u
     let some ch := ((j.getObjVal? "choices").toOption.bind (·.getArr?.toOption)).bind (·[0]?) | continue
@@ -182,7 +184,13 @@ def normalize (resp : String) : String := Id.run do
   let msg := Json.mkObj ([("role", Json.str "assistant"), ("content", if content.isEmpty then Json.null else Json.str content)] ++
     (if calls.isEmpty then [] else [("tool_calls", toolCalls)]))
   (Json.mkObj ([("choices", Json.arr #[Json.mkObj [("message", msg), ("finish_reason", match finish with | some f => Json.str f | none => Json.null)]])] ++
-    (match usage with | some u => [("usage", u)] | none => []))).compress
+    (match usage with | some u => [("usage", u)] | none => []) ++
+    (match served with | some m => [("model", Json.str m)] | none => []))).compress
+
+/-- The model the provider says it served. -/
+def servedModel (resp : String) : Option String := do
+  let j ← (Json.parse resp).toOption
+  (j.getObjVal? "model").toOption.bind (·.getStr?.toOption)
 
 /-- The provider's finish reason (`length` means the reply was cut off). -/
 def finishReason (resp : String) : Option String := do

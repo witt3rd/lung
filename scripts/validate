@@ -18,7 +18,8 @@ work=$(git worktree list --porcelain | awk -v b="refs/heads/agent/$id" '$1=="wor
 prompt="You are a validator. You did NOT write this change and you cannot modify anything (the workspace is read-only). Judge whether the change in this worktree meets the criterion below. See what changed with sh('git diff main...HEAD') and sh('git log --oneline main..HEAD'), read the changed files, and check the claim against the code. The harness already ran the project's gate (Tier 1) on this commit. Be strict: if the criterion is not clearly met, it fails. Criterion (done when): ${doneWhen}
 
 Finish with your findings in a few lines, and make the very last line exactly 'VERDICT: PASS' or 'VERDICT: FAIL: <one-line reason>'."
-[ -n "${LUNG_VALIDATOR_MODEL:-}" ] && export LUNG_MODEL="$LUNG_VALIDATOR_MODEL"
+export LUNG_AGENT_KIND=validator    # the model comes from LUNG_MODEL_VALIDATOR (Lung.Models); LUNG_VALIDATOR_MODEL is the old name
+[ -n "${LUNG_VALIDATOR_MODEL:-}" ] && export LUNG_MODEL_VALIDATOR="${LUNG_MODEL_VALIDATOR:-$LUNG_VALIDATOR_MODEL}"
 LUNG_REQUIRE_PATTERN='VERDICT:' LUNG_VERIFY_ROUNDS=4 LUNG_PYTHON=1 LUNG_WORKDIR="$work" LUNG_JAIL_WORK_RO=1 LUNG_JAIL_RO="$toolchain" LUNG_JAIL_PATH="$toolchain/bin" \
 LUNG_BUDGET="${LUNG_BUDGET:-300000}" LUNG_JOURNAL="${LUNG_TASK_JOURNALS:-/tmp}/validate-$id.journal" \
   doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "$prompt"
