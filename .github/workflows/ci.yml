@@ -1,0 +1,30 @@
+# Tier 1 gates every pull request and the merge queue; Tier 2 runs on main after merge
+# (AGENTS.md; trunk-based development: ~/donald-azkg/trunk-based-dev.md).
+name: ci
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tier1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2        # installs the Lean toolchain pinned in mise.toml
+      - run: mise exec -- scripts/tier1.sh
+  tier2:
+    if: github.event_name == 'push'
+    needs: tier1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: mise exec -- scripts/tier2.sh

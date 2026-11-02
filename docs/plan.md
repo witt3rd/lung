@@ -272,3 +272,7 @@ alongside the socket (`Lung.Cancel.new/fire/close`); firing it fails the call as
 `LUNG_CANCEL=real:MS` runs the call on its own thread and cancels it MS into the call: the aborted call returns in
 ~0.3 s instead of the full completion, the agent ends `interrupted` (existing proofs), replay agrees. The one stage
 it cannot interrupt is the blocking `getaddrinfo`. Still simulated: tool abort (tools are in-process reads).
+Done (S8-27, CI as code): `.github/workflows/ci.yml` runs Tier 1 on every pull request and in the merge queue and
+Tier 2 on main after merge. It has never run: there is no remote yet. To activate: create `witt3rd/lung`, push `main`,
+enable "require merge queue" and the `tier1` check on `main`. (Not done by me: creating a repo and pushing are
+outward-facing actions that were never explicitly authorised.)
