@@ -28,9 +28,11 @@ Until a remote exists, `main` is local: land by fast-forward only after Tier 1 p
 - Check a build succeeded (`&&`, not `;`) before running what it built, and read the first minute of output, not the last.
 - A guard that exists only as a theorem does not count until the runtime enforces it at the process boundary and Tier 1 checks it.
 
-## Two invariants (docs/decisions/0006-one-core.md)
+## Three invariants (docs/decisions/0006-one-core.md, 0007)
 1. **Lean and formal verification are at the core of everything.** Behaviour lands as a spec and proofs first; driver code is for I/O, not policy.
 2. **One agent core.** There are no distinct kinds of agent: every agent has the full capability set (context management, parallel tool calling, long-term memory, inbox and queues, journals, recovery, quotas and limits). A role is a **profile** (data), never a code path. **No new role-specific code in the driver.**
+
+3. **Everything outside the core is a port** (docs/decisions/0007 §11): a contract in the spec, at least one implementation, a conformance suite; theorems are generic over every compliant implementation; the core names no concrete backend (journal, model provider, tool executor, memory, transport, signer, credentials, ...).
 
 ## Defensive coding
 - Every commit builds with zero warnings and passes Tier 1.

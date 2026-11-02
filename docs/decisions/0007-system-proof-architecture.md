@@ -145,3 +145,40 @@ are an order of magnitude or more below these (the mock swarm measured about 500
   with three calls, two run as a batch, the unknown tool refused by the machine, results paired in call order. It has no journal,
   steering, compaction wiring beyond the step's own, fleet verbs or chief verbs yet; `lung-agent` is unchanged. The model-call
   plumbing was moved out of `Main.lean` into `Lung.Llm`.
+
+## 11. Ports: everything outside the core is open to any compliant implementation (captain, 2026-11-02)
+The principle is dependency injection, stated so that proofs survive it: **every effect handler and every strategy is a port. A
+port is a contract in the spec, at least one implementation, and a conformance suite. Theorems are generic over every compliant
+implementation** (`∀ H, Compliant H → system_safe`), and the core names no concrete backend. A new backend is added by
+satisfying the contract, never by editing the core. Cost: none at run time when the implementation is chosen at build time (Lean
+resolves the instance statically); a launch-time choice is a tagged union at the edge, outside the hot path.
+
+How a port is made:
+1. **Contract** (`LungSpec`): a structure of laws, like `HandlerSpec` today (`llm_completes`, `tools_paired`). The laws are what the
+   proofs may assume, and nothing more.
+2. **Implementations**: named, selected by a profile or a launch setting, each listed in `docs/trust-boundary.md` with the contract
+   it claims.
+3. **Conformance suite**: one generic test per port, run in Tier 1 against *every* implementation including the mock; an
+   implementation that has a proof instead (a pure Lean one) carries the theorem, not the test.
+
+| Port (effect) | Contract, in one line | Implementations (today, then open) |
+|---|---|---|
+| `callLlm` | one completion or a typed failure per call; a real abort; usage reported | chat-completions over HTTP/TLS (OpenRouter, Copilot); mock; local inference |
+| `runTools` | one answer per call by id; excerpted to the cap; isolation as profiled | bwrap Python jail; none; microVM; remote executor |
+| `persist` / journal | total order; durable before ack; binding head; single writer with fencing | file + HMAC (today); SQLite WAL; replicated log; head anchored on a ledger |
+| store | content-addressed texts out of line; redacted at the one door | in-memory; file; object store |
+| `memory` | typed reads and writes; results journaled for deterministic replay | Prospecta; none |
+| `timer` / clock | an event no earlier than asked | monotonic clock; simulated clock (tests) |
+| `send` / `commission` | delivery idempotent by correlation id; transport-agnostic | in-process; process; stdio over SSH; scheduler |
+| signer / anchor | the head binds the prefix; verification fails closed | HMAC key; hardware key; ledger anchor |
+| credentials | a secret by name, never in a record | environment; doppler; OS keychain |
+| ingress | an arrival is an event, stamped with its channel role | inbox directory; HTTP gateway; chat channel |
+| observer | read-only projection of the journal | gateway; metrics; logs |
+| ledger (work tracker) | an external reference, never state | file; GitHub issues |
+
+**Strategies inside the core are open too**, where they are laws rather than I/O: the compaction strategy (handoff or summary), the
+scheduling policy (`Schedule`), the tool policy (profile rules), the model resolver. Each is a parameter with the laws the proofs
+use, and a `Core` instance is parametric in them (as `agentCore continues` already is).
+
+What stays closed: the machine's own transition function and its laws. That is the one thing a compliant implementation may not
+replace, because it *is* the proof.
