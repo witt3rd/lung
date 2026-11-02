@@ -230,3 +230,9 @@ agent step, topology and scheduler against an instant mock model, all agents rep
 memory grows ~460-550 bytes per agent including each agent's context (about eight blocks after three rounds).
 Caveats: the mock does no I/O (so this measures the actor/agent core, not HTTP), contexts hold handles not text,
 the journal is off, and the array runtime is not yet the allocation-free ring mailbox.
+Done (S8-27, mostly): Tier 2 gate, `scripts/tier2.sh`: Tier 1; `leanchecker --fresh` over LungSpec and Lung;
+the axiom gate (`scripts/AxiomGate.lean`: 2,318 constants, only propext/Classical.choice/Quot.sound); and an
+independent external kernel, nanoda, over the `leanexport` of both libraries (69,372 declarations, no
+errors). Correction: `leanexport`, `leanchecker`, `nanoda_bin` and `lean4lean` ARE in the toolchain (the earlier
+note that lean4export was missing was wrong). Still to do: the C-substrate symbol gate, the FBIP / zero-alloc
+check, CI and the merge queue, pushing the repo.
