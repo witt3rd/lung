@@ -344,3 +344,11 @@ cancelled, then only escalated (`healthy_untouched`, `action_needs_stall`, `esca
 1,000 mock agents, every fifth hung; the hung 200 were each steered twice then cancelled and ended `interrupted`, the 800
 healthy ones untouched (virtual clock). Not wired: no real clock event in the driver (the tick is simulated), and progress
 is approximated by context length; a real watchdog actor with a model to judge "drift" is the next step.
+Done (super-agent item 5, spec + demo): `Speculation.lean`. A speculative run uses only reversible effects
+(`spec_never_irreversible`), is paid from a separate budget that is never overdrawn (`spec_never_overdrawn`,
+`spec_admit_within_budget`), and discarding it restores the world exactly (`discard_restores`,
+`discarded_leaves_no_trace`). `lung-agent --speculate N` (Tier 1) runs the real functions over 900 runs: 200 delivered, 400
+discarded with the world unchanged, 300 refused for budget, 100 irreversible attempts refused, 0 violations. Limitation: `Rev`
+demands an exact inverse for every state, which counters and toggles have but a file write does not; real speculative tools
+must be expressed as writes into a scratch area the discard removes. Not wired into a live agent (needs speculative workers
+triggered by ingress events).

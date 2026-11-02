@@ -439,6 +439,43 @@ def watchdogDemo (n : Nat) : IO UInt32 := do
   IO.println s!"  steers {steers}, cancels {cancels}, escalations {escal}; stall limit {stallMs} ms, ticks every {period} ms (virtual time)"
   return if finished + ended == n then 0 else 1
 
+/-- `--speculate N`: N speculative runs against a counter world, each a few reversible effects (add d / subtract d),
+paid from a speculation budget; a third are delivered, the rest discarded. Checks the spec's guarantees on the real
+functions: a discarded run leaves the world exactly as it was, nothing irreversible is admitted, the budget is never
+overdrawn. -/
+def speculateDemo (n : Nat) : IO UInt32 := do
+  let mkRev (d : Int) : LungSpec.Rev Int :=
+    { run := (· + d), undo := (· - d), inv := by intro s; omega }
+  let mut world : Int := 1000
+  let mut budget := n * 2           -- room for about two thirds of the runs
+  let mut delivered := 0
+  let mut discarded := 0
+  let mut refusedBudget := 0
+  let mut refusedIrrev := 0
+  let mut bad := 0
+  for i in [0:n] do
+    let es : List (LungSpec.Rev Int) := [mkRev (i + 1), mkRev (-3), mkRev 7]
+    -- every ninth run tries an irreversible step: it must be refused outright
+    if i % 9 == 8 then
+      match LungSpec.specAdmit .irreversible budget 1 with
+      | none => refusedIrrev := refusedIrrev + 1
+      | some _ => bad := bad + 1
+    match LungSpec.specAdmit .reversible budget 3 with
+    | none => refusedBudget := refusedBudget + 1
+    | some b' =>
+      budget := b'
+      if i % 3 == 0 then
+        world := LungSpec.settleSpec es world .delivered
+        delivered := delivered + 1
+      else
+        let before := world
+        world := LungSpec.settleSpec es world .discarded
+        if world != before then bad := bad + 1
+        discarded := discarded + 1
+  IO.println s!"speculation: {n} runs: {delivered} delivered, {discarded} discarded, {refusedBudget} refused for budget, {refusedIrrev} irreversible attempts refused"
+  IO.println s!"  budget left {budget} (never overdrawn); violations of the spec's guarantees: {bad}"
+  return if bad == 0 then 0 else 1
+
 def main (args : List String) : IO UInt32 := do
   let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
   let maxTokens := ((← IO.getEnv "LUNG_MAX_TOKENS").bind String.toNat?).getD 4096   -- reasoning models spend output tokens thinking; 1024 gave empty replies
@@ -467,6 +504,8 @@ def main (args : List String) : IO UInt32 := do
     return ← ingressDemo ((args.getD 1 "100000").toNat!)
   if args.head? == some "--watchdog" then
     return ← watchdogDemo ((args.getD 1 "1000").toNat!)
+  if args.head? == some "--speculate" then
+    return ← speculateDemo ((args.getD 1 "1000").toNat!)
   if args.head? == some "--swarm" then
     return ← swarm ((args.getD 1 "1000").toNat!) ((args.getD 2 "1").toNat!)
   if args.head? == some "--selftest" then

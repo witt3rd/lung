@@ -24,5 +24,6 @@ lake build Lung LungSpec lung-agent skeleton
 # 5. Behavioural smoke of the fleet pieces: the watchdog ends hung agents, ingress routing is total.
 .lake/build/bin/lung-agent --watchdog 1000
 .lake/build/bin/lung-agent --ingress 100000
+.lake/build/bin/lung-agent --speculate 900
 
 echo "tier1: ok"
