@@ -115,3 +115,9 @@ the spec's `dispatch`; denied, unknown-tool and past-the-end calls have no effec
 the pure decision says ok). Open: the model-facing protocol (how a reply names a call; `continues` is still
 a stub, and needs payload content, so the tool actor parses it), the tool actor in the live loop, recovery
 settle for a crashed tool actor, effect typing, doom-loop requirement.
+Done: tools in the live loop with no spec change. The driver (steward + tool proxy) executes a call named
+on the first line of a reply (`TOOL read_file PATH N`) and steers the result into the agent's pending
+buffer before applying the reply; the agent's existing append-only merge puts assistant(call) then
+result in the context, and the token budget bounds the loop. Verified live (two requests, second extends
+the first, answer correct) and by replay. Limits: result is a user-role block; paths confined to relative
+non-`..`; one tool; no recovery settle for a crash between tool run and reply yet.

@@ -72,6 +72,16 @@ def initRt (limit : Nat) : Lung.Rt Beh :=
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none, cancel := Array.replicate nActors false }
 
+/-- The one tool-call syntax the model is taught: a reply whose first line is `TOOL read_file PATH PAGE`. -/
+def parseToolCall (text : String) : Option (String × Nat) :=
+  match (text.trimAscii.toString.splitOn "\n").head?.map (fun l => l.trimAscii.toString.splitOn " ") with
+  | some ["TOOL", "read_file", path, page] => page.toNat?.map (path, ·)
+  | _ => none
+
+def toolPreamble : String :=
+  "You may read files. To read page N (0-based) of a file, reply with exactly one line: TOOL read_file PATH N . " ++
+  "You will receive that page (2000 characters) with its page count. When you have what you need, answer in plain text without any TOOL line.\n\n"
+
 def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
   match rt.st[2]! with
   | .sink (some (.ref rid _)) => do IO.println s!"report from agent: {store[rid]!}"; return 0
@@ -194,6 +204,8 @@ def main (args : List String) : IO UInt32 := do
   let followUp := (← IO.getEnv "LUNG_FOLLOWUP")   -- sent by sibling 4: a follow-up, not a steer
   let mut prevCtx : List Block := []
   let mut prevEpoch : Nat := 0
+  let toolsOn := (← IO.getEnv "LUNG_TOOLS").isSome
+  let mut toolId := 0
   let mut breaks : Nat := 0   -- explicit cache breaks (epoch bumps) this run
   if recovering then
     -- settle every call the crash left in flight (journaled, so recovery is replayable)
@@ -201,7 +213,7 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln s!"[recover] {acts.length} in-flight call(s) settled as interrupted"
     for x in acts do rt ← exec x rt
   else
-    rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
+    rt ← exec (.inject 3 ⟨2, ← put ((if toolsOn then toolPreamble else "") ++ prompt)⟩) rt
   for _ in [0:1000] do
     -- scheduling policy (Schedule.lean): never block with ready work. Run ready actors until the
     -- world is quiescent, then (and only then) wait on the outside world for one call.
@@ -283,6 +295,30 @@ def main (args : List String) : IO UInt32 := do
             | .ok (text, cost) => do
               if let some (pt, ct) := parseCache body then
                 IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"
+              -- tool turn (decision 0003): the result is steered into the agent's pending buffer *before*
+              -- the reply is applied, so the context grows append-only: assistant(call), then result.
+              if toolsOn then
+                match parseToolCall text with
+                | none => pure ()
+                | some (path, page) => do
+                  let safe := !path.startsWith "/" && !((path.splitOn "/").contains "..")
+                  let file ← if safe then (do (some <$> IO.FS.readFile path).catchExceptions fun _ => pure none)
+                    else pure none
+                  let c : ToolCall := ⟨toolId, Lung.readTool, page⟩
+                  let msg := match file with
+                    | none => "[tool error: no such readable file]"
+                    | some f =>
+                      let (out, o) := Lung.runRead f c
+                      match o with
+                      | .ok _ => out
+                      | .badArgs => "[tool error: page out of range]"
+                      | .denied => "[tool error: denied]"
+                      | .unknownTool => "[tool error: unknown tool]"
+                      | .failed => "[tool error: failed]"
+                  toolId := toolId + 1
+                  IO.eprintln s!"[tool] read_file {path} page {page} -> {msg.length} chars"
+                  rt ← exec (.inject a ⟨2, ← put msg⟩) rt
+                  rt ← exec (.run a) rt
               pure (.reply (← put text) cost)
         unless LungSpec.quiescentB nActors (rt.abs default) do
           throw (IO.userError "scheduling violation: blocking completion with ready work")
