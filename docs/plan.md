@@ -222,3 +222,11 @@ responses.
 Done (S7-26, partly): the provider-error classification table is tested against 19 recorded substrate errors
 (`impl/Lung/ClassifyTest.lean`, `lung-agent --selftest`, run by Tier 1). The errors are authored to match what the
 substrate emits, not captured wire traffic; capturing real responses into the table is still to do.
+
+## S8 progress
+Done: mock-LLM swarm (`lung-agent --swarm N ROUNDS`, smoke-tested in Tier 1 at 20,000 agents). The real verified
+agent step, topology and scheduler against an instant mock model, all agents reporting to one steward:
+1,000,000 agents x 3 rounds = 3,000,000 model calls in 2.0 s (~1.5M calls/s, single thread), all finished;
+memory grows ~460-550 bytes per agent including each agent's context (about eight blocks after three rounds).
+Caveats: the mock does no I/O (so this measures the actor/agent core, not HTTP), contexts hold handles not text,
+the journal is off, and the array runtime is not yet the allocation-free ring mailbox.

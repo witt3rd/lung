@@ -175,10 +175,63 @@ def toolDemo (file : String) : IO UInt32 := do
   try_ "nonexistent tool  " ⟨5, 99, 0⟩
   return 0
 
+/-- `--swarm N [ROUNDS]`: N agents (the real verified step) against a mock LLM that answers instantly,
+each doing ROUNDS model calls, all reporting to one steward. Reports wall time and memory per agent. -/
+def readRssKb : IO Nat := do
+  let t ← IO.FS.readFile "/proc/self/status"
+  for l in t.splitOn "\n" do
+    if l.startsWith "VmRSS:" then
+      return ((l.drop 6).toString.trimAscii.toString.splitOn " ").head!.toNat!
+  return 0
+
+def swarm (n rounds : Nat) : IO UInt32 := do
+  let total := n + 3
+  let topoN : Topology :=
+    { role := fun a => if a = 0 then some .principal else if a = 1 then some .chief else if a = 2 then some .steward else some .crew
+      parent := fun a => if a = 1 then some 0 else if a = 2 then some 1 else if 3 ≤ a then some 2 else none }
+  let capN := 8
+  -- a steer after each reply keeps an agent going: it stops after ROUNDS replies
+  let mk : Beh := .agent (Agent.init 100000000 1000 4000 1000000000)
+  let mut rt : Lung.Rt Beh :=
+    { st := #[.sink none, .sink none, .sink none] ++ Array.replicate n mk,
+      mail := Array.replicate total [], sys := Array.replicate total [],
+      llm := Array.replicate total none, cancel := Array.replicate total false }
+  let rss0 ← readRssKb
+  let t0 ← IO.monoMsNow
+  let mut calls := 0
+  let ex (x : Action) (rt : Lung.Rt Beh) : Lung.Rt Beh := Lung.applyAction step topoN capN rt x
+  -- commission everyone (a sibling steer round trip per extra round is modelled as follow-up input)
+  for i in [0:n] do
+    let a := 3 + i
+    rt := ex (.inject a ⟨2, .ref 0 20⟩) rt
+    rt := ex (.run a) rt
+  for r in [0:rounds] do
+    for i in [0:n] do
+      let a := 3 + i
+      if (rt.llm.getD a none).isSome then
+        calls := calls + 1
+        -- more rounds: steer one more input while the call is out, so the agent continues after the reply
+        if r + 1 < rounds then
+          rt := ex (.inject a ⟨2, .ref 0 20⟩) rt
+          rt := ex (.run a) rt
+        rt := ex (.complete a (.reply (.ref 0 10) 50)) rt
+        rt := ex (.run a) rt
+        rt := ex (.run 2) rt      -- the steward drains its mailbox
+  let t1 ← IO.monoMsNow
+  let rss1 ← readRssKb
+  let done := (List.range n).countP fun i => match rt.st[3 + i]! with
+    | .agent a => a.phase == .done | _ => false
+  IO.println s!"swarm: {n} agents, {rounds} round(s): {done} finished, {calls} model calls"
+  IO.println s!"time: {t1 - t0} ms ({if t1 > t0 then calls * 1000 / (t1 - t0) else 0} calls/s)"
+  IO.println s!"memory: {rss1 - rss0} KB for state ({if n > 0 then (rss1 - rss0) * 1024 / n else 0} bytes/agent, incl. contexts)"
+  return if done == n then 0 else 1
+
 def main (args : List String) : IO UInt32 := do
   let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
   let maxTokens := ((← IO.getEnv "LUNG_MAX_TOKENS").bind String.toNat?).getD 4096   -- reasoning models spend output tokens thinking; 1024 gave empty replies
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
+  if args.head? == some "--swarm" then
+    return ← swarm ((args.getD 1 "1000").toNat!) ((args.getD 2 "1").toNat!)
   if args.head? == some "--selftest" then
     return ← Lung.runClassifyTests
   if args.head? == some "--redact" then

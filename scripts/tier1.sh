@@ -18,4 +18,7 @@ lake build Lung LungSpec lung-agent skeleton
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-agent --selftest
 
+# 4. Scale smoke: 20,000 real agents against a mock LLM must all finish.
+.lake/build/bin/lung-agent --swarm 20000 3
+
 echo "tier1: ok"
