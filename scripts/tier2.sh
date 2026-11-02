@@ -6,7 +6,9 @@
 #  3. The axiom gate: every LungSpec constant depends only on propext, Classical.choice, Quot.sound.
 #  4. An independent external checker (nanoda) over the exported proof of LungSpec and its dependencies.
 #  5. The C substrate symbol gate: no unbounded/unsafe libc symbol (scripts/symbols.deny) in the objects.
-# Not done yet: the FBIP / zero-allocation check of the hot path.
+#  6. The allocation ratchet (scripts/alloc_ratchet.py): the allocation sites in the compiled C of the hot path may not increase.
+#     (It is a ratchet, not a proof of zero allocation: the array runtime still allocates, and the target is 0.)
+# Not done yet: a zero-allocation proof; the ring mailbox that would reach it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 LEAN_PREFIX=$(lean --print-prefix)
@@ -18,6 +20,8 @@ for o in .lake/build/substrate/*.o; do
     echo "denied symbol in $o:"; nm -u "$o" | awk '{print $2}' | grep -xFf <(grep -v '^#' scripts/symbols.deny); exit 1
   fi
 done
+echo "tier2: allocation ratchet (hot path)"
+python3 scripts/alloc_ratchet.py
 echo "tier2: leanchecker --fresh LungSpec"
 lake env "$LEAN_PREFIX/bin/leanchecker" --fresh LungSpec
 echo "tier2: leanchecker --fresh Lung (implementation refinement proofs)"

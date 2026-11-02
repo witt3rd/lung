@@ -394,3 +394,10 @@ cap and draining ready work before blocking); `scripts/wt` operated on the prima
 caller's directory). Model dependence: deepseek-v4-flash via OpenRouter emitted its own `DSML` pseudo-tool syntax instead of a
 python block and got nowhere; claude-haiku-4.5 via Copilot followed the protocol. Native tool calling would remove that
 sensitivity.
+
+Done (Tier 2, FBIP / zero-allocation gap, honestly): `scripts/alloc_ratchet.py` scans the compiled C of the hot path
+(`.lake/build/ir`: the runtime's push/perform/complete/runOne/cancel/inject/apply and the agent step, issue and fit, with the
+lambdas and specialisations Lean splits them into) and counts allocation sites (constructors, closures, array growth and copies,
+strings). `scripts/alloc-baseline.txt` records 76 today (the agent step alone is 43); Tier 2 fails if any hot function's count
+goes UP and says when one went down so the baseline is lowered. It is a **ratchet, not a proof**: the array runtime still allocates
+and the target is 0, reached with the ring mailbox. A hot function that is not found fails the gate rather than reading as zero.

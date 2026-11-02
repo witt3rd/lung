@@ -1,0 +1,12 @@
+# allocation sites per hot function (scripts/alloc_ratchet.py); lower is better, the target is 0
+Runtime.pushRefusal 3
+Runtime.perform 7
+Runtime.llmComplete 5
+Runtime.runOne 8
+Runtime.requestCancel 1
+Runtime.inject 3
+Runtime.applyAction 0
+Agent.agentStep 43
+Agent.issue 5
+Agent.fit 1
+Handoff.agentStepH 0
