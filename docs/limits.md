@@ -41,6 +41,12 @@ Still limits, on purpose: the call breaker (300/hour, machine-wide), the fleet d
 retries (3, backoff up to 10 s), the HTTP response size (8 MiB, memory safety), mailbox size (8, proved), the doom-loop and
 repeated-call guards, and the compaction thresholds (3/4, 1/8, 1/4 of the *actual* window).
 
+Found while checking Copilot's model list (`LUNG_LIMITS_DEBUG=1 lung-agent limits`): the *prompt* limit is smaller than the
+context window (sonnet-5.5: 936k of 1M; haiku-4.5: 136k of 200k; gpt-5.3-codex: 272k of 400k), so the window we use is
+the smaller of `max_context_window_tokens` and `max_prompt_tokens`. The list also says `max_non_streaming_output_tokens:
+16000` for the Claude models: **lung does not stream**, so a provider-side cap on a non-streaming reply may apply even
+though we send no `max_tokens`. Streaming is the real fix and is not built.
+
 Not done: when a provider reports a context overflow the agent fails (`overflow`); it should compact and retry instead.
 
 # The audit this replaced (what was scattered where)

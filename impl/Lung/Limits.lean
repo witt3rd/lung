@@ -89,8 +89,16 @@ def discoverWindow (base key model : String) (copilot : Option String) : IO (Opt
       for m in data do
         if ((m.getObjVal? "id").toOption.bind (·.getStr?.toOption)) == some model then
           let lim := (m.getObjVal? "capabilities").toOption.bind (·.getObjVal? "limits" |>.toOption)
-          if let some n := lim.bind (·.getObjVal? "max_context_window_tokens" |>.toOption) |>.bind (·.getNat?.toOption) then
-            return some n
+          if (← IO.getEnv "LUNG_LIMITS_DEBUG").isSome then IO.eprintln s!"[limits] {model}: {(lim.map (·.compress)).getD "no limits"}"
+          let ctx := lim.bind (·.getObjVal? "max_context_window_tokens" |>.toOption) |>.bind (·.getNat?.toOption)
+          -- what the provider will accept as a *prompt* can be smaller than the context window (the window also
+          -- holds the output): use the smaller of the two as the prompt window
+          let prompt := lim.bind (·.getObjVal? "max_prompt_tokens" |>.toOption) |>.bind (·.getNat?.toOption)
+          match ctx, prompt with
+          | some c, some p => return some (min c p)
+          | some c, none => return some c
+          | none, some p => return some p
+          | none, none => return none
       return none
   catch _ => return none
 
