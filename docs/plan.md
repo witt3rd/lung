@@ -144,3 +144,9 @@ like one, and over-redacts; it is listed in the trust boundary as an assumption.
 Done: `ctx_kept` (Agent.lean): accepted input and completed answers survive any later step, failure and
 cancel included: every block already in the context is still there or replaced by an elision marker
 (the full text stays in the journal; `Wf`/`replay` keep the store append-only).
+
+Compaction ruled: **self handoff** (decision 0004), not a summarizer. Done in the spec: `Agent.rebase`
+(`rebase_epoch`, `rebase_commission`, `rebase_small`, `rebase_wf`). This retires the compaction failure-policy
+decision, the summarizer shrink ladder, partial-summary rejection and background pre-compute. Still to do:
+wire the trigger and the handoff call into the loop (replaces the `overflow` refusal when elision is stuck),
+hysteresis on the high-water mark.

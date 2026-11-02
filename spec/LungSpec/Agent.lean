@@ -651,6 +651,50 @@ theorem deliver_accounted (e : Envelope) :
     | grind [fit_keep]
     | simp
 
+/-! ### Self handoff (decision 0004)
+
+Compaction is a handoff the agent wrote itself: the new context is the commission and the agent's own
+note, and the epoch is bumped (the explicit cache break). The old blocks stay in the journal. -/
+
+/-- Rebase onto `[commission, handoff note]`. The note is a user-role block stamped with the parent. -/
+def Agent.rebase (s : Agent) (note : Payload) : Agent :=
+  match s.ctx with
+  | [] => s
+  | c :: _ => { s with ctx := [c, .user s.parent note], epoch := s.epoch + 1 }
+
+theorem rebase_epoch {s : Agent} {note : Payload} (h : s.ctx ≠ []) : s.epoch < (s.rebase note).epoch := by
+  cases hc : s.ctx with
+  | nil => exact absurd hc h
+  | cons c cs => simp [Agent.rebase, hc]
+
+/-- The commission survives the rebase, as the first block. -/
+theorem rebase_commission {s : Agent} {note : Payload} {c : Block} {cs : List Block}
+    (h : s.ctx = c :: cs) : (s.rebase note).ctx = [c, .user s.parent note] := by
+  simp [Agent.rebase, h]
+
+/-- A handoff context is small: two blocks, the note's size bounded by the admission cap. -/
+theorem rebase_small {s : Agent} {note : Payload} {c : Block} {cs : List Block}
+    (h : s.ctx = c :: cs) : (s.rebase note).ctx.length = 2 := by
+  simp [Agent.rebase, h]
+
+theorem rebase_wf {s : Agent} {note : Payload} (hw : s.Wf) (hp : s.phase ≠ .awaitLlm)
+    (hn : note.size ≤ s.admitCap) : (s.rebase note).Wf := by
+  obtain ⟨h1, _, _, _, _, h6⟩ := hw
+  cases hc : s.ctx with
+  | nil => simp only [Agent.rebase, hc]; exact ⟨h1, by simp_all, by simp_all, by simp_all, by simp_all, by simpa [hc] using h6⟩
+  | cons c cs =>
+    simp only [Agent.rebase, hc, Agent.Wf]
+    refine ⟨h1, by simp_all, by simp_all, by simp_all, by simp_all, ?_⟩
+    intro b hb
+    rcases List.mem_append.mp hb with hb | hb
+    · rcases List.mem_append.mp hb with hb | hb
+      · have hb2 : b = c ∨ b = Block.user s.parent note := by simpa using hb
+        rcases hb2 with rfl | rfl
+        · exact h6 _ (by simp [hc])
+        · simpa [Block.admitted] using hn
+      · exact h6 _ (by simp [hb])
+    · exact h6 _ (by simp [hb])
+
 /-- **Accepted input and completed answers survive any later failure.** Whatever a step does,
 including failing or being cancelled, every block already in the context is still there or has been
 replaced by an elision marker (its full content stays in the journal). -/
