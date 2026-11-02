@@ -16,7 +16,7 @@ run() {   # $1 = scripted replies (JSON list), $2 = output file
   port=$((21000 + RANDOM % 1000))
   MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "{\"delay_ms\": 500, \"replies\": $1}" & srv=$!
   sleep 1
-  LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$T/chief" LUNG_LEDGER="file:$T/ledger" LUNG_STEWARD_CMD="$T/steward" LUNG_VALIDATE_CMD="$T/validator" \
+  LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$T/chief" LUNG_LEDGER="file:$T/ledger" LUNG_STEWARD_CMD="${LUNG_STEWARD_CMD:-$T/steward}" LUNG_VALIDATE_CMD="$T/validator" \
     LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
     timeout 90 .lake/build/bin/lung-agent "Work the ledger." > "$2" 2>&1 || true
   kill $srv 2>/dev/null || true
@@ -33,6 +33,12 @@ grep -q "held for the principal (key 1)" "$T/out2" || { echo "tier1: the hold wa
 LUNG_CHIEF_DIR="$T/chief" .lake/build/bin/lung-agent resolve 1 "blue" >/dev/null
 run '[{"tool_calls":[{"name":"list_items"}]},"Ask 2 was resolved: blue."]' "$T/out3"
 grep -q "decision 1 for #2 was resolved by the principal: blue" "$T/out3" || { echo "tier1: the resolution did not reach the chief" >&2; cat "$T/out3" >&2; exit 1; }
+# 5: a steward that dies without a report can be started again (bounded); a second start while it runs is refused
+echo '{"issue":4,"title":"Flaky","intent":"Do the flaky thing.","done_when":"it is done","open":true}' > "$T/ledger/asks/4.json"
+printf '#!/usr/bin/env bash\nif [ ! -f "%s/flaky-ran" ]; then touch "%s/flaky-ran"; echo "boom" >&2; exit 255; fi\necho "second try: worked"\n' "$T" "$T" > "$T/flaky"; chmod +x "$T/flaky"
+LUNG_STEWARD_CMD="$T/flaky" run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":4}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":4}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":4}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":4}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":4}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":4,"question":"Merge it?","options":"yes or no","recommendation":"yes"}}]},"Ask 4 is held."]' "$T/out5"
+grep -q "DIED (exit 255)" "$T/out5" && grep -q "finished (exit 0)" "$T/out5" && grep -q "second try: worked" "$T/out5" \
+  || { echo "tier1: the steward restart path failed" >&2; cat "$T/out5" >&2; exit 1; }
 # 4: the GitHub ledger reads the charter's sub-issues (a `gh` shim returns canned JSON; writes are off, so nothing is posted)
 mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'SH'

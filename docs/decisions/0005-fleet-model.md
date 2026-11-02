@@ -138,3 +138,17 @@ running and active. Tested offline in Tier 1 (`scripts/test_steer.sh`: the drive
 instead of stopping; a steward's `steer_task` reaches a stub crew process, and is refused once it has finished).
 Not done: steering a member that is blocked inside a long model call is still only read at its next boundary (that is the
 design); a message to a member that has already exited is refused, not queued for a restart.
+
+## First live chief run (file ledger, one ask), and what it found
+Copilot `claude-sonnet-5.5` as chief and steward, `deepseek-v4.1-flash-1017` via OpenRouter as validator (per-role models, live), one
+ask, `LUNG_MAX_ITEMS=1`, call breaker 200/hour, merge authority withheld. Two real bugs, both fixed and tested:
+1. **A parameterless tool arrives with `"arguments": ""`** (Copilot does this for `list_asks`); `Json.parse ""` failed, so every
+   no-argument verb answered "not valid JSON". The chief gave up honestly after 4 calls. Empty arguments now mean `{}` (self-test).
+2. **A rebuild under a running chief broke the steward start.** The post-merge hook rebuilt `lung-agent` while the chief ran, so
+   `IO.appPath` read `... (deleted)` and the steward could not be spawned; it exited 255 with no report, and the ask was stuck
+   `active` with no way to restart it. Fixes: a steward starts from `/proc/self/exe` when the path is deleted (same build as its
+   chief), and a chief may **start a dead steward again, at most twice** (`DIED ... Restarts used: n of 2`; a start while it is
+   running is refused; Tier 1 tests the restart). The wider lesson stays open: agents should run from a pinned copy of the binary
+   (blue/green promotion), not from the tree that gets rebuilt.
+What the chief did well with a broken steward: it did not invent a result, it held the ask for the principal with a decision that
+stood alone (evidence, options, a recommendation, what stays stopped), exactly as the props ask.

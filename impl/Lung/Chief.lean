@@ -26,18 +26,19 @@ structure Item where
   holdText : String := ""
   report   : String := ""
   verdict  : String := ""
+  restarts : Nat := 0        -- times the steward process was started again after it died
 
 def Item.toJson (i : Item) : Json :=
   Json.mkObj [("issue", i.issue), ("title", i.title), ("intent", i.intent), ("done_when", i.doneWhen),
     ("stage", Fleet.stageToString i.stage), ("steward", i.steward), ("hold_key", i.holdKey), ("hold_text", i.holdText),
-    ("report", i.report), ("verdict", i.verdict)]
+    ("report", i.report), ("verdict", i.verdict), ("restarts", i.restarts)]
 
 def Item.ofJson (j : Json) : Option Item := do
   let s (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
   let n (k : String) : Nat := ((j.getObjVal? k).toOption.bind (·.getNat?.toOption)).getD 0
   pure { issue := ← (j.getObjVal? "issue").toOption.bind (·.getNat?.toOption), title := s "title", intent := s "intent",
          doneWhen := s "done_when", stage := Fleet.stageOfString (s "stage"), steward := n "steward", holdKey := n "hold_key",
-         holdText := s "hold_text", report := s "report", verdict := s "verdict" }
+         holdText := s "hold_text", report := s "report", verdict := s "verdict", restarts := n "restarts" }
 
 def Item.task (i : Item) : Task :=
   { stage := i.stage, key := if i.holdKey == 0 then none else some i.holdKey, author := if i.steward == 0 then none else some i.steward }
@@ -94,9 +95,14 @@ def Chief.settle (c : Chief) (issue : Nat) (kind : String) (rc : UInt32) (out er
   match kind with
   | "steward" =>
     let rep := lastLines out 12
-    c.save { i with report := rep }
-    c.ledger.note issue s!"steward finished (exit {rc}). Report:\n{rep}"
-    pure s!"[steward for #{issue} finished (exit {rc}). Its report:\n{rep}\nNext: verify_ask {issue}, or ask_principal if a decision is needed.]"
+    if rc != 0 && rep.isEmpty then
+      -- the steward process died without reporting: it can be started again (bounded, like `Supervisor.supervise`)
+      c.ledger.note issue s!"steward died (exit {rc}) without a report: {lastLines err 3}"
+      pure s!"[the steward for #{issue} DIED (exit {rc}) without a report: {lastLines err 3}. Restarts used: {i.restarts} of 2. Start it again with start_steward {issue}, or ask_principal.]"
+    else
+      c.save { i with report := rep }
+      c.ledger.note issue s!"steward finished (exit {rc}). Report:\n{rep}"
+      pure s!"[steward for #{issue} finished (exit {rc}). Its report:\n{rep}\nNext: verify_ask {issue}, or ask_principal if a decision is needed.]"
   | _ =>   -- "validator"
     let line := (out.splitOn "\n").reverse.find? (·.contains "VERDICT:") |>.getD ""
     let pass := line.contains "VERDICT: PASS" || line.contains "VERDICT:PASS"
@@ -158,7 +164,11 @@ def Chief.pending (c : Chief) : IO Nat := do pure (← c.procs.get).size
 def stewardCmd : IO String := do
   match ← IO.getEnv "LUNG_STEWARD_CMD" with
   | some c => pure c
-  | none => pure ((← IO.appPath).toString)
+  | none =>
+    -- the binary may have been rebuilt while this chief runs (the path then reads "... (deleted)"): the running image is
+    -- still reachable as /proc/self/exe, so a steward always starts from the same build as its chief
+    let p := (← IO.appPath).toString
+    pure (if p.endsWith " (deleted)" then "/proc/self/exe" else p)
 
 def Chief.call (c : Chief) (name args : String) : IO String := do
   let some j := (Json.parse args).toOption | return "[tool error: the arguments are not valid JSON]"
@@ -190,11 +200,16 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
   | "start_steward" =>
     let some n := issueArg | return "[tool error: start_steward needs `issue`]"
     let some i ← c.get n | return s!"[#{n} is not in the record; take_ask {n} first]"
-    if i.stage != .assigned && !(i.stage == .active && i.report != "") then return s!"[refused: #{n} is '{Fleet.stageToString i.stage}']"
+    let running := (← c.procs.get).any fun (x, k, _, _) => x == n && k == "steward"
+    if running then return s!"[refused: the steward for #{n} is still running; steer it with steer_steward, or wait for its report]"
+    -- an active ask whose steward process is gone (it died, or it reported and more is needed) may be started again, at most twice
+    let restart := i.stage == .active
+    if i.stage != .assigned && !restart then return s!"[refused: #{n} is '{Fleet.stageToString i.stage}']"
+    if restart && i.restarts ≥ 2 then return s!"[refused: the steward for #{n} was already restarted {i.restarts} times; ask_principal instead]"
     let sid := n * 10 + 1
     let i2 ← match i.stage with
       | .assigned => match stepItem i (.activate sid) "activating the ask" with | .ok x => pure (some x) | .error _ => pure none
-      | _ => pure (some i)
+      | _ => pure (some { i with restarts := i.restarts + 1 })
     let some i2 := i2 | return "[refused]"
     c.save i2
     let cmd ← stewardCmd
