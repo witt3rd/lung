@@ -300,3 +300,12 @@ stale bearer (401, or a malformed Authorization header) forces one refresh and o
 imported, `claude-haiku-4.5` through Copilot answered, a tool-using run worked, and a deliberately corrupted stored bearer
 was recovered by the refresh. Redaction now knows GitHub token prefixes and `tid=`. Not done: model-list fetch and policy
 enabling (pi does it at login), enterprise domains, a lock across processes (one process is assumed), and a terms decision.
+
+## From the super-agent study (docs/studies/super-agent.md), in priority order
+1. **`recall` tool + handle-carrying elision markers** (fixes a real gap: elided content cannot currently be fetched).
+2. **Async tool protocol**: `start` returns "Started" (the paired result), completion arrives as an event, `stop` cancels.
+3. **Ingress**: deterministic admission policy (never wakes an agent for an ignored event) and thread subscriptions with
+   pass-through (runtime-routed, parent-granted).
+4. **Tick events + watchdog actor** (observe and cancel/steer only).
+5. **Speculative execution** limited to reversible effects under a speculation budget.
+6. Router capability attenuation (a chief holds only dispatch); model per role; outbound caps per channel.
