@@ -23,4 +23,7 @@ import LungSpec.Ingress
 import LungSpec.Watchdog
 import LungSpec.Speculation
 import LungSpec.Roles
+import LungSpec.Delegation
+import LungSpec.Delivery
+import LungSpec.Validator
 import LungSpec.Context

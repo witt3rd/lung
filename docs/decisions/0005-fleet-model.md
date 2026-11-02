@@ -49,3 +49,16 @@ L2 runtime: native tool calling; verbs `spawn/assign/steer/read/list/stop` as to
 worktrees (today's `scripts/task`, but inside the verified kernel); the chief/steward system texts.
 L3 the validator crew kind and the landed-proof retirement. L4 the GitHub ledger adapter (issues in, status out) as a
 consumer extension. L5 model per role, drift check, away state.
+
+## L1 done (specs, all proved)
+`Delegation.lean`: the ladder as a total `Task.step` (a skipped transition is `none`): `assign_needs_complete_brief`,
+`done_needs_disjoint_validator`, `author_cannot_complete`, `coder_cannot_complete`, `retire_needs_proof`,
+`retire_only_from_finished`, `retired_absorbing`, `active_from_assigned_or_back`, `hold_then_resolve`,
+`wrong_key_keeps_hold` (only the right key closes a hold), `stall_then_recover`, `held_has_exit`, `stalled_has_exit`,
+`live_can_fail`; authority: `only_principal_mints`, `no_token_only_ordinary`, `token_does_not_widen`.
+`Delivery.lean`: `deliver_idempotent`, `deliver_many` (any number of retries leaves one line), `receipt_names_the_line`,
+`deliver_append_only`, `deliver_fresh`, `consume_once`, `consume_needs_issue`.
+`Validator.lean`: `validator_cannot_write`, `validator_attenuated` (strictly less authority than a coder),
+`crew_kinds_cannot_dispatch`. `WorkItem.lean` stays as the per-agent-run status; the fleet-level ladder is `Delegation`.
+Not yet: the runtime (L2): native tool calling, the verbs as tools, a steward actor that spawns crew, and nothing reads
+`Brief`, `Msg` or `Token` yet.
