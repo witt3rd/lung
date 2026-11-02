@@ -165,7 +165,7 @@ def Agent.wouldStop (s : Agent) (continues : Payload → Bool) (x : Payload) : B
 
 /-- Transient failures are retried; the rest end the turn. -/
 def ProviderClass.retryable : ProviderClass → Bool
-  | .rateLimit | .overloaded | .transport | .timeout => true
+  | .rateLimit | .overloaded | .transport | .timeout | .output => true   -- empty or malformed output is transient
   | _ => false
 
 /-- The closed mapping from a provider failure to why the turn stopped. -/

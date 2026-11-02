@@ -161,3 +161,5 @@ reply with `content: null` is a hard `output` failure (seen once; should be trea
 (3) `ctx_kept` describes ordinary steps; a rebase is the one replacement of the context, the journal keeps the rest.
 Not yet proved: hysteresis; that the rebase never splits a call from its result (handoff happens at a turn
 boundary, and a result is steered in before the next request).
+Fixed finding (2): `output` (empty or malformed reply, e.g. `content: null`) is now retryable like other transient
+classes, still bounded by the 3-attempt rule; all proofs unchanged.
