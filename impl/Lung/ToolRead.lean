@@ -15,13 +15,16 @@ def pageChars : Nat := 2000
 /-- Tool ids in this build. 0 = read_file (granted), 1 = write_file (exists, never granted). -/
 def readTool : ToolName := 0
 def writeTool : ToolName := 1
+/-- 2 = recall (read a stored record, by handle, in pages: the full text of an elided block). -/
+def recallTool : ToolName := 2
 
 def registry (pages : Nat) : Registry where
-  known t := t == readTool || t == writeTool
+  known t := t == readTool || t == writeTool || t == recallTool
   valid _ page := page < max 1 pages
 
-/-- Default deny: only read_file is granted. -/
-def grants : List (ToolName → Option Verdict) := [fun t => if t == readTool then some .allow else none]
+/-- Default deny: read_file and recall are granted (both read-only). -/
+def grants : List (ToolName → Option Verdict) :=
+  [fun t => if t == readTool || t == recallTool then some .allow else none]
 
 /-- Run one call. `file` is the text of the file the call names. Returns the rendered result and the
 spec's outcome. -/

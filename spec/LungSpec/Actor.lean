@@ -48,16 +48,21 @@ def Payload.size : Payload → Nat
 inductive Block where
   | user (src : ActorId) (payload : Payload)   -- an admitted input, with its stamped sender
   | assistant (payload : Payload)              -- the model's reply
-  | elided (user : Bool)                       -- a bulky block replaced by a placeholder (a cache break)
+  | elided (user : Bool) (src : Nat)           -- a bulky block replaced by a placeholder (a cache break); `src` is the store handle of its full content, so it can be recalled
   deriving DecidableEq, Repr
 
 /-- What an elided block costs in context: a one-line placeholder. -/
 def elidedSize : Nat := 8
 
+/-- The store handle of a payload's full content (a failure report has none: 0). -/
+def Payload.handle : Payload → Nat
+  | .ref h _ => h
+  | .failure _ => 0
+
 def Block.size : Block → Nat
   | .user _ p => p.size
   | .assistant p => p.size
-  | .elided _ => elidedSize
+  | .elided _ _ => elidedSize
 
 /-- One model call as the runtime sees it. `context` is the whole prompt (append-only across an
 agent's calls); `final` = the last allowed turn (tools off, text only); `delayMs` = wait before

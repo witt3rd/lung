@@ -109,10 +109,12 @@ def initRt (limit : Nat) (bySum : Bool) : Lung.Rt Beh :=
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none, cancel := Array.replicate nActors false }
 
-/-- The one tool-call syntax the model is taught: a reply whose first line is `TOOL read_file PATH PAGE`. -/
-def parseToolCall (text : String) : Option (String × Nat) :=
+/-- The tool-call syntax the model is taught: a reply whose first line is `TOOL read_file PATH PAGE` or
+`TOOL recall HANDLE PAGE`. Returns (tool id, argument, page). -/
+def parseToolCall (text : String) : Option (Nat × String × Nat) :=
   match (text.trimAscii.toString.splitOn "\n").head?.map (fun l => l.trimAscii.toString.splitOn " ") with
-  | some ["TOOL", "read_file", path, page] => page.toNat?.map (path, ·)
+  | some ["TOOL", "read_file", path, page] => page.toNat?.map (Lung.readTool, path, ·)
+  | some ["TOOL", "recall", h, page] => page.toNat?.bind fun p => h.toNat?.map fun hh => (Lung.recallTool, toString hh, p)
   | _ => none
 
 /-- The note is capped at an eighth of the limit (the verbatim tail takes a quarter). -/
@@ -126,6 +128,7 @@ def handoffPrompt (limit : Nat) : String :=
 
 def toolPreamble : String :=
   "You may read files. To read page N (0-based) of a file, reply with exactly one line: TOOL read_file PATH N . " ++
+  "Earlier messages may be replaced by a marker naming a handle H; to read the full text again, reply with exactly one line: TOOL recall H N . " ++
   "You will receive that page (2000 characters) with its page count. When you have what you need, answer in plain text without any TOOL line.\n\n"
 
 def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
@@ -477,8 +480,8 @@ def main (args : List String) : IO UInt32 := do
             | .user _ (.failure k) => ("user", s!"[{repr k}]")
             | .assistant (.ref h _) => ("assistant", st[h]!)
             | .assistant (.failure k) => ("assistant", s!"[{repr k}]")
-            | .elided true => ("user", "[earlier input elided to save context; the full text is in the journal]")
-            | .elided false => ("assistant", "[earlier reply elided to save context]")
+            | .elided true h => ("user", s!"[earlier input elided to save context; handle {h}: reply TOOL recall {h} 0 to read it]")
+            | .elided false h => ("assistant", s!"[earlier reply elided to save context; handle {h}: reply TOOL recall {h} 0 to read it]")
           -- decision 0004: a handoff request appends the instruction (not part of the agent's context)
           let msgs2 := if sysText.isEmpty then msgs0 else #[("system", sysText)] ++ msgs0
           let msgs1 := if req.final && !req.handoff then
@@ -531,19 +534,23 @@ def main (args : List String) : IO UInt32 := do
                 if toolsOn && !req.handoff && !req.final then
                   match parseToolCall text with
                   | none => pure ()
-                  | some (path, page) => do
+                  | some (tool, path, page) => do
                     let safe := !path.startsWith "/" && !((path.splitOn "/").contains "..")
-                    let file ← if safe then (do (some <$> IO.FS.readFile path).catchExceptions fun _ => pure none)
+                    let file ← if tool == Lung.recallTool then
+                        -- recall: a stored record by handle (never the system text, handle 0)
+                        (do let st ← store.get
+                            pure (path.toNat?.bind fun h => if 1 ≤ h && h < st.size then some st[h]! else none))
+                      else if safe then (do (some <$> IO.FS.readFile path).catchExceptions fun _ => pure none)
                       else pure none
-                    let c : ToolCall := ⟨toolId, Lung.readTool, page⟩
+                    let c : ToolCall := ⟨toolId, tool, page⟩
                     let msg := match file with
                       | none => "[tool error: no such readable file]"
                       | some f =>
                         let (out, o) := Lung.runRead f c
                         -- doom-loop guard (spec `dispatchGuarded`): the same call a 3rd time is refused
-                        let g := LungSpec.dispatchGuarded 3 (toolHist.map fun (p, n) => (Lung.readTool, n + 1000 * p.hash.toNat % 1000003))
+                        let g := LungSpec.dispatchGuarded 3 (toolHist.map fun (p, n) => (tool, n + 1000 * p.hash.toNat % 1000003))
                           (Lung.registry 1000000) Lung.grants (fun _ => some 0)
-                          ⟨toolId, Lung.readTool, page + 1000 * path.hash.toNat % 1000003⟩
+                          ⟨toolId, tool, page + 1000 * path.hash.toNat % 1000003⟩
                         match (if g.outcome == .repeated then ToolOutcome.repeated else o) with
                         | .ok _ => out
                         | .badArgs => "[tool error: page out of range]"
@@ -553,7 +560,7 @@ def main (args : List String) : IO UInt32 := do
                         | .repeated => "[tool error: repeated]"
                     toolId := toolId + 1
                     toolHist := (path, page) :: toolHist
-                    IO.eprintln s!"[tool] read_file {path} page {page} -> {msg.length} chars"
+                    IO.eprintln s!"[tool] {if tool == Lung.recallTool then "recall" else "read_file"} {path} page {page} -> {msg.length} chars"
                     rt ← exec (.inject a ⟨2, ← put msg⟩) rt
                     rt ← exec (.run a) rt
                     if (← IO.getEnv "LUNG_CRASH") == some "tool" then

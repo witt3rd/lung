@@ -21,7 +21,7 @@ inductive Phase where
 def Block.admitted (cap : Nat) : Block → Prop
   | .user _ p => p.size ≤ cap
   | .assistant _ => True
-  | .elided _ => True
+  | .elided _ _ => True
 
 structure Agent where
   phase    : Phase
@@ -108,11 +108,11 @@ theorem fit_ctx' (t : Agent) (c0 : List Block) (e0 : Nat) (hc : c0 <+: t.ctx) (h
 
 /-- Nothing in the context vanishes when fitting: the block survives or a placeholder stands in. -/
 theorem fit_keep (t : Agent) {b : Block} (hb : b ∈ t.ctx) :
-    b ∈ t.fit.ctx ∨ ∃ u, Block.elided u ∈ t.fit.ctx := by
+    b ∈ t.fit.ctx ∨ ∃ u h, Block.elided u h ∈ t.fit.ctx := by
   simpa [Agent.fit] using elideUntil_keep t.limit t.ctx.length t.ctx hb
 
 theorem fit_keep_or (t : Agent) (b : Block) (hb : b ∈ t.ctx) (P : Prop) :
-    b ∈ t.fit.ctx ∨ (∃ u, Block.elided u ∈ t.fit.ctx) ∨ P := by
+    b ∈ t.fit.ctx ∨ (∃ u h, Block.elided u h ∈ t.fit.ctx) ∨ P := by
   rcases fit_keep t hb with h | h
   · exact Or.inl h
   · exact Or.inr (Or.inl h)
@@ -307,7 +307,7 @@ theorem fit_admitted {t : Agent} (h : ∀ b ∈ t.ctx ++ t.pending ++ t.later, b
   intro b hb
   simp only [Agent.fit, List.mem_append] at hb
   rcases hb with (hb | hb) | hb
-  · rcases elideUntil_mem t.limit t.ctx.length t.ctx hb with h1 | ⟨u, rfl⟩
+  · rcases elideUntil_mem t.limit t.ctx.length t.ctx hb with h1 | ⟨u, k, rfl⟩
     · exact h b (by simp [h1])
     · simp [Block.admitted]
   · exact h b (by simp [hb])
@@ -660,7 +660,7 @@ theorem request_extends_or_break (hw : s.Wf) (hp : s.phase = .awaitLlm) {r : Llm
 is explicitly refused to its sender with a typed reason. -/
 theorem deliver_accounted (e : Envelope) :
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.ctx ∨
-    (∃ u, Block.elided u ∈ (agentStep continues s (.deliver e)).1.ctx) ∨
+    (∃ u h, Block.elided u h ∈ (agentStep continues s (.deliver e)).1.ctx) ∨
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.pending ∨
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.later ∨
     Effect.send e.sender (.failure .oversized) ∈ (agentStep continues s (.deliver e)).2 ∨
@@ -731,7 +731,7 @@ theorem issue_handoff_shrinks (t : Agent) {r : LlmReq} (h : Effect.callLlm r ∈
 including failing or being cancelled, every block already in the context is still there or has been
 replaced by an elision marker (its full content stays in the journal). -/
 theorem ctx_kept {b : Block} (hb : b ∈ s.ctx) :
-    b ∈ (agentStep continues s ev).1.ctx ∨ ∃ u, Block.elided u ∈ (agentStep continues s ev).1.ctx := by
+    b ∈ (agentStep continues s ev).1.ctx ∨ ∃ u h, Block.elided u h ∈ (agentStep continues s ev).1.ctx := by
   cases ev with
   | deliver e =>
     simp only [agentStep]
@@ -754,7 +754,7 @@ theorem ctx_kept {b : Block} (hb : b ∈ s.ctx) :
 
 /-- Buffered input is never discarded: it moves to the context or stays buffered. -/
 theorem pending_kept {b : Block} (hb : b ∈ s.pending ∨ b ∈ s.later) :
-    b ∈ (agentStep continues s ev).1.ctx ∨ (∃ u, Block.elided u ∈ (agentStep continues s ev).1.ctx) ∨
+    b ∈ (agentStep continues s ev).1.ctx ∨ (∃ u h, Block.elided u h ∈ (agentStep continues s ev).1.ctx) ∨
       b ∈ (agentStep continues s ev).1.pending ∨ b ∈ (agentStep continues s ev).1.later := by
   rcases hb with hb | hb <;>
   · cases ev with

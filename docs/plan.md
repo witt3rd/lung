@@ -309,3 +309,11 @@ enabling (pi does it at login), enterprise domains, a lock across processes (one
 4. **Tick events + watchdog actor** (observe and cancel/steer only).
 5. **Speculative execution** limited to reversible effects under a speculation budget.
 6. Router capability attenuation (a chief holds only dispatch); model per role; outbound caps per channel.
+Done (super-agent item 1): `recall` tool. `Block.elided` now carries the store handle of the content it replaced
+(`Block.elided user src`; the Context/Agent proofs were updated, all theorems unchanged in meaning: the existential is
+now "some elision marker (with some handle) stands in for it"); the driver renders an elision marker as
+"handle H: reply TOOL recall H 0 to read it", and `TOOL recall H N` pages a stored record through the same total
+dispatch (tool 2, read-only, granted), never the system text (handle 0). Live: a recall worked, and when the model
+re-issued the same recall (the recalled record was itself an instruction) the doom-loop guard refused the third
+repeat. Not yet: the handoff note does not list handles of the blocks it replaced, so content dropped by a handoff
+is recallable only if the agent wrote the handle in its note.

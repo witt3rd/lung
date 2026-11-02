@@ -16,9 +16,9 @@ def ctxSize (l : List Block) : Nat := (l.map Block.size).sum
 
 /-- A block replaced by its placeholder. -/
 def Block.elide : Block → Block
-  | .user _ _ => .elided true
-  | .assistant _ => .elided false
-  | .elided u => .elided u
+  | .user _ p => .elided true p.handle
+  | .assistant p => .elided false p.handle
+  | .elided u h => .elided u h
 
 /-- A block is bulky when eliding it would save space. -/
 def Block.bulky (b : Block) : Bool := decide (elidedSize < b.size)
@@ -159,7 +159,7 @@ theorem elideMid_none {l : List Block} (h : elideMid l = none) : midCount l = 0 
         | some r => simp [hr] at h
 
 theorem elideMid_mem {l l' : List Block} (h : elideMid l = some l') {b : Block} (hb : b ∈ l') :
-    b ∈ l ∨ ∃ u, b = .elided u := by
+    b ∈ l ∨ ∃ u h, b = .elided u h := by
   induction l generalizing l' with
   | nil => simp [elideMid] at h
   | cons x rest ih =>
@@ -183,7 +183,7 @@ theorem elideMid_mem {l l' : List Block} (h : elideMid l = some l') {b : Block} 
             · right; exact h1
 
 theorem elideMid_keep {l l' : List Block} (h : elideMid l = some l') {b : Block} (hb : b ∈ l) :
-    b ∈ l' ∨ ∃ u, Block.elided u ∈ l' := by
+    b ∈ l' ∨ ∃ u h, Block.elided u h ∈ l' := by
   induction l generalizing l' with
   | nil => simp at hb
   | cons x rest ih =>
@@ -195,8 +195,10 @@ theorem elideMid_keep {l l' : List Block} (h : elideMid l = some l') {b : Block}
       · cases h
         rcases List.mem_cons.mp hb with hb | hb
         · right; subst hb
-          refine ⟨(match b with | .user _ _ => true | .assistant _ => false | .elided u => u), ?_⟩
-          exact List.mem_cons.mpr (Or.inl (by cases b <;> simp [Block.elide]))
+          cases b with
+          | user sdr p => exact ⟨true, p.handle, List.mem_cons.mpr (Or.inl (by simp [Block.elide]))⟩
+          | assistant p => exact ⟨false, p.handle, List.mem_cons.mpr (Or.inl (by simp [Block.elide]))⟩
+          | elided u h => exact ⟨u, h, List.mem_cons.mpr (Or.inl (by simp [Block.elide]))⟩
         · left; exact List.mem_cons.mpr (Or.inr hb)
       · cases hr : elideMid (c :: cs) with
         | none => simp [hr] at h
@@ -204,9 +206,9 @@ theorem elideMid_keep {l l' : List Block} (h : elideMid l = some l') {b : Block}
           simp [hr] at h; subst h
           rcases List.mem_cons.mp hb with hb | hb
           · left; exact List.mem_cons.mpr (Or.inl hb)
-          · rcases ih hr hb with h1 | ⟨u, h1⟩
+          · rcases ih hr hb with h1 | ⟨u, k, h1⟩
             · left; exact List.mem_cons.mpr (Or.inr h1)
-            · right; exact ⟨u, List.mem_cons.mpr (Or.inr h1)⟩
+            · right; exact ⟨u, k, List.mem_cons.mpr (Or.inr h1)⟩
 
 /-! ### `elideFirst` (the head block is protected) -/
 
@@ -251,7 +253,7 @@ theorem elideFirst_none {l : List Block} (h : elideFirst l = none) : bulkyCount 
     | some r => simp [hr] at h
 
 theorem elideFirst_mem {l l' : List Block} (h : elideFirst l = some l') {b : Block} (hb : b ∈ l') :
-    b ∈ l ∨ ∃ u, b = .elided u := by
+    b ∈ l ∨ ∃ u h, b = .elided u h := by
   cases l with
   | nil => simp [elideFirst] at h
   | cons x rest =>
@@ -268,7 +270,7 @@ theorem elideFirst_mem {l l' : List Block} (h : elideFirst l = some l') {b : Blo
         · right; exact h1
 
 theorem elideFirst_keep {l l' : List Block} (h : elideFirst l = some l') {b : Block} (hb : b ∈ l) :
-    b ∈ l' ∨ ∃ u, Block.elided u ∈ l' := by
+    b ∈ l' ∨ ∃ u h, Block.elided u h ∈ l' := by
   cases l with
   | nil => simp at hb
   | cons x rest =>
@@ -280,14 +282,14 @@ theorem elideFirst_keep {l l' : List Block} (h : elideFirst l = some l') {b : Bl
       simp only [List.mem_cons] at hb ⊢
       rcases hb with hb | hb
       · left; left; exact hb
-      · rcases elideMid_keep hr hb with h1 | ⟨u, h1⟩
+      · rcases elideMid_keep hr hb with h1 | ⟨u, k, h1⟩
         · left; right; exact h1
-        · right; exact ⟨u, Or.inr h1⟩
+        · right; exact ⟨u, k, Or.inr h1⟩
 
 /-! ### `elideUntil` -/
 
 theorem elideUntil_mem (limit : Nat) : ∀ f l {b : Block}, b ∈ (elideUntil limit f l).1 →
-    b ∈ l ∨ ∃ u, b = .elided u := by
+    b ∈ l ∨ ∃ u h, b = .elided u h := by
   intro f
   induction f with
   | zero => intro l b hb; left; simpa [elideUntil] using hb
@@ -304,7 +306,7 @@ theorem elideUntil_mem (limit : Nat) : ∀ f l {b : Block}, b ∈ (elideUntil li
         · right; exact h
 
 theorem elideUntil_keep (limit : Nat) : ∀ f l {b : Block}, b ∈ l →
-    b ∈ (elideUntil limit f l).1 ∨ ∃ u, Block.elided u ∈ (elideUntil limit f l).1 := by
+    b ∈ (elideUntil limit f l).1 ∨ ∃ u h, Block.elided u h ∈ (elideUntil limit f l).1 := by
   intro f
   induction f with
   | zero => intro l b hb; left; simpa [elideUntil] using hb
@@ -316,11 +318,11 @@ theorem elideUntil_keep (limit : Nat) : ∀ f l {b : Block}, b ∈ l →
     · split
       · left; exact hb
       · rename_i l' hl'
-        rcases elideFirst_keep hl' hb with h | ⟨u, h⟩
+        rcases elideFirst_keep hl' hb with h | ⟨u, k, h⟩
         · exact ih l' h
-        · rcases ih l' (b := Block.elided u) h with h2 | ⟨v, h2⟩
-          · right; exact ⟨u, h2⟩
-          · right; exact ⟨v, h2⟩
+        · rcases ih l' (b := Block.elided u k) h with h2 | ⟨v, k2, h2⟩
+          · right; exact ⟨u, k, h2⟩
+          · right; exact ⟨v, k2, h2⟩
 
 /-- Elision never removes or reorders a block. -/
 theorem elideUntil_length (limit : Nat) : ∀ f l, ((elideUntil limit f l).1).length = l.length := by
