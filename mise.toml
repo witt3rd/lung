@@ -1,3 +1,5 @@
 # Project toolchain pin (no elan: the pinned release tarball is the toolchain).
 [tools]
 "github:leanprover/lean4" = "4.35.0"
+# Worktrunk (`wt`): the one way lung work gets a worktree (docs/worktrees.md).
+"github:max-sixty/worktrunk" = "0.81.0"

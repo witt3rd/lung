@@ -1,0 +1,15 @@
+# Worktrunk project config: the lung worktree discipline (docs/worktrees.md).
+
+# A new worktree starts warm: copy the gitignored build cache (.lake, see .worktreeinclude), copy-on-write
+# where the filesystem allows, so the first `lake build` is incremental instead of a cold multi-minute build.
+[post-start]
+cache = "wt step copy-ignored"
+
+# Nothing reaches main without Tier 1: it runs after the rebase, before the merge (a failure aborts the merge).
+[pre-merge]
+tier1 = "mise exec -- scripts/tier1.sh"
+
+# After a merge, the slower independent re-check runs in the background on main (AGENTS.md: a Tier 2 failure
+# on main means revert, then fix in a worktree). Its log: `wt config state logs`.
+[post-merge]
+tier2 = "mise exec -- scripts/tier2.sh"

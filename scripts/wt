@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# `wt` (worktrunk) with lung's house layout: worktrees live in ~/src/<org>/<repo>.wt/<branch> (fleet-git),
+# never as a branch checked out in the primary clone. Every lung worktree is made through this wrapper.
+# Usage: scripts/wt switch -c agent/<task>   |   scripts/wt list   |   scripts/wt merge   |   scripts/wt remove
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exec mise exec -- wt --config-set 'worktree-path="{{ repo_path }}/../{{ repo }}.wt/{{ branch | sanitize }}"' "$@"
