@@ -1,6 +1,6 @@
 # unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall
 Lung.Native 35
-Lung.Interp 28
+Lung.Interp 26
 Lung.Copilot 22
 Lung.Python 18
 Lung.Llm 15
@@ -11,4 +11,4 @@ Lung.Http 7
 Lung.Breaker 5
 Lung.Redact 4
 Lung.Cost 2
-mass 47368
+mass 46838

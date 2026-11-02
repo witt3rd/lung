@@ -50,7 +50,7 @@ def recover (path : String) : IO UInt32 := do
   | settle =>
     IO.eprintln s!"[recover] {settle.length} in-flight call(s) settled as interrupted; none is run again"
     let report ← IO.mkRef none
-    let _ ← Lung.Interp.drive p env t (settle.map (·, none)) report
+    let _ ← Lung.Interp.drive p env { turn := t, queue := settle.map (·, none) } report
     match ← report.get with
     | some r => IO.println s!"report from agent: {r}"; return 0
     | none => IO.eprintln "[recover] settled; no report"; return 0
@@ -86,7 +86,7 @@ def main (args : List String) : IO UInt32 := do
   let t0 : Turn := { agent := agentInit p }
   let first ← Lung.Interp.put env prompt
   let report ← IO.mkRef none
-  let _ ← Lung.Interp.drive p env t0 [(.deliver .owner ⟨1, first⟩, none)] report
+  let _ ← Lung.Interp.drive p env { turn := t0, queue := [(.deliver .owner ⟨1, first⟩, none)] } report
   match ← report.get with
   | some r => IO.println s!"report from agent: {r}"; return 0
   | none => IO.eprintln "no report"; return 1

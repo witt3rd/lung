@@ -149,35 +149,32 @@ def poll (e : Env) : IO (List (SEvent × Option String)) := do
   e.seen.modify (fresh.map (·.id) ++ ·)
   pure out
 
-/-- Run the machine to quiescence. Each queued event carries the inbox id it admits, if any. -/
-partial def drive (p : Profile) (e : Env) (t : Turn) (q : List (SEvent × Option String)) (report : IO.Ref (Option String)) : IO Turn := do
-  let q := (← poll e) ++ q
-  match q with
-  | [] => pure t
-  | (ev, src) :: rest =>
-    let (t', effs) := (journaled turnCore).step p t ev
-    let mut more : List (SEvent × Option String) := []
-    for x in effs do
-      match x with
-      | .send _ (.ref h _) =>
-        let r ← report.get
-        if r.isNone then report.set (some ((← e.store.get)[h]!))
-      | .send _ (.failure k) =>
-        let r ← report.get
-        if r.isNone then report.set (some s!"[failed: {repr k}]")
-      | .persist ev =>
-        -- the first effect of every step: the input is durable (with the inbox id it admits) before any other effect runs
+/-- Run the host loop to quiescence. All ordering is `hostStep` (proved: the record comes first, the inbox item is acknowledged right
+after it, a steer goes ahead of what is queued); this function performs the actions it returns, in order, and nothing else. -/
+partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option String)) : IO Turn := do
+  let fresh ← poll e
+  match hostStep p h fresh with
+  | none => pure h.turn
+  | some (h', acts) =>
+    let mut produced : List (SEvent × Option String) := []
+    for a in acts do
+      match a with
+      | .record ev src =>
         if let some j := e.journal then j.append (.ev ev src)
         let n ← e.persisted.modifyGet fun n => (n + 1, n + 1)
         if e.crashAfter == some n then
-          IO.eprintln s!"[crash] simulated process death after persisting event {n}, before its effects"
+          IO.eprintln s!"[crash] simulated process death after recording event {n}, before its effects"
           IO.Process.exit 9
-        -- only now may the inbox forget the item (at least once, until acknowledged)
-        if let (some id, some ib) := (src, e.inbox) then ib.ack id
-      | .callLlm req => more := more ++ [(← callModel e req, none)]
-      | .runTools b => more := more ++ (← runBatch e b).map (·, none)
-      | _ => pure ()
-    drive p e t' (rest ++ more) report
+      | .ack id => if let some ib := e.inbox then ib.ack id
+      | .callLlm req => produced := produced ++ [(← callModel e req, none)]
+      | .runTools b => produced := produced ++ (← runBatch e b).map (·, none)
+      | .report (.ref h0 _) =>
+        let r ← report.get
+        if r.isNone then report.set (some ((← e.store.get)[h0]!))
+      | .report (.failure k) =>
+        let r ← report.get
+        if r.isNone then report.set (some s!"[failed: {repr k}]")
+    drive p e (h'.enqueue produced) report
 
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. -/
 def rebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Array String × List SEvent × List String) := do

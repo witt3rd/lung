@@ -203,3 +203,10 @@ replace, because it *is* the proof.
   two broken backends). `lung-core` polls it at every boundary through `intake`, records the item's id in the same journal record as
   its event (`Entry.ev e src`), and acknowledges only after that record is durable, so a crash between the two cannot deliver a steer
   twice (`scripts/test_core_steer.sh`, with the mutation that drops the journal's ids shown to fail it).
+- **The host loop as a pure step** (`Host.lean`): `hostStep` is what the interpreter's loop used to hold in code: the inbox's accepted
+  events go ahead of the queue, the first event runs through the journaled machine, and the result is a list of actions
+  (`record`, `ack`, `callLlm`, `runTools`, `report`). Proved: the first action is the record of the input
+  (`hostStep_record_first`), exactly one record per step, the inbox item is acknowledged immediately after the record that holds its
+  id and no other item ever is (`hostStep_ack`), a steer goes ahead of what is queued (`hostStep_fresh_first`), nothing in the queue is
+  lost or repeated (`hostStep_queue`), and the log the loop writes replays to the state the loop holds (`hostStep_consistent`). The
+  interpreter's `drive` now only performs the list in order; that is its whole remaining promise on ordering.
