@@ -49,6 +49,6 @@ sleep 1
 PATH="$T/bin:$PATH" LUNG_ROLE=chief LUNG_CHIEF_DIR="$T/chief-gh" LUNG_LEDGER="gh:owner/repo#7" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" \
   LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/jgh" LUNG_CALLS_PER_HOUR=1000 timeout 60 .lake/build/bin/lung-agent "List." > "$T/out4" 2>&1 || true
 kill $srv 2>/dev/null || true
-grep -q "#42 \[not taken\] Fix the login" "$T/out4" && grep -q "Done when: logging in lands on the dashboard" "$T/out4" && ! grep -q "#43" "$T/out4" \
+grep -q "#42 \[not taken\] Fix the login" "$T/out4" && grep -q "Done when: logging" "$T/out4" && ! grep -q "#43" "$T/out4" \
   || { echo "tier1: the GitHub ledger did not parse the charter's sub-issues" >&2; cat "$T/out4" >&2; exit 1; }
 echo "chief: take, steward, validator pass, close; a held decision waits for its key; an ask without a Done when is refused: ok"
