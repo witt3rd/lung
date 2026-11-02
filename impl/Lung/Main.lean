@@ -229,7 +229,7 @@ def main (args : List String) : IO UInt32 := do
       match rt.llm.getD a none with
       | none => pure ()
       | some req =>
-        if crash then
+        if crash && (← IO.getEnv "LUNG_CRASH") != some "tool" then
           IO.eprintln "[crash] simulated process death with a call in flight"
           IO.Process.exit 9
         -- cache coherence (decision 0002): each request must extend the previous one
@@ -326,6 +326,9 @@ def main (args : List String) : IO UInt32 := do
                   IO.eprintln s!"[tool] read_file {path} page {page} -> {msg.length} chars"
                   rt ← exec (.inject a ⟨2, ← put msg⟩) rt
                   rt ← exec (.run a) rt
+                  if (← IO.getEnv "LUNG_CRASH") == some "tool" then
+                    IO.eprintln "[crash] simulated process death after the tool ran, before the reply was applied"
+                    IO.Process.exit 9
               pure (.reply (← put text) cost)
         unless LungSpec.quiescentB nActors (rt.abs default) do
           throw (IO.userError "scheduling violation: blocking completion with ready work")

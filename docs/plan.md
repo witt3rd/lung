@@ -125,3 +125,7 @@ Done: doom-loop guard. `dispatchGuarded` refuses an identical call already made 
 (`guarded_no_run`, `guarded_id` keeps pairing, `guarded_ok_sound`: it only removes executions). Wired in the
 driver (live: three identical reads pass, a fourth would be refused). The driver keys calls by a path hash,
 so a collision can only make the guard stricter. Still open: effect typing, crash-between-tool-and-reply settle.
+Done: crash between a tool run and the reply (`LUNG_CRASH=tool`): the steered result is journaled before the
+call completes, so recovery settles the agent as `interrupted` with nothing lost and nothing re-run;
+re-recovery is a no-op (verified live). Safe because read_file is idempotent; an irreversible tool needs
+effect typing (next) so its result is journaled before it is acted on and never re-run on replay.
