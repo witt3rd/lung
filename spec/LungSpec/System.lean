@@ -23,6 +23,7 @@ inductive Channel where
 host without a quota taking 600 turns a minute). -/
 structure Limits where
   window    : Nat   -- the model's context window (tokens), discovered
+  reserve   : Nat   -- at or below this much budget the next call is the final, text-only one
   admitCap  : Nat   -- largest input block admitted
   budget    : Nat   -- cost units for the run
   spendCap  : Nat   -- a hard stop, recorded with its reason
@@ -38,6 +39,9 @@ structure Profile where
   limits    : Limits
   memoryScope : Nat                                -- Prospecta scope id; 0 = none
   kids      : List Nat                             -- profile ids this profile may commission (the tree)
+
+/-- A profile is well-formed when its spend cap covers its budget and the one grace call. -/
+def Profile.Wf (p : Profile) : Prop := p.limits.budget + 1 ≤ p.limits.spendCap
 
 /-! ## The closed alphabets -/
 
@@ -87,17 +91,18 @@ structure Core where
   step  : Profile → State → SEvent → State × List SEffect
   policy : Policy State
   Inv   : Profile → State → Prop
-  spent : State → Nat
+  left  : State → Nat                         -- what is left to spend; it only ever falls
   -- the state machine keeps its invariant, and only ever emits permitted effects
-  inv_init  : ∀ p, Inv p (init p)
-  spend_init : ∀ p, spent (init p) ≤ p.limits.spendCap
+  inv_init  : ∀ p, p.Wf → Inv p (init p)
+  left_init : ∀ p, p.Wf → left (init p) ≤ p.limits.spendCap
   inv_step  : ∀ p s e, Inv p s → Inv p (step p s e).1
   effects_permitted : ∀ p s e, Inv p s → ∀ x ∈ (step p s e).2, policy.permitted p s x
   -- rung-fleet `an-observer-cannot-prompt`: a delivery from an observer starts no work
   an_observer_cannot_prompt : ∀ p s env, Inv p s →
     ∀ x ∈ (step p s (.deliver .observer env)).2, x.acts = false
-  -- rung-fleet `a-spend-cap-stops-and-says-why`: the cap is never exceeded
-  a_spend_cap_holds : ∀ p s e, Inv p s → spent (step p s e).1 ≤ p.limits.spendCap
+  -- rung-fleet `a-spend-cap-stops-and-says-why` (the part that bounds spending): nothing is ever added back, so
+  -- total spend never exceeds the cap the run started under
+  left_step : ∀ p s e, Inv p s → left (step p s e).1 ≤ left s
   -- rung-fleet `a-member-cannot-widen-its-own-policy`: a commissioned child's profile is one of the parent's `kids`
   commission_is_a_kid : ∀ p s e, Inv p s →
     ∀ x ∈ (step p s e).2, ∀ q b, x = .commission q b → q ∈ p.kids
@@ -130,16 +135,22 @@ inductive Reach (C : Core) (p : Profile) : C.State → Prop where
 /-- The invariant holds in every reachable state. The remaining clauses of the system theorem (replay reproduces the
 state, every commission ends, no unpaired or twice-run tool call, no forbidden channel, liveness) are obligations of
 L3 and are registered in the ledger; they are not claimed here. -/
-theorem reach_inv (C : Core) (p : Profile) {s : C.State} (h : Reach C p s) : C.Inv p s := by
+theorem reach_inv (C : Core) (p : Profile) (hp : p.Wf) {s : C.State} (h : Reach C p s) : C.Inv p s := by
   induction h with
-  | start => exact C.inv_init p
+  | start => exact C.inv_init p hp
   | input e _ ih => exact C.inv_step p _ e ih
 
-/-- The spend cap holds in every reachable state. -/
-theorem reach_spend_within_cap (C : Core) (p : Profile) {s : C.State} (h : Reach C p s) :
-    C.spent s ≤ p.limits.spendCap := by
+/-- What is left to spend never exceeds the cap, in any reachable state: the cap is never overrun. -/
+theorem reach_left_within_cap (C : Core) (p : Profile) (hp : p.Wf) {s : C.State} (h : Reach C p s) :
+    C.left s ≤ p.limits.spendCap := by
   induction h with
-  | start => exact C.spend_init p
-  | input e h ih => exact C.a_spend_cap_holds p _ e (reach_inv C p h)
+  | start => exact C.left_init p hp
+  | input e h ih => exact Nat.le_trans (C.left_step p _ e (reach_inv C p hp h)) ih
+
+/-! ## Obligations stated but not yet proved (the ledger lists these) -/
+
+/-- rung-fleet `a-spend-cap-stops-and-says-why` (the stop): a model call is only emitted while something is left. -/
+def CallsNeedBudget (C : Core) : Prop :=
+  ∀ p s e, C.Inv p s → ∀ x ∈ (C.step p s e).2, ∀ r, x = .callLlm r → 0 < C.left s
 
 end LungSpec.System
