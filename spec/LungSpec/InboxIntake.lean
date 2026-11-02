@@ -2,7 +2,7 @@ import LungSpec.Turn
 /-! # Steering and the inbox, as events (rung-fleet props 5.1; decision 0007 section 11)
 
 A steer is a durable item in the target's inbox, read at the target's next boundary. The inbox is a port that delivers **at least
-once** (an item stays until it is acknowledged), so the consumer must make delivery **exactly once**: it admits an item only if its
+once** (an item stays until it is acknowledged), so the consumer must make delivery **exactly once**: it accepts an item only if its
 id has not been recorded, and it records the id in the same journal record as the event (`Entry.ev … src`), so the pair cannot be
 separated by a crash. `intake` is that decision, pure; the interpreter calls it, it does not re-implement it.
 
@@ -16,7 +16,7 @@ structure InboxItem where
   sender  : ActorId
   channel : Channel
 
-/-- The items to admit now: those whose id is neither already recorded nor repeated earlier in the same listing, in order. -/
+/-- The items to accept now: those whose id is neither already recorded nor repeated earlier in the same listing, in order. -/
 def intake : List String → List InboxItem → List InboxItem
   | _, [] => []
   | seen, i :: is => if i.id ∈ seen then intake seen is else i :: intake (i.id :: seen) is
@@ -100,7 +100,7 @@ theorem intake_congr (items : List InboxItem) : ∀ (s1 s2 : List String), (∀ 
       simp [ha, hb]
       rw [ih (a.id :: s1) (a.id :: s2) (by intro x; simp [h x])]
 
-/-- **Exactly once.** Once the admitted ids are recorded, listing the same items again admits nothing: a restart or a repeat
+/-- **Exactly once.** Once the admitted ids are recorded, listing the same items again accepts nothing: a restart or a repeat
 poll cannot deliver an item twice. -/
 theorem intake_idempotent (items : List InboxItem) : ∀ (seen : List String),
     intake ((intake seen items).map (·.id) ++ seen) items = [] := by
