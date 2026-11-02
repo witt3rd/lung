@@ -10,6 +10,8 @@ lean_lib Lung where
 
 lean_lib LungSpec where
   srcDir := "spec"
+  -- every module under spec/ is built, imported by the umbrella or not: a spec island cannot hide from the build
+  globs := #[.andSubmodules `LungSpec]
 
 /-- Trusted C23 substrate (docs/trust-boundary.md): HTTP/1.1 over TLS and durable journal
 appends, OpenSSL linked statically from the Lean toolchain. -/

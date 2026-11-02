@@ -1,0 +1,96 @@
+import Lean
+import LungSpec
+/-! # The obligation ledger (decision 0007, section 7)
+
+Every claim the system makes, keyed by the rung-fleet prop it discharges (`docs/rung-fleet-props.md`) or by the system
+theorem clause (`system.*`). A claim is `proved` only by naming theorems (double-backtick names are checked at
+elaboration, so a renamed or deleted theorem breaks this file), `partial` when theorems cover only a part (the note says
+which part is open), `open` when nothing is proved, or `limit` when no machine decides it (the note says who carries it).
+`scripts/LedgerGate.lean` renders `docs/proof-ledger.md` from this list and ratchets it: proved may only rise, open may
+only fall. A report may not call anything verified that is not `proved`. -/
+open Lean LungSpec LungSpec.System
+
+inductive Status where
+  | proved (thms : List Name)
+  | partly (thms : List Name) (open_ : String)
+  | open_ (note : String)
+  | limit (carriedBy : String)
+
+structure Obligation where
+  slug   : String
+  status : Status
+
+def O (slug : String) (s : Status) : Obligation := ⟨slug, s⟩
+
+def ledger : List Obligation := [
+  -- 1 what the fleet is
+  O "fleet-is-a-product-crate" (.limit "design convention; checked by review"),
+  O "native-members-only" (.limit "design convention: no foreign-harness code path exists"),
+  O "fleet-reuses-the-host-unchanged" (.open_ "becomes: queues, ledgers and inbox are journal projections (0007 step 4)"),
+  O "no-consumer-in-the-repository" (.limit "checked by grep in Tier 1 (to be added)"),
+  O "the-chiefs-instructions-are-consumer-text" (.limit "profile text is data outside spec"),
+  O "no-credential-in-a-committed-file" (.partly [] "redaction is a heuristic (Redact); the env-name rule is a convention"),
+  -- 2 roles
+  O "three-roles" (.open_ "a role is a Profile value; the profile table is not written yet"),
+  O "chief-is-a-host-per-session" (.open_ "Host layer (0007 addendum A.1)"),
+  O "steward-is-a-host-per-project" (.open_ "Host layer (0007 addendum A.1)"),
+  O "crew-is-an-agent-in-isolation" (.open_ "isolation is a runTools/commission handler obligation"),
+  O "reporting-line-is-a-tree" (.partly [``crew_cross_branch_refused, ``crew_chief_refused, ``spawn_depth_bounded] "depth three as a trace property of commissions"),
+  O "one-interface-to-the-principal" (.partly [``crew_chief_refused] "the principal's channel and owner-role admission are not modelled"),
+  O "chiefs-do-not-share-context" (.open_ "per-core journal isolation as a world property"),
+  O "a-member-is-named-by-its-role" (.limit "naming convention in the instance index (data)"),
+  -- 3 delegation lifecycle
+  O "delegation-is-a-ladder" (.partly [``active_from_assigned_or_back] "the ladder is a runtime-checked step, not yet an indexed family"),
+  O "a-skipped-transition-does-not-compile" (.open_ "rebuild Delegation as an indexed family (addendum A.4)"),
+  O "held-and-stalled-are-recoverable" (.proved [``held_has_exit, ``stalled_has_exit, ``hold_then_resolve, ``stall_then_recover]),
+  O "a-brief-is-a-typed-contract" (.proved [``assign_needs_complete_brief]),
+  O "a-stalled-crew-is-escalated-not-looped" (.partly [``restart_bounded, ``guarded_no_run] "stall bound as a clock event; escalate-after-second-obstacle"),
+  O "completion-is-judged-apart-from-its-author" (.proved [``done_needs_disjoint_validator, ``author_cannot_complete, ``coder_cannot_complete]),
+  O "unlanded-work-is-never-retired" (.proved [``retire_needs_proof, ``retire_only_from_finished]),
+  -- 4 delivery
+  O "the-durable-record-is-the-delivery" (.partly [``receipt_names_the_line, ``deliver_append_only] "durability is the persist handler's promise"),
+  O "an-unconsumed-receipt-does-not-compile" (.partly [``consume_once, ``consume_needs_issue] "consumption by state is proved; the compile-fail form is not"),
+  O "duplicate-delivery-is-idempotent" (.proved [``deliver_idempotent, ``deliver_many]),
+  O "a-kill-loses-no-completion" (.partly [``settle_clears, ``settle_notifies, ``recover_idempotent] "stated for in-flight model calls; completions of commissions are not yet in the journal model"),
+  O "crew-record-kinds-are-fleet-owned" (.open_ "journal schema evolution law (addendum A.6)"),
+  -- 5 verbs and attachment
+  O "fleet-verbs" (.open_ "verbs are tools in the registry (0007 step 2)"),
+  O "a-steer-is-an-inbox-item" (.partly [``pending_kept] "steering across processes is a file inbox today"),
+  O "read-and-list-never-write" (.open_ "observation as an effect-free projection (addendum A.2)"),
+  O "a-read-only-role-watches-the-fleet" (.open_ "instance index and event stream (addendum A.2)"),
+  O "stop-records-why" (.open_ "stop authority in the Host layer (addendum A.1)"),
+  O "an-observer-cannot-prompt" (.proved [``agent_observer_cannot_prompt]),
+  O "remote-uses-the-same-verbs" (.limit "placement is not a guarantee (addendum A.9)"),
+  -- 6 authority and policy
+  O "authority-is-explicit-and-typed" (.proved [``only_principal_mints, ``no_token_only_ordinary]),
+  O "irreversible-action-needs-authority" (.partly [``permittedB_iff, ``token_does_not_widen, ``irreversible_once] "the standing grant's scope to a project and request is in the token; landing is not yet an effect"),
+  O "a-member-cannot-widen-its-own-policy" (.partly [``attenuated_le_parent, ``attenuated_le_child, ``validator_attenuated] "commission_is_a_kid is proved for the agent core; the profile table is not written"),
+  O "a-model-downgrade-needs-authority" (.open_ "model policy as spec (addendum A.5)"),
+  -- 7 the work queue
+  O "the-queue-is-the-hosts-own" (.open_ "journal-projected queues (0007 step 4)"),
+  O "a-queue-has-one-writer" (.open_ "single-writer lock is a persist handler obligation (addendum A.1)"),
+  O "an-external-reference-is-not-state" (.open_ "ledger reference as data on an item"),
+  O "a-decision-is-a-held-item" (.proved [``hold_then_resolve, ``wrong_key_keeps_hold]),
+  -- 8 supervision
+  O "recovery-from-the-record" (.partly [``replay_good, ``settle_good, ``recover_idempotent] "obligations, holds and the away state are not in the journal model"),
+  O "supervision-reconciles-from-disk" (.open_ "reconcile with the instance index (addendum A.1)"),
+  O "an-obligation-closes-by-a-record" (.open_ "obligations as State (addendum A.7)"),
+  O "away-state-is-a-record-fact" (.open_ "away state as a journal fact (addendum A.7)"),
+  O "escalation-goes-up-one-level" (.partly [``sends_only_to_parent_or_sender] "the chain across several levels"),
+  O "principal-facing-text-states-outcomes" (.limit "no machine decides; carried by the profile's text"),
+  -- 9 models and spend
+  O "models-are-resolved-in-one-place" (.open_ "Models.lean has no spec behind it (addendum A.5)"),
+  O "a-call-is-checked-against-its-configuration" (.open_ "drift as a hard failure (addendum A.5)"),
+  O "a-spend-cap-stops-and-says-why" (.partly [``agent_left_within_cap] "calls need budget (CallsNeedBudget) and the stop being reported"),
+  -- 10 placement
+  O "placement-is-local-first" (.limit "placement is not a guarantee"),
+  -- the system theorem (0007 section 3)
+  O "system.invariant-holds" (.proved [``agent_inv_reach]),
+  O "system.effects-permitted" (.partly [``reach_inv] "proved per step for the agent core; the policy is only send/callLlm until tools move into step"),
+  O "system.replay-reproduces-state" (.partly [``replay_good, ``replay_append] "for the old alphabets; to be restated over the Core"),
+  O "system.memory-and-allocation-bounded" (.open_ "allocation ratchet only (a ratchet, not a proof)"),
+  O "system.every-commission-ends" (.partly [``settle_clears] "liveness under a fair scheduler"),
+  O "system.tool-calls-paired-and-irreversible-once" (.partly [``dispatchAll_paired, ``settleTools_paired, ``irreversible_once, ``turn_settled] "tools are not yet in step"),
+  O "system.no-forbidden-channel" (.partly [``crew_cross_branch_refused, ``inject_sound] "restated over the closed alphabets"),
+  O "system.budget-never-exceeded" (.partly [``agent_left_within_cap] "CallsNeedBudget")
+]

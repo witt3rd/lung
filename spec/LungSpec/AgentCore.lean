@@ -133,4 +133,16 @@ theorem agent_left_within_cap (continues : Payload → Bool) (p : Profile) (hp :
 theorem agent_inv_reach (continues : Payload → Bool) (p : Profile) (hp : p.Wf) {s : Agent}
     (h : Reach (agentCore continues) p s) : s.Wf := (reach_inv (agentCore continues) p hp h).1
 
+/-- rung-fleet `an-observer-cannot-prompt`, for the existing agent: a delivery from an observer starts no work. -/
+theorem agent_observer_cannot_prompt (continues : Payload → Bool) (p : Profile) (s : Agent) (env : Envelope)
+    (h : (agentCore continues).Inv p s) :
+    ∀ x ∈ ((agentCore continues).step p s (.deliver .observer env)).2, x.acts = false :=
+  (agentCore continues).an_observer_cannot_prompt p s env h
+
+/-- A cancel starts no work, for the existing agent. -/
+theorem agent_cancel_starts_nothing (continues : Payload → Bool) (p : Profile) (s : Agent)
+    (h : (agentCore continues).Inv p s) :
+    ∀ x ∈ ((agentCore continues).step p s .cancel).2, x.acts = false :=
+  (agentCore continues).cancel_starts_nothing p s h
+
 end LungSpec.System
