@@ -219,3 +219,14 @@ replace, because it *is* the proof.
   required pattern, a workspace-changed check; later: any open work among a steward's tasks) are a handler. `Turn.Inv` gained
   "a held turn is waiting for an answer or the verdict". Found by writing the test: the guest prints a bare `[exit 0]` for a command
   that succeeded silently, which the old driver's check read as a failure (a reading artefact, check-failure-modes case 4).
+- **Roles are profiles in `lung-core`** (migration step 6): tools are ports (`Lung.Ports.ToolPort`: name, schema, a cheap argument
+  check, a runner); a role is a list of ports, a system text and a gate, chosen by `LUNG_ROLE`: a solo coder (`python`), a steward (the
+  fleet verbs), a chief (the ledger and steward verbs). The machine is the same for all three. Members' reports reach a steward or
+  chief through its inbox (`Env.pump` moves completion messages into the one door), and the finish gate (`Verifier.Members`) waits
+  for running members and refuses a finish past open work, which replaces the old `awaitAll` and nudges. Acceptance: the old chief
+  suite (`scripts/test_chief.sh`: take, steward, validator, close; a hold waits for its key; a vague ask is refused; a dead steward
+  restarts; an unlanded ask is not retired) passes unchanged on `lung-core` (`scripts/test_core_chief.sh`), and a new steward test
+  (`scripts/test_core_steward.sh`) covers delegate, the crew's report, validate_task and a landing refused without authority.
+  The cost, measured: `Fleet`, `Chief` and `Ledger` (the existing state machines, unverified handlers with no conformance suite) are
+  now in `lung-core`'s closure, so its unverified mass rose from 48.8k to 106.4k expression nodes (`lung-agent`: about 232k). They are
+  the next thing to re-express as spec (queues and ledgers as journal projections).

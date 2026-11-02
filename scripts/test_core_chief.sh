@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Offline test of the chief (mock model, file ledger, stub steward and validator: no network, no spend).
+#  1. take an ask, hand it to a steward, have a validator pass it, close it (the verified path);
+#  2. an ask held for the principal stays held until a resolution carrying its key arrives;
+#  3. an ask without a Done when is refused, never guessed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
+mkdir -p "$T/ledger/asks" "$T/chief"
+echo '{"issue":1,"title":"Add the thing","intent":"Add the thing.","done_when":"the thing exists","open":true}' > "$T/ledger/asks/1.json"
+echo '{"issue":2,"title":"Pick a colour","intent":"Pick a colour for the logo.","done_when":"a colour is chosen","open":true}' > "$T/ledger/asks/2.json"
+echo '{"issue":3,"title":"Vague","intent":"Make it better.","done_when":"","open":true}' > "$T/ledger/asks/3.json"
+printf '#!/usr/bin/env bash\necho "stub steward: the thing was added and landed"\n' > "$T/steward"; chmod +x "$T/steward"
+printf '#!/usr/bin/env bash\necho "validator args: $*"\necho "VERDICT: PASS"\n' > "$T/validator"; chmod +x "$T/validator"
+run() {   # $1 = scripted replies (JSON list), $2 = output file
+  port=$((21000 + RANDOM % 1000))
+  MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "{\"delay_ms\": 500, \"replies\": $1}" & srv=$!
+  sleep 1
+  LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$T/chief" LUNG_LEDGER="file:$T/ledger" LUNG_STEWARD_CMD="${LUNG_STEWARD_CMD:-$T/steward}" LUNG_VALIDATE_CMD="$T/validator" \
+    LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
+    timeout 90 .lake/build/bin/lung-core "Work the ledger." > "$2" 2>&1 || true
+  kill $srv 2>/dev/null || true
+}
+# 1 + 3: verified path for ask 1, the vague ask refused
+run '[{"tool_calls":[{"name":"list_asks"}]},{"tool_calls":[{"name":"take_ask","arguments":{"issue":1}},{"name":"take_ask","arguments":{"issue":3}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":1}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"verify_ask","arguments":{"issue":1,"ref":"main"}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":1}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":1}}]},"Ask 1 is done and verified; ask 3 needs a Done when."]' "$T/out1"
+grep -q "steward for #1 finished" "$T/out1" && grep -q "PASSED it" "$T/out1" && grep -q "#1 closed" "$T/out1" || { echo "tier1: chief verified path failed" >&2; cat "$T/out1" >&2; exit 1; }
+grep -q "has no Done when" "$T/out1" || { echo "tier1: the vague ask was not refused" >&2; cat "$T/out1" >&2; exit 1; }
+grep -q "validator args: the thing exists main" "$T/chief/validator-1.log" || { echo "tier1: the validator was not given the ref" >&2; cat "$T/chief/validator-1.log" >&2; exit 1; }
+grep -q "done and verified" "$T/ledger/out/1.log" || { echo "tier1: ledger note missing" >&2; exit 1; }
+# 2: hold for the principal, then a resolution with the key closes the hold
+run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":2}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":2}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":2}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":2,"question":"Which colour?","options":"red or blue","recommendation":"blue"}}]},"Ask 2 is held for the principal (key 1)."]' "$T/out2"
+grep -q "held for the principal (key 1)" "$T/out2" || { echo "tier1: the hold was not made" >&2; cat "$T/out2" >&2; exit 1; }
+[ -f "$T/ledger/decisions/2-1.md" ] || { echo "tier1: the decision was not posted to the ledger" >&2; exit 1; }
+LUNG_CHIEF_DIR="$T/chief" .lake/build/bin/lung-core resolve 1 "blue" >/dev/null
+run '[{"tool_calls":[{"name":"list_items"}]},"Ask 2 was resolved: blue."]' "$T/out3"
+grep -q "decision 1 for #2 was resolved by the principal: blue" "$T/out3" || { echo "tier1: the resolution did not reach the chief" >&2; cat "$T/out3" >&2; exit 1; }
+# 5: a steward that dies without a report can be started again (bounded); a second start while it runs is refused
+echo '{"issue":4,"title":"Flaky","intent":"Do the flaky thing.","done_when":"it is done","open":true}' > "$T/ledger/asks/4.json"
+printf '#!/usr/bin/env bash\nif [ ! -f "%s/flaky-ran" ]; then touch "%s/flaky-ran"; echo "boom" >&2; exit 255; fi\necho "second try: worked"\n' "$T" "$T" > "$T/flaky"; chmod +x "$T/flaky"
+LUNG_STEWARD_CMD="$T/flaky" run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":4}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":4}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":4}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":4}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":4}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":4,"question":"Merge it?","options":"yes or no","recommendation":"yes"}}]},"Ask 4 is held."]' "$T/out5"
+grep -q "DIED (exit 255)" "$T/out5" && grep -q "finished (exit 0)" "$T/out5" && grep -q "second try: worked" "$T/out5" \
+  || { echo "tier1: the steward restart path failed" >&2; cat "$T/out5" >&2; exit 1; }
+# 6: verified but not landed: close_ask is refused (retiring needs proof the work landed); the merge decision is a keyed hold on the
+#    done item, closed only by a resolution carrying its key
+echo '{"issue":6,"title":"Pending merge","intent":"Do the unmerged thing.","done_when":"it is done","open":true}' > "$T/ledger/asks/6.json"
+run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":6}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":6}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"verify_ask","arguments":{"issue":6,"ref":"agent/unmerged-branch"}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":6}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":6}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":6}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":6,"question":"Merge it?","options":"yes or no","recommendation":"yes"}}]},"Ask 6 is verified, not landed, and held for the merge decision."]' "$T/out6"
+grep -q "has not landed on main" "$T/out6" && grep -q "held for the principal (key" "$T/out6" || { echo "tier1: the unlanded ask was retired or not held" >&2; cat "$T/out6" >&2; exit 1; }
+grep -q '"stage":"done"' "$T/chief/items.jsonl" || { echo "tier1: the verified ask is not done" >&2; exit 1; }
+# 4: the GitHub ledger reads the charter's sub-issues (a `gh` shim returns canned JSON; writes are off, so nothing is posted)
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *sub_issues*) echo '[{"number":42,"title":"Fix the login","state":"open","body":"## Intent\nFix the login redirect.\nDone when: logging in lands on the dashboard"},{"number":43,"title":"Closed one","state":"closed","body":"x"}]' ;;
+  *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+esac
+SH
+chmod +x "$T/bin/gh"
+port=$((22000 + RANDOM % 1000))
+MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" '{"replies": [{"tool_calls":[{"name":"list_asks"}]}, "listed"]}' & srv=$!
+sleep 1
+PATH="$T/bin:$PATH" LUNG_ROLE=chief LUNG_CHIEF_DIR="$T/chief-gh" LUNG_LEDGER="gh:owner/repo#7" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" \
+  LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/jgh" LUNG_CALLS_PER_HOUR=1000 timeout 60 .lake/build/bin/lung-core "List." > "$T/out4" 2>&1 || true
+kill $srv 2>/dev/null || true
+grep -q "#42 \[not taken\] Fix the login" "$T/out4" && grep -q "Done when: logging" "$T/out4" && ! grep -q "#43" "$T/out4" \
+  || { echo "tier1: the GitHub ledger did not parse the charter's sub-issues" >&2; cat "$T/out4" >&2; exit 1; }
+echo "chief: take, steward, validator pass, close; a held decision waits for its key; an ask without a Done when is refused: ok"

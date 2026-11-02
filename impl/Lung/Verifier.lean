@@ -7,7 +7,13 @@ change is required; a verify command that fails refuses with its output, one tha
 the first failing check is the one reported. `selfTest` is the suite every implementation of the port must pass. -/
 namespace Lung.Verifier
 
+/-- A steward's or chief's members (crew, validators, stewards): the verifier may not let it finish past work still open. -/
+structure Members where
+  awaitAll  : IO (List String)           -- wait for every running member; the messages they finished with
+  unsettled : IO (List String)           -- the work still open, one line each
+
 structure Cfg where
+  members : Option Members := none       -- open work refuses a finish (after waiting for running members to report)
   pattern : Option String := none        -- the final answer must contain this
   verify  : Option String := none        -- a command, run in the jail, that must pass
   requireChange : Bool := false          -- the workspace must differ from its last commit
@@ -21,6 +27,14 @@ def verifyFailed (out : String) (ok : Bool) : Bool := (out.startsWith "[exit " &
 and its rendered output; `changed` asks whether the workspace differs from its last commit. -/
 def check (g : Cfg) (text : String) (strike : String → IO (Bool × String)) (changed : IO Bool) (excerpt : String → IO String) :
     IO (Option String) := do
+  if let some m := g.members then
+    -- a finish waits for the members still running: what they report goes back to the agent, which must act on it
+    let fin ← m.awaitAll
+    if !fin.isEmpty then
+      return some ("[members finished; act on what they reported before you finish:\n" ++ "\n".intercalate fin ++ "]")
+    let open_ ← m.unsettled
+    if !open_.isEmpty then
+      return some s!"[you may not finish yet: {", ".intercalate open_}. Call a tool to settle it; do not just say what you will do.]"
   if let some pat := g.pattern then
     if !text.contains pat then
       return some s!"[your answer must contain '{pat}'. If you still need to check something, call the tool; otherwise finish your answer with it.]"
@@ -55,6 +69,11 @@ def selfTest : IO UInt32 := do
   ok := (← chk "a silent success passes (the bare [exit 0] is not a failure)" ((← run vf "x" (true, "[exit 0]") false).isNone)) && ok
   let both : Cfg := { pattern := some "OK", verify := some "make test" }
   ok := (← chk "the first failing check is the one reported" (match ← run both "no" (true, "[exit 1]\nboom") false with | some f => f.contains "'OK'" && !f.contains "boom" | none => false)) && ok
+  -- members: running members are waited for and reported; open work refuses; nothing open passes
+  let ms (fin open_ : List String) : Cfg := { members := some { awaitAll := pure fin, unsettled := pure open_ } }
+  ok := (← chk "a member that finished is reported back, not ignored" (match ← run (ms ["task 1: done"] []) "x" (true, "") false with | some f => f.contains "task 1: done" | none => false)) && ok
+  ok := (← chk "open work refuses and names it" (match ← run (ms [] ["task 2 is 'active'"]) "x" (true, "") false with | some f => f.contains "task 2" | none => false)) && ok
+  ok := (← chk "no open work and nothing running passes" ((← run (ms [] []) "x" (true, "") false).isNone)) && ok
   if ok then IO.println "verifier conformance: pattern, change and verify checks keep the contract (including a silent success): ok"; return 0
   else return 1
 

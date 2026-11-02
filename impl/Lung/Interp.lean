@@ -7,6 +7,7 @@ import Lung.Redact
 import Lung.Jnl
 import Lung.InboxPort
 import Lung.Verifier
+import Lung.Ports
 /-! # The interpreter (decision 0007, migration step 3)
 
 The whole driver, as it ought to be: run the proved machine (`LungSpec.System.turnCore`'s step) and answer its effects with
@@ -23,14 +24,12 @@ open LungSpec LungSpec.System Lean
 
 namespace Lung.Interp
 
-/-- The one tool of a solo coder. Tool name 0 is "unknown". -/
-def pythonTool : ToolName := 1
-
-/-- The profile of a solo Python agent, from its limits. A profile is data. -/
-def soloProfile (lim : Lung.Limits) (gateRounds : Nat := 0) : Profile where
+/-- A profile, from its limits and how many tools it has (tool names are 1 .. n; 0 is "unknown"). A profile is data: a role is a
+different `ports` list, a different system text and different gates, never a different code path. -/
+def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) : Profile where
   id := 0
-  reg := ⟨fun t => t == pythonTool, fun t a => t == pythonTool && a != 0⟩
-  rules := [fun t => if t == pythonTool then some .allow else none]
+  reg := ⟨fun t => 1 ≤ t && t ≤ nTools, fun t a => 1 ≤ t && t ≤ nTools && a != 0⟩
+  rules := [fun t => if 1 ≤ t && t ≤ nTools then some .allow else none]
   route := 0
   limits := { window := lim.window, reserve := lim.reserve, admitCap := lim.admitCap, budget := lim.budget,
               spendCap := lim.budget + 1, turnsPerMin := 0, quotaPerHour := lim.callsPerHour }
@@ -41,7 +40,10 @@ def soloProfile (lim : Lung.Limits) (gateRounds : Nat := 0) : Profile where
 structure Env where
   store   : IO.Ref (Array String)              -- every text, out of line; handle 0 is the system text
   calls   : IO.Ref (Array Lung.Native.Call)    -- the provider's calls, by the machine's call id
-  sandbox : Lung.Py.Sandbox
+  tools   : Array Lung.Ports.ToolPort           -- tool name i+1 is `tools[i]`
+  sandbox : Option Lung.Py.Sandbox := none       -- the jail (verify commands run in it)
+  spillDir : System.FilePath                     -- where an over-long text is kept whole
+  pump    : IO (List String) := pure []          -- messages from outside (members that finished): moved into the inbox
   lim     : Lung.Limits
   model   : String
   base    : String
@@ -65,7 +67,7 @@ def put (e : Env) (s0 : String) : IO Payload := do
 written where the agent can read it back. -/
 def excerpt (e : Env) (out : String) : IO String := do
   if out.length ≤ e.lim.excerptChars then return out
-  let dir := e.sandbox.cfg.store / "spill"
+  let dir := e.spillDir
   IO.FS.createDirAll dir
   let n := (← e.store.get).size
   let path := dir / s!"out-{n}.txt"
@@ -85,7 +87,7 @@ def callModel (e : Env) (req : LlmReq) : IO SEvent := do
   let msgs := if req.handoff then
       msgs2.push ("user", (if req.summary then Lung.Llm.summaryPrompt e.lim.window else Lung.Llm.handoffPrompt e.lim.window) ++ Lung.Llm.handleIndex req.context)
     else msgs1
-  let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs (some Lung.Native.tools) (req.final || req.handoff) true
+  let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs (some (Json.arr (e.tools.map (·.schema)))) (req.final || req.handoff) true
   IO.eprintln s!"[core] LLM call -> {e.model} ({req.context.length} blocks)"
   match ← (Lung.Llm.chat e.cp e.base e.key body e.lim.httpMs.toUInt32 (msgs.back?.map (·.1) != some "user")).toBaseIO with
   | .error err =>
@@ -105,12 +107,13 @@ def callModel (e : Env) (req : LlmReq) : IO SEvent := do
       let mut cs : List ToolCall := []
       for i in [0:native.size] do
         let c := native[i]!
-        let code? := (Json.parse c.args).toOption.bind fun j => (j.getObjVal? "code").toOption.bind (·.getStr?.toOption)
-        let args ← match code? with
-          | some _ => do
-            match ← put e c.args with | .ref h _ => pure h | .failure _ => pure 0
-          | none => pure 0
-        cs := cs ++ [⟨base + i, if c.name == "python" then pythonTool else 0, args⟩]
+        -- the port's own name picks the tool; arguments that do not parse or fit its schema are marked with handle 0 (the machine refuses)
+        let idx? := e.tools.findIdx? (·.name == c.name)
+        let args ← match idx?, (Json.parse c.args).toOption with
+          | some idx, some j =>
+            if e.tools[idx]!.valid j then (match ← put e c.args with | .ref h _ => pure h | .failure _ => pure 0) else pure 0
+          | _, _ => pure 0
+        cs := cs ++ [⟨base + i, match idx? with | some idx => idx + 1 | none => 0, args⟩]
       let payload ← put e (if native.isEmpty then text else Lung.Native.encodeAssistant text native)
       pure (.llmReply payload r.cost cs cutOff)
 
@@ -120,7 +123,8 @@ def runGate (e : Env) (reply : Payload) : IO SEvent := do
   let st ← e.store.get
   let text := match reply with | .ref h _ => st[h]! | .failure _ => ""
   let strike (cmd : String) : IO (Bool × String) := do
-    let r ← e.sandbox.strike s!"sh({repr cmd}, timeout=900)"
+    let some sb := e.sandbox | pure (false, "[no jail to run the verify command in]")
+    let r ← sb.strike s!"sh({repr cmd}, timeout=900)"
     pure (r.ok, r.render)
   let changed : IO Bool := do
     let o ← IO.Process.output { cmd := "git", args := #["-C", g.workdir, "status", "--porcelain"] }
@@ -133,15 +137,15 @@ def runGate (e : Env) (reply : Payload) : IO SEvent := do
     | .ref h n => pure (.gateDone false h n)
     | .failure _ => pure (.gateDone false 0 0)
 
-/-- One tool call: run Python in the jail and answer with its (excerpted) result, paired by the machine's call id. -/
+/-- One tool call, run by its port and answered with the (excerpted) result, paired by the machine's call id. -/
 def runCall (e : Env) (c : ToolCall) : IO SEvent := do
   let call := (← e.calls.get)[c.id]!
-  let code := ((Json.parse call.args).toOption.bind fun j => (j.getObjVal? "code").toOption.bind (·.getStr?.toOption)).getD ""
-  let r ← e.sandbox.strike code
-  let msg ← excerpt e r.render
-  IO.eprintln s!"[core] python call {c.id} -> {msg.length} chars"
+  let port := e.tools[c.tool - 1]!
+  let (ran, text) ← port.run call.args
+  let msg ← excerpt e text
+  IO.eprintln s!"[core] {port.name} call {c.id} -> {msg.length} chars"
   match ← put e (Lung.Native.encodeToolResult call.id msg) with
-  | .ref h n => pure (.toolDone ⟨c.id, if r.ok then .ok n else .failed⟩ h n)
+  | .ref h n => pure (.toolDone ⟨c.id, if ran then .ok n else .failed⟩ h n)
   | .failure _ => pure (.toolDone ⟨c.id, .failed⟩ 0 0)
 
 /-- A batch. Python's guest is one process with shared variables, so this handler runs its calls one after another; a handler
@@ -155,6 +159,10 @@ def runBatch (e : Env) (batch : List ToolCall) : IO (List SEvent) := do
 queued, so a steer is buffered ahead of the reply being applied. Items already recorded in the journal are only acknowledged. -/
 def poll (e : Env) : IO (List (SEvent × Option String)) := do
   let some ib := e.inbox | return []
+  -- messages from outside (members that finished) arrive in the inbox like any other: one door in
+  for m in ← e.pump do
+    let id := s!"pump-{← IO.monoNanosNow}-{hash m}"
+    let _ ← ib.send id m
   let items ← ib.list
   let seen ← e.seen.get
   for it in items do
