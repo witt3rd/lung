@@ -317,3 +317,6 @@ dispatch (tool 2, read-only, granted), never the system text (handle 0). Live: a
 re-issued the same recall (the recalled record was itself an instruction) the doom-loop guard refused the third
 repeat. Not yet: the handoff note does not list handles of the blocks it replaced, so content dropped by a handoff
 is recallable only if the agent wrote the handle in its note.
+Done: a compaction request now lists the handles of the messages it is about to drop (appended at the tail of the
+instruction, so the cached prefix is untouched). Live: the handoff note cited them ("page 0 (handle 2) and page 1
+(handle 4)"), so dropped content stays recallable.

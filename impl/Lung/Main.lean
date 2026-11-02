@@ -120,6 +120,16 @@ def parseToolCall (text : String) : Option (Nat × String × Nat) :=
 /-- The note is capped at an eighth of the limit (the verbatim tail takes a quarter). -/
 def noteWords (limit : Nat) : Nat := limit / 8 * 3 / 5
 
+/-- The handles of the messages a compaction is about to drop, appended to the instruction (at the tail, so the
+cached prefix is untouched): the note can cite them and the agent can `recall` them later. -/
+def handleIndex (ctx : List Block) : String :=
+  let hs := ctx.filterMap fun
+    | .user _ p => some s!"{p.handle} (user)"
+    | .assistant p => some s!"{p.handle} (assistant)"
+    | .elided _ h => some s!"{h} (elided)"
+  if hs.isEmpty then "" else
+    " The full text of your messages stays stored; cite the handles you may need in your note, and you can read one later with `TOOL recall H 0`. Handles, oldest first: " ++ ", ".intercalate (hs.take 60) ++ "."
+
 def summaryPrompt (limit : Nat) : String :=
   s!"Keep it under {noteWords limit} words. Summarize the conversation so far for someone who will continue it without seeing it: the task, facts and results established, decisions made, and what remains. Neutral, factual, plain text, no TOOL line."
 
@@ -487,7 +497,7 @@ def main (args : List String) : IO UInt32 := do
           let msgs1 := if req.final && !req.handoff then
               msgs2.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
             else msgs2
-          let msgs := if req.handoff then msgs2.push ("user", if req.summary then summaryPrompt limit else handoffPrompt limit) else msgs1
+          let msgs := if req.handoff then msgs2.push ("user", (if req.summary then summaryPrompt limit else handoffPrompt limit) ++ handleIndex req.context) else msgs1
           if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
           -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
           if req.delayMs > 0 then
