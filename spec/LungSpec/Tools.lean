@@ -102,4 +102,53 @@ theorem verdict_last (rules : List (ToolName → Option Verdict)) (r : ToolName 
     (t : ToolName) (v : Verdict) (h : r t = some v) : verdict (rules ++ [r]) t = v := by
   simp [verdict, h]
 
+/-! ### Pairing in the transcript -/
+
+/-- A transcript entry about tools: the model asked for a call, or a result was recorded. -/
+inductive TEntry where
+  | call (id : Nat)
+  | result (id : Nat)
+  deriving DecidableEq
+
+/-- Every call id in the transcript has a result id after it, and no result lacks a call before it. -/
+def Settled : List TEntry → Prop
+  | [] => True
+  | .call i :: rest => TEntry.result i ∈ rest ∧ Settled rest
+  | .result _ :: rest => Settled rest
+
+/-- The entries one assistant turn appends: all its calls, then all its results. -/
+def turnEntries (cs : List ToolCall) (rs : List ToolResult) : List TEntry :=
+  cs.map (fun c => TEntry.call c.id) ++ rs.map (fun r => TEntry.result r.callId)
+
+theorem settled_of_paired (ids : List Nat) :
+    Settled (ids.map TEntry.call ++ ids.map TEntry.result) := by
+  suffices ∀ (pre post : List Nat), (∀ i ∈ pre, i ∈ post) →
+      Settled (pre.map TEntry.call ++ post.map TEntry.result) from
+    this ids ids (fun _ h => h)
+  intro pre
+  induction pre with
+  | nil =>
+    intro post _
+    induction post with
+    | nil => simp [Settled]
+    | cons x xs ih => simpa [Settled] using ih (by simp)
+  | cons x xs ih =>
+    intro post h
+    simp only [List.map_cons, List.cons_append, Settled]
+    exact ⟨by simp; exact h x (by simp), ih post (fun i hi => h i (by simp [hi]))⟩
+
+/-- **A dispatched turn is settled**: every call the model made has its result recorded. -/
+theorem turn_settled (reg rules run truncated) (cs : List ToolCall) :
+    Settled (turnEntries cs (dispatchAll reg rules run truncated cs)) := by
+  have h := dispatchAll_paired reg rules run truncated cs
+  have := settled_of_paired (cs.map (·.id))
+  have e : turnEntries cs (dispatchAll reg rules run truncated cs) =
+      (cs.map (·.id)).map TEntry.call ++ (cs.map (·.id)).map TEntry.result := by
+    have h2 : (dispatchAll reg rules run truncated cs).map (fun r => TEntry.result r.callId) =
+        cs.map (fun c => TEntry.result c.id) := by
+      have := congrArg (List.map TEntry.result) h
+      simpa [List.map_map, Function.comp_def] using this
+    simp only [turnEntries, h2, List.map_map, Function.comp_def]
+  rw [e]; exact this
+
 end LungSpec
