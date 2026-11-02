@@ -353,7 +353,8 @@ def main (args : List String) : IO UInt32 := do
               rt ← exec (.run a) rt
           -- cancellation demo: a cancel arrives while the call is out
           let cancelMode := (← IO.getEnv "LUNG_CANCEL")
-          if cancelMode.isSome && !cancelled then
+          let realMs : Option Nat := cancelMode.bind fun m => if m.startsWith "real:" then (m.drop 5).toString.toNat? else none
+          if cancelMode.isSome && realMs.isNone && !cancelled then
             cancelled := true
             IO.eprintln s!"[agent {a}] cancel requested ({cancelMode.getD ""})"
             rt ← exec (.cancel a) rt
@@ -388,7 +389,23 @@ def main (args : List String) : IO UInt32 := do
             IO.eprintln s!"[agent {a}] retrying after {ms} ms"
             IO.sleep ms.toUInt32
           IO.eprintln s!"[agent {a}] LLM call -> {model}"
-          let res ← (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) timeoutMs).toBaseIO
+          let res ← match realMs with
+            | some ms =>
+              if cancelled then (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) timeoutMs).toBaseIO
+              else do
+                -- a real abort: the call runs on its own thread; the cancel arrives while it is in flight
+                cancelled := true
+                let fd ← Lung.Cancel.new
+                let t ← IO.asTask (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) timeoutMs fd)
+                IO.sleep ms.toUInt32
+                IO.eprintln s!"[agent {a}] cancel arrives {ms} ms into the call; aborting it for real"
+                rt ← exec (.cancel a) rt
+                rt ← exec (.run a) rt
+                Lung.Cancel.fire fd
+                let r ← IO.wait t
+                Lung.Cancel.close fd
+                pure r
+            | none => (Lung.httpPost (base ++ "/chat/completions") key (chatBody model maxTokens msgs) timeoutMs).toBaseIO
           let r : Completion ← match res with
             | .error e =>
               let (f, msg) := Lung.classifyError (toString e)

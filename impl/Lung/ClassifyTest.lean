@@ -25,6 +25,7 @@ def classifyCases : List (String × ProviderClass × Option Nat) := [
   ("lung:timeout:-1:deadline exceeded", .timeout, none),
   ("lung:output:-1:malformed response", .output, none),
   ("lung:transport:-1:connection reset by peer", .transport, none),
+  ("lung:interrupted:-1:cancelled", .interrupted, none),
   ("connection refused", .transport, none),
   ("lung:weird:-1:something", .transport, none)]
 

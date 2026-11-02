@@ -5,13 +5,22 @@ namespace Lung
 
 @[extern "lung_http_post"]
 private opaque httpPostC (url : @& String) (bearer : @& String) (body : @& String)
-    (timeoutMs : UInt32) : IO String
+    (timeoutMs : UInt32) (cancelFd : UInt32) : IO String
+
+/-- A cancel handle (an eventfd). `Cancel.fire` makes a call using it fail promptly as `interrupted`. -/
+@[extern "lung_cancel_new"] opaque Cancel.new : IO UInt32
+@[extern "lung_cancel_fire"] opaque Cancel.fire (fd : UInt32) : IO Unit
+@[extern "lung_cancel_close"] opaque Cancel.close (fd : UInt32) : IO Unit
+
+/-- No cancel handle. -/
+def Cancel.none : UInt32 := 0xFFFFFFFF
 
 /-- POST `body` (JSON) to `url` (`http://` or `https://`; no redirects). `bearer` empty = no
 Authorization header. Hard overall deadline `timeoutMs`. Errors on transport failure, TLS
 verification failure, or any non-2xx status. -/
-def httpPost (url bearer body : String) (timeoutMs : UInt32 := 120000) : IO String :=
-  httpPostC url bearer body timeoutMs
+def httpPost (url bearer body : String) (timeoutMs : UInt32 := 120000) (cancel : UInt32 := Cancel.none) :
+    IO String :=
+  httpPostC url bearer body timeoutMs cancel
 
 open LungSpec in
 /-- Map the substrate's `lung:<tag>:<retry_after_ms>:<message>` error to a classified provider
@@ -27,6 +36,7 @@ def classifyError (e : String) : ProviderFailure × String :=
       | "timeout" => .timeout
       | "output" => .output
       | "transport" => .transport
+      | "interrupted" => .interrupted
       | _ =>
         match (tag.drop 4).toNat? with
         | some 401 | some 403 => .auth

@@ -267,3 +267,8 @@ Bug found live and fixed: a permanent `invalid` failure (HTTP 404 for an unavail
 kind `provider` and so restarted twice by the steward. `ProviderClass.invalid` now reports as `config`, and
 `kind_provider_is_transient` proves the link that was missing: the only class reported as `provider` is a
 transient one, so the supervisor can never restart a permanent failure.
+Done (S2-7, real abort): an in-flight HTTP call is now truly abortable. The substrate polls a cancel eventfd
+alongside the socket (`Lung.Cancel.new/fire/close`); firing it fails the call as `interrupted` within a poll tick.
+`LUNG_CANCEL=real:MS` runs the call on its own thread and cancels it MS into the call: the aborted call returns in
+~0.3 s instead of the full completion, the agent ends `interrupted` (existing proofs), replay agrees. The one stage
+it cannot interrupt is the blocking `getaddrinfo`. Still simulated: tool abort (tools are in-process reads).

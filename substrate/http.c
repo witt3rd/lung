@@ -25,6 +25,7 @@ enum { MAX_RESPONSE = 8 * 1024 * 1024, MAX_ERR = 200 };
 typedef struct { char *p; size_t n, cap; } buf_t;
 typedef struct {
   int fd; SSL *ssl; SSL_CTX *ctx; long long deadline;
+  int cancel_fd;        // eventfd that aborts the call when it becomes readable (-1 = none)
   char err[512];        // message
   char tag[24];         // classification tag: transport | timeout | output | http<status>
   long long retry_ms;   // provider-requested wait (Retry-After), -1 if none
@@ -64,9 +65,12 @@ static int wait_fd(conn_t *c, short events) {
   for (;;) {
     long long left = c->deadline - now_ms();
     if (left <= 0) return fail_t(c, "timeout", "timeout");
-    struct pollfd p = { .fd = c->fd, .events = events };
-    int r = poll(&p, 1, left > 1000000 ? 1000000 : (int)left);
-    if (r > 0) return 0;
+    struct pollfd p[2] = { { .fd = c->fd, .events = events }, { .fd = c->cancel_fd, .events = POLLIN } };
+    int r = poll(p, c->cancel_fd >= 0 ? 2 : 1, left > 1000000 ? 1000000 : (int)left);
+    if (r > 0) {
+      if (c->cancel_fd >= 0 && (p[1].revents & POLLIN)) return fail_t(c, "interrupted", "cancelled");
+      return 0;
+    }
     if (r < 0 && errno != EINTR) return fail(c, "poll failed");
   }
 }
@@ -248,10 +252,10 @@ static lean_obj_res io_err(const char *msg) {
 }
 
 LEAN_EXPORT lean_obj_res lung_http_post(b_lean_obj_arg url, b_lean_obj_arg bearer,
-                                        b_lean_obj_arg body, uint32_t timeout_ms,
+                                        b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
                                         lean_obj_arg w) {
   (void)w;
-  conn_t c = { .fd = -1, .retry_ms = -1, .deadline = now_ms() + (timeout_ms ? timeout_ms : 120000) };
+  conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .retry_ms = -1, .deadline = now_ms() + (timeout_ms ? timeout_ms : 120000) };
   buf_t raw = {0}, dec = {0};
   char *req = NULL;
   lean_obj_res result = NULL;
@@ -327,4 +331,30 @@ out:
   snprintf(final, sizeof final, "lung:%s:%lld:%s", c.tag[0] ? c.tag : "transport", c.retry_ms,
            c.err[0] ? c.err : "http failed");
   return io_err(final);
+}
+
+// A cancel handle: an eventfd. Firing it makes a call in `lung_http_post` that polls it fail as
+// `interrupted` promptly (a blocking getaddrinfo is the one stage it cannot interrupt).
+#include <sys/eventfd.h>
+#include <stdint.h>
+
+LEAN_EXPORT lean_obj_res lung_cancel_new(lean_obj_arg w) {
+  (void)w;
+  int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  if (fd < 0) return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("eventfd failed")));
+  return lean_io_result_mk_ok(lean_box_uint32((uint32_t)fd));
+}
+
+LEAN_EXPORT lean_obj_res lung_cancel_fire(uint32_t fd, lean_obj_arg w) {
+  (void)w;
+  uint64_t one = 1;
+  ssize_t r = write((int)fd, &one, sizeof one);
+  (void)r;
+  return lean_io_result_mk_ok(lean_box(0));
+}
+
+LEAN_EXPORT lean_obj_res lung_cancel_close(uint32_t fd, lean_obj_arg w) {
+  (void)w;
+  close((int)fd);
+  return lean_io_result_mk_ok(lean_box(0));
 }
