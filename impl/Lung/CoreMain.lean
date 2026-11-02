@@ -1,6 +1,7 @@
 import Lung.Interp
 import Lung.Models
 import Lung.Instructions
+import Lung.Jnl
 /-! `lung-core`: the interpreter over the proved machine, as an executable (decision 0007). One agent, one prompt, the Python
 tool; no journal yet (the journal and recovery move onto the machine's effects next). Feature-flagged by being a separate
 binary: `lung-agent` is unchanged. -/
@@ -13,6 +14,7 @@ def sysText : String :=
   "sh(cmd). Keep each call small. You may call several tools in one reply. When the task is done, answer in plain text.\n\n"
 
 def main (args : List String) : IO UInt32 := do
+  if args.head? == some "--selftest" then return ← Lung.Jnl.selfTest
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
   let route ← Lung.Models.resolve (← Lung.Models.thisKind)

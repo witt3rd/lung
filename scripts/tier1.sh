@@ -23,6 +23,7 @@ if lake env lean --run scripts/LedgerGate.lean --baseline /tmp/lung-ledger-impos
 
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-agent --selftest
+.lake/build/bin/lung-core --selftest     # the journal port's conformance suite, on every backend, and on two broken ones it must reject
 
 # 4. Scale smoke: 20,000 real agents against a mock LLM must all finish.
 .lake/build/bin/lung-agent --swarm 20000 3
