@@ -352,3 +352,7 @@ discarded with the world unchanged, 300 refused for budget, 100 irreversible att
 demands an exact inverse for every state, which counters and toggles have but a file write does not; real speculative tools
 must be expressed as writes into a scratch area the discard removes. Not wired into a live agent (needs speculative workers
 triggered by ingress events).
+Done (super-agent item 6, partly): `Roles.lean`, separation of duties by role, enforced by the ruleset, not a prompt:
+`router_cannot_execute` (principal, chief and steward are denied every execution tool), `crew_cannot_dispatch`,
+`crew_can_execute`, `no_role_does_both`. Not done: a model per role and an outbound size cap per channel (the driver
+has no router LLM or channels yet; both are configuration once they exist).

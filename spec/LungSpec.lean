@@ -22,4 +22,5 @@ import LungSpec.Async
 import LungSpec.Ingress
 import LungSpec.Watchdog
 import LungSpec.Speculation
+import LungSpec.Roles
 import LungSpec.Context
