@@ -186,7 +186,7 @@ def jexp (i : Nat) : Nat := min (500 * 2 ^ (min i 8)) 10000
 def retryDelay (attemptIdx : Nat) (f : ProviderFailure) : Nat :=
   if f.cls = .rateLimit then min (f.retryAfterMs.getD (jexp attemptIdx)) 120000
   else match f.retryAfterMs with
-    | some ms => min ms 10000
+    | some ms => min ms 120000   -- the server's deadline is honoured up to the cap
     | none => jexp attemptIdx
 
 /-- Rebase onto `[commission, note] ++ tail`: the note is a user-role block stamped with the parent; the
@@ -482,6 +482,12 @@ theorem failure_reported (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) (
     agentStep continues s (.sys (.llmFailed f)) = s.failWith f.cls.kind s.parent := by
   have hn' : ¬ ((f.cls.retryable && decide (1 < s.attempts)) = true) := by simpa using hn
   simp [agentStep, hp, hc, hn']
+
+/-- **The server's retry deadline is never undercut** (up to the cap). -/
+theorem retryDelay_honours_server (i : Nat) (f : ProviderFailure) (ms : Nat)
+    (h : f.retryAfterMs = some ms) (hc : ms ≤ 120000) : ms ≤ retryDelay i f := by
+  unfold retryDelay
+  split <;> simp [h] <;> omega
 
 /-- Backoff never exceeds the longest wait the loop honours (120 s, a rate limit's). -/
 theorem retryDelay_le (i : Nat) (f : ProviderFailure) : retryDelay i f ≤ 120000 := by

@@ -206,3 +206,16 @@ reminder is sent at most once and only when a fifth or less of the budget is lef
 `remind_only_when_low`). S5 spec is now complete except the root supervisor (the principal already is the
 root: `supervise` escalates to the parent and the principal has none); all of S5 is spec only, not wired into
 the driver (single process, fixed five-actor topology).
+
+## S6 / S7 progress (spec)
+`Continuation.lean` (S6): the ladder steer > follow-up > goal > autonomous (`steer_first`, `followUp_beats_lower`,
+`goal_beats_autonomous`), bounded autonomy (`autonomous_bounded`), and `mayFinish`/`turnEnd`: no finish with
+unsettled descendants or before a required verifier passes (`finish_needs_settled`, `finish_needs_verifier`,
+`finish_is_safe`). `Provider.lean` (S7): failover only on transient classes (`walksChain`;
+`permanent_never_walks`, `walks_implies_retryable`), chain position in bounds and at most +1 (`failover_in_bounds`,
+`failover_step`), restore, quota parks (`quota_parks`), permanent failures fail fast (`permanent_fails_fast`),
+replay-vs-continue (`durable_never_replayed`, `recovery_one_shot`). `retryDelay_honours_server`: the server's
+retry deadline is never undercut up to the 120 s cap (the non-rate-limit cap was 10 s; fixed). None of it is wired
+into the driver yet (one provider, no continuation ladder beyond steer/follow-up, no supervisor actor).
+Still open in S7: credentials resolved per request; classification table tested against recorded provider
+responses.
