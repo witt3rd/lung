@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# A validator for a crew's work: a lung agent, in a READ-ONLY jail on the task's worktree, judging whether the change
+# meets the brief's "done when". It is a different agent, with a fresh context and no write access, from the one that
+# made the change (docs/decisions/0005-fleet-model.md, rung-fleet props 3.5).
+#
+#   scripts/validate <task-id> "<done-when>"      prints the agent's report; its last line is `VERDICT: PASS` or `VERDICT: FAIL: ...`
+# Env: LUNG_VALIDATOR_MODEL (default: the same selection as scripts/task; a different model is better), LUNG_BUDGET.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+id=${1:?usage: scripts/validate <task-id> "<done-when>"}
+doneWhen=${2:?usage: scripts/validate <task-id> "<done-when>"}
+toolchain=$(mise exec -- lean --print-prefix)
+if [ -z "${LUNG_PROVIDER:-}" ] && .lake/build/bin/lung-agent auth status >/dev/null 2>&1; then
+  export LUNG_PROVIDER=github-copilot
+fi
+work=$(git worktree list --porcelain | awk -v b="refs/heads/agent/$id" '$1=="worktree"{w=$2} $1=="branch" && $2==b {print w}')
+[ -d "$work" ] || { echo "validate: no worktree for agent/$id" >&2; echo "VERDICT: FAIL: no worktree"; exit 1; }
+prompt="You are a validator. You did NOT write this change and you cannot modify anything (the workspace is read-only). Judge whether the change in this worktree meets the criterion below. See what changed with sh('git diff main...HEAD') and sh('git log --oneline main..HEAD'), read the changed files, and check the claim against the code. The harness already ran the project's gate (Tier 1) on this commit. Be strict: if the criterion is not clearly met, it fails. Criterion (done when): ${doneWhen}
+
+Finish with your findings in a few lines, and make the very last line exactly 'VERDICT: PASS' or 'VERDICT: FAIL: <one-line reason>'."
+[ -n "${LUNG_VALIDATOR_MODEL:-}" ] && export LUNG_MODEL="$LUNG_VALIDATOR_MODEL"
+LUNG_PYTHON=1 LUNG_WORKDIR="$work" LUNG_JAIL_WORK_RO=1 LUNG_JAIL_RO="$toolchain" LUNG_JAIL_PATH="$toolchain/bin" \
+LUNG_BUDGET="${LUNG_BUDGET:-300000}" LUNG_JOURNAL="${LUNG_TASK_JOURNALS:-/tmp}/validate-$id.journal" \
+  doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "$prompt"

@@ -1,0 +1,306 @@
+import Lean.Data.Json
+import LungSpec.Delegation
+/-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
+state change going through the spec's `Task.step` (so a skipped step, an unvalidated "done", an unlanded retirement
+or an unauthorised merge is *refused by the proved transition function*, not by a prompt).
+
+Verbs a steward calls as native tools: `delegate` (a typed brief starts a crew coder in its own worktree),
+`validate` (a *disjoint* read-only validator judges the work), `rework`, `land` (needs the principal's authority
+token), `list_tasks`, `read_task`, `stop_task`. Crew and validators are separate `lung-agent` processes (scripts/task,
+scripts/validate): isolated members, as in rung-fleet, each with its own journal. Unverified glue: the process handling
+and the parsing of a crew's output; the transition rules are the spec's. -/
+open Lean LungSpec
+
+namespace Lung.Fleet
+
+/-! ### Authority: tokens only the principal's channel mints -/
+
+def actOfString : String → Option Act
+  | "merge" => some .merge | "discard" => some .discard | "irreversible" => some .irreversible
+  | "security" => some .securitySensitive | _ => none
+
+def actToString : Act → String
+  | .merge => "merge" | .discard => "discard" | .irreversible => "irreversible"
+  | .securitySensitive => "security" | .ordinary => "ordinary"
+
+def lungHome : IO System.FilePath := do
+  match ← IO.getEnv "LUNG_HOME" with
+  | some h => pure h
+  | none => pure ((← IO.getEnv "HOME").getD "." ++ "/.lung")
+
+def authDir : IO System.FilePath := do pure ((← lungHome) / "authority")
+
+/-- The principal grants authority, scoped to one project and one request. Run by the human, never by an agent
+(the agent's jail cannot see this directory). `mint .principal` is the spec's only way to make a token. -/
+def grant (project request : Nat) (actions : List Act) : IO Unit := do
+  let some tok := mint .principal project request actions | throw (IO.userError "mint refused")
+  let dir ← authDir
+  IO.FS.createDirAll dir
+  IO.setAccessRights dir { user := { read := true, write := true, execution := true } }
+  let j := Json.mkObj [("project", tok.project), ("request", tok.request),
+    ("actions", Json.arr (tok.actions.toArray.map fun a => Json.str (actToString a)))]
+  IO.FS.writeFile (dir / s!"{project}--{request}.json") j.compress
+
+def loadTokens : IO (List Token) := do
+  let dir ← authDir
+  if !(← dir.pathExists) then return []
+  let mut out : List Token := []
+  for e in (← dir.readDir) do
+    if let .ok j := Json.parse (← IO.FS.readFile e.path) then
+      let p := (j.getObjVal? "project").toOption.bind (·.getNat?.toOption)
+      let r := (j.getObjVal? "request").toOption.bind (·.getNat?.toOption)
+      let as := ((j.getObjVal? "actions").toOption.bind (·.getArr?.toOption)).getD #[]
+      if let (some p, some r) := (p, r) then
+        out := ⟨p, r, (as.toList.filterMap fun a => a.getStr?.toOption.bind actOfString)⟩ :: out
+  pure out
+
+/-! ### The ledger -/
+
+def stageToString : Stage → String
+  | .spawned => "spawned" | .assigned => "assigned" | .active => "active" | .held => "held"
+  | .stalled => "stalled" | .done => "done" | .failed => "failed" | .retired => "retired"
+
+def stageOfString : String → Stage
+  | "assigned" => .assigned | "active" => .active | "held" => .held | "stalled" => .stalled
+  | "done" => .done | "failed" => .failed | "retired" => .retired | _ => .spawned
+
+structure Rec where
+  id        : Nat
+  goal      : String
+  doneWhen  : String
+  delivery  : String
+  autonomy  : String
+  stage     : Stage
+  author    : Nat
+  worktree  : String := ""
+  crewDone  : Bool := false
+  report    : String := ""
+  verdict   : String := ""
+
+def Rec.toJson (r : Rec) : Json :=
+  Json.mkObj [("id", r.id), ("goal", r.goal), ("done_when", r.doneWhen), ("delivery", r.delivery),
+    ("autonomy", r.autonomy), ("stage", stageToString r.stage), ("author", r.author), ("worktree", r.worktree),
+    ("crew_done", r.crewDone), ("report", r.report), ("verdict", r.verdict)]
+
+def Rec.ofJson (j : Json) : Option Rec := do
+  let s (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
+  let n (k : String) : Nat := ((j.getObjVal? k).toOption.bind (·.getNat?.toOption)).getD 0
+  pure { id := ← (j.getObjVal? "id").toOption.bind (·.getNat?.toOption), goal := s "goal", doneWhen := s "done_when",
+         delivery := s "delivery", autonomy := s "autonomy", stage := stageOfString (s "stage"), author := n "author",
+         worktree := s "worktree", crewDone := ((j.getObjVal? "crew_done").toOption.bind (·.getBool?.toOption)).getD false,
+         report := s "report", verdict := s "verdict" }
+
+/-- The spec's task for a record (the fields `step` looks at). -/
+def Rec.task (r : Rec) : Task :=
+  { stage := r.stage, author := if r.author == 0 then none else some r.author }
+
+structure Fleet where
+  dir     : System.FilePath         -- this steward's state: tasks.jsonl
+  repo    : System.FilePath         -- the project's primary clone (scripts/ live there)
+  project : Nat
+  request : Nat
+  recs    : IO.Ref (Array Rec)
+  procs   : IO.Ref (Array (Nat × String × IO.Process.Child { stdout := .piped, stdin := .null, stderr := .piped } × Task (Except IO.Error (UInt32 × String))))
+
+def Fleet.open (dir repo : System.FilePath) (project request : Nat) : IO Fleet := do
+  IO.FS.createDirAll dir
+  let path := dir / "tasks.jsonl"
+  let mut recs : Array Rec := #[]
+  if ← path.pathExists then
+    for l in (← IO.FS.readFile path).splitOn "\n" do
+      if let .ok j := Json.parse l then
+        if let some r := Rec.ofJson j then
+          recs := (recs.filter (·.id != r.id)).push r      -- the last line for an id wins
+  pure { dir, repo, project, request, recs := ← IO.mkRef recs, procs := ← IO.mkRef #[] }
+
+def Fleet.save (f : Fleet) (r : Rec) : IO Unit := do
+  f.recs.modify fun a => (a.filter (·.id != r.id)).push r
+  let h ← IO.FS.Handle.mk (f.dir / "tasks.jsonl") .append
+  h.putStr (r.toJson.compress ++ "\n")
+  h.flush
+
+def Fleet.get (f : Fleet) (id : Nat) : IO (Option Rec) := do pure ((← f.recs.get).find? (·.id == id))
+
+/-- Apply a transition through the spec; refuse (with the reason) if it is not one. -/
+def step (r : Rec) (ev : Ev) (what : String) : Except String Rec :=
+  match r.task.step ev with
+  | some t => .ok { r with stage := t.stage, author := (t.author.getD r.author) }
+  | none => .error s!"refused: {what} is not a legal transition from '{stageToString r.stage}'"
+
+/-! ### Processes -/
+
+def Fleet.start (f : Fleet) (id : Nat) (kind : String) (cmd : String) (args : Array String) : IO Unit := do
+  let child ← IO.Process.spawn { cmd, args, cwd := some f.repo, stdout := .piped, stderr := .piped, stdin := .null }
+  let t ← IO.asTask (do
+    let out ← child.stdout.readToEnd
+    let err ← child.stderr.readToEnd
+    let rc ← child.wait
+    pure (rc, out ++ "\n" ++ err))
+  f.procs.modify (·.push (id, kind, child, t))
+
+private def lastLines (s : String) (n : Nat) : String :=
+  let ls := (s.splitOn "\n").filter (fun l => !l.trimAscii.isEmpty)
+  "\n".intercalate (ls.drop (ls.length - n))
+
+private def between (s pre : String) : String :=
+  match (s.splitOn pre).drop 1 |>.head? with
+  | some rest => (rest.splitOn "\n").head!.trimAscii.toString
+  | none => ""
+
+/-- A finished process updates its record and yields a message for the steward. -/
+def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out : String) : IO String := do
+  let some r ← f.get id | pure s!"[task {id}: finished, but no such record]"
+  match kind with
+  | "crew" =>
+    let wt := between out "task: worktree "
+    let committed := out.contains "committed on agent/"
+    let wt' := if wt.isEmpty then r.worktree else wt
+    let rep := lastLines out 6
+    let r := { r with worktree := wt', crewDone := true, report := rep }
+    if committed then
+      f.save r
+      pure s!"[task {id}: the crew coder finished and committed on its branch (worktree {r.worktree}). Next: validate_task {id}.]"
+    else
+      match step r .fail "failing the task" with
+      | .ok r' => f.save { r' with report := lastLines out 8 }
+                  pure s!"[task {id}: the crew coder ended without a commit (exit {rc}); the task is failed. {lastLines out 4}]"
+      | .error e => pure s!"[task {id}: {e}]"
+  | "validator" =>
+    let line := (out.splitOn "\n").reverse.find? (·.contains "VERDICT:") |>.getD ""
+    let pass := line.contains "VERDICT: PASS" || line.contains "VERDICT:PASS"
+    let vid := r.id * 2 + 1001
+    if pass then
+      match step r (.complete vid .validator true) "completing the task" with
+      | .ok r' => f.save { r' with verdict := line.trimAscii.toString }
+                  pure s!"[task {id}: validator PASSED it (validator #{vid}, not the author #{r.author}). The task is done; landing it needs the principal's authority: land_task {id}.]"
+      | .error e => pure s!"[task {id}: {e}]"
+    else
+      f.save { r with verdict := if line.isEmpty then "no verdict line" else line.trimAscii.toString }
+      pure s!"[task {id}: validator did NOT pass it: {if line.isEmpty then "no verdict given" else line.trimAscii.toString}. Use rework_task {id} with instructions, or stop_task {id}.]"
+  | _ =>   -- "land"
+    if rc == 0 && (out.contains "Merged to main" || out.contains "Merged") then
+      match step r (.retire (some .merged)) "retiring the task" with
+      | .ok r' => f.save r'
+                  pure s!"[task {id}: landed (merged to main) and retired.]"
+      | .error e => pure s!"[task {id}: {e}]"
+    else pure s!"[task {id}: landing failed (exit {rc}); the task stays done. {lastLines out 6}]"
+
+/-- Messages for processes that have finished (non-blocking). -/
+def Fleet.poll (f : Fleet) : IO (Array String) := do
+  let mut msgs := #[]
+  let mut keep := #[]
+  for p@(id, kind, _, t) in (← f.procs.get) do
+    if ← IO.hasFinished t then
+      match ← IO.wait t with
+      | .ok (rc, out) => msgs := msgs.push (← f.settle id kind rc out)
+      | .error e => msgs := msgs.push s!"[task {id}: the {kind} process failed to run: {e}]"
+    else keep := keep.push p
+  f.procs.set keep
+  pure msgs
+
+def Fleet.pending (f : Fleet) : IO Nat := do pure (← f.procs.get).size
+
+/-- Wait for every running process (a steward about to stop must not leave members unsettled). -/
+def Fleet.awaitAll (f : Fleet) : IO (Array String) := do
+  let mut msgs := #[]
+  for (id, kind, _, t) in (← f.procs.get) do
+    match ← IO.wait t with
+    | .ok (rc, out) => msgs := msgs.push (← f.settle id kind rc out)
+    | .error e => msgs := msgs.push s!"[task {id}: the {kind} process failed to run: {e}]"
+  f.procs.set #[]
+  pure msgs
+
+/-! ### The verbs -/
+
+def argStr (j : Json) (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
+def argNat (j : Json) (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
+
+def briefPrompt (r : Rec) : String :=
+  s!"Goal: {r.goal}\nDone when: {r.doneWhen}\nDelivery: {r.delivery}\nAutonomy: {r.autonomy}"
+
+def Fleet.call (f : Fleet) (name args : String) : IO String := do
+  let some j := (Json.parse args).toOption | return "[tool error: the arguments are not valid JSON]"
+  match name with
+  | "delegate" =>
+    let goal := argStr j "goal"; let doneWhen := argStr j "done_when"
+    let delivery := argStr j "delivery"; let autonomy := argStr j "autonomy"
+    let goalH : Option Nat := if goal.isEmpty then none else some 1
+    let doneH : Option Nat := if doneWhen.isEmpty then none else some 1
+    let dl : Option Delivery := match delivery with
+      | "branch" => some .branch | "pr" => some .pullRequest | "none" => some .none | _ => none
+    let au : Option Autonomy := match autonomy with
+      | "read_only" => some .readOnly | "edit" => some .edit | "edit_and_commit" => some .editAndCommit | _ => none
+    let brief : Brief := { goal := goalH, doneWhen := doneH, delivery := dl, autonomy := au }
+    let id := (← f.recs.get).size + 1
+    let r0 : Rec := { id, goal, doneWhen, delivery, autonomy, stage := .spawned, author := 0 }
+    match r0.task.step (.assign brief) with
+    | none => return "[refused: the brief is incomplete. A brief needs goal, done_when (what counts as complete), delivery (branch|pr|none) and autonomy (read_only|edit|edit_and_commit); I will not guess a missing field.]"
+    | some _ =>
+      let author := id * 2 + 1000
+      let r1 := { r0 with stage := .assigned }
+      match step r1 (.activate author) "activating the task" with
+      | .error e => return s!"[{e}]"
+      | .ok r2 =>
+        f.save { r2 with author }
+        f.start id "crew" (f.repo / "scripts" / "task").toString #[s!"t{id}", briefPrompt r0]
+        return s!"[task {id} assigned to crew coder #{author}; it runs in its own worktree. Its result arrives as a message.]"
+  | "validate_task" =>
+    let some id := argNat j "task" | return "[tool error: validate_task needs `task`]"
+    let some r ← f.get id | return s!"[no task {id}]"
+    if r.stage != .active || !r.crewDone then return s!"[refused: task {id} is '{stageToString r.stage}'{if r.crewDone then "" else " and its crew has not finished"}; only a finished, active task can be validated]"
+    f.start id "validator" (f.repo / "scripts" / "validate").toString #[s!"t{id}", r.doneWhen]
+    return s!"[validator #{id * 2 + 1001} (disjoint from author #{r.author}, read-only) is judging task {id}. Its verdict arrives as a message.]"
+  | "rework_task" =>
+    let some id := argNat j "task" | return "[tool error: rework_task needs `task`]"
+    let some r ← f.get id | return s!"[no task {id}]"
+    if r.stage != .active then return s!"[refused: task {id} is '{stageToString r.stage}'; only an active task can be reworked]"
+    f.save { r with crewDone := false }
+    f.start id "crew" (f.repo / "scripts" / "task").toString #[s!"t{id}", briefPrompt r ++ "\n\nRework requested. Validator said: " ++ r.verdict ++ "\nInstructions: " ++ argStr j "instructions"]
+    return s!"[task {id} sent back to its crew coder. Its result arrives as a message.]"
+  | "land_task" =>
+    let some id := argNat j "task" | return "[tool error: land_task needs `task`]"
+    let some r ← f.get id | return s!"[no task {id}]"
+    if r.stage != .done then return s!"[refused: task {id} is '{stageToString r.stage}'; only a task a validator has passed (done) can land]"
+    let toks ← loadTokens
+    if !permittedB toks f.project f.request .merge then
+      return s!"[refused: merging needs the principal's explicit authority for project {f.project}, request {f.request}, and none is on file. Ask the principal to run: lung-agent grant {f.project} {f.request} merge]"
+    f.start id "land" "bash" #["-c", s!"cd {r.worktree} && {(f.repo / "scripts" / "wt").toString} merge --yes"]
+    return s!"[landing task {id} (Tier 1 runs as the pre-merge gate). Its result arrives as a message.]"
+  | "list_tasks" =>
+    let rs ← f.recs.get
+    if rs.isEmpty then return "(no tasks)"
+    return "\n".intercalate (rs.toList.map fun r => s!"{r.id}  {stageToString r.stage}  {r.goal.take 70}")
+  | "read_task" =>
+    let some id := argNat j "task" | return "[tool error: read_task needs `task`]"
+    let some r ← f.get id | return s!"[no task {id}]"
+    return s!"task {r.id} ({stageToString r.stage})\n{briefPrompt r}\nauthor #{r.author}, worktree {r.worktree}\nverdict: {r.verdict}\nlast report:\n{r.report}"
+  | "stop_task" =>
+    let some id := argNat j "task" | return "[tool error: stop_task needs `task`]"
+    let some r ← f.get id | return s!"[no task {id}]"
+    for (i, _, child, _) in (← f.procs.get) do
+      if i == id then (try child.kill catch _ => pure ())
+    match step r .fail "stopping the task" with
+    | .ok r' => f.save r'; return s!"[task {id} stopped and recorded as failed; its worktree is kept (nothing is discarded)]"
+    | .error e => return s!"[{e}]"
+  | _ => return s!"[tool error: unknown verb {name}]"
+
+/-! ### The tools the model sees -/
+
+private def tool (name desc : String) (props : List (String × String)) (req : List String) : Json :=
+  Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", name), ("description", desc),
+    ("parameters", Json.mkObj [("type", "object"),
+      ("properties", Json.mkObj (props.map fun (k, d) => (k, Json.mkObj [("type", "string"), ("description", d)]))),
+      ("required", Json.arr (req.toArray.map Json.str))])])]
+
+def tools : Json := Json.arr #[
+  tool "delegate" "Assign a task to a new crew coder, which works in its own git worktree. A brief needs all four fields; a missing one is refused."
+    [("goal", "What to build or change"), ("done_when", "What counts as complete (concrete, checkable)"),
+     ("delivery", "branch | pr | none"), ("autonomy", "read_only | edit | edit_and_commit")] ["goal", "done_when", "delivery", "autonomy"],
+  tool "validate_task" "Have a read-only validator, who is not the author, judge a finished task. Only a validator's PASS makes a task done." [("task", "Task id")] ["task"],
+  tool "rework_task" "Send an active task back to its crew coder with instructions." [("task", "Task id"), ("instructions", "What to fix")] ["task", "instructions"],
+  tool "land_task" "Merge a done task to main. Needs the principal's authority; refused without it." [("task", "Task id")] ["task"],
+  tool "list_tasks" "List every task and its stage." [] [],
+  tool "read_task" "Show one task: brief, stage, author, verdict and last report." [("task", "Task id")] ["task"],
+  tool "stop_task" "Stop a task and record it failed (its worktree is kept)." [("task", "Task id")] ["task"]]
+
+end Lung.Fleet

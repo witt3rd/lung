@@ -8,6 +8,7 @@ import Lung.Redact
 import Lung.Copilot
 import Lung.Python
 import Lung.Native
+import Lung.Fleet
 import Lung.ToolRead
 import Lung.JournalIO
 import Lung.Runtime

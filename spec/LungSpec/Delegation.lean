@@ -205,6 +205,14 @@ theorem only_principal_mints (src : Role) (p r : Nat) (as : List Act) (tok : Tok
 def permitted (ts : List Token) (project request : Nat) (a : Act) : Prop :=
   a.needsAuthority = false ∨ ∃ t ∈ ts, t.project = project ∧ t.request = request ∧ a ∈ t.actions
 
+/-- The runtime's decidable check, equal to `permitted`. -/
+def permittedB (ts : List Token) (project request : Nat) (a : Act) : Bool :=
+  a.needsAuthority == false || ts.any fun t => t.project == project && t.request == request && t.actions.contains a
+
+theorem permittedB_iff (ts : List Token) (project request : Nat) (a : Act) :
+    permittedB ts project request a = true ↔ permitted ts project request a := by
+  simp [permittedB, permitted, List.any_eq_true, Bool.or_eq_true, and_assoc]
+
 /-- **Irreversible action needs authority**: with no token, only ordinary actions are permitted. -/
 theorem no_token_only_ordinary (project request : Nat) (a : Act) (h : permitted [] project request a) :
     a = .ordinary := by

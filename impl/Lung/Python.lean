@@ -19,6 +19,7 @@ def guestSource : String := include_str "guest.py"
 structure Config where
   store    : System.FilePath          -- the guest's state dir (rw)
   workdir  : System.FilePath          -- the workspace (rw), also the guest's cwd
+  workReadOnly : Bool := false        -- the workspace is mounted read-only (a validator cannot write)
   protect  : Array System.FilePath := #[]   -- paths inside workdir that must be read-only
   roExtra  : Array System.FilePath := #[]   -- extra read-only trees (e.g. the Lean toolchain)
   pathExtra : String := ""            -- extra PATH entries inside the jail
@@ -62,7 +63,7 @@ def bwrapArgs (cfg : Config) (home : String) : Array String := Id.run do
   if !home.isEmpty && home != "/" then a := a ++ #["--tmpfs", home]
   for p in cfg.roExtra do a := a ++ #["--ro-bind", p.toString, p.toString]
   a := a ++ #["--bind", cfg.store.toString, cfg.store.toString]
-  a := a ++ #["--bind", cfg.workdir.toString, cfg.workdir.toString, "--chdir", cfg.workdir.toString]
+  a := a ++ #[if cfg.workReadOnly then "--ro-bind" else "--bind", cfg.workdir.toString, cfg.workdir.toString, "--chdir", cfg.workdir.toString]
   for p in cfg.protect do a := a ++ #["--ro-bind", p.toString, p.toString]
   if !cfg.network then a := a ++ #["--unshare-net"]
   let path := "/usr/local/bin:/usr/bin:/bin" ++ (if cfg.pathExtra.isEmpty then "" else ":" ++ cfg.pathExtra)
@@ -180,6 +181,12 @@ def selfTest : IO UInt32 := do
   let protFile := (cfg.workdir / "prot" / "x.txt").toString
   let okFile := (cfg.workdir / "ok.txt").toString
   bad := bad + (← check "protected path is read-only" ((← run s!"write({repr protFile}, 'x')").contains "[error]" && (← run s!"write({repr okFile}, 'y')").contains "wrote"))
+  -- a read-only workspace (the validator's): reading works, writing does not
+  let sbRo ← Sandbox.new { cfg with store := tmp / "store-ro", workReadOnly := true }
+  let roRead := (← sbRo.strike s!"len(read({repr okFile}))").render
+  let roWrite := (← sbRo.strike s!"write({repr (cfg.workdir / "ro.txt").toString}, 'x')").render
+  sbRo.close
+  bad := bad + (← check "a read-only workspace can be read but not written" (roRead.length > 0 && !roRead.contains "[error]" && roWrite.contains "[error]"))
   bad := bad + (← check "no network" ((← run "import socket; socket.create_connection(('1.1.1.1', 53), 2)").contains "[error]"))
   bad := bad + (← check "output is capped" ((← run "sh('seq 1 5000')").contains "truncated"))
   bad := bad + (← check "env is cleared" ((← run "import os; 'OPENROUTER_API_KEY' in os.environ or 'DOPPLER_TOKEN' in os.environ") == "false"))

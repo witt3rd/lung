@@ -24,7 +24,9 @@ if [ -z "${LUNG_PROVIDER:-}" ] && .lake/build/bin/lung-agent auth status >/dev/n
   export LUNG_PROVIDER=github-copilot          # a Copilot login exists: use it (preferred)
 fi
 
-scripts/wt switch -c "agent/$id" --yes >/dev/null
+if ! git worktree list --porcelain | grep -qx "branch refs/heads/agent/$id"; then
+  scripts/wt switch -c "agent/$id" --yes >/dev/null     # a new task; a rework reuses its existing worktree
+fi
 work=$(git worktree list --porcelain | awk -v b="refs/heads/agent/$id" '$1=="worktree"{w=$2} $1=="branch" && $2==b {print w}')
 [ -d "$work" ] || { echo "task: no worktree for agent/$id" >&2; exit 1; }
 echo "task: worktree $work"

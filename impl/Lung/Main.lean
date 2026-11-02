@@ -7,6 +7,7 @@ import Lung.Redact
 import Lung.Copilot
 import Lung.Python
 import Lung.Native
+import Lung.Fleet
 import Lung.ToolRead
 import Lung.Http
 import Lung.ClassifyTest
@@ -162,6 +163,18 @@ def summaryPrompt (limit : Nat) : String :=
 
 def handoffPrompt (limit : Nat) : String :=
   s!"Keep it under {noteWords limit} words. Your context is nearly full and will be replaced. Write a handoff note to your future self: the task, what you have learned or done so far (keep key facts, names, numbers and file contents you still need), and what to do next. Plain text, no TOOL line."
+
+/-- The steward's standing instructions (consumer text, rung-fleet props 1.4; the kernel supplies the verbs). -/
+def stewardPreamble : String :=
+  "STEWARD-MODE. You are the steward of one project. You do not write code yourself: you turn the work you are given into " ++
+  "tasks and delegate them to crew with the `delegate` tool. A task needs a complete brief: goal, done_when (concrete and " ++
+  "checkable), delivery (branch|pr|none) and autonomy (read_only|edit|edit_and_commit); you may not guess a missing field. " ++
+  "A crew coder works in its own git worktree and reports back to you as a message. When it has finished, call " ++
+  "`validate_task`: a separate read-only validator, never the author, judges the work, and only its PASS makes the task done. " ++
+  "If it does not pass, use `rework_task` with specific instructions, or `stop_task`. Merging (`land_task`) needs the principal's " ++
+  "authority and is refused without it: if it is refused, say so plainly and stop. Use `list_tasks` and `read_task` to " ++
+  "check state. Several tasks may run at once. When every task is settled, answer in plain text with the outcome: what landed, " ++
+  "what did not and why, and what needs the principal's decision. State outcomes, not machinery.\n\n"
 
 /-- System text for native tool calling: one tool, `python`. -/
 def nativePreamble : String :=
@@ -520,6 +533,12 @@ def main (args : List String) : IO UInt32 := do
   let maxTokens := ((← IO.getEnv "LUNG_MAX_TOKENS").bind String.toNat?).getD 4096   -- reasoning models spend output tokens thinking; 1024 gave empty replies
   let budget := ((← IO.getEnv "LUNG_BUDGET").bind String.toNat?).getD 20000   -- cost-weighted units (Lung.Cost); coding tasks want 500000+
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
+  if args.head? == some "grant" then
+    -- the principal's channel: `lung-agent grant PROJECT REQUEST merge[,discard,...]` (never run by an agent)
+    let (p, r, acts) := (args.getD 1 "", args.getD 2 "", args.getD 3 "")
+    match p.toNat?, r.toNat?, (acts.splitOn ",").mapM Lung.Fleet.actOfString with
+    | some p, some r, some as => Lung.Fleet.grant p r as; IO.println s!"granted {acts} for project {p}, request {r}"; return 0
+    | _, _, _ => IO.eprintln "usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]"; return 2
   if args.head? == some "auth" then
     let prof := (← IO.getEnv "LUNG_PROFILE").getD "default"
     match args.getD 1 "" with
@@ -607,6 +626,7 @@ def main (args : List String) : IO UInt32 := do
   let mut prevEpoch : Nat := 0
   let toolsEnv := (← IO.getEnv "LUNG_TOOLS").isSome
   let pyEnv := (← IO.getEnv "LUNG_PYTHON").isSome
+  let stewardEnv := (← IO.getEnv "LUNG_ROLE") == some "steward"
   let fencedEnv := (← IO.getEnv "LUNG_FENCED").isSome   -- the fenced-block channel instead of native tool calls
   let mut toolId := 0
   let mut toolHist : List (String × Nat) := []
@@ -623,12 +643,19 @@ def main (args : List String) : IO UInt32 := do
   else
     -- the stable prefix (decision 0002): the system text is persisted as the journal's first record
     -- (handle 0), and every request starts with it, byte for byte, across restarts
-    let _ ← put (if pyEnv then (if fencedEnv then pythonPreamble else nativePreamble) else if toolsEnv then toolPreamble else "")
+    let _ ← put (if stewardEnv then stewardPreamble else if pyEnv then (if fencedEnv then pythonPreamble else nativePreamble) else if toolsEnv then toolPreamble else "")
     rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
   let sysText := (← store.get)[0]!
   let toolsOn := !sysText.isEmpty   -- tools are on iff the persisted system text says so
   let pyOn := sysText.startsWith "PYTHON-MODE"
-  let nativeOn := sysText.startsWith "PYTHON-MODE-NATIVE"   -- the provider's own tool calls
+  let stewardOn := sysText.startsWith "STEWARD-MODE"
+  let nativeOn := sysText.startsWith "PYTHON-MODE-NATIVE" || stewardOn   -- the provider's own tool calls
+  let fleetO : Option Lung.Fleet.Fleet ← if !stewardOn then pure none else do
+    let repo : System.FilePath := (← IO.getEnv "LUNG_REPO").getD (← IO.currentDir).toString
+    let project := ((← IO.getEnv "LUNG_PROJECT").bind String.toNat?).getD 1
+    let request := ((← IO.getEnv "LUNG_REQUEST").bind String.toNat?).getD 0
+    let fdir : System.FilePath := (← IO.getEnv "LUNG_FLEET_DIR").getD (((← IO.getEnv "HOME").getD ".") ++ s!"/.lung/fleet/{project}")
+    pure (some (← Lung.Fleet.Fleet.open fdir repo project request))
   let sandbox : Option Lung.Py.Sandbox ← if !pyOn then pure none else do
     let work : System.FilePath := (← IO.getEnv "LUNG_WORKDIR").getD (← IO.currentDir).toString
     let state : System.FilePath := (← IO.getEnv "LUNG_PY_STATE").getD ((← IO.getEnv "HOME").getD "." ++ "/.lung/py/" ++ (System.FilePath.mk jpath).fileName.getD "session")
@@ -638,9 +665,10 @@ def main (args : List String) : IO UInt32 := do
     let prot : Array System.FilePath := (protEnv.splitOn ":").filter (· != "") |>.map (fun p => work / System.FilePath.mk p) |>.toArray
     let jpath2 := (← IO.getEnv "LUNG_JAIL_PATH").getD ""
     let jnet := (← IO.getEnv "LUNG_JAIL_NET").isSome
+    let wro := (← IO.getEnv "LUNG_JAIL_WORK_RO").isSome   -- a validator: the workspace is read-only
     let jto := ((← IO.getEnv "LUNG_PY_TIMEOUT_MS").bind String.toNat?).getD 120000
     let cfg : Lung.Py.Config :=
-      { store := state, workdir := work, protect := prot, roExtra := ro, pathExtra := jpath2, network := jnet, timeoutMs := jto }
+      { store := state, workdir := work, workReadOnly := wro, protect := prot, roExtra := ro, pathExtra := jpath2, network := jnet, timeoutMs := jto }
     pure (some (← Lung.Py.Sandbox.new cfg))
   let mut pyHist : List UInt64 := []
   let verifyCmd ← IO.getEnv "LUNG_VERIFY"
@@ -717,7 +745,7 @@ def main (args : List String) : IO UInt32 := do
               msgs2.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
             else msgs2
           let msgs := if req.handoff then msgs2.push ("user", (if req.summary then summaryPrompt limit else handoffPrompt limit) ++ handleIndex req.context) else msgs1
-          let body := chatBody model maxTokens msgs (if nativeOn then some Lung.Native.tools else none) (req.final || req.handoff)
+          let body := chatBody model maxTokens msgs (if stewardOn then some Lung.Fleet.tools else if nativeOn then some Lung.Native.tools else none) (req.final || req.handoff)
           if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
           -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
           if req.delayMs > 0 then
@@ -769,6 +797,19 @@ def main (args : List String) : IO UInt32 := do
                 -- the reply is applied, so the context grows append-only: assistant(call), then result.
                 -- the Python action channel: a fenced ```python block is run in the jail and its result is
                 -- steered back like any tool result (so the context stays append-only)
+                -- the steward's verbs (spec transitions, authority tokens); each call answered once, in order
+                if let some fl := fleetO then
+                  for c in calls do
+                    let msg ← fl.call c.name c.args
+                    IO.eprintln s!"[fleet] {c.name} -> {msg.take 110}"
+                    rt ← exec (.inject a ⟨2, ← put (Lung.Native.encodeToolResult c.id msg)⟩) rt
+                    rt ← exec (.run a) rt
+                  -- messages from members that finished; a steward about to stop does not leave members unsettled
+                  let fin ← (if hasAct then fl.poll else fl.awaitAll)
+                  for m in fin do
+                    IO.eprintln s!"[fleet] {m.take 140}"
+                    rt ← exec (.inject a ⟨2, ← put m⟩) rt
+                    rt ← exec (.run a) rt
                 -- native tool calls: each call is answered by exactly one result (the total pipeline: an unknown tool
                 -- or bad arguments is an error result), in call order, steered before the reply is applied
                 if let some sb := sandbox then
