@@ -173,3 +173,11 @@ Fixed: the final (text-only) call now carries "answer in plain text" and is neve
 `max_tokens` default raised 1024 -> 4096 (`LUNG_MAX_TOKENS`): the repeated "bad reply: String expected" was a
 reasoning model spending its whole output budget thinking, so `content` came back null. After the change a
 three-page read with compaction runs without a single bad reply.
+
+## S5 progress
+Done (spec): `Mandate.lean`, the spawn ledger. `Fleet.spawn` is admission-checked (grant fits what the parent
+has not yet given away, depth cap, live-agent cap, child created once). `spawn_sound`: nobody ever grants
+more than it was given, so a subtree never exceeds its root's mandate; `spawn_refused` (typed refusal, no
+trace), `spawn_ledger_bounded`, `spawn_depth_bounded`, `spawn_ledger_extends` (append-only). Not yet wired:
+the driver has a fixed five-actor topology; the spawn ledger as the source of topology and a low-budget reminder
+are next, then the work-item lifecycle, leases and revival.
