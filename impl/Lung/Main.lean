@@ -48,7 +48,7 @@ def estimateTokens (text : String) : Nat := (text.utf8ByteSize + 2) / 3
 
 /-- The request body for a context: each block is a message, in order, byte for byte. -/
 def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array (String × String))
-    (tools : Option Json := none) (toolsOff : Bool := false) : String :=
+    (tools : Option Json := none) (toolsOff : Bool := false) (stream : Bool := true) : String :=
   -- a role of `@json` carries a whole provider message (a native assistant turn with tool calls, or a tool result)
   let base := [("model", Json.str model),
     ("messages", Json.arr (msgs.map fun (role, text) =>
@@ -57,6 +57,8 @@ def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array (String × 
     ]
   -- no `max_tokens` unless one was asked for: lung does not limit what a model may produce
   let base := match maxTokens with | some n => base ++ [("max_tokens", Json.num n)] | none => base
+  -- stream by default: a non-streaming reply can be capped by the provider whatever we send
+  let base := if stream then base ++ [("stream", Json.bool true), ("stream_options", Json.mkObj [("include_usage", Json.bool true)])] else base
   let extra := match tools with
     | some t => [("tools", t)] ++ (if toolsOff then [("tool_choice", Json.str "none")] else [])
     | none => []
@@ -89,10 +91,11 @@ def parseCache (resp : String) : Option (Nat × Nat) := do
     (d.getObjVal? "cached_tokens").toOption.bind fun t => t.getNat?.toOption).getD 0
   pure (pt, ct)
 
-/-- One chat-completions call. With a Copilot profile the bearer and host are resolved *per request* (the
-credential is minted on demand), the editor headers are added, and a 401 forces one refresh and one retry
-(never a loop). A missing login or a refused exchange is an `auth` failure naming the fix. -/
-def chat (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+/-- One raw chat-completions call (a server-sent-event stream when the provider streams). With a Copilot profile the
+bearer and host are resolved *per request* (the credential is minted on demand), the editor headers are added, and a
+401 forces one refresh and one retry (never a loop). A missing login or a refused exchange is an `auth` failure naming
+the fix. -/
+def chatRaw (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
     (cancel : UInt32 := Lung.Cancel.none) : IO String := do
   -- the machine-wide call breaker (Lung.Breaker): every model call from any lung process passes it first
   match ← Lung.Breaker.check with
@@ -111,6 +114,11 @@ def chat (cp : Option String) (base key body : String) (timeoutMs : UInt32) (age
       -- a stale bearer is refused as 401, or as a malformed Authorization header: refresh once
       let (f, msg) := Lung.classifyError (toString e)
       if f.cls == .auth || (f.cls == .invalid && msg.contains "uthorization") then go true else throw e
+
+/-- One chat-completions call, normalised: a streamed reply is folded into the JSON a non-streaming call returns. -/
+def chat (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (cancel : UInt32 := Lung.Cancel.none) : IO String := do
+  Lung.Native.normalize <$> chatRaw cp base key body timeoutMs agentInit cancel
 
 def cap : Nat := 8
 
@@ -593,7 +601,8 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "--selftest" then
     let c ← Lung.runClassifyTests
     let p ← Lung.Py.selfTest
-    return if c == 0 && p == 0 then 0 else 1
+    let n ← Lung.Native.selfTest
+    return if c == 0 && p == 0 && n == 0 then 0 else 1
   if args.head? == some "--redact" then
     IO.println (Lung.redactText (args.getD 1 ""))
     return 0
@@ -631,6 +640,7 @@ def main (args : List String) : IO UInt32 := do
     | some (_, _, l) => pure l
     | none => Lung.resolveLimits base key model cp
   let timeoutMs : UInt32 := lim.httpMs.toUInt32
+  let streamOn := (← IO.getEnv "LUNG_STREAM") != some "0"   -- stream by default; LUNG_STREAM=0 turns it off
   let store ← IO.mkRef ((recovered.map (·.1)).getD #[])
   -- write-ahead: record, then apply
   let log (e : Lung.Entry) : IO Unit := Lung.appendEntry jpath chain e
@@ -798,7 +808,7 @@ def main (args : List String) : IO UInt32 := do
               msgs2.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
             else msgs2
           let msgs := if req.handoff then msgs2.push ("user", (if req.summary then summaryPrompt lim.window else handoffPrompt lim.window) ++ handleIndex req.context) else msgs1
-          let body := chatBody model lim.maxTokens msgs (if stewardOn then some Lung.Fleet.tools else if nativeOn then some Lung.Native.tools else none) (req.final || req.handoff)
+          let body := chatBody model lim.maxTokens msgs (if stewardOn then some Lung.Fleet.tools else if nativeOn then some Lung.Native.tools else none) (req.final || req.handoff) streamOn
           if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
           -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
           if req.delayMs > 0 then
@@ -841,7 +851,13 @@ def main (args : List String) : IO UInt32 := do
                 -- a handoff note is capped so it is admitted (size <= admitCap tokens)
                 let text := if req.handoff then (text0.take (3 * (lim.window / 8) - 3)).toString else text0
                 -- native tool calls count only on an ordinary turn (never on the final or a compaction call)
-                let calls := if req.handoff || req.final then #[] else calls0
+                -- a reply the provider cut off (finish_reason `length`) runs nothing (spec `truncated_runs_nothing`)
+                let cutOff := Lung.Native.finishReason body == some "length" && !req.handoff && !req.final
+                let calls := if req.handoff || req.final || cutOff then #[] else calls0
+                if cutOff then
+                  IO.eprintln s!"[agent {a}] the provider cut the reply off (finish_reason length): {calls0.size} tool call(s) in it are not run"
+                  rt ← exec (.inject a ⟨2, ← putEx "[your last reply was cut off by the provider's output limit, so no tool call in it was run. Continue in smaller steps.]"⟩) rt
+                  rt ← exec (.run a) rt
                 let hasAct := !calls.isEmpty || (!nativeOn && (Lung.Py.extractPython text).isSome)
                 if let some (pt, ct) := parseCache body then
                   IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"

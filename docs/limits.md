@@ -45,7 +45,7 @@ Found while checking Copilot's model list (`LUNG_LIMITS_DEBUG=1 lung-agent limit
 context window (sonnet-5.5: 936k of 1M; haiku-4.5: 136k of 200k; gpt-5.3-codex: 272k of 400k), so the window we use is
 the smaller of `max_context_window_tokens` and `max_prompt_tokens`. The list also says `max_non_streaming_output_tokens:
 16000` for the Claude models: **lung does not stream**, so a provider-side cap on a non-streaming reply may apply even
-though we send no `max_tokens`. Streaming is the real fix and is not built.
+though we send no `max_tokens`. **Streaming is now built** (below).
 
 Done: a provider **context overflow** no longer fails the turn. The agent lowers its own limit to 3/4 of the context it just sent and re-issues (which elides or asks for a handoff); each correction costs an attempt, so it ends after at most 3 (`overflowRecover`, `overflowRecover_uses_attempt`, `stepH_wf`). Tested offline against a mock model (`scripts/test_overflow.sh`, in Tier 1): the 9th request was refused, the agent elided (epoch 1) and finished.
 

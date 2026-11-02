@@ -18,6 +18,7 @@ structure Call where
   id   : String
   name : String
   args : String        -- the arguments exactly as the model sent them (a JSON string)
+  deriving Inhabited
 
 def Call.toJson (c : Call) : Json :=
   Json.mkObj [("id", c.id), ("name", c.name), ("args", c.args)]
@@ -136,5 +137,83 @@ def parseReply (resp : String) : Except String Reply := do
     | some p, some c => Lung.weightedCost p cached c
     | _, _ => (nat "total_tokens").getD 0
   pure ⟨content, calls, cost⟩
+
+/-! ### Streaming
+
+lung asks providers to stream (`stream: true`): a non-streaming reply can be capped by the provider (Copilot lists
+`max_non_streaming_output_tokens: 16000` for the Claude models) no matter what we send, a streamed one is not. The
+substrate returns the whole event stream; `normalize` folds it into the single JSON response a non-streaming call would
+have returned, so every parser downstream is unchanged. -/
+
+/-- Fold a server-sent-event stream into one chat-completions response (a response that is already JSON passes through). -/
+def normalize (resp : String) : String := Id.run do
+  if resp.trimAscii.startsWith "{" then return resp
+  let mut content := ""
+  let mut calls : Array (Nat × String × String × String) := #[]    -- (index, id, name, arguments)
+  let mut finish : Option String := none
+  let mut usage : Option Json := none
+  let mut err : Option String := none
+  for line in resp.splitOn "\n" do
+    let l := line.trimAscii.toString
+    unless l.startsWith "data:" do continue
+    let payload := (l.drop 5).trimAscii.toString
+    if payload == "[DONE]" || payload.isEmpty then continue
+    let some j := (Json.parse payload).toOption | continue
+    if let some e := (j.getObjVal? "error").toOption then err := some e.compress
+    if let some u := (j.getObjVal? "usage").toOption then
+      if u != Json.null then usage := some u
+    let some ch := ((j.getObjVal? "choices").toOption.bind (·.getArr?.toOption)).bind (·[0]?) | continue
+    if let some fr := (ch.getObjVal? "finish_reason").toOption.bind (·.getStr?.toOption) then finish := some fr
+    let some d := (ch.getObjVal? "delta").toOption | continue
+    if let some c := (d.getObjVal? "content").toOption.bind (·.getStr?.toOption) then content := content ++ c
+    if let some tcs := (d.getObjVal? "tool_calls").toOption.bind (·.getArr?.toOption) then
+      for tc in tcs do
+        let idx := ((tc.getObjVal? "index").toOption.bind (·.getNat?.toOption)).getD 0
+        let id := ((tc.getObjVal? "id").toOption.bind (·.getStr?.toOption)).getD ""
+        let f := (tc.getObjVal? "function").toOption
+        let name := (f.bind (·.getObjVal? "name" |>.toOption)).bind (·.getStr?.toOption) |>.getD ""
+        let args := (f.bind (·.getObjVal? "arguments" |>.toOption)).bind (·.getStr?.toOption) |>.getD ""
+        match calls.findIdx? (·.1 == idx) with
+        | some i => let (a, b, c, e) := calls[i]!; calls := calls.set! i (a, if b.isEmpty then id else b, c ++ name, e ++ args)
+        | none => calls := calls.push (idx, id, name, args)
+  if let some e := err then return (Json.mkObj [("stream_error", e)]).compress
+  let toolCalls := Json.arr (calls.map fun (_, id, name, args) =>
+    Json.mkObj [("id", id), ("type", "function"), ("function", Json.mkObj [("name", name), ("arguments", args)])])
+  let msg := Json.mkObj ([("role", Json.str "assistant"), ("content", if content.isEmpty then Json.null else Json.str content)] ++
+    (if calls.isEmpty then [] else [("tool_calls", toolCalls)]))
+  (Json.mkObj ([("choices", Json.arr #[Json.mkObj [("message", msg), ("finish_reason", match finish with | some f => Json.str f | none => Json.null)]])] ++
+    (match usage with | some u => [("usage", u)] | none => []))).compress
+
+/-- The provider's finish reason (`length` means the reply was cut off). -/
+def finishReason (resp : String) : Option String := do
+  let j ← (Json.parse resp).toOption
+  let ch ← (← (j.getObjVal? "choices").toOption.bind (·.getArr?.toOption))[0]?
+  (ch.getObjVal? "finish_reason").toOption.bind (·.getStr?.toOption)
+
+/-- Offline self-test of the stream folding: split content, a tool call whose arguments arrive in pieces, usage last. -/
+def selfTest : IO UInt32 := do
+  let sse := String.intercalate "\n\n" [
+    "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}",
+    "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}",
+    ": keep-alive comment",
+    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"python\",\"arguments\":\"{\\\"co\"}}]}}]}",
+    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"de\\\":\\\"1+1\\\"}\"}}]}}]}",
+    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}",
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}",
+    "data: [DONE]", ""]
+  let ok1 ← do
+    match parseReply (normalize sse) with
+    | .ok r => pure (r.content == "Hello" && r.calls.size == 1 && r.calls[0]!.id == "call_1" && r.calls[0]!.name == "python" &&
+                     r.calls[0]!.args == "{\"code\":\"1+1\"}" && r.cost == Lung.weightedCost 10 0 4)
+    | .error _ => pure false
+  let ok2 := finishReason (normalize sse) == some "tool_calls"
+  let cut := "data: {\"choices\":[{\"delta\":{\"content\":\"abc\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n"
+  let ok3 := finishReason (normalize cut) == some "length"
+  let plain := "{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}"
+  let ok4 := normalize plain == plain
+  let ok5 := (normalize "data: {\"error\":{\"message\":\"boom\"}}\n").startsWith "{\"stream_error\""
+  let bad := [ok1, ok2, ok3, ok4, ok5].filter (!·) |>.length
+  IO.println s!"stream folding: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
+  return if bad == 0 then 0 else 1
 
 end Lung.Native

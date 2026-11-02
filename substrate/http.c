@@ -20,7 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { MAX_RESPONSE = 8 * 1024 * 1024, MAX_ERR = 200 };
+enum { MAX_RESPONSE = 64 * 1024 * 1024, MAX_ERR = 200 };
 
 typedef struct { char *p; size_t n, cap; } buf_t;
 typedef struct {

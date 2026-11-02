@@ -47,4 +47,7 @@ fi
 # 8. Provider overflow is recovered from (mock model, offline).
 scripts/test_overflow.sh
 
+# 9. Streaming (mock model, offline): a long streamed reply arrives whole; a cut-off reply is reported.
+scripts/test_stream.sh
+
 echo "tier1: ok"
