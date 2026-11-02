@@ -2,6 +2,7 @@ import Lung.Runtime
 import Lung.JournalIO
 import Lung.Durable
 import Lung.Admission
+import Lung.Cost
 import Lung.ToolRead
 import Lung.Http
 import Lean.Data.Json
@@ -51,8 +52,14 @@ def parseReply (resp : String) : Except String (String × Nat) := do
   let c ← j.getObjVal? "choices"
   let m ← (← c.getArrVal? 0).getObjVal? "message"
   let text ← (← m.getObjVal? "content").getStr?
-  let cost := ((j.getObjVal? "usage").toOption.bind fun u => (u.getObjVal? "total_tokens").toOption.bind
-    fun t => t.getNat?.toOption).getD 0
+  let u := (j.getObjVal? "usage").toOption
+  let nat (k : String) : Option Nat := u.bind fun u => (u.getObjVal? k).toOption.bind fun t => t.getNat?.toOption
+  let cached := (u.bind fun u => (u.getObjVal? "prompt_tokens_details").toOption.bind fun d =>
+    (d.getObjVal? "cached_tokens").toOption.bind fun t => t.getNat?.toOption).getD 0
+  -- cost-weighted (Lung.Cost); falls back to total_tokens if the provider omits the split
+  let cost := match nat "prompt_tokens", nat "completion_tokens" with
+    | some p, some c => Lung.weightedCost p cached c
+    | _, _ => (nat "total_tokens").getD 0
   pure (text, cost)
 
 /-- Provider-reported prompt tokens and cached prompt tokens, when present (cache coherence, M2). -/

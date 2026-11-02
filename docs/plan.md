@@ -133,3 +133,6 @@ Done (spec): effect typing. An irreversible tool logs its intent before running 
 run twice (`irreversible_once`, `intent_persists`); after a crash an intent with no `done` is settled as
 `failed` and still pairs (`settleTools_paired`, `unresolved_never_rerun`). Not wired: no irreversible tool
 exists in the driver yet (the first one, write_file, will go through `begin` + a journaled intent entry).
+Done: cost-weighted budget (`impl/Lung/Cost.lean`): uncached prompt 1, cached 1/10, completion 4;
+`cost_cached_mono` (more cache never costs more); the spec still charges `max 1 cost`, so termination is
+unchanged. Live (no cache hit on these short prompts, so the weighting is exercised only by the output term).
