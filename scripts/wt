@@ -5,4 +5,5 @@
 # Usage: scripts/wt switch -c agent/<task>   |   scripts/wt list   |   scripts/wt merge   |   scripts/wt remove
 set -euo pipefail
 # runs in the caller's directory: from inside a worktree it operates on that worktree
-exec mise exec -- wt --config-set 'worktree-path="{{ repo_path }}/../{{ repo }}.wt/{{ branch | sanitize }}"' --config-set 'merge.squash=false' --config-set 'merge.commit=false' "$@"
+command -v wt >/dev/null || { echo "scripts/wt: wt (Worktrunk) is not installed; fleet-ops installs it (bin/fleet apply)" >&2; exit 127; }
+exec wt --config-set 'worktree-path="{{ repo_path }}/../{{ repo }}.wt/{{ branch | sanitize }}"' --config-set 'merge.squash=false' --config-set 'merge.commit=false' "$@"

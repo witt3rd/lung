@@ -2,7 +2,7 @@
 
 Every lung change, by a person or an agent, is made in its own git worktree, created and landed with
 [Worktrunk](https://worktrunk.dev) (`wt`). The primary clone (`~/src/witt3rd/lung`) stays on `main` and is never
-edited by hand; it only moves when a worktree lands. `wt` is pinned in `mise.toml`; `scripts/wt` runs it with lung's
+edited by hand; it only moves when a worktree lands. `wt` is installed on every host by fleet-ops (pacman `worktrunk` on Arch, mise on the gb10 twins, with its fish integration), not pinned here; `scripts/wt` runs it with lung's
 layout, so worktrees live in `~/src/witt3rd/lung.wt/<branch>` (fleet-git's house rule).
 
 ## The loop

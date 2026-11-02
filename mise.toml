@@ -1,5 +1,5 @@
 # Project toolchain pin (no elan: the pinned release tarball is the toolchain).
+# `wt` (Worktrunk) is not pinned here: fleet-ops installs it on every host (pacman `worktrunk` on Arch, mise on the gb10
+# twins) and keeps it current. A second install from this file made a stray mise entry and a broken `wt` shim on roger.
 [tools]
 "github:leanprover/lean4" = "4.35.0"
-# Worktrunk (`wt`): the one way lung work gets a worktree (docs/worktrees.md).
-"github:max-sixty/worktrunk" = "0.81.0"
