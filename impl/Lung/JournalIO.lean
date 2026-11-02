@@ -1,5 +1,6 @@
 import Lung.Runtime
 import Lung.Durable
+import Lung.Sign
 import Lean.Data.Json
 /-! On-disk journal: one JSON object per line (JSONL), write-ahead. Entries are runtime actions
 (`LungSpec.Action`) and `put` records for the out-of-line content store. Parsing is untrusted
@@ -111,10 +112,12 @@ def sealLine (prev : String) (e : Entry) : String × String :=
   ((body.setObjVal! "c" (Json.str c)).compress ++ "\n", c)
 
 /-- Append one entry durably and advance the chain. -/
-def appendEntry (path : String) (chain : IO.Ref String) (e : Entry) : IO Unit := do
+def appendEntry (path : String) (chain : IO.Ref String) (count : IO.Ref Nat) (e : Entry) : IO Unit := do
   let (line, c) := sealLine (← chain.get) e
   journalAppend path line
   chain.set c
+  count.modify (· + 1)
+  Lung.Sign.sign path (← count.get) c        -- the chain head is signed after every append
 
 /-- What a journal file holds after verification. -/
 structure Loaded where
@@ -122,6 +125,7 @@ structure Loaded where
   chain     : String   -- chain hash after the last good record
   goodBytes : Nat      -- bytes of verified records
   tornBytes : Nat      -- bytes of a dropped torn tail
+  heads     : Array String := #[]   -- chain hash after each record (heads[i] after record i+1), for the signature check
 
 def loadJournal (path : String) : IO Loaded := do
   let s ← IO.FS.readFile path
@@ -132,6 +136,7 @@ def loadJournal (path : String) : IO Loaded := do
   let mut chain := genesis
   let mut good := 0
   let mut i := 0
+  let mut heads : Array String := #[]
   for l in complete do
     i := i + 1
     if l.trimAscii.isEmpty then throw (IO.userError s!"journal: empty record at line {i}")
@@ -148,7 +153,8 @@ def loadJournal (path : String) : IO Loaded := do
     | .ok e => out := out.push e
     | .error err => throw (IO.userError s!"journal: bad record {i} ({err})")
     chain := c
+    heads := heads.push c
     good := good + l.utf8ByteSize + 1
-  return { entries := out, chain, goodBytes := good, tornBytes := tail.utf8ByteSize }
+  return { entries := out, chain, goodBytes := good, tornBytes := tail.utf8ByteSize, heads }
 
 end Lung

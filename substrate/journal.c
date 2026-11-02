@@ -85,3 +85,42 @@ LEAN_EXPORT lean_obj_res lung_sha256_hex(b_lean_obj_arg s) {
   if (c) EVP_MD_CTX_free(c);
   return lean_mk_string("");
 }
+
+// HMAC-SHA-256 (RFC 2104, block size 64) of `msg` under `key`, lower-case hex. Built from the EVP digest calls already used
+// above (no deprecated HMAC() API). Used to sign the journal's chain head; the key never leaves the lung home directory.
+LEAN_EXPORT lean_obj_res lung_hmac_sha256_hex(b_lean_obj_arg key, b_lean_obj_arg msg) {
+  enum { B = 64 };
+  unsigned char k[B] = {0}, ipad[B], opad[B], inner[EVP_MAX_MD_SIZE], outer[EVP_MAX_MD_SIZE];
+  unsigned int innerlen = 0, outerlen = 0;
+  size_t klen = lean_string_size(key) - 1;
+  const unsigned char *kp = (const unsigned char *)lean_string_cstr(key);
+  if (klen > B) {                                   // a long key is hashed first
+    unsigned int kl = 0;
+    EVP_MD_CTX *c = EVP_MD_CTX_new();
+    if (!c || EVP_DigestInit_ex(c, EVP_sha256(), NULL) != 1 || EVP_DigestUpdate(c, kp, klen) != 1 || EVP_DigestFinal_ex(c, k, &kl) != 1) {
+      if (c) EVP_MD_CTX_free(c);
+      return lean_mk_string("");
+    }
+    EVP_MD_CTX_free(c);
+  } else {
+    memcpy(k, kp, klen);
+  }
+  for (int i = 0; i < B; i++) { ipad[i] = k[i] ^ 0x36; opad[i] = k[i] ^ 0x5c; }
+  EVP_MD_CTX *c1 = EVP_MD_CTX_new();
+  if (!c1 || EVP_DigestInit_ex(c1, EVP_sha256(), NULL) != 1 || EVP_DigestUpdate(c1, ipad, B) != 1 ||
+      EVP_DigestUpdate(c1, lean_string_cstr(msg), lean_string_size(msg) - 1) != 1 || EVP_DigestFinal_ex(c1, inner, &innerlen) != 1) {
+    if (c1) EVP_MD_CTX_free(c1);
+    return lean_mk_string("");
+  }
+  EVP_MD_CTX_free(c1);
+  EVP_MD_CTX *c2 = EVP_MD_CTX_new();
+  if (!c2 || EVP_DigestInit_ex(c2, EVP_sha256(), NULL) != 1 || EVP_DigestUpdate(c2, opad, B) != 1 ||
+      EVP_DigestUpdate(c2, inner, innerlen) != 1 || EVP_DigestFinal_ex(c2, outer, &outerlen) != 1) {
+    if (c2) EVP_MD_CTX_free(c2);
+    return lean_mk_string("");
+  }
+  EVP_MD_CTX_free(c2);
+  char hex[2 * EVP_MAX_MD_SIZE + 1];
+  for (unsigned i = 0; i < outerlen; i++) snprintf(hex + 2 * i, 3, "%02x", outer[i]);
+  return lean_mk_string(hex);
+}

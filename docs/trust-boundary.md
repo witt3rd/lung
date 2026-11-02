@@ -36,3 +36,13 @@ Everything the proofs *assume* and do not prove. Changes are spec-level (locked,
   killed. `--selftest` checks each of these on the real jail. Not proved: the jail is only as strong as bubblewrap and the
   kernel's namespaces; anything the workspace or an added read-only tree (`LUNG_JAIL_RO`) contains is visible to the model.
   The workspace must therefore be a throwaway git worktree, never a tree holding secrets.
+
+- **Journal signature** (`impl/Lung/Sign.lean`, `lung_hmac_sha256_hex` in `substrate/journal.c`): the chain head is signed after
+  every append, `HMAC-SHA256(key, "index:head")` into `<journal>.sig`, with a 32-byte key created at first use in
+  `~/.lung/journal.key` (mode 0600, created empty and restricted before the secret is written; hidden from the agent's jail). A
+  journal that was cut back below the signed point, rewritten with a consistent chain, or checked with another key is refused
+  (fails closed; Tier 1 tests each). Records after the signed index (a crash between append and signature) are an unsigned tail:
+  reported, accepted. An older journal with no signature is reported unsigned (`LUNG_REQUIRE_SIG=1` refuses it). This closes the
+  "tamper-evident, not tamper-proof" gap *against anyone without the key*. It does not cover: a holder of the key (the key is the
+  root of trust), deleting a journal whole, or anchoring the head anywhere outside the machine. The HMAC is hand-built from the
+  EVP digest calls (RFC 2104, block 64); it is in the C substrate, so it is unverified code (CODEOWNERS covers `substrate/`).

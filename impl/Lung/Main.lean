@@ -254,6 +254,9 @@ def limitsOfEntries (entries : Array Lung.Entry) : Option Lung.Limits :=
 /-- Rebuild the world from a journal alone (crash recovery). -/
 def recover (bySum : Bool) (path : String) : IO UInt32 := do
   let loaded ← Lung.loadJournal path
+  match ← Lung.Sign.verify path Lung.genesis loaded.heads with   -- fails closed on a bad or mismatched signature
+  | .unsigned => IO.eprintln "[recover] this journal is unsigned (written before signing)"
+  | .signed i tail => IO.eprintln s!"[recover] journal signature ok (signed at record {i}{if tail > 0 then s!", {tail} unsigned record(s) follow" else ""})"
   if loaded.tornBytes > 0 then
     IO.eprintln s!"[recover] ignoring a torn tail of {loaded.tornBytes} bytes"
   let entries := loaded.entries
@@ -600,6 +603,13 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"model: {modelL} ({if cpL.isSome then "github-copilot" else baseL})"
     IO.println (← Lung.resolveLimits baseL keyL modelL cpL).describe
     return 0
+  if args.head? == some "verify-journal" then
+    -- check a journal's hash chain and its signature (fails closed); never run on a live run's journal
+    let path := args.getD 1 "lung.journal"
+    let loaded ← Lung.loadJournal path
+    match ← Lung.Sign.verify path Lung.genesis loaded.heads with
+    | .unsigned => IO.println s!"{path}: chain ok ({loaded.entries.size} records), UNSIGNED"; return 3
+    | .signed i tail => IO.println s!"{path}: chain ok ({loaded.entries.size} records), signature ok at record {i}{if tail > 0 then s!" ({tail} unsigned after)" else ""}"; return 0
   if args.head? == some "resolve" then
     -- the principal's channel: answer a held decision. `lung-agent resolve KEY "answer"` (never run by an agent)
     let project := ((← IO.getEnv "LUNG_PROJECT").bind String.toNat?).getD 1
@@ -669,6 +679,7 @@ def main (args : List String) : IO UInt32 := do
   let jpath := if recovering then args.getD 1 "lung.journal" else jenv
   let crash := (← IO.getEnv "LUNG_CRASH").isSome
   let chain ← IO.mkRef Lung.genesis
+  let count ← IO.mkRef 0          -- records in the journal (the index the chain head is signed at)
   let recovered ← if recovering then
       do
         let loaded ← Lung.loadJournal jpath
@@ -676,10 +687,17 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"[recover] dropping a torn tail of {loaded.tornBytes} bytes"
           Lung.journalTruncate jpath loaded.goodBytes.toUInt64
         chain.set loaded.chain
+        count.set loaded.entries.size
+        -- the signature must match the chain: a journal rewritten or cut back is refused (fails closed)
+        match ← Lung.Sign.verify jpath Lung.genesis loaded.heads with
+        | .unsigned =>
+          if (← IO.getEnv "LUNG_REQUIRE_SIG").isSome then throw (IO.userError "journal has no signature and LUNG_REQUIRE_SIG is set")
+          IO.eprintln "[recover] this journal is unsigned (written before signing)"
+        | .signed i tail => IO.eprintln s!"[recover] journal signature ok (signed at record {i}{if tail > 0 then s!", {tail} unsigned record(s) follow" else ""})"
         let limR := (limitsOfEntries loaded.entries).getD {}
         let (st, r) ← rebuild limR bySum loaded.entries
         pure (some (st, r, limR))
-    else do IO.FS.writeFile jpath ""; pure none
+    else do IO.FS.writeFile jpath ""; (IO.FS.removeFile (Lung.Sign.sigPath jpath)) |>.catchExceptions fun _ => pure (); pure none
   -- the limits of this run: a recovered run keeps the ones it had; a new run resolves them (environment, then the provider)
   let lim : Lung.Limits ← match recovered with
     | some (_, _, l) => pure l
@@ -688,7 +706,7 @@ def main (args : List String) : IO UInt32 := do
   let streamOn := (← IO.getEnv "LUNG_STREAM") != some "0"   -- stream by default; LUNG_STREAM=0 turns it off
   let store ← IO.mkRef ((recovered.map (·.1)).getD #[])
   -- write-ahead: record, then apply
-  let log (e : Lung.Entry) : IO Unit := Lung.appendEntry jpath chain e
+  let log (e : Lung.Entry) : IO Unit := Lung.appendEntry jpath chain count e
   let put (s0 : String) : IO Payload := do
     let s := Lung.redactText s0   -- the one door into the store and the journal
     let h ← store.modifyGet fun a => (a.size, a.push s)

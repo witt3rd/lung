@@ -14,4 +14,8 @@ opaque journalTruncate (path : @& String) (len : UInt64) : IO Unit
 @[extern "lung_sha256_hex"]
 opaque sha256Hex (s : @& String) : String
 
+/-- Lower-case hex HMAC-SHA-256 (RFC 2104) of `msg` under `key`. -/
+@[extern "lung_hmac_sha256_hex"]
+opaque hmacSha256Hex (key : @& String) (msg : @& String) : String
+
 end Lung

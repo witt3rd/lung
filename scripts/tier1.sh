@@ -62,4 +62,7 @@ scripts/test_models.sh
 # 13. Steering: a durable inbox read at the next boundary; steer_task (mock model, stub crew, offline).
 scripts/test_steer.sh
 
+# 14. The journal head is signed; cut-back, rewritten and wrong-key journals are refused (mock model, offline).
+scripts/test_journal_sig.sh
+
 echo "tier1: ok"
