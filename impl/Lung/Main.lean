@@ -6,6 +6,7 @@ import Lung.Cost
 import Lung.Redact
 import Lung.ToolRead
 import Lung.Http
+import Lung.ClassifyTest
 import Lean.Data.Json
 /-! `lung-agent "prompt"`: the first real LLM call through the verified loop.
 
@@ -178,6 +179,8 @@ def main (args : List String) : IO UInt32 := do
   let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
   let maxTokens := ((← IO.getEnv "LUNG_MAX_TOKENS").bind String.toNat?).getD 4096   -- reasoning models spend output tokens thinking; 1024 gave empty replies
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
+  if args.head? == some "--selftest" then
+    return ← Lung.runClassifyTests
   if args.head? == some "--redact" then
     IO.println (Lung.redactText (args.getD 1 ""))
     return 0

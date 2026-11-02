@@ -15,4 +15,7 @@ fi
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
 lake build Lung LungSpec lung-agent skeleton
 
+# 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
+.lake/build/bin/lung-agent --selftest
+
 echo "tier1: ok"

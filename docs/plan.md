@@ -219,3 +219,6 @@ retry deadline is never undercut up to the 120 s cap (the non-rate-limit cap was
 into the driver yet (one provider, no continuation ladder beyond steer/follow-up, no supervisor actor).
 Still open in S7: credentials resolved per request; classification table tested against recorded provider
 responses.
+Done (S7-26, partly): the provider-error classification table is tested against 19 recorded substrate errors
+(`impl/Lung/ClassifyTest.lean`, `lung-agent --selftest`, run by Tier 1). The errors are authored to match what the
+substrate emits, not captured wire traffic; capturing real responses into the table is still to do.
