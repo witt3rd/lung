@@ -103,7 +103,7 @@ structure Fleet where
   maxTasks : Nat                    -- the live-task cap (the ledger is bounded: `spawn_ledger_bounded`)
   seen    : IO.Ref (List String)    -- verb calls so far, for the repeat guard
   recs    : IO.Ref (Array Rec)
-  procs   : IO.Ref (Array (Nat × String × IO.Process.Child { stdout := .piped, stdin := .null, stderr := .piped } × Task (Except IO.Error (UInt32 × String))))
+  procs   : IO.Ref (Array (Nat × String × IO.Process.Child { stdout := .piped, stdin := .null, stderr := .piped } × Task (Except IO.Error (UInt32 × String × String))))
 
 def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Nat) : IO Fleet := do
   IO.FS.createDirAll dir
@@ -143,7 +143,7 @@ def Fleet.start (f : Fleet) (id : Nat) (kind : String) (cmd : String) (args : Ar
     let out ← child.stdout.readToEnd
     let err ← child.stderr.readToEnd
     let rc ← child.wait
-    pure (rc, out ++ "\n" ++ err))
+    pure (rc, out, err))
   f.procs.modify (·.push (id, kind, child, t))
 
 private def lastLines (s : String) (n : Nat) : String :=
@@ -156,7 +156,9 @@ private def between (s pre : String) : String :=
   | none => ""
 
 /-- A finished process updates its record and yields a message for the steward. -/
-def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out : String) : IO String := do
+def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out err : String) : IO String := do
+  -- keep what the member printed: the steward's record points at it (never lose a member's output)
+  (IO.FS.writeFile (f.dir / s!"{kind}-{id}.log") (out ++ "\n--- stderr ---\n" ++ err)) |>.catchExceptions fun _ => pure ()
   let some r ← f.get id | pure s!"[task {id}: finished, but no such record]"
   match kind with
   | "crew" =>
@@ -171,7 +173,7 @@ def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out : Str
     else
       match step r .fail "failing the task" with
       | .ok r' => f.save { r' with report := lastLines out 8 }
-                  pure s!"[task {id}: the crew coder ended without a commit (exit {rc}); the task is failed. {lastLines out 4}]"
+                  pure s!"[task {id}: the crew coder ended without a commit (exit {rc}); the task is failed. {lastLines (out ++ "\n" ++ err) 4}]"
       | .error e => pure s!"[task {id}: {e}]"
   | "validator" =>
     let line := (out.splitOn "\n").reverse.find? (·.contains "VERDICT:") |>.getD ""
@@ -183,15 +185,16 @@ def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out : Str
                   pure s!"[task {id}: validator PASSED it (validator #{vid}, not the author #{r.author}). The task is done; landing it needs the principal's authority: land_task {id}.]"
       | .error e => pure s!"[task {id}: {e}]"
     else
-      f.save { r with verdict := if line.isEmpty then "no verdict line" else line.trimAscii.toString }
-      pure s!"[task {id}: validator did NOT pass it: {if line.isEmpty then "no verdict given" else line.trimAscii.toString}. Use rework_task {id} with instructions, or stop_task {id}.]"
+      f.save { r with verdict := if line.isEmpty then s!"no VERDICT line: {lastLines out 3}" else line.trimAscii.toString }
+      pure s!"[task {id}: validator did NOT pass it: {if line.isEmpty then s!"it gave no VERDICT line (it said: {lastLines out 3})" else line.trimAscii.toString}. Use rework_task {id} with instructions, or stop_task {id}.]"
   | _ =>   -- "land"
-    if rc == 0 && (out.contains "Merged to main" || out.contains "Merged") then
+    let all := out ++ "\n" ++ err      -- wt prints its progress on stderr
+    if rc == 0 && all.contains "Merged to main" then
       match step r (.retire (some .merged)) "retiring the task" with
       | .ok r' => f.save r'
                   pure s!"[task {id}: landed (merged to main) and retired.]"
       | .error e => pure s!"[task {id}: {e}]"
-    else pure s!"[task {id}: landing failed (exit {rc}); the task stays done. {lastLines out 6}]"
+    else pure s!"[task {id}: landing failed (exit {rc}); the task stays done. {lastLines all 6}]"
 
 /-- Messages for processes that have finished (non-blocking). -/
 def Fleet.poll (f : Fleet) : IO (Array String) := do
@@ -200,7 +203,7 @@ def Fleet.poll (f : Fleet) : IO (Array String) := do
   for p@(id, kind, _, t) in (← f.procs.get) do
     if ← IO.hasFinished t then
       match ← IO.wait t with
-      | .ok (rc, out) => msgs := msgs.push (← f.settle id kind rc out)
+      | .ok (rc, out, err) => msgs := msgs.push (← f.settle id kind rc out err)
       | .error e => msgs := msgs.push s!"[task {id}: the {kind} process failed to run: {e}]"
     else keep := keep.push p
   f.procs.set keep
@@ -208,12 +211,17 @@ def Fleet.poll (f : Fleet) : IO (Array String) := do
 
 def Fleet.pending (f : Fleet) : IO Nat := do pure (← f.procs.get).size
 
+/-- Tasks still in flight (not finished, validated, stopped or retired): the steward may not finish past them
+(spec `finish_needs_settled`). A task that is `done` and waits for the principal's authority to land is settled enough. -/
+def Fleet.unsettled (f : Fleet) : IO (Array Rec) := do
+  pure ((← f.recs.get).filter fun r => r.stage == .assigned || r.stage == .active || r.stage == .held || r.stage == .stalled)
+
 /-- Wait for every running process (a steward about to stop must not leave members unsettled). -/
 def Fleet.awaitAll (f : Fleet) : IO (Array String) := do
   let mut msgs := #[]
   for (id, kind, _, t) in (← f.procs.get) do
     match ← IO.wait t with
-    | .ok (rc, out) => msgs := msgs.push (← f.settle id kind rc out)
+    | .ok (rc, out, err) => msgs := msgs.push (← f.settle id kind rc out err)
     | .error e => msgs := msgs.push s!"[task {id}: the {kind} process failed to run: {e}]"
   f.procs.set #[]
   pure msgs

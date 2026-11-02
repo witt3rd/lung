@@ -69,7 +69,7 @@ def bwrapArgs (cfg : Config) (home : String) : Array String := Id.run do
   let path := "/usr/local/bin:/usr/bin:/bin" ++ (if cfg.pathExtra.isEmpty then "" else ":" ++ cfg.pathExtra)
   a := a ++ #["--setenv", "PATH", path, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
     "--setenv", "PYTHONUNBUFFERED", "1", "--setenv", "LUNG_PY_STORE", cfg.store.toString,
-    "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_TERMINAL_PROMPT", "0"]
+    "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_OPTIONAL_LOCKS", "0", "--setenv", "GIT_TERMINAL_PROMPT", "0"]
   return a
 
 def Sandbox.new (cfg : Config) : IO Sandbox := do
@@ -77,13 +77,25 @@ def Sandbox.new (cfg : Config) : IO Sandbox := do
   IO.FS.createDirAll cfg.workdir
   pure { cfg, child := ← IO.mkRef none, n := ← IO.mkRef 0 }
 
+/-- The repository a worktree belongs to: its `.git` file says `gitdir: <repo>/.git/worktrees/<name>`. Read-only inside the
+jail, so `git diff`, `git log` and `git status` work while nothing can be committed or changed from within. -/
+def gitCommonDir (workdir : System.FilePath) : IO (Option System.FilePath) := do
+  let g := workdir / ".git"
+  if (← g.isDir) then return some g
+  if !(← g.pathExists) then return none
+  let line := ((← IO.FS.readFile g).splitOn "\n").head!.trimAscii.toString
+  if !line.startsWith "gitdir: " then return none
+  let wtDir := System.FilePath.mk (line.drop 8).toString
+  pure (wtDir.parent.bind (·.parent))     -- <repo>/.git/worktrees/<name> -> <repo>/.git
+
 /-- Start (or restart) the guest. The guest source is written into the state dir. -/
 def Sandbox.spawn (sb : Sandbox) : IO Child := do
   let script := sb.cfg.store / "guest.py"
   IO.FS.writeFile script guestSource
   let home := (← IO.getEnv "HOME").getD ""
   let protect ← sb.cfg.protect.toList.filterM (fun p => p.pathExists)
-  let args := bwrapArgs { sb.cfg with protect := protect.toArray } home ++ #["--", "/usr/bin/python3", script.toString]
+  let gitRo : Array System.FilePath := match ← gitCommonDir sb.cfg.workdir with | some d => #[d] | none => #[]
+  let args := bwrapArgs { sb.cfg with protect := protect.toArray, roExtra := sb.cfg.roExtra ++ gitRo } home ++ #["--", "/usr/bin/python3", script.toString]
   let c ← IO.Process.spawn { cmd := "bwrap", args, stdin := .piped, stdout := .piped, stderr := .null }
   sb.child.set (some c)
   pure c

@@ -62,3 +62,35 @@ consumer extension. L5 model per role, drift check, away state.
 `crew_kinds_cannot_dispatch`. `WorkItem.lean` stays as the per-agent-run status; the fleet-level ladder is `Delegation`.
 Not yet: the runtime (L2): native tool calling, the verbs as tools, a steward actor that spawns crew, and nothing reads
 `Brief`, `Msg` or `Token` yet.
+
+## L2 done (first cut): native tool calling, the steward, crew, validator, authority
+- **Native tool calling** (`Lung/Native.lean`): the provider's own `tools`/`tool_calls`, stored in the append-only text context
+  as small JSON envelopes and rendered back deterministically, keeping every call paired with its result (an orphan becomes
+  plain text; a missing result is synthesised). Crew coders get one tool, `python` (the jailed executor); `LUNG_FENCED=1`
+  keeps the fenced-block channel. Works with `claude-sonnet-5.5` via Copilot and `deepseek-v4.1-flash-1017` via OpenRouter.
+- **The steward** (`Lung/Fleet.lean`, `LUNG_ROLE=steward`): verbs `delegate`, `validate_task`, `rework_task`, `land_task`,
+  `list_tasks`, `read_task`, `stop_task` as native tools. Every state change goes through the spec's `Task.step`, so a
+  missing brief field, an unvalidated "done", an unlanded retirement are refused by the proved function. The queue is the
+  steward's own append-only ledger (`tasks.jsonl`); members' output is kept as logs; the steward may not finish with open
+  work (`finish_needs_settled`) nor repeat a read-only call forever.
+- **Crew and validators are separate `lung-agent` processes** (`scripts/task`, `scripts/validate`): isolated members with
+  their own journals. The validator's workspace is mounted **read-only** (it cannot write what it judges), it must end with a
+  `VERDICT:` line (`LUNG_REQUIRE_PATTERN`), and it is a different actor from the author (`done_needs_disjoint_validator`).
+- **Authority**: `land_task` is refused unless a token for (project, request, merge) exists. Tokens are minted only by the
+  principal's CLI (`lung-agent grant PROJECT REQUEST merge`, `mint .principal`), stored in `~/.lung/authority`, which the
+  agent's jail cannot see; `permittedB_iff` ties the runtime check to the spec.
+- Live, end to end (Copilot `claude-sonnet-5.5`): delegate -> crew coder edits `docs/worktrees.md` in its own worktree and
+  commits -> a disjoint read-only validator PASSES it -> `land_task` is refused without a token; the steward reports
+  "validated, not merged".
+
+### Incident: a recursive steward (and the guard it produced)
+The first live run used a binary that did not clear `LUNG_ROLE` for its members, so every crew process started as a
+steward and delegated again: **584 worktrees, 584 journals and several hundred model calls on the Copilot subscription**
+before I killed it (main was never touched; the worktrees were removed). Causes: members inherited the steward's
+environment, and nothing enforced "a crew member cannot start crew". Fixes: members are started with `LUNG_ROLE` and the
+steward's state cleared; a member runs at `LUNG_DEPTH` one deeper and **steward mode is refused at depth >= 1**
+(`spawn_depth_bounded`, and Tier 1 now checks it); a live-task cap per steward (`LUNG_MAX_TASKS`); a repeat guard on
+read-only verbs. Lesson: a spec theorem about depth is worthless until the runtime enforces it at the process boundary.
+
+Still open: `steer_task` to a running member (needs an inbox for members), keyed holds and the principal-facing chief
+(L2c), the GitHub ledger adapter (L4), model per role.

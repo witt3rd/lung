@@ -34,3 +34,7 @@ five other harnesses.
 `--replay FILE`, `--recover FILE`, `--fleet N`, `--swarm N`, `--selftest`.
 
 `scripts/task` runs lung's own agent on a task in a Worktrunk worktree; see `docs/worktrees.md`.
+
+Fleet: `LUNG_ROLE=steward` starts a steward that delegates tasks to crew (`scripts/task`), has them judged by a read-only
+validator (`scripts/validate`), and lands them only with the principal's token (`lung-agent grant PROJECT REQUEST merge`);
+see `docs/decisions/0005-fleet-model.md`.

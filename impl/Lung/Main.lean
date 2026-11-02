@@ -674,11 +674,14 @@ def main (args : List String) : IO UInt32 := do
       { store := state, workdir := work, workReadOnly := wro, protect := prot, roExtra := ro, pathExtra := jpath2, network := jnet, timeoutMs := jto }
     pure (some (← Lung.Py.Sandbox.new cfg))
   let mut pyHist : List UInt64 := []
+  let mut stewardNudges := 0
   let verifyCmd ← IO.getEnv "LUNG_VERIFY"
   let verifyMax := ((← IO.getEnv "LUNG_VERIFY_ROUNDS").bind String.toNat?).getD 5
   let mut verifyRounds := 0
   -- LUNG_REQUIRE_CHANGE=1: a task that edits the workspace is not done while the workspace is unchanged
   let requireChange := (← IO.getEnv "LUNG_REQUIRE_CHANGE").isSome
+  -- LUNG_REQUIRE_PATTERN=text: the final answer must contain it (a validator must end with a VERDICT line)
+  let requirePattern ← IO.getEnv "LUNG_REQUIRE_PATTERN"
   let mut restartsUsed := 0
   for _ in [0:8] do   -- supervision rounds: the steward may restart the failed child (bounded)
     for _ in [0:1000] do
@@ -813,6 +816,15 @@ def main (args : List String) : IO UInt32 := do
                     IO.eprintln s!"[fleet] {m.take 140}"
                     rt ← exec (.inject a ⟨2, ← put m⟩) rt
                     rt ← exec (.run a) rt
+                  -- no finishing past unsettled tasks: tell the steward what is still open (bounded)
+                  if !hasAct && fin.isEmpty && !req.final && !req.handoff && stewardNudges < 6 then
+                    let open_ ← fl.unsettled
+                    if !open_.isEmpty then
+                      stewardNudges := stewardNudges + 1
+                      let which := ", ".intercalate (open_.toList.map fun r => s!"task {r.id} is '{Lung.Fleet.stageToString r.stage}'")
+                      IO.eprintln s!"[fleet] steward tried to finish with open work ({which})"
+                      rt ← exec (.inject a ⟨2, ← put s!"[you may not finish yet: {which}. Call a tool: validate_task, rework_task or stop_task; do not just say what you will do.]"⟩) rt
+                      rt ← exec (.run a) rt
                 -- native tool calls: each call is answered by exactly one result (the total pipeline: an unknown tool
                 -- or bad arguments is an error result), in call order, steered before the reply is applied
                 if let some sb := sandbox then
@@ -848,6 +860,13 @@ def main (args : List String) : IO UInt32 := do
                       rt ← exec (.run a) rt
                 -- the verifier gate (spec `finish_needs_verifier`): the agent may not finish until the verify command
                 -- (run in the jail, in the workspace) passes; each failure goes back to it, a bounded number of times
+                if sandbox.isSome then
+                  if let some pat := requirePattern then
+                    if !hasAct && !req.handoff && !req.final && !text.contains pat && verifyRounds < verifyMax then
+                      verifyRounds := verifyRounds + 1
+                      IO.eprintln s!"[verify] the final answer lacks '{pat}' ({verifyRounds}/{verifyMax})"
+                      rt ← exec (.inject a ⟨2, ← put s!"[your answer must contain '{pat}'. If you still need to check something, call the tool; otherwise finish your answer with it.]"⟩) rt
+                      rt ← exec (.run a) rt
                 if sandbox.isSome then
                   if requireChange && !req.handoff && !req.final && !hasAct && verifyRounds < verifyMax then
                     -- the harness (not the jail) asks git whether anything changed
