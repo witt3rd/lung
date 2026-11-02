@@ -63,7 +63,7 @@ inductive SEffect where
   | callLlm (req : LlmReq)
   | runTools (batch : List ToolCall)           -- a batch: parallel where safe, results paired by call id
   | memory (op : MemOp)
-  | persist (entry : Nat)                      -- a journal entry (by handle)
+  | persist (e : SEvent)                       -- record this input event in the journal; later effects of the step wait for its ack
   | timer (at_ : Nat)
   | commission (profile : Nat) (brief : Nat)   -- start a child core with a profile
 

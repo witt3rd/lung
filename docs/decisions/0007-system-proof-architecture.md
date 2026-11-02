@@ -182,3 +182,8 @@ use, and a `Core` instance is parametric in them (as `agentCore continues` alrea
 
 What stays closed: the machine's own transition function and its laws. That is the one thing a compliant implementation may not
 replace, because it *is* the proof.
+- **`Persist.lean`** (migration step 4a): the journal as a port (`LogPort`: total order, durable acknowledgement, a head that binds
+  the prefix) and `journaled C`, which makes the first effect of every step the record of its input, for any core. Proved for every
+  compliant backend: recovery by replay reproduces the live state (`recover_eq`), a verified head pins the state (`head_pins_state`),
+  and the journaled machine keeps the invariant and the spend cap. Open: the interpreter's promise that later effects wait for the
+  persist acknowledgement, and settling the calls in flight at a crash over the Core.
