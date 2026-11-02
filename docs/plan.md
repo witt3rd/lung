@@ -200,3 +200,9 @@ recognisable), `acquire_other`. Revival gate `mayRevive`: `stopped_never_revives
 `alive_never_revives`, `revival_paced`. Not wired: no lease table or revival loop in the driver (single
 process). Remaining in S5: peer channels (single-use grants), root supervisor, low-budget reminder, spawn
 ledger as the driver topology.
+Done (spec): `PeerGrant.lean`, peer-channel grants: single-use, expiring, burned before checked
+(`redeem_burns`, `redeem_single_use`, `redeem_ok_valid`, `burn_keeps_others`). `Supervisor.lean`: the low-budget
+reminder is sent at most once and only when a fifth or less of the budget is left (`remind_once`,
+`remind_only_when_low`). S5 spec is now complete except the root supervisor (the principal already is the
+root: `supervise` escalates to the parent and the principal has none); all of S5 is spec only, not wired into
+the driver (single process, fixed five-actor topology).

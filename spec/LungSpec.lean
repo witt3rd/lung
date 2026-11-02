@@ -14,4 +14,5 @@ import LungSpec.Mandate
 import LungSpec.WorkItem
 import LungSpec.Supervisor
 import LungSpec.Lease
+import LungSpec.PeerGrant
 import LungSpec.Context
