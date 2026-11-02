@@ -8,6 +8,7 @@ import Lung.Limits
 import Lung.Redact
 import Lung.Copilot
 import Lung.Python
+import Lung.Instructions
 import Lung.Native
 import Lung.Fleet
 import Lung.Ledger
@@ -564,23 +565,21 @@ def speculateDemo (n : Nat) : IO UInt32 := do
   IO.println s!"  budget left {budget} (never overdrawn); violations of the spec's guarantees: {bad}"
   return if bad == 0 then 0 else 1
 
-/-- The owners' standing instructions for the workspace: its `AGENTS.md`, plus any files the harness names in
-`LUNG_ORIENT_FILES` (colon-separated, e.g. the machine-level `~/AGENTS.md`, which the jail hides). They are appended to the
-system text, which is persisted as the journal's first record, so they stay the same byte for byte for the whole run and
-across restarts. `LUNG_ORIENT=0` turns it off. -/
-def orientation (workdir : Option String) : IO String := do
+/-- The owners' standing instructions for the workspace (`Lung.Instructions`): every `AGENTS.md` from the filesystem root down
+to the workspace, outermost first, then (in the python modes) the skills found along the same path. Files the harness names in
+`LUNG_ORIENT_FILES` are included too (duplicates dropped). The result is appended to the system text, which is persisted as
+the journal's first record, so it stays the same byte for byte for the whole run and across restarts. `LUNG_ORIENT=0` turns
+it off, `LUNG_SKILLS=0` turns off the skills. -/
+def orientation (workdir : Option String) (withSkills : Bool) : IO String := do
   if (← IO.getEnv "LUNG_ORIENT") == some "0" then return ""
-  let mut files : Array String := #[]
-  if let some w := workdir then
-    let p := w ++ "/AGENTS.md"
-    if ← System.FilePath.pathExists p then files := files.push p
+  let mut agents : Array System.FilePath := #[]
+  if let some w := workdir then agents ← Lung.Instructions.agentsFiles w
   for f in ((← IO.getEnv "LUNG_ORIENT_FILES").getD "").splitOn ":" do
-    if !f.isEmpty && (← System.FilePath.pathExists f) then files := files.push f
-  if files.isEmpty then return ""
-  let mut out := "\n\n---\nINSTRUCTIONS FROM THE OWNERS OF THIS WORKSPACE (AGENTS.md files). They bind you: where they conflict with the task, follow them and say so.\n"
-  for f in files do
-    out := out ++ s!"\n### {f}\n\n" ++ (← IO.FS.readFile f) ++ "\n"
-  pure out
+    if !f.isEmpty && (← System.FilePath.pathExists f) && !agents.contains f then agents := agents.push f
+  let skills ← match workdir with
+    | some w => if withSkills then Lung.Instructions.discoverSkills w else pure #[]
+    | none => pure #[]
+  Lung.Instructions.render agents skills
 
 def main (args : List String) : IO UInt32 := do
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
@@ -737,7 +736,7 @@ def main (args : List String) : IO UInt32 := do
   else
     -- the stable prefix (decision 0002): the system text is persisted as the journal's first record
     -- (handle 0), and every request starts with it, byte for byte, across restarts
-    let orient ← orientation ((← IO.getEnv "LUNG_WORKDIR"))
+    let orient ← orientation ((← IO.getEnv "LUNG_WORKDIR")) (pyEnv && !stewardEnv && !chiefEnv)
     let _ ← put ((if chiefEnv then chiefPreamble else if stewardEnv then stewardPreamble else if pyEnv then (if fencedEnv then pythonPreamble else nativePreamble) else if toolsEnv then toolPreamble else "") ++ (if pyEnv || stewardEnv || chiefEnv then orient else ""))
     let _ ← put lim.toJson.compress     -- record 1: the limits this run has (a replay or recovery uses these)
     rt ← exec (.inject 3 ⟨2, ← putEx prompt⟩) rt
@@ -776,8 +775,10 @@ def main (args : List String) : IO UInt32 := do
     let jnet := (← IO.getEnv "LUNG_JAIL_NET").isSome
     let wro := (← IO.getEnv "LUNG_JAIL_WORK_RO").isSome   -- a validator: the workspace is read-only
     let jto := lim.pyMs
+    let skills ← Lung.Instructions.discoverSkills work
+    let seen := ((← Lung.Instructions.agentsFiles work).toList.map (·.toString))
     let cfg : Lung.Py.Config :=
-      { store := state, workdir := work, workReadOnly := wro, protect := prot, roExtra := ro, pathExtra := jpath2, network := jnet, timeoutMs := jto }
+      { skills := skills.map (fun k => (k.mount, k.dir)), agentsSeen := ":".intercalate seen, store := state, workdir := work, workReadOnly := wro, protect := prot, roExtra := ro, pathExtra := jpath2, network := jnet, timeoutMs := jto }
     pure (some (← Lung.Py.Sandbox.new cfg))
   let mut pyHist : List UInt64 := []
   let mut stewardNudges := 0

@@ -19,6 +19,8 @@ def guestSource : String := include_str "guest.py"
 structure Config where
   store    : System.FilePath          -- the guest's state dir (rw)
   workdir  : System.FilePath          -- the workspace (rw), also the guest's cwd
+  skills   : Array (String × System.FilePath) := #[]   -- (mount point in the jail, real directory): skill dirs, read-only
+  agentsSeen : String := ""          -- AGENTS.md files already in the system text (the guest announces nested ones)
   workReadOnly : Bool := false        -- the workspace is mounted read-only (a validator cannot write)
   protect  : Array System.FilePath := #[]   -- paths inside workdir that must be read-only
   roExtra  : Array System.FilePath := #[]   -- extra read-only trees (e.g. the Lean toolchain)
@@ -62,13 +64,14 @@ def bwrapArgs (cfg : Config) (home : String) : Array String := Id.run do
   -- hide $HOME (credentials live there), then bring back only what the agent needs
   if !home.isEmpty && home != "/" then a := a ++ #["--tmpfs", home]
   for p in cfg.roExtra do a := a ++ #["--ro-bind", p.toString, p.toString]
+  for (m, real) in cfg.skills do a := a ++ #["--ro-bind", real.toString, m]   -- /tmp/skills/<name> (the home dir is hidden)
   a := a ++ #["--bind", cfg.store.toString, cfg.store.toString]
   a := a ++ #[if cfg.workReadOnly then "--ro-bind" else "--bind", cfg.workdir.toString, cfg.workdir.toString, "--chdir", cfg.workdir.toString]
   for p in cfg.protect do a := a ++ #["--ro-bind", p.toString, p.toString]
   if !cfg.network then a := a ++ #["--unshare-net"]
   let path := "/usr/local/bin:/usr/bin:/bin" ++ (if cfg.pathExtra.isEmpty then "" else ":" ++ cfg.pathExtra)
   a := a ++ #["--setenv", "PATH", path, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
-    "--setenv", "PYTHONUNBUFFERED", "1", "--setenv", "LUNG_PY_STORE", cfg.store.toString,
+    "--setenv", "PYTHONUNBUFFERED", "1", "--setenv", "LUNG_PY_STORE", cfg.store.toString, "--setenv", "LUNG_AGENTS_SEEN", cfg.agentsSeen,
     "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_OPTIONAL_LOCKS", "0", "--setenv", "GIT_TERMINAL_PROMPT", "0"]
   return a
 
@@ -199,6 +202,15 @@ def selfTest : IO UInt32 := do
   let roWrite := (← sbRo.strike s!"write({repr (cfg.workdir / "ro.txt").toString}, 'x')").render
   sbRo.close
   bad := bad + (← check "a read-only workspace can be read but not written" (roRead.length > 0 && !roRead.contains "[error]" && roWrite.contains "[error]"))
+  -- skills are mounted read-only at /tmp/skills/<name> (the home dir is hidden, so symlinked skill dirs need their real path)
+  let skillDir := tmp / "skill-src" / "alpha"
+  IO.FS.createDirAll skillDir
+  IO.FS.writeFile (skillDir / "SKILL.md") "---\nname: alpha\ndescription: test skill\n---\nALPHA BODY\n"
+  let sbSk ← Sandbox.new { cfg with store := tmp / "store-sk", skills := #[("/tmp/skills/alpha", skillDir)] }
+  let skRead := (← sbSk.strike "read('/tmp/skills/alpha/SKILL.md')").render
+  let skWrite := (← sbSk.strike "write('/tmp/skills/alpha/x.txt', 'x')").render
+  sbSk.close
+  bad := bad + (← check "a skill is readable in the jail and read-only" (skRead.contains "ALPHA BODY" && skWrite.contains "[error]"))
   bad := bad + (← check "no network" ((← run "import socket; socket.create_connection(('1.1.1.1', 53), 2)").contains "[error]"))
   bad := bad + (← check "output is capped" ((← run "sh('seq 1 5000')").contains "truncated"))
   bad := bad + (← check "env is cleared" ((← run "import os; 'OPENROUTER_API_KEY' in os.environ or 'DOPPLER_TOKEN' in os.environ") == "false"))

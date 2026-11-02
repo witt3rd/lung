@@ -74,24 +74,50 @@ def _head(text: str, what: str = "output") -> str:
     return s
 
 
+# ---- nested AGENTS.md: instructions that apply below the workspace -----------------------------------------------------
+# The AGENTS.md files on the path *down to* the workspace are in the system text. One *below* it applies only to its subtree, so
+# the first time the agent touches a path under it, the helper prepends it to the result (and never again).
+_SEEN = {p for p in os.environ.get("LUNG_AGENTS_SEEN", "").split(":") if p}
+_BASE = os.getcwd()
+
+
+def _nested(path: str) -> str:
+    try:
+        p = Path(path).expanduser()
+        p = p if p.is_absolute() else Path(_BASE) / p
+        d = p if p.is_dir() else p.parent
+        rel = Path(os.path.normpath(d)).relative_to(_BASE)
+    except (ValueError, OSError):
+        return ""
+    notes, cur = [], Path(_BASE)
+    for part in rel.parts:
+        cur = cur / part
+        f = cur / "AGENTS.md"
+        if str(f) not in _SEEN and f.is_file():
+            _SEEN.add(str(f))
+            notes.append(f"[AGENTS.md for {cur} applies to this path:\n{f.read_text()}]")
+    return ("\n".join(notes) + "\n") if notes else ""
+
+
 # ---- helper library (names injected into the namespace; not persisted) --------------------------------------
 
 def read(path: str, offset: int = 1, limit: int = MAX_LINES) -> str:
     """Read a text file: numbered lines from `offset` (1-indexed), at most `limit` lines and 50KB.
     Says how to continue when it stops short."""
+    note = _nested(path)
     p = Path(path).expanduser()
     if p.is_dir():
-        return f"{path} is a directory; use ls({path!r})"
+        return note + f"{path} is a directory; use ls({path!r})"
     data = p.read_bytes()
     if b"\0" in data[:8192]:
-        return f"{path} looks binary ({len(data)} bytes)"
+        return note + f"{path} looks binary ({len(data)} bytes)"
     lines = data.decode("utf-8", "replace").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     total = len(lines)
     start = max(1, int(offset))
     if start > max(total, 1):
-        return f"[offset {start} is past the end: {total} lines]"
+        return note + f"[offset {start} is past the end: {total} lines]"
     out, size, n = [], 0, 0
     for i in range(start - 1, total):
         if n >= limit:
@@ -106,20 +132,22 @@ def read(path: str, offset: int = 1, limit: int = MAX_LINES) -> str:
     text = "\n".join(out)
     if end < total:
         text += f"\n[showing lines {start}-{end} of {total}; continue with read({path!r}, offset={end + 1})]"
-    return text
+    return note + text
 
 
 def write(path: str, content: str) -> str:
     """Create or overwrite a file (parent directories are created)."""
+    note = _nested(path)
     p = Path(path).expanduser()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content)
-    return f"wrote {len(content.encode('utf-8'))} bytes to {path}"
+    return note + f"wrote {len(content.encode('utf-8'))} bytes to {path}"
 
 
 def edit(path: str, old: str, new: str, replace_all: bool = False) -> str:
     """Exact text replacement. `old` must occur exactly once (else it is an error, with the count), unless
     replace_all. Returns a short diff of what changed."""
+    note = _nested(path)
     p = Path(path).expanduser()
     text = p.read_text()
     if old == "":
@@ -133,7 +161,7 @@ def edit(path: str, old: str, new: str, replace_all: bool = False) -> str:
     p.write_text(out)
     import difflib
     d = "\n".join(difflib.unified_diff(text.split("\n"), out.split("\n"), f"a/{path}", f"b/{path}", lineterm="", n=2))
-    return _head(d, "diff")
+    return note + _head(d, "diff")
 
 
 def grep(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bool = False,
@@ -183,10 +211,11 @@ def find(glob: str, path: str = ".", limit: int = 1000) -> str:
 
 def ls(path: str = ".", limit: int = 500) -> str:
     """List a directory (`/` marks directories)."""
+    note = _nested(path)
     p = Path(path).expanduser()
     names = sorted((e.name + ("/" if e.is_dir() else "")) for e in p.iterdir())
     more = f"\n[{len(names) - limit} more]" if len(names) > limit else ""
-    return "\n".join(names[:limit]) + more if names else "(empty)"
+    return note + ("\n".join(names[:limit]) + more if names else "(empty)")
 
 
 def sh(cmd: str, timeout: int = 120, cwd: str | None = None) -> str:
@@ -358,6 +387,14 @@ def _self_test() -> int:
         assert "exit 3" in _strike("sh('exit 3')")["value"]
         big = _strike("sh('seq 1 5000')")["value"]
         assert "truncated" in big and "5000" in big, big[:200]
+        # nested AGENTS.md: announced once, on first touch below the workspace
+        global _BASE, _SEEN
+        _BASE = tmp; _SEEN = set()
+        (Path(tmp) / "sub").mkdir(); (Path(tmp) / "sub" / "AGENTS.md").write_text("SUBRULE")
+        (Path(tmp) / "sub" / "f.txt").write_text("x\n")
+        first = _strike(f"read({str(Path(tmp) / 'sub' / 'f.txt')!r})")["value"]
+        again = _strike(f"read({str(Path(tmp) / 'sub' / 'f.txt')!r})")["value"]
+        assert "SUBRULE" in first and "SUBRULE" not in again, (first, again)
     print("guest self-test ok")
     return 0
 

@@ -1,0 +1,37 @@
+# What a lung agent is told about its workspace: AGENTS.md and skills
+
+Implemented in `impl/Lung/Instructions.lean`, `impl/Lung/guest.py` and `impl/Lung/Python.lean`; tested offline in Tier 1
+(`scripts/test_instructions.sh`) and in the jail self-test.
+
+## AGENTS.md: stacked along the path tree
+- **Above and at the workspace:** every `AGENTS.md` from the filesystem root down to the workspace, **outermost first**, is
+  appended to the agent's system text (so `~/AGENTS.md` sets the machine's rules, a repo's file its own, and the more specific
+  text comes last and wins where they differ). The system text is persisted as the journal's first record, so it is the same
+  byte for byte for the whole run and across restarts (and the prompt cache stays warm).
+- **Below the workspace (nested):** an `AGENTS.md` in a subdirectory applies only to that subtree, so it is **not** preloaded.
+  The first time the agent touches a path under it (`read`, `write`, `edit`, `ls`), the python helper prepends it to the result,
+  once; `LUNG_AGENTS_SEEN` tells the guest what was already loaded.
+- `LUNG_ORIENT_FILES=a:b` adds files the harness names (duplicates dropped); `LUNG_ORIENT=0` turns it all off.
+- Applies to the python modes, the chief and the steward (they are oriented by the repo they run in).
+
+## Skills (Agent Skills convention, agentskills.io)
+- **Discovery:** for the workspace and **every ancestor directory**, the skills in `<dir>/.agents/skills/` and
+  `<dir>/.claude/skills/` (so `~/.agents/skills` is the user's). A skill is a directory with a `SKILL.md` whose frontmatter has
+  a `name` and a `description` (folded `>-` and quoted forms are handled; a skill with no description is skipped). **The
+  closest one wins a name collision.** `LUNG_SKILLS=0` turns discovery off.
+- **Progressive disclosure:** only the name, description and location go into the system text. The agent reads a skill's
+  `SKILL.md` when the task matches (`read('/tmp/skills/<name>/SKILL.md')`) and follows it; paths inside it are relative to its
+  own directory, which is mounted too.
+- **The jail:** `$HOME` is hidden, and skill directories are usually symlinks into a repo under it (fleet-ops's
+  `files/skills`), so each skill's **real directory** is mounted **read-only** at `/tmp/skills/<name>`. An agent cannot edit a
+  skill.
+- Live: from this repo's workspace it sees 2 AGENTS.md files (`~/AGENTS.md`, the repo's) and 16 skills; asked about the
+  `fleet-git` skill it read `SKILL.md` and cited it.
+
+## Not done
+- **Skills for the chief and steward** (they have no file tool; they get AGENTS.md only). A `read_skill` verb would do it.
+- **Trust gating** of project-level skills (the spec suggests it for untrusted repos). Every repo lung works on today is
+  ours; revisit before pointing it at a foreign checkout.
+- **Skill `scripts/`** run in the jail like any other code, but a skill that needs a tool the jail lacks will fail.
+- Skills loaded by the *harness* on a trigger (rather than by the model's choice) and re-reading skills when they change
+  mid-run (the listing is fixed in the system text for cache coherence).
