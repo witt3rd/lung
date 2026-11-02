@@ -97,6 +97,11 @@ def chat (cp : Option String) (base key body : String) (timeoutMs : UInt32) (age
 
 def cap : Nat := 8
 
+/-- The house default model per route: claude-sonnet-5.5 through GitHub Copilot (preferred), else
+deepseek/deepseek-v4.1-flash-1017 through OpenRouter. `LUNG_MODEL` overrides. -/
+def defaultModel (copilot : Bool) : String :=
+  if copilot then "claude-sonnet-5.5" else "deepseek/deepseek-v4.1-flash-1017"
+
 /-- Supervisor restart (`Agent.restart`): replace the failed child by a fresh agent with the budget it had
 left, and clear the steward's last report. Journaled as `Entry.restart`, so replay reproduces it. -/
 def applyRestart (rt : Lung.Rt Beh) (a : Nat) : Lung.Rt Beh :=
@@ -510,7 +515,8 @@ def main (args : List String) : IO UInt32 := do
     | _ => IO.eprintln "usage: lung-agent auth login|import-pi|status   (LUNG_PROFILE selects the profile)"; return 2
   if args.head? == some "--fleet" then
     let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
-    let model := (← IO.getEnv "LUNG_MODEL").getD "openai/gpt-4o-mini"
+    let isCp := (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot"
+    let model := (← IO.getEnv "LUNG_MODEL").getD (defaultModel isCp)
     let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
     let prof0 := (← IO.getEnv "LUNG_PROFILE").getD "default"
     let cpf : Option String := if (← IO.getEnv "LUNG_PROVIDER") == some "github-copilot" then some prof0 else none
@@ -539,7 +545,7 @@ def main (args : List String) : IO UInt32 := do
   let recovering := args.head? == some "--recover"
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
-  let model := (← IO.getEnv "LUNG_MODEL").getD "openai/gpt-4o-mini"
+  let model := (← IO.getEnv "LUNG_MODEL").getD (defaultModel ((← IO.getEnv "LUNG_PROVIDER") == some "github-copilot"))
   let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
   -- LUNG_PROVIDER=github-copilot: an OAuth credential (profile LUNG_PROFILE, default "default")
   let profileEnv := (← IO.getEnv "LUNG_PROFILE").getD "default"

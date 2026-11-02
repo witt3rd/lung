@@ -10,7 +10,9 @@
 #      weaken a gate or change the hooks. It may not finish until scripts/tier1.sh passes AND it changed something.
 #   3. The harness (not the jail) commits the result. With --land it then runs `scripts/wt merge` (Tier 1 again as
 #      the pre-merge hook, merge, push); without it the worktree is left for review.
-# Env: LUNG_MODEL (default ~deepseek/deepseek-v4-flash-latest), LUNG_BUDGET (default 1500000), LUNG_PROVIDER, ...
+# Model: claude-sonnet-5.5 through GitHub Copilot when a login exists (preferred), else
+# deepseek/deepseek-v4.1-flash-1017 through OpenRouter. Override with LUNG_PROVIDER / LUNG_MODEL.
+# Env: LUNG_BUDGET (default 1500000), LUNG_VERIFY_ROUNDS, LUNG_PY_TIMEOUT_MS, LUNG_JAIL_PROTECT.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 id=${1:?usage: scripts/task <task-id> "<prompt>" [--land]}
@@ -18,6 +20,9 @@ prompt=${2:?usage: scripts/task <task-id> "<prompt>" [--land]}
 land=${3:-}
 repo=$PWD
 toolchain=$(mise exec -- lean --print-prefix)
+if [ -z "${LUNG_PROVIDER:-}" ] && .lake/build/bin/lung-agent auth status >/dev/null 2>&1; then
+  export LUNG_PROVIDER=github-copilot          # a Copilot login exists: use it (preferred)
+fi
 
 scripts/wt switch -c "agent/$id" --yes >/dev/null
 work=$(git worktree list --porcelain | awk -v b="refs/heads/agent/$id" '$1=="worktree"{w=$2} $1=="branch" && $2==b {print w}')
@@ -30,7 +35,7 @@ LUNG_PYTHON=1 LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain" LUNG_JAIL_PATH="$to
 LUNG_JAIL_PROTECT="${LUNG_JAIL_PROTECT:-spec:CODEOWNERS:AGENTS.md:scripts:.config:.github}" \
 LUNG_VERIFY="scripts/tier1.sh" LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" \
 LUNG_PY_TIMEOUT_MS="${LUNG_PY_TIMEOUT_MS:-900000}" LUNG_BUDGET="${LUNG_BUDGET:-1500000}" \
-LUNG_MODEL="${LUNG_MODEL:-~deepseek/deepseek-v4-flash-latest}" LUNG_JOURNAL="$journal" \
+LUNG_JOURNAL="$journal" \
   doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "$prompt"
 rc=$?
 set -e
