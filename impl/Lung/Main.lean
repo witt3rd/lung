@@ -655,7 +655,10 @@ def main (args : List String) : IO UInt32 := do
     let project := ((← IO.getEnv "LUNG_PROJECT").bind String.toNat?).getD 1
     let request := ((← IO.getEnv "LUNG_REQUEST").bind String.toNat?).getD 0
     let fdir : System.FilePath := (← IO.getEnv "LUNG_FLEET_DIR").getD (((← IO.getEnv "HOME").getD ".") ++ s!"/.lung/fleet/{project}")
-    pure (some (← Lung.Fleet.Fleet.open fdir repo project request))
+    let depth := ((← IO.getEnv "LUNG_DEPTH").bind String.toNat?).getD 0
+    if depth ≥ 1 then throw (IO.userError "a crew member cannot be a steward (fleet depth >= 1): refusing")
+    let maxTasks := ((← IO.getEnv "LUNG_MAX_TASKS").bind String.toNat?).getD 8
+    pure (some (← Lung.Fleet.Fleet.open fdir repo project request depth maxTasks))
   let sandbox : Option Lung.Py.Sandbox ← if !pyOn then pure none else do
     let work : System.FilePath := (← IO.getEnv "LUNG_WORKDIR").getD (← IO.currentDir).toString
     let state : System.FilePath := (← IO.getEnv "LUNG_PY_STATE").getD ((← IO.getEnv "HOME").getD "." ++ "/.lung/py/" ++ (System.FilePath.mk jpath).fileName.getD "session")

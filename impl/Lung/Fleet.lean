@@ -99,10 +99,13 @@ structure Fleet where
   repo    : System.FilePath         -- the project's primary clone (scripts/ live there)
   project : Nat
   request : Nat
+  depth   : Nat                     -- this steward's depth in the fleet (0 = top)
+  maxTasks : Nat                    -- the live-task cap (the ledger is bounded: `spawn_ledger_bounded`)
+  seen    : IO.Ref (List String)    -- verb calls so far, for the repeat guard
   recs    : IO.Ref (Array Rec)
   procs   : IO.Ref (Array (Nat × String × IO.Process.Child { stdout := .piped, stdin := .null, stderr := .piped } × Task (Except IO.Error (UInt32 × String))))
 
-def Fleet.open (dir repo : System.FilePath) (project request : Nat) : IO Fleet := do
+def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Nat) : IO Fleet := do
   IO.FS.createDirAll dir
   let path := dir / "tasks.jsonl"
   let mut recs : Array Rec := #[]
@@ -111,7 +114,7 @@ def Fleet.open (dir repo : System.FilePath) (project request : Nat) : IO Fleet :
       if let .ok j := Json.parse l then
         if let some r := Rec.ofJson j then
           recs := (recs.filter (·.id != r.id)).push r      -- the last line for an id wins
-  pure { dir, repo, project, request, recs := ← IO.mkRef recs, procs := ← IO.mkRef #[] }
+  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs, procs := ← IO.mkRef #[] }
 
 def Fleet.save (f : Fleet) (r : Rec) : IO Unit := do
   f.recs.modify fun a => (a.filter (·.id != r.id)).push r
@@ -130,7 +133,12 @@ def step (r : Rec) (ev : Ev) (what : String) : Except String Rec :=
 /-! ### Processes -/
 
 def Fleet.start (f : Fleet) (id : Nat) (kind : String) (cmd : String) (args : Array String) : IO Unit := do
-  let child ← IO.Process.spawn { cmd, args, cwd := some f.repo, stdout := .piped, stderr := .piped, stdin := .null }
+  -- a member must not inherit the steward's role or state
+  -- and it runs one level deeper: a member can never start members (depth cap, `spawn_depth_bounded`; Main refuses
+  -- steward mode at depth >= 1, so "a crew member cannot start crew" holds even if its environment is wrong)
+  let depthEnv : Array (String × Option String) := #[("LUNG_DEPTH", some (toString (f.depth + 1)))]
+  let unset : Array (String × Option String) := #[("LUNG_ROLE", none), ("LUNG_FLEET_DIR", none), ("LUNG_JOURNAL", none), ("LUNG_PROJECT", none), ("LUNG_REQUEST", none)]
+  let child ← IO.Process.spawn { cmd, args, cwd := some f.repo, stdout := .piped, stderr := .piped, stdin := .null, env := unset ++ depthEnv }
   let t ← IO.asTask (do
     let out ← child.stdout.readToEnd
     let err ← child.stderr.readToEnd
@@ -213,13 +221,25 @@ def Fleet.awaitAll (f : Fleet) : IO (Array String) := do
 /-! ### The verbs -/
 
 def argStr (j : Json) (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
-def argNat (j : Json) (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
+/-- A number, given as a number or as a string of digits (models send either). -/
+def argNat (j : Json) (k : String) : Option Nat :=
+  match (j.getObjVal? k).toOption with
+  | some (.num n) => n.toString.toNat?
+  | some (.str s) => s.trimAscii.toString.toNat?
+  | _ => none
 
 def briefPrompt (r : Rec) : String :=
   s!"Goal: {r.goal}\nDone when: {r.doneWhen}\nDelivery: {r.delivery}\nAutonomy: {r.autonomy}"
 
 def Fleet.call (f : Fleet) (name args : String) : IO String := do
   let some j := (Json.parse args).toOption | return "[tool error: the arguments are not valid JSON]"
+  -- the doom-loop guard (spec `dispatchGuarded`): the same read-only call a third time is refused; a verb that
+  -- changes state is never blindly repeated either
+  let key := name ++ "|" ++ args
+  let times := (← f.seen.get).count key
+  f.seen.modify (key :: ·)
+  if times ≥ 2 && (name == "list_tasks" || name == "read_task") then
+    return "[refused: that exact call already ran twice and nothing has changed; wait for a message from a member, or answer]"
   match name with
   | "delegate" =>
     let goal := argStr j "goal"; let doneWhen := argStr j "done_when"
@@ -232,6 +252,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
       | "read_only" => some .readOnly | "edit" => some .edit | "edit_and_commit" => some .editAndCommit | _ => none
     let brief : Brief := { goal := goalH, doneWhen := doneH, delivery := dl, autonomy := au }
     let id := (← f.recs.get).size + 1
+    if id > f.maxTasks then return s!"[refused: this steward already holds {f.maxTasks} tasks (the cap); settle some first]"
     let r0 : Rec := { id, goal, doneWhen, delivery, autonomy, stage := .spawned, author := 0 }
     match r0.task.step (.assign brief) with
     | none => return "[refused: the brief is incomplete. A brief needs goal, done_when (what counts as complete), delivery (branch|pr|none) and autonomy (read_only|edit|edit_and_commit); I will not guess a missing field.]"
