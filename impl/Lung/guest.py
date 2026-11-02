@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""lung python guest: stock CPython, one JSON line in, one JSON line out.
+
+Adapted from rung's guest (same protocol). The namespace persists across strikes and across guest death
+(pickle in LUNG_PY_STORE). Added: a small helper library -- read, write, edit, grep, find, ls, sh -- whose
+outputs are *capped* so one strike cannot flood the model's context, with the full text spilled to a file
+the agent can page through. The guest runs jailed (bubblewrap): the host is mostly invisible, the workspace is
+the only writable tree, there is no network, and a strike has a wall-clock timeout enforced by the host.
+"""
+
+from __future__ import annotations
+
+import ast
+import fnmatch
+import io
+import json
+import os
+import pickle
+import re
+import subprocess
+import sys
+import traceback
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from typing import Any
+
+_store = os.environ.get("LUNG_PY_STORE") or ""
+STORE = Path(_store).expanduser() if _store else None
+NAMESPACE_PATH = STORE / "namespace.pkl" if STORE else None
+
+MAX_LINES = 2000
+MAX_BYTES = 50 * 1024
+_spill_n = 0
+
+
+def _spill(text: str) -> str:
+    """Write the full text where the agent can page it; return the path."""
+    global _spill_n
+    base = (STORE / "spill") if STORE else Path("/tmp")
+    base.mkdir(parents=True, exist_ok=True)
+    _spill_n += 1
+    p = base / f"out-{os.getpid()}-{_spill_n}.txt"
+    p.write_text(text)
+    return str(p)
+
+
+def _tail(text: str, what: str = "output") -> str:
+    """Keep the *end* (errors and results are last) within the caps; spill the full text."""
+    lines = text.split("\n")
+    over_lines = len(lines) > MAX_LINES
+    over_bytes = len(text.encode("utf-8", "replace")) > MAX_BYTES
+    if not (over_lines or over_bytes):
+        return text
+    kept = lines[-MAX_LINES:]
+    s = "\n".join(kept)
+    b = s.encode("utf-8", "replace")
+    if len(b) > MAX_BYTES:
+        s = b[-MAX_BYTES:].decode("utf-8", "replace")
+    path = _spill(text)
+    return f"[{what} truncated: showing the last part of {len(lines)} lines; full text: {path} (read it with read(path, offset=..))]\n{s}"
+
+
+def _head(text: str, what: str = "output") -> str:
+    lines = text.split("\n")
+    over_lines = len(lines) > MAX_LINES
+    over_bytes = len(text.encode("utf-8", "replace")) > MAX_BYTES
+    if not (over_lines or over_bytes):
+        return text
+    s = "\n".join(lines[:MAX_LINES])
+    b = s.encode("utf-8", "replace")
+    if len(b) > MAX_BYTES:
+        s = b[:MAX_BYTES].decode("utf-8", "replace")
+    return s
+
+
+# ---- helper library (names injected into the namespace; not persisted) --------------------------------------
+
+def read(path: str, offset: int = 1, limit: int = MAX_LINES) -> str:
+    """Read a text file: numbered lines from `offset` (1-indexed), at most `limit` lines and 50KB.
+    Says how to continue when it stops short."""
+    p = Path(path).expanduser()
+    if p.is_dir():
+        return f"{path} is a directory; use ls({path!r})"
+    data = p.read_bytes()
+    if b"\0" in data[:8192]:
+        return f"{path} looks binary ({len(data)} bytes)"
+    lines = data.decode("utf-8", "replace").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    total = len(lines)
+    start = max(1, int(offset))
+    if start > max(total, 1):
+        return f"[offset {start} is past the end: {total} lines]"
+    out, size, n = [], 0, 0
+    for i in range(start - 1, total):
+        if n >= limit:
+            break
+        row = f"{i + 1:>6}\t{lines[i]}"
+        size += len(row.encode("utf-8", "replace")) + 1
+        if size > MAX_BYTES and n > 0:
+            break
+        out.append(row)
+        n += 1
+    end = start + n - 1
+    text = "\n".join(out)
+    if end < total:
+        text += f"\n[showing lines {start}-{end} of {total}; continue with read({path!r}, offset={end + 1})]"
+    return text
+
+
+def write(path: str, content: str) -> str:
+    """Create or overwrite a file (parent directories are created)."""
+    p = Path(path).expanduser()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content)
+    return f"wrote {len(content.encode('utf-8'))} bytes to {path}"
+
+
+def edit(path: str, old: str, new: str, replace_all: bool = False) -> str:
+    """Exact text replacement. `old` must occur exactly once (else it is an error, with the count), unless
+    replace_all. Returns a short diff of what changed."""
+    p = Path(path).expanduser()
+    text = p.read_text()
+    if old == "":
+        raise ValueError("edit: `old` is empty")
+    n = text.count(old)
+    if n == 0:
+        raise ValueError(f"edit: `old` not found in {path} (match it exactly, including whitespace)")
+    if n > 1 and not replace_all:
+        raise ValueError(f"edit: `old` occurs {n} times in {path}; add context to make it unique, or pass replace_all=True")
+    out = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+    p.write_text(out)
+    import difflib
+    d = "\n".join(difflib.unified_diff(text.split("\n"), out.split("\n"), f"a/{path}", f"b/{path}", lineterm="", n=2))
+    return _head(d, "diff")
+
+
+def grep(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bool = False,
+         literal: bool = False, context: int = 0, limit: int = 100) -> str:
+    """Search file contents (ripgrep if present, honouring .gitignore). Returns `path:line:text` rows."""
+    args = ["rg", "-n", "--no-heading", "--color", "never", "-m", str(limit)]
+    if ignore_case:
+        args.append("-i")
+    if literal:
+        args.append("-F")
+    if context:
+        args += ["-C", str(context)]
+    if glob:
+        args += ["-g", glob]
+    args += ["--", pattern, path]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        out = r.stdout
+    except FileNotFoundError:
+        rx = re.compile(re.escape(pattern) if literal else pattern, re.I if ignore_case else 0)
+        rows = []
+        for root, _, files in os.walk(path):
+            if "/.git" in root or "/.lake" in root:
+                continue
+            for f in files:
+                if glob and not fnmatch.fnmatch(f, glob):
+                    continue
+                fp = os.path.join(root, f)
+                try:
+                    for i, line in enumerate(open(fp, errors="replace"), 1):
+                        if rx.search(line):
+                            rows.append(f"{fp}:{i}:{line.rstrip()}")
+                except OSError:
+                    pass
+        out = "\n".join(rows[:limit])
+    return _head(out, "matches") or "(no matches)"
+
+
+def find(glob: str, path: str = ".", limit: int = 1000) -> str:
+    """List files matching a glob (e.g. '**/*.lean'), relative to `path`, sorted."""
+    base = Path(path).expanduser()
+    hits = sorted(str(p.relative_to(base)) for p in base.glob(glob)
+                  if p.is_file() and ".git/" not in str(p) and ".lake/" not in str(p))
+    more = f"\n[{len(hits) - limit} more]" if len(hits) > limit else ""
+    return "\n".join(hits[:limit]) + more if hits else "(no files)"
+
+
+def ls(path: str = ".", limit: int = 500) -> str:
+    """List a directory (`/` marks directories)."""
+    p = Path(path).expanduser()
+    names = sorted((e.name + ("/" if e.is_dir() else "")) for e in p.iterdir())
+    more = f"\n[{len(names) - limit} more]" if len(names) > limit else ""
+    return "\n".join(names[:limit]) + more if names else "(empty)"
+
+
+def sh(cmd: str, timeout: int = 120, cwd: str | None = None) -> str:
+    """Run a shell command (bash -c). Returns the exit status and the *tail* of the combined output
+    (the full output is spilled to a file when long). A command over `timeout` seconds is killed."""
+    try:
+        r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        out = (r.stdout or "") + (r.stderr or "")
+        code = r.returncode
+    except subprocess.TimeoutExpired as e:
+        raw = e.stdout or b""
+        raw = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else raw
+        return _tail(raw, "output") + f"\n[killed: still running after {timeout}s]"
+    body = _tail(out.rstrip("\n"), "output")
+    return f"[exit {code}]\n{body}" if code != 0 else (body if body else "[exit 0]")
+
+
+HELPERS = {"read": read, "write": write, "edit": edit, "grep": grep, "find": find, "ls": ls, "sh": sh}
+
+NS: dict[str, Any] = {"__name__": "__guest__"}
+
+
+def _install() -> None:
+    NS.update(HELPERS)
+
+
+def _load() -> None:
+    if NAMESPACE_PATH is None or not NAMESPACE_PATH.is_file():
+        return
+    try:
+        with NAMESPACE_PATH.open("rb") as fh:
+            loaded = pickle.load(fh)
+        if isinstance(loaded, dict):
+            mods = loaded.pop("__modules__", {})
+            NS.clear()
+            NS.update(loaded)
+            NS.setdefault("__name__", "__guest__")
+            import importlib
+            for alias, name in mods.items():      # modules are re-imported, not pickled
+                try:
+                    NS[alias] = importlib.import_module(name)
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception as exc:  # noqa: BLE001 -- the guest must start even if the pickle is junk
+        sys.stderr.write(f"guest: failed to load namespace: {exc}\n")
+
+
+def _persist() -> list[str]:
+    if NAMESPACE_PATH is None:
+        return []
+    import types
+    dropped: list[str] = []
+    payload: dict[str, Any] = {}
+    mods: dict[str, str] = {}
+    for key, value in NS.items():
+        if key in HELPERS or key.startswith("__"):
+            continue
+        if isinstance(value, types.ModuleType):
+            mods[key] = value.__name__
+            continue
+        try:
+            pickle.dumps(value)
+        except Exception:
+            dropped.append(key)
+            continue
+        payload[key] = value
+    payload["__modules__"] = mods
+    NAMESPACE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = NAMESPACE_PATH.with_suffix(".pkl.tmp")
+    with tmp.open("wb") as fh:
+        pickle.dump(payload, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    tmp.replace(NAMESPACE_PATH)
+    return dropped
+
+
+def _jsonable(value: Any) -> Any:
+    if value is None:
+        return None
+    try:
+        json.dumps(value)
+        return value
+    except TypeError:
+        return {"repr": repr(value), "type": type(value).__qualname__}
+
+
+def _split_last_expr(code: str) -> tuple[str | None, ast.expr | None]:
+    tree = ast.parse(code, filename="<strike>", mode="exec")
+    if not tree.body:
+        return code, None
+    last = tree.body[-1]
+    if not isinstance(last, ast.Expr):
+        return code, None
+    prelude = ast.Module(body=tree.body[:-1], type_ignores=[])
+    prelude_src = ast.unparse(prelude) if prelude.body else None
+    return prelude_src, last.value
+
+
+def _strike(code: str) -> dict[str, Any]:
+    stdout, stderr = io.StringIO(), io.StringIO()
+    value: Any = None
+    try:
+        prelude, expr = _split_last_expr(code)
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            if prelude:
+                exec(compile(prelude, "<strike>", "exec"), NS, NS)
+            if expr is not None:
+                value = eval(compile(ast.Expression(expr), "<strike>", "eval"), NS, NS)
+        dropped = _persist()
+        if dropped:
+            stderr.write("guest: dropped unpicklable names: " + ", ".join(dropped) + "\n")
+        return {"ok": True, "value": _jsonable(value) if expr is not None else None,
+                "stdout": stdout.getvalue(), "stderr": stderr.getvalue(), "error": None}
+    except SyntaxError:
+        return {"ok": False, "value": None, "stdout": stdout.getvalue(), "stderr": stderr.getvalue(),
+                "error": traceback.format_exc(limit=3)}
+    except BaseException:  # noqa: BLE001 -- includes SystemExit from model code
+        try:
+            _persist()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": False, "value": None, "stdout": stdout.getvalue(), "stderr": stderr.getvalue(),
+                "error": traceback.format_exc(limit=8)}
+
+
+def _handle(msg: dict[str, Any]) -> dict[str, Any]:
+    mid = msg.get("id", "")
+    op = msg.get("op", "")
+    base = {"id": mid, "ok": True, "value": None, "stdout": "", "stderr": "", "error": None}
+    if op == "ping":
+        return {**base, "value": "pong"}
+    if op == "shutdown":
+        return base
+    if op == "reset":
+        NS.clear()
+        NS["__name__"] = "__guest__"
+        _install()
+        if NAMESPACE_PATH is not None and NAMESPACE_PATH.exists():
+            NAMESPACE_PATH.unlink()
+        return base
+    if op == "strike":
+        result = _strike(str(msg.get("code", "")))
+        result["id"] = mid
+        return result
+    return {**base, "ok": False, "error": f"unknown op: {op!r}"}
+
+
+def _self_test() -> int:
+    global STORE, NAMESPACE_PATH
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        STORE = Path(tmp)
+        NAMESPACE_PATH = STORE / "namespace.pkl"
+        _install()
+        r = _strike("x = 1\nx + 1")
+        assert r["ok"] and r["value"] == 2, r
+        NS.clear(); NS["__name__"] = "__guest__"; _load(); _install()
+        assert _strike("x")["value"] == 1
+        r = _strike("print('hi')")
+        assert r["ok"] and r["stdout"] == "hi\n", r
+        assert not _strike("1/0")["ok"]
+        f = Path(tmp) / "a.txt"
+        assert _strike(f"write({str(f)!r}, 'one\\ntwo\\nthree\\n')")["ok"]
+        r = _strike(f"edit({str(f)!r}, 'two', '2')")
+        assert r["ok"], r
+        assert "2" in _strike(f"read({str(f)!r})")["value"]
+        assert not _strike(f"edit({str(f)!r}, 'zzz', 'y')")["ok"]
+        assert "exit 3" in _strike("sh('exit 3')")["value"]
+        big = _strike("sh('seq 1 5000')")["value"]
+        assert "truncated" in big and "5000" in big, big[:200]
+    print("guest self-test ok")
+    return 0
+
+
+def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
+    if STORE:
+        STORE.mkdir(parents=True, exist_ok=True)
+    _load()
+    _install()
+    sys.stdout.reconfigure(line_buffering=True)
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as exc:
+            sys.stdout.write(json.dumps({"id": "", "ok": False, "value": None, "stdout": "", "stderr": "",
+                                         "error": f"bad json: {exc}"}) + "\n")
+            continue
+        sys.stdout.write(json.dumps(_handle(msg)) + "\n")
+        if msg.get("op") == "shutdown":
+            return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

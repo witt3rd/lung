@@ -1,0 +1,184 @@
+import Lean.Data.Json
+/-! The Python executor: the agent's general-purpose hand (the idea, and the guest protocol, are rung's).
+
+The model writes Python; a stock CPython *guest* runs it inside a bubblewrap jail and returns stdout, the last
+expression's value and any error. The namespace persists across strikes (pickled), so the agent can build up
+state. One helper library (`read`, `write`, `edit`, `grep`, `find`, `ls`, `sh`) covers files and commands with
+capped, tail-truncated output, so one strike cannot flood the context.
+
+Containment (unverified; docs/trust-boundary.md): the host is read-only, `$HOME` is hidden (no ssh keys, no
+tokens, no lung/pi/rung credentials), the only writable trees are the workspace and the guest's state dir, the
+environment is cleared, there is no network unless enabled, and a strike has a wall-clock timeout enforced here
+(the guest is killed and respawned; its namespace survives). -/
+open Lean
+
+namespace Lung.Py
+
+def guestSource : String := include_str "guest.py"
+
+structure Config where
+  store    : System.FilePath          -- the guest's state dir (rw)
+  workdir  : System.FilePath          -- the workspace (rw), also the guest's cwd
+  roExtra  : Array System.FilePath := #[]   -- extra read-only trees (e.g. the Lean toolchain)
+  pathExtra : String := ""            -- extra PATH entries inside the jail
+  network  : Bool := false
+  timeoutMs : Nat := 120000
+
+structure Reply where
+  ok     : Bool
+  value  : Json
+  stdout : String
+  stderr : String
+  error  : Option String
+
+def Reply.ofJson (j : Json) : Reply :=
+  let s (k : String) := ((j.getObjVal? k).toOption.bind fun v => v.getStr?.toOption).getD ""
+  { ok := ((j.getObjVal? "ok").toOption.bind fun v => v.getBool?.toOption).getD false,
+    value := (j.getObjVal? "value").toOption.getD Json.null,
+    stdout := s "stdout", stderr := s "stderr",
+    error := (j.getObjVal? "error").toOption.bind fun v => v.getStr?.toOption }
+
+/-- What the model sees: stdout, the value of a final expression, stderr, and any error. -/
+def Reply.render (r : Reply) : String :=
+  let parts : List String := [
+    (if r.stdout.trimAscii.isEmpty then [] else [r.stdout.trimAscii.toString]),
+    (match r.value with | .null => [] | .str v => [v] | v => [v.compress]),
+    (if r.stderr.trimAscii.isEmpty then [] else [s!"[stderr]\n{r.stderr.trimAscii}"]),
+    (match r.error with | some e => [s!"[error]\n{e.trimAscii}"] | none => [])].flatten
+  if parts.isEmpty then "(no output)" else "\n".intercalate parts
+
+abbrev Child := IO.Process.Child { stdin := .piped, stdout := .piped, stderr := .null }
+
+structure Sandbox where
+  cfg   : Config
+  child : IO.Ref (Option Child)
+  n     : IO.Ref Nat
+
+def bwrapArgs (cfg : Config) (home : String) : Array String := Id.run do
+  let mut a : Array String := #["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+    "--clearenv", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+  -- hide $HOME (credentials live there), then bring back only what the agent needs
+  if !home.isEmpty && home != "/" then a := a ++ #["--tmpfs", home]
+  for p in cfg.roExtra do a := a ++ #["--ro-bind", p.toString, p.toString]
+  a := a ++ #["--bind", cfg.store.toString, cfg.store.toString]
+  a := a ++ #["--bind", cfg.workdir.toString, cfg.workdir.toString, "--chdir", cfg.workdir.toString]
+  if !cfg.network then a := a ++ #["--unshare-net"]
+  let path := "/usr/local/bin:/usr/bin:/bin" ++ (if cfg.pathExtra.isEmpty then "" else ":" ++ cfg.pathExtra)
+  a := a ++ #["--setenv", "PATH", path, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
+    "--setenv", "PYTHONUNBUFFERED", "1", "--setenv", "LUNG_PY_STORE", cfg.store.toString,
+    "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_TERMINAL_PROMPT", "0"]
+  return a
+
+def Sandbox.new (cfg : Config) : IO Sandbox := do
+  IO.FS.createDirAll cfg.store
+  IO.FS.createDirAll cfg.workdir
+  pure { cfg, child := ← IO.mkRef none, n := ← IO.mkRef 0 }
+
+/-- Start (or restart) the guest. The guest source is written into the state dir. -/
+def Sandbox.spawn (sb : Sandbox) : IO Child := do
+  let script := sb.cfg.store / "guest.py"
+  IO.FS.writeFile script guestSource
+  let home := (← IO.getEnv "HOME").getD ""
+  let args := bwrapArgs sb.cfg home ++ #["--", "/usr/bin/python3", script.toString]
+  let c ← IO.Process.spawn { cmd := "bwrap", args, stdin := .piped, stdout := .piped, stderr := .null }
+  sb.child.set (some c)
+  pure c
+
+def Sandbox.close (sb : Sandbox) : IO Unit := do
+  if let some c := ← sb.child.get then
+    try c.kill catch _ => pure ()
+    try discard c.wait catch _ => pure ()
+    sb.child.set none
+
+/-- One strike. A strike over the timeout kills the guest (a fresh one starts next time; the namespace is on disk). -/
+def Sandbox.strike (sb : Sandbox) (code : String) : IO Reply := do
+  let c ← match ← sb.child.get with
+    | some c => pure c
+    | none => sb.spawn
+  let id ← sb.n.modifyGet fun n => (n, n + 1)
+  let req := Json.mkObj [("id", toString id), ("op", "strike"), ("code", code)]
+  try
+    c.stdin.putStr (req.compress ++ "\n")
+    c.stdin.flush
+  catch _ =>
+    sb.child.set none
+    return { ok := false, value := .null, stdout := "", stderr := "", error := some "the guest was not running; try again" }
+  let t ← IO.asTask c.stdout.getLine
+  let t0 ← IO.monoMsNow
+  let mut timedOut := false
+  while !(← IO.hasFinished t) do
+    if (← IO.monoMsNow) - t0 > sb.cfg.timeoutMs then
+      timedOut := true
+      break
+    IO.sleep 10
+  if timedOut then
+    sb.close
+    return { ok := false, value := .null, stdout := "", stderr := "",
+             error := some s!"the strike ran longer than {sb.cfg.timeoutMs / 1000}s and was killed; your variables are kept, start the work again in smaller steps" }
+  match ← IO.wait t with
+  | .error _ => sb.child.set none; pure { ok := false, value := .null, stdout := "", stderr := "", error := some "the guest died; try again" }
+  | .ok line =>
+    if line.isEmpty then
+      sb.child.set none
+      return { ok := false, value := .null, stdout := "", stderr := "", error := some "the guest exited; try again" }
+    match Json.parse line with
+    | .ok j => pure (Reply.ofJson j)
+    | .error e => pure { ok := false, value := .null, stdout := "", stderr := "", error := some s!"bad guest reply: {e}" }
+
+/-! ### Recognising Python in a model reply (rung's rule: the guest never sees bash waffle) -/
+
+/-- The first fenced ```python block of a reply, if any. -/
+def extractPython (text : String) : Option String :=
+  let parts := text.splitOn "```"
+  -- parts: [before, fence1, between, fence2, ...]; fenced bodies are the odd-indexed pieces
+  let rec go (ps : List String) (i : Nat) : Option String :=
+    match ps with
+    | [] => none
+    | p :: rest =>
+      if i % 2 == 1 then
+        let (lang, body) := match p.splitOn "\n" with
+          | [] => ("", "")
+          | l :: bs => (l.trimAscii.toString, "\n".intercalate bs)
+        if (lang == "python" || lang == "py") then some body else go rest (i + 1)
+      else go rest (i + 1)
+  go parts 0
+
+/-- Offline self-test of the executor and its jail (run by Tier 1): state persists across a kill, helpers work,
+the home directory and the network are not reachable, the host is read-only, a runaway strike is killed. -/
+def selfTest : IO UInt32 := do
+  -- a jail needs unprivileged user namespaces; some hosts (and CI runners) forbid them: say so, do not fake a pass
+  let probe ← IO.Process.output { cmd := "bwrap", args := #["--ro-bind", "/", "/", "true"] } |>.toBaseIO
+  match probe with
+  | .ok o => if o.exitCode != 0 then
+      IO.println "python executor: SKIPPED (bubblewrap is not usable on this host)"; return 0
+  | .error _ => IO.println "python executor: SKIPPED (bubblewrap is not installed)"; return 0
+  let tmp := (← IO.currentDir) / ".lake" / "pytest"
+  IO.FS.removeDirAll tmp |>.catchExceptions fun _ => pure ()
+  let cfg : Config := { store := tmp / "store", workdir := tmp / "work", timeoutMs := 3000 }
+  let sb ← Sandbox.new cfg
+  let mut bad := 0
+  let check (name : String) (ok : Bool) : IO Nat := do
+    unless ok do IO.eprintln s!"py selftest FAILED: {name}"
+    pure (if ok then 0 else 1)
+  let run (code : String) : IO String := do pure (← sb.strike code).render
+  bad := bad + (← check "value" ((← run "x = 41\nx + 1") == "42"))
+  sb.close
+  bad := bad + (← check "state survives a respawn" ((← run "x") == "41"))
+  let f := (cfg.workdir / "a.txt").toString
+  discard <| run s!"write({repr f}, 'one\\ntwo\\nthree\\n')"
+  discard <| run s!"edit({repr f}, 'two', '2')"
+  bad := bad + (← check "write/edit/read" ((← run s!"read({repr f})").contains "2\tthree" || (← run s!"read({repr f})").contains "     2\t2"))
+  bad := bad + (← check "ambiguous edit is refused" ((← run s!"write({repr f}, 'a a'); edit({repr f}, 'a', 'b')").contains "occurs 2 times"))
+  let home := (← IO.getEnv "HOME").getD "/root"
+  bad := bad + (← check "home is hidden" ((← run s!"import os; os.path.exists({repr (home ++ "/.lung")}) or os.path.exists({repr (home ++ "/.ssh")})") == "false"))
+  bad := bad + (← check "host is read-only" ((← run "write('/usr/lung-test', 'x')").contains "[error]"))
+  bad := bad + (← check "no network" ((← run "import socket; socket.create_connection(('1.1.1.1', 53), 2)").contains "[error]"))
+  bad := bad + (← check "output is capped" ((← run "sh('seq 1 5000')").contains "truncated"))
+  bad := bad + (← check "env is cleared" ((← run "import os; 'OPENROUTER_API_KEY' in os.environ or 'DOPPLER_TOKEN' in os.environ") == "false"))
+  bad := bad + (← check "runaway strike is killed" ((← run "import time; time.sleep(30)").contains "killed"))
+  bad := bad + (← check "state survives the kill" ((← run "x") == "41"))
+  sb.close
+  IO.println s!"python executor: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
+  return if bad == 0 then 0 else 1
+
+end Lung.Py

@@ -356,3 +356,22 @@ Done (super-agent item 6, partly): `Roles.lean`, separation of duties by role, e
 `router_cannot_execute` (principal, chief and steward are denied every execution tool), `crew_cannot_dispatch`,
 `crew_can_execute`, `no_role_does_both`. Not done: a model per role and an outbound size cap per channel (the driver
 has no router LLM or channels yet; both are configuration once they exist).
+
+## Self-hosting: the toolset (from pi, codex, opencode, grok-build, and rung's Python executor)
+Chosen design: **one general tool, the Python executor** (rung's idea: the model writes Python, a jailed stock-CPython
+guest runs it, the namespace persists), carrying a small helper library whose names and caps come from pi's tools
+(`read` with offset/limit and a "continue with offset=N" note, `edit` as exact unique replacement as in pi/opencode,
+`grep`/`find`/`ls` over ripgrep honouring .gitignore, `sh` with tail-truncated output and the full text spilled to a file as
+in pi's bash). It needs no tool schema, so any model can use it, multi-line arguments are natural, and one block can do a
+whole read-edit-test step. Containment is the jail (see trust-boundary), not a permission prompt.
+Done: `Lung/Python.lean` + `guest.py`: strike with a wall-clock timeout (kill, respawn, the namespace survives), jail
+checks in `--selftest` (state survives a kill, home hidden, host read-only, no network, env cleared, output capped,
+runaway killed). Driver: `LUNG_PYTHON=1` (+ `LUNG_WORKDIR`, `LUNG_JAIL_RO`, `LUNG_JAIL_PATH`, `LUNG_PY_TIMEOUT_MS`,
+`LUNG_BUDGET`), a doom-loop guard on identical blocks, and the **verifier gate** `LUNG_VERIFY=cmd`: the agent may not
+finish until the command passes in the jail (`finish_needs_verifier`, now wired).
+First self-edit: lung's own agent, in a throwaway git worktree with the Lean toolchain mounted read-only and
+`LUNG_VERIFY='lake build Lung.Cost'`, added and proved `weightedCost_completion_mono` in `impl/Lung/Cost.lean`
+(5 model calls, 69% of prompt tokens cached); an independent `lake build` of its diff passes. A run without the gate had
+reported the work done while the proof did not build, which is why the gate matters.
+Next for self-hosting: the task flow (issue -> worktree -> commit on a branch -> push a PR), a spec-lock path policy
+(`spec/` and `CODEOWNERS` read-only to the agent), `apply_patch`-style multi-file edits, blue/green promotion of a built binary.

@@ -28,3 +28,11 @@ Everything the proofs *assume* and do not prove. Changes are spec-level (locked,
   component: the spec does not prove it. Whether GitHub's terms allow a non-editor client to present an editor's
   identity is the owner's decision (rung's O18); pi does the same with the same app id and headers.
 - **Extra request headers** (`lung_http_request`): header lines are validated in C (no control bytes, `Name: value`).
+
+- **Python executor** (`impl/Lung/Python.lean`, `impl/Lung/guest.py`): the agent's general-purpose hand. Containment is
+  bubblewrap: the host is read-only, `$HOME` is replaced by an empty tmpfs (no ssh keys, no lung/pi/rung/Copilot
+  credentials, no Doppler config), only the workspace and the guest's state dir are writable, the environment is cleared
+  (no `OPENROUTER_API_KEY`, no tokens), there is no network unless `LUNG_JAIL_NET` is set, and a strike over the timeout is
+  killed. `--selftest` checks each of these on the real jail. Not proved: the jail is only as strong as bubblewrap and the
+  kernel's namespaces; anything the workspace or an added read-only tree (`LUNG_JAIL_RO`) contains is visible to the model.
+  The workspace must therefore be a throwaway git worktree, never a tree holding secrets.

@@ -5,6 +5,7 @@ import Lung.Admission
 import Lung.Cost
 import Lung.Redact
 import Lung.Copilot
+import Lung.Python
 import Lung.ToolRead
 import Lung.Http
 import Lung.ClassifyTest
@@ -104,8 +105,8 @@ def applyRestart (rt : Lung.Rt Beh) (a : Nat) : Lung.Rt Beh :=
 
 def nActors : Nat := 5
 
-def initRt (limit : Nat) (bySum : Bool) : Lung.Rt Beh :=
-  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000 4000 limit true bySum), .sink none],
+def initRt (limit : Nat) (bySum : Bool) (budget : Nat) : Lung.Rt Beh :=
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init budget (budget / 10) 4000 limit true bySum), .sink none],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none, cancel := Array.replicate nActors false }
 
@@ -148,6 +149,18 @@ def summaryPrompt (limit : Nat) : String :=
 def handoffPrompt (limit : Nat) : String :=
   s!"Keep it under {noteWords limit} words. Your context is nearly full and will be replaced. Write a handoff note to your future self: the task, what you have learned or done so far (keep key facts, names, numbers and file contents you still need), and what to do next. Plain text, no TOOL line."
 
+/-- System text for the Python action channel (rung's idea): the model acts by writing code. -/
+def pythonPreamble : String :=
+  "PYTHON-MODE. You work by writing Python. To act, reply with exactly ONE fenced ```python block; it runs in a sandbox " ++
+  "(your files are the working directory; the rest of the machine is read-only and there is no network) and you get " ++
+  "back its stdout, the value of its last expression, and any error. Variables persist between blocks. Helpers are " ++
+  "predefined: read(path, offset=1, limit=2000) numbered lines with a note on how to continue; write(path, content); " ++
+  "edit(path, old, new, replace_all=False) exact replacement, `old` must be unique (else it fails, so add context); " ++
+  "grep(pattern, path='.', glob=None, ignore_case=False, literal=False, context=0, limit=100); find(glob, path='.'); " ++
+  "ls(path='.'); sh(cmd, timeout=120) runs a shell command and returns its exit status and the END of its output " ++
+  "(long output is cut; the full text is saved to a file you can read). Keep each block small and check results before " ++
+  "continuing. Never print huge outputs. When the task is done, answer in plain text with no code block.\n\n"
+
 def toolPreamble : String :=
   "You may read files. To read page N (0-based) of a file, reply with exactly one line: TOOL read_file PATH N . " ++
   "A long job can run in the background: reply with exactly one line TOOL start wait MS to start a timer job (you get a job id at once and its result later as a message; you may keep working meanwhile), and TOOL stop J to stop job J. " ++
@@ -161,13 +174,13 @@ def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
   | _ => do IO.eprintln "no report received"; return 1
 
 /-- Rebuild the world from a journal alone (crash recovery). -/
-def recover (limit : Nat) (bySum : Bool) (path : String) : IO UInt32 := do
+def recover (limit : Nat) (bySum : Bool) (budget : Nat) (path : String) : IO UInt32 := do
   let loaded ← Lung.loadJournal path
   if loaded.tornBytes > 0 then
     IO.eprintln s!"[recover] ignoring a torn tail of {loaded.tornBytes} bytes"
   let entries := loaded.entries
   let mut store : Array String := #[]
-  let mut rt := initRt limit bySum
+  let mut rt := initRt limit bySum budget
   let mut n := 0
   for e in entries do
     match e with
@@ -183,9 +196,9 @@ def recover (limit : Nat) (bySum : Bool) (path : String) : IO UInt32 := do
   report rt store
 
 /-- Rebuild store and runtime from a journal's entries. -/
-def rebuild (limit : Nat) (bySum : Bool) (entries : Array Lung.Entry) : IO (Array String × Lung.Rt Beh) := do
+def rebuild (limit : Nat) (bySum : Bool) (budget : Nat) (entries : Array Lung.Entry) : IO (Array String × Lung.Rt Beh) := do
   let mut store : Array String := #[]
-  let mut rt := initRt limit bySum
+  let mut rt := initRt limit bySum budget
   for e in entries do
     match e with
     | .put h t =>
@@ -479,6 +492,7 @@ def speculateDemo (n : Nat) : IO UInt32 := do
 def main (args : List String) : IO UInt32 := do
   let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
   let maxTokens := ((← IO.getEnv "LUNG_MAX_TOKENS").bind String.toNat?).getD 4096   -- reasoning models spend output tokens thinking; 1024 gave empty replies
+  let budget := ((← IO.getEnv "LUNG_BUDGET").bind String.toNat?).getD 20000   -- cost-weighted units (Lung.Cost); coding tasks want 500000+
   let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
   if args.head? == some "auth" then
     let prof := (← IO.getEnv "LUNG_PROFILE").getD "default"
@@ -509,7 +523,9 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "--swarm" then
     return ← swarm ((args.getD 1 "1000").toNat!) ((args.getD 2 "1").toNat!)
   if args.head? == some "--selftest" then
-    return ← Lung.runClassifyTests
+    let c ← Lung.runClassifyTests
+    let p ← Lung.Py.selfTest
+    return if c == 0 && p == 0 then 0 else 1
   if args.head? == some "--redact" then
     IO.println (Lung.redactText (args.getD 1 ""))
     return 0
@@ -518,7 +534,7 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "--intake" then
     return ← admitDemo (args.getD 1 "") ((args.getD 2 "2000").toNat!)
   if args.head? == some "--replay" then
-    return ← recover limit bySum (args.getD 1 "lung.journal")
+    return ← recover limit bySum budget (args.getD 1 "lung.journal")
   let recovering := args.head? == some "--recover"
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
@@ -539,7 +555,7 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"[recover] dropping a torn tail of {loaded.tornBytes} bytes"
           Lung.journalTruncate jpath loaded.goodBytes.toUInt64
         chain.set loaded.chain
-        let (st, r) ← rebuild limit bySum loaded.entries
+        let (st, r) ← rebuild limit bySum budget loaded.entries
         pure (some (st, r))
     else do IO.FS.writeFile jpath ""; pure none
   let store ← IO.mkRef ((recovered.map (·.1)).getD #[])
@@ -549,7 +565,7 @@ def main (args : List String) : IO UInt32 := do
     let s := Lung.redactText s0   -- the one door into the store and the journal
     let h ← store.modifyGet fun a => (a.size, a.push s)
     log (.put h s); pure (.ref h (estimateTokens s))
-  let mut rt := (recovered.map (·.2)).getD (initRt limit bySum)
+  let mut rt := (recovered.map (·.2)).getD (initRt limit bySum budget)
   let exec (x : Action) (rt : Lung.Rt Beh) : IO (Lung.Rt Beh) := do
     if let .inject a e := x then
       if let some why := LungSpec.injectOutcome topo cap (rt.abs default) a e then
@@ -563,6 +579,7 @@ def main (args : List String) : IO UInt32 := do
   let mut prevCtx : List Block := []
   let mut prevEpoch : Nat := 0
   let toolsEnv := (← IO.getEnv "LUNG_TOOLS").isSome
+  let pyEnv := (← IO.getEnv "LUNG_PYTHON").isSome
   let mut toolId := 0
   let mut toolHist : List (String × Nat) := []
   let mut jobs : Array (Nat × Task (Except IO.Error String)) := #[]   -- running asynchronous jobs (spec `Async.lean`)
@@ -578,10 +595,26 @@ def main (args : List String) : IO UInt32 := do
   else
     -- the stable prefix (decision 0002): the system text is persisted as the journal's first record
     -- (handle 0), and every request starts with it, byte for byte, across restarts
-    let _ ← put (if toolsEnv then toolPreamble else "")
+    let _ ← put (if pyEnv then pythonPreamble else if toolsEnv then toolPreamble else "")
     rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
   let sysText := (← store.get)[0]!
   let toolsOn := !sysText.isEmpty   -- tools are on iff the persisted system text says so
+  let pyOn := sysText.startsWith "PYTHON-MODE"
+  let sandbox : Option Lung.Py.Sandbox ← if !pyOn then pure none else do
+    let work : System.FilePath := (← IO.getEnv "LUNG_WORKDIR").getD (← IO.currentDir).toString
+    let state : System.FilePath := (← IO.getEnv "LUNG_PY_STATE").getD ((← IO.getEnv "HOME").getD "." ++ "/.lung/py/" ++ (System.FilePath.mk jpath).fileName.getD "session")
+    let roEnv := (← IO.getEnv "LUNG_JAIL_RO").getD ""
+    let ro : Array System.FilePath := (roEnv.splitOn ":").filter (· != "") |>.map System.FilePath.mk |>.toArray
+    let jpath2 := (← IO.getEnv "LUNG_JAIL_PATH").getD ""
+    let jnet := (← IO.getEnv "LUNG_JAIL_NET").isSome
+    let jto := ((← IO.getEnv "LUNG_PY_TIMEOUT_MS").bind String.toNat?).getD 120000
+    let cfg : Lung.Py.Config :=
+      { store := state, workdir := work, roExtra := ro, pathExtra := jpath2, network := jnet, timeoutMs := jto }
+    pure (some (← Lung.Py.Sandbox.new cfg))
+  let mut pyHist : List UInt64 := []
+  let verifyCmd ← IO.getEnv "LUNG_VERIFY"
+  let verifyMax := ((← IO.getEnv "LUNG_VERIFY_ROUNDS").bind String.toNat?).getD 5
+  let mut verifyRounds := 0
   let mut restartsUsed := 0
   for _ in [0:8] do   -- supervision rounds: the steward may restart the failed child (bounded)
     for _ in [0:1000] do
@@ -694,6 +727,36 @@ def main (args : List String) : IO UInt32 := do
                   sumPrompt := sumPrompt + pt; sumCached := sumCached + ct; llmCalls := llmCalls + 1
                 -- tool turn (decision 0003): the result is steered into the agent's pending buffer *before*
                 -- the reply is applied, so the context grows append-only: assistant(call), then result.
+                -- the Python action channel: a fenced ```python block is run in the jail and its result is
+                -- steered back like any tool result (so the context stays append-only)
+                if let some sb := sandbox then
+                  if !req.handoff && !req.final then
+                    if let some code := Lung.Py.extractPython text then
+                      let h := hash code
+                      let times := pyHist.count h
+                      let msg ← if times ≥ 2 then pure "[python error: that exact block already ran twice; change your approach]"
+                        else do
+                          let r ← sb.strike code
+                          let out := r.render
+                          pure (if out.length > 12000 then (Lung.admitText 12000 0 out).1 else out)
+                      pyHist := h :: pyHist
+                      IO.eprintln s!"[python] strike ({code.length} chars) -> {msg.length} chars"
+                      rt ← exec (.inject a ⟨2, ← put msg⟩) rt
+                      rt ← exec (.run a) rt
+                -- the verifier gate (spec `finish_needs_verifier`): the agent may not finish until the verify command
+                -- (run in the jail, in the workspace) passes; each failure goes back to it, a bounded number of times
+                if let some sb := sandbox then
+                  if let some vcmd := verifyCmd then
+                    if !req.handoff && !req.final && (Lung.Py.extractPython text).isNone && verifyRounds < verifyMax then
+                      let r ← sb.strike s!"sh({repr vcmd}, timeout=900)"
+                      let out := r.render
+                      if out.startsWith "[exit " || !r.ok then
+                        verifyRounds := verifyRounds + 1
+                        IO.eprintln s!"[verify] failed ({verifyRounds}/{verifyMax}); the agent may not finish yet"
+                        let shown := if out.length > 6000 then (Lung.admitText 6000 0 out).1 else out
+                        rt ← exec (.inject a ⟨2, ← put s!"[verifier failed: `{vcmd}`. You may not finish until it passes. Output:\n{shown}]"⟩) rt
+                        rt ← exec (.run a) rt
+                      else IO.eprintln "[verify] passed"
                 if toolsOn && !req.handoff && !req.final then
                   -- asynchronous tools: `start` is answered at once (the paired result); `stop` ends a job
                   match parseAsync text with
