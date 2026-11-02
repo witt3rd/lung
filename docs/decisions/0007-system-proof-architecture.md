@@ -197,3 +197,9 @@ replace, because it *is* the proof.
 - **`settle_quiet`** (proved): after the events recovery injects (`Turn.settleEvents`), no tool turn is held, no model call is in
   flight, and nothing was started: the only effects are the agent's report. The proof needed one more invariant (a held turn is
   waiting for at least one answer) and a duplicate-id argument (a reply with a call left to run has distinct call ids).
+- **Steering and the inbox** (migration step 5): `LungSpec.System.intake` (accept an inbox item only if its id is not recorded: fresh, no
+  duplicates, nothing lost, order kept, idempotent) and the machine's behaviour on a steer (`steer_buffers`, `followup_buffers`) are
+  proved. `Lung.InboxPort` is the inbox as a port (at least once; directory and memory backends; a conformance suite that rejects
+  two broken backends). `lung-core` polls it at every boundary through `intake`, records the item's id in the same journal record as
+  its event (`Entry.ev e src`), and acknowledges only after that record is durable, so a crash between the two cannot deliver a steer
+  twice (`scripts/test_core_steer.sh`, with the mutation that drops the journal's ids shown to fail it).

@@ -17,6 +17,5 @@ Lung.Breaker 5
 Lung.ClassifyTest 4
 Lung.Redact 4
 Lung.Admission 3
-Lung.Inbox 3
 Lung.Cost 2
-mass 225501
+mass 223931

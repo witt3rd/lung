@@ -72,3 +72,8 @@ only when a generic conformance suite for its contract is recorded in `scripts/c
 with a label. Today only the journal (`Lung.Jnl`, `Lung.JournalIO`, suite: `lung-core --selftest`) qualifies. Adding journaling and
 recovery to `lung-core` raised its glue (the recovery code in `CoreMain`, `Interp.rebuild`) and re-based the ratchet upward, on
 purpose and in this commit; it comes down when replay-from-journal and the settle step move behind the port and the spec.
+
+**Steering step (2026-11-02).** `Lung.InboxPort` and `Lung.Inbox` (the directory layout) are handlers with a recorded suite. The
+interpreter's polling and ack sequencing (`Interp.poll`, the `src` handling in `drive`) are glue: the decision they make is the proved
+`intake`, the sequencing (record with the event, acknowledge after it is durable) is tested by the crash case in
+`scripts/test_core_steer.sh`. The `lung-core` ratchet was re-based upward for them, in this commit.

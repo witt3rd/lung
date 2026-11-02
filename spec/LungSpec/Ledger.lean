@@ -55,7 +55,7 @@ def ledger : List Obligation := [
   O "crew-record-kinds-are-fleet-owned" (.open_ "journal schema evolution law (addendum A.6)"),
   -- 5 verbs and attachment
   O "fleet-verbs" (.open_ "verbs are tools in the registry (0007 step 2)"),
-  O "a-steer-is-an-inbox-item" (.partly [``pending_kept, ``steer_buffers, ``followup_buffers, ``intake_complete] "the inbox backend's contract (at least once, an item stays until acknowledged) is implemented and tested for a directory and for memory; the interpreter wiring is next"),
+  O "a-steer-is-an-inbox-item" (.partly [``pending_kept, ``steer_buffers, ``followup_buffers, ``intake_complete] "the inbox is a port (directory and memory backends pass one conformance suite) and lung-core polls it at every boundary through the proved intake; a remote or authenticated inbox, and the channel role of the sender (every item is from the commissioner on an owner channel today), are not built"),
   O "system.steer-exactly-once" (.proved [``intake_idempotent, ``intake_fresh, ``intake_nodup, ``intake_complete, ``intake_sublist]),
   O "read-and-list-never-write" (.open_ "observation as an effect-free projection (addendum A.2)"),
   O "a-read-only-role-watches-the-fleet" (.open_ "instance index and event stream (addendum A.2)"),

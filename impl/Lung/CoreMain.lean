@@ -18,12 +18,15 @@ def openSandbox (lim : Lung.Limits) : IO Lung.Py.Sandbox := do
   let state : System.FilePath := (← IO.getEnv "LUNG_PY_STATE").getD ((← IO.getEnv "HOME").getD "." ++ "/.lung/py/core")
   Lung.Py.Sandbox.new { store := state, workdir := work, timeoutMs := lim.pyMs }
 
+def inboxFromEnv : IO (Option Lung.InboxPort.Backend) := do
+  pure ((← IO.getEnv "LUNG_INBOX").map fun d => Lung.InboxPort.dirBackend d)
+
 def crashAfter : IO (Option Nat) := do pure ((← IO.getEnv "LUNG_CRASH_AFTER").bind String.toNat?)
 
 /-- `lung-core --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. -/
 def recover (path : String) : IO UInt32 := do
   let (jr, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path)
-  let (lim, texts, evs) ← match Lung.Interp.rebuild entries with
+  let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
     | .ok r => pure r
     | .error err => IO.eprintln s!"[recover] {err}"; return 1
   let p := Lung.Interp.soloProfile lim
@@ -34,10 +37,12 @@ def recover (path : String) : IO UInt32 := do
   let callsR ← IO.mkRef #[]
   let sb ← openSandbox lim
   let countR ← IO.mkRef 0
+  let seenR ← IO.mkRef srcs
   let baseUrl := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
   let env : Lung.Interp.Env :=
     { store := storeR, calls := callsR, sandbox := sb, lim := lim, model := route.model, base := baseUrl, key := "",
-      cp := route.copilot, sysText := texts[0]!, journal := some jr, persisted := countR }
+      cp := route.copilot, sysText := texts[0]!, journal := some jr, persisted := countR,
+      inbox := (← inboxFromEnv), seen := seenR }
   let note ← Lung.Interp.put env "[interrupted: the process died while this call was in flight; it was not run again]"
   let (h, n) := match note with | .ref h n => (h, n) | .failure _ => (0, 0)
   match t.settleEvents h n with
@@ -45,13 +50,16 @@ def recover (path : String) : IO UInt32 := do
   | settle =>
     IO.eprintln s!"[recover] {settle.length} in-flight call(s) settled as interrupted; none is run again"
     let report ← IO.mkRef none
-    let _ ← Lung.Interp.drive p env t settle report
+    let _ ← Lung.Interp.drive p env t (settle.map (·, none)) report
     match ← report.get with
     | some r => IO.println s!"report from agent: {r}"; return 0
     | none => IO.eprintln "[recover] settled; no report"; return 0
 
 def main (args : List String) : IO UInt32 := do
-  if args.head? == some "--selftest" then return ← Lung.Jnl.selfTest
+  if args.head? == some "--selftest" then
+    let a ← Lung.Jnl.selfTest
+    let b ← Lung.InboxPort.selfTest
+    return if a == 0 && b == 0 then 0 else 1
   if args.head? == some "--recover" then return ← recover (args.getD 1 "lung-core.journal")
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
@@ -67,16 +75,18 @@ def main (args : List String) : IO UInt32 := do
   let callsR ← IO.mkRef #[]
   let sb ← openSandbox lim
   let countR ← IO.mkRef 0
+  let seenR ← IO.mkRef []
   let crashN ← crashAfter
   let env : Lung.Interp.Env :=
     { store := storeR, calls := callsR, sandbox := sb, lim := lim, model := route.model, base := base, key := key,
-      cp := route.copilot, sysText := sysText, journal := some jr, crashAfter := crashN, persisted := countR }
+      cp := route.copilot, sysText := sysText, journal := some jr, crashAfter := crashN, persisted := countR,
+      inbox := (← inboxFromEnv), seen := seenR }
   let _ ← Lung.Interp.put env sysText                 -- handle 0, the stable prefix
   let p := Lung.Interp.soloProfile lim
   let t0 : Turn := { agent := agentInit p }
   let first ← Lung.Interp.put env prompt
   let report ← IO.mkRef none
-  let _ ← Lung.Interp.drive p env t0 [.deliver .owner ⟨1, first⟩] report
+  let _ ← Lung.Interp.drive p env t0 [(.deliver .owner ⟨1, first⟩, none)] report
   match ← report.get with
   | some r => IO.println s!"report from agent: {r}"; return 0
   | none => IO.eprintln "no report"; return 1

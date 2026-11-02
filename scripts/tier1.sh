@@ -61,6 +61,7 @@ scripts/test_stream.sh
 scripts/test_chief.sh
 scripts/test_core.sh
 scripts/test_core_recover.sh
+scripts/test_core_steer.sh
 scripts/test_githook.sh
 
 # 11. Instructions: stacked AGENTS.md along the path tree, skills discovered along it (mock model, offline).

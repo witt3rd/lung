@@ -5,6 +5,7 @@ import Lung.Python
 import Lung.Limits
 import Lung.Redact
 import Lung.Jnl
+import Lung.InboxPort
 /-! # The interpreter (decision 0007, migration step 3)
 
 The whole driver, as it ought to be: run the proved machine (`LungSpec.System.turnCore`'s step) and answer its effects with
@@ -48,6 +49,8 @@ structure Env where
   journal : Option Lung.Jnl.Journal := none     -- every input event and every stored text is recorded here first
   crashAfter : Option Nat := none               -- test hook: die right after the n-th persisted event, before its effects
   persisted : IO.Ref Nat
+  inbox : Option Lung.InboxPort.Backend := none   -- where the commissioner (or anyone) steers this agent
+  seen : IO.Ref (List String)                      -- inbox ids already recorded in the journal
 
 def put (e : Env) (s0 : String) : IO Payload := do
   let s := Lung.redactText s0                    -- the one door into the store
@@ -126,40 +129,70 @@ def runBatch (e : Env) (batch : List ToolCall) : IO (List SEvent) := do
   for c in batch do out := out ++ [← runCall e c]
   pure out
 
-/-- Run the machine to quiescence. Returns the agent's final report. -/
-partial def drive (p : Profile) (e : Env) (t : Turn) (q : List SEvent) (report : IO.Ref (Option String)) : IO Turn := do
+/-- The inbox, polled at every boundary: what `intake` (the proved decision) accepts becomes input events, before whatever is already
+queued, so a steer is buffered ahead of the reply being applied. Items already recorded in the journal are only acknowledged. -/
+def poll (e : Env) : IO (List (SEvent × Option String)) := do
+  let some ib := e.inbox | return []
+  let items ← ib.list
+  let seen ← e.seen.get
+  for it in items do
+    if seen.contains it.id then ib.ack it.id        -- recorded before a crash took the acknowledgement
+  let fresh := intake seen (items.toList.map fun it => ⟨it.id, 1, .owner⟩)
+  let mut out : List (SEvent × Option String) := []
+  for m in fresh do
+    let some it := items.find? (·.id == m.id) | continue
+    let text ← excerpt e s!"[steer from your parent: {it.text}]"
+    IO.eprintln s!"[steer] {it.id}: {it.text.take 100}"
+    match ← put e text with
+    | .ref h n => out := out ++ [(inboxEvent e.lim.admitCap m h n, some m.id)]
+    | .failure _ => pure ()
+  e.seen.modify (fresh.map (·.id) ++ ·)
+  pure out
+
+/-- Run the machine to quiescence. Each queued event carries the inbox id it admits, if any. -/
+partial def drive (p : Profile) (e : Env) (t : Turn) (q : List (SEvent × Option String)) (report : IO.Ref (Option String)) : IO Turn := do
+  let q := (← poll e) ++ q
   match q with
   | [] => pure t
-  | ev :: rest =>
+  | (ev, src) :: rest =>
     let (t', effs) := (journaled turnCore).step p t ev
-    let mut more : List SEvent := []
+    let mut more : List (SEvent × Option String) := []
     for x in effs do
       match x with
-      | .send _ (.ref h _) => report.set (some ((← e.store.get)[h]!))
-      | .send _ (.failure k) => report.set (some s!"[failed: {repr k}]")
+      | .send _ (.ref h _) =>
+        let r ← report.get
+        if r.isNone then report.set (some ((← e.store.get)[h]!))
+      | .send _ (.failure k) =>
+        let r ← report.get
+        if r.isNone then report.set (some s!"[failed: {repr k}]")
       | .persist ev =>
-        -- the first effect of every step: the input is durable before any other effect of the step runs
-        if let some j := e.journal then j.append (.ev ev)
+        -- the first effect of every step: the input is durable (with the inbox id it admits) before any other effect runs
+        if let some j := e.journal then j.append (.ev ev src)
         let n ← e.persisted.modifyGet fun n => (n + 1, n + 1)
         if e.crashAfter == some n then
           IO.eprintln s!"[crash] simulated process death after persisting event {n}, before its effects"
           IO.Process.exit 9
-      | .callLlm req => more := more ++ [← callModel e req]
-      | .runTools b => more := more ++ (← runBatch e b)
+        -- only now may the inbox forget the item (at least once, until acknowledged)
+        if let (some id, some ib) := (src, e.inbox) then ib.ack id
+      | .callLlm req => more := more ++ [(← callModel e req, none)]
+      | .runTools b => more := more ++ (← runBatch e b).map (·, none)
       | _ => pure ()
     drive p e t' (rest ++ more) report
 
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. -/
-def rebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Array String × List SEvent) := do
+def rebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Array String × List SEvent × List String) := do
   let some (.header hj) := entries.find? (fun | .header _ => true | _ => false) | throw "journal has no header record"
   let some lim := (Json.parse hj).toOption.bind Lung.Limits.ofJson | throw "journal header is not a limits record"
   let mut store : Array String := #[]
   let mut evs : Array SEvent := #[]
+  let mut srcs : List String := []
   for en in entries do
     match en with
     | .put h t => if h != store.size then throw s!"journal: store record {h} out of order" else store := store.push t
-    | .ev x => evs := evs.push x
+    | .ev x src =>
+      evs := evs.push x
+      if let some i := src then srcs := i :: srcs
     | .header _ => pure ()
-  pure (lim, store, evs.toList)
+  pure (lim, store, evs.toList, srcs)
 
 end Lung.Interp

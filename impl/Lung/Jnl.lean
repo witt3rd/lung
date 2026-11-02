@@ -69,18 +69,18 @@ def SEvent.ofJson (j : Json) : Except String SEvent := do
 
 /-- A journal record: an input event, or a text of the out-of-line store. -/
 inductive Entry where
-  | ev (e : SEvent)
+  | ev (e : SEvent) (src : Option String := none)   -- `src`: the inbox item this event admits (recorded with it, atomically)
   | put (h : Nat) (text : String)
   | header (text : String)             -- the run's limits, written first (a replay needs the profile it ran under)
 
 def Entry.toJson : Entry → Json
-  | .ev e => Json.mkObj [("k", "ev"), ("e", SEvent.toJson e)]
+  | .ev e src => Json.mkObj (([("k", Json.str "ev"), ("e", SEvent.toJson e)] : List (String × Json)) ++ (match src with | some i => [("src", Json.str i)] | none => []))
   | .put h t => Json.mkObj [("k", "put"), ("h", h), ("t", t)]
   | .header t => Json.mkObj [("k", "meta"), ("t", t)]
 
 def Entry.ofJson (j : Json) : Except String Entry := do
   match (← (← j.getObjVal? "k").getStr?) with
-  | "ev" => pure (.ev (← SEvent.ofJson (← j.getObjVal? "e")))
+  | "ev" => pure (.ev (← SEvent.ofJson (← j.getObjVal? "e")) ((j.getObjVal? "src").toOption.bind (·.getStr?.toOption)))
   | "put" => pure (.put (← (← j.getObjVal? "h").getNat?) (← (← j.getObjVal? "t").getStr?))
   | "meta" => pure (.header (← (← j.getObjVal? "t").getStr?))
   | k => throw s!"unknown journal record kind {k}"
@@ -195,7 +195,7 @@ def conformance (name : String) (mk : IO (LogBackend × IO LogBackend)) (quiet :
   let (j2, es) ← Journal.open (← reopen)
   ok := (← check "durable: a reopened journal holds every acknowledged record" (es.size == evs.length + 1)) && ok
   ok := (← check "the head is a function of the log (reopen gives the same head)" ((← j2.head) == h1)) && ok
-  ok := (← check "the codec round-trips the events" (es.toList.take evs.length |>.zip evs |>.all fun (a, e) => match a with | .ev x => (SEvent.toJson x).compress == (SEvent.toJson e).compress | _ => false)) && ok
+  ok := (← check "the codec round-trips the events" (es.toList.take evs.length |>.zip evs |>.all fun (a, e) => match a with | .ev x _ => (SEvent.toJson x).compress == (SEvent.toJson e).compress | _ => false)) && ok
   ok := (← check "the text record round-trips" (match es[evs.length]? with | some (.put 7 t) => t == "text with \"quotes\" and a newline\n and unicode é" | _ => false)) && ok
   -- the head binds the prefix: one more record changes it
   j2.append (.ev (.tick 1))
