@@ -22,6 +22,7 @@ inductive ToolOutcome where
   | badArgs
   | denied
   | failed
+  | repeated      -- the doom-loop guard: the same call has already been made `limit` times
   deriving DecidableEq
 
 structure ToolResult where
@@ -101,6 +102,40 @@ theorem no_rules_no_run (reg run c) : ∀ n, (dispatch reg [] run c).outcome ≠
 theorem verdict_last (rules : List (ToolName → Option Verdict)) (r : ToolName → Option Verdict)
     (t : ToolName) (v : Verdict) (h : r t = some v) : verdict (rules ++ [r]) t = v := by
   simp [verdict, h]
+
+/-! ### Doom-loop guard (progress requirement) -/
+
+/-- How many times this exact call (tool and arguments) was already made. -/
+def timesSeen (hist : List (ToolName × Nat)) (c : ToolCall) : Nat :=
+  hist.count (c.tool, c.args)
+
+/-- A call repeated `limit` times is refused without running: an agent repeating itself is not
+making progress, and the refusal is a result like any other (pairing still holds). -/
+def dispatchGuarded (limit : Nat) (hist : List (ToolName × Nat)) (reg : Registry)
+    (rules : List (ToolName → Option Verdict)) (run : ToolCall → Option Nat) (c : ToolCall) :
+    ToolResult :=
+  if limit ≤ timesSeen hist c then ⟨c.id, .repeated⟩ else dispatch reg rules run c
+
+theorem guarded_id (limit hist reg rules run) (c : ToolCall) :
+    (dispatchGuarded limit hist reg rules run c).callId = c.id := by
+  unfold dispatchGuarded
+  split
+  · rfl
+  · exact dispatch_id _ _ _ _
+
+/-- A call already made `limit` times never runs again. -/
+theorem guarded_no_run (limit hist reg rules run) (c : ToolCall) (h : limit ≤ timesSeen hist c) :
+    (dispatchGuarded limit hist reg rules run c).outcome = .repeated := by
+  simp [dispatchGuarded, h]
+
+/-- The guard only ever removes executions: whatever it lets through, plain dispatch would have run. -/
+theorem guarded_ok_sound (limit hist reg rules run) (c : ToolCall) (n : Nat)
+    (h : (dispatchGuarded limit hist reg rules run c).outcome = .ok n) :
+    (dispatch reg rules run c).outcome = .ok n := by
+  unfold dispatchGuarded at h
+  split at h
+  · simp at h
+  · exact h
 
 /-! ### Pairing in the transcript -/
 

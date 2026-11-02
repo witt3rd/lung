@@ -148,7 +148,7 @@ def toolDemo (file : String) : IO UInt32 := do
     let (out, o) := Lung.runRead text c
     let tag := match o with
       | .ok k => s!"ok ({k} chars)" | .unknownTool => "unknownTool" | .badArgs => "badArgs"
-      | .denied => "denied" | .failed => "failed"
+      | .denied => "denied" | .failed => "failed" | .repeated => "repeated"
     IO.println s!"{label}: call {c.id} -> {tag}{if out.isEmpty then "" else "  " ++ (out.take 40).replace "\n" " "}"
   try_ "read page 0       " ⟨1, Lung.readTool, 0⟩
   try_ "read last page    " ⟨2, Lung.readTool, n - 1⟩
@@ -206,6 +206,7 @@ def main (args : List String) : IO UInt32 := do
   let mut prevEpoch : Nat := 0
   let toolsOn := (← IO.getEnv "LUNG_TOOLS").isSome
   let mut toolId := 0
+  let mut toolHist : List (String × Nat) := []
   let mut breaks : Nat := 0   -- explicit cache breaks (epoch bumps) this run
   if recovering then
     -- settle every call the crash left in flight (journaled, so recovery is replayable)
@@ -309,13 +310,19 @@ def main (args : List String) : IO UInt32 := do
                     | none => "[tool error: no such readable file]"
                     | some f =>
                       let (out, o) := Lung.runRead f c
-                      match o with
+                      -- doom-loop guard (spec `dispatchGuarded`): the same call a 3rd time is refused
+                      let g := LungSpec.dispatchGuarded 3 (toolHist.map fun (p, n) => (Lung.readTool, n + 1000 * p.hash.toNat % 1000003))
+                        (Lung.registry 1000000) Lung.grants (fun _ => some 0)
+                        ⟨toolId, Lung.readTool, page + 1000 * path.hash.toNat % 1000003⟩
+                      match (if g.outcome == .repeated then ToolOutcome.repeated else o) with
                       | .ok _ => out
                       | .badArgs => "[tool error: page out of range]"
                       | .denied => "[tool error: denied]"
                       | .unknownTool => "[tool error: unknown tool]"
                       | .failed => "[tool error: failed]"
+                      | .repeated => "[tool error: repeated]"
                   toolId := toolId + 1
+                  toolHist := (path, page) :: toolHist
                   IO.eprintln s!"[tool] read_file {path} page {page} -> {msg.length} chars"
                   rt ← exec (.inject a ⟨2, ← put msg⟩) rt
                   rt ← exec (.run a) rt

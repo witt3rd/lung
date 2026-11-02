@@ -121,3 +121,7 @@ buffer before applying the reply; the agent's existing append-only merge puts as
 result in the context, and the token budget bounds the loop. Verified live (two requests, second extends
 the first, answer correct) and by replay. Limits: result is a user-role block; paths confined to relative
 non-`..`; one tool; no recovery settle for a crash between tool run and reply yet.
+Done: doom-loop guard. `dispatchGuarded` refuses an identical call already made `limit` (3) times as `repeated`
+(`guarded_no_run`, `guarded_id` keeps pairing, `guarded_ok_sound`: it only removes executions). Wired in the
+driver (live: three identical reads pass, a fourth would be refused). The driver keys calls by a path hash,
+so a collision can only make the guard stricter. Still open: effect typing, crash-between-tool-and-reply settle.
