@@ -285,3 +285,8 @@ flight at once (one thread per call; completions applied as they arrive, through
 Live (deepseek-v4-flash via OpenRouter): 1 agent 1.1 s; 20 agents 3.9 s wall (sequential would be ~22 s); 100
 agents 20.8 s, all finished. The tail is the provider's (first reply at 0.7 s, last at 20.8 s). Caveats: no
 journal, no tools, a polling loop (5 ms) instead of completion-driven I/O, a thread per call (not `io_uring`).
+
+Done: the repo exists, private, at github.com/witt3rd/lung (`main` pushed). CI ran green on the second push
+(Tier 1 and Tier 2 on the runner). The first run failed because the runner's gcc 13 does not accept `-std=c23`;
+the substrate now builds with `-std=c2x`. Merge-queue and required-check branch protection are not enabled yet
+(they need repo settings; a private repo on this plan may not offer a merge queue).
