@@ -21,4 +21,8 @@ lake build Lung LungSpec lung-agent skeleton
 # 4. Scale smoke: 20,000 real agents against a mock LLM must all finish.
 .lake/build/bin/lung-agent --swarm 20000 3
 
+# 5. Behavioural smoke of the fleet pieces: the watchdog ends hung agents, ingress routing is total.
+.lake/build/bin/lung-agent --watchdog 1000
+.lake/build/bin/lung-agent --ingress 100000
+
 echo "tier1: ok"

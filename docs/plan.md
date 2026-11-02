@@ -337,3 +337,10 @@ over N synthetic events (5 sources, 50 threads, 12 owned): 1,000,000 events rout
 and no wake, 6% passed straight to subscribers, 20% reached the router, so 80% of router decisions were avoided. The
 event mix is invented (it shows the mechanism, not a real workload). Not wired: no real event sources, and a delivered
 event is not yet injected into an agent mailbox (the runtime-stamped sender for environment events needs an `env` actor).
+Done (super-agent item 4, spec + demo): `Watchdog.lean`, a control loop outside the supervision tree driven by a paced tick
+(`ticks_paced`). `judge`: a worker that is running with no progress for `stallMs` is steered up to `maxNudges` times, then
+cancelled, then only escalated (`healthy_untouched`, `action_needs_stall`, `escalates_after_cancel`,
+`action_targets_observed`); its tool authority is empty (`watchdog_has_no_tools`). `lung-agent --watchdog N` (Tier 1):
+1,000 mock agents, every fifth hung; the hung 200 were each steered twice then cancelled and ended `interrupted`, the 800
+healthy ones untouched (virtual clock). Not wired: no real clock event in the driver (the tick is simulated), and progress
+is approximated by context length; a real watchdog actor with a model to judge "drift" is the next step.
