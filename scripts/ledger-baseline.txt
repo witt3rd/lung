@@ -1,3 +1,3 @@
-proved 14
+proved 18
 open 22
-total 66
+total 70

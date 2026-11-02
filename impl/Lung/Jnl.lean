@@ -47,6 +47,7 @@ def SEvent.toJson : SEvent → Json
   | .toolDone r h n => Json.mkObj [("k", "tool_done"), ("id", r.callId), ("r", outcomeJson r.outcome), ("h", h), ("sz", n)]
   | .memoryReply k p => Json.mkObj [("k", "memory_reply"), ("key", k), ("p", p)]
   | .tick now => Json.mkObj [("k", "tick"), ("now", now)]
+  | .gateDone pass h n => Json.mkObj [("k", "gate_done"), ("pass", pass), ("h", h), ("sz", n)]
   | .cancel => Json.mkObj [("k", "cancel")]
 
 def SEvent.ofJson (j : Json) : Except String SEvent := do
@@ -64,6 +65,7 @@ def SEvent.ofJson (j : Json) : Except String SEvent := do
   | "tool_done" => pure (.toolDone ⟨← nat "id", ← outcomeOfJson (← j.getObjVal? "r")⟩ (← nat "h") (← nat "sz"))
   | "memory_reply" => pure (.memoryReply (← nat "key") (← nat "p"))
   | "tick" => pure (.tick (← nat "now"))
+  | "gate_done" => pure (.gateDone (← (← j.getObjVal? "pass").getBool?) (← nat "h") (← nat "sz"))
   | "cancel" => pure .cancel
   | k => throw s!"unknown event kind {k}"
 
@@ -186,7 +188,7 @@ def conformance (name : String) (mk : IO (LogBackend × IO LogBackend)) (quiet :
     pure c
   ok := (← check "an empty log reads empty" ((← b.lines).size == 0)) && ok
   let (j, _) ← Journal.open b
-  let evs : List SEvent := [.deliver .owner ⟨1, .ref 3 10⟩, .llmReply (.ref 4 5) 9 [⟨0, 1, 5⟩] false, .toolDone ⟨0, .ok 2⟩ 6 2, .cancel]
+  let evs : List SEvent := [.deliver .owner ⟨1, .ref 3 10⟩, .llmReply (.ref 4 5) 9 [⟨0, 1, 5⟩] false, .toolDone ⟨0, .ok 2⟩ 6 2, .gateDone false 8 3, .cancel]
   for e in evs do j.append (.ev e)
   j.append (.put 7 "text with \"quotes\" and a newline\n and unicode é")
   let h1 ← j.head

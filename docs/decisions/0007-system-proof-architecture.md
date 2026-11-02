@@ -210,3 +210,12 @@ replace, because it *is* the proof.
   id and no other item ever is (`hostStep_ack`), a steer goes ahead of what is queued (`hostStep_fresh_first`), nothing in the queue is
   lost or repeated (`hostStep_queue`), and the log the loop writes replays to the state the loop holds (`hostStep_consistent`). The
   interpreter's `drive` now only performs the list in order; that is its whole remaining promise on ordering.
+- **The finish gate** (`Verifier.lean`; the old driver's verifier gate and the steward/chief nudges, about 100 lines of policy in
+  `Main.lean`, now a law of the machine). A reply that would end the run is held and the verifier asked (`gate`) while the profile
+  allows it (`Profile.gateRounds`); a pass is exactly the ungated step (`gate_pass_is_ungated`); a refusal delivers the feedback as a
+  steer, continues the loop and counts (`gate_refusal_buffers`, `gate_refusal_counts`); the verifier refuses at most `gateRounds`
+  times in any execution and then asks nobody (`turn_rounds_reach`, `gate_stops`); a crash while it is being asked recovers as
+  interrupted without asking again (`settle_quiet` over the gate case). The checks themselves (a verify command in the jail, a
+  required pattern, a workspace-changed check; later: any open work among a steward's tasks) are a handler. `Turn.Inv` gained
+  "a held turn is waiting for an answer or the verdict". Found by writing the test: the guest prints a bare `[exit 0]` for a command
+  that succeeded silently, which the old driver's check read as a failure (a reading artefact, check-failure-modes case 4).

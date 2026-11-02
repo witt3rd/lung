@@ -77,3 +77,8 @@ purpose and in this commit; it comes down when replay-from-journal and the settl
 interpreter's polling and ack sequencing (`Interp.poll`, the `src` handling in `drive`) are glue: the decision they make is the proved
 `intake`, the sequencing (record with the event, acknowledge after it is durable) is tested by the crash case in
 `scripts/test_core_steer.sh`. The `lung-core` ratchet was re-based upward for them, in this commit.
+
+**The finish gate (2026-11-02).** The verifier's *policy* is the machine's (`Verifier.lean`, proved); its *checks* are the handler
+`Lung.Verifier` with a recorded suite (`lung-core --selftest`), which includes the regression for a reading artefact the old driver
+had (a command that succeeded silently printed `[exit 0]` and was read as a failure). `Interp.runGate` only connects the port to the
+jail and to git.

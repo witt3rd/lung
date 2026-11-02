@@ -22,6 +22,8 @@ structure Turn where
   got   : List (ToolResult × Payload) := []      -- answers so far (refusals first), with the payload that goes in the context
   held  : Option (Payload × Nat) := none         -- the reply (text, usage), applied once every call is answered
   hist  : List (ToolName × Nat) := []            -- calls already made, for the doom-loop guard
+  checking : Bool := false                       -- the held reply is a finish waiting for the verifier
+  rounds : Nat := 0                              -- finishes the verifier has refused so far
 
 /-- A batch is well formed when the reply was not cut off and its call ids are distinct. -/
 def batchOk (calls : List ToolCall) (truncated : Bool) : Bool :=
@@ -56,6 +58,15 @@ def outstanding (t : Turn) (id : Nat) : Bool :=
 
 def complete (t : Turn) : Bool := t.batch.all fun c => t.got.any (·.1.callId == c.id)
 
+/-- A held reply is waiting: for a tool answer it has not got, or for the verifier's verdict. -/
+def Turn.waiting (t : Turn) : Bool := t.checking || !complete t
+
+/-- A reply that would end the run, when the profile has a verifier and it has not refused too many times: the reply is held and
+the verifier asked, instead of letting the agent finish. -/
+def gateTurn (p : Profile) (t : Turn) (calls : List ToolCall) : Bool :=
+  decide (t.agent.phase = .awaitLlm) && !t.agent.cancelled && !t.agent.req.final && !t.agent.req.handoff &&
+    calls.isEmpty && t.held.isNone && decide (t.rounds < p.gateRounds)
+
 /-- The payloads of the answers, in the order of the calls. -/
 def orderedResults (batch : List ToolCall) (got : List (ToolResult × Payload)) : List Payload :=
   batch.filterMap fun c => (got.find? (·.1.callId == c.id)).map (·.2)
@@ -75,6 +86,19 @@ def Turn.settle (t : Turn) : Turn × List SEffect :=
     let r := agentStepH (fun _ => true) (injectAll t.agent (orderedResults t.batch t.got)) (.sys (.llmReply x u))
     ({ t with agent := r.1, batch := [], got := [], held := none }, r.2.map liftEff)
 
+/-- The verifier has judged the held finish. A pass lets the reply stand (the agent finishes). A refusal delivers the verifier's
+feedback to the agent as a steer and applies the reply as a continuing turn, so the loop goes on and the refusal is counted. -/
+def Turn.settleGate (t : Turn) (pass : Bool) (feedback : Payload) : Turn × List SEffect :=
+  match t.held with
+  | none => (t, [])
+  | some (x, u) =>
+    if pass then
+      let r := agentStepH (fun _ => false) t.agent (.sys (.llmReply x u))
+      ({ t with agent := r.1, batch := [], got := [], held := none, checking := false }, r.2.map liftEff)
+    else
+      let r := agentStepH (fun _ => true) (injectAll t.agent [feedback]) (.sys (.llmReply x u))
+      ({ t with agent := r.1, batch := [], got := [], held := none, checking := false, rounds := t.rounds + 1 }, r.2.map liftEff)
+
 def turnStep (p : Profile) (t : Turn) : SEvent → Turn × List SEffect
   | .deliver .observer e => (t, [.send e.sender (.failure .forbidden)])
   | .deliver _ e => delegate t (agentStepH (fun _ => false) t.agent (.deliver e))
@@ -89,6 +113,8 @@ def turnStep (p : Profile) (t : Turn) : SEvent → Turn × List SEffect
       let t1 : Turn := { t with batch := calls, got := imm, held := some (x, u),
                                 hist := t.hist ++ todo.map fun c => (c.tool, c.args) }
       if todo.isEmpty then t1.settle else (t1, [.runTools todo])
+    else if gateTurn p t calls then
+      ({ t with held := some (x, u), checking := true }, [.gate x])
     else delegate t (agentStepH (fun _ => false) t.agent (.sys (.llmReply x u)))
   | .llmFailed f =>
     if t.held.isSome then (t, [])
@@ -98,6 +124,8 @@ def turnStep (p : Profile) (t : Turn) : SEvent → Turn × List SEffect
       let t1 : Turn := { t with got := t.got ++ [(r, resultPayload t.agent.admitCap h n)] }
       if complete t1 then t1.settle else (t1, [])
     else (t, [])
+  | .gateDone pass h n =>
+    if t.checking && t.held.isSome then t.settleGate pass (resultPayload t.agent.admitCap h n) else (t, [])
   | _ => (t, [])
 
 /-! ## Invariant -/
@@ -106,7 +134,7 @@ def Turn.Inv (p : Profile) (t : Turn) : Prop :=
   agentInv p t.agent ∧
   (t.held = none → t.batch = [] ∧ t.got = []) ∧
   (t.held.isSome → t.agent.phase = .awaitLlm) ∧
-  (t.held.isSome → complete t = false)             -- a held turn is waiting for at least one answer
+  (t.held.isSome → t.waiting = true)               -- a held turn is waiting: for a tool answer, or for the verifier
 
 theorem injectAll_wf (ps : List Payload) : ∀ (a : Agent), a.Wf → (injectAll a ps).Wf := by
   induction ps with
@@ -158,10 +186,10 @@ theorem delegate_inv (p : Profile) (t : Turn) (ev : Event) (h : Turn.Inv p t)
   refine ⟨⟨stepH_wf hw, Nat.le_trans (stepH_spent_le _ _ _) hs⟩, ?_, ?_, ?_⟩
   · intro hn; simpa [delegate] using h1 hn
   · intro hh; simpa [delegate] using hph hh
-  · intro hh; simpa [delegate, complete] using h3 hh
+  · intro hh; simpa [delegate, Turn.waiting, complete] using h3 hh
 
 theorem inv_held (p : Profile) (t1 : Turn) (hi : agentInv p t1.agent) (hph : t1.agent.phase = .awaitLlm)
-    (hh : t1.held.isSome) (hc : complete t1 = false) : Turn.Inv p t1 :=
+    (hh : t1.held.isSome) (hc : t1.waiting = true) : Turn.Inv p t1 :=
   ⟨hi, fun hn => by simp [hn] at hh, fun _ => hph, fun _ => hc⟩
 
 theorem nodup_map_inj {α β : Type} (f : α → β) : ∀ (l : List α), (l.map f).Nodup → ∀ x ∈ l, ∀ y ∈ l, f x = f y → x = y := by
@@ -201,6 +229,24 @@ theorem not_complete_of_todo (p : Profile) (hist : List (ToolName × Nat)) (trun
   subst this
   simp [hnone] at ho
 
+theorem waiting_of_not_complete (t : Turn) (h : complete t = false) : t.waiting = true := by simp [Turn.waiting, h]
+
+theorem settleGate_inv (p : Profile) (t : Turn) (pass : Bool) (fb : Payload) (h : agentInv p t.agent) (hh : t.held.isSome) :
+    (Turn.settleGate t pass fb).1.Inv p := by
+  unfold Turn.settleGate
+  split
+  · rename_i hn; simp [hn] at hh
+  · rename_i x u _
+    obtain ⟨hw, hs⟩ := h
+    by_cases hp : pass = true
+    · simp only [hp, ite_true]
+      exact ⟨⟨stepH_wf hw, Nat.le_trans (stepH_spent_le _ _ _) hs⟩, fun _ => ⟨rfl, rfl⟩, fun h => by simp at h, fun h => by simp at h⟩
+    · have hp' : pass = false := by simpa using hp
+      simp only [hp', Bool.false_eq_true, ite_false]
+      have w1 := injectAll_wf [fb] t.agent hw
+      have s1 := injectAll_spent [fb] t.agent
+      exact ⟨⟨stepH_wf w1, Nat.le_trans (stepH_spent_le _ _ _) (Nat.le_trans s1 hs)⟩, fun _ => ⟨rfl, rfl⟩, fun h => by simp at h, fun h => by simp at h⟩
+
 theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : (turnStep p t e).1.Inv p := by
   have hheld : t.held.isSome → t.agent.phase = .awaitLlm := h.2.2.1
   cases e with
@@ -224,10 +270,15 @@ theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : 
         split
         · exact settle_inv p _ hi (by simp)
         · rename_i hne
-          exact inv_held p _ hi hph (by simp) (by
+          exact inv_held p _ hi hph (by simp) (waiting_of_not_complete _ (by
             simp only [complete]
-            exact not_complete_of_todo p t.hist trunc calls (by simpa using hne))
-      · exact delegate_inv p t _ h (fun hh => by simp [hnone] at hh)
+            exact not_complete_of_todo p t.hist trunc calls (by simpa using hne)))
+      · split
+        · rename_i hgt
+          have hph : t.agent.phase = .awaitLlm := by
+            simp only [gateTurn, Bool.and_eq_true, decide_eq_true_eq] at hgt; exact hgt.1.1.1.1.1.1
+          exact inv_held p _ h.1 hph (by simp) (by simp [Turn.waiting])
+        · exact delegate_inv p t _ h (fun hh => by simp [hnone] at hh)
   | llmFailed f =>
     simp only [turnStep]
     split
@@ -245,10 +296,17 @@ theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : 
       split
       · exact settle_inv p _ hi (by simpa using hh)
       · rename_i hnc
-        exact inv_held p _ hi hph hh (by simpa using hnc)
+        exact inv_held p _ hi hph hh (waiting_of_not_complete _ (by simpa using hnc))
     · exact h
   | memoryReply _ _ => simpa [turnStep] using h
   | tick _ => simpa [turnStep] using h
+  | gateDone pass hd n =>
+    simp only [turnStep]
+    split
+    · rename_i hc
+      have hh : t.held.isSome := by simp at hc; exact hc.2
+      exact settleGate_inv p _ pass _ h.1 hh
+    · exact h
 
 /-! ## Policy: what the turn may ask the world to do -/
 
@@ -257,6 +315,7 @@ def turnPolicy : Policy Turn where
     | .send _ _ => True
     | .callLlm _ => True
     | .runTools b => b ≠ [] ∧ ∀ c ∈ b, p.reg.known c.tool = true ∧ p.reg.valid c.tool c.args = true ∧ verdict p.rules c.tool = .allow
+    | .gate _ => 0 < p.gateRounds
     | _ => False
 
 /-- A call that was not refused is known, valid and granted. -/
@@ -275,7 +334,8 @@ theorem refusal_none {p : Profile} {hist : List (ToolName × Nat)} {ok : Bool} {
 
 def EffOk (p : Profile) (x : SEffect) : Prop :=
   (∃ t q, x = SEffect.send t q) ∨ (∃ r, x = SEffect.callLlm r) ∨
-  (∃ b, x = SEffect.runTools b ∧ b ≠ [] ∧ ∀ c ∈ b, p.reg.known c.tool = true ∧ p.reg.valid c.tool c.args = true ∧ verdict p.rules c.tool = .allow)
+  (∃ b, x = SEffect.runTools b ∧ b ≠ [] ∧ ∀ c ∈ b, p.reg.known c.tool = true ∧ p.reg.valid c.tool c.args = true ∧ verdict p.rules c.tool = .allow) ∨
+  (∃ r, x = SEffect.gate r ∧ 0 < p.gateRounds)
 
 theorem liftStep_effOk (p : Profile) (r : Agent × List Effect) : ∀ x ∈ r.2.map liftEff, EffOk p x := by
   intro x hx
@@ -307,12 +367,18 @@ theorem turnStep_effOk (p : Profile) (t : Turn) (e : SEvent) : ∀ x ∈ (turnSt
         · exact settle _ x hx
         · rename_i htodo
           simp at hx; subst hx
-          refine Or.inr (Or.inr ⟨_, rfl, ?_, ?_⟩)
+          refine Or.inr (Or.inr (Or.inl ⟨_, rfl, ?_, ?_⟩))
           · intro hnil; simp [hnil] at htodo
           · intro c hc
             simp only [List.mem_filter, Option.isNone_iff_eq_none] at hc
             exact refusal_none hc.2
-      · exact liftStep_effOk p _ x hx
+      · split at hx
+        · rename_i hgt
+          simp at hx; subst hx
+          refine Or.inr (Or.inr (Or.inr ⟨_, rfl, ?_⟩))
+          simp only [gateTurn, Bool.and_eq_true, decide_eq_true_eq] at hgt
+          exact Nat.lt_of_le_of_lt (Nat.zero_le _) hgt.2
+        · exact liftStep_effOk p _ x hx
   | llmFailed f =>
     simp only [turnStep] at hx
     split at hx
@@ -327,8 +393,28 @@ theorem turnStep_effOk (p : Profile) (t : Turn) (e : SEvent) : ∀ x ∈ (turnSt
     · simp at hx
   | memoryReply _ _ => simp [turnStep] at hx
   | tick _ => simp [turnStep] at hx
+  | gateDone pass hd n =>
+    simp only [turnStep] at hx
+    split at hx
+    · unfold Turn.settleGate at hx
+      split at hx
+      · simp at hx
+      · split at hx
+        · exact liftStep_effOk p _ x hx
+        · exact liftStep_effOk p _ x hx
+    · simp at hx
 
 /-! ## Spending never rises -/
+
+theorem settleGate_spent (t : Turn) (pass : Bool) (fb : Payload) : (Turn.settleGate t pass fb).1.agent.spent ≤ t.agent.spent := by
+  unfold Turn.settleGate
+  split
+  · exact Nat.le_refl _
+  · by_cases hp : pass = true
+    · simp only [hp, ite_true]; exact stepH_spent_le _ _ _
+    · have hp' : pass = false := by simpa using hp
+      simp only [hp', Bool.false_eq_true, ite_false]
+      exact Nat.le_trans (stepH_spent_le _ _ _) (injectAll_spent _ _)
 
 theorem settle_spent (t : Turn) : (Turn.settle t).1.agent.spent ≤ t.agent.spent := by
   unfold Turn.settle
@@ -350,7 +436,9 @@ theorem turnStep_spent (p : Profile) (t : Turn) (e : SEvent) : (turnStep p t e).
       · split
         · exact settle_spent _
         · exact Nat.le_refl _
-      · exact dl _
+      · split
+        · exact Nat.le_refl _
+        · exact dl _
   | llmFailed f =>
     simp only [turnStep]
     split
@@ -365,6 +453,11 @@ theorem turnStep_spent (p : Profile) (t : Turn) (e : SEvent) : (turnStep p t e).
     · exact Nat.le_refl _
   | memoryReply _ _ => simp [turnStep]
   | tick _ => simp [turnStep]
+  | gateDone pass hd n =>
+    simp only [turnStep]
+    split
+    · exact settleGate_spent _ _ _
+    · exact Nat.le_refl _
 
 /-! ## The turn machine is a `Core` -/
 
@@ -380,12 +473,15 @@ def turnCore : Core where
   left_init := fun p hp => (agentCore (fun _ => false)).left_init p hp
   inv_step := fun p t e h => turnStep_inv p t h e
   effects_permitted := fun p t e _ x hx => by
-    rcases turnStep_effOk p t e x hx with ⟨a, b, rfl⟩ | ⟨r, rfl⟩ | ⟨b, rfl, hb, hc⟩ <;> simp [turnPolicy]
-    exact ⟨hb, hc⟩
+    rcases turnStep_effOk p t e x hx with ⟨a, b, rfl⟩ | ⟨r, rfl⟩ | ⟨b, rfl, hb, hc⟩ | ⟨r, rfl, hg⟩
+    · simp [turnPolicy]
+    · simp [turnPolicy]
+    · exact ⟨hb, hc⟩
+    · exact hg
   an_observer_cannot_prompt := fun p t env _ x hx => by simp [turnStep, SEffect.acts] at hx ⊢; subst hx; rfl
   left_step := fun p t e _ => turnStep_spent p t e
   commission_is_a_kid := fun p t e _ x hx q b hxb => by
-    rcases turnStep_effOk p t e x hx with ⟨a, c, rfl⟩ | ⟨r, rfl⟩ | ⟨b', rfl, _, _⟩ <;> cases hxb
+    rcases turnStep_effOk p t e x hx with ⟨a, c, rfl⟩ | ⟨r, rfl⟩ | ⟨b', rfl, _, _⟩ | ⟨r, rfl, _⟩ <;> cases hxb
   cancel_starts_nothing := fun p t _ x hx => by
     have := (cancel_step (continues := fun _ => false) (s := t.agent)).1
     simp [turnStep, delegate, agentStepH, this] at hx
@@ -473,6 +569,7 @@ def witnessProfile : Profile where
   limits := { window := 1000, reserve := 100, admitCap := 250, budget := 1000, spendCap := 1001, turnsPerMin := 0, quotaPerHour := 0 }
   memoryScope := 0
   kids := []
+  gateRounds := 0
 
 theorem witnessProfile_wf : witnessProfile.Wf := by simp [Profile.Wf, witnessProfile]
 

@@ -17,6 +17,7 @@ inductive HostAct where
   | callLlm (r : LlmReq)
   | runTools (b : List ToolCall)
   | report (p : Payload)                        -- the agent's word to its commissioner
+  | gate (reply : Payload)                      -- have the verifier judge this finish
 
 def HostAct.isRecord : HostAct → Bool
   | .record .. => true
@@ -30,6 +31,7 @@ def actsOf (src : Option String) : List SEffect → List HostAct
   | .callLlm r :: rest => HostAct.callLlm r :: actsOf src rest
   | .runTools b :: rest => HostAct.runTools b :: actsOf src rest
   | .send _ p :: rest => HostAct.report p :: actsOf src rest
+  | .gate r :: rest => HostAct.gate r :: actsOf src rest
   | _ :: rest => actsOf src rest
 
 structure Host where
@@ -115,6 +117,7 @@ theorem actsOf_no_record (src : Option String) : ∀ (effs : List SEffect), (∀
     | memory op => simp only [actsOf] at ha; exact ih hrest a ha
     | timer t => simp only [actsOf] at ha; exact ih hrest a ha
     | commission q b => simp only [actsOf] at ha; exact ih hrest a ha
+    | gate r => simp only [actsOf, List.mem_cons] at ha; rcases ha with rfl | ha; rfl; exact ih hrest a ha
 
 /-- **Exactly one record per step**, so the journal holds each processed event once. -/
 theorem hostStep_one_record (p : Profile) (h h' : Host) (fresh : List (SEvent × Option String)) (acts : List HostAct)
@@ -122,7 +125,7 @@ theorem hostStep_one_record (p : Profile) (h h' : Host) (fresh : List (SEvent ×
   obtain ⟨e, src, rest, hq, hq', _, ha⟩ := hostStep_split p h h' fresh acts hs
   have hno : ∀ x ∈ (turnStep p h.turn e).2, ∀ ev, x ≠ SEffect.persist ev := by
     intro x hx ev hxe
-    rcases turnStep_effOk p h.turn e x hx with ⟨a, b, rfl⟩ | ⟨r, rfl⟩ | ⟨b, rfl, _⟩ <;> cases hxe
+    rcases turnStep_effOk p h.turn e x hx with ⟨a, b, rfl⟩ | ⟨r, rfl⟩ | ⟨b, rfl, _⟩ | ⟨r, rfl, _⟩ <;> cases hxe
   have hrec := actsOf_no_record src _ hno
   have hnil : ((actsOf src (turnStep p h.turn e).2).filter HostAct.isRecord) = [] :=
     List.filter_eq_nil_iff.mpr (fun a ha => by simp [hrec a ha])

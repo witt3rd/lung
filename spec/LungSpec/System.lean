@@ -39,6 +39,7 @@ structure Profile where
   limits    : Limits
   memoryScope : Nat                                -- Prospecta scope id; 0 = none
   kids      : List Nat                             -- profile ids this profile may commission (the tree)
+  gateRounds : Nat                                 -- how many times a finish may be refused by the verifier before it is let through; 0 = no gate
 
 /-- A profile is well-formed when its spend cap covers its budget and the one grace call. -/
 def Profile.Wf (p : Profile) : Prop := p.limits.budget + 1 ≤ p.limits.spendCap
@@ -55,6 +56,7 @@ inductive SEvent where
   | llmFailed (f : ProviderFailure)
   | toolDone (r : ToolResult) (handle : Nat) (size : Nat)   -- one call's result; `handle` names its (excerpted) text in the store
   | memoryReply (key : Nat) (payload : Nat)
+  | gateDone (pass : Bool) (handle : Nat) (size : Nat)   -- the verifier's verdict on a finish; on a refusal `handle` names its feedback text
   | tick (now : Nat)
   | cancel
 
@@ -66,6 +68,7 @@ inductive SEffect where
   | persist (e : SEvent)                       -- record this input event in the journal; later effects of the step wait for its ack
   | timer (at_ : Nat)
   | commission (profile : Nat) (brief : Nat)   -- start a child core with a profile
+  | gate (reply : Payload)                     -- the agent is about to finish with this reply: have it verified first
 
 /-! ## The machine -/
 
@@ -81,7 +84,7 @@ def Checked {State : Type} (P : Policy State) (p : Profile) (s : State) : Type :
 /-- Whether an effect is one that acts on the world on behalf of a prompt (it makes a model call, runs a tool or
 starts a child), as opposed to answering or recording. -/
 def SEffect.acts : SEffect → Bool
-  | .callLlm _ | .runTools _ | .commission _ _ => true
+  | .callLlm _ | .runTools _ | .commission _ _ | .gate _ => true
   | _ => false
 
 /-- The one agent core. Every capability is a required field; every law is a proof obligation. -/

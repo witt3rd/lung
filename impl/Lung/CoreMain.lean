@@ -21,6 +21,14 @@ def openSandbox (lim : Lung.Limits) : IO Lung.Py.Sandbox := do
 def inboxFromEnv : IO (Option Lung.InboxPort.Backend) := do
   pure ((← IO.getEnv "LUNG_INBOX").map fun d => Lung.InboxPort.dirBackend d)
 
+def gateFromEnv (work : String) : IO (Option Lung.Verifier.Cfg × Nat) := do
+  let pattern ← IO.getEnv "LUNG_REQUIRE_PATTERN"
+  let verify ← IO.getEnv "LUNG_VERIFY"
+  let requireChange := (← IO.getEnv "LUNG_REQUIRE_CHANGE").isSome
+  if pattern.isNone && verify.isNone && !requireChange then return (none, 0)
+  let rounds := ((← IO.getEnv "LUNG_VERIFY_ROUNDS").bind String.toNat?).getD 5
+  pure (some { pattern, verify, requireChange, workdir := work }, rounds)
+
 def crashAfter : IO (Option Nat) := do pure ((← IO.getEnv "LUNG_CRASH_AFTER").bind String.toNat?)
 
 /-- `lung-core --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. -/
@@ -29,7 +37,8 @@ def recover (path : String) : IO UInt32 := do
   let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
     | .ok r => pure r
     | .error err => IO.eprintln s!"[recover] {err}"; return 1
-  let p := Lung.Interp.soloProfile lim
+  let (gateCfg, gateRounds) ← gateFromEnv ((← IO.getEnv "LUNG_WORKDIR").getD ".")
+  let p := Lung.Interp.soloProfile lim gateRounds
   let t : Turn := replay (journaled turnCore) p evs
   IO.eprintln s!"[recover] {evs.length} event(s) replayed from {path}"
   let route ← Lung.Models.resolve (← Lung.Models.thisKind)
@@ -42,7 +51,7 @@ def recover (path : String) : IO UInt32 := do
   let env : Lung.Interp.Env :=
     { store := storeR, calls := callsR, sandbox := sb, lim := lim, model := route.model, base := baseUrl, key := "",
       cp := route.copilot, sysText := texts[0]!, journal := some jr, persisted := countR,
-      inbox := (← inboxFromEnv), seen := seenR }
+      inbox := (← inboxFromEnv), seen := seenR, gate := gateCfg }
   let note ← Lung.Interp.put env "[interrupted: the process died while this call was in flight; it was not run again]"
   let (h, n) := match note with | .ref h n => (h, n) | .failure _ => (0, 0)
   match t.settleEvents h n with
@@ -59,7 +68,8 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "--selftest" then
     let a ← Lung.Jnl.selfTest
     let b ← Lung.InboxPort.selfTest
-    return if a == 0 && b == 0 then 0 else 1
+    let c ← Lung.Verifier.selfTest
+    return if a == 0 && b == 0 && c == 0 then 0 else 1
   if args.head? == some "--recover" then return ← recover (args.getD 1 "lung-core.journal")
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
@@ -71,6 +81,7 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile jpath ""
   let (jr, _) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog jpath)
   jr.append (.header lim.toJson.compress)          -- the limits first: a replay runs under the profile the run had
+  let (gateCfg, gateRounds) ← gateFromEnv ((← IO.getEnv "LUNG_WORKDIR").getD ".")
   let storeR ← IO.mkRef #[]
   let callsR ← IO.mkRef #[]
   let sb ← openSandbox lim
@@ -80,9 +91,9 @@ def main (args : List String) : IO UInt32 := do
   let env : Lung.Interp.Env :=
     { store := storeR, calls := callsR, sandbox := sb, lim := lim, model := route.model, base := base, key := key,
       cp := route.copilot, sysText := sysText, journal := some jr, crashAfter := crashN, persisted := countR,
-      inbox := (← inboxFromEnv), seen := seenR }
+      inbox := (← inboxFromEnv), seen := seenR, gate := gateCfg }
   let _ ← Lung.Interp.put env sysText                 -- handle 0, the stable prefix
-  let p := Lung.Interp.soloProfile lim
+  let p := Lung.Interp.soloProfile lim gateRounds
   let t0 : Turn := { agent := agentInit p }
   let first ← Lung.Interp.put env prompt
   let report ← IO.mkRef none

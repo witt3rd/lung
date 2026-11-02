@@ -6,6 +6,7 @@ import Lung.Limits
 import Lung.Redact
 import Lung.Jnl
 import Lung.InboxPort
+import Lung.Verifier
 /-! # The interpreter (decision 0007, migration step 3)
 
 The whole driver, as it ought to be: run the proved machine (`LungSpec.System.turnCore`'s step) and answer its effects with
@@ -26,7 +27,7 @@ namespace Lung.Interp
 def pythonTool : ToolName := 1
 
 /-- The profile of a solo Python agent, from its limits. A profile is data. -/
-def soloProfile (lim : Lung.Limits) : Profile where
+def soloProfile (lim : Lung.Limits) (gateRounds : Nat := 0) : Profile where
   id := 0
   reg := ⟨fun t => t == pythonTool, fun t a => t == pythonTool && a != 0⟩
   rules := [fun t => if t == pythonTool then some .allow else none]
@@ -35,6 +36,7 @@ def soloProfile (lim : Lung.Limits) : Profile where
               spendCap := lim.budget + 1, turnsPerMin := 0, quotaPerHour := lim.callsPerHour }
   memoryScope := 0
   kids := []
+  gateRounds := gateRounds
 
 structure Env where
   store   : IO.Ref (Array String)              -- every text, out of line; handle 0 is the system text
@@ -51,6 +53,7 @@ structure Env where
   persisted : IO.Ref Nat
   inbox : Option Lung.InboxPort.Backend := none   -- where the commissioner (or anyone) steers this agent
   seen : IO.Ref (List String)                      -- inbox ids already recorded in the journal
+  gate : Option Lung.Verifier.Cfg := none                    -- the verifier's checks (the policy around them is the machine's)
 
 def put (e : Env) (s0 : String) : IO Payload := do
   let s := Lung.redactText s0                    -- the one door into the store
@@ -111,6 +114,25 @@ def callModel (e : Env) (req : LlmReq) : IO SEvent := do
       let payload ← put e (if native.isEmpty then text else Lung.Native.encodeAssistant text native)
       pure (.llmReply payload r.cost cs cutOff)
 
+/-- The verifier handler: ask the port whether this finish may stand; a refusal's feedback is stored for the agent to read. -/
+def runGate (e : Env) (reply : Payload) : IO SEvent := do
+  let some g := e.gate | return .gateDone true 0 0
+  let st ← e.store.get
+  let text := match reply with | .ref h _ => st[h]! | .failure _ => ""
+  let strike (cmd : String) : IO (Bool × String) := do
+    let r ← e.sandbox.strike s!"sh({repr cmd}, timeout=900)"
+    pure (r.ok, r.render)
+  let changed : IO Bool := do
+    let o ← IO.Process.output { cmd := "git", args := #["-C", g.workdir, "status", "--porcelain"] }
+    pure (!o.stdout.trimAscii.isEmpty)
+  match ← Lung.Verifier.check g text strike changed (excerpt e) with
+  | none => IO.eprintln "[gate] passed"; pure (.gateDone true 0 0)
+  | some msg =>
+    IO.eprintln s!"[gate] refused: {msg.take 100}"
+    match ← put e (← excerpt e msg) with
+    | .ref h n => pure (.gateDone false h n)
+    | .failure _ => pure (.gateDone false 0 0)
+
 /-- One tool call: run Python in the jail and answer with its (excerpted) result, paired by the machine's call id. -/
 def runCall (e : Env) (c : ToolCall) : IO SEvent := do
   let call := (← e.calls.get)[c.id]!
@@ -168,6 +190,7 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
       | .ack id => if let some ib := e.inbox then ib.ack id
       | .callLlm req => produced := produced ++ [(← callModel e req, none)]
       | .runTools b => produced := produced ++ (← runBatch e b).map (·, none)
+      | .gate reply => produced := produced ++ [(← runGate e reply, none)]
       | .report (.ref h0 _) =>
         let r ← report.get
         if r.isNone then report.set (some ((← e.store.get)[h0]!))

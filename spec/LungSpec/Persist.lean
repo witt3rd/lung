@@ -112,7 +112,8 @@ theorem journaled_left_within_cap (C : Core) (p : Profile) (hp : p.Wf) {s : C.St
 may have been billed. The settled turn then reports, it does not continue. -/
 def Turn.settleEvents (t : Turn) (h n : Nat) : List SEvent :=
   if t.held.isSome then
-    SEvent.cancel :: (t.batch.filter fun c => !(t.got.any (·.1.callId == c.id))).map fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n
+    if t.checking then [SEvent.cancel, SEvent.gateDone false h n]          -- a finish waiting for the verifier: cancel, refuse
+    else SEvent.cancel :: (t.batch.filter fun c => !(t.got.any (·.1.callId == c.id))).map fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n
   else if t.agent.phase = .awaitLlm then [SEvent.llmFailed ⟨.interrupted, none⟩]
   else []
 
@@ -169,6 +170,19 @@ theorem settle_cancelled (t : Turn) (x : Payload) (u : Nat) (hh : t.held = some 
   have hc1 : (injectAll t.agent (orderedResults t.batch t.got)).cancelled = true := by rw [k.2]; exact hc
   simp only [Turn.settle, hh, agentStepH]
   simp [agentStep, hp1, hc1, Agent.failWith, SEffect.acts, liftEff]
+
+/-- A finish waiting for the verifier, whose agent was cancelled, ends as interrupted whatever the verdict. -/
+theorem settleGate_cancelled (t : Turn) (pass : Bool) (fb : Payload) (x : Payload) (u : Nat) (hh : t.held = some (x, u))
+    (hph : t.agent.phase = .awaitLlm) (hc : t.agent.cancelled = true) :
+    (Turn.settleGate t pass fb).1.held = none ∧ (Turn.settleGate t pass fb).1.agent.phase = .failed ∧
+    ∀ y ∈ (Turn.settleGate t pass fb).2, y.acts = false := by
+  simp only [Turn.settleGate, hh]
+  by_cases hp : pass = true
+  · simp [hp, agentStepH, agentStep, hph, hc, Agent.failWith, SEffect.acts, liftEff]
+  · have hp' : pass = false := by simpa using hp
+    have k := injectAll_keeps [fb] t.agent hph
+    have hc1 : (injectAll t.agent [fb]).cancelled = true := by rw [k.2]; exact hc
+    simp [hp', agentStepH, agentStep, k.1, hc1, Agent.failWith, SEffect.acts, liftEff]
 
 /-- Failing each unanswered call of a cancelled, held turn settles it: nothing is held, the agent has ended, and nothing was started. -/
 theorem settleFold_held (p : Profile) (h n : Nat) : ∀ (L : List ToolCall) (s : Turn),
@@ -254,21 +268,37 @@ theorem settle_quiet (p : Profile) (t : Turn) (h n : Nat) (hI : Turn.Inv p t) :
   by_cases hh : t.held.isSome = true
   · have hph := h2 hh
     have hnc := h3 hh
-    have hev : t.settleEvents h n = SEvent.cancel :: ((t.batch.filter fun c => !(t.got.any (·.1.callId == c.id))).map
-        fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n) := by simp [Turn.settleEvents, hh]
     have hcan : turnStep p t .cancel = ({ t with agent := { t.agent with cancelled := true } }, []) := by
       simp [turnStep, delegate, agentStepH, agentStep, hph]
-    rw [hev]
-    simp only [settleFold, hcan, List.nil_append]
-    have := settleFold_held p h n (t.batch.filter fun c => !(t.got.any (·.1.callId == c.id)))
-      { t with agent := { t.agent with cancelled := true } } (by simpa using hh) hph rfl (by simpa [complete] using hnc)
-      (by intro c hc; simpa using (List.mem_filter.mp hc).1)
-      (by
-        intro c hc
-        by_cases ha : t.got.any (·.1.callId == c.id) = true
-        · left; simpa using ha
-        · right; exact List.mem_filter.mpr ⟨hc, by simpa using ha⟩)
-    exact ⟨this.1, by rw [this.2.1]; simp, this.2.2⟩
+    by_cases hchk : t.checking = true
+    · -- a finish waiting for the verifier
+      obtain ⟨x, u, hxu⟩ : ∃ x u, t.held = some (x, u) := by
+        cases hs : t.held with
+        | none => simp [hs] at hh
+        | some v => exact ⟨v.1, v.2, rfl⟩
+      have hev : t.settleEvents h n = [SEvent.cancel, SEvent.gateDone false h n] := by simp [Turn.settleEvents, hh, hchk]
+      have hg := settleGate_cancelled { t with agent := { t.agent with cancelled := true } } false (resultPayload t.agent.admitCap h n) x u
+        (by simpa using hxu) hph rfl
+      have hgate : turnStep p { t with agent := { t.agent with cancelled := true } } (SEvent.gateDone false h n) =
+          Turn.settleGate { t with agent := { t.agent with cancelled := true } } false (resultPayload t.agent.admitCap h n) := by
+        simp [turnStep, hchk, hh]
+      rw [hev]
+      simp only [settleFold, hcan, hgate, List.nil_append, List.append_nil]
+      exact ⟨hg.1, by rw [hg.2.1]; simp, hg.2.2⟩
+    · have hnc' : complete t = false := by simpa [Turn.waiting, hchk] using hnc
+      have hev : t.settleEvents h n = SEvent.cancel :: ((t.batch.filter fun c => !(t.got.any (·.1.callId == c.id))).map
+          fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n) := by simp [Turn.settleEvents, hh, hchk]
+      rw [hev]
+      simp only [settleFold, hcan, List.nil_append]
+      have := settleFold_held p h n (t.batch.filter fun c => !(t.got.any (·.1.callId == c.id)))
+        { t with agent := { t.agent with cancelled := true } } (by simpa using hh) hph rfl (by simpa [complete] using hnc')
+        (by intro c hc; simpa using (List.mem_filter.mp hc).1)
+        (by
+          intro c hc
+          by_cases ha : t.got.any (·.1.callId == c.id) = true
+          · left; simpa using ha
+          · right; exact List.mem_filter.mpr ⟨hc, by simpa using ha⟩)
+      exact ⟨this.1, by rw [this.2.1]; simp, this.2.2⟩
   · have hnone : t.held = none := by simpa using hh
     by_cases hph : t.agent.phase = .awaitLlm
     · by_cases hcn : t.agent.cancelled = true <;>

@@ -87,6 +87,7 @@ theorem agentStepS_effs (continues : Payload → Bool) (s : Agent) (e : SEvent) 
   | toolDone _ _ _ => simp [agentStepS] at hx
   | memoryReply _ _ => simp [agentStepS] at hx
   | tick _ => simp [agentStepS] at hx
+  | gateDone _ _ _ => simp [agentStepS] at hx
 
 theorem agentStepS_state (continues : Payload → Bool) (s : Agent) (e : SEvent) (hw : s.Wf) :
     (agentStepS continues s e).1.Wf ∧ (agentStepS continues s e).1.spent ≤ s.spent := by
@@ -100,6 +101,7 @@ theorem agentStepS_state (continues : Payload → Bool) (s : Agent) (e : SEvent)
   | toolDone _ _ _ => exact ⟨hw, Nat.le_refl _⟩
   | memoryReply _ _ => exact ⟨hw, Nat.le_refl _⟩
   | tick _ => exact ⟨hw, Nat.le_refl _⟩
+  | gateDone _ _ _ => exact ⟨hw, Nat.le_refl _⟩
 
 def agentInv (p : Profile) (s : Agent) : Prop := s.Wf ∧ s.spent ≤ p.limits.spendCap
 
