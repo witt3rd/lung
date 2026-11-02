@@ -107,3 +107,6 @@ context-economy measurements, cost-weighted budget.
 `dispatchAll_paired` (one result per call, in order), `truncated_runs_nothing`, `ok_requires_grant`,
 default-deny (`no_rules_no_run`), last-match-wins (`verdict_last`), transcript `Settled` (`turn_settled`: every call has its result). Not yet wired into `Agent`
 (tool-call/result blocks in the context, effect typing, doom-loop progress requirement) or the driver.
+Wiring decided in `docs/decisions/0003-tools-as-actors.md`: tools are child actors, results are ordinary
+envelopes; `Agent` is unchanged. Next: a tool actor in the driver (one real typed tool, e.g. read-file with
+a page contract) and the settle-at-recovery rule for a tool actor.
