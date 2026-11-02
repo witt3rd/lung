@@ -194,3 +194,9 @@ succeeded or live item is never restarted ("stopped never revives": `succeeded_n
 `live_never_restarted`). Not wired into the driver (no supervisor actor yet; the steward is a stub sink).
 Remaining in S5: leases and revival (one owner per identity, stale reclaim), peer channels, root supervisor,
 low-budget reminder, spawn ledger as the topology in the driver.
+Done (spec): `Lease.lean`. Leases: `acquire_exclusive` (a live lease held by another cannot be taken),
+`acquire_owner`, `takeover_raises_gen` (fencing generation rises on takeover, so a stale owner's late write is
+recognisable), `acquire_other`. Revival gate `mayRevive`: `stopped_never_revives`, `uncertainty_never_revives`,
+`alive_never_revives`, `revival_paced`. Not wired: no lease table or revival loop in the driver (single
+process). Remaining in S5: peer channels (single-use grants), root supervisor, low-budget reminder, spawn
+ledger as the driver topology.

@@ -13,4 +13,5 @@ import LungSpec.Handoff
 import LungSpec.Mandate
 import LungSpec.WorkItem
 import LungSpec.Supervisor
+import LungSpec.Lease
 import LungSpec.Context
