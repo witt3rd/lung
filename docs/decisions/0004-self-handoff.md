@@ -20,3 +20,18 @@ fit, or the context passes a high-water mark, ask for a handoff instead of faili
 
 **Open.** Wiring the trigger and the handoff call into the loop (a `handoff` request type, size-capped by
 intake); a tool call must never be split from its result by the rebase (rebase only at a turn boundary).
+
+## Amendment: a verbatim tail, and two strategies
+
+Compaction now rebases onto `[commission, note] ++ tail`. The tail is the most recent work kept verbatim:
+the longest suffix that fits a quarter of the limit and **starts at an assistant block** (`tailOf`:
+`tailOf_suffix`, `tailOf_size`, `tailOf_starts_assistant`). A tool result is a user-role block that follows
+its call, so a cut at an assistant block can never orphan a result; this is pi's rule (never cut at a
+result; pi keeps ~20k tokens). `rebase_size_le` bounds the new context; `rebase_wf` still holds.
+
+The note has two strategies, chosen per agent (`Agent.bySummary`, `LUNG_COMPACT=summary|handoff`):
+- **handoff** (default): the agent's own forward-looking note (the task, what it learned, what to do next);
+- **summary**: a neutral, factual summary of the conversation so far.
+Both are an ordinary model call (`LlmReq.handoff`, with `LlmReq.summary` selecting the instruction); the
+reply is the note, capped at an eighth of the limit. The rebase, the break and every theorem are shared; only
+the instruction differs.

@@ -381,4 +381,56 @@ theorem elideUntil_fits_or_stuck (limit : Nat) : ∀ f l, bulkyCount l ≤ f →
       · rename_i l' hl'
         exact ih l' (by have := elideFirst_bulky_lt hl'; omega)
 
+/-! ### The verbatim tail kept by a compaction (decision 0004, amended)
+
+Compaction keeps the most recent work verbatim: the longest suffix that fits `keep` and **starts at an
+assistant block**. A tool result is a user-role block that follows its call, so a cut at an assistant
+block can never leave a result without its call (pi's rule: never cut at a result). -/
+
+def startsAssistant : List Block → Bool
+  | .assistant _ :: _ => true
+  | _ => false
+
+/-- The longest suffix of `l` that starts at an assistant block and fits `keep` tokens (else empty). -/
+def tailOf (keep : Nat) : List Block → List Block
+  | [] => []
+  | b :: rest =>
+    if startsAssistant (b :: rest) = true ∧ ctxSize (b :: rest) ≤ keep then b :: rest
+    else tailOf keep rest
+
+theorem tailOf_suffix (keep : Nat) : ∀ l : List Block, tailOf keep l <:+ l := by
+  intro l
+  induction l with
+  | nil => simp [tailOf]
+  | cons b rest ih =>
+    unfold tailOf
+    split
+    · exact List.suffix_refl _
+    · exact ih.trans (List.suffix_cons _ _)
+
+theorem tailOf_size (keep : Nat) : ∀ l : List Block, ctxSize (tailOf keep l) ≤ keep := by
+  intro l
+  induction l with
+  | nil => simp [tailOf, ctxSize]
+  | cons b rest ih =>
+    unfold tailOf
+    split
+    · rename_i h; exact h.2
+    · exact ih
+
+/-- The tail never begins with a user-role block (so never with an orphaned tool result). -/
+theorem tailOf_starts_assistant (keep : Nat) : ∀ l : List Block,
+    tailOf keep l = [] ∨ startsAssistant (tailOf keep l) = true := by
+  intro l
+  induction l with
+  | nil => simp [tailOf]
+  | cons b rest ih =>
+    unfold tailOf
+    split
+    · rename_i h; exact Or.inr h.1
+    · exact ih
+
+theorem tailOf_mem {keep : Nat} {l : List Block} {b : Block} (h : b ∈ tailOf keep l) : b ∈ l :=
+  (tailOf_suffix keep l).subset h
+
 end LungSpec

@@ -163,3 +163,9 @@ Not yet proved: hysteresis; that the rebase never splits a call from its result 
 boundary, and a result is steered in before the next request).
 Fixed finding (2): `output` (empty or malformed reply, e.g. `content: null`) is now retryable like other transient
 classes, still bounded by the 3-attempt rule; all proofs unchanged.
+
+Done: verbatim tail and two compaction strategies (decision 0004 amendment): `tailOf`, `rebase_size_le`,
+`Agent.bySummary`, `LUNG_COMPACT`. Live, both strategies compact and replay. Findings: with a 1600-token limit
+the tail (<= 400 tokens) never fit a 600-token page, so the tail was empty in these runs; the summary strategy
+lost the read-sequence and re-read (a tool-using task wants the handoff style); a final (text-only) call can
+still come back as a `TOOL` line, since the prompt never says the last call must be an answer.

@@ -67,7 +67,8 @@ structure LlmReq where
   final   : Bool
   delayMs : Nat
   epoch   : Nat   -- cache epoch: it rises exactly when the prompt may stop extending the previous one
-  handoff : Bool := false   -- a self-handoff request (decision 0004): the reply is a note, not a turn
+  handoff : Bool := false   -- a compaction request (decision 0004): the reply is a note, not a turn
+  summary : Bool := false   -- strategy: a neutral summary (true) or the agent's own forward-looking handoff (false)
   deriving DecidableEq, Repr
 
 /-- How the outside world finishes a call. `usage` is what the call cost in budget units

@@ -40,13 +40,14 @@ structure Agent where
                         -- delivered at the next turn boundary
   later    : List Block -- follow-ups: admitted inputs from anyone else that arrived mid-run,
                         -- delivered only when the agent would otherwise stop
+  bySummary : Bool      -- compaction strategy: neutral summary (true) or self handoff (false)
   deriving Repr
 
 /-- rung's `DEFAULT_MAX_ATTEMPTS`. -/
 def maxAttempts : Nat := 3
 
-def Agent.init (budget reserve admitCap limit : Nat) (grace : Bool := true) : Agent :=
-  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0, 0, false⟩, admitCap, limit, [], 0, false, [], []⟩
+def Agent.init (budget reserve admitCap limit : Nat) (grace : Bool := true) (bySummary : Bool := false) : Agent :=
+  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0, 0, false, false⟩, admitCap, limit, [], 0, false, [], [], bySummary⟩
 
 /-- A call is allowed while budget remains or the grace call is unspent. -/
 def Agent.canCall (s : Agent) : Bool := decide (0 < s.budget) || s.grace
@@ -140,7 +141,7 @@ def Agent.issue (s : Agent) : Agent × List Effect :=
   let f := s.fit
   -- past the high-water mark (3/4 of the limit; the headroom holds the handoff instruction and note),
   -- with more than a handoff's worth of blocks: ask for a handoff instead of a turn
-  let r : LlmReq := ⟨f.ctx, f.isFinal, 0, f.epoch, decide (f.limit * 3 / 4 < ctxSize f.ctx ∧ 2 < f.ctx.length ∧ f.isFinal = false)⟩
+  let r : LlmReq := ⟨f.ctx, f.isFinal, 0, f.epoch, decide (f.limit * 3 / 4 < ctxSize f.ctx ∧ 2 < f.ctx.length ∧ f.isFinal = false), f.bySummary⟩
   ({ f with phase := .awaitLlm, grace := if 0 < f.budget then f.grace else false,
             attempts := maxAttempts, req := r },
    [.callLlm r])
@@ -188,11 +189,13 @@ def retryDelay (attemptIdx : Nat) (f : ProviderFailure) : Nat :=
     | some ms => min ms 10000
     | none => jexp attemptIdx
 
-/-- Rebase onto `[commission, handoff note]`. The note is a user-role block stamped with the parent. -/
+/-- Rebase onto `[commission, note] ++ tail`: the note is a user-role block stamped with the parent; the
+tail is the most recent work kept verbatim (at most a quarter of the limit, starting at an assistant
+block so a result is never separated from its call). -/
 def Agent.rebase (s : Agent) (note : Payload) : Agent :=
   match s.ctx with
   | [] => s
-  | c :: _ => { s with ctx := [c, .user s.parent note], epoch := s.epoch + 1 }
+  | c :: rest => { s with ctx := c :: .user s.parent note :: tailOf (s.limit / 4) rest, epoch := s.epoch + 1 }
 
 /-- `continues x` : does reply `x` ask for another model call (e.g. a tool round-trip)?
 
@@ -671,13 +674,18 @@ theorem rebase_epoch {s : Agent} {note : Payload} (h : s.ctx ≠ []) : s.epoch <
 
 /-- The commission survives the rebase, as the first block. -/
 theorem rebase_commission {s : Agent} {note : Payload} {c : Block} {cs : List Block}
-    (h : s.ctx = c :: cs) : (s.rebase note).ctx = [c, .user s.parent note] := by
+    (h : s.ctx = c :: cs) :
+    (s.rebase note).ctx = c :: .user s.parent note :: tailOf (s.limit / 4) cs := by
   simp [Agent.rebase, h]
 
-/-- A handoff context is small: two blocks, the note's size bounded by the admission cap. -/
-theorem rebase_small {s : Agent} {note : Payload} {c : Block} {cs : List Block}
-    (h : s.ctx = c :: cs) : (s.rebase note).ctx.length = 2 := by
-  simp [Agent.rebase, h]
+/-- A rebased context is small: the commission, the note, and a tail of at most a quarter of the limit. -/
+theorem rebase_size_le {s : Agent} {note : Payload} {c : Block} {cs : List Block}
+    (h : s.ctx = c :: cs) :
+    ctxSize (s.rebase note).ctx ≤ c.size + note.size + s.limit / 4 := by
+  rw [rebase_commission h]
+  have := tailOf_size (s.limit / 4) cs
+  simp [ctxSize, Block.size] at this ⊢
+  omega
 
 theorem rebase_wf {s : Agent} {note : Payload} (hw : s.Wf) (hp : s.phase ≠ .awaitLlm)
     (hn : note.size ≤ s.admitCap) : (s.rebase note).Wf := by
@@ -690,10 +698,11 @@ theorem rebase_wf {s : Agent} {note : Payload} (hw : s.Wf) (hp : s.phase ≠ .aw
     intro b hb
     rcases List.mem_append.mp hb with hb | hb
     · rcases List.mem_append.mp hb with hb | hb
-      · have hb2 : b = c ∨ b = Block.user s.parent note := by simpa using hb
-        rcases hb2 with rfl | rfl
+      · have hb2 : b = c ∨ b = Block.user s.parent note ∨ b ∈ tailOf (s.limit / 4) cs := by simpa using hb
+        rcases hb2 with rfl | rfl | hb2
         · exact h6 _ (by simp [hc])
         · simpa [Block.admitted] using hn
+        · exact h6 _ (by simp [hc, tailOf_mem hb2])
       · exact h6 _ (by simp [hb])
     · exact h6 _ (by simp [hb])
 

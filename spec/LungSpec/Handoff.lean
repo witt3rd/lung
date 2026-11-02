@@ -32,10 +32,11 @@ theorem rebase_admitted {t : Agent} {note : Payload} (hn : note.size ≤ t.admit
     simp only [Agent.rebase, hc] at hb ⊢
     rcases List.mem_append.mp hb with hb | hb
     · rcases List.mem_append.mp hb with hb | hb
-      · have hb2 : b = c ∨ b = Block.user t.parent note := by simpa using hb
-        rcases hb2 with hb2 | hb2
+      · have hb2 : b = c ∨ b = Block.user t.parent note ∨ b ∈ tailOf (t.limit / 4) cs := by simpa using hb
+        rcases hb2 with hb2 | hb2 | hb2
         · subst hb2; exact h b (by simp [hc])
         · subst hb2; simpa [Block.admitted] using hn
+        · exact h b (by simp [hc, tailOf_mem hb2])
       · exact h b (by simp [hb])
     · exact h b (by simp [hb])
 

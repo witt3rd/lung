@@ -75,8 +75,8 @@ def parseCache (resp : String) : Option (Nat × Nat) := do
 def cap : Nat := 8
 def nActors : Nat := 5
 
-def initRt (limit : Nat) : Lung.Rt Beh :=
-  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000 4000 limit), .sink none],
+def initRt (limit : Nat) (bySum : Bool) : Lung.Rt Beh :=
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init 20000 2000 4000 limit true bySum), .sink none],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none, cancel := Array.replicate nActors false }
 
@@ -86,8 +86,14 @@ def parseToolCall (text : String) : Option (String × Nat) :=
   | some ["TOOL", "read_file", path, page] => page.toNat?.map (path, ·)
   | _ => none
 
+/-- The note is capped at an eighth of the limit (the verbatim tail takes a quarter). -/
+def noteWords (limit : Nat) : Nat := limit / 8 * 3 / 5
+
+def summaryPrompt (limit : Nat) : String :=
+  s!"Keep it under {noteWords limit} words. Summarize the conversation so far for someone who will continue it without seeing it: the task, facts and results established, decisions made, and what remains. Neutral, factual, plain text, no TOOL line."
+
 def handoffPrompt (limit : Nat) : String :=
-  s!"Keep it under {limit / 4 * 3 / 5} words. Your context is nearly full and will be replaced. Write a handoff note to your future self: the task, what you have learned or done so far (keep key facts, names, numbers and file contents you still need), and what to do next. Plain text, no TOOL line."
+  s!"Keep it under {noteWords limit} words. Your context is nearly full and will be replaced. Write a handoff note to your future self: the task, what you have learned or done so far (keep key facts, names, numbers and file contents you still need), and what to do next. Plain text, no TOOL line."
 
 def toolPreamble : String :=
   "You may read files. To read page N (0-based) of a file, reply with exactly one line: TOOL read_file PATH N . " ++
@@ -100,13 +106,13 @@ def report (rt : Lung.Rt Beh) (store : Array String) : IO UInt32 :=
   | _ => do IO.eprintln "no report received"; return 1
 
 /-- Rebuild the world from a journal alone (crash recovery). -/
-def recover (limit : Nat) (path : String) : IO UInt32 := do
+def recover (limit : Nat) (bySum : Bool) (path : String) : IO UInt32 := do
   let loaded ← Lung.loadJournal path
   if loaded.tornBytes > 0 then
     IO.eprintln s!"[recover] ignoring a torn tail of {loaded.tornBytes} bytes"
   let entries := loaded.entries
   let mut store : Array String := #[]
-  let mut rt := initRt limit
+  let mut rt := initRt limit bySum
   let mut n := 0
   for e in entries do
     match e with
@@ -121,9 +127,9 @@ def recover (limit : Nat) (path : String) : IO UInt32 := do
   report rt store
 
 /-- Rebuild store and runtime from a journal's entries. -/
-def rebuild (limit : Nat) (entries : Array Lung.Entry) : IO (Array String × Lung.Rt Beh) := do
+def rebuild (limit : Nat) (bySum : Bool) (entries : Array Lung.Entry) : IO (Array String × Lung.Rt Beh) := do
   let mut store : Array String := #[]
-  let mut rt := initRt limit
+  let mut rt := initRt limit bySum
   for e in entries do
     match e with
     | .put h t =>
@@ -170,6 +176,7 @@ def toolDemo (file : String) : IO UInt32 := do
 
 def main (args : List String) : IO UInt32 := do
   let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
+  let bySum := (← IO.getEnv "LUNG_COMPACT") == some "summary"   -- compaction strategy: summary | handoff (default)
   if args.head? == some "--redact" then
     IO.println (Lung.redactText (args.getD 1 ""))
     return 0
@@ -178,7 +185,7 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "--intake" then
     return ← admitDemo (args.getD 1 "") ((args.getD 2 "2000").toNat!)
   if args.head? == some "--replay" then
-    return ← recover limit (args.getD 1 "lung.journal")
+    return ← recover limit bySum (args.getD 1 "lung.journal")
   let recovering := args.head? == some "--recover"
   let prompt := args.headD "Reply with exactly one word: pong."
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
@@ -196,7 +203,7 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"[recover] dropping a torn tail of {loaded.tornBytes} bytes"
           Lung.journalTruncate jpath loaded.goodBytes.toUInt64
         chain.set loaded.chain
-        let (st, r) ← rebuild limit loaded.entries
+        let (st, r) ← rebuild limit bySum loaded.entries
         pure (some (st, r))
     else do IO.FS.writeFile jpath ""; pure none
   let store ← IO.mkRef ((recovered.map (·.1)).getD #[])
@@ -206,7 +213,7 @@ def main (args : List String) : IO UInt32 := do
     let s := Lung.redactText s0   -- the one door into the store and the journal
     let h ← store.modifyGet fun a => (a.size, a.push s)
     log (.put h s); pure (.ref h (estimateTokens s))
-  let mut rt := (recovered.map (·.2)).getD (initRt limit)
+  let mut rt := (recovered.map (·.2)).getD (initRt limit bySum)
   let exec (x : Action) (rt : Lung.Rt Beh) : IO (Lung.Rt Beh) := do
     if let .inject a e := x then
       if let some why := LungSpec.injectOutcome topo cap (rt.abs default) a e then
@@ -291,8 +298,8 @@ def main (args : List String) : IO UInt32 := do
           | .elided true => ("user", "[earlier input elided to save context; the full text is in the journal]")
           | .elided false => ("assistant", "[earlier reply elided to save context]")
         -- decision 0004: a handoff request appends the instruction (not part of the agent's context)
-        let msgs := if req.handoff then msgs0.push ("user", handoffPrompt limit) else msgs0
-        if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a handoff note"
+        let msgs := if req.handoff then msgs0.push ("user", if req.summary then summaryPrompt limit else handoffPrompt limit) else msgs0
+        if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
         -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
         if req.delayMs > 0 then
           let j ← IO.rand 80 120
@@ -313,7 +320,7 @@ def main (args : List String) : IO UInt32 := do
               pure (.failed ⟨.output, none⟩)
             | .ok (text0, cost) => do
               -- a handoff note is capped so it is admitted (size <= admitCap tokens)
-              let text := if req.handoff then (text0.take (min 11997 (3 * (limit / 4) - 3))).toString else text0
+              let text := if req.handoff then (text0.take (min 11997 (3 * (limit / 8) - 3))).toString else text0
               if let some (pt, ct) := parseCache body then
                 IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"
               -- tool turn (decision 0003): the result is steered into the agent's pending buffer *before*
