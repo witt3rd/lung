@@ -150,3 +150,14 @@ Compaction ruled: **self handoff** (decision 0004), not a summarizer. Done in th
 decision, the summarizer shrink ladder, partial-summary rejection and background pre-compute. Still to do:
 wire the trigger and the handoff call into the loop (replaces the `overflow` refusal when elision is stuck),
 hysteresis on the high-water mark.
+Done: self handoff wired (decision 0004). `Agent.issue` asks for a handoff request (`LlmReq.handoff`) past the
+high-water mark (3/4 of the limit; the headroom holds the instruction and the note); `agentStepH`
+(Handoff.lean) is the runtime's step: the reply to a handoff request rebases the context onto
+`[commission, note]` with the epoch bumped. Proved: `stepH_wf`, `handoffReply_epoch` (always a visible
+break), `handoff_spends` (repeated handoffs are bounded by the budget). Live (limit 700, one tool read): the
+request after the handoff has 2 blocks at epoch 1 and the answer is correct; replay reproduces it.
+Findings: (1) the note is truncated to a quarter of the limit, so a too-small limit loses detail; (2) a model
+reply with `content: null` is a hard `output` failure (seen once; should be treated as empty text and retried);
+(3) `ctx_kept` describes ordinary steps; a rebase is the one replacement of the context, the journal keeps the rest.
+Not yet proved: hysteresis; that the rebase never splits a call from its result (handoff happens at a turn
+boundary, and a result is steered in before the next request).

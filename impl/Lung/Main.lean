@@ -22,7 +22,7 @@ inductive Beh where
 
 def step (b : Beh) (ev : Event) : Beh × List Effect :=
   match b with
-  | .agent a => let r := agentStep (fun _ => false) a ev; (.agent r.1, r.2)
+  | .agent a => let r := agentStepH (fun _ => false) a ev; (.agent r.1, r.2)
   | .sink _ =>
     match ev with
     | .deliver e => (.sink (some e.payload), [])
@@ -85,6 +85,9 @@ def parseToolCall (text : String) : Option (String × Nat) :=
   match (text.trimAscii.toString.splitOn "\n").head?.map (fun l => l.trimAscii.toString.splitOn " ") with
   | some ["TOOL", "read_file", path, page] => page.toNat?.map (path, ·)
   | _ => none
+
+def handoffPrompt (limit : Nat) : String :=
+  s!"Keep it under {limit / 4 * 3 / 5} words. Your context is nearly full and will be replaced. Write a handoff note to your future self: the task, what you have learned or done so far (keep key facts, names, numbers and file contents you still need), and what to do next. Plain text, no TOOL line."
 
 def toolPreamble : String :=
   "You may read files. To read page N (0-based) of a file, reply with exactly one line: TOOL read_file PATH N . " ++
@@ -280,13 +283,16 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"[agent {a}] request does not fit the prompt limit even after elision; not sent (overflow)"
           rt ← exec (.complete a (.failed ⟨.overflow, none⟩)) rt
           continue
-        let msgs : Array (String × String) := req.context.toArray.map fun
+        let msgs0 : Array (String × String) := req.context.toArray.map fun
           | .user _ (.ref h _) => ("user", st[h]!)
           | .user _ (.failure k) => ("user", s!"[{repr k}]")
           | .assistant (.ref h _) => ("assistant", st[h]!)
           | .assistant (.failure k) => ("assistant", s!"[{repr k}]")
           | .elided true => ("user", "[earlier input elided to save context; the full text is in the journal]")
           | .elided false => ("assistant", "[earlier reply elided to save context]")
+        -- decision 0004: a handoff request appends the instruction (not part of the agent's context)
+        let msgs := if req.handoff then msgs0.push ("user", handoffPrompt limit) else msgs0
+        if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a handoff note"
         -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
         if req.delayMs > 0 then
           let j ← IO.rand 80 120
@@ -305,12 +311,14 @@ def main (args : List String) : IO UInt32 := do
             | .error e =>
               IO.eprintln s!"[agent {a}] bad reply: {e}"
               pure (.failed ⟨.output, none⟩)
-            | .ok (text, cost) => do
+            | .ok (text0, cost) => do
+              -- a handoff note is capped so it is admitted (size <= admitCap tokens)
+              let text := if req.handoff then (text0.take (min 11997 (3 * (limit / 4) - 3))).toString else text0
               if let some (pt, ct) := parseCache body then
                 IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"
               -- tool turn (decision 0003): the result is steered into the agent's pending buffer *before*
               -- the reply is applied, so the context grows append-only: assistant(call), then result.
-              if toolsOn then
+              if toolsOn && !req.handoff then
                 match parseToolCall text with
                 | none => pure ()
                 | some (path, page) => do

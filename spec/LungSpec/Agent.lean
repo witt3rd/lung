@@ -46,7 +46,7 @@ structure Agent where
 def maxAttempts : Nat := 3
 
 def Agent.init (budget reserve admitCap limit : Nat) (grace : Bool := true) : Agent :=
-  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0, 0⟩, admitCap, limit, [], 0, false, [], []⟩
+  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0, 0, false⟩, admitCap, limit, [], 0, false, [], []⟩
 
 /-- A call is allowed while budget remains or the grace call is unspent. -/
 def Agent.canCall (s : Agent) : Bool := decide (0 < s.budget) || s.grace
@@ -138,7 +138,9 @@ to send it**, completing it as an `overflow` failure (`issue_fits_or_stuck` says
 could). A call at zero budget spends the grace call. -/
 def Agent.issue (s : Agent) : Agent × List Effect :=
   let f := s.fit
-  let r : LlmReq := ⟨f.ctx, f.isFinal, 0, f.epoch⟩
+  -- past the high-water mark (3/4 of the limit; the headroom holds the handoff instruction and note),
+  -- with more than a handoff's worth of blocks: ask for a handoff instead of a turn
+  let r : LlmReq := ⟨f.ctx, f.isFinal, 0, f.epoch, decide (f.limit * 3 / 4 < ctxSize f.ctx ∧ 2 < f.ctx.length ∧ f.isFinal = false)⟩
   ({ f with phase := .awaitLlm, grace := if 0 < f.budget then f.grace else false,
             attempts := maxAttempts, req := r },
    [.callLlm r])
@@ -185,6 +187,12 @@ def retryDelay (attemptIdx : Nat) (f : ProviderFailure) : Nat :=
   else match f.retryAfterMs with
     | some ms => min ms 10000
     | none => jexp attemptIdx
+
+/-- Rebase onto `[commission, handoff note]`. The note is a user-role block stamped with the parent. -/
+def Agent.rebase (s : Agent) (note : Payload) : Agent :=
+  match s.ctx with
+  | [] => s
+  | c :: _ => { s with ctx := [c, .user s.parent note], epoch := s.epoch + 1 }
 
 /-- `continues x` : does reply `x` ask for another model call (e.g. a tool round-trip)?
 
@@ -655,12 +663,6 @@ theorem deliver_accounted (e : Envelope) :
 
 Compaction is a handoff the agent wrote itself: the new context is the commission and the agent's own
 note, and the epoch is bumped (the explicit cache break). The old blocks stay in the journal. -/
-
-/-- Rebase onto `[commission, handoff note]`. The note is a user-role block stamped with the parent. -/
-def Agent.rebase (s : Agent) (note : Payload) : Agent :=
-  match s.ctx with
-  | [] => s
-  | c :: _ => { s with ctx := [c, .user s.parent note], epoch := s.epoch + 1 }
 
 theorem rebase_epoch {s : Agent} {note : Payload} (h : s.ctx ≠ []) : s.epoch < (s.rebase note).epoch := by
   cases hc : s.ctx with
