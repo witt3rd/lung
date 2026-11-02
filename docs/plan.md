@@ -136,3 +136,8 @@ exists in the driver yet (the first one, write_file, will go through `begin` + a
 Done: cost-weighted budget (`impl/Lung/Cost.lean`): uncached prompt 1, cached 1/10, completion 4;
 `cost_cached_mono` (more cache never costs more); the spec still charges `max 1 cost`, so termination is
 unchanged. Live (no cache hit on these short prompts, so the weighting is exercised only by the output term).
+Done: redaction (`spec/LungSpec/Redact.lean`, `impl/Lung/Redact.lean`): replaces never drops
+(`redact_length`), no secret survives (`redact_clean`), idempotent (`redact_idempotent`), non-secrets untouched.
+Applied at `put`, the single door into the store and journal (prompt, tool results, replies). The detector is a
+word-level heuristic (`sk-`, `ghp_`, `AKIA`, `xox`, `eyJ`, length >= 20): it can miss a secret that does not look
+like one, and over-redacts; it is listed in the trust boundary as an assumption.

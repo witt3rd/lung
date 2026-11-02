@@ -3,6 +3,7 @@ import Lung.JournalIO
 import Lung.Durable
 import Lung.Admission
 import Lung.Cost
+import Lung.Redact
 import Lung.ToolRead
 import Lung.Http
 import Lean.Data.Json
@@ -166,6 +167,9 @@ def toolDemo (file : String) : IO UInt32 := do
 
 def main (args : List String) : IO UInt32 := do
   let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
+  if args.head? == some "--redact" then
+    IO.println (Lung.redactText (args.getD 1 ""))
+    return 0
   if args.head? == some "--tool" then
     return ← toolDemo (args.getD 1 "")
   if args.head? == some "--intake" then
@@ -195,7 +199,8 @@ def main (args : List String) : IO UInt32 := do
   let store ← IO.mkRef ((recovered.map (·.1)).getD #[])
   -- write-ahead: record, then apply
   let log (e : Lung.Entry) : IO Unit := Lung.appendEntry jpath chain e
-  let put (s : String) : IO Payload := do
+  let put (s0 : String) : IO Payload := do
+    let s := Lung.redactText s0   -- the one door into the store and the journal
     let h ← store.modifyGet fun a => (a.size, a.push s)
     log (.put h s); pure (.ref h (estimateTokens s))
   let mut rt := (recovered.map (·.2)).getD (initRt limit)

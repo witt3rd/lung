@@ -17,3 +17,6 @@ Everything the proofs *assume* and do not prove. Changes are spec-level (locked,
 | Lean runtime / compiler / kernel | toolchain | Sound; extraction preserves semantics. | `leanchecker` replay in Tier 2. |
 
 (Resolved: payloads are now `ref handle | status code`; the spaces are disjoint by construction.)
+
+- **Redaction detector** (`Lung.secretWord`): the spec proves redaction is total, idempotent and replacing,
+  but not that the heuristic recognises every secret. A credential that does not look like one passes.

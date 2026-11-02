@@ -8,4 +8,5 @@ import LungSpec.Recovery
 import LungSpec.Schedule
 import LungSpec.Admission
 import LungSpec.Tools
+import LungSpec.Redact
 import LungSpec.Context
