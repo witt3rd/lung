@@ -134,6 +134,7 @@ structure Journal where
   raw   : LogBackend
   chain : IO.Ref String
   count : IO.Ref Nat
+  signPath : Option String := none     -- the journal's path when its head is signed after every append (the signer is another port: HMAC key, `Lung.Sign`)
 
 private def dropChain (j : Json) : Json :=
   match j with
@@ -146,10 +147,11 @@ def sealRecord (prev : String) (e : Entry) : String × String :=
   ((body.setObjVal! "c" (Json.str c)).compress, c)
 
 /-- Open a journal over a backend: drop a torn tail, verify the whole chain (fail closed), return what it holds. -/
-def Journal.open (raw : LogBackend) : IO (Journal × Array Entry) := do
+def Journal.open (raw : LogBackend) (signPath : Option String := none) : IO (Journal × Array Entry) := do
   raw.repair
   let mut chain := Lung.genesis
   let mut out : Array Entry := #[]
+  let mut heads : Array String := #[]
   let mut i := 0
   for l in ← raw.lines do
     i := i + 1
@@ -166,7 +168,14 @@ def Journal.open (raw : LogBackend) : IO (Journal × Array Entry) := do
     | .ok e => out := out.push e
     | .error err => throw (IO.userError s!"journal: bad record {i} ({err})")
     chain := c
-  pure ({ raw, chain := ← IO.mkRef chain, count := ← IO.mkRef out.size }, out)
+    heads := heads.push c
+  -- the signature must match the chain: a journal rewritten or cut back is refused (fails closed)
+  if let some sp := signPath then
+    match ← Lung.Sign.verify sp Lung.genesis heads with
+    | .unsigned =>
+      if (← IO.getEnv "LUNG_REQUIRE_SIG").isSome && out.size > 0 then throw (IO.userError "journal has no signature and LUNG_REQUIRE_SIG is set")
+    | .signed at_ tail => IO.eprintln s!"[journal] signature ok (signed at record {at_}{if tail > 0 then s!", {tail} unsigned record(s) follow" else ""})"
+  pure ({ raw, chain := ← IO.mkRef chain, count := ← IO.mkRef out.size, signPath }, out)
 
 /-- Append a record durably and advance the head. Returns when the backend has acknowledged. -/
 def Journal.append (j : Journal) (e : Entry) : IO Unit := do
@@ -174,6 +183,7 @@ def Journal.append (j : Journal) (e : Entry) : IO Unit := do
   j.raw.append line
   j.chain.set c
   j.count.modify (· + 1)
+  if let some sp := j.signPath then Lung.Sign.sign sp (← j.count.get) c      -- the head is signed after every append
 
 def Journal.head (j : Journal) : IO String := j.chain.get
 

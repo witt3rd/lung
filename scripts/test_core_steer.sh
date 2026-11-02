@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline test (mock model, 1.5 s latency) of steering in `lung-core` (decision 0007): a message dropped in the agent's inbox while a
+# Offline test (mock model, 1.5 s latency) of steering in `lung-agent` (decision 0007): a message dropped in the agent's inbox while a
 # model call is in flight is buffered (never lost) and reaches the NEXT model call; the same id sent twice is one message; and a crash
 # between recording the steer and acknowledging it does not deliver it a second time after recovery (exactly once over an
 # at-least-once inbox).
@@ -16,7 +16,7 @@ calls() { if [ -f "$T/mock.log" ]; then wc -l < "$T/mock.log"; else echo 0; fi; 
 
 # A: a steer (sent twice under one id) arrives while the first call is in flight
 (sleep 0.5; drop steer1 "also say hello"; drop steer1 "also say hello") &
-env_ LUNG_JOURNAL="$T/ja" timeout 60 .lake/build/bin/lung-core "Compute." > "$T/out" 2>&1 || fail "A: the run failed"
+env_ LUNG_JOURNAL="$T/ja" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out" 2>&1 || fail "A: the run failed"
 grep -q "\[steer\] steer1" "$T/out" || fail "A: the steer was not read"
 [ "$(grep -c '\[steer\]' "$T/out")" = 1 ] || fail "A: the same id was delivered more than once"
 grep -q "LLM call -> mock (4 blocks)" "$T/out" || fail "A: the next request must carry the steer (prompt, call turn, steer, result = 4 blocks)"
@@ -27,10 +27,10 @@ grep -q "report from agent: done" "$T/out" || fail "A: no final report"
 # B: die right after the steer event is journaled (before it is acknowledged); recovery must not deliver it again
 rm -rf "$T/inbox" "$T/mock.log"
 (sleep 0.5; drop steer2 "a second steer") &
-env_ LUNG_JOURNAL="$T/jb" LUNG_CRASH_AFTER=2 timeout 60 .lake/build/bin/lung-core "Compute." > "$T/out" 2>&1 && fail "B: the simulated crash did not happen"
+env_ LUNG_JOURNAL="$T/jb" LUNG_CRASH_AFTER=2 timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out" 2>&1 && fail "B: the simulated crash did not happen"
 [ -f "$T/inbox/steer2.msg" ] || fail "B: the item should still be in the inbox (the crash came before the acknowledgement)"
 [ "$(grep -c '"src":"steer2"' "$T/jb")" = 1 ] || fail "B: the steer event was not journaled with its id"
-env_ timeout 60 .lake/build/bin/lung-core --recover "$T/jb" > "$T/out2" 2>&1 || fail "B: recovery failed"
+env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jb" > "$T/out2" 2>&1 || fail "B: recovery failed"
 grep -q "\[steer\]" "$T/out2" && fail "B: recovery delivered the steer a second time"
 [ ! -f "$T/inbox/steer2.msg" ] || fail "B: recovery left the recorded item in the inbox"
 [ "$(grep -c '"src":"steer2"' "$T/jb")" = 1 ] || fail "B: the steer was recorded twice"

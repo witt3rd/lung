@@ -95,4 +95,18 @@ def render (agents : Array System.FilePath) (skills : Array Skill) : IO String :
       out := out ++ s!"- {s.name}: {s.description}\n  location: {s.mount}/SKILL.md\n"
   pure out
 
+
+/-- The instructions an agent starts with, stacked in the system text: the AGENTS.md files along the path tree (outermost first) and, when
+the agent works in a workspace, the skills found along it (the closest wins). `LUNG_ORIENT=0` turns it off. -/
+def orientation (workdir : Option String) (withSkills : Bool) : IO String := do
+  if (← IO.getEnv "LUNG_ORIENT") == some "0" then return ""
+  let mut agents : Array System.FilePath := #[]
+  if let some w := workdir then agents ← agentsFiles w
+  for f in ((← IO.getEnv "LUNG_ORIENT_FILES").getD "").splitOn ":" do
+    if !f.isEmpty && (← System.FilePath.pathExists f) && !agents.contains f then agents := agents.push f
+  let skills ← match workdir with
+    | some w => if withSkills then discoverSkills w else pure #[]
+    | none => pure #[]
+  render agents skills
+
 end Lung.Instructions

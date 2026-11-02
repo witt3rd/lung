@@ -18,7 +18,7 @@ run() {   # $1 = scripted replies (JSON list), $2 = output file
   sleep 1
   LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$T/chief" LUNG_LEDGER="file:$T/ledger" LUNG_STEWARD_CMD="${LUNG_STEWARD_CMD:-$T/steward}" LUNG_VALIDATE_CMD="$T/validator" \
     LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
-    timeout 90 .lake/build/bin/lung-core "Work the ledger." > "$2" 2>&1 || true
+    timeout 90 .lake/build/bin/lung-agent "Work the ledger." > "$2" 2>&1 || true
   kill $srv 2>/dev/null || true
 }
 # 1 + 3: verified path for ask 1, the vague ask refused
@@ -31,7 +31,7 @@ grep -q "done and verified" "$T/ledger/out/1.log" || { echo "tier1: ledger note 
 run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":2}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":2}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":2}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":2,"question":"Which colour?","options":"red or blue","recommendation":"blue"}}]},"Ask 2 is held for the principal (key 1)."]' "$T/out2"
 grep -q "held for the principal (key 1)" "$T/out2" || { echo "tier1: the hold was not made" >&2; cat "$T/out2" >&2; exit 1; }
 [ -f "$T/ledger/decisions/2-1.md" ] || { echo "tier1: the decision was not posted to the ledger" >&2; exit 1; }
-LUNG_CHIEF_DIR="$T/chief" .lake/build/bin/lung-core resolve 1 "blue" >/dev/null
+LUNG_CHIEF_DIR="$T/chief" .lake/build/bin/lung-agent resolve 1 "blue" >/dev/null
 run '[{"tool_calls":[{"name":"list_items"}]},"Ask 2 was resolved: blue."]' "$T/out3"
 grep -q "decision 1 for #2 was resolved by the principal: blue" "$T/out3" || { echo "tier1: the resolution did not reach the chief" >&2; cat "$T/out3" >&2; exit 1; }
 # 5: a steward that dies without a report can be started again (bounded); a second start while it runs is refused
@@ -60,7 +60,7 @@ port=$((22000 + RANDOM % 1000))
 MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" '{"replies": [{"tool_calls":[{"name":"list_asks"}]}, "listed"]}' & srv=$!
 sleep 1
 PATH="$T/bin:$PATH" LUNG_ROLE=chief LUNG_CHIEF_DIR="$T/chief-gh" LUNG_LEDGER="gh:owner/repo#7" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" \
-  LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/jgh" LUNG_CALLS_PER_HOUR=1000 timeout 60 .lake/build/bin/lung-core "List." > "$T/out4" 2>&1 || true
+  LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/jgh" LUNG_CALLS_PER_HOUR=1000 timeout 60 .lake/build/bin/lung-agent "List." > "$T/out4" 2>&1 || true
 kill $srv 2>/dev/null || true
 grep -q "#42 \[not taken\] Fix the login" "$T/out4" && grep -q "Done when: logging" "$T/out4" && ! grep -q "#43" "$T/out4" \
   || { echo "tier1: the GitHub ledger did not parse the charter's sub-issues" >&2; cat "$T/out4" >&2; exit 1; }

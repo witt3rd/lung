@@ -110,7 +110,7 @@ default-deny (`no_rules_no_run`), last-match-wins (`verdict_last`), transcript `
 Wiring decided in `docs/decisions/0003-tools-as-actors.md`: tools are child actors, results are ordinary
 envelopes; `Agent` is unchanged. Next: a tool actor in the driver (one real typed tool, e.g. read-file with
 a page contract) and the settle-at-recovery rule for a tool actor.
-Done: `impl/Lung/ToolRead.lean` + `lung-agent --tool FILE`: read_file with a paging contract run through
+Done (retired 2026-11-02 with the text protocol; native tool calls replaced it): `impl/Lung/ToolRead.lean` + `lung-agent --tool FILE`: read_file with a paging contract run through
 the spec's `dispatch`; denied, unknown-tool and past-the-end calls have no effect (nothing is read unless
 the pure decision says ok). Open: the model-facing protocol (how a reply names a call; `continues` is still
 a stub, and needs payload content, so the tool actor parses it), the tool actor in the live loop, recovery
@@ -224,7 +224,7 @@ Done (S7-26, partly): the provider-error classification table is tested against 
 substrate emits, not captured wire traffic; capturing real responses into the table is still to do.
 
 ## S8 progress
-Done: mock-LLM swarm (`lung-agent --swarm N ROUNDS`, smoke-tested in Tier 1 at 20,000 agents). The real verified
+Done: mock-LLM swarm (`lung-sim --swarm N ROUNDS`, smoke-tested in Tier 1 at 20,000 agents). The real verified
 agent step, topology and scheduler against an instant mock model, all agents reporting to one steward:
 1,000,000 agents x 3 rounds = 3,000,000 model calls in 2.0 s (~1.5M calls/s, single thread), all finished;
 memory grows ~460-550 bytes per agent including each agent's context (about eight blocks after three rounds).
@@ -280,7 +280,7 @@ Done (spec, S4-12): `Gate.lean`, the parallel/exclusive gate. `gate` groups a tu
 `gate_flatten` (the batches in order are exactly the calls: nothing lost, repeated or reordered, so results can
 be returned in call order) and `gate_good` (an exclusive call is always alone in its batch). Not wired: the driver
 runs at most one tool call per reply.
-Done (S8, concurrency demo): `lung-agent --fleet N PROMPT` runs N real agents with their model calls all in
+Done (S8, concurrency demo): `lung-sim --fleet N PROMPT` runs N real agents with their model calls all in
 flight at once (one thread per call; completions applied as they arrive, through the same verified step).
 Live (deepseek-v4-flash via OpenRouter): 1 agent 1.1 s; 20 agents 3.9 s wall (sequential would be ~22 s); 100
 agents 20.8 s, all finished. The tail is the provider's (first reply at 0.7 s, last at 20.8 s). Caveats: no
@@ -332,7 +332,7 @@ a 60 s job stopped by the agent let the run finish in 4.5 s; replay agrees. The 
 Done (super-agent item 3, spec + routing function): `Ingress.lean`. A deterministic admission policy per source
 (ignore / explicit-only / candidate; `ignored_source_wakes_nobody`, `unadmitted_wakes_nobody`), thread subscriptions
 (many-to-many) with pass-through (`subscribed_never_routes_to_router`, `route_targets`), and subscriptions granted only by
-the subscriber's parent (`subscribe_needs_parent`, `subscribe_adds`). `lung-agent --ingress N` runs the spec's `route`
+the subscriber's parent (`subscribe_needs_parent`, `subscribe_adds`). `lung-sim --ingress N` runs the spec's `route`
 over N synthetic events (5 sources, 50 threads, 12 owned): 1,000,000 events routed in 39 ms; 73% dropped with no model
 and no wake, 6% passed straight to subscribers, 20% reached the router, so 80% of router decisions were avoided. The
 event mix is invented (it shows the mechanism, not a real workload). Not wired: no real event sources, and a delivered
@@ -340,14 +340,14 @@ event is not yet injected into an agent mailbox (the runtime-stamped sender for 
 Done (super-agent item 4, spec + demo): `Watchdog.lean`, a control loop outside the supervision tree driven by a paced tick
 (`ticks_paced`). `judge`: a worker that is running with no progress for `stallMs` is steered up to `maxNudges` times, then
 cancelled, then only escalated (`healthy_untouched`, `action_needs_stall`, `escalates_after_cancel`,
-`action_targets_observed`); its tool authority is empty (`watchdog_has_no_tools`). `lung-agent --watchdog N` (Tier 1):
+`action_targets_observed`); its tool authority is empty (`watchdog_has_no_tools`). `lung-sim --watchdog N` (Tier 1):
 1,000 mock agents, every fifth hung; the hung 200 were each steered twice then cancelled and ended `interrupted`, the 800
 healthy ones untouched (virtual clock). Not wired: no real clock event in the driver (the tick is simulated), and progress
 is approximated by context length; a real watchdog actor with a model to judge "drift" is the next step.
 Done (super-agent item 5, spec + demo): `Speculation.lean`. A speculative run uses only reversible effects
 (`spec_never_irreversible`), is paid from a separate budget that is never overdrawn (`spec_never_overdrawn`,
 `spec_admit_within_budget`), and discarding it restores the world exactly (`discard_restores`,
-`discarded_leaves_no_trace`). `lung-agent --speculate N` (Tier 1) runs the real functions over 900 runs: 200 delivered, 400
+`discarded_leaves_no_trace`). `lung-sim --speculate N` (Tier 1) runs the real functions over 900 runs: 200 delivered, 400
 discarded with the world unchanged, 300 refused for budget, 100 irreversible attempts refused, 0 violations. Limitation: `Rev`
 demands an exact inverse for every state, which counters and toggles have but a file write does not; real speculative tools
 must be expressed as writes into a scratch area the discard removes. Not wired into a live agent (needs speculative workers

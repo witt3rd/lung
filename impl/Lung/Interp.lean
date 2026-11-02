@@ -8,6 +8,7 @@ import Lung.Jnl
 import Lung.InboxPort
 import Lung.Verifier
 import Lung.Ports
+import Lung.Models
 /-! # The interpreter (decision 0007, migration step 3)
 
 The whole driver, as it ought to be: run the proved machine (`LungSpec.System.turnCore`'s step) and answer its effects with
@@ -37,6 +38,16 @@ def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) : Profi
   kids := []
   gateRounds := gateRounds
 
+/-- What a run measured (cache coherence, model drift). -/
+structure Stats where
+  calls : Nat := 0
+  prompt : Nat := 0
+  cached : Nat := 0
+  drift : Nat := 0
+  breaks : Nat := 0
+  prevCtx : List Block := []
+  prevEpoch : Nat := 0
+
 structure Env where
   store   : IO.Ref (Array String)              -- every text, out of line; handle 0 is the system text
   calls   : IO.Ref (Array Lung.Native.Call)    -- the provider's calls, by the machine's call id
@@ -53,6 +64,7 @@ structure Env where
   journal : Option Lung.Jnl.Journal := none     -- every input event and every stored text is recorded here first
   crashAfter : Option Nat := none               -- test hook: die right after the n-th persisted event, before its effects
   persisted : IO.Ref Nat
+  stats : IO.Ref Stats
   inbox : Option Lung.InboxPort.Backend := none   -- where the commissioner (or anyone) steers this agent
   seen : IO.Ref (List String)                      -- inbox ids already recorded in the journal
   gate : Option Lung.Verifier.Cfg := none                    -- the verifier's checks (the policy around them is the machine's)
@@ -76,8 +88,19 @@ def excerpt (e : Env) (out : String) : IO String := do
   pure ((out.take half).toString ++ s!"\n[... {out.length - 2 * half} characters omitted; the full text ({out.length} characters) is saved at {path}: read(path, offset=..) pages it ...]\n" ++ (out.drop (out.length - half)).toString)
 
 /-- One model call. A transport or provider failure is classified, never thrown. -/
-def callModel (e : Env) (req : LlmReq) : IO SEvent := do
+def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
   let st ← e.store.get
+  -- cache coherence (decision 0002): each request must extend the previous one, or carry a higher epoch
+  let sx ← e.stats.get
+  let extends_ := sx.prevCtx.isPrefixOf req.context
+  IO.eprintln s!"[core] request: {req.context.length} blocks, ~{ctxSize req.context} tokens (window {e.lim.window}), epoch {req.epoch}, extends previous: {extends_}"
+  if !extends_ && !(req.epoch > sx.prevEpoch) && sx.prevCtx.length > 0 then
+    IO.eprintln "[core] SPEC VIOLATION: silent cache break"
+  e.stats.modify fun x => { x with prevCtx := req.context, prevEpoch := req.epoch, breaks := x.breaks + (if req.epoch > sx.prevEpoch then 1 else 0) }
+  -- the spec's `issue_request_fits_or_stuck`: elision did all it could and it still does not fit: not sent
+  if ctxSize req.context > e.lim.window then
+    IO.eprintln "[core] request does not fit the prompt limit even after elision; not sent (overflow)"
+    return [.llmFailed ⟨.overflow, none⟩]
   if req.delayMs > 0 then
     let j ← IO.rand 80 120
     IO.sleep (min (req.delayMs * j / 100) (max req.delayMs 120000)).toUInt32
@@ -93,11 +116,18 @@ def callModel (e : Env) (req : LlmReq) : IO SEvent := do
   | .error err =>
     let (f, msg) := Lung.classifyError (toString err)
     IO.eprintln s!"[core] provider failure ({repr f.cls}): {msg}"
-    pure (.llmFailed f)
+    pure [.llmFailed f]
   | .ok resp =>
     match Lung.Native.parseReply resp with
-    | .error err => IO.eprintln s!"[core] bad reply: {err}"; pure (.llmFailed ⟨.output, none⟩)
+    | .error err => IO.eprintln s!"[core] bad reply: {err}"; pure [.llmFailed ⟨.output, none⟩]
     | .ok r =>
+      if let some served := Lung.Native.servedModel resp then
+        unless Lung.Models.sameModel e.model served do
+          e.stats.modify fun x => { x with drift := x.drift + 1 }
+          IO.eprintln s!"[drift] configured {e.model}, the provider served {served}"
+      if let some (pt, ct) := Lung.Llm.parseCache resp then
+        IO.eprintln s!"[core] usage: prompt {pt} tokens, cached {ct}"
+        e.stats.modify fun x => { x with calls := x.calls + 1, prompt := x.prompt + pt, cached := x.cached + ct }
       let text := if req.handoff then (r.content.take (3 * (e.lim.window / 8) - 3)).toString else r.content
       let cutOff := Lung.Native.finishReason resp == some "length" && !req.handoff && !req.final
       let native := if req.handoff || req.final then #[] else r.calls
@@ -115,7 +145,14 @@ def callModel (e : Env) (req : LlmReq) : IO SEvent := do
           | _, _ => pure 0
         cs := cs ++ [⟨base + i, match idx? with | some idx => idx + 1 | none => 0, args⟩]
       let payload ← put e (if native.isEmpty then text else Lung.Native.encodeAssistant text native)
-      pure (.llmReply payload r.cost cs cutOff)
+      let reply : SEvent := .llmReply payload r.cost cs cutOff
+      if cutOff then
+        -- a reply the provider cut off is never a finish: the agent is told, as a steer ahead of the reply, and carries on
+        IO.eprintln s!"[core] the provider cut the reply off (finish_reason length): {r.calls.size} tool call(s) in it are not run"
+        match ← put e "[your last reply was cut off by the provider's output limit, so no tool call in it was run. Continue in smaller steps.]" with
+        | .ref h n => pure [.deliver .owner ⟨1, .ref h n⟩, reply]
+        | .failure _ => pure [reply]
+      else pure [reply]
 
 /-- The verifier handler: ask the port whether this finish may stand; a refusal's feedback is stored for the agent to read. -/
 def runGate (e : Env) (reply : Payload) : IO SEvent := do
@@ -182,7 +219,8 @@ def poll (e : Env) : IO (List (SEvent × Option String)) := do
 /-- Run the host loop to quiescence. All ordering is `hostStep` (proved: the record comes first, the inbox item is acknowledged right
 after it, a steer goes ahead of what is queued); this function performs the actions it returns, in order, and nothing else. -/
 partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option String)) : IO Turn := do
-  let fresh ← poll e
+  -- an agent not yet commissioned has nothing to be steered about: its first event is the commission
+  let fresh ← (if h.turn.agent.phase == .idle && !h.queue.isEmpty then pure [] else poll e)
   match hostStep p h fresh with
   | none => pure h.turn
   | some (h', acts) =>
@@ -196,7 +234,7 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
           IO.eprintln s!"[crash] simulated process death after recording event {n}, before its effects"
           IO.Process.exit 9
       | .ack id => if let some ib := e.inbox then ib.ack id
-      | .callLlm req => produced := produced ++ [(← callModel e req, none)]
+      | .callLlm req => produced := produced ++ (← callModel e req).map (·, none)
       | .runTools b => produced := produced ++ (← runBatch e b).map (·, none)
       | .gate reply => produced := produced ++ [(← runGate e reply, none)]
       | .report (.ref h0 _) =>

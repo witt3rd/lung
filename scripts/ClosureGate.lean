@@ -52,7 +52,7 @@ def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   -- `--module M` selects the binary's root module (default Lung.Main); `--baseline F` its ratchet file
   let arg (k : String) (d : String) : String := match args.dropWhile (· != k) with | _ :: v :: _ => v | _ => d
-  let modName := (arg "--module" "Lung.Main").toName
+  let modName := (arg "--module" "Lung.CoreMain").toName
   let baseFile := arg "--baseline" "scripts/closure-baseline.txt"
   let env ← importModules #[{ module := `LungSpec }, { module := `Lung }, { module := modName }] {}
   let refined ← readLines "scripts/closure-refined.txt"

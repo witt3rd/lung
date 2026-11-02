@@ -13,7 +13,7 @@ if [ -n "$bad" ]; then
 fi
 
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
-lake build Lung LungSpec lung-agent lung-core skeleton
+lake build Lung LungSpec lung-agent lung-sim skeleton
 
 # 2b. The obligation ledger (decision 0007): named theorems exist; proved may only rise, open may only fall. Renders docs/proof-ledger.md.
 lake env lean --run scripts/LedgerGate.lean
@@ -22,16 +22,15 @@ printf 'proved 9999\nopen 0\n' > /tmp/lung-ledger-impossible.txt
 if lake env lean --run scripts/LedgerGate.lean --baseline /tmp/lung-ledger-impossible.txt >/dev/null 2>&1; then echo "tier1: the ledger gate cannot fail" >&2; exit 1; fi
 
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
-.lake/build/bin/lung-agent --selftest
-.lake/build/bin/lung-core --selftest     # the journal port's conformance suite, on every backend, and on two broken ones it must reject
+.lake/build/bin/lung-agent --selftest     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding
 
 # 4. Scale smoke: 20,000 real agents against a mock LLM must all finish.
-.lake/build/bin/lung-agent --swarm 20000 3
+.lake/build/bin/lung-sim --swarm 20000 3
 
 # 5. Behavioural smoke of the fleet pieces: the watchdog ends hung agents, ingress routing is total.
-.lake/build/bin/lung-agent --watchdog 1000
-.lake/build/bin/lung-agent --ingress 100000
-.lake/build/bin/lung-agent --speculate 900
+.lake/build/bin/lung-sim --watchdog 1000
+.lake/build/bin/lung-sim --ingress 100000
+.lake/build/bin/lung-sim --speculate 900
 
 # 6. "A crew member cannot start crew": a process at fleet depth >= 2 refuses steward mode (chief 0, steward 1, crew 2) (no recursion, whatever its
 #    environment says). A recursive steward once created hundreds of worktrees before this guard existed.
@@ -58,7 +57,6 @@ scripts/test_overflow.sh
 scripts/test_stream.sh
 
 # 10. The chief (mock model, file and gh-shim ledgers, stub members): verified path, keyed hold, refusal of a vague ask.
-scripts/test_chief.sh
 scripts/test_core.sh
 scripts/test_core_recover.sh
 scripts/test_core_steer.sh

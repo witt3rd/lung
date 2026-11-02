@@ -31,8 +31,8 @@ five other harnesses.
 
 ## Try it
 `doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "prompt"`
-(default model: `claude-sonnet-5.5` via Copilot, else `deepseek/deepseek-v4.1-flash-1017` via OpenRouter; env knobs: `LUNG_PYTHON=1` `LUNG_WORKDIR` `LUNG_VERIFY` `LUNG_BUDGET` (the self-hosting toolset), `LUNG_PROVIDER=github-copilot` (after `lung-agent auth login` or `auth import-pi`), `LUNG_MODEL`, `LUNG_TOOLS`, `LUNG_COMPACT`, `LUNG_JOURNAL`, `LUNG_CANCEL`, `LUNG_CRASH`, `LUNG_JAIL_PROTECT` (colon-separated paths inside the workspace that the jail mounts read-only), `LUNG_REQUIRE_CHANGE`);
-`--replay FILE`, `--recover FILE`, `--fleet N`, `--swarm N`, `--selftest`.
+
+`lung-agent` is the interpreter over the proved machine (decision 0007): one agent core, a role is a profile (`LUNG_ROLE=chief|steward`, else a solo coder with the `python` tool). Default model: `claude-sonnet-5.5` via Copilot, else `deepseek/deepseek-v4.1-flash-1017` via OpenRouter. Knobs: `LUNG_PROVIDER=github-copilot` (after `lung-agent auth login` or `auth import-pi`), `LUNG_MODEL[_CHIEF|_STEWARD|_CREW|_VALIDATOR]`, `LUNG_WORKDIR`, `LUNG_VERIFY` / `LUNG_REQUIRE_PATTERN` / `LUNG_REQUIRE_CHANGE` / `LUNG_VERIFY_ROUNDS` (the finish gate), `LUNG_INBOX` (steering), `LUNG_BUDGET`, `LUNG_JOURNAL`. Subcommands: `models`, `limits`, `verify-journal FILE`, `--recover FILE`, `resolve KEY "answer"`, `grant PROJECT REQUEST merge`, `auth`, `--selftest`. `lung-sim` runs the scale and fleet simulations of the verified runtime (`--swarm N ROUNDS`, `--watchdog N`, `--ingress N`, `--speculate N`, `--fleet N PROMPT`).
 
 `scripts/task` runs lung's own agent on a task in a Worktrunk worktree; see `docs/worktrees.md`.
 

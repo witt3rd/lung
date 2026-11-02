@@ -82,3 +82,8 @@ interpreter's polling and ack sequencing (`Interp.poll`, the `src` handling in `
 `Lung.Verifier` with a recorded suite (`lung-core --selftest`), which includes the regression for a reading artefact the old driver
 had (a command that succeeded silently printed `[exit 0]` and was read as a failure). `Interp.runGate` only connects the port to the
 jail and to git.
+
+**One binary (2026-11-02).** `lung-agent` is the interpreter (`Lung.CoreMain`); the old driver is gone and the closure gate measures
+this one binary: 182 spec, 68 handler, 346 unverified definitions; by mass 23.0k spec, 23.3k handler, 133.2k unverified (the unverified
+part is dominated by `Fleet`, `Chief`, `Ledger` and the provider plumbing). `lung-sim` is a simulation of the verified actor runtime,
+not the agent, and is not measured.

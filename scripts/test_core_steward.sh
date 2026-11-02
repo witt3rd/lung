@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline test (mock model, stub crew and validator) of the steward role in `lung-core`: the same machine as every other agent, a
+# Offline test (mock model, stub crew and validator) of the steward role in `lung-agent`: the same machine as every other agent, a
 # different profile (the fleet verbs as tools). delegate -> the crew's report arrives through the inbox -> validate_task -> the
 # validator's PASS arrives -> land_task is refused without the principal's authority -> the steward finishes (the finish gate checks
 # that no task is still open).
@@ -21,7 +21,7 @@ MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "$R" & srv=$!
 sleep 1
 LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=1 LUNG_CREW_CMD="$T/crew" LUNG_HOME="$T/home" \
   LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
-  timeout 90 .lake/build/bin/lung-core "Add the thing to the project." > "$T/out" 2>&1 || true
+  timeout 90 .lake/build/bin/lung-agent "Add the thing to the project." > "$T/out" 2>&1 || true
 fail() { echo "tier1: core steward: $1" >&2; cat "$T/out" >&2; exit 1; }
 grep -q "\[fleet\] delegate -> \[task 1 assigned" "$T/out" || fail "delegate did not assign a task"
 grep -q "the crew coder finished and committed" "$T/out" || fail "the crew's report did not arrive as a message"

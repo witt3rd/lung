@@ -33,13 +33,14 @@ lean_exe skeleton where
   root := `Lung.Skeleton
   srcDir := "impl"
 
-/-- The interpreter over the proved machine (decision 0007): the target the driver is migrating to. -/
-lean_exe «lung-core» where
+/-- The agent: the interpreter over the proved machine (decision 0007). One binary; a role is a profile (`LUNG_ROLE`). -/
+lean_exe «lung-agent» where
   root := `Lung.CoreMain
   srcDir := "impl"
   moreLinkArgs := #["-lssl", "-lcrypto"]
 
-lean_exe «lung-agent» where
-  root := `Lung.Main
+/-- Scale and fleet simulations of the verified actor runtime (not the agent). -/
+lean_exe «lung-sim» where
+  root := `Lung.Sim
   srcDir := "impl"
   moreLinkArgs := #["-lssl", "-lcrypto"]

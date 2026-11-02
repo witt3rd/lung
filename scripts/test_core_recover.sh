@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline test (mock model) of `lung-core` crash recovery (decision 0007: journal-before-effect, recovery is a fold, in-flight calls
+# Offline test (mock model) of `lung-agent` crash recovery (decision 0007: journal-before-effect, recovery is a fold, in-flight calls
 # are settled as interrupted and never re-issued). The process dies right after the n-th input event is journaled, before that
 # step's effects run; `--recover` replays the machine over the journal and settles what was in flight.
 set -euo pipefail
@@ -14,26 +14,26 @@ calls() { if [ -f "$T/mock.log" ]; then wc -l < "$T/mock.log"; else echo 0; fi; 
 
 # A: die after the first event (the prompt) is journaled, before the model call is made
 rm -f "$T/mock.log"
-env_ LUNG_JOURNAL="$T/ja" LUNG_CRASH_AFTER=1 timeout 60 .lake/build/bin/lung-core "Compute." > "$T/out1" 2>&1 && fail "A: the simulated crash did not happen"
+env_ LUNG_JOURNAL="$T/ja" LUNG_CRASH_AFTER=1 timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && fail "A: the simulated crash did not happen"
 [ "$(calls)" = 0 ] || fail "A: a model call was made before the crash"
-env_ timeout 60 .lake/build/bin/lung-core --recover "$T/ja" > "$T/out2" 2>&1 || fail "A: recovery failed"
+env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/ja" > "$T/out2" 2>&1 || fail "A: recovery failed"
 grep -q "settled as interrupted; none is run again" "$T/out2" || fail "A: the in-flight call was not settled"
 [ "$(calls)" = 0 ] || fail "A: recovery re-issued the model call"
 grep -q "interrupted" "$T/out2" || fail "A: the agent did not report interrupted"
 
 # B: die after the model's reply (with a tool call) is journaled, before the tool runs
 rm -f "$T/mock.log"
-env_ LUNG_JOURNAL="$T/jb" LUNG_CRASH_AFTER=2 timeout 60 .lake/build/bin/lung-core "Compute." > "$T/out1" 2>&1 && fail "B: the simulated crash did not happen"
+env_ LUNG_JOURNAL="$T/jb" LUNG_CRASH_AFTER=2 timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && fail "B: the simulated crash did not happen"
 grep -q "python call" "$T/out1" && fail "B: the tool ran before the crash"
 [ "$(calls)" = 1 ] || fail "B: expected exactly one model call before the crash"
-env_ timeout 60 .lake/build/bin/lung-core --recover "$T/jb" > "$T/out2" 2>&1 || fail "B: recovery failed"
+env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jb" > "$T/out2" 2>&1 || fail "B: recovery failed"
 grep -q "settled as interrupted" "$T/out2" || fail "B: the held tool turn was not settled"
 grep -q "python call" "$T/out2" && fail "B: recovery re-ran the tool"
 [ "$(calls)" = 1 ] || fail "B: recovery made another model call (a cancelled turn must not continue)"
 
 # C: a finished run has nothing in flight
 rm -f "$T/mock.log"
-env_ LUNG_JOURNAL="$T/jc" timeout 60 .lake/build/bin/lung-core "Compute." > "$T/out1" 2>&1 || fail "C: the run failed"
-env_ timeout 60 .lake/build/bin/lung-core --recover "$T/jc" > "$T/out2" 2>&1 || fail "C: recovery failed"
+env_ LUNG_JOURNAL="$T/jc" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 || fail "C: the run failed"
+env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jc" > "$T/out2" 2>&1 || fail "C: recovery failed"
 grep -q "nothing in flight" "$T/out2" || fail "C: a finished run showed something in flight"
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run: ok"

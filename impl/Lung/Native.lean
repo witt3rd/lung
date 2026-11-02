@@ -64,8 +64,8 @@ private def blockText (st : Array String) : Block → (String × Bool × String)
   | .user _ (.failure k) => ("user", false, s!"[{repr k}]")
   | .assistant (.ref h _) => ("assistant", false, st[h]!)
   | .assistant (.failure k) => ("assistant", false, s!"[{repr k}]")
-  | .elided true h => ("user", true, s!"[earlier input elided to save context; handle {h}]")
-  | .elided false h => ("assistant", true, s!"[earlier reply elided to save context; handle {h}]")
+  | .elided true h => ("user", true, s!"[earlier input elided to save context; handle {h}: call the recall tool with handle {h} to read it]")
+  | .elided false h => ("assistant", true, s!"[earlier reply elided to save context; handle {h}: call the recall tool with handle {h} to read it]")
 
 /-- Render blocks to provider messages as `(role, text)` pairs; a role of `@json` carries a whole message
 object as its text. Deterministic; keeps every `tool_call` paired with its `tool` message right after it. -/

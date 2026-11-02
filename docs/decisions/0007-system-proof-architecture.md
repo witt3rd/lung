@@ -230,3 +230,15 @@ replace, because it *is* the proof.
   The cost, measured: `Fleet`, `Chief` and `Ledger` (the existing state machines, unverified handlers with no conformance suite) are
   now in `lung-core`'s closure, so its unverified mass rose from 48.8k to 106.4k expression nodes (`lung-agent`: about 232k). They are
   the next thing to re-express as spec (queues and ledgers as journal projections).
+- **The old driver is retired** (2026-11-02). `lung-agent` is now the interpreter over the proved machine (`Lung.CoreMain`; it was
+  `lung-core`); the 575-line `Main.lean` driver is gone. Parity was reached by porting, not by dropping: the old per-feature tests
+  now run on the new binary (overflow recovery through real tool results, streaming and the cut-off reply (now a steer ahead of the
+  reply), per-role models and drift, instructions and skills in the system text, the jail environment, the signed journal head
+  (`Lung.Jnl` signs after every append and verifies on open, fail closed), steering and `steer_task`, the depth guard, the call
+  breaker), plus the chief, steward, gate, steering, recovery and tool-turn tests written for the machine. Dropped on purpose: the
+  `TOOL read_file`/`start`/`stop` text protocol and the fenced-block channel (native tool calls replaced them), the cancel
+  demonstrations (`LUNG_CANCEL`, `LUNG_STEER`, `LUNG_FOLLOWUP`: tests of the old harness, now covered by inbox steering and
+  `LUNG_CRASH_AFTER`), `--replay`, and the real HTTP abort path (the machine has cancel; the handler does not yet abort a call in
+  flight). `lung-sim` keeps the scale and fleet simulations of the verified actor runtime (`--swarm`, `--watchdog`, `--ingress`,
+  `--speculate`, `--fleet`), which exercise the spec's runtime refinement and are not the agent. The closure gate now measures one
+  binary: 182 spec, 68 handler, 346 unverified definitions (mass: 23.0k spec, 23.3k handler, 133.2k unverified).
