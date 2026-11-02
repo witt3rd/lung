@@ -110,3 +110,8 @@ default-deny (`no_rules_no_run`), last-match-wins (`verdict_last`), transcript `
 Wiring decided in `docs/decisions/0003-tools-as-actors.md`: tools are child actors, results are ordinary
 envelopes; `Agent` is unchanged. Next: a tool actor in the driver (one real typed tool, e.g. read-file with
 a page contract) and the settle-at-recovery rule for a tool actor.
+Done: `impl/Lung/ToolRead.lean` + `lung-agent --tool FILE`: read_file with a paging contract run through
+the spec's `dispatch`; denied, unknown-tool and past-the-end calls have no effect (nothing is read unless
+the pure decision says ok). Open: the model-facing protocol (how a reply names a call; `continues` is still
+a stub, and needs payload content, so the tool actor parses it), the tool actor in the live loop, recovery
+settle for a crashed tool actor, effect typing, doom-loop requirement.

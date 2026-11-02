@@ -2,6 +2,7 @@ import Lung.Runtime
 import Lung.JournalIO
 import Lung.Durable
 import Lung.Admission
+import Lung.ToolRead
 import Lung.Http
 import Lean.Data.Json
 /-! `lung-agent "prompt"`: the first real LLM call through the verified loop.
@@ -128,8 +129,28 @@ def admitDemo (file : String) (cap : Nat) : IO UInt32 := do
   IO.println s!"{pgs.length} pages of <= {cap} chars reassemble the original: {decide (String.join pgs = text)}"
   return 0
 
+/-- `--tool FILE`: drive the read_file tool through the total dispatcher, including the refusals. -/
+def toolDemo (file : String) : IO UInt32 := do
+  let text ← IO.FS.readFile file
+  let n := (Lung.pageList text Lung.pageChars).length
+  IO.println s!"file: {text.length} chars -> {n} page(s) of <= {Lung.pageChars}"
+  let try_ (label : String) (c : ToolCall) : IO Unit := do
+    let (out, o) := Lung.runRead text c
+    let tag := match o with
+      | .ok k => s!"ok ({k} chars)" | .unknownTool => "unknownTool" | .badArgs => "badArgs"
+      | .denied => "denied" | .failed => "failed"
+    IO.println s!"{label}: call {c.id} -> {tag}{if out.isEmpty then "" else "  " ++ (out.take 40).replace "\n" " "}"
+  try_ "read page 0       " ⟨1, Lung.readTool, 0⟩
+  try_ "read last page    " ⟨2, Lung.readTool, n - 1⟩
+  try_ "read past the end " ⟨3, Lung.readTool, n + 5⟩
+  try_ "write_file (known, not granted)" ⟨4, Lung.writeTool, 0⟩
+  try_ "nonexistent tool  " ⟨5, 99, 0⟩
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   let limit := ((← IO.getEnv "LUNG_LIMIT").bind String.toNat?).getD 20000   -- prompt limit, tokens
+  if args.head? == some "--tool" then
+    return ← toolDemo (args.getD 1 "")
   if args.head? == some "--intake" then
     return ← admitDemo (args.getD 1 "") ((args.getD 2 "2000").toNat!)
   if args.head? == some "--replay" then
