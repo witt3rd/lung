@@ -6,6 +6,7 @@ import Lung.Cost
 import Lung.Redact
 import Lung.Copilot
 import Lung.Python
+import Lung.Native
 import Lung.ToolRead
 import Lung.Http
 import Lung.ClassifyTest
@@ -43,11 +44,18 @@ def topo : Topology where
 def estimateTokens (text : String) : Nat := (text.utf8ByteSize + 2) / 3
 
 /-- The request body for a context: each block is a message, in order, byte for byte. -/
-def chatBody (model : String) (maxTokens : Nat) (msgs : Array (String × String)) : String :=
-  (Json.mkObj [("model", model),
+def chatBody (model : String) (maxTokens : Nat) (msgs : Array (String × String))
+    (tools : Option Json := none) (toolsOff : Bool := false) : String :=
+  -- a role of `@json` carries a whole provider message (a native assistant turn with tool calls, or a tool result)
+  let base := [("model", Json.str model),
     ("messages", Json.arr (msgs.map fun (role, text) =>
-      Json.mkObj [("role", role), ("content", text)])),
-    ("max_tokens", maxTokens)]).compress
+      if role == "@json" then ((Json.parse text).toOption.getD Json.null)
+      else Json.mkObj [("role", role), ("content", text)])),
+    ("max_tokens", Json.num maxTokens)]
+  let extra := match tools with
+    | some t => [("tools", t)] ++ (if toolsOff then [("tool_choice", Json.str "none")] else [])
+    | none => []
+  (Json.mkObj (base ++ extra)).compress
 
 /-- The reply text and the call's cost in tokens (`usage.total_tokens`; 0 if absent, which the
 spec still charges as one unit). -/
@@ -154,6 +162,18 @@ def summaryPrompt (limit : Nat) : String :=
 
 def handoffPrompt (limit : Nat) : String :=
   s!"Keep it under {noteWords limit} words. Your context is nearly full and will be replaced. Write a handoff note to your future self: the task, what you have learned or done so far (keep key facts, names, numbers and file contents you still need), and what to do next. Plain text, no TOOL line."
+
+/-- System text for native tool calling: one tool, `python`. -/
+def nativePreamble : String :=
+  "PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working " ++
+  "directory; the rest of the machine is read-only and there is no network) and returns its stdout, the value of its last " ++
+  "expression and any error. Variables persist between calls. Helpers are predefined: read(path, offset=1, limit=2000) " ++
+  "numbered lines with a note on how to continue; write(path, content); edit(path, old, new, replace_all=False) exact " ++
+  "replacement, `old` must be unique (else it fails, so add context); grep(pattern, path='.', glob=None, ignore_case=False, " ++
+  "literal=False, context=0, limit=100); find(glob, path='.'); ls(path='.'); sh(cmd, timeout=120) runs a shell command and " ++
+  "returns its exit status and the END of its output (long output is cut; the full text is saved to a file you can read). " ++
+  "Keep each call small and check results before continuing. Never print huge outputs. When the task is done, answer in " ++
+  "plain text without calling a tool.\n\n"
 
 /-- System text for the Python action channel (rung's idea): the model acts by writing code. -/
 def pythonPreamble : String :=
@@ -587,6 +607,7 @@ def main (args : List String) : IO UInt32 := do
   let mut prevEpoch : Nat := 0
   let toolsEnv := (← IO.getEnv "LUNG_TOOLS").isSome
   let pyEnv := (← IO.getEnv "LUNG_PYTHON").isSome
+  let fencedEnv := (← IO.getEnv "LUNG_FENCED").isSome   -- the fenced-block channel instead of native tool calls
   let mut toolId := 0
   let mut toolHist : List (String × Nat) := []
   let mut jobs : Array (Nat × Task (Except IO.Error String)) := #[]   -- running asynchronous jobs (spec `Async.lean`)
@@ -602,11 +623,12 @@ def main (args : List String) : IO UInt32 := do
   else
     -- the stable prefix (decision 0002): the system text is persisted as the journal's first record
     -- (handle 0), and every request starts with it, byte for byte, across restarts
-    let _ ← put (if pyEnv then pythonPreamble else if toolsEnv then toolPreamble else "")
+    let _ ← put (if pyEnv then (if fencedEnv then pythonPreamble else nativePreamble) else if toolsEnv then toolPreamble else "")
     rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
   let sysText := (← store.get)[0]!
   let toolsOn := !sysText.isEmpty   -- tools are on iff the persisted system text says so
   let pyOn := sysText.startsWith "PYTHON-MODE"
+  let nativeOn := sysText.startsWith "PYTHON-MODE-NATIVE"   -- the provider's own tool calls
   let sandbox : Option Lung.Py.Sandbox ← if !pyOn then pure none else do
     let work : System.FilePath := (← IO.getEnv "LUNG_WORKDIR").getD (← IO.currentDir).toString
     let state : System.FilePath := (← IO.getEnv "LUNG_PY_STATE").getD ((← IO.getEnv "HOME").getD "." ++ "/.lung/py/" ++ (System.FilePath.mk jpath).fileName.getD "session")
@@ -682,7 +704,7 @@ def main (args : List String) : IO UInt32 := do
             IO.eprintln s!"[agent {a}] request does not fit the prompt limit even after elision; not sent (overflow)"
             rt ← exec (.complete a (.failed ⟨.overflow, none⟩)) rt
             continue
-          let msgs0 : Array (String × String) := req.context.toArray.map fun
+          let msgs0 : Array (String × String) := if nativeOn then Lung.Native.render st req.context else req.context.toArray.map fun
             | .user _ (.ref h _) => ("user", st[h]!)
             | .user _ (.failure k) => ("user", s!"[{repr k}]")
             | .assistant (.ref h _) => ("assistant", st[h]!)
@@ -695,6 +717,7 @@ def main (args : List String) : IO UInt32 := do
               msgs2.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
             else msgs2
           let msgs := if req.handoff then msgs2.push ("user", (if req.summary then summaryPrompt limit else handoffPrompt limit) ++ handleIndex req.context) else msgs1
+          let body := chatBody model maxTokens msgs (if nativeOn then some Lung.Native.tools else none) (req.final || req.handoff)
           if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
           -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
           if req.delayMs > 0 then
@@ -705,12 +728,12 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"[agent {a}] LLM call -> {model}"
           let res ← match realMs with
             | some ms =>
-              if cancelled then (chat cp base key (chatBody model maxTokens msgs) timeoutMs (msgs.back?.map (·.1) != some "user")).toBaseIO
+              if cancelled then (chat cp base key body timeoutMs (msgs.back?.map (·.1) != some "user")).toBaseIO
               else do
                 -- a real abort: the call runs on its own thread; the cancel arrives while it is in flight
                 cancelled := true
                 let fd ← Lung.Cancel.new
-                let t ← IO.asTask (chat cp base key (chatBody model maxTokens msgs) timeoutMs (msgs.back?.map (·.1) != some "user") fd)
+                let t ← IO.asTask (chat cp base key body timeoutMs (msgs.back?.map (·.1) != some "user") fd)
                 IO.sleep ms.toUInt32
                 IO.eprintln s!"[agent {a}] cancel arrives {ms} ms into the call; aborting it for real"
                 rt ← exec (.cancel a) rt
@@ -719,20 +742,26 @@ def main (args : List String) : IO UInt32 := do
                 let r ← IO.wait t
                 Lung.Cancel.close fd
                 pure r
-            | none => (chat cp base key (chatBody model maxTokens msgs) timeoutMs (msgs.back?.map (·.1) != some "user")).toBaseIO
+            | none => (chat cp base key body timeoutMs (msgs.back?.map (·.1) != some "user")).toBaseIO
           let r : Completion ← match res with
             | .error e =>
               let (f, msg) := Lung.classifyError (toString e)
               IO.eprintln s!"[agent {a}] provider failure ({repr f.cls}): {msg}"
               pure (.failed f)
             | .ok body =>
-              match parseReply body with
+              let parsed : Except String (String × Array Lung.Native.Call × Nat) :=
+                if nativeOn then (Lung.Native.parseReply body).map fun r => (r.content, r.calls, r.cost)
+                else (parseReply body).map fun (t, c) => (t, #[], c)
+              match parsed with
               | .error e =>
                 IO.eprintln s!"[agent {a}] bad reply: {e}"
                 pure (.failed ⟨.output, none⟩)
-              | .ok (text0, cost) => do
+              | .ok (text0, calls0, cost) => do
                 -- a handoff note is capped so it is admitted (size <= admitCap tokens)
                 let text := if req.handoff then (text0.take (min 11997 (3 * (limit / 8) - 3))).toString else text0
+                -- native tool calls count only on an ordinary turn (never on the final or a compaction call)
+                let calls := if req.handoff || req.final then #[] else calls0
+                let hasAct := !calls.isEmpty || (!nativeOn && (Lung.Py.extractPython text).isSome)
                 if let some (pt, ct) := parseCache body then
                   IO.eprintln s!"[agent {a}] usage: prompt {pt} tokens, cached {ct}"
                   sumPrompt := sumPrompt + pt; sumCached := sumCached + ct; llmCalls := llmCalls + 1
@@ -740,8 +769,27 @@ def main (args : List String) : IO UInt32 := do
                 -- the reply is applied, so the context grows append-only: assistant(call), then result.
                 -- the Python action channel: a fenced ```python block is run in the jail and its result is
                 -- steered back like any tool result (so the context stays append-only)
+                -- native tool calls: each call is answered by exactly one result (the total pipeline: an unknown tool
+                -- or bad arguments is an error result), in call order, steered before the reply is applied
                 if let some sb := sandbox then
-                  if !req.handoff && !req.final then
+                  for c in calls do
+                    let msg ← do
+                      if c.name != "python" then pure s!"[tool error: unknown tool {c.name}]"
+                      else match (Json.parse c.args).toOption.bind (fun j => (j.getObjVal? "code").toOption.bind (·.getStr?.toOption)) with
+                        | none => pure "[tool error: the python tool needs a string argument `code`]"
+                        | some code =>
+                          let h := hash code
+                          if pyHist.count h ≥ 2 then pure "[python error: that exact call already ran twice; change your approach]"
+                          else do
+                            pyHist := h :: pyHist
+                            let r ← sb.strike code
+                            let out := r.render
+                            pure (if out.length > 10000 then (Lung.admitText 10000 0 out).1 else out)
+                    IO.eprintln s!"[python] native call {c.id} -> {msg.length} chars"
+                    rt ← exec (.inject a ⟨2, ← put (Lung.Native.encodeToolResult c.id msg)⟩) rt
+                    rt ← exec (.run a) rt
+                if let some sb := sandbox then
+                  if !nativeOn && !req.handoff && !req.final then
                     if let some code := Lung.Py.extractPython text then
                       let h := hash code
                       let times := pyHist.count h
@@ -757,7 +805,7 @@ def main (args : List String) : IO UInt32 := do
                 -- the verifier gate (spec `finish_needs_verifier`): the agent may not finish until the verify command
                 -- (run in the jail, in the workspace) passes; each failure goes back to it, a bounded number of times
                 if sandbox.isSome then
-                  if requireChange && !req.handoff && !req.final && (Lung.Py.extractPython text).isNone && verifyRounds < verifyMax then
+                  if requireChange && !req.handoff && !req.final && !hasAct && verifyRounds < verifyMax then
                     -- the harness (not the jail) asks git whether anything changed
                     let wd := (← IO.getEnv "LUNG_WORKDIR").getD "."
                     let st ← IO.Process.output { cmd := "git", args := #["-C", wd, "status", "--porcelain"] }
@@ -768,7 +816,7 @@ def main (args : List String) : IO UInt32 := do
                       rt ← exec (.run a) rt
                 if let some sb := sandbox then
                   if let some vcmd := verifyCmd then
-                    if !req.handoff && !req.final && (Lung.Py.extractPython text).isNone && verifyRounds < verifyMax then
+                    if !req.handoff && !req.final && !hasAct && verifyRounds < verifyMax then
                       let r ← sb.strike s!"sh({repr vcmd}, timeout=900)"
                       let out := r.render
                       if out.startsWith "[exit " || !r.ok then
@@ -851,7 +899,7 @@ def main (args : List String) : IO UInt32 := do
                       rt ← exec (.run a) rt
                     else keep := keep.push (jid, t)
                   jobs := keep
-                pure (.reply (← put text) cost)
+                pure (.reply (← put (if calls.isEmpty then text else Lung.Native.encodeAssistant text calls)) cost)
           -- scheduling policy (Schedule.lean): never block with ready work. Work made ready since the loop head
           -- (a steer, a refusal sent to the steward) is run first; then the world is quiescent.
           let mut ready2 := true

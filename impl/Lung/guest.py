@@ -31,6 +31,7 @@ NAMESPACE_PATH = STORE / "namespace.pkl" if STORE else None
 MAX_LINES = 2000
 MAX_BYTES = 50 * 1024
 _spill_n = 0
+_told: set[str] = set()   # unpicklable names already reported (say it once, not every strike)
 
 
 def _spill(text: str) -> str:
@@ -294,8 +295,10 @@ def _strike(code: str) -> dict[str, Any]:
             if expr is not None:
                 value = eval(compile(ast.Expression(expr), "<strike>", "eval"), NS, NS)
         dropped = _persist()
-        if dropped:
-            stderr.write("guest: dropped unpicklable names: " + ", ".join(dropped) + "\n")
+        fresh = [d for d in dropped if d not in _told]
+        if fresh:
+            _told.update(fresh)
+            stderr.write("guest: these names cannot be saved between sessions (they live only while this guest runs): " + ", ".join(fresh) + "\n")
         return {"ok": True, "value": _jsonable(value) if expr is not None else None,
                 "stdout": stdout.getvalue(), "stderr": stderr.getvalue(), "error": None}
     except SyntaxError:
