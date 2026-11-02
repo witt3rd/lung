@@ -2,12 +2,11 @@ import Lung.Runtime
 import Lung.JournalIO
 import Lung.Durable
 import Lung.Admission
-import Lung.Cost
+import LungSpec.Policy
 import Lung.Breaker
 import Lung.Limits
 import Lung.Models
 import Lung.Inbox
-import Lung.Redact
 import Lung.Copilot
 import Lung.Python
 import Lung.Instructions
@@ -348,7 +347,7 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "--speculate" then return ← speculateDemo ((args.getD 1 "1000").toNat!)
   if args.head? == some "--swarm" then return ← swarm ((args.getD 1 "1000").toNat!) ((args.getD 2 "1").toNat!)
   if args.head? == some "--redact" then
-    IO.println (Lung.redactText (args.getD 1 ""))
+    IO.println (LungSpec.Policy.redactText (args.getD 1 ""))
     return 0
   if args.head? == some "--intake" then return ← admitDemo (args.getD 1 "") ((args.getD 2 "2000").toNat!)
   IO.eprintln "lung-sim: scale and fleet simulations of the verified runtime (not the agent; the agent is lung-agent).\n  --swarm N ROUNDS | --watchdog N | --ingress N | --speculate N | --fleet N PROMPT (real calls) | --intake FILE CAP | --redact TEXT"

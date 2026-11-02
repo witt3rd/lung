@@ -1,6 +1,6 @@
 import Lean.Data.Json
 import LungSpec.Actor
-import Lung.Cost
+import LungSpec.Policy
 /-! Native tool calling (the provider's own `tools` / `tool_calls`), on top of lung's append-only text context.
 
 The agent's context stays a list of text blocks (spec `Block`). A model reply that makes tool calls is stored as
@@ -136,7 +136,7 @@ def parseReply (resp : String) : Except String Reply := do
   let cached := (u.bind fun u => (u.getObjVal? "prompt_tokens_details").toOption.bind fun d =>
     (d.getObjVal? "cached_tokens").toOption.bind fun t => t.getNat?.toOption).getD 0
   let cost := match nat "prompt_tokens", nat "completion_tokens" with
-    | some p, some c => Lung.weightedCost p cached c
+    | some p, some c => LungSpec.Policy.weightedCost p cached c
     | _, _ => (nat "total_tokens").getD 0
   pure ⟨content, calls, cost⟩
 
@@ -214,7 +214,7 @@ def selfTest : IO UInt32 := do
   let ok1 ← do
     match parseReply (normalize sse) with
     | .ok r => pure (r.content == "Hello" && r.calls.size == 1 && r.calls[0]!.id == "call_1" && r.calls[0]!.name == "python" &&
-                     r.calls[0]!.args == "{\"code\":\"1+1\"}" && r.cost == Lung.weightedCost 10 0 4)
+                     r.calls[0]!.args == "{\"code\":\"1+1\"}" && r.cost == LungSpec.Policy.weightedCost 10 0 4)
     | .error _ => pure false
   let ok2 := finishReason (normalize sse) == some "tool_calls"
   let cut := "data: {\"choices\":[{\"delta\":{\"content\":\"abc\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n"

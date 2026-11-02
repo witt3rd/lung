@@ -10,6 +10,7 @@ which part is open), `open` when nothing is proved, or `limit` when no machine d
 only fall. A report may not call anything verified that is not `proved`. -/
 open Lean LungSpec LungSpec.System LungSpec.Steward
 open LungSpec.Chief (take_needs_complete_ask close_needs_landed hold_key_fresh restart_guard)
+open LungSpec.Policy (allow_bounded cost_cached_mono excerpt_fits windowChoice_env modelChoice_role_wins modelChoice_fleet_over_house sameModel_refl mask_clean)
 
 inductive Status where
   | proved (thms : List Name)
@@ -81,8 +82,8 @@ def ledger : List Obligation := [
   O "escalation-goes-up-one-level" (.partly [``sends_only_to_parent_or_sender] "the chain across several levels"),
   O "principal-facing-text-states-outcomes" (.limit "no machine decides; carried by the profile's text"),
   -- 9 models and spend
-  O "models-are-resolved-in-one-place" (.open_ "Models.lean has no spec behind it (addendum A.5)"),
-  O "a-call-is-checked-against-its-configuration" (.open_ "drift as a hard failure (addendum A.5)"),
+  O "models-are-resolved-in-one-place" (.partly [``modelChoice_role_wins, ``modelChoice_fleet_over_house, ``windowChoice_env] "the precedence and the drift comparison are spec (Policy.lean); the downgrade rule (6.3) and drift as a hard failure are not built"),
+  O "a-call-is-checked-against-its-configuration" (.partly [``sameModel_refl] "the comparison is spec; drift is reported, not yet a hard failure (addendum A.5)"),
   O "a-spend-cap-stops-and-says-why" (.partly [``agent_left_within_cap, ``turn_left_within_cap] "calls need budget (CallsNeedBudget) and the stop being reported"),
   -- 10 placement
   O "placement-is-local-first" (.limit "placement is not a guarantee"),
@@ -94,6 +95,7 @@ def ledger : List Obligation := [
   O "system.replay-reproduces-state" (.partly [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append] "proved for the Core over any LogPort once every event is acknowledged; settling the calls in flight at the crash is not yet restated over the Core"),
   O "system.journal-before-effect" (.partly [``journaled_persists_first, ``journaled_inv_reach, ``hostStep_record_first, ``hostStep_ack, ``hostStep_one_record, ``hostStep_fresh_first] "proved on the action list the host loop produces; the interpreter's one remaining promise is to perform the list in order (tested by the crash-after-persist cases)"),
   O "system.host-loop-consistent" (.proved [``hostStep_consistent, ``hostStep_queue]),
+  O "system.policies-are-the-spec" (.proved [``allow_bounded, ``cost_cached_mono, ``excerpt_fits, ``mask_clean]),
   O "system.chief-verbs-are-the-spec" (.proved [``LungSpec.Chief.verb_cap, ``take_needs_complete_ask, ``close_needs_landed, ``hold_key_fresh, ``restart_guard, ``LungSpec.Chief.validator_not_steward, ``LungSpec.Chief.memberDone_done]),
   O "system.steward-verbs-are-the-spec" (.proved [``verb_cap, ``verb_never_done, ``delegate_needs_complete_brief, ``land_needs_authority, ``memberDone_done, ``memberDone_retired, ``validator_not_author]),
   O "system.finish-gate-asks-before-finishing" (.proved [``gate_holds_finish, ``gate_pass_is_ungated]),

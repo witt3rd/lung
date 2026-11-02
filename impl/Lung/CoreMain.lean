@@ -128,7 +128,7 @@ def recover (path : String) : IO UInt32 := do
 def main (args : List String) : IO UInt32 := do
   if args.head? == some "--recover" then return ← recover (args.getD 1 "lung-agent.journal")
   if args.head? == some "models" then
-    for k in [Lung.Models.Kind.chief, .steward, .crew, .validator, .solo] do
+    for k in [LungSpec.Policy.Kind.chief, .steward, .crew, .validator, .solo] do
       IO.println s!"{k.name}: {(← Lung.Models.resolve k).describe}"
     return 0
   if args.head? == some "limits" then

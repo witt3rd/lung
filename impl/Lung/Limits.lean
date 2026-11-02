@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.Policy
 import Lung.Http
 import Lung.Copilot
 /-! Every limit of a run, in one place.
@@ -34,18 +35,14 @@ structure Limits where
 
 /-- The largest single input the agent admits, in tokens: a quarter of the window. Bigger inputs are excerpted
 (head and tail kept, the whole stored and readable), never refused. -/
-def Limits.admitCap (l : Limits) : Nat := l.window / 4
+def Limits.admitCap (l : Limits) : Nat := LungSpec.Policy.admitCapOf l.window
 
 /-- The same, in characters, for text steered into the context (3 chars per token, with room for the excerpt header).
 Derived from `admitCap`, so the two cannot drift apart. -/
-def Limits.excerptChars (l : Limits) : Nat := 3 * l.admitCap - 300
+def Limits.excerptChars (l : Limits) : Nat := LungSpec.Policy.excerptCharsOf l.window
 
 /-- Reserve kept for the final call. -/
-def Limits.reserve (l : Limits) : Nat := l.budget / 10
-
-/-- Derived values are consistent: an excerpt always fits the admission cap (`estimateTokens` is chars/3, rounded up). -/
-theorem excerpt_fits (l : Limits) : (l.excerptChars + 2) / 3 ≤ l.admitCap := by
-  unfold Limits.excerptChars; omega
+def Limits.reserve (l : Limits) : Nat := LungSpec.Policy.reserveOf l.budget
 
 def Limits.toJson (l : Limits) : Json :=
   Json.mkObj [("window", l.window), ("window_from", l.windowFrom), ("budget", l.budget), ("http_ms", l.httpMs),
@@ -109,11 +106,12 @@ def resolveLimits (base key model : String) (copilot : Option String) : IO Limit
   let w1 ← nat "LUNG_WINDOW"
   let w2 ← nat "LUNG_LIMIT"          -- the old name
   let winEnv := w1 <|> w2
-  let (window, from_) ← match winEnv with
-    | some w => pure (w, "LUNG_WINDOW")
-    | none => match ← discoverWindow base key model copilot with
-      | some w => pure (w, "the provider's model list")
-      | none => pure (d.window, "fallback: the provider did not say")
+  -- where the window comes from is `LungSpec.Policy.windowChoice`: the environment, then the provider, then the fallback
+  let provider ← (if winEnv.isSome then pure none else discoverWindow base key model copilot)
+  let (window, from_) := match LungSpec.Policy.windowChoice winEnv provider d.window with
+    | (w, .env) => (w, "LUNG_WINDOW")
+    | (w, .provider) => (w, "the provider's model list")
+    | (w, .fallback) => (w, "fallback: the provider did not say")
   pure { maxTokens := ← nat "LUNG_MAX_TOKENS", window, windowFrom := from_,
          budget := (← nat "LUNG_BUDGET").getD d.budget, httpMs := (← nat "LUNG_TIMEOUT_MS").getD d.httpMs,
          pyMs := (← nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (← nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour }

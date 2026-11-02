@@ -1,5 +1,5 @@
 import Lung.Http
-import Lung.Redact
+import LungSpec.Policy
 import Lean.Data.Json
 /-! GitHub Copilot as an OAuth credential source (the same approach as rung and pi).
 

@@ -3,7 +3,7 @@ import LungSpec
 import Lung.Llm
 import Lung.Python
 import Lung.Limits
-import Lung.Redact
+import LungSpec.Policy
 import Lung.Jnl
 import Lung.InboxPort
 import Lung.Verifier
@@ -70,7 +70,7 @@ structure Env where
   gate : Option Lung.Verifier.Cfg := none                    -- the verifier's checks (the policy around them is the machine's)
 
 def put (e : Env) (s0 : String) : IO Payload := do
-  let s := Lung.redactText s0                    -- the one door into the store
+  let s := LungSpec.Policy.redactText s0                    -- the one door into the store
   let h ← e.store.modifyGet fun a => (a.size, a.push s)
   if let some j := e.journal then j.append (.put h s)      -- write-ahead: the text is durable before anything refers to it
   pure (.ref h (Lung.Llm.estimateTokens s))
@@ -122,7 +122,7 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
     | .error err => IO.eprintln s!"[core] bad reply: {err}"; pure [.llmFailed ⟨.output, none⟩]
     | .ok r =>
       if let some served := Lung.Native.servedModel resp then
-        unless Lung.Models.sameModel e.model served do
+        unless LungSpec.Policy.sameModel e.model served do
           e.stats.modify fun x => { x with drift := x.drift + 1 }
           IO.eprintln s!"[drift] configured {e.model}, the provider served {served}"
       if let some (pt, ct) := Lung.Llm.parseCache resp then

@@ -3,7 +3,7 @@ import LungSpec
 import Lung.Breaker
 import Lung.Http
 import Lung.Copilot
-import Lung.Cost
+import LungSpec.Policy
 import Lung.Native
 /-! The model-call plumbing shared by every driver: the chat-completions request body, the call (with the Copilot bearer
 and the machine-wide breaker), reply parsing, and the compaction prompts. Moved out of `Main.lean` (decision 0007: the
@@ -46,7 +46,7 @@ def parseReply (resp : String) : Except String (String × Nat) := do
     (d.getObjVal? "cached_tokens").toOption.bind fun t => t.getNat?.toOption).getD 0
   -- cost-weighted (Lung.Cost); falls back to total_tokens if the provider omits the split
   let cost := match nat "prompt_tokens", nat "completion_tokens" with
-    | some p, some c => Lung.weightedCost p cached c
+    | some p, some c => LungSpec.Policy.weightedCost p cached c
     | _, _ => (nat "total_tokens").getD 0
   pure (text, cost)
 
