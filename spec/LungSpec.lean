@@ -19,4 +19,5 @@ import LungSpec.Continuation
 import LungSpec.Provider
 import LungSpec.Gate
 import LungSpec.Async
+import LungSpec.Ingress
 import LungSpec.Context

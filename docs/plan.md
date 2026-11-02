@@ -329,3 +329,11 @@ dropped; a model about to stop with jobs still running gets their results first,
 agent phase and no change to `Agent`. Live: the agent started a 4 s job, read a file while it ran, then reported both;
 a 60 s job stopped by the agent let the run finish in 4.5 s; replay agrees. The only async tool is a timer; real jobs
 (builds, tests) are the next tools to add. Job results are journaled as messages, so replay never re-runs a job.
+Done (super-agent item 3, spec + routing function): `Ingress.lean`. A deterministic admission policy per source
+(ignore / explicit-only / candidate; `ignored_source_wakes_nobody`, `unadmitted_wakes_nobody`), thread subscriptions
+(many-to-many) with pass-through (`subscribed_never_routes_to_router`, `route_targets`), and subscriptions granted only by
+the subscriber's parent (`subscribe_needs_parent`, `subscribe_adds`). `lung-agent --ingress N` runs the spec's `route`
+over N synthetic events (5 sources, 50 threads, 12 owned): 1,000,000 events routed in 39 ms; 73% dropped with no model
+and no wake, 6% passed straight to subscribers, 20% reached the router, so 80% of router decisions were avoided. The
+event mix is invented (it shows the mechanism, not a real workload). Not wired: no real event sources, and a delivered
+event is not yet injected into an agent mailbox (the runtime-stamped sender for environment events needs an `env` actor).
