@@ -1,0 +1,70 @@
+# Every limit in lung, where it lives, and why
+
+There is **no single place**: limits are scattered across the spec, the driver, the guest, the C substrate and the scripts.
+This is the inventory (audited from the source, not from memory). Columns: *kind* = **proved** (a theorem relates it to
+something), **safety** (stops a runaway or protects the machine), **fit** (keeps a request inside what a provider or
+the context window can take), **policy** (a default someone chose); *knob* = how to change it.
+
+## Model and context
+| Limit | Value | Where | Kind | Knob |
+|---|---|---|---|---|
+| `max_tokens` per reply | 4096 | `Main.lean` (`maxTokens`) | fit (reasoning models burn output on thinking; 1024 gave empty replies) | `LUNG_MAX_TOKENS` |
+| Prompt limit (context window) | 20000 tokens | `Main.lean` (`limit`), `Agent.limit` | fit | `LUNG_LIMIT` |
+| Handoff high-water mark | 3/4 of the limit | `Agent.issue` | proved (`issue_handoff_shrinks`) | none (spec) |
+| Compaction note / verbatim tail | 1/8 and 1/4 of the limit | `Agent.rebase`, `Main.lean` | proved (`rebase_size_le`, `handoff_shrinks`) | none |
+| Admission cap per input block | 4000 tokens | `Agent.init` (`admitCap`), `Main.lean` | proved (`deliver_accounted`) | none |
+| Protected elision | first and last block | `Context.lean` | proved | none |
+| Handles listed in a compaction request | 60 | `Main.lean` (`handleIndex`) | policy | none |
+
+## Budget, calls and loops
+| Limit | Value | Where | Kind | Knob |
+|---|---|---|---|---|
+| Token budget per agent | 20000 cost units (cost-weighted: uncached 1, cached 1/10, output 4) | `Main.lean`, `Cost.lean` | policy (**too small for coding**) | `LUNG_BUDGET` |
+| Final-call reserve | budget / 10 | `Main.lean` | policy | none |
+| Retry attempts per call | 3 | `Agent.maxAttempts` | proved (`retry_step`) | none |
+| Retry backoff | 500 ms doubling, at most 10 s; the server's `Retry-After` honoured up to 120 s | `Agent.jexp`, `retryDelay` | proved (`retryDelay_le`, `retryDelay_honours_server`) | none |
+| **Model calls per hour, machine-wide** | 300 | `Breaker.lean` | safety (proved `allow_bounded`) | `LUNG_CALLS_PER_HOUR` |
+| Same python call repeated | refused on the 3rd | `Main.lean` (`pyHist`) | safety | none |
+| Same tool call repeated (doom loop) | refused on the 4th | `Tools.lean` (`dispatchGuarded`, limit 3) | proved | none |
+| **Scheduling rounds of the driver loop** | **1000** per supervision round | `Main.lean` (`for _ in [0:1000]`) | **artificial** (an iteration cap in a design that has none: the budget is the bound) | none |
+| Supervision rounds / restarts | 8 rounds, 2 restarts | `Main.lean`, `Supervisor.supervise` | proved (`restart_bounded`) | none |
+| Verifier / pattern / change rounds | 5 (6 in `scripts/task`, 4 in `scripts/validate`) | `Main.lean` | policy | `LUNG_VERIFY_ROUNDS` |
+| Steward "may not finish" nudges | 6 | `Main.lean` | policy | none |
+
+## Time and size at the edges
+| Limit | Value | Where | Kind | Knob |
+|---|---|---|---|---|
+| HTTP deadline per call | 120 s | `Main.lean`, `http.c` | safety | `LUNG_TIMEOUT_MS` |
+| HTTP response size | 8 MiB | `http.c` (`MAX_RESPONSE`) | safety | none (C) |
+| Python strike timeout | 120 s | `Python.Config`, driver | safety | `LUNG_PY_TIMEOUT_MS` |
+| Python helper output | 2000 lines / 50 KB (tail kept, full text spilled to a file) | `guest.py` | fit | none |
+| Python output steered back | 10000 chars (head and tail) | `Main.lean` | fit (**derived by hand from the 4000-token admission cap; the two must move together**) | none |
+| `read_file` / `recall` page | 2000 chars | `ToolRead.lean` (`pageChars`) | fit | none |
+| Async job wait | 600 s | `Main.lean` (`parseAsync`) | safety | none |
+| Mailbox | 8 messages per actor | `Main.lean` (`cap`) | proved (`perform_send_all_or_nothing`) | none |
+| Verifier output shown to the agent | 6000 chars | `Main.lean` | fit | none |
+| Copilot bearer renewal | 5 min before expiry | `Copilot.lean` | policy | none |
+
+## Fleet
+| Limit | Value | Where | Kind | Knob |
+|---|---|---|---|---|
+| Tasks per steward | 8 | `Fleet.lean` | safety (proved shape: `spawn_ledger_bounded`) | `LUNG_MAX_TASKS` |
+| Fleet depth | steward at depth 0 only | `Main.lean` | safety (proved `spawn_depth_bounded`, Tier 1 checks it) | `LUNG_DEPTH` (set by the parent) |
+| Validator budget | 300000 | `scripts/validate` | policy | `LUNG_BUDGET` |
+| Crew budget | 1500000 | `scripts/task` | policy | `LUNG_BUDGET` |
+
+## What is wrong with this
+1. **Scattered.** Defaults live in six files; the only list of knobs is a README line. Nothing prints the *effective* limits of
+   a run, and the journal does not record them, so a replay cannot say what limits a run had.
+2. **One real artificial cap**: the `[0:1000]` driver rounds. It contradicts the "no iteration cap" decision; it should be
+   removed (the budget, the breaker and the timeouts are the bounds) or made explicit.
+3. **Hand-coupled values**: the python output cap (10000 chars) is correct only because the admission cap is 4000 tokens; a
+   crash once came from exactly that coupling. Derived limits should be computed from the one they depend on.
+4. **Silent defaults that bite**: `LUNG_BUDGET=20000` and `LUNG_MAX_TOKENS=4096` are wrong for some jobs and nothing says so
+   until a run stops.
+
+## Proposed fix (not done)
+One `Limits` record in the implementation: every number above as a named field with its default, its kind, and any
+*derived-from* relation computed rather than typed; env overrides parsed in one place; `lung-agent limits` prints the
+effective values and where each came from; the journal's first record stores them (so replay and recovery use the limits the
+run had); a Tier 1 check that the derived values are consistent.
