@@ -129,3 +129,7 @@ Done: crash between a tool run and the reply (`LUNG_CRASH=tool`): the steered re
 call completes, so recovery settles the agent as `interrupted` with nothing lost and nothing re-run;
 re-recovery is a no-op (verified live). Safe because read_file is idempotent; an irreversible tool needs
 effect typing (next) so its result is journaled before it is acted on and never re-run on replay.
+Done (spec): effect typing. An irreversible tool logs its intent before running (`begin`), so it can never
+run twice (`irreversible_once`, `intent_persists`); after a crash an intent with no `done` is settled as
+`failed` and still pairs (`settleTools_paired`, `unresolved_never_rerun`). Not wired: no irreversible tool
+exists in the driver yet (the first one, write_file, will go through `begin` + a journaled intent entry).

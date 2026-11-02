@@ -137,6 +137,61 @@ theorem guarded_ok_sound (limit hist reg rules run) (c : ToolCall) (n : Nat)
   · simp at h
   · exact h
 
+/-! ### Effect typing: irreversible tools run at most once -/
+
+inductive ToolEffect where
+  | reversible | irreversible
+  deriving DecidableEq
+
+inductive TLog where
+  | intent (id : Nat)   -- written (and synced) BEFORE an irreversible tool is run
+  | done (id : Nat)
+  deriving DecidableEq
+
+/-- May this call be (re)run, given the tool log? A reversible tool may always run; an irreversible
+one only if no intent for it was ever recorded. -/
+def mayRun (log : List TLog) (e : ToolEffect) (id : Nat) : Bool :=
+  match e with
+  | .reversible => true
+  | .irreversible => !(decide (TLog.intent id ∈ log))
+
+/-- Starting an irreversible call records the intent first. -/
+def begin (log : List TLog) (e : ToolEffect) (id : Nat) : List TLog :=
+  match e with
+  | .reversible => log
+  | .irreversible => log ++ [.intent id]
+
+/-- **At most once.** Once the intent is logged, the call can never run again, whatever the crash. -/
+theorem irreversible_once (log : List TLog) (id : Nat) :
+    mayRun (begin log .irreversible id) .irreversible id = false := by
+  simp [mayRun, begin]
+
+/-- The log only grows (replaying never forgets an intent). -/
+theorem intent_persists (log : List TLog) (id : Nat) (e : ToolEffect) (j : Nat)
+    (h : TLog.intent j ∈ log) : TLog.intent j ∈ begin log e id := by
+  cases e <;> simp [begin, h]
+
+/-- After a crash, an intent with no `done` is of unknown outcome: it is settled as `failed`
+(never re-run), so its call still gets its one result. -/
+def unresolved (log : List TLog) : List Nat :=
+  (log.filterMap fun | .intent i => some i | .done _ => none).filter fun i => !decide (TLog.done i ∈ log)
+
+def settleTools (log : List TLog) : List ToolResult :=
+  (unresolved log).map fun i => ⟨i, .failed⟩
+
+theorem settleTools_paired (log : List TLog) :
+    (settleTools log).map (·.callId) = unresolved log := by
+  simp [settleTools, List.map_map, Function.comp_def]
+
+/-- A settled intent can never run again. -/
+theorem unresolved_never_rerun (log : List TLog) (i : Nat) (h : i ∈ unresolved log) :
+    mayRun log .irreversible i = false := by
+  simp only [unresolved, List.mem_filter, List.mem_filterMap] at h
+  obtain ⟨⟨x, hx, hxi⟩, _⟩ := h
+  cases x with
+  | intent j => simp at hxi; subst hxi; simp [mayRun, hx]
+  | done j => simp at hxi
+
 /-! ### Pairing in the transcript -/
 
 /-- A transcript entry about tools: the model asked for a call, or a result was recorded. -/
