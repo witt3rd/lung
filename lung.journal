@@ -1,7 +1,8 @@
 {"c":"07f4f0318a0a0e4bdfa25c75a08bd009bfd7b86e0c498617350db1f6642c2cd5","h":0,"k":"put","t":""}
-{"c":"654a6b966fb49c782bbbef7f0ead689775de09a1cec2259f6271d682114e483f","h":1,"k":"put","t":"--speculate"}
-{"a":3,"c":"4d20d100112d33ba4f4adf53fb42131426776bc35b830d1c7f2121652f312930","k":"inject","p":{"ref":1,"size":4},"s":2}
-{"a":3,"c":"b6f79101c3181251b3808472f59287981eead12f4dc010447b4a7a2406d0d334","k":"run"}
-{"a":3,"c":"31472eea34fa0017df7a0f8baa6490c4605b4785bd78ece9c4e16551256006f9","k":"complete","r":{"failed":{"cls":"auth","retry_after_ms":null}}}
-{"a":3,"c":"9f30c545a1d274e3fb747291ed89dd29485ecd8c1990470397b6d12fe19cdee3","k":"run"}
-{"a":2,"c":"4c97d48a5081f17e24ce5c7f6e3776da5b651d6ff91e5286693db0d5530d90fb","k":"run"}
+{"c":"0b218db37b1b7db7779bbf201b475f006dbe1cf48eff37dd79c906b9427da2bf","h":1,"k":"put","t":"Reply with exactly: pong"}
+{"a":3,"c":"b521fa3a8682f7d9a6eaa0dab5f9a7aa8e3d35245535f64c5c021a8916d7f5a3","k":"inject","p":{"ref":1,"size":8},"s":2}
+{"a":3,"c":"aaf2c8e3a49c0e2c6bfdfb78b80589456eb80f3b975e342beaf8d74a3e4e7890","k":"run"}
+{"c":"1d02328fd33954360ecb1e8c4cc4b9fdd0f2373c1d4f4be916c68c064a4fccb9","h":2,"k":"put","t":"pong"}
+{"a":3,"c":"b4947a90b83efb50fd7f22e938c949e2f0a331ac6ca461849fab75209ac61a8b","k":"complete","r":{"reply":{"ref":2,"size":2},"usage":34}}
+{"a":3,"c":"b26373dc7f5fb15901957febde4607c16fef13abef77f4e90b9240cd7754934b","k":"run"}
+{"a":2,"c":"c33e40962bc2128508594595b32a636216358ee8ce2d751ed1fedcb666c18456","k":"run"}
