@@ -40,7 +40,8 @@ if [ -z "$(git -C "$work" status --porcelain)" ]; then
   echo "task: nothing changed in $work (left for inspection; \`scripts/wt remove\` to discard)"; exit 2
 fi
 git -C "$work" add -A
-git -C "$work" commit -q -m "feat: ${prompt%%$'\n'*}
+subject=$(printf '%s' "${prompt%%$'\n'*}" | cut -c1-72)
+git -C "$work" commit -q -m "feat: $subject
 
 Task-ID: $id
 Agent-Run: $journal"

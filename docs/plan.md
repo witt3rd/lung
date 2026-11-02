@@ -375,3 +375,22 @@ First self-edit: lung's own agent, in a throwaway git worktree with the Lean too
 reported the work done while the proof did not build, which is why the gate matters.
 Next for self-hosting: the task flow (issue -> worktree -> commit on a branch -> push a PR), a spec-lock path policy
 (`spec/` and `CODEOWNERS` read-only to the agent), `apply_patch`-style multi-file edits, blue/green promotion of a built binary.
+
+## Worktree discipline (Worktrunk), adopted across lung
+`wt` is pinned in `mise.toml`; `scripts/wt` runs it with lung's layout (`~/src/witt3rd/lung.wt/<branch>`, no squash so the
+Conventional Commits survive). `.config/wt.toml`: `post-start` copies the `.lake` build cache (a new worktree builds in 2 s
+instead of minutes), `pre-merge` runs Tier 1, `post-merge` pushes `main` and runs Tier 2 in the background. The primary
+clone stays on `main`; every change lands through `scripts/wt merge` (docs/worktrees.md, AGENTS.md).
+Dogfooded: since adopting it, every change (including the two fixes the dogfooding found) landed this way. `scripts/task <id>
+"<prompt>" [--land]` runs lung's own agent on a task in such a worktree, jailed, with the governance surface (`spec/`,
+`CODEOWNERS`, `AGENTS.md`, `scripts/`, `.config/`, `.github/`) mounted read-only (`LUNG_JAIL_PROTECT`, itself written by lung's
+agent: 32 model calls, 79% cached, landed through the Tier 1 pre-merge hook), the verifier gate (`LUNG_VERIFY`) and
+`LUNG_REQUIRE_CHANGE`; the harness, not the agent, commits. End to end with `LUNG_PROVIDER=github-copilot
+LUNG_MODEL=claude-haiku-4.5`: a README task ran, committed, rebased, passed Tier 1 and landed.
+Findings from the dogfooding (each fixed through a worktree): a verifier that only checks "the tree builds" passes on an
+unchanged tree, so the agent could "finish" having done nothing (-> `LUNG_REQUIRE_CHANGE`); an empty model reply was
+accepted as an answer (-> a failed call); python output over the admission cap crashed the scheduler assertion (-> output
+cap and draining ready work before blocking); `scripts/wt` operated on the primary clone from inside a worktree (-> runs in the
+caller's directory). Model dependence: deepseek-v4-flash via OpenRouter emitted its own `DSML` pseudo-tool syntax instead of a
+python block and got nowhere; claude-haiku-4.5 via Copilot followed the protocol. Native tool calling would remove that
+sensitivity.
