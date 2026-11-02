@@ -186,3 +186,11 @@ paused, budget-limited, failed, succeeded): `wterminal_absorbing`, `succeed_only
 `waiting_needs_parent` (a waiting child resumes only by a parent event), `fail_always_possible` (nothing is
 stuck forever). Not wired: the agent's report is still a bare reply or failure; mapping it onto these states
 (reply -> succeeded, failure kinds -> failed/budget-limited) and the restart policy are next.
+Done (spec): `Supervisor.lean`. `reportEvent` maps a child's report onto the lifecycle (reply -> succeed,
+budget exhausted -> exhaust, others -> fail). `supervise`: only a transient provider failure is restarted, only
+within a restart budget (`restart_only_transient`, `restart_bounded`); a lost call and permanent failures are
+escalated, never restarted (`interrupted_never_restarted`, `permanent_never_restarted`); `mayRestart`: a
+succeeded or live item is never restarted ("stopped never revives": `succeeded_never_restarted`,
+`live_never_restarted`). Not wired into the driver (no supervisor actor yet; the steward is a stub sink).
+Remaining in S5: leases and revival (one owner per identity, stale reclaim), peer channels, root supervisor,
+low-budget reminder, spawn ledger as the topology in the driver.
