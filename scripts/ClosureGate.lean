@@ -59,7 +59,19 @@ def main (args : List String) : IO UInt32 := do
   -- a port implementation counts as a `handler` (named trust boundary, exempt from the unverified ratchet) only when a generic
   -- conformance suite for its contract is recorded: `Module port suite`. Without a suite it is just unverified code with a label.
   let handlerLines ← readLines "scripts/closure-handlers.txt"
-  let handlers : List String := handlerLines.filterMap fun l => match l.splitOn " " with | m :: _port :: suite :: _ => if suite.isEmpty then none else some m | _ => none
+  -- the recorded suite must exist: `lung-check(...)` runs in Tier 1; `scripts/X.sh` must be a file that Tier 1 runs
+  let tier1 ← IO.FS.readFile "scripts/tier1.sh"
+  let mut handlerList : List String := []
+  for l in handlerLines do
+    match l.splitOn " " with
+    | m :: _port :: suite :: _ =>
+      let real ← (if suite.startsWith "lung-check" then pure (tier1.contains "lung-check")
+                  else if suite.startsWith "scripts/" then
+                    do pure ((← System.FilePath.pathExists suite) && tier1.contains ((suite.splitOn "/").getLast!))
+                  else pure false)
+      if real then handlerList := m :: handlerList else IO.eprintln s!"closure gate: handler {m}: its suite '{suite}' does not exist or Tier 1 does not run it"
+    | _ => pure ()
+  let handlers : List String := handlerList
   let base ← readLines baseFile
   let reach := walk env [`main] {}
   -- Which constants do the statements of LungSpec theorems mention? A spec definition that no theorem mentions is "spec" in name only.

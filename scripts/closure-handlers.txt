@@ -9,3 +9,6 @@ Lung.Native callLlm-codec lung-check(scripts/tier1.sh)
 Lung.Python tool-python lung-check(scripts/tier1.sh)
 Lung.Http callLlm-transport lung-check(scripts/tier1.sh)
 Lung.Members spawner lung-check(scripts/tier1.sh)
+Lung.Ledger ledger lung-check(scripts/tier1.sh)
+Lung.Instructions instructions lung-check(scripts/tier1.sh)
+Lung.Sign signer scripts/test_journal_sig.sh
