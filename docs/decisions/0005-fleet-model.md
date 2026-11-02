@@ -159,3 +159,14 @@ validator judged `main`, but delivered work waits on a branch until it is landed
 validator invented an unrelated `lung.journal` change). The chief escalated, again honestly, with a stand-alone decision. Fix:
 `verify_ask` takes the delivered `ref` (the steward's report must name each task's branch), and `validate_repo` then judges that ref
 (`git diff main...<ref>`), not main. Lesson: verify the artifact that was delivered, not where it will end up.
+
+Third live run (all fixes in): the chain completed in about 41 model calls: chief -> steward -> crew coder (one correct line on
+`agent/t1`) -> steward's validator PASS -> the chief's validator (a different provider, OpenRouter deepseek, judging the delivered
+ref) PASS. And it found the next hole: **the chief closed the ask with the work still only on a branch** (`close_ask` retired it
+with a `merged` proof it never checked). Props 3.6 says retirement consumes proof the work *landed*. Fixed: `close_ask` now
+requires the delivered ref to be reachable from `main` (`git merge-base --is-ancestor`); a verified change that has not landed
+stays `done`, and the merge decision is a **keyed hold recorded on the done item** (`ask_principal` no longer needs the ask to be
+active), closed only by a resolution carrying its key. Tier 1 tests both (`test_chief.sh` case 6). The chief's own report was
+honest ("closed, but not merged"); the system was wrong, not the model.
+Open: the chief cannot land work itself even with authority (`land_task` is a steward verb); the chief asks the principal, who
+grants a token, and a steward lands it. That chain (grant -> steward land -> chief close) has not been run live.

@@ -27,18 +27,19 @@ structure Item where
   report   : String := ""
   verdict  : String := ""
   restarts : Nat := 0        -- times the steward process was started again after it died
+  ref      : String := ""   -- the branch that holds the delivered work (set when it is verified)
 
 def Item.toJson (i : Item) : Json :=
   Json.mkObj [("issue", i.issue), ("title", i.title), ("intent", i.intent), ("done_when", i.doneWhen),
     ("stage", Fleet.stageToString i.stage), ("steward", i.steward), ("hold_key", i.holdKey), ("hold_text", i.holdText),
-    ("report", i.report), ("verdict", i.verdict), ("restarts", i.restarts)]
+    ("report", i.report), ("verdict", i.verdict), ("restarts", i.restarts), ("ref", i.ref)]
 
 def Item.ofJson (j : Json) : Option Item := do
   let s (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
   let n (k : String) : Nat := ((j.getObjVal? k).toOption.bind (·.getNat?.toOption)).getD 0
   pure { issue := ← (j.getObjVal? "issue").toOption.bind (·.getNat?.toOption), title := s "title", intent := s "intent",
          doneWhen := s "done_when", stage := Fleet.stageOfString (s "stage"), steward := n "steward", holdKey := n "hold_key",
-         holdText := s "hold_text", report := s "report", verdict := s "verdict", restarts := n "restarts" }
+         holdText := s "hold_text", report := s "report", verdict := s "verdict", restarts := n "restarts", ref := s "ref" }
 
 def Item.task (i : Item) : Task :=
   { stage := i.stage, key := if i.holdKey == 0 then none else some i.holdKey, author := if i.steward == 0 then none else some i.steward }
@@ -123,6 +124,13 @@ def Chief.resolutions (c : Chief) : IO (Array String) := do
   let mut msgs := #[]
   if !(← d.pathExists) then return msgs
   for i in (← c.items.get) do
+    if i.stage == .done && i.holdKey != 0 then
+      let f := d / s!"{i.holdKey}.txt"
+      if ← f.pathExists then
+        let answer := (← IO.FS.readFile f).trimAscii.toString
+        c.save { i with holdKey := 0, holdText := "" }
+        c.ledger.note i.issue s!"decision {i.holdKey} resolved by the principal: {answer}"
+        msgs := msgs.push s!"[decision {i.holdKey} for #{i.issue} was resolved by the principal: {answer}]"
     if i.stage == .held then
       let f := d / s!"{i.holdKey}.txt"
       if ← f.pathExists then
@@ -238,6 +246,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     -- delivered but not landed work lives on a branch, not on main: the validator must judge that ref (found live: judging main
     -- failed a correct change that had not landed)
     let ref := Fleet.argStr j "ref"
+    c.save { i with ref := ref }
     c.start n "validator" vcmd (if ref.isEmpty then #[i.doneWhen] else #[i.doneWhen, ref]) #[]
     return s!"[a validator, not the steward, is judging #{n} against its Done when. Its verdict arrives as a message.]"
   | "ask_principal" =>
@@ -246,7 +255,10 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     let q := Fleet.argStr j "question"; let opts := Fleet.argStr j "options"; let rec_ := Fleet.argStr j "recommendation"
     if q.isEmpty then return "[refused: a decision needs a question; it must stand alone and lead with the evidence]"
     let k := (← c.items.get).foldl (fun m x => max m x.holdKey) 0 + 1
-    match stepItem i (.hold k) "holding the ask for the principal" with
+    -- an active ask is held (the ladder's `held` stage). A verified (`done`) ask whose merge needs the principal keeps its stage:
+    -- the decision is a keyed hold recorded on the item, closed only by a resolution carrying the key (props 7.3).
+    let stepped : Except String Item := if i.stage == .done then .ok i else stepItem i (.hold k) "holding the ask for the principal"
+    match stepped with
     | .error e => return s!"[{e}]"
     | .ok i' =>
       let text := s!"{q}\n\nOptions: {opts}\n\nRecommendation: {rec_}\n\nStays stopped until answered: #{n}."
@@ -256,6 +268,14 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
   | "close_ask" =>
     let some n := issueArg | return "[tool error: close_ask needs `issue`]"
     let some i ← c.get n | return s!"[#{n} is not in the record]"
+    -- retiring consumes proof the work LANDED (props 3.6): the delivered ref must be reachable from main. A verified change that
+    -- is still only on a branch is `done`, not retired (found live: an ask was closed with its work unmerged).
+    if i.stage == .done then
+      let landed ← if i.ref.isEmpty then pure true else do   -- no ref: it was verified on main itself
+        let out ← IO.Process.output { cmd := "git", args := #["-C", c.repo.toString, "merge-base", "--is-ancestor", i.ref, "main"] }
+        pure (out.exitCode == 0)
+      if !landed then
+        return s!"[refused: the work on {i.ref} has not landed on main, and retiring an ask needs proof that it landed. It is verified and done; the principal's authority is needed to merge it: use ask_principal (merge authority), and close_ask once it has landed.]"
     match stepItem i (.retire (some .merged)) "closing the ask" with
     | .error e => return s!"[{e} (only an ask a validator has passed can be closed)]"
     | .ok i' => c.save i'; c.ledger.note n s!"done and verified: {i.verdict}"; return s!"[#{n} closed (verified by a validator, noted on the ledger).]"

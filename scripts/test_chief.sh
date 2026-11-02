@@ -22,10 +22,10 @@ run() {   # $1 = scripted replies (JSON list), $2 = output file
   kill $srv 2>/dev/null || true
 }
 # 1 + 3: verified path for ask 1, the vague ask refused
-run '[{"tool_calls":[{"name":"list_asks"}]},{"tool_calls":[{"name":"take_ask","arguments":{"issue":1}},{"name":"take_ask","arguments":{"issue":3}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":1}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"verify_ask","arguments":{"issue":1,"ref":"agent/t1"}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":1}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":1}}]},"Ask 1 is done and verified; ask 3 needs a Done when."]' "$T/out1"
+run '[{"tool_calls":[{"name":"list_asks"}]},{"tool_calls":[{"name":"take_ask","arguments":{"issue":1}},{"name":"take_ask","arguments":{"issue":3}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":1}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"verify_ask","arguments":{"issue":1,"ref":"main"}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":1}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":1}}]},"Ask 1 is done and verified; ask 3 needs a Done when."]' "$T/out1"
 grep -q "steward for #1 finished" "$T/out1" && grep -q "PASSED it" "$T/out1" && grep -q "#1 closed" "$T/out1" || { echo "tier1: chief verified path failed" >&2; cat "$T/out1" >&2; exit 1; }
 grep -q "has no Done when" "$T/out1" || { echo "tier1: the vague ask was not refused" >&2; cat "$T/out1" >&2; exit 1; }
-grep -q "validator args: the thing exists agent/t1" "$T/chief/validator-1.log" || { echo "tier1: the validator was not given the ref" >&2; cat "$T/chief/validator-1.log" >&2; exit 1; }
+grep -q "validator args: the thing exists main" "$T/chief/validator-1.log" || { echo "tier1: the validator was not given the ref" >&2; cat "$T/chief/validator-1.log" >&2; exit 1; }
 grep -q "done and verified" "$T/ledger/out/1.log" || { echo "tier1: ledger note missing" >&2; exit 1; }
 # 2: hold for the principal, then a resolution with the key closes the hold
 run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":2}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":2}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":2}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":2,"question":"Which colour?","options":"red or blue","recommendation":"blue"}}]},"Ask 2 is held for the principal (key 1)."]' "$T/out2"
@@ -40,6 +40,12 @@ printf '#!/usr/bin/env bash\nif [ ! -f "%s/flaky-ran" ]; then touch "%s/flaky-ra
 LUNG_STEWARD_CMD="$T/flaky" run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":4}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":4}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":4}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":4}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":4}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":4,"question":"Merge it?","options":"yes or no","recommendation":"yes"}}]},"Ask 4 is held."]' "$T/out5"
 grep -q "DIED (exit 255)" "$T/out5" && grep -q "finished (exit 0)" "$T/out5" && grep -q "second try: worked" "$T/out5" \
   || { echo "tier1: the steward restart path failed" >&2; cat "$T/out5" >&2; exit 1; }
+# 6: verified but not landed: close_ask is refused (retiring needs proof the work landed); the merge decision is a keyed hold on the
+#    done item, closed only by a resolution carrying its key
+echo '{"issue":6,"title":"Pending merge","intent":"Do the unmerged thing.","done_when":"it is done","open":true}' > "$T/ledger/asks/6.json"
+run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":6}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":6}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"verify_ask","arguments":{"issue":6,"ref":"agent/unmerged-branch"}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":6}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":6}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":6}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":6,"question":"Merge it?","options":"yes or no","recommendation":"yes"}}]},"Ask 6 is verified, not landed, and held for the merge decision."]' "$T/out6"
+grep -q "has not landed on main" "$T/out6" && grep -q "held for the principal (key" "$T/out6" || { echo "tier1: the unlanded ask was retired or not held" >&2; cat "$T/out6" >&2; exit 1; }
+grep -q '"stage":"done"' "$T/chief/items.jsonl" || { echo "tier1: the verified ask is not done" >&2; exit 1; }
 # 4: the GitHub ledger reads the charter's sub-issues (a `gh` shim returns canned JSON; writes are off, so nothing is posted)
 mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'SH'
