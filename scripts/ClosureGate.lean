@@ -58,6 +58,15 @@ def main (args : List String) : IO UInt32 := do
   let refined ← readLines "scripts/closure-refined.txt"
   let base ← readLines baseFile
   let reach := walk env [`main] {}
+  -- Which constants do the statements of LungSpec theorems mention? A spec definition that no theorem mentions is "spec" in name only.
+  let mut mentioned : NameSet := {}
+  for (n, ci) in env.constants.map₁.toList do
+    if let some idx := env.getModuleIdxFor? n then
+      if (env.header.moduleNames[idx.toNat]!).getRoot == `LungSpec then
+        if let .thmInfo _ := ci then
+          for u in ci.type.getUsedConstants do mentioned := mentioned.insert u
+  let mut uncovered : Array Name := #[]
+  let mut mass : Std.HashMap String Nat := {}
   let mut counts : Std.HashMap String Nat := {}
   let mut perModule : Std.HashMap String Nat := {}
   for n in reach.toList do
@@ -74,6 +83,9 @@ def main (args : List String) : IO UInt32 := do
         if refined.contains m then "refined" else "UNVERIFIED"
       | _ => "UNVERIFIED"
     counts := counts.insert cls (counts.getD cls 0 + 1)
+    let size := (ci.value?.map (·.sizeWithoutSharing)).getD 0
+    mass := mass.insert cls (mass.getD cls 0 + size)
+    if cls == "spec" && !mentioned.contains n then uncovered := uncovered.push n
     if cls == arg "--show" "" then IO.println s!"  [{cls}] {n}"
     if cls == "UNVERIFIED" then
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
@@ -82,6 +94,12 @@ def main (args : List String) : IO UInt32 := do
   for c in ["spec", "refined", "boundary", "toolchain", "UNVERIFIED"] do
     IO.println s!"  {c}: {counts.getD c 0}"
   let mods := perModule.toList.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1))
+  IO.println "code mass (expression nodes; a count of definitions can be moved by merging or splitting, mass cannot):"
+  for c in ["spec", "refined", "UNVERIFIED"] do
+    IO.println s!"  {c}: {mass.getD c 0}"
+  IO.println s!"spec definitions reachable from main that no LungSpec theorem statement mentions: {uncovered.size} of {counts.getD "spec" 0} (spec in name only until a theorem constrains them)"
+  for n in uncovered.toList.take 8 do IO.println s!"    {n}"
+  IO.println "NOT in these counts (executed, outside Lean, unverified): the C substrate (substrate/*.c, bound by the extern declarations above) and the Python guest (impl/Lung/guest.py)."
   IO.println "unverified by module:"
   for (m, k) in mods do IO.println s!"  {m} {k}"
   let baseMap : Std.HashMap String Nat := base.foldl (init := {}) fun acc l =>
@@ -91,8 +109,11 @@ def main (args : List String) : IO UInt32 := do
     match baseMap.get? m with
     | none => IO.eprintln s!"closure gate: {m} is new unverified code ({k} definitions); the unverified set may only shrink"; bad := bad + 1
     | some b => if k > b then IO.eprintln s!"closure gate: {m} grew from {b} to {k} unverified definitions"; bad := bad + 1
+  match baseMap.get? "mass" with
+  | some b => if mass.getD "UNVERIFIED" 0 > b then IO.eprintln s!"closure gate: unverified code mass grew from {b} to {mass.getD "UNVERIFIED" 0} expression nodes"; bad := bad + 1
+  | none => pure ()
   if args.contains "--write" then
-    IO.FS.writeFile baseFile ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ "\n")
+    IO.FS.writeFile baseFile ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ s!"\nmass {mass.getD "UNVERIFIED" 0}\n")
     IO.println "closure gate: baseline written"
     return 0
   if bad == 0 then

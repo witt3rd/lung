@@ -415,4 +415,25 @@ theorem turn_left_within_cap (p : Profile) (hp : p.Wf) {t : Turn} (h : Reach tur
     t.agent.spent ≤ p.limits.spendCap :=
   reach_left_within_cap turnCore p hp h
 
+/-! ## The statements are not vacuous
+
+A theorem about every reachable state of a machine whose hypotheses nothing satisfies would be true and empty (check-failure-modes,
+test 2). These witnesses show the hypotheses are met: a well-formed profile exists, and the machine's initial state satisfies its
+invariant under it, so `Reach` is inhabited by a real state. -/
+
+def witnessProfile : Profile where
+  id := 0
+  reg := ⟨fun _ => true, fun _ _ => true⟩
+  rules := []
+  route := 0
+  limits := { window := 1000, reserve := 100, admitCap := 250, budget := 1000, spendCap := 1001, turnsPerMin := 0, quotaPerHour := 0 }
+  memoryScope := 0
+  kids := []
+
+theorem witnessProfile_wf : witnessProfile.Wf := by simp [Profile.Wf, witnessProfile]
+
+/-- The invariant is inhabited: under a well-formed profile the initial state satisfies it and is reachable. -/
+theorem turn_nonvacuous : Turn.Inv witnessProfile (turnCore.init witnessProfile) ∧ Reach turnCore witnessProfile (turnCore.init witnessProfile) :=
+  ⟨turnCore.inv_init witnessProfile witnessProfile_wf, Reach.start⟩
+
 end LungSpec.System

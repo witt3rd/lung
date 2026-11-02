@@ -32,6 +32,8 @@ lake env lean --run scripts/AxiomGate.lean
 echo "tier2: closure gate (what main executes; the unverified set may only shrink)"
 lake env lean --run scripts/ClosureGate.lean
 lake env lean --run scripts/ClosureGate.lean --module Lung.CoreMain --baseline scripts/closure-baseline-core.txt
+# the gate can fail: against an empty baseline every module is new unverified code (docs/studies/check-failure-modes.md, test 2)
+if lake env lean --run scripts/ClosureGate.lean --baseline /nonexistent >/dev/null 2>&1; then echo "tier2: the closure gate cannot fail" >&2; exit 1; fi
 echo "tier2: external checker (nanoda) over the exported proof"
 exp=$(mktemp); cfg=$(mktemp)
 trap 'rm -f "$exp" "$cfg"' EXIT

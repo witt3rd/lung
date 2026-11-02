@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# lung's rule (AGENTS.md): every change is made in a Worktrunk worktree on a branch and lands through `scripts/wt merge`, whose
+# merge is a fast-forward, so no commit is ever made on main itself. This hook makes that mechanical: a commit on main is refused.
+# (Found when a collaborator, told the rule by the file it was editing, committed to the primary clone anyway.)
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
+if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+  if [ "${LUNG_ALLOW_MAIN_COMMIT:-}" = "1" ]; then exit 0; fi
+  echo "lung: refusing to commit on '$branch'. Make the change in a worktree: scripts/wt switch -c <branch> --yes, commit there, then scripts/wt merge --yes." >&2
+  exit 1
+fi

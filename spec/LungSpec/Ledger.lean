@@ -85,7 +85,7 @@ def ledger : List Obligation := [
   -- 10 placement
   O "placement-is-local-first" (.limit "placement is not a guarantee"),
   -- the system theorem (0007 section 3)
-  O "system.invariant-holds" (.proved [``agent_inv_reach, ``turn_inv_reach]),
+  O "system.invariant-holds" (.proved [``agent_inv_reach, ``turn_inv_reach, ``turn_nonvacuous]),
   O "system.effects-permitted" (.partly [``turnStep_effOk] "proved for sends, model calls and tool batches; memory, persist, timer and commission are not emitted yet"),
   O "system.tool-turn-pairs-results-in-order" (.partly [``orderedResults_length, ``refused_all_complete, ``toolDone_once, ``injectAll_pending, ``turnStep_inv] "the handler's promise (one answer per call, within the admission cap) is a HandlerSpec obligation; effect typing (irreversible once) is not in the turn yet"),
   O "system.no-call-runs-unless-permitted" (.proved [``refusal_none, ``turnStep_effOk]),

@@ -17,6 +17,9 @@ lake build Lung LungSpec lung-agent lung-core skeleton
 
 # 2b. The obligation ledger (decision 0007): named theorems exist; proved may only rise, open may only fall. Renders docs/proof-ledger.md.
 lake env lean --run scripts/LedgerGate.lean
+# the gate can fail: against a baseline claiming more proved than exist it must exit non-zero (check-failure-modes, test 2)
+printf 'proved 9999\nopen 0\n' > /tmp/lung-ledger-impossible.txt
+if lake env lean --run scripts/LedgerGate.lean --baseline /tmp/lung-ledger-impossible.txt >/dev/null 2>&1; then echo "tier1: the ledger gate cannot fail" >&2; exit 1; fi
 
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-agent --selftest
@@ -56,6 +59,7 @@ scripts/test_stream.sh
 # 10. The chief (mock model, file and gh-shim ledgers, stub members): verified path, keyed hold, refusal of a vague ask.
 scripts/test_chief.sh
 scripts/test_core.sh
+scripts/test_githook.sh
 
 # 11. Instructions: stacked AGENTS.md along the path tree, skills discovered along it (mock model, offline).
 scripts/test_instructions.sh

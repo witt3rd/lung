@@ -61,3 +61,8 @@ ratchet in `scripts/closure-baseline.txt`: it may only fall, and the goal is zer
 (`Lung.Interp`, decision 0007) is measured separately: 99 spec and 152 unverified definitions, with the loop, the budget, the tool
 checks, the pairing and the context all inside the proved step (`scripts/closure-baseline-core.txt`). Its unverified part is the
 handlers (model call, Python jail, Copilot credential, limits discovery, the store and redaction) and the Native JSON codec.
+
+**By mass, not count (docs/studies/lung-gates-audit.md).** A count of definitions is a count of rows, not of code. Measured in
+expression nodes: `lung-agent` is 9% spec or refined (21.9k) against 232k unverified; `lung-core` is 24% (12.5k against 38.6k).
+Outside Lean and outside these figures: the C substrate (522 lines) and the Python guest (427 lines). 40 of the 168 spec
+definitions `lung-agent` reaches (17 of 99 for `lung-core`) are mentioned by no theorem statement: spec in name only.

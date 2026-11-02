@@ -6,4 +6,6 @@
 set -euo pipefail
 # runs in the caller's directory: from inside a worktree it operates on that worktree
 command -v wt >/dev/null || { echo "scripts/wt: wt (Worktrunk) is not installed; fleet-ops installs it (bin/fleet apply)" >&2; exit 127; }
+# the commit-on-main guard (scripts/githooks/pre-commit) is installed for the repository and all its worktrees
+git config core.hooksPath scripts/githooks 2>/dev/null || true
 exec wt --config-set 'worktree-path="{{ repo_path }}/../{{ repo }}.wt/{{ branch | sanitize }}"' --config-set 'merge.squash=false' --config-set 'merge.commit=false' "$@"
