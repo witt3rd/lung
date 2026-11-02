@@ -4,6 +4,7 @@ import LungSpec.Chief
 import Lung.Ledger
 import Lung.Fleet
 import Lung.Inbox
+import Lung.Members
 /-! The chief: the principal's chief-of-staff (rung-fleet props 2.1, 7, 8).
 
 It does no project work. It takes asks from the ledger into **its own record** (`items.jsonl`, append-only, the queue),
@@ -52,7 +53,7 @@ structure Chief where
   ledger  : Ledger.Backend
   maxItems : Nat
   items   : IO.Ref (Array Item)
-  procs   : IO.Ref (Array (Nat × String × IO.Process.Child { stdout := .piped, stdin := .null, stderr := .piped } × Task (Except IO.Error (UInt32 × String × String))))
+  sp      : Members.Spawner
   seen    : IO.Ref (List String)
 
 def Chief.open (dir repo : System.FilePath) (project maxItems : Nat) (ledger : Ledger.Backend) : IO Chief := do
@@ -63,7 +64,7 @@ def Chief.open (dir repo : System.FilePath) (project maxItems : Nat) (ledger : L
     for l in (← IO.FS.readFile path).splitOn "\n" do
       if let .ok j := Json.parse l then
         if let some i := Item.ofJson j then items := (items.filter (·.issue != i.issue)).push i
-  pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, procs := ← IO.mkRef #[], seen := ← IO.mkRef [] }
+  pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, sp := ← Members.processSpawner, seen := ← IO.mkRef [] }
 
 def Chief.save (c : Chief) (i : Item) : IO Unit := do
   c.items.modify fun a => (a.filter (·.issue != i.issue)).push i
@@ -80,10 +81,10 @@ def stepItem (i : Item) (ev : Ev) (what : String) : Except String Item :=
 /-- The chief's state as the spec sees it (`LungSpec.Chief`): the record and the processes alive. -/
 def Chief.state (c : Chief) : IO LungSpec.Chief.State := do
   let items ← c.items.get
-  let procs ← c.procs.get
+  let procs ← c.sp.running
   pure { maxItems := c.maxItems,
          items := items.toList.map fun i => { issue := i.issue, task := i.task, hasReport := i.report != "", restarts := i.restarts },
-         running := procs.toList.map fun (n, kind, _, _) => (n, if kind == "steward" then LungSpec.Chief.Member.steward else .validator) }
+         running := procs.toList.map fun (n, kind) => (n, if kind == "steward" then LungSpec.Chief.Member.steward else .validator) }
 
 /-- Write back what a spec step changed on the existing records. -/
 def Chief.sync (c : Chief) (st : LungSpec.Chief.State) : IO Unit := do
@@ -100,13 +101,7 @@ private def lastLines (s : String) (n : Nat) : String :=
 
 def Chief.start (c : Chief) (issue : Nat) (kind cmd : String) (args : Array String) (env : Array (String × Option String)) : IO Unit := do
   let unset : Array (String × Option String) := #[("LUNG_ROLE", none), ("LUNG_FLEET_DIR", none), ("LUNG_JOURNAL", none), ("LUNG_PROJECT", none), ("LUNG_REQUEST", none), ("LUNG_DEPTH", none)]
-  let child ← IO.Process.spawn { cmd, args, cwd := some c.repo, stdout := .piped, stderr := .piped, stdin := .null, env := unset ++ env }
-  let t ← IO.asTask (do
-    let out ← child.stdout.readToEnd
-    let err ← child.stderr.readToEnd
-    let rc ← child.wait
-    pure (rc, out, err))
-  c.procs.modify (·.push (issue, kind, child, t))
+  c.sp.start issue kind cmd args c.repo (unset ++ env)
 
 def Chief.settle (c : Chief) (issue : Nat) (kind : String) (rc : UInt32) (out err : String) : IO String := do
   (IO.FS.writeFile (c.dir / s!"{kind}-{issue}.log") (out ++ "\n--- stderr ---\n" ++ err)) |>.catchExceptions fun _ => pure ()
@@ -155,32 +150,27 @@ def Chief.resolutions (c : Chief) : IO (Array String) := do
         msgs := msgs.push s!"[decision {i.holdKey} for #{i.issue} was resolved by the principal: {answer}]"
   pure msgs
 
+/-- A finished member: read what it printed and tell the chief. -/
+def Chief.report (c : Chief) (d : Members.Done) : IO String :=
+  match d.result with
+  | .ok (rc, out, err) => c.settle d.id d.kind rc out err
+  | .error e => pure s!"[#{d.id}: the {d.kind} process failed to run: {e}]"
+
 def Chief.poll (c : Chief) : IO (Array String) := do
   let mut msgs := #[]
-  let mut keep := #[]
-  for p@(issue, kind, _, t) in (← c.procs.get) do
-    if ← IO.hasFinished t then
-      match ← IO.wait t with
-      | .ok (rc, out, err) => msgs := msgs.push (← c.settle issue kind rc out err)
-      | .error e => msgs := msgs.push s!"[#{issue}: the {kind} process failed to run: {e}]"
-    else keep := keep.push p
-  c.procs.set keep
+  for d in ← c.sp.poll do msgs := msgs.push (← c.report d)
   pure (msgs ++ (← c.resolutions))
 
 def Chief.awaitAll (c : Chief) : IO (Array String) := do
   let mut msgs := #[]
-  for (issue, kind, _, t) in (← c.procs.get) do
-    match ← IO.wait t with
-    | .ok (rc, out, err) => msgs := msgs.push (← c.settle issue kind rc out err)
-    | .error e => msgs := msgs.push s!"[#{issue}: the {kind} process failed to run: {e}]"
-  c.procs.set #[]
+  for d in ← c.sp.awaitAll do msgs := msgs.push (← c.report d)
   pure (msgs ++ (← c.resolutions))
 
 /-- Items the chief may not finish past: assigned or active (held for the principal and done are settled enough to report). -/
 def Chief.unsettled (c : Chief) : IO (Array Item) := do
   pure ((← c.items.get).filter fun i => i.stage == .assigned || i.stage == .active || i.stage == .stalled)
 
-def Chief.pending (c : Chief) : IO Nat := do pure (← c.procs.get).size
+def Chief.pending (c : Chief) : IO Nat := do pure (← c.sp.running).size
 
 def stewardCmd : IO String := do
   match ← IO.getEnv "LUNG_STEWARD_CMD" with
@@ -193,8 +183,8 @@ def stewardCmd : IO String := do
 
 /-- The words for a spec reply that refused. -/
 def renderRefusal (c : Chief) (verbName : String) (r : LungSpec.Chief.Reply) : IO String := do
-  let procs ← c.procs.get
-  let running (n : Nat) : Bool := procs.any fun (x, k, _, _) => x == n && k == "steward"
+  let procs ← c.sp.running
+  let running (n : Nat) : Bool := procs.any fun (x, k) => x == n && k == "steward"
   match r with
   | .alreadyTaken n => pure s!"[#{n} is already in the record]"
   | .refusedCap => pure s!"[refused: the record already holds {c.maxItems} items (the cap)]"

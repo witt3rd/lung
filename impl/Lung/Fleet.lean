@@ -2,6 +2,7 @@ import Lean.Data.Json
 import LungSpec.Delegation
 import LungSpec.Steward
 import Lung.Inbox
+import Lung.Members
 /-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
 state change going through the spec's `Task.step` (so a skipped step, an unvalidated "done", an unlanded retirement
 or an unauthorised merge is *refused by the proved transition function*, not by a prompt).
@@ -105,7 +106,7 @@ structure Fleet where
   maxTasks : Nat                    -- the live-task cap (the ledger is bounded: `spawn_ledger_bounded`)
   seen    : IO.Ref (List String)    -- verb calls so far, for the repeat guard
   recs    : IO.Ref (Array Rec)
-  procs   : IO.Ref (Array (Nat × String × IO.Process.Child { stdout := .piped, stdin := .null, stderr := .piped } × Task (Except IO.Error (UInt32 × String × String))))
+  sp      : Members.Spawner         -- the members' processes (one handler, one suite)
 
 def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Nat) : IO Fleet := do
   IO.FS.createDirAll dir
@@ -116,7 +117,7 @@ def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Na
       if let .ok j := Json.parse l then
         if let some r := Rec.ofJson j then
           recs := (recs.filter (·.id != r.id)).push r      -- the last line for an id wins
-  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs, procs := ← IO.mkRef #[] }
+  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs, sp := ← Members.processSpawner }
 
 def Fleet.save (f : Fleet) (r : Rec) : IO Unit := do
   f.recs.modify fun a => (a.filter (·.id != r.id)).push r
@@ -135,28 +136,22 @@ def step (r : Rec) (ev : Ev) (what : String) : Except String Rec :=
 /-! ### Processes -/
 
 def Fleet.start (f : Fleet) (id : Nat) (kind : String) (cmd : String) (args : Array String) : IO Unit := do
-  -- a member must not inherit the steward's role or state
-  -- and it runs one level deeper: a member can never start members (depth cap, `spawn_depth_bounded`; Main refuses
-  -- steward mode at depth >= 1, so "a crew member cannot start crew" holds even if its environment is wrong)
+  -- a member must not inherit the steward's role or state, and it runs one level deeper: a member can never start members
+  -- (depth cap, `spawn_depth_bounded`; steward mode is refused at depth >= 2, so "a crew member cannot start crew" holds even if its
+  -- environment is wrong)
   let depthEnv : Array (String × Option String) := #[("LUNG_DEPTH", some (toString (f.depth + 1)))]
   let unset : Array (String × Option String) := #[("LUNG_ROLE", none), ("LUNG_FLEET_DIR", none), ("LUNG_JOURNAL", none), ("LUNG_PROJECT", none), ("LUNG_REQUEST", none)]
   -- a crew coder's inbox: where `steer_task` puts what the steward wants it to read next
   let inboxEnv : Array (String × Option String) := if kind == "crew" then #[("LUNG_INBOX", some (f.dir / "inbox" / s!"t{id}").toString)] else #[]
-  let child ← IO.Process.spawn { cmd, args, cwd := some f.repo, stdout := .piped, stderr := .piped, stdin := .null, env := unset ++ depthEnv ++ inboxEnv }
-  let t ← IO.asTask (do
-    let out ← child.stdout.readToEnd
-    let err ← child.stderr.readToEnd
-    let rc ← child.wait
-    pure (rc, out, err))
-  f.procs.modify (·.push (id, kind, child, t))
+  f.sp.start id kind cmd args f.repo (unset ++ depthEnv ++ inboxEnv)
 
 /-- The steward's state as the spec sees it (`LungSpec.Steward`): the task slots and the processes alive. -/
 def Fleet.state (f : Fleet) : IO Steward.State := do
   let recs ← f.recs.get
-  let procs ← f.procs.get
+  let procs ← f.sp.running
   pure { maxTasks := f.maxTasks,
          slots := recs.toList.map fun r => { id := r.id, task := r.task, crewDone := r.crewDone },
-         running := procs.toList.map fun (id, kind, _, _) =>
+         running := procs.toList.map fun (id, kind) =>
            (id, match kind with | "crew" => Steward.Member.crew | "validator" => .validator | _ => .land) }
 
 /-- Write back what a spec step changed on the existing records (stage and whether the crew finished). -/
@@ -214,20 +209,19 @@ def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out err :
     else pure s!"[task {id}: landing failed (exit {rc}); the task stays done. {lastLines all 6}]"
 
 
+/-- A finished member: read what it printed and tell the steward. -/
+def Fleet.report (f : Fleet) (d : Members.Done) : IO String :=
+  match d.result with
+  | .ok (rc, out, err) => f.settle d.id d.kind rc out err
+  | .error e => pure s!"[task {d.id}: the {d.kind} process failed to run: {e}]"
+
 /-- Messages for processes that have finished (non-blocking). -/
 def Fleet.poll (f : Fleet) : IO (Array String) := do
   let mut msgs := #[]
-  let mut keep := #[]
-  for p@(id, kind, _, t) in (← f.procs.get) do
-    if ← IO.hasFinished t then
-      match ← IO.wait t with
-      | .ok (rc, out, err) => msgs := msgs.push (← f.settle id kind rc out err)
-      | .error e => msgs := msgs.push s!"[task {id}: the {kind} process failed to run: {e}]"
-    else keep := keep.push p
-  f.procs.set keep
+  for d in ← f.sp.poll do msgs := msgs.push (← f.report d)
   pure msgs
 
-def Fleet.pending (f : Fleet) : IO Nat := do pure (← f.procs.get).size
+def Fleet.pending (f : Fleet) : IO Nat := do pure (← f.sp.running).size
 
 /-- Tasks still in flight (not finished, validated, stopped or retired): the steward may not finish past them
 (spec `finish_needs_settled`). A task that is `done` and waits for the principal's authority to land is settled enough. -/
@@ -237,11 +231,7 @@ def Fleet.unsettled (f : Fleet) : IO (Array Rec) := do
 /-- Wait for every running process (a steward about to stop must not leave members unsettled). -/
 def Fleet.awaitAll (f : Fleet) : IO (Array String) := do
   let mut msgs := #[]
-  for (id, kind, _, t) in (← f.procs.get) do
-    match ← IO.wait t with
-    | .ok (rc, out, err) => msgs := msgs.push (← f.settle id kind rc out err)
-    | .error e => msgs := msgs.push s!"[task {id}: the {kind} process failed to run: {e}]"
-  f.procs.set #[]
+  for d in ← f.sp.awaitAll do msgs := msgs.push (← f.report d)
   pure msgs
 
 /-! ### The verbs -/
@@ -270,7 +260,7 @@ def renderRefusal (f : Fleet) (verbName : String) (r : Steward.Reply) : IO Strin
       | _ => s!"[task {id} is '{stageToString st}'; the task cannot be stopped from there]")
   | .refusedNotFinished id => pure s!"[refused: task {id} is 'active' and its crew has not finished; only a finished, active task can be validated]"
   | .refusedNotRunning id =>
-    let running := (← f.procs.get).any fun (i, k, _, _) => i == id && k == "crew"
+    let running := (← f.sp.running).any fun (i, k) => i == id && k == "crew"
     pure s!"[refused: task {id} is '{← stageOf id}'{if running then "" else " and its crew is not running"}; only a running crew member can be steered]"
   | .refusedAuthority _ =>
     pure s!"[refused: merging needs the principal's explicit authority for project {f.project}, request {f.request}, and none is on file. Ask the principal to run: lung-agent grant {f.project} {f.request} merge]"
@@ -374,8 +364,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     | .stopped _ =>
       for a in acts do
         if let .kill _ := a then
-          for (i, _, child, _) in (← f.procs.get) do
-            if i == id then (try child.kill catch _ => pure ())
+          f.sp.kill id
       f.sync st'
       return s!"[task {id} stopped and recorded as failed; its worktree is kept (nothing is discarded)]"
     | other => renderRefusal f name other
