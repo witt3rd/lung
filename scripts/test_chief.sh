@@ -5,7 +5,7 @@
 #  3. an ask without a Done when is refused, never guessed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-T=$(mktemp -d); trap 'kill $srv 2>/dev/null; rm -rf "$T"' EXIT
+T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/ledger/asks" "$T/chief"
 echo '{"issue":1,"title":"Add the thing","intent":"Add the thing.","done_when":"the thing exists","open":true}' > "$T/ledger/asks/1.json"
 echo '{"issue":2,"title":"Pick a colour","intent":"Pick a colour for the logo.","done_when":"a colour is chosen","open":true}' > "$T/ledger/asks/2.json"
