@@ -28,7 +28,8 @@ lake build Lung LungSpec lung-agent skeleton
 
 # 6. "A crew member cannot start crew": a process at fleet depth >= 1 refuses steward mode (no recursion, whatever its
 #    environment says). A recursive steward once created hundreds of worktrees before this guard existed.
-if LUNG_ROLE=steward LUNG_DEPTH=1 LUNG_JOURNAL=/tmp/tier1-depth.journal .lake/build/bin/lung-agent "hi" 2>&1 | grep -q "cannot be a steward"; then
+depth_out=$(LUNG_ROLE=steward LUNG_DEPTH=1 LUNG_JOURNAL=/tmp/tier1-depth.journal .lake/build/bin/lung-agent "hi" 2>&1 || true)
+if printf '%s' "$depth_out" | grep -q "cannot be a steward"; then
   echo "depth guard: a crew member cannot be a steward: ok"
 else
   echo "tier1: the fleet depth guard is missing" >&2; exit 1
