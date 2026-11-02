@@ -94,3 +94,22 @@ read-only verbs. Lesson: a spec theorem about depth is worthless until the runti
 
 Still open: `steer_task` to a running member (needs an inbox for members), keyed holds and the principal-facing chief
 (L2c), the GitHub ledger adapter (L4), model per role.
+
+## L2c / L4 done (first cut): the chief and the ledger
+- **The chief** (`Lung/Chief.lean`, `LUNG_ROLE=chief`, fleet depth 0; steward is depth 1, crew 2). It does no project work.
+  Verbs (native tools): `list_asks`, `take_ask`, `start_steward`, `verify_ask`, `ask_principal`, `close_ask`, `list_items`,
+  `read_item`. Its **queue is its own record** (`items.jsonl`); the ledger is a reference (props 7, 7.2). Every transition
+  goes through `Task.step`: an ask without an Intent or a Done when is refused (never guessed), `close_ask` is refused unless
+  a validator that is not the steward passed it, and it may not finish with an ask still assigned or active.
+- **A decision for the principal is a held item with a key** (`ask_principal`): posted to the ledger as `## Decision required`
+  and closed only by `lung-agent resolve KEY "answer"` (the principal's channel), never by a report that happens to answer it.
+- **The ledger** (`Lung/Ledger.lean`): `file:DIR` (offline) and `gh:OWNER/REPO#CHARTER` (the fleet-charter convention: asks
+  are the charter's native sub-issues with an `## Intent` and a `Done when:` line; status goes back as comments and the
+  `awaiting-user` label). **GitHub writes are off unless `LUNG_LEDGER_WRITE=1`**; reading is harmless.
+- Tested offline in Tier 1 with a mock model, stub steward and validator (`scripts/test_chief.sh`): the verified path, a keyed
+  hold that waits for its resolution, the refusal of a vague ask, and the GitHub backend's parsing of sub-issues via a `gh`
+  shim. **Not run against a live model or a real GitHub issue** (the live path needs a charter issue and spends model calls:
+  do it under the call breaker, with `LUNG_MAX_ITEMS` small, and with `LUNG_LEDGER_WRITE` off first).
+- Not done: closing the GitHub issue itself (a note is written; the principal or charter owner closes), the away state,
+  `steer_task`, model per role, and a chief process that stays up between principal messages (today a chief run ends when its
+  asks are settled or held; a held ask resumes in the next run, from the record).

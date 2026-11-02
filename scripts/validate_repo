@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# A validator for a whole ask (the chief's check): a lung agent in a READ-ONLY jail on the repository, judging whether the
+# ask's "done when" is met by what is now on main. Fresh context, no write access, not the steward that did the work.
+#   scripts/validate_repo "<done-when>"      last line of its report: `VERDICT: PASS` or `VERDICT: FAIL: ...`
+set -euo pipefail
+cd "$(dirname "$0")/.."
+doneWhen=${1:?usage: scripts/validate_repo "<done-when>"}
+toolchain=$(mise exec -- lean --print-prefix)
+if [ -z "${LUNG_PROVIDER:-}" ] && .lake/build/bin/lung-agent auth status >/dev/null 2>&1; then export LUNG_PROVIDER=github-copilot; fi
+prompt="You are a validator. You did NOT do this work and you cannot modify anything (the repository is read-only). Judge whether the criterion below is met by what is on the main branch now. Use sh('git log --oneline -20'), sh('git show --stat HEAD~N') and read the files that matter. Be strict: if it is not clearly met, it fails. Criterion (done when): ${doneWhen}
+
+Finish with your findings in a few lines, and make the very last line exactly 'VERDICT: PASS' or 'VERDICT: FAIL: <one-line reason>'."
+[ -n "${LUNG_VALIDATOR_MODEL:-}" ] && export LUNG_MODEL="$LUNG_VALIDATOR_MODEL"
+LUNG_REQUIRE_PATTERN='VERDICT:' LUNG_VERIFY_ROUNDS=4 LUNG_PYTHON=1 LUNG_WORKDIR="$PWD" LUNG_JAIL_WORK_RO=1 LUNG_JAIL_RO="$toolchain" LUNG_JAIL_PATH="$toolchain/bin" \
+LUNG_BUDGET="${LUNG_BUDGET:-300000}" LUNG_JOURNAL="${LUNG_TASK_JOURNALS:-/tmp}/validate-repo.journal" \
+  doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "$prompt"

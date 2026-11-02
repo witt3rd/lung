@@ -26,9 +26,9 @@ lake build Lung LungSpec lung-agent skeleton
 .lake/build/bin/lung-agent --ingress 100000
 .lake/build/bin/lung-agent --speculate 900
 
-# 6. "A crew member cannot start crew": a process at fleet depth >= 1 refuses steward mode (no recursion, whatever its
+# 6. "A crew member cannot start crew": a process at fleet depth >= 2 refuses steward mode (chief 0, steward 1, crew 2) (no recursion, whatever its
 #    environment says). A recursive steward once created hundreds of worktrees before this guard existed.
-depth_out=$(LUNG_ROLE=steward LUNG_DEPTH=1 LUNG_JOURNAL=/tmp/tier1-depth.journal .lake/build/bin/lung-agent "hi" 2>&1 || true)
+depth_out=$(LUNG_ROLE=steward LUNG_DEPTH=2 LUNG_JOURNAL=/tmp/tier1-depth.journal .lake/build/bin/lung-agent "hi" 2>&1 || true)
 if printf '%s' "$depth_out" | grep -q "cannot be a steward"; then
   echo "depth guard: a crew member cannot be a steward: ok"
 else
@@ -49,5 +49,8 @@ scripts/test_overflow.sh
 
 # 9. Streaming (mock model, offline): a long streamed reply arrives whole; a cut-off reply is reported.
 scripts/test_stream.sh
+
+# 10. The chief (mock model, file and gh-shim ledgers, stub members): verified path, keyed hold, refusal of a vague ask.
+scripts/test_chief.sh
 
 echo "tier1: ok"

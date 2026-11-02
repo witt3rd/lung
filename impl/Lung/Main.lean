@@ -10,6 +10,8 @@ import Lung.Copilot
 import Lung.Python
 import Lung.Native
 import Lung.Fleet
+import Lung.Ledger
+import Lung.Chief
 import Lung.ToolRead
 import Lung.Http
 import Lung.ClassifyTest
@@ -179,6 +181,18 @@ def summaryPrompt (limit : Nat) : String :=
 
 def handoffPrompt (limit : Nat) : String :=
   s!"Keep it under {noteWords limit} words. Your context is nearly full and will be replaced. Write a handoff note to your future self: the task, what you have learned or done so far (keep key facts, names, numbers and file contents you still need), and what to do next. Plain text, no TOOL line."
+
+/-- The chief's standing instructions (consumer text; the kernel supplies the verbs and the records). -/
+def chiefPreamble : String :=
+  "CHIEF-MODE. You are the principal's chief of staff. You do no project work. Your queue is your own record; the ledger is " ++
+  "where asks come from and where status goes. Use `list_asks`, then `take_ask` to copy an ask into your record (an ask " ++
+  "without an Intent and a Done when is refused: do not guess it, say so). Hand a taken ask to a steward with " ++
+  "`start_steward`; its report arrives as a message. Never accept a steward's own word that work is done: call `verify_ask`, " ++
+  "which has a validator that is not the steward judge it, and only after its PASS call `close_ask`. A decision only the " ++
+  "principal can make is held with `ask_principal`: state it so it stands alone, lead with the evidence, give the options and " ++
+  "your recommendation; it stays open until a resolution carrying its key arrives. Work one ask at a time unless they are " ++
+  "independent. When every ask is settled or held for the principal, answer in plain text: what is done and verified, what is " ++
+  "held for a decision (with its key), and what failed and why. Outcomes, consequences and decisions, not machinery.\n\n"
 
 /-- The steward's standing instructions (consumer text, rung-fleet props 1.4; the kernel supplies the verbs). -/
 def stewardPreamble : String :=
@@ -562,6 +576,13 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"model: {modelL} ({if cpL.isSome then "github-copilot" else baseL})"
     IO.println (← Lung.resolveLimits baseL keyL modelL cpL).describe
     return 0
+  if args.head? == some "resolve" then
+    -- the principal's channel: answer a held decision. `lung-agent resolve KEY "answer"` (never run by an agent)
+    let project := ((← IO.getEnv "LUNG_PROJECT").bind String.toNat?).getD 1
+    let cdir : System.FilePath := (← IO.getEnv "LUNG_CHIEF_DIR").getD (((← IO.getEnv "HOME").getD ".") ++ s!"/.lung/chief/{project}")
+    match (args.getD 1 "").toNat? with
+    | some k => Lung.Chief.resolve cdir k (args.getD 2 ""); IO.println s!"resolved decision {k}"; return 0
+    | none => IO.eprintln "usage: lung-agent resolve KEY \"answer\""; return 2
   if args.head? == some "grant" then
     -- the principal's channel: `lung-agent grant PROJECT REQUEST merge[,discard,...]` (never run by an agent)
     let (p, r, acts) := (args.getD 1 "", args.getD 2 "", args.getD 3 "")
@@ -681,6 +702,7 @@ def main (args : List String) : IO UInt32 := do
   let toolsEnv := (← IO.getEnv "LUNG_TOOLS").isSome
   let pyEnv := (← IO.getEnv "LUNG_PYTHON").isSome
   let stewardEnv := (← IO.getEnv "LUNG_ROLE") == some "steward"
+  let chiefEnv := (← IO.getEnv "LUNG_ROLE") == some "chief"
   let fencedEnv := (← IO.getEnv "LUNG_FENCED").isSome   -- the fenced-block channel instead of native tool calls
   let mut toolId := 0
   let mut toolHist : List (String × Nat) := []
@@ -697,21 +719,31 @@ def main (args : List String) : IO UInt32 := do
   else
     -- the stable prefix (decision 0002): the system text is persisted as the journal's first record
     -- (handle 0), and every request starts with it, byte for byte, across restarts
-    let _ ← put (if stewardEnv then stewardPreamble else if pyEnv then (if fencedEnv then pythonPreamble else nativePreamble) else if toolsEnv then toolPreamble else "")
+    let _ ← put (if chiefEnv then chiefPreamble else if stewardEnv then stewardPreamble else if pyEnv then (if fencedEnv then pythonPreamble else nativePreamble) else if toolsEnv then toolPreamble else "")
     let _ ← put lim.toJson.compress     -- record 1: the limits this run has (a replay or recovery uses these)
     rt ← exec (.inject 3 ⟨2, ← putEx prompt⟩) rt
   let sysText := (← store.get)[0]!
   let toolsOn := !sysText.isEmpty   -- tools are on iff the persisted system text says so
   let pyOn := sysText.startsWith "PYTHON-MODE"
   let stewardOn := sysText.startsWith "STEWARD-MODE"
-  let nativeOn := sysText.startsWith "PYTHON-MODE-NATIVE" || stewardOn   -- the provider's own tool calls
+  let chiefOn := sysText.startsWith "CHIEF-MODE"
+  let nativeOn := sysText.startsWith "PYTHON-MODE-NATIVE" || stewardOn || chiefOn   -- the provider's own tool calls
+  let chiefO : Option Lung.Chief.Chief ← if !chiefOn then pure none else do
+    let depth := ((← IO.getEnv "LUNG_DEPTH").bind String.toNat?).getD 0
+    if depth ≥ 1 then throw (IO.userError "a chief cannot run below the top of the fleet (fleet depth >= 1): refusing")
+    let some ledger ← Lung.Ledger.Backend.ofEnv | throw (IO.userError "chief mode needs LUNG_LEDGER=file:DIR or gh:OWNER/REPO#CHARTER")
+    let repo : System.FilePath := (← IO.getEnv "LUNG_REPO").getD (← IO.currentDir).toString
+    let project := ((← IO.getEnv "LUNG_PROJECT").bind String.toNat?).getD 1
+    let cdir : System.FilePath := (← IO.getEnv "LUNG_CHIEF_DIR").getD (((← IO.getEnv "HOME").getD ".") ++ s!"/.lung/chief/{project}")
+    let maxItems := ((← IO.getEnv "LUNG_MAX_ITEMS").bind String.toNat?).getD 8
+    pure (some (← Lung.Chief.Chief.open cdir repo project maxItems ledger))
   let fleetO : Option Lung.Fleet.Fleet ← if !stewardOn then pure none else do
     let repo : System.FilePath := (← IO.getEnv "LUNG_REPO").getD (← IO.currentDir).toString
     let project := ((← IO.getEnv "LUNG_PROJECT").bind String.toNat?).getD 1
     let request := ((← IO.getEnv "LUNG_REQUEST").bind String.toNat?).getD 0
     let fdir : System.FilePath := (← IO.getEnv "LUNG_FLEET_DIR").getD (((← IO.getEnv "HOME").getD ".") ++ s!"/.lung/fleet/{project}")
     let depth := ((← IO.getEnv "LUNG_DEPTH").bind String.toNat?).getD 0
-    if depth ≥ 1 then throw (IO.userError "a crew member cannot be a steward (fleet depth >= 1): refusing")
+    if depth ≥ 2 then throw (IO.userError "a crew member cannot be a steward (fleet depth >= 2): refusing")
     let maxTasks := ((← IO.getEnv "LUNG_MAX_TASKS").bind String.toNat?).getD 8
     pure (some (← Lung.Fleet.Fleet.open fdir repo project request depth maxTasks))
   let sandbox : Option Lung.Py.Sandbox ← if !pyOn then pure none else do
@@ -808,7 +840,7 @@ def main (args : List String) : IO UInt32 := do
               msgs2.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
             else msgs2
           let msgs := if req.handoff then msgs2.push ("user", (if req.summary then summaryPrompt lim.window else handoffPrompt lim.window) ++ handleIndex req.context) else msgs1
-          let body := chatBody model lim.maxTokens msgs (if stewardOn then some Lung.Fleet.tools else if nativeOn then some Lung.Native.tools else none) (req.final || req.handoff) streamOn
+          let body := chatBody model lim.maxTokens msgs (if chiefOn then some Lung.Chief.tools else if stewardOn then some Lung.Fleet.tools else if nativeOn then some Lung.Native.tools else none) (req.final || req.handoff) streamOn
           if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
           -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
           if req.delayMs > 0 then
@@ -866,6 +898,26 @@ def main (args : List String) : IO UInt32 := do
                 -- the reply is applied, so the context grows append-only: assistant(call), then result.
                 -- the Python action channel: a fenced ```python block is run in the jail and its result is
                 -- steered back like any tool result (so the context stays append-only)
+                -- the chief's verbs (spec transitions; the queue is its own record, the ledger a reference)
+                if let some ch := chiefO then
+                  for c in calls do
+                    let msg ← ch.call c.name c.args
+                    IO.eprintln s!"[chief] {c.name} -> {msg.take 110}"
+                    rt ← exec (.inject a ⟨2, ← put (Lung.Native.encodeToolResult c.id msg)⟩) rt
+                    rt ← exec (.run a) rt
+                  let fin ← (if hasAct then ch.poll else ch.awaitAll)
+                  for m in fin do
+                    IO.eprintln s!"[chief] {m.take 140}"
+                    rt ← exec (.inject a ⟨2, ← putEx m⟩) rt
+                    rt ← exec (.run a) rt
+                  if !hasAct && fin.isEmpty && !req.final && !req.handoff && stewardNudges < 6 then
+                    let open_ ← ch.unsettled
+                    if !open_.isEmpty then
+                      stewardNudges := stewardNudges + 1
+                      let which := ", ".intercalate (open_.toList.map fun r => s!"#{r.issue} is '{Lung.Fleet.stageToString r.stage}'")
+                      IO.eprintln s!"[chief] tried to finish with open work ({which})"
+                      rt ← exec (.inject a ⟨2, ← putEx s!"[you may not finish yet: {which}. Call a tool (start_steward, verify_ask, ask_principal, close_ask); do not just say what you will do.]"⟩) rt
+                      rt ← exec (.run a) rt
                 -- the steward's verbs (spec transitions, authority tokens); each call answered once, in order
                 if let some fl := fleetO then
                   for c in calls do
