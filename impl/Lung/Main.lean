@@ -293,7 +293,7 @@ def main (args : List String) : IO UInt32 := do
   let followUp := (← IO.getEnv "LUNG_FOLLOWUP")   -- sent by sibling 4: a follow-up, not a steer
   let mut prevCtx : List Block := []
   let mut prevEpoch : Nat := 0
-  let toolsOn := (← IO.getEnv "LUNG_TOOLS").isSome
+  let toolsEnv := (← IO.getEnv "LUNG_TOOLS").isSome
   let mut toolId := 0
   let mut toolHist : List (String × Nat) := []
   let mut breaks : Nat := 0   -- explicit cache breaks (epoch bumps) this run
@@ -303,7 +303,12 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln s!"[recover] {acts.length} in-flight call(s) settled as interrupted"
     for x in acts do rt ← exec x rt
   else
-    rt ← exec (.inject 3 ⟨2, ← put ((if toolsOn then toolPreamble else "") ++ prompt)⟩) rt
+    -- the stable prefix (decision 0002): the system text is persisted as the journal's first record
+    -- (handle 0), and every request starts with it, byte for byte, across restarts
+    let _ ← put (if toolsEnv then toolPreamble else "")
+    rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
+  let sysText := (← store.get)[0]!
+  let toolsOn := !sysText.isEmpty   -- tools are on iff the persisted system text says so
   let mut restartsUsed := 0
   for _ in [0:8] do   -- supervision rounds: the steward may restart the failed child (bounded)
     for _ in [0:1000] do
@@ -367,10 +372,11 @@ def main (args : List String) : IO UInt32 := do
             | .elided true => ("user", "[earlier input elided to save context; the full text is in the journal]")
             | .elided false => ("assistant", "[earlier reply elided to save context]")
           -- decision 0004: a handoff request appends the instruction (not part of the agent's context)
+          let msgs2 := if sysText.isEmpty then msgs0 else #[("system", sysText)] ++ msgs0
           let msgs1 := if req.final && !req.handoff then
-              msgs0.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
-            else msgs0
-          let msgs := if req.handoff then msgs0.push ("user", if req.summary then summaryPrompt limit else handoffPrompt limit) else msgs1
+              msgs2.push ("user", "This is your last call. Answer now in plain text from what you have; do not use a TOOL line.")
+            else msgs2
+          let msgs := if req.handoff then msgs2.push ("user", if req.summary then summaryPrompt limit else handoffPrompt limit) else msgs1
           if req.handoff then IO.eprintln s!"[agent {a}] context is past the high-water mark: asking for a {if req.summary then "summary" else "handoff note"}"
           -- the spec's bounded delay; the runtime adds up to ±20% jitter, never above the cap
           if req.delayMs > 0 then
@@ -441,7 +447,7 @@ def main (args : List String) : IO UInt32 := do
         log (.restart 3)
         rt := applyRestart rt 3
         prevCtx := []; prevEpoch := 0   -- a fresh agent starts a new cache lineage
-        rt ← exec (.inject 3 ⟨2, ← put ((if toolsOn then toolPreamble else "") ++ prompt)⟩) rt
+        rt ← exec (.inject 3 ⟨2, ← put prompt⟩) rt
       else break
     | _ => break
   report rt (← store.get)

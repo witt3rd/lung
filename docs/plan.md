@@ -251,3 +251,9 @@ failure (after its own 3 attempts) is restarted by `Agent.restart` (fresh state,
 other failure, or exhausted restarts, is the final report (escalated to the principal). Journaled as
 `Entry.restart`, so replay reproduces it. Live against an unreachable provider: 2 restarts, then the failure is
 reported; replay gives the same result. Remaining wiring: lease/revival across processes, spawn ledger topology.
+Done (S3, stable prefix): the system text (tool instructions) is no longer folded into the commission; it is
+persisted as the journal's first record (handle 0) and every request begins with it as a `system` message, byte
+for byte, across crashes and restarts (recovery uses the persisted text, not the current environment or code).
+The commission is now just the user's prompt, so the volatile part is at the tail. Journals written before this
+change are not replayable (handle 0 was the commission). Not yet: tool definitions and model/settings in that
+record, and a check that the provider's reported cached-token count actually covers the system prefix (M2).
