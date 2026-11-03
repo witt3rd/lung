@@ -125,8 +125,8 @@ from the journal lock); **away state** (`lung-agent away on|off`, filters the ch
 ## 7. What is left, in the order the yardstick gives
 
 1. **Take the verbs' item lists down** (the next step I would take). `Chief.verb`/`Steward.verb` rebuild a list per verb; give the fleet state an in-place representation, or at least stop `State.modify` and `find` from allocating. Watch `cgate --top`.
-2. **Bounded, in-place data structures in the spec** so allocation can reach 0: a ring mailbox and fixed arrays for the agent's queue, `pending`, `later`, `hist`, and `ctx`. This needs a **mailbox cap** in `Limits` (a new field, no default), which is a
-   behaviour change: **the captain has not ruled on it.** It also proves the "bounded memory" ledger claim (today only a ratchet). Expect `Profile`/`Limits` constructors, `Limits.toJson`, `Policy` derived limits and tests to change.
+2. **Bounded, in-place data structures in the spec** so allocation can reach 0: a ring mailbox and fixed arrays for the agent's queue, `pending`, `later`, `hist`, and `ctx`. The owner has ruled on the cap (separate bounds per queue, a batch limit, memory = items times `admitCap`, typed journaled refusals);
+   the design and the ordered slice list are `docs/decisions/0009-bounded-queues.md`; slice 1 (the follow-up ring, `Limits.followCap`) is in. It also proves the "bounded memory" ledger claim (today only a ratchet). Expect `Profile`/`Limits` constructors, `Limits.toJson`, `Policy` derived limits and tests to change.
 3. **Move deciding glue into the spec.** Fleet/Chief `call` (arg parsing, which acts to perform), `settle` (reading a member's output), `renderRefusal` (wording) are about 36k of handler mass that decide things outside the spec. The journal codec is the worked
    example (handler mass fell 7.5k, spec rose 7.5k *with* round-trip theorems). Moving mass without a theorem over it is relabeling, not verification. The provider-facing `Native` codec is not a round trip (it parses untrusted replies); it stays a handler.
 4. **Verify the FFI boundary.** `substrate/journal.c` (about 5 KB: append + fsync) is the practical first target for RefinedC/VST; `http.c`/OpenSSL cannot be verified fully, so state its contract explicitly (what the machine assumes of it) and keep sanitizers until then.
@@ -142,7 +142,7 @@ from the journal lock); **away state** (`lung-agent away on|off`, filters the ch
 
 ## 8. Decisions waiting on the captain
 
-- The **mailbox cap** (item 2 above) and, with it, what a full mailbox does (refuse with `notAccepting`? drop the oldest steer?).
+- The **mailbox caps' default values** (`followCap` 16 is a proposal; `steerCap`, `batchCap`, `histCap`, `ctxCap` are still to be chosen, decision 0009). The ruling on what a full mailbox does is made: refuse, typed, journaled; never drop.
 - **Stop authority**: who may stop whom, and how that is authenticated.
 - **Model tiers**: whether models get a ranking so "a downgrade needs authority" can be stated.
 - The **spec-change approval gate** (the mechanical CODEOWNERS check): deferred until churn lowers. A large amount of `spec/` landed under "move forward"; `System.lean` and the later specs should still get the captain's review.

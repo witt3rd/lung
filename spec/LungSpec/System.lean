@@ -25,6 +25,7 @@ structure Limits where
   window    : Nat   -- the model's context window (tokens), discovered
   reserve   : Nat   -- at or below this much budget the next call is the final, text-only one
   admitCap  : Nat   -- largest input block admitted
+  followCap : Nat   -- follow-ups the agent holds at once (its own bound: a steer is never refused because this one is full, decision 0009)
   budget    : Nat   -- cost units for the run
   spendCap  : Nat   -- a hard stop, recorded with its reason
   turnsPerMin : Nat -- pace

@@ -63,7 +63,7 @@ def applyRestart (rt : Lung.Rt Beh) (a : Nat) : Lung.Rt Beh :=
 def nActors : Nat := 5
 
 def initRt (lim : Lung.Limits) (bySum : Bool) : Lung.Rt Beh :=
-  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init lim.budget lim.reserve lim.admitCap lim.window true bySum), .sink none],
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init lim.budget lim.reserve lim.admitCap lim.window lim.followCap true bySum), .sink none],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none, cancel := Array.replicate nActors false }
 
@@ -99,7 +99,7 @@ def swarm (n rounds : Nat) : IO UInt32 := do
       parent := fun a => if a = 1 then some 0 else if a = 2 then some 1 else if 3 ≤ a then some 2 else none }
   let capN := 8
   -- a steer after each reply keeps an agent going: it stops after ROUNDS replies
-  let mk : Beh := .agent (Agent.init 100000000 1000 4000 1000000000)
+  let mk : Beh := .agent (Agent.init 100000000 1000 4000 1000000000 8)
   let mut rt : Lung.Rt Beh :=
     { st := #[.sink none, .sink none, .sink none] ++ Array.replicate n mk,
       mail := Array.replicate total [], sys := Array.replicate total [],
@@ -142,7 +142,7 @@ def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : Str
   let topoN : Topology :=
     { role := fun a => if a = 0 then some .principal else if a = 1 then some .chief else if a = 2 then some .steward else some .crew
       parent := fun a => if a = 1 then some 0 else if a = 2 then some 1 else if 3 ≤ a then some 2 else none }
-  let mk : Beh := .agent (Agent.init 200000 2000 4000 100000)
+  let mk : Beh := .agent (Agent.init 200000 2000 4000 100000 8)
   let mut rt : Lung.Rt Beh :=
     { st := #[.sink none, .sink none, .sink none] ++ Array.replicate n mk,
       mail := Array.replicate total [], sys := Array.replicate total [],
@@ -237,7 +237,7 @@ def watchdogDemo (n : Nat) : IO UInt32 := do
   let topoN : Topology :=
     { role := fun a => if a = 0 then some .principal else if a = 1 then some .chief else if a = 2 then some .steward else some .crew
       parent := fun a => if a = 1 then some 0 else if a = 2 then some 1 else if 3 ≤ a then some 2 else none }
-  let mk : Beh := .agent (Agent.init 100000000 1000 4000 1000000000)
+  let mk : Beh := .agent (Agent.init 100000000 1000 4000 1000000000 8)
   let mut rt : Lung.Rt Beh :=
     { st := #[.sink none, .sink none, .sink none] ++ Array.replicate n mk,
       mail := Array.replicate total [], sys := Array.replicate total [],

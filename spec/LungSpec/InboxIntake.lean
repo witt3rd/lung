@@ -152,13 +152,40 @@ theorem steer_buffers (p : Profile) (t : Turn) (ch : Channel) (hch : ch ≠ .obs
   · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp]
   · exact absurd rfl hch
 
-/-- From anyone else it is a follow-up: buffered in `later`, delivered only when the agent would otherwise stop. -/
+/-- From anyone else it is a follow-up: buffered in `later`, at the back (FIFO), when the follow-up ring has room. -/
 theorem followup_buffers (p : Profile) (t : Turn) (ch : Channel) (hch : ch ≠ .observer) (e : Envelope)
-    (hph : t.agent.phase = .awaitLlm) (hs : e.payload.size ≤ t.agent.admitCap) (hp : e.sender ≠ t.agent.parent) :
-    (turnStep p t (.deliver ch e)).1.agent.later = t.agent.later ++ [Block.user e.sender e.payload] := by
+    (hph : t.agent.phase = .awaitLlm) (hs : e.payload.size ≤ t.agent.admitCap) (hp : e.sender ≠ t.agent.parent)
+    (hroom : t.agent.follow.len < t.agent.follow.cap) :
+    (turnStep p t (.deliver ch e)).1.agent.later = t.agent.later ++ [Block.user e.sender e.payload] ∧
+    (turnStep p t (.deliver ch e)).2 = [] := by
   cases ch
-  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp]
-  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp]
+  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, hroom, Agent.later]
+  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, hroom, Agent.later]
   · exact absurd rfl hch
+
+/-- **A full follow-up ring refuses, with a typed reason, and changes nothing.** The sender is told (`queueFull`, which unlike `notAccepting`
+says "try again later"); nothing is dropped silently and nothing is evicted. The refusal is an effect of a *recorded* event: the interpreter
+journals the delivery before the step (`hostStep_record_first`), so a replay reproduces the refusal exactly (`refusal_is_journaled`). -/
+theorem followup_refused_when_full (p : Profile) (t : Turn) (ch : Channel) (hch : ch ≠ .observer) (e : Envelope)
+    (hph : t.agent.phase = .awaitLlm) (hs : e.payload.size ≤ t.agent.admitCap) (hp : e.sender ≠ t.agent.parent)
+    (hfull : ¬ t.agent.follow.len < t.agent.follow.cap) :
+    turnStep p t (.deliver ch e) = (t, [.send e.sender (.failure .queueFull)]) := by
+  cases ch
+  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, hfull, liftEff]
+  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, hfull, liftEff]
+  · exact absurd rfl hch
+
+/-- **A steer is never refused because follow-ups filled their bound.** The two queues have separate bounds: with the follow-up ring full, a
+steer from the commissioner is still buffered, and asks for nothing. (`steer_buffers` has no hypothesis about the follow-up ring at all.) -/
+theorem steer_not_refused_by_follow_full (p : Profile) (t : Turn) (ch : Channel) (hch : ch ≠ .observer) (e : Envelope)
+    (hph : t.agent.phase = .awaitLlm) (hs : e.payload.size ≤ t.agent.admitCap) (hp : e.sender = t.agent.parent)
+    (_hfull : ¬ t.agent.follow.len < t.agent.follow.cap) :
+    (turnStep p t (.deliver ch e)).1.agent.pending = t.agent.pending ++ [Block.user e.sender e.payload] ∧
+    (turnStep p t (.deliver ch e)).2 = [] ∧ (turnStep p t (.deliver ch e)).1.agent.follow = t.agent.follow :=
+  ⟨(steer_buffers p t ch hch e hph hs hp).1, (steer_buffers p t ch hch e hph hs hp).2, by
+    cases ch
+    · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp]
+    · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp]
+    · exact absurd rfl hch⟩
 
 end LungSpec.System
