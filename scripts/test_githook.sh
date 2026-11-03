@@ -3,6 +3,9 @@
 # branch is allowed; and this repository has the hook configured (a guard that exists only as a file does not count).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Hermetic git: ignore any ambient config (GIT_CONFIG_COUNT/KEY_n/VALUE_n, global, system) so the gate means the same for everyone.
+for v in $(env | sed -n 's/^\(GIT_CONFIG_[A-Z]*_*[0-9]*\)=.*/\1/p'); do unset "$v"; done
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1
 hook=$(pwd)/scripts/githooks
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 git init -q -b main "$T/r"; cd "$T/r"; git config user.email t@t; git config user.name t; git config core.hooksPath "$hook"
