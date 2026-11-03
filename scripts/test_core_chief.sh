@@ -45,7 +45,8 @@ grep -q "DIED (exit 255)" "$T/out5" && grep -q "finished (exit 0)" "$T/out5" && 
 echo '{"issue":6,"title":"Pending merge","intent":"Do the unmerged thing.","done_when":"it is done","open":true}' > "$T/ledger/asks/6.json"
 run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":6}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":6}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"verify_ask","arguments":{"issue":6,"ref":"agent/unmerged-branch"}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":6}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":6}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":6}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":6,"question":"Merge it?","options":"yes or no","recommendation":"yes"}}]},"Ask 6 is verified, not landed, and held for the merge decision."]' "$T/out6"
 grep -q "has not landed on main" "$T/out6" && grep -q "held for the principal (key" "$T/out6" || { echo "tier1: the unlanded ask was retired or not held" >&2; cat "$T/out6" >&2; exit 1; }
-grep -q '"stage":"done"' "$T/chief/items.jsonl" || { echo "tier1: the verified ask is not done" >&2; exit 1; }
+grep -q 'stage\\":\\"done' "$T/chief/queue.journal" || { echo "tier1: the verified ask is not done in the chief's queue journal" >&2; exit 1; }
+[ ! -e "$T/chief/items.jsonl" ] || { echo "tier1: the chief's queue must live in its journal, not in a file" >&2; exit 1; }
 # 4: the GitHub ledger reads the charter's sub-issues (a `gh` shim returns canned JSON; writes are off, so nothing is posted)
 mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'SH'

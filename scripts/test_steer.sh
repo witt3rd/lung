@@ -20,6 +20,6 @@ serve '{"delay_ms": 800, "replies": [{"tool_calls":[{"name":"delegate","argument
 LUNG_ROLE=steward LUNG_MAX_TASKS=2 LUNG_REPO="$PWD" LUNG_CREW_CMD="$T/crew" LUNG_FLEET_DIR="$T/fleet" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock \
   LUNG_API_KEY=x LUNG_JOURNAL="$T/jb" LUNG_CALLS_PER_HOUR=1000 timeout 90 .lake/build/bin/lung-agent "Run the task." > "$T/outB" 2>&1 || true
 kill $srv 2>/dev/null || true
-grep -q "steer queued for task 1" "$T/outB" && grep -q "got: switch to blue" "$T/fleet/tasks.jsonl" && grep -q "only a running crew member can be steered" "$T/outB" \
-  || { echo "tier1: steer_task failed" >&2; cat "$T/outB" >&2; tail -3 "$T/fleet/tasks.jsonl" >&2; exit 1; }
+grep -q "steer queued for task 1" "$T/outB" && grep -q "got: switch to blue" "$T/fleet/queue.journal" && grep -q "only a running crew member can be steered" "$T/outB" \
+  || { echo "tier1: steer_task failed" >&2; cat "$T/outB" >&2; tail -3 "$T/fleet/queue.journal" >&2; exit 1; }
 echo "steer: an inbox item reaches the agent at its next boundary; steer_task reaches a running crew member and is refused after: ok"

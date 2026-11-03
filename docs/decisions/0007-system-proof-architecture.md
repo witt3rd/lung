@@ -275,3 +275,7 @@ replace, because it *is* the proof.
 - **The shape of the fleet** (`Fleetwork.lean`): the ladder moves only along declared edges (`step_allowed`: a skipped transition is not a transition); who
   commissions whom is a table and no chain of commissions is longer than the tree of depth three (`depth_three`, `commissioned_by`), so a crew member can
   never start crew; `list` and `read` change nothing for the steward and the chief.
+- **The queues are journals** (`Roles.openQueue`): a steward's task table and a chief's record of asks are no longer `tasks.jsonl` / `items.jsonl`; each is the records
+  of a `queue.journal` in the member's state directory (the same chained, signed, fenced journal as a run's: one live writer, tamper-evident, kept
+  across runs), and the table is the fold of those records (the last one for an id wins). Redaction applies at the door. A run's own journal is
+  unchanged. Not yet: the fold as a proved function, and the member logs (`steward-N.log`) as journal records.

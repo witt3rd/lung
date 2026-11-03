@@ -74,17 +74,20 @@ inductive Entry where
   | ev (e : SEvent) (src : Option String := none)   -- `src`: the inbox item this event admits (recorded with it, atomically)
   | put (h : Nat) (text : String)
   | header (text : String)             -- the run's limits, written first (a replay needs the profile it ran under)
+  | record (kind : String) (json : String)   -- a record of the agent's own queue (a task, an ask): the last one for an id wins on replay
 
 def Entry.toJson : Entry → Json
   | .ev e src => Json.mkObj (([("k", Json.str "ev"), ("e", SEvent.toJson e)] : List (String × Json)) ++ (match src with | some i => [("src", Json.str i)] | none => []))
   | .put h t => Json.mkObj [("k", "put"), ("h", h), ("t", t)]
   | .header t => Json.mkObj [("k", "meta"), ("t", t)]
+  | .record kind j => Json.mkObj [("k", "rec"), ("kind", kind), ("j", j)]
 
 def Entry.ofJson (j : Json) : Except String Entry := do
   match (← (← j.getObjVal? "k").getStr?) with
   | "ev" => pure (.ev (← SEvent.ofJson (← j.getObjVal? "e")) ((j.getObjVal? "src").toOption.bind (·.getStr?.toOption)))
   | "put" => pure (.put (← (← j.getObjVal? "h").getNat?) (← (← j.getObjVal? "t").getStr?))
   | "meta" => pure (.header (← (← j.getObjVal? "t").getStr?))
+  | "rec" => pure (.record (← (← j.getObjVal? "kind").getStr?) (← (← j.getObjVal? "j").getStr?))
   | k => throw s!"unknown journal record kind {k}"
 
 /-! ## The raw log port -/

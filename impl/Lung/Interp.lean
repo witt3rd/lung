@@ -113,6 +113,7 @@ def rebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Arr
       evs := evs.push x
       if let some i := src then srcs := i :: srcs
     | .header _ => pure ()
+    | .record _ _ => pure ()
   pure (lim, store, evs.toList, srcs)
 
 end Lung.Interp

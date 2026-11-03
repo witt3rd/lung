@@ -98,7 +98,7 @@ def Rec.task (r : Rec) : Task :=
   { stage := r.stage, author := if r.author == 0 then none else some r.author }
 
 structure Fleet where
-  dir     : System.FilePath         -- this steward's state: tasks.jsonl
+  dir     : System.FilePath         -- this steward's artifacts (member logs, steer inboxes); its task table lives in the journal
   repo    : System.FilePath         -- the project's primary clone (scripts/ live there)
   project : Nat
   request : Nat
@@ -107,23 +107,21 @@ structure Fleet where
   seen    : IO.Ref (List String)    -- verb calls so far, for the repeat guard
   recs    : IO.Ref (Array Rec)
   sp      : Members.Spawner         -- the members' processes (one handler, one suite)
+  record  : String → IO Unit        -- a task record, written to the agent's own journal (signed, fenced, replayed)
 
-def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Nat) : IO Fleet := do
+def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Nat) (record : String → IO Unit)
+    (past : Array String) : IO Fleet := do
   IO.FS.createDirAll dir
-  let path := dir / "tasks.jsonl"
+  -- the task table is a projection of the journal: the last record for an id wins
   let mut recs : Array Rec := #[]
-  if ← path.pathExists then
-    for l in (← IO.FS.readFile path).splitOn "\n" do
-      if let .ok j := Json.parse l then
-        if let some r := Rec.ofJson j then
-          recs := (recs.filter (·.id != r.id)).push r      -- the last line for an id wins
-  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs, sp := ← Members.processSpawner }
+  for l in past do
+    if let .ok j := Json.parse l then
+      if let some r := Rec.ofJson j then recs := (recs.filter (·.id != r.id)).push r
+  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs, sp := ← Members.processSpawner, record }
 
 def Fleet.save (f : Fleet) (r : Rec) : IO Unit := do
   f.recs.modify fun a => (a.filter (·.id != r.id)).push r
-  let h ← IO.FS.Handle.mk (f.dir / "tasks.jsonl") .append
-  h.putStr (r.toJson.compress ++ "\n")
-  h.flush
+  f.record r.toJson.compress
 
 def Fleet.get (f : Fleet) (id : Nat) : IO (Option Rec) := do pure ((← f.recs.get).find? (·.id == id))
 

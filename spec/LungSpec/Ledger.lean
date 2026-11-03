@@ -28,7 +28,7 @@ def ledger : List Obligation := [
   -- 1 what the fleet is
   O "fleet-is-a-product-crate" (.limit "design convention; checked by review"),
   O "native-members-only" (.limit "design convention: no foreign-harness code path exists"),
-  O "fleet-reuses-the-host-unchanged" (.open_ "becomes: queues, ledgers and inbox are journal projections (0007 step 4)"),
+  O "fleet-reuses-the-host-unchanged" (.partly [``hostStep_consistent] "the fleet's state lives in the host's journal machinery (queue journal) and its steers and reports go through the inbox; the host itself is one core (profiles), not a second program"),
   O "no-consumer-in-the-repository" (.limit "checked by grep in Tier 1 (to be added)"),
   O "the-chiefs-instructions-are-consumer-text" (.limit "profile text is data outside spec"),
   O "no-credential-in-a-committed-file" (.partly [] "redaction is a heuristic (Redact); the env-name rule is a convention"),
@@ -70,7 +70,7 @@ def ledger : List Obligation := [
   O "a-member-cannot-widen-its-own-policy" (.partly [``attenuated_le_parent, ``attenuated_le_child, ``validator_attenuated] "commission_is_a_kid is proved for the agent core; the profile table is not written"),
   O "a-model-downgrade-needs-authority" (.open_ "model policy as spec (addendum A.5)"),
   -- 7 the work queue
-  O "the-queue-is-the-hosts-own" (.open_ "journal-projected queues (0007 step 4)"),
+  O "the-queue-is-the-hosts-own" (.partly [``one_writer, ``recover_eq] "the queue is the records of the member's own queue journal (chained, signed, one live writer, kept across runs) and its state is their fold (the last record for an id wins); the fold is by construction, not proved"),
   O "a-queue-has-one-writer" (.partly [``one_writer, ``acquire_held, ``release_only_holder] "the contract as a model; the file backend enforces it with an exclusive flock and the journal suite checks a second writer is refused (and rejects an unfenced backend); other members reach the queue only through the inbox (intake)"),
   O "an-external-reference-is-not-state" (.open_ "ledger reference as data on an item"),
   O "a-decision-is-a-held-item" (.proved [``hold_then_resolve, ``wrong_key_keeps_hold, ``hold_key_fresh]),

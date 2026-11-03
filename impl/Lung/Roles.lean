@@ -25,6 +25,15 @@ def natEnv (k : String) (d : Nat) : IO Nat := do
   let v ← IO.getEnv k
   pure ((v.bind String.toNat?).getD d)
 
+/-- Open a member's queue journal: its tasks or asks, as records in a chained, signed journal with one live writer, kept across runs. The queue is
+a projection of it (the last record for an id wins). -/
+def openQueue (dir : System.FilePath) (kind : String) : IO ((String → IO Unit) × Array String) := do
+  IO.FS.createDirAll dir
+  let path := (dir / "queue.journal").toString
+  let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
+  let past := entries.filterMap fun | .record k j => if k == kind then some j else none | _ => none
+  pure (fun j => jr.append (.record kind (LungSpec.Policy.redactText j)), past)
+
 def setupFor (lim : Lung.Limits) : IO Setup := do
   let home := (← IO.getEnv "HOME").getD "."
   let role := (← IO.getEnv "LUNG_ROLE").getD "solo"
@@ -35,13 +44,15 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
     if depth ≥ 1 then throw (IO.userError "a chief cannot run below the top of the fleet (fleet depth >= 1): refusing")
     let some ledger ← Lung.Ledger.Backend.ofEnv | throw (IO.userError "chief mode needs LUNG_LEDGER=file:DIR or gh:OWNER/REPO#CHARTER")
     let cdir : System.FilePath := (← IO.getEnv "LUNG_CHIEF_DIR").getD (home ++ s!"/.lung/chief/{project}")
-    let ch ← Lung.Chief.Chief.open cdir repo project (← natEnv "LUNG_MAX_ITEMS" 8) ledger
+    let (rec, past) ← openQueue cdir "item"
+    let ch ← Lung.Chief.Chief.open cdir repo project (← natEnv "LUNG_MAX_ITEMS" 8) ledger rec past
     pure { ports := Lung.Ports.chiefPorts ch, sysText := Lung.Llm.chiefPreamble, members := some (Lung.Ports.chiefMembers ch),
            pump := do pure (← ch.poll).toList, spill := cdir / "spill", roleInbox := true }
   else if role == "steward" then
     if depth ≥ 2 then throw (IO.userError "a crew member cannot be a steward (fleet depth >= 2): refusing")
     let fdir : System.FilePath := (← IO.getEnv "LUNG_FLEET_DIR").getD (home ++ s!"/.lung/fleet/{project}")
-    let fl ← Lung.Fleet.Fleet.open fdir repo project (← natEnv "LUNG_REQUEST" 0) depth (← natEnv "LUNG_MAX_TASKS" 8)
+    let (rec, past) ← openQueue fdir "task"
+    let fl ← Lung.Fleet.Fleet.open fdir repo project (← natEnv "LUNG_REQUEST" 0) depth (← natEnv "LUNG_MAX_TASKS" 8) rec past
     pure { ports := Lung.Ports.fleetPorts fl, sysText := Lung.Llm.stewardPreamble, members := some (Lung.Ports.fleetMembers fl),
            pump := do pure (← fl.poll).toList, spill := fdir / "spill", roleInbox := true }
   else

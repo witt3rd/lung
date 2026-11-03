@@ -54,22 +54,22 @@ structure Chief where
   maxItems : Nat
   items   : IO.Ref (Array Item)
   sp      : Members.Spawner
+  record  : String → IO Unit        -- an item record, written to the agent's own journal (signed, fenced, replayed)
   seen    : IO.Ref (List String)
 
-def Chief.open (dir repo : System.FilePath) (project maxItems : Nat) (ledger : Ledger.Backend) : IO Chief := do
+def Chief.open (dir repo : System.FilePath) (project maxItems : Nat) (ledger : Ledger.Backend) (record : String → IO Unit)
+    (past : Array String) : IO Chief := do
   IO.FS.createDirAll dir
+  -- the chief's queue is a projection of its journal: the last record for an ask wins
   let mut items : Array Item := #[]
-  let path := dir / "items.jsonl"
-  if ← path.pathExists then
-    for l in (← IO.FS.readFile path).splitOn "\n" do
-      if let .ok j := Json.parse l then
-        if let some i := Item.ofJson j then items := (items.filter (·.issue != i.issue)).push i
-  pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, sp := ← Members.processSpawner, seen := ← IO.mkRef [] }
+  for l in past do
+    if let .ok j := Json.parse l then
+      if let some i := Item.ofJson j then items := (items.filter (·.issue != i.issue)).push i
+  pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, sp := ← Members.processSpawner, seen := ← IO.mkRef [], record }
 
 def Chief.save (c : Chief) (i : Item) : IO Unit := do
   c.items.modify fun a => (a.filter (·.issue != i.issue)).push i
-  let h ← IO.FS.Handle.mk (c.dir / "items.jsonl") .append
-  h.putStr (i.toJson.compress ++ "\n"); h.flush
+  c.record i.toJson.compress
 
 def Chief.get (c : Chief) (issue : Nat) : IO (Option Item) := do pure ((← c.items.get).find? (·.issue == issue))
 
