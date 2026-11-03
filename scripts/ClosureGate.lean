@@ -13,6 +13,9 @@ The unverified count per module may only fall (`scripts/closure-baseline.txt`); 
 Handler mass has a baseline (`handler_mass`, the ceiling) and a TARGET (`handler_mass_target`, where it is meant to be). A baseline
 raised on purpose records its target with it: a baseline without a target fails, a target above its baseline fails, and every run
 prints `handler mass is N above target` while the mass exceeds the target, so a re-base is a visible debt, not a quiet raise.
+Every run also prints `handler mass measured N`, and, when the baseline sits above it, `baseline is N above the measured mass: run --write`:
+a stale (too high) baseline is slack a later PR could spend, so it is a notice (never a failure: a PR that lowers the mass is not wrong,
+only the refresh is owed). Self-tests in `scripts/tier1.sh` build their synthetic baselines from the measured mass, never from the committed one.
 `--write` re-bases (it keeps the recorded target, or takes `--target N`; it refuses to write a baseline with no target). -/
 open Lean
 
@@ -162,6 +165,11 @@ def main (args : List String) : IO UInt32 := do
     match baseMap.get? "handler_mass_target" with
     | none => IO.eprintln s!"closure gate: handler_mass {b} has no handler_mass_target (a re-base records where the mass is meant to be)"; bad := bad + 1
     | some t => if t > b then IO.eprintln s!"closure gate: handler_mass_target {t} is above the baseline {b}"; bad := bad + 1
+  | none => pure ()
+  -- the measured mass, and any slack between it and the baseline: a notice, not a failure
+  IO.println s!"closure gate: handler mass measured {mass.getD "handler" 0}"
+  match baseMap.get? "handler_mass" with
+  | some b => if b > mass.getD "handler" 0 then IO.println s!"closure gate: baseline is {b - mass.getD "handler" 0} above the measured mass: run --write ({baseFile} says {b}, measured {mass.getD "handler" 0})"
   | none => pure ()
   -- the debt is printed on every run while it exists (stdout, not only on failure)
   match baseMap.get? "handler_mass_target" with
