@@ -193,16 +193,16 @@ def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out err :
       f.save { r1 with report := lastLines out 8 }
       pure s!"[task {id}: the crew coder ended without a commit (exit {rc}); the task is failed. {lastLines (out ++ "\n" ++ err) 4}]"
   | "validator" =>
-    let line := (out.splitOn "\n").reverse.find? (·.contains "VERDICT:") |>.getD ""
-    let pass := line.contains "VERDICT: PASS" || line.contains "VERDICT:PASS"
+    let (pass, line) := Members.verdict out
     f.sync (Steward.memberDone st (.validatorDone id pass))
     let some r1 ← f.get id | pure s!"[task {id}: finished, but no such record]"
     if pass then
-      f.save { r1 with verdict := line.trimAscii.toString }
+      f.save { r1 with verdict := line }
       pure s!"[task {id}: validator PASSED it (validator #{Steward.validatorOf id}, not the author #{r.author}). The task is done; landing it needs the principal's authority: land_task {id}.]"
     else
-      f.save { r1 with verdict := if line.isEmpty then s!"no VERDICT line: {lastLines out 3}" else line.trimAscii.toString }
-      pure s!"[task {id}: validator did NOT pass it: {if line.isEmpty then s!"it gave no VERDICT line (it said: {lastLines out 3})" else line.trimAscii.toString}. Use rework_task {id} with instructions, or stop_task {id}.]"
+      let said := if line.isEmpty then s!"no VERDICT line: {lastLines out 3}" else line
+      f.save { r1 with verdict := said }
+      pure s!"[task {id}: validator did NOT pass it: {said}. Use rework_task {id} with instructions, or stop_task {id}.]"
   | _ =>   -- "land"
     let all := out ++ "\n" ++ err      -- wt prints its progress on stderr
     let merged := rc == 0 && all.contains "Merged to main"

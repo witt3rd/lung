@@ -125,16 +125,16 @@ def Chief.settle (c : Chief) (issue : Nat) (kind : String) (rc : UInt32) (out er
       c.ledger.note issue s!"steward finished (exit {rc}). Report:\n{rep}"
       pure s!"[steward for #{issue} finished (exit {rc}). Its report:\n{rep}\nNext: verify_ask {issue}, or ask_principal if a decision is needed.]"
   | _ =>   -- "validator"
-    let line := (out.splitOn "\n").reverse.find? (·.contains "VERDICT:") |>.getD ""
-    let pass := line.contains "VERDICT: PASS" || line.contains "VERDICT:PASS"
+    let (pass, line) := Members.verdict out
     c.sync (LungSpec.Chief.memberDone st (.validatorDone issue pass))
     let some i1 ← c.get issue | pure s!"[#{issue}: a member finished, but the chief has no such item]"
     if pass then
-      c.save { i1 with verdict := line.trimAscii.toString }
+      c.save { i1 with verdict := line }
       pure s!"[#{issue}: a validator (#{LungSpec.Chief.validatorOf issue}, not the steward) PASSED it. Next: close_ask {issue}.]"
     else
-      c.save { i1 with verdict := if line.isEmpty then s!"no VERDICT line: {lastLines out 3}" else line.trimAscii.toString }
-      pure s!"[#{issue}: the validator did NOT pass it: {if line.isEmpty then lastLines out 3 else line.trimAscii.toString}. Send it back (start_steward again with what is missing) or ask_principal.]"
+      let said := if line.isEmpty then s!"no VERDICT line: {lastLines out 3}" else line
+      c.save { i1 with verdict := said }
+      pure s!"[#{issue}: the validator did NOT pass it: {said}. Send it back (start_steward again with what is missing) or ask_principal.]"
 
 /-- The principal's resolutions: `resolutions/KEY.txt`, written by `lung-agent resolve KEY "answer"`. Only a resolution
 carrying a held item's key closes that hold (a later report that merely answers it does not). -/

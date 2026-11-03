@@ -98,6 +98,7 @@ def main (args : List String) : IO UInt32 := do
   let mut counts : Std.HashMap String Nat := {}
   let mut perModule : Std.HashMap String Nat := {}
   let mut perModuleMass : Std.HashMap String Nat := {}
+  let mut handlerMods : Std.HashMap String Nat := {}
   for n in reach.toList do
     if isAux env n then continue
     let some ci := env.find? n | continue
@@ -115,6 +116,10 @@ def main (args : List String) : IO UInt32 := do
     let size := (ci.value?.map (·.sizeWithoutSharing)).getD 0
     mass := mass.insert cls (mass.getD cls 0 + size)
     if cls == "spec" && !mentioned.contains n then uncovered := uncovered.push n
+    if cls == "handler" then
+      let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
+      handlerMods := handlerMods.insert m (handlerMods.getD m 0 + size)
+      if args.contains "--handlers" && (m == "Lung.Fleet" || m == "Lung.Chief") then IO.println s!"  def {size} {n}"
     if cls == arg "--show" "" then IO.println s!"  [{cls}] {n}"
     if cls == "UNVERIFIED" then
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
@@ -131,6 +136,8 @@ def main (args : List String) : IO UInt32 := do
   IO.println s!"spec definitions reachable from main that no LungSpec theorem statement mentions: {uncovered.size} of {counts.getD "spec" 0} (spec in name only until a theorem constrains them)"
   for n in uncovered.toList.take 8 do IO.println s!"    {n}"
   IO.println "NOT in these counts (executed, outside Lean, unverified): the C substrate (substrate/*.c, bound by the extern declarations above) and the Python guest (impl/Lung/guest.py)."
+  if args.contains "--handlers" then
+    for (m, sz) in (handlerMods.toList.toArray.qsort (fun a b => a.2 > b.2)).toList do IO.println s!"    {sz} {m}"
   if args.contains "--top" then
     for (sz, n) in (bigDefs.qsort (fun a b => a.1 > b.1)).toList.take 40 do IO.println s!"    {sz} {n}"
   IO.println "unverified by module:"

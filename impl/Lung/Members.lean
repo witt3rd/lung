@@ -105,7 +105,20 @@ def conformance (name : String) (mk : IO Spawner) (quiet : Bool := false) : IO B
   ok := (← check "nothing is left running" ((← sp.running).size == 0)) && ok
   pure ok
 
+/-- What a validator's output says: the last line with `VERDICT:` and whether it passes (`""` and false when it gave none). One reading, for the
+steward and the chief. -/
+def verdict (out : String) : Bool × String :=
+  let line := ((out.splitOn "\n").reverse.find? (·.contains "VERDICT:")).getD ""
+  (line.contains "VERDICT: PASS" || line.contains "VERDICT:PASS", line.trimAscii.toString)
+
+/-- The reading is pinned: a pass needs the PASS verdict on the last verdict line, a FAIL or a missing line never passes. -/
+def verdictChecks : Bool :=
+  (verdict "ok\nVERDICT: PASS\n").1 && !(verdict "VERDICT: FAIL\nnotes").1 && !(verdict "no verdict at all").1 && !(verdict "").1
+  && !(verdict "VERDICT: PASS\nVERDICT: FAIL").1 && (verdict "VERDICT: FAIL\nVERDICT: PASS").1 && (verdict "x\nVERDICT: FAIL").2 == "VERDICT: FAIL"
+  && (verdict "none").2 == ""
+
 def selfTest : IO UInt32 := do
+  unless verdictChecks do IO.eprintln "members conformance: the verdict reading is wrong"; return 1
   let real ← conformance "process" processSpawner
   -- the suite can fail: a spawner whose poll returns a finished member again, and one whose kill does nothing
   let twice ← conformance "returns twice" (quiet := true) do
