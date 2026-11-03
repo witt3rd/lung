@@ -18,14 +18,22 @@ Progress is the distance between the *generated C* and the VBMA claims, not the 
 4. **Bare metal**: thread-per-core, arenas, ring mailboxes, no libc malloc.
 
 ## Where we are against it (2026-11-03)
-Generated C of the machine (`cgate.py`, 16 spec modules, 38k lines): **868 allocation sites, 448 indirect calls, 0 panics, 170 in-place reuse checks.** The earlier
-allocation ratchet (76 sites) named the old runtime's functions and measured nothing that runs; it is replaced. `hostStep` reaches the core's step through a
-function-valued field (`lean_apply`), so the compiler cannot specialise it: genericity over the `Core` record costs an indirect call per step.
+`scripts/cgate.py` follows the calls in the C Lean emits, from the entry points the driver uses (the host step, the inbox decision, the fleet verbs, recovery), and counts
+what the machine *can run*: **121 functions, 403 allocation sites, 6 indirect calls, 0 panics, 132 in-place reuse checks.** (Counting whole modules, as the first version of
+the gate did, gave 868 sites and 448 indirect calls: mostly eliminators and match splitters the compiler emits for proofs, never called.) The earlier allocation ratchet (76
+sites) named the old runtime's functions and measured nothing that runs; it is gone.
+
+`hostStep` used to reach the core's step through a function-valued field of the `Core` record (`journaled turnCore` is built at run time), one `lean_apply` per step. It
+and recovery's replay now call the same step as plain functions (`hostTurn`, `replayHost`, with `hostTurn_eq` and `replayHost_eq` proving they are the journaled core).
+What is left indirect is profile data (the tool registry and rules are function-valued) and the generic `State.modify`.
+
+Where the allocation is: the fleet verbs (`Chief.verb` 106, `Steward.verb` 79 sites: they rebuild an item list per verb), `agentStep` 43, `turnStep` 30, `Task.step` 25.
+Those are `List`-shaped state; zero allocation needs bounded, in-place structures.
 
 The 73-claim ledger is at 34 proved / 23 partial / 8 open / 8 limit. It stays as a coverage list for the blueprint.
 
 ## Consequences
 - The old "handler mass" ratchet stays (it keeps deciding code from growing outside the spec), but it is not the measure.
-- Next work is ordered by the yardstick: (a) specialise or monomorphise the machine so the hot path has no `lean_apply`; (b) bounded, in-place data structures in the spec
+- Next work is ordered by the yardstick: (a) done for the host step and replay; next the verbs' item lists; (b) bounded, in-place data structures in the spec
   (ring mailbox, fixed arrays) so allocation can reach 0, which needs the mailbox cap; (c) move deciding glue (verb dispatch, wording) into the spec; (d) verify
   `journal.c` and state the HTTP contract; (e) the bare-metal runtime.

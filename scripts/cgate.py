@@ -1,49 +1,74 @@
 #!/usr/bin/env python3
 """The generated-C gate (Tier 2): what the compiler made of the spec's machine (decision 0008; docs/lean4c.md is the method).
 
-VBMA's claim is about the C that Lean emits from the specified machine, so this measures that C and nothing else: for every module of the machine
-(`MACHINE`), in `.lake/build/ir/LungSpec/<m>.c`, it counts
+VBMA's claim is about the C that Lean emits from the specified machine, so this measures that C and nothing else. Starting from the entry points
+the driver calls (`ROOTS`: the host step, the inbox decision, the fleet verbs, recovery), it follows every call in `.lake/build/ir/**/*.c` (including
+closures built by address) and counts, over the functions *reachable* from them,
 
   alloc    heap allocation sites (constructors, closures, strings, array growth/copies, big nats)
-  apply    indirect calls (`lean_apply_n`: a closure or a function-valued field the compiler could not specialise)
+  apply    indirect calls (`lean_apply_n`: a function-valued field or closure the compiler could not specialise)
   panic    `lean_panic` sites (must be 0: a proof-carrying machine has no panic path)
   reuse    in-place reuse checks (`lean_is_exclusive`: the Perceus/FBIP reset-reuse the compiler found)
-  rc       reference-count operations (inc/dec)
+  rc       reference-count operations
 
-`scripts/cgate-baseline.txt` records the per-module numbers. The gate FAILS if alloc, apply or rc rises in any module, or panic is not 0; it says
-when one fell, so the baseline is lowered and the gain locked in (`--write`). The target for alloc and apply is 0 on the hot path; this is a ratchet,
-not a proof of zero allocation. It replaces `alloc_ratchet.py`, which named the old runtime's functions and so measured nothing that runs.
+Reachability matters: the compiler also emits eliminators, match splitters and other proof infrastructure that never run; counting the whole module
+overstated the machine (868 sites; 156 reachable from the host step). `scripts/cgate-baseline.txt` records the numbers per module; the gate FAILS if
+alloc, apply or rc rises in any module, if a module or root appears that is not in the baseline, if a root is missing from the C (the gate would be
+vacuous), or if there is a panic site. `--write` lowers the baseline. The target for alloc and apply is 0 on the hot path: a ratchet, not a proof.
 """
-import re, sys, pathlib
+import re, sys, pathlib, collections
 
 root = pathlib.Path(__file__).resolve().parent.parent
-ir = root / ".lake" / "build" / "ir" / "LungSpec"
+ir = root / ".lake" / "build" / "ir"
 base = root / "scripts" / "cgate-baseline.txt"
-MACHINE = ["Agent", "AgentCore", "Handoff", "Turn", "Host", "Persist", "InboxIntake", "Context", "Admission", "Verifier",
-           "Steward", "Chief", "Policy", "System", "Tools", "Actor"]
+ROOTS = ["lp_lung_LungSpec_System_hostStep", "lp_lung_LungSpec_System_Host_enqueue", "lp_lung_LungSpec_System_intake",
+         "lp_lung_LungSpec_System_inboxEvent", "lp_lung_LungSpec_System_agentInit", "lp_lung_LungSpec_System_replayHost",
+         "lp_lung_LungSpec_Steward_verb", "lp_lung_LungSpec_Steward_memberDone", "lp_lung_LungSpec_Chief_verb",
+         "lp_lung_LungSpec_Chief_memberDone", "lp_lung_LungSpec_Chief_resolve"]
 ALLOC = re.compile(r"\b(lean_alloc_ctor|lean_alloc_small_object|lean_alloc_closure|lean_mk_string\w*|lean_array_push|lean_copy_expand_array|"
                    r"lean_copy_array|lean_alloc_array|lean_mk_empty_array\w*|lean_nat_big\w*)\b")
-KEYS = ["alloc", "apply", "panic", "reuse", "rc"]
+KEYS = ["funcs", "alloc", "apply", "panic", "reuse", "rc"]
+HEADER = re.compile(r"^(?:LEAN_EXPORT |static )?[\w\* ]+?\b([A-Za-z_]\w*)\([^;]*\)\s*\{$")
 
-def measure(text):
-    body = "\n".join(l for l in text.splitlines() if not l.startswith("LEAN_EXPORT") or l.endswith("{"))   # definitions, not declarations
-    return {"alloc": len(ALLOC.findall(body)), "apply": len(re.findall(r"lean_apply_\d+", body)), "panic": len(re.findall(r"lean_panic", body)),
-            "reuse": len(re.findall(r"lean_is_exclusive", body)), "rc": len(re.findall(r"lean_(?:inc|dec)\w*\(", body))}
+def definitions(directory=ir):
+    defs = {}
+    for p in directory.rglob("*.c"):
+        lines = p.read_text().split("\n"); mod = str(p.relative_to(directory)).removesuffix(".c"); i = 0
+        while i < len(lines):
+            m = HEADER.match(lines[i])
+            if m and not lines[i].startswith(("if", "for", "while", "switch")):
+                depth, j = lines[i].count("{") - lines[i].count("}"), i
+                while depth > 0 and j + 1 < len(lines):
+                    j += 1; depth += lines[j].count("{") - lines[j].count("}")
+                defs[m.group(1)] = (mod, "\n".join(lines[i:j + 1])); i = j
+            i += 1
+    return defs
 
-def current(directory=ir):
-    out = {}
-    for m in MACHINE:
-        p = directory / f"{m}.c"
-        if not p.exists():
-            sys.exit(f"cgate: {p} is missing (build first)")
-        out[m] = measure(p.read_text())
-    return out
+def reachable(defs, roots):
+    missing = [r for r in roots if r not in defs]
+    seen, stack = set(), [r for r in roots if r in defs]
+    while stack:
+        n = stack.pop()
+        if n in seen: continue
+        seen.add(n)
+        body = defs[n][1]
+        for c in re.findall(r"\b([A-Za-z_]\w*)\(", body) + re.findall(r"\(void\*\)\(([A-Za-z_]\w*)\)", body):
+            if c in defs: stack.append(c)
+    return seen, missing
+
+def measure(defs, seen):
+    per = collections.defaultdict(collections.Counter)
+    for n in seen:
+        mod, b = defs[n]
+        c = per[mod]
+        c["funcs"] += 1; c["alloc"] += len(ALLOC.findall(b)); c["apply"] += len(re.findall(r"lean_apply_\d+", b))
+        c["panic"] += b.count("lean_panic"); c["reuse"] += b.count("lean_is_exclusive"); c["rc"] += len(re.findall(r"lean_(?:inc|dec)\w*\(", b))
+    return {m: {k: c[k] for k in KEYS} for m, c in sorted(per.items())}
 
 def load():
     out = {}
     for l in base.read_text().splitlines():
-        if l.startswith("#") or not l.strip():
-            continue
+        if l.startswith("#") or not l.strip(): continue
         m, *kv = l.split()
         out[m] = {k: int(v) for k, v in (x.split("=") for x in kv)}
     return out
@@ -52,32 +77,37 @@ def compare(cur, old):
     bad, better = [], []
     for m, c in cur.items():
         o = old.get(m)
-        if o is None:
-            bad.append(f"{m}: new module in the machine, no baseline"); continue
+        if o is None: bad.append(f"{m}: reachable from the machine's entry points but not in the baseline"); continue
         for k in ("alloc", "apply", "rc"):
             if c[k] > o[k]: bad.append(f"{m}: {k} rose {o[k]} -> {c[k]}")
             elif c[k] < o[k]: better.append(f"{m}: {k} fell {o[k]} -> {c[k]}")
-        if c["panic"] != 0: bad.append(f"{m}: {c['panic']} lean_panic site(s); the machine has no panic path")
+        if c["panic"]: bad.append(f"{m}: {c['panic']} lean_panic site(s); the machine has no panic path")
     return bad, better
 
 def show(cur):
-    tot = {k: sum(c[k] for c in cur.values()) for k in KEYS}
-    return f"generated C of the machine: {tot['alloc']} allocation sites, {tot['apply']} indirect calls, {tot['panic']} panics, {tot['reuse']} in-place reuse checks, {tot['rc']} refcount ops over {len(cur)} modules"
+    t = {k: sum(c[k] for c in cur.values()) for k in KEYS}
+    return (f"generated C reachable from the machine's entry points: {t['funcs']} functions, {t['alloc']} allocation sites, {t['apply']} indirect calls, "
+            f"{t['panic']} panics, {t['reuse']} in-place reuse checks, {t['rc']} refcount ops")
 
 if __name__ == "__main__":
-    cur = current()
+    defs = definitions()
+    seen, missing = reachable(defs, ROOTS)
+    if missing: sys.exit("cgate: entry points not found in the generated C (the gate would be vacuous): " + ", ".join(missing))
+    cur = measure(defs, seen)
     if "--write" in sys.argv:
-        base.write_text("# per-module counts in the generated C of the machine (scripts/cgate.py); alloc/apply/rc may only fall, panic is 0\n" +
+        base.write_text("# per-module counts over the generated C reachable from the machine's entry points (scripts/cgate.py); alloc/apply/rc may only fall, panic is 0\n" +
                         "".join(f"{m} " + " ".join(f"{k}={c[k]}" for k in KEYS) + "\n" for m, c in cur.items()))
         print("cgate: baseline written;", show(cur)); sys.exit(0)
-    bad, better = compare(cur, load())
-    # the gate can fail (docs/studies/check-failure-modes.md): against a baseline of zeros every module regresses, and a panic is refused
+    if "--top" in sys.argv:
+        fn = sorted(((len(ALLOC.findall(defs[n][1])), len(re.findall(r"lean_apply_\d+", defs[n][1])), n) for n in seen), reverse=True)[:25]
+        for a, ap, n in fn: print(f"  {a:3} alloc {ap:3} apply  {n}")
+    # the gate can fail (docs/studies/check-failure-modes.md): zeros are refused, a panic is refused, a missing root is refused
     zero = {m: {k: 0 for k in KEYS} for m in cur}
-    if not compare(cur, zero)[0]:
-        sys.exit("cgate: the gate cannot fail (zero baseline accepted)")
-    if not compare({m: dict(c, panic=1) for m, c in cur.items()}, load())[0]:
-        sys.exit("cgate: the gate cannot fail (a panic site was accepted)")
+    if not compare(cur, zero)[0]: sys.exit("cgate: the gate cannot fail (zero baseline accepted)")
+    if not compare({m: dict(c, panic=1) for m, c in cur.items()}, load())[0]: sys.exit("cgate: the gate cannot fail (a panic site was accepted)")
+    if not reachable({"a": ("m", "a(){ b(); }"), "b": ("m", "b(){ }")}, ["a"])[0] == {"a", "b"}: sys.exit("cgate: reachability does not follow calls")
     print(show(cur))
+    bad, better = compare(cur, load())
     for b in better: print("  improved:", b)
     if bad:
         print("cgate: FAILED"); [print("  " + b) for b in bad]; sys.exit(1)

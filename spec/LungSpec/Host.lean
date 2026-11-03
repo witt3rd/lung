@@ -38,12 +38,27 @@ structure Host where
   turn  : Turn
   queue : List (SEvent × Option String)      -- events to process, each with the inbox id it admits, if any
 
+/-- The journaled turn machine's step, written directly. It is `(journaled turnCore).step` (`hostTurn_eq`), but a plain function: going through the
+`Core` record made the compiler fetch the step out of a closure at run time (an indirect call per step) because it cannot see through a structure
+built by `journaled`. -/
+def hostTurn (p : Profile) (t : Turn) (e : SEvent) : Turn × List SEffect :=
+  let r := turnStep p t e
+  (r.1, SEffect.persist e :: r.2)
+
+theorem hostTurn_eq (p : Profile) (t : Turn) (e : SEvent) : hostTurn p t e = (journaled turnCore).step p t e := rfl
+
+/-- Recovery's replay of the journaled turn machine, written directly (`replayHost_eq`): the same fold as `replay (journaled turnCore)` without the `Core` record. -/
+def replayHost (p : Profile) (es : List SEvent) : Turn :=
+  es.foldl (fun t e => (hostTurn p t e).1) { agent := agentInit p }
+
+theorem replayHost_eq (p : Profile) (es : List SEvent) : replayHost p es = replay (journaled turnCore) p es := rfl
+
 /-- One iteration: freshly admitted inbox events go ahead of the queue; the first event is run through the journaled machine. -/
 def hostStep (p : Profile) (h : Host) (fresh : List (SEvent × Option String)) : Option (Host × List HostAct) :=
   match fresh ++ h.queue with
   | [] => none
   | (e, src) :: rest =>
-    let r := (journaled turnCore).step p h.turn e
+    let r := hostTurn p h.turn e
     some ({ turn := r.1, queue := rest }, actsOf src r.2)
 
 /-- What the handlers answered goes to the back of the queue. -/
@@ -60,7 +75,7 @@ theorem hostStep_split (p : Profile) (h h' : Host) (fresh : List (SEvent × Opti
   · rename_i e src rest hq
     simp only [Option.some.injEq, Prod.mk.injEq] at hs
     obtain ⟨rfl, rfl⟩ := hs
-    exact ⟨e, src, rest, hq, rfl, rfl, by simp only [journaled, turnCore, actsOf]⟩
+    exact ⟨e, src, rest, hq, rfl, rfl, by simp only [hostTurn, actsOf]⟩
 
 /-- **Nothing is lost or repeated.** The event taken, and the new queue, are exactly the old queue with the fresh events in front. -/
 theorem hostStep_queue (p : Profile) (h h' : Host) (fresh : List (SEvent × Option String)) (acts : List HostAct)

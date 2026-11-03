@@ -20,7 +20,7 @@ def recover (path : String) : IO UInt32 := do
   let setup ← setupFor lim
   let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
   let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none
-  let t : Turn := replay (journaled turnCore) p evs
+  let t : Turn := replayHost p evs
   IO.eprintln s!"[recover] {evs.length} event(s) replayed from {path}"
   let note ← Lung.Interp.put env "[interrupted: the process died while this call was in flight; it was not run again]"
   let (h, n) := match note with | .ref h n => (h, n) | .failure _ => (0, 0)
