@@ -47,6 +47,23 @@ run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":6}}]},{"tool_calls"
 grep -q "has not landed on main" "$T/out6" && grep -q "held for the principal (key" "$T/out6" || { echo "tier1: the unlanded ask was retired or not held" >&2; cat "$T/out6" >&2; exit 1; }
 grep -q 'stage\\":\\"done' "$T/chief/queue.journal" || { echo "tier1: the verified ask is not done in the chief's queue journal" >&2; exit 1; }
 [ ! -e "$T/chief/items.jsonl" ] || { echo "tier1: the chief's queue must live in its journal, not in a file" >&2; exit 1; }
+# 8: a chief process dies with an ask in flight; a fresh one reads its record and is told the ask is an orphan (it never guesses a steward is still there)
+echo '{"issue":7,"title":"Slow","intent":"Do the slow thing.","done_when":"it is done","open":true}' > "$T/ledger/asks/7.json"
+printf '#!/usr/bin/env bash\nexec sleep 6\n' > "$T/slow"; chmod +x "$T/slow"
+rm -rf "$T/chief7"; mkdir -p "$T/chief7"
+port=$((23000 + RANDOM % 500))
+MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" '{"delay_ms":500,"replies":[{"tool_calls":[{"name":"take_ask","arguments":{"issue":7}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":7}}]},"waiting"]}' & srv=$!
+sleep 1
+chief7() { env LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$T/chief7" LUNG_LEDGER="file:$T/ledger" LUNG_STEWARD_CMD="$T/slow" LUNG_VALIDATE_CMD="$T/validator" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 "$@"; }
+chief7 LUNG_JOURNAL="$T/j7a" timeout 4 .lake/build/bin/lung-agent "Work the ledger." > "$T/out7a" 2>&1 || true
+grep -q "steward" "$T/chief7/queue.journal" || { echo "tier1: the first chief did not record the ask" >&2; cat "$T/out7a" >&2; exit 1; }
+kill $srv 2>/dev/null || true; sleep 1
+port=$((port + 500))
+MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" '{"delay_ms":300,"replies":["noted"]}' & srv=$!
+sleep 1
+chief7 LUNG_JOURNAL="$T/j7b" timeout 30 .lake/build/bin/lung-agent "Carry on." > "$T/out7b" 2>&1 || true
+kill $srv 2>/dev/null || true
+grep -q "\[recovered: ask #7 " "$T/j7b" || { echo "tier1: the fresh chief was not told the ask is an orphan" >&2; cat "$T/chief7/queue.journal" "$T/out7a" >&2; exit 1; }
 # 4: the GitHub ledger reads the charter's sub-issues (a `gh` shim returns canned JSON; writes are off, so nothing is posted)
 mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'SH'

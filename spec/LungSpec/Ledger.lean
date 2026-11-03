@@ -76,7 +76,7 @@ def ledger : List Obligation := [
   O "a-decision-is-a-held-item" (.proved [``hold_then_resolve, ``wrong_key_keeps_hold, ``hold_key_fresh]),
   -- 8 supervision
   O "recovery-from-the-record" (.partly [``replay_good, ``settle_good, ``recover_idempotent, ``recover_eq] "obligations, holds and the away state are not in the journal model"),
-  O "supervision-reconciles-from-disk" (.partly [] "a fresh steward or chief reads its queue journal and is told which tasks or asks were left in flight by a process that has stopped (tested for the steward; the chief shares the code); it does not yet reconcile against the instance index"),
+  O "supervision-reconciles-from-disk" (.partly [] "a fresh steward or chief reads its queue journal and is told which tasks or asks were left in flight by a process that has stopped (tested for both the steward and the chief); it does not yet reconcile against the instance index"),
   O "an-obligation-closes-by-a-record" (.partly [``LungSpec.Chief.verb_keeps_held, ``LungSpec.Chief.memberDone_keeps_hold, ``hold_then_resolve, ``wrong_key_keeps_hold] "proved for the chief's keyed holds (the obligation that matters most): no verb and no member result releases one; only `resolve`, the principal's durable answer, does; a promised reply and a queued item are not yet obligations in the state"),
   O "away-state-is-a-record-fact" (.open_ "away state as a journal fact (addendum A.7)"),
   O "escalation-goes-up-one-level" (.proved [``turnStep_sends, ``sends_only_to_parent_or_sender, ``crew_chief_refused, ``crew_cross_branch_refused]),
