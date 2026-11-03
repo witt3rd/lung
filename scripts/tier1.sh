@@ -34,6 +34,8 @@ printf '%s\n' "$imported" > /tmp/lung-symbols-impossible.deny
 [ -n "$imported" ] && [ -n "$(denied_in /tmp/lung-symbols-impossible.deny)" ] || { echo "tier1: the symbol gate cannot fail" >&2; exit 1; }
 echo "tier1: generated-C gate (the machine; allocation sites, indirect calls, refcount ops may only fall; no panic path)"
 python3 scripts/cgate.py   # its own negative self-tests (zero baseline, a panic site, reachability) run inside
+echo "tier1: in-place update gate (reset/reuse vs fresh allocation per state update; scripts/fbip.py)"
+python3 scripts/fbip.py
 echo "tier1: closure gate (what main executes; the unverified set and the handler mass may only shrink)"
 lake env lean --run scripts/ClosureGate.lean
 # the gate can fail: against an empty baseline every module is new unverified code (docs/studies/check-failure-modes.md, test 2)

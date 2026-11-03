@@ -95,7 +95,7 @@ Implementation modules (`impl/Lung`): `CoreMain` (the `lung-agent` entry), `Inte
   "Handler" means **named and tested, not verified**. Handler mass is ratcheted (it may only fall unless re-based on purpose with `--write --target N`); a re-base records its target (`handler_mass_target`) and every gate run prints `handler mass is N above target` while the mass exceeds it.
 - **The ledger gate** (`scripts/LedgerGate.lean --write` regenerates `docs/proof-ledger.md`): `proved` may only rise; new open claims are allowed.
 - **The generated-C gate** (`scripts/cgate.py`; `--top`, `--write`): follows the calls in the C Lean emits, from the machine's entry points (host step, inbox decision, fleet verbs, recovery), and counts allocation
-  sites, indirect calls (`lean_apply`), panics (must be 0), in-place reuse checks and refcount ops over the reachable functions. Alloc/apply/rc may only fall. It is a ratchet toward zero, **not a proof of zero allocation**.
+  sites, indirect calls (`lean_apply`), panics (must be 0), in-place reuse checks and refcount ops over the reachable functions. Alloc/apply/rc may only fall. It is a ratchet toward zero, **not a proof of zero allocation**. `scripts/fbip.py` (Tier 1) splits the allocation sites of the named state updates into reuse fallbacks and fresh ones.
   Counting whole C modules (as the first version did) overstated the machine badly: most of it is proof scaffolding the compiler emits and never calls.
 
 ## 6. State of the work (numbers from the gates, 2026-11-03)
@@ -132,7 +132,7 @@ from the journal lock); **away state** (`lung-agent away on|off`, filters the ch
 4. **Verify the FFI boundary.** `substrate/journal.c` (about 5 KB: append + fsync) is the practical first target for RefinedC/VST; `http.c`/OpenSSL cannot be verified fully, so state its contract explicitly (what the machine assumes of it) and keep sanitizers until then.
    The Python guest and process spawning are outside the machine and must stay ports with contracts.
 5. **Validate the compiler, or stop trusting it silently.** Today the Lean-to-C translation is trusted, and nanoda's config permits `Lean.trustCompiler`. Options: translation validation of the emitted C against the spec for the step functions; at minimum
-   check Lean's IR for `reset`/`reuse` on the state updates (the FBIP claim is currently "the compiler emitted reuse checks", not "updates happen in place").
+   check Lean's IR for `reset`/`reuse` on the state updates. **Partly done:** `scripts/fbip.py` (Tier 1) ratchets reset/reuse vs fresh allocation per state update; what is trusted and the options are in `docs/trusted-compiler.md`. Translation validation is not done.
 6. **Bare metal.** Thread-per-core pinning, arenas, io_uring, a link without libc malloc. None of it exists; the process is a single-threaded Lean binary on libc.
 7. **Not built yet** (the blueprint): long-term memory (Prospecta) as a port; the continuous host (event intake, ticks, supervision, profiles for Cookie, Augur and Forge); remote placement across the fleet; swarms; self-improvement and evals; a standing
    task queue (a charter issue) plus a council/validator between agent and merge, so that lung builds lung. (Lung authored only 4 of about 180 commits so far; "using lung to build lung" is minimal.)
