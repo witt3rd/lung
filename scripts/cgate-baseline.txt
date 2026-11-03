@@ -1,0 +1,17 @@
+# per-module counts in the generated C of the machine (scripts/cgate.py); alloc/apply/rc may only fall, panic is 0
+Agent alloc=191 apply=37 panic=0 reuse=22 rc=498
+AgentCore alloc=15 apply=40 panic=0 reuse=6 rc=238
+Handoff alloc=3 apply=18 panic=0 reuse=3 rc=122
+Turn alloc=63 apply=42 panic=0 reuse=24 rc=509
+Host alloc=16 apply=30 panic=0 reuse=12 rc=220
+Persist alloc=15 apply=30 panic=0 reuse=6 rc=195
+InboxIntake alloc=4 apply=4 panic=0 reuse=1 rc=42
+Context alloc=13 apply=30 panic=0 reuse=6 rc=149
+Admission alloc=21 apply=0 panic=0 reuse=2 rc=35
+Verifier alloc=0 apply=4 panic=0 reuse=0 rc=17
+Steward alloc=100 apply=73 panic=0 reuse=27 rc=477
+Chief alloc=124 apply=58 panic=0 reuse=31 rc=450
+Policy alloc=19 apply=0 panic=0 reuse=1 rc=154
+System alloc=73 apply=15 panic=0 reuse=2 rc=99
+Tools alloc=25 apply=25 panic=0 reuse=7 rc=213
+Actor alloc=186 apply=42 panic=0 reuse=20 rc=578

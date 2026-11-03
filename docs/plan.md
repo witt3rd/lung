@@ -395,7 +395,7 @@ caller's directory). Model dependence: deepseek-v4-flash via OpenRouter emitted 
 python block and got nowhere; claude-haiku-4.5 via Copilot followed the protocol. Native tool calling would remove that
 sensitivity.
 
-Done (Tier 2, FBIP / zero-allocation gap, honestly): `scripts/alloc_ratchet.py` scans the compiled C of the hot path
+Done (Tier 2, FBIP / zero-allocation gap, honestly; superseded by `scripts/cgate.py`, decision 0008): `scripts/alloc_ratchet.py` scans the compiled C of the hot path
 (`.lake/build/ir`: the runtime's push/perform/complete/runOne/cancel/inject/apply and the agent step, issue and fit, with the
 lambdas and specialisations Lean splits them into) and counts allocation sites (constructors, closures, array growth and copies,
 strings). `scripts/alloc-baseline.txt` records 76 today (the agent step alone is 43); Tier 2 fails if any hot function's count
