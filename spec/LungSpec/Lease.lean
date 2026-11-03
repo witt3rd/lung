@@ -1,6 +1,8 @@
 import LungSpec.Actor
 /-! # Leases and revival (docs/plan.md S5-21)
 
+STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
+
 One owner per identity. A lease is time-bounded; a takeover is only possible once it has expired
 (stale reclaim) and raises a fencing generation, so a late write from the old owner can be recognised
 and refused. Revival of a dead agent is gated: it is never revived if it was stopped on purpose, if its

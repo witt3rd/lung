@@ -2,6 +2,8 @@ import LungSpec.Roles
 import LungSpec.Delegation
 /-! # The validator (docs/decisions/0005-fleet-model.md; rung-fleet props 3.5)
 
+STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
+
 Completion is judged by a **validator** disjoint from the worker (`Task.step`: `done_needs_disjoint_validator`).
 Here is what a validator may do: it reads and cannot write, so it cannot "fix" what it is judging, and it
 holds strictly less authority than the coder it checks (`validator_attenuated`). Its context is fresh (a new

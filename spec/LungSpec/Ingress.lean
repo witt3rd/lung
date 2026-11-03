@@ -1,6 +1,8 @@
 import LungSpec.Actor
 /-! # Ingress: admission policy and thread subscriptions (docs/plan.md, super-agent item 3)
 
+STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
+
 Events from the environment (chat messages, review comments, CI results) enter through a deterministic
 *fast path* before any model is consulted: a policy per source drops noise, and an event on a thread that a
 worker has subscribed to goes **straight to that worker by code**, never through the router. Only an

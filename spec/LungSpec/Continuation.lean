@@ -1,6 +1,8 @@
 import LungSpec.Actor
 /-! # Continuation ladder and bounded autonomy (docs/plan.md S6)
 
+STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
+
 What an agent does when its turn would end. The ladder is ordered: a steer beats a follow-up beats an open
 goal beats autonomous continuation, and the autonomous rung is bounded. An agent cannot finish while
 descendants are unsettled (structured concurrency) or while a verifier gate it cannot overrule has not
