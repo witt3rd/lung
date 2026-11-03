@@ -1,0 +1,6 @@
+# Refinement bridges for the ledger's reach rule (scripts/LedgerGate.lean): `spec-def theorem reached-def`.
+# The binary does not name the spec-def, but runs the reached-def, and the theorem (which must mention both) proves they are the same
+# function. The gate refuses a bridge whose theorem is missing, does not mention both, or whose reached-def is not reached from main.
+LungSpec.System.turnCore LungSpec.System.hostTurn_eq LungSpec.System.hostTurn
+LungSpec.System.journaled LungSpec.System.hostTurn_eq LungSpec.System.hostTurn
+LungSpec.System.replay LungSpec.System.replayHost_eq LungSpec.System.replayHost

@@ -30,7 +30,7 @@ What is left indirect is profile data (the tool registry and rules are function-
 Where the allocation is: the fleet verbs (`Chief.verb` 106, `Steward.verb` 79 sites: they rebuild an item list per verb), `agentStep` 43, `turnStep` 30, `Task.step` 25.
 Those are `List`-shaped state; zero allocation needs bounded, in-place structures.
 
-The 73-claim ledger is at 34 proved / 23 partial / 8 open / 8 limit. It stays as a coverage list for the blueprint.
+The 73-claim ledger is at 31 proved / 26 partial / 8 open / 8 limit (re-based from 34 on 2026-11-03, owner ruling: "proved" means proved about code the binary runs; the generated `reached by lung-agent` column and the demotion of the three model-only claims are in `scripts/LedgerGate.lean`). It stays as a coverage list for the blueprint.
 
 ## Consequences
 - The old "handler mass" ratchet stays (it keeps deciding code from growing outside the spec), but it is not the measure.
