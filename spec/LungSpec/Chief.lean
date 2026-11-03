@@ -10,7 +10,7 @@ principal's answer changes. Every stage change goes through the proved ladder, s
 * an ask is taken only with an Intent and a Done when (never guessed), and only while the record has room;
 * an ask is closed (retired) only by consuming proof that its work **landed** (the handler's git check is an input);
 * a verified ask is `done` only on a validator's pass; a verb never marks anything done;
-* a steward is restarted at most twice; a decision's key is fresh; a hold is left only by the principal's resolution. -/
+* a steward is restarted at most twice; a decision's key is never reused, even after its hold is resolved (`hold_key_never_reused`); a hold is left only by the principal's resolution. -/
 namespace LungSpec.Chief
 open LungSpec
 
@@ -23,22 +23,45 @@ structure Item where
 inductive Member | steward | validator
   deriving DecidableEq
 
+/-- Equality by cases: the derived one compares constructor indices (boxed numbers that are counted and released); this is a branch. -/
+def Member.beq : Member → Member → Bool
+  | .steward, .steward => true
+  | .validator, .validator => true
+  | _, _ => false
+
+/-- The same for a stage (the verbs compare it with `==`). -/
+def Stage.beq : Stage → Stage → Bool
+  | .spawned, .spawned | .assigned, .assigned | .active, .active | .held, .held
+  | .stalled, .stalled | .done, .done | .failed, .failed | .retired, .retired => true
+  | _, _ => false
+
+instance : BEq Stage := ⟨Stage.beq⟩
+instance : LawfulBEq Stage where
+  eq_of_beq {a b} h := by cases a <;> cases b <;> first | rfl | (simp [BEq.beq, Stage.beq] at h)
+  rfl {a} := by cases a <;> rfl
+
+instance : BEq Member := ⟨Member.beq⟩
+instance : LawfulBEq Member where
+  eq_of_beq {a b} h := by cases a <;> cases b <;> first | rfl | (simp [BEq.beq, Member.beq] at h)
+  rfl {a} := by cases a <;> rfl
+
 structure State where
   maxItems : Nat
   items    : List Item
   running  : List (Nat × Member)
+  /-- The next hold key. It only rises, and is above every key any hold has ever had (not only the live ones): the handler reloads it as the
+  maximum over **all** hold records of the queue journal, plus one. -/
+  nextKey  : Nat
 
 def State.find (s : State) (n : Nat) : Option Item := s.items.find? (·.issue == n)
 def stewardOf (n : Nat) : Nat := n * 10 + 1
 def validatorOf (n : Nat) : Nat := n * 10 + 7
 
-def State.modify (s : State) (n : Nat) (f : Item → Item) : State :=
-  { s with items := modifyBy (·.issue == n) f s.items }
+/-- Edit item `n`. A hold (`bump := 1`; it took the key `nextKey`) also moves the counter past it in the same update of the state; every other edit leaves it. -/
+def State.modify (s : State) (n : Nat) (f : Item → Item) (bump : Nat := 0) : State :=
+  { s with items := modifyBy (·.issue == n) f s.items, nextKey := s.nextKey + bump }
 def State.start (s : State) (n : Nat) (m : Member) : State := { s with running := snoc (n, m) s.running }
 def State.finish (s : State) (n : Nat) (m : Member) : State := { s with running := keepIf (fun x => x != (n, m)) s.running }
-
-/-- The largest hold key in use. A new hold takes the next one, so keys never repeat. -/
-def State.maxKey (s : State) : Nat := s.items.foldl (fun m it => max m (it.task.key.getD 0)) 0
 
 inductive Verb
   | take (issue : Nat) (inLedger intentGiven doneGiven : Bool)
@@ -133,12 +156,12 @@ def verb (s : State) : Verb → Out
     | some it =>
       if !questionGiven then ⟨s, .needsQuestion, []⟩
       else
-        let k := s.maxKey + 1
+        let k := s.nextKey
         -- an active ask is held (the ladder's `held` stage); a verified (`done`) ask keeps its stage and carries the keyed decision
         let stepped : Option Task := if it.task.stage == .done then some { it.task with key := some k } else it.task.step (.hold k)
         match stepped with
         | none => ⟨s, .refusedStage n it.task.stage, []⟩
-        | some t => ⟨s.modify n fun x => { x with task := t }, .held n k, [.postDecision n k]⟩
+        | some t => ⟨s.modify n (fun x => { x with task := t }) 1, .held n k, [.postDecision n k]⟩
   | .close n landed =>
     match s.find n with
     | none => ⟨s, .notInRecord n, []⟩
@@ -234,18 +257,206 @@ theorem close_needs_landed (s : State) (n : Nat) (landed : Bool) (st : State) (a
           · exact absurd ⟨hr, by simpa using hl⟩ hd
         · left; exact hr
 
-/-- **A decision's key is fresh.** A hold takes a key larger than any in use, so a resolution can never be taken for another
-question's answer (props 7.3). -/
-theorem hold_key_fresh (s : State) (n : Nat) (q : Bool) (st : State) (k : Nat) (acts : List Act)
-    (h : verb s (.askPrincipal n q) = ⟨st, .held n k, acts⟩) : k = s.maxKey + 1 := by
-  simp only [verb] at h
-  cases hf : s.find n with
-  | none => simp [hf] at h
-  | some it =>
-    simp only [hf] at h
-    repeat' split at h
-    all_goals first | (simp at h; done) | skip
-    all_goals (simp at h; obtain ⟨_, hk, _⟩ := h; exact hk.symm)
+/-- **A decision's key is the counter.** Any verb that holds takes `nextKey` and moves the counter past it. -/
+theorem hold_key_fresh (s : State) (v : Verb) (st : State) (n k : Nat) (acts : List Act)
+    (h : verb s v = ⟨st, .held n k, acts⟩) : k = s.nextKey ∧ st.nextKey = k + 1 := by
+  cases v <;> simp only [verb] at h
+  all_goals repeat' split at h
+  all_goals first | (simp at h; done) | skip
+  all_goals (simp at h; obtain ⟨hs, hk, _⟩ := h; subst hs; exact ⟨by omega, by simp [State.modify]; omega⟩)
+
+/-! ### A hold key is never reused
+
+Over any sequence of verbs, member events and resolutions, the keys that holds are given are pairwise different, and all of them differ from
+every key the state started with. The state carries the counter (`nextKey`), so a resolved hold does not free its number. The invariant:
+every key in the record is below the counter. -/
+
+/-- Every hold key in the record is below the counter. -/
+def State.KeysBelow (s : State) : Prop := ∀ it ∈ s.items, ∀ k, it.task.key = some k → k < s.nextKey
+
+/-- A task step keeps its key, or is the hold that gives it. -/
+theorem step_key (t t' : Task) (ev : Ev) (h : t.step ev = some t') (k : Nat) (hk : t'.key = some k) : t.key = some k ∨ ev = .hold k := by
+  cases ev <;> cases hr : t.stage <;> simp [Task.step, hr] at h <;> grind
+
+theorem keysBelow_modify (s : State) (n : Nat) (f : Item → Item) (N : Nat) (hs : ∀ it ∈ s.items, ∀ k, it.task.key = some k → k < N)
+    (hf : ∀ it ∈ s.items, ∀ k, (f it).task.key = some k → k < N) :
+    ∀ it ∈ (s.modify n f).items, ∀ k, it.task.key = some k → k < N := by
+  intro it hit k hk
+  obtain ⟨x, hx, hc⟩ := mem_modify s n f it hit
+  rcases hc with ⟨_, h⟩ | ⟨_, h⟩
+  · rw [h] at hk; exact hs x hx k hk
+  · rw [h] at hk; exact hf x hx k hk
+
+/-- An edit that keeps every task, or replaces the edited item's task by one whose key is below the counter, keeps the invariant. -/
+theorem keysBelow_modify_task (s : State) (hs : s.KeysBelow) (n : Nat) (t : Task) (N : Nat) (hN : s.nextKey ≤ N)
+    (ht : ∀ k, t.key = some k → k < N) (g : Item → Item) (hg : ∀ x, (g x).task = x.task ∨ (g x).task = t) :
+    ∀ it ∈ (s.modify n g).items, ∀ k, it.task.key = some k → k < N := by
+  apply keysBelow_modify s n g N (fun it hit k hk => Nat.lt_of_lt_of_le (hs it hit k hk) hN)
+  intro it hit k hk
+  rcases hg it with h | h
+  · rw [h] at hk; exact Nat.lt_of_lt_of_le (hs it hit k hk) hN
+  · rw [h] at hk; exact ht k hk
+
+theorem find_mem {s : State} {n : Nat} {it : Item} (h : s.find n = some it) : it ∈ s.items := List.mem_of_find?_eq_some h
+
+/-- A verb never lowers the counter and keeps every key in the record below it. -/
+theorem verb_keys (s : State) (hs : s.KeysBelow) (v : Verb) :
+    s.nextKey ≤ (verb s v).state.nextKey ∧ (verb s v).state.KeysBelow := by
+  -- the task a step of an existing item produces carries only keys below the counter, unless the step is a hold
+  have below : ∀ (it : Item), it ∈ s.items → ∀ (ev : Ev) (t : Task), it.task.step ev = some t → (∀ k, ev ≠ .hold k) →
+      ∀ k, t.key = some k → k < s.nextKey := by
+    intro it hit ev t h hne k hk
+    rcases step_key _ _ _ h k hk with h1 | h1
+    · exact hs it hit k h1
+    · exact absurd h1 (hne k)
+  have setTask : ∀ (n : Nat) (t : Task) (N : Nat), s.nextKey ≤ N → (∀ k, t.key = some k → k < N) →
+      ∀ it ∈ (s.modify n fun x => { x with task := t }).items, ∀ k, it.task.key = some k → k < N :=
+    fun n t N hN ht => keysBelow_modify_task s hs n t N hN ht _ (fun _ => Or.inr rfl)
+  cases v <;> simp only [verb]
+  all_goals repeat' split
+  all_goals first | exact ⟨Nat.le_refl _, hs⟩ | skip
+  -- take: the new item's task comes from `assign`, which sets no key
+  · rename_i heq
+    refine ⟨Nat.le_refl _, ?_⟩
+    intro it hit k hk
+    simp only [snoc_eq, List.mem_append, List.mem_singleton] at hit
+    rcases hit with hit | rfl
+    · exact hs it hit k hk
+    · simp [Task.step] at heq
+      obtain ⟨_, rfl⟩ := heq
+      simp at hk
+  -- start_steward: the first start (activate)
+  · have hit := find_mem (by assumption)
+    exact ⟨Nat.le_refl _, setTask _ _ _ (Nat.le_refl _) (below _ hit _ _ (by assumption) (fun _ => by simp))⟩
+  -- start_steward: a restart changes no task
+  · have hit := find_mem (by assumption)
+    exact ⟨Nat.le_refl _, keysBelow_modify_task s hs _ _ s.nextKey (Nat.le_refl _) (hs _ hit) _ (fun _ => Or.inl rfl)⟩
+  -- ask_principal: the key is the counter, and the counter moves past it
+  · rename_i heq
+    have hit := find_mem (by assumption)
+    refine ⟨Nat.le_succ _, ?_⟩
+    apply setTask _ _ (s.nextKey + 1) (Nat.le_succ _)
+    intro k hk
+    split at heq
+    · simp at heq; subst heq; simp at hk; omega
+    · rcases step_key _ _ _ heq k hk with h | h
+      · exact Nat.lt_succ_of_lt (hs _ hit k h)
+      · simp at h; omega
+  -- close: retire sets no key
+  · have hit := find_mem (by assumption)
+    exact ⟨Nat.le_refl _, setTask _ _ _ (Nat.le_refl _) (below _ hit _ _ (by assumption) (fun _ => by simp))⟩
+
+/-- A step that is not a hold, or its refusal (the task unchanged), carries no key the task did not have. -/
+theorem getD_step_key (t : Task) (ev : Ev) (hne : ∀ k, ev ≠ .hold k) (k : Nat) (hk : ((t.step ev).getD t).key = some k) : t.key = some k := by
+  cases h : t.step ev with
+  | none => simpa [h] using hk
+  | some t' =>
+    rw [h] at hk
+    rcases step_key t t' ev h k hk with h1 | h1
+    · exact h1
+    · exact absurd h1 (hne k)
+
+/-- A finished member leaves the counter alone and keeps every key below it. -/
+theorem memberDone_keys (s : State) (hs : s.KeysBelow) (ev : MemberEv) :
+    (memberDone s ev).nextKey = s.nextKey ∧ (memberDone s ev).KeysBelow := by
+  cases ev with
+  | stewardDone n died =>
+    simp only [memberDone, State.finish]
+    by_cases hd : died = true
+    · simp only [hd, ite_true]; exact ⟨by first | rfl | trivial, hs⟩
+    · simp only [hd, Bool.false_eq_true, ite_false]
+      exact ⟨by first | rfl | trivial, keysBelow_modify _ n _ s.nextKey hs fun it hit k hk => hs it hit k hk⟩
+  | validatorDone n pass =>
+    simp only [memberDone, State.finish]
+    by_cases hp : pass = true
+    · simp only [hp, ite_true]
+      refine ⟨by first | rfl | trivial, keysBelow_modify _ n _ s.nextKey hs fun it hit k hk => hs it hit k (getD_step_key _ _ (fun _ => by simp) k hk)⟩
+    · simp only [hp, Bool.false_eq_true, ite_false]; exact ⟨by first | rfl | trivial, hs⟩
+
+/-- The principal's resolution leaves the counter alone and keeps every key below it. -/
+theorem resolve_keys (s : State) (hs : s.KeysBelow) (n : Nat) : (resolve s n).nextKey = s.nextKey ∧ (resolve s n).KeysBelow := by
+  refine ⟨rfl, keysBelow_modify s n _ s.nextKey hs ?_⟩
+  intro it hit k hk
+  apply hs it hit k
+  split at hk
+  · simp at hk
+  · exact getD_step_key _ _ (fun _ => by simp) k hk
+  · exact hk
+
+/-- What can happen to the chief's state: a verb, a member's result, the principal's resolution. -/
+inductive Op
+  | ofVerb (v : Verb)
+  | ofMember (ev : MemberEv)
+  | ofResolve (n : Nat)
+
+/-- One operation: the new state and the key a hold was given, if the operation made one. -/
+def Op.apply (s : State) : Op → State × Option Nat
+  | .ofVerb v => ((verb s v).state, match (verb s v).reply with | .held _ k => some k | _ => none)
+  | .ofMember ev => (memberDone s ev, none)
+  | .ofResolve n => (Chief.resolve s n, none)
+
+/-- A run of operations: the final state and, in order, the keys the holds were given. -/
+def run (s : State) : List Op → State × List Nat
+  | [] => (s, [])
+  | op :: ops => ((run (op.apply s).1 ops).1, ((op.apply s).2).toList ++ (run (op.apply s).1 ops).2)
+
+theorem Op.apply_keys (s : State) (hs : s.KeysBelow) (op : Op) :
+    (op.apply s).1.KeysBelow ∧ s.nextKey ≤ (op.apply s).1.nextKey ∧
+    ∀ k, (op.apply s).2 = some k → k = s.nextKey ∧ (op.apply s).1.nextKey = k + 1 := by
+  cases op with
+  | ofVerb v =>
+    obtain ⟨hn, hb⟩ := verb_keys s hs v
+    refine ⟨hb, hn, ?_⟩
+    intro k hk
+    simp only [Op.apply] at hk ⊢
+    cases hv : verb s v with
+    | mk st reply acts =>
+      rw [hv] at hk hn
+      cases reply <;> simp at hk
+      rename_i n k'
+      subst hk
+      exact hold_key_fresh s v st n _ acts hv
+  | ofMember ev =>
+    obtain ⟨hn, hb⟩ := memberDone_keys s hs ev
+    exact ⟨hb, hn ▸ Nat.le_refl _, by simp [Op.apply]⟩
+  | ofResolve n =>
+    obtain ⟨hn, hb⟩ := resolve_keys s hs n
+    exact ⟨hb, hn ▸ Nat.le_refl _, by simp [Op.apply]⟩
+
+/-- **A hold key is never reused.** Over any sequence of verbs, members' results and resolutions, starting from a state whose keys are all
+below its counter (a fresh record, or one reloaded with the counter above every hold the journal has ever recorded), the keys the holds are
+given are pairwise different, every one is at least the starting counter (so none is a key of the starting record, live or resolved), and a
+resolved hold's number is not given again. This is what lets a stale resolution (`resolutions/KEY.txt`) never meet a new hold. -/
+theorem hold_key_never_reused (s : State) (hs : s.KeysBelow) (ops : List Op) :
+    (run s ops).2.Nodup ∧ (∀ k ∈ (run s ops).2, s.nextKey ≤ k ∧ ∀ it ∈ s.items, it.task.key ≠ some k) := by
+  induction ops generalizing s with
+  | nil => simp [run]
+  | cons op ops ih =>
+    obtain ⟨hb, hn, hk⟩ := Op.apply_keys s hs op
+    obtain ⟨hnd, hge⟩ := ih (op.apply s).1 hb
+    simp only [run]
+    refine ⟨?_, ?_⟩
+    · cases h : (op.apply s).2 with
+      | none => simpa using hnd
+      | some k =>
+        obtain ⟨hk1, hk2⟩ := hk k h
+        simp only [Option.toList_some, List.singleton_append, List.nodup_cons]
+        refine ⟨fun hmem => ?_, hnd⟩
+        have := (hge k hmem).1
+        omega
+    · intro k hmem
+      simp only [List.mem_append] at hmem
+      rcases hmem with hm | hm
+      · cases h : (op.apply s).2 with
+        | none => simp [h] at hm
+        | some k' =>
+          rw [h] at hm
+          simp at hm
+          subst hm
+          have hk1 := (hk k h).1
+          exact ⟨by omega, fun it hit hkey => by have := hs it hit k hkey; omega⟩
+      · have := (hge k hm).1
+        exact ⟨by omega, fun it hit hkey => by have := hs it hit k hkey; omega⟩
 
 /-- **A steward is started again only while it has restarts left.** An active ask whose steward is gone is restarted only if it was
 restarted fewer than twice before, so a steward that keeps dying ends with the principal, not in a loop. -/

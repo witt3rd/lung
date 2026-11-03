@@ -56,6 +56,7 @@ structure Chief where
   items   : IO.Ref (Array Item)
   sp      : Members.Spawner
   startup : IO.Ref (Array String)    -- what the record says that this fresh process cannot see: asks left in flight by an earlier one
+  nextKey : IO.Ref Nat               -- the next hold key (`LungSpec.Chief.State.nextKey`): above every hold key the queue journal ever recorded
   away    : IO.Ref Bool              -- is the principal away: the last `away` record of the queue journal (`LungSpec.awayOf`)
   recordAway : String → IO Unit
   record  : String → IO Unit        -- an item record, written to the agent's own journal (signed, fenced, replayed)
@@ -66,13 +67,16 @@ def Chief.open (dir repo : System.FilePath) (project maxItems : Nat) (ledger : L
   IO.FS.createDirAll dir
   -- the chief's queue is a projection of its journal: the last record for an ask wins
   let mut items : Array Item := #[]
+  let mut nextKey := 1
   for l in past do
     if let .ok j := Json.parse l then
-      if let some i := Item.ofJson j then items := (items.filter (·.issue != i.issue)).push i
+      if let some i := Item.ofJson j then
+        items := (items.filter (·.issue != i.issue)).push i
+        nextKey := max nextKey (i.holdKey + 1)   -- over every record, not just the last of each ask: a resolved hold's key is never given again
   -- reconcile the record with the world: this process has started no steward, so an ask in flight in the record is an orphan
   let orphans := items.filter (fun i => i.stage == .assigned || i.stage == .active || i.stage == .stalled) |>.map fun i =>
     s!"[recovered: ask #{i.issue} ({i.title}) is {Fleet.stageToString i.stage} in your record, but no steward of it is running (the process that ran it has stopped). Restart it with start_steward {i.issue}, or ask the principal.]"
-  pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, sp := ← Members.processSpawner, seen := ← IO.mkRef [], startup := ← IO.mkRef orphans, away := ← IO.mkRef away0, recordAway, record }
+  pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, sp := ← Members.processSpawner, seen := ← IO.mkRef [], startup := ← IO.mkRef orphans, nextKey := ← IO.mkRef nextKey, away := ← IO.mkRef away0, recordAway, record }
 
 def Chief.save (c : Chief) (i : Item) : IO Unit := do
   c.items.modify fun a => (a.filter (·.issue != i.issue)).push i
@@ -91,10 +95,12 @@ def Chief.state (c : Chief) : IO LungSpec.Chief.State := do
   let procs ← c.sp.running
   pure { maxItems := c.maxItems,
          items := items.toList.map fun i => { issue := i.issue, task := i.task, hasReport := i.report != "", restarts := i.restarts },
-         running := procs.toList.map fun (n, kind) => (n, if kind == "steward" then LungSpec.Chief.Member.steward else .validator) }
+         running := procs.toList.map fun (n, kind) => (n, if kind == "steward" then LungSpec.Chief.Member.steward else .validator),
+         nextKey := ← c.nextKey.get }
 
 /-- Write back what a spec step changed on the existing records. -/
 def Chief.sync (c : Chief) (st : LungSpec.Chief.State) : IO Unit := do
+  c.nextKey.modify (max · st.nextKey)
   for it in st.items do
     if let some i ← c.get it.issue then
       let key := it.task.key.getD 0
@@ -143,24 +149,8 @@ def Chief.settle (c : Chief) (issue : Nat) (kind : String) (rc : UInt32) (out er
       c.save { i1 with verdict := said }
       pure s!"[#{issue}: the validator did NOT pass it: {said}. Send it back (start_steward again with what is missing) or ask_principal.]"
 
-/-- A hold key is taken once its resolution file exists, waiting in `resolutions/` or consumed into `resolutions/done/`. -/
-def Chief.keyTaken (c : Chief) (k : Nat) : IO Bool := do
-  let d := c.dir / "resolutions"
-  pure ((← (d / s!"{k}.txt").pathExists) || (← (d / "done" / s!"{k}.txt").pathExists))
-
-/-- The key a new hold gets. The spec's `hold_key_fresh` numbers it past the *live* holds only, so a resolved hold frees its number and
-the next hold would meet the old answer's file. The handler therefore never issues a key whose file exists (the smallest free key at or above
-the spec's). Still above every live key, so uniqueness among live holds is kept. Containment, not the spec fix (a counter over all holds). -/
-def Chief.freshKey (c : Chief) (k : Nat) : IO Nat := do
-  let mut k := k
-  for _ in [0:100000] do
-    if !(← c.keyTaken k) then return k
-    k := k + 1
-  throw (IO.userError "no free hold key")
-
 /-- The principal's resolutions: `resolutions/KEY.txt`, written by `lung-agent resolve KEY "answer"`. Only a resolution
-carrying a held item's key closes that hold (a later report that merely answers it does not). A consumed resolution is moved
-to `resolutions/done/KEY.txt` (an atomic rename, after the journal write), so an answer is used once. -/
+carrying a held item's key closes that hold (a later report that merely answers it does not). -/
 def Chief.resolutions (c : Chief) : IO (Array String) := do
   let d := c.dir / "resolutions"
   let mut msgs := #[]
@@ -184,8 +174,6 @@ def Chief.resolutions (c : Chief) : IO (Array String) := do
         if let some i' ← c.get i.issue then c.save { i' with holdText := "" }
         c.notify .progress i.issue s!"decision {i.holdKey} resolved by the principal: {answer}"
         msgs := msgs.push s!"[decision {i.holdKey} for #{i.issue} was resolved by the principal: {answer}]"
-        -- consumed: out of the way. If this fails or the process dies first, the file still blocks its key (`freshKey`), so it cannot release a later hold.
-        (do IO.FS.createDirAll (d / "done"); IO.FS.rename f (d / "done" / s!"{i.holdKey}.txt")) |>.catchExceptions fun _ => pure ()
   pure msgs
 
 /-- A finished member: read what it printed and tell the chief. -/
@@ -322,10 +310,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     let q := Fleet.argStr j "question"; let opts := Fleet.argStr j "options"; let rec_ := Fleet.argStr j "recommendation"
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.askPrincipal n (q != ""))
     match reply with
-    | .held _ k0 =>
-      let k ← c.freshKey k0
-      -- the record gets the handler's key from the first write (no moment in which the journal holds the spec's, possibly reused, one)
-      let st' := { st' with items := st'.items.map fun it => if it.issue == n then { it with task := { it.task with key := some k } } else it }
+    | .held _ k =>
       c.sync st'
       let text := s!"{q}\n\nOptions: {opts}\n\nRecommendation: {rec_}\n\nStays stopped until answered: #{n}."
       if let some i ← c.get n then c.save { i with holdKey := k, holdText := text }

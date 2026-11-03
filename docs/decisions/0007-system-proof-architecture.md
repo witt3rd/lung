@@ -254,7 +254,7 @@ replace, because it *is* the proof.
   and close; `memberDone` and `resolve` are what a finished member and the principal's answer change. Proved of the code that runs: the
   record has a cap (`verb_cap`), an ask is taken only with an Intent and a Done when (`take_needs_complete_ask`), an ask is closed only
   with proof its work landed (`close_needs_landed`: the git check is the handler's input, the decision is the spec's), a decision's
-  key is fresh (`hold_key_fresh`), a dead steward is restarted only while it has restarts left (`restart_guard`), the validator is not
+  key is the counter (`hold_key_fresh`) and is never reused, even after its hold is resolved (`hold_key_never_reused`), a dead steward is restarted only while it has restarts left (`restart_guard`), the validator is not
   the steward, and an ask is done only on a validator's pass (`memberDone_done`). The whole chief suite passes unchanged on the new
   path. Not yet proved for the chief: that no verb ever marks an ask retired or done (the steward has the general form).
 - **More of the system theorem** (`Laws.lean`): a model call needs budget (`turnCore_calls_need_budget`: emitted only when the agent can pay, except the
