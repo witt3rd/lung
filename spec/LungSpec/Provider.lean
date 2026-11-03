@@ -1,6 +1,8 @@
 import LungSpec.Agent
 /-! # Provider layer (docs/plan.md S7)
 
+STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
+
 Failover across a chain of providers, quota parking, and what to do after a failure that happened after
 output had already started. Permanent failures never walk the chain; the chain position stays in
 bounds; recovery steps are one-shot per step; output that was already durable is continued, never

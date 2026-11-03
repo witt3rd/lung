@@ -1,6 +1,8 @@
 import LungSpec.Tools
 /-! # Asynchronous tools (docs/plan.md, super-agent item 2)
 
+STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
+
 A long-running tool call does not block the loop: `start` is answered at once with a "Started" result (so
 pairing holds: one result per call), and the job's outcome arrives *later* as a separate event, exactly once,
 to the agent that started it. `stop` ends a running job. An agent may not finish while it has running jobs

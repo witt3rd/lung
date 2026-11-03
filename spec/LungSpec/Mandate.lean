@@ -1,6 +1,8 @@
 import LungSpec.Actor
 /-! # Mandate and subtree budget (docs/plan.md S5-20)
 
+STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
+
 A parent funds a child out of its own mandate. The ledger of grants is append-only and is the source of
 the topology; spawning is *admission-checked*: the grant must fit what the parent has not yet given
 away, the depth and the number of live agents are capped, and a child can be created once. So no

@@ -1,6 +1,8 @@
 import LungSpec.Recovery
 /-! # Scheduling (docs/plan.md S2-5)
 
+STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
+
 The agent loop and its invariants hold under **any** schedule (`replay_good` quantifies over all
 journals). A schedule is a policy for *promptness*: an actor with queued work is run before the
 runtime blocks on the outside world. Without it a reply can be processed before an input that
