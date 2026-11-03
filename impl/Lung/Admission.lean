@@ -1,13 +1,10 @@
 import LungSpec.Admission
 /-! Text admission and paging over `Char`, instantiating `LungSpec.intake`/`page` (so the spec's
-theorems apply: bounded, idempotent, nothing invented, pages cover). Units are characters; a
-token estimate is `chars / 3` (rung's rule). -/
+theorems apply: bounded, idempotent, nothing invented, pages cover). Units are characters here (the demo and
+the model); sizes are estimated once, in bytes, by `LungSpec.Policy.estimateTokens`. -/
 open LungSpec
 
 namespace Lung
-
-/-- Rough token estimate (chars / 3, rounded up; deliberately high). -/
-def estimateTokens (text : String) : Nat := (text.length + 2) / 3
 
 /-- The text the model sees for `text` under a cap of `cap` characters, and whether it was cut.
 A cut excerpt is `head`, a one-line marker, `tail`, behind a header naming the full content's

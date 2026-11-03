@@ -13,7 +13,8 @@ open LungSpec Lean
 
 namespace Lung.Llm
 
-def estimateTokens (text : String) : Nat := (text.utf8ByteSize + 2) / 3
+/-- The one size estimate (`LungSpec.Policy.estimateTokens`, in UTF-8 bytes). -/
+def estimateTokens (text : String) : Nat := LungSpec.Policy.estimateTokens text.utf8ByteSize
 
 /-- The request body for a context: each block is a message, in order, byte for byte. -/
 def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array (String × String))

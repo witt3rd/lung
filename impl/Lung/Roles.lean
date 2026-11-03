@@ -75,12 +75,7 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
     let spill := state / "spill"
     let ex (out : String) : IO String := do
       -- the same excerpt the interpreter applies to every text that enters the context
-      if out.length ≤ lim.excerptChars then return out
-      IO.FS.createDirAll spill
-      let path := spill / s!"out-{← IO.monoNanosNow}.txt"
-      IO.FS.writeFile path out
-      let half := lim.excerptChars / 2
-      pure ((out.take half).toString ++ s!"\n[... {out.length - 2 * half} characters omitted; the full text ({out.length} characters) is saved at {path}: read(path, offset=..) pages it ...]\n" ++ (out.drop (out.length - half)).toString)
+      Lung.Store.excerpt lim.excerptBytes spill (← IO.monoNanosNow) out
     -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
     let orient ← Lung.Instructions.orientation ((← IO.getEnv "LUNG_WORKDIR")) true
     pure { ports := #[Lung.Ports.pythonPort sb ex], sysText := Lung.Llm.nativePreamble ++ orient, sandbox := some sb, spill }

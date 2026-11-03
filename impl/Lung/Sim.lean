@@ -72,8 +72,8 @@ def initRt (lim : Lung.Limits) (bySum : Bool) : Lung.Rt Beh :=
 def admitDemo (file : String) (cap : Nat) : IO UInt32 := do
   let text ← IO.FS.readFile file
   let (shown, cut) := Lung.admitText cap 7 text
-  IO.println s!"content: {text.length} chars (~{Lung.estimateTokens text} tokens); cap {cap} chars; truncated: {cut}"
-  IO.println s!"admitted: {shown.length} chars (~{Lung.estimateTokens shown} tokens)"
+  IO.println s!"content: {text.length} chars (~{Lung.Llm.estimateTokens text} tokens); cap {cap} chars; truncated: {cut}"
+  IO.println s!"admitted: {shown.length} chars (~{Lung.Llm.estimateTokens shown} tokens)"
   IO.println "----- what the model sees -----"
   IO.println ((shown.take 600).toString ++ (if shown.length > 600 then "\n[... demo output clipped ...]" else ""))
   IO.println "----- checks -----"

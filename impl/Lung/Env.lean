@@ -63,6 +63,6 @@ structure Env where
 def put (e : Env) (s0 : String) : IO Payload := Lung.Store.put e.store e.journal s0
 
 /-- Excerpt a text bound for the context (see `Lung.Store.excerpt`). -/
-def excerpt (e : Env) (out : String) : IO String := do Lung.Store.excerpt e.lim.excerptChars e.spillDir (← e.store.get).size out
+def excerpt (e : Env) (out : String) : IO String := do Lung.Store.excerpt e.lim.excerptBytes e.spillDir (← e.store.get).size out
 
 end Lung.Interp

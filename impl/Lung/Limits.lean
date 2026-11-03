@@ -38,9 +38,9 @@ structure Limits where
 (head and tail kept, the whole stored and readable), never refused. -/
 def Limits.admitCap (l : Limits) : Nat := LungSpec.Policy.admitCapOf l.window
 
-/-- The same, in characters, for text steered into the context (3 chars per token, with room for the excerpt header).
+/-- The same, in UTF-8 bytes (the unit sizes are estimated in), for text steered into the context, with room for the excerpt note.
 Derived from `admitCap`, so the two cannot drift apart. -/
-def Limits.excerptChars (l : Limits) : Nat := LungSpec.Policy.excerptCharsOf l.window
+def Limits.excerptBytes (l : Limits) : Nat := LungSpec.Policy.excerptBytesOf l.window
 
 /-- Reserve kept for the final call. -/
 def Limits.reserve (l : Limits) : Nat := LungSpec.Policy.reserveOf l.budget
@@ -61,7 +61,7 @@ def Limits.describe (l : Limits) : String :=
   s!"max output tokens : {mt}
 context window    : {l.window} tokens ({l.windowFrom})
 admission cap     : {l.admitCap} tokens per input (a quarter of the window; larger inputs are excerpted, the whole is kept)
-excerpt size      : {l.excerptChars} chars (derived from the admission cap)
+excerpt size      : {l.excerptBytes} bytes (derived from the admission cap)
 budget            : {l.budget} cost units, reserve {l.reserve} for the final call
 http deadline     : {l.httpMs / 1000} s per model call
 python strike     : {l.pyMs / 1000} s

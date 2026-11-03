@@ -17,15 +17,15 @@ def put (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (s0 
   if let some j := journal then j.append (.put h s)
   pure (.ref h (Lung.Llm.estimateTokens s))
 
-/-- Text that goes into the context is never refused for being big: past the cap its head and tail are kept and the whole is written
-where the agent can read it back. -/
-def excerpt (excerptChars : Nat) (dir : System.FilePath) (n : Nat) (out : String) : IO String := do
-  if out.length ≤ excerptChars then return out
+/-- Text that goes into the context is never refused for being big: past `budget` bytes its head and tail are kept (cut by UTF-8 bytes, whole
+characters only: `LungSpec.Policy.excerptCut`, proved) and the whole is written where the agent can read it back. -/
+def excerpt (budget : Nat) (dir : System.FilePath) (n : Nat) (out : String) : IO String := do
+  if out.utf8ByteSize ≤ budget then return out
   IO.FS.createDirAll dir
   let path := dir / s!"out-{n}.txt"
   IO.FS.writeFile path out
-  let half := excerptChars / 2
-  pure ((out.take half).toString ++ s!"\n[... {out.length - 2 * half} characters omitted; the full text ({out.length} characters) is saved at {path}: read(path, offset=..) pages it ...]\n" ++ (out.drop (out.length - half)).toString)
+  let (h, m, t) := LungSpec.Policy.excerptCut budget out.toList
+  pure (String.ofList h ++ s!"\n[... {m.length} characters omitted; the full text ({out.length} characters) is saved at {path}: read(path, offset=..) pages it ...]\n" ++ String.ofList t)
 
 def selfTest : IO UInt32 := do
   let mut ok := true
@@ -50,6 +50,19 @@ def selfTest : IO UInt32 := do
   let ex ← excerpt 1000 d 7 big
   ok := (← chk "a longer text keeps its head and tail with a note saying how much was omitted" (ex.length < 1300 && ex.contains "characters omitted" && ex.contains "out-7.txt")) && ok
   ok := (← chk "the whole text is saved where the note says" ((← IO.FS.readFile (d / "out-7.txt")) == big)) && ok
+  -- F6: a multi-byte text must fit the admission cap in the unit the handler sizes it in (UTF-8 bytes, `Llm.estimateTokens`)
+  let window := 1000
+  let euros := String.ofList (List.replicate 1000 '€')
+  let mb ← excerpt (LungSpec.Policy.excerptBytesOf window) d 8 euros
+  ok := (← chk s!"a multi-byte excerpt fits the admission cap ({Lung.Llm.estimateTokens mb} tokens > {LungSpec.Policy.admitCapOf window})" (Lung.Llm.estimateTokens mb ≤ LungSpec.Policy.admitCapOf window)) && ok
+  -- every width (1 to 4 bytes) and an odd budget: whole characters only, kept bytes within the budget, the note fits, the whole is saved
+  for (name, ch) in [("1-byte", 'x'), ("2-byte", 'é'), ("3-byte", '€'), ("4-byte", '😀')] do
+    let txt := String.ofList (List.replicate 1000 ch)
+    let ex ← excerpt 451 d 9 txt
+    let (hd, tl) := ((ex.splitOn "\n[... ")[0]!, (ex.splitOn "]\n").getLast!)
+    ok := (← chk s!"{name}: head and tail are whole characters within the budget" (hd.utf8ByteSize + tl.utf8ByteSize ≤ 451 && hd.toList.all (· == ch) && tl.toList.all (· == ch))) && ok
+    ok := (← chk s!"{name}: the excerpt with its note fits the admission cap of a 1000-token window" (Lung.Llm.estimateTokens ex ≤ LungSpec.Policy.admitCapOf 1000)) && ok
+    ok := (← chk s!"{name}: the whole text is saved" ((← IO.FS.readFile (d / "out-9.txt")) == txt)) && ok
   if ok then IO.println "store conformance: consecutive handles, redaction at the one door, write-ahead journal, excerpt with the whole text kept: ok"; return 0
   else return 1
 
