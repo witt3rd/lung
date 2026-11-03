@@ -7,6 +7,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/ledger/asks" "$T/chief"
+# close_ask checks that the delivered ref (`main`) is reachable from main in the chief's repo: give it a scratch repo with a local `main`, not the
+# checkout the test happens to run in (a CI checkout has no local main branch; the test passed on a developer's machine only because it has one)
+git init -q -b main "$T/repo" && git -C "$T/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+export LUNG_REPO="$T/repo"
 echo '{"issue":1,"title":"Add the thing","intent":"Add the thing.","done_when":"the thing exists","open":true}' > "$T/ledger/asks/1.json"
 echo '{"issue":2,"title":"Pick a colour","intent":"Pick a colour for the logo.","done_when":"a colour is chosen","open":true}' > "$T/ledger/asks/2.json"
 echo '{"issue":3,"title":"Vague","intent":"Make it better.","done_when":"","open":true}' > "$T/ledger/asks/3.json"

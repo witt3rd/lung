@@ -4,6 +4,9 @@
 # grows through real tool results (the python tool), so the overflow comes from a real long run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The context grows through the python tool, which runs in a bubblewrap jail. Without a usable jail the tool answers with an error of a few
+# characters, the context never grows, and the overflow never comes: say that, instead of failing for a reason that looks like a recovery bug.
+bwrap --ro-bind / / true 2>/dev/null || { echo "tier1: overflow recovery needs a usable bubblewrap (the python tool's jail; on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0)" >&2; exit 1; }
 port=$((18000 + RANDOM % 1000))
 log=$(mktemp); out=$(mktemp); T=$(mktemp -d)
 call='{"tool_calls":[{"name":"python","arguments":{"code":"print(\"x\" * 1500)"}}]}'

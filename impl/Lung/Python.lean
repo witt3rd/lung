@@ -122,7 +122,7 @@ def Sandbox.strike (sb : Sandbox) (code : String) : IO Reply := do
   catch _ =>
     sb.child.set none
     return { ok := false, value := .null, stdout := "", stderr := "", error := some "the guest was not running; try again" }
-  let t ← IO.asTask c.stdout.getLine
+  let t ← IO.asTask (prio := .dedicated) c.stdout.getLine   -- blocks in read(2) up to the timeout: not on the shared pool
   let t0 ← IO.monoMsNow
   let mut timedOut := false
   while !(← IO.hasFinished t) do
