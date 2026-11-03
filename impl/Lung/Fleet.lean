@@ -144,6 +144,9 @@ def step (r : Rec) (ev : Ev) (what : String) : Except String Rec :=
 
 /-! ### Processes -/
 
+/-- The task's name outside the steward: `<request>-t<id>`, so two asks in one repo never share `agent/t1`. -/
+def Fleet.taskName (f : Fleet) (id : Nat) : String := s!"{f.request}-t{id}"
+
 def Fleet.start (f : Fleet) (id : Nat) (kind : String) (cmd : String) (args : Array String) : IO Unit := do
   -- a member must not inherit the steward's role or state, and it runs one level deeper: a member can never start members
   -- (depth cap, `spawn_depth_bounded`; steward mode is refused at depth >= 2, so "a crew member cannot start crew" holds even if its
@@ -157,8 +160,8 @@ def Fleet.start (f : Fleet) (id : Nat) (kind : String) (cmd : String) (args : Ar
 /-- Perform one act the spec's `verb` returned: start the member it names, or kill it. The handler's whole part is which process, with which
 arguments; `prompt` is the crew coder's brief. -/
 def Fleet.perform (f : Fleet) (r : Rec) (prompt : String) : Steward.Act → IO Unit
-  | .startCrew id => do f.start id "crew" ((← IO.getEnv "LUNG_CREW_CMD").getD (f.repo / "scripts" / "task").toString) #[s!"t{id}", prompt]
-  | .startValidator id => f.start id "validator" (f.repo / "scripts" / "validate").toString #[s!"t{id}", r.doneWhen]
+  | .startCrew id => do f.start id "crew" ((← IO.getEnv "LUNG_CREW_CMD").getD (f.repo / "scripts" / "task").toString) #[f.taskName id, prompt]
+  | .startValidator id => f.start id "validator" (f.repo / "scripts" / "validate").toString #[f.taskName id, r.doneWhen]
   | .startLand id => f.start id "land" "bash" #["-c", s!"cd {r.worktree} && {(f.repo / "scripts" / "wt").toString} merge --yes"]
   | .startDeliver id => f.start id "deliver" "bash" #["-c", "cd \"$1\" && DELIVER_VERDICT=\"$3\" \"$4\" \"$(git symbolic-ref --short HEAD)\" \"$2\"", "_", r.worktree, s!"t{id}", r.verdict, (f.repo / "scripts" / "deliver-pr").toString]
   | .kill id => f.sp.kill id
