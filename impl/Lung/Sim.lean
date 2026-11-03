@@ -167,7 +167,7 @@ def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : Str
         | .user _ (.ref h _) => some ("user", st[h]!)
         | .assistant (.ref h _) => some ("assistant", st[h]!)
         | _ => none
-      tasks := tasks.push (a, ← IO.asTask (chat cp base key (chatBody model lim.maxTokens msgs) lim.httpMs.toUInt32 false))
+      tasks := tasks.push (a, ← IO.asTask (prio := .dedicated) (chat cp base key (chatBody model lim.maxTokens msgs) lim.httpMs.toUInt32 false))
   IO.eprintln s!"[fleet] {tasks.size} calls in flight at once"
   let mut doneAt : Array Nat := #[]
   let mut pending := tasks
