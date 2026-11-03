@@ -17,7 +17,7 @@ model: claude-sonnet-5.5 (github-copilot)
 max output tokens : none sent: the model decides
 context window    : 1000000 tokens (the provider's model list)
 admission cap     : 250000 tokens per input (a quarter of the window; larger inputs are excerpted, the whole is kept)
-excerpt size      : 749700 chars (derived from the admission cap)
+excerpt size      : 749700 bytes (derived from the admission cap; cut by UTF-8 bytes, whole characters)
 budget            : 5000000 cost units, reserve 500000 for the final call
 http deadline     : 1800 s per model call
 python strike     : 600 s
@@ -30,7 +30,7 @@ model calls/hour  : 300 on this machine (the breaker)
 | `max_tokens` 4096 | **none sent** (`LUNG_MAX_TOKENS` only if you ask) |
 | prompt window 20000 | **the model's window** (`LUNG_WINDOW`, alias `LUNG_LIMIT`, overrides) |
 | admission cap 4000 tokens (inputs over it refused as `oversized`) | **a quarter of the window**, and anything over it is **excerpted, never refused**; every text steered into an agent (tool results, verifier output, messages, the commission) goes through it |
-| python output hand-capped at 10000 chars | `excerptChars`, **derived** from the admission cap; the whole output is saved to a file the agent can `read()` |
+| python output hand-capped at 10000 chars | `excerptBytes`, **derived** from the admission cap; the whole output is saved to a file the agent can `read()` |
 | token budget 20000 | 5,000,000 (`LUNG_BUDGET`); still the thing that bounds a loop |
 | HTTP deadline 120 s | 1800 s (it is a hung-connection guard, not a cap on answer length) |
 | python strike 120 s | 600 s |
