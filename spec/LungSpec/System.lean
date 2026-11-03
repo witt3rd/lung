@@ -4,9 +4,9 @@ import LungSpec.Actor
 
 One agent machine. A role is a `Profile` (data); no function here takes a role. The alphabets are closed; every
 effect is checked against the profile's policy; the laws a core must meet are *fields* of `Core`, so a core that
-lacks one cannot be built. Nothing below is proved yet: the obligations are the fields of `Core`, the clauses of
-`HandlerSpec`, and the statements in `Obligations`; each is named by the rung-fleet prop it discharges
-(`docs/rung-fleet-props.md` slugs, with `-` written `_`), and the ledger lists which are proved.
+lacks one cannot be built. The obligations are the fields of `Core`, the clauses of `HandlerSpec`, and the
+statements in `Obligations`; each is named by the rung-fleet prop it discharges (`docs/rung-fleet-props.md` slugs,
+with `-` written `_`), and `docs/proof-ledger.md` lists which claims are proved, partial, or open.
 
 This module is a *target*. The existing alphabets in `Actor.lean` (`Event`, `Effect`) have two effect
 constructors; the migration (0007 section 8) replaces them with the closed alphabets here. -/

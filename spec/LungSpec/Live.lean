@@ -1,6 +1,8 @@
 import LungSpec.Agent
 /-! # No lost wakeup (docs/decisions/0001-direction.md)
 
+STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
+
 World-level invariant linking each agent's phase to the runtime's outstanding LLM request:
 an agent is `awaitLlm` exactly when its call is in flight or its completion is queued, and a
 completion always has room to be queued. So an awaiting agent is never stranded.
