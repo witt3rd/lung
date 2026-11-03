@@ -288,3 +288,6 @@ replace, because it *is* the proof.
   journal returns what it was given is a theorem, not a conformance test; the wire format is unchanged. Handler mass fell by 7.5k and spec mass rose by 7.5k, *with*
   theorems over it (that is the difference from relabeling). Bytes to JSON and back is Lean's library (toolchain). `system.replay-reproduces-state` is proved.
   The provider-facing codec (`Native`) is not a round trip: it parses untrusted replies and builds each provider's schema, so it stays a handler.
+- **Away state** (`Away.lean`): a record in the chief's queue journal (`lung-agent away on|off` from the principal's channel, recorded by the chief when it sees the change);
+  while away, the chief's ledger notes are filtered by `surfaced` (decision, review, failure, credential always; progress not). **Unknown record kinds are refused**
+  (`entry_unknown_kind_refused`): a journal from a newer version is not misread.

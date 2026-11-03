@@ -54,7 +54,7 @@ def ledger : List Obligation := [
   O "an-unconsumed-receipt-does-not-compile" (.partly [``consume_once, ``consume_needs_issue] "consumption by state is proved; the compile-fail form is not"),
   O "duplicate-delivery-is-idempotent" (.proved [``deliver_idempotent, ``deliver_many]),
   O "a-kill-loses-no-completion" (.partly [``settle_clears, ``settle_notifies, ``recover_idempotent, ``recover_eq, ``settle_quiet] "an acknowledged event survives and nothing in flight is left waiting or re-run (proved over the Core); delivery of a commission's completion between hosts is not yet in the model"),
-  O "crew-record-kinds-are-fleet-owned" (.open_ "journal schema evolution law (addendum A.6)"),
+  O "crew-record-kinds-are-fleet-owned" (.partly [``entry_unknown_kind_refused, ``sevent_unknown_kind_refused] "an unknown record kind is refused, never guessed (fail closed); no schema version or migration of older records yet (expand and contract)",
   -- 5 verbs and attachment
   O "fleet-verbs" (.open_ "verbs are tools in the registry (0007 step 2)"),
   O "a-steer-is-an-inbox-item" (.proved [``pending_kept, ``steer_buffers, ``followup_buffers, ``intake_complete, ``intake_idempotent, ``hostStep_fresh_first]),
@@ -78,7 +78,7 @@ def ledger : List Obligation := [
   O "recovery-from-the-record" (.partly [``replay_good, ``settle_good, ``recover_idempotent, ``recover_eq] "obligations, holds and the away state are not in the journal model"),
   O "supervision-reconciles-from-disk" (.partly [] "a fresh steward or chief reads its queue journal and is told which tasks or asks were left in flight by a process that has stopped (tested for both the steward and the chief); it does not yet reconcile against the instance index"),
   O "an-obligation-closes-by-a-record" (.partly [``LungSpec.Chief.verb_keeps_held, ``LungSpec.Chief.memberDone_keeps_hold, ``hold_then_resolve, ``wrong_key_keeps_hold] "proved for the chief's keyed holds (the obligation that matters most): no verb and no member result releases one; only `resolve`, the principal's durable answer, does; a promised reply and a queued item are not yet obligations in the state"),
-  O "away-state-is-a-record-fact" (.open_ "away state as a journal fact (addendum A.7)"),
+  O "away-state-is-a-record-fact" (.partly [``away_surfaces_only_urgent, ``urgent_always_surfaced, ``away_silences_progress, ``awayOf_last, ``awayOf_same] "the state is the last `away` record of the chief's queue journal (set from the principal's channel, `lung-agent away on|off`; it survives a restart) and the chief's ledger notes are filtered by it; the chief's own final report and holds are not yet typed as notices",
   O "escalation-goes-up-one-level" (.proved [``turnStep_sends, ``sends_only_to_parent_or_sender, ``crew_chief_refused, ``crew_cross_branch_refused]),
   O "principal-facing-text-states-outcomes" (.limit "no machine decides; carried by the profile's text"),
   -- 9 models and spend

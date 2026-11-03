@@ -213,4 +213,21 @@ theorem entry_roundtrip (e : Entry) : Entry.ofJson (Entry.toJson e) = .ok e := b
   | header t => rfl
   | record k j => rfl
 
+/-- **Schema evolution fails closed**: a record of a kind this reader does not know is refused, never guessed at or skipped (a journal written by
+a newer version is not silently misread by an older one). -/
+theorem entry_unknown_kind_refused (j : Json) (k : String) (hk : j.getObjVal? "k" = .ok (Json.str k))
+    (h : k ≠ "ev" ∧ k ≠ "put" ∧ k ≠ "meta" ∧ k ≠ "rec") : ∃ m, Entry.ofJson j = .error m := by
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  refine ⟨s!"unknown journal record kind {k}", ?_⟩
+  simp only [Entry.ofJson, hk, Json.getStr?, bind, Except.bind, pure, Except.pure]
+  rfl
+
+theorem sevent_unknown_kind_refused (j : Json) (k : String) (hk : j.getObjVal? "k" = .ok (Json.str k))
+    (h : k ≠ "deliver" ∧ k ≠ "llm_reply" ∧ k ≠ "llm_failed" ∧ k ≠ "tool_done" ∧ k ≠ "memory_reply" ∧ k ≠ "tick" ∧ k ≠ "gate_done" ∧ k ≠ "cancel") :
+    ∃ m, SEvent.ofJson j = .error m := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
+  refine ⟨s!"unknown event kind {k}", ?_⟩
+  simp only [SEvent.ofJson, hk, Json.getStr?, bind, Except.bind, pure, Except.pure]
+  rfl
+
 end LungSpec

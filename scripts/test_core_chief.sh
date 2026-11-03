@@ -16,7 +16,7 @@ run() {   # $1 = scripted replies (JSON list), $2 = output file
   port=$((21000 + RANDOM % 1000))
   MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "{\"delay_ms\": 500, \"replies\": $1}" & srv=$!
   sleep 1
-  LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$T/chief" LUNG_LEDGER="file:$T/ledger" LUNG_STEWARD_CMD="${LUNG_STEWARD_CMD:-$T/steward}" LUNG_VALIDATE_CMD="$T/validator" \
+  LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="${CHIEF_DIR:-$T/chief}" LUNG_LEDGER="file:$T/ledger" LUNG_STEWARD_CMD="${LUNG_STEWARD_CMD:-$T/steward}" LUNG_VALIDATE_CMD="$T/validator" \
     LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
     timeout 90 .lake/build/bin/lung-agent "Work the ledger." > "$2" 2>&1 || true
   kill $srv 2>/dev/null || true
@@ -88,4 +88,13 @@ printf '#!/usr/bin/env bash\nsleep 4\necho "slow steward done"\n' > "$T/slow"; c
 LUNG_STEWARD_CMD="$T/slow" run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":7}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":7}}]},{"tool_calls":[{"name":"steer_steward","arguments":{"issue":7,"message":"please hurry"}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":7}}]},"Steered."]' "$T/out7"
 grep -q "steer queued for #7's steward" "$T/out7" || { echo "tier1: steer_steward did not queue a steer" >&2; cat "$T/out7" >&2; exit 1; }
 grep -q "#7 Slow" "$T/out7" || { echo "tier1: read_item did not show the item" >&2; cat "$T/out7" >&2; exit 1; }
+# 9: the principal is away (their channel, `lung-agent away on`): progress is kept but not pushed to the ledger, what needs them still is, and the state is a record
+echo '{"issue":9,"title":"While away","intent":"Do the thing while I am away.","done_when":"the thing exists","open":true}' > "$T/ledger/asks/9.json"
+LUNG_CHIEF_DIR="$T/chief9" .lake/build/bin/lung-agent away on >/dev/null
+CHIEF_DIR="$T/chief9" run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":9}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":9}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"verify_ask","arguments":{"issue":9,"ref":"main"}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":9}}]},"Verified while you were away."]' "$T/out9"
+grep -q "the principal is now away" "$T/out9" || { echo "tier1: the chief was not told the principal is away" >&2; cat "$T/out9" >&2; exit 1; }
+grep -q "done and verified" "$T/ledger/out/9.log" || { echo "tier1: work ready for review must be surfaced while away" >&2; cat "$T/out9" >&2; exit 1; }
+! grep -q "steward finished" "$T/ledger/out/9.log" || { echo "tier1: progress must not be pushed while away" >&2; exit 1; }
+grep -q '"kind":"away"' "$T/chief9/queue.journal" || { echo "tier1: the away state is not a record in the queue journal" >&2; exit 1; }
+LUNG_CHIEF_DIR="$T/chief9" .lake/build/bin/lung-agent away off >/dev/null
 echo "chief: take, steward, validator pass, close; a held decision waits for its key; an ask without a Done when is refused: ok"

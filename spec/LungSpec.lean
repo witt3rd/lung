@@ -38,6 +38,7 @@ import LungSpec.Laws
 import LungSpec.Liveness
 import LungSpec.Fence
 import LungSpec.Codec
+import LungSpec.Away
 import LungSpec.Fleetwork
 import LungSpec.Steward
 import LungSpec.Chief

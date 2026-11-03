@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import LungSpec.Delegation
 import LungSpec.Chief
+import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
 import Lung.Inbox
@@ -55,11 +56,13 @@ structure Chief where
   items   : IO.Ref (Array Item)
   sp      : Members.Spawner
   startup : IO.Ref (Array String)    -- what the record says that this fresh process cannot see: asks left in flight by an earlier one
+  away    : IO.Ref Bool              -- is the principal away: the last `away` record of the queue journal (`LungSpec.awayOf`)
+  recordAway : String → IO Unit
   record  : String → IO Unit        -- an item record, written to the agent's own journal (signed, fenced, replayed)
   seen    : IO.Ref (List String)
 
 def Chief.open (dir repo : System.FilePath) (project maxItems : Nat) (ledger : Ledger.Backend) (record : String → IO Unit)
-    (past : Array String) : IO Chief := do
+    (past : Array String) (recordAway : String → IO Unit) (away0 : Bool) : IO Chief := do
   IO.FS.createDirAll dir
   -- the chief's queue is a projection of its journal: the last record for an ask wins
   let mut items : Array Item := #[]
@@ -69,7 +72,7 @@ def Chief.open (dir repo : System.FilePath) (project maxItems : Nat) (ledger : L
   -- reconcile the record with the world: this process has started no steward, so an ask in flight in the record is an orphan
   let orphans := items.filter (fun i => i.stage == .assigned || i.stage == .active || i.stage == .stalled) |>.map fun i =>
     s!"[recovered: ask #{i.issue} ({i.title}) is {Fleet.stageToString i.stage} in your record, but no steward of it is running (the process that ran it has stopped). Restart it with start_steward {i.issue}, or ask the principal.]"
-  pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, sp := ← Members.processSpawner, seen := ← IO.mkRef [], startup := ← IO.mkRef orphans, record }
+  pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, sp := ← Members.processSpawner, seen := ← IO.mkRef [], startup := ← IO.mkRef orphans, away := ← IO.mkRef away0, recordAway, record }
 
 def Chief.save (c : Chief) (i : Item) : IO Unit := do
   c.items.modify fun a => (a.filter (·.issue != i.issue)).push i
@@ -107,6 +110,10 @@ def Chief.start (c : Chief) (issue : Nat) (kind cmd : String) (args : Array Stri
   let unset : Array (String × Option String) := #[("LUNG_ROLE", none), ("LUNG_FLEET_DIR", none), ("LUNG_JOURNAL", none), ("LUNG_PROJECT", none), ("LUNG_REQUEST", none), ("LUNG_DEPTH", none)]
   c.sp.start issue kind cmd args c.repo (unset ++ env)
 
+/-- Write a status note to the ledger unless the principal is away and it is not urgent (`LungSpec.surfaced`). The record keeps everything. -/
+def Chief.notify (c : Chief) (n : LungSpec.Notice) (issue : Nat) (text : String) : IO Unit := do
+  if LungSpec.surfaced (← c.away.get) n then c.ledger.note issue text
+
 def Chief.settle (c : Chief) (issue : Nat) (kind : String) (rc : UInt32) (out err : String) : IO String := do
   (IO.FS.writeFile (c.dir / s!"{kind}-{issue}.log") (out ++ "\n--- stderr ---\n" ++ err)) |>.catchExceptions fun _ => pure ()
   let some i ← c.get issue | pure s!"[#{issue}: a member finished, but the chief has no such item]"
@@ -118,11 +125,11 @@ def Chief.settle (c : Chief) (issue : Nat) (kind : String) (rc : UInt32) (out er
     c.sync (LungSpec.Chief.memberDone st (.stewardDone issue died))
     if died then
       -- the steward process died without reporting: it can be started again (bounded, `LungSpec.Chief.restart_guard`)
-      c.ledger.note issue s!"steward died (exit {rc}) without a report: {lastLines err 3}"
+      c.notify .failure issue s!"steward died (exit {rc}) without a report: {lastLines err 3}"
       pure s!"[the steward for #{issue} DIED (exit {rc}) without a report: {lastLines err 3}. Restarts used: {i.restarts} of 2. Start it again with start_steward {issue}, or ask_principal.]"
     else
       if let some i1 ← c.get issue then c.save { i1 with report := rep }
-      c.ledger.note issue s!"steward finished (exit {rc}). Report:\n{rep}"
+      c.notify .progress issue s!"steward finished (exit {rc}). Report:\n{rep}"
       pure s!"[steward for #{issue} finished (exit {rc}). Its report:\n{rep}\nNext: verify_ask {issue}, or ask_principal if a decision is needed.]"
   | _ =>   -- "validator"
     let (pass, line) := Members.verdict out
@@ -141,6 +148,15 @@ carrying a held item's key closes that hold (a later report that merely answers 
 def Chief.resolutions (c : Chief) : IO (Array String) := do
   let d := c.dir / "resolutions"
   let mut msgs := #[]
+  -- the principal's presence, from their channel; a change is recorded in the journal, so it survives a restart
+  let af := c.dir / "away.txt"
+  if ← af.pathExists then
+    let want := (← IO.FS.readFile af).trimAscii.toString == "on"
+    if want != (← c.away.get) then
+      c.away.set want
+      c.recordAway (if want then "on" else "off")
+      msgs := msgs.push (if want then "[the principal is now away: tell them only what needs them (a decision, work ready for review, a failure, a missing credential); progress is kept in the record, not pushed]"
+                         else "[the principal is back: report what happened while they were away]")
   if !(← d.pathExists) then return msgs
   for i in (← c.items.get) do
     if i.holdKey != 0 && (i.stage == .done || i.stage == .held) then
@@ -150,7 +166,7 @@ def Chief.resolutions (c : Chief) : IO (Array String) := do
         -- what the answer changes is `LungSpec.Chief.resolve` (a held ask goes back to active; a done ask loses its decision)
         c.sync (LungSpec.Chief.resolve (← c.state) i.issue)
         if let some i' ← c.get i.issue then c.save { i' with holdText := "" }
-        c.ledger.note i.issue s!"decision {i.holdKey} resolved by the principal: {answer}"
+        c.notify .progress i.issue s!"decision {i.holdKey} resolved by the principal: {answer}"
         msgs := msgs.push s!"[decision {i.holdKey} for #{i.issue} was resolved by the principal: {answer}]"
   pure msgs
 
@@ -310,7 +326,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     | .closed _ =>
       let verdict := ((← c.get n).map (·.verdict)).getD ""
       c.sync st'
-      c.ledger.note n s!"done and verified: {verdict}"
+      c.notify .review n s!"done and verified: {verdict}"
       return s!"[#{n} closed (verified by a validator, noted on the ledger).]"
     | other => renderRefusal c name other
   | "list_items" =>
@@ -339,6 +355,11 @@ def tools : Json := Json.arr #[
   tool "close_ask" "Close a verified ask and note it on the ledger. Refused unless a validator passed it." [("issue", "Ask number")] ["issue"],
   tool "list_items" "List everything in your record with its stage." [] [],
   tool "read_item" "Show one item: intent, done-when, verdict, the steward's report and any held decision." [("issue", "Ask number")] ["issue"]]
+
+/-- The principal's presence: `away.txt` in the chief's directory (`lung-agent away on|off`). -/
+def setAway (dir : System.FilePath) (on : Bool) : IO Unit := do
+  IO.FS.createDirAll dir
+  IO.FS.writeFile (dir / "away.txt") (if on then "on" else "off")
 
 /-- The principal's channel: record a resolution for a held decision (never run by an agent). -/
 def resolve (dir : System.FilePath) (key : Nat) (answer : String) : IO Unit := do

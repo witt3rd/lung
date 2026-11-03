@@ -101,6 +101,13 @@ def main (args : List String) : IO UInt32 := do
     match (args.getD 1 "").toNat? with
     | some k => Lung.Chief.resolve cdir k (args.getD 2 ""); IO.println s!"resolved decision {k}"; return 0
     | none => IO.eprintln "usage: lung-agent resolve KEY \"answer\""; return 2
+  if args.head? == some "away" then
+    let project ← natEnv "LUNG_PROJECT" 1
+    let cdir : System.FilePath := (← IO.getEnv "LUNG_CHIEF_DIR").getD ((← IO.getEnv "HOME").getD "." ++ s!"/.lung/chief/{project}")
+    match args.getD 1 "" with
+    | "on" => Lung.Chief.setAway cdir true; IO.println "away: the chief will surface only what needs you"; return 0
+    | "off" => Lung.Chief.setAway cdir false; IO.println "back: the chief will report what happened"; return 0
+    | _ => IO.eprintln "usage: lung-agent away on|off"; return 2
   if args.head? == some "grant" then
     let (p, r, acts) := (args.getD 1 "", args.getD 2 "", args.getD 3 "")
     match p.toNat?, r.toNat?, (acts.splitOn ",").mapM Lung.Fleet.actOfString with
