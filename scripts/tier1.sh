@@ -61,6 +61,9 @@ if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" --write >/dev/n
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-check     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding
 
+# 3b. The C journal substrate against its contract (docs/trust-boundary.md): fault injection on the real journal.c, plus a negative self-test (nine mutants must be caught).
+scripts/test_substrate.sh
+
 # 4. Scale smoke: 20,000 real agents against a mock LLM must all finish.
 .lake/build/bin/lung-sim --swarm 20000 3
 
