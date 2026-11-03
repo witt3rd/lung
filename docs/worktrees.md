@@ -20,7 +20,7 @@ scripts/wt remove                   # abandon one (never destructive without con
 |---|---|---|
 | `post-start` | `wt step copy-ignored` | `.lake/` is copied (reflinked where the filesystem allows): a new worktree builds in seconds, not minutes |
 | `pre-merge` | `scripts/tier1.sh` | nothing reaches main without Tier 1; a failure aborts the merge |
-| `post-merge` | `scripts/tier2.sh` (background, on main) | the slow independent re-check; a failure on main means revert, then fix in a worktree |
+| `post-merge` | `scripts/tier2.sh` (background, on main) | the slow independent re-check; a failure on main means revert (`scripts/tier2-revert.sh <sha>` runs tier2 on that commit in a scratch worktree and, only if it fails, pushes `revert/tier2-<sha>` and opens a revert PR; `--dry-run` stops before the push; a failure also halts merging by pushing the ref `halt/tier2`: whatever merges must first pass `scripts/tier2-revert.sh --halted` (exit 1 = halted), and a person clears it with `--clear` once main is green; runs are serial (lock) and a later commit is not judged while halted; it is not wired to run by itself), then fix in a worktree |
 
 ## Why this discipline
 - **Isolation**: parallel agents cannot step on each other's files, builds or half-edited proofs.
@@ -41,6 +41,6 @@ for review; with it, `scripts/wt merge` runs Tier 1 again as the `pre-merge` hoo
 1. Never commit on `main` in the primary clone, and never check a feature branch out there.
 2. One worktree per task; branch names `agent/<task>` (agents) or `feat/<topic>` (people).
 3. Land only with `scripts/wt merge` (not `git merge`/`git push origin main`).
-4. A merge that touches `spec/` or `CODEOWNERS` goes through review (a PR), not `wt merge`, even with Tier 1 green.
+4. A merge that touches `spec/` or `CODEOWNERS` goes through review (a PR), not `wt merge`, even with Tier 1 green. More generally, any change that touches the protected set (`scripts/protected-paths.txt`: the spec, substrate, gates and their baselines, hooks, workflows, `AGENTS.md`) waits for the owner; `scripts/protected-set.sh <base> <head>` lists what a change touches (exit 1 if any) and is how an auto-merger must decide.
 
 Each worktree is removed by `wt merge` after landing, or by `scripts/wt remove` when abandoned.
