@@ -17,78 +17,10 @@ open LungSpec LungSpec.System Lean
 
 namespace Lung.Jnl
 
-/-! ## Codec for the machine's events -/
+/-! The codec for the machine's events is the spec's (`LungSpec.Codec`, with `sevent_roundtrip`). -/
 
-def channels : List (String × Channel) := [("owner", .owner), ("peer", .peer), ("observer", .observer)]
-
-def outcomeJson : ToolOutcome → Json
-  | .ok n => Json.mkObj [("o", "ok"), ("n", n)]
-  | .unknownTool => Json.mkObj [("o", "unknown")]
-  | .badArgs => Json.mkObj [("o", "bad_args")]
-  | .denied => Json.mkObj [("o", "denied")]
-  | .failed => Json.mkObj [("o", "failed")]
-  | .repeated => Json.mkObj [("o", "repeated")]
-
-def outcomeOfJson (j : Json) : Except String ToolOutcome := do
-  match (← (← j.getObjVal? "o").getStr?) with
-  | "ok" => pure (.ok (← (← j.getObjVal? "n").getNat?))
-  | "unknown" => pure .unknownTool
-  | "bad_args" => pure .badArgs
-  | "denied" => pure .denied
-  | "failed" => pure .failed
-  | "repeated" => pure .repeated
-  | o => throw s!"unknown tool outcome {o}"
-
-def SEvent.toJson : SEvent → Json
-  | .deliver ch e => Json.mkObj [("k", "deliver"), ("ch", nameOf channels ch), ("s", e.sender), ("p", Payload.toJson e.payload)]
-  | .llmReply t u cs tr => Json.mkObj [("k", "llm_reply"), ("t", Payload.toJson t), ("u", u), ("trunc", tr),
-      ("calls", Json.arr (cs.toArray.map fun c => Json.mkObj [("id", c.id), ("tool", c.tool), ("args", c.args)]))]
-  | .llmFailed f => Json.mkObj [("k", "llm_failed"), ("f", Completion.toJson (.failed f))]
-  | .toolDone r h n => Json.mkObj [("k", "tool_done"), ("id", r.callId), ("r", outcomeJson r.outcome), ("h", h), ("sz", n)]
-  | .memoryReply k p => Json.mkObj [("k", "memory_reply"), ("key", k), ("p", p)]
-  | .tick now => Json.mkObj [("k", "tick"), ("now", now)]
-  | .gateDone pass h n => Json.mkObj [("k", "gate_done"), ("pass", pass), ("h", h), ("sz", n)]
-  | .cancel => Json.mkObj [("k", "cancel")]
-
-def SEvent.ofJson (j : Json) : Except String SEvent := do
-  let nat (k : String) : Except String Nat := do (← j.getObjVal? k).getNat?
-  match (← (← j.getObjVal? "k").getStr?) with
-  | "deliver" => pure (.deliver (← ofName "channel" channels (← (← j.getObjVal? "ch").getStr?)) ⟨← nat "s", ← Payload.ofJson (← j.getObjVal? "p")⟩)
-  | "llm_reply" =>
-    let cs ← (← (← j.getObjVal? "calls").getArr?).toList.mapM fun c => do
-      pure (⟨← (← c.getObjVal? "id").getNat?, ← (← c.getObjVal? "tool").getNat?, ← (← c.getObjVal? "args").getNat?⟩ : ToolCall)
-    pure (.llmReply (← Payload.ofJson (← j.getObjVal? "t")) (← nat "u") cs (← (← j.getObjVal? "trunc").getBool?))
-  | "llm_failed" =>
-    match (← Completion.ofJson (← j.getObjVal? "f")) with
-    | .failed f => pure (.llmFailed f)
-    | .reply .. => throw "llm_failed record holds a reply"
-  | "tool_done" => pure (.toolDone ⟨← nat "id", ← outcomeOfJson (← j.getObjVal? "r")⟩ (← nat "h") (← nat "sz"))
-  | "memory_reply" => pure (.memoryReply (← nat "key") (← nat "p"))
-  | "tick" => pure (.tick (← nat "now"))
-  | "gate_done" => pure (.gateDone (← (← j.getObjVal? "pass").getBool?) (← nat "h") (← nat "sz"))
-  | "cancel" => pure .cancel
-  | k => throw s!"unknown event kind {k}"
-
-/-- A journal record: an input event, or a text of the out-of-line store. -/
-inductive Entry where
-  | ev (e : SEvent) (src : Option String := none)   -- `src`: the inbox item this event admits (recorded with it, atomically)
-  | put (h : Nat) (text : String)
-  | header (text : String)             -- the run's limits, written first (a replay needs the profile it ran under)
-  | record (kind : String) (json : String)   -- a record of the agent's own queue (a task, an ask): the last one for an id wins on replay
-
-def Entry.toJson : Entry → Json
-  | .ev e src => Json.mkObj (([("k", Json.str "ev"), ("e", SEvent.toJson e)] : List (String × Json)) ++ (match src with | some i => [("src", Json.str i)] | none => []))
-  | .put h t => Json.mkObj [("k", "put"), ("h", h), ("t", t)]
-  | .header t => Json.mkObj [("k", "meta"), ("t", t)]
-  | .record kind j => Json.mkObj [("k", "rec"), ("kind", kind), ("j", j)]
-
-def Entry.ofJson (j : Json) : Except String Entry := do
-  match (← (← j.getObjVal? "k").getStr?) with
-  | "ev" => pure (.ev (← SEvent.ofJson (← j.getObjVal? "e")) ((j.getObjVal? "src").toOption.bind (·.getStr?.toOption)))
-  | "put" => pure (.put (← (← j.getObjVal? "h").getNat?) (← (← j.getObjVal? "t").getStr?))
-  | "meta" => pure (.header (← (← j.getObjVal? "t").getStr?))
-  | "rec" => pure (.record (← (← j.getObjVal? "kind").getStr?) (← (← j.getObjVal? "j").getStr?))
-  | k => throw s!"unknown journal record kind {k}"
+/-- A journal record (the spec's: `LungSpec.Entry`, with `entry_roundtrip`). -/
+abbrev Entry := LungSpec.Entry
 
 /-! ## The raw log port -/
 
@@ -205,7 +137,7 @@ def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer :
     let body := dropChain j
     if Lung.sha256Hex (chain ++ "\n" ++ body.compress) != c then
       throw (IO.userError s!"journal: chain broken at record {i} (edited, reordered, or missing record)")
-    match Entry.ofJson body with
+    match LungSpec.Entry.ofJson body with
     | .ok e => out := out.push e
     | .error err => throw (IO.userError s!"journal: bad record {i} ({err})")
     chain := c

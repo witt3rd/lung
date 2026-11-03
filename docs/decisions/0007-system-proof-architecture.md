@@ -283,3 +283,8 @@ replace, because it *is* the proof.
   or crashed instance stays listed); `lung-agent ls`, `stop` and `watch`; a stop request is an inbox item the machine takes as a cancel (`stop_item_is_cancel`),
   journaled with its id and reason; every agent has an inbox; a fresh steward or chief is told of tasks and asks left in flight by a process that stopped
   (reconcile). Not yet: stop authority, the instance index as input to reconcile, away state, an event stream.
+- **The journal codec is spec** (`Codec.lean`): the JSON for the machine's events and for the journal's records moved out of the driver, with
+  `sevent_roundtrip` and `entry_roundtrip` (reading what was written gives back the event or record, for every one), so `recover_eq`'s premise that the
+  journal returns what it was given is a theorem, not a conformance test; the wire format is unchanged. Handler mass fell by 7.5k and spec mass rose by 7.5k, *with*
+  theorems over it (that is the difference from relabeling). Bytes to JSON and back is Lean's library (toolchain). `system.replay-reproduces-state` is proved.
+  The provider-facing codec (`Native`) is not a round trip: it parses untrusted replies and builds each provider's schema, so it stays a handler.

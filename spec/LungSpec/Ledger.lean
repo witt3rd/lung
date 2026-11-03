@@ -92,7 +92,7 @@ def ledger : List Obligation := [
   O "system.effects-permitted" (.proved [``turnStep_effOk, ``turnCore_effects_permitted, ``journaled_turn_effects_permitted]),
   O "system.tool-turn-pairs-results-in-order" (.partly [``orderedResults_length, ``refused_all_complete, ``toolDone_once, ``injectAll_pending, ``turnStep_inv] "the handler's promise (one answer per call, within the admission cap) is a HandlerSpec obligation; effect typing (irreversible once) is not in the turn yet"),
   O "system.no-call-runs-unless-permitted" (.proved [``refusal_none, ``turnStep_effOk]),
-  O "system.replay-reproduces-state" (.partly [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append] "proved for the Core over any LogPort once every event is acknowledged; settling the calls in flight at the crash is not yet restated over the Core"),
+  O "system.replay-reproduces-state" (.proved [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append, ``settle_quiet, ``sevent_roundtrip, ``entry_roundtrip]),
   O "system.journal-before-effect" (.partly [``journaled_persists_first, ``journaled_inv_reach, ``hostStep_record_first, ``hostStep_ack, ``hostStep_one_record, ``hostStep_fresh_first] "proved on the action list the host loop produces; the interpreter's one remaining promise is to perform the list in order (tested by the crash-after-persist cases)"),
   O "system.host-loop-consistent" (.proved [``hostStep_consistent, ``hostStep_queue]),
   O "system.policies-are-the-spec" (.proved [``allow_bounded, ``cost_cached_mono, ``excerpt_fits, ``mask_clean]),

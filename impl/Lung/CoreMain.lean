@@ -78,7 +78,7 @@ def main (args : List String) : IO UInt32 := do
     let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
     let from_ := (args.getD 2 "0").toNat!
     for h : i in [from_:entries.size] do
-      let line := (Lung.Jnl.Entry.toJson entries[i]).compress
+      let line := (LungSpec.Entry.toJson entries[i]).compress
       IO.println s!"{i}\t{line.take 200}"
     return 0
   if args.head? == some "auth" then
