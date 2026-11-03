@@ -52,15 +52,125 @@ theorem weightedCost_zero : weightedCost 0 0 0 = 0 := by simp [weightedCost, out
 /-- The largest single input the agent accepts, in tokens: a quarter of the window. -/
 def admitCapOf (window : Nat) : Nat := window / 4
 
-/-- The same in characters (3 per token, with room for the excerpt header), derived from the admission cap. -/
-def excerptCharsOf (window : Nat) : Nat := 3 * admitCapOf window - 300
+/-- **The one size estimate**, in the unit the handler sizes a text in: UTF-8 **bytes** (3 per token, rounded up, deliberately high).
+`Lung.Llm.estimateTokens` is this applied to `String.utf8ByteSize`; nothing else estimates a size (decision 0008, report Q7). -/
+def estimateTokens (bytes : Nat) : Nat := (bytes + 2) / 3
+
+/-- The most bytes the estimate still puts within `tokens`: the estimate's own inverse, so a byte limit is derived from a token cap, never typed. -/
+def bytesForTokens (tokens : Nat) : Nat := 3 * tokens
+
+theorem estimateTokens_le_iff (n t : Nat) : estimateTokens n ≤ t ↔ n ≤ bytesForTokens t := by
+  unfold estimateTokens bytesForTokens; omega
+
+/-- Room kept for the note that replaces the cut middle (the "[... omitted; saved at PATH ...]" line). -/
+def noteBytes : Nat := 300
+
+/-- The most bytes of head and tail an excerpt keeps: what the admission cap allows, less room for the note. -/
+def excerptBytesOf (window : Nat) : Nat := bytesForTokens (admitCapOf window) - noteBytes
 
 /-- Reserve kept for the final call. -/
 def reserveOf (budget : Nat) : Nat := budget / 10
 
-/-- An excerpt always fits the admission cap (`estimateTokens` is chars/3, rounded up). -/
-theorem excerpt_fits (window : Nat) : (excerptCharsOf window + 2) / 3 ≤ admitCapOf window := by
-  unfold excerptCharsOf; omega
+/-- The kept bytes of an excerpt fit the admission cap, in the unit the handler measures (bytes). -/
+theorem excerpt_fits (window : Nat) : estimateTokens (excerptBytesOf window) ≤ admitCapOf window := by
+  rw [estimateTokens_le_iff]; unfold excerptBytesOf; omega
+
+/-- Kept bytes plus a note of at most `noteBytes` fit the cap too, once the cap leaves room for a note (window at least 400). -/
+theorem excerpt_note_fits (window n : Nat) (hw : 400 ≤ window) (hn : n ≤ excerptBytesOf window + noteBytes) :
+    estimateTokens n ≤ admitCapOf window := by
+  rw [estimateTokens_le_iff]; unfold excerptBytesOf noteBytes bytesForTokens admitCapOf at *; omega
+
+/-! ## Cutting by bytes, whole characters only -/
+
+/-- UTF-8 bytes of a text given as characters. -/
+def bytesOf (cs : List Char) : Nat := (cs.map Char.utf8Size).sum
+
+/-- The longest prefix of whole characters within `n` bytes (it stops at the first character that does not fit, so it never splits one). -/
+def headBytes : Nat → List Char → List Char
+  | _, [] => []
+  | n, c :: cs => if c.utf8Size ≤ n then c :: headBytes (n - c.utf8Size) cs else []
+
+/-- The longest suffix of whole characters within `n` bytes. -/
+def tailBytes (n : Nat) (cs : List Char) : List Char := (headBytes n cs.reverse).reverse
+
+theorem headBytes_size : ∀ (n : Nat) (cs : List Char), bytesOf (headBytes n cs) ≤ n
+  | _, [] => by simp [headBytes, bytesOf]
+  | n, c :: cs => by
+    unfold headBytes
+    split
+    · have := headBytes_size (n - c.utf8Size) cs
+      simp only [bytesOf, List.map_cons, List.sum_cons] at *; omega
+    · simp [bytesOf]
+
+theorem headBytes_prefix : ∀ (n : Nat) (cs : List Char), headBytes n cs <+: cs
+  | _, [] => by simp [headBytes]
+  | n, c :: cs => by
+    unfold headBytes
+    split
+    · obtain ⟨t, ht⟩ := headBytes_prefix (n - c.utf8Size) cs
+      exact ⟨t, by simp [ht]⟩
+    · exact ⟨c :: cs, rfl⟩
+
+/-- A text that already fits is kept whole. -/
+theorem headBytes_whole : ∀ (n : Nat) (cs : List Char), bytesOf cs ≤ n → headBytes n cs = cs
+  | _, [], _ => by simp [headBytes]
+  | n, c :: cs, h => by
+    simp only [bytesOf, List.map_cons, List.sum_cons] at h
+    have hc : c.utf8Size ≤ n := by omega
+    simp only [headBytes, hc, ↓reduceIte]
+    rw [headBytes_whole (n - c.utf8Size) cs (by simp only [bytesOf]; omega)]
+
+/-- The size the handler reads off a string is the size the cut is proved over. -/
+theorem utf8ByteSize_ofList (cs : List Char) : (String.ofList cs).utf8ByteSize = bytesOf cs := by
+  have h : ∀ cs : List Char, cs.utf8Encode.size = bytesOf cs := by
+    intro cs
+    induction cs with
+    | nil => simp [List.utf8Encode, bytesOf]
+    | cons c cs ih =>
+      rw [List.utf8Encode_cons, ByteArray.size_append, ih]
+      simp [List.utf8Encode_singleton, bytesOf]
+  rw [← String.size_toByteArray, String.toByteArray_ofList, h]
+
+theorem bytesOf_reverse (cs : List Char) : bytesOf cs.reverse = bytesOf cs := by
+  simp [bytesOf, List.map_reverse, List.sum_reverse]
+
+theorem tailBytes_size (n : Nat) (cs : List Char) : bytesOf (tailBytes n cs) ≤ n := by
+  have := headBytes_size n cs.reverse
+  rw [tailBytes, bytesOf_reverse]; exact this
+
+theorem tailBytes_suffix (n : Nat) (cs : List Char) : tailBytes n cs <:+ cs := by
+  have := headBytes_prefix n cs.reverse
+  obtain ⟨t, ht⟩ := this
+  exact ⟨t.reverse, by rw [tailBytes, ← List.reverse_append, ht, List.reverse_reverse]⟩
+
+
+/-- An excerpt: the head, the omitted middle, the tail. The head takes at most half the budget; the tail is cut from what the head left, so
+the three parts are disjoint and in order. -/
+def excerptCut (budget : Nat) (cs : List Char) : List Char × List Char × List Char :=
+  let h := headBytes (budget / 2) cs
+  let r := cs.drop h.length
+  let t := tailBytes (budget / 2) r
+  (h, r.take (r.length - t.length), t)
+
+/-- Nothing is lost or reordered: head, middle and tail are the text. -/
+theorem excerptCut_parts (budget : Nat) (cs : List Char) :
+    (excerptCut budget cs).1 ++ (excerptCut budget cs).2.1 ++ (excerptCut budget cs).2.2 = cs := by
+  simp only [excerptCut]
+  obtain ⟨y, hy⟩ := headBytes_prefix (budget / 2) cs
+  generalize headBytes (budget / 2) cs = h at hy ⊢
+  subst hy
+  rw [List.drop_left]
+  obtain ⟨x, hx⟩ := tailBytes_suffix (budget / 2) y
+  generalize tailBytes (budget / 2) y = t at hx ⊢
+  subst hx
+  simp
+
+/-- The kept bytes (head and tail) never exceed the budget, whatever the characters' widths. -/
+theorem excerptCut_size (budget : Nat) (cs : List Char) :
+    bytesOf (excerptCut budget cs).1 + bytesOf (excerptCut budget cs).2.2 ≤ budget := by
+  have h1 := headBytes_size (budget / 2) cs
+  have h2 := tailBytes_size (budget / 2) (cs.drop (headBytes (budget / 2) cs).length)
+  simp only [excerptCut]; omega
 
 theorem reserve_le_budget (budget : Nat) : reserveOf budget ≤ budget := by unfold reserveOf; omega
 
