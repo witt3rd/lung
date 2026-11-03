@@ -108,7 +108,7 @@ permitted by the profile, every commission ends (a well-founded measure), replay
 irreversible actions need authority, the durable record is the delivery. Open: host layer for chief/steward, crew isolation, chiefs not sharing context, fleet-verbs-as-registry, external-reference-is-not-state, model downgrade
 needs authority, bounded memory/allocation. Read the ledger for the partials: each states exactly what is still open.
 
-**Closure** (what `lung-agent` executes): about 270 spec definitions (about 38k mass), about 390 handler definitions (about 126.7k mass, ratcheted; target 125.7k, see closure-baseline.txt), 6 UNVERIFIED definitions (about 2.6k, all in `Lung.CopilotNet`: GitHub token
+**Closure** (what `lung-agent` executes): about 270 spec definitions (about 38k mass), about 390 handler definitions (about 125.3k mass, ratcheted; the 125.7k target is met, see closure-baseline.txt), 6 UNVERIFIED definitions (about 2.6k, all in `Lung.CopilotNet`: GitHub token
 exchange and device login, which need live GitHub). Outside the counts and unverified: the C substrate (`substrate/*.c`), the Python guest (`impl/Lung/guest.py`), the Lean compiler/runtime, OpenSSL, the OS.
 
 **Generated C of the machine** (cgate): 121 functions reachable from the entry points, **403 allocation sites, 6 indirect calls, 0 panics, 132 in-place reuse checks.** The remaining indirect calls are profile data that is function-valued (tool
