@@ -112,4 +112,9 @@ scripts/test_steer.sh
 # 14. The journal head is signed; cut-back, rewritten and wrong-key journals are refused (mock model, offline).
 scripts/test_journal_sig.sh
 
+# 15. The protected set (scripts/protected-paths.txt, read by scripts/protected-set.sh): every class fails a fixture diff, a docs-only diff passes (offline, scratch repo).
+scripts/test_protected_set.sh
+# 16. scripts/tier2-revert.sh: opens a revert PR only when tier2 fails; dry run, re-run, conflict and off-main sha handled (local bare remote, gh shim).
+scripts/test_tier2_revert.sh
+
 echo "tier1: ok"
