@@ -9,7 +9,11 @@ Walks every definition reachable from `main` and sorts it by where it comes from
   boundary   an `@[extern]` declaration (the C substrate: a named trust-boundary item)
   toolchain  Lean's own Init/Std/Lean (trusted, as in lean4c.md)
   UNVERIFIED an impl definition with no proof behind it
-The unverified count per module may only fall (`scripts/closure-baseline.txt`); the goal is zero. Exit 1 on growth. -/
+The unverified count per module may only fall (`scripts/closure-baseline.txt`); the goal is zero. Exit 1 on growth.
+Handler mass has a baseline (`handler_mass`, the ceiling) and a TARGET (`handler_mass_target`, where it is meant to be). A baseline
+raised on purpose records its target with it: a baseline without a target fails, a target above its baseline fails, and every run
+prints `handler mass is N above target` while the mass exceeds the target, so a re-base is a visible debt, not a quiet raise.
+`--write` re-bases (it keeps the recorded target, or takes `--target N`; it refuses to write a baseline with no target). -/
 open Lean
 
 def classify (env : Environment) (n : Name) : String :=
@@ -151,13 +155,29 @@ def main (args : List String) : IO UInt32 := do
     | some b => if k > b then IO.eprintln s!"closure gate: {m} grew from {b} to {k} unverified definitions"; bad := bad + 1
   -- the trust boundary itself is bounded: handler mass may not grow without a deliberate re-base in the diff
   match baseMap.get? "handler_mass" with
-  | some b => if mass.getD "handler" 0 > b then IO.eprintln s!"closure gate: handler mass grew from {b} to {mass.getD "handler" 0} expression nodes (a new or bigger handler: re-base on purpose)"; bad := bad + 1
+  | some b =>
+    let hm := mass.getD "handler" 0
+    if hm > b then IO.eprintln s!"closure gate: handler mass grew from {b} to {hm} expression nodes (a new or bigger handler: re-base on purpose, with a target)"; bad := bad + 1
+    -- the debt is recorded with the baseline: no target, no baseline; a target above the baseline is no target
+    match baseMap.get? "handler_mass_target" with
+    | none => IO.eprintln s!"closure gate: handler_mass {b} has no handler_mass_target (a re-base records where the mass is meant to be)"; bad := bad + 1
+    | some t => if t > b then IO.eprintln s!"closure gate: handler_mass_target {t} is above the baseline {b}"; bad := bad + 1
+  | none => pure ()
+  -- the debt is printed on every run while it exists (stdout, not only on failure)
+  match baseMap.get? "handler_mass_target" with
+  | some t => if mass.getD "handler" 0 > t then IO.println s!"closure gate: handler mass is {mass.getD "handler" 0 - t} above target ({mass.getD "handler" 0} now, target {t}; the debt is recorded in {baseFile})"
   | none => pure ()
   match baseMap.get? "mass" with
   | some b => if mass.getD "UNVERIFIED" 0 > b then IO.eprintln s!"closure gate: unverified code mass grew from {b} to {mass.getD "UNVERIFIED" 0} expression nodes"; bad := bad + 1
   | none => pure ()
   if args.contains "--write" then
-    IO.FS.writeFile baseFile ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ s!"\nmass {mass.getD "UNVERIFIED" 0}\nhandler_mass {mass.getD "handler" 0}\n")
+    -- a re-base keeps the recorded target (or takes `--target N`); the target only falls with the mass, never rises by itself
+    let hm := mass.getD "handler" 0
+    let tgt? : Option Nat := match (arg "--target" "").toNat? with | some t => some t | none => baseMap.get? "handler_mass_target"
+    let some tgt0 := tgt? | IO.eprintln "closure gate: --write needs a target for handler mass (--target N, or one already recorded)"; return 1
+    let tgt := if args.contains "--target" then tgt0 else min tgt0 hm
+    if tgt > hm then IO.eprintln s!"closure gate: --target {tgt} is above the mass {hm}"; return 1
+    IO.FS.writeFile baseFile ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ s!"\nmass {mass.getD "UNVERIFIED" 0}\nhandler_mass {hm}\nhandler_mass_target {tgt}\n")
     IO.println "closure gate: baseline written"
     return 0
   if bad == 0 then

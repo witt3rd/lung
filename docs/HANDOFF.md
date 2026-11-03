@@ -92,7 +92,7 @@ Implementation modules (`impl/Lung`): `CoreMain` (the `lung-agent` entry), `Inte
   A Tier 2 failure on main means: fix it in a worktree.
 - **The closure gate** (`scripts/ClosureGate.lean`; `--top`, `--show CLASS`, `--handlers`, `--write`): every definition `lung-agent` reaches, classed as spec / refined / handler / boundary / toolchain /
   UNVERIFIED, with *mass* (expression nodes). A **handler** is a module with a named, recorded conformance suite that Tier 1 runs (`scripts/closure-handlers.txt`) *and* exercises every verb it must (`needs=`).
-  "Handler" means **named and tested, not verified**. Handler mass is ratcheted (it may only fall unless re-based on purpose with `--write`).
+  "Handler" means **named and tested, not verified**. Handler mass is ratcheted (it may only fall unless re-based on purpose with `--write --target N`); a re-base records its target (`handler_mass_target`) and every gate run prints `handler mass is N above target` while the mass exceeds it.
 - **The ledger gate** (`scripts/LedgerGate.lean --write` regenerates `docs/proof-ledger.md`): `proved` may only rise; new open claims are allowed.
 - **The generated-C gate** (`scripts/cgate.py`; `--top`, `--write`): follows the calls in the C Lean emits, from the machine's entry points (host step, inbox decision, fleet verbs, recovery), and counts allocation
   sites, indirect calls (`lean_apply`), panics (must be 0), in-place reuse checks and refcount ops over the reachable functions. Alloc/apply/rc may only fall. It is a ratchet toward zero, **not a proof of zero allocation**.
@@ -108,7 +108,7 @@ permitted by the profile, every commission ends (a well-founded measure), replay
 irreversible actions need authority, the durable record is the delivery. Open: host layer for chief/steward, crew isolation, chiefs not sharing context, fleet-verbs-as-registry, external-reference-is-not-state, model downgrade
 needs authority, bounded memory/allocation. Read the ledger for the partials: each states exactly what is still open.
 
-**Closure** (what `lung-agent` executes): about 270 spec definitions (about 38k mass), about 390 handler definitions (about 124k mass, ratcheted), 6 UNVERIFIED definitions (about 2.6k, all in `Lung.CopilotNet`: GitHub token
+**Closure** (what `lung-agent` executes): about 270 spec definitions (about 38k mass), about 390 handler definitions (about 126.7k mass, ratcheted; target 125.7k, see closure-baseline.txt), 6 UNVERIFIED definitions (about 2.6k, all in `Lung.CopilotNet`: GitHub token
 exchange and device login, which need live GitHub). Outside the counts and unverified: the C substrate (`substrate/*.c`), the Python guest (`impl/Lung/guest.py`), the Lean compiler/runtime, OpenSSL, the OS.
 
 **Generated C of the machine** (cgate): 121 functions reachable from the entry points, **403 allocation sites, 6 indirect calls, 0 panics, 132 in-place reuse checks.** The remaining indirect calls are profile data that is function-valued (tool
