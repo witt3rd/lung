@@ -67,6 +67,12 @@ the context window can take), **policy** (a default someone chose); *knob* = how
 | Handles listed in a compaction request | 60 | `Main.lean` (`handleIndex`) | policy | none |
 
 ## Budget, calls and loops
+**What the spend cap bounds (stated plainly).** The budget and `spendCap` (`= budget + 1`, `Env.lean`) bound **ISSUED CALLS**, not real spend: no new model call is
+issued once the accounted budget and the one grace call are gone. The spec's `Agent.spent` is the amount *remaining*, not the amount spent (`left_step`: it never
+rises), and a call already in flight is not bounded (its reported cost saturates at 0, and no `max_tokens` is sent). The second guard is the call breaker
+below (calls per hour, per `LUNG_HOME`). A bound on cost would need a per-call ceiling, which is the owner's call (it conflicts with "no invented `max_tokens`").
+Renaming `Agent.spent` to `left` in `spec/` is the honest fix of the name (about 50 sites in 6 spec files; a spec change, so the owner's).
+
 | Limit | Value | Where | Kind | Knob |
 |---|---|---|---|---|
 | Token budget per agent | 20000 cost units (cost-weighted: uncached 1, cached 1/10, output 4) | `Main.lean`, `Cost.lean` | policy (**too small for coding**) | `LUNG_BUDGET` |
