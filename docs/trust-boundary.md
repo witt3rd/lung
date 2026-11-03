@@ -47,6 +47,47 @@ Everything the proofs *assume* and do not prove. Changes are spec-level (locked,
   root of trust), deleting a journal whole, or anchoring the head anywhere outside the machine. The HMAC is hand-built from the
   EVP digest calls (RFC 2104, block 64); it is in the C substrate, so it is unverified code (CODEOWNERS covers `substrate/`).
 
+## What the machine assumes of each FFI component (decision 0008, item 3: the boundary)
+
+Three statuses are kept apart: **proved** (a Lean theorem over a model), **tested** (a gate that can fail, run against the real C), **trusted** (assumed,
+nothing checks it).
+
+### `substrate/journal.c`: append, truncate, digests
+Contract in Lean: `spec/LungSpec/Substrate.lean` (`Appended`, over the file's bytes). Tests: `scripts/test_substrate.sh` (fault injection on the real C;
+nine mutants of `journal.c`, each breaking one assumption, must each be caught) and `lung-check` (`Lung.SubstrateCheck`, through the real `@[extern]`).
+
+| # | Assumption | Status |
+|---|---|---|
+| A1 | **Ack means durable.** `lung_journal_append` returns ok only after every byte of the line was written and `fsync(fd)` returned 0; a created file also had its directory `fsync`ed (after the file's). | tested (call order observed; fsync/dir-fsync failure injected) |
+| A2 | **Whole line, in order, at the end.** One call appends exactly `line` (the caller supplies the final `\n`; bytes verbatim: NUL and non-UTF-8 pass) to the end of the file (`O_APPEND`); earlier bytes are untouched; a short write or `EINTR` is completed, never reported. | tested |
+| A3 | **Errors are reported, never swallowed.** `open`, `write`, `fsync`, directory `fsync` failures each return an `IO` error (`journal open/write/fsync/dir fsync: <strerror>`), close the descriptor, and acknowledge nothing. | tested (EIO injected at each call; real ENOSPC via `/dev/full`) |
+| A4 | **An error leaves a prefix.** After an error the file holds the old bytes plus some prefix of the line (a torn tail; the whole line when only an `fsync` failed): the record is unacknowledged and may or may not be present. | proved as a consequence of the contract: `append_ok_read`, `append_err_read` (the reader sees the old log, or the old log plus the line, never a half record). That the C only ever leaves a prefix is tested (crash injected mid-write and before fsync) |
+| A5 | **An append error is fatal to the writer.** The interpreter never retries in process (the exception escapes `drive`; nothing catches it), so an unacknowledged-but-present record cannot be followed by a duplicate; recovery drops the torn tail. | tested by inspection only: no code catches a journal exception (`grep` the callers `Interp`, `Store`); not a gate |
+| A6 | **Truncate** cuts to exactly `len` bytes, durably (fsync), fails if the file is missing (never creates). | tested; `truncate_repairs` proves cutting at the whole lines drops the torn tail and nothing else |
+| A7 | **Owner-only** files (`0600`). | tested |
+| A8 | **No cross-writer atomicity is assumed.** Concurrent whole-line appends from several processes stay whole on a local file system (`O_APPEND`), but the machine does not rely on it: one live writer is kept by the `flock` fence (`Fence.lean`, `fileLogFenced`). | tested (4 writers x 150 lines of 3000 bytes) |
+| A9 | **Digests.** `lung_sha256_hex` and `lung_hmac_sha256_hex` are SHA-256 and RFC 2104 HMAC of the string's bytes, including keys longer than the block. A failure inside OpenSSL returns `""`, which fails every comparison (fails closed). | tested against FIPS 180-4 / RFC 4231 known answers |
+| A10 | **The kernel and file system.** `fsync` success means the data (and, for the directory, the entry) survives power loss; after an `fsync` error nothing about the file's state is assumed (hence A5). A disk that lies, or an NFS/rclone mount, voids A1. The journal lives on a local file system. | trusted |
+| A11 | **The test shim.** `scripts/substrate_test/lean/lean.h` replaces `<lean/lean.h>` for the fault-injection build (no Lean runtime). It only has to agree on strings and IO results; `lung-check` runs the same contract through the real header. | tested (two independent harnesses) |
+
+What is **not** covered: `journal.c` is not verified. Memory safety of its ~60 lines is by inspection and the test; there are no sanitizer runs (AGENTS.md: proofs
+replace them). RefinedC/VST were investigated for it and are not installed here (see the PR report); the useful proof (the write loop covers exactly `n` bytes, every
+error path closes the descriptor) is small, but the durability claim itself (A1, A10) rests on the kernel and cannot be proved from the C.
+
+### `substrate/http.c` and OpenSSL (state of the contract, nothing new tested here)
+What the machine assumes (the table row *C23 HTTP client* has the mechanism): (H1) one request yields at most one response, bounded to 8 MiB, or an
+error; a truncated body is an error; (H2) the TLS peer certificate and host name are verified against the system bundle, TLS >= 1.2, or the call fails;
+(H3) a cancel and the overall deadline end the call (blocking DNS excepted); (H4) every transport and HTTP failure is tagged so that
+`Lung.classifyError` can choose retry-or-stop (tested by the classification table); (H5) CR/LF and control bytes in the url, credential and extra headers are refused before the wire. Status: H4 tested, H1/H3 tested end to end against the mock model only, H5 by inspection of the C (no test), H2 **trusted** (OpenSSL, the CA bundle, the
+system clock). The response parser is not fuzzed. No contract is stated as a Lean port yet: that needs the model-call port to carry the transport's failure
+modes as an alphabet (`ModelCall`/`Llm` are handlers with a suite).
+
+### The Python guest and process spawning (`guest.py`, `Members`, `Python.lean`)
+What the machine assumes: (P1) a tool call returns a bounded result or a failure, never both; a strike over the timeout kills the process group; (P2) the jail
+(bubblewrap) hides credentials and the network as described above; (P3) a spawned member (steward/crew/validator) is a separate process whose stdout and exit
+status are its whole report, and whose journal is its own. Status: P1/P2 tested by `--selftest` and the Python suite; P3 tested by `Members.selfTest` with stub
+members; the strength of the jail is **trusted** (bubblewrap, kernel namespaces).
+
 ## Closure (measured by `scripts/ClosureGate.lean`, Tier 2)
 The premise of the project is that what executes is closed under the proofs. The closure gate walks every definition reachable from
 `main` and classifies it: `spec` (a `LungSpec` definition), `refined` (an impl module with a refinement theorem, listed in
