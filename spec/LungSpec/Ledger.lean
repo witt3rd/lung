@@ -105,7 +105,7 @@ def ledger : List Obligation := [
   O "system.recovery-settles-in-flight-over-the-core" (.proved [``settle_quiet, ``settle_cancelled, ``settleFold_held, ``settleFold_idle]),
   O "system.journal-backend-is-any-compliant-port" (.proved [``recover_eq, ``head_pins_state, ``read_logAll]),
   O "system.memory-and-allocation-bounded" (.open_ "allocation ratchet only (a ratchet, not a proof)"),
-  O "system.every-commission-ends" (.partly [``settle_clears] "liveness under a fair scheduler"),
+  O "system.every-commission-ends" (.proved [``commission_ends, ``answer_exists, ``mu_decreases, ``stepH_reply_progress, ``stepH_failed_progress]),
   O "system.tool-calls-paired-and-irreversible-once" (.partly [``dispatchAll_paired, ``settleTools_paired, ``irreversible_once, ``turn_settled, ``orderedResults_length] "irreversible-once is proved for the tool log (Tools) but not yet wired into the turn"),
   O "system.no-forbidden-channel" (.partly [``turnStep_sends, ``crew_cross_branch_refused, ``inject_sound] "the machine addresses only its commissioner or the sender it refused (proved over the closed alphabets); delivery between hosts is the commission and inbox handlers' (a world-level statement is open)"),
   O "system.budget-never-exceeded" (.proved [``agent_left_within_cap, ``turn_left_within_cap, ``turnCore_calls_need_budget])

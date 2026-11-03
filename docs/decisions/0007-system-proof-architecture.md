@@ -261,3 +261,9 @@ replace, because it *is* the proof.
   retry of the call in flight; the first statement of this clause was false for retries and was corrected), so the spend cap is a hard stop
   and says why (`proceed_exhausted`); the channel rule over the closed alphabets (`turnStep_sends`: the machine addresses only its commissioner
   or the sender of an input it refused); every effect is permitted by the profile (`turnCore_effects_permitted`, also for the journaled machine).
+- **Every commission ends** (`Liveness.lean`; system theorem clause 5, proved). Under the handlers' promise (every effect answered: a reply or typed failure
+  for a model call, a result per tool call, a verdict for a finish) and with no new input from outside, there is no infinite run: a lexicographic
+  measure (what is left to spend; where the turn is; what is outstanding) is strictly lowered by every enabled answer (`mu_decreases`), through
+  compaction, retries, tool batches, the finish gate and recovery, so `commission_ends : WellFounded (AnswerStep p)`. And a running agent always has an
+  answer the handler can give (`answer_exists`): the machine is never waiting on nothing. What is still assumed is exactly the handlers' promise
+  (answers are produced) and fairness of the scheduler.
