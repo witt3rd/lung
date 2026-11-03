@@ -272,3 +272,6 @@ replace, because it *is* the proof.
   touches a live one (before this, starting a second run on the same journal path truncated it). The journal suite checks that a second
   writer is refused and rejects an unfenced backend; `test_core_recover.sh` checks it end to end. Found while testing: a second process on a
   busy mock provider only reached the journal after the first had finished, which hid the refusal until the test skipped limits discovery.
+- **The shape of the fleet** (`Fleetwork.lean`): the ladder moves only along declared edges (`step_allowed`: a skipped transition is not a transition); who
+  commissions whom is a table and no chain of commissions is longer than the tree of depth three (`depth_three`, `commissioned_by`), so a crew member can
+  never start crew; `list` and `read` change nothing for the steward and the chief.
