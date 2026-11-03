@@ -18,6 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2        # installs the Lean toolchain pinned in mise.toml
+      - name: bubblewrap (the python executor's jail; tests that grow the context through the python tool need it)
+        run: |
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --ro-bind / / true
       - run: mise exec -- scripts/tier1.sh
   tier2:
     if: github.event_name == 'push'
@@ -27,4 +32,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
+      - name: bubblewrap (the python executor's jail; tests that grow the context through the python tool need it)
+        run: |
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --ro-bind / / true
       - run: mise exec -- scripts/tier2.sh

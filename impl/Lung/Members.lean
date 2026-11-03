@@ -41,7 +41,9 @@ def processSpawner : IO Spawner := do
   pure {
     start := fun id kind cmd args cwd env => do
       let child ← IO.Process.spawn { cmd, args, cwd := some cwd, stdout := .piped, stderr := .piped, stdin := .null, env }
-      let t ← IO.asTask (do
+      -- a dedicated thread: this task blocks in read(2) for as long as the member lives, so on the shared pool (one worker per CPU) as many
+      -- long-lived members as CPUs would starve every other member's reader and `poll` would never see a finished one
+      let t ← IO.asTask (prio := .dedicated) (do
         let out ← child.stdout.readToEnd
         let err ← child.stderr.readToEnd
         let rc ← child.wait
@@ -102,6 +104,17 @@ def conformance (name : String) (mk : IO Spawner) (quiet : Bool := false) : IO B
   let waited := (← IO.monoMsNow) - t0
   ok := (← check "a killed member is reported" (killed.size == 1 && killed[0]!.id == 2)) && ok
   ok := (← check "a killed member ends promptly (it did not run out its sleep)" (waited < 2500)) && ok
+  -- many long-lived members do not starve the reader of a finished one (whatever the number of CPUs: more sleepers than any pool has workers)
+  for i in [0:64] do sp.start (100 + i) "crew" "bash" #["-c", "sleep 2"] cwd #[]
+  sp.start 99 "land" "bash" #["-c", "exit 0"] cwd #[]
+  let mut quick : Array Nat := #[]
+  for _ in [0:30] do
+    for d in ← sp.poll do quick := quick.push d.id
+    if quick.size > 0 then break
+    IO.sleep 50
+  ok := (← check "a finished member is seen while many others still run" (quick == #[99])) && ok
+  for d in ← sp.awaitAll do if d.id >= 100 then quick := quick.push d.id
+  ok := (← check "the long-lived members are all returned" (quick.size == 65)) && ok
   ok := (← check "nothing is left running" ((← sp.running).size == 0)) && ok
   pure ok
 
