@@ -98,10 +98,20 @@ structure LogBackend where
   repair : IO Unit
   tear   : Option (IO Unit) := none                 -- test hook: leave a partial line as a crash would
   corrupt : Option (Nat → IO Unit) := none          -- test hook: alter line i in place
+  fenced  : Bool := false                           -- a second live writer is refused (rung-fleet `a-queue-has-one-writer`)
+  acquire : IO Unit := pure ()                      -- take the writer's place; throws if another live writer holds it
+  release : IO Unit := pure ()
+  reset   : IO Unit := pure ()                      -- start a new, empty log (after the writer's place is taken, never before)
 
 /-- Memory: a reference to an array of lines. `reopen` shares the storage, as a restart of the process would find it. -/
-def memLog (store : IO.Ref (Array String)) : LogBackend where
+def memLog (store : IO.Ref (Array String)) (held : Option (IO.Ref Bool) := none) : LogBackend where
   name := "memory"
+  fenced := held.isSome
+  acquire := match held with
+    | some h => do if ← h.get then throw (IO.userError "journal: another live writer holds this journal") else h.set true
+    | none => pure ()
+  release := match held with | some h => h.set false | none => pure ()
+  reset := store.set #[]
   append l := store.modify (·.push l)
   lines := store.get
   repair := pure ()
@@ -128,6 +138,20 @@ def fileLog (path : String) : LogBackend where
     let ls := (s.splitOn "\n").toArray
     IO.FS.writeFile path ("\n".intercalate (ls.set! i (ls[i]! ++ "x")).toList)
 
+/-- A file with a writer's lock: an exclusive `flock` on `<path>.lock`, held for as long as the journal is open (a dead process releases it), so
+two live processes can never append to one journal and break its chain. -/
+def fileLogFenced (path : String) : IO LogBackend := do
+  let held ← IO.mkRef (none : Option IO.FS.Handle)
+  pure { fileLog path with
+    fenced := true
+    acquire := do
+      let h ← IO.FS.Handle.mk (path ++ ".lock") .write
+      unless ← h.tryLock (exclusive := true) do
+        throw (IO.userError s!"journal: another live process holds {path} (it is being written; recover only after it has stopped)")
+      held.set (some h)
+    release := do held.set none
+    reset := do IO.FS.writeFile path "" }
+
 /-! ## The chained journal: the head binds the prefix; opening verifies it -/
 
 structure Journal where
@@ -147,7 +171,12 @@ def sealRecord (prev : String) (e : Entry) : String × String :=
   ((body.setObjVal! "c" (Json.str c)).compress, c)
 
 /-- Open a journal over a backend: drop a torn tail, verify the whole chain (fail closed), return what it holds. -/
-def Journal.open (raw : LogBackend) (signPath : Option String := none) : IO (Journal × Array Entry) := do
+def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) :
+    IO (Journal × Array Entry) := do
+  if writer then raw.acquire     -- one live writer per journal
+  if fresh then                  -- only after the place is ours: a refused second process must not touch the live journal
+    raw.reset
+    if let some sp := signPath then (IO.FS.removeFile (Lung.Sign.sigPath sp)).catchExceptions fun _ => pure ()
   raw.repair
   let mut chain := Lung.genesis
   let mut out : Array Entry := #[]
@@ -187,6 +216,9 @@ def Journal.append (j : Journal) (e : Entry) : IO Unit := do
 
 def Journal.head (j : Journal) : IO String := j.chain.get
 
+/-- Give up the writer's place (a process that ends does it by dying). -/
+def Journal.release (j : Journal) : IO Unit := j.raw.release
+
 /-! ## The conformance suite: what every backend must pass -/
 
 /-- `mk` opens a fresh, empty instance of a backend and returns a function that reopens the same storage. -/
@@ -197,12 +229,17 @@ def conformance (name : String) (mk : IO (LogBackend × IO LogBackend)) (quiet :
     unless c || quiet do IO.eprintln s!"[journal conformance] {name}: FAILED: {what}"
     pure c
   ok := (← check "an empty log reads empty" ((← b.lines).size == 0)) && ok
+  ok := (← check "the backend fences writers" b.fenced) && ok
   let (j, _) ← Journal.open b
   let evs : List SEvent := [.deliver .owner ⟨1, .ref 3 10⟩, .llmReply (.ref 4 5) 9 [⟨0, 1, 5⟩] false, .toolDone ⟨0, .ok 2⟩ 6 2, .gateDone false 8 3, .cancel]
   for e in evs do j.append (.ev e)
   j.append (.put 7 "text with \"quotes\" and a newline\n and unicode é")
   let h1 ← j.head
   ok := (← check "append: lines come back in order, none lost or added" ((← b.lines).size == evs.length + 1)) && ok
+  -- one live writer: a second opener is refused while the first holds the journal, and admitted once it lets go
+  let second ← (Journal.open (← reopen)).toBaseIO
+  ok := (← check "a second live writer is refused" (match second with | .error _ => true | .ok _ => false)) && ok
+  j.release
   -- durability: reopening the same storage yields the same records and the same head
   let (j2, es) ← Journal.open (← reopen)
   ok := (← check "durable: a reopened journal holds every acknowledged record" (es.size == evs.length + 1)) && ok
@@ -212,37 +249,47 @@ def conformance (name : String) (mk : IO (LogBackend × IO LogBackend)) (quiet :
   -- the head binds the prefix: one more record changes it
   j2.append (.ev (.tick 1))
   ok := (← check "the head changes with every record" ((← j2.head) != h1)) && ok
+  j2.release
   -- a torn tail is dropped, never half-read
   if let some tear := b.tear then
     tear
-    let (_, es3) ← Journal.open (← reopen)
+    let (j3, es3) ← Journal.open (← reopen)
+    j3.release
     ok := (← check "a torn tail is dropped, the acknowledged records survive" (es3.size == evs.length + 2)) && ok
   -- tampering fails closed
   if let some corrupt := b.corrupt then
     corrupt 1
     let r ← (Journal.open (← reopen)).toBaseIO
+    if let .ok (j4, _) := r then j4.release
     ok := (← check "an altered record breaks the chain (fails closed)" (match r with | .error _ => true | .ok _ => false)) && ok
   pure ok
 
 def selfTest : IO UInt32 := do
   let mem ← conformance "memory" do
     let store ← IO.mkRef #[]
-    pure (memLog store, pure (memLog store))
+    let held ← IO.mkRef false
+    pure (memLog store (some held), pure (memLog store (some held)))
   let file ← conformance "file" do
     let p := s!"/tmp/lung-conformance-{← IO.monoNanosNow}.journal"
     IO.FS.writeFile p ""
-    pure (fileLog p, pure (fileLog p))
-  -- the suite can fail: a backend that silently loses the third record, and one that reorders lines, must both be caught
+    let b ← fileLogFenced p
+    pure (b, fileLogFenced p)
+  -- the suite can fail: a backend that silently loses the third record, one that forgets on reopen, and one that lets two writers in
   let lossy ← conformance "lossy" (quiet := true) do
     let store ← IO.mkRef #[]
-    let b := { memLog store with append := fun l => store.modify fun a => if a.size == 2 then a else a.push l }
+    let held ← IO.mkRef false
+    let b := { memLog store (some held) with append := fun l => store.modify fun a => if a.size == 2 then a else a.push l }
     pure (b, pure b)
   let nodur ← conformance "forgetful" (quiet := true) do
     let store ← IO.mkRef #[]
     let fresh ← IO.mkRef #[]
-    pure (memLog store, pure (memLog fresh))        -- a reopen that does not find what was acknowledged
-  if lossy || nodur then IO.eprintln "journal conformance: the suite accepted a broken backend (it cannot fail)"; return 1
-  if mem && file then IO.println "journal conformance: memory and file backends keep the LogPort contract (order, durability, head binding, torn tail, tamper): ok"; return 0
+    let held ← IO.mkRef false
+    pure (memLog store (some held), pure (memLog fresh (some held)))        -- a reopen that does not find what was acknowledged
+  let unfenced ← conformance "unfenced" (quiet := true) do
+    let store ← IO.mkRef #[]
+    pure (memLog store, pure (memLog store))
+  if lossy || nodur || unfenced then IO.eprintln "journal conformance: the suite accepted a broken backend (it cannot fail)"; return 1
+  if mem && file then IO.println "journal conformance: memory and file backends keep the LogPort contract (order, durability, one live writer, head binding, torn tail, tamper): ok"; return 0
   else return 1
 
 end Lung.Jnl

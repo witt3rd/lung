@@ -36,4 +36,18 @@ rm -f "$T/mock.log"
 env_ LUNG_JOURNAL="$T/jc" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 || fail "C: the run failed"
 env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jc" > "$T/out2" 2>&1 || fail "C: recovery failed"
 grep -q "nothing in flight" "$T/out2" || fail "C: a finished run showed something in flight"
+# D: one live writer per journal: while a run is in flight, a second process on the same journal is refused and does not touch it
+rm -f "$T/mock.log"; kill $srv 2>/dev/null || true
+port=$((25500 + RANDOM % 400))
+MOCK_LOG="$T/mock.log" python3 scripts/mock_llm.py "$port" '{"delay_ms":3000,"replies":["slow answer"]}' & srv=$!
+sleep 1
+env_() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" "$@"; }
+env_ LUNG_WINDOW=100000 LUNG_JOURNAL="$T/jd" timeout 60 .lake/build/bin/lung-agent "Slow." > "$T/out1" 2>&1 & first=$!
+sleep 1
+size_before=$(wc -c < "$T/jd")
+env_ LUNG_WINDOW=100000 LUNG_JOURNAL="$T/jd" timeout 30 .lake/build/bin/lung-agent "Second." > "$T/out2" 2>&1 && fail "D: a second writer was let in"
+grep -q "another live process holds" "$T/out2" || fail "D: the refusal must say why"
+[ "$(wc -c < "$T/jd")" -ge "$size_before" ] || fail "D: the refused process damaged the live journal"
+wait $first || fail "D: the first run did not finish"
+grep -q "report from agent: slow answer" "$T/out1" || fail "D: the first run lost its answer"
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run: ok"

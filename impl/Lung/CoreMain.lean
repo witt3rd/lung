@@ -11,7 +11,7 @@ open LungSpec LungSpec.System Lean
 
 /-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. -/
 def recover (path : String) : IO UInt32 := do
-  let (jr, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) (some path)
+  let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
   let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
     | .ok r => pure r
     | .error err => IO.eprintln s!"[recover] {err}"; return 1
@@ -50,7 +50,7 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "verify-journal" then
     -- check a journal's hash chain and its signature (fails closed); never run on a live run's journal
     let path := args.getD 1 "lung-agent.journal"
-    let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none
+    let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
     let mut chain := Lung.genesis
     let mut heads : Array String := #[]
     for en in entries do
@@ -91,9 +91,7 @@ def main (args : List String) : IO UInt32 := do
   IO.eprintln s!"[model] {route.describe}"
   let lim ← Lung.resolveLimits base key route.model route.copilot
   let jpath := (← IO.getEnv "LUNG_JOURNAL").getD "lung-agent.journal"
-  IO.FS.writeFile jpath ""
-  IO.FS.removeFile (Lung.Sign.sigPath jpath) |>.catchExceptions fun _ => pure ()
-  let (jr, _) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog jpath) (some jpath)
+  let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true)
   jr.append (.header lim.toJson.compress)          -- the limits first: a replay runs under the profile the run had
   let setup ← setupFor lim
   let crashN ← crashAfter

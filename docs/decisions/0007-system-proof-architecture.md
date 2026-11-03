@@ -267,3 +267,8 @@ replace, because it *is* the proof.
   compaction, retries, tool batches, the finish gate and recovery, so `commission_ends : WellFounded (AnswerStep p)`. And a running agent always has an
   answer the handler can give (`answer_exists`): the machine is never waiting on nothing. What is still assumed is exactly the handlers' promise
   (answers are produced) and fairness of the scheduler.
+- **One live writer per journal** (`Fence.lean`, `Lung.Jnl`): the file backend takes an exclusive `flock` on `<journal>.lock` for as long as the journal
+  is open (a dead process releases it); a second process is refused and, because the journal is reset only after the place is taken, never
+  touches a live one (before this, starting a second run on the same journal path truncated it). The journal suite checks that a second
+  writer is refused and rejects an unfenced backend; `test_core_recover.sh` checks it end to end. Found while testing: a second process on a
+  busy mock provider only reached the journal after the first had finished, which hid the refusal until the test skipped limits discovery.

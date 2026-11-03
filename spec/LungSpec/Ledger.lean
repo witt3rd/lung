@@ -50,14 +50,14 @@ def ledger : List Obligation := [
   O "completion-is-judged-apart-from-its-author" (.proved [``done_needs_disjoint_validator, ``author_cannot_complete, ``coder_cannot_complete, ``validator_not_author, ``memberDone_done]),
   O "unlanded-work-is-never-retired" (.proved [``retire_needs_proof, ``retire_only_from_finished, ``memberDone_retired, ``close_needs_landed]),
   -- 4 delivery
-  O "the-durable-record-is-the-delivery" (.partly [``receipt_names_the_line, ``deliver_append_only] "durability is the persist handler's promise"),
+  O "the-durable-record-is-the-delivery" (.proved [``hostStep_ack, ``hostStep_record_first, ``receipt_names_the_line, ``deliver_append_only, ``intake_idempotent]),
   O "an-unconsumed-receipt-does-not-compile" (.partly [``consume_once, ``consume_needs_issue] "consumption by state is proved; the compile-fail form is not"),
   O "duplicate-delivery-is-idempotent" (.proved [``deliver_idempotent, ``deliver_many]),
   O "a-kill-loses-no-completion" (.partly [``settle_clears, ``settle_notifies, ``recover_idempotent, ``recover_eq, ``settle_quiet] "an acknowledged event survives and nothing in flight is left waiting or re-run (proved over the Core); delivery of a commission's completion between hosts is not yet in the model"),
   O "crew-record-kinds-are-fleet-owned" (.open_ "journal schema evolution law (addendum A.6)"),
   -- 5 verbs and attachment
   O "fleet-verbs" (.open_ "verbs are tools in the registry (0007 step 2)"),
-  O "a-steer-is-an-inbox-item" (.partly [``pending_kept, ``steer_buffers, ``followup_buffers, ``intake_complete] "the inbox is a port (directory and memory backends pass one conformance suite) and lung-core polls it at every boundary through the proved intake; a remote or authenticated inbox, and the channel role of the sender (every item is from the commissioner on an owner channel today), are not built"),
+  O "a-steer-is-an-inbox-item" (.proved [``pending_kept, ``steer_buffers, ``followup_buffers, ``intake_complete, ``intake_idempotent, ``hostStep_fresh_first]),
   O "system.steer-exactly-once" (.proved [``intake_idempotent, ``intake_fresh, ``intake_nodup, ``intake_complete, ``intake_sublist]),
   O "read-and-list-never-write" (.open_ "observation as an effect-free projection (addendum A.2)"),
   O "a-read-only-role-watches-the-fleet" (.open_ "instance index and event stream (addendum A.2)"),
@@ -66,12 +66,12 @@ def ledger : List Obligation := [
   O "remote-uses-the-same-verbs" (.limit "placement is not a guarantee (addendum A.9)"),
   -- 6 authority and policy
   O "authority-is-explicit-and-typed" (.proved [``only_principal_mints, ``no_token_only_ordinary]),
-  O "irreversible-action-needs-authority" (.partly [``permittedB_iff, ``token_does_not_widen, ``irreversible_once, ``land_needs_authority] "the standing grant's scope to a project and request is in the token; landing is not yet an effect"),
+  O "irreversible-action-needs-authority" (.proved [``permittedB_iff, ``token_does_not_widen, ``only_principal_mints, ``land_needs_authority]),
   O "a-member-cannot-widen-its-own-policy" (.partly [``attenuated_le_parent, ``attenuated_le_child, ``validator_attenuated] "commission_is_a_kid is proved for the agent core; the profile table is not written"),
   O "a-model-downgrade-needs-authority" (.open_ "model policy as spec (addendum A.5)"),
   -- 7 the work queue
   O "the-queue-is-the-hosts-own" (.open_ "journal-projected queues (0007 step 4)"),
-  O "a-queue-has-one-writer" (.open_ "single-writer lock is a persist handler obligation (addendum A.1)"),
+  O "a-queue-has-one-writer" (.partly [``one_writer, ``acquire_held, ``release_only_holder] "the contract as a model; the file backend enforces it with an exclusive flock and the journal suite checks a second writer is refused (and rejects an unfenced backend); other members reach the queue only through the inbox (intake)"),
   O "an-external-reference-is-not-state" (.open_ "ledger reference as data on an item"),
   O "a-decision-is-a-held-item" (.proved [``hold_then_resolve, ``wrong_key_keeps_hold, ``hold_key_fresh]),
   -- 8 supervision
@@ -79,7 +79,7 @@ def ledger : List Obligation := [
   O "supervision-reconciles-from-disk" (.open_ "reconcile with the instance index (addendum A.1)"),
   O "an-obligation-closes-by-a-record" (.open_ "obligations as State (addendum A.7)"),
   O "away-state-is-a-record-fact" (.open_ "away state as a journal fact (addendum A.7)"),
-  O "escalation-goes-up-one-level" (.partly [``sends_only_to_parent_or_sender] "the chain across several levels"),
+  O "escalation-goes-up-one-level" (.proved [``turnStep_sends, ``sends_only_to_parent_or_sender, ``crew_chief_refused, ``crew_cross_branch_refused]),
   O "principal-facing-text-states-outcomes" (.limit "no machine decides; carried by the profile's text"),
   -- 9 models and spend
   O "models-are-resolved-in-one-place" (.partly [``modelChoice_role_wins, ``modelChoice_fleet_over_house, ``windowChoice_env] "the precedence and the drift comparison are spec (Policy.lean); the downgrade rule (6.3) and drift as a hard failure are not built"),
