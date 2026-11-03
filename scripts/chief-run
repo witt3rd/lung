@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# The standing queue's tick (docs/queue.md): one chief run if, and only if, there is work for it. Run it from a timer; it is safe to fire often.
+#   LUNG_LEDGER=file:DIR|gh:OWNER/REPO#CHARTER  (required)   LUNG_CHIEF_DIR (default ~/.lung/chief/$LUNG_PROJECT)   LUNG_AGENT (default: the built binary; pin a copy)
+# 1. flock the chief dir: a second runner while one is live leaves at once (exit 0).
+# 2. the pre-check, no model: open well-formed asks not yet in the chief's record, items in flight (assigned/active/stalled), holds the principal has
+#    resolved. None of the three => exit 0: an idle tick costs zero tokens. An unreadable ledger or record fails closed (non-zero, no run).
+# 3. else `timeout 1800 lung-agent "Work the ledger."` as the chief, under caps (all overridable): items, tasks, calls/hour, token budget.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=${LUNG_CHIEF_DIR:-$HOME/.lung/chief/${LUNG_PROJECT:-1}}
+[ -n "${LUNG_LEDGER:-}" ] || { echo "chief-run: LUNG_LEDGER is not set (file:DIR or gh:OWNER/REPO#CHARTER)" >&2; exit 2; }
+mkdir -p "$dir"
+exec 9> "$dir/runner.lock"     # inherited by the run (and anything it leaves behind): a tick never starts a second chief beside a live one
+flock -n 9 || { echo "chief-run: a runner is already running for $dir: leaving"; exit 0; }
+work=$(python3 - "$dir" "$LUNG_LEDGER" "${GH:-gh}" <<'PY'
+import json, os, subprocess, sys
+dir, ledger, gh = sys.argv[1:4]
+def well_formed(body):           # Ledger.parseBody: an Intent line under `## Intent`, and a `Done when:` line
+    ls = body.split("\n"); i = next((k for k, l in enumerate(ls) if l.strip().startswith("## Intent")), None)
+    intent = "" if i is None else next((l.strip() for l in ls[i + 1:] if l.strip() and not l.strip().startswith("Done when:")), "")
+    done = next((l.strip()[10:].strip() for l in ls if l.strip().startswith("Done when:")), "")
+    return bool(intent and done)
+asks = []                         # open asks the chief could take
+if ledger.startswith("file:"):
+    d = os.path.join(ledger[5:], "asks")
+    for f in (sorted(os.listdir(d)) if os.path.isdir(d) else []):
+        a = json.load(open(os.path.join(d, f)))
+        if a.get("open", True) and a.get("intent") and a.get("done_when"): asks.append(int(a["issue"]))
+elif ledger.startswith("gh:") and "#" in ledger:
+    repo, charter = ledger[3:].split("#", 1)
+    out = subprocess.run([gh, "api", f"repos/{repo}/issues/{charter}/sub_issues", "--paginate"], capture_output=True, text=True, check=True).stdout
+    dec, pos = json.JSONDecoder(), 0         # --paginate prints one JSON array per page
+    while pos < len(out):
+        if out[pos].isspace(): pos += 1; continue
+        page, pos = dec.raw_decode(out, pos)
+        asks += [int(i["number"]) for i in page if i.get("state", "open") == "open" and well_formed(i.get("body") or "")]
+else:
+    sys.exit("unsupported LUNG_LEDGER " + ledger)
+items = {}                        # the chief's record: the last item record per ask wins (Chief.open); the chain is checked when the chief opens it
+jp = os.path.join(dir, "queue.journal")
+for l in (open(jp) if os.path.exists(jp) else []):
+    try: e = json.loads(l)
+    except ValueError: continue   # a torn tail
+    if e.get("k") == "rec" and e.get("kind") == "item":
+        it = json.loads(e["j"]); items[it["issue"]] = it
+new = [n for n in asks if n not in items]
+flight = [n for n, it in items.items() if it.get("stage") in ("assigned", "active", "stalled")]
+resolved = [n for n, it in items.items() if it.get("hold_key") and it.get("stage") in ("done", "held") and os.path.exists(os.path.join(dir, "resolutions", f"{it['hold_key']}.txt"))]
+print(f"{len(new)} new asks, {len(flight)} in flight, {len(resolved)} resolved holds" + ("" if new or flight or resolved else " (idle)"))
+PY
+) || { echo "chief-run: the pre-check failed: refusing to run" >&2; exit 1; }
+case $work in *"(idle)") echo "chief-run: idle: $work"; exit 0 ;; esac
+echo "chief-run: working: $work"
+export LUNG_ROLE=chief LUNG_MAX_ITEMS=${LUNG_MAX_ITEMS:-3} LUNG_MAX_TASKS=${LUNG_MAX_TASKS:-3} LUNG_CALLS_PER_HOUR=${LUNG_CALLS_PER_HOUR:-120} \
+  LUNG_BUDGET=${LUNG_BUDGET:-400000} LUNG_CHIEF_DIR=$dir LUNG_REPO=${LUNG_REPO:-$root} LUNG_JOURNAL=${LUNG_JOURNAL:-$dir/run.journal}
+exec timeout "${CHIEF_RUN_TIMEOUT:-1800}" "${LUNG_AGENT:-$root/.lake/build/bin/lung-agent}" "Work the ledger."
