@@ -3,6 +3,9 @@
 
   scripts/mock_llm.py PORT SCRIPT_JSON
 
+PORT 0 binds a free port and prints `PORT <n>` on stdout (flushed) once the socket is listening, so a test can read the port and
+know the server is ready, with no fixed port and no sleep.
+
 SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - a request whose body is longer than N characters is refused with a provider-style context-overflow error (HTTP 400);
   - otherwise the next scripted reply is returned (the last one repeats).
@@ -65,4 +68,6 @@ class H(BaseHTTPRequestHandler):
                           "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": 5, "total_tokens": len(raw)//3 + 5}}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
 
-HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+srv = HTTPServer(("127.0.0.1", int(sys.argv[1])), H)
+if int(sys.argv[1]) == 0: print(f"PORT {srv.server_address[1]}", flush=True)
+srv.serve_forever()
