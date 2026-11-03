@@ -156,5 +156,7 @@ scripts/test_journal_sig.sh
 scripts/test_protected_set.sh
 # 16. scripts/tier2-revert.sh: opens a revert PR only when tier2 fails; dry run, re-run, conflict and off-main sha handled (local bare remote, gh shim).
 scripts/test_tier2_revert.sh
+# 17. scripts/deliver-pr: pushes the branch and opens one PR only with LUNG_PR_WRITE=1; off prints the command (local bare remote, gh shim).
+scripts/test_deliver_pr.sh
 
 echo "tier1: ok"
