@@ -24,10 +24,10 @@ lp_lung_LungSpec_Chief_resolve fresh=0 reuse=0 wasted=0
 lp_lung_LungSpec_Chief_State_start fresh=2 reuse=1 wasted=0
 lp_lung_LungSpec_Chief_State_modify fresh=0 reuse=1 wasted=0
 lp_lung_LungSpec_Chief_State_finish fresh=0 reuse=1 wasted=0
-lp_lung_LungSpec_Steward_verb fresh=62 reuse=17 wasted=13
-lp_lung_LungSpec_Steward_memberDone fresh=2 reuse=0 wasted=0
+lp_lung_LungSpec_Steward_verb fresh=11 reuse=17 wasted=13
+lp_lung_LungSpec_Steward_memberDone fresh=0 reuse=0 wasted=0
 lp_lung_LungSpec_Steward_delegateSlot fresh=2 reuse=2 wasted=0
-lp_lung_LungSpec_Steward_State_start fresh=2 reuse=1 wasted=0
+lp_lung_LungSpec_Steward_State_start fresh=1 reuse=1 wasted=0
 lp_lung_LungSpec_Steward_State_modify fresh=0 reuse=1 wasted=0
 lp_lung_LungSpec_Steward_State_finish fresh=0 reuse=1 wasted=0
 lp_lung_LungSpec_Task_step fresh=11 reuse=14 wasted=14

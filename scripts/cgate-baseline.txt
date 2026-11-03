@@ -9,6 +9,6 @@ LungSpec/Handoff funcs=4 alloc=3 apply=0 panic=0 reuse=3 rc=46
 LungSpec/Host funcs=6 alloc=20 apply=0 panic=0 reuse=13 rc=61
 LungSpec/InPlace funcs=1 alloc=2 apply=0 panic=0 reuse=1 rc=3
 LungSpec/InboxIntake funcs=3 alloc=4 apply=0 panic=0 reuse=1 rc=9
-LungSpec/Steward funcs=19 alloc=75 apply=1 panic=0 reuse=24 rc=125
+LungSpec/Steward funcs=17 alloc=43 apply=1 panic=0 reuse=22 rc=101
 LungSpec/Tools funcs=5 alloc=0 apply=1 panic=0 reuse=0 rc=11
 LungSpec/Turn funcs=26 alloc=60 apply=2 panic=0 reuse=24 rc=208
