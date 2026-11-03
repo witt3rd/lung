@@ -33,9 +33,22 @@ echo "tier2: closure gate (what main executes; the unverified set may only shrin
 lake env lean --run scripts/ClosureGate.lean
 # the gate can fail: against an empty baseline every module is new unverified code (docs/studies/check-failure-modes.md, test 2)
 if lake env lean --run scripts/ClosureGate.lean --baseline /nonexistent >/dev/null 2>&1; then echo "tier2: the closure gate cannot fail" >&2; exit 1; fi
+# the handler-mass debt is visible and cannot be raised quietly (negative self-tests on copies of the baseline):
+#  a baseline without a target fails; a target below the mass prints "handler mass is N above target"; a target at the mass prints nothing.
+cb=$(mktemp); trap 'rm -f "$cb" "$cb.orig"' EXIT
+hb=$(awk '$1=="handler_mass"{print $2}' scripts/closure-baseline.txt)
+grep -v '^handler_mass_target' scripts/closure-baseline.txt > "$cb"
+if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" >/dev/null 2>&1; then echo "tier2: the closure gate accepts a handler_mass with no target" >&2; exit 1; fi
+{ grep -v '^handler_mass_target' scripts/closure-baseline.txt; echo "handler_mass_target $((hb - 1))"; } > "$cb"
+lake env lean --run scripts/ClosureGate.lean --baseline "$cb" | grep -q "handler mass is [0-9]* above target" || { echo "tier2: the closure gate does not print handler mass above target" >&2; exit 1; }
+{ grep -v '^handler_mass_target' scripts/closure-baseline.txt; echo "handler_mass_target $hb"; } > "$cb"
+if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" | grep -q "above target"; then echo "tier2: the closure gate prints a debt with no debt" >&2; exit 1; fi
+#  a re-base (--write) with no target recorded is refused and writes nothing
+grep -v '^handler_mass_target' scripts/closure-baseline.txt > "$cb"; cp "$cb" "$cb.orig"
+if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" --write >/dev/null 2>&1 || ! cmp -s "$cb" "$cb.orig"; then echo "tier2: the closure gate re-bases without a target" >&2; exit 1; fi
 echo "tier2: external checker (nanoda) over the exported proof"
 exp=$(mktemp); cfg=$(mktemp)
-trap 'rm -f "$exp" "$cfg"' EXIT
+trap 'rm -f "$exp" "$cfg" "$cb" "$cb.orig"' EXIT
 lake env "$LEAN_PREFIX/bin/leanexport" LungSpec Lung > "$exp"
 cat > "$cfg" <<JSON
 {"export_file_path":"$exp","permitted_axioms":["propext","Classical.choice","Quot.sound","Lean.trustCompiler"],"unpermitted_axiom_hard_error":false,"nat_extension":true,"string_extension":true,"print_success_message":true}
