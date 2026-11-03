@@ -101,4 +101,44 @@ grep -q "done and verified" "$T/ledger/out/9.log" || { echo "tier1: work ready f
 ! grep -q "steward finished" "$T/ledger/out/9.log" || { echo "tier1: progress must not be pushed while away" >&2; exit 1; }
 grep -q '"kind":"away"' "$T/chief9/queue.journal" || { echo "tier1: the away state is not a record in the queue journal" >&2; exit 1; }
 LUNG_CHIEF_DIR="$T/chief9" .lake/build/bin/lung-agent away off >/dev/null
+# 10: hold keys repeat (the spec's `hold_key_fresh` is "max live key + 1", so a resolved hold frees its number), so a consumed resolution
+#     must not outlive its use, and a key whose file exists is never issued: a later hold must wait for the principal, not be released by an old answer.
+#     (a) hold, resolve, hold again: the second hold stays held; the consumed file is kept under resolutions/done/ and its key is not reused;
+#     (b) a consumed file that was not moved (a crash between the journal write and the move, simulated) also blocks its key.
+#     The mock model binds port 0 and prints it (ready when printed); it is killed by its exact pid.
+echo '{"issue":10,"title":"Pick a size","intent":"Pick a size.","done_when":"a size is chosen","open":true}' > "$T/ledger/asks/10.json"
+C10="$T/chief10"; mkdir -p "$T/fifo"
+run0() {   # $1 = scripted replies (JSON list), $2 = output file, $3 = journal suffix; a fresh process each call, the same chief directory
+  rm -f "$T/fifo/p"; mkfifo "$T/fifo/p"
+  MOCK_LOG=/dev/null python3 scripts/mock_llm.py 0 "{\"delay_ms\": 300, \"replies\": $1}" > "$T/fifo/p" & srv=$!
+  read -r _ port < "$T/fifo/p"
+  LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$C10" LUNG_LEDGER="file:$T/ledger" LUNG_STEWARD_CMD="$T/steward" LUNG_VALIDATE_CMD="$T/validator" \
+    LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j10-$3" LUNG_CALLS_PER_HOUR=1000 \
+    timeout 90 .lake/build/bin/lung-agent "Work the ledger." > "$2" 2>&1 || true
+  kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true
+}
+bad10() { echo "tier1: $1" >&2; cat "$2" >&2; exit 1; }
+ASK='{"tool_calls":[{"name":"ask_principal","arguments":{"issue":10,"question":"Which size?","options":"S or L","recommendation":"S"}}]}'
+LIST='{"tool_calls":[{"name":"list_items"}]}'
+run0 '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":10}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":10}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":10}}]},'"$ASK"',"held"]' "$T/o10a" a
+grep -q "held for the principal (key 1)" "$T/o10a" || bad10 "(10a) the first hold was not made" "$T/o10a"
+LUNG_CHIEF_DIR="$C10" .lake/build/bin/lung-agent resolve 1 "small" >/dev/null
+run0 '['"$LIST"','"$ASK"','"$LIST"','"$LIST"',"held again"]' "$T/o10b" b
+grep -q "decision 1 for #10 was resolved by the principal: small" "$T/o10b" || bad10 "(10b) the first resolution was not consumed" "$T/o10b"
+[ "$(grep -c "was resolved by the principal" "$T/o10b")" = 1 ] || bad10 "a second hold was released by the OLD answer, without asking the principal" "$T/o10b"
+grep -q "held for the principal (key 2)" "$T/o10b" || bad10 "(10b) the second hold must take a key whose file does not exist (key 2)" "$T/o10b"
+run0 '['"$LIST"',"still held"]' "$T/o10c" c
+grep -q "#10 held .*(held: key 2)" "$T/o10c" && ! grep -q "was resolved by the principal" "$T/o10c" || bad10 "(10c) the second hold is not still waiting for the principal" "$T/o10c"
+[ "$(cat "$C10/resolutions/done/1.txt")" = small ] && [ ! -e "$C10/resolutions/1.txt" ] || { echo "tier1: the consumed resolution was not moved to resolutions/done/" >&2; ls -R "$C10/resolutions" >&2; exit 1; }
+# the principal answers the second hold: consumed once, kept as done/2.txt
+LUNG_CHIEF_DIR="$C10" .lake/build/bin/lung-agent resolve 2 "large" >/dev/null
+run0 '['"$LIST"',"released"]' "$T/o10d" d
+grep -q "decision 2 for #10 was resolved by the principal: large" "$T/o10d" || bad10 "(10d) the second resolution was not consumed" "$T/o10d"
+[ "$(cat "$C10/resolutions/done/2.txt")" = large ] && [ ! -e "$C10/resolutions/2.txt" ] || { echo "tier1: the second resolution was not moved to resolutions/done/" >&2; ls -R "$C10/resolutions" >&2; exit 1; }
+# (b) the move did not happen (a crash between the journal write and the rename): the file is still in resolutions/; its key must not be issued
+mv "$C10/resolutions/done/2.txt" "$C10/resolutions/2.txt"
+run0 '['"$ASK"','"$LIST"','"$LIST"',"held a third time"]' "$T/o10e" e
+grep -q "held for the principal (key 3)" "$T/o10e" || bad10 "(10e) the third hold must skip key 1 (done/) and key 2 (resolutions/, unmoved)" "$T/o10e"
+! grep -q "was resolved by the principal" "$T/o10e" && grep -q "#10 held .*(held: key 3)" "$T/o10e" || bad10 "(10e) a stale resolution that survived a restart released a new hold" "$T/o10e"
+echo "chief: a held ask is not released by a consumed answer; consumed resolutions move to resolutions/done/; no key with an existing file is issued: ok"
 echo "chief: take, steward, validator pass, close; a held decision waits for its key; an ask without a Done when is refused: ok"

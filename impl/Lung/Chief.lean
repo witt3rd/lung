@@ -143,8 +143,24 @@ def Chief.settle (c : Chief) (issue : Nat) (kind : String) (rc : UInt32) (out er
       c.save { i1 with verdict := said }
       pure s!"[#{issue}: the validator did NOT pass it: {said}. Send it back (start_steward again with what is missing) or ask_principal.]"
 
+/-- A hold key is taken once its resolution file exists, waiting in `resolutions/` or consumed into `resolutions/done/`. -/
+def Chief.keyTaken (c : Chief) (k : Nat) : IO Bool := do
+  let d := c.dir / "resolutions"
+  pure ((← (d / s!"{k}.txt").pathExists) || (← (d / "done" / s!"{k}.txt").pathExists))
+
+/-- The key a new hold gets. The spec's `hold_key_fresh` numbers it past the *live* holds only, so a resolved hold frees its number and
+the next hold would meet the old answer's file. The handler therefore never issues a key whose file exists (the smallest free key at or above
+the spec's). Still above every live key, so uniqueness among live holds is kept. Containment, not the spec fix (a counter over all holds). -/
+def Chief.freshKey (c : Chief) (k : Nat) : IO Nat := do
+  let mut k := k
+  for _ in [0:100000] do
+    if !(← c.keyTaken k) then return k
+    k := k + 1
+  throw (IO.userError "no free hold key")
+
 /-- The principal's resolutions: `resolutions/KEY.txt`, written by `lung-agent resolve KEY "answer"`. Only a resolution
-carrying a held item's key closes that hold (a later report that merely answers it does not). -/
+carrying a held item's key closes that hold (a later report that merely answers it does not). A consumed resolution is moved
+to `resolutions/done/KEY.txt` (an atomic rename, after the journal write), so an answer is used once. -/
 def Chief.resolutions (c : Chief) : IO (Array String) := do
   let d := c.dir / "resolutions"
   let mut msgs := #[]
@@ -168,6 +184,8 @@ def Chief.resolutions (c : Chief) : IO (Array String) := do
         if let some i' ← c.get i.issue then c.save { i' with holdText := "" }
         c.notify .progress i.issue s!"decision {i.holdKey} resolved by the principal: {answer}"
         msgs := msgs.push s!"[decision {i.holdKey} for #{i.issue} was resolved by the principal: {answer}]"
+        -- consumed: out of the way. If this fails or the process dies first, the file still blocks its key (`freshKey`), so it cannot release a later hold.
+        (do IO.FS.createDirAll (d / "done"); IO.FS.rename f (d / "done" / s!"{i.holdKey}.txt")) |>.catchExceptions fun _ => pure ()
   pure msgs
 
 /-- A finished member: read what it printed and tell the chief. -/
@@ -304,7 +322,10 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     let q := Fleet.argStr j "question"; let opts := Fleet.argStr j "options"; let rec_ := Fleet.argStr j "recommendation"
     let (st', reply, _) := LungSpec.Chief.verb st (.askPrincipal n (q != ""))
     match reply with
-    | .held _ k =>
+    | .held _ k0 =>
+      let k ← c.freshKey k0
+      -- the record gets the handler's key from the first write (no moment in which the journal holds the spec's, possibly reused, one)
+      let st' := { st' with items := st'.items.map fun it => if it.issue == n then { it with task := { it.task with key := some k } } else it }
       c.sync st'
       let text := s!"{q}\n\nOptions: {opts}\n\nRecommendation: {rec_}\n\nStays stopped until answered: #{n}."
       if let some i ← c.get n then c.save { i with holdKey := k, holdText := text }
