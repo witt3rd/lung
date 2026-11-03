@@ -3,11 +3,10 @@
 # consistent chain, cut back, or checked with another key is refused (mock model, no network).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/mock_lib.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 bin=.lake/build/bin/lung-agent
-port=$((26000 + RANDOM % 1000))
-MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" '{"replies": ["one", "two"]}' & srv=$!
-sleep 1
+MOCK_LOG=/dev/null mock_start '{"replies": ["one", "two"]}'
 LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
   timeout 60 "$bin" "Hi." > /dev/null 2>&1 || true
 [ -f "$T/j.sig" ] && [ -f "$T/home/journal.key" ] || { echo "tier1: no signature or key was written" >&2; exit 1; }

@@ -3,6 +3,9 @@
 
   scripts/mock_llm.py PORT SCRIPT_JSON
 
+PORT 0 lets the kernel pick; the port actually bound is written to $MOCK_PORT_FILE (if set) once the socket is listening, so a test waits for that
+file instead of sleeping (scripts/mock_lib.sh).
+
 SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - a request whose body is longer than N characters is refused with a provider-style context-overflow error (HTTP 400);
   - otherwise the next scripted reply is returned (the last one repeats).
@@ -65,4 +68,8 @@ class H(BaseHTTPRequestHandler):
                           "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": 5, "total_tokens": len(raw)//3 + 5}}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
 
-HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+server = HTTPServer(("127.0.0.1", int(sys.argv[1])), H)      # bound and listening from here on: connections queue until serve_forever
+pf = os.environ.get("MOCK_PORT_FILE")
+if pf:
+    open(pf + ".tmp", "w").write(str(server.server_address[1])); os.replace(pf + ".tmp", pf)
+server.serve_forever()

@@ -5,6 +5,7 @@
 #  3. an ask without a Done when is refused, never guessed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/mock_lib.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/ledger/asks" "$T/chief"
 # close_ask checks that the delivered ref (`main`) is reachable from main in the chief's repo: give it a scratch repo with a local `main`, not the
@@ -17,9 +18,7 @@ echo '{"issue":3,"title":"Vague","intent":"Make it better.","done_when":"","open
 printf '#!/usr/bin/env bash\necho "stub steward: the thing was added and landed"\n' > "$T/steward"; chmod +x "$T/steward"
 printf '#!/usr/bin/env bash\necho "validator args: $*"\necho "VERDICT: PASS"\n' > "$T/validator"; chmod +x "$T/validator"
 run() {   # $1 = scripted replies (JSON list), $2 = output file
-  port=$((21000 + RANDOM % 1000))
-  MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "{\"delay_ms\": 500, \"replies\": $1}" & srv=$!
-  sleep 1
+  MOCK_LOG=/dev/null mock_start "{\"delay_ms\": 500, \"replies\": $1}"
   LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="${CHIEF_DIR:-$T/chief}" LUNG_LEDGER="file:$T/ledger" LUNG_STEWARD_CMD="${LUNG_STEWARD_CMD:-$T/steward}" LUNG_VALIDATE_CMD="$T/validator" \
     LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
     timeout 90 .lake/build/bin/lung-agent "Work the ledger." > "$2" 2>&1 || true
@@ -55,16 +54,12 @@ grep -q 'stage\\":\\"done' "$T/chief/queue.journal" || { echo "tier1: the verifi
 echo '{"issue":7,"title":"Slow","intent":"Do the slow thing.","done_when":"it is done","open":true}' > "$T/ledger/asks/7.json"
 printf '#!/usr/bin/env bash\nexec sleep 6\n' > "$T/slow"; chmod +x "$T/slow"
 rm -rf "$T/chief7"; mkdir -p "$T/chief7"
-port=$((23000 + RANDOM % 500))
-MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" '{"delay_ms":500,"replies":[{"tool_calls":[{"name":"take_ask","arguments":{"issue":7}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":7}}]},"waiting"]}' & srv=$!
-sleep 1
+MOCK_LOG=/dev/null mock_start '{"delay_ms":500,"replies":[{"tool_calls":[{"name":"take_ask","arguments":{"issue":7}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":7}}]},"waiting"]}'
 chief7() { env LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$T/chief7" LUNG_LEDGER="file:$T/ledger" LUNG_STEWARD_CMD="$T/slow" LUNG_VALIDATE_CMD="$T/validator" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 "$@"; }
 chief7 LUNG_JOURNAL="$T/j7a" timeout 4 .lake/build/bin/lung-agent "Work the ledger." > "$T/out7a" 2>&1 || true
 grep -q "steward" "$T/chief7/queue.journal" || { echo "tier1: the first chief did not record the ask" >&2; cat "$T/out7a" >&2; exit 1; }
 kill $srv 2>/dev/null || true; sleep 1
-port=$((port + 500))
-MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" '{"delay_ms":300,"replies":["noted"]}' & srv=$!
-sleep 1
+MOCK_LOG=/dev/null mock_start '{"delay_ms":300,"replies":["noted"]}'
 chief7 LUNG_JOURNAL="$T/j7b" timeout 30 .lake/build/bin/lung-agent "Carry on." > "$T/out7b" 2>&1 || true
 kill $srv 2>/dev/null || true
 grep -q "\[recovered: ask #7 " "$T/j7b" || { echo "tier1: the fresh chief was not told the ask is an orphan" >&2; cat "$T/chief7/queue.journal" "$T/out7a" >&2; exit 1; }
@@ -78,9 +73,7 @@ case "$*" in
 esac
 SH
 chmod +x "$T/bin/gh"
-port=$((22000 + RANDOM % 1000))
-MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" '{"replies": [{"tool_calls":[{"name":"list_asks"}]}, "listed"]}' & srv=$!
-sleep 1
+MOCK_LOG=/dev/null mock_start '{"replies": [{"tool_calls":[{"name":"list_asks"}]}, "listed"]}'
 PATH="$T/bin:$PATH" LUNG_ROLE=chief LUNG_CHIEF_DIR="$T/chief-gh" LUNG_LEDGER="gh:owner/repo#7" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" \
   LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/jgh" LUNG_CALLS_PER_HOUR=1000 timeout 60 .lake/build/bin/lung-agent "List." > "$T/out4" 2>&1 || true
 kill $srv 2>/dev/null || true

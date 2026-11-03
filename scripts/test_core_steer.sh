@@ -5,10 +5,9 @@
 # at-least-once inbox).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/mock_lib.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
-port=$((26000 + RANDOM % 1000))
-MOCK_LOG="$T/mock.log" python3 scripts/mock_llm.py "$port" '{"delay_ms":1500,"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1)"}}]},"done"]}' & srv=$!
-sleep 1
+MOCK_LOG="$T/mock.log" mock_start '{"delay_ms":1500,"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1)"}}]},"done"]}'
 env_() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" LUNG_INBOX="$T/inbox" "$@"; }
 fail() { echo "tier1: core steer: $1" >&2; cat "$T/out" "$T/out2" 2>/dev/null >&2; exit 1; }
 drop() { mkdir -p "$T/inbox"; printf '%s' "$2" > "$T/inbox/.$1.tmp"; mv "$T/inbox/.$1.tmp" "$T/inbox/$1.msg"; }

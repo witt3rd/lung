@@ -4,10 +4,9 @@
 # step's effects run; `--recover` replays the machine over the journal and settles what was in flight.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/mock_lib.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
-port=$((25000 + RANDOM % 1000))
-MOCK_LOG="$T/mock.log" python3 scripts/mock_llm.py "$port" '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1+1)"}}]},"done"]}' & srv=$!
-sleep 1
+MOCK_LOG="$T/mock.log" mock_start '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1+1)"}}]},"done"]}'
 env_() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" "$@"; }
 fail() { echo "tier1: core recover: $1" >&2; cat "$T/out1" "$T/out2" 2>/dev/null >&2; exit 1; }
 calls() { if [ -f "$T/mock.log" ]; then wc -l < "$T/mock.log"; else echo 0; fi; }
@@ -38,9 +37,7 @@ env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jc" > "$T/out2" 2>&1 ||
 grep -q "nothing in flight" "$T/out2" || fail "C: a finished run showed something in flight"
 # D: one live writer per journal: while a run is in flight, a second process on the same journal is refused and does not touch it
 rm -f "$T/mock.log"; kill $srv 2>/dev/null || true
-port=$((25500 + RANDOM % 400))
-MOCK_LOG="$T/mock.log" python3 scripts/mock_llm.py "$port" '{"delay_ms":3000,"replies":["slow answer"]}' & srv=$!
-sleep 1
+MOCK_LOG="$T/mock.log" mock_start '{"delay_ms":3000,"replies":["slow answer"]}'
 env_() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" "$@"; }
 env_ LUNG_WINDOW=100000 LUNG_JOURNAL="$T/jd" timeout 60 .lake/build/bin/lung-agent "Slow." > "$T/out1" 2>&1 & first=$!
 sleep 1
