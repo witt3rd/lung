@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tier 1 (pre-landing gate, target < 60 s): incremental build, zero warnings,
-# no forbidden tokens, spec lock respected. Run from the repo root.
+# Tier 1 (pre-landing gate): incremental build, zero warnings, no forbidden tokens, spec lock respected,
+# and every quick ratchet (symbol gate, generated-C gate, closure gate incl. handler mass, ledger gate). Run from the repo root.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -20,6 +20,41 @@ lake env lean --run scripts/LedgerGate.lean
 # the gate can fail: against a baseline claiming more proved than exist it must exit non-zero (check-failure-modes, test 2)
 printf 'proved 9999\nopen 0\n' > /tmp/lung-ledger-impossible.txt
 if lake env lean --run scripts/LedgerGate.lean --baseline /tmp/lung-ledger-impossible.txt >/dev/null 2>&1; then echo "tier1: the ledger gate cannot fail" >&2; exit 1; fi
+
+# 2c. The quick ratchets (moved here from Tier 2: a PR that raises one must fail BEFORE it merges, not turn main red afterwards). Each has a negative self-test.
+#     Every one of these runs in seconds on the .olean/IR the build above just produced; the slow assurance checks (leanchecker, axiom gate, nanoda) stay in Tier 2.
+echo "tier1: C substrate symbol gate"
+# denied_in DENYLIST: the symbols the substrate objects import that the list denies (empty = clean)
+denied_in() { for o in .lake/build/substrate/*.o; do nm -u "$o" | awk '{print $2}' | grep -xFf <(grep -v '^#' "$1") || true; done; }
+denied=$(denied_in scripts/symbols.deny)
+[ -z "$denied" ] || { echo "tier1: denied symbol(s) imported by the substrate:" >&2; echo "$denied" >&2; exit 1; }
+# the gate can fail: a deny list naming a symbol the objects really import must reject them
+imported=$(nm -u .lake/build/substrate/http.o | awk '{print $2}' | head -1)
+printf '%s\n' "$imported" > /tmp/lung-symbols-impossible.deny
+[ -n "$imported" ] && [ -n "$(denied_in /tmp/lung-symbols-impossible.deny)" ] || { echo "tier1: the symbol gate cannot fail" >&2; exit 1; }
+echo "tier1: generated-C gate (the machine; allocation sites, indirect calls, refcount ops may only fall; no panic path)"
+python3 scripts/cgate.py   # its own negative self-tests (zero baseline, a panic site, reachability) run inside
+echo "tier1: closure gate (what main executes; the unverified set and the handler mass may only shrink)"
+lake env lean --run scripts/ClosureGate.lean
+# the gate can fail: against an empty baseline every module is new unverified code (docs/studies/check-failure-modes.md, test 2)
+if lake env lean --run scripts/ClosureGate.lean --baseline /nonexistent >/dev/null 2>&1; then echo "tier1: the closure gate cannot fail" >&2; exit 1; fi
+# ... and the handler-mass ratchet in particular: a baseline one node below the current mass must reject it (this is the check PR 10 slipped past Tier 1)
+hm=$(awk '$1=="handler_mass"{print $2}' scripts/closure-baseline.txt)
+sed "s/^handler_mass .*/handler_mass $((hm - 1))/" scripts/closure-baseline.txt > /tmp/lung-closure-lower.txt
+if lake env lean --run scripts/ClosureGate.lean --baseline /tmp/lung-closure-lower.txt >/dev/null 2>&1; then echo "tier1: the handler-mass ratchet cannot fail" >&2; exit 1; fi
+# the handler-mass debt is visible and cannot be raised quietly (negative self-tests on copies of the baseline):
+#  a baseline without a target fails; a target below the mass prints "handler mass is N above target"; a target at the mass prints nothing.
+cb=$(mktemp); trap 'rm -f "$cb" "$cb.orig"' EXIT
+hb=$(awk '$1=="handler_mass"{print $2}' scripts/closure-baseline.txt)
+grep -v '^handler_mass_target' scripts/closure-baseline.txt > "$cb"
+if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" >/dev/null 2>&1; then echo "tier1: the closure gate accepts a handler_mass with no target" >&2; exit 1; fi
+{ grep -v '^handler_mass_target' scripts/closure-baseline.txt; echo "handler_mass_target $((hb - 1))"; } > "$cb"
+lake env lean --run scripts/ClosureGate.lean --baseline "$cb" | grep -q "handler mass is [0-9]* above target" || { echo "tier1: the closure gate does not print handler mass above target" >&2; exit 1; }
+{ grep -v '^handler_mass_target' scripts/closure-baseline.txt; echo "handler_mass_target $hb"; } > "$cb"
+if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" | grep -q "above target"; then echo "tier1: the closure gate prints a debt with no debt" >&2; exit 1; fi
+#  a re-base (--write) with no target recorded is refused and writes nothing
+grep -v '^handler_mass_target' scripts/closure-baseline.txt > "$cb"; cp "$cb" "$cb.orig"
+if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" --write >/dev/null 2>&1 || ! cmp -s "$cb" "$cb.orig"; then echo "tier1: the closure gate re-bases without a target" >&2; exit 1; fi
 
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-check     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding

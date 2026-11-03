@@ -84,11 +84,11 @@ Implementation modules (`impl/Lung`): `CoreMain` (the `lung-agent` entry), `Inte
 
 ## 5. The gates
 
-- **Tier 1** (`mise exec -- scripts/tier1.sh`, pre-merge, under a minute or two): forbidden constructs, build with zero warnings, spec-lock and axiom scan, the conformance suites (`lung-check`:
+- **Tier 1** (`mise exec -- scripts/tier1.sh`, pre-merge, about 2.5 minutes): forbidden constructs, build with zero warnings, spec-lock and axiom scan, **every quick ratchet** (the C substrate symbol gate, the generated-C gate, the closure gate incl. handler mass, the ledger gate; each with a negative self-test), the conformance suites (`lung-check`:
   journal, inbox, verifier, classification, python, stream folding, members, ledger, instructions, model call, ports, copilot, store, instances), the proof-ledger gate, and the end-to-end tests
   (`test_core*.sh`, `test_host.sh`, `test_steer.sh`, `test_cli.sh`, `test_limits.sh`, `test_breaker.sh`, `test_overflow.sh`, `test_stream.sh`, `test_journal_sig.sh`, `test_githook.sh`, ...).
-- **Tier 2** (post-merge, on main, background; log under `.git/wt/logs/*/project/post-merge/tier2.log`): everything in Tier 1, the C substrate symbol gate, **the generated-C gate**, `leanchecker --fresh`
-  over `LungSpec` and `Lung`, the axiom gate (only `propext`, `Classical.choice`, `Quot.sound`), the closure gate, and the nanoda external checker over the exported proofs (about 73k declarations).
+- **Tier 2** (post-merge, on main, background; log under `.git/wt/logs/*/project/post-merge/tier2.log`): everything in Tier 1 (so the ratchets), then the slow checks: `leanchecker --fresh`
+  over `LungSpec` and `Lung`, the axiom gate (only `propext`, `Classical.choice`, `Quot.sound`), and the nanoda external checker over the exported proofs (about 73k declarations).
   A Tier 2 failure on main means: fix it in a worktree.
 - **The closure gate** (`scripts/ClosureGate.lean`; `--top`, `--show CLASS`, `--handlers`, `--write`): every definition `lung-agent` reaches, classed as spec / refined / handler / boundary / toolchain /
   UNVERIFIED, with *mass* (expression nodes). A **handler** is a module with a named, recorded conformance suite that Tier 1 runs (`scripts/closure-handlers.txt`) *and* exercises every verb it must (`needs=`).
