@@ -293,7 +293,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
       | "read_only" => some .readOnly | "edit" => some .edit | "edit_and_commit" => some .editAndCommit | _ => none
     let brief : Brief := { goal := if goal.isEmpty then none else some 1, doneWhen := if doneWhen.isEmpty then none else some 1,
                            delivery := dl, autonomy := au }
-    let (st', reply, acts) := Steward.verb st (.delegate brief)
+    let ⟨st', reply, acts⟩ := Steward.verb st (.delegate brief)
     match reply with
     | .assigned id author =>
       let r0 : Rec := { id, goal, doneWhen, delivery, autonomy, stage := ((st'.find id).map (·.task.stage)).getD .active, author }
@@ -305,7 +305,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     | other => renderRefusal f name other
   | "validate_task" =>
     let some id := argNat j "task" | return "[tool error: validate_task needs `task`]"
-    let (_, reply, acts) := Steward.verb st (.validate id)
+    let ⟨_, reply, acts⟩ := Steward.verb st (.validate id)
     match reply with
     | .validating _ vid author =>
       let some r ← f.get id | return s!"[no task {id}]"
@@ -315,7 +315,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     | other => renderRefusal f name other
   | "rework_task" =>
     let some id := argNat j "task" | return "[tool error: rework_task needs `task`]"
-    let (st', reply, acts) := Steward.verb st (.rework id)
+    let ⟨st', reply, acts⟩ := Steward.verb st (.rework id)
     match reply with
     | .reworking _ =>
       let some r ← f.get id | return s!"[no task {id}]"
@@ -329,7 +329,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     let some id := argNat j "task" | return "[tool error: steer_task needs `task`]"
     let msg := argStr j "message"
     if msg.isEmpty then return "[tool error: steer_task needs a `message`]"
-    let (_, reply, acts) := Steward.verb st (.steer id true)
+    let ⟨_, reply, acts⟩ := Steward.verb st (.steer id true)
     match reply with
     | .steerQueued _ =>
       for a in acts do
@@ -343,7 +343,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
   | "land_task" =>
     let some id := argNat j "task" | return "[tool error: land_task needs `task`]"
     let toks ← loadTokens
-    let (_, reply, acts) := Steward.verb st (.land id (permittedB toks f.project f.request .merge))
+    let ⟨_, reply, acts⟩ := Steward.verb st (.land id (permittedB toks f.project f.request .merge))
     match reply with
     | .landing _ =>
       let some r ← f.get id | return s!"[no task {id}]"
@@ -362,7 +362,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     return s!"task {r.id} ({stageToString r.stage})\n{briefPrompt r}\nauthor #{r.author}, worktree {r.worktree}\nverdict: {r.verdict}\nlast report:\n{r.report}"
   | "stop_task" =>
     let some id := argNat j "task" | return "[tool error: stop_task needs `task`]"
-    let (st', reply, acts) := Steward.verb st (.stop id)
+    let ⟨st', reply, acts⟩ := Steward.verb st (.stop id)
     match reply with
     | .stopped _ =>
       for a in acts do

@@ -270,7 +270,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
   | "take_ask" =>
     let some n := issueArg | return "[tool error: take_ask needs `issue`]"
     let ask := (← c.ledger.list).find? (·.issue == n)
-    let (st', reply, _) := LungSpec.Chief.verb st (.take n ask.isSome ((ask.map (·.intent)).getD "" != "") ((ask.map (·.doneWhen)).getD "" != ""))
+    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.take n ask.isSome ((ask.map (·.intent)).getD "" != "") ((ask.map (·.doneWhen)).getD "" != ""))
     match reply, ask with
     | .taken _, some a =>
       let stage := ((st'.find n).map (·.task.stage)).getD .assigned
@@ -280,7 +280,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     | other, _ => renderRefusal c name other
   | "start_steward" =>
     let some n := issueArg | return "[tool error: start_steward needs `issue`]"
-    let (st', reply, _) := LungSpec.Chief.verb st (.startSteward n)
+    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.startSteward n)
     match reply with
     | .started _ sid =>
       let some i ← c.get n | return s!"[#{n} is not in the record; take_ask {n} first]"
@@ -296,7 +296,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
   | "steer_steward" =>
     let some n := issueArg | return "[tool error: steer_steward needs `issue`]"
     let msg := Fleet.argStr j "message"
-    let (_, reply, _) := LungSpec.Chief.verb st (.steer n (msg != ""))
+    let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (.steer n (msg != ""))
     match reply with
     | .steerQueued _ =>
       let inbox := c.dir / "inbox" / toString n
@@ -306,7 +306,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     | other => renderRefusal c name other
   | "verify_ask" =>
     let some n := issueArg | return "[tool error: verify_ask needs `issue`]"
-    let (_, reply, _) := LungSpec.Chief.verb st (.verify n)
+    let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (.verify n)
     match reply with
     | .validating _ =>
       let some i ← c.get n | return s!"[#{n} is not in the record]"
@@ -320,7 +320,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
   | "ask_principal" =>
     let some n := issueArg | return "[tool error: ask_principal needs `issue`]"
     let q := Fleet.argStr j "question"; let opts := Fleet.argStr j "options"; let rec_ := Fleet.argStr j "recommendation"
-    let (st', reply, _) := LungSpec.Chief.verb st (.askPrincipal n (q != ""))
+    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.askPrincipal n (q != ""))
     match reply with
     | .held _ k0 =>
       let k ← c.freshKey k0
@@ -342,7 +342,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
           pure (out.exitCode == 0)
         else pure true
       | none => pure true
-    let (st', reply, _) := LungSpec.Chief.verb st (.close n landed)
+    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.close n landed)
     match reply with
     | .closed _ =>
       let verdict := ((← c.get n).map (·.verdict)).getD ""
