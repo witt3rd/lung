@@ -42,16 +42,16 @@ theorem commissioned_by (a b : Role) (h : b ∈ kidsOf a) : (a = .principal ∧ 
 
 namespace Steward
 /-- **`list` and `read` never write.** -/
-theorem verb_list_pure (s : State) : verb s .list = (s, .listed, []) := rfl
+theorem verb_list_pure (s : State) : verb s .list = ⟨s, .listed, []⟩ := rfl
 
-theorem verb_read_pure (s : State) (n : Nat) : (verb s (.read n)).1 = s ∧ (verb s (.read n)).2.2 = [] := by
+theorem verb_read_pure (s : State) (n : Nat) : (verb s (.read n)).state = s ∧ (verb s (.read n)).acts = [] := by
   simp only [verb]; split <;> simp
 end Steward
 
 namespace Chief
-theorem verb_list_pure (s : State) : verb s .list = (s, .listed, []) := rfl
+theorem verb_list_pure (s : State) : verb s .list = ⟨s, .listed, []⟩ := rfl
 
-theorem verb_read_pure (s : State) (n : Nat) : (verb s (.read n)).1 = s ∧ (verb s (.read n)).2.2 = [] := by
+theorem verb_read_pure (s : State) (n : Nat) : (verb s (.read n)).state = s ∧ (verb s (.read n)).acts = [] := by
   simp only [verb]; split <;> simp
 end Chief
 
@@ -85,13 +85,13 @@ where
 
 theorem mem_modify_other (s : State) (n : Nat) (f : Item → Item) (it : Item) (hit : it ∈ s.items) (hne : it.issue ≠ n) :
     it ∈ (s.modify n f).items := by
-  simp only [State.modify, List.mem_map]
+  simp only [State.modify, modifyBy_eq, List.mem_map]
   exact ⟨it, hit, by simp [hne]⟩
 
 /-- **A hold leaves only by the principal's resolution.** No verb changes a held ask: the item stays as it is, `held` with its key (props 7.3 and
 8.2: an obligation closes only by the event that answers it, here `resolve`). -/
 theorem verb_keeps_held (s : State) (hu : (s.items.map (·.issue)).Nodup) (v : Verb) (it : Item) (hit : it ∈ s.items)
-    (hh : it.task.stage = .held) : it ∈ (verb s v).1.items := by
+    (hh : it.task.stage = .held) : it ∈ (verb s v).state.items := by
   have hfind := find_of_mem s hu it hit
   -- a modifying branch targets an item found by its issue; if that issue were `it`'s, the item found would be `it`, which is held
   have other : ∀ n (f : Item → Item) (x : Item), s.find n = some x → x.task.stage ≠ .held → it ∈ (s.modify n f).items := by
@@ -105,7 +105,7 @@ theorem verb_keeps_held (s : State) (hu : (s.items.map (·.issue)).Nodup) (v : V
   | take n l i d =>
     simp only [verb]
     repeat' split
-    all_goals first | exact hit | simp [hit]
+    all_goals first | exact hit | simp [hit, snoc_eq]
   | startSteward n =>
     simp only [verb]
     cases hf : s.find n with
@@ -163,7 +163,7 @@ theorem memberDone_keeps_hold (s : State) (ev : MemberEv) (it : Item) (hit : it 
     intro n f hi ht
     by_cases hid : it.issue = n
     · refine ⟨f it, ?_, hi it, by rw [ht it hh]; exact hh, by rw [ht it hh]⟩
-      simp only [State.modify, List.mem_map]
+      simp only [State.modify, modifyBy_eq, List.mem_map]
       exact ⟨it, hit, by simp [hid]⟩
     · exact ⟨it, mem_modify_other s n f it hit hid, rfl, hh, rfl⟩
   cases ev with
