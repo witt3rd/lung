@@ -9,13 +9,17 @@ know the server is ready, with no fixed port and no sleep.
 SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - a request whose body is longer than N characters is refused with a provider-style context-overflow error (HTTP 400);
   - otherwise the next scripted reply is returned (the last one repeats).
-Every request is appended as one line to $MOCK_LOG (default /tmp/mock_llm.log): its body length and whether it overflowed.
+  - "by_model": {"<model id>": {"replies": [...], ...}, ...}: a request whose "model" names an entry is answered from that entry (its own
+    reply order and settings; keys it omits fall back to the top level); any other model gets the top-level replies. One server can thus
+    play several roles, each lung-agent process picking its script through its LUNG_MODEL_<KIND>.
+Every request is appended as one line to $MOCK_LOG (default /tmp/mock_llm.log): its body length and whether it overflowed
+(with by_model, ` model=<id>` is appended).
 """
 import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-script = json.loads(sys.argv[2])
-state = {"i": 0}
+top = json.loads(sys.argv[2])
+states = {}           # per script (the model id, or None for the top level): its own reply counter
 LOG = os.environ.get("MOCK_LOG", "/tmp/mock_llm.log")
 
 class H(BaseHTTPRequestHandler):
@@ -26,9 +30,15 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(n).decode()
+        script, state, tag = top, states.setdefault(None, {"i": 0}), ""
+        if "by_model" in top:
+            try: model = json.loads(raw).get("model")
+            except ValueError: model = None
+            tag = f" model={model}"
+            if model in top["by_model"]: script, state = {**top, **top["by_model"][model]}, states.setdefault(model, {"i": 0})
         over = script.get("overflow_over_chars")
         if over and len(raw) > over:
-            open(LOG, "a").write(f"{len(raw)} overflow\n")
+            open(LOG, "a").write(f"{len(raw)} overflow{tag}\n")
             err = json.dumps({"error": {"message": f"prompt token count of {len(raw)//3} exceeds the limit of {over//3}"}}).encode()
             self.send_response(400); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(err); return
         time.sleep(script.get("delay_ms", 0) / 1000)      # model latency (so asynchronous members can report in between)
@@ -44,7 +54,7 @@ class H(BaseHTTPRequestHandler):
                      for k, c in enumerate(text["tool_calls"])]
             text = ""
         elif isinstance(text, dict): text = text["repeat"] * text["times"]     # a long reply without a long command line
-        open(LOG, "a").write(f"{len(raw)} ok\n")
+        open(LOG, "a").write(f"{len(raw)} ok{tag}\n")
         if '"stream":true' in raw:
             # server-sent events: the reply in small deltas, then usage, then [DONE]; no content-length (read to close)
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Connection", "close"); self.end_headers()

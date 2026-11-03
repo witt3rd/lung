@@ -121,6 +121,8 @@ scripts/test_instructions.sh
 
 # 12. Models resolved per role in one place; drift reported (mock model, offline).
 scripts/test_models.sh
+# 12b. One mock server plays four roles (by_model script): chief, steward, crew and judge get different scripted replies on one port (offline).
+scripts/test_mock_models.sh
 
 # 13. Steering: a durable inbox read at the next boundary; steer_task (mock model, stub crew, offline).
 scripts/test_steer.sh
