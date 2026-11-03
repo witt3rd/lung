@@ -55,4 +55,133 @@ theorem verb_read_pure (s : State) (n : Nat) : (verb s (.read n)).1 = s ∧ (ver
   simp only [verb]; split <;> simp
 end Chief
 
+namespace Chief
+theorem find_of_mem (s : State) (hu : (s.items.map (·.issue)).Nodup) (it : Item) (hit : it ∈ s.items) :
+    s.find it.issue = some it := by
+  unfold State.find
+  cases hf : s.items.find? (·.issue == it.issue) with
+  | none =>
+    have := List.find?_eq_none.mp hf it hit
+    simp at this
+  | some x =>
+    have hx := List.mem_of_find?_eq_some hf
+    have hid : x.issue = it.issue := by simpa using List.find?_some hf
+    have := nodup_map_inj' (·.issue) s.items hu x hx it hit hid
+    rw [this]
+where
+  nodup_map_inj' {α β : Type} (f : α → β) : ∀ (l : List α), (l.map f).Nodup → ∀ x ∈ l, ∀ y ∈ l, f x = f y → x = y := by
+    intro l
+    induction l with
+    | nil => intro _ x hx; simp at hx
+    | cons a l ih =>
+      intro hnd x hx y hy hxy
+      rw [List.map_cons, List.nodup_cons] at hnd
+      simp only [List.mem_cons] at hx hy
+      rcases hx with rfl | hx <;> rcases hy with rfl | hy
+      · rfl
+      · exact absurd (by rw [hxy]; exact List.mem_map_of_mem hy) hnd.1
+      · exact absurd (by rw [← hxy]; exact List.mem_map_of_mem hx) hnd.1
+      · exact ih hnd.2 x hx y hy hxy
+
+theorem mem_modify_other (s : State) (n : Nat) (f : Item → Item) (it : Item) (hit : it ∈ s.items) (hne : it.issue ≠ n) :
+    it ∈ (s.modify n f).items := by
+  simp only [State.modify, List.mem_map]
+  exact ⟨it, hit, by simp [hne]⟩
+
+/-- **A hold leaves only by the principal's resolution.** No verb changes a held ask: the item stays as it is, `held` with its key (props 7.3 and
+8.2: an obligation closes only by the event that answers it, here `resolve`). -/
+theorem verb_keeps_held (s : State) (hu : (s.items.map (·.issue)).Nodup) (v : Verb) (it : Item) (hit : it ∈ s.items)
+    (hh : it.task.stage = .held) : it ∈ (verb s v).1.items := by
+  have hfind := find_of_mem s hu it hit
+  -- a modifying branch targets an item found by its issue; if that issue were `it`'s, the item found would be `it`, which is held
+  have other : ∀ n (f : Item → Item) (x : Item), s.find n = some x → x.task.stage ≠ .held → it ∈ (s.modify n f).items := by
+    intro n f x hx hxs
+    apply mem_modify_other s n f it hit
+    intro hid
+    rw [← hid, hfind] at hx
+    cases hx
+    exact hxs hh
+  cases v with
+  | take n l i d =>
+    simp only [verb]
+    repeat' split
+    all_goals first | exact hit | simp [hit]
+  | startSteward n =>
+    simp only [verb]
+    cases hf : s.find n with
+    | none => simp; exact hit
+    | some x =>
+      simp
+      repeat' split
+      all_goals first | exact hit | skip
+      all_goals first
+        | (simp only [State.start]; exact other n _ x hf (by intro hs; simp_all))
+        | (simp only [State.start]; exact hit)
+        | skip
+  | steer n g =>
+    simp only [verb]
+    repeat' split
+    all_goals exact hit
+  | verify n =>
+    simp only [verb]
+    repeat' split
+    all_goals first | exact hit | (simp only [State.start]; exact hit)
+  | askPrincipal n q =>
+    simp only [verb]
+    cases hf : s.find n with
+    | none => simp; exact hit
+    | some x =>
+      simp
+      repeat' split
+      all_goals first | exact hit | skip
+      all_goals first
+        | exact other n _ x hf (by intro hs; simp_all [Task.step])
+        | skip
+  | close n l =>
+    simp only [verb]
+    cases hf : s.find n with
+    | none => simp; exact hit
+    | some x =>
+      simp
+      repeat' split
+      all_goals first | exact hit | skip
+      all_goals first
+        | exact other n _ x hf (by intro hs; simp_all [Task.step])
+        | skip
+  | list => exact hit
+  | read n =>
+    simp only [verb]
+    split
+    all_goals exact hit
+
+/-- A finished member does not release a hold either: the ask stays `held` with its key (a steward's report is recorded, a validator cannot
+complete a held ask). -/
+theorem memberDone_keeps_hold (s : State) (ev : MemberEv) (it : Item) (hit : it ∈ s.items) (hh : it.task.stage = .held) :
+    ∃ it' ∈ (memberDone s ev).items, it'.issue = it.issue ∧ it'.task.stage = .held ∧ it'.task.key = it.task.key := by
+  have wit : ∀ (n : Nat) (f : Item → Item), (∀ x, (f x).issue = x.issue) → (∀ x, x.task.stage = .held → (f x).task = x.task) →
+      ∃ it' ∈ (s.modify n f).items, it'.issue = it.issue ∧ it'.task.stage = .held ∧ it'.task.key = it.task.key := by
+    intro n f hi ht
+    by_cases hid : it.issue = n
+    · refine ⟨f it, ?_, hi it, by rw [ht it hh]; exact hh, by rw [ht it hh]⟩
+      simp only [State.modify, List.mem_map]
+      exact ⟨it, hit, by simp [hid]⟩
+    · exact ⟨it, mem_modify_other s n f it hit hid, rfl, hh, rfl⟩
+  cases ev with
+  | stewardDone n died =>
+    simp only [memberDone, State.finish]
+    by_cases hd : died = true
+    · simp only [hd, ite_true]; exact ⟨it, hit, rfl, hh, rfl⟩
+    · simp only [hd, Bool.false_eq_true, ite_false]
+      exact wit n _ (fun _ => rfl) (fun _ _ => rfl)
+  | validatorDone n pass =>
+    simp only [memberDone, State.finish]
+    by_cases hp : pass = true
+    · simp only [hp, ite_true]
+      refine wit n _ (fun _ => rfl) ?_
+      intro x hx
+      simp [Task.step, hx]
+    · simp only [hp, Bool.false_eq_true, ite_false]; exact ⟨it, hit, rfl, hh, rfl⟩
+
+end Chief
+
 end LungSpec

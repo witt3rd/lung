@@ -77,7 +77,7 @@ def ledger : List Obligation := [
   -- 8 supervision
   O "recovery-from-the-record" (.partly [``replay_good, ``settle_good, ``recover_idempotent, ``recover_eq] "obligations, holds and the away state are not in the journal model"),
   O "supervision-reconciles-from-disk" (.open_ "reconcile with the instance index (addendum A.1)"),
-  O "an-obligation-closes-by-a-record" (.open_ "obligations as State (addendum A.7)"),
+  O "an-obligation-closes-by-a-record" (.partly [``LungSpec.Chief.verb_keeps_held, ``LungSpec.Chief.memberDone_keeps_hold, ``hold_then_resolve, ``wrong_key_keeps_hold] "proved for the chief's keyed holds (the obligation that matters most): no verb and no member result releases one; only `resolve`, the principal's durable answer, does; a promised reply and a queued item are not yet obligations in the state"),
   O "away-state-is-a-record-fact" (.open_ "away state as a journal fact (addendum A.7)"),
   O "escalation-goes-up-one-level" (.proved [``turnStep_sends, ``sends_only_to_parent_or_sender, ``crew_chief_refused, ``crew_cross_branch_refused]),
   O "principal-facing-text-states-outcomes" (.limit "no machine decides; carried by the profile's text"),
