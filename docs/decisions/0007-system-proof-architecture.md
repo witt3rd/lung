@@ -257,3 +257,7 @@ replace, because it *is* the proof.
   key is fresh (`hold_key_fresh`), a dead steward is restarted only while it has restarts left (`restart_guard`), the validator is not
   the steward, and an ask is done only on a validator's pass (`memberDone_done`). The whole chief suite passes unchanged on the new
   path. Not yet proved for the chief: that no verb ever marks an ask retired or done (the steward has the general form).
+- **More of the system theorem** (`Laws.lean`): a model call needs budget (`turnCore_calls_need_budget`: emitted only when the agent can pay, except the
+  retry of the call in flight; the first statement of this clause was false for retries and was corrected), so the spend cap is a hard stop
+  and says why (`proceed_exhausted`); the channel rule over the closed alphabets (`turnStep_sends`: the machine addresses only its commissioner
+  or the sender of an input it refused); every effect is permitted by the profile (`turnCore_effects_permitted`, also for the journaled machine).

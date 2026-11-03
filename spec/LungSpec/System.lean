@@ -152,8 +152,9 @@ theorem reach_left_within_cap (C : Core) (p : Profile) (hp : p.Wf) {s : C.State}
 
 /-! ## Obligations stated but not yet proved (the ledger lists these) -/
 
-/-- rung-fleet `a-spend-cap-stops-and-says-why` (the stop): a model call is only emitted while something is left. -/
+/-- rung-fleet `a-spend-cap-stops-and-says-why` (the stop): a model call is only emitted while something is left, except the retry of the
+call already in flight after a failure, which spends nothing new. -/
 def CallsNeedBudget (C : Core) : Prop :=
-  ∀ p s e, C.Inv p s → ∀ x ∈ (C.step p s e).2, ∀ r, x = .callLlm r → 0 < C.left s
+  ∀ p s e, C.Inv p s → ∀ x ∈ (C.step p s e).2, ∀ r, x = .callLlm r → (∃ f, e = .llmFailed f) ∨ 0 < C.left s
 
 end LungSpec.System

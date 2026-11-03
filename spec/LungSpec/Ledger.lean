@@ -84,12 +84,12 @@ def ledger : List Obligation := [
   -- 9 models and spend
   O "models-are-resolved-in-one-place" (.partly [``modelChoice_role_wins, ``modelChoice_fleet_over_house, ``windowChoice_env] "the precedence and the drift comparison are spec (Policy.lean); the downgrade rule (6.3) and drift as a hard failure are not built"),
   O "a-call-is-checked-against-its-configuration" (.partly [``sameModel_refl] "the comparison is spec; drift is reported, not yet a hard failure (addendum A.5)"),
-  O "a-spend-cap-stops-and-says-why" (.partly [``agent_left_within_cap, ``turn_left_within_cap] "calls need budget (CallsNeedBudget) and the stop being reported"),
+  O "a-spend-cap-stops-and-says-why" (.proved [``agent_left_within_cap, ``turn_left_within_cap, ``turnCore_calls_need_budget, ``proceed_exhausted]),
   -- 10 placement
   O "placement-is-local-first" (.limit "placement is not a guarantee"),
   -- the system theorem (0007 section 3)
   O "system.invariant-holds" (.proved [``agent_inv_reach, ``turn_inv_reach, ``turn_nonvacuous]),
-  O "system.effects-permitted" (.partly [``turnStep_effOk] "proved for sends, model calls and tool batches; memory, persist, timer and commission are not emitted yet"),
+  O "system.effects-permitted" (.proved [``turnStep_effOk, ``turnCore_effects_permitted, ``journaled_turn_effects_permitted]),
   O "system.tool-turn-pairs-results-in-order" (.partly [``orderedResults_length, ``refused_all_complete, ``toolDone_once, ``injectAll_pending, ``turnStep_inv] "the handler's promise (one answer per call, within the admission cap) is a HandlerSpec obligation; effect typing (irreversible once) is not in the turn yet"),
   O "system.no-call-runs-unless-permitted" (.proved [``refusal_none, ``turnStep_effOk]),
   O "system.replay-reproduces-state" (.partly [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append] "proved for the Core over any LogPort once every event is acknowledged; settling the calls in flight at the crash is not yet restated over the Core"),
@@ -107,6 +107,6 @@ def ledger : List Obligation := [
   O "system.memory-and-allocation-bounded" (.open_ "allocation ratchet only (a ratchet, not a proof)"),
   O "system.every-commission-ends" (.partly [``settle_clears] "liveness under a fair scheduler"),
   O "system.tool-calls-paired-and-irreversible-once" (.partly [``dispatchAll_paired, ``settleTools_paired, ``irreversible_once, ``turn_settled, ``orderedResults_length] "irreversible-once is proved for the tool log (Tools) but not yet wired into the turn"),
-  O "system.no-forbidden-channel" (.partly [``crew_cross_branch_refused, ``inject_sound] "restated over the closed alphabets"),
-  O "system.budget-never-exceeded" (.partly [``agent_left_within_cap, ``turn_left_within_cap] "CallsNeedBudget")
+  O "system.no-forbidden-channel" (.partly [``turnStep_sends, ``crew_cross_branch_refused, ``inject_sound] "the machine addresses only its commissioner or the sender it refused (proved over the closed alphabets); delivery between hosts is the commission and inbox handlers' (a world-level statement is open)"),
+  O "system.budget-never-exceeded" (.proved [``agent_left_within_cap, ``turn_left_within_cap, ``turnCore_calls_need_budget])
 ]
