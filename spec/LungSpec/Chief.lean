@@ -1,4 +1,5 @@
 import LungSpec.Steward
+import LungSpec.InPlace
 /-! # The chief's verbs, as a pure step (decision 0007: the decisions leave the handler)
 
 The chief takes asks into its own record, hands each to a steward, has the result verified, holds a decision for the principal, and
@@ -32,9 +33,9 @@ def stewardOf (n : Nat) : Nat := n * 10 + 1
 def validatorOf (n : Nat) : Nat := n * 10 + 7
 
 def State.modify (s : State) (n : Nat) (f : Item → Item) : State :=
-  { s with items := s.items.map fun it => if it.issue == n then f it else it }
-def State.start (s : State) (n : Nat) (m : Member) : State := { s with running := s.running ++ [(n, m)] }
-def State.finish (s : State) (n : Nat) (m : Member) : State := { s with running := s.running.filter fun x => x != (n, m) }
+  { s with items := modifyBy (·.issue == n) f s.items }
+def State.start (s : State) (n : Nat) (m : Member) : State := { s with running := snoc (n, m) s.running }
+def State.finish (s : State) (n : Nat) (m : Member) : State := { s with running := keepIf (fun x => x != (n, m)) s.running }
 
 /-- The largest hold key in use. A new hold takes the next one, so keys never repeat. -/
 def State.maxKey (s : State) : Nat := s.items.foldl (fun m it => max m (it.task.key.getD 0)) 0
@@ -79,69 +80,76 @@ inductive Act
   | postDecision (n key : Nat)
   | noteClosed (n : Nat)
 
-def verb (s : State) : Verb → State × Reply × List Act
+/-- What a verb returns: the new state, the symbolic reply and the acts to perform. One flat record (one allocation), where a nested
+pair `State × Reply × List Act` was two. -/
+structure Out where
+  state : State
+  reply : Reply
+  acts  : List Act
+
+def verb (s : State) : Verb → Out
   | .take n inLedger intentGiven doneGiven =>
-    if (s.find n).isSome then (s, .alreadyTaken n, [])
-    else if s.maxItems ≤ s.items.length then (s, .refusedCap, [])
-    else if !inLedger then (s, .noSuchAsk n, [])
+    if (s.find n).isSome then ⟨s, .alreadyTaken n, []⟩
+    else if s.maxItems ≤ s.items.length then ⟨s, .refusedCap, []⟩
+    else if !inLedger then ⟨s, .noSuchAsk n, []⟩
     else
       let brief : Brief := { goal := if intentGiven then some 1 else none, doneWhen := if doneGiven then some 1 else none,
                              delivery := some .pullRequest, autonomy := some .editAndCommit }
       match ({ stage := .spawned } : Task).step (.assign brief) with
-      | none => (s, .refusedIncomplete (!intentGiven), [])
-      | some t => ({ s with items := s.items ++ [{ issue := n, task := t }] }, .taken n, [])
+      | none => ⟨s, .refusedIncomplete (!intentGiven), []⟩
+      | some t => ⟨{ s with items := snoc { issue := n, task := t } s.items }, .taken n, []⟩
   | .startSteward n =>
     match s.find n with
-    | none => (s, .notInRecord n, [])
+    | none => ⟨s, .notInRecord n, []⟩
     | some it =>
-      if s.running.any (· == (n, Member.steward)) then (s, .refusedRunning n, [])
+      if s.running.any (· == (n, Member.steward)) then ⟨s, .refusedRunning n, []⟩
       else
         let restart := it.task.stage == .active
-        if it.task.stage ≠ .assigned && !restart then (s, .refusedStage n it.task.stage, [])
-        else if restart && 2 ≤ it.restarts then (s, .refusedRestarts n it.restarts, [])
+        if it.task.stage ≠ .assigned && !restart then ⟨s, .refusedStage n it.task.stage, []⟩
+        else if restart && 2 ≤ it.restarts then ⟨s, .refusedRestarts n it.restarts, []⟩
         else
           match it.task.stage with
           | .assigned =>
             match it.task.step (.activate (stewardOf n)) with
-            | none => (s, .refusedStage n it.task.stage, [])
-            | some t => ((s.modify n fun x => { x with task := t }).start n .steward, .started n (stewardOf n), [.startSteward n])
-          | _ => ((s.modify n fun x => { x with restarts := x.restarts + 1 }).start n .steward, .started n (stewardOf n), [.startSteward n])
+            | none => ⟨s, .refusedStage n it.task.stage, []⟩
+            | some t => ⟨(s.modify n fun x => { x with task := t }).start n .steward, .started n (stewardOf n), [.startSteward n]⟩
+          | _ => ⟨(s.modify n fun x => { x with restarts := x.restarts + 1 }).start n .steward, .started n (stewardOf n), [.startSteward n]⟩
   | .steer n msgGiven =>
     match s.find n with
-    | none => (s, .notInRecord n, [])
+    | none => ⟨s, .notInRecord n, []⟩
     | some it =>
-      if !msgGiven then (s, .needsMessage, [])
-      else if it.task.stage ≠ .active || !(s.running.any (· == (n, Member.steward))) then (s, .refusedNotRunning n it.task.stage, [])
-      else (s, .steerQueued n, [.queueSteer n])
+      if !msgGiven then ⟨s, .needsMessage, []⟩
+      else if it.task.stage ≠ .active || !(s.running.any (· == (n, Member.steward))) then ⟨s, .refusedNotRunning n it.task.stage, []⟩
+      else ⟨s, .steerQueued n, [.queueSteer n]⟩
   | .verify n =>
     match s.find n with
-    | none => (s, .notInRecord n, [])
+    | none => ⟨s, .notInRecord n, []⟩
     | some it =>
-      if it.task.stage ≠ .active || !it.hasReport then (s, .refusedVerify n it.task.stage (!it.hasReport), [])
-      else (s.start n .validator, .validating n, [.startValidator n])
+      if it.task.stage ≠ .active || !it.hasReport then ⟨s, .refusedVerify n it.task.stage (!it.hasReport), []⟩
+      else ⟨s.start n .validator, .validating n, [.startValidator n]⟩
   | .askPrincipal n questionGiven =>
     match s.find n with
-    | none => (s, .notInRecord n, [])
+    | none => ⟨s, .notInRecord n, []⟩
     | some it =>
-      if !questionGiven then (s, .needsQuestion, [])
+      if !questionGiven then ⟨s, .needsQuestion, []⟩
       else
         let k := s.maxKey + 1
         -- an active ask is held (the ladder's `held` stage); a verified (`done`) ask keeps its stage and carries the keyed decision
         let stepped : Option Task := if it.task.stage == .done then some { it.task with key := some k } else it.task.step (.hold k)
         match stepped with
-        | none => (s, .refusedStage n it.task.stage, [])
-        | some t => (s.modify n fun x => { x with task := t }, .held n k, [.postDecision n k])
+        | none => ⟨s, .refusedStage n it.task.stage, []⟩
+        | some t => ⟨s.modify n fun x => { x with task := t }, .held n k, [.postDecision n k]⟩
   | .close n landed =>
     match s.find n with
-    | none => (s, .notInRecord n, [])
+    | none => ⟨s, .notInRecord n, []⟩
     | some it =>
-      if it.task.stage == .done && !landed then (s, .refusedNotLanded n, [])
+      if it.task.stage == .done && !landed then ⟨s, .refusedNotLanded n, []⟩
       else
         match it.task.step (.retire (some .merged)) with
-        | none => (s, .refusedStage n it.task.stage, [])
-        | some t => (s.modify n fun x => { x with task := t }, .closed n, [.noteClosed n])
-  | .list => (s, .listed, [])
-  | .read n => match s.find n with | none => (s, .notInRecord n, []) | some _ => (s, .shown n, [])
+        | none => ⟨s, .refusedStage n it.task.stage, []⟩
+        | some t => ⟨s.modify n fun x => { x with task := t }, .closed n, [.noteClosed n]⟩
+  | .list => ⟨s, .listed, []⟩
+  | .read n => match s.find n with | none => ⟨s, .notInRecord n, []⟩ | some _ => ⟨s, .shown n, []⟩
 
 inductive MemberEv
   | stewardDone (n : Nat) (diedWithoutReport : Bool)
@@ -169,7 +177,7 @@ def resolve (s : State) (n : Nat) : State :=
 
 theorem mem_modify (s : State) (n : Nat) (f : Item → Item) (it' : Item) (h : it' ∈ (s.modify n f).items) :
     ∃ it ∈ s.items, (it.issue ≠ n ∧ it' = it) ∨ (it.issue = n ∧ it' = f it) := by
-  simp only [State.modify, List.mem_map] at h
+  simp only [State.modify, modifyBy_eq, List.mem_map] at h
   obtain ⟨it, hs, rfl⟩ := h
   refine ⟨it, hs, ?_⟩
   by_cases hid : it.issue == n
@@ -177,15 +185,15 @@ theorem mem_modify (s : State) (n : Nat) (f : Item → Item) (it' : Item) (h : i
   · left; exact ⟨by simpa using hid, by simp [hid]⟩
 
 /-- **The record has a cap.** -/
-theorem verb_cap (s : State) (hc : s.items.length ≤ s.maxItems) (v : Verb) : (verb s v).1.items.length ≤ s.maxItems := by
+theorem verb_cap (s : State) (hc : s.items.length ≤ s.maxItems) (v : Verb) : (verb s v).state.items.length ≤ s.maxItems := by
   cases v <;> simp only [verb]
   all_goals repeat' split
-  all_goals simp_all [State.start, State.modify, List.length_map]
+  all_goals simp_all [State.start, State.modify, snoc_eq, modifyBy_eq, List.length_map]
   all_goals omega
 
 /-- **An ask is taken only with an Intent and a Done when.** -/
 theorem take_needs_complete_ask (s : State) (n : Nat) (l i d : Bool) (st : State) (acts : List Act)
-    (h : verb s (.take n l i d) = (st, .taken n, acts)) : i = true ∧ d = true := by
+    (h : verb s (.take n l i d) = ⟨st, .taken n, acts⟩) : i = true ∧ d = true := by
   cases i <;> cases d <;> simp [verb, Task.step, Brief.complete] at h ⊢
   all_goals (repeat' split at h) <;> simp_all
 
@@ -202,7 +210,7 @@ theorem mod_cases (s : State) (n : Nat) (f : Item → Item) (it' : Item) (h : it
 /-- **An ask is closed (retired) only with proof that its work landed.** The `closed` reply happens only for an ask a validator passed
 (done) whose landing was proved, or one already failed; a verified ask whose work is still on a branch is refused. -/
 theorem close_needs_landed (s : State) (n : Nat) (landed : Bool) (st : State) (acts : List Act)
-    (h : verb s (.close n landed) = (st, .closed n, acts)) :
+    (h : verb s (.close n landed) = ⟨st, .closed n, acts⟩) :
     ∃ it ∈ s.items, it.issue = n ∧ (it.task.stage = .failed ∨ (it.task.stage = .done ∧ landed = true)) := by
   simp only [verb] at h
   cases hf : s.find n with
@@ -229,7 +237,7 @@ theorem close_needs_landed (s : State) (n : Nat) (landed : Bool) (st : State) (a
 /-- **A decision's key is fresh.** A hold takes a key larger than any in use, so a resolution can never be taken for another
 question's answer (props 7.3). -/
 theorem hold_key_fresh (s : State) (n : Nat) (q : Bool) (st : State) (k : Nat) (acts : List Act)
-    (h : verb s (.askPrincipal n q) = (st, .held n k, acts)) : k = s.maxKey + 1 := by
+    (h : verb s (.askPrincipal n q) = ⟨st, .held n k, acts⟩) : k = s.maxKey + 1 := by
   simp only [verb] at h
   cases hf : s.find n with
   | none => simp [hf] at h
@@ -242,7 +250,7 @@ theorem hold_key_fresh (s : State) (n : Nat) (q : Bool) (st : State) (k : Nat) (
 /-- **A steward is started again only while it has restarts left.** An active ask whose steward is gone is restarted only if it was
 restarted fewer than twice before, so a steward that keeps dying ends with the principal, not in a loop. -/
 theorem restart_guard (s : State) (n sid : Nat) (st : State) (acts : List Act)
-    (h : verb s (.startSteward n) = (st, .started n sid, acts)) (it : Item) (hf : s.find n = some it) (ha : it.task.stage = .active) :
+    (h : verb s (.startSteward n) = ⟨st, .started n sid, acts⟩) (it : Item) (hf : s.find n = some it) (ha : it.task.stage = .active) :
     it.restarts < 2 := by
   simp only [verb, hf] at h
   repeat' split at h

@@ -1,4 +1,5 @@
 import LungSpec.Delegation
+import LungSpec.InPlace
 /-! # The steward's verbs, as a pure step (decision 0007: the decisions leave the handler)
 
 `impl/Lung/Fleet.lean` used to decide, inside I/O code, what each verb does: whether a task may be assigned, validated, reworked, steered,
@@ -69,10 +70,10 @@ inductive Act
   deriving DecidableEq
 
 def State.modify (s : State) (id : Nat) (f : Slot → Slot) : State :=
-  { s with slots := s.slots.map fun sl => if sl.id == id then f sl else sl }
+  { s with slots := modifyBy (·.id == id) f s.slots }
 
-def State.start (s : State) (id : Nat) (m : Member) : State := { s with running := s.running ++ [(id, m)] }
-def State.finish (s : State) (id : Nat) (m : Member) : State := { s with running := s.running.filter fun x => x != (id, m) }
+def State.start (s : State) (id : Nat) (m : Member) : State := { s with running := snoc (id, m) s.running }
+def State.finish (s : State) (id : Nat) (m : Member) : State := { s with running := keepIf (fun x => x != (id, m)) s.running }
 
 /-- A new task: the brief is checked by the ladder, the slot is activated with its author. -/
 def delegateSlot (id : Nat) (b : Brief) : Option Slot :=
@@ -80,50 +81,57 @@ def delegateSlot (id : Nat) (b : Brief) : Option Slot :=
   | none => none
   | some t1 => (t1.step (.activate (authorOf id))).map fun t2 => { id, task := t2 }
 
+/-- What a verb returns: the new state, the symbolic reply and the acts to perform. One flat record (one allocation), where a nested
+pair `State × Reply × List Act` was two. -/
+structure Out where
+  state : State
+  reply : Reply
+  acts  : List Act
+
 /-- One verb. The state changes only through the ladder; the acts say what the world must do. -/
-def verb (s : State) : Verb → State × Reply × List Act
+def verb (s : State) : Verb → Out
   | .delegate b =>
     let id := s.slots.length + 1
-    if s.maxTasks < id then (s, .refusedCap, [])
+    if s.maxTasks < id then ⟨s, .refusedCap, []⟩
     else match delegateSlot id b with
-      | none => (s, .refusedBrief, [])
-      | some sl => ({ s with slots := s.slots ++ [sl] }.start id .crew, .assigned id (authorOf id), [.startCrew id])
+      | none => ⟨s, .refusedBrief, []⟩
+      | some sl => ⟨{ s with slots := snoc sl s.slots }.start id .crew, .assigned id (authorOf id), [.startCrew id]⟩
   | .validate id =>
     match s.find id with
-    | none => (s, .noSuchTask id, [])
+    | none => ⟨s, .noSuchTask id, []⟩
     | some sl =>
-      if sl.task.stage ≠ .active then (s, .refusedStage id sl.task.stage, [])
-      else if !sl.crewDone then (s, .refusedNotFinished id, [])
-      else (s.start id .validator, .validating id (validatorOf id) (authorOf id), [.startValidator id])
+      if sl.task.stage ≠ .active then ⟨s, .refusedStage id sl.task.stage, []⟩
+      else if !sl.crewDone then ⟨s, .refusedNotFinished id, []⟩
+      else ⟨s.start id .validator, .validating id (validatorOf id) (authorOf id), [.startValidator id]⟩
   | .rework id =>
     match s.find id with
-    | none => (s, .noSuchTask id, [])
+    | none => ⟨s, .noSuchTask id, []⟩
     | some sl =>
-      if sl.task.stage ≠ .active then (s, .refusedStage id sl.task.stage, [])
-      else ((s.modify id fun x => { x with crewDone := false }).start id .crew, .reworking id, [.startCrew id])
+      if sl.task.stage ≠ .active then ⟨s, .refusedStage id sl.task.stage, []⟩
+      else ⟨(s.modify id fun x => { x with crewDone := false }).start id .crew, .reworking id, [.startCrew id]⟩
   | .steer id given =>
     match s.find id with
-    | none => (s, .noSuchTask id, [])
+    | none => ⟨s, .noSuchTask id, []⟩
     | some sl =>
-      if sl.task.stage ≠ .active || !(s.running.any (· == (id, Member.crew))) then (s, .refusedNotRunning id, [])
-      else if !given then (s, .refusedBrief, [])
-      else (s, .steerQueued id, [.queueSteer id])
+      if sl.task.stage ≠ .active || !(s.running.any (· == (id, Member.crew))) then ⟨s, .refusedNotRunning id, []⟩
+      else if !given then ⟨s, .refusedBrief, []⟩
+      else ⟨s, .steerQueued id, [.queueSteer id]⟩
   | .land id authorised =>
     match s.find id with
-    | none => (s, .noSuchTask id, [])
+    | none => ⟨s, .noSuchTask id, []⟩
     | some sl =>
-      if sl.task.stage ≠ .done then (s, .refusedStage id sl.task.stage, [])
-      else if !authorised then (s, .refusedAuthority id, [])
-      else (s.start id .land, .landing id, [.startLand id])
+      if sl.task.stage ≠ .done then ⟨s, .refusedStage id sl.task.stage, []⟩
+      else if !authorised then ⟨s, .refusedAuthority id, []⟩
+      else ⟨s.start id .land, .landing id, [.startLand id]⟩
   | .stop id =>
     match s.find id with
-    | none => (s, .noSuchTask id, [])
+    | none => ⟨s, .noSuchTask id, []⟩
     | some sl =>
       match sl.task.step .fail with
-      | none => (s, .refusedStage id sl.task.stage, [])
-      | some t' => ((s.modify id fun x => { x with task := t' }), .stopped id, [.kill id])
-  | .list => (s, .listed, [])
-  | .read id => match s.find id with | none => (s, .noSuchTask id, []) | some _ => (s, .shown id, [])
+      | none => ⟨s, .refusedStage id sl.task.stage, []⟩
+      | some t' => ⟨(s.modify id fun x => { x with task := t' }), .stopped id, [.kill id]⟩
+  | .list => ⟨s, .listed, []⟩
+  | .read id => match s.find id with | none => ⟨s, .noSuchTask id, []⟩ | some _ => ⟨s, .shown id, []⟩
 
 /-- What a member's run ended with. -/
 inductive MemberEv
@@ -148,15 +156,15 @@ def memberDone (s : State) : MemberEv → State
 /-! ## The delegation rules, of the code that runs -/
 
 /-- **The cap holds.** A steward never holds more tasks than its cap. -/
-theorem verb_cap (s : State) (hc : s.slots.length ≤ s.maxTasks) (v : Verb) : (verb s v).1.slots.length ≤ s.maxTasks := by
+theorem verb_cap (s : State) (hc : s.slots.length ≤ s.maxTasks) (v : Verb) : (verb s v).state.slots.length ≤ s.maxTasks := by
   cases v <;> simp only [verb]
   all_goals repeat' split
-  all_goals simp_all [State.start, State.modify, List.length_map]
+  all_goals simp_all [State.start, State.modify, snoc_eq, modifyBy_eq, List.length_map]
   all_goals omega
 
 /-- **A task is assigned only with a complete brief.** -/
 theorem delegate_needs_complete_brief (s : State) (b : Brief) (id author : Nat) (st : State) (acts : List Act)
-    (h : verb s (.delegate b) = (st, .assigned id author, acts)) : b.complete = true := by
+    (h : verb s (.delegate b) = ⟨st, .assigned id author, acts⟩) : b.complete = true := by
   simp only [verb] at h
   split at h
   · simp at h
@@ -175,7 +183,7 @@ theorem validator_not_author (id : Nat) : validatorOf id ≠ authorOf id := by
 /-- **Landing needs the principal's authority, and a done task.** The act to land is only ever produced for a task a validator
 passed, and only when authority was given. -/
 theorem land_needs_authority (s : State) (id : Nat) (auth : Bool) (st : State) (r : Reply) (acts : List Act)
-    (h : verb s (.land id auth) = (st, r, acts)) (hl : Act.startLand id ∈ acts) :
+    (h : verb s (.land id auth) = ⟨st, r, acts⟩) (hl : Act.startLand id ∈ acts) :
     auth = true ∧ ∃ sl, s.find id = some sl ∧ sl.task.stage = .done := by
   simp only [verb] at h
   cases hf : s.find id with
@@ -192,7 +200,7 @@ theorem land_needs_authority (s : State) (id : Nat) (auth : Bool) (st : State) (
 
 theorem mem_modify (s : State) (id : Nat) (f : Slot → Slot) (sl' : Slot) (h : sl' ∈ (s.modify id f).slots) :
     ∃ sl ∈ s.slots, sl' = (if sl.id == id then f sl else sl) := by
-  simp only [State.modify, List.mem_map] at h
+  simp only [State.modify, modifyBy_eq, List.mem_map] at h
   obtain ⟨sl, hs, rfl⟩ := h
   exact ⟨sl, hs, rfl⟩
 
@@ -209,7 +217,7 @@ theorem delegateSlot_active (id : Nat) (b : Brief) (sl : Slot) (h : delegateSlot
 
 /-- **A verb never marks a task done or retired.** A slot is done (retired) after a verb only if it was before: no verb is a back door
 past the validator or the landing. -/
-theorem verb_never_done (s : State) (v : Verb) (sl' : Slot) (hs : sl' ∈ (verb s v).1.slots)
+theorem verb_never_done (s : State) (v : Verb) (sl' : Slot) (hs : sl' ∈ (verb s v).state.slots)
     (S : Stage) (hS : S = .done ∨ S = .retired) (hst : sl'.task.stage = S) :
     ∃ sl ∈ s.slots, sl.id = sl'.id ∧ sl.task.stage = S := by
   have keep : sl' ∈ s.slots → ∃ sl ∈ s.slots, sl.id = sl'.id ∧ sl.task.stage = S := fun h => ⟨sl', h, rfl, hst⟩
@@ -221,7 +229,7 @@ theorem verb_never_done (s : State) (v : Verb) (sl' : Slot) (hs : sl' ∈ (verb 
     · cases hd : delegateSlot (s.slots.length + 1) b with
       | none => simp only [hd] at hs; exact keep hs
       | some sl =>
-        simp only [hd, State.start, List.mem_append, List.mem_singleton] at hs
+        simp only [hd, State.start, snoc_eq, List.mem_append, List.mem_singleton] at hs
         rcases hs with hs | rfl
         · exact keep hs
         · have := delegateSlot_active _ _ _ hd
