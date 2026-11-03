@@ -39,9 +39,9 @@ Until a remote exists, `main` is local: land by fast-forward only after Tier 1 p
 - New behavior behind a feature flag defaulting off. Branch by abstraction; expand-and-contract for any schema/interface change.
 
 ## Verification gates (VBMA replaces tests with proofs)
-- **Tier 1 (pre-land, <60s):** `lake build` incremental (.olean), zero warnings, spec-lock + axiom scan.
-- **Tier 2 (post-merge, <5m):** `leanchecker --fresh`, FBIP linearity / C-IR diff, symbol gate
-  (no `lean_panic`/`malloc` in hot path), then hardware telemetry (`perf`) on bare-metal.
+- **Tier 1 (pre-land, ~2.5 min):** `lake build` incremental (.olean), zero warnings, spec-lock + axiom scan, and every quick ratchet: symbol gate
+  (no unbounded libc symbol), generated-C gate, closure gate incl. handler mass, ledger gate.
+- **Tier 2 (post-merge, <5m):** the slow checks only: `leanchecker --fresh`, axiom gate, nanoda, then hardware telemetry (`perf`) on bare-metal.
 - No ASan/TSan/soak tests: proofs replace them. Tier 2 failure on main → auto-revert, then fix in a worktree.
 
 ## The spec lock (most important rule)
