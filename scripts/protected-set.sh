@@ -12,7 +12,7 @@ mb=$(git merge-base "$base" "$head") || { echo "protected-set: no merge base for
 if [ -n "${PROTECTED_PATHS_FILE:-}" ]; then list=$(cat "$PROTECTED_PATHS_FILE")
 elif list=$(git show "$base:scripts/protected-paths.txt" 2>/dev/null); then :
 else list=$(cat "$here/protected-paths.txt"); fi
-entries=(); while IFS= read -r l; do l=${l%%#*}; l=${l//[[:space:]]/}; [ -n "$l" ] && entries+=("$l"); done <<<"$list"
+entries=(); while IFS= read -r l; do l=${l%%#*}; l=${l//[[:space:]]/}; l=${l#\?}; [ -n "$l" ] && entries+=("$l"); done <<<"$list"
 [ "${#entries[@]}" -gt 0 ] || { echo "protected-set: the protected list is empty (refusing to pass everything)" >&2; exit 2; }
 hit=0
 while IFS= read -r -d '' p; do

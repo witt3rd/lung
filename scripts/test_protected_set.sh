@@ -9,12 +9,13 @@ fail() { echo "tier1: protected-set: $*" >&2; exit 1; }
 # the owner's classes: each must be listed (dropping one from the list fails here)
 required="spec/x substrate/x scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/AxiomGate.lean scripts/cgate.py scripts/closure-handlers.txt scripts/cgate-baseline.txt
 scripts/closure-baseline.txt scripts/ledger-baseline.txt scripts/tier1.sh scripts/tier2.sh lakefile.lean scripts/githooks/pre-commit AGENTS.md CODEOWNERS
-.github/workflows/ci.yml .config/wt.toml lean-toolchain scripts/protected-paths.txt scripts/protected-set.sh"
+.github/workflows/ci.yml .config/wt.toml lean-toolchain scripts/fbip.py scripts/fbip-baseline.txt scripts/wt mise.toml scripts/protected-paths.txt scripts/protected-set.sh"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-entries=(); while IFS= read -r l; do l=${l%%#*}; l=${l//[[:space:]]/}; [ -n "$l" ] && entries+=("$l"); done < "$list"
-paths=(); for e in "${entries[@]}"; do case $e in */) paths+=("${e}fixture.txt");; *) paths+=("$e");; esac; done
+entries=(); while IFS= read -r l; do l=${l%%#*}; l=${l//[[:space:]]/}; [ -n "$l" ] && entries+=("$l"); done < "$list"   # entries keep a leading "?" (may not exist yet)
+clean_entries=(); for e in "${entries[@]}"; do clean_entries+=("${e#\?}"); done
+paths=(); for e in "${clean_entries[@]}"; do case $e in */) paths+=("${e}fixture.txt");; *) paths+=("$e");; esac; done
 # every entry names something that exists in this repository (a typo is a silent hole)
-for e in "${entries[@]}"; do [ -n "$(git ls-files -- "$e" | head -1)" ] || [ -n "$(git ls-files --others --exclude-standard -- "$e" | head -1)" ] || fail "entry '$e' matches no file"; done
+for e in "${entries[@]}"; do case $e in \?*) continue;; esac; [ -n "$(git ls-files -- "$e" | head -1)" ] || [ -n "$(git ls-files --others --exclude-standard -- "$e" | head -1)" ] || fail "entry '$e' matches no file"; done
 git init -q -b main "$T/r"; cd "$T/r"; git config user.email t@t; git config user.name t; git config core.hooksPath /dev/null
 mkdir docs scripts; echo doc > docs/a.md; cp "$list" scripts/protected-paths.txt
 for p in "${paths[@]}"; do mkdir -p "$(dirname "$p")"; [ -e "$p" ] || echo base > "$p"; done
@@ -36,7 +37,7 @@ for p in "${paths[@]}"; do
   git mv "$p" "docs/moved-$n"; check "rename out of $p" "$p"
   echo added > "docs/in-$n"; check "docs only after $n" pass
   # adding a new file under a protected directory (a rename into the set)
-  case "${entries[$((n-1))]}" in */) git mv docs/a.md "${entries[$((n-1))]}renamed-in"; check "rename into ${entries[$((n-1))]}" "${entries[$((n-1))]}renamed-in";; esac
+  case "${clean_entries[$((n-1))]}" in */) git mv docs/a.md "${clean_entries[$((n-1))]}renamed-in"; check "rename into ${clean_entries[$((n-1))]}" "${clean_entries[$((n-1))]}renamed-in";; esac
 done
 # loosening the list does not help: the list as of the base judges the change, and the list's own edit is reported
 grep -v '^lakefile.lean$' scripts/protected-paths.txt > l.tmp && mv l.tmp scripts/protected-paths.txt; echo x >> lakefile.lean

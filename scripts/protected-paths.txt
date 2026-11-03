@@ -1,6 +1,7 @@
 # The protected set (the single list scripts/protected-set.sh reads). A change that touches any entry waits for the owner: an agent can pass
 # a gate by raising a ratchet baseline or loosening a script, so the gates, their baselines and the governance surface are not agent-mergeable.
 # One entry per line. A trailing "/" is a directory (everything under it); anything else is exactly one path. "#" starts a comment.
+# A leading "?" marks a path that is protected but may not exist in every tree yet (it arrives with another PR); drop the "?" once it has landed.
 # This file and the gate that reads it are listed below: weakening the list is itself a protected change.
 spec/
 substrate/
@@ -24,6 +25,10 @@ scripts/closure-refined.txt
 scripts/closure-handlers.txt
 scripts/ledger-baseline.txt
 scripts/symbols.deny
+?scripts/fbip.py
+?scripts/fbip-baseline.txt
+scripts/wt
+mise.toml
 scripts/protected-paths.txt
 scripts/protected-set.sh
 scripts/test_protected_set.sh
