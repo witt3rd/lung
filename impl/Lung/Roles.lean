@@ -91,10 +91,10 @@ def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) : IO (O
   let rounds ← natEnv "LUNG_VERIFY_ROUNDS" (if members.isSome then 6 else 5)
   pure (some { members, pattern, verify, requireChange, workdir := work }, rounds)
 
-def inboxFor (setup : Setup) (jpath : String) : IO (Option Lung.InboxPort.Backend) := do
+def inboxFor (_setup : Setup) (jpath : String) : IO (Option Lung.InboxPort.Backend) := do
   match ← IO.getEnv "LUNG_INBOX" with
   | some d => pure (some (Lung.InboxPort.dirBackend d))
-  | none => pure (if setup.roleInbox then some (Lung.InboxPort.dirBackend (jpath ++ ".inbox")) else none)
+  | none => pure (some (Lung.InboxPort.dirBackend (jpath ++ ".inbox")))      -- every agent has an inbox: it is how it is steered and stopped
 
 def printMetrics (env : Lung.Interp.Env) : IO Unit := do
   let x ← env.stats.get

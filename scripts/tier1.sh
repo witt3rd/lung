@@ -58,6 +58,7 @@ scripts/test_core_recover.sh
 scripts/test_core_steer.sh
 scripts/test_core_gate.sh
 scripts/test_core_chief.sh
+scripts/test_host.sh
 scripts/test_core_steward.sh
 scripts/test_githook.sh
 scripts/test_cli.sh

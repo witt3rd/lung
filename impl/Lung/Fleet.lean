@@ -107,6 +107,7 @@ structure Fleet where
   seen    : IO.Ref (List String)    -- verb calls so far, for the repeat guard
   recs    : IO.Ref (Array Rec)
   sp      : Members.Spawner         -- the members' processes (one handler, one suite)
+  startup : IO.Ref (Array String)    -- tasks the record shows in flight that this fresh process has no member for
   record  : String → IO Unit        -- a task record, written to the agent's own journal (signed, fenced, replayed)
 
 def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Nat) (record : String → IO Unit)
@@ -117,7 +118,10 @@ def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Na
   for l in past do
     if let .ok j := Json.parse l then
       if let some r := Rec.ofJson j then recs := (recs.filter (·.id != r.id)).push r
-  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs, sp := ← Members.processSpawner, record }
+  -- reconcile the record with the world: this process has started no crew, so a task in flight in the record is an orphan
+  let orphans := (recs.filter fun r => r.stage == .assigned || r.stage == .active || r.stage == .stalled).map fun r =>
+    s!"[recovered: task #{r.id} is {stageToString r.stage} in your record, but no crew process of it is running (the one that ran it has stopped). Look at it with read_task {r.id}, then rework_task it or stop_task it.]"
+  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs, sp := ← Members.processSpawner, startup := ← IO.mkRef orphans, record }
 
 def Fleet.save (f : Fleet) (r : Rec) : IO Unit := do
   f.recs.modify fun a => (a.filter (·.id != r.id)).push r
@@ -217,7 +221,8 @@ def Fleet.report (f : Fleet) (d : Members.Done) : IO String :=
 def Fleet.poll (f : Fleet) : IO (Array String) := do
   let mut msgs := #[]
   for d in ← f.sp.poll do msgs := msgs.push (← f.report d)
-  pure msgs
+  let orphans ← f.startup.modifyGet fun a => (a, #[])
+  pure (orphans ++ msgs)
 
 def Fleet.pending (f : Fleet) : IO Nat := do pure (← f.sp.running).size
 

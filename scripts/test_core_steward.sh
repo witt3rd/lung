@@ -47,4 +47,20 @@ LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet2" LUNG_REPO="$T/repo" LUNG_PROJECT=1 
 grep -q "\[fleet\] rework_task -> \[task 1 sent back to its crew coder" "$T/out" || fail "rework_task did not send the task back"
 grep -q "\[fleet\] stop_task -> \[task 1 stopped and recorded as failed" "$T/out" || fail "stop_task did not stop the task"
 grep -q "task 1 (failed)" "$T/out" || fail "read_task did not show the stopped task as failed"
+# C: a steward process dies with a task in flight; a fresh one reconciles its record with the world and is told the task is an orphan
+kill $srv 2>/dev/null || true; rm -rf "$T/fleet3"; mkdir -p "$T/fleet3"
+printf '#!/usr/bin/env bash\nexec sleep 6\n' > "$T/slowcrew"; chmod +x "$T/slowcrew"
+port=$((30900 + RANDOM % 300))
+R3='{"delay_ms":500,"replies":[{"tool_calls":[{"name":"delegate","arguments":{"goal":"Slow","done_when":"done","delivery":"branch","autonomy":"edit"}}]},"working"]}'
+MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "$R3" & srv=$!
+sleep 1
+envC() { env LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet3" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=3 LUNG_CREW_CMD="$T/slowcrew" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 "$@"; }
+envC LUNG_JOURNAL="$T/j3" timeout 4 .lake/build/bin/lung-agent "Go slow." > "$T/out" 2>&1 || true
+grep -q "task 1 assigned" "$T/out" || fail "C: the first process did not start the task"
+kill $srv 2>/dev/null || true; sleep 1
+R4='{"delay_ms":300,"replies":[{"tool_calls":[{"name":"stop_task","arguments":{"task":1}}]},"stopped it"]}'
+MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "$R4" & srv=$!
+sleep 1
+envC LUNG_JOURNAL="$T/j4" timeout 60 .lake/build/bin/lung-agent "Carry on." > "$T/out" 2>&1 || true
+grep -q "\[recovered: task #1 is " "$T/j4" || fail "C: the fresh process was not told the task in its record is an orphan"
 echo "core steward: the fleet verbs run as tools of the same machine; members' reports arrive through the inbox; landing is refused without authority: ok"

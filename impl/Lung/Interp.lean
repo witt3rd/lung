@@ -58,12 +58,13 @@ def poll (e : Env) : IO (List (SEvent × Option String)) := do
   let seen ← e.seen.get
   for it in items do
     if seen.contains it.id then ib.ack it.id        -- recorded before a crash took the acknowledgement
-  let fresh := intake seen (items.toList.map fun it => ⟨it.id, 1, .owner⟩)
+  -- an item whose id starts with `stop-` asks the agent to stop (the instance index's `stop` writes one); the machine takes it as a cancel
+  let fresh := intake seen (items.toList.map fun it => ⟨it.id, 1, .owner, if it.id.startsWith "stop-" then .stop else .steer⟩)
   let mut out : List (SEvent × Option String) := []
   for m in fresh do
     let some it := items.find? (·.id == m.id) | continue
-    let text ← excerpt e s!"[steer from your parent: {it.text}]"
-    IO.eprintln s!"[steer] {it.id}: {it.text.take 100}"
+    let text ← excerpt e (if m.kind == .stop then s!"[stop requested: {it.text}]" else s!"[steer from your parent: {it.text}]")
+    IO.eprintln s!"[{if m.kind == .stop then "stop" else "steer"}] {it.id}: {it.text.take 100}"
     match ← put e text with
     | .ref h n => out := out ++ [(inboxEvent e.lim.admitCap m h n, some m.id)]
     | .failure _ => pure ()

@@ -26,3 +26,4 @@ Lung.Env interpreter-env scripts/test_core.sh
 Lung.Interp interpreter scripts/test_core_recover.sh+scripts/test_core_steer.sh+scripts/test_core_gate.sh+scripts/test_core.sh needs=LUNG_CRASH_AFTER,steer1,refused,tool_calls
 Lung.Roles roles scripts/test_core_chief.sh+scripts/test_core_steward.sh+scripts/test_instructions.sh needs=LUNG_ROLE=chief,LUNG_ROLE=steward,AGENTS.md
 Lung.CoreMain cli scripts/test_cli.sh+scripts/test_models.sh+scripts/test_limits.sh+scripts/test_journal_sig.sh+scripts/test_core_recover.sh needs=grant,auth,models,limits,verify-journal,--recover,resolve
+Lung.Instances instance-index lung-check(scripts/tier1.sh)+scripts/test_host.sh

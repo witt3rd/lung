@@ -279,3 +279,7 @@ replace, because it *is* the proof.
   of a `queue.journal` in the member's state directory (the same chained, signed, fenced journal as a run's: one live writer, tamper-evident, kept
   across runs), and the table is the fold of those records (the last one for an id wins). Redaction applies at the door. A run's own journal is
   unchanged. Not yet: the fold as a proved function, and the member logs (`steward-N.log`) as journal records.
+- **The host layer, first pieces** (`Instances.lean`, `InboxIntake.ItemKind`): an instance index (`$LUNG_HOME/instances`) with liveness read from the journal's lock (a stopped
+  or crashed instance stays listed); `lung-agent ls`, `stop` and `watch`; a stop request is an inbox item the machine takes as a cancel (`stop_item_is_cancel`),
+  journaled with its id and reason; every agent has an inbox; a fresh steward or chief is told of tasks and asks left in flight by a process that stopped
+  (reconcile). Not yet: stop authority, the instance index as input to reconcile, away state, an event stream.

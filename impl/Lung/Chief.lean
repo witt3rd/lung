@@ -54,6 +54,7 @@ structure Chief where
   maxItems : Nat
   items   : IO.Ref (Array Item)
   sp      : Members.Spawner
+  startup : IO.Ref (Array String)    -- what the record says that this fresh process cannot see: asks left in flight by an earlier one
   record  : String → IO Unit        -- an item record, written to the agent's own journal (signed, fenced, replayed)
   seen    : IO.Ref (List String)
 
@@ -65,7 +66,10 @@ def Chief.open (dir repo : System.FilePath) (project maxItems : Nat) (ledger : L
   for l in past do
     if let .ok j := Json.parse l then
       if let some i := Item.ofJson j then items := (items.filter (·.issue != i.issue)).push i
-  pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, sp := ← Members.processSpawner, seen := ← IO.mkRef [], record }
+  -- reconcile the record with the world: this process has started no steward, so an ask in flight in the record is an orphan
+  let orphans := items.filter (fun i => i.stage == .assigned || i.stage == .active || i.stage == .stalled) |>.map fun i =>
+    s!"[recovered: ask #{i.issue} ({i.title}) is {Fleet.stageToString i.stage} in your record, but no steward of it is running (the process that ran it has stopped). Restart it with start_steward {i.issue}, or ask the principal.]"
+  pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, sp := ← Members.processSpawner, seen := ← IO.mkRef [], startup := ← IO.mkRef orphans, record }
 
 def Chief.save (c : Chief) (i : Item) : IO Unit := do
   c.items.modify fun a => (a.filter (·.issue != i.issue)).push i
@@ -159,7 +163,8 @@ def Chief.report (c : Chief) (d : Members.Done) : IO String :=
 def Chief.poll (c : Chief) : IO (Array String) := do
   let mut msgs := #[]
   for d in ← c.sp.poll do msgs := msgs.push (← c.report d)
-  pure (msgs ++ (← c.resolutions))
+  let orphans ← c.startup.modifyGet fun a => (a, #[])
+  pure (orphans ++ msgs ++ (← c.resolutions))
 
 def Chief.awaitAll (c : Chief) : IO (Array String) := do
   let mut msgs := #[]

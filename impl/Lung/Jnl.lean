@@ -155,6 +155,15 @@ def fileLogFenced (path : String) : IO LogBackend := do
     release := do held.set none
     reset := do IO.FS.writeFile path "" }
 
+/-- Is a writer alive on this journal? It is when its `flock` is held; a crashed or finished writer has let go (the OS releases it). Reads only. -/
+def writerLive (path : String) : IO Bool := do
+  unless ← System.FilePath.pathExists (path ++ ".lock") do return false
+  let h ← IO.FS.Handle.mk (path ++ ".lock") .append
+  if ← h.tryLock (exclusive := true) then
+    h.unlock
+    return false
+  return true
+
 /-! ## The chained journal: the head binds the prefix; opening verifies it -/
 
 structure Journal where

@@ -11,10 +11,16 @@ next turn boundary, from anyone else as a follow-up, from an observer it starts 
 namespace LungSpec.System
 open LungSpec
 
+/-- What an inbox item asks: to be read (a steer), or the agent to stop (rung-fleet `stop-records-why`). -/
+inductive ItemKind where
+  | steer | stop
+  deriving DecidableEq
+
 structure InboxItem where
   id      : String      -- the sender's correlation id, stable across retries
   sender  : ActorId
   channel : Channel
+  kind    : ItemKind := .steer
 
 /-- The items to accept now: those whose id is neither already recorded nor repeated earlier in the same listing, in order. -/
 def intake : List String → List InboxItem → List InboxItem
@@ -122,9 +128,16 @@ theorem intake_idempotent (items : List InboxItem) : ∀ (seen : List String),
       rw [intake_congr is _ ((intake (a.id :: seen) is).map (·.id) ++ (a.id :: seen)) (by intro x; simp only [List.mem_append, List.mem_map, List.mem_cons]; grind)]
       exact ih (a.id :: seen)
 
-/-- An admitted item becomes the machine's input event on its own channel. -/
+/-- An admitted item becomes the machine's input event on its own channel; a stop request becomes a cancel. -/
 def inboxEvent (cap : Nat) (it : InboxItem) (handle size : Nat) : SEvent :=
-  .deliver it.channel ⟨it.sender, resultPayload cap handle size⟩
+  match it.kind with
+  | .steer => .deliver it.channel ⟨it.sender, resultPayload cap handle size⟩
+  | .stop => .cancel
+
+/-- **A stop request is a cancel**, journaled with the id of the item that asked (`hostStep_record_first`), its reason stored out of line; and a cancel
+starts nothing (`cancel_starts_nothing`), so the agent ends as interrupted. -/
+theorem stop_item_is_cancel (cap : Nat) (it : InboxItem) (h n : Nat) (hk : it.kind = .stop) : inboxEvent cap it h n = .cancel := by
+  simp [inboxEvent, hk]
 
 /-! ## What the machine does with it -/
 

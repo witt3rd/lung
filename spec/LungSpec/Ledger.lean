@@ -60,8 +60,8 @@ def ledger : List Obligation := [
   O "a-steer-is-an-inbox-item" (.proved [``pending_kept, ``steer_buffers, ``followup_buffers, ``intake_complete, ``intake_idempotent, ``hostStep_fresh_first]),
   O "system.steer-exactly-once" (.proved [``intake_idempotent, ``intake_fresh, ``intake_nodup, ``intake_complete, ``intake_sublist]),
   O "read-and-list-never-write" (.proved [``LungSpec.Steward.verb_list_pure, ``LungSpec.Steward.verb_read_pure, ``LungSpec.Chief.verb_list_pure, ``LungSpec.Chief.verb_read_pure]),
-  O "a-read-only-role-watches-the-fleet" (.open_ "instance index and event stream (addendum A.2)"),
-  O "stop-records-why" (.open_ "stop authority in the Host layer (addendum A.1)"),
+  O "a-read-only-role-watches-the-fleet" (.partly [``Steward.verb_list_pure] "`lung-agent ls` (instances and their state from the OS lock) and `watch` (a journal read without the writer's lock) never write; a handler with a recorded suite and a test, not a theorem; no event stream or read-only role profile yet"),
+  O "stop-records-why" (.partly [``stop_item_is_cancel, ``hostStep_record_first, ``agent_cancel_starts_nothing] "a stop request is an inbox item the machine takes as a cancel, journaled with the item's id, its reason stored beside it; stop is refused for an instance that is not running; the stop authority (who may stop whom) is not yet checked"),
   O "an-observer-cannot-prompt" (.proved [``agent_observer_cannot_prompt]),
   O "remote-uses-the-same-verbs" (.limit "placement is not a guarantee (addendum A.9)"),
   -- 6 authority and policy
@@ -76,7 +76,7 @@ def ledger : List Obligation := [
   O "a-decision-is-a-held-item" (.proved [``hold_then_resolve, ``wrong_key_keeps_hold, ``hold_key_fresh]),
   -- 8 supervision
   O "recovery-from-the-record" (.partly [``replay_good, ``settle_good, ``recover_idempotent, ``recover_eq] "obligations, holds and the away state are not in the journal model"),
-  O "supervision-reconciles-from-disk" (.open_ "reconcile with the instance index (addendum A.1)"),
+  O "supervision-reconciles-from-disk" (.partly [] "a fresh steward or chief reads its queue journal and is told which tasks or asks were left in flight by a process that has stopped (tested for the steward; the chief shares the code); it does not yet reconcile against the instance index"),
   O "an-obligation-closes-by-a-record" (.partly [``LungSpec.Chief.verb_keeps_held, ``LungSpec.Chief.memberDone_keeps_hold, ``hold_then_resolve, ``wrong_key_keeps_hold] "proved for the chief's keyed holds (the obligation that matters most): no verb and no member result releases one; only `resolve`, the principal's durable answer, does; a promised reply and a queued item are not yet obligations in the state"),
   O "away-state-is-a-record-fact" (.open_ "away state as a journal fact (addendum A.7)"),
   O "escalation-goes-up-one-level" (.proved [``turnStep_sends, ``sends_only_to_parent_or_sender, ``crew_chief_refused, ``crew_cross_branch_refused]),

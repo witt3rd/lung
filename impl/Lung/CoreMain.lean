@@ -4,6 +4,7 @@ import Lung.Instructions
 import Lung.Jnl
 import Lung.Roles
 import Lung.CopilotNet
+import Lung.Instances
 /-! `lung-agent`: the interpreter over the proved machine, as an executable (decision 0007). One agent core; a role is a profile: a
 list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `steward`, or a solo coder). The machine is the same
 for all of them. Journal, recovery, steering, the finish gate: all in the machine. This file is the command line: the subcommands and the run. -/
@@ -59,6 +60,27 @@ def main (args : List String) : IO UInt32 := do
     match ← Lung.Sign.verify path Lung.genesis heads with
     | .unsigned => IO.println s!"{path}: chain ok ({entries.size} records), UNSIGNED"; return 3
     | .signed i tail => IO.println s!"{path}: chain ok ({entries.size} records), signature ok at record {i}{if tail > 0 then s!" ({tail} unsigned after)" else ""}"; return 0
+  if args.head? == some "ls" then
+    for (i, live) in ← Lung.Instances.list (← Lung.Instances.home) do
+      IO.println s!"{i.id}\t{if live then "running" else "stopped"}\t{i.journal}"
+    return 0
+  if args.head? == some "stop" then
+    match args with
+    | _ :: id :: why =>
+      match ← Lung.Instances.stop (← Lung.Instances.home) id (" ".intercalate why) with
+      | .ok _ => IO.println s!"stop requested for {id}"; return 0
+      | .error m => IO.eprintln m; return 1
+    | _ => IO.eprintln "usage: lung-agent stop INSTANCE [reason]"; return 2
+  if args.head? == some "watch" then
+    -- a read-only view of a journal (no lock, never written), by instance id or path
+    let arg := args.getD 1 "lung-agent.journal"
+    let path := match (← Lung.Instances.list (← Lung.Instances.home)).find? (·.1.id == arg) with | some (i, _) => i.journal | none => arg
+    let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+    let from_ := (args.getD 2 "0").toNat!
+    for h : i in [from_:entries.size] do
+      let line := (Lung.Jnl.Entry.toJson entries[i]).compress
+      IO.println s!"{i}\t{line.take 200}"
+    return 0
   if args.head? == some "auth" then
     let prof := (← IO.getEnv "LUNG_PROFILE").getD "default"
     match args.getD 1 "" with
@@ -96,6 +118,7 @@ def main (args : List String) : IO UInt32 := do
   let setup ← setupFor lim
   let crashN ← crashAfter
   let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN
+  let _ ← Lung.Instances.register (← Lung.Instances.home) (← Lung.Models.thisKind).name jpath (jpath ++ ".inbox")
   let _ ← Lung.Interp.put env setup.sysText           -- handle 0, the stable prefix
   let t0 : Turn := { agent := agentInit p }
   let first ← Lung.Interp.put env prompt
