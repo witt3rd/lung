@@ -1,0 +1,31 @@
+# The protected set (the single list scripts/protected-set.sh reads). A change that touches any entry waits for the owner: an agent can pass
+# a gate by raising a ratchet baseline or loosening a script, so the gates, their baselines and the governance surface are not agent-mergeable.
+# One entry per line. A trailing "/" is a directory (everything under it); anything else is exactly one path. "#" starts a comment.
+# This file and the gate that reads it are listed below: weakening the list is itself a protected change.
+spec/
+substrate/
+docs/trust-boundary.md
+lean-toolchain
+lakefile.lean
+AGENTS.md
+CODEOWNERS
+.github/workflows/
+.config/wt.toml
+scripts/githooks/
+scripts/tier1.sh
+scripts/tier2.sh
+scripts/ClosureGate.lean
+scripts/LedgerGate.lean
+scripts/AxiomGate.lean
+scripts/cgate.py
+scripts/cgate-baseline.txt
+scripts/closure-baseline.txt
+scripts/closure-refined.txt
+scripts/closure-handlers.txt
+scripts/ledger-baseline.txt
+scripts/symbols.deny
+scripts/protected-paths.txt
+scripts/protected-set.sh
+scripts/test_protected_set.sh
+scripts/tier2-revert.sh
+scripts/test_tier2_revert.sh
