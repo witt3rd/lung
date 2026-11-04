@@ -27,6 +27,17 @@ The single landing step (trunk-based development: PRs do not wait). Under a mute
 A rebase conflict only in `scripts/generated-paths.txt` (the committed baselines and `docs/proof-ledger.md`, which every PR rewrites) takes main's version and regenerates it with the gates' own `--write` (`scripts/regen-baselines.sh`: improvements only; a gate that is worse than main's baseline stops the landing, because a worsening is a re-base with a recorded target made by the PR's author). Any other conflict stops and names the files.
 Then `scripts/tier1.sh` (the script CI runs), `git push --force-with-lease`, `gh pr merge --squash --match-head-commit`, and one line: PR, sha, Tier 1 seconds, handler mass vs target, merged. Tier 2 is not a gate for the next merge. `scripts/test_land.sh` is its self-test.
 
+## A test that fails only in CI
+Tier 1 runs the test scripts in parallel (`scripts/run-tests-parallel.sh`) on a 4-core runner with bash 5.2 (Ubuntu); a developer machine has more cores and
+bash 5.3 (Arch). A test that passes alone and fails there is a bug in the test. Reproduce before fixing (a stress step in Tier 1 would be too slow):
+```
+mise exec -- taskset -c 0-3 scripts/run-tests-parallel.sh $(grep -o '^par scripts/[a-z_]*\.sh' scripts/tier1.sh | cut -d' ' -f2)   # CI's cores and parallelism
+for i in $(seq 30); do taskset -c 0-3 bash scripts/test_core_chief.sh || break; done                                                   # one script, 30 times
+```
+Known causes: a fixed sleep instead of waiting on a readiness signal; a port or temp dir shared between scripts; and `kill $!` of a backgrounded *function*:
+bash 5.3 execs its last command, so `$!` is the program; bash 5.2 does not, so `$!` is a wrapper subshell, the program lives on (holding its journal lock) and
+the next step fails (the chief's orphan section, fixed by `CHIEF_EXEC=exec`). Start such a process with `exec` so that `$!` is the program itself.
+
 ## Why this discipline
 - **Isolation**: parallel agents cannot step on each other's files, builds or half-edited proofs.
 - **The gate is the merge**: Tier 1 is a `pre-merge` hook, so it cannot be skipped by forgetting.
