@@ -3,7 +3,7 @@ import LungSpec.Delegation
 import LungSpec.Steward
 import LungSpec.Refusal
 import LungSpec.RoleGuard
-import LungSpec.Cli
+import LungSpec.Records
 import Lung.Inbox
 import Lung.Members
 /-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
@@ -15,16 +15,11 @@ Verbs a steward calls as native tools: `delegate` (a typed brief starts a crew c
 token), `list_tasks`, `read_task`, `stop_task`. Crew and validators are separate `lung-agent` processes (scripts/task,
 scripts/validate): isolated members, as in rung-fleet, each with its own journal. Unverified glue: the process handling
 and the parsing of a crew's output; the transition rules are the spec's. -/
-open Lean LungSpec
+open Lean LungSpec LungSpec.Records
 
 namespace Lung.Fleet
 
 /-! ### Authority: tokens only the principal's channel mints -/
-
-/-- The act names are the spec's (`LungSpec.Cli`: the grammar of the principal's `grant`). -/
-def actOfString : String → Option Act := LungSpec.Cli.actOfName
-
-def actToString : Act → String := LungSpec.Cli.actName
 
 def lungHome : IO System.FilePath := do
   match ← IO.getEnv "LUNG_HOME" with
@@ -40,9 +35,7 @@ def grant (project request : Nat) (actions : List Act) : IO Unit := do
   let dir ← authDir
   IO.FS.createDirAll dir
   IO.setAccessRights dir { user := { read := true, write := true, execution := true } }
-  let j := Json.mkObj [("project", tok.project), ("request", tok.request),
-    ("actions", Json.arr (tok.actions.toArray.map fun a => Json.str (actToString a)))]
-  IO.FS.writeFile (dir / s!"{project}--{request}.json") j.compress
+  IO.FS.writeFile (dir / s!"{project}--{request}.json") tok.toJson.compress
 
 def loadTokens : IO (List Token) := do
   let dir ← authDir
@@ -50,11 +43,7 @@ def loadTokens : IO (List Token) := do
   let mut out : List Token := []
   for e in (← dir.readDir) do
     if let .ok j := Json.parse (← IO.FS.readFile e.path) then
-      let p := (j.getObjVal? "project").toOption.bind (·.getNat?.toOption)
-      let r := (j.getObjVal? "request").toOption.bind (·.getNat?.toOption)
-      let as := ((j.getObjVal? "actions").toOption.bind (·.getArr?.toOption)).getD #[]
-      if let (some p, some r) := (p, r) then
-        out := ⟨p, r, (as.toList.filterMap fun a => a.getStr?.toOption.bind actOfString)⟩ :: out
+      if let some tok := Token.ofJson j then out := tok :: out
   pure out
 
 /-! ### The ledger -/
@@ -62,43 +51,7 @@ def loadTokens : IO (List Token) := do
 /-- The stage's name in the ledger and in every message: the spec's (`LungSpec.Refusal.stageName`). -/
 def stageToString : Stage → String := LungSpec.Refusal.stageName
 
-def stageOfString : String → Stage
-  | "assigned" => .assigned | "active" => .active | "held" => .held | "stalled" => .stalled
-  | "done" => .done | "failed" => .failed | "retired" => .retired | _ => .spawned
-
-instance : Inhabited Stage := ⟨.spawned⟩
-
-structure Rec where
-  id        : Nat
-  goal      : String
-  doneWhen  : String
-  delivery  : String
-  autonomy  : String
-  stage     : Stage
-  author    : Nat
-  worktree  : String := ""
-  crewDone  : Bool := false
-  report    : String := ""
-  verdict   : String := ""
-  pr        : String := ""
-  deriving Inhabited
-
-def Rec.toJson (r : Rec) : Json :=
-  Json.mkObj [("id", r.id), ("goal", r.goal), ("done_when", r.doneWhen), ("delivery", r.delivery),
-    ("autonomy", r.autonomy), ("stage", stageToString r.stage), ("author", r.author), ("worktree", r.worktree),
-    ("crew_done", r.crewDone), ("report", r.report), ("verdict", r.verdict), ("pr", r.pr)]
-
-def Rec.ofJson (j : Json) : Option Rec := do
-  let s (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
-  let n (k : String) : Nat := ((j.getObjVal? k).toOption.bind (·.getNat?.toOption)).getD 0
-  pure { id := ← (j.getObjVal? "id").toOption.bind (·.getNat?.toOption), goal := s "goal", doneWhen := s "done_when",
-         delivery := s "delivery", autonomy := s "autonomy", stage := stageOfString (s "stage"), author := n "author",
-         worktree := s "worktree", crewDone := ((j.getObjVal? "crew_done").toOption.bind (·.getBool?.toOption)).getD false,
-         report := s "report", verdict := s "verdict", pr := s "pr" }
-
-/-- The spec's task for a record (the fields `step` looks at). -/
-def Rec.task (r : Rec) : Task :=
-  { stage := r.stage, author := if r.author == 0 then none else some r.author }
+-- The task record (`Rec`), its JSON and the stage names are the spec's: `LungSpec.Records`.
 
 structure Fleet where
   dir     : System.FilePath         -- this steward's artifacts (member logs, steer inboxes); its task table lives in the journal
