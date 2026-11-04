@@ -5,6 +5,7 @@ import LungSpec.Refusal
 import LungSpec.RoleGuard
 import LungSpec.Records
 import LungSpec.Reading
+import LungSpec.Settle
 import Lung.Inbox
 import Lung.Members
 /-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
@@ -76,8 +77,7 @@ def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Na
     if let .ok j := Json.parse l then
       if let some r := Rec.ofJson j then recs := (recs.filter (·.id != r.id)).push r
   -- reconcile the record with the world: this process has started no crew, so a task in flight in the record is an orphan
-  let orphans := (recs.filter fun r => r.stage == .assigned || r.stage == .active || r.stage == .stalled).map fun r =>
-    s!"[recovered: task #{r.id} is {stageToString r.stage} in your record, but no crew process of it is running (the one that ran it has stopped). Look at it with read_task {r.id}, then rework_task it or stop_task it.]"
+  let orphans := (recs.filter fun r => r.stage == .assigned || r.stage == .active || r.stage == .stalled).map fun r => Settle.recovered r.id r.stage
   pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs, sp := ← Members.processSpawner, startup := ← IO.mkRef orphans, record }
 
 def Fleet.save (f : Fleet) (r : Rec) : IO Unit := do
@@ -136,46 +136,25 @@ def Fleet.sync (f : Fleet) (st : Steward.State) : IO Unit := do
       if r.stage != sl.task.stage || r.crewDone != sl.crewDone || r.pr != sl.pr then
         f.save { r with stage := sl.task.stage, crewDone := sl.crewDone, pr := sl.pr }
 
-/-- A finished process: keep what it printed (the handler's job), let the spec read it (`LungSpec.Reading.read`: did the crew commit, did the
-validator pass, did the landing merge, which pull request) and decide what that does to the task (`memberDone`), and yield a message for the
-steward. -/
+/-- A finished process: keep what it printed (the handler's job), let the spec read it (`LungSpec.Reading.read`), decide what that does to the task
+(`memberDone`) and what the record keeps (`Settle.recorded`), and say what the steward is told (`Settle.wording`, proved to name only verbs the
+step does not refuse). -/
 def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out err : String) : IO String := do
   -- keep what the member printed: the steward's record points at it (never lose a member's output)
   (IO.FS.writeFile (f.dir / s!"{kind}-{id}.log") (out ++ "\n--- stderr ---\n" ++ err)) |>.catchExceptions fun _ => pure ()
-  let some r ← f.get id | pure s!"[task {id}: finished, but no such record]"
+  let some r ← f.get id | pure (Settle.noRecord id)
   let st ← f.state
   let rd := Reading.read id (Reading.kindOf kind) rc out err
   f.sync (Steward.memberDone st rd.ev)
-  match rd.ev with
-  | .crewDone _ committed =>
-    let r1 ← f.recOf id
-    if committed then
-      let wt' := if rd.worktree.isEmpty then r.worktree else rd.worktree
-      f.save { r1 with worktree := wt', report := rd.report }
-      pure s!"[task {id}: the crew coder finished and committed on its branch (worktree {wt'}). Next: validate_task {id}.]"
-    else
-      f.save { r1 with report := rd.report }
-      pure s!"[task {id}: the crew coder ended without a commit (exit {rc}); the task is failed. {Reading.lastLines (out ++ "\n" ++ err) 4}]"
-  | .validatorDone _ pass =>
-    let r1 ← f.recOf id
-    f.save { r1 with verdict := rd.verdict }
-    if pass then
-      pure s!"[task {id}: validator PASSED it (validator #{Steward.validatorOf id}, not the author #{r.author}). The task is done; landing it needs the principal's authority: land_task {id}.]"
-    else
-      pure s!"[task {id}: validator did NOT pass it: {rd.verdict}. Use rework_task {id} with instructions, or stop_task {id}.]"
-  | .deliverDone _ url =>
-    if url.isEmpty then pure s!"[task {id}: delivery opened no PR (exit {rc}); the task stays done. {Reading.lastLines (out ++ "\n" ++ err) 6}]"
-    else pure s!"[task {id}: delivered as a pull request. PR: {url}. It stays done: merging it is the principal's.]"
-  | .landDone _ merged =>
-    if merged then pure s!"[task {id}: landed (merged to main) and retired.]"
-    else pure s!"[task {id}: landing failed (exit {rc}); the task stays done. {Reading.lastLines (out ++ "\n" ++ err) 6}]"
-
+  let c : Settle.Ctx := { id, rc, out, err, author := r.author, worktree := r.worktree, pre := st }
+  if let some r2 := Settle.recorded c rd (← f.recOf id) then f.save r2
+  pure (Settle.wording c rd)
 
 /-- A finished member: read what it printed and tell the steward. -/
 def Fleet.report (f : Fleet) (d : Members.Done) : IO String :=
   match d.result with
   | .ok (rc, out, err) => f.settle d.id d.kind rc out err
-  | .error e => pure s!"[task {d.id}: the {d.kind} process failed to run: {e}]"
+  | .error e => pure (Settle.failedToRun d.id d.kind e)
 
 /-- Messages for processes that have finished (non-blocking). -/
 def Fleet.poll (f : Fleet) : IO (Array String) := do
