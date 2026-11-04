@@ -3,6 +3,7 @@ import LungSpec.Delegation
 import LungSpec.Chief
 import LungSpec.Refusal
 import LungSpec.RoleGuard
+import LungSpec.Records
 import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
@@ -16,39 +17,11 @@ not the steward, and closes the ask. A decision only the principal can make is a
 carrying that key closes it (`lung-agent resolve KEY "answer"`, the principal's channel). Every state change goes through
 the spec's `Task.step`, so an incomplete ask, an unverified "done" or an unlanded retirement is refused by the proved
 function. Unverified glue: process handling and parsing of members' output. -/
-open Lean LungSpec
+open Lean LungSpec LungSpec.Records
 
 namespace Lung.Chief
 
-structure Item where
-  issue    : Nat
-  title    : String
-  intent   : String
-  doneWhen : String
-  stage    : Stage
-  steward  : Nat := 0
-  holdKey  : Nat := 0
-  holdText : String := ""
-  report   : String := ""
-  verdict  : String := ""
-  restarts : Nat := 0        -- times the steward process was started again after it died
-  ref      : String := ""   -- the branch that holds the delivered work (set when it is verified)
-  pr       : String := ""   -- the pull request that delivers it (set when it is verified): landed means this pull request is MERGED
-
-def Item.toJson (i : Item) : Json :=
-  Json.mkObj [("issue", i.issue), ("title", i.title), ("intent", i.intent), ("done_when", i.doneWhen),
-    ("stage", Fleet.stageToString i.stage), ("steward", i.steward), ("hold_key", i.holdKey), ("hold_text", i.holdText),
-    ("report", i.report), ("verdict", i.verdict), ("restarts", i.restarts), ("ref", i.ref), ("pr", i.pr)]
-
-def Item.ofJson (j : Json) : Option Item := do
-  let s (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
-  let n (k : String) : Nat := ((j.getObjVal? k).toOption.bind (·.getNat?.toOption)).getD 0
-  pure { issue := ← (j.getObjVal? "issue").toOption.bind (·.getNat?.toOption), title := s "title", intent := s "intent",
-         doneWhen := s "done_when", stage := Fleet.stageOfString (s "stage"), steward := n "steward", holdKey := n "hold_key",
-         holdText := s "hold_text", report := s "report", verdict := s "verdict", restarts := n "restarts", ref := s "ref", pr := s "pr" }
-
-def Item.task (i : Item) : Task :=
-  { stage := i.stage, key := if i.holdKey == 0 then none else some i.holdKey, author := if i.steward == 0 then none else some i.steward }
+-- The ask record (`Item`), its JSON and the stage names are the spec's: `LungSpec.Records`.
 
 structure Chief where
   dir     : System.FilePath
