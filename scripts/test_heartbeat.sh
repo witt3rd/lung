@@ -51,7 +51,7 @@ grep -q "retired" "$T/ls" || fail "B: the retired member is not shown as retired
 # C. a wedged process (SIGSTOP: lock held, beat silent) is dead by the stale beat, not alive because the lock is held
 newhome C
 $A "Compute." > "$T/out" 2>&1 & ag=$!
-for _ in $(seq 1 50); do $A ls 2>&1 | grep -qE $'\talive\t' && break; sleep 0.1; done
+for _ in $(seq 1 50); do $A ls 2>&1 | grep -E $'\talive\t' >/dev/null && break; sleep 0.1; done
 kill -STOP $ag; t0=$(ms)
 until noticed $A; do [ $(( $(ms) - t0 )) -lt 3000 ] || { kill -CONT $ag; fail "C: a wedged agent was not reported dead inside the bound"; }; sleep 0.1; done
 grep -qE $'\trunning\t' "$T/ls" || { kill -CONT $ag; fail "C: expected the lock to still be held (that is the point of the case)"; }
@@ -61,7 +61,7 @@ echo "heartbeat: a wedged agent (lock held, no beat) noticed as dead in $(( $(ms
 # D. stalled: a fresh beat with open work and no journal progress for the stall bound
 newhome D
 LUNG_STALL_MS=1000 $A "Compute." > "$T/out" 2>&1 & ag=$!
-for _ in $(seq 1 50); do LUNG_STALL_MS=1000 $A ls 2>&1 | grep -qE $'\talive\t' && break; sleep 0.1; done
+for _ in $(seq 1 50); do LUNG_STALL_MS=1000 $A ls 2>&1 | grep -E $'\talive\t' >/dev/null && break; sleep 0.1; done
 sleep 2
 set +e; LUNG_STALL_MS=1000 $A ls > "$T/ls" 2>&1; rc=$?; set -e
 [ $rc -ne 0 ] && grep -qE $'\tstalled\t' "$T/ls" || fail "D: an agent with no progress for the stall bound must be reported stalled (non-zero exit)"

@@ -29,7 +29,7 @@ run "$c2"; [ "$rc" = 0 ] || fail "failing commit: revert not proposed: $(cat "$T
 git fetch -q origin; git show "origin/revert/tier2-${c2:0:12}:g" >/dev/null || fail "the revert dropped later work"; ! git cat-file -e "origin/revert/tier2-${c2:0:12}:BAD" 2>/dev/null || fail "the revert kept BAD"
 "$script" --halted >"$T/out" && fail "no halt after a tier2 failure"; grep -q "${c2:0:12}" "$T/out" || fail "halt does not name the failing merge"
 run "$c3"; [ "$rc" = 3 ] && grep -q "not judged" "$T/out" || fail "a later commit was judged while halted (rc=$rc)"
-git log -1 --format=%s "origin/revert/tier2-${c2:0:12}" | grep -q '^Revert' || fail "not a git revert commit"; clean real
+git log -1 --format=%s "origin/revert/tier2-${c2:0:12}" | grep '^Revert' >/dev/null || fail "not a git revert commit"; clean real
 n=$(wc -l < "$T/gh.calls"); run "$c2"; [ "$rc" = 0 ] && grep -q "already proposed" "$T/out" && [ "$(wc -l < "$T/gh.calls")" = "$n" ] || fail "a re-run proposed a second revert: $(cat "$T/out")"; clean rerun
 run deadbeef; [ "$rc" = 2 ] || fail "an unknown sha was accepted"
 git checkout -q -b side "$c1"; echo s > s; s1=$(commit side); git checkout -q -; run "$s1"; [ "$rc" = 2 ] || fail "a sha off main was accepted"

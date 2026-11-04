@@ -16,6 +16,9 @@ if [ -n "$bad" ]; then
   echo "tier1: forbidden construct(s):" >&2; echo "$bad" >&2; exit 1
 fi
 
+# 1b. Pipefail-unsafe pipelines (an early-exiting consumer) are flaky by construction; the lint has a negative self-test.
+scripts/lint-pipefail.sh
+
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
 lake build Lung LungSpec lung-agent lung-sim lung-check skeleton
 
@@ -31,7 +34,7 @@ denied_in() { for o in .lake/build/substrate/*.o; do nm -u "$o" | awk '{print $2
 denied=$(denied_in scripts/symbols.deny)
 [ -z "$denied" ] || { echo "tier1: denied symbol(s) imported by the substrate:" >&2; echo "$denied" >&2; exit 1; }
 # the gate can fail: a deny list naming a symbol the objects really import must reject them
-imported=$(nm -u .lake/build/substrate/http.o | awk '{print $2}' | head -1)
+imported=$(nm -u .lake/build/substrate/http.o | awk '{print $2}' | sed -n 1p)
 printf '%s\n' "$imported" > /tmp/lung-symbols-impossible.deny
 [ -n "$imported" ] && [ -n "$(denied_in /tmp/lung-symbols-impossible.deny)" ] || { echo "tier1: the symbol gate cannot fail" >&2; exit 1; }
 echo "tier1: generated-C gate (the machine; allocation sites, indirect calls, refcount ops may only fall; no panic path)"
@@ -47,9 +50,9 @@ if python3 scripts/cgate.py --baseline "$cgb" >/dev/null 2>&1; then echo "tier1:
 cg_tgt $((ceil + 1))
 if python3 scripts/cgate.py --baseline "$cgb" >/dev/null 2>&1; then echo "tier1: the generated-C gate accepts an alloc_target above its baseline" >&2; exit 1; fi
 cg_tgt $((ceil - 1))
-python3 scripts/cgate.py --baseline "$cgb" | grep -q "alloc sites are [0-9]* above target" || { echo "tier1: the generated-C gate does not print alloc sites above target" >&2; exit 1; }
+python3 scripts/cgate.py --baseline "$cgb" | grep "alloc sites are [0-9]* above target" >/dev/null || { echo "tier1: the generated-C gate does not print alloc sites above target" >&2; exit 1; }
 cg_tgt $ceil
-if python3 scripts/cgate.py --baseline "$cgb" | grep -q "above target"; then echo "tier1: the generated-C gate prints a debt with no debt" >&2; exit 1; fi
+if python3 scripts/cgate.py --baseline "$cgb" | grep "above target" >/dev/null; then echo "tier1: the generated-C gate prints a debt with no debt" >&2; exit 1; fi
 cg_tgt; cp "$cgb" "$cgb.orig"
 for flag in --rebase --write; do
   if python3 scripts/cgate.py --baseline "$cgb" $flag >/dev/null 2>&1 || ! cmp -s "$cgb" "$cgb.orig"; then echo "tier1: the generated-C gate re-bases ($flag) without a target" >&2; exit 1; fi
@@ -86,7 +89,7 @@ par scripts/test_substrate.sh
 # 6. "A crew member cannot start crew": a process at fleet depth >= 2 refuses steward mode (chief 0, steward 1, crew 2) (no recursion, whatever its
 #    environment says). A recursive steward once created hundreds of worktrees before this guard existed.
 depth_out=$(LUNG_ROLE=steward LUNG_DEPTH=2 LUNG_JOURNAL=/tmp/tier1-depth.journal .lake/build/bin/lung-agent "hi" 2>&1 || true)
-if printf '%s' "$depth_out" | grep -q "cannot be a steward"; then
+if grep -q "cannot be a steward" <<<"$depth_out"; then
   echo "depth guard: a crew member cannot be a steward: ok"
 else
   echo "tier1: the fleet depth guard is missing" >&2; exit 1

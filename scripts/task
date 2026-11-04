@@ -39,7 +39,7 @@ if [ -z "${LUNG_PROVIDER:-}" ] && "$bin" auth status >/dev/null 2>&1; then
   export LUNG_PROVIDER=github-copilot          # a Copilot login exists: use it (preferred)
 fi
 
-if ! git -C "$target" worktree list --porcelain | grep -qx "branch refs/heads/agent/$id"; then
+if ! git -C "$target" worktree list --porcelain | grep -x "branch refs/heads/agent/$id" >/dev/null; then
   if [ "$target" = "$repo" ]; then
     scripts/wt switch -c "agent/$id" --yes >/dev/null     # a new task; a rework reuses its existing worktree
   else
