@@ -9,13 +9,18 @@
 # Target dates are owner-confirmed (Fleet/Chief verbs 2026-11-18; Interp, CoreMain, Instructions, Roles, Limits, Python, Jnl, Ledger, Instances, Verifier 2026-12-02; Native/ModelCall/Llm, the untrusted wire decoders, 2026-12-16, reason 'untrusted wire, spec parser planned'; a module with no window of its own is capped at 2026-12-16).
 # Entries are added only by `--write-debt --seed` from a measured re-run, only with a date inside a confirmed window, never with a later one: the closure gate FAILS an entry dated later than its module's window (windowOf in scripts/ClosureGate.lean; negative self-tests).
 Lung.Breaker.nowMs captain 2026-12-16 119 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
-Lung.Chief.Chief.call captain 2026-11-18 6820 CPBK drift from rebase on main e0fcec8 (ceiling 6814 -> 6820): chief verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Chief.Chief.call captain 2026-11-18 3969 CPK drift from rebase on main e0fcec8 (ceiling 6814 -> 6820): chief verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Chief.Chief.call._sparseCasesOn_11 captain 2026-11-18 1215 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Chief.Chief.call._sparseCasesOn_14 captain 2026-11-18 1215 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Chief.Chief.call._sparseCasesOn_17 captain 2026-11-18 1221 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Chief.Chief.call._sparseCasesOn_20 captain 2026-11-18 102 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Chief.Chief.call._sparseCasesOn_23 captain 2026-11-18 1215 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Chief.Chief.call._sparseCasesOn_3 captain 2026-11-18 1215 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Chief.Chief.call._sparseCasesOn_8 captain 2026-11-18 1221 C new from the glue refactors / F2 hidden code, consolidation
 Lung.Chief.Chief.notify captain 2026-11-18 129 B chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Chief.open captain 2026-11-18 1304 P chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Chief.resolutions captain 2026-11-18 1603 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Chief.settle captain 2026-11-18 1882 CK chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Chief.state captain 2026-11-18 402 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Chief.sync captain 2026-11-18 579 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Chief.Chief.open captain 2026-11-18 1054 P chief verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Chief.Chief.resolutions captain 2026-11-18 1277 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Chief.argView captain 2026-11-18 154 P new from the glue refactors / F2 hidden code, consolidation
 Lung.Chief.stewardCmd captain 2026-11-18 227 PB chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Copilot.Login.ofJson captain 2026-12-16 169 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Copilot.baseOfToken captain 2026-12-16 166 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
@@ -26,11 +31,17 @@ Lung.Copilot.parseMint captain 2026-12-16 477 P no module window of its own: cap
 Lung.Copilot.validProfile captain 2026-12-16 195 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.CopilotNet.login captain 2026-12-16 2254 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.CopilotNet.mint captain 2026-12-16 348 BK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
-Lung.Fleet.Fleet.call captain 2026-11-18 3567 CPBK steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Fleet.open captain 2026-11-18 745 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Fleet.Fleet.call captain 2026-11-18 2407 C steward verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Fleet.Fleet.call._sparseCasesOn_1 captain 2026-11-18 981 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Fleet.Fleet.call._sparseCasesOn_12 captain 2026-11-18 975 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Fleet.Fleet.call._sparseCasesOn_15 captain 2026-11-18 975 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Fleet.Fleet.call._sparseCasesOn_18 captain 2026-11-18 975 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Fleet.Fleet.call._sparseCasesOn_21 captain 2026-11-18 975 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Fleet.Fleet.call._sparseCasesOn_6 captain 2026-11-18 987 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Fleet.Fleet.call._sparseCasesOn_9 captain 2026-11-18 975 C new from the glue refactors / F2 hidden code, consolidation
+Lung.Fleet.Fleet.open captain 2026-11-18 675 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.Fleet.perform captain 2026-11-18 566 C steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.Fleet.start captain 2026-11-18 550 B steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Fleet.sync captain 2026-11-18 433 BK steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.loadTokens captain 2026-11-18 528 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Inbox.count captain 2026-12-16 501 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.InboxPort.dirBackend captain 2026-12-16 537 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
@@ -39,12 +50,13 @@ Lung.Instances.envMs captain 2026-12-02 93 P instance index: decision to move in
 Lung.Instances.stop captain 2026-12-02 272 C instance index: decision to move into LungSpec
 Lung.Instructions.foundSkills captain 2026-12-02 1087 BK new with PR 94 (skill name path safety)
 Lung.Instructions.orientation captain 2026-12-02 711 PB instruction assembly: decision to move into LungSpec
-Lung.Interp.callModel captain 2026-12-16 4736 CPBK untrusted wire, spec parser planned
+Lung.Interp.callModel captain 2026-12-16 3546 BK untrusted wire, spec parser planned
 Lung.Interp.drive captain 2026-12-02 2366 CBK interpreter: decision to move into LungSpec
 Lung.Interp.poll captain 2026-12-02 1633 CPK interpreter: decision to move into LungSpec
 Lung.Interp.rebuild captain 2026-12-02 29 P interpreter: decision to move into LungSpec
 Lung.Interp.runCall captain 2026-12-02 636 CK interpreter: decision to move into LungSpec
 Lung.Interp.runGate captain 2026-12-02 1050 CP interpreter: decision to move into LungSpec
+Lung.Interp.storeCalls captain 2026-12-16 951 CPK new from the glue refactors / F2 hidden code, consolidation
 Lung.Jnl.Journal.open captain 2026-12-02 3009 PB journal: decision to move into LungSpec
 Lung.Jnl.fileLog captain 2026-12-02 671 P journal: decision to move into LungSpec
 Lung.Ledger.Ask.ofJson captain 2026-12-02 156 P ledger: decision to move into LungSpec
@@ -59,14 +71,10 @@ Lung.Llm.handleIndex captain 2026-12-16 295 CK untrusted wire, spec parser plann
 Lung.Llm.parseCache captain 2026-12-16 216 P untrusted wire, spec parser planned
 Lung.Models.resolve captain 2026-12-16 829 CBK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Models.thisKind captain 2026-12-16 324 BK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
-Lung.Native.Call.ofJson captain 2026-12-16 187 P untrusted wire, spec parser planned
-Lung.Native.decodeAssistant captain 2026-12-16 424 P untrusted wire, spec parser planned
-Lung.Native.decodeToolResult captain 2026-12-16 335 P untrusted wire, spec parser planned
 Lung.Native.finishReason captain 2026-12-16 173 P untrusted wire, spec parser planned
+Lung.Native.msgPair captain 2026-12-16 154 C new from the glue refactors / F2 hidden code, consolidation
 Lung.Native.normalize captain 2026-12-16 6932 PB untrusted wire, spec parser planned
-Lung.Native.parseReply captain 2026-12-16 994 P untrusted wire, spec parser planned
-Lung.Native.render.collect.loop captain 2026-12-16 531 B untrusted wire, spec parser planned
-Lung.Native.render.go captain 2026-12-16 552 B untrusted wire, spec parser planned
+Lung.Native.parseReply captain 2026-12-16 994 PBK untrusted wire, spec parser planned
 Lung.Native.servedModel captain 2026-12-16 57 P untrusted wire, spec parser planned
 Lung.Ports.pythonPort captain 2026-12-16 266 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Ports.recallPort captain 2026-12-16 1298 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
@@ -83,6 +91,7 @@ Lung.discoverWindow captain 2026-12-02 2576 PB limits: decision to move into Lun
 Lung.resolveLimits captain 2026-12-02 820 CPK limits: decision to move into LungSpec
 crashAfter captain 2026-12-02 87 P role profiles: decision to move into LungSpec
 openQueue captain 2026-12-02 477 C role profiles: decision to move into LungSpec
+openQueue._sparseCasesOn_1 captain 2026-12-02 254 C new from the glue refactors / F2 hidden code, consolidation
 recover captain 2026-12-02 2246 C CLI core: decision to move into LungSpec
 run captain 2026-12-02 4199 CPK CLI core: decision to move into LungSpec
 setupFor captain 2026-12-02 2611 CP drift from PR 94 (skill name path safety, ceiling 2586 -> 2611): role profiles: decision to move into LungSpec

@@ -1,59 +1,131 @@
 #!/usr/bin/env bash
 # The single landing step (trunk-based development: ~/donald-azkg/trunk-based-dev.md, 3.4): one lander at a time, no manual steps.
-#   scripts/land <pr-number|branch>     an ENGINE for a non-interactive caller (the landing Action, docs/ci/delta-evaluator.yml) as well as a person.
+#   scripts/land [--fallback|--dry-run] <pr-number|branch>     an ENGINE for a non-interactive caller (the landing Action, docs/ci/delta-evaluator.yml) as well as a person.
+# --dry-run: everything up to the merge (checks, rebase on the scratch worktree, baselines, Tier 1), then stop: pushes nothing, merges nothing; exit 0 and result `would-land` is the decision to land,
+#   any other exit code/result is the decision to stop (the action lander's observe mode). --fallback: see the switch below.
 # Exit codes: 0 landed (one summary line) | 1 stopped, with a plain message (merge refused, main kept moving, ...) | 2 bad input | 10 blocked: main is red (or unknowable) |
 #   11 conflict only the author can resolve | 12 gate-diff fails (a baseline is worse than main's) | 13 Tier 1 fails | 14 held: main is frozen (Tier 2 failed) | 15 lander busy.
 # The LAST line of stdout is always JSON: {"pr","sha","tier1_seconds","handler_mass","specified_share","result","exit"} (null where not yet known; result: landed, blocked-red, conflict,
 # gate-diff, tier1, held, busy, error). LAND_NONINTERACTIVE=1: wait for the mutex at most LAND_LOCK_WAIT_MINUTES (default 10; LAND_LOCK_WAIT_SECONDS overrides) then exit 15, never forever.
+# Land-time checks, before any rebase or Tier 1 (a PR failing one stops with a plain message): the PR title (the squash subject) is a Conventional Commit
+# `type(scope): summary`; a Task-ID trailer exists; `Agent-Run: none recorded` (or empty) fails; the production diff (lines added+deleted under impl/ spec/ substrate/,
+# not generated files) is printed and, over 150, needs a `Diff-Budget: <decomposition note>` trailer. Trailers (PR body, then the branch's commits) are carried into the squash message.
 # Under a mutex: print the protected-set result (allowed when every gate passes), fetch, rebase the PR branch onto origin/main in a scratch worktree. A rebase
 # conflict ONLY in scripts/generated-paths.txt takes main's version and regenerates it with the gates' own --write (scripts/regen-baselines.sh: improvements
 # only; a baseline that WORSENS stops the landing: that is a re-base with a recorded target, made by the PR's author). Any other conflict stops, naming the
 # files. Then the baseline-vs-main monotone check (scripts/baseline-monotone.py: no baseline worse than on main without an approval already on main), then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`, but only after GitHub's PR head IS the pushed sha (polled every LAND_SYNC_INTERVAL=5 s up to LAND_SYNC_TIMEOUT=180 s; a head that never syncs: the PR is
 # closed and recreated from the same branch). GitHub's own Tier 1 on the new head is not a landing condition. Tier 2 is not a gate: it runs on main
-# afterwards and the watchdog reverts a failure. It refuses a main whose Tier 1 is red, or a frozen one (Tier 2 failed), unless the PR is the fix (scripts/red-check: the one definition). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD.
+# afterwards and the watchdog reverts a failure. It refuses a main whose Tier 1 is red, or a frozen one (Tier 2 failed), unless the PR is the fix (scripts/red-check: the one definition). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD, LAND_LOG.
+# What land DECIDES is LungSpec.Lander.step (spec/LungSpec/Lander.lean, proved); what it DOES (git, gh, flock) is trusted to be the action the spec returns. Every decision is one
+# JSON line {"event":..,"action":..} appended to $LAND_LOG (default <git-dir>/land.decisions.jsonl); `lung-check --replay-land FILE` replays it through the spec's step (Tier 1).
+# BASE CERTIFICATE (scripts/certify.py; ~/donald-azkg/agentic-delta-proofs.md): a PR head that carries one, verified against a base B, skips Tier 1 when what main gained since B cannot touch it (empty, or Lean modules on no import path of the submission's): "delta empty: certificate valid". A tampered
+# certificate or one for another base stops the landing; an overlap, a doubt or no certificate runs the full Tier 1. The squash commit carries `Base-Certificate: <sha256>`.
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
 tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
 here=$(cd "$(dirname "$0")" && pwd)
-arg=${1:-}; [ -n "$arg" ] || { echo "usage: land <pr-number|branch>" >&2; exit 2; }
+# HOLD: a marker in the git COMMON dir (every worktree sees it) stops a landing, even one already in flight (checked at the start and right before the merge).
+#   scripts/land --hold [<pr>] "<reason>"   writes .git/lung-land-hold[.<pr>] atomically (no <pr>: a global hold)     scripts/land --release [<pr>]   removes it
+case ${1:-} in --hold|--release)
+  cmn=$(git rev-parse --path-format=absolute --git-common-dir) || exit 2; op=$1; shift
+  if [ "$op" = --hold ]; then
+    [ $# -ge 1 ] || { echo "usage: land --hold [<pr>] \"<reason>\"" >&2; exit 2; }
+    f=$cmn/lung-land-hold; [ $# -lt 2 ] || { f=$f.$1; shift; }
+    printf '%s\n' "$1" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"; echo "land: hold set ($f): $1"
+  else f=$cmn/lung-land-hold; [ $# -lt 1 ] || f=$f.$1; rm -f "$f"; echo "land: hold released ($f)"; fi
+  exit 0;; esac
+fallback=0; dry=0; args=(); for a in "$@"; do case $a in --fallback) fallback=1;; --dry-run) dry=1;; *) args+=("$a");; esac; done; set -- ${args[@]+"${args[@]}"}
+arg=${1:-}; [ -n "$arg" ] || { echo "usage: land [--fallback|--dry-run] <pr-number|branch>" >&2; exit 2; }
 pr=; sha=; t1=; hm=; share=; result=error
 json_num() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && printf '%s' "$1" || printf null; }
 json_str() { [[ "${1:-}" =~ ^[A-Za-z0-9._-]+$ ]] && printf '"%s"' "$1" || printf null; }
-last_line() { local c=$?; printf '{"pr":%s,"sha":%s,"tier1_seconds":%s,"handler_mass":%s,"specified_share":%s,"result":"%s","exit":%s}\n' "$(json_num "$pr")" "$(json_str "$sha")" "$(json_num "$t1")" "$(json_num "$hm")" "$(json_num "$share")" "$result" "$c"; }
-trap last_line EXIT
+last_line() { local c=${1:-$?}; printf '{"pr":%s,"sha":%s,"tier1_seconds":%s,"handler_mass":%s,"specified_share":%s,"result":"%s","exit":%s}\n' "$(json_num "$pr")" "$(json_str "$sha")" "$(json_num "$t1")" "$(json_num "$hm")" "$(json_num "$share")" "$result" "$c"; }
+held=0
+onexit() { local c=$?; if [ "$held" != 0 ]; then finish '{"event":"abort","action":"release"}'; fi; last_line "$c"; }
+trap onexit EXIT
 # stop CODE RESULT MESSAGE: the plain message on stderr, then the exit code of the contract above (the JSON line follows from the EXIT trap)
 stop() { local code=$1; result=$2; shift 2; echo "land: $*" >&2; exit "$code"; }
 die() { stop 1 error "$*"; }
+# The switch (docs/ci/README.md): the repo variable LUNG_LANDER. `action` = the GitHub Action (scripts/action-lander, LAND_NONINTERACTIVE=1) is the one lander and an interactive run refuses
+# unless it says --fallback (the Action is down or stalled); unset or anything else = observe: the Action only computes and comments its decision (it never merges) and this script lands as
+# ever. The env var overrides the variable; a variable that cannot be read counts as observe (warned). --dry-run cannot merge, so it is never refused.
+if [ "${LAND_NONINTERACTIVE:-}" != 1 ] && [ "$dry" = 0 ]; then
+  if [ -n "${LUNG_LANDER+x}" ]; then sw=$LUNG_LANDER
+  elif ! sw=$("$gh" variable list --json name,value --jq '.[]|select(.name=="LUNG_LANDER")|.value' 2>/dev/null); then echo "land: cannot read the LUNG_LANDER switch (gh variable list failed): treating it as observe" >&2; sw=; fi
+  if [ "$sw" = action ]; then
+    [ "$fallback" = 1 ] || die "LUNG_LANDER is action: the GitHub Action lands (scripts/action-lander); an interactive lander must not race it. If the Action is down, run scripts/land --fallback $arg."
+    echo "land: FALLBACK: landing by hand while the Action lander is active (its concurrency group does not see this run): make sure none of its runs is landing"
+  fi
+fi
 top=$(git rev-parse --show-toplevel) || exit 2
 common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)
 info=$("$gh" pr view "$arg" --json number,headRefName,baseRefName,state,title --jq '[.number,.headRefName,.baseRefName,.state,.title]|@tsv') || { echo "land: no such PR or branch: $arg" >&2; exit 2; }
 IFS=$'\t' read -r pr branch pbase state title <<<"$info"; pr0=$pr
+holdcheck() { local f; for f in "$common/lung-land-hold" "$common/lung-land-hold.$pr"; do [ ! -e "$f" ] || die "HOLD in force ($f): $(head -n1 "$f" 2>/dev/null); not merging PR $pr. scripts/land --release to lift it."; done; }
+holdcheck
 [ "$state" = OPEN ] || die "PR $pr is $state, not open"; [ "$pbase" = "$base" ] || die "PR $pr targets $pbase, not $base"
 # main is red => stop. ONE definition of red, in scripts/red-check (shared with the landing Action): the TIER 1 job of main's LATEST push run (even in progress) failed (exit 10; an unfinished Tier 1 is waited for 60 s, then proceeds; gh unreachable is 10 too: fail
 # closed); a Tier 2 failure sets the freeze marker ONLY while the watchdog is on (LUNG_WATCHDOG=on; exit 14: only a fix/revert PR lands; the watchdog reverts) and a green Tier 2 clears it. A fix/revert PR is LAND_FIX_FOR_RED=1 or a title starting
 # fix(ci): / fix(tests): / revert. Checked at the start and again right before the merge.
 freeze=$common/lung-tier2-freeze
 is_fix() { [ "${LAND_FIX_FOR_RED:-}" = 1 ] || [[ "$title" =~ ^(fix\((ci|tests)\):|[Rr]evert) ]]; }
-red_check() {
-  local rc=0; RED_FREEZE=$freeze BASE=$base GH=$gh "$here/red-check" --pr "$pr" --title "$title" || rc=$?
-  case $rc in 0) return 0;; 14) stop 14 held "PR $pr is held: $base is frozen";; *) stop 10 blocked-red "PR $pr is blocked: $base is red";; esac
+red_check() {   # sets $redrc (the decision: 0 fine or the PR is the fix, 10 red/unknowable, 14 frozen) and $red (main's health alone, blind to the fix: the spec's view)
+  redrc=0; RED_FREEZE=$freeze BASE=$base GH=$gh "$here/red-check" --pr "$pr" --title "$title" || redrc=$?
+  red=0; env -u LAND_FIX_FOR_RED RED_FREEZE=$freeze BASE=$base GH=$gh "$here/red-check" --pr "$pr" >/dev/null 2>&1 || red=$?
 }
-red_check
-exec 9>"$common/land.lock"
-if ! flock -n 9; then
+redstop() { case $redrc in 14) stop 14 held "PR $pr is held: $base is frozen";; *) stop 10 blocked-red "PR $pr is blocked: $base is red";; esac; }
+if is_fix; then fix=true; else fix=false; fi
+declog=${LAND_LOG:-$common/land.decisions.jsonl}
+jl() { printf '%s\n' "$1" >> "$declog"; }   # one O_APPEND write per line: lines never interleave
+finish() { flock 8; jl "$1"; flock -u 9; flock -u 8; held=0; }   # the terminal line and the unlock are one step: a waiter's "busy" is never logged after our release
+git -C "$top" fetch -q "$remote" "$base" "$branch"
+sub="\"id\":\"$pr0\",\"base\":\"$(git -C "$top" merge-base "$remote/$base" "$remote/$branch")\",\"head\":\"$(git -C "$top" rev-parse "$remote/$branch")\",\"diff\":\"$(git -C "$top" diff "$remote/$base...$remote/$branch" | sha256sum | cut -d' ' -f1)\",\"cert\":null,\"fix\":$fix"
+subm() { jl "{\"event\":\"submit\",$sub,\"action\":\"$1\"}"; }
+obs() { jl "{\"event\":\"observe\",\"sha\":\"$(git -C "$top" rev-parse "$remote/$base")\"}"; }
+ci() {   # main's health as the spec sees it: red is main_ci; green after red is revert_done (only while nobody holds the lock: $1 = free); a landed fix ends the freeze in the spec
+  local was; was=$(grep -E '"event":"(main_ci|revert_done)"|"event":"landed".*"fix":true' "$declog" 2>/dev/null | tail -n 1 || true)
+  if [ "$red" != 0 ] && [ "${was#*main_ci}" = "$was" ]; then jl '{"event":"main_ci","pass":false}'
+  elif [ "$red" = 0 ] && [ "${was#*main_ci}" != "$was" ] && [ "$1" = free ]; then jl "{\"event\":\"revert_done\",\"sha\":\"$(git -C "$top" rev-parse "$remote/$base")\"}"; fi
+}
+exec 9>"$common/land.lock" 8>"$common/land.log.lock"
+acquire() {   # try the lock and log the decision as one step (lock 8), so the log order is the order the spec sees
+  flock 8
+  if flock -n 9; then
+    git -C "$top" fetch -q "$remote" "$base" "$branch"; red_check; ci free; obs
+    if [ "$redrc" != 0 ]; then   # the fix passes a red main (redrc 0); a fix that cannot tell (gh down) is granted and aborted
+      if [ "$fix" = false ]; then subm refuse:frozen; flock -u 9; flock -u 8; redstop; fi
+      subm acquire; held=1; flock -u 8; redstop
+    fi
+    subm acquire; held=1; flock -u 8; return 0
+  fi
+  subm refuse:busy; flock -u 8; return 1
+}
+until acquire; do
   if [ "${LAND_NONINTERACTIVE:-}" = 1 ]; then
     secs=${LAND_LOCK_WAIT_SECONDS:-$(( ${LAND_LOCK_WAIT_MINUTES:-10} * 60 ))}
     echo "land: another lander holds the lock: waiting up to ${secs}s"
     flock -w "$secs" 9 || stop 15 busy "lander busy: another lander held the lock for ${secs}s; try again later (PR $pr not landed)"
   else echo "land: another lander holds the lock: waiting"; flock 9; fi
-fi
+  flock -u 9
+done
 wt=$common/lung-land/wt; mkdir -p "$common/lung-land"
 git -C "$top" fetch -q "$remote" "$base" "$branch"
+pbody=$("$gh" pr view "$pr" --json body --jq .body) || die "PR $pr: could not read the body"
+trailers=$( { printf '%s\n' "$pbody" | tr -d '\r'; git -C "$top" log --format=%B "$remote/$base..$remote/$branch"; } | grep -E '^(Task-ID|Agent-Run|Feature-Flag|Diff-Budget): ' | awk -F: '!s[$1]++' || true)
+tr_get() { sed -n "s/^$1: *//p" <<<"$trailers"; }
+grep -qE '^(feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert|approvals)(\([a-z0-9_,./-]+\))?!?: ..*' <<<"$title" || die "PR $pr: the title is not a Conventional Commit 'type(scope): summary' (it is the squash subject): '$title'"
+[ -n "$(tr_get Task-ID)" ] || die "PR $pr: no Task-ID trailer (a 'Task-ID: <id>' line in the PR body or a commit)"
+ar=$(tr_get Agent-Run); case "${ar,,}" in ""|none\ recorded*) [ -z "$(grep '^Agent-Run: ' <<<"$trailers")" ] || die "PR $pr: 'Agent-Run: none recorded': record the run (scripts/deliver-pr records it)";; esac
+gen0=$(git -C "$top" show "$remote/$base:scripts/generated-paths.txt" 2>/dev/null | sed 's/#.*//; s/[[:space:]]//g; /^$/d' || true)
+prod=$(git -C "$top" diff --numstat "$remote/$base...$remote/$branch" -- impl spec substrate | awk -v g="$gen0" 'BEGIN{n=split(g,a,"\n"); for(i=1;i<=n;i++) x[a[i]]=1} !($3 in x) && $1!="-" {t+=$1+$2} END{print t+0}')
+if [ "$prod" -gt 150 ] && [ -z "$(tr_get Diff-Budget)" ]; then die "PR $pr: $prod production lines (impl/ spec/ substrate/, not generated) exceed the 150-line budget and carry no 'Diff-Budget: <decomposition note>' trailer; not landing."; fi
+echo "land: diff budget: $prod production lines (budget 150$([ "$prod" -le 150 ] || echo ", waived: $(tr_get Diff-Budget)"))"
 if [ ! -e "$wt/.git" ]; then git -C "$top" worktree prune; git -C "$top" worktree add -q --detach "$wt" "$remote/$base"; [ -d "$top/.lake" ] && cp -a --reflink=auto "$top/.lake" "$wt/.lake" || true; fi
 g() { git -C "$wt" "$@"; }
 g rebase --abort >/dev/null 2>&1 || true; g checkout -q --detach "$remote/$branch"; g reset -q --hard; g clean -fdq
 tip0=$(g rev-parse HEAD)
+[ -z "${LAND_EXPECT_HEAD:-}" ] || [ "$tip0" = "$LAND_EXPECT_HEAD" ] || die "PR $pr: $branch is at ${tip0:0:12}, not the ${LAND_EXPECT_HEAD:0:12} that was evaluated (pushed since): not landing; it is evaluated again."
 prot=$(cd "$wt" && "$here/protected-set.sh" "$remote/$base" "$remote/$branch" 2>/dev/null) && prc=0 || prc=$?
 case $prc in 0) echo "land: protected set: none touched";; 1) echo "land: protected set: TOUCHED ($(echo $prot)): allowed, every gate must pass";; *) echo "land: protected set: could not be decided";; esac
 gen=$(g show "$remote/$base:scripts/generated-paths.txt" 2>/dev/null | sed 's/#.*//; s/[[:space:]]//g; /^$/d' || true)
@@ -77,21 +149,37 @@ for attempt in 1 2 3; do
   rc=0; (cd "$wt" && bash -c "$gens") >"$common/land.gens.log" 2>&1 || rc=$?
   [ "$rc" = 0 ] || { tail -3 "$common/land.gens.log" >&2; stop 13 tier1 "PR $pr: the generated maps cannot be regenerated (exit $rc; log: $common/land.gens.log); not landing."; }
   (cd "$wt" && "$here/baseline-monotone.py" "$remote/$base") >"$common/land.monotone.log" 2>&1 || { cat "$common/land.monotone.log" >&2; stop 12 gate-diff "PR $pr: a baseline is worse than on $base without an approval already on $base; not landing."; }
-  ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land.tier1.log" 2>&1 || { tail -15 "$common/land.tier1.log" >&2; stop 13 tier1 "PR $pr: Tier 1 fails (log: $common/land.tier1.log); not landing."; }
-  t1=$(( $(date +%s) - ts ))
+  crc=0; (cd "$wt" && "$here/certify.py" check --head "$tip0" --main "$remote/$base") >"$common/land.cert.log" 2>&1 || crc=$?
+  sed 's/^/land: /' "$common/land.cert.log"; case $crc in 0|10|11) ;; *) die "PR $pr: the base certificate is refused (certify.py exit $crc); not landing.";; esac
+  if [ "$crc" = 0 ]; then t1=0; certf=$common/certificates/$tip0.json; cbc=$(sha256sum "$certf" | cut -d' ' -f1)
+    jq -r '.gates.closure // empty, "trust ledger: \(.gates.trust_ledger_entries) entries"' "$certf" >"$common/land.tier1.log"   # the numbers the certified Tier 1 measured
+  else ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land.tier1.log" 2>&1 || { tail -15 "$common/land.tier1.log" >&2; finish "{\"event\":\"tier1\",\"id\":\"$pr0\",\"pass\":false,\"action\":\"refuse:tier1Failed\"}"; stop 13 tier1 "PR $pr: Tier 1 fails (log: $common/land.tier1.log); not landing."; }
+    t1=$(( $(date +%s) - ts )); cbc=
+  fi
   # gates render generated files (docs/proof-ledger.md): if the tree is dirty only in generated paths, they were stale: commit them with the PR
   dirty=$(g status --porcelain | sed 's/^...//'); strays=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$dirty" || true)
   [ -z "$strays" ] || stop 13 tier1 "PR $pr: Tier 1 left changes outside the generated paths: $(echo $strays); not landing."
   if [ -n "$dirty" ]; then g add -A; g commit -qm "chore: regenerate generated files after rebase onto $base" -m "Generated by scripts/land."; fi
   g fetch -q "$remote" "$base"; g merge-base --is-ancestor "$remote/$base" HEAD && break    # main moved during Tier 1: rebase and check again
   [ "$attempt" -lt 3 ] || die "$base moved three times during Tier 1; run scripts/land again."
+  obs; subm acquire   # main moved under the holder: the spec revokes it (observe) and the check starts again
 done
-red_check
+red_check; ci held   # the verdict is only good for a main that is not red now (spec: tier1 on a frozen main refuses unless the PR is the fix)
+if [ "$redrc" != 0 ]; then
+  [ "$fix" = true ] || finish "{\"event\":\"tier1\",\"id\":\"$pr0\",\"pass\":true,\"action\":\"refuse:frozen\"}"
+  redstop
+fi
+jl "{\"event\":\"tier1\",\"id\":\"$pr0\",\"pass\":true,\"action\":\"land\"}"   # a verdict that stands only for a main that did not move during the check
 sha=$(g rev-parse HEAD)
 cb=$wt/scripts/closure-baseline.txt; hm=$(awk '$1=="handler_mass"{print $2}' "$cb" 2>/dev/null || true); tg=$(awk '$1=="handler_mass_target"{print $2}' "$cb" 2>/dev/null || true)
 ss=$(awk '/^closure gate: spec [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' "$common/land.tier1.log")   # printed by Tier 1's closure gate on every run
+fp=$(sed -n "s/^footprint gate: \(m1 .*\)/\1/p" "$common/land.tier1.log" | sed -n 1p)   # printed by Tier 1's footprint gate on every run
 share=$(sed -n 's/.*specified share \([0-9][0-9.]*\)%.*/\1/p' <<<"$ss")
 tl=$(awk '/^trust ledger: [0-9]+ entries/ {print $3; exit}' "$common/land.tier1.log")   # printed by Tier 1's trust-ledger gate on every run
+# the known-flaky list (scripts/known-flaky.txt, debt: scripts/red-check reruns a listed test's failure once): its SIZE is in every landing line, so the debt is visible; expired entries are counted apart
+kf=${KNOWN_FLAKY:-$wt/scripts/known-flaky.txt}; kfn=0; kfx=0; today=${RED_TODAY:-$(date -u +%F)}
+if [ -r "$kf" ]; then while read -r kn _ kd _; do case $kn in ''|'#'*) continue;; esac; kfn=$((kfn + 1)); if [[ "$kd" < "$today" ]]; then kfx=$((kfx + 1)); fi; done < "$kf"; fi
+if [ "$dry" = 1 ]; then result=would-land; echo "land: PR $pr: dry run: would land ${sha:0:12} (tier1 ${t1}s); nothing pushed, nothing merged"; exit 0; fi   # observe: the decision is the exit code and the JSON line
 if [ "$sha" != "$tip0" ]; then
   g push -q --force-with-lease="refs/heads/$branch:$tip0" "$remote" "HEAD:refs/heads/$branch" || die "push of $branch failed (the branch moved under the lander?)"
   # GitHub updates the PR's head a moment after the push; --match-head-commit against the old head is refused, and that stall is what a lander must not have. Wait until the PR head is the
@@ -111,7 +199,11 @@ if [ "$sha" != "$tip0" ]; then
     sync_head "$pr" || die "PR $pr (recreated from $branch): its head is still not ${sha:0:12}; not merging"
   fi
 fi
-(cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha") >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
+holdcheck
+[ -n "$cbc" ] || cbc=$(cd "$wt" && REMOTE=$remote BASE=$base "$here/certify.py" emit --log "$common/land.tier1.log" --seconds "$t1" --id "pr$pr" 2>/dev/null || true)   # Tier 1 ran here: certify the head it verified
+mbody=$trailers; [ -z "$cbc" ] || mbody="Base-Certificate: $cbc"$'\n'"$trailers"   # the squash message carries the trailers and the certificate
+(cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha" --subject "$title (#$pr)" --body "$mbody") >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
+g fetch -q "$remote" "$base"; finish "{\"event\":\"landed\",\"sha\":\"$(g rev-parse "$remote/$base")\",\"fix\":$fix,\"action\":\"release\"}"
 if is_fix; then rm -f "$freeze"; fi   # the fix/revert landed: the freeze is over
 result=landed
-echo "land: PR $pr sha ${sha:0:12} tier1 ${t1}s handler mass ${hm:-?} vs target ${tg:-?} ${ss:-specified share ? (floor ?)} trust ledger: ${tl:-?} entries merged"
+echo "land: PR $pr sha ${sha:0:12} tier1 ${t1}s handler mass ${hm:-?} vs target ${tg:-?} ${ss:-specified share ? (floor ?)} footprint ${fp:-? (not printed by Tier 1)} trust ledger: ${tl:-?} entries merged; known-flaky list: $kfn entries$([ "$kfx" = 0 ] || echo " ($kfx expired)")"

@@ -33,3 +33,22 @@ Before this change nine of the 20 hand-edited `impl/Lung/Check.lean` (suite regi
 Remaining conflicts by file (after): `Fleet.lean` 24, `Chief.lean` 16 (real code: a glue row moves one handler's logic, the same functions), `spec/LungSpec/Ledger.lean` 10 (the obligation list), `scripts/tier1.sh` 5 (one `par`
 line per test script), `docs/HANDOFF.md` 4. `lung-check` runs the same 25 suites before and after (its output, sorted, is identical but for one new summary line); Tier 1 fails if the count it ran, the count it lists
 and the count the tree defines differ.
+
+## M3 — per-agent footprint, the efficiency yardstick (2026-11, Lean 4.35.0, x86_64; the scout's report is the source of the budget)
+Swarms are the goal, so efficiency is the cost of ONE MORE AGENT, never an allocation-site count (`scripts/cgate.py` stays a diagnostic).
+`scripts/fgate.sh` (Tier 1, ~2 s, `--selftest` adds the negative self-tests) and `scripts/fgate-slow.sh` (Tier 2, ~10 s) measure it; the baselines
+`scripts/footprint-baseline.txt` and `scripts/footprint-slow-baseline.txt` may only fall (`--update` lowers, never raises); the budget below is the owner-adopted ceiling
+for the number and for its baseline. Counting allocator: `scripts/fgate-shim.c` (linked by the `lung-footprint` target and into a scratch copy of `lung-agent`; never shipped).
+
+| metric | what | budget | measured | tolerance |
+|---|---|---|---|---|
+| m1 | live bytes of one parked agent (commissioned, call in flight), 20,000 distinct agents (`impl/Lung/Footprint.lean`) | 600 B | 512 B | 0% |
+| m2 | live bytes one tool turn adds | 140 B | 126 B | 0% |
+| m3 | allocations of one pure tool turn at depth 0 / 50 / 200 (bytes are ratcheted too) | 1,300 | 62 / 356 / 1,256 | 0% |
+| m4 | driver allocations per turn at depth 0 (c0) and growth per unit of depth (b), `lung-agent` + mock, `recall` turns, from runs of 0/20/40 turns | 3,600 / +560 | 3,347 / +396 | 1% |
+| m5 | minor page faults of `lung-agent models` (min of 5-30 runs: floor plus load noise) | 2,100 | ~2,005 | 1% |
+| m6 | PSS-anon of a parked `lung-agent`, min of 3 | 14.5 MB | 14.08 MB | 15% |
+| m7 | extra PSS of a tool-using agent (bwrap + python guest) | 16 MB | 13.3 MB | 15% |
+
+m1-m3 are exact (one thread, no clock): m3's counts are the probe's own reads removed (an empty window is measured and subtracted; the scout's 66/359/1,260 include them). m4's
+init noise is +-5 allocations of 416,000. The probe is imported by nothing (`lung-agent` never reaches it): it adds no executed or handler mass.

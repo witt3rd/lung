@@ -50,3 +50,17 @@ lean_exe «lung-check» where
   root := `Lung.Check
   srcDir := "impl"
   moreLinkArgs := #["-lssl", "-lcrypto"]
+
+/-- Test-only counting allocator for the footprint gate (scripts/fgate.sh): never linked into a shipped binary. -/
+target fgateShimO : FilePath := do
+  let pkg ← getRootPackage
+  let src ← inputTextFile (pkg.dir / "scripts" / "fgate-shim.c")
+  buildO (pkg.buildDir / "scripts" / "fgate-shim.o") src #["-I", (← getLeanIncludeDir).toString]
+    #["-std=c2x", "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror"] "cc"
+
+/-- The per-agent footprint probe (impl/Lung/Footprint.lean): the pure machine under the counting allocator. Imported by nothing; `lung-agent` never reaches it. -/
+lean_exe «lung-footprint» where
+  root := `Lung.Footprint
+  srcDir := "impl"
+  moreLinkObjs := #[fgateShimO]
+  moreLinkArgs := #["-Wl,--wrap=lean_alloc_small_object_core,--wrap=mi_malloc,--wrap=mi_free"]

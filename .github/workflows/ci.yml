@@ -6,11 +6,12 @@ on:
   merge_group:
   push:
     branches: [main]
+  workflow_dispatch:    # the action lander dispatches main's CI after its own merge (a GITHUB_TOKEN merge triggers no push run); a dispatched run is judged like a push
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}   # a push to main is judged per commit: a later push must not cancel the Tier 2 of an earlier one
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: ci-${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.sha || github.ref }}   # a push (or dispatch) on main is judged per commit: a later one must not cancel the Tier 2 of an earlier one
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'workflow_dispatch' }}
 jobs:
   tier1:
     runs-on: ubuntu-latest
@@ -34,7 +35,7 @@ jobs:
           bwrap --ro-bind / / true
       - run: mise exec -- scripts/tier1.sh
   tier2:
-    if: github.event_name == 'push'     # not `needs: tier1`: it re-runs Tier 1 itself and must not wait for a second copy
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'     # not `needs: tier1`: it re-runs Tier 1 itself and must not wait for a second copy
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -61,7 +62,7 @@ jobs:
     # LUNG_BOT_TOKEN (a PAT, optional) makes the revert's own push trigger CI (a merge by GITHUB_TOKEN triggers no workflow, so Tier 2 would not re-run on the revert)
     # and lets it merge where main is protected. Opening PRs needs the repo setting "Allow GitHub Actions to create and approve pull requests".
     # OFF by default: it runs only when the repo variable LUNG_WATCHDOG is 'on' (set it once this has landed: gh variable set LUNG_WATCHDOG --body on).
-    if: ${{ always() && vars.LUNG_WATCHDOG == 'on' && github.event_name == 'push' && needs.tier2.result == 'failure' }}
+    if: ${{ always() && vars.LUNG_WATCHDOG == 'on' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.tier2.result == 'failure' }}
     needs: tier2
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -69,7 +70,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-      actions: read
+      actions: write       # the re-dispatch below, and reading the failed run's log
     env:
       GH_TOKEN: ${{ secrets.LUNG_BOT_TOKEN || github.token }}
     steps:
@@ -93,9 +94,18 @@ jobs:
           bwrap --ro-bind / / true
       - run: git config user.name lung-watchdog && git config user.email lung-watchdog@users.noreply.github.com
       - run: mise exec -- scripts/tier2-watchdog.sh "${{ github.sha }}" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+      # the revert was merged through the API: a GITHUB_TOKEN merge triggers no push run, so dispatch CI for the new main (Tier 2 of the revert clears the freeze).
+      # Only when main moved past the commit that just ran: a revert that could not be made leaves main where it was, and must not dispatch the same red run forever.
+      - name: dispatch CI for the new main
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch -q origin main
+          if [ "$(git rev-parse origin/main)" != "${{ github.sha }}" ]; then gh workflow run ci.yml --ref main; fi
   thaw:
     # Tier 2 is green on this push: lift the freeze markers it covers (the label tier2-freeze on the `fix:` issues).
-    if: ${{ always() && github.event_name == 'push' && needs.tier2.result == 'success' }}
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.tier2.result == 'success' }}
     needs: tier2
     runs-on: ubuntu-latest
     timeout-minutes: 10

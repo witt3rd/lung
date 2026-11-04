@@ -76,11 +76,11 @@ def chiefPorts (ch : Lung.Chief.Chief) : Array ToolPort := verbPorts "chief" Lun
 /-- The members' side of the verifier, and the source of completion messages. -/
 def fleetMembers (fl : Lung.Fleet.Fleet) : Lung.Verifier.Members where
   awaitAll := do pure (← fl.awaitAll).toList
-  unsettled := do pure ((← fl.unsettled).toList.map fun r => s!"task {r.id} is '{Lung.Fleet.stageToString r.stage}'")
+  unsettled := do pure ((← fl.unsettled).toList.map LungSpec.Projection.fleetOpenLine)
 
 def chiefMembers (ch : Lung.Chief.Chief) : Lung.Verifier.Members where
   awaitAll := do pure (← ch.awaitAll).toList
-  unsettled := do pure ((← ch.unsettled).toList.map fun r => s!"#{r.issue} is '{Lung.Fleet.stageToString r.stage}'")
+  unsettled := do pure ((← ch.unsettled).toList.map LungSpec.Projection.chiefOpenLine)
 
 /-! ## The conformance suite (the recall port; the python port is covered by the python executor's suite) -/
 
