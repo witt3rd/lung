@@ -19,6 +19,8 @@ Implemented in `impl/Lung/Instructions.lean`, `impl/Lung/guest.py` and `impl/Lun
   `<dir>/.claude/skills/` (so `~/.agents/skills` is the user's). A skill is a directory with a `SKILL.md` whose frontmatter has
   a `name` and a `description` (folded `>-` and quoted forms are handled; a skill with no description is skipped). **The
   closest one wins a name collision.** `LUNG_SKILLS=0` turns discovery off.
+  **A `name` must be one safe path component** (non-empty, no `/`, no NUL, not `.` or `..`): it becomes the mount target `/tmp/skills/<name>`. A skill whose
+  name fails is refused (not mounted, not listed) and the system text says so (`SKILLS REFUSED: "../etc"`); the jail refuses it a second time.
 - **Progressive disclosure:** only the name, description and location go into the system text. The agent reads a skill's
   `SKILL.md` when the task matches (`read('/tmp/skills/<name>/SKILL.md')`) and follows it; paths inside it are relative to its
   own directory, which is mounted too.

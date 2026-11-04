@@ -28,6 +28,12 @@ git -C "$T/repo" log -1 --format=%B agent/7-t1 | grep '^Task-ID: 7-t1$' >/dev/nu
 crew 8-t1   # another ask, same task number: its own branch and worktree
 git -C "$T/repo" rev-parse --verify -q agent/8-t1 >/dev/null || fail "no branch agent/8-t1"
 [ "$(git -C "$T/repo" worktree list | grep -c 'agent-')" = 2 ] || fail "the two t1s did not get two worktrees"
+# a task id is one safe path component: an id naming a path outside the worktree layout is refused before anything is made (no branch, no worktree)
+for bad in "../x" "a/b" ".." "-x" "a..b" ""; do
+  rc=0; LUNG_TASK_REPO="$T/repo" LUNG_TASK_LAUNCH= LUNG_TASK_BIN=/bin/false timeout 20 scripts/task "$bad" "p" > "$T/out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || fail "scripts/task accepted the unsafe id '$bad'"
+done
+[ ! -e "$T/repo.wt/x" ] && [ "$(git -C "$T/repo" worktree list | grep -c 'agent-')" = 2 ] || fail "an unsafe task id made a worktree"
 # the launcher is a prefix: here a recorder that then runs the command, so the agent still runs
 printf '#!/bin/sh\necho "$@" > %s/launch.args\nexec "$@"\n' "$T" > "$T/launch"; chmod +x "$T/launch"
 MOCK_LOG="$T/mock.log" python3 scripts/mock_llm.py 0 "$R" > "$T/port" & srv=$!

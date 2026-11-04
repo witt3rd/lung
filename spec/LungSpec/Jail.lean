@@ -17,6 +17,10 @@ Theorems (the order of mounts is what bubblewrap executes: a later mount shadows
 * `protect_after_workdir`, `protect_tail_readonly`: every protected path is mounted read-only AFTER the workdir bind, and nothing after the
   workdir bind is a writable mount, so no later mount can make a protected path writable again;
 * `environment_cleared_first`: the environment is cleared before anything is set, and `$HOME` inside is `/tmp`, never the real home;
+* `skill_target_inside`, `unsafe_name_refused`: a skill is mounted at `/tmp/skills/<name>` and ONLY when `<name>` is a safe single path component
+  (`safeComponent`: non-empty, no `/`, no NUL, not `.` or `..`); a name that fails is dropped from the argv, so no skill mounts outside `/tmp/skills`
+  (a name `../etc` used to mount at `/tmp/etc`, `.` over `/tmp/skills` itself, `a/b` inside another skill's tree). The name is repo-controlled text;
+  the instructions spec (`LungSpec.Instructions.vet`) refuses it first, typed and visible in the system text, and this is the second wall;
 * `git_protected_after_workdir`: the repository paths (the workdir's `.git`, and a linked worktree's repository) are read-only AFTER the workdir bind,
   so a hook or the config cannot be planted from inside: they run outside the jail. -/
 namespace LungSpec.Jail
@@ -25,7 +29,7 @@ namespace LungSpec.Jail
 structure Policy where
   store      : String
   workdir    : String
-  skills     : List (String × String) := []   -- (mount point in the jail, real directory): read-only
+  skills     : List (String × String) := []   -- (skill name, real directory): read-only, mounted at `skillMount name` when the name is safe
   agentsSeen : String := ""
   workReadOnly : Bool := false
   protect    : List String := []              -- paths inside the workdir that must be read-only
@@ -67,9 +71,25 @@ def base : List Op :=
 /-- Hide `$HOME` (credentials live there) unless it is unset or the root. -/
 def homeOps (home : String) : List Op := if home.isEmpty || home == "/" then [] else [.tmpfs home]
 
+/-- Where skills live in the jail. -/
+def skillRoot : String := "/tmp/skills"
+
+/-- A skill name that is one path component: non-empty, no `/`, no NUL, not `.` or `..`. Appended to `skillRoot` it names a CHILD of `skillRoot`
+(and nothing else: `..` would climb out, `.` and the empty name would be `skillRoot` itself, a `/` would reach into another skill's tree). -/
+def safeComponent (n : String) : Bool := !n.isEmpty && !n.contains '/' && !n.contains '\x00' && n != "." && n != ".."
+
+/-- Where the skill called `n` is mounted. -/
+def skillMount (n : String) : String := skillRoot ++ "/" ++ n
+
+/-- The skills that may be mounted: those whose name is a safe component. The others are REFUSED, never rewritten. -/
+def admittedSkills (p : Policy) : List (String × String) := p.skills.filter fun (n, _) => safeComponent n
+
+/-- The skill mounts: read-only, at `skillMount` of an admitted name. -/
+def skillOps (p : Policy) : List Op := (admittedSkills p).map fun (n, real) => .roBind real (skillMount n)
+
 /-- The read-only grants: extra trees, then the skills at their jail mount points. -/
 def grantOps (p : Policy) : List Op :=
-  p.roExtra.map (fun r => .roBind r r) ++ p.skills.map (fun (m, real) => .roBind real m)
+  p.roExtra.map (fun r => .roBind r r) ++ skillOps p
 
 /-- The workspace: the state dir writable, then the workdir (read-only for a validator) and the working directory. -/
 def workBind (p : Policy) : Op := if p.workReadOnly then .roBind p.workdir p.workdir else .bind p.workdir p.workdir
@@ -121,11 +141,11 @@ theorem mem_protectOps {p : Policy} {o : Op} (h : o ∈ protectOps p) : ∃ r �
   simpa [protectOps, eq_comm] using h
 
 theorem mem_grantOps {p : Policy} {o : Op} (h : o ∈ grantOps p) :
-    (∃ r ∈ p.roExtra, o = .roBind r r) ∨ ∃ m real, (m, real) ∈ p.skills ∧ o = .roBind real m := by
-  simp only [grantOps, List.mem_append, List.mem_map] at h
-  rcases h with ⟨r, hr, rfl⟩ | ⟨⟨m, real⟩, hr, rfl⟩
+    (∃ r ∈ p.roExtra, o = .roBind r r) ∨ ∃ n real, (n, real) ∈ p.skills ∧ safeComponent n = true ∧ o = .roBind real (skillMount n) := by
+  simp only [grantOps, skillOps, admittedSkills, List.mem_append, List.mem_map, List.mem_filter] at h
+  rcases h with ⟨r, hr, rfl⟩ | ⟨⟨n, real⟩, ⟨hr, hn⟩, rfl⟩
   · exact .inl ⟨r, hr, rfl⟩
-  · exact .inr ⟨m, real, hr, rfl⟩
+  · exact .inr ⟨n, real, hr, hn, rfl⟩
 
 theorem workBind_cases (p : Policy) : workBind p = .roBind p.workdir p.workdir ∨ workBind p = .bind p.workdir p.workdir := by
   unfold workBind; split <;> simp
@@ -148,7 +168,7 @@ theorem network_granted_iff (p : Policy) (home : String) : Op.unshareNet ∈ ops
     rcases h with (((h | h) | h) | h) | (h | h) | h
     · simp [base] at h
     · unfold homeOps at h; split at h <;> simp_all
-    · rcases mem_grantOps h with ⟨r, _, h⟩ | ⟨m, real, _, h⟩ <;> simp at h
+    · rcases mem_grantOps h with ⟨r, _, h⟩ | ⟨m, real, _, _, h⟩ <;> simp at h
     · rcases mem_workOps h with h | h | h
       · simp at h
       · rcases workBind_cases p with h' | h' <;> rw [h'] at h <;> simp at h
@@ -157,6 +177,30 @@ theorem network_granted_iff (p : Policy) (home : String) : Op.unshareNet ∈ ops
     · unfold netOps at h; split at h <;> simp_all
     · rcases mem_envOps h with ⟨k, v, h⟩; simp at h
   · exact network_unshared_unless_granted p home
+
+/-- **Every skill mount is a child of `/tmp/skills`**: each op of the skill segment is a read-only bind of a policy skill's directory at
+`skillRoot ++ "/" ++ name`, and that name is a safe single path component (non-empty, no `/`, no NUL, not `.` or `..`). -/
+theorem skill_target_inside (p : Policy) : ∀ o ∈ skillOps p,
+    ∃ n real, (n, real) ∈ p.skills ∧ safeComponent n = true ∧ o = .roBind real (skillMount n) ∧ skillMount n = skillRoot ++ "/" ++ n := by
+  intro o ho
+  simp only [skillOps, admittedSkills, List.mem_map, List.mem_filter] at ho
+  obtain ⟨⟨n, real⟩, ⟨hr, hn⟩, rfl⟩ := ho
+  exact ⟨n, real, hr, hn, rfl, rfl⟩
+
+private theorem skillMount_inj {a b : String} (h : skillMount a = skillMount b) : a = b := by
+  simpa [skillMount] using h
+
+/-- **A name that is not safe never reaches the argv**: no mount at the place such a name would name, in the skill segment, and none of the policy's ops
+(the argv is the render of `ops`, `render_inj`) is a skill mount of a name that fails `safeComponent`. -/
+theorem unsafe_name_refused (p : Policy) (n real : String) (h : safeComponent n = false) :
+    Op.roBind real (skillMount n) ∉ skillOps p ∧ ∀ o ∈ skillOps p, o.dest ≠ some (skillMount n) := by
+  refine ⟨fun hm => ?_, fun o ho hd => ?_⟩
+  · obtain ⟨m, r, _, hs, he, _⟩ := skill_target_inside p _ hm
+    have := skillMount_inj (Op.roBind.inj he).2
+    subst this; simp_all
+  · obtain ⟨m, r, _, hs, rfl, _⟩ := skill_target_inside p o ho
+    have := skillMount_inj (Option.some.inj hd)
+    subst this; simp_all
 
 /-- **The first mount is the host, read-only, at `/`.** -/
 theorem host_readonly_first (p : Policy) (home : String) :
@@ -168,13 +212,13 @@ mount after that lies at a path the policy named: only a granted path can bring 
 theorem home_hidden (p : Policy) (home : String) (h1 : home ≠ "") (h2 : home ≠ "/") :
     ∃ pre post, ops p home = pre ++ [.tmpfs home] ++ post ∧ Op.roBind "/" "/" ∈ pre ∧
       ∀ o ∈ post, ∀ d, o.dest = some d →
-        d ∈ p.roExtra ++ p.skills.map Prod.fst ++ [p.store, p.workdir] ++ p.protect := by
+        d ∈ p.roExtra ++ p.skills.map (skillMount ∘ Prod.fst) ++ [p.store, p.workdir] ++ p.protect := by
   refine ⟨base, grantOps p ++ workOps p ++ tailOps p, ?_, by simp [base], ?_⟩
   · simp [ops, homeOps, h1, h2]
   · intro o ho d hd
     simp only [tailOps, List.mem_append] at ho
     rcases ho with (ho | ho) | (ho | ho) | ho
-    · rcases mem_grantOps ho with ⟨r, hr, rfl⟩ | ⟨m, real, hr, rfl⟩
+    · rcases mem_grantOps ho with ⟨r, hr, rfl⟩ | ⟨m, real, hr, _, rfl⟩
       · simp [Op.dest] at hd; subst hd; simp [hr]
       · simp [Op.dest] at hd; subst hd; exact List.mem_append.2 (.inl (List.mem_append.2 (.inl (List.mem_append.2 (.inr
           (List.mem_map.2 ⟨(m, real), hr, rfl⟩))))))
@@ -223,7 +267,7 @@ theorem environment_cleared_first (p : Policy) (home : String) :
     rcases ho with (((((h | h) | h) | h) | h) | h)
     · simp [base] at h
     · unfold homeOps at h; split at h <;> simp_all
-    · rcases mem_grantOps h with ⟨r, _, h⟩ | ⟨m, real, _, h⟩ <;> simp at h
+    · rcases mem_grantOps h with ⟨r, _, h⟩ | ⟨m, real, _, _, h⟩ <;> simp at h
     · rcases mem_workOps h with h | h | h
       · simp at h
       · rcases workBind_cases p with h' | h' <;> rw [h'] at h <;> simp at h
