@@ -1,10 +1,11 @@
-# CI runs on push to main only: scripts/land runs Tier 1 on the rebased head before it merges, so PR pushes do not run this workflow (scripts/land); Tier 2 runs on main after merge and is NOT a gate for the next merge:
+# Tier 1 gates every pull request (scripts/land runs the same script before it merges); Tier 2 runs on main after merge and is NOT a gate for the next merge:
 # when it fails, the watchdog job reverts the first bad commit if it is still the cause (not if a later commit fixed it), opens an issue and freezes landing until the fix; the thaw job lifts that (AGENTS.md; trunk-based development: ~/donald-azkg/trunk-based-dev.md).
 name: ci
 on:
+  pull_request:
+  merge_group:
   push:
     branches: [main]
-  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

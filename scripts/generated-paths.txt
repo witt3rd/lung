@@ -6,3 +6,6 @@ scripts/cgate-baseline.txt
 scripts/fbip-baseline.txt
 scripts/ledger-baseline.txt
 docs/proof-ledger.md
+scripts/tests-map.txt
+spec/LungSpec.lean
+impl/Lung/Registry.lean
