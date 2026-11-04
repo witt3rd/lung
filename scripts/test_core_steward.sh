@@ -6,6 +6,7 @@
 # checks that no task is still open).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/repo/scripts" "$T/fleet"

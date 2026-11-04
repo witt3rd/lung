@@ -4,6 +4,7 @@
 # the harness commits on agent/<id>. Two asks in one repo use task ids <request>-t<n>: both t1s get their own branch and worktree (hole d).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 fail() { echo "tier1: task: $*" >&2; [ -f "${T:-/nonexistent}/out" ] && cat "$T/out" >&2; exit 1; }
 T=$(mktemp -d); srv=""; trap '[ -z "$srv" ] || kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 git init -q -b main "$T/repo"; git -C "$T/repo" config user.email t@t; git -C "$T/repo" config user.name t

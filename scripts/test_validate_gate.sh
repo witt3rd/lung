@@ -4,6 +4,7 @@
 # a Tier 1 that hangs or is absent -> FAIL; judge FAIL / no verdict line / a non-final PASS -> FAIL; missing ref or base -> FAIL; Tier 1 sees a clean detached checkout of the judged sha.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 root=$(pwd); gate=$root/scripts/validate_gate
 fail() { echo "tier1: validate_gate: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
