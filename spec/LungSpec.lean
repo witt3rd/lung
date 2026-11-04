@@ -46,6 +46,7 @@ import LungSpec.Refusal
 import LungSpec.RoleGuard
 import LungSpec.Records
 import LungSpec.Reading
+import LungSpec.ChiefSettle
 import LungSpec.Policy
 import LungSpec.FinishCheck
 import LungSpec.Breaker
