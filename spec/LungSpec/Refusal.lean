@@ -189,7 +189,7 @@ theorem chief_facts_none (c : ChiefCtx) (r : Reply) (h : chiefIsOk r = true) : c
   cases r <;> simp [chiefIsOk] at h <;> simp [chiefFacts]
 
 theorem chief_facts_in_body (c : ChiefCtx) (r : Reply) : ∀ f ∈ chiefFacts c r, f ∈ chiefBody c r := by
-  cases r <;> simp [chiefFacts, chiefBody] <;> (try split) <;> (try split) <;> (try split) <;> (try simp)
+  cases r <;> simp [chiefFacts, chiefBody] <;> (try split) <;> (try split) <;> (try split) <;> (try split) <;> (try simp)
 
 /-- Every fact a chief refusal names occurs in the text the model reads. -/
 theorem chief_mentions (c : ChiefCtx) (r : Reply) : ∀ f ∈ chiefFacts c r, ∃ a b : String, chiefWording c r = a ++ f.text ++ b :=
@@ -212,8 +212,8 @@ structure FleetCtx where
   crewRuns : Nat → Bool          -- is a crew member running for this task
 
 def fleetIsOk : Reply → Bool
-  | .assigned _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .stopped _ | .listed | .shown _ => true
-  | .refusedCap | .refusedBrief | .noSuchTask _ | .refusedStage _ _ | .refusedNotFinished _ | .refusedNotRunning _ | .refusedAuthority _ => false
+  | .assigned _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .delivering _ | .stopped _ | .listed | .shown _ => true
+  | .refusedCap | .refusedBrief | .noSuchTask _ | .refusedStage _ _ | .refusedNotFinished _ | .refusedNotRunning _ | .refusedAuthority _ | .refusedDelivered _ => false
 
 def fleetBody (c : FleetCtx) : Reply → List Seg
   | .noSuchTask id => [.lit phNoTask, .lit " ", .num id]
@@ -221,7 +221,9 @@ def fleetBody (c : FleetCtx) : Reply → List Seg
     if c.verb == "validate_task" then [.lit "refused: task ", .num id, .lit " is '", .stage st, .lit "'; only a finished, active task can be validated"]
     else if c.verb == "rework_task" then [.lit "refused: task ", .num id, .lit " is '", .stage st, .lit "'; only an active task can be reworked"]
     else if c.verb == "land_task" then [.lit "refused: task ", .num id, .lit " is '", .stage st, .lit "'; only a task a validator has passed (done) can land"]
+    else if c.verb == "deliver_task" then [.lit "refused: task ", .num id, .lit " is '", .stage st, .lit "'; only a task a validator has passed (done) can be delivered"]
     else [.lit "task ", .num id, .lit " is '", .stage st, .lit "'; the task cannot be stopped from there"]
+  | .refusedDelivered id => [.lit "refused: task ", .num id, .lit " has already been delivered (or its delivery is running); a task is delivered once"]
   | .refusedNotFinished id =>
     [.lit "refused: task ", .num id, .lit " is '", .stage .active, .lit "' and ", .lit phCrewDone, .lit "; only a finished, active task can be validated"]
   | .refusedNotRunning id =>
@@ -233,17 +235,18 @@ def fleetBody (c : FleetCtx) : Reply → List Seg
   | .refusedCap => [.lit "refused: this steward already holds ", .num c.maxTasks, .lit " tasks (", .lit phCap, .lit "); settle some first"]
   | .refusedBrief =>
     [.lit "refused: ", .lit phBrief, .lit ". A brief needs goal, done_when (what counts as complete), delivery (branch|pr|none) and autonomy (read_only|edit|edit_and_commit); I will not guess a missing field."]
-  | .assigned _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .stopped _ | .listed | .shown _ => generic
+  | .assigned _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .delivering _ | .stopped _ | .listed | .shown _ => generic
 
 def fleetFacts (c : FleetCtx) : Reply → List Seg
   | .noSuchTask id => [.lit phNoTask, .num id]
   | .refusedStage id st => [.num id, .stage st]
   | .refusedNotFinished id => [.num id, .stage .active, .lit phCrewDone]
+  | .refusedDelivered id => [.num id]
   | .refusedNotRunning id => [.num id, .lit phCrewSteer]
   | .refusedAuthority _ => [.lit phAuthority, .num c.project, .num c.request]
   | .refusedCap => [.num c.maxTasks, .lit phCap]
   | .refusedBrief => [.lit phBrief]
-  | .assigned _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .stopped _ | .listed | .shown _ => []
+  | .assigned _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .delivering _ | .stopped _ | .listed | .shown _ => []
 
 def fleetWording (c : FleetCtx) (r : Reply) : String := render (bracket (fleetBody c r))
 
@@ -266,7 +269,7 @@ theorem fleet_facts_none (c : FleetCtx) (r : Reply) (h : fleetIsOk r = true) : f
   cases r <;> simp [fleetIsOk] at h <;> simp [fleetFacts]
 
 theorem fleet_facts_in_body (c : FleetCtx) (r : Reply) : ∀ f ∈ fleetFacts c r, f ∈ fleetBody c r := by
-  cases r <;> simp [fleetFacts, fleetBody] <;> (try split) <;> (try split) <;> (try split) <;> (try simp)
+  cases r <;> simp [fleetFacts, fleetBody] <;> (try split) <;> (try split) <;> (try split) <;> (try split) <;> (try simp)
 
 /-- Every fact a steward refusal names occurs in the text the model reads. -/
 theorem fleet_mentions (c : FleetCtx) (r : Reply) : ∀ f ∈ fleetFacts c r, ∃ a b : String, fleetWording c r = a ++ f.text ++ b :=
