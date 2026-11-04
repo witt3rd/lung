@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Land the worker's LOCAL commits DIRECT TO MAIN (docs/decisions/0012-land-direct.md): no branch pushed, no pull request, one coordinator.
+#   scripts/land-direct [--dry-run] [<rev>]     lands the commits origin/main..<rev> (default HEAD) of the worktree it is run in, each as itself (linear history)
+# Under ONE flock (<git common dir>/land.lock: the file scripts/land takes too, so the two landers exclude each other during the transition; all lung workers run on roger's worktrees):
+#   red-check (main's latest Tier 1 failed / frozen: only a fix(ci): / fix(tests): / revert commit lands) -> fetch -> rebase the commits onto origin/main in a scratch worktree
+#   (<git-dir>/lung-land-direct/wt) -> regenerate (a rebase conflict ONLY in scripts/generated-paths.txt takes main's file and runs scripts/regen-baselines.sh: improvements only; the
+#   maps and aggregates scripts/regen-maps.sh ALWAYS) -> F3 (scripts/baseline-monotone.py; and, when the protected set is touched, scripts/gate-diff-improving.sh) on the rebased commits -> Tier 1 on that exact combination
+#   (LUNG_SELECT=1 passes through to scripts/tier1.sh: default full) -> fetch again: main moved during Tier 1 = rebase and check again (3 tries) -> `git push origin <sha>:main`,
+#   a plain fast-forward push: there is no force anywhere in this script (the remote may refuse a push that is not a fast-forward; then the loop above runs again).
+# Land-time checks, before any lock or rebase, on EVERY commit: a Conventional subject `type(scope): summary`, a Task-ID trailer, no `Agent-Run: none recorded`; the production diff
+# (lines under impl/ spec/ substrate/, not generated files) over 150 needs a `Diff-Budget: <note>` trailer on a commit. A commit the lander adds (regenerated files) carries the tip's Task-ID.
+# HOLD: the marker <git common dir>/lung-land-hold (scripts/land --hold "<reason>" / --release) stops a landing, checked at the start, after the lock and right before the push (exit 14).
+# Exit codes: 0 landed | 1 stopped with a plain message (main kept moving, push refused, a bad commit message) | 2 bad input | 10 blocked: main is red (or unknowable) |
+#   11 rebase conflict: aborted, the files are named; resolve it in your worktree (git fetch && git rebase origin/main) and run again | 12 gate-diff: a baseline worse than main's, or a gate file changed
+#   worse | 13 Tier 1 fails (nothing lands) | 14 held: main frozen, or the hold marker | 15 busy: the lock was not free within LAND_LOCK_WAIT_SECONDS (default 90): run it again.
+# The LAST line of stdout is JSON: {"sha","commits","tier1_seconds","handler_mass","specified_share","result","exit"} (null where not known; result: landed, would-land, blocked-red, conflict,
+# gate-diff, tier1, held, busy, error). Every run also appends one line to the metrics log ($LAND_DIRECT_LOG, default <git common dir>/land-direct.metrics.jsonl): ts, result, commits, wait_s (for the lock),
+# tier1_s, total_s (start to main), group (1 in single mode), bisect (0). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD, LAND_DIRECT_LOG.
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
+set -euo pipefail
+remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
+tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
+here=$(cd "$(dirname "$0")" && pwd)
+dry=0; args=(); for a in "$@"; do case $a in --dry-run) dry=1;; -*) echo "usage: land-direct [--dry-run] [<rev>]" >&2; exit 2;; *) args+=("$a");; esac; done
+[ ${#args[@]} -le 1 ] || { echo "usage: land-direct [--dry-run] [<rev>]" >&2; exit 2; }
+rev=${args[0]:-HEAD}
+sha=; ncommits=; t1=; hm=; share=; result=error; waited=; t0=$(date +%s); common=
+json_num() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && printf '%s' "$1" || printf null; }
+json_str() { [[ "${1:-}" =~ ^[A-Za-z0-9._-]+$ ]] && printf '"%s"' "$1" || printf null; }
+onexit() {
+  local c=$?
+  if [ -n "$common" ]; then   # the measurements (one O_APPEND line each): commits merged per hour, commit-to-main time, group size, bisect rate
+    printf '{"ts":%s,"result":"%s","commits":%s,"wait_s":%s,"tier1_s":%s,"total_s":%s,"group":1,"bisect":0}\n' "$(date +%s)" "$result" "$(json_num "$ncommits")" "$(json_num "$waited")" "$(json_num "$t1")" "$(( $(date +%s) - t0 ))" >> "${LAND_DIRECT_LOG:-$common/land-direct.metrics.jsonl}" || true
+  fi
+  printf '{"sha":%s,"commits":%s,"tier1_seconds":%s,"handler_mass":%s,"specified_share":%s,"result":"%s","exit":%s}\n' "$(json_str "$sha")" "$(json_num "$ncommits")" "$(json_num "$t1")" "$(json_num "$hm")" "$(json_num "$share")" "$result" "$c"
+}
+trap onexit EXIT
+# stop CODE RESULT MESSAGE: the plain message on stderr, then the exit code of the contract above (the JSON line follows from the EXIT trap)
+stop() { local code=$1; result=$2; shift 2; echo "land-direct: $*" >&2; exit "$code"; }
+die() { stop 1 error "$*"; }
+top=$(git rev-parse --show-toplevel) || exit 2
+common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)
+holdcheck() { local f=$common/lung-land-hold; [ ! -e "$f" ] || stop 14 held "HOLD in force ($f): $(sed -n 1p "$f" 2>/dev/null); not landing. scripts/land --release lifts it."; }
+holdcheck
+git -C "$top" fetch -q "$remote" "$base" || die "cannot fetch $remote $base"
+tip0=$(git -C "$top" rev-parse --verify -q "$rev^{commit}") || { echo "land-direct: no such revision: $rev" >&2; exit 2; }
+commits=$(git -C "$top" rev-list --reverse --topo-order "$remote/$base..$tip0")
+[ -n "$commits" ] || { echo "land-direct: nothing to land: $rev is already in $remote/$base" >&2; exit 2; }
+[ -z "$(git -C "$top" rev-list --merges "$remote/$base..$tip0")" ] || { echo "land-direct: $rev has merge commits: history lands linear; rebase onto $remote/$base first" >&2; exit 2; }
+ncommits=$(wc -l <<<"$commits")
+[ "$rev" != HEAD ] || [ -z "$(git -C "$top" status --porcelain --untracked-files=no)" ] || echo "land-direct: note: uncommitted changes in $top are not landed (only the $ncommits commit(s))" >&2
+# --- land-time checks, per commit (as scripts/land does for a PR title and its trailers)
+budget=
+title=$(git -C "$top" log -1 --format=%s "$tip0"); allfix=1
+for c in $commits; do
+  subj=$(git -C "$top" log -1 --format=%s "$c"); body=$(git -C "$top" log -1 --format=%B "$c" | tr -d '\r')
+  grep -qE '^(feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert|approvals)(\([a-z0-9_,./-]+\))?!?: ..*' <<<"$subj" || die "commit ${c:0:12}: the subject is not a Conventional Commit 'type(scope): summary': '$subj'"
+  grep -qE '^Task-ID: ..*' <<<"$body" || die "commit ${c:0:12} ($subj): no Task-ID trailer (a 'Task-ID: <id>' line in the commit message)"
+  ar=$(sed -n 's/^Agent-Run: *//p' <<<"$body" | sed -n 1p)
+  if grep -qE '^Agent-Run:' <<<"$body"; then case "${ar,,}" in ""|none\ recorded*) die "commit ${c:0:12} ($subj): 'Agent-Run: none recorded': record the run";; esac; fi
+  grep -qE '^Diff-Budget: ..*' <<<"$body" && budget=$(sed -n 's/^Diff-Budget: *//p' <<<"$body" | sed -n 1p) || true
+  grep -qE '^(fix\((ci|tests)\):|[Rr]evert)' <<<"$subj" || { allfix=0; title=$subj; }
+done
+[ "$allfix" = 0 ] || title=$(git -C "$top" log -1 --format=%s "$tip0")
+gen0=$(git -C "$top" show "$remote/$base:scripts/generated-paths.txt" 2>/dev/null | sed 's/#.*//; s/[[:space:]]//g; /^$/d' || true)
+prod=$(git -C "$top" diff --numstat "$remote/$base...$tip0" -- impl spec substrate | awk -v g="$gen0" 'BEGIN{n=split(g,a,"\n"); for(i=1;i<=n;i++) x[a[i]]=1} !($3 in x) && $1!="-" {t+=$1+$2} END{print t+0}')
+if [ "$prod" -gt 150 ] && [ -z "$budget" ]; then die "$prod production lines (impl/ spec/ substrate/, not generated) exceed the 150-line budget and no commit carries a 'Diff-Budget: <decomposition note>' trailer; not landing."; fi
+echo "land-direct: $ncommits commit(s); diff budget: $prod production lines (budget 150$([ "$prod" -le 150 ] || echo ", waived: $budget"))"
+task=$(git -C "$top" log -1 --format=%B "$tip0" | sed -n 's/^Task-ID: *//p' | sed -n 1p)
+# --- main red / frozen: ONE definition, scripts/red-check (a fix(ci): / fix(tests): / revert commit, or LAND_FIX_FOR_RED=1, passes it)
+freeze=$common/lung-tier2-freeze
+red_check() { redrc=0; RED_FREEZE=$freeze BASE=$base GH=$gh "$here/red-check" --title "$title" || redrc=$?; }
+redstop() { case $redrc in 14) stop 14 held "$base is frozen (Tier 2 failed): only a fix/revert lands";; *) stop 10 blocked-red "$base is red (or unknowable): not landing";; esac; }
+# --- the lock: one coordinator. A worker that cannot get it in LAND_LOCK_WAIT_SECONDS gets exit 15 and runs it again.
+exec 9>"$common/land.lock"
+tw=$(date +%s); echo "land-direct: waiting for the lock (at most ${LAND_LOCK_WAIT_SECONDS:-90}s)"
+flock -w "${LAND_LOCK_WAIT_SECONDS:-90}" 9 || { waited=$(( $(date +%s) - tw )); stop 15 busy "another lander held the lock for ${waited}s; run land-direct again"; }
+waited=$(( $(date +%s) - tw ))
+holdcheck
+red_check; [ "$redrc" = 0 ] || redstop
+wt=$common/lung-land-direct/wt; mkdir -p "$common/lung-land-direct"
+if [ ! -e "$wt/.git" ]; then git -C "$top" worktree prune; git -C "$top" worktree add -q --detach "$wt" "$remote/$base"; [ -d "$top/.lake" ] && cp -a --reflink=auto "$top/.lake" "$wt/.lake" || true; fi
+g() { git -C "$wt" "$@"; }
+g rebase --abort >/dev/null 2>&1 || true; g reset -q --hard; g clean -fdq
+prot=$(cd "$wt" && g checkout -q --detach "$tip0" && "$here/protected-set.sh" "$remote/$base" "$tip0" 2>/dev/null) && prc=0 || prc=$?
+case $prc in 0) echo "land-direct: protected set: none touched";; 1) echo "land-direct: protected set: TOUCHED ($(echo $prot)): allowed, every gate must pass";; *) echo "land-direct: protected set: could not be decided";; esac
+gen=$(git -C "$top" show "$remote/$base:scripts/generated-paths.txt" 2>/dev/null | sed 's/#.*//; s/[[:space:]]//g; /^$/d' || true)
+for attempt in 1 2 3; do
+  g fetch -q "$remote" "$base"; g reset -q --hard; g clean -fdq; g checkout -q --detach "$tip0"; regenned=0
+  if ! g rebase -q "$remote/$base" >/dev/null 2>&1; then
+    while [ -d "$(g rev-parse --path-format=absolute --git-path rebase-merge)" ] || [ -d "$(g rev-parse --path-format=absolute --git-path rebase-apply)" ]; do
+      conflicted=$(g diff --name-only --diff-filter=U); other=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$conflicted" || true)
+      if [ -n "$other" ] || [ -z "$conflicted" ]; then g rebase --abort; stop 11 conflict "your commit(s) conflict with $base in files that are not generated: $(echo $other $conflicted | tr ' ' '\n' | LC_ALL=C sort -u | paste -sd' '). Resolve it in your worktree: git fetch $remote && git rebase $remote/$base, then run land-direct again."; fi
+      for f in $conflicted; do { g checkout --ours -- "$f" && g add -- "$f"; } 2>/dev/null || g rm -q -- "$f"; done   # during a rebase "ours" is main
+      regenned=1; GIT_EDITOR=true g rebase --continue >/dev/null 2>&1 || true
+    done
+  fi
+  if [ "$regenned" = 1 ]; then
+    echo "land-direct: generated files conflicted: took $base's and regenerating (improvements only)"
+    rc=0; (cd "$wt" && bash -c "$regen") >"$common/land-direct.regen.log" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || { tail -3 "$common/land-direct.regen.log" >&2; stop 12 gate-diff "the regenerated baselines are not improvements on $base's (exit $rc): a gate worsens. A deliberate worsening is a re-base with a recorded target; not landing."; }
+  fi
+  # the generated maps Tier 1 only checks are ALWAYS regenerated on the rebased tree: two commits that each regenerated correctly can disagree once both are on main
+  rc=0; (cd "$wt" && bash -c "$gens") >"$common/land-direct.gens.log" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { tail -3 "$common/land-direct.gens.log" >&2; stop 13 tier1 "the generated maps cannot be regenerated (exit $rc; log: $common/land-direct.gens.log); not landing."; }
+  # F3 and the gate-diff check judge what would land: the working tree (regenerated) against main
+  (cd "$wt" && "$here/baseline-monotone.py" "$remote/$base") >"$common/land-direct.monotone.log" 2>&1 || { cat "$common/land-direct.monotone.log" >&2; stop 12 gate-diff "a baseline is worse than on $base without an approval already on $base; not landing."; }
+  # the gate-diff check (as the landing Action applies it): when the change touches the protected set (or that cannot be decided) every gate file it changed must move only in its improving direction.
+  # Exception: a file the lander's OWN generators write (MAPS_OWNED, scripts/regen-maps.sh: the tests map and the two aggregates) is judged a "hand edit" by the check for no other reason than
+  # that it changed; it is not one, because the regeneration above rewrites it whatever was committed (the extra chore commit carries it). Anything else the check fails stays a failure.
+  if [ "$prc" != 0 ]; then
+    gdrc=0; gd=$(cd "$wt" && "$here/gate-diff-improving.sh" "$remote/$base" HEAD 2>&1) || gdrc=$?
+    if [ "$gdrc" != 0 ]; then
+      badf=$(sed -n 's/^FAIL \([^:]*\): .*/\1/p' <<<"$gd" | LC_ALL=C sort -u); left=
+      for f in $badf; do
+        owned=0; for o in ${MAPS_OWNED:-scripts/tests-map.txt spec/LungSpec.lean impl/Lung/Registry.lean}; do [ "$o" != "$f" ] || owned=1; done
+        if [ "$owned" = 1 ] && grep -qF "FAIL $f: generated file changed but neither" <<<"$gd"; then echo "land-direct: gate-diff: $f is the generator's own output (it is regenerated here whatever was committed): ok"; else left="$left $f"; fi
+      done
+      [ "$gdrc" = 1 ] && [ -n "$badf" ] && [ -z "$left" ] || { { grep -E '^FAIL' <<<"$gd" || echo "$gd"; } >&2; stop 12 gate-diff "the gate-file diff is not purely improving, or undecidable (scripts/gate-diff-improving.sh exit $gdrc):$left; not landing."; }
+    fi
+  fi
+  ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land-direct.tier1.log" 2>&1 || { tail -15 "$common/land-direct.tier1.log" >&2; stop 13 tier1 "Tier 1 fails on the rebased commits (log: $common/land-direct.tier1.log); nothing lands."; }
+  t1=$(( $(date +%s) - ts ))
+  # gates render generated files (docs/proof-ledger.md): dirty only in generated paths = they were stale: commit them as a commit of the lander
+  dirty=$(g status --porcelain | sed 's/^...//'); strays=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$dirty" || true)
+  [ -z "$strays" ] || stop 13 tier1 "Tier 1 left changes outside the generated paths: $(echo $strays); not landing."
+  if [ -n "$dirty" ]; then g add -A; g commit -qm "chore: regenerate generated files after rebase onto $base" -m "Generated by scripts/land-direct." -m "$(printf 'Task-ID: %s\nAgent-Run: land-direct' "${task:-land-direct}")"; fi
+  sha=$(g rev-parse HEAD)
+  g fetch -q "$remote" "$base"
+  if ! g merge-base --is-ancestor "$remote/$base" HEAD; then   # main moved during Tier 1: rebase and check again
+    [ "$attempt" -lt 3 ] || die "$base moved three times during Tier 1; run land-direct again."
+    echo "land-direct: $base moved during Tier 1: rebasing and checking again ($attempt of 3)"; continue
+  fi
+  holdcheck; red_check; [ "$redrc" = 0 ] || redstop   # the verdict is only good for a main that is not red now and not held
+  [ "$dry" = 0 ] || break
+  if g push -q "$remote" "$sha:refs/heads/$base" 2>"$common/land-direct.push.log"; then break; fi   # a plain push: the remote refuses what is not a fast-forward
+  echo "land-direct: the push of ${sha:0:12} to $base was refused (main moved?): rebasing and checking again ($attempt of 3)" >&2; sed 's/^/land-direct: push: /' "$common/land-direct.push.log" >&2
+  [ "$attempt" -lt 3 ] || die "the push to $base was refused three times; run land-direct again."
+done
+cb=$wt/scripts/closure-baseline.txt; hm=$(awk '$1=="handler_mass"{print $2}' "$cb" 2>/dev/null || true); tg=$(awk '$1=="handler_mass_target"{print $2}' "$cb" 2>/dev/null || true)
+ss=$(awk '/^closure gate: spec [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' "$common/land-direct.tier1.log")   # printed by Tier 1's closure gate on every run
+share=$(sed -n 's/.*specified share \([0-9][0-9.]*\)%.*/\1/p' <<<"$ss")
+if [ "$dry" = 1 ]; then result=would-land; echo "land-direct: dry run: would land ${sha:0:12} (tier1 ${t1}s); nothing pushed"; exit 0; fi
+result=landed
+echo "land-direct: ${sha:0:12} is $base: $ncommits commit(s), tier1 ${t1}s (waited ${waited}s for the lock), handler mass ${hm:-?} vs target ${tg:-?} ${ss:-specified share ? (floor ?)}"
+echo "land-direct: your branch still holds the pre-rebase commits ($base has them rebased): start the next task from a fresh worktree off $remote/$base"
