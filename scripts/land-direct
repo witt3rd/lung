@@ -80,6 +80,7 @@ if [ "${LAND_LOCK_HELD:-}" != 1 ]; then   # LAND_LOCK_HELD=1: only scripts/land-
   flock -w "${LAND_LOCK_WAIT_SECONDS:-90}" 9 || { waited=$(( $(date +%s) - tw )); stop 15 busy "another lander held the lock for ${waited}s; run land-direct again"; }
 fi
 waited=$(( $(date +%s) - tw ))
+unset LAND_LOCK_HELD   # it is the queue's word to THIS process only: Tier 1 and the tests it runs (test_land_direct, test_land_queue) must not inherit it
 holdcheck
 red_check; [ "$redrc" = 0 ] || redstop
 wt=$common/lung-land-direct/wt; mkdir -p "$common/lung-land-direct"
