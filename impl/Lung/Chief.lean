@@ -9,6 +9,7 @@ import LungSpec.ChiefSettle
 import LungSpec.ChiefCalls
 import LungSpec.ChiefSay
 import LungSpec.ChiefShow
+import LungSpec.ChiefLanded
 import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
@@ -255,17 +256,17 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       return LungSpec.ChiefSay.sayOk true reply
     | other => renderRefusal c name other
   | .close n =>
-    -- the handler's part of the proof that the work landed: the delivered pull request is MERGED on GitHub (a squash merge leaves the branch
-    -- unreachable from main, so no ancestor guess); work with no pull request is landed only if it was judged on main itself
-    let landed ← match ← c.get n with
-      | some i =>
-        if i.stage != .done then pure true
-        else if i.pr.isEmpty then pure (i.ref.isEmpty || i.ref == "main")
-        else do
-          let _ ← IO.Process.output { cmd := "git", args := #["-C", c.repo.toString, "fetch", "--quiet"] }
-          let out ← IO.Process.output { cmd := "gh", args := #["pr", "view", i.pr, "--json", "state", "--jq", ".state"] }
-          pure (out.exitCode == 0 && out.stdout.trimAscii == "MERGED")
-      | none => pure true
+    -- the proof that the work landed is `LungSpec.ChiefLanded.landedOf` (proved: a verified ask has landed only if its pull request is MERGED on GitHub, or
+    -- there is none and it was judged on main); this runs `gh` when the plan asks for it and hands over what it printed
+    let item ← c.get n
+    let plan := LungSpec.ChiefLanded.need (item.map (·.stage)) ((item.map (·.pr)).getD "") ((item.map (·.ref)).getD "")
+    let gh ← match plan, item with
+      | .prState, some i => do
+        let _ ← IO.Process.output { cmd := "git", args := #["-C", c.repo.toString, "fetch", "--quiet"] }
+        let out ← IO.Process.output { cmd := "gh", args := #["pr", "view", i.pr, "--json", "state", "--jq", ".state"] }
+        pure (some ({ rc := out.exitCode, out := out.stdout } : LungSpec.ChiefLanded.GhRead))
+      | _, _ => pure none
+    let landed := LungSpec.ChiefLanded.landedOf plan gh
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, landed⟩)
     match reply with
     | .closed _ =>
