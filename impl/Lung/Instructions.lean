@@ -71,7 +71,7 @@ def selfTest : IO UInt32 := do
   ok := (← chk "a quoted description is unquoted" (parseFrontmatter "---\nname: g\ndescription: \"quoted gamma\"\n---\n" == some ("g", "quoted gamma"))) && ok
   ok := (← chk "no frontmatter is not a skill" (parseFrontmatter "just text").isNone) && ok
   ok := (← chk "a skill without a description is not a skill" (parseFrontmatter "---\nname: x\n---\n").isNone) && ok
-  let root : System.FilePath := s!"/tmp/lung-instr-{← IO.monoNanosNow}"
+  let root : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-instr-{← IO.monoNanosNow}"
   for sub in ["proj/sub", ".agents/skills/alpha", ".agents/skills/beta", "proj/.agents/skills/alpha", "proj/.claude/skills/gamma"] do IO.FS.createDirAll (root / sub)
   IO.FS.writeFile (root / "AGENTS.md") "OUTER-RULE"; IO.FS.writeFile (root / "proj" / "AGENTS.md") "INNER-RULE"; IO.FS.writeFile (root / "proj" / "sub" / "AGENTS.md") "NESTED-RULE"
   IO.FS.writeFile (root / ".agents/skills/alpha/SKILL.md") "---\nname: alpha\ndescription: outer alpha\n---\nbody"

@@ -130,7 +130,7 @@ def selfTest : IO UInt32 := do
   let chk (what : String) (c : Bool) : IO Bool := do
     unless c do IO.eprintln s!"[copilot conformance] FAILED: {what}"
     pure c
-  let d := s!"/tmp/lung-copilot-{← IO.monoNanosNow}"
+  let d := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-copilot-{← IO.monoNanosNow}"
   ok := (← chk "profile names are path components only" (validProfile "default" && validProfile "a.b_c-d" && !validProfile "../x" && !validProfile ".hidden" && !validProfile "" && !validProfile "a/b")) && ok
   ok := (← chk "the API host comes from the token's proxy-ep" (baseOfToken "tid=1;proxy-ep=proxy.enterprise.githubcopilot.com;exp=9" == some "https://api.enterprise.githubcopilot.com" && (baseOfToken "no-endpoint").isNone)) && ok
   ok := (← chk "a mint answer is read, expiring five minutes early" (match parseMint "{\"token\":\"T\",\"expires_at\":2000}" with | .ok (t, e) => t == "T" && e == 2000 * 1000 - 300000 | .error _ => false)) && ok

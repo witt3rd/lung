@@ -117,7 +117,7 @@ def selfTest : IO UInt32 := do
   ok := (← chk "a body's Intent and Done when are found" (parseBody "Intro\n## Intent\n\nAdd the thing.\n\nDone when: it exists\n" == ("Add the thing.", "it exists"))) && ok
   ok := (← chk "a body without an Intent gives an empty Intent" ((parseBody "Done when: x").1 == "")) && ok
   -- the file backend
-  let d : System.FilePath := s!"/tmp/lung-ledger-{← IO.monoNanosNow}"
+  let d : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-ledger-{← IO.monoNanosNow}"
   IO.FS.createDirAll (d / "asks")
   IO.FS.writeFile (d / "asks" / "2.json") "{\"issue\":2,\"title\":\"B\",\"intent\":\"i2\",\"done_when\":\"d2\",\"open\":true}"
   IO.FS.writeFile (d / "asks" / "1.json") "{\"issue\":1,\"title\":\"A\",\"intent\":\"i1\",\"done_when\":\"d1\",\"open\":true}"

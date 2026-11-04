@@ -42,7 +42,7 @@ def oldStop (rows : List (LungSpec.Instances.Instance × Bool)) (id : String) : 
 def pinned : IO Bool := do
   let mut bad := 0
   -- the excerpt: every width, budgets around the text's size, odd budgets, and the file written exactly when the text is cut
-  let d : System.FilePath := s!"/tmp/lung-excheck-{← IO.monoNanosNow}"
+  let d : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-excheck-{← IO.monoNanosNow}"
   let texts := ["", "short", String.ofList (List.replicate 50 'x'), String.ofList (List.replicate 50 'é'), String.ofList (List.replicate 50 '€'),
     String.ofList (List.replicate 50 '😀'), "ab€cd😀ef\n\"q\" gh é " ++ String.ofList (List.replicate 40 'z')]
   let mut cut := 0
@@ -87,7 +87,7 @@ def selfTest : IO UInt32 := do
   let chk (what : String) (c : Bool) : IO Bool := do
     unless c do IO.eprintln s!"[instances check] FAILED: {what}"
     pure c
-  let d : System.FilePath := s!"/tmp/lung-instcheck-{← IO.monoNanosNow}"
+  let d : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-instcheck-{← IO.monoNanosNow}"
   IO.FS.createDirAll d
   let (p, q) ← collidingPair d
   let idx := d / "idx"

@@ -117,7 +117,7 @@ def selfTest : IO UInt32 := do
   for p in paths do
     if oldPathChain p != pathChain p then bad := bad + 1; IO.eprintln s!"[instructions check] path chain differs on {p}"
   -- end to end: the same tree through the old and the new reads
-  let root : System.FilePath := s!"/tmp/lung-instrcheck-{← IO.monoNanosNow}"
+  let root : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-instrcheck-{← IO.monoNanosNow}"
   for sub in ["proj/sub", ".agents/skills/alpha", ".agents/skills/beta", ".agents/skills/zed", "proj/.agents/skills/alpha", "proj/.claude/skills/gamma", "proj/.claude/skills/alpha", ".claude/skills/beta", "proj/.agents/skills/nofm"] do
     IO.FS.createDirAll (root / sub)
   IO.FS.writeFile (root / "AGENTS.md") "OUTER-RULE"; IO.FS.writeFile (root / "proj" / "AGENTS.md") "INNER-RULE"; IO.FS.writeFile (root / "proj" / "sub" / "AGENTS.md") "NESTED-RULE"

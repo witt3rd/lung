@@ -71,7 +71,7 @@ def selfTest : IO UInt32 := do
     let p ← IO.mkRef #[]; let d ← IO.mkRef #[]
     pure (memBackend p d, pure (memBackend p d))
   let dir ← conformance "directory" do
-    let p : System.FilePath := s!"/tmp/lung-inbox-conformance-{← IO.monoNanosNow}"
+    let p : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-inbox-conformance-{← IO.monoNanosNow}"
     IO.FS.createDirAll p
     pure (dirBackend p, pure (dirBackend p))
   -- the suite can fail: a listing that consumes (at most once), and an inbox that requeues an acknowledged id

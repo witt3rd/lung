@@ -45,4 +45,5 @@ scripts/test_substrate.sh: scripts/substrate_test/ substrate/journal.c
 scripts/test_task.sh: AGENTS.md bin:lung-agent scripts/git-hermetic.sh scripts/mock_llm.py scripts/task
 scripts/test_tier2_revert.sh: scripts/git-hermetic.sh scripts/land scripts/tier2-revert.sh
 scripts/test_tier2_watchdog.sh: scripts/git-hermetic.sh scripts/land scripts/tier2-revert.sh scripts/tier2-watchdog.sh
+scripts/test_tmp_leak_check.sh: scripts/tmp-leak-check.sh
 scripts/test_validate_gate.sh: AGENTS.md scripts/git-hermetic.sh scripts/githooks/ scripts/protected-paths.txt scripts/validate scripts/validate_gate scripts/validate_repo
