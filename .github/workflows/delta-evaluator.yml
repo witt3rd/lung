@@ -11,6 +11,10 @@ on:
         description: 'land this PR number (empty: drain the queue)'
         required: false
         default: ''
+      fallback_hosted:
+        description: 'debug only: run on GitHub-hosted ubuntu-latest (costs Actions minutes) instead of the fleet runners'
+        type: boolean
+        default: false
 # SINGLE WRITER: exactly one lander run at a time, queued not cancelled (a cancelled run could die between the merge and the dispatch of CI)
 concurrency:
   group: delta-lander
@@ -21,7 +25,7 @@ jobs:
   lander:
     # a label other than `ready` is not a landing request
     if: ${{ github.event_name != 'pull_request_target' || github.event.action != 'labeled' || github.event.label.name == 'ready' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.fallback_hosted && 'ubuntu-latest' || fromJSON('["self-hosted","fleet"]') }}
     timeout-minutes: 30
     permissions:
       contents: write         # ACTIVE only: scripts/land pushes the rebased PR branch (force-with-lease) and merges
@@ -36,6 +40,10 @@ jobs:
       LAND_NONINTERACTIVE: '1'
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
     steps:
+      - name: preflight (self-hosted runners are unprivileged, nothing is installed, a missing tool is named)
+        if: ${{ !inputs.fallback_hosted }}
+        run: |
+          for t in git python3 mise bwrap gh; do command -v "$t" >/dev/null || { echo "preflight: missing tool on this runner: $t" >&2; exit 1; }; done
       - uses: actions/checkout@v4
         with:
           ref: main              # the trusted engine; never the PR's merge ref
@@ -50,22 +58,27 @@ jobs:
           if [ "$EVENT" = pull_request_target ]; then scripts/action-lander plan pr "$PR_EVENT"
           elif [ -n "$PR_INPUT" ]; then scripts/action-lander plan pr "$PR_INPUT"
           else scripts/action-lander plan drain; fi
-      - if: steps.plan.outputs.work == 'yes'
+      - if: steps.plan.outputs.work == 'yes' && inputs.fallback_hosted
         uses: jdx/mise-action@v2
+      - if: steps.plan.outputs.work == 'yes' && !inputs.fallback_hosted
+        name: mise install
+        run: mise install
       - name: cache .lake, so the build is incremental (only what changed since the cached tree recompiles)
-        if: steps.plan.outputs.work == 'yes'
+        if: steps.plan.outputs.work == 'yes' && inputs.fallback_hosted
         uses: actions/cache@v4
         with:
           path: .lake
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-${{ hashFiles('impl/**', 'spec/**', 'substrate/**') }}
           restore-keys: |
             lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-
-      - name: bubblewrap (the python executor's jail; tests that grow the context through the python tool need it)
+      - name: bubblewrap (the python executor's jail; hosted fallback installs it, the fleet runners have it)
         if: steps.plan.outputs.work == 'yes'
         run: |
-          sudo apt-get install -y -q bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          bwrap --ro-bind / / true
+          if [ "${{ inputs.fallback_hosted }}" = true ]; then
+            sudo apt-get install -y -q bubblewrap
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          bwrap --ro-bind / / true || { echo "preflight: bwrap cannot create a jail on this runner" >&2; exit 1; }
       - if: steps.plan.outputs.work == 'yes'
         run: git config user.name lung-lander && git config user.email lung-lander@users.noreply.github.com
       - name: decide (observe) or land (active)
