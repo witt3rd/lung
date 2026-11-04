@@ -20,6 +20,7 @@
 #   MERGED), the owner resolves the hold, one more tick: the ask must be retired and runs.log say merged=yes.
 # Knobs: E2E_TIMEOUT (outer, default 1800), E2E_WATCH_S (20), E2E_KEEP=1 (keep the scratch dir), E2E_LEGS ("pass spec red judge"), E2E_ASK_RETIRED (1).
 # No model call to any provider, no network. Wired into scripts/tier2.sh.
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 here=$(pwd); CAP=60; WATCH_S=${E2E_WATCH_S:-20}; RUN_TIMEOUT=${E2E_TIMEOUT:-1800}

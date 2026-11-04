@@ -6,6 +6,7 @@
 # only; a baseline that WORSENS stops the landing: that is a re-base with a recorded target, made by the PR's author). Any other conflict stops, naming the
 # files. Then the baseline-vs-main monotone check (scripts/baseline-monotone.py: no baseline worse than on main without an approval already on main), then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`. Tier 2 is not a gate: it runs on main
 # afterwards and the watchdog reverts a failure. Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD.
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
 tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}
@@ -34,7 +35,7 @@ for attempt in 1 2 3; do
   if ! g rebase -q "$remote/$base" >/dev/null 2>&1; then
     while [ -d "$(g rev-parse --path-format=absolute --git-path rebase-merge)" ] || [ -d "$(g rev-parse --path-format=absolute --git-path rebase-apply)" ]; do
       conflicted=$(g diff --name-only --diff-filter=U); other=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$conflicted" || true)
-      if [ -n "$other" ] || [ -z "$conflicted" ]; then g rebase --abort; die "PR $pr conflicts with $base in files that are not generated: $(echo $other $conflicted | tr ' ' '\n' | sort -u | paste -sd' '). Rebase it by hand."; fi
+      if [ -n "$other" ] || [ -z "$conflicted" ]; then g rebase --abort; die "PR $pr conflicts with $base in files that are not generated: $(echo $other $conflicted | tr ' ' '\n' | LC_ALL=C sort -u | paste -sd' '). Rebase it by hand."; fi
       for f in $conflicted; do { g checkout --ours -- "$f" && g add -- "$f"; } 2>/dev/null || g rm -q -- "$f"; done   # during a rebase "ours" is main
       regenned=1; GIT_EDITOR=true g rebase --continue >/dev/null 2>&1 || true
     done

@@ -2,6 +2,7 @@
 # Every command line of `lung-agent` (arguments, exit code, stdout, stderr, the files the principal's channel writes) against the committed transcript
 # scripts/golden/cli.txt, byte for byte (docs/decisions/0001-direction.md: behaviour is pinned before it moves; the grammar is the spec's LungSpec.Cli).
 # A diff is a change of behaviour: either it is a bug in the change, or the change says so and re-pins with `scripts/test_cli_golden.sh --write`.
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 G=scripts/golden/cli.txt
