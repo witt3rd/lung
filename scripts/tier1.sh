@@ -10,6 +10,10 @@ cd "$(dirname "$0")/.."
 # (a flaky "the fleet depth guard is missing"). scripts/lint-hermetic.sh forbids a fixed /tmp path in a gate or test script.
 run=$(mktemp -d "${TMPDIR:-/tmp}/lung-tier1.XXXXXX"); trap 'rm -rf "$run"' EXIT; export TMPDIR=$run
 
+# No test may leave a crash record (systemd-coredump, hence a desktop notification): the whole run is wrapped (scripts/lib-no-crash-record.sh; self-test: scripts/test_no_crash_record.sh).
+# A probe that is MEANT to crash runs under `quiet` (that library); the audit found none in lung today (the simulated deaths are exit 9 / SIGKILL, which dump nothing).
+scripts/no-crash-record.sh begin
+
 # The independent test scripts (scripts/test_*.sh) run in parallel at the end (scripts/run-tests-parallel.sh): Tier 1 wall time is the longest script, not the sum.
 # A test script must use its own temp dirs and bind port 0 (scripts/mock-serve.sh).
 # SERIAL group: the tests of the LANDER (scripts/land, scripts/red-check, scripts/tier2-revert.sh) run AFTER the parallel batch, one at a time, never alongside it (a STOPGAP for a load flake
@@ -167,5 +171,6 @@ if [ "${LUNG_SELECT:-0}" = 1 ]; then
 fi
 pt=(); st=(); for t in "${tests[@]}"; do case " ${serial[*]} " in *" $t "*) st+=("$t");; *) pt+=("$t");; esac; done
 scripts/run-tests-parallel.sh "${pt[@]}" ${st[@]:+--serial "${st[@]}"}
+scripts/no-crash-record.sh end
 
 echo "tier1: ok"
