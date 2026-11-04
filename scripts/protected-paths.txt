@@ -34,6 +34,10 @@ scripts/protected-set.sh
 scripts/test_protected_set.sh
 scripts/tier2-revert.sh
 scripts/test_tier2_revert.sh
+scripts/land
+scripts/regen-baselines.sh
+scripts/generated-paths.txt
+scripts/test_land.sh
 # The self-governing surface (lung builds lung): the jail, the grant check, the validators and the delivery path. An agent PR must not be able to
 # rewrite the code that confines, judges or ships it and still be mergeable.
 scripts/task
