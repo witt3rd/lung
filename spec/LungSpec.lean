@@ -46,3 +46,4 @@ import LungSpec.Refusal
 import LungSpec.Policy
 import LungSpec.Substrate
 import LungSpec.Heartbeat
+import LungSpec.Rebuild
