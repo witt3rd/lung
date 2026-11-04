@@ -10,6 +10,7 @@ import LungSpec.ChiefCalls
 import LungSpec.ChiefSay
 import LungSpec.ChiefShow
 import LungSpec.ChiefLanded
+import LungSpec.Projection
 import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
@@ -56,8 +57,7 @@ def Chief.open (dir repo : System.FilePath) (project maxItems : Nat) (ledger : L
         items := (items.filter (·.issue != i.issue)).push i
         nextKey := max nextKey (i.holdKey + 1)   -- over every record, not just the last of each ask: a resolved hold's key is never given again
   -- reconcile the record with the world: this process has started no steward, so an ask in flight in the record is an orphan
-  let orphans := items.filter (fun i => i.stage == .assigned || i.stage == .active || i.stage == .stalled) |>.map fun i =>
-    s!"[recovered: ask #{i.issue} ({i.title}) is {Fleet.stageToString i.stage} in your record, but no steward of it is running (the process that ran it has stopped). Restart it with start_steward {i.issue}, or ask the principal.]"
+  let orphans := (LungSpec.Projection.chiefOrphans maxItems nextKey items.toList).toArray
   pure { dir, repo, project, ledger, maxItems, items := ← IO.mkRef items, sp := ← Members.processSpawner, seen := ← IO.mkRef [], startup := ← IO.mkRef orphans, nextKey := ← IO.mkRef nextKey, away := ← IO.mkRef away0, recordAway, record }
 
 def Chief.save (c : Chief) (i : Item) : IO Unit := do
@@ -73,22 +73,12 @@ def stepItem (i : Item) (ev : Ev) (what : String) : Except String Item :=
 
 /-- The chief's state as the spec sees it (`LungSpec.Chief`): the record and the processes alive. -/
 def Chief.state (c : Chief) : IO LungSpec.Chief.State := do
-  let items ← c.items.get
-  let procs ← c.sp.running
-  pure { maxItems := c.maxItems,
-         items := items.toList.map fun i => { issue := i.issue, task := i.task, hasReport := i.report != "", restarts := i.restarts },
-         running := procs.toList.map fun (n, kind) => (n, if kind == "steward" then LungSpec.Chief.Member.steward else .validator),
-         nextKey := ← c.nextKey.get }
+  pure (LungSpec.Projection.chiefState c.maxItems (← c.nextKey.get) (← c.items.get).toList (← c.sp.running).toList)
 
-/-- Write back what a spec step changed on the existing records. -/
+/-- Write back what a spec step changed on the existing records (`LungSpec.Projection.chiefSync`: only the records a step changed). -/
 def Chief.sync (c : Chief) (st : LungSpec.Chief.State) : IO Unit := do
   c.nextKey.modify (max · st.nextKey)
-  for it in st.items do
-    if let some i ← c.get it.issue then
-      let key := it.task.key.getD 0
-      let steward := it.task.author.getD i.steward
-      if i.stage != it.task.stage || i.holdKey != key || i.steward != steward || i.restarts != it.restarts then
-        c.save { i with stage := it.task.stage, holdKey := key, steward := steward, restarts := it.restarts }
+  for i in LungSpec.Projection.chiefSync (← c.items.get).toList st do c.save i
 
 def Chief.start (c : Chief) (issue : Nat) (kind cmd : String) (args : Array String) (env : Array (String × Option String)) : IO Unit := do
   let unset : Array (String × Option String) := #[("LUNG_ROLE", none), ("LUNG_FLEET_DIR", none), ("LUNG_JOURNAL", none), ("LUNG_PROJECT", none), ("LUNG_REQUEST", none), ("LUNG_DEPTH", none)]
@@ -153,7 +143,7 @@ def Chief.awaitAll (c : Chief) : IO (Array String) := do
 
 /-- Items the chief may not finish past: assigned or active (held for the principal and done are settled enough to report). -/
 def Chief.unsettled (c : Chief) : IO (Array Item) := do
-  pure ((← c.items.get).filter fun i => i.stage == .assigned || i.stage == .active || i.stage == .stalled)
+  pure (LungSpec.Projection.unsettledItems (← c.items.get).toList).toArray
 
 def Chief.pending (c : Chief) : IO Nat := do pure (← c.sp.running).size
 

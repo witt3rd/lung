@@ -45,6 +45,7 @@ import LungSpec.Mandate
 import LungSpec.PeerGrant
 import LungSpec.Persist
 import LungSpec.Policy
+import LungSpec.Projection
 import LungSpec.Provider
 import LungSpec.Reading
 import LungSpec.Rebuild
