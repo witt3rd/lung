@@ -22,7 +22,7 @@ mut() {
   out=$("$gate" "$base" HEAD 2>&1) && rc=0 || rc=$?
   if [ "$want" = pass ]; then [ "$rc" = 0 ] && grep -qx PASS <<<"$out" || fail "$name: an improving change was refused ($out)"
   else [ "$rc" = 1 ] && grep -qx FAIL <<<"$out" || fail "$name: expected FAIL, got rc=$rc ($out)"; fi
-  [ -z "$needle" ] || grep -qF -- "$needle" <<<"$out" || fail "$name: '$needle' not in the output ($out)"
+  if [ -n "$needle" ] && ! grep -qF -- "$needle" <<<"$out"; then fail "$name: '$needle' not in the output ($out)"; fi
   git reset -q --hard "$base"
 }
 num() { sed -i -E "$1" "$2"; }
