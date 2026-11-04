@@ -30,6 +30,7 @@ import LungSpec.Instances
 import LungSpec.Instructions
 import LungSpec.Jail
 import LungSpec.Journal
+import LungSpec.Lander
 import LungSpec.Laws
 import LungSpec.Lease
 import LungSpec.Live
@@ -63,4 +64,3 @@ import LungSpec.Validator
 import LungSpec.Verifier
 import LungSpec.Watchdog
 import LungSpec.WorkItem
-import LungSpec.Lander

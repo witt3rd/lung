@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
-land=$(pwd)/scripts/land
+land=$(pwd)/scripts/land; check=$(pwd)/.lake/build/bin/lung-check
 fail() { echo "tier1: land: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 git init -q --bare -b main "$T/remote.git"
@@ -68,6 +68,7 @@ branch n; echo n > n.txt; commit n; push n
 printf '1 a\n2 b\n3 c\n4 d\n5 e\n6 f\n7 g\n8 h\n9 i\n10 j\n11 k\n12 l\n13 m\n14 n\n' > "$T/prs"; echo "fix(ci): repair main" > "$T/title.11"; echo "revert: tier2 fails on abc (feat: bad)" > "$T/title.14"
 # main moves under d: a code conflict that is not generated
 git checkout -q -b mv origin/main; sed -i 2s/line2/theirs/ code.txt; commit mv; git push -q origin mv:main; git checkout -q --detach origin/main; git push -q origin :mv 2>/dev/null || true
+export LAND_LOG="$T/land.decisions.jsonl"
 run() { "$land" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
 # the machine-readable last line: JSON with pr, sha, tier1_seconds, handler_mass, specified_share, result; jf KEY prints its value (None for null)
 jf() { python3 -c 'import json,sys; print(json.loads(sys.stdin.read().splitlines()[-1])[sys.argv[1]])' "$1" < "$T/out"; }
@@ -179,3 +180,18 @@ touch "$T/release"; wait $p19 || fail "the holder did not land: $(cat "$T/o19")"
 export TIER1_CMD='test ! -e BAD && echo "trust ledger: 23 entries (stub)"'; LAND_NONINTERACTIVE=1 run 20; [ "$rc" = 0 ] && [ "$(showf t.txt)" = t ] || fail "the lander that was busy did not land on the next call: $(cat "$T/out")"
 run 99; [ "$rc" = 2 ] && [ "$(jf result)" = error ] || fail "an unknown PR was not exit 2 with a JSON last line ($rc): $(cat "$T/out")"
 echo "land: the engine contract: exit 0 landed, 10 blocked-red, 11 conflict, 12 gate-diff, 13 tier1, 14 held, 15 busy (LAND_NONINTERACTIVE gives up on the mutex), 2 bad input; the last line is JSON (pr, sha, tier1_seconds, handler_mass, specified_share, result): ok"
+# a freeze healed by a revert (no fix lands): the next lander sees main green again; the log says red, then reverted
+git fetch -q origin; git checkout -q --detach origin/main; branch v; echo v > v.txt; commit v; push v; printf '22 v\n' >> "$T/prs"
+jobs success failure; : > "$T/faillog"; run 22; [ "$rc" = 14 ] && grep -q "main is frozen" "$T/out" || fail "a freeze did not stop PR 22: $(cat "$T/out")"
+jobs success success; run 22; [ "$rc" = 0 ] && [ "$(showf v.txt)" = v ] || fail "PR 22 did not land once the freeze was healed: $(cat "$T/out")"
+# the conformance: the decisions the real script logged (every scenario above) are the spec's (LungSpec.Lander.step); a mutated log is not
+[ -x "$check" ] || fail "lung-check is not built"
+"$check" --replay-land "$LAND_LOG" >"$T/replay" 2>&1 || fail "the real log does not conform to the spec: $(cat "$T/replay")"
+for k in refuse:frozen refuse:busy refuse:tier1Failed '"event":"main_ci"' '"event":"revert_done"' '"fix":true'; do grep -qF "$k" "$LAND_LOG" || fail "the log lacks a decision class ($k): $(cat "$LAND_LOG")"; done
+mut() { sed "$1" "$LAND_LOG" > "$T/mutated"; if "$check" --replay-land "$T/mutated" >/dev/null 2>&1; then fail "a mutated log was accepted ($2)"; fi; }
+mut 's/"action":"refuse:frozen"/"action":"acquire"/' "a frozen refusal turned into a grant"
+mut 's/"action":"refuse:tier1Failed"/"action":"land"/' "a failed Tier 1 turned into a landing"
+mut 's/"action":"refuse:busy"/"action":"acquire"/' "a busy refusal turned into a second writer"
+mut '/"event":"main_ci"/d' "the red verdicts deleted: a refusal with no cause"
+mut '0,/"event":"tier1","id":"1"/{/"event":"tier1","id":"1"/d}' "a landing with its verdict deleted"
+echo "land: the real script's decision log replays through LungSpec.Lander.step ($(wc -l < "$LAND_LOG") lines: busy, tier1 failure, red main, freeze, fix, revert), five mutated logs are rejected: ok"
