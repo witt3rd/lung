@@ -39,6 +39,10 @@ missing either part is refused by the chief, never guessed, so it does not wake 
 
 Restart is a non-event: a fresh chief is told of orphans by reconcile. Secrets are not the runner's job: wrap it (`doppler run -p fleet -c dev_work -- scripts/chief-run`).
 
+## Seeding
+
+`scripts/seed-queue DIR` loads the asks in `docs/queue-seed/` (`N.md` plus the `asks/N.json` the file ledger reads) into `DIR/asks/`, refusing any ask without an Intent or a Done-when, and starts no run. Test: `scripts/test_seed_queue.sh` (Tier 1).
+
 ## Not here
 
 The timer (15 min) is installed through fleet-ops, never by hand; nothing in this repo installs a unit. Offline test: `scripts/test_chief_run.sh` (Tier 1; mock

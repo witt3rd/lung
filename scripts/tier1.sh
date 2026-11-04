@@ -143,6 +143,8 @@ par scripts/test_run_parallel.sh
 par scripts/test_validate_gate.sh
 # 19. scripts/chief-run, the standing queue's tick (docs/queue.md): idle => zero model calls, one ask => one chief run, a live runner excludes a second (mock model, offline).
 par scripts/test_chief_run.sh
+# 20. scripts/seed-queue: the committed seed asks (docs/queue-seed/) load into a file ledger, the binary and chief-run read them, a malformed ask is refused (offline).
+par scripts/test_seed_queue.sh
 
 # 17. scripts/task's crew seams: launcher prefix, configured binary, task ids <request>-t<n>; a mock crew commits on a branch in a scratch clone (offline).
 par scripts/test_task.sh
