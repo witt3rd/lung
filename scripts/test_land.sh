@@ -294,3 +294,18 @@ run 44; [ "$rc" = 13 ] && grep -q "overlap" "$T/out" && grep -q "Tier 1 fails" "
 rm -f "$T/t1ran"; run 45; [ "$rc" = 13 ] && grep -q "overlap" "$T/out" && [ -e "$T/t1ran" ] && [ "$(main)" = "$m1" ] || fail "a stale certificate whose delta overlaps (import path) was fast-forwarded: $(cat "$T/out")"
 rm -f "$T/t1ran"; run 46; [ "$rc" = 0 ] && grep -q "delta empty: certificate valid" "$T/out" && [ ! -e "$T/t1ran" ] && [ "$(showf impl/Lung/S.lean)" = "$(printf 's\nm')" ] || fail "a stale certificate with a disjoint delta did not land without Tier 1: $(cat "$T/out")"
 echo "land: a certified PR lands without Tier 1 when the delta is empty or disjoint (the trailer names the certificate); a tampered certificate, another base and an overlapping delta (same file, import path) are refused or run the full Tier 1"
+# HOLD (PRs 71-73; the red-main state is reset first):
+jobs success success; rm -f "$fz"
+# HOLD: a hold set mid-landing (from Tier 1) stops the merge; a release lets it land; another PR's hold does not stop this one; a global hold stops all
+branch h1; echo h1 > h1.txt; commit h1; push h1; branch h2; echo h2 > h2.txt; commit h2; push h2; branch h3; echo h3 > h3.txt; commit h3; push h3
+printf '71 h1\n72 h2\n73 h3\n' >> "$T/prs"; hold="$T/work/.git/lung-land-hold"
+export TIER1_CMD="$land --hold 71 'steer: stop' >/dev/null"
+m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); run 71
+[ "$rc" = 1 ] && grep -q "HOLD in force.*steer: stop" "$T/out" && [ "$(main)" = "$m0" ] && [ "$(grep -c 'pr merge' "$T/gh.calls")" = "$n" ] || fail "a hold set mid-landing did not stop the merge: $(cat "$T/out")"
+export TIER1_CMD=true; run 71; [ "$rc" = 1 ] && grep -q "HOLD in force" "$T/out" || fail "a held PR was not stopped at the start: $(cat "$T/out")"
+"$land" --release 71 >/dev/null; run 71; [ "$rc" = 0 ] && [ "$(showf h1.txt)" = h1 ] || fail "a released PR did not land: $(cat "$T/out")"
+"$land" --hold 99 "other" >/dev/null; run 72; [ "$rc" = 0 ] && [ "$(showf h2.txt)" = h2 ] || fail "a hold for another PR stopped this one: $(cat "$T/out")"
+"$land" --release 99 >/dev/null; "$land" --hold "all stop" >/dev/null; m0=$(main); run 73
+[ "$rc" = 1 ] && grep -q "all stop" "$T/out" && [ "$(main)" = "$m0" ] || fail "a global hold did not stop: $(cat "$T/out")"
+"$land" --release >/dev/null; [ ! -e "$hold" ] || fail "release left the marker"; run 73; [ "$rc" = 0 ] || fail "land after global release: $(cat "$T/out")"
+echo "land: a hold (even set mid-landing) stops the merge; a release lets it land; another PR's hold is ignored; a global hold stops all: ok"
