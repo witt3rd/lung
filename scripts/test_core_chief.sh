@@ -163,7 +163,25 @@ sec_keys() {
   ! grep -q "was resolved by the principal" "$D/o10e" && grep -q "#10 held .*(held: key 3)" "$D/o10e" || bad "(10e) a stale resolution released a new hold" "$D/o10e"
 }
 
-names=(verified restart orphan ledger_steer away keys)
+# --- 11: landed = the delivered pull request is MERGED (`gh pr view PR --json state`), not a ref reachable from the local main: a PR that GitHub
+#     squash-merges leaves its branch unreachable from main. OPEN => close_ask is refused; MERGED => closed. The merge hold carries the PR URL.
+sec_landed() {
+  section_init landed
+  mkdir -p "$D/bin"; PR=https://github.com/o/r/pull/9; echo OPEN > "$D/prstate"
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s/gh.log"\ncase "$*" in "pr view '"$PR"' --json state"*) cat "%s/prstate" ;; *) echo "unexpected gh call: $*" >&2; exit 1 ;; esac\n' "$D" "$D" > "$D/bin/gh"
+  chmod +x "$D/bin/gh"
+  ask 11 "Squash me" "Do the squashed thing." "it is done"
+  PATH="$D/bin:$PATH" run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":11}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":11}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"verify_ask","arguments":{"issue":11,"ref":"agent/squash","pr":"'"$PR"'"}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":11}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":11}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":11}}]},{"tool_calls":[{"name":"ask_principal","arguments":{"issue":11,"question":"Merge it?","options":"yes or no","recommendation":"yes"}}]},"Held for the merge."]' "$D/out11a" a
+  grep -q "has not landed on main" "$D/out11a" && ! grep -q "#11 closed" "$D/out11a" || bad "(11a) an OPEN pull request must not close the ask" "$D/out11a"
+  grep -q "$PR" "$D/ledger/decisions/11-1.md" || bad "(11a) the merge hold does not carry the pull request URL"
+  echo MERGED > "$D/prstate"   # GitHub squash-merged it: the branch is NOT an ancestor of main, and the ask must close all the same
+  PATH="$D/bin:$PATH" run '[{"tool_calls":[{"name":"verify_ask","arguments":{}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":11}}]},"Closed."]' "$D/out11b" b
+  grep -q 'verify_ask needs `issue`' "$D/out11b" || bad "(11b) a verb about an ask must refuse a missing issue" "$D/out11b"
+  grep -q "#11 closed" "$D/out11b" || bad "(11b) a MERGED pull request must close the ask" "$D/out11b"
+  grep -q "^pr view $PR --json state" "$D/gh.log" || bad "(11) the landed check did not ask gh about the pull request" "$D/gh.log"
+}
+
+names=(verified restart orphan ledger_steer away keys landed)
 for n in "${names[@]}"; do ( set -e; sec_$n ) > "$T/$n.log" 2>&1 & pids+=($!); done
 fail=0
 for i in "${!names[@]}"; do
