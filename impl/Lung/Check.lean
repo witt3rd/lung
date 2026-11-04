@@ -19,6 +19,7 @@ import Lung.RefusalCheck
 import Lung.RoleCheck
 import Lung.FinishCheck
 import Lung.RebuildCheck
+import Lung.InstancesCheck
 import Lung.RecordsCheck
 import Lung.ReadingCheck
 /-! `lung-check`: the conformance suites of the ports, run by Tier 1. They live in their own binary so that the agent carries no test
@@ -50,6 +51,8 @@ def main (args : List String) : IO UInt32 := do
   let u ← Lung.JailGolden.selfTest
   let w ← Lung.FinishCheck.selfTest
   let v ← Lung.RebuildCheck.selfTest
+  let instances ← Lung.InstancesCheck.selfTest
+  if instances != 0 then return 1
   let x ← Lung.RecordsCheck.selfTest
   let y ← Lung.ReadingCheck.selfTest
   return if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 && i == 0 && k == 0 && l == 0 && m == 0 && n == 0 && o == 0 && q == 0 && r == 0 && s == 0 && t == 0 && u == 0 && w == 0 && v == 0 && x == 0 && y == 0 then 0 else 1
