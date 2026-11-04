@@ -50,7 +50,48 @@ no model, no run. It prints `chief-run: queue off ...`, rewrites `$LUNG_CHIEF_DI
 The file wins: `LUNG_QUEUE=on` does not lift it. Lift it by removing the file / unsetting the variable. Test: `scripts/test_chief_run.sh` section 7 (Tier 1).
 Stop the queue with `touch ~/.lung/queue.off` (reversible, instant, a run already in flight finishes under its own timeout); remove the unit only to stop the ticks themselves.
 
-## The timer: exact spec for fleet-ops (host `mcfeely-dev`)
+## Host: chef
+
+The queue tick runs on **chef** (`ssh chef`, user `dt`), by the owner's ruling: x's Doppler cannot read `fleet/dev_work` and will not be widened; chef's
+Doppler (the chef-dev token) reads `dev_work`, and lung is witt3rd's work. No GPU is used. (The timer spec below is for this host.)
+
+**What chef already has** (checked 2026-11-04): `mise`, `doppler` (`fleet/dev_work` readable), `gh`, `git`, `flock`, `bwrap`, `python3`, `timeout`.
+
+**What chef lacks, and what to know before provisioning**
+- No clone of lung, no `~/.lung/`, and no Lean toolchain on `PATH`: `lake` and `lean` are not installed; the pinned toolchain comes through mise from the clone.
+- **`gh` has two logins; the active one is the wrong one for lung.** `gh auth status` on chef lists `dothompson_jforg` (the work account, **active**) and `witt3rd`
+  (inactive). House rule: never `gh auth switch`, never change the active account; the tick takes the witt3rd token **per command**:
+  `GH_TOKEN=$(gh auth token -u witt3rd)`. `scripts/deliver-pr`, the landed check in `close_ask` (`gh pr view`) and the ledger's `gh api` all call plain `gh` and
+  inherit the environment (the members' spawner sets and removes only named variables, it does not clear the rest), so one `GH_TOKEN` on the tick covers them;
+  no account name is hard-coded anywhere. `git push` in `deliver-pr` goes over ssh, not through `GH_TOKEN`: check that chef's ssh identity for `github.com` is witt3rd's
+  (`ssh -T git@github.com` greets `witt3rd`) before the first delivery.
+- chef's user systemd is **degraded** (two failed transient `run-*.scope` units from other work). Check `systemctl --user --failed` before installing the unit and
+  make sure nothing relevant to `lung-chief` is in it.
+- `/home` is 88% full (116 GB free). The tick's footprint is small (the clone plus its `.lake` build, ~GBs; journals and logs under `~/.lung/`); keep an eye on it.
+
+**Provisioning checklist** (the owner's one-time steps; the unit itself comes through fleet-ops)
+1. `git clone git@github.com:witt3rd/lung.git ~/src/witt3rd/lung` (with the identity above); the unit fast-forwards it from `origin main` before each tick.
+2. Build with the pinned toolchain: `cd ~/src/witt3rd/lung && mise exec -- lake build lung-agent` (mise installs Lean from `mise.toml`; `lake`/`lean` are not on `PATH`, so always go through `mise exec --`).
+3. Pin the binary: `mkdir -p ~/.lung/bin && cp ~/src/witt3rd/lung/.lake/build/bin/lung-agent ~/.lung/bin/lung-agent`. The unit runs **only** the pinned copy (`LUNG_AGENT`);
+   **never rebuild or overwrite it under a running chief** (a rebuild under a running chief once killed a run): pin a new build only between ticks, with the queue off.
+   Also write `~/.lung/bin/tier1-clean` as described under the timer.
+4. Make the directories: `mkdir -p ~/.lung/chief/lung/journals` (`LUNG_HOME=~/.lung`, `LUNG_CHIEF_DIR=~/.lung/chief/lung`, `LUNG_TASK_JOURNALS=~/.lung/chief/lung/journals`) and the ledger directory.
+5. Give the model login: one `lung-agent auth import-pi`, which puts the Copilot login in `$LUNG_HOME/oauth` (see the timer notes).
+6. `GH_TOKEN=$(gh auth token -u witt3rd) gh repo view witt3rd/lung` succeeds as the user the unit runs as (and `gh auth status` still shows `dothompson_jforg` active: do not switch it).
+7. Environment: the user unit's `ExecStart` takes the witt3rd token and wraps the tick in Doppler (systemd needs `$$` for a literal `$`):
+   `ExecStart=/usr/bin/bash -c 'GH_TOKEN=$$(gh auth token -u witt3rd) exec doppler run -p fleet -c dev_work -- %h/src/witt3rd/lung/scripts/chief-run'`, with the
+   `Environment=` lines of the timer spec below; secrets live in Doppler and the gh keyring only, never in the unit.
+8. `touch ~/.lung/queue.off` **before** the unit is installed or enabled, so the first ticks do nothing; remove it (and enable the timer) only when the owner says.
+
+**Where things live on chef:** the tick's status line `~/.lung/chief/lung/status` (rewritten every tick, idle and off included), the outcome log `~/.lung/chief/lung/runs.log`
+(one line per run), the breaker log `~/.lung/calls.log`, journals under `~/.lung/chief/lung/`. **OFF switch:** `touch ~/.lung/queue.off` (see above); the
+unit stays disabled until the owner enables it.
+
+**Dead-man check** (from outside the fleet, e.g. a timer on `roger`; healthy exits 0, anything else alerts the owner):
+`ssh chef 'f=$HOME/.lung/chief/lung/status; test -n "$(find "$f" -mmin -31)" && ! grep -q refused "$f" && LUNG_HOME=$HOME/.lung $HOME/.lung/bin/lung-agent ls >/dev/null'`
+(the same command as under the timer spec).
+
+## The timer: exact spec for fleet-ops (host `chef`)
 
 Installed through fleet-ops only (never by hand), **disabled** (`enabled: false`; the OFF is the unit not enabled, plus the file above) until the owner switches it on.
 One user service and its timer; the service is a oneshot that runs the tick ONCE.
@@ -61,15 +102,15 @@ One user service and its timer; the service is a oneshot that runs the tick ONCE
 Description=lung standing queue: one chief tick (docs/queue.md)
 [Service]
 Type=oneshot
-WorkingDirectory=%h/.lung/checkout/lung            # a clone of witt3rd/lung main: lung's OWN checkout, never a developer's worktree
-Environment=LUNG_HOME=%h/.lung LUNG_CHIEF_DIR=%h/.lung/chief/lung LUNG_REPO=%h/.lung/checkout/lung
+WorkingDirectory=%h/src/witt3rd/lung            # the clone of witt3rd/lung on main (Host: chef): the tick's own checkout, never a worktree anyone edits
+Environment=LUNG_HOME=%h/.lung LUNG_CHIEF_DIR=%h/.lung/chief/lung LUNG_REPO=%h/src/witt3rd/lung
 Environment=LUNG_AGENT=%h/.lung/bin/lung-agent     # the PINNED binary: a copy made by the owner's step below; never the build output
 Environment=LUNG_LEDGER=file:%h/.lung/queue/ledger # gh:witt3rd/lung#CHARTER once the charter issue exists; LUNG_LEDGER_WRITE stays unset (off) until then
 Environment=LUNG_PROVIDER=github-copilot LUNG_MODEL=claude-sonnet-5.5 LUNG_MODEL_VALIDATOR=openrouter:deepseek/deepseek-v4.1-flash-1017
 Environment=LUNG_MAX_ITEMS=2 LUNG_MAX_TASKS=3 LUNG_CALLS_PER_HOUR=120 LUNG_BUDGET=400000 CHIEF_RUN_TIMEOUT=1800 LUNG_PR_WRITE=1
 Environment=LUNG_GATE_TIER1="bash %h/.lung/bin/tier1-clean" LUNG_TASK_BIN=%h/.lung/bin/lung-agent LUNG_TASK_JOURNALS=%h/.lung/chief/lung/journals
-ExecStartPre=/usr/bin/git -C %h/.lung/checkout/lung pull --ff-only -q origin main   # scripts/chief-run and the gates come from main
-ExecStart=/usr/bin/doppler run -p fleet -c dev_work -- scripts/chief-run
+ExecStartPre=/usr/bin/git -C %h/src/witt3rd/lung pull --ff-only -q origin main   # scripts/chief-run and the gates come from main
+ExecStart=/usr/bin/bash -c 'GH_TOKEN=$$(gh auth token -u witt3rd) exec doppler run -p fleet -c dev_work -- %h/src/witt3rd/lung/scripts/chief-run'   # witt3rd's gh token per command, never `gh auth switch`
 TimeoutStartSec=1900                               # the run's own timeout is 1800 s
 Nice=10
 
@@ -87,8 +128,8 @@ WantedBy=timers.target
   (Tier 1 must not inherit the run's models, caps or home). One `lung-agent auth import-pi` gives `$LUNG_HOME/oauth` the Copilot login.
 - Files: status `~/.lung/chief/lung/status` (one line, rewritten every tick, including idle and off), outcomes `~/.lung/chief/lung/runs.log` (one line per run), the model-call breaker log `~/.lung/calls.log`, journals under `~/.lung/chief/lung/` and `.../journals/`. Secrets: doppler only, never in the unit.
 - **Dead-man check** (run by a timer OUTSIDE the fleet, e.g. on `roger`, every 15 min; healthy exits 0, anything else alerts the owner):
-  `ssh mcfeely-dev 'f=$HOME/.lung/chief/lung/status; test -n "$(find "$f" -mmin -31)" && ! grep -q refused "$f" && LUNG_HOME=$HOME/.lung $HOME/.lung/bin/lung-agent ls >/dev/null'`
-  (the status file is younger than two ticks and says no `refused`, and `lung-agent ls` exits 0: no unretired member is stale or dead). Read the line with `ssh mcfeely-dev cat .lung/chief/lung/status`.
+  `ssh chef 'f=$HOME/.lung/chief/lung/status; test -n "$(find "$f" -mmin -31)" && ! grep -q refused "$f" && LUNG_HOME=$HOME/.lung $HOME/.lung/bin/lung-agent ls >/dev/null'`
+  (the status file is younger than two ticks and says no `refused`, and `lung-agent ls` exits 0: no unretired member is stale or dead). Read the line with `ssh chef cat .lung/chief/lung/status`.
 
 ## Seeding
 
