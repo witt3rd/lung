@@ -164,4 +164,7 @@ scripts/test_deliver_pr.sh
 # 18. scripts/validate_gate: a PASS needs protected-set clean, Tier 1 green on a clean checkout of the sha and the judge's PASS; each fails closed (scratch repo, stub tier1 and judge, offline).
 scripts/test_validate_gate.sh
 
+# 17. scripts/task's crew seams: launcher prefix, configured binary, task ids <request>-t<n>; a mock crew commits on a branch in a scratch clone (offline).
+scripts/test_task.sh
+
 echo "tier1: ok"

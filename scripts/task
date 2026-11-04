@@ -12,6 +12,8 @@
 #      the pre-merge hook, merge, push); without it the worktree is left for review.
 # Model: claude-sonnet-5.5 through GitHub Copilot when a login exists (preferred), else
 # deepseek/deepseek-v4.1-flash-1017 through OpenRouter. Override with LUNG_PROVIDER / LUNG_MODEL.
+# Seams: LUNG_TASK_LAUNCH is the launcher prefix (default `doppler run -p fleet -c dev_work --`; empty = none), LUNG_TASK_BIN the
+# agent binary (default .lake/build/bin/lung-agent). The steward passes the id `<request>-t<n>`, so two asks never share a branch.
 # Env: LUNG_BUDGET (default 1500000), LUNG_VERIFY_ROUNDS, LUNG_PY_TIMEOUT_MS, LUNG_JAIL_PROTECT.
 #
 # Another repository: LUNG_TASK_REPO=/path/to/repo scripts/task <id> "<prompt>". The worktree is a plain
@@ -26,12 +28,14 @@ prompt=${2:?usage: scripts/task <task-id> "<prompt>" [--land]}
 land=${3:-}
 repo=$PWD
 target=${LUNG_TASK_REPO:-$repo}
+bin=${LUNG_TASK_BIN:-.lake/build/bin/lung-agent}
+read -ra launch <<< "${LUNG_TASK_LAUNCH-doppler run -p fleet -c dev_work --}"
 export LUNG_AGENT_KIND=crew     # the model comes from LUNG_MODEL_CREW (Lung.Models)
 toolchain=$(mise exec -- lean --print-prefix)
 if [ "$target" != "$repo" ] && [ "$land" = "--land" ]; then
   echo "task: --land is only for this repository; landing in $target follows its own rules" >&2; exit 2
 fi
-if [ -z "${LUNG_PROVIDER:-}" ] && .lake/build/bin/lung-agent auth status >/dev/null 2>&1; then
+if [ -z "${LUNG_PROVIDER:-}" ] && "$bin" auth status >/dev/null 2>&1; then
   export LUNG_PROVIDER=github-copilot          # a Copilot login exists: use it (preferred)
 fi
 
@@ -58,7 +62,7 @@ set +e
 env LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain" LUNG_JAIL_PATH="$toolchain/bin" \
   LUNG_JAIL_PROTECT="$protect" ${verify:+LUNG_VERIFY="$verify"} LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" \
   LUNG_PY_TIMEOUT_MS="${LUNG_PY_TIMEOUT_MS:-900000}" LUNG_BUDGET="${LUNG_BUDGET:-1500000}" LUNG_JOURNAL="$journal" \
-  doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "$prompt"
+  "${launch[@]}" mise exec -- "$bin" "$prompt"
 rc=$?
 set -e
 echo "task: agent exit $rc; journal $journal"
