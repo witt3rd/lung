@@ -7,6 +7,8 @@
 #     (guards against a tampered or stale .olean).
 #  3. The axiom gate: every LungSpec constant depends only on propext, Classical.choice, Quot.sound (~30 s, so kept out of the pre-merge gate).
 #  4. An independent external checker (nanoda) over the exported proof of LungSpec and its dependencies.
+#  5. The acceptance run, mock leg (scripts/test_e2e_bootstrap.sh, minutes): one ask through chief, steward, crew, the mechanical validator and the PR, scripted,
+#     offline; plus the three FAIL twins (protected edit, red Tier 1, judge FAIL) that must deliver nothing.
 # Not done yet: a zero-allocation proof; the ring mailbox that would reach it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -29,4 +31,6 @@ JSON
 out=$("$LEAN_PREFIX/bin/nanoda_bin" "$cfg" 2>&1) || { echo "$out"; exit 1; }
 grep -q "with no typechecker errors" <<<"$out" || { echo "$out"; exit 1; }
 echo "$out" | sed -n 1p
+echo "tier2: acceptance run, mock leg (scripts/test_e2e_bootstrap.sh: chief -> steward -> crew -> validate_gate -> PR, and the three FAIL twins)"
+scripts/test_e2e_bootstrap.sh
 echo "tier2: ok"

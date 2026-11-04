@@ -14,7 +14,8 @@ git add -A; git commit -qm base; git push -q origin HEAD:main; git fetch -q orig
 # stubs: tier1 records what it saw (HEAD, cleanliness, branch) and fails when RED exists; the judge records its arguments and says $SAYS
 cat > "$T/tier1.sh" <<STUB
 echo "\$(git rev-parse HEAD) \$(git status --porcelain | wc -l) \$(git symbolic-ref -q HEAD || echo detached) \$PWD" >> $T/tier1.calls
-test ! -e RED
+# a clean clone has no hooks path, and the real tier1 (test_githook) fails without it
+test "\$(git config --local core.hooksPath)" = scripts/githooks && test ! -e RED
 STUB
 cat > "$T/judge.sh" <<STUB
 echo "\$LUNG_GATE_INNER \$*" >> $T/judge.calls
