@@ -3,7 +3,7 @@
 #   scripts/deliver-pr <branch> <task-id>        run in the repo that holds <branch>; exit 0 and print `PR: <url>`; non-zero if refused or the push / gh failed
 # Needs LUNG_PR_WRITE=1 (pushing and opening a PR act in someone's name; same stance as LUNG_LEDGER_WRITE): otherwise it prints what it would run and does nothing.
 # The body: Task-ID, Agent-Run (journal path), the validator's verdict line + the branch head sha, the files changed, the generated-C (scripts/cgate.py) and
-# handler-mass (scripts/closure-baseline.txt) and specified-share (scripts/ClosureGate.lean) numbers. Inputs: DELIVER_VERDICT (the validator's `VERDICT: ...` line), DELIVER_JOURNAL (the run's journal path).
+# handler-mass (scripts/closure-baseline.txt) specified-share (scripts/ClosureGate.lean) and trust-ledger (docs/trust-ledger.md entries) numbers. Inputs: DELIVER_VERDICT (the validator's `VERDICT: ...` line), DELIVER_JOURNAL (the run's journal path).
 # The push is never forced and never touches main. REMOTE (origin), BASE (main), GH (gh) are overridable for the self-test.
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}; here=$(cd "$(dirname "$0")" && pwd)
@@ -17,6 +17,7 @@ hmass=$(grep '^handler_mass ' "$here/closure-baseline.txt" 2>/dev/null || true)
 # the specified share (scripts/ClosureGate.lean): measured now when the toolchain is there, else the recorded floor
 sshare=$( (cd "$here/.." && timeout 120 mise exec -- lake env lean --run scripts/ClosureGate.lean 2>/dev/null) | awk '/^closure gate: spec [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' || true)
 [ -n "$sshare" ] || sshare=$(awk '$1=="specified_share" && $3>0 {printf "spec %d | total %d | specified share (floor %.2f%%)", $2, $3, 100*$2/$3}' "$here/closure-baseline.txt" 2>/dev/null || true)
+tledger=$("$here/trust-ledger-check.sh" --count 2>/dev/null || true)
 body="Task-ID: $task
 Agent-Run: ${DELIVER_JOURNAL:-none recorded}
 Verdict: ${DELIVER_VERDICT:-none recorded} (head $sha)
@@ -27,6 +28,7 @@ $(printf '%s\n' "$files" | sed 's/^/- /')
 cgate: ${cnum:-unavailable}
 closure: ${hmass:-unavailable}
 ${sshare:-specified share: unavailable}
+trust ledger: ${tledger:-unavailable} entries
 Opened by scripts/deliver-pr; lung never merges its own PR."
 title="$task: $(git log -1 --format=%s "$branch")"
 if [ "${LUNG_PR_WRITE:-}" != 1 ]; then
