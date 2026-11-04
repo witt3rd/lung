@@ -8,7 +8,7 @@
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
-unset LUNG_SELECT LUNG_SELECT_BASE
+unset LUNG_SELECT LUNG_SELECT_BASE LAND_LOCK_HELD
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 lq=$(pwd)/scripts/land-queue; repo=$(pwd)
 fail() { echo "tier1: land-queue: $*" >&2; exit 1; }
@@ -28,6 +28,7 @@ cat > "$T/tier1.sh" <<'SH'
 test ! -e BAD || { echo "BAD exists" >&2; exit 1; }
 { test ! -e X || test ! -e Y; } || { echo "X and Y together" >&2; exit 1; }
 n=$(cat $T/t1n 2>/dev/null || echo 0); echo $((n + 1)) > $T/t1n
+echo "${LAND_LOCK_HELD-unset}" >> $T/lock.seen
 echo "ok   scripts/stub.sh (0 s)"; echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)"
 SH
 printf 'true\n' > "$T/regen.sh"; printf '{ printf "%%s\\n" t_*.txt | grep -v "[*]" || true; } > maps.txt\n' > "$T/gens.sh"
@@ -120,6 +121,8 @@ m0=$(main); commit l1 2; commit l2 3; rm -f "$T/t1n"
 ( cd "$T/w3" && timeout 200 "$lq" enqueue ) > "$T/o2" 2>/dev/null & pb=$!
 wait $pa && wait $pb || fail "11: a waiting worker did not exit 0: $(cat "$T/o1" "$T/o2")"
 [ "$(tail -n 1 "$T/o1" | sed -n 's/.*"result":"\([a-z-]*\)".*/\1/p')" = landed ] && [ "$(tail -n 1 "$T/o2" | sed -n 's/.*"result":"\([a-z-]*\)".*/\1/p')" = landed ] && [ "$(rgit rev-list --count "$m0..main")" = 2 ] || fail "11: both waiting workers must land: $(cat "$T/o1" "$T/o2")"
+# 11b. the queue's lock word never reaches Tier 1 (a test run inside Tier 1 would see it: test_land_direct's lock test failed under every cycle that selected it)
+[ -s "$T/lock.seen" ] && [ "$(sort -u "$T/lock.seen")" = unset ] || fail "LAND_LOCK_HELD leaked into Tier 1: $(sort -u "$T/lock.seen")"
 # 12. the measures
 st=$("$lq" --stats); python3 - "$st" <<'PY' || fail "12: --stats: $st"
 import json, sys
