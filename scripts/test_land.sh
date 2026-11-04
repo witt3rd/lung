@@ -35,7 +35,7 @@ case "$1 $2" in
      head=; for a in "$@"; do [ "$prev" = --head ] && head=$a; prev=$a; done
      n=$(( 100 + $(grep -c . $T/created 2>/dev/null || echo 0) )); echo "$n" >> $T/created; echo "$n $head" >> $T/prs; echo "https://github.com/x/y/pull/$n";;
   "run list") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; cat $T/run 2>/dev/null || true;;   # main's latest COMPLETED push run: id<TAB>sha<TAB>title (the call must say --status completed)
-  "run view") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; cat $T/jobs 2>/dev/null || true;;   # its jobs: name<TAB>conclusion (empty: not finished)
+  "run view") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *--log-failed*) cat $T/faillog 2>/dev/null || true;; *) cat $T/jobs 2>/dev/null || true;; esac;;   # its jobs (--log-failed: the failed log): name<TAB>conclusion (empty: not finished)
   "pr merge") sha=; for a in "$@"; do [ "$prev" = --match-head-commit ] && sha=$a; prev=$a; done
      head=$(g rev-parse "refs/heads/$(branch_of "$3")")
      stale "$3" && { echo "Head branch was modified (the PR still shows its old head)" >&2; exit 1; }
@@ -134,6 +134,17 @@ jobs timed_out skipped; rc_ --title "revert: x"; [ "$rc" = 0 ] || fail "red-chec
 jobs timed_out skipped; LAND_FIX_FOR_RED=1 rc_; [ "$rc" = 0 ] || fail "red-check: LAND_FIX_FOR_RED=1 did not pass ($rc)"
 jobs success cancelled; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: a cancelled Tier 2 must not freeze ($rc)"
 jobs success failure; rc_; [ "$rc" = 14 ] && [ -e "$fz2" ] && grep -q "main is frozen" "$T/out" || fail "red-check: a red Tier 2 did not set the marker and hold ($rc): $(cat "$T/out")"
+# an INFRA failure (log patterns, the watchdog's classifier) does not freeze; a code failure does
+for pat in "wt (Worktrunk) is not installed; fleet-ops installs it" "fatal: shallow update not allowed" "Permission denied (publickey)." "The requested URL returned error: 502" "HTTP/2 503" "remote: Internal Server Error" "Could not resolve host: github.com"; do
+  rm -f "$fz2"; jobs success failure; printf 'tier2\tRun\t2026-11-04T14:48:25Z noise\ntier2\tRun\t2026-11-04T14:48:26Z %s\n' "$pat" > "$T/faillog"
+  rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] && grep -q "tier2 red is infrastructure: not freezing" "$T/out" || fail "red-check: an infra failure ($pat) froze landing or was not reported ($rc): $(cat "$T/out")"
+done
+rm -f "$fz2"; jobs success failure; printf 'tier2\tRun\t2026-11-04T14:48:26Z tier2: FAILED step=e2e\nerror: unsolved goal\n' > "$T/faillog"
+rc_; [ "$rc" = 14 ] && [ -e "$fz2" ] && ! grep -q "infrastructure" "$T/out" || fail "red-check: a code failure did not freeze ($rc): $(cat "$T/out")"
+: > "$T/faillog"; rm -f "$fz2"; jobs success failure; rc_; [ "$rc" = 14 ] && [ -e "$fz2" ] || fail "red-check: an empty failed log did not freeze (fail closed) ($rc)"
+rm -f "$fz2"; printf 'tier2\tRun\tfatal: shallow update not allowed\n' > "$T/faillog"; jobs success failure; : > "$fz2"; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: an infra red did not lift an empty marker ($rc)"
+printf 'abc123def456\n' > "$fz2"; rc_; [ "$rc" = 14 ] && [ -s "$fz2" ] || fail "red-check: an infra red lifted a sha marker written by the revert tooling ($rc)"
+: > "$T/faillog"; rm -f "$fz2"; jobs success failure; rc_; [ "$rc" = 14 ] && [ -e "$fz2" ] || fail "red-check: setup"
 jobs '' ''; rc_; [ "$rc" = 14 ] || fail "red-check: the marker did not keep holding while the next run is in progress ($rc)"
 jobs '' ''; rc_ --title "fix(ci): x"; [ "$rc" = 0 ] && [ -e "$fz2" ] || fail "red-check: a fix did not pass a frozen main (or cleared the marker early) ($rc)"
 jobs success success; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: a green Tier 2 did not clear the marker ($rc)"

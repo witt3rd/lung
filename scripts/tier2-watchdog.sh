@@ -28,7 +28,7 @@ for c in $(g run list --branch "$base" --event push --status success --limit 30 
 done
 args=(--failed); [ -z "$step" ] || args+=(--step "$step"); [ -z "$good" ] || args+=(--good "$good")
 # INFRA failures (runner setup, shallow fetch, network, auth, a 5xx from a service) say nothing about the commit: never reverted, the issue says so. Classified by log patterns.
-infra_re='shallow update|Permission denied \(publickey\)|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out|HTTP/[0-9.]+ 50[0-9]|error: 50[0-9]|status (code )?50[0-9]|RPC failed|early EOF|Could not resolve host|Temporary failure in name resolution|Connection (reset|timed out|refused)|TLS handshake timeout|No space left on device|runner has received a shutdown signal|lost communication with the server|E: (Unable to|Failed to fetch)|fatal: unable to access|fatal: could not read|Unable to (download|locate)|rate limit exceeded'
+. "$here/infra-re.sh"   # infra_re: the shared classifier (scripts/infra-re.sh; scripts/red-check uses it too)
 infra=; if [ -n "$run_id" ]; then flog=$(g run view "$run_id" --log-failed 2>/dev/null || true); infra=$(grep -Em1 "$infra_re" <<<"$flog" || true); fi
 cmsg=$(git -C "$top" log -1 --format=%B "$full"); note=; nofreeze=
 if [ -n "$infra" ]; then note="INFRA failure, not the commit (log: ${infra:0:160}): not reverted, no freeze. Re-run the job."; rc=1; nofreeze=1
