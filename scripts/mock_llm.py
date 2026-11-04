@@ -12,7 +12,7 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - "by_model": {"<model id>": {"replies": [...], ...}, ...}: a request whose "model" names an entry is answered from that entry (its own
     reply order and settings; keys it omits fall back to the top level); any other model gets the top-level replies. One server can thus
     play several roles, each lung-agent process picking its script through its LUNG_MODEL_<KIND>.
-Every request is appended as one line to $MOCK_LOG (default /tmp/mock_llm.log): its body length and whether it overflowed
+Every request is appended as one line to $MOCK_LOG (default: none, os.devnull): its body length and whether it overflowed
 (with by_model, ` model=<id>` is appended). The line is written when the reply is sent; if $MOCK_ARRIVE names a file, a line is appended to it
 as each request ARRIVES, before the scripted delay, so a test can wait until a model call is in flight (scripts/mock-serve.sh, mock_wait_arrivals).
 """
@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 top = json.loads(sys.argv[2])
 states = {}           # per script (the model id, or None for the top level): its own reply counter
-LOG = os.environ.get("MOCK_LOG", "/tmp/mock_llm.log")
+LOG = os.environ.get("MOCK_LOG", os.devnull)   # no fixed shared default: a test that wants the log names it
 ARRIVE = os.environ.get("MOCK_ARRIVE")
 
 class H(BaseHTTPRequestHandler):
