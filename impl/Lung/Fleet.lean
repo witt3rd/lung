@@ -4,6 +4,7 @@ import LungSpec.Steward
 import LungSpec.Refusal
 import LungSpec.RoleGuard
 import LungSpec.Records
+import LungSpec.Reading
 import Lung.Inbox
 import Lung.Members
 /-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
@@ -126,7 +127,7 @@ def Fleet.state (f : Fleet) : IO Steward.State := do
   pure { maxTasks := f.maxTasks,
          slots := recs.toList.map fun r => { id := r.id, task := r.task, crewDone := r.crewDone, pr := r.pr },
          running := procs.toList.map fun (id, kind) =>
-           (id, match kind with | "crew" => Steward.Member.crew | "validator" => .validator | "deliver" => .deliver | _ => .land) }
+           (id, Reading.kindOf kind) }
 
 /-- Write back what a spec step changed on the existing records (stage and whether the crew finished). -/
 def Fleet.sync (f : Fleet) (st : Steward.State) : IO Unit := do
@@ -135,57 +136,39 @@ def Fleet.sync (f : Fleet) (st : Steward.State) : IO Unit := do
       if r.stage != sl.task.stage || r.crewDone != sl.crewDone || r.pr != sl.pr then
         f.save { r with stage := sl.task.stage, crewDone := sl.crewDone, pr := sl.pr }
 
-private def lastLines (s : String) (n : Nat) : String :=
-  let ls := (s.splitOn "\n").filter (fun l => !l.trimAscii.isEmpty)
-  "\n".intercalate (ls.drop (ls.length - n))
-
-private def between (s pre : String) : String :=
-  match (s.splitOn pre).drop 1 |>.head? with
-  | some rest => (rest.splitOn "\n").head!.trimAscii.toString
-  | none => ""
-
-/-- A finished process: read what it printed (the handler's job), let the spec's `memberDone` decide what that does to the task, and
-yield a message for the steward. -/
+/-- A finished process: keep what it printed (the handler's job), let the spec read it (`LungSpec.Reading.read`: did the crew commit, did the
+validator pass, did the landing merge, which pull request) and decide what that does to the task (`memberDone`), and yield a message for the
+steward. -/
 def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out err : String) : IO String := do
   -- keep what the member printed: the steward's record points at it (never lose a member's output)
   (IO.FS.writeFile (f.dir / s!"{kind}-{id}.log") (out ++ "\n--- stderr ---\n" ++ err)) |>.catchExceptions fun _ => pure ()
   let some r ← f.get id | pure s!"[task {id}: finished, but no such record]"
   let st ← f.state
-  match kind with
-  | "crew" =>
-    let wt := between out "task: worktree "
-    let committed := out.contains "committed on agent/"
-    let wt' := if wt.isEmpty then r.worktree else wt
-    f.sync (Steward.memberDone st (.crewDone id committed))
+  let rd := Reading.read id (Reading.kindOf kind) rc out err
+  f.sync (Steward.memberDone st rd.ev)
+  match rd.ev with
+  | .crewDone _ committed =>
     let r1 ← f.recOf id
     if committed then
-      f.save { r1 with worktree := wt', report := lastLines out 6 }
+      let wt' := if rd.worktree.isEmpty then r.worktree else rd.worktree
+      f.save { r1 with worktree := wt', report := rd.report }
       pure s!"[task {id}: the crew coder finished and committed on its branch (worktree {wt'}). Next: validate_task {id}.]"
     else
-      f.save { r1 with report := lastLines out 8 }
-      pure s!"[task {id}: the crew coder ended without a commit (exit {rc}); the task is failed. {lastLines (out ++ "\n" ++ err) 4}]"
-  | "validator" =>
-    let (pass, line) := Members.verdict out
-    f.sync (Steward.memberDone st (.validatorDone id pass))
+      f.save { r1 with report := rd.report }
+      pure s!"[task {id}: the crew coder ended without a commit (exit {rc}); the task is failed. {Reading.lastLines (out ++ "\n" ++ err) 4}]"
+  | .validatorDone _ pass =>
     let r1 ← f.recOf id
+    f.save { r1 with verdict := rd.verdict }
     if pass then
-      f.save { r1 with verdict := line }
       pure s!"[task {id}: validator PASSED it (validator #{Steward.validatorOf id}, not the author #{r.author}). The task is done; landing it needs the principal's authority: land_task {id}.]"
     else
-      let said := if line.isEmpty then s!"no VERDICT line: {lastLines out 3}" else line
-      f.save { r1 with verdict := said }
-      pure s!"[task {id}: validator did NOT pass it: {said}. Use rework_task {id} with instructions, or stop_task {id}.]"
-  | "deliver" =>
-    let url := between out "PR: "
-    f.sync (Steward.memberDone st (.deliverDone id url))
-    if url.isEmpty then pure s!"[task {id}: delivery opened no PR (exit {rc}); the task stays done. {lastLines (out ++ "\n" ++ err) 6}]"
+      pure s!"[task {id}: validator did NOT pass it: {rd.verdict}. Use rework_task {id} with instructions, or stop_task {id}.]"
+  | .deliverDone _ url =>
+    if url.isEmpty then pure s!"[task {id}: delivery opened no PR (exit {rc}); the task stays done. {Reading.lastLines (out ++ "\n" ++ err) 6}]"
     else pure s!"[task {id}: delivered as a pull request. PR: {url}. It stays done: merging it is the principal's.]"
-  | _ =>   -- "land"
-    let all := out ++ "\n" ++ err      -- wt prints its progress on stderr
-    let merged := rc == 0 && all.contains "Merged to main"
-    f.sync (Steward.memberDone st (.landDone id merged))
+  | .landDone _ merged =>
     if merged then pure s!"[task {id}: landed (merged to main) and retired.]"
-    else pure s!"[task {id}: landing failed (exit {rc}); the task stays done. {lastLines all 6}]"
+    else pure s!"[task {id}: landing failed (exit {rc}); the task stays done. {Reading.lastLines (out ++ "\n" ++ err) 6}]"
 
 
 /-- A finished member: read what it printed and tell the steward. -/
