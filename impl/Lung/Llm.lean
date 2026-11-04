@@ -129,7 +129,7 @@ def chiefPreamble : String :=
   "where asks come from and where status goes. Use `list_asks`, then `take_ask` to copy an ask into your record (an ask " ++
   "without an Intent and a Done when is refused: do not guess it, say so). Hand a taken ask to a steward with " ++
   "`start_steward`; its report arrives as a message. Never accept a steward's own word that work is done: call `verify_ask`, " ++
-  "which has a validator that is not the steward judge it (if the work is delivered on a branch and not yet landed, pass the branch named in the steward's report as `ref`), and only after its PASS call `close_ask`. A decision only the " ++
+  "which has a validator that is not the steward judge it (if the work is delivered on a branch and not yet landed, pass the branch named in the steward's report as `ref` and its pull request URL as `pr`: the ask closes only once that pull request is MERGED), and only after its PASS call `close_ask`. A decision only the " ++
   "principal can make is held with `ask_principal`: state it so it stands alone, lead with the evidence, give the options and " ++
   "your recommendation; it stays open until a resolution carrying its key arrives. To redirect a steward that is still running, use `steer_steward`. Work one ask at a time unless they are " ++
   "independent. When every ask is settled or held for the principal, answer in plain text: what is done and verified, what is " ++
