@@ -20,6 +20,7 @@ import Lung.RoleCheck
 import Lung.FinishCheck
 import Lung.RebuildCheck
 import Lung.InstancesCheck
+import Lung.InstructionsCheck
 import Lung.RecordsCheck
 import Lung.ReadingCheck
 /-! `lung-check`: the conformance suites of the ports, run by Tier 1. They live in their own binary so that the agent carries no test
