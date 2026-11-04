@@ -59,5 +59,5 @@ rm -f "$T/gh.calls" "$T/attempt" "$T/flaky.log"; echo 1 > "$T/attempt"; touch "$
 printf 'success\n' > "$T/after"; ARGS=(--title "fix(tests): x"); case_ test_flaky.sh; [ "$rc" = 0 ] && [ "$(reruns)" = 0 ] || fail "a fix PR was rerun for or blocked ($rc)"; ARGS=()
 # 8. the real list is well formed (its lint), and the lander's own tests are in the serial group
 env -u KNOWN_FLAKY scripts/lint-known-flaky.sh >/dev/null || fail "scripts/known-flaky.txt does not pass its lint"
-for t in test_land test_known_flaky test_tier2_revert test_tier2_watchdog; do grep -q "^ser scripts/$t.sh" scripts/tier1.sh || fail "$t is not in the serial group of scripts/tier1.sh"; done
+for t in test_land test_known_flaky test_tier2_revert test_tier2_watchdog; do grep -qE "^serial=\\(([^)]* )?scripts/$t\\.sh[ )]" scripts/tier1.sh || fail "$t is not in the serial group of scripts/tier1.sh"; done
 echo "known-flaky: a listed test's failure on main is rerun once (green => landing proceeds, red or no result => red, logged); an unlisted, mixed, expired, unnamed, already-rerun or refused case is red without a second rerun; a fix PR needs none: ok"
