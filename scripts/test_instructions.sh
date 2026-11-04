@@ -4,6 +4,7 @@
 # name collision, listed by name, description and jail location only (progressive disclosure).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/root/proj/sub" "$T/root/.agents/skills/alpha" "$T/root/.agents/skills/beta" "$T/root/proj/.agents/skills/alpha" "$T/root/proj/.claude/skills/gamma"
 echo "OUTER-RULE" > "$T/root/AGENTS.md"; echo "INNER-RULE" > "$T/root/proj/AGENTS.md"; echo "NESTED-RULE" > "$T/root/proj/sub/AGENTS.md"
@@ -11,9 +12,7 @@ printf -- '---\nname: alpha\ndescription: outer alpha\n---\nbody\n' > "$T/root/.
 printf -- '---\nname: alpha\ndescription: inner alpha wins\n---\nbody\n' > "$T/root/proj/.agents/skills/alpha/SKILL.md"
 printf -- '---\nname: beta\ndescription: >-\n  folded beta\n  description\n---\nbody\n' > "$T/root/.agents/skills/beta/SKILL.md"
 printf -- '---\nname: gamma\ndescription: "quoted gamma"\n---\nbody\n' > "$T/root/proj/.claude/skills/gamma/SKILL.md"
-port=$((23000 + RANDOM % 1000))
-MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" '{"replies": ["ok"]}' & srv=$!
-sleep 1
+MOCK_LOG=/dev/null mock_serve '{"replies": ["ok"]}'
 LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
   LUNG_PYTHON=1 LUNG_WORKDIR="$T/root/proj" LUNG_PY_STATE="$T/state" timeout 60 .lake/build/bin/lung-agent "Hi." > "$T/out" 2>&1 || true
 sys=$(python3 -c "

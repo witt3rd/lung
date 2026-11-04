@@ -41,7 +41,8 @@ theirs=$(lake env lean --run scripts/ClosureGate.lean | sed -n 's/^  spec: //p' 
 [ -n "$mine" ] && [ "$mine" = "$theirs" ] || fail "reach differs: ledger gate '$mine', closure gate '$theirs'"
 
 # 7. a bridge that does not mention what it bridges is refused (the gate can fail here)
-printf 'LungSpec.System.turnCore LungSpec.mask_clean LungSpec.System.hostTurn\n' > /tmp/lung-ledger-bad-bridge.txt
-if lake env lean --run scripts/LedgerGate.lean --bridges /tmp/lung-ledger-bad-bridge.txt >/dev/null 2>&1; then fail "a bogus bridge was accepted"; fi
+bb=$(mktemp); trap 'rm -f "$bb"' EXIT
+printf 'LungSpec.System.turnCore LungSpec.mask_clean LungSpec.System.hostTurn\n' > "$bb"
+if lake env lean --run scripts/LedgerGate.lean --bridges "$bb" >/dev/null 2>&1; then fail "a bogus bridge was accepted"; fi
 lake env lean --run scripts/LedgerGate.lean >/dev/null
 echo "test_ledger_reach: ok"
