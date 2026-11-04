@@ -13,6 +13,7 @@ import LungSpec.Chief
 import LungSpec.ChiefCalls
 import LungSpec.ChiefSay
 import LungSpec.ChiefSettle
+import LungSpec.ChiefShow
 import LungSpec.Cli
 import LungSpec.Codec
 import LungSpec.Context
