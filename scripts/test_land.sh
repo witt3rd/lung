@@ -35,14 +35,16 @@ case "$1 $2" in
   "pr create") [ ! -e $T/nocreate ] || { echo "gh: create refused" >&2; exit 1; }
      head=; for a in "$@"; do [ "$prev" = --head ] && head=$a; prev=$a; done
      n=$(( 100 + $(grep -c . $T/created 2>/dev/null || echo 0) )); echo "$n" >> $T/created; echo "$n $head" >> $T/prs; echo "https://github.com/x/y/pull/$n";;
-  "run list") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; cat $T/run 2>/dev/null || true;;   # main's latest COMPLETED push run: id<TAB>sha<TAB>title (the call must say --status completed)
-  "run view") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *--log-failed*) cat $T/faillog 2>/dev/null || true;; *) cat $T/jobs 2>/dev/null || true;; esac;;   # its jobs (--log-failed: the failed log): name<TAB>conclusion (empty: not finished)
+  "run list") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *"--status completed"*) cat $T/run 2>/dev/null || true;; *) cat $T/latest 2>/dev/null || cat $T/run 2>/dev/null || true;; esac;;   # (no --status: main's latest push run of ANY state, $T/latest when set)   # main's latest COMPLETED push run: id<TAB>sha<TAB>title (the call must say --status completed)
+  "run view") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *--log-failed*) cat $T/faillog 2>/dev/null || true;; *) id=$3; if [ -s "$T/seq.$id" ]; then l=$(head -1 "$T/seq.$id"); printf 'tier1\t%s\ntier2\t\n' "$l"; sed -i 1d "$T/seq.$id"; elif [ -e "$T/jobs.$id" ]; then cat "$T/jobs.$id"; else cat $T/jobs 2>/dev/null || true; fi;; esac;;   # its jobs (--log-failed: the failed log): name<TAB>conclusion (empty: not finished)
   "pr merge") sha=; for a in "$@"; do [ "$prev" = --match-head-commit ] && sha=$a; prev=$a; done
      head=$(g rev-parse "refs/heads/$(branch_of "$3")")
      stale "$3" && { echo "Head branch was modified (the PR still shows its old head)" >&2; exit 1; }
      [ "$head" = "$sha" ] || { echo "head moved" >&2; exit 1; }; g merge-base --is-ancestor main "$sha" || { echo "not up to date" >&2; exit 1; }; g update-ref refs/heads/main "$sha";;
 esac
 SH
+printf '#!/bin/sh\necho "$1" >> "%s/sleeps"\n' "$T" > "$T/sleep"; chmod +x "$T/sleep"
+export RED_SLEEP="$T/sleep" RED_TIER1_WAIT=0 RED_TIER1_POLL=10   # red-check's wait for an unfinished Tier 1 of main: none here, a recording sleep shim where a test sets RED_TIER1_WAIT
 chmod +x "$T/gh"
 export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh" GEN_CMD=true
 commit() { git add -A; git commit -qm "$1"; }
@@ -166,7 +168,21 @@ jobs success success; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: 
 : > "$T/run"; rc_; [ "$rc" = 0 ] || fail "red-check: a main with no completed push run was not fine ($rc)"; printf '77\tabc123def\tfeat: the red one\n' > "$T/run"
 touch "$T/ghdown"; rc_; [ "$rc" = 10 ] && grep -q "cannot tell" "$T/out" || fail "red-check: an unreachable gh did not fail closed ($rc)"; rm -f "$T/ghdown"
 rc_ --bogus; [ "$rc" = 2 ] || fail "red-check: a bad option was not 2 ($rc)"
-echo "red-check: one definition of red: green and in-progress pass, a red Tier 1 is 10 unless the PR is the fix, a red Tier 2 sets the freeze marker (14) and a green one clears it, an unreachable gh is 10, it reads the latest completed push run: ok"
+# Tier 1 of main's LATEST push run decides, even while that run is in progress (Tier 2 keeps it open ~8 min after Tier 1 is done); the freeze still reads the latest COMPLETED run.
+rm -f "$fz2" "$T/sleeps" "$T/latest" "$T/jobs".* "$T/seq".*; printf '77\tabc123def\tfeat: old\n' > "$T/run"; jobs success success; printf '88\tfff000aaa\tfeat: new\n' > "$T/latest"
+jobs88() { printf 'tier1\t%s\ntier2\t\n' "$1" > "$T/jobs.88"; }
+jobs88 success; rc_; [ "$rc" = 0 ] && [ ! -e "$T/sleeps" ] || fail "red-check: an in-progress run with Tier 1 success was not green without waiting ($rc): $(cat "$T/out")"
+: > "$T/faillog"; jobs success failure; jobs88 success; rc_; [ "$rc" = 14 ] || fail "red-check: the freeze must still read the latest COMPLETED run's Tier 2 ($rc)"; rm -f "$fz2"; jobs success success
+jobs88 failure; rc_; [ "$rc" = 10 ] && grep -q "fff000aaa" "$T/out" && grep -q "Tier 1 of its latest push failed" "$T/out" || fail "red-check: an in-progress run with Tier 1 failure was not red ($rc): $(cat "$T/out")"
+jobs88 timed_out; rc_; [ "$rc" = 10 ] || fail "red-check: an in-progress run with Tier 1 timed_out was not red ($rc)"
+jobs88 failure; rc_ --title "fix(ci): x"; [ "$rc" = 0 ] || fail "red-check: a fix did not pass a red in-progress Tier 1 ($rc)"
+printf '%s\n' '' '' success > "$T/seq.88"   # Tier 1 still running at the first two looks, then success
+RED_TIER1_WAIT=60 rc_; [ "$rc" = 0 ] && [ "$(wc -l < "$T/sleeps")" = 2 ] && [ ! -s "$T/seq.88" ] || fail "red-check: a pending Tier 1 that turned green was not waited for ($rc, sleeps $(wc -l < "$T/sleeps" 2>/dev/null)): $(cat "$T/out")"
+rm -f "$T/sleeps"; printf '%s\n' '' failure > "$T/seq.88"; RED_TIER1_WAIT=60 rc_; [ "$rc" = 10 ] && [ "$(wc -l < "$T/sleeps")" = 1 ] || fail "red-check: a pending Tier 1 that turned red was not red after waiting ($rc)"
+rm -f "$T/sleeps" "$T/seq.88"; jobs88 ''; RED_TIER1_WAIT=60 rc_; [ "$rc" = 0 ] && [ "$(wc -l < "$T/sleeps")" = 6 ] && [ "$(awk '{s+=$1} END {print s}' "$T/sleeps")" = 60 ] && grep -q "has no finished tier1 job after 60s" "$T/out" || fail "red-check: a Tier 1 that never finishes did not wait 60 s then proceed ($rc): $(cat "$T/out")"
+rm -f "$T/sleeps" "$T/jobs.88"; printf 'tier2\t\n' > "$T/jobs.88"; RED_TIER1_WAIT=60 rc_; [ "$rc" = 0 ] && [ "$(wc -l < "$T/sleeps")" = 6 ] || fail "red-check: a run with no tier1 job did not wait then proceed ($rc)"
+rm -f "$T/sleeps" "$T/latest" "$T/jobs.88"; : > "$T/run"; RED_TIER1_WAIT=60 rc_; [ "$rc" = 0 ] || fail "red-check: no run at all did not proceed ($rc)"; rm -f "$T/sleeps"
+echo "red-check: one definition of red: green and in-progress pass, a red Tier 1 is 10 unless the PR is the fix, a red Tier 2 sets the freeze marker (14) and a green one clears it, an unreachable gh is 10, Tier 1 of the latest push run decides even in progress (a pending one is waited for 60 s, then proceeds), the freeze reads the latest completed run: ok"
 # The landing is not finished at the push: GitHub's PR head lags the branch, and --match-head-commit against the old head is refused. After pushing the rebased branch the lander polls
 # the PR head until it is the pushed sha (LAND_SYNC_INTERVAL, LAND_SYNC_TIMEOUT), THEN merges; GitHub's Tier 1 on the new head is not a condition. A head that never syncs: close and
 # recreate the PR from the same branch, and land that one. (Branches off the old base commit, so main has moved and the lander pushes a rebased head.)
