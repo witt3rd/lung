@@ -16,6 +16,16 @@ set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
 tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}
 here=$(cd "$(dirname "$0")" && pwd)
+# HOLD: a marker in the git COMMON dir (every worktree sees it) stops a landing, even one already in flight (checked at the start and right before the merge).
+#   scripts/land --hold [<pr>] "<reason>"   writes .git/lung-land-hold[.<pr>] atomically (no <pr>: a global hold)     scripts/land --release [<pr>]   removes it
+case ${1:-} in --hold|--release)
+  cmn=$(git rev-parse --path-format=absolute --git-common-dir) || exit 2; op=$1; shift
+  if [ "$op" = --hold ]; then
+    [ $# -ge 1 ] || { echo "usage: land --hold [<pr>] \"<reason>\"" >&2; exit 2; }
+    f=$cmn/lung-land-hold; [ $# -lt 2 ] || { f=$f.$1; shift; }
+    printf '%s\n' "$1" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"; echo "land: hold set ($f): $1"
+  else f=$cmn/lung-land-hold; [ $# -lt 1 ] || f=$f.$1; rm -f "$f"; echo "land: hold released ($f)"; fi
+  exit 0;; esac
 arg=${1:-}; [ -n "$arg" ] || { echo "usage: land <pr-number|branch>" >&2; exit 2; }
 pr=; sha=; t1=; hm=; share=; result=error
 json_num() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && printf '%s' "$1" || printf null; }
@@ -29,6 +39,8 @@ top=$(git rev-parse --show-toplevel) || exit 2
 common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)
 info=$("$gh" pr view "$arg" --json number,headRefName,baseRefName,state,title --jq '[.number,.headRefName,.baseRefName,.state,.title]|@tsv') || { echo "land: no such PR or branch: $arg" >&2; exit 2; }
 IFS=$'\t' read -r pr branch pbase state title <<<"$info"; pr0=$pr
+holdcheck() { local f; for f in "$common/lung-land-hold" "$common/lung-land-hold.$pr"; do [ ! -e "$f" ] || die "HOLD in force ($f): $(head -n1 "$f" 2>/dev/null); not merging PR $pr. scripts/land --release to lift it."; done; }
+holdcheck
 [ "$state" = OPEN ] || die "PR $pr is $state, not open"; [ "$pbase" = "$base" ] || die "PR $pr targets $pbase, not $base"
 # main is red => stop. ONE definition of red, in scripts/red-check (shared with the landing Action): the TIER 1 job of main's latest COMPLETED push run failed (exit 10; gh unreachable is 10 too: fail
 # closed); a Tier 2 failure sets the freeze marker (exit 14: only a fix/revert PR lands; the watchdog reverts) and a green Tier 2 clears it. A fix/revert PR is LAND_FIX_FOR_RED=1 or a title starting
@@ -108,6 +120,7 @@ if [ "$sha" != "$tip0" ]; then
     sync_head "$pr" || die "PR $pr (recreated from $branch): its head is still not ${sha:0:12}; not merging"
   fi
 fi
+holdcheck
 (cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha") >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
 if is_fix; then rm -f "$freeze"; fi   # the fix/revert landed: the freeze is over
 result=landed

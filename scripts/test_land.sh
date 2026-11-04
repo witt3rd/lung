@@ -179,3 +179,18 @@ touch "$T/release"; wait $p19 || fail "the holder did not land: $(cat "$T/o19")"
 export TIER1_CMD='test ! -e BAD && echo "trust ledger: 23 entries (stub)"'; LAND_NONINTERACTIVE=1 run 20; [ "$rc" = 0 ] && [ "$(showf t.txt)" = t ] || fail "the lander that was busy did not land on the next call: $(cat "$T/out")"
 run 99; [ "$rc" = 2 ] && [ "$(jf result)" = error ] || fail "an unknown PR was not exit 2 with a JSON last line ($rc): $(cat "$T/out")"
 echo "land: the engine contract: exit 0 landed, 10 blocked-red, 11 conflict, 12 gate-diff, 13 tier1, 14 held, 15 busy (LAND_NONINTERACTIVE gives up on the mutex), 2 bad input; the last line is JSON (pr, sha, tier1_seconds, handler_mass, specified_share, result): ok"
+# HOLD (PRs 31-33; the red-main state is reset first):
+jobs success success; rm -f "$fz"
+# HOLD: a hold set mid-landing (from Tier 1) stops the merge; a release lets it land; another PR's hold does not stop this one; a global hold stops all
+branch h1; echo h1 > h1.txt; commit h1; push h1; branch h2; echo h2 > h2.txt; commit h2; push h2; branch h3; echo h3 > h3.txt; commit h3; push h3
+printf '31 h1\n32 h2\n33 h3\n' >> "$T/prs"; hold="$T/work/.git/lung-land-hold"
+export TIER1_CMD="$land --hold 31 'steer: stop' >/dev/null"
+m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); run 31
+[ "$rc" = 1 ] && grep -q "HOLD in force.*steer: stop" "$T/out" && [ "$(main)" = "$m0" ] && [ "$(grep -c 'pr merge' "$T/gh.calls")" = "$n" ] || fail "a hold set mid-landing did not stop the merge: $(cat "$T/out")"
+export TIER1_CMD=true; run 31; [ "$rc" = 1 ] && grep -q "HOLD in force" "$T/out" || fail "a held PR was not stopped at the start: $(cat "$T/out")"
+"$land" --release 31 >/dev/null; run 31; [ "$rc" = 0 ] && [ "$(showf h1.txt)" = h1 ] || fail "a released PR did not land: $(cat "$T/out")"
+"$land" --hold 99 "other" >/dev/null; run 32; [ "$rc" = 0 ] && [ "$(showf h2.txt)" = h2 ] || fail "a hold for another PR stopped this one: $(cat "$T/out")"
+"$land" --release 99 >/dev/null; "$land" --hold "all stop" >/dev/null; m0=$(main); run 33
+[ "$rc" = 1 ] && grep -q "all stop" "$T/out" && [ "$(main)" = "$m0" ] || fail "a global hold did not stop: $(cat "$T/out")"
+"$land" --release >/dev/null; [ ! -e "$hold" ] || fail "release left the marker"; run 33; [ "$rc" = 0 ] || fail "land after global release: $(cat "$T/out")"
+echo "land: a hold (even set mid-landing) stops the merge; a release lets it land; another PR's hold is ignored; a global hold stops all: ok"
