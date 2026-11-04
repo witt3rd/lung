@@ -37,9 +37,12 @@ A PR that touches the gate-defining set may be landed by the caretaker only if i
 Tier 1 runs the test scripts in parallel (`scripts/run-tests-parallel.sh`) on a 4-core runner with bash 5.2 (Ubuntu); a developer machine has more cores and
 bash 5.3 (Arch). A test that passes alone and fails there is a bug in the test. Reproduce before fixing (a stress step in Tier 1 would be too slow):
 ```
-mise exec -- taskset -c 0-3 scripts/run-tests-parallel.sh $(grep -o '^par scripts/[a-z_]*\.sh' scripts/tier1.sh | cut -d' ' -f2)   # CI's cores and parallelism
+mise exec -- taskset -c 0-3 scripts/run-tests-parallel.sh $(grep -oE '^(par|ser) scripts/[a-z_]*\.sh' scripts/tier1.sh | cut -d' ' -f2)   # CI's cores and parallelism
 for i in $(seq 30); do taskset -c 0-3 bash scripts/test_core_chief.sh || break; done                                                   # one script, 30 times
 ```
+Read the FAILING ASSERTION in the CI log first (`gh run view ID --log-failed`; an old attempt: `gh api repos/OWNER/REPO/actions/runs/ID/attempts/1/logs`): a wall-clock timeout that a loaded runner exceeds (the lander's PR-head sync, `scripts/test_land.sh`)
+reproduces at once with a slow shim, no load needed. The tests of the lander (`ser` in `scripts/tier1.sh`) run in the runner's SERIAL group, after the parallel batch. A flake that cannot be fixed at once goes on `scripts/known-flaky.txt` (owner, expiry
+within 7 days, root-cause issue): `scripts/red-check` reruns main's failed Tier 1 once for a listed test; entries are debt, an expired one is a red.
 Known causes: a fixed sleep instead of waiting on a readiness signal; a port or temp dir shared between scripts; and `kill $!` of a backgrounded *function*:
 bash 5.3 execs its last command, so `$!` is the program; bash 5.2 does not, so `$!` is a wrapper subshell, the program lives on (holding its journal lock) and
 the next step fails (the chief's orphan section, fixed by `CHIEF_EXEC=exec`). Start such a process with `exec` so that `$!` is the program itself.

@@ -12,7 +12,10 @@ run=$(mktemp -d "${TMPDIR:-/tmp}/lung-tier1.XXXXXX"); trap 'rm -rf "$run"' EXIT;
 
 # The independent test scripts are declared with `par` where they are described below and run in parallel at the end (scripts/run-tests-parallel.sh):
 # Tier 1 wall time is the longest script, not the sum. A test script must use its own temp dirs and bind port 0 (scripts/mock-serve.sh).
-tests=(); par() { tests+=("$@"); }
+tests=(); serial=(); par() { tests+=("$@"); }
+# `ser` declares a test of the LANDER (scripts/land, scripts/red-check, scripts/tier2-revert.sh) that runs in the SERIAL group: after the parallel batch, one at a time, never alongside it (a STOPGAP for a load flake
+# of main's push 8252118, root-caused and fixed in scripts/test_land.sh; the serial group stays until the cause of a flake is gone, scripts/known-flaky.txt)
+ser() { tests+=("$@"); serial+=("$@"); }
 
 # 1. Forbidden constructs anywhere in Lean sources (AGENTS.md "spec lock").
 #    Comments are allowed to mention them only on lines marked `-- tier1-allow`.
@@ -35,6 +38,9 @@ par scripts/test_git_hermetic.sh
 
 # 1b'''. No fixed path outside the repo (a fixed /tmp file is shared by every concurrent Tier 1 on the machine); the lint has a negative self-test.
 scripts/lint-hermetic.sh
+
+# 1b4. scripts/known-flaky.txt is debt: well-formed entries, an expiry within 7 days, a root-cause issue for a test that guards the lander or the gates; the lint has a negative self-test.
+scripts/lint-known-flaky.sh
 
 # 1c. Baselines are tied to main (F3): no ratchet baseline may be worse than at the merge-base with origin/main unless scripts/baseline-approvals.txt, as it
 # exists ON main, already authorizes exactly that move (approval-before-use). A hand-edited baseline cannot pass the gate that reads it. Fetches the base if absent.
@@ -181,11 +187,13 @@ par scripts/test_journal_sig.sh
 # 15. The protected set (scripts/protected-paths.txt, read by scripts/protected-set.sh): every class fails a fixture diff, a docs-only diff passes (offline, scratch repo).
 par scripts/test_protected_set.sh
 # 16. scripts/tier2-revert.sh: opens a revert PR only when tier2 fails; dry run, re-run, conflict and off-main sha handled (local bare remote, gh shim).
-par scripts/test_tier2_revert.sh
+ser scripts/test_tier2_revert.sh
 # 16a. scripts/tier2-watchdog.sh (CI, only when Tier 2 fails on main): reverts the failing commit (not the tip), merges the revert, one issue `fix: <sha>`, no halt (local bare remote, gh shim).
-par scripts/test_tier2_watchdog.sh
+ser scripts/test_tier2_watchdog.sh
 # 16b. scripts/land: two PRs that rewrite the same baseline land one after the other with no manual step; a worsening baseline, a code conflict and a failing Tier 1 stop; a second lander waits (local bare remote, gh shim).
-par scripts/test_land.sh
+ser scripts/test_land.sh
+# 16b'. scripts/red-check KNOWN-FLAKY rule (scripts/known-flaky.txt): a listed test's failure on main is rerun once; every other shape is red (gh shim); the list's lint (scripts/lint-known-flaky.sh) has its own negative self-test.
+ser scripts/test_known_flaky.sh
 # 16c. scripts/gate-diff-improving.sh: the owner's landing rule (a gate-file diff must be purely improving) as a tool; every worsening, weakening and list/source change fails, improvements pass (scratch repo, offline).
 par scripts/test_gate_diff_improving.sh
 # 16d. AGENTS.md and docs/worker-brief.md agree with the tooling they name: every script/doc path exists (unless marked coming), every gate is mentioned (offline; negative self-test).
@@ -218,6 +226,7 @@ if [ "${LUNG_SELECT:-0}" = 1 ]; then
   tests=(scripts/test_select_tests.sh); for t in $picked; do case "$t" in scripts/test_select_tests.sh) ;; *) tests+=("$t");; esac; done
   echo "tier1: LUNG_SELECT=1: ${#tests[@]} of $all test scripts run (the rest cannot be affected by this diff)"
 fi
-scripts/run-tests-parallel.sh "${tests[@]}"
+pt=(); st=(); for t in "${tests[@]}"; do case " ${serial[*]} " in *" $t "*) st+=("$t");; *) pt+=("$t");; esac; done
+scripts/run-tests-parallel.sh "${pt[@]}" ${st[@]:+--serial "${st[@]}"}
 
 echo "tier1: ok"
