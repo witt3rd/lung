@@ -37,6 +37,9 @@ scripts/lint-git-hermetic.sh
 # 1b'''. No fixed path outside the repo (a fixed /tmp file is shared by every concurrent Tier 1 on the machine); the lint has a negative self-test.
 scripts/lint-hermetic.sh
 
+# 1b5. Workflow files are valid (a broken one starts ZERO jobs and CI silently stops): parse + structural step rules, negative self-test inside.
+scripts/lint-workflows.py
+
 # 1b4. scripts/known-flaky.txt is debt: well-formed entries, an expiry within 7 days, a root-cause issue for a test that guards the lander or the gates; the lint has a negative self-test.
 scripts/lint-known-flaky.sh
 
