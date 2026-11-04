@@ -64,5 +64,6 @@ for review; with it, `scripts/wt merge` runs Tier 1 again as the `pre-merge` hoo
 2. One worktree per task; branch names `agent/<task>` (agents) or `feat/<topic>` (people).
 3. Land only with `scripts/wt merge`, or `scripts/land` for a PR (not `git merge`/`git push origin main`).
 4. A merge that touches `spec/` or `CODEOWNERS` goes through review (a PR), not `wt merge`, even with Tier 1 green. More generally, any change that touches the protected set (`scripts/protected-paths.txt`: the spec, substrate, gates and their baselines, hooks, workflows, `AGENTS.md`) waits for the owner; `scripts/protected-set.sh <base> <head>` lists what a change touches (exit 1 if any) and is how an auto-merger must decide.
+5. A ratchet baseline may not move in the bad direction against `origin/main` (Tier 1 and `scripts/land` run `scripts/baseline-monotone.py` on the merge-base copy) unless `scripts/baseline-approvals.txt` **on main** already holds the exact line (`file | key | from | to | reason | date`): approval-before-use, so a PR cannot approve its own rise. Gate-defining files can still be edited by an owner-merged PR; that is the owner's word.
 
 Each worktree is removed by `wt merge` after landing, or by `scripts/wt remove` when abandoned.

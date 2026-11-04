@@ -4,7 +4,7 @@
 # Under a mutex: print the protected-set result (allowed when every gate passes), fetch, rebase the PR branch onto origin/main in a scratch worktree. A rebase
 # conflict ONLY in scripts/generated-paths.txt takes main's version and regenerates it with the gates' own --write (scripts/regen-baselines.sh: improvements
 # only; a baseline that WORSENS stops the landing: that is a re-base with a recorded target, made by the PR's author). Any other conflict stops, naming the
-# files. Then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`. Tier 2 is not a gate: it runs on main
+# files. Then the baseline-vs-main monotone check (scripts/baseline-monotone.py: no baseline worse than on main without an approval already on main), then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`. Tier 2 is not a gate: it runs on main
 # afterwards and the watchdog reverts a failure. Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD.
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
@@ -44,6 +44,7 @@ for attempt in 1 2 3; do
     rc=0; (cd "$wt" && bash -c "$regen") >"$common/land.regen.log" 2>&1 || rc=$?
     [ "$rc" = 0 ] || { tail -3 "$common/land.regen.log" >&2; die "PR $pr: the regenerated baselines are not improvements on $base's (exit $rc): a gate worsens. A deliberate worsening is a re-base with a recorded target by the PR's author; not landing."; }
   fi
+  (cd "$wt" && "$here/baseline-monotone.py" "$remote/$base") >"$common/land.monotone.log" 2>&1 || { cat "$common/land.monotone.log" >&2; die "PR $pr: a baseline is worse than on $base without an approval already on $base; not landing."; }
   ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land.tier1.log" 2>&1 || { tail -15 "$common/land.tier1.log" >&2; die "PR $pr: Tier 1 fails (log: $common/land.tier1.log); not landing."; }
   t1=$(( $(date +%s) - ts ))
   # gates render generated files (docs/proof-ledger.md): if the tree is dirty only in generated paths, they were stale: commit them with the PR
