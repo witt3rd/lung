@@ -68,8 +68,8 @@ SH
 chmod +x "$S/bin/doppler"
 
 # the numbers the ask is about: what cgate prints and the closure handler mass, taken from the pinned tree
-cg=$(python3 scripts/cgate.py 2>/dev/null | grep '^generated C reachable' | head -1)
-num() { sed -nE "s/.*[ :,] ([0-9]+) $1.*/\1/p" <<<"$cg" | head -1; }
+cg=$(python3 scripts/cgate.py 2>/dev/null | grep '^generated C reachable' | sed -n 1p)
+num() { sed -nE "s/.*[ :,] ([0-9]+) $1.*/\1/p" <<<"$cg" | sed -n 1p; }
 N_FN=$(num functions); N_AL=$(num "allocation sites"); N_IND=$(num "indirect calls"); N_PAN=$(num panics); N_RE=$(num "in-place reuse checks")
 N_HM=$(awk '$1=="handler_mass" {print $2}' scripts/closure-baseline.txt)
 for v in N_FN N_AL N_IND N_PAN N_RE N_HM; do [[ "${!v}" =~ ^[0-9]+$ ]] || fail "could not read $v from cgate / closure-baseline ($cg)"; done
@@ -177,7 +177,7 @@ for l in open(sys.argv[1]):
 v = (it or {}).get(sys.argv[2], "-"); print("-" if v in ("", None) else v)
 PY
 }
-journal_ok() { LUNG_HOME="$L/home" "$S/bin/lung-agent" verify-journal "$1" 2>&1 | grep -q 'signature ok'; }
+journal_ok() { LUNG_HOME="$L/home" "$S/bin/lung-agent" verify-journal "$1" 2>&1 | grep 'signature ok' >/dev/null; }
 ncalls() { wc -l < "$L/home/calls.log"; }
 
 check_pass() {
@@ -205,7 +205,7 @@ check_pass() {
   [ "$(item_field pr)" = "$PR_URL" ] || fail "(4) the item's pr is '$(item_field pr)', not the PR URL"
   [[ "$(item_field hold_key)" =~ ^[1-9][0-9]*$ ]] || fail "(4) no keyed merge hold on the item"
   [[ "$(item_field hold_text)" == *"$PR_URL"* ]] || fail "(4) the merge hold does not name the PR URL"
-  tail -n 1 "$L/chief/runs.log" | grep -qE "verdict=PASS pr=$PR_URL merged=no calls=[1-9]" || fail "(4) runs.log does not say PASS, the PR, not merged: $(tail -n 1 "$L/chief/runs.log")"
+  grep -E "verdict=PASS pr=$PR_URL merged=no calls=[1-9]" <<<"$(tail -n 1 "$L/chief/runs.log")" >/dev/null || fail "(4) runs.log does not say PASS, the PR, not merged: $(tail -n 1 "$L/chief/runs.log")"
   [ -s "$L/journals/task-1-t1.journal" ] && [ -s "$L/journals/validate-1-t1.journal" ] && [ -s "$L/journals/validate-repo.journal" ] || fail "(5) a member's journal is missing: $(ls "$L/journals")"
   [ "$(grep -c 'model=mock-crew$' "$L/mock.log")" -ge 1 ] && [ "$(grep -c 'model=mock-validator$' "$L/mock.log")" -ge 2 ] || fail "(5) the crew and the validators did not each call their own model"
   [ "$(ncalls)" -le "$CAP" ] || fail "(6) more than $CAP model calls"
@@ -249,7 +249,7 @@ if [ "${E2E_ASK_RETIRED:-1}" = 1 ] && [ -d "$S/pass" ]; then
   ( cd "$L/lung" && timeout 400 env -u LUNG_LEDGER_WRITE "${LEGENV[@]}" scripts/chief-run ) > "$L/run.out" 2>&1 || fail "the tick after the merge failed"
   stop_mock
   [ "$(item_field stage)" = retired ] || fail "the merged PR's ask is '$(item_field stage)', not retired (close_ask must read the PR's state, not guess from refs)"
-  tail -n 1 "$L/chief/runs.log" | grep -q 'merged=yes' || fail "runs.log does not say merged=yes: $(tail -n 1 "$L/chief/runs.log")"
+  grep 'merged=yes' <<<"$(tail -n 1 "$L/chief/runs.log")" >/dev/null || fail "runs.log does not say merged=yes: $(tail -n 1 "$L/chief/runs.log")"
   echo "e2e [retire]: the ask was retired when its PR merged"
 fi
 echo "tier2: e2e bootstrap: one ask, chief -> steward -> crew -> validate_gate (protected set, real tier1, judge) -> PR; the three FAIL twins deliver nothing: ok"
