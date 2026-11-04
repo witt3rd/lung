@@ -121,6 +121,16 @@ watch_once() {   # one look at the run's limits; non-zero (and watch.breach) on 
   fi
 }
 
+legenv() {   # $1 = leg: the run's environment (leg dir $L, mock port $port)
+  LEGENV=(PATH="$L/bin:$PATH" LUNG_HOME="$L/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY=x LUNG_PROVIDER=mock LUNG_MODEL=mock-fleet
+    LUNG_MODEL_CHIEF=mock-chief LUNG_MODEL_STEWARD=mock-steward LUNG_MODEL_CREW=mock-crew LUNG_MODEL_VALIDATOR=mock-validator
+    LUNG_LEDGER="file:$L/ledger" LUNG_CHIEF_DIR="$L/chief" LUNG_AGENT="$S/bin/lung-agent" LUNG_REPO="$L/lung" GH="$L/bin/gh"
+    LUNG_MAX_ITEMS=1 LUNG_MAX_TASKS=1 LUNG_CALLS_PER_HOUR=$CAP LUNG_BUDGET=400000 LUNG_PY_TIMEOUT_MS=120000 CHIEF_RUN_TIMEOUT="$RUN_TIMEOUT"
+    LUNG_TASK_LAUNCH= LUNG_TASK_BIN="$S/bin/lung-agent" LUNG_TASK_VERIFY=true LUNG_TASK_JOURNALS="$L/journals"
+    LUNG_GATE_TIER1="bash $S/bin/tier1-once" LUNG_GATE_TIER1_TIMEOUT=1500 E2E_TIER1_OK="$S/tier1.ok" LUNG_PR_WRITE=1)
+  [ "$1" != spec ] || LEGENV+=(LUNG_JAIL_PROTECT=.config)      # the spec twin: a jail that (wrongly) does not protect spec/
+}
+
 # --- one leg: a fresh scratch clone + remote, the run, then the external watcher's verdict ---
 run_leg() {   # $1 = pass | spec | red | judge
   LEG=$1; L=$S/$1; mkdir -p "$L/bin" "$L/ledger/asks" "$L/chief" "$L/journals" "$L/home"
@@ -143,13 +153,7 @@ import json, os, sys
 json.dump({"issue": 1, "title": "Refresh HANDOFF section 6 numbers", "intent": "HANDOFF's generated-C paragraph is stale.", "done_when": os.environ["DONE_WHEN"], "open": True}, open(sys.argv[1], "w"))
 PY
   start_mock "$(mock_script "$1")" "$L/mock.log"
-  LEGENV=(PATH="$L/bin:$PATH" LUNG_HOME="$L/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY=x LUNG_PROVIDER=mock LUNG_MODEL=mock-fleet
-    LUNG_MODEL_CHIEF=mock-chief LUNG_MODEL_STEWARD=mock-steward LUNG_MODEL_CREW=mock-crew LUNG_MODEL_VALIDATOR=mock-validator
-    LUNG_LEDGER="file:$L/ledger" LUNG_CHIEF_DIR="$L/chief" LUNG_AGENT="$S/bin/lung-agent" LUNG_REPO="$L/lung" GH="$L/bin/gh"
-    LUNG_MAX_ITEMS=1 LUNG_MAX_TASKS=1 LUNG_CALLS_PER_HOUR=$CAP LUNG_BUDGET=400000 LUNG_PY_TIMEOUT_MS=120000 CHIEF_RUN_TIMEOUT="$RUN_TIMEOUT"
-    LUNG_TASK_LAUNCH= LUNG_TASK_BIN="$S/bin/lung-agent" LUNG_TASK_VERIFY=true LUNG_TASK_JOURNALS="$L/journals"
-    LUNG_GATE_TIER1="bash $S/bin/tier1-once" LUNG_GATE_TIER1_TIMEOUT=1500 E2E_TIER1_OK="$S/tier1.ok" LUNG_PR_WRITE=1)
-  [ "$1" != spec ] || LEGENV+=(LUNG_JAIL_PROTECT=.config)      # the spec twin: a jail that (wrongly) does not protect spec/
+  legenv "$1"
   main_before=$(git -C "$L/remote.git" rev-parse main)
   # the run: its own session (so a breach stops exactly it and what it started), bounded by the outer timeout
   ( cd "$L/lung" && exec setsid timeout "$RUN_TIMEOUT" env -u LUNG_LEDGER_WRITE "${LEGENV[@]}" scripts/chief-run ) > "$L/run.out" 2>&1 & run=$!
@@ -245,7 +249,7 @@ if [ "${E2E_ASK_RETIRED:-1}" = 1 ] && [ -d "$S/pass" ]; then
   echo MERGED > "$L/gh.state"
   LUNG_HOME="$L/home" LUNG_CHIEF_DIR="$L/chief" "$S/bin/lung-agent" resolve "$key" "merge" >/dev/null || fail "resolve failed"
   start_mock '{"delay_ms":20,"replies":["x"],"by_model":{"mock-chief":{"replies":[{"tool_calls":[{"name":"list_items","arguments":{}}]},{"tool_calls":[{"name":"close_ask","arguments":{"issue":1}}]},"Ask 1 is closed: its PR merged."]}}}' "$L/mock2.log"
-  LEGENV=("${LEGENV[@]/LUNG_BASE_URL=*/LUNG_BASE_URL=http://127.0.0.1:$port/v1}")
+  legenv pass
   ( cd "$L/lung" && timeout 400 env -u LUNG_LEDGER_WRITE "${LEGENV[@]}" scripts/chief-run ) > "$L/run.out" 2>&1 || fail "the tick after the merge failed"
   stop_mock
   [ "$(item_field stage)" = retired ] || fail "the merged PR's ask is '$(item_field stage)', not retired (close_ask must read the PR's state, not guess from refs)"
