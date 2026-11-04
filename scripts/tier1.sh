@@ -25,7 +25,6 @@ scripts/lint-determinism.sh
 # 1b''. Hermetic git: a script that makes a scratch repo or remote must source scripts/git-hermetic.sh (no ambient identity/config/branch; a scratch base is a tree snapshot,
 # since the CI checkout is shallow and a shallow push is refused); the lint has a negative self-test, test_git_hermetic reproduces the CI failure.
 scripts/lint-git-hermetic.sh
-par scripts/test_git_hermetic.sh
 
 # 1c. Baselines are tied to main (F3): no ratchet baseline may be worse than at the merge-base with origin/main unless scripts/baseline-approvals.txt, as it
 # exists ON main, already authorizes exactly that move (approval-before-use). A hand-edited baseline cannot pass the gate that reads it. Fetches the base if absent.
@@ -129,7 +128,8 @@ chief_rc=0; depth_out=$(LUNG_ROLE=chief LUNG_DEPTH=1 LUNG_JOURNAL=/tmp/tier1-dep
 
 # 20. The test scripts, in parallel: every scripts/test_*.sh (sorted glob, scripts/list-tests.sh; the Tier 2 acceptance runs scripts/test_e2e_*.sh are exempt; a misnamed one is an error).
 # There is no list to edit: a new test script is picked up by its name (each script's own header says what it proves). A failing, missing or silently skipped one fails Tier 1.
-list=$(scripts/list-tests.sh); mapfile -t tests <<<"$list"   # (a failing list-tests, e.g. a misnamed test script, fails Tier 1 here)
+list=$(scripts/list-tests.sh); scripts/list-tests.sh --since "$(git merge-base HEAD origin/main)"   # no test script that main runs may disappear: the same scripts run, plus any added
+mapfile -t tests <<<"$list"   # (a failing list-tests, e.g. a misnamed test script, fails Tier 1 here)
 scripts/run-tests-parallel.sh "${tests[@]}"
 
 echo "tier1: ok"
