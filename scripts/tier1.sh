@@ -123,6 +123,7 @@ par scripts/test_heartbeat.sh   # liveness by heartbeat (decision 0010): a kille
 par scripts/test_core_steward.sh
 par scripts/test_githook.sh
 par scripts/test_cli.sh
+par scripts/test_cli_golden.sh   # every command line of lung-agent byte for byte (exit, stdout, stderr, files written): the grammar is LungSpec.Cli
 
 # 11. Instructions: stacked AGENTS.md along the path tree, skills discovered along it (mock model, offline).
 par scripts/test_instructions.sh
