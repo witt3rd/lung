@@ -4,8 +4,9 @@
 #  B. a steward's steer_task reaches a running crew member (and is refused once it is not running).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
-serve() { port=$((25000 + RANDOM % 1000)); MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "$1" & srv=$!; sleep 1; }
+serve() { MOCK_LOG=/dev/null mock_serve "$1"; }
 # A
 mkdir -p "$T/inbox"; echo "use the blue one" > "$T/inbox/1-1.msg"
 serve '{"delay_ms": 200, "replies": ["first answer", "second answer after the steer"]}'
