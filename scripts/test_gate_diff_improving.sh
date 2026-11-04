@@ -34,8 +34,8 @@ mut "handler mass lowered"     pass "closure-baseline"       num 's/^handler_mas
 mut "target raised"            fail "handler_mass_target"    num 's/^handler_mass_target ([0-9]+)/echo "handler_mass_target $((\1+1))"/e' scripts/closure-baseline.txt
 mut "target removed"           fail "removed"                num '/^handler_mass_target/d' scripts/closure-baseline.txt
 mut "alloc target removed"     fail "alloc_target"           num '/^alloc_target/d' scripts/cgate-baseline.txt
-mut "unverified module raised" fail "Lung.CopilotNet"        num 's/^(Lung.CopilotNet) 6/\1 7/' scripts/closure-baseline.txt
-mut "unverified module lowered" pass "closure-baseline"      num 's/^(Lung.CopilotNet) 6/\1 5/' scripts/closure-baseline.txt
+mut "unverified module raised" fail "Lung.CopilotNet"        num 's/^(Lung.CopilotNet) 7/\1 8/' scripts/closure-baseline.txt
+mut "unverified module lowered" pass "closure-baseline"      num 's/^(Lung.CopilotNet) 7/\1 6/' scripts/closure-baseline.txt
 mut "new unverified module"    fail "Lung.New"               eval 'echo "Lung.New 1" >> scripts/closure-baseline.txt'
 mut "specified share fell"     fail "specified_share"        num 's/^specified_share ([0-9]+) /specified_share 1 /' scripts/closure-baseline.txt
 mut "specified share rose"     pass "closure-baseline"       num 's/^specified_share ([0-9]+) /echo "specified_share $((\1+1)) "/e' scripts/closure-baseline.txt
