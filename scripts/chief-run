@@ -2,6 +2,7 @@
 # The standing queue's tick (docs/queue.md): one chief run if, and only if, there is work for it. Run it from a timer; it is safe to fire often.
 #   LUNG_LEDGER=file:DIR|gh:OWNER/REPO#CHARTER  (required)   LUNG_CHIEF_DIR (default ~/.lung/chief/$LUNG_PROJECT)   LUNG_AGENT (default: the built binary; pin a copy)
 # 1. flock the chief dir: a second runner while one is live leaves at once (exit 0).
+# 1a. the OFF switch: LUNG_QUEUE=off or the file $LUNG_HOME/queue.off (default ~/.lung/queue.off) => print "queue off", status "ok: off", exit 0, nothing else.
 # 1b. liveness (decision 0010): the previous run's chief left a journal whose beat says dead, stalled or unknown, and nobody retired it => REFUSE: print
 #    "chief X dead since T", write it to $dir/status (a dead-man timer reads that file), exit 3, start nothing. A clean end (`ended` beat) or `lung-agent retire X` clears it.
 # 2. the pre-check, no model: open well-formed asks not yet in the chief's record, items in flight (assigned/active/stalled), holds the principal has
@@ -18,6 +19,11 @@ flock -n 9 || { echo "chief-run: a runner is already running for $dir: leaving";
 agent=${LUNG_AGENT:-$root/.lake/build/bin/lung-agent}
 journal=${LUNG_JOURNAL:-$dir/run.journal}
 status() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" > "$dir/status.tmp" && mv "$dir/status.tmp" "$dir/status"; }   # what a dead-man timer reads
+# the OFF switch (docs/queue.md): LUNG_QUEUE=off, or the file $LUNG_HOME/queue.off (default ~/.lung/queue.off), makes the tick do nothing: no pre-check, no liveness gate,
+# no model, no run. It still rewrites the status file ("ok: off"), so the dead-man timer sees a live timer and an owner who chose silence.
+if [ "${LUNG_QUEUE:-}" = off ] || [ -e "${LUNG_HOME:-$HOME/.lung}/queue.off" ]; then
+  echo "chief-run: queue off (LUNG_QUEUE=off or ${LUNG_HOME:-$HOME/.lung}/queue.off): leaving"; status "ok: off"; exit 0
+fi
 if [ -e "$journal" ] || [ -e "$journal.beat" ]; then
   gate=$(python3 - "$agent" "$journal" <<'PY' || true
 import datetime, os, subprocess, sys
