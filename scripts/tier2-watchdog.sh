@@ -21,7 +21,8 @@ case $subject in
      else echo "$out" >&2; note="the revert could not be made (conflicts with later commits on $base?): a person must revert $short"; rc=1; fi;;
 esac
 echo "tier2-watchdog: $short: $note"
-if ! (cd "$top" && "$gh" issue list --state all --search "fix: $short in:title" --json title --jq '.[].title') | grep -qxF "fix: $short"; then
+titles=$(cd "$top" && "$gh" issue list --state all --search "fix: $short in:title" --json title --jq '.[].title')
+if ! grep -qxF "fix: $short" <<<"$titles"; then
   (cd "$top" && "$gh" issue create --title "fix: $short" --body "Tier 2 failed on main at $full ($subject).${run_url:+ Run: $run_url}
 
 Watchdog: $note
