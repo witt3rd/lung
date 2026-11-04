@@ -49,6 +49,7 @@ import LungSpec.Reading
 import LungSpec.ChiefSettle
 import LungSpec.CallGuard
 import LungSpec.ChiefSay
+import LungSpec.ChiefShow
 import LungSpec.Policy
 import LungSpec.FinishCheck
 import LungSpec.Breaker
