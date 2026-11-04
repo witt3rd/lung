@@ -7,6 +7,7 @@ import LungSpec.Records
 import LungSpec.Reading
 import LungSpec.Settle
 import LungSpec.Calls
+import LungSpec.Say
 import Lung.Inbox
 import Lung.Members
 /-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
@@ -183,19 +184,16 @@ def Fleet.awaitAll (f : Fleet) : IO (Array String) := do
 abbrev argStr := LungSpec.Calls.argStr
 abbrev argNat := LungSpec.Calls.argNat
 
-def briefPrompt (r : Rec) : String :=
-  s!"Goal: {r.goal}\nDone when: {r.doneWhen}\nDelivery: {r.delivery}\nAutonomy: {r.autonomy}"
-
-/-- The words for a spec reply that refused: `LungSpec.Refusal.fleetWording` decides them (proved: always bracketed, and each refusal
-names what it is about); this reads from the world what the wording needs and prints it. -/
-def renderRefusal (f : Fleet) (verbName : String) (r : Steward.Reply) : IO String := do
+/-- The words for a spec reply: `LungSpec.Say.words` decides them (proved: always bracketed, a verb that succeeded names its task, each refusal names what
+it is about); this reads from the world what the wording needs (which crew runs, the recorded stage) and prints it. `fresh`: a steer that was not already queued. -/
+def Fleet.say (f : Fleet) (verbName : String) (r : Steward.Reply) (fresh : Bool := true) : IO String := do
   let recs ← f.recs.get
   let procs ← f.sp.running
   let ctx : LungSpec.Refusal.FleetCtx :=
     { verb := verbName, project := f.project, request := f.request, maxTasks := f.maxTasks,
       stageOf := fun id => (recs.find? (·.id == id)).map (·.stage),
       crewRuns := fun id => procs.any fun (i, k) => i == id && k == "crew" }
-  pure (LungSpec.Refusal.fleetWording ctx r)
+  pure (Say.words ctx fresh r)
 
 /-- One call from the model: the spec reads it (`Calls.front`: JSON, the doom-loop guard, which verb, which arguments; proved total, and its refusals
 bracketed), and the step decides (`Steward.verb`); this performs the acts and writes the words. -/
@@ -217,69 +215,50 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
   match c with
   | .delegate goal doneWhen delivery autonomy =>
     let ⟨st', reply, acts⟩ := Steward.verb st (c.verb false)
-    match reply with
-    | .assigned id author =>
+    if let .assigned id author := reply then
       let r0 : Rec := { id, goal, doneWhen, delivery, autonomy, stage := ((st'.find id).map (·.task.stage)).getD .active, author }
       f.save r0
-      acts.forM (f.perform r0 (briefPrompt r0))
-      return s!"[task {id} assigned to crew coder #{author}; it runs in its own worktree. Its result arrives as a message.]"
-    | other => renderRefusal f name other
+      acts.forM (f.perform r0 (Say.briefPrompt r0))
+    f.say name reply
   | .validate id =>
     let ⟨_, reply, acts⟩ := Steward.verb st (c.verb false)
-    match reply with
-    | .validating _ vid author =>
-      acts.forM (f.perform (← f.recOf id) "")
-      return s!"[validator #{vid} (disjoint from author #{author}, read-only) is judging task {id}. Its verdict arrives as a message.]"
-    | other => renderRefusal f name other
+    if let .validating .. := reply then acts.forM (f.perform (← f.recOf id) "")
+    f.say name reply
   | .rework id instructions =>
     let ⟨st', reply, acts⟩ := Steward.verb st (c.verb false)
-    match reply with
-    | .reworking _ =>
+    if let .reworking _ := reply then
       let r ← f.recOf id
       f.sync st'
-      acts.forM (f.perform r (briefPrompt r ++ "\n\nRework requested. Validator said: " ++ r.verdict ++ "\nInstructions: " ++ instructions))
-      return s!"[task {id} sent back to its crew coder. Its result arrives as a message.]"
-    | other => renderRefusal f name other
+      acts.forM (f.perform r (Say.reworkPrompt r instructions))
+    f.say name reply
   | .steer id msg =>
     let ⟨_, reply, _⟩ := Steward.verb st (c.verb false)
-    match reply with
-    | .steerQueued _ =>
+    if let .steerQueued _ := reply then
       -- a durable item in the member's inbox, read at its next boundary (props 5.1), idempotent by correlation id
       let inbox := f.dir / "inbox" / s!"t{id}"
       let n ← Lung.Inbox.count inbox
       let fresh ← Lung.Inbox.send inbox s!"{id}-{n + 1}" msg
-      return s!"[steer queued for task {id}'s crew coder{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
-    | other => renderRefusal f name other
+      return ← f.say name reply fresh
+    f.say name reply
   | .land id =>
     let toks ← loadTokens
     let ⟨_, reply, acts⟩ := Steward.verb st (c.verb (permittedB toks f.project f.request .merge))
-    match reply with
-    | .landing _ =>
-      acts.forM (f.perform (← f.recOf id) "")
-      return s!"[landing task {id} (Tier 1 runs as the pre-merge gate). Its result arrives as a message.]"
-    | other => renderRefusal f name other
+    if let .landing _ := reply then acts.forM (f.perform (← f.recOf id) "")
+    f.say name reply
   | .deliver id =>
     let ⟨_, reply, acts⟩ := Steward.verb st (c.verb false)
-    match reply with
-    | .delivering _ =>
-      acts.forM (f.perform (← f.recOf id) "")
-      return s!"[delivering task {id}: opening its pull request. Its result (the PR url) arrives as a message.]"
-    | other => renderRefusal f name other
-  | .list =>
-    let rs ← f.recs.get
-    if rs.isEmpty then return "(no tasks)"
-    return "\n".intercalate (rs.toList.map fun r => s!"{r.id}  {stageToString r.stage}  {r.goal.take 70}")
+    if let .delivering _ := reply then acts.forM (f.perform (← f.recOf id) "")
+    f.say name reply
+  | .list => return Say.list (← f.recs.get).toList
   | .read id =>
-    let some r ← f.get id | return ← renderRefusal f name (.noSuchTask id)
-    return s!"task {r.id} ({stageToString r.stage})\n{briefPrompt r}\nauthor #{r.author}, worktree {r.worktree}\nverdict: {r.verdict}\npr: {r.pr}\nlast report:\n{r.report}"
-  | .stop id =>
+    let some r ← f.get id | return ← f.say name (.noSuchTask id)
+    return Say.read r
+  | .stop _ =>
     let ⟨st', reply, acts⟩ := Steward.verb st (c.verb false)
-    match reply with
-    | .stopped _ =>
+    if let .stopped _ := reply then
       acts.forM (f.perform default "")
       f.sync st'
-      return s!"[task {id} stopped and recorded as failed; its worktree is kept (nothing is discarded)]"
-    | other => renderRefusal f name other
+    f.say name reply
 
 /-! ### The tools the model sees -/
 
