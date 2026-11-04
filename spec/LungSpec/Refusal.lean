@@ -36,12 +36,14 @@ inductive Seg
   | lit (s : String)
   | num (n : Nat)
   | stage (st : Stage)
+  | call (verb : String) (id : Nat)   -- a verb the message tells the model to call, on a task or ask: "validate_task 3"
   deriving DecidableEq
 
 def Seg.text : Seg → String
   | .lit s => s
   | .num n => toString n
   | .stage st => stageName st
+  | .call v id => v ++ " " ++ toString id
 
 /-- The text of a wording. -/
 def render : List Seg → String
