@@ -60,3 +60,31 @@ Measured, `LUNG_SELECT=1 scripts/tier1.sh` against the base, warm `.lake`, same 
 2. The floor under any delta is the **44 s of serial gates** (step 1). Running the five big ones concurrently (40 s -> 14 s) would make a Lean delta ~35 s, but `scripts/tier1.sh` may only gain lines (`scripts/gate-diff-improving.sh`), so that is the owner's
    gate decision; it is recorded here, not worked around.
 3. Therefore the lever that does not depend on either is step 3: one Tier 1 for a whole batch.
+
+## Step 3: the batch cycle (`scripts/land-queue`)
+Built as a slice of decision 0012's design. Workers `land-queue enqueue` (admission per entry: `land-direct --check`; the entry is a spool directory `<git common dir>/land-queue/<id>/`, ids sort in arrival order); one cycle, run by whoever holds `land.lock` (no daemon), cherry-picks up to 50 entries
+in arrival order onto `origin/main` (a conflicting entry is ejected, `conflict`, the file named), then calls the **real** `land-direct --group` once on the chain (same F3, gate-diff, relabel-attack suite, Tier 1 with selection, plain fast-forward push). On a gate-diff or Tier 1 failure it bisects for the
+smallest failing prefix with `land-direct --group --dry-run` (ceil(log2 n) runs), ejects that prefix's last entry (`tier1`/`gate-diff`, its log kept in the entry's directory) and tries the rest as the landing. A pair that fails only together ejects the later one. No verdict from the lander (main kept moving, push refused) leaves entries pending for the next cycle.
+`land-direct` gained `--check`, `--group` (waives only the size budget: the queue enforces it per entry) and `LAND_LOCK_HELD=1` (the queue holds the lock and does not pass the word on to Tier 1: a first real run showed `test_land_direct` failing inside every cycle that selected it because it inherited the word; fixed with a test).
+Self-test `scripts/test_land_queue.sh` (local bare remote, gh shim, stand-in Tier 1, the real `land-direct`): five entries land in order behind one Tier 1, linear, each with its own sha, only `main` updated; a conflict is ejected naming the file; one bad entry in eight is bisected out within the bound c*(ceil(log2 n)+1)+1 and the seven land in order;
+a failing pair ejects the later; three 60-line entries (180 lines) land together while one 160-line entry is refused at enqueue; hold, red main (a `fix(ci):` entry passes), dry run, no verdict stays pending, two waiting workers race and both land, `--stats`. Mutations of the script (culprit off by one, reversed order, no `--group`) each fail it.
+
+**Measured (all numbers LOCAL: the real `land-queue` + `land-direct` + Tier 1 with selection on roger, in a scratch clone with a local bare remote, so nothing touched GitHub; load average 6-8 from other workers):**
+
+| stream | cycles | mean group | wall | commits merged per hour | p90 commit-to-main |
+|---|---:|---:|---:|---:|---:|
+| 24 docs-only commits, one arriving every 6 s (600/h) | 4 | 6.0 | 187 s | **462 (local)** | **89 s (local)** |
+| 10 new spec-module commits (full-suite Tier 1), one every 8 s (450/h) | 2 | 5.0 | 268 s | **134 (local)**, a short run: the drain of the last cycle is in it | **252 s (local)** |
+| for comparison: serial `land-direct`, one commit per Tier 1 | | 1 | | **~22 (local)**: 163 s per commit | 163 s + the queue |
+
+A docs cycle costs about 55 s of Tier 1 + 9 s of lander overhead whatever the group, so the merge rate of a stream is set by its arrival rate until a cycle's group reaches 50 (~2,800/h for docs-only); a full-suite cycle is ~130 s (the same for 5 or 50 entries), i.e. ~1,300/h at a group of 50. The p90 is "about the residual of the running
+cycle plus one cycle", as decision 0012 predicted: under 90 s for deltas selection can skip, ~4 min for a spec delta (above the 3-minute target; the lever is again the 44 s of serial gates and the five lander-family tests, step 2).
+Not measured: a real bisect (the stand-in test proves its logic and its bound; a real one costs c*(ceil(log2 n)+1) extra Tier 1 runs); a cycle of 50.
+
+**Landed CI (read after the direct landings, `CI`):** the Tier 1 job of every push run is green (CI) for the landings of steps 1-3; the Tier 2 job of main has been red since before this work (CI): step `e2e` of `scripts/tier2.sh` failed on the parent commits `6fc4ea6`-era pushes (runs 41882779058, 41879006491, "a member's journal is missing") and on
+the step 1-2 landing (run 41893952461, "No space left on device" on the runner during the nested Tier 1 runs of the acceptance leg). The watchdog is off, so nothing froze.
+
+## What stays open (recorded, not done)
+1. The cycle's decisions (order, the prefix to test next, what to eject) are policy and belong in `spec/LungSpec/Lander.lean` as a proved batch step (decision 0012, "Specified first"); this slice is plumbing that implements them, unwired to any spec.
+2. A flaky failure is bisected like any other (the known-flaky rerun rule is not replayed in the cycle); a generated baseline that conflicts between two entries keeps main's.
+3. Gate concurrency inside `tier1.sh` (44 s -> ~15 s) and a checked precision fix for the lander-family tests (step 2) are what stand between a spec delta and the 60-second target.
