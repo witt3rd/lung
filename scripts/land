@@ -11,6 +11,8 @@
 # files. Then the baseline-vs-main monotone check (scripts/baseline-monotone.py: no baseline worse than on main without an approval already on main), then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`, but only after GitHub's PR head IS the pushed sha (polled every LAND_SYNC_INTERVAL=5 s up to LAND_SYNC_TIMEOUT=180 s; a head that never syncs: the PR is
 # closed and recreated from the same branch). GitHub's own Tier 1 on the new head is not a landing condition. Tier 2 is not a gate: it runs on main
 # afterwards and the watchdog reverts a failure. It refuses a main whose Tier 1 is red, or a frozen one (Tier 2 failed), unless the PR is the fix (scripts/red-check: the one definition). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD.
+# BASE CERTIFICATE (scripts/certify.py; ~/donald-azkg/agentic-delta-proofs.md): a PR head that carries one, verified against a base B, skips Tier 1 when what main gained since B cannot touch it (empty, or Lean modules on no import path of the submission's): "delta empty: certificate valid". A tampered
+# certificate or one for another base stops the landing; an overlap, a doubt or no certificate runs the full Tier 1. The squash commit carries `Base-Certificate: <sha256>`.
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
@@ -77,8 +79,13 @@ for attempt in 1 2 3; do
   rc=0; (cd "$wt" && bash -c "$gens") >"$common/land.gens.log" 2>&1 || rc=$?
   [ "$rc" = 0 ] || { tail -3 "$common/land.gens.log" >&2; stop 13 tier1 "PR $pr: the generated maps cannot be regenerated (exit $rc; log: $common/land.gens.log); not landing."; }
   (cd "$wt" && "$here/baseline-monotone.py" "$remote/$base") >"$common/land.monotone.log" 2>&1 || { cat "$common/land.monotone.log" >&2; stop 12 gate-diff "PR $pr: a baseline is worse than on $base without an approval already on $base; not landing."; }
-  ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land.tier1.log" 2>&1 || { tail -15 "$common/land.tier1.log" >&2; stop 13 tier1 "PR $pr: Tier 1 fails (log: $common/land.tier1.log); not landing."; }
-  t1=$(( $(date +%s) - ts ))
+  crc=0; (cd "$wt" && "$here/certify.py" check --head "$tip0" --main "$remote/$base") >"$common/land.cert.log" 2>&1 || crc=$?
+  sed 's/^/land: /' "$common/land.cert.log"; case $crc in 0|10|11) ;; *) die "PR $pr: the base certificate is refused (certify.py exit $crc); not landing.";; esac
+  if [ "$crc" = 0 ]; then t1=0; certf=$common/certificates/$tip0.json; cbc=$(sha256sum "$certf" | cut -d' ' -f1)
+    jq -r '.gates.closure // empty, "trust ledger: \(.gates.trust_ledger_entries) entries"' "$certf" >"$common/land.tier1.log"   # the numbers the certified Tier 1 measured
+  else ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land.tier1.log" 2>&1 || { tail -15 "$common/land.tier1.log" >&2; stop 13 tier1 "PR $pr: Tier 1 fails (log: $common/land.tier1.log); not landing."; }
+    t1=$(( $(date +%s) - ts )); cbc=
+  fi
   # gates render generated files (docs/proof-ledger.md): if the tree is dirty only in generated paths, they were stale: commit them with the PR
   dirty=$(g status --porcelain | sed 's/^...//'); strays=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$dirty" || true)
   [ -z "$strays" ] || stop 13 tier1 "PR $pr: Tier 1 left changes outside the generated paths: $(echo $strays); not landing."
@@ -111,7 +118,8 @@ if [ "$sha" != "$tip0" ]; then
     sync_head "$pr" || die "PR $pr (recreated from $branch): its head is still not ${sha:0:12}; not merging"
   fi
 fi
-(cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha") >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
+[ -n "$cbc" ] || cbc=$(cd "$wt" && REMOTE=$remote BASE=$base "$here/certify.py" emit --log "$common/land.tier1.log" --seconds "$t1" --id "pr$pr" 2>/dev/null || true)   # Tier 1 ran here: certify the head it verified
+(cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha" ${cbc:+--body "Base-Certificate: $cbc"}) >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
 if is_fix; then rm -f "$freeze"; fi   # the fix/revert landed: the freeze is over
 result=landed
 echo "land: PR $pr sha ${sha:0:12} tier1 ${t1}s handler mass ${hm:-?} vs target ${tg:-?} ${ss:-specified share ? (floor ?)} trust ledger: ${tl:-?} entries merged"

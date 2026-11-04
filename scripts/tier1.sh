@@ -186,6 +186,8 @@ par scripts/test_tier2_revert.sh
 par scripts/test_tier2_watchdog.sh
 # 16b. scripts/land: two PRs that rewrite the same baseline land one after the other with no manual step; a worsening baseline, a code conflict and a failing Tier 1 stop; a second lander waits (local bare remote, gh shim).
 par scripts/test_land.sh
+# 16b'. scripts/certify.py: the base certificate (every field, no certificate for a failing Tier 1) and the delta evaluator (tampering, a foreign base and every overlap class are refused or run Tier 1; a disjoint delta is valid) (scratch repo, offline).
+par scripts/test_certify.sh
 # 16c. scripts/gate-diff-improving.sh: the owner's landing rule (a gate-file diff must be purely improving) as a tool; every worsening, weakening and list/source change fails, improvements pass (scratch repo, offline).
 par scripts/test_gate_diff_improving.sh
 # 16d. AGENTS.md and docs/worker-brief.md agree with the tooling they name: every script/doc path exists (unless marked coming), every gate is mentioned (offline; negative self-test).
