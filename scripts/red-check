@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The ONE definition of a red main, shared by scripts/land and the landing Action (docs/ci/delta-evaluator.yml).
 #   scripts/red-check [--pr N] [--title TITLE]     exit 0: fine (or the PR is the fix); 10: red (or unknowable); 14: frozen (held); 2: bad input
-# Red = the TIER 1 job of main's latest COMPLETED push run failed (failure or timed_out). A run still in progress does not count (it may be the fix); a PR that is the
-# fix (LAND_FIX_FOR_RED=1, or a title starting fix(ci): / fix(tests): / revert) passes a red or frozen main. A TIER 2 failure on that run sets the freeze marker, unless its log is an INFRA failure (scripts/infra-re.sh, the watchdog's classifier: `tier2 red is infrastructure: not freezing`)
+# Red = the TIER 1 job of main's LATEST push run (completed or still in progress: Tier 2 keeps the run open ~8 min after Tier 1 is done) failed (failure or timed_out); Tier 1 success = green even while Tier 2 runs or fails.
+# A Tier 1 not finished yet (or no run / tier1 job yet) is waited for RED_TIER1_WAIT=60 s (poll RED_TIER1_POLL=10, sleep RED_SLEEP) and then PROCEEDS (not red: the lander's own Tier 1 is the gate). A PR that is the
+# fix (LAND_FIX_FOR_RED=1, or a title starting fix(ci): / fix(tests): / revert) passes a red or frozen main. A TIER 2 failure on that run sets the freeze marker (the FREEZE is read from the latest COMPLETED run), unless its log is an INFRA failure (scripts/infra-re.sh, the watchdog's classifier: `tier2 red is infrastructure: not freezing`)
 # (git common dir/lung-tier2-freeze, or $RED_FREEZE): while it exists only a fix/revert PR passes; it clears when that Tier 2 of the latest completed push is green
-# (the lander also clears it when a fix lands). gh unreachable: exit 10 (fail closed: not knowing is not green). Overridable for the self-test: GH, BASE, RED_FREEZE.
+# (the lander also clears it when a fix lands). gh unreachable: exit 10 (fail closed: not knowing is not green). Overridable for the self-test: GH, BASE, RED_FREEZE, RED_SLEEP, RED_TIER1_WAIT, RED_TIER1_POLL.
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 base=${BASE:-main}; gh=${GH:-gh}; pr=; title=
@@ -18,14 +19,36 @@ done
 what=${pr:+PR $pr}; what=${what:-this change}
 freeze=${RED_FREEZE:-$(git rev-parse --path-format=absolute --git-common-dir)/lung-tier2-freeze}
 is_fix() { [ "${LAND_FIX_FOR_RED:-}" = 1 ] || [[ "$title" =~ ^(fix\((ci|tests)\):|[Rr]evert) ]]; }
+# latest_tier1: the TIER 1 job of main's latest push run, completed or not (a push's run stays in progress ~8 min for Tier 2, long after its Tier 1 job finished): sets lid lsha lrt l1 (l1 empty: no run, no
+# tier1 job yet, or it has not finished). gh failing is exit 10 (fail closed).
+latest_tier1() {
+  local r jobs n c; lid=; lsha=; lrt=; l1=
+  r=$("$gh" run list --branch "$base" --event push --limit 1 --json databaseId,headSha,displayTitle --jq '.[0]|select(.!=null)|[.databaseId,.headSha,.displayTitle]|@tsv') \
+    || { echo "red-check: cannot tell whether $base is red (gh run list failed): not landing $what." >&2; exit 10; }
+  [ -n "$r" ] || return 0
+  IFS=$'\t' read -r lid lsha lrt <<<"$r"
+  jobs=$("$gh" run view "$lid" --json jobs --jq '.jobs[]|[.name,.conclusion]|@tsv') \
+    || { echo "red-check: cannot tell whether $base is red (gh run view $lid failed): not landing $what." >&2; exit 10; }
+  while IFS=$'\t' read -r n c; do case $n in tier1) l1=$c;; esac; done <<<"$jobs"
+  return 0
+}
+# a Tier 1 of main that is still running (or not started) is not a failure: wait for it (RED_TIER1_WAIT s, polling every RED_TIER1_POLL s, sleeping with RED_SLEEP), then PROCEED: the lander's own Tier 1 on the speculative combination is the gate
+waited=0; sleeper=${RED_SLEEP:-sleep}; wait_s=${RED_TIER1_WAIT:-60}; poll_s=${RED_TIER1_POLL:-10}
+latest_tier1
+while [ -z "$l1" ] && [ "$waited" -lt "$wait_s" ]; do
+  step=$poll_s; [ $((waited + step)) -le "$wait_s" ] || step=$((wait_s - waited)); [ "$step" -gt 0 ] || break
+  "$sleeper" "$step"; waited=$((waited + step)); latest_tier1
+done
+[ -n "$l1" ] || echo "red-check: the latest push of $base (${lsha:0:12}) has no finished tier1 job after ${waited}s: not a failure, proceeding." >&2
+# the freeze is decided by the latest COMPLETED push run (its Tier 2)
 r=$("$gh" run list --branch "$base" --event push --status completed --limit 1 --json databaseId,headSha,displayTitle --jq '.[0]|select(.!=null)|[.databaseId,.headSha,.displayTitle]|@tsv') \
   || { echo "red-check: cannot tell whether $base is red (gh run list failed): not landing $what." >&2; exit 10; }
-t1=; t2=; sha=; rt=
+t2=; id=
 if [ -n "$r" ]; then
-  IFS=$'\t' read -r id sha rt <<<"$r"
+  IFS=$'\t' read -r id _ _ <<<"$r"
   jobs=$("$gh" run view "$id" --json jobs --jq '.jobs[]|[.name,.conclusion]|@tsv') \
     || { echo "red-check: cannot tell whether $base is red (gh run view $id failed): not landing $what." >&2; exit 10; }
-  while IFS=$'\t' read -r n c; do case $n in tier1) t1=$c;; tier2) t2=$c;; esac; done <<<"$jobs"
+  while IFS=$'\t' read -r n c; do case $n in tier2) t2=$c;; esac; done <<<"$jobs"
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/infra-re.sh"   # infra_re: the same classifier the watchdog uses
@@ -40,9 +63,9 @@ case $t2 in
       [ -s "$freeze" ] || rm -f "$freeze"
     else : > "$freeze"; fi;;
 esac
-case $t1 in failure|timed_out)
-  is_fix && { echo "red-check: $base is red (Tier 1 failed on ${sha:0:12}: $rt), $what is the fix: landing"; exit 0; }
-  echo "red-check: $base is red: Tier 1 of its latest push failed (${sha:0:12}: $rt). Not landing $what onto a red main; land the fix first (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title)." >&2; exit 10;;
+case $l1 in failure|timed_out)
+  is_fix && { echo "red-check: $base is red (Tier 1 failed on ${lsha:0:12}: $lrt), $what is the fix: landing"; exit 0; }
+  echo "red-check: $base is red: Tier 1 of its latest push failed (${lsha:0:12}: $lrt). Not landing $what onto a red main; land the fix first (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title)." >&2; exit 10;;
 esac
 # the watchdog on a CI runner cannot write $freeze here: it labels the issue `fix: <sha>` tier2-freeze, which scripts/tier2-revert.sh --frozen reads (and lifts when it is covered)
 by_label=$(REMOTE=${REMOTE:-origin} BASE=$base GH=$gh "$here/tier2-revert.sh" --frozen 2>&1) && by_label=
