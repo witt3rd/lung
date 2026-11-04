@@ -39,6 +39,7 @@ case "$1 $2" in
   "variable get") [ "$3" = LUNG_WATCHDOG ] && [ -s $T/watchdog ] && cat $T/watchdog || { echo "gh: HTTP 404: Not Found" >&2; exit 1; };;   # the repo variable: $T/watchdog (absent: unset)
   "run list") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *"--status completed"*) cat $T/run 2>/dev/null || true;; *) cat $T/latest 2>/dev/null || cat $T/run 2>/dev/null || true;; esac;;   # (no --status: main's latest push run of ANY state, $T/latest when set)   # main's latest COMPLETED push run: id<TAB>sha<TAB>title (the call must say --status completed)
   "run view") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *--log-failed*) cat $T/faillog 2>/dev/null || true;; *) id=$3; if [ -s "$T/seq.$id" ]; then l=$(head -1 "$T/seq.$id"); printf 'tier1\t%s\ntier2\t\n' "$l"; sed -i 1d "$T/seq.$id"; elif [ -e "$T/jobs.$id" ]; then cat "$T/jobs.$id"; else cat $T/jobs 2>/dev/null || true; fi;; esac;;   # its jobs (--log-failed: the failed log): name<TAB>conclusion (empty: not finished)
+  "variable list") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; cat $T/var 2>/dev/null || true;;   # the repo variable LUNG_LANDER's value
     "pr merge") sha=; for a in "$@"; do [ "$prev" = --match-head-commit ] && sha=$a; [ "$prev" = --subject ] && printf '%s' "$a" > $T/merge.$3.subject; [ "$prev" = --body ] && printf '%s' "$a" > $T/merge.$3.body; prev=$a; done
      head=$(g rev-parse "refs/heads/$(branch_of "$3")")
      stale "$3" && { echo "Head branch was modified (the PR still shows its old head)" >&2; exit 1; }
@@ -173,7 +174,7 @@ echo "land: a red Tier 1 on main stops a normal PR (at the start and again befor
 rcheck=$(dirname "$land")/red-check; fz2=$T/rc.freeze; rm -f "$fz" "$fz2"
 rc_() { RED_FREEZE=$fz2 "$rcheck" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
 jobs success success; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: a green main was not fine ($rc): $(cat "$T/out")"
-grep -q -- 'run list .*--status completed' "$T/gh.calls" && grep -q -- '--event push' "$T/gh.calls" || fail "red-check did not ask for the latest completed push run: $(grep 'run list' "$T/gh.calls" | tail -1)"
+grep -q -- 'run list .*--workflow ci.yml .*--status completed' "$T/gh.calls" && grep -q 'workflow_dispatch' "$T/gh.calls" || fail "red-check did not ask for the latest completed push-or-dispatch run of ci.yml (the active Action's merge triggers no push run): $(grep 'run list' "$T/gh.calls" | tail -1)"
 jobs failure skipped; rc_; [ "$rc" = 10 ] && grep -q "Tier 1 of its latest push failed" "$T/out" && [ ! -e "$fz2" ] || fail "red-check: a red Tier 1 was not 10 ($rc): $(cat "$T/out")"
 jobs failure skipped; rc_ --title "fix(ci): repair main"; [ "$rc" = 0 ] && grep -q "is the fix" "$T/out" || fail "red-check: a fix title did not pass a red main ($rc): $(cat "$T/out")"
 jobs timed_out skipped; rc_ --title "revert: x"; [ "$rc" = 0 ] || fail "red-check: a revert title did not pass a timed-out Tier 1 ($rc)"
@@ -309,3 +310,27 @@ export TIER1_CMD=true; run 71; [ "$rc" = 1 ] && grep -q "HOLD in force" "$T/out"
 [ "$rc" = 1 ] && grep -q "all stop" "$T/out" && [ "$(main)" = "$m0" ] || fail "a global hold did not stop: $(cat "$T/out")"
 "$land" --release >/dev/null; [ ! -e "$hold" ] || fail "release left the marker"; run 73; [ "$rc" = 0 ] || fail "land after global release: $(cat "$T/out")"
 echo "land: a hold (even set mid-landing) stops the merge; a release lets it land; another PR's hold is ignored; a global hold stops all: ok"
+# The Action lander's switch (docs/ci/README.md): while the repo variable LUNG_LANDER is `action`, an interactive scripts/land refuses (exit 1, nothing merged) unless --fallback; the Action's own call
+# (LAND_NONINTERACTIVE=1) is the lander; the env var overrides the variable; an unreadable variable counts as observe. LAND_EXPECT_HEAD pins the head the Action evaluated.
+# --dry-run (observe mode) runs everything up to the merge and exits: 0 + result would-land is the decision to land, any other exit is the decision to stop; it pushes nothing, merges nothing, and the switch never refuses it.
+git fetch -q origin; jobs success success; export TIER1_CMD='test ! -e BAD && echo "trust ledger: 23 entries (stub)"'
+for x in sa sb sc sd se sf sg; do branch $x; echo $x > $x.txt; commit $x; push $x; done; branch sbad; touch BAD; commit sbad; push sbad
+printf '80 sa\n81 sb\n82 sc\n83 sd\n84 se\n85 sf\n86 sg\n87 sbad\n' >> "$T/prs"; echo action > "$T/var"; m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls")
+run 80; [ "$rc" = 1 ] && grep -q "LUNG_LANDER is action" "$T/out" && grep -q -- "--fallback 80" "$T/out" && nomerge || fail "an interactive lander ran while the Action lander is active: $(cat "$T/out")"
+run --fallback 80; [ "$rc" = 0 ] && grep -q "FALLBACK" "$T/out" && [ "$(showf sa.txt)" = sa ] || fail "--fallback did not land while the switch is action: $(cat "$T/out")"
+LAND_NONINTERACTIVE=1 run 81; [ "$rc" = 0 ] && [ "$(showf sb.txt)" = sb ] || fail "the Action's own call (LAND_NONINTERACTIVE=1) was refused: $(cat "$T/out")"
+echo observe > "$T/var"; run 82; [ "$rc" = 0 ] && [ "$(showf sc.txt)" = sc ] || fail "a variable that is not action refused the interactive lander: $(cat "$T/out")"
+m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); LUNG_LANDER=action run 83; [ "$rc" = 1 ] && grep -q "LUNG_LANDER is action" "$T/out" && nomerge || fail "the env var did not override the variable: $(cat "$T/out")"
+echo action > "$T/var"; LUNG_LANDER=observe run 83; [ "$rc" = 0 ] && [ "$(showf sd.txt)" = sd ] || fail "LUNG_LANDER=observe in the env did not override an action variable: $(cat "$T/out")"
+touch "$T/ghdown"; rm -f "$T/run" "$T/jobs"; run 84; grep -q "cannot read the LUNG_LANDER switch" "$T/out" || fail "an unreadable switch was silent: $(cat "$T/out")"; rm -f "$T/ghdown"; printf '77\tabc123def\tfeat: x\n' > "$T/run"; jobs success success
+echo action > "$T/var"; m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); se0=$(git ls-remote origin refs/heads/se | cut -f1)
+LAND_NONINTERACTIVE=1 run --dry-run 84; [ "$rc" = 0 ] && [ "$(jf result)" = would-land ] && grep -q "dry run: would land" "$T/out" && nomerge && [ "$(git ls-remote origin refs/heads/se | cut -f1)" = "$se0" ] || fail "--dry-run did not decide would-land, or did something: $(cat "$T/out")"
+run --dry-run 84; [ "$rc" = 0 ] && [ "$(jf result)" = would-land ] || fail "the switch refused a --dry-run: $(cat "$T/out")"
+run --dry-run 87; [ "$rc" = 13 ] && [ "$(jf result)" = tier1 ] && nomerge || fail "--dry-run did not decide stop (exit 13, tier1) for a failing Tier 1: $rc $(cat "$T/out")"
+jobs failure failure; run --dry-run 85; [ "$rc" = 10 ] && [ "$(jf result)" = blocked-red ] && nomerge || fail "--dry-run did not decide stop on a red main: $rc $(cat "$T/out")"
+jobs success success; run 85; [ "$rc" = 1 ] && grep -q "LUNG_LANDER is action" "$T/out" || fail "the dry-run exemption leaked to a real run: $(cat "$T/out")"
+echo observe > "$T/var"
+m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); LAND_EXPECT_HEAD=0000000000000000000000000000000000000000 run 85
+[ "$rc" = 1 ] && grep -q "that was evaluated" "$T/out" && nomerge || fail "a head that is not the one evaluated was landed: $(cat "$T/out")"
+LAND_EXPECT_HEAD=$(git ls-remote origin refs/heads/sf | cut -f1) run 85; [ "$rc" = 0 ] && [ "$(showf sf.txt)" = sf ] || fail "the evaluated head was refused: $(cat "$T/out")"
+echo "land: the Action switch (--fallback, LAND_NONINTERACTIVE, env override, unreadable = observe), --dry-run (would-land / stop, nothing pushed or merged, never refused) and the pinned head (LAND_EXPECT_HEAD): ok"

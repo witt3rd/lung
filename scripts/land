@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The single landing step (trunk-based development: ~/donald-azkg/trunk-based-dev.md, 3.4): one lander at a time, no manual steps.
-#   scripts/land <pr-number|branch>     an ENGINE for a non-interactive caller (the landing Action, docs/ci/delta-evaluator.yml) as well as a person.
+#   scripts/land [--fallback|--dry-run] <pr-number|branch>     an ENGINE for a non-interactive caller (the landing Action, docs/ci/delta-evaluator.yml) as well as a person.
+# --dry-run: everything up to the merge (checks, rebase on the scratch worktree, baselines, Tier 1), then stop: pushes nothing, merges nothing; exit 0 and result `would-land` is the decision to land,
+#   any other exit code/result is the decision to stop (the action lander's observe mode). --fallback: see the switch below.
 # Exit codes: 0 landed (one summary line) | 1 stopped, with a plain message (merge refused, main kept moving, ...) | 2 bad input | 10 blocked: main is red (or unknowable) |
 #   11 conflict only the author can resolve | 12 gate-diff fails (a baseline is worse than main's) | 13 Tier 1 fails | 14 held: main is frozen (Tier 2 failed) | 15 lander busy.
 # The LAST line of stdout is always JSON: {"pr","sha","tier1_seconds","handler_mass","specified_share","result","exit"} (null where not yet known; result: landed, blocked-red, conflict,
@@ -33,7 +35,8 @@ case ${1:-} in --hold|--release)
     printf '%s\n' "$1" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"; echo "land: hold set ($f): $1"
   else f=$cmn/lung-land-hold; [ $# -lt 1 ] || f=$f.$1; rm -f "$f"; echo "land: hold released ($f)"; fi
   exit 0;; esac
-arg=${1:-}; [ -n "$arg" ] || { echo "usage: land <pr-number|branch>" >&2; exit 2; }
+fallback=0; dry=0; args=(); for a in "$@"; do case $a in --fallback) fallback=1;; --dry-run) dry=1;; *) args+=("$a");; esac; done; set -- ${args[@]+"${args[@]}"}
+arg=${1:-}; [ -n "$arg" ] || { echo "usage: land [--fallback|--dry-run] <pr-number|branch>" >&2; exit 2; }
 pr=; sha=; t1=; hm=; share=; result=error
 json_num() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && printf '%s' "$1" || printf null; }
 json_str() { [[ "${1:-}" =~ ^[A-Za-z0-9._-]+$ ]] && printf '"%s"' "$1" || printf null; }
@@ -44,6 +47,17 @@ trap onexit EXIT
 # stop CODE RESULT MESSAGE: the plain message on stderr, then the exit code of the contract above (the JSON line follows from the EXIT trap)
 stop() { local code=$1; result=$2; shift 2; echo "land: $*" >&2; exit "$code"; }
 die() { stop 1 error "$*"; }
+# The switch (docs/ci/README.md): the repo variable LUNG_LANDER. `action` = the GitHub Action (scripts/action-lander, LAND_NONINTERACTIVE=1) is the one lander and an interactive run refuses
+# unless it says --fallback (the Action is down or stalled); unset or anything else = observe: the Action only computes and comments its decision (it never merges) and this script lands as
+# ever. The env var overrides the variable; a variable that cannot be read counts as observe (warned). --dry-run cannot merge, so it is never refused.
+if [ "${LAND_NONINTERACTIVE:-}" != 1 ] && [ "$dry" = 0 ]; then
+  if [ -n "${LUNG_LANDER+x}" ]; then sw=$LUNG_LANDER
+  elif ! sw=$("$gh" variable list --json name,value --jq '.[]|select(.name=="LUNG_LANDER")|.value' 2>/dev/null); then echo "land: cannot read the LUNG_LANDER switch (gh variable list failed): treating it as observe" >&2; sw=; fi
+  if [ "$sw" = action ]; then
+    [ "$fallback" = 1 ] || die "LUNG_LANDER is action: the GitHub Action lands (scripts/action-lander); an interactive lander must not race it. If the Action is down, run scripts/land --fallback $arg."
+    echo "land: FALLBACK: landing by hand while the Action lander is active (its concurrency group does not see this run): make sure none of its runs is landing"
+  fi
+fi
 top=$(git rev-parse --show-toplevel) || exit 2
 common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)
 info=$("$gh" pr view "$arg" --json number,headRefName,baseRefName,state,title --jq '[.number,.headRefName,.baseRefName,.state,.title]|@tsv') || { echo "land: no such PR or branch: $arg" >&2; exit 2; }
@@ -111,6 +125,7 @@ if [ ! -e "$wt/.git" ]; then git -C "$top" worktree prune; git -C "$top" worktre
 g() { git -C "$wt" "$@"; }
 g rebase --abort >/dev/null 2>&1 || true; g checkout -q --detach "$remote/$branch"; g reset -q --hard; g clean -fdq
 tip0=$(g rev-parse HEAD)
+[ -z "${LAND_EXPECT_HEAD:-}" ] || [ "$tip0" = "$LAND_EXPECT_HEAD" ] || die "PR $pr: $branch is at ${tip0:0:12}, not the ${LAND_EXPECT_HEAD:0:12} that was evaluated (pushed since): not landing; it is evaluated again."
 prot=$(cd "$wt" && "$here/protected-set.sh" "$remote/$base" "$remote/$branch" 2>/dev/null) && prc=0 || prc=$?
 case $prc in 0) echo "land: protected set: none touched";; 1) echo "land: protected set: TOUCHED ($(echo $prot)): allowed, every gate must pass";; *) echo "land: protected set: could not be decided";; esac
 gen=$(g show "$remote/$base:scripts/generated-paths.txt" 2>/dev/null | sed 's/#.*//; s/[[:space:]]//g; /^$/d' || true)
@@ -164,6 +179,7 @@ tl=$(awk '/^trust ledger: [0-9]+ entries/ {print $3; exit}' "$common/land.tier1.
 # the known-flaky list (scripts/known-flaky.txt, debt: scripts/red-check reruns a listed test's failure once): its SIZE is in every landing line, so the debt is visible; expired entries are counted apart
 kf=${KNOWN_FLAKY:-$wt/scripts/known-flaky.txt}; kfn=0; kfx=0; today=${RED_TODAY:-$(date -u +%F)}
 if [ -r "$kf" ]; then while read -r kn _ kd _; do case $kn in ''|'#'*) continue;; esac; kfn=$((kfn + 1)); if [[ "$kd" < "$today" ]]; then kfx=$((kfx + 1)); fi; done < "$kf"; fi
+if [ "$dry" = 1 ]; then result=would-land; echo "land: PR $pr: dry run: would land ${sha:0:12} (tier1 ${t1}s); nothing pushed, nothing merged"; exit 0; fi   # observe: the decision is the exit code and the JSON line
 if [ "$sha" != "$tip0" ]; then
   g push -q --force-with-lease="refs/heads/$branch:$tip0" "$remote" "HEAD:refs/heads/$branch" || die "push of $branch failed (the branch moved under the lander?)"
   # GitHub updates the PR's head a moment after the push; --match-head-commit against the old head is refused, and that stall is what a lander must not have. Wait until the PR head is the
