@@ -10,27 +10,50 @@
 #  5. The acceptance run, mock leg (scripts/test_e2e_bootstrap.sh, minutes): one ask through chief, steward, crew, the mechanical validator and the PR, scripted,
 #     offline; plus the three FAIL twins (protected edit, red Tier 1, judge FAIL) that must deliver nothing.
 # Not done yet: a zero-allocation proof; the ring mailbox that would reach it.
+# Each check is a named step (STEPS below). A failure prints `tier2: FAILED step=<name>` on stderr (the watchdog parses it from the run log), and
+# `scripts/tier2.sh --only <name>` runs just that step (the watchdog re-runs the failing step on main's tip and bisects with it: scripts/tier2-revert.sh).
+
 set -euo pipefail
 cd "$(dirname "$0")/.."
+STEPS="tier1 leanchecker-spec leanchecker-impl axioms nanoda e2e"
+only=
+case "${1:-}" in
+  --only) only=${2:?usage: tier2.sh [--only <step>]}; case " $STEPS " in *" $only "*) ;; *) echo "tier2: unknown step $only (steps: $STEPS)" >&2; exit 2;; esac;;
+  "") ;;
+  *) echo "usage: tier2.sh [--only <step>]  (steps: $STEPS)" >&2; exit 2;;
+esac
 LEAN_PREFIX=$(lean --print-prefix)
+cur=setup; exp=; cfg=
+trap 'rc=$?; [ -z "$exp$cfg" ] || rm -f "$exp" "$cfg"; [ "$rc" = 0 ] || echo "tier2: FAILED step=$cur" >&2' EXIT
+want() { cur=$1; [ -z "$only" ] || [ "$only" = "$1" ]; }
 
-scripts/tier1.sh
-echo "tier2: leanchecker --fresh LungSpec"
-lake env "$LEAN_PREFIX/bin/leanchecker" --fresh LungSpec
-echo "tier2: leanchecker --fresh Lung (implementation refinement proofs)"
-lake env "$LEAN_PREFIX/bin/leanchecker" --fresh Lung
-echo "tier2: axiom gate"
-lake env lean --run scripts/AxiomGate.lean
-echo "tier2: external checker (nanoda) over the exported proof"
-exp=$(mktemp); cfg=$(mktemp)
-trap 'rm -f "$exp" "$cfg"' EXIT
-lake env "$LEAN_PREFIX/bin/leanexport" LungSpec Lung > "$exp"
-cat > "$cfg" <<JSON
+if want tier1; then scripts/tier1.sh; fi
+if want leanchecker-spec; then
+  echo "tier2: leanchecker --fresh LungSpec"
+  lake env "$LEAN_PREFIX/bin/leanchecker" --fresh LungSpec
+fi
+if want leanchecker-impl; then
+  echo "tier2: leanchecker --fresh Lung (implementation refinement proofs)"
+  lake env "$LEAN_PREFIX/bin/leanchecker" --fresh Lung
+fi
+if want axioms; then
+  echo "tier2: axiom gate"
+  lake env lean --run scripts/AxiomGate.lean
+fi
+if want nanoda; then
+  echo "tier2: external checker (nanoda) over the exported proof"
+  exp=$(mktemp); cfg=$(mktemp)
+  lake env "$LEAN_PREFIX/bin/leanexport" LungSpec Lung > "$exp"
+  cat > "$cfg" <<JSON
 {"export_file_path":"$exp","permitted_axioms":["propext","Classical.choice","Quot.sound","Lean.trustCompiler"],"unpermitted_axiom_hard_error":false,"nat_extension":true,"string_extension":true,"print_success_message":true}
 JSON
-out=$("$LEAN_PREFIX/bin/nanoda_bin" "$cfg" 2>&1) || { echo "$out"; exit 1; }
-grep -q "with no typechecker errors" <<<"$out" || { echo "$out"; exit 1; }
-echo "$out" | sed -n 1p
-echo "tier2: acceptance run, mock leg (scripts/test_e2e_bootstrap.sh: chief -> steward -> crew -> validate_gate -> PR, and the three FAIL twins)"
-scripts/test_e2e_bootstrap.sh
+  out=$("$LEAN_PREFIX/bin/nanoda_bin" "$cfg" 2>&1) || { echo "$out"; exit 1; }
+  grep -q "with no typechecker errors" <<<"$out" || { echo "$out"; exit 1; }
+  echo "$out" | sed -n 1p
+fi
+if want e2e; then
+  echo "tier2: acceptance run, mock leg (scripts/test_e2e_bootstrap.sh: chief -> steward -> crew -> validate_gate -> PR, and the three FAIL twins)"
+  scripts/test_e2e_bootstrap.sh
+fi
+cur=done
 echo "tier2: ok"
