@@ -64,7 +64,7 @@ def ledger : List Obligation := [
   O "system.steer-exactly-once" (.proved [``intake_idempotent, ``intake_fresh, ``intake_nodup, ``intake_complete, ``intake_sublist]),
   O "read-and-list-never-write" (.proved [``LungSpec.Steward.verb_list_pure, ``LungSpec.Steward.verb_read_pure, ``LungSpec.Chief.verb_list_pure, ``LungSpec.Chief.verb_read_pure]),
   O "a-read-only-role-watches-the-fleet" (.partly [``Steward.verb_list_pure] "`lung-agent ls` (instances and their state from the OS lock) and `watch` (a journal read without the writer's lock) never write; a handler with a recorded suite and a test, not a theorem; no event stream or read-only role profile yet"),
-  O "stop-records-why" (.partly [``stop_item_is_cancel, ``hostStep_record_first, ``agent_cancel_starts_nothing] "a stop request is an inbox item the machine takes as a cancel, journaled with the item's id, its reason stored beside it; stop is refused for an instance that is not running; the stop authority (who may stop whom) is not yet checked"),
+  O "stop-records-why" (.partly [``stop_item_is_cancel, ``stop_prefix_iff_cancel, ``stopId_is_cancel, ``hostStep_record_first, ``agent_cancel_starts_nothing] "a stop request is an inbox item the machine takes as a cancel, journaled with the item's id, its reason stored beside it; stop is refused for an instance that is not running; the stop authority (who may stop whom) is not yet checked"),
   O "an-observer-cannot-prompt" (.proved [``agent_observer_cannot_prompt]),
   O "remote-uses-the-same-verbs" (.limit "placement is not a guarantee (addendum A.9)"),
   -- 6 authority and policy
@@ -95,7 +95,7 @@ def ledger : List Obligation := [
   O "system.effects-permitted" (.proved [``turnStep_effOk, ``turnCore_effects_permitted, ``journaled_turn_effects_permitted]),
   O "system.tool-turn-pairs-results-in-order" (.partly [``orderedResults_length, ``refused_all_complete, ``toolDone_once, ``injectAll_pending, ``turnStep_inv] "the handler's promise (one answer per call, within the admission cap) is a HandlerSpec obligation; effect typing (irreversible once) is not in the turn yet"),
   O "system.no-call-runs-unless-permitted" (.proved [``refusal_none, ``turnStep_effOk]),
-  O "system.replay-reproduces-state" (.proved [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append, ``settle_quiet, ``sevent_roundtrip, ``entry_roundtrip]),
+  O "system.replay-reproduces-state" (.proved [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append, ``settle_quiet, ``sevent_roundtrip, ``entry_roundtrip, ``rebuild_of_write, ``rebuild_of_written_json]),
   O "system.journal-before-effect" (.partly [``journaled_persists_first, ``journaled_inv_reach, ``hostStep_record_first, ``hostStep_ack, ``hostStep_one_record, ``hostStep_fresh_first] "proved on the action list the host loop produces; the interpreter's one remaining promise is to perform the list in order (tested by the crash-after-persist cases)"),
   O "system.host-loop-consistent" (.proved [``hostStep_consistent, ``hostStep_queue]),
   O "system.policies-are-the-spec" (.proved [``allow_bounded, ``cost_cached_mono, ``excerpt_fits, ``mask_clean]),

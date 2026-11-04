@@ -52,19 +52,19 @@ def poll (e : Env) : IO (List (SEvent × Option String)) := do
   let some ib := e.inbox | return []
   -- messages from outside (members that finished) arrive in the inbox like any other: one door in
   for m in ← e.pump do
-    let id := s!"pump-{← IO.monoNanosNow}-{hash m}"
+    let id := pumpId (← IO.monoNanosNow) (hash m)
     let _ ← ib.send id m
   let items ← ib.list
   let seen ← e.seen.get
   for it in items do
     if seen.contains it.id then ib.ack it.id        -- recorded before a crash took the acknowledgement
-  -- an item whose id starts with `stop-` asks the agent to stop (the instance index's `stop` writes one); the machine takes it as a cancel
-  let fresh := intake seen (items.toList.map fun it => ⟨it.id, 1, .owner, if it.id.startsWith "stop-" then .stop else .steer⟩)
+  -- what an item asks (a stop request, a steer) is the spec's `pollItem`: decided by the id, as `stopId` writes it
+  let fresh := intake seen (items.toList.map fun it => pollItem it.id)
   let mut out : List (SEvent × Option String) := []
   for m in fresh do
     let some it := items.find? (·.id == m.id) | continue
-    let text ← excerpt e (if m.kind == .stop then s!"[stop requested: {it.text}]" else s!"[steer from your parent: {it.text}]")
-    IO.eprintln s!"[{if m.kind == .stop then "stop" else "steer"}] {it.id}: {it.text.take 100}"
+    let text ← excerpt e (itemNote m.kind it.text)
+    IO.eprintln s!"[{itemLabel m.kind}] {it.id}: {it.text.take 100}"
     match ← put e text with
     | .ref h n => out := out ++ [(inboxEvent e.lim.admitCap m h n, some m.id)]
     | .failure _ => pure ()
@@ -100,21 +100,9 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         if r.isNone then report.set (some s!"[failed: {repr k}]")
     drive p e (h'.enqueue produced) report
 
-/-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. -/
-def rebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Array String × List SEvent × List String) := do
-  let some (.header hj) := entries.find? (fun | .header _ => true | _ => false) | throw "journal has no header record"
-  let some lim := (Json.parse hj).toOption.bind Lung.Limits.ofJson | throw "journal header is not a limits record"
-  let mut store : Array String := #[]
-  let mut evs : Array SEvent := #[]
-  let mut srcs : List String := []
-  for en in entries do
-    match en with
-    | .put h t => if h != store.size then throw s!"journal: store record {h} out of order" else store := store.push t
-    | .ev x src =>
-      evs := evs.push x
-      if let some i := src then srcs := i :: srcs
-    | .header _ => pure ()
-    | .record _ _ => pure ()
-  pure (lim, store, evs.toList, srcs)
+/-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. What a journal holds, and when it is
+refused, is `LungSpec.rebuild` (with `rebuild_of_write`); this only reads the header's text as the driver's `Limits`. -/
+def rebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Array String × List SEvent × List String) :=
+  LungSpec.rebuild (fun hj => (Json.parse hj).toOption.bind Lung.Limits.ofJson) entries
 
 end Lung.Interp
