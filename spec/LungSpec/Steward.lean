@@ -11,7 +11,9 @@ code that runs:
 * a task is assigned only with a complete brief and only while the steward holds fewer tasks than its cap;
 * a validator is never the author, and a task is `done` only on a validator's pass;
 * landing is started only for a `done` task and only with the principal's authority; a task is `retired` only when the landing
-  merged. -/
+  merged;
+* delivery (opening the task's pull request) is started only for a `done` task, once, and never retires it: the PR is the proposal,
+  the merge is the principal's. -/
 namespace LungSpec.Steward
 open LungSpec
 
@@ -19,8 +21,9 @@ structure Slot where
   id       : Nat
   task     : Task
   crewDone : Bool := false          -- the crew member has finished its run
+  pr       : String := ""          -- the pull request opened for it (its URL); empty until delivered
 
-inductive Member | crew | validator | land
+inductive Member | crew | validator | land | deliver
   deriving DecidableEq
 
 structure State where
@@ -40,6 +43,7 @@ inductive Verb
   | rework (id : Nat)
   | steer (id : Nat) (messageGiven : Bool)
   | land (id : Nat) (authorised : Bool)
+  | deliver (id : Nat)
   | stop (id : Nat)
   | list
   | read (id : Nat)
@@ -57,6 +61,8 @@ inductive Reply
   | reworking (id : Nat)
   | steerQueued (id : Nat)
   | landing (id : Nat)
+  | refusedDelivered (id : Nat)
+  | delivering (id : Nat)
   | stopped (id : Nat)
   | listed
   | shown (id : Nat)
@@ -65,6 +71,7 @@ inductive Act
   | startCrew (id : Nat)
   | startValidator (id : Nat)
   | startLand (id : Nat)
+  | startDeliver (id : Nat)
   | kill (id : Nat)
   | queueSteer (id : Nat)
   deriving DecidableEq
@@ -131,6 +138,13 @@ def verb (s : State) : Verb → Out
       if sl.task.stage ≠ .done then Out.keep s (.refusedStage id sl.task.stage)
       else if !authorised then Out.keep s (.refusedAuthority id)
       else Out.act (s.start id .land) (.landing id) (.startLand id)
+  | .deliver id =>
+    match s.find id with
+    | none => Out.keep s (.noSuchTask id)
+    | some sl =>
+      if sl.task.stage ≠ .done then Out.keep s (.refusedStage id sl.task.stage)
+      else if !sl.pr.isEmpty || s.running.any (· == (id, Member.deliver)) then Out.keep s (.refusedDelivered id)
+      else Out.act (s.start id .deliver) (.delivering id) (.startDeliver id)
   | .stop id =>
     match s.find id with
     | none => Out.keep s (.noSuchTask id)
@@ -146,6 +160,7 @@ inductive MemberEv
   | crewDone (id : Nat) (committed : Bool)
   | validatorDone (id : Nat) (pass : Bool)
   | landDone (id : Nat) (merged : Bool)
+  | deliverDone (id : Nat) (url : String)    -- `url` is empty when the delivery opened no pull request
 
 /-- The slot edits of `memberDone`, as functions that capture nothing: a lambda over `committed`, `id` or `pass` is a closure built on
 every call (a fresh allocation, and an indirect call in `State.modify`); these are constants. The validator's id is the slot's own, which is
@@ -183,6 +198,9 @@ def memberDone (s : State) : MemberEv → State
   | .landDone id merged =>
     let s := s.finish id .land
     if merged then s.modify id fun x => { x with task := (x.task.step (.retire (some .merged))).getD x.task } else s
+  | .deliverDone id url =>
+    let s := s.finish id .deliver
+    if url.isEmpty then s else s.modify id fun x => { x with pr := url }
 
 /-! ## The delegation rules, of the code that runs -/
 
@@ -289,6 +307,10 @@ theorem verb_never_done (s : State) (v : Verb) (sl' : Slot) (hs : sl' ∈ (verb 
     simp only [verb, Out.keep, Out.act] at hs
     repeat' split at hs
     all_goals first | exact keep hs | (simp only [State.start] at hs; exact keep hs)
+  | deliver id =>
+    simp only [verb, Out.keep, Out.act] at hs
+    repeat' split at hs
+    all_goals first | exact keep hs | (simp only [State.start] at hs; exact keep hs)
   | stop id =>
     simp only [verb, Out.keep, Out.act] at hs
     split at hs
@@ -339,6 +361,19 @@ theorem retire_from (t : Task) (p : Option LandedProof) (t' : Task) (h : t.step 
     t.stage = .done ∨ t.stage = .failed := by
   cases hs : t.stage <;> cases p <;> simp [Task.step, hs] at h ⊢
 
+/-- A finished delivery changes a slot's pull request and nothing else: every slot after it has the id and the stage of a slot before. -/
+theorem deliverDone_stage (s : State) (id : Nat) (url : String) (sl' : Slot) (hs : sl' ∈ (memberDone s (.deliverDone id url)).slots) :
+    ∃ sl ∈ s.slots, sl.id = sl'.id ∧ sl.task.stage = sl'.task.stage := by
+  simp only [memberDone, State.finish] at hs
+  by_cases hu : url.isEmpty = true
+  · simp only [hu, ite_true] at hs
+    exact ⟨sl', hs, rfl, rfl⟩
+  · simp only [hu, Bool.false_eq_true, ite_false] at hs
+    obtain ⟨sl, hsl, hcase⟩ := mod_cases _ id _ sl' hs
+    rcases hcase with ⟨_, rfl⟩ | ⟨hid, rfl⟩
+    · exact ⟨_, hsl, rfl, rfl⟩
+    · exact ⟨_, hsl, rfl, rfl⟩
+
 /-- **A task is done only on a validator's pass.** After a member finishes, a task is done only if it already was, or if it was active
 and the validator (never the author) passed it. -/
 theorem memberDone_done (s : State) (ev : MemberEv) (sl' : Slot) (hs : sl' ∈ (memberDone s ev).slots) (hd : sl'.task.stage = .done) :
@@ -380,6 +415,10 @@ theorem memberDone_done (s : State) (ev : MemberEv) (sl' : Slot) (hs : sl' ∈ (
     · have hp' : pass = false := by simpa using hp
       simp only [hp', Bool.false_eq_true, ite_false] at hs
       left; exact ⟨sl', hs, rfl, hd⟩
+  | deliverDone id url =>
+    left
+    obtain ⟨sl, hsl, hid, hst⟩ := deliverDone_stage s id url sl' hs
+    exact ⟨sl, hsl, hid, hst.trans hd⟩
   | landDone id merged =>
     left
     simp only [memberDone, State.finish] at hs
@@ -437,6 +476,10 @@ theorem memberDone_retired (s : State) (ev : MemberEv) (sl' : Slot) (hs : sl' �
     · have hp' : pass = false := by simpa using hp
       simp only [hp', Bool.false_eq_true, ite_false] at hs
       exact ⟨sl', hs, rfl, hr⟩
+  | deliverDone id url =>
+    left
+    obtain ⟨sl, hsl, hid, hst⟩ := deliverDone_stage s id url sl' hs
+    exact ⟨sl, hsl, hid, hst.trans hr⟩
   | landDone id merged =>
     simp only [memberDone, State.finish] at hs
     by_cases hm : merged = true
@@ -453,5 +496,50 @@ theorem memberDone_retired (s : State) (ev : MemberEv) (sl' : Slot) (hs : sl' �
     · have hm' : merged = false := by simpa using hm
       simp only [hm', Bool.false_eq_true, ite_false] at hs
       left; exact ⟨sl', hs, rfl, hr⟩
+
+/-- **Delivery needs a done task.** The act to deliver is only ever produced for a task a validator passed. -/
+theorem deliver_needs_done (s : State) (id : Nat) (st : State) (r : Reply) (acts : List Act)
+    (h : verb s (.deliver id) = ⟨st, r, acts⟩) (hl : Act.startDeliver id ∈ acts) :
+    ∃ sl, s.find id = some sl ∧ sl.task.stage = .done := by
+  simp only [verb, Out.keep, Out.act] at h
+  cases hf : s.find id with
+  | none => simp [hf] at h; obtain ⟨_, _, rfl⟩ := h; simp at hl
+  | some sl =>
+    simp only [hf] at h
+    by_cases hs : sl.task.stage ≠ .done
+    · simp [hs] at h; obtain ⟨_, _, rfl⟩ := h; simp at hl
+    · exact ⟨sl, rfl, by simpa using hs⟩
+
+/-- **Delivery happens once.** The act to deliver is produced only for a task that has no pull request yet and whose delivery is not
+already running; so a task with a pull request is never delivered again. -/
+theorem deliver_once (s : State) (id : Nat) (st : State) (r : Reply) (acts : List Act)
+    (h : verb s (.deliver id) = ⟨st, r, acts⟩) (hl : Act.startDeliver id ∈ acts) :
+    (∃ sl, s.find id = some sl ∧ sl.pr.isEmpty = true) ∧ (id, Member.deliver) ∉ s.running := by
+  simp only [verb, Out.keep, Out.act] at h
+  cases hf : s.find id with
+  | none => simp [hf] at h; obtain ⟨_, _, rfl⟩ := h; simp at hl
+  | some sl =>
+    simp only [hf] at h
+    by_cases hs : sl.task.stage ≠ .done
+    · simp [hs] at h; obtain ⟨_, _, rfl⟩ := h; simp at hl
+    · by_cases hd : (!sl.pr.isEmpty || s.running.any (· == (id, Member.deliver))) = true
+      · simp [hs, hd] at h; obtain ⟨_, _, rfl⟩ := h; simp at hl
+      · simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hd
+        refine ⟨⟨sl, rfl, by simpa using hd.1⟩, ?_⟩
+        intro hm
+        have := hd.2
+        simp only [List.any_eq_true, not_exists, not_and] at this
+        exact absurd (by simp) (this _ hm)
+
+/-- **Delivery never retires.** Neither starting a delivery nor its result moves any task's stage: every slot after has the id and the stage of
+a slot before. Only a landing that merged retires a task (`memberDone_retired`). -/
+theorem deliver_never_retires (s : State) (id : Nat) (url : String) :
+    (∀ sl' ∈ (verb s (.deliver id)).state.slots, ∃ sl ∈ s.slots, sl.id = sl'.id ∧ sl.task.stage = sl'.task.stage) ∧
+    (∀ sl' ∈ (memberDone s (.deliverDone id url)).slots, ∃ sl ∈ s.slots, sl.id = sl'.id ∧ sl.task.stage = sl'.task.stage) := by
+  refine ⟨fun sl' hs => ?_, deliverDone_stage s id url⟩
+  have keep : sl' ∈ s.slots → ∃ sl ∈ s.slots, sl.id = sl'.id ∧ sl.task.stage = sl'.task.stage := fun h => ⟨sl', h, rfl, rfl⟩
+  simp only [verb, Out.keep, Out.act] at hs
+  repeat' split at hs
+  all_goals first | exact keep hs | (simp only [State.start] at hs; exact keep hs)
 
 end LungSpec.Steward
