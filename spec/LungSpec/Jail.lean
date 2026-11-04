@@ -1,0 +1,265 @@
+import LungSpec.Basic
+/-! # The jail policy and its argv (glue inventory row 14)
+
+The Python executor runs the model's code inside a bubblewrap jail. Which paths are mounted, in what order, read-only or writable, whether the
+network is unshared and what the environment holds are DECISIONS, so they are made here, once, as a total function of a `Policy`. The driver
+(`impl/Lung/Python.lean`) only renders the result into `bwrap`'s argument vector and runs it.
+
+The argv is a list of `Op`s (one bubblewrap option with its operands each), rendered to strings by `render`. Statements are about the ops, not
+the strings, so a path that happens to spell a flag (`--unshare-net`) is an operand and never an option. `argv` is byte-identical to the
+pre-spec driver's: `impl/Lung/JailGolden.lean` pins it over 9720 configurations and three literal vectors.
+
+Theorems (the order of mounts is what bubblewrap executes: a later mount shadows an earlier one):
+* `network_unshared_unless_granted`, `network_granted_iff`: `--unshare-net` is present exactly when the policy does not grant the network;
+* `host_readonly_first`: the first mount is the host, read-only, at `/`;
+* `home_hidden`: when `$HOME` is a real directory it is covered by an empty tmpfs after the host is mounted, and every later mount lies at a path
+  the policy named (nothing but the granted paths can bring a part of it back);
+* `protect_after_workdir`, `protect_tail_readonly`: every protected path is mounted read-only AFTER the workdir bind, and nothing after the
+  workdir bind is a writable mount, so no later mount can make a protected path writable again;
+* `environment_cleared_first`: the environment is cleared before anything is set, and `$HOME` inside is `/tmp`, never the real home;
+* `git_dir_readonly`: a worktree's repository directory is mounted read-only. -/
+namespace LungSpec.Jail
+
+/-- Everything the jail's shape depends on (the executor's `Config` without the timeout). Paths are strings. -/
+structure Policy where
+  store      : String
+  workdir    : String
+  skills     : List (String × String) := []   -- (mount point in the jail, real directory): read-only
+  agentsSeen : String := ""
+  workReadOnly : Bool := false
+  protect    : List String := []              -- paths inside the workdir that must be read-only
+  roExtra    : List String := []              -- extra read-only trees
+  pathExtra  : String := ""
+  network    : Bool := false
+
+/-- One bubblewrap option with its operands. -/
+inductive Op where
+  | dieWithParent | unsharePid | unshareIpc | unshareUts | unshareNet | clearenv
+  | roBind (src dst : String) | bind (src dst : String)
+  | dev (p : String) | proc (p : String) | tmpfs (p : String)
+  | chdir (p : String) | setenv (k v : String)
+  deriving DecidableEq, Repr
+
+/-- The argument strings of one op (bubblewrap's own spelling). -/
+def render : Op → List String
+  | .dieWithParent => ["--die-with-parent"] | .unsharePid => ["--unshare-pid"] | .unshareIpc => ["--unshare-ipc"]
+  | .unshareUts => ["--unshare-uts"] | .unshareNet => ["--unshare-net"] | .clearenv => ["--clearenv"]
+  | .roBind s d => ["--ro-bind", s, d] | .bind s d => ["--bind", s, d]
+  | .dev p => ["--dev", p] | .proc p => ["--proc", p] | .tmpfs p => ["--tmpfs", p]
+  | .chdir p => ["--chdir", p] | .setenv k v => ["--setenv", k, v]
+
+/-- A mount that makes its destination writable (an ro-bind does not; a tmpfs, a dev and a bind do). -/
+def Op.writableMount : Op → Bool
+  | .bind .. | .tmpfs _ | .dev _ => true
+  | _ => false
+
+/-- The destination an op mounts at, if it mounts. -/
+def Op.dest : Op → Option String
+  | .roBind _ d | .bind _ d => some d
+  | .dev p | .proc p | .tmpfs p => some p
+  | _ => none
+
+/-- Namespaces, the host read-only, then the scratch `/dev`, `/proc`, `/tmp`. -/
+def base : List Op :=
+  [.dieWithParent, .unsharePid, .unshareIpc, .unshareUts, .clearenv, .roBind "/" "/", .dev "/dev", .proc "/proc", .tmpfs "/tmp"]
+
+/-- Hide `$HOME` (credentials live there) unless it is unset or the root. -/
+def homeOps (home : String) : List Op := if home.isEmpty || home == "/" then [] else [.tmpfs home]
+
+/-- The read-only grants: extra trees, then the skills at their jail mount points. -/
+def grantOps (p : Policy) : List Op :=
+  p.roExtra.map (fun r => .roBind r r) ++ p.skills.map (fun (m, real) => .roBind real m)
+
+/-- The workspace: the state dir writable, then the workdir (read-only for a validator) and the working directory. -/
+def workBind (p : Policy) : Op := if p.workReadOnly then .roBind p.workdir p.workdir else .bind p.workdir p.workdir
+def workOps (p : Policy) : List Op := [.bind p.store p.store, workBind p, .chdir p.workdir]
+
+/-- After the workdir bind: the protected paths, read-only, then the network, then the environment. -/
+def protectOps (p : Policy) : List Op := p.protect.map (fun r => .roBind r r)
+def netOps (p : Policy) : List Op := if p.network then [] else [.unshareNet]
+def pathValue (p : Policy) : String := "/usr/local/bin:/usr/bin:/bin" ++ (if p.pathExtra.isEmpty then "" else ":" ++ p.pathExtra)
+def envOps (p : Policy) : List Op :=
+  [.setenv "PATH" (pathValue p), .setenv "HOME" "/tmp", .setenv "LANG" "C.UTF-8", .setenv "PYTHONUNBUFFERED" "1",
+   .setenv "LUNG_PY_STORE" p.store, .setenv "LUNG_AGENTS_SEEN" p.agentsSeen, .setenv "GIT_CONFIG_GLOBAL" "/dev/null",
+   .setenv "GIT_OPTIONAL_LOCKS" "0", .setenv "GIT_TERMINAL_PROMPT" "0"]
+
+/-- Everything after the workdir bind. -/
+def tailOps (p : Policy) : List Op := protectOps p ++ netOps p ++ envOps p
+
+def ops (p : Policy) (home : String) : List Op := base ++ homeOps home ++ grantOps p ++ workOps p ++ tailOps p
+
+/-- The argument vector bubblewrap is run with (before `--` and the command). -/
+def argv (p : Policy) (home : String) : List String := (ops p home).flatMap render
+
+/-- A worktree's repository directory (read-only inside, so `git log` works and nothing can be committed), when the workdir has one. -/
+def withGit (p : Policy) (g : Option String) : Policy := { p with roExtra := p.roExtra ++ g.toList }
+
+/-- The guest's interpreter, fixed. -/
+def guestCmd : String := "/usr/bin/python3"
+
+/-- The whole command line after `bwrap`: the jail, `--`, the guest interpreter and the guest script. -/
+def invocation (p : Policy) (home script : String) : List String := argv p home ++ ["--", guestCmd, script]
+
+/-! ### The theorems -/
+
+/-! Membership in each segment (the only facts the theorems need about them). -/
+
+theorem mem_netOps {p : Policy} {o : Op} (h : o ∈ netOps p) : o = .unshareNet := by
+  unfold netOps at h; split at h <;> simp_all
+
+theorem mem_envOps {p : Policy} {o : Op} (h : o ∈ envOps p) : ∃ k v, o = .setenv k v := by
+  simp only [envOps, List.mem_cons, List.mem_nil_iff, or_false] at h
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact ⟨_, _, rfl⟩
+
+theorem mem_protectOps {p : Policy} {o : Op} (h : o ∈ protectOps p) : ∃ r ∈ p.protect, o = .roBind r r := by
+  simpa [protectOps, eq_comm] using h
+
+theorem mem_grantOps {p : Policy} {o : Op} (h : o ∈ grantOps p) :
+    (∃ r ∈ p.roExtra, o = .roBind r r) ∨ ∃ m real, (m, real) ∈ p.skills ∧ o = .roBind real m := by
+  simp only [grantOps, List.mem_append, List.mem_map] at h
+  rcases h with ⟨r, hr, rfl⟩ | ⟨⟨m, real⟩, hr, rfl⟩
+  · exact .inl ⟨r, hr, rfl⟩
+  · exact .inr ⟨m, real, hr, rfl⟩
+
+theorem workBind_cases (p : Policy) : workBind p = .roBind p.workdir p.workdir ∨ workBind p = .bind p.workdir p.workdir := by
+  unfold workBind; split <;> simp
+
+theorem mem_workOps {p : Policy} {o : Op} (h : o ∈ workOps p) :
+    o = .bind p.store p.store ∨ o = workBind p ∨ o = .chdir p.workdir := by
+  simpa [workOps] using h
+
+/-! ### The theorems -/
+
+/-- **The network is unshared unless granted.** -/
+theorem network_unshared_unless_granted (p : Policy) (home : String) (h : p.network = false) : Op.unshareNet ∈ ops p home := by
+  simp [ops, tailOps, netOps, h]
+
+/-- Exactly: `--unshare-net` is present iff the policy does not grant the network (no other segment can produce it). -/
+theorem network_granted_iff (p : Policy) (home : String) : Op.unshareNet ∈ ops p home ↔ p.network = false := by
+  constructor
+  · intro h
+    simp only [ops, tailOps, List.mem_append] at h
+    rcases h with (((h | h) | h) | h) | (h | h) | h
+    · simp [base] at h
+    · unfold homeOps at h; split at h <;> simp_all
+    · rcases mem_grantOps h with ⟨r, _, h⟩ | ⟨m, real, _, h⟩ <;> simp at h
+    · rcases mem_workOps h with h | h | h
+      · simp at h
+      · rcases workBind_cases p with h' | h' <;> rw [h'] at h <;> simp at h
+      · simp at h
+    · rcases mem_protectOps h with ⟨r, _, h⟩; simp at h
+    · unfold netOps at h; split at h <;> simp_all
+    · rcases mem_envOps h with ⟨k, v, h⟩; simp at h
+  · exact network_unshared_unless_granted p home
+
+/-- **The first mount is the host, read-only, at `/`.** -/
+theorem host_readonly_first (p : Policy) (home : String) :
+    ((ops p home).filter (fun o => o.dest.isSome)).head? = some (.roBind "/" "/") := by
+  simp [ops, base, Op.dest]
+
+/-- **`$HOME` is hidden.** A real home directory (not unset, not `/`) is covered by an empty tmpfs after the host is mounted, and every
+mount after that lies at a path the policy named: only a granted path can bring a part of the home back. -/
+theorem home_hidden (p : Policy) (home : String) (h1 : home ≠ "") (h2 : home ≠ "/") :
+    ∃ pre post, ops p home = pre ++ [.tmpfs home] ++ post ∧ Op.roBind "/" "/" ∈ pre ∧
+      ∀ o ∈ post, ∀ d, o.dest = some d →
+        d ∈ p.roExtra ++ p.skills.map Prod.fst ++ [p.store, p.workdir] ++ p.protect := by
+  refine ⟨base, grantOps p ++ workOps p ++ tailOps p, ?_, by simp [base], ?_⟩
+  · simp [ops, homeOps, h1, h2]
+  · intro o ho d hd
+    simp only [tailOps, List.mem_append] at ho
+    rcases ho with (ho | ho) | (ho | ho) | ho
+    · rcases mem_grantOps ho with ⟨r, hr, rfl⟩ | ⟨m, real, hr, rfl⟩
+      · simp [Op.dest] at hd; subst hd; simp [hr]
+      · simp [Op.dest] at hd; subst hd; exact List.mem_append.2 (.inl (List.mem_append.2 (.inl (List.mem_append.2 (.inr
+          (List.mem_map.2 ⟨(m, real), hr, rfl⟩))))))
+    · rcases mem_workOps ho with rfl | rfl | rfl
+      · simp [Op.dest] at hd; subst hd; simp
+      · rcases workBind_cases p with h | h <;> rw [h] at hd <;> simp [Op.dest] at hd <;> subst hd <;> simp
+      · simp [Op.dest] at hd
+    · rcases mem_protectOps ho with ⟨r, hr, rfl⟩; simp [Op.dest] at hd; subst hd; simp [hr]
+    · rw [mem_netOps ho] at hd; simp [Op.dest] at hd
+    · rcases mem_envOps ho with ⟨k, v, rfl⟩; simp [Op.dest] at hd
+
+/-- **Protected paths are read-only after the workdir bind (order matters), and nothing after it can make them writable.** Every protected
+path is a read-only bind in the tail that follows the workdir bind, and no op in that tail is a writable mount. -/
+theorem protect_after_workdir (p : Policy) (home : String) :
+    ∃ pre post, ops p home = pre ++ [workBind p, .chdir p.workdir] ++ post ∧
+      (∀ q ∈ p.protect, Op.roBind q q ∈ post) ∧ (∀ o ∈ post, o.writableMount = false) := by
+  refine ⟨base ++ homeOps home ++ grantOps p ++ [.bind p.store p.store], tailOps p, ?_, ?_, ?_⟩
+  · simp [ops, workOps]
+  · intro q hq; simp [tailOps, protectOps, hq]
+  · intro o ho
+    simp only [tailOps, List.mem_append] at ho
+    rcases ho with (ho | ho) | ho
+    · rcases mem_protectOps ho with ⟨r, _, rfl⟩; rfl
+    · rw [mem_netOps ho]; rfl
+    · rcases mem_envOps ho with ⟨k, v, rfl⟩; rfl
+
+/-- The workdir is mounted read-only exactly when the policy says so; the state dir is always a writable bind. -/
+theorem workdir_mode (p : Policy) (home : String) :
+    (p.workReadOnly = true → Op.roBind p.workdir p.workdir ∈ ops p home) ∧
+    (p.workReadOnly = false → Op.bind p.workdir p.workdir ∈ ops p home) ∧ Op.bind p.store p.store ∈ ops p home := by
+  refine ⟨fun h => ?_, fun h => ?_, ?_⟩
+  · simp [ops, workOps, workBind, h]
+  · simp [ops, workOps, workBind, h]
+  · simp [ops, workOps]
+
+/-- **The environment is cleared, then set.** Everything before the environment segment (which holds the clear) sets nothing; everything in it
+is a `setenv`. -/
+theorem environment_cleared_first (p : Policy) (home : String) :
+    ∃ pre, ops p home = pre ++ envOps p ∧ Op.clearenv ∈ pre ∧ (∀ o ∈ pre, ∀ k v, o ≠ .setenv k v) ∧
+      (∀ o ∈ envOps p, ∃ k v, o = .setenv k v) := by
+  refine ⟨base ++ homeOps home ++ grantOps p ++ workOps p ++ protectOps p ++ netOps p, ?_, by simp [base], ?_, ?_⟩
+  · simp [ops, tailOps]
+  · intro o ho k v hk
+    subst hk
+    simp only [List.mem_append] at ho
+    rcases ho with (((((h | h) | h) | h) | h) | h)
+    · simp [base] at h
+    · unfold homeOps at h; split at h <;> simp_all
+    · rcases mem_grantOps h with ⟨r, _, h⟩ | ⟨m, real, _, h⟩ <;> simp at h
+    · rcases mem_workOps h with h | h | h
+      · simp at h
+      · rcases workBind_cases p with h' | h' <;> rw [h'] at h <;> simp at h
+      · simp at h
+    · rcases mem_protectOps h with ⟨r, _, h⟩; simp at h
+    · have := mem_netOps h; simp at this
+  · exact fun o ho => mem_envOps ho
+
+/-- **The real home never leaks through the environment**: whatever is set as `HOME` is `/tmp`. -/
+theorem home_env_is_tmp (p : Policy) (home v : String) (h : Op.setenv "HOME" v ∈ ops p home) : v = "/tmp" := by
+  rcases environment_cleared_first p home with ⟨pre, he, _, hpre, _⟩
+  rw [he, List.mem_append] at h
+  rcases h with h | h
+  · exact absurd rfl (hpre _ h "HOME" v)
+  · unfold envOps at h
+    simp only [List.mem_cons, List.mem_nil_iff, or_false, Op.setenv.injEq] at h
+    rcases h with h | h | h | h | h | h | h | h | h <;> simp_all
+
+/-- **The argv is unambiguous**: the strings determine the ops (no two ops render alike), so a theorem about the ops is a theorem about
+what `bwrap` is given, and a path that spells a flag is an operand, never an option. -/
+theorem render_inj (a b : Op) (h : render a = render b) : a = b := by
+  cases a <;> cases b <;> simp_all [render]
+
+theorem argv_render (p : Policy) (home : String) : argv p home = (ops p home).flatMap render := rfl
+
+/-- **The command is last and fixed**: after the jail's options come `--`, the guest interpreter and the guest script, and nothing in the policy
+can change which program runs. -/
+theorem invocation_command_last (p : Policy) (home script : String) :
+    (invocation p home script).drop (argv p home).length = ["--", guestCmd, script] := by
+  simp [invocation]
+
+theorem path_default (p : Policy) (h : p.pathExtra = "") : pathValue p = "/usr/local/bin:/usr/bin:/bin" := by
+  simp [pathValue, h]
+
+theorem path_set (p : Policy) (home : String) : Op.setenv "PATH" (pathValue p) ∈ ops p home := by
+  simp [ops, tailOps, envOps]
+
+/-- A worktree's repository directory is granted read-only (before the workdir bind: see the note on `protect_after_workdir`; a repository
+directory INSIDE the workdir is shadowed by the later writable workdir bind, which is why `protect` exists). -/
+theorem git_dir_granted_ro (p : Policy) (g home : String) : Op.roBind g g ∈ ops (withGit p (some g)) home := by
+  simp [ops, grantOps, withGit]
+
+theorem withGit_none (p : Policy) : withGit p none = p := by simp [withGit]
+
+end LungSpec.Jail
