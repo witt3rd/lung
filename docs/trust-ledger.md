@@ -253,3 +253,14 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Owner:** captain (CODEOWNERS and the protected set).
 - **Plan:** sandbox. Pin every action by commit SHA and keep `permissions: contents: read`; accept the runner image, because landing is gated by `scripts/land` running Tier 1 on a clean checkout as well.
 - **Covers:** `file:.github/workflows/ci.yml`
+
+## The measuring tool (never shipped)
+
+### T24. The footprint probe's counting allocator (`scripts/fgate-shim.c`, `impl/Lung/Footprint.lean`)
+- **What:** 57 lines of C23 that wrap Lean's allocator entry points (`--wrap` of `lean_alloc_small_object_core`, `mi_malloc`, `mi_free`) and count allocations and live bytes, plus three do-nothing externs the probe uses so the compiler cannot float or drop its measured work. It is linked into the `lung-footprint` executable and, by `scripts/fgate.sh`, into a scratch copy of `lung-agent` in a temp directory; no shipped binary contains it and `lung-agent` never reaches the probe module (the closure walk does not list it).
+- **Enters:** `scripts/fgate-shim.c`; `@[extern]` in `impl/Lung/Footprint.lean` (`fp_stat`, `fp_touch`, `fp_zero`), which no module imports.
+- **Assumes:** no written contract: that the counters are honest (they count the wrapped entry points; an allocation made inside the runtime's own object file is not seen, which the baseline absorbs because it is the same on every run). A lying shim can only make a footprint number wrong, never the agent: it is a measurement, not a guard.
+- **Test:** `scripts/fgate.sh --selftest` (the gate fails on a fatter machine, a raised budget, a low baseline; the measured numbers are exact on repeated runs).
+- **Owner:** captain (the protected set lists the shim, the probe, the gate and both baselines).
+- **Plan:** accept, because it is test-only and cannot change what the agent does; replacing the wrapped-allocator count with the runtime's own heap statistics would remove it.
+- **Covers:** `extern:fp_stat` `extern:fp_touch` `extern:fp_zero`
