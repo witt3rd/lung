@@ -11,7 +11,7 @@ def legacyArgs (cfg : Config) (home : String) : Array String := Id.run do
     "--clearenv", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
   if !home.isEmpty && home != "/" then a := a ++ #["--tmpfs", home]
   for p in cfg.roExtra do a := a ++ #["--ro-bind", p.toString, p.toString]
-  for (m, real) in cfg.skills do a := a ++ #["--ro-bind", real.toString, m]
+  for (n, real) in cfg.skills do a := a ++ #["--ro-bind", real.toString, "/tmp/skills/" ++ n]
   a := a ++ #["--bind", cfg.store.toString, cfg.store.toString]
   a := a ++ #[if cfg.workReadOnly then "--ro-bind" else "--bind", cfg.workdir.toString, cfg.workdir.toString, "--chdir", cfg.workdir.toString]
   for p in cfg.protect do a := a ++ #["--ro-bind", p.toString, p.toString]
@@ -37,7 +37,7 @@ def literals : List (Config × String × List String) := [
     "--setenv", "PYTHONUNBUFFERED", "1", "--setenv", "LUNG_PY_STORE", "/s", "--setenv", "LUNG_AGENTS_SEEN", "/w/AGENTS.md",
     "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_OPTIONAL_LOCKS", "0", "--setenv", "GIT_TERMINAL_PROMPT",
     "0"]),
-  ({ store := "/s", workdir := "/w", protect := #["/w/p", "/w/q"], roExtra := #["/opt/t"], skills := #[("/tmp/skills/a", "/h/a")] }, "",
+  ({ store := "/s", workdir := "/w", protect := #["/w/p", "/w/q"], roExtra := #["/opt/t"], skills := #[("a", "/h/a")] }, "",
    ["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--clearenv", "--ro-bind", "/", "/", "--dev",
     "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--ro-bind", "/opt/t", "/opt/t", "--ro-bind", "/h/a", "/tmp/skills/a",
     "--bind", "/s", "/s", "--bind", "/w", "/w", "--chdir", "/w", "--ro-bind", "/w/p", "/w/p", "--ro-bind", "/w/q", "/w/q",
@@ -69,10 +69,10 @@ def grid : List (Config × String) := Id.run do
      for seen in ["", "/w/AGENTS.md:/w/a/AGENTS.md"] do
       for prot in [#[], #["/w/p"], #["/w/p", "/w/q", "/w"]] do
        for rx in [#[], #["/opt/t"], #["/opt/t", "--unshare-net"]] do
-        for sk in [#[], #[("/tmp/skills/a", "/h/a")], #[("/tmp/skills/a", "/h/a"), ("/tmp/skills/b", "/home/u/b")]] do
+        for sk in [#[], #[("a", "/h/a")], #[("a", "/h/a"), ("b", "/home/u/b")]] do
          for (st, wd) in [("/s", "/w"), ("", "/w"), ("/w/s", "/w")] do
           for home in ["", "/", "/home/u", "/w", "relative"] do
-           let c : Config := { store := st, workdir := wd, workReadOnly := ro, network := net, pathExtra := pe, agentsSeen := seen, protect := prot.map System.FilePath.mk, roExtra := rx.map System.FilePath.mk, skills := sk.map fun (m, d) => (m, System.FilePath.mk d) }
+           let c : Config := { store := st, workdir := wd, workReadOnly := ro, network := net, pathExtra := pe, agentsSeen := seen, protect := prot.map System.FilePath.mk, roExtra := rx.map System.FilePath.mk, skills := sk.map fun (n, d) => (n, System.FilePath.mk d) }
            out := (c, home) :: out
   return out
 

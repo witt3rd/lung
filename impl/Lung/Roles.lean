@@ -67,10 +67,10 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
       pure (((← IO.getEnv k).getD "").splitOn ":" |>.filter (· != "") |>.map System.FilePath.mk |>.toArray)
     let ro ← paths "LUNG_JAIL_RO"
     let prot := (← paths "LUNG_JAIL_PROTECT").map (work / ·)
-    let skills ← Lung.Instructions.discoverSkills work
+    let skills := (LungSpec.Instructions.skillsOf (← Lung.Instructions.foundSkills work).toList).1.toArray
     let seen := (← Lung.Instructions.agentsFiles work).toList.map (·.toString)
     let cfg : Lung.Py.Config :=
-      { skills := skills.map (fun k => (k.mount, k.dir)), agentsSeen := ":".intercalate seen, store := state, workdir := work,
+      { skills := skills.map (fun k => (k.name, k.dir)), agentsSeen := ":".intercalate seen, store := state, workdir := work,
         workReadOnly := (← IO.getEnv "LUNG_JAIL_WORK_RO").isSome, protect := prot, roExtra := ro,
         pathExtra := (← IO.getEnv "LUNG_JAIL_PATH").getD "", network := (← IO.getEnv "LUNG_JAIL_NET").isSome, timeoutMs := lim.pyMs }
     let sb ← Lung.Py.Sandbox.new cfg
