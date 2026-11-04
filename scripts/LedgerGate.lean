@@ -16,12 +16,24 @@ def isSpec (env : Environment) (n : Name) : Bool :=
   match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).getRoot == `LungSpec | none => false
 
 -- the walk and the aux filter are ClosureGate's (the test compares the two counts)
-def isAux (env : Environment) (n : Name) : Bool :=
-  isAuxRecursor env n || isNoConfusion env n || (Meta.isMatcherCore env n) ||
-  (match env.find? n with
-   | some (.ctorInfo _) | some (.recInfo _) | some (.inductInfo _) | some (.quotInfo _) | some (.thmInfo _) | some (.axiomInfo _) => true
-   | _ => false) ||
-  (n.isInternal && !(n.toString.endsWith "._unsafe_rec")) || (env.getProjectionFnInfo? n).isSome
+-- BEGIN GATE-AUX (identical in scripts/ClosureGate.lean and scripts/LedgerGate.lean: scripts/test_ledger_reach.sh diffs the two blocks)
+/-- The CLOSED set of definition kinds the gates do not count, by name (F2: a gate that hid every name with an underscore component hid every
+`private def` and every lambda-lift, so a definition could leave the count by being renamed). Nothing else is skipped: after the `private` prefix is
+stripped, `_f` lambda-lifts, `_sparseCasesOn_N` and `._unsafe_rec` bodies are definitions that decide, so they count. -/
+def auxKind (env : Environment) (n : Name) : Option String :=
+  if isAuxRecursor env n then some "auxRecursor"
+  else if isNoConfusion env n then some "noConfusion"
+  else if Meta.isMatcherCore env n then some "matcher"
+  else if (env.getProjectionFnInfo? n).isSome then some "projection"
+  else match env.find? n with
+   | some (.ctorInfo _) => some "constructor" | some (.recInfo _) => some "recursor" | some (.inductInfo _) => some "inductive"
+   | some (.quotInfo _) => some "quot" | some (.thmInfo _) => some "theorem" | some (.axiomInfo _) => some "axiom"
+   | _ => match (privateToUserName? n).getD n with
+     | .str _ s => if s == "_sunfold" || s == "_unfold" || s == "_boxed" || s.startsWith "_cstage" || s.startsWith "_proof_" then some "compiler-aux" else none
+     | _ => none
+
+def isAux (env : Environment) (n : Name) : Bool := (auxKind env n).isSome
+-- END GATE-AUX
 
 partial def walk (env : Environment) (todo : List Name) (seen : NameSet) : NameSet :=
   match todo with
