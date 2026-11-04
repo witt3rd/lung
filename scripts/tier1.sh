@@ -4,6 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# The independent test scripts are declared with `par` where they are described below and run in parallel at the end (scripts/run-tests-parallel.sh):
+# Tier 1 wall time is the longest script, not the sum. A test script must use its own temp dirs and bind port 0 (scripts/mock-serve.sh).
+tests=(); par() { tests+=("$@"); }
+
 # 1. Forbidden constructs anywhere in Lean sources (AGENTS.md "spec lock").
 #    Comments are allowed to mention them only on lines marked `-- tier1-allow`.
 bad=$(grep -rnE '\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\b' \
@@ -63,13 +67,13 @@ echo "tier1: closure gate (what main executes; the unverified set and the handle
 lake env lean --run scripts/ClosureGate.lean --selftest
 
 # 2d. "proved" means proved about code the binary runs: the reached-by-lung-agent column, the demotion, the wording, the bridges (offline)
-scripts/test_ledger_reach.sh
+par scripts/test_ledger_reach.sh
 
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-check     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding
 
 # 3b. The C journal substrate against its contract (docs/trust-boundary.md): fault injection on the real journal.c, plus a negative self-test (nine mutants must be caught).
-scripts/test_substrate.sh
+par scripts/test_substrate.sh
 
 # 4. Scale smoke: 20,000 real agents against a mock LLM must all finish.
 .lake/build/bin/lung-sim --swarm 20000 3
@@ -89,56 +93,62 @@ else
 fi
 
 # 7. The call breaker: a hard machine-wide ceiling on model calls (a recursive steward once made 585+ paid calls).
-scripts/test_breaker.sh
+par scripts/test_breaker.sh
 # 7b. The limits: window from the environment, then the provider, then a fallback; caps derived; no max_tokens invented.
-scripts/test_limits.sh
+par scripts/test_limits.sh
 
 # 8. Provider overflow is recovered from (mock model, offline).
-scripts/test_overflow.sh
+par scripts/test_overflow.sh
 
 # 9. Streaming (mock model, offline): a long streamed reply arrives whole; a cut-off reply is reported.
-scripts/test_stream.sh
+par scripts/test_stream.sh
 
 # 10. The chief (mock model, file and gh-shim ledgers, stub members): verified path, keyed hold, refusal of a vague ask.
-scripts/test_core.sh
-scripts/test_core_recover.sh
-scripts/test_core_steer.sh
-scripts/test_core_gate.sh
-scripts/test_core_chief.sh
-scripts/test_host.sh
-scripts/test_heartbeat.sh   # liveness by heartbeat (decision 0010): a killed, wedged, crashed or beat-less member is dead and never idle; ls exits non-zero; the assertion rejects blind observers
-scripts/test_core_steward.sh
-scripts/test_githook.sh
-scripts/test_cli.sh
+par scripts/test_core.sh
+par scripts/test_core_recover.sh
+par scripts/test_core_steer.sh
+par scripts/test_core_gate.sh
+par scripts/test_core_chief.sh
+par scripts/test_host.sh
+par scripts/test_heartbeat.sh   # liveness by heartbeat (decision 0010): a killed, wedged, crashed or beat-less member is dead and never idle; ls exits non-zero; the assertion rejects blind observers
+par scripts/test_core_steward.sh
+par scripts/test_githook.sh
+par scripts/test_cli.sh
 
 # 11. Instructions: stacked AGENTS.md along the path tree, skills discovered along it (mock model, offline).
-scripts/test_instructions.sh
+par scripts/test_instructions.sh
 
 # 12. Models resolved per role in one place; drift reported (mock model, offline).
-scripts/test_models.sh
+par scripts/test_models.sh
 # 12b. One mock server plays four roles (by_model script): chief, steward, crew and judge get different scripted replies on one port (offline).
-scripts/test_mock_models.sh
+par scripts/test_mock_models.sh
 
 # 13. Steering: a durable inbox read at the next boundary; steer_task (mock model, stub crew, offline).
-scripts/test_steer.sh
+par scripts/test_steer.sh
 
 # 14. The journal head is signed; cut-back, rewritten and wrong-key journals are refused (mock model, offline).
-scripts/test_journal_sig.sh
+par scripts/test_journal_sig.sh
 
 # 15. The protected set (scripts/protected-paths.txt, read by scripts/protected-set.sh): every class fails a fixture diff, a docs-only diff passes (offline, scratch repo).
-scripts/test_protected_set.sh
+par scripts/test_protected_set.sh
 # 16. scripts/tier2-revert.sh: opens a revert PR only when tier2 fails; dry run, re-run, conflict and off-main sha handled (local bare remote, gh shim).
-scripts/test_tier2_revert.sh
+par scripts/test_tier2_revert.sh
 # 16b. scripts/land: two PRs that rewrite the same baseline land one after the other with no manual step; a worsening baseline, a code conflict and a failing Tier 1 stop; a second lander waits (local bare remote, gh shim).
-scripts/test_land.sh
+par scripts/test_land.sh
 # 17. scripts/deliver-pr: pushes the branch and opens one PR only with LUNG_PR_WRITE=1; off prints the command (local bare remote, gh shim).
-scripts/test_deliver_pr.sh
+par scripts/test_deliver_pr.sh
+# 17b. scripts/run-tests-parallel.sh: a failing, missing or silently skipped script fails the run, scripts run concurrently in their own temp dirs (stub scripts).
+par scripts/test_run_parallel.sh
 # 18. scripts/validate_gate: a PASS needs protected-set clean, Tier 1 green on a clean checkout of the sha and the judge's PASS; each fails closed (scratch repo, stub tier1 and judge, offline).
-scripts/test_validate_gate.sh
+par scripts/test_validate_gate.sh
 # 19. scripts/chief-run, the standing queue's tick (docs/queue.md): idle => zero model calls, one ask => one chief run, a live runner excludes a second (mock model, offline).
-scripts/test_chief_run.sh
+par scripts/test_chief_run.sh
 
 # 17. scripts/task's crew seams: launcher prefix, configured binary, task ids <request>-t<n>; a mock crew commits on a branch in a scratch clone (offline).
-scripts/test_task.sh
+par scripts/test_task.sh
+
+# 20. The declared test scripts, in parallel; a failing, missing or silently skipped one fails Tier 1. Every scripts/test_*.sh must be declared.
+for f in scripts/test_*.sh; do case " ${tests[*]} " in *" $f "*) ;; *) echo "tier1: $f is not declared with par" >&2; exit 1;; esac; done
+scripts/run-tests-parallel.sh "${tests[@]}"
 
 echo "tier1: ok"

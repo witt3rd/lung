@@ -3,6 +3,7 @@
 # provider by prefix), and a provider that serves a different model than configured is reported as drift (mock model).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/mock-serve.sh
 bin=.lake/build/bin/lung-agent
 models() { env -u LUNG_PROVIDER -u LUNG_MODEL -u LUNG_MODEL_CHIEF -u LUNG_MODEL_STEWARD -u LUNG_MODEL_CREW -u LUNG_MODEL_VALIDATOR "$@" "$bin" models; }
 out=$(models)
@@ -16,9 +17,7 @@ echo "$out" | grep -q "^chief: claude-c via github-copilot (from LUNG_MODEL_CHIE
 # drift: the provider answers with a different model
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 run() {  # $1 = served model, $2 = out file
-  port=$((24000 + RANDOM % 1000))
-  MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "{\"replies\": [\"ok\"], \"served_model\": \"$1\"}" & srv=$!
-  sleep 1
+  MOCK_LOG=/dev/null mock_serve "{\"replies\": [\"ok\"], \"served_model\": \"$1\"}"
   LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=configured-model LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
     timeout 60 "$bin" "Hi." > "$2" 2>&1 || true
   kill $srv 2>/dev/null || true

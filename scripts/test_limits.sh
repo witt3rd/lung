@@ -3,10 +3,9 @@
 # provider's model list, then a fallback; the derived caps follow from it; no max_tokens is invented.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
-port=$((31000 + RANDOM % 1000))
-MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" '{"replies":["x"]}' & srv=$!
-sleep 1
+MOCK_LOG=/dev/null mock_serve '{"replies":["x"]}'
 lim() { env -u LUNG_WINDOW -u LUNG_LIMIT -u LUNG_BUDGET -u LUNG_MAX_TOKENS LUNG_HOME="$T/home" LUNG_BASE_URL="$1" LUNG_MODEL=mock LUNG_API_KEY=x "${@:2}" .lake/build/bin/lung-agent limits 2>&1; }
 out=$(lim "http://127.0.0.1:$port/v1" env)
 echo "$out" | grep -q "context window    : 1000000 tokens (the provider's model list)" || { echo "tier1: limits: the provider's window was not used: $out" >&2; exit 1; }
