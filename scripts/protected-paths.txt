@@ -44,6 +44,7 @@ scripts/tier2-revert.sh
 scripts/test_tier2_revert.sh
 scripts/land
 scripts/red-check
+scripts/infra-re.sh
 scripts/regen-baselines.sh
 scripts/gate-diff-improving.sh
 scripts/test_gate_diff_improving.sh

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The ONE classifier of INFRA failures (runner setup, shallow fetch, network, auth, a 5xx from a service, a tool the runner lacks): a Tier 2 log that matches says nothing
+# about the commit. Sourced (never run) by scripts/tier2-watchdog.sh (never reverts, never freezes on one) and scripts/red-check (does not freeze landing on one).
+# Protected set: weakening this list reverts or freezes for the wrong reason. `infra_re` is an ERE for `grep -E`.
+infra_re='shallow update|Permission denied \(publickey\)|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out|HTTP/[0-9.]+ 50[0-9]|error: 50[0-9]|status (code )?50[0-9]|RPC failed|early EOF|Could not resolve host|Temporary failure in name resolution|Connection (reset|timed out|refused)|TLS handshake timeout|No space left on device|runner has received a shutdown signal|lost communication with the server|E: (Unable to|Failed to fetch)|fatal: unable to access|fatal: could not read|Unable to (download|locate)|rate limit exceeded|is not installed'
