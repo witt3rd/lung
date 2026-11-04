@@ -153,6 +153,19 @@ sync k4; mkdir -p impl; seqf 160 r > impl/k4.lean; cm k4; run; [ "$rc" = 1 ] && 
 sync k5; mkdir -p impl; seqf 160 s > impl/k5.lean; git add -A; git commit -qm "feat(test): k5" -m "$(printf 'Task-ID: t5\nAgent-Run: j5\nDiff-Budget: split into two next; one table\nFeature-Flag: LUNG_X')"; run
 grep -q '^Feature-Flag: LUNG_X$' <<<"$(rgit log -1 --format=%B main)" && [ "$rc" = 0 ] && grep -q "waived: split into two next" "$T/out" || fail "k5 (waived budget) did not land with its trailers (exit $rc): $(cat "$T/out")"
 sync k6; mkdir -p docs; seqf 160 t > docs/k6.md; cm k6; run; [ "$rc" = 0 ] || fail "160 lines under docs/ were held to the production budget: $(cat "$T/out")"
+# batch support (scripts/land-queue, docs/decisions/0013-tier1-speed.md): --check judges the commits (the land-time checks) and stops before the lock, any rebase and Tier 1; --group waives ONLY the size budget (the queue enforces it per
+# entry at enqueue; every other per-commit check stays); LAND_LOCK_HELD=1 (set by the queue, which holds the same lock) skips taking it
+sync b1c; echo b1c > b1c.txt; cm b1c; m0=$(main); n0=$(cat "$T/t1n" 2>/dev/null || echo 0); run --check
+[ "$rc" = 0 ] && [ "$(jf result)" = checked ] && [ "$(main)" = "$m0" ] && [ "$(cat "$T/t1n" 2>/dev/null || echo 0)" = "$n0" ] || fail "--check on a good commit did not just check (exit $rc): $(cat "$T/out")"
+sync b2c; echo b2c > b2c.txt; cm b2c "update stuff"; run --check; [ "$rc" = 1 ] && grep -q "Conventional" "$T/out" || fail "--check passed a bad subject (exit $rc)"
+sync b3c; mkdir -p impl; seqf 160 w > impl/b3c.lean; cm b3c; run --check; [ "$rc" = 1 ] && grep -q "Diff-Budget" "$T/out" || fail "--check passed 160 production lines without a waiver (exit $rc)"
+m0=$(main); run --group; [ "$rc" = 0 ] && [ "$(jf result)" = landed ] && [ "$(main)" != "$m0" ] || fail "--group did not waive the size budget (exit $rc): $(cat "$T/out")"
+sync b4c; echo b4c > b4c.txt; cm b4c "update stuff"; m0=$(main); run --group; [ "$rc" = 1 ] && grep -q "Conventional" "$T/out" && [ "$(main)" = "$m0" ] || fail "--group waived more than the size budget (exit $rc)"
+sync b5c; echo b5c > b5c.txt; cm b5c; m0=$(main); rm -f "$T/held" "$T/release"
+( flock 8; touch "$T/held"; while [ ! -e "$T/release" ]; do sleep 0.05; done ) 8>"$common/land.lock" & hl=$!
+for _ in $(seq 400); do [ -e "$T/held" ] && break; sleep 0.05; done; [ -e "$T/held" ] || fail "the lock holder never started"
+LAND_LOCK_WAIT_SECONDS=1 run; [ "$rc" = 15 ] && [ "$(main)" = "$m0" ] || { touch "$T/release"; fail "without LAND_LOCK_HELD a held lock did not stop it (exit $rc)"; }
+LAND_LOCK_HELD=1 run; touch "$T/release"; wait "$hl"; [ "$rc" = 0 ] && [ "$(main)" != "$m0" ] || fail "LAND_LOCK_HELD=1 did not skip the lock (exit $rc): $(cat "$T/out")"
 # a generated file edited by hand is refused by the gate-diff check (exit 12), main untouched
 sync k7; mkdir -p impl; seqf 20 u > impl/gen.txt; cm k7; m0=$(main); run; [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "hand edit" "$T/out" && [ "$(main)" = "$m0" ] || fail "a hand-edited generated file was not stopped (exit $rc): $(cat "$T/out")"
 # 12. bad input: nothing to land (exit 2), an unknown flag (2), a merge commit in the range (2)

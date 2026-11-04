@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Land the worker's LOCAL commits DIRECT TO MAIN (docs/decisions/0012-land-direct.md): no branch pushed, no pull request, one coordinator.
-#   scripts/land-direct [--dry-run] [<rev>]     lands the commits origin/main..<rev> (default HEAD) of the worktree it is run in, each as itself (linear history)
+#   scripts/land-direct [--dry-run] [--check] [--group] [<rev>]     (--check: only the land-time checks; --group: the commits are batch entries scripts/land-queue checked one by one, the size budget is waived; scripts/land-queue calls it with LAND_LOCK_HELD=1) lands the commits origin/main..<rev> (default HEAD) of the worktree it is run in, each as itself (linear history)
 # Under ONE flock (<git common dir>/land.lock: the file scripts/land takes too, so the two landers exclude each other during the transition; all lung workers run on roger's worktrees):
 #   red-check (main's latest Tier 1 failed / frozen: only a fix(ci): / fix(tests): / revert commit lands) -> fetch -> rebase the commits onto origin/main in a scratch worktree
 #   (<git-dir>/lung-land-direct/wt) -> regenerate (a rebase conflict ONLY in scripts/generated-paths.txt takes main's file and runs scripts/regen-baselines.sh: improvements only; the
@@ -22,8 +22,8 @@ remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
 gdi=${GATE_DIFF_CMD:-$(cd "$(dirname "$0")" && pwd)/gate-diff-improving.sh}; relabel=${RELABEL_CMD:-mise exec -- $(cd "$(dirname "$0")" && pwd)/relabel-attacks.sh}
 tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
 here=$(cd "$(dirname "$0")" && pwd)
-dry=0; args=(); for a in "$@"; do case $a in --dry-run) dry=1;; -*) echo "usage: land-direct [--dry-run] [<rev>]" >&2; exit 2;; *) args+=("$a");; esac; done
-[ ${#args[@]} -le 1 ] || { echo "usage: land-direct [--dry-run] [<rev>]" >&2; exit 2; }
+dry=0; checkonly=0; group=0; args=(); for a in "$@"; do case $a in --dry-run) dry=1;; --check) checkonly=1;; --group) group=1;; -*) echo "usage: land-direct [--dry-run] [--check] [--group] [<rev>]" >&2; exit 2;; *) args+=("$a");; esac; done
+[ ${#args[@]} -le 1 ] || { echo "usage: land-direct [--dry-run] [--check] [--group] [<rev>]" >&2; exit 2; }
 rev=${args[0]:-HEAD}
 sha=; ncommits=; t1=; hm=; share=; result=error; waited=; t0=$(date +%s); common=
 json_num() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && printf '%s' "$1" || printf null; }
@@ -65,17 +65,20 @@ done
 [ "$allfix" = 0 ] || title=$(git -C "$top" log -1 --format=%s "$tip0")
 gen0=$(git -C "$top" show "$remote/$base:scripts/generated-paths.txt" 2>/dev/null | sed 's/#.*//; s/[[:space:]]//g; /^$/d' || true)
 prod=$(git -C "$top" diff --numstat "$remote/$base...$tip0" -- impl spec substrate | awk -v g="$gen0" 'BEGIN{n=split(g,a,"\n"); for(i=1;i<=n;i++) x[a[i]]=1} !($3 in x) && $1!="-" {t+=$1+$2} END{print t+0}')
-if [ "$prod" -gt 150 ] && [ -z "$budget" ]; then die "$prod production lines (impl/ spec/ substrate/, not generated) exceed the 150-line budget and no commit carries a 'Diff-Budget: <decomposition note>' trailer; not landing."; fi
-echo "land-direct: $ncommits commit(s); diff budget: $prod production lines (budget 150$([ "$prod" -le 150 ] || echo ", waived: $budget"))"
+if [ "$prod" -gt 150 ] && [ -z "$budget" ] && [ "$group" = 0 ]; then die "$prod production lines (impl/ spec/ substrate/, not generated) exceed the 150-line budget and no commit carries a 'Diff-Budget: <decomposition note>' trailer; not landing."; fi
+echo "land-direct: $ncommits commit(s); diff budget: $prod production lines (budget 150$([ "$prod" -le 150 ] || echo ", waived: ${budget:-by --group: scripts/land-queue checked each entry}"))"
+[ "$checkonly" = 0 ] || { result=checked; echo "land-direct: --check: the land-time checks pass; nothing rebased, tested or pushed"; exit 0; }
 task=$(git -C "$top" log -1 --format=%B "$tip0" | sed -n 's/^Task-ID: *//p' | sed -n 1p)
 # --- main red / frozen: ONE definition, scripts/red-check (a fix(ci): / fix(tests): / revert commit, or LAND_FIX_FOR_RED=1, passes it)
 freeze=$common/lung-tier2-freeze
 red_check() { redrc=0; RED_FREEZE=$freeze BASE=$base GH=$gh "$here/red-check" --title "$title" || redrc=$?; }
 redstop() { case $redrc in 14) stop 14 held "$base is frozen (Tier 2 failed): only a fix/revert lands";; *) stop 10 blocked-red "$base is red (or unknowable): not landing";; esac; }
 # --- the lock: one coordinator. A worker that cannot get it in LAND_LOCK_WAIT_SECONDS gets exit 15 and runs it again.
-exec 9>"$common/land.lock"
-tw=$(date +%s); echo "land-direct: waiting for the lock (at most ${LAND_LOCK_WAIT_SECONDS:-90}s)"
-flock -w "${LAND_LOCK_WAIT_SECONDS:-90}" 9 || { waited=$(( $(date +%s) - tw )); stop 15 busy "another lander held the lock for ${waited}s; run land-direct again"; }
+tw=$(date +%s)
+if [ "${LAND_LOCK_HELD:-}" != 1 ]; then   # LAND_LOCK_HELD=1: only scripts/land-queue sets it: it holds this very lock for the whole cycle and calls this script inside it
+  exec 9>"$common/land.lock"; echo "land-direct: waiting for the lock (at most ${LAND_LOCK_WAIT_SECONDS:-90}s)"
+  flock -w "${LAND_LOCK_WAIT_SECONDS:-90}" 9 || { waited=$(( $(date +%s) - tw )); stop 15 busy "another lander held the lock for ${waited}s; run land-direct again"; }
+fi
 waited=$(( $(date +%s) - tw ))
 holdcheck
 red_check; [ "$redrc" = 0 ] || redstop
