@@ -14,6 +14,7 @@ git init -q --bare -b main "$T/remote.git"
 git clone -q "$T/remote.git" "$T/work" 2>/dev/null; cd "$T/work"; git config user.email t@t; git config user.name t; git config core.hooksPath /dev/null
 printf '#!/bin/sh\necho "$@" >> %s/gh.calls\n' "$T" > "$T/gh"; chmod +x "$T/gh"
 export GH="$T/gh" TIER2_CMD='test ! -e BAD' TIER2_HALT=1     # halting is opt-in (Tier 2 is not a gate); the default is checked below
+export RED_TIER1_WAIT=0   # red-check waits up to 60 s for an unfinished Tier 1 of main: this shim has no tier1 job
 commit() { git add -A; git commit -qm "$1"; git rev-parse HEAD; }
 echo 1 > f; c1=$(commit good); echo bad > BAD; c2=$(commit "bad change"); echo 2 > g; c3=$(commit later); git push -q origin HEAD:main
 run() { "$script" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
