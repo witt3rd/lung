@@ -49,6 +49,8 @@ case "$1 $2" in
 esac
 SH
 chmod +x "$T/gh"; printf '#!/bin/sh\n:\n' > "$T/sleep"; chmod +x "$T/sleep"
+printf '#!/bin/sh\necho "$@" >> "$T/rel.calls"; echo "PASS relabel-attacks: stub"; exit "$(cat "$T/rel.rc" 2>/dev/null || echo 0)"\n' > "$T/rel"; chmod +x "$T/rel"   # the relabel-attack suite, stubbed (scripts/test_relabel_attacks.sh tests the real one)
+export RELABEL_CMD="$T/rel"
 export RED_SLEEP="$T/sleep" RED_TIER1_WAIT=0 GH="$T/gh" TIER1_CMD="sh $T/tier1.sh" REGEN_CMD="sh $T/regen.sh" GEN_CMD="sh $T/gens.sh" PROTECTED_PATHS_FILE="$T/protected.txt" LAND_DIRECT_LOG="$T/metrics.jsonl" LAND_LOCK_WAIT_SECONDS=60
 printf "# header\n" > "$T/kf.txt"; export KNOWN_FLAKY="$T/kf.txt"
 trl() { printf 'Task-ID: t-%s\nAgent-Run: journal-%s' "$1" "$1"; }
@@ -155,6 +157,12 @@ sync k7; mkdir -p impl; seqf 20 u > impl/gen.txt; cm k7; m0=$(main); run; [ "$rc
 sync n; run; [ "$rc" = 2 ] && grep -q "nothing to land" "$T/out" || fail "an empty range was not refused (exit $rc): $(cat "$T/out")"
 run --nonsense; [ "$rc" = 2 ] || fail "an unknown flag was accepted"
 sync mg; echo mg > mg.txt; cm mg; git checkout -q -b side HEAD~1; echo s > s.txt; cm s; git checkout -q mg; git merge -q --no-ff side -m "feat(test): merge" 2>/dev/null; run; [ "$rc" = 2 ] && grep -q "merge commits" "$T/out" || fail "a merge commit was not refused (exit $rc): $(cat "$T/out")"
+# the gate-defining set: a commit touching none never runs the relabel-attack suite; one touching a gate source lands only when the suite passes on the proposed tree (exit 12, main untouched, otherwise)
+[ ! -e "$T/rel.calls" ] || fail "the relabel-attack suite ran for commits that touch no gate-defining file: $(cat "$T/rel.calls")"
+sync at1; echo '# x' >> scripts/cgate.py; cm at1; m0=$(main); echo 1 > "$T/rel.rc"; run
+[ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "relabel-attack suite fails on the proposed gates" "$T/out" && grep -q "gate-defining files touched (scripts/cgate.py)" "$T/out" && [ "$(main)" = "$m0" ] && grep -qx -- "--tree . --base origin/main" "$T/rel.calls" || fail "a gate change whose attack suite fails was not stopped (exit $rc): $(cat "$T/out")"
+echo 0 > "$T/rel.rc"; run
+[ "$rc" = 0 ] && grep -q "relabel-attack suite: PASS relabel-attacks: stub" "$T/out" && [ "$(main)" != "$m0" ] || fail "a gate change whose attack suite passes did not land (exit $rc): $(cat "$T/out")"
 # every update of the whole run was to main, and a fast-forward (denyNonFastForwards would have refused anything else)
 [ -z "$(awk '$1 != "refs/heads/main"' "$T/updates")" ] || fail "a ref other than main was updated: $(cat "$T/updates")"
 echo "tier1: land-direct: lands direct to main (no branch, no PR, no force), one coordinator: race, conflict, baselines, F3, tier1 failure, main moving, refused push, hold, red/frozen main, commit checks: ok"
