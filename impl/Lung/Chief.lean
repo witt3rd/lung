@@ -2,6 +2,7 @@ import Lean.Data.Json
 import LungSpec.Delegation
 import LungSpec.Chief
 import LungSpec.Refusal
+import LungSpec.RoleGuard
 import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
@@ -261,7 +262,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       c.sync st'
       let cmd ← stewardCmd
       let commission := s!"Work item #{n}: {i.title}\nIntent: {i.intent}\nDone when: {i.doneWhen}\nDelegate this to crew, have it validated, and report the outcome."
-      c.start n "steward" cmd #[commission] #[("LUNG_ROLE", some "steward"), ("LUNG_DEPTH", some "1"), ("LUNG_PROJECT", some (toString c.project)),
+      c.start n "steward" cmd #[commission] #[("LUNG_ROLE", some "steward"), ("LUNG_DEPTH", some (toString LungSpec.RoleGuard.chiefChildDepth)), ("LUNG_PROJECT", some (toString c.project)),
         ("LUNG_REQUEST", some (toString n)), ("LUNG_FLEET_DIR", some ((c.dir / "stewards" / toString n).toString)),
         ("LUNG_JOURNAL", some ((c.dir / s!"steward-{n}.journal").toString)),
         ("LUNG_INBOX", some ((c.dir / "inbox" / toString n).toString))]

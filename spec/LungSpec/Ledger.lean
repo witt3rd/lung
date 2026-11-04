@@ -10,6 +10,7 @@ which part is open), `open` when nothing is proved, or `limit` when no machine d
 only fall. A report may not call anything verified that is not `proved`. -/
 open Lean LungSpec LungSpec.System LungSpec.Steward
 open LungSpec.Chief (take_needs_complete_ask close_needs_landed hold_key_fresh restart_guard)
+open LungSpec.RoleGuard (admit_iff_depth_rule spawn_keeps_admission no_fourth_level)
 open LungSpec.Policy (allow_bounded cost_cached_mono excerpt_fits windowChoice_env modelChoice_role_wins modelChoice_fleet_over_house sameModel_refl mask_clean)
 
 inductive Status where
@@ -33,11 +34,11 @@ def ledger : List Obligation := [
   O "the-chiefs-instructions-are-consumer-text" (.limit "profile text is data outside spec"),
   O "no-credential-in-a-committed-file" (.partly [] "redaction is a heuristic (Redact); the env-name rule is a convention"),
   -- 2 roles
-  O "three-roles" (.proved [``commissioned_by, ``depth_three]),
+  O "three-roles" (.proved [``commissioned_by, ``depth_three, ``admit_iff_depth_rule, ``spawn_keeps_admission, ``no_fourth_level]),
   O "chief-is-a-host-per-session" (.open_ "Host layer (0007 addendum A.1)"),
   O "steward-is-a-host-per-project" (.open_ "Host layer (0007 addendum A.1)"),
   O "crew-is-an-agent-in-isolation" (.open_ "isolation is a runTools/commission handler obligation"),
-  O "reporting-line-is-a-tree" (.proved [``depth_three, ``commissioned_by, ``crew_chief_refused, ``crew_cross_branch_refused, ``spawn_depth_bounded, ``LungSpec.Steward.verb_cap]),
+  O "reporting-line-is-a-tree" (.proved [``depth_three, ``admit_iff_depth_rule, ``no_fourth_level, ``commissioned_by, ``crew_chief_refused, ``crew_cross_branch_refused, ``spawn_depth_bounded, ``LungSpec.Steward.verb_cap]),
   O "one-interface-to-the-principal" (.partly [``crew_chief_refused] "the principal's channel and owner-role admission are not modelled"),
   O "chiefs-do-not-share-context" (.open_ "per-core journal isolation as a world property"),
   O "a-member-is-named-by-its-role" (.limit "naming convention in the instance index (data)"),

@@ -2,6 +2,7 @@ import Lean.Data.Json
 import LungSpec.Delegation
 import LungSpec.Steward
 import LungSpec.Refusal
+import LungSpec.RoleGuard
 import Lung.Inbox
 import Lung.Members
 /-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
@@ -151,7 +152,7 @@ def Fleet.start (f : Fleet) (id : Nat) (kind : String) (cmd : String) (args : Ar
   -- a member must not inherit the steward's role or state, and it runs one level deeper: a member can never start members
   -- (depth cap, `spawn_depth_bounded`; steward mode is refused at depth >= 2, so "a crew member cannot start crew" holds even if its
   -- environment is wrong)
-  let depthEnv : Array (String × Option String) := #[("LUNG_DEPTH", some (toString (f.depth + 1)))]
+  let depthEnv : Array (String × Option String) := #[("LUNG_DEPTH", some (toString (LungSpec.RoleGuard.spawnDepth f.depth)))]
   let unset : Array (String × Option String) := #[("LUNG_ROLE", none), ("LUNG_FLEET_DIR", none), ("LUNG_JOURNAL", none), ("LUNG_PROJECT", none), ("LUNG_REQUEST", none)]
   -- a crew coder's inbox: where `steer_task` puts what the steward wants it to read next
   let inboxEnv : Array (String × Option String) := if kind == "crew" then #[("LUNG_INBOX", some (f.dir / "inbox" / s!"t{id}").toString)] else #[]
