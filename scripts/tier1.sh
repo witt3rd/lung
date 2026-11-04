@@ -10,9 +10,11 @@ cd "$(dirname "$0")/.."
 # (a flaky "the fleet depth guard is missing"). scripts/lint-hermetic.sh forbids a fixed /tmp path in a gate or test script.
 run=$(mktemp -d "${TMPDIR:-/tmp}/lung-tier1.XXXXXX"); trap 'rm -rf "$run"' EXIT; export TMPDIR=$run
 
-# The independent test scripts are declared with `par` where they are described below and run in parallel at the end (scripts/run-tests-parallel.sh):
-# Tier 1 wall time is the longest script, not the sum. A test script must use its own temp dirs and bind port 0 (scripts/mock-serve.sh).
-tests=(); par() { tests+=("$@"); }
+# The independent test scripts (scripts/test_*.sh) run in parallel at the end (scripts/run-tests-parallel.sh): Tier 1 wall time is the longest script, not the sum.
+# A test script must use its own temp dirs and bind port 0 (scripts/mock-serve.sh).
+# SERIAL group: the tests of the LANDER (scripts/land, scripts/red-check, scripts/tier2-revert.sh) run AFTER the parallel batch, one at a time, never alongside it (a STOPGAP for a load flake
+# of main's push 8252118, root-caused and fixed in scripts/test_land.sh; the serial group stays until the cause of a flake is gone, scripts/known-flaky.txt)
+serial=(scripts/test_tier2_revert.sh scripts/test_tier2_watchdog.sh scripts/test_land.sh scripts/test_known_flaky.sh)
 
 # 1. Forbidden constructs anywhere in Lean sources (AGENTS.md "spec lock").
 #    Comments are allowed to mention them only on lines marked `-- tier1-allow`.
@@ -31,20 +33,20 @@ scripts/lint-determinism.sh
 # 1b''. Hermetic git: a script that makes a scratch repo or remote must source scripts/git-hermetic.sh (no ambient identity/config/branch; a scratch base is a tree snapshot,
 # since the CI checkout is shallow and a shallow push is refused); the lint has a negative self-test, test_git_hermetic reproduces the CI failure.
 scripts/lint-git-hermetic.sh
-par scripts/test_git_hermetic.sh
 
 # 1b'''. No fixed path outside the repo (a fixed /tmp file is shared by every concurrent Tier 1 on the machine); the lint has a negative self-test.
 scripts/lint-hermetic.sh
 
+# 1b4. scripts/known-flaky.txt is debt: well-formed entries, an expiry within 7 days, a root-cause issue for a test that guards the lander or the gates; the lint has a negative self-test.
+scripts/lint-known-flaky.sh
+
 # 1c. Baselines are tied to main (F3): no ratchet baseline may be worse than at the merge-base with origin/main unless scripts/baseline-approvals.txt, as it
 # exists ON main, already authorizes exactly that move (approval-before-use). A hand-edited baseline cannot pass the gate that reads it. Fetches the base if absent.
 scripts/baseline-monotone.py
-par scripts/test_baseline_monotone.sh
 
 # 1c'. The generated aggregates (spec/LungSpec.lean, impl/Lung/Registry.lean) say what the tree says: adding a module edits only its own files (scripts/gen-aggregates.sh;
 # the checked-in lines are compared as a set, so two PRs that each added a module still pass after a union merge). Its negative self-test: scripts/test_gen_aggregates.sh.
 scripts/gen-aggregates.sh --check
-par scripts/test_gen_aggregates.sh
 
 # 1d. Delta selection (scripts/select-tests.sh, docs/decisions/0011-delta-selection.md): the test->dependency map is derived from the test scripts and must not drift
 # (regenerate: scripts/select-tests.sh --write-map); its self-test (selection, conservatism, a soundness check that can fail) is declared below.
@@ -56,7 +58,7 @@ scripts/select-tests.sh --check-map
 mkdir -p "$run/home"; export GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL:-$HOME/.gitconfig}; export HOME=$run/home   # hermetic-ok: reads the caller's gitconfig, writes nothing
 
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
-lake build Lung LungSpec lung-agent lung-sim lung-check skeleton
+lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint
 
 # 2b. The obligation ledger (decision 0007): named theorems exist; proved may only rise, open may only fall. Renders docs/proof-ledger.md.
 # (--selftest, one process: the gate can fail -- against a baseline claiming more proved than exist it must reject; check-failure-modes, test 2)
@@ -97,6 +99,8 @@ done
 cg_tgt $((ceil - 1)); sed -i '0,/^LungSpec\/Agent /s/alloc=[0-9]*/alloc=0/' "$cgb"; cp "$cgb" "$cgb.orig"
 if python3 scripts/cgate.py --baseline "$cgb" --write >/dev/null 2>&1 || ! cmp -s "$cgb" "$cgb.orig"; then echo "tier1: the generated-C gate --write accepts a raise" >&2; exit 1; fi
 python3 scripts/cgate.py --baseline "$cgb" --rebase >/dev/null && python3 scripts/cgate.py --baseline "$cgb" >/dev/null || { echo "tier1: the generated-C gate cannot --rebase a raise that has a target" >&2; exit 1; }
+echo "tier1: footprint gate (what one more agent costs: live bytes per parked agent, state per turn, allocations per turn and their growth with depth, startup faults; may only fall; scripts/fgate.sh)"
+scripts/fgate.sh --selftest   # prints every number and the "footprint gate:" summary line; negative self-tests on synthetic numbers (a fatter machine, a raised budget, tolerances, --update never raises)
 echo "tier1: in-place update gate (reset/reuse vs fresh allocation per state update; scripts/fbip.py)"
 python3 scripts/fbip.py
 echo "tier1: closure gate (what main executes; the unverified set and the handler mass may only shrink; the specified share may only rise)"
@@ -108,8 +112,6 @@ lake env lean --run scripts/ClosureGate.lean --selftest
 # 2c'. The trust ledger (docs/trust-ledger.md): everything outside our control that lung runs or depends on has an entry; a new boundary with none FAILS; prints "trust ledger: N entries"
 scripts/trust-ledger-check.sh
 
-# 2d. "proved" means proved about code the binary runs: the reached-by-lung-agent column, the demotion, the wording, the bridges (offline)
-par scripts/test_ledger_reach.sh
 
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-check     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding
@@ -117,8 +119,6 @@ par scripts/test_ledger_reach.sh
 want=$(scripts/gen-aggregates.sh --suites | wc -l); listed=$(.lake/build/bin/lung-check --list | wc -l)
 [ "$want" -gt 0 ] && [ "$listed" = "$want" ] || { echo "tier1: lung-check lists $listed suites, the tree defines $want" >&2; exit 1; }
 
-# 3b. The C journal substrate against its contract (docs/trust-boundary.md): fault injection on the real journal.c, plus a negative self-test (nine mutants must be caught).
-par scripts/test_substrate.sh
 
 # 4. Scale smoke: 20,000 real agents against a mock LLM must all finish.
 .lake/build/bin/lung-sim --swarm 20000 3
@@ -140,76 +140,20 @@ fi
 chief_rc=0; depth_out=$(LUNG_ROLE=chief LUNG_DEPTH=1 LUNG_HOME="$run/home" LUNG_JOURNAL="$run/depth.journal" .lake/build/bin/lung-agent "hi" 2>&1) || chief_rc=$?
 [ "$chief_rc" -ne 0 ] && grep -qF "a chief cannot run below the top of the fleet (fleet depth >= 1): refusing" <<<"$depth_out" || { echo "tier1: the chief depth guard is missing (exit $chief_rc)" >&2; exit 1; }
 
-# 7. The call breaker: a hard machine-wide ceiling on model calls (a recursive steward once made 585+ paid calls).
-par scripts/test_breaker.sh
-# 7b. The limits: window from the environment, then the provider, then a fallback; caps derived; no max_tokens invented.
-par scripts/test_limits.sh
 
-# 8. Provider overflow is recovered from (mock model, offline).
-par scripts/test_overflow.sh
 
-# 9. Streaming (mock model, offline): a long streamed reply arrives whole; a cut-off reply is reported.
-par scripts/test_stream.sh
 
-# 10. The chief (mock model, file and gh-shim ledgers, stub members): verified path, keyed hold, refusal of a vague ask.
-par scripts/test_core.sh
-par scripts/test_core_recover.sh
-par scripts/test_core_steer.sh
-par scripts/test_core_gate.sh
-par scripts/test_core_chief.sh
-par scripts/test_host.sh
-par scripts/test_heartbeat.sh   # liveness by heartbeat (decision 0010): a killed, wedged, crashed or beat-less member is dead and never idle; ls exits non-zero; the assertion rejects blind observers
-par scripts/test_core_steward.sh
-par scripts/test_githook.sh
-par scripts/test_cli.sh
-par scripts/test_cli_golden.sh   # every command line of lung-agent byte for byte (exit, stdout, stderr, files written): the grammar is LungSpec.Cli
 
-# 11. Instructions: stacked AGENTS.md along the path tree, skills discovered along it (mock model, offline).
-par scripts/test_instructions.sh
 
-# 12. Models resolved per role in one place; drift reported (mock model, offline).
-par scripts/test_models.sh
-# 12b. One mock server plays four roles (by_model script): chief, steward, crew and judge get different scripted replies on one port (offline).
-par scripts/test_mock_models.sh
 
-# 13. Steering: a durable inbox read at the next boundary; steer_task (mock model, stub crew, offline).
-par scripts/test_steer.sh
 
-# 14. The journal head is signed; cut-back, rewritten and wrong-key journals are refused (mock model, offline).
-par scripts/test_journal_sig.sh
 
-# 15. The protected set (scripts/protected-paths.txt, read by scripts/protected-set.sh): every class fails a fixture diff, a docs-only diff passes (offline, scratch repo).
-par scripts/test_protected_set.sh
-# 16. scripts/tier2-revert.sh: opens a revert PR only when tier2 fails; dry run, re-run, conflict and off-main sha handled (local bare remote, gh shim).
-par scripts/test_tier2_revert.sh
-# 16a. scripts/tier2-watchdog.sh (CI, only when Tier 2 fails on main): reverts the failing commit (not the tip), merges the revert, one issue `fix: <sha>`, no halt (local bare remote, gh shim).
-par scripts/test_tier2_watchdog.sh
-# 16b. scripts/land: two PRs that rewrite the same baseline land one after the other with no manual step; a worsening baseline, a code conflict and a failing Tier 1 stop; a second lander waits (local bare remote, gh shim).
-par scripts/test_land.sh
-# 16c. scripts/gate-diff-improving.sh: the owner's landing rule (a gate-file diff must be purely improving) as a tool; every worsening, weakening and list/source change fails, improvements pass (scratch repo, offline).
-par scripts/test_gate_diff_improving.sh
-# 16d. AGENTS.md and docs/worker-brief.md agree with the tooling they name: every script/doc path exists (unless marked coming), every gate is mentioned (offline; negative self-test).
-par scripts/test_agents_md.sh
-# 17. scripts/deliver-pr: pushes the branch and opens one PR only with LUNG_PR_WRITE=1; off prints the command (local bare remote, gh shim).
-par scripts/test_deliver_pr.sh
-# 17b. scripts/run-tests-parallel.sh: a failing, missing or silently skipped script fails the run, scripts run concurrently in their own temp dirs (stub scripts).
-par scripts/test_run_parallel.sh
-# 18. scripts/validate_gate: a PASS needs protected-set clean, Tier 1 green on a clean checkout of the sha and the judge's PASS; each fails closed (scratch repo, stub tier1 and judge, offline).
-par scripts/test_validate_gate.sh
-# 19. scripts/chief-run, the standing queue's tick (docs/queue.md): idle => zero model calls, one ask => one chief run, a live runner excludes a second (mock model, offline).
-par scripts/test_chief_run.sh
-# 20. scripts/seed-queue: the committed seed asks (docs/queue-seed/) load into a file ledger, the binary and chief-run read them, a malformed ask is refused (offline).
-par scripts/test_seed_queue.sh
 
-# 17. scripts/task's crew seams: launcher prefix, configured binary, task ids <request>-t<n>; a mock crew commits on a branch in a scratch clone (offline).
-par scripts/test_task.sh
 
-# 17c. scripts/select-tests.sh: only the tests a diff can affect (import graph + named files; anything unmapped => all); the soundness check can fail (scratch repo, offline).
-par scripts/test_select_tests.sh
-
-# 20. The declared test scripts, in parallel; a failing, missing or silently skipped one fails Tier 1. Every scripts/test_*.sh must be declared.
-# (scripts/test_e2e_*.sh are Tier 2 acceptance runs, minutes long, run by scripts/tier2.sh: the one exemption)
-for f in scripts/test_*.sh; do case "$f" in scripts/test_e2e_*.sh) continue;; esac; case " ${tests[*]} " in *" $f "*) ;; *) echo "tier1: $f is not declared with par" >&2; exit 1;; esac; done
+# 20. The test scripts, in parallel: every scripts/test_*.sh (sorted glob, scripts/list-tests.sh; the Tier 2 acceptance runs scripts/test_e2e_*.sh are exempt; a misnamed one is an error).
+# There is no list to edit: a new test script is picked up by its name (each script's own header says what it proves). A failing, missing or silently skipped one fails Tier 1.
+list=$(scripts/list-tests.sh); scripts/list-tests.sh --since "$(git merge-base HEAD origin/main)"   # no test script that main runs may disappear: the same scripts run, plus any added
+mapfile -t tests <<<"$list"   # (a failing list-tests, e.g. a misnamed test script, fails Tier 1 here)
 # LUNG_SELECT=1 (default off): run only T(sub), the tests the diff against origin/main (LUNG_SELECT_BASE) can affect, plus the selector's own self-test (always); the gates
 # above never skip. The soundness check (--check) re-derives the dependencies from the tree and fails if the committed map selected less than the tree says is affected;
 # anything unmapped selects all. Not `mapfile < <(...)`: that would hide a failed check.
@@ -218,6 +162,7 @@ if [ "${LUNG_SELECT:-0}" = 1 ]; then
   tests=(scripts/test_select_tests.sh); for t in $picked; do case "$t" in scripts/test_select_tests.sh) ;; *) tests+=("$t");; esac; done
   echo "tier1: LUNG_SELECT=1: ${#tests[@]} of $all test scripts run (the rest cannot be affected by this diff)"
 fi
-scripts/run-tests-parallel.sh "${tests[@]}"
+pt=(); st=(); for t in "${tests[@]}"; do case " ${serial[*]} " in *" $t "*) st+=("$t");; *) pt+=("$t");; esac; done
+scripts/run-tests-parallel.sh "${pt[@]}" ${st[@]:+--serial "${st[@]}"}
 
 echo "tier1: ok"

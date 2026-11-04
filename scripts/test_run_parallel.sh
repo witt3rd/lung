@@ -52,4 +52,16 @@ grep -q 'FAIL .*bad.sh: exit 3' "$T/out" && ! grep -q FLAKY "$T/out" || fail "a 
 # 5. a script listed twice and an empty list are refused
 if "$run" "$T/ok1.sh" "$T/ok1.sh" >/dev/null 2>&1; then fail "a duplicate was accepted"; fi
 if "$run" >/dev/null 2>&1; then fail "an empty list passed"; fi
+# 6. the SERIAL group (after --serial): runs one at a time AFTER the parallel batch. sa and sb rendezvous like pa and pb, so they can only pass alongside each other: in the serial group they must FAIL;
+# `slowp` (parallel) finishes by touching pdone, and `after` (serial) fails unless pdone is already there; a serial script that fails and then passes alone is FLAKY, a failing one a plain FAIL
+rm -f "$T/pa" "$T/pb"; mk slowp 'sleep 1; touch "$RDV/pdone"'; mk after '[ -e "$RDV/pdone" ] || { echo "the serial script ran before the parallel batch finished" >&2; exit 7; }'
+"$run" "$T/ok1.sh" "$T/slowp.sh" --serial "$T/after.sh" > "$T/out" 2>&1 || fail "a serial script did not run after the parallel batch: $(cat "$T/out")"
+grep -q 'ok   .*after.sh' "$T/out" && grep -q '3 scripts passed' "$T/out" || fail "the serial script is not reported: $(cat "$T/out")"
+rm -f "$T/pa" "$T/pb"; if RDV_TRIES=10 "$run" --serial "$T/pa.sh" "$T/pb.sh" > "$T/out" 2>&1; then fail "two serial scripts ran alongside each other"; fi
+grep -q 'no rendezvous' "$T/out" || fail "the serial rendezvous failure is not reported: $(cat "$T/out")"
+rm -f "$FLAKE_MARK"; if "$run" "$T/ok1.sh" --serial "$T/flaky.sh" > "$T/out" 2>&1; then fail "a serial script that failed once and passed on the re-run made the run pass"; fi
+grep -q 'FLAKY .*flaky.sh' "$T/out" && grep -q 'FAILED (flaky: .*flaky.sh)' "$T/out" || fail "a flaky serial script is not named FLAKY: $(cat "$T/out")"
+if "$run" "$T/ok1.sh" --serial "$T/bad.sh" > "$T/out" 2>&1; then fail "a failing serial script passed"; fi
+grep -q 'FAIL .*bad.sh: exit 3' "$T/out" || fail "a failing serial script is not reported: $(cat "$T/out")"
+if "$run" --serial "$T/ok1.sh" "$T/ok1.sh" >/dev/null 2>&1; then fail "a duplicate in the serial group was accepted"; fi
 echo "run-tests-parallel: parallel, isolated, and fails on a failing, flaky, missing or silently skipped script: ok"

@@ -3,12 +3,12 @@
 # --match-head-commit names the pushed head), with a stand-in Tier 1 ("fails when BAD exists") and a stand-in regenerator (rewrites base.txt from the
 # measured m1/m2, exit 3 when a measure is above its recorded baseline):
 #  two PRs that both rewrite the same baseline lines land one after the other with ZERO manual steps; a worsening baseline stops; a code conflict
-#  stops and names the file; a failing Tier 1 stops; a second concurrent lander waits on the mutex; nothing but a merge ever moves main.
+#  stops and names the file; a failing Tier 1 stops; land-time checks stop a bad title, no Task-ID, "Agent-Run: none recorded", >150 production lines without Diff-Budget (a waiver or generated/docs lines pass; trailers reach the squash message); a second concurrent lander waits on the mutex; nothing but a merge ever moves main.
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
-land=$(pwd)/scripts/land
+land=$(pwd)/scripts/land; check=$(pwd)/.lake/build/bin/lung-check
 fail() { echo "tier1: land: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 git init -q --bare -b main "$T/remote.git"
@@ -26,11 +26,12 @@ branch_of() { awk -v n="$1" '$1==n{print $2}' $T/prs; }
 stale() { [ "$(cat $T/neversync 2>/dev/null)" = "$1" ] || [ "$(cat $T/stale_n 2>/dev/null || echo 0)" -gt 0 ]; }   # GitHub still shows the old head of PR $1
 case "$1 $2" in
   "pr view") case "$*" in
-     *headRefOid*) if [ "$(cat $T/neversync 2>/dev/null)" = "$3" ]; then echo stale0000000000000000000000000000000000000
+     *headRefOid*) [ ! -e $T/slowhead ] || sleep 1.2; if [ "$(cat $T/neversync 2>/dev/null)" = "$3" ]; then echo stale0000000000000000000000000000000000000
        elif [ "$(cat $T/stale_n 2>/dev/null || echo 0)" -gt 0 ]; then echo $(( $(cat $T/stale_n) - 1 )) > $T/stale_n; echo stale0000000000000000000000000000000000000
        else g rev-parse "refs/heads/$(branch_of "$3")"; fi;;
-     *"--json body"*) echo "the original body";;
-     *) row=$(awk -v a="$3" '$1==a||$2==a' $T/prs | sed -n 1p); [ -n "$row" ] || exit 1; set -- $row; printf '%s\t%s\tmain\tOPEN\t%s\n' "$1" "$2" "$(cat $T/title.$1 2>/dev/null || echo "feat: x")";; esac;;
+     *"--json title"*) f=$T/title.$3; [ -e "$f" ] && cat "$f" || echo "feat(test): pr $3";;
+     *"--json body"*) f=$T/body.$3; [ -e "$f" ] && cat "$f" || printf 'Task-ID: t%s\nAgent-Run: journal-%s\n' "$3" "$3";;
+     *) row=$(awk -v a="$3" '$1==a||$2==a' $T/prs | sed -n 1p); [ -n "$row" ] || exit 1; set -- $row; printf '%s\t%s\tmain\tOPEN\t%s\n' "$1" "$2" "$(cat $T/title.$1 2>/dev/null || echo "feat(test): pr $1")";; esac;;
   "pr close") echo "$3" >> $T/closed;;
   "pr create") [ ! -e $T/nocreate ] || { echo "gh: create refused" >&2; exit 1; }
      head=; for a in "$@"; do [ "$prev" = --head ] && head=$a; prev=$a; done
@@ -38,7 +39,8 @@ case "$1 $2" in
   "variable get") [ "$3" = LUNG_WATCHDOG ] && [ -s $T/watchdog ] && cat $T/watchdog || { echo "gh: HTTP 404: Not Found" >&2; exit 1; };;   # the repo variable: $T/watchdog (absent: unset)
   "run list") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *"--status completed"*) cat $T/run 2>/dev/null || true;; *) cat $T/latest 2>/dev/null || cat $T/run 2>/dev/null || true;; esac;;   # (no --status: main's latest push run of ANY state, $T/latest when set)   # main's latest COMPLETED push run: id<TAB>sha<TAB>title (the call must say --status completed)
   "run view") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *--log-failed*) cat $T/faillog 2>/dev/null || true;; *) id=$3; if [ -s "$T/seq.$id" ]; then l=$(head -1 "$T/seq.$id"); printf 'tier1\t%s\ntier2\t\n' "$l"; sed -i 1d "$T/seq.$id"; elif [ -e "$T/jobs.$id" ]; then cat "$T/jobs.$id"; else cat $T/jobs 2>/dev/null || true; fi;; esac;;   # its jobs (--log-failed: the failed log): name<TAB>conclusion (empty: not finished)
-  "pr merge") sha=; for a in "$@"; do [ "$prev" = --match-head-commit ] && sha=$a; prev=$a; done
+  "variable list") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; cat $T/var 2>/dev/null || true;;   # the repo variable LUNG_LANDER's value
+    "pr merge") sha=; for a in "$@"; do [ "$prev" = --match-head-commit ] && sha=$a; [ "$prev" = --subject ] && printf '%s' "$a" > $T/merge.$3.subject; [ "$prev" = --body ] && printf '%s' "$a" > $T/merge.$3.body; prev=$a; done
      head=$(g rev-parse "refs/heads/$(branch_of "$3")")
      stale "$3" && { echo "Head branch was modified (the PR still shows its old head)" >&2; exit 1; }
      [ "$head" = "$sha" ] || { echo "head moved" >&2; exit 1; }; g merge-base --is-ancestor main "$sha" || { echo "not up to date" >&2; exit 1; }; g update-ref refs/heads/main "$sha";;
@@ -48,10 +50,11 @@ printf '#!/bin/sh\necho "$1" >> "%s/sleeps"\n' "$T" > "$T/sleep"; chmod +x "$T/s
 export RED_SLEEP="$T/sleep" RED_TIER1_WAIT=0 RED_TIER1_POLL=10   # red-check's wait for an unfinished Tier 1 of main: none here, a recording sleep shim where a test sets RED_TIER1_WAIT
 chmod +x "$T/gh"
 echo on > "$T/watchdog"   # the revert watchdog is ON for the freeze tests below (red-check: the Tier 2 freeze exists only while LUNG_WATCHDOG=on); the watchdog-off tests remove it
-export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh" GEN_CMD=true
+export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "ok   scripts/stub.sh (0 s)" && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "footprint gate: m1 512 B/agent, m2 126 B/turn" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh" GEN_CMD=true
+printf "# header\ntest_x.sh me 2099-01-01 #1\ntest_y.sh me 2000-01-01 #2\n" > "$T/kf.txt"; export KNOWN_FLAKY="$T/kf.txt"   # the known-flaky list (2 entries, 1 expired): its size is in every landing line
 commit() { git add -A; git commit -qm "$1"; }
 printf '10\n' > m1; printf '10\n' > m2; printf '10\n' > m3; printf 'm1 10\nm2 10\nm3 10\n' > base.txt; printf 'line1\nline2\nline3\n' > code.txt
-printf '# generated\nbase.txt\n' > scripts_generated.txt; mkdir -p scripts; mv scripts_generated.txt scripts/generated-paths.txt; printf 'handler_mass 9\nhandler_mass_target 5\n' > scripts/closure-baseline.txt
+printf '# generated\nbase.txt\nimpl/gen.txt\n' > scripts_generated.txt; mkdir -p scripts; mv scripts_generated.txt scripts/generated-paths.txt; printf 'handler_mass 9\nhandler_mass_target 5\n' > scripts/closure-baseline.txt
 commit base; git push -q origin HEAD:main; base0=$(git rev-parse HEAD)
 branch() { git checkout -q -b "$1" origin/main; }
 push() { git push -q origin "$1"; git checkout -q main 2>/dev/null || git checkout -q --detach origin/main; }
@@ -71,8 +74,21 @@ branch l; echo l > l.txt; commit l; push l
 branch m; echo m > m.txt; commit m; push m
 branch n; echo n > n.txt; commit n; push n
 printf '1 a\n2 b\n3 c\n4 d\n5 e\n6 f\n7 g\n8 h\n9 i\n10 j\n11 k\n12 l\n13 m\n14 n\n' > "$T/prs"; echo "fix(ci): repair main" > "$T/title.11"; echo "revert: tier2 fails on abc (feat: bad)" > "$T/title.14"
+# land-time checks (squash message and the 150-line budget): ck1 bad title; ck2 no Task-ID; ck3 "Agent-Run: none recorded"; ck4 160 production lines, no waiver; ck5 the same with a
+# Diff-Budget trailer (trailers must reach the squash message); ck6 200 lines in a generated file under impl/ and 160 under docs/ (neither counts)
+seqf() { seq 1 "$1" | sed "s/^/$2/"; }
+branch ck1; echo o > o.txt; commit ck1; push ck1
+branch ck2; echo p > p.txt; commit ck2; push ck2
+branch ck3; echo q > q.txt; commit ck3; push ck3
+branch ck4; mkdir -p impl; seqf 160 r > impl/ck4.lean; commit ck4; push ck4
+branch ck5; mkdir -p impl; seqf 160 s > impl/ck5.lean; commit ck5; push ck5
+branch ck6; mkdir -p impl; seqf 200 t > impl/gen.txt; seqf 160 t > docs.md; commit ck6; push ck6
+printf '60 ck1\n61 ck2\n62 ck3\n63 ck4\n64 ck5\n65 ck6\n' >> "$T/prs"
+printf 'update stuff\n' > "$T/title.60"; printf 'Agent-Run: j\n' > "$T/body.61"; printf 'Task-ID: t32\nAgent-Run: none recorded\n' > "$T/body.62"
+printf 'Task-ID: t34\nAgent-Run: journal-64\nDiff-Budget: split into l1 and l2 next; one parser, 160 lines of table\nFeature-Flag: LUNG_X\n' > "$T/body.64"
 # main moves under d: a code conflict that is not generated
 git checkout -q -b mv origin/main; sed -i 2s/line2/theirs/ code.txt; commit mv; git push -q origin mv:main; git checkout -q --detach origin/main; git push -q origin :mv 2>/dev/null || true
+export LAND_LOG="$T/land.decisions.jsonl"
 run() { "$land" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
 # the machine-readable last line: JSON with pr, sha, tier1_seconds, handler_mass, specified_share, result; jf KEY prints its value (None for null)
 jf() { python3 -c 'import json,sys; print(json.loads(sys.stdin.read().splitlines()[-1])[sys.argv[1]])' "$1" < "$T/out"; }
@@ -81,8 +97,11 @@ showf() { git --git-dir="$T/remote.git" show "main:$1"; }
 # a lands: a code-clean PR (a conflicts with nothing; main moved only in code.txt)
 run 1; [ "$rc" = 0 ] && grep -q "merged" "$T/out" && grep -q "protected set" "$T/out" && grep -q "tier1 [0-9]*s" "$T/out" || fail "a did not land: $(cat "$T/out")"
 [ "$(jf pr)" = 1 ] && [ "$(jf result)" = landed ] && [ "$(jf sha)" = "$(main)" ] && [ "$(jf handler_mass)" = 9 ] && [ "$(jf specified_share)" = 25.28 ] && [[ "$(jf tier1_seconds)" =~ ^[0-9]+$ ]] || fail "a: the last line is not the landing JSON: $(tail -1 "$T/out")"
-grep -q "spec 4 | .* | total 14 | .*specified share 25.28% (floor 25.00%) trust ledger: 23 entries merged" "$T/out" || fail "a: the summary line lacks the specified share Tier 1 printed: $(cat "$T/out")"
+grep -q "spec 4 | .* | total 14 | .*specified share 25.28% (floor 25.00%) footprint m1 512 B/agent, m2 126 B/turn trust ledger: 23 entries merged" "$T/out" || fail "a: the summary line lacks the specified share Tier 1 printed: $(cat "$T/out")"
+grep -q "entries merged; known-flaky list: 2 entries (1 expired)\$" "$T/out" || fail "a: the landing line lacks the known-flaky list size: $(cat "$T/out")"
 [ "$(showf base.txt)" = "$(printf 'm1 8\nm2 10\nm3 10')" ] || fail "a: baseline wrong: $(showf base.txt)"
+# the squash commit names the certificate the lander issued after its own Tier 1: Base-Certificate: <sha256 of the file under .git/certificates>
+bc=$(grep -o 'Base-Certificate: [0-9a-f]\{64\}' "$T/gh.calls" | sed -n 1p | cut -d' ' -f2 || true); [ -n "$bc" ] && sha256sum .git/certificates/*.json | grep "^$bc " >/dev/null || fail "a: no Base-Certificate trailer naming a certificate on disk: $(cat "$T/gh.calls")"
 # b rewrites the same lines: lands next with zero manual steps, the baseline is main's improved by b's measure
 run b; [ "$rc" = 0 ] && grep -q "took main's and regenerating" "$T/out" || fail "b (same baseline) did not land by itself: $(cat "$T/out")"
 [ "$(showf base.txt)" = "$(printf 'm1 8\nm2 7\nm3 10')" ] && [ "$(showf m1)" = 8 ] && [ "$(showf m2)" = 7 ] || fail "b: baseline not the merge of both: $(showf base.txt)"
@@ -94,6 +113,15 @@ run 4; [ "$rc" = 11 ] && [ "$(jf result)" = conflict ] && grep -q "not generated
 [ -z "$(git -C "$T/work/.git/lung-land/wt" status --porcelain)" ] || fail "the lander worktree is left dirty"
 # g fails Tier 1: stops, nothing merged
 run 7; [ "$rc" = 13 ] && [ "$(jf result)" = tier1 ] && grep -q "Tier 1 fails" "$T/out" && [ "$(main)" = "$m0" ] || fail "a failing Tier 1 was not stopped: $(cat "$T/out")"
+# land-time checks: each stops with its own message, main untouched, nothing merged
+m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls")
+for c in "60 Conventional" "61 Task-ID" "62 none recorded" "63 150"; do run ${c%% *}; [ "$rc" = 1 ] && grep -q "${c#* }" "$T/out" && [ "$(main)" = "$m0" ] || fail "land-time check '$c' did not stop: $(cat "$T/out")"; done
+grep -q "160 production lines" "$T/out" || fail "the budget check did not print the number: $(cat "$T/out")"
+[ "$(grep -c 'pr merge' "$T/gh.calls")" = "$n" ] || fail "a land-time check failed but a merge was attempted"
+run 64; [ "$rc" = 0 ] || fail "s (over budget WITH a Diff-Budget waiver) did not land: $(cat "$T/out")"
+grep -q "160 production lines" "$T/out" && [ "$(cat "$T/merge.64.subject")" = "feat(test): pr 64 (#64)" ] || fail "s: no budget line or wrong squash subject: $(cat "$T/out")"
+for k in "Task-ID: t34" "Agent-Run: journal-64" "Diff-Budget: split into l1" "Feature-Flag: LUNG_X"; do grep -qF "$k" "$T/merge.64.body" || fail "s: trailer '$k' not carried into the squash message: $(cat "$T/merge.64.body")"; done
+run 65; [ "$rc" = 0 ] || fail "t (generated and docs lines only) was held to the budget: $(cat "$T/out")"
 # a second concurrent lander waits on the mutex: the two Tier 1 runs never overlap, both land
 # (the first Tier 1 holds until released, so the second lander meets the mutex held: no clock decides who is first or who waits)
 rm -f "$T/ser.log" "$T/release"; export TIER1_CMD="echo s >> $T/ser.log; for _ in \$(seq 1200); do [ -e $T/release ] && break; sleep 0.05; done; echo e >> $T/ser.log"
@@ -146,7 +174,7 @@ echo "land: a red Tier 1 on main stops a normal PR (at the start and again befor
 rcheck=$(dirname "$land")/red-check; fz2=$T/rc.freeze; rm -f "$fz" "$fz2"
 rc_() { RED_FREEZE=$fz2 "$rcheck" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
 jobs success success; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: a green main was not fine ($rc): $(cat "$T/out")"
-grep -q -- 'run list .*--status completed' "$T/gh.calls" && grep -q -- '--event push' "$T/gh.calls" || fail "red-check did not ask for the latest completed push run: $(grep 'run list' "$T/gh.calls" | tail -1)"
+grep -q -- 'run list .*--workflow ci.yml .*--status completed' "$T/gh.calls" && grep -q 'workflow_dispatch' "$T/gh.calls" || fail "red-check did not ask for the latest completed push-or-dispatch run of ci.yml (the active Action's merge triggers no push run): $(grep 'run list' "$T/gh.calls" | tail -1)"
 jobs failure skipped; rc_; [ "$rc" = 10 ] && grep -q "Tier 1 of its latest push failed" "$T/out" && [ ! -e "$fz2" ] || fail "red-check: a red Tier 1 was not 10 ($rc): $(cat "$T/out")"
 jobs failure skipped; rc_ --title "fix(ci): repair main"; [ "$rc" = 0 ] && grep -q "is the fix" "$T/out" || fail "red-check: a fix title did not pass a red main ($rc): $(cat "$T/out")"
 jobs timed_out skipped; rc_ --title "revert: x"; [ "$rc" = 0 ] || fail "red-check: a revert title did not pass a timed-out Tier 1 ($rc)"
@@ -202,14 +230,17 @@ echo "red-check: one definition of red: green and in-progress pass, a red Tier 1
 branch_old() { git checkout -q -b "$1" "$base0"; }
 for x in o p q r s t u; do branch_old $x; echo $x > $x.txt; commit $x; push $x; done
 printf '15 o\n16 p\n17 q\n18 r\n19 s\n20 t\n21 u\n' >> "$T/prs"; jobs success success; rm -f "$fz"
-export LAND_SYNC_INTERVAL=0.1 LAND_SYNC_TIMEOUT=2
-echo 2 > "$T/stale_n"; : > "$T/gh.calls"; run 15
+# NO CLOCK DECIDES an outcome here (the flake of main's push 8252118: under the runner's load two slow polls used up a 2 s timeout and the lander recreated a PR that was about to sync):
+# a generous timeout where the head must sync (the shim also slows every head poll, so a poll that costs a second still lands: a clock-bound lander fails this), and TIMEOUT=0 where it must
+# never sync (the first stale poll gives up at once, however fast or slow the box).
+export LAND_SYNC_INTERVAL=0.1 LAND_SYNC_TIMEOUT=120
+touch "$T/slowhead"; echo 2 > "$T/stale_n"; : > "$T/gh.calls"; run 15; rm -f "$T/slowhead"
 [ "$rc" = 0 ] && [ "$(showf o.txt)" = o ] && [ ! -s "$T/stale_n" -o "$(cat "$T/stale_n")" = 0 ] && [ "$(grep -c 'headRefOid' "$T/gh.calls")" -ge 3 ] && ! grep -q 'pr close\|pr create' "$T/gh.calls" || fail "a stale PR head that then synced did not land (after polling, no recreate): $(cat "$T/out"); $(cat "$T/gh.calls")"
 [ "$(grep -n 'headRefOid' "$T/gh.calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n 'pr merge' "$T/gh.calls" | cut -d: -f1)" ] || fail "o: the merge was not after the head sync"
-echo 16 > "$T/neversync"; : > "$T/gh.calls"; run 16
+echo 16 > "$T/neversync"; : > "$T/gh.calls"; LAND_SYNC_TIMEOUT=0 run 16
 [ "$rc" = 0 ] && [ "$(showf p.txt)" = p ] && grep -q "^pr close 16" "$T/gh.calls" && grep -q "^pr create .*--head p" "$T/gh.calls" && grep -q "^pr merge 100 " "$T/gh.calls" && grep -q "recreat" "$T/out" && [ "$(jf pr)" = 100 ] && [ "$(jf result)" = landed ] || fail "a PR head that never synced was not closed, recreated and landed: $(cat "$T/out"); $(cat "$T/gh.calls")"
 grep -q "never synced\|did not sync" "$T/out" || fail "p: no plain message about the head that never synced: $(cat "$T/out")"
-echo 17 > "$T/neversync"; touch "$T/nocreate"; m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); run 17
+echo 17 > "$T/neversync"; touch "$T/nocreate"; m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); LAND_SYNC_TIMEOUT=0 run 17
 [ "$rc" = 1 ] && [ "$(main)" = "$m0" ] && [ "$(grep -c 'pr merge' "$T/gh.calls")" = "$n" ] && grep -q "could not recreate" "$T/out" || fail "a failed recreate did not stop without merging: $(cat "$T/out")"
 rm -f "$T/neversync" "$T/nocreate"
 echo "land: after the push it waits for GitHub's PR head to be the pushed sha (stale then synced lands, merge after the poll); a head that never syncs is closed and recreated from the branch and lands; a failed recreate stops: ok"
@@ -223,3 +254,83 @@ touch "$T/release"; wait $p19 || fail "the holder did not land: $(cat "$T/o19")"
 export TIER1_CMD='test ! -e BAD && echo "trust ledger: 23 entries (stub)"'; LAND_NONINTERACTIVE=1 run 20; [ "$rc" = 0 ] && [ "$(showf t.txt)" = t ] || fail "the lander that was busy did not land on the next call: $(cat "$T/out")"
 run 99; [ "$rc" = 2 ] && [ "$(jf result)" = error ] || fail "an unknown PR was not exit 2 with a JSON last line ($rc): $(cat "$T/out")"
 echo "land: the engine contract: exit 0 landed, 10 blocked-red, 11 conflict, 12 gate-diff, 13 tier1, 14 held, 15 busy (LAND_NONINTERACTIVE gives up on the mutex), 2 bad input; the last line is JSON (pr, sha, tier1_seconds, handler_mass, specified_share, result): ok"
+# a freeze healed by a revert (no fix lands): the next lander sees main green again; the log says red, then reverted
+git fetch -q origin; git checkout -q --detach origin/main; branch v; echo v > v.txt; commit v; push v; printf '22 v\n' >> "$T/prs"
+jobs success failure; : > "$T/faillog"; run 22; [ "$rc" = 14 ] && grep -q "main is frozen" "$T/out" || fail "a freeze did not stop PR 22: $(cat "$T/out")"
+jobs success success; run 22; [ "$rc" = 0 ] && [ "$(showf v.txt)" = v ] || fail "PR 22 did not land once the freeze was healed: $(cat "$T/out")"
+# the conformance: the decisions the real script logged (every scenario above) are the spec's (LungSpec.Lander.step); a mutated log is not
+[ -x "$check" ] || fail "lung-check is not built"
+"$check" --replay-land "$LAND_LOG" >"$T/replay" 2>&1 || fail "the real log does not conform to the spec: $(cat "$T/replay")"
+for k in refuse:frozen refuse:busy refuse:tier1Failed '"event":"main_ci"' '"event":"revert_done"' '"fix":true'; do grep -qF "$k" "$LAND_LOG" || fail "the log lacks a decision class ($k): $(cat "$LAND_LOG")"; done
+mut() { sed "$1" "$LAND_LOG" > "$T/mutated"; if "$check" --replay-land "$T/mutated" >/dev/null 2>&1; then fail "a mutated log was accepted ($2)"; fi; }
+mut 's/"action":"refuse:frozen"/"action":"acquire"/' "a frozen refusal turned into a grant"
+mut 's/"action":"refuse:tier1Failed"/"action":"land"/' "a failed Tier 1 turned into a landing"
+mut 's/"action":"refuse:busy"/"action":"acquire"/' "a busy refusal turned into a second writer"
+mut '/"event":"main_ci"/d' "the red verdicts deleted: a refusal with no cause"
+mut '0,/"event":"tier1","id":"1"/{/"event":"tier1","id":"1"/d}' "a landing with its verdict deleted"
+echo "land: the real script's decision log replays through LungSpec.Lander.step ($(wc -l < "$LAND_LOG") lines: busy, tier1 failure, red main, freeze, fix, revert), five mutated logs are rejected: ok"
+
+# --- base certificates and the delta evaluator (scripts/certify.py): a PR whose head carries a certificate lands WITHOUT Tier 1 when main has not moved, or moved only
+# in Lean modules on no import path of the submission's; the stand-in Tier 1 now FAILS (and records that it ran), so landing without it proves it did not run.
+certify=$(cd "$(dirname "$land")" && pwd)/certify.py; printf 'ok   scripts/stub.sh (0 s)\n' > "$T/suitelog"
+export TIER1_CMD="touch $T/t1ran; exit 9"
+cert() { git fetch -q origin; python3 "$certify" emit --log "$T/suitelog" --seconds 1 --id "$1" >/dev/null 2>&1; }   # on the checked-out branch
+mvmain() { git fetch -q origin; git checkout -q -b mv2 origin/main; "$@"; commit mv2; git push -q origin mv2:main; git checkout -q --detach origin/main; git branch -q -D mv2; git fetch -q origin; }
+mkdir -p impl/Lung; git checkout -q --detach origin/main
+mvmain sh -c 'printf "p1\np2\np3\n" > impl/Lung/P.lean; printf "import Lung.R\n" > impl/Lung/Q.lean; echo r > impl/Lung/R.lean; echo s > impl/Lung/S.lean'
+certbranch() { branch "$1"; sh -c "$2"; commit "$1"; cert "$3"; push "$1"; }
+certbranch ch 'echo 1 > impl/Lung/H.lean' pr41
+certbranch ci 'echo 1 > impl/Lung/I.lean' pr42; hi=$(git rev-parse refs/remotes/origin/ci); fi=.git/certificates/$hi.json; jq '.diff_hash=("0"*64)' "$fi" > "$T/t" && mv "$T/t" "$fi"
+certbranch cj 'echo 1 > impl/Lung/J.lean' pr43; hj=$(git rev-parse refs/remotes/origin/cj); fj=.git/certificates/$hj.json; jq --arg b "$(git rev-parse refs/remotes/origin/g)" '.base_sha=$b' "$fj" > "$T/t" && mv "$T/t" "$fj"
+printf "41 ch\n42 ci\n43 cj\n44 ck\n45 cl\n46 cm\n" >> "$T/prs"
+m0=$(main); run 42; [ "$rc" = 1 ] && grep -q "tampered" "$T/out" && [ "$(main)" = "$m0" ] && [ ! -e "$T/t1ran" ] || fail "a tampered certificate (diff_hash) was not refused: $(cat "$T/out")"
+run 43; [ "$rc" = 1 ] && grep -q "another base" "$T/out" && [ "$(main)" = "$m0" ] && [ ! -e "$T/t1ran" ] || fail "a certificate for another base was not refused: $(cat "$T/out")"
+# 8: main has not moved since the base: lands, Tier 1 never ran, the trailer names the certificate
+run 41; [ "$rc" = 0 ] && grep -q "delta empty: certificate valid" "$T/out" && grep -q "merged" "$T/out" && [ ! -e "$T/t1ran" ] && [ "$(showf impl/Lung/H.lean)" = 1 ] || fail "an empty delta did not land without Tier 1: $(cat "$T/out")"
+h8=$(sha256sum .git/certificates/$(git rev-parse refs/remotes/origin/ch).json | cut -d' ' -f1); grep -q "pr merge.*Base-Certificate: $h8" "$T/gh.calls" || fail "the squash commit lacks Base-Certificate: $h8"
+# k edits P.lean, l edits Q.lean (imports R), m edits S.lean (alone); then main moves: P.lean (other lines) and R.lean
+certbranch ck 'sed -i 3s/p3/k3/ impl/Lung/P.lean' pr44; certbranch cl 'echo l >> impl/Lung/Q.lean' pr45; certbranch cm 'echo m >> impl/Lung/S.lean' pr46
+mvmain sh -c 'sed -i 1s/p1/mv1/ impl/Lung/P.lean; echo r2 >> impl/Lung/R.lean'; m1=$(main)
+run 44; [ "$rc" = 13 ] && grep -q "overlap" "$T/out" && grep -q "Tier 1 fails" "$T/out" && [ -e "$T/t1ran" ] && [ "$(main)" = "$m1" ] || fail "a stale certificate whose delta overlaps (same file) was fast-forwarded: $(cat "$T/out")"
+rm -f "$T/t1ran"; run 45; [ "$rc" = 13 ] && grep -q "overlap" "$T/out" && [ -e "$T/t1ran" ] && [ "$(main)" = "$m1" ] || fail "a stale certificate whose delta overlaps (import path) was fast-forwarded: $(cat "$T/out")"
+rm -f "$T/t1ran"; run 46; [ "$rc" = 0 ] && grep -q "delta empty: certificate valid" "$T/out" && [ ! -e "$T/t1ran" ] && [ "$(showf impl/Lung/S.lean)" = "$(printf 's\nm')" ] || fail "a stale certificate with a disjoint delta did not land without Tier 1: $(cat "$T/out")"
+echo "land: a certified PR lands without Tier 1 when the delta is empty or disjoint (the trailer names the certificate); a tampered certificate, another base and an overlapping delta (same file, import path) are refused or run the full Tier 1"
+# HOLD (PRs 71-73; the red-main state is reset first):
+jobs success success; rm -f "$fz"
+# HOLD: a hold set mid-landing (from Tier 1) stops the merge; a release lets it land; another PR's hold does not stop this one; a global hold stops all
+branch h1; echo h1 > h1.txt; commit h1; push h1; branch h2; echo h2 > h2.txt; commit h2; push h2; branch h3; echo h3 > h3.txt; commit h3; push h3
+printf '71 h1\n72 h2\n73 h3\n' >> "$T/prs"; hold="$T/work/.git/lung-land-hold"
+export TIER1_CMD="$land --hold 71 'steer: stop' >/dev/null"
+m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); run 71
+[ "$rc" = 1 ] && grep -q "HOLD in force.*steer: stop" "$T/out" && [ "$(main)" = "$m0" ] && [ "$(grep -c 'pr merge' "$T/gh.calls")" = "$n" ] || fail "a hold set mid-landing did not stop the merge: $(cat "$T/out")"
+export TIER1_CMD=true; run 71; [ "$rc" = 1 ] && grep -q "HOLD in force" "$T/out" || fail "a held PR was not stopped at the start: $(cat "$T/out")"
+"$land" --release 71 >/dev/null; run 71; [ "$rc" = 0 ] && [ "$(showf h1.txt)" = h1 ] || fail "a released PR did not land: $(cat "$T/out")"
+"$land" --hold 99 "other" >/dev/null; run 72; [ "$rc" = 0 ] && [ "$(showf h2.txt)" = h2 ] || fail "a hold for another PR stopped this one: $(cat "$T/out")"
+"$land" --release 99 >/dev/null; "$land" --hold "all stop" >/dev/null; m0=$(main); run 73
+[ "$rc" = 1 ] && grep -q "all stop" "$T/out" && [ "$(main)" = "$m0" ] || fail "a global hold did not stop: $(cat "$T/out")"
+"$land" --release >/dev/null; [ ! -e "$hold" ] || fail "release left the marker"; run 73; [ "$rc" = 0 ] || fail "land after global release: $(cat "$T/out")"
+echo "land: a hold (even set mid-landing) stops the merge; a release lets it land; another PR's hold is ignored; a global hold stops all: ok"
+# The Action lander's switch (docs/ci/README.md): while the repo variable LUNG_LANDER is `action`, an interactive scripts/land refuses (exit 1, nothing merged) unless --fallback; the Action's own call
+# (LAND_NONINTERACTIVE=1) is the lander; the env var overrides the variable; an unreadable variable counts as observe. LAND_EXPECT_HEAD pins the head the Action evaluated.
+# --dry-run (observe mode) runs everything up to the merge and exits: 0 + result would-land is the decision to land, any other exit is the decision to stop; it pushes nothing, merges nothing, and the switch never refuses it.
+git fetch -q origin; jobs success success; export TIER1_CMD='test ! -e BAD && echo "trust ledger: 23 entries (stub)"'
+for x in sa sb sc sd se sf sg; do branch $x; echo $x > $x.txt; commit $x; push $x; done; branch sbad; touch BAD; commit sbad; push sbad
+printf '80 sa\n81 sb\n82 sc\n83 sd\n84 se\n85 sf\n86 sg\n87 sbad\n' >> "$T/prs"; echo action > "$T/var"; m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls")
+run 80; [ "$rc" = 1 ] && grep -q "LUNG_LANDER is action" "$T/out" && grep -q -- "--fallback 80" "$T/out" && nomerge || fail "an interactive lander ran while the Action lander is active: $(cat "$T/out")"
+run --fallback 80; [ "$rc" = 0 ] && grep -q "FALLBACK" "$T/out" && [ "$(showf sa.txt)" = sa ] || fail "--fallback did not land while the switch is action: $(cat "$T/out")"
+LAND_NONINTERACTIVE=1 run 81; [ "$rc" = 0 ] && [ "$(showf sb.txt)" = sb ] || fail "the Action's own call (LAND_NONINTERACTIVE=1) was refused: $(cat "$T/out")"
+echo observe > "$T/var"; run 82; [ "$rc" = 0 ] && [ "$(showf sc.txt)" = sc ] || fail "a variable that is not action refused the interactive lander: $(cat "$T/out")"
+m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); LUNG_LANDER=action run 83; [ "$rc" = 1 ] && grep -q "LUNG_LANDER is action" "$T/out" && nomerge || fail "the env var did not override the variable: $(cat "$T/out")"
+echo action > "$T/var"; LUNG_LANDER=observe run 83; [ "$rc" = 0 ] && [ "$(showf sd.txt)" = sd ] || fail "LUNG_LANDER=observe in the env did not override an action variable: $(cat "$T/out")"
+touch "$T/ghdown"; rm -f "$T/run" "$T/jobs"; run 84; grep -q "cannot read the LUNG_LANDER switch" "$T/out" || fail "an unreadable switch was silent: $(cat "$T/out")"; rm -f "$T/ghdown"; printf '77\tabc123def\tfeat: x\n' > "$T/run"; jobs success success
+echo action > "$T/var"; m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); se0=$(git ls-remote origin refs/heads/se | cut -f1)
+LAND_NONINTERACTIVE=1 run --dry-run 84; [ "$rc" = 0 ] && [ "$(jf result)" = would-land ] && grep -q "dry run: would land" "$T/out" && nomerge && [ "$(git ls-remote origin refs/heads/se | cut -f1)" = "$se0" ] || fail "--dry-run did not decide would-land, or did something: $(cat "$T/out")"
+run --dry-run 84; [ "$rc" = 0 ] && [ "$(jf result)" = would-land ] || fail "the switch refused a --dry-run: $(cat "$T/out")"
+run --dry-run 87; [ "$rc" = 13 ] && [ "$(jf result)" = tier1 ] && nomerge || fail "--dry-run did not decide stop (exit 13, tier1) for a failing Tier 1: $rc $(cat "$T/out")"
+jobs failure failure; run --dry-run 85; [ "$rc" = 10 ] && [ "$(jf result)" = blocked-red ] && nomerge || fail "--dry-run did not decide stop on a red main: $rc $(cat "$T/out")"
+jobs success success; run 85; [ "$rc" = 1 ] && grep -q "LUNG_LANDER is action" "$T/out" || fail "the dry-run exemption leaked to a real run: $(cat "$T/out")"
+echo observe > "$T/var"
+m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); LAND_EXPECT_HEAD=0000000000000000000000000000000000000000 run 85
+[ "$rc" = 1 ] && grep -q "that was evaluated" "$T/out" && nomerge || fail "a head that is not the one evaluated was landed: $(cat "$T/out")"
+LAND_EXPECT_HEAD=$(git ls-remote origin refs/heads/sf | cut -f1) run 85; [ "$rc" = 0 ] && [ "$(showf sf.txt)" = sf ] || fail "the evaluated head was refused: $(cat "$T/out")"
+echo "land: the Action switch (--fallback, LAND_NONINTERACTIVE, env override, unreadable = observe), --dry-run (would-land / stop, nothing pushed or merged, never refused) and the pinned head (LAND_EXPECT_HEAD): ok"

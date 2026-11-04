@@ -89,7 +89,7 @@ cat > "$T/gh" <<SH
 echo "\$@" >> $T/gh.calls
 case "\$1 \$2" in
   "pr view") case "\$3" in 1) tt=feat; ti="feat: a";; 2) tt=fixb; ti="fix(ci): b";; 3) tt=revert/tier2-abc; ti="revert: tier2 fails on abc";; *) exit 1;; esac
-     case "\$*" in *"--jq .title"*) echo "\$ti";; *) printf '%s\t%s\tmain\tOPEN\t%s\n' "\$3" "\$tt" "\$ti";; esac;;
+     case "\$*" in *"--json body"*) printf "Task-ID: t\$3\\nAgent-Run: journal-\$3\\n";; *"--jq .title"*) echo "\$ti";; *) printf '%s\t%s\tmain\tOPEN\t%s\n' "\$3" "\$tt" "\$ti";; esac;;
   "variable get") echo on;;   # the revert watchdog is ON (red-check honours the freeze label only then)
   "issue list") [ ! -e $T/labelled ] || printf '9\t%s\n' "\$(cut -c1-12 $T/labelled)";;
   "issue edit") rm -f $T/labelled;;

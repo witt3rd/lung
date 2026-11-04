@@ -7,8 +7,14 @@ import LungSpec.Async
 import LungSpec.Away
 import LungSpec.Basic
 import LungSpec.Breaker
+import LungSpec.CallGuard
 import LungSpec.Calls
 import LungSpec.Chief
+import LungSpec.ChiefCalls
+import LungSpec.ChiefLanded
+import LungSpec.ChiefSay
+import LungSpec.ChiefSettle
+import LungSpec.ChiefShow
 import LungSpec.Cli
 import LungSpec.Codec
 import LungSpec.Context
@@ -30,6 +36,7 @@ import LungSpec.Instances
 import LungSpec.Instructions
 import LungSpec.Jail
 import LungSpec.Journal
+import LungSpec.Lander
 import LungSpec.Laws
 import LungSpec.Lease
 import LungSpec.Live
@@ -39,6 +46,7 @@ import LungSpec.Mandate
 import LungSpec.PeerGrant
 import LungSpec.Persist
 import LungSpec.Policy
+import LungSpec.Projection
 import LungSpec.Provider
 import LungSpec.Reading
 import LungSpec.Rebuild
@@ -46,6 +54,7 @@ import LungSpec.Records
 import LungSpec.Recovery
 import LungSpec.Redact
 import LungSpec.Refusal
+import LungSpec.Reply
 import LungSpec.Ring
 import LungSpec.RoleGuard
 import LungSpec.Roles
@@ -54,6 +63,7 @@ import LungSpec.Schedule
 import LungSpec.Settle
 import LungSpec.Speculation
 import LungSpec.Steward
+import LungSpec.Stored
 import LungSpec.Substrate
 import LungSpec.Supervisor
 import LungSpec.System

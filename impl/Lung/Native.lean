@@ -1,53 +1,21 @@
 import Lean.Data.Json
 import LungSpec.Actor
 import LungSpec.Policy
+import LungSpec.Stored
 /-! Native tool calling (the provider's own `tools` / `tool_calls`), on top of lung's append-only text context.
 
 The agent's context stays a list of text blocks (spec `Block`). A model reply that makes tool calls is stored as
 one assistant block whose text is a small JSON envelope (`encodeAssistant`); each call's result is stored as a
-user-role block holding a `lung:tool` envelope (`encodeToolResult`). `render` turns the blocks back into the
-provider's messages, deterministically (so the cached prefix is stable), and keeps the pairing the providers
-insist on: every `tool_call` is answered by exactly one `tool` message that follows it directly, and a result whose
-call was elided away becomes plain text instead of an orphaned `tool` message. A call with no result gets a
-synthetic one, so a request is always well-formed. -/
+user-role block holding a `lung:tool` envelope (`encodeToolResult`). Both envelopes, and which messages the blocks
+become (`render`: every `tool_call` answered by exactly one `tool` message directly after it, an orphaned result as
+plain text, a placeholder for a call nobody answered, the rendered prefix stable when the context is extended by a reply)
+are the spec (`LungSpec.Stored`, with their theorems). What is left here is the provider's own JSON: the shape of an
+`assistant` message with `tool_calls` and of a `tool` message, the reply and the stream. -/
 open Lean LungSpec
 
 namespace Lung.Native
 
-structure Call where
-  id   : String
-  name : String
-  args : String        -- the arguments exactly as the model sent them (a JSON string)
-  deriving Inhabited
-
-def Call.toJson (c : Call) : Json :=
-  Json.mkObj [("id", c.id), ("name", c.name), ("args", c.args)]
-
-def Call.ofJson (j : Json) : Option Call := do
-  pure ⟨← (← (j.getObjVal? "id").toOption).getStr?.toOption, ← (← (j.getObjVal? "name").toOption).getStr?.toOption,
-        ← (← (j.getObjVal? "args").toOption).getStr?.toOption⟩
-
-/-- The stored text of an assistant turn that made calls. -/
-def encodeAssistant (content : String) (calls : Array Call) : String :=
-  (Json.mkObj [("lung", "asst"), ("content", content), ("calls", Json.arr (calls.map Call.toJson))]).compress
-
-/-- The stored text of one tool result. -/
-def encodeToolResult (id content : String) : String :=
-  (Json.mkObj [("lung", "tool"), ("id", id), ("content", content)]).compress
-
-def decodeAssistant (text : String) : Option (String × Array Call) := do
-  guard (text.startsWith "{\"lung\":\"asst\"" || text.startsWith "{\"calls\"" || text.startsWith "{\"content\"")
-  let j ← (Json.parse text).toOption
-  guard ((← (j.getObjVal? "lung").toOption.bind (·.getStr?.toOption)) == "asst")
-  let content := ((j.getObjVal? "content").toOption.bind (·.getStr?.toOption)).getD ""
-  let calls ← ((j.getObjVal? "calls").toOption.bind (·.getArr?.toOption))
-  pure (content, calls.filterMap Call.ofJson)
-
-def decodeToolResult (text : String) : Option (String × String) := do
-  guard (text.startsWith "{")
-  let j ← (Json.parse text).toOption
-  guard ((← (j.getObjVal? "lung").toOption.bind (·.getStr?.toOption)) == "tool")
-  pure (← (j.getObjVal? "id").toOption.bind (·.getStr?.toOption), ← (j.getObjVal? "content").toOption.bind (·.getStr?.toOption))
+export LungSpec.Stored (Call encodeAssistant encodeToolResult decodeAssistant decodeToolResult)
 
 /-- The provider message for an assistant turn with calls. -/
 def asstMessage (content : String) (calls : Array Call) : Json :=
@@ -58,48 +26,16 @@ def asstMessage (content : String) (calls : Array Call) : Json :=
 def toolMessage (id content : String) : Json :=
   Json.mkObj [("role", "tool"), ("tool_call_id", id), ("content", content)]
 
-/-- The text of a block, for rendering. -/
-private def blockText (st : Array String) : Block → (String × Bool × String)   -- (role, isElided, text)
-  | .user _ (.ref h _) => ("user", false, st[h]!)
-  | .user _ (.failure k) => ("user", false, s!"[{repr k}]")
-  | .assistant (.ref h _) => ("assistant", false, st[h]!)
-  | .assistant (.failure k) => ("assistant", false, s!"[{repr k}]")
-  | .elided true h => ("user", true, s!"[earlier input elided to save context; handle {h}: call the recall tool with handle {h} to read it]")
-  | .elided false h => ("assistant", true, s!"[earlier reply elided to save context; handle {h}: call the recall tool with handle {h} to read it]")
+/-- A message of the next request in the provider's own shape: plain text under its role, or (as `@json`) a whole message object. -/
+def msgPair : LungSpec.Stored.Msg → String × String
+  | .text role s => (role, s)
+  | .asst content calls => ("@json", (asstMessage content calls).compress)
+  | .tool id content => ("@json", (toolMessage id content).compress)
 
-/-- Render blocks to provider messages as `(role, text)` pairs; a role of `@json` carries a whole message
-object as its text. Deterministic; keeps every `tool_call` paired with its `tool` message right after it. -/
-partial def render (st : Array String) (bs : List Block) : Array (String × String) :=
-  go bs #[]
-where
-  go : List Block → Array (String × String) → Array (String × String)
-    | [], acc => acc
-    | b :: rest, acc =>
-      let (role, _, text) := blockText st b
-      if role == "assistant" then
-        match decodeAssistant text with
-        | some (content, calls) =>
-          -- take this turn's results from the blocks that follow (up to the next assistant turn), in call order
-          let (results, others) := collect calls rest
-          let msgs := #[("@json", (asstMessage content calls).compress)] ++
-            (calls.map fun c => ("@json", (toolMessage c.id (results.getD c.id "[no result]")).compress))
-          go others (acc ++ msgs)
-        | none => go rest (acc.push ("assistant", text))
-      else
-        match decodeToolResult text with
-        | some (_, content) => go rest (acc.push ("user", "[tool result] " ++ content))   -- an orphan: its call is gone
-        | none => go rest (acc.push ("user", text))
-  /-- Pull the results for `calls` out of the following blocks; the rest keep their order. -/
-  collect (calls : Array Call) (rest : List Block) : (Std.HashMap String String) × List Block :=
-    let rec loop : List Block → Std.HashMap String String → List Block → (Std.HashMap String String) × List Block
-      | [], m, keep => (m, keep.reverse)
-      | b :: more, m, keep =>
-        let (role, _, text) := blockText st b
-        if role == "assistant" then (m, keep.reverse ++ (b :: more))
-        else match decodeToolResult text with
-          | some (id, content) => if calls.any (·.id == id) then loop more (m.insert id content) keep else loop more m (b :: keep)
-          | none => loop more m (b :: keep)
-    loop rest {} []
+/-- Render blocks to provider messages as `(role, text)` pairs; a role of `@json` carries a whole message object as its text. Which messages, in
+what order, is `LungSpec.Stored.render`; this only gives each the provider's JSON. -/
+def render (st : Array String) (bs : List Block) : Array (String × String) :=
+  (LungSpec.Stored.render (fun h => st[h]!) bs).toArray.map msgPair
 
 /-- The one native tool: run Python in the jail. -/
 def tools : Json :=
