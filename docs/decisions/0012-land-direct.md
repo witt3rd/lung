@@ -12,8 +12,8 @@ coordinator lives. A worker commits locally (never pushes a branch), then runs `
 Under one `flock` on `<git common dir>/land.lock` (the file `scripts/land` also takes, so the two landers exclude each other while workers move over):
 `scripts/red-check` (the one definition of red/frozen) -> fetch -> rebase the worker's local commits onto `origin/main` in a scratch worktree (`<common>/lung-land-direct/wt`, warm `.lake`) ->
 regenerate (a conflict only in `scripts/generated-paths.txt` takes main's file and runs `scripts/regen-baselines.sh`: improvements only; the maps/aggregates `scripts/regen-maps.sh` always) ->
-F3 (`scripts/baseline-monotone.py`: a rise needs an approval already on main) and, when the commit touches the protected set, `scripts/gate-diff-improving.sh` (the landing Action's rule; the generators' own output, the tests map and the aggregates, is not a "hand edit") -> Tier 1 on that exact combination (`LUNG_SELECT=1`
-passes through once the owner enables it; default full) -> fetch: main moved during Tier 1 = rebase and run again (3 tries) -> `git push origin <sha>:main`, plain, never forced
+F3 (`scripts/baseline-monotone.py`: a rise needs an approval already on main) and, when the commit touches the protected set, `scripts/gate-diff-improving.sh` (the landing Action's rule; the generators' own output, the tests map and the aggregates, is not a "hand edit") -> Tier 1 on that exact combination (`LUNG_SELECT=1`: delta selection, ON by default here since decision 0013;
+`LUNG_SELECT=0` runs every test) -> fetch: main moved during Tier 1 = rebase and run again (3 tries) -> `git push origin <sha>:main`, plain, never forced
 (`receive.denyNonFastForwards` on the remote as well; a refused push re-enters the loop). Each commit lands as itself: linear history, its own trailers. Regenerated files that Tier 1
 renders land as one extra `chore:` commit of the lander on top.
 Before the lock, on every commit: Conventional subject, `Task-ID:` trailer, no `Agent-Run: none recorded`, the 150-production-line budget (a `Diff-Budget:` trailer waives it).

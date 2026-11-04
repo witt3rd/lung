@@ -1,6 +1,6 @@
 # 0011 Delta selection: run the tests a diff can affect (`LUNG_SELECT=1`, default off)
 
-Status: accepted, flag OFF until the lander's owner enables it. Source: `~/donald-azkg/agentic-delta-proofs.md` (T(sub), the delta evaluator).
+Status: accepted; the flag is OFF in `scripts/tier1.sh` (and so in Tier 2: the full suite runs after every merge) and ON in `scripts/land-direct` (decision 0013). Source: `~/donald-azkg/agentic-delta-proofs.md` (T(sub), the delta evaluator).
 
 ## Rule
 `scripts/select-tests.sh` selects T(sub) ⊆ the Tier 1 `par` test scripts for a diff against a base (default `origin/main`; the base is green by freeze-on-red):
