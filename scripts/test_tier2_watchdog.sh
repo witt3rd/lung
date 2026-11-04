@@ -4,6 +4,7 @@
 # (local bare remote, gh shim; no CI).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 wd=$(pwd)/scripts/tier2-watchdog.sh; rv=$(pwd)/scripts/tier2-revert.sh
 fail() { echo "tier1: tier2-watchdog: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

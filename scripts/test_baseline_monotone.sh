@@ -6,6 +6,7 @@
 #  fails; no base at all fails closed (exit 2). And a hand-edited LOWER cgate baseline passes this gate (it is an improvement) but fails cgate.py itself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 root=$(pwd); gate=$root/scripts/baseline-monotone.py
 fail() { echo "tier1: baseline-monotone: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
