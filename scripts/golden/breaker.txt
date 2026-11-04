@@ -1,0 +1,99 @@
+empty env-unset | ok | appended-one-timestamp
+empty env-300 | ok | appended-one-timestamp
+empty env-0 | refused "call breaker open: 0 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+empty env-1 | ok | appended-one-timestamp
+empty env-2 | ok | appended-one-timestamp
+empty env-junk | ok | appended-one-timestamp
+empty env-empty | ok | appended-one-timestamp
+empty env-spaced | ok | appended-one-timestamp
+empty env-neg | ok | appended-one-timestamp
+old env-unset | ok | appended-one-timestamp
+old env-300 | ok | appended-one-timestamp
+old env-0 | refused "call breaker open: 0 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+old env-1 | ok | appended-one-timestamp
+old env-2 | ok | appended-one-timestamp
+old env-junk | ok | appended-one-timestamp
+old env-empty | ok | appended-one-timestamp
+old env-spaced | ok | appended-one-timestamp
+old env-neg | ok | appended-one-timestamp
+future1 env-unset | ok | appended-one-timestamp
+future1 env-300 | ok | appended-one-timestamp
+future1 env-0 | refused "call breaker open: 1 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+future1 env-1 | refused "call breaker open: 1 model calls in the last hour on this machine (cap 1; LUNG_CALLS_PER_HOUR)" | unchanged
+future1 env-2 | ok | appended-one-timestamp
+future1 env-junk | ok | appended-one-timestamp
+future1 env-empty | ok | appended-one-timestamp
+future1 env-spaced | ok | appended-one-timestamp
+future1 env-neg | ok | appended-one-timestamp
+future2 env-unset | ok | appended-one-timestamp
+future2 env-300 | ok | appended-one-timestamp
+future2 env-0 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+future2 env-1 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 1; LUNG_CALLS_PER_HOUR)" | unchanged
+future2 env-2 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 2; LUNG_CALLS_PER_HOUR)" | unchanged
+future2 env-junk | ok | appended-one-timestamp
+future2 env-empty | ok | appended-one-timestamp
+future2 env-spaced | ok | appended-one-timestamp
+future2 env-neg | ok | appended-one-timestamp
+future3 env-unset | ok | appended-one-timestamp
+future3 env-300 | ok | appended-one-timestamp
+future3 env-0 | refused "call breaker open: 3 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+future3 env-1 | refused "call breaker open: 3 model calls in the last hour on this machine (cap 1; LUNG_CALLS_PER_HOUR)" | unchanged
+future3 env-2 | refused "call breaker open: 3 model calls in the last hour on this machine (cap 2; LUNG_CALLS_PER_HOUR)" | unchanged
+future3 env-junk | ok | appended-one-timestamp
+future3 env-empty | ok | appended-one-timestamp
+future3 env-spaced | ok | appended-one-timestamp
+future3 env-neg | ok | appended-one-timestamp
+mixed env-unset | ok | appended-one-timestamp
+mixed env-300 | ok | appended-one-timestamp
+mixed env-0 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+mixed env-1 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 1; LUNG_CALLS_PER_HOUR)" | unchanged
+mixed env-2 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 2; LUNG_CALLS_PER_HOUR)" | unchanged
+mixed env-junk | ok | appended-one-timestamp
+mixed env-empty | ok | appended-one-timestamp
+mixed env-spaced | ok | appended-one-timestamp
+mixed env-neg | ok | appended-one-timestamp
+nonl env-unset | ok | appended-one-timestamp
+nonl env-300 | ok | appended-one-timestamp
+nonl env-0 | refused "call breaker open: 1 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+nonl env-1 | refused "call breaker open: 1 model calls in the last hour on this machine (cap 1; LUNG_CALLS_PER_HOUR)" | unchanged
+nonl env-2 | ok | appended-one-timestamp
+nonl env-junk | ok | appended-one-timestamp
+nonl env-empty | ok | appended-one-timestamp
+nonl env-spaced | ok | appended-one-timestamp
+nonl env-neg | ok | appended-one-timestamp
+crlf env-unset | ok | appended-one-timestamp
+crlf env-300 | ok | appended-one-timestamp
+crlf env-0 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+crlf env-1 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 1; LUNG_CALLS_PER_HOUR)" | unchanged
+crlf env-2 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 2; LUNG_CALLS_PER_HOUR)" | unchanged
+crlf env-junk | ok | appended-one-timestamp
+crlf env-empty | ok | appended-one-timestamp
+crlf env-spaced | ok | appended-one-timestamp
+crlf env-neg | ok | appended-one-timestamp
+spaces env-unset | ok | appended-one-timestamp
+spaces env-300 | ok | appended-one-timestamp
+spaces env-0 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+spaces env-1 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 1; LUNG_CALLS_PER_HOUR)" | unchanged
+spaces env-2 | refused "call breaker open: 2 model calls in the last hour on this machine (cap 2; LUNG_CALLS_PER_HOUR)" | unchanged
+spaces env-junk | ok | appended-one-timestamp
+spaces env-empty | ok | appended-one-timestamp
+spaces env-spaced | ok | appended-one-timestamp
+spaces env-neg | ok | appended-one-timestamp
+junk env-unset | ok | appended-one-timestamp
+junk env-300 | ok | appended-one-timestamp
+junk env-0 | refused "call breaker open: 0 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+junk env-1 | ok | appended-one-timestamp
+junk env-2 | ok | appended-one-timestamp
+junk env-junk | ok | appended-one-timestamp
+junk env-empty | ok | appended-one-timestamp
+junk env-spaced | ok | appended-one-timestamp
+junk env-neg | ok | appended-one-timestamp
+plus env-unset | ok | appended-one-timestamp
+plus env-300 | ok | appended-one-timestamp
+plus env-0 | refused "call breaker open: 0 model calls in the last hour on this machine (cap 0; LUNG_CALLS_PER_HOUR)" | unchanged
+plus env-1 | ok | appended-one-timestamp
+plus env-2 | ok | appended-one-timestamp
+plus env-junk | ok | appended-one-timestamp
+plus env-empty | ok | appended-one-timestamp
+plus env-spaced | ok | appended-one-timestamp
+plus env-neg | ok | appended-one-timestamp

@@ -14,10 +14,9 @@ def nowMs : IO Nat := do
   let out ← IO.Process.output { cmd := "date", args := #["+%s%3N"] }
   pure (out.stdout.trimAscii.toString.toNat?.getD 0)
 
-/-- Check and record one call. `Except.error` carries the refusal (never retried: it is a quota failure). -/
-def check : IO (Except String Unit) := do
-  let cap := ((← IO.getEnv "LUNG_CALLS_PER_HOUR").bind String.toNat?).getD 300
-  let path ← logPath
+/-- Check and record one call against the cap setting `capEnv` (the raw `LUNG_CALLS_PER_HOUR`) and the log at `path`. -/
+def checkAt (capEnv : Option String) (path : System.FilePath) : IO (Except String Unit) := do
+  let cap := (capEnv.bind String.toNat?).getD 300
   IO.FS.createDirAll (path.parent.getD ".")
   let now ← nowMs
   let log : List Nat ← if ← path.pathExists then
@@ -29,5 +28,9 @@ def check : IO (Except String Unit) := do
     pure (.ok ())
   else
     pure (.error s!"call breaker open: {LungSpec.Policy.recent log now 3600000} model calls in the last hour on this machine (cap {cap}; LUNG_CALLS_PER_HOUR)")
+
+/-- Check and record one call. `Except.error` carries the refusal (never retried: it is a quota failure). -/
+def check : IO (Except String Unit) := do
+  checkAt (← IO.getEnv "LUNG_CALLS_PER_HOUR") (← logPath)
 
 end Lung.Breaker
