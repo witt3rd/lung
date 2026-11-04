@@ -7,8 +7,10 @@ import LungSpec.Async
 import LungSpec.Away
 import LungSpec.Basic
 import LungSpec.Breaker
+import LungSpec.CallGuard
 import LungSpec.Calls
 import LungSpec.Chief
+import LungSpec.ChiefCalls
 import LungSpec.ChiefSettle
 import LungSpec.Cli
 import LungSpec.Codec
