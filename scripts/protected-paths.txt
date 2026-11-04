@@ -13,27 +13,29 @@ CODEOWNERS
 .github/workflows/
 .config/
 scripts/githooks/
+# Name patterns (shell globs: a NEW gate, baseline or lint with such a name is protected with no edit of this list; scripts/protected-set.sh --superset proves a
+# rewrite of this list drops nothing). A leading "?" is for a pattern that may match nothing yet.
+scripts/*Gate.lean
+scripts/*-baseline.txt
+scripts/gate-*
+scripts/lint-*
+scripts/regen-*
+?scripts/gen-*
+?scripts/list-*
 scripts/tier1.sh
 scripts/tier2.sh
-scripts/ClosureGate.lean
-scripts/LedgerGate.lean
-scripts/AxiomGate.lean
 scripts/trust-ledger-check.sh
 scripts/trust_ledger.py
 docs/trust-ledger.md
 scripts/cgate.py
-scripts/cgate-baseline.txt
-scripts/closure-baseline.txt
 scripts/closure-refined.txt
 scripts/closure-handlers.txt
 scripts/closure-deciding-debt.txt
-scripts/ledger-baseline.txt
 scripts/baseline-monotone.py
 scripts/baseline-approvals.txt
 scripts/test_baseline_monotone.sh
 scripts/symbols.deny
 ?scripts/fbip.py
-?scripts/fbip-baseline.txt
 scripts/wt
 mise.toml
 scripts/protected-paths.txt
