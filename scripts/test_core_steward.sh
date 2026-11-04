@@ -1,22 +1,28 @@
 #!/usr/bin/env bash
 # Offline test (mock model, stub crew and validator) of the steward role in `lung-agent`: the same machine as every other agent, a
 # different profile (the fleet verbs as tools). delegate -> the crew's report arrives through the inbox -> validate_task -> the
-# validator's PASS arrives -> land_task is refused without the principal's authority -> the steward finishes (the finish gate checks
-# that no task is still open).
+# validator's PASS arrives -> deliver_task opens the PR (stub scripts/deliver-pr; the PR url is recorded in the task and a second delivery is
+# refused) -> land_task is refused without the principal's authority -> the steward finishes and its report names the PR (the finish gate
+# checks that no task is still open).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/repo/scripts" "$T/fleet"
 printf '#!/usr/bin/env bash\necho "VERDICT: PASS"\n' > "$T/repo/scripts/validate"; chmod +x "$T/repo/scripts/validate"
-printf '#!/usr/bin/env bash\necho "task: worktree /tmp/stub-wt"\necho "committed on agent/t1"\n' > "$T/crew"; chmod +x "$T/crew"
+mkdir -p "$T/wt" && git -C "$T/wt" init -q -b agent/t1
+printf '#!/usr/bin/env bash\necho "task: worktree %s"\necho "committed on agent/t1"\n' "$T/wt" > "$T/crew"; chmod +x "$T/crew"
+printf '#!/usr/bin/env bash\necho "$PWD $1 $2 $DELIVER_VERDICT" > "%s"\necho "PR: https://example.test/pull/1"\n' "$T/deliver.args" > "$T/repo/scripts/deliver-pr"; chmod +x "$T/repo/scripts/deliver-pr"
 port=$((30000 + RANDOM % 500))
 R='{"delay_ms":700,"replies":[
  {"tool_calls":[{"name":"delegate","arguments":{"goal":"Add the thing","done_when":"the thing exists","delivery":"branch","autonomy":"edit_and_commit"}}]},
  {"tool_calls":[{"name":"list_tasks"}]},
  {"tool_calls":[{"name":"validate_task","arguments":{"task":1}}]},
  {"tool_calls":[{"name":"list_tasks"}]},
+ {"tool_calls":[{"name":"deliver_task","arguments":{"task":1}}]},
+ {"tool_calls":[{"name":"read_task","arguments":{"task":1}}]},
+ {"tool_calls":[{"name":"deliver_task","arguments":{"task":1}}]},
  {"tool_calls":[{"name":"land_task","arguments":{"task":1}}]},
- "Task 1 is done and validated; landing needs your authority."]}'
+ "Task 1 is done and validated and delivered as https://example.test/pull/1; landing needs your authority."]}'
 MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "$R" & srv=$!
 sleep 1
 LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=1 LUNG_CREW_CMD="$T/crew" LUNG_HOME="$T/home" \
@@ -26,8 +32,13 @@ fail() { echo "tier1: core steward: $1" >&2; cat "$T/out" >&2; exit 1; }
 grep -q "\[fleet\] delegate -> \[task 1 assigned" "$T/out" || fail "delegate did not assign a task"
 grep -q "the crew coder finished and committed" "$T/out" || fail "the crew's report did not arrive as a message"
 grep -q "validator PASSED it" "$T/out" || fail "the validator's verdict did not arrive"
+grep -q "\[fleet\] deliver_task -> \[delivering task 1" "$T/out" || fail "deliver_task did not start the delivery"
+grep -q "task 1: delivered as a pull request. PR: https://example.test/pull/1" "$T/out" || fail "the delivery's PR did not arrive as a message"
+grep -aq 'verdict: VERDICT: PASS.*pr: https://example.test/pull/1' "$T/j" || fail "read_task does not show the PR in the task record"
+grep -q "\[fleet\] deliver_task -> \[refused: task 1 has already been delivered" "$T/out" || fail "a second deliver_task must be refused"
+[ "$(cat "$T/deliver.args")" = "$T/wt agent/t1 t1 VERDICT: PASS" ] || fail "deliver-pr was not run in the task's worktree with its branch, task and verdict: $(cat "$T/deliver.args")"
 grep -q "\[fleet\] land_task -> .*authority" "$T/out" || fail "land_task must be refused without the principal's authority"
-grep -q "report from agent: Task 1 is done and validated" "$T/out" || fail "no final report"
+grep -q "report from agent: Task 1 is done and validated and delivered as https://example.test/pull/1" "$T/out" || fail "no final report naming the PR"
 # B: rework, read and stop (the verbs the first run does not reach)
 kill $srv 2>/dev/null || true; rm -rf "$T/fleet2"; mkdir -p "$T/fleet2"
 port=$((30600 + RANDOM % 300))
@@ -63,4 +74,4 @@ MOCK_LOG=/dev/null python3 scripts/mock_llm.py "$port" "$R4" & srv=$!
 sleep 1
 envC LUNG_JOURNAL="$T/j4" timeout 60 .lake/build/bin/lung-agent "Carry on." > "$T/out" 2>&1 || true
 grep -q "\[recovered: task #1 is " "$T/j4" || fail "C: the fresh process was not told the task in its record is an orphan"
-echo "core steward: the fleet verbs run as tools of the same machine; members' reports arrive through the inbox; landing is refused without authority: ok"
+echo "core steward: the fleet verbs run as tools of the same machine; members' reports arrive through the inbox; delivery opens one PR, recorded in the task; landing is refused without authority: ok"

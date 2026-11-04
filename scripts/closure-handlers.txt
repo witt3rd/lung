@@ -12,7 +12,7 @@ Lung.Members spawner lung-check(scripts/tier1.sh)
 Lung.Ledger ledger lung-check(scripts/tier1.sh)
 Lung.Instructions instructions lung-check(scripts/tier1.sh)
 Lung.Sign signer scripts/test_journal_sig.sh
-Lung.Fleet steward-verbs scripts/test_core_steward.sh+scripts/test_steer.sh needs=delegate,validate_task,rework_task,steer_task,land_task,list_tasks,read_task,stop_task
+Lung.Fleet steward-verbs scripts/test_core_steward.sh+scripts/test_steer.sh needs=delegate,validate_task,rework_task,steer_task,land_task,deliver_task,list_tasks,read_task,stop_task
 Lung.Chief chief-verbs scripts/test_core_chief.sh needs=list_asks,take_ask,start_steward,steer_steward,verify_ask,ask_principal,close_ask,list_items,read_item
 Lung.Llm callLlm-request lung-check(scripts/tier1.sh)
 Lung.Ports tool-ports lung-check(scripts/tier1.sh)

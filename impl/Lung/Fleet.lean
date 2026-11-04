@@ -67,6 +67,8 @@ def stageOfString : String → Stage
   | "assigned" => .assigned | "active" => .active | "held" => .held | "stalled" => .stalled
   | "done" => .done | "failed" => .failed | "retired" => .retired | _ => .spawned
 
+instance : Inhabited Stage := ⟨.spawned⟩
+
 structure Rec where
   id        : Nat
   goal      : String
@@ -79,11 +81,13 @@ structure Rec where
   crewDone  : Bool := false
   report    : String := ""
   verdict   : String := ""
+  pr        : String := ""
+  deriving Inhabited
 
 def Rec.toJson (r : Rec) : Json :=
   Json.mkObj [("id", r.id), ("goal", r.goal), ("done_when", r.doneWhen), ("delivery", r.delivery),
     ("autonomy", r.autonomy), ("stage", stageToString r.stage), ("author", r.author), ("worktree", r.worktree),
-    ("crew_done", r.crewDone), ("report", r.report), ("verdict", r.verdict)]
+    ("crew_done", r.crewDone), ("report", r.report), ("verdict", r.verdict), ("pr", r.pr)]
 
 def Rec.ofJson (j : Json) : Option Rec := do
   let s (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
@@ -91,7 +95,7 @@ def Rec.ofJson (j : Json) : Option Rec := do
   pure { id := ← (j.getObjVal? "id").toOption.bind (·.getNat?.toOption), goal := s "goal", doneWhen := s "done_when",
          delivery := s "delivery", autonomy := s "autonomy", stage := stageOfString (s "stage"), author := n "author",
          worktree := s "worktree", crewDone := ((j.getObjVal? "crew_done").toOption.bind (·.getBool?.toOption)).getD false,
-         report := s "report", verdict := s "verdict" }
+         report := s "report", verdict := s "verdict", pr := s "pr" }
 
 /-- The spec's task for a record (the fields `step` looks at). -/
 def Rec.task (r : Rec) : Task :=
@@ -129,6 +133,9 @@ def Fleet.save (f : Fleet) (r : Rec) : IO Unit := do
 
 def Fleet.get (f : Fleet) (id : Nat) : IO (Option Rec) := do pure ((← f.recs.get).find? (·.id == id))
 
+/-- The record of a task the spec has just found (`Steward.verb` answered for it, so it exists). -/
+def Fleet.recOf (f : Fleet) (id : Nat) : IO Rec := do pure ((← f.get id).getD default)
+
 /-- Apply a transition through the spec; refuse (with the reason) if it is not one. -/
 def step (r : Rec) (ev : Ev) (what : String) : Except String Rec :=
   match r.task.step ev with
@@ -147,21 +154,31 @@ def Fleet.start (f : Fleet) (id : Nat) (kind : String) (cmd : String) (args : Ar
   let inboxEnv : Array (String × Option String) := if kind == "crew" then #[("LUNG_INBOX", some (f.dir / "inbox" / s!"t{id}").toString)] else #[]
   f.sp.start id kind cmd args f.repo (unset ++ depthEnv ++ inboxEnv)
 
+/-- Perform one act the spec's `verb` returned: start the member it names, or kill it. The handler's whole part is which process, with which
+arguments; `prompt` is the crew coder's brief. -/
+def Fleet.perform (f : Fleet) (r : Rec) (prompt : String) : Steward.Act → IO Unit
+  | .startCrew id => do f.start id "crew" ((← IO.getEnv "LUNG_CREW_CMD").getD (f.repo / "scripts" / "task").toString) #[s!"t{id}", prompt]
+  | .startValidator id => f.start id "validator" (f.repo / "scripts" / "validate").toString #[s!"t{id}", r.doneWhen]
+  | .startLand id => f.start id "land" "bash" #["-c", s!"cd {r.worktree} && {(f.repo / "scripts" / "wt").toString} merge --yes"]
+  | .startDeliver id => f.start id "deliver" "bash" #["-c", "cd \"$1\" && DELIVER_VERDICT=\"$3\" \"$4\" \"$(git symbolic-ref --short HEAD)\" \"$2\"", "_", r.worktree, s!"t{id}", r.verdict, (f.repo / "scripts" / "deliver-pr").toString]
+  | .kill id => f.sp.kill id
+  | .queueSteer _ => pure ()
+
 /-- The steward's state as the spec sees it (`LungSpec.Steward`): the task slots and the processes alive. -/
 def Fleet.state (f : Fleet) : IO Steward.State := do
   let recs ← f.recs.get
   let procs ← f.sp.running
   pure { maxTasks := f.maxTasks,
-         slots := recs.toList.map fun r => { id := r.id, task := r.task, crewDone := r.crewDone },
+         slots := recs.toList.map fun r => { id := r.id, task := r.task, crewDone := r.crewDone, pr := r.pr },
          running := procs.toList.map fun (id, kind) =>
-           (id, match kind with | "crew" => Steward.Member.crew | "validator" => .validator | _ => .land) }
+           (id, match kind with | "crew" => Steward.Member.crew | "validator" => .validator | "deliver" => .deliver | _ => .land) }
 
 /-- Write back what a spec step changed on the existing records (stage and whether the crew finished). -/
 def Fleet.sync (f : Fleet) (st : Steward.State) : IO Unit := do
   for sl in st.slots do
     if let some r ← f.get sl.id then
-      if r.stage != sl.task.stage || r.crewDone != sl.crewDone then
-        f.save { r with stage := sl.task.stage, crewDone := sl.crewDone }
+      if r.stage != sl.task.stage || r.crewDone != sl.crewDone || r.pr != sl.pr then
+        f.save { r with stage := sl.task.stage, crewDone := sl.crewDone, pr := sl.pr }
 
 private def lastLines (s : String) (n : Nat) : String :=
   let ls := (s.splitOn "\n").filter (fun l => !l.trimAscii.isEmpty)
@@ -185,7 +202,7 @@ def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out err :
     let committed := out.contains "committed on agent/"
     let wt' := if wt.isEmpty then r.worktree else wt
     f.sync (Steward.memberDone st (.crewDone id committed))
-    let some r1 ← f.get id | pure s!"[task {id}: finished, but no such record]"
+    let r1 ← f.recOf id
     if committed then
       f.save { r1 with worktree := wt', report := lastLines out 6 }
       pure s!"[task {id}: the crew coder finished and committed on its branch (worktree {wt'}). Next: validate_task {id}.]"
@@ -195,7 +212,7 @@ def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out err :
   | "validator" =>
     let (pass, line) := Members.verdict out
     f.sync (Steward.memberDone st (.validatorDone id pass))
-    let some r1 ← f.get id | pure s!"[task {id}: finished, but no such record]"
+    let r1 ← f.recOf id
     if pass then
       f.save { r1 with verdict := line }
       pure s!"[task {id}: validator PASSED it (validator #{Steward.validatorOf id}, not the author #{r.author}). The task is done; landing it needs the principal's authority: land_task {id}.]"
@@ -203,6 +220,11 @@ def Fleet.settle (f : Fleet) (id : Nat) (kind : String) (rc : UInt32) (out err :
       let said := if line.isEmpty then s!"no VERDICT line: {lastLines out 3}" else line
       f.save { r1 with verdict := said }
       pure s!"[task {id}: validator did NOT pass it: {said}. Use rework_task {id} with instructions, or stop_task {id}.]"
+  | "deliver" =>
+    let url := between out "PR: "
+    f.sync (Steward.memberDone st (.deliverDone id url))
+    if url.isEmpty then pure s!"[task {id}: delivery opened no PR (exit {rc}); the task stays done. {lastLines (out ++ "\n" ++ err) 6}]"
+    else pure s!"[task {id}: delivered as a pull request. PR: {url}. It stays done: merging it is the principal's.]"
   | _ =>   -- "land"
     let all := out ++ "\n" ++ err      -- wt prints its progress on stderr
     let merged := rc == 0 && all.contains "Merged to main"
@@ -288,9 +310,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     | .assigned id author =>
       let r0 : Rec := { id, goal, doneWhen, delivery, autonomy, stage := ((st'.find id).map (·.task.stage)).getD .active, author }
       f.save r0
-      for a in acts do
-        if let .startCrew _ := a then
-          f.start id "crew" ((← IO.getEnv "LUNG_CREW_CMD").getD (f.repo / "scripts" / "task").toString) #[s!"t{id}", briefPrompt r0]
+      acts.forM (f.perform r0 (briefPrompt r0))
       return s!"[task {id} assigned to crew coder #{author}; it runs in its own worktree. Its result arrives as a message.]"
     | other => renderRefusal f name other
   | "validate_task" =>
@@ -298,9 +318,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     let ⟨_, reply, acts⟩ := Steward.verb st (.validate id)
     match reply with
     | .validating _ vid author =>
-      let some r ← f.get id | return ← renderRefusal f name (.noSuchTask id)
-      for a in acts do
-        if let .startValidator _ := a then f.start id "validator" (f.repo / "scripts" / "validate").toString #[s!"t{id}", r.doneWhen]
+      acts.forM (f.perform (← f.recOf id) "")
       return s!"[validator #{vid} (disjoint from author #{author}, read-only) is judging task {id}. Its verdict arrives as a message.]"
     | other => renderRefusal f name other
   | "rework_task" =>
@@ -308,22 +326,18 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     let ⟨st', reply, acts⟩ := Steward.verb st (.rework id)
     match reply with
     | .reworking _ =>
-      let some r ← f.get id | return ← renderRefusal f name (.noSuchTask id)
+      let r ← f.recOf id
       f.sync st'
-      for a in acts do
-        if let .startCrew _ := a then
-          f.start id "crew" ((← IO.getEnv "LUNG_CREW_CMD").getD (f.repo / "scripts" / "task").toString) #[s!"t{id}", briefPrompt r ++ "\n\nRework requested. Validator said: " ++ r.verdict ++ "\nInstructions: " ++ argStr j "instructions"]
+      acts.forM (f.perform r (briefPrompt r ++ "\n\nRework requested. Validator said: " ++ r.verdict ++ "\nInstructions: " ++ argStr j "instructions"))
       return s!"[task {id} sent back to its crew coder. Its result arrives as a message.]"
     | other => renderRefusal f name other
   | "steer_task" =>
     let some id := argNat j "task" | return LungSpec.Refusal.needsArg "steer_task" "task"
     let msg := argStr j "message"
     if msg.isEmpty then return "[tool error: steer_task needs a `message`]"
-    let ⟨_, reply, acts⟩ := Steward.verb st (.steer id true)
+    let ⟨_, reply, _⟩ := Steward.verb st (.steer id true)
     match reply with
     | .steerQueued _ =>
-      for a in acts do
-        if let .queueSteer _ := a then pure ()
       -- a durable item in the member's inbox, read at its next boundary (props 5.1), idempotent by correlation id
       let inbox := f.dir / "inbox" / s!"t{id}"
       let n ← Lung.Inbox.count inbox
@@ -336,11 +350,16 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     let ⟨_, reply, acts⟩ := Steward.verb st (.land id (permittedB toks f.project f.request .merge))
     match reply with
     | .landing _ =>
-      let some r ← f.get id | return ← renderRefusal f name (.noSuchTask id)
-      for a in acts do
-        if let .startLand _ := a then
-          f.start id "land" "bash" #["-c", s!"cd {r.worktree} && {(f.repo / "scripts" / "wt").toString} merge --yes"]
+      acts.forM (f.perform (← f.recOf id) "")
       return s!"[landing task {id} (Tier 1 runs as the pre-merge gate). Its result arrives as a message.]"
+    | other => renderRefusal f name other
+  | "deliver_task" =>
+    let some id := argNat j "task" | return LungSpec.Refusal.needsArg "deliver_task" "task"
+    let ⟨_, reply, acts⟩ := Steward.verb st (.deliver id)
+    match reply with
+    | .delivering _ =>
+      acts.forM (f.perform (← f.recOf id) "")
+      return s!"[delivering task {id}: opening its pull request. Its result (the PR url) arrives as a message.]"
     | other => renderRefusal f name other
   | "list_tasks" =>
     let rs ← f.recs.get
@@ -349,15 +368,13 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
   | "read_task" =>
     let some id := argNat j "task" | return LungSpec.Refusal.needsArg "read_task" "task"
     let some r ← f.get id | return ← renderRefusal f name (.noSuchTask id)
-    return s!"task {r.id} ({stageToString r.stage})\n{briefPrompt r}\nauthor #{r.author}, worktree {r.worktree}\nverdict: {r.verdict}\nlast report:\n{r.report}"
+    return s!"task {r.id} ({stageToString r.stage})\n{briefPrompt r}\nauthor #{r.author}, worktree {r.worktree}\nverdict: {r.verdict}\npr: {r.pr}\nlast report:\n{r.report}"
   | "stop_task" =>
     let some id := argNat j "task" | return LungSpec.Refusal.needsArg "stop_task" "task"
     let ⟨st', reply, acts⟩ := Steward.verb st (.stop id)
     match reply with
     | .stopped _ =>
-      for a in acts do
-        if let .kill _ := a then
-          f.sp.kill id
+      acts.forM (f.perform default "")
       f.sync st'
       return s!"[task {id} stopped and recorded as failed; its worktree is kept (nothing is discarded)]"
     | other => renderRefusal f name other
@@ -379,6 +396,7 @@ def tools : Json := Json.arr #[
   tool "rework_task" "Send an active task back to its crew coder with instructions." [("task", "Task id"), ("instructions", "What to fix")] ["task", "instructions"],
   tool "steer_task" "Send a running crew coder a message it will read at its next turn boundary (a durable inbox item, not an interruption)." [("task", "Task id"), ("message", "What it should do or change")] ["task", "message"],
   tool "land_task" "Merge a done task to main. Needs the principal's authority; refused without it." [("task", "Task id")] ["task"],
+  tool "deliver_task" "Open a pull request for a done task (once). It never merges: the principal merges." [("task", "Task id")] ["task"],
   tool "list_tasks" "List every task and its stage." [] [],
   tool "read_task" "Show one task: brief, stage, author, verdict and last report." [("task", "Task id")] ["task"],
   tool "stop_task" "Stop a task and record it failed (its worktree is kept)." [("task", "Task id")] ["task"]]
