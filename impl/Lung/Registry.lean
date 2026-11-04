@@ -28,6 +28,7 @@ import Lung.ReplyCheck
 import Lung.RoleCheck
 import Lung.SayCheck
 import Lung.SettleCheck
+import Lung.ShowCheck
 import Lung.Store
 import Lung.SubstrateCheck
 import Lung.Verifier
@@ -62,6 +63,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.RoleCheck", Lung.RoleCheck.selfTest),
   ("Lung.SayCheck", Lung.SayCheck.selfTest),
   ("Lung.SettleCheck", Lung.SettleCheck.selfTest),
+  ("Lung.ShowCheck", Lung.ShowCheck.selfTest),
   ("Lung.Store", Lung.Store.selfTest),
   ("Lung.SubstrateCheck", Lung.SubstrateCheck.selfTest),
   ("Lung.Verifier", Lung.Verifier.selfTest),

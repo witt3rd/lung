@@ -8,6 +8,7 @@ import LungSpec.Reading
 import LungSpec.ChiefSettle
 import LungSpec.ChiefCalls
 import LungSpec.ChiefSay
+import LungSpec.ChiefShow
 import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
@@ -198,11 +199,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
   match call with
   | .listAsks =>
     let asks ← c.ledger.list
-    let items ← c.items.get
-    if asks.isEmpty then return "(the ledger has no open asks)"
-    return "\n".intercalate (asks.toList.map fun a =>
-      let st := match items.find? (·.issue == a.issue) with | some i => Fleet.stageToString i.stage | none => "not taken"
-      s!"#{a.issue} [{st}] {a.title}\n   Intent: {a.intent}\n   Done when: {a.doneWhen}")
+    return LungSpec.ChiefShow.listAsks (asks.toList.map fun a => { issue := a.issue, title := a.title, intent := a.intent, doneWhen := a.doneWhen }) (← c.items.get).toList
   | .take n =>
     let ask := (← c.ledger.list).find? (·.issue == n)
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf { ask := ask.map fun a => (a.intent, a.doneWhen), landed := false })
@@ -277,13 +274,10 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       c.notify .review n (LungSpec.ChiefSay.closedNote verdict)
       return LungSpec.ChiefSay.sayOk true reply
     | other => renderRefusal c name other
-  | .listItems =>
-    let items ← c.items.get
-    if items.isEmpty then return "(the record is empty)"
-    return "\n".intercalate (items.toList.map fun i => s!"#{i.issue} {Fleet.stageToString i.stage} {i.title.take 60}{if i.stage == .held then s!"  (held: key {i.holdKey})" else ""}")
+  | .listItems => return LungSpec.ChiefShow.listItems (← c.items.get).toList
   | .read n =>
     let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
-    return s!"#{i.issue} {i.title} ({Fleet.stageToString i.stage})\nIntent: {i.intent}\nDone when: {i.doneWhen}\nverdict: {i.verdict}\nsteward report:\n{i.report}{if i.holdText != "" then s!"\nheld decision (key {i.holdKey}):\n{i.holdText}" else ""}"
+    return LungSpec.ChiefShow.readItem i
 
 /-- The model's tool list, one function per verb of the table (`LungSpec.ChiefCalls.table`: the same table the guard admits calls by). -/
 private def tool (v : LungSpec.CallGuard.VerbSpec) : Json :=
