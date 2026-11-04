@@ -7,6 +7,7 @@
 #  4. the gh ledger: only open, well-formed sub-issues count (closed and Done-when-less ones do not); a broken ledger fails closed (no run);
 #  5. liveness (decision 0010): the chief dir's previous run left a dead (SIGKILLed) or unknown (no beat) chief that nobody retired => the runner REFUSES,
 #     exits non-zero, says "chief X dead since T" and writes it to $dir/status (for a dead-man timer), and starts nothing; retired, or a clean end => it runs;
+#  7. the OFF switch (LUNG_QUEUE=off, or the file $LUNG_HOME/queue.off): an open ask and no run, no model call, no runs.log line, status "ok: off", exit 0; lifted, it runs;
 #  6. every run appends exactly one outcome line to $dir/runs.log (issue, agent result, validator verdict, PR url, merged or not, calls); idle ticks and refusals add none.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -129,4 +130,19 @@ env LUNG_HOME="$T/home6" "$(pwd)/.lake/build/bin/lung-agent" retire "$id" > /dev
 dead_run AGENT_THEN=true > "$T/out" 2>&1 || fail "a retired chief must not stop the queue: $(cat "$T/out")"
 [ "$(runs)" = 1 ] && [ "$(wc -l < "$T/chief6/runs.log")" = 1 ] || fail "after the owner retired it, exactly one run and one line were expected"
 grep -q "ok" "$T/chief6/status" && ! grep -q "dead since" "$T/chief6/status" || fail "the status file still says dead after a good tick: $(cat "$T/chief6/status")"
+# 7. the OFF switch: an open ask, yet nothing runs while LUNG_QUEUE=off or $LUNG_HOME/queue.off exists; the tick still writes "ok: off" to the status file
+mkdir -p "$T/chief7" "$T/home7"; : > "$T/agent.runs"
+off_run() { env_run LUNG_LEDGER="file:$T/ledger" LUNG_CHIEF_DIR="$T/chief7" LUNG_HOME="$T/home7" LUNG_JOURNAL="$T/chief7/run.journal" AGENT_THEN=true "$@" "$run_script" > "$T/out" 2>&1; }
+c0=$(calls)
+off_run LUNG_QUEUE=off || fail "LUNG_QUEUE=off must exit 0: $(cat "$T/out")"
+grep -q "queue off" "$T/out" && grep -q "ok: off" "$T/chief7/status" || fail "LUNG_QUEUE=off: no 'queue off' / 'ok: off': $(cat "$T/out" "$T/chief7/status" 2>/dev/null)"
+[ "$(runs)" = 0 ] && [ "$(calls)" = "$c0" ] && [ ! -e "$T/chief7/runs.log" ] || fail "LUNG_QUEUE=off started the agent, called the model or logged a run"
+touch "$T/home7/queue.off"
+off_run || fail "queue.off must exit 0: $(cat "$T/out")"
+grep -q "queue off" "$T/out" && [ "$(runs)" = 0 ] && [ ! -e "$T/chief7/runs.log" ] || fail "queue.off did not stop the tick: $(cat "$T/out")"
+off_run LUNG_QUEUE=on || fail "queue.off with LUNG_QUEUE=on must still be off: $(cat "$T/out")"
+[ "$(runs)" = 0 ] || fail "queue.off is the file's word: LUNG_QUEUE=on must not override it"
+rm "$T/home7/queue.off"
+off_run || fail "the lifted switch must run: $(cat "$T/out")"
+[ "$(runs)" = 1 ] && grep -q "ran, agent ok" "$T/chief7/status" || fail "the lifted switch did not run the chief once: $(cat "$T/out")"
 echo "tier1: chief-run: ok"
