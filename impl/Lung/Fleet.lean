@@ -3,6 +3,7 @@ import LungSpec.Delegation
 import LungSpec.Steward
 import LungSpec.Refusal
 import LungSpec.RoleGuard
+import LungSpec.Cli
 import Lung.Inbox
 import Lung.Members
 /-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
@@ -20,13 +21,10 @@ namespace Lung.Fleet
 
 /-! ### Authority: tokens only the principal's channel mints -/
 
-def actOfString : String → Option Act
-  | "merge" => some .merge | "discard" => some .discard | "irreversible" => some .irreversible
-  | "security" => some .securitySensitive | _ => none
+/-- The act names are the spec's (`LungSpec.Cli`: the grammar of the principal's `grant`). -/
+def actOfString : String → Option Act := LungSpec.Cli.actOfName
 
-def actToString : Act → String
-  | .merge => "merge" | .discard => "discard" | .irreversible => "irreversible"
-  | .securitySensitive => "security" | .ordinary => "ordinary"
+def actToString : Act → String := LungSpec.Cli.actName
 
 def lungHome : IO System.FilePath := do
   match ← IO.getEnv "LUNG_HOME" with

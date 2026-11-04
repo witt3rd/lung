@@ -1,0 +1,270 @@
+import LungSpec.Delegation
+import Std.Data.String.ToNat
+/-! # The command line of `lung-agent` (glue inventory row 15)
+
+`CoreMain.run` used to decide what a command line means (which verb, which defaults, which argument is a number, which is a usage error)
+inside the handler. The grammar is here: `parse : List String → Command` is total and decides everything; the handler only performs the
+command it is handed (I/O) and prints `Usage.text` for a refused line. A line that is not understood is a typed `Command.usage`, never a
+partly-parsed command: in particular `Command.grant` carries `List Act`, so a grant reaches `mint` only with acts that were parsed.
+
+Theorems: `parse_render` (every canonical command is recovered from its own rendering), `parse_grant_sound` / `grant_acts_privileged`
+(a grant's acts were all parsed from the argument, none is `ordinary`, there is at least one), `usage_exit` (a refused line exits 2). -/
+namespace LungSpec.Cli
+open LungSpec
+
+/-! ### The act names (the principal's vocabulary: `ordinary` has none, it needs no grant) -/
+
+def actOfName : String → Option Act
+  | "merge" => some .merge | "discard" => some .discard | "irreversible" => some .irreversible
+  | "security" => some .securitySensitive | _ => none
+
+def actName : Act → String
+  | .merge => "merge" | .discard => "discard" | .irreversible => "irreversible"
+  | .securitySensitive => "security" | .ordinary => "ordinary"
+
+/-- No name parses to `ordinary`: a grant can never name an act that needs no authority. -/
+theorem actOfName_ne_ordinary (s : String) : actOfName s ≠ some .ordinary := by
+  unfold actOfName; split <;> simp
+
+theorem actOfName_actName (a : Act) (h : a ≠ .ordinary) : actOfName (actName a) = some a := by
+  cases a <;> first | exact absurd rfl h | rfl
+
+theorem actName_no_comma (a : Act) : ',' ∉ (actName a).toList := by
+  cases a <;> decide
+
+theorem actOfName_privileged (s : String) (a : Act) (h : actOfName s = some a) : a.needsAuthority = true := by
+  unfold actOfName at h; split at h <;> simp_all <;> subst h <;> rfl
+
+/-! ### The grammar -/
+
+/-- A comma-separated act list: `merge,discard`; an empty item is an unparsed act (`merge,` is refused), as is any name `actOfName` refuses. -/
+def splitCommas (s : String) : List String := (s.split ',').toList.map (·.copy)
+
+def actsOfCsv (s : String) : Option (List Act) := (splitCommas s).mapM actOfName
+
+def defaultPrompt : String := "Reply with exactly one word: pong."
+def defaultJournal : String := "lung-agent.journal"
+
+inductive AuthVerb | login | importPi | status
+  deriving DecidableEq
+
+def AuthVerb.word : AuthVerb → String
+  | .login => "login" | .importPi => "import-pi" | .status => "status"
+
+/-- The commands that refuse a line they do not understand, each with its own usage text. -/
+inductive Usage | stop | auth | resolve | away | grant
+  deriving DecidableEq
+
+def Usage.text : Usage → String
+  | .stop => "usage: lung-agent stop INSTANCE [reason]"
+  | .auth => "usage: lung-agent auth login|import-pi|status   (LUNG_PROFILE selects the profile)"
+  | .resolve => "usage: lung-agent resolve KEY \"answer\""
+  | .away => "usage: lung-agent away on|off"
+  | .grant => "usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]"
+
+/-- The exit code of a refused line (the same for every command). -/
+def Usage.exit (_ : Usage) : Nat := 2
+
+theorem usage_exit (u : Usage) : u.exit = 2 := rfl
+
+inductive Command
+  | run (prompt : String)
+  | recover (path : String)
+  | models
+  | limits
+  | verifyJournal (path : String)
+  | ls
+  | retire (id : String)
+  | stop (id why : String)
+  | watch (arg : String) (from_ : Nat)
+  | auth (v : AuthVerb)
+  | resolve (key : Nat) (answer : String)
+  | away (on : Bool)
+  | grant (project request : Nat) (acts : List Act)
+  | usage (u : Usage)
+
+/-- The words that open a command; any other first word is the prompt of a run. -/
+def verbs : List String :=
+  ["--recover", "models", "limits", "verify-journal", "ls", "retire", "stop", "watch", "auth", "resolve", "away", "grant"]
+
+def parseAuth (r : List String) : Command :=
+  match r.getD 0 "" with
+  | "login" => .auth .login
+  | "import-pi" => .auth .importPi
+  | "status" => .auth .status
+  | _ => .usage .auth
+
+def parseGrant (r : List String) : Command :=
+  match (r.getD 0 "").toNat?, (r.getD 1 "").toNat?, actsOfCsv (r.getD 2 "") with
+  | some p, some q, some as => .grant p q as
+  | _, _, _ => .usage .grant
+
+/-- `watch ARG [FROM]`: a FROM that is not a number reads as 0 (it used to panic, then read as 0: the diagnostic is gone, the behaviour is the same). -/
+def parseWatch (r : List String) : Command :=
+  .watch (r.getD 0 defaultJournal) (((r.getD 1 "0").toNat?).getD 0)
+
+def parseVerb (w : String) (r : List String) : Command :=
+  match w with
+  | "--recover" => .recover (r.getD 0 defaultJournal)
+  | "models" => .models
+  | "limits" => .limits
+  | "verify-journal" => .verifyJournal (r.getD 0 defaultJournal)
+  | "ls" => .ls
+  | "retire" => .retire (r.getD 0 "")
+  | "stop" => match r with | id :: why => .stop id (" ".intercalate why) | [] => .usage .stop
+  | "watch" => parseWatch r
+  | "auth" => parseAuth r
+  | "resolve" => match (r.getD 0 "").toNat? with | some k => .resolve k (r.getD 1 "") | none => .usage .resolve
+  | "away" => match r.getD 0 "" with | "on" => .away true | "off" => .away false | _ => .usage .away
+  | "grant" => parseGrant r
+  | _ => .run w
+
+/-- The whole grammar: total. No arguments is the default prompt; anything that is not a verb is the prompt. -/
+def parse : List String → Command
+  | [] => .run defaultPrompt
+  | w :: r => parseVerb w r
+
+/-! ### Rendering, and the round trip -/
+
+def Command.render : Command → List String
+  | .run p => [p]
+  | .recover p => ["--recover", p]
+  | .models => ["models"]
+  | .limits => ["limits"]
+  | .verifyJournal p => ["verify-journal", p]
+  | .ls => ["ls"]
+  | .retire id => ["retire", id]
+  | .stop id why => ["stop", id, why]
+  | .watch a n => ["watch", a, Nat.repr n]
+  | .auth v => ["auth", v.word]
+  | .resolve k ans => ["resolve", Nat.repr k, ans]
+  | .away b => ["away", if b then "on" else "off"]
+  | .grant p q as => ["grant", Nat.repr p, Nat.repr q, ",".intercalate (as.map actName)]
+  | .usage .stop => ["stop"]
+  | .usage .auth => ["auth"]
+  | .usage .resolve => ["resolve"]
+  | .usage .away => ["away"]
+  | .usage .grant => ["grant"]
+
+/-- The commands whose rendering is read back as themselves: a run whose prompt is not a verb (it would be read as that verb), and a grant of at
+least one act, none `ordinary` (the act list has no name for it). Every other command is canonical as it stands. -/
+def Command.Canonical : Command → Prop
+  | .run p => p ∉ verbs
+  | .grant _ _ as => as ≠ [] ∧ ∀ a ∈ as, a ≠ .ordinary
+  | _ => True
+
+
+
+
+theorem splitCommas_intercalate (l : List String) (hl : ∀ s ∈ l, ',' ∉ s.toList) (hne : l ≠ []) :
+    splitCommas (",".intercalate l) = l := by
+  have := String.toList_split_intercalate (c := ',') hl
+  simp only [splitCommas]
+  have e : String.singleton ',' = "," := rfl
+  rw [e] at this
+  simpa [hne] using this
+
+theorem mapM_actOfName_actName (as : List Act) (ho : ∀ a ∈ as, a ≠ .ordinary) :
+    (as.map actName).mapM actOfName = some as := by
+  induction as with
+  | nil => rfl
+  | cons a t ih =>
+    have ha := actOfName_actName a (ho a (by simp))
+    have := ih (fun b hb => ho b (by simp [hb]))
+    simp [List.mapM_cons, ha, this]
+
+theorem actsOfCsv_render (as : List Act) (hne : as ≠ []) (ho : ∀ a ∈ as, a ≠ .ordinary) :
+    actsOfCsv (",".intercalate (as.map actName)) = some as := by
+  unfold actsOfCsv
+  rw [splitCommas_intercalate _ (by simpa using fun a _ => actName_no_comma a) (by simpa using hne)]
+  exact mapM_actOfName_actName as ho
+
+theorem empty_toNat : "".toNat? = none := by
+  apply String.toNat?_eq_none
+  cases h : "".isNat
+  · rfl
+  · exact absurd rfl (String.isNat_iff.mp h).1
+
+/-- **The round trip.** Every canonical command is recovered from the arguments it renders to. -/
+theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
+  cases c with
+  | run p =>
+    simp only [Command.Canonical, verbs] at h
+    simp only [Command.render, parse, parseVerb]
+    split <;> simp_all
+  | recover p => rfl
+  | models => rfl
+  | limits => rfl
+  | verifyJournal p => rfl
+  | ls => rfl
+  | retire id => rfl
+  | stop id why => simp [Command.render, parse, parseVerb, String.intercalate_singleton]
+  | watch a n => simp [Command.render, parse, parseVerb, parseWatch, Nat.toNat?_repr]
+  | auth v => cases v <;> rfl
+  | resolve k ans => simp [Command.render, parse, parseVerb, Nat.toNat?_repr]
+  | away b => cases b <;> rfl
+  | grant p q as =>
+    obtain ⟨hne, ho⟩ := h
+    simp [Command.render, parse, parseVerb, parseGrant, Nat.toNat?_repr, actsOfCsv_render as hne ho]
+  | usage u => cases u <;> first | rfl | simp [Command.render, parse, parseVerb, parseGrant, empty_toNat]
+
+theorem mapM_actOfName_privileged (l : List String) (as : List Act) (hm : l.mapM actOfName = some as) :
+    (l = [] ↔ as = []) ∧ ∀ a ∈ as, a.needsAuthority = true := by
+  induction l generalizing as with
+  | nil => simp at hm; subst hm; simp
+  | cons x t ih =>
+    simp only [List.mapM_cons] at hm
+    cases hx : actOfName x with
+    | none => simp [hx] at hm
+    | some b =>
+      cases ht : t.mapM actOfName with
+      | none => simp [hx, ht] at hm
+      | some bs =>
+        simp [hx, ht] at hm; subst hm
+        refine ⟨by simp, ?_⟩
+        intro a ha
+        rcases List.mem_cons.mp ha with rfl | hb
+        · exact actOfName_privileged x _ hx
+        · exact (ih bs ht).2 a hb
+
+theorem splitCommas_ne_nil (s : String) : splitCommas s ≠ [] := by
+  intro h
+  have := congrArg List.length h
+  simp only [splitCommas, List.length_map] at this
+  have e := congrArg List.length (String.toList_split_char (s := s) (c := ','))
+  simp only [List.length_map] at e
+  rw [this] at e
+  have hl : (List.splitOn ',' s.toList) ≠ [] := by simp [List.splitOn]
+  exact hl (List.length_eq_zero_iff.mp e.symm)
+
+/-! ### A grant never reaches `mint` with an unparsed act -/
+
+/-- A parsed grant: the line was `grant P R ACTS ...`, P and R are numerals and every comma-separated item of ACTS is the name of an act. -/
+theorem parse_grant_sound (args : List String) (p q : Nat) (as : List Act) (h : parse args = .grant p q as) :
+    ∃ rest, args = "grant" :: rest ∧ (rest.getD 0 "").toNat? = some p ∧ (rest.getD 1 "").toNat? = some q ∧
+      (splitCommas (rest.getD 2 "")).mapM actOfName = some as := by
+  cases args with
+  | nil => simp [parse] at h
+  | cons w r =>
+    by_cases hw : w = "grant"
+    · subst hw
+      refine ⟨r, rfl, ?_⟩
+      simp only [parse, parseVerb, parseGrant, actsOfCsv] at h
+      split at h <;> simp_all
+    · exfalso
+      simp only [parse, parseVerb] at h
+      split at h
+      all_goals first | (simp_all; done) | skip
+      all_goals (try split at h)
+      all_goals (try simp [parseWatch, parseAuth] at h)
+      all_goals (try (split at h <;> simp at h))
+      all_goals (try exact hw rfl)
+
+/-- A grant carries at least one act and none is `ordinary`: every act in it needs the principal's authority. -/
+theorem grant_acts_privileged (args : List String) (p q : Nat) (as : List Act) (h : parse args = .grant p q as) :
+    as ≠ [] ∧ ∀ a ∈ as, a.needsAuthority = true := by
+  obtain ⟨rest, _, _, _, hm⟩ := parse_grant_sound args p q as h
+  obtain ⟨hnil, hall⟩ := mapM_actOfName_privileged _ as hm
+  refine ⟨fun h0 => (splitCommas_ne_nil _) (hnil.mpr h0), hall⟩
+
+end LungSpec.Cli

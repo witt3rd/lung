@@ -50,3 +50,4 @@ import LungSpec.Breaker
 import LungSpec.Substrate
 import LungSpec.Heartbeat
 import LungSpec.Jail
+import LungSpec.Cli
