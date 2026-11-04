@@ -38,6 +38,10 @@ par scripts/test_baseline_monotone.sh
 scripts/gen-aggregates.sh --check
 par scripts/test_gen_aggregates.sh
 
+# 1d. Delta selection (scripts/select-tests.sh, docs/decisions/0011-delta-selection.md): the test->dependency map is derived from the test scripts and must not drift
+# (regenerate: scripts/select-tests.sh --write-map); its self-test (selection, conservatism, a soundness check that can fail) is declared below.
+scripts/select-tests.sh --check-map
+
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
 lake build Lung LungSpec lung-agent lung-sim lung-check skeleton
 
@@ -185,9 +189,20 @@ par scripts/test_seed_queue.sh
 # 17. scripts/task's crew seams: launcher prefix, configured binary, task ids <request>-t<n>; a mock crew commits on a branch in a scratch clone (offline).
 par scripts/test_task.sh
 
+# 17c. scripts/select-tests.sh: only the tests a diff can affect (import graph + named files; anything unmapped => all); the soundness check can fail (scratch repo, offline).
+par scripts/test_select_tests.sh
+
 # 20. The declared test scripts, in parallel; a failing, missing or silently skipped one fails Tier 1. Every scripts/test_*.sh must be declared.
 # (scripts/test_e2e_*.sh are Tier 2 acceptance runs, minutes long, run by scripts/tier2.sh: the one exemption)
 for f in scripts/test_*.sh; do case "$f" in scripts/test_e2e_*.sh) continue;; esac; case " ${tests[*]} " in *" $f "*) ;; *) echo "tier1: $f is not declared with par" >&2; exit 1;; esac; done
+# LUNG_SELECT=1 (default off): run only T(sub), the tests the diff against origin/main (LUNG_SELECT_BASE) can affect, plus the selector's own self-test (always); the gates
+# above never skip. The soundness check (--check) re-derives the dependencies from the tree and fails if the committed map selected less than the tree says is affected;
+# anything unmapped selects all. Not `mapfile < <(...)`: that would hide a failed check.
+if [ "${LUNG_SELECT:-0}" = 1 ]; then
+  all=${#tests[@]}; picked=$(scripts/select-tests.sh --check --base "${LUNG_SELECT_BASE:-origin/main}" --tests "${tests[@]}")
+  tests=(scripts/test_select_tests.sh); for t in $picked; do case "$t" in scripts/test_select_tests.sh) ;; *) tests+=("$t");; esac; done
+  echo "tier1: LUNG_SELECT=1: ${#tests[@]} of $all test scripts run (the rest cannot be affected by this diff)"
+fi
 scripts/run-tests-parallel.sh "${tests[@]}"
 
 echo "tier1: ok"
