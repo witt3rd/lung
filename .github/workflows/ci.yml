@@ -44,7 +44,7 @@ jobs:
       group: ci-tier2
       cancel-in-progress: true     # a newer Tier 2 supersedes an older one (the watchdog is a separate job and is not cancelled)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50   # measured (CI): free-disk 2 min + tier1 9 + e2e 12 + the rest ~7 = ~30 min: 30 cut the post-steps off
     steps:
       - uses: actions/checkout@v4
       - name: free runner disk (unused preinstalled toolchains; before/after printed)
