@@ -47,3 +47,4 @@ import LungSpec.RoleGuard
 import LungSpec.Policy
 import LungSpec.Substrate
 import LungSpec.Heartbeat
+import LungSpec.Jail

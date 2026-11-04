@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.Jail
 /-! The Python executor: the agent's general-purpose hand (the idea, and the guest protocol, are rung's).
 
 The model writes Python; a stock CPython *guest* runs it inside a bubblewrap jail and returns stdout, the last
@@ -58,22 +59,15 @@ structure Sandbox where
   child : IO.Ref (Option Child)
   n     : IO.Ref Nat
 
-def bwrapArgs (cfg : Config) (home : String) : Array String := Id.run do
-  let mut a : Array String := #["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
-    "--clearenv", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
-  -- hide $HOME (credentials live there), then bring back only what the agent needs
-  if !home.isEmpty && home != "/" then a := a ++ #["--tmpfs", home]
-  for p in cfg.roExtra do a := a ++ #["--ro-bind", p.toString, p.toString]
-  for (m, real) in cfg.skills do a := a ++ #["--ro-bind", real.toString, m]   -- /tmp/skills/<name> (the home dir is hidden)
-  a := a ++ #["--bind", cfg.store.toString, cfg.store.toString]
-  a := a ++ #[if cfg.workReadOnly then "--ro-bind" else "--bind", cfg.workdir.toString, cfg.workdir.toString, "--chdir", cfg.workdir.toString]
-  for p in cfg.protect do a := a ++ #["--ro-bind", p.toString, p.toString]
-  if !cfg.network then a := a ++ #["--unshare-net"]
-  let path := "/usr/local/bin:/usr/bin:/bin" ++ (if cfg.pathExtra.isEmpty then "" else ":" ++ cfg.pathExtra)
-  a := a ++ #["--setenv", "PATH", path, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
-    "--setenv", "PYTHONUNBUFFERED", "1", "--setenv", "LUNG_PY_STORE", cfg.store.toString, "--setenv", "LUNG_AGENTS_SEEN", cfg.agentsSeen,
-    "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_OPTIONAL_LOCKS", "0", "--setenv", "GIT_TERMINAL_PROMPT", "0"]
-  return a
+/-- The jail policy a config states (paths as strings): plumbing only. -/
+def Config.policy (cfg : Config) : LungSpec.Jail.Policy :=
+  { store := cfg.store.toString, workdir := cfg.workdir.toString, skills := (cfg.skills.map fun (m, d) => (m, d.toString)).toList,
+    agentsSeen := cfg.agentsSeen, workReadOnly := cfg.workReadOnly, protect := (cfg.protect.map (·.toString)).toList,
+    roExtra := (cfg.roExtra.map (·.toString)).toList, pathExtra := cfg.pathExtra, network := cfg.network }
+
+/-- The argv of the jail. Every decision (what is mounted, in what order, the network, the environment) is `LungSpec.Jail.argv`
+(glue row 14); this only converts. -/
+def bwrapArgs (cfg : Config) (home : String) : Array String := (LungSpec.Jail.argv cfg.policy home).toArray
 
 def Sandbox.new (cfg : Config) : IO Sandbox := do
   IO.FS.createDirAll cfg.store
@@ -97,8 +91,8 @@ def Sandbox.spawn (sb : Sandbox) : IO Child := do
   IO.FS.writeFile script guestSource
   let home := (← IO.getEnv "HOME").getD ""
   let protect ← sb.cfg.protect.toList.filterM (fun p => p.pathExists)
-  let gitRo : Array System.FilePath := match ← gitCommonDir sb.cfg.workdir with | some d => #[d] | none => #[]
-  let args := bwrapArgs { sb.cfg with protect := protect.toArray, roExtra := sb.cfg.roExtra ++ gitRo } home ++ #["--", "/usr/bin/python3", script.toString]
+  let git := (← gitCommonDir sb.cfg.workdir).map (·.toString)
+  let args := (LungSpec.Jail.invocation (LungSpec.Jail.withGit { sb.cfg with protect := protect.toArray }.policy git) home script.toString).toArray
   let c ← IO.Process.spawn { cmd := "bwrap", args, stdin := .piped, stdout := .piped, stderr := .null }
   sb.child.set (some c)
   pure c
