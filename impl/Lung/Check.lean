@@ -3,6 +3,7 @@ import Lung.InboxPort
 import Lung.Verifier
 import Lung.ClassifyTest
 import Lung.Python
+import Lung.JailGolden
 import Lung.Native
 import Lung.Members
 import Lung.Ledger
@@ -42,4 +43,5 @@ def main (args : List String) : IO UInt32 := do
   let r ← Lung.MailboxCheck.selfTest
   let s ← Lung.RefusalCheck.selfTest
   let t ← Lung.RoleCheck.selfTest
-  return if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 && i == 0 && k == 0 && l == 0 && m == 0 && n == 0 && o == 0 && q == 0 && r == 0 && s == 0 && t == 0 then 0 else 1
+  let u ← Lung.JailGolden.selfTest
+  return if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 && i == 0 && k == 0 && l == 0 && m == 0 && n == 0 && o == 0 && q == 0 && r == 0 && s == 0 && t == 0 && u == 0 then 0 else 1
