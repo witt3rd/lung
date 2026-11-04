@@ -15,7 +15,7 @@ scripts/test_core_steer.sh: bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_steward.sh: bin:lung-agent scripts/deliver-pr scripts/git-hermetic.sh scripts/mock-serve.sh scripts/task
 scripts/test_deliver_pr.sh: scripts/deliver-pr scripts/git-hermetic.sh scripts/land
 scripts/test_delta_workflow.sh: .github/workflows/ci.yml .github/workflows/delta-evaluator.yml scripts/action-lander
-scripts/test_gate_diff_improving.sh: docs/proof-ledger.md scripts/AxiomGate.lean scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/cgate-baseline.txt scripts/cgate.py scripts/closure-baseline.txt scripts/closure-handlers.txt scripts/closure-refined.txt scripts/fbip-baseline.txt scripts/fbip.py scripts/generated-paths.txt scripts/git-hermetic.sh scripts/ledger-baseline.txt scripts/protected-paths.txt scripts/tier1.sh scripts/trust-ledger-check.sh spec/LungSpec/ spec/LungSpec/Ledger.lean
+scripts/test_gate_diff_improving.sh: docs/proof-ledger.md scripts/AxiomGate.lean scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/cgate-baseline.txt scripts/cgate.py scripts/closure-baseline.txt scripts/closure-handlers.txt scripts/closure-refined.txt scripts/fbip-baseline.txt scripts/fbip.py scripts/generated-paths.txt scripts/git-hermetic.sh scripts/ledger-baseline.txt scripts/protected-paths.txt scripts/tier1.sh scripts/trust-ledger-check.sh spec/LungSpec/ spec/LungSpec/Agent.lean spec/LungSpec/Ledger.lean
 scripts/test_gen_aggregates.sh: .gitattributes impl/Lung/ impl/Lung/Registry.lean scripts/git-hermetic.sh spec/LungSpec.lean spec/LungSpec/ spec/LungSpec/Ledger.lean
 scripts/test_git_hermetic.sh: scripts/git-hermetic.sh
 scripts/test_githook.sh: scripts/git-hermetic.sh scripts/githooks/ scripts/wt
@@ -24,7 +24,7 @@ scripts/test_host.sh: bin:lung-agent scripts/mock-serve.sh
 scripts/test_instructions.sh: AGENTS.md bin:lung-agent scripts/mock-serve.sh
 scripts/test_journal_sig.sh: bin:lung-agent scripts/mock-serve.sh
 scripts/test_known_flaky.sh: scripts/known-flaky.txt scripts/lint-known-flaky.sh scripts/red-check scripts/tier1.sh
-scripts/test_land.sh: bin:lung-check impl/Lung/ scripts/certify.py scripts/closure-baseline.txt scripts/generated-paths.txt scripts/git-hermetic.sh scripts/land scripts/red-check scripts/wt
+scripts/test_land.sh: bin:lung-check impl/Lung/ scripts/ClosureGate.lean scripts/certify.py scripts/closure-baseline.txt scripts/generated-paths.txt scripts/git-hermetic.sh scripts/land scripts/red-check scripts/wt
 scripts/test_land_direct.sh: AGENTS.md scripts/closure-baseline.txt scripts/generated-paths.txt scripts/git-hermetic.sh scripts/land scripts/land-direct
 scripts/test_ledger_reach.sh: bin:lung-agent docs/limits.md docs/proof-ledger.md lean:* scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/ledger-baseline.txt
 scripts/test_limits.sh: bin:lung-agent scripts/mock-serve.sh
@@ -33,6 +33,7 @@ scripts/test_mock_models.sh: bin:lung-agent scripts/mock_llm.py
 scripts/test_models.sh: bin:lung-agent scripts/mock-serve.sh
 scripts/test_overflow.sh: bin:lung-agent scripts/mock-serve.sh
 scripts/test_protected_set.sh: .config/wt.toml .github/workflows/ci.yml AGENTS.md CODEOWNERS impl/Lung/ impl/Lung/Breaker.lean impl/Lung/Chief.lean impl/Lung/CoreMain.lean impl/Lung/Fleet.lean impl/Lung/Footprint.lean impl/Lung/Jnl.lean impl/Lung/Limits.lean impl/Lung/Python.lean impl/Lung/Roles.lean impl/Lung/Sign.lean impl/Lung/Skeleton.lean impl/Lung/Verifier.lean impl/Lung/guest.py lakefile.lean lean-toolchain mise.toml scripts/AxiomGate.lean scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/baseline-approvals.txt scripts/baseline-monotone.py scripts/cgate-baseline.txt scripts/cgate.py scripts/chief-run scripts/closure-baseline.txt scripts/closure-handlers.txt scripts/deliver-pr scripts/fbip-baseline.txt scripts/fbip.py scripts/fgate-shim.c scripts/fgate-slow.sh scripts/fgate.sh scripts/footprint-baseline.txt scripts/footprint-slow-baseline.txt scripts/generated-paths.txt scripts/git-hermetic.sh scripts/githooks/pre-commit scripts/land scripts/ledger-baseline.txt scripts/protected-paths.txt scripts/protected-set.sh scripts/red-check scripts/regen-baselines.sh scripts/task scripts/test_baseline_monotone.sh scripts/test_core.sh scripts/test_deliver_pr.sh scripts/test_tier2_watchdog.sh scripts/test_validate_gate.sh scripts/tier1.sh scripts/tier2-watchdog.sh scripts/tier2.sh scripts/validate scripts/validate_gate scripts/validate_repo scripts/wt
+scripts/test_relabel_attacks.sh: scripts/attacks/ scripts/attacks/01-refined-list.sh scripts/git-hermetic.sh scripts/land scripts/relabel-attacks.sh
 scripts/test_run_parallel.sh: scripts/run-tests-parallel.sh
 scripts/test_seed_queue.sh: bin:lung-agent docs/queue-seed/1.md docs/queue-seed/asks/1.json scripts/chief-run scripts/mock_llm.py scripts/seed-queue
 scripts/test_select_tests.sh: AGENTS.md bin:lung-agent lakefile.lean lean-toolchain scripts/git-hermetic.sh scripts/run-tests-parallel.sh scripts/select-tests.py scripts/select-tests.sh scripts/tests-map.txt scripts/tier1.sh

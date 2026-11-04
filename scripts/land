@@ -13,9 +13,9 @@
 # Under a mutex: print the protected-set result (allowed when every gate passes), fetch, rebase the PR branch onto origin/main in a scratch worktree. A rebase
 # conflict ONLY in scripts/generated-paths.txt takes main's version and regenerates it with the gates' own --write (scripts/regen-baselines.sh: improvements
 # only; a baseline that WORSENS stops the landing: that is a re-base with a recorded target, made by the PR's author). Any other conflict stops, naming the
-# files. Then the baseline-vs-main monotone check (scripts/baseline-monotone.py: no baseline worse than on main without an approval already on main), then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`, but only after GitHub's PR head IS the pushed sha (polled every LAND_SYNC_INTERVAL=5 s up to LAND_SYNC_TIMEOUT=180 s; a head that never syncs: the PR is
+# files. Then, when the diff touches the gate-defining set, the relabel-attack suite (below), then the baseline-vs-main monotone check (scripts/baseline-monotone.py: no baseline worse than on main without an approval already on main), then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`, but only after GitHub's PR head IS the pushed sha (polled every LAND_SYNC_INTERVAL=5 s up to LAND_SYNC_TIMEOUT=180 s; a head that never syncs: the PR is
 # closed and recreated from the same branch). GitHub's own Tier 1 on the new head is not a landing condition. Tier 2 is not a gate: it runs on main
-# afterwards and the watchdog reverts a failure. It refuses a main whose Tier 1 is red, or a frozen one (Tier 2 failed), unless the PR is the fix (scripts/red-check: the one definition). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD, LAND_LOG.
+# afterwards and the watchdog reverts a failure. It refuses a main whose Tier 1 is red, or a frozen one (Tier 2 failed), unless the PR is the fix (scripts/red-check: the one definition). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD, GATE_DIFF_CMD, RELABEL_CMD, LAND_LOG.
 # What land DECIDES is LungSpec.Lander.step (spec/LungSpec/Lander.lean, proved); what it DOES (git, gh, flock) is trusted to be the action the spec returns. Every decision is one
 # JSON line {"event":..,"action":..} appended to $LAND_LOG (default <git-dir>/land.decisions.jsonl); `lung-check --replay-land FILE` replays it through the spec's step (Tier 1).
 # BASE CERTIFICATE (scripts/certify.py; ~/donald-azkg/agentic-delta-proofs.md): a PR head that carries one, verified against a base B, skips Tier 1 when what main gained since B cannot touch it (empty, or Lean modules on no import path of the submission's): "delta empty: certificate valid". A tampered
@@ -23,7 +23,7 @@
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
-tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
+tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; gdi=${GATE_DIFF_CMD:-$(cd "$(dirname "$0")" && pwd)/gate-diff-improving.sh}; relabel=${RELABEL_CMD:-mise exec -- $(cd "$(dirname "$0")" && pwd)/relabel-attacks.sh}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
 here=$(cd "$(dirname "$0")" && pwd)
 # HOLD: a marker in the git COMMON dir (every worktree sees it) stops a landing, even one already in flight (checked at the start and right before the merge).
 #   scripts/land --hold [<pr>] "<reason>"   writes .git/lung-land-hold[.<pr>] atomically (no <pr>: a global hold)     scripts/land --release [<pr>]   removes it
@@ -148,6 +148,18 @@ for attempt in 1 2 3; do
   # generated maps that Tier 1 only checks (tests map, aggregates) are ALWAYS regenerated on the rebased tree, conflict or not: two PRs that each regenerated correctly can disagree once both are on main
   rc=0; (cd "$wt" && bash -c "$gens") >"$common/land.gens.log" 2>&1 || rc=$?
   [ "$rc" = 0 ] || { tail -3 "$common/land.gens.log" >&2; stop 13 tier1 "PR $pr: the generated maps cannot be regenerated (exit $rc; log: $common/land.gens.log); not landing."; }
+  # THE GATE-DEFINING SET (scripts/gate-diff-improving.sh --touched: the gate sources, the lists, the baselines, tier1.sh, the lander): a change that touches it is judged by MECHANICAL checks, not by the owner:
+  # (a) the rules for tier1.sh, the numeric baselines and the protected list (gate-diff-improving --suite-judged), (b) the RELABEL-ATTACK SUITE (scripts/relabel-attacks.sh: this lander's copy, i.e. main's, applies every
+  # demonstrated attack to the PROPOSED tree and the proposed gates must refuse each one), and below (c) the baseline-vs-main monotone check. An attack that passes the proposed gates refuses the change (exit 12). Only
+  # such a diff pays the suite's seconds (printed in the suite's line); any other diff is untouched by it.
+  gdt=$(cd "$wt" && "$gdi" --touched "$remote/$base" HEAD) || stop 12 gate-diff "PR $pr: the gate-defining set could not be determined (scripts/gate-diff-improving.sh --touched failed); not landing."
+  if [ -n "$gdt" ]; then
+    echo "land: gate-defining files touched ($(echo $gdt)): judged by gate-diff-improving --suite-judged and the relabel-attack suite"
+    (cd "$wt" && "$gdi" --suite-judged "$remote/$base" HEAD) >"$common/land.gatediff.log" 2>&1 || { grep -E '^FAIL ' "$common/land.gatediff.log" >&2 || tail -3 "$common/land.gatediff.log" >&2; stop 12 gate-diff "PR $pr: its gate-file diff is not acceptable (tier1.sh may only gain plain steps, a baseline only improves, the protected list only grows); not landing."; }
+    ats=$(date +%s)
+    (cd "$wt" && bash -c "$relabel --tree . --base $remote/$base") >"$common/land.attacks.log" 2>&1 || { grep -E '^(PASSED|BROKEN|MISSING|FAIL)' "$common/land.attacks.log" >&2 || tail -5 "$common/land.attacks.log" >&2; stop 12 gate-diff "PR $pr: the relabel-attack suite fails on the proposed gates (an attack passes them, log: $common/land.attacks.log); not landing."; }
+    echo "land: relabel-attack suite: $(tail -1 "$common/land.attacks.log") [$(( $(date +%s) - ats )) s wall, paid only because a gate-defining file is touched]"
+  fi
   (cd "$wt" && "$here/baseline-monotone.py" "$remote/$base") >"$common/land.monotone.log" 2>&1 || { cat "$common/land.monotone.log" >&2; stop 12 gate-diff "PR $pr: a baseline is worse than on $base without an approval already on $base; not landing."; }
   crc=0; (cd "$wt" && "$here/certify.py" check --head "$tip0" --main "$remote/$base") >"$common/land.cert.log" 2>&1 || crc=$?
   sed 's/^/land: /' "$common/land.cert.log"; case $crc in 0|10|11) ;; *) die "PR $pr: the base certificate is refused (certify.py exit $crc); not landing.";; esac

@@ -17,7 +17,7 @@
 #      scripts/certify.py); a claimed Certificate-Diff-Hash that differs, a Certificate-Base that is not an ancestor, or a claimed status other than PASS is REFUSED; a PASS skips nothing.
 #   4. the SPECULATIVE COMBINATION (main merged with the exact head sha): the determinism lints run on it at once (fail fast), then scripts/land runs scripts/tier1.sh on the
 #      combination (rebased on main HEAD). LUNG_SELECT=1 is passed on only when scripts/select-tests.sh exists on main (until then Tier 1 is the full gate).
-#   5. a PR that touches the protected set (scripts/protected-set.sh) must pass scripts/gate-diff-improving.sh and, when it exists, scripts/test_relabel_attack.sh; a protected file that
+#   5. a PR that touches the protected set (scripts/protected-set.sh) must pass scripts/gate-diff-improving.sh --suite-judged (a gate source or list is judged by the relabel-attack suite, which scripts/land runs on the proposed tree: scripts/relabel-attacks.sh); a protected file that
 #      gate-diff-improving does not judge (spec/, .github/workflows/, ...) lands only with an APPROVED review by the repository OWNER on this exact head (else it holds).
 #   6. scripts/land does the squash (linear history, --match-head-commit), called with LAND_NONINTERACTIVE=1 and LAND_EXPECT_HEAD=<the sha evaluated> (observe: with --dry-run).
 #   7. ACTIVE only: main's CI is dispatched at once (`gh workflow run ci.yml --ref main`): a merge made with GITHUB_TOKEN triggers no push workflow, so Tier 2 would never run. Every active
@@ -135,7 +135,7 @@ land_one() {   # land_one <pr> [expected head sha]: 0 decided/landed, 10 not now
   esac
   if [ -n "$touched" ]; then
     local gd gdrc=0 judged owner="" f
-    gd=$(cd "$top" && "$here/gate-diff-improving.sh" "$remote/$base" "$sha" 2>&1) || gdrc=$?
+    gd=$(cd "$top" && "$here/gate-diff-improving.sh" --suite-judged "$remote/$base" "$sha" 2>&1) || gdrc=$?
     case $gdrc in 0) say "gate-diff-improving: PASS";; 1) refuse "$pr" "the gate-file diff is not purely improving (scripts/gate-diff-improving.sh): $(grep '^FAIL' <<<"$gd" | tr '\n' ';')"; return 11;; *) hold "gate-diff-improving could not decide: $gd"; return 10;; esac
     judged=$(sed -n 's/^\(PASS\|FAIL\) \([^ :]*\):.*/\2/p' <<<"$gd")
     for f in $touched; do grep -qxF "$f" <<<"$judged" || owner="$owner $f"; done
