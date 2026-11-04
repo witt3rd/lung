@@ -31,7 +31,7 @@ info=$("$gh" pr view "$arg" --json number,headRefName,baseRefName,state,title --
 IFS=$'\t' read -r pr branch pbase state title <<<"$info"; pr0=$pr
 [ "$state" = OPEN ] || die "PR $pr is $state, not open"; [ "$pbase" = "$base" ] || die "PR $pr targets $pbase, not $base"
 # main is red => stop. ONE definition of red, in scripts/red-check (shared with the landing Action): the TIER 1 job of main's LATEST push run (even in progress) failed (exit 10; an unfinished Tier 1 is waited for 60 s, then proceeds; gh unreachable is 10 too: fail
-# closed); a Tier 2 failure sets the freeze marker (exit 14: only a fix/revert PR lands; the watchdog reverts) and a green Tier 2 clears it. A fix/revert PR is LAND_FIX_FOR_RED=1 or a title starting
+# closed); a Tier 2 failure sets the freeze marker ONLY while the watchdog is on (LUNG_WATCHDOG=on; exit 14: only a fix/revert PR lands; the watchdog reverts) and a green Tier 2 clears it. A fix/revert PR is LAND_FIX_FOR_RED=1 or a title starting
 # fix(ci): / fix(tests): / revert. Checked at the start and again right before the merge.
 freeze=$common/lung-tier2-freeze
 is_fix() { [ "${LAND_FIX_FOR_RED:-}" = 1 ] || [[ "$title" =~ ^(fix\((ci|tests)\):|[Rr]evert) ]]; }

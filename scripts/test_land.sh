@@ -35,6 +35,7 @@ case "$1 $2" in
   "pr create") [ ! -e $T/nocreate ] || { echo "gh: create refused" >&2; exit 1; }
      head=; for a in "$@"; do [ "$prev" = --head ] && head=$a; prev=$a; done
      n=$(( 100 + $(grep -c . $T/created 2>/dev/null || echo 0) )); echo "$n" >> $T/created; echo "$n $head" >> $T/prs; echo "https://github.com/x/y/pull/$n";;
+  "variable get") [ "$3" = LUNG_WATCHDOG ] && [ -s $T/watchdog ] && cat $T/watchdog || { echo "gh: HTTP 404: Not Found" >&2; exit 1; };;   # the repo variable: $T/watchdog (absent: unset)
   "run list") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *"--status completed"*) cat $T/run 2>/dev/null || true;; *) cat $T/latest 2>/dev/null || cat $T/run 2>/dev/null || true;; esac;;   # (no --status: main's latest push run of ANY state, $T/latest when set)   # main's latest COMPLETED push run: id<TAB>sha<TAB>title (the call must say --status completed)
   "run view") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *--log-failed*) cat $T/faillog 2>/dev/null || true;; *) id=$3; if [ -s "$T/seq.$id" ]; then l=$(head -1 "$T/seq.$id"); printf 'tier1\t%s\ntier2\t\n' "$l"; sed -i 1d "$T/seq.$id"; elif [ -e "$T/jobs.$id" ]; then cat "$T/jobs.$id"; else cat $T/jobs 2>/dev/null || true; fi;; esac;;   # its jobs (--log-failed: the failed log): name<TAB>conclusion (empty: not finished)
   "pr merge") sha=; for a in "$@"; do [ "$prev" = --match-head-commit ] && sha=$a; prev=$a; done
@@ -46,6 +47,7 @@ SH
 printf '#!/bin/sh\necho "$1" >> "%s/sleeps"\n' "$T" > "$T/sleep"; chmod +x "$T/sleep"
 export RED_SLEEP="$T/sleep" RED_TIER1_WAIT=0 RED_TIER1_POLL=10   # red-check's wait for an unfinished Tier 1 of main: none here, a recording sleep shim where a test sets RED_TIER1_WAIT
 chmod +x "$T/gh"
+echo on > "$T/watchdog"   # the revert watchdog is ON for the freeze tests below (red-check: the Tier 2 freeze exists only while LUNG_WATCHDOG=on); the watchdog-off tests remove it
 export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh" GEN_CMD=true
 commit() { git add -A; git commit -qm "$1"; }
 printf '10\n' > m1; printf '10\n' > m2; printf '10\n' > m3; printf 'm1 10\nm2 10\nm3 10\n' > base.txt; printf 'line1\nline2\nline3\n' > code.txt
@@ -182,6 +184,17 @@ rm -f "$T/sleeps"; printf '%s\n' '' failure > "$T/seq.88"; RED_TIER1_WAIT=60 rc_
 rm -f "$T/sleeps" "$T/seq.88"; jobs88 ''; RED_TIER1_WAIT=60 rc_; [ "$rc" = 0 ] && [ "$(wc -l < "$T/sleeps")" = 6 ] && [ "$(awk '{s+=$1} END {print s}' "$T/sleeps")" = 60 ] && grep -q "has no finished tier1 job after 60s" "$T/out" || fail "red-check: a Tier 1 that never finishes did not wait 60 s then proceed ($rc): $(cat "$T/out")"
 rm -f "$T/sleeps" "$T/jobs.88"; printf 'tier2\t\n' > "$T/jobs.88"; RED_TIER1_WAIT=60 rc_; [ "$rc" = 0 ] && [ "$(wc -l < "$T/sleeps")" = 6 ] || fail "red-check: a run with no tier1 job did not wait then proceed ($rc)"
 rm -f "$T/sleeps" "$T/latest" "$T/jobs.88"; : > "$T/run"; RED_TIER1_WAIT=60 rc_; [ "$rc" = 0 ] || fail "red-check: no run at all did not proceed ($rc)"; rm -f "$T/sleeps"
+# the watchdog switch: Tier 2 gates landing ONLY while LUNG_WATCHDOG=on; off (unset, empty, anything else) a failed Tier 2 is just a red on CI, and a leftover marker is ignored and deleted. Tier 1 decides regardless.
+rm -f "$fz2" "$T/faillog" "$T/jobs.88" "$T/latest"; printf '77\tabc123def\tfeat: the red one\n' > "$T/run"
+jobs success failure; rm -f "$T/watchdog"; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: tier2 failed + watchdog unset did not land ($rc): $(cat "$T/out")"
+echo off > "$T/watchdog"; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: tier2 failed + watchdog off did not land ($rc): $(cat "$T/out")"
+echo on > "$T/watchdog"; rc_; [ "$rc" = 14 ] && [ -e "$fz2" ] || fail "red-check: tier2 failed + watchdog on (non-infra) was not frozen ($rc): $(cat "$T/out")"
+printf 'tier2\tRun\tfatal: shallow update not allowed\n' > "$T/faillog"; rm -f "$fz2"; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: tier2 infra failure + watchdog on froze ($rc)"; : > "$T/faillog"
+: > "$fz2"; echo off > "$T/watchdog"; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: a leftover marker with the watchdog off was not ignored and removed ($rc)"
+printf 'abc123def456\n' > "$fz2"; rc_; [ "$rc" = 0 ] && [ ! -e "$fz2" ] || fail "red-check: a leftover sha marker with the watchdog off blocked ($rc)"
+jobs failure failure; rc_; [ "$rc" = 10 ] || fail "red-check: tier1 failed + watchdog off was not red ($rc)"; echo on > "$T/watchdog"; rc_; [ "$rc" = 10 ] || fail "red-check: tier1 failed + watchdog on was not red ($rc)"
+rm -f "$T/watchdog" "$fz2"; : > "$T/run"; echo on > "$T/watchdog"; printf '77\tabc123def\tfeat: the red one\n' > "$T/run"; jobs success success
+echo "red-check: the Tier 2 freeze exists only while LUNG_WATCHDOG=on (off: a failed Tier 2 lands, a leftover marker is deleted); Tier 1 is red either way: ok"
 echo "red-check: one definition of red: green and in-progress pass, a red Tier 1 is 10 unless the PR is the fix, a red Tier 2 sets the freeze marker (14) and a green one clears it, an unreachable gh is 10, Tier 1 of the latest push run decides even in progress (a pending one is waited for 60 s, then proceeds), the freeze reads the latest completed run: ok"
 # The landing is not finished at the push: GitHub's PR head lags the branch, and --match-head-commit against the old head is refused. After pushing the rebased branch the lander polls
 # the PR head until it is the pushed sha (LAND_SYNC_INTERVAL, LAND_SYNC_TIMEOUT), THEN merges; GitHub's Tier 1 on the new head is not a condition. A head that never syncs: close and
