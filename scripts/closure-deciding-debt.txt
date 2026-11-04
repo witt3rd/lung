@@ -6,9 +6,10 @@
 # handler list) is never read by the detector: the only exit is to stop deciding (move the decision into LungSpec, with its theorem) or to be @[extern].
 # The closed interpreter alphabets (owner-confirmed: exactly these two): a `casesOn` on these is dispatch, not a decision (the arms are still scanned).
 # alphabet: LungSpec.System.SEffect LungSpec.System.HostAct
-# Target dates are owner-confirmed (Fleet/Chief 2026-11-18; Interp, CoreMain, Instructions, Roles, Limits, Python, Jnl, Ledger 2026-12-02; untrusted wire decoders 2026-12-16).
+# Target dates are owner-confirmed (Fleet/Chief verbs 2026-11-18; Interp, CoreMain, Instructions, Roles, Limits, Python, Jnl, Ledger, Instances, Verifier 2026-12-02; Native/ModelCall/Llm, the untrusted wire decoders, 2026-12-16, reason 'untrusted wire, spec parser planned'; a module with no window of its own is capped at 2026-12-16).
+# Entries are added only by `--write-debt --seed` from a measured re-run, only with a date inside a confirmed window, never with a later one: the closure gate FAILS an entry dated later than its module's window (windowOf in scripts/ClosureGate.lean; negative self-tests).
 Lung.Breaker.nowMs captain 2026-12-16 119 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
-Lung.Chief.Chief.call captain 2026-11-18 6820 CPBK drift from rebase on main 256c68d (ceiling 6814 -> 6820): chief verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Chief.Chief.call captain 2026-11-18 6820 CPBK drift from rebase on main e0fcec8 (ceiling 6814 -> 6820): chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.notify captain 2026-11-18 129 B chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.open captain 2026-11-18 1304 P chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.resolutions captain 2026-11-18 1603 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
@@ -25,14 +26,11 @@ Lung.Copilot.parseMint captain 2026-12-16 477 P no module window of its own: cap
 Lung.Copilot.validProfile captain 2026-12-16 195 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.CopilotNet.login captain 2026-12-16 2254 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.CopilotNet.mint captain 2026-12-16 348 BK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
-Lung.Fleet.Fleet.call captain 2026-11-18 4641 CPBK steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Fleet.open captain 2026-11-18 883 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Fleet.Fleet.call captain 2026-11-18 3567 CPBK steward verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Fleet.Fleet.open captain 2026-11-18 745 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.Fleet.perform captain 2026-11-18 642 C steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Fleet.settle captain 2026-11-18 2266 CBK steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.Fleet.start captain 2026-11-18 550 B steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.Fleet.sync captain 2026-11-18 433 BK steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.argNat captain 2026-11-18 164 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.argStr captain 2026-11-18 39 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.loadTokens captain 2026-11-18 528 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Inbox.count captain 2026-12-16 501 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.InboxPort.dirBackend captain 2026-12-16 665 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
