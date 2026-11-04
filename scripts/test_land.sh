@@ -6,6 +6,7 @@
 #  stops and names the file; a failing Tier 1 stops; a second concurrent lander waits on the mutex; nothing but a merge ever moves main.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 land=$(pwd)/scripts/land
 fail() { echo "tier1: land: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

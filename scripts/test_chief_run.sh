@@ -11,6 +11,7 @@
 #  6. every run appends exactly one outcome line to $dir/runs.log (issue, agent result, validator verdict, PR url, merged or not, calls); idle ticks and refusals add none.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 run_script=$(pwd)/scripts/chief-run
 fail() { echo "tier1: chief-run: $*" >&2; exit 1; }
 T=$(mktemp -d); srv=""; bg=""; srv6=""; ag6=""

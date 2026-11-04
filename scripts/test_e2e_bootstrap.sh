@@ -23,6 +23,7 @@
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -uo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # no ambient git config, explicit identity and branch; the CI checkout is shallow, so the base is a snapshot of a tree, never a push of history
 here=$(pwd); CAP=60; WATCH_S=${E2E_WATCH_S:-20}; RUN_TIMEOUT=${E2E_TIMEOUT:-1800}
 S=$(mktemp -d "${TMPDIR:-/tmp}/lung-e2e.XXXXXX"); L=""; LEG=""; srv=""; run=""; wch=""; RC=""; run_pg=""
 cleanup() {
@@ -49,14 +50,14 @@ fail() {
 mise exec -- lake build lung-agent >/dev/null 2>&1 || fail "lake build lung-agent failed"
 mkdir -p "$S/bin" "$S/tier1.ok"
 cp "$here/.lake/build/bin/lung-agent" "$S/bin/lung-agent"          # pinned: a rebuild under a running chief once killed a run
-git init -q --bare -b main "$S/base.git" && git push -q "$S/base.git" "${E2E_BASE:-HEAD}:refs/heads/main" || fail "no base repository"
+git_snapshot_repo "${E2E_BASE:-HEAD}" "$S/base.git" || fail "no base repository"
 cat > "$S/bin/tier1-once" <<'SH'
 #!/usr/bin/env bash
 # the REAL tier1.sh on this clean checkout, once per tree: a tree that already passed in this run (the steward's validator, then the chief's) is not run twice
 tree=$(git rev-parse 'HEAD^{tree}') || exit 1
 [ ! -e "$E2E_TIER1_OK/$tree" ] || { echo "tier1: this tree already passed Tier 1 in this run"; exit 0; }
 # a clean environment: Tier 1 has its own mocks and must not inherit this run's models, ports, caps or homes
-unset $(compgen -e | grep -E '^(LUNG_|MOCK_|GH$|E2E_WATCH|GIT_CONFIG_)') 2>/dev/null
+unset $(compgen -e | grep -E '^(LUNG_|MOCK_|GH$|E2E_WATCH)') 2>/dev/null          # (the hermetic git env stays: scripts/git-hermetic.sh)
 set -o pipefail
 mise exec -- scripts/tier1.sh 2>&1 | tee "$E2E_TIER1_OK/$tree.log" && touch "$E2E_TIER1_OK/$tree"
 SH
@@ -136,7 +137,6 @@ legenv() {   # $1 = leg: the run's environment (leg dir $L, mock port $port)
 run_leg() {   # $1 = pass | spec | red | judge
   LEG=$1; L=$S/$1; mkdir -p "$L/bin" "$L/ledger/asks" "$L/chief" "$L/journals" "$L/home"
   git clone -q --bare "$S/base.git" "$L/remote.git" && git clone -q "$L/remote.git" "$L/lung" || fail "clone failed"
-  git -C "$L/lung" config user.email e2e@lung.test; git -C "$L/lung" config user.name e2e
   cp -a --reflink=auto "$here/.lake" "$L/lung/.lake" || fail "could not copy the build cache"
   cat > "$L/bin/gh" <<SH
 #!/usr/bin/env bash

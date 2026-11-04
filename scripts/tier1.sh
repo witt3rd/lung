@@ -23,6 +23,11 @@ scripts/lint-pipefail.sh
 # 1b'. Locale/readdir-order dependence (a golden pinned on one box must be the same bytes on every box); the lint has a negative self-test.
 scripts/lint-determinism.sh
 
+# 1b''. Hermetic git: a script that makes a scratch repo or remote must source scripts/git-hermetic.sh (no ambient identity/config/branch; a scratch base is a tree snapshot,
+# since the CI checkout is shallow and a shallow push is refused); the lint has a negative self-test, test_git_hermetic reproduces the CI failure.
+scripts/lint-git-hermetic.sh
+par scripts/test_git_hermetic.sh
+
 # 1c. Baselines are tied to main (F3): no ratchet baseline may be worse than at the merge-base with origin/main unless scripts/baseline-approvals.txt, as it
 # exists ON main, already authorizes exactly that move (approval-before-use). A hand-edited baseline cannot pass the gate that reads it. Fetches the base if absent.
 scripts/baseline-monotone.py

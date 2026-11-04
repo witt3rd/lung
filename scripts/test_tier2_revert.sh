@@ -4,6 +4,7 @@
 # and a PR command; a re-run proposes nothing twice; tier2 runs are serial; a failure halts merging (a ref the merger checks) until cleared and later commits are not judged meanwhile; a conflicting revert and an off-main sha are refused; an already-reverted commit is skipped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 script=$(pwd)/scripts/tier2-revert.sh
 fail() { echo "tier1: tier2-revert: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

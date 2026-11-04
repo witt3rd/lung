@@ -4,6 +4,7 @@
 # list and touches a path it dropped is still judged by the base's list. And the real list must cover the classes the owner named and point at files that exist.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 root=$(pwd); gate=$root/scripts/protected-set.sh; list=$root/scripts/protected-paths.txt
 fail() { echo "tier1: protected-set: $*" >&2; exit 1; }
 # the owner's classes: each must be listed (dropping one from the list fails here)

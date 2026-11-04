@@ -5,6 +5,7 @@
 # the matching improvements, an added tier1 test line and a re-rendered ledger PASS (exit 0); an unrelated file is not judged.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 root=$(pwd); gate=$root/scripts/gate-diff-improving.sh
 fail() { echo "tier1: gate-diff-improving: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

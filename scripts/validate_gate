@@ -18,7 +18,7 @@ git -C "$repo" rev-parse --verify --quiet "$base^{commit}" >/dev/null || fail "n
 hits=$(cd "$repo" && "$here/protected-set.sh" "$base" "$sha" 2>/dev/null); rc=$?
 case $rc in 0) ;; 1) fail "protected: $(printf '%s' "$hits" | tr '\n' ' ')";; *) fail "protected-set could not decide (exit $rc)";; esac
 T=$(mktemp -d) || fail "no scratch directory"; trap 'rm -rf "$T"' EXIT
-git clone -q --shared "$repo" "$T/co" 2>/dev/null && git -C "$T/co" checkout -q --detach "$sha" 2>/dev/null || fail "no clean checkout of ${sha:0:12}"
+git clone -q --shared "$repo" "$T/co" 2>/dev/null && git -C "$T/co" checkout -q --detach "$sha" 2>/dev/null || fail "no clean checkout of ${sha:0:12}"   # git-hermetic-ok: the gate clones the REAL repository (no scratch repo, no commit); Tier 1 inside it is hermetic itself
 git -C "$T/co" config core.hooksPath scripts/githooks      # a fresh clone has no hooks path, and Tier 1's own githook check (test_githook.sh) needs it
 [ -d "$repo/.lake" ] && cp -a --reflink=auto "$repo/.lake" "$T/co/.lake" 2>/dev/null   # a warm build cache; tier1 rebuilds what the sha changed
 ( cd "$T/co" && timeout "${LUNG_GATE_TIER1_TIMEOUT:-1800}" bash -c "${LUNG_GATE_TIER1:-mise exec -- scripts/tier1.sh}" ) >"$T/tier1.log" 2>&1; rc=$?

@@ -4,6 +4,7 @@
 # the Task-ID, the verdict line and the head sha, and `PR: <url>` is printed; main is untouched; main / a missing branch / a failing gh are refused.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 script=$(pwd)/scripts/deliver-pr
 fail() { echo "tier1: deliver-pr: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
