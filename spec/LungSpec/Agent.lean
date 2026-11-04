@@ -1,5 +1,6 @@
 import LungSpec.Actor
 import LungSpec.Context
+import LungSpec.Ring
 /-! # The agent loop (docs/decisions/0001-direction.md)
 
 A single agent as a pure total `step`. There is **no iteration cap**: the loop is bounded by a
@@ -38,16 +39,19 @@ structure Agent where
   cancelled : Bool      -- a cancel arrived while a call was in flight: no further call; end `interrupted`
   pending  : List Block -- steers: admitted inputs from the commissioner that arrived mid-run,
                         -- delivered at the next turn boundary
-  later    : List Block -- follow-ups: admitted inputs from anyone else that arrived mid-run,
-                        -- delivered only when the agent would otherwise stop
+  follow   : Ring Block -- follow-ups: admitted inputs from anyone else that arrived mid-run,
+                        -- delivered only when the agent would otherwise stop; a bounded ring (decision 0009)
   bySummary : Bool      -- compaction strategy: neutral summary (true) or self handoff (false)
   deriving Repr
+
+/-- The follow-ups held, oldest first (the ring's model). -/
+abbrev Agent.later (s : Agent) : List Block := s.follow.toList
 
 /-- rung's `DEFAULT_MAX_ATTEMPTS`. -/
 def maxAttempts : Nat := 3
 
-def Agent.init (budget reserve admitCap limit : Nat) (grace : Bool := true) (bySummary : Bool := false) : Agent :=
-  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0, 0, false, false⟩, admitCap, limit, [], 0, false, [], [], bySummary⟩
+def Agent.init (budget reserve admitCap limit followCap : Nat) (grace : Bool := true) (bySummary : Bool := false) : Agent :=
+  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0, 0, false, false⟩, admitCap, limit, [], 0, false, [], Ring.empty followCap, bySummary⟩
 
 /-- A call is allowed while budget remains or the grace call is unspent. -/
 def Agent.canCall (s : Agent) : Bool := decide (0 < s.budget) || s.grace
@@ -80,7 +84,8 @@ def Agent.fit (s : Agent) : Agent :=
 @[simp] theorem fit_limit (t : Agent) : t.fit.limit = t.limit := rfl
 @[simp] theorem fit_cancelled (t : Agent) : t.fit.cancelled = t.cancelled := rfl
 @[simp] theorem fit_pending (t : Agent) : t.fit.pending = t.pending := rfl
-@[simp] theorem fit_later (t : Agent) : t.fit.later = t.later := rfl
+@[simp] theorem fit_follow (t : Agent) : t.fit.follow = t.follow := rfl
+
 
 /-- Fitting either leaves the context exactly as it was (no epoch change) or raises the epoch by one:
 a cache break is never silent. -/
@@ -221,7 +226,8 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
       if e.payload.size ≤ s.admitCap then
         if e.sender = s.parent then
           ({ s with pending := s.pending ++ [.user e.sender e.payload] }, [])
-        else ({ s with later := s.later ++ [.user e.sender e.payload] }, [])
+        else if h : s.follow.len < s.follow.cap then ({ s with follow := s.follow.push' (.user e.sender e.payload) h }, [])
+        else (s, [.send e.sender (.failure .queueFull)])
       else (s, [.send e.sender (.failure .oversized)])
     | _ => (s, [.send e.sender (.failure .notAccepting)])
   | .cancel =>
@@ -236,10 +242,10 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
       let s2 : Agent := { s.charge u with ctx := (s.charge u).ctx ++ [.assistant x] }
       if s.req.final then ({ s2 with phase := .done }, [.send s.parent x])
       else if s.wouldStop continues x = true then
-        if s.later.isEmpty then ({ s2 with phase := .done }, [.send s.parent x])
+        if s.follow.len == 0 then ({ s2 with phase := .done }, [.send s.parent x])
         else
           -- would stop, no steers: deliver the follow-ups
-          let s3 : Agent := { s2 with ctx := s2.ctx ++ s2.later, later := [] }
+          let s3 : Agent := { s2 with ctx := s2.ctx ++ s2.later, follow := s2.follow.clear }
           if s3.canCall then s3.issue else s3.failWith .budgetExhausted s.parent
       else
         -- the model asked to continue, or steers are waiting: deliver the steers
@@ -297,9 +303,9 @@ def Agent.Wf (s : Agent) : Prop :=
   (s.phase = .awaitLlm → s.req.epoch = s.epoch) ∧
   (∀ b ∈ s.ctx ++ s.pending ++ s.later, b.admitted s.admitCap)
 
-theorem Agent.init_wf (budget reserve admitCap limit : Nat) (grace : Bool) :
-    (Agent.init budget reserve admitCap limit grace).Wf := by
-  simp [Agent.Wf, Agent.init]
+theorem Agent.init_wf (budget reserve admitCap limit followCap : Nat) (grace : Bool) :
+    (Agent.init budget reserve admitCap limit followCap grace).Wf := by
+  simp [Agent.Wf, Agent.init, Agent.later]
 
 /-- Fitting keeps every block admitted: it only ever swaps a block for a placeholder. -/
 theorem fit_admitted {t : Agent} (h : ∀ b ∈ t.ctx ++ t.pending ++ t.later, b.admitted t.admitCap) :
@@ -333,8 +339,8 @@ def Agent.afterReply (continues : Payload → Bool) (s2 : Agent) (isFinal : Bool
     Agent × List Effect :=
   if isFinal then ({ s2 with phase := .done }, [.send s2.parent x])
   else if s2.wouldStop continues x = true then
-    if s2.later.isEmpty then ({ s2 with phase := .done }, [.send s2.parent x])
-    else Agent.proceed { s2 with ctx := s2.ctx ++ s2.later, later := [] }
+    if s2.follow.len == 0 then ({ s2 with phase := .done }, [.send s2.parent x])
+    else Agent.proceed { s2 with ctx := s2.ctx ++ s2.later, follow := s2.follow.clear }
   else Agent.proceed { s2 with ctx := s2.ctx ++ s2.pending, pending := [] }
 
 theorem agentStep_reply (continues : Payload → Bool) (s : Agent) (x : Payload) (u : Nat)
@@ -664,6 +670,7 @@ theorem deliver_accounted (e : Envelope) :
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.pending ∨
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.later ∨
     Effect.send e.sender (.failure .oversized) ∈ (agentStep continues s (.deliver e)).2 ∨
+    Effect.send e.sender (.failure .queueFull) ∈ (agentStep continues s (.deliver e)).2 ∨
     Effect.send e.sender (.failure .notAccepting) ∈ (agentStep continues s (.deliver e)).2 := by
   simp only [agentStep]
   repeat' split
@@ -764,6 +771,7 @@ theorem pending_kept {b : Block} (hb : b ∈ s.pending ∨ b ∈ s.later) :
       all_goals (try simp only [Agent.issue, Agent.failWith])
       all_goals first
         | (simp [hb]; done)
+        | grind
         | exact fit_keep_or _ b (by simp [hb]) _
     | cancel =>
       simp only [agentStep]
@@ -823,11 +831,11 @@ theorem cancel_idempotent :
 end
 
 /-! Sanity: the spec is not vacuous. -/
-example : (agentStep (fun _ => false) (Agent.init 100 10 50 1000) (.deliver ⟨7, .ref 42 5⟩)).1.phase = .awaitLlm := by
+example : (agentStep (fun _ => false) (Agent.init 100 10 50 1000 8) (.deliver ⟨7, .ref 42 5⟩)).1.phase = .awaitLlm := by
   decide
-example : (agentStep (fun _ => false) (Agent.init 100 10 50 1000) (.deliver ⟨7, .ref 42 500⟩)).1.phase = .failed := by
+example : (agentStep (fun _ => false) (Agent.init 100 10 50 1000 8) (.deliver ⟨7, .ref 42 500⟩)).1.phase = .failed := by
   decide
-example : (agentStep (fun _ => false) (Agent.init 0 0 50 1000 false) (.deliver ⟨7, .ref 42 5⟩)).1.phase = .failed := by
+example : (agentStep (fun _ => false) (Agent.init 0 0 50 1000 8 false) (.deliver ⟨7, .ref 42 5⟩)).1.phase = .failed := by
   decide
 
 end LungSpec
