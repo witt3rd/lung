@@ -32,6 +32,8 @@ mise.toml
 scripts/protected-paths.txt
 scripts/protected-set.sh
 scripts/test_protected_set.sh
+scripts/validate_gate
+scripts/test_validate_gate.sh
 scripts/tier2-revert.sh
 scripts/test_tier2_revert.sh
 # The self-governing surface (lung builds lung): the jail, the grant check, the validators and the delivery path. An agent PR must not be able to
