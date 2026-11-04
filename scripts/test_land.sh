@@ -26,7 +26,7 @@ branch_of() { awk -v n="$1" '$1==n{print $2}' $T/prs; }
 stale() { [ "$(cat $T/neversync 2>/dev/null)" = "$1" ] || [ "$(cat $T/stale_n 2>/dev/null || echo 0)" -gt 0 ]; }   # GitHub still shows the old head of PR $1
 case "$1 $2" in
   "pr view") case "$*" in
-     *headRefOid*) if [ "$(cat $T/neversync 2>/dev/null)" = "$3" ]; then echo stale0000000000000000000000000000000000000
+     *headRefOid*) [ ! -e $T/slowhead ] || sleep 1.2; if [ "$(cat $T/neversync 2>/dev/null)" = "$3" ]; then echo stale0000000000000000000000000000000000000
        elif [ "$(cat $T/stale_n 2>/dev/null || echo 0)" -gt 0 ]; then echo $(( $(cat $T/stale_n) - 1 )) > $T/stale_n; echo stale0000000000000000000000000000000000000
        else g rev-parse "refs/heads/$(branch_of "$3")"; fi;;
      *"--json title"*) f=$T/title.$3; [ -e "$f" ] && cat "$f" || echo "feat(test): pr $3";;
@@ -50,6 +50,7 @@ export RED_SLEEP="$T/sleep" RED_TIER1_WAIT=0 RED_TIER1_POLL=10   # red-check's w
 chmod +x "$T/gh"
 echo on > "$T/watchdog"   # the revert watchdog is ON for the freeze tests below (red-check: the Tier 2 freeze exists only while LUNG_WATCHDOG=on); the watchdog-off tests remove it
 export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "ok   scripts/stub.sh (0 s)" && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh" GEN_CMD=true
+printf "# header\ntest_x.sh me 2099-01-01 #1\ntest_y.sh me 2000-01-01 #2\n" > "$T/kf.txt"; export KNOWN_FLAKY="$T/kf.txt"   # the known-flaky list (2 entries, 1 expired): its size is in every landing line
 commit() { git add -A; git commit -qm "$1"; }
 printf '10\n' > m1; printf '10\n' > m2; printf '10\n' > m3; printf 'm1 10\nm2 10\nm3 10\n' > base.txt; printf 'line1\nline2\nline3\n' > code.txt
 printf '# generated\nbase.txt\nimpl/gen.txt\n' > scripts_generated.txt; mkdir -p scripts; mv scripts_generated.txt scripts/generated-paths.txt; printf 'handler_mass 9\nhandler_mass_target 5\n' > scripts/closure-baseline.txt
@@ -96,6 +97,7 @@ showf() { git --git-dir="$T/remote.git" show "main:$1"; }
 run 1; [ "$rc" = 0 ] && grep -q "merged" "$T/out" && grep -q "protected set" "$T/out" && grep -q "tier1 [0-9]*s" "$T/out" || fail "a did not land: $(cat "$T/out")"
 [ "$(jf pr)" = 1 ] && [ "$(jf result)" = landed ] && [ "$(jf sha)" = "$(main)" ] && [ "$(jf handler_mass)" = 9 ] && [ "$(jf specified_share)" = 25.28 ] && [[ "$(jf tier1_seconds)" =~ ^[0-9]+$ ]] || fail "a: the last line is not the landing JSON: $(tail -1 "$T/out")"
 grep -q "spec 4 | .* | total 14 | .*specified share 25.28% (floor 25.00%) trust ledger: 23 entries merged" "$T/out" || fail "a: the summary line lacks the specified share Tier 1 printed: $(cat "$T/out")"
+grep -q "entries merged; known-flaky list: 2 entries (1 expired)\$" "$T/out" || fail "a: the landing line lacks the known-flaky list size: $(cat "$T/out")"
 [ "$(showf base.txt)" = "$(printf 'm1 8\nm2 10\nm3 10')" ] || fail "a: baseline wrong: $(showf base.txt)"
 # the squash commit names the certificate the lander issued after its own Tier 1: Base-Certificate: <sha256 of the file under .git/certificates>
 bc=$(grep -o 'Base-Certificate: [0-9a-f]\{64\}' "$T/gh.calls" | sed -n 1p | cut -d' ' -f2 || true); [ -n "$bc" ] && sha256sum .git/certificates/*.json | grep "^$bc " >/dev/null || fail "a: no Base-Certificate trailer naming a certificate on disk: $(cat "$T/gh.calls")"
@@ -227,14 +229,17 @@ echo "red-check: one definition of red: green and in-progress pass, a red Tier 1
 branch_old() { git checkout -q -b "$1" "$base0"; }
 for x in o p q r s t u; do branch_old $x; echo $x > $x.txt; commit $x; push $x; done
 printf '15 o\n16 p\n17 q\n18 r\n19 s\n20 t\n21 u\n' >> "$T/prs"; jobs success success; rm -f "$fz"
-export LAND_SYNC_INTERVAL=0.1 LAND_SYNC_TIMEOUT=2
-echo 2 > "$T/stale_n"; : > "$T/gh.calls"; run 15
+# NO CLOCK DECIDES an outcome here (the flake of main's push 8252118: under the runner's load two slow polls used up a 2 s timeout and the lander recreated a PR that was about to sync):
+# a generous timeout where the head must sync (the shim also slows every head poll, so a poll that costs a second still lands: a clock-bound lander fails this), and TIMEOUT=0 where it must
+# never sync (the first stale poll gives up at once, however fast or slow the box).
+export LAND_SYNC_INTERVAL=0.1 LAND_SYNC_TIMEOUT=120
+touch "$T/slowhead"; echo 2 > "$T/stale_n"; : > "$T/gh.calls"; run 15; rm -f "$T/slowhead"
 [ "$rc" = 0 ] && [ "$(showf o.txt)" = o ] && [ ! -s "$T/stale_n" -o "$(cat "$T/stale_n")" = 0 ] && [ "$(grep -c 'headRefOid' "$T/gh.calls")" -ge 3 ] && ! grep -q 'pr close\|pr create' "$T/gh.calls" || fail "a stale PR head that then synced did not land (after polling, no recreate): $(cat "$T/out"); $(cat "$T/gh.calls")"
 [ "$(grep -n 'headRefOid' "$T/gh.calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n 'pr merge' "$T/gh.calls" | cut -d: -f1)" ] || fail "o: the merge was not after the head sync"
-echo 16 > "$T/neversync"; : > "$T/gh.calls"; run 16
+echo 16 > "$T/neversync"; : > "$T/gh.calls"; LAND_SYNC_TIMEOUT=0 run 16
 [ "$rc" = 0 ] && [ "$(showf p.txt)" = p ] && grep -q "^pr close 16" "$T/gh.calls" && grep -q "^pr create .*--head p" "$T/gh.calls" && grep -q "^pr merge 100 " "$T/gh.calls" && grep -q "recreat" "$T/out" && [ "$(jf pr)" = 100 ] && [ "$(jf result)" = landed ] || fail "a PR head that never synced was not closed, recreated and landed: $(cat "$T/out"); $(cat "$T/gh.calls")"
 grep -q "never synced\|did not sync" "$T/out" || fail "p: no plain message about the head that never synced: $(cat "$T/out")"
-echo 17 > "$T/neversync"; touch "$T/nocreate"; m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); run 17
+echo 17 > "$T/neversync"; touch "$T/nocreate"; m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); LAND_SYNC_TIMEOUT=0 run 17
 [ "$rc" = 1 ] && [ "$(main)" = "$m0" ] && [ "$(grep -c 'pr merge' "$T/gh.calls")" = "$n" ] && grep -q "could not recreate" "$T/out" || fail "a failed recreate did not stop without merging: $(cat "$T/out")"
 rm -f "$T/neversync" "$T/nocreate"
 echo "land: after the push it waits for GitHub's PR head to be the pushed sha (stale then synced lands, merge after the poll); a head that never syncs is closed and recreated from the branch and lands; a failed recreate stops: ok"

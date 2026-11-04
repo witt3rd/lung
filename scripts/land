@@ -148,6 +148,9 @@ cb=$wt/scripts/closure-baseline.txt; hm=$(awk '$1=="handler_mass"{print $2}' "$c
 ss=$(awk '/^closure gate: spec [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' "$common/land.tier1.log")   # printed by Tier 1's closure gate on every run
 share=$(sed -n 's/.*specified share \([0-9][0-9.]*\)%.*/\1/p' <<<"$ss")
 tl=$(awk '/^trust ledger: [0-9]+ entries/ {print $3; exit}' "$common/land.tier1.log")   # printed by Tier 1's trust-ledger gate on every run
+# the known-flaky list (scripts/known-flaky.txt, debt: scripts/red-check reruns a listed test's failure once): its SIZE is in every landing line, so the debt is visible; expired entries are counted apart
+kf=${KNOWN_FLAKY:-$wt/scripts/known-flaky.txt}; kfn=0; kfx=0; today=${RED_TODAY:-$(date -u +%F)}
+if [ -r "$kf" ]; then while read -r kn _ kd _; do case $kn in ''|'#'*) continue;; esac; kfn=$((kfn + 1)); if [[ "$kd" < "$today" ]]; then kfx=$((kfx + 1)); fi; done < "$kf"; fi
 if [ "$sha" != "$tip0" ]; then
   g push -q --force-with-lease="refs/heads/$branch:$tip0" "$remote" "HEAD:refs/heads/$branch" || die "push of $branch failed (the branch moved under the lander?)"
   # GitHub updates the PR's head a moment after the push; --match-head-commit against the old head is refused, and that stall is what a lander must not have. Wait until the PR head is the
@@ -173,4 +176,4 @@ mbody=$trailers; [ -z "$cbc" ] || mbody="Base-Certificate: $cbc"$'\n'"$trailers"
 g fetch -q "$remote" "$base"; finish "{\"event\":\"landed\",\"sha\":\"$(g rev-parse "$remote/$base")\",\"fix\":$fix,\"action\":\"release\"}"
 if is_fix; then rm -f "$freeze"; fi   # the fix/revert landed: the freeze is over
 result=landed
-echo "land: PR $pr sha ${sha:0:12} tier1 ${t1}s handler mass ${hm:-?} vs target ${tg:-?} ${ss:-specified share ? (floor ?)} trust ledger: ${tl:-?} entries merged"
+echo "land: PR $pr sha ${sha:0:12} tier1 ${t1}s handler mass ${hm:-?} vs target ${tg:-?} ${ss:-specified share ? (floor ?)} trust ledger: ${tl:-?} entries merged; known-flaky list: $kfn entries$([ "$kfx" = 0 ] || echo " ($kfx expired)")"

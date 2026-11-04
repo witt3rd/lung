@@ -12,6 +12,9 @@ run=$(mktemp -d "${TMPDIR:-/tmp}/lung-tier1.XXXXXX"); trap 'rm -rf "$run"' EXIT;
 
 # The independent test scripts (scripts/test_*.sh) run in parallel at the end (scripts/run-tests-parallel.sh): Tier 1 wall time is the longest script, not the sum.
 # A test script must use its own temp dirs and bind port 0 (scripts/mock-serve.sh).
+# SERIAL group: the tests of the LANDER (scripts/land, scripts/red-check, scripts/tier2-revert.sh) run AFTER the parallel batch, one at a time, never alongside it (a STOPGAP for a load flake
+# of main's push 8252118, root-caused and fixed in scripts/test_land.sh; the serial group stays until the cause of a flake is gone, scripts/known-flaky.txt)
+serial=(scripts/test_tier2_revert.sh scripts/test_tier2_watchdog.sh scripts/test_land.sh scripts/test_known_flaky.sh)
 
 # 1. Forbidden constructs anywhere in Lean sources (AGENTS.md "spec lock").
 #    Comments are allowed to mention them only on lines marked `-- tier1-allow`.
@@ -33,6 +36,9 @@ scripts/lint-git-hermetic.sh
 
 # 1b'''. No fixed path outside the repo (a fixed /tmp file is shared by every concurrent Tier 1 on the machine); the lint has a negative self-test.
 scripts/lint-hermetic.sh
+
+# 1b4. scripts/known-flaky.txt is debt: well-formed entries, an expiry within 7 days, a root-cause issue for a test that guards the lander or the gates; the lint has a negative self-test.
+scripts/lint-known-flaky.sh
 
 # 1c. Baselines are tied to main (F3): no ratchet baseline may be worse than at the merge-base with origin/main unless scripts/baseline-approvals.txt, as it
 # exists ON main, already authorizes exactly that move (approval-before-use). A hand-edited baseline cannot pass the gate that reads it. Fetches the base if absent.
@@ -154,6 +160,7 @@ if [ "${LUNG_SELECT:-0}" = 1 ]; then
   tests=(scripts/test_select_tests.sh); for t in $picked; do case "$t" in scripts/test_select_tests.sh) ;; *) tests+=("$t");; esac; done
   echo "tier1: LUNG_SELECT=1: ${#tests[@]} of $all test scripts run (the rest cannot be affected by this diff)"
 fi
-scripts/run-tests-parallel.sh "${tests[@]}"
+pt=(); st=(); for t in "${tests[@]}"; do case " ${serial[*]} " in *" $t "*) st+=("$t");; *) pt+=("$t");; esac; done
+scripts/run-tests-parallel.sh "${pt[@]}" ${st[@]:+--serial "${st[@]}"}
 
 echo "tier1: ok"
