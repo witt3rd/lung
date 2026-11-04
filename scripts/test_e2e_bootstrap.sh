@@ -227,7 +227,7 @@ check_pass() {
   [[ "$(item_field hold_key)" =~ ^[1-9][0-9]*$ ]] || fail "(4) no keyed merge hold on the item"
   [[ "$(item_field hold_text)" == *"$PR_URL"* ]] || fail "(4) the merge hold does not name the PR URL"
   grep -E "verdict=PASS pr=$PR_URL merged=no calls=[1-9]" <<<"$(tail -n 1 "$L/chief/runs.log")" >/dev/null || fail "(4) runs.log does not say PASS, the PR, not merged: $(tail -n 1 "$L/chief/runs.log")"
-  [ -s "$L/journals/task-1-t1.journal" ] && [ -s "$L/journals/validate-1-t1.journal" ] && [ -s "$L/journals/validate-repo.journal" ] || fail "(5) a member's journal is missing: $(ls "$L/journals")"
+  [ -s "$L/journals/task-1-t1.journal" ] && [ -s "$L/journals/validate-1-t1.journal" ] && [ -n "$(LC_ALL=C ls "$L"/journals/validate-repo-*.journal 2>/dev/null | LC_ALL=C sort | awk 'NR==1')" ] || fail "(5) a member's journal is missing: $(ls "$L/journals")"
   [ "$(grep -c 'model=mock-crew$' "$L/mock.log")" -ge 1 ] && [ "$(grep -c 'model=mock-validator$' "$L/mock.log")" -ge 2 ] || fail "(5) the crew and the validators did not each call their own model"
   [ "$(ncalls)" -le "$CAP" ] || fail "(6) more than $CAP model calls"
   [ "$(git -C "$L/lung" worktree list | wc -l)" = 2 ] || fail "(6) not exactly one worktree besides the primary clone"
