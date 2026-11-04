@@ -69,6 +69,8 @@ echo "tier1: closure gate (what main executes; the unverified set and the handle
 # ratchet one node low, stale-baseline notice (and not a failure), no target, debt printed / not printed, --write without a target refused; the specified share:
 # a fall fails, no floor fails, --write never lowers it, and relabeling handler mass (to UNVERIFIED, refined, boundary) leaves it unchanged. See ClosureGate.selfTests.
 lake env lean --run scripts/ClosureGate.lean --selftest
+# 2c'. The trust ledger (docs/trust-ledger.md): everything outside our control that lung runs or depends on has an entry; a new boundary with none FAILS; prints "trust ledger: N entries"
+scripts/trust-ledger-check.sh
 
 # 2d. "proved" means proved about code the binary runs: the reached-by-lung-agent column, the demotion, the wording, the bridges (offline)
 par scripts/test_ledger_reach.sh

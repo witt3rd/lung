@@ -18,6 +18,9 @@ scripts/tier2.sh
 scripts/ClosureGate.lean
 scripts/LedgerGate.lean
 scripts/AxiomGate.lean
+scripts/trust-ledger-check.sh
+scripts/trust_ledger.py
+docs/trust-ledger.md
 scripts/cgate.py
 scripts/cgate-baseline.txt
 scripts/closure-baseline.txt
