@@ -17,7 +17,8 @@ Theorems (the order of mounts is what bubblewrap executes: a later mount shadows
 * `protect_after_workdir`, `protect_tail_readonly`: every protected path is mounted read-only AFTER the workdir bind, and nothing after the
   workdir bind is a writable mount, so no later mount can make a protected path writable again;
 * `environment_cleared_first`: the environment is cleared before anything is set, and `$HOME` inside is `/tmp`, never the real home;
-* `git_dir_readonly`: a worktree's repository directory is mounted read-only. -/
+* `git_protected_after_workdir`: the repository paths (the workdir's `.git`, and a linked worktree's repository) are read-only AFTER the workdir bind,
+  so a hook or the config cannot be planted from inside: they run outside the jail. -/
 namespace LungSpec.Jail
 
 /-- Everything the jail's shape depends on (the executor's `Config` without the timeout). Paths are strings. -/
@@ -91,8 +92,13 @@ def ops (p : Policy) (home : String) : List Op := base ++ homeOps home ++ grantO
 /-- The argument vector bubblewrap is run with (before `--` and the command). -/
 def argv (p : Policy) (home : String) : List String := (ops p home).flatMap render
 
-/-- A worktree's repository directory (read-only inside, so `git log` works and nothing can be committed), when the workdir has one. -/
-def withGit (p : Policy) (g : Option String) : Policy := { p with roExtra := p.roExtra ++ g.toList }
+/-- The workdir's `.git` (a directory in a plain clone, the pointer file of a linked worktree). -/
+def Policy.dotGit (p : Policy) : String := p.workdir ++ "/.git"
+
+/-- The repository paths (the workdir's `.git`, and the repository a linked worktree points at) are PROTECTED paths: mounted read-only after the workdir
+bind, so `git log` works and nothing can be planted (a hook or the config runs OUTSIDE the jail when the harness commits). They must not be granted
+before the workdir bind: a later writable bind over the workdir re-exposes a `.git` inside it. (The driver then drops the paths that do not exist.) -/
+def withGit (p : Policy) (common : Option String) : Policy := { p with protect := (p.protect ++ p.dotGit :: common.toList).eraseDups }
 
 /-- The guest's interpreter, fixed. -/
 def guestCmd : String := "/usr/bin/python3"
@@ -255,11 +261,16 @@ theorem path_default (p : Policy) (h : p.pathExtra = "") : pathValue p = "/usr/l
 theorem path_set (p : Policy) (home : String) : Op.setenv "PATH" (pathValue p) ∈ ops p home := by
   simp [ops, tailOps, envOps]
 
-/-- A worktree's repository directory is granted read-only (before the workdir bind: see the note on `protect_after_workdir`; a repository
-directory INSIDE the workdir is shadowed by the later writable workdir bind, which is why `protect` exists). -/
-theorem git_dir_granted_ro (p : Policy) (g home : String) : Op.roBind g g ∈ ops (withGit p (some g)) home := by
-  simp [ops, grantOps, withGit]
+/-- **The repository paths are read-only AFTER the workdir bind (the `.git` hole).** The workdir's `.git` and the repository a worktree points at are
+read-only binds in the tail that follows the workdir bind, and nothing in that tail is a writable mount: no later bind can re-expose a `.git`
+inside the workdir. -/
+theorem git_protected_after_workdir (p : Policy) (common : Option String) (home : String) :
+    ∃ pre post, ops (withGit p common) home = pre ++ [workBind p, .chdir p.workdir] ++ post ∧
+      Op.roBind p.dotGit p.dotGit ∈ post ∧ (∀ c, common = some c → Op.roBind c c ∈ post) ∧ (∀ o ∈ post, o.writableMount = false) := by
+  obtain ⟨pre, post, he, hp, hw⟩ := protect_after_workdir (withGit p common) home
+  exact ⟨pre, post, he, hp _ (by simp [withGit]), fun c hc => hp _ (by simp [withGit, hc]), hw⟩
 
-theorem withGit_none (p : Policy) : withGit p none = p := by simp [withGit]
+/-- A repository path is never granted BEFORE the workdir bind: the grants before it are exactly the policy's own. -/
+theorem withGit_grants (p : Policy) (common : Option String) : grantOps (withGit p common) = grantOps p := rfl
 
 end LungSpec.Jail
