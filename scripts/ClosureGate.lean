@@ -169,6 +169,9 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
       handlerMods := handlerMods.insert m (handlerMods.getD m 0 + size)
       if args.contains "--handlers" && (m == "Lung.Fleet" || m == "Lung.Chief") then IO.println s!"  def {size} {n}"
     if cls == arg "--show" "" then IO.println s!"  [{cls}] {n}"
+    -- `--emit`: one machine line per executed definition outside the proofs, for scripts/trust-ledger-check.sh (class, module root for the toolchain, then the name)
+    if args.contains "--emit" && cls != "spec" then
+      IO.println s!"emit {cls} {match env.getModuleIdxFor? n with | some i => (if cls == "toolchain" then (env.header.moduleNames[i.toNat]!).getRoot else env.header.moduleNames[i.toNat]!).toString | none => "?"} {n}"
     if cls == "UNVERIFIED" then
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
       perModule := perModule.insert m (perModule.getD m 0 + 1)
