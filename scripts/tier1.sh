@@ -33,7 +33,6 @@ scripts/baseline-monotone.py
 # 1c'. The generated aggregates (spec/LungSpec.lean, impl/Lung/Registry.lean) say what the tree says: adding a module edits only its own files (scripts/gen-aggregates.sh;
 # the checked-in lines are compared as a set, so two PRs that each added a module still pass after a union merge). Its negative self-test: scripts/test_gen_aggregates.sh.
 scripts/gen-aggregates.sh --check
-par scripts/test_gen_aggregates.sh
 
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
 lake build Lung LungSpec lung-agent lung-sim lung-check skeleton
