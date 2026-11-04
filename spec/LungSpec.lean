@@ -36,6 +36,7 @@ import LungSpec.Instances
 import LungSpec.Instructions
 import LungSpec.Jail
 import LungSpec.Journal
+import LungSpec.Lander
 import LungSpec.Laws
 import LungSpec.Lease
 import LungSpec.Live
