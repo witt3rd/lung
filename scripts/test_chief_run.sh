@@ -79,7 +79,7 @@ rm -f "$T/release"
 printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$T/hang"; chmod +x "$T/hang"
 SECONDS=0; env_run AGENT_THEN="$T/hang" CHIEF_RUN_TIMEOUT=1 "$run_script" > "$T/out" 2>&1 && fail "a run over its timeout reported success"
 [ "$SECONDS" -lt 20 ] || fail "the timeout did not stop the run"
-[ "$(wc -l < "$log")" = 4 ] && tail -1 "$log" | grep -q "agent=timeout" || fail "a run over its timeout must append one line saying so: $(cat "$log")"
+[ "$(wc -l < "$log")" = 4 ] && tail -1 "$log" | grep "agent=timeout" >/dev/null || fail "a run over its timeout must append one line saying so: $(cat "$log")"
 # 4. the gh ledger through a shim; a ledger that cannot be read fails closed
 mkdir -p "$T/chief4"; : > "$T/agent.runs"
 cat > "$T/gh" <<'SH'
@@ -109,8 +109,8 @@ mkdir -p "$T/chief6"; : > "$T/agent.runs"
 L6=(LUNG_HOME="$T/home6" LUNG_JOURNAL="$T/chief6/run.journal" LUNG_BEAT_MS=200 LUNG_DEAD_MS=1500 LUNG_STALL_MS=60000 LUNG_CALLS_PER_HOUR=1000)
 live6() { env "${L6[@]}" "$@"; }
 env "${L6[@]}" LUNG_BASE_URL="http://127.0.0.1:$port6/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state6" "$(pwd)/.lake/build/bin/lung-agent" "hi" > "$T/out6" 2>&1 & ag6=$!
-for _ in $(seq 100); do live6 "$(pwd)/.lake/build/bin/lung-agent" ls 2>/dev/null | grep -qE $'\talive\t' && break; sleep 0.1; done
-live6 "$(pwd)/.lake/build/bin/lung-agent" ls 2>/dev/null | grep -qE $'\talive\t' || fail "the chief to be killed never showed as alive: $(cat "$T/out6")"
+for _ in $(seq 100); do live6 "$(pwd)/.lake/build/bin/lung-agent" ls 2>/dev/null | grep -E $'\talive\t' >/dev/null && break; sleep 0.1; done
+live6 "$(pwd)/.lake/build/bin/lung-agent" ls 2>/dev/null | grep -E $'\talive\t' >/dev/null || fail "the chief to be killed never showed as alive: $(cat "$T/out6")"
 kill -9 "$ag6"; wait "$ag6" 2>/dev/null || true; ag6=""; sleep 2          # past the dead bound (1.5 s)
 dead_run() { env_run LUNG_LEDGER="file:$T/ledger" LUNG_CHIEF_DIR="$T/chief6" LUNG_HOME="$T/home6" LUNG_JOURNAL="$T/chief6/run.journal" LUNG_DEAD_MS=1500 LUNG_STALL_MS=60000 "$@" "$run_script"; }
 set +e; dead_run > "$T/out" 2>&1; rc=$?; set -e

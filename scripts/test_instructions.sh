@@ -20,12 +20,12 @@ import json,sys
 for l in open('$T/j'):
     d=json.loads(l)
     if d.get('k')=='put' and d['h']==0: print(d['t']); break")
-check() { printf '%s' "$sys" | grep -q -- "$1" || { echo "tier1: instructions: missing '$1'" >&2; printf '%s\n' "$sys" | head -60 >&2; exit 1; }; }
+check() { grep -q -- "$1" <<<"$sys" || { echo "tier1: instructions: missing '$1'" >&2; printf '%s\n' "$sys" | sed -n 1,60p >&2; exit 1; }; }
 check "OUTER-RULE"; check "INNER-RULE"; check "inner alpha wins"; check "folded beta description"; check "quoted gamma"
 check "/tmp/skills/alpha/SKILL.md"
-printf '%s' "$sys" | grep -q "NESTED-RULE" && { echo "tier1: a nested AGENTS.md was preloaded" >&2; exit 1; }
-printf '%s' "$sys" | grep -q "outer alpha" && { echo "tier1: the outer alpha was not overridden" >&2; exit 1; }
+grep -q "NESTED-RULE" <<<"$sys" && { echo "tier1: a nested AGENTS.md was preloaded" >&2; exit 1; }
+grep -q "outer alpha" <<<"$sys" && { echo "tier1: the outer alpha was not overridden" >&2; exit 1; }
 # order: outer before inner
-o=$(printf '%s' "$sys" | grep -n "OUTER-RULE" | head -1 | cut -d: -f1); i=$(printf '%s' "$sys" | grep -n "INNER-RULE" | head -1 | cut -d: -f1)
+o=$(grep -n "OUTER-RULE" <<<"$sys" | sed -n 1p | cut -d: -f1); i=$(grep -n "INNER-RULE" <<<"$sys" | sed -n 1p | cut -d: -f1)
 [ "$o" -lt "$i" ] || { echo "tier1: AGENTS.md files are not outermost first" >&2; exit 1; }
 echo "instructions: AGENTS.md stacked outermost first, nested not preloaded, skills discovered along the path (closest wins): ok"
