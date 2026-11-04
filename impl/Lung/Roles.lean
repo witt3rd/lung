@@ -4,6 +4,7 @@ import Lung.Instructions
 import Lung.Jnl
 import Lung.Ledger
 import Lung.CopilotNet
+import LungSpec.RoleGuard
 /-! # Roles are profiles (decision 0007)
 
 What a role is, built from the environment: its tool ports, its system text, its members, its door for messages from outside, the verifier's
@@ -21,9 +22,9 @@ structure Setup where
   spill   : System.FilePath
   roleInbox : Bool := false              -- a role with members keeps an inbox even when nobody steers it
 
+/-- A natural from the environment; how it is read (unset or not a decimal is the default) is `LungSpec.RoleGuard.parseNat`. -/
 def natEnv (k : String) (d : Nat) : IO Nat := do
-  let v ← IO.getEnv k
-  pure ((v.bind String.toNat?).getD d)
+  pure (LungSpec.RoleGuard.parseNat (← IO.getEnv k) d)
 
 /-- Open a member's queue journal: its tasks or asks (and the chief's away state), as records in a chained, signed journal with one live writer,
 kept across runs. The queue is a projection of it (the last record for an id wins). -/
@@ -38,12 +39,14 @@ def ofKind (all : Array (String × String)) (kind : String) : Array String := al
 
 def setupFor (lim : Lung.Limits) : IO Setup := do
   let home := (← IO.getEnv "HOME").getD "."
-  let role := (← IO.getEnv "LUNG_ROLE").getD "solo"
+  let mode := LungSpec.RoleGuard.Mode.ofEnv (← IO.getEnv "LUNG_ROLE")
   let repo : System.FilePath := (← IO.getEnv "LUNG_REPO").getD (← IO.currentDir).toString
   let project ← natEnv "LUNG_PROJECT" 1
   let depth ← natEnv "LUNG_DEPTH" 0
-  if role == "chief" then
-    if depth ≥ 1 then throw (IO.userError "a chief cannot run below the top of the fleet (fleet depth >= 1): refusing")
+  -- who may run at which depth is decided by the spec (`LungSpec.RoleGuard.refusal`, `admit_iff_depth_rule`); this only reads and performs
+  if let some why := LungSpec.RoleGuard.refusal mode depth then throw (IO.userError why)
+  match mode with
+  | .chief =>
     let some ledger ← Lung.Ledger.Backend.ofEnv | throw (IO.userError "chief mode needs LUNG_LEDGER=file:DIR or gh:OWNER/REPO#CHARTER")
     let cdir : System.FilePath := (← IO.getEnv "LUNG_CHIEF_DIR").getD (home ++ s!"/.lung/chief/{project}")
     let (rec, all) ← openQueue cdir
@@ -51,14 +54,13 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
     let ch ← Lung.Chief.Chief.open cdir repo project (← natEnv "LUNG_MAX_ITEMS" 8) ledger (rec "item") (ofKind all "item") (rec "away") away0
     pure { ports := Lung.Ports.chiefPorts ch, sysText := Lung.Llm.chiefPreamble, members := some (Lung.Ports.chiefMembers ch),
            pump := do pure (← ch.poll).toList, spill := cdir / "spill", roleInbox := true }
-  else if role == "steward" then
-    if depth ≥ 2 then throw (IO.userError "a crew member cannot be a steward (fleet depth >= 2): refusing")
+  | .steward =>
     let fdir : System.FilePath := (← IO.getEnv "LUNG_FLEET_DIR").getD (home ++ s!"/.lung/fleet/{project}")
     let (rec, all) ← openQueue fdir
     let fl ← Lung.Fleet.Fleet.open fdir repo project (← natEnv "LUNG_REQUEST" 0) depth (← natEnv "LUNG_MAX_TASKS" 8) (rec "task") (ofKind all "task")
     pure { ports := Lung.Ports.fleetPorts fl, sysText := Lung.Llm.stewardPreamble, members := some (Lung.Ports.fleetMembers fl),
            pump := do pure (← fl.poll).toList, spill := fdir / "spill", roleInbox := true }
-  else
+  | .solo =>
     let work : System.FilePath := (← IO.getEnv "LUNG_WORKDIR").getD (← IO.currentDir).toString
     let state : System.FilePath := (← IO.getEnv "LUNG_PY_STATE").getD (home ++ "/.lung/py/core")
     let paths (k : String) : IO (Array System.FilePath) := do
@@ -85,8 +87,8 @@ def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) : IO (O
   let pattern ← IO.getEnv "LUNG_REQUIRE_PATTERN"
   let verify ← IO.getEnv "LUNG_VERIFY"
   let requireChange := (← IO.getEnv "LUNG_REQUIRE_CHANGE").isSome
-  if pattern.isNone && verify.isNone && !requireChange && members.isNone then return (none, 0)
-  let rounds ← natEnv "LUNG_VERIFY_ROUNDS" (if members.isSome then 6 else 5)
+  -- whether there is a gate, and for how many rounds, is `LungSpec.RoleGuard.gateRounds` (`gateRounds_on_iff`)
+  let some rounds := LungSpec.RoleGuard.gateRounds pattern verify requireChange members.isSome (← IO.getEnv "LUNG_VERIFY_ROUNDS") | return (none, 0)
   pure (some { members, pattern, verify, requireChange, workdir := work }, rounds)
 
 def inboxFor (_setup : Setup) (jpath : String) : IO (Option Lung.InboxPort.Backend) := do

@@ -10,22 +10,15 @@ import Lung.Verifier
 import Lung.Ports
 import Lung.Models
 import Lung.Store
+import LungSpec.RoleGuard
 open LungSpec LungSpec.System Lean
 
 namespace Lung.Interp
 
 /-- A profile, from its limits and how many tools it has (tool names are 1 .. n; 0 is "unknown"). A profile is data: a role is a
 different `ports` list, a different system text and different gates, never a different code path. -/
-def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) : Profile where
-  id := 0
-  reg := ⟨fun t => 1 ≤ t && t ≤ nTools, fun t a => 1 ≤ t && t ≤ nTools && a != 0⟩
-  rules := [fun t => if 1 ≤ t && t ≤ nTools then some .allow else none]
-  route := 0
-  limits := { window := lim.window, reserve := lim.reserve, admitCap := lim.admitCap, followCap := lim.followCap, budget := lim.budget,
-              spendCap := lim.budget + 1, turnsPerMin := 0, quotaPerHour := lim.callsPerHour }
-  memoryScope := 0
-  kids := []
-  gateRounds := gateRounds
+def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) : Profile :=
+  LungSpec.RoleGuard.profileOf lim.window lim.reserve lim.admitCap lim.followCap lim.budget lim.callsPerHour nTools gateRounds
 
 /-- What a run measured (cache coherence, model drift). -/
 structure Stats where
