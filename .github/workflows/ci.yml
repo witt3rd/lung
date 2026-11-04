@@ -1,4 +1,4 @@
-# Tier 1 runs on every push to main (scripts/land-direct runs the same script before it lands); Tier 2 runs on a 6-hourly schedule (and on dispatch) on main and is NOT a gate for the next merge:
+# Tier 1 runs on every push to main (scripts/land-direct runs the same script before it lands); Tier 2 runs on a 12-hourly schedule (and on dispatch) on main and is NOT a gate for the next merge:
 # when it fails, the watchdog job reverts the first bad commit if it is still the cause (not if a later commit fixed it), opens an issue and freezes landing until the fix; the thaw job lifts that (AGENTS.md; trunk-based development: ~/donald-azkg/trunk-based-dev.md).
 name: ci
 on:
