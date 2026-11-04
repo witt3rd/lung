@@ -13,7 +13,8 @@ scripts/closure-baseline.txt scripts/ledger-baseline.txt scripts/baseline-monoto
 .github/workflows/ci.yml .config/wt.toml lean-toolchain scripts/fbip.py scripts/fbip-baseline.txt scripts/wt mise.toml scripts/protected-paths.txt scripts/protected-set.sh scripts/land scripts/red-check scripts/regen-baselines.sh scripts/generated-paths.txt scripts/tier2-watchdog.sh scripts/test_tier2_watchdog.sh
 scripts/task scripts/validate scripts/validate_repo scripts/validate_gate scripts/deliver-pr scripts/chief-run scripts/test_validate_gate.sh scripts/test_deliver_pr.sh .config/other.toml
 impl/Lung/Fleet.lean impl/Lung/Chief.lean impl/Lung/Python.lean impl/Lung/guest.py impl/Lung/Sign.lean impl/Lung/Jnl.lean impl/Lung/Roles.lean impl/Lung/CoreMain.lean
-impl/Lung/Breaker.lean impl/Lung/Limits.lean impl/Lung/Verifier.lean"
+impl/Lung/Breaker.lean impl/Lung/Limits.lean impl/Lung/Verifier.lean
+scripts/fgate.sh scripts/fgate-slow.sh scripts/fgate-shim.c scripts/footprint-baseline.txt scripts/footprint-slow-baseline.txt impl/Lung/Footprint.lean"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 entries=(); while IFS= read -r l; do l=${l%%#*}; l=${l//[[:space:]]/}; [ -n "$l" ] && entries+=("$l"); done < "$list"   # entries keep a leading "?" (may not exist yet)
 clean_entries=(); for e in "${entries[@]}"; do clean_entries+=("${e#\?}"); done

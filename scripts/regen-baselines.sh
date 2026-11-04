@@ -6,10 +6,12 @@
 # Used by scripts/land after it took main's version of a conflicting baseline. Run from the repo root (mise exec -- ...).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-lake build Lung LungSpec lung-agent lung-sim lung-check skeleton >/dev/null     # fresh .olean/IR: the gates read what the build just produced
+lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint >/dev/null     # fresh .olean/IR: the gates read what the build just produced
 worse() { echo "regen-baselines: $1 does not pass against the baseline on disk: the measured value is worse (or the gate is broken); not written" >&2; exit 3; }
 python3 scripts/cgate.py >/dev/null || worse scripts/cgate-baseline.txt
 python3 scripts/cgate.py --write >/dev/null
+scripts/fgate.sh >/dev/null || worse scripts/footprint-baseline.txt
+scripts/fgate.sh --update >/dev/null
 python3 scripts/fbip.py >/dev/null || worse scripts/fbip-baseline.txt
 python3 scripts/fbip.py --write >/dev/null
 lake env lean --run scripts/ClosureGate.lean >/dev/null || worse scripts/closure-baseline.txt

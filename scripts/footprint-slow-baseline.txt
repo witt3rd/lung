@@ -1,0 +1,3 @@
+# idle and per-tool-agent resident memory (scripts/fgate-slow.sh), kB; may only FALL; written only by 'scripts/fgate-slow.sh --update', which never raises.
+m6_idle_pss_anon_kb 14080
+m7_tool_pss_kb 13269

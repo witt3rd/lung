@@ -1,0 +1,12 @@
+# per-agent footprint (scripts/fgate.sh; impl/Lung/Footprint.lean, scripts/fgate-shim.c): the last measurement; every number may only FALL. Written only by 'scripts/fgate.sh --update', which never raises.
+m1_bytes_per_agent 512
+m2_bytes_per_turn 126
+m3_allocs_d0 62
+m3_allocs_d50 356
+m3_allocs_d200 1256
+m3_bytes_d0 1840
+m3_bytes_d50 8880
+m3_bytes_d200 30480
+m4_allocs_turn0 3347
+m4_alloc_slope 396
+m5_faults 2006

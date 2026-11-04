@@ -23,6 +23,12 @@ scripts/trust_ledger.py
 docs/trust-ledger.md
 scripts/cgate.py
 scripts/cgate-baseline.txt
+scripts/fgate.sh
+scripts/fgate-slow.sh
+scripts/fgate-shim.c
+scripts/footprint-baseline.txt
+scripts/footprint-slow-baseline.txt
+impl/Lung/Footprint.lean
 scripts/closure-baseline.txt
 scripts/closure-refined.txt
 scripts/closure-handlers.txt

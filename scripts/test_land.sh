@@ -43,7 +43,7 @@ case "$1 $2" in
 esac
 SH
 chmod +x "$T/gh"
-export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding (G2 classifier): n/a until G2 | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh"
+export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding (G2 classifier): n/a until G2 | specified share 25.28% (floor 25.00%)" && echo "footprint gate: m1 512 B/agent, m2 126 B/turn" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh"
 commit() { git add -A; git commit -qm "$1"; }
 printf '10\n' > m1; printf '10\n' > m2; printf '10\n' > m3; printf 'm1 10\nm2 10\nm3 10\n' > base.txt; printf 'line1\nline2\nline3\n' > code.txt
 printf '# generated\nbase.txt\n' > scripts_generated.txt; mkdir -p scripts; mv scripts_generated.txt scripts/generated-paths.txt; printf 'handler_mass 9\nhandler_mass_target 5\n' > scripts/closure-baseline.txt
@@ -76,7 +76,7 @@ showf() { git --git-dir="$T/remote.git" show "main:$1"; }
 # a lands: a code-clean PR (a conflicts with nothing; main moved only in code.txt)
 run 1; [ "$rc" = 0 ] && grep -q "merged" "$T/out" && grep -q "protected set" "$T/out" && grep -q "tier1 [0-9]*s" "$T/out" || fail "a did not land: $(cat "$T/out")"
 [ "$(jf pr)" = 1 ] && [ "$(jf result)" = landed ] && [ "$(jf sha)" = "$(main)" ] && [ "$(jf handler_mass)" = 9 ] && [ "$(jf specified_share)" = 25.28 ] && [[ "$(jf tier1_seconds)" =~ ^[0-9]+$ ]] || fail "a: the last line is not the landing JSON: $(tail -1 "$T/out")"
-grep -q "spec 4 | .* | total 14 | .*specified share 25.28% (floor 25.00%) trust ledger: 23 entries merged" "$T/out" || fail "a: the summary line lacks the specified share Tier 1 printed: $(cat "$T/out")"
+grep -q "spec 4 | .* | total 14 | .*specified share 25.28% (floor 25.00%) footprint m1 512 B/agent, m2 126 B/turn trust ledger: 23 entries merged" "$T/out" || fail "a: the summary line lacks the specified share Tier 1 printed: $(cat "$T/out")"
 [ "$(showf base.txt)" = "$(printf 'm1 8\nm2 10\nm3 10')" ] || fail "a: baseline wrong: $(showf base.txt)"
 # b rewrites the same lines: lands next with zero manual steps, the baseline is main's improved by b's measure
 run b; [ "$rc" = 0 ] && grep -q "took main's and regenerating" "$T/out" || fail "b (same baseline) did not land by itself: $(cat "$T/out")"

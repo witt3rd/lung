@@ -9,13 +9,15 @@
 #  4. An independent external checker (nanoda) over the exported proof of LungSpec and its dependencies.
 #  5. The acceptance run, mock leg (scripts/test_e2e_bootstrap.sh, minutes): one ask through chief, steward, crew, the mechanical validator and the PR, scripted,
 #     offline; plus the three FAIL twins (protected edit, red Tier 1, judge FAIL) that must deliver nothing.
+#  6. The footprint gate, process half (scripts/fgate-slow.sh, ~10 s): the resident memory of a parked agent and of a tool-using agent; the pure and allocation
+#     numbers of the footprint gate (scripts/fgate.sh) are in Tier 1.
 # Not done yet: a zero-allocation proof; the ring mailbox that would reach it.
 # Each check is a named step (STEPS below). A failure prints `tier2: FAILED step=<name>` on stderr (the watchdog parses it from the run log), and
 # `scripts/tier2.sh --only <name>` runs just that step (the watchdog re-runs the failing step on main's tip and bisects with it: scripts/tier2-revert.sh).
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
-STEPS="tier1 leanchecker-spec leanchecker-impl axioms nanoda e2e"
+STEPS="tier1 footprint-slow leanchecker-spec leanchecker-impl axioms nanoda e2e"
 only=
 case "${1:-}" in
   --only) only=${2:?usage: tier2.sh [--only <step>]}; case " $STEPS " in *" $only "*) ;; *) echo "tier2: unknown step $only (steps: $STEPS)" >&2; exit 2;; esac;;
@@ -28,6 +30,10 @@ trap 'rc=$?; [ -z "$exp$cfg" ] || rm -f "$exp" "$cfg"; [ "$rc" = 0 ] || echo "ti
 want() { cur=$1; [ -z "$only" ] || [ "$only" = "$1" ]; }
 
 if want tier1; then scripts/tier1.sh; fi
+if want footprint-slow; then
+  echo "tier2: footprint gate, process half (idle PSS-anon, extra PSS of a tool-using agent; scripts/fgate-slow.sh)"
+  scripts/fgate-slow.sh --selftest
+fi
 if want leanchecker-spec; then
   echo "tier2: leanchecker --fresh LungSpec"
   lake env "$LEAN_PREFIX/bin/leanchecker" --fresh LungSpec
