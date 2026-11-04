@@ -15,9 +15,11 @@ grep -q '| reached by lung-agent |' "$L" || fail "no 'reached by lung-agent' col
 grep -q 'reached by lung-agent:' "$L" || fail "no reached share in the summary"
 
 # 1. model-only claims are not proved
-for s in three-roles duplicate-delivery-is-idempotent an-observer-cannot-prompt; do
+for s in duplicate-delivery-is-idempotent an-observer-cannot-prompt; do
   row "$s" | grep '| partial |' >/dev/null || fail "$s is still counted as proved; all its theorems are about models the binary never runs"
 done
+# 1b. three-roles was the demoted example until the binary's depth guard was proved (LungSpec.RoleGuard.admit_iff_depth_rule): it keeps a reached theorem now
+row three-roles | grep '\*\*proved\*\*' >/dev/null || fail "three-roles (admit_iff_depth_rule is about the guard the binary runs) was demoted"
 # 2. no proved row is model-only
 if grep -F '**proved**' "$L" | grep -F '| no |' >/dev/null; then fail "a proved claim has no theorem about code the binary runs"; fi
 # 3. a claim with a reached theorem keeps its status
