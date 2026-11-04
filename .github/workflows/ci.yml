@@ -1,5 +1,5 @@
 # Tier 1 gates every pull request (scripts/land runs the same script before it merges); Tier 2 runs on main after merge and is NOT a gate for the next merge:
-# when it fails, the watchdog job reverts the failing commit and opens an issue (AGENTS.md; trunk-based development: ~/donald-azkg/trunk-based-dev.md).
+# when it fails, the watchdog job reverts the first bad commit if it is still the cause (not if a later commit fixed it), opens an issue and freezes landing until the fix; the thaw job lifts that (AGENTS.md; trunk-based development: ~/donald-azkg/trunk-based-dev.md).
 name: ci
 on:
   pull_request:
@@ -54,17 +54,22 @@ jobs:
           bwrap --ro-bind / / true
       - run: mise exec -- scripts/tier2.sh
   watchdog:
-    # Only when Tier 2 FAILED on a push to main: revert that commit (not main's tip), land the revert, open the issue `fix: <sha>` (scripts/tier2-watchdog.sh).
-    # Needs: contents: write (revert branch, merge), pull-requests: write (revert PR), issues: write. LUNG_BOT_TOKEN (a PAT, optional) makes the revert's own
-    # push trigger CI (a merge by GITHUB_TOKEN triggers no workflow, so Tier 2 would not re-run on the revert) and lets it merge where main is protected.
-    if: false  # disabled until scripts/tier2-revert.sh classifies infra failures (see the watchdog-fix PR)
+    # Only when Tier 2 FAILED on a push to main (scripts/tier2-watchdog.sh): re-run the failing step on main's tip; if it passes there a later commit fixed it (no revert, the issue is
+    # closed); if not, bisect the first bad commit and revert THAT commit (not main's tip), land the revert, open the issue `fix: <sha>` labelled tier2-freeze (landing is frozen
+    # until the revert/fix has landed and Tier 2 is green: the thaw job). It re-runs Tier 2 steps, so it has the toolchain and the cache the tier2 job has.
+    # Needs: contents: write (revert branch, merge), pull-requests: write (revert PR), issues: write (issue, label), actions: read (the failed run's log, the last green run).
+    # LUNG_BOT_TOKEN (a PAT, optional) makes the revert's own push trigger CI (a merge by GITHUB_TOKEN triggers no workflow, so Tier 2 would not re-run on the revert)
+    # and lets it merge where main is protected. Opening PRs needs the repo setting "Allow GitHub Actions to create and approve pull requests".
+    # OFF by default: it runs only when the repo variable LUNG_WATCHDOG is 'on' (set it once this has landed: gh variable set LUNG_WATCHDOG --body on).
+    if: ${{ always() && vars.LUNG_WATCHDOG == 'on' && github.event_name == 'push' && needs.tier2.result == 'failure' }}
     needs: tier2
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 60
     permissions:
       contents: write
       pull-requests: write
       issues: write
+      actions: read
     env:
       GH_TOKEN: ${{ secrets.LUNG_BOT_TOKEN || github.token }}
     steps:
@@ -73,5 +78,34 @@ jobs:
           ref: main
           fetch-depth: 0
           token: ${{ secrets.LUNG_BOT_TOKEN || github.token }}
+      - uses: jdx/mise-action@v2
+      - name: cache .lake, so re-running a Tier 2 step is incremental
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-${{ hashFiles('impl/**', 'spec/**', 'substrate/**') }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-
+      - name: bubblewrap (the python executor's jail; tests that grow the context through the python tool need it)
+        run: |
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --ro-bind / / true
       - run: git config user.name lung-watchdog && git config user.email lung-watchdog@users.noreply.github.com
-      - run: scripts/tier2-watchdog.sh "${{ github.sha }}" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+      - run: mise exec -- scripts/tier2-watchdog.sh "${{ github.sha }}" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+  thaw:
+    # Tier 2 is green on this push: lift the freeze markers it covers (the label tier2-freeze on the `fix:` issues).
+    if: ${{ always() && github.event_name == 'push' && needs.tier2.result == 'success' }}
+    needs: tier2
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.LUNG_BOT_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: scripts/tier2-watchdog.sh --thaw "${{ github.sha }}"

@@ -35,8 +35,11 @@ case $t1 in failure|timed_out)
   is_fix && { echo "red-check: $base is red (Tier 1 failed on ${sha:0:12}: $rt), $what is the fix: landing"; exit 0; }
   echo "red-check: $base is red: Tier 1 of its latest push failed (${sha:0:12}: $rt). Not landing $what onto a red main; land the fix first (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title)." >&2; exit 10;;
 esac
-if [ -e "$freeze" ]; then
+# the watchdog on a CI runner cannot write $freeze here: it labels the issue `fix: <sha>` tier2-freeze, which scripts/tier2-revert.sh --frozen reads (and lifts when it is covered)
+here=$(cd "$(dirname "$0")" && pwd)
+by_label=$(REMOTE=${REMOTE:-origin} BASE=$base GH=$gh "$here/tier2-revert.sh" --frozen 2>&1) && by_label=
+if [ -e "$freeze" ] || [ -n "$by_label" ]; then
   is_fix && { echo "red-check: $base is frozen (Tier 2 failed), $what is a fix/revert: landing"; exit 0; }
-  echo "red-check: $base is frozen: Tier 2 failed after a merge and the watchdog is reverting ($freeze). Only a fix/revert PR lands (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title); not landing $what." >&2; exit 14
+  echo "red-check: $base is frozen: Tier 2 failed after a merge and the watchdog is reverting (${by_label:-$freeze}). Only a fix/revert PR lands (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title); not landing $what." >&2; exit 14
 fi
 exit 0

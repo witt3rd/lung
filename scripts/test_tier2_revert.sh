@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Tier 1: scripts/tier2-revert.sh can fail and can act. Against a local bare remote (no network, no gh: a recording shim) with a stand-in Tier 2
 # ("fails when BAD exists"): a passing commit opens nothing; --dry-run opens nothing; a failing commit gets a revert branch pushed (main untouched)
-# and a PR command; a re-run proposes nothing twice; tier2 runs are serial; a failure halts merging (a ref the merger checks) until cleared and later commits are not judged meanwhile; a conflicting revert and an off-main sha are refused; an already-reverted commit is skipped.
+# and a PR command; a re-run proposes nothing twice; a failure that main's tip no longer shows (a later commit fixed it) is NOT reverted (exit 4); with --good the first bad commit
+# of several is bisected and that one is reverted; a freeze (the file marker, or the label on the issue) refuses non-fix PRs in scripts/land and lifts when the revert or a green commit covers it; tier2 runs are serial; a failure halts merging (a ref the merger checks) until cleared and later commits are not judged meanwhile; a conflicting revert and an off-main sha are refused; an already-reverted commit is skipped.
+export LC_ALL=C   # collation and order are the locale's unless pinned (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
@@ -44,4 +46,58 @@ run "$c2"; [ "$rc" = 1 ] && [ "$(remote_branches)" = 0 ] && grep -q conflicts "$
 # an already-reverted commit is skipped
 git revert --no-edit "$c3" >/dev/null; git push -q origin HEAD:main
 run "$c3"; [ "$rc" = 0 ] && grep -q "already reverted" "$T/out" || fail "an already-reverted commit was not skipped: $(cat "$T/out")"
-echo "tier2-revert: passing commit: nothing; dry run: nothing pushed; failing commit: halt ref + revert branch + PR, main untouched; later commit not judged while halted; runs serial; re-run idempotent; conflict and off-main sha refused: ok"
+# ---- the decision before reverting: is the failing commit still the cause at HEAD? which commit is the first bad one? (a fresh repo per case)
+mkrepo() { cd "$T"; rm -rf "$T/r$1.git" "$T/w$1"; git init -q --bare -b main "$T/r$1.git"; git clone -q "$T/r$1.git" "$T/w$1" 2>/dev/null; cd "$T/w$1"; git config user.email t@t; git config user.name t; git config core.hooksPath /dev/null; rm -f "$T/gh.calls"; }
+unset TIER2_HALT; export TIER2_CMD='echo "step=${TIER2_STEP:-}" >> '"$T"'/steps.log; test ! -e BADX && test ! -e BADY'
+# fixed at HEAD: b broke main, f (later) repaired it: tier2 failed on b, but b is not the cause at HEAD: no branch, no PR, exit 4, names the tip
+mkrepo 3; echo 1 > f; g0=$(commit good); echo bad > BADY; b=$(commit "bad change"); git rm -q BADY; f=$(commit "fix the bad change"); git push -q origin HEAD:main; : > "$T/steps.log"
+run --failed --step e2e "$b"; [ "$rc" = 4 ] && grep -q "^fixed-by $f" "$T/out" && grep -q "not the cause at HEAD" "$T/out" && [ ! -e "$T/gh.calls" ] && [ "$(remote_branches)" = 0 ] || fail "a failure already fixed at HEAD was reverted or not recognised (rc=$rc): $(cat "$T/out")"
+[ "$(sort -u "$T/steps.log")" = "step=e2e" ] && [ "$(wc -l < "$T/steps.log")" = 1 ] || fail "the failing step was not the one re-run on HEAD (once; --failed skips the known-failing sha): $(cat "$T/steps.log")"; clean fixed
+[ ! -e "$(git rev-parse --git-common-dir)/lung-tier2-freeze" ] || fail "a fixed failure froze landing"
+# without --failed the sha is checked too (passing there: exit 0, nothing); and the same sha still failing at HEAD is reverted (tip == sha: one run)
+run --step e2e "$g0"; [ "$rc" = 0 ] && grep -q "nothing to revert" "$T/out" || fail "a passing sha was judged: $(cat "$T/out")"
+# still failing at HEAD, two commits between the last green main and the failing sha: the first bad one (x) is reverted, not the sha (y) and not the tip
+mkrepo 4; echo 1 > f; g0=$(commit good); echo m > m; m1=$(commit "innocent"); echo bad > BADX; x=$(commit "the culprit"); echo 2 > g; y=$(commit "victim"); git push -q origin HEAD:main; : > "$T/steps.log"
+run --failed --step e2e --good "$g0" "$y"; [ "$rc" = 0 ] && grep -q "^culprit $x" "$T/out" && grep -q "first bad commit is ${x:0:12}" "$T/out" || fail "the culprit was not bisected (rc=$rc): $(cat "$T/out")"
+[ "$(remote_branches)" = 1 ] && grep -q -- "--head revert/tier2-${x:0:12}" "$T/gh.calls" && ! grep -q "revert/tier2-${y:0:12}\|revert/tier2-${m1:0:12}" "$T/gh.calls" || fail "the wrong commit was reverted: $(cat "$T/gh.calls")"
+git fetch -q origin; ! git cat-file -e "origin/revert/tier2-${x:0:12}:BADX" 2>/dev/null || fail "the revert of x kept BADX"; git show "origin/revert/tier2-${x:0:12}:g" >/dev/null || fail "the revert of x dropped the later work"
+[ "$(grep -c . "$T/steps.log")" -lt 4 ] || fail "bisect ran the step too often: $(wc -l < "$T/steps.log")"; clean bisect
+n=$(wc -l < "$T/gh.calls"); run --failed --step e2e --good "$g0" "$y"; [ "$rc" = 0 ] && [ "$(wc -l < "$T/gh.calls")" = "$n" ] && [ "$(remote_branches)" = 1 ] || fail "a re-run opened a second revert PR: $(cat "$T/out")"
+# the freeze: set by the failure that is still the cause (file in the git common dir), reported by --frozen, not lifted by a green commit that does not contain it,
+# lifted by a green commit that does (the sha, or its fix) and by a revert on main; --thaw alone lifts everything
+ff=$(git rev-parse --path-format=absolute --git-common-dir)/lung-tier2-freeze
+grep -q "^$x" "$ff" || fail "no freeze marker after a failure that is still the cause"
+run --frozen; [ "$rc" = 1 ] && grep -q "FROZEN by ${x:0:12}" "$T/out" || fail "not frozen: $(cat "$T/out")"
+run --thaw "$g0"; run --frozen; [ "$rc" = 1 ] || fail "a green commit before the culprit lifted the freeze"
+run --thaw "$y"; [ ! -e "$ff" ] && { run --frozen; [ "$rc" = 0 ]; } || fail "a green commit containing the culprit did not lift the freeze"
+"$script" --freeze "$x" >/dev/null; run --frozen; [ "$rc" = 1 ] || fail "--freeze did not freeze"
+git checkout -q main 2>/dev/null || true; git fetch -q origin; git checkout -q --detach origin/main; git revert --no-edit "$x" >/dev/null; git push -q origin HEAD:main
+run --frozen; [ "$rc" = 0 ] && [ ! -e "$ff" ] || fail "the revert landing on main did not lift the freeze: $(cat "$T/out")"
+"$script" --freeze "$y" >/dev/null; run --frozen; [ "$rc" = 1 ] || fail "second freeze"; run --thaw; [ ! -e "$ff" ] || fail "--thaw did not clear all"
+# a dry run freezes nothing
+mkrepo 5; echo 1 > f; g0=$(commit good); echo bad > BADX; x=$(commit culprit); git push -q origin HEAD:main
+run --dry-run --failed "$x"; [ "$rc" = 0 ] && [ ! -e "$(git rev-parse --git-common-dir)/lung-tier2-freeze" ] || fail "a dry run froze landing"
+# the lander honours the freeze set by the watchdog on a CI runner (an open issue labelled tier2-freeze: no file reaches the lander): a non-fix PR is refused (names the sha),
+# the fix / the revert get past it, and it lands again once the label is lifted. (The marker FILE is scripts/land's own, tested in scripts/test_land.sh.)
+mkrepo 6; echo 1 > f; commit good >/dev/null; git push -q origin HEAD:main; git checkout -q -b feat; echo a > a; commit "feat: a" >/dev/null; git push -q origin feat; git checkout -q main
+git checkout -q -b fixb; echo b > b; commit "fix(ci): b" >/dev/null; git push -q origin fixb; git checkout -q main
+git checkout -q -b revert/tier2-abc; echo c > c; commit "revert: x" >/dev/null; git push -q origin revert/tier2-abc; git checkout -q main
+sha=$(git rev-parse HEAD); echo "$sha" > "$T/labelled"
+cat > "$T/gh" <<SH
+#!/bin/bash
+echo "\$@" >> $T/gh.calls
+case "\$1 \$2" in
+  "pr view") case "\$3" in 1) tt=feat; ti="feat: a";; 2) tt=fixb; ti="fix(ci): b";; 3) tt=revert/tier2-abc; ti="revert: tier2 fails on abc";; *) exit 1;; esac
+     case "\$*" in *"--jq .title"*) echo "\$ti";; *) printf '%s\t%s\tmain\tOPEN\t%s\n' "\$3" "\$tt" "\$ti";; esac;;
+  "issue list") [ ! -e $T/labelled ] || printf '9\t%s\n' "\$(cut -c1-12 $T/labelled)";;
+  "issue edit") rm -f $T/labelled;;
+esac
+SH
+export GH="$T/gh" TIER1_CMD=false; unset TIER2_CMD
+lrun() { "$(dirname "$script")/land" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
+lrun 1; [ "$rc" = 14 ] && grep -q "FROZEN" "$T/out" && grep -q "${sha:0:12}" "$T/out" && ! grep -q "Tier 1" "$T/out" || fail "a non-fix PR was not refused while frozen: $(cat "$T/out")"
+lrun 2; grep -q "Tier 1 fails" "$T/out" || fail "the fix PR was refused by the freeze: $(cat "$T/out")"
+lrun 3; grep -q "Tier 1 fails" "$T/out" || fail "the revert PR was refused by the freeze: $(cat "$T/out")"
+LAND_FIX_FOR_RED=1 lrun 1; grep -q "Tier 1 fails" "$T/out" || fail "LAND_FIX_FOR_RED=1 did not pass the freeze: $(cat "$T/out")"
+"$script" --thaw "$sha" >/dev/null; [ ! -e "$T/labelled" ] || fail "thaw did not lift the label"; lrun 1; grep -q "Tier 1 fails" "$T/out" && ! grep -q FROZEN "$T/out" || fail "the lander stayed frozen after the thaw: $(cat "$T/out")"
+echo "tier2-revert: passing commit: nothing; dry run: nothing pushed; failing commit: halt ref + revert branch + PR, main untouched; later commit not judged while halted; runs serial; re-run idempotent; conflict and off-main sha refused; fixed at HEAD: not reverted (exit 4); culprit bisected; freeze set, honoured by the lander, lifted by revert/green/thaw: ok"
