@@ -6,6 +6,7 @@ import LungSpec.RoleGuard
 import LungSpec.Records
 import LungSpec.Reading
 import LungSpec.ChiefSettle
+import LungSpec.ChiefCalls
 import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
@@ -173,40 +174,45 @@ def renderRefusal (c : Chief) (verbName : String) (r : LungSpec.Chief.Reply) (is
       refOf := fun n => ((items.find? (·.issue == n)).map (·.ref)).getD "" }
   pure (LungSpec.Refusal.chiefWording ctx r)
 
+/-- What a call's JSON says of one argument: its shape and nothing else (what it means is `LungSpec.CallGuard`'s). -/
+def argView (j : Json) (k : String) : LungSpec.CallGuard.ArgVal :=
+  match (j.getObjVal? k).toOption with
+  | some (.num n) => .num n.toString
+  | some (.str s) => .str s
+  | some _ => .other
+  | none => .missing
+
+/-- A verb call. `LungSpec.ChiefCalls.parse` decides whether it is admitted (the guard over the one verb table: bad arguments, the doom loop, a missing `issue`,
+an unknown name) and what it asks; `LungSpec.Chief.verb` decides what happens (proved: the cap, an ask taken only with Intent and Done when, closed only with proof it
+landed, a fresh hold key, bounded restarts). This reads the world, performs the acts and writes the words. -/
 def Chief.call (c : Chief) (name args : String) : IO String := do
-  let some j := (Json.parse args).toOption | return LungSpec.Refusal.badArgs
-  let key := name ++ "|" ++ args
-  let times := (← c.seen.get).count key
-  c.seen.modify (key :: ·)
-  if times ≥ 2 && (name == "list_asks" || name == "list_items" || name == "read_item") then
-    return LungSpec.Refusal.repeatRefused
-  let issueArg := Fleet.argNat j "issue"
-  -- the verbs about one ask all refuse a missing `issue` the same way
-  if issueArg.isNone && (name.endsWith "_ask" || name.endsWith "_steward" || name == "ask_principal" || name == "read_item") then
-    return LungSpec.Refusal.needsArg name "issue"
-  let n := issueArg.getD 0
+  -- every call is recorded, also one with arguments that are not JSON: its key can only meet a call that is refused the same way
+  let times := LungSpec.CallGuard.timesSeen (← c.seen.get) name args
+  c.seen.modify (LungSpec.CallGuard.key name args :: ·)
+  let call ← match LungSpec.ChiefCalls.parse name ((Json.parse args).toOption.map fun j k => argView j k) times with
+    | .error r => return r.text
+    | .ok call => pure call
   let st ← c.state
-  -- every decision below is `LungSpec.Chief.verb` (proved: the cap, an ask taken only with Intent and Done when, closed only with proof
-  -- it landed, a fresh hold key, bounded restarts); this function parses arguments, performs the acts and writes the words
-  match name with
-  | "list_asks" =>
+  let verbOf (w : LungSpec.ChiefCalls.World) := call.verb w
+  match call with
+  | .listAsks =>
     let asks ← c.ledger.list
     let items ← c.items.get
     if asks.isEmpty then return "(the ledger has no open asks)"
     return "\n".intercalate (asks.toList.map fun a =>
       let st := match items.find? (·.issue == a.issue) with | some i => Fleet.stageToString i.stage | none => "not taken"
       s!"#{a.issue} [{st}] {a.title}\n   Intent: {a.intent}\n   Done when: {a.doneWhen}")
-  | "take_ask" =>
+  | .take n =>
     let ask := (← c.ledger.list).find? (·.issue == n)
-    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.take n ask.isSome ((ask.map (·.intent)).getD "" != "") ((ask.map (·.doneWhen)).getD "" != ""))
+    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf { ask := ask.map fun a => (a.intent, a.doneWhen), landed := false })
     match reply, ask with
     | .taken _, some a =>
       let stage := ((st'.find n).map (·.task.stage)).getD .assigned
       c.save { issue := n, title := a.title, intent := a.intent, doneWhen := a.doneWhen, stage := stage }
       return s!"[#{n} taken into the record (assigned). Next: start_steward {n}.]"
-    | other, _ => renderRefusal c name other issueArg
-  | "start_steward" =>
-    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.startSteward n)
+    | other, _ => renderRefusal c name other (some n)
+  | .startSteward n =>
+    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
     match reply with
     | .started _ sid =>
       let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
@@ -219,9 +225,8 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
         ("LUNG_INBOX", some ((c.dir / "inbox" / toString n).toString))]
       return s!"[steward #{sid} started for #{n} (one level down). Its report arrives as a message.]"
     | other => renderRefusal c name other
-  | "steer_steward" =>
-    let msg := Fleet.argStr j "message"
-    let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (.steer n (msg != ""))
+  | .steer n msg =>
+    let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
     match reply with
     | .steerQueued _ =>
       let inbox := c.dir / "inbox" / toString n
@@ -229,21 +234,19 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       let fresh ← Lung.Inbox.send inbox s!"{n}-{k + 1}" msg
       return s!"[steer queued for #{n}'s steward{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
     | other => renderRefusal c name other
-  | "verify_ask" =>
-    let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (.verify n)
+  | .verify n ref pr =>
+    let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
     match reply with
     | .validating _ =>
       let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
       let vcmd := (← IO.getEnv "LUNG_VALIDATE_CMD").getD (c.repo / "scripts" / "validate_repo").toString
       -- delivered but not landed work lives on a branch, not on main: the validator must judge that ref
-      let ref := Fleet.argStr j "ref"
-      c.save { i with ref, pr := Fleet.argStr j "pr" }
+      c.save { i with ref, pr }
       c.start n "validator" vcmd (if ref.isEmpty then #[i.doneWhen] else #[i.doneWhen, ref]) #[]
       return s!"[a validator, not the steward, is judging #{n} against its Done when. Its verdict arrives as a message.]"
     | other => renderRefusal c name other
-  | "ask_principal" =>
-    let q := Fleet.argStr j "question"; let opts := Fleet.argStr j "options"; let rec_ := Fleet.argStr j "recommendation"
-    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.askPrincipal n (q != ""))
+  | .askPrincipal n q opts rec_ =>
+    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
     match reply with
     | .held _ k =>
       c.sync st'
@@ -253,7 +256,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       c.ledger.decision n k text
       return s!"[#{n} is held for the principal (key {k}). Only a resolution carrying key {k} closes it: they answer with `lung-agent resolve {k} \"...\"`.]"
     | other => renderRefusal c name other
-  | "close_ask" =>
+  | .close n =>
     -- the handler's part of the proof that the work landed: the delivered pull request is MERGED on GitHub (a squash merge leaves the branch
     -- unreachable from main, so no ancestor guess); work with no pull request is landed only if it was judged on main itself
     let landed ← match ← c.get n with
@@ -265,7 +268,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
           let out ← IO.Process.output { cmd := "gh", args := #["pr", "view", i.pr, "--json", "state", "--jq", ".state"] }
           pure (out.exitCode == 0 && out.stdout.trimAscii == "MERGED")
       | none => pure true
-    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.close n landed)
+    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, landed⟩)
     match reply with
     | .closed _ =>
       let verdict := ((← c.get n).map (·.verdict)).getD ""
@@ -273,31 +276,22 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       c.notify .review n s!"done and verified: {verdict}"
       return s!"[#{n} closed (verified by a validator, noted on the ledger).]"
     | other => renderRefusal c name other
-  | "list_items" =>
+  | .listItems =>
     let items ← c.items.get
     if items.isEmpty then return "(the record is empty)"
     return "\n".intercalate (items.toList.map fun i => s!"#{i.issue} {Fleet.stageToString i.stage} {i.title.take 60}{if i.stage == .held then s!"  (held: key {i.holdKey})" else ""}")
-  | "read_item" =>
+  | .read n =>
     let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
     return s!"#{i.issue} {i.title} ({Fleet.stageToString i.stage})\nIntent: {i.intent}\nDone when: {i.doneWhen}\nverdict: {i.verdict}\nsteward report:\n{i.report}{if i.holdText != "" then s!"\nheld decision (key {i.holdKey}):\n{i.holdText}" else ""}"
-  | _ => return LungSpec.Refusal.unknownVerb name
 
-private def tool (name desc : String) (props : List (String × String)) (req : List String) : Json :=
-  Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", name), ("description", desc),
+/-- The model's tool list, one function per verb of the table (`LungSpec.ChiefCalls.table`: the same table the guard admits calls by). -/
+private def tool (v : LungSpec.CallGuard.VerbSpec) : Json :=
+  Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", v.name), ("description", v.desc),
     ("parameters", Json.mkObj [("type", "object"),
-      ("properties", Json.mkObj (props.map fun (k, d) => (k, Json.mkObj [("type", "string"), ("description", d)]))),
-      ("required", Json.arr (req.toArray.map Json.str))])])]
+      ("properties", Json.mkObj (v.props.map fun (k, d) => (k, Json.mkObj [("type", "string"), ("description", d)]))),
+      ("required", Json.arr (v.required.toArray.map Json.str))])])]
 
-def tools : Json := Json.arr #[
-  tool "list_asks" "List the open asks in the ledger, and which are already in your record." [] [],
-  tool "take_ask" "Copy an ask into your own record (the queue). Refused if the ask lacks an Intent or a Done when: never guessed." [("issue", "Ask number")] ["issue"],
-  tool "start_steward" "Hand a taken ask to a steward (a separate agent one level down). Its report arrives as a message." [("issue", "Ask number")] ["issue"],
-  tool "verify_ask" "Have a validator, who is not the steward, judge whether the ask's Done when is met. Only its PASS lets you close the ask. If the work is delivered on a branch and not yet landed, pass that branch as `ref` (the steward's report names it, e.g. agent/1-t1): the validator then judges that ref, not main." [("issue", "Ask number"), ("ref", "The branch holding the delivered work, from the steward's report; omit once it has landed on main"), ("pr", "The pull request URL delivering it, from the steward's report; the ask closes only once it is MERGED")] ["issue"],
-  tool "steer_steward" "Send a running steward a message it will read at its next turn boundary (a durable inbox item, not an interruption)." [("issue", "Ask number"), ("message", "What it should do or change")] ["issue", "message"],
-  tool "ask_principal" "Hold an ask for a decision only the principal can make. State it so it stands alone: lead with the evidence, give options and a recommendation." [("issue", "Ask number"), ("question", "The decision needed"), ("options", "The options"), ("recommendation", "What you recommend")] ["issue", "question"],
-  tool "close_ask" "Close a verified ask and note it on the ledger. Refused unless a validator passed it." [("issue", "Ask number")] ["issue"],
-  tool "list_items" "List everything in your record with its stage." [] [],
-  tool "read_item" "Show one item: intent, done-when, verdict, the steward's report and any held decision." [("issue", "Ask number")] ["issue"]]
+def tools : Json := Json.arr (LungSpec.ChiefCalls.table.toArray.map tool)
 
 /-- The principal's presence: `away.txt` in the chief's directory (`lung-agent away on|off`). -/
 def setAway (dir : System.FilePath) (on : Bool) : IO Unit := do
