@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.Jail
 /-! # The instructions a workspace gives its agent: which files, in which order, which skill wins, what the text says
 
 The agent's system text carries the `AGENTS.md` files along the path from the filesystem root down to the workspace and the skills found along the same
@@ -15,11 +16,15 @@ What is proved (all weak on purpose: they rule out the failures that matter, the
   (`parseFrontmatter_ne_empty`); it needs the opening fence (`parseFrontmatter_fenced`).
 * **Closest wins**: a skill found closer to the workspace replaces any outer skill of the same name (`addSkill_closest_wins`), the others are kept
   (`addSkill_keeps`), and the skills the agent is told about have distinct names (`stack_nodup`); no name that was found is lost (`stack_names`).
+* **A skill's name is a safe path component or the skill is refused** (`admit`, `admit_safe`, `admit_partition`, `stack_admit_safe`): the name is repo-controlled
+  text and becomes a mount target under `/tmp/skills` in the jail (`LungSpec.Jail.safeComponent`: non-empty, no `/`, no NUL, not `.` or `..`). A skill whose
+  name fails is not mounted and not listed; it is REFUSED, typed (`SkillRefusal`), and named in the system text (`refusedBlock`), which is journaled: nothing
+  is rewritten into a safe name and nothing is dropped silently. The jail drops it again (`LungSpec.Jail.skill_target_inside`, `unsafe_name_refused`).
 * **Nothing is invented**: with no `AGENTS.md` and no skills the text is empty (`render_empty`); the text names every skill it was given, in the order given
   (`skillLines`).
 
 What is not proved: that a frontmatter means what its author meant (YAML is not parsed, only the forms the skills in use take, kept byte for byte by the
-golden suite); that a `name` is a safe jail path component (a `name` holding `/` is mounted under `/tmp/skills/` as given: a finding recorded in the PR, not changed here). -/
+golden suite). -/
 namespace LungSpec.Instructions
 
 structure Skill where
@@ -114,8 +119,46 @@ def skillRoots (workdir : System.FilePath) : List System.FilePath :=
 /-- The order a directory's skills are read in: by name (so one directory's duplicates resolve the same way every run). -/
 def entryLt (a b : String) : Bool := a < b
 
-/-- Where a skill appears inside the jail. -/
-def mountOf (name : String) : String := s!"/tmp/skills/{name}"
+/-- Where a skill appears inside the jail (`LungSpec.Jail.skillMount`: a child of `/tmp/skills` when the name is safe). -/
+def mountOf (name : String) : String := LungSpec.Jail.skillMount name
+
+/-- Why a skill was refused. -/
+inductive SkillRefusal where
+  | unsafeName (name : String)      -- the name is not one path component (empty, `/`, NUL, `.` or `..`)
+  deriving DecidableEq, Repr
+
+/-- The verdict on a skill: kept, or refused for its name. No rewriting: the name stays what the repository wrote. -/
+def verdict (s : Skill) : Except SkillRefusal Skill :=
+  if LungSpec.Jail.safeComponent s.name then .ok s else .error (.unsafeName s.name)
+
+/-- The skills that may be mounted and listed, and the refusals of the others (in the order found). -/
+def admit (xs : List Skill) : List Skill × List SkillRefusal :=
+  (xs.filter fun s => LungSpec.Jail.safeComponent s.name,
+   (xs.filter fun s => !LungSpec.Jail.safeComponent s.name).map fun s => .unsafeName s.name)
+
+/-- **Every admitted skill has a safe name** (so its mount is a child of `/tmp/skills`). -/
+theorem admit_safe {xs : List Skill} {s : Skill} (h : s ∈ (admit xs).1) : LungSpec.Jail.safeComponent s.name = true := by
+  simp only [admit, List.mem_filter] at h; exact h.2
+
+/-- **Nothing is dropped silently**: every skill found is admitted or named in a refusal, never both. -/
+theorem admit_partition (xs : List Skill) (s : Skill) (h : s ∈ xs) :
+    (s ∈ (admit xs).1 ∧ SkillRefusal.unsafeName s.name ∉ (admit xs).2) ∨ (s ∉ (admit xs).1 ∧ SkillRefusal.unsafeName s.name ∈ (admit xs).2) := by
+  by_cases hs : LungSpec.Jail.safeComponent s.name = true
+  · left
+    refine ⟨by simp [admit, h, hs], ?_⟩
+    simp only [admit, List.mem_map, List.mem_filter, not_exists, not_and]
+    intro x hx1 hx
+    have := SkillRefusal.unsafeName.inj hx
+    simp [this, hs] at hx1
+  · right
+    have hs' : LungSpec.Jail.safeComponent s.name = false := by simpa using hs
+    refine ⟨by simp [admit, hs'], ?_⟩
+    simp only [admit, List.mem_map, List.mem_filter]
+    exact ⟨s, ⟨h, by simp [hs']⟩, rfl⟩
+
+/-- A refused skill is refused for exactly the predicate the jail applies: the verdict is `ok` iff the name is safe. -/
+theorem verdict_ok_iff (s : Skill) : (∃ t, verdict s = .ok t) ↔ LungSpec.Jail.safeComponent s.name = true := by
+  unfold verdict; split <;> simp_all
 
 /-! ### Frontmatter -/
 
@@ -234,6 +277,28 @@ theorem stack_nodup (xs : List Skill) : ((stack xs).map (·.name)).Nodup := by
   | nil => intro init h; simpa using h
   | cons x xs ih => intro init h; exact ih (addSkill init x) (addSkill_names_nodup x h)
 
+private theorem foldl_addSkill_mem (xs init : List Skill) (s : Skill) (h : s ∈ xs.foldl addSkill init) : s ∈ init ∨ s ∈ xs := by
+  induction xs generalizing init with
+  | nil => simpa using h
+  | cons x xs ih =>
+    rcases ih _ h with h | h
+    · simp only [addSkill, List.mem_append, List.mem_filter, List.mem_singleton] at h
+      rcases h with h | h
+      · exact .inl h.1
+      · exact .inr (by simp [h])
+    · exact .inr (by simp [h])
+
+/-- Every skill the agent is told about was found. -/
+theorem stack_mem {xs : List Skill} {s : Skill} (h : s ∈ stack xs) : s ∈ xs := by
+  rcases foldl_addSkill_mem xs [] s h with h | h <;> simp_all
+
+/-- The skills the agent is told about and the jail mounts, from the ones found (outermost directory first): the refused are set aside, then the closest wins. -/
+def skillsOf (found : List Skill) : List Skill × List SkillRefusal := ((stack (admit found).1), (admit found).2)
+
+/-- **Every skill the agent is told about, and mounts, has a safe name**: the pipeline is `skillsOf`. -/
+theorem stack_admit_safe (xs : List Skill) : ∀ s ∈ (skillsOf xs).1, LungSpec.Jail.safeComponent s.name = true :=
+  fun _ h => admit_safe (stack_mem h)
+
 /-- The last skill found under a name is the one kept. -/
 theorem stack_last_wins (xs : List Skill) (s : Skill) : (stack (xs ++ [s])).find? (·.name == s.name) = some s := by
   unfold stack
@@ -288,8 +353,34 @@ def render (agents : List (String × String)) (skills : List Skill) : String :=
    | [] => ""
    | s :: _ => skillsHeader s.mount ++ String.join (skillLines skills))
 
+/-- The refusals, named in the text (the system text is journaled): each name is quoted and escaped so it cannot continue the line. Nothing, when nothing was refused. -/
+def refusedBlock : List SkillRefusal → String
+  | [] => ""
+  | rs => "\n" ++ "\n---\nSKILLS REFUSED (the name is not one safe path component: not empty, no `/`, no NUL, not `.` or `..`). Not mounted and not listed: " ++
+    ", ".intercalate (rs.map fun | .unsafeName n => n.quote) ++ ".\n"
+
+/-- The text appended to the system prompt, refusals included. -/
+def renderWith (agents : List (String × String)) (skills : List Skill) (refused : List SkillRefusal) : String :=
+  render agents skills ++ refusedBlock refused
+
+/-- The text from the skills as FOUND (before any is refused or shadowed): `skillsOf` decides which are listed and which refused. -/
+def textOf (agents : List (String × String)) (found : List Skill) : String := renderWith agents (skillsOf found).1 (skillsOf found).2
+
 /-- With nothing to say it says nothing. -/
 theorem render_empty : render [] [] = "" := by simp [render]
+
+/-- A refusal is never silent: any refusal makes the text name it; with none the text is the one without. -/
+theorem renderWith_nil (agents : List (String × String)) (skills : List Skill) : renderWith agents skills [] = render agents skills := by
+  unfold renderWith
+  rw [show refusedBlock [] = "" from rfl, String.append_empty]
+
+theorem refusedBlock_ne_empty {r : SkillRefusal} {rs : List SkillRefusal} : refusedBlock (r :: rs) ≠ "" := by
+  intro h
+  have := congrArg String.length h
+  simp only [refusedBlock, String.length_append] at this
+  have h1 : ("\n" : String).length = 1 := by decide
+  have h0 : ("" : String).length = 0 := rfl
+  omega
 
 /-- The files that go into the text: those along the path, then the extra ones the environment names that exist and are not already there. -/
 def withExtras (agents : List String) (extras : List (String × Bool)) : List String :=

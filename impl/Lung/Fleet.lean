@@ -116,7 +116,7 @@ arguments; `prompt` is the crew coder's brief. -/
 def Fleet.perform (f : Fleet) (r : Rec) (prompt : String) : Steward.Act → IO Unit
   | .startCrew id => do f.start id "crew" ((← IO.getEnv "LUNG_CREW_CMD").getD (f.repo / "scripts" / "task").toString) #[f.taskName id, prompt]
   | .startValidator id => f.start id "validator" (f.repo / "scripts" / "validate").toString #[f.taskName id, r.doneWhen]
-  | .startLand id => f.start id "land" "bash" #["-c", s!"cd {r.worktree} && {(f.repo / "scripts" / "wt").toString} merge --yes"]
+  | .startLand id => f.start id "land" "bash" #["-c", "cd \"$1\" && \"$2\" merge --yes", "_", r.worktree, (f.repo / "scripts" / "wt").toString]   -- the worktree is text a crew printed: an argument, never shell source
   | .startDeliver id => f.start id "deliver" "bash" #["-c", "cd \"$1\" && DELIVER_VERDICT=\"$3\" \"$4\" \"$(git symbolic-ref --short HEAD)\" \"$2\"", "_", r.worktree, f.taskName id, r.verdict, (f.repo / "scripts" / "deliver-pr").toString]
   | .kill id => f.sp.kill id
   | .queueSteer _ => pure ()

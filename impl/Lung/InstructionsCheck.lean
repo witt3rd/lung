@@ -132,7 +132,7 @@ def selfTest : IO UInt32 := do
   IO.FS.writeFile (root / "proj/.agents/skills/nofm/SKILL.md") "no frontmatter"
   let work := root / "proj"
   let skillStr (xs : Array Skill) := xs.toList.map fun s => s!"{s.name}|{s.description}|{s.dir}|{s.mount}"
-  if skillStr (← oldDiscoverSkills work) != skillStr (← Lung.Instructions.discoverSkills work) then bad := bad + 1; IO.eprintln "[instructions check] discovered skills differ"
+  if skillStr (← oldDiscoverSkills work) != skillStr (LungSpec.Instructions.skillsOf (← Lung.Instructions.foundSkills work).toList).1.toArray then bad := bad + 1; IO.eprintln "[instructions check] discovered skills differ"
   if (← oldAgentsFiles work) != (← Lung.Instructions.agentsFiles work) then bad := bad + 1; IO.eprintln "[instructions check] AGENTS.md files differ"
   for (w, sk) in [(some work.toString, true), (some work.toString, false), (some (work / "sub").toString, true), (none, true)] do
     if (← oldOrientation w sk) != (← Lung.Instructions.orientation w sk) then bad := bad + 1; IO.eprintln s!"[instructions check] orientation differs for {w} {sk}"

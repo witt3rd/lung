@@ -26,6 +26,8 @@ cd "$(dirname "$0")/.."
 id=${1:?usage: scripts/task <task-id> "<prompt>" [--land]}
 prompt=${2:?usage: scripts/task <task-id> "<prompt>" [--land]}
 land=${3:-}
+# the id becomes a branch (agent/<id>) and a worktree path (<repo>.wt/agent-<id>): one safe path component, so it cannot name a path outside the worktree layout
+[[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $id != *..* ]] || { echo "task: refusing the task id '$id': it must be one path component of letters, digits, '.', '_' and '-' (no '/', no '..')" >&2; exit 2; }
 repo=$PWD
 target=${LUNG_TASK_REPO:-$repo}
 bin=${LUNG_TASK_BIN:-.lake/build/bin/lung-agent}

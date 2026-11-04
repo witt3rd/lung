@@ -20,7 +20,7 @@ def guestSource : String := include_str "guest.py"
 structure Config where
   store    : System.FilePath          -- the guest's state dir (rw)
   workdir  : System.FilePath          -- the workspace (rw), also the guest's cwd
-  skills   : Array (String × System.FilePath) := #[]   -- (mount point in the jail, real directory): skill dirs, read-only
+  skills   : Array (String × System.FilePath) := #[]   -- (skill name, real directory): skill dirs, read-only, mounted at /tmp/skills/<name> when the name is safe (LungSpec.Jail.skillMount)
   agentsSeen : String := ""          -- AGENTS.md files already in the system text (the guest announces nested ones)
   workReadOnly : Bool := false        -- the workspace is mounted read-only (a validator cannot write)
   protect  : Array System.FilePath := #[]   -- paths inside workdir that must be read-only
@@ -224,6 +224,56 @@ def gitJailSelfTest (tmp : System.FilePath) : IO Nat := do
   IO.println s!"git jail: {if bad == 0 then "ok (hooks, config and the .git file are read-only in a plain clone and a linked worktree; the mutant is breached; git reads work)" else s!"{bad} FAILED"}"
   return bad
 
+/-! ### Skill names inside the jail (the mount-target escape)
+
+A skill's `name` comes from a repository's `SKILL.md`, so it is repo-controlled text, and it is the last component of a mount target under
+`/tmp/skills`. These checks run the REAL argv and a REAL `bwrap` over hostile names. -/
+
+/-- Hostile names and where the skill would appear in a jail that mounted it as named (`/tmp/skills/` ++ name, normalized). -/
+def hostileSkills : List (String × String) :=
+  [("a/b", "/tmp/skills/a/b/SKILL.md"), ("../etc", "/tmp/etc/SKILL.md"), (".", "/tmp/skills/SKILL.md"), ("", "/tmp/skills/SKILL.md"), ("../leak", "/tmp/leak/SKILL.md")]
+
+/-- A mount target that is a child of `/tmp/skills`: one safe component after the prefix (checked on the string, independently of the spec's predicate). -/
+def insideSkills (t : String) : Bool :=
+  t.startsWith "/tmp/skills/" && (let c := (t.drop 12).toString; !c.isEmpty && c != "." && c != ".." && !c.contains '/' && !c.contains '\x00')
+
+/-- The mount targets of `src` in an argv. -/
+def targetsOf (argv : List String) (src : String) : List String := (argv.zip (argv.drop 1)).filterMap fun (a, b) => if a == src then some b else none
+
+/-- The mutant: the policy with the name check dropped (the argv as it was before the fix: every skill mounted at `skillMount` of its name as given). -/
+def noCheckArgv (p : LungSpec.Jail.Policy) (home : String) : List String :=
+  open LungSpec.Jail in
+  (base ++ homeOps home ++ (p.roExtra.map (fun r => Op.roBind r r) ++ p.skills.map (fun (n, real) => Op.roBind real (skillMount n))) ++ workOps p ++ tailOps p).flatMap render
+
+def skillJailSelfTest (tmp : System.FilePath) : IO Nat := do
+  let mut bad := 0
+  let src := tmp / "skill-jail-src"
+  IO.FS.createDirAll src
+  IO.FS.writeFile (src / "SKILL.md") "LEAKED-SKILL-BODY"
+  let store := tmp / "skill-jail-store"
+  let work := tmp / "skill-jail-work"
+  IO.FS.createDirAll store; IO.FS.createDirAll work
+  let mk (n : String) : LungSpec.Jail.Policy := { store := store.toString, workdir := work.toString, skills := [(n, src.toString)] }
+  -- valid names: the argv mounts each at /tmp/skills/<name>
+  for n in ["alpha", "a.b", "..x", "x..", "a b", "-r"] do
+    if targetsOf (LungSpec.Jail.argv (mk n) "") src.toString != ["/tmp/skills/" ++ n] then
+      bad := bad + 1; IO.eprintln s!"skill jail FAILED: the valid name {repr n} is not mounted at /tmp/skills/{n}"
+  for (n, shown) in hostileSkills do
+    let pol := mk n
+    -- refused: the unsafe name never reaches the argv
+    let t := targetsOf (LungSpec.Jail.argv pol "") src.toString
+    if !t.isEmpty then bad := bad + 1; IO.eprintln s!"skill jail FAILED: the name {repr n} reaches the argv, mounted at {t}"
+    -- the mutant (the check dropped) mounts it, outside /tmp/skills or on its root: the test can fail
+    let mt := targetsOf (noCheckArgv pol "") src.toString
+    if mt.isEmpty || mt.all insideSkills then bad := bad + 1; IO.eprintln s!"skill jail FAILED: the mutant (no name check) does not mount {repr n} outside /tmp/skills ({mt}): the argv check cannot fail"
+    -- a real jail: nothing of the skill is visible where the hostile name would put it; the mutant's jail shows it
+    let out ← jailSh pol s!"cat {shown}"
+    if out.contains "LEAKED-SKILL-BODY" then bad := bad + 1; IO.eprintln s!"skill jail FAILED: a skill named {repr n} is visible at {shown} in a real jail"
+    let o ← IO.Process.output { cmd := "bwrap", args := (noCheckArgv pol ((← IO.getEnv "HOME").getD "") ++ ["--", "/bin/sh", "-c", s!"cat {shown}"]).toArray }
+    if !(o.stdout.contains "LEAKED-SKILL-BODY") then bad := bad + 1; IO.eprintln s!"skill jail FAILED: the mutant jail does not show a skill named {repr n} at {shown}: the jail check cannot fail ({o.stderr})"
+  IO.println s!"skill jail: {if bad == 0 then s!"ok ({hostileSkills.length} hostile names refused in the argv and in a real jail; the no-check mutant mounts each outside /tmp/skills; valid names mount at /tmp/skills/<name>)" else s!"{bad} FAILED"}"
+  return bad
+
 /-- Offline self-test of the executor and its jail (run by Tier 1): state persists across a kill, helpers work,
 the home directory and the network are not reachable, the host is read-only, a runaway strike is killed. -/
 def selfTest : IO UInt32 := do
@@ -268,7 +318,7 @@ def selfTest : IO UInt32 := do
   let skillDir := tmp / "skill-src" / "alpha"
   IO.FS.createDirAll skillDir
   IO.FS.writeFile (skillDir / "SKILL.md") "---\nname: alpha\ndescription: test skill\n---\nALPHA BODY\n"
-  let sbSk ← Sandbox.new { cfg with store := tmp / "store-sk", skills := #[("/tmp/skills/alpha", skillDir)] }
+  let sbSk ← Sandbox.new { cfg with store := tmp / "store-sk", skills := #[("alpha", skillDir)] }
   let skRead := (← sbSk.strike "read('/tmp/skills/alpha/SKILL.md')").render
   let skWrite := (← sbSk.strike "write('/tmp/skills/alpha/x.txt', 'x')").render
   sbSk.close
@@ -280,6 +330,7 @@ def selfTest : IO UInt32 := do
   bad := bad + (← check "state survives the kill" ((← run "x") == "41"))
   sb.close
   bad := bad + (← gitJailSelfTest tmp)
+  bad := bad + (← skillJailSelfTest tmp)
   IO.println s!"python executor: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
   return if bad == 0 then 0 else 1
 
