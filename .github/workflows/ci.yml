@@ -18,6 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2        # installs the Lean toolchain pinned in mise.toml
+      - name: cache .lake, so the build is incremental (only what changed since the cached tree recompiles)
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-${{ hashFiles('impl/**', 'spec/**', 'substrate/**') }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-
       - name: bubblewrap (the python executor's jail; tests that grow the context through the python tool need it)
         run: |
           sudo apt-get install -y -q bubblewrap
@@ -32,6 +39,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
+      - name: cache .lake, so the build is incremental (only what changed since the cached tree recompiles)
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-${{ hashFiles('impl/**', 'spec/**', 'substrate/**') }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-
       - name: bubblewrap (the python executor's jail; tests that grow the context through the python tool need it)
         run: |
           sudo apt-get install -y -q bubblewrap
