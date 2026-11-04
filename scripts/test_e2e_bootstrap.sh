@@ -19,7 +19,7 @@
 # Final step (slice S8, chief: landed = the PR merged; on main): E2E_ASK_RETIRED (default 1; 0 skips it) merges the PR (a squash on the remote; the recording gh says
 #   MERGED), the owner resolves the hold, one more tick: the ask must be retired and runs.log say merged=yes.
 # Knobs: E2E_TIMEOUT (outer, default 1800), E2E_WATCH_S (20), E2E_KEEP=1 (keep the scratch dir), E2E_LEGS ("pass spec red judge"), E2E_ASK_RETIRED (1).
-# No model call to any provider, no network. Wired into scripts/tier2.sh.
+# No model call to any provider, no network, no Worktrunk binary (a plain-git `wt` stand-in is on the run's PATH). Wired into scripts/tier2.sh.
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -68,6 +68,17 @@ cat > "$S/bin/doppler" <<'SH'
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; exec "$@"
 SH
 chmod +x "$S/bin/doppler"
+cat > "$S/bin/wt" <<'SH'
+#!/usr/bin/env bash
+# A hermetic stand-in for the Worktrunk binary (the CI runner has none; mise.toml does not pin it, fleet-ops installs it on the hosts). scripts/task calls
+# `scripts/wt switch -c agent/<id> --yes`, which execs `wt --config-set K=V ... switch -c <branch> --yes`. This does the one thing the test needs, with plain
+# git, in the layout scripts/wt configures: <repo>.wt/<branch with / as ->, a new branch from HEAD. scripts/wt itself is under test nowhere here and unchanged.
+while [ "${1:-}" = --config-set ]; do shift 2; done
+[ "${1:-}" = switch ] && [ "${2:-}" = -c ] && [ -n "${3:-}" ] || { echo "e2e wt stand-in: unsupported call: $*" >&2; exit 2; }
+top=$(git rev-parse --show-toplevel) && br=$3 || exit 1
+git worktree add -q "$top.wt/${br//\//-}" -b "$br" HEAD
+SH
+chmod +x "$S/bin/wt"
 
 # the numbers the ask is about: what cgate prints and the closure handler mass, taken from the pinned tree
 cg=$(python3 scripts/cgate.py 2>/dev/null | grep '^generated C reachable' | sed -n 1p)
@@ -149,6 +160,7 @@ case "\$1 \$2" in
 esac
 SH
   chmod +x "$L/bin/gh"; ln -sf "$S/bin/doppler" "$L/bin/doppler"
+  cp "$S/bin/wt" "$L/bin/wt"
   python3 - "$L/ledger/asks/1.json" <<'PY'
 import json, os, sys
 json.dump({"issue": 1, "title": "Refresh HANDOFF section 6 numbers", "intent": "HANDOFF's generated-C paragraph is stale.", "done_when": os.environ["DONE_WHEN"], "open": True}, open(sys.argv[1], "w"))
