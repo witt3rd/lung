@@ -111,7 +111,7 @@ def stop (dir : System.FilePath) (id reason : String) (live : String → IO Bool
   | some (_, false) => pure (.error s!"{id} is not running")
   | some (i, true) =>
     let ib := InboxPort.dirBackend i.inbox
-    let _ ← ib.send s!"stop-{← IO.monoNanosNow}" reason
+    let _ ← ib.send (LungSpec.stopId (← IO.monoNanosNow)) reason
     pure (.ok ())
 
 /-- The suite: registered instances are listed; running is read from the lock; a stopped one stays listed; stop reaches a running one only. -/
