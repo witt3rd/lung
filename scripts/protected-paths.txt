@@ -11,7 +11,7 @@ lakefile.lean
 AGENTS.md
 CODEOWNERS
 .github/workflows/
-.config/wt.toml
+.config/
 scripts/githooks/
 scripts/tier1.sh
 scripts/tier2.sh
@@ -34,3 +34,24 @@ scripts/protected-set.sh
 scripts/test_protected_set.sh
 scripts/tier2-revert.sh
 scripts/test_tier2_revert.sh
+# The self-governing surface (lung builds lung): the jail, the grant check, the validators and the delivery path. An agent PR must not be able to
+# rewrite the code that confines, judges or ships it and still be mergeable.
+scripts/task
+scripts/validate
+scripts/validate_repo
+?scripts/validate_gate
+?scripts/deliver-pr
+?scripts/chief-run
+?scripts/test_validate_gate.sh
+?scripts/test_deliver_pr.sh
+impl/Lung/Fleet.lean
+impl/Lung/Chief.lean
+impl/Lung/Python.lean
+impl/Lung/guest.py
+impl/Lung/Sign.lean
+impl/Lung/Jnl.lean
+impl/Lung/Roles.lean
+impl/Lung/CoreMain.lean
+impl/Lung/Breaker.lean
+impl/Lung/Limits.lean
+impl/Lung/Verifier.lean
