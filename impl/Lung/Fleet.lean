@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import LungSpec.Delegation
 import LungSpec.Steward
+import LungSpec.Refusal
 import Lung.Inbox
 import Lung.Members
 /-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
@@ -59,9 +60,8 @@ def loadTokens : IO (List Token) := do
 
 /-! ### The ledger -/
 
-def stageToString : Stage → String
-  | .spawned => "spawned" | .assigned => "assigned" | .active => "active" | .held => "held"
-  | .stalled => "stalled" | .done => "done" | .failed => "failed" | .retired => "retired"
+/-- The stage's name in the ledger and in every message: the spec's (`LungSpec.Refusal.stageName`). -/
+def stageToString : Stage → String := LungSpec.Refusal.stageName
 
 def stageOfString : String → Stage
   | "assigned" => .assigned | "active" => .active | "held" => .held | "stalled" => .stalled
@@ -250,36 +250,26 @@ def argNat (j : Json) (k : String) : Option Nat :=
 def briefPrompt (r : Rec) : String :=
   s!"Goal: {r.goal}\nDone when: {r.doneWhen}\nDelivery: {r.delivery}\nAutonomy: {r.autonomy}"
 
-/-- The words for a spec reply (the handler's job: the decision was the spec's). -/
+/-- The words for a spec reply that refused: `LungSpec.Refusal.fleetWording` decides them (proved: always bracketed, and each refusal
+names what it is about); this reads from the world what the wording needs and prints it. -/
 def renderRefusal (f : Fleet) (verbName : String) (r : Steward.Reply) : IO String := do
-  let stageOf (id : Nat) : IO String := do pure (match ← f.get id with | some x => stageToString x.stage | none => "?")
-  match r with
-  | .noSuchTask id => pure s!"[no task {id}]"
-  | .refusedStage id st =>
-    pure (match verbName with
-      | "validate_task" => s!"[refused: task {id} is '{stageToString st}'; only a finished, active task can be validated]"
-      | "rework_task" => s!"[refused: task {id} is '{stageToString st}'; only an active task can be reworked]"
-      | "land_task" => s!"[refused: task {id} is '{stageToString st}'; only a task a validator has passed (done) can land]"
-      | _ => s!"[task {id} is '{stageToString st}'; the task cannot be stopped from there]")
-  | .refusedNotFinished id => pure s!"[refused: task {id} is 'active' and its crew has not finished; only a finished, active task can be validated]"
-  | .refusedNotRunning id =>
-    let running := (← f.sp.running).any fun (i, k) => i == id && k == "crew"
-    pure s!"[refused: task {id} is '{← stageOf id}'{if running then "" else " and its crew is not running"}; only a running crew member can be steered]"
-  | .refusedAuthority _ =>
-    pure s!"[refused: merging needs the principal's explicit authority for project {f.project}, request {f.request}, and none is on file. Ask the principal to run: lung-agent grant {f.project} {f.request} merge]"
-  | .refusedCap => pure s!"[refused: this steward already holds {f.maxTasks} tasks (the cap); settle some first]"
-  | .refusedBrief => pure "[refused: the brief is incomplete. A brief needs goal, done_when (what counts as complete), delivery (branch|pr|none) and autonomy (read_only|edit|edit_and_commit); I will not guess a missing field.]"
-  | _ => pure "[tool error: unexpected reply]"
+  let recs ← f.recs.get
+  let procs ← f.sp.running
+  let ctx : LungSpec.Refusal.FleetCtx :=
+    { verb := verbName, project := f.project, request := f.request, maxTasks := f.maxTasks,
+      stageOf := fun id => (recs.find? (·.id == id)).map (·.stage),
+      crewRuns := fun id => procs.any fun (i, k) => i == id && k == "crew" }
+  pure (LungSpec.Refusal.fleetWording ctx r)
 
 def Fleet.call (f : Fleet) (name args : String) : IO String := do
-  let some j := (Json.parse args).toOption | return "[tool error: the arguments are not valid JSON]"
+  let some j := (Json.parse args).toOption | return LungSpec.Refusal.badArgs
   -- the doom-loop guard (spec `dispatchGuarded`): the same read-only call a third time is refused; a verb that
   -- changes state is never blindly repeated either
   let key := name ++ "|" ++ args
   let times := (← f.seen.get).count key
   f.seen.modify (key :: ·)
   if times ≥ 2 && (name == "list_tasks" || name == "read_task") then
-    return "[refused: that exact call already ran twice and nothing has changed; wait for a message from a member, or answer]"
+    return LungSpec.Refusal.repeatRefused
   let st ← f.state
   -- every decision below is `Steward.verb` (proved: the cap, the complete brief, the validator who is not the author, authority to
   -- land, no verb marking a task done or retired); this function parses arguments, performs the acts and writes the words
@@ -304,21 +294,21 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
       return s!"[task {id} assigned to crew coder #{author}; it runs in its own worktree. Its result arrives as a message.]"
     | other => renderRefusal f name other
   | "validate_task" =>
-    let some id := argNat j "task" | return "[tool error: validate_task needs `task`]"
+    let some id := argNat j "task" | return LungSpec.Refusal.needsArg "validate_task" "task"
     let ⟨_, reply, acts⟩ := Steward.verb st (.validate id)
     match reply with
     | .validating _ vid author =>
-      let some r ← f.get id | return s!"[no task {id}]"
+      let some r ← f.get id | return ← renderRefusal f name (.noSuchTask id)
       for a in acts do
         if let .startValidator _ := a then f.start id "validator" (f.repo / "scripts" / "validate").toString #[s!"t{id}", r.doneWhen]
       return s!"[validator #{vid} (disjoint from author #{author}, read-only) is judging task {id}. Its verdict arrives as a message.]"
     | other => renderRefusal f name other
   | "rework_task" =>
-    let some id := argNat j "task" | return "[tool error: rework_task needs `task`]"
+    let some id := argNat j "task" | return LungSpec.Refusal.needsArg "rework_task" "task"
     let ⟨st', reply, acts⟩ := Steward.verb st (.rework id)
     match reply with
     | .reworking _ =>
-      let some r ← f.get id | return s!"[no task {id}]"
+      let some r ← f.get id | return ← renderRefusal f name (.noSuchTask id)
       f.sync st'
       for a in acts do
         if let .startCrew _ := a then
@@ -326,7 +316,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
       return s!"[task {id} sent back to its crew coder. Its result arrives as a message.]"
     | other => renderRefusal f name other
   | "steer_task" =>
-    let some id := argNat j "task" | return "[tool error: steer_task needs `task`]"
+    let some id := argNat j "task" | return LungSpec.Refusal.needsArg "steer_task" "task"
     let msg := argStr j "message"
     if msg.isEmpty then return "[tool error: steer_task needs a `message`]"
     let ⟨_, reply, acts⟩ := Steward.verb st (.steer id true)
@@ -341,12 +331,12 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
       return s!"[steer queued for task {id}'s crew coder{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
     | other => renderRefusal f name other
   | "land_task" =>
-    let some id := argNat j "task" | return "[tool error: land_task needs `task`]"
+    let some id := argNat j "task" | return LungSpec.Refusal.needsArg "land_task" "task"
     let toks ← loadTokens
     let ⟨_, reply, acts⟩ := Steward.verb st (.land id (permittedB toks f.project f.request .merge))
     match reply with
     | .landing _ =>
-      let some r ← f.get id | return s!"[no task {id}]"
+      let some r ← f.get id | return ← renderRefusal f name (.noSuchTask id)
       for a in acts do
         if let .startLand _ := a then
           f.start id "land" "bash" #["-c", s!"cd {r.worktree} && {(f.repo / "scripts" / "wt").toString} merge --yes"]
@@ -357,11 +347,11 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
     if rs.isEmpty then return "(no tasks)"
     return "\n".intercalate (rs.toList.map fun r => s!"{r.id}  {stageToString r.stage}  {r.goal.take 70}")
   | "read_task" =>
-    let some id := argNat j "task" | return "[tool error: read_task needs `task`]"
-    let some r ← f.get id | return s!"[no task {id}]"
+    let some id := argNat j "task" | return LungSpec.Refusal.needsArg "read_task" "task"
+    let some r ← f.get id | return ← renderRefusal f name (.noSuchTask id)
     return s!"task {r.id} ({stageToString r.stage})\n{briefPrompt r}\nauthor #{r.author}, worktree {r.worktree}\nverdict: {r.verdict}\nlast report:\n{r.report}"
   | "stop_task" =>
-    let some id := argNat j "task" | return "[tool error: stop_task needs `task`]"
+    let some id := argNat j "task" | return LungSpec.Refusal.needsArg "stop_task" "task"
     let ⟨st', reply, acts⟩ := Steward.verb st (.stop id)
     match reply with
     | .stopped _ =>
@@ -371,7 +361,7 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
       f.sync st'
       return s!"[task {id} stopped and recorded as failed; its worktree is kept (nothing is discarded)]"
     | other => renderRefusal f name other
-  | _ => return s!"[tool error: unknown verb {name}]"
+  | _ => return LungSpec.Refusal.unknownVerb name
 
 /-! ### The tools the model sees -/
 
