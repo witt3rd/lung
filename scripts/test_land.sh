@@ -235,19 +235,19 @@ mvmain() { git fetch -q origin; git checkout -q -b mv2 origin/main; "$@"; commit
 mkdir -p impl/Lung; git checkout -q --detach origin/main
 mvmain sh -c 'printf "p1\np2\np3\n" > impl/Lung/P.lean; printf "import Lung.R\n" > impl/Lung/Q.lean; echo r > impl/Lung/R.lean; echo s > impl/Lung/S.lean'
 certbranch() { branch "$1"; sh -c "$2"; commit "$1"; cert "$3"; push "$1"; }
-certbranch ch 'echo 1 > impl/Lung/H.lean' pr31
-certbranch ci 'echo 1 > impl/Lung/I.lean' pr32; hi=$(git rev-parse refs/remotes/origin/ci); fi=.git/certificates/$hi.json; jq '.diff_hash=("0"*64)' "$fi" > "$T/t" && mv "$T/t" "$fi"
-certbranch cj 'echo 1 > impl/Lung/J.lean' pr33; hj=$(git rev-parse refs/remotes/origin/cj); fj=.git/certificates/$hj.json; jq --arg b "$(git rev-parse refs/remotes/origin/g)" '.base_sha=$b' "$fj" > "$T/t" && mv "$T/t" "$fj"
-printf "31 ch\n32 ci\n33 cj\n34 ck\n35 cl\n36 cm\n" >> "$T/prs"
-m0=$(main); run 32; [ "$rc" = 1 ] && grep -q "tampered" "$T/out" && [ "$(main)" = "$m0" ] && [ ! -e "$T/t1ran" ] || fail "a tampered certificate (diff_hash) was not refused: $(cat "$T/out")"
-run 33; [ "$rc" = 1 ] && grep -q "another base" "$T/out" && [ "$(main)" = "$m0" ] && [ ! -e "$T/t1ran" ] || fail "a certificate for another base was not refused: $(cat "$T/out")"
+certbranch ch 'echo 1 > impl/Lung/H.lean' pr41
+certbranch ci 'echo 1 > impl/Lung/I.lean' pr42; hi=$(git rev-parse refs/remotes/origin/ci); fi=.git/certificates/$hi.json; jq '.diff_hash=("0"*64)' "$fi" > "$T/t" && mv "$T/t" "$fi"
+certbranch cj 'echo 1 > impl/Lung/J.lean' pr43; hj=$(git rev-parse refs/remotes/origin/cj); fj=.git/certificates/$hj.json; jq --arg b "$(git rev-parse refs/remotes/origin/g)" '.base_sha=$b' "$fj" > "$T/t" && mv "$T/t" "$fj"
+printf "41 ch\n42 ci\n43 cj\n44 ck\n45 cl\n46 cm\n" >> "$T/prs"
+m0=$(main); run 42; [ "$rc" = 1 ] && grep -q "tampered" "$T/out" && [ "$(main)" = "$m0" ] && [ ! -e "$T/t1ran" ] || fail "a tampered certificate (diff_hash) was not refused: $(cat "$T/out")"
+run 43; [ "$rc" = 1 ] && grep -q "another base" "$T/out" && [ "$(main)" = "$m0" ] && [ ! -e "$T/t1ran" ] || fail "a certificate for another base was not refused: $(cat "$T/out")"
 # 8: main has not moved since the base: lands, Tier 1 never ran, the trailer names the certificate
-run 31; [ "$rc" = 0 ] && grep -q "delta empty: certificate valid" "$T/out" && grep -q "merged" "$T/out" && [ ! -e "$T/t1ran" ] && [ "$(showf impl/Lung/H.lean)" = 1 ] || fail "an empty delta did not land without Tier 1: $(cat "$T/out")"
+run 41; [ "$rc" = 0 ] && grep -q "delta empty: certificate valid" "$T/out" && grep -q "merged" "$T/out" && [ ! -e "$T/t1ran" ] && [ "$(showf impl/Lung/H.lean)" = 1 ] || fail "an empty delta did not land without Tier 1: $(cat "$T/out")"
 h8=$(sha256sum .git/certificates/$(git rev-parse refs/remotes/origin/ch).json | cut -d' ' -f1); grep -q "pr merge.*Base-Certificate: $h8" "$T/gh.calls" || fail "the squash commit lacks Base-Certificate: $h8"
 # k edits P.lean, l edits Q.lean (imports R), m edits S.lean (alone); then main moves: P.lean (other lines) and R.lean
-certbranch ck 'sed -i 3s/p3/k3/ impl/Lung/P.lean' pr34; certbranch cl 'echo l >> impl/Lung/Q.lean' pr35; certbranch cm 'echo m >> impl/Lung/S.lean' pr36
+certbranch ck 'sed -i 3s/p3/k3/ impl/Lung/P.lean' pr44; certbranch cl 'echo l >> impl/Lung/Q.lean' pr45; certbranch cm 'echo m >> impl/Lung/S.lean' pr46
 mvmain sh -c 'sed -i 1s/p1/mv1/ impl/Lung/P.lean; echo r2 >> impl/Lung/R.lean'; m1=$(main)
-run 34; [ "$rc" = 13 ] && grep -q "overlap" "$T/out" && grep -q "Tier 1 fails" "$T/out" && [ -e "$T/t1ran" ] && [ "$(main)" = "$m1" ] || fail "a stale certificate whose delta overlaps (same file) was fast-forwarded: $(cat "$T/out")"
-rm -f "$T/t1ran"; run 35; [ "$rc" = 13 ] && grep -q "overlap" "$T/out" && [ -e "$T/t1ran" ] && [ "$(main)" = "$m1" ] || fail "a stale certificate whose delta overlaps (import path) was fast-forwarded: $(cat "$T/out")"
-rm -f "$T/t1ran"; run 36; [ "$rc" = 0 ] && grep -q "delta empty: certificate valid" "$T/out" && [ ! -e "$T/t1ran" ] && [ "$(showf impl/Lung/S.lean)" = "$(printf 's\nm')" ] || fail "a stale certificate with a disjoint delta did not land without Tier 1: $(cat "$T/out")"
+run 44; [ "$rc" = 13 ] && grep -q "overlap" "$T/out" && grep -q "Tier 1 fails" "$T/out" && [ -e "$T/t1ran" ] && [ "$(main)" = "$m1" ] || fail "a stale certificate whose delta overlaps (same file) was fast-forwarded: $(cat "$T/out")"
+rm -f "$T/t1ran"; run 45; [ "$rc" = 13 ] && grep -q "overlap" "$T/out" && [ -e "$T/t1ran" ] && [ "$(main)" = "$m1" ] || fail "a stale certificate whose delta overlaps (import path) was fast-forwarded: $(cat "$T/out")"
+rm -f "$T/t1ran"; run 46; [ "$rc" = 0 ] && grep -q "delta empty: certificate valid" "$T/out" && [ ! -e "$T/t1ran" ] && [ "$(showf impl/Lung/S.lean)" = "$(printf 's\nm')" ] || fail "a stale certificate with a disjoint delta did not land without Tier 1: $(cat "$T/out")"
 echo "land: a certified PR lands without Tier 1 when the delta is empty or disjoint (the trailer names the certificate); a tampered certificate, another base and an overlapping delta (same file, import path) are refused or run the full Tier 1"
