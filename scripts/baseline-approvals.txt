@@ -3,4 +3,4 @@
 closure-baseline.txt | Lung.CopilotNet | 6 | 7 | gate hid private and compiler-aux definitions | 2026-11-04
 closure-baseline.txt | mass | 2602 | 2768 | gate hid private and compiler-aux definitions | 2026-11-04
 closure-baseline.txt | handler_mass | 105247 | 126088 | gate hid private and compiler-aux definitions (F2, PR 56); handler_mass_target stays 105247, the full debt prints | 2026-11-04
-closure-baseline.txt | handler_mass | 103917 | 115429 | consolidation catch-up: F2 counts private and compiler-aux definitions (PR 56) net of the glue refactors that moved handler code into the spec; handler_mass_target stays 103917, the full debt prints | 2026-11-04
+closure-baseline.txt | handler_mass | 103917 | 115429 | F2: the gate hid private and compiler-aux definitions (PR 56) and the consolidation counts them; handler_mass_target stays 103917, the full debt prints | 2026-11-04
