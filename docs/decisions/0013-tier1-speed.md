@@ -34,3 +34,29 @@ What the table says:
    (`scripts/gate-diff-improving.sh`): running them concurrently means rewriting those lines, which is the owner's gate decision, not a speed patch. **So 44 s is the floor of one Tier 1** until then, and a "typical delta under 60 s" can only be met
    by a delta whose selected tests finish in about 10 s (a docs/scripts change), or by not running Tier 1 once per commit.
 3. The lever for the dozens-to-hundreds goal is therefore (a) selection, which removes the test batch for a delta that cannot affect it, and (b) the batch cycle (step 3), which pays one Tier 1 for 20-50 commits.
+
+## Step 2: delta selection ON in `scripts/land-direct` (`LUNG_SELECT=1`; `LUNG_SELECT=0` = every test)
+`land-direct` exports `LUNG_SELECT=1` and `LUNG_SELECT_BASE=<remote>/<base>` to Tier 1 unless the caller set `LUNG_SELECT`. `scripts/tier1.sh` defaults to 0, so **Tier 2 (which runs `scripts/tier1.sh` after the merge) runs the full suite**; a self-test
+(`scripts/test_land_direct.sh`) fails if `tier2.sh` or the workflow ever sets it. Negative self-tests (`scripts/test_select_tests.sh`, on the real tree and map): a delta touching X selects X's test (a Lean module, a script, a baseline, the gate scripts);
+an unmapped path (`AGENTS.md`, `lakefile.toml`) selects every test; an oracle (every `scripts/` file a test names in code must select that test) fails when the map loses a dependency.
+
+**The oracle found a hole in the selector as landed**: a path built from a variable (`"$root/scripts/baseline-monotone.py"`, how most real tests name what they run) tokenized as `root/scripts/...` and matched nothing, so a change to
+`scripts/baseline-monotone.py`, `gate-diff-improving.sh`, `gen-aggregates.sh` or `list-tests.sh` did not select the test of that very script. Fixed (every suffix after a `/` is a candidate path; conservative). Also fixed: `--files` swallowed the
+`--tests` list; the scan is memoized (the selector went from 0.4 s to 0.1 s, the new oracle from 95 s to 2 s); the action-lander test inherited `LUNG_SELECT` from the environment Tier 1 now sets.
+
+Measured, `LUNG_SELECT=1 scripts/tier1.sh` against the base, warm `.lake`, same machine and load as step 1:
+
+| delta | tests run | Tier 1 seconds |
+|---|---:|---:|
+| docs only (a file nobody reads) | 1 of 45 | **53** |
+| one script a test runs (`scripts/cli_golden.sh`) | 2 of 45 | **57** |
+| a `def` in a leaf spec module (`spec/LungSpec/Say.lean`) | 40 of 45 | 159 (no gain) |
+| baseline for comparison: full run | 45 of 45 | 153 |
+
+**Honest result: the 60-second target holds for a delta no executable depends on, and fails for a spec/handler delta.** Why, and what it would take:
+1. A Lean change reaches 40 of 45 tests: every `lung-agent` test (honestly affected, 0-21 s) and the five lander-family tests (`test_action_lander` 77 s, `test_relabel_attacks` 44 s, `test_deliver_pr` 31 s, `test_land` 27 s, `test_land_direct`).
+   The lander tests stub Tier 1 and the regenerators (`TIER1_CMD`, `REGEN_CMD`, ...), but the selector reads the default text in `scripts/land` and follows it to every gate script, so they are "affected by any Lean change". A sound precision fix needs
+   the stubbing to be checked, not declared (a traced run of the test, Tier 2 side); it is not done here. Without those five a Lean delta would run in ~44 s of gates + ~7 s of rebuild + the longest `lung-agent` test (22 s) = **~75 s**.
+2. The floor under any delta is the **44 s of serial gates** (step 1). Running the five big ones concurrently (40 s -> 14 s) would make a Lean delta ~35 s, but `scripts/tier1.sh` may only gain lines (`scripts/gate-diff-improving.sh`), so that is the owner's
+   gate decision; it is recorded here, not worked around.
+3. Therefore the lever that does not depend on either is step 3: one Tier 1 for a whole batch.
