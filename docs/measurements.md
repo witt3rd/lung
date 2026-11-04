@@ -17,3 +17,19 @@ hot path needs FBIP/arena work before the zero-alloc claim in 0001 can be made. 
 spec's `runOne` (`Lung.runOne_refines`); numbers above were re-taken on that verified code
 (10k: 216 B, 100k: 83 B per actor after run; 0.42 s for 2.1 M messages). Next: ring-buffer
 mailbox + in-place step to remove per-message allocation, re-proving refinement.
+
+## M2 — write reservations: would the last 20 glue PRs have conflicted? (2026-11, agentic-delta-proofs section 5)
+The last 20 merged PRs that touched `impl/` or `spec/` (b955568 back to 5fe5b55), 190 pairs. Each pair is replayed as two PRs developed concurrently from the older one's parent: per shared
+file, the newer change is ported onto that base by 3-way merge and then merged with the older change (`git merge-file`); a file conflicts if either step leaves markers.
+Before this change nine of the 20 hand-edited `impl/Lung/Check.lean` (suite registration) and nine `spec/LungSpec.lean` (umbrella import), always an append at the same spot. Now both are generated
+(`scripts/gen-aggregates.sh`: a spec module or a `def selfTest : IO UInt32` suite is registered by existing) and merge by union (`.gitattributes`).
+
+| | file-sharing pairs | textually conflicting pairs |
+|---|---|---|
+| before, every file | 143 | 135 |
+| before, files `scripts/land` regenerates (baselines, proof-ledger) not counted | 112 | 88 |
+| after, same counting | 88 | 52 |
+
+Remaining conflicts by file (after): `Fleet.lean` 24, `Chief.lean` 16 (real code: a glue row moves one handler's logic, the same functions), `spec/LungSpec/Ledger.lean` 10 (the obligation list), `scripts/tier1.sh` 5 (one `par`
+line per test script), `docs/HANDOFF.md` 4. `lung-check` runs the same 25 suites before and after (its output, sorted, is identical but for one new summary line); Tier 1 fails if the count it ran, the count it lists
+and the count the tree defines differ.
