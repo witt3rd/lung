@@ -9,7 +9,10 @@ fail() { echo "tier1: protected-set: $*" >&2; exit 1; }
 # the owner's classes: each must be listed (dropping one from the list fails here)
 required="spec/x substrate/x scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/AxiomGate.lean scripts/cgate.py scripts/closure-handlers.txt scripts/cgate-baseline.txt
 scripts/closure-baseline.txt scripts/ledger-baseline.txt scripts/tier1.sh scripts/tier2.sh lakefile.lean scripts/githooks/pre-commit AGENTS.md CODEOWNERS
-.github/workflows/ci.yml .config/wt.toml lean-toolchain scripts/fbip.py scripts/fbip-baseline.txt scripts/wt mise.toml scripts/protected-paths.txt scripts/protected-set.sh"
+.github/workflows/ci.yml .config/wt.toml lean-toolchain scripts/fbip.py scripts/fbip-baseline.txt scripts/wt mise.toml scripts/protected-paths.txt scripts/protected-set.sh
+scripts/task scripts/validate scripts/validate_repo scripts/validate_gate scripts/deliver-pr scripts/chief-run scripts/test_validate_gate.sh scripts/test_deliver_pr.sh .config/other.toml
+impl/Lung/Fleet.lean impl/Lung/Chief.lean impl/Lung/Python.lean impl/Lung/guest.py impl/Lung/Sign.lean impl/Lung/Jnl.lean impl/Lung/Roles.lean impl/Lung/CoreMain.lean
+impl/Lung/Breaker.lean impl/Lung/Limits.lean impl/Lung/Verifier.lean"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 entries=(); while IFS= read -r l; do l=${l%%#*}; l=${l//[[:space:]]/}; [ -n "$l" ] && entries+=("$l"); done < "$list"   # entries keep a leading "?" (may not exist yet)
 clean_entries=(); for e in "${entries[@]}"; do clean_entries+=("${e#\?}"); done
@@ -28,6 +31,8 @@ check() {  # <name> <expected: pass|<path>> ; the working tree is the candidate 
 }
 check empty pass
 echo more >> docs/a.md; echo n > docs/new.md; check docs-only pass
+# the widened list is precise, not a blanket: ordinary impl and test files, and near-miss names, are not the owner's
+mkdir -p impl/Lung; echo x > impl/Lung/Skeleton.lean; echo x > scripts/test_core.sh; echo x > scripts/task-notes.md; echo x > scripts/validate.md; echo x > .configs; check ordinary-impl-and-near-misses pass
 for r in $required; do case " ${paths[*]} " in *" $r "*) ;; *) [[ " ${paths[*]} " == *" ${r%/*}/fixture.txt "* ]] || fail "required class '$r' is not covered by scripts/protected-paths.txt";; esac; done
 n=0
 for p in "${paths[@]}"; do
