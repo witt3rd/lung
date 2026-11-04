@@ -63,10 +63,11 @@ if python3 scripts/cgate.py --baseline "$cgb" --write >/dev/null 2>&1 || ! cmp -
 python3 scripts/cgate.py --baseline "$cgb" --rebase >/dev/null && python3 scripts/cgate.py --baseline "$cgb" >/dev/null || { echo "tier1: the generated-C gate cannot --rebase a raise that has a target" >&2; exit 1; }
 echo "tier1: in-place update gate (reset/reuse vs fresh allocation per state update; scripts/fbip.py)"
 python3 scripts/fbip.py
-echo "tier1: closure gate (what main executes; the unverified set and the handler mass may only shrink)"
+echo "tier1: closure gate (what main executes; the unverified set and the handler mass may only shrink; the specified share may only rise)"
 # One Lean process loads the environment, measures once, runs the real gate, then its negative self-tests on synthetic baselines built from the
 # MEASURED handler mass (never the committed one: a stale baseline must not turn a self-test into a false "cannot fail"): empty baseline, handler-mass
-# ratchet one node low, stale-baseline notice (and not a failure), no target, debt printed / not printed, --write without a target refused. See ClosureGate.selfTests.
+# ratchet one node low, stale-baseline notice (and not a failure), no target, debt printed / not printed, --write without a target refused; the specified share:
+# a fall fails, no floor fails, --write never lowers it, and relabeling handler mass (to UNVERIFIED, refined, boundary) leaves it unchanged. See ClosureGate.selfTests.
 lake env lean --run scripts/ClosureGate.lean --selftest
 
 # 2d. "proved" means proved about code the binary runs: the reached-by-lung-agent column, the demotion, the wording, the bridges (offline)

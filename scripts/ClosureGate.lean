@@ -16,7 +16,16 @@ prints `handler mass is N above target` while the mass exceeds the target, so a 
 Every run also prints `handler mass measured N`, and, when the baseline sits above it, `baseline is N above the measured mass: run --write`:
 a stale (too high) baseline is slack a later PR could spend, so it is a notice (never a failure: a PR that lowers the mass is not wrong,
 only the refresh is owed). Self-tests in `scripts/tier1.sh` build their synthetic baselines from the measured mass, never from the committed one.
-`--write` re-bases (it keeps the recorded target, or takes `--target N`; it refuses to write a baseline with no target). -/
+`--write` re-bases (it keeps the recorded target, or takes `--target N`; it refuses to write a baseline with no target).
+THE SPECIFIED SHARE (lean4c.md 0.1-0.3: "verified by construction is the most important thing"; the true measure, not a label's mass):
+  share = mass(spec) / (mass(spec) + mass(refined) + mass(handler) + mass(boundary) + mass(UNVERIFIED)), from the compiled closure of the entry point.
+  The numerator is ONE class, whose membership no file we control decides: the module root is `LungSpec`. The denominator is ALL executed mass
+  of our own code, so a relabel (handler <-> refined <-> boundary <-> UNVERIFIED, by a line in closure-handlers.txt / closure-refined.txt or an
+  extern) only moves mass between non-spec classes and leaves both numerator and denominator unchanged: it cannot raise the share.
+  Only moving code INTO LungSpec raises it (the spec lock: the captain approves that diff) and deleting executed non-spec code (a real reduction).
+  The toolchain (Init/Std/Lean, a trust-ledger entry) is outside the denominator: its mass follows the Lean version and which library functions we call,
+  not our verification; the share including it is printed as a diagnostic. The floor is baseline line `specified_share S T` (an exact fraction); it may only
+  rise: a fall fails, `--write` raises it on improvement and refuses to lower it, a baseline without the line fails. Every run prints the share. -/
 open Lean
 
 def classify (env : Environment) (n : Name) : String :=
@@ -55,6 +64,25 @@ def readLines (p : String) : IO (List String) := do
   if !(← System.FilePath.pathExists p) then return []
   return (← IO.FS.readFile p).splitOn "\n" |>.map String.trimAscii |>.map (·.toString) |>.filter (fun l => l != "" && !l.startsWith "#")
 
+/-- Mass of everything of ours that executes: every class except the toolchain. The specified share's denominator. -/
+def execMass (mass : Std.HashMap String Nat) : Nat :=
+  ["spec", "refined", "handler", "boundary", "UNVERIFIED"].foldl (fun a c => a + mass.getD c 0) 0
+
+/-- The specified share as an exact fraction (spec mass, executed mass): the one definition the report, the ratchet and the relabel self-tests share. -/
+def shareOf (mass : Std.HashMap String Nat) : Nat × Nat := (mass.getD "spec" 0, execMass mass)
+
+/-- Percent with two decimals, in integers (exact floor). -/
+def pct (a b : Nat) : String :=
+  if b == 0 then "n/a" else
+  let p := a * 10000 / b
+  s!"{p / 100}.{if p % 100 < 10 then "0" else ""}{p % 100}%"
+
+/-- The recorded floor `specified_share S T`: a share may only rise, compared exactly (S * T0 < S0 * T is a fall). -/
+def shareFloor (base : List String) : Option (Nat × Nat) :=
+  base.findSome? fun l => match l.splitOn " " with
+    | ["specified_share", s, t] => do pure (← s.toNat?, ← t.toNat?)
+    | _ => none
+
 def argOf (args : List String) (k d : String) : String := match args.dropWhile (· != k) with | _ :: v :: _ => v | _ => d
 
 /-- What the walk measured: independent of any baseline, so one measurement serves the run and every self-test. -/
@@ -69,10 +97,10 @@ structure Measure where
 
 def measureClosure (env : Environment) (args : List String) : IO Measure := do
   let arg := argOf args
-  let refined ← readLines "scripts/closure-refined.txt"
+  let refined ← readLines (argOf args "--refined-file" "scripts/closure-refined.txt")
   -- a port implementation counts as a `handler` (named trust boundary, exempt from the unverified ratchet) only when a generic
   -- conformance suite for its contract is recorded: `Module port suite`. Without a suite it is just unverified code with a label.
-  let handlerLines ← readLines "scripts/closure-handlers.txt"
+  let handlerLines ← readLines (argOf args "--handlers-file" "scripts/closure-handlers.txt")
   -- the recorded suite must exist: `lung-check(...)` runs in Tier 1; `scripts/X.sh` must be a file that Tier 1 runs
   let tier1 ← IO.FS.readFile "scripts/tier1.sh"
   let mut handlerList : List String := []
@@ -151,8 +179,12 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
     IO.println s!"  {c}: {counts.getD c 0}"
   let mods := perModule.toList.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1))
   IO.println "code mass (expression nodes; a count of definitions can be moved by merging or splitting, mass cannot):"
-  for c in ["spec", "refined", "handler", "UNVERIFIED"] do
+  for c in ["spec", "refined", "handler", "boundary", "toolchain", "UNVERIFIED"] do
     IO.println s!"  {c}: {mass.getD c 0}"
+  let (sm, em) := shareOf mass
+  let floor? := shareFloor base
+  IO.println s!"closure gate: specified share {pct sm em} (floor {match floor? with | some (s0, t0) => pct s0 t0 | none => "none"})"
+  IO.println s!"  specified share = spec mass {sm} / executed mass {em} (spec+refined+handler+boundary+UNVERIFIED; the toolchain's {mass.getD "toolchain" 0} is outside it; with it: {pct sm (em + mass.getD "toolchain" 0)}). Not counted at all: the C substrate and the Python guest."
   IO.println s!"spec definitions reachable from main that no LungSpec theorem statement mentions: {uncovered.size} of {counts.getD "spec" 0} (spec in name only until a theorem constrains them)"
   for n in uncovered.toList.take 8 do IO.println s!"    {n}"
   IO.println "NOT in these counts (executed, outside Lean, unverified): the C substrate (substrate/*.c, bound by the extern declarations above) and the Python guest (impl/Lung/guest.py)."
@@ -188,6 +220,12 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
   match baseMap.get? "handler_mass_target" with
   | some t => if mass.getD "handler" 0 > t then IO.println s!"closure gate: handler mass is {mass.getD "handler" 0 - t} above target ({mass.getD "handler" 0} now, target {t}; the debt is recorded in {baseFile})"
   | none => pure ()
+  -- the specified share ratchet: exact comparison, a fall fails; no floor = no ratchet = fail; a stale (low) floor is a notice
+  match floor? with
+  | none => IO.eprintln s!"closure gate: {baseFile} has no specified_share floor (a ratchet with no floor is no ratchet: run --write once)"; bad := bad + 1
+  | some (s0, t0) =>
+    if sm * t0 < s0 * em then IO.eprintln s!"closure gate: specified share fell from {pct s0 t0} ({s0}/{t0}) to {pct sm em} ({sm}/{em}); it may only rise (no relabel can raise it: only spec mass can)"; bad := bad + 1
+    else if sm * t0 > s0 * em then IO.println s!"closure gate: the share floor {pct s0 t0} is below the measured {pct sm em}: run --write"
   match baseMap.get? "mass" with
   | some b => if mass.getD "UNVERIFIED" 0 > b then IO.eprintln s!"closure gate: unverified code mass grew from {b} to {mass.getD "UNVERIFIED" 0} expression nodes"; bad := bad + 1
   | none => pure ()
@@ -195,10 +233,12 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
     -- a re-base keeps the recorded target (or takes `--target N`); the target only falls with the mass, never rises by itself
     let hm := mass.getD "handler" 0
     let tgt? : Option Nat := match (arg "--target" "").toNat? with | some t => some t | none => baseMap.get? "handler_mass_target"
+    if let some (s0, t0) := floor? then
+      if sm * t0 < s0 * em then IO.eprintln s!"closure gate: --write refuses to lower the specified-share floor {pct s0 t0} to {pct sm em}"; return 1
     let some tgt0 := tgt? | IO.eprintln "closure gate: --write needs a target for handler mass (--target N, or one already recorded)"; return 1
     let tgt := if args.contains "--target" then tgt0 else min tgt0 hm
     if tgt > hm then IO.eprintln s!"closure gate: --target {tgt} is above the mass {hm}"; return 1
-    IO.FS.writeFile baseFile ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ s!"\nmass {mass.getD "UNVERIFIED" 0}\nhandler_mass {hm}\nhandler_mass_target {tgt}\n")
+    IO.FS.writeFile baseFile ("# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall\n" ++ String.intercalate "\n" (mods.toList.map fun (m, k) => s!"{m} {k}") ++ s!"\nmass {mass.getD "UNVERIFIED" 0}\nhandler_mass {hm}\nhandler_mass_target {tgt}\nspecified_share {sm} {em}\n")
     IO.println "closure gate: baseline written"
     return 0
   if bad == 0 then
@@ -208,7 +248,7 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
 
 /-- The negative self-tests, on synthetic baselines built from the MEASURED handler mass (never the committed one: a stale committed baseline must
 not turn a self-test into a false "cannot fail"), all in this one process. Each prints a reason and fails the run when the gate does not behave. -/
-def selfTests (m : Measure) : IO UInt32 := do
+def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
   let hm := m.mass.getD "handler" 0
   let committed ← readLines "scripts/closure-baseline.txt"
   let (h, cb) ← IO.FS.createTempFile
@@ -245,6 +285,40 @@ def selfTests (m : Measure) : IO UInt32 := do
   let noTarget := "\n".intercalate (committed.filter (!·.startsWith "handler_mass_target")) ++ "\n"
   IO.FS.writeFile cb noTarget; let (r, _) ← run ["--write"]
   expect := expect ++ [(r != 0 && (← IO.FS.readFile cb) == noTarget, "the closure gate re-bases without a target")]
+  -- the specified share: a fall fails (a real fall of the measured spec mass, and a floor above the measure), the floor itself passes, a missing floor fails
+  let (sm, em) := shareOf m.mass
+  let withShare (l : List String) : IO Unit :=
+    IO.FS.writeFile cb ("\n".intercalate (committed.filter (!·.startsWith "specified_share") ++ l) ++ "\n")
+  let runOn (mm : Measure) (extra : List String) : IO (UInt32 × String) := do
+    let (out, r) ← IO.FS.withIsolatedStreams (report mm (["--baseline", cbs] ++ extra) cbs)
+    return (r, out)
+  withShare [s!"specified_share {sm} {em}"]; let (r, o) ← run []
+  expect := expect ++ [(r == 0 && has o s!"specified share {pct sm em} (floor {pct sm em})", "the closure gate fails or does not print the share at its own floor")]
+  let (r, _) ← runOn { m with mass := (m.mass.insert "spec" (sm - 1)) } []
+  expect := expect ++ [(r != 0, "the specified-share ratchet cannot fail on a synthetic fall of the spec mass")]
+  withShare [s!"specified_share {sm + 1} {em}"]; let (r, o) ← run []
+  expect := expect ++ [(r != 0 && has o "specified share fell", "the specified-share ratchet accepts a floor above the measured share")]
+  withShare []; let (r, _) ← run []
+  expect := expect ++ [(r != 0, "the closure gate accepts a baseline with no specified_share floor")]
+  -- --write refuses to lower the floor (and writes nothing); on a rise it raises the floor to the measure
+  withShare [s!"specified_share {sm + 1} {em}"]; let before ← IO.FS.readFile cb; let (r, _) ← run ["--write"]
+  expect := expect ++ [(r != 0 && (← IO.FS.readFile cb) == before, "the closure gate --write lowers the specified-share floor")]
+  withShare [s!"specified_share {sm - 1} {em}"]; let (r, _) ← run ["--write"]
+  expect := expect ++ [(r == 0 && ((← IO.FS.readFile cb).splitOn s!"specified_share {sm} {em}").length > 1, "the closure gate --write does not raise the floor on an improvement")]
+  -- a relabel cannot raise the share. Real classification: (A) no module is a handler (the handler list empty: its mass becomes UNVERIFIED), (B) every
+  -- handler module is declared `refined`; and mass level: (C) all handler mass is boundary mass. Mass must really move, and the share must not.
+  let (hh, hf) ← IO.FS.createTempFile; hh.flush; IO.FS.writeFile hf "\n"
+  let (rh, rf) ← IO.FS.createTempFile; rh.flush
+  IO.FS.writeFile rf ("\n".intercalate (m.handlerMods.toList.map (·.1)) ++ "\n")
+  let mA ← measureClosure env ["--handlers-file", hf.toString]
+  let mB ← measureClosure env ["--refined-file", rf.toString]
+  let mC : Measure := { m with mass := (m.mass.insert "handler" 0).insert "boundary" (m.mass.getD "boundary" 0 + hm) }
+  IO.FS.removeFile hf; IO.FS.removeFile rf
+  let moved := mA.mass.getD "handler" 0 == 0 && mA.mass.getD "UNVERIFIED" 0 == m.mass.getD "UNVERIFIED" 0 + hm
+    && mB.mass.getD "handler" 0 == 0 && mB.mass.getD "refined" 0 == hm && mC.mass.getD "boundary" 0 > 0
+  expect := expect ++ [(moved, "the relabel self-test moved no mass (vacuous)")]
+  for (name, x) in [("handler->UNVERIFIED", mA), ("handler->refined", mB), ("handler->boundary", mC)] do
+    expect := expect ++ [(shareOf x.mass == (sm, em), s!"relabeling {name} changed the specified share")]
   IO.FS.removeFile cb
   for (ok, msg) in expect do
     unless ok do IO.eprintln s!"tier1: {msg}"; bad := bad + 1
@@ -259,4 +333,4 @@ def main (args : List String) : IO UInt32 := do
   let m ← measureClosure env args
   let r ← report m args (arg "--baseline" "scripts/closure-baseline.txt")
   if r != 0 || !args.contains "--selftest" then return r
-  selfTests m
+  selfTests env m
