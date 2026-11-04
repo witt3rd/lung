@@ -77,7 +77,7 @@ for attempt in 1 2 3; do
   fi
   (cd "$wt" && "$here/baseline-monotone.py" "$remote/$base") >"$common/land.monotone.log" 2>&1 || { cat "$common/land.monotone.log" >&2; stop 12 gate-diff "PR $pr: a baseline is worse than on $base without an approval already on $base; not landing."; }
   crc=0; (cd "$wt" && "$here/certify.py" check --head "$tip0" --main "$remote/$base") >"$common/land.cert.log" 2>&1 || crc=$?
-  sed 's/^/land: /' "$common/land.cert.log"; case $crc in 0|10|11) ;; *) stop 12 gate-diff "PR $pr: the base certificate is refused (certify.py exit $crc); not landing.";; esac
+  sed 's/^/land: /' "$common/land.cert.log"; case $crc in 0|10|11) ;; *) die "PR $pr: the base certificate is refused (certify.py exit $crc); not landing.";; esac
   if [ "$crc" = 0 ]; then t1=0; certf=$common/certificates/$tip0.json; cbc=$(sha256sum "$certf" | cut -d' ' -f1)
     jq -r '.gates.closure // empty, "trust ledger: \(.gates.trust_ledger_entries) entries"' "$certf" >"$common/land.tier1.log"   # the numbers the certified Tier 1 measured
   else ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land.tier1.log" 2>&1 || { tail -15 "$common/land.tier1.log" >&2; stop 13 tier1 "PR $pr: Tier 1 fails (log: $common/land.tier1.log); not landing."; }

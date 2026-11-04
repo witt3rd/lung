@@ -12,6 +12,7 @@ cd "$(dirname "$0")/.."
 cert=$(pwd)/scripts/certify.py
 fail() { echo "tier1: certify: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 git init -q --bare -b main "$T/remote.git"; git clone -q "$T/remote.git" "$T/w" 2>/dev/null; cd "$T/w"
 git config user.email t@t; git config user.name t; git config core.hooksPath /dev/null
 mkdir -p impl/Lung spec/LungSpec scripts; printf 'scripts/base.txt\n' > scripts/generated-paths.txt; echo 1 > scripts/base.txt
