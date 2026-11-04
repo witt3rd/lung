@@ -31,6 +31,7 @@ printf '#!/usr/bin/env bash\necho "stub steward: done"\n' > "$T/steward"; chmod 
 printf '#!/usr/bin/env bash\necho "VERDICT: PASS"\n' > "$T/validator"; chmod +x "$T/validator"
 export MOCK_LOG="$T/mock.log"
 start_mock() {   # $1 = scripted replies; port 0, ready when it prints PORT
+  : > "$T/mock.out"   # truncate HERE, not in the background child: a second start_mock reuses this file, and its stale "PORT <old>" line would satisfy the wait below before the child truncates it (port empty: "mock server not ready")
   python3 scripts/mock_llm.py 0 "{\"delay_ms\": 100, \"replies\": $1}" > "$T/mock.out" & srv=$!
   for _ in $(seq 100); do grep -q '^PORT ' "$T/mock.out" 2>/dev/null && break; sleep 0.1; done
   port=$(sed -n 's/^PORT //p' "$T/mock.out"); [ -n "$port" ] || fail "mock server not ready"

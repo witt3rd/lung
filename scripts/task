@@ -52,7 +52,8 @@ work=$(git -C "$target" worktree list --porcelain | awk -v b="refs/heads/agent/$
 [ -d "$work" ] || { echo "task: no worktree for agent/$id" >&2; exit 1; }
 echo "task: worktree $work"
 
-journal="${LUNG_TASK_JOURNALS:-/tmp}/task-$id.journal"
+jdir=${LUNG_TASK_JOURNALS:-${LUNG_HOME:-$HOME/.lung}/journals}; mkdir -p "$jdir"   # never a fixed shared /tmp
+journal="$jdir/task-$id.journal"
 if [ "$target" = "$repo" ]; then
   verify=${LUNG_TASK_VERIFY:-scripts/tier1.sh}
   protect=${LUNG_JAIL_PROTECT:-spec:substrate:CODEOWNERS:AGENTS.md:scripts:.config:.github}
