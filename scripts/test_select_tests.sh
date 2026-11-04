@@ -14,6 +14,27 @@ scripts/select-tests.sh --check-map || fail "the committed map drifted"
 cp scripts/tests-map.txt "$T/map.bak"; echo "scripts/test_ghost.sh: bin:lung-agent" >> scripts/tests-map.txt
 if scripts/select-tests.sh --check-map 2>/dev/null; then cp "$T/map.bak" scripts/tests-map.txt; fail "a drifted map passed the drift check"; fi
 cp "$T/map.bak" scripts/tests-map.txt
+# 0b. the REAL tree and the REAL map, with the negatives (each fails if the selector or the map loses it):
+#  - a delta touching X selects the test of X: a Lean module its test runs, a script a test runs, a baseline a test reads (the gates' own tests: closure-baseline -> the baseline and gate-diff tests);
+#  - an unmapped path (AGENTS.md, a file no rule knows) selects EVERY test; a docs file nobody reads selects none of the test scripts that run executables;
+#  - the oracle: every existing scripts/ file a test names in code, however the path is built ("$root/scripts/x", "$(pwd)/scripts/x"), selects that test.
+all=$(scripts/list-tests.sh); nall=$(wc -l <<<"$all")
+real() { python3 scripts/select-tests.py --check --files "$@" --tests $all | paste -sd' '; }
+has() { local got want=$1; shift; got=$(real "$@"); case " $got " in *" $want "*) ;; *) fail "a delta touching '$*' did not select $want (selected: $got)";; esac; }
+has scripts/test_breaker.sh impl/Lung/Breaker.lean; has scripts/test_baseline_monotone.sh scripts/baseline-monotone.py; has scripts/test_land_direct.sh scripts/land-direct
+has scripts/test_baseline_monotone.sh scripts/closure-baseline.txt; has scripts/test_gate_diff_improving.sh scripts/closure-baseline.txt; has scripts/test_gate_diff_improving.sh scripts/gate-diff-improving.sh
+for f in AGENTS.md lakefile.toml; do [ "$(real $f | wc -w)" = "$nall" ] || fail "the unmapped path $f did not select every test ($nall)"; done
+[ "$(real docs/decisions/0013-tier1-speed.md | wc -w)" -lt "$nall" ] || fail "a docs file nobody reads selected every test"
+python3 - "$sel" <<'PY' || fail "the oracle: a test names a scripts/ file that its map entry does not depend on (the selector would miss a change to it)"
+import importlib.util, re, sys
+s = importlib.util.spec_from_file_location("st", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+tree = m.Tree("."); fresh = m.derive(tree); bad = []
+for t in sorted(fresh):
+    text = "\n".join(m.code(l) for l in tree.read(t).split("\n"))
+    for f in sorted(set(re.findall(r"(?<![\w.-])(scripts/[\w./+-]+)", text))):
+        if f in tree.files and f != t and t not in m.select(tree, fresh, {f}, set(), sorted(fresh))[0]: bad.append(f"{f} -> {t}")
+print("\n".join(bad), file=sys.stderr); sys.exit(1 if bad else 0)
+PY
 # the scratch repo: exes ea (Lib.A) and eb (Lib.B) share Lib.Common; Lib.Leaf is imported by nobody
 S=$T/s; mkdir -p "$S/impl/Lib" "$S/spec" "$S/docs" "$S/scripts"; cd "$S"
 git init -q -b main .
@@ -22,11 +43,12 @@ printf 'import Lib.Common\n' > impl/Lib/A.lean; printf 'import Lib.Common\nimpor
 : > impl/Lib/Common.lean; : > impl/Lib/OnlyB.lean; : > impl/Lib/Leaf.lean
 printf '.lake/build/bin/ea x\n' > scripts/test_a.sh; printf '.lake/build/bin/eb x\n# .lake/build/bin/ea only in prose\n' > scripts/test_b.sh
 printf 'cat docs/x.md\n' > scripts/test_docs.sh; printf 'scripts/outer.sh\n' > scripts/test_scr.sh; printf 'bash scripts/inner.sh\n' > scripts/outer.sh; printf 'echo hi\n' > scripts/inner.sh
-printf 'x\n' > docs/x.md; printf 'y\n' > docs/other.md; echo '#!/bin/sh' > scripts/tier1.sh; echo cfg > weird.cfg; echo '# a' > AGENTS.md
+# a test names what it runs through a variable, "$root/scripts/x": how most real tests do it
+printf 'r=$(pwd); bash "$r/scripts/viavar.sh"\n' > scripts/test_var.sh; printf 'echo v\n' > scripts/viavar.sh; printf 'x\n' > docs/x.md; printf 'y\n' > docs/other.md; echo '#!/bin/sh' > scripts/tier1.sh; echo cfg > weird.cfg; echo '# a' > AGENTS.md
 python3 "$sel" --write-map; git add -A && git commit -qm base
 run() { python3 "$sel" --check --base main "$@" | paste -sd' '; }
 expect() { local want=$1; shift; local got; got=$(run "$@") || fail "$* failed"; [ "$got" = "$want" ] || fail "changing '$*' selected [$got], wanted [$want]"; }
-ALL="scripts/test_a.sh scripts/test_b.sh scripts/test_docs.sh scripts/test_scr.sh"
+ALL="scripts/test_a.sh scripts/test_b.sh scripts/test_docs.sh scripts/test_scr.sh scripts/test_var.sh"
 ch() { git checkout -q -- . ; git clean -fdq; for f in "$@"; do mkdir -p "$(dirname "$f")"; echo "change $RANDOM" >> "$f"; done; }
 # 1. selection by the import graph and by named files
 ch impl/Lib/Common.lean; expect "scripts/test_a.sh scripts/test_b.sh"
@@ -36,6 +58,7 @@ ch impl/Lib/Leaf.lean;   expect ""                                   # in no exe
 ch docs/x.md;            expect "scripts/test_docs.sh"
 ch docs/other.md;        expect ""                                   # docs nobody reads
 ch scripts/inner.sh;     expect "scripts/test_scr.sh"                # through the script the test runs
+ch scripts/viavar.sh;    expect "scripts/test_var.sh"                # named as "$r/scripts/viavar.sh": a prefix before the repo-relative path is still the file
 ch scripts/test_a.sh;    expect "scripts/test_a.sh"
 ch docs/other.md impl/Lib/A.lean; expect "scripts/test_a.sh"
 # 2. everything it cannot place means ALL
@@ -46,7 +69,7 @@ git reset -q --hard; ch impl/Lib/Leaf.lean; echo 'import Lib.Nowhere' >> impl/Li
 git reset -q --hard; git clean -fdq
 printf 'x\n' > scripts/test_new.sh; [ "$(python3 "$sel" --check --base main --tests scripts/test_a.sh scripts/test_new.sh)" = scripts/test_new.sh ] || fail "a test absent from the map was not selected"; rm scripts/test_new.sh   # a test absent from the map is selected; the drift check also flags it
 printf 'x\n' > scripts/test_new.sh; python3 "$sel" --check-map 2>/dev/null && fail "an unmapped new test passed the drift check"; rm scripts/test_new.sh
-[ "$(python3 "$sel" --check --base nonexistent-ref | wc -l)" = 4 ] || fail "no merge base did not select all"
+[ "$(python3 "$sel" --check --base nonexistent-ref | wc -l)" = 5 ] || fail "no merge base did not select all"
 # 3. the soundness check can fail: a map that lost a dependency omits an affected test; --check must reject it (and without --check the omission goes unseen)
 sed 's/ bin:eb//; s/ bin:ea//' scripts/tests-map.txt > "$T/stale.txt"
 ch impl/Lib/B.lean
