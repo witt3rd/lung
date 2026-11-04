@@ -45,6 +45,8 @@ import LungSpec.Chief
 import LungSpec.Refusal
 import LungSpec.RoleGuard
 import LungSpec.Policy
+import LungSpec.FinishCheck
+import LungSpec.Breaker
 import LungSpec.Substrate
 import LungSpec.Heartbeat
 import LungSpec.Jail

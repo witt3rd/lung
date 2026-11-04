@@ -104,6 +104,8 @@ def ledger : List Obligation := [
   O "system.finish-gate-asks-before-finishing" (.proved [``gate_holds_finish, ``gate_pass_is_ungated]),
   O "system.finish-gate-refusal-feeds-back-and-counts" (.proved [``gate_refusal_buffers, ``gate_refusal_counts]),
   O "system.finish-gate-bounded" (.proved [``turn_rounds_reach, ``gate_stops]),
+  O "system.finish-check-is-the-spec" (.proved [``LungSpec.FinishCheck.run_none_iff, ``LungSpec.FinishCheck.run_some, ``LungSpec.FinishCheck.run_pass, ``LungSpec.FinishCheck.run_default, ``LungSpec.FinishCheck.runM_id, ``LungSpec.FinishCheck.mem_plan, ``LungSpec.FinishCheck.silent_success_passes, ``LungSpec.FinishCheck.not_run_refuses, ``LungSpec.FinishCheck.feedback_bracketed, ``LungSpec.FinishCheck.pattern_feedback_names, ``LungSpec.FinishCheck.verify_feedback_names, ``LungSpec.FinishCheck.shown_verify, ``LungSpec.FinishCheck.shown_other]),
+  O "system.call-breaker-is-the-spec" (.proved [``LungSpec.Breaker.permit_bounded, ``LungSpec.Breaker.permit_ok_iff, ``LungSpec.Breaker.permit_zero_cap, ``LungSpec.Breaker.permit_writes, ``LungSpec.Breaker.reach_bounded, ``LungSpec.Breaker.refusal_names, ``LungSpec.Breaker.capOf_default, ``LungSpec.Breaker.parseLines_append, ``LungSpec.Breaker.parseLines_junk]),
   O "system.finish-gate-recovery" (.proved [``settleGate_cancelled, ``settle_quiet]),
   O "system.recovery-settles-in-flight-over-the-core" (.proved [``settle_quiet, ``settle_cancelled, ``settleFold_held, ``settleFold_idle]),
   O "system.journal-backend-is-any-compliant-port" (.proved [``recover_eq, ``head_pins_state, ``read_logAll]),
