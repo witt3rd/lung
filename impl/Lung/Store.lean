@@ -1,4 +1,5 @@
 import LungSpec.Policy
+import LungSpec.Excerpt
 import Lung.Jnl
 import Lung.Llm
 /-! # The store: every text out of line (decision 0002, 0007)
@@ -17,15 +18,15 @@ def put (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (s0 
   if let some j := journal then j.append (.put h s)
   pure (.ref h (Lung.Llm.estimateTokens s))
 
-/-- Text that goes into the context is never refused for being big: past `budget` bytes its head and tail are kept (cut by UTF-8 bytes, whole
-characters only: `LungSpec.Policy.excerptCut`, proved) and the whole is written where the agent can read it back. -/
+/-- Text that goes into the context is never refused for being big: past `budget` bytes its head and tail are kept and the whole is written where
+the agent can read it back. What the agent sees, and when the whole is written, is `LungSpec.Excerpt` (bounded, head and tail kept: `excerpt_len_le`,
+`excerpt_keeps_head_tail`); this only writes the file. -/
 def excerpt (budget : Nat) (dir : System.FilePath) (n : Nat) (out : String) : IO String := do
-  if out.utf8ByteSize ≤ budget then return out
-  IO.FS.createDirAll dir
-  let path := dir / s!"out-{n}.txt"
-  IO.FS.writeFile path out
-  let (h, m, t) := LungSpec.Policy.excerptCut budget out.toList
-  pure (String.ofList h ++ s!"\n[... {m.length} characters omitted; the full text ({out.length} characters) is saved at {path}: read(path, offset=..) pages it ...]\n" ++ String.ofList t)
+  let path := dir / LungSpec.Excerpt.spillName n
+  if LungSpec.Excerpt.needsSpill budget out then
+    IO.FS.createDirAll dir
+    IO.FS.writeFile path out
+  pure (LungSpec.Excerpt.excerpt budget path.toString out)
 
 def selfTest : IO UInt32 := do
   let mut ok := true

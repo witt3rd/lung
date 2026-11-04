@@ -106,7 +106,7 @@ def run (args : List String) : IO UInt32 := do
     | .error m => IO.eprintln m; return 1
   | .watch arg from_ =>
     -- a read-only view of a journal (no lock, never written), by instance id or path
-    let path := match (← Lung.Instances.list (← Lung.Instances.home)).find? (·.1.id == arg) with | some (i, _) => i.journal | none => arg
+    let path := LungSpec.Instances.journalOf (← Lung.Instances.list (← Lung.Instances.home)).toList arg
     let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
     for h : i in [from_:entries.size] do
       let line := (LungSpec.Entry.toJson entries[i]).compress

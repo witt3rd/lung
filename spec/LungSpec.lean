@@ -54,3 +54,6 @@ import LungSpec.Heartbeat
 import LungSpec.Jail
 import LungSpec.Cli
 import LungSpec.Rebuild
+import LungSpec.Excerpt
+import LungSpec.Instances
+import LungSpec.Instructions
