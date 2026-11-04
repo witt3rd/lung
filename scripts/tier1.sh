@@ -153,7 +153,8 @@ par scripts/test_seed_queue.sh
 par scripts/test_task.sh
 
 # 20. The declared test scripts, in parallel; a failing, missing or silently skipped one fails Tier 1. Every scripts/test_*.sh must be declared.
-for f in scripts/test_*.sh; do case " ${tests[*]} " in *" $f "*) ;; *) echo "tier1: $f is not declared with par" >&2; exit 1;; esac; done
+# (scripts/test_e2e_*.sh are Tier 2 acceptance runs, minutes long, run by scripts/tier2.sh: the one exemption)
+for f in scripts/test_*.sh; do case "$f" in scripts/test_e2e_*.sh) continue;; esac; case " ${tests[*]} " in *" $f "*) ;; *) echo "tier1: $f is not declared with par" >&2; exit 1;; esac; done
 scripts/run-tests-parallel.sh "${tests[@]}"
 
 echo "tier1: ok"
