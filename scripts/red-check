@@ -46,7 +46,7 @@ wd=$("$gh" variable get LUNG_WATCHDOG 2>/dev/null) || wd=
 # the freeze (watchdog on only) is decided by the latest COMPLETED push run (its Tier 2)
 r=; t2=; id=
 if [ "$wd" = on ]; then
-  r=$("$gh" run list --status completed --workflow ci.yml --branch "$base" --limit 20 --json databaseId,headSha,displayTitle,event --jq '[.[]|select(.event=="push" or .event=="workflow_dispatch")]|.[0]|select(.!=null)|[.databaseId,.headSha,.displayTitle]|@tsv') \
+  r=$("$gh" run list --workflow ci.yml --branch "$base" --status completed --limit 20 --json databaseId,headSha,displayTitle,event --jq '[.[]|select(.event=="push" or .event=="workflow_dispatch")]|.[0]|select(.!=null)|[.databaseId,.headSha,.displayTitle]|@tsv') \
     || { echo "red-check: cannot tell whether $base is red (gh run list failed): not landing $what." >&2; exit 10; }
 fi
 if [ -n "$r" ]; then
