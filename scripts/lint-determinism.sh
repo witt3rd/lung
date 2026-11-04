@@ -53,7 +53,7 @@ done
 for pinned in 'ls "$d"' 'cmd | sort -u' 'for f in "$d"/*; do :; done' 'x=$(ls $d/*.msg)'; do
   mk 'export LC_ALL=C' "$pinned"; [ -z "$(scan "$t/s.sh")" ] || { echo "lint-determinism: self-test: flagged under export LC_ALL=C: $pinned" >&2; exit 1; }
 done
-files=$(git ls-files 'scripts/*.sh' scripts/wt scripts/land scripts/task scripts/validate scripts/validate_gate scripts/validate_repo scripts/chief-run scripts/deliver-pr scripts/seed-queue scripts/githooks/pre-commit | grep -v '^scripts/lint-determinism.sh$' || true)
+files=$(git ls-files 'scripts/*.sh' scripts/wt scripts/land scripts/red-check scripts/task scripts/validate scripts/validate_gate scripts/validate_repo scripts/chief-run scripts/deliver-pr scripts/seed-queue scripts/githooks/pre-commit | grep -v '^scripts/lint-determinism.sh$' || true)
 # shellcheck disable=SC2086
 hits=$(scan $files)
 [ -z "$hits" ] || { echo "tier1: locale/readdir-order dependent constructs (pin the locale: export LC_ALL=C; sort what find lists; or say # determinism-ok):" >&2; echo "$hits" >&2; exit 1; }

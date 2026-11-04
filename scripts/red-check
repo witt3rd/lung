@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# The ONE definition of a red main, shared by scripts/land and the landing Action (docs/ci/delta-evaluator.yml).
+#   scripts/red-check [--pr N] [--title TITLE]     exit 0: fine (or the PR is the fix); 10: red (or unknowable); 14: frozen (held); 2: bad input
+# Red = the TIER 1 job of main's latest COMPLETED push run failed (failure or timed_out). A run still in progress does not count (it may be the fix); a PR that is the
+# fix (LAND_FIX_FOR_RED=1, or a title starting fix(ci): / fix(tests): / revert) passes a red or frozen main. A TIER 2 failure on that run sets the freeze marker
+# (git common dir/lung-tier2-freeze, or $RED_FREEZE): while it exists only a fix/revert PR passes; it clears when that Tier 2 of the latest completed push is green
+# (the lander also clears it when a fix lands). gh unreachable: exit 10 (fail closed: not knowing is not green). Overridable for the self-test: GH, BASE, RED_FREEZE.
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
+set -euo pipefail
+base=${BASE:-main}; gh=${GH:-gh}; pr=; title=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --pr) pr=${2:?--pr needs a value}; shift 2;;
+    --title) title=${2?--title needs a value}; shift 2;;
+    *) echo "usage: red-check [--pr N] [--title TITLE]" >&2; exit 2;;
+  esac
+done
+what=${pr:+PR $pr}; what=${what:-this change}
+freeze=${RED_FREEZE:-$(git rev-parse --path-format=absolute --git-common-dir)/lung-tier2-freeze}
+is_fix() { [ "${LAND_FIX_FOR_RED:-}" = 1 ] || [[ "$title" =~ ^(fix\((ci|tests)\):|[Rr]evert) ]]; }
+r=$("$gh" run list --branch "$base" --event push --status completed --limit 1 --json databaseId,headSha,displayTitle --jq '.[0]|select(.!=null)|[.databaseId,.headSha,.displayTitle]|@tsv') \
+  || { echo "red-check: cannot tell whether $base is red (gh run list failed): not landing $what." >&2; exit 10; }
+t1=; t2=; sha=; rt=
+if [ -n "$r" ]; then
+  IFS=$'\t' read -r id sha rt <<<"$r"
+  jobs=$("$gh" run view "$id" --json jobs --jq '.jobs[]|[.name,.conclusion]|@tsv') \
+    || { echo "red-check: cannot tell whether $base is red (gh run view $id failed): not landing $what." >&2; exit 10; }
+  while IFS=$'\t' read -r n c; do case $n in tier1) t1=$c;; tier2) t2=$c;; esac; done <<<"$jobs"
+fi
+case $t2 in
+  success) rm -f "$freeze";;
+  failure|timed_out) : > "$freeze";;
+esac
+case $t1 in failure|timed_out)
+  is_fix && { echo "red-check: $base is red (Tier 1 failed on ${sha:0:12}: $rt), $what is the fix: landing"; exit 0; }
+  echo "red-check: $base is red: Tier 1 of its latest push failed (${sha:0:12}: $rt). Not landing $what onto a red main; land the fix first (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title)." >&2; exit 10;;
+esac
+if [ -e "$freeze" ]; then
+  is_fix && { echo "red-check: $base is frozen (Tier 2 failed), $what is a fix/revert: landing"; exit 0; }
+  echo "red-check: $base is frozen: Tier 2 failed after a merge and the watchdog is reverting ($freeze). Only a fix/revert PR lands (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title); not landing $what." >&2; exit 14
+fi
+exit 0

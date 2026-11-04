@@ -39,7 +39,7 @@ RULES = {
 }
 LISTS = ["scripts/closure-handlers.txt", "scripts/closure-refined.txt", "scripts/protected-paths.txt", "scripts/closure-deciding-debt.txt", "scripts/generated-paths.txt",
          "scripts/protected-set.sh", "scripts/symbols.deny", "scripts/ledger-bridges.txt"]
-SOURCE = ["scripts/ClosureGate.lean", "scripts/LedgerGate.lean", "scripts/cgate.py", "scripts/fbip.py", "scripts/AxiomGate.lean", "scripts/land", "scripts/regen-baselines.sh",
+SOURCE = ["scripts/ClosureGate.lean", "scripts/LedgerGate.lean", "scripts/cgate.py", "scripts/fbip.py", "scripts/AxiomGate.lean", "scripts/land", "scripts/red-check", "scripts/regen-baselines.sh",
           "scripts/tier2.sh", "scripts/fgate.sh", "scripts/gate-diff-improving.sh", "scripts/trust-ledger-check.sh", "scripts/trust_ledger.py"]
 out, bad = [], 0
 def say(ok, f, why):

@@ -1,50 +1,53 @@
 #!/usr/bin/env bash
 # The single landing step (trunk-based development: ~/donald-azkg/trunk-based-dev.md, 3.4): one lander at a time, no manual steps.
-#   scripts/land <pr-number|branch>     exit 0: merged (one summary line); 1: stopped, with a plain message; 2: bad input
+#   scripts/land <pr-number|branch>     an ENGINE for a non-interactive caller (the landing Action, docs/ci/delta-evaluator.yml) as well as a person.
+# Exit codes: 0 landed (one summary line) | 1 stopped, with a plain message (merge refused, main kept moving, ...) | 2 bad input | 10 blocked: main is red (or unknowable) |
+#   11 conflict only the author can resolve | 12 gate-diff fails (a baseline is worse than main's) | 13 Tier 1 fails | 14 held: main is frozen (Tier 2 failed) | 15 lander busy.
+# The LAST line of stdout is always JSON: {"pr","sha","tier1_seconds","handler_mass","specified_share","result","exit"} (null where not yet known; result: landed, blocked-red, conflict,
+# gate-diff, tier1, held, busy, error). LAND_NONINTERACTIVE=1: wait for the mutex at most LAND_LOCK_WAIT_MINUTES (default 10; LAND_LOCK_WAIT_SECONDS overrides) then exit 15, never forever.
 # Under a mutex: print the protected-set result (allowed when every gate passes), fetch, rebase the PR branch onto origin/main in a scratch worktree. A rebase
 # conflict ONLY in scripts/generated-paths.txt takes main's version and regenerates it with the gates' own --write (scripts/regen-baselines.sh: improvements
 # only; a baseline that WORSENS stops the landing: that is a re-base with a recorded target, made by the PR's author). Any other conflict stops, naming the
-# files. Then the baseline-vs-main monotone check (scripts/baseline-monotone.py: no baseline worse than on main without an approval already on main), then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`. Tier 2 is not a gate: it runs on main
-# afterwards and the watchdog reverts a failure. It refuses a main whose Tier 1 is red, or a frozen one (Tier 2 failed), unless the PR is the fix (red_check). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD.
+# files. Then the baseline-vs-main monotone check (scripts/baseline-monotone.py: no baseline worse than on main without an approval already on main), then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`, but only after GitHub's PR head IS the pushed sha (polled every LAND_SYNC_INTERVAL=5 s up to LAND_SYNC_TIMEOUT=180 s; a head that never syncs: the PR is
+# closed and recreated from the same branch). GitHub's own Tier 1 on the new head is not a landing condition. Tier 2 is not a gate: it runs on main
+# afterwards and the watchdog reverts a failure. It refuses a main whose Tier 1 is red, or a frozen one (Tier 2 failed), unless the PR is the fix (scripts/red-check: the one definition). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD.
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
 tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}
 here=$(cd "$(dirname "$0")" && pwd)
-arg=${1:?usage: land <pr-number|branch>}
-die() { echo "land: $*" >&2; exit 1; }
+arg=${1:-}; [ -n "$arg" ] || { echo "usage: land <pr-number|branch>" >&2; exit 2; }
+pr=; sha=; t1=; hm=; share=; result=error
+json_num() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && printf '%s' "$1" || printf null; }
+json_str() { [[ "${1:-}" =~ ^[A-Za-z0-9._-]+$ ]] && printf '"%s"' "$1" || printf null; }
+last_line() { local c=$?; printf '{"pr":%s,"sha":%s,"tier1_seconds":%s,"handler_mass":%s,"specified_share":%s,"result":"%s","exit":%s}\n' "$(json_num "$pr")" "$(json_str "$sha")" "$(json_num "$t1")" "$(json_num "$hm")" "$(json_num "$share")" "$result" "$c"; }
+trap last_line EXIT
+# stop CODE RESULT MESSAGE: the plain message on stderr, then the exit code of the contract above (the JSON line follows from the EXIT trap)
+stop() { local code=$1; result=$2; shift 2; echo "land: $*" >&2; exit "$code"; }
+die() { stop 1 error "$*"; }
 top=$(git rev-parse --show-toplevel) || exit 2
 common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)
 info=$("$gh" pr view "$arg" --json number,headRefName,baseRefName,state,title --jq '[.number,.headRefName,.baseRefName,.state,.title]|@tsv') || { echo "land: no such PR or branch: $arg" >&2; exit 2; }
-IFS=$'\t' read -r pr branch pbase state title <<<"$info"
+IFS=$'\t' read -r pr branch pbase state title <<<"$info"; pr0=$pr
 [ "$state" = OPEN ] || die "PR $pr is $state, not open"; [ "$pbase" = "$base" ] || die "PR $pr targets $pbase, not $base"
-# main is red => stop. ONE definition of red, for landing: the TIER 1 job of main's latest push run failed. A Tier 2 failure alone never blocks: it makes the watchdog revert and
-# freeze (the marker $common/lung-tier2-freeze): while it exists only a fix/revert PR lands. The marker clears when such a PR lands or when Tier 2 of main's latest push is green.
-# A fix/revert PR is LAND_FIX_FOR_RED=1 (set only for the P0 fix PR) or a title starting fix(ci): / fix(tests): / revert. A job in progress does not block (it may be the fix).
-# gh unreachable: stop (fail closed). Checked at the start and again right before the merge.
+# main is red => stop. ONE definition of red, in scripts/red-check (shared with the landing Action): the TIER 1 job of main's latest COMPLETED push run failed (exit 10; gh unreachable is 10 too: fail
+# closed); a Tier 2 failure sets the freeze marker (exit 14: only a fix/revert PR lands; the watchdog reverts) and a green Tier 2 clears it. A fix/revert PR is LAND_FIX_FOR_RED=1 or a title starting
+# fix(ci): / fix(tests): / revert. Checked at the start and again right before the merge.
 freeze=$common/lung-tier2-freeze
 is_fix() { [ "${LAND_FIX_FOR_RED:-}" = 1 ] || [[ "$title" =~ ^(fix\((ci|tests)\):|[Rr]evert) ]]; }
 red_check() {
-  local r id sha rt jobs t1 t2 n c
-  r=$("$gh" run list --branch "$base" --event push --limit 1 --json databaseId,headSha,displayTitle --jq '.[0]|select(.!=null)|[.databaseId,.headSha,.displayTitle]|@tsv') || die "cannot tell whether $base is red (gh run list failed): not landing PR $pr."
-  if [ -n "$r" ]; then
-    IFS=$'\t' read -r id sha rt <<<"$r"
-    jobs=$("$gh" run view "$id" --json jobs --jq '.jobs[]|[.name,.conclusion]|@tsv') || die "cannot tell whether $base is red (gh run view $id failed): not landing PR $pr."
-    while IFS=$'\t' read -r n c; do case $n in tier1) t1=$c;; tier2) t2=$c;; esac; done <<<"$jobs"
-  fi
-  if [ "${t2:-}" = success ]; then rm -f "$freeze"; fi
-  case "${t1:-}" in failure|timed_out)
-    is_fix && { echo "land: $base is red (Tier 1 failed on ${sha:0:12}: $rt), PR $pr is the fix: landing"; return 0; }
-    die "$base is red: Tier 1 of its latest push failed (${sha:0:12}: $rt). Not landing PR $pr onto a red main; land the fix first (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title).";; esac
-  if [ -e "$freeze" ]; then
-    is_fix && { echo "land: $base is frozen (Tier 2 failed), PR $pr is a fix/revert: landing"; return 0; }
-    die "$base is frozen: Tier 2 failed after a merge and the watchdog is reverting ($freeze). Only a fix/revert PR lands (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title); not landing PR $pr."
-  fi
-  return 0
+  local rc=0; RED_FREEZE=$freeze BASE=$base GH=$gh "$here/red-check" --pr "$pr" --title "$title" || rc=$?
+  case $rc in 0) return 0;; 14) stop 14 held "PR $pr is held: $base is frozen";; *) stop 10 blocked-red "PR $pr is blocked: $base is red";; esac
 }
 red_check
 exec 9>"$common/land.lock"
-flock -n 9 || { echo "land: another lander holds the lock: waiting"; flock 9; }
+if ! flock -n 9; then
+  if [ "${LAND_NONINTERACTIVE:-}" = 1 ]; then
+    secs=${LAND_LOCK_WAIT_SECONDS:-$(( ${LAND_LOCK_WAIT_MINUTES:-10} * 60 ))}
+    echo "land: another lander holds the lock: waiting up to ${secs}s"
+    flock -w "$secs" 9 || stop 15 busy "lander busy: another lander held the lock for ${secs}s; try again later (PR $pr not landed)"
+  else echo "land: another lander holds the lock: waiting"; flock 9; fi
+fi
 wt=$common/lung-land/wt; mkdir -p "$common/lung-land"
 git -C "$top" fetch -q "$remote" "$base" "$branch"
 if [ ! -e "$wt/.git" ]; then git -C "$top" worktree prune; git -C "$top" worktree add -q --detach "$wt" "$remote/$base"; [ -d "$top/.lake" ] && cp -a --reflink=auto "$top/.lake" "$wt/.lake" || true; fi
@@ -60,7 +63,7 @@ for attempt in 1 2 3; do
   if ! g rebase -q "$remote/$base" >/dev/null 2>&1; then
     while [ -d "$(g rev-parse --path-format=absolute --git-path rebase-merge)" ] || [ -d "$(g rev-parse --path-format=absolute --git-path rebase-apply)" ]; do
       conflicted=$(g diff --name-only --diff-filter=U); other=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$conflicted" || true)
-      if [ -n "$other" ] || [ -z "$conflicted" ]; then g rebase --abort; die "PR $pr conflicts with $base in files that are not generated: $(echo $other $conflicted | tr ' ' '\n' | LC_ALL=C sort -u | paste -sd' '). Rebase it by hand."; fi
+      if [ -n "$other" ] || [ -z "$conflicted" ]; then g rebase --abort; stop 11 conflict "PR $pr conflicts with $base in files that are not generated: $(echo $other $conflicted | tr ' ' '\n' | LC_ALL=C sort -u | paste -sd' '). Rebase it by hand."; fi
       for f in $conflicted; do { g checkout --ours -- "$f" && g add -- "$f"; } 2>/dev/null || g rm -q -- "$f"; done   # during a rebase "ours" is main
       regenned=1; GIT_EDITOR=true g rebase --continue >/dev/null 2>&1 || true
     done
@@ -68,24 +71,44 @@ for attempt in 1 2 3; do
   if [ "$regenned" = 1 ]; then
     echo "land: generated files conflicted: took $base's and regenerating (improvements only)"
     rc=0; (cd "$wt" && bash -c "$regen") >"$common/land.regen.log" 2>&1 || rc=$?
-    [ "$rc" = 0 ] || { tail -3 "$common/land.regen.log" >&2; die "PR $pr: the regenerated baselines are not improvements on $base's (exit $rc): a gate worsens. A deliberate worsening is a re-base with a recorded target by the PR's author; not landing."; }
+    [ "$rc" = 0 ] || { tail -3 "$common/land.regen.log" >&2; stop 12 gate-diff "PR $pr: the regenerated baselines are not improvements on $base's (exit $rc): a gate worsens. A deliberate worsening is a re-base with a recorded target by the PR's author; not landing."; }
   fi
-  (cd "$wt" && "$here/baseline-monotone.py" "$remote/$base") >"$common/land.monotone.log" 2>&1 || { cat "$common/land.monotone.log" >&2; die "PR $pr: a baseline is worse than on $base without an approval already on $base; not landing."; }
-  ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land.tier1.log" 2>&1 || { tail -15 "$common/land.tier1.log" >&2; die "PR $pr: Tier 1 fails (log: $common/land.tier1.log); not landing."; }
+  (cd "$wt" && "$here/baseline-monotone.py" "$remote/$base") >"$common/land.monotone.log" 2>&1 || { cat "$common/land.monotone.log" >&2; stop 12 gate-diff "PR $pr: a baseline is worse than on $base without an approval already on $base; not landing."; }
+  ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land.tier1.log" 2>&1 || { tail -15 "$common/land.tier1.log" >&2; stop 13 tier1 "PR $pr: Tier 1 fails (log: $common/land.tier1.log); not landing."; }
   t1=$(( $(date +%s) - ts ))
   # gates render generated files (docs/proof-ledger.md): if the tree is dirty only in generated paths, they were stale: commit them with the PR
   dirty=$(g status --porcelain | sed 's/^...//'); strays=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$dirty" || true)
-  [ -z "$strays" ] || die "PR $pr: Tier 1 left changes outside the generated paths: $(echo $strays); not landing."
+  [ -z "$strays" ] || stop 13 tier1 "PR $pr: Tier 1 left changes outside the generated paths: $(echo $strays); not landing."
   if [ -n "$dirty" ]; then g add -A; g commit -qm "chore: regenerate generated files after rebase onto $base" -m "Generated by scripts/land."; fi
   g fetch -q "$remote" "$base"; g merge-base --is-ancestor "$remote/$base" HEAD && break    # main moved during Tier 1: rebase and check again
   [ "$attempt" -lt 3 ] || die "$base moved three times during Tier 1; run scripts/land again."
 done
 red_check
 sha=$(g rev-parse HEAD)
-if [ "$sha" != "$tip0" ]; then g push -q --force-with-lease="refs/heads/$branch:$tip0" "$remote" "HEAD:refs/heads/$branch" || die "push of $branch failed (the branch moved under the lander?)"; fi
-(cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha") >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
-if is_fix; then rm -f "$freeze"; fi   # the fix/revert landed: the freeze is over
 cb=$wt/scripts/closure-baseline.txt; hm=$(awk '$1=="handler_mass"{print $2}' "$cb" 2>/dev/null || true); tg=$(awk '$1=="handler_mass_target"{print $2}' "$cb" 2>/dev/null || true)
 ss=$(awk '/^closure gate: spec [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' "$common/land.tier1.log")   # printed by Tier 1's closure gate on every run
+share=$(sed -n 's/.*specified share \([0-9][0-9.]*\)%.*/\1/p' <<<"$ss")
 tl=$(awk '/^trust ledger: [0-9]+ entries/ {print $3; exit}' "$common/land.tier1.log")   # printed by Tier 1's trust-ledger gate on every run
+if [ "$sha" != "$tip0" ]; then
+  g push -q --force-with-lease="refs/heads/$branch:$tip0" "$remote" "HEAD:refs/heads/$branch" || die "push of $branch failed (the branch moved under the lander?)"
+  # GitHub updates the PR's head a moment after the push; --match-head-commit against the old head is refused, and that stall is what a lander must not have. Wait until the PR head is the
+  # pushed sha (the push, not GitHub's checks, is what we wait for: its Tier 1 on the new head is not a landing condition). Never synced: close the PR and recreate it from the same branch.
+  sync_head() { local h end=$((SECONDS + ${LAND_SYNC_TIMEOUT:-180})); while :; do
+      h=$("$gh" pr view "$1" --json headRefOid --jq .headRefOid 2>/dev/null) || h=; [ "$h" != "$sha" ] || return 0
+      [ "$SECONDS" -lt "$end" ] || return 1; sleep "${LAND_SYNC_INTERVAL:-5}"; done; }
+  if ! sync_head "$pr"; then
+    echo "land: PR $pr: GitHub's head did not sync to the pushed ${sha:0:12} in ${LAND_SYNC_TIMEOUT:-180}s (a stale head): closing and recreating the PR from $branch"
+    body=$("$gh" pr view "$pr" --json body --jq .body 2>/dev/null) || body=
+    "$gh" pr close "$pr" --comment "scripts/land: this PR's head never synced to ${sha:0:12} after the rebase push; recreated from the same branch." >/dev/null || die "PR $pr: could not close the stale PR; could not recreate it"
+    url=$("$gh" pr create --base "$base" --head "$branch" --title "$title" --body "${body:+$body
+
+}(Recreated by scripts/land: the head of PR $pr never synced after the rebase push.)") || die "PR $pr: could not recreate the PR from $branch (the stale PR is closed): open one from $branch and land it"
+    pr=${url##*/}; [[ "$pr" =~ ^[0-9]+$ ]] || die "PR $pr0: recreated, but the new PR number is unreadable ($url): land it from $branch"
+    echo "land: recreated as PR $pr ($url)"
+    sync_head "$pr" || die "PR $pr (recreated from $branch): its head is still not ${sha:0:12}; not merging"
+  fi
+fi
+(cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha") >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
+if is_fix; then rm -f "$freeze"; fi   # the fix/revert landed: the freeze is over
+result=landed
 echo "land: PR $pr sha ${sha:0:12} tier1 ${t1}s handler mass ${hm:-?} vs target ${tg:-?} ${ss:-specified share ? (floor ?)} trust ledger: ${tl:-?} entries merged"
