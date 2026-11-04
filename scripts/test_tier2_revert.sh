@@ -10,7 +10,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 git init -q --bare -b main "$T/remote.git"
 git clone -q "$T/remote.git" "$T/work" 2>/dev/null; cd "$T/work"; git config user.email t@t; git config user.name t; git config core.hooksPath /dev/null
 printf '#!/bin/sh\necho "$@" >> %s/gh.calls\n' "$T" > "$T/gh"; chmod +x "$T/gh"
-export GH="$T/gh" TIER2_CMD='test ! -e BAD'
+export GH="$T/gh" TIER2_CMD='test ! -e BAD' TIER2_HALT=1     # halting is opt-in (Tier 2 is not a gate); the default is checked below
 commit() { git add -A; git commit -qm "$1"; git rev-parse HEAD; }
 echo 1 > f; c1=$(commit good); echo bad > BAD; c2=$(commit "bad change"); echo 2 > g; c3=$(commit later); git push -q origin HEAD:main
 run() { "$script" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
@@ -38,6 +38,8 @@ echo changed > BAD; git add -A; git commit -qm "edit BAD later"; git push -q ori
 git push -q origin --delete "revert/tier2-${c2:0:12}"; "$script" --clear >/dev/null; "$script" --halted >/dev/null || fail "--clear did not clear the halt"
 run "$c2"; [ "$rc" = 1 ] && [ "$(remote_branches)" = 0 ] && grep -q conflicts "$T/out" || fail "a conflicting revert was not refused: $(cat "$T/out")"; clean conflict
 "$script" --halted >/dev/null && fail "a failure whose revert conflicts did not halt merging"; "$script" --clear >/dev/null
+# by default a failure does NOT halt merging (Tier 2 is not a gate): the conflicting revert is still refused, but no halt ref is written
+( unset TIER2_HALT; run "$c2"; [ "$rc" = 1 ] && grep -q conflicts "$T/out" && "$script" --halted >/dev/null ) || fail "a failure halted merging without TIER2_HALT=1"
 # an already-reverted commit is skipped
 git revert --no-edit "$c3" >/dev/null; git push -q origin HEAD:main
 run "$c3"; [ "$rc" = 0 ] && grep -q "already reverted" "$T/out" || fail "an already-reverted commit was not skipped: $(cat "$T/out")"
