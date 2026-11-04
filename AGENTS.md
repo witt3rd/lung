@@ -42,7 +42,7 @@ Until a remote exists, `main` is local: land by fast-forward only after Tier 1 p
 - **Tier 1 (pre-land, ~2.5 min):** `lake build` incremental (.olean), zero warnings, spec-lock + axiom scan, and every quick ratchet: symbol gate
   (no unbounded libc symbol), generated-C gate, closure gate incl. handler mass, ledger gate.
 - **Tier 2 (post-merge, <5m):** the slow checks only: `leanchecker --fresh`, axiom gate, nanoda, then hardware telemetry (`perf`) on bare-metal.
-- No ASan/TSan/soak tests: proofs replace them. Tier 2 failure on main → revert (`scripts/tier2-revert.sh <sha>` opens the revert PR; not wired to run automatically yet), then fix in a worktree.
+- No ASan/TSan/soak tests: proofs replace them. Tier 2 failure on main → revert (`scripts/tier2-revert.sh <sha>` opens the revert PR; the CI `watchdog` job runs it, scripts/tier2-watchdog.sh), then fix in a worktree.
 
 ## The spec lock (most important rule)
 - `spec/` and the FFI trust boundary (`@[extern]` decls, `docs/trust-boundary.md`) are the governance surface.

@@ -1,5 +1,5 @@
-# Tier 1 gates every pull request and the merge queue; Tier 2 runs on main after merge
-# (AGENTS.md; trunk-based development: ~/donald-azkg/trunk-based-dev.md).
+# Tier 1 gates every pull request (scripts/land runs the same script before it merges); Tier 2 runs on main after merge and is NOT a gate for the next merge:
+# when it fails, the watchdog job reverts the failing commit and opens an issue (AGENTS.md; trunk-based development: ~/donald-azkg/trunk-based-dev.md).
 name: ci
 on:
   pull_request:
@@ -9,8 +9,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}   # a push to main is judged per commit: a later push must not cancel the Tier 2 of an earlier one
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 jobs:
   tier1:
     runs-on: ubuntu-latest
@@ -32,8 +32,7 @@ jobs:
           bwrap --ro-bind / / true
       - run: mise exec -- scripts/tier1.sh
   tier2:
-    if: github.event_name == 'push'
-    needs: tier1
+    if: github.event_name == 'push'     # not `needs: tier1`: it re-runs Tier 1 itself and must not wait for a second copy
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -52,3 +51,25 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / true
       - run: mise exec -- scripts/tier2.sh
+  watchdog:
+    # Only when Tier 2 FAILED on a push to main: revert that commit (not main's tip), land the revert, open the issue `fix: <sha>` (scripts/tier2-watchdog.sh).
+    # Needs: contents: write (revert branch, merge), pull-requests: write (revert PR), issues: write. LUNG_BOT_TOKEN (a PAT, optional) makes the revert's own
+    # push trigger CI (a merge by GITHUB_TOKEN triggers no workflow, so Tier 2 would not re-run on the revert) and lets it merge where main is protected.
+    if: ${{ always() && github.event_name == 'push' && needs.tier2.result == 'failure' }}
+    needs: tier2
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.LUNG_BOT_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.LUNG_BOT_TOKEN || github.token }}
+      - run: git config user.name lung-watchdog && git config user.email lung-watchdog@users.noreply.github.com
+      - run: scripts/tier2-watchdog.sh "${{ github.sha }}" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
