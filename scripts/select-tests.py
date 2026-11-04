@@ -51,7 +51,8 @@ def scan(tree, f):
     if re.search(r"\.lake/build/bin/(?![\w-]+)", text): out |= {"bin:" + n for n in tree.exes}   # an exe named dynamically: any of them
     if re.search(r"(?<![\w./-])lake (?:env|build|exe)|lean --run|\.olean|\.lake/(?!build/bin/)", text): out.add("lean:*")   # builds or loads our modules itself
     for tok in TOK.findall(text):
-        for c in (tok[2:] if tok.startswith("./") else tok, "scripts/" + tok):
+        t0 = tok[2:] if tok.startswith("./") else tok   # a path built from a variable ("$root/scripts/x") tokenizes as "root/scripts/x": every suffix after a "/" is a candidate too
+        for c in (t0, "scripts/" + t0, *(t0[i + 1:] for i, ch in enumerate(t0) if ch == "/" and i + 1 < len(t0))):
             if c in tree.files: out.add(c); break
             if "/" in c.rstrip("/") and c.rstrip("/") in tree.dirs: out.add(c.rstrip("/") + "/"); break
     return out - {f}
@@ -104,7 +105,12 @@ def changes(root, base):
     return ch, de
 
 def after(a, flag):
-    return [x for x in a[a.index(flag) + 1:] if not x.startswith("--")] if flag in a else None
+    if flag not in a: return None
+    out = []
+    for x in a[a.index(flag) + 1:]:   # the values up to the next flag: `--files F --tests T...` must not read the tests as files
+        if x.startswith("--"): break
+        out.append(x)
+    return out
 
 def main(a):
     root = git("rev-parse", "--show-toplevel", root=".").strip(); tree = Tree(root); fresh = derive(tree)
