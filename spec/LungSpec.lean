@@ -46,6 +46,7 @@ import LungSpec.Records
 import LungSpec.Recovery
 import LungSpec.Redact
 import LungSpec.Refusal
+import LungSpec.Reply
 import LungSpec.Ring
 import LungSpec.RoleGuard
 import LungSpec.Roles
@@ -53,6 +54,7 @@ import LungSpec.Schedule
 import LungSpec.Settle
 import LungSpec.Speculation
 import LungSpec.Steward
+import LungSpec.Stored
 import LungSpec.Substrate
 import LungSpec.Supervisor
 import LungSpec.System
