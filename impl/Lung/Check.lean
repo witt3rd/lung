@@ -54,6 +54,8 @@ def main (args : List String) : IO UInt32 := do
   let v ← Lung.RebuildCheck.selfTest
   let instances ← Lung.InstancesCheck.selfTest
   if instances != 0 then return 1
+  let instructions ← Lung.InstructionsCheck.selfTest
+  if instructions != 0 then return 1
   let x ← Lung.RecordsCheck.selfTest
   let y ← Lung.ReadingCheck.selfTest
   return if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 && i == 0 && k == 0 && l == 0 && m == 0 && n == 0 && o == 0 && q == 0 && r == 0 && s == 0 && t == 0 && u == 0 && w == 0 && v == 0 && x == 0 && y == 0 then 0 else 1
