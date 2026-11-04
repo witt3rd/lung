@@ -37,10 +37,10 @@ env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jc" > "$T/out2" 2>&1 ||
 grep -q "nothing in flight" "$T/out2" || fail "C: a finished run showed something in flight"
 # D: one live writer per journal: while a run is in flight, a second process on the same journal is refused and does not touch it
 rm -f "$T/mock.log"; kill $srv 2>/dev/null || true
-MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":3000,"replies":["slow answer"]}'
+MOCK_ARRIVE="$T/arrive" MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":3000,"replies":["slow answer"]}'
 env_() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" "$@"; }
 env_ LUNG_WINDOW=100000 LUNG_JOURNAL="$T/jd" timeout 60 .lake/build/bin/lung-agent "Slow." > "$T/out1" 2>&1 & first=$!
-sleep 1
+mock_wait_arrivals "$T/arrive" 1 || fail "D: the first run never called the model"      # its call is in flight: it holds the journal's lock
 size_before=$(wc -c < "$T/jd")
 env_ LUNG_WINDOW=100000 LUNG_JOURNAL="$T/jd" timeout 30 .lake/build/bin/lung-agent "Second." > "$T/out2" 2>&1 && fail "D: a second writer was let in"
 grep -q "another live process holds" "$T/out2" || fail "D: the refusal must say why"

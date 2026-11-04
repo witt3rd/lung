@@ -13,7 +13,8 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
     reply order and settings; keys it omits fall back to the top level); any other model gets the top-level replies. One server can thus
     play several roles, each lung-agent process picking its script through its LUNG_MODEL_<KIND>.
 Every request is appended as one line to $MOCK_LOG (default /tmp/mock_llm.log): its body length and whether it overflowed
-(with by_model, ` model=<id>` is appended).
+(with by_model, ` model=<id>` is appended). The line is written when the reply is sent; if $MOCK_ARRIVE names a file, a line is appended to it
+as each request ARRIVES, before the scripted delay, so a test can wait until a model call is in flight (scripts/mock-serve.sh, mock_wait_arrivals).
 """
 import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -21,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 top = json.loads(sys.argv[2])
 states = {}           # per script (the model id, or None for the top level): its own reply counter
 LOG = os.environ.get("MOCK_LOG", "/tmp/mock_llm.log")
+ARRIVE = os.environ.get("MOCK_ARRIVE")
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -30,6 +32,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(n).decode()
+        if ARRIVE: open(ARRIVE, "a").write("1\n")      # the request has ARRIVED (the reply is still to come): a test waits on this, not on a sleep
         script, state, tag = top, states.setdefault(None, {"i": 0}), ""
         if "by_model" in top:
             try: model = json.loads(raw).get("model")

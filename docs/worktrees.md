@@ -37,6 +37,9 @@ for i in $(seq 30); do taskset -c 0-3 bash scripts/test_core_chief.sh || break; 
 Known causes: a fixed sleep instead of waiting on a readiness signal; a port or temp dir shared between scripts; and `kill $!` of a backgrounded *function*:
 bash 5.3 execs its last command, so `$!` is the program; bash 5.2 does not, so `$!` is a wrapper subshell, the program lives on (holding its journal lock) and
 the next step fails (the chief's orphan section, fixed by `CHIEF_EXEC=exec`). Start such a process with `exec` so that `$!` is the program itself.
+Also: a wall-clock assertion on a parallelism or ordering claim (`SECONDS` has whole-second granularity, so a 1.1 s run reads as 2 s; and a fixed `sleep` before "the other
+process is now running" is a guess): make the processes rendezvous on a file (`scripts/test_run_parallel.sh`), or wait until the mock model has *received* the request
+(`MOCK_ARRIVE`, `mock_wait_arrivals` in `scripts/mock-serve.sh`).
 
 ## Why this discipline
 - **Isolation**: parallel agents cannot step on each other's files, builds or half-edited proofs.

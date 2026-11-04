@@ -61,8 +61,10 @@ kill $srv 2>/dev/null || true; rm -rf "$T/fleet3"; mkdir -p "$T/fleet3"
 printf '#!/usr/bin/env bash\nexec sleep 6\n' > "$T/slowcrew"; chmod +x "$T/slowcrew"
 R3='{"delay_ms":500,"replies":[{"tool_calls":[{"name":"delegate","arguments":{"goal":"Slow","done_when":"done","delivery":"branch","autonomy":"edit"}}]},"working"]}'
 MOCK_LOG=/dev/null mock_serve "$R3"
-envC() { env LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet3" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=3 LUNG_CREW_CMD="$T/slowcrew" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 "$@"; }
-envC LUNG_JOURNAL="$T/j3" timeout 4 .lake/build/bin/lung-agent "Go slow." > "$T/out" 2>&1 || true
+envC() { ${CE:-} env LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet3" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=3 LUNG_CREW_CMD="$T/slowcrew" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 "$@"; }
+( CE=exec; envC LUNG_JOURNAL="$T/j3" timeout 60 .lake/build/bin/lung-agent "Go slow." ) > "$T/out" 2>&1 & p3=$!      # CE=exec: $p3 is the timeout itself, not a subshell around it
+for _ in $(seq 1200); do grep -q "task 1 assigned" "$T/out" && break; sleep 0.05; done     # the task is in flight: that is the moment to die, not a fixed 4 s
+kill $p3 2>/dev/null || true; wait $p3 2>/dev/null || true       # TERM, as the old timeout did
 grep -q "task 1 assigned" "$T/out" || fail "C: the first process did not start the task"
 kill $srv 2>/dev/null || true; sleep 1
 R4='{"delay_ms":300,"replies":[{"tool_calls":[{"name":"stop_task","arguments":{"task":1}}]},"stopped it"]}'

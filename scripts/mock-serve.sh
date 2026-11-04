@@ -8,3 +8,8 @@ mock_serve() {
   port=$(sed -n 's/^PORT //p' "$pf"); rm -f "$pf"
   [ -n "$port" ] || { echo "mock_serve: the mock server printed no port" >&2; kill $srv 2>/dev/null || true; return 1; }
 }
+#   MOCK_ARRIVE=FILE mock_serve ...; mock_wait_arrivals FILE N  waits until N requests have ARRIVED (are in flight, or answered): wait on this, never sleep.
+mock_wait_arrivals() {
+  for _ in $(seq 1200); do [ -f "$1" ] && [ "$(wc -l < "$1")" -ge "$2" ] && return 0; sleep 0.05; done
+  echo "mock_wait_arrivals: fewer than $2 requests reached the mock ($1)" >&2; return 1
+}
