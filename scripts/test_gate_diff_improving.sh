@@ -20,7 +20,7 @@ git add -A; git commit -qm base; base=$(git rev-parse HEAD)
 mut() {
   local name=$1 want=$2 needle=$3; shift 3
   "$@"; git add -A; git commit -qm "$name" --allow-empty
-  out=$("$gate" "$base" HEAD 2>&1) && rc=0 || rc=$?
+  out=$("$gate" ${GDI_FLAGS:-} "$base" HEAD 2>&1) && rc=0 || rc=$?
   if [ "$want" = pass ]; then [ "$rc" = 0 ] && grep -qx PASS <<<"$out" || fail "$name: an improving change was refused ($out)"
   else [ "$rc" = 1 ] && grep -qx FAIL <<<"$out" || fail "$name: expected FAIL, got rc=$rc ($out)"; fi
   if [ -n "$needle" ] && ! grep -qF -- "$needle" <<<"$out"; then fail "$name: '$needle' not in the output ($out)"; fi
@@ -69,4 +69,23 @@ for f in scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/cgate.py scrip
   mut "gate source $f changed" fail "$f"                    eval "echo '# x' >> $f"
 done
 mut "a gate source added"      fail "scripts/AxiomGate.lean" eval 'echo x > scripts/AxiomGate.lean'
+# --suite-judged (what scripts/land runs): lists and gate source are judged by the relabel-attack suite and baseline-monotone, not refused outright; everything else is judged as before
+export GDI_FLAGS=--suite-judged
+mut "suite: a list changed"            pass "judged by the relabel-attack suite" eval "echo '# x' >> scripts/closure-handlers.txt"
+mut "suite: gate source changed"       pass "judged by the relabel-attack suite" eval "echo '# x' >> scripts/ClosureGate.lean"
+mut "suite: baseline raise still fails" fail "handler_mass"     num 's/^handler_mass ([0-9]+)/echo "handler_mass $((\1+1))"/e' scripts/closure-baseline.txt
+mut "suite: protected entry dropped"   fail "drops protection"  eval "sed -i '/^spec\\//d' scripts/protected-paths.txt"
+mut "suite: protected entry narrowed"  fail "drops protection"  eval "sed -i 's|^spec/\$|spec/LungSpec/Agent.lean|' scripts/protected-paths.txt"
+mut "suite: protected entry added"     pass "still protected"   eval "echo newdir/ >> scripts/protected-paths.txt"
+mut "suite: tier1 guard added"         pass "only added lines"  eval "sed -i '/^scripts\/trust-ledger-check.sh/a [ -n \"\$x\" ] || { echo \"tier1: x\" >\&2; exit 1; }' scripts/tier1.sh"
+tier1_add() { printf '%s\n' "$1" > l.tmp; sed -i '/^scripts\/trust-ledger-check.sh/r l.tmp' scripts/tier1.sh; rm -f l.tmp; }
+for bad in '! scripts/test_new.sh' 'scripts/test_new.sh && :' 'scripts/test_new.sh &' 'set +o errexit' ': $(scripts/test_new.sh)' 'if scripts/test_new.sh; then :; fi' "trap 'exit 0' EXIT"; do
+  mut "suite: tier1 mask $bad"         fail "not a plain step"  tier1_add "$bad"
+done
+unset GDI_FLAGS
+# --touched: the lander's trigger: the gate-defining files the change touches, nothing for an unrelated one
+git reset -q --hard "$base"; echo '# x' >> scripts/ClosureGate.lean; echo x >> docs/other.md; git add -A; git commit -qm touched
+[ "$("$gate" --touched "$base" HEAD)" = scripts/ClosureGate.lean ] || fail "--touched did not name exactly the gate-defining file"
+git reset -q --hard "$base"; echo x >> docs/other.md; git add -A; git commit -qm untouched
+[ -z "$("$gate" --touched "$base" HEAD)" ] || fail "--touched named a file of an unrelated change"
 echo "gate-diff-improving: ok"

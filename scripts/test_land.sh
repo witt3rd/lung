@@ -50,6 +50,10 @@ printf '#!/bin/sh\necho "$1" >> "%s/sleeps"\n' "$T" > "$T/sleep"; chmod +x "$T/s
 export RED_SLEEP="$T/sleep" RED_TIER1_WAIT=0 RED_TIER1_POLL=10   # red-check's wait for an unfinished Tier 1 of main: none here, a recording sleep shim where a test sets RED_TIER1_WAIT
 chmod +x "$T/gh"
 echo on > "$T/watchdog"   # the revert watchdog is ON for the freeze tests below (red-check: the Tier 2 freeze exists only while LUNG_WATCHDOG=on); the watchdog-off tests remove it
+# the gate-defining set (stubs: GATE_DIFF_CMD answers --touched from $T/touched and --suite-judged from $T/gdi.rc; RELABEL_CMD records its call and exits $T/rel.rc)
+printf '#!/bin/sh\ncase "$1" in --touched) cat "$T/touched" 2>/dev/null || true;; --suite-judged) exit "$(cat "$T/gdi.rc" 2>/dev/null || echo 0)";; esac\n' > "$T/gdi"
+printf '#!/bin/sh\necho "$@" >> "$T/rel.calls"; echo "PASS relabel-attacks: stub"; exit "$(cat "$T/rel.rc" 2>/dev/null || echo 0)"\n' > "$T/rel"; chmod +x "$T/gdi" "$T/rel"
+export GATE_DIFF_CMD="$T/gdi" RELABEL_CMD="$T/rel"
 export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "ok   scripts/stub.sh (0 s)" && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "footprint gate: m1 512 B/agent, m2 126 B/turn" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh" GEN_CMD=true
 printf "# header\ntest_x.sh me 2099-01-01 #1\ntest_y.sh me 2000-01-01 #2\n" > "$T/kf.txt"; export KNOWN_FLAKY="$T/kf.txt"   # the known-flaky list (2 entries, 1 expired): its size is in every landing line
 commit() { git add -A; git commit -qm "$1"; }
@@ -333,4 +337,15 @@ echo observe > "$T/var"
 m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); LAND_EXPECT_HEAD=0000000000000000000000000000000000000000 run 85
 [ "$rc" = 1 ] && grep -q "that was evaluated" "$T/out" && nomerge || fail "a head that is not the one evaluated was landed: $(cat "$T/out")"
 LAND_EXPECT_HEAD=$(git ls-remote origin refs/heads/sf | cut -f1) run 85; [ "$rc" = 0 ] && [ "$(showf sf.txt)" = sf ] || fail "the evaluated head was refused: $(cat "$T/out")"
+# the gate-defining set: a diff that touches none never runs the suite; one that touches it lands only when the suite passes on the proposed tree (exit 12 otherwise: nothing merged)
+[ ! -e "$T/rel.calls" ] || fail "the relabel-attack suite ran for diffs that touch no gate-defining file: $(cat "$T/rel.calls")"
+branch at1; echo at1 > at1.txt; commit at1; push at1; branch at2; echo at2 > at2.txt; commit at2; push at2; branch at3; echo at3 > at3.txt; commit at3; push at3
+printf '90 at1\n91 at2\n92 at3\n' >> "$T/prs"; echo "scripts/ClosureGate.lean" > "$T/touched"
+m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls"); echo 1 > "$T/rel.rc"; run 90
+[ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "relabel-attack suite fails on the proposed gates" "$T/out" && grep -q "gate-defining files touched (scripts/ClosureGate.lean)" "$T/out" && nomerge && grep -qx -- "--tree . --base origin/main" "$T/rel.calls" || fail "a diff whose attack suite fails was not stopped (exit 12): $rc $(cat "$T/out")"
+echo 0 > "$T/gdi.rc"; echo 1 > "$T/gdi.rc"; rm -f "$T/rel.calls"; run 91
+[ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "gate-file diff is not acceptable" "$T/out" && nomerge && [ ! -e "$T/rel.calls" ] || fail "a gate-file diff that is not acceptable was not stopped before the suite: $rc $(cat "$T/out")"
+echo 0 > "$T/gdi.rc"; echo 0 > "$T/rel.rc"; run 92
+[ "$rc" = 0 ] && [ "$(jf result)" = landed ] && [ "$(showf at3.txt)" = at3 ] && grep -q "relabel-attack suite: PASS relabel-attacks: stub" "$T/out" || fail "a gate-defining diff whose attack suite passes did not land: $rc $(cat "$T/out")"
+rm -f "$T/touched"
 echo "land: the Action switch (--fallback, LAND_NONINTERACTIVE, env override, unreadable = observe), --dry-run (would-land / stop, nothing pushed or merged, never refused) and the pinned head (LAND_EXPECT_HEAD): ok"

@@ -10,12 +10,20 @@
 #   Generated files (docs/proof-ledger.md and the other entries of scripts/generated-paths.txt not handled above): accepted only when the ledger baseline moved improving, or
 #                      (counts unchanged) when its render source spec/LungSpec/Ledger.lean changed (spec/ is owner-gated by protected-set.sh).
 #   LISTS and GATE SOURCE: FAIL on ANY change (add, edit, delete): owner only.
+#   --suite-judged (what scripts/land runs): a LIST or GATE SOURCE change is not owner-only but judged by the RELABEL-ATTACK SUITE (scripts/relabel-attacks.sh, run by the lander on the
+#      proposed tree; the lists' moves by scripts/baseline-monotone.py) instead; here it PASSes except scripts/protected-paths.txt, which must still protect everything the base list did
+#      (scripts/protected-set.sh --superset). tier1.sh and the numeric baselines are judged the same in both modes.
+#   --touched <base> <head>: print the gate-defining files the change touches (one per line; nothing = none): the lander runs the suite exactly when this prints something.
 # Files outside this set are not judged here (scripts/protected-set.sh judges the wider protected set). Self-test: scripts/test_gate_diff_improving.sh.
 set -euo pipefail
-base=${1:?usage: gate-diff-improving.sh <base-ref> <head-ref>}; head=${2:?usage: gate-diff-improving.sh <base-ref> <head-ref>}
+here=$(cd "$(dirname "$0")" && pwd)
+export GDI_HERE=$here GDI_SUITE=0 GDI_TOUCHED=0
+while :; do case ${1:-} in --suite-judged) GDI_SUITE=1; shift;; --touched) GDI_TOUCHED=1; shift;; *) break;; esac; done
+base=${1:?usage: gate-diff-improving.sh [--suite-judged|--touched] <base-ref> <head-ref>}; head=${2:?usage: gate-diff-improving.sh [--suite-judged|--touched] <base-ref> <head-ref>}
 mb=$(git merge-base "$base" "$head") || { echo "gate-diff-improving: no merge base for $base $head" >&2; exit 2; }
 exec python3 - "$mb" "$head" <<'PY'
-import re, subprocess, sys
+import os, re, subprocess, sys, tempfile
+SUITE, TOUCHED, HERE = os.environ["GDI_SUITE"] == "1", os.environ["GDI_TOUCHED"] == "1", os.environ["GDI_HERE"]
 mb, head = sys.argv[1:3]
 def git(*a, check=True):
     r = subprocess.run(["git", *a], capture_output=True, text=True)
@@ -39,8 +47,10 @@ RULES = {
 }
 LISTS = ["scripts/closure-handlers.txt", "scripts/closure-refined.txt", "scripts/protected-paths.txt", "scripts/closure-deciding-debt.txt", "scripts/generated-paths.txt",
          "scripts/protected-set.sh", "scripts/symbols.deny", "scripts/ledger-bridges.txt"]
-SOURCE = ["scripts/ClosureGate.lean", "scripts/LedgerGate.lean", "scripts/cgate.py", "scripts/fbip.py", "scripts/AxiomGate.lean", "scripts/land", "scripts/red-check", "scripts/regen-baselines.sh",
-          "scripts/tier2.sh", "scripts/fgate.sh", "scripts/gate-diff-improving.sh", "scripts/trust-ledger-check.sh", "scripts/trust_ledger.py"]
+SOURCE = ["scripts/ClosureGate.lean", "scripts/LedgerGate.lean", "scripts/cgate.py", "scripts/fbip.py", "scripts/AxiomGate.lean", "scripts/land", "scripts/land-direct", "scripts/red-check", "scripts/regen-baselines.sh",
+          "scripts/tier2.sh", "scripts/fgate.sh", "scripts/gate-diff-improving.sh", "scripts/trust-ledger-check.sh", "scripts/trust_ledger.py", "scripts/baseline-monotone.py", "scripts/list-tests.sh",
+          "scripts/relabel-attacks.sh", "scripts/action-lander"]
+SOURCE_DIRS = ["scripts/attacks/"]   # the attack files are gate source too
 out, bad = [], 0
 def say(ok, f, why):
     global bad; bad += (not ok); out.append(f"{'PASS' if ok else 'FAIL'} {f}: {why}")
@@ -84,6 +94,23 @@ def baseline(p):
     say(not why, p, "improving only" if not why else "; ".join(why))
     return not why
 
+# An ADDED tier1.sh line must be a plain step or a guard: a denylist of masks (`|| true`) is a list the next mask is not on (`! cmd`, `cmd && :`, `: $(cmd)`, `trap 'exit 0' EXIT`, `cmd &`).
+Q = r'(?:"(?:[^"\\]|\\.)*"|\'[^\']*\')'
+W = rf'(?:[A-Za-z0-9_./=:,+@%-]+|\$\{{?[A-Za-z_][A-Za-z0-9_]*\}}?|{Q})+'
+R = rf'(?:>>? ?{W}|2>&1|>&2|2>>? ?{W}|< ?{W})'
+CMD = rf'{W}(?: (?:{W}|{R}))*'
+PLAIN = re.compile(rf'^{CMD}(?: \| {CMD})*$')
+GUARD = re.compile(rf'^\[ [^\]]* \](?: && \[ [^\]]* \])* \|\| \{{ (?:echo|printf) {Q}(?: >&2)?; exit 1; \}}$')
+BAD_FIRST = {":", "true", "false", "set", "trap", "exit", "return", "eval", "export", "local", "source", ".", "unset", "shopt", "exec", "test", "[", "if", "then", "fi", "for", "do", "done", "while",
+             "until", "case", "esac", "function", "else", "elif", "alias", "builtin", "command", "wait", "kill", "disown", "read", "cd"}
+def plain_step(a):
+    s = re.sub(r"\s+#.*$", "", a.strip())
+    if not s or s.startswith("#"): return True
+    if GUARD.match(s): return True
+    if "$(" in s or "`" in s: return False
+    first = re.sub(Q, "Q", s).split()[0]
+    return bool(PLAIN.match(s)) and first not in BAD_FIRST
+
 WEAK = re.compile(r"\|\|\s*(true|:|echo|printf|continue|break|return|exit\s+0)\b|\|\|\s*:|set\s+\+e|\bexit(\s+0)?\s*($|;|&)|\breturn\s+0\b|\bif\s+(false|true)\b|\bwhile\s+false\b")
 def tier1(p):
     d = git("diff", "-U0", "--no-renames", mb, head, "--", p); why = []; hl = (show(head, p) or "").splitlines()
@@ -99,6 +126,7 @@ def tier1(p):
             i += 1
         for a in added:
             if WEAK.search(re.sub(r"\s#.*$", "", a)): why.append(f"weakening: +{a}")
+            elif not plain_step(a): why.append(f"not a plain step (an added line is one command, or a `[ test ] || {{ echo ...; exit 1; }}` guard; a loop, `if`, `!`, `&&`, `;`, `&`, `trap`, `set`, `:` or a `$(...)` argument can mask a failure: put it in a scripts/test_*.sh, which Tier 1 picks up by name): +{a}")
         if added:
             prev = hl[start - 2] if start >= 2 else ""
             cont = re.compile(r"(\\|&&|\|\||\|)\s*$")
@@ -106,13 +134,27 @@ def tier1(p):
             if cont.search(added[-1]) or re.match(r"\s*(&&|\|\||\|)", added[0]): why.append(f"joins onto an existing line: +{added[-1] if cont.search(added[-1]) else added[0]}")
     say(not why, p, "only added lines" if not why else "; ".join(why))
 
+def is_source(p): return p in SOURCE or any(p.startswith(d) for d in SOURCE_DIRS)
+if TOUCHED:
+    print("\n".join(sorted(p for p in changed if p in RULES or p in LISTS or is_source(p) or p == "scripts/tier1.sh"))); sys.exit(0)
+
+def protected_superset(p):
+    """The protected list may only grow: every entry of the base list is still covered (scripts/protected-set.sh --superset, this copy's own)."""
+    with tempfile.TemporaryDirectory() as d:
+        for n, ref in (("old", mb), ("new", head)):
+            open(f"{d}/{n}", "w").write(show(ref, p) or "")
+        r = subprocess.run([f"{HERE}/protected-set.sh", "--superset", f"{d}/old", f"{d}/new"], capture_output=True, text=True)
+    say(r.returncode == 0, p, "every entry of the base list is still protected (judged by the relabel-attack suite for the rest)" if r.returncode == 0 else "drops protection of: " + " ".join(r.stdout.split() or [r.stderr.strip()]))
+
 ledger_ok = None
 for p in sorted(changed):
     if p in RULES:
         ok = baseline(p)
         if p == "scripts/ledger-baseline.txt": ledger_ok = ok
     elif p == "scripts/tier1.sh": tier1(p)
-    elif p in LISTS or p in SOURCE: say(False, p, "a list/gate source: any change waits for the owner")
+    elif SUITE and p == "scripts/protected-paths.txt": protected_superset(p)
+    elif (p in LISTS or is_source(p)) and SUITE: say(True, p, "a list/gate source: judged by the relabel-attack suite (scripts/relabel-attacks.sh) and baseline-monotone, not by the owner")
+    elif p in LISTS or is_source(p): say(False, p, "a list/gate source: any change waits for the owner")
 gen = {"docs/proof-ledger.md"} | {l.split("#")[0].strip() for l in (show(mb, "scripts/generated-paths.txt") or "").splitlines()}
 for p in sorted(changed & gen - set(RULES) - set(LISTS) - set(SOURCE) - {"scripts/tier1.sh"}):
     if p == "scripts/generated-paths.txt": continue

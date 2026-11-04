@@ -82,3 +82,6 @@ impl/Lung/CoreMain.lean
 impl/Lung/Breaker.lean
 impl/Lung/Limits.lean
 impl/Lung/Verifier.lean
+scripts/relabel-attacks.sh
+scripts/attacks/
+scripts/test_relabel_attacks.sh
