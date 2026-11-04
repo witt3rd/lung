@@ -11,6 +11,7 @@ import LungSpec.CallGuard
 import LungSpec.Calls
 import LungSpec.Chief
 import LungSpec.ChiefCalls
+import LungSpec.ChiefLanded
 import LungSpec.ChiefSay
 import LungSpec.ChiefSettle
 import LungSpec.ChiefShow
