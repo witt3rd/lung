@@ -1,10 +1,10 @@
-import LungSpec.Policy
+import LungSpec.Breaker
 /-! The call breaker: a hard, machine-wide ceiling on model calls, kept outside any agent.
 
 Why it exists: a recursive steward once made 585+ paid model calls in 33 minutes because nothing bounded the *number of
 calls* (the budget bounds cost in tokens, which a stream of tiny calls barely moves, and Copilot bills per request).
 Every model call, from any lung process on this machine, first appends to one shared log and is refused when the last hour
-already holds `cap` calls. The decision is `LungSpec.Policy.allow`, with its bound proved; this file only reads and appends the log. -/
+already holds `cap` calls. The decision is `LungSpec.Breaker.permit`, with its bound proved; this file only reads and appends the log. -/
 namespace Lung.Breaker
 
 def logPath : IO System.FilePath := do
@@ -14,20 +14,21 @@ def nowMs : IO Nat := do
   let out ← IO.Process.output { cmd := "date", args := #["+%s%3N"] }
   pure (out.stdout.trimAscii.toString.toNat?.getD 0)
 
-/-- Check and record one call. `Except.error` carries the refusal (never retried: it is a quota failure). -/
-def check : IO (Except String Unit) := do
-  let cap := ((← IO.getEnv "LUNG_CALLS_PER_HOUR").bind String.toNat?).getD 300
-  let path ← logPath
+/-- Check and record one call against the cap setting `capEnv` (the raw `LUNG_CALLS_PER_HOUR`) and the log at `path`: read the log, ask
+`LungSpec.Breaker.permit`, append the line it returns. Nothing here decides. -/
+def checkAt (capEnv : Option String) (path : System.FilePath) : IO (Except String Unit) := do
   IO.FS.createDirAll (path.parent.getD ".")
   let now ← nowMs
-  let log : List Nat ← if ← path.pathExists then
-      pure (((← IO.FS.readFile path).splitOn "\n").filterMap (·.trimAscii.toString.toNat?))
-    else pure []
-  if LungSpec.Policy.allow log now 3600000 cap then
+  let text ← if ← path.pathExists then IO.FS.readFile path else pure ""
+  match LungSpec.Breaker.permit capEnv text now with
+  | .ok line =>
     let h ← IO.FS.Handle.mk path .append
-    h.putStr (toString now ++ "\n"); h.flush
+    h.putStr line; h.flush
     pure (.ok ())
-  else
-    pure (.error s!"call breaker open: {LungSpec.Policy.recent log now 3600000} model calls in the last hour on this machine (cap {cap}; LUNG_CALLS_PER_HOUR)")
+  | .error why => pure (.error why)
+
+/-- Check and record one call. `Except.error` carries the refusal (never retried: it is a quota failure). -/
+def check : IO (Except String Unit) := do
+  checkAt (← IO.getEnv "LUNG_CALLS_PER_HOUR") (← logPath)
 
 end Lung.Breaker

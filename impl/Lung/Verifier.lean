@@ -1,7 +1,10 @@
+import LungSpec.FinishCheck
 /-! # The verifier port: the checks behind the finish gate (decision 0007)
 
-The policy (when to ask, how often, what a refusal does) is the machine's and is proved (`LungSpec.System.gate_*`). This is the
-handler that answers the question the machine asks: *may this reply be a finish?* It returns the feedback if not. The contract:
+The policy (when to ask, how often, what a refusal does) is the machine's and is proved (`LungSpec.System.gate_*`), and so is the check
+itself (`LungSpec.FinishCheck`: which checks a configuration names, in what order, what fails, what is said; a finish passes only if every
+configured check passed). This is the handler that answers the questions that check asks (wait for the members, run the command in the
+jail, ask git) and returns the feedback if the finish is refused. The contract:
 no checks configured passes; a pattern that is absent refuses and names the pattern; a workspace that did not change refuses when a
 change is required; a verify command that fails refuses with its output, one that succeeds passes **including a silent success**;
 the first failing check is the one reported. `selfTest` is the suite every implementation of the port must pass. -/
@@ -19,33 +22,25 @@ structure Cfg where
   requireChange : Bool := false          -- the workspace must differ from its last commit
   workdir : String := "."
 
-/-- The guest prints `[exit N]` before the output of a failed command, and a bare `[exit 0]` for a command that succeeded with no
-output (a reading that once made every silent success look like a failure). -/
-def verifyFailed (out : String) (ok : Bool) : Bool := (out.startsWith "[exit " && out != "[exit 0]") || !ok
+/-- The configuration as the spec reads it (`LungSpec.FinishCheck.plan` decides which checks it names, and in what order). -/
+def Cfg.spec (g : Cfg) : LungSpec.FinishCheck.Cfg :=
+  { members := g.members.isSome, pattern := g.pattern, verify := g.verify, requireChange := g.requireChange }
 
-/-- Some feedback when the finish is refused, none when it passes. `strike` runs a command (in the jail) and returns whether it ran
-and its rendered output; `changed` asks whether the workspace differs from its last commit. -/
+/-- Answer one question the spec asks: wait for the members, list the open work, ask whether the workspace changed, run the command.
+No policy here: whether the answer refuses, and what is said, is `LungSpec.FinishCheck`. -/
+def observe (g : Cfg) (strike : String → IO (Bool × String)) (changed : IO Bool) : (c : LungSpec.FinishCheck.Check) → IO c.Ans
+  | .finished => do match g.members with | some m => m.awaitAll | none => pure []
+  | .open_ => do match g.members with | some m => m.unsettled | none => pure []
+  | .pattern _ => pure ()
+  | .change => changed
+  | .verify cmd => strike cmd
+
+/-- Some feedback when the finish is refused, none when it passes: `LungSpec.FinishCheck.runM` over the checks `plan` names. `strike`
+runs a command (in the jail) and returns whether it ran and its rendered output; `changed` asks whether the workspace differs from its
+last commit; `excerpt` keeps a long output out of line. -/
 def check (g : Cfg) (text : String) (strike : String → IO (Bool × String)) (changed : IO Bool) (excerpt : String → IO String) :
-    IO (Option String) := do
-  if let some m := g.members then
-    -- a finish waits for the members still running: what they report goes back to the agent, which must act on it
-    let fin ← m.awaitAll
-    if !fin.isEmpty then
-      return some ("[members finished; act on what they reported before you finish:\n" ++ "\n".intercalate fin ++ "]")
-    let open_ ← m.unsettled
-    if !open_.isEmpty then
-      return some s!"[you may not finish yet: {", ".intercalate open_}. Call a tool to settle it; do not just say what you will do.]"
-  if let some pat := g.pattern then
-    if !text.contains pat then
-      return some s!"[your answer must contain '{pat}'. If you still need to check something, call the tool; otherwise finish your answer with it.]"
-  if g.requireChange then
-    if !(← changed) then
-      return some "[you have not changed any file yet. The task is to modify the workspace; make the change and then finish.]"
-  if let some vcmd := g.verify then
-    let (ok, out) ← strike vcmd
-    if verifyFailed out ok then
-      return some s!"[verifier failed: `{vcmd}`. You may not finish until it passes. Output:\n{← excerpt out}]"
-  return none
+    IO (Option String) :=
+  LungSpec.FinishCheck.runM text (observe g strike changed) excerpt (LungSpec.FinishCheck.plan g.spec)
 
 def selfTest : IO UInt32 := do
   let mut ok := true
