@@ -9,6 +9,7 @@ import LungSpec.Basic
 import LungSpec.Breaker
 import LungSpec.Calls
 import LungSpec.Chief
+import LungSpec.ChiefSettle
 import LungSpec.Cli
 import LungSpec.Codec
 import LungSpec.Context
