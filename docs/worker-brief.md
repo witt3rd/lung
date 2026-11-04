@@ -1,0 +1,16 @@
+# Worker brief: lung (paste into every lung worker brief; the long form is AGENTS.md, "Landing")
+
+Lean 4 + C23 verified agent harness; no human reviews code: the gates do, and `main` is green at every commit.
+
+1. Work only in a worktree made by `scripts/wt switch -c agent/<task-id>` (never raw `git worktree add`). Start from `git fetch origin && git rebase origin/main`. Run commands with `mise exec --`.
+2. Diff ≤150 lines of production code, 45 minutes without a passing build: over either, stop and write a decomposition plan.
+3. Spec first: the spec PR lands before the implementation that uses it, as an unwired proved module; a later PR wires `impl/` to it. New behaviour is behind a flag that defaults OFF. Interface change: expand, migrate, contract.
+4. A boundary never decides: parsing, choosing, interpreting and rendering go in `spec/`, not in a handler. The closure gate's specified share (`scripts/ClosureGate.lean`) may only rise; handler mass may only fall. The deciding-code detector is coming.
+5. Forbidden without a spec-level change: `sorry`, `admit`, new `axiom`, `unsafe`, `[implemented_by]`/`[csimp]`. A hard proof: decompose, never weaken the statement. Never edit `spec/` or a gate or a baseline to make something pass.
+6. Determinism: sort every listing (`LC_ALL=C sort`, `export LC_ALL=C`); `scripts/lint-determinism.sh` fails Tier 1.
+7. Before pushing: `mise exec -- scripts/tier1.sh` green (zero warnings; target <60 s). Commit `type(scope): summary` with trailers `Task-ID:`, `Agent-Run:`, `Feature-Flag:`. The lander adds `Base-Certificate:` (`scripts/certify.py`) (coming); never forge it.
+8. Push your branch, open the PR, stop. Never merge, never `scripts/wt merge`, never run `scripts/land` unless you are the lander, never push or force-push `main`.
+9. Conflict: rebase on `origin/main`; regenerate a generated file with `scripts/regen-baselines.sh` (the gates' own `--write`) (never hand-merge or hand-edit one or a baseline); resolve any other conflict in your worktree.
+10. Main red (Tier 1 of its latest push failed) or frozen (Tier 2 failed, `scripts/tier2-watchdog.sh` is reverting): only a `fix(ci):`, `fix(tests):` or `revert` PR lands; never hotfix on main; reproduce in a new worktree. `scripts/land --hold` stops a landing in flight (coming).
+11. Paid model calls: never test anything that starts agents against a live model without the caps (`LUNG_MAX_TASKS`, `LUNG_CALLS_PER_HOUR`) and a short `timeout`. Signal only a pid you started; never `pkill -f`.
+12. Decide everything reversible yourself and log it; only an irreversible or high-consequence matter (deleting data or history, spend past the caps, secrets, anything outside the repo) goes up: one line, then stop.
