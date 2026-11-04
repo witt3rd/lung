@@ -44,7 +44,7 @@ def loadTokens : IO (List Token) := do
   let dir ← authDir
   if !(← dir.pathExists) then return []
   let mut out : List Token := []
-  for e in (← dir.readDir) do
+  for e in (← dir.readDir) do   -- determinism-ok: the tokens are only ever tested with `any` (`permittedB`), so their order is not observable
     if let .ok j := Json.parse (← IO.FS.readFile e.path) then
       if let some tok := Token.ofJson j then out := tok :: out
   pure out

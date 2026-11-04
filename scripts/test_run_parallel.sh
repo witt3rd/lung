@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tier 1: scripts/run-tests-parallel.sh runs scripts concurrently, in separate temp dirs, and can fail: a failing script, a missing script, and a
-# script the runner silently skipped each fail the run and name the script; the failing script's log is printed; a clean run passes.
+# script the runner silently skipped, and a script that fails and then passes on a lone re-run (FLAKY) each fail the run and name the script; the failing script's log is printed; a clean run passes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 run=$(pwd)/scripts/run-tests-parallel.sh
@@ -37,7 +37,19 @@ grep -q 'FAIL .*nothere.sh: no such script' "$T/out" || fail "a missing script i
 # 4. a script that is silently skipped (no result recorded) fails the run
 if PATH="$T/bin:$PATH" "$run" "$T/ok1.sh" "$T/skipme.sh" > "$T/out" 2>&1; then fail "a silently skipped script passed"; fi
 grep -q 'FAIL .*skipme.sh: no result' "$T/out" || fail "a silently skipped script is not reported: $(cat "$T/out")"
+# 4b. FLAKE RULE: a script that fails the first time and passes the second still fails the run, and is named FLAKY (not merely FAIL); a script that
+# fails both times is FAIL; a script that passes the first time is not re-run (it would count its runs)
+mk flaky 'if [ -e "$FLAKE_MARK" ]; then echo second-run-ok; exit 0; fi; touch "$FLAKE_MARK"; echo first-run-boom >&2; exit 5'
+mk counted 'echo x >> "$COUNT_FILE"'
+export FLAKE_MARK="$T/flake.mark" COUNT_FILE="$T/count"
+if "$run" "$T/ok1.sh" "$T/flaky.sh" > "$T/out" 2>&1; then fail "a script that failed once and passed on the re-run made the run pass: $(cat "$T/out")"; fi
+grep -q 'FLAKY .*flaky.sh' "$T/out" && grep -q 'FAILED (flaky: .*flaky.sh)' "$T/out" && grep -q 'first-run-boom' "$T/out" && grep -q 'ok   .*ok1.sh' "$T/out" || fail "a flaky script is not named FLAKY with its log: $(cat "$T/out")"
+grep -q 'FAIL .*bad.sh' "$T/out" && fail "the flaky run named an innocent script"
+if "$run" "$T/ok1.sh" "$T/bad.sh" > "$T/out" 2>&1; then fail "a script failing twice passed"; fi
+grep -q 'FAIL .*bad.sh: exit 3' "$T/out" && ! grep -q FLAKY "$T/out" || fail "a script that fails twice is not a plain FAIL: $(cat "$T/out")"
+"$run" "$T/counted.sh" > "$T/out" 2>&1 || fail "a clean script failed: $(cat "$T/out")"
+[ "$(wc -l < "$T/count")" = 1 ] || fail "a passing script was run more than once"
 # 5. a script listed twice and an empty list are refused
 if "$run" "$T/ok1.sh" "$T/ok1.sh" >/dev/null 2>&1; then fail "a duplicate was accepted"; fi
 if "$run" >/dev/null 2>&1; then fail "an empty list passed"; fi
-echo "run-tests-parallel: parallel, isolated, and fails on a failing, missing or silently skipped script: ok"
+echo "run-tests-parallel: parallel, isolated, and fails on a failing, flaky, missing or silently skipped script: ok"

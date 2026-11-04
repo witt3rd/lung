@@ -17,10 +17,14 @@ def send (dir : System.FilePath) (cid text : String) : IO Bool := do
   IO.FS.rename tmp f           -- appears whole or not at all
   return true
 
+/-- The entries of a directory, by file name: `readDir` is the filesystem's order, never to be relied on (scripts/lint-determinism.sh). -/
+def sortedEntries (dir : System.FilePath) : IO (Array IO.FS.DirEntry) := do
+  pure ((← dir.readDir).qsort (·.fileName < ·.fileName))
+
 /-- Take every pending item, oldest name first, moving each to `done/` so it is delivered once. -/
 def drain (dir : System.FilePath) : IO (Array String) := do
   unless ← dir.pathExists do return #[]
-  let entries := ((← dir.readDir).filter fun e => e.fileName.endsWith ".msg" && !e.fileName.startsWith ".").qsort (·.fileName < ·.fileName)
+  let entries := (← sortedEntries dir).filter fun e => e.fileName.endsWith ".msg" && !e.fileName.startsWith "."
   let mut out := #[]
   for e in entries do
     out := out.push (← IO.FS.readFile e.path)
