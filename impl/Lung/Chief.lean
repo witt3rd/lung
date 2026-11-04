@@ -7,6 +7,7 @@ import LungSpec.Records
 import LungSpec.Reading
 import LungSpec.ChiefSettle
 import LungSpec.ChiefCalls
+import LungSpec.ChiefSay
 import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
@@ -209,21 +210,21 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     | .taken _, some a =>
       let stage := ((st'.find n).map (·.task.stage)).getD .assigned
       c.save { issue := n, title := a.title, intent := a.intent, doneWhen := a.doneWhen, stage := stage }
-      return s!"[#{n} taken into the record (assigned). Next: start_steward {n}.]"
+      return LungSpec.ChiefSay.sayOk true reply
     | other, _ => renderRefusal c name other (some n)
   | .startSteward n =>
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
     match reply with
-    | .started _ sid =>
+    | .started _ _ =>
       let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
       c.sync st'
       let cmd ← stewardCmd
-      let commission := s!"Work item #{n}: {i.title}\nIntent: {i.intent}\nDone when: {i.doneWhen}\nDelegate this to crew, have it validated, and report the outcome."
+      let commission := LungSpec.ChiefSay.commission n i.title i.intent i.doneWhen
       c.start n "steward" cmd #[commission] #[("LUNG_ROLE", some "steward"), ("LUNG_DEPTH", some (toString LungSpec.RoleGuard.chiefChildDepth)), ("LUNG_PROJECT", some (toString c.project)),
         ("LUNG_REQUEST", some (toString n)), ("LUNG_FLEET_DIR", some ((c.dir / "stewards" / toString n).toString)),
         ("LUNG_JOURNAL", some ((c.dir / s!"steward-{n}.journal").toString)),
         ("LUNG_INBOX", some ((c.dir / "inbox" / toString n).toString))]
-      return s!"[steward #{sid} started for #{n} (one level down). Its report arrives as a message.]"
+      return LungSpec.ChiefSay.sayOk true reply
     | other => renderRefusal c name other
   | .steer n msg =>
     let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
@@ -232,7 +233,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       let inbox := c.dir / "inbox" / toString n
       let k ← Lung.Inbox.count inbox
       let fresh ← Lung.Inbox.send inbox s!"{n}-{k + 1}" msg
-      return s!"[steer queued for #{n}'s steward{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
+      return LungSpec.ChiefSay.sayOk fresh reply
     | other => renderRefusal c name other
   | .verify n ref pr =>
     let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
@@ -243,7 +244,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       -- delivered but not landed work lives on a branch, not on main: the validator must judge that ref
       c.save { i with ref, pr }
       c.start n "validator" vcmd (if ref.isEmpty then #[i.doneWhen] else #[i.doneWhen, ref]) #[]
-      return s!"[a validator, not the steward, is judging #{n} against its Done when. Its verdict arrives as a message.]"
+      return LungSpec.ChiefSay.sayOk true reply
     | other => renderRefusal c name other
   | .askPrincipal n q opts rec_ =>
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
@@ -251,10 +252,10 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     | .held _ k =>
       c.sync st'
       let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
-      let text := s!"{q}\n\nOptions: {opts}\n\nRecommendation: {rec_}\n\nStays stopped until answered: #{n}.{if i.pr.isEmpty then "" else s!" Pull request: {i.pr}"}"
+      let text := LungSpec.ChiefSay.holdText n q opts rec_ i.pr
       c.save { i with holdKey := k, holdText := text }
       c.ledger.decision n k text
-      return s!"[#{n} is held for the principal (key {k}). Only a resolution carrying key {k} closes it: they answer with `lung-agent resolve {k} \"...\"`.]"
+      return LungSpec.ChiefSay.sayOk true reply
     | other => renderRefusal c name other
   | .close n =>
     -- the handler's part of the proof that the work landed: the delivered pull request is MERGED on GitHub (a squash merge leaves the branch
@@ -273,8 +274,8 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     | .closed _ =>
       let verdict := ((← c.get n).map (·.verdict)).getD ""
       c.sync st'
-      c.notify .review n s!"done and verified: {verdict}"
-      return s!"[#{n} closed (verified by a validator, noted on the ledger).]"
+      c.notify .review n (LungSpec.ChiefSay.closedNote verdict)
+      return LungSpec.ChiefSay.sayOk true reply
     | other => renderRefusal c name other
   | .listItems =>
     let items ← c.items.get
