@@ -46,7 +46,7 @@ def selfTest : IO UInt32 := do
   ok := (← chk "a credential-looking word never enters the store (redacted at the one door)" (!((← texts.get)[3]!.contains "sk-abc") && (← texts.get)[3]!.contains "[REDACTED]")) && ok
   ok := (← chk "every text is in the journal before anything can refer to it" ((← lines.get).size == 3)) && ok
   let big := String.ofList (List.replicate 5000 'x')
-  let d : System.FilePath := s!"/tmp/lung-store-{← IO.monoNanosNow}"
+  let d : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-store-{← IO.monoNanosNow}"
   ok := (← chk "a text within the cap is returned whole" ((← excerpt 6000 d 0 big) == big)) && ok
   let ex ← excerpt 1000 d 7 big
   ok := (← chk "a longer text keeps its head and tail with a note saying how much was omitted" (ex.length < 1300 && ex.contains "characters omitted" && ex.contains "out-7.txt")) && ok

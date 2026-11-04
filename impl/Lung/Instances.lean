@@ -107,7 +107,7 @@ def stop (dir : System.FilePath) (id reason : String) (live : String → IO Bool
 
 /-- The suite: registered instances are listed; running is read from the lock; a stopped one stays listed; stop reaches a running one only. -/
 def conformance (live : String → IO Bool := Jnl.writerLive) (quiet := false) : IO Bool := do
-  let d : System.FilePath := s!"/tmp/lung-instances-{← IO.monoNanosNow}"
+  let d : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-instances-{← IO.monoNanosNow}"
   let jp := s!"{d}/a.journal"
   IO.FS.createDirAll d
   let mut ok := true

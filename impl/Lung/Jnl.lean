@@ -214,7 +214,7 @@ def selfTest : IO UInt32 := do
     let held ← IO.mkRef false
     pure (memLog store (some held), pure (memLog store (some held)))
   let file ← conformance "file" do
-    let p := s!"/tmp/lung-conformance-{← IO.monoNanosNow}.journal"
+    let p := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-conformance-{← IO.monoNanosNow}.journal"
     IO.FS.writeFile p ""
     let b ← fileLogFenced p
     pure (b, fileLogFenced p)

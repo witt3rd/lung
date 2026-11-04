@@ -13,6 +13,8 @@ run=$(mktemp -d "${TMPDIR:-/tmp}/lung-tier1.XXXXXX"); trap 'rm -rf "$run"' EXIT;
 # No test may leave a crash record (systemd-coredump, hence a desktop notification): the whole run is wrapped (scripts/lib-no-crash-record.sh; self-test: scripts/test_no_crash_record.sh).
 # A probe that is MEANT to crash runs under `quiet` (that library); the audit found none in lung today (the simulated deaths are exit 9 / SIGKILL, which dump nothing).
 scripts/no-crash-record.sh begin
+# No test may leak into the shared temp directory (scripts/tmp-leak-check.sh; self-test: scripts/test_tmp_leak_check.sh).
+scripts/tmp-leak-check.sh begin
 
 # The independent test scripts (scripts/test_*.sh) run in parallel at the end (scripts/run-tests-parallel.sh): Tier 1 wall time is the longest script, not the sum.
 # A test script must use its own temp dirs and bind port 0 (scripts/mock-serve.sh).
@@ -171,6 +173,7 @@ if [ "${LUNG_SELECT:-0}" = 1 ]; then
 fi
 pt=(); st=(); for t in "${tests[@]}"; do case " ${serial[*]} " in *" $t "*) st+=("$t");; *) pt+=("$t");; esac; done
 scripts/run-tests-parallel.sh "${pt[@]}" ${st[@]:+--serial "${st[@]}"}
+scripts/tmp-leak-check.sh end
 scripts/no-crash-record.sh end
 
 echo "tier1: ok"
