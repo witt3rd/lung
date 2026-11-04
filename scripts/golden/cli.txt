@@ -609,8 +609,8 @@ granted merge for project 3, request 4
 -- stderr
 == authority files
 10--4.json: {"actions":["merge"],"project":10,"request":4}
-3--40.json: {"actions":["merge"],"project":3,"request":40}
 3--4.json: {"actions":["merge"],"project":3,"request":4}
+3--40.json: {"actions":["merge"],"project":3,"request":40}
 5--6.json: {"actions":["merge","discard","irreversible","security"],"project":5,"request":6}
 7--8.json: {"actions":["security","security"],"project":7,"request":8}
 == chief directory

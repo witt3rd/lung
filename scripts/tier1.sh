@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tier 1 (pre-landing gate): incremental build, zero warnings, no forbidden tokens, spec lock respected,
 # and every quick ratchet (symbol gate, generated-C gate, closure gate incl. handler mass, ledger gate). Run from the repo root.
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,6 +19,9 @@ fi
 
 # 1b. Pipefail-unsafe pipelines (an early-exiting consumer) are flaky by construction; the lint has a negative self-test.
 scripts/lint-pipefail.sh
+
+# 1b'. Locale/readdir-order dependence (a golden pinned on one box must be the same bytes on every box); the lint has a negative self-test.
+scripts/lint-determinism.sh
 
 # 1c. Baselines are tied to main (F3): no ratchet baseline may be worse than at the merge-base with origin/main unless scripts/baseline-approvals.txt, as it
 # exists ON main, already authorizes exactly that move (approval-before-use). A hand-edited baseline cannot pass the gate that reads it. Fetches the base if absent.

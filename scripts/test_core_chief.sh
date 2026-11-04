@@ -7,6 +7,7 @@
 # Speed: the sections are independent, so they run at the same time, each in its own directory (own ledger, chief dir, journals) against its own mock
 # model on port 0. Nothing waits a fixed time for readiness: the mock prints its port once it is listening (that is the readiness signal), and a
 # test that must catch a process mid-flight polls the record it is waiting for, with a bounded wait. Every section keeps all its assertions.
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 T=$(mktemp -d); pids=(); trap 'kill "${pids[@]}" 2>/dev/null || true; rm -rf "$T"' EXIT

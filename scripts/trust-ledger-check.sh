@@ -5,6 +5,7 @@
 # facilities it relies on. A new boundary with no entry FAILS; an entry covering nothing required FAILS. Prints `trust ledger: N entries ...` (scripts/land and
 # scripts/deliver-pr quote it). The checker (scripts/trust_ledger.py) negative-self-tests itself on every run: remove any entry and it must fail.
 # Usage: scripts/trust-ledger-check.sh [ledger]     (--count: only print N, no build needed)
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ledger=${1:-docs/trust-ledger.md}
