@@ -98,6 +98,7 @@ def ledger : List Obligation := [
   O "system.policies-are-the-spec" (.proved [``allow_bounded, ``cost_cached_mono, ``excerpt_fits, ``mask_clean]),
   O "system.chief-verbs-are-the-spec" (.proved [``LungSpec.Chief.verb_cap, ``take_needs_complete_ask, ``close_needs_landed, ``hold_key_fresh, ``restart_guard, ``LungSpec.Chief.validator_not_steward, ``LungSpec.Chief.memberDone_done]),
   O "system.steward-verbs-are-the-spec" (.proved [``verb_cap, ``verb_never_done, ``delegate_needs_complete_brief, ``land_needs_authority, ``memberDone_done, ``memberDone_retired, ``validator_not_author]),
+  O "system.refusal-wording-is-the-spec" (.proved [``LungSpec.Refusal.chief_wording_bracketed, ``LungSpec.Refusal.chief_wording_generic, ``LungSpec.Refusal.chief_facts_nonempty, ``LungSpec.Refusal.chief_mentions, ``LungSpec.Refusal.fleet_wording_bracketed, ``LungSpec.Refusal.fleet_wording_generic, ``LungSpec.Refusal.fleet_facts_nonempty, ``LungSpec.Refusal.fleet_mentions]),
   O "system.finish-gate-asks-before-finishing" (.proved [``gate_holds_finish, ``gate_pass_is_ungated]),
   O "system.finish-gate-refusal-feeds-back-and-counts" (.proved [``gate_refusal_buffers, ``gate_refusal_counts]),
   O "system.finish-gate-bounded" (.proved [``turn_rounds_reach, ``gate_stops]),
