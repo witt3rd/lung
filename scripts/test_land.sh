@@ -30,7 +30,7 @@ case "\$1 \$2" in
 esac
 SH
 chmod +x "$T/gh"
-export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding (G2 classifier): n/a until G2 | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh"
+export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh"
 commit() { git add -A; git commit -qm "$1"; }
 printf '10\n' > m1; printf '10\n' > m2; printf '10\n' > m3; printf 'm1 10\nm2 10\nm3 10\n' > base.txt; printf 'line1\nline2\nline3\n' > code.txt
 printf '# generated\nbase.txt\n' > scripts_generated.txt; mkdir -p scripts; mv scripts_generated.txt scripts/generated-paths.txt

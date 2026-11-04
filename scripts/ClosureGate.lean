@@ -22,8 +22,20 @@ DEFINITIONS (single source: this gate; other scripts and digests quote its print
     (`sizeWithoutSharing` of its value), for every class of ours: spec + refined + handler + boundary + UNVERIFIED. Not in it: the toolchain (printed apart),
     the C substrate and the Python guest (unmeasured in nodes). Contains the UNVERIFIED mass (e.g. Lung.CopilotNet): an inventory that leaves it out is short by it.
   specified share = mass(spec) / executed mass. Every run prints the parts, never a bare percentage:
-    `spec N | refined N | handler N | boundary N | unverified N | total N | deciding (G2 classifier): n/a until G2 | specified share P% (floor M%)`.
-    `deciding` is the placeholder for the G2 classifier (boundary / plumbing / deciding split of the non-spec mass); it is n/a until G2 fills it.
+    `spec N | refined N | handler N | boundary N | unverified N | total N | deciding N (D defs, P% of executed) | specified share P% (floor M%)`.
+    `deciding` is the G2 detector's mass (below): the part of the non-spec mass that DECIDES (parses, branches on a spec value, picks a spec constructor).
+THE DECIDING CHECK (G2; lean4c.md 0.3(3): classification is CHECKED, not declared). Over every reached impl definition that is not `@[extern]` (whatever
+  its label: handler, refined or UNVERIFIED), the verdict is a function of (environment, definition name) only: no list of ours is read to decide it, so a
+  label cannot satisfy it. A definition is `deciding` when its body (match helpers inlined and charged to it) has any of
+  C a `casesOn`/`ctorIdx`/matcher on a `LungSpec` inductive (except a closed interpreter alphabet: `# alphabet:` line of the debt file, owner-approved);
+  P a call to an interpreting function (`Lean.Json` readers, `String` splitting/scanning, Parsec);
+  B an `ite`/`dite`/`cond` whose condition mentions a `LungSpec` constant, a P function or a string literal;
+  K a `LungSpec` constructor built in a definition that also branches.
+  Not flagged: extern calls, IO, Option/Except/Prod plumbing, size compares, passing a spec value through. It finds signals of deciding, not all deciding.
+  Debt (`scripts/closure-deciding-debt.txt`, protected, `Def.name owner YYYY-MM-DD ceilingMass rules reason`): a flagged definition not listed FAILS; listed is allowed
+  while its mass <= ceiling and today <= target; past the target FAILS; listed but no longer flagged is a notice. `--write-debt` only shrinks (lowers ceilings, drops
+  the no-longer-flagged) and NEVER adds an entry; `--write-debt --seed FILE` (lines `Module owner YYYY-MM-DD reason`) is the only way to a first generation. The fixtures
+  at the bottom of this file are checked at elaboration (`run_cmd`): a broken detector stops the gate. A rename or a move changes nothing; only a def that stops deciding leaves.
 THE SPECIFIED SHARE (lean4c.md 0.1-0.3: "verified by construction is the most important thing"; the true measure, not a label's mass):
   share = mass(spec) / (mass(spec) + mass(refined) + mass(handler) + mass(boundary) + mass(UNVERIFIED)), from the compiled closure of the entry point.
   The numerator is ONE class, whose membership no file we control decides: the module root is `LungSpec`. The denominator is ALL executed mass
@@ -67,6 +79,119 @@ partial def walk (env : Environment) (todo : List Name) (seen : NameSet) : NameS
         (if (env.find? (Name.str n "_unsafe_rec")).isSome then [Name.str n "_unsafe_rec"] else [])
       walk env (used.toList ++ impl ++ rest) seen
 
+/-! The G2 detector (see the header). `verdict env alphabet n` is the whole decision: C/P/B/K letters, "" = does not decide. -/
+def rootOf (env : Environment) (n : Name) : Name :=
+  match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).getRoot | none => .anonymous
+
+def isMatcherName (n : Name) : Bool := match n with | .str _ s => s.startsWith "match_" | _ => false
+
+def isParseFn (n : Name) : Bool :=
+  ["Lean.Json.parse", "Lean.Json.getObjVal?", "Lean.Json.getObjValAs?", "Lean.Json.getObjValD", "Lean.Json.getStr?", "Lean.Json.getNat?", "Lean.Json.getInt?",
+   "Lean.Json.getArr?", "Lean.Json.getBool?", "Lean.Json.getObj?", "Lean.Json.getNum?", "Lean.Json.getArrVal?", "Lean.Json.fromJson?",
+   "String.splitOn", "String.split", "String.toNat?", "String.toInt?", "String.toNat!", "String.startsWith", "String.endsWith", "String.isPrefixOf", "String.contains",
+   "String.replace", "String.find", "String.posOf", "String.revPosOf", "String.isNat", "String.isInt", "String.any", "String.all", "String.extract", "String.drop",
+   "String.take", "String.dropRight", "String.takeRight", "String.dropWhile", "String.takeWhile", "String.toList", "String.front", "String.back", "String.get",
+   "String.Slice.splitOn", "String.Slice.toNat?", "String.Slice.startsWith", "String.Slice.endsWith", "String.Slice.contains", "String.Slice.split",
+   "String.Slice.drop", "String.Slice.take", "String.Slice.find?", "String.Slice.dropWhile", "String.Slice.takeWhile"].contains n.toString ||
+  n.toString.startsWith "Lean.Parsec" || n.toString.startsWith "Std.Internal.Parsec"
+
+/-- What a body does that decides: spec inductives branched on (C), interpreting calls (P), spec/string-literal branch conditions (B), spec constructors (K), branches. -/
+structure Sig where
+  cases : Std.HashSet Name := {}
+  parse : Std.HashSet Name := {}
+  cond : Std.HashSet Name := {}
+  ctor : Std.HashSet Name := {}
+  ites : Nat := 0
+deriving Inhabited
+
+partial def scan (env : Environment) (al : Std.HashSet Name) (depth : Nat) (e : Expr) (sg : Sig) : Sig :=
+  match e with
+  | .const n _ => visit env al depth n sg
+  | .app f a =>
+    let sg := scan env al depth a (scan env al depth f sg)
+    match e.getAppFn with
+    | .const n _ =>
+      if n == `ite || n == `dite || n == `cond then
+        let cs := (e.getAppArgs.extract 1 (if n == `cond then 2 else 3))
+        let sg := if cs.any (fun x => (x.find? (·.isStringLit)).isSome) then { sg with cond := sg.cond.insert `strlit } else sg
+        cs.foldl (fun s x => x.getUsedConstants.foldl (fun s c => if rootOf env c == `LungSpec || isParseFn c then { s with cond := s.cond.insert c } else s) s) sg
+      else sg
+    | _ => sg
+  | .lam _ t b _ | .forallE _ t b _ => scan env al depth b (scan env al depth t sg)
+  | .letE _ t v b _ => scan env al depth b (scan env al depth v (scan env al depth t sg))
+  | .mdata _ b | .proj _ _ b => scan env al depth b sg
+  | _ => sg
+where
+  visit (env : Environment) (al : Std.HashSet Name) (depth : Nat) (n : Name) (sg : Sig) : Sig :=
+    if n == `ite || n == `dite || n == `cond then { sg with ites := sg.ites + 1 } else
+    match n with
+    | .str t s =>
+      if ["casesOn", "ctorIdx", "toCtorIdx", "rec", "recOn", "brecOn", "binductionOn"].contains s then
+        if t == `Bool then { sg with ites := sg.ites + 1 }
+        else if rootOf env t == `LungSpec && !al.contains t then { sg with cases := sg.cases.insert t } else sg
+      else if isParseFn n then { sg with parse := sg.parse.insert n }
+      else if s.startsWith "match_" && depth < 2 then
+        match (env.find? n).bind (·.value?) with | some v => scan env al (depth + 1) v sg | none => sg
+      else match env.find? n with
+        | some (.ctorInfo _) => if rootOf env n == `LungSpec then { sg with ctor := sg.ctor.insert n } else sg
+        | _ => sg
+    | _ => sg
+
+def verdict (env : Environment) (al : Std.HashSet Name) (n : Name) : String :=
+  let sg := match (env.find? n).bind (·.value?) with | some v => scan env al 0 v {} | none => {}
+  (if sg.cases.size > 0 then "C" else "") ++ (if sg.parse.size > 0 then "P" else "") ++ (if sg.cond.size > 0 then "B" else "") ++ (if sg.ctor.size > 0 && sg.ites > 0 then "K" else "")
+
+/-- `(name, module, mass, rules)` per deciding definition. The debt check, its generator and the share line all read this. -/
+abbrev Deciding := Array (String × String × Nat × String)
+
+/-- The debt check: failures (a flagged def unlisted, over its ceiling, past its target; a malformed line) and notices (listed, no longer flagged). Pure. -/
+def debtCheck (dec : Deciding) (debt : List String) (today : String) : List String × List String := Id.run do
+  let mut fails : List String := []
+  let mut notes : List String := []
+  let mut listed : Std.HashMap String (String × Nat) := {}
+  for l in debt do
+    match l.splitOn " " with
+    | n :: _ :: d :: c :: _ :: _ => match c.toNat? with
+      | some c => listed := listed.insert n (d, c)
+      | none => fails := fails ++ [s!"malformed debt line (ceiling is not a number): {l}"]
+    | _ => fails := fails ++ [s!"malformed debt line (want 'Def.name owner YYYY-MM-DD ceilingMass rules reason'): {l}"]
+  for (n, m, mass, rules) in dec do
+    match listed.get? n with
+    | none => fails := fails ++ [s!"{n} ({m}, mass {mass}, rules {rules}) decides and is not in the debt file: make it not decide (move the decision into LungSpec); a new entry needs the owner"]
+    | some (d, c) =>
+      if mass > c then fails := fails ++ [s!"{n} grew to mass {mass}, above its debt ceiling {c}"]
+      if today > d then fails := fails ++ [s!"{n} is past its debt target {d} (today {today}; mass {mass})"]
+  for (n, _) in listed.toList do
+    unless dec.any (·.1 == n) do notes := notes ++ [s!"{n} no longer decides (or is no longer reached): its debt entry is stale: run --write-debt"]
+  return (fails, notes)
+
+/-- `--write-debt`: only SHRINKS. Keeps an entry while its def is still flagged (ceiling lowered to the measure), drops the rest, adds nothing. -/
+def shrinkDebt (dec : Deciding) (debt : List String) : List String :=
+  debt.filterMap fun l => match l.splitOn " " with
+    | n :: o :: d :: c :: _ :: rest => match dec.find? (·.1 == n), c.toNat? with
+      | some (_, _, mass, rules), some c0 => some (" ".intercalate (n :: o :: d :: toString (min c0 mass) :: rules :: rest))
+      | _, _ => none
+    | _ => none
+
+/-- `--write-debt --seed FILE`: the one way to a first generation. Every flagged def not listed takes its MODULE's line of the seed file (`Module owner YYYY-MM-DD reason`). -/
+def seedDebt (dec : Deciding) (debt seed : List String) : Except String (List String) := do
+  let mut out := debt
+  for (n, m, mass, rules) in dec do
+    unless debt.any (·.startsWith (n ++ " ")) do
+      match seed.find? (·.startsWith (m ++ " ")) with
+      | some l => match l.splitOn " " with
+        | _ :: o :: d :: reason => out := out ++ [s!"{n} {o} {d} {mass} {rules} {" ".intercalate reason}"]
+        | _ => throw s!"seed line for {m} is malformed"
+      | none => throw s!"the seed file has no line for module {m} (needed by {n})"
+  return out
+
+def alphabetOf (debtFile : String) : IO (Std.HashSet Name) := do
+  if !(← System.FilePath.pathExists debtFile) then return {}
+  let ls := (← IO.FS.readFile debtFile).splitOn "\n" |>.filter (·.startsWith "# alphabet:")
+  return ls.foldl (fun a l => (l.splitOn " ").drop 2 |>.filter (· != "") |>.foldl (fun a w => a.insert w.toName) a) {}
+
+def todayStr : IO String := do return (← IO.Process.run { cmd := "date", args := #["+%F"] }).trimAscii.toString
+
 def readLines (p : String) : IO (List String) := do
   if !(← System.FilePath.pathExists p) then return []
   return (← IO.FS.readFile p).splitOn "\n" |>.map String.trimAscii |>.map (·.toString) |>.filter (fun l => l != "" && !l.startsWith "#")
@@ -101,6 +226,8 @@ structure Measure where
   handlerMods : Std.HashMap String Nat
   uncovered : Array Name
   bigDefs : Array (Nat × Name)
+  deciding : Deciding              -- the G2 detector's verdicts, sorted by name
+  implModMass : Std.HashMap String Nat   -- mass of every non-extern impl definition, per module (the denominator of a module's deciding share)
 
 def measureClosure (env : Environment) (args : List String) : IO Measure := do
   let arg := argOf args
@@ -133,6 +260,10 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
     | _ => pure ()
   let handlers : List String := handlerList
   let reach := walk env [`main] {}
+  let alphabet ← alphabetOf (argOf args "--debt-file" "scripts/closure-deciding-debt.txt")
+  let mut cands : Array (Name × String × Nat) := #[]
+  let mut matchMass : Std.HashMap Name Nat := {}
+  let mut implModMass : Std.HashMap String Nat := {}
   -- Which constants do the statements of LungSpec theorems mention? A spec definition that no theorem mentions is "spec" in name only.
   let mut mentioned : NameSet := {}
   for (n, ci) in env.constants.map₁.toList do
@@ -163,6 +294,11 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
     counts := counts.insert cls (counts.getD cls 0 + 1)
     let size := (ci.value?.map (·.sizeWithoutSharing)).getD 0
     mass := mass.insert cls (mass.getD cls 0 + size)
+    if classify env n == "impl" && !isExtern env n then
+      let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
+      implModMass := implModMass.insert m (implModMass.getD m 0 + size)
+      if isMatcherName n then matchMass := matchMass.insert n.getPrefix (matchMass.getD n.getPrefix 0 + size)   -- a match helper is its user's mass
+      else cands := cands.push (n, m, size)
     if cls == "spec" && !mentioned.contains n then uncovered := uncovered.push n
     if cls == "handler" then
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
@@ -177,12 +313,51 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
       perModule := perModule.insert m (perModule.getD m 0 + 1)
       perModuleMass := perModuleMass.insert m (perModuleMass.getD m 0 + size)
       bigDefs := bigDefs.push (size, n)
-  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs }
+  -- G2: the verdict reads (env, name) only: the class, the module lists and every label above are not inputs. `X._unsafe_rec` is `X`.
+  let mut dec : Std.HashMap String (String × Nat × String) := {}
+  for (n, m, size) in cands do
+    let r := verdict env alphabet n
+    if r == "" then continue
+    let k := (if n.toString.endsWith "._unsafe_rec" then n.getPrefix else n).toString
+    let (_, m0, r0) := dec.getD k (m, 0, "")
+    dec := dec.insert k (m, m0 + size + matchMass.getD n 0, String.ofList ("CPBK".toList.filter fun c => r0.contains c || r.contains c))
+  let deciding : Deciding := (dec.toArray.map fun (k, (m, ms, r)) => (k, m, ms, r)).qsort (fun a b => a.1 < b.1)
+  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, deciding, implModMass }
+
+/-! G2 negative fixtures: real definitions, judged by the SAME `verdict` at elaboration (a broken detector stops this gate before it runs). Pure I/O passes;
+parsing, branching on a spec inductive, picking a spec constructor and comparing a string to a literal fail; the closed alphabet passes only when listed. -/
+section Fixtures
+open LungSpec LungSpec.System
+namespace Fx
+def pureRead (p : String) : IO String := IO.FS.readFile p
+def pureWrite (p s : String) : IO Unit := IO.FS.writeFile p s
+def pureSpawn (cmd : String) (args : Array String) : IO UInt32 := do pure (← IO.Process.output { cmd, args }).exitCode
+def parses (s : String) : Option Nat := match s.splitOn "," with | a :: _ => a.toNat? | [] => none
+def jsonGet (j : Lean.Json) : Option String := (j.getObjVal? "k").toOption.bind fun v => v.getStr?.toOption
+def decides (c : Channel) : Nat := match c with | .owner => 1 | .peer => 2 | .observer => 3
+def picksAct (ok : Bool) : SEvent := if ok then SEvent.cancel else SEvent.tick 0
+def stringToAct (s : String) : Option SEvent := if s = "cancel" then some SEvent.cancel else none
+def fieldBranch (e : SEvent) : IO Bool := match e with | .gateDone p _ _ => pure p | _ => pure false
+def wildcard (c : Channel) : Nat := match c with | .owner => 1 | _ => 0
+def dispatch (a : HostAct) : IO Unit := match a with | .ack _ => pure () | _ => pure ()
+end Fx
+
+open Lean Elab Command in
+run_cmd do
+  let env ← getEnv
+  let alpha : Std.HashSet Name := ({} : Std.HashSet Name).insert `LungSpec.System.HostAct
+  for (nm, fails) in [("pureRead", false), ("pureWrite", false), ("pureSpawn", false), ("parses", true), ("jsonGet", true), ("decides", true),
+      ("picksAct", true), ("stringToAct", true), ("fieldBranch", true), ("wildcard", true)] do
+    unless (verdict env {} (Name.str `Fx nm) != "") == fails do
+      throwError "closure gate detector: fixture Fx.{nm} should {if fails then "FAIL (decides)" else "pass"}, and does not"
+  unless verdict env {} `Fx.dispatch != "" && verdict env alpha `Fx.dispatch == "" do
+    throwError "closure gate detector: the closed alphabet (HostAct) must fail without the owner's listing and pass with it"
+end Fixtures
 
 /-- The report and the ratchet checks of one run against one baseline file (stdout/stderr and the exit code). -/
 def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 := do
   let arg := argOf args
-  let { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs } := m
+  let { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, .. } := m
   let base ← readLines baseFile
   IO.println "closure gate: definitions reachable from main, by class"
   for c in ["spec", "refined", "handler", "boundary", "toolchain", "UNVERIFIED"] do
@@ -193,9 +368,15 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
     IO.println s!"  {c}: {mass.getD c 0}"
   let (sm, em) := shareOf mass
   let floor? := shareFloor base
+  let dm := m.deciding.foldl (fun a d => a + d.2.2.1) 0
   IO.println "closure gate: DEFINITIONS: executed mass = expression nodes of every definition reachable from Lung.CoreMain, classes spec+refined+handler+boundary+UNVERIFIED (toolchain, C substrate, Python guest excluded); specified share = spec mass / executed mass"
-  IO.println s!"closure gate: spec {sm} | refined {mass.getD "refined" 0} | handler {mass.getD "handler" 0} | boundary {mass.getD "boundary" 0} | unverified {mass.getD "UNVERIFIED" 0} | total {em} | deciding (G2 classifier): n/a until G2 | specified share {pct sm em} (floor {match floor? with | some (s0, t0) => pct s0 t0 | none => "none"})"
+  IO.println s!"closure gate: spec {sm} | refined {mass.getD "refined" 0} | handler {mass.getD "handler" 0} | boundary {mass.getD "boundary" 0} | unverified {mass.getD "UNVERIFIED" 0} | total {em} | deciding {dm} ({m.deciding.size} defs, {pct dm em} of executed) | specified share {pct sm em} (floor {match floor? with | some (s0, t0) => pct s0 t0 | none => "none"})"
   IO.println s!"  specified share = spec mass {sm} / executed mass {em} (spec+refined+handler+boundary+UNVERIFIED; the toolchain's {mass.getD "toolchain" 0} is outside it; with it: {pct sm (em + mass.getD "toolchain" 0)}). Not counted at all: the C substrate and the Python guest."
+  IO.println "closure gate: deciding mass by module (G2 strict C/P/B/K, label-blind; share = of that module's own non-extern mass):"
+  let mut dmods : Std.HashMap String (Nat × Nat) := {}
+  for (_, mo, ms, _) in m.deciding do dmods := dmods.insert mo ((dmods.getD mo (0, 0)).1 + ms, (dmods.getD mo (0, 0)).2 + 1)
+  for (mo, (ms, k)) in dmods.toList.toArray.qsort (fun a b => a.2.1 > b.2.1 || (a.2.1 == b.2.1 && a.1 < b.1)) do
+    IO.println s!"  {mo} {ms} ({k} defs, {pct ms (m.implModMass.getD mo 0)} of {m.implModMass.getD mo 0})"
   IO.println s!"spec definitions reachable from main that no LungSpec theorem statement mentions: {uncovered.size} of {counts.getD "spec" 0} (spec in name only until a theorem constrains them)"
   for n in uncovered.toList.take 8 do IO.println s!"    {n}"
   IO.println "NOT in these counts (executed, outside Lean, unverified): the C substrate (substrate/*.c, bound by the extern declarations above) and the Python guest (impl/Lung/guest.py)."
@@ -205,9 +386,15 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
     for (sz, n) in (bigDefs.qsort (fun a b => a.1 > b.1)).toList.take 40 do IO.println s!"    {sz} {n}"
   IO.println "unverified by module:"
   for (m, k) in mods do IO.println s!"  {m} {k}  (mass {perModuleMass.getD m 0})"
+  -- G2: the debt check (a flagged def not listed, over its ceiling, past its target fails; stale entries are a notice)
+  let today := arg "--today" (← todayStr)
+  let (dfails, dnotes) := debtCheck m.deciding (← readLines (arg "--debt-file" "scripts/closure-deciding-debt.txt")) today
+  IO.println s!"closure gate: deciding glue: {m.deciding.size} defs, {dm} mass ({pct dm em} of executed Lean), {dfails.filter (·.contains "past its debt target") |>.length} past due, {dnotes.length} stale"
+  for n in dnotes do IO.println s!"closure gate: notice: {n}"
+  for f in dfails do IO.eprintln s!"closure gate: deciding: {f}"
   let baseMap : Std.HashMap String Nat := base.foldl (init := {}) fun acc l =>
     match l.splitOn " " with | [m, k] => acc.insert m (k.toNat!) | _ => acc
-  let mut bad := 0
+  let mut bad := dfails.length
   for (m, k) in mods do
     match baseMap.get? m with
     | none => IO.eprintln s!"closure gate: {m} is new unverified code ({k} definitions); the unverified set may only shrink"; bad := bad + 1
@@ -257,6 +444,23 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
     IO.println s!"closure gate: ok ({total} unverified definitions; the baseline may be lowered by running with --write)"
   return if bad == 0 then 0 else 1
 
+/-- `--write-debt [--seed FILE]`: rewrites the debt file, keeping its header. Without `--seed` it can only shrink. -/
+def writeDebt (m : Measure) (args : List String) : IO UInt32 := do
+  let f := argOf args "--debt-file" "scripts/closure-deciding-debt.txt"
+  let raw ← if (← System.FilePath.pathExists f) then IO.FS.readFile f else pure ""
+  let header := raw.splitOn "\n" |>.filter (·.startsWith "#")
+  if header.isEmpty then IO.eprintln s!"closure gate: {f} has no header (it carries the alphabet and the rules): not writing"; return 1
+  let kept := shrinkDebt m.deciding (← readLines f)
+  let seed := argOf args "--seed" ""
+  let out ← if seed == "" then pure (Except.ok kept) else do pure (seedDebt m.deciding kept (← readLines seed))
+  match out with
+  | .error e => IO.eprintln s!"closure gate: --write-debt --seed: {e}"; return 1
+  | .ok ls =>
+    let was := (← readLines f).length
+    IO.FS.writeFile f ("\n".intercalate (header ++ (ls.toArray.qsort (· < ·)).toList) ++ "\n")
+    IO.println s!"closure gate: debt written ({ls.length} entries; was {was})"
+    return 0
+
 /-- The negative self-tests, on synthetic baselines built from the MEASURED handler mass (never the committed one: a stale committed baseline must
 not turn a self-test into a false "cannot fail"), all in this one process. Each prints a reason and fails the run when the gate does not behave. -/
 def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
@@ -265,11 +469,16 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
   let (h, cb) ← IO.FS.createTempFile
   h.flush
   let cbs := cb.toString
+  -- G2: a synthetic debt file that lists every flagged def (far future date), so the ratchet self-tests below never depend on the committed debt
+  let okDebt (dec : Deciding) (date : String) : List String := dec.toList.map fun (n, _, mass, r) => s!"{n} test {date} {mass} {r} synthetic"
+  let (dh, db) ← IO.FS.createTempFile; dh.flush
+  IO.FS.writeFile db ("# alphabet: LungSpec.System.HostAct\n" ++ "\n".intercalate (okDebt m.deciding "2999-12-31") ++ "\n")
+  let dbs := db.toString
   let mut bad := 0
   let synth (a : Nat) (t : Option Nat) : IO Unit :=
     IO.FS.writeFile cb ("\n".intercalate (committed.filter (!·.startsWith "handler_mass") ++ [s!"handler_mass {a}"] ++ (t.map fun x => s!"handler_mass_target {x}").toList) ++ "\n")
   let run (extra : List String) : IO (UInt32 × String) := do
-    let (out, r) ← IO.FS.withIsolatedStreams (report m (["--baseline", cbs] ++ extra) cbs)
+    let (out, r) ← IO.FS.withIsolatedStreams (report m (["--baseline", cbs, "--debt-file", dbs] ++ extra) cbs)
     return (r, out)
   let has (out s : String) : Bool := (out.splitOn s).length > 1
   let mut expect : List (Bool × String) := []
@@ -301,11 +510,11 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
   let withShare (l : List String) : IO Unit :=
     IO.FS.writeFile cb ("\n".intercalate (committed.filter (!·.startsWith "specified_share") ++ l) ++ "\n")
   let runOn (mm : Measure) (extra : List String) : IO (UInt32 × String) := do
-    let (out, r) ← IO.FS.withIsolatedStreams (report mm (["--baseline", cbs] ++ extra) cbs)
+    let (out, r) ← IO.FS.withIsolatedStreams (report mm (["--baseline", cbs, "--debt-file", dbs] ++ extra) cbs)
     return (r, out)
   withShare [s!"specified_share {sm} {em}"]; let (r, o) ← run []
   expect := expect ++ [(r == 0 && has o s!"specified share {pct sm em} (floor {pct sm em})", "the closure gate fails or does not print the share at its own floor")]
-  expect := expect ++ [(has o s!"spec {sm} | " && has o s!"| total {em} | deciding (G2 classifier): n/a until G2 | specified share", "the closure gate prints a bare percentage (the parts and the G2 placeholder are required)")]
+  expect := expect ++ [(has o s!"spec {sm} | " && has o s!"| total {em} | deciding {m.deciding.foldl (fun a d => a + d.2.2.1) 0} (", "the closure gate prints a bare percentage (the parts and the deciding mass are required)")]
   let (r, _) ← runOn { m with mass := (m.mass.insert "spec" (sm - 1)) } []
   expect := expect ++ [(r != 0, "the specified-share ratchet cannot fail on a synthetic fall of the spec mass")]
   withShare [s!"specified_share {sm + 1} {em}"]; let (r, o) ← run []
@@ -331,6 +540,33 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
   expect := expect ++ [(moved, "the relabel self-test moved no mass (vacuous)")]
   for (name, x) in [("handler->UNVERIFIED", mA), ("handler->refined", mB), ("handler->boundary", mC)] do
     expect := expect ++ [(shareOf x.mass == (sm, em), s!"relabeling {name} changed the specified share")]
+  -- G2, the deciding check. Not vacuous: the real closure has deciding definitions; the fixtures (checked at elaboration) prove the detector fails on what decides.
+  let dec := m.deciding
+  let ok := okDebt dec "2999-12-31"
+  let chk (d : List String) (today : String) := debtCheck dec d today
+  expect := expect ++ [(decide (dec.size > 0), "the G2 detector flags nothing on the real closure (vacuous)"),
+                       ((chk ok "2026-01-01").1.isEmpty && (chk ok "2026-01-01").2.isEmpty, "the deciding check fails on a debt file that lists every flagged definition")]
+  expect := expect ++ [((chk (ok.drop 1) "2026-01-01").1.length == 1, "an unlisted deciding definition does not fail"),
+                       ((chk [] "2026-01-01").1.length == dec.size, "an empty debt file does not fail every deciding definition"),
+                       ((chk ok "3000-01-01").1.length == dec.size, "a debt entry past its target date does not fail"),
+                       ((chk ((okDebt (dec.modify 0 fun (n, a, b, c) => (n, a, b - 1, c)) "2999-12-31").take 1 ++ ok.drop 1) "2026-01-01").1.length == 1, "a def above its recorded ceiling does not fail"),
+                       ((chk ["junk"] "2026-01-01").1.length == dec.size + 1, "a malformed debt line does not fail")]
+  let (sf, sn) := chk (ok ++ ["Gone.def test 2999-12-31 5 C stale"]) "2026-01-01"
+  expect := expect ++ [(sf.isEmpty && sn.length == 1, "a stale debt entry is not exactly a notice")]
+  -- --write-debt never adds: a shrink drops the stale and the unflagged, lowers a ceiling to the measure, and an entry removed by hand stays removed
+  let high := dec.toList.map fun (n, _, mass, r) => s!"{n} test 2999-12-31 {mass + 100} {r} synthetic"
+  expect := expect ++ [((shrinkDebt dec (ok.drop 1)).length == dec.size - 1 && shrinkDebt dec (ok ++ ["Gone.def test 2999-12-31 5 C stale"]) == ok && shrinkDebt dec high == ok,
+                       "the debt shrink adds an entry, keeps a stale one or fails to lower a ceiling")]
+  let seedOk := dec.toList.map fun (_, mo, _, _) => s!"{mo} owner 2026-11-18 reason"
+  expect := expect ++ [(match seedDebt dec [] seedOk, seedDebt dec [] [] with | .ok l, .error _ => l.length == dec.size | _, _ => false, "the debt seed adds without a line per module, or misses a def")]
+  -- label-blind: no handler list, or every handler module declared refined, leaves the deciding set exactly as it was
+  expect := expect ++ [(mA.deciding == dec && mB.deciding == dec, "relabeling handler modules (to UNVERIFIED, refined) changed the deciding set")]
+  -- through the real report: an unlisted def and a past-due entry exit non-zero and say so
+  IO.FS.writeFile db ("\n".intercalate (ok.drop 1) ++ "\n"); let (r, o) ← run []
+  expect := expect ++ [(r != 0 && has o "decides and is not in the debt file", "the closure gate passes an unlisted deciding definition")]
+  IO.FS.writeFile db ("\n".intercalate ok ++ "\n"); let (r, _) ← run ["--today", "3000-01-01"]
+  expect := expect ++ [(r != 0, "the closure gate passes a debt entry past its target")]
+  IO.FS.removeFile db
   IO.FS.removeFile cb
   for (ok, msg) in expect do
     unless ok do IO.eprintln s!"tier1: {msg}"; bad := bad + 1
@@ -343,6 +579,7 @@ def main (args : List String) : IO UInt32 := do
   let arg := argOf args
   let env ← importModules #[{ module := `LungSpec }, { module := `Lung }, { module := (arg "--module" "Lung.CoreMain").toName }] {}
   let m ← measureClosure env args
+  if args.contains "--write-debt" then return ← writeDebt m args
   let r ← report m args (arg "--baseline" "scripts/closure-baseline.txt")
   if r != 0 || !args.contains "--selftest" then return r
   selfTests env m
