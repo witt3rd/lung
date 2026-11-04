@@ -37,7 +37,7 @@ A PR that touches the gate-defining set may be landed by the caretaker only if i
 Tier 1 runs the test scripts in parallel (`scripts/run-tests-parallel.sh`) on a 4-core runner with bash 5.2 (Ubuntu); a developer machine has more cores and
 bash 5.3 (Arch). A test that passes alone and fails there is a bug in the test. Reproduce before fixing (a stress step in Tier 1 would be too slow):
 ```
-mise exec -- taskset -c 0-3 scripts/run-tests-parallel.sh $(grep -o '^par scripts/[a-z_]*\.sh' scripts/tier1.sh | cut -d' ' -f2)   # CI's cores and parallelism
+mise exec -- taskset -c 0-3 scripts/run-tests-parallel.sh $(scripts/list-tests.sh)   # CI's cores and parallelism
 for i in $(seq 30); do taskset -c 0-3 bash scripts/test_core_chief.sh || break; done                                                   # one script, 30 times
 ```
 Known causes: a fixed sleep instead of waiting on a readiness signal; a port or temp dir shared between scripts; and `kill $!` of a backgrounded *function*:
