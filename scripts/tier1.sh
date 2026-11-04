@@ -98,8 +98,8 @@ else
   echo "tier1: the fleet depth guard is missing" >&2; exit 1
 fi
 # ... and a chief below the top is refused with the same exact words the spec gives (LungSpec.RoleGuard.refusal; lung-check pins them too)
-depth_out=$(LUNG_ROLE=chief LUNG_DEPTH=1 LUNG_JOURNAL=/tmp/tier1-depth.journal .lake/build/bin/lung-agent "hi" 2>&1 || true)
-grep -qF "a chief cannot run below the top of the fleet (fleet depth >= 1): refusing" <<<"$depth_out" || { echo "tier1: the chief depth guard is missing" >&2; exit 1; }
+chief_rc=0; depth_out=$(LUNG_ROLE=chief LUNG_DEPTH=1 LUNG_JOURNAL=/tmp/tier1-depth.journal .lake/build/bin/lung-agent "hi" 2>&1) || chief_rc=$?
+[ "$chief_rc" -ne 0 ] && grep -qF "a chief cannot run below the top of the fleet (fleet depth >= 1): refusing" <<<"$depth_out" || { echo "tier1: the chief depth guard is missing (exit $chief_rc)" >&2; exit 1; }
 
 # 7. The call breaker: a hard machine-wide ceiling on model calls (a recursive steward once made 585+ paid calls).
 par scripts/test_breaker.sh
