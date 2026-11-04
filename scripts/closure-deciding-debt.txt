@@ -7,8 +7,8 @@
 # The closed interpreter alphabets (owner-confirmed: exactly these two): a `casesOn` on these is dispatch, not a decision (the arms are still scanned).
 # alphabet: LungSpec.System.SEffect LungSpec.System.HostAct
 # Target dates are owner-confirmed (Fleet/Chief 2026-11-18; Interp, CoreMain, Instructions, Roles, Limits, Python, Jnl, Ledger 2026-12-02; untrusted wire decoders 2026-12-16).
-Lung.Breaker.nowMs captain 2026-12-30 119 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Chief.Chief.call captain 2026-11-18 6820 CPBK chief verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Breaker.nowMs captain 2026-12-16 119 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Chief.Chief.call captain 2026-11-18 6820 CPBK drift from rebase on main 256c68d (ceiling 6814 -> 6820): chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.notify captain 2026-11-18 129 B chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.open captain 2026-11-18 1304 P chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.resolutions captain 2026-11-18 1603 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
@@ -16,15 +16,15 @@ Lung.Chief.Chief.settle captain 2026-11-18 1882 CK chief verbs: decision to move
 Lung.Chief.Chief.state captain 2026-11-18 402 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.sync captain 2026-11-18 579 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.stewardCmd captain 2026-11-18 227 PB chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Copilot.Login.ofJson captain 2026-12-30 169 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Copilot.baseOfToken captain 2026-12-30 166 PB tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Copilot.importFromPi captain 2026-12-30 540 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Copilot.load captain 2026-12-30 403 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Copilot.nowMs captain 2026-12-30 119 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Copilot.parseMint captain 2026-12-30 477 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Copilot.validProfile captain 2026-12-30 195 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.CopilotNet.login captain 2026-12-30 2254 PB tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.CopilotNet.mint captain 2026-12-30 348 BK tail module (not in the owner's dated list): decision to move into LungSpec
+Lung.Copilot.Login.ofJson captain 2026-12-16 169 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Copilot.baseOfToken captain 2026-12-16 166 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Copilot.importFromPi captain 2026-12-16 540 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Copilot.load captain 2026-12-16 403 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Copilot.nowMs captain 2026-12-16 119 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Copilot.parseMint captain 2026-12-16 477 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Copilot.validProfile captain 2026-12-16 195 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.CopilotNet.login captain 2026-12-16 2254 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.CopilotNet.mint captain 2026-12-16 348 BK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Fleet.Fleet.call captain 2026-11-18 4641 CPBK steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.Fleet.open captain 2026-11-18 883 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.Fleet.perform captain 2026-11-18 642 C steward verbs: decision to move into LungSpec (HANDOFF item 3)
@@ -34,11 +34,11 @@ Lung.Fleet.Fleet.sync captain 2026-11-18 433 BK steward verbs: decision to move 
 Lung.Fleet.argNat captain 2026-11-18 164 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.argStr captain 2026-11-18 39 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.loadTokens captain 2026-11-18 528 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Inbox.count captain 2026-12-30 501 PB tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.InboxPort.dirBackend captain 2026-12-30 665 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Instances.entries captain 2026-12-30 635 PB tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Instances.envMs captain 2026-12-30 93 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Instances.stop captain 2026-12-30 272 C tail module (not in the owner's dated list): decision to move into LungSpec
+Lung.Inbox.count captain 2026-12-16 501 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.InboxPort.dirBackend captain 2026-12-16 665 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Instances.entries captain 2026-12-02 635 PB instance index: decision to move into LungSpec
+Lung.Instances.envMs captain 2026-12-02 93 P instance index: decision to move into LungSpec
+Lung.Instances.stop captain 2026-12-02 272 C instance index: decision to move into LungSpec
 Lung.Instructions.discoverSkills captain 2026-12-02 1097 BK instruction assembly: decision to move into LungSpec
 Lung.Instructions.orientation captain 2026-12-02 711 PB instruction assembly: decision to move into LungSpec
 Lung.Interp.callModel captain 2026-12-16 4736 CPBK untrusted wire, spec parser planned
@@ -59,8 +59,8 @@ Lung.Llm.chatBody captain 2026-12-16 850 PB untrusted wire, spec parser planned
 Lung.Llm.chatRaw captain 2026-12-16 754 PBK untrusted wire, spec parser planned
 Lung.Llm.handleIndex captain 2026-12-16 295 CK untrusted wire, spec parser planned
 Lung.Llm.parseCache captain 2026-12-16 216 P untrusted wire, spec parser planned
-Lung.Models.resolve captain 2026-12-30 829 CBK tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Models.thisKind captain 2026-12-30 324 BK tail module (not in the owner's dated list): decision to move into LungSpec
+Lung.Models.resolve captain 2026-12-16 829 CBK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Models.thisKind captain 2026-12-16 324 BK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Native.Call.ofJson captain 2026-12-16 187 P untrusted wire, spec parser planned
 Lung.Native.decodeAssistant captain 2026-12-16 424 P untrusted wire, spec parser planned
 Lung.Native.decodeToolResult captain 2026-12-16 335 P untrusted wire, spec parser planned
@@ -70,17 +70,17 @@ Lung.Native.parseReply captain 2026-12-16 994 P untrusted wire, spec parser plan
 Lung.Native.render.collect.loop captain 2026-12-16 531 B untrusted wire, spec parser planned
 Lung.Native.render.go captain 2026-12-16 552 B untrusted wire, spec parser planned
 Lung.Native.servedModel captain 2026-12-16 57 P untrusted wire, spec parser planned
-Lung.Ports.pythonPort captain 2026-12-30 266 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Ports.recallPort captain 2026-12-30 1298 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Ports.schemaName captain 2026-12-30 57 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Ports.verbPorts captain 2026-12-30 280 P tail module (not in the owner's dated list): decision to move into LungSpec
+Lung.Ports.pythonPort captain 2026-12-16 266 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Ports.recallPort captain 2026-12-16 1298 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Ports.schemaName captain 2026-12-16 57 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Ports.verbPorts captain 2026-12-16 280 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Py.Reply.ofJson captain 2026-12-02 136 P python tool: decision to move into LungSpec
 Lung.Py.Sandbox.strike captain 2026-12-02 1954 P python tool: decision to move into LungSpec
 Lung.Py.gitCommonDir captain 2026-12-02 350 PB python tool: decision to move into LungSpec
-Lung.Sign.verify captain 2026-12-30 1266 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Store.excerpt captain 2026-12-30 147 B tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Verifier.observe captain 2026-12-30 289 C tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.classifyError captain 2026-12-30 2038 PBK tail module (not in the owner's dated list): decision to move into LungSpec
+Lung.Sign.verify captain 2026-12-16 1266 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Store.excerpt captain 2026-12-16 147 B no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
+Lung.Verifier.observe captain 2026-12-02 289 C verifier checks: decision to move into LungSpec
+Lung.classifyError captain 2026-12-16 2038 PBK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.discoverWindow captain 2026-12-02 2576 PB limits: decision to move into LungSpec
 Lung.resolveLimits captain 2026-12-02 820 CPK limits: decision to move into LungSpec
 crashAfter captain 2026-12-02 87 P role profiles: decision to move into LungSpec

@@ -144,15 +144,27 @@ def verdict (env : Environment) (al : Std.HashSet Name) (n : Name) : String :=
 /-- `(name, module, mass, rules)` per deciding definition. The debt check, its generator and the share line all read this. -/
 abbrev Deciding := Array (String × String × Nat × String)
 
+/-- The confirmed burn-down windows (owner, 2026-11-04): the LATEST target date a debt entry may carry, by the module of the definition. Fleet/Chief verbs
+2026-11-18; Interp, CoreMain (the root `Lung`), Instructions, Roles, Limits, Python, Jnl, Ledger, Instances, Verifier 2026-12-02; Native/ModelCall/Llm, and any entry whose
+reason starts `untrusted wire` (the untrusted wire decoders), 2026-12-16. A module with no window of its own may not exceed the latest confirmed window, 2026-12-16: no entry
+is ever dated later than a confirmed window (the check below FAILS it). Entries are added only by `--write-debt --seed` from a measured run, with a date inside a window. -/
+def windowOf (m reason : String) : String :=
+  let inMod (ps : List String) := ps.any fun p => m == p || m.startsWith (p ++ ".")
+  if inMod ["Lung.Fleet", "Lung.Chief"] then "2026-11-18"
+  else if inMod ["Lung.Native", "Lung.ModelCall", "Lung.Llm"] || reason.startsWith "untrusted wire" then "2026-12-16"
+  else if inMod ["Lung.Interp", "Lung.CoreMain", "Lung.Instructions", "Lung.Roles", "Lung.Limits", "Lung.Py", "Lung.Jnl", "Lung.Ledger", "Lung.Instances", "Lung.Verifier"] || m == "Lung" then "2026-12-02"
+  else "2026-12-16"
+
 /-- The debt check: failures (a flagged def unlisted, over its ceiling, past its target; a malformed line) and notices (listed, no longer flagged). Pure. -/
 def debtCheck (dec : Deciding) (debt : List String) (today : String) : List String × List String := Id.run do
   let mut fails : List String := []
   let mut notes : List String := []
   let mut listed : Std.HashMap String (String × Nat) := {}
+  let mut why : Std.HashMap String String := {}
   for l in debt do
     match l.splitOn " " with
-    | n :: _ :: d :: c :: _ :: _ => match c.toNat? with
-      | some c => listed := listed.insert n (d, c)
+    | n :: _ :: d :: c :: _ :: rest => match c.toNat? with
+      | some c => listed := listed.insert n (d, c); why := why.insert n (" ".intercalate rest)
       | none => fails := fails ++ [s!"malformed debt line (ceiling is not a number): {l}"]
     | _ => fails := fails ++ [s!"malformed debt line (want 'Def.name owner YYYY-MM-DD ceilingMass rules reason'): {l}"]
   for (n, m, mass, rules) in dec do
@@ -161,6 +173,8 @@ def debtCheck (dec : Deciding) (debt : List String) (today : String) : List Stri
     | some (d, c) =>
       if mass > c then fails := fails ++ [s!"{n} grew to mass {mass}, above its debt ceiling {c}"]
       if today > d then fails := fails ++ [s!"{n} is past its debt target {d} (today {today}; mass {mass})"]
+      let w := windowOf m (why.getD n "")
+      if d > w then fails := fails ++ [s!"{n} has a target date {d} later than its module's ({m}) confirmed window {w}: an entry is dated inside a confirmed window, never later"]
   for (n, _) in listed.toList do
     unless dec.any (·.1 == n) do notes := notes ++ [s!"{n} no longer decides (or is no longer reached): its debt entry is stale: run --write-debt"]
   return (fails, notes)
@@ -470,15 +484,15 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
   h.flush
   let cbs := cb.toString
   -- G2: a synthetic debt file that lists every flagged def (far future date), so the ratchet self-tests below never depend on the committed debt
-  let okDebt (dec : Deciding) (date : String) : List String := dec.toList.map fun (n, _, mass, r) => s!"{n} test {date} {mass} {r} synthetic"
+  let okDebt (dec : Deciding) : List String := dec.toList.map fun (n, mo, mass, r) => s!"{n} test {windowOf mo "synthetic"} {mass} {r} synthetic"
   let (dh, db) ← IO.FS.createTempFile; dh.flush
-  IO.FS.writeFile db ("# alphabet: LungSpec.System.HostAct\n" ++ "\n".intercalate (okDebt m.deciding "2999-12-31") ++ "\n")
+  IO.FS.writeFile db ("# alphabet: LungSpec.System.HostAct\n" ++ "\n".intercalate (okDebt m.deciding) ++ "\n")
   let dbs := db.toString
   let mut bad := 0
   let synth (a : Nat) (t : Option Nat) : IO Unit :=
     IO.FS.writeFile cb ("\n".intercalate (committed.filter (!·.startsWith "handler_mass") ++ [s!"handler_mass {a}"] ++ (t.map fun x => s!"handler_mass_target {x}").toList) ++ "\n")
   let run (extra : List String) : IO (UInt32 × String) := do
-    let (out, r) ← IO.FS.withIsolatedStreams (report m (["--baseline", cbs, "--debt-file", dbs] ++ extra) cbs)
+    let (out, r) ← IO.FS.withIsolatedStreams (report m (["--baseline", cbs, "--debt-file", dbs] ++ extra ++ ["--today", "2026-01-01"]) cbs)
     return (r, out)
   let has (out s : String) : Bool := (out.splitOn s).length > 1
   let mut expect : List (Bool × String) := []
@@ -510,7 +524,7 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
   let withShare (l : List String) : IO Unit :=
     IO.FS.writeFile cb ("\n".intercalate (committed.filter (!·.startsWith "specified_share") ++ l) ++ "\n")
   let runOn (mm : Measure) (extra : List String) : IO (UInt32 × String) := do
-    let (out, r) ← IO.FS.withIsolatedStreams (report mm (["--baseline", cbs, "--debt-file", dbs] ++ extra) cbs)
+    let (out, r) ← IO.FS.withIsolatedStreams (report mm (["--baseline", cbs, "--debt-file", dbs] ++ extra ++ ["--today", "2026-01-01"]) cbs)
     return (r, out)
   withShare [s!"specified_share {sm} {em}"]; let (r, o) ← run []
   expect := expect ++ [(r == 0 && has o s!"specified share {pct sm em} (floor {pct sm em})", "the closure gate fails or does not print the share at its own floor")]
@@ -542,19 +556,27 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
     expect := expect ++ [(shareOf x.mass == (sm, em), s!"relabeling {name} changed the specified share")]
   -- G2, the deciding check. Not vacuous: the real closure has deciding definitions; the fixtures (checked at elaboration) prove the detector fails on what decides.
   let dec := m.deciding
-  let ok := okDebt dec "2999-12-31"
+  let ok := okDebt dec
   let chk (d : List String) (today : String) := debtCheck dec d today
   expect := expect ++ [(decide (dec.size > 0), "the G2 detector flags nothing on the real closure (vacuous)"),
                        ((chk ok "2026-01-01").1.isEmpty && (chk ok "2026-01-01").2.isEmpty, "the deciding check fails on a debt file that lists every flagged definition")]
   expect := expect ++ [((chk (ok.drop 1) "2026-01-01").1.length == 1, "an unlisted deciding definition does not fail"),
                        ((chk [] "2026-01-01").1.length == dec.size, "an empty debt file does not fail every deciding definition"),
                        ((chk ok "3000-01-01").1.length == dec.size, "a debt entry past its target date does not fail"),
-                       ((chk ((okDebt (dec.modify 0 fun (n, a, b, c) => (n, a, b - 1, c)) "2999-12-31").take 1 ++ ok.drop 1) "2026-01-01").1.length == 1, "a def above its recorded ceiling does not fail"),
+                       ((chk ((okDebt (dec.modify 0 fun (n, a, b, c) => (n, a, b - 1, c))).take 1 ++ ok.drop 1) "2026-01-01").1.length == 1, "a def above its recorded ceiling does not fail"),
                        ((chk ["junk"] "2026-01-01").1.length == dec.size + 1, "a malformed debt line does not fail")]
+  -- the burn-down windows: a target date later than the module's confirmed window FAILS (entries are dated inside a window, never later)
+  let late := (ok.take 1).map (fun l => match l.splitOn " " with | n :: o :: _ :: rest => " ".intercalate (n :: o :: "2999-12-31" :: rest) | _ => l) ++ ok.drop 1
+  let one (mo d why : String) : List String := (debtCheck #[("X.f", mo, 5, "C")] [s!"X.f test {d} 5 C {why}"] "2026-01-01").1
+  expect := expect ++ [((chk late "2026-01-01").1.length == 1 && ((chk late "2026-01-01").1.head?.getD "").contains "confirmed window", "a debt entry dated later than its module's confirmed window does not fail"),
+                       ((one "Lung.Fleet" "2026-11-18" "r").isEmpty && (one "Lung.Fleet" "2026-11-19" "r").length == 1, "the Fleet/Chief window (2026-11-18) is not enforced exactly"),
+                       ((one "Lung.Instances" "2026-12-02" "r").isEmpty && (one "Lung.Instances" "2026-12-03" "r").length == 1 && (one "Lung.Verifier" "2026-12-30" "r").length == 1, "the Instances/Verifier window (2026-12-02) is not enforced exactly"),
+                       ((one "Lung.Interp" "2026-12-16" "untrusted wire, spec parser planned").isEmpty && (one "Lung.Interp" "2026-12-16" "r").length == 1, "the untrusted-wire window (2026-12-16) is not exactly for wire entries"),
+                       ((one "Lung.Native" "2026-12-16" "r").isEmpty && (one "Lung.Native" "2026-12-17" "r").length == 1 && (one "Lung.Sign" "2026-12-30" "r").length == 1, "the Native window / the latest-window cap is not enforced")]
   let (sf, sn) := chk (ok ++ ["Gone.def test 2999-12-31 5 C stale"]) "2026-01-01"
   expect := expect ++ [(sf.isEmpty && sn.length == 1, "a stale debt entry is not exactly a notice")]
   -- --write-debt never adds: a shrink drops the stale and the unflagged, lowers a ceiling to the measure, and an entry removed by hand stays removed
-  let high := dec.toList.map fun (n, _, mass, r) => s!"{n} test 2999-12-31 {mass + 100} {r} synthetic"
+  let high := dec.toList.map fun (n, mo, mass, r) => s!"{n} test {windowOf mo "synthetic"} {mass + 100} {r} synthetic"
   expect := expect ++ [((shrinkDebt dec (ok.drop 1)).length == dec.size - 1 && shrinkDebt dec (ok ++ ["Gone.def test 2999-12-31 5 C stale"]) == ok && shrinkDebt dec high == ok,
                        "the debt shrink adds an entry, keeps a stale one or fails to lower a ceiling")]
   let seedOk := dec.toList.map fun (_, mo, _, _) => s!"{mo} owner 2026-11-18 reason"
