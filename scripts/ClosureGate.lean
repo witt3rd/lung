@@ -45,12 +45,24 @@ def classify (env : Environment) (n : Name) : String :=
     else if r == `Lung then "impl"
     else "toolchain"
 
-def isAux (env : Environment) (n : Name) : Bool :=
-  isAuxRecursor env n || isNoConfusion env n || (Meta.isMatcherCore env n) ||
-  (match env.find? n with
-   | some (.ctorInfo _) | some (.recInfo _) | some (.inductInfo _) | some (.quotInfo _) | some (.thmInfo _) | some (.axiomInfo _) => true
-   | _ => false) ||
-  (n.isInternal && !(n.toString.endsWith "._unsafe_rec")) || (env.getProjectionFnInfo? n).isSome
+-- BEGIN GATE-AUX (identical in scripts/ClosureGate.lean and scripts/LedgerGate.lean: scripts/test_ledger_reach.sh diffs the two blocks)
+/-- The CLOSED set of definition kinds the gates do not count, by name (F2: a gate that hid every name with an underscore component hid every
+`private def` and every lambda-lift, so a definition could leave the count by being renamed). Nothing else is skipped: after the `private` prefix is
+stripped, `_f` lambda-lifts, `_sparseCasesOn_N` and `._unsafe_rec` bodies are definitions that decide, so they count. -/
+def auxKind (env : Environment) (n : Name) : Option String :=
+  if isAuxRecursor env n then some "auxRecursor"
+  else if isNoConfusion env n then some "noConfusion"
+  else if Meta.isMatcherCore env n then some "matcher"
+  else if (env.getProjectionFnInfo? n).isSome then some "projection"
+  else match env.find? n with
+   | some (.ctorInfo _) => some "constructor" | some (.recInfo _) => some "recursor" | some (.inductInfo _) => some "inductive"
+   | some (.quotInfo _) => some "quot" | some (.thmInfo _) => some "theorem" | some (.axiomInfo _) => some "axiom"
+   | _ => match (privateToUserName? n).getD n with
+     | .str _ s => if s == "_sunfold" || s == "_unfold" || s == "_boxed" || s.startsWith "_cstage" || s.startsWith "_proof_" then some "compiler-aux" else none
+     | _ => none
+
+def isAux (env : Environment) (n : Name) : Bool := (auxKind env n).isSome
+-- END GATE-AUX
 
 partial def walk (env : Environment) (todo : List Name) (seen : NameSet) : NameSet :=
   match todo with
@@ -101,6 +113,12 @@ structure Measure where
   handlerMods : Std.HashMap String Nat
   uncovered : Array Name
   bigDefs : Array (Nat × Name)
+  /-- reached definitions of ours that the closed aux set skipped, by kind (printed: the conservation check) -/
+  skipped : Std.HashMap String Nat := {}
+  /-- every reached definition of ours (`Lung`/`LungSpec` and unclassified local ones), before the aux filter -/
+  oursReached : Nat := 0
+  /-- reached constants of ours carrying an `extern` attribute, read from the attribute table (not from the class): must equal the `boundary` count -/
+  externReached : Nat := 0
 
 def measureClosure (env : Environment) (args : List String) : IO Measure := do
   let arg := argOf args
@@ -132,7 +150,7 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
       if real then handlerList := m :: handlerList else IO.eprintln s!"closure gate: handler {m} is not exempt (its suite '{suite}' is missing, not run by Tier 1, or incomplete)"
     | _ => pure ()
   let handlers : List String := handlerList
-  let reach := walk env [`main] {}
+  let reach := walk env [(argOf args "--entry" "main").toName] {}
   -- Which constants do the statements of LungSpec theorems mention? A spec definition that no theorem mentions is "spec" in name only.
   let mut mentioned : NameSet := {}
   for (n, ci) in env.constants.map₁.toList do
@@ -147,10 +165,17 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
   let mut perModule : Std.HashMap String Nat := {}
   let mut perModuleMass : Std.HashMap String Nat := {}
   let mut handlerMods : Std.HashMap String Nat := {}
+  let mut skipped : Std.HashMap String Nat := {}
+  let mut oursReached := 0
+  let mut externReached := 0
   for n in reach.toList do
-    if isAux env n then continue
     let some ci := env.find? n | continue
+    if classify env n != "toolchain" && isExtern env n then externReached := externReached + 1
     if !(match ci with | .defnInfo _ | .opaqueInfo _ => true | _ => false) then continue
+    if classify env n != "toolchain" then oursReached := oursReached + 1
+    if let some k := auxKind env n then
+      if classify env n != "toolchain" then skipped := skipped.insert k (skipped.getD k 0 + 1)
+      continue
     let cls :=
       match classify env n with
       | "spec" => "spec"
@@ -177,12 +202,12 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
       perModule := perModule.insert m (perModule.getD m 0 + 1)
       perModuleMass := perModuleMass.insert m (perModuleMass.getD m 0 + size)
       bigDefs := bigDefs.push (size, n)
-  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs }
+  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, skipped, oursReached, externReached }
 
 /-- The report and the ratchet checks of one run against one baseline file (stdout/stderr and the exit code). -/
 def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 := do
   let arg := argOf args
-  let { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs } := m
+  let { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, skipped, oursReached, externReached } := m
   let base ← readLines baseFile
   IO.println "closure gate: definitions reachable from main, by class"
   for c in ["spec", "refined", "handler", "boundary", "toolchain", "UNVERIFIED"] do
@@ -208,6 +233,12 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
   let baseMap : Std.HashMap String Nat := base.foldl (init := {}) fun acc l =>
     match l.splitOn " " with | [m, k] => acc.insert m (k.toNat!) | _ => acc
   let mut bad := 0
+  -- F2 (count what is hidden): every reached definition of ours is a class or a printed, closed-set aux kind; the externs read off the attribute table are the boundary
+  let ours := ["spec", "refined", "handler", "boundary", "UNVERIFIED"].foldl (fun a c => a + counts.getD c 0) 0
+  let skippedN := skipped.toList.foldl (fun a (_, k) => a + k) 0
+  IO.println s!"closure gate: skipped aux (reached definitions of ours not counted, closed set): {String.intercalate ", " ((skipped.toList.toArray.qsort (fun a b => a.1 < b.1)).toList.map fun (k, v) => s!"{k} {v}")}: counted {ours} + skipped {skippedN} = reached {oursReached}"
+  if ours + skippedN != oursReached then IO.eprintln s!"closure gate: conservation: counted {ours} + skipped aux {skippedN} != reached definitions of ours {oursReached} (a definition left the count)"; bad := bad + 1
+  if externReached != counts.getD "boundary" 0 then IO.eprintln s!"closure gate: boundary: {externReached} extern constants of ours are reachable (attribute table) but the boundary count is {counts.getD "boundary" 0} (an extern is hidden or mislabeled)"; bad := bad + 1
   for (m, k) in mods do
     match baseMap.get? m with
     | none => IO.eprintln s!"closure gate: {m} is new unverified code ({k} definitions); the unverified set may only shrink"; bad := bad + 1
@@ -272,6 +303,9 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
     let (out, r) ← IO.FS.withIsolatedStreams (report m (["--baseline", cbs] ++ extra) cbs)
     return (r, out)
   let has (out s : String) : Bool := (out.splitOn s).length > 1
+  let run' (mm : Measure) : IO (UInt32 × String) := do
+    let (out, r) ← IO.FS.withIsolatedStreams (report mm ["--baseline", cbs] cbs)
+    return (r, out)
   let mut expect : List (Bool × String) := []
   -- the gate can fail: against an empty baseline every module is new unverified code (docs/studies/check-failure-modes.md, test 2)
   let (_, r) ← IO.FS.withIsolatedStreams (report m [] "/nonexistent")
@@ -331,6 +365,29 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
   expect := expect ++ [(moved, "the relabel self-test moved no mass (vacuous)")]
   for (name, x) in [("handler->UNVERIFIED", mA), ("handler->refined", mB), ("handler->boundary", mC)] do
     expect := expect ++ [(shareOf x.mass == (sm, em), s!"relabeling {name} changed the specified share")]
+  -- F2: the conservation and boundary checks can fail (a definition that left the count; an extern the class did not make a boundary item)
+  let (r, _) ← run' { m with oursReached := m.oursReached + 1 }
+  expect := expect ++ [(r != 0, "the conservation check cannot fail (a reached definition that is neither counted nor skipped aux)")]
+  let (r, _) ← run' { m with externReached := m.externReached + 1 }
+  expect := expect ++ [(r != 0, "the boundary self-check cannot fail (a reached extern that is not in the boundary count)")]
+  -- F2 fixture: definitions the old rule hid (any underscore name component) must be counted. Synthetic constants are added to the environment and
+  -- walked from a fixture root: a private deciding def, a `_f` lambda-lift and a `_sparseCasesOn_1` must count; `_sunfold` and `_cstage1` (closed aux set) must not.
+  let nat := mkConst `Nat
+  let two := mkApp2 (mkConst `Nat.add) (mkRawNatLit 1) (mkRawNatLit 2)
+  let fx : List Name := [(Name.mkNum `_private.Lung.Fixture 0).str "hidden", `Fixture.lam._f, `Fixture.cases._sparseCasesOn_1, `Fixture.fn._sunfold, `Fixture.fn._cstage1]
+  let mut env' := env
+  let mut fixOk := true
+  for n in fx do
+    match Environment.addDeclCore env' 0 0 (.defnDecl { name := n, levelParams := [], type := nat, value := two, hints := .abbrev, safety := .safe }) none with
+    | Except.ok e => env' := e
+    | Except.error _ => fixOk := false
+  let body := fx.foldl (fun acc n => mkApp2 (mkConst `Nat.add) acc (mkConst n)) two
+  match Environment.addDeclCore env' 0 0 (.defnDecl { name := `Fixture.root, levelParams := [], type := nat, value := body, hints := .abbrev, safety := .safe }) none with
+  | Except.ok e => env' := e
+  | Except.error _ => fixOk := false
+  let mf ← measureClosure env' ["--entry", "Fixture.root"]
+  expect := expect ++ [(fixOk && fx.all (·.isInternal) && mf.counts.getD "UNVERIFIED" 0 == 4 && mf.skipped.getD "compiler-aux" 0 == 2 && mf.mass.getD "UNVERIFIED" 0 > 4 * 3,
+    "the hidden-definition fixture is not counted: a private def, a lambda-lift and a sparseCasesOn must count (4 with the root), `_sunfold` and `_cstage1` must be the only skipped aux")]
   IO.FS.removeFile cb
   for (ok, msg) in expect do
     unless ok do IO.eprintln s!"tier1: {msg}"; bad := bad + 1

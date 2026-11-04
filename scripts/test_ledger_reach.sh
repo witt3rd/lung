@@ -42,6 +42,14 @@ mine=$(printf '%s\n' "$out" | sed -n 's/^ledger: reach: \([0-9]*\) spec definiti
 theirs=$(lake env lean --run scripts/ClosureGate.lean | sed -n 's/^  spec: //p' | sed -n 1p)
 [ -n "$mine" ] && [ "$mine" = "$theirs" ] || fail "reach differs: ledger gate '$mine', closure gate '$theirs'"
 
+# 6b. F2: the aux filter (the closed set of kinds the gates do not count) is one text in both gates, so they cannot disagree on what is hidden;
+# the block must be non-empty, must not hide by underscore alone, and a perturbed copy must be detected
+blk() { sed -n '/^-- BEGIN GATE-AUX/,/^-- END GATE-AUX/p' "$1"; }
+[ "$(blk scripts/ClosureGate.lean | wc -l)" -gt 10 ] || fail "ClosureGate.lean has no GATE-AUX block"
+[ "$(blk scripts/ClosureGate.lean)" = "$(blk scripts/LedgerGate.lean)" ] || fail "the GATE-AUX block differs between ClosureGate.lean and LedgerGate.lean"
+[ "$(blk scripts/ClosureGate.lean | grep -c 'isInternal' || true)" = 0 ] || fail "the aux filter hides by an internal (underscore) name component again"
+[ "$(blk scripts/ClosureGate.lean | sed 's/_sunfold/_x/')" != "$(blk scripts/LedgerGate.lean)" ] || fail "the aux-agreement check cannot fail"
+
 # 7. a bridge that does not mention what it bridges is refused (the gate can fail here)
 bb=$(mktemp); trap 'rm -f "$bb"' EXIT
 printf 'LungSpec.System.turnCore LungSpec.mask_clean LungSpec.System.hostTurn\n' > "$bb"
