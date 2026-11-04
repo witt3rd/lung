@@ -59,9 +59,12 @@ Doppler (the chef-dev token) reads `dev_work`, and lung is witt3rd's work. No GP
 
 **What chef lacks, and what to know before provisioning**
 - No clone of lung, no `~/.lung/`, and no Lean toolchain on `PATH`: `lake` and `lean` are not installed; the pinned toolchain comes through mise from the clone.
-- **`gh` has no rights on witt3rd/lung.** It is logged in as `dothompson_jforg` (the work account, keyring), which cannot reach `witt3rd/lung`. lung's delivery
-  (`scripts/deliver-pr`) and the landed check (`close_ask` runs `gh pr view`) need a `gh` identity with access to `witt3rd/lung` on chef. **That credential needs
-  the owner**; nobody else provides or invents one. Until it exists the queue stays OFF (`gh auth status` shows the account; `gh repo view witt3rd/lung` must succeed).
+- **`gh` has two logins; the active one is the wrong one for lung.** `gh auth status` on chef lists `dothompson_jforg` (the work account, **active**) and `witt3rd`
+  (inactive). House rule: never `gh auth switch`, never change the active account; the tick takes the witt3rd token **per command**:
+  `GH_TOKEN=$(gh auth token -u witt3rd)`. `scripts/deliver-pr`, the landed check in `close_ask` (`gh pr view`) and the ledger's `gh api` all call plain `gh` and
+  inherit the environment (the members' spawner sets and removes only named variables, it does not clear the rest), so one `GH_TOKEN` on the tick covers them;
+  no account name is hard-coded anywhere. `git push` in `deliver-pr` goes over ssh, not through `GH_TOKEN`: check that chef's ssh identity for `github.com` is witt3rd's
+  (`ssh -T git@github.com` greets `witt3rd`) before the first delivery.
 - chef's user systemd is **degraded** (two failed transient `run-*.scope` units from other work). Check `systemctl --user --failed` before installing the unit and
   make sure nothing relevant to `lung-chief` is in it.
 - `/home` is 88% full (116 GB free). The tick's footprint is small (the clone plus its `.lake` build, ~GBs; journals and logs under `~/.lung/`); keep an eye on it.
@@ -74,9 +77,10 @@ Doppler (the chef-dev token) reads `dev_work`, and lung is witt3rd's work. No GP
    Also write `~/.lung/bin/tier1-clean` as described under the timer.
 4. Make the directories: `mkdir -p ~/.lung/chief/lung/journals` (`LUNG_HOME=~/.lung`, `LUNG_CHIEF_DIR=~/.lung/chief/lung`, `LUNG_TASK_JOURNALS=~/.lung/chief/lung/journals`) and the ledger directory.
 5. Give the model login: one `lung-agent auth import-pi`, which puts the Copilot login in `$LUNG_HOME/oauth` (see the timer notes).
-6. `gh auth status` shows an identity that can reach `witt3rd/lung` (the owner's credential, above); `gh repo view witt3rd/lung` succeeds as the user the unit runs as.
-7. Environment: the user unit wraps the tick in Doppler, `ExecStart=/usr/bin/doppler run -p fleet -c dev_work -- scripts/chief-run`, with the `Environment=` lines of the
-   timer spec below; secrets live in Doppler only, never in the unit.
+6. `GH_TOKEN=$(gh auth token -u witt3rd) gh repo view witt3rd/lung` succeeds as the user the unit runs as (and `gh auth status` still shows `dothompson_jforg` active: do not switch it).
+7. Environment: the user unit's `ExecStart` takes the witt3rd token and wraps the tick in Doppler (systemd needs `$$` for a literal `$`):
+   `ExecStart=/usr/bin/bash -c 'GH_TOKEN=$$(gh auth token -u witt3rd) exec doppler run -p fleet -c dev_work -- %h/src/witt3rd/lung/scripts/chief-run'`, with the
+   `Environment=` lines of the timer spec below; secrets live in Doppler and the gh keyring only, never in the unit.
 8. `touch ~/.lung/queue.off` **before** the unit is installed or enabled, so the first ticks do nothing; remove it (and enable the timer) only when the owner says.
 
 **Where things live on chef:** the tick's status line `~/.lung/chief/lung/status` (rewritten every tick, idle and off included), the outcome log `~/.lung/chief/lung/runs.log`
@@ -106,7 +110,7 @@ Environment=LUNG_PROVIDER=github-copilot LUNG_MODEL=claude-sonnet-5.5 LUNG_MODEL
 Environment=LUNG_MAX_ITEMS=2 LUNG_MAX_TASKS=3 LUNG_CALLS_PER_HOUR=120 LUNG_BUDGET=400000 CHIEF_RUN_TIMEOUT=1800 LUNG_PR_WRITE=1
 Environment=LUNG_GATE_TIER1="bash %h/.lung/bin/tier1-clean" LUNG_TASK_BIN=%h/.lung/bin/lung-agent LUNG_TASK_JOURNALS=%h/.lung/chief/lung/journals
 ExecStartPre=/usr/bin/git -C %h/src/witt3rd/lung pull --ff-only -q origin main   # scripts/chief-run and the gates come from main
-ExecStart=/usr/bin/doppler run -p fleet -c dev_work -- scripts/chief-run
+ExecStart=/usr/bin/bash -c 'GH_TOKEN=$$(gh auth token -u witt3rd) exec doppler run -p fleet -c dev_work -- %h/src/witt3rd/lung/scripts/chief-run'   # witt3rd's gh token per command, never `gh auth switch`
 TimeoutStartSec=1900                               # the run's own timeout is 1800 s
 Nice=10
 
