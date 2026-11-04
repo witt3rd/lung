@@ -3,7 +3,7 @@
 # --match-head-commit names the pushed head), with a stand-in Tier 1 ("fails when BAD exists") and a stand-in regenerator (rewrites base.txt from the
 # measured m1/m2, exit 3 when a measure is above its recorded baseline):
 #  two PRs that both rewrite the same baseline lines land one after the other with ZERO manual steps; a worsening baseline stops; a code conflict
-#  stops and names the file; a failing Tier 1 stops; a second concurrent lander waits on the mutex; nothing but a merge ever moves main.
+#  stops and names the file; a failing Tier 1 stops; land-time checks stop a bad title, no Task-ID, "Agent-Run: none recorded", >150 production lines without Diff-Budget (a waiver or generated/docs lines pass; trailers reach the squash message); a second concurrent lander waits on the mutex; nothing but a merge ever moves main.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
@@ -28,15 +28,16 @@ case "$1 $2" in
      *headRefOid*) if [ "$(cat $T/neversync 2>/dev/null)" = "$3" ]; then echo stale0000000000000000000000000000000000000
        elif [ "$(cat $T/stale_n 2>/dev/null || echo 0)" -gt 0 ]; then echo $(( $(cat $T/stale_n) - 1 )) > $T/stale_n; echo stale0000000000000000000000000000000000000
        else g rev-parse "refs/heads/$(branch_of "$3")"; fi;;
-     *"--json body"*) echo "the original body";;
-     *) row=$(awk -v a="$3" '$1==a||$2==a' $T/prs | sed -n 1p); [ -n "$row" ] || exit 1; set -- $row; printf '%s\t%s\tmain\tOPEN\t%s\n' "$1" "$2" "$(cat $T/title.$1 2>/dev/null || echo "feat: x")";; esac;;
+     *"--json title"*) f=$T/title.$3; [ -e "$f" ] && cat "$f" || echo "feat(test): pr $3";;
+     *"--json body"*) f=$T/body.$3; [ -e "$f" ] && cat "$f" || printf 'Task-ID: t%s\nAgent-Run: journal-%s\n' "$3" "$3";;
+     *) row=$(awk -v a="$3" '$1==a||$2==a' $T/prs | sed -n 1p); [ -n "$row" ] || exit 1; set -- $row; printf '%s\t%s\tmain\tOPEN\t%s\n' "$1" "$2" "$(cat $T/title.$1 2>/dev/null || echo "feat(test): pr $1")";; esac;;
   "pr close") echo "$3" >> $T/closed;;
   "pr create") [ ! -e $T/nocreate ] || { echo "gh: create refused" >&2; exit 1; }
      head=; for a in "$@"; do [ "$prev" = --head ] && head=$a; prev=$a; done
      n=$(( 100 + $(grep -c . $T/created 2>/dev/null || echo 0) )); echo "$n" >> $T/created; echo "$n $head" >> $T/prs; echo "https://github.com/x/y/pull/$n";;
   "run list") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; cat $T/run 2>/dev/null || true;;   # main's latest COMPLETED push run: id<TAB>sha<TAB>title (the call must say --status completed)
   "run view") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; case "$*" in *--log-failed*) cat $T/faillog 2>/dev/null || true;; *) cat $T/jobs 2>/dev/null || true;; esac;;   # its jobs (--log-failed: the failed log): name<TAB>conclusion (empty: not finished)
-  "pr merge") sha=; for a in "$@"; do [ "$prev" = --match-head-commit ] && sha=$a; prev=$a; done
+  "pr merge") sha=; for a in "$@"; do [ "$prev" = --match-head-commit ] && sha=$a; [ "$prev" = --subject ] && printf '%s' "$a" > $T/merge.$3.subject; [ "$prev" = --body ] && printf '%s' "$a" > $T/merge.$3.body; prev=$a; done
      head=$(g rev-parse "refs/heads/$(branch_of "$3")")
      stale "$3" && { echo "Head branch was modified (the PR still shows its old head)" >&2; exit 1; }
      [ "$head" = "$sha" ] || { echo "head moved" >&2; exit 1; }; g merge-base --is-ancestor main "$sha" || { echo "not up to date" >&2; exit 1; }; g update-ref refs/heads/main "$sha";;
@@ -46,7 +47,7 @@ chmod +x "$T/gh"
 export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding (G2 classifier): n/a until G2 | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh"
 commit() { git add -A; git commit -qm "$1"; }
 printf '10\n' > m1; printf '10\n' > m2; printf '10\n' > m3; printf 'm1 10\nm2 10\nm3 10\n' > base.txt; printf 'line1\nline2\nline3\n' > code.txt
-printf '# generated\nbase.txt\n' > scripts_generated.txt; mkdir -p scripts; mv scripts_generated.txt scripts/generated-paths.txt; printf 'handler_mass 9\nhandler_mass_target 5\n' > scripts/closure-baseline.txt
+printf '# generated\nbase.txt\nimpl/gen.txt\n' > scripts_generated.txt; mkdir -p scripts; mv scripts_generated.txt scripts/generated-paths.txt; printf 'handler_mass 9\nhandler_mass_target 5\n' > scripts/closure-baseline.txt
 commit base; git push -q origin HEAD:main; base0=$(git rev-parse HEAD)
 branch() { git checkout -q -b "$1" origin/main; }
 push() { git push -q origin "$1"; git checkout -q main 2>/dev/null || git checkout -q --detach origin/main; }
@@ -66,6 +67,18 @@ branch l; echo l > l.txt; commit l; push l
 branch m; echo m > m.txt; commit m; push m
 branch n; echo n > n.txt; commit n; push n
 printf '1 a\n2 b\n3 c\n4 d\n5 e\n6 f\n7 g\n8 h\n9 i\n10 j\n11 k\n12 l\n13 m\n14 n\n' > "$T/prs"; echo "fix(ci): repair main" > "$T/title.11"; echo "revert: tier2 fails on abc (feat: bad)" > "$T/title.14"
+# land-time checks (squash message and the 150-line budget): ck1 bad title; ck2 no Task-ID; ck3 "Agent-Run: none recorded"; ck4 160 production lines, no waiver; ck5 the same with a
+# Diff-Budget trailer (trailers must reach the squash message); ck6 200 lines in a generated file under impl/ and 160 under docs/ (neither counts)
+seqf() { seq 1 "$1" | sed "s/^/$2/"; }
+branch ck1; echo o > o.txt; commit ck1; push ck1
+branch ck2; echo p > p.txt; commit ck2; push ck2
+branch ck3; echo q > q.txt; commit ck3; push ck3
+branch ck4; mkdir -p impl; seqf 160 r > impl/ck4.lean; commit ck4; push ck4
+branch ck5; mkdir -p impl; seqf 160 s > impl/ck5.lean; commit ck5; push ck5
+branch ck6; mkdir -p impl; seqf 200 t > impl/gen.txt; seqf 160 t > docs.md; commit ck6; push ck6
+printf '30 ck1\n31 ck2\n32 ck3\n33 ck4\n34 ck5\n35 ck6\n' >> "$T/prs"
+printf 'update stuff\n' > "$T/title.30"; printf 'Agent-Run: j\n' > "$T/body.31"; printf 'Task-ID: t32\nAgent-Run: none recorded\n' > "$T/body.32"
+printf 'Task-ID: t34\nAgent-Run: journal-34\nDiff-Budget: split into l1 and l2 next; one parser, 160 lines of table\nFeature-Flag: LUNG_X\n' > "$T/body.34"
 # main moves under d: a code conflict that is not generated
 git checkout -q -b mv origin/main; sed -i 2s/line2/theirs/ code.txt; commit mv; git push -q origin mv:main; git checkout -q --detach origin/main; git push -q origin :mv 2>/dev/null || true
 run() { "$land" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
@@ -89,6 +102,15 @@ run 4; [ "$rc" = 11 ] && [ "$(jf result)" = conflict ] && grep -q "not generated
 [ -z "$(git -C "$T/work/.git/lung-land/wt" status --porcelain)" ] || fail "the lander worktree is left dirty"
 # g fails Tier 1: stops, nothing merged
 run 7; [ "$rc" = 13 ] && [ "$(jf result)" = tier1 ] && grep -q "Tier 1 fails" "$T/out" && [ "$(main)" = "$m0" ] || fail "a failing Tier 1 was not stopped: $(cat "$T/out")"
+# land-time checks: each stops with its own message, main untouched, nothing merged
+m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls")
+for c in "30 Conventional" "31 Task-ID" "32 none recorded" "33 150"; do run ${c%% *}; [ "$rc" = 1 ] && grep -q "${c#* }" "$T/out" && [ "$(main)" = "$m0" ] || fail "land-time check '$c' did not stop: $(cat "$T/out")"; done
+grep -q "160 production lines" "$T/out" || fail "the budget check did not print the number: $(cat "$T/out")"
+[ "$(grep -c 'pr merge' "$T/gh.calls")" = "$n" ] || fail "a land-time check failed but a merge was attempted"
+run 34; [ "$rc" = 0 ] || fail "s (over budget WITH a Diff-Budget waiver) did not land: $(cat "$T/out")"
+grep -q "160 production lines" "$T/out" && [ "$(cat "$T/merge.34.subject")" = "feat(test): pr 34 (#34)" ] || fail "s: no budget line or wrong squash subject: $(cat "$T/out")"
+for k in "Task-ID: t34" "Agent-Run: journal-34" "Diff-Budget: split into l1" "Feature-Flag: LUNG_X"; do grep -qF "$k" "$T/merge.34.body" || fail "s: trailer '$k' not carried into the squash message: $(cat "$T/merge.34.body")"; done
+run 35; [ "$rc" = 0 ] || fail "t (generated and docs lines only) was held to the budget: $(cat "$T/out")"
 # a second concurrent lander waits on the mutex: the two Tier 1 runs never overlap, both land
 # (the first Tier 1 holds until released, so the second lander meets the mutex held: no clock decides who is first or who waits)
 rm -f "$T/ser.log" "$T/release"; export TIER1_CMD="echo s >> $T/ser.log; for _ in \$(seq 1200); do [ -e $T/release ] && break; sleep 0.05; done; echo e >> $T/ser.log"
