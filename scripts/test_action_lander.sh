@@ -210,7 +210,7 @@ approve 10 0000000000000000000000000000000000000000; run pr 10; expect_stop "app
 mkpr 10 specpr "feat: specpr" 2026-01-01T10:00:00Z; approve 10 "" MEMBER; run pr 10; expect_stop "approval by a non-owner" 0 "waits for an APPROVED review" "$n0"
 mkpr 10 specpr "feat: specpr" 2026-01-01T10:00:00Z; approve 10; run pr 10; [ "$rc" = 0 ] && [ "$(lands)" = $((n0 + 1)) ] && grep -q "owner-approved on this head" "$T/out" || fail "an owner-approved spec change was not landed: $(cat "$T/out")"
 br gworse; sed -i -E 's/^handler_mass [0-9]+/handler_mass 999999999/' scripts/closure-baseline.txt; fin gworse -m "feat: gworse"
-br gbetter; sed -i -E 's/^mass 2602/mass 2601/' scripts/closure-baseline.txt; fin gbetter -m "feat: gbetter"
+br gbetter; sed -i -E 's/^mass 2768/mass 2767/' scripts/closure-baseline.txt; fin gbetter -m "feat: gbetter"
 git fetch -q origin; mkpr 11 gworse "feat: gworse" 2026-01-01T10:00:00Z; n0=$(lands); run pr 11
 expect_stop "a gate that worsens" 1 "the gate-file diff is not purely improving" "$n0"; ! haslabel 11 || fail "a worsening gate PR kept ready"
 printf '#!/bin/sh\nexit 1\n' > "$T/rs-fail"; printf '#!/bin/sh\nexit 0\n' > "$T/rs-ok"; chmod +x "$T/rs-fail" "$T/rs-ok"
