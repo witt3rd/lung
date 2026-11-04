@@ -59,6 +59,8 @@ def ledger : List Obligation := [
   -- 5 verbs and attachment
   O "fleet-verbs" (.open_ "verbs are tools in the registry (0007 step 2)"),
   O "a-steer-is-an-inbox-item" (.proved [``pending_kept, ``steer_buffers, ``followup_buffers, ``intake_complete, ``intake_idempotent, ``hostStep_fresh_first]),
+  O "cli-grammar-round-trips" (.proved [``LungSpec.Cli.parse_render, ``LungSpec.Cli.usage_exit]),
+  O "grant-never-mints-an-unparsed-act" (.proved [``LungSpec.Cli.parse_grant_sound, ``LungSpec.Cli.grant_acts_privileged, ``LungSpec.Cli.actOfName_ne_ordinary]),
   O "system.steer-exactly-once" (.proved [``intake_idempotent, ``intake_fresh, ``intake_nodup, ``intake_complete, ``intake_sublist]),
   O "read-and-list-never-write" (.proved [``LungSpec.Steward.verb_list_pure, ``LungSpec.Steward.verb_read_pure, ``LungSpec.Chief.verb_list_pure, ``LungSpec.Chief.verb_read_pure]),
   O "a-read-only-role-watches-the-fleet" (.partly [``Steward.verb_list_pure] "`lung-agent ls` (instances and their state from the OS lock) and `watch` (a journal read without the writer's lock) never write; a handler with a recorded suite and a test, not a theorem; no event stream or read-only role profile yet"),

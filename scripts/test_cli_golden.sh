@@ -9,6 +9,9 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 scripts/cli_golden.sh > "$T/now.txt"
 if [ "${1:-}" = "--write" ]; then cp "$T/now.txt" "$G"; echo "cli golden: written $G"; exit 0; fi
 if ! diff -u "$G" "$T/now.txt" > "$T/diff.txt"; then echo "tier1: cli golden: a command line behaves differently from scripts/golden/cli.txt:" >&2; head -60 "$T/diff.txt" >&2; exit 1; fi
+# the check can fail: one byte changed in the pinned transcript must be reported
+sed '0,/^exit 0$/s//exit 1/' "$G" > "$T/mut.txt"
+if diff -q "$T/mut.txt" "$T/now.txt" >/dev/null; then echo "tier1: cli golden: the comparison cannot fail" >&2; exit 1; fi
 cases=$(grep -c '^== lung-agent' "$G")
 [ "$cases" -ge 90 ] || { echo "tier1: cli golden: only $cases cases pinned (the transcript is missing or truncated)" >&2; exit 1; }
 echo "cli golden: $cases command lines, byte for byte (exit code, stdout, stderr, files written): ok"

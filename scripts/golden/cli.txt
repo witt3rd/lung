@@ -165,17 +165,6 @@ exit 0
 6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
-PANIC at String.Slice.toNat! Init.Data.String.Slice:1040:4: Nat expected
-backtrace:
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
 == lung-agent [watch] [<T>/j-1] [-1]
 exit 0
 -- stdout
@@ -188,17 +177,6 @@ exit 0
 6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
-PANIC at String.Slice.toNat! Init.Data.String.Slice:1040:4: Nat expected
-backtrace:
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
 == lung-agent [watch] [<T>/j-1] []
 exit 0
 -- stdout
@@ -211,17 +189,6 @@ exit 0
 6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
-PANIC at String.Slice.toNat! Init.Data.String.Slice:1040:4: Nat expected
-backtrace:
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
 == lung-agent [watch] [<T>/j-1] [1_0]
 exit 0
 -- stdout
@@ -238,17 +205,6 @@ exit 0
 6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
-PANIC at String.Slice.toNat! Init.Data.String.Slice:1040:4: Nat expected
-backtrace:
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
-<frame>
 == lung-agent [watch] [<T>/j-1] [1] [2] [3]
 exit 0
 -- stdout
