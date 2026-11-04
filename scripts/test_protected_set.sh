@@ -8,7 +8,7 @@ root=$(pwd); gate=$root/scripts/protected-set.sh; list=$root/scripts/protected-p
 fail() { echo "tier1: protected-set: $*" >&2; exit 1; }
 # the owner's classes: each must be listed (dropping one from the list fails here)
 required="spec/x substrate/x scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/AxiomGate.lean scripts/cgate.py scripts/closure-handlers.txt scripts/cgate-baseline.txt
-scripts/closure-baseline.txt scripts/ledger-baseline.txt scripts/tier1.sh scripts/tier2.sh lakefile.lean scripts/githooks/pre-commit AGENTS.md CODEOWNERS
+scripts/closure-baseline.txt scripts/ledger-baseline.txt scripts/baseline-monotone.py scripts/baseline-approvals.txt scripts/test_baseline_monotone.sh scripts/tier1.sh scripts/tier2.sh lakefile.lean scripts/githooks/pre-commit AGENTS.md CODEOWNERS
 .github/workflows/ci.yml .config/wt.toml lean-toolchain scripts/fbip.py scripts/fbip-baseline.txt scripts/wt mise.toml scripts/protected-paths.txt scripts/protected-set.sh scripts/land scripts/regen-baselines.sh scripts/generated-paths.txt scripts/tier2-watchdog.sh scripts/test_tier2_watchdog.sh
 scripts/task scripts/validate scripts/validate_repo scripts/validate_gate scripts/deliver-pr scripts/chief-run scripts/test_validate_gate.sh scripts/test_deliver_pr.sh .config/other.toml
 impl/Lung/Fleet.lean impl/Lung/Chief.lean impl/Lung/Python.lean impl/Lung/guest.py impl/Lung/Sign.lean impl/Lung/Jnl.lean impl/Lung/Roles.lean impl/Lung/CoreMain.lean
