@@ -173,6 +173,8 @@ par scripts/test_land.sh
 par scripts/test_gate_diff_improving.sh
 # 16d. AGENTS.md and docs/worker-brief.md agree with the tooling they name: every script/doc path exists (unless marked coming), every gate is mentioned (offline; negative self-test).
 par scripts/test_agents_md.sh
+par scripts/test_action_lander.sh   # the event-driven lander's decisions (docs/ci/README.md): lands, drains, dispatches CI; every stop has a negative
+par scripts/test_delta_workflow.sh  # delta-evaluator.yml keeps single writer, triggers, trusted checkout, no PAT; each property has a negative
 # 17. scripts/deliver-pr: pushes the branch and opens one PR only with LUNG_PR_WRITE=1; off prints the command (local bare remote, gh shim).
 par scripts/test_deliver_pr.sh
 # 17b. scripts/run-tests-parallel.sh: a failing, missing or silently skipped script fails the run, scripts run concurrently in their own temp dirs (stub scripts).

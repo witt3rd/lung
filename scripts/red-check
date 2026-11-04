@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The ONE definition of a red main, shared by scripts/land and the landing Action (docs/ci/delta-evaluator.yml).
 #   scripts/red-check [--pr N] [--title TITLE]     exit 0: fine (or the PR is the fix); 10: red (or unknowable); 14: frozen (held); 2: bad input
-# Red = the TIER 1 job of main's latest COMPLETED push run failed (failure or timed_out). A run still in progress does not count (it may be the fix); a PR that is the
+# Red = the TIER 1 job of main's latest COMPLETED run of ci.yml (a push, or the dispatch the active Action lander makes after its own merge: a GITHUB_TOKEN merge triggers no push run) failed (failure or timed_out). A run still in progress does not count (it may be the fix); a PR that is the
 # fix (LAND_FIX_FOR_RED=1, or a title starting fix(ci): / fix(tests): / revert) passes a red or frozen main. A TIER 2 failure on that run sets the freeze marker, unless its log is an INFRA failure (scripts/infra-re.sh, the watchdog's classifier: `tier2 red is infrastructure: not freezing`)
 # (git common dir/lung-tier2-freeze, or $RED_FREEZE): while it exists only a fix/revert PR passes; it clears when that Tier 2 of the latest completed push is green
 # (the lander also clears it when a fix lands). gh unreachable: exit 10 (fail closed: not knowing is not green). Overridable for the self-test: GH, BASE, RED_FREEZE.
@@ -18,7 +18,7 @@ done
 what=${pr:+PR $pr}; what=${what:-this change}
 freeze=${RED_FREEZE:-$(git rev-parse --path-format=absolute --git-common-dir)/lung-tier2-freeze}
 is_fix() { [ "${LAND_FIX_FOR_RED:-}" = 1 ] || [[ "$title" =~ ^(fix\((ci|tests)\):|[Rr]evert) ]]; }
-r=$("$gh" run list --branch "$base" --event push --status completed --limit 1 --json databaseId,headSha,displayTitle --jq '.[0]|select(.!=null)|[.databaseId,.headSha,.displayTitle]|@tsv') \
+r=$("$gh" run list --workflow ci.yml --branch "$base" --status completed --limit 20 --json databaseId,headSha,displayTitle,event --jq '[.[]|select(.event=="push" or .event=="workflow_dispatch")]|.[0]|select(.!=null)|[.databaseId,.headSha,.displayTitle]|@tsv') \
   || { echo "red-check: cannot tell whether $base is red (gh run list failed): not landing $what." >&2; exit 10; }
 t1=; t2=; sha=; rt=
 if [ -n "$r" ]; then
