@@ -7,6 +7,7 @@
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 root=$(pwd); gen=$root/scripts/gen-aggregates.sh
 fail() { echo "tier1: gen-aggregates: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
