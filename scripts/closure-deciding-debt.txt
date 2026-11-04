@@ -7,17 +7,14 @@
 # The closed interpreter alphabets (owner-confirmed: exactly these two): a `casesOn` on these is dispatch, not a decision (the arms are still scanned).
 # alphabet: LungSpec.System.SEffect LungSpec.System.HostAct
 # Target dates are owner-confirmed (Fleet/Chief 2026-11-18; Interp, CoreMain, Instructions, Roles, Limits, Python, Jnl, Ledger 2026-12-02; untrusted wire decoders 2026-12-16).
-Lung.Breaker.check captain 2026-12-30 741 PB tail module (not in the owner's dated list): decision to move into LungSpec
 Lung.Breaker.nowMs captain 2026-12-30 119 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Chief.Chief.call captain 2026-11-18 6814 CPBK chief verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Chief.Chief.call captain 2026-11-18 6820 CPBK chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.notify captain 2026-11-18 129 B chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.open captain 2026-11-18 1304 P chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.resolutions captain 2026-11-18 1603 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Chief.settle captain 2026-11-18 2081 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Chief.Chief.settle captain 2026-11-18 1882 CK chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.Chief.state captain 2026-11-18 402 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Chief.sync captain 2026-11-18 579 B chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Item.ofJson captain 2026-11-18 207 P chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Item.task captain 2026-11-18 163 K chief verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Chief.Chief.sync captain 2026-11-18 579 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Chief.stewardCmd captain 2026-11-18 227 PB chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Copilot.Login.ofJson captain 2026-12-30 169 P tail module (not in the owner's dated list): decision to move into LungSpec
 Lung.Copilot.baseOfToken captain 2026-12-30 166 PB tail module (not in the owner's dated list): decision to move into LungSpec
@@ -31,31 +28,23 @@ Lung.CopilotNet.mint captain 2026-12-30 348 BK tail module (not in the owner's d
 Lung.Fleet.Fleet.call captain 2026-11-18 4641 CPBK steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.Fleet.open captain 2026-11-18 883 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.Fleet.perform captain 2026-11-18 642 C steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Fleet.settle captain 2026-11-18 2547 PBK steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Fleet.start captain 2026-11-18 572 B steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Fleet.state captain 2026-11-18 479 BK steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Fleet.sync captain 2026-11-18 433 B steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Rec.ofJson captain 2026-11-18 235 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Rec.task captain 2026-11-18 91 K steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.actOfString captain 2026-11-18 280 BK steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.actToString captain 2026-11-18 94 C steward verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Fleet.Fleet.settle captain 2026-11-18 2266 CBK steward verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Fleet.Fleet.start captain 2026-11-18 550 B steward verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Fleet.Fleet.sync captain 2026-11-18 433 BK steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.argNat captain 2026-11-18 164 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Fleet.argStr captain 2026-11-18 39 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.loadTokens captain 2026-11-18 924 PK steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.stageOfString captain 2026-11-18 434 BK steward verbs: decision to move into LungSpec (HANDOFF item 3)
+Lung.Fleet.loadTokens captain 2026-11-18 528 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Inbox.count captain 2026-12-30 501 PB tail module (not in the owner's dated list): decision to move into LungSpec
 Lung.InboxPort.dirBackend captain 2026-12-30 665 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Instances.Instance.ofJson captain 2026-12-30 247 P tail module (not in the owner's dated list): decision to move into LungSpec
+Lung.Instances.entries captain 2026-12-30 635 PB tail module (not in the owner's dated list): decision to move into LungSpec
 Lung.Instances.envMs captain 2026-12-30 93 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Instances.list captain 2026-12-30 935 PB tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Instructions.discoverSkills captain 2026-12-02 1366 B instruction assembly: decision to move into LungSpec
-Lung.Instructions.orientation captain 2026-12-02 904 PB instruction assembly: decision to move into LungSpec
-Lung.Instructions.parseFrontmatter captain 2026-12-02 2081 PB instruction assembly: decision to move into LungSpec
+Lung.Instances.stop captain 2026-12-30 272 C tail module (not in the owner's dated list): decision to move into LungSpec
+Lung.Instructions.discoverSkills captain 2026-12-02 1097 BK instruction assembly: decision to move into LungSpec
+Lung.Instructions.orientation captain 2026-12-02 711 PB instruction assembly: decision to move into LungSpec
 Lung.Interp.callModel captain 2026-12-16 4736 CPBK untrusted wire, spec parser planned
 Lung.Interp.drive captain 2026-12-02 2366 CBK interpreter: decision to move into LungSpec
-Lung.Interp.poll captain 2026-12-02 1948 CPBK interpreter: decision to move into LungSpec
-Lung.Interp.profileOf captain 2026-12-30 399 BK tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Interp.rebuild captain 2026-12-02 1870 CPK interpreter: decision to move into LungSpec
+Lung.Interp.poll captain 2026-12-02 1633 CPK interpreter: decision to move into LungSpec
+Lung.Interp.rebuild captain 2026-12-02 29 P interpreter: decision to move into LungSpec
 Lung.Interp.runCall captain 2026-12-02 636 CK interpreter: decision to move into LungSpec
 Lung.Interp.runGate captain 2026-12-02 1050 CP interpreter: decision to move into LungSpec
 Lung.Jnl.Journal.open captain 2026-12-02 3009 PB journal: decision to move into LungSpec
@@ -70,7 +59,6 @@ Lung.Llm.chatBody captain 2026-12-16 850 PB untrusted wire, spec parser planned
 Lung.Llm.chatRaw captain 2026-12-16 754 PBK untrusted wire, spec parser planned
 Lung.Llm.handleIndex captain 2026-12-16 295 CK untrusted wire, spec parser planned
 Lung.Llm.parseCache captain 2026-12-16 216 P untrusted wire, spec parser planned
-Lung.Members.verdict captain 2026-12-30 92 P tail module (not in the owner's dated list): decision to move into LungSpec
 Lung.Models.resolve captain 2026-12-30 829 CBK tail module (not in the owner's dated list): decision to move into LungSpec
 Lung.Models.thisKind captain 2026-12-30 324 BK tail module (not in the owner's dated list): decision to move into LungSpec
 Lung.Native.Call.ofJson captain 2026-12-16 187 P untrusted wire, spec parser planned
@@ -88,18 +76,15 @@ Lung.Ports.schemaName captain 2026-12-30 57 P tail module (not in the owner's da
 Lung.Ports.verbPorts captain 2026-12-30 280 P tail module (not in the owner's dated list): decision to move into LungSpec
 Lung.Py.Reply.ofJson captain 2026-12-02 136 P python tool: decision to move into LungSpec
 Lung.Py.Sandbox.strike captain 2026-12-02 1954 P python tool: decision to move into LungSpec
-Lung.Py.bwrapArgs captain 2026-12-02 1446 B python tool: decision to move into LungSpec
-Lung.Py.gitCommonDir captain 2026-12-02 390 PB python tool: decision to move into LungSpec
+Lung.Py.gitCommonDir captain 2026-12-02 350 PB python tool: decision to move into LungSpec
 Lung.Sign.verify captain 2026-12-30 1266 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Store.excerpt captain 2026-12-30 603 P tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Verifier.check captain 2026-12-30 1086 PB tail module (not in the owner's dated list): decision to move into LungSpec
-Lung.Verifier.verifyFailed captain 2026-12-30 37 P tail module (not in the owner's dated list): decision to move into LungSpec
+Lung.Store.excerpt captain 2026-12-30 147 B tail module (not in the owner's dated list): decision to move into LungSpec
+Lung.Verifier.observe captain 2026-12-30 289 C tail module (not in the owner's dated list): decision to move into LungSpec
 Lung.classifyError captain 2026-12-30 2038 PBK tail module (not in the owner's dated list): decision to move into LungSpec
 Lung.discoverWindow captain 2026-12-02 2576 PB limits: decision to move into LungSpec
 Lung.resolveLimits captain 2026-12-02 820 CPK limits: decision to move into LungSpec
 crashAfter captain 2026-12-02 87 P role profiles: decision to move into LungSpec
-natEnv captain 2026-12-02 93 P role profiles: decision to move into LungSpec
 openQueue captain 2026-12-02 477 C role profiles: decision to move into LungSpec
 recover captain 2026-12-02 2246 C CLI core: decision to move into LungSpec
-run captain 2026-12-02 7898 PBK CLI core: decision to move into LungSpec
-setupFor captain 2026-12-02 2665 PB role profiles: decision to move into LungSpec
+run captain 2026-12-02 4199 CPK CLI core: decision to move into LungSpec
+setupFor captain 2026-12-02 2586 CP role profiles: decision to move into LungSpec
