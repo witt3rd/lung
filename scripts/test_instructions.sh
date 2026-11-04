@@ -22,7 +22,7 @@ for l in open('$T/j'):
     if d.get('k')=='put' and d['h']==0: print(d['t']); break")
 check() { grep -q -- "$1" <<<"$sys" || { echo "tier1: instructions: missing '$1'" >&2; printf '%s\n' "$sys" | sed -n 1,60p >&2; exit 1; }; }
 check "OUTER-RULE"; check "INNER-RULE"; check "inner alpha wins"; check "folded beta description"; check "quoted gamma"
-check "/tmp/skills/alpha/SKILL.md"
+check "/tmp/skills/alpha/SKILL.md"   # hermetic-ok: the jail's own /tmp/skills mount (a path inside bwrap), not the host's
 grep -q "NESTED-RULE" <<<"$sys" && { echo "tier1: a nested AGENTS.md was preloaded" >&2; exit 1; }
 grep -q "outer alpha" <<<"$sys" && { echo "tier1: the outer alpha was not overridden" >&2; exit 1; }
 # order: outer before inner

@@ -5,6 +5,11 @@ export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned:
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# One private scratch directory per run, removed on exit (also on failure), and exported as TMPDIR so every mktemp below (and in every test script) lands in it.
+# Many workers and the lander run Tier 1 on one machine at the same time: a fixed path outside it (/tmp/x.journal) is shared state, and two runs collide on it
+# (a flaky "the fleet depth guard is missing"). scripts/lint-hermetic.sh forbids a fixed /tmp path in a gate or test script.
+run=$(mktemp -d "${TMPDIR:-/tmp}/lung-tier1.XXXXXX"); trap 'rm -rf "$run"' EXIT; export TMPDIR=$run
+
 # The independent test scripts are declared with `par` where they are described below and run in parallel at the end (scripts/run-tests-parallel.sh):
 # Tier 1 wall time is the longest script, not the sum. A test script must use its own temp dirs and bind port 0 (scripts/mock-serve.sh).
 tests=(); par() { tests+=("$@"); }
@@ -27,6 +32,9 @@ scripts/lint-determinism.sh
 # since the CI checkout is shallow and a shallow push is refused); the lint has a negative self-test, test_git_hermetic reproduces the CI failure.
 scripts/lint-git-hermetic.sh
 par scripts/test_git_hermetic.sh
+
+# 1b'''. No fixed path outside the repo (a fixed /tmp file is shared by every concurrent Tier 1 on the machine); the lint has a negative self-test.
+scripts/lint-hermetic.sh
 
 # 1c. Baselines are tied to main (F3): no ratchet baseline may be worse than at the merge-base with origin/main unless scripts/baseline-approvals.txt, as it
 # exists ON main, already authorizes exactly that move (approval-before-use). A hand-edited baseline cannot pass the gate that reads it. Fetches the base if absent.
@@ -58,14 +66,14 @@ denied=$(denied_in scripts/symbols.deny)
 [ -z "$denied" ] || { echo "tier1: denied symbol(s) imported by the substrate:" >&2; echo "$denied" >&2; exit 1; }
 # the gate can fail: a deny list naming a symbol the objects really import must reject them
 imported=$(nm -u .lake/build/substrate/http.o | awk '{print $2}' | sed -n 1p)
-printf '%s\n' "$imported" > /tmp/lung-symbols-impossible.deny
-[ -n "$imported" ] && [ -n "$(denied_in /tmp/lung-symbols-impossible.deny)" ] || { echo "tier1: the symbol gate cannot fail" >&2; exit 1; }
+printf '%s\n' "$imported" > "$run/symbols-impossible.deny"
+[ -n "$imported" ] && [ -n "$(denied_in "$run/symbols-impossible.deny")" ] || { echo "tier1: the symbol gate cannot fail" >&2; exit 1; }
 echo "tier1: generated-C gate (the machine; allocation sites, indirect calls, refcount ops may only fall; no panic path)"
 python3 scripts/cgate.py   # its own negative self-tests (zero baseline, a panic site, reachability) run inside
 # the allocation debt is visible and cannot be raised quietly (negative self-tests on synthetic baselines, like the handler-mass ones below):
 #  a baseline with no alloc_target fails; a target above the baseline fails; above-target prints "alloc sites are N above target" on every run;
 #  a re-base (--rebase, --write) with no target is refused and writes nothing; --write refuses a rise; a baseline raise with a target is accepted.
-cgb=$(mktemp); trap 'rm -f "$cgb" "$cgb.orig"' EXIT
+cgb=$run/cgate-baseline.txt
 ceil=$(awk '/^LungSpec/ {split($3,a,"="); s+=a[2]} END{print s}' scripts/cgate-baseline.txt)
 cg_tgt() { { grep -v '^alloc_target' scripts/cgate-baseline.txt | sed '1q'; [ -z "${1:-}" ] || echo "alloc_target $1"; grep -v '^#\|^alloc_target' scripts/cgate-baseline.txt; } > "$cgb"; }
 cg_tgt
@@ -117,14 +125,14 @@ par scripts/test_substrate.sh
 
 # 6. "A crew member cannot start crew": a process at fleet depth >= 2 refuses steward mode (chief 0, steward 1, crew 2) (no recursion, whatever its
 #    environment says). A recursive steward once created hundreds of worktrees before this guard existed.
-depth_out=$(LUNG_ROLE=steward LUNG_DEPTH=2 LUNG_JOURNAL=/tmp/tier1-depth.journal .lake/build/bin/lung-agent "hi" 2>&1 || true)
+depth_out=$(LUNG_ROLE=steward LUNG_DEPTH=2 LUNG_HOME="$run/home" LUNG_JOURNAL="$run/depth.journal" .lake/build/bin/lung-agent "hi" 2>&1 || true)
 if grep -q "cannot be a steward" <<<"$depth_out"; then
   echo "depth guard: a crew member cannot be a steward: ok"
 else
   echo "tier1: the fleet depth guard is missing" >&2; exit 1
 fi
 # ... and a chief below the top is refused with the same exact words the spec gives (LungSpec.RoleGuard.refusal; lung-check pins them too)
-chief_rc=0; depth_out=$(LUNG_ROLE=chief LUNG_DEPTH=1 LUNG_JOURNAL=/tmp/tier1-depth.journal .lake/build/bin/lung-agent "hi" 2>&1) || chief_rc=$?
+chief_rc=0; depth_out=$(LUNG_ROLE=chief LUNG_DEPTH=1 LUNG_HOME="$run/home" LUNG_JOURNAL="$run/depth.journal" .lake/build/bin/lung-agent "hi" 2>&1) || chief_rc=$?
 [ "$chief_rc" -ne 0 ] && grep -qF "a chief cannot run below the top of the fleet (fleet depth >= 1): refusing" <<<"$depth_out" || { echo "tier1: the chief depth guard is missing (exit $chief_rc)" >&2; exit 1; }
 
 # 7. The call breaker: a hard machine-wide ceiling on model calls (a recursive steward once made 585+ paid calls).

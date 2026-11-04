@@ -226,7 +226,7 @@ static void a8_digests(void) {                                // SHA-256 and HMA
 }
 
 int main(void) {
-  strcpy(dir, "/tmp/lung-substrate-XXXXXX");
+  const char *td = getenv("TMPDIR"); snprintf(dir, sizeof dir, "%s/lung-substrate-XXXXXX", td && *td ? td : "/tmp");   // per-run mkdtemp under TMPDIR
   if (!mkdtemp(dir)) { perror("mkdtemp"); return 2; }
   a1_ack_means_written_and_synced();
   a2_bytes_verbatim();
