@@ -37,7 +37,7 @@ grep -q "\[fleet\] deliver_task -> \[delivering task 1" "$T/out" || fail "delive
 grep -q "task 1: delivered as a pull request. PR: https://example.test/pull/1" "$T/out" || fail "the delivery's PR did not arrive as a message"
 grep -aq 'verdict: VERDICT: PASS.*pr: https://example.test/pull/1' "$T/j" || fail "read_task does not show the PR in the task record"
 grep -q "\[fleet\] deliver_task -> \[refused: task 1 has already been delivered" "$T/out" || fail "a second deliver_task must be refused"
-[ "$(cat "$T/deliver.args")" = "$T/wt agent/t1 t1 VERDICT: PASS" ] || fail "deliver-pr was not run in the task's worktree with its branch, task and verdict: $(cat "$T/deliver.args")"
+[ "$(cat "$T/deliver.args")" = "$T/wt agent/t1 1-t1 VERDICT: PASS" ] || fail "deliver-pr was not run in the task's worktree with its branch, task and verdict: $(cat "$T/deliver.args")"
 grep -q "\[fleet\] land_task -> .*authority" "$T/out" || fail "land_task must be refused without the principal's authority"
 grep -q "report from agent: Task 1 is done and validated and delivered as https://example.test/pull/1" "$T/out" || fail "no final report naming the PR"
 # B: rework, read and stop (the verbs the first run does not reach)
