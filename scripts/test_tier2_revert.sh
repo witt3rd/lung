@@ -93,7 +93,7 @@ case "\$1 \$2" in
   "issue edit") rm -f $T/labelled;;
 esac
 SH
-export GH="$T/gh" TIER1_CMD=false; unset TIER2_CMD
+export GH="$T/gh" TIER1_CMD=false GEN_CMD=true; unset TIER2_CMD
 lrun() { "$(dirname "$script")/land" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
 lrun 1; [ "$rc" = 14 ] && grep -q "FROZEN" "$T/out" && grep -q "${sha:0:12}" "$T/out" && ! grep -q "Tier 1" "$T/out" || fail "a non-fix PR was not refused while frozen: $(cat "$T/out")"
 lrun 2; grep -q "Tier 1 fails" "$T/out" || fail "the fix PR was refused by the freeze: $(cat "$T/out")"
