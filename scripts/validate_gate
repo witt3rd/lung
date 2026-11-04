@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# The mechanical validator: nothing a model says can turn a protected, red or unjudged change into a PASS.
+#   scripts/validate_gate <repo> <ref> "<done-when>"     the last line is `VERDICT: PASS <sha>` or `VERDICT: FAIL: <reason>`; exit 0 only on PASS
+# Three checks, in order, all on ONE commit (the sha <ref> resolves to), each failing closed:
+#   1. protected-set.sh <base> <sha> (base = origin/main): a hit is `VERDICT: FAIL: protected: <paths>`; the gate cannot decide => FAIL
+#   2. tier1.sh in a clean detached checkout of the sha, under a timeout; any non-zero exit, a timeout or a missing script => FAIL
+#   3. the LLM judge (scripts/validate_repo "<done-when>" <sha>): its last VERDICT line must be exactly `VERDICT: PASS`
+# scripts/validate and scripts/validate_repo run this first (they pass LUNG_GATE_INNER=1 to the judge, so it does not run itself again).
+# Seams (tests, other hosts): LUNG_GATE_BASE (default origin/main), LUNG_GATE_TIER1 (command run in the checkout; default `mise exec -- scripts/tier1.sh`),
+# LUNG_GATE_TIER1_TIMEOUT (seconds, default 1800), LUNG_GATE_JUDGE (command words, then "<done-when>" <sha> are appended; default scripts/validate_repo).
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=${1:?usage: validate_gate <repo> <ref> "<done-when>"}; ref=${2:?usage: validate_gate <repo> <ref> "<done-when>"}; doneWhen=${3:?usage: validate_gate <repo> <ref> "<done-when>"}
+base=${LUNG_GATE_BASE:-origin/main}
+fail() { echo "VERDICT: FAIL: $*"; exit 1; }
+sha=$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}") || fail "no such ref: $ref"
+git -C "$repo" rev-parse --verify --quiet "$base^{commit}" >/dev/null || fail "no base to judge against: $base"
+hits=$(cd "$repo" && "$here/protected-set.sh" "$base" "$sha" 2>/dev/null); rc=$?
+case $rc in 0) ;; 1) fail "protected: $(printf '%s' "$hits" | tr '\n' ' ')";; *) fail "protected-set could not decide (exit $rc)";; esac
+T=$(mktemp -d) || fail "no scratch directory"; trap 'rm -rf "$T"' EXIT
+git clone -q --shared "$repo" "$T/co" 2>/dev/null && git -C "$T/co" checkout -q --detach "$sha" 2>/dev/null || fail "no clean checkout of ${sha:0:12}"
+[ -d "$repo/.lake" ] && cp -a --reflink=auto "$repo/.lake" "$T/co/.lake" 2>/dev/null   # a warm build cache; tier1 rebuilds what the sha changed
+( cd "$T/co" && timeout "${LUNG_GATE_TIER1_TIMEOUT:-1800}" bash -c "${LUNG_GATE_TIER1:-mise exec -- scripts/tier1.sh}" ) >"$T/tier1.log" 2>&1; rc=$?
+[ "$rc" = 0 ] || { tail -n 5 "$T/tier1.log"; why="failed (exit $rc)"; [ "$rc" = 124 ] && why="timed out"; fail "tier1 $why on ${sha:0:12}"; }
+echo "tier1: ok on $sha"
+# shellcheck disable=SC2086
+out=$(cd "$repo" && LUNG_GATE_INNER=1 ${LUNG_GATE_JUDGE:-$here/validate_repo} "$doneWhen" "$sha" 2>&1); jrc=$?
+printf '%s\n' "$out"
+last=$(printf '%s\n' "$out" | grep 'VERDICT:' | tail -n 1 | sed 's/[[:space:]]*$//')
+[ "$jrc" = 0 ] && [ "$last" = "VERDICT: PASS" ] || fail "judge: ${last:-no verdict line} (exit $jrc)"
+echo "VERDICT: PASS $sha"

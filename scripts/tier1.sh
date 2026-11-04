@@ -159,5 +159,7 @@ scripts/test_protected_set.sh
 scripts/test_tier2_revert.sh
 # 17. scripts/deliver-pr: pushes the branch and opens one PR only with LUNG_PR_WRITE=1; off prints the command (local bare remote, gh shim).
 scripts/test_deliver_pr.sh
+# 18. scripts/validate_gate: a PASS needs protected-set clean, Tier 1 green on a clean checkout of the sha and the judge's PASS; each fails closed (scratch repo, stub tier1 and judge, offline).
+scripts/test_validate_gate.sh
 
 echo "tier1: ok"

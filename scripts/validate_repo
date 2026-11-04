@@ -6,6 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 doneWhen=${1:?usage: scripts/validate_repo "<done-when>" [ref]}
 ref=${2:-}
+# A delivered ref is judged mechanically first (protected set, Tier 1 on a clean checkout), then by the model: scripts/validate_gate (which calls this script back with LUNG_GATE_INNER=1).
+[ -n "$ref" ] && [ -z "${LUNG_GATE_INNER:-}" ] && exec scripts/validate_gate "$PWD" "$ref" "$doneWhen"
 toolchain=$(mise exec -- lean --print-prefix)
 if [ -z "${LUNG_PROVIDER:-}" ] && .lake/build/bin/lung-agent auth status >/dev/null 2>&1; then export LUNG_PROVIDER=github-copilot; fi
 if [ -n "$ref" ]; then where="The work is delivered on the branch $ref and has NOT landed on main, so judge that branch: use sh('git log --oneline main..$ref'), sh('git diff main...$ref') and sh('git show $ref:<path>'). Judge only what that branch changes."; else where="Judge the main branch as it is now: use sh('git log --oneline -20') and read the files that matter."; fi

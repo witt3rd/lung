@@ -15,6 +15,8 @@ if [ -z "${LUNG_PROVIDER:-}" ] && .lake/build/bin/lung-agent auth status >/dev/n
 fi
 work=$(git worktree list --porcelain | awk -v b="refs/heads/agent/$id" '$1=="worktree"{w=$2} $1=="branch" && $2==b {print w}')
 [ -d "$work" ] || { echo "validate: no worktree for agent/$id" >&2; echo "VERDICT: FAIL: no worktree"; exit 1; }
+# The mechanical gate first (protected set, Tier 1 on a clean checkout of the branch tip), then this validator as the judge: scripts/validate_gate calls back with LUNG_GATE_INNER=1.
+[ -z "${LUNG_GATE_INNER:-}" ] && LUNG_GATE_JUDGE="$PWD/scripts/validate $id" exec scripts/validate_gate "$work" "agent/$id" "$doneWhen"
 prompt="You are a validator. You did NOT write this change and you cannot modify anything (the workspace is read-only). Judge whether the change in this worktree meets the criterion below. See what changed with sh('git diff main...HEAD') and sh('git log --oneline main..HEAD'), read the changed files, and check the claim against the code. The harness already ran the project's gate (Tier 1) on this commit. Be strict: if the criterion is not clearly met, it fails. Criterion (done when): ${doneWhen}
 
 Finish with your findings in a few lines, and make the very last line exactly 'VERDICT: PASS' or 'VERDICT: FAIL: <one-line reason>'."
