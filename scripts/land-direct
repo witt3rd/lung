@@ -15,10 +15,11 @@
 #   worse | 13 Tier 1 fails (nothing lands) | 14 held: main frozen, or the hold marker | 15 busy: the lock was not free within LAND_LOCK_WAIT_SECONDS (default 90): run it again.
 # The LAST line of stdout is JSON: {"sha","commits","tier1_seconds","handler_mass","specified_share","result","exit"} (null where not known; result: landed, would-land, blocked-red, conflict,
 # gate-diff, tier1, held, busy, error). Every run also appends one line to the metrics log ($LAND_DIRECT_LOG, default <git common dir>/land-direct.metrics.jsonl): ts, result, commits, wait_s (for the lock),
-# tier1_s, total_s (start to main), group (1 in single mode), bisect (0). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD, LAND_DIRECT_LOG.
+# tier1_s, total_s (start to main), group (1 in single mode), bisect (0). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD, GATE_DIFF_CMD, RELABEL_CMD, LAND_DIRECT_LOG.
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
+gdi=${GATE_DIFF_CMD:-$(cd "$(dirname "$0")" && pwd)/gate-diff-improving.sh}; relabel=${RELABEL_CMD:-mise exec -- $(cd "$(dirname "$0")" && pwd)/relabel-attacks.sh}
 tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
 here=$(cd "$(dirname "$0")" && pwd)
 dry=0; args=(); for a in "$@"; do case $a in --dry-run) dry=1;; -*) echo "usage: land-direct [--dry-run] [<rev>]" >&2; exit 2;; *) args+=("$a");; esac; done
@@ -109,7 +110,7 @@ for attempt in 1 2 3; do
   # Exception: a file the lander's OWN generators write (MAPS_OWNED, scripts/regen-maps.sh: the tests map and the two aggregates) is judged a "hand edit" by the check for no other reason than
   # that it changed; it is not one, because the regeneration above rewrites it whatever was committed (the extra chore commit carries it). Anything else the check fails stays a failure.
   if [ "$prc" != 0 ]; then
-    gdrc=0; gd=$(cd "$wt" && "$here/gate-diff-improving.sh" "$remote/$base" HEAD 2>&1) || gdrc=$?
+    gdrc=0; gd=$(cd "$wt" && "$gdi" --suite-judged "$remote/$base" HEAD 2>&1) || gdrc=$?
     if [ "$gdrc" != 0 ]; then
       badf=$(sed -n 's/^FAIL \([^:]*\): .*/\1/p' <<<"$gd" | LC_ALL=C sort -u); left=
       for f in $badf; do
@@ -118,6 +119,14 @@ for attempt in 1 2 3; do
       done
       [ "$gdrc" = 1 ] && [ -n "$badf" ] && [ -z "$left" ] || { { grep -E '^FAIL' <<<"$gd" || echo "$gd"; } >&2; stop 12 gate-diff "the gate-file diff is not purely improving, or undecidable (scripts/gate-diff-improving.sh exit $gdrc):$left; not landing."; }
     fi
+  fi
+  # THE GATE-DEFINING SET (gate-diff-improving --touched: gate sources, lists, baselines, tier1.sh, the landers): its change is judged by the RELABEL-ATTACK SUITE (scripts/relabel-attacks.sh, this lander's copy = main's:
+  # every attack of the G6 gate review is applied to the PROPOSED tree and the proposed gates must refuse each one; an attack that passes refuses the change), not by the owner. Only such a commit pays its seconds.
+  gdt=$(cd "$wt" && "$gdi" --touched "$remote/$base" HEAD) || stop 12 gate-diff "the gate-defining set could not be determined (gate-diff-improving.sh --touched failed); not landing."
+  if [ -n "$gdt" ]; then
+    echo "land-direct: gate-defining files touched ($(echo $gdt)): the relabel-attack suite judges the proposed gates"
+    ats=$(date +%s); (cd "$wt" && bash -c "$relabel --tree . --base $remote/$base") >"$common/land-direct.attacks.log" 2>&1 || { grep -E '^(PASSED|BROKEN|MISSING|FAIL)' "$common/land-direct.attacks.log" >&2 || tail -5 "$common/land-direct.attacks.log" >&2; stop 12 gate-diff "the relabel-attack suite fails on the proposed gates (an attack passes them; log: $common/land-direct.attacks.log); not landing."; }
+    echo "land-direct: relabel-attack suite: $(tail -1 "$common/land-direct.attacks.log") [$(( $(date +%s) - ats )) s wall, paid only because a gate-defining file is touched]"
   fi
   ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land-direct.tier1.log" 2>&1 || { tail -15 "$common/land-direct.tier1.log" >&2; stop 13 tier1 "Tier 1 fails on the rebased commits (log: $common/land-direct.tier1.log); nothing lands."; }
   t1=$(( $(date +%s) - ts ))
