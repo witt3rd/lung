@@ -16,10 +16,8 @@ fi
 lake build Lung LungSpec lung-agent lung-sim lung-check skeleton
 
 # 2b. The obligation ledger (decision 0007): named theorems exist; proved may only rise, open may only fall. Renders docs/proof-ledger.md.
-lake env lean --run scripts/LedgerGate.lean
-# the gate can fail: against a baseline claiming more proved than exist it must exit non-zero (check-failure-modes, test 2)
-printf 'proved 9999\nopen 0\n' > /tmp/lung-ledger-impossible.txt
-if lake env lean --run scripts/LedgerGate.lean --baseline /tmp/lung-ledger-impossible.txt >/dev/null 2>&1; then echo "tier1: the ledger gate cannot fail" >&2; exit 1; fi
+# (--selftest, one process: the gate can fail -- against a baseline claiming more proved than exist it must reject; check-failure-modes, test 2)
+lake env lean --run scripts/LedgerGate.lean --selftest
 
 # 2c. The quick ratchets (moved here from Tier 2: a PR that raises one must fail BEFORE it merges, not turn main red afterwards). Each has a negative self-test.
 #     Every one of these runs in seconds on the .olean/IR the build above just produced; the slow assurance checks (leanchecker, axiom gate, nanoda) stay in Tier 2.
@@ -59,36 +57,10 @@ python3 scripts/cgate.py --baseline "$cgb" --rebase >/dev/null && python3 script
 echo "tier1: in-place update gate (reset/reuse vs fresh allocation per state update; scripts/fbip.py)"
 python3 scripts/fbip.py
 echo "tier1: closure gate (what main executes; the unverified set and the handler mass may only shrink)"
-cg_out=$(mktemp); cb=$(mktemp); trap 'rm -f "$cg_out" "$cb" "$cb.orig" "$cgb" "$cgb.orig"' EXIT
-lake env lean --run scripts/ClosureGate.lean | tee "$cg_out"
-# Every self-test below builds its synthetic baselines from the MEASURED handler mass (printed by the run above), never from the committed
-# baseline: a stale committed baseline (a PR lowered the mass without a --write) must not turn a self-test into a false "cannot fail".
-hm=$(sed -n 's/^closure gate: handler mass measured //p' "$cg_out")
-[ -n "$hm" ] || { echo "tier1: the closure gate did not print the measured handler mass" >&2; exit 1; }
-# synthetic baseline: the committed one with handler_mass set to $1 and handler_mass_target set to $2 (omitted: no target line)
-synth() { { grep -v '^handler_mass' scripts/closure-baseline.txt; echo "handler_mass $1"; [ -z "${2:-}" ] || echo "handler_mass_target $2"; } > "$cb"; }
-# the gate can fail: against an empty baseline every module is new unverified code (docs/studies/check-failure-modes.md, test 2)
-if lake env lean --run scripts/ClosureGate.lean --baseline /nonexistent >/dev/null 2>&1; then echo "tier1: the closure gate cannot fail" >&2; exit 1; fi
-# ... and the handler-mass ratchet in particular: a baseline one node below the MEASURED mass must reject it (this is the check PR 10 slipped past Tier 1)
-synth $((hm - 1)) $((hm - 1))
-if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" >/dev/null 2>&1; then echo "tier1: the handler-mass ratchet cannot fail" >&2; exit 1; fi
-# a stale baseline (above the measured mass) is a notice, not a failure, and the notice is printed; a baseline at the mass prints none
-synth $((hm + 7)) $hm
-lake env lean --run scripts/ClosureGate.lean --baseline "$cb" | grep -q "baseline is 7 above the measured mass: run --write" || { echo "tier1: the closure gate does not notice a stale baseline" >&2; exit 1; }
-lake env lean --run scripts/ClosureGate.lean --baseline "$cb" >/dev/null 2>&1 || { echo "tier1: the closure gate fails on a stale baseline (it must only notice)" >&2; exit 1; }
-synth $hm $hm
-if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" | grep -q "above the measured mass"; then echo "tier1: the closure gate notices a stale baseline that is not stale" >&2; exit 1; fi
-# the handler-mass debt is visible and cannot be raised quietly (negative self-tests on synthetic baselines):
-#  a baseline without a target fails; a target below the mass prints "handler mass is N above target"; a target at the mass prints nothing.
-synth $hm
-if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" >/dev/null 2>&1; then echo "tier1: the closure gate accepts a handler_mass with no target" >&2; exit 1; fi
-synth $hm $((hm - 1))
-lake env lean --run scripts/ClosureGate.lean --baseline "$cb" | grep -q "handler mass is [0-9]* above target" || { echo "tier1: the closure gate does not print handler mass above target" >&2; exit 1; }
-synth $hm $hm
-if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" | grep -q "above target"; then echo "tier1: the closure gate prints a debt with no debt" >&2; exit 1; fi
-#  a re-base (--write) with no target recorded is refused and writes nothing
-grep -v '^handler_mass_target' scripts/closure-baseline.txt > "$cb"; cp "$cb" "$cb.orig"
-if lake env lean --run scripts/ClosureGate.lean --baseline "$cb" --write >/dev/null 2>&1 || ! cmp -s "$cb" "$cb.orig"; then echo "tier1: the closure gate re-bases without a target" >&2; exit 1; fi
+# One Lean process loads the environment, measures once, runs the real gate, then its negative self-tests on synthetic baselines built from the
+# MEASURED handler mass (never the committed one: a stale baseline must not turn a self-test into a false "cannot fail"): empty baseline, handler-mass
+# ratchet one node low, stale-baseline notice (and not a failure), no target, debt printed / not printed, --write without a target refused. See ClosureGate.selfTests.
+lake env lean --run scripts/ClosureGate.lean --selftest
 
 # 2d. "proved" means proved about code the binary runs: the reached-by-lung-agent column, the demotion, the wording, the bridges (offline)
 scripts/test_ledger_reach.sh

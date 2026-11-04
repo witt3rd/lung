@@ -55,13 +55,20 @@ def readLines (p : String) : IO (List String) := do
   if !(← System.FilePath.pathExists p) then return []
   return (← IO.FS.readFile p).splitOn "\n" |>.map String.trimAscii |>.map (·.toString) |>.filter (fun l => l != "" && !l.startsWith "#")
 
-def main (args : List String) : IO UInt32 := do
-  initSearchPath (← findSysroot)
-  -- `--module M` selects the binary's root module (default Lung.Main); `--baseline F` its ratchet file
-  let arg (k : String) (d : String) : String := match args.dropWhile (· != k) with | _ :: v :: _ => v | _ => d
-  let modName := (arg "--module" "Lung.CoreMain").toName
-  let baseFile := arg "--baseline" "scripts/closure-baseline.txt"
-  let env ← importModules #[{ module := `LungSpec }, { module := `Lung }, { module := modName }] {}
+def argOf (args : List String) (k d : String) : String := match args.dropWhile (· != k) with | _ :: v :: _ => v | _ => d
+
+/-- What the walk measured: independent of any baseline, so one measurement serves the run and every self-test. -/
+structure Measure where
+  counts : Std.HashMap String Nat
+  mass : Std.HashMap String Nat
+  perModule : Std.HashMap String Nat
+  perModuleMass : Std.HashMap String Nat
+  handlerMods : Std.HashMap String Nat
+  uncovered : Array Name
+  bigDefs : Array (Nat × Name)
+
+def measureClosure (env : Environment) (args : List String) : IO Measure := do
+  let arg := argOf args
   let refined ← readLines "scripts/closure-refined.txt"
   -- a port implementation counts as a `handler` (named trust boundary, exempt from the unverified ratchet) only when a generic
   -- conformance suite for its contract is recorded: `Module port suite`. Without a suite it is just unverified code with a label.
@@ -90,7 +97,6 @@ def main (args : List String) : IO UInt32 := do
       if real then handlerList := m :: handlerList else IO.eprintln s!"closure gate: handler {m} is not exempt (its suite '{suite}' is missing, not run by Tier 1, or incomplete)"
     | _ => pure ()
   let handlers : List String := handlerList
-  let base ← readLines baseFile
   let reach := walk env [`main] {}
   -- Which constants do the statements of LungSpec theorems mention? A spec definition that no theorem mentions is "spec" in name only.
   let mut mentioned : NameSet := {}
@@ -133,6 +139,13 @@ def main (args : List String) : IO UInt32 := do
       perModule := perModule.insert m (perModule.getD m 0 + 1)
       perModuleMass := perModuleMass.insert m (perModuleMass.getD m 0 + size)
       bigDefs := bigDefs.push (size, n)
+  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs }
+
+/-- The report and the ratchet checks of one run against one baseline file (stdout/stderr and the exit code). -/
+def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 := do
+  let arg := argOf args
+  let { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs } := m
+  let base ← readLines baseFile
   IO.println "closure gate: definitions reachable from main, by class"
   for c in ["spec", "refined", "handler", "boundary", "toolchain", "UNVERIFIED"] do
     IO.println s!"  {c}: {counts.getD c 0}"
@@ -192,3 +205,58 @@ def main (args : List String) : IO UInt32 := do
     let total := mods.foldl (fun a (_, k) => a + k) 0
     IO.println s!"closure gate: ok ({total} unverified definitions; the baseline may be lowered by running with --write)"
   return if bad == 0 then 0 else 1
+
+/-- The negative self-tests, on synthetic baselines built from the MEASURED handler mass (never the committed one: a stale committed baseline must
+not turn a self-test into a false "cannot fail"), all in this one process. Each prints a reason and fails the run when the gate does not behave. -/
+def selfTests (m : Measure) : IO UInt32 := do
+  let hm := m.mass.getD "handler" 0
+  let committed ← readLines "scripts/closure-baseline.txt"
+  let (h, cb) ← IO.FS.createTempFile
+  h.flush
+  let cbs := cb.toString
+  let mut bad := 0
+  let synth (a : Nat) (t : Option Nat) : IO Unit :=
+    IO.FS.writeFile cb ("\n".intercalate (committed.filter (!·.startsWith "handler_mass") ++ [s!"handler_mass {a}"] ++ (t.map fun x => s!"handler_mass_target {x}").toList) ++ "\n")
+  let run (extra : List String) : IO (UInt32 × String) := do
+    let (out, r) ← IO.FS.withIsolatedStreams (report m (["--baseline", cbs] ++ extra) cbs)
+    return (r, out)
+  let has (out s : String) : Bool := (out.splitOn s).length > 1
+  let mut expect : List (Bool × String) := []
+  -- the gate can fail: against an empty baseline every module is new unverified code (docs/studies/check-failure-modes.md, test 2)
+  let (_, r) ← IO.FS.withIsolatedStreams (report m [] "/nonexistent")
+  expect := expect ++ [(r != 0, "the closure gate cannot fail")]
+  -- the handler-mass ratchet: a baseline one node below the MEASURED mass must reject it
+  synth (hm - 1) (some (hm - 1)); let (r, _) ← run []
+  expect := expect ++ [(r != 0, "the handler-mass ratchet cannot fail")]
+  -- a stale baseline (above the measured mass) is a notice, not a failure, and the notice is printed; a baseline at the mass prints none
+  synth (hm + 7) (some hm); let (r, o) ← run []
+  expect := expect ++ [(has o "baseline is 7 above the measured mass: run --write", "the closure gate does not notice a stale baseline"),
+                       (decide (r = 0), "the closure gate fails on a stale baseline (it must only notice)")]
+  synth hm (some hm); let (_, o) ← run []
+  expect := expect ++ [(!has o "above the measured mass", "the closure gate notices a stale baseline that is not stale")]
+  -- the handler-mass debt is visible and cannot be raised quietly: no target fails; a target below the mass prints the debt; at the mass prints nothing
+  synth hm none; let (r, _) ← run []
+  expect := expect ++ [(r != 0, "the closure gate accepts a handler_mass with no target")]
+  synth hm (some (hm - 1)); let (_, o) ← run []
+  expect := expect ++ [(has o "handler mass is 1 above target", "the closure gate does not print handler mass above target")]
+  synth hm (some hm); let (_, o) ← run []
+  expect := expect ++ [(!has o "above target", "the closure gate prints a debt with no debt")]
+  -- a re-base (--write) with no target recorded is refused and writes nothing
+  let noTarget := "\n".intercalate (committed.filter (!·.startsWith "handler_mass_target")) ++ "\n"
+  IO.FS.writeFile cb noTarget; let (r, _) ← run ["--write"]
+  expect := expect ++ [(r != 0 && (← IO.FS.readFile cb) == noTarget, "the closure gate re-bases without a target")]
+  IO.FS.removeFile cb
+  for (ok, msg) in expect do
+    unless ok do IO.eprintln s!"tier1: {msg}"; bad := bad + 1
+  if bad == 0 then IO.println s!"closure gate: {expect.length} negative self-tests ok (one process)"
+  return if bad == 0 then 0 else 1
+
+def main (args : List String) : IO UInt32 := do
+  initSearchPath (← findSysroot)
+  -- `--module M` selects the binary's root module (default Lung.Main); `--baseline F` its ratchet file; `--selftest` also runs the negative self-tests
+  let arg := argOf args
+  let env ← importModules #[{ module := `LungSpec }, { module := `Lung }, { module := (arg "--module" "Lung.CoreMain").toName }] {}
+  let m ← measureClosure env args
+  let r ← report m args (arg "--baseline" "scripts/closure-baseline.txt")
+  if r != 0 || !args.contains "--selftest" then return r
+  selfTests m
