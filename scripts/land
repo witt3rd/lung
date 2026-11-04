@@ -5,7 +5,7 @@
 # conflict ONLY in scripts/generated-paths.txt takes main's version and regenerates it with the gates' own --write (scripts/regen-baselines.sh: improvements
 # only; a baseline that WORSENS stops the landing: that is a re-base with a recorded target, made by the PR's author). Any other conflict stops, naming the
 # files. Then the baseline-vs-main monotone check (scripts/baseline-monotone.py: no baseline worse than on main without an approval already on main), then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`. Tier 2 is not a gate: it runs on main
-# afterwards and the watchdog reverts a failure. Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD.
+# afterwards and the watchdog reverts a failure. It refuses a red main (the latest run on it failed) unless the PR is the fix (red_check). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD.
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
@@ -15,9 +15,20 @@ arg=${1:?usage: land <pr-number|branch>}
 die() { echo "land: $*" >&2; exit 1; }
 top=$(git rev-parse --show-toplevel) || exit 2
 common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)
-info=$("$gh" pr view "$arg" --json number,headRefName,baseRefName,state --jq '[.number,.headRefName,.baseRefName,.state]|@tsv') || { echo "land: no such PR or branch: $arg" >&2; exit 2; }
-IFS=$'\t' read -r pr branch pbase state <<<"$info"
+info=$("$gh" pr view "$arg" --json number,headRefName,baseRefName,state,title --jq '[.number,.headRefName,.baseRefName,.state,.title]|@tsv') || { echo "land: no such PR or branch: $arg" >&2; exit 2; }
+IFS=$'\t' read -r pr branch pbase state title <<<"$info"
 [ "$state" = OPEN ] || die "PR $pr is $state, not open"; [ "$pbase" = "$base" ] || die "PR $pr targets $pbase, not $base"
+# main is red => stop: the latest run on main failed, and nothing lands onto it but the fix (LAND_FIX_FOR_RED=1, set only for the P0 fix PR, or a fix(ci): / fix(tests): title).
+# A run in progress does not block (it may be the fix). gh unreachable: stop (fail closed). Checked at the start and again right before the merge.
+red_check() {
+  local r st concl sha rt
+  r=$("$gh" run list --branch "$base" --limit 1 --json conclusion,status,headSha,displayTitle --jq '.[0]|select(.!=null)|[.status,.conclusion,.headSha,.displayTitle]|@tsv') || die "cannot tell whether $base is red (gh run list failed): not landing PR $pr."
+  IFS=$'\t' read -r st concl sha rt <<<"$r"
+  [ "$st" = completed ] && case "$concl" in failure|timed_out|startup_failure) true;; *) false;; esac || return 0
+  [ "${LAND_FIX_FOR_RED:-}" = 1 ] || [[ "$title" =~ ^fix\((ci|tests)\): ]] && { echo "land: $base is red (run on ${sha:0:12}: $rt), PR $pr is the fix: landing"; return 0; }
+  die "$base is red: the latest run on it failed (${sha:0:12}: $rt). Not landing PR $pr onto a red main; land the fix first (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): title)."
+}
+red_check
 exec 9>"$common/land.lock"
 flock -n 9 || { echo "land: another lander holds the lock: waiting"; flock 9; }
 wt=$common/lung-land/wt; mkdir -p "$common/lung-land"
@@ -55,6 +66,7 @@ for attempt in 1 2 3; do
   g fetch -q "$remote" "$base"; g merge-base --is-ancestor "$remote/$base" HEAD && break    # main moved during Tier 1: rebase and check again
   [ "$attempt" -lt 3 ] || die "$base moved three times during Tier 1; run scripts/land again."
 done
+red_check
 sha=$(g rev-parse HEAD)
 if [ "$sha" != "$tip0" ]; then g push -q --force-with-lease="refs/heads/$branch:$tip0" "$remote" "HEAD:refs/heads/$branch" || die "push of $branch failed (the branch moved under the lander?)"; fi
 (cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha") >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }

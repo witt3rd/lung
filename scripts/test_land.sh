@@ -20,7 +20,8 @@ cat > "$T/gh" <<SH
 echo "\$@" >> $T/gh.calls
 g() { git --git-dir=$T/remote.git "\$@"; }
 case "\$1 \$2" in
-  "pr view") row=\$(awk -v a="\$3" '\$1==a||\$2==a' $T/prs); [ -n "\$row" ] || exit 1; set -- \$row; printf '%s\t%s\tmain\tOPEN\n' "\$1" "\$2";;
+  "pr view") row=\$(awk -v a="\$3" '\$1==a||\$2==a' $T/prs); [ -n "\$row" ] || exit 1; set -- \$row; printf '%s\t%s\tmain\tOPEN\t%s\n' "\$1" "\$2" "\$(cat $T/title.\$1 2>/dev/null || echo "feat: x")";;
+  "run list") [ ! -e $T/ghdown ] || { echo "gh: network unreachable" >&2; exit 1; }; cat $T/run 2>/dev/null || true;;   # the latest run on main as status<TAB>conclusion<TAB>sha<TAB>title
   "pr merge") sha=; for a in "\$@"; do [ "\$prev" = --match-head-commit ] && sha=\$a; prev=\$a; done
      head=\$(g rev-parse "refs/heads/\$(awk -v n="\$3" '\$1==n{print \$2}' $T/prs)")
      [ "\$head" = "\$sha" ] || { echo "head moved" >&2; exit 1; }; g merge-base --is-ancestor main "\$sha" || { echo "not up to date" >&2; exit 1; }; g update-ref refs/heads/main "\$sha";;
@@ -42,7 +43,13 @@ branch d; sed -i 2s/line2/mine/ code.txt; commit d; push d
 branch e; echo e > e.txt; commit e; push e
 branch f; echo f > f.txt; commit f; push f
 branch g; touch BAD; commit g; push g
-printf '1 a\n2 b\n3 c\n4 d\n5 e\n6 f\n7 g\n' > "$T/prs"
+branch h; echo h > h.txt; commit h; push h
+branch i; echo i > i.txt; commit i; push i
+branch j; echo j > j.txt; commit j; push j
+branch k; echo k > k.txt; commit k; push k
+branch l; echo l > l.txt; commit l; push l
+branch m; echo m > m.txt; commit m; push m
+printf '1 a\n2 b\n3 c\n4 d\n5 e\n6 f\n7 g\n8 h\n9 i\n10 j\n11 k\n12 l\n13 m\n' > "$T/prs"; echo "fix(ci): repair main" > "$T/title.11"
 # main moves under d: a code conflict that is not generated
 git checkout -q -b mv origin/main; sed -i 2s/line2/theirs/ code.txt; commit mv; git push -q origin mv:main; git checkout -q --detach origin/main; git push -q origin :mv 2>/dev/null || true
 run() { "$land" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
@@ -74,3 +81,17 @@ wait $p5 && wait $p6 || fail "concurrent landers did not both land: $(cat "$T/o5
 [ "$(tr -d '\n' < "$T/ser.log")" = "sese" ] && grep -q "waiting" "$T/o6" || fail "the second lander did not wait on the mutex: $(tr -d '\n' < "$T/ser.log"); $(cat "$T/o6")"
 [ "$(showf e.txt)" = e ] && [ "$(showf f.txt)" = f ] || fail "e and f did not both land"
 echo "land: two PRs rewriting the same baseline land one after the other with zero manual steps; a worsening baseline, a code conflict and a failing Tier 1 stop; a second lander waits on the mutex: ok"
+# main is red => stop: the latest run on main failed. h (a normal PR) stops, naming the run, before anything merges; the fix PR lands (env var or a fix(ci): title);
+# a green main lands; a run in progress does not block; an unreachable gh stops (fail closed); main going red during Tier 1 stops at the merge step.
+export TIER1_CMD='test ! -e BAD && echo "trust ledger: 23 entries (stub)"'; red=$(printf 'completed\tfailure\tabc123def\tfeat: the red one'); m0=$(main); n=$(grep -c 'pr merge' "$T/gh.calls")
+echo "$red" > "$T/run"; run 8
+[ "$rc" = 1 ] && grep -q "main is red" "$T/out" && grep -q "feat: the red one" "$T/out" && [ "$(main)" = "$m0" ] && [ "$(grep -c 'pr merge' "$T/gh.calls")" = "$n" ] || fail "a red main did not stop a normal PR: $(cat "$T/out")"
+LAND_FIX_FOR_RED=1 run 8; [ "$rc" = 0 ] && [ "$(showf h.txt)" = h ] || fail "the fix PR (LAND_FIX_FOR_RED=1) did not land on a red main: $(cat "$T/out")"
+run 11; [ "$rc" = 0 ] && [ "$(showf k.txt)" = k ] || fail "a fix(ci): titled PR did not land on a red main: $(cat "$T/out")"
+printf 'completed\tsuccess\tabc123def\tfeat: green\n' > "$T/run"; run 9; [ "$rc" = 0 ] && [ "$(showf i.txt)" = i ] || fail "a green main did not land: $(cat "$T/out")"
+printf 'in_progress\t\tabc123def\tfeat: running\n' > "$T/run"; run 10; [ "$rc" = 0 ] && [ "$(showf j.txt)" = j ] || fail "a run in progress blocked a landing: $(cat "$T/out")"
+echo "$red" > "$T/run"; touch "$T/ghdown"; m0=$(main); run 12
+[ "$rc" = 1 ] && grep -q "cannot tell" "$T/out" && [ "$(main)" = "$m0" ] || fail "an unreachable gh did not stop the lander: $(cat "$T/out")"
+rm -f "$T/ghdown" "$T/run"; n=$(grep -c 'pr merge' "$T/gh.calls"); export TIER1_CMD="printf 'completed\\tfailure\\tabc123def\\tfeat: went red\\n' > $T/run"; run 13
+[ "$rc" = 1 ] && grep -q "main is red" "$T/out" && [ "$(main)" = "$m0" ] && [ "$(grep -c 'pr merge' "$T/gh.calls")" = "$n" ] || fail "main going red during Tier 1 did not stop the merge: $(cat "$T/out")"
+echo "land: a red main stops a normal PR (at the start and again before the merge); the fix PR (env var or fix(ci): title), a green main and a run in progress land; an unreachable gh stops: ok"
