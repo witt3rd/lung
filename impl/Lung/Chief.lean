@@ -4,6 +4,7 @@ import LungSpec.Chief
 import LungSpec.Refusal
 import LungSpec.RoleGuard
 import LungSpec.Records
+import LungSpec.Reading
 import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
@@ -84,10 +85,6 @@ def Chief.sync (c : Chief) (st : LungSpec.Chief.State) : IO Unit := do
       if i.stage != it.task.stage || i.holdKey != key || i.steward != steward || i.restarts != it.restarts then
         c.save { i with stage := it.task.stage, holdKey := key, steward := steward, restarts := it.restarts }
 
-private def lastLines (s : String) (n : Nat) : String :=
-  let ls := (s.splitOn "\n").filter (fun l => !l.trimAscii.isEmpty)
-  "\n".intercalate (ls.drop (ls.length - n))
-
 def Chief.start (c : Chief) (issue : Nat) (kind cmd : String) (args : Array String) (env : Array (String × Option String)) : IO Unit := do
   let unset : Array (String × Option String) := #[("LUNG_ROLE", none), ("LUNG_FLEET_DIR", none), ("LUNG_JOURNAL", none), ("LUNG_PROJECT", none), ("LUNG_REQUEST", none), ("LUNG_DEPTH", none)]
   c.sp.start issue kind cmd args c.repo (unset ++ env)
@@ -100,30 +97,26 @@ def Chief.settle (c : Chief) (issue : Nat) (kind : String) (rc : UInt32) (out er
   (IO.FS.writeFile (c.dir / s!"{kind}-{issue}.log") (out ++ "\n--- stderr ---\n" ++ err)) |>.catchExceptions fun _ => pure ()
   let some i ← c.get issue | pure s!"[#{issue}: a member finished, but the chief has no such item]"
   let st ← c.state
-  match kind with
-  | "steward" =>
-    let rep := lastLines out 12
-    let died := rc != 0 && rep.isEmpty
-    c.sync (LungSpec.Chief.memberDone st (.stewardDone issue died))
+  let rd := Reading.readChief issue (kind == "steward") rc out
+  c.sync (LungSpec.Chief.memberDone st rd.ev)
+  match rd.ev with
+  | .stewardDone _ died =>
     if died then
       -- the steward process died without reporting: it can be started again (bounded, `LungSpec.Chief.restart_guard`)
-      c.notify .failure issue s!"steward died (exit {rc}) without a report: {lastLines err 3}"
-      pure s!"[the steward for #{issue} DIED (exit {rc}) without a report: {lastLines err 3}. Restarts used: {i.restarts} of 2. Start it again with start_steward {issue}, or ask_principal.]"
+      c.notify .failure issue s!"steward died (exit {rc}) without a report: {Reading.lastLines err 3}"
+      pure s!"[the steward for #{issue} DIED (exit {rc}) without a report: {Reading.lastLines err 3}. Restarts used: {i.restarts} of 2. Start it again with start_steward {issue}, or ask_principal.]"
     else
-      if let some i1 ← c.get issue then c.save { i1 with report := rep }
-      c.notify .progress issue s!"steward finished (exit {rc}). Report:\n{rep}"
-      pure s!"[steward for #{issue} finished (exit {rc}). Its report:\n{rep}\nNext: verify_ask {issue}, or ask_principal if a decision is needed.]"
-  | _ =>   -- "validator"
-    let (pass, line) := Members.verdict out
-    c.sync (LungSpec.Chief.memberDone st (.validatorDone issue pass))
+      if let some i1 ← c.get issue then c.save { i1 with report := rd.report }
+      c.notify .progress issue s!"steward finished (exit {rc}). Report:\n{rd.report}"
+      pure s!"[steward for #{issue} finished (exit {rc}). Its report:\n{rd.report}\nNext: verify_ask {issue}, or ask_principal if a decision is needed.]"
+  | .validatorDone _ pass =>
     let some i1 ← c.get issue | pure s!"[#{issue}: a member finished, but the chief has no such item]"
     if pass then
-      c.save { i1 with verdict := line }
+      c.save { i1 with verdict := rd.line }
       pure s!"[#{issue}: a validator (#{LungSpec.Chief.validatorOf issue}, not the steward) PASSED it. Next: close_ask {issue}.]"
     else
-      let said := if line.isEmpty then s!"no VERDICT line: {lastLines out 3}" else line
-      c.save { i1 with verdict := said }
-      pure s!"[#{issue}: the validator did NOT pass it: {said}. Send it back (start_steward again with what is missing) or ask_principal.]"
+      c.save { i1 with verdict := rd.said }
+      pure s!"[#{issue}: the validator did NOT pass it: {rd.said}. Send it back (start_steward again with what is missing) or ask_principal.]"
 
 /-- The principal's resolutions: `resolutions/KEY.txt`, written by `lung-agent resolve KEY "answer"`. Only a resolution
 carrying a held item's key closes that hold (a later report that merely answers it does not). -/
