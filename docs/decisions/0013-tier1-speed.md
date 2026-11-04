@@ -81,6 +81,8 @@ A docs cycle costs about 55 s of Tier 1 + 9 s of lander overhead whatever the gr
 cycle plus one cycle", as decision 0012 predicted: under 90 s for deltas selection can skip, ~4 min for a spec delta (above the 3-minute target; the lever is again the 44 s of serial gates and the five lander-family tests, step 2).
 Not measured: a real bisect (the stand-in test proves its logic and its bound; a real one costs c*(ceil(log2 n)+1) extra Tier 1 runs); a cycle of 50.
 
+**Scope of the numbers above: LOCAL only** (roger, scratch clone, local bare remote). The CI p90 commit-to-main comes from the first real batch on main and is not measured yet.
+
 **Landed CI (read after the direct landings, `CI`):** the Tier 1 job of every push run is green (CI) for the landings of steps 1-3; the Tier 2 job of main has been red since before this work (CI): step `e2e` of `scripts/tier2.sh` failed on the parent commits `6fc4ea6`-era pushes (runs 41882779058, 41879006491, "a member's journal is missing") and on
 the step 1-2 landing (run 41893952461, "No space left on device" on the runner during the nested Tier 1 runs of the acceptance leg). The watchdog is off, so nothing froze.
 
