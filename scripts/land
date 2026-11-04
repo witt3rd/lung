@@ -5,6 +5,9 @@
 #   11 conflict only the author can resolve | 12 gate-diff fails (a baseline is worse than main's) | 13 Tier 1 fails | 14 held: main is frozen (Tier 2 failed) | 15 lander busy.
 # The LAST line of stdout is always JSON: {"pr","sha","tier1_seconds","handler_mass","specified_share","result","exit"} (null where not yet known; result: landed, blocked-red, conflict,
 # gate-diff, tier1, held, busy, error). LAND_NONINTERACTIVE=1: wait for the mutex at most LAND_LOCK_WAIT_MINUTES (default 10; LAND_LOCK_WAIT_SECONDS overrides) then exit 15, never forever.
+# Land-time checks, before any rebase or Tier 1 (a PR failing one stops with a plain message): the PR title (the squash subject) is a Conventional Commit
+# `type(scope): summary`; a Task-ID trailer exists; `Agent-Run: none recorded` (or empty) fails; the production diff (lines added+deleted under impl/ spec/ substrate/,
+# not generated files) is printed and, over 150, needs a `Diff-Budget: <decomposition note>` trailer. Trailers (PR body, then the branch's commits) are carried into the squash message.
 # Under a mutex: print the protected-set result (allowed when every gate passes), fetch, rebase the PR branch onto origin/main in a scratch worktree. A rebase
 # conflict ONLY in scripts/generated-paths.txt takes main's version and regenerates it with the gates' own --write (scripts/regen-baselines.sh: improvements
 # only; a baseline that WORSENS stops the landing: that is a re-base with a recorded target, made by the PR's author). Any other conflict stops, naming the
@@ -82,6 +85,16 @@ until acquire; do
 done
 wt=$common/lung-land/wt; mkdir -p "$common/lung-land"
 git -C "$top" fetch -q "$remote" "$base" "$branch"
+pbody=$("$gh" pr view "$pr" --json body --jq .body) || die "PR $pr: could not read the body"
+trailers=$( { printf '%s\n' "$pbody" | tr -d '\r'; git -C "$top" log --format=%B "$remote/$base..$remote/$branch"; } | grep -E '^(Task-ID|Agent-Run|Feature-Flag|Diff-Budget): ' | awk -F: '!s[$1]++' || true)
+tr_get() { sed -n "s/^$1: *//p" <<<"$trailers"; }
+grep -qE '^(feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert|approvals)(\([a-z0-9_,./-]+\))?!?: ..*' <<<"$title" || die "PR $pr: the title is not a Conventional Commit 'type(scope): summary' (it is the squash subject): '$title'"
+[ -n "$(tr_get Task-ID)" ] || die "PR $pr: no Task-ID trailer (a 'Task-ID: <id>' line in the PR body or a commit)"
+ar=$(tr_get Agent-Run); case "${ar,,}" in ""|none\ recorded*) [ -z "$(grep '^Agent-Run: ' <<<"$trailers")" ] || die "PR $pr: 'Agent-Run: none recorded': record the run (scripts/deliver-pr records it)";; esac
+gen0=$(git -C "$top" show "$remote/$base:scripts/generated-paths.txt" 2>/dev/null | sed 's/#.*//; s/[[:space:]]//g; /^$/d' || true)
+prod=$(git -C "$top" diff --numstat "$remote/$base...$remote/$branch" -- impl spec substrate | awk -v g="$gen0" 'BEGIN{n=split(g,a,"\n"); for(i=1;i<=n;i++) x[a[i]]=1} !($3 in x) && $1!="-" {t+=$1+$2} END{print t+0}')
+if [ "$prod" -gt 150 ] && [ -z "$(tr_get Diff-Budget)" ]; then die "PR $pr: $prod production lines (impl/ spec/ substrate/, not generated) exceed the 150-line budget and carry no 'Diff-Budget: <decomposition note>' trailer; not landing."; fi
+echo "land: diff budget: $prod production lines (budget 150$([ "$prod" -le 150 ] || echo ", waived: $(tr_get Diff-Budget)"))"
 if [ ! -e "$wt/.git" ]; then git -C "$top" worktree prune; git -C "$top" worktree add -q --detach "$wt" "$remote/$base"; [ -d "$top/.lake" ] && cp -a --reflink=auto "$top/.lake" "$wt/.lake" || true; fi
 g() { git -C "$wt" "$@"; }
 g rebase --abort >/dev/null 2>&1 || true; g checkout -q --detach "$remote/$branch"; g reset -q --hard; g clean -fdq
@@ -155,7 +168,8 @@ if [ "$sha" != "$tip0" ]; then
   fi
 fi
 [ -n "$cbc" ] || cbc=$(cd "$wt" && REMOTE=$remote BASE=$base "$here/certify.py" emit --log "$common/land.tier1.log" --seconds "$t1" --id "pr$pr" 2>/dev/null || true)   # Tier 1 ran here: certify the head it verified
-(cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha" ${cbc:+--body "Base-Certificate: $cbc"}) >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
+mbody=$trailers; [ -z "$cbc" ] || mbody="Base-Certificate: $cbc"$'\n'"$trailers"   # the squash message carries the trailers and the certificate
+(cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha" --subject "$title (#$pr)" --body "$mbody") >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
 g fetch -q "$remote" "$base"; finish "{\"event\":\"landed\",\"sha\":\"$(g rev-parse "$remote/$base")\",\"fix\":$fix,\"action\":\"release\"}"
 if is_fix; then rm -f "$freeze"; fi   # the fix/revert landed: the freeze is over
 result=landed

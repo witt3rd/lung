@@ -28,6 +28,8 @@ grep -qx "PR: https://github.com/o/r/pull/7" "$T/out" || fail "on: no 'PR: <url>
 [ "$(grep -c "^pr create" "$T/gh.calls")" = 1 ] && grep -q -- "pr create --base main --head agent/t1" "$T/gh.calls" || fail "on: not exactly one create call: $(cat "$T/gh.calls")"
 grep -q "specified share" "$T/gh.calls" || fail "on: the body lacks the specified share: $(cat "$T/gh.calls")"
 grep -q "Task-ID: t1" "$T/gh.calls" && grep -q "VERDICT: PASS $sha" "$T/gh.calls" && grep -q "docs.md" "$T/gh.calls" || fail "on: the body lacks Task-ID / verdict+sha / files: $(cat "$T/gh.calls")"
+grep -q "^Agent-Run: ." "$T/gh.calls" && ! grep -qi "Agent-Run: none recorded" "$T/gh.calls" || fail "on: no journal given, yet the body does not record the run (scripts/land refuses 'none recorded'): $(cat "$T/gh.calls")"
+grep -q -- "--title work" "$T/gh.calls" || fail "on: the title is not the commit subject (scripts/land needs a Conventional Commit title): $(cat "$T/gh.calls")"
 [ "$(git ls-remote origin refs/heads/main)" = "$main_before" ] || fail "main was touched"
 rm "$T/gh.calls"; run main t1; [ "$rc" != 0 ] && [ ! -e "$T/gh.calls" ] || fail "main was accepted as the branch"
 run agent/nope t1; [ "$rc" != 0 ] && [ ! -e "$T/gh.calls" ] || fail "a missing branch was accepted"
