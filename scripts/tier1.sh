@@ -33,6 +33,11 @@ par scripts/test_git_hermetic.sh
 scripts/baseline-monotone.py
 par scripts/test_baseline_monotone.sh
 
+# 1c'. The generated aggregates (spec/LungSpec.lean, impl/Lung/Registry.lean) say what the tree says: adding a module edits only its own files (scripts/gen-aggregates.sh;
+# the checked-in lines are compared as a set, so two PRs that each added a module still pass after a union merge). Its negative self-test: scripts/test_gen_aggregates.sh.
+scripts/gen-aggregates.sh --check
+par scripts/test_gen_aggregates.sh
+
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
 lake build Lung LungSpec lung-agent lung-sim lung-check skeleton
 
@@ -91,6 +96,9 @@ par scripts/test_ledger_reach.sh
 
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-check     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding
+# the registry the binary was built from names every suite the tree defines (a module defining `def selfTest : IO UInt32` IS a suite): a stale or partial registry fails here, not silently
+want=$(scripts/gen-aggregates.sh --suites | wc -l); listed=$(.lake/build/bin/lung-check --list | wc -l)
+[ "$want" -gt 0 ] && [ "$listed" = "$want" ] || { echo "tier1: lung-check lists $listed suites, the tree defines $want" >&2; exit 1; }
 
 # 3b. The C journal substrate against its contract (docs/trust-boundary.md): fault injection on the real journal.c, plus a negative self-test (nine mutants must be caught).
 par scripts/test_substrate.sh

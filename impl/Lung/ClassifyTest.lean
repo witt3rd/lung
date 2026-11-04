@@ -33,7 +33,7 @@ def classifyCases : List (String × ProviderClass × Option Nat) := [
   ("connection refused", .transport, none),
   ("lung:weird:-1:something", .transport, none)]
 
-def runClassifyTests : IO UInt32 := do
+def selfTest : IO UInt32 := do
   let mut bad := 0
   for (e, cls, ra) in classifyCases do
     let (f, _) := classifyError e
