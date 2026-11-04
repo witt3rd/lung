@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # scripts/baseline-monotone.py compares the baselines with the merge-base with origin/main
       - uses: jdx/mise-action@v2        # installs the Lean toolchain pinned in mise.toml
       - name: cache .lake, so the build is incremental (only what changed since the cached tree recompiles)
         uses: actions/cache@v4

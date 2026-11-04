@@ -1,0 +1,2 @@
+# Approved baseline rises (scripts/baseline-monotone.py). One line per rise, written by the owner: `file | key | from | to | reason | date` ("-" = a new key).
+# A rise passes Tier 1 only if its exact line is ALREADY in this file on origin/main (the merge-base): a PR cannot approve itself. Protected path: an owner merge.
