@@ -30,9 +30,10 @@ start_mock() {   # $1 = script JSON: sets srv and port; ready when the port is p
   read -t 10 -r _ port < "$D/fifo/p" || bad "the mock model did not report a port"
 }
 stop_mock() { kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; }
-chief_env() {   # $1 = journal; runs "$@" with the chief's environment (port from start_mock)
+chief_env() {   # $1 = journal; runs "$@" with the chief's environment (port from start_mock). CHIEF_EXEC=exec: replace the calling (backgrounded) subshell
+  # with the command, so `$!` is the command's own pid, not a wrapper's (see sec_orphan)
   local j=$1; shift
-  env LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="${CHIEF_DIR:-$D/chief}" LUNG_LEDGER="file:$D/ledger" LUNG_STEWARD_CMD="${LUNG_STEWARD_CMD:-$D/steward}" \
+  ${CHIEF_EXEC:-} env LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="${CHIEF_DIR:-$D/chief}" LUNG_LEDGER="file:$D/ledger" LUNG_STEWARD_CMD="${LUNG_STEWARD_CMD:-$D/steward}" \
     LUNG_VALIDATE_CMD="$D/validator" LUNG_HOME="$D/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$j" \
     LUNG_CALLS_PER_HOUR=1000 "$@"
 }
@@ -84,11 +85,15 @@ sec_orphan() {
   ask 7 "Slow" "Do the slow thing." "it is done"
   printf '#!/usr/bin/env bash\nexec sleep 5\n' > "$D/slow"; chmod +x "$D/slow"
   start_mock '{"delay_ms":100,"replies":[{"tool_calls":[{"name":"take_ask","arguments":{"issue":7}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":7}}]},"waiting"]}'
-  # the first chief runs until its queue journal records the ask as handed to a steward (stage active), then it is killed by its pid
-  LUNG_STEWARD_CMD="$D/slow" chief_env "$D/j7a" timeout 30 $AGENT "Work the ledger." > "$D/out7a" 2>&1 & first=$!
+  # the first chief runs until its queue journal records the ask as handed to a steward (stage active), then it is killed by its pid. `$!` must be
+  # the chief's own `timeout` process (CHIEF_EXEC=exec): bash 5.3 execs the last command of a backgrounded function by itself, bash 5.2 (the CI
+  # runner's) does not, and `kill` of the wrapper subshell then left the chief alive, still holding the queue journal's lock: the fresh chief died
+  # with "another live process holds ... queue.journal" and was never told the ask is an orphan. `timeout` forwards TERM and exits when the chief has.
+  CHIEF_EXEC=exec LUNG_STEWARD_CMD="$D/slow" chief_env "$D/j7a" timeout 30 $AGENT "Work the ledger." > "$D/out7a" 2>&1 & first=$!
   for _ in $(seq 200); do grep -qs 'stage\\":\\"active' "$D/chief/queue.journal" && break; sleep 0.05; done
   grep -q 'stage\\":\\"active' "$D/chief/queue.journal" || bad "the first chief did not record the ask in flight" "$D/out7a"
   kill $first 2>/dev/null || true; wait $first 2>/dev/null || true; stop_mock
+  # the chief is dead (the wait returned) and its lock is released: no writer holds the queue journal
   start_mock '{"delay_ms":100,"replies":["noted"]}'
   LUNG_STEWARD_CMD="$D/slow" chief_env "$D/j7b" timeout 30 $AGENT "Carry on." > "$D/out7b" 2>&1 || true
   stop_mock
