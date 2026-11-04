@@ -32,6 +32,9 @@ structure Limits where
   pyMs        : Nat := 600000
   /-- Model calls per hour on this machine, all processes (a safety breaker, `Breaker.lean`). -/
   callsPerHour : Nat := 300
+  /-- Follow-ups (input from anyone but the commissioner) an agent holds at once, in a fixed ring (decision 0009). Its own bound, separate from every other
+  queue: a full ring refuses the next follow-up with the typed `queueFull`, journaled, and never blocks a steer. Memory is at most this times the admission cap. -/
+  followCap   : Nat := 16
   deriving Repr
 
 /-- The largest single input the agent admits, in tokens: a quarter of the window. Bigger inputs are excerpted
@@ -47,13 +50,13 @@ def Limits.reserve (l : Limits) : Nat := LungSpec.Policy.reserveOf l.budget
 
 def Limits.toJson (l : Limits) : Json :=
   Json.mkObj [("window", l.window), ("window_from", l.windowFrom), ("budget", l.budget), ("http_ms", l.httpMs),
-    ("py_ms", l.pyMs), ("calls_per_hour", l.callsPerHour),
+    ("py_ms", l.pyMs), ("calls_per_hour", l.callsPerHour), ("follow_cap", l.followCap),
     ("max_tokens", match l.maxTokens with | some n => Json.num n | none => Json.null)]
 
 def Limits.ofJson (j : Json) : Option Limits := do
   let n (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
   pure { window := ← n "window", windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
-         budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour",
+         budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour", followCap := (n "follow_cap").getD 16,
          maxTokens := n "max_tokens" }
 
 def Limits.describe (l : Limits) : String :=
@@ -65,7 +68,8 @@ excerpt size      : {l.excerptBytes} bytes (derived from the admission cap)
 budget            : {l.budget} cost units, reserve {l.reserve} for the final call
 http deadline     : {l.httpMs / 1000} s per model call
 python strike     : {l.pyMs / 1000} s
-model calls/hour  : {l.callsPerHour} on this machine (the breaker)"
+model calls/hour  : {l.callsPerHour} on this machine (the breaker)
+follow-up queue   : {l.followCap} at once, a fixed ring (a full queue refuses with queueFull, journaled; steers have their own bound; at most {l.followCap * l.admitCap} tokens held)"
 
 /-- The context window the provider reports for `model`, if it says. -/
 def discoverWindow (base key model : String) (copilot : Option String) : IO (Option Nat) := do
@@ -115,6 +119,7 @@ def resolveLimits (base key model : String) (copilot : Option String) : IO Limit
     | (w, .fallback) => (w, "fallback: the provider did not say")
   pure { maxTokens := ← nat "LUNG_MAX_TOKENS", window, windowFrom := from_,
          budget := (← nat "LUNG_BUDGET").getD d.budget, httpMs := (← nat "LUNG_TIMEOUT_MS").getD d.httpMs,
-         pyMs := (← nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (← nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour }
+         pyMs := (← nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (← nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
+         followCap := (← nat "LUNG_FOLLOW_CAP").getD d.followCap }
 
 end Lung

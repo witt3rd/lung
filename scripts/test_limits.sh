@@ -16,6 +16,11 @@ out=$(lim "http://127.0.0.1:$port/v1" env LUNG_WINDOW=50000 LUNG_BUDGET=777000 L
 echo "$out" | grep -q "context window    : 50000 tokens (LUNG_WINDOW)" || { echo "tier1: limits: the environment did not win: $out" >&2; exit 1; }
 echo "$out" | grep -q "admission cap     : 12500 tokens" && echo "$out" | grep -q "budget            : 777000" && echo "$out" | grep -q "4000 (LUNG_MAX_TOKENS)" \
   || { echo "tier1: limits: the derived values or overrides are wrong: $out" >&2; exit 1; }
+out=$(lim "http://127.0.0.1:$port/v1" env)
+echo "$out" | grep -q "follow-up queue   : 16 at once" || { echo "tier1: limits: the follow-up bound is not printed (default 16): $out" >&2; exit 1; }
+out=$(lim "http://127.0.0.1:$port/v1" env LUNG_FOLLOW_CAP=3)
+echo "$out" | grep -q "follow-up queue   : 3 at once" && ! echo "$out" | grep -q "follow-up queue   : 16 at once" \
+  || { echo "tier1: limits: LUNG_FOLLOW_CAP did not change the printed follow-up bound: $out" >&2; exit 1; }
 out=$(lim "http://127.0.0.1:9/v1" env)
 echo "$out" | grep -q "fallback: the provider did not say" || { echo "tier1: limits: no fallback when the provider is unreachable: $out" >&2; exit 1; }
 echo "limits: window from the environment, then the provider, then a fallback; caps derived from it; no max_tokens invented: ok"

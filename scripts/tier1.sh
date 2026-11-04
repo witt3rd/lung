@@ -34,10 +34,32 @@ printf '%s\n' "$imported" > /tmp/lung-symbols-impossible.deny
 [ -n "$imported" ] && [ -n "$(denied_in /tmp/lung-symbols-impossible.deny)" ] || { echo "tier1: the symbol gate cannot fail" >&2; exit 1; }
 echo "tier1: generated-C gate (the machine; allocation sites, indirect calls, refcount ops may only fall; no panic path)"
 python3 scripts/cgate.py   # its own negative self-tests (zero baseline, a panic site, reachability) run inside
+# the allocation debt is visible and cannot be raised quietly (negative self-tests on synthetic baselines, like the handler-mass ones below):
+#  a baseline with no alloc_target fails; a target above the baseline fails; above-target prints "alloc sites are N above target" on every run;
+#  a re-base (--rebase, --write) with no target is refused and writes nothing; --write refuses a rise; a baseline raise with a target is accepted.
+cgb=$(mktemp); trap 'rm -f "$cgb" "$cgb.orig"' EXIT
+ceil=$(awk '/^LungSpec/ {split($3,a,"="); s+=a[2]} END{print s}' scripts/cgate-baseline.txt)
+cg_tgt() { { grep -v '^alloc_target' scripts/cgate-baseline.txt | sed '1q'; [ -z "${1:-}" ] || echo "alloc_target $1"; grep -v '^#\|^alloc_target' scripts/cgate-baseline.txt; } > "$cgb"; }
+cg_tgt
+if python3 scripts/cgate.py --baseline "$cgb" >/dev/null 2>&1; then echo "tier1: the generated-C gate accepts a baseline with no alloc_target" >&2; exit 1; fi
+cg_tgt $((ceil + 1))
+if python3 scripts/cgate.py --baseline "$cgb" >/dev/null 2>&1; then echo "tier1: the generated-C gate accepts an alloc_target above its baseline" >&2; exit 1; fi
+cg_tgt $((ceil - 1))
+python3 scripts/cgate.py --baseline "$cgb" | grep -q "alloc sites are [0-9]* above target" || { echo "tier1: the generated-C gate does not print alloc sites above target" >&2; exit 1; }
+cg_tgt $ceil
+if python3 scripts/cgate.py --baseline "$cgb" | grep -q "above target"; then echo "tier1: the generated-C gate prints a debt with no debt" >&2; exit 1; fi
+cg_tgt; cp "$cgb" "$cgb.orig"
+for flag in --rebase --write; do
+  if python3 scripts/cgate.py --baseline "$cgb" $flag >/dev/null 2>&1 || ! cmp -s "$cgb" "$cgb.orig"; then echo "tier1: the generated-C gate re-bases ($flag) without a target" >&2; exit 1; fi
+done
+#  a baseline one allocation too low is a raise: --write refuses it (nothing written), --rebase with a target accepts it
+cg_tgt $((ceil - 1)); sed -i '0,/^LungSpec\/Agent /s/alloc=[0-9]*/alloc=0/' "$cgb"; cp "$cgb" "$cgb.orig"
+if python3 scripts/cgate.py --baseline "$cgb" --write >/dev/null 2>&1 || ! cmp -s "$cgb" "$cgb.orig"; then echo "tier1: the generated-C gate --write accepts a raise" >&2; exit 1; fi
+python3 scripts/cgate.py --baseline "$cgb" --rebase >/dev/null && python3 scripts/cgate.py --baseline "$cgb" >/dev/null || { echo "tier1: the generated-C gate cannot --rebase a raise that has a target" >&2; exit 1; }
 echo "tier1: in-place update gate (reset/reuse vs fresh allocation per state update; scripts/fbip.py)"
 python3 scripts/fbip.py
 echo "tier1: closure gate (what main executes; the unverified set and the handler mass may only shrink)"
-cg_out=$(mktemp); cb=$(mktemp); trap 'rm -f "$cg_out" "$cb" "$cb.orig"' EXIT
+cg_out=$(mktemp); cb=$(mktemp); trap 'rm -f "$cg_out" "$cb" "$cb.orig" "$cgb" "$cgb.orig"' EXIT
 lake env lean --run scripts/ClosureGate.lean | tee "$cg_out"
 # Every self-test below builds its synthetic baselines from the MEASURED handler mass (printed by the run above), never from the committed
 # baseline: a stale committed baseline (a PR lowered the mass without a --write) must not turn a self-test into a false "cannot fail".

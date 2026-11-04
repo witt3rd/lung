@@ -22,6 +22,7 @@ budget            : 5000000 cost units, reserve 500000 for the final call
 http deadline     : 1800 s per model call
 python strike     : 600 s
 model calls/hour  : 300 on this machine (the breaker)
+follow-up queue   : 16 at once, a fixed ring (a full queue refuses with queueFull, journaled; steers have their own bound; at most 4000000 tokens held)
 ```
 
 ## What changed from the audit below (2026-11-01)
@@ -38,7 +39,7 @@ model calls/hour  : 300 on this machine (the breaker)
 | handoff note capped at `min 11997 ..` chars | `3 * (window / 8)` (derived) |
 
 Still limits, on purpose: the call breaker (300/hour, machine-wide), the fleet depth guard, tasks per steward (8),
-retries (3, backoff up to 10 s), the HTTP response size (8 MiB, memory safety), mailbox size (8, proved), the doom-loop and
+retries (3, backoff up to 10 s), the HTTP response size (8 MiB, memory safety), the **follow-up queue** (`LUNG_FOLLOW_CAP`, default 16, a fixed ring; decision 0009: its own bound, a full ring refuses the next follow-up with the typed `queueFull`, journaled, and never blocks a steer; memory is at most the cap times the admission cap; the other queues get their own bounds in later slices), the doom-loop and
 repeated-call guards, and the compaction thresholds (3/4, 1/8, 1/4 of the *actual* window).
 
 Found while checking Copilot's model list (`LUNG_LIMITS_DEBUG=1 lung-agent limits`): the *prompt* limit is smaller than the

@@ -8,7 +8,7 @@ lp_lung_LungSpec_System_Turn_settle fresh=1 reuse=4 wasted=0
 lp_lung_LungSpec_System_Turn_settleGate fresh=2 reuse=8 wasted=0
 lp_lung_LungSpec_System_liftEff fresh=0 reuse=2 wasted=0
 lp_lung_LungSpec_System_actsOf fresh=3 reuse=9 wasted=1
-lp_lung_LungSpec_agentStep fresh=22 reuse=21 wasted=7
+lp_lung_LungSpec_agentStep fresh=23 reuse=22 wasted=7
 lp_lung_LungSpec_Agent_issue fresh=5 reuse=0 wasted=0
 lp_lung_LungSpec_Agent_failWith fresh=4 reuse=1 wasted=0
 lp_lung_LungSpec_Agent_rebase fresh=2 reuse=2 wasted=0
@@ -18,10 +18,10 @@ lp_lung_LungSpec_elideUntil fresh=3 reuse=1 wasted=0
 lp_lung_LungSpec_elideMid fresh=1 reuse=3 wasted=1
 lp_lung_LungSpec_elideFirst fresh=0 reuse=2 wasted=1
 lp_lung_LungSpec_overflowRecover fresh=0 reuse=3 wasted=0
-lp_lung_LungSpec_Chief_verb fresh=85 reuse=21 wasted=24
+lp_lung_LungSpec_Chief_verb fresh=58 reuse=21 wasted=24
 lp_lung_LungSpec_Chief_memberDone fresh=1 reuse=0 wasted=0
 lp_lung_LungSpec_Chief_resolve fresh=0 reuse=0 wasted=0
-lp_lung_LungSpec_Chief_State_start fresh=2 reuse=1 wasted=0
+lp_lung_LungSpec_Chief_State_start fresh=1 reuse=1 wasted=0
 lp_lung_LungSpec_Chief_State_modify fresh=0 reuse=1 wasted=0
 lp_lung_LungSpec_Chief_State_finish fresh=0 reuse=1 wasted=0
 lp_lung_LungSpec_Steward_verb fresh=11 reuse=17 wasted=13

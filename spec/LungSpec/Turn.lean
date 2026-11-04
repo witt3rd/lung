@@ -566,7 +566,7 @@ def witnessProfile : Profile where
   reg := ⟨fun _ => true, fun _ _ => true⟩
   rules := []
   route := 0
-  limits := { window := 1000, reserve := 100, admitCap := 250, budget := 1000, spendCap := 1001, turnsPerMin := 0, quotaPerHour := 0 }
+  limits := { window := 1000, reserve := 100, admitCap := 250, followCap := 8, budget := 1000, spendCap := 1001, turnsPerMin := 0, quotaPerHour := 0 }
   memoryScope := 0
   kids := []
   gateRounds := 0

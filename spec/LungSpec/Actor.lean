@@ -15,6 +15,7 @@ inductive FailureKind where
   | doomLoop | interrupted | budgetExhausted
   | oversized      -- an input exceeded the receiver's admission cap
   | notAccepting   -- the receiver has finished and takes no further input
+  | queueFull      -- the receiver's queue for this class of input is full (decision 0009): nothing was taken, the sender may retry
   deriving DecidableEq, Repr
 
 /-- What kind of provider failure stopped or interrupted a call (mirrors rung's
@@ -50,6 +51,8 @@ inductive Block where
   | assistant (payload : Payload)              -- the model's reply
   | elided (user : Bool) (src : Nat)           -- a bulky block replaced by a placeholder (a cache break); `src` is the store handle of its full content, so it can be recalled
   deriving DecidableEq, Repr
+
+instance : Inhabited Block := ⟨.elided true 0⟩
 
 /-- What an elided block costs in context: a one-line placeholder. -/
 def elidedSize : Nat := 8

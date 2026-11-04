@@ -15,7 +15,7 @@ def liftEff : Effect → SEffect
 def liftStep (r : Agent × List Effect) : Agent × List SEffect := (r.1, r.2.map liftEff)
 
 def agentInit (p : Profile) : Agent :=
-  Agent.init p.limits.budget p.limits.reserve p.limits.admitCap p.limits.window
+  Agent.init p.limits.budget p.limits.reserve p.limits.admitCap p.limits.window p.limits.followCap
 
 /-- The agent's step over the closed alphabets. -/
 def agentStepS (continues : Payload → Bool) (s : Agent) : SEvent → Agent × List SEffect
@@ -113,7 +113,7 @@ def agentCore (continues : Payload → Bool) : Core where
   policy := agentPolicy
   Inv := agentInv
   left := Agent.spent
-  inv_init := fun p hp => ⟨Agent.init_wf _ _ _ _ _, by simp [agentInit, Agent.init, Agent.spent]; exact hp⟩
+  inv_init := fun p hp => ⟨Agent.init_wf _ _ _ _ _ _, by simp [agentInit, Agent.init, Agent.spent]; exact hp⟩
   left_init := fun p hp => by simp [agentInit, Agent.init, Agent.spent]; exact hp
   inv_step := fun p s e h => ⟨(agentStepS_state continues s e h.1).1, Nat.le_trans (agentStepS_state continues s e h.1).2 h.2⟩
   effects_permitted := fun p s e _ x hx => by
