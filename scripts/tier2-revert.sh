@@ -6,7 +6,7 @@
 #   scripts/tier2-revert.sh --frozen               exit 1 if main is FROZEN (prints why); markers that no longer apply are cleared first
 #   scripts/tier2-revert.sh --freeze <sha> | --thaw [<green-sha>]   set a freeze marker / clear the markers a green commit covers (all, without a sha)
 # Exit: 0 tier2 passes on <sha>, or the culprit is already reverted or its revert branch is already pushed (no PR), or the PR was opened / a dry run;
-#       1 the step fails and the revert could not be proposed (conflict, push or gh failed); 2 bad input; 3 halted, not judged; 6 Tier 2 cannot be re-run here (no toolchain): not judged, nothing reverted;
+#       1 the step fails and the revert could not be proposed (conflict, push or gh failed); 2 bad input; 3 halted, not judged; 7 the culprit is itself a revert or carries `Watchdog-Skip:`: never reverted; 6 Tier 2 cannot be re-run here (no toolchain): not judged, nothing reverted;
 #       4 NOT the cause any more: the failing step passes on main's tip (fixed by a later commit): nothing is reverted (stdout: `fixed-by <tip sha>`).
 # Decision, in order: (1) the step that failed (--step, default the whole of Tier 2) is run on <sha> unless --failed says it is already known to fail there;
 # (2) it is run on main's tip (a scratch worktree of origin/main): passes => exit 4, no revert; (3) it fails there, so the first bad commit is found: with --good
@@ -123,6 +123,11 @@ while [ "$lo" -lt "$hi" ]; do mid=$(( (lo + hi) / 2 )); if bad "${cands[$mid]}";
 culprit=${cands[$lo]}; cshort=${culprit:0:12}; branch=revert/tier2-$cshort
 if [ "$culprit" != "$full" ]; then echo "tier2-revert: bisected ${#cands[@]} commits: the first bad commit is $cshort, not $short"; fi
 echo "culprit $culprit"
+# never revert a commit that is itself a revert (that would re-apply the change) or that carries a `Watchdog-Skip:` trailer in its message (exit 7: a person decides)
+cmsg=$(git -C "$top" log -1 --format=%B "$culprit")
+if [[ "$cmsg" =~ ^[Rr]evert ]] || [[ "$cmsg" =~ (^|$'\n')Watchdog-Skip: ]]; then
+  echo "tier2-revert: $cshort is itself a revert or carries Watchdog-Skip: not reverted: a person decides" >&2; exit 7
+fi
 [ "$dry" = 1 ] || [ "${TIER2_HALT:-}" != 1 ] || git -C "$top" push -q "$remote" "$culprit:$halt" || { echo "tier2-revert: could not write the halt ref" >&2; exit 1; }
 [ "$dry" = 1 ] || { grep -q "^$culprit" "$freezefile" 2>/dev/null || echo "$culprit" >> "$freezefile"; echo "tier2-revert: FROZEN: only the fix or the revert of $cshort lands now"; }
 if [ "$culprit" != "$full" ] && proposed "$culprit"; then exit 0; fi

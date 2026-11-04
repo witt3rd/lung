@@ -105,4 +105,23 @@ grep -q -- "--head revert/tier2-${x:0:12}" "$T/gh.calls" && nocalls "revert/tier
 mk; echo 1 > f; g0=$(commit good); echo bad > BAD; b=$(commit "feat: bad change"); git push -q origin HEAD:main
 run_nocmd() { env -u TIER2_CMD TIER2_PREFLIGHT=false "$wd" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }; run_nocmd "$b"
 [ "$rc" = 1 ] && grep -q "cannot be re-run" "$T/out" && nocalls 'pr create' && nocalls 'pr merge' && [ -n "$(state "fix: ${b:0:12}")" ] || fail "a runner without a toolchain reverted or stayed silent (rc=$rc): $(cat "$T/out")"
-echo "tier2-watchdog: the step is parsed from the run log and re-run; a failure fixed at HEAD is not reverted (issue closed 'fixed by'); a failure still at HEAD: the first bad commit (bisected) is reverted, the revert merged pinned to its head, one issue 'fix: <sha>' with the freeze label (lifted by the revert on main or --thaw; the issue stays open); a re-run is idempotent; a revert, a conflict and a refused merge leave the issue and exit 1; no halt: ok"
+# ---- 5. INFRA failures are never reverted (the log says the runner/network/auth failed, not the commit): an issue, no freeze, no revert, even though the step "fails" at HEAD
+for pat in "fatal: shallow update not allowed" "git@github.com: Permission denied (publickey)." "remote: Internal Server Error" "The requested URL returned error: 502" "HTTP/2 503"; do
+  mk; echo 1 > f; g0=$(commit good); echo bad > BAD; b=$(commit "feat: bad change"); git push -q origin HEAD:main; printf 'tier2: FAILED step=tier1\n%s\n' "$pat" > "$T/runlog"
+  run "$b" https://example.test/o/r/actions/runs/77; [ "$rc" = 1 ] && grep -q "INFRA failure" "$T/out" && nocalls 'pr create' && nocalls 'pr merge' && [ "$(state "fix: ${b:0:12}")" = "OPEN:" ] && mainfile BAD || fail "an infra failure ($pat) was reverted or frozen (rc=$rc): $(cat "$T/out")"
+  frozen && fail "an infra failure froze landing"
+  [ ! -s "$T/steps.log" ] || fail "an infra failure re-ran Tier 2 steps"
+done
+# a genuine failure log with none of those patterns is still reverted (the classifier is not a blanket)
+mk; echo 1 > f; g0=$(commit good); echo bad > BAD; b=$(commit "feat: bad change"); git push -q origin HEAD:main; printf 'tier2: FAILED step=e2e\nFAIL: expected 3 got 4\n' > "$T/runlog"
+run "$b" https://example.test/o/r/actions/runs/78; [ "$rc" = 0 ] && grep -q "PR #7 merged" "$T/out" || fail "a genuine failure was not reverted: $(cat "$T/out")"
+# ---- 6. Watchdog-Skip: in the failing commit's message: never reverted (issue, no freeze, exit 1); the same for the first bad commit found by bisecting
+mk; echo 1 > f; g0=$(commit good); echo bad > BAD; git add -A; git commit -qm "feat: bad but kept" -m "Watchdog-Skip: owner approved, the red is expected"; b=$(git rev-parse HEAD); git push -q origin HEAD:main
+run "$b"; [ "$rc" = 1 ] && grep -q "Watchdog-Skip" "$T/out" && nocalls 'pr create' && nocalls 'pr merge' && mainfile BAD && [ "$(state "fix: ${b:0:12}")" = "OPEN:" ] || fail "a Watchdog-Skip commit was reverted (rc=$rc): $(cat "$T/out")"
+[ ! -s "$T/steps.log" ] || fail "Watchdog-Skip re-ran Tier 2"
+mk; echo 1 > f; g0=$(commit good); echo bad > BAD; git add -A; git commit -qm "feat: the skipped culprit" -m "Watchdog-Skip: expected"; x=$(git rev-parse HEAD); echo 2 > g; y=$(commit "feat: victim"); git push -q origin HEAD:main; echo "$g0" > "$T/green"
+run "$y"; [ "$rc" = 1 ] && grep -q "Watchdog-Skip" "$T/out" && nocalls 'pr create' && nocalls 'pr merge' && mainfile BAD && [ "$(state "fix: ${x:0:12}")" = "OPEN:" ] && ! frozen || fail "a skipped first-bad commit was reverted (rc=$rc): $(cat "$T/out")"
+# a revert is the first bad commit of a bisect: not reverted either
+mk; echo 1 > f; g0=$(commit good); echo bad > BAD; x=$(commit "Revert \"feat: earlier\""); echo 2 > g; y=$(commit "feat: victim"); git push -q origin HEAD:main; echo "$g0" > "$T/green"
+run "$y"; [ "$rc" = 1 ] && nocalls 'pr create' && nocalls 'pr merge' && mainfile BAD || fail "a revert found by bisecting was reverted (rc=$rc): $(cat "$T/out")"
+echo "tier2-watchdog: the step is parsed from the run log and re-run; a failure fixed at HEAD is not reverted (issue closed 'fixed by'); a failure still at HEAD: the first bad commit (bisected) is reverted, the revert merged pinned to its head, one issue 'fix: <sha>' with the freeze label (lifted by the revert on main or --thaw; the issue stays open); a re-run is idempotent; a revert, a conflict, a refused merge, an INFRA failure (log patterns) and a Watchdog-Skip commit leave the issue and exit 1 without reverting; no halt: ok"
