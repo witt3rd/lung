@@ -158,6 +158,8 @@ par scripts/test_tier2_watchdog.sh
 par scripts/test_land.sh
 # 16c. scripts/gate-diff-improving.sh: the owner's landing rule (a gate-file diff must be purely improving) as a tool; every worsening, weakening and list/source change fails, improvements pass (scratch repo, offline).
 par scripts/test_gate_diff_improving.sh
+# 16d. AGENTS.md and docs/worker-brief.md agree with the tooling they name: every script/doc path exists (unless marked coming), every gate is mentioned (offline; negative self-test).
+par scripts/test_agents_md.sh
 # 17. scripts/deliver-pr: pushes the branch and opens one PR only with LUNG_PR_WRITE=1; off prints the command (local bare remote, gh shim).
 par scripts/test_deliver_pr.sh
 # 17b. scripts/run-tests-parallel.sh: a failing, missing or silently skipped script fails the run, scripts run concurrently in their own temp dirs (stub scripts).

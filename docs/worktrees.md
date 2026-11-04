@@ -10,7 +10,7 @@ layout, so worktrees live in `~/src/witt3rd/lung.wt/<branch>` (fleet-git's house
 scripts/wt switch -c agent/<task>   # new branch + worktree; the post-start hook copies the .lake build cache
 cd ~/src/witt3rd/lung.wt/agent-<task>
 ...edit, build, commit small...
-scripts/wt merge                    # squash/rebase onto main, run Tier 1 (pre-merge), merge, remove the worktree
+git push -u origin HEAD; ...open the PR; scripts/land <pr> is the one lander (AGENTS.md, "Landing"); never merge yourself
 scripts/wt list                     # every worktree with its status
 scripts/wt remove                   # abandon one (never destructive without consent)
 ```
