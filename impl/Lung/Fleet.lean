@@ -4,6 +4,7 @@ import LungSpec.Steward
 import LungSpec.Refusal
 import LungSpec.RoleGuard
 import LungSpec.Records
+import LungSpec.Projection
 import LungSpec.Reading
 import Lung.Inbox
 import Lung.Members
@@ -76,8 +77,7 @@ def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Na
     if let .ok j := Json.parse l then
       if let some r := Rec.ofJson j then recs := (recs.filter (·.id != r.id)).push r
   -- reconcile the record with the world: this process has started no crew, so a task in flight in the record is an orphan
-  let orphans := (recs.filter fun r => r.stage == .assigned || r.stage == .active || r.stage == .stalled).map fun r =>
-    s!"[recovered: task #{r.id} is {stageToString r.stage} in your record, but no crew process of it is running (the one that ran it has stopped). Look at it with read_task {r.id}, then rework_task it or stop_task it.]"
+  let orphans := (LungSpec.Projection.fleetOrphans recs.toList).toArray
   pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs, sp := ← Members.processSpawner, startup := ← IO.mkRef orphans, record }
 
 def Fleet.save (f : Fleet) (r : Rec) : IO Unit := do
@@ -122,19 +122,11 @@ def Fleet.perform (f : Fleet) (r : Rec) (prompt : String) : Steward.Act → IO U
 
 /-- The steward's state as the spec sees it (`LungSpec.Steward`): the task slots and the processes alive. -/
 def Fleet.state (f : Fleet) : IO Steward.State := do
-  let recs ← f.recs.get
-  let procs ← f.sp.running
-  pure { maxTasks := f.maxTasks,
-         slots := recs.toList.map fun r => { id := r.id, task := r.task, crewDone := r.crewDone, pr := r.pr },
-         running := procs.toList.map fun (id, kind) =>
-           (id, Reading.kindOf kind) }
+  pure (LungSpec.Projection.fleetState f.maxTasks (← f.recs.get).toList (← f.sp.running).toList)
 
-/-- Write back what a spec step changed on the existing records (stage and whether the crew finished). -/
+/-- Write back what a spec step changed on the existing records (`LungSpec.Projection.fleetSync`: stage, whether the crew finished, the pull request). -/
 def Fleet.sync (f : Fleet) (st : Steward.State) : IO Unit := do
-  for sl in st.slots do
-    if let some r ← f.get sl.id then
-      if r.stage != sl.task.stage || r.crewDone != sl.crewDone || r.pr != sl.pr then
-        f.save { r with stage := sl.task.stage, crewDone := sl.crewDone, pr := sl.pr }
+  for r in LungSpec.Projection.fleetSync (← f.recs.get).toList st do f.save r
 
 /-- A finished process: keep what it printed (the handler's job), let the spec read it (`LungSpec.Reading.read`: did the crew commit, did the
 validator pass, did the landing merge, which pull request) and decide what that does to the task (`memberDone`), and yield a message for the
@@ -186,10 +178,9 @@ def Fleet.poll (f : Fleet) : IO (Array String) := do
 
 def Fleet.pending (f : Fleet) : IO Nat := do pure (← f.sp.running).size
 
-/-- Tasks still in flight (not finished, validated, stopped or retired): the steward may not finish past them
-(spec `finish_needs_settled`). A task that is `done` and waits for the principal's authority to land is settled enough. -/
+/-- Tasks still in flight (`LungSpec.Projection.inFlight`: the steward may not finish past them, spec `finish_needs_settled`). A task that is `done` and waits for the principal's authority to land is settled enough. -/
 def Fleet.unsettled (f : Fleet) : IO (Array Rec) := do
-  pure ((← f.recs.get).filter fun r => r.stage == .assigned || r.stage == .active || r.stage == .held || r.stage == .stalled)
+  pure (LungSpec.Projection.unsettledRecs (← f.recs.get).toList).toArray
 
 /-- Wait for every running process (a steward about to stop must not leave members unsettled). -/
 def Fleet.awaitAll (f : Fleet) : IO (Array String) := do

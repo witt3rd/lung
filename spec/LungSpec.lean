@@ -51,6 +51,7 @@ import LungSpec.CallGuard
 import LungSpec.ChiefSay
 import LungSpec.ChiefShow
 import LungSpec.ChiefLanded
+import LungSpec.Projection
 import LungSpec.Policy
 import LungSpec.FinishCheck
 import LungSpec.Breaker

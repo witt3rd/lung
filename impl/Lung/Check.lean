@@ -28,6 +28,7 @@ import Lung.ChiefCallsCheck
 import Lung.SayCheck
 import Lung.ShowCheck
 import Lung.LandedCheck
+import Lung.ProjectionCheck
 /-! `lung-check`: the conformance suites of the ports, run by Tier 1. They live in their own binary so that the agent carries no test
 code (decision 0007: a handler is exempt from the unverified ratchet only while its suite exists and passes; the suite is not part of
 what the agent executes). -/
@@ -68,4 +69,5 @@ def main (args : List String) : IO UInt32 := do
   let z3 ← Lung.SayCheck.selfTest
   let z4 ← Lung.ShowCheck.selfTest
   let z5 ← Lung.LandedCheck.selfTest
-  return if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 && i == 0 && k == 0 && l == 0 && m == 0 && n == 0 && o == 0 && q == 0 && r == 0 && s == 0 && t == 0 && u == 0 && w == 0 && v == 0 && x == 0 && y == 0 && z == 0 && z2 == 0 && z3 == 0 && z4 == 0 && z5 == 0 then 0 else 1
+  let z6 ← Lung.ProjectionCheck.selfTest
+  return if a == 0 && b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 && i == 0 && k == 0 && l == 0 && m == 0 && n == 0 && o == 0 && q == 0 && r == 0 && s == 0 && t == 0 && u == 0 && w == 0 && v == 0 && x == 0 && y == 0 && z == 0 && z2 == 0 && z3 == 0 && z4 == 0 && z5 == 0 && z6 == 0 then 0 else 1
