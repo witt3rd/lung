@@ -1,20 +1,20 @@
 import LungSpec.Policy
 /-! # The call breaker as a spec (decision 0007: the deciding leaves the handler)
 
-`LungSpec.Policy.allow` always held the arithmetic (a call is admitted only while the window holds fewer than `cap`). What stayed in the
+`LungSpec.Policy.allow` always held the arithmetic (a call is permitted only while the window holds fewer than `cap`). What stayed in the
 handler (`Lung.Breaker.check`) was everything around it: how the cap is read from the environment (a junk value means the default), how
-the log text is read (junk lines do not count), what is written for an admitted call, and what a refusal says. It is all here, pure and
-total; the handler only reads the environment, the clock and the log file, hands the text to `admit`, and appends the line it returns.
+the log text is read (junk lines do not count), what is written for a permitted call, and what a refusal says. It is all here, pure and
+total; the handler only reads the environment, the clock and the log file, hands the text to `permit`, and appends the line it returns.
 
-* `admit capEnv logText now` is the whole decision: `ok line` (append exactly `line`) or `error why`.
-* **Bounded** (`admit_bounded`): when a call is admitted, the log read back with that call in it holds at most `cap` calls in the window.
-* **Over every execution** (`Reach`, `reach_bounded`): from an empty log, with a clock that never goes back, no sequence of admitted calls
-  ever leaves more than `cap` in the window; `admit_zero_cap`: a cap of zero admits nothing.
+* `permit capEnv logText now` is the whole decision: `ok line` (append exactly `line`) or `error why`.
+* **Bounded** (`permit_bounded`): when a call is permitted, the log read back with that call in it holds at most `cap` calls in the window.
+* **Over every execution** (`Reach`, `reach_bounded`): from an empty log, with a clock that never goes back, no sequence of permitted calls
+  ever leaves more than `cap` in the window; `permit_zero_cap`: a cap of zero permits nothing.
 * A refusal names the count and the cap it was refused at (`refusal_names`).
 
 Not proved: that the digits written are the digits read back (`String.toNat?` has no round-trip lemma in core; the golden test
 `impl/Lung/FinishCheck.lean` pins it, and `scripts/test_breaker.sh` runs it end to end); that read-then-append is atomic across processes (two
-processes can read the same log and both be admitted: the bound holds per decision, not under a race); that the clock is honest. -/
+processes can read the same log and both be permitted: the bound holds per decision, not under a race); that the clock is honest. -/
 namespace LungSpec.Breaker
 open LungSpec.Policy
 
@@ -44,22 +44,22 @@ theorem parseLines_junk (l : String) (a b : List String) (h : readLine l = none)
 /-- The timestamps a log text holds: one per line. -/
 def parseLog (text : String) : List Nat := parseLines (text.splitOn "\n")
 
-/-- What an admitted call writes. -/
+/-- What a permitted call writes. -/
 def line (now : Nat) : String := toString now ++ "\n"
 
 /-- What a refused call says: `n` calls already in the last hour, at cap `cap`. -/
 def refusal (n cap : Nat) : String :=
   "call breaker open: " ++ toString n ++ " model calls in the last hour on this machine (cap " ++ toString cap ++ "; LUNG_CALLS_PER_HOUR)"
 
-/-- **The decision.** `ok line` when the call is admitted (the handler appends `line`), `error why` when it is refused. -/
-def admit (capEnv : Option String) (logText : String) (now : Nat) : Except String String :=
+/-- **The decision.** `ok line` when the call is permitted (the handler appends `line`), `error why` when it is refused. -/
+def permit (capEnv : Option String) (logText : String) (now : Nat) : Except String String :=
   let cap := capOf capEnv
   let log := parseLog logText
   if allow log now windowMs cap then .ok (line now) else .error (refusal (recent log now windowMs) cap)
 
-theorem admit_ok_iff (capEnv : Option String) (logText : String) (now : Nat) :
-    (∃ l, admit capEnv logText now = .ok l) ↔ recent (parseLog logText) now windowMs < capOf capEnv := by
-  unfold admit
+theorem permit_ok_iff (capEnv : Option String) (logText : String) (now : Nat) :
+    (∃ l, permit capEnv logText now = .ok l) ↔ recent (parseLog logText) now windowMs < capOf capEnv := by
+  unfold permit
   by_cases h : allow (parseLog logText) now windowMs (capOf capEnv) = true
   · have h2 := h
     simp only [allow, decide_eq_true_eq] at h2
@@ -73,20 +73,20 @@ theorem admit_ok_iff (capEnv : Option String) (logText : String) (now : Nat) :
     · intro ⟨_, e⟩; cases e
     · intro hh; exact absurd hh h2
 
-/-- **Bounded**: an admitted call leaves the log, read back with the call in it, within the cap. -/
-theorem admit_bounded (capEnv : Option String) (logText : String) (now : Nat) (l : String)
-    (h : admit capEnv logText now = .ok l) : recent (now :: parseLog logText) now windowMs ≤ capOf capEnv := by
+/-- **Bounded**: a permitted call leaves the log, read back with the call in it, within the cap. -/
+theorem permit_bounded (capEnv : Option String) (logText : String) (now : Nat) (l : String)
+    (h : permit capEnv logText now = .ok l) : recent (now :: parseLog logText) now windowMs ≤ capOf capEnv := by
   have hh : allow (parseLog logText) now windowMs (capOf capEnv) = true := by
-    unfold admit at h
+    unfold permit at h
     by_cases ha : allow (parseLog logText) now windowMs (capOf capEnv) = true
     · exact ha
     · simp [ha] at h
   exact allow_bounded _ _ _ _ hh
 
-/-- An admitted call writes exactly its timestamp and a newline. -/
-theorem admit_writes (capEnv : Option String) (logText : String) (now : Nat) (l : String)
-    (h : admit capEnv logText now = .ok l) : l = line now := by
-  unfold admit at h
+/-- An permitted call writes exactly its timestamp and a newline. -/
+theorem permit_writes (capEnv : Option String) (logText : String) (now : Nat) (l : String)
+    (h : permit capEnv logText now = .ok l) : l = line now := by
+  unfold permit at h
   by_cases ha : allow (parseLog logText) now windowMs (capOf capEnv) = true
   · simpa [ha] using h.symm
   · simp [ha] at h
@@ -95,10 +95,10 @@ theorem admit_writes (capEnv : Option String) (logText : String) (now : Nat) (l 
 theorem capOf_default (env : Option String) (h : env.bind String.toNat? = none) : capOf env = defaultCap := by
   simp [capOf, h]
 
-/-- **A cap of zero admits nothing.** -/
-theorem admit_zero_cap (capEnv : Option String) (logText : String) (now : Nat) (h : capOf capEnv = 0) :
-    ∃ why, admit capEnv logText now = .error why := by
-  unfold admit
+/-- **A cap of zero permits nothing.** -/
+theorem permit_zero_cap (capEnv : Option String) (logText : String) (now : Nat) (h : capOf capEnv = 0) :
+    ∃ why, permit capEnv logText now = .error why := by
+  unfold permit
   simp [h, allow_zero_cap]
 
 /-- A refusal names the number of calls it counted and the cap it applied. -/
@@ -125,7 +125,7 @@ theorem recent_mono (log : List Nat) (w now now' : Nat) (h : now ≤ now') : rec
       · simp [h1, h0]; omega
       · simp [h1, h0]; exact ih
 
-/-- The log after one decision (the model of the file): the call is recorded when admitted. -/
+/-- The log after one decision (the model of the file): the call is recorded when permitted. -/
 def record (log : List Nat) (now cap : Nat) : List Nat := if allow log now windowMs cap then now :: log else log
 
 /-- Reachable (log, last clock reading) pairs under a cap: from empty, every call at a clock that has not gone back. -/
@@ -133,7 +133,7 @@ inductive Reach (cap : Nat) : List Nat → Nat → Prop
   | start (now : Nat) : Reach cap [] now
   | call {log : List Nat} {now : Nat} (now' : Nat) : Reach cap log now → now ≤ now' → Reach cap (record log now' cap) now'
 
-/-- **The breaker never admits more than `cap` calls in any hour**, in every execution: after any sequence of calls, the window at the
+/-- **The breaker never permits more than `cap` calls in any hour**, in every execution: after any sequence of calls, the window at the
 last clock reading holds at most `cap`. (A call that is refused changes nothing.) -/
 theorem reach_bounded (cap : Nat) {log : List Nat} {now : Nat} (h : Reach cap log now) : recent log now windowMs ≤ cap := by
   induction h with
