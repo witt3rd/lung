@@ -41,6 +41,7 @@ case "$1 $2" in
   "issue comment") jq --arg b "$5" '.comments+=[{body:$b}]' "$T/issue.$3.json" > "$T/issue.tmp" && mv "$T/issue.tmp" "$T/issue.$3.json";;
   "issue view") jq -r "$expr" "$T/issue.$3.json";;
   "pr edit") jq 'del(.labels[]|select(.name=="ready"))' "$T/pr.$3.json" > "$T/pr.tmp" && mv "$T/pr.tmp" "$T/pr.$3.json";;
+  "variable get") [ "$3" = LUNG_WATCHDOG ] && echo on;;   # the revert watchdog is ON (red-check honours the Tier 2 freeze only then)
   "run list") jq -r "$expr" "$T/runs.json";;
   "run view") jq -r "$expr" "$T/run.$3.json";;
   "workflow run") [ ! -e "$T/dispatchfail" ] || { echo "dispatch refused" >&2; exit 1; }; echo "$*" >> "$T/dispatch.log";;
@@ -74,7 +75,7 @@ mkpr() {
   local n=$1 b=$2 title=$3 created=$4 labels=${5-ready} flags=${6-green}; git fetch -q origin
   jq -n --argjson n "$n" --arg b "$b" --arg t "$title" --arg c "$created" --arg sha "$(sha_of "$b")" --arg labels "$labels" --arg flags "$flags" '
     ($flags|split(" ")) as $f | {number:$n, state:(if ($f|index("closed")) then "MERGED" else "OPEN" end), isDraft:(($f|index("draft"))!=null), baseRefName:"main", headRefOid:$sha, headRefName:$b,
-      isCrossRepository:(($f|index("fork"))!=null), title:$t, createdAt:$c, labels:[($labels|split(",")|.[]|select(.!="")|{name:.})], reviews:[], comments:[],
+      isCrossRepository:(($f|index("fork"))!=null), title:$t, body:("Task-ID: t" + ($n|tostring) + "\nAgent-Run: journal-" + ($n|tostring)), createdAt:$c, labels:[($labels|split(",")|.[]|select(.!="")|{name:.})], reviews:[], comments:[],
       statusCheckRollup:[{name:"tier1", conclusion:(if ($f|index("green")) then "SUCCESS" else "FAILURE" end)}]}' > "$T/pr.$n.json"
 }
 approve() { local n=$1 oid=${2:-} assoc=${3:-OWNER}; [ -n "$oid" ] || oid=$(jq -r .headRefOid "$T/pr.$n.json"); jq --arg o "$oid" --arg a "$assoc" '.reviews+=[{state:"APPROVED",commit:{oid:$o},authorAssociation:$a}]' "$T/pr.$n.json" > "$T/pr.tmp"; mv "$T/pr.tmp" "$T/pr.$n.json"; }
@@ -241,7 +242,7 @@ echo "action-lander: observe (default) decides and comments once per head+main a
 # ---- the REAL engine: the same decisions end to end through scripts/land (main moves, squash by head match, CI dispatched), with a stand-in Tier 1
 unset LAND; rm -f "$T"/pr.*.json "$T/land.calls"; cd "$T/work"; git fetch -q origin; git checkout -q --detach origin/main
 br real1; echo r1 > r1.txt; fin real1 -m "feat: real1"; br real2; echo r2 > r2.txt; fin real2 -m "feat: real2"
-export TIER1_CMD='echo "trust ledger: 23 entries (stub)"' REGEN_CMD=true; ci success success
+export TIER1_CMD='echo "trust ledger: 23 entries (stub)"' REGEN_CMD=true GEN_CMD=true; ci success success
 mkpr 51 real1 "feat: real1" 2026-01-01T10:00:00Z; mkpr 52 real2 "feat: real2" 2026-01-02T10:00:00Z; m0=$(main); d0=$(dispatches)
 run drain; [ "$rc" = 0 ] && grep -q "^land: PR 51 sha" "$T/out" && [ "$(main)" != "$m0" ] && [ "$(git --git-dir="$T/remote.git" show main:r1.txt)" = r1 ] && [ "$(dispatches)" = $((d0 + 1)) ] || fail "the real engine did not land the oldest PR through the Action path: rc=$rc $(cat "$T/out")"
 ci success success; mkpr 52 real2 "feat: real2" 2026-01-02T10:00:00Z; export LUNG_LANDER=action
