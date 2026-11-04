@@ -36,7 +36,7 @@ def dirBackend (dir : System.FilePath) : Backend where
   name := "directory"
   list := do
     unless ← dir.pathExists do return #[]
-    let entries := ((← dir.readDir).filter fun e => e.fileName.endsWith ".msg" && !e.fileName.startsWith ".").qsort (·.fileName < ·.fileName)
+    let entries := (← Lung.Inbox.sortedEntries dir).filter fun e => e.fileName.endsWith ".msg" && !e.fileName.startsWith "."
     entries.mapM fun e => do pure ⟨(e.fileName.dropEnd 4).toString, ← IO.FS.readFile e.path⟩
   ack id := do
     let f := dir / s!"{id}.msg"

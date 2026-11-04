@@ -19,7 +19,7 @@ def home : IO System.FilePath := do
 def entries (dir : System.FilePath) : IO (Array Instance) := do
   unless ← dir.pathExists do return #[]
   let mut out := #[]
-  for en in ← dir.readDir do
+  for en in (← Lung.Inbox.sortedEntries dir) do
     if isIndexFile en.fileName then
       if let .ok j := Json.parse (← IO.FS.readFile en.path) then
         if let some i := Instance.ofJson j then out := out.push i
