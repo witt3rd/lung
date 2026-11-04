@@ -5,7 +5,7 @@
 # conflict ONLY in scripts/generated-paths.txt takes main's version and regenerates it with the gates' own --write (scripts/regen-baselines.sh: improvements
 # only; a baseline that WORSENS stops the landing: that is a re-base with a recorded target, made by the PR's author). Any other conflict stops, naming the
 # files. Then the baseline-vs-main monotone check (scripts/baseline-monotone.py: no baseline worse than on main without an approval already on main), then Tier 1 (the script CI runs), push --force-with-lease, and `gh pr merge --squash --match-head-commit`. Tier 2 is not a gate: it runs on main
-# afterwards and the watchdog reverts a failure. It refuses a red main (the latest run on it failed) unless the PR is the fix (red_check). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD.
+# afterwards and the watchdog reverts a failure. It refuses a main whose Tier 1 is red, or a frozen one (Tier 2 failed), unless the PR is the fix (red_check). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD.
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
@@ -18,15 +18,29 @@ common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)
 info=$("$gh" pr view "$arg" --json number,headRefName,baseRefName,state,title --jq '[.number,.headRefName,.baseRefName,.state,.title]|@tsv') || { echo "land: no such PR or branch: $arg" >&2; exit 2; }
 IFS=$'\t' read -r pr branch pbase state title <<<"$info"
 [ "$state" = OPEN ] || die "PR $pr is $state, not open"; [ "$pbase" = "$base" ] || die "PR $pr targets $pbase, not $base"
-# main is red => stop: the latest run on main failed, and nothing lands onto it but the fix (LAND_FIX_FOR_RED=1, set only for the P0 fix PR, or a fix(ci): / fix(tests): title).
-# A run in progress does not block (it may be the fix). gh unreachable: stop (fail closed). Checked at the start and again right before the merge.
+# main is red => stop. ONE definition of red, for landing: the TIER 1 job of main's latest push run failed. A Tier 2 failure alone never blocks: it makes the watchdog revert and
+# freeze (the marker $common/lung-tier2-freeze): while it exists only a fix/revert PR lands. The marker clears when such a PR lands or when Tier 2 of main's latest push is green.
+# A fix/revert PR is LAND_FIX_FOR_RED=1 (set only for the P0 fix PR) or a title starting fix(ci): / fix(tests): / revert. A job in progress does not block (it may be the fix).
+# gh unreachable: stop (fail closed). Checked at the start and again right before the merge.
+freeze=$common/lung-tier2-freeze
+is_fix() { [ "${LAND_FIX_FOR_RED:-}" = 1 ] || [[ "$title" =~ ^(fix\((ci|tests)\):|[Rr]evert) ]]; }
 red_check() {
-  local r st concl sha rt
-  r=$("$gh" run list --branch "$base" --limit 1 --json conclusion,status,headSha,displayTitle --jq '.[0]|select(.!=null)|[.status,.conclusion,.headSha,.displayTitle]|@tsv') || die "cannot tell whether $base is red (gh run list failed): not landing PR $pr."
-  IFS=$'\t' read -r st concl sha rt <<<"$r"
-  [ "$st" = completed ] && case "$concl" in failure|timed_out|startup_failure) true;; *) false;; esac || return 0
-  [ "${LAND_FIX_FOR_RED:-}" = 1 ] || [[ "$title" =~ ^fix\((ci|tests)\): ]] && { echo "land: $base is red (run on ${sha:0:12}: $rt), PR $pr is the fix: landing"; return 0; }
-  die "$base is red: the latest run on it failed (${sha:0:12}: $rt). Not landing PR $pr onto a red main; land the fix first (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): title)."
+  local r id sha rt jobs t1 t2 n c
+  r=$("$gh" run list --branch "$base" --event push --limit 1 --json databaseId,headSha,displayTitle --jq '.[0]|select(.!=null)|[.databaseId,.headSha,.displayTitle]|@tsv') || die "cannot tell whether $base is red (gh run list failed): not landing PR $pr."
+  if [ -n "$r" ]; then
+    IFS=$'\t' read -r id sha rt <<<"$r"
+    jobs=$("$gh" run view "$id" --json jobs --jq '.jobs[]|[.name,.conclusion]|@tsv') || die "cannot tell whether $base is red (gh run view $id failed): not landing PR $pr."
+    while IFS=$'\t' read -r n c; do case $n in tier1) t1=$c;; tier2) t2=$c;; esac; done <<<"$jobs"
+  fi
+  if [ "${t2:-}" = success ]; then rm -f "$freeze"; fi
+  case "${t1:-}" in failure|timed_out)
+    is_fix && { echo "land: $base is red (Tier 1 failed on ${sha:0:12}: $rt), PR $pr is the fix: landing"; return 0; }
+    die "$base is red: Tier 1 of its latest push failed (${sha:0:12}: $rt). Not landing PR $pr onto a red main; land the fix first (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title).";; esac
+  if [ -e "$freeze" ]; then
+    is_fix && { echo "land: $base is frozen (Tier 2 failed), PR $pr is a fix/revert: landing"; return 0; }
+    die "$base is frozen: Tier 2 failed after a merge and the watchdog is reverting ($freeze). Only a fix/revert PR lands (LAND_FIX_FOR_RED=1, or a fix(ci): / fix(tests): / revert title); not landing PR $pr."
+  fi
+  return 0
 }
 red_check
 exec 9>"$common/land.lock"
@@ -70,6 +84,7 @@ red_check
 sha=$(g rev-parse HEAD)
 if [ "$sha" != "$tip0" ]; then g push -q --force-with-lease="refs/heads/$branch:$tip0" "$remote" "HEAD:refs/heads/$branch" || die "push of $branch failed (the branch moved under the lander?)"; fi
 (cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha") >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
+if is_fix; then rm -f "$freeze"; fi   # the fix/revert landed: the freeze is over
 cb=$wt/scripts/closure-baseline.txt; hm=$(awk '$1=="handler_mass"{print $2}' "$cb" 2>/dev/null || true); tg=$(awk '$1=="handler_mass_target"{print $2}' "$cb" 2>/dev/null || true)
 ss=$(awk '/^closure gate: spec [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' "$common/land.tier1.log")   # printed by Tier 1's closure gate on every run
 tl=$(awk '/^trust ledger: [0-9]+ entries/ {print $3; exit}' "$common/land.tier1.log")   # printed by Tier 1's trust-ledger gate on every run
