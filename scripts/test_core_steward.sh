@@ -10,7 +10,7 @@ T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/repo/scripts" "$T/fleet"
 printf '#!/usr/bin/env bash\necho "VERDICT: PASS"\n' > "$T/repo/scripts/validate"; chmod +x "$T/repo/scripts/validate"
 mkdir -p "$T/wt" && git -C "$T/wt" init -q -b agent/t1
-printf '#!/usr/bin/env bash\necho "task: worktree %s"\necho "committed on agent/t1"\n' "$T/wt" > "$T/crew"; chmod +x "$T/crew"
+printf '#!/usr/bin/env bash\necho "$1" >> %s/crew.ids\necho "task: worktree %s"\necho "committed on agent/t1"\n' "$T" "$T/wt" > "$T/crew"; chmod +x "$T/crew"
 printf '#!/usr/bin/env bash\necho "$PWD $1 $2 $DELIVER_VERDICT" > "%s"\necho "PR: https://example.test/pull/1"\n' "$T/deliver.args" > "$T/repo/scripts/deliver-pr"; chmod +x "$T/repo/scripts/deliver-pr"
 port=$((30000 + RANDOM % 500))
 R='{"delay_ms":700,"replies":[
@@ -31,12 +31,13 @@ LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet" LUNG_REPO="$T/repo" LUNG_PROJECT=1 L
 fail() { echo "tier1: core steward: $1" >&2; cat "$T/out" >&2; exit 1; }
 grep -q "\[fleet\] delegate -> \[task 1 assigned" "$T/out" || fail "delegate did not assign a task"
 grep -q "the crew coder finished and committed" "$T/out" || fail "the crew's report did not arrive as a message"
+[ "$(head -1 "$T/crew.ids")" = "1-t1" ] || fail "the crew's task id is not <request>-t<n> (got: $(cat "$T/crew.ids"))"
 grep -q "validator PASSED it" "$T/out" || fail "the validator's verdict did not arrive"
 grep -q "\[fleet\] deliver_task -> \[delivering task 1" "$T/out" || fail "deliver_task did not start the delivery"
 grep -q "task 1: delivered as a pull request. PR: https://example.test/pull/1" "$T/out" || fail "the delivery's PR did not arrive as a message"
 grep -aq 'verdict: VERDICT: PASS.*pr: https://example.test/pull/1' "$T/j" || fail "read_task does not show the PR in the task record"
 grep -q "\[fleet\] deliver_task -> \[refused: task 1 has already been delivered" "$T/out" || fail "a second deliver_task must be refused"
-[ "$(cat "$T/deliver.args")" = "$T/wt agent/t1 t1 VERDICT: PASS" ] || fail "deliver-pr was not run in the task's worktree with its branch, task and verdict: $(cat "$T/deliver.args")"
+[ "$(cat "$T/deliver.args")" = "$T/wt agent/t1 1-t1 VERDICT: PASS" ] || fail "deliver-pr was not run in the task's worktree with its branch, task and verdict: $(cat "$T/deliver.args")"
 grep -q "\[fleet\] land_task -> .*authority" "$T/out" || fail "land_task must be refused without the principal's authority"
 grep -q "report from agent: Task 1 is done and validated and delivered as https://example.test/pull/1" "$T/out" || fail "no final report naming the PR"
 # B: rework, read and stop (the verbs the first run does not reach)

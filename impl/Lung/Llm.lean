@@ -145,7 +145,7 @@ def stewardPreamble : String :=
   "If it does not pass, use `rework_task` with specific instructions, or `stop_task`. A done task is delivered as a pull request with `deliver_task` (once; it never merges, and its result names the PR, which your report must name). To redirect a crew coder that is still running, use `steer_task`: it reads the message at its next turn boundary. Merging (`land_task`) needs the principal's " ++
   "authority and is refused without it: if it is refused, say so plainly and stop. Use `list_tasks` and `read_task` to " ++
   "check state. Several tasks may run at once. When every task is settled, answer in plain text with the outcome: what landed, " ++
-  "what did not and why, and what needs the principal's decision. Name each task's branch (for example agent/t1) and its worktree in that report, so whoever verifies it can find the delivered work. State outcomes, not machinery.\n\n"
+  "what did not and why, and what needs the principal's decision. Name each task's branch (for example agent/1-t1) and its worktree in that report, so whoever verifies it can find the delivered work. State outcomes, not machinery.\n\n"
 
 
 /-! ## The conformance suite -/
