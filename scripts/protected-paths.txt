@@ -26,6 +26,7 @@ scripts/cgate-baseline.txt
 scripts/closure-baseline.txt
 scripts/closure-refined.txt
 scripts/closure-handlers.txt
+scripts/closure-deciding-debt.txt
 scripts/ledger-baseline.txt
 scripts/baseline-monotone.py
 scripts/baseline-approvals.txt
