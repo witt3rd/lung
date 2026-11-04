@@ -37,6 +37,7 @@ cat > "$T/tier1.sh" <<'SH'
 test ! -e BAD || { echo "BAD exists" >&2; exit 1; }
 n=$(cat $T/t1n 2>/dev/null || echo 0); n=$((n + 1)); echo $n > $T/t1n
 [ ! -e $T/hook.$n ] || sh $T/hook.$n
+echo "${LUNG_SELECT-unset} ${LUNG_SELECT_BASE-unset}" >> $T/sel.seen
 echo "ok   scripts/stub.sh (0 s)"; echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)"
 SH
 cat > "$T/gh" <<'SH'
@@ -163,6 +164,11 @@ sync at1; echo '# x' >> scripts/cgate.py; cm at1; m0=$(main); echo 1 > "$T/rel.r
 [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "relabel-attack suite fails on the proposed gates" "$T/out" && grep -q "gate-defining files touched (scripts/cgate.py)" "$T/out" && [ "$(main)" = "$m0" ] && grep -qx -- "--tree . --base origin/main" "$T/rel.calls" || fail "a gate change whose attack suite fails was not stopped (exit $rc): $(cat "$T/out")"
 echo 0 > "$T/rel.rc"; run
 [ "$rc" = 0 ] && grep -q "relabel-attack suite: PASS relabel-attacks: stub" "$T/out" && [ "$(main)" != "$m0" ] || fail "a gate change whose attack suite passes did not land (exit $rc): $(cat "$T/out")"
+# delta selection (docs/decisions/0013-tier1-speed.md): land-direct runs Tier 1 with LUNG_SELECT=1 and the base it rebased onto BY DEFAULT; LUNG_SELECT=0 in the caller's environment turns it off (every test); Tier 2 never selects
+[ -s "$T/sel.seen" ] && ! grep -qv '^1 origin/main$' "$T/sel.seen" || fail "land-direct did not run Tier 1 with LUNG_SELECT=1 and LUNG_SELECT_BASE=origin/main by default: $(sort -u "$T/sel.seen")"
+: > "$T/sel.seen"; sync sel0; echo sel0 > sel0.txt; cm sel0; LUNG_SELECT=0 run; [ "$rc" = 0 ] && [ "$(sort -u "$T/sel.seen")" = "0 origin/main" ] || fail "LUNG_SELECT=0 did not reach Tier 1 (exit $rc): $(sort -u "$T/sel.seen")"
+repo=${land%/scripts/land-direct}; sets=$(grep -v "^[[:space:]]*#" "$repo/scripts/tier2.sh" "$repo/.github/workflows/ci.yml" | grep LUNG_SELECT || true)
+[ -z "$sets" ] && grep -q "LUNG_SELECT:-0" "$repo/scripts/tier1.sh" || fail "Tier 2 (the full suite after the merge) must never select: tier1.sh defaults to 0 and neither tier2.sh nor the workflow sets LUNG_SELECT"
 # every update of the whole run was to main, and a fast-forward (denyNonFastForwards would have refused anything else)
 [ -z "$(awk '$1 != "refs/heads/main"' "$T/updates")" ] || fail "a ref other than main was updated: $(cat "$T/updates")"
 echo "tier1: land-direct: lands direct to main (no branch, no PR, no force), one coordinator: race, conflict, baselines, F3, tier1 failure, main moving, refused push, hold, red/frozen main, commit checks: ok"

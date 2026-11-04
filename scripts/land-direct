@@ -5,7 +5,7 @@
 #   red-check (main's latest Tier 1 failed / frozen: only a fix(ci): / fix(tests): / revert commit lands) -> fetch -> rebase the commits onto origin/main in a scratch worktree
 #   (<git-dir>/lung-land-direct/wt) -> regenerate (a rebase conflict ONLY in scripts/generated-paths.txt takes main's file and runs scripts/regen-baselines.sh: improvements only; the
 #   maps and aggregates scripts/regen-maps.sh ALWAYS) -> F3 (scripts/baseline-monotone.py; and, when the protected set is touched, scripts/gate-diff-improving.sh) on the rebased commits -> Tier 1 on that exact combination
-#   (LUNG_SELECT=1 passes through to scripts/tier1.sh: default full) -> fetch again: main moved during Tier 1 = rebase and check again (3 tries) -> `git push origin <sha>:main`,
+#   (LUNG_SELECT=1, delta selection, scripts/select-tests.sh, docs/decisions/0013-tier1-speed.md: ON here by default, LUNG_SELECT=0 runs every test; Tier 2 always runs them all) -> fetch again: main moved during Tier 1 = rebase and check again (3 tries) -> `git push origin <sha>:main`,
 #   a plain fast-forward push: there is no force anywhere in this script (the remote may refuse a push that is not a fast-forward; then the loop above runs again).
 # Land-time checks, before any lock or rebase, on EVERY commit: a Conventional subject `type(scope): summary`, a Task-ID trailer, no `Agent-Run: none recorded`; the production diff
 # (lines under impl/ spec/ substrate/, not generated files) over 150 needs a `Diff-Budget: <note>` trailer on a commit. A commit the lander adds (regenerated files) carries the tip's Task-ID.
@@ -128,7 +128,7 @@ for attempt in 1 2 3; do
     ats=$(date +%s); (cd "$wt" && bash -c "$relabel --tree . --base $remote/$base") >"$common/land-direct.attacks.log" 2>&1 || { grep -E '^(PASSED|BROKEN|MISSING|FAIL)' "$common/land-direct.attacks.log" >&2 || tail -5 "$common/land-direct.attacks.log" >&2; stop 12 gate-diff "the relabel-attack suite fails on the proposed gates (an attack passes them; log: $common/land-direct.attacks.log); not landing."; }
     echo "land-direct: relabel-attack suite: $(tail -1 "$common/land-direct.attacks.log") [$(( $(date +%s) - ats )) s wall, paid only because a gate-defining file is touched]"
   fi
-  ts=$(date +%s); (cd "$wt" && bash -c "$tier1") >"$common/land-direct.tier1.log" 2>&1 || { tail -15 "$common/land-direct.tier1.log" >&2; stop 13 tier1 "Tier 1 fails on the rebased commits (log: $common/land-direct.tier1.log); nothing lands."; }
+  ts=$(date +%s); (cd "$wt" && export LUNG_SELECT="${LUNG_SELECT:-1}" LUNG_SELECT_BASE="$remote/$base" && bash -c "$tier1") >"$common/land-direct.tier1.log" 2>&1 || { tail -15 "$common/land-direct.tier1.log" >&2; stop 13 tier1 "Tier 1 fails on the rebased commits (log: $common/land-direct.tier1.log); nothing lands."; }
   t1=$(( $(date +%s) - ts ))
   # gates render generated files (docs/proof-ledger.md): dirty only in generated paths = they were stale: commit them as a commit of the lander
   dirty=$(g status --porcelain | sed 's/^...//'); strays=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$dirty" || true)
