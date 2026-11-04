@@ -12,11 +12,7 @@ check() {
   local f=$1 c=$2
   grep -qE '^  group: delta-lander$' "$f" || echo "single writer: concurrency group delta-lander missing"
   grep -qE '^  cancel-in-progress: false$' "$f" || echo "single writer: cancel-in-progress must be false"
-  grep -qE "cron: '\*/5 \* \* \* \*'" "$f" || echo "the 5-minute drain (schedule) is missing"
-  grep -qE '^  pull_request_target:' "$f" || echo "the PR trigger must be pull_request_target (the workflow comes from main)"
-  grep -qE '^  workflow_run:' "$f" || echo "workflow_run (main's CI completed) is missing"
   grep -qE '^  workflow_dispatch:' "$f" || echo "workflow_dispatch is missing"
-  grep -qE 'types: \[opened, synchronize, labeled\]' "$f" || echo "PR types opened/synchronize/labeled are missing"
   grep -qE '^          ref: main ' "$f" || echo "the checkout must be main (the trusted engine), not the PR merge ref"
   grep -qE '^          fetch-depth: 0 ' "$f" || echo "fetch-depth: 0 is missing (a shallow clone cannot push)"
   grep -qE 'contents: write' "$f" && grep -qE 'pull-requests: write' "$f" && grep -qE 'actions: write' "$f" && grep -qE 'issues: write' "$f" || echo "permissions contents/pull-requests/actions/issues: write are missing"
@@ -28,8 +24,11 @@ check() {
   ! grep -q 'LUNG_LANDER_TOKEN' "$f" "$c" || echo "no PAT secret: LUNG_LANDER_TOKEN must not appear"
   ! grep -qE "github\.event\.pull_request\.head\.(ref|title)|github\.head_ref" "$f" || echo "a PR-controlled string is interpolated into the workflow (injection)"
   grep -qE '^  workflow_dispatch:' "$c" || echo "ci.yml: workflow_dispatch missing (the lander dispatches main's CI)"
-  grep -qE "if: github.event_name == 'push' \|\| github.event_name == 'workflow_dispatch'" "$c" || echo "ci.yml: tier2 must run on a dispatch"
-  grep -qE "cancel-in-progress: .*github.event_name != 'workflow_dispatch'" "$c" || echo "ci.yml: a dispatch must not be cancelled by the next one"
+  grep -qE "if: github.event_name == 'schedule' \|\| github.event_name == 'workflow_dispatch'" "$c" || echo "ci.yml: tier2 must run on a dispatch"
+  grep -qE "cancel-in-progress: .*github.ref != 'refs/heads/main'" "$c" || echo "ci.yml: tier1 on main must not be cancelled by the next push"
+  grep -qE "cron: '[0-9]+ \*/6 \* \* \*'" "$c" || echo "ci.yml: the 6-hourly Tier 2 schedule is missing"
+  ! grep -qE '^  (pull_request|merge_group):' "$c" || echo "ci.yml: no PR trigger (Actions minutes)"
+  ! grep -qE '^  (pull_request_target|schedule|workflow_run|push):' "$f" || echo "delta-evaluator must be dispatch-only (Actions minutes)"
   grep -qE "gh workflow run ci.yml --ref main" "$c" || echo "ci.yml: the watchdog does not re-dispatch CI after its revert"
 }
 bad=$(check "$de" "$ci"); [ -z "$bad" ] || fail "$bad"
@@ -41,9 +40,6 @@ mut() { # mut <file-kind: de|ci> <sed expression> <expected needle>
 }
 mut de 's/cancel-in-progress: false/cancel-in-progress: true/' "cancel-in-progress must be false"
 mut de 's/group: delta-lander/group: x/' "concurrency group"
-mut de "s/\\*\\/5 \\* \\* \\* \\*/0 * * * */" "5-minute drain"
-mut de 's/^  pull_request_target:/  pull_request:/' "pull_request_target"
-mut de 's/^  workflow_run:/  x:/' "workflow_run"
 mut de 's/fetch-depth: 0/fetch-depth: 1/' "fetch-depth"
 mut de 's/^          ref: main /          ref: refs\/pull\/1\/merge /' "must be main"
 mut de 's/actions: write/actions: read/' "permissions"
@@ -57,8 +53,10 @@ mut de 's/GH_TOKEN: .*/GH_TOKEN: ${{ secrets.LUNG_LANDER_TOKEN }}/' "LUNG_LANDER
 mut de 's/PR_EVENT: .*/PR_EVENT: ${{ github.event.pull_request.head.ref }}/' "injection"
 mut ci 's/^  workflow_dispatch:/  x:/' "workflow_dispatch missing"
 mut ci "s/ \\|\\| github.event_name == 'workflow_dispatch'     # not/     # not/" "tier2 must run"
+mut ci 's/^  push:/  pull_request:/' "no PR trigger"
+mut de 's/^  workflow_dispatch:/  schedule:\n  workflow_dispatch:/' "dispatch-only"
 mut ci "s/gh workflow run ci.yml --ref main/true/" "re-dispatch"
 # (ci.yml is not linted here: its `if: false` on the watchdog, main's deliberate stopgap, is an actionlint warning, not ours)
 if command -v actionlint >/dev/null && actionlint -version >/dev/null 2>&1; then actionlint "$de" || fail "actionlint"; echo "delta-workflow: actionlint clean"
 else echo "delta-workflow: actionlint is not on PATH: the workflow SYNTAX was not checked by this run (the property checks were)"; fi
-echo "delta-workflow: single writer, triggers, cron drain, trusted checkout, permissions, no PAT, observe by default, dispatch of main's CI: ok (each property has a negative)"
+echo "delta-workflow: single writer, dispatch-only evaluator, 6-hourly Tier 2, trusted checkout, permissions, no PAT, observe by default, dispatch of main's CI: ok (each property has a negative)"

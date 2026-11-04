@@ -4,16 +4,7 @@
 # Needs no secret: when active it merges with the workflow's own GITHUB_TOKEN and then dispatches ci.yml on main itself (a GITHUB_TOKEN merge triggers no push workflow).
 name: delta-evaluator
 on:
-  # pull_request_target, not pull_request: the workflow definition and the lander scripts come from main, never from the PR's merge commit. The PR's code runs only inside
-  # scripts/land's Tier 1 on the speculative combination, and only for a branch of this repository that carries `ready` (a fork's PR is skipped by the script).
-  pull_request_target:
-    types: [opened, synchronize, labeled]
-  workflow_run:
-    workflows: [ci]
-    types: [completed]
-    branches: [main]
-  schedule:
-    - cron: '*/5 * * * *'     # drains the queue: a concurrency group keeps ONE pending run, so events that arrive while the lander lands are not all kept; the clock is what makes none lost
+  # Stopgap (Actions minutes): observe-mode only, so DISPATCH ONLY. The former pull_request_target, workflow_run and */5 cron triggers are removed (the 5-minute drain alone was ~288 runs/day).
   workflow_dispatch:
     inputs:
       pr:
