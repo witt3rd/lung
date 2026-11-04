@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import LungSpec.Delegation
 import LungSpec.Chief
+import LungSpec.Refusal
 import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
@@ -208,41 +209,24 @@ def stewardCmd : IO String := do
     let p := (← IO.appPath).toString
     pure (if p.endsWith " (deleted)" then "/proc/self/exe" else p)
 
-/-- The words for a spec reply that refused. -/
-def renderRefusal (c : Chief) (verbName : String) (r : LungSpec.Chief.Reply) : IO String := do
+/-- The words for a spec reply that refused: `LungSpec.Refusal.chiefWording` decides them (proved: always bracketed, and each refusal
+names what it is about); this reads from the world what the wording needs and prints it. -/
+def renderRefusal (c : Chief) (verbName : String) (r : LungSpec.Chief.Reply) (issue : Option Nat := none) : IO String := do
   let procs ← c.sp.running
-  let running (n : Nat) : Bool := procs.any fun (x, k) => x == n && k == "steward"
-  match r with
-  | .alreadyTaken n => pure s!"[#{n} is already in the record]"
-  | .refusedCap => pure s!"[refused: the record already holds {c.maxItems} items (the cap)]"
-  | .noSuchAsk n => pure s!"[no open ask #{n} in the ledger]"
-  | .refusedIncomplete intentMissing =>
-    pure s!"[refused: ask has no {if intentMissing then "Intent" else "Done when"}. I will not guess it: ask the principal to complete the ask.]"
-  | .notInRecord n => pure (if verbName == "start_steward" then s!"[#{n} is not in the record; take_ask {n} first]" else s!"[#{n} is not in the record]")
-  | .refusedRunning n => pure s!"[refused: the steward for #{n} is still running; steer it with steer_steward, or wait for its report]"
-  | .refusedStage n st =>
-    pure (if verbName == "close_ask" then s!"[refused: closing the ask is not a legal transition from '{Fleet.stageToString st}' (only an ask a validator has passed can be closed)]"
-          else if verbName == "ask_principal" then s!"[refused: holding the ask for the principal is not a legal transition from '{Fleet.stageToString st}']"
-          else s!"[refused: #{n} is '{Fleet.stageToString st}']")
-  | .refusedRestarts n k => pure s!"[refused: the steward for #{n} was already restarted {k} times; ask_principal instead]"
-  | .refusedNotRunning n st =>
-    pure s!"[refused: #{n} is '{Fleet.stageToString st}'{if running n then "" else " and its steward is not running"}; only a running steward can be steered]"
-  | .needsMessage => pure "[tool error: steer_steward needs a `message`]"
-  | .refusedVerify n st reportMissing =>
-    pure s!"[refused: #{n} is '{Fleet.stageToString st}'{if reportMissing then " and its steward has not reported" else ""}]"
-  | .needsQuestion => pure "[refused: a decision needs a question; it must stand alone and lead with the evidence]"
-  | .refusedNotLanded n =>
-    let refOf := ((← c.get n).map (·.ref)).getD ""
-    pure s!"[refused: the work on {refOf} has not landed on main, and retiring an ask needs proof that it landed. It is verified and done; the principal's authority is needed to merge it: use ask_principal (merge authority), and close_ask once it has landed.]"
-  | _ => pure "[tool error: unexpected reply]"
+  let items ← c.items.get
+  let ctx : LungSpec.Refusal.ChiefCtx :=
+    { verb := verbName, issue := issue, maxItems := c.maxItems,
+      running := fun n => procs.any fun (x, k) => x == n && k == "steward",
+      refOf := fun n => ((items.find? (·.issue == n)).map (·.ref)).getD "" }
+  pure (LungSpec.Refusal.chiefWording ctx r)
 
 def Chief.call (c : Chief) (name args : String) : IO String := do
-  let some j := (Json.parse args).toOption | return "[tool error: the arguments are not valid JSON]"
+  let some j := (Json.parse args).toOption | return LungSpec.Refusal.badArgs
   let key := name ++ "|" ++ args
   let times := (← c.seen.get).count key
   c.seen.modify (key :: ·)
   if times ≥ 2 && (name == "list_asks" || name == "list_items" || name == "read_item") then
-    return "[refused: that exact call already ran twice and nothing has changed; wait for a message from a member, or answer]"
+    return LungSpec.Refusal.repeatRefused
   let issueArg := Fleet.argNat j "issue"
   let st ← c.state
   -- every decision below is `LungSpec.Chief.verb` (proved: the cap, an ask taken only with Intent and Done when, closed only with proof
@@ -256,7 +240,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       let st := match items.find? (·.issue == a.issue) with | some i => Fleet.stageToString i.stage | none => "not taken"
       s!"#{a.issue} [{st}] {a.title}\n   Intent: {a.intent}\n   Done when: {a.doneWhen}")
   | "take_ask" =>
-    let some n := issueArg | return "[tool error: take_ask needs `issue`]"
+    let some n := issueArg | return LungSpec.Refusal.needsArg "take_ask" "issue"
     let ask := (← c.ledger.list).find? (·.issue == n)
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.take n ask.isSome ((ask.map (·.intent)).getD "" != "") ((ask.map (·.doneWhen)).getD "" != ""))
     match reply, ask with
@@ -264,14 +248,13 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       let stage := ((st'.find n).map (·.task.stage)).getD .assigned
       c.save { issue := n, title := a.title, intent := a.intent, doneWhen := a.doneWhen, stage := stage }
       return s!"[#{n} taken into the record (assigned). Next: start_steward {n}.]"
-    | .refusedIncomplete m, _ => return s!"[refused: ask #{n} has no {if m then "Intent" else "Done when"}. I will not guess it: ask the principal to complete the ask.]"
-    | other, _ => renderRefusal c name other
+    | other, _ => renderRefusal c name other issueArg
   | "start_steward" =>
-    let some n := issueArg | return "[tool error: start_steward needs `issue`]"
+    let some n := issueArg | return LungSpec.Refusal.needsArg "start_steward" "issue"
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.startSteward n)
     match reply with
     | .started _ sid =>
-      let some i ← c.get n | return s!"[#{n} is not in the record; take_ask {n} first]"
+      let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
       c.sync st'
       let cmd ← stewardCmd
       let commission := s!"Work item #{n}: {i.title}\nIntent: {i.intent}\nDone when: {i.doneWhen}\nDelegate this to crew, have it validated, and report the outcome."
@@ -282,7 +265,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       return s!"[steward #{sid} started for #{n} (one level down). Its report arrives as a message.]"
     | other => renderRefusal c name other
   | "steer_steward" =>
-    let some n := issueArg | return "[tool error: steer_steward needs `issue`]"
+    let some n := issueArg | return LungSpec.Refusal.needsArg "steer_steward" "issue"
     let msg := Fleet.argStr j "message"
     let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (.steer n (msg != ""))
     match reply with
@@ -293,11 +276,11 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       return s!"[steer queued for #{n}'s steward{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
     | other => renderRefusal c name other
   | "verify_ask" =>
-    let some n := issueArg | return "[tool error: verify_ask needs `issue`]"
+    let some n := issueArg | return LungSpec.Refusal.needsArg "verify_ask" "issue"
     let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (.verify n)
     match reply with
     | .validating _ =>
-      let some i ← c.get n | return s!"[#{n} is not in the record]"
+      let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
       let vcmd := (← IO.getEnv "LUNG_VALIDATE_CMD").getD (c.repo / "scripts" / "validate_repo").toString
       -- delivered but not landed work lives on a branch, not on main: the validator must judge that ref
       let ref := Fleet.argStr j "ref"
@@ -306,7 +289,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       return s!"[a validator, not the steward, is judging #{n} against its Done when. Its verdict arrives as a message.]"
     | other => renderRefusal c name other
   | "ask_principal" =>
-    let some n := issueArg | return "[tool error: ask_principal needs `issue`]"
+    let some n := issueArg | return LungSpec.Refusal.needsArg "ask_principal" "issue"
     let q := Fleet.argStr j "question"; let opts := Fleet.argStr j "options"; let rec_ := Fleet.argStr j "recommendation"
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.askPrincipal n (q != ""))
     match reply with
@@ -318,7 +301,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       return s!"[#{n} is held for the principal (key {k}). Only a resolution carrying key {k} closes it: they answer with `lung-agent resolve {k} \"...\"`.]"
     | other => renderRefusal c name other
   | "close_ask" =>
-    let some n := issueArg | return "[tool error: close_ask needs `issue`]"
+    let some n := issueArg | return LungSpec.Refusal.needsArg "close_ask" "issue"
     -- the handler's part of the proof that the work landed: the delivered ref is reachable from main (no ref: verified on main itself)
     let landed ← match ← c.get n with
       | some i =>
@@ -340,10 +323,10 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     if items.isEmpty then return "(the record is empty)"
     return "\n".intercalate (items.toList.map fun i => s!"#{i.issue} {Fleet.stageToString i.stage} {i.title.take 60}{if i.stage == .held then s!"  (held: key {i.holdKey})" else ""}")
   | "read_item" =>
-    let some n := issueArg | return "[tool error: read_item needs `issue`]"
-    let some i ← c.get n | return s!"[#{n} is not in the record]"
+    let some n := issueArg | return LungSpec.Refusal.needsArg "read_item" "issue"
+    let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
     return s!"#{i.issue} {i.title} ({Fleet.stageToString i.stage})\nIntent: {i.intent}\nDone when: {i.doneWhen}\nverdict: {i.verdict}\nsteward report:\n{i.report}{if i.holdText != "" then s!"\nheld decision (key {i.holdKey}):\n{i.holdText}" else ""}"
-  | _ => return s!"[tool error: unknown verb {name}]"
+  | _ => return LungSpec.Refusal.unknownVerb name
 
 private def tool (name desc : String) (props : List (String × String)) (req : List String) : Json :=
   Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", name), ("description", desc),

@@ -42,6 +42,7 @@ import LungSpec.Away
 import LungSpec.Fleetwork
 import LungSpec.Steward
 import LungSpec.Chief
+import LungSpec.Refusal
 import LungSpec.Policy
 import LungSpec.Substrate
 import LungSpec.Heartbeat
