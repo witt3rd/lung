@@ -5,6 +5,7 @@
 #  3. chief-run's pre-check, with a stub agent (no model, no `lung-agent`), sees 4 new asks; seeding again changes nothing;
 #  4. an ask missing its Done-when (or its Intent) is refused, nothing is loaded; a JSON that drifted from its .md is refused;
 #  5. a different ask already at DIR/asks/N.json is never overwritten.
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 seed=$(pwd)/scripts/seed-queue

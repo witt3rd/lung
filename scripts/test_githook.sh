@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Hermetic git: ignore any ambient config (GIT_CONFIG_COUNT/KEY_n/VALUE_n, global, system) so the gate means the same for everyone.
-for v in $(env | sed -n 's/^\(GIT_CONFIG_[A-Z]*_*[0-9]*\)=.*/\1/p'); do unset "$v"; done
+for v in $(env | sed -n 's/^\(GIT_CONFIG_[A-Z]*_*[0-9]*\)=.*/\1/p'); do unset "$v"; done   # determinism-ok: unsets every GIT_CONFIG_*, order is irrelevant
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1
 hook=$(pwd)/scripts/githooks
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

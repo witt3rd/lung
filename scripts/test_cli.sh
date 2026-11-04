@@ -2,6 +2,7 @@
 # The command line of `lung-agent` (what no other test reaches): the principal's `grant` writes an authority token that only it can mint,
 # `auth status` says plainly when there is no login, `--recover` refuses a journal that does not exist, and an unknown run with no
 # model answers with a typed failure, not a crash.
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 H=$(mktemp -d); trap 'rm -rf "$H"' EXIT

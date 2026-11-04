@@ -2,6 +2,7 @@
 # Offline test (mock model, stub crew): a steer is a durable inbox item read at the member's next boundary.
 #  A. the driver drains its inbox and hands the item to the agent, which carries on instead of stopping;
 #  B. a steward's steer_task reaches a running crew member (and is refused once it is not running).
+export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/mock-serve.sh
