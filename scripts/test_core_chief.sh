@@ -81,6 +81,18 @@ sec_restart() {
   [ ! -e "$D/chief/items.jsonl" ] || bad "the chief's queue must live in its journal, not in a file"
 }
 
+# --- 5b: the advice names only verbs the machine accepts: a steward that keeps dying is told to start again while it has restarts left (0 and 1 used), and
+#         once the two restarts are spent it is told to ask the principal, not to call start_steward (which would be refused: LungSpec.ChiefSettle.restart_hint_legal)
+sec_restart_spent() {
+  section_init restartspent
+  ask 12 "Always dies" "Do the doomed thing." "it is done"
+  printf '#!/usr/bin/env bash\necho "boom" >&2; exit 255\n' > "$D/doomed"; chmod +x "$D/doomed"
+  LUNG_STEWARD_CMD="$D/doomed" run '[{"tool_calls":[{"name":"take_ask","arguments":{"issue":12}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":12}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":12}}]},{"tool_calls":[{"name":"read_item","arguments":{"issue":12}}]},{"tool_calls":[{"name":"start_steward","arguments":{"issue":12}}]},{"tool_calls":[{"name":"list_items"}]},{"tool_calls":[{"name":"list_asks"}]},"Ask 12 keeps dying."]' "$D/out12"
+  grep -q "Restarts used: 0 of 2. Start it again with start_steward 12, or ask_principal" "$D/j" && grep -q "Restarts used: 1 of 2. Start it again with start_steward 12, or ask_principal" "$D/j" || bad "(12) a steward with restarts left was not told it may start again" "$D/j"
+  grep -q "Restarts used: 2 of 2. It cannot be started again from here: ask_principal" "$D/j" || bad "(12) a steward whose restarts are spent was not told to ask the principal" "$D/j"
+  ! grep -q "Restarts used: 2 of 2. Start it again" "$D/j" || bad "(12) a steward whose restarts are spent was told to start again, a verb the machine refuses" "$D/j"
+}
+
 # --- 8: a chief process dies with an ask in flight; a fresh one reads its record and is told the ask is an orphan (it never guesses a steward is still there)
 sec_orphan() {
   section_init orphan
@@ -188,7 +200,7 @@ sec_landed() {
   grep -q "^pr view $PR --json state" "$D/gh.log" || bad "(11) the landed check did not ask gh about the pull request" "$D/gh.log"
 }
 
-names=(verified restart orphan ledger_steer away keys landed)
+names=(verified restart restart_spent orphan ledger_steer away keys landed)
 for n in "${names[@]}"; do ( set -e; sec_$n ) > "$T/$n.log" 2>&1 & pids+=($!); done
 fail=0
 for i in "${!names[@]}"; do

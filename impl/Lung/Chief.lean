@@ -5,6 +5,7 @@ import LungSpec.Refusal
 import LungSpec.RoleGuard
 import LungSpec.Records
 import LungSpec.Reading
+import LungSpec.ChiefSettle
 import LungSpec.Away
 import Lung.Ledger
 import Lung.Fleet
@@ -93,30 +94,16 @@ def Chief.start (c : Chief) (issue : Nat) (kind cmd : String) (args : Array Stri
 def Chief.notify (c : Chief) (n : LungSpec.Notice) (issue : Nat) (text : String) : IO Unit := do
   if LungSpec.surfaced (← c.away.get) n then c.ledger.note issue text
 
+/-- A finished member: what it printed is read by `LungSpec.ChiefSettle.settle` (proved: the event is the reading, the message is a bracketed statement that names its ask,
+the restart advice is a verb `Chief.verb` accepts); this writes the log and performs what the spec returns. -/
 def Chief.settle (c : Chief) (issue : Nat) (kind : String) (rc : UInt32) (out err : String) : IO String := do
   (IO.FS.writeFile (c.dir / s!"{kind}-{issue}.log") (out ++ "\n--- stderr ---\n" ++ err)) |>.catchExceptions fun _ => pure ()
-  let some i ← c.get issue | pure s!"[#{issue}: a member finished, but the chief has no such item]"
-  let st ← c.state
-  let rd := Reading.readChief issue (kind == "steward") rc out
-  c.sync (LungSpec.Chief.memberDone st rd.ev)
-  match rd.ev with
-  | .stewardDone _ died =>
-    if died then
-      -- the steward process died without reporting: it can be started again (bounded, `LungSpec.Chief.restart_guard`)
-      c.notify .failure issue s!"steward died (exit {rc}) without a report: {Reading.lastLines err 3}"
-      pure s!"[the steward for #{issue} DIED (exit {rc}) without a report: {Reading.lastLines err 3}. Restarts used: {i.restarts} of 2. Start it again with start_steward {issue}, or ask_principal.]"
-    else
-      if let some i1 ← c.get issue then c.save { i1 with report := rd.report }
-      c.notify .progress issue s!"steward finished (exit {rc}). Report:\n{rd.report}"
-      pure s!"[steward for #{issue} finished (exit {rc}). Its report:\n{rd.report}\nNext: verify_ask {issue}, or ask_principal if a decision is needed.]"
-  | .validatorDone _ pass =>
-    let some i1 ← c.get issue | pure s!"[#{issue}: a member finished, but the chief has no such item]"
-    if pass then
-      c.save { i1 with verdict := rd.line }
-      pure s!"[#{issue}: a validator (#{LungSpec.Chief.validatorOf issue}, not the steward) PASSED it. Next: close_ask {issue}.]"
-    else
-      c.save { i1 with verdict := rd.said }
-      pure s!"[#{issue}: the validator did NOT pass it: {rd.said}. Send it back (start_steward again with what is missing) or ask_principal.]"
+  let r := LungSpec.ChiefSettle.settle (← c.state) { issue, kind := LungSpec.ChiefSettle.memberOfKind kind, rc, out, err }
+  c.sync r.state
+  if let some rep := r.report then if let some i ← c.get issue then c.save { i with report := rep }
+  if let some v := r.verdict then if let some i ← c.get issue then c.save { i with verdict := v }
+  if let some (n, text) := r.note then c.notify n issue text
+  pure r.message
 
 /-- The principal's resolutions: `resolutions/KEY.txt`, written by `lung-agent resolve KEY "answer"`. Only a resolution
 carrying a held item's key closes that hold (a later report that merely answers it does not). -/
@@ -126,30 +113,28 @@ def Chief.resolutions (c : Chief) : IO (Array String) := do
   -- the principal's presence, from their channel; a change is recorded in the journal, so it survives a restart
   let af := c.dir / "away.txt"
   if ← af.pathExists then
-    let want := (← IO.FS.readFile af).trimAscii.toString == "on"
-    if want != (← c.away.get) then
+    if let some want := LungSpec.ChiefSettle.awayChange (← c.away.get) (← IO.FS.readFile af) then
       c.away.set want
-      c.recordAway (if want then "on" else "off")
-      msgs := msgs.push (if want then "[the principal is now away: tell them only what needs them (a decision, work ready for review, a failure, a missing credential); progress is kept in the record, not pushed]"
-                         else "[the principal is back: report what happened while they were away]")
+      c.recordAway (LungSpec.ChiefSettle.awayRecord want)
+      msgs := msgs.push (LungSpec.ChiefSettle.awayWording want)
   if !(← d.pathExists) then return msgs
   for i in (← c.items.get) do
-    if i.holdKey != 0 && (i.stage == .done || i.stage == .held) then
-      let f := d / s!"{i.holdKey}.txt"
+    if LungSpec.ChiefSettle.awaiting i.stage i.holdKey then
+      let f := d / LungSpec.ChiefSettle.resolutionFile i.holdKey
       if ← f.pathExists then
         let answer := (← IO.FS.readFile f).trimAscii.toString
         -- what the answer changes is `LungSpec.Chief.resolve` (a held ask goes back to active; a done ask loses its decision)
         c.sync (LungSpec.Chief.resolve (← c.state) i.issue)
         if let some i' ← c.get i.issue then c.save { i' with holdText := "" }
-        c.notify .progress i.issue s!"decision {i.holdKey} resolved by the principal: {answer}"
-        msgs := msgs.push s!"[decision {i.holdKey} for #{i.issue} was resolved by the principal: {answer}]"
+        c.notify .progress i.issue (LungSpec.ChiefSettle.resolvedNote i.holdKey answer)
+        msgs := msgs.push (LungSpec.ChiefSettle.resolvedMessage i.holdKey i.issue answer)
   pure msgs
 
 /-- A finished member: read what it printed and tell the chief. -/
 def Chief.report (c : Chief) (d : Members.Done) : IO String :=
   match d.result with
   | .ok (rc, out, err) => c.settle d.id d.kind rc out err
-  | .error e => pure s!"[#{d.id}: the {d.kind} process failed to run: {e}]"
+  | .error e => pure (LungSpec.ChiefSettle.failedToRun d.id d.kind e)
 
 def Chief.poll (c : Chief) : IO (Array String) := do
   let mut msgs := #[]
@@ -323,6 +308,6 @@ def setAway (dir : System.FilePath) (on : Bool) : IO Unit := do
 def resolve (dir : System.FilePath) (key : Nat) (answer : String) : IO Unit := do
   let d := dir / "resolutions"
   IO.FS.createDirAll d
-  IO.FS.writeFile (d / s!"{key}.txt") answer
+  IO.FS.writeFile (d / LungSpec.ChiefSettle.resolutionFile key) answer
 
 end Lung.Chief
