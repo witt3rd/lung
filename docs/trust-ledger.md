@@ -246,7 +246,7 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 ## The platform that gates merges
 
 ### T23. GitHub Actions (the CI runner, `actions/*`, `jdx/mise-action`, `ubuntu-latest`)
-- **What:** `ci.yml` runs Tier 1 on every pull request. The runner image, `actions/checkout@v4`, `actions/cache@v4` and `jdx/mise-action@v2` are third-party code with the repository's token; they are tag-pinned, not commit-pinned.
+- **What:** `ci.yml` runs Tier 1 on every push to main, on the self-hosted `[self-hosted, fleet]` runners of the lung host (a manual dispatch with `fallback_hosted` uses GitHub-hosted `ubuntu-latest`). The runner image, `actions/checkout@v4`, `actions/cache@v4` and `jdx/mise-action@v2` are third-party code with the repository's token; they are tag-pinned, not commit-pinned.
 - **Enters:** `.github/workflows/ci.yml` (the owner's merge: a workflow change is never agent-mergeable).
 - **Assumes:** no written contract: that the runner runs `scripts/tier1.sh` honestly and that a cache hit does not change the build's meaning (the key hashes `impl/**`, `spec/**`, `substrate/**`, the lakefile and the toolchain).
 - **Test:** none: nothing checks the CI platform (Tier 1 is also run by `scripts/land` locally, so a lying runner cannot land by itself).
