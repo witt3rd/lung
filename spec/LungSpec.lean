@@ -44,3 +44,4 @@ import LungSpec.Steward
 import LungSpec.Chief
 import LungSpec.Policy
 import LungSpec.Substrate
+import LungSpec.Heartbeat

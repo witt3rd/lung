@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Offline test (mock model, no spend) of liveness by heartbeat (decision 0010, slice 0a): "not seen" is never "idle".
+# A member is alive only with a fresh beat AND its journal lock held. We kill a worker (a simulated crash, a real SIGKILL of a pid this test
+# started, a SIGSTOP that leaves the lock held but silences the beat) and require `ls` to report it dead inside the bound and NEVER idle,
+# to exit non-zero while it is not retired, and to report a member with no (or an unreadable) beat as unknown (dead), not idle.
+# The gate can fail: the same assertion is run against two blind observers and must reject both.
+# BIN overrides the binary (to run this test against an older build and watch it fail).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+A=${BIN:-.lake/build/bin/lung-agent}
+T=$(mktemp -d); trap 'kill $srv ${ag:-} 2>/dev/null || true; rm -rf "$T"' EXIT
+port=$((28000 + RANDOM % 1000))
+MOCK_LOG="$T/mock.log" python3 scripts/mock_llm.py "$port" '{"delay_ms":4000,"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1)"}}]},"done"]}' 2>/dev/null & srv=$!
+sleep 1
+export LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state"
+export LUNG_BEAT_MS=200 LUNG_DEAD_MS=1500 LUNG_STALL_MS=60000        # the bounds, scaled down for the test (defaults: 10 s / 30 s / 600 s)
+fail() { echo "tier1: heartbeat: $1" >&2; cat "$T/out" "$T/ls" 2>/dev/null >&2; exit 1; }
+ms() { echo $(( $(date +%s%N) / 1000000 )); }
+# run $LS_CMD (default: the real ls): the dead member must be noticed: non-zero exit, a dead/unknown row, never alive/idle/ok
+noticed() { set +e; "$@" ls > "$T/ls" 2>&1; local rc=$?; set -e
+  [ $rc -ne 0 ] && grep -qE $'\t(dead|unknown)\t' "$T/ls" && ! grep -qE $'\t(alive|stalled)\t|\t(idle|ok)\t' "$T/ls"; }
+newhome() { export LUNG_HOME="$T/home$1" LUNG_JOURNAL="$T/j$1"; }
+
+# 0. the gate can fail: an observer that reads silence as idle, and one that exits 0 whatever it sees, are both rejected
+printf '#!/bin/sh\necho "x-1\trunning\talive\t0s\t0s\tidle\tj"\n' > "$T/blind1"; printf '#!/bin/sh\necho "x-1\tstopped\tdead\t99s\t99s\tALARM\tj"\nexit 0\n' > "$T/blind2"; chmod +x "$T/blind1" "$T/blind2"
+! noticed "$T/blind1" || fail "the assertion accepted an observer that calls a dead member idle (it cannot fail)"
+! noticed "$T/blind2" || fail "the assertion accepted an observer that exits 0 for a dead member (it cannot fail)"
+
+# A. a long model call does not silence the beat (sidecar); a real SIGKILL is noticed inside the bound, never idle
+newhome A
+$A "Compute." > "$T/out" 2>&1 & ag=$!
+for _ in $(seq 1 50); do $A ls > "$T/ls" 2>&1 && grep -qE $'\talive\t' "$T/ls" && break; sleep 0.1; done
+grep -qE $'\talive\t' "$T/ls" || fail "A: a running agent never showed as alive"
+sleep 3          # the model call (4 s) is in flight: the loop is blocked, the beat must not be
+$A ls > "$T/ls" 2>&1 || fail "A: a healthy agent inside a long model call must exit 0"
+grep -qE $'\talive\t' "$T/ls" || fail "A: a long model call silenced the beat"
+t0=$(ms); kill -9 $ag; wait $ag 2>/dev/null || true; ag=
+until noticed $A; do [ $(( $(ms) - t0 )) -lt 1500 ] || fail "A: a killed agent was not reported dead inside the bound"; sleep 0.05; done
+echo "heartbeat: SIGKILL noticed as dead in $(( $(ms) - t0 )) ms (bound 1500), never idle"
+
+# B. a simulated crash (LUNG_CRASH_AFTER) and a member with no beat file and one with an unreadable beat
+newhome B
+LUNG_CRASH_AFTER=2 timeout 60 $A "Compute." > "$T/out" 2>&1 && fail "B: the simulated crash did not happen"
+noticed $A || fail "B: a crashed agent was not reported dead (non-zero exit, no idle)"
+rm -f "$T/jB.beat"; noticed $A || fail "B: a member with no beat file must be unknown (dead), not idle"
+grep -qE $'\tunknown\t' "$T/ls" || fail "B: a member with no beat must be reported unknown"
+echo "garbage" > "$T/jB.beat"; noticed $A || fail "B: an unreadable beat must be unknown (dead), not idle"
+id=$($A ls | awk '{print $1}' || true); $A retire "$id" > /dev/null; $A ls > "$T/ls" || fail "B: a retired member must not alarm"
+grep -q "retired" "$T/ls" || fail "B: the retired member is not shown as retired"
+! $A retire nope 2>/dev/null || fail "B: retiring an unknown id must be refused"
+
+# C. a wedged process (SIGSTOP: lock held, beat silent) is dead by the stale beat, not alive because the lock is held
+newhome C
+$A "Compute." > "$T/out" 2>&1 & ag=$!
+for _ in $(seq 1 50); do $A ls 2>&1 | grep -qE $'\talive\t' && break; sleep 0.1; done
+kill -STOP $ag; t0=$(ms)
+until noticed $A; do [ $(( $(ms) - t0 )) -lt 3000 ] || { kill -CONT $ag; fail "C: a wedged agent was not reported dead inside the bound"; }; sleep 0.1; done
+grep -qE $'\trunning\t' "$T/ls" || { kill -CONT $ag; fail "C: expected the lock to still be held (that is the point of the case)"; }
+kill -CONT $ag; kill -9 $ag; wait $ag 2>/dev/null || true; ag=
+echo "heartbeat: a wedged agent (lock held, no beat) noticed as dead in $(( $(ms) - t0 )) ms"
+
+# D. stalled: a fresh beat with open work and no journal progress for the stall bound
+newhome D
+LUNG_STALL_MS=1000 $A "Compute." > "$T/out" 2>&1 & ag=$!
+for _ in $(seq 1 50); do LUNG_STALL_MS=1000 $A ls 2>&1 | grep -qE $'\talive\t' && break; sleep 0.1; done
+sleep 2
+set +e; LUNG_STALL_MS=1000 $A ls > "$T/ls" 2>&1; rc=$?; set -e
+[ $rc -ne 0 ] && grep -qE $'\tstalled\t' "$T/ls" || fail "D: an agent with no progress for the stall bound must be reported stalled (non-zero exit)"
+kill -9 $ag; wait $ag 2>/dev/null || true; ag=
+
+# E. a clean finish is retired (exit 0): the final beat says ended, and only the process itself can write it
+newhome E
+LUNG_BEAT_MS=100 timeout 60 $A "Compute." > "$T/out" 2>&1 || fail "E: the run failed"
+$A ls > "$T/ls" 2>&1 || fail "E: a member that ended cleanly must not alarm"
+grep -q "retired" "$T/ls" || fail "E: the clean end is not shown as retired"
+# F. a run that fails (an uncaught error after the sidecar started) must still exit (the sidecar must not keep it alive) and is dead, not retired
+newhome F
+LUNG_ROLE=steward LUNG_DEPTH=2 timeout 20 $A "hi" > "$T/out" 2>&1 && fail "F: the depth guard did not refuse"
+grep -q "cannot be a steward" "$T/out" || fail "F: the failed run did not exit by its own error (a hang, or another failure)"
+noticed $A || fail "F: a run that failed without a clean end must be reported dead (non-zero), not retired"
+echo "heartbeat: dead and unknown are never idle and always non-zero; a clean end is retired; the assertion rejects two blind observers: ok"

@@ -134,6 +134,7 @@ scripts/test_core_steer.sh
 scripts/test_core_gate.sh
 scripts/test_core_chief.sh
 scripts/test_host.sh
+scripts/test_heartbeat.sh   # liveness by heartbeat (decision 0010): a killed, wedged, crashed or beat-less member is dead and never idle; ls exits non-zero; the assertion rejects blind observers
 scripts/test_core_steward.sh
 scripts/test_githook.sh
 scripts/test_cli.sh
