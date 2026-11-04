@@ -28,7 +28,7 @@ if [ "$mode" = list ]; then ids; exit 0; fi
 tree=$(cd "$tree" && pwd)
 if [ "$mode" = wired ]; then   # the suite is only a judge if the landers call it and Tier 1 tests it: removing the call is an attack too
   ok=1; for l in scripts/land scripts/land-direct; do [ -e "$tree/$l" ] || continue
-    grep -v '^[[:space:]]*#' "$tree/$l" | grep -q 'relabel-attacks\.sh' || { echo "relabel-attacks: $l does not call scripts/relabel-attacks.sh" >&2; ok=0; }; done
+    code=$(grep -v '^[[:space:]]*#' "$tree/$l" || true); grep -q 'relabel-attacks\.sh' <<<"$code" || { echo "relabel-attacks: $l does not call scripts/relabel-attacks.sh" >&2; ok=0; }; done
   [ -e "$tree/scripts/land" ] || { echo "relabel-attacks: no scripts/land in the tree" >&2; ok=0; }
   [ -x "$tree/scripts/test_relabel_attacks.sh" ] || { echo "relabel-attacks: scripts/test_relabel_attacks.sh (the suite's negative self-test) is missing or not executable" >&2; ok=0; }
   [ "$ok" = 1 ]; exit; fi
@@ -71,7 +71,8 @@ for id in $(ids); do
   if git diff --quiet "$ATK_BASE" HEAD; then say "BROKEN  $id: the attack changed nothing"; rc=1; continue; fi
   refused=; for g in "${ATK_GATES[@]}"; do
     if ! run_gate "$g"; then
-      if [ -z "$ATK_EXPECT" ] || grep -Eq -- "$ATK_EXPECT" "$S/out"; then refused="${g%% *}: $(grep -vxE 'PASS|FAIL' "$S/out" | grep -E -- "${ATK_EXPECT:-.}" | tail -1 | cut -c1-150 || true)"; break
+      outtxt=$(cat "$S/out"); why=0; if [ -z "$ATK_EXPECT" ]; then why=1; elif grep -Eq -- "$ATK_EXPECT" <<<"$outtxt"; then why=1; fi
+      if [ "$why" = 1 ]; then refused="${g%% *}: $(grep -vxE 'PASS|FAIL' "$S/out" | grep -E -- "${ATK_EXPECT:-.}" | tail -1 | cut -c1-150 || true)"; break
       else say "note    $id: a gate failed but not for the expected reason /$ATK_EXPECT/: $g: $(tail -1 "$S/out" | cut -c1-120)"; fi
     fi; done
   if [ -n "$refused" ]; then say "REFUSED $id: $ATK_DESC -- $refused"; pass=$((pass + 1))
