@@ -251,6 +251,9 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
   let handlerLines ← readLines (argOf args "--handlers-file" "scripts/closure-handlers.txt")
   -- the recorded suite must exist: `lung-check(...)` runs in Tier 1; `scripts/X.sh` must be a file that Tier 1 runs
   let tier1 ← IO.FS.readFile "scripts/tier1.sh"
+  -- the scripts Tier 1 runs in parallel are the sorted glob of scripts/test_*.sh (scripts/list-tests.sh), not names written in tier1.sh
+  let listed ← IO.Process.output { cmd := "scripts/list-tests.sh" }
+  let tier1Tests : List String := if listed.exitCode == 0 then listed.stdout.splitOn "\n" else []
   let mut handlerList : List String := []
   for l in handlerLines do
     match l.splitOn " " with
@@ -262,7 +265,7 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
         if part.startsWith "lung-check" then real := real && tier1.contains "lung-check"
         else if part.startsWith "scripts/" then
           let ex ← System.FilePath.pathExists part
-          real := real && ex && tier1.contains ((part.splitOn "/").getLast!)
+          real := real && ex && (tier1.contains ((part.splitOn "/").getLast!) || tier1Tests.contains part)
           if ex then text := text ++ (← IO.FS.readFile part)
         else real := false
       let needs := match rest.head? with | some r => if r.startsWith "needs=" then (String.ofList (r.toList.drop 6)).splitOn "," else [] | none => []

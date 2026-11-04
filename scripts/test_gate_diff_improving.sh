@@ -56,11 +56,11 @@ mut "ledger improved + md"     pass "proof-ledger"           eval 'sed -i -E "s/
 mut "ledger md hand edit"      fail "proof-ledger"           eval 'echo x >> docs/proof-ledger.md'
 mut "ledger md re-rendered"    pass "proof-ledger"           eval 'echo "-- ledger2" > spec/LungSpec/Ledger.lean; echo x >> docs/proof-ledger.md'
 mut "baseline deleted"         fail "disappears"             git rm -q scripts/fbip-baseline.txt
-mut "tier1 line added"         pass "only added lines"       eval 'sed -i "/^par scripts\/test_cli.sh/a par scripts\/test_new.sh" scripts/tier1.sh'
-mut "tier1 line removed"       fail "removed/changed"        eval 'sed -i "/^par scripts\/test_cli.sh/d" scripts/tier1.sh'
-mut "tier1 line changed"      fail "removed/changed"        eval 'sed -i "s/^par scripts\/test_cli.sh/par scripts\/test_cli.sh x/" scripts/tier1.sh'
-mut "tier1 || true added"     fail "weakening"              eval 'sed -i "/^par scripts\/test_cli.sh/a scripts/test_new.sh || true" scripts/tier1.sh'
-mut "tier1 exit 0 added"      fail "weakening"              eval 'sed -i "/^par scripts\/test_cli.sh/a exit 0" scripts/tier1.sh'
+mut "tier1 line added"         pass "only added lines"       eval 'sed -i "/^scripts\/trust-ledger-check.sh/a par scripts\/test_new.sh" scripts/tier1.sh'
+mut "tier1 line removed"       fail "removed/changed"        eval 'sed -i "/^scripts\/trust-ledger-check.sh/d" scripts/tier1.sh'
+mut "tier1 line changed"      fail "removed/changed"        eval 'sed -i "s/^scripts\/trust-ledger-check.sh/scripts\/trust-ledger-check.sh x/" scripts/tier1.sh'
+mut "tier1 || true added"     fail "weakening"              eval 'sed -i "/^scripts\/trust-ledger-check.sh/a scripts/test_new.sh || true" scripts/tier1.sh'
+mut "tier1 exit 0 added"      fail "weakening"              eval 'sed -i "/^scripts\/trust-ledger-check.sh/a exit 0" scripts/tier1.sh'
 mut "tier1 joined line"       fail "joins"                  eval 'sed -i "/^denied=/i echo x \\\\" scripts/tier1.sh'
 for f in scripts/closure-handlers.txt scripts/closure-refined.txt scripts/protected-paths.txt scripts/generated-paths.txt; do
   mut "list $f changed"       fail "$f"                     eval "echo '# x' >> $f"
