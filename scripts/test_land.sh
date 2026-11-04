@@ -4,6 +4,7 @@
 # measured m1/m2, exit 3 when a measure is above its recorded baseline):
 #  two PRs that both rewrite the same baseline lines land one after the other with ZERO manual steps; a worsening baseline stops; a code conflict
 #  stops and names the file; a failing Tier 1 stops; a second concurrent lander waits on the mutex; nothing but a merge ever moves main.
+export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
@@ -43,7 +44,7 @@ case "$1 $2" in
 esac
 SH
 chmod +x "$T/gh"
-export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh"
+export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh" GEN_CMD=true
 commit() { git add -A; git commit -qm "$1"; }
 printf '10\n' > m1; printf '10\n' > m2; printf '10\n' > m3; printf 'm1 10\nm2 10\nm3 10\n' > base.txt; printf 'line1\nline2\nline3\n' > code.txt
 printf '# generated\nbase.txt\n' > scripts_generated.txt; mkdir -p scripts; mv scripts_generated.txt scripts/generated-paths.txt; printf 'handler_mass 9\nhandler_mass_target 5\n' > scripts/closure-baseline.txt
@@ -99,6 +100,20 @@ touch "$T/release"
 wait $p5 && wait $p6 || fail "concurrent landers did not both land: $(cat "$T/o5" "$T/o6")"
 [ "$(tr -d '\n' < "$T/ser.log")" = "sese" ] && grep -q "waiting" "$T/o6" || fail "the second lander did not wait on the mutex: $(tr -d '\n' < "$T/ser.log"); $(cat "$T/o6")"
 [ "$(showf e.txt)" = e ] && [ "$(showf f.txt)" = f ] || fail "e and f did not both land"
+# generated maps (scripts/regen-maps.sh): two PRs that each regenerated the map correctly can merge WITHOUT a textual conflict and still disagree: mx changes what
+# every "ref" test depends on (ref.txt, line of t_a), my adds a "ref" test (line t_zz, regenerated against the old ref.txt). Merged, t_zz's line is stale: the
+# land-time regeneration makes the second land clean, and without it the (stand-in) Tier 1 drift check stops it.
+mapgen() { for f in t_*.txt; do echo "$f: $([ "$(cat "$f")" = ref ] && cat ref.txt || true)"; done > map.txt; }
+export TIER1_CMD='test ! -e BAD && [ "$(for f in t_*.txt; do echo "$f: $([ "$(cat "$f")" = ref ] && cat ref.txt || true)"; done)" = "$(cat map.txt)" ] && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"'
+export GEN_CMD='for f in t_*.txt; do echo "$f: $([ "$(cat "$f")" = ref ] && cat ref.txt || true)"; done > map.txt'
+git fetch -q origin; git checkout -q -b mapsetup origin/main; echo ref > t_a.txt; echo none > t_z.txt; echo r1 > ref.txt; mapgen; echo map.txt >> scripts/generated-paths.txt; commit mapsetup; git push -q origin mapsetup:main; git checkout -q --detach origin/main
+branch mx; echo r2 > ref.txt; mapgen; commit mx; push mx
+branch my; echo ref > t_zz.txt; mapgen; commit my; push my
+printf '31 mx\n32 my\n' >> "$T/prs"
+run 31; [ "$rc" = 0 ] && [ "$(showf map.txt)" = "$(printf 't_a.txt: r2\nt_z.txt: \n')" ] || fail "mx did not land: $(cat "$T/out")"
+m1=$(main); GEN_CMD=true run 32; [ "$rc" = 13 ] && [ "$(jf result)" = tier1 ] && [ "$(main)" = "$m1" ] || fail "without the land-time regeneration the drifted map was not stopped: $(cat "$T/out")"
+run 32; [ "$rc" = 0 ] && [ "$(showf map.txt)" = "$(printf 't_a.txt: r2\nt_z.txt: \nt_zz.txt: r2')" ] || fail "my did not land with a regenerated map: $(cat "$T/out"); $(showf map.txt)"
+echo "land: two PRs that each regenerated a generated map land one after the other: the land-time regeneration makes the second clean, and without it Tier 1 stops it: ok"
 echo "land: two PRs rewriting the same baseline land one after the other with zero manual steps; a worsening baseline, a code conflict and a failing Tier 1 stop; a second lander waits on the mutex: ok"
 # main is red => stop. ONE definition of red for landing: the Tier 1 job of main's latest push run failed. A Tier 2 failure alone lands; it makes the watchdog freeze (marker lung-tier2-freeze
 # in the git common dir): then only a fix/revert PR lands, and the marker clears when it lands or when Tier 2 is green again. In progress does not block; an unreachable gh stops (fail closed).
