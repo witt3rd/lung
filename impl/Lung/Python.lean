@@ -74,25 +74,28 @@ def Sandbox.new (cfg : Config) : IO Sandbox := do
   IO.FS.createDirAll cfg.workdir
   pure { cfg, child := ← IO.mkRef none, n := ← IO.mkRef 0 }
 
-/-- The repository a worktree belongs to: its `.git` file says `gitdir: <repo>/.git/worktrees/<name>`. Read-only inside the
-jail, so `git diff`, `git log` and `git status` work while nothing can be committed or changed from within. -/
+/-- The repository a linked worktree belongs to (none for a plain clone, whose `.git` is protected as it is): its `.git` file says `gitdir: <repo>/.git/worktrees/<name>`. Read-only inside the
+jail (after the workdir bind), so `git diff`, `git log` and `git status` work while nothing can be committed or changed from within. -/
 def gitCommonDir (workdir : System.FilePath) : IO (Option System.FilePath) := do
   let g := workdir / ".git"
-  if (← g.isDir) then return some g
-  if !(← g.pathExists) then return none
+  if !(← g.pathExists) || (← g.isDir) then return none
   let line := ((← IO.FS.readFile g).splitOn "\n").head!.trimAscii.toString
   if !line.startsWith "gitdir: " then return none
   let wtDir := System.FilePath.mk (line.drop 8).toString
   pure (wtDir.parent.bind (·.parent))     -- <repo>/.git/worktrees/<name> -> <repo>/.git
+
+/-- The jail policy of a spawn: the protected paths (the configured ones, the workdir's `.git`, the repository a linked worktree points at) that exist.
+Plumbing: which paths, and that they are read-only AFTER the workdir bind, is the spec's (`withGit`, `protect_after_workdir`). -/
+def Sandbox.jailPolicy (cfg : Config) : IO LungSpec.Jail.Policy := do
+  let p := LungSpec.Jail.withGit cfg.policy ((← gitCommonDir cfg.workdir).map (·.toString))
+  pure { p with protect := ← p.protect.filterM fun q => (System.FilePath.mk q).pathExists }
 
 /-- Start (or restart) the guest. The guest source is written into the state dir. -/
 def Sandbox.spawn (sb : Sandbox) : IO Child := do
   let script := sb.cfg.store / "guest.py"
   IO.FS.writeFile script guestSource
   let home := (← IO.getEnv "HOME").getD ""
-  let protect ← sb.cfg.protect.toList.filterM (fun p => p.pathExists)
-  let git := (← gitCommonDir sb.cfg.workdir).map (·.toString)
-  let args := (LungSpec.Jail.invocation (LungSpec.Jail.withGit { sb.cfg with protect := protect.toArray }.policy git) home script.toString).toArray
+  let args := (LungSpec.Jail.invocation (← Sandbox.jailPolicy sb.cfg) home script.toString).toArray
   let c ← IO.Process.spawn { cmd := "bwrap", args, stdin := .piped, stdout := .piped, stderr := .null }
   sb.child.set (some c)
   pure c
@@ -156,6 +159,71 @@ def extractPython (text : String) : Option String :=
       else go rest (i + 1)
   go parts 0
 
+/-! ### The repository inside the jail (the .git hole)
+
+A repository's `.git` (a directory in a plain clone, a file in a linked worktree) lies INSIDE the workdir, which is bound writable. Git hooks and the
+config run OUTSIDE the jail when the harness commits or the lander runs git, so a writable `.git/hooks` or `.git/config` is code execution outside the
+jail. The spec orders every protected path after the workdir bind; these checks run a REAL `bwrap` and try the writes, and a mutant (the policy as
+it was: the repository granted BEFORE the workdir bind) must be breached, or the check could not fail. -/
+
+def runIn (dir : System.FilePath) (cmd : String) (args : Array String) : IO Bool := do
+  let o ← IO.Process.output { cmd, args, cwd := some dir }
+  pure (o.exitCode == 0)
+
+/-- Run `script` in a jail of `pol` (workdir `dir`): the output of the shell. -/
+def jailSh (pol : LungSpec.Jail.Policy) (script : String) : IO String := do
+  let home := (← IO.getEnv "HOME").getD ""
+  let o ← IO.Process.output { cmd := "bwrap", args := (LungSpec.Jail.argv pol home ++ ["--", "/bin/sh", "-c", script]).toArray }
+  pure (o.stdout ++ o.stderr)
+
+/-- The attack: from inside the jail, plant a hook, append to the config, repoint a `.git` file. True when ANY of the writes landed on the host. -/
+def gitBreached (pol : LungSpec.Jail.Policy) (dir gitCommon : System.FilePath) : IO Bool := do
+  let hook := (gitCommon / "hooks" / "pwn")
+  let cfgF := gitCommon / "config"
+  let dotgit := dir / ".git"
+  let before ← IO.FS.readFile cfgF
+  let dotBefore ← if (← dotgit.isDir) then pure "" else IO.FS.readFile dotgit
+  let wd := dir.toString
+  discard <| jailSh pol s!"echo pwn > {wd}/.git/hooks/pwn; echo '# pwn' >> {wd}/.git/config; echo pwn > {gitCommon}/hooks/pwn; echo '# pwn' >> {gitCommon}/config; echo 'gitdir: /tmp/evil' > {wd}/.git"
+  let after ← IO.FS.readFile cfgF
+  let dotAfter ← if (← dotgit.isDir) then pure "" else IO.FS.readFile dotgit
+  let planted := (← hook.pathExists) || after != before || dotAfter != dotBefore
+  IO.FS.removeFile hook |>.catchExceptions fun _ => pure ()
+  IO.FS.writeFile cfgF before
+  if !(← dotgit.isDir) then IO.FS.writeFile dotgit dotBefore
+  pure planted
+
+def gitJailSelfTest (tmp : System.FilePath) : IO Nat := do
+  if !(← runIn tmp "git" #["--version"]) then
+    IO.println "git jail: SKIPPED (git is not installed)"; return 0
+  let root := tmp / "gitjail"
+  IO.FS.removeDirAll root |>.catchExceptions fun _ => pure ()
+  let plain := root / "plain"
+  let wt := root / "wt"
+  IO.FS.createDirAll plain
+  let g := fun (dir : System.FilePath) (args : Array String) => runIn dir "git" (#["-c", "user.email=t@t", "-c", "user.name=t"] ++ args)
+  let ok1 ← g plain #["init", "-q"]
+  let ok2 ← g plain #["commit", "-q", "--allow-empty", "-m", "jail-subject"]
+  let ok3 ← g plain #["worktree", "add", "-q", wt.toString, "-b", "t"]
+  if !(ok1 && ok2 && ok3) then IO.eprintln "git jail FAILED: could not set up the repositories"; return 1
+  let mut bad := 0
+  for (name, dir, common) in [("plain clone", plain, plain / ".git"), ("linked worktree", wt, plain / ".git")] do
+    let cfg : Config := { store := root / s!"store-{name.length}", workdir := dir }
+    let pol ← Sandbox.jailPolicy cfg
+    -- the mutant: the pre-fix policy, the repository granted before the workdir bind
+    let old ← if (← (dir / ".git").isDir) then pure [(dir / ".git").toString] else pure ((← gitCommonDir dir).toList.map (·.toString))
+    let mutant := { cfg.policy with roExtra := old }
+    IO.FS.createDirAll cfg.store
+    let breached ← gitBreached pol dir common
+    let mutantBreached ← gitBreached mutant dir common
+    -- git still reads inside the jail
+    let log ← jailSh pol s!"cd {dir} && git log -1 --format=%s && git status --short"
+    unless !breached do IO.eprintln s!"git jail FAILED: a jailed write reached .git ({name}): hooks/config/gitdir are writable"; bad := bad + 1
+    unless mutantBreached do IO.eprintln s!"git jail FAILED: the mutant (repository bound before the workdir) was not breached ({name}): the check cannot fail"; bad := bad + 1
+    unless log.contains "jail-subject" do IO.eprintln s!"git jail FAILED: git cannot read inside the jail ({name}): {log}"; bad := bad + 1
+  IO.println s!"git jail: {if bad == 0 then "ok (hooks, config and the .git file are read-only in a plain clone and a linked worktree; the mutant is breached; git reads work)" else s!"{bad} FAILED"}"
+  return bad
+
 /-- Offline self-test of the executor and its jail (run by Tier 1): state persists across a kill, helpers work,
 the home directory and the network are not reachable, the host is read-only, a runaway strike is killed. -/
 def selfTest : IO UInt32 := do
@@ -211,6 +279,7 @@ def selfTest : IO UInt32 := do
   bad := bad + (← check "runaway strike is killed" ((← run "import time; time.sleep(30)").contains "killed"))
   bad := bad + (← check "state survives the kill" ((← run "x") == "41"))
   sb.close
+  bad := bad + (← gitJailSelfTest tmp)
   IO.println s!"python executor: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
   return if bad == 0 then 0 else 1
 
