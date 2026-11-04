@@ -43,7 +43,7 @@ case "$1 $2" in
 esac
 SH
 chmod +x "$T/gh"
-export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding (G2 classifier): n/a until G2 | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh"
+export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "ok   scripts/stub.sh (0 s)" && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding (G2 classifier): n/a until G2 | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh"
 commit() { git add -A; git commit -qm "$1"; }
 printf '10\n' > m1; printf '10\n' > m2; printf '10\n' > m3; printf 'm1 10\nm2 10\nm3 10\n' > base.txt; printf 'line1\nline2\nline3\n' > code.txt
 printf '# generated\nbase.txt\n' > scripts_generated.txt; mkdir -p scripts; mv scripts_generated.txt scripts/generated-paths.txt; printf 'handler_mass 9\nhandler_mass_target 5\n' > scripts/closure-baseline.txt
@@ -78,6 +78,8 @@ run 1; [ "$rc" = 0 ] && grep -q "merged" "$T/out" && grep -q "protected set" "$T
 [ "$(jf pr)" = 1 ] && [ "$(jf result)" = landed ] && [ "$(jf sha)" = "$(main)" ] && [ "$(jf handler_mass)" = 9 ] && [ "$(jf specified_share)" = 25.28 ] && [[ "$(jf tier1_seconds)" =~ ^[0-9]+$ ]] || fail "a: the last line is not the landing JSON: $(tail -1 "$T/out")"
 grep -q "spec 4 | .* | total 14 | .*specified share 25.28% (floor 25.00%) trust ledger: 23 entries merged" "$T/out" || fail "a: the summary line lacks the specified share Tier 1 printed: $(cat "$T/out")"
 [ "$(showf base.txt)" = "$(printf 'm1 8\nm2 10\nm3 10')" ] || fail "a: baseline wrong: $(showf base.txt)"
+# the squash commit names the certificate the lander issued after its own Tier 1: Base-Certificate: <sha256 of the file under .git/certificates>
+bc=$(grep -o 'Base-Certificate: [0-9a-f]\{64\}' "$T/gh.calls" | sed -n 1p | cut -d' ' -f2 || true); [ -n "$bc" ] && sha256sum .git/certificates/*.json | grep "^$bc " >/dev/null || fail "a: no Base-Certificate trailer naming a certificate on disk: $(cat "$T/gh.calls")"
 # b rewrites the same lines: lands next with zero manual steps, the baseline is main's improved by b's measure
 run b; [ "$rc" = 0 ] && grep -q "took main's and regenerating" "$T/out" || fail "b (same baseline) did not land by itself: $(cat "$T/out")"
 [ "$(showf base.txt)" = "$(printf 'm1 8\nm2 7\nm3 10')" ] && [ "$(showf m1)" = 8 ] && [ "$(showf m2)" = 7 ] || fail "b: baseline not the merge of both: $(showf base.txt)"
@@ -179,3 +181,29 @@ touch "$T/release"; wait $p19 || fail "the holder did not land: $(cat "$T/o19")"
 export TIER1_CMD='test ! -e BAD && echo "trust ledger: 23 entries (stub)"'; LAND_NONINTERACTIVE=1 run 20; [ "$rc" = 0 ] && [ "$(showf t.txt)" = t ] || fail "the lander that was busy did not land on the next call: $(cat "$T/out")"
 run 99; [ "$rc" = 2 ] && [ "$(jf result)" = error ] || fail "an unknown PR was not exit 2 with a JSON last line ($rc): $(cat "$T/out")"
 echo "land: the engine contract: exit 0 landed, 10 blocked-red, 11 conflict, 12 gate-diff, 13 tier1, 14 held, 15 busy (LAND_NONINTERACTIVE gives up on the mutex), 2 bad input; the last line is JSON (pr, sha, tier1_seconds, handler_mass, specified_share, result): ok"
+
+# --- base certificates and the delta evaluator (scripts/certify.py): a PR whose head carries a certificate lands WITHOUT Tier 1 when main has not moved, or moved only
+# in Lean modules on no import path of the submission's; the stand-in Tier 1 now FAILS (and records that it ran), so landing without it proves it did not run.
+certify=$(cd "$(dirname "$land")" && pwd)/certify.py; printf 'ok   scripts/stub.sh (0 s)\n' > "$T/suitelog"
+export TIER1_CMD="touch $T/t1ran; exit 9"
+cert() { git fetch -q origin; python3 "$certify" emit --log "$T/suitelog" --seconds 1 --id "$1" >/dev/null 2>&1; }   # on the checked-out branch
+mvmain() { git fetch -q origin; git checkout -q -b mv2 origin/main; "$@"; commit mv2; git push -q origin mv2:main; git checkout -q --detach origin/main; git branch -q -D mv2; git fetch -q origin; }
+mkdir -p impl/Lung; git checkout -q --detach origin/main
+mvmain sh -c 'printf "p1\np2\np3\n" > impl/Lung/P.lean; printf "import Lung.R\n" > impl/Lung/Q.lean; echo r > impl/Lung/R.lean; echo s > impl/Lung/S.lean'
+certbranch() { branch "$1"; sh -c "$2"; commit "$1"; cert "$3"; push "$1"; }
+certbranch h 'echo 1 > impl/Lung/H.lean' pr31
+certbranch i 'echo 1 > impl/Lung/I.lean' pr32; hi=$(git rev-parse refs/remotes/origin/i); fi=.git/certificates/$hi.json; jq '.diff_hash=("0"*64)' "$fi" > "$T/t" && mv "$T/t" "$fi"
+certbranch j 'echo 1 > impl/Lung/J.lean' pr33; hj=$(git rev-parse refs/remotes/origin/j); fj=.git/certificates/$hj.json; jq --arg b "$(git rev-parse refs/remotes/origin/g)" '.base_sha=$b' "$fj" > "$T/t" && mv "$T/t" "$fj"
+printf "31 h\n32 i\n33 j\n34 k\n35 l\n36 m\n" >> "$T/prs"
+m0=$(main); run 32; [ "$rc" = 1 ] && grep -q "tampered" "$T/out" && [ "$(main)" = "$m0" ] && [ ! -e "$T/t1ran" ] || fail "a tampered certificate (diff_hash) was not refused: $(cat "$T/out")"
+run 33; [ "$rc" = 1 ] && grep -q "another base" "$T/out" && [ "$(main)" = "$m0" ] && [ ! -e "$T/t1ran" ] || fail "a certificate for another base was not refused: $(cat "$T/out")"
+# 8: main has not moved since the base: lands, Tier 1 never ran, the trailer names the certificate
+run 31; [ "$rc" = 0 ] && grep -q "delta empty: certificate valid" "$T/out" && grep -q "merged" "$T/out" && [ ! -e "$T/t1ran" ] && [ "$(showf impl/Lung/H.lean)" = 1 ] || fail "an empty delta did not land without Tier 1: $(cat "$T/out")"
+h8=$(sha256sum .git/certificates/$(git rev-parse refs/remotes/origin/h).json | cut -d' ' -f1); grep -q "pr merge.*Base-Certificate: $h8" "$T/gh.calls" || fail "the squash commit lacks Base-Certificate: $h8"
+# k edits P.lean, l edits Q.lean (imports R), m edits S.lean (alone); then main moves: P.lean (other lines) and R.lean
+certbranch k 'sed -i 3s/p3/k3/ impl/Lung/P.lean' pr34; certbranch l 'echo l >> impl/Lung/Q.lean' pr35; certbranch m 'echo m >> impl/Lung/S.lean' pr36
+mvmain sh -c 'sed -i 1s/p1/mv1/ impl/Lung/P.lean; echo r2 >> impl/Lung/R.lean'; m1=$(main)
+run 34; [ "$rc" = 1 ] && grep -q "overlap" "$T/out" && grep -q "Tier 1 fails" "$T/out" && [ -e "$T/t1ran" ] && [ "$(main)" = "$m1" ] || fail "a stale certificate whose delta overlaps (same file) was fast-forwarded: $(cat "$T/out")"
+rm -f "$T/t1ran"; run 35; [ "$rc" = 1 ] && grep -q "overlap" "$T/out" && [ -e "$T/t1ran" ] && [ "$(main)" = "$m1" ] || fail "a stale certificate whose delta overlaps (import path) was fast-forwarded: $(cat "$T/out")"
+rm -f "$T/t1ran"; run 36; [ "$rc" = 0 ] && grep -q "delta empty: certificate valid" "$T/out" && [ ! -e "$T/t1ran" ] && [ "$(showf impl/Lung/S.lean)" = "$(printf 's\nm')" ] || fail "a stale certificate with a disjoint delta did not land without Tier 1: $(cat "$T/out")"
+echo "land: a certified PR lands without Tier 1 when the delta is empty or disjoint (the trailer names the certificate); a tampered certificate, another base and an overlapping delta (same file, import path) are refused or run the full Tier 1"
