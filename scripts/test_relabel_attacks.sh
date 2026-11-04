@@ -35,9 +35,9 @@ run miss "$suite" --tree "$T/miss" --only 02-handler-list
 mk_tree "$T/unwired"; sed -i '/relabel-attacks/d' "$T/unwired/scripts/land"; git -C "$T/unwired" commit -qam "land without the suite"
 for p in "$p1" "$p3" "$p4" "$p5" "$p6"; do wait "$p" || true; done
 rcof() { cat "$T/$1.rc"; }
-[ "$(rcof real)" = 0 ] && tail -1 "$T/real.out" | grep -q '^PASS relabel-attacks: ' && ! grep -qE '^(PASSED|BROKEN|MISSING)' "$T/real.out" || { cat "$T/real.out" >&2; fail "an attack passes this tree's own gates (or its control is broken)"; }
+[ "$(rcof real)" = 0 ] && [[ "$(tail -1 "$T/real.out")" == "PASS relabel-attacks: "* ]] && ! grep -qE '^(PASSED|BROKEN|MISSING)' "$T/real.out" || { cat "$T/real.out" >&2; fail "an attack passes this tree's own gates (or its control is broken)"; }
 for r in sabnl sabl4 sabl5; do
-  [ "$(rcof $r)" = 1 ] && tail -1 "$T/$r.out" | grep -q '^FAIL relabel-attacks' && ! grep -q '^REFUSED' "$T/$r.out" && grep -q '^PASSED' "$T/$r.out" || { cat "$T/$r.out" >&2; fail "$r: with its gates broken the suite still passes: it cannot fail"; }
+  [ "$(rcof $r)" = 1 ] && [[ "$(tail -1 "$T/$r.out")" == "FAIL relabel-attacks"* ]] && ! grep -q '^REFUSED' "$T/$r.out" && grep -q '^PASSED' "$T/$r.out" || { cat "$T/$r.out" >&2; fail "$r: with its gates broken the suite still passes: it cannot fail"; }
 done
 [ "$(rcof old)" = 1 ] && grep -q '^PASSED  04-hidden-names' "$T/old.out" || { cat "$T/old.out" >&2; fail "the closure gate that hides underscore-named definitions was not caught by the hidden-names attack"; }
 [ "$(rcof ctl)" = 1 ] && grep -q '^BROKEN  01-refined-list: the gate fails on the unattacked tree' "$T/ctl.out" || { cat "$T/ctl.out" >&2; fail "a gate that fails on the unattacked tree counted as refusing an attack (a vacuous refusal)"; }
