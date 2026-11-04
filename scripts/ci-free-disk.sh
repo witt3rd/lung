@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
-# Free GitHub-runner disk before a job: remove preinstalled toolchains lung never uses, prune docker. Prints df before and after (the freed space is measured, CI only).
-# A no-op off the runner (refuses unless GITHUB_ACTIONS=true, so it never deletes anything on a dev box).
+# Disk hygiene before a job. Prints df before and after (CI only; a no-op off CI: refuses unless GITHUB_ACTIONS=true).
+#   self-hosted runner (default): NEVER touches system toolchains: cleans this workspace's untracked files except .lake, prunes the .lake build cache when it is over LAKE_CAP_MB (default 8192),
+#     and fails (exit 1) when the disk is over DISK_MAX_PCT percent used (default 90).
+#   hosted fallback (FALLBACK_HOSTED=true, the manual dispatch input): the old deletion of preinstalled toolchains lung never uses, and a docker prune.
 set -uo pipefail
 export LC_ALL=C
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "ci-free-disk: not on a GitHub runner; nothing done"; exit 0; }
-echo "ci-free-disk: before: $(df -Ph / | awk 'NR==2{print $3" used, "$4" free"}')"
-sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/.ghcup 2>/dev/null
-sudo docker system prune -af >/dev/null 2>&1 || true
-echo "ci-free-disk: after: $(df -Ph / | awk 'NR==2{print $3" used, "$4" free"}')"
+show() { echo "ci-free-disk: $1: $(df -Ph "$PWD" | awk 'NR==2{print $3" used, "$4" free, "$5" used"}')"; }
+show before
+if [ "${FALLBACK_HOSTED:-}" = true ]; then
+  sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/.ghcup 2>/dev/null
+  sudo docker system prune -af >/dev/null 2>&1 || true
+else
+  git clean -ffdxq -e .lake 2>/dev/null || true
+  if [ -d .lake ]; then
+    mb=$(du -sm .lake 2>/dev/null | cut -f1)
+    if [ "${mb:-0}" -gt "${LAKE_CAP_MB:-8192}" ]; then echo "ci-free-disk: .lake is ${mb} MB (cap ${LAKE_CAP_MB:-8192}): pruning .lake/build"; rm -rf .lake/build; fi
+  fi
+fi
+show after
+used=$(df --output=pcent "$PWD" | tail -1 | tr -dc 0-9)
+[ "${used:-0}" -lt "${DISK_MAX_PCT:-90}" ] || { echo "ci-free-disk: disk ${used}% used (threshold ${DISK_MAX_PCT:-90})" >&2; exit 1; }
