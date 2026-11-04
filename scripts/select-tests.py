@@ -16,7 +16,7 @@ def git(*a, root):
 
 class Tree:
     def __init__(self, root):
-        self.root = root
+        self.root = root; self.memo = {}
         self.files = {f for f in git("ls-files", "-co", "--exclude-standard", root=root).split("\n") if f and os.path.isfile(os.path.join(root, f))}
         self.dirs = {"/".join(f.split("/")[:i]) for f in self.files for i in range(1, f.count("/") + 1)}
         self.exes = dict(re.findall(r"lean_exe\s+«?([\w-]+)»?\s+where\s+root\s*:=\s*`([\w.]+)", self.read("lakefile.lean")))
@@ -46,7 +46,8 @@ def code(l):  # a line without its trailing comment (a # outside quotes after wh
 
 def scan(tree, f):
     """What f's own code names: a repo path (file; 'dir/' when named with a slash), 'bin:EXE' (an exe and its import closure) or 'lean:*' (any Lean/substrate change).
-    Over-approximate on purpose: a word that merely looks like a path counts."""
+    Over-approximate on purpose: a word that merely looks like a path counts. Memoized per tree (a tree does not change during a run)."""
+    if f in tree.memo: return tree.memo[f]
     text = "\n".join(code(l) for l in tree.read(f).split("\n")); out = {"bin:" + n for n in tree.exes if n in text}
     if re.search(r"\.lake/build/bin/(?![\w-]+)", text): out |= {"bin:" + n for n in tree.exes}   # an exe named dynamically: any of them
     if re.search(r"(?<![\w./-])lake (?:env|build|exe)|lean --run|\.olean|\.lake/(?!build/bin/)", text): out.add("lean:*")   # builds or loads our modules itself
@@ -55,7 +56,7 @@ def scan(tree, f):
         for c in (t0, "scripts/" + t0, *(t0[i + 1:] for i, ch in enumerate(t0) if ch == "/" and i + 1 < len(t0))):
             if c in tree.files: out.add(c); break
             if "/" in c.rstrip("/") and c.rstrip("/") in tree.dirs: out.add(c.rstrip("/") + "/"); break
-    return out - {f}
+    tree.memo[f] = out = frozenset(out - {f}); return out
 
 def expand(tree, deps):
     """deps plus what the scripts among them run (transitively; data files and the gate runners are leaves)."""

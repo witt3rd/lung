@@ -7,6 +7,7 @@
 #  a red or frozen main blocks everything but a fix(ci): commit; land-time commit checks stop a bad subject, no Task-ID, "Agent-Run: none recorded", >150 production lines without Diff-Budget.
 export LC_ALL=C
 set -euo pipefail
+unset LUNG_SELECT LUNG_SELECT_BASE   # land-direct runs Tier 1 with LUNG_SELECT=1: a test of what the landers pass on must not inherit the caller's value
 cd "$(dirname "$0")/.."
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 land=$(pwd)/scripts/land-direct

@@ -8,6 +8,7 @@
 # combination, a protected-set PR whose gate diff worsens, a protected file no gate judges without an owner approval on that head, a failing relabel-attack suite, a failing/transient engine.
 set -euo pipefail
 export LC_ALL=C
+unset LUNG_SELECT LUNG_SELECT_BASE   # land-direct runs Tier 1 with LUNG_SELECT=1: a test of what the landers pass on must not inherit the caller's value
 cd "$(dirname "$0")/.."
 root=$(pwd); al=$root/scripts/action-lander
 . scripts/git-hermetic.sh   # no ambient identity/config/default branch/hooksPath: the CI runner has none of the developer's
