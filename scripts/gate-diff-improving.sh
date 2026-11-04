@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Is the gate-file diff of a change purely IMPROVING?  The owner's rule: a PR that touches the gate-defining set may be landed by the caretaker only if
+# its gate-file diff is purely improving; otherwise it waits for the owner.
+#   scripts/gate-diff-improving.sh <base-ref> <head-ref>      (run in the repo; the diff is taken from the merge base, like protected-set.sh)
+# One line per changed gate-defining file ("PASS|FAIL file: why", FAIL names the exact offending lines), then a final PASS/FAIL. Exit 0 = PASS, 1 = FAIL, 2 = cannot decide.
+#   NUMERIC BASELINES: every key moves only in its improving direction (table RULES below; an unknown key or field FAILS; a recorded target may not rise or be removed;
+#                      a baseline that appears or disappears FAILS).
+#   scripts/tier1.sh:  may only GAIN lines: a removed or changed line FAILS, so does an added line that weakens (|| true, exit 0, set +e, if false, ...) or that joins
+#                      onto an existing line (a trailing backslash / && / || / |, or an added line that continues the one above).
+#   Generated files (docs/proof-ledger.md and the other entries of scripts/generated-paths.txt not handled above): accepted only when the ledger baseline moved improving, or
+#                      (counts unchanged) when its render source spec/LungSpec/Ledger.lean changed (spec/ is owner-gated by protected-set.sh).
+#   LISTS and GATE SOURCE: FAIL on ANY change (add, edit, delete): owner only.
+# Files outside this set are not judged here (scripts/protected-set.sh judges the wider protected set). Self-test: scripts/test_gate_diff_improving.sh.
+set -euo pipefail
+base=${1:?usage: gate-diff-improving.sh <base-ref> <head-ref>}; head=${2:?usage: gate-diff-improving.sh <base-ref> <head-ref>}
+mb=$(git merge-base "$base" "$head") || { echo "gate-diff-improving: no merge base for $base $head" >&2; exit 2; }
+exec python3 - "$mb" "$head" <<'PY'
+import re, subprocess, sys
+mb, head = sys.argv[1:3]
+def git(*a, check=True):
+    r = subprocess.run(["git", *a], capture_output=True, text=True)
+    if check and r.returncode: sys.exit(f"gate-diff-improving: git {' '.join(a)}: {r.stderr.strip()}") or 2
+    return r.stdout if r.returncode == 0 else None
+changed = set(git("diff", "--name-only", "--no-renames", mb, head).split("\n")) - {""}
+def show(ref, p): return git("show", f"{ref}:{p}", check=False)
+
+# RULES: baseline file -> [(key regex, {field: rule}, removable)].  Fields are `name=int` or positional (f0, f1, ...). Rules: down (may only fall), up (may only
+# rise), free (not a ratchet), ratio (specified_share S T: the fraction S/T may only rise, compared exactly).  A key absent on one side counts as 0 on it
+# (a new unverified module or a new allocation is a raise); a key that is not `removable` may not disappear (a target, or coverage of a function/module).
+D = lambda *n: {k: "down" for k in n}
+RULES = {
+ "scripts/closure-baseline.txt": [(r"Lung\.\S+", {"f0": "down"}, True), (r"mass|handler_mass|handler_mass_target", {"f0": "down"}, False),
+                                  (r"specified_share", {"f0": "ratio", "f1": "ratio"}, False)],
+ "scripts/cgate-baseline.txt":   [(r"alloc_target", {"f0": "down"}, False),
+                                  (r"LungSpec/\S+", {"funcs": "free", "reuse": "free", **D("alloc", "apply", "panic", "rc")}, False)],
+ "scripts/fbip-baseline.txt":    [(r"lp_\S+", {"fresh": "down", "reuse": "up", "wasted": "down"}, False)],
+ "scripts/ledger-baseline.txt":  [(r"proved", {"f0": "up"}, False), (r"open", {"f0": "down"}, False), (r"total", {"f0": "up"}, False)],
+ "scripts/footprint-baseline.txt": [(r"\S+", {"*": "down"}, False)],   # format not fixed yet: any number may only fall, no key may go
+}
+LISTS = ["scripts/closure-handlers.txt", "scripts/closure-refined.txt", "scripts/protected-paths.txt", "scripts/closure-deciding-debt.txt", "scripts/generated-paths.txt",
+         "scripts/protected-set.sh", "scripts/symbols.deny", "scripts/ledger-bridges.txt"]
+SOURCE = ["scripts/ClosureGate.lean", "scripts/LedgerGate.lean", "scripts/cgate.py", "scripts/fbip.py", "scripts/AxiomGate.lean", "scripts/land", "scripts/regen-baselines.sh",
+          "scripts/tier2.sh", "scripts/fgate.sh", "scripts/gate-diff-improving.sh", "scripts/trust-ledger-check.sh", "scripts/trust_ledger.py"]
+out, bad = [], 0
+def say(ok, f, why):
+    global bad; bad += (not ok); out.append(f"{'PASS' if ok else 'FAIL'} {f}: {why}")
+
+def parse(text):
+    d = {}
+    for l in (text or "").splitlines():
+        if l.startswith("#") or not l.strip(): continue
+        k, *f = l.split(); v = {}
+        for i, x in enumerate(f):
+            n, _, val = x.partition("=") if "=" in x else (f"f{i}", "", x)
+            try: v[n] = int(val)
+            except ValueError: v[n] = val
+        d[k] = (l, v)
+    return d
+
+def baseline(p):
+    o, n = show(mb, p), show(head, p)
+    if o is None or n is None: return say(False, p, "the baseline " + ("appears" if o is None else "disappears") + " (owner only)")
+    old, new, why = parse(o), parse(n), []
+    for k in sorted(set(old) | set(new)):
+        line = (new.get(k) or old[k])[0]
+        rule = next(((fl, rm) for rx, fl, rm in RULES[p] if re.fullmatch(rx, k)), None)
+        if rule is None: why.append(f"unknown key '{k}': +{line}"); continue
+        fl, removable = rule
+        if k not in new and not removable: why.append(f"key '{k}' removed: -{old[k][0]}"); continue
+        ov, nv = (old.get(k) or ("", {}))[1], (new.get(k) or ("", {}))[1]
+        if ov == nv: continue
+        if "*" in fl: fl = {f: "down" for f in set(ov) | set(nv)}
+        for f in sorted(set(ov) | set(nv)):
+            if f not in fl: why.append(f"unknown field '{f}' of '{k}': +{line}"); continue
+            a, b = ov.get(f, 0), nv.get(f, 0)
+            if not isinstance(a, int) or not isinstance(b, int): why.append(f"non-numeric field '{f}' of '{k}': +{line}"); continue
+            r = fl[f]
+            if r == "ratio":
+                if f == "f0":  # judged once, on the pair
+                    (s0, t0), (s1, t1) = (ov.get("f0", 0), ov.get("f1", 1)), (nv.get("f0", 0), nv.get("f1", 1))
+                    if s1 * t0 < s0 * t1: why.append(f"'{k}' fell {s0}/{t0} -> {s1}/{t1}: -{old[k][0]} +{line}")
+            elif (r == "down" and b > a) or (r == "up" and b < a):
+                why.append(f"'{k}' {f} moved the wrong way {a} -> {b} (may only {'fall' if r == 'down' else 'rise'}): " + (f"-{old[k][0]} " if k in old else "") + (f"+{line}" if k in new else ""))
+    say(not why, p, "improving only" if not why else "; ".join(why))
+    return not why
+
+WEAK = re.compile(r"\|\|\s*(true|:|echo|printf|continue|break|return|exit\s+0)\b|\|\|\s*:|set\s+\+e|\bexit(\s+0)?\s*($|;|&)|\breturn\s+0\b|\bif\s+(false|true)\b|\bwhile\s+false\b")
+def tier1(p):
+    d = git("diff", "-U0", "--no-renames", mb, head, "--", p); why = []; hl = (show(head, p) or "").splitlines()
+    lines = d.splitlines(); i = 0
+    while i < len(lines):
+        m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", lines[i])
+        if not m: i += 1; continue
+        start = int(m.group(1)); i += 1; added = []
+        while i < len(lines) and not lines[i].startswith("@@"):
+            l = lines[i]
+            if l.startswith("-"): why.append(f"removed/changed: {l}")
+            elif l.startswith("+"): added.append(l[1:])
+            i += 1
+        for a in added:
+            if WEAK.search(re.sub(r"\s#.*$", "", a)): why.append(f"weakening: +{a}")
+        if added:
+            prev = hl[start - 2] if start >= 2 else ""
+            cont = re.compile(r"(\\|&&|\|\||\|)\s*$")
+            if cont.search(prev) and not prev.lstrip().startswith("#"): why.append(f"joins onto the line above ({prev.strip()[-40:]!r}): +{added[0]}")
+            if cont.search(added[-1]) or re.match(r"\s*(&&|\|\||\|)", added[0]): why.append(f"joins onto an existing line: +{added[-1] if cont.search(added[-1]) else added[0]}")
+    say(not why, p, "only added lines" if not why else "; ".join(why))
+
+ledger_ok = None
+for p in sorted(changed):
+    if p in RULES:
+        ok = baseline(p)
+        if p == "scripts/ledger-baseline.txt": ledger_ok = ok
+    elif p == "scripts/tier1.sh": tier1(p)
+    elif p in LISTS or p in SOURCE: say(False, p, "a list/gate source: any change waits for the owner")
+gen = {"docs/proof-ledger.md"} | {l.split("#")[0].strip() for l in (show(mb, "scripts/generated-paths.txt") or "").splitlines()}
+for p in sorted(changed & gen - set(RULES) - set(LISTS) - set(SOURCE) - {"scripts/tier1.sh"}):
+    if p == "scripts/generated-paths.txt": continue
+    ok = ledger_ok is True or (ledger_ok is None and "spec/LungSpec/Ledger.lean" in changed)
+    say(ok, p, ("generated: the ledger baseline moved improving" if ledger_ok else "generated: re-rendered from the changed spec/LungSpec/Ledger.lean, counts unchanged") if ok else "generated file changed but neither the ledger baseline moved improving nor its source spec/LungSpec/Ledger.lean changed (hand edit?)")
+if not out: out.append("PASS (no gate-defining file changed)")
+print("\n".join(out)); print("FAIL" if bad else "PASS"); sys.exit(1 if bad else 0)
+PY

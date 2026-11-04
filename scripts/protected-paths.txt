@@ -41,6 +41,8 @@ scripts/tier2-revert.sh
 scripts/test_tier2_revert.sh
 scripts/land
 scripts/regen-baselines.sh
+scripts/gate-diff-improving.sh
+scripts/test_gate_diff_improving.sh
 scripts/generated-paths.txt
 scripts/test_land.sh
 scripts/run-tests-parallel.sh
