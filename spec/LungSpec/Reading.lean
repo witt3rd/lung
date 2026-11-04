@@ -147,14 +147,6 @@ theorem find_modify (s : State) (id : Nat) (f : Slot → Slot) (hf : ∀ x, (f x
   have hi : sl.id = id := by simpa using this
   simp [hi]
 
-/-- A validator's pass makes the active task of that id done (when the author is not that validator). -/
-theorem validated_done (sl : Slot) (ha : sl.task.stage = .active) (hv : sl.task.author ≠ some (validatorOf sl.id)) :
-    (Slot.validated sl).task.stage = .done := by
-  have : sl.task.step (.complete (validatorOf sl.id) .validator true) = some { sl.task with stage := .done } := by
-    simp [Task.step, ha]
-    intro h; exact hv h.symm
-  simp [Slot.validated, this]
-
 /-- **A task is done exactly when the validator's output passes.** End to end, through the machine's own step: a validator ends, its output is read
 (`read`), and `memberDone` moves the task. For an active task whose author is not that validator, the task is `done` afterwards iff the last verdict
 line of the output says PASS. (The spec already proved that only a validator's pass makes a task done, `memberDone_done`; this closes the other end:
