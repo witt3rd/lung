@@ -1,0 +1,8 @@
+# Files every PR may rewrite because a gate measures them (baselines) or renders them (docs). One path per line, "#" starts a comment.
+# scripts/land: when rebasing a PR onto main conflicts ONLY in these files, it takes main's version and regenerates them with
+# scripts/regen-baselines.sh (each gate's own --write: improvements only). A conflict in any other file stops the landing.
+scripts/closure-baseline.txt
+scripts/cgate-baseline.txt
+scripts/fbip-baseline.txt
+scripts/ledger-baseline.txt
+docs/proof-ledger.md

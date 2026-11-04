@@ -22,6 +22,11 @@ scripts/wt remove                   # abandon one (never destructive without con
 | `pre-merge` | `scripts/tier1.sh` | nothing reaches main without Tier 1; a failure aborts the merge |
 | `post-merge` | `scripts/tier2.sh` (background, on main) | the slow independent re-check; a failure on main means revert (`scripts/tier2-revert.sh <sha>` runs tier2 on that commit in a scratch worktree and, only if it fails, pushes `revert/tier2-<sha>` and opens a revert PR; `--dry-run` stops before the push; a failure also halts merging by pushing the ref `halt/tier2`: whatever merges must first pass `scripts/tier2-revert.sh --halted` (exit 1 = halted), and a person clears it with `--clear` once main is green; runs are serial (lock) and a later commit is not judged while halted; it is not wired to run by itself), then fix in a worktree |
 
+## Landing a PR: `scripts/land <pr-number|branch>`
+The single landing step (trunk-based development: PRs do not wait). Under a mutex (one lander at a time; a second waits): print the protected-set result (touching it is allowed when every gate passes), fetch, rebase the PR branch onto `origin/main` in a scratch worktree (`<git-dir>/lung-land/wt`, warm `.lake`).
+A rebase conflict only in `scripts/generated-paths.txt` (the committed baselines and `docs/proof-ledger.md`, which every PR rewrites) takes main's version and regenerates it with the gates' own `--write` (`scripts/regen-baselines.sh`: improvements only; a gate that is worse than main's baseline stops the landing, because a worsening is a re-base with a recorded target made by the PR's author). Any other conflict stops and names the files.
+Then `scripts/tier1.sh` (the script CI runs), `git push --force-with-lease`, `gh pr merge --squash --match-head-commit`, and one line: PR, sha, Tier 1 seconds, handler mass vs target, merged. Tier 2 is not a gate for the next merge. `scripts/test_land.sh` is its self-test.
+
 ## Why this discipline
 - **Isolation**: parallel agents cannot step on each other's files, builds or half-edited proofs.
 - **The gate is the merge**: Tier 1 is a `pre-merge` hook, so it cannot be skipped by forgetting.
@@ -40,7 +45,7 @@ for review; with it, `scripts/wt merge` runs Tier 1 again as the `pre-merge` hoo
 ## Rules
 1. Never commit on `main` in the primary clone, and never check a feature branch out there.
 2. One worktree per task; branch names `agent/<task>` (agents) or `feat/<topic>` (people).
-3. Land only with `scripts/wt merge` (not `git merge`/`git push origin main`).
+3. Land only with `scripts/wt merge`, or `scripts/land` for a PR (not `git merge`/`git push origin main`).
 4. A merge that touches `spec/` or `CODEOWNERS` goes through review (a PR), not `wt merge`, even with Tier 1 green. More generally, any change that touches the protected set (`scripts/protected-paths.txt`: the spec, substrate, gates and their baselines, hooks, workflows, `AGENTS.md`) waits for the owner; `scripts/protected-set.sh <base> <head>` lists what a change touches (exit 1 if any) and is how an auto-merger must decide.
 
 Each worktree is removed by `wt merge` after landing, or by `scripts/wt remove` when abandoned.

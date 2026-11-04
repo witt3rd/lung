@@ -157,6 +157,8 @@ scripts/test_journal_sig.sh
 scripts/test_protected_set.sh
 # 16. scripts/tier2-revert.sh: opens a revert PR only when tier2 fails; dry run, re-run, conflict and off-main sha handled (local bare remote, gh shim).
 scripts/test_tier2_revert.sh
+# 16b. scripts/land: two PRs that rewrite the same baseline land one after the other with no manual step; a worsening baseline, a code conflict and a failing Tier 1 stop; a second lander waits (local bare remote, gh shim).
+scripts/test_land.sh
 # 17. scripts/deliver-pr: pushes the branch and opens one PR only with LUNG_PR_WRITE=1; off prints the command (local bare remote, gh shim).
 scripts/test_deliver_pr.sh
 # 18. scripts/validate_gate: a PASS needs protected-set clean, Tier 1 green on a clean checkout of the sha and the judge's PASS; each fails closed (scratch repo, stub tier1 and judge, offline).
