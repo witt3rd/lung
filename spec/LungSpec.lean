@@ -49,6 +49,7 @@ import LungSpec.Refusal
 import LungSpec.Ring
 import LungSpec.RoleGuard
 import LungSpec.Roles
+import LungSpec.Say
 import LungSpec.Schedule
 import LungSpec.Settle
 import LungSpec.Speculation
