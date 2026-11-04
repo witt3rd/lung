@@ -15,8 +15,8 @@ files=$(git diff --name-only "$remote/$base...$branch" 2>/dev/null || git diff -
 cnum=$(python3 "$here/cgate.py" 2>/dev/null | grep '^generated C' || true)
 hmass=$(grep '^handler_mass ' "$here/closure-baseline.txt" 2>/dev/null || true)
 # the specified share (scripts/ClosureGate.lean): measured now when the toolchain is there, else the recorded floor
-sshare=$( (cd "$here/.." && timeout 120 mise exec -- lake env lean --run scripts/ClosureGate.lean 2>/dev/null) | awk '/^closure gate: specified share [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' || true)
-[ -n "$sshare" ] || sshare=$(awk '$1=="specified_share" && $3>0 {printf "specified share (floor %.2f%%)", 100*$2/$3}' "$here/closure-baseline.txt" 2>/dev/null || true)
+sshare=$( (cd "$here/.." && timeout 120 mise exec -- lake env lean --run scripts/ClosureGate.lean 2>/dev/null) | awk '/^closure gate: spec [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' || true)
+[ -n "$sshare" ] || sshare=$(awk '$1=="specified_share" && $3>0 {printf "spec %d | total %d | specified share (floor %.2f%%)", $2, $3, 100*$2/$3}' "$here/closure-baseline.txt" 2>/dev/null || true)
 body="Task-ID: $task
 Agent-Run: ${DELIVER_JOURNAL:-none recorded}
 Verdict: ${DELIVER_VERDICT:-none recorded} (head $sha)

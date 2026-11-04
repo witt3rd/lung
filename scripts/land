@@ -57,5 +57,5 @@ sha=$(g rev-parse HEAD)
 if [ "$sha" != "$tip0" ]; then g push -q --force-with-lease="refs/heads/$branch:$tip0" "$remote" "HEAD:refs/heads/$branch" || die "push of $branch failed (the branch moved under the lander?)"; fi
 (cd "$wt" && "$gh" pr merge "$pr" --squash --match-head-commit "$sha") >"$common/land.merge.log" 2>&1 || { cat "$common/land.merge.log" >&2; die "PR $pr: the merge was refused"; }
 cb=$wt/scripts/closure-baseline.txt; hm=$(awk '$1=="handler_mass"{print $2}' "$cb" 2>/dev/null || true); tg=$(awk '$1=="handler_mass_target"{print $2}' "$cb" 2>/dev/null || true)
-ss=$(awk '/^closure gate: specified share [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' "$common/land.tier1.log")   # printed by Tier 1's closure gate on every run
+ss=$(awk '/^closure gate: spec [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' "$common/land.tier1.log")   # printed by Tier 1's closure gate on every run
 echo "land: PR $pr sha ${sha:0:12} tier1 ${t1}s handler mass ${hm:-?} vs target ${tg:-?} ${ss:-specified share ? (floor ?)} merged"

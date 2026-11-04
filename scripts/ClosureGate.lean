@@ -17,6 +17,13 @@ Every run also prints `handler mass measured N`, and, when the baseline sits abo
 a stale (too high) baseline is slack a later PR could spend, so it is a notice (never a failure: a PR that lowers the mass is not wrong,
 only the refresh is owed). Self-tests in `scripts/tier1.sh` build their synthetic baselines from the measured mass, never from the committed one.
 `--write` re-bases (it keeps the recorded target, or takes `--target N`; it refuses to write a baseline with no target).
+DEFINITIONS (single source: this gate; other scripts and digests quote its printed line, they never recompute):
+  executed mass = the sum, over every definition reachable from the entry point `Lung.CoreMain` (aux/theorems/constructors excluded), of the expression nodes
+    (`sizeWithoutSharing` of its value), for every class of ours: spec + refined + handler + boundary + UNVERIFIED. Not in it: the toolchain (printed apart),
+    the C substrate and the Python guest (unmeasured in nodes). Contains the UNVERIFIED mass (e.g. Lung.CopilotNet): an inventory that leaves it out is short by it.
+  specified share = mass(spec) / executed mass. Every run prints the parts, never a bare percentage:
+    `spec N | refined N | handler N | boundary N | unverified N | total N | deciding (G2 classifier): n/a until G2 | specified share P% (floor M%)`.
+    `deciding` is the placeholder for the G2 classifier (boundary / plumbing / deciding split of the non-spec mass); it is n/a until G2 fills it.
 THE SPECIFIED SHARE (lean4c.md 0.1-0.3: "verified by construction is the most important thing"; the true measure, not a label's mass):
   share = mass(spec) / (mass(spec) + mass(refined) + mass(handler) + mass(boundary) + mass(UNVERIFIED)), from the compiled closure of the entry point.
   The numerator is ONE class, whose membership no file we control decides: the module root is `LungSpec`. The denominator is ALL executed mass
@@ -183,7 +190,8 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
     IO.println s!"  {c}: {mass.getD c 0}"
   let (sm, em) := shareOf mass
   let floor? := shareFloor base
-  IO.println s!"closure gate: specified share {pct sm em} (floor {match floor? with | some (s0, t0) => pct s0 t0 | none => "none"})"
+  IO.println "closure gate: DEFINITIONS: executed mass = expression nodes of every definition reachable from Lung.CoreMain, classes spec+refined+handler+boundary+UNVERIFIED (toolchain, C substrate, Python guest excluded); specified share = spec mass / executed mass"
+  IO.println s!"closure gate: spec {sm} | refined {mass.getD "refined" 0} | handler {mass.getD "handler" 0} | boundary {mass.getD "boundary" 0} | unverified {mass.getD "UNVERIFIED" 0} | total {em} | deciding (G2 classifier): n/a until G2 | specified share {pct sm em} (floor {match floor? with | some (s0, t0) => pct s0 t0 | none => "none"})"
   IO.println s!"  specified share = spec mass {sm} / executed mass {em} (spec+refined+handler+boundary+UNVERIFIED; the toolchain's {mass.getD "toolchain" 0} is outside it; with it: {pct sm (em + mass.getD "toolchain" 0)}). Not counted at all: the C substrate and the Python guest."
   IO.println s!"spec definitions reachable from main that no LungSpec theorem statement mentions: {uncovered.size} of {counts.getD "spec" 0} (spec in name only until a theorem constrains them)"
   for n in uncovered.toList.take 8 do IO.println s!"    {n}"
@@ -294,6 +302,7 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
     return (r, out)
   withShare [s!"specified_share {sm} {em}"]; let (r, o) ← run []
   expect := expect ++ [(r == 0 && has o s!"specified share {pct sm em} (floor {pct sm em})", "the closure gate fails or does not print the share at its own floor")]
+  expect := expect ++ [(has o s!"spec {sm} | " && has o s!"| total {em} | deciding (G2 classifier): n/a until G2 | specified share", "the closure gate prints a bare percentage (the parts and the G2 placeholder are required)")]
   let (r, _) ← runOn { m with mass := (m.mass.insert "spec" (sm - 1)) } []
   expect := expect ++ [(r != 0, "the specified-share ratchet cannot fail on a synthetic fall of the spec mass")]
   withShare [s!"specified_share {sm + 1} {em}"]; let (r, o) ← run []
