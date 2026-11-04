@@ -1,5 +1,6 @@
 # unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall
+# RE-BASE (decision 0010, slice 0a): handler mass 125539 -> 128393 on purpose, target kept at 125337. The heartbeat sidecar and ls are new I/O the spec cannot hold (the decisions are spec); slices 0b/0c must move mass into the spec so the debt falls back.
 Lung.CopilotNet 6
 mass 2602
-handler_mass 125539
+handler_mass 128393
 handler_mass_target 125337

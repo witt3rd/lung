@@ -13,6 +13,7 @@ open LungSpec LungSpec.System Lean
 /-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. -/
 def recover (path : String) : IO UInt32 := do
   let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
+  let finish ← Lung.Instances.startBeat jr path
   let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
     | .ok r => pure r
     | .error err => IO.eprintln s!"[recover] {err}"; return 1
@@ -25,17 +26,18 @@ def recover (path : String) : IO UInt32 := do
   let note ← Lung.Interp.put env "[interrupted: the process died while this call was in flight; it was not run again]"
   let (h, n) := match note with | .ref h n => (h, n) | .failure _ => (0, 0)
   match t.settleEvents h n with
-  | [] => IO.eprintln "[recover] nothing in flight"; return 0
+  | [] => finish; IO.eprintln "[recover] nothing in flight"; return 0
   | settle =>
     IO.eprintln s!"[recover] {settle.length} in-flight call(s) settled as interrupted; none is run again"
     let report ← IO.mkRef none
     let _ ← Lung.Interp.drive p env { turn := t, queue := settle.map (·, none) } report
+    finish
     printMetrics env
     match ← report.get with
     | some r => IO.println s!"report from agent: {r}"; return 0
     | none => IO.eprintln "[recover] settled; no report"; return 0
 
-def main (args : List String) : IO UInt32 := do
+def run (args : List String) : IO UInt32 := do
   if args.head? == some "--recover" then return ← recover (args.getD 1 "lung-agent.journal")
   if args.head? == some "models" then
     for k in [LungSpec.Policy.Kind.chief, .steward, .crew, .validator, .solo] do
@@ -61,9 +63,11 @@ def main (args : List String) : IO UInt32 := do
     | .unsigned => IO.println s!"{path}: chain ok ({entries.size} records), UNSIGNED"; return 3
     | .signed i tail => IO.println s!"{path}: chain ok ({entries.size} records), signature ok at record {i}{if tail > 0 then s!" ({tail} unsigned after)" else ""}"; return 0
   if args.head? == some "ls" then
-    for (i, live) in ← Lung.Instances.list (← Lung.Instances.home) do
-      IO.println s!"{i.id}\t{if live then "running" else "stopped"}\t{i.journal}"
-    return 0
+    return ← Lung.Instances.lsRows (← Lung.Instances.home)
+  if args.head? == some "retire" then
+    let id := args.getD 1 ""
+    if ← Lung.Instances.retire (← Lung.Instances.home) id then IO.println s!"retired {id}"; return 0
+    IO.eprintln s!"no instance {id}"; return 1
   if args.head? == some "stop" then
     match args with
     | _ :: id :: why =>
@@ -121,17 +125,23 @@ def main (args : List String) : IO UInt32 := do
   let lim ← Lung.resolveLimits base key route.model route.copilot
   let jpath := (← IO.getEnv "LUNG_JOURNAL").getD "lung-agent.journal"
   let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true)
+  let finish ← Lung.Instances.startBeat jr jpath
+  let _ ← Lung.Instances.register (← Lung.Instances.home) (← Lung.Models.thisKind).name jpath (jpath ++ ".inbox")
   jr.append (.header lim.toJson.compress)          -- the limits first: a replay runs under the profile the run had
   let setup ← setupFor lim
   let crashN ← crashAfter
   let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN
-  let _ ← Lung.Instances.register (← Lung.Instances.home) (← Lung.Models.thisKind).name jpath (jpath ++ ".inbox")
   let _ ← Lung.Interp.put env setup.sysText           -- handle 0, the stable prefix
   let t0 : Turn := { agent := agentInit p }
   let first ← Lung.Interp.put env prompt
   let report ← IO.mkRef none
   let _ ← Lung.Interp.drive p env { turn := t0, queue := [(.deliver .owner ⟨1, first⟩, none)] } report
+  finish
   printMetrics env
   match ← report.get with
   | some r => IO.println s!"report from agent: {r}"; return 0
   | none => IO.eprintln "no report"; return 1
+
+/-- Whatever road `run` leaves by, the heartbeat sidecar is told to end (a clean end has already written its final `ended` beat; a failure has not, and is dead). -/
+def main (args : List String) : IO UInt32 := do
+  try run args finally Lung.Instances.leaving.set true

@@ -1,10 +1,11 @@
 import Lean
 import Lung.Jnl
 import Lung.InboxPort
+import LungSpec.Heartbeat
 /-! # The instance index (rung-fleet props 5.3, 7.1; decision 0007 addendum A.1)
 
-Every run records where it lives (its journal, its inbox, its role) under `$LUNG_HOME/instances/`. The index lists them with a state read from the
-OS lock on the journal: **running** while a writer holds it, **stopped** after (a stopped or crashed instance stays listed, with its journal).
+Every run records where it lives (its journal, its inbox, its role) under `$LUNG_HOME/instances/`. The index lists them with the lock read from the OS
+(**running** while a writer holds it, **stopped** after; a stopped or crashed instance stays listed, with its journal) and the liveness state from the heartbeat (below).
 `stop` writes a stop request into the instance's inbox (the machine takes it as a cancel, recorded with its reason); `watch` reads a journal
 without the lock (an observer never writes). Handler, with a recorded suite (`lung-check`). -/
 namespace Lung.Instances
@@ -47,6 +48,61 @@ def list (dir : System.FilePath) (live : String → IO Bool := Jnl.writerLive) :
       if let .ok j := Json.parse (← IO.FS.readFile en.path) then
         if let some i := Instance.ofJson j then out := out.push (i, ← live i.journal)
   pure (out.qsort fun a b => a.1.id < b.1.id)
+
+/-! ## The heartbeat (decision 0010; the decisions are `LungSpec.Heartbeat`, this is only I/O)
+
+A sidecar thread rewrites `<journal>.beat` every period, so a long model call in the agent loop cannot silence it. `ls` reads the beat and the lock,
+and the spec's `state` decides; a member with no readable beat is unknown, which alarms like dead. -/
+open LungSpec.Heartbeat
+
+def wallMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+def envMs (k : String) (d : Nat) : IO Nat := do pure (((← IO.getEnv k).bind String.toNat?).getD d)
+def bounds : IO Bounds := do pure { deadAfter := ← envMs "LUNG_DEAD_MS" 30000, stallAfter := ← envMs "LUNG_STALL_MS" 600000 }
+
+/-- The beat a journal's writer last wrote; none when absent or unreadable. -/
+def readBeat (journal : String) : IO (Option Beat) := do
+  try pure (Beat.parse (← IO.FS.readFile (journal ++ ".beat"))) catch _ => pure none
+
+/-- Set when the process is leaving, by any road: the sidecar then ends (a dedicated thread would otherwise keep a failed process alive, beating). -/
+initialize leaving : IO.Ref Bool ← IO.mkRef false
+
+/-- Start the sidecar for a journal this process holds; returns what to call on a clean exit (stop the thread, write the final `ended` beat).
+A process that dies never calls it, which is what makes `ended` mean something. -/
+def startBeat (jr : Jnl.Journal) (journal : String) : IO (IO Unit) := do
+  let period ← envMs "LUNG_BEAT_MS" 10000
+  let seq ← IO.mkRef 0
+  let prog ← IO.mkRef ((← jr.count.get), (← wallMs))
+  let emit (ended : Bool) : IO Unit := do
+    let (c, t) ← prog.get
+    let x := mkBeat (← seq.modifyGet fun q => (q, q + 1)) (← wallMs) (← jr.count.get) c t ended (← jr.head)
+    prog.set (x.count, x.progressAt)
+    IO.FS.writeFile (journal ++ ".beat.tmp") (x.render ++ "\n")
+    IO.FS.rename (journal ++ ".beat.tmp") (journal ++ ".beat")
+  emit false
+  let task ← IO.asTask (prio := .dedicated) do
+    let mut waited := 0
+    while !(← leaving.get) do
+      IO.sleep 100
+      waited := waited + 100
+      if waited ≥ period then
+        waited := 0
+        try emit false catch _ => pure ()      -- a beat that cannot be written goes stale: that is the truth
+  pure do leaving.set true; let _ ← IO.wait task; emit true
+
+/-- `ls`: one row per member, the spec's state for each, exit 1 if any alarms (dead, stalled or unknown, and not retired). -/
+def lsRows (dir : System.FilePath) : IO UInt32 := do
+  let now ← wallMs
+  let items ← (← list dir).toList.mapM fun (i, live) => do
+    pure (i.id, i.journal, ({ beat := ← readBeat i.journal, lockHeld := live, now, owner := ← (dir / s!"{i.id}.retired").pathExists } : View))
+  let (rows, code) := report (← bounds) items
+  rows.forM IO.println
+  pure code.toUInt32
+
+/-- The owner retires a member: the only way a member with no clean end stops alarming. -/
+def retire (dir : System.FilePath) (id : String) : IO Bool := do
+  let known := (← list dir).any (·.1.id == id)
+  if known then IO.FS.writeFile (dir / s!"{id}.retired") ""
+  pure known
 
 /-- Ask an instance to stop: an inbox item whose id says so, carrying the reason. Refused for an instance that is not running. -/
 def stop (dir : System.FilePath) (id reason : String) (live : String → IO Bool := Jnl.writerLive) : IO (Except String Unit) := do
