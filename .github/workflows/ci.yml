@@ -57,7 +57,7 @@ jobs:
     # Only when Tier 2 FAILED on a push to main: revert that commit (not main's tip), land the revert, open the issue `fix: <sha>` (scripts/tier2-watchdog.sh).
     # Needs: contents: write (revert branch, merge), pull-requests: write (revert PR), issues: write. LUNG_BOT_TOKEN (a PAT, optional) makes the revert's own
     # push trigger CI (a merge by GITHUB_TOKEN triggers no workflow, so Tier 2 would not re-run on the revert) and lets it merge where main is protected.
-    if: ${{ always() && github.event_name == 'push' && needs.tier2.result == 'failure' }}
+    if: false  # disabled until scripts/tier2-revert.sh classifies infra failures (see the watchdog-fix PR)
     needs: tier2
     runs-on: ubuntu-latest
     timeout-minutes: 10
