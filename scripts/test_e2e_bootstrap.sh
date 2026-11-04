@@ -180,6 +180,10 @@ PY
   [ ! -e "$L/watch.breach" ] || fail "the watcher stopped the run"
   watch_once || fail "the limits were breached"
   stop_mock
+  # disk: the leg's copy of the build cache (~0.7 GB) and its nested Tier 1 products are not read again (the checks and the retire step use the clone's git state only);
+  # four legs kept them all and filled the CI runner ("No space left on device"). E2E_KEEP=1 keeps them.
+  [ "${E2E_KEEP:-}" = 1 ] || rm -rf "$L/lung/.lake" "$S/tier1.ok"/*.log
+  echo "e2e: disk after leg $LEG: $(df -Ph "$S" | awk 'NR==2{print $3" used, "$4" free"}'), scratch $(du -xsm "$S" | cut -f1) MB"
 }
 
 gh_creates() { [ -f "$L/gh.calls" ] && { grep -c '^CALL pr create' "$L/gh.calls" || true; } || echo 0; }

@@ -27,7 +27,29 @@ esac
 LEAN_PREFIX=$(lean --print-prefix)
 cur=setup; exp=; cfg=
 trap 'rc=$?; [ -z "$exp$cfg" ] || rm -f "$exp" "$cfg"; [ "$rc" = 0 ] || echo "tier2: FAILED step=$cur" >&2' EXIT
-want() { cur=$1; [ -z "$only" ] || [ "$only" = "$1" ]; }
+# Disk budget: print used/free at every step boundary, report per-step used GB in the job summary, and fail naming the culprit BEFORE "No space left on device"
+# (the e2e leg once filled the runner: each leg copied the ~0.7 GB .lake and ran a nested Tier 1). DISK_MIN_FREE_MB (default 1500) is the floor at a boundary.
+DISK_MIN_FREE_MB=${DISK_MIN_FREE_MB:-1500}; disk_prev=; disk_rows=
+disk_used_mb() { df -Pm "$PWD" | awk 'NR==2{print $3}'; }
+disk_free_mb() { df -Pm "$PWD" | awk 'NR==2{print $4}'; }
+disk_culprit() { du -xsm "$PWD/.lake" "${TMPDIR:-/tmp}"/lung-* "${TMPDIR:-/tmp}"/tmp.* 2>/dev/null | LC_ALL=C sort -rn | awk 'NR<=3{printf "%s MB %s; ", $1, $2}'; }
+disk_mark() {   # $1 = the step that just ended
+  local used free; used=$(disk_used_mb); free=$(disk_free_mb)
+  echo "tier2: disk after step $1: used ${used} MB, free ${free} MB (df -h: $(df -Ph "$PWD" | awk 'NR==2{print $3" used, "$4" free"}'))"
+  disk_rows="$disk_rows| $1 | $(awk "BEGIN{printf \"%.2f\", $used/1024}") | $(awk "BEGIN{printf \"%.2f\", $free/1024}") |
+"
+  if [ "$free" -lt "$DISK_MIN_FREE_MB" ]; then
+    echo "tier2: disk budget: only ${free} MB free after step $1 (floor ${DISK_MIN_FREE_MB}); biggest: $(disk_culprit)" >&2; exit 1
+  fi
+}
+disk_summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || [ -z "$disk_rows" ] || printf '### Tier 2 disk use (CI runner)\n| after step | used GB | free GB |\n|---|---:|---:|\n%s' "$disk_rows" >> "$GITHUB_STEP_SUMMARY"; }
+want() {
+  [ -z "$disk_prev" ] || disk_mark "$disk_prev"
+  cur=$1; disk_prev=
+  if [ -z "$only" ] || [ "$only" = "$1" ]; then disk_prev=$1; return 0; fi
+  return 1
+}
+echo "tier2: disk at start: $(df -Ph "$PWD" | awk 'NR==2{print $3" used, "$4" free"}')"
 
 if want tier1; then scripts/tier1.sh; fi
 if want footprint-slow; then
@@ -61,5 +83,7 @@ if want e2e; then
   echo "tier2: acceptance run, mock leg (scripts/test_e2e_bootstrap.sh: chief -> steward -> crew -> validate_gate -> PR, and the three FAIL twins)"
   scripts/test_e2e_bootstrap.sh
 fi
+[ -z "$disk_prev" ] || disk_mark "$disk_prev"
+disk_summary
 cur=done
 echo "tier2: ok"
