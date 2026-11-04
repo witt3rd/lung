@@ -11,7 +11,7 @@ trap 'kill $srv 2>/dev/null; rm -rf "$out" "$T"' EXIT
 LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL=$T/j1 \
   timeout 120 .lake/build/bin/lung-agent "Say a lot." > "$out" 2>&1 || true
 n=$(grep -c "0123456789 " "$out" || true)
-len=$(grep "^report from agent:" "$out" | head -1 | wc -c)
+len=$(grep "^report from agent:" "$out" | sed -n 1p | wc -c)
 if [ "$len" -gt 300000 ]; then
   echo "streaming: a 330,000-character streamed reply arrived whole ($len bytes): ok"
 else

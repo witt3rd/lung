@@ -27,6 +27,6 @@ cat > "$cfg" <<JSON
 {"export_file_path":"$exp","permitted_axioms":["propext","Classical.choice","Quot.sound","Lean.trustCompiler"],"unpermitted_axiom_hard_error":false,"nat_extension":true,"string_extension":true,"print_success_message":true}
 JSON
 out=$("$LEAN_PREFIX/bin/nanoda_bin" "$cfg" 2>&1) || { echo "$out"; exit 1; }
-echo "$out" | grep -q "with no typechecker errors" || { echo "$out"; exit 1; }
-echo "$out" | head -1
+grep -q "with no typechecker errors" <<<"$out" || { echo "$out"; exit 1; }
+echo "$out" | sed -n 1p
 echo "tier2: ok"

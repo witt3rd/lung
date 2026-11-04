@@ -8,18 +8,18 @@ T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 MOCK_LOG=/dev/null mock_serve '{"replies":["x"]}'
 lim() { env -u LUNG_WINDOW -u LUNG_LIMIT -u LUNG_BUDGET -u LUNG_MAX_TOKENS LUNG_HOME="$T/home" LUNG_BASE_URL="$1" LUNG_MODEL=mock LUNG_API_KEY=x "${@:2}" .lake/build/bin/lung-agent limits 2>&1; }
 out=$(lim "http://127.0.0.1:$port/v1" env)
-echo "$out" | grep -q "context window    : 1000000 tokens (the provider's model list)" || { echo "tier1: limits: the provider's window was not used: $out" >&2; exit 1; }
-echo "$out" | grep -q "admission cap     : 250000 tokens" || { echo "tier1: limits: the admission cap is not a quarter of the window: $out" >&2; exit 1; }
-echo "$out" | grep -q "none sent: the model decides" || { echo "tier1: limits: a max_tokens was invented: $out" >&2; exit 1; }
+grep -q "context window    : 1000000 tokens (the provider's model list)" <<<"$out" || { echo "tier1: limits: the provider's window was not used: $out" >&2; exit 1; }
+grep -q "admission cap     : 250000 tokens" <<<"$out" || { echo "tier1: limits: the admission cap is not a quarter of the window: $out" >&2; exit 1; }
+grep -q "none sent: the model decides" <<<"$out" || { echo "tier1: limits: a max_tokens was invented: $out" >&2; exit 1; }
 out=$(lim "http://127.0.0.1:$port/v1" env LUNG_WINDOW=50000 LUNG_BUDGET=777000 LUNG_MAX_TOKENS=4000)
-echo "$out" | grep -q "context window    : 50000 tokens (LUNG_WINDOW)" || { echo "tier1: limits: the environment did not win: $out" >&2; exit 1; }
-echo "$out" | grep -q "admission cap     : 12500 tokens" && echo "$out" | grep -q "budget            : 777000" && echo "$out" | grep -q "4000 (LUNG_MAX_TOKENS)" \
+grep -q "context window    : 50000 tokens (LUNG_WINDOW)" <<<"$out" || { echo "tier1: limits: the environment did not win: $out" >&2; exit 1; }
+grep -q "admission cap     : 12500 tokens" <<<"$out" && grep -q "budget            : 777000" <<<"$out" && grep -q "4000 (LUNG_MAX_TOKENS)" <<<"$out" \
   || { echo "tier1: limits: the derived values or overrides are wrong: $out" >&2; exit 1; }
 out=$(lim "http://127.0.0.1:$port/v1" env)
-echo "$out" | grep -q "follow-up queue   : 16 at once" || { echo "tier1: limits: the follow-up bound is not printed (default 16): $out" >&2; exit 1; }
+grep -q "follow-up queue   : 16 at once" <<<"$out" || { echo "tier1: limits: the follow-up bound is not printed (default 16): $out" >&2; exit 1; }
 out=$(lim "http://127.0.0.1:$port/v1" env LUNG_FOLLOW_CAP=3)
-echo "$out" | grep -q "follow-up queue   : 3 at once" && ! echo "$out" | grep -q "follow-up queue   : 16 at once" \
+grep -q "follow-up queue   : 3 at once" <<<"$out" && ! grep -q "follow-up queue   : 16 at once" <<<"$out" \
   || { echo "tier1: limits: LUNG_FOLLOW_CAP did not change the printed follow-up bound: $out" >&2; exit 1; }
 out=$(lim "http://127.0.0.1:9/v1" env)
-echo "$out" | grep -q "fallback: the provider did not say" || { echo "tier1: limits: no fallback when the provider is unreachable: $out" >&2; exit 1; }
+grep -q "fallback: the provider did not say" <<<"$out" || { echo "tier1: limits: no fallback when the provider is unreachable: $out" >&2; exit 1; }
 echo "limits: window from the environment, then the provider, then a fallback; caps derived from it; no max_tokens invented: ok"

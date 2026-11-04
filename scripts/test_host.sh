@@ -11,7 +11,7 @@ export LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=
 fail() { echo "tier1: host: $1" >&2; cat "$T/out" 2>/dev/null >&2; exit 1; }
 A=.lake/build/bin/lung-agent
 timeout 60 $A "Compute." > "$T/out" 2>&1 & ag=$!
-for _ in $(seq 1 40); do $A ls | grep -q running && break; sleep 0.25; done
+for _ in $(seq 1 40); do $A ls | grep running >/dev/null && break; sleep 0.25; done
 id=$($A ls | awk '$2=="running"{print $1}')
 [ -n "$id" ] || fail "a running agent is not listed as running"
 $A stop "$id" "enough for today" > "$T/stopout" || fail "stop was refused for a running instance"
@@ -20,7 +20,7 @@ grep -q "\[stop\] stop-" "$T/out" || fail "the agent did not read the stop reque
 grep -q '"src":"stop-' "$T/j" || fail "the stop was not journaled with the id of the item that asked"
 grep -q 'stop requested: enough for today' "$T/j" || fail "the reason was not recorded"
 grep -q '"e":{"k":"cancel"},"k":"ev","src":"stop-' "$T/j" || fail "the stop was not taken as a cancel"
-$A ls | grep -q "$id.*stopped" || fail "a stopped instance must stay listed, as stopped"
+$A ls | grep "$id.*stopped" >/dev/null || fail "a stopped instance must stay listed, as stopped"
 if $A stop "$id" "again" 2>/dev/null; then fail "stop must be refused for a stopped instance"; fi
-$A watch "$id" | grep -q "stop requested" || fail "watch cannot read the journal"
+$A watch "$id" | grep "stop requested" >/dev/null || fail "watch cannot read the journal"
 echo "host layer: a running agent is indexed, stop is a recorded cancel with its reason, a stopped instance stays listed, watch is read-only: ok"

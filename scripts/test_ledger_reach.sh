@@ -16,18 +16,18 @@ grep -q 'reached by lung-agent:' "$L" || fail "no reached share in the summary"
 
 # 1. model-only claims are not proved
 for s in three-roles duplicate-delivery-is-idempotent an-observer-cannot-prompt; do
-  row "$s" | grep -q '| partial |' || fail "$s is still counted as proved; all its theorems are about models the binary never runs"
+  row "$s" | grep '| partial |' >/dev/null || fail "$s is still counted as proved; all its theorems are about models the binary never runs"
 done
 # 2. no proved row is model-only
-if grep -F '**proved**' "$L" | grep -qF '| no |'; then fail "a proved claim has no theorem about code the binary runs"; fi
+if grep -F '**proved**' "$L" | grep -F '| no |' >/dev/null; then fail "a proved claim has no theorem about code the binary runs"; fi
 # 3. a claim with a reached theorem keeps its status
-row delegation-is-a-ladder | grep -q '\*\*proved\*\*' || fail "delegation-is-a-ladder (reached) was demoted"
+row delegation-is-a-ladder | grep '\*\*proved\*\*' >/dev/null || fail "delegation-is-a-ladder (reached) was demoted"
 
 # 4. wording: the spend cap bounds issued calls, and the channel rules are not live
-row a-spend-cap-stops-and-says-why | grep -q 'ISSUED CALLS' || fail "spend cap row does not say it bounds issued calls"
-row a-spend-cap-stops-and-says-why | grep -q 'budget + 1' || fail "spend cap row does not say cap = budget + 1"
+row a-spend-cap-stops-and-says-why | grep 'ISSUED CALLS' >/dev/null || fail "spend cap row does not say it bounds issued calls"
+row a-spend-cap-stops-and-says-why | grep 'budget + 1' >/dev/null || fail "spend cap row does not say cap = budget + 1"
 for s in an-observer-cannot-prompt a-steer-is-an-inbox-item escalation-goes-up-one-level; do
-  row "$s" | grep -q 'not live' || fail "$s does not say 'proved of the machine, not live'"
+  row "$s" | grep 'not live' >/dev/null || fail "$s does not say 'proved of the machine, not live'"
 done
 grep -q 'ISSUED CALLS' docs/limits.md || fail "docs/limits.md does not say the cap bounds issued calls"
 

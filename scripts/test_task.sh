@@ -22,7 +22,7 @@ crew() { # crew <task-id>: a fresh mock server per run (its script is one global
 crew 7-t1
 git -C "$T/repo" rev-parse --verify -q agent/7-t1 >/dev/null || fail "no branch agent/7-t1"
 [ "$(git -C "$T/repo" show agent/7-t1:notes.txt | tail -1)" = "edited by the crew" ] || fail "the crew's edit is not committed on agent/7-t1"
-git -C "$T/repo" log -1 --format=%B agent/7-t1 | grep -q '^Task-ID: 7-t1$' || fail "the commit does not carry the task id"
+git -C "$T/repo" log -1 --format=%B agent/7-t1 | grep '^Task-ID: 7-t1$' >/dev/null || fail "the commit does not carry the task id"
 [ "$(git -C "$T/repo" rev-parse main)" = "$(git -C "$T/repo" rev-list --max-parents=0 main)" ] || fail "main moved"
 crew 8-t1   # another ask, same task number: its own branch and worktree
 git -C "$T/repo" rev-parse --verify -q agent/8-t1 >/dev/null || fail "no branch agent/8-t1"

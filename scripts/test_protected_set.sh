@@ -18,7 +18,7 @@ entries=(); while IFS= read -r l; do l=${l%%#*}; l=${l//[[:space:]]/}; [ -n "$l"
 clean_entries=(); for e in "${entries[@]}"; do clean_entries+=("${e#\?}"); done
 paths=(); for e in "${clean_entries[@]}"; do case $e in */) paths+=("${e}fixture.txt");; *) paths+=("$e");; esac; done
 # every entry names something that exists in this repository (a typo is a silent hole)
-for e in "${entries[@]}"; do case $e in \?*) continue;; esac; [ -n "$(git ls-files -- "$e" | head -1)" ] || [ -n "$(git ls-files --others --exclude-standard -- "$e" | head -1)" ] || fail "entry '$e' matches no file"; done
+for e in "${entries[@]}"; do case $e in \?*) continue;; esac; [ -n "$(git ls-files -- "$e" | sed -n 1p)" ] || [ -n "$(git ls-files --others --exclude-standard -- "$e" | sed -n 1p)" ] || fail "entry '$e' matches no file"; done
 git init -q -b main "$T/r"; cd "$T/r"; git config user.email t@t; git config user.name t; git config core.hooksPath /dev/null
 mkdir docs scripts; echo doc > docs/a.md; cp "$list" scripts/protected-paths.txt
 for p in "${paths[@]}"; do mkdir -p "$(dirname "$p")"; [ -e "$p" ] || echo base > "$p"; done
@@ -26,7 +26,7 @@ git add -A; git commit -qm base; base=$(git rev-parse HEAD)
 check() {  # <name> <expected: pass|<path>> ; the working tree is the candidate head
   git add -A; git commit -qm "$1" --allow-empty; out=$("$gate" "$base" HEAD 2>/dev/null) && rc=0 || rc=$?
   if [ "$2" = pass ]; then [ "$rc" = 0 ] || fail "$1: a clean change was refused ($out)"
-  else [ "$rc" = 1 ] || fail "$1: expected exit 1, got $rc"; printf '%s\n' "$out" | grep -qxF "$2" || fail "$1: '$2' not reported (got: $out)"; fi
+  else [ "$rc" = 1 ] || fail "$1: expected exit 1, got $rc"; grep -qxF "$2" <<<"$out" || fail "$1: '$2' not reported (got: $out)"; fi
   git reset -q --hard "$base"
 }
 check empty pass
@@ -47,7 +47,7 @@ done
 # loosening the list does not help: the list as of the base judges the change, and the list's own edit is reported
 grep -v '^lakefile.lean$' scripts/protected-paths.txt > l.tmp && mv l.tmp scripts/protected-paths.txt; echo x >> lakefile.lean
 git add -A; git commit -qm loosen; out=$("$gate" "$base" HEAD 2>/dev/null) && fail "loosening the list passed"
-printf '%s\n' "$out" | grep -qxF lakefile.lean || fail "loosened path not reported"; printf '%s\n' "$out" | grep -qxF scripts/protected-paths.txt || fail "the list's own change not reported"
+printf '%s\n' "$out" | grep -xF lakefile.lean >/dev/null || fail "loosened path not reported"; printf '%s\n' "$out" | grep -xF scripts/protected-paths.txt >/dev/null || fail "the list's own change not reported"
 git reset -q --hard "$base"
 # an unreadable or empty list, or an unknown revision, fails closed (exit 2), never open
 : > e.txt; rc=0; PROTECTED_PATHS_FILE=$PWD/e.txt "$gate" "$base" HEAD >/dev/null 2>&1 || rc=$?; [ "$rc" = 2 ] || fail "an empty list did not fail closed (rc=$rc)"
