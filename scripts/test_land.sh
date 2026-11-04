@@ -64,8 +64,12 @@ run 4; [ "$rc" = 1 ] && grep -q "not generated: code.txt" "$T/out" && [ "$(main)
 # g fails Tier 1: stops, nothing merged
 run 7; [ "$rc" = 1 ] && grep -q "Tier 1 fails" "$T/out" && [ "$(main)" = "$m0" ] || fail "a failing Tier 1 was not stopped: $(cat "$T/out")"
 # a second concurrent lander waits on the mutex: the two Tier 1 runs never overlap, both land
-rm -f "$T/ser.log"; export TIER1_CMD="echo s >> $T/ser.log; sleep 2; echo e >> $T/ser.log"
-"$land" 5 >"$T/o5" 2>&1 & p5=$!; sleep 0.7; "$land" 6 >"$T/o6" 2>&1 & p6=$!
+# (the first Tier 1 holds until released, so the second lander meets the mutex held: no clock decides who is first or who waits)
+rm -f "$T/ser.log" "$T/release"; export TIER1_CMD="echo s >> $T/ser.log; for _ in \$(seq 1200); do [ -e $T/release ] && break; sleep 0.05; done; echo e >> $T/ser.log"
+waitfor() { for _ in $(seq 1200); do eval "$1" && return 0; sleep 0.05; done; return 1; }   # waitfor CONDITION: bounded wait on a condition, never a fixed sleep
+"$land" 5 >"$T/o5" 2>&1 & p5=$!; waitfor '[ -s "$T/ser.log" ]' || fail "the first lander never reached Tier 1"
+"$land" 6 >"$T/o6" 2>&1 & p6=$!; waitfor 'grep -q waiting "$T/o6"' || fail "the second lander did not wait on the mutex: $(cat "$T/o6")"
+touch "$T/release"
 wait $p5 && wait $p6 || fail "concurrent landers did not both land: $(cat "$T/o5" "$T/o6")"
 [ "$(tr -d '\n' < "$T/ser.log")" = "sese" ] && grep -q "waiting" "$T/o6" || fail "the second lander did not wait on the mutex: $(tr -d '\n' < "$T/ser.log"); $(cat "$T/o6")"
 [ "$(showf e.txt)" = e ] && [ "$(showf f.txt)" = f ] || fail "e and f did not both land"
