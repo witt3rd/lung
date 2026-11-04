@@ -16,7 +16,7 @@ What is proved (all weak on purpose: they rule out the failures that matter, the
   (`parseFrontmatter_ne_empty`); it needs the opening fence (`parseFrontmatter_fenced`).
 * **Closest wins**: a skill found closer to the workspace replaces any outer skill of the same name (`addSkill_closest_wins`), the others are kept
   (`addSkill_keeps`), and the skills the agent is told about have distinct names (`stack_nodup`); no name that was found is lost (`stack_names`).
-* **A skill's name is a safe path component or the skill is refused** (`admit`, `admit_safe`, `admit_partition`, `stack_admit_safe`): the name is repo-controlled
+* **A skill's name is a safe path component or the skill is refused** (`vet`, `vet_safe`, `vet_partition`, `stack_vet_safe`): the name is repo-controlled
   text and becomes a mount target under `/tmp/skills` in the jail (`LungSpec.Jail.safeComponent`: non-empty, no `/`, no NUL, not `.` or `..`). A skill whose
   name fails is not mounted and not listed; it is REFUSED, typed (`SkillRefusal`), and named in the system text (`refusedBlock`), which is journaled: nothing
   is rewritten into a safe name and nothing is dropped silently. The jail drops it again (`LungSpec.Jail.skill_target_inside`, `unsafe_name_refused`).
@@ -132,28 +132,28 @@ def verdict (s : Skill) : Except SkillRefusal Skill :=
   if LungSpec.Jail.safeComponent s.name then .ok s else .error (.unsafeName s.name)
 
 /-- The skills that may be mounted and listed, and the refusals of the others (in the order found). -/
-def admit (xs : List Skill) : List Skill × List SkillRefusal :=
+def vet (xs : List Skill) : List Skill × List SkillRefusal :=
   (xs.filter fun s => LungSpec.Jail.safeComponent s.name,
    (xs.filter fun s => !LungSpec.Jail.safeComponent s.name).map fun s => .unsafeName s.name)
 
 /-- **Every admitted skill has a safe name** (so its mount is a child of `/tmp/skills`). -/
-theorem admit_safe {xs : List Skill} {s : Skill} (h : s ∈ (admit xs).1) : LungSpec.Jail.safeComponent s.name = true := by
-  simp only [admit, List.mem_filter] at h; exact h.2
+theorem vet_safe {xs : List Skill} {s : Skill} (h : s ∈ (vet xs).1) : LungSpec.Jail.safeComponent s.name = true := by
+  simp only [vet, List.mem_filter] at h; exact h.2
 
 /-- **Nothing is dropped silently**: every skill found is admitted or named in a refusal, never both. -/
-theorem admit_partition (xs : List Skill) (s : Skill) (h : s ∈ xs) :
-    (s ∈ (admit xs).1 ∧ SkillRefusal.unsafeName s.name ∉ (admit xs).2) ∨ (s ∉ (admit xs).1 ∧ SkillRefusal.unsafeName s.name ∈ (admit xs).2) := by
+theorem vet_partition (xs : List Skill) (s : Skill) (h : s ∈ xs) :
+    (s ∈ (vet xs).1 ∧ SkillRefusal.unsafeName s.name ∉ (vet xs).2) ∨ (s ∉ (vet xs).1 ∧ SkillRefusal.unsafeName s.name ∈ (vet xs).2) := by
   by_cases hs : LungSpec.Jail.safeComponent s.name = true
   · left
-    refine ⟨by simp [admit, h, hs], ?_⟩
-    simp only [admit, List.mem_map, List.mem_filter, not_exists, not_and]
+    refine ⟨by simp [vet, h, hs], ?_⟩
+    simp only [vet, List.mem_map, List.mem_filter, not_exists, not_and]
     intro x hx1 hx
     have := SkillRefusal.unsafeName.inj hx
     simp [this, hs] at hx1
   · right
     have hs' : LungSpec.Jail.safeComponent s.name = false := by simpa using hs
-    refine ⟨by simp [admit, hs'], ?_⟩
-    simp only [admit, List.mem_map, List.mem_filter]
+    refine ⟨by simp [vet, hs'], ?_⟩
+    simp only [vet, List.mem_map, List.mem_filter]
     exact ⟨s, ⟨h, by simp [hs']⟩, rfl⟩
 
 /-- A refused skill is refused for exactly the predicate the jail applies: the verdict is `ok` iff the name is safe. -/
@@ -293,11 +293,11 @@ theorem stack_mem {xs : List Skill} {s : Skill} (h : s ∈ stack xs) : s ∈ xs 
   rcases foldl_addSkill_mem xs [] s h with h | h <;> simp_all
 
 /-- The skills the agent is told about and the jail mounts, from the ones found (outermost directory first): the refused are set aside, then the closest wins. -/
-def skillsOf (found : List Skill) : List Skill × List SkillRefusal := ((stack (admit found).1), (admit found).2)
+def skillsOf (found : List Skill) : List Skill × List SkillRefusal := ((stack (vet found).1), (vet found).2)
 
 /-- **Every skill the agent is told about, and mounts, has a safe name**: the pipeline is `skillsOf`. -/
-theorem stack_admit_safe (xs : List Skill) : ∀ s ∈ (skillsOf xs).1, LungSpec.Jail.safeComponent s.name = true :=
-  fun _ h => admit_safe (stack_mem h)
+theorem stack_vet_safe (xs : List Skill) : ∀ s ∈ (skillsOf xs).1, LungSpec.Jail.safeComponent s.name = true :=
+  fun _ h => vet_safe (stack_mem h)
 
 /-- The last skill found under a name is the one kept. -/
 theorem stack_last_wins (xs : List Skill) (s : Skill) : (stack (xs ++ [s])).find? (·.name == s.name) = some s := by

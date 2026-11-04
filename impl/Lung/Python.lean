@@ -260,7 +260,7 @@ def skillJailSelfTest (tmp : System.FilePath) : IO Nat := do
       bad := bad + 1; IO.eprintln s!"skill jail FAILED: the valid name {repr n} is not mounted at /tmp/skills/{n}"
   for (n, shown) in hostileSkills do
     let pol := mk n
-    -- refused: the unsafe name never reaches the argv
+    -- refused: a name that is not safe never reaches the argv
     let t := targetsOf (LungSpec.Jail.argv pol "") src.toString
     if !t.isEmpty then bad := bad + 1; IO.eprintln s!"skill jail FAILED: the name {repr n} reaches the argv, mounted at {t}"
     -- the mutant (the check dropped) mounts it, outside /tmp/skills or on its root: the test can fail

@@ -20,7 +20,7 @@ Theorems (the order of mounts is what bubblewrap executes: a later mount shadows
 * `skill_target_inside`, `unsafe_name_refused`: a skill is mounted at `/tmp/skills/<name>` and ONLY when `<name>` is a safe single path component
   (`safeComponent`: non-empty, no `/`, no NUL, not `.` or `..`); a name that fails is dropped from the argv, so no skill mounts outside `/tmp/skills`
   (a name `../etc` used to mount at `/tmp/etc`, `.` over `/tmp/skills` itself, `a/b` inside another skill's tree). The name is repo-controlled text;
-  the instructions spec (`LungSpec.Instructions.admit`) refuses it first, typed and visible in the system text, and this is the second wall;
+  the instructions spec (`LungSpec.Instructions.vet`) refuses it first, typed and visible in the system text, and this is the second wall;
 * `git_protected_after_workdir`: the repository paths (the workdir's `.git`, and a linked worktree's repository) are read-only AFTER the workdir bind,
   so a hook or the config cannot be planted from inside: they run outside the jail. -/
 namespace LungSpec.Jail
@@ -190,7 +190,7 @@ theorem skill_target_inside (p : Policy) : ∀ o ∈ skillOps p,
 private theorem skillMount_inj {a b : String} (h : skillMount a = skillMount b) : a = b := by
   simpa [skillMount] using h
 
-/-- **An unsafe name never reaches the argv**: no mount at the place an unsafe name would name, in the skill segment, and none of the policy's ops
+/-- **A name that is not safe never reaches the argv**: no mount at the place such a name would name, in the skill segment, and none of the policy's ops
 (the argv is the render of `ops`, `render_inj`) is a skill mount of a name that fails `safeComponent`. -/
 theorem unsafe_name_refused (p : Policy) (n real : String) (h : safeComponent n = false) :
     Op.roBind real (skillMount n) ∉ skillOps p ∧ ∀ o ∈ skillOps p, o.dest ≠ some (skillMount n) := by

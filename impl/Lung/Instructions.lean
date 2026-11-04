@@ -24,7 +24,7 @@ def agentsFiles (workdir : System.FilePath) : IO (Array System.FilePath) := do
   pure out
 
 /-- Skills FOUND from `workdir`, as written: the directories of `LungSpec.Instructions.skillRoots` in order, the skills of each read by name; the spec decides what a
-`SKILL.md` says (`parseFrontmatter`). NOT yet fit to mount: `skillsOf` decides which of them may be mounted and listed (`admit`: the name must be one safe path
+`SKILL.md` says (`parseFrontmatter`). NOT yet fit to mount: `skillsOf` decides which of them may be mounted and listed (`vet`: the name must be one safe path
 component, the others are refused) and which keeps a name (`stack`: the closest wins); every caller goes through it. `LUNG_SKILLS=0` turns discovery off. -/
 def foundSkills (workdir : System.FilePath) : IO (Array Skill) := do
   if off (← IO.getEnv "LUNG_SKILLS") then return #[]
@@ -96,7 +96,7 @@ def selfTest : IO UInt32 := do
     IO.FS.writeFile (root / "proj/.agents/skills" / dir / "SKILL.md") s!"---\nname: {name}\ndescription: hostile\n---\n"
   let (skills2l, refused) := skillsOf (← foundSkills (root / "proj")).toList
   let skills2 := skills2l.toArray
-  ok := (← chk "unsafe skill names are refused, typed (not rewritten into safe ones)"
+  ok := (← chk "skill names that are not safe are refused, typed (not rewritten into safe ones)"
     (refused.length == 4 && refused.all (fun | .unsafeName n => n == "../etc" || n == "a/b" || n == "." || n == "x\x00y") && skills2.size == skills.size && skills2.all (LungSpec.Jail.safeComponent ·.name))) && ok
   let text2 ← render agents (← foundSkills (root / "proj"))
   ok := (← chk "the refusals are named in the system text (journaled), quoted" (text2.contains "SKILLS REFUSED" && text2.contains "\"../etc\"" && text2.contains "\"a/b\"" && !text2.contains "/tmp/skills/../etc")) && ok
