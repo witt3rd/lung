@@ -27,7 +27,7 @@ case "\$1 \$2" in
 esac
 SH
 chmod +x "$T/gh"
-export GH="$T/gh" TIER1_CMD='test ! -e BAD' REGEN_CMD="sh $T/regen.sh"
+export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "closure gate: specified share 25.28% (floor 25.00%)"' REGEN_CMD="sh $T/regen.sh"
 commit() { git add -A; git commit -qm "$1"; }
 printf '10\n' > m1; printf '10\n' > m2; printf '10\n' > m3; printf 'm1 10\nm2 10\nm3 10\n' > base.txt; printf 'line1\nline2\nline3\n' > code.txt
 printf '# generated\nbase.txt\n' > scripts_generated.txt; mkdir -p scripts; mv scripts_generated.txt scripts/generated-paths.txt
@@ -50,6 +50,7 @@ main() { git ls-remote origin refs/heads/main | cut -f1; }
 showf() { git --git-dir="$T/remote.git" show "main:$1"; }
 # a lands: a code-clean PR (a conflicts with nothing; main moved only in code.txt)
 run 1; [ "$rc" = 0 ] && grep -q "merged" "$T/out" && grep -q "protected set" "$T/out" && grep -q "tier1 [0-9]*s" "$T/out" || fail "a did not land: $(cat "$T/out")"
+grep -q "specified share 25.28% (floor 25.00%) merged" "$T/out" || fail "a: the summary line lacks the specified share Tier 1 printed: $(cat "$T/out")"
 [ "$(showf base.txt)" = "$(printf 'm1 8\nm2 10\nm3 10')" ] || fail "a: baseline wrong: $(showf base.txt)"
 # b rewrites the same lines: lands next with zero manual steps, the baseline is main's improved by b's measure
 run b; [ "$rc" = 0 ] && grep -q "took main's and regenerating" "$T/out" || fail "b (same baseline) did not land by itself: $(cat "$T/out")"
