@@ -49,7 +49,7 @@ printf '#!/bin/sh\necho "$1" >> "%s/sleeps"\n' "$T" > "$T/sleep"; chmod +x "$T/s
 export RED_SLEEP="$T/sleep" RED_TIER1_WAIT=0 RED_TIER1_POLL=10   # red-check's wait for an unfinished Tier 1 of main: none here, a recording sleep shim where a test sets RED_TIER1_WAIT
 chmod +x "$T/gh"
 echo on > "$T/watchdog"   # the revert watchdog is ON for the freeze tests below (red-check: the Tier 2 freeze exists only while LUNG_WATCHDOG=on); the watchdog-off tests remove it
-export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "ok   scripts/stub.sh (0 s)" && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh" GEN_CMD=true
+export GH="$T/gh" TIER1_CMD='test ! -e BAD && echo "ok   scripts/stub.sh (0 s)" && echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)" && echo "footprint gate: m1 512 B/agent, m2 126 B/turn" && echo "trust ledger: 23 entries (stub)"' REGEN_CMD="sh $T/regen.sh" GEN_CMD=true
 printf "# header\ntest_x.sh me 2099-01-01 #1\ntest_y.sh me 2000-01-01 #2\n" > "$T/kf.txt"; export KNOWN_FLAKY="$T/kf.txt"   # the known-flaky list (2 entries, 1 expired): its size is in every landing line
 commit() { git add -A; git commit -qm "$1"; }
 printf '10\n' > m1; printf '10\n' > m2; printf '10\n' > m3; printf 'm1 10\nm2 10\nm3 10\n' > base.txt; printf 'line1\nline2\nline3\n' > code.txt
@@ -96,7 +96,7 @@ showf() { git --git-dir="$T/remote.git" show "main:$1"; }
 # a lands: a code-clean PR (a conflicts with nothing; main moved only in code.txt)
 run 1; [ "$rc" = 0 ] && grep -q "merged" "$T/out" && grep -q "protected set" "$T/out" && grep -q "tier1 [0-9]*s" "$T/out" || fail "a did not land: $(cat "$T/out")"
 [ "$(jf pr)" = 1 ] && [ "$(jf result)" = landed ] && [ "$(jf sha)" = "$(main)" ] && [ "$(jf handler_mass)" = 9 ] && [ "$(jf specified_share)" = 25.28 ] && [[ "$(jf tier1_seconds)" =~ ^[0-9]+$ ]] || fail "a: the last line is not the landing JSON: $(tail -1 "$T/out")"
-grep -q "spec 4 | .* | total 14 | .*specified share 25.28% (floor 25.00%) trust ledger: 23 entries merged" "$T/out" || fail "a: the summary line lacks the specified share Tier 1 printed: $(cat "$T/out")"
+grep -q "spec 4 | .* | total 14 | .*specified share 25.28% (floor 25.00%) footprint m1 512 B/agent, m2 126 B/turn trust ledger: 23 entries merged" "$T/out" || fail "a: the summary line lacks the specified share Tier 1 printed: $(cat "$T/out")"
 grep -q "entries merged; known-flaky list: 2 entries (1 expired)\$" "$T/out" || fail "a: the landing line lacks the known-flaky list size: $(cat "$T/out")"
 [ "$(showf base.txt)" = "$(printf 'm1 8\nm2 10\nm3 10')" ] || fail "a: baseline wrong: $(showf base.txt)"
 # the squash commit names the certificate the lander issued after its own Tier 1: Base-Certificate: <sha256 of the file under .git/certificates>

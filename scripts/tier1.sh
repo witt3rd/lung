@@ -58,7 +58,7 @@ scripts/select-tests.sh --check-map
 mkdir -p "$run/home"; export GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL:-$HOME/.gitconfig}; export HOME=$run/home   # hermetic-ok: reads the caller's gitconfig, writes nothing
 
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
-lake build Lung LungSpec lung-agent lung-sim lung-check skeleton
+lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint
 
 # 2b. The obligation ledger (decision 0007): named theorems exist; proved may only rise, open may only fall. Renders docs/proof-ledger.md.
 # (--selftest, one process: the gate can fail -- against a baseline claiming more proved than exist it must reject; check-failure-modes, test 2)
@@ -99,6 +99,8 @@ done
 cg_tgt $((ceil - 1)); sed -i '0,/^LungSpec\/Agent /s/alloc=[0-9]*/alloc=0/' "$cgb"; cp "$cgb" "$cgb.orig"
 if python3 scripts/cgate.py --baseline "$cgb" --write >/dev/null 2>&1 || ! cmp -s "$cgb" "$cgb.orig"; then echo "tier1: the generated-C gate --write accepts a raise" >&2; exit 1; fi
 python3 scripts/cgate.py --baseline "$cgb" --rebase >/dev/null && python3 scripts/cgate.py --baseline "$cgb" >/dev/null || { echo "tier1: the generated-C gate cannot --rebase a raise that has a target" >&2; exit 1; }
+echo "tier1: footprint gate (what one more agent costs: live bytes per parked agent, state per turn, allocations per turn and their growth with depth, startup faults; may only fall; scripts/fgate.sh)"
+scripts/fgate.sh --selftest   # prints every number and the "footprint gate:" summary line; negative self-tests on synthetic numbers (a fatter machine, a raised budget, tolerances, --update never raises)
 echo "tier1: in-place update gate (reset/reuse vs fresh allocation per state update; scripts/fbip.py)"
 python3 scripts/fbip.py
 echo "tier1: closure gate (what main executes; the unverified set and the handler mass may only shrink; the specified share may only rise)"

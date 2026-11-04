@@ -28,6 +28,10 @@ scripts/trust-ledger-check.sh
 scripts/trust_ledger.py
 docs/trust-ledger.md
 scripts/cgate.py
+scripts/fgate.sh
+scripts/fgate-slow.sh
+scripts/fgate-shim.c
+impl/Lung/Footprint.lean
 scripts/closure-refined.txt
 scripts/closure-handlers.txt
 scripts/closure-deciding-debt.txt
