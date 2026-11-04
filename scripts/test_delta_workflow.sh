@@ -26,7 +26,7 @@ check() {
   grep -qE '^  workflow_dispatch:' "$c" || echo "ci.yml: workflow_dispatch missing (the lander dispatches main's CI)"
   grep -qE "if: github.event_name == 'schedule' \|\| github.event_name == 'workflow_dispatch'" "$c" || echo "ci.yml: tier2 must run on a dispatch"
   grep -qE "cancel-in-progress: .*github.ref != 'refs/heads/main'" "$c" || echo "ci.yml: tier1 on main must not be cancelled by the next push"
-  grep -qE "cron: '[0-9]+ \*/12 \* \* \*'" "$c" || echo "ci.yml: the 12-hourly Tier 2 schedule is missing"
+  grep -qE "cron: '[0-9]+ \*/6 \* \* \*'" "$c" || echo "ci.yml: the 6-hourly Tier 2 schedule is missing"
   ! grep -qE '^  (pull_request|merge_group):' "$c" || echo "ci.yml: no PR trigger (Actions minutes)"
   ! grep -qE '^  (pull_request_target|schedule|workflow_run|push):' "$f" || echo "delta-evaluator must be dispatch-only (Actions minutes)"
   grep -qE "gh workflow run ci.yml --ref main" "$c" || echo "ci.yml: the watchdog does not re-dispatch CI after its revert"
@@ -59,4 +59,4 @@ mut ci "s/gh workflow run ci.yml --ref main/true/" "re-dispatch"
 # (ci.yml is not linted here: its `if: false` on the watchdog, main's deliberate stopgap, is an actionlint warning, not ours)
 if command -v actionlint >/dev/null && actionlint -version >/dev/null 2>&1; then actionlint "$de" || fail "actionlint"; echo "delta-workflow: actionlint clean"
 else echo "delta-workflow: actionlint is not on PATH: the workflow SYNTAX was not checked by this run (the property checks were)"; fi
-echo "delta-workflow: single writer, dispatch-only evaluator, 12-hourly Tier 2, trusted checkout, permissions, no PAT, observe by default, dispatch of main's CI: ok (each property has a negative)"
+echo "delta-workflow: single writer, dispatch-only evaluator, 6-hourly Tier 2, trusted checkout, permissions, no PAT, observe by default, dispatch of main's CI: ok (each property has a negative)"
