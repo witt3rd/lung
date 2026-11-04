@@ -32,18 +32,19 @@ structure Item where
   verdict  : String := ""
   restarts : Nat := 0        -- times the steward process was started again after it died
   ref      : String := ""   -- the branch that holds the delivered work (set when it is verified)
+  pr       : String := ""   -- the pull request that delivers it (set when it is verified): landed means this pull request is MERGED
 
 def Item.toJson (i : Item) : Json :=
   Json.mkObj [("issue", i.issue), ("title", i.title), ("intent", i.intent), ("done_when", i.doneWhen),
     ("stage", Fleet.stageToString i.stage), ("steward", i.steward), ("hold_key", i.holdKey), ("hold_text", i.holdText),
-    ("report", i.report), ("verdict", i.verdict), ("restarts", i.restarts), ("ref", i.ref)]
+    ("report", i.report), ("verdict", i.verdict), ("restarts", i.restarts), ("ref", i.ref), ("pr", i.pr)]
 
 def Item.ofJson (j : Json) : Option Item := do
   let s (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
   let n (k : String) : Nat := ((j.getObjVal? k).toOption.bind (·.getNat?.toOption)).getD 0
   pure { issue := ← (j.getObjVal? "issue").toOption.bind (·.getNat?.toOption), title := s "title", intent := s "intent",
          doneWhen := s "done_when", stage := Fleet.stageOfString (s "stage"), steward := n "steward", holdKey := n "hold_key",
-         holdText := s "hold_text", report := s "report", verdict := s "verdict", restarts := n "restarts", ref := s "ref" }
+         holdText := s "hold_text", report := s "report", verdict := s "verdict", restarts := n "restarts", ref := s "ref", pr := s "pr" }
 
 def Item.task (i : Item) : Task :=
   { stage := i.stage, key := if i.holdKey == 0 then none else some i.holdKey, author := if i.steward == 0 then none else some i.steward }
@@ -228,6 +229,10 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
   if times ≥ 2 && (name == "list_asks" || name == "list_items" || name == "read_item") then
     return LungSpec.Refusal.repeatRefused
   let issueArg := Fleet.argNat j "issue"
+  -- the verbs about one ask all refuse a missing `issue` the same way
+  if issueArg.isNone && (name.endsWith "_ask" || name.endsWith "_steward" || name == "ask_principal" || name == "read_item") then
+    return LungSpec.Refusal.needsArg name "issue"
+  let n := issueArg.getD 0
   let st ← c.state
   -- every decision below is `LungSpec.Chief.verb` (proved: the cap, an ask taken only with Intent and Done when, closed only with proof
   -- it landed, a fresh hold key, bounded restarts); this function parses arguments, performs the acts and writes the words
@@ -240,7 +245,6 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       let st := match items.find? (·.issue == a.issue) with | some i => Fleet.stageToString i.stage | none => "not taken"
       s!"#{a.issue} [{st}] {a.title}\n   Intent: {a.intent}\n   Done when: {a.doneWhen}")
   | "take_ask" =>
-    let some n := issueArg | return LungSpec.Refusal.needsArg "take_ask" "issue"
     let ask := (← c.ledger.list).find? (·.issue == n)
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.take n ask.isSome ((ask.map (·.intent)).getD "" != "") ((ask.map (·.doneWhen)).getD "" != ""))
     match reply, ask with
@@ -250,7 +254,6 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       return s!"[#{n} taken into the record (assigned). Next: start_steward {n}.]"
     | other, _ => renderRefusal c name other issueArg
   | "start_steward" =>
-    let some n := issueArg | return LungSpec.Refusal.needsArg "start_steward" "issue"
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.startSteward n)
     match reply with
     | .started _ sid =>
@@ -265,7 +268,6 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       return s!"[steward #{sid} started for #{n} (one level down). Its report arrives as a message.]"
     | other => renderRefusal c name other
   | "steer_steward" =>
-    let some n := issueArg | return LungSpec.Refusal.needsArg "steer_steward" "issue"
     let msg := Fleet.argStr j "message"
     let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (.steer n (msg != ""))
     match reply with
@@ -276,7 +278,6 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       return s!"[steer queued for #{n}'s steward{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
     | other => renderRefusal c name other
   | "verify_ask" =>
-    let some n := issueArg | return LungSpec.Refusal.needsArg "verify_ask" "issue"
     let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (.verify n)
     match reply with
     | .validating _ =>
@@ -284,31 +285,33 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       let vcmd := (← IO.getEnv "LUNG_VALIDATE_CMD").getD (c.repo / "scripts" / "validate_repo").toString
       -- delivered but not landed work lives on a branch, not on main: the validator must judge that ref
       let ref := Fleet.argStr j "ref"
-      c.save { i with ref := ref }
+      c.save { i with ref, pr := Fleet.argStr j "pr" }
       c.start n "validator" vcmd (if ref.isEmpty then #[i.doneWhen] else #[i.doneWhen, ref]) #[]
       return s!"[a validator, not the steward, is judging #{n} against its Done when. Its verdict arrives as a message.]"
     | other => renderRefusal c name other
   | "ask_principal" =>
-    let some n := issueArg | return LungSpec.Refusal.needsArg "ask_principal" "issue"
     let q := Fleet.argStr j "question"; let opts := Fleet.argStr j "options"; let rec_ := Fleet.argStr j "recommendation"
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.askPrincipal n (q != ""))
     match reply with
     | .held _ k =>
       c.sync st'
-      let text := s!"{q}\n\nOptions: {opts}\n\nRecommendation: {rec_}\n\nStays stopped until answered: #{n}."
-      if let some i ← c.get n then c.save { i with holdKey := k, holdText := text }
+      let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
+      let text := s!"{q}\n\nOptions: {opts}\n\nRecommendation: {rec_}\n\nStays stopped until answered: #{n}.{if i.pr.isEmpty then "" else s!" Pull request: {i.pr}"}"
+      c.save { i with holdKey := k, holdText := text }
       c.ledger.decision n k text
       return s!"[#{n} is held for the principal (key {k}). Only a resolution carrying key {k} closes it: they answer with `lung-agent resolve {k} \"...\"`.]"
     | other => renderRefusal c name other
   | "close_ask" =>
-    let some n := issueArg | return LungSpec.Refusal.needsArg "close_ask" "issue"
-    -- the handler's part of the proof that the work landed: the delivered ref is reachable from main (no ref: verified on main itself)
+    -- the handler's part of the proof that the work landed: the delivered pull request is MERGED on GitHub (a squash merge leaves the branch
+    -- unreachable from main, so no ancestor guess); work with no pull request is landed only if it was judged on main itself
     let landed ← match ← c.get n with
       | some i =>
-        if i.stage == .done && !i.ref.isEmpty then do
-          let out ← IO.Process.output { cmd := "git", args := #["-C", c.repo.toString, "merge-base", "--is-ancestor", i.ref, "main"] }
-          pure (out.exitCode == 0)
-        else pure true
+        if i.stage != .done then pure true
+        else if i.pr.isEmpty then pure (i.ref.isEmpty || i.ref == "main")
+        else do
+          let _ ← IO.Process.output { cmd := "git", args := #["-C", c.repo.toString, "fetch", "--quiet"] }
+          let out ← IO.Process.output { cmd := "gh", args := #["pr", "view", i.pr, "--json", "state", "--jq", ".state"] }
+          pure (out.exitCode == 0 && out.stdout.trimAscii == "MERGED")
       | none => pure true
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (.close n landed)
     match reply with
@@ -323,7 +326,6 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     if items.isEmpty then return "(the record is empty)"
     return "\n".intercalate (items.toList.map fun i => s!"#{i.issue} {Fleet.stageToString i.stage} {i.title.take 60}{if i.stage == .held then s!"  (held: key {i.holdKey})" else ""}")
   | "read_item" =>
-    let some n := issueArg | return LungSpec.Refusal.needsArg "read_item" "issue"
     let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
     return s!"#{i.issue} {i.title} ({Fleet.stageToString i.stage})\nIntent: {i.intent}\nDone when: {i.doneWhen}\nverdict: {i.verdict}\nsteward report:\n{i.report}{if i.holdText != "" then s!"\nheld decision (key {i.holdKey}):\n{i.holdText}" else ""}"
   | _ => return LungSpec.Refusal.unknownVerb name
@@ -338,7 +340,7 @@ def tools : Json := Json.arr #[
   tool "list_asks" "List the open asks in the ledger, and which are already in your record." [] [],
   tool "take_ask" "Copy an ask into your own record (the queue). Refused if the ask lacks an Intent or a Done when: never guessed." [("issue", "Ask number")] ["issue"],
   tool "start_steward" "Hand a taken ask to a steward (a separate agent one level down). Its report arrives as a message." [("issue", "Ask number")] ["issue"],
-  tool "verify_ask" "Have a validator, who is not the steward, judge whether the ask's Done when is met. Only its PASS lets you close the ask. If the work is delivered on a branch and not yet landed, pass that branch as `ref` (the steward's report names it, e.g. agent/1-t1): the validator then judges that ref, not main." [("issue", "Ask number"), ("ref", "The branch holding the delivered work, from the steward's report; omit once it has landed on main")] ["issue"],
+  tool "verify_ask" "Have a validator, who is not the steward, judge whether the ask's Done when is met. Only its PASS lets you close the ask. If the work is delivered on a branch and not yet landed, pass that branch as `ref` (the steward's report names it, e.g. agent/1-t1): the validator then judges that ref, not main." [("issue", "Ask number"), ("ref", "The branch holding the delivered work, from the steward's report; omit once it has landed on main"), ("pr", "The pull request URL delivering it, from the steward's report; the ask closes only once it is MERGED")] ["issue"],
   tool "steer_steward" "Send a running steward a message it will read at its next turn boundary (a durable inbox item, not an interruption)." [("issue", "Ask number"), ("message", "What it should do or change")] ["issue", "message"],
   tool "ask_principal" "Hold an ask for a decision only the principal can make. State it so it stands alone: lead with the evidence, give options and a recommendation." [("issue", "Ask number"), ("question", "The decision needed"), ("options", "The options"), ("recommendation", "What you recommend")] ["issue", "question"],
   tool "close_ask" "Close a verified ask and note it on the ledger. Refused unless a validator passed it." [("issue", "Ask number")] ["issue"],

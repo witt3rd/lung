@@ -29,7 +29,10 @@ missing either part is refused by the chief, never guessed, so it does not wake 
 4. **Run.** `timeout 1800 lung-agent "Work the ledger."` with `LUNG_ROLE=chief` and caps, each overridable from the environment:
    `LUNG_MAX_ITEMS=2`, `LUNG_MAX_TASKS=3`, `LUNG_CALLS_PER_HOUR=120` (the machine-wide breaker), `LUNG_BUDGET=400000`, `CHIEF_RUN_TIMEOUT=1800`.
    `LUNG_AGENT` names the binary (pin a copy: a rebuild under a running chief once killed a run); `LUNG_JOURNAL` defaults to `$LUNG_CHIEF_DIR/run.journal`;
-   `LUNG_REPO` defaults to this checkout (the chief's landed check reads it).
+   `LUNG_REPO` defaults to this checkout (the chief's `git fetch` runs there).
+   **Landed** (S8) means the item's pull request is MERGED: `close_ask` runs `git fetch` then `gh pr view PR --json state` (so a GitHub squash merge counts; no
+   ancestor guess). `verify_ask` takes the PR URL as `pr` beside `ref`; the item records it and the merge hold carries it. A done item with no `pr` is landed only
+   when it was judged on `main` itself.
 5. **Outcome.** Every run appends exactly one plain line to `$LUNG_CHIEF_DIR/runs.log` (an idle tick or a refusal is not a run and adds none):
    `<UTC> run issue=1,2 agent=ok|timeout|exitN verdict=PASS,- pr=<url>,- merged=yes,no calls=N`. Per-issue columns are comma lists in issue order (`-` when
    absent); the issues are those whose record this run wrote; `verdict` is the item's validator verdict; `pr` is the pull-request URL found in the item's record;
