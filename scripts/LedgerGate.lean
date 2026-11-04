@@ -119,13 +119,21 @@ def main (args : List String) : IO UInt32 := do
   let baseFile := arg "--baseline" "scripts/ledger-baseline.txt"
   let baseTxt ← (do if ← System.FilePath.pathExists baseFile then IO.FS.readFile baseFile else pure "")
   let baseL := baseTxt.splitOn "\n"
-  let get (k : String) : Nat := (baseL.filterMap fun l => match l.splitOn " " with | [a, b] => if a == k then b.toNat? else none | _ => none).headD 0
   if args.contains "--write" then
     -- comment lines (the documented re-bases) are kept
     let notes := baseL.filter (·.startsWith "#")
     IO.FS.writeFile baseFile (("\n".intercalate notes) ++ (if notes.isEmpty then "" else "\n") ++ s!"proved {proved}\nopen {openN}\ntotal {total}\n")
     return 0
-  if proved < get "proved" then IO.eprintln s!"ledger: proved fell from {get "proved"} to {proved}"; bad := bad + 1
-  -- open may rise only by the claims newly written down (a discovered obligation is honest; an old one silently reopened is not)
-  if baseL.length > 1 && openN > get "open" + (total - get "total") then IO.eprintln s!"ledger: open rose from {get "open"} to {openN} with {total - get "total"} new claim(s)"; bad := bad + 1
+  -- the verdict on a baseline's lines: how many ratchets it breaks
+  let verdict (baseL : List String) : IO Nat := do
+    let get (k : String) : Nat := (baseL.filterMap fun l => match l.splitOn " " with | [a, b] => if a == k then b.toNat? else none | _ => none).headD 0
+    let mut bad := 0
+    if proved < get "proved" then IO.eprintln s!"ledger: proved fell from {get "proved"} to {proved}"; bad := bad + 1
+    -- open may rise only by the claims newly written down (a discovered obligation is honest; an old one silently reopened is not)
+    if baseL.length > 1 && openN > get "open" + (total - get "total") then IO.eprintln s!"ledger: open rose from {get "open"} to {openN} with {total - get "total"} new claim(s)"; bad := bad + 1
+    return bad
+  bad := bad + (← verdict baseL)
+  -- `--selftest`: the gate can fail (check-failure-modes, test 2): a baseline claiming more proved than exist must be rejected, in this same process
+  if args.contains "--selftest" && bad == 0 && (← IO.FS.withIsolatedStreams (verdict ["proved 9999", "open 0"])).2 == 0 then
+    IO.eprintln "tier1: the ledger gate cannot fail"; return 1
   return if bad == 0 then 0 else 1
