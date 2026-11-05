@@ -23,6 +23,13 @@ real() { python3 scripts/select-tests.py --check --files "$@" --tests $all | pas
 has() { local got want=$1; shift; got=$(real "$@"); case " $got " in *" $want "*) ;; *) fail "a delta touching '$*' did not select $want (selected: $got)";; esac; }
 has scripts/test_breaker.sh impl/Lung/Breaker.lean; has scripts/test_baseline_monotone.sh scripts/baseline-monotone.py; has scripts/test_land_direct.sh scripts/land-direct
 has scripts/test_baseline_monotone.sh scripts/closure-baseline.txt; has scripts/test_gate_diff_improving.sh scripts/closure-baseline.txt; has scripts/test_gate_diff_improving.sh scripts/gate-diff-improving.sh
+# sealed tests (scripts/sealed-tests.txt, decision 0014 item 2): a Lean change selects none of the lander-family tests and not their checker, except through the allowances of the one that runs `lung-check --replay-land`
+lean=$(real spec/LungSpec/Say.lean spec/LungSpec/Basic.lean impl/Lung/Breaker.lean)
+for t in test_action_lander test_deliver_pr test_land_direct test_land test_sealed_tests; do case " $lean " in *" scripts/$t.sh "*) fail "a Lean change selected the sealed test $t";; esac; done
+has scripts/test_sealed_reach.sh spec/LungSpec/Say.lean; has scripts/test_breaker.sh impl/Lung/Breaker.lean         # the reach check and the executables' tests are still selected by Lean
+for f in spec/LungSpec/Lander.lean impl/Lung/LanderCheck.lean impl/Lung/Check.lean; do has scripts/test_land.sh $f; has scripts/test_sealed_tests.sh $f; done   # the declared allowances
+for t in test_action_lander test_deliver_pr test_land_direct test_land; do has scripts/$t.sh scripts/land; done; has scripts/test_sealed_tests.sh scripts/land   # what they run still selects them
+[ "$(real scripts/sealed-tests.txt | wc -w)" = "$nall" ] || fail "a change to the sealed list did not select every test (it is gate-defining)"
 for f in AGENTS.md lakefile.toml; do [ "$(real $f | wc -w)" = "$nall" ] || fail "the unmapped path $f did not select every test ($nall)"; done
 [ "$(real docs/decisions/0013-tier1-speed.md | wc -w)" -lt "$nall" ] || fail "a docs file nobody reads selected every test"
 python3 - "$sel" <<'PY' || fail "the oracle: a test names a scripts/ file that its map entry does not depend on (the selector would miss a change to it)"
@@ -70,6 +77,22 @@ git reset -q --hard; git clean -fdq
 printf 'x\n' > scripts/test_new.sh; [ "$(python3 "$sel" --check --base main --tests scripts/test_a.sh scripts/test_new.sh)" = scripts/test_new.sh ] || fail "a test absent from the map was not selected"; rm scripts/test_new.sh   # a test absent from the map is selected; the drift check also flags it
 printf 'x\n' > scripts/test_new.sh; python3 "$sel" --check-map 2>/dev/null && fail "an unmapped new test passed the drift check"; rm scripts/test_new.sh
 [ "$(python3 "$sel" --check --base nonexistent-ref | wc -l)" = 5 ] || fail "no merge base did not select all"
+# 2b. sealed tests (the list is scripts/sealed-tests.txt in the tree): test_s runs no Lean code (it names the executable and `lake` only in text the stub never runs); test_m runs one executable;
+#     the tree's own tests are listed as sealed with allowances `only:Lib.Leaf` / `mod:Lib.A` (A and what it imports)
+git reset -q --hard; git clean -fdq; base0=$(git rev-parse HEAD)
+printf 'lake env lean --run x\n.lake/build/bin/ea x\nbash scripts/helper.sh\ncat impl/Lib/Common.lean\n' > scripts/test_s.sh; printf 'echo help\n' > scripts/helper.sh
+printf 'scripts/test_s.sh only:Lib.Leaf mod:Lib.A\n' > scripts/sealed-tests.txt; python3 "$sel" --write-map; git add -A; git commit -qm sealed; ALL5="scripts/test_a.sh scripts/test_b.sh scripts/test_docs.sh scripts/test_s.sh scripts/test_scr.sh scripts/test_var.sh"
+ch impl/Lib/OnlyB.lean;  expect "scripts/test_b.sh"                  # a Lean module the sealed test's text names (a path, an executable) does not select it
+ch impl/Lib/Common.lean; expect "scripts/test_a.sh scripts/test_b.sh scripts/test_s.sh"   # ... except through `mod:Lib.A`, which imports Common
+ch impl/Lib/Leaf.lean;   expect "scripts/test_s.sh"                  # `only:Lib.Leaf`: the file itself, though no executable links it
+ch impl/Lib/A.lean;      expect "scripts/test_a.sh scripts/test_s.sh"
+ch scripts/helper.sh;    expect "scripts/test_s.sh"                  # what it runs still selects it
+ch scripts/sealed-tests.txt; expect "$ALL5"                          # the list is gate-defining
+printf 'scripts/test_s.sh\n' > scripts/sealed-tests.txt; git add -A; git commit -q --allow-empty -m sealed2
+ch impl/Lib/Common.lean; expect "scripts/test_a.sh scripts/test_b.sh"; ch impl/Lib/Leaf.lean; expect ""   # sealed with no allowance: no Lean change selects it
+git reset -q --hard; git rm -q -f scripts/sealed-tests.txt; git commit -qm unsealed; python3 "$sel" --write-map; git add -A; git commit -q --allow-empty -m unsealed2
+ch impl/Lib/OnlyB.lean;  expect "scripts/test_b.sh scripts/test_s.sh"   # not sealed (no list entry): the static scan's Lean dependencies apply again
+git reset -q --hard "$base0"; git clean -fdq
 # 3. the soundness check can fail: a map that lost a dependency omits an affected test; --check must reject it (and without --check the omission goes unseen)
 sed 's/ bin:eb//; s/ bin:ea//' scripts/tests-map.txt > "$T/stale.txt"
 ch impl/Lib/B.lean

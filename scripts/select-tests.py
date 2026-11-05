@@ -7,7 +7,8 @@ is derived from the test scripts (--write-map) and tier 1 fails on drift (--chec
 import os, re, subprocess, sys
 
 MAP = "scripts/tests-map.txt"
-GATE = {"scripts/tier1.sh", "scripts/run-tests-parallel.sh", "scripts/select-tests.sh", "scripts/select-tests.py", MAP, "lakefile.lean", "lake-manifest.json", "lean-toolchain", "mise.toml"}
+SEALED = "scripts/sealed-tests.txt"   # tests that run NO Lean code (checked: scripts/test_sealed_tests.sh, scripts/test_sealed_reach.sh); decision 0014, item 2
+GATE = {"scripts/tier1.sh", "scripts/run-tests-parallel.sh", "scripts/select-tests.sh", "scripts/select-tests.py", MAP, SEALED, "lakefile.lean", "lake-manifest.json", "lean-toolchain", "mise.toml"}
 LEAF = {"scripts/tier1.sh", "scripts/tier2.sh"}   # gate runners: their text is not a dependency (a change to tier1.sh is in GATE)
 TOK = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_./+-]*")
 
@@ -68,6 +69,20 @@ def expand(tree, deps):
                 new = scan(tree, f) - out; out |= new | {f}; todo += sorted(new)
     return out
 
+def sealed(tree):
+    """SEALED: test -> its declared Lean allowances (`mod:M` = M and what it imports, `only:M` = M's own file). A sealed test runs no Lean code except what an allowance declares, so the
+    static scan's Lean dependencies (lean:*, bin:*, a Lean source file or directory: they come from the lander scripts' DEFAULT text, which the test stubs) are dropped for it; its other
+    dependencies (the scripts it runs, the data it reads) stay. The claim is checked, not trusted: the test runs in a tree whose Lean sources are poisoned and whose Lean tools and executables
+    are tripwires (scripts/test_sealed_tests.sh), and the allowances against what the replay really reaches (scripts/test_sealed_reach.sh)."""
+    out = {}
+    for l in tree.read(SEALED).split("\n"):
+        w = l.split()
+        if w and w[0][0] != "#": out[w[0]] = [x for x in w[1:] if x.startswith(("mod:", "only:"))]
+    return out
+
+def leaning(d):   # a dependency that is Lean code: any lean:*, any exe and its closure, a Lean module or the substrate (a file or a directory of them)
+    return d == "lean:*" or d.startswith(("bin:", "impl/", "spec/", "substrate/"))
+
 def derive(tree):   # the committed map: each test's DIRECT dependencies (it changes only when the test script does); the transitive part is computed from the tree
     return {t: sorted(scan(tree, t)) for t in sorted(f for f in tree.files if re.fullmatch(r"scripts/test_[\w-]+\.sh", f) and not f.startswith("scripts/test_e2e_"))}
 
@@ -77,7 +92,9 @@ def render(m):
 
 def select(tree, m, changed, deleted, universe):
     """-> (the tests of `universe` the change can affect, why). A test absent from the map is always selected."""
-    m = {t: expand(tree, d) - {t} for t, d in m.items()}; lean = set(tree.mod.values())
+    m = {t: expand(tree, d) - {t} for t, d in m.items()}; lean = set(tree.mod.values()); seal = sealed(tree)
+    for t in m:
+        if t in seal: m[t] = {d for d in m[t] if not leaning(d)} | set(seal[t])   # sealed: no Lean dependency but its allowances
     hit, why = {t for t in universe if t not in m}, []
     reasons = [f"{f}: deleted or renamed" for f in deleted] + ([] if tree.ok else ["the Lean import graph is not resolved"])
     exes = set()
@@ -89,7 +106,8 @@ def select(tree, m, changed, deleted, universe):
         elif os.path.basename(f) in ("AGENTS.md", "CLAUDE.md") or not (f.startswith(("docs/", "scripts/", ".github/")) or f in ("README.md", "CODEOWNERS")):
             reasons.append(f"{f}: unmapped")
         for t, d in m.items():
-            if f == t or any(f == x or (x.endswith("/") and f.startswith(x)) for x in d) or ("lean:*" in d and (f in lean or f.startswith("substrate/"))): hit.add(t); why.append(f"{f} -> {t}")
+            if f == t or any(f == x or (x.endswith("/") and f.startswith(x)) for x in d) or ("lean:*" in d and (f in lean or f.startswith("substrate/"))) or \
+               any((x.startswith("only:") and tree.mod.get(x[5:]) == f) or (x.startswith("mod:") and f in {tree.mod.get(k) for k in tree.closure(x[4:])}) for x in d): hit.add(t); why.append(f"{f} -> {t}")
     hit |= {t for t, d in m.items() if exes & {x[4:] for x in d if x.startswith("bin:")}}
     return (set(universe), reasons) if reasons else (hit & set(universe), why)
 
