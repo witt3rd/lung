@@ -209,14 +209,131 @@ theorem mem_ghAsks (body : String) (j : Json) (arr : Array Json) (a : Ask) (hj :
     cases hg : j.getArr? <;> simp_all [Except.toOption]
   simp [ghAsks, hj, har', bind, Except.bind, pure, Except.pure, Except.toOption, List.mem_filterMap]
 
+/-! ### Pages: `gh api --paginate` prints one JSON array per page
+
+A charter of more than one page (30 sub-issues by default) arrives as several documents one after another. `ghAsks` reads one document, so it refused such an answer, and the chief could not list
+its own charter (the old tick read every page, the agent did not). `pages` cuts the output into its documents; `ghPaged` reads each and joins the asks, in the order the pages came. -/
+
+/-- The scan state: the characters still to read, the bracket depth, whether inside a string, whether the last character was a backslash, the current document (reversed) and the finished ones. -/
+def pagesGo : List Char → Nat → Bool → Bool → List Char → List String → List String
+  | [], _, _, _, cur, acc => if cur.any (fun c => !c.isWhitespace) then acc ++ [String.ofList cur.reverse] else acc
+  | c :: cs, d, inS, esc, cur, acc =>
+    if inS then
+      if esc then pagesGo cs d true false (c :: cur) acc
+      else if c == '\\' then pagesGo cs d true true (c :: cur) acc
+      else if c == '"' then pagesGo cs d false false (c :: cur) acc
+      else pagesGo cs d true false (c :: cur) acc
+    else if c == '"' then pagesGo cs d true false (c :: cur) acc
+    else if c == '[' || c == '{' then pagesGo cs (d + 1) false false (c :: cur) acc
+    else if c == ']' || c == '}' then
+      if d ≤ 1 then pagesGo cs 0 false false [] (acc ++ [String.ofList (c :: cur).reverse])
+      else pagesGo cs (d - 1) false false (c :: cur) acc
+    else if d == 0 && cur.isEmpty && c.isWhitespace then pagesGo cs 0 false false [] acc
+    else pagesGo cs d false false (c :: cur) acc
+
+/-- The JSON documents of paginated output: each top-level array or object is one (brackets inside strings do not count), and anything else left over is a document too (so it is refused when read). -/
+def pages (body : String) : List String := pagesGo body.toList 0 false false [] []
+
+/-- The open asks of a paginated answer: every page read as `ghAsks` reads one, joined in order. An answer with no document at all is refused, not read as an empty charter. -/
+def ghPaged (body : String) : Except String (Array Ask) :=
+  match pages body with
+  | [] => .error "gh answered nothing"
+  | ps => do pure ((← ps.mapM ghAsks).foldl (· ++ ·) #[])
+
+/-- **One page is read as it always was.** -/
+theorem ghPaged_one (body p : String) (h : pages body = [p]) : ghPaged body = ghAsks p := by
+  simp [ghPaged, h, bind, Except.bind, pure, Except.pure, List.mapM_cons]
+  cases ghAsks p <;> simp
+
+theorem mapM_error_of_mem {α β : Type} (f : α → Except String β) (l : List α) (p : α) (hp : p ∈ l) (m : String) (h : f p = .error m) :
+    ∃ m', l.mapM f = .error m' := by
+  induction l with
+  | nil => simp at hp
+  | cons x xs ih =>
+    rcases List.mem_cons.mp hp with rfl | hp
+    · exact ⟨m, by simp [List.mapM_cons, h, bind, Except.bind]⟩
+    · cases hx : f x with
+      | error m1 => exact ⟨m1, by simp [List.mapM_cons, hx, bind, Except.bind]⟩
+      | ok v =>
+        obtain ⟨m2, h2⟩ := ih hp
+        exact ⟨m2, by simp [List.mapM_cons, hx, bind, Except.bind, h2]⟩
+
+theorem mapM_ok_mem {α β : Type} (f : α → Except String β) (l : List α) (rs : List β) (h : l.mapM f = .ok rs) :
+    ∀ r ∈ rs, ∃ p ∈ l, f p = .ok r := by
+  induction l generalizing rs with
+  | nil => simp [List.mapM_nil, pure, Except.pure] at h; subst h; simp
+  | cons x xs ih =>
+    intro r hr
+    cases hx : f x with
+    | error m => simp [List.mapM_cons, hx, bind, Except.bind] at h
+    | ok v =>
+      cases hs : xs.mapM f with
+      | error m => simp [List.mapM_cons, hx, hs, bind, Except.bind] at h
+      | ok vs =>
+        simp [List.mapM_cons, hx, hs, bind, Except.bind, pure, Except.pure] at h
+        subst h
+        rcases List.mem_cons.mp hr with rfl | hr
+        · exact ⟨x, List.mem_cons_self .., hx⟩
+        · obtain ⟨p, hp, hf⟩ := ih vs hs r hr
+          exact ⟨p, List.mem_cons_of_mem _ hp, hf⟩
+
+theorem foldl_append_mem (rs : List (Array Ask)) (acc : Array Ask) (a : Ask) (h : a ∈ (rs.foldl (· ++ ·) acc).toList) :
+    a ∈ acc.toList ∨ ∃ r ∈ rs, a ∈ r.toList := by
+  induction rs generalizing acc with
+  | nil => exact Or.inl h
+  | cons r rs ih =>
+    rcases ih (acc ++ r) h with h1 | ⟨r', hr', ha⟩
+    · simp only [Array.toList_append, List.mem_append] at h1
+      rcases h1 with h1 | h1
+      · exact Or.inl h1
+      · exact Or.inr ⟨r, List.mem_cons_self .., h1⟩
+    · exact Or.inr ⟨r', List.mem_cons_of_mem _ hr', ha⟩
+
+/-- **A page that cannot be read refuses the whole answer** (an unread page is never skipped: the charter would be short). -/
+theorem ghPaged_refuses (body : String) (p e : String) (hp : p ∈ pages body) (h : Json.parse p = .error e) : ∃ m, ghPaged body = .error m := by
+  have hne : pages body ≠ [] := List.ne_nil_of_mem hp
+  obtain ⟨m, hm⟩ := mapM_error_of_mem ghAsks (pages body) p hp e (ghAsks_refused p e h)
+  refine ⟨m, ?_⟩
+  unfold ghPaged
+  split
+  · rename_i h0; exact absurd h0 hne
+  · simp [hm, bind, Except.bind]
+
+/-- Every ask of a paginated answer is open. -/
+theorem ghPaged_open (body : String) (as : Array Ask) (h : ghPaged body = .ok as) : ∀ a ∈ as.toList, a.open_ = true := by
+  intro a ha
+  unfold ghPaged at h
+  split at h
+  · simp at h
+  · cases hm : (pages body).mapM ghAsks with
+    | error m => simp [hm, bind, Except.bind] at h
+    | ok rs =>
+      simp [hm, bind, Except.bind, pure, Except.pure] at h
+      subst h
+      rcases foldl_append_mem rs #[] a ha with h1 | ⟨r, hr, har⟩
+      · simp at h1
+      · obtain ⟨q, _, hq⟩ := mapM_ok_mem ghAsks (pages body) rs hm r hr
+        exact ghAsks_open q r hq a har
+
+-- the cut, on the shapes `gh` prints: two pages, brackets and quotes inside a body, a page of objects, whitespace between, junk, nothing
+#guard pages "[1,2][3]" == ["[1,2]", "[3]"]
+#guard pages "[{\"a\":1}]\n[{\"b\":2}]\n" == ["[{\"a\":1}]", "[{\"b\":2}]"]
+#guard pages "[{\"body\":\"x ] [ y \\\" ]\"}][2]" == ["[{\"body\":\"x ] [ y \\\" ]\"}]", "[2]"]
+#guard pages "[[1],[2]]" == ["[[1],[2]]"]
+#guard pages "  [1]  " == ["[1]"]
+#guard pages "" == []
+#guard pages "boom" == ["boom"]
+#guard pages "]" == ["]"]
+#guard pages "[1] boom" == ["[1]", "boom"]
+
 /-- The asks the backend lists, from what the handler fetched: the directory's files, or `gh`'s answer. -/
 def Target.asks : Target → List (String × String) → String → Except String (Array Ask)
   | .file _, files, _ => .ok (fileAsks files)
-  | .gh .., _, body => ghAsks body
+  | .gh .., _, body => ghPaged body
 
 theorem asks_file (dir : String) (fs : List (String × String)) (b : String) : (Target.file dir).asks fs b = .ok (fileAsks fs) := rfl
 
-theorem asks_gh (r : String) (c : Nat) (w : Bool) (fs : List (String × String)) (b : String) : (Target.gh r c w).asks fs b = ghAsks b := rfl
+theorem asks_gh (r : String) (c : Nat) (w : Bool) (fs : List (String × String)) (b : String) : (Target.gh r c w).asks fs b = ghPaged b := rfl
 
 theorem reads_file (dir : String) : (Target.file dir).reads = { dir := some (dir ++ "/asks") } := rfl
 
