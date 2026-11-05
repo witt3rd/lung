@@ -158,7 +158,7 @@ def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : Str
     rt := ex (.inject a ⟨2, ← put s!"{prompt} (agent {i})"⟩) rt
     rt := ex (.run a) rt
   -- start every call at once
-  let mut tasks : Array (Nat × Task (Except IO.Error String)) := #[]
+  let mut tasks : Array (Nat × Task (Except IO.Error (Except String LungSpec.WireReply.Reply))) := #[]
   for i in [0:n] do
     let a := 3 + i
     if let some req := rt.llm.getD a none then
@@ -167,21 +167,21 @@ def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : Str
         | .user _ (.ref h _) => some ("user", st[h]!)
         | .assistant (.ref h _) => some ("assistant", st[h]!)
         | _ => none
-      tasks := tasks.push (a, ← IO.asTask (prio := .dedicated) (chat cp base key (chatBody model lim.maxTokens msgs) lim.httpMs.toUInt32 false))
+      tasks := tasks.push (a, ← IO.asTask (prio := .dedicated) (chatReply cp base key (chatBody model lim.maxTokens msgs) lim.httpMs.toUInt32 false))
   IO.eprintln s!"[fleet] {tasks.size} calls in flight at once"
   let mut doneAt : Array Nat := #[]
   let mut pending := tasks
   while !pending.isEmpty do
-    let mut still : Array (Nat × Task (Except IO.Error String)) := #[]
+    let mut still : Array (Nat × Task (Except IO.Error (Except String LungSpec.WireReply.Reply))) := #[]
     let mut progressed := false
     for (a, t) in pending do
       if (← IO.hasFinished t) then
         progressed := true
         let r : Completion ← match t.get with
           | .error e => pure (.failed (Lung.classifyError (toString e)).1)
-          | .ok body => match parseReply body with
+          | .ok answer => match answer with
             | .error _ => pure (.failed ⟨.output, none⟩)
-            | .ok (text, cost) => do pure (.reply (← put text) cost)
+            | .ok r => do pure (.reply (← put r.content) r.cost)
         rt := ex (.complete a r) rt
         rt := ex (.run a) rt
         rt := ex (.run 2) rt

@@ -2,7 +2,7 @@ import Lung.Env
 /-! # The model-call handler (decision 0007): one call, answered by events
 
 The `callLlm` port's handler: build the request from the context (rendered by `Lung.Native`, shaped by `LungSpec.Reply`), refuse a prompt that
-cannot fit, count cache coherence and drift, call the provider (`Lung.Llm.chatJson`), classify a failure, parse the reply. What the request is
+cannot fit, count cache coherence and drift, call the provider (`Lung.Llm.chatReply`), classify a failure, parse the reply. What the request is
 shown (no tools on the last call), which calls of the reply count, which carry arguments that may run, and what a cut-off reply becomes are
 decided in the spec (`LungSpec.Reply`, with theorems); this performs the call and stores the texts. Suites: the scripts below (overflow,
 streaming and the cut-off, drift, a tool turn) and `lung-check` (`Lung.ReplyCheck`: the decisions against the code they replaced). -/
@@ -40,26 +40,26 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
   let msgs := requestMsgs e.sysText (Lung.Native.render st req.context) (closing e.lim.window req)
   let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs (some (Json.arr (e.tools.map (·.schema)))) (toolsOff req) true
   IO.eprintln (callLine e.model req.context.length)
-  match ← (Lung.Llm.chatJson e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs)).toBaseIO with
+  match ← (Lung.Llm.chatReply e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs)).toBaseIO with
   | .error err =>
     let (f, msg) := Lung.classifyError (toString err)
     let out := providerFailed f msg
     IO.eprintln out.say
     pure out.events
   | .ok parsed =>
-    match parsed.bind Lung.Native.parseReply with
+    match parsed with
     | .error err =>
       let out := badReply (toString err)
       IO.eprintln out.say
       pure out.events
     | .ok r =>
-      if let some line := driftNote e.model (Lung.Native.servedModel r.json) then
+      if let some line := driftNote e.model r.served then
         e.stats.modify fun x => { x with drift := x.drift + 1 }
         IO.eprintln line
-      if let some (pt, ct) := Lung.Llm.parseCache r.json then
+      if let some (pt, ct) := r.cache then
         IO.eprintln (usageLine pt ct)
         e.stats.modify fun x => { x with calls := x.calls + 1, prompt := x.prompt + pt, cached := x.cached + ct }
-      let cut := cutOff req (Lung.Native.finishReason r.json)
+      let cut := cutOff req r.finish
       let native := admitCalls req r.calls
       -- the machine's calls: ids are its own; a call whose tool does not exist, or whose arguments do not parse or fit its schema, has args handle 0
       -- (refused as bad arguments)

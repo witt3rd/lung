@@ -1,4 +1,7 @@
 import Lean.Data.Json
+import LeanJson.Parse
+import VbmLlm.OpenAI.Render
+import LungSpec.WireReply
 import LungSpec.Actor
 import LungSpec.Policy
 import LungSpec.Stored
@@ -79,54 +82,18 @@ def parseReply (j : Json) : Except String Reply := do
 
 /-! ### Streaming
 
-lung asks providers to stream (`stream: true`): a non-streaming reply can be capped by the provider (Copilot lists
-`max_non_streaming_output_tokens: 16000` for the Claude models) no matter what we send, a streamed one is not. The
-substrate returns the whole event stream; `normalize` folds it into the single JSON response a non-streaming call would
-have returned, so every parser downstream is unchanged. -/
+lung asks providers to stream (`stream: true`): a non-streaming reply can be capped by the provider (Copilot lists `max_non_streaming_output_tokens: 16000` for the Claude models) no matter what we
+send, a streamed one is not. The substrate returns the whole event stream; `LungSpec.WireReply` splits it into events, the pinned library (`vbm-llm`, decision 0015) folds them into one typed reply and
+the spec reads what lung takes from it. This file moves the bytes: the data of each event goes through the pinned parser. -/
 
-/-- Fold a server-sent-event stream into one chat-completions response, as parsed (a response that is already JSON is parsed, and a text that does not
-parse is the parse error): the reply is rendered and parsed once, here, never folded into text and parsed again. -/
-def normalize (resp : String) : Except String Json := Id.run do
-  if resp.trimAscii.startsWith "{" then return Json.parse resp
-  let mut content := ""
-  let mut calls : Array (Nat × String × String × String) := #[]    -- (index, id, name, arguments)
-  let mut finish : Option String := none
-  let mut usage : Option Json := none
-  let mut err : Option String := none
-  let mut served : Option String := none
-  let str (o : Json) (k : String) : Option String := (o.getObjVal? k).toOption.bind (·.getStr?.toOption)
-  for line in resp.splitOn "\n" do
-    let l := line.trimAscii.toString
-    unless l.startsWith "data:" do continue
-    let payload := (l.drop 5).trimAscii.toString
-    if payload == "[DONE]" || payload.isEmpty then continue
-    let some j := (Json.parse payload).toOption | continue
-    if let some e := (j.getObjVal? "error").toOption then err := some e.compress
-    if served.isNone then served := str j "model"
-    if let some u := (j.getObjVal? "usage").toOption then
-      if u != Json.null then usage := some u
-    let some ch := ((j.getObjVal? "choices").toOption.bind (·.getArr?.toOption)).bind (·[0]?) | continue
-    if let some fr := str ch "finish_reason" then finish := some fr
-    let some d := (ch.getObjVal? "delta").toOption | continue
-    if let some c := str d "content" then content := content ++ c
-    if let some tcs := (d.getObjVal? "tool_calls").toOption.bind (·.getArr?.toOption) then
-      for tc in tcs do
-        let idx := ((tc.getObjVal? "index").toOption.bind (·.getNat?.toOption)).getD 0
-        let id := (str tc "id").getD ""
-        let f := (tc.getObjVal? "function").toOption
-        let name := (f.bind (str · "name")).getD ""
-        let args := (f.bind (str · "arguments")).getD ""
-        match calls.findIdx? (·.1 == idx) with
-        | some i => let (a, b, c, e) := calls[i]!; calls := calls.set! i (a, if b.isEmpty then id else b, c ++ name, e ++ args)
-        | none => calls := calls.push (idx, id, name, args)
-  if let some e := err then return .ok (Json.mkObj [("stream_error", e)])
-  let toolCalls := Json.arr (calls.map fun (_, id, name, args) =>
-    Json.mkObj [("id", id), ("type", "function"), ("function", Json.mkObj [("name", name), ("arguments", if args.trimAscii.isEmpty then "{}" else args)])])
-  let msg := Json.mkObj ([("role", Json.str "assistant"), ("content", if content.isEmpty then Json.null else Json.str content)] ++
-    (if calls.isEmpty then [] else [("tool_calls", toolCalls)]))
-  .ok (Json.mkObj ([("choices", Json.arr #[Json.mkObj [("message", msg), ("finish_reason", match finish with | some f => Json.str f | none => Json.null)]])] ++
-    (match usage with | some u => [("usage", u)] | none => []) ++
-    (match served with | some m => [("model", Json.str m)] | none => [])))
+/-- The pinned parser on the data of one event (`LeanJson.parseFast`, proved equal to the RFC 8259 reference in `vbm-json`). -/
+def parseData (s : String) : Option LeanJson.Value := (LeanJson.parseFast s.toUTF8).toOption
+
+/-- A streamed reply: split into events, folded, read (`LungSpec.WireReply.ofStream`). -/
+def streamReply (raw : String) : Except String LungSpec.WireReply.Reply := LungSpec.WireReply.ofStream parseData raw
+
+/-- A plain JSON answer, parsed (the old reader; the streams do not come here). -/
+def normalize (resp : String) : Except String Json := Json.parse resp
 
 /-- The model the provider says it served. -/
 def servedModel (j : Json) : Option String :=
@@ -148,24 +115,22 @@ def selfTest : IO UInt32 := do
     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}",
     "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}",
     "data: [DONE]", ""]
-  let ok1 ← do
-    match (normalize sse).bind parseReply with
-    | .ok r => pure (r.content == "Hello" && r.calls.size == 1 && r.calls[0]!.id == "call_1" && r.calls[0]!.name == "python" &&
-                     r.calls[0]!.args == "{\"code\":\"1+1\"}" && r.cost == LungSpec.Policy.weightedCost 10 0 4)
-    | .error _ => pure false
-  let fr (t : String) := (normalize t).toOption.bind finishReason
+  let ok1 := match streamReply sse with
+    | .ok r => r.content == "Hello" && r.calls.size == 1 && r.calls[0]!.id == "call_1" && r.calls[0]!.name == "python" &&
+                     r.calls[0]!.args == "{\"code\":\"1+1\"}" && r.cost == LungSpec.Policy.weightedCost 10 0 4
+    | .error _ => false
+  let fr (t : String) := (streamReply t).toOption.bind (·.finish)
   let ok2 := fr sse == some "tool_calls"
-  let cut := "data: {\"choices\":[{\"delta\":{\"content\":\"abc\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n"
+  let cut := "data: {\"choices\":[{\"delta\":{\"content\":\"abc\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
   let ok3 := fr cut == some "length"
-  let plain := "{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}"
-  let ok4 := (normalize plain).toOption == (Json.parse plain).toOption && (normalize plain).toOption.isSome
-  let ok5 := ((normalize "data: {\"error\":{\"message\":\"boom\"}}\n").toOption.map (·.compress)).any (·.startsWith "{\"stream_error\"")
+  -- a stream that stopped before its finish reason is not a reply; one that stopped after it, before the sentinel, is
+  let ok4 := (streamReply "data: {\"choices\":[{\"delta\":{\"content\":\"ab\"}}]}\n\n").toOption.isNone &&
+             (streamReply "data: {\"choices\":[{\"delta\":{\"content\":\"ab\"},\"finish_reason\":\"stop\"}]}\n\n").toOption.isSome
+  let ok5 := match streamReply "data: {\"error\":{\"message\":\"boom\"}}\n\n" with | .error e => (e.splitOn "boom").length > 1 | .ok _ => false
   -- a parameterless tool call arrives with empty arguments: it means {}
-  let emptyArgs := "{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"list_asks\",\"arguments\":\"\"}}]}}]}"
-  let ok6 := match (Json.parse emptyArgs).bind parseReply with | .ok r => r.calls.size == 1 && r.calls[0]!.args == "{}" | .error _ => false
-  let sseEmpty := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"list_asks\",\"arguments\":\"\"}}]}}]}\n\ndata: [DONE]\n"
-  let ok7 := match (normalize sseEmpty).bind parseReply with | .ok r => r.calls.size == 1 && r.calls[0]!.args == "{}" | .error _ => false
-  let bad := [ok1, ok2, ok3, ok4, ok5, ok6, ok7].filter (!·) |>.length
+  let sseEmpty := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"list_asks\",\"arguments\":\"\"}}]}}]}\n\ndata: [DONE]\n\n"
+  let ok6 := match streamReply sseEmpty with | .ok r => r.calls.size == 1 && r.calls[0]!.args == "{}" | .error _ => false
+  let bad := [ok1, ok2, ok3, ok4, ok5, ok6].filter (!·) |>.length
   IO.println s!"stream folding: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
   return if bad == 0 then 0 else 1
 
