@@ -63,6 +63,7 @@ import LungSpec.Schedule
 import LungSpec.Settle
 import LungSpec.Speculation
 import LungSpec.Steward
+import LungSpec.StewardPlan
 import LungSpec.Stored
 import LungSpec.Substrate
 import LungSpec.Supervisor
