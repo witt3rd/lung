@@ -30,8 +30,8 @@ def tools : Json := Json.arr #[
   tool "validate_task" "Have a read-only validator, who is not the author, judge a finished task. Only a validator's PASS makes a task done." [("task", "Task id")] ["task"],
   tool "rework_task" "Send an active task back to its crew coder with instructions." [("task", "Task id"), ("instructions", "What to fix")] ["task", "instructions"],
   tool "steer_task" "Send a running crew coder a message it will read at its next turn boundary (a durable inbox item, not an interruption)." [("task", "Task id"), ("message", "What it should do or change")] ["task", "message"],
-  tool "land_task" "Merge a done task to main. Needs the principal's authority; refused without it." [("task", "Task id")] ["task"],
-  tool "deliver_task" "Open a pull request for a done task (once). It never merges: the principal merges." [("task", "Task id")] ["task"],
+  tool "land_task" "Land a done task on main with scripts/land-direct (rebase, Tier 1, fast-forward push; no pull request). Needs the principal's authority; refused without it." [("task", "Task id")] ["task"],
+  tool "deliver_task" "Open a pull request for a done task (once). Lung has no pull requests (decision 0012): use land_task instead." [("task", "Task id")] ["task"],
   tool "list_tasks" "List every task and its stage." [] [],
   tool "read_task" "Show one task: brief, stage, author, verdict and last report." [("task", "Task id")] ["task"],
   tool "stop_task" "Stop a task and record it failed (its worktree is kept)." [("task", "Task id")] ["task"]]

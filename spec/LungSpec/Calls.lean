@@ -65,8 +65,8 @@ def V.entry : V → Entry
   | .rework => ⟨"rework_task", "Send an active task back to its crew coder with instructions.", [("task", "Task id"), ("instructions", "What to fix")]⟩
   | .steer => ⟨"steer_task", "Send a running crew coder a message it will read at its next turn boundary (a durable inbox item, not an interruption).",
       [("task", "Task id"), ("message", "What it should do or change")]⟩
-  | .land => ⟨"land_task", "Merge a done task to main. Needs the principal's authority; refused without it.", [("task", "Task id")]⟩
-  | .deliver => ⟨"deliver_task", "Open a pull request for a done task (once). It never merges: the principal merges.", [("task", "Task id")]⟩
+  | .land => ⟨"land_task", "Land a done task on main with scripts/land-direct (rebase, Tier 1, fast-forward push; no pull request). Needs the principal's authority; refused without it.", [("task", "Task id")]⟩
+  | .deliver => ⟨"deliver_task", "Open a pull request for a done task (once). Lung has no pull requests (decision 0012): use land_task instead.", [("task", "Task id")]⟩
   | .stop => ⟨"stop_task", "Stop a task and record it failed (its worktree is kept).", [("task", "Task id")]⟩
   | .list => ⟨"list_tasks", "List every task and its stage.", []⟩
   | .read => ⟨"read_task", "Show one task: brief, stage, author, verdict and last report.", [("task", "Task id")]⟩
