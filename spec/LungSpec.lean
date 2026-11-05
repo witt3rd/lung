@@ -29,6 +29,7 @@ import LungSpec.Delegation
 import LungSpec.Delivery
 import LungSpec.DeviceFlow
 import LungSpec.Excerpt
+import LungSpec.Feasibility
 import LungSpec.Fence
 import LungSpec.FinishCheck
 import LungSpec.FleetEntry
