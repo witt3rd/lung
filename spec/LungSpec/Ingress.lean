@@ -1,7 +1,7 @@
 import LungSpec.Actor
 /-! # Ingress: admission policy and thread subscriptions (docs/plan.md, super-agent item 3)
 
-STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
+STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03). Disposition (decision 0016 section 12, slice W1): `Mode` is rebased onto the wake policy's verdicts (`Wake.ofAdmission`, `Wake.admitted_iff_not_ignored`: admitted means not ignored), so `unadmitted_wakes_nobody` is the wake table's `ignore`; the thread subscriptions (`route`, `subs`, `subscribe`) stay design until the steward's producer (slice G1) decides whether a GitHub thread subscribes a worker.
 
 Events from the environment (chat messages, review comments, CI results) enter through a deterministic
 *fast path* before any model is consulted: a policy per source drops noise, and an event on a thread that a

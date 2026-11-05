@@ -95,6 +95,7 @@ import LungSpec.Topology
 import LungSpec.Turn
 import LungSpec.Validator
 import LungSpec.Verifier
+import LungSpec.Wake
 import LungSpec.Watchdog
 import LungSpec.WireError
 import LungSpec.WireUsage
