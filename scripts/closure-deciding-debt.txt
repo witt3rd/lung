@@ -26,12 +26,7 @@ Lung.Instances.stop captain 2026-12-02 272 C instance index: decision to move in
 Lung.Instructions.foundSkills captain 2026-12-02 1087 BK new with PR 94 (skill name path safety)
 Lung.Instructions.orientation captain 2026-12-02 711 PB instruction assembly: decision to move into LungSpec
 Lung.Interp.callModel captain 2026-12-16 3546 BK untrusted wire, spec parser planned
-Lung.Interp.poll captain 2026-12-02 1633 CPK interpreter: decision to move into LungSpec
-Lung.Interp.rebuild captain 2026-12-02 29 P interpreter: decision to move into LungSpec
-Lung.Interp.runCall captain 2026-12-02 636 CK interpreter: decision to move into LungSpec
-Lung.Interp.runGate captain 2026-12-02 1050 CP interpreter: decision to move into LungSpec
 Lung.Interp.storeCalls captain 2026-12-16 951 CPK new from the glue refactors / F2 hidden code, consolidation
-Lung.Jnl.fileLog captain 2026-12-02 671 P journal: decision to move into LungSpec
 Lung.Ledger.Ask.ofJson captain 2026-12-02 156 P ledger: decision to move into LungSpec
 Lung.Ledger.Backend.list captain 2026-12-02 1386 P ledger: decision to move into LungSpec
 Lung.Ledger.Backend.note captain 2026-12-02 387 P ledger: decision to move into LungSpec
