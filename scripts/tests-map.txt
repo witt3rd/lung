@@ -5,6 +5,7 @@ scripts/test_baseline_monotone.sh: bin:lung-check scripts/baseline-approvals.txt
 scripts/test_breaker.sh: bin:lung-agent
 scripts/test_certify.sh: impl/Lung.lean impl/Lung/ scripts/certify.py scripts/generated-paths.txt scripts/git-hermetic.sh spec/LungSpec/
 scripts/test_chief_run.sh: bin:lung-agent scripts/chief-run scripts/git-hermetic.sh scripts/mock_llm.py
+scripts/test_ci_test_jobs.sh: .github/workflows/ci.yml scripts/ci-test-jobs.sh
 scripts/test_cli.sh: bin:lung-agent
 scripts/test_cli_golden.sh: bin:lung-agent scripts/cli_golden.sh scripts/golden/ scripts/golden/cli.txt
 scripts/test_core.sh: bin:lung-agent scripts/mock-serve.sh
