@@ -3,7 +3,7 @@ alloc_target 323
 LungSpec/Actor funcs=4 alloc=0 apply=0 panic=0 reuse=0 rc=2
 LungSpec/Agent funcs=16 alloc=62 apply=1 panic=0 reuse=20 rc=297
 LungSpec/AgentCore funcs=3 alloc=3 apply=0 panic=0 reuse=3 rc=16
-LungSpec/Chief funcs=18 alloc=90 apply=1 panic=0 reuse=25 rc=147
+LungSpec/Chief funcs=21 alloc=90 apply=1 panic=0 reuse=25 rc=147
 LungSpec/Context funcs=11 alloc=13 apply=0 panic=0 reuse=6 rc=38
 LungSpec/Delegation funcs=5 alloc=25 apply=0 panic=0 reuse=14 rc=99
 LungSpec/Handoff funcs=4 alloc=3 apply=0 panic=0 reuse=3 rc=46
