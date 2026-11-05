@@ -83,6 +83,17 @@ for bad in '! scripts/test_new.sh' 'scripts/test_new.sh && :' 'scripts/test_new.
   mut "suite: tier1 mask $bad"         fail "not a plain step"  tier1_add "$bad"
 done
 unset GDI_FLAGS
+# A pathological long added line must be judged in linear time (the nested-quantifier regex ran 47 min on one: it held the land lock): each shape FAILs as "not a plain step", fast,
+# under a 20 s GDI_TIMEOUT (a hang would be the timeout's exit 2, not the FAIL this expects).
+for shape in "$(printf 'a%.0s' $(seq 1 6000))!" "$(printf '$a%.0s' $(seq 1 3000))!" "$(printf 'ab=1 %.0s' $(seq 1 1500))!" "$(printf '"x" %.0s' $(seq 1 1500))!" "$(printf "'q'%.0s" $(seq 1 1500))!" "$(printf '2>&1 %.0s' $(seq 1 1500))!"; do
+  GDI_TIMEOUT=20 GDI_FLAGS=--suite-judged mut "long line ${shape:0:12}..." fail "not a plain step" tier1_add "$shape"
+done
+# the bound itself: a judge that never finishes is killed and reported (exit 2, a clear line), not waited for
+mkdir -p "$T/slow"; printf '#!/bin/sh\nexec sleep 60\n' > "$T/slow/python3"; chmod +x "$T/slow/python3"
+git reset -q --hard "$base"; echo x >> docs/other.md; git add -A; git commit -qm slow
+t0=$SECONDS; out=$(PATH="$T/slow:$PATH" GDI_TIMEOUT=1 "$gate" "$base" HEAD 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && grep -qF "GDI_TIMEOUT=1s" <<<"$out" && [ $((SECONDS - t0)) -lt 30 ] || fail "a never-finishing judge was not bounded (rc=$rc, $out)"
+git reset -q --hard "$base"
 # --touched: the lander's trigger: the gate-defining files the change touches, nothing for an unrelated one
 git reset -q --hard "$base"; echo '# x' >> scripts/ClosureGate.lean; echo x >> docs/other.md; git add -A; git commit -qm touched
 [ "$("$gate" --touched "$base" HEAD)" = scripts/ClosureGate.lean ] || fail "--touched did not name exactly the gate-defining file"
