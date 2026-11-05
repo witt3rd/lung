@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.Jail
+import LungSpec.PyStrike
 /-! The Python executor: the agent's general-purpose hand (the idea, and the guest protocol, are rung's).
 
 The model writes Python; a stock CPython *guest* runs it inside a bubblewrap jail and returns stdout, the last
@@ -29,28 +30,8 @@ structure Config where
   network  : Bool := false
   timeoutMs : Nat := 120000
 
-structure Reply where
-  ok     : Bool
-  value  : Json
-  stdout : String
-  stderr : String
-  error  : Option String
-
-def Reply.ofJson (j : Json) : Reply :=
-  let s (k : String) := ((j.getObjVal? k).toOption.bind fun v => v.getStr?.toOption).getD ""
-  { ok := ((j.getObjVal? "ok").toOption.bind fun v => v.getBool?.toOption).getD false,
-    value := (j.getObjVal? "value").toOption.getD Json.null,
-    stdout := s "stdout", stderr := s "stderr",
-    error := (j.getObjVal? "error").toOption.bind fun v => v.getStr?.toOption }
-
-/-- What the model sees: stdout, the value of a final expression, stderr, and any error. -/
-def Reply.render (r : Reply) : String :=
-  let parts : List String := [
-    (if r.stdout.trimAscii.isEmpty then [] else [r.stdout.trimAscii.toString]),
-    (match r.value with | .null => [] | .str v => [v] | v => [v.compress]),
-    (if r.stderr.trimAscii.isEmpty then [] else [s!"[stderr]\n{r.stderr.trimAscii}"]),
-    (match r.error with | some e => [s!"[error]\n{e.trimAscii}"] | none => [])].flatten
-  if parts.isEmpty then "(no output)" else "\n".intercalate parts
+/-- What the model sees of a strike: the spec's (`LungSpec.PyStrike.Reply`: how the guest's answer is read and worded is its too). -/
+abbrev Reply := LungSpec.PyStrike.Reply
 
 abbrev Child := IO.Process.Child { stdin := .piped, stdout := .piped, stderr := .null }
 
@@ -74,15 +55,14 @@ def Sandbox.new (cfg : Config) : IO Sandbox := do
   IO.FS.createDirAll cfg.workdir
   pure { cfg, child := ← IO.mkRef none, n := ← IO.mkRef 0 }
 
-/-- The repository a linked worktree belongs to (none for a plain clone, whose `.git` is protected as it is): its `.git` file says `gitdir: <repo>/.git/worktrees/<name>`. Read-only inside the
-jail (after the workdir bind), so `git diff`, `git log` and `git status` work while nothing can be committed or changed from within. -/
+/-- The repository a linked worktree belongs to (none for a plain clone, whose `.git` is protected as it is; `LungSpec.PyStrike.commonDir`): its `.git` file says `gitdir: <repo>/.git/worktrees/<name>`.
+Read-only inside the jail (after the workdir bind), so `git diff`, `git log` and `git status` work while nothing can be committed or changed from within. -/
 def gitCommonDir (workdir : System.FilePath) : IO (Option System.FilePath) := do
   let g := workdir / ".git"
-  if !(← g.pathExists) || (← g.isDir) then return none
-  let line := ((← IO.FS.readFile g).splitOn "\n").head!.trimAscii.toString
-  if !line.startsWith "gitdir: " then return none
-  let wtDir := System.FilePath.mk (line.drop 8).toString
-  pure (wtDir.parent.bind (·.parent))     -- <repo>/.git/worktrees/<name> -> <repo>/.git
+  let present ← g.pathExists
+  let isDir ← if present then g.isDir else pure false
+  let text ← if present && !isDir then IO.FS.readFile g else pure ""
+  pure ((LungSpec.PyStrike.commonDir present isDir text).map System.FilePath.mk)
 
 /-- The jail policy of a spawn: the protected paths (the configured ones, the workdir's `.git`, the repository a linked worktree points at) that exist.
 Plumbing: which paths, and that they are read-only AFTER the workdir bind, is the spec's (`withGit`, `protect_after_workdir`). -/
@@ -106,40 +86,36 @@ def Sandbox.close (sb : Sandbox) : IO Unit := do
     try discard c.wait catch _ => pure ()
     sb.child.set none
 
-/-- One strike. A strike over the timeout kills the guest (a fresh one starts next time; the namespace is on disk). -/
+/-- Run `a` when `b` holds (the handler asks a flag, never a spec value: the spec decided it). -/
+private def onlyIf (b : Bool) (a : IO Unit) : IO Unit := if b then a else pure ()
+
+/-- Do what a verdict says to the guest (forget it, or kill it) and hand back its reply (`LungSpec.PyStrike.Verdict`). -/
+def Sandbox.settle (sb : Sandbox) (v : LungSpec.PyStrike.Verdict) : IO Reply := do
+  if let some _ := v.kill then sb.close
+  else if let some _ := v.forget then sb.child.set none
+  pure v.reply
+
+/-- One strike. The request, what each way it can end means (a guest not running, over the limit and killed, dead, exited, answered) and the reply are the spec's (`LungSpec.PyStrike`); this writes the line, waits
+for the answer with the clock, and performs the verdict. A strike over the timeout kills the guest (a fresh one starts next time; the namespace is on disk). -/
 def Sandbox.strike (sb : Sandbox) (code : String) : IO Reply := do
   let c ← match ← sb.child.get with
     | some c => pure c
     | none => sb.spawn
   let id ← sb.n.modifyGet fun n => (n, n + 1)
-  let req := Json.mkObj [("id", toString id), ("op", "strike"), ("code", code)]
   try
-    c.stdin.putStr (req.compress ++ "\n")
+    c.stdin.putStr (LungSpec.PyStrike.request id code)
     c.stdin.flush
-  catch _ =>
-    sb.child.set none
-    return { ok := false, value := .null, stdout := "", stderr := "", error := some "the guest was not running; try again" }
+  catch _ => return ← sb.settle LungSpec.PyStrike.unsent
   let t ← IO.asTask (prio := .dedicated) c.stdout.getLine   -- blocks in read(2) up to the timeout: not on the shared pool
   let t0 ← IO.monoMsNow
   let mut timedOut := false
-  while !(← IO.hasFinished t) do
-    if (← IO.monoMsNow) - t0 > sb.cfg.timeoutMs then
-      timedOut := true
-      break
-    IO.sleep 10
-  if timedOut then
-    sb.close
-    return { ok := false, value := .null, stdout := "", stderr := "",
-             error := some s!"the strike ran longer than {sb.cfg.timeoutMs / 1000}s and was killed; your variables are kept, start the work again in smaller steps" }
+  while !timedOut && !(← IO.hasFinished t) do
+    timedOut := LungSpec.PyStrike.overdue t0 (← IO.monoMsNow) sb.cfg.timeoutMs
+    onlyIf (!timedOut) (IO.sleep 10)
+  if timedOut then return ← sb.settle (LungSpec.PyStrike.late sb.cfg.timeoutMs)
   match ← IO.wait t with
-  | .error _ => sb.child.set none; pure { ok := false, value := .null, stdout := "", stderr := "", error := some "the guest died; try again" }
-  | .ok line =>
-    if line.isEmpty then
-      sb.child.set none
-      return { ok := false, value := .null, stdout := "", stderr := "", error := some "the guest exited; try again" }
-    match Json.parse line with
-    | .ok j => pure (Reply.ofJson j)
-    | .error e => pure { ok := false, value := .null, stdout := "", stderr := "", error := some s!"bad guest reply: {e}" }
+  | .error _ => sb.settle LungSpec.PyStrike.unread
+  | .ok line => sb.settle (LungSpec.PyStrike.answer line)
 
 /-! ### Recognising Python in a model reply (rung's rule: the guest never sees bash waffle) -/
 
