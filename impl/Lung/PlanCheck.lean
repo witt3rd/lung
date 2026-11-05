@@ -25,7 +25,7 @@ def line (c : PlanCtx) (id : Nat) (kind cmd : String) (args : Array String) : St
 def perform (c : PlanCtx) (r : Rec) (prompt : String) : Steward.Act → String
   | .startCrew id => line c id "crew" (c.crewCmd.getD ((System.FilePath.mk c.repo) / "scripts" / "task").toString) #[s!"{c.request}-t{id}", prompt]
   | .startValidator id => line c id "validator" ((System.FilePath.mk c.repo) / "scripts" / "validate").toString #[s!"{c.request}-t{id}", r.doneWhen]
-  | .startLand id => line c id "land" "bash" #["-c", "cd \"$1\" && \"$2\" merge --yes", "_", r.worktree, ((System.FilePath.mk c.repo) / "scripts" / "wt").toString]
+  | .startLand id => line c id "land" "bash" #["-c", "cd \"$1\" && \"$2\" && echo \"Merged to main: landed by scripts/land-direct\"", "_", r.worktree, ((System.FilePath.mk c.repo) / "scripts" / "land-direct").toString]
   | .startDeliver id => line c id "deliver" "bash" #["-c", "cd \"$1\" && DELIVER_VERDICT=\"$3\" \"$4\" \"$(git symbolic-ref --short HEAD)\" \"$2\"", "_", r.worktree, s!"{c.request}-t{id}", r.verdict, ((System.FilePath.mk c.repo) / "scripts" / "deliver-pr").toString]
   | .kill id => s!"kill {id}"
   | .queueSteer _ => ""
@@ -114,7 +114,7 @@ def selfTest : IO UInt32 := do
   let lit := fun (a : Steward.Act) => (c.proc r "P" a).map fun s => s!"{s.cmd} {s.args}"
   let want : List (Option String) :=
     [some "/home/u/lung/scripts/task [9-t1, P]", some "/home/u/lung/scripts/validate [9-t1, make test]",
-     some "bash [-c, cd \"$1\" && \"$2\" merge --yes, _, /w, /home/u/lung/scripts/wt]", none]
+     some "bash [-c, cd \"$1\" && \"$2\" && echo \"Merged to main: landed by scripts/land-direct\", _, /w, /home/u/lung/scripts/land-direct]", none]
   let got := [lit (.startCrew 1), lit (.startValidator 1), lit (.startLand 1), lit (.kill 1)]
   n := n + 1
   if got != want then IO.eprintln s!"[plan] command lines {got}"; bad := bad + 1

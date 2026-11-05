@@ -74,7 +74,7 @@ crew printed: an argument, never shell source. -/
 def PlanCtx.proc (c : PlanCtx) (r : Rec) (prompt : String) : Act → Option ProcSpec
   | .startCrew id => some (c.member id "crew" (c.crewCmd.getD (c.script "task")) [c.taskName id, prompt])
   | .startValidator id => some (c.member id "validator" (c.script "validate") [c.taskName id, r.doneWhen])
-  | .startLand id => some (c.member id "land" "bash" ["-c", "cd \"$1\" && \"$2\" merge --yes", "_", r.worktree, c.script "wt"])
+  | .startLand id => some (c.member id "land" "bash" ["-c", "cd \"$1\" && \"$2\" && echo \"Merged to main: landed by scripts/land-direct\"", "_", r.worktree, c.script "land-direct"])
   | .startDeliver id =>
     some (c.member id "deliver" "bash" ["-c", "cd \"$1\" && DELIVER_VERDICT=\"$3\" \"$4\" \"$(git symbolic-ref --short HEAD)\" \"$2\"", "_",
       r.worktree, c.taskName id, r.verdict, c.script "deliver-pr"])
