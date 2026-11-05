@@ -105,3 +105,10 @@ scripts/check-scoped-runners.sh
 scripts/long-runners.txt
 scripts/test_reap.sh
 scripts/test_run_scoped.sh
+# The protected-set approval rule (docs/decisions/0018-protected-approvals.md): the check, its records, its self-test. The lander files (land-direct, land-queue, action-lander) and the list itself are always protected by the check's own EXTRA list as well.
+scripts/protected-approvals.sh
+scripts/protected-approvals.txt
+scripts/test_protected_approvals.sh
+scripts/land-direct
+scripts/land-queue
+scripts/action-lander

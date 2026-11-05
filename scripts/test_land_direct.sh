@@ -224,6 +224,21 @@ printf 'pid=%s start=1 task=reused at=1\n' "$hl" > "$common/land.lease"; touch -
 sync ls2; echo ls2 > ls2.txt; cm ls2; m0=$(main); LAND_LOCK_WAIT_SECONDS=30 LAND_LEASE_STALE_SECONDS=600 run
 kill -0 "$hl" 2>/dev/null; alive=$?; kill "$hl" 2>/dev/null || true
 [ "$rc" = 0 ] && [ "$alive" = 0 ] && grep -q "LEASE BROKEN" "$T/out" && ran_case || fail "a lease of a reused pid killed the wrong process or did not land (exit $rc, alive=$alive): $(cat "$T/out")"
+# THE PROTECTED-SET APPROVAL RULE (scripts/protected-approvals.sh, docs/decisions/0018-protected-approvals.md; its own self-test is scripts/test_protected_approvals.sh): it is OFF while scripts/protected-approvals.txt is not on main (the landing that
+# adds the file turns it on); from then on a landing that touches a protected path needs a one-time record of its exact diff already on main (exit 12, main untouched), the pair lands, and the check runs again after Tier 1 regenerated files.
+pa=${land%/land-direct}/protected-approvals.sh
+sync pa0; mkdir -p scripts; printf 'spec/\nimpl/gen.txt\n' > scripts/protected-paths.txt; printf '# approvals\n' > scripts/protected-approvals.txt; cm pa0; run; [ "$rc" = 0 ] && ran_case || fail "pa0: the landing that turns the rule on was refused (exit $rc): $(cat "$T/out")"
+sync pa1; mkdir -p spec; echo 1 > spec/z.txt; cm pa1; m0=$(main); run
+[ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && [ "$(main)" = "$m0" ] && grep -q "no approval for exactly that set" "$T/out" && ran_case || fail "a protected change with no approval on main landed or was refused for the wrong reason (exit $rc): $(cat "$T/out")"
+k=$("$pa" --touched origin/main HEAD | paste -sd,); h=$("$pa" --print-hash @protected origin/main HEAD 2>/dev/null); [ "$k" = spec/z.txt ] && [ -n "$h" ] && ran_case || fail "pa: the set or hash of the change is not what the judge reads ($k, $h)"
+sync pa2; printf '%s | %s | the pair test | %s\n' "$k" "$h" "$(date -u +%F)" >> scripts/protected-approvals.txt; cm pa2a; run
+[ "$rc" = 0 ] && grep -q "APPROVAL COMMIT" "$T/out" && grep -q "$h" <<<"$(showf scripts/protected-approvals.txt)" && ran_case || fail "an approval landing alone did not land (exit $rc): $(cat "$T/out")"
+sync pa3; mkdir -p spec; echo 1 > spec/z.txt; sed -i "/ | $h | /d" scripts/protected-approvals.txt; cm pa3; run
+[ "$rc" = 0 ] && grep -q "protected set APPROVED" "$T/out" && [ "$(showf spec/z.txt)" = 1 ] && ! grep -q "$h" <<<"$(showf scripts/protected-approvals.txt)" && ran_case || fail "the approved change (the record deleted by the landing that uses it) did not land (exit $rc): $(cat "$T/out")"
+sync pa4; echo 1 > spec/z2.txt; cm pa4; m0=$(main); run; [ "$rc" = 12 ] && [ "$(main)" = "$m0" ] && ran_case || fail "a used record approved another protected change (exit $rc): $(cat "$T/out")"
+# after Tier 1 regenerated a PROTECTED generated path (impl/gen.txt is protected and generated here): the verdict is judged again, the lander's chore commit is refused
+sync pa5; echo pa5 > pa5.txt; cm pa5; m0=$(main); rm -f "$T/t1n"; printf 'mkdir -p impl; echo regen > impl/gen.txt\n' > "$T/hook.1"; run; rm -f "$T/hook.1"
+[ "$rc" = 12 ] && [ "$(main)" = "$m0" ] && grep -q "after-regeneration" "$T/out" && ran_case || fail "a protected generated path rewritten after the verdict landed or was refused for the wrong reason (exit $rc): $(cat "$T/out")"
 # every update of the whole run was to main, and a fast-forward (denyNonFastForwards would have refused anything else)
 [ -z "$(awk '$1 != "refs/heads/main"' "$T/updates")" ] && ran_case || fail "a ref other than main was updated: $(cat "$T/updates")"
 ran_done test_land_direct

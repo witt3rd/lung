@@ -11,7 +11,7 @@
 # (lines under impl/ spec/ substrate/, not generated files) over 150 needs a `Diff-Budget: <note>` trailer on a commit. A commit the lander adds (regenerated files) carries the tip's Task-ID.
 # HOLD: the marker <git common dir>/lung-land-hold (scripts/land --hold "<reason>" / --release) stops a landing, checked at the start, after the lock and right before the push (exit 14).
 # Exit codes: 0 landed | 1 stopped with a plain message (main kept moving, push refused, a bad commit message) | 2 bad input | 10 blocked: main is red (or unknowable) |
-#   11 rebase conflict: aborted, the files are named; resolve it in your worktree (git fetch && git rebase origin/main) and run again | 12 gate-diff: a baseline worse than main's, or a gate file changed
+#   11 rebase conflict: aborted, the files are named; resolve it in your worktree (git fetch && git rebase origin/main) and run again | 12 gate-diff: a baseline worse than main's, a protected path touched without its one-time approval on main (scripts/protected-approvals.sh), or a gate file changed
 #   worse | 13 Tier 1 fails (nothing lands) | 14 held: main frozen, or the hold marker | 15 busy: the lock was not free within LAND_LOCK_WAIT_SECONDS (default 90): run it again | 16 standing-refused: a steward's landing (LUNG_DEPTH set) the standing grant does not cover (a protected path, frozen, over a cap).
 # The LAST line of stdout is JSON: {"sha","commits","tier1_seconds","handler_mass","specified_share","result","exit"} (null where not known; result: landed, would-land, blocked-red, conflict,
 # gate-diff, tier1, held, busy, error). Every run also appends one line to the metrics log ($LAND_DIRECT_LOG, default <git common dir>/land-direct.metrics.jsonl): ts, result, commits, wait_s (for the lock),
@@ -129,6 +129,11 @@ red_check; [ "$redrc" = 0 ] || redstop
 wt=$common/lung-land-direct/wt; mkdir -p "$common/lung-land-direct"
 if [ ! -e "$wt/.git" ]; then git -C "$top" worktree prune; git -C "$top" worktree add -q --detach "$wt" "$remote/$base"; [ -d "$top/.lake" ] && cp -a --reflink=auto "$top/.lake" "$wt/.lake" || true; fi
 g() { git -C "$wt" "$@"; }
+# THE PROTECTED-SET APPROVAL RULE (scripts/protected-approvals.sh, docs/decisions/0018-protected-approvals.md): a landing whose net diff touches a protected path needs a one-time record of that exact diff on the BASE, in
+# scripts/protected-approvals.txt (on by that file's presence on base). Judged on the rebased commits twice: after the rebase, and again after Tier 1 regenerated files (a protected generated path must not change after the verdict).
+pa=${PROTECTED_APPROVALS_CMD:-$here/protected-approvals.sh}
+pa_check() { local rc=0 out; out=$(cd "$wt" && bounded "$st" "protected-approvals ($1)" "$pa" "$remote/$base" HEAD 2>&1) || rc=$?; sed 's/^/land-direct: /' <<<"$out" >&2
+  [ "$rc" = 0 ] || stop 12 gate-diff "the protected-set approval rule refuses this change ($1; scripts/protected-approvals.sh exit $rc): a protected path needs a one-time approval of its exact diff already on $base (docs/decisions/0018-protected-approvals.md); not landing."; }
 g rebase --abort >/dev/null 2>&1 || true; g reset -q --hard; g clean -fdq
 prot=$(cd "$wt" && g checkout -q --detach "$tip0" && bounded "$st" protected-set "$here/protected-set.sh" "$remote/$base" "$tip0" 2>/dev/null) && prc=0 || prc=$?
 case $prc in 0) echo "land-direct: protected set: none touched";; 1) echo "land-direct: protected set: TOUCHED ($(echo $prot)): allowed, every gate must pass";; *) echo "land-direct: protected set: could not be decided";; esac
@@ -151,6 +156,7 @@ for attempt in 1 2 3; do
   # the generated maps Tier 1 only checks are ALWAYS regenerated on the rebased tree: two commits that each regenerated correctly can disagree once both are on main
   rc=0; (cd "$wt" && bounded "$st" "regenerate maps" bash -c "$gens") >"$common/land-direct.gens.log" 2>&1 || rc=$?
   [ "$rc" = 0 ] || { tail -3 "$common/land-direct.gens.log" >&2; stop 13 tier1 "the generated maps cannot be regenerated (exit $rc; log: $common/land-direct.gens.log); not landing."; }
+  pa_check "post-rebase"
   # F3 and the gate-diff check judge what would land: the working tree (regenerated) against main
   (cd "$wt" && bounded "$st" baseline-monotone "$here/baseline-monotone.py" "$remote/$base") >"$common/land-direct.monotone.log" 2>&1 || { cat "$common/land-direct.monotone.log" >&2; stop 12 gate-diff "a baseline is worse than on $base without an approval already on $base; not landing."; }
   # the gate-diff check (as the landing Action applies it): when the change touches the protected set (or that cannot be decided) every gate file it changed must move only in its improving direction.
@@ -190,6 +196,7 @@ for attempt in 1 2 3; do
   dirty=$(g status --porcelain | sed 's/^...//'); strays=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$dirty" || true)
   [ -z "$strays" ] || stop 13 tier1 "Tier 1 left changes outside the generated paths: $(echo $strays); not landing."
   if [ -n "$dirty" ]; then g add -A; g commit -qm "chore: regenerate generated files after rebase onto $base" -m "Generated by scripts/land-direct." -m "$(printf 'Task-ID: %s\nAgent-Run: land-direct' "${task:-land-direct}")"; fi
+  [ -z "$dirty" ] || pa_check "after-regeneration"
   sha=$(g rev-parse HEAD)
   bounded "$gt" "git fetch" git -C "$wt" fetch -q "$remote" "$base" || die "cannot fetch $remote $base (timed out or failed)"
   if ! g merge-base --is-ancestor "$remote/$base" HEAD; then   # main moved during Tier 1: rebase and check again

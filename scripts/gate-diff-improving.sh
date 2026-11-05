@@ -54,7 +54,7 @@ LISTS = ["scripts/closure-handlers.txt", "scripts/closure-refined.txt", "scripts
          "scripts/protected-set.sh", "scripts/symbols.deny", "scripts/ledger-bridges.txt"]
 SOURCE = ["scripts/ClosureGate.lean", "scripts/LedgerGate.lean", "scripts/cgate.py", "scripts/fbip.py", "scripts/AxiomGate.lean", "scripts/land", "scripts/land-direct", "scripts/land-queue", "scripts/red-check", "scripts/regen-baselines.sh",
           "scripts/tier2.sh", "scripts/fgate.sh", "scripts/gate-diff-improving.sh", "scripts/trust-ledger-check.sh", "scripts/trust_ledger.py", "scripts/baseline-monotone.py", "scripts/list-tests.sh",
-          "scripts/relabel-attacks.sh", "scripts/action-lander"]
+          "scripts/relabel-attacks.sh", "scripts/action-lander", "scripts/protected-approvals.sh"]
 SOURCE_DIRS = ["scripts/attacks/"]   # the attack files are gate source too
 out, bad = [], 0
 def say(ok, f, why):
