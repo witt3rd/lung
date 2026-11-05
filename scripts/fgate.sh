@@ -98,17 +98,19 @@ awk -v a=$n0 -v b=$n20 -v c=$n40 'BEGIN { b1 = (c - b) - (b - a); s = b1 / 400; 
 MOCK_LOG=/dev/null mock_serve '{"replies":["x"]}'
 # The count is a function of the binary AND of ambient state, so the gate pins every input it can (a gate whose measurement reads the ambient environment is not a gate;
 # main's Tier 2 e2e step once measured 2001 on the very binary Tier 1 measured 1954-1960 on, because the nested run used a COPY of it):
-#   page cache  the 126 MB binary is mapped from the page cache and the kernel maps up to 16 cached pages per fault, so the count depends on the folio layout the file's
-#               cache happens to have, i.e. on how the file was made (linked, copied, reflinked) and on what was read since. Pinned: fsync, drop the file's cache, read it
-#               once sequentially, so every run starts from the layout readahead builds (a copy, a relink and the original then measure the same, +-1)
+#   page cache  the binary is mapped from the page cache and the kernel maps up to 16 CACHED pages per fault, so the count depends on the folio layout the file's cache happens
+#               to have: on how the file was made (linked, cp, reflink) and where. Seen (LOCAL and CI, same bytes): 1550, 1957 and 1999, even after dropping the file's cache and
+#               reading it back, because readahead builds large folios for some files and not others. Pinned: the child runs from a memfd copy (tmpfs: one 4 kB folio per page, the
+#               same layout for every file on every filesystem; the file in place, cache dropped and re-read, if memfd_create or exec from it is refused)
 #   ASLR        the stack/mmap/heap alignment moved the count by +-10 between runs: the harness turns it off for the child (personality ADDR_NO_RANDOMIZE; kept if refused)
 #   environment the child gets a fixed minimal one (env size moves the stack: 60 kB of environment added 30 faults; MIMALLOC_*/GLIBC_TUNABLES/LUNG_* change the allocator and the code)
 #   cwd, argv   cwd is /; the count was verified the same for the binary at three different paths
 #   huge pages  the allocator asks for MADV_HUGEPAGE on its 1 GB arena: a 2 MB page that cannot be allocated falls back to ~50-500 4 kB faults. A sample during which the
 #               system's thp_fault_fallback counter moved is not counted (if every sample saw one, the minimum of all is used). With THP off for the process the count
 #               is ~3000: THP is part of what is measured; the gate assumes the kernel setting is `always` or `madvise`.
-# Not pinnable from here: the kernel's own fault-around and large-folio policy and a different glibc/ld.so (the baseline is the CI runner's); a file whose extents make the page
-# cache read it in large folios (seen once on btrfs: ~1550) measures lower, never higher.
+# Not pinnable from here: the kernel's fault-around setting (64 kB by default), and a different glibc/ld.so (the baseline is the CI runner's). Verified LOCAL: the same count (+-1) for the
+# binary made by the linker, cp, cp --reflink=never and cat, from three directories, with a 60 kB environment and LUNG_* set; the in-place fallback measures LOWER (large folios), never higher.
+# The binary is linked -no-pie (lakefile.lean): a PIE pays ~690 copy-on-write faults for its relocated .data.rel.ro, which put the layout classes above 1992 (and 2.6 MB of private memory per agent).
 # The count is then a floor plus small noise: take the minimum, and keep sampling (up to 30 runs) until it is inside what the gate allows; a real regression stays above it
 # in every run and fails after 30
 lim=2100
@@ -116,8 +118,15 @@ lim=2100
 python3 - "$agent" "$port" "$lim" >> "$T/m" <<'PY'
 import ctypes, os, resource, subprocess, sys, tempfile
 exe, port, lim = os.path.abspath(sys.argv[1]), sys.argv[2], int(sys.argv[3])
-fd = os.open(exe, os.O_RDONLY); os.fsync(fd); os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-while os.read(fd, 1 << 20): pass
+fd = os.open(exe, os.O_RDONLY); mem = None
+try:
+    mem = os.memfd_create("lung-agent")
+    while (chunk := os.read(fd, 1 << 20)): os.write(mem, chunk)
+    os.set_inheritable(mem, True); run_exe = f"/proc/self/fd/{mem}"
+    subprocess.run(["lung-agent", "models"], env={}, cwd="/", capture_output=True, pass_fds=(mem,), executable=run_exe)     # raises OSError if the kernel refuses to exec it
+except (AttributeError, OSError):
+    mem = None; run_exe = exe; os.fsync(fd); os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED); os.lseek(fd, 0, 0)
+    while os.read(fd, 1 << 20): pass
 os.close(fd)
 libc = ctypes.CDLL(None, use_errno=True)
 cur = libc.personality(0xffffffff)                 # query; ADDR_NO_RANDOMIZE (0x0040000) is inherited by every child, exec included
@@ -133,7 +142,7 @@ for i in range(30):
     if i >= 5 and (clean if clean is not None else best) <= lim: break
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent", "LUNG_HOME": tempfile.mkdtemp(), "LUNG_BASE_URL": f"http://127.0.0.1:{port}/v1", "LUNG_MODEL": "mock", "LUNG_API_KEY": "x"}
     f0 = fallbacks(); before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt
-    r = subprocess.run([exe, "models"], env=env, capture_output=True, cwd="/")
+    r = subprocess.run(["lung-agent", "models"], env=env, capture_output=True, cwd="/", executable=run_exe, pass_fds=(mem,) if mem is not None else ())
     n = resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt - before
     if r.returncode != 0: sys.exit("lung-agent models failed")
     best = n if best is None else min(best, n)
