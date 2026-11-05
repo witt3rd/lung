@@ -23,6 +23,11 @@ git init -q -b main "$T/repo" && git -C "$T/repo" -c user.name=t -c user.email=t
 cat > "$T/agent" <<SH
 #!/usr/bin/env bash
 if [ "\${1:-}" = ls ]; then exec "$(pwd)/.lake/build/bin/lung-agent" ls; fi      # the runner's liveness read is not a run
+if [ "\${1:-}" = wake ]; then                                                   # the shadow question (slice W3) is not a run either: the real answer, or a scripted one
+  env | LC_ALL=C sort > "$T/wake.env"
+  if [ -n "\${SHADOW_FAKE:-}" ]; then echo "\$SHADOW_FAKE"; exit 0; fi
+  exec "$(pwd)/.lake/build/bin/lung-agent" wake
+fi
 echo "role=\$LUNG_ROLE items=\$LUNG_MAX_ITEMS tasks=\$LUNG_MAX_TASKS calls=\$LUNG_CALLS_PER_HOUR budget=\$LUNG_BUDGET args=\$*" >> "$T/agent.runs"
 if [ -n "\${AGENT_THEN:-}" ]; then exec \$AGENT_THEN; fi
 exec "$(pwd)/.lake/build/bin/lung-agent" "\$@"
@@ -204,5 +209,33 @@ kill -TERM "$(cat "$T/cr8.pid")"; set +e; wait "$bg8"; rc8=$?; set -e; kill "$bg
 ended8 1 && notlive8 && ran_case || fail "a TERM left no ended beat / ls still alarms: $(cat "$d8/run.journal.beat" "$T/ls8")"
 run8 leave 1; r_beat=$(cat "$d8/run.journal.beat"); kill "$(cat "$T/wrap8.pid")" 2>/dev/null || true   # the agent was LEFT ALIVE (lock held) when chief-run exited: it must not be ended
 [ "$rc8" = 1 ] && [ "$(echo "$r_beat" | awk '{print $6}')" = 0 ] && ran_case || fail "a still-live agent's beat was ended by the runner (rc $rc8): $r_beat"
+# 9. SHADOW (slice W3): LUNG_WAKE_SHADOW=1 makes the tick ask `lung-agent wake` the same question after it has decided, and log one line; it changes nothing the tick does, and it is OFF by default
+mkdir -p "$T/chief9" "$T/ledger9/asks"; : > "$T/agent.runs"
+sh_run() { env_run LUNG_LEDGER="file:$T/ledger9" LUNG_CHIEF_DIR="$T/chief9" LUNG_MAX_ITEMS=2 AGENT_THEN=true "$@" "$run_script" > "$T/out" 2>&1; }
+sh_log=$T/chief9/wake-shadow.log
+sh_run || fail "an idle tick failed"; [ ! -e "$sh_log" ] && ran_case || fail "the shadow wrote a log with LUNG_WAKE_SHADOW unset (it is off by default)"
+sh_run LUNG_WAKE_SHADOW=1 || fail "an idle tick with the shadow on failed: $(cat "$T/out")"
+grep -q ' same old=\[idle: 0 new asks, 0 in flight, 0 resolved holds (idle)\] new=\[idle: 0 new asks, 0 in flight, 0 resolved holds (idle)\]$' "$sh_log" && ran_case || fail "the shadow of an idle tick is not 'same': $(cat "$sh_log" 2>/dev/null)"
+[ "$(runs)" = 0 ] && ran_case || fail "the shadow started the agent"
+echo '{"issue":3,"title":"Three","intent":"Do three.","done_when":"three is done","open":true}' > "$T/ledger9/asks/3.json"
+sh_run LUNG_WAKE_SHADOW=1 || fail "a working tick with the shadow on failed: $(cat "$T/out")"
+[ "$(runs)" = 1 ] && ran_case || fail "the shadow changed what the tick does: $(runs) runs, not 1"
+last=$(tail -1 "$sh_log"); grep -q ' same old=\[wake: 1 new asks, 0 in flight, 0 resolved holds\] new=\[wake: 1 new asks, 0 in flight, 0 resolved holds\]$' <<<"$last" && ran_case || fail "the shadow of a working tick is not 'same': $(tail -1 "$sh_log")"
+sh_run LUNG_WAKE_SHADOW=1 SHADOW_FAKE="idle: 9 new asks" || fail "a tick whose shadow disagrees failed"
+last=$(tail -1 "$sh_log"); grep -q ' DIFF old=\[wake: 1 new asks.*\] new=\[idle: 9 new asks\]$' <<<"$last" && ran_case || fail "a disagreeing shadow is not logged as DIFF: $(tail -1 "$sh_log")"
+[ "$(runs)" = 2 ] && ran_case || fail "a disagreeing shadow changed what the tick does ($(runs) runs)"
+# the shadow cannot spend: no provider, no key, whatever the caller exported (an old binary would read `wake` as a prompt)
+grep -qx 'LUNG_BASE_URL=http://127.0.0.1:9/v1' "$T/wake.env" && grep -qx 'LUNG_API_KEY=' "$T/wake.env" && grep -qx 'LUNG_WAKE_HELD=1' "$T/wake.env" && ran_case || fail "the shadow call's environment: $(grep LUNG_ "$T/wake.env")"
+# rotation: the log keeps the last LUNG_WAKE_SHADOW_KEEP lines (default 10000), newest last
+for i in $(seq 1 30); do echo "2026-01-01T00:00:00Z same old=[x$i] new=[x$i]" >> "$sh_log"; done
+sh_run LUNG_WAKE_SHADOW=1 LUNG_WAKE_SHADOW_KEEP=10
+[ "$(wc -l < "$sh_log")" -le 10 ] && ran_case || fail "the shadow log was not cut to the last 10 lines: $(wc -l < "$sh_log")"
+last=$(tail -1 "$sh_log"); grep -q ' same old=\[wake: ' <<<"$last" && ran_case || fail "the newest shadow line was lost in the rotation: $last"
+# a refusal and the off switch are shadowed too (same words as the new command's)
+sh_run LUNG_WAKE_SHADOW=1 LUNG_QUEUE=off || fail "an off tick failed"
+last=$(tail -1 "$sh_log"); grep -q ' same old=\[off\] new=\[off\]$' <<<"$last" && ran_case || fail "the shadow of the off switch: $(tail -1 "$sh_log")"
+mkdir -p "$T/home9"; : > "$T/chief9/run.journal"; rm -f "$T/ledger9/asks/3.json"
+sh_run LUNG_WAKE_SHADOW=1 LUNG_HOME="$T/home9" && fail "a dead unretired chief was not refused"
+last=$(tail -1 "$sh_log"); grep -q ' same old=\[refused: chief .* dead since .* (not in the instance index: nothing to retire it with)\] new=\[refused: ' <<<"$last" && ran_case || fail "the shadow of a refusal: $(tail -1 "$sh_log")"
 ran_done test_chief_run
 echo "tier1: chief-run: ok"
