@@ -101,6 +101,8 @@ Implementation modules (`impl/Lung`): `CoreMain` (the `lung-agent` entry), `Inte
 
 ## 6. State of the work (numbers from the gates, 2026-11-03)
 
+**Deciding-code windows (2026-11-05): WINDOW ONE PASSED.** Run 42001483788 was green on Tier 1, Tier 2 and e2e on the runner; specified share about 70% against the 58.3% target; the Chief and Fleet debt entries are gone before the 2026-11-19 cliff. Next: window 2 = 73.0% by 2026-12-02, window 3 = 85.3% by 2026-12-16 (`scripts/closure-deciding-debt.txt`).
+
 **The system works.** `lung-agent` is the interpreter over the proved machine (`Lung.CoreMain`). It has run live (three chief runs: chief -> steward -> crew -> validator PASS -> chief's validator PASS) against a file
 ledger; bugs found live were fixed with Tier 1 tests. The grant -> steward-land -> chief-close chain has **not** been run live. Nothing is left running; no merge authority has ever been granted.
 
