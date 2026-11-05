@@ -2,7 +2,7 @@ import LungSpec.Rebuild
 import LungSpec.InterpPlan
 /-! # Provenance: who wrote an inbox item, through which channel, and what it is (decision 0016 section 2, D2; slice S1, unwired)
 
-Today every inbox item is "sender 1, channel owner" and a stop is a file whose name starts with `stop-` (`pollItem`, `kindOfId`): a new producer would turn a stranger's text into an
+Today every inbox item is "sender 1, channel owner" and a stop was a file whose name started with `stop-` (`pollItem`, `kindOfId`, removed with S3): a new producer would turn a stranger's text into an
 order from the owner. This module is the fix as a specification, and nothing calls it yet (the next commit, S2, wires it into the directory inbox; D1/D2 put the door in front).
 
 * **`Kind`**: the closed alphabet of what an item is (events `steer stop message hook report`, levels `tick change alarm overflow`). Adding one is a spec change.
@@ -282,7 +282,7 @@ structure AdmitE where
   text : String
 
 /-- Read the file `id` holding `text`. An envelope is read by its stamp; a text that claims to be one and does not decode is a stranger's message; any other text is the bare file of today
-(sender 1, channel owner, kind by the `stop-` prefix: `pollItem`). -/
+(sender 1, channel owner, always a steer: `pollItem`; no name makes a file a stop). -/
 def readE (id text : String) : AdmitE :=
   match decode text with
   | some e => ⟨toItem id e.prov, some e.prov, e.payload⟩
@@ -402,6 +402,89 @@ theorem admitsE_idempotent (seen : List String) (items : List (String × String)
     rw [admitIdsE_eq]; exact intake_idempotent _ seen
   rw [h2] at h
   simpa [admitsE] using h
+
+/-! ## The writer's side: what a writer puts in the file (slice S3) -/
+
+/-- A free field made one line: a newline becomes a space (a writer's own ids and names have none; this makes the writer total, never able to write what the reader cannot read). -/
+def oneLine (s : String) : String := s.map fun c => if c = '\n' then ' ' else c
+
+theorem oneLine_noNewline (s : String) : '\n' ∉ (oneLine s).toList := by
+  simp only [oneLine, String.toList_map, List.mem_map]
+  rintro ⟨c, _, hc⟩
+  by_cases h : c = '\n' <;> simp [h] at hc
+
+theorem oneLine_id (s : String) (h : '\n' ∉ s.toList) : oneLine s = s := by
+  apply String.ext
+  simp only [oneLine, String.toList_map]
+  have : ∀ c ∈ s.toList, (if c = '\n' then ' ' else c) = c := by
+    intro c hc
+    have : c ≠ '\n' := fun e => h (e ▸ hc)
+    simp [this]
+  rw [List.map_congr_left this]; simp
+
+def Provenance.clean (p : Provenance) : Provenance := { p with signer := oneLine p.signer, origin := oneLine p.origin }
+
+/-- The text a writer files: the envelope of its stamp (made well-formed) and the payload. Total. -/
+def filed (p : Provenance) (payload : String) : String := encode ⟨p.clean, payload⟩
+
+theorem clean_wf (p : Provenance) (pl : String) : (Stamped.mk p.clean pl).Wf := ⟨oneLine_noNewline _, oneLine_noNewline _⟩
+
+/-- **A writer's text is read back whole**: what `filed` writes is read as its (cleaned) stamp and exactly its payload. -/
+theorem decode_filed (p : Provenance) (pl : String) : decode (filed p pl) = some ⟨p.clean, pl⟩ := decode_encode _ (clean_wf p pl)
+
+/-- A stamp whose free fields are already one line is read back as itself. -/
+theorem clean_id (p : Provenance) (h : (Stamped.mk p "").Wf) : p.clean = p := by
+  obtain ⟨hs, ho⟩ := h
+  simp [Provenance.clean, oneLine_id _ hs, oneLine_id _ ho]
+
+theorem readE_filed (id : String) (p : Provenance) (pl : String) : readE id (filed p pl) = ⟨toItem id p.clean, some p.clean, pl⟩ := by
+  simp [filed, readE_encode id _ (clean_wf p pl)]
+
+/-- The stamp of an owner-channel writer (the commissioner: the operator's CLI, a steward steering its crew, the chief steering a steward). -/
+def ownerStamp (signer origin : String) (k : Kind) : Provenance := ⟨signer, .owner, k, origin⟩
+
+/-- The stamp of a writer that is not the commissioner (a member reporting to the one that started it). -/
+def peerStamp (signer origin : String) (k : Kind) : Provenance := ⟨signer, .peer, k, origin⟩
+
+/-- The id the operator's CLI gives a stop it files (`n`: the time). Nothing reads the name: a stop is a stop by its kind. -/
+def stopItemId (n : Nat) : String := "halt-" ++ toString n
+
+/-- The stamps the migrated writers use (the signer names are the registry's, until the door stands in front of the directory): the operator's stop, a steward or the chief steering the member it commissioned, a member reporting back. -/
+def stopStamp (n : Nat) : Provenance := ownerStamp "owner-cli" ("owner:" ++ toString n) .stop
+def steerStamp (signer corr : String) : Provenance := ownerStamp signer corr .steer
+def memberReport : Provenance := peerStamp "member" "pump" .report
+
+/-- The files the writers write: the text of each, stamped. -/
+def stopText (n : Nat) (reason : String) : String := filed (stopStamp n) reason
+def stewardText (corr text : String) : String := filed (steerStamp "steward" corr) text
+/-- The chief's item for the steward of ask `n`, given how many items its inbox holds: the correlation id (a repeat of the same steer is the same item) and the text. -/
+def chiefCorr (n count : Nat) : String := s!"{n}-{count + 1}"
+def chiefText (n count : Nat) (text : String) : String := filed (steerStamp "chief" (chiefCorr n count)) text
+def memberText (text : String) : String := filed memberReport text
+
+/-- **A stop that the owner's writer files is a cancel**, found by its kind and by nothing in its name. -/
+theorem filed_owner_stop_is_cancel (cap : Nat) (id signer origin pl : String) (h n : Nat) :
+    inboxEvent cap (readE id (filed (ownerStamp signer origin .stop) pl)).item h n = .cancel := by
+  rw [readE_filed]
+  exact owner_stop_is_cancel cap id _ rfl rfl h n
+
+/-- **The commissioner's steer is a steer**: from the owner channel, sender the commissioner, buffered (`steer_buffers`). -/
+theorem filed_owner_steer (cap : Nat) (id signer origin pl : String) (h n : Nat) :
+    inboxEvent cap (readE id (filed (ownerStamp signer origin .steer) pl)).item h n = .deliver .owner ⟨parentId, resultPayload cap h n⟩ := by
+  rw [readE_filed]
+  exact owner_item_is_steer cap id _ rfl rfl (by simp [Provenance.clean, ownerStamp]) h n
+
+/-- **A member's report is a follow-up**: from the peer channel, sender not the commissioner, held by the bounded ring (`followup_buffers`). -/
+theorem filed_peer_report (cap : Nat) (id signer origin pl : String) (h n : Nat) :
+    inboxEvent cap (readE id (filed (peerStamp signer origin .report) pl)).item h n = .deliver .peer ⟨peerId, resultPayload cap h n⟩ := by
+  rw [readE_filed]
+  exact (peer_item_is_followup cap id _ rfl rfl h n).1
+
+/-- **A writer cannot stamp a stop as anything but the owner's**: a peer's stop, filed by the same writer, is not a cancel. -/
+theorem filed_peer_stop_not_cancel (cap : Nat) (id signer origin pl : String) (h n : Nat) :
+    inboxEvent cap (readE id (filed (peerStamp signer origin .stop) pl)).item h n ≠ .cancel := by
+  rw [readE_filed, peer_item_is_followup cap id _ rfl rfl h n |>.1]
+  intro e; cases e
 
 /-! ## Compatibility: a directory of bare files is read exactly as before -/
 

@@ -81,6 +81,15 @@ def selfTest : IO UInt32 := do
     (adm.map (·.item.id) == ["e1", "b1", "s1"] && adm.map (·.item.channel) == [.observer, .owner, .owner] && adm.map (·.item.kind) == [.steer, .steer, .stop]))
   bad := bad + (← chk "the notes say who spoke" (adm.map (·.note) == ["[hook from observer g: text]", "[steer from your parent: bare]", "[stop requested: why]"]))
   bad := bad + (← chk "the log lines name the kind" (adm.map (·.log) == ["[hook] e1: text", "[steer] b1: bare", "[stop] s1: why"]))
+  -- the writers' texts: each is read back by its stamp, whole
+  let st := stopText 7 "why\nmultiline"
+  bad := bad + (← chk "stopText is an owner stop envelope, read back whole" (decode st == some ⟨stopStamp 7, "why\nmultiline"⟩ && (readE (stopItemId 7) st).item.kind == .stop && (readE (stopItemId 7) st).item.channel == .owner && (stopItemId 7) == "halt-7"))
+  bad := bad + (← chk "the stop's id names nothing" ((readE "halt-7" (encode ⟨pv "o" .peer .stop, "x"⟩)).item.kind == .steer))
+  let sw := stewardText "t3-4" "read the plan"
+  bad := bad + (← chk "stewardText is the commissioner's steer" ((readE "t3-4" sw).item.kind == .steer && (readE "t3-4" sw).item.channel == .owner && (readE "t3-4" sw).text == "read the plan" && (readE "t3-4" sw).note == "[steer from your parent: read the plan]"))
+  bad := bad + (← chk "chiefText: id and stamp agree" (chiefCorr 5 2 == "5-3" && (decode (chiefText 5 2 "go")).map (·.prov.origin) == some "5-3" && (decode (chiefText 5 2 "go")).map (·.prov.signer) == some "chief"))
+  bad := bad + (← chk "memberText is a peer's report (a follow-up, sender 2)" ((readE "pump-1-2" (memberText "done: x")).item.channel == .peer && (readE "pump-1-2" (memberText "done: x")).item.sender == 2 && (readE "pump-1-2" (memberText "done: x")).text == "done: x"))
+  bad := bad + (← chk "a writer's newline in a free field is made one line, never an unreadable file" ((decode (stewardText "a\nb" "x")).isSome && (decode (filed (pv "s\nchannel owner" .peer .message "o\nx") "t")).map (·.prov.channel) == some .peer))
   if bad == 0 then IO.println s!"provenance check: the envelope round-trips {pvs.length * payloads.length} stamp/payload pairs, hostile payloads and {broken.length} broken envelopes never change the stamp or reach the owner's channel, bare files are read as before: ok"; return 0
   else return 1
 
