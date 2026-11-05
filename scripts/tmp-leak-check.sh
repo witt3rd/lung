@@ -12,14 +12,18 @@ set -euo pipefail
 export LC_ALL=C
 # Tier 1's own run directory (the first component of the caller's TMPDIR under /tmp, lung-tier1.*; its HOME is in it): the tests may write there, as they always could, so it is visible at its own path
 runroot() { case "${TMPDIR:-}" in /tmp/?*) local r=${TMPDIR#/tmp/}; echo "${r%%/*}";; esac; }   # hermetic-ok: the shared /tmp is what is being fenced
+# ...and so is the first component of the caller's cwd when the checkout itself lives in /tmp (Tier 2's e2e runs a nested Tier 1 in /tmp/lung-e2e.*/...: without it the cwd vanishes under the
+# bind and every test script is "No such file or directory", exit 127; found 2026-11-05 on the CI runner)
+cwdroot() { case "$PWD" in /tmp/?*) local r=${PWD#/tmp/}; echo "${r%%/*}";; esac; }   # hermetic-ok: the shared /tmp is what is being fenced
 mode() { echo "${TMPDIR:?tmp-leak-check: TMPDIR unset}/tmp-leak.mode"; }
 case "${1:-}" in
   probe) bwrap --dev-bind / / true 2>/dev/null;;
   run) [ $# -ge 4 ] || { echo "usage: tmp-leak-check.sh run LEAK T CMD..." >&2; exit 2; }
        leak=$2 t=$3; shift 3; keep=(); run=$(runroot); [ -z "$run" ] || [ "$run" = t ] || keep=(--bind "/tmp/$run" "/tmp/$run")   # hermetic-ok: the private /tmp is the point
+       cr=$(cwdroot); [ -z "$cr" ] || [ "$cr" = "$run" ] || [ "$cr" = t ] || keep+=(--bind "/tmp/$cr" "/tmp/$cr")   # hermetic-ok: likewise
        exec env TMPDIR=/tmp/t LUNG_PRIVATE_TMP=1 bwrap --dev-bind / / --bind "$leak" /tmp --bind "$t" /tmp/t "${keep[@]}" --die-with-parent "$@";;  # hermetic-ok: likewise
   leaks) [ $# -eq 2 ] || { echo "usage: tmp-leak-check.sh leaks LEAK" >&2; exit 2; }
-         find "$2" -mindepth 1 -maxdepth 1 -not -name t -not -name "$(runroot)" -printf '%f\n' | sort;;
+         find "$2" -mindepth 1 -maxdepth 1 -not -name t -not -name "$(runroot)" -not -name "$(cwdroot)" -printf '%f\n' | sort;;
   begin) if "$0" probe; then echo private > "$(mode)"
          else [ -z "${CI:-}" ] || { echo "tmp-leak-check: bwrap cannot build a private /tmp on this CI runner" >&2; exit 1; }
               echo "tmp-leak-check: WARNING: no usable bwrap: the tests run on the shared /tmp and are not checked for leaks" >&2; echo none > "$(mode)"; fi;;
