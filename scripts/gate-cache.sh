@@ -34,24 +34,39 @@ inputs() {
 }
 key() {
   local clock= tests=; case $name in closure|closure-emit) clock=$(date +%F); tests=$(files 'scripts/test_*.sh');; esac   # debt windows read today's date (ClosureGate.todayStr); the glob of test scripts is scripts/list-tests.sh
+  local present=() f
   { echo "gate $name clock $clock lean $(lean --version 2>&1)"; echo "tests $tests"
-    inputs | while IFS= read -r f; do if [ -f "$f" ]; then echo "$(sha256sum < "$f" | cut -c1-64) $f"; else echo "absent $f"; fi; done; } | sha256sum | cut -c1-64
+    while IFS= read -r f; do if [ -f "$f" ]; then present+=("$f"); else echo "absent $f"; fi; done < <(inputs)
+    [ ${#present[@]} -eq 0 ] || sha256sum -- "${present[@]}"; } | sha256sum | cut -c1-64
 }
 case $cmd in
   key) key; exit 0;;
   inputs) inputs; exit 0;;
 esac
-[ "${LUNG_GATE_CACHE:-}" != off ] || exit 1
-dir=${LUNG_GATE_CACHE:-$(getent passwd "$(id -u)" | cut -d: -f6)/.cache/lung-gates}
-[ -n "$dir" ] && [ "$dir" != /.cache/lung-gates ] || exit 1
+# off, or no usable directory: lookup is a miss (exit 1); store consumes its input and does nothing (exit 0: the cache is an accelerator, never a verdict)
+if [ "${LUNG_GATE_CACHE:-}" = off ]; then [ "$cmd" != store ] || cat > /dev/null; [ "$cmd" = store ]; exit; fi
+# the directory: LUNG_GATE_CACHE, else ~/.cache/lung-gates of the first writable home among (a) the home the toolchain is installed under (the self-hosted runner's account home is read-only; its
+# mise home is not, and it persists between runs) and (b) the account's home. A cache that cannot be written is a MISS and a no-op store, never a failure: it is an accelerator, not a gate.
+dir=${LUNG_GATE_CACHE:-}
+if [ -z "$dir" ]; then
+  l=$(command -v lean || true)
+  for h in "${l%%/.local/share/mise/*}" "$(getent passwd "$(id -u)" | cut -d: -f6)"; do
+    [ -n "$h" ] && [ "$h" != "$l" ] && [ -d "$h" ] && [ -w "$h" ] || continue
+    dir=$h/.cache/lung-gates; break
+  done
+fi
+if [ -z "$dir" ]; then if [ "$cmd" = store ]; then cat > /dev/null; exit 0; fi; exit 1; fi
 k=$(key); entry=$dir/$name.$k
 case $cmd in
   lookup)
     [ -f "$entry" ] || exit 1
     echo "gate-cache: hit $name ${k:0:12} (the same inputs passed before; LUNG_GATE_CACHE=off runs it)" >&2
     cat "$entry";;
-  store)
-    mkdir -p "$dir"; t=$(mktemp "$dir/.tmp.XXXXXX"); cat > "$t"; mv -f "$t" "$entry"
-    # keep the newest 30 entries of this gate
-    ls -t "$dir"/"$name".* 2>/dev/null | sed '1,30d' | while IFS= read -r old; do rm -f "$old"; done || true;;
+  store)   # best effort: the input is always consumed (the caller's pipe must not break) and a failure to write is not an error
+    if mkdir -p "$dir" 2>/dev/null && t=$(mktemp "$dir/.tmp.XXXXXX" 2>/dev/null); then
+      { cat > "$t" && mv -f "$t" "$entry"; } 2>/dev/null || rm -f "$t"
+      # keep the newest 30 entries of this gate
+      ls -t "$dir"/"$name".* 2>/dev/null | sed '1,30d' | while IFS= read -r old; do rm -f "$old"; done || true
+    else cat > /dev/null; fi
+    exit 0;;
 esac

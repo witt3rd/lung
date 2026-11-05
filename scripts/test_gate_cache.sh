@@ -24,10 +24,15 @@ printf 'closure gate: ok\nline two\n' | gc store closure
 msg=$(gc lookup closure 2>&1 >/dev/null); case $msg in *"gate-cache: hit closure"*) ;; *) fail "a hit does not say so on stderr";; esac
 if gc lookup closure-emit 2>/dev/null; then fail "an entry of one gate answered another"; fi
 if LUNG_GATE_CACHE=off gc lookup closure 2>/dev/null; then fail "LUNG_GATE_CACHE=off still looks up"; fi
-printf 'x\n' | LUNG_GATE_CACHE=off gc store trust-ledger || [ "$(ls "$T/cache" | grep -c '^trust-ledger')" = 0 ] || fail "LUNG_GATE_CACHE=off still stores"
+printf 'x\n' | LUNG_GATE_CACHE=off gc store trust-ledger || fail "a store with LUNG_GATE_CACHE=off failed (Tier 2 runs Tier 1 with it off: a store must never fail a gate)"
+[ "$(ls "$T/cache" | grep -c '^trust-ledger' || true)" = 0 ] || fail "LUNG_GATE_CACHE=off still stores"
 if gc lookup nosuchgate 2>/dev/null; then fail "an unknown gate was answered"; fi
 [ "$(key closure)" = "$(key closure)" ] || fail "the key is not stable"
 [ "$(key closure)" != "$(key closure-emit)" ] || fail "two gates share a key"
+
+# an unwritable cache is a miss and a store that succeeds without writing (the CI runner's account home is read-only: a failed store once turned main red)
+printf 'x\n' | LUNG_GATE_CACHE=/proc/no/such/dir gc store closure || fail "a store into an unwritable cache failed"
+if LUNG_GATE_CACHE=/proc/no/such/dir gc lookup closure 2>/dev/null; then fail "an unwritable cache answered"; fi
 
 # 2. what changes which key (a mutation is one appended line; the file is restored after)
 hand=$(grep -ohE 'scripts/[A-Za-z0-9_.-]+' "$S/scripts/closure-handlers.txt" | LC_ALL=C sort -u)
