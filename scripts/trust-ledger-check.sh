@@ -20,6 +20,8 @@ req=$(mktemp); trap 'rm -f "$req"' EXIT
   grep -rhE '^[[:space:]]*@\[extern' impl spec --include='*.lean' | sed -E 's/.*@\[extern[^"]*"([^"]+)".*/extern:\1/; t; s/.*/extern:UNNAMED/' | sort -u
   # the closure: every handler / boundary / UNVERIFIED / refined module outside the proofs, and the toolchain roots
   lake env lean --run scripts/ClosureGate.lean --emit | awk '$1=="emit"{ if ($2=="toolchain") print "toolchain:" $3; else print "module:" $3 }' | sort -u
+  # the pinned libraries (docs/decisions/0015-pinned-library.md): one key per line of the protected lock, adopted or not
+  scripts/pinned-lib.py names | sed 's/^/pin:/'
   # libraries linked, the runtime header, the system library bundle, the CA store
   { grep -ohE '"-l[a-z0-9]+"' lakefile.lean | tr -d '"' | sed 's/^-l/lib:/'; grep -q 'lean/lean.h' substrate/*.c && echo lean-runtime; echo libc
     grep -q 'ca-certificates' substrate/http.c && echo ca-bundle || true; } | sort -u

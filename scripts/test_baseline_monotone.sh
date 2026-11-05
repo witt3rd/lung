@@ -17,6 +17,7 @@ printf '# g\nalloc_target 323\nLungSpec/Agent funcs=16 alloc=62 apply=1 panic=0 
 printf '# f\nfn_a fresh=1 reuse=2 wasted=1\nfn_b fresh=24 reuse=6 wasted=0\n' > scripts/fbip-baseline.txt
 printf '# l\nproved 32\nopen 8\ntotal 74\n' > scripts/ledger-baseline.txt
 printf '# h\nLung.Jnl journal lung-check(scripts/tier1.sh)\n' > scripts/closure-handlers.txt; printf '# r\nLung.Runtime\n' > scripts/closure-refined.txt
+printf '# p\nlibA aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 1111111111111111111111111111111111111111111111111111111111111111 LibA LibA/,lean-toolchain\n' > scripts/pinned-libs.lock
 git add -A; git commit -qm base; git push -q origin HEAD:main; git fetch -q origin
 cp "$gate" "$T/gate.py"
 run() { python3 "$T/gate.py" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
@@ -39,17 +40,30 @@ echo 'Lung.NewModule 1' >> scripts/closure-baseline.txt; bad "a new key" "Lung.N
 echo 'Lung.Fleet journal lung-check(scripts/tier1.sh)' >> scripts/closure-handlers.txt; bad "a new handler line"
 echo 'Lung.Fleet' >> scripts/closure-refined.txt; bad "a new refined line"
 git rm -q scripts/ledger-baseline.txt; bad "a deleted baseline" "deleted"
+# 1b. the pinned-library lock (decision 0015): a new library, a changed rev or hash, a hand-edited path set is a rise that needs its approval on the base; a deleted lock fails
+pl='libB bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 2222222222222222222222222222222222222222222222222222222222222222 LibB LibB/,lean-toolchain'
+echo "$pl" >> scripts/pinned-libs.lock; bad "a new pinned library line" "pinned-libs.lock: libB"
+sed -i 's/^libA a/libA c/' scripts/pinned-libs.lock; bad "a changed pinned rev" "pinned-libs.lock: libA c"
+sed -i 's/^\(libA .* LibA\/\),lean-toolchain/\1/' scripts/pinned-libs.lock; bad "a narrowed pinned spec path set" "pinned-libs.lock: libA"
+git rm -q scripts/pinned-libs.lock; bad "a deleted pinned lock" "deleted"
 # 2. approval-before-use
 approve() { printf '# approvals\n%s\n' "$1" > scripts/baseline-approvals.txt; }
 line='closure-baseline.txt | handler_mass | 124318 | 999999 | re-base to the honest measure | 2026-11-04'
 sed -i 's/^handler_mass 124318/handler_mass 999999/' scripts/closure-baseline.txt; approve "$line"; bad "a rise approved only in the PR (handler_mass)"
 sed -i 's/^handler_mass 124318/handler_mass 999999/' scripts/closure-baseline.txt; approve "$line"; git add -A; git commit -qm "rise and approve itself"; want 1 "self-approval committed"; git reset -q --hard origin/main
+echo "$pl" >> scripts/pinned-libs.lock; printf '# approvals\n%s\npinned-libs.lock | %s | + | + | adopt libB | 2026-11-05\n' "$line" "$(echo "$pl" | tr -s ' ')" > scripts/baseline-approvals.txt
+bad "a pinned library line approved only in the PR (the lock and its approval in one change)"
+echo "$pl" >> scripts/pinned-libs.lock; printf '# approvals\n%s\npinned-libs.lock | %s | + | + | adopt libB | 2026-11-05\n' "$line" "$(echo "$pl" | tr -s ' ')" > scripts/baseline-approvals.txt; git add -A; git commit -qm "lock and approval in one commit"; want 1 "a pin that approves itself, committed"; git reset -q --hard origin/main
 approve "$line"; git add -A; git commit -qm "approval only"; git push -q origin HEAD:main; git fetch -q origin   # the approval lands on main first
 pr; sed -i 's/^handler_mass 124318/handler_mass 999999/' scripts/closure-baseline.txt; good "an approved rise (approval at the merge-base)"
 sed -i 's/^handler_mass 124318/handler_mass 1000000/' scripts/closure-baseline.txt; bad "a rise past the approved value" "124318 -> 1000000"
 sed -i 's/^handler_mass 124318/handler_mass 999999/; s/^handler_mass_target 124318/handler_mass_target 999999/' scripts/closure-baseline.txt; bad "the approval covers one key, not the target" "handler_mass_target: 124318 -> 999999"
 sed -i 's/^handler_mass 124318/handler_mass 999999/' scripts/closure-baseline.txt; sed -i 's/^\(.*\)handler_mass 999999/\1handler_mass 999999/' scripts/closure-baseline.txt; sed -i 's/ | 2026-11-04//' scripts/baseline-approvals.txt
 git commit -qam "edit approval"; want 0 "a PR that edits the approval file does not lose the base's approval"; git reset -q --hard origin/main
+pr; echo "$pl" >> scripts/pinned-libs.lock; bad "a pinned library line without an approval on the base" "pinned-libs.lock: libB"
+printf '# approvals\n%s\npinned-libs.lock | %s | + | + | adopt libB | 2026-11-05\n' "$line" "$(echo "$pl" | tr -s ' ')" > scripts/baseline-approvals.txt; git add -A; git commit -qm "approve the pin"; git push -q origin HEAD:main; git fetch -q origin   # the pin's approval lands on main first
+pr; echo "$pl" >> scripts/pinned-libs.lock; good "a pinned library line approved on the base"
+echo "libB bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 3333333333333333333333333333333333333333333333333333333333333333 LibB LibB/,lean-toolchain" >> scripts/pinned-libs.lock; bad "a pin approved for another hash" "pinned-libs.lock: libB"
 # 3. improvements pass
 pr; sed -i 's/^handler_mass 124318/handler_mass 100000/; s/^handler_mass_target 124318/handler_mass_target 100000/; s/^mass 2602/mass 2000/; s/^specified_share 42943 169863/specified_share 50000 169863/' scripts/closure-baseline.txt
 sed -i 's/alloc=62/alloc=40/; s/^alloc_target 323/alloc_target 300/' scripts/cgate-baseline.txt; sed -i 's/fresh=24/fresh=2/; s/reuse=6/reuse=9/' scripts/fbip-baseline.txt

@@ -82,6 +82,10 @@ impl/Lung/CoreMain.lean
 impl/Lung/Breaker.lean
 impl/Lung/Limits.lean
 impl/Lung/Verifier.lean
+# The pinned libraries (docs/decisions/0015-pinned-library.md): the lock that decides which outside code counts as specified, the tool that checks it and its test
+scripts/pinned-libs.lock
+scripts/pinned-lib.py
+scripts/test_pinned_lib.sh
 scripts/relabel-attacks.sh
 scripts/attacks/
 scripts/test_relabel_attacks.sh

@@ -1,0 +1,5 @@
+# The pinned libraries (docs/decisions/0015-pinned-library.md; scripts/pinned-lib.py defines the format and the hash). PROTECTED: a new or changed line needs its approval line in
+# scripts/baseline-approvals.txt on the merge base (scripts/baseline-monotone.py: approval before use), and the closure gate counts a library as specified only while the library on disk
+# matches its line here (the lake manifest's rev, the checkout's HEAD, the spec_hash of its spec files). Never edit a line by hand: pin from a real checkout (scripts/pinned-lib.py hash).
+# NAME REV SPEC_HASH ROOT SPEC_PATHS
+vbm-json 566f3062b452923627895ee73f9dd3dd7ad7d8cb b743208c3bd7b0d30bdf7577e619c7680dbe402c0d0cc840fa04759c0baa886e LeanJson LeanJson/,LeanJson.lean,LeanJsonProofs/Ledger.lean,lakefile.lean,lake-manifest.json,lean-toolchain

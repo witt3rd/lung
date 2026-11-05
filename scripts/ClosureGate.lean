@@ -8,7 +8,8 @@ Walks every definition reachable from `main` and sorts it by where it comes from
   refined    an impl module listed in `scripts/closure-refined.txt` (has a refinement theorem to a spec definition)
   boundary   an `@[extern]` declaration (the C substrate: a named trust-boundary item)
   toolchain  Lean's own Init/Std/Lean (trusted, as in lean4c.md)
-  UNVERIFIED an impl definition with no proof behind it
+  pinned     a definition of a PINNED LIBRARY (`scripts/pinned-libs.lock`, decision 0015): specified while the library on disk matches its lock line, else UNVERIFIED
+  UNVERIFIED an impl definition with no proof behind it, and any module root that is neither ours, nor the toolchain, nor a verified pinned library
 The unverified count per module may only fall (`scripts/closure-baseline.txt`); the goal is zero. Exit 1 on growth.
 Handler mass has a baseline (`handler_mass`, the ceiling) and a TARGET (`handler_mass_target`, where it is meant to be). A baseline
 raised on purpose records its target with it: a baseline without a target fails, a target above its baseline fails, and every run
@@ -55,7 +56,8 @@ def classify (env : Environment) (n : Name) : String :=
     let r := m.getRoot
     if r == `LungSpec then "spec"
     else if r == `Lung then "impl"
-    else "toolchain"
+    else if r == `Init || r == `Std || r == `Lean then "toolchain"   -- the toolchain is exactly these roots: a library not named here is not free (it is "other": pinned and verified, or UNVERIFIED)
+    else "other"
 
 -- BEGIN GATE-AUX (identical in scripts/ClosureGate.lean and scripts/LedgerGate.lean: scripts/test_ledger_reach.sh diffs the two blocks)
 /-- The CLOSED set of definition kinds the gates do not count, by name (F2: a gate that hid every name with an underscore component hid every
@@ -243,6 +245,45 @@ def shareFloor (base : List String) : Option (Nat × Nat) :=
 
 def argOf (args : List String) (k d : String) : String := match args.dropWhile (· != k) with | _ :: v :: _ => v | _ => d
 
+/-! Pinned libraries (decision 0015). `scripts/pinned-lib.py verdict` judges the lock against the lake manifest and the checkout (rev, HEAD, spec_hash). A module root that is in neither
+`LungSpec`, `Lung` nor the toolchain is "other": its mass counts as SPEC only when its root is a lock line whose verdict is `ok` AND every module of that root was built from that very
+checkout (an olean from anywhere else is a fork: a local library that merely carries the name). Every other case is UNVERIFIED glue: a mismatch, an absent checkout, a library the lock does not name. -/
+structure Pin where
+  root : String
+  status : String   -- ok | absent | bad
+  dir : String
+  why : String
+deriving Inhabited
+
+def pinVerdicts (args : List String) : IO (Std.HashMap String Pin) := do
+  let a := argOf args
+  let extra := (if a "--pin-lock" "" != "" then #["--lock", a "--pin-lock" ""] else #[]) ++ (if a "--pin-manifest" "" != "" then #["--manifest", a "--pin-manifest" ""] else #[]) ++
+    (if a "--pin-pkgs" "" != "" then #["--pkgs", a "--pin-pkgs" ""] else #[])
+  let o ← IO.Process.output { cmd := "python3", args := #["scripts/pinned-lib.py", "verdict"] ++ extra }
+  if o.exitCode != 0 then throw (IO.userError s!"closure gate: scripts/pinned-lib.py verdict failed: {o.stderr}")
+  let mut m : Std.HashMap String Pin := {}
+  for l in o.stdout.splitOn "\n" do
+    match l.splitOn " " with
+    | r :: st :: dir :: rest => if !l.startsWith "- " then m := m.insert r { root := r, status := st, dir, why := " ".intercalate rest }
+    | _ => pure ()
+  return m
+
+/-- Is every loaded module of the pin's root an olean under the locked checkout's own build directory? (`none` = yes, else the first offender) -/
+def pinOleans (env : Environment) (p : Pin) : IO (Option String) := do
+  let base := (← IO.FS.realPath p.dir).toString ++ "/.lake/build/"
+  for mn in env.header.moduleNames do
+    if mn.getRoot.toString == p.root then
+      let f ← (findOLean mn)
+      let rp := (← IO.FS.realPath f).toString
+      if !rp.startsWith base then return some s!"{mn} is {rp}, not built from {p.dir}"
+  return none
+
+/-- The class of a "other"-root definition: SPEC only for a verified pin (`ok` and its oleans from the locked checkout), else UNVERIFIED. Pure: the self-tests judge it. -/
+def pinClass (pins : Std.HashMap String Pin) (bad : Std.HashMap String String) (root : String) : String :=
+  match pins.get? root with
+  | some p => if p.status == "ok" && !bad.contains root then "spec" else "UNVERIFIED"
+  | none => "UNVERIFIED"
+
 /-- What the walk measured: independent of any baseline, so one measurement serves the run and every self-test. -/
 structure Measure where
   counts : Std.HashMap String Nat
@@ -260,6 +301,8 @@ structure Measure where
   oursReached : Nat := 0
   /-- reached constants of ours carrying an `extern` attribute, read from the attribute table (not from the class): must equal the `boundary` count -/
   externReached : Nat := 0
+  /-- the lock's libraries: (root, status ok|absent|bad, why, mass reached, class the mass was counted in). Printed apart; the mass is inside `mass` under that class. -/
+  pinned : Array (String × String × String × Nat × String) := #[]
 
 /-- `s.contains n` for a string `n` (a substring test), in time linear in `s`: `String.contains` with a string pattern costs ~3 ms per 10 KB, and the handler loop of every measurement asked it
 ~40 times of tier1.sh (0.6 s of each ~2 s measurement). `splitOn` finds the same occurrences; the empty needle is contained in everything, as with `contains`. -/
@@ -299,6 +342,12 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
     | _ => pure ()
   let handlers : List String := handlerList
   let reach := walk env [(argOf args "--entry" "main").toName] {}
+  -- pinned libraries (decision 0015): the lock's verdicts, and the modules whose oleans did not come from the locked checkout
+  let pins ← pinVerdicts args
+  let mut pinBad : Std.HashMap String String := {}
+  for (r, p) in pins.toList do
+    if p.status == "ok" then if let some w ← pinOleans env p then pinBad := pinBad.insert r w
+  let mut pinMass : Std.HashMap String Nat := {}
   let alphabet ← alphabetOf (argOf args "--debt-file" "scripts/closure-deciding-debt.txt")
   let mut cands : Array (Name × String × Nat) := #[]
   let mut matchMass : Std.HashMap Name Nat := {}
@@ -333,6 +382,7 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
       match classify env n with
       | "spec" => "spec"
       | "toolchain" => "toolchain"
+      | "other" => pinClass pins pinBad (rootOf env n).toString
       | "impl" =>
         if isExtern env n then "boundary" else
         let m := (env.header.moduleNames[(env.getModuleIdxFor? n).get!.toNat]!).toString
@@ -341,12 +391,13 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
     counts := counts.insert cls (counts.getD cls 0 + 1)
     let size := (ci.value?.map (·.sizeWithoutSharing)).getD 0
     mass := mass.insert cls (mass.getD cls 0 + size)
+    if classify env n == "other" then pinMass := pinMass.insert (rootOf env n).toString (pinMass.getD (rootOf env n).toString 0 + size)
     if classify env n == "impl" && !isExtern env n then
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
       implModMass := implModMass.insert m (implModMass.getD m 0 + size)
       if isMatcherName n then matchMass := matchMass.insert n.getPrefix (matchMass.getD n.getPrefix 0 + size)   -- a match helper is its user's mass
       else cands := cands.push (n, m, size)
-    if cls == "spec" && !mentioned.contains n then uncovered := uncovered.push n
+    if cls == "spec" && classify env n == "spec" && !mentioned.contains n then uncovered := uncovered.push n   -- a pinned library's definitions are covered by ITS ledger, not by our theorems
     if cls == "handler" then
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
       handlerMods := handlerMods.insert m (handlerMods.getD m 0 + size)
@@ -369,7 +420,14 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
     let (_, m0, r0) := dec.getD k (m, 0, "")
     dec := dec.insert k (m, m0 + size + matchMass.getD n 0, String.ofList ("CPBK".toList.filter fun c => r0.contains c || r.contains c))
   let deciding : Deciding := (dec.toArray.map fun (k, (m, ms, r)) => (k, m, ms, r)).qsort (fun a b => a.1 < b.1)
-  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, deciding, implModMass, skipped, oursReached, externReached }
+  -- the lock's libraries, then every other root that reached mass without a lock line (an unlocked library: its mass is UNVERIFIED glue)
+  let locked : Array (String × String × String × Nat × String) := pins.toArray.qsort (fun a b => a.1 < b.1) |>.map fun (r, p) =>
+    let st := if p.status == "ok" && pinBad.contains r then "bad" else p.status
+    (r, st, (pinBad.get? r).getD p.why, pinMass.getD r 0, pinClass pins pinBad r)
+  let unlocked : Array (String × String × String × Nat × String) := (pinMass.toArray.filter fun (r, _) => !pins.contains r).qsort (fun a b => a.1 < b.1) |>.map fun (r, ms) =>
+    (r, "unlocked", "its root is not a line of scripts/pinned-libs.lock", ms, "UNVERIFIED")
+  let pinned := locked ++ unlocked
+  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, deciding, implModMass, skipped, oursReached, externReached, pinned }
 
 /-! G2 negative fixtures: real definitions, judged by the SAME `verdict` at elaboration (a broken detector stops this gate before it runs). Pure I/O passes;
 parsing, branching on a spec inductive, picking a spec constructor and comparing a string to a literal fail; the closed alphabet passes only when listed. -/
@@ -418,6 +476,8 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
   let dm := m.deciding.foldl (fun a d => a + d.2.2.1) 0
   IO.println "closure gate: DEFINITIONS: executed mass = expression nodes of every definition reachable from Lung.CoreMain, classes spec+refined+handler+boundary+UNVERIFIED (toolchain, C substrate, Python guest excluded); specified share = spec mass / executed mass"
   IO.println s!"closure gate: spec {sm} | refined {mass.getD "refined" 0} | handler {mass.getD "handler" 0} | boundary {mass.getD "boundary" 0} | unverified {mass.getD "UNVERIFIED" 0} | total {em} | deciding {dm} ({m.deciding.size} defs, {pct dm em} of executed) | specified share {pct sm em} (floor {match floor? with | some (s0, t0) => pct s0 t0 | none => "none"})"
+  for (r, st, why, pm, cl) in m.pinned do
+    IO.println s!"closure gate: pinned library {r}: {st}{if st == "ok" then " (rev and spec_hash match scripts/pinned-libs.lock)" else if st == "absent" then " (in the lock, not adopted)" else s!" ({why})"}; reached mass {pm}, counted as {if pm == 0 then "nothing" else cl}{if pm > 0 && cl != "spec" then " (unverified glue: the ratchets fail)" else ""}"
   IO.println s!"  specified share = spec mass {sm} / executed mass {em} (spec+refined+handler+boundary+UNVERIFIED; the toolchain's {mass.getD "toolchain" 0} is outside it; with it: {pct sm (em + mass.getD "toolchain" 0)}). Not counted at all: the C substrate and the Python guest."
   IO.println "closure gate: deciding mass by module (G2 strict C/P/B/K, label-blind; share = of that module's own non-extern mass):"
   let mut dmods : Std.HashMap String (Nat × Nat) := {}
@@ -634,6 +694,22 @@ def selfTests (env : Environment) (pre : Pre) (m : Measure) : IO UInt32 := do
   expect := expect ++ [(moved, "the relabel self-test moved no mass (vacuous)")]
   for (name, x) in [("handler->UNVERIFIED", mA), ("handler->refined", mB), ("handler->boundary", mC)] do
     expect := expect ++ [(shareOf x.mass == (sm, em), s!"relabeling {name} changed the specified share")]
+  -- pinned libraries (decision 0015): a root counts as spec ONLY for a lock line whose verdict is ok and whose oleans are the checkout's; a mismatch, an absent checkout, a library the lock does not name and
+  -- an olean from elsewhere are UNVERIFIED; the toolchain is exactly Init/Std/Lean and a library outside the lock is not "toolchain"
+  let pin (st : String) : Pin := { root := "LibX", status := st, dir := "/x", why := "" }
+  let pins : Std.HashMap String Pin := ({} : Std.HashMap String Pin).insert "LibX" (pin "ok") |>.insert "LibY" (pin "bad") |>.insert "LibZ" (pin "absent")
+  expect := expect ++ [(pinClass pins {} "LibX" == "spec", "a verified pinned library is not counted as specified"),
+                       (pinClass pins (({} : Std.HashMap String String).insert "LibX" "olean elsewhere") "LibX" == "UNVERIFIED", "a pinned library whose olean is not the locked checkout's counts as specified (a fork under the pinned name)"),
+                       (pinClass pins {} "LibY" == "UNVERIFIED", "a pinned library whose rev or spec_hash does not match counts as specified"),
+                       (pinClass pins {} "LibZ" == "UNVERIFIED", "an absent pinned library counts as specified"),
+                       (pinClass pins {} "NotInTheLock" == "UNVERIFIED", "a library that is not in the lock counts as specified"),
+                       (classify env `Nat.add == "toolchain" && classify env `Lean.Json.parse == "toolchain" && classify env `Std.HashMap.insert == "toolchain", "the toolchain roots Init, Std and Lean are not toolchain"),
+                       (classify env `LungSpec.Policy.weightedCost == "spec" && classify env `Lung.Llm.parseCache == "impl", "the spec and impl roots are misclassified")]
+  -- the olean check of a verified pin: every module of the root must be built under the locked checkout's own build directory (here the root `Lung` and this very tree: yes; the same root claimed by another directory: a fork)
+  let here ← pinOleans env { root := "Lung", status := "ok", dir := ".", why := "" }
+  let elsewhere ← pinOleans env { root := "Lung", status := "ok", dir := "/", why := "" }
+  expect := expect ++ [(here.isNone, "pinOleans refuses the oleans that ARE under the locked checkout's build directory"),
+                       (elsewhere.isSome, "pinOleans accepts oleans that are NOT under the locked checkout's build directory (a fork under the pinned name)")]
   -- G2, the deciding check. Not vacuous: the real closure has deciding definitions; the fixtures (checked at elaboration) prove the detector fails on what decides.
   let dec := m.deciding
   let ok := okDebt dec
