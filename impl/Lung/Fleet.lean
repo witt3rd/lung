@@ -15,6 +15,8 @@ import LungSpec.Feasibility
 import LungSpec.Say
 import Lung.Inbox
 import Lung.Members
+import Lung.Instances
+import LungSpec.OffGate
 /-! The steward's fleet: tasks delegated to crew, kept in the steward's own record (an append-only ledger), every
 state change going through the spec's `Task.step` (so a skipped step, an unvalidated "done", an unlanded retirement
 or an unauthorised merge is *refused by the proved transition function*, not by a prompt).
@@ -171,6 +173,8 @@ def Fleet.planCtx (f : Fleet) : IO Steward.PlanCtx := do
 /-- The one interpreter: answer with the spec's words, or write what the plan saves, write back what it syncs, start what it starts, kill what it kills, send what it
 sends, say what it replies. -/
 def Fleet.carry (f : Fleet) (name : String) (e : Steward.Entry) : IO String := do
+  -- the owner's off switch, read at every spawn: a call that would start a member is answered with the spec's refusal instead (`LungSpec.Off.fleetGate`)
+  let e := LungSpec.Off.fleetGate (← Lung.Instances.offActive) name e
   let some p := e.plan? | pure (e.text?.getD "")
   if let some r := p.save then f.save r
   if let some st := p.sync then f.sync st

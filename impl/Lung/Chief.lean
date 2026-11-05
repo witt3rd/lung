@@ -3,6 +3,8 @@ import LungSpec.Delegation
 import LungSpec.Provenance
 import LungSpec.Chief
 import LungSpec.Refusal
+import Lung.Instances
+import LungSpec.OffGate
 import LungSpec.RoleGuard
 import LungSpec.Records
 import LungSpec.Reading
@@ -197,7 +199,8 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
         asks := asks.toList.map fun a => { issue := a.issue, title := a.title, intent := a.intent, doneWhen := a.doneWhen : LungSpec.ChiefShow.AskLine },
         items := (← c.items.get).toList, landed := ← readIf need.landed (c.landed item) false }
     match LungSpec.ChiefPlan.plan (← c.state) (LungSpec.ChiefEntry.withAsk ctx call.issue) call with
-    | some p => c.perform name call.issue p
+    -- the owner's off switch, read at every spawn: a verb that would start a member is only its refusal (`LungSpec.Off.chiefGate`)
+    | some p => c.perform name call.issue (LungSpec.Off.chiefGate (← Lung.Instances.offActive) name p)
     | none => pure (LungSpec.ChiefSay.sayOk true .listed)   -- every verb has a plan (`LungSpec.ChiefPlan.plan_isSome`)
 
 /-- The model's tool list, one function per verb of the table (`LungSpec.ChiefCalls.table`: the same table the guard admits calls by). -/

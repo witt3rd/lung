@@ -57,5 +57,22 @@ run_pair control ctl
 a=$(cnt "$D/mock.log" mock-steward); b=$(cnt "$D/mock.log" mock-chief)
 waitcalls "$D/mock.log" mock-steward $((a + 3)) && waitcalls "$D/mock.log" mock-chief $((b + 3)) && ran_case || bad "without the switch the pair did not keep calling"
 kill "$srv" 2>/dev/null || true; wait "$pid" 2>/dev/null
+# --- the spawn boundary: the switch is set while the chief's call is in flight; its reply asks for a steward; the verb is refused whole, nothing is started ---
+D="$T/spawn"; mkdir -p "$D/ledger/asks" "$D/chief" "$D/home"
+echo '{"issue":1,"title":"Loop","intent":"Do the thing.","done_when":"it is done","open":true}' > "$D/ledger/asks/1.json"; git init -q -b main "$D/repo" 2>/dev/null
+sscript='{"delay_ms": 700, "by_model": {"mock-chief": {"replies": [{"tool_calls":[{"name":"take_ask","arguments":{"issue":1}}]}, {"tool_calls":[{"name":"start_steward","arguments":{"issue":1}}]}, "done"]}}, "replies": ["FALLBACK"]}'
+MOCK_ARRIVE="$D/arrive" MOCK_LOG="$D/mock.log" python3 scripts/mock_llm.py 0 "$sscript" > "$D/port" & srv=$!; pids+=("$srv")
+for _ in $(seq 100); do grep -q '^PORT ' "$D/port" && break; sleep 0.05; done
+port=$(sed -n 's/^PORT //p' "$D/port"); [ -n "$port" ] && ran_case || bad "the mock server printed no port"
+env LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$D/chief" LUNG_LEDGER="file:$D/ledger" LUNG_REPO="$D/repo" LUNG_HOME="$D/home" \
+  LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock-fleet LUNG_MODEL_CHIEF=mock-chief LUNG_MODEL_STEWARD=mock-steward LUNG_API_KEY=x \
+  LUNG_JOURNAL="$D/chief/chief.journal" LUNG_CALLS_PER_HOUR=100000 timeout 40 $AGENT "Work the ledger." > "$D/out" 2>&1 & pid=$!; pids+=("$pid")
+for _ in $(seq 400); do [ -f "$D/arrive" ] && [ "$(wc -l < "$D/arrive")" -ge 2 ] && break; sleep 0.05; done
+touch "$D/home/queue.off"                       # the second call (start_steward) is in flight: it was sent before the switch, its reply arrives after
+wait "$pid"; rc=$?
+[ "$rc" = 0 ] && ran_case || bad "the chief did not end (exit $rc)" "$D/out"
+grep -q "start_steward -> \[refused: the off switch is set" "$D/out" && ran_case || bad "the spawn was not refused" "$D/out"
+[ ! -e "$D/chief/steward-1.journal" ] && [ "$(cnt "$D/mock.log" mock-steward)" = 0 ] && ran_case || bad "a steward was started under the switch" "$D/out"
+kill "$srv" 2>/dev/null || true
 ran_done test_off_switch
 echo "off switch: a running tick and its steward stop at the next call boundary, typed, with at most the in-flight call: ok"
