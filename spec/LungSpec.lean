@@ -10,6 +10,7 @@ import LungSpec.Basic
 import LungSpec.Breaker
 import LungSpec.CallGuard
 import LungSpec.Calls
+import LungSpec.ChatRequest
 import LungSpec.Chief
 import LungSpec.ChiefCalls
 import LungSpec.ChiefEntry
@@ -23,6 +24,7 @@ import LungSpec.CliPlan
 import LungSpec.Codec
 import LungSpec.Context
 import LungSpec.Continuation
+import LungSpec.CopilotLogin
 import LungSpec.Delegation
 import LungSpec.Delivery
 import LungSpec.Excerpt
