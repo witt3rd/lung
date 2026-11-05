@@ -5,6 +5,7 @@ import Lung.Http
 import Lung.Copilot
 import Lung.CopilotNet
 import LungSpec.Policy
+import LungSpec.ChatRequest
 import Lung.Native
 /-! The model-call plumbing shared by every driver: the chat-completions request body, the call (with the Copilot bearer
 and the machine-wide breaker), reply parsing, and the compaction prompts. Moved out of `Main.lean` (decision 0007: the
@@ -16,23 +17,10 @@ namespace Lung.Llm
 /-- The one size estimate (`LungSpec.Policy.estimateTokens`, in UTF-8 bytes). -/
 def estimateTokens (text : String) : Nat := LungSpec.Policy.estimateTokens text.utf8ByteSize
 
-/-- The request body for a context: each block is a message, in order, byte for byte. -/
+/-- The request body for a context: each block is a message, in order, byte for byte (`LungSpec.ChatRequest.body`). -/
 def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array (String × String))
     (tools : Option Json := none) (toolsOff : Bool := false) (stream : Bool := true) : String :=
-  -- a role of `@json` carries a whole provider message (a native assistant turn with tool calls, or a tool result)
-  let base := [("model", Json.str model),
-    ("messages", Json.arr (msgs.map fun (role, text) =>
-      if role == "@json" then ((Json.parse text).toOption.getD Json.null)
-      else Json.mkObj [("role", role), ("content", text)])),
-    ]
-  -- no `max_tokens` unless one was asked for: lung does not limit what a model may produce
-  let base := match maxTokens with | some n => base ++ [("max_tokens", Json.num n)] | none => base
-  -- stream by default: a non-streaming reply can be capped by the provider whatever we send
-  let base := if stream then base ++ [("stream", Json.bool true), ("stream_options", Json.mkObj [("include_usage", Json.bool true)])] else base
-  let extra := match tools with
-    | some t => [("tools", t)] ++ (if toolsOff then [("tool_choice", Json.str "none")] else [])
-    | none => []
-  (Json.mkObj (base ++ extra)).compress
+  LungSpec.ChatRequest.body model maxTokens msgs tools toolsOff stream
 
 /-- The reply text and the call's cost in tokens (`usage.total_tokens`; 0 if absent, which the
 spec still charges as one unit). -/
@@ -69,21 +57,22 @@ def chatRaw (cp : Option String) (base key body : String) (timeoutMs : UInt32) (
     (cancel : UInt32 := Lung.Cancel.none) : IO String := do
   -- the machine-wide call breaker (Lung.Breaker): every model call from any lung process passes it first
   match ← Lung.Breaker.check with
-  | .error why => throw (IO.userError s!"lung:http402:-1:{why}")     -- a quota failure: never retried
+  | .error why => throw (IO.userError (LungSpec.WireError.breakerRefusal why))     -- a quota failure: never retried
   | .ok () => pure ()
   match cp with
-  | none => Lung.httpPost (base ++ "/chat/completions") key body timeoutMs cancel
+  | none => Lung.httpPost (LungSpec.ChatRequest.chatUrl base) key body timeoutMs cancel
   | some prof => do
     let go (force : Bool) : IO String := do
       let (tok, b) ← try Lung.Copilot.bearer prof force Lung.CopilotNet.mint
-        catch e => throw (IO.userError s!"lung:http401:-1:{e}")
-      Lung.httpRequest "POST" (b ++ "/chat/completions") tok (Lung.Copilot.requestHeaders agentInit)
+        catch e => throw (IO.userError (LungSpec.WireError.exchangeRefusal (toString e)))
+      Lung.httpRequest "POST" (LungSpec.ChatRequest.chatUrl b) tok (Lung.Copilot.requestHeaders agentInit)
         "application/json" body timeoutMs cancel
     try go false
     catch e =>
-      -- a stale bearer is refused as 401, or as a malformed Authorization header: refresh once
-      let (f, msg) := Lung.classifyError (toString e)
-      if f.cls == .auth || (f.cls == .invalid && msg.contains "uthorization") then go true else throw e
+      -- a stale bearer is refused as 401, or as a malformed Authorization header: refresh once (`LungSpec.ChatRequest.retryBearer`)
+      match LungSpec.ChatRequest.retryBearer (toString e) with
+      | some () => go true
+      | none => throw e
 
 /-- One chat-completions call, normalised: a streamed reply is folded into the JSON a non-streaming call returns. -/
 def chat (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
