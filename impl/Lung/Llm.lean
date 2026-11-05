@@ -22,14 +22,6 @@ def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array (String × 
     (tools : Option Json := none) (toolsOff : Bool := false) (stream : Bool := true) : String :=
   LungSpec.ChatRequest.body model maxTokens msgs tools toolsOff stream
 
-/-- Provider-reported prompt tokens and cached prompt tokens, when present (cache coherence, M2). -/
-def parseCache (j : Json) : Option (Nat × Nat) := do
-  let u ← (j.getObjVal? "usage").toOption
-  let pt ← (u.getObjVal? "prompt_tokens").toOption >>= fun t => t.getNat?.toOption
-  let ct := ((u.getObjVal? "prompt_tokens_details").toOption.bind fun d =>
-    (d.getObjVal? "cached_tokens").toOption.bind fun t => t.getNat?.toOption).getD 0
-  pure (pt, ct)
-
 /-- One raw chat-completions call (a server-sent-event stream when the provider streams). With a Copilot profile the
 bearer and host are resolved *per request* (the credential is minted on demand), the editor headers are added, and a
 401 forces one refresh and one retry (never a loop). A missing login or a refused exchange is an `auth` failure naming
@@ -55,21 +47,10 @@ def chatRaw (cp : Option String) (base key body : String) (timeoutMs : UInt32) (
       | some () => go true
       | none => throw e
 
-/-- A plain JSON answer, read as before the library (slice L2 moves it onto the library too). -/
-def readPlain (raw : String) : Except String LungSpec.WireReply.Reply := do
-  let j ← Lung.Native.normalize raw
-  let r ← Lung.Native.parseReply j
-  pure ⟨r.content, r.calls, r.cost, Lung.Native.servedModel j, Lung.Native.finishReason j, parseCache j⟩
-
-/-- What lung takes from the provider's answer (`LungSpec.WireReply`): a streamed answer is split, folded and read through the pinned library; a plain JSON answer is still read by `Native.parseReply`
-and its readers (slice L2 moves it onto the library too, then those go). -/
-def decodeReply : String → Except String LungSpec.WireReply.Reply :=
-  LungSpec.WireReply.decode readPlain Lung.Native.streamReply
-
 /-- One chat-completions call, its answer read (`decodeReply`). The call's own failure is the IO error; a reply that cannot be read is the `Except`. -/
 def chatReply (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
     (cancel : UInt32 := Lung.Cancel.none) : IO (Except String LungSpec.WireReply.Reply) := do
-  pure (decodeReply (← chatRaw cp base key body timeoutMs agentInit cancel))
+  pure (Lung.Native.decodeReply (← chatRaw cp base key body timeoutMs agentInit cancel))
 
 /-- System text for native tool calling: one tool, `python`. -/
 def nativePreamble : String :=
@@ -129,9 +110,10 @@ def selfTest : IO UInt32 := do
   let b2 := j (chatBody "m" (some 4000) msgs (some (Json.arr #[Json.mkObj [("type", "function")]])) true false)
   ok := (← chk "an asked-for max_tokens is sent" ((get b2 "max_tokens") == some (Json.num 4000))) && ok
   ok := (← chk "tools are declared, and tool_choice none on the final or a compaction call" ((get b2 "tools").isSome && (get b2 "tool_choice") == some (Json.str "none") && (get b2 "stream").isNone)) && ok
-  let usage := "{\"usage\":{\"prompt_tokens\":120,\"prompt_tokens_details\":{\"cached_tokens\":100}}}"
-  ok := (← chk "the provider's prompt and cached tokens are read" ((Json.parse usage).toOption.bind parseCache == some (120, 100))) && ok
-  ok := (← chk "a reply without usage reports none" ((Json.parse "{}").toOption.bind parseCache == none)) && ok
+  let usage := "{\"choices\":[{\"message\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":120,\"prompt_tokens_details\":{\"cached_tokens\":100}}}"
+  let cache (t : String) : Option (Nat × Nat) := (Lung.Native.decodeReply t).toOption.bind (·.cache)
+  ok := (← chk "the provider's prompt and cached tokens are read" (cache usage == some (120, 100))) && ok
+  ok := (← chk "a reply without usage reports none" (cache "{\"choices\":[{\"message\":{\"content\":\"x\"}}]}" == none)) && ok
   if ok then IO.println "model-call conformance: the request body (order, @json, no invented max_tokens, streaming, tools), and usage parsing keep the contract: ok"; return 0
   else return 1
 

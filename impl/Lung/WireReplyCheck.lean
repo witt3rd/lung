@@ -1,9 +1,9 @@
-import Lung.Llm
+import Lung.Native
 /-! # The model's reply as the glue read it before the pinned library (`LungSpec.WireReply`, decision 0015, lane R3)
 
 `Lung.Native.normalize` folded a stream into a `Lean.Json`, `parseReply` read it, `servedModel` and `finishReason` and `Llm.parseCache` read the same value again. The reading is now the pinned
 library's (`VbmLlm.OpenAI.decode` and `foldEvents`) under the policy of `LungSpec.WireReply`. The theorems say what the policy does to a typed reply; they do not say the pair answers what the
-`Lean.Json` code answered. This suite writes that code out (`old*`: the oracle, verbatim, test code that `lung-agent` does not execute) and compares it with `Lung.Llm.decodeReply` over streams and
+`Lean.Json` code answered. This suite writes that code out (`old*`: the oracle, verbatim, test code that `lung-agent` does not execute) and compares it with `Lung.Native.decodeReply` over streams and
 plain replies of every shape lung meets (text in pieces, calls in pieces and interleaved, empty and blank arguments, every finish reason, usage with and without a cache count, CRLF line ends,
 comments, the sentinel present or not) and over the library's refusals. The **deliberate differences** are listed apart, each with the answer it now gives: a stream with no sentinel and no finish
 reason is refused (it was taken), a data frame that is not JSON is refused (it was skipped), an `error` chunk is refused with its message (the old text was the missing `choices`), a call's name is
@@ -115,7 +115,7 @@ def oldRead (raw : String) : Except String (String × Array (String × String ×
   pure (r.content, r.calls.map fun c => (c.id, c.name, c.args), r.cost, oldServed j, oldFinish j, oldCache j)
 
 def newRead (raw : String) : Except String (String × Array (String × String × String) × Nat × Option String × Option String × Option (Nat × Nat)) := do
-  let r ← Lung.Llm.decodeReply raw
+  let r ← Lung.Native.decodeReply raw
   pure (r.content, r.calls.map fun c => (c.id, c.name, c.args), r.cost, r.served, r.finish, r.cache)
 
 def show' (x : Except String (String × Array (String × String × String) × Nat × Option String × Option String × Option (Nat × Nat))) : String :=
@@ -216,6 +216,11 @@ def d3 : String := frame (textF none "ab") ++ "\n\ndata: {\"error\":{\"message\"
 def d4 : String := String.intercalate "\n\n" [frame (callF (some 0) (some "c") (some "py") (some "{}")), frame (callF (some 0) none (some "thon") none), "data: [DONE]", ""]   -- the first name
 def d5 : String := String.intercalate "\n\n" [frame (callF (some 0) none (some "python") (some "{}")), "data: [DONE]", ""]   -- a call with no id: refused (was dropped, then "empty reply")
 
+def d6 : String := "{\"choices\":[{\"message\":{\"content\":\"x\",\"tool_calls\":[{\"function\":{\"name\":\"p\",\"arguments\":\"{}\"}}]}}]}"   -- a plain call with no id: refused (was dropped)
+def d7 : String := "{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"p\"}}]}}]}"        -- no arguments member: refused (was {})
+def d8 : String := "{\"choices\":[{\"message\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":\"12\"}}"                                 -- a count that is not a natural: refused (read as absent)
+def d9 : String := "{\"choices\":[{\"message\":{\"content\":\"x\\ud800\"}}]}"                                                                -- a lone surrogate: the strict parser refuses (Lean.Json took it)
+
 def selfTest : IO UInt32 := do
   let mut bad := 0
   let mut n := 0
@@ -235,7 +240,7 @@ def selfTest : IO UInt32 := do
   -- the corpus is not vacuous
   if oks < 100 || errs < 20 then IO.eprintln s!"[wire reply check] FAILED: the corpus is lopsided ({oks} replies, {errs} refusals)"; bad := bad + 1
   -- the differences
-  n := n + 5
+  n := n + 10
   let isOk (x : Except String _) := x.toOption.isSome
   if !(isOk (oldRead d1) && !isOk (newRead d1)) then IO.eprintln "[wire reply check] FAILED: a stream with no sentinel and no finish reason"; bad := bad + 1
   if show' (oldRead d1ok) != show' (newRead d1ok) || !isOk (newRead d1ok) then IO.eprintln "[wire reply check] FAILED: a stream with a finish reason and no sentinel"; bad := bad + 1
@@ -244,6 +249,8 @@ def selfTest : IO UInt32 := do
   let d4bad : Bool := match newRead d4 with | .ok (_, cs, _, _, _, _) => cs.map (·.2.1) != #["py"] | .error _ => true
   if d4bad then IO.eprintln "[wire reply check] FAILED: a call's name is the first fragment's"; bad := bad + 1
   if (isOk (newRead d5)) then IO.eprintln "[wire reply check] FAILED: a call with no id is refused"; bad := bad + 1
+  for (d, what) in [(d6, "a plain call with no id"), (d7, "a plain call with no arguments"), (d8, "a usage count that is not a natural"), (d9, "a lone surrogate")] do
+    if !(isOk (oldRead d) && !isOk (newRead d)) then IO.eprintln s!"[wire reply check] FAILED: {what} is refused"; bad := bad + 1
   if bad == 0 then IO.println s!"wire reply: the pinned library and the spec's policy read {n} streams and replies exactly as the Lean.Json glue did, and differ only where documented: ok"; return 0
   else return 1
 
