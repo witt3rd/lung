@@ -1,6 +1,7 @@
 import LungSpec.Stored
 import LungSpec.RoleGuard
 import LungSpec.Turn
+import LungSpec.Policy
 /-! # What the model-call handler decides about a request and its reply (glue inventory row 12)
 
 `Lung.Interp.callModel` (impl/Lung/ModelCall.lean) used to decide, in the middle of its I/O, four things about one model call. They are decided here,
@@ -312,3 +313,330 @@ theorem cutoff_never_finish (p : Profile) (t : Turn) (x : Payload) (u : Nat) (ca
     · exact reply_continues (fun _ => false) r.1 x u hdw (Or.inr hp)
 
 end LungSpec.Reply
+
+/-! ## What one model call decides, as functions (decision 0007: the driver performs, the spec decides; glue E1)
+
+`Lung.Interp.callModel` and `storeCalls` (impl/Lung/ModelCall.lean) performed one call to the provider and, in the middle of it, decided: whether the request extends the
+previous one and what it counts as a cache break, whether it fits the prompt limit, how long to wait before sending it, what the closing message is (and the handle index
+it carries), which messages the provider is shown, whether the call is made on the agent's initiative, what each outcome says and becomes, whether the served model drifted,
+what a cut-off reply tells the agent, and which of a reply's calls carry arguments that may run. All of that is here, pure and total (with `LungSpec.Reply`, which decided the
+reply's shape before); the handler reads the world, calls the provider (a boundary: the wire body, the transport, the decoding of the reply) and performs what is returned.
+
+* **The request** (`intake`): it is recorded as the next one to extend (`intake_next`); a silent cache break (it neither extends the previous request nor carries a higher
+  epoch) is named, and only then (`intake_warn_iff`); breaks are counted exactly when the epoch rises (`intake_breaks`); a request that does not fit the window is refused
+  as an overflow failure and not sent (`intake_refused_iff`, `intake_refused_failed`); a wait is asked for only when the request has a delay (`intake_delay_iff`) and is
+  bounded (`sleepMs_le`).
+* **The messages** (`requestMsgs`): the system text, the rendered context, and the closing message if there is one (`requestMsgs_closing`); a call is made on the agent's
+  initiative (`agentInitiated`) unless the last message is the user's, which a closing message always is (`agentInitiated_closing`).
+* **The outcomes** (`providerFailed`, `badReply`, `driftNote`, `usageLine`, `cutNote`, `finish`): a failure is one `llmFailed` event (`providerFailed_events`); a reply the provider
+  served under another model is named (`driftNote_iff`), an unreported model is not drift (`driftNote_unreported`); a cut-off reply's note is the spec's constant
+  (`cutNote_iff`) and the reply's events are `replyEvents` (`finish_events`).
+* **The calls of a reply** (`callCheck`): the tool's number, whether its arguments may run and the text to store, from the tool list's names and the tools' schema verdicts
+  (`callCheck_ok_iff`); the text is stored only for a call that may run (`callCheck_text_iff`), and every other call is refused by the machine in every profile (`callCheck_refused`).
+
+What is **not** proved: that the handler calls these in the order given; the provider, the transport, the decoding of the reply (`Lung.Native.parseReply`, the vbm-json pin) and the
+store. `Lung.ModelPlanCheck` pins every word and case against the handler code they replaced. -/
+namespace LungSpec.ModelPlan
+open LungSpec LungSpec.System LungSpec.Reply
+open LungSpec.Stored (Call)
+open LungSpec.RoleGuard (profileOf)
+open Lean (Json)
+
+/-! ## The request -/
+
+/-- What `intake` finds about a request, given what the previous one left: the words printed, the request as the next one to extend, the break count, the refusal (the log
+line and the event) when it does not fit, and the wait asked for. -/
+structure Intake where
+  say : String
+  warn : Option String
+  prevCtx : List Block
+  prevEpoch : Nat
+  breaks : Nat
+  refused : Option (String × SEvent)
+  delay : Option Nat
+
+/-- The words printed for a silent cache break. -/
+def silentBreak : String := "[core] SPEC VIOLATION: silent cache break"
+
+/-- The words printed for a request that does not fit. -/
+def overflowSay : String := "[core] request does not fit the prompt limit even after elision; not sent (overflow)"
+
+/-- Does the request extend the previous one (cache coherence, decision 0002)? -/
+def extendsPrev (prevCtx : List Block) (r : LlmReq) : Bool := prevCtx.isPrefixOf r.context
+
+/-- Has the cache epoch risen over the previous request's? -/
+def epochRose (prevEpoch : Nat) (r : LlmReq) : Bool := decide (r.epoch > prevEpoch)
+
+/-- The request, seen against the window and what the previous request left (its context, its epoch, the breaks counted so far). -/
+def intake (window : Nat) (prevCtx : List Block) (prevEpoch breaks : Nat) (r : LlmReq) : Intake :=
+  { say := s!"[core] request: {r.context.length} blocks, ~{ctxSize r.context} tokens (window {window}), epoch {r.epoch}, extends previous: {extendsPrev prevCtx r}",
+    warn := if !extendsPrev prevCtx r && !epochRose prevEpoch r && prevCtx.length > 0 then some silentBreak else none,
+    prevCtx := r.context, prevEpoch := r.epoch, breaks := breaks + (if epochRose prevEpoch r then 1 else 0),
+    refused := if ctxSize r.context > window then some (overflowSay, .llmFailed ⟨.overflow, none⟩) else none,
+    delay := if r.delayMs > 0 then some r.delayMs else none }
+
+/-- The jitter's bounds, in percent. -/
+def jitterLo : Nat := 80
+def jitterHi : Nat := 120
+
+/-- How long to wait, in milliseconds, for a delay and a jitter draw: the delay scaled by the draw, never more than the delay or two minutes, whichever is greater. -/
+def sleepMs (delay j : Nat) : Nat := min (delay * j / 100) (max delay 120000)
+
+theorem intake_next (w : Nat) (c : List Block) (e b : Nat) (r : LlmReq) :
+    (intake w c e b r).prevCtx = r.context ∧ (intake w c e b r).prevEpoch = r.epoch := ⟨rfl, rfl⟩
+
+/-- **A silent cache break is named, and only then**: the request neither extends the previous one nor carries a higher epoch, and there was a previous one. -/
+theorem intake_warn_iff (w : Nat) (c : List Block) (e b : Nat) (r : LlmReq) :
+    (intake w c e b r).warn = some silentBreak ↔ (extendsPrev c r = false ∧ epochRose e r = false ∧ c ≠ []) := by
+  simp only [intake]
+  by_cases h1 : extendsPrev c r = true <;> by_cases h2 : epochRose e r = true <;> by_cases h3 : c = [] <;> simp [h1, h2, h3] <;> simp_all
+
+theorem intake_warn_extends (w : Nat) (c : List Block) (e b : Nat) (r : LlmReq) (h : extendsPrev c r = true) : (intake w c e b r).warn = none := by
+  simp [intake, h]
+
+theorem intake_warn_epoch (w : Nat) (c : List Block) (e b : Nat) (r : LlmReq) (h : r.epoch > e) : (intake w c e b r).warn = none := by
+  simp [intake, epochRose, h]
+
+/-- **Breaks are counted exactly when the epoch rises.** -/
+theorem intake_breaks (w : Nat) (c : List Block) (e b : Nat) (r : LlmReq) :
+    (intake w c e b r).breaks = if r.epoch > e then b + 1 else b := by
+  simp only [intake, epochRose]
+  by_cases h : r.epoch > e <;> simp [h]
+
+theorem intake_breaks_mono (w : Nat) (c : List Block) (e b : Nat) (r : LlmReq) : b ≤ (intake w c e b r).breaks := by
+  simp only [intake]; omega
+
+/-- **A request that does not fit the window is refused, and only then.** -/
+theorem intake_refused_iff (w : Nat) (c : List Block) (e b : Nat) (r : LlmReq) :
+    (intake w c e b r).refused.isSome = true ↔ w < ctxSize r.context := by
+  simp only [intake]
+  by_cases h : ctxSize r.context > w <;> simp [h] <;> omega
+
+/-- The refusal is an overflow failure, with no wait asked for by the provider. -/
+theorem intake_refused_failed (w : Nat) (c : List Block) (e b : Nat) (r : LlmReq) (x : String × SEvent) (h : (intake w c e b r).refused = some x) :
+    x.2 = .llmFailed ⟨.overflow, none⟩ := by
+  simp only [intake] at h
+  split at h
+  · simp at h; subst h; rfl
+  · simp at h
+
+/-- A wait is asked for exactly when the request has a delay, and it is that delay. -/
+theorem intake_delay_iff (w : Nat) (c : List Block) (e b : Nat) (r : LlmReq) (d : Nat) :
+    (intake w c e b r).delay = some d ↔ r.delayMs = d ∧ 0 < d := by
+  simp only [intake]
+  by_cases h : r.delayMs > 0 <;> simp [h] <;> omega
+
+/-- The wait is bounded: never more than the delay, or two minutes, whichever is greater. -/
+theorem sleepMs_le (d j : Nat) : sleepMs d j ≤ max d 120000 := by
+  unfold sleepMs; exact Nat.min_le_right _ _
+
+/-- The jitter is a band of positive width, and the wait it gives never shrinks as the draw grows. -/
+theorem sleepMs_jitter (d : Nat) : jitterLo < jitterHi ∧ sleepMs d jitterLo ≤ sleepMs d jitterHi := by
+  refine ⟨by decide, ?_⟩
+  unfold sleepMs jitterLo jitterHi
+  have : d * 80 / 100 ≤ d * 120 / 100 := Nat.div_le_div_right (Nat.mul_le_mul_left d (by decide))
+  omega
+
+/-- The refusal's words are the overflow's. -/
+theorem intake_refused_say (w : Nat) (c : List Block) (e b : Nat) (r : LlmReq) (x : String × SEvent) (h : (intake w c e b r).refused = some x) : x.1 = overflowSay := by
+  simp only [intake] at h
+  split at h
+  · simp at h; subst h; rfl
+  · simp at h
+
+theorem sleepMs_zero (j : Nat) : sleepMs 0 j = 0 := by simp [sleepMs]
+
+/-! ## The messages -/
+
+/-- Messages in the compaction prompts: the note is capped at an eighth of the limit (the verbatim tail takes a quarter). -/
+def noteWords (limit : Nat) : Nat := limit / 8 * 3 / 5
+
+/-- The handles of the messages a compaction is about to drop, appended to the instruction (at the tail, so the cached prefix is untouched): the note can cite them and the
+agent can `recall` them later. -/
+def handleIndex (ctx : List Block) : String :=
+  let hs := ctx.filterMap fun
+    | .user _ p => some s!"{p.handle} (user)"
+    | .assistant p => some s!"{p.handle} (assistant)"
+    | .elided _ h => some s!"{h} (elided)"
+  if hs.isEmpty then "" else
+    " The full text of your messages stays stored; cite the handles you may need in your note, and you can read one later with `TOOL recall H 0`. Handles, oldest first: " ++ ", ".intercalate (hs.take 60) ++ "."
+
+def summaryPrompt (limit : Nat) : String :=
+  s!"Keep it under {noteWords limit} words. Summarize the conversation so far for someone who will continue it without seeing it: the task, facts and results established, decisions made, and what remains. Neutral, factual, plain text, no TOOL line."
+
+def handoffPrompt (limit : Nat) : String :=
+  s!"Keep it under {noteWords limit} words. Your context is nearly full and will be replaced. Write a handoff note to your future self: the task, what you have learned or done so far (keep key facts, names, numbers and file contents you still need), and what to do next. Plain text, no TOOL line."
+
+/-- The closing message of a request (`requestTail`), with the prompts and the handle index the window and the context give. -/
+def closing (window : Nat) (r : LlmReq) : Option String :=
+  requestTail r (summaryPrompt window) (handoffPrompt window) (handleIndex r.context)
+
+/-- The messages the provider is shown: the system text, the rendered context, the closing message (a user's) if there is one. -/
+def requestMsgs (sys : String) (rendered : Array (String × String)) (tail : Option String) : Array (String × String) :=
+  let m := #[("system", sys)] ++ rendered
+  match tail with
+  | some t => m.push ("user", t)
+  | none => m
+
+/-- The call is made on the agent's initiative (a tool turn, not the user's message) unless the last message is the user's. -/
+def agentInitiated (msgs : Array (String × String)) : Bool := msgs.back?.map (·.1) != some "user"
+
+theorem requestMsgs_closing (sys : String) (rendered : Array (String × String)) (t : String) :
+    (requestMsgs sys rendered (some t)).back? = some ("user", t) := by
+  simp [requestMsgs]
+
+theorem requestMsgs_none (sys : String) (rendered : Array (String × String)) : requestMsgs sys rendered none = #[("system", sys)] ++ rendered := rfl
+
+/-- A closing message is the user's, so the call is not on the agent's initiative. -/
+theorem agentInitiated_closing (sys : String) (rendered : Array (String × String)) (t : String) :
+    agentInitiated (requestMsgs sys rendered (some t)) = false := by
+  simp [agentInitiated, requestMsgs_closing]
+
+/-- A request with a closing message is a final call or a compaction request, and no other (`requestTail_none`). -/
+theorem closing_none_iff (w : Nat) (r : LlmReq) : closing w r = none ↔ r.final = false ∧ r.handoff = false :=
+  requestTail_none r _ _ _
+
+theorem noteWords_le (w : Nat) : noteWords w ≤ w := by
+  unfold noteWords; omega
+
+/-- **The closing message is the compaction prompt on a handoff request** (the neutral summary or the agent's own note, as the request says, with the handle index), and the
+last-call instruction on a final one. -/
+theorem closing_handoff (w : Nat) (r : LlmReq) (h : r.handoff = true) :
+    closing w r = some ((if r.summary then summaryPrompt w else handoffPrompt w) ++ handleIndex r.context) := by
+  simp [closing, requestTail, h]
+
+theorem closing_final (w : Nat) (r : LlmReq) (h : r.final = true) (h2 : r.handoff = false) : closing w r = some lastCallText := by
+  simp [closing, requestTail, h, h2]
+
+theorem handleIndex_nil : handleIndex [] = "" := rfl
+
+/-! ## The outcomes -/
+
+/-- The words printed as the call goes out. -/
+def callLine (model : String) (blocks : Nat) : String := s!"[core] LLM call -> {model} ({blocks} blocks)"
+
+/-- What an outcome says (printed) and becomes (events). -/
+structure Say where
+  say : String
+  events : List SEvent
+
+/-- A provider failure, classified: one `llmFailed` event, never thrown. -/
+def providerFailed (f : ProviderFailure) (msg : String) : Say := ⟨s!"[core] provider failure ({repr f.cls}): {msg}", [.llmFailed f]⟩
+
+/-- A reply that could not be read is an output failure, with no wait asked for by the provider. -/
+def badReply (err : String) : Say := ⟨s!"[core] bad reply: {err}", [.llmFailed ⟨.output, none⟩]⟩
+
+/-- The words printed as the call goes out name the model and the blocks. -/
+theorem callLine_eq (m : String) (n : Nat) : callLine m n = s!"[core] LLM call -> {m} ({n} blocks)" := rfl
+
+theorem providerFailed_events (f : ProviderFailure) (m : String) : (providerFailed f m).events = [.llmFailed f] := rfl
+theorem badReply_events (e : String) : (badReply e).events = [.llmFailed ⟨.output, none⟩] := rfl
+
+/-- The words printed when the provider served a model other than the configured one (nothing when it served the same, or did not say). -/
+def driftNote (configured : String) (served : Option String) : Option String :=
+  served.bind fun s => if LungSpec.Policy.sameModel configured s then none else some s!"[drift] configured {configured}, the provider served {s}"
+
+theorem driftNote_unreported (m : String) : driftNote m none = none := rfl
+
+/-- **Drift is reported exactly when the model served is not the one configured** (aliases resolve: `sameModel`). -/
+theorem driftNote_iff (m s : String) : (driftNote m (some s)).isSome = true ↔ LungSpec.Policy.sameModel m s = false := by
+  simp only [driftNote, Option.bind_some]
+  by_cases h : LungSpec.Policy.sameModel m s = true <;> simp [h]
+
+theorem driftNote_same (m : String) : driftNote m (some m) = none := by
+  simp [driftNote, LungSpec.Policy.sameModel_refl]
+
+/-- The words printed for the provider's reported usage. -/
+def usageLine (promptTokens cachedTokens : Nat) : String := s!"[core] usage: prompt {promptTokens} tokens, cached {cachedTokens}"
+
+theorem usageLine_eq (p c : Nat) : usageLine p c = s!"[core] usage: prompt {p} tokens, cached {c}" := rfl
+
+/-- What a reply the provider cut off tells (the words printed, with the number of calls dropped) and the note the agent is told (stored): nothing when the reply was not cut off. -/
+def cutNote (cut : Bool) (calls : Nat) : Option (String × String) :=
+  if cut then some (s!"[core] the provider cut the reply off (finish_reason length): {calls} tool call(s) in it are not run", cutOffNote) else none
+
+theorem cutNote_iff (cut : Bool) (n : Nat) : (cutNote cut n).isSome = cut := by
+  unfold cutNote; cases cut <;> simp
+
+theorem cutNote_text (n : Nat) : (cutNote true n).map (·.2) = some cutOffNote := rfl
+
+/-- The events of a reply: the reply with its calls, marked truncated when cut off, preceded by the steer that tells the agent (`replyEvents`). -/
+def finish (payload : Payload) (cost : Nat) (calls : List ToolCall) (cut : Bool) (note : Option Payload) : List SEvent :=
+  replyEvents (.llmReply payload cost calls cut) cut note
+
+/-- A reply that was not cut off is the reply alone. -/
+theorem finish_uncut (p : Payload) (u : Nat) (cs : List ToolCall) (note : Option Payload) : finish p u cs false note = [.llmReply p u cs false] := by
+  cases note <;> rfl
+
+/-- A cut-off reply whose note was stored is the steer, then the reply marked truncated. -/
+theorem finish_cut (p : Payload) (u : Nat) (cs : List ToolCall) (h n : Nat) :
+    finish p u cs true (some (.ref h n)) = [.deliver .owner ⟨1, .ref h n⟩, .llmReply p u cs true] := rfl
+
+/-- The events are those of `replyEvents`: the last event is always the reply. -/
+theorem finish_events (p : Payload) (u : Nat) (cs : List ToolCall) (cut : Bool) (note : Option Payload) :
+    (finish p u cs cut note).getLast? = some (.llmReply p u cs cut) := by
+  unfold finish replyEvents; split <;> simp
+
+/-! ## The calls of a reply -/
+
+/-- The arguments of a call, as JSON: `none` when they do not parse. -/
+def argsJson (s : String) : Option Json := (Json.parse s).toOption
+
+/-- What the handler finds for one call of the reply: the tool's number (`toolNumber` over the role's tool names), whether its arguments may run (`argsOk`: the tool exists,
+the arguments parse and the tool's schema takes them: `valid slot args` is the verdict of the port in that slot, asked only for a tool that exists), and the text to store
+(the arguments, only when they may run). -/
+def callCheck (names : List String) (valid : Nat → Json → Bool) (c : Call) : Nat × Bool × Option String :=
+  let tool := toolNumber names c.name
+  let parsed := argsJson c.args
+  let fits := match parsed with | some j => decide (tool ≠ 0) && valid (tool - 1) j | none => false
+  let ok := argsOk tool parsed.isSome fits
+  (tool, ok, if ok then some c.args else none)
+
+/-- The handle a stored text got (none when the store refused it). -/
+def storedHandle : Payload → Option Nat
+  | .ref h _ => some h
+  | .failure _ => none
+
+/-- The arguments are read as JSON, or not at all. -/
+theorem argsJson_some_iff (s : String) : (argsJson s).isSome = true ↔ ∃ j, Json.parse s = .ok j := by
+  unfold argsJson
+  cases h : Json.parse s <;> simp [Except.toOption]
+
+theorem storedHandle_ref (h n : Nat) : storedHandle (.ref h n) = some h := rfl
+theorem storedHandle_failure (k : FailureKind) : storedHandle (.failure k) = none := rfl
+
+theorem callCheck_tool (names : List String) (valid : Nat → Json → Bool) (c : Call) : (callCheck names valid c).1 = toolNumber names c.name := rfl
+
+/-- **A call may run exactly when its tool exists, its arguments parse and the tool's schema takes them.** -/
+theorem callCheck_ok_iff (names : List String) (valid : Nat → Json → Bool) (c : Call) :
+    (callCheck names valid c).2.1 = true ↔
+      toolNumber names c.name ≠ 0 ∧ ∃ j, argsJson c.args = some j ∧ valid (toolNumber names c.name - 1) j = true := by
+  unfold callCheck argsOk
+  cases hp : argsJson c.args <;> simp
+
+/-- The arguments are stored only for a call that may run, and as the call gave them. -/
+theorem callCheck_text_iff (names : List String) (valid : Nat → Json → Bool) (c : Call) :
+    (callCheck names valid c).2.2 = if (callCheck names valid c).2.1 then some c.args else none := by
+  simp [callCheck]
+
+/-- A call to a tool the role does not have never runs and stores nothing. -/
+theorem callCheck_unknown (names : List String) (valid : Nat → Json → Bool) (c : Call) (h : c.name ∉ names) :
+    callCheck names valid c = (0, false, none) := by
+  have : toolNumber names c.name = 0 := (toolNumber_zero_iff names c.name).mpr h
+  simp [callCheck, this, argsOk]
+
+/-- A call that may run names a tool of the role. -/
+theorem callCheck_ok_range (names : List String) (valid : Nat → Json → Bool) (c : Call) (h : (callCheck names valid c).2.1 = true) :
+    1 ≤ (callCheck names valid c).1 ∧ (callCheck names valid c).1 ≤ names.length := by
+  have h0 := (callCheck_ok_iff names valid c).mp h
+  have h1 := toolNumber_le names c.name
+  simp only [callCheck_tool]
+  omega
+
+/-- **What the handler marks, the machine refuses.** A call `callCheck` found unfit, with whatever the store did, is refused in every run's profile: it never runs. -/
+theorem callCheck_refused (w r a f b c n g : Nat) (hist : List (ToolName × Nat)) (ok : Bool) (names : List String) (valid : Nat → Json → Bool) (call : Call)
+    (base i : Nat) (stored : Option Nat) (hbad : (callCheck names valid call).2.1 = false) :
+    System.refusal (profileOf w r a f b c n g) hist ok (mkCall base i (callCheck names valid call).1 (callCheck names valid call).2.1 stored) ≠ none :=
+  unfit_call_refused w r a f b c n g hist ok base i _ stored _ (Or.inl hbad)
+
+end LungSpec.ModelPlan
