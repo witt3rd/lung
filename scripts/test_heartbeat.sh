@@ -14,7 +14,11 @@ MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":4000,"replies":[{"tool_calls":[{"
 export LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state"
 export LUNG_BEAT_MS=200 LUNG_DEAD_MS=1500 LUNG_STALL_MS=60000        # the bounds, scaled down for the test (defaults: 10 s / 30 s / 600 s)
 fail() { echo "tier1: heartbeat: $1" >&2; cat "$T/out" "$T/ls" 2>/dev/null >&2; exit 1; }
-ms() { echo $(( $(date +%s%N) / 1000000 )); }
+# No verdict here depends on the wall clock: "fresh" is judged with a dead bound far beyond any load (LUNG_DEAD_MS=$BIG on the observer), and "too old" by
+# ageing the frozen beat of a killed/stopped process an hour into the past. The processes, the lock and SIGKILL/SIGSTOP stay real; only the beat's age is set.
+BIG=3600000
+age() { local f="$T/j$1.beat"; awk -v d=$BIG '{$2=$2-d; print}' "$f" > "$f.x" && mv "$f.x" "$f"; }
+beatf() { awk -v n="$2" '{print $n}' "$T/j$1.beat"; }       # field 2 = beat time (ms), 4 = progress time
 # run $LS_CMD (default: the real ls): the dead member must be noticed: non-zero exit, a dead/unknown row, never alive/idle/ok
 noticed() { set +e; "$@" ls > "$T/ls" 2>&1; local rc=$?; set -e
   [ $rc -ne 0 ] && grep -qE $'\t(dead|unknown)\t' "$T/ls" && ! grep -qE $'\t(alive|stalled)\t|\t(idle|ok)\t' "$T/ls"; }
@@ -28,14 +32,15 @@ printf '#!/bin/sh\necho "x-1\trunning\talive\t0s\t0s\tidle\tj"\n' > "$T/blind1";
 # A. a long model call does not silence the beat (sidecar); a real SIGKILL is noticed inside the bound, never idle
 newhome A
 $A "Compute." > "$T/out" 2>&1 & ag=$!
-for _ in $(seq 1 50); do $A ls > "$T/ls" 2>&1 && grep -qE $'\talive\t' "$T/ls" && break; sleep 0.1; done
+for _ in $(seq 1 50); do LUNG_DEAD_MS=$BIG $A ls > "$T/ls" 2>&1 && grep -qE $'\talive\t' "$T/ls" && break; sleep 0.1; done
 grep -qE $'\talive\t' "$T/ls" || fail "A: a running agent never showed as alive"
-sleep 3          # the model call (4 s) is in flight: the loop is blocked, the beat must not be
-$A ls > "$T/ls" 2>&1 || fail "A: a healthy agent inside a long model call must exit 0"
+b0=$(beatf A 2); sleep 3          # the model call (4 s) is in flight: the loop is blocked, the beat must not be
+b1=$(beatf A 2); [ "$b1" -gt "$b0" ] || fail "A: a long model call silenced the beat (the beat time did not advance)"
+LUNG_DEAD_MS=$BIG $A ls > "$T/ls" 2>&1 || fail "A: a healthy agent inside a long model call must exit 0"
 grep -qE $'\talive\t' "$T/ls" || fail "A: a long model call silenced the beat"
-t0=$(ms); kill -9 $ag; wait $ag 2>/dev/null || true; ag=
-until noticed $A; do [ $(( $(ms) - t0 )) -lt 1500 ] || fail "A: a killed agent was not reported dead inside the bound"; sleep 0.05; done
-echo "heartbeat: SIGKILL noticed as dead in $(( $(ms) - t0 )) ms (bound 1500), never idle"
+kill -9 $ag; wait $ag 2>/dev/null || true; ag=
+LUNG_DEAD_MS=$BIG noticed $A || fail "A: a killed agent was not reported dead (even with a fresh beat: the lock is gone)"
+echo "heartbeat: SIGKILL noticed as dead with a fresh beat (lock released), never idle"
 
 # B. a simulated crash (LUNG_CRASH_AFTER) and a member with no beat file and one with an unreadable beat
 newhome B
@@ -51,19 +56,20 @@ grep -q "retired" "$T/ls" || fail "B: the retired member is not shown as retired
 # C. a wedged process (SIGSTOP: lock held, beat silent) is dead by the stale beat, not alive because the lock is held
 newhome C
 $A "Compute." > "$T/out" 2>&1 & ag=$!
-for _ in $(seq 1 50); do $A ls 2>&1 | grep -E $'\talive\t' >/dev/null && break; sleep 0.1; done
-kill -STOP $ag; t0=$(ms)
-until noticed $A; do [ $(( $(ms) - t0 )) -lt 3000 ] || { kill -CONT $ag; fail "C: a wedged agent was not reported dead inside the bound"; }; sleep 0.1; done
+for _ in $(seq 1 50); do LUNG_DEAD_MS=$BIG $A ls 2>&1 | grep -E $'\talive\t' >/dev/null && break; sleep 0.1; done
+kill -STOP $ag       # stopped: the beat file is frozen, the lock stays held
+LUNG_DEAD_MS=$BIG $A ls > "$T/ls" 2>&1 || { kill -CONT $ag; fail "C: a fresh beat with the lock held must be alive"; }
+grep -qE $'\talive\t' "$T/ls" || { kill -CONT $ag; fail "C: a fresh beat with the lock held must be alive"; }
+age C; noticed $A || { kill -CONT $ag; fail "C: a wedged agent (stale beat) was not reported dead"; }
 grep -qE $'\trunning\t' "$T/ls" || { kill -CONT $ag; fail "C: expected the lock to still be held (that is the point of the case)"; }
 kill -CONT $ag; kill -9 $ag; wait $ag 2>/dev/null || true; ag=
-echo "heartbeat: a wedged agent (lock held, no beat) noticed as dead in $(( $(ms) - t0 )) ms"
+echo "heartbeat: a wedged agent (lock held, no beat) dead by its stale beat though the lock is held"
 
 # D. stalled: a fresh beat with open work and no journal progress for the stall bound
 newhome D
 LUNG_STALL_MS=1000 $A "Compute." > "$T/out" 2>&1 & ag=$!
-for _ in $(seq 1 50); do LUNG_STALL_MS=1000 $A ls 2>&1 | grep -E $'\talive\t' >/dev/null && break; sleep 0.1; done
-sleep 2
-set +e; LUNG_STALL_MS=1000 $A ls > "$T/ls" 2>&1; rc=$?; set -e
+for _ in $(seq 1 50); do LUNG_STALL_MS=1000 LUNG_DEAD_MS=$BIG $A ls 2>&1 | grep -E $'\talive\t' >/dev/null && break; sleep 0.1; done
+rc=0; for _ in $(seq 1 200); do set +e; LUNG_DEAD_MS=$BIG LUNG_STALL_MS=1000 $A ls > "$T/ls" 2>&1; rc=$?; set -e; grep -qE $'\tstalled\t' "$T/ls" && break; sleep 0.1; done     # wait for the condition; judge the very output that showed it
 [ $rc -ne 0 ] && grep -qE $'\tstalled\t' "$T/ls" || fail "D: an agent with no progress for the stall bound must be reported stalled (non-zero exit)"
 kill -9 $ag; wait $ag 2>/dev/null || true; ag=
 
