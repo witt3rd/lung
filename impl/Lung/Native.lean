@@ -50,20 +50,22 @@ structure Reply where
   content : String
   calls   : Array Call
   cost    : Nat
+  json    : Json     -- the reply as parsed, once: `servedModel`, `finishReason` and `Llm.parseCache` read it instead of parsing the text again
 
 /-- Parse a chat-completions reply that may carry tool calls. An answer with neither text nor calls is a failed call. -/
 def parseReply (resp : String) : Except String Reply := do
   let j ← Json.parse resp
   let m ← (← (← j.getObjVal? "choices").getArrVal? 0).getObjVal? "message"
-  let content := ((m.getObjVal? "content").toOption.bind (·.getStr?.toOption)).getD ""
+  let str (o : Json) (k : String) : Option String := (o.getObjVal? k).toOption.bind (·.getStr?.toOption)
+  let content := (str m "content").getD ""
   let calls : Array Call := match (m.getObjVal? "tool_calls").toOption.bind (·.getArr?.toOption) with
     | none => #[]
     | some a => a.filterMap fun c => do
-      let id ← (c.getObjVal? "id").toOption.bind (·.getStr?.toOption)
+      let id ← str c "id"
       let f ← (c.getObjVal? "function").toOption
-      let name ← (f.getObjVal? "name").toOption.bind (·.getStr?.toOption)
+      let name ← str f "name"
       -- a tool with no parameters is called with `""` by some providers (found live): that means `{}`
-      let args0 := ((f.getObjVal? "arguments").toOption.bind (·.getStr?.toOption)).getD "{}"
+      let args0 := (str f "arguments").getD "{}"
       let args := if args0.trimAscii.isEmpty then "{}" else args0
       pure ⟨id, name, args⟩
   if calls.isEmpty && content.trimAscii.isEmpty then throw "empty reply"
@@ -74,7 +76,7 @@ def parseReply (resp : String) : Except String Reply := do
   let cost := match nat "prompt_tokens", nat "completion_tokens" with
     | some p, some c => LungSpec.Policy.weightedCost p cached c
     | _, _ => (nat "total_tokens").getD 0
-  pure ⟨content, calls, cost⟩
+  pure ⟨content, calls, cost, j⟩
 
 /-! ### Streaming
 
@@ -126,13 +128,11 @@ def normalize (resp : String) : String := Id.run do
     (match served with | some m => [("model", Json.str m)] | none => []))).compress
 
 /-- The model the provider says it served. -/
-def servedModel (resp : String) : Option String := do
-  let j ← (Json.parse resp).toOption
+def servedModel (j : Json) : Option String :=
   (j.getObjVal? "model").toOption.bind (·.getStr?.toOption)
 
 /-- The provider's finish reason (`length` means the reply was cut off). -/
-def finishReason (resp : String) : Option String := do
-  let j ← (Json.parse resp).toOption
+def finishReason (j : Json) : Option String := do
   let ch ← (← (j.getObjVal? "choices").toOption.bind (·.getArr?.toOption))[0]?
   (ch.getObjVal? "finish_reason").toOption.bind (·.getStr?.toOption)
 
@@ -152,9 +152,10 @@ def selfTest : IO UInt32 := do
     | .ok r => pure (r.content == "Hello" && r.calls.size == 1 && r.calls[0]!.id == "call_1" && r.calls[0]!.name == "python" &&
                      r.calls[0]!.args == "{\"code\":\"1+1\"}" && r.cost == LungSpec.Policy.weightedCost 10 0 4)
     | .error _ => pure false
-  let ok2 := finishReason (normalize sse) == some "tool_calls"
+  let fr (t : String) := (Json.parse t).toOption.bind finishReason
+  let ok2 := fr (normalize sse) == some "tool_calls"
   let cut := "data: {\"choices\":[{\"delta\":{\"content\":\"abc\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n"
-  let ok3 := finishReason (normalize cut) == some "length"
+  let ok3 := fr (normalize cut) == some "length"
   let plain := "{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}"
   let ok4 := normalize plain == plain
   let ok5 := (normalize "data: {\"error\":{\"message\":\"boom\"}}\n").startsWith "{\"stream_error\""
