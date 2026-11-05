@@ -63,6 +63,7 @@ import LungSpec.PeerGrant
 import LungSpec.Persist
 import LungSpec.Policy
 import LungSpec.Projection
+import LungSpec.Provenance
 import LungSpec.Provider
 import LungSpec.PyStrike
 import LungSpec.Reading
