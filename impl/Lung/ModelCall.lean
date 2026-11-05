@@ -2,7 +2,7 @@ import Lung.Env
 /-! # The model-call handler (decision 0007): one call, answered by events
 
 The `callLlm` port's handler: build the request from the context (rendered by `Lung.Native`, shaped by `LungSpec.Reply`), refuse a prompt that
-cannot fit, count cache coherence and drift, call the provider (`Lung.Llm.chat`), classify a failure, parse the reply. What the request is
+cannot fit, count cache coherence and drift, call the provider (`Lung.Llm.chatJson`), classify a failure, parse the reply. What the request is
 shown (no tools on the last call), which calls of the reply count, which carry arguments that may run, and what a cut-off reply becomes are
 decided in the spec (`LungSpec.Reply`, with theorems); this performs the call and stores the texts. Suites: the scripts below (overflow,
 streaming and the cut-off, drift, a tool turn) and `lung-check` (`Lung.ReplyCheck`: the decisions against the code they replaced). -/
@@ -40,14 +40,14 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
   let msgs := requestMsgs e.sysText (Lung.Native.render st req.context) (closing e.lim.window req)
   let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs (some (Json.arr (e.tools.map (·.schema)))) (toolsOff req) true
   IO.eprintln (callLine e.model req.context.length)
-  match ← (Lung.Llm.chat e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs)).toBaseIO with
+  match ← (Lung.Llm.chatJson e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs)).toBaseIO with
   | .error err =>
     let (f, msg) := Lung.classifyError (toString err)
     let out := providerFailed f msg
     IO.eprintln out.say
     pure out.events
-  | .ok resp =>
-    match Lung.Native.parseReply resp with
+  | .ok parsed =>
+    match parsed.bind Lung.Native.parseReply with
     | .error err =>
       let out := badReply (toString err)
       IO.eprintln out.say
