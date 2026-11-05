@@ -5,7 +5,7 @@
 # 1a. the OFF switch: LUNG_QUEUE=off or the file $LUNG_HOME/queue.off (default ~/.lung/queue.off) => print "queue off", status "ok: off", exit 0, nothing else.
 # 1b. liveness (decision 0010): the previous run's chief left a journal whose beat says dead, stalled or unknown, and nobody retired it => REFUSE: print
 #    "chief X dead since T", write it to $dir/status (a dead-man timer reads that file), exit 3, start nothing. A clean end (`ended` beat) or `lung-agent retire X` clears it.
-# 2. the pre-check, no model: open well-formed asks not yet in the chief's record (and only while the record has room under LUNG_MAX_ITEMS), items in flight (assigned/active/stalled), holds the principal has
+# 2. the pre-check, no model: open well-formed asks not yet in the chief's record (and only while fewer than LUNG_MAX_ITEMS items are in flight), items in flight (assigned/active/stalled), holds the principal has
 #    resolved. None of the three => exit 0: an idle tick costs zero tokens. An unreadable ledger or record fails closed (non-zero, no run).
 # 3. else `timeout 1800 lung-agent "Work the ledger."` as the chief, under caps (all overridable): items, tasks, calls/hour, token budget; then append
 #    exactly one plain outcome line to $dir/runs.log (issue, agent result, validator verdict, PR url, merged or not, calls used). Idle ticks and refusals are not runs.
@@ -85,8 +85,8 @@ for l in (open(jp) if os.path.exists(jp) else []):
     if e.get("k") == "rec" and e.get("kind") == "item":
         it = json.loads(e["j"]); items[it["issue"]] = it
 fresh = [n for n in asks if n not in items]
-new = fresh[:max(0, max_items - len(items))]    # the record's cap counts every item ever taken (Chief.verb `refusedCap`): an ask over it cannot be taken, so it must not wake a run that would only burn calls to say so
 flight = [n for n, it in items.items() if it.get("stage") in ("assigned", "active", "stalled")]
+new = fresh[:max(0, max_items - len(flight))]   # the cap counts items in flight (Chief.verb `refusedCap`, State.inFlight), not the record: held, done and retired items do not stall taking work; a full cap wakes no run (no model call)
 resolved = [n for n, it in items.items() if it.get("hold_key") and it.get("stage") in ("done", "held") and os.path.exists(os.path.join(dir, "resolutions", f"{it['hold_key']}.txt"))]
 print(f"{len(new)} new asks, {len(flight)} in flight, {len(resolved)} resolved holds" + (f", {len(fresh) - len(new)} asks over the item cap {max_items}" if len(fresh) > len(new) else "") + ("" if new or flight or resolved else " (idle)"))
 PY

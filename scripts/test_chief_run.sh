@@ -104,11 +104,18 @@ fl_run() { env_run LUNG_LEDGER="file:$T/ledger5" LUNG_CHIEF_DIR="$T/chief5" AGEN
 rec 5 done; rec 6 retired; fl_run; [ "$(runs)" = 0 ] || fail "settled items woke the chief"
 rec 5 stalled; fl_run; [ "$(runs)" = 1 ] || fail "an item in flight did not wake the chief"
 rec 5 done; fl_run; [ "$(runs)" = 1 ] || fail "the last record of an item must win"
-# the record's cap counts every item ever taken: a new ask over it cannot be taken, so it must not wake a run (idle-tick burn: ~20 paid calls an hour on chef); with room it does
+# the cap counts items IN FLIGHT, not the record (issue 140): a record full of settled or held items still takes a new ask; a full cap does not
 mkdir -p "$T/ledger5/asks"; echo '{"issue":7,"title":"Seven","intent":"Do seven.","done_when":"seven is done","open":true}' > "$T/ledger5/asks/7.json"
-fl_run; [ "$(runs)" = 1 ] || fail "a new ask over the record's cap (2 items, LUNG_MAX_ITEMS=2) woke the chief"
-grep -q "1 asks over the item cap 2" "$T/out" || fail "the pre-check does not say the ask is over the cap: $(cat "$T/out")"
-env_run LUNG_LEDGER="file:$T/ledger5" LUNG_CHIEF_DIR="$T/chief5" LUNG_MAX_ITEMS=3 AGENT_THEN=true "$run_script" > "$T/out" 2>&1; [ "$(runs)" = 2 ] || fail "a new ask with room under the cap did not wake the chief"
+rec 8 held; rec 9 failed
+fl_run; [ "$(runs)" = 2 ] || fail "a new ask woke no chief though the record's 4 items (done, retired, held, failed) are none in flight and LUNG_MAX_ITEMS=2"
+grep -q "1 new asks, 0 in flight" "$T/out" || fail "the pre-check does not count the ask as takable: $(cat "$T/out")"
+rec 5 active; rec 6 stalled                         # two in flight: the cap (2) is full, so the ask is over it (the in-flight items alone wake the run)
+fl_run; grep -q "0 new asks, 2 in flight, 0 resolved holds, 1 asks over the item cap 2" "$T/out" || fail "a full cap (2 in flight) still counts the ask as takable: $(cat "$T/out")"
+rec 5 held; fl_run; grep -q "1 new asks, 1 in flight" "$T/out" || fail "a hold did not free a slot under the cap: $(cat "$T/out")"
+rec 5 done; rec 6 done                                # nothing in flight, ask 7 already in the record would not be fresh: take it into the record, then it is idle
+rec 7 held; fl_run; [ "$(runs)" = 4 ] && grep -q "(idle)" "$T/out" || fail "a record of settled items and nothing new woke the chief: $(cat "$T/out")"
+echo '{"issue":10,"title":"Ten","intent":"Do ten.","done_when":"ten is done","open":true}' > "$T/ledger5/asks/10.json"; n0=$(runs)
+env_run LUNG_LEDGER="file:$T/ledger5" LUNG_CHIEF_DIR="$T/chief5" LUNG_MAX_ITEMS=0 AGENT_THEN=true "$run_script" > "$T/out" 2>&1; [ "$(runs)" = "$n0" ] || fail "LUNG_MAX_ITEMS=0 (nothing may be taken) woke the chief"
 # 5. liveness: a chief that died (a real SIGKILL) and was never retired is not run over; the refusal is plain, printed and written to the status file
 python3 scripts/mock_llm.py 0 '{"delay_ms": 5000, "replies": ["x"]}' > "$T/mock6.out" & srv6=$!
 for _ in $(seq 100); do grep -q '^PORT ' "$T/mock6.out" 2>/dev/null && break; sleep 0.1; done

@@ -26,9 +26,7 @@ namespace LungSpec.Projection
 open LungSpec LungSpec.Records
 
 /-- Work in flight: handed on and not yet finished, validated or stopped. A held ask is waiting for the principal, a done one for authority: settled enough. -/
-def inFlight : Stage → Bool
-  | .assigned | .active | .stalled => true
-  | .spawned | .held | .done | .failed | .retired => false
+def inFlight : Stage → Bool := Chief.inFlightStage
 
 theorem held_not_in_flight : inFlight .held = false := rfl
 
@@ -76,7 +74,7 @@ def unsettledItems (items : List Item) : List Item := items.filter (inFlight ·.
 
 theorem unsettled_iff (items : List Item) (i : Item) : i ∈ unsettledItems items ↔ i ∈ items ∧ (i.stage = .assigned ∨ i.stage = .active ∨ i.stage = .stalled) := by
   simp only [unsettledItems, List.mem_filter]
-  cases h : i.stage <;> simp [inFlight]
+  cases h : i.stage <;> simp [inFlight, Chief.inFlightStage_assigned, Chief.inFlightStage_active, Chief.inFlightStage_stalled, Chief.inFlightStage_spawned, Chief.inFlightStage_held, Chief.inFlightStage_done, Chief.inFlightStage_failed, Chief.inFlightStage_retired]
 
 /-- **A record in flight makes a finish impossible** (`Continuation.finish_needs_settled`, with the count of what the handler listed). -/
 theorem finish_blocked (items : List Item) (vr vp : Bool) (h : unsettledItems items ≠ []) : mayFinish (unsettledItems items).length vr vp = false := by
@@ -174,7 +172,7 @@ def unsettledRecs (recs : List Rec) : List Rec := recs.filter (inFlight ·.stage
 
 theorem unsettledRecs_iff (recs : List Rec) (r : Rec) : r ∈ unsettledRecs recs ↔ r ∈ recs ∧ (r.stage = .assigned ∨ r.stage = .active ∨ r.stage = .stalled) := by
   simp only [unsettledRecs, List.mem_filter]
-  cases h : r.stage <;> simp [inFlight]
+  cases h : r.stage <;> simp [inFlight, Chief.inFlightStage_assigned, Chief.inFlightStage_active, Chief.inFlightStage_stalled, Chief.inFlightStage_spawned, Chief.inFlightStage_held, Chief.inFlightStage_done, Chief.inFlightStage_failed, Chief.inFlightStage_retired]
 
 theorem fleet_finish_blocked (recs : List Rec) (vr vp : Bool) (h : unsettledRecs recs ≠ []) : mayFinish (unsettledRecs recs).length vr vp = false := by
   cases hm : mayFinish (unsettledRecs recs).length vr vp
