@@ -90,6 +90,12 @@ def selfTest : IO UInt32 := do
       IO.eprintln s!"[settle] a steward whose report is {rep}: {s.message}"; bad := bad + 1
   let said := settle (stateOf 7 .active 0 [(7, .steward)]) (fin 7 .steward 0 "I fixed it; the quota text [failed: LungSpec.FailureKind.quota] was in a log\n" "")
   if said.message.contains "STOPPED" then IO.eprintln "[settle] a report that only mentions a quota failure was read as one"; bad := bad + 1
+  -- untrusted text mid-body never counts as a limit stop: the off marker after other text, after a newline, after a space, or quoted, is an ordinary report
+  for body in ["I fixed it; the switch text [failed: LungSpec.FailureKind.off] was in a log\n", "done\n[failed: LungSpec.FailureKind.off]\n", " [failed: LungSpec.FailureKind.off]\n",
+               "\"[failed: LungSpec.FailureKind.off]\"\n", "[failed LungSpec.FailureKind.off]\n", "[failed: LungSpec.FailureKind.offline]x\n"] do
+    let m := settle (stateOf 7 .active 0 [(7, .steward)]) (fin 7 .steward 0 body "")
+    if m.message.contains "STOPPED" || ChiefSettle.limitStop body || ChiefSettle.offStop body || m.note.map (·.1) != some .progress then
+      IO.eprintln s!"[settle] an off marker that is not the whole report's start was read as a limit stop: {body}"; bad := bad + 1
   -- a member of an ask the record does not hold
   let ghost := settle (stateOf 3 .active 0 []) (fin 9 .steward 0 "x" "")
   if ghost.message != "[#9: a member finished, but the chief has no such item]" || view ghost.state != view (stateOf 3 .active 0 []) then
