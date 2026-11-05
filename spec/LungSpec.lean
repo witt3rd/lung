@@ -39,6 +39,7 @@ import LungSpec.InboxIntake
 import LungSpec.Ingress
 import LungSpec.Instances
 import LungSpec.Instructions
+import LungSpec.InterpPlan
 import LungSpec.Jail
 import LungSpec.Journal
 import LungSpec.JournalOpen
@@ -47,6 +48,7 @@ import LungSpec.Laws
 import LungSpec.Lease
 import LungSpec.Live
 import LungSpec.Liveness
+import LungSpec.LogFile
 import LungSpec.Mailbox
 import LungSpec.Mandate
 import LungSpec.PeerGrant
