@@ -79,11 +79,12 @@ def selfTest : IO UInt32 := do
   if (settle (stateOf 3 .active 2 [(3, .validator)]) vfail).message != "[#3: the validator did NOT pass it: VERDICT: FAIL. It cannot be started again from here: ask_principal.]" then
     IO.eprintln "[settle] a validator's fail on an ask restarted twice still advises a restart"; bad := bad + 1
   -- a steward stopped at a limit (its report is only `[failed: quota|auth]`): the report is kept, the chief is told NOT to restart it (a restart meets the same limit), the note is a failure
-  for (k, kind, limit) in [("quota", FailureKind.quota, true), ("auth", FailureKind.auth, true), ("provider", FailureKind.provider, false), ("budgetExhausted", FailureKind.budgetExhausted, false)] do
+  for (k, kind, limit) in [("quota", FailureKind.quota, true), ("auth", FailureKind.auth, true), ("off", FailureKind.off, true), ("provider", FailureKind.provider, false), ("budgetExhausted", FailureKind.budgetExhausted, false)] do
     let rep := s!"[failed: LungSpec.FailureKind.{k}]"
     if HostDrive.reportText #[] (.failure kind) != rep then IO.eprintln s!"[settle] the report text of {k} is not {rep}"; bad := bad + 1
     let s := settle (stateOf 7 .active 0 [(7, .steward)]) (fin 7 .steward 0 (rep ++ "\n") "")
-    let want := if limit then s!"[the steward for #7 STOPPED at a limit: {rep}. A restart meets the same limit (a quota is the provider's, or this machine's call breaker, LUNG_CALLS_PER_HOUR; an auth failure needs a new key): do not start_steward; ask_principal.]"
+    let want := if k == "off" then s!"[the steward for #7 STOPPED at the off switch: {rep}. The owner set it (LUNG_QUEUE=off or queue.off): do not start_steward; ask_principal.]"
+                else if limit then s!"[the steward for #7 STOPPED at a limit: {rep}. A restart meets the same limit (a quota is the provider's, or this machine's call breaker, LUNG_CALLS_PER_HOUR; an auth failure needs a new key): do not start_steward; ask_principal.]"
                 else s!"[steward for #7 finished (exit 0). Its report:\n{rep}\nNext: verify_ask 7, or ask_principal if a decision is needed.]"
     if s.message != want || s.report != some rep || s.offersRestart || s.note.map (·.1) != some (if limit then .failure else .progress) then
       IO.eprintln s!"[settle] a steward whose report is {rep}: {s.message}"; bad := bad + 1

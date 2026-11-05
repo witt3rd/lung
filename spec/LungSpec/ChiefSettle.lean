@@ -81,13 +81,19 @@ def stewardDiedBody (f : Finished) (restarts : Nat) (hint : Bool) : List Seg :=
   [.lit "the steward for #", .num f.issue, .lit " DIED (exit ", .num f.rc.toNat, .lit ") without a report: ", .lit (Reading.lastLines f.err 3),
    .lit ". Restarts used: ", .num restarts, .lit " of 2."] ++ (if hint then restartHint f.issue else noRestartHint)
 
+/-- A steward whose whole report is `[failed: off]`: the owner's off switch refused its next call (`LungSpec.Off`); it is a limit, never restarted. -/
+def offStop (rep : String) : Bool := rep.startsWith "[failed: LungSpec.FailureKind.off]"
+
 /-- A steward whose whole report is a failed quota or auth (`HostDrive.reportText`): a limit stopped it (this machine's call breaker, a provider's quota, a key refused),
 and a fresh steward meets the same limit at once (2026-11-04, chef: #89 burned its two restarts on a breaker refusal). The report is kept; the chief is told not to restart it. -/
 def limitStop (rep : String) : Bool :=
-  rep.startsWith "[failed: LungSpec.FailureKind.quota]" || rep.startsWith "[failed: LungSpec.FailureKind.auth]"
+  rep.startsWith "[failed: LungSpec.FailureKind.quota]" || rep.startsWith "[failed: LungSpec.FailureKind.auth]" || offStop rep
 
 def stewardLimitBody (f : Finished) (rep : String) : List Seg :=
-  [.lit "the steward for #", .num f.issue, .lit " STOPPED at a limit: ", .lit rep, .lit ". A restart meets the same limit (a quota is the provider's, or this machine's call breaker, LUNG_CALLS_PER_HOUR; an auth failure needs a new key): do not start_steward; ask_principal."]
+  if offStop rep then
+    [.lit "the steward for #", .num f.issue, .lit " STOPPED at the off switch: ", .lit rep, .lit ". The owner set it (LUNG_QUEUE=off or queue.off): do not start_steward; ask_principal."]
+  else
+    [.lit "the steward for #", .num f.issue, .lit " STOPPED at a limit: ", .lit rep, .lit ". A restart meets the same limit (a quota is the provider's, or this machine's call breaker, LUNG_CALLS_PER_HOUR; an auth failure needs a new key): do not start_steward; ask_principal."]
 
 def stewardReportBody (f : Finished) (rep : String) : List Seg :=
   [.lit "steward for #", .num f.issue, .lit " finished (exit ", .num f.rc.toNat, .lit "). Its report:\n", .lit rep, .lit "\nNext: verify_ask ", .num f.issue,
@@ -224,7 +230,7 @@ theorem settle_names_issue (st : Chief.State) (f : Finished) :
       cases hk : f.kind with
       | steward =>
         simp only []
-        split <;> (try split) <;> simp [stewardDiedBody, stewardReportBody, stewardLimitBody]
+        split <;> (try split) <;> first | simp [stewardDiedBody, stewardReportBody] | (simp only [stewardLimitBody]; split <;> simp)
       | validator =>
         simp only []
         split <;> simp [validatorPassBody, validatorFailBody]

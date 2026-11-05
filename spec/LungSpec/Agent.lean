@@ -196,6 +196,7 @@ def ProviderClass.kind : ProviderClass → FailureKind
   | .refused => .contentPolicy
   | .overflow => .overflow
   | .interrupted => .interrupted
+  | .off => .off
 
 /-- rung's retry schedule, before the runtime's ±20% jitter: exponential from 500 ms capped at
 10 s; a provider-requested wait is honoured (capped at 10 s, or 120 s for a rate limit). -/

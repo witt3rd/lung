@@ -157,7 +157,7 @@ def parse (j : Json) : Option Outcome :=
 def failureName : FailureKind → String
   | .contentPolicy => "contentPolicy" | .refusal => "refusal" | .auth => "auth" | .forbidden => "forbidden" | .overflow => "overflow" | .quota => "quota" | .config => "config"
   | .provider => "provider" | .doomLoop => "doomLoop" | .interrupted => "interrupted" | .budgetExhausted => "budgetExhausted" | .oversized => "oversized"
-  | .notAccepting => "notAccepting" | .queueFull => "queueFull" | .providerStall => "providerStall"
+  | .notAccepting => "notAccepting" | .queueFull => "queueFull" | .providerStall => "providerStall" | .off => "off"
 
 def failedReason (k : FailureKind) : String :=
   match k with

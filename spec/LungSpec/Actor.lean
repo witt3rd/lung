@@ -17,6 +17,7 @@ inductive FailureKind where
   | oversized      -- an input exceeded the receiver's admission cap
   | notAccepting   -- the receiver has finished and takes no further input
   | queueFull      -- the receiver's queue for this class of input is full (decision 0009): nothing was taken, the sender may retry
+  | off            -- the owner's off switch is set (`LungSpec.Off`): the call was refused before it was sent, and nothing restarts it
   deriving DecidableEq, Repr
 
 /-- What kind of provider failure stopped or interrupted a call (mirrors rung's
@@ -25,6 +26,7 @@ inductive ProviderClass where
   | rateLimit | overloaded | transport | timeout | auth | quota | config | refused
   | overflow | invalid | output
   | interrupted   -- the call was lost (crash, shutdown): never retried, it may have been billed
+  | off           -- the owner's off switch is set (`LungSpec.Off`): the call was not sent; never retried
   deriving DecidableEq, Repr
 
 /-- A classified provider failure; `retryAfterMs` is the wait the provider asked for. -/
