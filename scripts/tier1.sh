@@ -64,6 +64,13 @@ scripts/select-tests.sh --check-map
 # 1d. From here on, a private HOME. The agent's defaults live under $HOME/.lung (fleet/<project>/queue.journal, py/core, calls.log, chief/...): a test that runs a
 # steward or core without naming every one of them would write the REAL ~/.lung, which every concurrent Tier 1 on the machine shares ("journal: another live
 # process holds ~/.lung/fleet/1/queue.journal"). Git keeps the caller's global config (identity, HTTPS rewrites) through GIT_CONFIG_GLOBAL; nothing below needs more of HOME.
+# ...except mise (the line above is the old claim): `mise exec` under an EMPTY HOME finds no Lean and downloads + installs the toolchain (22 tools, 55 s), 20 tests at once, scripts/task inside a 120 s
+# timeout: scripts/test_task.sh failed in parallel and passed alone on the CI runner (Tier 2's nested Tier 1, 2026-11-05). The private HOME gets symlinks to the real mise data, state and cache
+# dirs (scripts/test_mise_home.sh checks it). Plain lines only, they are all scripts/gate-diff-improving.sh lets a gate add.
+mkdir -p "$HOME/.local/share/mise" "$HOME/.local/state/mise" "$HOME/.cache/mise" "$run/home/.local/share" "$run/home/.local/state" "$run/home/.cache"   # hermetic-ok: the one shared thing, the installed toolchain (mise data/state/cache), found not rebuilt
+ln -s "$HOME/.local/share/mise" "$run/home/.local/share/mise"   # hermetic-ok: the one shared thing, the installed toolchain (mise data/state/cache), found not rebuilt
+ln -s "$HOME/.local/state/mise" "$run/home/.local/state/mise"   # hermetic-ok: the one shared thing, the installed toolchain (mise data/state/cache), found not rebuilt
+ln -s "$HOME/.cache/mise" "$run/home/.cache/mise"   # hermetic-ok: the one shared thing, the installed toolchain (mise data/state/cache), found not rebuilt
 mkdir -p "$run/home"; export GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL:-$HOME/.gitconfig}; export HOME=$run/home   # hermetic-ok: reads the caller's gitconfig, writes nothing
 
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
