@@ -30,6 +30,10 @@ structure Output where
   exit : Nat := 0
   deriving DecidableEq
 
+/-- What `lung-agent --version` prints: the capabilities an operator or a unit's pre-step checks before it relies on them. `inbox-envelope/1`: the inbox is read by the stamp of an envelope
+(`LungSpec.Provenance`, decision 0016 S2/S3), so a stop filed as an envelope is a cancel for this binary. A binary that does not know `--version` (it reads it as a prompt) is older than that. -/
+def versionLine : String := "lung-agent inbox-envelope/1"
+
 /-- What a command asks the handler to do: at most one of these effects, and the words that need no outcome. -/
 structure Plan where
   said : Output := {}
@@ -151,11 +155,15 @@ def plan (x : Ctx) : Command → Plan
   | .away b => { away := some b, said := awaySay b }
   | .grant p q as => { grant := some (p, q, as), said := grantSay p q as }
   | .wake => { wake := some () }
+  | .version => { said := { out := [versionLine] } }
   | .usage u => { said := usageSay u }
 
 /-- **A command asks for one effect.** -/
-theorem plan_asks (x : Ctx) (c : Command) (h : ∀ u, c ≠ .usage u) : (plan x c).asks = 1 := by
-  cases c <;> first | rfl | exact absurd rfl (h _) | (rename_i v; cases v <;> rfl)
+theorem plan_asks (x : Ctx) (c : Command) (h : ∀ u, c ≠ .usage u) (hv : c ≠ .version) : (plan x c).asks = 1 := by
+  cases c <;> first | rfl | exact absurd rfl (h _) | exact absurd rfl hv | (rename_i v; cases v <;> rfl)
+
+/-- **`--version` asks for nothing and prints its line**, on stdout, exit 0: it never starts an agent, reads a journal or calls a model. -/
+theorem plan_version (x : Ctx) : (plan x .version).asks = 0 ∧ (plan x .version).said = { out := [versionLine] } := ⟨rfl, rfl⟩
 
 /-- **A refused line is printed with its usage on stderr, exits 2, and asks for nothing.** -/
 theorem plan_usage (x : Ctx) (u : Usage) : (plan x (.usage u)).asks = 0 ∧ (plan x (.usage u)).said = { err := [u.text], exit := 2 } := ⟨rfl, rfl⟩
