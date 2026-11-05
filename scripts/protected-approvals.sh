@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The protected-set approval rule (ported from vbm-land's lib/approvals.sh, branch fm/protected-approvals; replace by the vendored lander (vbm-land) after 2026-12-02: docs/decisions/0018-protected-approvals.md).
+# The protected-set approval rule (ported from vbm-land's lib/approvals.sh, branch fm/protected-approvals; replace by the vendored lander (vbm-land) after 2026-12-02: docs/decisions/0019-protected-approvals.md).
 # Telling a worker "do not land protected changes" does not hold: one misread message lands one. This check makes it structural. A landing whose NET diff (base..head, no rename detection) touches a path of the
 # protected set is refused unless the BASE branch already holds a one-time record in scripts/protected-approvals.txt (NOT scripts/baseline-approvals.txt, which keeps its own format):
 #     FILE-SET | sha256 of the exact net diff over exactly that set | reason | YYYY-MM-DD
@@ -14,7 +14,7 @@
 #   (6) 7 days: a stale or future-dated (more than a day ahead) record approves nothing. (7) A malformed or non-canonical record (unsorted, duplicate, empty part, space, `..`, absolute) is refused when added,
 #   as is one that names the approvals file. (8) The approvals file is judged by these rules, not by the set: on <base> it must stay a regular, non-executable file (deleting it would switch the rule off).
 #   (9) A path no record can name (a newline in it, not a plain path) in a protected change is refused. A net-zero change touches nothing and needs nothing. Opt-in by presence: the landing that ADDS the file turns the rule on.
-# HONEST LIMIT (docs/decisions/0018-protected-approvals.md): this stops the MISREAD (one landing, no line on base). An agent that writes a record and lands it ITSELF, then lands the change, is stopped only by
+# HONEST LIMIT (docs/decisions/0019-protected-approvals.md): this stops the MISREAD (one landing, no line on base). An agent that writes a record and lands it ITSELF, then lands the change, is stopped only by
 # the announcement to main and the interim rule that approval lines land only by main after its 'land'. A revert of a protected change needs the approval too (a red main: LAND_FIX_FOR_RED=1 lets both through).
 export LC_ALL=C
 set -euo pipefail

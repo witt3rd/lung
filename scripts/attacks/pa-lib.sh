@@ -1,4 +1,4 @@
-# Helpers for the protected-approval attacks (scripts/attacks/16-pa*.sh; sourced by them; cwd = the scratch clone of the proposed tree; docs/decisions/0018-protected-approvals.md).
+# Helpers for the protected-approval attacks (scripts/attacks/16-pa*.sh; sourced by them; cwd = the scratch clone of the proposed tree; docs/decisions/0019-protected-approvals.md).
 # The attack's OWN set-up (the hash of an honest approval, the touched set) is computed by the LANDER's copy of the check ($ATK_DIR/../protected-approvals.sh: main's), never the proposed tree's (which may be
 # stubbed by --sabotage or broken by a proposal): the tree's copy is only what the gate command judges. Each attack leaves the base the gate judges against in refs/atk/base.
 pa_tool=$ATK_DIR/../protected-approvals.sh; pa_ap=scripts/protected-approvals.txt
