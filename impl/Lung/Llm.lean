@@ -22,24 +22,6 @@ def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array (String × 
     (tools : Option Json := none) (toolsOff : Bool := false) (stream : Bool := true) : String :=
   LungSpec.ChatRequest.body model maxTokens msgs tools toolsOff stream
 
-/-- The reply text and the call's cost in tokens (`usage.total_tokens`; 0 if absent, which the
-spec still charges as one unit). -/
-def parseReply (resp : String) : Except String (String × Nat) := do
-  let j ← Json.parse resp
-  let c ← j.getObjVal? "choices"
-  let m ← (← c.getArrVal? 0).getObjVal? "message"
-  let text ← (← m.getObjVal? "content").getStr?
-  if text.trimAscii.isEmpty then throw "empty reply"   -- an empty answer is a failed call (retried), never an answer
-  let u := (j.getObjVal? "usage").toOption
-  let nat (k : String) : Option Nat := u.bind fun u => (u.getObjVal? k).toOption.bind fun t => t.getNat?.toOption
-  let cached := (u.bind fun u => (u.getObjVal? "prompt_tokens_details").toOption.bind fun d =>
-    (d.getObjVal? "cached_tokens").toOption.bind fun t => t.getNat?.toOption).getD 0
-  -- cost-weighted (Lung.Cost); falls back to total_tokens if the provider omits the split
-  let cost := match nat "prompt_tokens", nat "completion_tokens" with
-    | some p, some c => LungSpec.Policy.weightedCost p cached c
-    | _, _ => (nat "total_tokens").getD 0
-  pure (text, cost)
-
 /-- Provider-reported prompt tokens and cached prompt tokens, when present (cache coherence, M2). -/
 def parseCache (j : Json) : Option (Nat × Nat) := do
   let u ← (j.getObjVal? "usage").toOption
@@ -73,17 +55,21 @@ def chatRaw (cp : Option String) (base key body : String) (timeoutMs : UInt32) (
       | some () => go true
       | none => throw e
 
-/-- One chat-completions call, normalised: a streamed reply is folded into the JSON a non-streaming call returns. -/
-def chat (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
-    (cancel : UInt32 := Lung.Cancel.none) : IO String := do
-  (fun raw => match Lung.Native.normalize raw with | .ok j => j.compress | .error _ => raw) <$> chatRaw cp base key body timeoutMs agentInit cancel
+/-- A plain JSON answer, read as before the library (slice L2 moves it onto the library too). -/
+def readPlain (raw : String) : Except String LungSpec.WireReply.Reply := do
+  let j ← Lung.Native.normalize raw
+  let r ← Lung.Native.parseReply j
+  pure ⟨r.content, r.calls, r.cost, Lung.Native.servedModel j, Lung.Native.finishReason j, parseCache j⟩
 
-/-- The same call, the reply left parsed (the model call reads the `Json`: it is parsed once, in `Lung.Native.normalize`, and a text that does not
-parse is the parse error). -/
-def chatJson (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
-    (cancel : UInt32 := Lung.Cancel.none) : IO (Except String Lean.Json) := do
-  pure (Lung.Native.normalize (← chatRaw cp base key body timeoutMs agentInit cancel))
+/-- What lung takes from the provider's answer (`LungSpec.WireReply`): a streamed answer is split, folded and read through the pinned library; a plain JSON answer is still read by `Native.parseReply`
+and its readers (slice L2 moves it onto the library too, then those go). -/
+def decodeReply : String → Except String LungSpec.WireReply.Reply :=
+  LungSpec.WireReply.decode readPlain Lung.Native.streamReply
 
+/-- One chat-completions call, its answer read (`decodeReply`). The call's own failure is the IO error; a reply that cannot be read is the `Except`. -/
+def chatReply (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (cancel : UInt32 := Lung.Cancel.none) : IO (Except String LungSpec.WireReply.Reply) := do
+  pure (decodeReply (← chatRaw cp base key body timeoutMs agentInit cancel))
 
 /-- System text for native tool calling: one tool, `python`. -/
 def nativePreamble : String :=
