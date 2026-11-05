@@ -27,11 +27,6 @@ Lung.Instructions.foundSkills captain 2026-12-02 1087 BK new with PR 94 (skill n
 Lung.Instructions.orientation captain 2026-12-02 711 PB instruction assembly: decision to move into LungSpec
 Lung.Interp.callModel captain 2026-12-16 3546 BK untrusted wire, spec parser planned
 Lung.Interp.storeCalls captain 2026-12-16 951 CPK new from the glue refactors / F2 hidden code, consolidation
-Lung.Ledger.Ask.ofJson captain 2026-12-02 156 P ledger: decision to move into LungSpec
-Lung.Ledger.Backend.list captain 2026-12-02 1386 P ledger: decision to move into LungSpec
-Lung.Ledger.Backend.note captain 2026-12-02 387 P ledger: decision to move into LungSpec
-Lung.Ledger.Backend.ofEnv captain 2026-12-02 653 PB ledger: decision to move into LungSpec
-Lung.Ledger.parseBody captain 2026-12-02 169 P ledger: decision to move into LungSpec
 Lung.Limits.ofJson captain 2026-12-02 224 P limits: decision to move into LungSpec
 Lung.Llm.chatBody captain 2026-12-16 850 PB untrusted wire, spec parser planned
 Lung.Llm.chatRaw captain 2026-12-16 754 PBK untrusted wire, spec parser planned

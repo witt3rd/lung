@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.Asks
 /-! The ledger: where asks come from and where their status goes (docs/decisions/0005-fleet-model.md; rung-fleet props 7).
 
 **The queue is the chief's own record; the ledger is a reference.** An ask is *copied* into the chief's record when taken
@@ -14,97 +15,58 @@ open Lean
 
 namespace Lung.Ledger
 
-structure Ask where
-  issue    : Nat
-  title    : String
-  intent   : String
-  doneWhen : String
-  open_    : Bool := true
-  deriving Inhabited
+/-- An ask is the spec's (`LungSpec.Asks.Ask`): how it is read (`Ask.ofJson`, `parseBody`) is the spec's too. -/
+abbrev Ask := LungSpec.Asks.Ask
 
-def Ask.toJson (a : Ask) : Json :=
-  Json.mkObj [("issue", a.issue), ("title", a.title), ("intent", a.intent), ("done_when", a.doneWhen), ("open", a.open_)]
+/-- A ledger: where asks live (the spec's `Target`: which backend, decided by `LungSpec.Asks.parseEnv`) and the `gh` command to run. Every decision (which backend, which asks, what a note is) is the
+spec's (`LungSpec.Asks`); this reads the directory or runs `gh` and performs the effects it is given. -/
+structure Backend where
+  target : LungSpec.Asks.Target
+  cmd    : String := "gh"
 
-def Ask.ofJson (j : Json) : Option Ask := do
-  let s (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
-  pure { issue := ← (j.getObjVal? "issue").toOption.bind (·.getNat?.toOption), title := s "title", intent := s "intent",
-         doneWhen := s "done_when", open_ := ((j.getObjVal? "open").toOption.bind (·.getBool?.toOption)).getD true }
+def Backend.file (dir : System.FilePath) : Backend := { target := .file dir.toString }
 
-/-- Pull `## Intent` and `Done when:` out of an issue body (the charter convention): the first non-empty line under the
-heading is the intent, the line starting `Done when:` is the criterion. Missing pieces stay empty, never guessed. -/
-def parseBody (body : String) : String × String :=
-  let ls := body.splitOn "\n"
-  let after := (ls.dropWhile fun l => !(l.trimAscii.toString.startsWith "## Intent")).drop 1
-  let intent := ((after.filter fun l => !l.trimAscii.isEmpty && !l.trimAscii.toString.startsWith "Done when:").head?).getD ""
-  let done := ((ls.filter fun l => l.trimAscii.toString.startsWith "Done when:").head?).getD ""
-  (intent.trimAscii.toString, (done.trimAscii.toString.drop 10).trimAscii.toString)
+def Backend.gh (repo : String) (charter : Nat) (write : Bool) (cmd : String := "gh") : Backend := { target := .gh repo charter write, cmd }
 
-inductive Backend
-  | file (dir : System.FilePath)
-  | gh (repo : String) (charter : Nat) (write : Bool) (cmd : String := "gh")
-
+/-- The ledger the environment names, if any (`LungSpec.Asks.parseEnv`). -/
 def Backend.ofEnv : IO (Option Backend) := do
-  match ← IO.getEnv "LUNG_LEDGER" with
-  | none => pure none
-  | some spec =>
-    if spec.startsWith "file:" then pure (some (.file ((spec.drop 5).toString)))
-    else if spec.startsWith "gh:" then
-      let rest := (spec.drop 3).toString
-      match rest.splitOn "#" with
-      | [repo, n] =>
-        let w := (← IO.getEnv "LUNG_LEDGER_WRITE").isSome
-        pure (n.toNat?.map fun c => .gh repo c w "gh")
-      | _ => pure none
-    else pure none
+  let spec ← IO.getEnv "LUNG_LEDGER"
+  let write ← IO.getEnv "LUNG_LEDGER_WRITE"
+  pure ((LungSpec.Asks.parseEnv spec write).map fun target => { target })
 
-private def runGh (cmd : String) (args : Array String) : IO String := do
-  let out ← IO.Process.output { cmd, args }
-  if out.exitCode != 0 then throw (IO.userError s!"gh {args[0]!} failed: {out.stderr.trimAscii}")
+private def runGh (cmd : String) (args : List String) : IO String := do
+  let out ← IO.Process.output { cmd, args := args.toArray }
+  if let some m := LungSpec.Asks.ghFailure out.exitCode args out.stderr then throw (IO.userError m)
   pure out.stdout
 
-/-- The open asks. -/
-def Backend.list : Backend → IO (Array Ask)
-  | .file dir => do
-    let d := dir / "asks"
-    if !(← d.pathExists) then return #[]
-    let mut out := #[]
-    for e in (← d.readDir) do
-      if let .ok j := Json.parse (← IO.FS.readFile e.path) then
-        if let some a := Ask.ofJson j then if a.open_ then out := out.push a
-    pure (out.qsort (·.issue < ·.issue))
-  | .gh repo charter _ cmd => do
-    let body ← runGh cmd #["api", s!"repos/{repo}/issues/{charter}/sub_issues", "--paginate"]
-    let j ← IO.ofExcept (Json.parse body)
-    let arr := (j.getArr?.toOption).getD #[]
-    pure (arr.filterMap fun i => do
-      let n ← (i.getObjVal? "number").toOption.bind (·.getNat?.toOption)
-      let st := ((i.getObjVal? "state").toOption.bind (·.getStr?.toOption)).getD "open"
-      guard (st == "open")
-      let (intent, done) := parseBody (((i.getObjVal? "body").toOption.bind (·.getStr?.toOption)).getD "")
-      pure { issue := n, title := ((i.getObjVal? "title").toOption.bind (·.getStr?.toOption)).getD "", intent, doneWhen := done })
+/-- Perform what the spec says a write is, in its order: the directory, the file, each `gh` call, the line on stderr. -/
+private def Backend.perform (b : Backend) (e : LungSpec.Asks.Effects) : IO Unit := do
+  if let some d := e.mkdir then IO.FS.createDirAll d
+  if let some (p, t) := e.append then
+    let h ← IO.FS.Handle.mk p .append
+    h.putStr t; h.flush
+  if let some (p, t) := e.write then IO.FS.writeFile p t
+  for args in e.gh do discard <| runGh b.cmd args
+  if let some m := e.warn then IO.eprintln m
 
-/-- Write a status note against an ask. -/
-def Backend.note (b : Backend) (issue : Nat) (text : String) : IO Unit :=
-  match b with
-  | .file dir => do
-    IO.FS.createDirAll (dir / "out")
-    let h ← IO.FS.Handle.mk (dir / "out" / s!"{issue}.log") .append
-    h.putStr (text ++ "\n"); h.flush
-  | .gh repo _ write cmd => do
-    if write then discard <| runGh cmd #["issue", "comment", toString issue, "--repo", repo, "--body", text]
-    else IO.eprintln s!"[ledger] (writes off) would comment on #{issue}: {text.take 80}"
+/-- The open asks: what the spec says to read (`Target.reads`: the directory's files, or `gh`'s answer), and the asks it makes of it (`Target.asks`). -/
+def Backend.list (b : Backend) : IO (Array Ask) := do
+  let r := b.target.reads
+  let mut files : List (String × String) := []
+  if let some d := r.dir then
+    if (← System.FilePath.pathExists d) then
+      for e in (← System.FilePath.readDir d) do   -- determinism-ok: `Target.asks` takes the files in name order
+        files := (e.fileName, ← IO.FS.readFile e.path) :: files
+  let body ← match r.gh with
+    | some args => runGh b.cmd args
+    | none => pure ""
+  IO.ofExcept (b.target.asks files body)
 
-/-- Ask the principal for a decision: a `## Decision required` the principal can answer without reading a thread. -/
-def Backend.decision (b : Backend) (issue : Nat) (key : Nat) (text : String) : IO Unit :=
-  match b with
-  | .file dir => do
-    IO.FS.createDirAll (dir / "decisions")
-    IO.FS.writeFile (dir / "decisions" / s!"{issue}-{key}.md") s!"## Decision required (key {key})\n\n{text}\n"
-  | .gh repo _ write cmd => do
-    if write then
-      discard <| runGh cmd #["issue", "comment", toString issue, "--repo", repo, "--body", s!"## Decision required (key {key})\n\n{text}"]
-      discard <| runGh cmd #["issue", "edit", toString issue, "--repo", repo, "--add-label", "awaiting-user"]
-    else IO.eprintln s!"[ledger] (writes off) would request decision {key} on #{issue}"
+/-- Write a status note against an ask (`Target.note`). -/
+def Backend.note (b : Backend) (issue : Nat) (text : String) : IO Unit := b.perform (b.target.note issue text)
+
+/-- Ask the principal for a decision: a `## Decision required` the principal can answer without reading a thread (`Target.decision`). -/
+def Backend.decision (b : Backend) (issue : Nat) (key : Nat) (text : String) : IO Unit := b.perform (b.target.decision issue key text)
 
 /-! ## The conformance suite -/
 
@@ -114,8 +76,8 @@ def selfTest : IO UInt32 := do
     unless c do IO.eprintln s!"[ledger conformance] FAILED: {what}"
     pure c
   -- parsing an issue body: the Intent, and the Done when line
-  ok := (← chk "a body's Intent and Done when are found" (parseBody "Intro\n## Intent\n\nAdd the thing.\n\nDone when: it exists\n" == ("Add the thing.", "it exists"))) && ok
-  ok := (← chk "a body without an Intent gives an empty Intent" ((parseBody "Done when: x").1 == "")) && ok
+  ok := (← chk "a body's Intent and Done when are found" (LungSpec.Asks.parseBody "Intro\n## Intent\n\nAdd the thing.\n\nDone when: it exists\n" == ("Add the thing.", "it exists"))) && ok
+  ok := (← chk "a body without an Intent gives an empty Intent" ((LungSpec.Asks.parseBody "Done when: x").1 == "")) && ok
   -- the file backend
   let d : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-ledger-{← IO.monoNanosNow}"
   IO.FS.createDirAll (d / "asks")
