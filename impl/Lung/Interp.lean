@@ -71,11 +71,19 @@ def poll (e : Env) : IO (List (SEvent × Option String)) := do
   e.seen.modify (fresh.map (·.id) ++ ·)
   pure out
 
+/-- Perform `act` when the flag says so, else answer `dflt`: the flag is the spec's decision, read here and not made. -/
+def onlyIf {α : Type} (flag : Bool) (act : IO α) (dflt : α) : IO α := if flag then act else pure dflt
+
+/-- The simulated process death after the `n`th recorded event (`crashAfter`: the test hook). -/
+def die (n : Nat) : IO Unit := do
+  IO.eprintln s!"[crash] simulated process death after recording event {n}, before its effects"
+  IO.Process.exit 9
+
 /-- Run the host loop to quiescence. All ordering is `hostStep` (proved: the record comes first, the inbox item is acknowledged right
 after it, a steer goes ahead of what is queued); this function performs the actions it returns, in order, and nothing else. -/
 partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option String)) : IO Turn := do
-  -- an agent not yet commissioned has nothing to be steered about: its first event is the commission
-  let fresh ← (if h.turn.agent.phase == .idle && !h.queue.isEmpty then pure [] else poll e)
+  -- an agent not yet commissioned has nothing to be steered about: its first event is the commission (`HostDrive.polls`)
+  let fresh ← onlyIf (LungSpec.HostDrive.polls h) (poll e) []
   match hostStep p h fresh with
   | none => pure h.turn
   | some (h', acts) =>
@@ -83,21 +91,14 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
     for a in acts do
       match a with
       | .record ev src =>
-        if let some j := e.journal then j.append (.ev ev src)
+        if let some j := e.journal then j.append (LungSpec.HostDrive.recordEntry ev src)
         let n ← e.persisted.modifyGet fun n => (n + 1, n + 1)
-        if e.crashAfter == some n then
-          IO.eprintln s!"[crash] simulated process death after recording event {n}, before its effects"
-          IO.Process.exit 9
+        onlyIf (LungSpec.HostDrive.crashesAt e.crashAfter n) (die n) ()
       | .ack id => if let some ib := e.inbox then ib.ack id
       | .callLlm req => produced := produced ++ (← callModel e req).map (·, none)
       | .runTools b => produced := produced ++ (← runBatch e b).map (·, none)
       | .gate reply => produced := produced ++ [(← runGate e reply, none)]
-      | .report (.ref h0 _) =>
-        let r ← report.get
-        if r.isNone then report.set (some ((← e.store.get)[h0]!))
-      | .report (.failure k) =>
-        let r ← report.get
-        if r.isNone then report.set (some s!"[failed: {repr k}]")
+      | .report p => report.set (LungSpec.HostDrive.firstReport (← e.store.get) p (← report.get))
     drive p e (h'.enqueue produced) report
 
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. What a journal holds, and when it is

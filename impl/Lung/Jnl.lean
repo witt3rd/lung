@@ -104,51 +104,32 @@ structure Journal where
   count : IO.Ref Nat
   signPath : Option String := none     -- the journal's path when its head is signed after every append (the signer is another port: HMAC key, `Lung.Sign`)
 
-private def dropChain (j : Json) : Json :=
-  match j with
-  | .obj kvs => Json.mkObj (kvs.toList.filter (fun kv => kv.1 != "c"))
-  | other => other
+def sealRecord (prev : String) (e : Entry) : String × String := LungSpec.JournalOpen.sealOf Lung.sha256Hex prev e
 
-def sealRecord (prev : String) (e : Entry) : String × String :=
-  let body := e.toJson
-  let c := Lung.sha256Hex (prev ++ "\n" ++ body.compress)
-  ((body.setObjVal! "c" (Json.str c)).compress, c)
-
-/-- Open a journal over a backend: drop a torn tail, verify the whole chain (fail closed), return what it holds. -/
+/-- Open a journal over a backend: drop a torn tail, verify the whole chain (fail closed), return what it holds. What opening does first, how a record is
+checked and worded, and what the signature's verdict means are the spec's (`LungSpec.JournalOpen`); this performs the plan and reads the world. -/
 def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) :
     IO (Journal × Array Entry) := do
-  if writer then raw.acquire     -- one live writer per journal
-  if fresh then                  -- only after the place is ours: a refused second process must not touch the live journal
-    raw.reset
-    if let some sp := signPath then (IO.FS.removeFile (Lung.Sign.sigPath sp)).catchExceptions fun _ => pure ()
+  let mode := LungSpec.JournalOpen.start writer fresh signPath.isSome
+  let acquire := mode.acquire        -- one live writer per journal
+  let reset := mode.reset
+  let dropSig := mode.dropSig
+  if acquire then raw.acquire
+  if reset then raw.reset            -- only after the place is ours: a refused second process must not touch the live journal
+  if dropSig then if let some sp := signPath then (IO.FS.removeFile (Lung.Sign.sigPath sp)).catchExceptions fun _ => pure ()
   raw.repair
-  let mut chain := Lung.genesis
-  let mut out : Array Entry := #[]
-  let mut heads : Array String := #[]
-  let mut i := 0
-  for l in ← raw.lines do
-    i := i + 1
-    let j ← match Json.parse l with
-      | .ok j => pure j
-      | .error err => throw (IO.userError s!"journal: unparseable record {i} ({err})")
-    let c ← match j.getObjVal? "c" >>= Json.getStr? with
-      | .ok c => pure c
-      | .error _ => throw (IO.userError s!"journal: record {i} has no chain hash")
-    let body := dropChain j
-    if Lung.sha256Hex (chain ++ "\n" ++ body.compress) != c then
-      throw (IO.userError s!"journal: chain broken at record {i} (edited, reordered, or missing record)")
-    match LungSpec.Entry.ofJson body with
-    | .ok e => out := out.push e
-    | .error err => throw (IO.userError s!"journal: bad record {i} ({err})")
-    chain := c
-    heads := heads.push c
+  let o ← match LungSpec.JournalOpen.readAll Lung.sha256Hex Lung.genesis (← raw.lines).toList with
+    | .ok o => pure o
+    | .error err => throw (IO.userError err)
   -- the signature must match the chain: a journal rewritten or cut back is refused (fails closed)
   if let some sp := signPath then
-    match ← Lung.Sign.verify sp Lung.genesis heads with
-    | .unsigned =>
-      if (← IO.getEnv "LUNG_REQUIRE_SIG").isSome && out.size > 0 then throw (IO.userError "journal has no signature and LUNG_REQUIRE_SIG is set")
-    | .signed at_ tail => IO.eprintln s!"[journal] signature ok (signed at record {at_}{if tail > 0 then s!", {tail} unsigned record(s) follow" else ""})"
-  pure ({ raw, chain := ← IO.mkRef chain, count := ← IO.mkRef out.size, signPath }, out)
+    let verdict ← match ← Lung.Sign.verify sp Lung.genesis o.heads with
+      | .unsigned => pure none
+      | .signed at_ tail => pure (some (at_, tail))
+    match LungSpec.JournalOpen.sigNote (← IO.getEnv "LUNG_REQUIRE_SIG").isSome o.entries.size verdict with
+    | .ok note => note.forM IO.eprintln
+    | .error err => throw (IO.userError err)
+  pure ({ raw, chain := ← IO.mkRef o.chain, count := ← IO.mkRef o.entries.size, signPath }, o.entries)
 
 /-- Append a record durably and advance the head. Returns when the backend has acknowledged. -/
 def Journal.append (j : Journal) (e : Entry) : IO Unit := do
