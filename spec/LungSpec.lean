@@ -54,12 +54,14 @@ import LungSpec.Provider
 import LungSpec.Reading
 import LungSpec.Rebuild
 import LungSpec.Records
+import LungSpec.RecoverPlan
 import LungSpec.Recovery
 import LungSpec.Redact
 import LungSpec.Refusal
 import LungSpec.Reply
 import LungSpec.Ring
 import LungSpec.RoleGuard
+import LungSpec.RoleSetup
 import LungSpec.Roles
 import LungSpec.Say
 import LungSpec.Schedule
