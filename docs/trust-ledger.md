@@ -273,3 +273,14 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Owner:** captain (CODEOWNERS and the protected set).
 - **Plan:** sandbox. Observe first (the default); keep Tier 1's own gates (it lands only what `scripts/land` lands); return to the agent lander with `gh variable delete LUNG_LANDER` if the field test is bad.
 - **Covers:** `file:.github/workflows/delta-evaluator.yml`
+
+## Pinned libraries (specified by their own proofs, counted by lung only on a hash match)
+
+### T26. vbm-json: the verified JSON parser lung links as a pinned library (decision 0015)
+- **What:** `witt3rd/vbm-json`, a Lean library (`LeanJson`, imports `Init` only) whose parser is proved sound and complete against the RFC 8259 grammar and equal to its reference (`parseFast_eq_parse`). lung's closure gate counts its executed mass as **specified** only while the library on disk is exactly the one `scripts/pinned-libs.lock` names (the lake manifest's rev, the checkout's HEAD and the spec_hash of its spec files); any mismatch counts the same mass as UNVERIFIED glue and the ratchets fail.
+- **Enters:** `scripts/pinned-libs.lock`, `scripts/pinned-lib.py`, `lake-manifest.json` (when adopted); the closure gate reads the verdict (`scripts/ClosureGate.lean`, `pinClass`).
+- **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs, which are re-checked by `leanchecker --fresh` and nanoda in the library's own Tier 2 (`scripts/tier2.sh` of vbm-json at the pinned rev) and summarised by its obligation ledger and scorecard card (the card is issued on the scorecard host: lung does not rebuild `LeanJsonProofs`); the Lean compiler's C for it (T07) and the lake checkout of the locked rev.
+- **Test:** scripts/test_pinned_lib.sh (a stale rev, an edited spec file, a fork, an unlocked package and a malformed lock all fail) and the relabel attacks `scripts/attacks/13*-pin-*.sh`; the closure gate's own self-tests (`pinClass`, `pinOleans`).
+- **Owner:** captain (the lock and its approvals are protected paths); upstream vbm-json is ours (`witt3rd/vbm-json`).
+- **Plan:** verify. Add the library's proof modules to lung's Tier 2 (`leanchecker`, nanoda) so the recheck is lung's own rather than the library's; until then the pin is a trusted-by-hash claim and says so.
+- **Covers:** `pin:vbm-json`

@@ -44,7 +44,8 @@ def p_fbip(text):
 def p_ledger(text): return {t[0]: (int(t[1]), HI if t[0] == "proved" else LO) for t in rows(text) if t[0] in ("proved", "open")}
 def p_set(text): return {" ".join(t): (1, SET) for t in rows(text)}
 FILES = {"closure-baseline.txt": p_closure, "cgate-baseline.txt": p_cgate, "fbip-baseline.txt": p_fbip, "ledger-baseline.txt": p_ledger,
-         "closure-handlers.txt": p_set, "closure-refined.txt": p_set}
+         "closure-handlers.txt": p_set, "closure-refined.txt": p_set,
+         "pinned-libs.lock": p_set}   # a pinned library (decision 0015): a new or changed lock line is a rise, approved on the base before use ("-" -> "+", the line's fields joined by one space)
 
 def fmt(v, d): return "+" if d == SET else "-" if v is None else f"{v[0]}/{v[1]}" if isinstance(v, tuple) else str(v)
 def moved(old, new, d):
