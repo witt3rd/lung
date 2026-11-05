@@ -173,7 +173,7 @@ def argView (j : Json) (k : String) : LungSpec.CallGuard.ArgVal :=
   | none => .missing
 
 /-- Perform a verb's plan (`LungSpec.ChiefPlan`: the machine's reply and the effects it asks for, as fields): write back the state, save the record, queue the message, start the
-process, post the decision, write the note, then say the reply. It takes no reply apart: a plan that did not work asks for nothing and is worded as a refusal. -/
+process, post the decision, write the note, then say the reply (or show the listing). It takes no reply apart: a plan that did not work asks for nothing and is worded as a refusal. -/
 def Chief.perform (c : Chief) (name : String) (issue : Option Nat) (p : LungSpec.ChiefPlan.Plan) : IO String := do
   if let some st := p.sync then c.sync st
   if let some i := p.save then c.save i
@@ -186,7 +186,7 @@ def Chief.perform (c : Chief) (name : String) (issue : Option Nat) (p : LungSpec
   if let some (k, n, text) := p.note then c.notify k n text
   match p.refusal with
   | some r => renderRefusal c name r issue
-  | none => pure (LungSpec.ChiefSay.sayOk fresh p.reply)
+  | none => pure (p.shown.getD (LungSpec.ChiefSay.sayOk fresh p.reply))
 
 /-- The proof that the work landed (`LungSpec.ChiefLanded`: the spec says what to ask `gh` and what its answer means); this runs `git fetch` and `gh` when it is asked to. -/
 def Chief.landed (c : Chief) (item : Option Item) : IO Bool := do
@@ -210,18 +210,12 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
   let st ← c.state
   let item := (← call.issue.mapM c.get).getD none
   let asks ← if LungSpec.ChiefPlan.Call.needsAsk call then c.ledger.list else pure #[]
-  let ask := (call.issue.bind fun n => asks.find? (·.issue == n)).map fun a => (a.title, a.intent, a.doneWhen)
-  let ctx : LungSpec.ChiefPlan.Ctx := { dir := c.dir.toString, repo := c.repo.toString, project := c.project, stewardCmd := ← stewardCmd, validateCmd := ← IO.getEnv "LUNG_VALIDATE_CMD", item, ask, landed := ← if LungSpec.ChiefPlan.Call.needsLanded call then c.landed item else pure false }
-  if let some p := LungSpec.ChiefPlan.plan st ctx call then return ← c.perform name call.issue p
-  match call with
-  | .listAsks =>
-    let asks ← c.ledger.list
-    return LungSpec.ChiefShow.listAsks (asks.toList.map fun a => { issue := a.issue, title := a.title, intent := a.intent, doneWhen := a.doneWhen }) (← c.items.get).toList
-  | .listItems => return LungSpec.ChiefShow.listItems (← c.items.get).toList
-  | .read n =>
-    let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
-    return LungSpec.ChiefShow.readItem i
-  | _ => return LungSpec.ChiefSay.sayOk true .listed   -- the verbs that have a plan (`LungSpec.ChiefPlan.plan_isSome`) were performed above
+  let lines := asks.toList.map fun a => { issue := a.issue, title := a.title, intent := a.intent, doneWhen := a.doneWhen : LungSpec.ChiefShow.AskLine }
+  let ask := (call.issue.bind fun n => lines.find? (·.issue == n)).map fun a => (a.title, a.intent, a.doneWhen)
+  let ctx : LungSpec.ChiefPlan.Ctx := { dir := c.dir.toString, repo := c.repo.toString, project := c.project, stewardCmd := ← stewardCmd, validateCmd := ← IO.getEnv "LUNG_VALIDATE_CMD", item, ask, asks := lines, items := (← c.items.get).toList, landed := ← if LungSpec.ChiefPlan.Call.needsLanded call then c.landed item else pure false }
+  match LungSpec.ChiefPlan.plan st ctx call with
+  | some p => c.perform name call.issue p
+  | none => pure (LungSpec.ChiefSay.sayOk true .listed)   -- every verb has a plan (`LungSpec.ChiefPlan.plan_isSome`)
 
 /-- The model's tool list, one function per verb of the table (`LungSpec.ChiefCalls.table`: the same table the guard admits calls by). -/
 private def tool (v : LungSpec.CallGuard.VerbSpec) : Json :=
