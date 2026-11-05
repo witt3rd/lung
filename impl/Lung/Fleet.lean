@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import LungSpec.Delegation
 import LungSpec.Steward
+import LungSpec.StewardPlan
 import LungSpec.Refusal
 import LungSpec.RoleGuard
 import LungSpec.Records
@@ -98,31 +99,6 @@ def step (r : Rec) (ev : Ev) (what : String) : Except String Rec :=
   | some t => .ok { r with stage := t.stage, author := (t.author.getD r.author) }
   | none => .error s!"refused: {what} is not a legal transition from '{stageToString r.stage}'"
 
-/-! ### Processes -/
-
-/-- The task's name outside the steward: `<request>-t<id>`, so two asks in one repo never share `agent/t1`. -/
-def Fleet.taskName (f : Fleet) (id : Nat) := s!"{f.request}-t{id}"
-
-def Fleet.start (f : Fleet) (id : Nat) (kind : String) (cmd : String) (args : Array String) : IO Unit := do
-  -- a member must not inherit the steward's role or state, and it runs one level deeper: a member can never start members
-  -- (depth cap, `spawn_depth_bounded`; steward mode is refused at depth >= 2, so "a crew member cannot start crew" holds even if its
-  -- environment is wrong)
-  let depthEnv : Array (String × Option String) := #[("LUNG_DEPTH", some (toString (LungSpec.RoleGuard.spawnDepth f.depth)))]
-  let unset : Array (String × Option String) := #[("LUNG_ROLE", none), ("LUNG_FLEET_DIR", none), ("LUNG_JOURNAL", none), ("LUNG_PROJECT", none), ("LUNG_REQUEST", none)]
-  -- a crew coder's inbox: where `steer_task` puts what the steward wants it to read next
-  let inboxEnv : Array (String × Option String) := if kind == "crew" then #[("LUNG_INBOX", some (f.dir / "inbox" / s!"t{id}").toString)] else #[]
-  f.sp.start id kind cmd args f.repo (unset ++ depthEnv ++ inboxEnv)
-
-/-- Perform one act the spec's `verb` returned: start the member it names, or kill it. The handler's whole part is which process, with which
-arguments; `prompt` is the crew coder's brief. -/
-def Fleet.perform (f : Fleet) (r : Rec) (prompt : String) : Steward.Act → IO Unit
-  | .startCrew id => do f.start id "crew" ((← IO.getEnv "LUNG_CREW_CMD").getD (f.repo / "scripts" / "task").toString) #[f.taskName id, prompt]
-  | .startValidator id => f.start id "validator" (f.repo / "scripts" / "validate").toString #[f.taskName id, r.doneWhen]
-  | .startLand id => f.start id "land" "bash" #["-c", "cd \"$1\" && \"$2\" merge --yes", "_", r.worktree, (f.repo / "scripts" / "wt").toString]   -- the worktree is text a crew printed: an argument, never shell source
-  | .startDeliver id => f.start id "deliver" "bash" #["-c", "cd \"$1\" && DELIVER_VERDICT=\"$3\" \"$4\" \"$(git symbolic-ref --short HEAD)\" \"$2\"", "_", r.worktree, f.taskName id, r.verdict, (f.repo / "scripts" / "deliver-pr").toString]
-  | .kill id => f.sp.kill id
-  | .queueSteer _ => pure ()
-
 /-- The steward's state as the spec sees it (`LungSpec.Steward`): the task slots and the processes alive. -/
 def Fleet.state (f : Fleet) : IO Steward.State := do
   pure (LungSpec.Projection.fleetState f.maxTasks (← f.recs.get).toList (← f.sp.running).toList)
@@ -187,6 +163,22 @@ def Fleet.say (f : Fleet) (verbName : String) (r : Steward.Reply) (fresh : Bool 
       crewRuns := fun id => procs.any fun (i, k) => i == id && k == "crew" }
   pure (Say.words ctx fresh r)
 
+/-- The plan of a call (`LungSpec.Steward.plan`: every decision about the world is the spec's), from what the world says: where the steward lives, its record, the
+operator's crew command. -/
+def Fleet.plan (f : Fleet) (st : Steward.State) (c : Calls.Call) (auth : Bool) : IO Steward.Plan := do
+  let ctx : Steward.PlanCtx := { repo := f.repo.toString, dir := f.dir.toString, request := f.request, depth := f.depth, crewCmd := ← IO.getEnv "LUNG_CREW_CMD" }
+  pure (Steward.plan ctx st (← f.recs.get).toList auth c)
+
+/-- The one interpreter: write what the plan saves, write back what it syncs, start what it starts, kill what it kills, send what it sends, say what it replies. -/
+def Fleet.carry (f : Fleet) (name : String) (p : Steward.Plan) : IO String := do
+  if let some r := p.save then f.save r
+  if let some st := p.sync then f.sync st
+  for s in p.procs do f.sp.start s.id s.kind s.cmd s.args.toArray f.repo s.env.toArray
+  for id in p.kills do f.sp.kill id
+  let mut fresh := true
+  if let some i := p.inbox then fresh ← Lung.Inbox.send i.path (i.corr (← Lung.Inbox.count i.path)) i.msg
+  f.say name p.reply fresh
+
 /-- One call from the model: the spec reads it (`Calls.front`: JSON, the doom-loop guard, which verb, which arguments; proved total, and its refusals
 bracketed), and the step decides (`Steward.verb`); this performs the acts and writes the words. -/
 def Fleet.call (f : Fleet) (name args : String) : IO String := do
@@ -205,52 +197,11 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
   | .unknown n => return LungSpec.Refusal.unknownVerb n
   | .ok c =>
   match c with
-  | .delegate goal doneWhen delivery autonomy =>
-    let ⟨st', reply, acts⟩ := Steward.verb st (c.verb false)
-    if let .assigned id author := reply then
-      let r0 : Rec := { id, goal, doneWhen, delivery, autonomy, stage := ((st'.find id).map (·.task.stage)).getD .active, author }
-      f.save r0
-      acts.forM (f.perform r0 (Say.briefPrompt r0))
-    f.say name reply
-  | .validate id =>
-    let ⟨_, reply, acts⟩ := Steward.verb st (c.verb false)
-    if let .validating .. := reply then acts.forM (f.perform (← f.recOf id) "")
-    f.say name reply
-  | .rework id instructions =>
-    let ⟨st', reply, acts⟩ := Steward.verb st (c.verb false)
-    if let .reworking _ := reply then
-      let r ← f.recOf id
-      f.sync st'
-      acts.forM (f.perform r (Say.reworkPrompt r instructions))
-    f.say name reply
-  | .steer id msg =>
-    let ⟨_, reply, _⟩ := Steward.verb st (c.verb false)
-    if let .steerQueued _ := reply then
-      -- a durable item in the member's inbox, read at its next boundary (props 5.1), idempotent by correlation id
-      let inbox := f.dir / "inbox" / s!"t{id}"
-      let n ← Lung.Inbox.count inbox
-      let fresh ← Lung.Inbox.send inbox s!"{id}-{n + 1}" msg
-      return ← f.say name reply fresh
-    f.say name reply
-  | .land id =>
-    let toks ← loadTokens
-    let ⟨_, reply, acts⟩ := Steward.verb st (c.verb (permittedB toks f.project f.request .merge))
-    if let .landing _ := reply then acts.forM (f.perform (← f.recOf id) "")
-    f.say name reply
-  | .deliver id =>
-    let ⟨_, reply, acts⟩ := Steward.verb st (c.verb false)
-    if let .delivering _ := reply then acts.forM (f.perform (← f.recOf id) "")
-    f.say name reply
   | .list => return Say.list (← f.recs.get).toList
   | .read id =>
     let some r ← f.get id | return ← f.say name (.noSuchTask id)
     return Say.read r
-  | .stop _ =>
-    let ⟨st', reply, acts⟩ := Steward.verb st (c.verb false)
-    if let .stopped _ := reply then
-      acts.forM (f.perform default "")
-      f.sync st'
-    f.say name reply
+  | _ => f.carry name (← f.plan st c (permittedB (← loadTokens) f.project f.request .merge))
 
 /-! ### The tools the model sees -/
 
