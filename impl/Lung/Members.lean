@@ -74,6 +74,9 @@ def conformance (name : String) (mk : IO Spawner) (quiet : Bool := false) : IO B
   let check (what : String) (c : Bool) : IO Bool := do
     unless c || quiet do IO.eprintln s!"[members conformance] {name}: FAILED: {what}"
     pure c
+  -- a mutant (`quiet`) is run to be REJECTED: its verdict is `ok` at the end, and `ok` only ever falls, so the first failed check is already the verdict (the rest would
+  -- only spend seconds on sleeping members: the killed one runs out its sleep when `kill` does nothing)
+  let rejected (ok : Bool) : Bool := quiet && !ok
   let cwd : System.FilePath := "/tmp"
   sp.start 1 "crew" "bash" #["-c", "echo out; echo err >&2; echo \"v=$LUNG_T1 w=${LUNG_T2:-unset} d=$PWD\"; exit 3"] cwd #[("LUNG_T1", some "one"), ("LUNG_T2", none)]
   let first ← sp.awaitAll
@@ -86,6 +89,7 @@ def conformance (name : String) (mk : IO Spawner) (quiet : Bool := false) : IO B
     ok := (← check "the member runs in the given directory" (out.contains "d=/tmp")) && ok
   | _ => ok := (← check "the member's result is readable" false) && ok
   ok := (← check "a member already returned is not returned again" ((← sp.awaitAll).size == 0 && (← sp.poll).size == 0)) && ok
+  if rejected ok then return false
   -- poll does not block, and returns a finished member exactly once
   sp.start 2 "validator" "bash" #["-c", "sleep 4"] cwd #[]
   sp.start 3 "land" "bash" #["-c", "exit 0"] cwd #[]
@@ -104,6 +108,7 @@ def conformance (name : String) (mk : IO Spawner) (quiet : Bool := false) : IO B
   let waited := (← IO.monoMsNow) - t0
   ok := (← check "a killed member is reported" (killed.size == 1 && killed[0]!.id == 2)) && ok
   ok := (← check "a killed member ends promptly (it did not run out its sleep)" (waited < 2500)) && ok
+  if rejected ok then return false
   -- many long-lived members do not starve the reader of a finished one (whatever the number of CPUs: more sleepers than any pool has workers)
   for i in [0:64] do sp.start (100 + i) "crew" "bash" #["-c", "sleep 2"] cwd #[]
   sp.start 99 "land" "bash" #["-c", "exit 0"] cwd #[]
@@ -119,9 +124,11 @@ def conformance (name : String) (mk : IO Spawner) (quiet : Bool := false) : IO B
   pure ok
 
 def selfTest : IO UInt32 := do
-  let real ← conformance "process" processSpawner
+  -- the three runs are independent (each makes its own spawner and its own processes), so they run side by side: the wall time is the slowest, not the sum
+  -- (the broken spawner whose kill does nothing waits out a 4 s sleep). Each task's result is read below, so none is left unobserved.
+  let realT ← IO.asTask (conformance "process" processSpawner) (prio := .dedicated)
   -- the suite can fail: a spawner whose poll returns a finished member again, and one whose kill does nothing
-  let twice ← conformance "returns twice" (quiet := true) do
+  let twiceT ← IO.asTask (conformance "returns twice" (quiet := true) do
     let sp ← processSpawner
     let seen ← IO.mkRef (#[] : Array Done)
     pure { sp with
@@ -132,10 +139,13 @@ def selfTest : IO UInt32 := do
       awaitAll := do
         let d ← sp.awaitAll
         seen.modify (· ++ d)
-        pure (← seen.get) }
-  let nokill ← conformance "kill does nothing" (quiet := true) do
+        pure (← seen.get) }) (prio := .dedicated)
+  let nokillT ← IO.asTask (conformance "kill does nothing" (quiet := true) do
     let sp ← processSpawner
-    pure { sp with kill := fun _ => pure () }
+    pure { sp with kill := fun _ => pure () }) (prio := .dedicated)
+  let real ← IO.ofExcept (← IO.wait realT)
+  let twice ← IO.ofExcept (← IO.wait twiceT)
+  let nokill ← IO.ofExcept (← IO.wait nokillT)
   if twice || nokill then IO.eprintln "members conformance: the suite accepted a broken spawner (it cannot fail)"; return 1
   if real then IO.println "members conformance: the process spawner keeps the contract (environment, directory, exit code, poll exactly once, kill): ok"; return 0
   else return 1
