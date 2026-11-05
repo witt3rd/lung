@@ -709,7 +709,7 @@ def selfTests (env : Environment) (pre : Pre) (m : Measure) : IO UInt32 := do
                        (pinClass pins {} "LibZ" == "UNVERIFIED", "an absent pinned library counts as specified"),
                        (pinClass pins {} "NotInTheLock" == "UNVERIFIED", "a library that is not in the lock counts as specified"),
                        (classify env `Nat.add == "toolchain" && classify env `Lean.Json.parse == "toolchain" && classify env `Std.HashMap.insert == "toolchain", "the toolchain roots Init, Std and Lean are not toolchain"),
-                       (classify env `LungSpec.Policy.weightedCost == "spec" && classify env `Lung.Llm.parseCache == "impl", "the spec and impl roots are misclassified")]
+                       (classify env `LungSpec.Policy.weightedCost == "spec" && classify env `Lung.Llm.chatBody == "impl", "the spec and impl roots are misclassified")]
   -- the olean check of a verified pin: every module of the root must be built under the locked checkout's own build directory (here the root `Lung` and this very tree: yes; the same root claimed by another directory: a fork)
   let here ← pinOleans env { root := "Lung", status := "ok", dir := ".", why := "" }
   let elsewhere ← pinOleans env { root := "Lung", status := "ok", dir := "/", why := "" }

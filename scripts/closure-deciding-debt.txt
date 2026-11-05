@@ -11,11 +11,6 @@
 Lung.Breaker.nowMs captain 2026-12-16 119 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.CopilotNet.login captain 2026-12-16 1404 BK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.CopilotNet.mint captain 2026-12-16 348 BK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
-Lung.Llm.parseCache captain 2026-12-16 186 P untrusted wire, spec parser planned
-Lung.Native.finishReason captain 2026-12-16 147 P untrusted wire, spec parser planned
 Lung.Native.msgPair captain 2026-12-16 154 C new from the glue refactors / F2 hidden code, consolidation
-Lung.Native.normalize captain 2026-12-16 6932 PB untrusted wire, spec parser planned
-Lung.Native.parseReply captain 2026-12-16 940 PBK untrusted wire, spec parser planned
-Lung.Native.servedModel captain 2026-12-16 31 P untrusted wire, spec parser planned
 Lung.Store.excerpt captain 2026-12-16 147 B no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Verifier.observe captain 2026-12-02 289 C verifier checks: decision to move into LungSpec

@@ -2,7 +2,7 @@ import Lung.Env
 /-! # The model-call handler (decision 0007): one call, answered by events
 
 The `callLlm` port's handler: build the request from the context (rendered by `Lung.Native`, shaped by `LungSpec.Reply`), refuse a prompt that
-cannot fit, count cache coherence and drift, call the provider (`Lung.Llm.chatReply`), classify a failure, parse the reply. What the request is
+cannot fit, count cache coherence and drift, call the provider (`Lung.Llm.chatReply`), classify a failure, read the reply (`LungSpec.WireReply`). What the request is
 shown (no tools on the last call), which calls of the reply count, which carry arguments that may run, and what a cut-off reply becomes are
 decided in the spec (`LungSpec.Reply`, with theorems); this performs the call and stores the texts. Suites: the scripts below (overflow,
 streaming and the cut-off, drift, a tool turn) and `lung-check` (`Lung.ReplyCheck`: the decisions against the code they replaced). -/

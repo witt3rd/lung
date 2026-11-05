@@ -13,7 +13,7 @@ user-role block holding a `lung:tool` envelope (`encodeToolResult`). Both envelo
 become (`render`: every `tool_call` answered by exactly one `tool` message directly after it, an orphaned result as
 plain text, a placeholder for a call nobody answered, the rendered prefix stable when the context is extended by a reply)
 are the spec (`LungSpec.Stored`, with their theorems). What is left here is the provider's own JSON: the shape of an
-`assistant` message with `tool_calls` and of a `tool` message, the reply and the stream. -/
+`assistant` message with `tool_calls` and of a `tool` message, and the bytes of the reply and the stream (read by the pinned library). -/
 open Lean LungSpec
 
 namespace Lung.Native
@@ -49,37 +49,6 @@ def tools : Json :=
       ("properties", Json.mkObj [("code", Json.mkObj [("type", "string"), ("description", "The Python code to run")])]),
       ("required", Json.arr #["code"])])])]]
 
-structure Reply where
-  content : String
-  calls   : Array Call
-  cost    : Nat
-  json    : Json     -- the reply as parsed, once: `servedModel`, `finishReason` and `Llm.parseCache` read it instead of parsing the text again
-
-/-- Read a parsed chat-completions reply that may carry tool calls. An answer with neither text nor calls is a failed call. -/
-def parseReply (j : Json) : Except String Reply := do
-  let m ← (← (← j.getObjVal? "choices").getArrVal? 0).getObjVal? "message"
-  let str (o : Json) (k : String) : Option String := (o.getObjVal? k).toOption.bind (·.getStr?.toOption)
-  let content := (str m "content").getD ""
-  let calls : Array Call := match (m.getObjVal? "tool_calls").toOption.bind (·.getArr?.toOption) with
-    | none => #[]
-    | some a => a.filterMap fun c => do
-      let id ← str c "id"
-      let f ← (c.getObjVal? "function").toOption
-      let name ← str f "name"
-      -- a tool with no parameters is called with `""` by some providers (found live): that means `{}`
-      let args0 := (str f "arguments").getD "{}"
-      let args := if args0.trimAscii.isEmpty then "{}" else args0
-      pure ⟨id, name, args⟩
-  if calls.isEmpty && content.trimAscii.isEmpty then throw "empty reply"
-  let u := (j.getObjVal? "usage").toOption
-  let nat (k : String) : Option Nat := u.bind fun u => (u.getObjVal? k).toOption.bind fun t => t.getNat?.toOption
-  let cached := (u.bind fun u => (u.getObjVal? "prompt_tokens_details").toOption.bind fun d =>
-    (d.getObjVal? "cached_tokens").toOption.bind fun t => t.getNat?.toOption).getD 0
-  let cost := match nat "prompt_tokens", nat "completion_tokens" with
-    | some p, some c => LungSpec.Policy.weightedCost p cached c
-    | _, _ => (nat "total_tokens").getD 0
-  pure ⟨content, calls, cost, j⟩
-
 /-! ### Streaming
 
 lung asks providers to stream (`stream: true`): a non-streaming reply can be capped by the provider (Copilot lists `max_non_streaming_output_tokens: 16000` for the Claude models) no matter what we
@@ -92,17 +61,11 @@ def parseData (s : String) : Option LeanJson.Value := (LeanJson.parseFast s.toUT
 /-- A streamed reply: split into events, folded, read (`LungSpec.WireReply.ofStream`). -/
 def streamReply (raw : String) : Except String LungSpec.WireReply.Reply := LungSpec.WireReply.ofStream parseData raw
 
-/-- A plain JSON answer, parsed (the old reader; the streams do not come here). -/
-def normalize (resp : String) : Except String Json := Json.parse resp
+/-- A plain JSON answer: parsed, decoded by the library, read (`LungSpec.WireReply.ofPlain`). -/
+def plainReply (raw : String) : Except String LungSpec.WireReply.Reply := LungSpec.WireReply.ofPlain parseData raw
 
-/-- The model the provider says it served. -/
-def servedModel (j : Json) : Option String :=
-  (j.getObjVal? "model").toOption.bind (·.getStr?.toOption)
-
-/-- The provider's finish reason (`length` means the reply was cut off). -/
-def finishReason (j : Json) : Option String := do
-  let ch ← (← (j.getObjVal? "choices").toOption.bind (·.getArr?.toOption))[0]?
-  (ch.getObjVal? "finish_reason").toOption.bind (·.getStr?.toOption)
+/-- What lung takes from the provider's answer: a plain JSON answer or a stream of events (`LungSpec.WireReply.decode`). -/
+def decodeReply : String → Except String LungSpec.WireReply.Reply := LungSpec.WireReply.decode plainReply streamReply
 
 /-- Offline self-test of the stream folding: split content, a tool call whose arguments arrive in pieces, usage last. -/
 def selfTest : IO UInt32 := do
