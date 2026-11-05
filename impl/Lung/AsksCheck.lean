@@ -110,6 +110,15 @@ def selfTest : IO UInt32 := do
   bad := bad + (← chk "fileAsks: no directory, no asks" ((fileAsks []).size == 0))
   for b in ghBodies do
     bad := bad + (← chk s!"ghAsks {repr b}" (eqErr (ghAsks b) (oldGhList b)))
+  -- paginated output (`gh api --paginate`: one array per page): a one-page answer is read as before, several pages are joined in order, a bad page refuses the whole answer
+  for b in ghBodies do
+    bad := bad + (← chk s!"ghPaged on one document {repr b}" ((pages b).length != 1 || eqErr (ghPaged b) (ghAsks b)))
+  let pg (n : Nat) : String := s!"[\{\"number\":{n},\"state\":\"open\",\"title\":\"t\",\"body\":\"## Intent\\nx ] [ \\\" y\\nDone when: z\"}]"
+  let three := pg 1 ++ "\n" ++ pg 2 ++ "\n" ++ pg 3
+  bad := bad + (← chk "ghPaged joins three pages in order" (match ghPaged three with | .ok a => a.map (·.issue) == #[1, 2, 3] | .error _ => false))
+  bad := bad + (← chk "ghPaged refuses a bad page" (match ghPaged (pg 1 ++ "\nboom") with | .error _ => true | .ok _ => false))
+  bad := bad + (← chk "ghPaged refuses an answer with nothing in it" (match ghPaged "" with | .error _ => true | .ok _ => false))
+  bad := bad + (← chk "ghAsks alone still refuses several pages (it reads one document)" (match ghAsks three with | .error _ => true | .ok _ => false))
   -- what a note and a decision request are, byte for byte as the old code wrote them
   let f := Target.file "/d"
   let on := Target.gh "o/r" 1 true
