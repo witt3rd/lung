@@ -7,6 +7,7 @@ import LungSpec.Records
 import LungSpec.Reading
 import LungSpec.ChiefSettle
 import LungSpec.ChiefCalls
+import LungSpec.ChiefPlan
 import LungSpec.ChiefSay
 import LungSpec.ChiefShow
 import LungSpec.ChiefLanded
@@ -79,10 +80,6 @@ def Chief.state (c : Chief) : IO LungSpec.Chief.State := do
 def Chief.sync (c : Chief) (st : LungSpec.Chief.State) : IO Unit := do
   c.nextKey.modify (max · st.nextKey)
   for i in LungSpec.Projection.chiefSync (← c.items.get).toList st do c.save i
-
-def Chief.start (c : Chief) (issue : Nat) (kind cmd : String) (args : Array String) (env : Array (String × Option String)) : IO Unit := do
-  let unset : Array (String × Option String) := #[("LUNG_ROLE", none), ("LUNG_FLEET_DIR", none), ("LUNG_JOURNAL", none), ("LUNG_PROJECT", none), ("LUNG_REQUEST", none), ("LUNG_DEPTH", none)]
-  c.sp.start issue kind cmd args c.repo (unset ++ env)
 
 /-- Write a status note to the ledger unless the principal is away and it is not urgent (`LungSpec.surfaced`). The record keeps everything. -/
 def Chief.notify (c : Chief) (n : LungSpec.Notice) (issue : Nat) (text : String) : IO Unit := do
@@ -175,6 +172,20 @@ def argView (j : Json) (k : String) : LungSpec.CallGuard.ArgVal :=
   | some _ => .other
   | none => .missing
 
+/-- Perform a verb's plan (`LungSpec.ChiefPlan`: the machine's reply and the effects it asks for, as fields): write back the state, save the record, queue the message, start the
+process, then say the reply. It takes no reply apart: a plan that did not work asks for nothing and is worded as a refusal. -/
+def Chief.perform (c : Chief) (name : String) (p : LungSpec.ChiefPlan.Plan) : IO String := do
+  if let some st := p.sync then c.sync st
+  if let some i := p.save then c.save i
+  let mut fresh := true
+  if let some (n, m) := p.inbox then
+    let inbox := c.dir / "inbox" / toString n
+    fresh ← Lung.Inbox.send inbox s!"{n}-{(← Lung.Inbox.count inbox) + 1}" m
+  if let some q := p.start then c.sp.start q.issue q.kind q.cmd q.args.toArray c.repo q.env.toArray
+  match p.refusal with
+  | some r => renderRefusal c name r
+  | none => pure (LungSpec.ChiefSay.sayOk fresh p.reply)
+
 /-- A verb call. `LungSpec.ChiefCalls.parse` decides whether it is admitted (the guard over the one verb table: bad arguments, the doom loop, a missing `issue`,
 an unknown name) and what it asks; `LungSpec.Chief.verb` decides what happens (proved: the cap, an ask taken only with Intent and Done when, closed only with proof it
 landed, a fresh hold key, bounded restarts). This reads the world, performs the acts and writes the words. -/
@@ -187,6 +198,9 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     | .ok call => pure call
   let st ← c.state
   let verbOf (w : LungSpec.ChiefCalls.World) := call.verb w
+  let item := (← call.issue.mapM c.get).getD none
+  let ctx : LungSpec.ChiefPlan.Ctx := { dir := c.dir.toString, repo := c.repo.toString, project := c.project, stewardCmd := ← stewardCmd, validateCmd := ← IO.getEnv "LUNG_VALIDATE_CMD", item }
+  if let some p := LungSpec.ChiefPlan.plan st ctx call then return ← c.perform name p
   match call with
   | .listAsks =>
     let asks ← c.ledger.list
@@ -200,40 +214,6 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
       c.save { issue := n, title := a.title, intent := a.intent, doneWhen := a.doneWhen, stage := stage }
       return LungSpec.ChiefSay.sayOk true reply
     | other, _ => renderRefusal c name other (some n)
-  | .startSteward n =>
-    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
-    match reply with
-    | .started _ _ =>
-      let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
-      c.sync st'
-      let cmd ← stewardCmd
-      let commission := LungSpec.ChiefSay.commission n i.title i.intent i.doneWhen
-      c.start n "steward" cmd #[commission] #[("LUNG_ROLE", some "steward"), ("LUNG_DEPTH", some (toString LungSpec.RoleGuard.chiefChildDepth)), ("LUNG_PROJECT", some (toString c.project)),
-        ("LUNG_REQUEST", some (toString n)), ("LUNG_FLEET_DIR", some ((c.dir / "stewards" / toString n).toString)),
-        ("LUNG_JOURNAL", some ((c.dir / s!"steward-{n}.journal").toString)),
-        ("LUNG_INBOX", some ((c.dir / "inbox" / toString n).toString))]
-      return LungSpec.ChiefSay.sayOk true reply
-    | other => renderRefusal c name other
-  | .steer n msg =>
-    let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
-    match reply with
-    | .steerQueued _ =>
-      let inbox := c.dir / "inbox" / toString n
-      let k ← Lung.Inbox.count inbox
-      let fresh ← Lung.Inbox.send inbox s!"{n}-{k + 1}" msg
-      return LungSpec.ChiefSay.sayOk fresh reply
-    | other => renderRefusal c name other
-  | .verify n ref pr =>
-    let ⟨_, reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
-    match reply with
-    | .validating _ =>
-      let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
-      let vcmd := (← IO.getEnv "LUNG_VALIDATE_CMD").getD (c.repo / "scripts" / "validate_repo").toString
-      -- delivered but not landed work lives on a branch, not on main: the validator must judge that ref
-      c.save { i with ref, pr }
-      c.start n "validator" vcmd (if ref.isEmpty then #[i.doneWhen] else #[i.doneWhen, ref]) #[]
-      return LungSpec.ChiefSay.sayOk true reply
-    | other => renderRefusal c name other
   | .askPrincipal n q opts rec_ =>
     let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
     match reply with
@@ -269,6 +249,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
   | .read n =>
     let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
     return LungSpec.ChiefShow.readItem i
+  | _ => return LungSpec.ChiefSay.sayOk true .listed   -- the verbs that have a plan (`LungSpec.ChiefPlan.plan_isSome`) were performed above
 
 /-- The model's tool list, one function per verb of the table (`LungSpec.ChiefCalls.table`: the same table the guard admits calls by). -/
 private def tool (v : LungSpec.CallGuard.VerbSpec) : Json :=
