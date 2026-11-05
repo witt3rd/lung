@@ -33,6 +33,9 @@ fi
 # 1b. Pipefail-unsafe pipelines (an early-exiting consumer) are flaky by construction; the lint has a negative self-test.
 scripts/lint-pipefail.sh
 
+# 1b6. Long runners (scripts/long-runners.txt) run under scripts/run-scoped.sh (a bounded transient scope, or setsid + timeout + a group-stopping trap without a systemd user manager; reaped on exit: an aborted run cannot orphan). A guard against accidents, indirection is its stated limit; negative self-test inside; helper tests: test_run_scoped.sh, test_reap.sh.
+scripts/check-scoped-runners.sh --selftest
+
 # 1b'. Locale/readdir-order dependence (a golden pinned on one box must be the same bytes on every box); the lint has a negative self-test.
 scripts/lint-determinism.sh
 
