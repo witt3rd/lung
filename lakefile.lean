@@ -7,6 +7,9 @@ package lung where
 /-- The pinned library (decision 0015): the verified JSON parser. The rev is the one `scripts/pinned-libs.lock` names; the closure gate counts its code as specified only while the checkout matches the lock. -/
 require «vbm-json» from git "https://github.com/witt3rd/vbm-json.git" @ "320e4f8fd16330e97282baa75efea256547c357d"
 
+/-- The second pinned library (decision 0015, lane R3): the wire contract of the LLM provider conventions (reply decode, stream fold, usage, finish class, error classes). Its one dependency is `vbm-json`, the same pin as above: no diamond. -/
+require «vbm-llm» from git "https://github.com/witt3rd/vbm-llm.git" @ "b2ebfd01702eba3f066c87524f40eeac492b57f5"
+
 @[default_target]
 lean_lib Lung where
   srcDir := "impl"
