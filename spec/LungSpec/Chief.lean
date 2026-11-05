@@ -53,6 +53,50 @@ structure State where
   maximum over **all** hold records of the queue journal, plus one. -/
   nextKey  : Nat
 
+/-- Work in flight: handed on and not yet finished, validated or stopped (a held ask waits for the principal, a done one for authority). -/
+def inFlightStage : Stage → Bool
+  | .assigned | .active | .stalled => true
+  | .spawned | .held | .done | .failed | .retired => false
+
+-- no `simp [inFlightStage]`: unfolding its match generates a splitter, and a compiled splitter is rc the cgate counts
+theorem inFlightStage_assigned : inFlightStage .assigned = true := rfl
+theorem inFlightStage_active : inFlightStage .active = true := rfl
+theorem inFlightStage_stalled : inFlightStage .stalled = true := rfl
+theorem inFlightStage_spawned : inFlightStage .spawned = false := rfl
+theorem inFlightStage_held : inFlightStage .held = false := rfl
+theorem inFlightStage_done : inFlightStage .done = false := rfl
+theorem inFlightStage_failed : inFlightStage .failed = false := rfl
+theorem inFlightStage_retired : inFlightStage .retired = false := rfl
+
+/-- The items that count toward the cap: those in flight. The record itself is unbounded; held, done, failed and retired items are history. -/
+def State.inFlight (s : State) : Nat := s.items.countP fun i => inFlightStage i.task.stage
+
+/-- The running total of `flightGo`: a machine word, so that counting releases no number (the cgate counts reference-count operations). -/
+def flightGo : List Item → UInt64 → UInt64
+  | [], a => a
+  | i :: r, a => flightGo r (if inFlightStage i.task.stage then a + 1 else a)
+
+/-- The number of items in flight, as the handler computes it. -/
+def flightCount (l : List Item) : UInt64 := flightGo l 0
+
+theorem flightGo_toNat (l : List Item) (a : UInt64) (h : a.toNat + l.length < 2 ^ 64) :
+    (flightGo l a).toNat = a.toNat + l.countP fun i => inFlightStage i.task.stage := by
+  induction l generalizing a with
+  | nil => simp [flightGo]
+  | cons i r ih =>
+    simp only [List.length_cons] at h
+    by_cases hf : inFlightStage i.task.stage = true
+    · have h1 : (a + 1).toNat = a.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
+      have e : flightGo (i :: r) a = flightGo r (a + 1) := by simp [flightGo, hf]
+      rw [e, ih _ (by omega), h1, List.countP_cons_of_pos (by simpa using hf)]; omega
+    · have e : flightGo (i :: r) a = flightGo r a := by simp [flightGo, hf]
+      rw [e, ih _ (by omega), List.countP_cons_of_neg (by simpa using hf)]
+
+/-- The cap's test, with the record's length bounded (it lives in memory). -/
+theorem flightCount_toNat (l : List Item) (h : l.length < 2 ^ 64) :
+    (flightCount l).toNat = l.countP fun i => inFlightStage i.task.stage := by
+  have := flightGo_toNat l 0 (by simpa using h); simpa [flightCount] using this
+
 def State.find (s : State) (n : Nat) : Option Item := s.items.find? (·.issue == n)
 def stewardOf (n : Nat) : Nat := n * 10 + 1
 def validatorOf (n : Nat) : Nat := n * 10 + 7
@@ -113,7 +157,7 @@ structure Out where
 def verb (s : State) : Verb → Out
   | .take n inLedger intentGiven doneGiven =>
     if (s.find n).isSome then ⟨s, .alreadyTaken n, []⟩
-    else if s.maxItems ≤ s.items.length then ⟨s, .refusedCap, []⟩
+    else if s.maxItems ≤ (flightCount s.items).toNat then ⟨s, .refusedCap, []⟩
     else if !inLedger then ⟨s, .noSuchAsk n, []⟩
     else
       let brief : Brief := { goal := if intentGiven then some 1 else none, doneWhen := if doneGiven then some 1 else none,
@@ -207,12 +251,58 @@ theorem mem_modify (s : State) (n : Nat) (f : Item → Item) (it' : Item) (h : i
   · right; exact ⟨by simpa using hid, by simp [hid]⟩
   · left; exact ⟨by simpa using hid, by simp [hid]⟩
 
-/-- **The record has a cap.** -/
-theorem verb_cap (s : State) (hc : s.items.length ≤ s.maxItems) (v : Verb) : (verb s v).state.items.length ≤ s.maxItems := by
+theorem start_inFlight (s : State) (n : Nat) (m : Member) : (s.start n m).inFlight = s.inFlight := rfl
+
+theorem eq_of_nodup_map (l : List Item) (hu : (l.map (·.issue)).Nodup) (a b : Item) (ha : a ∈ l) (hb : b ∈ l) (h : a.issue = b.issue) : a = b := by
+  induction l with
+  | nil => simp at ha
+  | cons x xs ih =>
+    rw [List.map_cons, List.nodup_cons] at hu
+    rcases List.mem_cons.1 ha with rfl | ha' <;> rcases List.mem_cons.1 hb with rfl | hb'
+    · rfl
+    · exact absurd (h ▸ List.mem_map_of_mem hb') hu.1
+    · exact absurd (h ▸ List.mem_map_of_mem ha') hu.1
+    · exact ih hu.2 ha' hb'
+
+/-- Editing the one item `n` (issues are unique) so that it is in flight afterwards only if it was before never raises the count in flight. -/
+theorem modify_inFlight_le (s : State) (n : Nat) (f : Item → Item) (bump : Nat) (it : Item) (hu : (s.items.map (·.issue)).Nodup)
+    (hf : s.find n = some it) (h : inFlightStage (f it).task.stage = true → inFlightStage it.task.stage = true) :
+    (s.modify n f bump).inFlight ≤ s.inFlight := by
+  have hs := List.find?_some hf
+  have hm := List.mem_of_find?_eq_some hf
+  simp only [State.inFlight, State.modify, modifyBy_eq, List.countP_map]
+  apply List.countP_mono_left
+  intro x hx hp
+  by_cases hxn : x.issue = n
+  · have hin : it.issue = n := by simpa using hs
+    have : x = it := eq_of_nodup_map _ hu x it hx hm (by rw [hxn, hin])
+    subst this
+    simp only [Function.comp, hxn, ite_true, beq_self_eq_true] at hp
+    exact h hp
+  · simpa [Function.comp, hxn] using hp
+
+set_option linter.unusedSimpArgs false in
+/-- **The cap counts work in flight, not the record.** From a record with unique issues, no verb takes the number of items in flight past the cap. A hold's
+resolution (`resolve`) is the principal's act and may put a held ask back in flight; `take` then refuses until the count is under the cap again. -/
+theorem verb_cap (s : State) (hl : s.items.length < 2 ^ 64) (hu : (s.items.map (·.issue)).Nodup) (hc : s.inFlight ≤ s.maxItems) (v : Verb) :
+    (verb s v).state.inFlight ≤ s.maxItems := by
   cases v <;> simp only [verb]
   all_goals repeat' split
-  all_goals simp_all [State.start, State.modify, snoc_eq, modifyBy_eq, List.length_map]
-  all_goals omega
+  all_goals try dsimp only
+  all_goals try simp only [start_inFlight]
+  all_goals try exact hc
+  all_goals try (
+    unfold State.inFlight at *
+    simp only [flightCount_toNat _ hl, snoc_eq, List.countP_append] at *
+    refine Nat.le_trans (Nat.add_le_add_left (List.countP_le_length) _) ?_
+    simp only [List.length_singleton]
+    omega)
+  all_goals (
+    refine Nat.le_trans (modify_inFlight_le _ _ _ _ _ hu (by assumption) ?_) hc
+    · intro hp
+      cases hst : (‹Item›).task.stage <;> simp_all [Task.step, inFlightStage_assigned, inFlightStage_active, inFlightStage_stalled, inFlightStage_spawned, inFlightStage_held, inFlightStage_done, inFlightStage_failed, inFlightStage_retired]
+      all_goals (subst_vars; simp [inFlightStage_assigned, inFlightStage_active, inFlightStage_stalled, inFlightStage_spawned, inFlightStage_held, inFlightStage_done, inFlightStage_failed, inFlightStage_retired] at *))
+
 
 /-- **An ask is taken only with an Intent and a Done when.** -/
 theorem take_needs_complete_ask (s : State) (n : Nat) (l i d : Bool) (st : State) (acts : List Act)
