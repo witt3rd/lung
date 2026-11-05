@@ -48,12 +48,13 @@ structure Plan where
   resolve    : Option (Nat × String) := none
   away       : Option Bool := none
   grant      : Option (Nat × Nat × List Act) := none
+  wake       : Option Unit := none
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
   p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
-  p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat
+  p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat
 
 /-! ### The words -/
 
@@ -149,6 +150,7 @@ def plan (x : Ctx) : Command → Plan
   | .resolve k a => { resolve := some (k, a), said := resolveSay k }
   | .away b => { away := some b, said := awaySay b }
   | .grant p q as => { grant := some (p, q, as), said := grantSay p q as }
+  | .wake => { wake := some () }
   | .usage u => { said := usageSay u }
 
 /-- **A command asks for one effect.** -/

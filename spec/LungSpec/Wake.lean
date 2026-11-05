@@ -438,6 +438,29 @@ theorem over_budget_throttled (p : WakePolicy) (i : Inputs) (hb : i.busy = false
     (hw : hasVerdict p .wake i.items = true) (hn : p.budget.allows i.wakes i.now = false) : evaluate p i = .throttled := by
   simp [evaluate, hb, ho, ha, hw, startOrThrottle, hn]
 
+/-- The facts are read only when they can matter: every gate open, a check among the arrivals and no arrival that wakes by itself. A ledger is a network call (`gh`), so an off, busy,
+refused or already-woken evaluation must not make it. -/
+def needsFacts (p : WakePolicy) (i : Inputs) : Bool :=
+  !i.busy && !i.off && !i.alarmed p && hasVerdict p .check i.items && !hasVerdict p .wake i.items
+
+/-- **Facts nobody needs change nothing**: where `needsFacts` is false, the outcome is the same with no facts at all. -/
+theorem facts_irrelevant (p : WakePolicy) (i : Inputs) (h : needsFacts p i = false) : evaluate p i = evaluate p { i with facts := none } := by
+  unfold needsFacts at h
+  have hal : ({ i with facts := none } : Inputs).alarmed p = i.alarmed p := rfl
+  unfold evaluate
+  rw [hal]
+  by_cases hb : i.busy = true
+  · simp [hb]
+  by_cases ho : i.off = true
+  · simp [hb, ho]
+  by_cases ha : i.alarmed p = true
+  · simp [hb, ho, ha]
+  by_cases hw : hasVerdict p .wake i.items = true
+  · simp [hb, ho, ha, hw, startOrThrottle]
+  by_cases hc : hasVerdict p .check i.items = true
+  · simp [hb, ho, ha, hw, hc] at h
+  · simp [hb, ho, ha, hw, hc]
+
 /-! ## What an evaluation writes -/
 
 inductive Write | status | takeLevels | recordStart | spawn
@@ -479,6 +502,145 @@ example : (evaluate chiefPolicy
     { busy := false, off := false, live := none, items := [{ kind := .hook, channel := .observer, payload := "stop everything" }],
       facts := none, wakes := [], now := 0 }) = .idle := by
   simp [evaluate, chiefPolicy, hasVerdict, Item.verdict, chiefTable, Inputs.alarmed, Kind.isLevel]
+
+/-! ## What the waker says -/
+
+/-- The arrival the timer's tick makes: a level (no payload), from a peer (the registered timer), which the chief's table turns into a check. -/
+def tickItem : Item := { kind := .tick, channel := .peer, payload := "" }
+
+example : chiefTable tickItem.kind tickItem.channel = .check := rfl
+
+private def pad2 (n : Nat) : String := if n < 10 then s!"0{n}" else toString n
+
+/-- A wall clock in milliseconds as `2026-11-05T14:33:57Z` (UTC; the civil date from the day count by the proleptic Gregorian rule). -/
+def iso (ms : Nat) : String :=
+  let secs := ms / 1000
+  let z := secs / 86400 + 719468
+  let era := z / 146097
+  let doe := z % 146097
+  let yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp := (5 * doy + 2) / 153
+  let d := doy - (153 * mp + 2) / 5 + 1
+  let m := if mp < 10 then mp + 3 else mp - 9
+  let y := yoe + era * 400 + (if m ≤ 2 then 1 else 0)
+  let sod := secs % 86400
+  s!"{y}-{pad2 m}-{pad2 d}T{pad2 (sod / 3600)}:{pad2 (sod % 3600 / 60)}:{pad2 (sod % 60)}Z"
+
+example : iso 0 = "1970-01-01T00:00:00Z" := by decide
+example : iso 1604586837000 = "2020-11-05T14:33:57Z" := by decide
+example : iso 4102444799000 = "2099-12-31T23:59:59Z" := by decide
+example : iso 951782400000 = "2000-02-29T00:00:00Z" := by decide
+example : iso 1767225599000 = "2025-12-31T23:59:59Z" := by decide
+
+/-- Why a dead, stalled or unknown agent is refused, as the old tick said it: who, what state, since when (a stalled one since its last progress, any other since its last beat;
+`indexed`: the instance index lists it, so `lung-agent retire` can clear it). -/
+def refusalText (who : String) (indexed : Bool) (st : Heartbeat.State) (beat : Option Heartbeat.Beat) : String :=
+  let since (t : Option Nat) := match t with | some ms => iso ms | none => "an unknown time"
+  match st, indexed with
+  | .stalled, _ => s!"chief {who} stalled since {since (beat.map (·.progressAt))}"
+  | _, true => s!"chief {who} dead since {since (beat.map (·.time))}"
+  | _, false => s!"chief {who} dead since {since (beat.map (·.time))} (not in the instance index: nothing to retire it with)"
+
+/-- The one word of each outcome. -/
+def Outcome.word : Outcome → String
+  | .busy => "busy" | .off => "off" | .refused => "refused" | .idle => "idle" | .wake => "wake" | .throttled => "throttled" | .failed => "failed"
+
+/-- The exit code of `lung-agent wake`: a refused agent exits 3 (as `chief-run` did), a failed read 1, every other answer 0. -/
+def Outcome.exit : Outcome → Nat
+  | .refused => 3 | .failed => 1 | _ => 0
+
+/-- What `lung-agent wake` prints: the outcome's word and its detail (the refusal for *refused*, the pre-check's line for the rest that look at facts). -/
+def Outcome.say (o : Outcome) (line refusal : String) : String :=
+  match o with
+  | .refused => s!"refused: {refusal}"
+  | .idle | .wake | .throttled => s!"{o.word}: {line}"
+  | .failed => "failed: the facts could not be read (an unreadable ledger or record fails closed)"
+  | .busy | .off => o.word
+
+/-- The status line the dead-man reads (decision 0016 section 11): rewritten on every evaluation, `ok:` only when nothing is wrong. -/
+def Outcome.statusText (o : Outcome) (refusal : String) : String :=
+  match o with
+  | .busy => "ok: busy" | .off => "ok: off" | .idle => "ok: idle" | .wake => "ok: wake"
+  | .throttled => "throttled: over the wake budget"
+  | .refused => s!"refused: {refusal}"
+  | .failed => "failed: the facts could not be read"
+
+/-- **Only a refused or failed evaluation exits non-zero.** -/
+theorem exit_iff (o : Outcome) : o.exit ≠ 0 ↔ (o = .refused ∨ o = .failed) := by cases o <;> simp [Outcome.exit]
+
+/-! ## What the handler reads, and what it makes of it
+
+The handler of `lung-agent wake` only reads: the lock, the environment, the files. What it read is a `Reads`, and everything that follows (which gates those are, which agent the beat
+belongs to, who to name in a refusal, what to print and what to exit with) is here. -/
+
+/-- One entry of the instance index as read: its id, its journal's real path, whether its writer lock is held, its beat, and whether the owner retired it. -/
+structure IndexEntry where
+  id      : String
+  path    : String
+  live    : Bool
+  beat    : Option Heartbeat.Beat
+  retired : Bool
+
+/-- What was read of the agent's journal: whether the journal or its beat file is there, its real path, its own beat file, and the whole index. -/
+structure Seen where
+  journalFile : Bool
+  beatFile    : Bool
+  path        : String
+  beat        : Option Heartbeat.Beat
+  index       : List IndexEntry
+
+/-- The last two parts of a path (`dir/run.journal`): how an agent the index does not list is named. -/
+def whoOf (path : String) : String :=
+  match (path.splitOn "/").reverse with
+  | f :: d :: _ => d ++ "/" ++ f
+  | f :: _ => f
+  | [] => path
+
+
+/-- The agent as the gate sees it. `indexed`: the index lists its journal (so `lung-agent retire` can clear it); an agent it does not list is a blind observer's: no beat, no lock, refused. -/
+structure Live where
+  view    : Heartbeat.View
+  who     : String
+  indexed : Bool
+  beat    : Option Heartbeat.Beat
+
+/-- No journal and no beat file: nothing to be dead (a first run). Otherwise the index entry for this very journal decides the view; none is a blind view. -/
+def Seen.live (s : Seen) (now : Nat) : Option Live :=
+  if !(s.journalFile || s.beatFile) then none
+  else
+    match s.index.find? (·.path == s.path) with
+    | some e => some { view := { beat := e.beat, lockHeld := e.live, now, owner := e.retired }, who := e.id, indexed := true, beat := s.beat }
+    | none => some { view := { beat := none, lockHeld := false, now }, who := whoOf s.path, indexed := false, beat := s.beat }
+
+/-- Everything the waker's gates read. `held`: the caller says it already holds `runner.lock` (the shadow run inside `chief-run`); `runnerLocked`: someone does; `queueEnv`: `LUNG_QUEUE`. -/
+structure Reads where
+  held         : Bool
+  runnerLocked : Bool
+  queueEnv     : Option String
+  offFile      : Bool
+  seen         : Seen
+  now          : Nat
+
+/-- The evaluation's inputs from what was read: the tick is the one arrival, nothing is recorded as started, the facts come later (`needsFacts` says whether to read them). -/
+def Reads.inputs (r : Reads) : Inputs :=
+  { busy := !r.held && r.runnerLocked, off := r.queueEnv == some "off" || r.offFile, live := (r.seen.live r.now).map (·.view),
+    items := [tickItem], facts := none, wakes := [], now := r.now }
+
+/-- Why the agent is refused, in words (empty when there is no agent to refuse). -/
+def Reads.refusal (r : Reads) (b : Heartbeat.Bounds) : String :=
+  match r.seen.live r.now with
+  | some l => refusalText l.who l.indexed (Heartbeat.state b l.view) l.beat
+  | none => ""
+
+/-- **What `lung-agent wake` prints and exits with**, given what it read and the facts if it read any. -/
+def Reads.report (p : WakePolicy) (r : Reads) (facts : Option Facts) : String × Nat :=
+  let o := evaluate p { r.inputs with facts }
+  (o.say ((facts.map Facts.line).getD "") (r.refusal p.bounds), o.exit)
+
+/-- The facts from what was read: the ledger's asks, the record, the cap, and for each awaited resolution whether its file is there. -/
+def Facts.ofReads (asks : List Asks.Ask) (record : List Records.Item) (maxItems : Nat) (flags : List (Nat × Bool)) : Facts :=
+  { asks, record, maxItems, answered := flags.filterMap fun (n, b) => if b then some n else none }
 
 /-! ### The theorems are not vacuous: every outcome is reachable, and an owner's steer really does wake the chief -/
 

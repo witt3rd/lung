@@ -81,11 +81,12 @@ inductive Command
   | resolve (key : Nat) (answer : String)
   | away (on : Bool)
   | grant (project request : Nat) (acts : List Act)
+  | wake
   | usage (u : Usage)
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "ls", "retire", "stop", "watch", "auth", "resolve", "away", "grant"]
+  ["--recover", "models", "limits", "verify-journal", "ls", "retire", "stop", "watch", "auth", "resolve", "away", "grant", "wake"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -117,6 +118,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "resolve" => match (r.getD 0 "").toNat? with | some k => .resolve k (r.getD 1 "") | none => .usage .resolve
   | "away" => match r.getD 0 "" with | "on" => .away true | "off" => .away false | _ => .usage .away
   | "grant" => parseGrant r
+  | "wake" => .wake
   | _ => .run w
 
 /-- The whole grammar: total. No arguments is the default prompt; anything that is not a verb is the prompt. -/
@@ -140,6 +142,7 @@ def Command.render : Command → List String
   | .resolve k ans => ["resolve", Nat.repr k, ans]
   | .away b => ["away", if b then "on" else "off"]
   | .grant p q as => ["grant", Nat.repr p, Nat.repr q, ",".intercalate (as.map actName)]
+  | .wake => ["wake"]
   | .usage .stop => ["stop"]
   | .usage .auth => ["auth"]
   | .usage .resolve => ["resolve"]
@@ -203,6 +206,7 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | auth v => cases v <;> rfl
   | resolve k ans => simp [Command.render, parse, parseVerb, Nat.toNat?_repr]
   | away b => cases b <;> rfl
+  | wake => rfl
   | grant p q as =>
     obtain ⟨hne, ho⟩ := h
     simp [Command.render, parse, parseVerb, parseGrant, Nat.toNat?_repr, actsOfCsv_render as hne ho]
