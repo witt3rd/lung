@@ -44,6 +44,7 @@ import LungSpec.InterpPlan
 import LungSpec.Jail
 import LungSpec.Journal
 import LungSpec.JournalOpen
+import LungSpec.JournalSig
 import LungSpec.Lander
 import LungSpec.Laws
 import LungSpec.Lease
@@ -87,4 +88,5 @@ import LungSpec.Turn
 import LungSpec.Validator
 import LungSpec.Verifier
 import LungSpec.Watchdog
+import LungSpec.WireError
 import LungSpec.WorkItem
