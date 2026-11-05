@@ -51,7 +51,7 @@ want() {
 }
 echo "tier2: disk at start: $(df -Ph "$PWD" | awk 'NR==2{print $3" used, "$4" free"}')"
 
-if want tier1; then scripts/tier1.sh; fi
+if want tier1; then LUNG_GATE_CACHE=off scripts/tier1.sh; fi   # the full set, never a cached gate (scripts/gate-cache.sh; scripts/test_gate_cache.sh pins this)
 if want footprint-slow; then
   echo "tier2: footprint gate, process half (idle PSS-anon, extra PSS of a tool-using agent; scripts/fgate-slow.sh)"
   scripts/fgate-slow.sh --selftest

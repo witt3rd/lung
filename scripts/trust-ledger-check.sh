@@ -10,6 +10,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ledger=${1:-docs/trust-ledger.md}
 if [ "${1:-}" = --count ]; then grep -c '^### T[0-9]' docs/trust-ledger.md; exit 0; fi
+# the gate cache (scripts/gate-cache.sh): the default invocation passed before on these very inputs -> replay its output; never for a custom ledger
+if [ $# -eq 0 ] && scripts/gate-cache.sh lookup trust-ledger; then exit 0; fi
 req=$(mktemp); trap 'rm -f "$req"' EXIT
 {
   # the C and Python we execute, the CI that gates us, the build pins (files)
@@ -32,4 +34,7 @@ req=$(mktemp); trap 'rm -f "$req"' EXIT
     grep -q eventfd substrate/*.c && echo eventfd; grep -q getaddrinfo substrate/*.c && echo dns; grep -rqE 'IO.Process.(spawn|output)' impl && echo process
     grep -rqE 'CLOCK_|time\(|"date"' impl substrate && echo clock || true; } | sed 's/^/os:/'
 } | sort -u > "$req"
-python3 scripts/trust_ledger.py "$ledger" "$req"
+rc=0; out=$(python3 scripts/trust_ledger.py "$ledger" "$req") || rc=$?
+printf '%s\n' "$out"
+[ "$rc" = 0 ] || exit "$rc"
+[ $# -ne 0 ] || printf '%s\n' "$out" | scripts/gate-cache.sh store trust-ledger   # only a PASS is stored
