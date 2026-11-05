@@ -1,4 +1,5 @@
 import Lung.Durable
+import LungSpec.JournalSig
 import Lean.Data.Json
 /-! Signing the journal's chain head (closing the "tamper-evident, not tamper-proof" gap in docs/trust-boundary.md).
 
@@ -34,37 +35,30 @@ def loadKey : IO String := do
 
 def sigPath (journal : String) : String := journal ++ ".sig"
 
-def macOf (key : String) (index : Nat) (head : String) : String := hmacSha256Hex key s!"{index}:{head}"
+def macOf (key : String) (index : Nat) (head : String) : String := hmacSha256Hex key (LungSpec.JournalSig.macInput index head)
 
 /-- Sign the chain head after `index` records. Written whole by a rename. -/
 def sign (journal : String) (index : Nat) (head : String) : IO Unit := do
   let key ← loadKey
-  let j := Json.mkObj [("index", index), ("head", head), ("mac", macOf key index head)]
   let tmp := sigPath journal ++ ".tmp"
-  IO.FS.writeFile tmp j.compress
+  IO.FS.writeFile tmp (LungSpec.JournalSig.Sig.toJson ⟨index, head, macOf key index head⟩).compress
   IO.FS.rename tmp (sigPath journal)
 
+/-- What verification found: no signature file (an older journal), or a valid signature, with the number of records after the signed point. -/
 inductive Verdict
-  | unsigned                                  -- no signature file (an older journal)
-  | signed (index unsignedTail : Nat)         -- valid; `unsignedTail` records follow the signed point
+  | unsigned
+  | signed (index unsignedTail : Nat)
 
 /-- Check a journal's signature against its chain. `heads[i]` is the chain hash after record `i + 1`; `genesis` is the hash
-before the first. Fails closed. -/
+before the first. The file is read, the key loaded when there is a file, and `LungSpec.JournalSig.verdict` judges: it fails closed. -/
 def verify (journal : String) (genesis : String) (heads : Array String) : IO Verdict := do
-  let sp := sigPath journal
-  unless ← (System.FilePath.mk sp).pathExists do return .unsigned
-  let key ← loadKey
-  let j ← match Json.parse (← IO.FS.readFile sp) with
-    | .ok j => pure j
-    | .error _ => throw (IO.userError "journal signature: unreadable")
-  let some index := (j.getObjVal? "index").toOption.bind (·.getNat?.toOption) | throw (IO.userError "journal signature: no index")
-  let some head := (j.getObjVal? "head").toOption.bind (·.getStr?.toOption) | throw (IO.userError "journal signature: no head")
-  let some mac := (j.getObjVal? "mac").toOption.bind (·.getStr?.toOption) | throw (IO.userError "journal signature: no mac")
-  if macOf key index head != mac then throw (IO.userError "journal signature: the mac does not match (wrong key, or the signature was edited)")
-  if index > heads.size then
-    throw (IO.userError s!"journal signature: the journal was cut back below its signed point ({heads.size} records, signed at {index})")
-  let actual := if index == 0 then genesis else heads[index - 1]!
-  if actual != head then throw (IO.userError s!"journal signature: the chain at record {index} is not the signed head (the journal was rewritten)")
-  pure (.signed index (heads.size - index))
+  let sp := System.FilePath.mk (sigPath journal)
+  let text ← if ← sp.pathExists then some <$> IO.FS.readFile sp else pure none
+  let key ← match text with
+    | none => pure ""
+    | some _ => loadKey
+  match LungSpec.JournalSig.verdict (hmacSha256Hex key) genesis heads text with
+  | .ok v => pure (match v.view with | none => .unsigned | some (i, k) => .signed i k)
+  | .error e => throw (IO.userError e)
 
 end Lung.Sign
