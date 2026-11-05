@@ -7,6 +7,6 @@ m3_allocs_d200 1256
 m3_bytes_d0 1840
 m3_bytes_d50 8880
 m3_bytes_d200 30480
-m4_allocs_turn0 3028
+m4_allocs_turn0 2847
 m4_alloc_slope 439
 m5_faults 1328

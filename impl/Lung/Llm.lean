@@ -76,7 +76,13 @@ def chatRaw (cp : Option String) (base key body : String) (timeoutMs : UInt32) (
 /-- One chat-completions call, normalised: a streamed reply is folded into the JSON a non-streaming call returns. -/
 def chat (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
     (cancel : UInt32 := Lung.Cancel.none) : IO String := do
-  Lung.Native.normalize <$> chatRaw cp base key body timeoutMs agentInit cancel
+  (fun raw => match Lung.Native.normalize raw with | .ok j => j.compress | .error _ => raw) <$> chatRaw cp base key body timeoutMs agentInit cancel
+
+/-- The same call, the reply left parsed (the model call reads the `Json`: it is parsed once, in `Lung.Native.normalize`, and a text that does not
+parse is the parse error). -/
+def chatJson (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (cancel : UInt32 := Lung.Cancel.none) : IO (Except String Lean.Json) := do
+  pure (Lung.Native.normalize (← chatRaw cp base key body timeoutMs agentInit cancel))
 
 
 /-- System text for native tool calling: one tool, `python`. -/

@@ -52,9 +52,8 @@ structure Reply where
   cost    : Nat
   json    : Json     -- the reply as parsed, once: `servedModel`, `finishReason` and `Llm.parseCache` read it instead of parsing the text again
 
-/-- Parse a chat-completions reply that may carry tool calls. An answer with neither text nor calls is a failed call. -/
-def parseReply (resp : String) : Except String Reply := do
-  let j ← Json.parse resp
+/-- Read a parsed chat-completions reply that may carry tool calls. An answer with neither text nor calls is a failed call. -/
+def parseReply (j : Json) : Except String Reply := do
   let m ← (← (← j.getObjVal? "choices").getArrVal? 0).getObjVal? "message"
   let str (o : Json) (k : String) : Option String := (o.getObjVal? k).toOption.bind (·.getStr?.toOption)
   let content := (str m "content").getD ""
@@ -85,15 +84,17 @@ lung asks providers to stream (`stream: true`): a non-streaming reply can be cap
 substrate returns the whole event stream; `normalize` folds it into the single JSON response a non-streaming call would
 have returned, so every parser downstream is unchanged. -/
 
-/-- Fold a server-sent-event stream into one chat-completions response (a response that is already JSON passes through). -/
-def normalize (resp : String) : String := Id.run do
-  if resp.trimAscii.startsWith "{" then return resp
+/-- Fold a server-sent-event stream into one chat-completions response, as parsed (a response that is already JSON is parsed, and a text that does not
+parse is the parse error): the reply is rendered and parsed once, here, never folded into text and parsed again. -/
+def normalize (resp : String) : Except String Json := Id.run do
+  if resp.trimAscii.startsWith "{" then return Json.parse resp
   let mut content := ""
   let mut calls : Array (Nat × String × String × String) := #[]    -- (index, id, name, arguments)
   let mut finish : Option String := none
   let mut usage : Option Json := none
   let mut err : Option String := none
   let mut served : Option String := none
+  let str (o : Json) (k : String) : Option String := (o.getObjVal? k).toOption.bind (·.getStr?.toOption)
   for line in resp.splitOn "\n" do
     let l := line.trimAscii.toString
     unless l.startsWith "data:" do continue
@@ -101,31 +102,31 @@ def normalize (resp : String) : String := Id.run do
     if payload == "[DONE]" || payload.isEmpty then continue
     let some j := (Json.parse payload).toOption | continue
     if let some e := (j.getObjVal? "error").toOption then err := some e.compress
-    if served.isNone then served := (j.getObjVal? "model").toOption.bind (·.getStr?.toOption)
+    if served.isNone then served := str j "model"
     if let some u := (j.getObjVal? "usage").toOption then
       if u != Json.null then usage := some u
     let some ch := ((j.getObjVal? "choices").toOption.bind (·.getArr?.toOption)).bind (·[0]?) | continue
-    if let some fr := (ch.getObjVal? "finish_reason").toOption.bind (·.getStr?.toOption) then finish := some fr
+    if let some fr := str ch "finish_reason" then finish := some fr
     let some d := (ch.getObjVal? "delta").toOption | continue
-    if let some c := (d.getObjVal? "content").toOption.bind (·.getStr?.toOption) then content := content ++ c
+    if let some c := str d "content" then content := content ++ c
     if let some tcs := (d.getObjVal? "tool_calls").toOption.bind (·.getArr?.toOption) then
       for tc in tcs do
         let idx := ((tc.getObjVal? "index").toOption.bind (·.getNat?.toOption)).getD 0
-        let id := ((tc.getObjVal? "id").toOption.bind (·.getStr?.toOption)).getD ""
+        let id := (str tc "id").getD ""
         let f := (tc.getObjVal? "function").toOption
-        let name := (f.bind (·.getObjVal? "name" |>.toOption)).bind (·.getStr?.toOption) |>.getD ""
-        let args := (f.bind (·.getObjVal? "arguments" |>.toOption)).bind (·.getStr?.toOption) |>.getD ""
+        let name := (f.bind (str · "name")).getD ""
+        let args := (f.bind (str · "arguments")).getD ""
         match calls.findIdx? (·.1 == idx) with
         | some i => let (a, b, c, e) := calls[i]!; calls := calls.set! i (a, if b.isEmpty then id else b, c ++ name, e ++ args)
         | none => calls := calls.push (idx, id, name, args)
-  if let some e := err then return (Json.mkObj [("stream_error", e)]).compress
+  if let some e := err then return .ok (Json.mkObj [("stream_error", e)])
   let toolCalls := Json.arr (calls.map fun (_, id, name, args) =>
     Json.mkObj [("id", id), ("type", "function"), ("function", Json.mkObj [("name", name), ("arguments", if args.trimAscii.isEmpty then "{}" else args)])])
   let msg := Json.mkObj ([("role", Json.str "assistant"), ("content", if content.isEmpty then Json.null else Json.str content)] ++
     (if calls.isEmpty then [] else [("tool_calls", toolCalls)]))
-  (Json.mkObj ([("choices", Json.arr #[Json.mkObj [("message", msg), ("finish_reason", match finish with | some f => Json.str f | none => Json.null)]])] ++
+  .ok (Json.mkObj ([("choices", Json.arr #[Json.mkObj [("message", msg), ("finish_reason", match finish with | some f => Json.str f | none => Json.null)]])] ++
     (match usage with | some u => [("usage", u)] | none => []) ++
-    (match served with | some m => [("model", Json.str m)] | none => []))).compress
+    (match served with | some m => [("model", Json.str m)] | none => [])))
 
 /-- The model the provider says it served. -/
 def servedModel (j : Json) : Option String :=
@@ -148,22 +149,22 @@ def selfTest : IO UInt32 := do
     "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}",
     "data: [DONE]", ""]
   let ok1 ← do
-    match parseReply (normalize sse) with
+    match (normalize sse).bind parseReply with
     | .ok r => pure (r.content == "Hello" && r.calls.size == 1 && r.calls[0]!.id == "call_1" && r.calls[0]!.name == "python" &&
                      r.calls[0]!.args == "{\"code\":\"1+1\"}" && r.cost == LungSpec.Policy.weightedCost 10 0 4)
     | .error _ => pure false
-  let fr (t : String) := (Json.parse t).toOption.bind finishReason
-  let ok2 := fr (normalize sse) == some "tool_calls"
+  let fr (t : String) := (normalize t).toOption.bind finishReason
+  let ok2 := fr sse == some "tool_calls"
   let cut := "data: {\"choices\":[{\"delta\":{\"content\":\"abc\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n"
-  let ok3 := fr (normalize cut) == some "length"
+  let ok3 := fr cut == some "length"
   let plain := "{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}"
-  let ok4 := normalize plain == plain
-  let ok5 := (normalize "data: {\"error\":{\"message\":\"boom\"}}\n").startsWith "{\"stream_error\""
+  let ok4 := (normalize plain).toOption == (Json.parse plain).toOption && (normalize plain).toOption.isSome
+  let ok5 := ((normalize "data: {\"error\":{\"message\":\"boom\"}}\n").toOption.map (·.compress)).any (·.startsWith "{\"stream_error\"")
   -- a parameterless tool call arrives with empty arguments: it means {}
   let emptyArgs := "{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"list_asks\",\"arguments\":\"\"}}]}}]}"
-  let ok6 := match parseReply emptyArgs with | .ok r => r.calls.size == 1 && r.calls[0]!.args == "{}" | .error _ => false
+  let ok6 := match (Json.parse emptyArgs).bind parseReply with | .ok r => r.calls.size == 1 && r.calls[0]!.args == "{}" | .error _ => false
   let sseEmpty := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"list_asks\",\"arguments\":\"\"}}]}}]}\n\ndata: [DONE]\n"
-  let ok7 := match parseReply (normalize sseEmpty) with | .ok r => r.calls.size == 1 && r.calls[0]!.args == "{}" | .error _ => false
+  let ok7 := match (normalize sseEmpty).bind parseReply with | .ok r => r.calls.size == 1 && r.calls[0]!.args == "{}" | .error _ => false
   let bad := [ok1, ok2, ok3, ok4, ok5, ok6, ok7].filter (!·) |>.length
   IO.println s!"stream folding: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
   return if bad == 0 then 0 else 1
