@@ -32,7 +32,7 @@ def foundSkills (workdir : System.FilePath) : IO (Array Skill) := do
   for root in LungSpec.InstructionsPlan.scanRoots (← IO.getEnv "LUNG_SKILLS") workdir do
     unless ← root.isDir do continue
     let mut probes : List LungSpec.InstructionsPlan.Probe := []
-    for e in (← try root.readDir catch _ => pure #[]) do
+    for e in (← try root.readDir catch _ => pure #[]) do   -- determinism-ok: `LungSpec.InstructionsPlan.skillsIn` reads a directory in file-name order (`skillsIn_sorted`)
       let md := e.path / "SKILL.md"
       let text ← if ← md.pathExists then some <$> IO.FS.readFile md else pure none
       let real ← if text.isSome then (try IO.FS.realPath e.path catch _ => pure e.path) else pure e.path
