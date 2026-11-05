@@ -44,22 +44,21 @@ def runBatch (e : Env) (batch : List ToolCall) : IO (List SEvent) := do
 
 /-- The inbox, polled at every boundary: what `intake` (the proved decision) accepts becomes input events, before whatever is already
 queued, so a steer is buffered ahead of the reply being applied. Items already recorded in the journal are only acknowledged. Which items those are, what
-each is told and what it becomes is `LungSpec.InterpPlan` (`ackIds`, `admits`, `pollEvent`, `seenAfter`); this reads the inbox and performs it. -/
+each is told and what it becomes is `LungSpec.InterpPlan` (`ackIds`, `pollEvent`) and `LungSpec.Provenance` (`admitsE`, `admitIdsE`: each file read by its stamp, a bare file exactly as before: `admitsE_legacy`); this reads the inbox and performs it. -/
 def poll (e : Env) : IO (List (SEvent × Option String)) := do
   let some ib := e.inbox | return []
   -- messages from outside (members that finished) arrive in the inbox like any other: one door in
   for m in ← e.pump do
-    let id := pumpId (← IO.monoNanosNow) (hash m)
-    let _ ← ib.send id m
+    let _ ← ib.send (pumpId (← IO.monoNanosNow) (hash m)) m
   let items := (← ib.list).toList.map fun it => (it.id, it.text)
   let seen ← e.seen.get
   for id in LungSpec.InterpPlan.ackIds seen (items.map (·.1)) do ib.ack id        -- recorded before a crash took the acknowledgement
   let mut out : List (SEvent × Option String) := []
-  for a in LungSpec.InterpPlan.admits seen items do
+  for a in LungSpec.Provenance.admitsE seen items do
     let text ← excerpt e a.note
     IO.eprintln a.log
-    out := out ++ (LungSpec.InterpPlan.pollEvent e.lim.admitCap a (← put e text)).toList
-  e.seen.modify (LungSpec.InterpPlan.admitIds seen items ++ ·)
+    out := out ++ (LungSpec.InterpPlan.pollEvent e.lim.admitCap a.toAdmit (← put e text)).toList
+  e.seen.modify (LungSpec.Provenance.admitIdsE seen items ++ ·)
   pure out
 
 /-- Perform `act` when the flag says so, else answer `dflt`: the flag is the spec's decision, read here and not made. -/

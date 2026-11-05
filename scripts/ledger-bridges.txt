@@ -4,3 +4,4 @@
 LungSpec.System.turnCore LungSpec.System.hostTurn_eq LungSpec.System.hostTurn
 LungSpec.System.journaled LungSpec.System.hostTurn_eq LungSpec.System.hostTurn
 LungSpec.System.replay LungSpec.System.replayHost_eq LungSpec.System.replayHost
+LungSpec.System.intake LungSpec.Provenance.intakeE_items LungSpec.Provenance.intakeE
