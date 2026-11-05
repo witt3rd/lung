@@ -5,6 +5,7 @@ import Lung.Jnl
 import Lung.Roles
 import Lung.CopilotNet
 import Lung.Instances
+import Lung.Wake
 /-! `lung-agent`: the interpreter over the proved machine, as an executable (decision 0007). One agent core; a role is a profile: a
 list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `steward`, or a solo coder). The machine is the same
 for all of them. Journal, recovery, steering, the finish gate: all in the machine. This file is the command line: the subcommands and the run. -/
@@ -107,6 +108,7 @@ def run (args : List String) : IO UInt32 := do
     out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base (← Lung.resolveLimits base key route.model route.copilot).describe
   if let some path := p.verify then return ← verifyJournal path
   if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
+  if let some () := p.wake then return ← Lung.Wake.run
   if let some id := p.retire then out := LungSpec.CliPlan.retireSay id (← Lung.Instances.retire (← Lung.Instances.home) id)
   if let some (id, why) := p.stop then
     out := LungSpec.CliPlan.stopSay id (match ← Lung.Instances.stop (← Lung.Instances.home) id why with | .ok _ => none | .error m => some m)
