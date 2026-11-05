@@ -129,11 +129,11 @@ red_check; [ "$redrc" = 0 ] || redstop
 wt=$common/lung-land-direct/wt; mkdir -p "$common/lung-land-direct"
 if [ ! -e "$wt/.git" ]; then git -C "$top" worktree prune; git -C "$top" worktree add -q --detach "$wt" "$remote/$base"; [ -d "$top/.lake" ] && cp -a --reflink=auto "$top/.lake" "$wt/.lake" || true; fi
 g() { git -C "$wt" "$@"; }
-# THE PROTECTED-SET APPROVAL RULE (scripts/protected-approvals.sh, docs/decisions/0018-protected-approvals.md): a landing whose net diff touches a protected path needs a one-time record of that exact diff on the BASE, in
+# THE PROTECTED-SET APPROVAL RULE (scripts/protected-approvals.sh, docs/decisions/0019-protected-approvals.md): a landing whose net diff touches a protected path needs a one-time record of that exact diff on the BASE, in
 # scripts/protected-approvals.txt (on by that file's presence on base). Judged on the rebased commits twice: after the rebase, and again after Tier 1 regenerated files (a protected generated path must not change after the verdict).
 pa=${PROTECTED_APPROVALS_CMD:-$here/protected-approvals.sh}
 pa_check() { local rc=0 out; out=$(cd "$wt" && bounded "$st" "protected-approvals ($1)" "$pa" "$remote/$base" HEAD 2>&1) || rc=$?; sed 's/^/land-direct: /' <<<"$out" >&2
-  [ "$rc" = 0 ] || stop 12 gate-diff "the protected-set approval rule refuses this change ($1; scripts/protected-approvals.sh exit $rc): a protected path needs a one-time approval of its exact diff already on $base (docs/decisions/0018-protected-approvals.md); not landing."; }
+  [ "$rc" = 0 ] || stop 12 gate-diff "the protected-set approval rule refuses this change ($1; scripts/protected-approvals.sh exit $rc): a protected path needs a one-time approval of its exact diff already on $base (docs/decisions/0019-protected-approvals.md); not landing."; }
 g rebase --abort >/dev/null 2>&1 || true; g reset -q --hard; g clean -fdq
 prot=$(cd "$wt" && g checkout -q --detach "$tip0" && bounded "$st" protected-set "$here/protected-set.sh" "$remote/$base" "$tip0" 2>/dev/null) && prc=0 || prc=$?
 case $prc in 0) echo "land-direct: protected set: none touched";; 1) echo "land-direct: protected set: TOUCHED ($(echo $prot)): allowed, every gate must pass";; *) echo "land-direct: protected set: could not be decided";; esac

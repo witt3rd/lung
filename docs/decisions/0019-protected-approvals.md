@@ -1,4 +1,4 @@
-# 0018 Protected-set approvals: a landing that touches a protected path needs a one-time approval of its exact diff
+# 0019 Protected-set approvals: a landing that touches a protected path needs a one-time approval of its exact diff
 
 Status: built on branch `fm/lung-protected-approvals`, NOT landed (a protected change: the lander and the gate files; main's `land`). Ported from vbm-land (branch `fm/protected-approvals`, commit fcd8170, main's ruling: land it as v0.4.0, a new gate class).
 **Replace by the vendored lander (vbm-land) after 2026-12-02.** Lung does not vendor vbm-land yet (its own `scripts/land-direct` is shared by every lane); until then this is a port, about 140 lines of bash beside `scripts/gate-diff-improving.sh`.

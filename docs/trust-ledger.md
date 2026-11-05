@@ -26,7 +26,7 @@ key (`file:`, `extern:`, `module:`, `toolchain:`, `lib:`, `tool:`, `host:`, `os:
 
 The count printed on every run, in `scripts/land`'s summary and in PR bodies: `trust ledger: N entries (... gaps)`.
 
-**Tooling to replace (not a boundary of the machine, so no entry):** the protected-set approval rule, `scripts/protected-approvals.sh` and its records `scripts/protected-approvals.txt` (decision 0018), is a port of vbm-land's; replace by the vendored lander (vbm-land) after 2026-12-02.
+**Tooling to replace (not a boundary of the machine, so no entry):** the protected-set approval rule, `scripts/protected-approvals.sh` and its records `scripts/protected-approvals.txt` (decision 0019), is a port of vbm-land's; replace by the vendored lander (vbm-land) after 2026-12-02.
 
 Entry format: **What** it is; **Enters** where it enters (files, extern declarations); **Assumes** what the machine assumes of it (the contract); **Test** the conformance test that can fail; **Owner**; **Plan**.
 

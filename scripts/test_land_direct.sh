@@ -224,7 +224,7 @@ printf 'pid=%s start=1 task=reused at=1\n' "$hl" > "$common/land.lease"; touch -
 sync ls2; echo ls2 > ls2.txt; cm ls2; m0=$(main); LAND_LOCK_WAIT_SECONDS=30 LAND_LEASE_STALE_SECONDS=600 run
 kill -0 "$hl" 2>/dev/null; alive=$?; kill "$hl" 2>/dev/null || true
 [ "$rc" = 0 ] && [ "$alive" = 0 ] && grep -q "LEASE BROKEN" "$T/out" && ran_case || fail "a lease of a reused pid killed the wrong process or did not land (exit $rc, alive=$alive): $(cat "$T/out")"
-# THE PROTECTED-SET APPROVAL RULE (scripts/protected-approvals.sh, docs/decisions/0018-protected-approvals.md; its own self-test is scripts/test_protected_approvals.sh): it is OFF while scripts/protected-approvals.txt is not on main (the landing that
+# THE PROTECTED-SET APPROVAL RULE (scripts/protected-approvals.sh, docs/decisions/0019-protected-approvals.md; its own self-test is scripts/test_protected_approvals.sh): it is OFF while scripts/protected-approvals.txt is not on main (the landing that
 # adds the file turns it on); from then on a landing that touches a protected path needs a one-time record of its exact diff already on main (exit 12, main untouched), the pair lands, and the check runs again after Tier 1 regenerated files.
 pa=${land%/land-direct}/protected-approvals.sh
 sync pa0; mkdir -p scripts; printf 'spec/\nimpl/gen.txt\n' > scripts/protected-paths.txt; printf '# approvals\n' > scripts/protected-approvals.txt; cm pa0; run; [ "$rc" = 0 ] && ran_case || fail "pa0: the landing that turns the rule on was refused (exit $rc): $(cat "$T/out")"

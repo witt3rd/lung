@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tier 1: the protected-set approval rule (scripts/protected-approvals.sh, docs/decisions/0018-protected-approvals.md) can ALLOW and can REFUSE. Four parts, each with its negative:
+# Tier 1: the protected-set approval rule (scripts/protected-approvals.sh, docs/decisions/0019-protected-approvals.md) can ALLOW and can REFUSE. Four parts, each with its negative:
 #  (1) controls: the honest sequence (the approval lands alone, then the change and the deletion of the record) passes; one path, two paths, a pattern entry, a rename, a list edit; a net-zero change (attack 28 of the
 #      list: it touches nothing, so it PASSES), an unprotected change, the rule off (no approvals file on base), a withdrawal by trailer, a stale record tidied away, an approval landing alone;
 #  (2) the refusals beyond the relabel attacks (scripts/attacks/16-pa*.sh: scripts/test_relabel_attacks.sh runs them on the real tree and under sabotage): a future-dated or stale record added, eight non-canonical keys,
