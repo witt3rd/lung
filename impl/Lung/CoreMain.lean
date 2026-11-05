@@ -19,7 +19,7 @@ def recover (path : String) : IO UInt32 := do
     | .error err => IO.eprintln s!"[recover] {err}"; return 1
   let route ← Lung.Models.resolve (← Lung.Models.thisKind)
   let setup ← setupFor lim
-  let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
+  let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
   let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none
   let t : Turn := replayHost p evs
   IO.eprintln s!"[recover] {evs.length} event(s) replayed from {path}"
@@ -44,7 +44,7 @@ def chiefDir : IO System.FilePath := do
 
 /-- The run (the default command): one prompt, to the machine, to its report. -/
 def runPrompt (prompt : String) : IO UInt32 := do
-  let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
+  let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
   let route ← Lung.Models.resolve (← Lung.Models.thisKind)
   let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
   IO.eprintln s!"[model] {route.describe}"
@@ -68,70 +68,59 @@ def runPrompt (prompt : String) : IO UInt32 := do
   | some r => IO.println s!"report from agent: {r}"; return 0
   | none => IO.eprintln "no report"; return 1
 
-/-- `lung-agent ARGS`: the grammar is the spec's (`LungSpec.Cli.parse`: which command, its defaults, which argument must be a number or an act, and the usage of a refused line);
-this performs the command it is handed. The principal's `grant` is reached only with the acts the spec parsed. -/
+/-- What a command printed and the exit code it ends with (the spec's words: `LungSpec.CliPlan`). -/
+def emit (o : LungSpec.CliPlan.Output) : IO UInt32 := do
+  o.err.forM IO.eprintln
+  o.out.forM IO.println
+  pure o.exit.toUInt32
+
+/-- `verify-journal`: check a journal's hash chain and its signature (fails closed); never run on a live run's journal. -/
+def verifyJournal (path : String) : IO UInt32 := do
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  let mut chain := Lung.genesis
+  let mut heads : Array String := #[]
+  for en in entries do
+    let (_, c) := Lung.Jnl.sealRecord chain en
+    chain := c; heads := heads.push c
+  emit (LungSpec.CliPlan.verifySay path entries.size (match ← Lung.Sign.verify path Lung.genesis heads with
+    | .unsigned => none
+    | .signed i tail => some (i, tail)))
+
+/-- `watch`: a read-only view of a journal (no lock, never written), by instance id or path. -/
+def watch (arg : String) (from_ : Nat) : IO UInt32 := do
+  let path := LungSpec.Instances.journalOf (← Lung.Instances.list (← Lung.Instances.home)).toList arg
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  emit (LungSpec.CliPlan.watchSay from_ entries.toList)
+
+/-- `lung-agent ARGS`: the grammar is the spec's (`LungSpec.Cli.parse`) and so is the plan of the command (`LungSpec.CliPlan.plan`: the one effect it asks for, and the words and
+exit code of it); this is the interpreter over the plan: it performs the effect that is set and prints what the spec worded. The principal's `grant` is reached only
+with the acts the spec parsed. -/
 def run (args : List String) : IO UInt32 := do
-  match LungSpec.Cli.parse args with
-  | .usage u => IO.eprintln u.text; return u.exit.toUInt32
-  | .recover path => recover path
-  | .models =>
-    for k in [LungSpec.Policy.Kind.chief, .steward, .crew, .validator, .solo] do
-      IO.println s!"{k.name}: {(← Lung.Models.resolve k).describe}"
-    return 0
-  | .limits =>
-    let routeL ← Lung.Models.resolve (← Lung.Models.thisKind)
-    let baseL := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"
-    let keyL := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
-    IO.println s!"model: {routeL.model} ({if routeL.copilot.isSome then "github-copilot" else baseL})"
-    IO.println (← Lung.resolveLimits baseL keyL routeL.model routeL.copilot).describe
-    return 0
-  | .verifyJournal path =>
-    -- check a journal's hash chain and its signature (fails closed); never run on a live run's journal
-    let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
-    let mut chain := Lung.genesis
-    let mut heads : Array String := #[]
-    for en in entries do
-      let (_, c) := Lung.Jnl.sealRecord chain en
-      chain := c; heads := heads.push c
-    match ← Lung.Sign.verify path Lung.genesis heads with
-    | .unsigned => IO.println s!"{path}: chain ok ({entries.size} records), UNSIGNED"; return 3
-    | .signed i tail => IO.println s!"{path}: chain ok ({entries.size} records), signature ok at record {i}{if tail > 0 then s!" ({tail} unsigned after)" else ""}"; return 0
-  | .ls => Lung.Instances.lsRows (← Lung.Instances.home)
-  | .retire id =>
-    if ← Lung.Instances.retire (← Lung.Instances.home) id then IO.println s!"retired {id}"; return 0
-    IO.eprintln s!"no instance {id}"; return 1
-  | .stop id why =>
-    match ← Lung.Instances.stop (← Lung.Instances.home) id why with
-    | .ok _ => IO.println s!"stop requested for {id}"; return 0
-    | .error m => IO.eprintln m; return 1
-  | .watch arg from_ =>
-    -- a read-only view of a journal (no lock, never written), by instance id or path
-    let path := LungSpec.Instances.journalOf (← Lung.Instances.list (← Lung.Instances.home)).toList arg
-    let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
-    for h : i in [from_:entries.size] do
-      let line := (LungSpec.Entry.toJson entries[i]).compress
-      IO.println s!"{i}\t{line.take 200}"
-    return 0
-  | .auth v =>
-    let prof := (← IO.getEnv "LUNG_PROFILE").getD "default"
-    match v with
-    | .login => Lung.CopilotNet.login prof; return 0
-    | .importPi =>
-      Lung.Copilot.importFromPi prof ((← IO.getEnv "HOME").getD "." ++ "/.pi/agent/auth.json")
-      IO.eprintln s!"imported the GitHub token from pi into profile '{prof}' (read-only on pi's store)"
-      return 0
-    | .status =>
-      match ← Lung.Copilot.load prof with
-      | none => IO.eprintln s!"no copilot login for profile '{prof}'"; return 1
-      | some l => IO.println s!"profile '{prof}': {l}"; return 0
-  -- the principal's channel (never run by an agent): answer a held decision, grant authority
-  | .resolve k answer => Lung.Chief.resolve (← chiefDir) k answer; IO.println s!"resolved decision {k}"; return 0
-  | .away true => Lung.Chief.setAway (← chiefDir) true; IO.println "away: the chief will surface only what needs you"; return 0
-  | .away false => Lung.Chief.setAway (← chiefDir) false; IO.println "back: the chief will report what happened"; return 0
-  | .grant p r as =>
-    Lung.Fleet.grant p r as
-    IO.println s!"granted {",".intercalate (as.map LungSpec.Cli.actName)} for project {p}, request {r}"; return 0
-  | .run prompt => runPrompt prompt
+  let p := LungSpec.CliPlan.plan { profile := ← IO.getEnv "LUNG_PROFILE", home := ← IO.getEnv "HOME" } (LungSpec.Cli.parse args)
+  if let some path := p.recover then return ← recover path
+  if let some prompt := p.prompt then return ← runPrompt prompt
+  let mut out := p.said
+  if let some kinds := p.models then
+    for k in kinds do IO.println (LungSpec.CliPlan.modelLine k (← Lung.Models.resolve k).describe)
+  if let some () := p.limits then
+    let route ← Lung.Models.resolve (← Lung.Models.thisKind)
+    let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
+    let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
+    out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base (← Lung.resolveLimits base key route.model route.copilot).describe
+  if let some path := p.verify then return ← verifyJournal path
+  if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
+  if let some id := p.retire then out := LungSpec.CliPlan.retireSay id (← Lung.Instances.retire (← Lung.Instances.home) id)
+  if let some (id, why) := p.stop then
+    out := LungSpec.CliPlan.stopSay id (match ← Lung.Instances.stop (← Lung.Instances.home) id why with | .ok _ => none | .error m => some m)
+  if let some (arg, from_) := p.watch then return ← watch arg from_
+  -- the principal's channel (never run by an agent): log in, answer a held decision, be away, grant authority
+  if let some prof := p.login then Lung.CopilotNet.login prof
+  if let some (prof, path) := p.importPi then Lung.Copilot.importFromPi prof path
+  if let some prof := p.authStatus then out := LungSpec.CliPlan.authStatusSay prof ((← Lung.Copilot.load prof).map toString)
+  if let some (k, answer) := p.resolve then Lung.Chief.resolve (← chiefDir) k answer
+  if let some on := p.away then Lung.Chief.setAway (← chiefDir) on
+  if let some (project, request, acts) := p.grant then Lung.Fleet.grant project request acts
+  emit out
 
 /-- Whatever road `run` leaves by, the heartbeat sidecar is told to end (a clean end has already written its final `ended` beat; a failure has not, and is dead). -/
 def main (args : List String) : IO UInt32 := do
