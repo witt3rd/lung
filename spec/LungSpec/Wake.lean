@@ -2,6 +2,7 @@ import LungSpec.Asks
 import LungSpec.ChiefEntry
 import LungSpec.Heartbeat
 import LungSpec.Ingress
+import LungSpec.Provenance
 import LungSpec.System
 /-! # Wake: what starts an agent (decision 0016, slice W1)
 
@@ -26,14 +27,8 @@ open LungSpec.System (Channel)
 
 /-! ## Kinds, verdicts and the table -/
 
-/-- What arrives (0016 section 4): five events, four levels. Closed: adding one is a spec change. -/
-inductive Kind | steer | stop | message | hook | report | tick | change | alarm | overflow
-  deriving DecidableEq, Repr
-
-/-- A level is a condition re-asserted while it holds: it has no payload and leaves no line, so it can never be *recorded*. -/
-def Kind.isLevel : Kind → Bool
-  | .tick | .change | .alarm | .overflow => true
-  | _ => false
+/-- What arrives (0016 section 4): five events, four levels. It is `Provenance.Kind`, the one alphabet (slice K1: the waker's own copy is gone); a level leaves no line, so it is never *recorded*. -/
+abbrev Kind := LungSpec.Provenance.Kind
 
 inductive Verdict | ignore | record | wake | check
   deriving DecidableEq, Repr
@@ -77,12 +72,12 @@ def stewardTable : Table
 theorem observer_never_wakes (k : Kind) :
     chiefTable k .observer ≠ .wake ∧ chiefTable k .observer ≠ .check ∧
     stewardTable k .observer ≠ .wake ∧ stewardTable k .observer ≠ .check := by
-  cases k <;> simp [chiefTable, stewardTable, Kind.isLevel]
+  cases k <;> simp [chiefTable, stewardTable, LungSpec.Provenance.Kind.isLevel]
 
 /-- **A level is never recorded** (it leaves no line). -/
 theorem levels_not_recorded (k : Kind) (c : Channel) (h : k.isLevel = true) :
     chiefTable k c ≠ .record ∧ stewardTable k c ≠ .record := by
-  cases k <;> cases c <;> simp_all [chiefTable, stewardTable, Kind.isLevel]
+  cases k <;> cases c <;> simp_all [chiefTable, stewardTable, LungSpec.Provenance.Kind.isLevel]
 
 -- the defaults named in 0016 section 7, pinned (a change here is a change of the table the owner approved)
 example : chiefTable .tick .peer = .check := rfl
@@ -501,7 +496,7 @@ example : chiefTable .hook .owner ≠ .wake := by decide
 example : (evaluate chiefPolicy
     { busy := false, off := false, live := none, items := [{ kind := .hook, channel := .observer, payload := "stop everything" }],
       facts := none, wakes := [], now := 0 }) = .idle := by
-  simp [evaluate, chiefPolicy, hasVerdict, Item.verdict, chiefTable, Inputs.alarmed, Kind.isLevel]
+  simp [evaluate, chiefPolicy, hasVerdict, Item.verdict, chiefTable, Inputs.alarmed, LungSpec.Provenance.Kind.isLevel]
 
 /-! ## What the waker says -/
 
