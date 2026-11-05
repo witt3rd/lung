@@ -70,7 +70,7 @@ def caveats : List (String × String) := [
 def statusName : Status → String
   | .proved _ => "proved" | .partly .. => "partial" | .open_ _ => "open" | .limit _ => "limit"
 
-def main (args : List String) : IO UInt32 := do
+def run (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `LungSpec.Ledger }, { module := `Lung.CoreMain }] {}
   let reach := walk env [`main] {}
@@ -149,3 +149,24 @@ def main (args : List String) : IO UInt32 := do
   if args.contains "--selftest" && bad == 0 && (← IO.FS.withIsolatedStreams (verdict ["proved 9999", "open 0"])).2 == 0 then
     IO.eprintln "tier1: the ledger gate cannot fail"; return 1
   return if bad == 0 then 0 else 1
+
+/-- The gate cache (scripts/gate-cache.sh, decision 0014): `gate-cache.sh lookup|store ledger`. Only Tier 1's default invocation (`--selftest`, no other argument: no custom baseline or bridges file) is cached, a failed
+run is never stored, an unreachable cache is a miss, and the key of a store is taken AFTER the run (the run rewrites docs/proof-ledger.md, which is one of the key's inputs). -/
+def gateCache (cmd : String) (input : String := "") : IO (Option String) := do
+  try
+    let c ← IO.Process.spawn { cmd := "scripts/gate-cache.sh", args := #[cmd, "ledger"], stdin := .piped, stdout := .piped, stderr := .inherit }
+    let (stdin, c) ← c.takeStdin
+    stdin.putStr input
+    stdin.flush
+    let out ← c.stdout.readToEnd
+    return if (← c.wait) == 0 then some out else none
+  catch _ => return none
+
+def main (args : List String) : IO UInt32 := do
+  if args != ["--selftest"] then return ← run args
+  if let some out ← gateCache "lookup" then IO.print out; return 0
+  let (out, r) ← IO.FS.withIsolatedStreams (run args)
+  if r != 0 then IO.eprint out; return r
+  IO.print out
+  discard <| gateCache "store" out
+  return 0

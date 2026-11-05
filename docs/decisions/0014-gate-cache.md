@@ -1,6 +1,6 @@
 # 0014 The gate cache: a slow gate that passed on these exact inputs is not run again (`scripts/gate-cache.sh`)
 
-Status: slice 1 landed (the closure gate and the trust-ledger check); the rest of the plan is below. Follows 0013 (Tier 1 speed). Captain's intent: Tier 1 under 60 s for a common slice.
+Status: slice 1 landed (the closure gate and the trust-ledger check); slice 2 (this section's "Slice 2": `lung-check`, the ledger gate and the footprint gate) landed; plan item 2 is below. Follows 0013 (Tier 1 speed). Captain's intent: Tier 1 under 60 s for a common slice.
 
 ## Where the time goes (LOCAL, et: i9-9900K, warm `.lake`, `LUNG_SELECT=1`, nothing selected; `PS4='+T ${EPOCHREALTIME} ${LINENO}: ' bash -x scripts/tier1.sh`)
 Full run 91 s with no test selected (so almost all of it is gates), before this change:
@@ -34,7 +34,24 @@ an ORACLE that every repo file a gate's code names (comments stripped) is among 
 ## Measured (LOCAL, et, same conditions)
 See the table in the landing commit message and `docs/decisions/0013-tier1-speed.md`'s method. Cache hit: closure gate 39.5 s -> 3.4 s (Lean startup), trust check 14.4 s -> 0.5 s.
 
+## Slice 2: `lung-check`, the ledger gate and the footprint gate
+Three more gates answer a pass on the same inputs (`scripts/gate-cache.sh` names `lung-check`, `ledger`, `fgate`; the hook is the top of the gate's own `main` or script, so `tier1.sh` is untouched):
+- **`lung-check`** (`impl/Lung/Check.lean`, no argument only; a miss runs the suites in a `--no-cache` child of itself, replays its stdout, and stores it if it passed and no suite said SKIPPED): it RUNS a binary, so the key is the **bytes of `.lake/build/bin/lung-check`** (a clean build at another path gives the same bytes: measured),
+  the files it reads (`scripts/golden/`), and its ENVIRONMENT, which is what the brief meant by "the environment joins the key first": the kernel, the CONTENT of `bwrap`, `python3`, `git`, `bash`, `sh` (resolved on the ambient PATH and on the jail's), whether a `bwrap` jail works here (the python-executor suite SKIPS without one, and a skip is never stored),
+  the libraries the binary loads, and every `LUNG_*` variable except the cache and selection knobs. `HOME` and `TMPDIR` are Tier 1's private per-run directories and are not in the key (no verdict depends on their names). A suite that learns to read a new repo file is caught by an oracle over the string literals of `impl/`.
+- **the ledger gate** (`scripts/LedgerGate.lean --selftest` only): inputs `spec/ impl/ substrate/`, its source, baseline, bridges and `docs/proof-ledger.md`, which the gate REWRITES: a store takes its key after the run, so a hit means the file already holds what the gate renders.
+- **the footprint gate** (`scripts/fgate.sh --selftest` only): keyed on the bytes of `lung-agent` (+ its link line), `lung-footprint` and the counting shim, its source, baseline, `mock-serve.sh`/`mock_llm.py`, the toolchain, and the same host key (its page-fault number is a kernel and library fact).
+  A binary the build did not change (a slice that touches no module these executables link) is a hit; one that did is a miss: the key follows the bytes, not a guess about the closure.
+No artifact (not built) = no key = a miss, and a store without a key is a no-op. A cache that cannot be written is a miss and a no-op store, tried with every home read-only and an empty cache (`bwrap --ro-bind / /`): Tier 1 passes, nothing is stored.
+
+**Measured (LOCAL, et, `LUNG_SELECT=1`, selection base HEAD, warm `.lake`, own cache directory; before = origin/main with slice 1, after = this change):**
+
+| slice | before | after | where it goes |
+|---|---:|---:|---|
+| docs only (a new doc) | 44.8 s | **20.5 s** | ledger 4.5 -> 1.7 (the Lean start), fgate 4.6 -> 0.7, `lung-check` 15.1 -> 0.4; closure 3.5 and the selector test 4.6 are what is left |
+| a `def` in a leaf spec module (`spec/LungSpec/Say.lean`) | 239.9 s | 219.0 s | `lung-check` and the footprint gate MISS (their binaries changed); item 1 only: the 43 selected tests are 132 s of it (plan item 2) |
+
 ## Plan (not done here)
-1. `lung-check` (14.7 s) and LedgerGate/fgate (8 s): the same cache, hit check at the top of their `main`/script (`lung-check` exercises the python executor and mocks: its environment must join the key first).
+1. (done: slice 2 above.)
 2. The five lander-family tests (`test_action_lander` 75 s, `test_relabel_attacks` 41, `test_deliver_pr`, `test_land`, `test_land_direct`) are selected by any Lean change only because the selector reads the DEFAULT text of the landers (0013 step 2); a checked precision fix (a traced run of the stubbed test) would take them off the Lean slice.
 3. Gate concurrency in `tier1.sh` stays the owner's gate decision (0013).
