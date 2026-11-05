@@ -110,4 +110,89 @@ theorem normalize_refuses :
     normalizeL ".".toList = none ∧ normalizeL "a/..".toList = none := by
   decide +kernel
 
+/-! ### The finish gate on the base -/
+
+/-- What is known of the finish gate (tier 1) on the base the crew would start from. -/
+inductive Base
+  | green
+  | red (check : String)
+  | unknown
+  deriving DecidableEq
+
+/-- The first non-empty line of a text. -/
+def firstLine (s : String) : String := ((s.splitOn "\n").map (·.trimAscii.toString)).find? (· ≠ "") |>.getD ""
+
+/-- **A probe's answer** (exit code, what it printed): 0 is green, 1 is red and its first line names the failing check (`tier1` when it printed none); any other answer is no answer. -/
+def Base.ofProbe (rc : Nat) (out : String) : Base :=
+  if rc = 0 then .green
+  else if rc = 1 then .red (let l := firstLine out; if l = "" then "tier1" else l)
+  else .unknown
+
+/-! ### The check -/
+
+/-- The facts the check reads: the jail's read-only set, the protected set's entries, the finish gate's state on the base. -/
+structure Facts where
+  jailRO           : List String := defaultJailReadOnly
+  protectedEntries : List String := []
+  base             : Base := .unknown
+
+/-- What the handler reads from the world for a delegation: `LUNG_JAIL_PROTECT`, `LUNG_TASK_REPO`, the primary clone's path and the text of its `scripts/protected-paths.txt` (empty
+when it cannot be read: such a file lists nothing). -/
+structure World where
+  jailEnv       : Option String
+  taskRepo      : Option String
+  repo          : String
+  protectedText : String
+
+/-- Does the crew work on another repository than this one (`LUNG_TASK_REPO` names one)? -/
+def otherRepo (taskRepo : Option String) (repo : String) : Bool :=
+  let t := (taskRepo.getD "").trimAscii.toString
+  t ≠ "" && t ≠ repo
+
+/-- **The facts from the world**: the jail's list (`LUNG_JAIL_PROTECT`, colon-separated, else `scripts/task`'s default) and the protected list's text, which apply only when the crew works
+on this repository (`scripts/task` protects nothing in another repository unless `LUNG_JAIL_PROTECT` says so); `base`: the finish gate's verdict. -/
+def World.facts (w : World) (base : Base) : Facts :=
+  { jailRO := match w.jailEnv with
+      | some v => (v.splitOn ":").filter (· ≠ "")
+      | none => if otherRepo w.taskRepo w.repo then [] else defaultJailReadOnly
+    protectedEntries := if otherRepo w.taskRepo w.repo then [] else entriesOf w.protectedText
+    base }
+
+/-! ### The probe of the finish gate on the base (the handler runs it; every decision about it is here) -/
+
+/-- The operator's probe command (`LUNG_BASE_PROBE`); an empty or unset one is none: the base is then `unknown`, which never refuses. -/
+def probeCmd (env : Option String) : Option String := env.filter (· ≠ "")
+
+/-- The probe is run by `timeout`, 900 seconds, under `bash -c`, in the primary clone. -/
+def probeArgv (cmd : String) : List String := ["900", "bash", "-c", cmd]
+
+/-- The base commit the probe stands for: what `git rev-parse HEAD` printed when it succeeded, else none (`""`: an unknown base is never cached). -/
+def headOf (rc : Nat) (out : String) : String := if rc = 0 then out.trimAscii.toString else ""
+
+/-- A verdict is kept for the commit it was read at, and only a real one (green or red) for a known commit. -/
+def toCache (head : String) (b : Base) : Option (String × Base) := if head ≠ "" ∧ b ≠ .unknown then some (head, b) else none
+
+/-- The kept verdict, if it is for this commit: the probe runs once per base. -/
+def cached (c : Option (String × Base)) (head : String) : Option Base :=
+  c.bind fun (h, b) => if head ≠ "" ∧ h = head then some b else none
+
+/-- **The probe runs once per base**: a verdict kept for a commit is found again for that commit, and for no other. -/
+theorem cached_toCache (head : String) (b : Base) (c : String × Base) (h : toCache head b = some c) : cached (some c) head = some b := by
+  unfold toCache at h
+  by_cases hc : head ≠ "" ∧ b ≠ .unknown
+  · simp [hc] at h
+    subst h; simp [cached, hc.1]
+  · simp [hc] at h
+
+theorem cached_other_commit (head h' : String) (b : Base) (hne : h' ≠ head) : cached (some (h', b)) head = none := by
+  have : ¬ h' = head := hne
+  simp [cached, this]
+
+/-- **An unknown verdict is never kept** (so a probe that did not answer is asked again, and never turns into a refusal later). -/
+theorem toCache_unknown (head : String) : toCache head .unknown = none := by simp [toCache]
+
+/-- The probe's answers. -/
+theorem ofProbe_green (out : String) : Base.ofProbe 0 out = .green := by simp [Base.ofProbe]
+theorem ofProbe_unknown (rc : Nat) (out : String) (h0 : rc ≠ 0) (h1 : rc ≠ 1) : Base.ofProbe rc out = .unknown := by simp [Base.ofProbe, h0, h1]
+
 end LungSpec.Feasibility
