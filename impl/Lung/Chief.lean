@@ -173,8 +173,8 @@ def argView (j : Json) (k : String) : LungSpec.CallGuard.ArgVal :=
   | none => .missing
 
 /-- Perform a verb's plan (`LungSpec.ChiefPlan`: the machine's reply and the effects it asks for, as fields): write back the state, save the record, queue the message, start the
-process, then say the reply. It takes no reply apart: a plan that did not work asks for nothing and is worded as a refusal. -/
-def Chief.perform (c : Chief) (name : String) (p : LungSpec.ChiefPlan.Plan) : IO String := do
+process, post the decision, write the note, then say the reply. It takes no reply apart: a plan that did not work asks for nothing and is worded as a refusal. -/
+def Chief.perform (c : Chief) (name : String) (issue : Option Nat) (p : LungSpec.ChiefPlan.Plan) : IO String := do
   if let some st := p.sync then c.sync st
   if let some i := p.save then c.save i
   let mut fresh := true
@@ -182,9 +182,20 @@ def Chief.perform (c : Chief) (name : String) (p : LungSpec.ChiefPlan.Plan) : IO
     let inbox := c.dir / "inbox" / toString n
     fresh ← Lung.Inbox.send inbox s!"{n}-{(← Lung.Inbox.count inbox) + 1}" m
   if let some q := p.start then c.sp.start q.issue q.kind q.cmd q.args.toArray c.repo q.env.toArray
+  if let some (n, k, text) := p.decision then c.ledger.decision n k text
+  if let some (k, n, text) := p.note then c.notify k n text
   match p.refusal with
-  | some r => renderRefusal c name r
+  | some r => renderRefusal c name r issue
   | none => pure (LungSpec.ChiefSay.sayOk fresh p.reply)
+
+/-- The proof that the work landed (`LungSpec.ChiefLanded`: the spec says what to ask `gh` and what its answer means); this runs `git fetch` and `gh` when it is asked to. -/
+def Chief.landed (c : Chief) (item : Option Item) : IO Bool := do
+  let gh ← if let some pr := LungSpec.ChiefPlan.ghTarget item then do
+      let _ ← IO.Process.output { cmd := "git", args := #["-C", c.repo.toString, "fetch", "--quiet"] }
+      let out ← IO.Process.output { cmd := "gh", args := #["pr", "view", pr, "--json", "state", "--jq", ".state"] }
+      pure (some ({ rc := out.exitCode, out := out.stdout } : LungSpec.ChiefLanded.GhRead))
+    else pure none
+  pure (LungSpec.ChiefLanded.landedOf (LungSpec.ChiefPlan.landedNeed item) gh)
 
 /-- A verb call. `LungSpec.ChiefCalls.parse` decides whether it is admitted (the guard over the one verb table: bad arguments, the doom loop, a missing `issue`,
 an unknown name) and what it asks; `LungSpec.Chief.verb` decides what happens (proved: the cap, an ask taken only with Intent and Done when, closed only with proof it
@@ -197,54 +208,15 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     | .error r => return r.text
     | .ok call => pure call
   let st ← c.state
-  let verbOf (w : LungSpec.ChiefCalls.World) := call.verb w
   let item := (← call.issue.mapM c.get).getD none
-  let ctx : LungSpec.ChiefPlan.Ctx := { dir := c.dir.toString, repo := c.repo.toString, project := c.project, stewardCmd := ← stewardCmd, validateCmd := ← IO.getEnv "LUNG_VALIDATE_CMD", item }
-  if let some p := LungSpec.ChiefPlan.plan st ctx call then return ← c.perform name p
+  let asks ← if LungSpec.ChiefPlan.Call.needsAsk call then c.ledger.list else pure #[]
+  let ask := (call.issue.bind fun n => asks.find? (·.issue == n)).map fun a => (a.title, a.intent, a.doneWhen)
+  let ctx : LungSpec.ChiefPlan.Ctx := { dir := c.dir.toString, repo := c.repo.toString, project := c.project, stewardCmd := ← stewardCmd, validateCmd := ← IO.getEnv "LUNG_VALIDATE_CMD", item, ask, landed := ← if LungSpec.ChiefPlan.Call.needsLanded call then c.landed item else pure false }
+  if let some p := LungSpec.ChiefPlan.plan st ctx call then return ← c.perform name call.issue p
   match call with
   | .listAsks =>
     let asks ← c.ledger.list
     return LungSpec.ChiefShow.listAsks (asks.toList.map fun a => { issue := a.issue, title := a.title, intent := a.intent, doneWhen := a.doneWhen }) (← c.items.get).toList
-  | .take n =>
-    let ask := (← c.ledger.list).find? (·.issue == n)
-    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf { ask := ask.map fun a => (a.intent, a.doneWhen), landed := false })
-    match reply, ask with
-    | .taken _, some a =>
-      let stage := ((st'.find n).map (·.task.stage)).getD .assigned
-      c.save { issue := n, title := a.title, intent := a.intent, doneWhen := a.doneWhen, stage := stage }
-      return LungSpec.ChiefSay.sayOk true reply
-    | other, _ => renderRefusal c name other (some n)
-  | .askPrincipal n q opts rec_ =>
-    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, false⟩)
-    match reply with
-    | .held _ k =>
-      c.sync st'
-      let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)
-      let text := LungSpec.ChiefSay.holdText n q opts rec_ i.pr
-      c.save { i with holdKey := k, holdText := text }
-      c.ledger.decision n k text
-      return LungSpec.ChiefSay.sayOk true reply
-    | other => renderRefusal c name other
-  | .close n =>
-    -- the proof that the work landed is `LungSpec.ChiefLanded.landedOf` (proved: a verified ask has landed only if its pull request is MERGED on GitHub, or
-    -- there is none and it was judged on main); this runs `gh` when the plan asks for it and hands over what it printed
-    let item ← c.get n
-    let plan := LungSpec.ChiefLanded.need (item.map (·.stage)) ((item.map (·.pr)).getD "") ((item.map (·.ref)).getD "")
-    let gh ← match plan, item with
-      | .prState, some i => do
-        let _ ← IO.Process.output { cmd := "git", args := #["-C", c.repo.toString, "fetch", "--quiet"] }
-        let out ← IO.Process.output { cmd := "gh", args := #["pr", "view", i.pr, "--json", "state", "--jq", ".state"] }
-        pure (some ({ rc := out.exitCode, out := out.stdout } : LungSpec.ChiefLanded.GhRead))
-      | _, _ => pure none
-    let landed := LungSpec.ChiefLanded.landedOf plan gh
-    let ⟨st', reply, _⟩ := LungSpec.Chief.verb st (verbOf ⟨none, landed⟩)
-    match reply with
-    | .closed _ =>
-      let verdict := ((← c.get n).map (·.verdict)).getD ""
-      c.sync st'
-      c.notify .review n (LungSpec.ChiefSay.closedNote verdict)
-      return LungSpec.ChiefSay.sayOk true reply
-    | other => renderRefusal c name other
   | .listItems => return LungSpec.ChiefShow.listItems (← c.items.get).toList
   | .read n =>
     let some i ← c.get n | return ← renderRefusal c name (.notInRecord n)

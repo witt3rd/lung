@@ -3,7 +3,7 @@ import LungSpec
 
 The proofs in `LungSpec.ChiefPlan` say the plan carries the machine's reply and asks for nothing when it refuses. They do not say the process a plan starts is the
 one `Chief.call` started before: its command, arguments and environment are what the steward and the validator run with. This suite builds those the way the handler
-did (`System.FilePath` joins, the unset list written out, the validator's default path) and compares them with the plan's, and runs the plan of each of the three verbs
+did (`System.FilePath` joins, the unset list written out, the validator's default path) and compares them with the plan's, and runs the plan of each of the six verbs
 over a state where it works and over states where it refuses. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.ChiefPlanCheck
 open LungSpec LungSpec.ChiefPlan LungSpec.ChiefCalls LungSpec.Records
@@ -17,8 +17,8 @@ def oldStewardEnv (dir : System.FilePath) (project n : Nat) : Array (String × O
 
 def item (stage : Stage) (report : String) : Item := { issue := 3, title := "T", intent := "I", doneWhen := "D", stage, report }
 
-def ctx (i : Option Item) (v : Option String) : Ctx :=
-  { dir := "/work/chief", repo := "/work/repo", project := 9, stewardCmd := "/bin/steward", validateCmd := v, item := i }
+def ctx (i : Option Item) (v : Option String) (ask : Option (String × String × String) := none) (landed : Bool := false) : Ctx :=
+  { dir := "/work/chief", repo := "/work/repo", project := 9, stewardCmd := "/bin/steward", validateCmd := v, item := i, ask, landed }
 
 def stateOf (i : Item) (running : List (Nat × String)) : Chief.State := Projection.chiefState 5 1 [i] running
 
@@ -65,9 +65,47 @@ def selfTest : IO UInt32 := do
     match plan st (ctx none none) (.steer 3 m) with
     | some p => if p.refusal.isNone || p.inbox.isSome then fail s!"steer {what}: not a refusal"; bad := bad + 1
     | none => fail "steer has no plan"; bad := bad + 1
+  -- take_ask: the record saved is the ledger's ask at the stage the machine gave it; refused for a missing ask, an incomplete one, one already taken, and a full record
+  let ask := some ("T", "I", "D")
+  match plan (Projection.chiefState 5 1 [] []) (ctx none none ask) (.take 3) with
+  | some p =>
+    match p.save with
+    | some s => if p.refusal.isSome || s.issue != 3 || s.title != "T" || s.intent != "I" || s.doneWhen != "D" || s.stage != .assigned || p.start.isSome || p.sync.isSome then fail "take: the record saved changed"; bad := bad + 1
+    | none => fail "take saves nothing"; bad := bad + 1
+  | none => fail "take has no plan"; bad := bad + 1
+  for (st, c, what) in [(Projection.chiefState 5 1 [] [], ctx none none, "no such ask"), (Projection.chiefState 5 1 [] [], ctx none none (some ("T", "", "D")), "no Intent"),
+                        (Projection.chiefState 5 1 [] [], ctx none none (some ("T", "I", "")), "no Done when"), (stateOf a [], ctx none none ask, "already taken"),
+                        (Projection.chiefState 0 1 [] [], ctx none none ask, "the record is full")] do
+    match plan st c (.take 3) with
+    | some p => if p.refusal.isNone || p.save.isSome then fail s!"take {what}: not a refusal"; bad := bad + 1
+    | none => fail "take has no plan"; bad := bad + 1
+  -- ask_principal: the hold is keyed by the machine, its text is the spec's, the decision posted is that text; refused with no question, no record, or a stage that cannot hold
+  match plan (stateOf v []) (ctx (some v) none) (.askPrincipal 3 "Q?" "A or B" "A") with
+  | some p =>
+    let text := ChiefSay.holdText 3 "Q?" "A or B" "A" v.pr
+    match p.save, p.decision with
+    | some s, some (3, k, t) => if p.refusal.isSome || p.sync.isNone || t != text || s.holdText != text || s.holdKey != k || k != 1 || s.stage != .held then fail "ask_principal: the hold changed"; bad := bad + 1
+    | _, _ => fail "ask_principal holds nothing"; bad := bad + 1
+  | none => fail "ask_principal has no plan"; bad := bad + 1
+  for (st, c, q, what) in [(stateOf v [], ctx (some v) none, "", "no question"), (Projection.chiefState 5 1 [] [], ctx none none, "Q", "no such ask"),
+                           (stateOf (item .assigned "") [], ctx (some (item .assigned "")) none, "Q", "an assigned ask"), (stateOf v [], ctx none none, "Q", "no record in the world")] do
+    match plan st c (.askPrincipal 3 q "o" "r") with
+    | some p => if p.refusal.isNone || p.sync.isSome || p.save.isSome || p.decision.isSome then fail s!"ask_principal {what}: not a refusal"; bad := bad + 1
+    | none => fail "ask_principal has no plan"; bad := bad + 1
+  -- close_ask: a verified ask closes only with the proof; the note is the review notice with the validator's verdict
+  let d : Item := { item .done "" with verdict := "ok: D met" }
+  match plan (stateOf d []) (ctx (some d) none none true) (.close 3) with
+  | some p => if p.refusal.isSome || p.sync.isNone || p.note != some (.review, 3, "done and verified: ok: D met") then fail "close_ask: the note changed"; bad := bad + 1
+  | none => fail "close_ask has no plan"; bad := bad + 1
+  for (st, c, what) in [(stateOf d [], ctx (some d) none, "not landed"), (stateOf v [], ctx (some v) none none true, "not verified"), (Projection.chiefState 5 1 [] [], ctx none none none true, "no such ask")] do
+    match plan st c (.close 3) with
+    | some p => if p.refusal.isNone || p.sync.isSome || p.note.isSome then fail s!"close_ask {what}: not a refusal"; bad := bad + 1
+    | none => fail "close_ask has no plan"; bad := bad + 1
+  -- what the proof of landing asks of `gh`: a verified ask with a pull request, and nothing otherwise
+  if ghTarget (some { d with pr := "https://h/p/1" }) != some "https://h/p/1" || (ghTarget (some d)).isSome || (ghTarget (some v)).isSome || (ghTarget none).isSome then fail "ghTarget changed"; bad := bad + 1
   -- the verbs the handler still performs itself have no plan
-  if (plan (stateOf v []) (ctx none none) (.take 3)).isSome || (plan (stateOf v []) (ctx none none) .listItems).isSome then fail "an unplanned verb has a plan"; bad := bad + 1
-  if bad == 0 then IO.println "chief plan: the processes and effects of start_steward, verify_ask and steer_steward are what they were: ok"
+  if (plan (stateOf v []) (ctx none none) (.read 3)).isSome || (plan (stateOf v []) (ctx none none) .listItems).isSome || (plan (stateOf v []) (ctx none none) .listAsks).isSome then fail "an unplanned verb has a plan"; bad := bad + 1
+  if bad == 0 then IO.println "chief plan: the processes and effects of start_steward, verify_ask, steer_steward, take_ask, ask_principal and close_ask are what they were: ok"
   return if bad == 0 then 0 else 1
 
 end Lung.ChiefPlanCheck
