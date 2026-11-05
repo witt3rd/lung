@@ -49,7 +49,7 @@ def poll (e : Env) : IO (List (SEvent × Option String)) := do
   let some ib := e.inbox | return []
   -- messages from outside (members that finished) arrive in the inbox like any other: one door in
   for m in ← e.pump do
-    let _ ← ib.send (pumpId (← IO.monoNanosNow) (hash m)) m
+    let _ ← ib.send (pumpId (← IO.monoNanosNow) (hash m)) (LungSpec.Provenance.memberText m)
   let items := (← ib.list).toList.map fun it => (it.id, it.text)
   let seen ← e.seen.get
   for id in LungSpec.InterpPlan.ackIds seen (items.map (·.1)) do ib.ack id        -- recorded before a crash took the acknowledgement

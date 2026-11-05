@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.Delegation
+import LungSpec.Provenance
 import LungSpec.Chief
 import LungSpec.Refusal
 import LungSpec.RoleGuard
@@ -157,7 +158,8 @@ def Chief.perform (c : Chief) (name : String) (issue : Option Nat) (p : LungSpec
   let mut fresh := true
   if let some (n, m) := p.inbox then
     let inbox := c.dir / "inbox" / toString n
-    fresh ← Lung.Inbox.send inbox s!"{n}-{(← Lung.Inbox.count inbox) + 1}" m
+    let k ← Lung.Inbox.count inbox
+    fresh ← Lung.Inbox.send inbox (LungSpec.Provenance.chiefCorr n k) (LungSpec.Provenance.chiefText n k m)
   if let some q := p.start then c.sp.start q.issue q.kind q.cmd q.args.toArray c.repo q.env.toArray
   if let some (n, k, text) := p.decision then c.ledger.decision n k text
   if let some (k, n, text) := p.note then c.notify k n text

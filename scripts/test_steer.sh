@@ -18,7 +18,14 @@ kill $srv 2>/dev/null || true
 grep -q "report from agent: second answer after the steer" "$T/outA" && grep -q "use the blue one" "$T/ja" && [ -f "$T/inbox/done/1-1.msg" ] \
   && ran_case || { echo "tier1: the inbox item did not reach the agent" >&2; cat "$T/outA" >&2; exit 1; }
 # B
-printf '#!/usr/bin/env bash\nfor i in $(seq 1 150); do f=$(ls "$LUNG_INBOX"/*.msg 2>/dev/null | sed -n 1p); [ -n "$f" ] && break; sleep 0.2; done\necho "task: worktree /tmp/none"\necho "got: $(cat "$f")"\necho "task: committed on agent/t1"\n' > "$T/crew"; chmod +x "$T/crew"   # hermetic-ok: text the stub crew prints, never opened
+cat > "$T/crew" <<'CREW'   # hermetic-ok: text the stub crew prints, never opened. The item is an ENVELOPE (decision 0016): the stub reads the payload, the text after the header's blank line.
+#!/usr/bin/env bash
+for i in $(seq 1 150); do f=$(ls "$LUNG_INBOX"/*.msg 2>/dev/null | sed -n 1p); [ -n "$f" ] && break; sleep 0.2; done
+echo "task: worktree /tmp/none"   # hermetic-ok: printed text
+echo "got: $(sed '1,/^$/d' "$f")"
+echo "task: committed on agent/t1"
+CREW
+chmod +x "$T/crew"
 serve '{"delay_ms": 800, "replies": [{"tool_calls":[{"name":"delegate","arguments":{"goal":"g","done_when":"d","delivery":"branch","autonomy":"edit"}}]},{"tool_calls":[{"name":"steer_task","arguments":{"task":1,"message":"switch to blue"}}]},{"tool_calls":[{"name":"list_tasks"}]},{"tool_calls":[{"name":"read_task","arguments":{"task":1}}]},{"tool_calls":[{"name":"steer_task","arguments":{"task":1,"message":"too late"}}]},{"tool_calls":[{"name":"stop_task","arguments":{"task":1}}]},"done"]}'
 LUNG_ROLE=steward LUNG_MAX_TASKS=2 LUNG_REPO="$PWD" LUNG_CREW_CMD="$T/crew" LUNG_FLEET_DIR="$T/fleet" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock \
   LUNG_API_KEY=x LUNG_JOURNAL="$T/jb" LUNG_CALLS_PER_HOUR=1000 timeout 90 .lake/build/bin/lung-agent "Run the task." > "$T/outB" 2>&1 || true
