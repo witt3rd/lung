@@ -96,7 +96,7 @@ def selfTest : IO UInt32 := do
         fail s!"header {h}: differs"; bad := bad + 1
   for l in [({} : Limits), { window := 1, budget := 0, maxTokens := some 0 }, { maxTokens := some 5, windowFrom := "the provider's model list", followCap := 0 }] do
     n := n + 1
-    if (oldToJson l).compress != l.toJson.compress || (Limits.ofJson l.toJson) != some l then fail s!"limits {repr l}: differs or does not read back"; bad := bad + 1
+    if (oldToJson l).compress != l.toJson.compress || (Limits.ofJson l.toJson) != some l then fail s!"limits {l.toJson.compress}: differs or does not read back"; bad := bad + 1
   for b in bodies do for cp in [false, true] do
     n := n + 1
     let (w, d) := oldDiscover cp "m" b
