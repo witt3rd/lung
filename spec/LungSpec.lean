@@ -43,6 +43,7 @@ import LungSpec.InboxIntake
 import LungSpec.Ingress
 import LungSpec.Instances
 import LungSpec.Instructions
+import LungSpec.InstructionsPlan
 import LungSpec.InterpPlan
 import LungSpec.Jail
 import LungSpec.Journal
