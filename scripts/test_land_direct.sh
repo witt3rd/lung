@@ -51,8 +51,10 @@ case "$1 $2" in
 esac
 SH
 chmod +x "$T/gh"; printf '#!/bin/sh\n:\n' > "$T/sleep"; chmod +x "$T/sleep"
-printf '#!/bin/sh\necho "$@" >> "$T/rel.calls"; echo "PASS relabel-attacks: stub"; exit "$(cat "$T/rel.rc" 2>/dev/null || echo 0)"\n' > "$T/rel"; chmod +x "$T/rel"   # the relabel-attack suite, stubbed (scripts/test_relabel_attacks.sh tests the real one)
+printf '#!/bin/sh\n[ -e "$T/bld.calls" ] || { echo "the suite ran before the scratch tree was built" >&2; exit 7; }\necho "$@" >> "$T/rel.calls"; echo "PASS relabel-attacks: stub"; exit "$(cat "$T/rel.rc" 2>/dev/null || echo 0)"\n' > "$T/rel"; chmod +x "$T/rel"   # the relabel-attack suite, stubbed (scripts/test_relabel_attacks.sh tests the real one)
 export RELABEL_CMD="$T/rel"
+printf '#!/bin/sh\necho built >> "$T/bld.calls"; exit "$(cat "$T/bld.rc" 2>/dev/null || echo 0)"\n' > "$T/bld"; chmod +x "$T/bld"   # the scratch tree's build, stubbed
+export BUILD_CMD="$T/bld"
 export RED_SLEEP="$T/sleep" RED_TIER1_WAIT=0 GH="$T/gh" TIER1_CMD="sh $T/tier1.sh" REGEN_CMD="sh $T/regen.sh" GEN_CMD="sh $T/gens.sh" PROTECTED_PATHS_FILE="$T/protected.txt" LAND_DIRECT_LOG="$T/metrics.jsonl" LAND_LOCK_WAIT_SECONDS=60
 printf "# header\n" > "$T/kf.txt"; export KNOWN_FLAKY="$T/kf.txt"
 trl() { printf 'Task-ID: t-%s\nAgent-Run: journal-%s' "$1" "$1"; }
@@ -174,10 +176,14 @@ run --nonsense; [ "$rc" = 2 ] || fail "an unknown flag was accepted"
 sync mg; echo mg > mg.txt; cm mg; git checkout -q -b side HEAD~1; echo s > s.txt; cm s; git checkout -q mg; git merge -q --no-ff side -m "feat(test): merge" 2>/dev/null; run; [ "$rc" = 2 ] && grep -q "merge commits" "$T/out" || fail "a merge commit was not refused (exit $rc): $(cat "$T/out")"
 # the gate-defining set: a commit touching none never runs the relabel-attack suite; one touching a gate source lands only when the suite passes on the proposed tree (exit 12, main untouched, otherwise)
 [ ! -e "$T/rel.calls" ] || fail "the relabel-attack suite ran for commits that touch no gate-defining file: $(cat "$T/rel.calls")"
+[ ! -e "$T/bld.calls" ] || fail "the scratch tree was built for commits that touch no gate-defining file"
 sync at1; echo '# x' >> scripts/cgate.py; cm at1; m0=$(main); echo 1 > "$T/rel.rc"; run
 [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "relabel-attack suite fails on the proposed gates" "$T/out" && grep -q "gate-defining files touched (scripts/cgate.py)" "$T/out" && [ "$(main)" = "$m0" ] && grep -qx -- "--tree . --base origin/main" "$T/rel.calls" || fail "a gate change whose attack suite fails was not stopped (exit $rc): $(cat "$T/out")"
-echo 0 > "$T/rel.rc"; run
-[ "$rc" = 0 ] && grep -q "relabel-attack suite: PASS relabel-attacks: stub" "$T/out" && [ "$(main)" != "$m0" ] || fail "a gate change whose attack suite passes did not land (exit $rc): $(cat "$T/out")"
+# a scratch tree that does not build stops the landing before the suite (exit 13), and the suite never sees a stale build
+rm -f "$T/bld.calls" "$T/rel.calls"; echo 1 > "$T/bld.rc"; run
+[ "$rc" = 13 ] && [ "$(main)" = "$m0" ] && [ ! -e "$T/rel.calls" ] && grep -q "does not build" "$T/out" || fail "a scratch tree that does not build did not stop the landing before the suite (exit $rc): $(cat "$T/out")"
+rm -f "$T/bld.rc"; echo 0 > "$T/rel.rc"; run
+[ "$rc" = 0 ] && [ -e "$T/bld.calls" ] && grep -q "relabel-attack suite: PASS relabel-attacks: stub" "$T/out" && [ "$(main)" != "$m0" ] || fail "a gate change whose attack suite passes did not land (exit $rc): $(cat "$T/out")"
 # delta selection (docs/decisions/0013-tier1-speed.md): land-direct runs Tier 1 with LUNG_SELECT=1 and the base it rebased onto BY DEFAULT; LUNG_SELECT=0 in the caller's environment turns it off (every test); Tier 2 never selects
 [ -s "$T/sel.seen" ] && ! grep -qv '^1 origin/main$' "$T/sel.seen" || fail "land-direct did not run Tier 1 with LUNG_SELECT=1 and LUNG_SELECT_BASE=origin/main by default: $(sort -u "$T/sel.seen")"
 : > "$T/sel.seen"; sync sel0; echo sel0 > sel0.txt; cm sel0; LUNG_SELECT=0 run; [ "$rc" = 0 ] && [ "$(sort -u "$T/sel.seen")" = "0 origin/main" ] || fail "LUNG_SELECT=0 did not reach Tier 1 (exit $rc): $(sort -u "$T/sel.seen")"
