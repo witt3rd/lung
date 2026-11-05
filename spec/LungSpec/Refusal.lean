@@ -1,5 +1,6 @@
 import LungSpec.Chief
 import LungSpec.Steward
+import LungSpec.Feasibility
 /-! # What a refusal says (decision 0007: the wording leaves the handler)
 
 The chief's and the steward's verbs (`LungSpec.Chief.verb`, `LungSpec.Steward.verb`) return a symbolic `Reply`; a refusal is one of
@@ -94,11 +95,13 @@ def phCrewSteer := "only a running crew member can be steered"
 def phAuthority := "the principal's explicit authority"
 def phBrief := "the brief is incomplete"
 def phCrewDone := "its crew has not finished"
+def phToDo := "What to do:"
+def phJailRO := "read-only in the crew's jail"
 
 /-- No phrase is empty (a fact that is the empty string would be mentioned by every text). -/
 theorem phrases_nonempty :
     [phTaken, phCap, phLedger, phRunning, phRestarted, phSteer, phMessage, phQuestion, phLanded, phNotIn, phNoTask, phCrewSteer,
-     phAuthority, phBrief, phCrewDone].all (fun p => decide (p ≠ "")) = true := by
+     phAuthority, phBrief, phCrewDone, phToDo, phJailRO].all (fun p => decide (p ≠ "")) = true := by
   decide
 
 /-! ## The chief -/
@@ -279,6 +282,40 @@ theorem fleet_mentions (c : FleetCtx) (r : Reply) : ∀ f ∈ fleetFacts c r, �
     simpa [fleetWording] using h'
 
 end Fleet
+
+/-! ### The first-write stop: the report of a run that was ended at its first write to a read-only path -/
+
+/-- What a crew is told, and what its report says, when its run is ended at its first write to a path the jail mounts read-only: the typed `blocked(readOnlyPath ...)` (the harness-authored
+outcome of the typed-outcome design), in plain words, and what to do. -/
+def writeStopBody (bs : List Feasibility.Blocked) : List Seg :=
+  [.lit "blocked(", .lit (Feasibility.tagOf bs), .lit "): this run wrote to a path that is ", .lit phJailRO, .lit ", so it was stopped at its first write there and no further model call was made. ",
+   .lit phToDo, .lit " give the change to a lane that can write there; name only files the crew can write; or declare the task read_only if it changes nothing."]
+
+def writeStopWording (bs : List Feasibility.Blocked) : String := render (bracket (writeStopBody bs))
+
+theorem writeStop_bracketed (bs : List Feasibility.Blocked) : ∃ body : String, writeStopWording bs = "[" ++ body ++ "]" := ⟨render (writeStopBody bs), render_bracket _⟩
+
+/-- **The report of a run's first write to a read-only path**, from the jail's read-only entries (absolute), the work tree and the STRUCTURED parts of a tool result (`Feasibility.writeBlock`: the uncaught
+exception, the outputs of a failed command): none when they name no refused write under them. -/
+def writeStop (ro : List String) (work : String) (error : Option String) (outs : List String) : Option String :=
+  match Feasibility.writeBlock ro work error outs with
+  | [] => none
+  | bs => some (writeStopWording bs)
+
+/-- **A stop only for a refused read-only write**: a report exists only when the result names such a path (`Feasibility.writeBlock` is non-empty), and it carries them. -/
+theorem writeStop_some (ro : List String) (work : String) (error : Option String) (outs : List String) (m : String) (h : writeStop ro work error outs = some m) :
+    ∃ bs, Feasibility.writeBlock ro work error outs = bs ∧ bs ≠ [] ∧ m = writeStopWording bs := by
+  unfold writeStop at h
+  cases hb : Feasibility.writeBlock ro work error outs with
+  | nil => simp [hb] at h
+  | cons x xs => simp [hb] at h; exact ⟨x :: xs, rfl, by simp, h.symm⟩
+
+/-- **The stop names every path it stopped on, in the typed tag.** -/
+theorem writeStop_mentions (bs : List Feasibility.Blocked) : ∃ a b : String, writeStopWording bs = a ++ Feasibility.tagOf bs ++ b := by
+  have hm : Seg.lit (Feasibility.tagOf bs) ∈ bracket (writeStopBody bs) := bracket_mem (by simp [writeStopBody])
+  obtain ⟨a, b, e⟩ := render_mentions hm
+  exact ⟨a, b, by simpa [writeStopWording, Seg.text] using e⟩
+
 
 /-! ## Words the handlers still wrote inline, for a call that is not a reply of a verb -/
 

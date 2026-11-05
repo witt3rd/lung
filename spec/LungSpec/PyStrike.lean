@@ -54,6 +54,12 @@ def Reply.render (r : Reply) : String :=
     (match r.error with | some e => [s!"[error]\n{e.trimAscii}"] | none => [])].flatten
   if parts.isEmpty then "(no output)" else "\n".intercalate parts
 
+/-- The output texts of a strike that can carry a failed command's `[exit N]` header: what it printed and the string it returned. -/
+def Reply.outs (r : Reply) : List String := [r.stdout, match r.value with | .str v => v | _ => ""]
+
+/-- **The first-write stop of a strike** (`LungSpec.Refusal.writeStop`): its uncaught exception and its failed commands' outputs, read as structure; none unless they name a refused write under the jail's read-only set. -/
+def Reply.writeStop (ro : List String) (work : String) (r : Reply) : Option String := LungSpec.Refusal.writeStop ro work r.error r.outs
+
 /-- A strike that did not run: not ok, nothing said but why. -/
 def failed (msg : String) : Reply := { ok := false, value := .null, stdout := "", stderr := "", error := some msg }
 
