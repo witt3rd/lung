@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.Delegation
+import LungSpec.Provenance
 import LungSpec.Steward
 import LungSpec.StewardPlan
 import LungSpec.FleetEntry
@@ -174,7 +175,9 @@ def Fleet.carry (f : Fleet) (name : String) (e : Steward.Entry) : IO String := d
   for s in p.procs do f.sp.start s.id s.kind s.cmd s.args.toArray f.repo s.env.toArray
   for id in p.kills do f.sp.kill id
   let mut fresh := true
-  if let some i := p.inbox then fresh ← Lung.Inbox.send i.path (i.corr (← Lung.Inbox.count i.path)) i.msg
+  if let some i := p.inbox then
+    let corr := i.corr (← Lung.Inbox.count i.path)
+    fresh ← Lung.Inbox.send i.path corr (LungSpec.Provenance.stewardText corr i.msg)
   f.say name p.reply fresh
 
 /-- One call from the model. `Steward.entry` answers it (`Calls.front`: JSON, the doom-loop guard, which verb, which arguments; proved total, its refusals bracketed;

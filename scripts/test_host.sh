@@ -17,10 +17,10 @@ id=$($A ls | awk '$2=="running"{print $1}')
 [ -n "$id" ] && ran_case || fail "a running agent is not listed as running"
 $A stop "$id" "enough for today" > "$T/stopout" && ran_case || fail "stop was refused for a running instance"
 wait $ag || true
-grep -q "\[stop\] stop-" "$T/out" && ran_case || fail "the agent did not read the stop request"
-grep -q '"src":"stop-' "$T/j" && ran_case || fail "the stop was not journaled with the id of the item that asked"
+grep -q "\[stop\] halt-" "$T/out" && ran_case || fail "the agent did not read the stop request"
+grep -q '"src":"halt-' "$T/j" && ran_case || fail "the stop was not journaled with the id of the item that asked"
 grep -q 'stop requested: enough for today' "$T/j" && ran_case || fail "the reason was not recorded"
-grep -q '"e":{"k":"cancel"},"k":"ev","src":"stop-' "$T/j" && ran_case || fail "the stop was not taken as a cancel"
+grep -q '"e":{"k":"cancel"},"k":"ev","src":"halt-' "$T/j" && ran_case || fail "the stop was not taken as a cancel"
 $A ls | grep "$id.*stopped" >/dev/null && ran_case || fail "a stopped instance must stay listed, as stopped"
 if $A stop "$id" "again" 2>/dev/null; then fail "stop must be refused for a stopped instance"; fi
 $A watch "$id" | grep "stop requested" >/dev/null && ran_case || fail "watch cannot read the journal"

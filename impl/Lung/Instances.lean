@@ -96,12 +96,13 @@ def retire (dir : System.FilePath) (id : String) : IO Bool := do
   if isKnown then IO.FS.writeFile (dir / retiredFile id) ""
   pure isKnown
 
-/-- Ask an instance to stop: an inbox item whose id says so, carrying the reason. Refused for an instance that is not running. -/
+/-- Ask an instance to stop: an inbox item stamped as the owner's stop (`LungSpec.Provenance.stopStamp`), carrying the reason. Refused for an instance that is not running. -/
 def stop (dir : System.FilePath) (id reason : String) (live : String → IO Bool := Jnl.writerLive) : IO (Except String Unit) := do
   match stopPlan (← list dir live).toList id with
   | .error msg => pure (.error msg)
   | .ok inbox =>
-    let _ ← (InboxPort.dirBackend inbox).send (LungSpec.stopId (← IO.monoNanosNow)) reason
+    let n ← IO.monoNanosNow
+    let _ ← (InboxPort.dirBackend inbox).send (LungSpec.Provenance.stopItemId n) (LungSpec.Provenance.stopText n reason)
     pure (.ok ())
 
 /-- The suite: registered instances are listed; running is read from the lock; a stopped one stays listed; stop reaches a running one only. -/
@@ -121,7 +122,7 @@ def conformance (live : String → IO Bool := Jnl.writerLive) (quiet := false) :
   b.acquire
   ok := (← chk "a held lock reads as running" ((← list (d / "idx") live)[0]!.2 == true)) && ok
   ok := (← chk "stop reaches a running instance" (match ← stop (d / "idx") i.id "enough" live with | .ok _ => true | .error _ => false)) && ok
-  ok := (← chk "the stop request is in the inbox" ((← (InboxPort.dirBackend i.inbox).list).any (·.id.startsWith "stop-"))) && ok
+  ok := (← chk "the stop request is in the inbox" ((← (InboxPort.dirBackend i.inbox).list).any (·.id.startsWith "halt-"))) && ok
   b.release
   ok := (← chk "after release it is stopped again, and still listed" ((← list (d / "idx") live)[0]!.2 == false)) && ok
   ok := (← chk "an unknown id is refused" (match ← stop (d / "idx") "nope" "x" live with | .error _ => true | .ok _ => false)) && ok
