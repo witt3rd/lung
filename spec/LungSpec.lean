@@ -36,6 +36,7 @@ import LungSpec.Heartbeat
 import LungSpec.Host
 import LungSpec.HostDrive
 import LungSpec.InPlace
+import LungSpec.InboxFiles
 import LungSpec.InboxIntake
 import LungSpec.Ingress
 import LungSpec.Instances
@@ -82,6 +83,7 @@ import LungSpec.Stored
 import LungSpec.Substrate
 import LungSpec.Supervisor
 import LungSpec.System
+import LungSpec.ToolPorts
 import LungSpec.Tools
 import LungSpec.Topology
 import LungSpec.Turn
