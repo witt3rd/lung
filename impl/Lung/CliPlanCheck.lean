@@ -49,6 +49,7 @@ def selfTest : IO UInt32 := do
   if (one ["limits"]).limits.isNone then fail "limits"; bad := bad + 1
   if (one ["verify-journal", "j"]).verify != some "j" then fail "verify-journal"; bad := bad + 1
   if (one ["ls"]).ls.isNone then fail "ls"; bad := bad + 1
+  if (one ["--version"]).said != { out := ["lung-agent inbox-envelope/1"] } || (one ["--version"]).asks != 0 || (one ["--version"]).prompt.isSome then fail "--version"; bad := bad + 1
   if (one ["retire", "i"]).retire != some "i" then fail "retire"; bad := bad + 1
   if (one ["stop", "i", "a", "b"]).stop != some ("i", "a b") then fail "stop"; bad := bad + 1
   if (one ["watch", "i", "3"]).watch != some ("i", 3) then fail "watch"; bad := bad + 1
