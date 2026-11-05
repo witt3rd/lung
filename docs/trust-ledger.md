@@ -327,3 +327,12 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Owner:** captain; the lung caretaker.
 - **Plan:** replace. **Proved: no** (the answer's effect is proved in `ChiefEntry`; that a file is from the principal is not). **Retired by slice D2** (resolutions become owner `steer` items through the door; the directory poll goes at T4 with the pre-check). Slice D2 of decision 0016 puts resolutions behind the door as `steer` items from the owner channel, stamped by the door's registry, and the pre-check's directory poll is deleted at zero references.
 - **Covers:** `fs:resolutions`
+
+### T31. Lung.Wake: the reader of `lung-agent wake` (decision 0016, slice W2)
+- **What:** the handler of `lung-agent wake` (`impl/Lung/Wake.lean`, one definition to read each thing): it reads the runner lock, the environment, the agent's beat and the instance index, the ledger (`Lung.Ledger`, `gh` for a charter), the chief's queue journal (read-only, its chain verified; a bad chain throws) and the resolutions directory into the spec's `Reads` and `Facts`, and prints what `LungSpec.Wake.Reads.report` returns. It starts nothing and writes nothing in W2. Every decision (gates, verdicts, the chief's wants, the refusal's wording, the exit code) is `LungSpec.Wake`; the deciding-code detector finds none in it.
+- **Enters:** `impl/Lung/Wake.lean`, called from `impl/Lung/CoreMain.lean` for the `wake` command of `LungSpec.Cli`.
+- **Assumes:** spec/LungSpec/Wake.lean (the contract: `wake_iff`, `facts_irrelevant`, `wants_new_iff_verb_takes`) and docs/decisions/0016-wake-and-work.md. Not proved: that the reads are what is on disk (the lock, the beat file, the index, the ledger's answer, the chain).
+- **Test:** scripts/test_wake_diff.sh (the differential test: the old tick's pre-check against `lung-agent wake` over a seeded corpus, the two drifts of 2026-11-05 as cases, mutants that put each drift back and must differ, the liveness gate, the held lock and the off switch).
+- **Owner:** captain; the lung caretaker.
+- **Plan:** replace. **Proved: no** (reading only; the decisions are proved). Slice D3 moves the lock, the levels and the spool into the door's reads; `scripts/chief-run`'s Python is deleted at slice T4.
+- **Covers:** `module:Lung.Wake`
