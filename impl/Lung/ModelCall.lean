@@ -1,4 +1,5 @@
 import Lung.Env
+import Lung.Instances
 import Std.Time
 /-! # The model-call handler (decision 0007): one call, answered by events
 
@@ -41,6 +42,10 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
       IO.sleep (sleepMs d j).toUInt32
       pure (sleepMs d j)
     | none => pure 0
+  -- the owner's off switch, read at every call boundary, last thing before the request is built (after any retry wait) (`LungSpec.Off.callGate`): refused typed, not sent, and the agent ends (`off_ends_turn`)
+  if let some (line, ev) := LungSpec.Off.callGate (← Lung.Instances.offActive) then
+    IO.eprintln line
+    return [ev]
   let closing := closingK e.outcomes e.lim.window req
   let msgs0 := requestMsgs e.sysText (Lung.Native.render st req.context) closing
   -- an ephemeral notice (`LungSpec.EditSteer`) is the request's tail only, never in the context; the final and a compaction request carry their own closing message instead
