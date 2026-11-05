@@ -99,5 +99,6 @@ import LungSpec.Verifier
 import LungSpec.Wake
 import LungSpec.Watchdog
 import LungSpec.WireError
+import LungSpec.WireReply
 import LungSpec.WireUsage
 import LungSpec.WorkItem
