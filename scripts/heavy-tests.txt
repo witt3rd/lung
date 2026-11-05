@@ -1,0 +1,10 @@
+# Heavy tests: SCRIPT [WEIGHT]: WEIGHT = slots held (default 1, "all" = every slot). At most 2 of them run at once (scripts/run-tests-parallel.sh, HEAVY-TEST SEMAPHORE), the 12 GB rule. One script path per line.
+# Derived, not guessed: each test run singly on et inside a scope, peak = the scope's cgroup memory.peak (MB); listed when over ~2 GB (2026-10, main 20ef453):
+#   test_relabel_attacks 10796 | test_ledger_reach 5151 | test_deliver_pr 2421 | test_gate_cache 2335 | test_sealed_reach 2238 | next: test_sealed_tests 486, all others < 200
+# (the peak includes reclaimable page cache; the lean --run tests load the full Lean environment, ~3.7 GB resident each).
+# A test that now loads the full environment (lean --run, lake env lean) or measures above ~2 GB belongs here: add it. Shrinking this list is a protected change (scripts/protected-paths.txt: it IS the cap).
+scripts/test_deliver_pr.sh
+scripts/test_gate_cache.sh
+scripts/test_ledger_reach.sh
+scripts/test_relabel_attacks.sh all   # the whole heavy cap: it runs alone among the heavy tests (and caps its own runs at 4)
+scripts/test_sealed_reach.sh

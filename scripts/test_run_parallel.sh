@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tier 1: scripts/run-tests-parallel.sh runs scripts concurrently, in separate temp dirs, and can fail: a failing script, a missing script, and a
 # script the runner silently skipped, and a script that fails and then passes on a lone re-run (FLAKY) each fail the run and name the script; the failing script's log is printed; a clean run passes.
+export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
 run=$(pwd)/scripts/run-tests-parallel.sh
@@ -64,4 +65,49 @@ grep -q 'FLAKY .*flaky.sh' "$T/out" && grep -q 'FAILED (flaky: .*flaky.sh)' "$T/
 if "$run" "$T/ok1.sh" --serial "$T/bad.sh" > "$T/out" 2>&1; then fail "a failing serial script passed"; fi
 grep -q 'FAIL .*bad.sh: exit 3' "$T/out" || fail "a failing serial script is not reported: $(cat "$T/out")"
 if "$run" --serial "$T/ok1.sh" "$T/ok1.sh" >/dev/null 2>&1; then fail "a duplicate in the serial group was accepted"; fi
-echo "run-tests-parallel: parallel, isolated, and fails on a failing, flaky, missing or silently skipped script: ok"
+# 7. HEAVY-TEST SEMAPHORE (scripts/heavy-tests.txt, HEAVY_TESTS_FILE here): at most 2 listed scripts alive at once, however many jobs; a non-heavy script is never delayed by it; the slot is released on failure; the real list is sane.
+# Each heavy script registers itself (mkdir), records how many are registered, holds for a moment, and unregisters; `lightw` is non-heavy and passes only if it ran while BOTH slots were taken (so a
+# semaphore that made it wait for a free slot would fail it, bounded), `hbad*` fail while holding a slot (the next ones must still run: no leaked lock).
+export HV="$T/hv"; mkdir -p "$HV"
+for i in 1 2 3 4 5; do mk "h$i" 'mkdir "$HV/live.'$i'"; ls "$HV" | grep -c "^live\." >> "$HV/counts"; sleep 1; rmdir "$HV/live.'$i'"'; done
+mk lightw 'for _ in $(seq 100); do [ "$(ls "$HV" | grep -c "^live\.")" = 2 ] && exit 0; sleep 0.1; done; echo "the light script never saw two heavy ones running: it was delayed" >&2; exit 4'
+printf '%s\n' "$T/h1.sh" "$T/h2.sh" "$T/h3.sh" "$T/h4.sh" "$T/h5.sh" > "$T/heavy.txt"
+HEAVY_TESTS_FILE="$T/heavy.txt" TEST_JOBS=16 "$run" "$T/h1.sh" "$T/h2.sh" "$T/h3.sh" "$T/h4.sh" "$T/h5.sh" "$T/lightw.sh" > "$T/out" 2>&1 || fail "five heavy scripts and a light one failed: $(cat "$T/out")"
+[ "$(wc -l < "$HV/counts")" = 5 ] && [ "$(sort -n "$HV/counts" | tail -1)" = 2 ] || fail "the heavy semaphore did not cap at exactly 2 alive (counts: $(tr '\n' ' ' < "$HV/counts"))"
+grep -q '6 scripts passed' "$T/out" || fail "the heavy run did not report all six: $(cat "$T/out")"
+# the same five with no list entry for them: all alive together (the negative of the above: the cap comes from the list, so the check above is not vacuous)
+: > "$HV/counts"; : > "$T/noheavy.txt"
+HEAVY_TESTS_FILE="$T/noheavy.txt" TEST_JOBS=16 "$run" "$T/h1.sh" "$T/h2.sh" "$T/h3.sh" "$T/h4.sh" "$T/h5.sh" > "$T/out" 2>&1 || fail "the unlisted five failed: $(cat "$T/out")"
+[ "$(sort -n "$HV/counts" | tail -1)" = 5 ] || fail "unlisted scripts were capped: the heavy check is vacuous (counts: $(tr '\n' ' ' < "$HV/counts"))"
+# a failing heavy script releases its slot: five failing heavy scripts (two slots) all run, are all reported FAIL, and the run ends (bounded)
+for i in 1 2 3 4 5; do mk "hbad$i" 'exit 3'; done
+printf '%s\n' "$T"/hbad[1-5].sh > "$T/heavybad.txt"
+if HEAVY_TESTS_FILE="$T/heavybad.txt" TEST_JOBS=16 timeout 120 "$run" "$T"/hbad[1-5].sh > "$T/out" 2>&1; then fail "failing heavy scripts passed"; fi
+[ "$(grep -c 'FAIL .*hbad[1-5].sh: exit 3' "$T/out")" = 5 ] || fail "a failing heavy script leaked its slot or lost its exit code: $(cat "$T/out")"
+# HEAVY_SLOTS above 2, a list naming a missing script, and a missing list are refused
+if HEAVY_SLOTS=3 "$run" "$T/ok1.sh" >/dev/null 2>&1; then fail "HEAVY_SLOTS=3 was accepted"; fi
+echo "$T/gone.sh" > "$T/stale.txt"; if HEAVY_TESTS_FILE="$T/stale.txt" "$run" "$T/ok1.sh" >/dev/null 2>&1; then fail "a heavy list naming a missing script was accepted"; fi
+if HEAVY_TESTS_FILE="$T/none.txt" "$run" "$T/ok1.sh" >/dev/null 2>&1; then fail "a missing heavy list was accepted"; fi
+# WEIGHTS: `hall` (weight all) runs alone among the heavy ones: it sees no other heavy script alive while it runs, and no heavy one starts while it runs (a registry count of 1 for it, and for every other one never above 2);
+# two weight-all scripts and light ones mix without a deadlock; a forged weight (0, 3, text) and HEAVY_SLOTS=1 with weight 2 are refused
+mk hall 'mkdir "$HV/live.all"; ls "$HV" | grep -c "^live\." >> "$HV/countall"; sleep 1; rmdir "$HV/live.all"'
+mk hall2 'mkdir "$HV/live.all2"; ls "$HV" | grep -c "^live\." >> "$HV/countall"; sleep 1; rmdir "$HV/live.all2"'
+printf '%s\n' "$T/h1.sh" "$T/h2.sh" "$T/h3.sh" "$T/hall.sh all" "$T/hall2.sh all # alone" > "$T/heavyw.txt"
+: > "$HV/counts"; : > "$HV/countall"
+HEAVY_TESTS_FILE="$T/heavyw.txt" TEST_JOBS=16 timeout 120 "$run" "$T/hall.sh" "$T/h1.sh" "$T/h2.sh" "$T/hall2.sh" "$T/h3.sh" > "$T/out" 2>&1 || fail "weighted heavy run failed: $(cat "$T/out")"
+[ "$(sort -n "$HV/countall" | uniq -c | tr -s ' ' | tr '\n' ';')" = " 2 1;" ] || fail "a weight-all script ran alongside another heavy one (counts: $(tr '\n' ' ' < "$HV/countall"))"
+[ "$(sort -n "$HV/counts" | tail -1)" -le 2 ] || fail "weighted run exceeded 2 alive heavy"
+for w in 0 3 abc -1; do echo "$T/ok1.sh $w" > "$T/forged.txt"; if HEAVY_TESTS_FILE="$T/forged.txt" "$run" "$T/ok1.sh" >/dev/null 2>&1; then fail "a forged weight '$w' was accepted"; fi; done
+echo "$T/ok1.sh 2" > "$T/forged.txt"; if HEAVY_SLOTS=1 HEAVY_TESTS_FILE="$T/forged.txt" "$run" "$T/ok1.sh" >/dev/null 2>&1; then fail "weight 2 with one slot was accepted"; fi
+# an aborted run leaks no lock: the runner is killed (SIGKILL, its own pid) while a weight-all script holds both slots; a second run with the same list starts at once (the locks live in the dead run's own directory: nothing to leak)
+mk hslow 'sleep 30'; echo "$T/hslow.sh all" > "$T/slow.txt"
+HEAVY_TESTS_FILE="$T/slow.txt" "$run" "$T/hslow.sh" > /dev/null 2>&1 & rp=$!; sleep 1; kill -9 "$rp"; wait "$rp" 2>/dev/null || true
+HEAVY_TESTS_FILE="$T/slow.txt" timeout 20 "$run" "$T/ok1.sh" > "$T/out" 2>&1 || fail "a run after an aborted one did not start: $(cat "$T/out")"
+# the real list: relabel_attacks holds the whole cap, and it caps its own parallel runs
+grep -qE '^scripts/test_relabel_attacks.sh +all\b' scripts/heavy-tests.txt || fail "test_relabel_attacks is not weight all in scripts/heavy-tests.txt"
+grep -q 'i < 4' scripts/test_relabel_attacks.sh || fail "test_relabel_attacks no longer caps its own parallel runs at 4"
+# the real list: every entry is a test script Tier 1 runs (list-tests.sh), so a rename or a typo cannot silently un-heavy a script; the four lean --run tests are in it
+real=$(sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e '/^$/d' scripts/heavy-tests.txt | awk '{print $1}'); alltests=$(scripts/list-tests.sh)
+for h in $real; do grep -qxF "$h" <<<"$alltests" || fail "scripts/heavy-tests.txt names $h, which is not a Tier 1 test script"; done
+for h in scripts/test_gate_cache.sh scripts/test_ledger_reach.sh scripts/test_relabel_attacks.sh scripts/test_sealed_reach.sh; do grep -qxF "$h" <<<"$real" || fail "$h (a full-Lean-environment test, ~3.7 GB) is not in scripts/heavy-tests.txt"; done
+echo "run-tests-parallel: parallel, isolated, and fails on a failing, flaky, missing or silently skipped script, and caps the heavy tests at 2 alive: ok"

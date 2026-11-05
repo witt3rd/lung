@@ -26,7 +26,7 @@ judge file; [ "$(cat "$T/rc")" = 1 ] || fail "a leaked file passed"
 grep -q lung-store-1 "$T/e" || fail "the leaked file was not named"
 rm -rf "$host"
 # a checkout that itself lives in /tmp (Tier 2's e2e nested Tier 1): the runner must still find its scripts, and the checkout is not a leak
-R=$(mktemp -d /tmp/lung-leak-selftest.XXXXXX); mkdir -p "$R/scripts"; cp scripts/run-tests-parallel.sh scripts/tmp-leak-check.sh "$R/scripts/"   # hermetic-ok: the checkout under test lives in /tmp
+R=$(mktemp -d /tmp/lung-leak-selftest.XXXXXX); mkdir -p "$R/scripts"; cp scripts/run-tests-parallel.sh scripts/tmp-leak-check.sh  "$R/scripts/"; : > "$R/scripts/heavy-tests.txt"   # hermetic-ok: the checkout under test lives in /tmp
 printf '#!/usr/bin/env bash\nset -e\n: > "$TMPDIR/x"\n' > "$R/scripts/test_fake.sh"
 if (cd "$R" && env -u LUNG_PRIVATE_TMP -u TMPDIR bash scripts/run-tests-parallel.sh scripts/test_fake.sh) >"$T/o" 2>"$T/e"; then :; else rm -rf "$R"; fail "a checkout under /tmp: its test script was not found or counted as a leak: $(cat "$T/e")"; fi
 rm -rf "$R"
