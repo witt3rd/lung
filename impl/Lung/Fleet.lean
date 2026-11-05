@@ -2,6 +2,7 @@ import Lean.Data.Json
 import LungSpec.Delegation
 import LungSpec.Steward
 import LungSpec.StewardPlan
+import LungSpec.FleetEntry
 import LungSpec.Refusal
 import LungSpec.RoleGuard
 import LungSpec.Records
@@ -43,13 +44,14 @@ def grant (project request : Nat) (actions : List Act) : IO Unit := do
   IO.setAccessRights dir { user := { read := true, write := true, execution := true } }
   IO.FS.writeFile (dir / s!"{project}--{request}.json") tok.toJson.compress
 
-def loadTokens : IO (List Token) := do
+/-- The texts of the authority files, in any order (`Steward.authorized_perm`); the spec reads them (`Steward.tokensOf`). A file that cannot be read holds no
+token (it reads as the empty text, which is none: fewer rights, never more). -/
+def authTexts : IO (List String) := do
   let dir ← authDir
   if !(← dir.pathExists) then return []
-  let mut out : List Token := []
-  for e in (← dir.readDir) do   -- determinism-ok: the tokens are only ever tested with `any` (`permittedB`), so their order is not observable
-    if let .ok j := Json.parse (← IO.FS.readFile e.path) then
-      if let some tok := Token.ofJson j then out := tok :: out
+  let mut out : List String := []
+  for e in (← dir.readDir) do   -- determinism-ok: `Steward.authorized_perm`, the order of the files is not observable
+    out := (← (IO.FS.readFile e.path).catchExceptions fun _ => pure "") :: out
   pure out
 
 /-! ### The ledger -/
@@ -75,14 +77,10 @@ structure Fleet where
 def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Nat) (record : String → IO Unit)
     (past : Array String) : IO Fleet := do
   IO.FS.createDirAll dir
-  -- the task table is a projection of the journal: the last record for an id wins
-  let mut recs : Array Rec := #[]
-  for l in past do
-    if let .ok j := Json.parse l then
-      if let some r := Rec.ofJson j then recs := (recs.filter (·.id != r.id)).push r
-  -- reconcile the record with the world: this process has started no crew, so a task in flight in the record is an orphan
-  let orphans := (LungSpec.Projection.fleetOrphans recs.toList).toArray
-  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs, sp := ← Members.processSpawner, startup := ← IO.mkRef orphans, record }
+  -- the task table is a projection of the journal (`Steward.tableOf`: the last record for an id wins); this process has started no crew, so a task in flight in it is an orphan
+  let recs := LungSpec.Steward.tableOf past.toList
+  let orphans := (LungSpec.Projection.fleetOrphans recs).toArray
+  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs.toArray, sp := ← Members.processSpawner, startup := ← IO.mkRef orphans, record }
 
 def Fleet.save (f : Fleet) (r : Rec) : IO Unit := do
   f.recs.modify fun a => (a.filter (·.id != r.id)).push r
@@ -163,14 +161,14 @@ def Fleet.say (f : Fleet) (verbName : String) (r : Steward.Reply) (fresh : Bool 
       crewRuns := fun id => procs.any fun (i, k) => i == id && k == "crew" }
   pure (Say.words ctx fresh r)
 
-/-- The plan of a call (`LungSpec.Steward.plan`: every decision about the world is the spec's), from what the world says: where the steward lives, its record, the
-operator's crew command. -/
-def Fleet.plan (f : Fleet) (st : Steward.State) (c : Calls.Call) (auth : Bool) : IO Steward.Plan := do
-  let ctx : Steward.PlanCtx := { repo := f.repo.toString, dir := f.dir.toString, request := f.request, depth := f.depth, crewCmd := ← IO.getEnv "LUNG_CREW_CMD" }
-  pure (Steward.plan ctx st (← f.recs.get).toList auth c)
+/-- What the plan needs from the world that the step does not know: where the steward lives, its record, the operator's crew command. -/
+def Fleet.planCtx (f : Fleet) : IO Steward.PlanCtx := do
+  pure { repo := f.repo.toString, dir := f.dir.toString, request := f.request, depth := f.depth, crewCmd := ← IO.getEnv "LUNG_CREW_CMD" }
 
-/-- The one interpreter: write what the plan saves, write back what it syncs, start what it starts, kill what it kills, send what it sends, say what it replies. -/
-def Fleet.carry (f : Fleet) (name : String) (p : Steward.Plan) : IO String := do
+/-- The one interpreter: answer with the spec's words, or write what the plan saves, write back what it syncs, start what it starts, kill what it kills, send what it
+sends, say what it replies. -/
+def Fleet.carry (f : Fleet) (name : String) (e : Steward.Entry) : IO String := do
+  let some p := e.plan? | pure (e.text?.getD "")
   if let some r := p.save then f.save r
   if let some st := p.sync then f.sync st
   for s in p.procs do f.sp.start s.id s.kind s.cmd s.args.toArray f.repo s.env.toArray
@@ -179,29 +177,16 @@ def Fleet.carry (f : Fleet) (name : String) (p : Steward.Plan) : IO String := do
   if let some i := p.inbox then fresh ← Lung.Inbox.send i.path (i.corr (← Lung.Inbox.count i.path)) i.msg
   f.say name p.reply fresh
 
-/-- One call from the model: the spec reads it (`Calls.front`: JSON, the doom-loop guard, which verb, which arguments; proved total, and its refusals
-bracketed), and the step decides (`Steward.verb`); this performs the acts and writes the words. -/
+/-- One call from the model. `Steward.entry` answers it (`Calls.front`: JSON, the doom-loop guard, which verb, which arguments; proved total, its refusals bracketed;
+then `Steward.verb` decides, proved: the cap, the complete brief, the validator who is not the author, authority to land, no verb marking a task done or retired;
+and the plan says what the world does); this reads the world and performs what comes back. The doom-loop guard's history: how often this exact call was made before
+(a verb that changes state is never refused as a repeat: `Calls.guard_spares_writers`). -/
 def Fleet.call (f : Fleet) (name args : String) : IO String := do
-  -- the doom-loop guard's history: how often this exact call was made before (a verb that changes state is never refused as a repeat: `Calls.guard_spares_writers`)
   let key := name ++ "|" ++ args
   let times := (← f.seen.get).count key
   f.seen.modify (key :: ·)
-  let st ← f.state
-  -- every decision below is `Steward.verb` (proved: the cap, the complete brief, the validator who is not the author, authority to
-  -- land, no verb marking a task done or retired)
-  match Calls.front name args times with
-  | .badArgs => return LungSpec.Refusal.badArgs
-  | .repeated => return LungSpec.Refusal.repeatRefused
-  | .needs v a => return LungSpec.Refusal.needsArg v a
-  | .needsA v a => return LungSpec.Calls.needsAText v a
-  | .unknown n => return LungSpec.Refusal.unknownVerb n
-  | .ok c =>
-  match c with
-  | .list => return Say.list (← f.recs.get).toList
-  | .read id =>
-    let some r ← f.get id | return ← f.say name (.noSuchTask id)
-    return Say.read r
-  | _ => f.carry name (← f.plan st c (permittedB (← loadTokens) f.project f.request .merge))
+  let auth := Steward.authorized (← authTexts) f.project f.request
+  f.carry name (Steward.entry (← f.planCtx) (← f.state) (← f.recs.get).toList auth (Calls.front name args times))
 
 /-! ### The tools the model sees -/
 
