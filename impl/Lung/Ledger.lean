@@ -107,6 +107,14 @@ def selfTest : IO UInt32 := do
   ok := (← chk "with writes on a note is a comment" ((← IO.FS.readFile log).contains "issue comment 5")) && ok
   on.decision 5 2 "q2"
   ok := (← chk "a decision is a comment and the awaiting-user label" ((← IO.FS.readFile log).contains "--add-label awaiting-user")) && ok
+  -- a charter of more than one page: `gh api --paginate` prints one array per page (35 sub-issues: pages of 30 and 5), and every one is listed, in order
+  let item (n : Nat) : String := "{\"number\":" ++ toString n ++ ",\"state\":\"open\",\"title\":\"T\",\"body\":\"## Intent\\n\\nDo it.\\n\\nDone when: done\"}"
+  let page (lo hi : Nat) : String := "[" ++ ",".intercalate ((List.range (hi - lo)).map fun i => item (lo + i)) ++ "]"
+  let shim2 := d / "gh2"
+  IO.FS.writeFile shim2 ("#!/usr/bin/env bash\necho '" ++ page 1 31 ++ "'\necho '" ++ page 31 36 ++ "'\n")
+  discard <| IO.Process.output { cmd := "chmod", args := #["+x", shim2.toString] }
+  let big ← (Backend.gh "o/r" 1 false shim2.toString).list
+  ok := (← chk "a charter of two pages (35 sub-issues) is listed whole, in order" (big.size == 35 && big.map (·.issue) == (Array.range 35).map (· + 1))) && ok
   if ok then IO.println "ledger conformance: file and gh backends keep the contract (open asks in order, notes, decisions, writes off by default): ok"; return 0
   else return 1
 
