@@ -4,7 +4,14 @@ Rules: top-level `on` and a non-empty `jobs`; every job has `runs-on` (or `uses`
 every step is a mapping with exactly one of `uses`/`run`; `with` only on a `uses` step; `needs` names existing jobs.
 Run with no args on the repo, or with files. `--selftest` proves each rule fires on a known-bad workflow. (actionlint, when mise provides it, is stricter; this needs only python+yaml.)"""
 import glob, sys, tempfile, os
-import yaml
+try:
+    import yaml
+except ImportError:
+    # a python that mise provides (chef) has no PyYAML, and Tier 1 runs under `mise exec`: that made every Tier 1 there fail at this lint (2026-11-05). Run again under the system python, once.
+    for alt in ("/usr/bin/python3", "/usr/local/bin/python3"):
+        if sys.executable != alt and os.path.exists(alt) and not os.environ.get("LINT_WORKFLOWS_REEXEC"):
+            os.environ["LINT_WORKFLOWS_REEXEC"] = "1"; os.execv(alt, [alt] + sys.argv)
+    sys.exit("lint-workflows: PyYAML is not importable here and no system python3 has it (distro package python-yaml, or pip install pyyaml)")
 
 def check(path):
     errs = []
