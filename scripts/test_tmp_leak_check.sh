@@ -10,4 +10,5 @@ fail() { echo "test_tmp_leak_check: $*" >&2; exit 1; }
 "$chk" begin; mkdir "$LEAK_BASE/audit_fixture1"; if "$chk" end >"$T/o" 2>"$T/e"; then fail "a leaked directory passed"; fi; grep -q audit_fixture1 "$T/e" || fail "the leak was not named"
 rm -rf "$LEAK_BASE/audit_fixture1"
 "$chk" begin; : > "$LEAK_BASE/lung-store-1"; if "$chk" end >/dev/null 2>&1; then fail "a leaked file passed"; fi
+"$chk" begin; mkdir "$LEAK_BASE/fm-remote-x"; "$chk" end >/dev/null || fail "an fm-* entry (firstmate infrastructure) failed the check"
 echo "test_tmp_leak_check: ok (a leaked directory and a leaked file each fail the check and are named; clean runs pass)"
