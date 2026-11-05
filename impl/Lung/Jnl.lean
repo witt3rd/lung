@@ -52,26 +52,21 @@ def memLog (store : IO.Ref (Array String)) (held : Option (IO.Ref Bool) := none)
   repair := pure ()
   corrupt := some fun i => store.modify fun a => a.set! i (a[i]! ++ "x")
 
-/-- A file: one `write` and `fsync` per line (the C substrate's `journalAppend`); a final fragment without a newline is torn. -/
+/-- A file: one `write` and `fsync` per line (the C substrate's `journalAppend`); a final fragment without a newline is torn (what the text holds: `LungSpec.LogFile`). -/
 def fileLog (path : String) : LogBackend where
   name := "file"
   append l := Lung.journalAppend path (l ++ "\n")
   lines := do
     if !(← System.FilePath.pathExists path) then return #[]
-    let s ← IO.FS.readFile path
-    pure (s.splitOn "\n").dropLast.toArray
+    pure (LungSpec.LogFile.completeLines (← IO.FS.readFile path)).toArray
   repair := do
     if !(← System.FilePath.pathExists path) then return
-    let s ← IO.FS.readFile path
-    let tail := ((s.splitOn "\n").getLast?).getD ""
-    if tail.utf8ByteSize > 0 then Lung.journalTruncate path (s.utf8ByteSize - tail.utf8ByteSize).toUInt64
+    if let some keep := LungSpec.LogFile.tornAt (← IO.FS.readFile path) then Lung.journalTruncate path keep.toUInt64
   tear := some do
     let h ← IO.FS.Handle.mk path .append
-    h.putStr "{\"k\":\"ev\",\"e\":{\"k\":\"ti"; h.flush
+    h.putStr LungSpec.LogFile.tearText; h.flush
   corrupt := some fun i => do
-    let s ← IO.FS.readFile path
-    let ls := (s.splitOn "\n").toArray
-    IO.FS.writeFile path ("\n".intercalate (ls.set! i (ls[i]! ++ "x")).toList)
+    IO.FS.writeFile path (LungSpec.LogFile.corrupt (← IO.FS.readFile path) i)
 
 /-- A file with a writer's lock: an exclusive `flock` on `<path>.lock`, held for as long as the journal is open (a dead process releases it), so
 two live processes can never append to one journal and break its chain. -/

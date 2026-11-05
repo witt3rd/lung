@@ -8,36 +8,32 @@ open LungSpec LungSpec.System Lean
 
 namespace Lung.Interp
 
-/-- The verifier handler: ask the port whether this finish may stand; a refusal's feedback is stored for the agent to read. -/
+/-- The verifier handler: ask the port whether this finish may stand; a refusal's feedback is stored for the agent to read. What a verdict says, stores and
+becomes as an event is `LungSpec.InterpPlan.gatePlan` and `gateDone`; this asks the questions and performs the plan. -/
 def runGate (e : Env) (reply : Payload) : IO SEvent := do
-  let some g := e.gate | return .gateDone true 0 0
-  let st ← e.store.get
-  let text := match reply with | .ref h _ => st[h]! | .failure _ => ""
+  let some g := e.gate | return LungSpec.InterpPlan.gateDone none none
+  let text := LungSpec.InterpPlan.replyText (← e.store.get) reply
   let strike (cmd : String) : IO (Bool × String) := do
-    let some sb := e.sandbox | pure (false, "[no jail to run the verify command in]")
-    let r ← sb.strike s!"sh({repr cmd}, timeout=900)"
+    let some sb := e.sandbox | pure LungSpec.InterpPlan.noJail
+    let r ← sb.strike (LungSpec.InterpPlan.gateCommand cmd)
     pure (r.ok, r.render)
   let changed : IO Bool := do
     let o ← IO.Process.output { cmd := "git", args := #["-C", g.workdir, "status", "--porcelain"] }
-    pure (!o.stdout.trimAscii.isEmpty)
-  match ← Lung.Verifier.check g text strike changed (excerpt e) with
-  | none => IO.eprintln "[gate] passed"; pure (.gateDone true 0 0)
-  | some msg =>
-    IO.eprintln s!"[gate] refused: {msg.take 100}"
-    match ← put e (← excerpt e msg) with
-    | .ref h n => pure (.gateDone false h n)
-    | .failure _ => pure (.gateDone false 0 0)
+    pure (LungSpec.InterpPlan.changedOf o.stdout)
+  let verdict ← Lung.Verifier.check g text strike changed (excerpt e)
+  let plan := LungSpec.InterpPlan.gatePlan verdict
+  IO.eprintln plan.say
+  let stored ← plan.store.mapM fun msg => do put e (← excerpt e msg)
+  pure (LungSpec.InterpPlan.gateDone verdict stored)
 
-/-- One tool call, run by its port and answered with the (excerpted) result, paired by the machine's call id. -/
+/-- One tool call, run by its port and answered with the (excerpted) result, paired by the machine's call id (`LungSpec.InterpPlan.callDone`). -/
 def runCall (e : Env) (c : ToolCall) : IO SEvent := do
   let call := (← e.calls.get)[c.id]!
-  let port := e.tools[c.tool - 1]!
+  let port := e.tools[LungSpec.InterpPlan.toolSlot c.tool]!
   let (ran, text) ← port.run call.args
   let msg ← excerpt e text
-  IO.eprintln s!"[core] {port.name} call {c.id} -> {msg.length} chars"
-  match ← put e (Lung.Native.encodeToolResult call.id msg) with
-  | .ref h n => pure (.toolDone ⟨c.id, if ran then .ok n else .failed⟩ h n)
-  | .failure _ => pure (.toolDone ⟨c.id, .failed⟩ 0 0)
+  IO.eprintln (LungSpec.InterpPlan.callLine port.name c.id msg.length)
+  pure (LungSpec.InterpPlan.callDone c ran (← put e (Lung.Native.encodeToolResult call.id msg)))
 
 /-- A batch. Python's guest is one process with shared variables, so this handler runs its calls one after another; a handler
 for a parallel-safe tool would run them concurrently, and the machine accepts the answers in any order. -/
@@ -47,28 +43,23 @@ def runBatch (e : Env) (batch : List ToolCall) : IO (List SEvent) := do
   pure out
 
 /-- The inbox, polled at every boundary: what `intake` (the proved decision) accepts becomes input events, before whatever is already
-queued, so a steer is buffered ahead of the reply being applied. Items already recorded in the journal are only acknowledged. -/
+queued, so a steer is buffered ahead of the reply being applied. Items already recorded in the journal are only acknowledged. Which items those are, what
+each is told and what it becomes is `LungSpec.InterpPlan` (`ackIds`, `admits`, `pollEvent`, `seenAfter`); this reads the inbox and performs it. -/
 def poll (e : Env) : IO (List (SEvent × Option String)) := do
   let some ib := e.inbox | return []
   -- messages from outside (members that finished) arrive in the inbox like any other: one door in
   for m in ← e.pump do
     let id := pumpId (← IO.monoNanosNow) (hash m)
     let _ ← ib.send id m
-  let items ← ib.list
+  let items := (← ib.list).toList.map fun it => (it.id, it.text)
   let seen ← e.seen.get
-  for it in items do
-    if seen.contains it.id then ib.ack it.id        -- recorded before a crash took the acknowledgement
-  -- what an item asks (a stop request, a steer) is the spec's `pollItem`: decided by the id, as `stopId` writes it
-  let fresh := intake seen (items.toList.map fun it => pollItem it.id)
+  for id in LungSpec.InterpPlan.ackIds seen (items.map (·.1)) do ib.ack id        -- recorded before a crash took the acknowledgement
   let mut out : List (SEvent × Option String) := []
-  for m in fresh do
-    let some it := items.find? (·.id == m.id) | continue
-    let text ← excerpt e (itemNote m.kind it.text)
-    IO.eprintln s!"[{itemLabel m.kind}] {it.id}: {it.text.take 100}"
-    match ← put e text with
-    | .ref h n => out := out ++ [(inboxEvent e.lim.admitCap m h n, some m.id)]
-    | .failure _ => pure ()
-  e.seen.modify (fresh.map (·.id) ++ ·)
+  for a in LungSpec.InterpPlan.admits seen items do
+    let text ← excerpt e a.note
+    IO.eprintln a.log
+    out := out ++ (LungSpec.InterpPlan.pollEvent e.lim.admitCap a (← put e text)).toList
+  e.seen.modify (LungSpec.InterpPlan.admitIds seen items ++ ·)
   pure out
 
 /-- Perform `act` when the flag says so, else answer `dflt`: the flag is the spec's decision, read here and not made. -/
@@ -104,6 +95,6 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. What a journal holds, and when it is
 refused, is `LungSpec.rebuild` (with `rebuild_of_write`); this only reads the header's text as the driver's `Limits`. -/
 def rebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Array String × List SEvent × List String) :=
-  LungSpec.rebuild (fun hj => (Json.parse hj).toOption.bind Lung.Limits.ofJson) entries
+  LungSpec.rebuild (LungSpec.InterpPlan.limitsOfHeader Lung.Limits.ofJson) entries
 
 end Lung.Interp
