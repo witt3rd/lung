@@ -57,6 +57,7 @@ import LungSpec.Persist
 import LungSpec.Policy
 import LungSpec.Projection
 import LungSpec.Provider
+import LungSpec.PyStrike
 import LungSpec.Reading
 import LungSpec.Rebuild
 import LungSpec.Records
