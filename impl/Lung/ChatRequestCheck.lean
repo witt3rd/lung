@@ -52,7 +52,7 @@ def selfTest : IO UInt32 := do
   for e in errors do
     n := n + 1
     bad := bad + (← chk s!"retry after {repr e}" ((retryBearer e).isSome == oldRetry e))
-  bad := bad + (← chk "the url" (chatUrl "https://api.x.com/v1" == "https://api.x.com/v1/chat/completions"))
+  bad := bad + (← chk "the url" (chatUrl CopilotLogin.defaultBase == CopilotLogin.defaultBase ++ "/chat/completions"))
   bad := bad + (← chk "the breaker's refusal is not retried" (!(retryBearer (WireError.breakerRefusal "calls per hour")).isSome && (retryBearer (WireError.exchangeRefusal "log in")).isSome))
   if bad == 0 then IO.println s!"chat request check: the spec builds {n} request bodies and retry decisions exactly as the handler did: ok"; return 0
   else return 1
