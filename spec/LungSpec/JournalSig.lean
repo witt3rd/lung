@@ -48,7 +48,7 @@ def Sig.ofText (text : String) : Except String Sig :=
   | .ok j => Sig.ofJson j
   | .error _ => .error "journal signature: unreadable"
 
-def Sig.keys : List String := ["index", "head", "mac"]
+noncomputable def Sig.keys : List String := ["index", "head", "mac"]
 
 /-- **What is signed is read back.** -/
 theorem sig_roundtrip (s : Sig) : Sig.ofJson s.toJson = .ok s := by
