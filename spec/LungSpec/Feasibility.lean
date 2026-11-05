@@ -283,4 +283,124 @@ theorem needsProbe_iff (f : Facts) (a : Autonomy) (files : List String) :
   unfold needsProbe
   cases hs : staticCheck f a files <;> simp
 
+/-- A `filterMap` keeps every element exactly when `f` answers `some` for each. -/
+theorem filterMap_len_iff {α β : Type} (f : α → Option β) : ∀ l : List α, (l.filterMap f).length = l.length ↔ ∀ x ∈ l, (f x).isSome = true
+  | [] => by simp
+  | x :: xs => by
+    have ih := filterMap_len_iff f xs
+    have hle := List.length_filterMap_le f xs
+    cases hx : f x <;> simp [hx, ih] <;> omega
+
+/-- Some named path is writable, or every one is blocked. -/
+theorem some_good_or_all_blocked (f : Facts) (files : List String) : (∃ p ∈ files, judge f p = none) ∨ ∀ p ∈ files, (judge f p).isSome = true := by
+  cases hfind : files.find? (fun p => (judge f p).isNone) with
+  | some p =>
+    refine Or.inl ⟨p, List.mem_of_find?_eq_some hfind, ?_⟩
+    have := List.find?_some hfind
+    simpa using this
+  | none =>
+    refine Or.inr fun p hp => ?_
+    have := List.find?_eq_none.1 hfind p hp
+    cases hj : judge f p <;> simp_all
+
+/-- What a static admission says: only the named paths that `judge` blocks are excluded, each once and in order, and (when something is named) something good is left. -/
+theorem static_admit (f : Facts) (a : Autonomy) (files : List String) (bs : List Blocked) (ha : a ≠ .readOnly) (h : staticCheck f a files = .allow bs) :
+    bs = files.filterMap (judge f) ∧ (files ≠ [] → ∃ p ∈ files, judge f p = none) := by
+  have hb : bs = files.filterMap (judge f) ∧ ¬ (!(files.filterMap (judge f)).isEmpty && (files.filterMap (judge f)).length == files.length) = true := by
+    cases a with
+    | readOnly => exact absurd rfl ha
+    | edit | editAndCommit =>
+      all_goals
+        unfold staticCheck at h
+        simp only [] at h
+        by_cases hc : (!(files.filterMap (judge f)).isEmpty && (files.filterMap (judge f)).length == files.length) = true
+        · simp [hc] at h
+        · simp only [hc, Bool.false_eq_true, ite_false, Verdict.allow.injEq] at h
+          exact ⟨h.symm, hc⟩
+  obtain ⟨h1, h2⟩ := hb
+  refine ⟨h1, fun hne => ?_⟩
+  rcases some_good_or_all_blocked f files with hg | hall
+  · exact hg
+  · exfalso
+    apply h2
+    have hl : (files.filterMap (judge f)).length = files.length := (filterMap_len_iff (judge f) files).2 hall
+    have hne' : (files.filterMap (judge f)).isEmpty = false := by
+      cases hh : files.filterMap (judge f) with
+      | nil => rw [hh] at hl; cases files with | nil => exact absurd rfl hne | cons x xs => simp at hl
+      | cons x xs => rfl
+    simp [hne', hl]
+
+/-- **What passing means.** A task that edits and is admitted has a base not known red; its excluded paths are exactly the named paths a crew cannot write (`judge`); and if it named anything, something it
+named is writable (each of the rest is either writable or excluded by name). -/
+theorem check_admit_sound (f : Facts) (a : Autonomy) (files : List String) (bs : List Blocked) (ha : a ≠ .readOnly) (h : check f a files = .allow bs) :
+    (∀ c, f.base ≠ .red c) ∧ bs = files.filterMap (judge f) ∧ (files ≠ [] → ∃ p ∈ files, judge f p = none) ∧
+    (∀ p ∈ files, judge f p = none ∨ ∃ b ∈ bs, judge f p = some b) := by
+  have hsb : staticCheck f a files = .allow bs ∧ baseCheck f a = none := by
+    unfold check at h
+    cases hh : staticCheck f a files with
+    | refuse w => simp [hh] at h
+    | allow e =>
+      simp only [hh] at h
+      cases hb : baseCheck f a with
+      | some w => simp [hb] at h
+      | none => simp [hb] at h; exact ⟨by rw [h], rfl⟩
+  obtain ⟨hs, hb⟩ := hsb
+  obtain ⟨k1, k2⟩ := static_admit f a files bs ha hs
+  refine ⟨?_, k1, k2, ?_⟩
+  · intro c hc; cases a <;> simp_all [baseCheck]
+  · intro p hp
+    cases hj : judge f p with
+    | none => exact Or.inl rfl
+    | some b => exact Or.inr ⟨b, by rw [k1]; exact List.mem_filterMap.2 ⟨p, hp, hj⟩, rfl⟩
+
+/-- **A mixed set is admitted; only its bad paths are excluded, and they are named**: when something named is writable and the base is not red, the task is assigned with exactly the blocked paths excluded. -/
+theorem check_mixed_admits (f : Facts) (a : Autonomy) (files : List String) (ha : a ≠ .readOnly) (hb : ∀ c, f.base ≠ .red c) (p : String) (hp : p ∈ files) (hg : judge f p = none) :
+    check f a files = .allow (files.filterMap (judge f)) := by
+  have hbase : baseCheck f a = none := by cases a <;> simp_all [baseCheck] <;> (cases hh : f.base <;> simp_all)
+  have hs : staticCheck f a files = .allow (files.filterMap (judge f)) := by
+    cases a with
+    | readOnly => exact absurd rfl ha
+    | edit | editAndCommit =>
+      all_goals
+        unfold staticCheck
+        simp only []
+        have hlt : (files.filterMap (judge f)).length ≠ files.length := by
+          intro hl
+          have := ((filterMap_len_iff (judge f) files).1 hl) p hp
+          simp [hg] at this
+        simp [hlt]
+  simp [check, hs, hbase]
+
+/-- **A task is refused whole only when every path it names is blocked**, and the refusal names them all. -/
+theorem check_refuses_all_blocked (f : Facts) (a : Autonomy) (files : List String) (ha : a ≠ .readOnly) (hne : files ≠ [])
+    (hall : ∀ p ∈ files, (judge f p).isSome = true) : check f a files = .refuse (.paths (files.filterMap (judge f))) := by
+  have hl : (files.filterMap (judge f)).length = files.length := (filterMap_len_iff (judge f) files).2 hall
+  have hne' : (files.filterMap (judge f)).isEmpty = false := by
+    cases hh : files.filterMap (judge f) with
+    | nil => rw [hh] at hl; cases files with | nil => exact absurd rfl hne | cons x xs => simp at hl
+    | cons x xs => rfl
+  cases a with
+  | readOnly => exact absurd rfl ha
+  | edit | editAndCommit => all_goals simp [check, staticCheck, hne', hl]
+
+/-- **A red base refuses an editing task that nothing static refuses.** -/
+theorem check_refuses_red (f : Facts) (a : Autonomy) (files : List String) (bs : List Blocked) (ha : a ≠ .readOnly) (c : String) (hb : f.base = .red c)
+    (hs : staticCheck f a files = .allow bs) : check f a files = .refuse (.baseRed c) := by
+  cases a with
+  | readOnly => exact absurd rfl ha
+  | edit | editAndCommit => all_goals simp [check, hs, baseCheck, hb]
+
+/-- **The #91 shape**: a task that names only the gate scripts is refused, naming every one of them; a task that names them among a writable file is assigned with exactly them excluded; naming nothing is admitted
+(discover mode: the first write decides); a directory is not hit for what it holds. -/
+theorem task91_shapes :
+    check {} .editAndCommit ["scripts/cgate.py", "scripts/tier1.sh"] = .refuse (.paths [⟨.readOnly, "scripts/cgate.py"⟩, ⟨.readOnly, "scripts/tier1.sh"⟩]) ∧
+    check {} .edit ["./scripts/tier1.sh"] = .refuse (.paths [⟨.readOnly, "scripts/tier1.sh"⟩]) ∧
+    check {} .edit ["docs/limits.md", "scripts/tier1.sh"] = .allow [⟨.readOnly, "scripts/tier1.sh"⟩] ∧
+    check {} .edit ["docs/limits.md"] = .allow [] ∧
+    check {} .edit [] = .allow [] ∧
+    check {} .edit ["impl", "docs"] = .allow [] ∧
+    check {} .edit ["scripts/sub"] = .refuse (.paths [⟨.readOnly, "scripts/sub"⟩]) ∧
+    check {} .readOnly ["scripts/tier1.sh"] = .allow [] := by
+  decide +kernel
+
 end LungSpec.Feasibility
