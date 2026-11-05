@@ -163,19 +163,28 @@ printf 'lung-check: 40 suites run, 0 failed\n' | gc store lung-check; [ "$(gc lo
 echo x >> "$S/$lck"; if gc lookup lung-check 2>/dev/null; then fail "a changed lung-check binary was answered from the entry of the old one"; fi; echo "fake $lck" > "$S/$lck"
 # the wiring in the real gates (the real binaries and sources, a SEEDED entry: the hit path takes well under a second): each prints the stored stdout, says so on stderr, exits 0, and runs nothing
 seed() { printf 'SEEDED %s\n' "$1" | scripts/gate-cache.sh store "$1"; }
-for g in lung-check ledger fgate; do
-  scripts/gate-cache.sh key "$g" >/dev/null 2>&1 || { echo "gate-cache: no key for $g here (artifact not built): the wiring check of $g is skipped" >&2; continue; }
+# The three gates are independent (each has its own entry, its own artifact and its own stderr file), so they are checked side by side, one background subshell each: the wall time is the
+# slowest (the ledger gate's custom-baseline run, a full 4 s run), not the sum. A failing check exits its subshell and fails the test below (every pid is waited for).
+wire() {
+  local g=$1 out
+  scripts/gate-cache.sh key "$g" >/dev/null 2>&1 || { echo "gate-cache: no key for $g here (artifact not built): the wiring check of $g is skipped" >&2; return 0; }
   seed "$g"
+  # a custom invocation is never answered from the committed one's entry (started now, with the seeded entry in place, beside the hit check)
+  if [ "$g" = ledger ]; then lake env lean --run scripts/LedgerGate.lean --baseline /dev/null > "$T/custom.out" 2>/dev/null & cpid=$!; fi
   case $g in
-    lung-check) out=$(.lake/build/bin/lung-check 2>"$T/err") || fail "the seeded lung-check hit failed";;
-    ledger) out=$(lake env lean --run scripts/LedgerGate.lean --selftest 2>"$T/err") || fail "the seeded ledger hit failed";;
-    fgate) out=$(scripts/fgate.sh --selftest 2>"$T/err") || fail "the seeded fgate hit failed";;
+    lung-check) out=$(.lake/build/bin/lung-check 2>"$T/err.$g") || fail "the seeded lung-check hit failed";;
+    ledger) out=$(lake env lean --run scripts/LedgerGate.lean --selftest 2>"$T/err.$g") || fail "the seeded ledger hit failed";;
+    fgate) out=$(scripts/fgate.sh --selftest 2>"$T/err.$g") || fail "the seeded fgate hit failed";;
   esac
-  [ "$out" = "SEEDED $g" ] && grep -q "gate-cache: hit $g" "$T/err" || fail "the real $g did not answer its seeded entry (got '$out'; $(head -c 300 "$T/err"))"
-done
-# a custom invocation is never answered from the committed one's entry
-o=$(lake env lean --run scripts/LedgerGate.lean --baseline /dev/null 2>/dev/null) || true
-case $o in SEEDED*) fail "a ledger run with a custom baseline was answered from the cache";; esac
+  [ "$out" = "SEEDED $g" ] && grep -q "gate-cache: hit $g" "$T/err.$g" || fail "the real $g did not answer its seeded entry (got '$out'; $(head -c 300 "$T/err.$g"))"
+  if [ "$g" = ledger ]; then
+    wait $cpid || true
+    case $(cat "$T/custom.out") in SEEDED*) fail "a ledger run with a custom baseline was answered from the cache";; esac
+  fi
+}
+wp=(); for g in lung-check ledger fgate; do ( wire "$g" ) & wp+=($!); done
+wrc=0; for p in "${wp[@]}"; do wait "$p" || wrc=1; done
+[ "$wrc" = 0 ] || exit 1
 # 5. the judges run the FULL set: Tier 2 and the relabel-attack suite switch the cache off
 grep -qE '^if want tier1; then LUNG_GATE_CACHE=off scripts/tier1\.sh; fi' "$root/scripts/tier2.sh" || fail "scripts/tier2.sh does not run Tier 1 with LUNG_GATE_CACHE=off"
 grep -qE '^export LUNG_GATE_CACHE=off' "$root/scripts/relabel-attacks.sh" || fail "scripts/relabel-attacks.sh does not export LUNG_GATE_CACHE=off"

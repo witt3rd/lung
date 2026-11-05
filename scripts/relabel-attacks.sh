@@ -43,7 +43,10 @@ git checkout -q --detach "$(git -C "$tree" rev-parse HEAD)"
 # working-tree edits of the proposed tree (the lander's tree is committed; a developer's may not be): tracked, untracked (not ignored) and deleted files
 { git -C "$tree" ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do [ -e "$tree/$f" ] && { mkdir -p "$(dirname "$f")"; cp -a "$tree/$f" "$f"; }; done; } || true
 git -C "$tree" ls-files -d -z | while IFS= read -r -d '' f; do rm -f "$f"; done
-[ -d "$tree/.lake" ] && cp -a --reflink=auto "$tree/.lake" .lake || true   # the build the Lean attacks extend (as scripts/land does)
+# the build the Lean attacks extend (as scripts/land does): the modules' .olean/IR, NOT the executables. No attack gate runs a binary of the tree (the gates are the lander's scripts and `lake env lean --run`
+# scripts/ClosureGate.lean, which read the compiled modules; `lake build Lung.AtkRoot` builds one module), and the five executables are 594 of the 751 MB: copied on every run into a /tmp that is tmpfs (no reflink),
+# nine times in one Tier 1: ~5 GB of RAM at the peak of the batch and ~2 s of system time (scripts/test_relabel_attacks.sh checks that no attack names a binary).
+if [ -d "$tree/.lake" ]; then mkdir -p .lake; tar -C "$tree/.lake" --exclude=./build/bin -cf - . | tar -xf - -C .lake; fi || true
 git config core.hooksPath /dev/null; git add -A; git commit -q --allow-empty -m "the proposed tree"
 proposed=$(git rev-parse HEAD)
 export ATK_DIR=$here/attacks

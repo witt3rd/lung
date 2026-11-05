@@ -25,7 +25,9 @@ run sabnl "$suite" --sabotage --no-lean              &  p3=$!
 run sabl4 "$suite" --sabotage --only 04-hidden-names &  p4=$!
 run sabl5 "$suite" --sabotage --only 05-deciding-as-handler & p5=$!
 # (3) the closure gate as it was before F2, for names in a module the baseline has never seen (the control must pass on the real tree): internal names are dropped from the count
-mk_tree "$T/old"; [ -d .lake ] && cp -a --reflink=auto .lake "$T/old/.lake" || true
+# (the suite copies the compiled modules of its tree, not the executables: no attack gate runs one; this test pins that, so a future attack that needs a binary fails HERE, not silently there)
+! grep -rq '\.lake/build/bin' "$(dirname "$suite")/attacks" || fail "an attack names a binary under .lake/build/bin: scripts/relabel-attacks.sh does not copy the executables into its scratch tree (add them there for this attack)"
+mk_tree "$T/old"; if [ -d .lake ]; then mkdir -p "$T/old/.lake"; tar -C .lake --exclude=./build/bin -cf - . | tar -xf - -C "$T/old/.lake"; fi
 sed -i 's/^  if isAuxRecursor env n then some "auxRecursor"$/  if n.isInternal \&\& (n.toString.splitOn "AtkRoot").length > 1 then some "hidden" else if isAuxRecursor env n then some "auxRecursor"/' "$T/old/scripts/ClosureGate.lean"
 grep -q 'some "hidden"' "$T/old/scripts/ClosureGate.lean" || fail "cannot build the pre-F2 closure gate (auxKind changed): update this test"
 git -C "$T/old" commit -qam "pre-F2 (scoped): an internal name is not counted"

@@ -261,6 +261,10 @@ structure Measure where
   /-- reached constants of ours carrying an `extern` attribute, read from the attribute table (not from the class): must equal the `boundary` count -/
   externReached : Nat := 0
 
+/-- `s.contains n` for a string `n` (a substring test), in time linear in `s`: `String.contains` with a string pattern costs ~3 ms per 10 KB, and the handler loop of every measurement asked it
+~40 times of tier1.sh (0.6 s of each ~2 s measurement). `splitOn` finds the same occurrences; the empty needle is contained in everything, as with `contains`. -/
+def hasSub (s n : String) : Bool := n.isEmpty || (s.splitOn n).length > 1
+
 def measureClosure (env : Environment) (args : List String) : IO Measure := do
   let arg := argOf args
   let refined ← readLines (argOf args "--refined-file" "scripts/closure-refined.txt")
@@ -280,10 +284,10 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
       let mut real := true
       let mut text := ""
       for part in suite.splitOn "+" do
-        if part.startsWith "lung-check" then real := real && tier1.contains "lung-check"
+        if part.startsWith "lung-check" then real := real && hasSub tier1 "lung-check"
         else if part.startsWith "scripts/" then
           let ex ← System.FilePath.pathExists part
-          real := real && ex && (tier1.contains ((part.splitOn "/").getLast!) || tier1Tests.contains part)
+          real := real && ex && (hasSub tier1 ((part.splitOn "/").getLast!) || tier1Tests.contains part)
           if ex then text := text ++ (← IO.FS.readFile part)
         else real := false
       let needs := match rest.head? with | some r => if r.startsWith "needs=" then (String.ofList (r.toList.drop 6)).splitOn "," else [] | none => []
@@ -510,10 +514,52 @@ def writeDebt (m : Measure) (args : List String) : IO UInt32 := do
     IO.println s!"closure gate: debt written ({ls.length} entries; was {was})"
     return 0
 
+/-- The extra measurements of the negative self-tests that do not depend on the main one (relabel A: the handler list empty; the fixture) and what they need. They are pure functions of
+`env` and of their own files, and a measurement is ~2 s: they run as TASKS, started before the main measurement and read where the self-tests use them, instead of one after another at the point
+of use (that was most of the self-tests' time). Each task captures its own output (a notice for a handler that is not exempt) and it is printed where the result is read. None is dropped. -/
+structure Pre where
+  hf : System.FilePath
+  mA : Task (Except IO.Error (String × Measure))
+  fx : List Name
+  fix : Task (Except IO.Error (String × (Bool × Measure)))
+
+def awaitM {α : Type} (t : Task (Except IO.Error (String × α))) : IO α := do
+  let (o, x) ← IO.ofExcept (← IO.wait t)
+  IO.print o
+  pure x
+
+def startPre (env : Environment) : IO Pre := do
+  -- (A) no module is a handler (the handler list empty: its mass becomes UNVERIFIED)
+  let (hh, hf) ← IO.FS.createTempFile; hh.flush; IO.FS.writeFile hf "\n"
+  let mA ← IO.asTask (IO.FS.withIsolatedStreams (measureClosure env ["--handlers-file", hf.toString]))
+  -- F2 fixture: definitions the old rule hid (any underscore name component) must be counted. Synthetic constants are added to the environment and
+  -- walked from a fixture root: a private deciding def, a `_f` lambda-lift and a `_sparseCasesOn_1` must count; `_sunfold` and `_cstage1` (closed aux set) must not.
+  let nat := mkConst `Nat
+  let two := mkApp2 (mkConst `Nat.add) (mkRawNatLit 1) (mkRawNatLit 2)
+  let fx : List Name := [(Name.mkNum `_private.Lung.Fixture 0).str "hidden", `Fixture.lam._f, `Fixture.cases._sparseCasesOn_1, `Fixture.fn._sunfold, `Fixture.fn._cstage1]
+  let mut env' := env
+  let mut fixOk := true
+  for n in fx do
+    match Environment.addDeclCore env' 0 0 (.defnDecl { name := n, levelParams := [], type := nat, value := two, hints := .abbrev, safety := .safe }) none with
+    | Except.ok e => env' := e
+    | Except.error _ => fixOk := false
+  let body := fx.foldl (fun acc n => mkApp2 (mkConst `Nat.add) acc (mkConst n)) two
+  match Environment.addDeclCore env' 0 0 (.defnDecl { name := `Fixture.root, levelParams := [], type := nat, value := body, hints := .abbrev, safety := .safe }) none with
+  | Except.ok e => env' := e
+  | Except.error _ => fixOk := false
+  let fix ← IO.asTask (do let (o, mf) ← IO.FS.withIsolatedStreams (measureClosure env' ["--entry", "Fixture.root"]); pure (o, (fixOk, mf)))
+  return { hf, mA, fx, fix }
+
 /-- The negative self-tests, on synthetic baselines built from the MEASURED handler mass (never the committed one: a stale committed baseline must
 not turn a self-test into a false "cannot fail"), all in this one process. Each prints a reason and fails the run when the gate does not behave. -/
-def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
+def selfTests (env : Environment) (pre : Pre) (m : Measure) : IO UInt32 := do
   let hm := m.mass.getD "handler" 0
+  -- (B) every handler module is declared `refined`: measured in a task while the self-tests below run (the other two were started before the main measurement, `startPre`)
+  let (rh, rf) ← IO.FS.createTempFile; rh.flush
+  IO.FS.writeFile rf ("\n".intercalate (m.handlerMods.toList.map (·.1)) ++ "\n")
+  let mBT ← IO.asTask (IO.FS.withIsolatedStreams (measureClosure env ["--refined-file", rf.toString]))
+  let hf := pre.hf
+  let fx := pre.fx
   let committed ← readLines "scripts/closure-baseline.txt"
   let (h, cb) ← IO.FS.createTempFile
   h.flush
@@ -578,13 +624,9 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
   expect := expect ++ [(r != 0 && (← IO.FS.readFile cb) == before, "the closure gate --write lowers the specified-share floor")]
   withShare [s!"specified_share {sm - 1} {em}"]; let (r, _) ← run ["--write"]
   expect := expect ++ [(r == 0 && ((← IO.FS.readFile cb).splitOn s!"specified_share {sm} {em}").length > 1, "the closure gate --write does not raise the floor on an improvement")]
-  -- a relabel cannot raise the share. Real classification: (A) no module is a handler (the handler list empty: its mass becomes UNVERIFIED), (B) every
-  -- handler module is declared `refined`; and mass level: (C) all handler mass is boundary mass. Mass must really move, and the share must not.
-  let (hh, hf) ← IO.FS.createTempFile; hh.flush; IO.FS.writeFile hf "\n"
-  let (rh, rf) ← IO.FS.createTempFile; rh.flush
-  IO.FS.writeFile rf ("\n".intercalate (m.handlerMods.toList.map (·.1)) ++ "\n")
-  let mA ← measureClosure env ["--handlers-file", hf.toString]
-  let mB ← measureClosure env ["--refined-file", rf.toString]
+  -- the relabelings (A, B: measured at the top of this function, in tasks; C is arithmetic on the measured mass)
+  let mA ← awaitM pre.mA
+  let mB ← awaitM mBT
   let mC : Measure := { m with mass := (m.mass.insert "handler" 0).insert "boundary" (m.mass.getD "boundary" 0 + hm) }
   IO.FS.removeFile hf; IO.FS.removeFile rf
   let moved := mA.mass.getD "handler" 0 == 0 && mA.mass.getD "UNVERIFIED" 0 == m.mass.getD "UNVERIFIED" 0 + hm
@@ -632,23 +674,9 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
   expect := expect ++ [(r != 0, "the conservation check cannot fail (a reached definition that is neither counted nor skipped aux)")]
   let (r, _) ← run' { m with externReached := m.externReached + 1 }
   expect := expect ++ [(r != 0, "the boundary self-check cannot fail (a reached extern that is not in the boundary count)")]
-  -- F2 fixture: definitions the old rule hid (any underscore name component) must be counted. Synthetic constants are added to the environment and
-  -- walked from a fixture root: a private deciding def, a `_f` lambda-lift and a `_sparseCasesOn_1` must count; `_sunfold` and `_cstage1` (closed aux set) must not.
-  let nat := mkConst `Nat
-  let two := mkApp2 (mkConst `Nat.add) (mkRawNatLit 1) (mkRawNatLit 2)
-  let fx : List Name := [(Name.mkNum `_private.Lung.Fixture 0).str "hidden", `Fixture.lam._f, `Fixture.cases._sparseCasesOn_1, `Fixture.fn._sunfold, `Fixture.fn._cstage1]
-  let mut env' := env
-  let mut fixOk := true
-  for n in fx do
-    match Environment.addDeclCore env' 0 0 (.defnDecl { name := n, levelParams := [], type := nat, value := two, hints := .abbrev, safety := .safe }) none with
-    | Except.ok e => env' := e
-    | Except.error _ => fixOk := false
-  let body := fx.foldl (fun acc n => mkApp2 (mkConst `Nat.add) acc (mkConst n)) two
-  match Environment.addDeclCore env' 0 0 (.defnDecl { name := `Fixture.root, levelParams := [], type := nat, value := body, hints := .abbrev, safety := .safe }) none with
-  | Except.ok e => env' := e
-  | Except.error _ => fixOk := false
-  let mf ← measureClosure env' ["--entry", "Fixture.root"]
-  expect := expect ++ [(fixOk && fx.all (·.isInternal) && mf.counts.getD "UNVERIFIED" 0 == 4 && mf.skipped.getD "compiler-aux" 0 == 2 && mf.mass.getD "UNVERIFIED" 0 > 4 * 3,
+  -- F2 fixture (built and measured at the top of this function, in a task): the fixture root is counted as the four definitions the old rule hid
+  let (fixOk', mf) ← awaitM pre.fix
+  expect := expect ++ [(fixOk' && fx.all (·.isInternal) && mf.counts.getD "UNVERIFIED" 0 == 4 && mf.skipped.getD "compiler-aux" 0 == 2 && mf.mass.getD "UNVERIFIED" 0 > 4 * 3,
     "the hidden-definition fixture is not counted: a private def, a lambda-lift and a sparseCasesOn must count (4 with the root), `_sunfold` and `_cstage1` must be the only skipped aux")]
   IO.FS.removeFile cb
   for (ok, msg) in expect do
@@ -673,11 +701,17 @@ def run (args : List String) (cached : Bool) : IO UInt32 := do
   -- `--module M` selects the binary's root module (default Lung.Main); `--baseline F` its ratchet file; `--selftest` also runs the negative self-tests
   let arg := argOf args
   let env ← importModules #[{ module := `LungSpec }, { module := `Lung }, { module := (arg "--module" "Lung.CoreMain").toName }] {}
+  let pre ← if args.contains "--selftest" then some <$> startPre env else pure none   -- the self-tests' extra measurements run beside the main one
   let m ← measureClosure env (if cached then args ++ ["--emit"] else args)   -- a cached run also emits: one measurement serves `--selftest` and the trust ledger's `--emit`
   if args.contains "--write-debt" then return ← writeDebt m args
   let r ← report m args (arg "--baseline" "scripts/closure-baseline.txt")
-  if r != 0 || !args.contains "--selftest" then return r
-  selfTests env m
+  match pre with
+  | some p =>
+    if r != 0 then
+      IO.FS.removeFile p.hf
+      return r
+    selfTests env p m
+  | none => return r
 
 def main (args : List String) : IO UInt32 := do
   let name := if args == ["--selftest"] then "closure" else if args == ["--emit"] then "closure-emit" else ""

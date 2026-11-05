@@ -1,6 +1,6 @@
 # 0014 The gate cache: a slow gate that passed on these exact inputs is not run again (`scripts/gate-cache.sh`)
 
-Status: slice 1 landed (the closure gate and the trust-ledger check); slice 2 (`lung-check`, the ledger gate and the footprint gate) landed; slice 3 (the sealed lander-family tests) landed; slice 4 (a profile of a Lean slice, the closure gate's measurement, eleven more sealed tests, the attack test split) is below; plan item 3 stays open. Follows 0013 (Tier 1 speed). Captain's intent: Tier 1 under 60 s for a common slice.
+Status: slice 1 landed (the closure gate and the trust-ledger check); slice 2 (`lung-check`, the ledger gate and the footprint gate) landed; slice 3 (the sealed lander-family tests) landed; slice 4 (a profile of a Lean slice, the closure gate's measurement, eleven more sealed tests, the attack test split) and slice 5 (the next profile: `lung-check`, the closure gate's measurements in parallel, two tests, the attack suite's scratch copy; the batch is CPU-bound) are below; plan item 3 stays open. Follows 0013 (Tier 1 speed). Captain's intent: Tier 1 under 60 s for a common slice.
 
 ## Where the time goes (LOCAL, et: i9-9900K, warm `.lake`, `LUNG_SELECT=1`, nothing selected; `PS4='+T ${EPOCHREALTIME} ${LINENO}: ' bash -x scripts/tier1.sh`)
 Full run 91 s with no test selected (so almost all of it is gates), before this change:
@@ -97,6 +97,37 @@ Where the closure gate's time went (timers around the steps of `measureClosure`,
 The wall seconds were measured at different machine loads (the other lanes never stop): the CPU seconds (`time`: user + sys of the whole run) are the comparable number, **-37%**. A run of the Lean slice at load 9-10 after the closure and sealing cuts only (before the attack split): 132 s.
 
 What a Lean slice still pays (after): `lake build` 7 s, the ledger gate 6 s, the footprint gate 7 s, the closure gate 17 s, `lung-check` 16 s (their binaries or inputs changed: misses), then the batch (`test_relabel_attacks` 32 s alone, `test_ledger_reach` 35 s and `test_gate_cache` 35 s under load: real Lean, and the key computation of the cache's own test).
+
+## Slice 5: the 94.5 s of slice 4, profiled again (LOCAL, et)
+Profile of the same probe (a theorem appended to `impl/Lung/Chief.lean`: no executable byte changes), cold gate cache (every gate a miss: the worst case a Lean slice with a real code change pays), `LUNG_SELECT=1`, warm `.lake`, `PS4` trace, load 3-5 on 8 cores (16 threads): **~82 s** wall, 29 of 53 tests, 317 CPU-seconds.
+
+| step | seconds | what it was |
+|---|---:|---|
+| `lake build` of the probe and what imports it | 5-7 | the changed module's rebuild, then its dependents; the links are 1 s each: nothing to cut |
+| ledger gate 4.3, footprint gate 4.9, trust-ledger check 3.3 | 12.5 | Lean start (imports 1.0-1.6 s, elaboration of the gate script 1.6-2.4 s) is most of each; not cuttable without moving the gate sources into a compiled module |
+| closure gate | 12.9 | start 3.4, import 1.6, then four measurements of ~2.2 s each (+ ~0.7 s of each in the handler loop) |
+| **`lung-check`** | **15.5** | **`Lung.Members` 10 s, `Lung.Py` 3.5 s, the other 52 suites 1 s together** (timers around each suite) |
+| test batch | 31 | `test_relabel_attacks` 31, `test_gate_cache` 26, `test_ledger_reach` 22 (those three alone run 97, 35 and 21 CPU-seconds), `test_heartbeat` 22 (asleep, 1.5 CPU-s), `test_select_tests` 19 |
+| the rest (lints, cgate x11 at 0.4 s, `no-crash-record end` = a 2 s `sleep`) | ~9 | |
+
+Cuts, each checked by output or by a negative control:
+- **`lung-check` 15.5 -> 9.4 s: the `Lung.Members` suite ran its conformance three times in series** (the real spawner, and two broken ones it must reject), and the broken spawner whose `kill` does nothing waits out a 4 s sleep, each run spawning 64 sleepers of 2 s. The three runs are now tasks side by side (each its own spawner), and a mutant, which only has to be REJECTED, returns at its first failed check (`ok` only ever falls: the first failure is already the verdict). The real run is unchanged check for check, the verdicts of both mutants too (`twice` is rejected at its first check, `nokill` at the prompt-kill check); 10.2 s -> 4 s.
+- **Closure gate 13.5 -> 10.4 s (the same `--selftest` stdout and `--emit` text, byte for byte; the Lean `PANIC` lines of the fixture, which were there before, come out in another place on stderr):** two of the three extra measurements of the negative self-tests (the relabeling with an empty handler list, and the fixture) are tasks started BEFORE the main measurement, the third (every handler module declared `refined`, which needs the main one's module list) starts right after it and runs while the 41 self-tests run; each task captures its own output and it is printed where the result is read. And `String.contains` with a string needle (~3 ms per 10 KB, ~40 times per measurement on `tier1.sh`, 0.6 s of each ~2 s measurement) is `hasSub`, linear in the text.
+- **`test_ledger_reach` 19.7 -> 10.9 s alone, `test_gate_cache` 18.3 -> 13.7 s alone:** their independent Lean runs (the closure gate's measure; the ledger gate on a bogus bridge, which FAILS and so writes nothing; the three seeded wiring checks and the custom-baseline run) run side by side; the runs that write `docs/proof-ledger.md` stay in order. A mutated wiring check still fails the test (checked by editing the expectation).
+- **The attack suite copies the compiled modules of its tree, not the executables** (`scripts/relabel-attacks.sh`, `scripts/test_relabel_attacks.sh`): no attack gate runs a binary (every gate is a lander script or `lake env lean --run scripts/ClosureGate.lean`, and the sealed tests of the same scripts already pass with every executable a tripwire), and 594 of the 751 MB of `.lake` are the five executables, copied nine times in one Tier 1 into a `/tmp` that is tmpfs (no reflink). The test pins the assumption: an attack that names `.lake/build/bin` fails it. Effect: **the Tier 1 batch's peak memory 15.5 -> 11.1 GB**; at the 12 GB cap the brief names the unchanged tree was OOM-killed in the parallel batch (cgroup `memory.peak`, three times), the changed tree passes. System time -2 s of 35; wall unchanged.
+
+**Measured (LOCAL, et; the same probe, cold gate cache, `LUNG_SELECT=1`, selection base = the parent of the change, load 3-5; `lake build` excluded because lake's own cache made the "before" build free):**
+
+| | before (main at 2d6e60c) | after (this change) |
+|---|---:|---:|
+| wall, gates + batch | 81.2 s | **74.0-74.5 s** (two runs; -7 s, -9%) |
+| `lung-check` | 15.5 s | 9.3-9.4 s |
+| closure gate | 12.9 s | 10.3-10.4 s |
+| the batch | 30.9 s | 31.5-32.1 s (CPU-bound, below) |
+| CPU of the whole run | 317 s | 337-349 s (+6-10%: the parallel runs spend a little more in total) |
+| peak memory of the run (cgroup `memory.peak`) | 14.1 GB | 15.5 GB before the attack-suite copy change, **11.1 GB** with it |
+
+**What stands between this and 60 s, now measured: the batch is CPU-bound, not latency-bound.** The 29 selected tests are 184 CPU-seconds alone (`test_relabel_attacks` 97, `test_gate_cache` 35, `test_ledger_reach` 21, `test_select_tests` 8, the other 25 together 24); on 8 cores / 16 threads the batch cannot finish before ~25-30 s however its scripts are arranged, so running a test's steps side by side (above) saved its own wall time alone and not the batch's. The next cuts are CPU, not overlap: `test_relabel_attacks` runs the closure gate about ten times (a control and an attack in each of the real, sabotage and pre-F2 runs; ~5 CPU-s each), `test_gate_cache` computes 150 keys (`gate-cache.sh key`, 0.05-0.1 CPU-s each, more for the two that hash the 125 MB binaries), and the three Lean-running gates each pay a 3-4 s start. Gate concurrency in `tier1.sh` stays the owner's decision (it would put 5 of the 9 gate seconds beside the batch only if the CPU allowed it: the batch is what fills the cores). Not done here: `scripts/cgate.py` (0.4 s x 11 in `tier1.sh`: a parse cache would save ~3 s; it is a gate source), the 2 s `sleep` of `no-crash-record end`, `Lung.Py`'s 3 s runaway-strike wait.
 
 ### What gate concurrency in `tier1.sh` would save (the owner's decision, 2026-11-18; not done)
 The five slow gates are independent: ledger, footprint, closure, trust ledger, `lung-check` (the trust check reads the closure gate's `--emit`: run apart it measures for itself, 8 s, in parallel with the rest). Measured with the real gate commands, cache OFF (every one a miss), one after the other and then all five at once, same machine, same minute (load average 5-7):
