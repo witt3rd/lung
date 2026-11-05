@@ -16,6 +16,16 @@ files="scripts/closure-baseline.txt scripts/cgate-baseline.txt scripts/fbip-base
 scripts/closure-refined.txt scripts/protected-paths.txt scripts/generated-paths.txt scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/cgate.py scripts/fbip.py docs/proof-ledger.md"
 for f in $files; do cp "$root/$f" "$f"; done
 echo "-- ledger" > spec/LungSpec/Ledger.lean; echo unrelated > docs/other.md
+# the approvals ON THE BASE (the owner's word): one exact rise of the handler mass, one of a target (never honoured), one of an unverified module, one of an allocation (a named-field file)
+H=$(awk '$1=="handler_mass"{print $2}' scripts/closure-baseline.txt); TG=$(awk '$1=="handler_mass_target"{print $2}' scripts/closure-baseline.txt)
+AL=$(grep -m1 '^LungSpec/Agent ' scripts/cgate-baseline.txt | sed -E 's/.* alloc=([0-9]+).*/\1/')
+cat > scripts/baseline-approvals.txt <<EOT
+# approvals (test)
+closure-baseline.txt | handler_mass | $H | $((H + 7)) | the approved rise | 2026-11-05
+closure-baseline.txt | handler_mass_target | $TG | $((TG + 1)) | a target rise: never honoured | 2026-11-05
+closure-baseline.txt | Lung.CopilotNet | 7 | 9 | an approved module rise | 2026-11-05
+cgate-baseline.txt | LungSpec/Agent alloc | $AL | $((AL + 3)) | an approved allocation rise | 2026-11-05
+EOT
 git add -A; git commit -qm base; base=$(git rev-parse HEAD)
 # mut <name> <expected: pass|fail> <needle expected in the output> <command that mutates the tree>
 mut() {
@@ -70,6 +80,30 @@ for f in scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/cgate.py scrip
   mut "gate source $f changed" fail "$f"                    eval "echo '# x' >> $f"
 done
 mut "a gate source added"      fail "scripts/AxiomGate.lean" eval 'echo x > scripts/AxiomGate.lean'
+# APPROVED RISES (scripts/baseline-approvals.txt on the base): exact, one-time, never a target, never edited by the change that uses it
+hm() { sed -i -E "s/^handler_mass ([0-9]+)/handler_mass $1/" scripts/closure-baseline.txt; }
+mut "approved: the exact rise"            pass "approved on the base"   hm $((H + 7))
+mut "approved: a module, exactly"         pass "approved on the base"   num 's/^(Lung.CopilotNet) 7/\1 9/' scripts/closure-baseline.txt
+mut "approved: a named-field rise"        pass "approved on the base"   num "0,/^(LungSpec\/Agent .*alloc=)[0-9]+/s//\1$((AL + 3))/" scripts/cgate-baseline.txt
+mut "approved: bigger than approved"      fail "not approved"           hm $((H + 8))
+mut "approved: smaller than approved"     fail "not approved"           hm $((H + 6))
+mut "approved: another metric"            fail "no approval line"       num 's/^(Lung.CopilotNet) 7/\1 10/' scripts/closure-baseline.txt
+mut "approved: another file's metric"     fail "alloc"                  num '0,/^(LungSpec\/Agent .*alloc=)[0-9]+/s//\1999/' scripts/cgate-baseline.txt
+mut "approved: a forged approval in the same change" fail "edits the approvals file" eval "hm $((H + 9)); echo \"closure-baseline.txt | handler_mass | $H | $((H + 9)) | forged | 2099-01-01\" >> scripts/baseline-approvals.txt"
+mut "approved: the real rise with the approvals file touched" fail "edits the approvals file" eval "hm $((H + 7)); echo '# x' >> scripts/baseline-approvals.txt"
+mut "approved: a target rise, though a line names it" fail "target"       num 's/^handler_mass_target ([0-9]+)/echo "handler_mass_target $((\1+1))"/e' scripts/closure-baseline.txt
+mut "approved: no line for a new key"     fail "no approval line"       eval 'echo "Lung.New 1" >> scripts/closure-baseline.txt'
+# ONE TIME: after the approved rise landed and the mass fell back, the same line does not authorize the same rise again
+hm $((H + 7)); git add -A; git commit -qm "the approved rise lands"; hm "$H"; git add -A; git commit -qm "the mass falls back"; base2=$(git rev-parse HEAD)
+hm $((H + 7)); git add -A; git commit -qm "the same rise again"
+out=$("$gate" "$base2" HEAD 2>&1) && rc=0 || rc=$?
+[ "$rc" = 1 ] && grep -qF "already used" <<<"$out" && ran_case || fail "an approval was used twice ($out)"
+git reset -q --hard "$base"
+# the approved rise lands once: judged against the base before the landing it passes, judged again against a base that has it (the baseline already at the rise) it is no change
+hm $((H + 7)); git add -A; git commit -qm "landed"; landed=$(git rev-parse HEAD); echo y >> docs/other.md; git add -A; git commit -qm "later unrelated"
+out=$("$gate" "$landed" HEAD 2>&1) && rc=0 || rc=$?
+[ "$rc" = 0 ] && ran_case || fail "a change after the landed rise was refused ($out)"
+git reset -q --hard "$base"
 # --suite-judged (what scripts/land runs): lists and gate source are judged by the relabel-attack suite and baseline-monotone, not refused outright; everything else is judged as before
 export GDI_FLAGS=--suite-judged
 mut "suite: a list changed"            pass "judged by the relabel-attack suite" eval "echo '# x' >> scripts/closure-handlers.txt"
