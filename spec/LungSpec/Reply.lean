@@ -334,7 +334,7 @@ reply's shape before); the handler reads the world, calls the provider (a bounda
 * **The calls of a reply** (`callCheck`): the tool's number, whether its arguments may run and the text to store, from the tool list's names and the tools' schema verdicts
   (`callCheck_ok_iff`); the text is stored only for a call that may run (`callCheck_text_iff`), and every other call is refused by the machine in every profile (`callCheck_refused`).
 
-What is **not** proved: that the handler calls these in the order given; the provider, the transport, the decoding of the reply (`Lung.Native.parseReply`, the vbm-json pin) and the
+What is **not** proved: that the handler calls these in the order given; the provider, the transport, the decoding of the reply (`Lung.Native.decodeReply`: the vbm-llm and vbm-json pins, `LungSpec.WireReply`) and the
 store. `Lung.ModelPlanCheck` pins every word and case against the handler code they replaced. -/
 namespace LungSpec.ModelPlan
 open LungSpec LungSpec.System LungSpec.Reply
