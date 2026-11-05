@@ -20,7 +20,7 @@ export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned:
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
 gdi=${GATE_DIFF_CMD:-$(cd "$(dirname "$0")" && pwd)/gate-diff-improving.sh}; relabel=${RELABEL_CMD:-mise exec -- $(cd "$(dirname "$0")" && pwd)/relabel-attacks.sh}
-tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
+tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; build=${BUILD_CMD:-mise exec -- lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
 here=$(cd "$(dirname "$0")" && pwd)
 dry=0; checkonly=0; group=0; args=(); for a in "$@"; do case $a in --dry-run) dry=1;; --check) checkonly=1;; --group) group=1;; -*) echo "usage: land-direct [--dry-run] [--check] [--group] [<rev>]" >&2; exit 2;; *) args+=("$a");; esac; done
 [ ${#args[@]} -le 1 ] || { echo "usage: land-direct [--dry-run] [--check] [--group] [<rev>]" >&2; exit 2; }
@@ -129,6 +129,9 @@ for attempt in 1 2 3; do
   gdt=$(cd "$wt" && "$gdi" --touched "$remote/$base" HEAD) || stop 12 gate-diff "the gate-defining set could not be determined (gate-diff-improving.sh --touched failed); not landing."
   if [ -n "$gdt" ]; then
     echo "land-direct: gate-defining files touched ($(echo $gdt)): the relabel-attack suite judges the proposed gates"
+    # the suite's gates read the compiled closure of the tree they judge: the scratch tree's .lake was copied from a worktree ONCE, so build the rebased tree first (lake is incremental: a no-op when it is fresh)
+    rc=0; (cd "$wt" && bash -c "$build") >"$common/land-direct.build.log" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || { tail -3 "$common/land-direct.build.log" >&2; stop 13 tier1 "the rebased tree does not build (exit $rc; log: $common/land-direct.build.log): the relabel-attack suite needs its build; not landing."; }
     ats=$(date +%s); (cd "$wt" && bash -c "$relabel --tree . --base $remote/$base") >"$common/land-direct.attacks.log" 2>&1 || { grep -E '^(PASSED|BROKEN|MISSING|FAIL)' "$common/land-direct.attacks.log" >&2 || tail -5 "$common/land-direct.attacks.log" >&2; stop 12 gate-diff "the relabel-attack suite fails on the proposed gates (an attack passes them; log: $common/land-direct.attacks.log); not landing."; }
     echo "land-direct: relabel-attack suite: $(tail -1 "$common/land-direct.attacks.log") [$(( $(date +%s) - ats )) s wall, paid only because a gate-defining file is touched]"
   fi
