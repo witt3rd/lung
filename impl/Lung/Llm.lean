@@ -91,25 +91,6 @@ def chat (cp : Option String) (base key body : String) (timeoutMs : UInt32) (age
   Lung.Native.normalize <$> chatRaw cp base key body timeoutMs agentInit cancel
 
 
-/-- The note is capped at an eighth of the limit (the verbatim tail takes a quarter). -/
-def noteWords (limit : Nat) : Nat := limit / 8 * 3 / 5
-
-/-- The handles of the messages a compaction is about to drop, appended to the instruction (at the tail, so the
-cached prefix is untouched): the note can cite them and the agent can `recall` them later. -/
-def handleIndex (ctx : List Block) : String :=
-  let hs := ctx.filterMap fun
-    | .user _ p => some s!"{p.handle} (user)"
-    | .assistant p => some s!"{p.handle} (assistant)"
-    | .elided _ h => some s!"{h} (elided)"
-  if hs.isEmpty then "" else
-    " The full text of your messages stays stored; cite the handles you may need in your note, and you can read one later with `TOOL recall H 0`. Handles, oldest first: " ++ ", ".intercalate (hs.take 60) ++ "."
-
-def summaryPrompt (limit : Nat) : String :=
-  s!"Keep it under {noteWords limit} words. Summarize the conversation so far for someone who will continue it without seeing it: the task, facts and results established, decisions made, and what remains. Neutral, factual, plain text, no TOOL line."
-
-def handoffPrompt (limit : Nat) : String :=
-  s!"Keep it under {noteWords limit} words. Your context is nearly full and will be replaced. Write a handoff note to your future self: the task, what you have learned or done so far (keep key facts, names, numbers and file contents you still need), and what to do next. Plain text, no TOOL line."
-
 /-- System text for native tool calling: one tool, `python`. -/
 def nativePreamble : String :=
   "PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working " ++
@@ -171,9 +152,7 @@ def selfTest : IO UInt32 := do
   let usage := "{\"usage\":{\"prompt_tokens\":120,\"prompt_tokens_details\":{\"cached_tokens\":100}}}"
   ok := (← chk "the provider's prompt and cached tokens are read" (parseCache usage == some (120, 100))) && ok
   ok := (← chk "a reply without usage reports none" (parseCache "{}" == none)) && ok
-  ok := (← chk "the compaction prompts ask for a bounded note" ((handoffPrompt 8000).contains "words" && (summaryPrompt 8000).contains "words")) && ok
-  ok := (← chk "the handle index names the dropped messages" ((handleIndex [.user 1 (.ref 5 10), .assistant (.ref 6 10)]).contains "5 (user)")) && ok
-  if ok then IO.println "model-call conformance: the request body (order, @json, no invented max_tokens, streaming, tools), usage parsing and the compaction prompts keep the contract: ok"; return 0
+  if ok then IO.println "model-call conformance: the request body (order, @json, no invented max_tokens, streaming, tools), and usage parsing keep the contract: ok"; return 0
   else return 1
 
 end Lung.Llm

@@ -25,15 +25,10 @@ Lung.Instances.envMs captain 2026-12-02 93 P instance index: decision to move in
 Lung.Instances.stop captain 2026-12-02 272 C instance index: decision to move into LungSpec
 Lung.Instructions.foundSkills captain 2026-12-02 1087 BK new with PR 94 (skill name path safety)
 Lung.Instructions.orientation captain 2026-12-02 711 PB instruction assembly: decision to move into LungSpec
-Lung.Interp.callModel captain 2026-12-16 3546 BK untrusted wire, spec parser planned
-Lung.Interp.storeCalls captain 2026-12-16 951 CPK new from the glue refactors / F2 hidden code, consolidation
 Lung.Limits.ofJson captain 2026-12-02 224 P limits: decision to move into LungSpec
 Lung.Llm.chatBody captain 2026-12-16 850 PB untrusted wire, spec parser planned
 Lung.Llm.chatRaw captain 2026-12-16 754 PBK untrusted wire, spec parser planned
-Lung.Llm.handleIndex captain 2026-12-16 295 CK untrusted wire, spec parser planned
 Lung.Llm.parseCache captain 2026-12-16 216 P untrusted wire, spec parser planned
-Lung.Models.resolve captain 2026-12-16 829 CBK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
-Lung.Models.thisKind captain 2026-12-16 324 BK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Native.finishReason captain 2026-12-16 173 P untrusted wire, spec parser planned
 Lung.Native.msgPair captain 2026-12-16 154 C new from the glue refactors / F2 hidden code, consolidation
 Lung.Native.normalize captain 2026-12-16 6932 PB untrusted wire, spec parser planned

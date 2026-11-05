@@ -169,7 +169,7 @@ def selfTest : IO UInt32 := do
       for summary in [false, true] do
         let req : LlmReq := { context := ctx, final, delayMs := 0, epoch := 0, handoff, summary }
         shapes := shapes + 1
-        let ix := Lung.Llm.handleIndex ctx
+        let ix := LungSpec.ModelPlan.handleIndex ctx
         if LungSpec.Reply.requestTail req "SUM" "HAND" ix != oldTail req "SUM" "HAND" ix then bad := bad + 1; IO.eprintln s!"[reply check] tail differs on {repr req}"
         if LungSpec.Reply.toolsOff req != (final || handoff) then bad := bad + 1; IO.eprintln s!"[reply check] toolsOff differs on {repr req}"
         for f in [none, some "stop", some "length", some "tool_calls"] do

@@ -12,40 +12,17 @@ namespace Lung.Models
 
 open LungSpec.Policy (Kind)
 
-structure Route where
-  copilot : Option String     -- the profile, when the route is GitHub Copilot
-  model   : String
-  source  : String            -- which setting decided it
+/-- Which model an agent runs and how it reaches it (`LungSpec.Policy.Route`). -/
+abbrev Route := LungSpec.Policy.Route
 
-/-- The kind of this process. -/
+/-- The kind of this process: what the two variables say is `LungSpec.Policy.kindOf`. -/
 def thisKind : IO Kind := do
-  match ← IO.getEnv "LUNG_ROLE" with
-  | some r => if r == "chief" || r == "steward" then pure (Kind.ofString r) else pure .solo
-  | none => pure (Kind.ofString ((← IO.getEnv "LUNG_AGENT_KIND").getD ""))
+  pure (LungSpec.Policy.kindOf (← IO.getEnv LungSpec.Policy.roleVar) (← IO.getEnv LungSpec.Policy.agentKindVar))
 
-/-- The house default model for a route (Copilot preferred, else OpenRouter). -/
-def houseDefault (copilot : Bool) : String :=
-  if copilot then "claude-sonnet-5.5" else "deepseek/deepseek-v4.1-flash-1017"
-
+/-- The route of a kind: the variables' values, resolved by `LungSpec.Policy.routeOf` (proved: the per-role setting wins, then the fleet's, then the house default). -/
 def resolve (kind : Kind) : IO Route := do
-  let profile := (← IO.getEnv "LUNG_PROFILE").getD "default"
-  let envProvider ← IO.getEnv "LUNG_PROVIDER"
-  let per ← IO.getEnv s!"LUNG_MODEL_{kind.envSuffix}"
-  let fleet ← IO.getEnv "LUNG_MODEL"
-  -- the precedence is `LungSpec.Policy.modelChoice` (proved: the per-role setting wins, then the fleet's, then the house default)
-  let (spec, from_) := LungSpec.Policy.modelChoice per fleet
-  let source := match from_ with | .role => s!"LUNG_MODEL_{kind.envSuffix}" | .fleet => "LUNG_MODEL" | .house => "the house default"
-  let (provSpec, model) := match spec with
-    | some s => LungSpec.Policy.splitSpec s
-    | none => (none, "")
-  let copilot := match provSpec with
-    | some "copilot" => true
-    | some _ => false
-    | none => envProvider == some "github-copilot"
-  pure { copilot := if copilot then some profile else none,
-         model := if model.isEmpty then houseDefault copilot else model, source }
-
-def Route.describe (r : Route) : String :=
-  s!"{r.model} via {if r.copilot.isSome then "github-copilot" else "openrouter"} (from {r.source})"
+  let v := LungSpec.Policy.modelVarOf kind
+  pure (LungSpec.Policy.routeOf kind (← IO.getEnv LungSpec.Policy.profileVar) (← IO.getEnv LungSpec.Policy.providerVar)
+    (← IO.getEnv v) (← IO.getEnv LungSpec.Policy.modelVar))
 
 end Lung.Models
