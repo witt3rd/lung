@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1680 560" font-family="Noto Sans, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5b4bd6"/></marker>
+  </defs>
+  <g text-anchor="middle" font-size="24" fill="#1d2433">
+    <rect x="10" y="20" width="290" height="62" rx="14" fill="#fff" stroke="#5b4bd6" stroke-width="3"/><text x="155" y="60">Timer</text>
+    <rect x="10" y="112" width="290" height="62" rx="14" fill="#fff" stroke="#5b4bd6" stroke-width="3"/><text x="155" y="152">GitHub watcher</text>
+    <rect x="10" y="204" width="290" height="62" rx="14" fill="#fff" stroke="#5b4bd6" stroke-width="3"/><text x="155" y="244">Telegram</text>
+    <rect x="10" y="296" width="290" height="62" rx="14" fill="#fff" stroke="#5b4bd6" stroke-width="3"/><text x="155" y="336">Other agents</text>
+    <rect x="10" y="388" width="290" height="62" rx="14" fill="#fff" stroke="#5b4bd6" stroke-width="3"/><text x="155" y="428">The owner</text>
+
+    <rect x="400" y="130" width="270" height="200" rx="18" fill="#5b4bd6"/>
+    <text x="535" y="205" font-size="36" font-weight="800" fill="#fff">The door</text>
+    <text x="535" y="248" font-size="22" fill="#e4e0ff">says who wrote it,</text>
+    <text x="535" y="278" font-size="22" fill="#e4e0ff">refuses what it may not</text>
+
+    <rect x="770" y="130" width="270" height="200" rx="18" fill="#fff" stroke="#5b4bd6" stroke-width="3"/>
+    <text x="905" y="205" font-size="36" font-weight="800">The spool</text>
+    <text x="905" y="248" font-size="22" fill="#4a5163">each agent's own log</text>
+    <text x="905" y="278" font-size="22" fill="#4a5163">of what arrived</text>
+
+    <rect x="1140" y="130" width="230" height="200" rx="18" fill="#5b4bd6"/>
+    <text x="1255" y="205" font-size="36" font-weight="800" fill="#fff">The waker</text>
+    <text x="1255" y="248" font-size="22" fill="#e4e0ff">ignore, record</text>
+    <text x="1255" y="278" font-size="22" fill="#e4e0ff">or wake?</text>
+
+    <rect x="1470" y="130" width="200" height="200" rx="18" fill="#fff" stroke="#5b4bd6" stroke-width="3"/>
+    <text x="1570" y="215" font-size="36" font-weight="800">The agent</text>
+    <text x="1570" y="258" font-size="22" fill="#4a5163">a fresh run</text>
+  </g>
+  <g fill="none" stroke="#5b4bd6" stroke-width="5">
+    <path d="M306 51 L394 190" marker-end="url(#a)"/>
+    <path d="M306 143 L394 205" marker-end="url(#a)"/>
+    <path d="M306 235 L394 230" marker-end="url(#a)"/>
+    <path d="M306 327 L394 255" marker-end="url(#a)"/>
+    <path d="M306 419 L394 275" marker-end="url(#a)"/>
+    <path d="M676 230 L764 230" marker-end="url(#a)"/>
+    <path d="M1046 230 L1134 230" marker-end="url(#a)"/>
+    <path d="M1376 230 L1464 230" marker-end="url(#a)"/>
+  </g>
+  <g text-anchor="middle" font-size="22" fill="#4a5163">
+    <text x="155" y="500">they only ask to append</text>
+    <text x="905" y="400">written before</text>
+    <text x="905" y="430">the door answers</text>
+    <text x="1255" y="400">the only thing that</text>
+    <text x="1255" y="430">starts an agent</text>
+    <text x="1570" y="400">reads, acts,</text>
+    <text x="1570" y="430">then sleeps</text>
+  </g>
+</svg>
