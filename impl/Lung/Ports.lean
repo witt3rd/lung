@@ -4,6 +4,7 @@ import Lung.Python
 import Lung.Fleet
 import Lung.Chief
 import Lung.Verifier
+import LungSpec.ToolPorts
 /-! # Tool ports (decision 0007 section 11): what a profile's tools are
 
 A tool is a port: a name, the schema the model sees, a cheap check that the arguments fit, and a runner. The machine decides whether a
@@ -22,52 +23,36 @@ structure ToolPort where
 
 instance : Inhabited ToolPort := ⟨{ name := "", schema := Json.null, valid := fun _ => false, run := fun _ => pure (false, "") }⟩
 
-def schemaName (entry : Json) : String :=
-  ((entry.getObjVal? "function").toOption.bind fun f => (f.getObjVal? "name").toOption.bind (·.getStr?.toOption)).getD ""
+def schemaName (entry : Json) : String := LungSpec.ToolPorts.schemaName entry
 
 /-- The one native tool of a coder: Python in the jail. -/
 def pythonPort (sb : Lung.Py.Sandbox) (excerpt : String → IO String) : ToolPort where
   name := "python"
-  schema := (Lung.Native.tools.getArr?.toOption.getD #[])[0]!
-  valid j := ((j.getObjVal? "code").toOption.bind (·.getStr?.toOption)).isSome
+  schema := LungSpec.ToolPorts.firstDeclared Lung.Native.tools
+  valid := LungSpec.ToolPorts.pyValid
   run args := do
-    let code := ((Json.parse args).toOption.bind fun j => (j.getObjVal? "code").toOption.bind (·.getStr?.toOption)).getD ""
-    let r ← sb.strike code
+    let r ← sb.strike (LungSpec.ToolPorts.pyCode args)
     let msg ← excerpt r.render
     pure (r.ok, msg)
 
 /-- Read back a text that was elided from the context (decision 0004): a page of 2000 characters, with the page count. Every profile
-has it: context management is part of the one core. -/
+has it: context management is part of the one core. What the arguments say and what is answered is `LungSpec.ToolPorts`. -/
 def recallPort (store : IO.Ref (Array String)) : ToolPort where
   name := "recall"
-  schema := Json.mkObj [("type", "function"), ("function", Json.mkObj [
-    ("name", "recall"),
-    ("description", "Read back the full text of a message that was elided from your context (the marker names its handle). Returns one page of 2000 characters and the page count."),
-    ("parameters", Json.mkObj [("type", "object"),
-      ("properties", Json.mkObj [("handle", Json.mkObj [("type", "integer"), ("description", "The handle named in the elision marker")]),
-                                 ("page", Json.mkObj [("type", "integer"), ("description", "0-based page; default 0")])]),
-      ("required", Json.arr #["handle"])])])]
-  valid j := ((j.getObjVal? "handle").toOption.bind (·.getNat?.toOption)).isSome
+  schema := LungSpec.ToolPorts.recallSchema
+  valid := LungSpec.ToolPorts.recallValid
   run args := do
-    let j := (Json.parse args).toOption.getD Json.null
-    let h := ((j.getObjVal? "handle").toOption.bind (·.getNat?.toOption)).getD 0
-    let pg := ((j.getObjVal? "page").toOption.bind (·.getNat?.toOption)).getD 0
-    let st ← store.get
-    match st[h]? with
-    | none => pure (false, s!"[recall: there is no stored text with handle {h}]")
-    | some t =>
-      let pages := (t.length + 1999) / 2000
-      if pg ≥ max pages 1 then pure (false, s!"[recall: handle {h} has {pages} page(s); page {pg} is past the end]")
-      else pure (true, s!"[handle {h}, page {pg + 1} of {max pages 1}]\n" ++ ((t.drop (pg * 2000)).take 2000).toString)
+    let (h, pg) := LungSpec.ToolPorts.recallArgs args
+    pure (LungSpec.ToolPorts.readBack (← store.get) h pg)
 
 /-- Ports for every function a verb set declares. `tag` prefixes the log line (`chief`, `fleet`). -/
 def verbPorts (tag : String) (tools : Json) (call : String → String → IO String) : Array ToolPort :=
-  (tools.getArr?.toOption.getD #[]).map fun entry =>
-    let name := schemaName entry
+  (LungSpec.ToolPorts.declared tools).map fun entry =>
+    let name := LungSpec.ToolPorts.schemaName entry
     { name, schema := entry, valid := fun _ => true,
       run := fun args => do
         let msg ← call name args
-        IO.eprintln s!"[{tag}] {name} -> {msg.take 110}"
+        IO.eprintln (LungSpec.ToolPorts.verbLog tag name msg)
         pure (true, msg) }
 
 def fleetPorts (fl : Lung.Fleet.Fleet) : Array ToolPort := verbPorts "fleet" Lung.Fleet.tools fl.call
