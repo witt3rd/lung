@@ -5,7 +5,8 @@
 #  1. no call is sent past the one already in flight, by either agent;
 #  2. both end, typed: the steward's journal holds the failure `off`, the chief's own report is `[failed: LungSpec.FailureKind.off]`;
 #  3. the chief's exit code is the run's (0: a report was made), and no member is left running.
-# A control run without the file shows the same agents keep calling (the loop is real), so the test can fail.
+# And `lung-agent stop-all CHIEF_DIR` (the owner's stop, filed as an envelope in each member's RECORDED inbox: a steward's inbox is its LUNG_INBOX, which `stop` used to miss, leaving
+# "stop requested" for a steward that never read it) ends the chief and its steward typed-cancelled. A control run without the file shows the same agents keep calling (the loop is real), so the test can fail.
 export LC_ALL=C
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -40,7 +41,7 @@ touch "$D/home/queue.off"
 c0=$(cnt "$D/mock.log" mock-chief); s0=$(cnt "$D/mock.log" mock-steward)
 wait "$pid"; rc=$?
 for _ in $(seq 200); do
-  [ -z "$("$AGENT" ls 2>/dev/null | awk -F'\t' '$3=="alive"')" ] && break; sleep 0.1
+  [ -z "$(LUNG_HOME="$D/home" "$AGENT" ls 2>/dev/null | awk -F'\t' '$3=="alive"')" ] && break; sleep 0.1
 done
 sleep 0.5
 c1=$(cnt "$D/mock.log" mock-chief); s1=$(cnt "$D/mock.log" mock-steward)
@@ -57,6 +58,19 @@ run_pair control ctl
 a=$(cnt "$D/mock.log" mock-steward); b=$(cnt "$D/mock.log" mock-chief)
 waitcalls "$D/mock.log" mock-steward $((a + 3)) && waitcalls "$D/mock.log" mock-chief $((b + 3)) && ran_case || bad "without the switch the pair did not keep calling"
 kill "$srv" 2>/dev/null || true; wait "$pid" 2>/dev/null
+# --- stop-all: the owner's stop to every unretired member of the chief directory: both end, typed-cancelled (the owner-stamped envelope is a cancel) ---
+run_pair stopall ctl
+alive() { LUNG_HOME="$D/home" "$AGENT" ls 2>/dev/null | awk -F'\t' '$3=="alive"' | wc -l; }
+[ "$(alive)" -ge 2 ] && ran_case || bad "the chief and its steward are not both alive before stop-all: $(LUNG_HOME="$D/home" "$AGENT" ls 2>&1)"
+sa=$(LUNG_HOME="$D/home" LUNG_CHIEF_DIR="$D/chief" "$AGENT" stop-all 2>&1); src=$?
+[ "$src" = 0 ] && grep -q "stop requested for 2 member(s)" <<<"$sa" && ran_case || bad "stop-all did not ask both members to stop (exit $src): $sa"
+wait "$pid"; rc=$?
+for _ in $(seq 200); do [ "$(alive)" = 0 ] && break; sleep 0.1; done
+[ "$rc" = 0 ] && grep -q "report from agent: \[failed: LungSpec.FailureKind.interrupted\]" "$D/out" && ran_case || bad "the chief did not end typed-cancelled (exit $rc)" "$D/out"
+[ "$(alive)" = 0 ] && ran_case || bad "a member is still alive after stop-all"
+grep -q '"k":"cancel"' "$D/chief/steward-1.journal" && ran_case || bad "the steward's journal holds no cancel (the owner's stop did not reach it)" "$D/chief/steward-1.journal"
+sa2=$(LUNG_HOME="$D/home" LUNG_CHIEF_DIR="$D/chief" "$AGENT" stop-all 2>&1); [ "$sa2" = "stop requested for 0 member(s)" ] && ran_case || bad "a second stop-all found members: $sa2"
+kill "$srv" 2>/dev/null || true
 # --- the spawn boundary: the switch is set while the chief's call is in flight; its reply asks for a steward; the verb is refused whole, nothing is started ---
 D="$T/spawn"; mkdir -p "$D/ledger/asks" "$D/chief" "$D/home"
 echo '{"issue":1,"title":"Loop","intent":"Do the thing.","done_when":"it is done","open":true}' > "$D/ledger/asks/1.json"; git init -q -b main "$D/repo" 2>/dev/null

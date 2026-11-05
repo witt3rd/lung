@@ -6,6 +6,7 @@ import Lung.Ledger
 import Lung.CopilotNet
 import LungSpec.RoleGuard
 import LungSpec.RoleQueue
+import LungSpec.Instances
 /-! # Roles are profiles (decision 0007)
 
 What a role is, built from the environment: its tool ports, its system text, its members, its door for messages from outside, the verifier's
@@ -87,9 +88,8 @@ def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) : IO (O
   pure (some { members, pattern, verify, requireChange, workdir := work }, rounds)
 
 def inboxFor (_setup : Setup) (jpath : String) : IO (Option Lung.InboxPort.Backend) := do
-  match ← IO.getEnv "LUNG_INBOX" with
-  | some d => pure (some (Lung.InboxPort.dirBackend d))
-  | none => pure (some (Lung.InboxPort.dirBackend (jpath ++ ".inbox")))      -- every agent has an inbox: it is how it is steered and stopped
+  -- every agent has an inbox: it is how it is steered and stopped; the index records this same directory (`LungSpec.Instances.inboxOf`)
+  pure (some (Lung.InboxPort.dirBackend (LungSpec.Instances.inboxOf (← IO.getEnv "LUNG_INBOX") jpath)))
 
 def printMetrics (env : Lung.Interp.Env) : IO Unit := do
   let x ← env.stats.get

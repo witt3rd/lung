@@ -62,7 +62,7 @@ def runPrompt (prompt : String) : IO UInt32 := do
   let jpath := (← IO.getEnv "LUNG_JOURNAL").getD LungSpec.RoleSetup.defaultJournal
   let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true)
   let finish ← Lung.Instances.startBeat jr jpath
-  let _ ← Lung.Instances.register (← Lung.Instances.home) (← Lung.Models.thisKind).name jpath (jpath ++ ".inbox")
+  let _ ← Lung.Instances.register (← Lung.Instances.home) (← Lung.Models.thisKind).name jpath (LungSpec.Instances.inboxOf (← IO.getEnv "LUNG_INBOX") jpath)
   jr.append (.header lim.toJson.compress)          -- the limits first: a replay runs under the profile the run had
   let setup ← setupFor lim
   -- a fresh run starts with a clean namespace unless `LUNG_PY_RESUME` asks for the last one (`LungSpec.RoleSetup.staleNamespace`); `--recover` never clears it
@@ -129,6 +129,9 @@ def run (args : List String) : IO UInt32 := do
   if let some id := p.retire then out := LungSpec.CliPlan.retireSay id (← Lung.Instances.retire (← Lung.Instances.home) id)
   if let some (id, why) := p.stop then
     out := LungSpec.CliPlan.stopSay id (match ← Lung.Instances.stop (← Lung.Instances.home) id why with | .ok _ => none | .error m => some m)
+  if let some d := p.stopAll then
+    let below ← match d with | some x => pure x | none => pure (← chiefDir).toString
+    out := LungSpec.CliPlan.stopAllSay (← Lung.Instances.stopAll (← Lung.Instances.home) below)
   if let some (arg, from_) := p.watch then return ← watch arg from_
   -- the principal's channel (never run by an agent): log in, answer a held decision, be away, grant authority
   if let some prof := p.login then Lung.CopilotNet.login prof

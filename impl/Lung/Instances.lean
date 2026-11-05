@@ -5,6 +5,7 @@ import LungSpec.Heartbeat
 import LungSpec.Instances
 import LungSpec.InstancesRead
 import LungSpec.RoleGuard
+import LungSpec.Off
 /-! # The instance index (rung-fleet props 5.3, 7.1; decision 0007 addendum A.1)
 
 Every run records where it lives (its journal, its inbox, its role) under `$LUNG_HOME/instances/`. The index lists them with the lock read from the OS
@@ -109,6 +110,17 @@ def stop (dir : System.FilePath) (id reason : String) (live : String → IO Bool
     let n ← IO.monoNanosNow
     let _ ← (InboxPort.dirBackend inbox).send (LungSpec.Provenance.stopItemId n) (LungSpec.Provenance.stopText n reason)
     pure (.ok ())
+
+/-- `stop-all`: the owner's stop to every unretired running member whose journal is below `dir` (`LungSpec.Off.stopTargets` names them; each gets the plain `stop`'s owner-stamped
+envelope). Returns the ids asked. -/
+def stopAll (dir : System.FilePath) (below : String) (live : String → IO Bool := Jnl.writerLive) : IO (List String) := do
+  let rows := (← list dir live).toList
+  let below ← try IO.FS.realPath below catch _ => pure (System.FilePath.mk below)
+  let mut retired : List String := []
+  for (i, _) in rows do if ← (dir / retiredFile i.id).pathExists then retired := i.id :: retired
+  let ids := (LungSpec.Off.stopTargets below.toString (fun id => retired.contains id) rows).map (·.id)
+  for id in ids do let _ ← stop dir id "stop-all" live
+  pure ids
 
 /-- The suite: registered instances are listed; running is read from the lock; a stopped one stays listed; stop reaches a running one only. -/
 def conformance (live : String → IO Bool := Jnl.writerLive) (quiet := false) : IO Bool := do
