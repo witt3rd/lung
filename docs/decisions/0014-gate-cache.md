@@ -1,6 +1,6 @@
 # 0014 The gate cache: a slow gate that passed on these exact inputs is not run again (`scripts/gate-cache.sh`)
 
-Status: slice 1 landed (the closure gate and the trust-ledger check); slice 2 (`lung-check`, the ledger gate and the footprint gate) landed; slice 3 (the sealed lander-family tests) is below; plan item 3 stays open. Follows 0013 (Tier 1 speed). Captain's intent: Tier 1 under 60 s for a common slice.
+Status: slice 1 landed (the closure gate and the trust-ledger check); slice 2 (`lung-check`, the ledger gate and the footprint gate) landed; slice 3 (the sealed lander-family tests) landed; slice 4 (a profile of a Lean slice, the closure gate's measurement, eleven more sealed tests, the attack test split) is below; plan item 3 stays open. Follows 0013 (Tier 1 speed). Captain's intent: Tier 1 under 60 s for a common slice.
 
 ## Where the time goes (LOCAL, et: i9-9900K, warm `.lake`, `LUNG_SELECT=1`, nothing selected; `PS4='+T ${EPOCHREALTIME} ${LINENO}: ' bash -x scripts/tier1.sh`)
 Full run 91 s with no test selected (so almost all of it is gates), before this change:
@@ -67,6 +67,45 @@ Why a Lean slice selected them (0013, step 2): the selector scans `scripts/land`
 | a `def` in a leaf spec module (`spec/LungSpec/Say.lean`) | 262.0 s | **183.8 s** | 43 -> 40 tests; the parallel batch 172 s -> 94 s (the three lander tests in it, 106 + 100 + 24 s under that load) and the serial `test_land` (32 s) leave; the checkers are not selected |
 Both Lean numbers are cold-cache misses on every gate a Lean change reaches. What remains of a Lean slice (all LOCAL, same load): the closure gate 37 s (its inputs changed: a miss; the largest single item), `lung-check` 16 s and the footprint gate 5 s (their binaries changed), the ledger gate 5 s, `lake build` 12 s, and the batch 94 s = `test_relabel_attacks` 82 s (real Lean) alongside `test_ledger_reach` 38 s and `test_gate_cache` 33 s.
 Gate concurrency in `tier1.sh` is untouched (0013: the owner's decision, after the 2026-11-18 window).
+
+## Slice 4: what the 184 s of a Lean slice were, and the cuts
+Profile (LOCAL, et, `LUNG_SELECT=1`, selection base HEAD, cold own gate cache, warm `.lake`, `PS4='+T ${EPOCHREALTIME} ${LINENO}: ' bash -x scripts/tier1.sh`; the probe is a theorem appended to `impl/Lung/Chief.lean`, which changes no executable byte: a `def` there adds ~21 page faults to the startup count and the footprint gate (rightly) refuses it, so a proof-only edit is the representative slice; load average 7-11 on 16 cores from the other lanes). 242 s, 40 of 52 tests selected:
+
+| step | seconds | note |
+|---|---:|---|
+| lints, selector, aggregates | ~5 | |
+| `lake build` (Chief and what imports it) | 7.5 | |
+| ledger gate (miss) | 9.6 | |
+| footprint gate | 6.8 | |
+| **closure gate (miss)** | **56** | one Lean process: **four** measurements (the run, the two relabel self-tests, the fixture) |
+| trust-ledger check | 5.8 | a hit (the closure miss stores its `--emit`) |
+| `lung-check` (miss) | 17 | |
+| **test batch (40 tests, parallel)** | **126** | `test_relabel_attacks` 112, `test_ledger_reach` 57, `test_gate_cache` 47, `test_land_queue` 29, `test_select_tests` 28, `test_protected_set` 26 |
+
+Where the closure gate's time went (timers around the steps of `measureClosure`, scratch copy): the handler-list step 1-2 s (it runs `list-tests.sh`), the walk 0.3-1 s, the classification loop 0.8-1.3 s, the G2 verdicts 0.1-1 s, and **8-12 s, every measurement, in one `for` over `env.constants.map₁.toList`**: every constant of the environment (the toolchain's included, ~250 000), to find the theorems of the `LungSpec` modules. It is the whole of the gate's cost and has nothing to do with the reach. Four measurements per `--selftest`, three more in `test_ledger_reach`, up to six in `test_relabel_attacks`.
+- **The cut:** read those theorems from the `LungSpec` modules' own data (`env.header.moduleData[i].constants` for the modules whose root is `LungSpec`): the same set (a constant belongs to exactly one module). Checked by output: the whole `--selftest` stdout and the `--emit` text are byte-identical before and after (`188 of 1004` spec definitions unmentioned, the same 147 lines, the same 2 934 emit lines). Closure `--selftest` 46 s -> 18 s alone; the miss in Tier 1 56 s -> 17 s.
+- **Eleven more tests are sealed** (`scripts/sealed-tests.txt`): `test_agents_md`, `baseline_monotone`, `certify`, `delta_workflow`, `gate_diff_improving`, `gen_aggregates`, `known_flaky`, `land_queue`, `protected_set`, `tier2_revert`, `tier2_watchdog`. Found by a probe: each ran whole in the poisoned world with every Lean tool and executable a tripwire; those that passed are sealed, those that did not stay selected (`test_tmp_leak_check` passed the probe but not Tier 1: its fake scripts live in the tree, and a tree under `/tmp` is invisible inside the private `/tmp` of its inner run, so the probe's own place of work mattered: the probe must run where Tier 1 runs; `test_steer`, `test_task` run `lung-agent`; `test_ledger_reach`, `test_gate_cache`, `test_sealed_reach`, `test_relabel_attacks` run `lake env lean`; `test_select_tests` fails because it asserts what the real Lean tree selects). `scripts/test_sealed_tests.sh` also adds a NEW Lean, C and `scripts/*.lean` file to every poisoned world: a slice that adds a module changes the NAMES the tests may list, and a sealed test must not care (the four sealed in slice 3 pass it too).
+  `scripts/test_select_tests.sh` now checks every entry of the list, not four names.
+- **`test_relabel_attacks` runs its real suite in three parallel runs** (`--no-lean`, `--only 04-hidden-names`, `--only 05-deciding-as-handler`) instead of one serial run of 35 attacks, the longest of the script; it checks that together they REFUSE every attack exactly once (a split that lost one would pass all three). Same checks, same runs, 66 s -> 32 s of wall alone (the CPU is the same).
+
+**Measured (LOCAL, et, same conditions; before = main at e8aec0a, after = this commit):**
+
+| slice | before | after | where it goes |
+|---|---:|---:|---|
+| a proof edit in one module (`Chief.lean`) | 242 s (load 9-10; CPU 549 s) | **94.5 s** (load 4-7; CPU 346 s) | closure miss 56 -> 14 s (the step, 17 s of wall); 28 of 52 tests selected (29 once `test_tmp_leak_check` was unsealed: a 1 s test), not 40; the batch 126 -> 39 s, its longest `test_relabel_attacks` 112 -> 38 s |
+| docs only (a new doc, every gate a hit) | 24.6 s | 26 s | unchanged by this slice (noise; 1 test of 52) |
+The wall seconds were measured at different machine loads (the other lanes never stop): the CPU seconds (`time`: user + sys of the whole run) are the comparable number, **-37%**. A run of the Lean slice at load 9-10 after the closure and sealing cuts only (before the attack split): 132 s.
+
+What a Lean slice still pays (after): `lake build` 7 s, the ledger gate 6 s, the footprint gate 7 s, the closure gate 17 s, `lung-check` 16 s (their binaries or inputs changed: misses), then the batch (`test_relabel_attacks` 32 s alone, `test_ledger_reach` 35 s and `test_gate_cache` 35 s under load: real Lean, and the key computation of the cache's own test).
+
+### What gate concurrency in `tier1.sh` would save (the owner's decision, 2026-11-18; not done)
+The five slow gates are independent: ledger, footprint, closure, trust ledger, `lung-check` (the trust check reads the closure gate's `--emit`: run apart it measures for itself, 8 s, in parallel with the rest). Measured with the real gate commands, cache OFF (every one a miss), one after the other and then all five at once, same machine, same minute (load average 5-7):
+
+| | seconds |
+|---|---:|
+| ledger 5, footprint 7, closure 15, trust ledger 8, `lung-check` 14: one after the other | **49** |
+| the same five concurrently (wall = the longest, the closure gate; sum of CPU unchanged) | **16** |
+So concurrency would save about **33 s on a Lean slice** (every gate a miss), 49 -> 16. On a slice where every gate is a cache hit (docs only: ledger 1.7, footprint 0.7, closure 3.4, trust 0.5, `lung-check` 0.4 = ~7 s) it saves ~5 s. The CPU is the same, so on a 4-core runner the saving is smaller (the five together use ~38 CPU-seconds: ~10 s of the 33 would remain on four cores). What it costs: the `tier1.sh` lines move (`scripts/gate-diff-improving.sh` lets a gate only ADD lines, so it is a gate-defining change the owner approves), the output of five gates interleaves unless each is captured and replayed in order, and a failure must still fail the run (`wait` on each pid, never `|| true`). Not needed for a 60 s Lean slice by itself: after this slice the serial gates are ~50 s on a miss, the batch overlaps nothing, so the 60 s target for a Lean slice needs this AND a cheaper batch.
 
 ## Plan (not done here)
 1. (done: slice 2 above.)

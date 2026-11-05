@@ -19,6 +19,9 @@ mk_world() {
   git ls-files -co --exclude-standard -z | tar --null --ignore-failed-read -T - -cf - 2>/dev/null | tar -xf - -C "$d/tree"
   git ls-files -co --exclude-standard -z -- 'impl/*.lean' 'spec/*.lean' 'scripts/*.lean' 'substrate/*' | while IFS= read -r -d '' f; do
     printf 'POISON: this file is not source code (scripts/test_sealed_tests.sh): a sealed test must not depend on what it says\n' > "$d/tree/$f"; done
+  # a NEW Lean or C file (a slice that adds a module): the sealed tests must not depend on the NAMES of the Lean sources either (a new file is poison too; its path joins every listing)
+  for f in impl/Lung/ZzSealedProbe.lean spec/LungSpec/ZzSealedProbe.lean scripts/ZzSealedProbe.lean substrate/zz_sealed_probe.c; do
+    printf 'POISON: this file is not source code (scripts/test_sealed_tests.sh): a sealed test must not depend on what it says\n' > "$d/tree/$f"; done
   ( cd "$d/tree"
     git init -q -b main . && git config core.hooksPath /dev/null && git add -A && git commit -q -m "poisoned tree"
     mkdir -p .lake/build/bin

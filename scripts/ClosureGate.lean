@@ -301,9 +301,10 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
   let mut implModMass : Std.HashMap String Nat := {}
   -- Which constants do the statements of LungSpec theorems mention? A spec definition that no theorem mentions is "spec" in name only.
   let mut mentioned : NameSet := {}
-  for (n, ci) in env.constants.map₁.toList do
-    if let some idx := env.getModuleIdxFor? n then
-      if (env.header.moduleNames[idx.toNat]!).getRoot == `LungSpec then
+  -- the theorems of the LungSpec modules, read from those modules' own data (not a walk over every constant of the environment, toolchain included: that was ~9 s of each measurement, four measurements per self-test run)
+  for i in [0:env.header.moduleNames.size] do
+    if (env.header.moduleNames[i]!).getRoot == `LungSpec then
+      for ci in env.header.moduleData[i]!.constants do
         if let .thmInfo _ := ci then
           for u in ci.type.getUsedConstants do mentioned := mentioned.insert u
   let mut uncovered : Array Name := #[]

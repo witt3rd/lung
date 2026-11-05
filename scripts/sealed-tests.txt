@@ -9,3 +9,14 @@ scripts/test_deliver_pr.sh
 scripts/test_land_direct.sh
 scripts/test_land.sh exe=lung-check only:LungSpec.Lander only:Lung.LanderCheck only:Lung.Check
 scripts/test_sealed_tests.sh exe=lung-check only:LungSpec.Lander only:Lung.LanderCheck only:Lung.Check
+scripts/test_agents_md.sh
+scripts/test_baseline_monotone.sh
+scripts/test_certify.sh
+scripts/test_delta_workflow.sh
+scripts/test_gate_diff_improving.sh
+scripts/test_gen_aggregates.sh
+scripts/test_known_flaky.sh
+scripts/test_land_queue.sh
+scripts/test_protected_set.sh
+scripts/test_tier2_revert.sh
+scripts/test_tier2_watchdog.sh

@@ -16,7 +16,10 @@ suite=$(pwd)/scripts/relabel-attacks.sh
 mk_tree() { local d=$1; mkdir -p "$d"; git ls-files -co --exclude-standard -z | tar --null --ignore-failed-read -T - -cf - 2>/dev/null | tar -xf - -C "$d"
   git -C "$d" init -q -b main && git -C "$d" config core.hooksPath /dev/null && git -C "$d" add -A && git -C "$d" commit -q -m tree; }
 run() { local name=$1; shift; local rc=0; "$@" >"$T/$name.out" 2>&1 || rc=$?; echo "$rc" >"$T/$name.rc"; }
-run real "$suite"                                    &  p1=$!
+# the real run is split in three that run in parallel (it was one serial run of all the attacks, the longest of this script): every attack but the two Lean ones, then each Lean one; together they are every attack (checked below)
+run real "$suite" --no-lean                          &  p1=$!
+run real4 "$suite" --only 04-hidden-names            &  p2=$!
+run real5 "$suite" --only 05-deciding-as-handler     &  p7=$!
 # (2) the full sabotage run, all attacks, and the Lean attacks' own sabotage
 run sabnl "$suite" --sabotage --no-lean              &  p3=$!
 run sabl4 "$suite" --sabotage --only 04-hidden-names &  p4=$!
@@ -33,9 +36,13 @@ run ctl "$suite" --tree "$T/ctl" --only 01-refined-list
 mk_tree "$T/miss"; git -C "$T/miss" rm -q scripts/attacks/01-refined-list.sh; git -C "$T/miss" commit -qm "an attack dropped"
 run miss "$suite" --tree "$T/miss" --only 02-handler-list
 mk_tree "$T/unwired"; sed -i '/relabel-attacks/d' "$T/unwired/scripts/land"; git -C "$T/unwired" commit -qam "land without the suite"
-for p in "$p1" "$p3" "$p4" "$p5" "$p6"; do wait "$p" || true; done
+for p in "$p1" "$p2" "$p3" "$p4" "$p5" "$p6" "$p7"; do wait "$p" || true; done
 rcof() { cat "$T/$1.rc"; }
-[ "$(rcof real)" = 0 ] && [[ "$(tail -1 "$T/real.out")" == "PASS relabel-attacks: "* ]] && ! grep -qE '^(PASSED|BROKEN|MISSING)' "$T/real.out" || { cat "$T/real.out" >&2; fail "an attack passes this tree's own gates (or its control is broken)"; }
+for r in real real4 real5; do
+  [ "$(rcof $r)" = 0 ] && [[ "$(tail -1 "$T/$r.out")" == "PASS relabel-attacks: "* ]] && ! grep -qE '^(PASSED|BROKEN|MISSING)' "$T/$r.out" || { cat "$T/$r.out" >&2; fail "an attack passes this tree's own gates (or its control is broken)"; }
+done
+# the three runs together are the whole suite: every attack id is REFUSED in exactly one of them (a split that dropped an attack would pass all three)
+[ "$(cat "$T/real.out" "$T/real4.out" "$T/real5.out" | sed -n 's/^REFUSED \([^:]*\):.*/\1/p' | LC_ALL=C sort)" = "$("$suite" --list | LC_ALL=C sort)" ] || fail "the split real runs do not refuse every attack of the suite exactly once"
 for r in sabnl sabl4 sabl5; do
   [ "$(rcof $r)" = 1 ] && [[ "$(tail -1 "$T/$r.out")" == "FAIL relabel-attacks"* ]] && ! grep -q '^REFUSED' "$T/$r.out" && grep -q '^PASSED' "$T/$r.out" || { cat "$T/$r.out" >&2; fail "$r: with its gates broken the suite still passes: it cannot fail"; }
 done

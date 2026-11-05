@@ -25,7 +25,8 @@ has scripts/test_breaker.sh impl/Lung/Breaker.lean; has scripts/test_baseline_mo
 has scripts/test_baseline_monotone.sh scripts/closure-baseline.txt; has scripts/test_gate_diff_improving.sh scripts/closure-baseline.txt; has scripts/test_gate_diff_improving.sh scripts/gate-diff-improving.sh
 # sealed tests (scripts/sealed-tests.txt, decision 0014 item 2): a Lean change selects none of the lander-family tests and not their checker, except through the allowances of the one that runs `lung-check --replay-land`
 lean=$(real spec/LungSpec/Say.lean spec/LungSpec/Basic.lean impl/Lung/Breaker.lean)
-for t in test_action_lander test_deliver_pr test_land_direct test_land test_sealed_tests; do case " $lean " in *" scripts/$t.sh "*) fail "a Lean change selected the sealed test $t";; esac; done
+# (every entry of the list but the ones with allowances; the Lean slice above touches none of the allowed modules)
+for t in $(grep -v '^#' scripts/sealed-tests.txt | awk 'NF && !/(mod|only):/ {print $1}') scripts/test_sealed_tests.sh; do case " $lean " in *" $t "*) fail "a Lean change selected the sealed test $t";; esac; done
 has scripts/test_sealed_reach.sh spec/LungSpec/Say.lean; has scripts/test_breaker.sh impl/Lung/Breaker.lean         # the reach check and the executables' tests are still selected by Lean
 for f in spec/LungSpec/Lander.lean impl/Lung/LanderCheck.lean impl/Lung/Check.lean; do has scripts/test_land.sh $f; has scripts/test_sealed_tests.sh $f; done   # the declared allowances
 for t in test_action_lander test_deliver_pr test_land_direct test_land; do has scripts/$t.sh scripts/land; done; has scripts/test_sealed_tests.sh scripts/land   # what they run still selects them
