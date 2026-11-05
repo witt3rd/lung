@@ -6,6 +6,7 @@
 #  fails; no base at all fails closed (exit 2). And a hand-edited LOWER cgate baseline passes this gate (it is an improvement) but fails cgate.py itself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 root=$(pwd); gate=$root/scripts/baseline-monotone.py
 fail() { echo "tier1: baseline-monotone: $*" >&2; exit 1; }
@@ -22,8 +23,8 @@ git add -A; git commit -qm base; git push -q origin HEAD:main; git fetch -q orig
 cp "$gate" "$T/gate.py"
 run() { python3 "$T/gate.py" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
 pr() { git checkout -q -B pr origin/main; }          # a PR branch off main; edits go in the working tree
-want() { run; [ "$rc" = "$1" ] || fail "$2: expected exit $1, got $rc: $(cat "$T/out")"; }
-bad() { want 1 "$1"; grep -q "${2:-no approval}" "$T/out" || fail "$1: the reason is not named: $(cat "$T/out")"; git checkout -q -f pr; git reset -q --hard origin/main; git clean -fdq; }
+want() { run; [ "$rc" = "$1" ] && ran_case || fail "$2: expected exit $1, got $rc: $(cat "$T/out")"; }
+bad() { want 1 "$1"; grep -q "${2:-no approval}" "$T/out" && ran_case || fail "$1: the reason is not named: $(cat "$T/out")"; git checkout -q -f pr; git reset -q --hard origin/main; git clean -fdq; }
 good() { want 0 "$1"; git reset -q --hard origin/main; git clean -fdq; }
 want 0 "an unchanged tree"
 # 1. hand-raised baselines fail (committed or not)
@@ -71,12 +72,13 @@ sed -i 's/^proved 32/proved 40/; s/^open 8/open 2/' scripts/ledger-baseline.txt;
 good "improvements"
 # 4. the base is not on hand: a shallow single-branch clone has no origin/main; the gate fetches it, and still judges
 git checkout -q -B pr origin/main; sed -i 's/^handler_mass 124318/handler_mass 5000000/' scripts/closure-baseline.txt; git commit -qam "pr raise"; git push -q origin pr
-git clone -q --depth 1 --single-branch --branch pr "file://$T/o.git" "$T/s" 2>/dev/null; [ ! -e "$T/s/.git/refs/remotes/origin/main" ] || fail "the shallow clone has origin/main (the test is vacuous)"
-( cd "$T/s" && python3 "$T/gate.py" ) >"$T/out" 2>&1 && rc=0 || rc=$?; [ "$rc" = 1 ] && grep -q "handler_mass: 124318 -> 5000000" "$T/out" || fail "a shallow clone did not fetch the base and fail the rise: rc=$rc $(cat "$T/out")"
+git clone -q --depth 1 --single-branch --branch pr "file://$T/o.git" "$T/s" 2>/dev/null; [ ! -e "$T/s/.git/refs/remotes/origin/main" ] && ran_case || fail "the shallow clone has origin/main (the test is vacuous)"
+( cd "$T/s" && python3 "$T/gate.py" ) >"$T/out" 2>&1 && rc=0 || rc=$?; [ "$rc" = 1 ] && grep -q "handler_mass: 124318 -> 5000000" "$T/out" && ran_case || fail "a shallow clone did not fetch the base and fail the rise: rc=$rc $(cat "$T/out")"
 git -C "$T/w" checkout -q -B pr origin/main; git -C "$T/w" reset -q --hard origin/main; git push -q origin :pr
 # 5. no base: fails closed
-git remote remove origin; run; [ "$rc" = 2 ] && grep -q "fails closed" "$T/out" || fail "no origin/main did not fail closed: rc=$rc $(cat "$T/out")"
+git remote remove origin; run; [ "$rc" = 2 ] && grep -q "fails closed" "$T/out" && ran_case || fail "no origin/main did not fail closed: rc=$rc $(cat "$T/out")"
 # 6. a LOWER baseline passes this gate (an improvement) and fails the measuring gate (the real cgate against the real build)
 cd "$root"; cg=$T/cg.txt; sed '0,/^LungSpec\/Agent /s/alloc=[0-9]*/alloc=0/' scripts/cgate-baseline.txt > "$cg"
 python3 scripts/cgate.py --baseline "$cg" >/dev/null 2>&1 && fail "cgate accepts a baseline below the measured value"
+ran_done test_baseline_monotone
 echo "tier1: baseline-monotone: ok"

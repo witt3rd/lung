@@ -4,6 +4,7 @@
 # name collision, listed by name, description and jail location only (progressive disclosure).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/root/proj/sub" "$T/root/.agents/skills/alpha" "$T/root/.agents/skills/beta" "$T/root/proj/.agents/skills/alpha" "$T/root/proj/.claude/skills/gamma"
@@ -20,12 +21,13 @@ import json,sys
 for l in open('$T/j'):
     d=json.loads(l)
     if d.get('k')=='put' and d['h']==0: print(d['t']); break")
-check() { grep -q -- "$1" <<<"$sys" || { echo "tier1: instructions: missing '$1'" >&2; printf '%s\n' "$sys" | sed -n 1,60p >&2; exit 1; }; }
+check() { grep -q -- "$1" <<<"$sys" && ran_case || { echo "tier1: instructions: missing '$1'" >&2; printf '%s\n' "$sys" | sed -n 1,60p >&2; exit 1; }; }
 check "OUTER-RULE"; check "INNER-RULE"; check "inner alpha wins"; check "folded beta description"; check "quoted gamma"
 check "/tmp/skills/alpha/SKILL.md"   # hermetic-ok: the jail's own /tmp/skills mount (a path inside bwrap), not the host's
 grep -q "NESTED-RULE" <<<"$sys" && { echo "tier1: a nested AGENTS.md was preloaded" >&2; exit 1; }
 grep -q "outer alpha" <<<"$sys" && { echo "tier1: the outer alpha was not overridden" >&2; exit 1; }
 # order: outer before inner
 o=$(grep -n "OUTER-RULE" <<<"$sys" | sed -n 1p | cut -d: -f1); i=$(grep -n "INNER-RULE" <<<"$sys" | sed -n 1p | cut -d: -f1)
-[ "$o" -lt "$i" ] || { echo "tier1: AGENTS.md files are not outermost first" >&2; exit 1; }
+[ "$o" -lt "$i" ] && ran_case || { echo "tier1: AGENTS.md files are not outermost first" >&2; exit 1; }
+ran_done test_instructions
 echo "instructions: AGENTS.md stacked outermost first, nested not preloaded, skills discovered along the path (closest wins): ok"

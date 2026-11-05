@@ -5,6 +5,8 @@
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out=$(MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0 timeout 60 mise exec -- lean --print-prefix 2>&1) || { echo "test_mise_home: mise does not find the Lean toolchain under HOME=$HOME: $out" >&2; exit 1; }
-[ -x "$out/bin/lean" ] || { echo "test_mise_home: 'mise exec -- lean --print-prefix' printed '$out', not a toolchain" >&2; exit 1; }
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
+out=$(MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0 timeout 60 mise exec -- lean --print-prefix 2>&1) && ran_case || { echo "test_mise_home: mise does not find the Lean toolchain under HOME=$HOME: $out" >&2; exit 1; }
+[ -x "$out/bin/lean" ] && ran_case || { echo "test_mise_home: 'mise exec -- lean --print-prefix' printed '$out', not a toolchain" >&2; exit 1; }
+ran_done test_mise_home
 echo "test_mise_home: ok (mise finds $out under HOME=$HOME)"

@@ -5,6 +5,7 @@
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 G=scripts/golden/cli.txt
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 scripts/cli_golden.sh > "$T/now.txt"
@@ -14,5 +15,6 @@ if ! diff -u "$G" "$T/now.txt" > "$T/diff.txt"; then echo "tier1: cli golden: a 
 sed '0,/^exit 0$/s//exit 1/' "$G" > "$T/mut.txt"
 if diff -q "$T/mut.txt" "$T/now.txt" >/dev/null; then echo "tier1: cli golden: the comparison cannot fail" >&2; exit 1; fi
 cases=$(grep -c '^== lung-agent' "$G")
-[ "$cases" -ge 90 ] || { echo "tier1: cli golden: only $cases cases pinned (the transcript is missing or truncated)" >&2; exit 1; }
+[ "$cases" -ge 90 ] && ran_case || { echo "tier1: cli golden: only $cases cases pinned (the transcript is missing or truncated)" >&2; exit 1; }
+ran_done test_cli_golden
 echo "cli golden: $cases command lines, byte for byte (exit code, stdout, stderr, files written): ok"

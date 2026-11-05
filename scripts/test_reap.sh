@@ -4,7 +4,7 @@ export LC_ALL=C
 # while its background jobs run leaves none of them (nor their children) alive. The aborted script is signalled by the pid started here; nothing is killed by pattern.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ran_case() { :; }; ran_done() { echo "ran: $1: ok"; }   # lung has no ran-evidence library: a failing check exits 1 through fail()
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 fail() { echo "test_reap: $*" >&2; exit 1; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # the same construction as test_native.sh / test_wasm.sh: bgj with job control, reapj on EXIT, exit 143 on a signal

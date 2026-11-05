@@ -4,7 +4,7 @@
 # scripts/red-check, scripts/tier2-revert.sh) live there, a STOPGAP for a load flake in them (scripts/known-flaky.txt, entries are debt); a serial script is run, reported and flake-ruled like any other.
 # Each script runs in its own TMPDIR (so its mktemp dirs cannot clash) with its output captured; a passing script prints one line, a failing
 # one prints its whole log. The run FAILS if any script fails, is missing, or leaves no result (killed, or never started): a skipped script
-# is a failure, never a pass. TEST_JOBS caps the parallelism (default: the core count). Scripts must bind port 0 (scripts/mock-serve.sh).
+# is a failure, never a pass; so is a script that exits 0 without a ran-evidence line (`ran: NAME: N cases`, N > 0; scripts/lib-ran.sh) or that reports SKIPPED. TEST_JOBS caps the parallelism (default: the core count). Scripts must bind port 0 (scripts/mock-serve.sh).
 # FLAKE RULE (agentic-delta-proofs: a flaky result invalidates the certificate): a script that FAILS is re-run ONCE, alone, after the others have
 # finished. If it then passes the run is reported FLAKY, names the script, and still FAILS: the re-run is a diagnosis, never a way to a green run.
 # A test that passes alone but fails here (or only on the CI runner) is a bug in the test: find it, never retry it or raise a timeout. Reproduce
@@ -75,6 +75,7 @@ run_one() {  # run_one SCRIPT: result files rc and secs only when the script ran
 export -f name exec_one heavy_acquire run_one
 [ ${#par[@]} -eq 0 ] || printf '%s\0' "${par[@]}" | xargs -0 -n1 -P "${TEST_JOBS:-$(nproc)}" bash -c 'run_one "$0"'
 for s in "${ser[@]}"; do run_one "$s"; done   # the serial group: one script at a time, after the parallel batch (xargs has returned)
+ev=$(pwd)/scripts/ran-evidence.sh   # a script that exits 0 without `ran: NAME: N cases` (N > 0), or that reports SKIPPED, did not run its checks: a failure (docs/decisions/0016-ran-evidence.md)
 bad=0; flaky=""
 rerun_alone() {  # rerun_alone SCRIPT: the exit code of one more run, by itself (no other script running), in a fresh TMPDIR
   local n; n=$(name "$1"); mkdir "$out/$n.rerun.tmp" "$out/$n.rerun.leak"
@@ -91,9 +92,11 @@ for s in "$@"; do
       flaky="$flaky $s"
     else echo "FAIL $s: exit $(cat "$out/$n.rc") after $(cat "$out/$n.secs") s (re-run alone: exit $rc2)" >&2; cat "$out/$n.log" >&2; fi
     bad=1
-  else echo "ok   $s ($(cat "$out/$n.secs") s)"
+  elif ! "$ev" check "$s" "$out/$n.log" 2> "$out/$n.ev"; then echo "FAIL $s: exit 0 but no ran-evidence ($(tr '\n' ' ' < "$out/$n.ev"))" >&2; cat "$out/$n.log" >&2; bad=1
+  else cat "$out/$n.ev" 2>/dev/null >&2; echo "ok   $s ($(cat "$out/$n.secs") s, $(awk '/^ran: [^:]+: [0-9]+ cases$/ {t += $3} END {print t + 0}' "$out/$n.log") cases)"
   fi
   if [ -s "$out/$n.leaks" ]; then echo "FAIL $s: it left entries in /tmp outside its TMPDIR (use mktemp -d and remove it):" >&2; sed 's/^/  /' "$out/$n.leaks" >&2; bad=1; fi
 done
-[ $bad = 0 ] && echo "run-tests-parallel: $# scripts passed" || echo "run-tests-parallel: FAILED${flaky:+ (flaky:$flaky)}" >&2
+if [ $bad = 0 ]; then echo "run-tests-parallel: $# scripts passed"; echo "ran: tests: $(cat "$out"/*.log | awk '/^ran: [^:]+: [0-9]+ cases$/ {t += $3} END {print t + 0}') cases"   # the evidence of the whole batch
+else echo "run-tests-parallel: FAILED${flaky:+ (flaky:$flaky)}" >&2; fi
 exit $bad

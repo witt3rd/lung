@@ -5,6 +5,7 @@
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 serve() { MOCK_LOG=/dev/null mock_serve "$1"; }
@@ -15,7 +16,7 @@ LUNG_INBOX="$T/inbox" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/
   LUNG_CALLS_PER_HOUR=1000 timeout 60 .lake/build/bin/lung-agent "Work." > "$T/outA" 2>&1 || true
 kill $srv 2>/dev/null || true
 grep -q "report from agent: second answer after the steer" "$T/outA" && grep -q "use the blue one" "$T/ja" && [ -f "$T/inbox/done/1-1.msg" ] \
-  || { echo "tier1: the inbox item did not reach the agent" >&2; cat "$T/outA" >&2; exit 1; }
+  && ran_case || { echo "tier1: the inbox item did not reach the agent" >&2; cat "$T/outA" >&2; exit 1; }
 # B
 printf '#!/usr/bin/env bash\nfor i in $(seq 1 150); do f=$(ls "$LUNG_INBOX"/*.msg 2>/dev/null | sed -n 1p); [ -n "$f" ] && break; sleep 0.2; done\necho "task: worktree /tmp/none"\necho "got: $(cat "$f")"\necho "task: committed on agent/t1"\n' > "$T/crew"; chmod +x "$T/crew"   # hermetic-ok: text the stub crew prints, never opened
 serve '{"delay_ms": 800, "replies": [{"tool_calls":[{"name":"delegate","arguments":{"goal":"g","done_when":"d","delivery":"branch","autonomy":"edit"}}]},{"tool_calls":[{"name":"steer_task","arguments":{"task":1,"message":"switch to blue"}}]},{"tool_calls":[{"name":"list_tasks"}]},{"tool_calls":[{"name":"read_task","arguments":{"task":1}}]},{"tool_calls":[{"name":"steer_task","arguments":{"task":1,"message":"too late"}}]},{"tool_calls":[{"name":"stop_task","arguments":{"task":1}}]},"done"]}'
@@ -23,5 +24,6 @@ LUNG_ROLE=steward LUNG_MAX_TASKS=2 LUNG_REPO="$PWD" LUNG_CREW_CMD="$T/crew" LUNG
   LUNG_API_KEY=x LUNG_JOURNAL="$T/jb" LUNG_CALLS_PER_HOUR=1000 timeout 90 .lake/build/bin/lung-agent "Run the task." > "$T/outB" 2>&1 || true
 kill $srv 2>/dev/null || true
 grep -q "steer queued for task 1" "$T/outB" && grep -q "got: switch to blue" "$T/fleet/queue.journal" && grep -q "only a running crew member can be steered" "$T/outB" \
-  || { echo "tier1: steer_task failed" >&2; cat "$T/outB" >&2; tail -3 "$T/fleet/queue.journal" >&2; exit 1; }
+  && ran_case || { echo "tier1: steer_task failed" >&2; cat "$T/outB" >&2; tail -3 "$T/fleet/queue.journal" >&2; exit 1; }
+ran_done test_steer
 echo "steer: an inbox item reaches the agent at its next boundary; steer_task reaches a running crew member and is refused after: ok"

@@ -9,6 +9,7 @@
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 cert=$(pwd)/scripts/certify.py
 fail() { echo "tier1: certify: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -23,23 +24,23 @@ M0=$(git rev-parse HEAD)
 LOG="$T/log"; printf 'closure gate: spec 4 | total 14 | specified share 25.28%% (floor 25.00%%)\ntrust ledger: 23 entries\nok   scripts/test_a.sh (3 s)\nok   scripts/test_b.sh (7 s)\nrun-tests-parallel: 2 scripts passed\n' > "$LOG"
 emit() { python3 "$cert" emit --log "$LOG" --seconds 12 --id "${1:-pr1}" 2>/dev/null; }
 check() { rc=0; out=$(python3 "$cert" check --head "$(git rev-parse HEAD)" --main origin/main 2>&1) || rc=$?; }
-want() { [ "$rc" = "$1" ] && grep -q "$2" <<<"$out" || fail "$3: wanted exit $1 and '$2', got exit $rc: $out"; }
+want() { [ "$rc" = "$1" ] && grep -q "$2" <<<"$out" && ran_case || fail "$3: wanted exit $1 and '$2', got exit $rc: $out"; }
 common=$(git rev-parse --path-format=absolute --git-common-dir)
 sub() { git checkout -q -B "$1" origin/main; }          # a submission branch off main
 move() { git checkout -q -B mv origin/main; "$@"; git add -A; git commit -qm mv; git push -q -f origin mv:main; git fetch -q origin; git checkout -q -; }   # main moves: run the edit, push to main
 # --- emit
 sub s1; echo 2 >> impl/Lung/C.lean; git commit -qam s1
 h=$(git rev-parse HEAD); sha=$(emit | tail -1); f=$common/certificates/$h.json
-[ -f "$f" ] && [ "$sha" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || fail "emit: no certificate at $f or its printed sha256 is not the file's"
+[ -f "$f" ] && [ "$sha" = "$(sha256sum "$f" | cut -d' ' -f1)" ] && ran_case || fail "emit: no certificate at $f or its printed sha256 is not the file's"
 jq -e --arg h "$h" --arg b "$M0" --arg d "$(git diff --binary --no-ext-diff --no-renames --full-index "$M0" "$h" | sha256sum | cut -d' ' -f1)" \
   '.head_sha==$h and .base_sha==$b and .diff_hash==$d and .submission_id=="pr1" and .suite_status=="PASS" and .affected_contracts==["impl/Lung/C.lean"]
    and .suites["scripts/test_a.sh"]=={status:"pass",seconds:3} and .suites["scripts/test_b.sh"].seconds==7 and .gates.tier1_seconds==12 and .gates.trust_ledger_entries==23
-   and (.gates.closure|startswith("closure gate: spec 4"))' "$f" >/dev/null || fail "emit: the certificate lacks a field or one is wrong: $(cat "$f")"
-echo dirty >> impl/Lung/C.lean; rc=0; emit pr1 >/dev/null 2>&1 || rc=$?; [ "$rc" != 0 ] || fail "emit certified a dirty tree"; git checkout -q impl/Lung/C.lean
-printf 'trust ledger: 1 entries\n' > "$T/empty"; rc=0; python3 "$cert" emit --log "$T/empty" --seconds 1 --id x >/dev/null 2>&1 || rc=$?; [ "$rc" != 0 ] || fail "emit certified a log with no suites"
+   and (.gates.closure|startswith("closure gate: spec 4"))' "$f" >/dev/null && ran_case || fail "emit: the certificate lacks a field or one is wrong: $(cat "$f")"
+echo dirty >> impl/Lung/C.lean; rc=0; emit pr1 >/dev/null 2>&1 || rc=$?; [ "$rc" != 0 ] && ran_case || fail "emit certified a dirty tree"; git checkout -q impl/Lung/C.lean
+printf 'trust ledger: 1 entries\n' > "$T/empty"; rc=0; python3 "$cert" emit --log "$T/empty" --seconds 1 --id x >/dev/null 2>&1 || rc=$?; [ "$rc" != 0 ] && ran_case || fail "emit certified a log with no suites"
 # --- check
 check; want 0 "delta empty: certificate valid" "main has not moved"
-git checkout -q --detach; rc=0; out=$(python3 "$cert" check --head "$h" --main origin/main 2>&1) || rc=$?; [ "$rc" = 0 ] || fail "check by head sha failed: $out"; git checkout -q s1
+git checkout -q --detach; rc=0; out=$(python3 "$cert" check --head "$h" --main origin/main 2>&1) || rc=$?; [ "$rc" = 0 ] && ran_case || fail "check by head sha failed: $out"; git checkout -q s1
 tamper() { cp "$f" "$T/orig"; jq "$1" "$T/orig" > "$f"; check; cp "$T/orig" "$f"; }
 tamper '.diff_hash=("0"*64)'; want 1 "tampered" "diff_hash"
 tamper '.affected_contracts=[]'; want 1 "tampered" "affected_contracts"
@@ -70,6 +71,7 @@ git checkout -q -B detached "$M0"; git commit -q --allow-empty -m side; git push
 # --- run: a failing Tier 1 writes no certificate; a passing one does
 git push -q -f origin "$M0:main"; git fetch -q origin; sub s9; echo 8 >> impl/Lung/C.lean; git commit -qam s9; h9=$(git rev-parse HEAD)
 rc=0; TIER1_CMD="echo 'ok   scripts/x.sh (1 s)'; exit 7" python3 "$cert" run --id pr9 >/dev/null 2>&1 || rc=$?
-[ "$rc" != 0 ] && [ ! -e "$common/certificates/$h9.json" ] || fail "run certified a failing Tier 1 (exit $rc)"
-TIER1_CMD="echo 'ok   scripts/x.sh (1 s)'" python3 "$cert" run --id pr9 >/dev/null 2>&1 && jq -e '.suites|keys==["scripts/x.sh"]' "$common/certificates/$h9.json" >/dev/null || fail "run did not certify a passing Tier 1"
+[ "$rc" != 0 ] && [ ! -e "$common/certificates/$h9.json" ] && ran_case || fail "run certified a failing Tier 1 (exit $rc)"
+TIER1_CMD="echo 'ok   scripts/x.sh (1 s)'" python3 "$cert" run --id pr9 >/dev/null 2>&1 && jq -e '.suites|keys==["scripts/x.sh"]' "$common/certificates/$h9.json" >/dev/null && ran_case || fail "run did not certify a passing Tier 1"
+ran_done test_certify
 echo "certify: a certificate has every field; tampering, a failed suite, a foreign base and every overlap class are refused or sent to the full Tier 1; a disjoint delta is valid; a failing Tier 1 makes none: ok"

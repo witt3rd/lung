@@ -10,13 +10,14 @@ export LC_ALL=C
 set -euo pipefail
 unset LUNG_SELECT LUNG_SELECT_BASE LAND_LOCK_HELD   # land-direct runs Tier 1 with LUNG_SELECT=1: a test of what the landers pass on must not inherit the caller's value
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 land=$(pwd)/scripts/land-direct
 fail() { echo "tier1: land-direct: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; export T
 # the script has no force anywhere: no --force*, no -f, no + refspec, no --delete / :ref push (the remote refuses a non-fast-forward as well, below)
 bad=$(grep -v '^[[:space:]]*#' "$land" | grep -E -- '--force|--mirror|--delete|push[^|;&]* -f |push[^|;&]* \+|push[^|;&]* :' || true)
-[ -z "$bad" ] || fail "scripts/land-direct contains a force/delete push: $bad"
+[ -z "$bad" ] && ran_case || fail "scripts/land-direct contains a force/delete push: $bad"
 git init -q --bare -b main "$T/remote.git"; git -C "$T/remote.git" config receive.denyNonFastForwards true
 cat > "$T/remote.git/hooks/update" <<'SH'
 #!/bin/sh
@@ -77,136 +78,136 @@ showf() { rgit show "main:$1"; }
 commit_in() { local w=$1 n=$2; echo "$n" > "$w/$n.txt"; git -C "$w" add -A; git -C "$w" commit -qm "feat(test): $n" -m "$(trl "$n")"; }
 # 1. a commit lands as itself, direct to main
 sync a; echo a > a.txt; cm a; head0=$(git rev-parse HEAD); : > "$T/updates"
-run; [ "$rc" = 0 ] && [ "$(jf result)" = landed ] && [ "$(jf sha)" = "$(main)" ] && [ "$(jf commits)" = 1 ] && [ "$(jf handler_mass)" = 9 ] && [ "$(jf specified_share)" = 25.28 ] && [[ "$(jf tier1_seconds)" =~ ^[0-9]+$ ]] || fail "a did not land: $(cat "$T/out")"
-grep -q "specified share 25.28% (floor 25.00%)" "$T/out" && grep -q "protected set" "$T/out" || fail "a: the summary lacks the share or the protected-set line: $(cat "$T/out")"
-[ "$(rgit log -1 --format=%s main)" = "feat(test): a" ] || fail "a: the commit did not land as itself"
-grep -q '^Task-ID: t-a$' <<<"$(rgit log -1 --format=%B main)" || fail "a: the trailers were lost"
-[ "$(wc -l < "$T/updates")" = 1 ] && grep -q '^refs/heads/main ' "$T/updates" || fail "a: the push touched more than main (no branch, no tag): $(cat "$T/updates")"
-[ "$(rgit for-each-ref --format='%(refname)')" = refs/heads/main ] || fail "a: a ref other than main exists on the remote"
-[ "$(git rev-parse HEAD)" = "$head0" ] && [ -z "$(git status --porcelain)" ] || fail "a: the worker's own worktree was touched"
-[ "$(wc -l < "$T/metrics.jsonl")" = 1 ] && python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read()); assert d["result"]=="landed" and d["commits"]==1 and d["group"]==1 and d["bisect"]==0 and d["total_s"]>=0 and d["wait_s"]>=0' "$T/metrics.jsonl" || fail "a: no sane metrics line: $(cat "$T/metrics.jsonl")"
+run; [ "$rc" = 0 ] && [ "$(jf result)" = landed ] && [ "$(jf sha)" = "$(main)" ] && [ "$(jf commits)" = 1 ] && [ "$(jf handler_mass)" = 9 ] && [ "$(jf specified_share)" = 25.28 ] && [[ "$(jf tier1_seconds)" =~ ^[0-9]+$ ]] && ran_case || fail "a did not land: $(cat "$T/out")"
+grep -q "specified share 25.28% (floor 25.00%)" "$T/out" && grep -q "protected set" "$T/out" && ran_case || fail "a: the summary lacks the share or the protected-set line: $(cat "$T/out")"
+[ "$(rgit log -1 --format=%s main)" = "feat(test): a" ] && ran_case || fail "a: the commit did not land as itself"
+grep -q '^Task-ID: t-a$' <<<"$(rgit log -1 --format=%B main)" && ran_case || fail "a: the trailers were lost"
+[ "$(wc -l < "$T/updates")" = 1 ] && grep -q '^refs/heads/main ' "$T/updates" && ran_case || fail "a: the push touched more than main (no branch, no tag): $(cat "$T/updates")"
+[ "$(rgit for-each-ref --format='%(refname)')" = refs/heads/main ] && ran_case || fail "a: a ref other than main exists on the remote"
+[ "$(git rev-parse HEAD)" = "$head0" ] && [ -z "$(git status --porcelain)" ] && ran_case || fail "a: the worker's own worktree was touched"
+[ "$(wc -l < "$T/metrics.jsonl")" = 1 ] && python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read()); assert d["result"]=="landed" and d["commits"]==1 and d["group"]==1 and d["bisect"]==0 and d["total_s"]>=0 and d["wait_s"]>=0' "$T/metrics.jsonl" && ran_case || fail "a: no sane metrics line: $(cat "$T/metrics.jsonl")"
 # 1b. a dry run pushes nothing
-sync d1; echo d1 > d1.txt; cm d1; m0=$(main); run --dry-run; [ "$rc" = 0 ] && [ "$(jf result)" = would-land ] && [ "$(main)" = "$m0" ] || fail "dry run: $(cat "$T/out")"
+sync d1; echo d1 > d1.txt; cm d1; m0=$(main); run --dry-run; [ "$rc" = 0 ] && [ "$(jf result)" = would-land ] && [ "$(main)" = "$m0" ] && ran_case || fail "dry run: $(cat "$T/out")"
 # 2. several local commits land in order, each as itself, linear history
-sync b; echo b1 > b1.txt; cm b1; echo b2 > b2.txt; cm b2; run; [ "$rc" = 0 ] && [ "$(jf commits)" = 2 ] || fail "b did not land: $(cat "$T/out")"
-[ "$(rgit log -2 --reverse --format=%s main | paste -sd,)" = "feat(test): b1,feat(test): b2" ] && [ -z "$(rgit rev-list --merges main)" ] || fail "b: not two linear commits in order"
+sync b; echo b1 > b1.txt; cm b1; echo b2 > b2.txt; cm b2; run; [ "$rc" = 0 ] && [ "$(jf commits)" = 2 ] && ran_case || fail "b did not land: $(cat "$T/out")"
+[ "$(rgit log -2 --reverse --format=%s main | paste -sd,)" = "feat(test): b1,feat(test): b2" ] && [ -z "$(rgit rev-list --merges main)" ] && ran_case || fail "b: not two linear commits in order"
 # 3. two workers race on one common dir: A holds the lock in its Tier 1; C (1 s patience) is told busy and lands nothing; B waits and lands after A
 sync r1; echo r1 > r1.txt; cm r1; git -C "$T/w2" checkout -q -B r2 origin/main; commit_in "$T/w2" r2; git -C "$T/w3" checkout -q -B r3 origin/main; commit_in "$T/w3" r3
 rm -f "$T/t1n"; printf 'touch $T/a.started\nwhile [ ! -e $T/a.go ]; do sleep 0.05; done\n' > "$T/hook.1"; m0=$(main)
 timeout 120 "$land" > "$T/outA" 2>&1 & pa=$!
-for _ in $(seq 400); do [ -e "$T/a.started" ] && break; sleep 0.05; done; [ -e "$T/a.started" ] || fail "race: A never reached its Tier 1"
+for _ in $(seq 400); do [ -e "$T/a.started" ] && break; sleep 0.05; done; [ -e "$T/a.started" ] && ran_case || fail "race: A never reached its Tier 1"
 ( cd "$T/w2" && LAND_LOCK_WAIT_SECONDS=1 timeout 60 "$land" ) > "$T/outC" 2>&1 && rcC=0 || rcC=$?
-[ "$rcC" = 15 ] && [ "$(jfile result "$T/outC")" = busy ] && [ "$(main)" = "$m0" ] || fail "race: a worker that cannot get the lock is not told busy (exit $rcC): $(cat "$T/outC")"
+[ "$rcC" = 15 ] && [ "$(jfile result "$T/outC")" = busy ] && [ "$(main)" = "$m0" ] && ran_case || fail "race: a worker that cannot get the lock is not told busy (exit $rcC): $(cat "$T/outC")"
 ( cd "$T/w3" && timeout 120 "$land" ) > "$T/outB" 2>&1 & pb=$!   # B waits for the lock (up to 60 s)
 for _ in $(seq 400); do grep -q "waiting for the lock" "$T/outB" 2>/dev/null && break; sleep 0.05; done
-[ "$(main)" = "$m0" ] || fail "race: main moved while A still held the lock"
-touch "$T/a.go"; wait $pa && wait $pb || fail "race: A or B failed: $(cat "$T/outA" "$T/outB")"
-[ "$(rgit log -2 --reverse --format=%s main | paste -sd,)" = "feat(test): r1,feat(test): r3" ] && [ "$(rgit rev-list --count "$m0..main")" = 2 ] || fail "race: not A then B, linear: $(rgit log --format=%s -4 main)"
-[ "$(jfile result "$T/outB")" = landed ] && [ "$(showf r3.txt)" = r3 ] && [ "$(showf r1.txt)" = r1 ] && [ "$(cat "$T/t1n")" = 2 ] || fail "race: B did not land on top of A (tier1 x$(cat "$T/t1n")): $(cat "$T/outB")"
+[ "$(main)" = "$m0" ] && ran_case || fail "race: main moved while A still held the lock"
+touch "$T/a.go"; wait $pa && wait $pb && ran_case || fail "race: A or B failed: $(cat "$T/outA" "$T/outB")"
+[ "$(rgit log -2 --reverse --format=%s main | paste -sd,)" = "feat(test): r1,feat(test): r3" ] && [ "$(rgit rev-list --count "$m0..main")" = 2 ] && ran_case || fail "race: not A then B, linear: $(rgit log --format=%s -4 main)"
+[ "$(jfile result "$T/outB")" = landed ] && [ "$(showf r3.txt)" = r3 ] && [ "$(showf r1.txt)" = r1 ] && [ "$(cat "$T/t1n")" = 2 ] && ran_case || fail "race: B did not land on top of A (tier1 x$(cat "$T/t1n")): $(cat "$T/outB")"
 rm -f "$T/hook.1"
 # 4. a conflicting rebase aborts, naming the file; main untouched; no rebase left in progress in the lander's worktree
 sync cf; sed -i 2s/line2/mine/ code.txt; cm cf; git -C "$T/other" pull -q origin main; sed -i 2s/line2/theirs/ "$T/other/code.txt"; cmo mv; git -C "$T/other" push -q origin HEAD:main; m0=$(main)
-run; [ "$rc" = 11 ] && [ "$(jf result)" = conflict ] && grep -q "not generated: code.txt" "$T/out" && [ "$(main)" = "$m0" ] || fail "a code conflict was not stopped (exit $rc): $(cat "$T/out")"
+run; [ "$rc" = 11 ] && [ "$(jf result)" = conflict ] && grep -q "not generated: code.txt" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a code conflict was not stopped (exit $rc): $(cat "$T/out")"
 lw=$common/lung-land-direct/wt
-[ -z "$(git -C "$lw" status --porcelain)" ] && [ ! -d "$(git -C "$lw" rev-parse --path-format=absolute --git-path rebase-merge)" ] || fail "the lander worktree is left dirty or in a rebase"
+[ -z "$(git -C "$lw" status --porcelain)" ] && [ ! -d "$(git -C "$lw" rev-parse --path-format=absolute --git-path rebase-merge)" ] && ran_case || fail "the lander worktree is left dirty or in a rebase"
 # 5. a baseline both sides rewrote: lands by itself (main's file taken, regenerated); a worsening one stops (12), main untouched
 sync g1; echo 8 > m1; printf 'm1 8\nm2 10\nm3 10\n' > base.txt; cm g1
 git -C "$T/other" pull -q origin main; echo 7 > "$T/other/m2"; printf 'm1 10\nm2 7\nm3 10\n' > "$T/other/base.txt"; cmo g2; git -C "$T/other" push -q origin HEAD:main
-run; [ "$rc" = 0 ] && grep -q "took main's and regenerating" "$T/out" && [ "$(showf base.txt)" = "$(printf 'm1 8\nm2 7\nm3 10')" ] || fail "g1: a baseline conflict did not resolve by itself (exit $rc): $(cat "$T/out")"
+run; [ "$rc" = 0 ] && grep -q "took main's and regenerating" "$T/out" && [ "$(showf base.txt)" = "$(printf 'm1 8\nm2 7\nm3 10')" ] && ran_case || fail "g1: a baseline conflict did not resolve by itself (exit $rc): $(cat "$T/out")"
 git fetch -q origin; git checkout -q -B g3 "$(rgit log -1 --format=%H --grep="^feat(test): g2\$" main)"; echo 9 > m2; printf 'm1 10\nm2 9\nm3 10\n' > base.txt; cm g3; m0=$(main)   # g3 starts at the commit before g1 landed: it conflicts with g1 in base.txt
-run; [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && [ "$(main)" = "$m0" ] || fail "a worsening baseline was not stopped (exit $rc): $(cat "$T/out")"
+run; [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && [ "$(main)" = "$m0" ] && ran_case || fail "a worsening baseline was not stopped (exit $rc): $(cat "$T/out")"
 # 5b. F3: a ratchet baseline rising with no approval on main stops (12)
 sync f3; printf 'handler_mass 10\nhandler_mass_target 5\n' > scripts/closure-baseline.txt; cm f3; m0=$(main)
-run; [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "without an approval already on main" "$T/out" && [ "$(main)" = "$m0" ] || fail "F3: a handler-mass rise was not stopped (exit $rc): $(cat "$T/out")"
+run; [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "without an approval already on main" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "F3: a handler-mass rise was not stopped (exit $rc): $(cat "$T/out")"
 # 5c. the gate-diff check runs when the protected set is touched: the generators' own output (maps.txt, MAPS_OWNED) is not a hand edit and the lander commits it; the same commit with maps.txt not owned stops
 sync gd; echo "# rules" > AGENTS.md; echo t > t_1.txt; echo stale > maps.txt; cm gd; m0=$(main)
-run; [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "maps.txt" "$T/out" && [ "$(main)" = "$m0" ] || fail "a protected-set commit with a changed generated file passed the gate-diff check (exit $rc): $(cat "$T/out")"
-MAPS_OWNED=maps.txt run; [ "$rc" = 0 ] && grep -q "maps.txt is the generator's own output" "$T/out" && [ "$(showf maps.txt)" = t_1.txt ] && [ "$(rgit rev-list --count "$m0..main")" = 2 ] && [ "$(jf commits)" = 1 ] || fail "the generator's own output was not landed (exit $rc): $(cat "$T/out")"
-grep -q '^Agent-Run: land-direct$' <<<"$(rgit log -1 --format=%B main)" && grep -q '^Task-ID: t-gd$' <<<"$(rgit log -1 --format=%B main)" || fail "the lander's chore commit lacks its trailers"
+run; [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "maps.txt" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a protected-set commit with a changed generated file passed the gate-diff check (exit $rc): $(cat "$T/out")"
+MAPS_OWNED=maps.txt run; [ "$rc" = 0 ] && grep -q "maps.txt is the generator's own output" "$T/out" && [ "$(showf maps.txt)" = t_1.txt ] && [ "$(rgit rev-list --count "$m0..main")" = 2 ] && [ "$(jf commits)" = 1 ] && ran_case || fail "the generator's own output was not landed (exit $rc): $(cat "$T/out")"
+grep -q '^Agent-Run: land-direct$' <<<"$(rgit log -1 --format=%B main)" && grep -q '^Task-ID: t-gd$' <<<"$(rgit log -1 --format=%B main)" && ran_case || fail "the lander's chore commit lacks its trailers"
 # 6. a failing Tier 1 lands nothing
-sync t; touch BAD; cm t; m0=$(main); run; [ "$rc" = 13 ] && [ "$(jf result)" = tier1 ] && grep -q "nothing lands" "$T/out" && [ "$(main)" = "$m0" ] || fail "a failing Tier 1 was not stopped (exit $rc): $(cat "$T/out")"
+sync t; touch BAD; cm t; m0=$(main); run; [ "$rc" = 13 ] && [ "$(jf result)" = tier1 ] && grep -q "nothing lands" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a failing Tier 1 was not stopped (exit $rc): $(cat "$T/out")"
 # 7. main moves during Tier 1 (someone else pushed): re-rebased, Tier 1 runs again on the new combination, then it lands on top of the newcomer
 sync mv1; echo mv1 > mv1.txt; cm mv1; rm -f "$T/t1n"; git -C "$T/other" pull -q origin main
 printf 'git -C %s/other pull -q origin main && echo late > %s/other/late.txt && git -C %s/other add -A && git -C %s/other commit -qm "feat(test): late" && git -C %s/other push -q origin HEAD:main\n' "$T" "$T" "$T" "$T" "$T" > "$T/hook.1"
-run; [ "$rc" = 0 ] && grep -q "moved during Tier 1" "$T/out" && [ "$(cat "$T/t1n")" = 2 ] && [ "$(showf late.txt)" = late ] && [ "$(showf mv1.txt)" = mv1 ] || fail "main moving during Tier 1 was not handled (exit $rc, tier1 x$(cat "$T/t1n")): $(cat "$T/out")"
-[ "$(rgit log -2 --format=%s main | paste -sd,)" = "feat(test): mv1,feat(test): late" ] || fail "mv1 is not on top of late"
+run; [ "$rc" = 0 ] && grep -q "moved during Tier 1" "$T/out" && [ "$(cat "$T/t1n")" = 2 ] && [ "$(showf late.txt)" = late ] && [ "$(showf mv1.txt)" = mv1 ] && ran_case || fail "main moving during Tier 1 was not handled (exit $rc, tier1 x$(cat "$T/t1n")): $(cat "$T/out")"
+[ "$(rgit log -2 --format=%s main | paste -sd,)" = "feat(test): mv1,feat(test): late" ] && ran_case || fail "mv1 is not on top of late"
 rm -f "$T/hook.1"; git -C "$T/other" pull -q origin main
 # 8. a push the remote refuses (main moved between the fetch and the push) is retried, never forced; three refusals stop it with nothing landed
-sync p1; echo p1 > p1.txt; cm p1; echo 1 > "$T/reject"; run; [ "$rc" = 0 ] && grep -q "was refused" "$T/out" && [ "$(showf p1.txt)" = p1 ] || fail "a refused push was not retried (exit $rc): $(cat "$T/out")"
-sync p2; echo p2 > p2.txt; cm p2; m0=$(main); echo 3 > "$T/reject"; run; [ "$rc" = 1 ] && grep -q "refused three times" "$T/out" && [ "$(main)" = "$m0" ] || fail "three refused pushes did not stop it (exit $rc): $(cat "$T/out")"; echo 0 > "$T/reject"
+sync p1; echo p1 > p1.txt; cm p1; echo 1 > "$T/reject"; run; [ "$rc" = 0 ] && grep -q "was refused" "$T/out" && [ "$(showf p1.txt)" = p1 ] && ran_case || fail "a refused push was not retried (exit $rc): $(cat "$T/out")"
+sync p2; echo p2 > p2.txt; cm p2; m0=$(main); echo 3 > "$T/reject"; run; [ "$rc" = 1 ] && grep -q "refused three times" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "three refused pushes did not stop it (exit $rc): $(cat "$T/out")"; echo 0 > "$T/reject"
 # 9. the hold marker: stops it at the start; one set during Tier 1 stops it right before the push; released, it lands
 sync h; echo h > h.txt; cm h; m0=$(main); echo "owner says wait" > "$common/lung-land-hold"
-run; [ "$rc" = 14 ] && [ "$(jf result)" = held ] && grep -q "owner says wait" "$T/out" && [ "$(main)" = "$m0" ] || fail "a hold marker did not stop it (exit $rc): $(cat "$T/out")"
+run; [ "$rc" = 14 ] && [ "$(jf result)" = held ] && grep -q "owner says wait" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a hold marker did not stop it (exit $rc): $(cat "$T/out")"
 rm -f "$common/lung-land-hold"; rm -f "$T/t1n"; printf 'echo mid-flight > %s\n' "$common/lung-land-hold" > "$T/hook.1"
-run; [ "$rc" = 14 ] && [ "$(main)" = "$m0" ] || fail "a hold set during Tier 1 did not stop the push (exit $rc): $(cat "$T/out")"
-rm -f "$common/lung-land-hold" "$T/hook.1"; run; [ "$rc" = 0 ] && [ "$(showf h.txt)" = h ] || fail "after release the commit did not land: $(cat "$T/out")"
+run; [ "$rc" = 14 ] && [ "$(main)" = "$m0" ] && ran_case || fail "a hold set during Tier 1 did not stop the push (exit $rc): $(cat "$T/out")"
+rm -f "$common/lung-land-hold" "$T/hook.1"; run; [ "$rc" = 0 ] && [ "$(showf h.txt)" = h ] && ran_case || fail "after release the commit did not land: $(cat "$T/out")"
 # 10. main red (Tier 1 of its latest push failed) blocks a feature commit and lets a fix(ci): commit through; frozen (Tier 2 failed, watchdog on) holds
 printf '5\tabc123abc123\tfeat: broke it\n' > "$T/latest"; printf 'tier1\tfailure\ntier2\t\n' > "$T/jobs"
-sync rd; echo rd > rd.txt; cm rd; m0=$(main); run; [ "$rc" = 10 ] && [ "$(jf result)" = blocked-red ] && [ "$(main)" = "$m0" ] || fail "a red main did not block (exit $rc): $(cat "$T/out")"
-sync fx; echo fx > fx.txt; cm fx "fix(ci): repair main"; run; [ "$rc" = 0 ] && [ "$(showf fx.txt)" = fx ] || fail "a fix(ci): commit did not land on a red main (exit $rc): $(cat "$T/out")"
+sync rd; echo rd > rd.txt; cm rd; m0=$(main); run; [ "$rc" = 10 ] && [ "$(jf result)" = blocked-red ] && [ "$(main)" = "$m0" ] && ran_case || fail "a red main did not block (exit $rc): $(cat "$T/out")"
+sync fx; echo fx > fx.txt; cm fx "fix(ci): repair main"; run; [ "$rc" = 0 ] && [ "$(showf fx.txt)" = fx ] && ran_case || fail "a fix(ci): commit did not land on a red main (exit $rc): $(cat "$T/out")"
 printf '5\tabc123abc123\tfeat: ok\n' > "$T/latest"; printf 'tier1\tsuccess\ntier2\tfailure\n' > "$T/jobs"; echo "real regression" > "$T/faillog"; echo on > "$T/watchdog"
-sync fz; echo fz > fz.txt; cm fz; m0=$(main); run; [ "$rc" = 14 ] && [ "$(jf result)" = held ] && [ "$(main)" = "$m0" ] || fail "a frozen main did not hold (exit $rc): $(cat "$T/out")"
-rm -f "$T/watchdog" "$T/latest" "$T/jobs" "$common/lung-tier2-freeze"; run; [ "$rc" = 0 ] && [ "$(showf fz.txt)" = fz ] || fail "after the freeze lifted the commit did not land: $(cat "$T/out")"
+sync fz; echo fz > fz.txt; cm fz; m0=$(main); run; [ "$rc" = 14 ] && [ "$(jf result)" = held ] && [ "$(main)" = "$m0" ] && ran_case || fail "a frozen main did not hold (exit $rc): $(cat "$T/out")"
+rm -f "$T/watchdog" "$T/latest" "$T/jobs" "$common/lung-tier2-freeze"; run; [ "$rc" = 0 ] && [ "$(showf fz.txt)" = fz ] && ran_case || fail "after the freeze lifted the commit did not land: $(cat "$T/out")"
 # 11. land-time commit checks: each stops with its own message, main untouched
 seqf() { seq 1 "$1" | sed "s/^/$2/"; }
-sync k1; echo o > o.txt; cm k1 "update stuff"; m0=$(main); run; [ "$rc" = 1 ] && grep -q "Conventional" "$T/out" && [ "$(main)" = "$m0" ] || fail "a bad subject did not stop: $(cat "$T/out")"
-sync k2; echo p > p.txt; git add -A; git commit -qm "feat(test): k2"; run; [ "$rc" = 1 ] && grep -q "Task-ID" "$T/out" && [ "$(main)" = "$m0" ] || fail "no Task-ID did not stop: $(cat "$T/out")"
-sync k3; echo q > q.txt; git add -A; git commit -qm "feat(test): k3" -m "$(printf 'Task-ID: t3\nAgent-Run: none recorded')"; run; [ "$rc" = 1 ] && grep -q "none recorded" "$T/out" && [ "$(main)" = "$m0" ] || fail "'Agent-Run: none recorded' did not stop: $(cat "$T/out")"
-sync k4; mkdir -p impl; seqf 160 r > impl/k4.lean; cm k4; run; [ "$rc" = 1 ] && grep -q "160 production lines" "$T/out" && grep -q "Diff-Budget" "$T/out" && [ "$(main)" = "$m0" ] || fail "160 production lines without a waiver did not stop: $(cat "$T/out")"
+sync k1; echo o > o.txt; cm k1 "update stuff"; m0=$(main); run; [ "$rc" = 1 ] && grep -q "Conventional" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a bad subject did not stop: $(cat "$T/out")"
+sync k2; echo p > p.txt; git add -A; git commit -qm "feat(test): k2"; run; [ "$rc" = 1 ] && grep -q "Task-ID" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "no Task-ID did not stop: $(cat "$T/out")"
+sync k3; echo q > q.txt; git add -A; git commit -qm "feat(test): k3" -m "$(printf 'Task-ID: t3\nAgent-Run: none recorded')"; run; [ "$rc" = 1 ] && grep -q "none recorded" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "'Agent-Run: none recorded' did not stop: $(cat "$T/out")"
+sync k4; mkdir -p impl; seqf 160 r > impl/k4.lean; cm k4; run; [ "$rc" = 1 ] && grep -q "160 production lines" "$T/out" && grep -q "Diff-Budget" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "160 production lines without a waiver did not stop: $(cat "$T/out")"
 sync k5; mkdir -p impl; seqf 160 s > impl/k5.lean; git add -A; git commit -qm "feat(test): k5" -m "$(printf 'Task-ID: t5\nAgent-Run: j5\nDiff-Budget: split into two next; one table\nFeature-Flag: LUNG_X')"; run
-grep -q '^Feature-Flag: LUNG_X$' <<<"$(rgit log -1 --format=%B main)" && [ "$rc" = 0 ] && grep -q "waived: split into two next" "$T/out" || fail "k5 (waived budget) did not land with its trailers (exit $rc): $(cat "$T/out")"
-sync k6; mkdir -p docs; seqf 160 t > docs/k6.md; cm k6; run; [ "$rc" = 0 ] || fail "160 lines under docs/ were held to the production budget: $(cat "$T/out")"
+grep -q '^Feature-Flag: LUNG_X$' <<<"$(rgit log -1 --format=%B main)" && [ "$rc" = 0 ] && grep -q "waived: split into two next" "$T/out" && ran_case || fail "k5 (waived budget) did not land with its trailers (exit $rc): $(cat "$T/out")"
+sync k6; mkdir -p docs; seqf 160 t > docs/k6.md; cm k6; run; [ "$rc" = 0 ] && ran_case || fail "160 lines under docs/ were held to the production budget: $(cat "$T/out")"
 # batch support (scripts/land-queue, docs/decisions/0013-tier1-speed.md): --check judges the commits (the land-time checks) and stops before the lock, any rebase and Tier 1; --group waives ONLY the size budget (the queue enforces it per
 # entry at enqueue; every other per-commit check stays); LAND_LOCK_HELD=1 (set by the queue, which holds the same lock) skips taking it
 sync b1c; echo b1c > b1c.txt; cm b1c; m0=$(main); n0=$(cat "$T/t1n" 2>/dev/null || echo 0); run --check
-[ "$rc" = 0 ] && [ "$(jf result)" = checked ] && [ "$(main)" = "$m0" ] && [ "$(cat "$T/t1n" 2>/dev/null || echo 0)" = "$n0" ] || fail "--check on a good commit did not just check (exit $rc): $(cat "$T/out")"
-sync b2c; echo b2c > b2c.txt; cm b2c "update stuff"; run --check; [ "$rc" = 1 ] && grep -q "Conventional" "$T/out" || fail "--check passed a bad subject (exit $rc)"
-sync b3c; mkdir -p impl; seqf 160 w > impl/b3c.lean; cm b3c; run --check; [ "$rc" = 1 ] && grep -q "Diff-Budget" "$T/out" || fail "--check passed 160 production lines without a waiver (exit $rc)"
-m0=$(main); run --group; [ "$rc" = 0 ] && [ "$(jf result)" = landed ] && [ "$(main)" != "$m0" ] || fail "--group did not waive the size budget (exit $rc): $(cat "$T/out")"
-sync b4c; echo b4c > b4c.txt; cm b4c "update stuff"; m0=$(main); run --group; [ "$rc" = 1 ] && grep -q "Conventional" "$T/out" && [ "$(main)" = "$m0" ] || fail "--group waived more than the size budget (exit $rc)"
+[ "$rc" = 0 ] && [ "$(jf result)" = checked ] && [ "$(main)" = "$m0" ] && [ "$(cat "$T/t1n" 2>/dev/null || echo 0)" = "$n0" ] && ran_case || fail "--check on a good commit did not just check (exit $rc): $(cat "$T/out")"
+sync b2c; echo b2c > b2c.txt; cm b2c "update stuff"; run --check; [ "$rc" = 1 ] && grep -q "Conventional" "$T/out" && ran_case || fail "--check passed a bad subject (exit $rc)"
+sync b3c; mkdir -p impl; seqf 160 w > impl/b3c.lean; cm b3c; run --check; [ "$rc" = 1 ] && grep -q "Diff-Budget" "$T/out" && ran_case || fail "--check passed 160 production lines without a waiver (exit $rc)"
+m0=$(main); run --group; [ "$rc" = 0 ] && [ "$(jf result)" = landed ] && [ "$(main)" != "$m0" ] && ran_case || fail "--group did not waive the size budget (exit $rc): $(cat "$T/out")"
+sync b4c; echo b4c > b4c.txt; cm b4c "update stuff"; m0=$(main); run --group; [ "$rc" = 1 ] && grep -q "Conventional" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "--group waived more than the size budget (exit $rc)"
 sync b5c; echo b5c > b5c.txt; cm b5c; m0=$(main); rm -f "$T/held" "$T/release"
 ( flock 8; touch "$T/held"; while [ ! -e "$T/release" ]; do sleep 0.05; done ) 8>"$common/land.lock" & hl=$!
-for _ in $(seq 400); do [ -e "$T/held" ] && break; sleep 0.05; done; [ -e "$T/held" ] || fail "the lock holder never started"
+for _ in $(seq 400); do [ -e "$T/held" ] && break; sleep 0.05; done; [ -e "$T/held" ] && ran_case || fail "the lock holder never started"
 LAND_LOCK_WAIT_SECONDS=1 run; [ "$rc" = 15 ] && [ "$(main)" = "$m0" ] || { touch "$T/release"; fail "without LAND_LOCK_HELD a held lock did not stop it (exit $rc)"; }
-LAND_LOCK_HELD=1 run; touch "$T/release"; wait "$hl"; [ "$rc" = 0 ] && [ "$(main)" != "$m0" ] || fail "LAND_LOCK_HELD=1 did not skip the lock (exit $rc): $(cat "$T/out")"
+LAND_LOCK_HELD=1 run; touch "$T/release"; wait "$hl"; [ "$rc" = 0 ] && [ "$(main)" != "$m0" ] && ran_case || fail "LAND_LOCK_HELD=1 did not skip the lock (exit $rc): $(cat "$T/out")"
 # a generated file edited by hand is refused by the gate-diff check (exit 12), main untouched
-sync k7; mkdir -p impl; seqf 20 u > impl/gen.txt; cm k7; m0=$(main); run; [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "hand edit" "$T/out" && [ "$(main)" = "$m0" ] || fail "a hand-edited generated file was not stopped (exit $rc): $(cat "$T/out")"
+sync k7; mkdir -p impl; seqf 20 u > impl/gen.txt; cm k7; m0=$(main); run; [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "hand edit" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a hand-edited generated file was not stopped (exit $rc): $(cat "$T/out")"
 # 11b. the standing grant (docs/decisions/0017-standing-grant.md): only a fleet member's landing (LUNG_DEPTH set) is judged by scripts/standing-grant gate, on the rebased diff, with the worker's branch; refused = exit 16 and nothing lands
 printf '#!/bin/sh\necho "$STANDING_BRANCH $*" >> "$T/sg.calls"; exit "$(cat "$T/sg.rc" 2>/dev/null || echo 0)"\n' > "$T/sg"; chmod +x "$T/sg"; rm -f "$T/sg.calls" "$T/sg.rc"
-sync sg1; echo sg1 > sg1.txt; cm sg1; STANDING_GRANT_CMD="$T/sg" run; [ "$rc" = 0 ] && [ ! -e "$T/sg.calls" ] || fail "a landing that is not a fleet member's was judged by the standing grant (exit $rc): $(cat "$T/out")"
+sync sg1; echo sg1 > sg1.txt; cm sg1; STANDING_GRANT_CMD="$T/sg" run; [ "$rc" = 0 ] && [ ! -e "$T/sg.calls" ] && ran_case || fail "a landing that is not a fleet member's was judged by the standing grant (exit $rc): $(cat "$T/out")"
 sync sg2; echo sg2 > sg2.txt; cm sg2; m0=$(main); echo 16 > "$T/sg.rc"; LUNG_DEPTH=1 STANDING_GRANT_CMD="$T/sg" run
-[ "$rc" = 16 ] && [ "$(jf result)" = standing-refused ] && [ "$(main)" = "$m0" ] && grep -qx "sg2 gate origin/main HEAD" "$T/sg.calls" || fail "a fleet member's landing the grant refuses was not stopped with exit 16 (exit $rc): $(cat "$T/out") $(cat "$T/sg.calls" 2>/dev/null)"
-echo 0 > "$T/sg.rc"; LUNG_DEPTH=1 STANDING_GRANT_CMD="$T/sg" run; [ "$rc" = 0 ] && [ "$(showf sg2.txt)" = sg2 ] || fail "a fleet member's landing the grant allows did not land (exit $rc): $(cat "$T/out")"
+[ "$rc" = 16 ] && [ "$(jf result)" = standing-refused ] && [ "$(main)" = "$m0" ] && grep -qx "sg2 gate origin/main HEAD" "$T/sg.calls" && ran_case || fail "a fleet member's landing the grant refuses was not stopped with exit 16 (exit $rc): $(cat "$T/out") $(cat "$T/sg.calls" 2>/dev/null)"
+echo 0 > "$T/sg.rc"; LUNG_DEPTH=1 STANDING_GRANT_CMD="$T/sg" run; [ "$rc" = 0 ] && [ "$(showf sg2.txt)" = sg2 ] && ran_case || fail "a fleet member's landing the grant allows did not land (exit $rc): $(cat "$T/out")"
 # 12. bad input: nothing to land (exit 2), an unknown flag (2), a merge commit in the range (2)
-sync n; run; [ "$rc" = 2 ] && grep -q "nothing to land" "$T/out" || fail "an empty range was not refused (exit $rc): $(cat "$T/out")"
-run --nonsense; [ "$rc" = 2 ] || fail "an unknown flag was accepted"
-sync mg; echo mg > mg.txt; cm mg; git checkout -q -b side HEAD~1; echo s > s.txt; cm s; git checkout -q mg; git merge -q --no-ff side -m "feat(test): merge" 2>/dev/null; run; [ "$rc" = 2 ] && grep -q "merge commits" "$T/out" || fail "a merge commit was not refused (exit $rc): $(cat "$T/out")"
+sync n; run; [ "$rc" = 2 ] && grep -q "nothing to land" "$T/out" && ran_case || fail "an empty range was not refused (exit $rc): $(cat "$T/out")"
+run --nonsense; [ "$rc" = 2 ] && ran_case || fail "an unknown flag was accepted"
+sync mg; echo mg > mg.txt; cm mg; git checkout -q -b side HEAD~1; echo s > s.txt; cm s; git checkout -q mg; git merge -q --no-ff side -m "feat(test): merge" 2>/dev/null; run; [ "$rc" = 2 ] && grep -q "merge commits" "$T/out" && ran_case || fail "a merge commit was not refused (exit $rc): $(cat "$T/out")"
 # the gate-defining set: a commit touching none never runs the relabel-attack suite; one touching a gate source lands only when the suite passes on the proposed tree (exit 12, main untouched, otherwise)
-[ ! -e "$T/rel.calls" ] || fail "the relabel-attack suite ran for commits that touch no gate-defining file: $(cat "$T/rel.calls")"
-[ ! -e "$T/bld.calls" ] || fail "the scratch tree was built for commits that touch no gate-defining file"
+[ ! -e "$T/rel.calls" ] && ran_case || fail "the relabel-attack suite ran for commits that touch no gate-defining file: $(cat "$T/rel.calls")"
+[ ! -e "$T/bld.calls" ] && ran_case || fail "the scratch tree was built for commits that touch no gate-defining file"
 sync at1; echo '# x' >> scripts/cgate.py; cm at1; m0=$(main); echo 1 > "$T/rel.rc"; run
-[ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "relabel-attack suite fails on the proposed gates" "$T/out" && grep -q "gate-defining files touched (scripts/cgate.py)" "$T/out" && [ "$(main)" = "$m0" ] && grep -qx -- "--tree . --base origin/main" "$T/rel.calls" || fail "a gate change whose attack suite fails was not stopped (exit $rc): $(cat "$T/out")"
+[ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "relabel-attack suite fails on the proposed gates" "$T/out" && grep -q "gate-defining files touched (scripts/cgate.py)" "$T/out" && [ "$(main)" = "$m0" ] && grep -qx -- "--tree . --base origin/main" "$T/rel.calls" && ran_case || fail "a gate change whose attack suite fails was not stopped (exit $rc): $(cat "$T/out")"
 # a scratch tree that does not build stops the landing before the suite (exit 13), and the suite never sees a stale build
 rm -f "$T/bld.calls" "$T/rel.calls"; echo 1 > "$T/bld.rc"; run
-[ "$rc" = 13 ] && [ "$(main)" = "$m0" ] && [ ! -e "$T/rel.calls" ] && grep -q "does not build" "$T/out" || fail "a scratch tree that does not build did not stop the landing before the suite (exit $rc): $(cat "$T/out")"
+[ "$rc" = 13 ] && [ "$(main)" = "$m0" ] && [ ! -e "$T/rel.calls" ] && grep -q "does not build" "$T/out" && ran_case || fail "a scratch tree that does not build did not stop the landing before the suite (exit $rc): $(cat "$T/out")"
 rm -f "$T/bld.rc"; echo 0 > "$T/rel.rc"; run
-[ "$rc" = 0 ] && [ -e "$T/bld.calls" ] && grep -q "relabel-attack suite: PASS relabel-attacks: stub" "$T/out" && [ "$(main)" != "$m0" ] || fail "a gate change whose attack suite passes did not land (exit $rc): $(cat "$T/out")"
+[ "$rc" = 0 ] && [ -e "$T/bld.calls" ] && grep -q "relabel-attack suite: PASS relabel-attacks: stub" "$T/out" && [ "$(main)" != "$m0" ] && ran_case || fail "a gate change whose attack suite passes did not land (exit $rc): $(cat "$T/out")"
 # delta selection (docs/decisions/0013-tier1-speed.md): land-direct runs Tier 1 with LUNG_SELECT=1 and the base it rebased onto BY DEFAULT; LUNG_SELECT=0 in the caller's environment turns it off (every test); Tier 2 never selects
-[ -s "$T/sel.seen" ] && ! grep -qv '^1 origin/main$' "$T/sel.seen" || fail "land-direct did not run Tier 1 with LUNG_SELECT=1 and LUNG_SELECT_BASE=origin/main by default: $(sort -u "$T/sel.seen")"
-: > "$T/sel.seen"; sync sel0; echo sel0 > sel0.txt; cm sel0; LUNG_SELECT=0 run; [ "$rc" = 0 ] && [ "$(sort -u "$T/sel.seen")" = "0 origin/main" ] || fail "LUNG_SELECT=0 did not reach Tier 1 (exit $rc): $(sort -u "$T/sel.seen")"
+[ -s "$T/sel.seen" ] && ! grep -qv '^1 origin/main$' "$T/sel.seen" && ran_case || fail "land-direct did not run Tier 1 with LUNG_SELECT=1 and LUNG_SELECT_BASE=origin/main by default: $(sort -u "$T/sel.seen")"
+: > "$T/sel.seen"; sync sel0; echo sel0 > sel0.txt; cm sel0; LUNG_SELECT=0 run; [ "$rc" = 0 ] && [ "$(sort -u "$T/sel.seen")" = "0 origin/main" ] && ran_case || fail "LUNG_SELECT=0 did not reach Tier 1 (exit $rc): $(sort -u "$T/sel.seen")"
 repo=${land%/scripts/land-direct}; sets=$(grep -v "^[[:space:]]*#" "$repo/scripts/tier2.sh" "$repo/.github/workflows/ci.yml" | grep LUNG_SELECT || true)
-[ -z "$sets" ] && grep -q "LUNG_SELECT:-0" "$repo/scripts/tier1.sh" || fail "Tier 2 (the full suite after the merge) must never select: tier1.sh defaults to 0 and neither tier2.sh nor the workflow sets LUNG_SELECT"
+[ -z "$sets" ] && grep -q "LUNG_SELECT:-0" "$repo/scripts/tier1.sh" && ran_case || fail "Tier 2 (the full suite after the merge) must never select: tier1.sh defaults to 0 and neither tier2.sh nor the workflow sets LUNG_SELECT"
 # BOUNDED steps: a Tier 1 (and a hung gate) that runs over its bound is killed with a plain line, the run stops as that step's failure (exit 13 / 12), nothing lands, and the lease and lock are released (the next run lands)
 sync to1; echo to1 > to1.txt; cm to1; m0=$(main)
-LAND_TIER1_TIMEOUT=2 TIER1_CMD="sleep 100" run; [ "$rc" = 13 ] && [ "$(main)" = "$m0" ] && grep -q "TIMED OUT: Tier 1 ran past 2s" "$T/out" || fail "a Tier 1 past its bound was not killed and named (exit $rc): $(cat "$T/out")"
-[ ! -e "$common/land.lease" ] || fail "the lease outlived a stopped run"
+LAND_TIER1_TIMEOUT=2 TIER1_CMD="sleep 100" run; [ "$rc" = 13 ] && [ "$(main)" = "$m0" ] && grep -q "TIMED OUT: Tier 1 ran past 2s" "$T/out" && ran_case || fail "a Tier 1 past its bound was not killed and named (exit $rc): $(cat "$T/out")"
+[ ! -e "$common/land.lease" ] && ran_case || fail "the lease outlived a stopped run"
 printf '#!/bin/sh\nexec sleep 100\n' > "$T/hang"; chmod +x "$T/hang"
-GATE_DIFF_CMD="$T/hang" LAND_STEP_TIMEOUT=2 run; [ "$rc" = 12 ] && [ "$(main)" = "$m0" ] && grep -q "TIMED OUT: gate-diff-improving --touched ran past 2s" "$T/out" || fail "a gate-diff past its bound was not killed and named (exit $rc): $(cat "$T/out")"
-run; [ "$rc" = 0 ] && [ "$(main)" != "$m0" ] || fail "the run after a timed-out one did not land (exit $rc): $(cat "$T/out")"
+GATE_DIFF_CMD="$T/hang" LAND_STEP_TIMEOUT=2 run; [ "$rc" = 12 ] && [ "$(main)" = "$m0" ] && grep -q "TIMED OUT: gate-diff-improving --touched ran past 2s" "$T/out" && ran_case || fail "a gate-diff past its bound was not killed and named (exit $rc): $(cat "$T/out")"
+run; [ "$rc" = 0 ] && [ "$(main)" != "$m0" ] && ran_case || fail "the run after a timed-out one did not land (exit $rc): $(cat "$T/out")"
 # LEASE: a holder whose heartbeat is stale (a hung landing) is broken by the next lander: the holder is killed, the lock replaced, the break logged, and the landing goes through;
 # a holder with a FRESH heartbeat (or no lease at all, above) is never broken
 rm -f "$T/held"; ( exec 8>"$common/land.lock"; flock 8; touch "$T/held"; exec sleep 300 ) & hl=$!
-for _ in $(seq 400); do [ -e "$T/held" ] && break; sleep 0.05; done; [ -e "$T/held" ] || fail "the lease holder never started"
+for _ in $(seq 400); do [ -e "$T/held" ] && break; sleep 0.05; done; [ -e "$T/held" ] && ran_case || fail "the lease holder never started"
 st_=$(awk '{sub(/^.*\) /,""); print $20}' "/proc/$hl/stat")
 printf 'pid=%s start=%s task=hung at=1\n' "$hl" "$st_" > "$common/land.lease"; : > "$common/land.lease.hb"
 sync ls1; echo ls1 > ls1.txt; cm ls1; m0=$(main)
@@ -215,14 +216,15 @@ touch -d '2 hours ago' "$common/land.lease.hb"
 LAND_LOCK_WAIT_SECONDS=30 LAND_LEASE_STALE_SECONDS=600 run
 [ "$rc" = 0 ] && [ "$(main)" != "$m0" ] && grep -q "LEASE BROKEN: the lock holder (pid $hl, task hung)" "$T/out" && grep -q "holder pid=$hl task=hung" "$common/land-lease.log" || { kill "$hl" 2>/dev/null || true; fail "a stale lease was not broken and the landing done (exit $rc): $(cat "$T/out")"; }
 for _ in $(seq 100); do kill -0 "$hl" 2>/dev/null || break; sleep 0.1; done; ! kill -0 "$hl" 2>/dev/null || { kill -9 "$hl" 2>/dev/null || true; fail "the stale lease holder was not terminated"; }
-[ ! -e "$common/land.lease" ] || fail "the lease outlived the run that broke the previous one"
+[ ! -e "$common/land.lease" ] && ran_case || fail "the lease outlived the run that broke the previous one"
 # a lease whose pid is NOT the process that took it (a reused pid: the start time differs) is replaced but nobody is killed
 rm -f "$T/held"; ( exec 8>"$common/land.lock"; flock 8; touch "$T/held"; exec sleep 300 ) & hl=$!
 for _ in $(seq 400); do [ -e "$T/held" ] && break; sleep 0.05; done
 printf 'pid=%s start=1 task=reused at=1\n' "$hl" > "$common/land.lease"; touch -d '2 hours ago' "$common/land.lease"; rm -f "$common/land.lease.hb"
 sync ls2; echo ls2 > ls2.txt; cm ls2; m0=$(main); LAND_LOCK_WAIT_SECONDS=30 LAND_LEASE_STALE_SECONDS=600 run
 kill -0 "$hl" 2>/dev/null; alive=$?; kill "$hl" 2>/dev/null || true
-[ "$rc" = 0 ] && [ "$alive" = 0 ] && grep -q "LEASE BROKEN" "$T/out" || fail "a lease of a reused pid killed the wrong process or did not land (exit $rc, alive=$alive): $(cat "$T/out")"
+[ "$rc" = 0 ] && [ "$alive" = 0 ] && grep -q "LEASE BROKEN" "$T/out" && ran_case || fail "a lease of a reused pid killed the wrong process or did not land (exit $rc, alive=$alive): $(cat "$T/out")"
 # every update of the whole run was to main, and a fast-forward (denyNonFastForwards would have refused anything else)
-[ -z "$(awk '$1 != "refs/heads/main"' "$T/updates")" ] || fail "a ref other than main was updated: $(cat "$T/updates")"
+[ -z "$(awk '$1 != "refs/heads/main"' "$T/updates")" ] && ran_case || fail "a ref other than main was updated: $(cat "$T/updates")"
+ran_done test_land_direct
 echo "tier1: land-direct: lands direct to main (no branch, no PR, no force), one coordinator: race, conflict, baselines, F3, tier1 failure, main moving, refused push, hold, red/frozen main, commit checks: ok"

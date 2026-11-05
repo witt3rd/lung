@@ -94,3 +94,7 @@ scripts/test_pinned_lib.sh
 scripts/relabel-attacks.sh
 scripts/attacks/
 scripts/test_relabel_attacks.sh
+scripts/ran-evidence.sh
+scripts/lib-ran.sh
+scripts/check-zero-warning.sh
+scripts/test_ran_evidence.sh
