@@ -50,6 +50,7 @@ structure Env where
   inbox : Option Lung.InboxPort.Backend := none   -- where the commissioner (or anyone) steers this agent
   seen : IO.Ref (List String)                      -- inbox ids already recorded in the journal
   gate : Option Lung.Verifier.Cfg := none                    -- the verifier's checks (the policy around them is the machine's)
+  stop : IO.Ref (Option String)                              -- the report of a run that was ended at its first write to a read-only path (`LungSpec.Refusal.writeStop`); none while it runs
 
 
 /-- Store a text (see `Lung.Store.put`). -/

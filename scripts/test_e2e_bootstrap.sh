@@ -108,7 +108,7 @@ verdict = "I read the diff against the criterion.\n" + ("VERDICT: FAIL: the numb
 chief = [tc("list_asks"), tc("take_ask", issue=1), tc("start_steward", issue=1), "Steward running.", tc("verify_ask", issue=1, ref="agent/1-t1", pr=e["PR_URL"]), "Validating.",
          tc("ask_principal", issue=1, question=("Merge %s ?" % e["PR_URL"]) if good else "The validator refused agent/1-t1: reject it?",
             options="merge or reject", recommendation="merge" if good else "reject"), "Ask 1 is held for the principal."]
-steward = [tc("delegate", goal="Refresh HANDOFF section 6 numbers", done_when=e["DONE_WHEN"], delivery="pr", autonomy="edit_and_commit"), "Crew running.",
+steward = [tc("delegate", goal="Refresh HANDOFF section 6 numbers", done_when=e["DONE_WHEN"], delivery="pr", autonomy="edit_and_commit", files="docs/HANDOFF.md"), "Crew running.",
            tc("validate_task", task=1), "Validating."]
 steward += [tc("deliver_task", task=1), "Delivering.", "Task 1 is done, validated and delivered as %s." % e["PR_URL"]] if good \
       else [tc("stop_task", task=1), "Task 1 did not pass validation; nothing was delivered."]

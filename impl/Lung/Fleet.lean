@@ -11,6 +11,7 @@ import LungSpec.Projection
 import LungSpec.Reading
 import LungSpec.Settle
 import LungSpec.Calls
+import LungSpec.Feasibility
 import LungSpec.Say
 import Lung.Inbox
 import Lung.Members
@@ -73,6 +74,7 @@ structure Fleet where
   recs    : IO.Ref (Array Rec)
   sp      : Members.Spawner         -- the members' processes (one handler, one suite)
   startup : IO.Ref (Array String)    -- tasks the record shows in flight that this fresh process has no member for
+  base    : IO.Ref (Option (String × LungSpec.Feasibility.Base))   -- the finish gate's verdict on the base commit it was probed at (once per base)
   record  : String → IO Unit        -- a task record, written to the agent's own journal (signed, fenced, replayed)
 
 def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Nat) (record : String → IO Unit)
@@ -81,7 +83,7 @@ def Fleet.open (dir repo : System.FilePath) (project request depth maxTasks : Na
   -- the task table is a projection of the journal (`Steward.tableOf`: the last record for an id wins); this process has started no crew, so a task in flight in it is an orphan
   let recs := LungSpec.Steward.tableOf past.toList
   let orphans := (LungSpec.Projection.fleetOrphans recs).toArray
-  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs.toArray, sp := ← Members.processSpawner, startup := ← IO.mkRef orphans, record }
+  pure { dir, repo, project, request, depth, maxTasks, seen := ← IO.mkRef [], recs := ← IO.mkRef recs.toArray, sp := ← Members.processSpawner, startup := ← IO.mkRef orphans, base := ← IO.mkRef none, record }
 
 def Fleet.save (f : Fleet) (r : Rec) : IO Unit := do
   f.recs.modify fun a => (a.filter (·.id != r.id)).push r
@@ -180,6 +182,27 @@ def Fleet.carry (f : Fleet) (name : String) (e : Steward.Entry) : IO String := d
     fresh ← Lung.Inbox.send i.path corr (LungSpec.Provenance.stewardText corr i.msg)
   f.say name p.reply fresh
 
+/-! ### The feasibility facts (`LungSpec.Feasibility`): what the check reads, from the world. Every decision is the spec's; these only read and run. -/
+
+/-- The finish gate's verdict on the base the crews start from, probed ONCE per base commit (`Feasibility.cached`). The probe is the operator's command `LUNG_BASE_PROBE` (`probeArgv`: `timeout 900 bash -c`,
+in the primary clone): exit 0 = green, exit 1 = red and its first line names the failing check, anything else, or no probe configured, = unknown, which never refuses (`Feasibility.Base.ofProbe`). It runs no model. -/
+def Fleet.baseVerdict (f : Fleet) : IO LungSpec.Feasibility.Base := do
+  let some cmd := LungSpec.Feasibility.probeCmd (← IO.getEnv "LUNG_BASE_PROBE") | pure .unknown
+  let head ← (do
+      let o ← IO.Process.output { cmd := "git", args := #["-C", f.repo.toString, "rev-parse", "HEAD"], stdin := .null }
+      pure (LungSpec.Feasibility.headOf o.exitCode.toNat o.stdout)).catchExceptions fun _ => pure ""
+  if let some b := LungSpec.Feasibility.cached (← f.base.get) head then return b
+  let b ← (do
+      let o ← IO.Process.output { cmd := "timeout", args := (LungSpec.Feasibility.probeArgv cmd).toArray, cwd := some f.repo, stdin := .null }
+      pure (LungSpec.Feasibility.Base.ofProbe o.exitCode.toNat o.stdout)).catchExceptions fun _ => pure .unknown
+  f.base.modify fun old => (LungSpec.Feasibility.toCache head b).or old
+  pure b
+
+/-- What a delegation's check reads from the world: the jail's list, the task repository, the primary clone and its protected list (a file that cannot be read lists nothing). -/
+def Fleet.world (f : Fleet) : IO LungSpec.Feasibility.World := do
+  pure { jailEnv := ← IO.getEnv "LUNG_JAIL_PROTECT", taskRepo := ← IO.getEnv "LUNG_TASK_REPO", repo := f.repo.toString,
+         protectedText := ← (IO.FS.readFile (f.repo / "scripts" / "protected-paths.txt")).catchExceptions fun _ => pure "" }
+
 /-- One call from the model. `Steward.entry` answers it (`Calls.front`: JSON, the doom-loop guard, which verb, which arguments; proved total, its refusals bracketed;
 then `Steward.verb` decides, proved: the cap, the complete brief, the validator who is not the author, authority to land, no verb marking a task done or retired;
 and the plan says what the world does); this reads the world and performs what comes back. The doom-loop guard's history: how often this exact call was made before
@@ -189,7 +212,14 @@ def Fleet.call (f : Fleet) (name args : String) : IO String := do
   let times := (← f.seen.get).count key
   f.seen.modify (key :: ·)
   let auth := Steward.authorized (← authTexts) f.project f.request
-  f.carry name (Steward.entry (← f.planCtx) (← f.state) (← f.recs.get).toList auth (Calls.front name args times))
+  let parsed := Calls.front name args times
+  -- the feasibility facts are read for every call (cheap) and used by a delegation alone; the base is probed only when the spec asks (`Parse.probe?`: nothing static refuses the task)
+  let w ← f.world
+  let base ← match parsed.probe? (w.facts .unknown) with
+    | some _ => f.baseVerdict
+    | none => pure .unknown
+  let st := { (← f.state) with facts := w.facts base }
+  f.carry name (Steward.entry (← f.planCtx) st (← f.recs.get).toList auth parsed)
 
 /-! ### The tools the model sees -/
 

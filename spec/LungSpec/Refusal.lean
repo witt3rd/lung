@@ -1,6 +1,5 @@
 import LungSpec.Chief
 import LungSpec.Steward
-import LungSpec.Feasibility
 /-! # What a refusal says (decision 0007: the wording leaves the handler)
 
 The chief's and the steward's verbs (`LungSpec.Chief.verb`, `LungSpec.Steward.verb`) return a symbolic `Reply`; a refusal is one of
@@ -95,13 +94,16 @@ def phCrewSteer := "only a running crew member can be steered"
 def phAuthority := "the principal's explicit authority"
 def phBrief := "the brief is incomplete"
 def phCrewDone := "its crew has not finished"
+def phNoCall := "No crew was started and no model call was made."
 def phToDo := "What to do:"
 def phJailRO := "read-only in the crew's jail"
+def phProtected := "the protected set"
+def phBaseRed := "is red on the base"
 
 /-- No phrase is empty (a fact that is the empty string would be mentioned by every text). -/
 theorem phrases_nonempty :
     [phTaken, phCap, phLedger, phRunning, phRestarted, phSteer, phMessage, phQuestion, phLanded, phNotIn, phNoTask, phCrewSteer,
-     phAuthority, phBrief, phCrewDone, phToDo, phJailRO].all (fun p => decide (p ≠ "")) = true := by
+     phAuthority, phBrief, phCrewDone, phNoCall, phToDo, phJailRO, phProtected, phBaseRed].all (fun p => decide (p ≠ "")) = true := by
   decide
 
 /-! ## The chief -/
@@ -206,6 +208,7 @@ end Chief
 /-! ## The steward -/
 section Fleet
 open LungSpec.Steward (Reply)
+open LungSpec.Feasibility (Blocked)
 
 /-- What the handler reads from the world for a steward wording. -/
 structure FleetCtx where
@@ -217,8 +220,17 @@ structure FleetCtx where
   crewRuns : Nat → Bool          -- is a crew member running for this task
 
 def fleetIsOk : Reply → Bool
-  | .assigned _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .delivering _ | .stopped _ | .listed | .shown _ => true
-  | .refusedCap | .refusedBrief | .noSuchTask _ | .refusedStage _ _ | .refusedNotFinished _ | .refusedNotRunning _ | .refusedAuthority _ | .refusedDelivered _ => false
+  | .assigned _ _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .delivering _ | .stopped _ | .listed | .shown _ => true
+  | .refusedCap | .refusedBrief | .refusedInfeasible _ | .noSuchTask _ | .refusedStage _ _ | .refusedNotFinished _ | .refusedNotRunning _ | .refusedAuthority _ | .refusedDelivered _ => false
+
+/-- Why each kind of blocked path cannot be written, in plain words (the kinds present, in a fixed order). -/
+def explainOf (bs : List Blocked) : String :=
+  "; ".intercalate ([Feasibility.PathKind.readOnly, .protectedSet, .badPath].filterMap fun k =>
+    if (Feasibility.group bs k).isEmpty then none
+    else some (match k with
+      | .readOnly => phJailRO ++ " (scripts/, spec/, substrate/, CODEOWNERS, AGENTS.md, .config/ and .github/ by default)"
+      | .protectedSet => "in " ++ phProtected ++ " (scripts/protected-paths.txt), which lands as its own commit through scripts/land-direct, never as a crew's task"
+      | .badPath => "not a path inside the repository: name each file relative to the repository root, no leading `/`, no `..` out of it, not empty"))
 
 def fleetBody (c : FleetCtx) : Reply → List Seg
   | .noSuchTask id => [.lit phNoTask, .lit " ", .num id]
@@ -240,7 +252,13 @@ def fleetBody (c : FleetCtx) : Reply → List Seg
   | .refusedCap => [.lit "refused: this steward already holds ", .num c.maxTasks, .lit " tasks (", .lit phCap, .lit "); settle some first"]
   | .refusedBrief =>
     [.lit "refused: ", .lit phBrief, .lit ". A brief needs goal, done_when (what counts as complete), delivery (branch|pr|none) and autonomy (read_only|edit|edit_and_commit); I will not guess a missing field."]
-  | .assigned _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .delivering _ | .stopped _ | .listed | .shown _ => generic
+  | .refusedInfeasible (.paths bs) =>
+    [.lit "blocked(", .lit (Feasibility.tagOf bs), .lit "): the crew cannot do this task: every path it names is one a crew cannot write (", .lit (explainOf bs), .lit "). ",
+     .lit phNoCall, .lit " ", .lit phToDo, .lit " name the files the crew can write; split the task so each part names its own; or declare it read_only if it changes nothing."]
+  | .refusedInfeasible (.baseRed c) =>
+    [.lit "blocked(redBase: ", .lit c, .lit "): the finish gate ", .lit phBaseRed, .lit ", and a crew may not finish before the gate passes, so it could never finish. ", .lit phNoCall,
+     .lit " ", .lit phToDo, .lit " fix the base first (a fix(ci) change), then delegate again; or declare the task read_only if it changes nothing."]
+  | .assigned _ _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .delivering _ | .stopped _ | .listed | .shown _ => generic
 
 def fleetFacts (c : FleetCtx) : Reply → List Seg
   | .noSuchTask id => [.lit phNoTask, .num id]
@@ -251,7 +269,9 @@ def fleetFacts (c : FleetCtx) : Reply → List Seg
   | .refusedAuthority _ => [.lit phAuthority, .num c.project, .num c.request]
   | .refusedCap => [.num c.maxTasks, .lit phCap]
   | .refusedBrief => [.lit phBrief]
-  | .assigned _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .delivering _ | .stopped _ | .listed | .shown _ => []
+  | .refusedInfeasible (.paths bs) => [.lit (Feasibility.tagOf bs), .lit phNoCall, .lit phToDo]
+  | .refusedInfeasible (.baseRed c) => [.lit c, .lit phBaseRed, .lit phNoCall, .lit phToDo]
+  | .assigned _ _ _ | .validating _ _ _ | .reworking _ | .steerQueued _ | .landing _ | .delivering _ | .stopped _ | .listed | .shown _ => []
 
 def fleetWording (c : FleetCtx) (r : Reply) : String := render (bracket (fleetBody c r))
 
@@ -268,13 +288,17 @@ theorem fleet_wording_generic (c : FleetCtx) (r : Reply) (h : fleetIsOk r = true
   cases r <;> simp [fleetIsOk] at h <;> simp [fleetWording, fleetBody, generic, render_bracket, render, Seg.text]
 
 theorem fleet_facts_nonempty (c : FleetCtx) (r : Reply) (h : fleetIsOk r = false) : fleetFacts c r ≠ [] := by
-  cases r <;> simp [fleetIsOk] at h <;> simp [fleetFacts]
+  cases r with
+  | refusedInfeasible w => cases w <;> simp [fleetFacts]
+  | _ => simp [fleetIsOk] at h <;> simp [fleetFacts]
 
 theorem fleet_facts_none (c : FleetCtx) (r : Reply) (h : fleetIsOk r = true) : fleetFacts c r = [] := by
   cases r <;> simp [fleetIsOk] at h <;> simp [fleetFacts]
 
 theorem fleet_facts_in_body (c : FleetCtx) (r : Reply) : ∀ f ∈ fleetFacts c r, f ∈ fleetBody c r := by
-  cases r <;> simp [fleetFacts, fleetBody] <;> (try split) <;> (try split) <;> (try split) <;> (try split) <;> (try simp)
+  cases r with
+  | refusedInfeasible w => cases w <;> simp [fleetFacts, fleetBody]
+  | _ => simp [fleetFacts, fleetBody] <;> (try split) <;> (try split) <;> (try split) <;> (try split) <;> (try simp)
 
 /-- Every fact a steward refusal names occurs in the text the model reads. -/
 theorem fleet_mentions (c : FleetCtx) (r : Reply) : ∀ f ∈ fleetFacts c r, ∃ a b : String, fleetWording c r = a ++ f.text ++ b :=

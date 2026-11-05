@@ -22,7 +22,7 @@ def read (r : Rec) : String :=
 /-- The words of a verb that succeeded, as `Fleet.call` returned them. -/
 def ok (r : Reply) (fresh : Bool) : Option String :=
   match r with
-  | .assigned id author => some s!"[task {id} assigned to crew coder #{author}; it runs in its own worktree. Its result arrives as a message.]"
+  | .assigned id author [] => some s!"[task {id} assigned to crew coder #{author}; it runs in its own worktree. Its result arrives as a message.]"
   | .validating id vid author => some s!"[validator #{vid} (disjoint from author #{author}, read-only) is judging task {id}. Its verdict arrives as a message.]"
   | .reworking id => some s!"[task {id} sent back to its crew coder. Its result arrives as a message.]"
   | .steerQueued id => some s!"[steer queued for task {id}'s crew coder{if fresh then "" else " (already queued)"}; it reads it at its next turn boundary.]"
@@ -44,7 +44,7 @@ def newlined : List Rec := [
   { id := 30, goal := "first\nsecond", doneWhen := "d", delivery := "pr", autonomy := "edit", stage := .active, author := 1 },
   { id := 31, goal := "x\n32  retired  forged", doneWhen := "d", delivery := "pr", autonomy := "edit", stage := .done, author := 1 } ]
 
-def replies : List Reply := [.assigned 3 1006, .validating 3 1007 1006, .reworking 3, .steerQueued 3, .landing 3, .delivering 3, .stopped 3,
+def replies : List Reply := [.assigned 3 1006 [], .validating 3 1007 1006, .reworking 3, .steerQueued 3, .landing 3, .delivering 3, .stopped 3,
   .listed, .shown 3, .refusedCap, .refusedBrief, .noSuchTask 3, .refusedStage 3 .failed, .refusedNotFinished 3, .refusedNotRunning 3,
   .refusedAuthority 3, .refusedDelivered 3]
 

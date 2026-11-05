@@ -24,9 +24,10 @@ def tool (name desc : String) (props : List (String × String)) (req : List Stri
       ("required", Json.arr (req.toArray.map Json.str))])])]
 
 def tools : Json := Json.arr #[
-  tool "delegate" "Assign a task to a new crew coder, which works in its own git worktree. A brief needs all four fields; a missing one is refused."
+  tool "delegate" "Assign a task to a new crew coder, which works in its own git worktree. A brief needs all four fields; a missing one is refused. A task may name the files it will change; naming none is fine (the crew discovers where to edit). Named files are checked before any crew starts: a path the crew's jail mounts read-only (scripts/, spec/, ...) or the protected set holds is excluded and named in the reply, and the task is refused only if every path it names is one of those, or the finish gate is red on the base. A crew that discovers it must write a read-only path is stopped at that write."
     [("goal", "What to build or change"), ("done_when", "What counts as complete (concrete, checkable)"),
-     ("delivery", "branch | pr | none"), ("autonomy", "read_only | edit | edit_and_commit")] ["goal", "done_when", "delivery", "autonomy"],
+     ("delivery", "branch | pr | none"), ("autonomy", "read_only | edit | edit_and_commit"),
+     ("files", "Optional: the files (or directories) the task will change, relative to the repository root, comma or newline separated; leave empty to let the crew discover them")] ["goal", "done_when", "delivery", "autonomy", "files"],
   tool "validate_task" "Have a read-only validator, who is not the author, judge a finished task. Only a validator's PASS makes a task done." [("task", "Task id")] ["task"],
   tool "rework_task" "Send an active task back to its crew coder with instructions." [("task", "Task id"), ("instructions", "What to fix")] ["task", "instructions"],
   tool "steer_task" "Send a running crew coder a message it will read at its next turn boundary (a durable inbox item, not an interruption)." [("task", "Task id"), ("message", "What it should do or change")] ["task", "message"],
@@ -53,14 +54,14 @@ def decide (name args : String) (times : Nat) : String :=
         match name with
         | "delegate" =>
           let goal := argStr j "goal"; let doneWhen := argStr j "done_when"
-          let delivery := argStr j "delivery"; let autonomy := argStr j "autonomy"
+          let delivery := argStr j "delivery"; let autonomy := argStr j "autonomy"; let files := argStr j "files"
           let dl : Option Delivery := match delivery with
             | "branch" => some .branch | "pr" => some .pullRequest | "none" => some .none | _ => none
           let au : Option Autonomy := match autonomy with
             | "read_only" => some .readOnly | "edit" => some .edit | "edit_and_commit" => some .editAndCommit | _ => none
           let brief : Brief := { goal := if goal.isEmpty then none else some 1, doneWhen := if doneWhen.isEmpty then none else some 1,
                                  delivery := dl, autonomy := au }
-          s!"delegate {goal}|{doneWhen}|{delivery}|{autonomy} {showBrief brief}"
+          s!"delegate {goal}|{doneWhen}|{delivery}|{autonomy}|{files} {showBrief brief}"
         | "validate_task" => s!"validate {id}"
         | "rework_task" => s!"rework {id} {argStr j "instructions"}"
         | "steer_task" =>
@@ -82,7 +83,7 @@ def fmt : Parse → String
   | .needsA v a => Calls.needsAText v a
   | .unknown n => Refusal.unknownVerb n
   | .ok c => match c with
-    | .delegate g d l a => s!"delegate {g}|{d}|{l}|{a} {Legacy.showBrief (briefOf g d l a)}"
+    | .delegate g d l a fs => s!"delegate {g}|{d}|{l}|{a}|{fs} {Legacy.showBrief (briefOf g d l a)}"
     | .validate id => s!"validate {id}" | .rework id i => s!"rework {id} {i}" | .steer id m => s!"steer {id} {m}"
     | .land id => s!"land {id}" | .deliver id => s!"deliver {id}" | .list => "list" | .read id => s!"read {id}" | .stop id => s!"stop {id}"
 

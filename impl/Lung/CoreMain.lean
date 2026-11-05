@@ -71,6 +71,7 @@ def runPrompt (prompt : String) : IO UInt32 := do
   let first ← Lung.Interp.put env prompt
   let report ← IO.mkRef none
   let _ ← Lung.Interp.drive p env { turn := t0, queue := [(.deliver .owner ⟨1, first⟩, none)] } report
+  for m in ← env.stop.get do IO.FS.writeFile (LungSpec.Refusal.blockedMarker jpath) m     -- the run ended at a blocked stop: `--recover` will not resume it
   finish
   printMetrics env
   match ← report.get with

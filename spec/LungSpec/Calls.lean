@@ -20,6 +20,8 @@ copies that could drift (a verb in one and not the other). Both are one table he
 * **A delegation is complete iff its four fields parse** (`briefOf_complete`, `assigned_needs_four_fields`): the machine's `delegate_needs_complete_brief`
   tied to the fields the model sent: a task is assigned only if the goal and done-when are non-empty and the delivery and autonomy are words of the
   vocabulary.
+* **A delegation may name the files it changes; naming none is normal (discover mode), and a task is assigned only if what it names is feasible** (`assigned_call_feasible`, `LungSpec.Feasibility`): the `files` argument is read by `parseFiles`
+  (comma or newline separated), and a call whose files are read-only in the crew's jail or protected, or whose base is red, is refused by the step before any member starts.
 * **The doom-loop guard is the machine's limit** (`repeatGuard`, `guard_uses_doomLimit`, `guard_spares_writers`): the same read-only call a third
   time (`System.doomLimit`) is refused; a verb that changes state is never refused as a repeat.
 
@@ -58,9 +60,10 @@ structure Entry where
 
 /-- **The table.** -/
 def V.entry : V → Entry
-  | .delegate => ⟨"delegate", "Assign a task to a new crew coder, which works in its own git worktree. A brief needs all four fields; a missing one is refused.",
+  | .delegate => ⟨"delegate", "Assign a task to a new crew coder, which works in its own git worktree. A brief needs all four fields; a missing one is refused. A task may name the files it will change; naming none is fine (the crew discovers where to edit). Named files are checked before any crew starts: a path the crew's jail mounts read-only (scripts/, spec/, ...) or the protected set holds is excluded and named in the reply, and the task is refused only if every path it names is one of those, or the finish gate is red on the base. A crew that discovers it must write a read-only path is stopped at that write.",
       [("goal", "What to build or change"), ("done_when", "What counts as complete (concrete, checkable)"),
-       ("delivery", "branch | pr | none"), ("autonomy", "read_only | edit | edit_and_commit")]⟩
+       ("delivery", "branch | pr | none"), ("autonomy", "read_only | edit | edit_and_commit"),
+       ("files", "Optional: the files (or directories) the task will change, relative to the repository root, comma or newline separated; leave empty to let the crew discover them")]⟩
   | .validate => ⟨"validate_task", "Have a read-only validator, who is not the author, judge a finished task. Only a validator's PASS makes a task done.", [("task", "Task id")]⟩
   | .rework => ⟨"rework_task", "Send an active task back to its crew coder with instructions.", [("task", "Task id"), ("instructions", "What to fix")]⟩
   | .steer => ⟨"steer_task", "Send a running crew coder a message it will read at its next turn boundary (a durable inbox item, not an interruption).",
@@ -112,9 +115,9 @@ theorem schema_names : schemaNames schema = V.all.map V.name := by
 
 /-! ## What a call means -/
 
-/-- A call, typed. A delegation carries the four fields as sent (the brief is checked by the step, not here). -/
+/-- A call, typed. A delegation carries the four fields of the brief and the files it names, as sent (the brief and the feasibility of the files are checked by the step, not here). -/
 inductive Call
-  | delegate (goal doneWhen delivery autonomy : String)
+  | delegate (goal doneWhen delivery autonomy files : String)
   | validate (id : Nat)
   | rework (id : Nat) (instructions : String)
   | steer (id : Nat) (message : String)
@@ -161,7 +164,7 @@ def briefOf (goal doneWhen delivery autonomy : String) : Brief :=
 
 /-- The step's verb for a call (`authorised`: the principal has granted merge authority for this project and request; only a landing reads it). -/
 def Call.verb (authorised : Bool) : Call → Verb
-  | .delegate g d l a => .delegate (briefOf g d l a)
+  | .delegate g d l a fs => .delegate (briefOf g d l a) (Feasibility.parseFiles fs)
   | .validate id => .validate id
   | .rework id _ => .rework id
   | .steer id m => .steer id (!m.isEmpty)
@@ -171,11 +174,23 @@ def Call.verb (authorised : Bool) : Call → Verb
   | .list => .list
   | .read id => .read id
 
+/-- Does answering this call need the finish gate's verdict on the base (a probe)? Only a delegation with a complete brief, that edits, and that nothing static refuses: a refused or
+read-only task never costs a probe (`Feasibility.needsProbe`). -/
+def Call.needsProbe (f : Feasibility.Facts) : Call → Bool
+  | .delegate g d l a fs =>
+    (briefOf g d l a).complete && (match autonomyOf a with | some au => Feasibility.needsProbe f au (Feasibility.parseFiles fs) | none => false)
+  | _ => false
+
+/-- The handler's question, as an `Option`: `some` when the call needs the probe (the facts without the base are `f`). -/
+def Parse.probe? (f : Feasibility.Facts) : Parse → Option Unit
+  | .ok c => if c.needsProbe f then some () else none
+  | _ => none
+
 /-- What the arguments of a known verb say. The task is `id` (read by the caller). -/
 def V.parse (v : V) (j : Json) (id : Nat) : Parse :=
   let s := fun k => argStr j (v.argName k)
   match v with
-  | .delegate => .ok (.delegate (s 0) (s 1) (s 2) (s 3))
+  | .delegate => .ok (.delegate (s 0) (s 1) (s 2) (s 3) (s 4))
   | .validate => .ok (.validate id)
   | .rework => .ok (.rework id (s 1))
   | .steer => if (s 1).isEmpty then .needsA v.name (v.argName 1) else .ok (.steer id (s 1))
@@ -286,10 +301,16 @@ theorem briefOf_complete (g d l a : String) :
   simp [briefOf, Brief.complete, String.isEmpty_iff, and_assoc]
 
 /-- **A task is assigned only for a call whose four fields parse.** `delegate_needs_complete_brief`, tied to what the model sent. -/
-theorem assigned_needs_four_fields (s : State) (auth : Bool) (g d l a : String) (id author : Nat) (st : State) (acts : List Steward.Act)
-    (h : verb s ((Call.delegate g d l a).verb auth) = ⟨st, .assigned id author, acts⟩) :
+theorem assigned_needs_four_fields (s : State) (auth : Bool) (g d l a fs : String) (id author : Nat) (ex : List Feasibility.Blocked) (st : State) (acts : List Steward.Act)
+    (h : verb s ((Call.delegate g d l a fs).verb auth) = ⟨st, .assigned id author ex, acts⟩) :
     g ≠ "" ∧ d ≠ "" ∧ (deliveryOf l).isSome = true ∧ (autonomyOf a).isSome = true :=
-  (briefOf_complete g d l a).mp (delegate_needs_complete_brief s _ id author st acts h)
+  (briefOf_complete g d l a).mp (delegate_needs_complete_brief s _ _ id author ex st acts h)
+
+/-- **A task is assigned only for a call whose files are feasible.** The files the model sent, as `parseFiles` reads them, pass the feasibility check against the state's facts. -/
+theorem assigned_call_feasible (s : State) (auth : Bool) (g d l a fs : String) (id author : Nat) (ex : List Feasibility.Blocked) (st : State) (acts : List Steward.Act)
+    (h : verb s ((Call.delegate g d l a fs).verb auth) = ⟨st, .assigned id author ex, acts⟩) :
+    Feasibility.check s.facts ((briefOf g d l a).autonomy.getD .edit) (Feasibility.parseFiles fs) = .allow ex :=
+  delegate_assigned_feasible s _ _ id author ex st acts h
 
 /-- **The guard is the machine's limit.** A read-only call seen the machine's limit of times is refused as a repeat; one seen fewer times is not. -/
 theorem guard_uses_doomLimit (v : V) (hv : v.readOnly = true) (times : Nat) :
