@@ -5,7 +5,9 @@
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 fail() { echo "tier1: sealed-reach: $*" >&2; exit 1; }
-out=$(lake env lean --run scripts/SealedReach.lean --selftest 2>&1) || fail "the replay reaches Lean code that scripts/sealed-tests.txt does not declare, or the check cannot fail (a change there would not select scripts/test_land.sh): $out"
+out=$(lake env lean --run scripts/SealedReach.lean --selftest 2>&1) && ran_case || fail "the replay reaches Lean code that scripts/sealed-tests.txt does not declare, or the check cannot fail (a change there would not select scripts/test_land.sh): $out"
 echo "$out"
+ran_done test_sealed_reach
 echo "sealed-reach: the replay runs only the declared Lean modules, no C substrate; a narrower declaration is rejected: ok"

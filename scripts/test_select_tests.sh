@@ -4,13 +4,14 @@
 # is rejected ("UNSOUND"). Runs on a scratch repo with two exes sharing a module (offline); also the drift check of the real map and the real tree.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 export LC_ALL=C
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 root=$(pwd); sel=$root/scripts/select-tests.py
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "tier1: select-tests: $*" >&2; exit 1; }
 # 0. the real map matches the real test scripts (drift), and a hand-edited one does not
-scripts/select-tests.sh --check-map || fail "the committed map drifted"
+scripts/select-tests.sh --check-map && ran_case || fail "the committed map drifted"
 cp scripts/tests-map.txt "$T/map.bak"; echo "scripts/test_ghost.sh: bin:lung-agent" >> scripts/tests-map.txt
 if scripts/select-tests.sh --check-map 2>/dev/null; then cp "$T/map.bak" scripts/tests-map.txt; fail "a drifted map passed the drift check"; fi
 cp "$T/map.bak" scripts/tests-map.txt
@@ -30,10 +31,10 @@ for t in $(grep -v '^#' scripts/sealed-tests.txt | awk 'NF && !/(mod|only):/ {pr
 has scripts/test_sealed_reach.sh spec/LungSpec/Say.lean; has scripts/test_breaker.sh impl/Lung/Breaker.lean         # the reach check and the executables' tests are still selected by Lean
 for f in spec/LungSpec/Lander.lean impl/Lung/LanderCheck.lean impl/Lung/Check.lean; do has scripts/test_land.sh $f; has scripts/test_sealed_tests.sh $f; done   # the declared allowances
 for t in test_action_lander test_deliver_pr test_land_direct test_land; do has scripts/$t.sh scripts/land; done; has scripts/test_sealed_tests.sh scripts/land   # what they run still selects them
-[ "$(real scripts/sealed-tests.txt | wc -w)" = "$nall" ] || fail "a change to the sealed list did not select every test (it is gate-defining)"
-for f in AGENTS.md lakefile.toml; do [ "$(real $f | wc -w)" = "$nall" ] || fail "the unmapped path $f did not select every test ($nall)"; done
-[ "$(real docs/decisions/0013-tier1-speed.md | wc -w)" -lt "$nall" ] || fail "a docs file nobody reads selected every test"
-python3 - "$sel" <<'PY' || fail "the oracle: a test names a scripts/ file that its map entry does not depend on (the selector would miss a change to it)"
+[ "$(real scripts/sealed-tests.txt | wc -w)" = "$nall" ] && ran_case || fail "a change to the sealed list did not select every test (it is gate-defining)"
+for f in AGENTS.md lakefile.toml; do [ "$(real $f | wc -w)" = "$nall" ] && ran_case || fail "the unmapped path $f did not select every test ($nall)"; done
+[ "$(real docs/decisions/0013-tier1-speed.md | wc -w)" -lt "$nall" ] && ran_case || fail "a docs file nobody reads selected every test"
+python3 - "$sel" <<'PY' && ran_case || fail "the oracle: a test names a scripts/ file that its map entry does not depend on (the selector would miss a change to it)"
 import importlib.util, re, sys
 s = importlib.util.spec_from_file_location("st", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
 tree = m.Tree("."); fresh = m.derive(tree); bad = []
@@ -55,7 +56,7 @@ printf 'cat docs/x.md\n' > scripts/test_docs.sh; printf 'scripts/outer.sh\n' > s
 printf 'r=$(pwd); bash "$r/scripts/viavar.sh"\n' > scripts/test_var.sh; printf 'echo v\n' > scripts/viavar.sh; printf 'x\n' > docs/x.md; printf 'y\n' > docs/other.md; echo '#!/bin/sh' > scripts/tier1.sh; echo cfg > weird.cfg; echo '# a' > AGENTS.md
 python3 "$sel" --write-map; git add -A && git commit -qm base
 run() { python3 "$sel" --check --base main "$@" | paste -sd' '; }
-expect() { local want=$1; shift; local got; got=$(run "$@") || fail "$* failed"; [ "$got" = "$want" ] || fail "changing '$*' selected [$got], wanted [$want]"; }
+expect() { local want=$1; shift; local got; got=$(run "$@") && ran_case || fail "$* failed"; [ "$got" = "$want" ] && ran_case || fail "changing '$*' selected [$got], wanted [$want]"; }
 ALL="scripts/test_a.sh scripts/test_b.sh scripts/test_docs.sh scripts/test_scr.sh scripts/test_var.sh"
 ch() { git checkout -q -- . ; git clean -fdq; for f in "$@"; do mkdir -p "$(dirname "$f")"; echo "change $RANDOM" >> "$f"; done; }
 # 1. selection by the import graph and by named files
@@ -75,9 +76,9 @@ git checkout -q -- .; git clean -fdq; git rm -q docs/other.md; expect "$ALL"    
 git reset -q --hard; git mv impl/Lib/Leaf.lean impl/Lib/Leaf2.lean; expect "$ALL"   # a rename
 git reset -q --hard; ch impl/Lib/Leaf.lean; echo 'import Lib.Nowhere' >> impl/Lib/Leaf.lean; expect "$ALL"   # an import the graph cannot resolve
 git reset -q --hard; git clean -fdq
-printf 'x\n' > scripts/test_new.sh; [ "$(python3 "$sel" --check --base main --tests scripts/test_a.sh scripts/test_new.sh)" = scripts/test_new.sh ] || fail "a test absent from the map was not selected"; rm scripts/test_new.sh   # a test absent from the map is selected; the drift check also flags it
+printf 'x\n' > scripts/test_new.sh; [ "$(python3 "$sel" --check --base main --tests scripts/test_a.sh scripts/test_new.sh)" = scripts/test_new.sh ] && ran_case || fail "a test absent from the map was not selected"; rm scripts/test_new.sh   # a test absent from the map is selected; the drift check also flags it
 printf 'x\n' > scripts/test_new.sh; python3 "$sel" --check-map 2>/dev/null && fail "an unmapped new test passed the drift check"; rm scripts/test_new.sh
-[ "$(python3 "$sel" --check --base nonexistent-ref | wc -l)" = 5 ] || fail "no merge base did not select all"
+[ "$(python3 "$sel" --check --base nonexistent-ref | wc -l)" = 5 ] && ran_case || fail "no merge base did not select all"
 # 2b. sealed tests (the list is scripts/sealed-tests.txt in the tree): test_s runs no Lean code (it names the executable and `lake` only in text the stub never runs); test_m runs one executable;
 #     the tree's own tests are listed as sealed with allowances `only:Lib.Leaf` / `mod:Lib.A` (A and what it imports)
 git reset -q --hard; git clean -fdq; base0=$(git rev-parse HEAD)
@@ -97,18 +98,19 @@ git reset -q --hard "$base0"; git clean -fdq
 # 3. the soundness check can fail: a map that lost a dependency omits an affected test; --check must reject it (and without --check the omission goes unseen)
 sed 's/ bin:eb//; s/ bin:ea//' scripts/tests-map.txt > "$T/stale.txt"
 ch impl/Lib/B.lean
-[ "$(SELECT_MAP=$T/stale.txt python3 "$sel" --base main | paste -sd' ')" = "" ] || fail "the stale map was expected to omit test_b"
+[ "$(SELECT_MAP=$T/stale.txt python3 "$sel" --base main | paste -sd' ')" = "" ] && ran_case || fail "the stale map was expected to omit test_b"
 out=$(SELECT_MAP=$T/stale.txt python3 "$sel" --check --base main 2>&1) && fail "the soundness check accepted a map that omits an affected test" || true
-grep -q 'UNSOUND: affected tests not selected: scripts/test_b.sh' <<<"$out" || fail "the soundness failure does not name the omitted test: $out"
+grep -q 'UNSOUND: affected tests not selected: scripts/test_b.sh' <<<"$out" && ran_case || fail "the soundness failure does not name the omitted test: $out"
 git reset -q --hard
 # 4. the wiring: the exact LUNG_SELECT block of scripts/tier1.sh, run against a stub selector: a failed soundness check aborts (never runs a subset), the picked subset replaces the list
 # (plus this self-test, always), nothing picked leaves only the self-test, and with the flag off the list is untouched
-blk=$(awk '/^if \[ "\$\{LUNG_SELECT:-0\}" = 1 \]; then/,/^fi$/' "$root/scripts/tier1.sh"); [ -n "$blk" ] || fail "the LUNG_SELECT block is not in scripts/tier1.sh"
+blk=$(awk '/^if \[ "\$\{LUNG_SELECT:-0\}" = 1 \]; then/,/^fi$/' "$root/scripts/tier1.sh"); [ -n "$blk" ] && ran_case || fail "the LUNG_SELECT block is not in scripts/tier1.sh"
 mkdir -p "$T/w/scripts"; cd "$T/w"
 wire() { printf '#!/bin/sh\n%s\n' "$1" > scripts/select-tests.sh; chmod +x scripts/select-tests.sh   # a separate bash: errexit does not apply inside a condition
          printf 'set -euo pipefail\ntests=(scripts/test_a.sh scripts/test_b.sh); LUNG_SELECT=%s\n%s >/dev/null\necho "${tests[*]}"\n' "$2" "$blk" > w.sh; bash w.sh; }
 wire 'echo "UNSOUND" >&2; exit 1' 1 >/dev/null 2>&1 && fail "tier1 went on after the soundness check failed"
-[ "$(wire 'echo scripts/test_b.sh' 1)" = "scripts/test_select_tests.sh scripts/test_b.sh" ] || fail "the picked subset did not replace the test list"
-[ "$(wire 'true' 1)" = "scripts/test_select_tests.sh" ] || fail "nothing picked must leave only the selector's self-test"
-[ "$(wire 'echo scripts/test_b.sh' 0)" = "scripts/test_a.sh scripts/test_b.sh" ] || fail "with LUNG_SELECT=0 the test list changed"
+[ "$(wire 'echo scripts/test_b.sh' 1)" = "scripts/test_select_tests.sh scripts/test_b.sh" ] && ran_case || fail "the picked subset did not replace the test list"
+[ "$(wire 'true' 1)" = "scripts/test_select_tests.sh" ] && ran_case || fail "nothing picked must leave only the selector's self-test"
+[ "$(wire 'echo scripts/test_b.sh' 0)" = "scripts/test_a.sh scripts/test_b.sh" ] && ran_case || fail "with LUNG_SELECT=0 the test list changed"
+ran_done test_select_tests
 echo "select-tests: selection, conservatism (ALL), drift check and a soundness check that can fail: ok"

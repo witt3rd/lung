@@ -5,6 +5,7 @@
 # at-least-once inbox).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 MOCK_ARRIVE="$T/arrive" MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":1500,"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1)"}}]},"done"]}'
@@ -15,23 +16,24 @@ calls() { if [ -f "$T/mock.log" ]; then wc -l < "$T/mock.log"; else echo 0; fi; 
 
 # A: a steer (sent twice under one id) arrives while the first call is in flight
 (mock_wait_arrivals "$T/arrive" 1; drop steer1 "also say hello"; drop steer1 "also say hello") &
-env_ LUNG_JOURNAL="$T/ja" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out" 2>&1 || fail "A: the run failed"
-grep -q "\[steer\] steer1" "$T/out" || fail "A: the steer was not read"
-[ "$(grep -c '\[steer\]' "$T/out")" = 1 ] || fail "A: the same id was delivered more than once"
-grep -q "LLM call -> mock (4 blocks)" "$T/out" || fail "A: the next request must carry the steer (prompt, call turn, steer, result = 4 blocks)"
-[ -f "$T/inbox/done/steer1.msg" ] && [ ! -f "$T/inbox/steer1.msg" ] || fail "A: the steer was not acknowledged after it was recorded"
-grep -q "report from agent: done" "$T/out" || fail "A: no final report"
-[ "$(grep -c '"src":"steer1"' "$T/ja")" = 1 ] || fail "A: the journal must record the inbox id with exactly one event"
+env_ LUNG_JOURNAL="$T/ja" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out" 2>&1 && ran_case || fail "A: the run failed"
+grep -q "\[steer\] steer1" "$T/out" && ran_case || fail "A: the steer was not read"
+[ "$(grep -c '\[steer\]' "$T/out")" = 1 ] && ran_case || fail "A: the same id was delivered more than once"
+grep -q "LLM call -> mock (4 blocks)" "$T/out" && ran_case || fail "A: the next request must carry the steer (prompt, call turn, steer, result = 4 blocks)"
+[ -f "$T/inbox/done/steer1.msg" ] && [ ! -f "$T/inbox/steer1.msg" ] && ran_case || fail "A: the steer was not acknowledged after it was recorded"
+grep -q "report from agent: done" "$T/out" && ran_case || fail "A: no final report"
+[ "$(grep -c '"src":"steer1"' "$T/ja")" = 1 ] && ran_case || fail "A: the journal must record the inbox id with exactly one event"
 
 # B: die right after the steer event is journaled (before it is acknowledged); recovery must not deliver it again
 rm -rf "$T/inbox" "$T/mock.log" "$T/arrive"
 (mock_wait_arrivals "$T/arrive" 1; drop steer2 "a second steer") &
 env_ LUNG_JOURNAL="$T/jb" LUNG_CRASH_AFTER=2 timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out" 2>&1 && fail "B: the simulated crash did not happen"
-[ -f "$T/inbox/steer2.msg" ] || fail "B: the item should still be in the inbox (the crash came before the acknowledgement)"
-[ "$(grep -c '"src":"steer2"' "$T/jb")" = 1 ] || fail "B: the steer event was not journaled with its id"
-env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jb" > "$T/out2" 2>&1 || fail "B: recovery failed"
+[ -f "$T/inbox/steer2.msg" ] && ran_case || fail "B: the item should still be in the inbox (the crash came before the acknowledgement)"
+[ "$(grep -c '"src":"steer2"' "$T/jb")" = 1 ] && ran_case || fail "B: the steer event was not journaled with its id"
+env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jb" > "$T/out2" 2>&1 && ran_case || fail "B: recovery failed"
 grep -q "\[steer\]" "$T/out2" && fail "B: recovery delivered the steer a second time"
-[ ! -f "$T/inbox/steer2.msg" ] || fail "B: recovery left the recorded item in the inbox"
-[ "$(grep -c '"src":"steer2"' "$T/jb")" = 1 ] || fail "B: the steer was recorded twice"
-[ "$(calls)" = 1 ] || fail "B: expected exactly one model call in total"
+[ ! -f "$T/inbox/steer2.msg" ] && ran_case || fail "B: recovery left the recorded item in the inbox"
+[ "$(grep -c '"src":"steer2"' "$T/jb")" = 1 ] && ran_case || fail "B: the steer was recorded twice"
+[ "$(calls)" = 1 ] && ran_case || fail "B: expected exactly one model call in total"
+ran_done test_core_steer
 echo "core steering: a steer sent twice arrives once, reaches the next call, is acknowledged only after it is journaled, and survives a crash exactly once: ok"

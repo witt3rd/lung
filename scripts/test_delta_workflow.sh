@@ -5,6 +5,7 @@
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 fail() { echo "tier1: delta-workflow: $*" >&2; exit 1; }
 de=${1:-.github/workflows/delta-evaluator.yml}; ci=${2:-.github/workflows/ci.yml}
 # check <file> : prints one line per violated property
@@ -31,12 +32,12 @@ check() {
   ! grep -qE '^  (pull_request_target|schedule|workflow_run|push):' "$f" || echo "delta-evaluator must be dispatch-only (Actions minutes)"
   grep -qE "gh workflow run ci.yml --ref main" "$c" || echo "ci.yml: the watchdog does not re-dispatch CI after its revert"
 }
-bad=$(check "$de" "$ci"); [ -z "$bad" ] || fail "$bad"
+bad=$(check "$de" "$ci"); [ -z "$bad" ] && ran_case || fail "$bad"
 # negative self-test: every property fails when its text is broken
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mut() { # mut <file-kind: de|ci> <sed expression> <expected needle>
   cp "$de" "$T/de.yml"; cp "$ci" "$T/ci.yml"; sed -i -E "$2" "$T/$1.yml"
-  out=$(check "$T/de.yml" "$T/ci.yml") || true; grep -qF -- "$3" <<<"$out" || fail "self-test: '$2' was not noticed ($3): [$out]"
+  out=$(check "$T/de.yml" "$T/ci.yml") || true; grep -qF -- "$3" <<<"$out" && ran_case || fail "self-test: '$2' was not noticed ($3): [$out]"
 }
 mut de 's/cancel-in-progress: false/cancel-in-progress: true/' "cancel-in-progress must be false"
 mut de 's/group: delta-lander/group: x/' "concurrency group"
@@ -57,6 +58,7 @@ mut ci 's/^  push:/  pull_request:/' "no PR trigger"
 mut de 's/^  workflow_dispatch:/  schedule:\n  workflow_dispatch:/' "dispatch-only"
 mut ci "s/gh workflow run ci.yml --ref main/true/" "re-dispatch"
 # (ci.yml is not linted here: its `if: false` on the watchdog, main's deliberate stopgap, is an actionlint warning, not ours)
-if command -v actionlint >/dev/null && actionlint -version >/dev/null 2>&1; then actionlint "$de" || fail "actionlint"; echo "delta-workflow: actionlint clean"
+if command -v actionlint >/dev/null && actionlint -version >/dev/null 2>&1; then actionlint "$de" && ran_case || fail "actionlint"; echo "delta-workflow: actionlint clean"
 else echo "delta-workflow: actionlint is not on PATH: the workflow SYNTAX was not checked by this run (the property checks were)"; fi
+ran_done test_delta_workflow
 echo "delta-workflow: single writer, dispatch-only evaluator, 12-hourly Tier 2, trusted checkout, permissions, no PAT, observe by default, dispatch of main's CI: ok (each property has a negative)"

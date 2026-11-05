@@ -4,16 +4,18 @@
 # itself (refused: unknown tool), pairs all three in call order, and the next request carries them; the run then finishes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 MOCK_LOG="$T/mock.log" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1+1)"}},{"name":"python","arguments":{"code":"print(\"bee\")"}},{"name":"rm","arguments":{"path":"/"}}]},"done: two and bee"]}'
 LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
   LUNG_JOURNAL="$T/j" LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" timeout 60 .lake/build/bin/lung-agent "Compute two things." > "$T/out" 2>&1 || { cat "$T/out" >&2; exit 1; }
 fail() { echo "tier1: core: $1" >&2; cat "$T/out" >&2; exit 1; }
-grep -q "python call 0 -> 1 chars" "$T/out" || fail "call 0 did not run"
-grep -q "python call 1 -> 3 chars" "$T/out" || fail "call 1 did not run"
+grep -q "python call 0 -> 1 chars" "$T/out" && ran_case || fail "call 0 did not run"
+grep -q "python call 1 -> 3 chars" "$T/out" && ran_case || fail "call 1 did not run"
 grep -q "python call 2" "$T/out" && fail "the unknown tool was run"
-[ "$(grep -c 'LLM call' "$T/out")" = 2 ] || fail "expected exactly two model calls"
-grep -q "LLM call -> mock (5 blocks)" "$T/out" || fail "the second request must carry prompt, the call turn and three paired results (5 blocks)"
-grep -q "report from agent: done: two and bee" "$T/out" || fail "no final report"
+[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && ran_case || fail "expected exactly two model calls"
+grep -q "LLM call -> mock (5 blocks)" "$T/out" && ran_case || fail "the second request must carry prompt, the call turn and three paired results (5 blocks)"
+grep -q "report from agent: done: two and bee" "$T/out" && ran_case || fail "no final report"
+ran_done test_core
 echo "core: the proved machine drives a real tool turn (a held reply, a refused call answered by the machine, one batch, results paired in call order, the loop continues): ok"

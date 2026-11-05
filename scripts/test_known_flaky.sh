@@ -5,6 +5,7 @@
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 rcheck=$(pwd)/scripts/red-check
 fail() { echo "tier1: known-flaky: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; export T
@@ -34,30 +35,31 @@ case_() {  # case_ FAILLOG-TEST... ; set $T/after first (the rerun's Tier 1 conc
 reruns() { grep -c '^run rerun' "$T/gh.calls" || true; }; ARGS=()
 # 1. a listed failure, the rerun is green (after two looks that find it still running): landing proceeds; one rerun, a log line, two sleeps
 printf '%s\n' '' '' success > "$T/after"; case_ test_flaky.sh
-[ "$rc" = 0 ] && [ "$(reruns)" = 1 ] && grep -q 'run rerun 77 --failed' "$T/gh.calls" && [ "$(wc -l < "$T/sleeps")" = 2 ] && [ "$(wc -l < "$T/flaky.log")" = 1 ] && grep -q 'test_flaky.sh: rerun --failed: green' "$T/flaky.log" || fail "a listed flake with a green rerun did not pass ($rc, reruns $(reruns)): $(cat "$T/out") $(cat "$T/flaky.log")"
+[ "$rc" = 0 ] && [ "$(reruns)" = 1 ] && grep -q 'run rerun 77 --failed' "$T/gh.calls" && [ "$(wc -l < "$T/sleeps")" = 2 ] && [ "$(wc -l < "$T/flaky.log")" = 1 ] && grep -q 'test_flaky.sh: rerun --failed: green' "$T/flaky.log" && ran_case || fail "a listed flake with a green rerun did not pass ($rc, reruns $(reruns)): $(cat "$T/out") $(cat "$T/flaky.log")"
 # 2. a failure that is not listed: red, NO rerun
 printf 'success\n' > "$T/after"; case_ test_other.sh
-[ "$rc" = 10 ] && [ "$(reruns)" = 0 ] && [ ! -e "$T/flaky.log" ] && grep -q 'not on the known-flaky list' "$T/out" || fail "a non-listed failure was not red without a rerun ($rc, reruns $(reruns)): $(cat "$T/out")"
+[ "$rc" = 10 ] && [ "$(reruns)" = 0 ] && [ ! -e "$T/flaky.log" ] && grep -q 'not on the known-flaky list' "$T/out" && ran_case || fail "a non-listed failure was not red without a rerun ($rc, reruns $(reruns)): $(cat "$T/out")"
 # 3. a listed failure whose rerun is red: red, one rerun, the log says red
 printf 'failure\n' > "$T/after"; case_ test_flaky.sh
-[ "$rc" = 10 ] && [ "$(reruns)" = 1 ] && grep -q 'rerun --failed: red' "$T/flaky.log" || fail "a listed flake with a red rerun was not red ($rc): $(cat "$T/out")"
+[ "$rc" = 10 ] && [ "$(reruns)" = 1 ] && grep -q 'rerun --failed: red' "$T/flaky.log" && ran_case || fail "a listed flake with a red rerun was not red ($rc): $(cat "$T/out")"
 # 4. the rerun never finishes in RED_RERUN_WAIT (60 s: six 10 s sleeps): red, the log says timeout
 printf '\n' > "$T/after"; case_ test_flaky.sh
-[ "$rc" = 10 ] && [ "$(reruns)" = 1 ] && [ "$(awk '{s+=$1} END {print s}' "$T/sleeps")" = 60 ] && grep -q 'rerun --failed: timeout' "$T/flaky.log" || fail "a rerun that never finishes was not red after the wait ($rc): $(cat "$T/out")"
+[ "$rc" = 10 ] && [ "$(reruns)" = 1 ] && [ "$(awk '{s+=$1} END {print s}' "$T/sleeps")" = 60 ] && grep -q 'rerun --failed: timeout' "$T/flaky.log" && ran_case || fail "a rerun that never finishes was not red after the wait ($rc): $(cat "$T/out")"
 # 5. a mix of a listed and a non-listed test: red, no rerun; an EXPIRED entry is not listed: red, no rerun
 printf 'success\n' > "$T/after"; case_ test_flaky.sh test_other.sh
-[ "$rc" = 10 ] && [ "$(reruns)" = 0 ] || fail "a listed + a non-listed failure was rerun or not red ($rc)"
-case_ test_old.sh; [ "$rc" = 10 ] && [ "$(reruns)" = 0 ] || fail "an EXPIRED entry was rerun or not red ($rc): $(cat "$T/out")"
-RED_TODAY=2000-01-01 case_ test_old.sh; [ "$rc" = 0 ] && [ "$(reruns)" = 1 ] || fail "the same entry on its expiry day was not listed ($rc)"
+[ "$rc" = 10 ] && [ "$(reruns)" = 0 ] && ran_case || fail "a listed + a non-listed failure was rerun or not red ($rc)"
+case_ test_old.sh; [ "$rc" = 10 ] && [ "$(reruns)" = 0 ] && ran_case || fail "an EXPIRED entry was rerun or not red ($rc): $(cat "$T/out")"
+RED_TODAY=2000-01-01 case_ test_old.sh; [ "$rc" = 0 ] && [ "$(reruns)" = 1 ] && ran_case || fail "the same entry on its expiry day was not listed ($rc)"
 # 6. a failure that names no test (a build failure): red, no rerun; an already rerun run (attempt 2): red, no second rerun; a refused rerun: red, logged
-case_; [ "$rc" = 10 ] && [ "$(reruns)" = 0 ] || fail "a failure naming no test was rerun or not red ($rc)"
+case_; [ "$rc" = 10 ] && [ "$(reruns)" = 0 ] && ran_case || fail "a failure naming no test was rerun or not red ($rc)"
 case_ test_flaky.sh; : > "$T/gh.calls"; echo 2 > "$T/attempt"; printf 'failure\n' > "$T/after"; "$rcheck" > "$T/out" 2>&1 && rc=0 || rc=$?
-[ "$rc" = 10 ] && [ "$(reruns)" = 0 ] && grep -q 'no second rerun' "$T/out" || fail "a run on its second attempt was rerun again or not red ($rc): $(cat "$T/out")"
+[ "$rc" = 10 ] && [ "$(reruns)" = 0 ] && grep -q 'no second rerun' "$T/out" && ran_case || fail "a run on its second attempt was rerun again or not red ($rc): $(cat "$T/out")"
 rm -f "$T/gh.calls" "$T/attempt" "$T/flaky.log"; echo 1 > "$T/attempt"; touch "$T/refuse"; "$rcheck" > "$T/out" 2>&1 && rc=0 || rc=$?
-[ "$rc" = 10 ] && [ "$(reruns)" = 1 ] && grep -q 'rerun --failed: refused' "$T/flaky.log" || fail "a refused rerun was not red and logged ($rc): $(cat "$T/out")"; rm -f "$T/refuse"
+[ "$rc" = 10 ] && [ "$(reruns)" = 1 ] && grep -q 'rerun --failed: refused' "$T/flaky.log" && ran_case || fail "a refused rerun was not red and logged ($rc): $(cat "$T/out")"; rm -f "$T/refuse"
 # 7. the PR is the fix: it lands on the red main with no rerun
-printf 'success\n' > "$T/after"; ARGS=(--title "fix(tests): x"); case_ test_flaky.sh; [ "$rc" = 0 ] && [ "$(reruns)" = 0 ] || fail "a fix PR was rerun for or blocked ($rc)"; ARGS=()
+printf 'success\n' > "$T/after"; ARGS=(--title "fix(tests): x"); case_ test_flaky.sh; [ "$rc" = 0 ] && [ "$(reruns)" = 0 ] && ran_case || fail "a fix PR was rerun for or blocked ($rc)"; ARGS=()
 # 8. the real list is well formed (its lint), and the lander's own tests are in the serial group
-env -u KNOWN_FLAKY scripts/lint-known-flaky.sh >/dev/null || fail "scripts/known-flaky.txt does not pass its lint"
-for t in test_land test_known_flaky test_tier2_revert test_tier2_watchdog; do grep -qE "^serial=\\(([^)]* )?scripts/$t\\.sh[ )]" scripts/tier1.sh || fail "$t is not in the serial group of scripts/tier1.sh"; done
+env -u KNOWN_FLAKY scripts/lint-known-flaky.sh >/dev/null && ran_case || fail "scripts/known-flaky.txt does not pass its lint"
+for t in test_land test_known_flaky test_tier2_revert test_tier2_watchdog; do grep -qE "^serial=\\(([^)]* )?scripts/$t\\.sh[ )]" scripts/tier1.sh && ran_case || fail "$t is not in the serial group of scripts/tier1.sh"; done
+ran_done test_known_flaky
 echo "known-flaky: a listed test's failure on main is rerun once (green => landing proceeds, red or no result => red, logged); an unlisted, mixed, expired, unnamed, already-rerun or refused case is red without a second rerun; a fix PR needs none: ok"

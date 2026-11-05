@@ -6,6 +6,7 @@
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 here=$(pwd)
 fail() { echo "tier1: git-hermetic: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -13,14 +14,14 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 . "$here/scripts/git-hermetic.sh"
 (git init -q "$T/full" && git -C "$T/full" commit -q --allow-empty -m one && echo x > "$T/full/f" && git -C "$T/full" add f && git -C "$T/full" commit -q -m two
  git clone -q --depth 1 "file://$T/full" "$T/shallow"
- [ "$(git -C "$T/shallow" rev-parse --is-shallow-repository)" = true ] || fail "the fixture is not shallow"
+ [ "$(git -C "$T/shallow" rev-parse --is-shallow-repository)" = true ] && ran_case || fail "the fixture is not shallow"
  git init -q --bare "$T/old.git"
  if out=$(git -C "$T/shallow" push "$T/old.git" HEAD:refs/heads/main 2>&1); then fail "a push from a shallow clone worked: the regression is not reproduced (git changed? then drop git_snapshot_repo)"; fi
- grep -q 'shallow update not allowed' <<<"$out" || fail "the shallow push failed for another reason: $out"
- (cd "$T/shallow" && git_snapshot_repo HEAD "$T/snap.git") || fail "git_snapshot_repo failed from a shallow clone"
- [ "$(git -C "$T/snap.git" rev-parse 'main^{tree}')" = "$(git -C "$T/shallow" rev-parse 'HEAD^{tree}')" ] || fail "the snapshot's tree is not HEAD's"
- [ "$(git -C "$T/snap.git" rev-list --count main)" = 1 ] || fail "the snapshot is not one root commit"
- git clone -q "$T/snap.git" "$T/c" && [ "$(git -C "$T/c" branch --show-current)" = main ] || fail "a clone of the snapshot is not on main"
+ grep -q 'shallow update not allowed' <<<"$out" && ran_case || fail "the shallow push failed for another reason: $out"
+ (cd "$T/shallow" && git_snapshot_repo HEAD "$T/snap.git") && ran_case || fail "git_snapshot_repo failed from a shallow clone"
+ [ "$(git -C "$T/snap.git" rev-parse 'main^{tree}')" = "$(git -C "$T/shallow" rev-parse 'HEAD^{tree}')" ] && ran_case || fail "the snapshot's tree is not HEAD's"
+ [ "$(git -C "$T/snap.git" rev-list --count main)" = 1 ] && ran_case || fail "the snapshot is not one root commit"
+ git clone -q "$T/snap.git" "$T/c" && [ "$(git -C "$T/c" branch --show-current)" = main ] && ran_case || fail "a clone of the snapshot is not on main"
 ) || exit 1
 # --- (2) hostile ambient config, then a clean one with no identity at all ---
 mkdir -p "$T/home/hooks"
@@ -31,7 +32,8 @@ for ambient in hostile bare; do
   mkdir -p "$T/$ambient.tmp"
   if [ "$ambient" = hostile ]; then h=$T/home; else h=$T/bare-home; mkdir -p "$h"; fi
   env -i PATH="$PATH" HOME="$h" TMP="$T/$ambient.tmp" GIT_DIR=/nonexistent GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$T/home/hooks" \
-    bash -c "$probe" || fail "a scratch repo could not be made and committed in under the $ambient ambient config"
+    bash -c "$probe" && ran_case || fail "a scratch repo could not be made and committed in under the $ambient ambient config"
 done
-[ ! -e "$T/hook.ran" ] || fail "an ambient hook ran in a scratch repo"
+[ ! -e "$T/hook.ran" ] && ran_case || fail "an ambient hook ran in a scratch repo"
+ran_done test_git_hermetic
 echo "git-hermetic: ok"
