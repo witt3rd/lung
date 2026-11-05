@@ -96,4 +96,5 @@ import LungSpec.Validator
 import LungSpec.Verifier
 import LungSpec.Watchdog
 import LungSpec.WireError
+import LungSpec.WireUsage
 import LungSpec.WorkItem

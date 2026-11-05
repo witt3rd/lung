@@ -23,9 +23,11 @@ class Tree:
         self.exes = dict(re.findall(r"lean_exe\s+«?([\w-]+)»?\s+where\s+root\s*:=\s*`([\w.]+)", self.read("lakefile.lean")))
         self.mod = {f[len(d) + 1:-5].replace("/", "."): f for f in sorted(self.files) for d in ("impl", "spec") if f.startswith(d + "/") and f.endswith(".lean")}
         self.imports = {m: re.findall(r"^import\s+([\w.]+)", self.read(f), re.M) for m, f in self.mod.items()}
-        # the graph is usable only if every exe root exists and every import is ours or the toolchain's
+        # a pinned library's root (scripts/pinned-libs.lock, decision 0015) is outside the tree: its source is the checkout the lock names, and a change to it is a change to the lock, lakefile.lean or lake-manifest.json
+        pins = {l.split()[3] for l in self.read("scripts/pinned-libs.lock").split("\n") if l.strip() and not l.lstrip().startswith("#") and len(l.split()) >= 4}
+        # the graph is usable only if every exe root exists and every import is ours, the toolchain's or a pinned library's
         self.ok = bool(self.exes) and all(r in self.mod for r in self.exes.values()) and \
-            all(i in self.mod or i.split(".")[0] in ("Lean", "Init", "Std", "Lake") for v in self.imports.values() for i in v)
+            all(i in self.mod or i.split(".")[0] in {"Lean", "Init", "Std", "Lake"} | pins for v in self.imports.values() for i in v)
     def read(self, f):
         try:
             with open(os.path.join(self.root, f), errors="replace") as h: return h.read()

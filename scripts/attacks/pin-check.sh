@@ -19,7 +19,7 @@ paths='LibA/,LibA.lean,lean-toolchain'
 mkdir -p "$T/pkgs"; mkpkg "$T/pkgs/libx" 1; rev1=$(git -C "$T/pkgs/libx" rev-parse HEAD)
 printf 'def a := 2\n' > "$T/pkgs/libx/LibA/A.lean"; git -C "$T/pkgs/libx" commit -qam v2; rev=$(git -C "$T/pkgs/libx" rev-parse HEAD)
 hash=$(python3 "$tool" hash "$T/pkgs/libx" "$paths")
-manifest() { printf '{"version":"1.3.0","packagesDir":".lake/packages","packages":[{"type":"git","name":"libx","url":"https://example.invalid/libx","rev":"%s","inputRev":"main"}%s],"name":"x","lakeDir":".lake"}\n' "$1" "${2:-}"; }
+manifest() { printf '{"version":"1.3.0","packagesDir":".lake/packages","packages":[{"type":"git","name":"«libx»","url":"https://example.invalid/libx","rev":"%s","inputRev":"main"}%s],"name":"x","lakeDir":".lake"}\n' "$1" "${2:-}"; }
 lock() { printf '# t\nlibx %s %s LibA %s\n' "$1" "$2" "$paths"; }
 man=$(manifest "$rev"); lk=$(lock "$rev" "$hash")
 case $mut in

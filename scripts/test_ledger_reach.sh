@@ -48,6 +48,9 @@ p=$(sed -n 's/^\*\*\([0-9]*\) proved.*/\1/p' "$L")
 mine=$(printf '%s\n' "$out" | sed -n 's/^ledger: reach: \([0-9]*\) spec definitions.*/\1/p')
 wait $p1 || fail "the closure gate failed: $(cat "$cl")"; p1=
 theirs=$(sed -n 's/^  spec: //p' "$cl" | sed -n 1p)
+pinned=$(sed -n 's/^  (of which a verified pinned library.s: \([0-9]*\);.*/\1/p' "$cl" | sed -n 1p)   # decision 0015: a verified pinned library's definitions are counted as spec by the closure gate, not reached through LungSpec's theorems
+[ -n "$pinned" ] && [ -n "$theirs" ] || fail "the closure gate prints no pinned-library part of its spec count"
+theirs=$((theirs - pinned))
 [ -n "$mine" ] && [ "$mine" = "$theirs" ] || fail "reach differs: ledger gate '$mine', closure gate '$theirs'"
 
 # 6b. F2: the aux filter (the closed set of kinds the gates do not count) is one text in both gates, so they cannot disagree on what is hidden;

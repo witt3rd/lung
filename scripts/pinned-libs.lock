@@ -2,4 +2,4 @@
 # scripts/baseline-approvals.txt on the merge base (scripts/baseline-monotone.py: approval before use), and the closure gate counts a library as specified only while the library on disk
 # matches its line here (the lake manifest's rev, the checkout's HEAD, the spec_hash of its spec files). Never edit a line by hand: pin from a real checkout (scripts/pinned-lib.py hash).
 # NAME REV SPEC_HASH ROOT SPEC_PATHS
-vbm-json 566f3062b452923627895ee73f9dd3dd7ad7d8cb b743208c3bd7b0d30bdf7577e619c7680dbe402c0d0cc840fa04759c0baa886e LeanJson LeanJson/,LeanJson.lean,LeanJsonProofs/Ledger.lean,lakefile.lean,lake-manifest.json,lean-toolchain
+vbm-json 320e4f8fd16330e97282baa75efea256547c357d 7517b9ae7f9792c64e71716085730c75aeb16c7fc6a47018b6bb52d37e9067e6 LeanJson LeanJson/,LeanJson.lean,LeanJsonProofs/Ledger.lean,lakefile.lean,lake-manifest.json,lean-toolchain

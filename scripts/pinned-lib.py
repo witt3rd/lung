@@ -81,7 +81,7 @@ def judge(lock, manifest, pkgs):
     """-> (verdicts: {name: (status, detail, dir, hash)}, problems for the whole manifest)."""
     mf = load_manifest(manifest)
     base = pkgs or os.path.join(os.path.dirname(os.path.abspath(manifest)), mf.get("packagesDir", ".lake/packages"))
-    listed = {p.get("name"): p for p in mf.get("packages", [])}
+    listed = {str(p.get("name")).strip("«»"): p for p in mf.get("packages", [])}   # lake writes a name with a hyphen as «vbm-json»; its directory is vbm-json
     problems = []
     names = {e["name"] for e in lock}
     for n, p in sorted(listed.items(), key=lambda x: str(x[0])):

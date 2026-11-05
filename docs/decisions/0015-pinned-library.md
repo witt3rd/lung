@@ -1,6 +1,6 @@
 # 0015 Pinned library: outside code counts as specified only on a hash match
 
-Status: slice 1 (the gate class, below) built here, landed after main's judgment of the attack list; slice 2 (lung consumes `vbm-json` for one decoder) follows. Follows 0007 (the closure gate), 0012 (land direct), `docs/trust-ledger.md`.
+Status: slice 1 (the gate class, below) landed (f9f3689) after main's judgment of the attack list; slice 2 (lung consumes `vbm-json` for one decoder, `Llm.parseCache`) is the last section. Follows 0007 (the closure gate), 0012 (land direct), `docs/trust-ledger.md`.
 Ruling (main, 2026-11-04/05): `vbm-json` is a **pinned-library class**: its code counts as specified only while its rev and spec_hash match a protected lock. A library in no class counts for nothing; it must not be free.
 
 ## The hole this closes
@@ -21,3 +21,9 @@ Trusted, not re-proved by lung: the library's proofs, which `leanchecker --fresh
 
 ## Limits (said, not hidden)
 Lake itself fetches and builds the checkout (T07); the hash covers the sources, not the built oleans, so the olean directory check and the fresh CI build are what bind them. A deliberate bump is one reviewed change: pin from a real checkout (`pinned-lib.py hash`), land the approval line, then the lock and the dependency. Counting the library as spec raises the share by its reached mass, not by lung's own proof effort: the slice reports handler mass first and the share beside it.
+
+## Slice 2: lung consumes vbm-json (`Llm.parseCache`)
+`lakefile.lean` requires `vbm-json` from the **public** `https://github.com/witt3rd/vbm-json.git` at the locked rev `320e4f8` (the public history's head when pinned, after its orphan commit 5b251c0; the slice-1 lock named `566f306` of the earlier private history, and was re-pointed by an approved lock edit: the spec files differ only in comments and one vector row, the parser is byte-identical): no ssh alias, no deploy key, no token, nothing to rotate (an earlier plan used a read-only deploy key on a private repo and was cancelled when the repository went public).
+Anyone who can read the repository can rebuild; the lock, not the URL, says which bytes count (a fork at another URL fails the rev and the spec_hash). `lake-manifest.json` records the url and the rev; `pinned-lib.py` reads the manifest's name without lake's guillemets (`«vbm-json»`).
+`LungSpec.WireUsage` (spec, proved, over `LeanJson.Value`) picks the usage report out of a parsed reply; `Llm.parseCache` is two calls, `LeanJson.parseFast` then `WireUsage.cache`. `Lung.WireUsageCheck` (47 replies) pins the pair against the `Lean.Json` code it replaced; one difference is deliberate and stated in the spec (exponent form is no count; the pinned parser is strict RFC 8259 with depth at most 512).
+The footprint gate is the price: the pinned parser allocates more per reply than `Lean.Json` did (m4 allocations per turn 3421 -> 3436, the 1% tolerance is 3436): the lookup was written to allocate nothing (`WireUsage.go`, a scan carrying its answer) to stay inside it. Operational notes: the spec's honest effect is small (one decoder); the share rises mostly because the parser's reached mass (20,071 nodes) now counts as specified, by the ruling; handler mass falls only by the decoder's own mass.

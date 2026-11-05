@@ -4,6 +4,9 @@ open System Lake DSL
 package lung where
   leanOptions := #[⟨`warningAsError, true⟩, ⟨`autoImplicit, false⟩]
 
+/-- The pinned library (decision 0015): the verified JSON parser. The rev is the one `scripts/pinned-libs.lock` names; the closure gate counts its code as specified only while the checkout matches the lock. -/
+require «vbm-json» from git "https://github.com/witt3rd/vbm-json.git" @ "320e4f8fd16330e97282baa75efea256547c357d"
+
 @[default_target]
 lean_lib Lung where
   srcDir := "impl"
