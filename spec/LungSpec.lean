@@ -27,6 +27,7 @@ import LungSpec.Continuation
 import LungSpec.CopilotLogin
 import LungSpec.Delegation
 import LungSpec.Delivery
+import LungSpec.DeviceFlow
 import LungSpec.Excerpt
 import LungSpec.Fence
 import LungSpec.FinishCheck
