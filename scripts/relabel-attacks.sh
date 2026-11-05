@@ -30,6 +30,10 @@ tree=$(cd "$tree" && pwd)
 if [ "$mode" = wired ]; then   # the suite is only a judge if the landers call it and Tier 1 tests it: removing the call is an attack too
   ok=1; for l in scripts/land scripts/land-direct; do [ -e "$tree/$l" ] || continue
     code=$(grep -v '^[[:space:]]*#' "$tree/$l" || true); grep -q 'relabel-attacks\.sh' <<<"$code" || { echo "relabel-attacks: $l does not call scripts/relabel-attacks.sh" >&2; ok=0; }; done
+  [ -e "$tree/scripts/land-direct" ] && { code=$(grep -v '^[[:space:]]*#' "$tree/scripts/land-direct" || true)   # the protected-set approval rule runs twice in the lander: after the rebase and after Tier 1 regenerated files
+    for site in post-rebase after-regeneration; do grep -qE "pa_check \"$site\"" <<<"$code" || { echo "relabel-attacks: scripts/land-direct does not run the protected-set approval check ($site)" >&2; ok=0; }; done
+    grep -q 'protected-approvals\.sh' <<<"$code" || { echo "relabel-attacks: scripts/land-direct does not name scripts/protected-approvals.sh" >&2; ok=0; }; }
+  [ -x "$tree/scripts/test_protected_approvals.sh" ] || { echo "relabel-attacks: scripts/test_protected_approvals.sh (the approval rule's negative self-test) is missing or not executable" >&2; ok=0; }
   [ -e "$tree/scripts/land" ] || { echo "relabel-attacks: no scripts/land in the tree" >&2; ok=0; }
   [ -x "$tree/scripts/test_relabel_attacks.sh" ] || { echo "relabel-attacks: scripts/test_relabel_attacks.sh (the suite's negative self-test) is missing or not executable" >&2; ok=0; }
   [ "$ok" = 1 ]; exit; fi
