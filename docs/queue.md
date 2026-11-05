@@ -145,3 +145,9 @@ WantedBy=timers.target
 
 The timer (15 min) is installed through fleet-ops, never by hand; nothing in this repo installs a unit. Offline test: `scripts/test_chief_run.sh` (Tier 1; mock
 model, stub steward; empty charter => zero model calls).
+
+## Shadow (decision 0016, slice W3)
+With `LUNG_WAKE_SHADOW=1` (default off; only with a pinned binary that has `lung-agent wake`) each tick, after it has decided (off, refused, idle, working, pre-check failed), asks `lung-agent wake` the same
+question, read-only (`LUNG_WAKE_HELD=1`: it is under this runner's lock; no provider and no key, so an older binary that reads `wake` as a prompt cannot spend) and appends one line to
+`$LUNG_CHIEF_DIR/wake-shadow.log`: `<UTC> same|DIFF old=[...] new=[...]` (the last 10,000 lines are kept: `LUNG_WAKE_SHADOW_KEEP`). It never changes what the tick does: the pre-check above stays the decision until a clean soak (a day with no DIFF), after which
+the timer producer (T1) and the deletion of this pre-check (T4) follow. Read it with `grep -c DIFF wake-shadow.log`.

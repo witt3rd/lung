@@ -10,6 +10,10 @@
 #    dead until `lung-agent retire X`; the dead-man timer alerts for it once (on the edge), not on every poll.
 # 2. the pre-check, no model: open well-formed asks not yet in the chief's record (and only while fewer than LUNG_MAX_ITEMS items are in flight), items in flight (assigned/active/stalled), holds the principal has
 #    resolved. None of the three => exit 0: an idle tick costs zero tokens. An unreadable ledger or record fails closed (non-zero, no run).
+# 2a. SHADOW (decision 0016 slice W3; default OFF: LUNG_WAKE_SHADOW=1 turns it on, only with a pinned binary that has `lung-agent wake`): after this tick has decided (off, refused, idle, working,
+#    pre-check failed) it asks `lung-agent wake` the same question, read-only (it holds this runner's lock: LUNG_WAKE_HELD=1; no provider, no key: the model is unreachable even if the binary is
+#    an old one that reads `wake` as a prompt) and appends one line to $dir/wake-shadow.log: `<UTC> same|DIFF old=[..] new=[..]` (the last 10000 lines are kept). It never changes what this tick does. The old pre-check below
+#    stays the decision until a clean shadow soak (slice T4 deletes it).
 # 3. else `timeout 1800 lung-agent "Work the ledger."` as the chief, under caps (all overridable): items, tasks, calls/hour, token budget; then append
 #    exactly one plain outcome line to $dir/runs.log (issue, agent result, validator verdict, PR url, merged or not, calls used). Idle ticks and refusals are not runs.
 set -euo pipefail
@@ -22,10 +26,25 @@ flock -n 9 || { echo "chief-run: a runner is already running for $dir: leaving";
 agent=${LUNG_AGENT:-$root/.lake/build/bin/lung-agent}
 journal=${LUNG_JOURNAL:-$dir/run.journal}
 status() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" > "$dir/status.tmp" && mv "$dir/status.tmp" "$dir/status"; }   # what a dead-man timer reads
+# SHADOW (see 2a): `shadow OLD` where OLD is what this tick decided in `lung-agent wake`'s words. Off unless LUNG_WAKE_SHADOW=1; never fatal, never changes the tick.
+shadow() {
+  [ "${LUNG_WAKE_SHADOW:-}" = 1 ] || return 0
+  local old=$1 new v=same
+  new=$(LUNG_WAKE_HELD=1 LUNG_MAX_ITEMS=${LUNG_MAX_ITEMS:-2} LUNG_JOURNAL=$journal LUNG_BASE_URL=http://127.0.0.1:9/v1 LUNG_API_KEY= OPENROUTER_API_KEY= timeout 120 "$agent" wake 2>/dev/null) || true
+  new=${new%%$'\n'*}                      # the first line (no pipe: a consumer that exits early is a pipefail hazard)
+  case $new in failed:*) new=failed;; "") new="(no answer)";; esac
+  [ "$new" = "$old" ] || v=DIFF
+  printf '%s %s old=[%s] new=[%s]\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$v" "$old" "$new" >> "$dir/wake-shadow.log" 2>/dev/null || true
+  # rotation: keep the last LUNG_WAKE_SHADOW_KEEP lines (default 10000, about 100 days of 15-minute ticks)
+  local keep=${LUNG_WAKE_SHADOW_KEEP:-10000} n
+  n=$(wc -l < "$dir/wake-shadow.log" 2>/dev/null) || n=0
+  if [ "${n:-0}" -gt "$keep" ] 2>/dev/null; then tail -n "$keep" "$dir/wake-shadow.log" > "$dir/wake-shadow.log.tmp" 2>/dev/null && mv "$dir/wake-shadow.log.tmp" "$dir/wake-shadow.log" 2>/dev/null || true; fi
+  return 0
+}
 # the OFF switch (docs/queue.md): LUNG_QUEUE=off, or the file $LUNG_HOME/queue.off (default ~/.lung/queue.off), makes the tick do nothing: no pre-check, no liveness gate,
 # no model, no run. It still rewrites the status file ("ok: off"), so the dead-man timer sees a live timer and an owner who chose silence.
 if [ "${LUNG_QUEUE:-}" = off ] || [ -e "${LUNG_HOME:-$HOME/.lung}/queue.off" ]; then
-  echo "chief-run: queue off (LUNG_QUEUE=off or ${LUNG_HOME:-$HOME/.lung}/queue.off): leaving"; status "ok: off"; exit 0
+  echo "chief-run: queue off (LUNG_QUEUE=off or ${LUNG_HOME:-$HOME/.lung}/queue.off): leaving"; status "ok: off"; shadow off; exit 0
 fi
 if [ -e "$journal" ] || [ -e "$journal.beat" ]; then
   gate=$(python3 - "$agent" "$journal" <<'PY' || true
@@ -49,7 +68,7 @@ PY
 )
   case $gate in
     ok) ;;
-    refuse*) msg=${gate#refuse }; echo "chief-run: $msg" ; status "refused: $msg"
+    refuse*) msg=${gate#refuse }; echo "chief-run: $msg" ; status "refused: $msg"; shadow "refused: $msg"
       echo "chief-run: refusing to run; clear it with: lung-agent retire <id> (after looking at why)" >&2; exit 3 ;;
     *) echo "chief-run: cannot read the chief's liveness (${gate:-no answer}): refusing to run" >&2; status "refused: cannot read the chief's liveness"; exit 1 ;;
   esac
@@ -94,9 +113,10 @@ resolved = [n for n, it in items.items() if it.get("hold_key") and it.get("stage
 with open(os.path.join(dir, "standing.asks"), "w") as f: f.write(" ".join(str(n) for n in new + sorted(flight)))   # the asks this run may take or is still working: the standing grant (below) mints for exactly these
 print(f"{len(new)} new asks, {len(flight)} in flight, {len(resolved)} resolved holds" + (f", {len(fresh) - len(new)} asks over the item cap {max_items}" if len(fresh) > len(new) else "") + ("" if new or flight or resolved else " (idle)"))
 PY
-) || { echo "chief-run: the pre-check failed: refusing to run" >&2; exit 1; }
-case $work in *"(idle)") echo "chief-run: idle: $work"; status "ok: idle"; exit 0 ;; esac
+) || { echo "chief-run: the pre-check failed: refusing to run" >&2; shadow failed; exit 1; }
+case $work in *"(idle)") echo "chief-run: idle: $work"; status "ok: idle"; shadow "idle: $work"; exit 0 ;; esac
 echo "chief-run: working: $work"
+shadow "wake: $work"
 # the standing grant (docs/decisions/0017-standing-grant.md): when this box has approved it, mint the steward's merge authority for exactly the asks this run works, within the grant's caps; not enabled, frozen, over a cap or unreadable = nothing minted
 # and the steward holds the ask for the principal as before. No model, never fatal.
 if [ -x "$root/scripts/standing-grant" ] && [ -e "${LUNG_HOME:-$HOME/.lung}/authority/standing.approved" ]; then
