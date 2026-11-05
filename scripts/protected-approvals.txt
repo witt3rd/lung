@@ -1,4 +1,3 @@
 # One-time approvals of a PROTECTED-set change (scripts/protected-approvals.sh, docs/decisions/0019-protected-approvals.md). NOT scripts/baseline-approvals.txt (that file keeps its own format).
 # A record: FILE-SET | sha256 of the exact net diff over exactly that set | reason | YYYY-MM-DD   (FILE-SET: the touched protected paths, sorted, comma-joined; `scripts/protected-approvals.sh --print-hash @protected`)
 # It is read from main, lands ALONE (one line, its own commit, announced to main first), is good for 7 days, and is DELETED by the landing that uses it. Only main writes a line here, after its "land".
-spec/LungSpec/Feasibility.lean | ace42c13b0ff9573cc7851763ea5f615e13753d559ef188b37580fe8b226191a | feasibility part 3: judge and check, unwired | 2026-11-05

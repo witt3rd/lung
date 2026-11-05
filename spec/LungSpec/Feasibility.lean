@@ -195,4 +195,92 @@ theorem toCache_unknown (head : String) : toCache head .unknown = none := by sim
 theorem ofProbe_green (out : String) : Base.ofProbe 0 out = .green := by simp [Base.ofProbe]
 theorem ofProbe_unknown (rc : Nat) (out : String) (h0 : rc ≠ 0) (h1 : rc ≠ 1) : Base.ofProbe rc out = .unknown := by simp [Base.ofProbe, h0, h1]
 
+/-- Why a path cannot be written by a crew: it is not a path inside the repository, the jail mounts it read-only, or it is in the protected set. -/
+inductive PathKind
+  | readOnly | protectedSet | badPath
+  deriving DecidableEq
+
+/-- The word of a kind in `blocked(kind: paths)` (the typed outcome's `blocked.kind`). -/
+def PathKind.tag : PathKind → String
+  | .readOnly => "readOnlyPath" | .protectedSet => "protectedPath" | .badPath => "badPath"
+
+/-- A path a crew cannot write, and why (the path as normalised, or as sent when it is not a path). -/
+structure Blocked where
+  kind : PathKind
+  path : String
+  deriving DecidableEq
+
+/-- The paths of one kind, in order. -/
+def group (bs : List Blocked) (k : PathKind) : List String := (bs.filter fun b => b.kind == k).map (·.path)
+
+/-- `readOnlyPath: a, b; protectedPath: c`: the blocked paths by kind, the kinds in a fixed order (what `blocked(...)` says). -/
+def tagOf (bs : List Blocked) : String :=
+  "; ".intercalate ([PathKind.readOnly, .protectedSet, .badPath].filterMap fun k =>
+    let ps := group bs k
+    if ps.isEmpty then none else some (k.tag ++ ": " ++ ", ".intercalate ps))
+
+/-- Why a delegation is refused: every path it names is blocked, or the finish gate is known red on the base. -/
+inductive Why
+  | paths (bs : List Blocked)
+  | baseRed (check : String)
+  deriving DecidableEq
+
+/-- What the check answers: allow (the task is assigned; `excluded`: the named paths a crew cannot write, told to the steward), or refuse. -/
+inductive Verdict
+  | allow (excluded : List Blocked)
+  | refuse (why : Why)
+  deriving DecidableEq
+
+/-- **One named path, judged alone**: none when a crew may write it (as far as the lists know), else why not. -/
+def judge (f : Facts) (p : String) : Option Blocked :=
+  match normalize p with
+  | none => some ⟨.badPath, p⟩
+  | some n => if jailHit f.jailRO n then some ⟨.readOnly, n⟩ else if protHit f.protectedEntries n then some ⟨.protectedSet, n⟩ else none
+
+/-- The checks that need only the call and the lists (no probe). No file named is discover mode: admitted, nothing to check yet. A mixed set is admitted with its bad paths excluded; a set of which *every* path is
+blocked is refused (nothing is left that a crew could do). A `read_only` task changes nothing. -/
+def staticCheck (f : Facts) (a : Autonomy) (files : List String) : Verdict :=
+  match a with
+  | .readOnly => .allow []
+  | _ =>
+    let bs := files.filterMap (judge f)
+    if !bs.isEmpty && bs.length == files.length then .refuse (.paths bs) else .allow bs
+
+/-- The finish gate is known red on the base. -/
+def baseCheck (f : Facts) (a : Autonomy) : Option Why :=
+  match a, f.base with
+  | .readOnly, _ => none
+  | _, .red c => some (.baseRed c)
+  | _, _ => none
+
+/-- **The check**: the static reasons first, then the base. -/
+def check (f : Facts) (a : Autonomy) (files : List String) : Verdict :=
+  match staticCheck f a files with
+  | .refuse w => .refuse w
+  | .allow bs => match baseCheck f a with
+    | some w => .refuse w
+    | none => .allow bs
+
+/-- Does the handler need the base's verdict (a probe) to decide? Only when nothing static refuses and the task edits: a refused task never costs a probe. -/
+def needsProbe (f : Facts) (a : Autonomy) (files : List String) : Bool :=
+  decide (a ≠ .readOnly) && (match staticCheck f a files with | .allow _ => true | .refuse _ => false)
+
+/-- The files a call names: comma- or newline-separated, blanks dropped. -/
+def parseFiles (s : String) : List String :=
+  (((s.splitOn "\n").flatMap (·.splitOn ",")).map (·.trimAscii.toString)).filter (· ≠ "")
+
+/-- **A read-only task is never refused here**: it changes nothing. -/
+theorem check_readOnly_admits (f : Facts) (files : List String) : check f .readOnly files = .allow [] := by
+  simp [check, staticCheck, baseCheck]
+
+/-- **Naming nothing is discover mode: admitted** (the base permitting): a task never has to guess files. -/
+theorem check_discover_admits (f : Facts) (a : Autonomy) (hb : ∀ c, f.base ≠ .red c) : check f a [] = .allow [] := by
+  cases a <;> simp [check, staticCheck, baseCheck] <;> (cases hb' : f.base <;> simp_all)
+
+/-- A probe is needed only for a task nothing static refuses. -/
+theorem needsProbe_iff (f : Facts) (a : Autonomy) (files : List String) :
+    needsProbe f a files = true ↔ a ≠ .readOnly ∧ ∃ bs, staticCheck f a files = .allow bs := by
+  unfold needsProbe
+  cases hs : staticCheck f a files <;> simp
+
 end LungSpec.Feasibility
