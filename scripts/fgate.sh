@@ -15,6 +15,8 @@
 #   m4  driver allocations of `lung-agent` (relinked with the shim, mock model, `recall` turns): per turn at depth 0 (c0), and the growth per unit of
 #       depth (b): turn i costs c0 + b*i, solved from the runs of 0, 20 and 40 turns (init noise is +-5 allocations of 416,000)             tolerance 1%
 #   m5  minor page faults of `lung-agent models` (min of 5 to 30; the startup cost)                                                             tolerance 1%
+# Every number is measured in a pinned environment (env -i, fixed cwd, ASLR off, page cache normalised: see the m5 block): a gate whose measurement reads the ambient environment
+# (LUNG_* knobs, environment size, how the binary file was made) is not deterministic, and the nested Tier 1 of the Tier 2 e2e step once measured m5 2001 against 1954-1960.
 # m6 (idle PSS) and m7 (extra per tool-using agent) need a parked process and bwrap: scripts/fgate-slow.sh (Tier 2).
 # BUDGET (the owner-adopted yardstick; the ceiling for a number AND for its baseline) is below; the baseline (scripts/footprint-baseline.txt) is the
 # last measurement and may only fall: a number above baseline*(1+tolerance) fails, and a baseline above the budget fails.
@@ -66,7 +68,7 @@ probe=.lake/build/bin/lung-footprint; agent=.lake/build/bin/lung-agent
 [ -x "$probe" ] && [ -x "$agent" ] && [ -f .lake/build/scripts/fgate-shim.o ] || die "lung-agent, lung-footprint or the counting shim is not built"
 
 # m1-m3: the pure machine
-"$probe" 2>/dev/null | grep -E '^(m[0-9]_[a-z0-9_]+) [0-9]+$' > "$T/m" || true
+env -i PATH=/usr/bin:/bin LC_ALL=C "$probe" 2>/dev/null | grep -E '^(m[0-9]_[a-z0-9_]+) [0-9]+$' > "$T/m" || true
 for k in m1_bytes_per_agent m2_bytes_per_turn m3_allocs_d0 m3_allocs_d50 m3_allocs_d200 m3_bytes_d0 m3_bytes_d50 m3_bytes_d200; do
   grep -q "^$k " "$T/m" || die "the probe printed no $k"
 done
@@ -79,8 +81,9 @@ run_turns() {   # K -> allocation count of a run of K `recall` turns and a final
   local k=$1 rep='[' i
   for ((i = 0; i < k; i++)); do rep+='{"tool_calls":[{"name":"recall","arguments":{"handle":0}}]},'; done; rep+='"done"]'
   MOCK_LOG=/dev/null mock_serve "{\"replies\":$rep}"
-  FGATE_OUT="$T/cnt.$k" LUNG_HOME="$T/home.$k" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000000 \
-    LUNG_JOURNAL="$T/j.$k" LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/py.$k" timeout 60 "$T/agent-cnt" go > "$T/run.$k" 2>&1 || { cat "$T/run.$k" >&2; die "the counted lung-agent run ($k turns) failed"; }
+  # hermetic (env -i): the agent reads dozens of LUNG_* knobs (profile, role, limits, orient, ...), so an ambient one is an input of the count; PATH, locale and HOME are pinned too
+  timeout 60 env -i PATH=/usr/bin:/bin LC_ALL=C HOME="$T/hm.$k" FGATE_OUT="$T/cnt.$k" LUNG_HOME="$T/home.$k" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x \
+    LUNG_CALLS_PER_HOUR=1000000 LUNG_JOURNAL="$T/j.$k" LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/py.$k" "$T/agent-cnt" go > "$T/run.$k" 2>&1 || { cat "$T/run.$k" >&2; die "the counted lung-agent run ($k turns) failed"; }
   kill "$srv" 2>/dev/null || true; wait "$srv" 2>/dev/null || true; srv=
   grep -q "model calls $((k + 1))," "$T/run.$k" || die "the counted run of $k turns made the wrong number of model calls"
   sed -n 's/^allocs=\([0-9]*\) .*/\1/p' "$T/cnt.$k"
@@ -93,23 +96,49 @@ awk -v a=$n0 -v b=$n20 -v c=$n40 'BEGIN { b1 = (c - b) - (b - a); s = b1 / 400; 
 
 # m5: startup page faults of `lung-agent models` (the first model request is what the page tables pay for); min of 5
 MOCK_LOG=/dev/null mock_serve '{"replies":["x"]}'
-# the count is a floor plus load noise (observed 1998-2020, once 2157 on a box at load 13): take the minimum, and keep sampling (up to 30 runs) until it is inside
-# what the gate allows; a real regression stays above it in every run and fails after 30
+# The count is a function of the binary AND of ambient state, so the gate pins every input it can (a gate whose measurement reads the ambient environment is not a gate;
+# main's Tier 2 e2e step once measured 2001 on the very binary Tier 1 measured 1954-1960 on, because the nested run used a COPY of it):
+#   page cache  the 126 MB binary is mapped from the page cache and the kernel maps up to 16 cached pages per fault, so the count depends on the folio layout the file's
+#               cache happens to have, i.e. on how the file was made (linked, copied, reflinked) and on what was read since. Pinned: fsync, drop the file's cache, read it
+#               once sequentially, so every run starts from the layout readahead builds (a copy, a relink and the original then measure the same, +-1)
+#   ASLR        the stack/mmap/heap alignment moved the count by +-10 between runs: the harness turns it off for the child (personality ADDR_NO_RANDOMIZE; kept if refused)
+#   environment the child gets a fixed minimal one (env size moves the stack: 60 kB of environment added 30 faults; MIMALLOC_*/GLIBC_TUNABLES/LUNG_* change the allocator and the code)
+#   cwd, argv   cwd is /; the count was verified the same for the binary at three different paths
+#   huge pages  the allocator asks for MADV_HUGEPAGE on its 1 GB arena: a 2 MB page that cannot be allocated falls back to ~50-500 4 kB faults. A sample during which the
+#               system's thp_fault_fallback counter moved is not counted (if every sample saw one, the minimum of all is used). With THP off for the process the count
+#               is ~3000: THP is part of what is measured; the gate assumes the kernel setting is `always` or `madvise`.
+# Not pinnable from here: the kernel's own fault-around and large-folio policy and a different glibc/ld.so (the baseline is the CI runner's); a file whose extents make the page
+# cache read it in large folios (seen once on btrfs: ~1550) measures lower, never higher.
+# The count is then a floor plus small noise: take the minimum, and keep sampling (up to 30 runs) until it is inside what the gate allows; a real regression stays above it
+# in every run and fails after 30
 lim=2100
 [ ! -f "$base" ] || lim=$(awk -v b="$(awk '$1 == "m5_faults" {print $2}' "$base")" 'BEGIN{ if (b == "") print 2100; else print int(b * 1.01) }')
 python3 - "$agent" "$port" "$lim" >> "$T/m" <<'PY'
-import os, resource, subprocess, sys, tempfile
-exe, port, lim = sys.argv[1], sys.argv[2], int(sys.argv[3])
-best = None
+import ctypes, os, resource, subprocess, sys, tempfile
+exe, port, lim = os.path.abspath(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+fd = os.open(exe, os.O_RDONLY); os.fsync(fd); os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+while os.read(fd, 1 << 20): pass
+os.close(fd)
+libc = ctypes.CDLL(None, use_errno=True)
+cur = libc.personality(0xffffffff)                 # query; ADDR_NO_RANDOMIZE (0x0040000) is inherited by every child, exec included
+if cur != -1: libc.personality(cur | 0x0040000)
+def fallbacks():
+    try:
+        for l in open("/proc/vmstat"):
+            if l.startswith("thp_fault_fallback "): return int(l.split()[1])
+    except OSError: pass
+    return 0
+best = clean = None
 for i in range(30):
-    if i >= 5 and best <= lim: break
-    env = dict(os.environ, LUNG_HOME=tempfile.mkdtemp(), LUNG_BASE_URL=f"http://127.0.0.1:{port}/v1", LUNG_MODEL="mock", LUNG_API_KEY="x")
-    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt
-    r = subprocess.run([exe, "models"], env=env, capture_output=True)
+    if i >= 5 and (clean if clean is not None else best) <= lim: break
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent", "LUNG_HOME": tempfile.mkdtemp(), "LUNG_BASE_URL": f"http://127.0.0.1:{port}/v1", "LUNG_MODEL": "mock", "LUNG_API_KEY": "x"}
+    f0 = fallbacks(); before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt
+    r = subprocess.run([exe, "models"], env=env, capture_output=True, cwd="/")
     n = resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt - before
     if r.returncode != 0: sys.exit("lung-agent models failed")
     best = n if best is None else min(best, n)
-print(f"m5_faults {best}")
+    if fallbacks() == f0: clean = n if clean is None else min(clean, n)
+print(f"m5_faults {clean if clean is not None else best}")
 PY
 kill "$srv" 2>/dev/null || true; wait "$srv" 2>/dev/null || true; srv=
 secs=$(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b - a}')

@@ -28,7 +28,8 @@ if [ -n "$from" ]; then cp "$from" "$T/m"; else
   # start AGENT_ARGS in the background against a mock that holds every reply for 20 s; sets $ap (the agent's pid) and $srv
   park() {
     MOCK_LOG=/dev/null mock_serve "$1"; pids+=("$srv")
-    LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000000 \
+    # env -i: the agent reads dozens of LUNG_* knobs (profile, role, limits, ...): an ambient one is an input of the number (PATH is kept: the python tool and bwrap are found on it)
+    env -i PATH="$PATH" LC_ALL=C HOME="$T/hm" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000000 \
       LUNG_JOURNAL="$T/j.$RANDOM" LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/py.$RANDOM" "$agent" go >/dev/null 2>&1 & ap=$!; pids+=("$ap")
   }
   field() { awk -v f="$2:" '$1 == f {print $2}' "/proc/$1/smaps_rollup"; }
