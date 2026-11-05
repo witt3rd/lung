@@ -16,7 +16,7 @@ mkdir -p "$T/wt" && git -C "$T/wt" init -q -b agent/t1
 printf '#!/usr/bin/env bash\necho "$1" >> %s/crew.ids\necho "task: worktree %s"\necho "committed on agent/t1"\n' "$T" "$T/wt" > "$T/crew"; chmod +x "$T/crew"
 printf '#!/usr/bin/env bash\necho "$PWD $1 $2 $DELIVER_VERDICT" > "%s"\necho "PR: https://example.test/pull/1"\n' "$T/deliver.args" > "$T/repo/scripts/deliver-pr"; chmod +x "$T/repo/scripts/deliver-pr"
 R='{"delay_ms":700,"replies":[
- {"tool_calls":[{"name":"delegate","arguments":{"goal":"Add the thing","done_when":"the thing exists","delivery":"branch","autonomy":"edit_and_commit"}}]},
+ {"tool_calls":[{"name":"delegate","arguments":{"goal":"Add the thing","done_when":"the thing exists","delivery":"branch","autonomy":"edit_and_commit","files":"docs/x.md"}}]},
  {"tool_calls":[{"name":"list_tasks"}]},
  {"tool_calls":[{"name":"validate_task","arguments":{"task":1}}]},
  {"tool_calls":[{"name":"list_tasks"}]},
@@ -44,7 +44,7 @@ grep -q "report from agent: Task 1 is done and validated and delivered as https:
 # B: rework, read and stop (the verbs the first run does not reach)
 kill $srv 2>/dev/null || true; rm -rf "$T/fleet2"; mkdir -p "$T/fleet2"
 R2='{"delay_ms":600,"replies":[
- {"tool_calls":[{"name":"delegate","arguments":{"goal":"Do it","done_when":"done","delivery":"branch","autonomy":"edit"}}]},
+ {"tool_calls":[{"name":"delegate","arguments":{"goal":"Do it","done_when":"done","delivery":"branch","autonomy":"edit","files":"docs/x.md"}}]},
  {"tool_calls":[{"name":"list_tasks"}]},
  {"tool_calls":[{"name":"rework_task","arguments":{"task":1,"instructions":"fix the thing"}}]},
  {"tool_calls":[{"name":"read_task","arguments":{"task":1}}]},
@@ -61,7 +61,7 @@ grep -q "task 1 (failed)" "$T/out" && ran_case || fail "read_task did not show t
 # C: a steward process dies with a task in flight; a fresh one reconciles its record with the world and is told the task is an orphan
 kill $srv 2>/dev/null || true; rm -rf "$T/fleet3"; mkdir -p "$T/fleet3"
 printf '#!/usr/bin/env bash\nexec sleep 6\n' > "$T/slowcrew"; chmod +x "$T/slowcrew"
-R3='{"delay_ms":500,"replies":[{"tool_calls":[{"name":"delegate","arguments":{"goal":"Slow","done_when":"done","delivery":"branch","autonomy":"edit"}}]},"working"]}'
+R3='{"delay_ms":500,"replies":[{"tool_calls":[{"name":"delegate","arguments":{"goal":"Slow","done_when":"done","delivery":"branch","autonomy":"edit","files":"docs/x.md"}}]},"working"]}'
 MOCK_LOG=/dev/null mock_serve "$R3"
 envC() { ${CE:-} env LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet3" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=3 LUNG_CREW_CMD="$T/slowcrew" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 "$@"; }
 ( CE=exec; envC LUNG_JOURNAL="$T/j3" timeout 60 .lake/build/bin/lung-agent "Go slow." ) > "$T/out" 2>&1 & p3=$!      # CE=exec: $p3 is the timeout itself, not a subshell around it

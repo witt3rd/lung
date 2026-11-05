@@ -35,8 +35,8 @@ def effects (c : PlanCtx) (recs : List Rec) (call : Call) (o : Out) : List Strin
   let recOf := fun id => (recs.find? (·.id == id)).getD default
   let acts := fun r p => (o.acts.map (perform c r p)).filter (· != "")
   match call with
-  | .delegate goal doneWhen delivery autonomy =>
-    if let .assigned id author := o.reply then
+  | .delegate goal doneWhen delivery autonomy _ =>
+    if let .assigned id author _ := o.reply then
       let r0 : Rec := { id, goal, doneWhen, delivery, autonomy, stage := ((o.state.find id).map (·.task.stage)).getD .active, author }
       s!"save {r0.toJson.compress}" :: acts r0 (Say.briefPrompt r0)
     else []
@@ -60,10 +60,10 @@ def sorted (l : List String) : List String := (l.toArray.qsort (· < ·)).toList
 def full : Brief := { goal := some 1, doneWhen := some 1, delivery := some .branch, autonomy := some .edit }
 
 def calls : List Call :=
-  [.delegate "goal\nx é" "dw" "pr" "edit_and_commit", .delegate "g" "d" "bogus" "edit", .delegate "" "d" "pr" "edit"] ++
+  [.delegate "goal\nx é" "dw" "pr" "edit_and_commit" "impl/X.lean", .delegate "g" "d" "bogus" "edit" "impl/X.lean", .delegate "" "d" "pr" "edit" "impl/X.lean"] ++
   [1, 2, 3].flatMap fun i => [.validate i, .rework i "fix \"it\" é", .steer i "go on", .steer i "", .land i, .deliver i, .stop i, .read i] ++ [.list]
 
-def dlg (s : State) : State := (verb s (.delegate full)).state
+def dlg (s : State) : State := (verb s (.delegate full ["impl/X.lean"])).state
 
 /-- States the machine reaches: a task delegated, finished, validated, landed or delivered, failed, retired, sent back, and two tasks. -/
 def states : List State :=

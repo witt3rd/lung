@@ -85,7 +85,11 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         let n ← e.persisted.modifyGet fun n => (n + 1, n + 1)
         onlyIf (LungSpec.HostDrive.crashesAt e.crashAfter n) (die n) ()
       | .ack id => if let some ib := e.inbox then ib.ack id
-      | .callLlm req => produced := produced ++ (← callModel e req).map (·, none)
+      | .callLlm req =>
+        -- a run ended at its first write to a read-only path makes no further model call: its report is the typed block
+        match ← e.stop.get with
+        | some m => report.set (some m)
+        | none => produced := produced ++ (← callModel e req).map (·, none)
       | .runTools b => produced := produced ++ (← runBatch e b).map (·, none)
       | .gate reply => produced := produced ++ [(← runGate e reply, none)]
       | .report p => report.set (LungSpec.HostDrive.firstReport (← e.store.get) p (← report.get))

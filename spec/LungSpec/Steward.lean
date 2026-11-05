@@ -1,5 +1,6 @@
 import LungSpec.Delegation
 import LungSpec.InPlace
+import LungSpec.Feasibility
 /-! # The steward's verbs, as a pure step (decision 0007: the decisions leave the handler)
 
 `impl/Lung/Fleet.lean` used to decide, inside I/O code, what each verb does: whether a task may be assigned, validated, reworked, steered,
@@ -30,6 +31,7 @@ structure State where
   maxTasks : Nat
   slots    : List Slot
   running  : List (Nat × Member)    -- the processes alive, by task
+  facts    : Feasibility.Facts := {}  -- what the feasibility check reads (`LungSpec.Feasibility`): the jail's read-only set, the protected set, the base's gate; set by the handler for a delegation
 
 def State.find (s : State) (id : Nat) : Option Slot := s.slots.find? (·.id == id)
 
@@ -38,7 +40,7 @@ def authorOf (id : Nat) : Nat := id * 2 + 1000
 def validatorOf (id : Nat) : Nat := id * 2 + 1001
 
 inductive Verb
-  | delegate (b : Brief)
+  | delegate (b : Brief) (files : List String)   -- `files`: the paths the task will change (checked before anything starts: `LungSpec.Feasibility`)
   | validate (id : Nat)
   | rework (id : Nat)
   | steer (id : Nat) (messageGiven : Bool)
@@ -49,9 +51,10 @@ inductive Verb
   | read (id : Nat)
 
 inductive Reply
-  | assigned (id author : Nat)
+  | assigned (id author : Nat) (excluded : List Feasibility.Blocked)   -- `excluded`: named paths a crew cannot write (a mixed set); empty for every other task
   | refusedCap
   | refusedBrief
+  | refusedInfeasible (why : Feasibility.Why)   -- the task cannot be done by a crew: refused before any member starts (typed, free)
   | noSuchTask (id : Nat)
   | refusedStage (id : Nat) (stage : Stage)
   | refusedNotFinished (id : Nat)
@@ -105,12 +108,15 @@ the compiler copies it back to every exit. -/
 
 /-- One verb. The state changes only through the ladder; the acts say what the world must do. -/
 def verb (s : State) : Verb → Out
-  | .delegate b =>
+  | .delegate b files =>
     let id := s.slots.length + 1
     if s.maxTasks < id then Out.keep s .refusedCap
     else match delegateSlot id b with
       | none => Out.keep s .refusedBrief
-      | some sl => Out.act ({ s with slots := snoc sl s.slots }.start id .crew) (.assigned id (authorOf id)) (.startCrew id)
+      | some sl =>
+        match Feasibility.check s.facts (b.autonomy.getD .edit) files with
+        | .refuse why => Out.keep s (.refusedInfeasible why)
+        | .allow ex => Out.act ({ s with slots := snoc sl s.slots }.start id .crew) (.assigned id (authorOf id) ex) (.startCrew id)
   | .validate id =>
     match s.find id with
     | none => Out.keep s (.noSuchTask id)
@@ -212,8 +218,8 @@ theorem verb_cap (s : State) (hc : s.slots.length ≤ s.maxTasks) (v : Verb) : (
   all_goals omega
 
 /-- **A task is assigned only with a complete brief.** -/
-theorem delegate_needs_complete_brief (s : State) (b : Brief) (id author : Nat) (st : State) (acts : List Act)
-    (h : verb s (.delegate b) = ⟨st, .assigned id author, acts⟩) : b.complete = true := by
+theorem delegate_needs_complete_brief (s : State) (b : Brief) (files : List String) (id author : Nat) (ex : List Feasibility.Blocked) (st : State) (acts : List Act)
+    (h : verb s (.delegate b files) = ⟨st, .assigned id author ex, acts⟩) : b.complete = true := by
   simp only [verb, Out.keep, Out.act] at h
   split at h
   · simp at h
@@ -224,6 +230,48 @@ theorem delegate_needs_complete_brief (s : State) (b : Brief) (id author : Nat) 
       cases h1 : ({ stage := .spawned } : Task).step (.assign b) with
       | none => simp [h1] at hd
       | some t1 => exact assign_needs_complete_brief h1
+
+/-- **A refused delegation starts no member and issues no call.** When the feasibility check refuses (the task would change a file the crew's jail mounts read-only or the protected
+set holds, names no file or a bad path, or the finish gate is red on the base), the step answers `refusedInfeasible`, changes nothing (the state is the state it was: no slot, no
+process) and has no act: no member starts, so no model call is ever made for it. The refusal carries the typed reason. -/
+theorem delegate_infeasible_starts_nothing (s : State) (b : Brief) (files : List String) (why : Feasibility.Why)
+    (h : (verb s (.delegate b files)).reply = .refusedInfeasible why) :
+    (verb s (.delegate b files)).state = s ∧ (verb s (.delegate b files)).acts = [] := by
+  by_cases hc : s.maxTasks < s.slots.length + 1
+  · simp [verb, hc] at h
+  · cases hd : delegateSlot (s.slots.length + 1) b with
+    | none => simp [verb, hc, hd] at h
+    | some sl =>
+      cases hf : Feasibility.check s.facts (b.autonomy.getD .edit) files with
+      | refuse w => simp [verb, hc, hd, hf]
+      | allow ex => simp [verb, hc, hd, hf] at h
+
+/-- **A task is assigned only if it is feasible.** An assigned delegation passed the feasibility check on the files it named (a task that names none, discover mode, and a `read_only` task pass it) and
+carries exactly the paths the check excluded. -/
+theorem delegate_assigned_feasible (s : State) (b : Brief) (files : List String) (id author : Nat) (ex : List Feasibility.Blocked) (st : State) (acts : List Act)
+    (h : verb s (.delegate b files) = ⟨st, .assigned id author ex, acts⟩) : Feasibility.check s.facts (b.autonomy.getD .edit) files = .allow ex := by
+  by_cases hc : s.maxTasks < s.slots.length + 1
+  · simp [verb, hc] at h
+  · cases hd : delegateSlot (s.slots.length + 1) b with
+    | none => simp [verb, hc, hd] at h
+    | some sl =>
+      cases hf : Feasibility.check s.facts (b.autonomy.getD .edit) files with
+      | refuse w => simp [verb, hc, hd, hf] at h
+      | allow e => simp [verb, hc, hd, hf] at h; simp [h]
+
+/-- **The #91 shape, through the step**: a delegation that names only `scripts/tier1.sh` is refused (typed, naming the path), whatever else the state holds, and starts nothing. -/
+theorem delegate_scripts_refused (maxTasks : Nat) (b : Brief) (hb : b.autonomy = some .editAndCommit) (hc : b.complete = true) (hm : 1 ≤ maxTasks) :
+    (verb { maxTasks, slots := [], running := [] } (.delegate b ["scripts/tier1.sh"])).reply = .refusedInfeasible (.paths [⟨.readOnly, "scripts/tier1.sh"⟩]) := by
+  have hs : delegateSlot 1 b ≠ none := by
+    simp only [delegateSlot, ne_eq]
+    simp only [Task.step, hc, ite_true]
+    simp
+  obtain ⟨sl, hsl⟩ := Option.ne_none_iff_exists'.1 hs
+  have hk : Feasibility.check ({} : Feasibility.Facts) .editAndCommit ["scripts/tier1.sh"] = .refuse (.paths [⟨.readOnly, "scripts/tier1.sh"⟩]) := by decide +kernel
+  have hlen : (([] : List Slot).length + 1) = 1 := rfl
+  simp only [verb, Out.keep, List.length_nil, hsl, hb, Option.getD_some, hk]
+  have : ¬ maxTasks < 0 + 1 := by omega
+  simp [this]
 
 /-- **The validator is never the author.** -/
 theorem validator_not_author (id : Nat) : validatorOf id ≠ authorOf id := by
@@ -271,19 +319,23 @@ theorem verb_never_done (s : State) (v : Verb) (sl' : Slot) (hs : sl' ∈ (verb 
     ∃ sl ∈ s.slots, sl.id = sl'.id ∧ sl.task.stage = S := by
   have keep : sl' ∈ s.slots → ∃ sl ∈ s.slots, sl.id = sl'.id ∧ sl.task.stage = S := fun h => ⟨sl', h, rfl, hst⟩
   cases v with
-  | delegate b =>
+  | delegate b files =>
     simp only [verb, Out.keep, Out.act] at hs
     split at hs
     · exact keep hs
     · cases hd : delegateSlot (s.slots.length + 1) b with
       | none => simp only [hd] at hs; exact keep hs
       | some sl =>
-        simp only [hd, State.start, snoc_eq, List.mem_append, List.mem_singleton] at hs
-        rcases hs with hs | rfl
-        · exact keep hs
-        · have := delegateSlot_active _ _ _ hd
-          rw [this] at hst
-          rcases hS with rfl | rfl <;> cases hst
+        simp only [hd] at hs
+        cases hf : Feasibility.check s.facts (b.autonomy.getD .edit) files with
+        | refuse why => simp only [hf] at hs; exact keep hs
+        | allow ex =>
+          simp only [hf, State.start, snoc_eq, List.mem_append, List.mem_singleton] at hs
+          rcases hs with hs | rfl
+          · exact keep hs
+          · have := delegateSlot_active _ _ _ hd
+            rw [this] at hst
+            rcases hS with rfl | rfl <;> cases hst
   | validate id =>
     simp only [verb, Out.keep, Out.act] at hs
     repeat' split at hs

@@ -6,11 +6,12 @@ LungSpec/AgentCore funcs=3 alloc=3 apply=0 panic=0 reuse=3 rc=16
 LungSpec/Chief funcs=21 alloc=90 apply=1 panic=0 reuse=25 rc=147
 LungSpec/Context funcs=11 alloc=13 apply=0 panic=0 reuse=6 rc=38
 LungSpec/Delegation funcs=5 alloc=25 apply=0 panic=0 reuse=14 rc=99
+LungSpec/Feasibility funcs=23 alloc=25 apply=0 panic=0 reuse=8 rc=120
 LungSpec/Handoff funcs=4 alloc=3 apply=0 panic=0 reuse=3 rc=46
 LungSpec/Host funcs=6 alloc=20 apply=0 panic=0 reuse=13 rc=61
 LungSpec/InPlace funcs=1 alloc=2 apply=0 panic=0 reuse=1 rc=3
 LungSpec/InboxIntake funcs=3 alloc=4 apply=0 panic=0 reuse=1 rc=9
 LungSpec/Ring funcs=6 alloc=4 apply=0 panic=0 reuse=2 rc=24
-LungSpec/Steward funcs=19 alloc=50 apply=1 panic=0 reuse=25 rc=136
+LungSpec/Steward funcs=19 alloc=51 apply=1 panic=0 reuse=26 rc=158
 LungSpec/Tools funcs=5 alloc=0 apply=1 panic=0 reuse=0 rc=11
 LungSpec/Turn funcs=26 alloc=60 apply=2 panic=0 reuse=24 rc=208

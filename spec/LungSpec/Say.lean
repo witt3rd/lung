@@ -25,7 +25,11 @@ open LungSpec LungSpec.Steward LungSpec.Refusal LungSpec.Records
 /-- The words of a reply that is not a refusal (`fresh`: a steer that was not already queued). A refusal gets the generic statement here: its words are
 `Refusal.fleetBody`'s. -/
 def okBody (fresh : Bool) : Reply → List Seg
-  | .assigned id author => [.lit "task ", .num id, .lit " assigned to crew coder #", .num author, .lit "; it runs in its own worktree. Its result arrives as a message."]
+  | .assigned id author ex =>
+    [.lit "task ", .num id, .lit " assigned to crew coder #", .num author, .lit "; it runs in its own worktree. Its result arrives as a message."] ++
+      (if ex.isEmpty then []
+       else [.lit " Not included: blocked(", .lit (Feasibility.tagOf ex), .lit "); a crew cannot write ", .lit (if ex.length == 1 then "that path" else "those paths"),
+             .lit " and stops at its first write there. What to do: give that part to a lane that can write it."])
   | .validating id vid author =>
     [.lit "validator #", .num vid, .lit " (disjoint from author #", .num author, .lit ", read-only) is judging task ", .num id, .lit ". Its verdict arrives as a message."]
   | .reworking id => [.lit "task ", .num id, .lit " sent back to its crew coder. Its result arrives as a message."]
@@ -34,12 +38,12 @@ def okBody (fresh : Bool) : Reply → List Seg
   | .landing id => [.lit "landing task ", .num id, .lit " (scripts/land-direct: rebase onto main, Tier 1, fast-forward push). Its result arrives as a message."]
   | .delivering id => [.lit "delivering task ", .num id, .lit ": opening its pull request. Its result (the PR url) arrives as a message."]
   | .stopped id => [.lit "task ", .num id, .lit " stopped and recorded as failed; its worktree is kept (nothing is discarded)"]
-  | .listed | .shown _ | .refusedCap | .refusedBrief | .noSuchTask _ | .refusedStage _ _ | .refusedNotFinished _ | .refusedNotRunning _
+  | .listed | .shown _ | .refusedCap | .refusedBrief | .refusedInfeasible _ | .noSuchTask _ | .refusedStage _ _ | .refusedNotFinished _ | .refusedNotRunning _
   | .refusedAuthority _ | .refusedDelivered _ => generic
 
 /-- The task a successful reply is about. -/
 def okTask : Reply → Option Nat
-  | .assigned id _ | .validating id _ _ | .reworking id | .steerQueued id | .landing id | .delivering id | .stopped id => some id
+  | .assigned id _ _ | .validating id _ _ | .reworking id | .steerQueued id | .landing id | .delivering id | .stopped id => some id
   | _ => none
 
 /-- Every reply, in words: a successful verb's (`okBody`) or the refusal's (`Refusal.fleetBody`), bracketed. -/

@@ -107,7 +107,7 @@ def Plan.say (r : Reply) : Plan := ⟨r, none, none, [], [], none⟩
 plan saves. -/
 def work (recs : List Rec) (call : Call) (o : Out) : Rec × String :=
   match call, o.reply with
-  | .delegate g d l a, .assigned id author => let r := newRec o.state id author g d l a; (r, Say.briefPrompt r)
+  | .delegate g d l a _, .assigned id author _ => let r := newRec o.state id author g d l a; (r, Say.briefPrompt r)
   | .rework id ins, _ => let r := recAt recs id; (r, Say.reworkPrompt r ins)
   | .validate id, _ | .land id, _ | .deliver id, _ => (recAt recs id, "")
   | _, _ => (default, "")
@@ -146,6 +146,20 @@ nothing it decided is dropped. (A step that refuses has no acts, so starts nothi
 theorem procs_iff_acts (c : PlanCtx) (s : State) (recs : List Rec) (auth : Bool) (call : Call) :
     (plan c s recs auth call).procs.map (fun p => (p.id, p.kind)) = (verb s (call.verb auth)).acts.filterMap Act.member? := by
   simp only [plan, planOf, List.map_filterMap, proc_member]
+
+/-- **A refused delegation plans nothing.** When the feasibility check refuses a delegation, the plan starts no process, saves no record, kills and sends nothing: no member starts, so no
+model call is made for it (`Steward.delegate_infeasible_starts_nothing`). -/
+theorem plan_infeasible_plans_nothing (c : PlanCtx) (s : State) (recs : List Rec) (auth : Bool) (call : Call) (why : Feasibility.Why)
+    (h : (verb s (call.verb auth)).reply = .refusedInfeasible why) :
+    (plan c s recs auth call).procs = [] ∧ (plan c s recs auth call).save = none ∧ (plan c s recs auth call).kills = [] ∧
+    (plan c s recs auth call).inbox = none ∧ (plan c s recs auth call).sync = none := by
+  have hacts : (verb s (call.verb auth)).acts = [] := by
+    generalize call.verb auth = v at h ⊢
+    cases v with
+    | delegate b files => exact (delegate_infeasible_starts_nothing s b files why h).2
+    | _ => simp only [verb, Out.keep, Out.act] at h ⊢ <;> (repeat' split at h) <;> simp_all
+  simp only [plan, planOf, hacts, List.filterMap_nil, h]
+  refine ⟨trivial, ?_, trivial, ?_, ?_⟩ <;> cases call <;> simp
 
 /-- A queued steer is for the task the call named. -/
 theorem steer_queued_task (s : State) (id : Nat) (g : Bool) (k : Nat) (h : (verb s (.steer id g)).reply = .steerQueued k) : k = id := by

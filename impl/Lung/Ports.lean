@@ -26,12 +26,15 @@ instance : Inhabited ToolPort := ⟨{ name := "", schema := Json.null, valid := 
 def schemaName (entry : Json) : String := LungSpec.ToolPorts.schemaName entry
 
 /-- The one native tool of a coder: Python in the jail. -/
-def pythonPort (sb : Lung.Py.Sandbox) (excerpt : String → IO String) : ToolPort where
+def pythonPort (sb : Lung.Py.Sandbox) (excerpt : String → IO String) (stop : IO.Ref (Option String)) : ToolPort where
   name := "python"
   schema := LungSpec.ToolPorts.firstDeclared Lung.Native.tools
   valid := LungSpec.ToolPorts.pyValid
   run args := do
     let r ← sb.strike (LungSpec.ToolPorts.pyCode args)
+    -- the first write the jail refuses, read from the strike's STRUCTURE (its uncaught exception, a failed command's output), never from text that quotes the words: the spec's report ends the run (`Interp.drive`)
+    for m in LungSpec.PyStrike.Reply.writeStop (sb.cfg.protect.toList.map (·.toString)) sb.cfg.workdir.toString r do
+      stop.modify (·.or (some m))
     let msg ← excerpt r.render
     pure (r.ok, msg)
 

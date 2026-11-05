@@ -22,6 +22,7 @@ structure Setup where
   sandbox : Option Lung.Py.Sandbox := none
   spill   : System.FilePath
   roleInbox : Bool := false              -- a role with members keeps an inbox even when nobody steers it
+  stop    : Option (IO.Ref (Option String)) := none   -- a coder's first-write stop (`Interp.drive` makes no further model call once it is set)
 
 /-- A natural from the environment; how it is read (unset or not a decimal is the default) is `LungSpec.RoleGuard.parseNat`. -/
 def natEnv (k : String) (d : Nat) : IO Nat := do
@@ -67,13 +68,14 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
       workReadOnly := s.workReadOnly, protect := (s.protect.map System.FilePath.mk).toArray, roExtra := (s.readOnlyPaths.map System.FilePath.mk).toArray,
       pathExtra := s.pathExtra, network := s.network, timeoutMs := lim.pyMs }
   let sb ← Lung.Py.Sandbox.new cfg
+  let stop ← IO.mkRef none
   let spill := state / "spill"
   let ex (out : String) : IO String := do
     -- the same excerpt the interpreter applies to every text that enters the context
     Lung.Store.excerpt lim.excerptBytes spill (← IO.monoNanosNow) out
   -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
   let orient ← Lung.Instructions.orientation s.workNamed true
-  pure { ports := #[Lung.Ports.pythonPort sb ex], sysText := Lung.Llm.nativePreamble ++ orient, sandbox := some sb, spill }
+  pure { ports := #[Lung.Ports.pythonPort sb ex stop], sysText := Lung.Llm.nativePreamble ++ orient, sandbox := some sb, spill, stop := some stop }
 
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
 def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) : IO (Option Lung.Verifier.Cfg × Nat) := do
@@ -104,6 +106,6 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     { store := storeR, calls := (← IO.mkRef #[]), tools := setup.ports.push (Lung.Ports.recallPort storeR), sandbox := setup.sandbox, spillDir := setup.spill,
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
-      inbox := (← inboxFor setup jpath), seen := (← IO.mkRef seen), gate := gateCfg }
+      inbox := (← inboxFor setup jpath), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)) }
   pure (env, Lung.Interp.profileOf lim (setup.ports.size + 1) gateRounds)
 
