@@ -4,6 +4,7 @@
 #  a commit lands on main as itself (no branch pushed, no PR, linear, trailers kept, one JSON line, one metrics line); several local commits land in order; two workers racing: one waits for the lock and
 #  lands after, a third that cannot get the lock exits 15 (busy) and lands nothing; a conflicting rebase aborts naming the file; a baseline conflict regenerates by itself, a worsening one and an F3 rise stop;
 #  a failing Tier 1 lands nothing; main moving during Tier 1 re-rebases and re-runs; a refused push is retried (3 tries) and never forced; a hold marker stops it (also one set during Tier 1);
+#  every step is bounded (a Tier 1 or a gate past its timeout is killed, named, and stops the run) and the lock is a lease (a holder with a stale heartbeat is killed and replaced, a fresh one never; a reused pid kills nobody);
 #  a red or frozen main blocks everything but a fix(ci): commit; land-time commit checks stop a bad subject, no Task-ID, "Agent-Run: none recorded", >150 production lines without Diff-Budget.
 export LC_ALL=C
 set -euo pipefail
@@ -189,6 +190,33 @@ rm -f "$T/bld.rc"; echo 0 > "$T/rel.rc"; run
 : > "$T/sel.seen"; sync sel0; echo sel0 > sel0.txt; cm sel0; LUNG_SELECT=0 run; [ "$rc" = 0 ] && [ "$(sort -u "$T/sel.seen")" = "0 origin/main" ] || fail "LUNG_SELECT=0 did not reach Tier 1 (exit $rc): $(sort -u "$T/sel.seen")"
 repo=${land%/scripts/land-direct}; sets=$(grep -v "^[[:space:]]*#" "$repo/scripts/tier2.sh" "$repo/.github/workflows/ci.yml" | grep LUNG_SELECT || true)
 [ -z "$sets" ] && grep -q "LUNG_SELECT:-0" "$repo/scripts/tier1.sh" || fail "Tier 2 (the full suite after the merge) must never select: tier1.sh defaults to 0 and neither tier2.sh nor the workflow sets LUNG_SELECT"
+# BOUNDED steps: a Tier 1 (and a hung gate) that runs over its bound is killed with a plain line, the run stops as that step's failure (exit 13 / 12), nothing lands, and the lease and lock are released (the next run lands)
+sync to1; echo to1 > to1.txt; cm to1; m0=$(main)
+LAND_TIER1_TIMEOUT=2 TIER1_CMD="sleep 100" run; [ "$rc" = 13 ] && [ "$(main)" = "$m0" ] && grep -q "TIMED OUT: Tier 1 ran past 2s" "$T/out" || fail "a Tier 1 past its bound was not killed and named (exit $rc): $(cat "$T/out")"
+[ ! -e "$common/land.lease" ] || fail "the lease outlived a stopped run"
+printf '#!/bin/sh\nexec sleep 100\n' > "$T/hang"; chmod +x "$T/hang"
+GATE_DIFF_CMD="$T/hang" LAND_STEP_TIMEOUT=2 run; [ "$rc" = 12 ] && [ "$(main)" = "$m0" ] && grep -q "TIMED OUT: gate-diff-improving --touched ran past 2s" "$T/out" || fail "a gate-diff past its bound was not killed and named (exit $rc): $(cat "$T/out")"
+run; [ "$rc" = 0 ] && [ "$(main)" != "$m0" ] || fail "the run after a timed-out one did not land (exit $rc): $(cat "$T/out")"
+# LEASE: a holder whose heartbeat is stale (a hung landing) is broken by the next lander: the holder is killed, the lock replaced, the break logged, and the landing goes through;
+# a holder with a FRESH heartbeat (or no lease at all, above) is never broken
+rm -f "$T/held"; ( exec 8>"$common/land.lock"; flock 8; touch "$T/held"; exec sleep 300 ) & hl=$!
+for _ in $(seq 400); do [ -e "$T/held" ] && break; sleep 0.05; done; [ -e "$T/held" ] || fail "the lease holder never started"
+st_=$(awk '{sub(/^.*\) /,""); print $20}' "/proc/$hl/stat")
+printf 'pid=%s start=%s task=hung at=1\n' "$hl" "$st_" > "$common/land.lease"; : > "$common/land.lease.hb"
+sync ls1; echo ls1 > ls1.txt; cm ls1; m0=$(main)
+LAND_LOCK_WAIT_SECONDS=2 LAND_LEASE_STALE_SECONDS=600 run; [ "$rc" = 15 ] && [ "$(main)" = "$m0" ] && kill -0 "$hl" 2>/dev/null || { kill "$hl" 2>/dev/null || true; fail "a lease with a fresh heartbeat was broken (exit $rc): $(cat "$T/out")"; }
+touch -d '2 hours ago' "$common/land.lease.hb"
+LAND_LOCK_WAIT_SECONDS=30 LAND_LEASE_STALE_SECONDS=600 run
+[ "$rc" = 0 ] && [ "$(main)" != "$m0" ] && grep -q "LEASE BROKEN: the lock holder (pid $hl, task hung)" "$T/out" && grep -q "holder pid=$hl task=hung" "$common/land-lease.log" || { kill "$hl" 2>/dev/null || true; fail "a stale lease was not broken and the landing done (exit $rc): $(cat "$T/out")"; }
+for _ in $(seq 100); do kill -0 "$hl" 2>/dev/null || break; sleep 0.1; done; ! kill -0 "$hl" 2>/dev/null || { kill -9 "$hl" 2>/dev/null || true; fail "the stale lease holder was not terminated"; }
+[ ! -e "$common/land.lease" ] || fail "the lease outlived the run that broke the previous one"
+# a lease whose pid is NOT the process that took it (a reused pid: the start time differs) is replaced but nobody is killed
+rm -f "$T/held"; ( exec 8>"$common/land.lock"; flock 8; touch "$T/held"; exec sleep 300 ) & hl=$!
+for _ in $(seq 400); do [ -e "$T/held" ] && break; sleep 0.05; done
+printf 'pid=%s start=1 task=reused at=1\n' "$hl" > "$common/land.lease"; touch -d '2 hours ago' "$common/land.lease"; rm -f "$common/land.lease.hb"
+sync ls2; echo ls2 > ls2.txt; cm ls2; m0=$(main); LAND_LOCK_WAIT_SECONDS=30 LAND_LEASE_STALE_SECONDS=600 run
+kill -0 "$hl" 2>/dev/null; alive=$?; kill "$hl" 2>/dev/null || true
+[ "$rc" = 0 ] && [ "$alive" = 0 ] && grep -q "LEASE BROKEN" "$T/out" || fail "a lease of a reused pid killed the wrong process or did not land (exit $rc, alive=$alive): $(cat "$T/out")"
 # every update of the whole run was to main, and a fast-forward (denyNonFastForwards would have refused anything else)
 [ -z "$(awk '$1 != "refs/heads/main"' "$T/updates")" ] || fail "a ref other than main was updated: $(cat "$T/updates")"
 echo "tier1: land-direct: lands direct to main (no branch, no PR, no force), one coordinator: race, conflict, baselines, F3, tier1 failure, main moving, refused push, hold, red/frozen main, commit checks: ok"
