@@ -66,6 +66,7 @@ import LungSpec.Mandate
 import LungSpec.Outcome
 import LungSpec.OutcomeEnd
 import LungSpec.Off
+import LungSpec.OffGate
 import LungSpec.PeerGrant
 import LungSpec.Persist
 import LungSpec.Policy
