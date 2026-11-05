@@ -12,7 +12,7 @@
 # HOLD: the marker <git common dir>/lung-land-hold (scripts/land --hold "<reason>" / --release) stops a landing, checked at the start, after the lock and right before the push (exit 14).
 # Exit codes: 0 landed | 1 stopped with a plain message (main kept moving, push refused, a bad commit message) | 2 bad input | 10 blocked: main is red (or unknowable) |
 #   11 rebase conflict: aborted, the files are named; resolve it in your worktree (git fetch && git rebase origin/main) and run again | 12 gate-diff: a baseline worse than main's, or a gate file changed
-#   worse | 13 Tier 1 fails (nothing lands) | 14 held: main frozen, or the hold marker | 15 busy: the lock was not free within LAND_LOCK_WAIT_SECONDS (default 90): run it again.
+#   worse | 13 Tier 1 fails (nothing lands) | 14 held: main frozen, or the hold marker | 15 busy: the lock was not free within LAND_LOCK_WAIT_SECONDS (default 90): run it again | 16 standing-refused: a steward's landing (LUNG_DEPTH set) the standing grant does not cover (a protected path, frozen, over a cap).
 # The LAST line of stdout is JSON: {"sha","commits","tier1_seconds","handler_mass","specified_share","result","exit"} (null where not known; result: landed, would-land, blocked-red, conflict,
 # gate-diff, tier1, held, busy, error). Every run also appends one line to the metrics log ($LAND_DIRECT_LOG, default <git common dir>/land-direct.metrics.jsonl): ts, result, commits, wait_s (for the lock),
 # tier1_s, total_s (start to main), group (1 in single mode), bisect (0). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD, GATE_DIFF_CMD, RELABEL_CMD, LAND_DIRECT_LOG.
@@ -177,6 +177,12 @@ for attempt in 1 2 3; do
     [ "$rc" = 0 ] || { tail -3 "$common/land-direct.build.log" >&2; stop 13 tier1 "the rebased tree does not build (exit $rc; log: $common/land-direct.build.log): the relabel-attack suite needs its build; not landing."; }
     ats=$(date +%s); (cd "$wt" && bounded "$lt" "relabel-attack suite" bash -c "$relabel --tree . --base $remote/$base") >"$common/land-direct.attacks.log" 2>&1 || { grep -E '^(PASSED|BROKEN|MISSING|FAIL)' "$common/land-direct.attacks.log" >&2 || tail -5 "$common/land-direct.attacks.log" >&2; stop 12 gate-diff "the relabel-attack suite fails on the proposed gates (an attack passes them; log: $common/land-direct.attacks.log); not landing."; }
     echo "land-direct: relabel-attack suite: $(tail -1 "$common/land-direct.attacks.log") [$(( $(date +%s) - ats )) s wall, paid only because a gate-defining file is touched]"
+  fi
+  # THE STANDING GRANT (docs/decisions/0017-standing-grant.md): a landing by a steward's land member (LUNG_DEPTH is set only for fleet members) under the standing grant must touch no protected path, only while the grant is
+  # approved on this box, valid and not frozen, under its caps: scripts/standing-grant gate judges the REBASED, regenerated diff. Refused = exit 16, nothing lands. Any other caller (a lane, the principal) is not judged here.
+  if [ -n "${LUNG_DEPTH:-}" ]; then
+    rc=0; sgo=$(cd "$wt" && STANDING_BRANCH=$(git -C "$top" symbolic-ref --short -q HEAD || true) bounded "$st" standing-grant "${STANDING_GRANT_CMD:-$here/standing-grant}" gate "$remote/$base" HEAD 2>&1) || rc=$?
+    [ "$rc" = 0 ] || { echo "$sgo" >&2; stop 16 standing-refused "the standing grant does not cover this landing (standing-grant exit $rc); the principal's per-ask grant or own landing is the way; not landing."; }
   fi
   ts=$(date +%s); (cd "$wt" && export LUNG_SELECT="${LUNG_SELECT:-1}" LUNG_SELECT_BASE="$remote/$base" && bounded "$lt" "Tier 1" bash -c "$tier1") >"$common/land-direct.tier1.log" 2>&1 || { tail -15 "$common/land-direct.tier1.log" >&2; stop 13 tier1 "Tier 1 fails on the rebased commits (log: $common/land-direct.tier1.log); nothing lands."; }
   t1=$(( $(date +%s) - ts ))
