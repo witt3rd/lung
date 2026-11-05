@@ -222,6 +222,8 @@ Also: it reads `lung-agent ls` rows by column position and the beat's fields by 
 
 ## 13. Security notes (kept to what the prototype rules allow)
 
+**The limit of the stamp in M1, verbatim:** until the door, the stamp is only as true as who can write the inbox directory (same uid): identification, not authorization. It holds for `LungSpec.Provenance` (slice S1) and for the directory backend until the door's registry and tokens (D2) stand in front of it.
+
 Built: provenance (signer, channel, kind stamped by the door) and `(kind, signer)` as the only authority surface; a per-signer token file (mode 0600) checked against the registry hash. That is **identification, not authorization**: it stops a text or a bug from naming a signer. Not built, on purpose: per-agent users, signed envelopes from producers, grants, a rotation scheme, encryption at rest. Said plainly: all agents of one user share one uid, a signature does not separate them (`HANDOFF.md` section 7, item 8), and a hostile process of the same user can read a token; the door key is symmetric (the verifier can sign). Hardening would be per-signer uids or containers with only `staging/` mounted, which this layout allows without a redesign. The owner's allow-lists (a Telegram user id, a GitHub login) are data in the registry, not secrets. Secrets (bot tokens, `GH_TOKEN`) live only in Doppler (project `fleet`), never in the registry, the spool, a payload or a log.
 
 ## 14. The slices (derived from the above; each closes a loop end to end and lands behind a flag defaulting OFF; spec lands before its wiring)
