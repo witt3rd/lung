@@ -41,7 +41,7 @@ structure Limits where
   /-- Follow-ups (input from anyone but the commissioner) an agent holds at once, in a fixed ring (decision 0009). Its own bound, separate from every other
   queue: a full ring refuses the next follow-up with the typed `queueFull`, journaled, and never blocks a steer. Memory is at most this times the admission cap. -/
   followCap   : Nat := 16
-  deriving Repr, DecidableEq
+  deriving DecidableEq
 
 /-- The largest single input the agent admits, in tokens: a quarter of the window. Bigger inputs are excerpted (head and tail kept, the whole stored and readable), never refused. -/
 def Limits.admitCap (l : Limits) : Nat := Policy.admitCapOf l.window
