@@ -258,4 +258,105 @@ theorem mask_clean : secretWord mask = false := by decide
 def redactText (t : String) : String :=
   " ".intercalate (LungSpec.redact secretWord mask (t.splitOn " "))
 
+/-! ## Which model each kind of agent runs, from the environment's words (decision 0007; glue E1)
+
+`Lung.Models.thisKind` and `resolve` read the environment and, in between, decided: which role names count (`LUNG_ROLE` only for a chief or a steward, else `LUNG_AGENT_KIND`, else
+solo), which variables name the settings, whether the route is Copilot (the prefix of the model, else the provider's name) and which profile it uses, the model (the house default for
+an empty one) and which setting decided it. All of that is here, over the values the environment holds; the handler reads the variables.
+
+Precedence, most specific first: `LUNG_MODEL_<KIND>`, then `LUNG_MODEL`, then the house default for the route (`LungSpec.Policy.modelChoice`).
+
+* `kindOf_role`: a role other than chief and steward is solo whatever the agent kind says; `kindOf_chief`, `kindOf_steward`: those two name themselves.
+* `routeOf_role_wins`, `routeOf_fleet`, `routeOf_house`: the setting that decided is named, per-role first.
+* `routeOf_model_nonempty`: a route always has a model; `routeOf_copilot_prefix`, `routeOf_openrouter_prefix`: a `copilot:` prefix is the Copilot route and an `openrouter:` one is not,
+  whatever the provider's name says.
+
+What is **not** proved: that the environment holds what the operator meant; the model's name is not checked against any provider. -/
+
+/-- Which model an agent runs and how it reaches it. -/
+structure Route where
+  copilot : Option String     -- the profile, when the route is GitHub Copilot
+  model   : String
+  source  : String            -- which setting decided it
+
+/-- The variables the settings are read from. -/
+def roleVar : String := "LUNG_ROLE"
+def agentKindVar : String := "LUNG_AGENT_KIND"
+def profileVar : String := "LUNG_PROFILE"
+def providerVar : String := "LUNG_PROVIDER"
+def modelVar : String := "LUNG_MODEL"
+@[inline] def modelVarOf (k : Kind) : String := s!"LUNG_MODEL_{k.envSuffix}"
+
+/-- The kind of this process, from `LUNG_ROLE` and `LUNG_AGENT_KIND`: a chief or a steward is named by the role, any other role is solo, no role is the agent kind (solo if unset or unknown). -/
+@[inline] def kindOf (role agentKind : Option String) : Kind :=
+  match role with
+  | some r => if r == "chief" || r == "steward" then Kind.ofString r else .solo
+  | none => Kind.ofString (agentKind.getD "")
+
+/-- The house default model for a route (Copilot preferred, else OpenRouter). -/
+@[inline] def houseDefault (copilot : Bool) : String :=
+  if copilot then "claude-sonnet-5.5" else "deepseek/deepseek-v4.1-flash-1017"
+
+/-- The route of a kind, from the values of `LUNG_PROFILE`, `LUNG_PROVIDER`, `LUNG_MODEL_<KIND>` and `LUNG_MODEL`. -/
+@[inline] def routeOf (kind : Kind) (profile provider per fleet : Option String) : Route :=
+  let (spec, from_) := modelChoice per fleet
+  let (provSpec, model) := match spec with
+    | some s => splitSpec s
+    | none => (none, "")
+  let copilot := match provSpec with
+    | some "copilot" => true
+    | some _ => false
+    | none => provider == some "github-copilot"
+  { copilot := if copilot then some (profile.getD "default") else none,
+    model := if model.isEmpty then houseDefault copilot else model,
+    source := match from_ with | .role => modelVarOf kind | .fleet => modelVar | .house => "the house default" }
+
+/-- The route in words: the model, the way it is reached and the setting that decided it. -/
+def Route.describe (r : Route) : String :=
+  s!"{r.model} via {if r.copilot.isSome then "github-copilot" else "openrouter"} (from {r.source})"
+
+/-- The five variables are five. -/
+theorem vars_distinct : [roleVar, agentKindVar, profileVar, providerVar, modelVar].Nodup := by decide
+
+theorem describe_eq (r : Route) : r.describe = s!"{r.model} via {if r.copilot.isSome then "github-copilot" else "openrouter"} (from {r.source})" := rfl
+
+theorem kindOf_chief (a : Option String) : kindOf (some "chief") a = .chief := rfl
+theorem kindOf_steward (a : Option String) : kindOf (some "steward") a = .steward := rfl
+
+/-- **A role other than chief and steward is solo**, whatever the agent kind says. -/
+theorem kindOf_role (r : String) (a : Option String) (h1 : r ≠ "chief") (h2 : r ≠ "steward") : kindOf (some r) a = .solo := by
+  simp [kindOf, h1, h2]
+
+theorem kindOf_none (a : Option String) : kindOf none a = Kind.ofString (a.getD "") := rfl
+
+/-- **The per-role setting wins.** -/
+theorem routeOf_role_wins (k : Kind) (p q : Option String) (s : String) (f : Option String) : (routeOf k p q (some s) f).source = modelVarOf k := by
+  simp [routeOf, modelChoice]
+
+theorem routeOf_fleet (k : Kind) (p q : Option String) (s : String) : (routeOf k p q none (some s)).source = modelVar := by
+  simp [routeOf, modelChoice]
+
+theorem routeOf_house (k : Kind) (p q : Option String) : (routeOf k p q none none).source = "the house default" := by
+  simp [routeOf, modelChoice]
+
+theorem houseDefault_nonempty (c : Bool) : (houseDefault c).isEmpty = false := by
+  cases c <;> decide
+
+/-- **A route always has a model**: the one asked for, or the house default for the route. -/
+theorem routeOf_model_nonempty (k : Kind) (p q per f : Option String) : (routeOf k p q per f).model.isEmpty = false := by
+  have key : ∀ (c : Bool) (m : String), (if m.isEmpty then houseDefault c else m).isEmpty = false := by
+    intro c m
+    by_cases h : m.isEmpty = true <;> simp [h, houseDefault_nonempty]
+  exact key _ _
+
+/-- A `copilot:` prefix is the Copilot route, with the profile. -/
+theorem routeOf_copilot_prefix (k : Kind) (p q : Option String) (s : String) (f : Option String) (h : s.startsWith "copilot:" = true) :
+    (routeOf k p q (some s) f).copilot = some (p.getD "default") := by
+  simp [routeOf, modelChoice, splitSpec, h]
+
+/-- An `openrouter:` prefix is not (and is not also a `copilot:` one), whatever the provider's name says. -/
+theorem routeOf_openrouter_prefix (k : Kind) (p q : Option String) (s : String) (f : Option String) (h : s.startsWith "openrouter:" = true)
+    (h2 : s.startsWith "copilot:" = false) : (routeOf k p q (some s) f).copilot = none := by
+  simp [routeOf, modelChoice, splitSpec, h, h2]
+
 end LungSpec.Policy
