@@ -22,20 +22,27 @@ all=("${par[@]}" "${ser[@]}"); [ ${#all[@]} -gt 0 ] || { echo "run-tests-paralle
 set -- "${all[@]}"
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export out
+# PRIVATE /tmp (scripts/tmp-leak-check.sh): where bwrap works each script runs with its own empty /tmp, its TMPDIR the directory below as /tmp/t; anything else left in that /tmp is a leak of THAT
+# script (a write outside its TMPDIR), recorded in <name>.leaks and failed below. The run's own host-side /tmp entries (other processes') are not in it, so nothing needs an exemption.
+[ -n "${LUNG_PRIVATE_TMP:-}" ] || ! scripts/tmp-leak-check.sh probe || : > "$out/.private"   # already inside a private /tmp (a test running this runner on fake scripts): no nesting
 name() { echo "${1//\//_}"; }
+exec_one() {  # exec_one SCRIPT TMPDIR LEAKDIR: the script's output on stdout/stderr, its exit code as ours
+  if [ -f "$out/.private" ]; then scripts/tmp-leak-check.sh run "$3" "$2" bash "$1" < /dev/null; else TMPDIR="$2" bash "$1" < /dev/null; fi
+}
 run_one() {  # run_one SCRIPT: result files rc and secs only when the script ran to its end
-  local n; n=$(name "$1"); mkdir "$out/$n.tmp"
+  local n; n=$(name "$1"); mkdir "$out/$n.tmp" "$out/$n.leak"
   local t0=$SECONDS
-  TMPDIR="$out/$n.tmp" bash "$1" > "$out/$n.log" 2>&1 < /dev/null; local rc=$?
+  exec_one "$1" "$out/$n.tmp" "$out/$n.leak" > "$out/$n.log" 2>&1; local rc=$?
+  [ ! -f "$out/.private" ] || scripts/tmp-leak-check.sh leaks "$out/$n.leak" > "$out/$n.leaks"
   echo $(( SECONDS - t0 )) > "$out/$n.secs"; echo $rc > "$out/$n.rc"
 }
-export -f name run_one
+export -f name exec_one run_one
 [ ${#par[@]} -eq 0 ] || printf '%s\0' "${par[@]}" | xargs -0 -n1 -P "${TEST_JOBS:-$(nproc)}" bash -c 'run_one "$0"'
 for s in "${ser[@]}"; do run_one "$s"; done   # the serial group: one script at a time, after the parallel batch (xargs has returned)
 bad=0; flaky=""
 rerun_alone() {  # rerun_alone SCRIPT: the exit code of one more run, by itself (no other script running), in a fresh TMPDIR
-  local n; n=$(name "$1"); mkdir "$out/$n.rerun.tmp"
-  TMPDIR="$out/$n.rerun.tmp" bash "$1" > "$out/$n.rerun.log" 2>&1 < /dev/null; echo $?
+  local n; n=$(name "$1"); mkdir "$out/$n.rerun.tmp" "$out/$n.rerun.leak"
+  exec_one "$1" "$out/$n.rerun.tmp" "$out/$n.rerun.leak" > "$out/$n.rerun.log" 2>&1; echo $?
 }
 for s in "$@"; do
   n=$(name "$s")
@@ -50,6 +57,7 @@ for s in "$@"; do
     bad=1
   else echo "ok   $s ($(cat "$out/$n.secs") s)"
   fi
+  if [ -s "$out/$n.leaks" ]; then echo "FAIL $s: it left entries in /tmp outside its TMPDIR (use mktemp -d and remove it):" >&2; sed 's/^/  /' "$out/$n.leaks" >&2; bad=1; fi
 done
 [ $bad = 0 ] && echo "run-tests-parallel: $# scripts passed" || echo "run-tests-parallel: FAILED${flaky:+ (flaky:$flaky)}" >&2
 exit $bad

@@ -1,16 +1,29 @@
 #!/usr/bin/env bash
-# Tier 1: the test run must not leak into the shared temp directory (a past run left tens of thousands of directories in /tmp and exhausted its inodes). `begin` records
-# what is in the base temp directory (the parent of Tier 1's private TMPDIR, or LEAK_BASE); `end` FAILS naming any new entry that is not Tier 1's own run directory
-# (lung-tier1.*) or another concurrent run's. Tests must use mktemp -d (under the private TMPDIR) and remove it. Negative self-test: scripts/test_tmp_leak_check.sh.
-# fm-* entries are firstmate infrastructure (fm-remote-*) that other processes on a shared host create in /tmp during a run: not lung's, so ignored.
+# Tier 1: the tests must not leak into /tmp (a past run left tens of thousands of directories there and exhausted its inodes). Each test script runs under its OWN private /tmp
+# (scripts/run-tests-parallel.sh): a bwrap bind mount (the jail the python executor already needs) of a fresh directory over /tmp, with that test's private TMPDIR (/tmp/t, the
+# directory the runner gave it) the only place a test may write. Only the test's own process tree can write into that /tmp, so whatever is in it besides t afterwards is, by
+# construction, a write that test made outside its TMPDIR (a hard-coded /tmp path, a stray mktemp -p /tmp). What other processes put on the host's /tmp (firstmate's fm-*, a scout's
+# scratch) is not visible in it: there is no exemption list and no flake class. The runner fails the test and names the leak. Self-test: scripts/test_tmp_leak_check.sh.
+#   begin | end      Tier 1's two plain steps: `begin` checks the sandbox works (no usable bwrap: a warning, and with CI set a failure), `end` states the verdict
+#   probe            exit 0 when bwrap can build the private /tmp here
+#   run LEAK T CMD.. run CMD with LEAK bind-mounted over /tmp and the directory T at /tmp/t (TMPDIR=/tmp/t); both exist and are the caller's
+#   leaks LEAK       print, sorted, every entry of LEAK except t (the test's TMPDIR)
 set -euo pipefail
-base=${LEAK_BASE:-$(dirname "${TMPDIR:-/tmp/x}")}
-snap=${LEAK_SNAP:-${TMPDIR:?tmp-leak-check: TMPDIR unset}/tmp-leak.snap}
-list() { find "$base" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | { grep -Ev '^(lung-tier1|fm-)' || true; } | LC_ALL=C sort; }
+export LC_ALL=C
+# Tier 1's own run directory (the first component of the caller's TMPDIR under /tmp, lung-tier1.*; its HOME is in it): the tests may write there, as they always could, so it is visible at its own path
+runroot() { case "${TMPDIR:-}" in /tmp/?*) local r=${TMPDIR#/tmp/}; echo "${r%%/*}";; esac; }   # hermetic-ok: the shared /tmp is what is being fenced
+mode() { echo "${TMPDIR:?tmp-leak-check: TMPDIR unset}/tmp-leak.mode"; }
 case "${1:-}" in
-  begin) list > "$snap";;
-  end) new=$(LC_ALL=C comm -13 "$snap" <(list))
-       if [ -n "$new" ]; then echo "tmp-leak-check: FAILED: the run left entries in $base (a test must clean up after itself: mktemp -d and trap rm -rf):" >&2; sed "s/^/  /" <<<"$new" >&2; exit 1; fi
-       echo "tmp-leak-check: ok (no new entry in $base)";;
-  *) echo "usage: tmp-leak-check.sh begin|end" >&2; exit 2;;
+  probe) bwrap --dev-bind / / true 2>/dev/null;;
+  run) [ $# -ge 4 ] || { echo "usage: tmp-leak-check.sh run LEAK T CMD..." >&2; exit 2; }
+       leak=$2 t=$3; shift 3; keep=(); run=$(runroot); [ -z "$run" ] || [ "$run" = t ] || keep=(--bind "/tmp/$run" "/tmp/$run")   # hermetic-ok: the private /tmp is the point
+       exec env TMPDIR=/tmp/t LUNG_PRIVATE_TMP=1 bwrap --dev-bind / / --bind "$leak" /tmp --bind "$t" /tmp/t "${keep[@]}" --die-with-parent "$@";;  # hermetic-ok: likewise
+  leaks) [ $# -eq 2 ] || { echo "usage: tmp-leak-check.sh leaks LEAK" >&2; exit 2; }
+         find "$2" -mindepth 1 -maxdepth 1 -not -name t -not -name "$(runroot)" -printf '%f\n' | sort;;
+  begin) if "$0" probe; then echo private > "$(mode)"
+         else [ -z "${CI:-}" ] || { echo "tmp-leak-check: bwrap cannot build a private /tmp on this CI runner" >&2; exit 1; }
+              echo "tmp-leak-check: WARNING: no usable bwrap: the tests run on the shared /tmp and are not checked for leaks" >&2; echo none > "$(mode)"; fi;;
+  end) if [ "$(cat "$(mode)")" = private ]; then echo "tmp-leak-check: ok (each test ran under its own private /tmp and left nothing outside its TMPDIR)"
+       else echo "tmp-leak-check: SKIPPED (no private /tmp on this machine: bwrap unusable)"; fi;;
+  *) echo "usage: tmp-leak-check.sh begin|end|probe|run LEAK T CMD...|leaks LEAK" >&2; exit 2;;
 esac
