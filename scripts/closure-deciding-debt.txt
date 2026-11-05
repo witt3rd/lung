@@ -25,10 +25,6 @@ Lung.Copilot.parseMint captain 2026-12-16 477 P no module window of its own: cap
 Lung.Copilot.validProfile captain 2026-12-16 195 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.CopilotNet.login captain 2026-12-16 2254 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.CopilotNet.mint captain 2026-12-16 348 BK no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
-Lung.Fleet.Fleet.call captain 2026-11-18 795 C steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.Fleet.call._sparseCasesOn_1 captain 2026-11-18 504 C new from the glue refactors / F2 hidden code, consolidation
-Lung.Fleet.Fleet.open captain 2026-11-18 675 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Fleet.loadTokens captain 2026-11-18 528 P steward verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Inbox.count captain 2026-12-16 501 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.InboxPort.dirBackend captain 2026-12-16 537 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Instances.entries captain 2026-12-02 635 PB instance index: decision to move into LungSpec
