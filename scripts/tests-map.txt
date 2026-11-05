@@ -31,6 +31,7 @@ scripts/test_land_queue.sh: scripts/closure-baseline.txt scripts/generated-paths
 scripts/test_ledger_reach.sh: bin:lung-agent docs/limits.md docs/proof-ledger.md lean:* scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/ledger-baseline.txt
 scripts/test_limits.sh: bin:lung-agent scripts/mock-serve.sh
 scripts/test_list_tests.sh: scripts/git-hermetic.sh scripts/list-tests.sh scripts/tier1.sh
+scripts/test_mise_home.sh: 
 scripts/test_mock_models.sh: bin:lung-agent scripts/mock_llm.py
 scripts/test_models.sh: bin:lung-agent scripts/mock-serve.sh
 scripts/test_no_crash_record.sh: scripts/lib-no-crash-record.sh
