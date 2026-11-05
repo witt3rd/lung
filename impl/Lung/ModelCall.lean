@@ -53,13 +53,13 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
       IO.eprintln out.say
       pure out.events
     | .ok r =>
-      if let some line := driftNote e.model (Lung.Native.servedModel resp) then
+      if let some line := driftNote e.model (Lung.Native.servedModel r.json) then
         e.stats.modify fun x => { x with drift := x.drift + 1 }
         IO.eprintln line
-      if let some (pt, ct) := Lung.Llm.parseCache resp then
+      if let some (pt, ct) := Lung.Llm.parseCache r.json then
         IO.eprintln (usageLine pt ct)
         e.stats.modify fun x => { x with calls := x.calls + 1, prompt := x.prompt + pt, cached := x.cached + ct }
-      let cut := cutOff req (Lung.Native.finishReason resp)
+      let cut := cutOff req (Lung.Native.finishReason r.json)
       let native := admitCalls req r.calls
       -- the machine's calls: ids are its own; a call whose tool does not exist, or whose arguments do not parse or fit its schema, has args handle 0
       -- (refused as bad arguments)

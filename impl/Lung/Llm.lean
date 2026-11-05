@@ -41,8 +41,7 @@ def parseReply (resp : String) : Except String (String × Nat) := do
   pure (text, cost)
 
 /-- Provider-reported prompt tokens and cached prompt tokens, when present (cache coherence, M2). -/
-def parseCache (resp : String) : Option (Nat × Nat) := do
-  let j ← (Json.parse resp).toOption
+def parseCache (j : Json) : Option (Nat × Nat) := do
   let u ← (j.getObjVal? "usage").toOption
   let pt ← (u.getObjVal? "prompt_tokens").toOption >>= fun t => t.getNat?.toOption
   let ct := ((u.getObjVal? "prompt_tokens_details").toOption.bind fun d =>
@@ -139,8 +138,8 @@ def selfTest : IO UInt32 := do
   ok := (← chk "an asked-for max_tokens is sent" ((get b2 "max_tokens") == some (Json.num 4000))) && ok
   ok := (← chk "tools are declared, and tool_choice none on the final or a compaction call" ((get b2 "tools").isSome && (get b2 "tool_choice") == some (Json.str "none") && (get b2 "stream").isNone)) && ok
   let usage := "{\"usage\":{\"prompt_tokens\":120,\"prompt_tokens_details\":{\"cached_tokens\":100}}}"
-  ok := (← chk "the provider's prompt and cached tokens are read" (parseCache usage == some (120, 100))) && ok
-  ok := (← chk "a reply without usage reports none" (parseCache "{}" == none)) && ok
+  ok := (← chk "the provider's prompt and cached tokens are read" ((Json.parse usage).toOption.bind parseCache == some (120, 100))) && ok
+  ok := (← chk "a reply without usage reports none" ((Json.parse "{}").toOption.bind parseCache == none)) && ok
   if ok then IO.println "model-call conformance: the request body (order, @json, no invented max_tokens, streaming, tools), and usage parsing keep the contract: ok"; return 0
   else return 1
 
