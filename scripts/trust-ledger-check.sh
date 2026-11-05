@@ -15,7 +15,12 @@ if [ $# -eq 0 ] && scripts/gate-cache.sh lookup trust-ledger; then exit 0; fi
 req=$(mktemp); trap 'rm -f "$req"' EXIT
 {
   # the C and Python we execute, the CI that gates us, the build pins (files)
-  { git ls-files 'substrate/*.c' 'impl/*.py' '.github/workflows/*' lean-toolchain mise.toml lakefile.lean; } | sed 's/^/file:/'
+  { git ls-files 'substrate/*.c' 'impl/*.py' '.github/workflows/*' lean-toolchain mise.toml lakefile.lean scripts/chief-run; } | sed 's/^/file:/'
+  # the wake path outside the proofs (decision 0016 section 12): a directory the driver reads, and the two fleet-ops units the tick script says it depends on
+  # (a unit lives in another repo, so its key is derived from the script's own words: deleting the words drops the key, and then the entry covers nothing and fails)
+  { grep -rq '"resolutions"' impl --include='*.lean' && echo fs:resolutions
+    grep -q 'Run it from a timer' scripts/chief-run && echo outside:tick-unit
+    grep -q 'dead-man' scripts/chief-run && echo outside:dead-man || true; }
   # every FFI symbol declared in Lean (private externs are invisible to the closure walk, so read the source; an unnamed one needs a key too)
   grep -rhE '^[[:space:]]*@\[extern' impl spec --include='*.lean' | sed -E 's/.*@\[extern[^"]*"([^"]+)".*/extern:\1/; t; s/.*/extern:UNNAMED/' | sort -u
   # the closure: every handler / boundary / UNVERIFIED / refined module outside the proofs, and the toolchain roots

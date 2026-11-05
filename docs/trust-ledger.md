@@ -15,7 +15,7 @@ The set of things that must appear here is **derived from the tree and the compi
 source, because the closure walk skips private externs: `httpRequestC` is one), every file under `substrate/`, `impl/**/*.py` and `.github/workflows/`, the build pins, every module
 the closure reports as handler, boundary, UNVERIFIED or refined (`scripts/ClosureGate.lean --emit`), the toolchain roots, the libraries `lakefile.lean` links, every tool `impl/` runs
 and a watch-list of tools `scripts/` runs, every host `impl/` talks to, and the OS facilities used (`flock`, `rename`, `fsync`, `eventfd`, DNS, processes, the clock). Each such item is a
-key (`file:`, `extern:`, `module:`, `toolchain:`, `lib:`, `tool:`, `host:`, `os:`, plus `libc`, `lean-runtime`, `ca-bundle`) that an entry must name on its **Covers** line.
+key (`file:`, `extern:`, `module:`, `toolchain:`, `lib:`, `tool:`, `host:`, `os:`, `fs:`, `outside:`, plus `libc`, `lean-runtime`, `ca-bundle`) that an entry must name on its **Covers** line.
 - A new boundary (extern, module classed handler or UNVERIFIED, C file, tool, host) with no entry **fails**. Moving a definition between classes does not remove it from the required set: it is
   required while it is executed and outside the proofs; only a module that really leaves the closure, or becomes `spec`, stops being required.
 - A `Covers` key that names nothing real fails (a stale or invented cover), and **removing any entry fails** (the gate does this to itself on every run, one entry at a time: an entry that
@@ -284,3 +284,46 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Owner:** captain (the lock and its approvals are protected paths); upstream vbm-json is ours (`witt3rd/vbm-json`).
 - **Plan:** verify. Add the library's proof modules to lung's Tier 2 (`leanchecker`, nanoda) so the recheck is lung's own rather than the library's; until then the pin is a trusted-by-hash claim and says so.
 - **Covers:** `pin:vbm-json`
+
+## The wake path today (what starts an agent, outside the proofs; decision 0016 replaces it slice by slice)
+
+Four things decide when the chief runs and none is in the closure: a bash script with embedded Python, a systemd unit that fires it, a second host that watches it, and a directory the
+principal writes to. Each is named here so the gate knows the wake path (0016 section 12). Their keys are derived from the tree (`scripts/trust-ledger-check.sh`): the script is a file,
+the unit and the dead-man are derived from the script's own words (it says it is run from a timer and read by a dead-man), the resolutions directory from the driver's source. A key
+vanishes only if that text is deleted, and then its entry covers nothing and fails: removing either is a protected edit.
+
+### T27. scripts/chief-run: the tick (a mutex, the off switch, a liveness gate, a pre-check, four embedded Python blocks)
+- **What:** 127 lines of bash with about 74 lines of embedded Python in four blocks. It takes a `flock` on the chief dir, honours the off switch, reads `lung-agent ls` by column position and the beat file by field position (the liveness gate, exit 3 when the chief is dead), then **decides whether a run is due**: the Python re-implements what a well-formed ask is (`Ledger.parseBody`), the chief's record (last item record per ask wins, read **without** verifying its chain) and the item cap. It then starts `lung-agent` under `timeout` and appends the outcome line. It has drifted from its spec twins twice (`d6d4d37`, `d2e4ee2`, both 2026-11-05).
+- **Enters:** `scripts/chief-run` (a protected path); runs as the fleet-ops unit of T28 on chef, with `gh` (T14), `python3` (T09's interpreter), `flock` and `timeout` (T17).
+- **Assumes:** docs/queue.md (the tick's contract: an idle tick costs zero model calls, a dead chief is refused, the off switch silences it) and docs/decisions/0010-liveness-by-heartbeat.md. The three duplicated decisions have proved twins in `spec/LungSpec` (`Asks.parseBody`, `Chief.open`, `State.inFlight`); nothing checks that the Python agrees with them except the tests below, and the column and field positions it parses are no written contract.
+- **Test:** scripts/test_chief_run.sh (mock model, file and `gh`-shim ledgers: idle is zero calls, one ask is one run, a held ask is idle, a second runner leaves, a dead chief is refused, the off switch). No differential test against the spec yet (decision 0016 slice W2).
+- **Owner:** captain; the lung caretaker.
+- **Plan:** replace. **Proved: no** (nothing about this script is proved; its three decisions have proved twins elsewhere, the script is tested only). **Retired by slice T4** (delete the Python after the shadow soak of W3). Decision 0016: the decisions move into `LungSpec.Wake` as one proved function (`wants`, `wake_iff`, `idle_wake_free`, `off_never_wakes`, `dead_never_started`), `lung-agent wake` applies them, `chief-run` calls it in shadow behind a flag and is deleted after a clean soak (slices W1, W2, W3, T4).
+- **Covers:** `file:scripts/chief-run`
+
+### T28. The tick unit (fleet-ops `lung-chief-tick.service` and `.timer`, on chef)
+- **What:** a systemd user oneshot that runs `scripts/chief-run` every 15 minutes (`OnUnitActiveSec=15min`) with `GH_TOKEN` minted per command from the witt3rd `gh` login and the whole run wrapped in `doppler run -p fleet -c dev_work`. It sets the caps (`LUNG_MAX_ITEMS`, `LUNG_CALLS_PER_HOUR`, `CHIEF_RUN_TIMEOUT`), the pinned binary and `LUNG_LEDGER_WRITE=1`. Disabled by default (`lung_chief_tick_enabled: false`). It lives in the fleet-ops repo, not here.
+- **Enters:** `witt3rd/fleet-ops` `files/systemd/chef/lung-chief-tick.{service,timer}` and `inventory/group_vars/all.yml`; converged from roger by `bin/fleet apply`. The only thing in lung that names it is `scripts/chief-run`'s header ("run it from a timer").
+- **Assumes:** docs/queue.md (the timer spec for fleet-ops). The unit file and the script's contract are two copies of the same facts (the caps, the chief dir, the ledger) and nothing here checks that they agree.
+- **Test:** none in lung (fleet-ops's own converge checks and the idle-tick test of T27 are the nearest); decision 0016 slice T1 replaces this unit with a timer producer that calls the door.
+- **Owner:** fleet-ops (captain applies from roger); the lung caretaker for the contract.
+- **Plan:** replace. **Proved: no** (a unit file; outside lung and outside Lean). **Retired by slice T1** (fleet-ops: the unit calls the door and `lung-agent wake`; the old unit goes at T4). Slice T1 of decision 0016: the unit becomes `lung-agent wake` (a level `tick`), on et under a mock model first; chef stays disabled until the owner enables it.
+- **Covers:** `outside:tick-unit`
+
+### T29. The dead-man (fleet-ops `bin/lung-deadman` and its units on x and mcfeely, alert-only)
+- **What:** `bin/lung-deadman`, a 120-line bash script outside lung's fleet, run every minute by x (`check`) and by mcfeely (`probe`, which also watches that x's check keeps running). It reads the chief's `status` file and the beat sidecar over `ssh` and alerts the owner (journal, firstmate's inbox, a desktop notice) when status says `refused`, is older than two ticks, or a live chief's beat is stale. It is a third reader of the beat file: fields by position (`awk`), a 120 s threshold where the spec says 30 s, no lock check. It never writes lung state.
+- **Enters:** `witt3rd/fleet-ops` `bin/lung-deadman` and `files/systemd/{x,mcfeely}/lung-deadman*.{service,timer}`; reads what `scripts/chief-run` writes (`status`) and the beat file of `Lung.Instances` (T22).
+- **Assumes:** docs/decisions/0010-liveness-by-heartbeat.md (a chief is alive iff its lock is held or its beat is fresh; the spec's `Heartbeat.state` is the one definition). The script does not compute it: `ssh` reachability, the remote clock and the file format are no written contract.
+- **Test:** none in lung (`lung-deadman selftest` in fleet-ops sends one alert down every channel). A blind observer is not rejected by any test yet (decision 0016 section 15, attack 8).
+- **Owner:** fleet-ops; the lung caretaker for what it reads.
+- **Plan:** replace. **Proved: no** (a bash script outside lung; the spec's `Heartbeat.state` is proved but this reader does not compute it). **Retired by slice T2** (fleet-ops). Slice T2 of decision 0016: the dead-man runs `lung-agent ls --check` (the spec's `Heartbeat.state`, `ls_exit_zero_all_alive_or_retired`) plus the status age, replacing the awk reader; the two hosts that watch each other are the owner's call (chef and x).
+- **Covers:** `outside:dead-man`
+
+### T30. resolutions/KEY.txt: the principal's answers, a second wake source
+- **What:** the files `$LUNG_CHIEF_DIR/resolutions/KEY.txt`, written by `lung-agent resolve KEY "answer"` (or by hand), are how the principal answers a held item; their existence **wakes the chief** (the pre-check of T27 counts a held or done item whose `hold_key` has a file as work) and their text is read by `Chief.resolutions` and decided by `LungSpec.ChiefEntry.resolutions`. Nobody wrote the directory down as a producer: any process of the user can drop a file in it, and the file name is the whole identity of the sender.
+- **Enters:** `impl/Lung/Chief.lean` (`Chief.resolutions`, the `resolve` verb) and `scripts/chief-run` (the wake test); the file system (T12).
+- **Assumes:** spec/LungSpec/ChiefEntry.lean (what a resolution changes) and docs/queue.md. Provenance is not stated anywhere: a file carries no signer or channel, so a resolution is trusted because of who can write the directory, not because of what it says (decision 0016 D2).
+- **Test:** scripts/test_chief_run.sh (a resolution of a hold wakes exactly one more run) and scripts/test_core_chief.sh (`lung-agent resolve` reaches the chief).
+- **Owner:** captain; the lung caretaker.
+- **Plan:** replace. **Proved: no** (the answer's effect is proved in `ChiefEntry`; that a file is from the principal is not). **Retired by slice D2** (resolutions become owner `steer` items through the door; the directory poll goes at T4 with the pre-check). Slice D2 of decision 0016 puts resolutions behind the door as `steer` items from the owner channel, stamped by the door's registry, and the pre-check's directory poll is deleted at zero references.
+- **Covers:** `fs:resolutions`
