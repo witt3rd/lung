@@ -44,9 +44,11 @@ import Lung.SayCheck
 import Lung.SettleCheck
 import Lung.SetupPlanCheck
 import Lung.ShowCheck
+import Lung.SignCheck
 import Lung.Store
 import Lung.SubstrateCheck
 import Lung.Verifier
+import Lung.WireErrorCheck
 namespace Lung.Registry
 def suites : List (String × IO UInt32) := [
   ("Lung.AsksCheck", Lung.AsksCheck.selfTest),
@@ -94,8 +96,10 @@ def suites : List (String × IO UInt32) := [
   ("Lung.SettleCheck", Lung.SettleCheck.selfTest),
   ("Lung.SetupPlanCheck", Lung.SetupPlanCheck.selfTest),
   ("Lung.ShowCheck", Lung.ShowCheck.selfTest),
+  ("Lung.SignCheck", Lung.SignCheck.selfTest),
   ("Lung.Store", Lung.Store.selfTest),
   ("Lung.SubstrateCheck", Lung.SubstrateCheck.selfTest),
   ("Lung.Verifier", Lung.Verifier.selfTest),
+  ("Lung.WireErrorCheck", Lung.WireErrorCheck.selfTest),
 ]
 end Lung.Registry
