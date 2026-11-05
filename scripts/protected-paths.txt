@@ -83,6 +83,10 @@ impl/Lung/CoreMain.lean
 impl/Lung/Breaker.lean
 impl/Lung/Limits.lean
 impl/Lung/Verifier.lean
+# The standing grant of the steward (docs/decisions/0017-standing-grant.md): the grant record, the checker that enforces it and its negative self-test. Widening, forging or re-aiming the grant is main's judgment, never a landing's own.
+grants/
+scripts/standing-grant
+scripts/test_standing_grant.sh
 # The pinned libraries (docs/decisions/0015-pinned-library.md): the lock that decides which outside code counts as specified, the tool that checks it and its test
 scripts/pinned-libs.lock
 scripts/pinned-lib.py

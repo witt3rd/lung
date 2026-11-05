@@ -171,6 +171,12 @@ LAND_LOCK_WAIT_SECONDS=1 run; [ "$rc" = 15 ] && [ "$(main)" = "$m0" ] || { touch
 LAND_LOCK_HELD=1 run; touch "$T/release"; wait "$hl"; [ "$rc" = 0 ] && [ "$(main)" != "$m0" ] || fail "LAND_LOCK_HELD=1 did not skip the lock (exit $rc): $(cat "$T/out")"
 # a generated file edited by hand is refused by the gate-diff check (exit 12), main untouched
 sync k7; mkdir -p impl; seqf 20 u > impl/gen.txt; cm k7; m0=$(main); run; [ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "hand edit" "$T/out" && [ "$(main)" = "$m0" ] || fail "a hand-edited generated file was not stopped (exit $rc): $(cat "$T/out")"
+# 11b. the standing grant (docs/decisions/0017-standing-grant.md): only a fleet member's landing (LUNG_DEPTH set) is judged by scripts/standing-grant gate, on the rebased diff, with the worker's branch; refused = exit 16 and nothing lands
+printf '#!/bin/sh\necho "$STANDING_BRANCH $*" >> "$T/sg.calls"; exit "$(cat "$T/sg.rc" 2>/dev/null || echo 0)"\n' > "$T/sg"; chmod +x "$T/sg"; rm -f "$T/sg.calls" "$T/sg.rc"
+sync sg1; echo sg1 > sg1.txt; cm sg1; STANDING_GRANT_CMD="$T/sg" run; [ "$rc" = 0 ] && [ ! -e "$T/sg.calls" ] || fail "a landing that is not a fleet member's was judged by the standing grant (exit $rc): $(cat "$T/out")"
+sync sg2; echo sg2 > sg2.txt; cm sg2; m0=$(main); echo 16 > "$T/sg.rc"; LUNG_DEPTH=1 STANDING_GRANT_CMD="$T/sg" run
+[ "$rc" = 16 ] && [ "$(jf result)" = standing-refused ] && [ "$(main)" = "$m0" ] && grep -qx "sg2 gate origin/main HEAD" "$T/sg.calls" || fail "a fleet member's landing the grant refuses was not stopped with exit 16 (exit $rc): $(cat "$T/out") $(cat "$T/sg.calls" 2>/dev/null)"
+echo 0 > "$T/sg.rc"; LUNG_DEPTH=1 STANDING_GRANT_CMD="$T/sg" run; [ "$rc" = 0 ] && [ "$(showf sg2.txt)" = sg2 ] || fail "a fleet member's landing the grant allows did not land (exit $rc): $(cat "$T/out")"
 # 12. bad input: nothing to land (exit 2), an unknown flag (2), a merge commit in the range (2)
 sync n; run; [ "$rc" = 2 ] && grep -q "nothing to land" "$T/out" || fail "an empty range was not refused (exit $rc): $(cat "$T/out")"
 run --nonsense; [ "$rc" = 2 ] || fail "an unknown flag was accepted"

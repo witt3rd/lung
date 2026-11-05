@@ -34,11 +34,13 @@ GIT_COMMITTER_DATE=2026-11-03T12:00:00Z commit 2026-11-03T12:00:00Z "feat: by a 
 GIT_COMMITTER_DATE=2026-11-03T13:00:00Z commit 2026-11-03T13:00:00Z "chore: regenerate generated files after rebase onto main" "land-direct"
 GIT_COMMITTER_DATE=2026-11-04T12:00:00Z commit 2026-11-04T12:00:00Z "fix: by a crew" "/x/task-4-t2.journal"
 GIT_COMMITTER_DATE=2026-10-01T12:00:00Z commit 2026-10-01T12:00:00Z "feat: before the window" "/x/task-9-t1.journal"
+shas=$(git -C "$T/repo" log main --format='%h %s' --abbrev=12 | awk '$2=="docs:"||$2=="fix:"{print $1}' | LC_ALL=C sort | paste -sd,)   # the crew commits' shas, 12 hex, sorted
+[ "$(tr ',' '\n' <<<"$shas" | wc -l)" = 2 ] || fail "the test's own list of crew shas is not two: $shas"
 got=$(python3 scripts/weekly-line --days 7 --now 2026-11-05T00:00:00Z --chief-dir "$T/chief" --calls-log "$T/calls.log" --repo "$T/repo" --ref main)
-want="week 2026-10-29..2026-11-05: items taken 4 / landed 1 / failed 2 (open 1); model calls 2; lung's own commits 2 of 3 on main (66.7%)"
+want="week 2026-10-29..2026-11-05: items taken 4 / landed 1 / failed 2 (open 1); model calls 2; lung's own commits 2 of 3 on main (66.7%); landed by lung: $shas"
 [ "$got" = "$want" ] || fail "wanted: $want
 got:    $got"
 # an empty week is a line, not a crash
 got=$(python3 scripts/weekly-line --days 7 --now 2027-01-01T00:00:00Z --chief-dir "$T/none" --calls-log "$T/none" --repo "$T/repo" --ref main)
-[ "$got" = "week 2026-12-25..2027-01-01: items taken 0 / landed 0 / failed 0 (open 0); model calls 0; lung's own commits 0 of 0 on main (n/a)" ] || fail "an empty week: $got"
+[ "$got" = "week 2026-12-25..2027-01-01: items taken 0 / landed 0 / failed 0 (open 0); model calls 0; lung's own commits 0 of 0 on main (n/a); landed by lung: none" ] || fail "an empty week: $got"
 echo "tier1: weekly-line: items, calls and lung's share of main read from the records, byte for byte: ok"

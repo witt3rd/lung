@@ -88,11 +88,18 @@ fresh = [n for n in asks if n not in items]
 flight = [n for n, it in items.items() if it.get("stage") in ("assigned", "active", "stalled")]
 new = fresh[:max(0, max_items - len(flight))]   # the cap counts items in flight (Chief.verb `refusedCap`, State.inFlight), not the record: held, done and retired items do not stall taking work; a full cap wakes no run (no model call)
 resolved = [n for n, it in items.items() if it.get("hold_key") and it.get("stage") in ("done", "held") and os.path.exists(os.path.join(dir, "resolutions", f"{it['hold_key']}.txt"))]
+with open(os.path.join(dir, "standing.asks"), "w") as f: f.write(" ".join(str(n) for n in new + sorted(flight)))   # the asks this run may take or is still working: the standing grant (below) mints for exactly these
 print(f"{len(new)} new asks, {len(flight)} in flight, {len(resolved)} resolved holds" + (f", {len(fresh) - len(new)} asks over the item cap {max_items}" if len(fresh) > len(new) else "") + ("" if new or flight or resolved else " (idle)"))
 PY
 ) || { echo "chief-run: the pre-check failed: refusing to run" >&2; exit 1; }
 case $work in *"(idle)") echo "chief-run: idle: $work"; status "ok: idle"; exit 0 ;; esac
 echo "chief-run: working: $work"
+# the standing grant (docs/decisions/0017-standing-grant.md): when this box has approved it, mint the steward's merge authority for exactly the asks this run works, within the grant's caps; not enabled, frozen, over a cap or unreadable = nothing minted
+# and the steward holds the ask for the principal as before. No model, never fatal.
+if [ -x "$root/scripts/standing-grant" ] && [ -e "${LUNG_HOME:-$HOME/.lung}/authority/standing.approved" ]; then
+  sg=0; sgo=$(LUNG_AGENT=$agent LUNG_MAX_ITEMS=${LUNG_MAX_ITEMS:-2} LUNG_CALLS_PER_HOUR=${LUNG_CALLS_PER_HOUR:-120} "$root/scripts/standing-grant" mint --project "${LUNG_PROJECT:-1}" $(cat "$dir/standing.asks" 2>/dev/null) 2>&1) || sg=$?
+  echo "chief-run: standing grant (exit $sg): $(tr '\n' ' ' <<<"$sgo")"
+fi
 export LUNG_ROLE=chief LUNG_MAX_ITEMS=${LUNG_MAX_ITEMS:-2} LUNG_MAX_TASKS=${LUNG_MAX_TASKS:-3} LUNG_CALLS_PER_HOUR=${LUNG_CALLS_PER_HOUR:-120} \
   LUNG_BUDGET=${LUNG_BUDGET:-400000} LUNG_CHIEF_DIR=$dir LUNG_REPO=${LUNG_REPO:-$root} LUNG_JOURNAL=$journal
 calls_log=${LUNG_HOME:-$HOME/.lung}/calls.log            # the breaker's log: one millisecond stamp per model call, machine-wide
