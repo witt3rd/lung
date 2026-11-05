@@ -51,10 +51,43 @@ def requestTail (r : LlmReq) (summaryPrompt handoffPrompt index : String) : Opti
   else if r.final then some lastCallText
   else none
 
+/-- **With the typed-outcome contract** (`keep`: the profile has a finish tool, `Profile.finishTool ≠ 0`) the final call keeps its tools: the model may still make its edit, and must end with a `finish`. No tool is
+withdrawn on it (a request that drops the tools breaks the cache and lost the edit); a compaction request still offers none. -/
+def toolsOffK (keep : Bool) (r : LlmReq) : Bool := (r.final && !keep) || r.handoff
+
+/-- What the model is shown on the final call under the contract: a tail of this request only (never in the context), from the machine's state. -/
+def finalEditText : String :=
+  "This is your last call. If you have not made the edit the task asks for, make your best edit now with the python tool. Then call `finish` with your outcome: done, done_with_assumptions (state each assumption), " ++
+  "blocked (its kind and why) or needs_clarification (the question, and what you would do if no one answers). There is no further call."
+
+/-- `requestTail` under the contract: the final call's tail is `finalEditText`. -/
+def requestTailK (keep : Bool) (r : LlmReq) (summaryPrompt handoffPrompt index : String) : Option String :=
+  if r.handoff then some ((if r.summary then summaryPrompt else handoffPrompt) ++ index)
+  else if r.final then some (if keep then finalEditText else lastCallText)
+  else none
+
+theorem toolsOffK_false (r : LlmReq) : toolsOffK false r = toolsOff r := by simp [toolsOffK, toolsOff]
+
+theorem requestTailK_false (r : LlmReq) (a b c : String) : requestTailK false r a b c = requestTail r a b c := by simp [requestTailK, requestTail]
+
+/-- **The last call keeps its tools** under the contract: a final request that is not a compaction offers them. -/
+theorem final_keeps_tools (r : LlmReq) (_hf : r.final = true) (hh : r.handoff = false) : toolsOffK true r = false := by simp [toolsOffK, hh]
+
+/-- The compaction request offers none, contract or not. -/
+theorem handoff_no_tools (keep : Bool) (r : LlmReq) (hh : r.handoff = true) : toolsOffK keep r = true := by simp [toolsOffK, hh]
+
 /-! ## The reply -/
 
 /-- The calls of a reply that count: none on the final call or a compaction request. -/
 def admitCalls {α : Type} (r : LlmReq) (calls : Array α) : Array α := if toolsOff r then #[] else calls
+
+/-- The calls of a reply that count, under the contract (`toolsOffK`). -/
+def admitCallsK {α : Type} (keep : Bool) (r : LlmReq) (calls : Array α) : Array α := if toolsOffK keep r then #[] else calls
+
+theorem admitCallsK_false {α : Type} (r : LlmReq) (cs : Array α) : admitCallsK false r cs = admitCalls r cs := by simp [admitCallsK, admitCalls, toolsOffK_false]
+
+/-- **The final call's calls count under the contract**: its tools were offered, so what it calls is run (the machine runs a final reply's calls when the profile has a finish tool). -/
+theorem admitCallsK_final {α : Type} (r : LlmReq) (hh : r.handoff = false) (cs : Array α) : admitCallsK true r cs = cs := by simp [admitCallsK, toolsOffK, hh]
 
 /-- The longest a compaction note may be, in characters: three eighths of the window, less the instruction's three. -/
 def noteCap (window : Nat) : Nat := 3 * (window / 8) - 3
@@ -112,7 +145,7 @@ theorem empty_reply_runs_no_tool (p : Profile) (t : Turn) (x : Payload) (u : Nat
     ∀ eff ∈ (turnStep p t (.llmReply x u [] trunc)).2, ∀ ts, eff ≠ SEffect.runTools ts := by
   intro eff heff ts hts
   subst hts
-  have hn : toolTurn t [] = false := by simp [toolTurn]
+  have hn : toolTurn p t [] = false := by simp [toolTurn]
   simp only [turnStep, hn, Bool.false_eq_true, ↓reduceIte] at heff
   split at heff
   · simp at heff
@@ -304,7 +337,13 @@ theorem cutoff_never_finish (p : Profile) (t : Turn) (x : Payload) (u : Nat) (ca
   · -- the calls are all refused (the reply is truncated), so the turn settles at once and goes on
     have hnone : (calls.filter fun c => (System.refusal p t.hist (batchOk calls true) c).isNone) = [] := by
       simp [cutoff_runs_no_tool]
-    simp only [hnone, List.isEmpty_nil, ↓reduceIte, Turn.settle]
+    simp only [hnone, List.isEmpty_nil, ↓reduceIte]
+    rw [Turn.settleOr_of_not_ends (Turn.endsRun_false_of_got p _ (by
+      intro g hg
+      simp only [List.mem_filterMap, Option.map_eq_some_iff] at hg
+      obtain ⟨c, _, o, ho, rfl⟩ := hg
+      exact refusal_not_ok p _ _ c o ho))]
+    simp only [Turn.settle]
     have := reply_continues (fun _ => true) (injectAll r.1 (orderedResults calls (calls.filterMap fun c => (System.refusal p t.hist (batchOk calls true) c).map fun o => (⟨c.id, o⟩, refusalPayload o)))) x u
       (injectAll_awaiting _ _ hdw) (Or.inl rfl)
     exact this
@@ -470,6 +509,15 @@ def handoffPrompt (limit : Nat) : String :=
 /-- The closing message of a request (`requestTail`), with the prompts and the handle index the window and the context give. -/
 def closing (window : Nat) (r : LlmReq) : Option String :=
   requestTail r (summaryPrompt window) (handoffPrompt window) (handleIndex r.context)
+
+/-- The closing message under the contract. -/
+def closingK (keep : Bool) (window : Nat) (r : LlmReq) : Option String :=
+  requestTailK keep r (summaryPrompt window) (handoffPrompt window) (handleIndex r.context)
+
+theorem closingK_false (w : Nat) (r : LlmReq) : closingK false w r = closing w r := by simp [closingK, closing, requestTailK_false]
+
+theorem closingK_final (w : Nat) (r : LlmReq) (h : r.final = true) (h2 : r.handoff = false) : closingK true w r = some finalEditText := by
+  simp [closingK, requestTailK, h, h2]
 
 /-- The messages the provider is shown: the system text, the rendered context, the closing message (a user's) if there is one. -/
 def requestMsgs (sys : String) (rendered : Array (String × String)) (tail : Option String) : Array (String × String) :=

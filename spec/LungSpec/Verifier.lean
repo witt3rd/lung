@@ -62,6 +62,15 @@ theorem settle_roundsOk (p : Profile) (t : Turn) (h : RoundsOk p t) : RoundsOk p
   unfold Turn.settle
   split <;> exact h
 
+theorem settleOr_roundsOk (p : Profile) (t : Turn) (h : RoundsOk p t) : RoundsOk p (Turn.settleOr p t).1 := by
+  unfold Turn.settleOr
+  split
+  · unfold Turn.settleEnd Turn.settleGate
+    split
+    · exact h
+    · simp only [ite_true]; exact ⟨h.1, fun hc => by simp at hc⟩
+  · exact settle_roundsOk p t h
+
 theorem settleGate_roundsOk (p : Profile) (t : Turn) (pass : Bool) (fb : Payload) (h : RoundsOk p t) (hc : t.checking = true) :
     RoundsOk p (Turn.settleGate t pass fb).1 := by
   unfold Turn.settleGate
@@ -87,7 +96,7 @@ theorem turnStep_roundsOk (p : Profile) (t : Turn) (h : RoundsOk p t) (e : SEven
     · exact h
     · split
       · split
-        · exact settle_roundsOk p _ h
+        · exact settleOr_roundsOk p _ h
         · exact h
       · split
         · rename_i hgt
@@ -103,7 +112,7 @@ theorem turnStep_roundsOk (p : Profile) (t : Turn) (h : RoundsOk p t) (e : SEven
     simp only [turnStep]
     split
     · split
-      · exact settle_roundsOk p _ h
+      · exact settleOr_roundsOk p _ h
       · exact h
     · exact h
   | memoryReply _ _ => simp only [turnStep]; exact h

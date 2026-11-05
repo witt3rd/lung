@@ -41,6 +41,7 @@ structure Profile where
   memoryScope : Nat                                -- Prospecta scope id; 0 = none
   kids      : List Nat                             -- profile ids this profile may commission (the tree)
   gateRounds : Nat                                 -- how many times a finish may be refused by the verifier before it is let through; 0 = no gate
+  finishTool : ToolName := 0                       -- the tool that ends a run with a typed outcome (`LungSpec.Outcome`); 0 = none (the contract is off). With it the final call keeps its tools.
 
 /-- A profile is well-formed when its spend cap covers its budget and the one grace call. -/
 def Profile.Wf (p : Profile) : Prop := p.limits.budget + 1 ≤ p.limits.spendCap

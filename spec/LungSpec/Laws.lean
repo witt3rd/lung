@@ -127,6 +127,15 @@ theorem settleGate_call (t : Turn) (pass : Bool) (fb : Payload) {r : LlmReq}
 
 /-- **A model call needs budget.** The tool-carrying machine emits a model call only if the agent can still pay for it, except the retry
 of the call in flight after a failure. With the invariant that spend only falls, the cap is a hard stop. -/
+theorem settleOr_call (p : Profile) (t : Turn) {r : LlmReq} (h : SEffect.callLlm r ∈ (Turn.settleOr p t).2) (hp : t.agent.phase = .awaitLlm) :
+    t.agent.canCall = true := by
+  by_cases he : Turn.endsRun p t = true
+  · simp only [Turn.settleOr, he, ite_true, Turn.settleEnd] at h
+    exact settleGate_call t true (.failure .config) h hp
+  · have he' : Turn.endsRun p t = false := by simpa using he
+    rw [Turn.settleOr_of_not_ends he'] at h
+    exact settle_call t h hp
+
 theorem turnStep_call_needs_budget (p : Profile) (t : Turn) (hI : Turn.Inv p t) (e : SEvent) {r : LlmReq}
     (h : SEffect.callLlm r ∈ (turnStep p t e).2) : (∃ f, e = .llmFailed f) ∨ 0 < t.agent.spent := by
   have hheld : t.held.isSome → t.agent.phase = .awaitLlm := hI.2.2.1
@@ -159,7 +168,7 @@ theorem turnStep_call_needs_budget (p : Profile) (t : Turn) (hI : Turn.Inv p t) 
         have hp : t.agent.phase = .awaitLlm := by
           simp only [toolTurn, Bool.and_eq_true, decide_eq_true_eq] at htt; exact htt.1.1.1.1.1
         split at h
-        · have hc := settle_call _ h hp
+        · have hc := settleOr_call p _ h hp
           exact (canCall_iff _).1 hc
         · simp at h
       · split at h
@@ -174,7 +183,7 @@ theorem turnStep_call_needs_budget (p : Profile) (t : Turn) (hI : Turn.Inv p t) 
     · rename_i hout
       have hh : t.held.isSome := by simp [outstanding] at hout; exact hout.1.1
       split at h
-      · have hc := settle_call _ h (hheld hh)
+      · have hc := settleOr_call p _ h (hheld hh)
         exact (canCall_iff _).1 hc
       · simp at h
     · simp at h
@@ -263,6 +272,15 @@ theorem settleGate_sends (t : Turn) (pass : Bool) (fb : Payload) {to : ActorId} 
       · simpa using h1
       · cases he
 
+theorem settleOr_sends (p : Profile) (t : Turn) {to : ActorId} {pl : Payload} (h : SEffect.send to pl ∈ (Turn.settleOr p t).2) :
+    to = (Turn.settleOr p t).1.agent.parent := by
+  by_cases he : Turn.endsRun p t = true
+  · simp only [Turn.settleOr, he, ite_true, Turn.settleEnd] at h ⊢
+    exact settleGate_sends t true (.failure .config) h
+  · have he' : Turn.endsRun p t = false := by simpa using he
+    rw [Turn.settleOr_of_not_ends he'] at h ⊢
+    exact settle_sends t h
+
 theorem pair_eq {α β : Type} {a : α × β} {x : α} {y : β} (h : a = (x, y)) : a.1 = x ∧ a.2 = y := ⟨congrArg Prod.fst h, congrArg Prod.snd h⟩
 
 /-- **The channel rule, over the closed alphabets.** The tool-carrying machine sends only to its commissioner, or back to the sender of an
@@ -313,7 +331,7 @@ theorem turnStep_sends (p : Profile) (t : Turn) (e : SEvent) {to : ActorId} {pl 
     · split at hts
       · split at hts
         · obtain ⟨h1, h2⟩ := pair_eq hts
-          rw [← h1]; rw [← h2] at h; exact settle_sends _ h
+          rw [← h1]; rw [← h2] at h; exact settleOr_sends p _ h
         · simp only [Prod.mk.injEq] at hts; obtain ⟨rfl, rfl⟩ := hts; simp at h
       · split at hts
         · simp only [Prod.mk.injEq] at hts; obtain ⟨rfl, rfl⟩ := hts; simp at h
@@ -327,7 +345,7 @@ theorem turnStep_sends (p : Profile) (t : Turn) (e : SEvent) {to : ActorId} {pl 
     split at hts
     · split at hts
       · obtain ⟨h1, h2⟩ := pair_eq hts
-        rw [← h1]; rw [← h2] at h; exact settle_sends _ h
+        rw [← h1]; rw [← h2] at h; exact settleOr_sends p _ h
       · simp only [Prod.mk.injEq] at hts; obtain ⟨rfl, rfl⟩ := hts; simp at h
     · simp only [Prod.mk.injEq] at hts; obtain ⟨rfl, rfl⟩ := hts; simp at h
   | gateDone pass hd n =>

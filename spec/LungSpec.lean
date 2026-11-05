@@ -63,6 +63,7 @@ import LungSpec.LogFile
 import LungSpec.Mailbox
 import LungSpec.Mandate
 import LungSpec.Outcome
+import LungSpec.OutcomeEnd
 import LungSpec.PeerGrant
 import LungSpec.Persist
 import LungSpec.Policy

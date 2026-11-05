@@ -184,6 +184,17 @@ theorem settleGate_cancelled (t : Turn) (pass : Bool) (fb : Payload) (x : Payloa
     have hc1 : (injectAll t.agent [fb]).cancelled = true := by rw [k.2]; exact hc
     simp [hp', agentStepH, agentStep, k.1, hc1, Agent.failWith, SEffect.acts, liftEff]
 
+/-- The same for a settle that ends the run (the finish ran): a cancelled agent still ends as interrupted. -/
+theorem settleOr_cancelled (p : Profile) (t : Turn) (x : Payload) (u : Nat) (hh : t.held = some (x, u))
+    (hph : t.agent.phase = .awaitLlm) (hc : t.agent.cancelled = true) :
+    (Turn.settleOr p t).1.held = none ∧ (Turn.settleOr p t).1.agent.phase = .failed ∧
+    ∀ y ∈ (Turn.settleOr p t).2, y.acts = false := by
+  unfold Turn.settleOr
+  split
+  · have := settleGate_cancelled t true (.failure .config) x u hh hph hc
+    simpa [Turn.settleEnd] using this
+  · exact settle_cancelled t x u hh hph hc
+
 /-- Failing each unanswered call of a cancelled, held turn settles it: nothing is held, the agent has ended, and nothing was started. -/
 theorem settleFold_held (p : Profile) (h n : Nat) : ∀ (L : List ToolCall) (s : Turn),
     s.held.isSome = true → s.agent.phase = .awaitLlm → s.agent.cancelled = true → complete s = false →
@@ -214,14 +225,14 @@ theorem settleFold_held (p : Profile) (h n : Nat) : ∀ (L : List ToolCall) (s :
     by_cases hout : outstanding s c.id = true
     · have hstep : turnStep p s (SEvent.toolDone ⟨c.id, .failed⟩ h n) =
           (let t1 : Turn := { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] }
-           if complete t1 then t1.settle else (t1, [])) := by
+           if complete t1 then Turn.settleOr p t1 else (t1, [])) := by
         simp [turnStep, hout]
       rw [hstep]
       by_cases hcomp : complete { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] } = true
       · simp only [hcomp, ite_true]
-        have hs := settle_cancelled { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] } x u (by simpa using hxu) hph hcan
+        have hs := settleOr_cancelled p { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] } x u (by simpa using hxu) hph hcan
         have hidle := settleFold_idle p (rest.map fun c => SEvent.toolDone ⟨c.id, .failed⟩ h n)
-          (Turn.settle { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] }).1 hs.1
+          (Turn.settleOr p { s with got := s.got ++ [(⟨c.id, .failed⟩, resultPayload s.agent.admitCap h n)] }).1 hs.1
           (by intro e he; simp only [List.mem_map] at he; obtain ⟨c', _, rfl⟩ := he; exact ⟨_, _, _, rfl⟩)
         rw [hidle]
         refine ⟨hs.1, hs.2.1, ?_⟩

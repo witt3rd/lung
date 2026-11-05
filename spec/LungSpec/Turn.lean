@@ -49,8 +49,9 @@ admission can never refuse it and the call stays paired. -/
 def resultPayload (cap handle size : Nat) : Payload :=
   if size ≤ cap then .ref handle size else .failure .oversized
 
-def toolTurn (t : Turn) (calls : List ToolCall) : Bool :=
-  decide (t.agent.phase = .awaitLlm) && !t.agent.cancelled && !t.agent.req.final && !t.agent.req.handoff &&
+/-- A reply with calls runs them on a normal turn; on the final call only when the profile has a finish tool (the contract: the last call keeps the edit tool, `LungSpec.Outcome`). -/
+def toolTurn (p : Profile) (t : Turn) (calls : List ToolCall) : Bool :=
+  decide (t.agent.phase = .awaitLlm) && !t.agent.cancelled && (!t.agent.req.final || decide (p.finishTool ≠ 0)) && !t.agent.req.handoff &&
     !calls.isEmpty && t.held.isNone
 
 def outstanding (t : Turn) (id : Nat) : Bool :=
@@ -99,20 +100,40 @@ def Turn.settleGate (t : Turn) (pass : Bool) (feedback : Payload) : Turn × List
       let r := agentStepH (fun _ => true) (injectAll t.agent [feedback]) (.sys (.llmReply x u))
       ({ t with agent := r.1, batch := [], got := [], held := none, checking := false, rounds := t.rounds + 1 }, r.2.map liftEff)
 
+/-- A call's result is a success (the port ran and its result is stored). -/
+def _root_.LungSpec.ToolOutcome.isOk : ToolOutcome → Bool
+  | .ok _ => true
+  | _ => false
+
+/-- **The held reply ends the run**: its first call to the profile's finish tool has run and succeeded (a refused or failed finish, bad arguments or an unknown cited call, does not end it: the agent is told and goes on). -/
+def Turn.endsRun (p : Profile) (t : Turn) : Bool :=
+  decide (p.finishTool ≠ 0) &&
+    match t.batch.find? fun c => c.tool == p.finishTool with
+    | none => false
+    | some c => t.got.any fun g => g.1.callId == c.id && g.1.outcome.isOk
+
+/-- Every call is answered, and the finish ran: the reply is applied as a pass of the gate is, with nothing buffered, as the run's end (the results of the batch are not delivered: the run is over, the journal holds them). -/
+def Turn.settleEnd (t : Turn) : Turn × List SEffect :=
+  let r := t.settleGate true (.failure .config)
+  (r.1, r.2)
+
+/-- Every call is answered: end the run if the finish ran, else deliver the results and go on. -/
+def Turn.settleOr (p : Profile) (t : Turn) : Turn × List SEffect := if Turn.endsRun p t then t.settleEnd else t.settle
+
 def turnStep (p : Profile) (t : Turn) : SEvent → Turn × List SEffect
   | .deliver .observer e => (t, [.send e.sender (.failure .forbidden)])
   | .deliver _ e => delegate t (agentStepH (fun _ => false) t.agent (.deliver e))
   | .cancel => delegate t (agentStepH (fun _ => false) t.agent .cancel)
   | .llmReply x u calls trunc =>
     if t.held.isSome then (t, [])          -- no call is in flight
-    else if toolTurn t calls then
+    else if toolTurn p t calls then
       let ok := batchOk calls trunc
       let imm : List (ToolResult × Payload) :=
         calls.filterMap fun c => (refusal p t.hist ok c).map fun o => (⟨c.id, o⟩, refusalPayload o)
       let todo := calls.filter fun c => (refusal p t.hist ok c).isNone
       let t1 : Turn := { t with batch := calls, got := imm, held := some (x, u),
                                 hist := t.hist ++ todo.map fun c => (c.tool, c.args) }
-      if todo.isEmpty then t1.settle else (t1, [.runTools todo])
+      if todo.isEmpty then Turn.settleOr p t1 else (t1, [.runTools todo])
     else if gateTurn p t calls then
       ({ t with held := some (x, u), checking := true }, [.gate x])
     else delegate t (agentStepH (fun _ => false) t.agent (.sys (.llmReply x u)))
@@ -122,7 +143,7 @@ def turnStep (p : Profile) (t : Turn) : SEvent → Turn × List SEffect
   | .toolDone r h n =>
     if outstanding t r.callId then
       let t1 : Turn := { t with got := t.got ++ [(r, resultPayload t.agent.admitCap h n)] }
-      if complete t1 then t1.settle else (t1, [])
+      if complete t1 then Turn.settleOr p t1 else (t1, [])
     else (t, [])
   | .gateDone pass h n =>
     if t.checking && t.held.isSome then t.settleGate pass (resultPayload t.agent.admitCap h n) else (t, [])
@@ -247,6 +268,35 @@ theorem settleGate_inv (p : Profile) (t : Turn) (pass : Bool) (fb : Payload) (h 
       have s1 := injectAll_spent [fb] t.agent
       exact ⟨⟨stepH_wf w1, Nat.le_trans (stepH_spent_le _ _ _) (Nat.le_trans s1 hs)⟩, fun _ => ⟨rfl, rfl⟩, fun h => by simp at h, fun h => by simp at h⟩
 
+theorem Turn.settleOr_of_not_ends {p : Profile} {t : Turn} (h : Turn.endsRun p t = false) : Turn.settleOr p t = t.settle := by simp [Turn.settleOr, h]
+
+theorem Turn.endsRun_false_of_got (p : Profile) (t : Turn) (h : ∀ g ∈ t.got, g.1.outcome.isOk = false) : Turn.endsRun p t = false := by
+  unfold Turn.endsRun
+  split
+  · simp
+  · rename_i c _
+    have : (t.got.any fun g => g.1.callId == c.id && g.1.outcome.isOk) = false := by
+      simp only [List.any_eq_false, Bool.and_eq_true]
+      intro g hg hh
+      simp [h g hg] at hh
+    simp [this]
+
+/-- **A refusal is never a success**: the calls the machine answers at once do not end the run. -/
+theorem refusal_not_ok (p : Profile) (hist : List (ToolName × Nat)) (ok : Bool) (c : ToolCall) (o : ToolOutcome) (h : refusal p hist ok c = some o) : o.isOk = false := by
+  unfold refusal at h
+  split at h <;> try (simp at h; subst h; rfl)
+  split at h <;> try (simp at h; subst h; rfl)
+  split at h <;> try (simp at h; subst h; rfl)
+  split at h <;> try (simp at h; subst h; rfl)
+  split at h <;> try (simp at h; subst h; rfl)
+  simp at h
+
+theorem settleOr_inv (p : Profile) (t : Turn) (h : agentInv p t.agent) (hh : t.held.isSome) : (Turn.settleOr p t).1.Inv p := by
+  unfold Turn.settleOr
+  split
+  · exact settleGate_inv p t true (.failure .config) h hh
+  · exact settle_inv p t h hh
+
 theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : (turnStep p t e).1.Inv p := by
   have hheld : t.held.isSome → t.agent.phase = .awaitLlm := h.2.2.1
   cases e with
@@ -268,7 +318,7 @@ theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : 
           simp only [toolTurn, Bool.and_eq_true, decide_eq_true_eq] at htt; exact htt.1.1.1.1.1
         have hi := h.1
         split
-        · exact settle_inv p _ hi (by simp)
+        · exact settleOr_inv p _ hi (by simp)
         · rename_i hne
           exact inv_held p _ hi hph (by simp) (waiting_of_not_complete _ (by
             simp only [complete]
@@ -294,7 +344,7 @@ theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : 
       obtain ⟨hi, _, hp, _⟩ := h
       have hph : t.agent.phase = .awaitLlm := hp hh
       split
-      · exact settle_inv p _ hi (by simpa using hh)
+      · exact settleOr_inv p _ hi (by simpa using hh)
       · rename_i hnc
         exact inv_held p _ hi hph hh (waiting_of_not_complete _ (by simpa using hnc))
     · exact h
@@ -345,12 +395,18 @@ theorem liftStep_effOk (p : Profile) (r : Agent × List Effect) : ∀ x ∈ r.2.
 
 theorem turnStep_effOk (p : Profile) (t : Turn) (e : SEvent) : ∀ x ∈ (turnStep p t e).2, EffOk p x := by
   intro x hx
-  have settle : ∀ t1 : Turn, ∀ x ∈ (Turn.settle t1).2, EffOk p x := by
+  have settle : ∀ t1 : Turn, ∀ x ∈ (Turn.settleOr p t1).2, EffOk p x := by
     intro t1 x hx
-    unfold Turn.settle at hx
+    unfold Turn.settleOr at hx
     split at hx
-    · simp at hx
-    · exact liftStep_effOk p _ x hx
+    · unfold Turn.settleEnd Turn.settleGate at hx
+      split at hx
+      · simp at hx
+      · exact liftStep_effOk p _ x hx
+    · unfold Turn.settle at hx
+      split at hx
+      · simp at hx
+      · exact liftStep_effOk p _ x hx
   cases e with
   | deliver ch env =>
     cases ch <;> simp only [turnStep] at hx
@@ -422,6 +478,12 @@ theorem settle_spent (t : Turn) : (Turn.settle t).1.agent.spent ≤ t.agent.spen
   · exact Nat.le_refl _
   · exact Nat.le_trans (stepH_spent_le _ _ _) (injectAll_spent _ _)
 
+theorem settleOr_spent (p : Profile) (t : Turn) : (Turn.settleOr p t).1.agent.spent ≤ t.agent.spent := by
+  unfold Turn.settleOr
+  split
+  · exact settleGate_spent t true _
+  · exact settle_spent t
+
 theorem turnStep_spent (p : Profile) (t : Turn) (e : SEvent) : (turnStep p t e).1.agent.spent ≤ t.agent.spent := by
   have dl : ∀ ev : Event, (delegate t (agentStepH (fun _ => false) t.agent ev)).1.agent.spent ≤ t.agent.spent :=
     fun ev => stepH_spent_le _ _ _
@@ -434,7 +496,7 @@ theorem turnStep_spent (p : Profile) (t : Turn) (e : SEvent) : (turnStep p t e).
     · exact Nat.le_refl _
     · split
       · split
-        · exact settle_spent _
+        · exact settleOr_spent p _
         · exact Nat.le_refl _
       · split
         · exact Nat.le_refl _
@@ -448,7 +510,7 @@ theorem turnStep_spent (p : Profile) (t : Turn) (e : SEvent) : (turnStep p t e).
     simp only [turnStep]
     split
     · split
-      · exact settle_spent _
+      · exact settleOr_spent p _
       · exact Nat.le_refl _
     · exact Nat.le_refl _
   | memoryReply _ _ => simp [turnStep]

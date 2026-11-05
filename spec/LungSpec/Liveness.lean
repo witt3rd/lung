@@ -175,6 +175,13 @@ theorem settleGate_progress (t : Turn) (pass : Bool) (fb : Payload) (hh : t.held
       · left; exact h
       · right; exact Nat.lt_of_lt_of_le h s1
 
+theorem settleOr_progress (p : Profile) (t : Turn) (hh : t.held.isSome) (hw : t.agent.Wf) (hp : t.agent.phase = .awaitLlm) :
+    Terminal (Turn.settleOr p t).1.agent ∨ (Turn.settleOr p t).1.agent.spent < t.agent.spent := by
+  unfold Turn.settleOr
+  split
+  · exact settleGate_progress t true (.failure .config) hh hw hp
+  · exact settle_progress t hh hw hp
+
 theorem filter_len_le {α : Type} (l : List α) (p q : α → Bool) (h : ∀ x ∈ l, q x = true → p x = true) :
     (l.filter q).length ≤ (l.filter p).length := by
   induction l with
@@ -230,7 +237,7 @@ theorem mu_decreases (p : Profile) (t : Turn) (hI : Turn.Inv p t) (e : SEvent) (
     split
     · rename_i htt
       split
-      · exact mu_lt_of_progress t _ hnt (settle_progress _ (by simp) hw hp)
+      · exact mu_lt_of_progress t _ hnt (settleOr_progress p _ (by simp) hw hp)
       · exact mu_free_to_held t _ hnt hn (by simpa using hnt) (by simp) rfl
     · split
       · exact mu_free_to_held t _ hnt hn (by simpa using hnt) (by simp) rfl
@@ -249,7 +256,7 @@ theorem mu_decreases (p : Profile) (t : Turn) (hI : Turn.Inv p t) (e : SEvent) (
     have hnt : ¬ (t.agent.phase = .done ∨ t.agent.phase = .failed) := by simp [hp]
     simp only [turnStep, hout, ↓reduceIte]
     split
-    · exact mu_lt_of_progress t _ hnt (settle_progress _ hh hw hp)
+    · exact mu_lt_of_progress t _ hnt (settleOr_progress p _ hh hw hp)
     · rename_i hc
       refine mu_held_to_held t _ hnt hh hnt hh rfl ?_
       simp only [Turn.pending]
