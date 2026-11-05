@@ -41,6 +41,7 @@ fail() {
     [ -f "$L/mock.log" ] && { echo "--- mock.log" >&2; sed 's/^[0-9]* //' "$L/mock.log" | sort | uniq -c >&2; }
     for f in "$L"/chief/*.log "$L"/chief/stewards/*/*.log; do [ -f "$f" ] && { echo "--- $f (tail)" >&2; tail -n 12 "$f" >&2; }; done
     for f in "$S"/tier1.ok/*.log; do [ -f "$f" ] && { echo "--- tier1 $(basename "$f") (failed lines)" >&2; grep -iE 'FAILED|fail|error|tier1:' "$f" | grep -v '^ok ' | tail -n 15 >&2; }; done
+    for f in "$S"/tier1.fail/*; do [ -s "$f" ] && { echo "--- nested tier1 failure excerpt $(basename "$f")" >&2; cat "$f" >&2; }; done
     [ -f "$L/watch.breach" ] && { echo "--- watcher" >&2; cat "$L/watch.breach" >&2; }
   fi
   exit 1
@@ -182,6 +183,8 @@ PY
   stop_mock
   # disk: the leg's copy of the build cache (~0.7 GB) and its nested Tier 1 products are not read again (the checks and the retire step use the clone's git state only);
   # four legs kept them all and filled the CI runner ("No space left on device"). E2E_KEEP=1 keeps them.
+  # the nested Tier 1's failures are kept (small) before the logs go: fail() prints them; they were deleted first, and a CI failure showed only the tail (2026-11-05)
+  mkdir -p "$S/tier1.fail"; for f in "$S/tier1.ok"/*.log; do [ -f "$f" ] && grep -B2 -A40 -E '^(FLAKY|FAIL) |^tier1: |^run-tests-parallel: FAILED' "$f" | tail -n 150 > "$S/tier1.fail/$LEG-$(basename "$f")"; done
   [ "${E2E_KEEP:-}" = 1 ] || rm -rf "$L/lung/.lake" "$S/tier1.ok"/*.log
   echo "e2e: disk after leg $LEG: $(df -Ph "$S" | awk 'NR==2{print $3" used, "$4" free"}'), scratch $(du -xsm "$S" | cut -f1) MB"
 }
