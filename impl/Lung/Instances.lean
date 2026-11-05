@@ -3,6 +3,8 @@ import Lung.Jnl
 import Lung.InboxPort
 import LungSpec.Heartbeat
 import LungSpec.Instances
+import LungSpec.InstancesRead
+import LungSpec.RoleGuard
 /-! # The instance index (rung-fleet props 5.3, 7.1; decision 0007 addendum A.1)
 
 Every run records where it lives (its journal, its inbox, its role) under `$LUNG_HOME/instances/`. The index lists them with the lock read from the OS
@@ -10,20 +12,17 @@ Every run records where it lives (its journal, its inbox, its role) under `$LUNG
 `stop` writes a stop request into the instance's inbox (the machine takes it as a cancel, recorded with its reason); `watch` reads a journal
 without the lock (an observer never writes). Handler, with a recorded suite (`lung-check`): what an entry says, which id a new run takes, and what `stop`/`retire`/`watch` accept are `LungSpec.Instances`'s. -/
 namespace Lung.Instances
-open Lean LungSpec.Instances
+open Lean LungSpec.Instances LungSpec.InstancesRead
 
 def home : IO System.FilePath := do
   pure (System.FilePath.mk ((← IO.getEnv "LUNG_HOME").getD (((← IO.getEnv "HOME").getD ".") ++ "/.lung")) / "instances")
 
-/-- Every readable entry of the index (no liveness): the files that are entries and say what an entry says. -/
+/-- Every readable entry of the index (no liveness): the files `LungSpec.InstancesRead.indexFiles` names, read, and what `readEntries` makes of them. -/
 def entries (dir : System.FilePath) : IO (Array Instance) := do
   unless ← dir.pathExists do return #[]
-  let mut out := #[]
-  for en in (← Lung.Inbox.sortedEntries dir) do
-    if isIndexFile en.fileName then
-      if let .ok j := Json.parse (← IO.FS.readFile en.path) then
-        if let some i := Instance.ofJson j then out := out.push i
-  pure out
+  let names := indexFiles ((← Lung.Inbox.sortedEntries dir).toList.map (·.fileName))
+  let texts ← names.mapM fun (n : String) => IO.FS.readFile (dir / n)
+  pure (readEntries texts).toArray
 
 /-- Record an instance (the same journal path keeps one entry; a journal never takes another's: `LungSpec.Instances.pickId`). -/
 def register (dir : System.FilePath) (role journal inbox : String) : IO Instance := do
@@ -49,7 +48,7 @@ and the spec's `state` decides; a member with no readable beat is unknown, which
 open LungSpec.Heartbeat
 
 def wallMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
-def envMs (k : String) (d : Nat) : IO Nat := do pure (((← IO.getEnv k).bind String.toNat?).getD d)
+def envMs (k : String) (d : Nat) : IO Nat := do pure (LungSpec.RoleGuard.parseNat (← IO.getEnv k) d)
 def bounds : IO Bounds := do pure { deadAfter := ← envMs "LUNG_DEAD_MS" 30000, stallAfter := ← envMs "LUNG_STALL_MS" 600000 }
 
 /-- The beat a journal's writer last wrote; none when absent or unreadable. -/
@@ -99,9 +98,9 @@ def retire (dir : System.FilePath) (id : String) : IO Bool := do
 
 /-- Ask an instance to stop: an inbox item whose id says so, carrying the reason. Refused for an instance that is not running. -/
 def stop (dir : System.FilePath) (id reason : String) (live : String → IO Bool := Jnl.writerLive) : IO (Except String Unit) := do
-  match stopVerdict (← list dir live).toList id with
-  | .refuse msg => pure (.error msg)
-  | .send inbox =>
+  match stopPlan (← list dir live).toList id with
+  | .error msg => pure (.error msg)
+  | .ok inbox =>
     let _ ← (InboxPort.dirBackend inbox).send (LungSpec.stopId (← IO.monoNanosNow)) reason
     pure (.ok ())
 
