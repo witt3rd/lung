@@ -159,4 +159,48 @@ off_run LUNG_QUEUE=on || fail "queue.off with LUNG_QUEUE=on must still be off: $
 rm "$T/home7/queue.off"
 off_run || fail "the lifted switch must run: $(cat "$T/out")"
 [ "$(runs)" = 1 ] && grep -q "ran, agent ok" "$T/chief7/status" || fail "the lifted switch did not run the chief once: $(cat "$T/out")"
+# 8. the end is always recorded: the agent exiting non-zero, being killed by the timeout, chief-run failing in its own code after it, each leave an `ended` beat and `ls` reports
+#    the chief not live (no alarm: retired); a chief still alive (lock held) is NEVER ended by the runner, and the runner's exit code is the agent's, or its own failure's.
+cat > "$T/wrap8" <<SH
+#!/usr/bin/env bash
+# start the real agent on the slow mock, wait for its first beat, then: WRAP_MODE=die: SIGKILL it and exit \$WRAP_RC; WRAP_MODE=leave: leave it running and exit \$WRAP_RC; WRAP_MODE=exec: be the agent
+if [ "\$WRAP_MODE" = exec ]; then exec "$(pwd)/.lake/build/bin/lung-agent" hi; fi
+"$(pwd)/.lake/build/bin/lung-agent" hi > /dev/null 2>&1 & a=\$!
+echo \$a > "$T/wrap8.pid"
+for _ in \$(seq 100); do [ -e "\$LUNG_JOURNAL.beat" ] && break; sleep 0.1; done
+[ "\$WRAP_MODE" = die ] && { kill -9 \$a; wait \$a 2>/dev/null; }
+exit \$WRAP_RC
+SH
+chmod +x "$T/wrap8"
+n8=0; bad8=
+mock8() { python3 scripts/mock_llm.py 0 '{"delay_ms": 300000, "replies": ["x"]}' > "$T/mock8.out" & bg=$!      # a fresh mock per scenario (it serves one request at a time) that never answers: only a kill ends the agent
+  for _ in $(seq 100); do grep -q '^PORT ' "$T/mock8.out" 2>/dev/null && break; sleep 0.1; done
+  port8=$(sed -n 's/^PORT //p' "$T/mock8.out"); [ -n "$port8" ] || fail "mock server (end beat) not ready"; }
+run8() {   # $1 = mode, $2 = the wrapper's exit code; the rest: extra env. Sets rc8; the chief dir is chief8N, its home home8N
+  n8=$((n8 + 1)); d8="$T/chief8$n8"; h8="$T/home8$n8"; mkdir -p "$d8" "$h8"; mock8; [ -z "${bad8:-}" ] || mkdir "$d8/runs.log"; m8=$1; r8=$2; shift 2
+  set +e
+  env_run LUNG_LEDGER="file:$T/ledger" LUNG_CHIEF_DIR="$d8" LUNG_HOME="$h8" LUNG_JOURNAL="$d8/run.journal" LUNG_BEAT_MS=200 LUNG_DEAD_MS=1500 LUNG_STALL_MS=60000 \
+    LUNG_BASE_URL="http://127.0.0.1:$port8/v1" LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state8$n8" WRAP_MODE="$m8" WRAP_RC="$r8" AGENT_THEN="$T/wrap8" "$@" "$run_script" > "$T/out" 2>&1; rc8=$?
+  set -e; kill "$bg" 2>/dev/null || true; bg=""
+}
+ended8() { [ "$(awk '{print $6}' "$d8/run.journal.beat")" = "$1" ]; }
+notlive8() { env LUNG_HOME="$h8" LUNG_DEAD_MS=1500 "$(pwd)/.lake/build/bin/lung-agent" ls > "$T/ls8" 2>&1 && grep -q $'\tretired\t' "$T/ls8"; }
+run8 die 1;  [ "$rc8" = 1 ] || fail "agent exit 1: chief-run exited $rc8, not 1: $(cat "$T/out")"
+ended8 1 && notlive8 || fail "agent exit 1 left no ended beat / ls still alarms: $(cat "$d8/run.journal.beat" "$T/ls8")"
+grep -q "agent=exit1" "$d8/runs.log" || fail "the outcome line changed: $(cat "$d8/runs.log")"
+run8 exec 0 CHIEF_RUN_TIMEOUT=8; [ "$rc8" = 124 ] || fail "timeout: chief-run exited $rc8, not 124: $(cat "$T/out")"
+ended8 1 && notlive8 || fail "a timeout left no ended beat / ls still alarms: $(cat "$d8/run.journal.beat" "$T/ls8")"
+bad8=1; run8 die 0;       # chief-run's own failure after the run: the runs.log write fails (set -e)
+bad8= [ "$rc8" != 0 ] || fail "a failing runs.log write must fail chief-run"
+ended8 1 && notlive8 || fail "chief-run's own failure left no ended beat / ls still alarms: $(cat "$d8/run.journal.beat" "$T/ls8")"
+# TERM from outside (the unit's stop): chief-run dies by the signal, the end is still recorded
+n8=$((n8 + 1)); d8="$T/chief8$n8"; h8="$T/home8$n8"; mkdir -p "$d8" "$h8"; mock8
+env_run LUNG_LEDGER="file:$T/ledger" LUNG_CHIEF_DIR="$d8" LUNG_HOME="$h8" LUNG_JOURNAL="$d8/run.journal" LUNG_BEAT_MS=200 LUNG_DEAD_MS=1500 LUNG_STALL_MS=60000 \
+  LUNG_BASE_URL="http://127.0.0.1:$port8/v1" LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state8$n8" WRAP_MODE=exec CHIEF_RUN_TIMEOUT=6 AGENT_THEN="$T/wrap8" bash -c 'echo $$ > "$1"; exec "$2"' _ "$T/cr8.pid" "$run_script" > "$T/out" 2>&1 & bg8=$!
+for _ in $(seq 100); do [ -e "$d8/run.journal.beat" ] && break; sleep 0.1; done
+kill -TERM "$(cat "$T/cr8.pid")"; set +e; wait "$bg8"; rc8=$?; set -e; kill "$bg" 2>/dev/null || true; bg=""
+[ "$rc8" != 0 ] || fail "a TERMed chief-run exited 0"
+ended8 1 && notlive8 || fail "a TERM left no ended beat / ls still alarms: $(cat "$d8/run.journal.beat" "$T/ls8")"
+run8 leave 1; r_beat=$(cat "$d8/run.journal.beat"); kill "$(cat "$T/wrap8.pid")" 2>/dev/null || true   # the agent was LEFT ALIVE (lock held) when chief-run exited: it must not be ended
+[ "$rc8" = 1 ] && [ "$(echo "$r_beat" | awk '{print $6}')" = 0 ] || fail "a still-live agent's beat was ended by the runner (rc $rc8): $r_beat"
 echo "tier1: chief-run: ok"
