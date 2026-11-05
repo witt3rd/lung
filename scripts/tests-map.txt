@@ -23,6 +23,7 @@ scripts/test_git_hermetic.sh: scripts/git-hermetic.sh
 scripts/test_githook.sh: scripts/git-hermetic.sh scripts/githooks/ scripts/wt
 scripts/test_heartbeat.sh: bin:lung-agent scripts/mock-serve.sh
 scripts/test_host.sh: bin:lung-agent scripts/mock-serve.sh
+scripts/test_inbox_envelope.sh: bin:lung-agent scripts/mock-serve.sh
 scripts/test_instructions.sh: AGENTS.md bin:lung-agent scripts/mock-serve.sh
 scripts/test_journal_sig.sh: bin:lung-agent scripts/mock-serve.sh
 scripts/test_known_flaky.sh: scripts/known-flaky.txt scripts/lint-known-flaky.sh scripts/red-check scripts/tier1.sh
