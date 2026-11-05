@@ -151,3 +151,12 @@ With `LUNG_WAKE_SHADOW=1` (default off; only with a pinned binary that has `lung
 question, read-only (`LUNG_WAKE_HELD=1`: it is under this runner's lock; no provider and no key, so an older binary that reads `wake` as a prompt cannot spend) and appends one line to
 `$LUNG_CHIEF_DIR/wake-shadow.log`: `<UTC> same|DIFF old=[...] new=[...]` (the last 10,000 lines are kept: `LUNG_WAKE_SHADOW_KEEP`). It never changes what the tick does: the pre-check above stays the decision until a clean soak (a day with no DIFF), after which
 the timer producer (T1) and the deletion of this pre-check (T4) follow. Read it with `grep -c DIFF wake-shadow.log`.
+
+## Order of a re-pin (decision 0016, slice S3: the stamped inbox)
+Since S3 every writer of an inbox (`lung-agent stop`, a steward steering its crew, the chief steering a steward, a finished member reporting back) files an **envelope**; an agent reads it by its stamp, and a stop is
+a cancel only because its envelope says `stop` from the owner channel. A binary older than S2 reads that envelope as plain steer text, so **a stop sent to it does not cancel it**. The order is therefore fixed:
+1. **The pinned agent on a host is re-pinned FIRST** (`cp <lung>/.lake/build/bin/lung-agent ~/.lung/bin/lung-agent`, between ticks), and only then is the new CLI, `scripts/chief-run` of main or a new unit used there. **Never the reverse.**
+2. Nothing outlives the re-pin: the chief, its stewards and its crews are **one-shot per tick** (a fresh process each), so after the re-pin no old-binary agent is running. (A long-lived instance started before it, listed by
+   `lung-agent ls`, is stopped by retiring it, not by `stop`.)
+3. `lung-agent --version` prints `lung-agent inbox-envelope/1` (and nothing else; it starts no agent). A binary that does not know it reads `--version` as a PROMPT, so a probe must run with no key, a zero call budget (`LUNG_CALLS_PER_HOUR=0`)
+   and a scratch directory. The chef tick unit's `ExecStartPre` runs exactly that probe and **refuses the tick, loudly**, when the pinned agent does not answer the line (fleet-ops `files/systemd/chef/lung-chief-tick.service`).
