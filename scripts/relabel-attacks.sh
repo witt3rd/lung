@@ -16,6 +16,7 @@
 # The LAST line is PASS/FAIL with the seconds it took. An attack file defines: ATK_DESC, ATK_GATES (commands, run in the scratch root with $ATK_BASE = the proposed commit),
 # ATK_GATE_FILES, optionally ATK_LEAN=1 and ATK_EXPECT (a regex the refusal must print), and a function atk_apply (cwd = scratch root). scripts/attacks/lib.sh: helpers.
 export LC_ALL=C
+export LUNG_GATE_CACHE=off   # the judge runs every gate for real, never a cached pass (scripts/gate-cache.sh; scripts/test_gate_cache.sh pins this)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/git-hermetic.sh"   # hermetic git (scratch repository): no ambient config, explicit identity and branch

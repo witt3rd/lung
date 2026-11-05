@@ -655,13 +655,48 @@ def selfTests (env : Environment) (m : Measure) : IO UInt32 := do
   if bad == 0 then IO.println s!"closure gate: {expect.length} negative self-tests ok (one process)"
   return if bad == 0 then 0 else 1
 
-def main (args : List String) : IO UInt32 := do
+/-- The gate cache (scripts/gate-cache.sh, decision 0014): `gate-cache.sh lookup|store NAME`. Only the two default invocations of Tier 1 (`--selftest`, `--emit`, no other argument,
+so no custom baseline or debt file) are cached; a failed run is never stored; an unreachable cache is a miss. -/
+def gateCache (cmd name : String) (input : Option String := none) : IO (Option String) := do
+  try
+    let c ← IO.Process.spawn { cmd := "scripts/gate-cache.sh", args := #[cmd, name], stdin := .piped, stdout := .piped, stderr := .inherit }
+    let (stdin, c) ← c.takeStdin
+    stdin.putStr (input.getD "")
+    stdin.flush
+    let out ← c.stdout.readToEnd
+    return if (← c.wait) == 0 then some out else none
+  catch _ => return none
+
+def run (args : List String) (cached : Bool) : IO UInt32 := do
   initSearchPath (← findSysroot)
   -- `--module M` selects the binary's root module (default Lung.Main); `--baseline F` its ratchet file; `--selftest` also runs the negative self-tests
   let arg := argOf args
   let env ← importModules #[{ module := `LungSpec }, { module := `Lung }, { module := (arg "--module" "Lung.CoreMain").toName }] {}
-  let m ← measureClosure env args
+  let m ← measureClosure env (if cached then args ++ ["--emit"] else args)   -- a cached run also emits: one measurement serves `--selftest` and the trust ledger's `--emit`
   if args.contains "--write-debt" then return ← writeDebt m args
   let r ← report m args (arg "--baseline" "scripts/closure-baseline.txt")
   if r != 0 || !args.contains "--selftest" then return r
   selfTests env m
+
+def main (args : List String) : IO UInt32 := do
+  let name := if args == ["--selftest"] then "closure" else if args == ["--emit"] then "closure-emit" else ""
+  if name == "" then return ← run args false
+  if let some out ← gateCache "lookup" name then IO.print out; return 0
+  if args == ["--emit"] then   -- prints the `emit` lines only (the one reader, scripts/trust-ledger-check.sh, reads nothing else)
+    let (out, r) ← IO.FS.withIsolatedStreams (run args false)
+    let ls := out.splitOn "\n"
+    let emit := String.intercalate "\n" (ls.filter (·.startsWith "emit ")) ++ "\n"
+    if r != 0 then IO.eprint out; return r
+    IO.print emit
+    discard <| gateCache "store" "closure-emit" (some emit)
+    return 0
+  -- `--selftest`: its emit lines are the `--emit` answer (one measurement); the rest is the gate's own output
+  let (out, r) ← IO.FS.withIsolatedStreams (run args true)
+  let ls := out.splitOn "\n"
+  let emit := String.intercalate "\n" (ls.filter (·.startsWith "emit "))
+  let rest := String.intercalate "\n" (ls.filter (!·.startsWith "emit "))
+  if r != 0 then IO.eprint rest; return r
+  IO.print rest
+  discard <| gateCache "store" "closure" (some rest)
+  discard <| gateCache "store" "closure-emit" (some (emit ++ "\n"))
+  return 0
