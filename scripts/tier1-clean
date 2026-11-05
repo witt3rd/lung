@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Tier 1 in a clean environment: the one way a member of the fleet (a validator, the lander run by a steward) runs scripts/tier1.sh.
+#   scripts/tier1-clean [args of tier1.sh]      run from the repo root (or the checkout to judge); exits with Tier 1's own code
+# A member inherits the run's LUNG_* knobs (LUNG_DEPTH, LUNG_ROLE, LUNG_CALLS_PER_HOUR, the models, the home) and Doppler's OPENROUTER_API_KEY. Tier 1 must see none of them: with LUNG_DEPTH set
+# test_seed_queue.sh fails ("a chief cannot run below the top of the fleet"), which made every validator on chef answer VERDICT: FAIL for a change that was fine (2026-11-04, #89), and a test that
+# does not set its own LUNG_HOME would write the run's machine-wide call-breaker log. So: unset LUNG_*, MOCK_*, GIT_CONFIG_* and OPENROUTER_API_KEY, give Tier 1 its own scratch LUNG_HOME (removed after).
+# Kept: LUNG_SELECT and LUNG_SELECT_BASE, which are Tier 1's own switches (delta selection, set by scripts/land-direct).
+# TIER1_CLEAN_CMD (words) replaces the command, for the self-test (scripts/test_tier1_clean.sh).
+export LC_ALL=C
+set -uo pipefail
+for v in $(compgen -e); do case $v in LUNG_SELECT|LUNG_SELECT_BASE) ;; LUNG_*|MOCK_*|GIT_CONFIG_*|OPENROUTER_API_KEY) unset "$v";; esac; done
+home=$(mktemp -d "${TMPDIR:-/tmp}/tier1-clean.XXXXXX") || { echo "tier1-clean: no scratch directory" >&2; exit 1; }
+read -ra cmd <<< "${TIER1_CLEAN_CMD:-mise exec -- scripts/tier1.sh}"
+LUNG_HOME=$home "${cmd[@]}" "$@"; rc=$?
+rm -rf "$home"
+exit "$rc"

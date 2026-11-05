@@ -25,7 +25,8 @@ export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned:
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
 gdi=${GATE_DIFF_CMD:-$(cd "$(dirname "$0")" && pwd)/gate-diff-improving.sh}; relabel=${RELABEL_CMD:-mise exec -- $(cd "$(dirname "$0")" && pwd)/relabel-attacks.sh}
-tier1=${TIER1_CMD:-mise exec -- scripts/tier1.sh}; build=${BUILD_CMD:-mise exec -- lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
+# Tier 1 runs through scripts/tier1-clean: without the caller's LUNG_* environment (a steward's landing member carries LUNG_DEPTH, under which test_seed_queue fails)
+tier1=${TIER1_CMD:-$(cd "$(dirname "$0")" && pwd)/tier1-clean}; build=${BUILD_CMD:-mise exec -- lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
 here=$(cd "$(dirname "$0")" && pwd)
 dry=0; checkonly=0; group=0; args=(); for a in "$@"; do case $a in --dry-run) dry=1;; --check) checkonly=1;; --group) group=1;; -*) echo "usage: land-direct [--dry-run] [--check] [--group] [<rev>]" >&2; exit 2;; *) args+=("$a");; esac; done
 [ ${#args[@]} -le 1 ] || { echo "usage: land-direct [--dry-run] [--check] [--group] [<rev>]" >&2; exit 2; }

@@ -23,7 +23,7 @@ missing either part is refused by the chief, never guessed, so it does not wake 
    nothing, and exits 3. A run killed by its timeout leaves no `ended` beat, so it counts as dead: look at why, then retire it. An idle queue still refuses
    (a dead supervisor is the alarm, not the ledger). `status` holds one line, rewritten every tick: `<UTC> ok: idle`, `<UTC> ok: ran, agent ok|exit N`, or
    `<UTC> refused: chief ID dead since T`; the dead-man timer (fleet-ops, outside the fleet) alerts the owner when it says `refused` or is older than two ticks.
-3. **Pre-check, no model, no `lung-agent`.** Work exists if any of: open well-formed asks not in the chief's record (`queue.journal`, last record per ask wins);
+3. **Pre-check, no model, no `lung-agent`.** Work exists if any of: open well-formed asks not in the chief's record (`queue.journal`, last record per ask wins) **and room under `LUNG_MAX_ITEMS`** (the record's cap counts every item ever taken, held and retired ones too, so an ask over it cannot be taken and does not wake a run; the line says `N asks over the item cap`);
    items in flight (`assigned`, `active`, `stalled`: the chief's own definition of unsettled); a held item whose key has a file in `resolutions/` (the principal
    answered with `lung-agent resolve`). None => print `idle`, exit 0: **an idle tick costs zero tokens**. A ledger or record that cannot be read exits non-zero
    without a run. The pre-check reads the record without verifying its chain; the chief verifies it when it opens it.
@@ -38,6 +38,12 @@ missing either part is refused by the chief, never guessed, so it does not wake 
    `<UTC> run issue=1,2 agent=ok|timeout|exitN verdict=PASS,- pr=<url>,- merged=yes,no calls=N`. Per-issue columns are comma lists in issue order (`-` when
    absent); the issues are those whose record this run wrote; `verdict` is the item's validator verdict; `pr` is the pull-request URL found in the item's record;
    `merged` is yes when the ask was retired (the chief retires only landed work); `calls` is the model calls the machine-wide breaker logged since the run started.
+
+**Landing (decision 0012, no pull requests).** A steward lands a validated task with `land_task`, which runs `scripts/land-direct` in the task's worktree (rebase, Tier 1, fast-forward push to main) and reads exit 0 as
+"merged to main"; it still needs the principal's grant (`lung-agent grant`, scoped to a project and an ask), without which the task stays `done` and the chief holds the ask for the principal. The chief then asks for `verify_ask` with no `ref`
+(the work is on main) and `close_ask` finds it landed on main. `deliver_task` (a PR) is not used. A steward that stops with a failed quota or auth report is not offered a restart (`ChiefSettle.limitStop`). Tier 1 inside the
+validator gate and the lander runs through `scripts/tier1-clean` (no `LUNG_*`, `MOCK_*` or `OPENROUTER_API_KEY` of the run). Calls: one crew coder uses about 30 model calls, a steward and a validator more, and the breaker is machine-wide,
+so `LUNG_CALLS_PER_HOUR=120` is tight for two items at once; set it deliberately in the unit (the cap is the cost guard).
 
 **Defaults.** Timer: every 15 minutes (a fleet-ops user unit, spec below, off until the live leg passes). `LUNG_MAX_ITEMS=2` per run.
 
@@ -74,7 +80,7 @@ Doppler (the chef-dev token) reads `dev_work`, and lung is witt3rd's work. No GP
 2. Build with the pinned toolchain: `cd ~/src/witt3rd/lung && mise exec -- lake build lung-agent` (mise installs Lean from `mise.toml`; `lake`/`lean` are not on `PATH`, so always go through `mise exec --`).
 3. Pin the binary: `mkdir -p ~/.lung/bin && cp ~/src/witt3rd/lung/.lake/build/bin/lung-agent ~/.lung/bin/lung-agent`. The unit runs **only** the pinned copy (`LUNG_AGENT`);
    **never rebuild or overwrite it under a running chief** (a rebuild under a running chief once killed a run): pin a new build only between ticks, with the queue off.
-   Also write `~/.lung/bin/tier1-clean` as described under the timer.
+   `scripts/tier1-clean` (in the repo) is what the validator gate and the lander run Tier 1 through; no owner-made wrapper is needed.
 4. Make the directories: `mkdir -p ~/.lung/chief/lung/journals` (`LUNG_HOME=~/.lung`, `LUNG_CHIEF_DIR=~/.lung/chief/lung`, `LUNG_TASK_JOURNALS=~/.lung/chief/lung/journals`) and the ledger directory.
 5. Give the model login: one `lung-agent auth import-pi`, which puts the Copilot login in `$LUNG_HOME/oauth` (see the timer notes).
 6. `GH_TOKEN=$(gh auth token -u witt3rd) gh repo view witt3rd/lung` succeeds as the user the unit runs as (and `gh auth status` still shows `dothompson_jforg` active: do not switch it).

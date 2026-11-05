@@ -6,7 +6,7 @@
 #   2. tier1.sh in a clean detached checkout of the sha, under a timeout; any non-zero exit, a timeout or a missing script => FAIL
 #   3. the LLM judge (scripts/validate_repo "<done-when>" <sha>): its last VERDICT line must be exactly `VERDICT: PASS`
 # scripts/validate and scripts/validate_repo run this first (they pass LUNG_GATE_INNER=1 to the judge, so it does not run itself again).
-# Seams (tests, other hosts): LUNG_GATE_BASE (default origin/main), LUNG_GATE_TIER1 (command run in the checkout; default `mise exec -- scripts/tier1.sh`),
+# Seams (tests, other hosts): LUNG_GATE_BASE (default origin/main), LUNG_GATE_TIER1 (command run in the checkout; default `scripts/tier1-clean`: Tier 1 without the run's LUNG_* environment),
 # LUNG_GATE_TIER1_TIMEOUT (seconds, default 1800), LUNG_GATE_JUDGE (command words, then "<done-when>" <sha> are appended; default scripts/validate_repo).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -21,7 +21,7 @@ T=$(mktemp -d) || fail "no scratch directory"; trap 'rm -rf "$T"' EXIT
 git clone -q "$repo" "$T/co" 2>/dev/null && git -C "$T/co" checkout -q --detach "$sha" 2>/dev/null || fail "no clean checkout of ${sha:0:12}"   # git-hermetic-ok: the gate clones the REAL repository (no scratch repo, no commit); Tier 1 inside it is hermetic itself. NOT --shared: its alternates link to <repo>/.git/objects is invisible under the private /tmp of a nested Tier 1 when the repo lives in /tmp (Tier 2 e2e: "unable to normalize alternate object path"); a local clone hardlinks.
 git -C "$T/co" config core.hooksPath scripts/githooks      # a fresh clone has no hooks path, and Tier 1's own githook check (test_githook.sh) needs it
 [ -d "$repo/.lake" ] && cp -a --reflink=auto "$repo/.lake" "$T/co/.lake" 2>/dev/null   # a warm build cache; tier1 rebuilds what the sha changed
-( cd "$T/co" && timeout "${LUNG_GATE_TIER1_TIMEOUT:-1800}" bash -c "${LUNG_GATE_TIER1:-mise exec -- scripts/tier1.sh}" ) >"$T/tier1.log" 2>&1; rc=$?
+( cd "$T/co" && timeout "${LUNG_GATE_TIER1_TIMEOUT:-1800}" bash -c "${LUNG_GATE_TIER1:-$here/tier1-clean}" ) >"$T/tier1.log" 2>&1; rc=$?
 [ "$rc" = 0 ] || { tail -n 5 "$T/tier1.log"; why="failed (exit $rc)"; [ "$rc" = 124 ] && why="timed out"; fail "tier1 $why on ${sha:0:12}"; }
 echo "tier1: ok on $sha"
 # shellcheck disable=SC2086
