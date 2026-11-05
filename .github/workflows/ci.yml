@@ -56,6 +56,8 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           fi
           bwrap --ro-bind / / true || { echo "preflight: bwrap cannot create a jail on this runner" >&2; exit 1; }
+      - name: TEST_JOBS from the runner quota (cpus/2 and GB/2 of the slice), not nproc (the host's 20 ran every test 7-14x slower; see scripts/ci-test-jobs.sh)
+        run: echo "TEST_JOBS=$(scripts/ci-test-jobs.sh)" | tee -a "$GITHUB_ENV"
       - run: mise exec -- scripts/tier1.sh
       - name: diagnostic (build products the footprint gate relinks from; cache restore is off on the fleet runner)
         if: ${{ always() }}
@@ -101,6 +103,8 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           fi
           bwrap --ro-bind / / true || { echo "preflight: bwrap cannot create a jail on this runner" >&2; exit 1; }
+      - name: TEST_JOBS from the runner quota (cpus/2 and GB/2 of the slice), not nproc (the host's 20 ran every test 7-14x slower; see scripts/ci-test-jobs.sh)
+        run: echo "TEST_JOBS=$(scripts/ci-test-jobs.sh)" | tee -a "$GITHUB_ENV"
       - run: mise exec -- scripts/tier2.sh
   watchdog:
     # Only when Tier 2 FAILED on a push to main (scripts/tier2-watchdog.sh): re-run the failing step on main's tip; if it passes there a later commit fixed it (no revert, the issue is
