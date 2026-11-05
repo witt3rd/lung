@@ -30,6 +30,7 @@ import LungSpec.CopilotLogin
 import LungSpec.Delegation
 import LungSpec.Delivery
 import LungSpec.DeviceFlow
+import LungSpec.Door
 import LungSpec.EditSteer
 import LungSpec.Excerpt
 import LungSpec.Feasibility
