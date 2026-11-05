@@ -1,0 +1,237 @@
+import Lean.Data.Json
+import LungSpec.Policy
+import LungSpec.Records
+/-! # The limits of a run, and where each comes from, as functions (glue F1a: `Lung.Limits`'s deciding code)
+
+`Lung.resolveLimits` read eight environment variables, chose where the context window comes from, and `discoverWindow` asked the provider for its model list, found the
+model in it and picked a number out of what the provider said (the window, or the smaller of the window and the prompt cap for a Copilot model). `Limits.ofJson` read the
+limits back from a journal's header. Here each is a function; the handler reads the variables `vars` names, performs the one request `askProvider` asks for, and hands the
+text it got back to `discover`.
+
+* **Lung does not limit what a model may produce or read** (`fromEnv_maxTokens`): `max_tokens` is the environment's or nothing, never invented; the defaults are written once.
+* **The window is the environment's, then the provider's, then the fallback** (`fromEnv_window_env`, `fromEnv_window_provider`, `fromEnv_window_fallback`), and the provider is
+  asked exactly when the environment did not name one (`askProvider_iff`): a named window never costs a request.
+* **What the provider says** (`discover_plain`, `discover_copilot`, `promptWindow_le_ctx`, `promptWindow_le_prompt`, `promptWindow_ctx`, `promptWindow_prompt`): for a plain provider the first
+  entry of the list that names the model *and* says its `context_length`; for Copilot the first entry that names the model, and the smaller of its context window and its prompt cap when it
+  gives both. An answer that is not JSON, or has no such model, is no window (`discover_unparsed`), never a made-up one.
+* **What a run writes, a replay reads back** (`ofJson_toJson`): the header's limits round-trip, so a recovery uses the limits the run had.
+
+What is **not** proved: that the handler reads the variables `vars` names and sends the request `windowAsk` is; that the provider answers what it answered; that a request that
+fails is no window (the handler's `try`). `impl/Lung/LimitsCheck.lean` pins every function against the code `Limits.lean` held. -/
+namespace LungSpec.RunLimits
+open Lean LungSpec LungSpec.Records
+
+/-! ### The limits -/
+
+structure Limits where
+  /-- Output cap sent to the provider. `none` (the default) sends no `max_tokens`: the model decides. -/
+  maxTokens   : Option Nat := none
+  /-- The model's context window, in tokens. -/
+  window      : Nat := 128000
+  /-- Where `window` came from (`LUNG_WINDOW`, the provider's model list, or the fallback). -/
+  windowFrom  : String := "fallback"
+  /-- Cost units an agent may spend (cost-weighted tokens). Bounds a run; generous by default. -/
+  budget      : Nat := 5000000
+  /-- HTTP deadline per model call: a hung connection, not a long answer. -/
+  httpMs      : Nat := 1800000
+  /-- Python strike wall clock. -/
+  pyMs        : Nat := 600000
+  /-- Model calls per hour on this machine, all processes (a safety breaker, `Breaker.lean`). -/
+  callsPerHour : Nat := 300
+  /-- Follow-ups (input from anyone but the commissioner) an agent holds at once, in a fixed ring (decision 0009). Its own bound, separate from every other
+  queue: a full ring refuses the next follow-up with the typed `queueFull`, journaled, and never blocks a steer. Memory is at most this times the admission cap. -/
+  followCap   : Nat := 16
+  deriving Repr, DecidableEq
+
+/-- The largest single input the agent admits, in tokens: a quarter of the window. Bigger inputs are excerpted (head and tail kept, the whole stored and readable), never refused. -/
+def Limits.admitCap (l : Limits) : Nat := Policy.admitCapOf l.window
+
+/-- The same, in UTF-8 bytes (the unit sizes are estimated in), for text steered into the context, with room for the excerpt note. Derived from `admitCap`. -/
+def Limits.excerptBytes (l : Limits) : Nat := Policy.excerptBytesOf l.window
+
+/-- Reserve kept for the final call. -/
+def Limits.reserve (l : Limits) : Nat := Policy.reserveOf l.budget
+
+/-- What the journal's header records of a run's limits. -/
+def Limits.fields (l : Limits) : List (String × Json) :=
+  [("window", (l.window : Json)), ("window_from", Json.str l.windowFrom), ("budget", (l.budget : Json)), ("http_ms", (l.httpMs : Json)),
+   ("py_ms", (l.pyMs : Json)), ("calls_per_hour", (l.callsPerHour : Json)), ("follow_cap", (l.followCap : Json)),
+   ("max_tokens", match l.maxTokens with | some n => (n : Json) | none => Json.null)]
+
+def Limits.keys : List String :=
+  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "max_tokens"]
+
+def Limits.toJson (l : Limits) : Json := Json.mkObj l.fields
+
+/-- The limits a header records: the five numbers are required; the source reads as `journal` and the follow-up bound as 16 where an older header has none. -/
+def Limits.ofJson (j : Json) : Option Limits := do
+  let n (k : String) : Option Nat := jreq j k
+  pure { window := ← n "window", windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
+         budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour", followCap := (n "follow_cap").getD 16,
+         maxTokens := n "max_tokens" }
+
+theorem Limits.get {l : Limits} {k : String} {v : Json} (hm : (k, v) ∈ l.fields) : l.toJson.getObjVal? k = .ok v :=
+  mkObj_get l.fields Limits.keys (by simp [Limits.fields, Limits.keys]) (by decide) hm
+
+/-- **What a run writes, a replay reads back.** -/
+theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
+  have h0 : l.toJson.getObjVal? "window" = .ok (l.window : Json) := Limits.get (by simp [Limits.fields])
+  have h1 : l.toJson.getObjVal? "window_from" = .ok (Json.str l.windowFrom) := Limits.get (by simp [Limits.fields])
+  have h2 : l.toJson.getObjVal? "budget" = .ok (l.budget : Json) := Limits.get (by simp [Limits.fields])
+  have h3 : l.toJson.getObjVal? "http_ms" = .ok (l.httpMs : Json) := Limits.get (by simp [Limits.fields])
+  have h4 : l.toJson.getObjVal? "py_ms" = .ok (l.pyMs : Json) := Limits.get (by simp [Limits.fields])
+  have h5 : l.toJson.getObjVal? "calls_per_hour" = .ok (l.callsPerHour : Json) := Limits.get (by simp [Limits.fields])
+  have h6 : l.toJson.getObjVal? "follow_cap" = .ok (l.followCap : Json) := Limits.get (by simp [Limits.fields])
+  have h7 : jreq l.toJson "max_tokens" = l.maxTokens := by
+    cases hm : l.maxTokens with
+    | none =>
+      have : l.toJson.getObjVal? "max_tokens" = .ok Json.null := Limits.get (by simp [Limits.fields, hm])
+      simp only [jreq, this]; rfl
+    | some n =>
+      have : l.toJson.getObjVal? "max_tokens" = .ok (n : Json) := Limits.get (by simp [Limits.fields, hm])
+      exact jreq_of this
+  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, h7, h1]
+  simp [Except.toOption, Json.getStr?, pure, Except.pure]
+
+/-! ### Where the window comes from -/
+
+/-- What the handler read: the environment as a list of the variables `vars` names and what each held. -/
+abbrev Env := List (String × Option String)
+
+/-- The variables `resolveLimits` reads, in the order it read them. -/
+def vars : List String :=
+  ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP"]
+
+/-- A variable as a natural: unset, or not a decimal, is none. -/
+def Env.nat (e : Env) (k : String) : Option Nat := ((e.lookup k).bind id).bind String.toNat?
+
+/-- The window the environment names: `LUNG_WINDOW`, or the old name `LUNG_LIMIT`. -/
+def windowEnv (e : Env) : Option Nat := e.nat "LUNG_WINDOW" <|> e.nat "LUNG_LIMIT"
+
+/-- The one request that asks a provider for its model list: the path under its base, and the deadline (a hung connection, not a long answer). -/
+structure WindowAsk where
+  path      : String := "/models"
+  timeoutMs : Nat := 20000
+
+/-- The provider is asked exactly when the environment names no window. -/
+def askProvider (e : Env) : Option WindowAsk :=
+  match windowEnv e with
+  | some _ => none
+  | none => some {}
+
+theorem askProvider_iff (e : Env) : (askProvider e).isSome = (windowEnv e).isNone := by
+  unfold askProvider; cases windowEnv e <;> rfl
+
+/-- The words of where a window came from. -/
+def fromWords : Policy.WindowFrom → String
+  | .env => "LUNG_WINDOW"
+  | .provider => "the provider's model list"
+  | .fallback => "fallback: the provider did not say"
+
+/-- The limits of a run: the environment's overrides first, then what the provider said (`provider`, none when it was not asked or did not say), then the fallback. -/
+def fromEnv (e : Env) (provider : Option Nat) : Limits :=
+  let d : Limits := {}
+  let (window, from_) := Policy.windowChoice (windowEnv e) provider d.window
+  { maxTokens := e.nat "LUNG_MAX_TOKENS", window, windowFrom := fromWords from_,
+    budget := (e.nat "LUNG_BUDGET").getD d.budget, httpMs := (e.nat "LUNG_TIMEOUT_MS").getD d.httpMs,
+    pyMs := (e.nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (e.nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
+    followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap }
+
+/-- **No cap is invented**: the output cap is the environment's, or none. -/
+theorem fromEnv_maxTokens (e : Env) (p : Option Nat) : (fromEnv e p).maxTokens = e.nat "LUNG_MAX_TOKENS" := rfl
+
+/-- The environment's window wins, and names itself. -/
+theorem fromEnv_window_env (e : Env) (p : Option Nat) (w : Nat) (h : windowEnv e = some w) :
+    (fromEnv e p).window = w ∧ (fromEnv e p).windowFrom = "LUNG_WINDOW" := by
+  simp [fromEnv, h, Policy.windowChoice, fromWords]
+
+/-- With none named, the provider's. -/
+theorem fromEnv_window_provider (e : Env) (w : Nat) (h : windowEnv e = none) :
+    (fromEnv e (some w)).window = w ∧ (fromEnv e (some w)).windowFrom = "the provider's model list" := by
+  simp [fromEnv, h, Policy.windowChoice, fromWords]
+
+/-- With neither, the fallback, and it says so. -/
+theorem fromEnv_window_fallback (e : Env) (h : windowEnv e = none) :
+    (fromEnv e none).window = 128000 ∧ (fromEnv e none).windowFrom = "fallback: the provider did not say" := by
+  simp [fromEnv, h, Policy.windowChoice, fromWords]
+
+/-- With nothing set, the limits are the defaults, from the fallback. -/
+theorem fromEnv_nil : fromEnv [] none = { windowFrom := "fallback: the provider did not say" } := rfl
+
+/-! ### What the provider says -/
+
+/-- The models of a provider's answer: its `data` list; none when the text is not JSON. -/
+def models (body : String) : Option (Array Json) :=
+  (Json.parse body).toOption.map fun j => ((j.getObjVal? "data").toOption.bind (·.getArr?.toOption)).getD #[]
+
+def idIs (model : String) (m : Json) : Bool := ((m.getObjVal? "id").toOption.bind (·.getStr?.toOption)) == some model
+
+def natAt (j : Json) (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
+
+/-- A plain provider: the first model that names the model and says its `context_length`. -/
+def plainWindow (model : String) (data : Array Json) : Option Nat :=
+  data.findSome? fun m => if idIs model m then natAt m "context_length" else none
+
+/-- What a prompt may hold can be smaller than the context window (the window also holds the output): the smaller of the two the provider gives. -/
+def promptWindow : Option Nat → Option Nat → Option Nat
+  | some c, some p => some (min c p)
+  | some c, none => some c
+  | none, some p => some p
+  | none, none => none
+
+theorem promptWindow_le_ctx (c p : Nat) : ∀ w, promptWindow (some c) (some p) = some w → w ≤ c := by
+  intro w h; simp [promptWindow] at h; omega
+
+theorem promptWindow_le_prompt (c p : Nat) : ∀ w, promptWindow (some c) (some p) = some w → w ≤ p := by
+  intro w h; simp [promptWindow] at h; omega
+
+theorem promptWindow_ctx (c : Nat) : promptWindow (some c) none = some c := rfl
+
+theorem promptWindow_prompt (p : Nat) : promptWindow none (some p) = some p := rfl
+
+/-- The limits a Copilot model lists, as `capabilities.limits`. -/
+def copilotLimits (m : Json) : Option Json := (m.getObjVal? "capabilities").toOption.bind (·.getObjVal? "limits" |>.toOption)
+
+/-- What the handler learns of a provider: the window, and the line the debug switch prints. -/
+structure Found where
+  window : Option Nat := none
+  debug  : Option String := none
+
+/-- A Copilot provider: the first model that names the model, its window the smaller of the context window and the prompt cap it gives. -/
+def copilotFound (model : String) (data : Array Json) : Found :=
+  match data.find? (idIs model) with
+  | none => {}
+  | some m =>
+    let lim := copilotLimits m
+    { window := promptWindow (lim.bind (natAt · "max_context_window_tokens")) (lim.bind (natAt · "max_prompt_tokens")),
+      debug := some s!"[limits] {model}: {(lim.map (·.compress)).getD "no limits"}" }
+
+/-- What a provider's model list says of `model`, for a Copilot profile or a plain provider. -/
+def discover (copilot : Bool) (model body : String) : Found :=
+  match models body with
+  | none => {}
+  | some data => if copilot then copilotFound model data else { window := plainWindow model data }
+
+theorem discover_unparsed (copilot : Bool) (model body : String) (h : models body = none) : discover copilot model body = {} := by
+  simp [discover, h]
+
+theorem discover_plain (model body : String) (data : Array Json) (h : models body = some data) :
+    (discover false model body).window = plainWindow model data ∧ (discover false model body).debug = none := by
+  simp [discover, h]
+
+theorem discover_copilot (model body : String) (data : Array Json) (h : models body = some data) :
+    discover true model body = copilotFound model data := by
+  simp [discover, h]
+
+/-- A plain window is a model's own: the entry that says it names the model. -/
+theorem plainWindow_mem (model : String) (data : Array Json) (n : Nat) (h : plainWindow model data = some n) :
+    ∃ m ∈ data, idIs model m = true ∧ natAt m "context_length" = some n := by
+  unfold plainWindow at h
+  rw [Array.findSome?_eq_some_iff] at h
+  obtain ⟨_, m, _, hm, hn, _⟩ := h
+  refine ⟨m, ?_, ?_⟩
+  · have : m ∈ data := by rw [hm]; simp
+    exact this
+  · by_cases hi : idIs model m = true <;> simp_all
+
+end LungSpec.RunLimits

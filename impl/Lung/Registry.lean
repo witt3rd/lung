@@ -23,6 +23,7 @@ import Lung.JournalOpenCheck
 import Lung.LandedCheck
 import Lung.LanderCheck
 import Lung.Ledger
+import Lung.LimitsCheck
 import Lung.Llm
 import Lung.MailboxCheck
 import Lung.Members
@@ -72,6 +73,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.LandedCheck", Lung.LandedCheck.selfTest),
   ("Lung.LanderCheck", Lung.LanderCheck.selfTest),
   ("Lung.Ledger", Lung.Ledger.selfTest),
+  ("Lung.LimitsCheck", Lung.LimitsCheck.selfTest),
   ("Lung.Llm", Lung.Llm.selfTest),
   ("Lung.MailboxCheck", Lung.MailboxCheck.selfTest),
   ("Lung.Members", Lung.Members.selfTest),
