@@ -37,50 +37,43 @@ def openQueue (dir : System.FilePath) : IO ((String → String → IO Unit) × A
 
 def ofKind (all : Array (String × String)) (kind : String) : Array String := all.filterMap fun (k, j) => if k == kind then some j else none
 
+/-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
+and this performs the one role that is set: it opens the ledger, the queue, the port, the sandbox. -/
 def setupFor (lim : Lung.Limits) : IO Setup := do
-  let home := (← IO.getEnv "HOME").getD "."
-  let mode := LungSpec.RoleGuard.Mode.ofEnv (← IO.getEnv "LUNG_ROLE")
-  let repo : System.FilePath := (← IO.getEnv "LUNG_REPO").getD (← IO.currentDir).toString
-  let project ← natEnv "LUNG_PROJECT" 1
-  let depth ← natEnv "LUNG_DEPTH" 0
-  -- who may run at which depth is decided by the spec (`LungSpec.RoleGuard.refusal`, `admit_iff_depth_rule`); this only reads and performs
-  if let some why := LungSpec.RoleGuard.refusal mode depth then throw (IO.userError why)
-  match mode with
-  | .chief =>
-    let some ledger ← Lung.Ledger.Backend.ofEnv | throw (IO.userError "chief mode needs LUNG_LEDGER=file:DIR or gh:OWNER/REPO#CHARTER")
-    let cdir : System.FilePath := (← IO.getEnv "LUNG_CHIEF_DIR").getD (home ++ s!"/.lung/chief/{project}")
+  let env ← LungSpec.RoleSetup.vars.mapM fun k => do pure (k, ← IO.getEnv k)
+  let p := LungSpec.RoleSetup.plan env (← IO.currentDir).toString
+  if let some why := p.refusal then throw (IO.userError why)
+  if let some c := p.chief then
+    let some ledger ← Lung.Ledger.Backend.ofEnv | throw (IO.userError LungSpec.RoleSetup.chiefNeedsLedger)
+    let cdir : System.FilePath := c.dir
     let (rec, all) ← openQueue cdir
     let away0 := LungSpec.awayOf ((ofKind all "away").toList.map (· == "on"))
-    let ch ← Lung.Chief.Chief.open cdir repo project (← natEnv "LUNG_MAX_ITEMS" 8) ledger (rec "item") (ofKind all "item") (rec "away") away0
-    pure { ports := Lung.Ports.chiefPorts ch, sysText := Lung.Llm.chiefPreamble, members := some (Lung.Ports.chiefMembers ch),
-           pump := do pure (← ch.poll).toList, spill := cdir / "spill", roleInbox := true }
-  | .steward =>
-    let fdir : System.FilePath := (← IO.getEnv "LUNG_FLEET_DIR").getD (home ++ s!"/.lung/fleet/{project}")
+    let ch ← Lung.Chief.Chief.open cdir c.repo c.project c.maxItems ledger (rec "item") (ofKind all "item") (rec "away") away0
+    return { ports := Lung.Ports.chiefPorts ch, sysText := Lung.Llm.chiefPreamble, members := some (Lung.Ports.chiefMembers ch),
+             pump := do pure (← ch.poll).toList, spill := cdir / "spill", roleInbox := true }
+  if let some s := p.steward then
+    let fdir : System.FilePath := s.dir
     let (rec, all) ← openQueue fdir
-    let fl ← Lung.Fleet.Fleet.open fdir repo project (← natEnv "LUNG_REQUEST" 0) depth (← natEnv "LUNG_MAX_TASKS" 8) (rec "task") (ofKind all "task")
-    pure { ports := Lung.Ports.fleetPorts fl, sysText := Lung.Llm.stewardPreamble, members := some (Lung.Ports.fleetMembers fl),
-           pump := do pure (← fl.poll).toList, spill := fdir / "spill", roleInbox := true }
-  | .solo =>
-    let work : System.FilePath := (← IO.getEnv "LUNG_WORKDIR").getD (← IO.currentDir).toString
-    let state : System.FilePath := (← IO.getEnv "LUNG_PY_STATE").getD (home ++ "/.lung/py/core")
-    let paths (k : String) : IO (Array System.FilePath) := do
-      pure (((← IO.getEnv k).getD "").splitOn ":" |>.filter (· != "") |>.map System.FilePath.mk |>.toArray)
-    let ro ← paths "LUNG_JAIL_RO"
-    let prot := (← paths "LUNG_JAIL_PROTECT").map (work / ·)
-    let skills := (LungSpec.Instructions.skillsOf (← Lung.Instructions.foundSkills work).toList).1.toArray
-    let seen := (← Lung.Instructions.agentsFiles work).toList.map (·.toString)
-    let cfg : Lung.Py.Config :=
-      { skills := skills.map (fun k => (k.name, k.dir)), agentsSeen := ":".intercalate seen, store := state, workdir := work,
-        workReadOnly := (← IO.getEnv "LUNG_JAIL_WORK_RO").isSome, protect := prot, roExtra := ro,
-        pathExtra := (← IO.getEnv "LUNG_JAIL_PATH").getD "", network := (← IO.getEnv "LUNG_JAIL_NET").isSome, timeoutMs := lim.pyMs }
-    let sb ← Lung.Py.Sandbox.new cfg
-    let spill := state / "spill"
-    let ex (out : String) : IO String := do
-      -- the same excerpt the interpreter applies to every text that enters the context
-      Lung.Store.excerpt lim.excerptBytes spill (← IO.monoNanosNow) out
-    -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
-    let orient ← Lung.Instructions.orientation ((← IO.getEnv "LUNG_WORKDIR")) true
-    pure { ports := #[Lung.Ports.pythonPort sb ex], sysText := Lung.Llm.nativePreamble ++ orient, sandbox := some sb, spill }
+    let fl ← Lung.Fleet.Fleet.open fdir s.repo s.project s.request s.depth s.maxTasks (rec "task") (ofKind all "task")
+    return { ports := Lung.Ports.fleetPorts fl, sysText := Lung.Llm.stewardPreamble, members := some (Lung.Ports.fleetMembers fl),
+             pump := do pure (← fl.poll).toList, spill := fdir / "spill", roleInbox := true }
+  let some s := p.solo | throw (IO.userError "no role")
+  let work : System.FilePath := s.work
+  let state : System.FilePath := s.state
+  let skills := (LungSpec.Instructions.skillsOf (← Lung.Instructions.foundSkills work).toList).1.toArray
+  let seen := (← Lung.Instructions.agentsFiles work).toList.map (·.toString)
+  let cfg : Lung.Py.Config :=
+    { skills := skills.map (fun k => (k.name, k.dir)), agentsSeen := ":".intercalate seen, store := state, workdir := work,
+      workReadOnly := s.workReadOnly, protect := (s.protect.map System.FilePath.mk).toArray, roExtra := (s.readOnlyPaths.map System.FilePath.mk).toArray,
+      pathExtra := s.pathExtra, network := s.network, timeoutMs := lim.pyMs }
+  let sb ← Lung.Py.Sandbox.new cfg
+  let spill := state / "spill"
+  let ex (out : String) : IO String := do
+    -- the same excerpt the interpreter applies to every text that enters the context
+    Lung.Store.excerpt lim.excerptBytes spill (← IO.monoNanosNow) out
+  -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
+  let orient ← Lung.Instructions.orientation s.workNamed true
+  pure { ports := #[Lung.Ports.pythonPort sb ex], sysText := Lung.Llm.nativePreamble ++ orient, sandbox := some sb, spill }
 
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
 def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) : IO (Option Lung.Verifier.Cfg × Nat) := do

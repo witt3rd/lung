@@ -10,32 +10,36 @@ list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `s
 for all of them. Journal, recovery, steering, the finish gate: all in the machine. This file is the command line: the subcommands and the run. -/
 open LungSpec LungSpec.System Lean
 
-/-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. -/
+/-- What a command printed and the exit code it ends with (the spec's words: `LungSpec.CliPlan`). -/
+def emit (o : LungSpec.CliPlan.Output) : IO UInt32 := do
+  o.err.forM IO.eprintln
+  o.out.forM IO.println
+  pure o.exit.toUInt32
+
+/-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. What is settled, and every line said, is the spec's
+(`LungSpec.RecoverPlan.plan`); this reads the journal and performs the plan. -/
 def recover (path : String) : IO UInt32 := do
   let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
   let finish ← Lung.Instances.startBeat jr path
   let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
     | .ok r => pure r
-    | .error err => IO.eprintln s!"[recover] {err}"; return 1
+    | .error err => return ← emit (LungSpec.RecoverPlan.failedSay err)
   let route ← Lung.Models.resolve (← Lung.Models.thisKind)
   let setup ← setupFor lim
   let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
   let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none
   let t : Turn := replayHost p evs
-  IO.eprintln s!"[recover] {evs.length} event(s) replayed from {path}"
+  IO.eprintln (LungSpec.RecoverPlan.replayedSay evs.length path)
   let note ← Lung.Interp.put env "[interrupted: the process died while this call was in flight; it was not run again]"
-  let (h, n) := match note with | .ref h n => (h, n) | .failure _ => (0, 0)
-  match t.settleEvents h n with
-  | [] => finish; IO.eprintln "[recover] nothing in flight"; return 0
-  | settle =>
-    IO.eprintln s!"[recover] {settle.length} in-flight call(s) settled as interrupted; none is run again"
-    let report ← IO.mkRef none
-    let _ ← Lung.Interp.drive p env { turn := t, queue := settle.map (·, none) } report
-    finish
-    printMetrics env
-    match ← report.get with
-    | some r => IO.println s!"report from agent: {r}"; return 0
-    | none => IO.eprintln "[recover] settled; no report"; return 0
+  let (h, n) := LungSpec.RecoverPlan.handleOf note
+  let plan := LungSpec.RecoverPlan.plan t h n
+  plan.said.err.forM IO.eprintln
+  let some settle := plan.drive | finish; pure 0
+  let report ← IO.mkRef none
+  let _ ← Lung.Interp.drive p env { turn := t, queue := settle } report
+  finish
+  printMetrics env
+  emit (LungSpec.RecoverPlan.endSay (← report.get))
 
 /-- The principal's directory of chief state (`LUNG_CHIEF_DIR`, else under `HOME`, per project). -/
 def chiefDir : IO System.FilePath := do
@@ -67,12 +71,6 @@ def runPrompt (prompt : String) : IO UInt32 := do
   match ← report.get with
   | some r => IO.println s!"report from agent: {r}"; return 0
   | none => IO.eprintln "no report"; return 1
-
-/-- What a command printed and the exit code it ends with (the spec's words: `LungSpec.CliPlan`). -/
-def emit (o : LungSpec.CliPlan.Output) : IO UInt32 := do
-  o.err.forM IO.eprintln
-  o.out.forM IO.println
-  pure o.exit.toUInt32
 
 /-- `verify-journal`: check a journal's hash chain and its signature (fails closed); never run on a live run's journal. -/
 def verifyJournal (path : String) : IO UInt32 := do
