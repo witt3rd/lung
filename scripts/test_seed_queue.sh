@@ -35,7 +35,7 @@ chars=$(sed -n 's/^\[core\] list_asks call 0 -> \([0-9]*\) chars$/\1/p' "$T/list
 kill "$srv"; srv=""
 # 3. chief-run's pre-check, no model: a stub agent that only records that it was started
 printf '#!/usr/bin/env bash\n[ "${1:-}" = ls ] || echo started >> "%s/stub.runs"\n' "$T" > "$T/stub"; chmod +x "$T/stub"
-env LUNG_LEDGER="file:$T/ledger" LUNG_CHIEF_DIR="$T/chief" LUNG_AGENT="$T/stub" LUNG_HOME="$T/home" LUNG_JOURNAL="$T/chief.journal" scripts/chief-run > "$T/cr.out" 2>&1 || fail "chief-run failed: $(cat "$T/cr.out")"
+env LUNG_MAX_ITEMS=8 LUNG_LEDGER="file:$T/ledger" LUNG_CHIEF_DIR="$T/chief" LUNG_AGENT="$T/stub" LUNG_HOME="$T/home" LUNG_JOURNAL="$T/chief.journal" scripts/chief-run > "$T/cr.out" 2>&1 || fail "chief-run failed: $(cat "$T/cr.out")"
 grep -q "4 new asks" "$T/cr.out" || fail "chief-run's pre-check does not see 4 open asks: $(cat "$T/cr.out")"
 cp -a "$T/ledger" "$T/before"
 "$seed" "$T/ledger" > "$T/out" 2>&1 || fail "seeding twice failed: $(cat "$T/out")"
