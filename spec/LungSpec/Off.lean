@@ -1,24 +1,27 @@
 import LungSpec.Handoff
 import LungSpec.Turn
+import LungSpec.Instances
 import LungSpec.Provider
 import LungSpec.Supervisor
 /-! # The off switch is read where work starts, not only where a tick starts (the incident on chef: a steward leaked past a running tick)
 
 `queue.off` was read once, at the start of a chief's tick; a tick already running, and the stewards it had started, never read it again. The owner's off switch
-(`LUNG_QUEUE=off`, or the file `$LUNG_HOME/queue.off`) is now read at every **call boundary** (before a model call is sent) and at every **member spawn**.
+(`LUNG_QUEUE=off`, or the file `$LUNG_HOME/queue.off`) is now read at every **call boundary** (before a model call is sent) and at every **member spawn**; `lung-agent stop-all` is
+the owner's stop to every member of a chief directory.
 
 * **Off is one word** (`isOff`): the environment says `off`, or the file exists.
 * **A call is refused when off, and only then** (`callGate_iff`): a typed `llmFailed` of the class `off` (`callGate_failed`); the call is not sent.
 * **A refused call ends the turn and issues nothing further** (`off_ends_agent`, `off_ends_turn`, `off_no_call`): `off` is not retryable, so the agent fails with the kind
   `off` and its one effect is the report to its commissioner. So after the switch is set the model is asked for **at most the call already in flight**: the next boundary
   refuses and the agent stops; a failure of kind `off` is never restarted (`supervise_off_escalates`).
+* **`stop-all` reaches exactly the unretired running members below the directory** (`mem_stopTargets_iff`, `stopTargets_reachable`: each is one a plain `stop` reaches).
 * **No member starts when off** (`spawnAllowed_off`): a verb that would start a process is refused whole, before any of its effects (`spawnRefusal`); when on, the gate changes
   nothing (`spawnAllowed_on`, `spawnAllowed_none`).
 
 Not proved: that the handler reads the file and the environment as `isOff` is given them and asks the gate at every boundary (one `if let` in `callModel`, one `if` in each spawn
 path; the incident test runs the shape end to end), and that the provider request already in flight ends (its own timeout bounds it). -/
 namespace LungSpec.Off
-open LungSpec LungSpec.System
+open LungSpec LungSpec.System LungSpec.Instances
 
 /-! ### The word -/
 
@@ -106,5 +109,77 @@ theorem spawnAllowed_none (off : Bool) : spawnAllowed off 0 = true := by simp [s
 theorem spawnRefusal_names (v : String) : ∃ x y, spawnRefusal v = x ++ v ++ y :=
   ⟨"[refused: the off switch is set (LUNG_QUEUE=off or queue.off): ", " would start a member, so it did nothing; the owner lifts the switch]", by
     simp only [spawnRefusal, String.append_assoc]⟩
+
+/-! ### `stop-all` -/
+
+/-- The directory with no trailing slashes, and a slash: what a path must start with to be below it. -/
+def dirPrefix (dir : String) : String := (dir.dropEndWhile (· == '/')).toString ++ "/"
+
+/-- Is the journal at or below this directory? -/
+def underDir (dir journal : String) : Bool := journal.startsWith (dirPrefix dir)
+
+/-- A journal written below the directory is below it. (That a sibling whose name only begins like the directory's, `/c/lung2` for `/c/lung`, is not below it, is pinned by
+the golden in `Lung.OffCheck`: the strings' prefix test has no kernel-reducible form.) -/
+theorem underDir_below (dir rest : String) : underDir dir (dirPrefix dir ++ rest) = true := by simp [underDir]
+
+/-- **The members `stop-all` stops**: every listed instance whose lock is held (running), that the owner has not retired, and whose journal is under `dir`. -/
+def stopTargets (dir : String) (retired : String → Bool) (rows : Rows) : List Instance :=
+  rows.filterMap fun (i, live) => if live && !retired i.id && underDir dir i.journal then some i else none
+
+theorem mem_stopTargets_iff (dir : String) (retired : String → Bool) (rows : Rows) (i : Instance) :
+    i ∈ stopTargets dir retired rows ↔ (i, true) ∈ rows ∧ retired i.id = false ∧ underDir dir i.journal = true := by
+  unfold stopTargets
+  simp only [List.mem_filterMap, Prod.exists]
+  constructor
+  · rintro ⟨j, l, hm, h⟩
+    by_cases hc : (l && !retired j.id && underDir dir j.journal) = true
+    · simp only [hc, ite_true, Option.some.injEq] at h
+      subst h
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
+      obtain ⟨⟨hl, hr⟩, hu⟩ := hc
+      subst hl
+      exact ⟨hm, hr, hu⟩
+    · simp [hc] at h
+  · rintro ⟨hm, hr, hu⟩
+    exact ⟨i, true, hm, by simp [hr, hu]⟩
+
+/-- A retired member is never stopped, and nor is one that is not running (nothing to stop: `stop` would refuse it). -/
+theorem stopTargets_retired (dir : String) (retired : String → Bool) (rows : Rows) (i : Instance) (h : retired i.id = true) :
+    i ∉ stopTargets dir retired rows := by
+  intro hi
+  have := ((mem_stopTargets_iff dir retired rows i).mp hi).2.1
+  simp [h] at this
+
+theorem nodup_map_inj {α β : Type} (f : α → β) : ∀ (l : List α), (l.map f).Nodup → ∀ x ∈ l, ∀ y ∈ l, f x = f y → x = y
+  | [], _, x, hx, _, _, _ => absurd hx (by simp)
+  | a :: l, hn, x, hx, y, hy, hxy => by
+    rw [List.map_cons, List.nodup_cons] at hn
+    have h1 : ∀ z ∈ l, f a ≠ f z := fun z hz => fun e => hn.1 (e ▸ List.mem_map_of_mem hz)
+    rcases List.mem_cons.mp hx with ex | ex <;> rcases List.mem_cons.mp hy with ey | ey
+    · rw [ex, ey]
+    · subst ex; exact absurd hxy (h1 y ey)
+    · subst ey; exact absurd hxy.symm (h1 x ex)
+    · exact nodup_map_inj f l hn.2 x ex y ey hxy
+
+/-- Every member `stop-all` stops is one a plain `stop` of its id would reach, when ids are distinct (the index's own: `pickId_safe`). -/
+theorem stopTargets_reachable (dir : String) (retired : String → Bool) (rows : Rows) (hn : (rows.map (·.1.id)).Nodup) (i : Instance)
+    (h : i ∈ stopTargets dir retired rows) : stopVerdict rows i.id = .send i.inbox := by
+  have hm := ((mem_stopTargets_iff dir retired rows i).mp h).1
+  rw [stopVerdict_send_iff]
+  refine ⟨i, ?_, rfl⟩
+  have hf : (rows.find? (·.1.id == i.id)).isSome = true := List.find?_isSome.mpr ⟨(i, true), hm, by simp⟩
+  obtain ⟨⟨j, l⟩, hj⟩ := Option.isSome_iff_exists.mp hf
+  have hjm := List.mem_of_find?_eq_some hj
+  have hjp := List.find?_some hj
+  simp only [beq_iff_eq] at hjp
+  have : (j, l) = (i, true) := by
+    exact nodup_map_inj (fun r => r.1.id) rows hn _ hjm _ hm hjp
+  rw [hj, this]
+
+/-- The words `stop-all` prints: how many members it stopped, and which. -/
+def stopAllSay (ids : List String) : String :=
+  s!"stop requested for {ids.length} member(s){if ids.isEmpty then "" else ": " ++ ", ".intercalate ids}"
+
+theorem stopAllSay_empty : stopAllSay [] = "stop requested for 0 member(s)" := rfl
 
 end LungSpec.Off

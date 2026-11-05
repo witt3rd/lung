@@ -77,6 +77,7 @@ inductive Command
   | ls
   | retire (id : String)
   | stop (id why : String)
+  | stopAll (dir : Option String)          -- `stop-all [CHIEF_DIR]`: the owner's stop to every unretired running member below the directory
   | watch (arg : String) (from_ : Nat)
   | auth (v : AuthVerb)
   | resolve (key : Nat) (answer : String)
@@ -88,7 +89,7 @@ inductive Command
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "usage", "ls", "retire", "stop", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "usage", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -116,6 +117,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "ls" => .ls
   | "retire" => .retire (r.getD 0 "")
   | "stop" => match r with | id :: why => .stop id (" ".intercalate why) | [] => .usage .stop
+  | "stop-all" => .stopAll r.head?
   | "watch" => parseWatch r
   | "auth" => parseAuth r
   | "resolve" => match (r.getD 0 "").toNat? with | some k => .resolve k (r.getD 1 "") | none => .usage .resolve
@@ -142,6 +144,7 @@ def Command.render : Command → List String
   | .ls => ["ls"]
   | .retire id => ["retire", id]
   | .stop id why => ["stop", id, why]
+  | .stopAll d => "stop-all" :: d.toList
   | .watch a n => ["watch", a, Nat.repr n]
   | .auth v => ["auth", v.word]
   | .resolve k ans => ["resolve", Nat.repr k, ans]
@@ -209,6 +212,7 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | ls => rfl
   | retire id => rfl
   | stop id why => simp [Command.render, parse, parseVerb, String.intercalate_singleton]
+  | stopAll d => cases d <;> rfl
   | watch a n => simp [Command.render, parse, parseVerb, parseWatch, Nat.toNat?_repr]
   | auth v => cases v <;> rfl
   | resolve k ans => simp [Command.render, parse, parseVerb, Nat.toNat?_repr]

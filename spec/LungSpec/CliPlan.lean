@@ -1,6 +1,7 @@
 import LungSpec.Cli
 import LungSpec.Codec
 import LungSpec.Policy
+import LungSpec.Off
 /-! # What a command of `lung-agent` asks of the handler, and what it says (decision 0007, the plan-record design: `CoreMain.run` becomes one interpreter)
 
 `CoreMain.run` took the parsed `Cli.Command` apart with a `match` of fourteen arms; each arm decided what to print and what to exit with (the
@@ -46,6 +47,7 @@ structure Plan where
   ls         : Option Unit := none
   retire     : Option String := none
   stop       : Option (String × String) := none
+  stopAll    : Option (Option String) := none
   watch      : Option (String × Nat) := none
   login      : Option String := none
   importPi   : Option (String × String) := none
@@ -58,7 +60,7 @@ structure Plan where
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
   p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.ls.isSome.toNat +
-  p.retire.isSome.toNat + p.stop.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
+  p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
   p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat
 
 /-! ### The words -/
@@ -101,6 +103,9 @@ def stopSay (id : String) : Option String → Output
   | some m => { err := [m], exit := 1 }
 
 theorem stopSay_exit (id : String) (r : Option String) : (stopSay id r).exit = if r.isNone then 0 else 1 := by cases r <;> rfl
+
+/-- `stop-all`: the members it asked to stop (`LungSpec.Off.stopAllSay`); exit 0 (a directory with none running is not a failure). -/
+def stopAllSay (ids : List String) : Output := { out := [Off.stopAllSay ids] }
 
 /-- `watch`: a line for each record from `from_` on, its index, a tab and its JSON cut at 200 characters. -/
 def watchSay (from_ : Nat) (entries : List Entry) : Output :=
@@ -149,6 +154,7 @@ def plan (x : Ctx) : Command → Plan
   | .ls => { ls := some () }
   | .retire id => { retire := some id }
   | .stop id why => { stop := some (id, why) }
+  | .stopAll d => { stopAll := some d }
   | .watch a n => { watch := some (a, n) }
   | .auth .login => { login := some x.prof }
   | .auth .importPi => { importPi := some (x.prof, x.piAuth), said := importPiSay x.prof }
@@ -171,6 +177,10 @@ theorem plan_version (x : Ctx) : (plan x .version).asks = 0 ∧ (plan x .version
 theorem plan_usage (x : Ctx) (u : Usage) : (plan x (.usage u)).asks = 0 ∧ (plan x (.usage u)).said = { err := [u.text], exit := 2 } := ⟨rfl, rfl⟩
 
 theorem plan_prompt_iff (x : Ctx) (c : Command) (p : String) : (plan x c).prompt = some p ↔ c = .run p := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- `stop-all` is the command's own effect, and its directory is the one parsed (none: the handler's chief directory). -/
+theorem plan_stopAll_iff (x : Ctx) (c : Command) (d : Option String) : (plan x c).stopAll = some d ↔ c = .stopAll d := by
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
 
 theorem plan_recover_iff (x : Ctx) (c : Command) (p : String) : (plan x c).recover = some p ↔ c = .recover p := by

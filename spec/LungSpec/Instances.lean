@@ -52,6 +52,13 @@ theorem instance_roundtrip (i : Instance) : Instance.ofJson i.toJson = some i :=
   simp only [Instance.ofJson, e1, e2, e3, e4, e5, Except.toOption, Option.bind, getNat_ofNat, Json.getStr?]
   rfl
 
+/-- **Where an agent's inbox is**: the directory its environment names (`LUNG_INBOX`: a steward's or crew coder's, where its parent steers it), else `<journal>.inbox`. The index
+records this one, because `stop` writes the owner's stop into the recorded inbox: a stop filed anywhere else is "requested" and never read. -/
+def inboxOf (env : Option String) (journal : String) : String := env.getD (journal ++ ".inbox")
+
+theorem inboxOf_env (d journal : String) : inboxOf (some d) journal = d := rfl
+theorem inboxOf_default (journal : String) : inboxOf none journal = journal ++ ".inbox" := rfl
+
 /-! ### The files of the index -/
 
 /-- An entry's file inside the index directory, and the owner's retirement mark beside it. -/
