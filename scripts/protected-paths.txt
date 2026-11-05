@@ -98,3 +98,10 @@ scripts/ran-evidence.sh
 scripts/lib-ran.sh
 scripts/check-zero-warning.sh
 scripts/test_ran_evidence.sh
+# The scoped-run helpers: tier1.sh runs scripts/check-scoped-runners.sh inside the gate and the tests source scripts/lib-reap.sh, so anything in them runs inside the gate (an `exit 0` would bypass it).
+scripts/lib-reap.sh
+scripts/run-scoped.sh
+scripts/check-scoped-runners.sh
+scripts/long-runners.txt
+scripts/test_reap.sh
+scripts/test_run_scoped.sh
