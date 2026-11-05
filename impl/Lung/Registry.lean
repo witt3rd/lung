@@ -26,6 +26,7 @@ import Lung.Ledger
 import Lung.Llm
 import Lung.MailboxCheck
 import Lung.Members
+import Lung.ModelPlanCheck
 import Lung.Native
 import Lung.PlanCheck
 import Lung.Ports
@@ -74,6 +75,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.Llm", Lung.Llm.selfTest),
   ("Lung.MailboxCheck", Lung.MailboxCheck.selfTest),
   ("Lung.Members", Lung.Members.selfTest),
+  ("Lung.ModelPlanCheck", Lung.ModelPlanCheck.selfTest),
   ("Lung.Native", Lung.Native.selfTest),
   ("Lung.PlanCheck", Lung.PlanCheck.selfTest),
   ("Lung.Ports", Lung.Ports.selfTest),
