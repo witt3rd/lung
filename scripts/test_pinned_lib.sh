@@ -6,6 +6,7 @@
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
 fail() { echo "tier1: pinned-lib: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 tool=scripts/pinned-lib.py
@@ -42,4 +43,23 @@ verdicts=$("$tool" verdict); grep -Eq "^$4 (ok|absent) " <<<"$verdicts" || fail 
 # protected: a list that does not cover the lock fails and names it
 grep -v 'scripts/pinned-libs.lock' scripts/protected-paths.txt > "$T/list"; rc=0; "$tool" protected --list "$T/list" >"$T/o" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q 'scripts/pinned-libs.lock' "$T/o" || fail "a protected list without the lock passes"
+# fetch: a cold runner has no checkout. The library is cloned from the manifest's url at the LOCK's rev, then verify judges it; a moved or wrong source fails verify, nothing is trusted
+mkdir -p "$T/src/LibA"; ( cd "$T/src" && git init -q && printf 'def a := 1\n' > LibA/A.lean && printf 'v\n' > lean-toolchain && git add -A && git commit -q -m one )
+r1=$(git -C "$T/src" rev-parse HEAD); h1=$("$tool" hash "$T/src" 'LibA/,lean-toolchain')
+printf 'def a := 2\n' > "$T/src/LibA/A.lean"; git -C "$T/src" commit -qam two
+mf() { printf '{"version":"1.3.0","packagesDir":".lake/packages","packages":[{"type":"git","name":"«libx»","url":"file://%s","rev":"%s"}]}\n' "$T/src" "$1" > "$T/fm.json"; }
+printf 'libx %s %s LibA LibA/,lean-toolchain\n' "$r1" "$h1" > "$T/flock"
+mf "$r1"; rm -rf "$T/fp"; mkdir "$T/fp"
+"$tool" fetch --lock "$T/flock" --manifest "$T/fm.json" --pkgs "$T/fp" >/dev/null 2>&1 || fail "fetch of a missing checkout failed"
+"$tool" verify --lock "$T/flock" --manifest "$T/fm.json" --pkgs "$T/fp" >/dev/null 2>&1 || fail "the fetched checkout (the lock's rev, an older commit than the source's head) does not verify"
+[ "$(git -C "$T/fp/libx" rev-parse HEAD)" = "$r1" ] || fail "fetch checked out something other than the lock's rev"
+printf 'junk\n' > "$T/fp/libx/LibA/Extra.lean"   # an existing checkout is left alone: verify judges it (and fails)
+"$tool" fetch --lock "$T/flock" --manifest "$T/fm.json" --pkgs "$T/fp" >/dev/null 2>&1 || fail "fetch failed on an existing checkout"
+if "$tool" verify --lock "$T/flock" --manifest "$T/fm.json" --pkgs "$T/fp" >/dev/null 2>&1; then fail "an edited existing checkout verifies after fetch"; fi
+mf "$(git -C "$T/src" rev-parse HEAD)"; rm -rf "$T/fp"; mkdir "$T/fp"   # the manifest names another rev than the lock: nothing is fetched, verify fails (stale rev)
+"$tool" fetch --lock "$T/flock" --manifest "$T/fm.json" --pkgs "$T/fp" >/dev/null 2>&1 || true
+[ ! -e "$T/fp/libx" ] || fail "fetch cloned a library whose manifest rev is not the lock's"
+if "$tool" verify --lock "$T/flock" --manifest "$T/fm.json" --pkgs "$T/fp" >/dev/null 2>&1; then fail "a stale manifest rev verifies"; fi
+mf "$r1"; sed -i 's/file:\/\/[^"]*/file:\/\/\/nonexistent/' "$T/fm.json"; rm -rf "$T/fp"; mkdir "$T/fp"   # an unreachable source fails loudly
+if "$tool" fetch --lock "$T/flock" --manifest "$T/fm.json" --pkgs "$T/fp" >/dev/null 2>&1; then fail "fetch from an unreachable url succeeded"; fi
 echo "tier1: pinned-lib: ok (a matching pin passes; a stale rev, an edited spec file, a fork, an unlocked package, an edited lock and a malformed lock all fail)"
