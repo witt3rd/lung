@@ -1,4 +1,4 @@
-import LungSpec.WireUsage
+import VbmLlm.Wire
 /-! # The GitHub device-flow replies, read from a parsed JSON value (lane E2: the second decoder on the pinned verified parser)
 
 `Lung.CopilotNet.login` asks GitHub for a device code, shows the user a code and a URL, then polls for the access token. It read both replies with `Lean.Json` and chose what to do with
@@ -13,7 +13,7 @@ string-keyed lookups and a match on the error text. Here the reading and the cho
 What is **not** proved: that the handler sends these two requests and sleeps the interval it is given; `impl/Lung/DeviceFlowCheck.lean` pins the functions against the `Lean.Json` code they replaced
 (error wording aside: a reply with a missing field now says "bad response" where `Lean.Json` named the property). -/
 namespace LungSpec.DeviceFlow
-open LeanJson LungSpec.WireUsage
+open LeanJson VbmLlm
 
 /-- What a device-code reply grants: the code the program polls with, the code and URL the user is shown, the polling interval and the lifetime (seconds). -/
 structure Grant where
@@ -27,18 +27,12 @@ def badReply : String := "device flow: bad response"
 def notJson : String := "device flow: the reply is not JSON"
 def untrustedUri : String := "untrusted verification_uri"
 
-/-- A string value, else none. -/
-def str? (v : Value) : Option String :=
-  match v with
-  | .str s => some s
-  | _ => none
-
 /-- The reply to the device-code request. -/
 def grant (v : Value) : Except String Grant :=
   match str? (get v "device_code"), str? (get v "user_code"), str? (get v "verification_uri") with
   | some d, some u, some r =>
     if r.startsWith "https://" then
-      .ok { deviceCode := d, userCode := u, uri := r, interval := natD (get v "interval") 5, expiresIn := natD (get v "expires_in") 900 }
+      .ok { deviceCode := d, userCode := u, uri := r, interval := (nat? (get v "interval")).getD 5, expiresIn := (nat? (get v "expires_in")).getD 900 }
     else .error untrustedUri
   | _, _, _ => .error badReply
 
@@ -67,7 +61,7 @@ theorem grant_defaults {v : Value} {d u r : String} (hd : str? (get v "device_co
     (hr : str? (get v "verification_uri") = some r) (h : r.startsWith "https://" = true)
     (hi : nat? (get v "interval") = none) (he : nat? (get v "expires_in") = none) :
     grant v = .ok { deviceCode := d, userCode := u, uri := r, interval := 5, expiresIn := 900 } := by
-  simp [grant, hd, hu, hr, h, natD_eq, hi, he]
+  simp [grant, hd, hu, hr, h, hi, he]
 
 theorem step_token {v : Value} {t : String} (h : str? (get v "access_token") = some t) (i : Nat) : step v i = .ok (.inl t) := by simp [step, h]
 theorem step_token_first {v : Value} {t e : String} (h : str? (get v "access_token") = some t) (_ : str? (get v "error") = some e) (i : Nat) : step v i = .ok (.inl t) := step_token h i

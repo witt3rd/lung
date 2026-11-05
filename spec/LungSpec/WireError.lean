@@ -1,4 +1,5 @@
 import LungSpec.Actor
+import VbmLlm.Error
 /-! # What a failed provider call is: the substrate's error text read as a classified failure, as functions (glue F2a)
 
 The C substrate reports a failed HTTP call as `lung:<tag>:<retry_after_ms>:<message>`; `Lung.classifyError` read that text and decided which `ProviderClass` it is, whether the
@@ -10,7 +11,7 @@ and it sat in a handler (2,038 expression nodes, all of it a chain of `if`s and 
   message is everything after, colons included.
 * **The four named tags are the four classes** (`classOfTag_timeout`, `_output`, `_transport`, `_interrupted`); any other tag is `httpNNN` and is read by its status (`classOfTag_http`), a tag that
   is neither is a transport failure (`classOfTag_unknown`).
-* **The status decides, the words only split the rest** (`classOfStatus_auth`, `_quota`, `_timeout`, `_rateLimit`, `_invalid_tls`, `_server`): 401 and 403 are `auth`, 402 `quota`, 408 `timeout`, 429 `rateLimit`, 525 and 526
+* **The status decides, the words only split the rest** (the map of statuses is the pinned library's, `VbmLlm.ErrorClass.ofStatus`, decision 0015; lung passes its words heuristic `overflowText` as `contextWords`: `classOfStatus_auth`, `_quota`, `_timeout`, `_rateLimit`, `_invalid_tls`, `_server`): 401 and 403 are `auth`, 402 `quota`, 408 `timeout`, 429 `rateLimit`, 525 and 526
   `invalid`, any other 5xx `overloaded`; below 500 the message says whether the context was too long (`overflow`) and otherwise the request is `invalid` (`classOfStatus_overflow`: a context overflow is a client
   error whose words say so, never a server's).
 * **The wording lung itself gives a failure it raises** (`breakerRefusal`, `exchangeRefusal`) is substrate text too, so it classifies as what it is: a refused call quota and a failed exchange an `auth` failure
@@ -48,22 +49,23 @@ def overflowText (lower : String) : Bool :=
     || lower.contains "prompt token count" || lower.contains "prompt is too long" || lower.contains "input is too long"
     || lower.contains "too many tokens" || (lower.contains "exceeds" && lower.contains "limit" && lower.contains "token")
 
-/-- The class of an HTTP status (`lower` is the message, lower-cased). -/
+/-- The class of an HTTP status (`lower` is the message, lower-cased): the pinned library's total map (`VbmLlm.ErrorClass.ofStatus`, decision 0015) with the words that mean a context was too long
+(`overflowText`, lung's heuristic) as its `contextWords`. -/
 def classOfStatus (n : Nat) (lower : String) : ProviderClass :=
-  if n = 401 ∨ n = 403 then .auth
-  else if n = 402 then .quota
-  else if n = 408 then .timeout
-  else if n = 429 then .rateLimit
-  else if n = 525 ∨ n = 526 then .invalid
-  else if 500 ≤ n then .overloaded
-  else if overflowText lower then .overflow
-  else .invalid
+  match VbmLlm.ErrorClass.ofStatus n (overflowText lower) with
+  | .auth => .auth
+  | .quota => .quota
+  | .timeout => .timeout
+  | .rateLimit => .rateLimit
+  | .overloaded => .overloaded
+  | .overflow => .overflow
+  | .invalid => .invalid
 
-theorem classOfStatus_auth (l : String) : classOfStatus 401 l = .auth ∧ classOfStatus 403 l = .auth := by simp [classOfStatus]
-theorem classOfStatus_quota (l : String) : classOfStatus 402 l = .quota := by simp [classOfStatus]
-theorem classOfStatus_timeout (l : String) : classOfStatus 408 l = .timeout := by simp [classOfStatus]
-theorem classOfStatus_rateLimit (l : String) : classOfStatus 429 l = .rateLimit := by simp [classOfStatus]
-theorem classOfStatus_invalid_tls (l : String) : classOfStatus 525 l = .invalid ∧ classOfStatus 526 l = .invalid := by simp [classOfStatus]
+theorem classOfStatus_auth (l : String) : classOfStatus 401 l = .auth ∧ classOfStatus 403 l = .auth := by simp [classOfStatus, VbmLlm.ErrorClass.ofStatus]
+theorem classOfStatus_quota (l : String) : classOfStatus 402 l = .quota := by simp [classOfStatus, VbmLlm.ErrorClass.ofStatus]
+theorem classOfStatus_timeout (l : String) : classOfStatus 408 l = .timeout := by simp [classOfStatus, VbmLlm.ErrorClass.ofStatus]
+theorem classOfStatus_rateLimit (l : String) : classOfStatus 429 l = .rateLimit := by simp [classOfStatus, VbmLlm.ErrorClass.ofStatus]
+theorem classOfStatus_invalid_tls (l : String) : classOfStatus 525 l = .invalid ∧ classOfStatus 526 l = .invalid := by simp [classOfStatus, VbmLlm.ErrorClass.ofStatus]
 
 theorem classOfStatus_server (n : Nat) (l : String) (h : 500 ≤ n) (h5 : n ≠ 525) (h6 : n ≠ 526) : classOfStatus n l = .overloaded := by
   have : n ≠ 401 := by omega
@@ -71,21 +73,26 @@ theorem classOfStatus_server (n : Nat) (l : String) (h : 500 ≤ n) (h5 : n ≠ 
   have : n ≠ 402 := by omega
   have : n ≠ 408 := by omega
   have : n ≠ 429 := by omega
-  simp [classOfStatus, *]
+  simp [classOfStatus, VbmLlm.ErrorClass.ofStatus, *]
 
 /-- **A context overflow is a client error whose words say so.** -/
 theorem classOfStatus_overflow (n : Nat) (l : String) (h : classOfStatus n l = .overflow) : n < 500 ∧ overflowText l = true := by
-  unfold classOfStatus at h
-  split at h <;> try (simp at h; done)
-  split at h <;> try (simp at h; done)
-  split at h <;> try (simp at h; done)
-  split at h <;> try (simp at h; done)
-  split at h <;> try (simp at h; done)
-  split at h <;> try (simp at h; done)
-  rename_i h500
-  split at h
-  · rename_i ho; exact ⟨by omega, ho⟩
-  · simp at h
+  unfold classOfStatus VbmLlm.ErrorClass.ofStatus at h
+  by_cases h1 : n = 401 ∨ n = 403
+  · simp [h1] at h
+  by_cases h2 : n = 402
+  · simp [h2] at h
+  by_cases h3 : n = 408
+  · simp [h3] at h
+  by_cases h4 : n = 429
+  · simp [h4] at h
+  by_cases h5 : n = 525 ∨ n = 526
+  · simp [h1, h2, h3, h4, h5] at h
+  by_cases h6 : 500 ≤ n
+  · simp [h1, h2, h3, h4, h5, h6] at h
+  by_cases h7 : overflowText l = true
+  · exact ⟨by omega, h7⟩
+  · simp [h1, h2, h3, h4, h5, h6, h7] at h
 
 /-- The class of a substrate tag: the four named ones, else `httpNNN` by its status; anything else is a transport failure. -/
 def classOfTag (tag lower : String) : ProviderClass :=
