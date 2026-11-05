@@ -33,6 +33,7 @@ import LungSpec.Gate
 import LungSpec.Handoff
 import LungSpec.Heartbeat
 import LungSpec.Host
+import LungSpec.HostDrive
 import LungSpec.InPlace
 import LungSpec.InboxIntake
 import LungSpec.Ingress
@@ -40,6 +41,7 @@ import LungSpec.Instances
 import LungSpec.Instructions
 import LungSpec.Jail
 import LungSpec.Journal
+import LungSpec.JournalOpen
 import LungSpec.Lander
 import LungSpec.Laws
 import LungSpec.Lease
