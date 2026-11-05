@@ -303,6 +303,8 @@ structure Measure where
   externReached : Nat := 0
   /-- the lock's libraries: (root, status ok|absent|bad, why, mass reached, class the mass was counted in). Printed apart; the mass is inside `mass` under that class. -/
   pinned : Array (String × String × String × Nat × String) := #[]
+  /-- definitions counted in `spec` that are a verified pinned library's, not `LungSpec`'s (the ledger gate counts `LungSpec` only: scripts/test_ledger_reach.sh subtracts these) -/
+  pinnedSpecDefs : Nat := 0
 
 /-- `s.contains n` for a string `n` (a substring test), in time linear in `s`: `String.contains` with a string pattern costs ~3 ms per 10 KB, and the handler loop of every measurement asked it
 ~40 times of tier1.sh (0.6 s of each ~2 s measurement). `splitOn` finds the same occurrences; the empty needle is contained in everything, as with `contains`. -/
@@ -348,6 +350,7 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
   for (r, p) in pins.toList do
     if p.status == "ok" then if let some w ← pinOleans env p then pinBad := pinBad.insert r w
   let mut pinMass : Std.HashMap String Nat := {}
+  let mut pinnedSpecDefs := 0
   let alphabet ← alphabetOf (argOf args "--debt-file" "scripts/closure-deciding-debt.txt")
   let mut cands : Array (Name × String × Nat) := #[]
   let mut matchMass : Std.HashMap Name Nat := {}
@@ -391,6 +394,7 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
     counts := counts.insert cls (counts.getD cls 0 + 1)
     let size := (ci.value?.map (·.sizeWithoutSharing)).getD 0
     mass := mass.insert cls (mass.getD cls 0 + size)
+    if classify env n == "other" && cls == "spec" then pinnedSpecDefs := pinnedSpecDefs + 1
     if classify env n == "other" then pinMass := pinMass.insert (rootOf env n).toString (pinMass.getD (rootOf env n).toString 0 + size)
     if classify env n == "impl" && !isExtern env n then
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
@@ -427,7 +431,7 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
   let unlocked : Array (String × String × String × Nat × String) := (pinMass.toArray.filter fun (r, _) => !pins.contains r).qsort (fun a b => a.1 < b.1) |>.map fun (r, ms) =>
     (r, "unlocked", "its root is not a line of scripts/pinned-libs.lock", ms, "UNVERIFIED")
   let pinned := locked ++ unlocked
-  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, deciding, implModMass, skipped, oursReached, externReached, pinned }
+  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, deciding, implModMass, skipped, oursReached, externReached, pinned, pinnedSpecDefs }
 
 /-! G2 negative fixtures: real definitions, judged by the SAME `verdict` at elaboration (a broken detector stops this gate before it runs). Pure I/O passes;
 parsing, branching on a spec inductive, picking a spec constructor and comparing a string to a literal fail; the closed alphabet passes only when listed. -/
@@ -467,6 +471,7 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
   IO.println "closure gate: definitions reachable from main, by class"
   for c in ["spec", "refined", "handler", "boundary", "toolchain", "UNVERIFIED"] do
     IO.println s!"  {c}: {counts.getD c 0}"
+    if c == "spec" then IO.println s!"  (of which a verified pinned library's: {m.pinnedSpecDefs}; the rest are LungSpec's)"
   let mods := perModule.toList.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1))
   IO.println "code mass (expression nodes; a count of definitions can be moved by merging or splitting, mass cannot):"
   for c in ["spec", "refined", "handler", "boundary", "toolchain", "UNVERIFIED"] do
