@@ -317,6 +317,26 @@ theorem writeStop_mentions (bs : List Feasibility.Blocked) : ∃ a b : String, w
   exact ⟨a, b, by simpa [writeStopWording, Seg.text] using e⟩
 
 
+/-- Where a run that ended with a blocked stop keeps its report: beside its journal. `lung-agent --recover` finds it there and refuses to resume (the stop ended the run in the handler with a model call pending, so a resumed run would ask the model again). -/
+def blockedMarker (journal : String) : String := journal ++ ".blocked"
+
+/-- What `--recover` says instead of resuming a run that ended with a blocked stop: bracketed, naming the journal and carrying the stop's own report. -/
+def recoverRefusedBody (journal report : String) : List Seg :=
+  [.lit "refused: the run in ", .lit journal, .lit " ended with a blocked stop and is not resumed (a resumed run would ask the model again). Its report: ", .lit report,
+   .lit " ", .lit phToDo, .lit " fix what blocked it (or give the change to a lane that can), then start a new task."]
+
+def recoverRefused (journal report : String) : String := render (bracket (recoverRefusedBody journal report))
+
+theorem recoverRefused_bracketed (j r : String) : ∃ body : String, recoverRefused j r = "[" ++ body ++ "]" := ⟨render (recoverRefusedBody j r), render_bracket _⟩
+
+/-- **The refusal names the journal and carries the stop's report.** -/
+theorem recoverRefused_mentions (j r : String) : (∃ a b : String, recoverRefused j r = a ++ j ++ b) ∧ ∃ a b : String, recoverRefused j r = a ++ r ++ b := by
+  have h1 : Seg.lit j ∈ bracket (recoverRefusedBody j r) := bracket_mem (by simp [recoverRefusedBody])
+  have h2 : Seg.lit r ∈ bracket (recoverRefusedBody j r) := bracket_mem (by simp [recoverRefusedBody])
+  obtain ⟨a, b, e⟩ := render_mentions h1
+  obtain ⟨a', b', e'⟩ := render_mentions h2
+  exact ⟨⟨a, b, by simpa [recoverRefused, Seg.text] using e⟩, ⟨a', b', by simpa [recoverRefused, Seg.text] using e'⟩⟩
+
 /-! ## Words the handlers still wrote inline, for a call that is not a reply of a verb -/
 
 /-- A verb called without an argument it needs. -/
