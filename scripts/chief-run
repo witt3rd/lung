@@ -5,6 +5,9 @@
 # 1a. the OFF switch: LUNG_QUEUE=off or the file $LUNG_HOME/queue.off (default ~/.lung/queue.off) => print "queue off", status "ok: off", exit 0, nothing else.
 # 1b. liveness (decision 0010): the previous run's chief left a journal whose beat says dead, stalled or unknown, and nobody retired it => REFUSE: print
 #    "chief X dead since T", write it to $dir/status (a dead-man timer reads that file), exit 3, start nothing. A clean end (`ended` beat) or `lung-agent retire X` clears it.
+# 3a. the end is always recorded: an EXIT trap (armed at the agent launch) writes the `ended` beat on any exit (agent non-zero, timeout, SIGTERM/HUP/INT, a failure below) once the agent
+#    has released its journal lock; the exit code is kept. KNOWN RESIDUE: SIGKILL of this runner (or a host crash) cannot run a trap, so that chief keeps an unended beat and reads
+#    dead until `lung-agent retire X`; the dead-man timer alerts for it once (on the edge), not on every poll.
 # 2. the pre-check, no model: open well-formed asks not yet in the chief's record (and only while fewer than LUNG_MAX_ITEMS items are in flight), items in flight (assigned/active/stalled), holds the principal has
 #    resolved. None of the three => exit 0: an idle tick costs zero tokens. An unreadable ledger or record fails closed (non-zero, no run).
 # 3. else `timeout 1800 lung-agent "Work the ledger."` as the chief, under caps (all overridable): items, tasks, calls/hour, token budget; then append
@@ -109,6 +112,26 @@ try: print(json.dumps({it["issue"]: l for l in open(sys.argv[1]) for e in [json.
 except (OSError, ValueError): print("{}")
 PY
 )
+# From here a chief may have been started: on ANY exit (agent non-zero, timeout, a SIGTERM from the unit, a failure below) record the end the way a clean exit does (an `ended` beat),
+# but only if the agent has let go of its journal lock and has not ended itself: a run still alive is never ended, a refusal (above) never reaches this trap, and the exit code is kept.
+end_beat() {
+  local rc=$1; trap - EXIT
+  if [ -e "$journal.beat" ] && [ -e "$journal.lock" ] && flock -n "$journal.lock" true 2>/dev/null; then
+    python3 - "$journal.beat" <<'PY' || true
+import os, sys, time
+p = sys.argv[1]
+try:
+    f = open(p).read().split()            # the beat's fields: seq time count progressAt open ended head (Beat.render)
+    if len(f) == 7 and f[5] == "0":       # not already ended; mkBeat for an end: seq+1, now, open 0, ended 1; count, progressAt, head kept
+        f[0], f[1], f[4], f[5] = str(int(f[0]) + 1), str(int(time.time() * 1000)), "0", "1"
+        open(p + ".tmp", "w").write(" ".join(f) + "\n"); os.rename(p + ".tmp", p)
+except (OSError, ValueError): pass
+PY
+  fi
+  exit "$rc"
+}
+trap 'end_beat $?' EXIT
+trap 'exit 143' TERM HUP INT
 set +e; timeout "${CHIEF_RUN_TIMEOUT:-1800}" "$agent" "Work the ledger."; rc=$?; set -e
 python3 - "$dir" "$calls_log" "$t0" "$rc" "$before" >> "$dir/runs.log" <<'PY'
 import datetime, json, re, sys
