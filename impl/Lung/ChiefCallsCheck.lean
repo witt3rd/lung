@@ -6,7 +6,7 @@ import Lung.Chief
 parser and a verb about an ask is refused without one; they do not say the tool list the model reads is the list it has always read (the prompt cache,
 decision 0002, depends on those bytes) or that the refusals are the ones it has always met. This suite pins both: the tool list the handler builds from the
 table is compared with the string `Chief.tools` produced before the move (generated from that code, not retyped), and every call below is run through the real
-JSON reading (`Chief.argView`) and the spec's `parse`, against what `Chief.call` did before. The one deliberate difference: a name that is no verb but ends like
+JSON reading (`ChiefEntry.argOf`) and the spec's `parse`, against what `Chief.call` did before. The one deliberate difference: a name that is no verb but ends like
 one (`foo_ask`) was refused for lacking `issue`, and is refused as an unknown verb now. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.ChiefCallsCheck
 open Lean LungSpec LungSpec.ChiefCalls LungSpec.CallGuard
@@ -56,7 +56,7 @@ def cases : List (String × String × Nat × String) := [
   ("foo_ask", "{}", 0, "[tool error: unknown verb foo_ask]"), ("foo_steward", "{}", 0, "[tool error: unknown verb foo_steward]")]
 
 def run (name args : String) (times : Nat) : String :=
-  match parse name ((Json.parse args).toOption.map fun j k => Lung.Chief.argView j k) times with
+  match LungSpec.ChiefEntry.callOf name args times with
   | .error r => r.text
   | .ok c => describe c
 

@@ -9,12 +9,6 @@
 # Target dates are owner-confirmed (Fleet/Chief verbs 2026-11-18; Interp, CoreMain, Instructions, Roles, Limits, Python, Jnl, Ledger, Instances, Verifier 2026-12-02; Native/ModelCall/Llm, the untrusted wire decoders, 2026-12-16, reason 'untrusted wire, spec parser planned'; a module with no window of its own is capped at 2026-12-16).
 # Entries are added only by `--write-debt --seed` from a measured re-run, only with a date inside a confirmed window, never with a later one: the closure gate FAILS an entry dated later than its module's window (windowOf in scripts/ClosureGate.lean; negative self-tests).
 Lung.Breaker.nowMs captain 2026-12-16 119 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
-Lung.Chief.Chief.call captain 2026-11-18 1070 PBK drift from rebase on main e0fcec8 (ceiling 6814 -> 6820): chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Chief.notify captain 2026-11-18 129 B chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Chief.open captain 2026-11-18 1054 P chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.Chief.resolutions captain 2026-11-18 1277 BK chief verbs: decision to move into LungSpec (HANDOFF item 3)
-Lung.Chief.argView captain 2026-11-18 154 P new from the glue refactors / F2 hidden code, consolidation
-Lung.Chief.stewardCmd captain 2026-11-18 227 PB chief verbs: decision to move into LungSpec (HANDOFF item 3)
 Lung.Copilot.Login.ofJson captain 2026-12-16 169 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Copilot.baseOfToken captain 2026-12-16 166 PB no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Copilot.importFromPi captain 2026-12-16 540 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
