@@ -5,6 +5,10 @@
 # One line per changed gate-defining file ("PASS|FAIL file: why", FAIL names the exact offending lines), then a final PASS/FAIL. Exit 0 = PASS, 1 = FAIL, 2 = cannot decide.
 #   NUMERIC BASELINES: every key moves only in its improving direction (table RULES below; an unknown key or field FAILS; a recorded target may not rise or be removed;
 #                      a baseline that appears or disappears FAILS).
+#                      EXCEPT a rise that scripts/baseline-approvals.txt AT THE MERGE BASE already authorizes EXACTLY (file, key, from, to: `closure-baseline.txt | handler_mass | 71153 | 73892 | reason | date`),
+#                      and only if the approval is (a) already on the base (a change that edits the approvals file approves nothing), (b) for a key that is not a recorded target (a target
+#                      may never rise), (c) NOT USED UP: no commit since the approval was added already moved that file/key/field from `from` to `to` (one rise per approval; a fall and a
+#                      second rise needs a new line), and (d) decidable from history (no history, no approval: it fails closed). A smaller or bigger rise, another key or another file is no match.
 #   scripts/tier1.sh:  may only GAIN lines: a removed or changed line FAILS, so does an added line that weakens (|| true, exit 0, set +e, if false, ...) or that joins
 #                      onto an existing line (a trailing backslash / && / || / |, or an added line that continues the one above).
 #   Generated files (docs/proof-ledger.md and the other entries of scripts/generated-paths.txt not handled above): accepted only when the ledger baseline moved improving, or
@@ -68,10 +72,33 @@ def parse(text):
         d[k] = (l, v)
     return d
 
+
+APPROVALS = "scripts/baseline-approvals.txt"
+APPROVABLE = ("scripts/closure-baseline.txt", "scripts/cgate-baseline.txt", "scripts/fbip-baseline.txt", "scripts/ledger-baseline.txt")   # the files scripts/baseline-monotone.py also reads
+def approval_key(p, k, f):   # the key as baseline-approvals.txt (and baseline-monotone.py) names it: a positional file by its key, a named-field file by `key field`
+    return k if p in ("scripts/closure-baseline.txt", "scripts/ledger-baseline.txt") else f"{k} {f}"
+def approved(p, k, f, a_s, b_s):
+    """(True, the approval line) when a rise a_s -> b_s of this key is authorized exactly, one time, by a line already on the base; else (False, why not)."""
+    if p not in APPROVABLE: return False, "no approvals for this file"
+    key = approval_key(p, k, f)
+    if key.endswith("_target"): return False, "a recorded target may never rise, approved or not"
+    if APPROVALS in changed: return False, "this change edits the approvals file: an approval is only good once it is on the base"
+    want = (os.path.basename(p), key, a_s, b_s)
+    line = next((l for l in (show(mb, APPROVALS) or "").splitlines() if not l.lstrip().startswith("#") and len(l.split("|")) >= 6
+                 and all(x.strip() for x in l.split("|")[4:6]) and tuple(x.strip() for x in l.split("|")[:4]) == want), None)
+    if line is None: return False, f"no approval line for {' | '.join(want)} on the base"
+    intro = (git("log", "--reverse", "--format=%H", "-S" + line, mb, "--", APPROVALS, check=False) or "").split()
+    if not intro: return False, "cannot find where the approval was added (no history: it fails closed)"
+    for c in (git("log", "--reverse", "--format=%H", f"{intro[0]}..{mb}", "--", p, check=False) or "").split():
+        before, after = parse(show(c + "^", p)).get(k), parse(show(c, p)).get(k)
+        va = None if before is None else before[1].get(f, 0); vb = None if after is None else after[1].get(f, 0)
+        if ("-" if va is None else str(va), "-" if vb is None else str(vb)) == (a_s, b_s): return False, f"the approval was already used (commit {c[:10]} made that move)"
+    return True, line.strip()
+
 def baseline(p):
     o, n = show(mb, p), show(head, p)
     if o is None or n is None: return say(False, p, "the baseline " + ("appears" if o is None else "disappears") + " (owner only)")
-    old, new, why = parse(o), parse(n), []
+    old, new, why, used = parse(o), parse(n), [], []
     for k in sorted(set(old) | set(new)):
         line = (new.get(k) or old[k])[0]
         rule = next(((fl, rm) for rx, fl, rm in RULES[p] if re.fullmatch(rx, k)), None)
@@ -91,8 +118,11 @@ def baseline(p):
                     (s0, t0), (s1, t1) = (ov.get("f0", 0), ov.get("f1", 1)), (nv.get("f0", 0), nv.get("f1", 1))
                     if s1 * t0 < s0 * t1: why.append(f"'{k}' fell {s0}/{t0} -> {s1}/{t1}: -{old[k][0]} +{line}")
             elif (r == "down" and b > a) or (r == "up" and b < a):
-                why.append(f"'{k}' {f} moved the wrong way {a} -> {b} (may only {'fall' if r == 'down' else 'rise'}): " + (f"-{old[k][0]} " if k in old else "") + (f"+{line}" if k in new else ""))
-    say(not why, p, "improving only" if not why else "; ".join(why))
+                msg = f"'{k}' {f} moved the wrong way {a} -> {b} (may only {'fall' if r == 'down' else 'rise'}): " + (f"-{old[k][0]} " if k in old else "") + (f"+{line}" if k in new else "")
+                ok, note = approved(p, k, f, "-" if k not in old else str(a), str(b)) if k in new else (False, "the key is gone")
+                if ok: used.append(f"'{k}' {f} {a} -> {b} approved on the base by: {note}")
+                else: why.append(f"{msg} [not approved: {note}]")
+    say(not why, p, ("improving only" + (" (plus approved rises, each exact and one-time: " + "; ".join(used) + ")" if used else "")) if not why else "; ".join(why))
     return not why
 
 # An ADDED tier1.sh line must be a plain step or a guard: a denylist of masks (`|| true`) is a list the next mask is not on (`! cmd`, `cmd && :`, `: $(cmd)`, `trap 'exit 0' EXIT`, `cmd &`).
