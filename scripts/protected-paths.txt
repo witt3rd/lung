@@ -58,6 +58,7 @@ scripts/test_gate_diff_improving.sh
 scripts/generated-paths.txt
 scripts/test_land.sh
 scripts/run-tests-parallel.sh
+scripts/heavy-tests.txt
 scripts/test_run_parallel.sh
 scripts/tier2-watchdog.sh
 scripts/test_tier2_watchdog.sh

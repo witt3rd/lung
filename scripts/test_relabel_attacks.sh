@@ -15,7 +15,10 @@ suite=$(pwd)/scripts/relabel-attacks.sh
 # a standalone copy of the tree (tracked and untracked files, one commit) for the runs that damage it
 mk_tree() { local d=$1; mkdir -p "$d"; git ls-files -co --exclude-standard -z | tar --null --ignore-failed-read -T - -cf - 2>/dev/null | tar -xf - -C "$d"
   git -C "$d" init -q -b main && git -C "$d" config core.hooksPath /dev/null && git -C "$d" add -A && git -C "$d" commit -q -m tree; }
-run() { local name=$1; shift; local rc=0; "$@" >"$T/$name.out" 2>&1 || rc=$?; echo "$rc" >"$T/$name.rc"; }
+# At most RELABEL_JOBS=4 runs at once (each Lean run is ~1.5 GB: all 9 at once peaked at 10.8 GB, the 12 GB rule; scripts/heavy-tests.txt gives this test the whole heavy cap). A slot is an flock on $T/j.N.lock
+# (polled, so no ordering and no deadlock; released by the OS when the run's subshell ends, also on a kill), held on a descriptor the run itself does not inherit.
+run() { local name=$1; shift; local rc=0 i fd; while :; do for ((i = 0; i < 4; i++)); do exec {fd}> "$T/j.$i.lock"; flock -n "$fd" && break 2; exec {fd}>&-; done; sleep 0.1; done
+  "$@" >"$T/$name.out" 2>&1 {fd}>&- || rc=$?; exec {fd}>&-; echo "$rc" >"$T/$name.rc"; }
 # the real run is split in four that run in parallel (it was one serial run of all the attacks, the longest of this script): every attack but the three Lean ones, then each Lean one; together they are every attack (checked below)
 run real "$suite" --no-lean                          &  p1=$!
 run real4 "$suite" --only 04-hidden-names            &  p2=$!
