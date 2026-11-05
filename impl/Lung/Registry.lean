@@ -17,6 +17,7 @@ import Lung.InboxFilesCheck
 import Lung.InboxPort
 import Lung.Instances
 import Lung.InstancesCheck
+import Lung.InstancesReadCheck
 import Lung.Instructions
 import Lung.InstructionsCheck
 import Lung.InstructionsPlanCheck
@@ -44,6 +45,7 @@ import Lung.RecordsCheck
 import Lung.RefusalCheck
 import Lung.ReplyCheck
 import Lung.RoleCheck
+import Lung.RoleQueueCheck
 import Lung.SayCheck
 import Lung.SettleCheck
 import Lung.SetupPlanCheck
@@ -74,6 +76,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.InboxPort", Lung.InboxPort.selfTest),
   ("Lung.Instances", Lung.Instances.selfTest),
   ("Lung.InstancesCheck", Lung.InstancesCheck.selfTest),
+  ("Lung.InstancesReadCheck", Lung.InstancesReadCheck.selfTest),
   ("Lung.Instructions", Lung.Instructions.selfTest),
   ("Lung.InstructionsCheck", Lung.InstructionsCheck.selfTest),
   ("Lung.InstructionsPlanCheck", Lung.InstructionsPlanCheck.selfTest),
@@ -101,6 +104,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.RefusalCheck", Lung.RefusalCheck.selfTest),
   ("Lung.ReplyCheck", Lung.ReplyCheck.selfTest),
   ("Lung.RoleCheck", Lung.RoleCheck.selfTest),
+  ("Lung.RoleQueueCheck", Lung.RoleQueueCheck.selfTest),
   ("Lung.SayCheck", Lung.SayCheck.selfTest),
   ("Lung.SettleCheck", Lung.SettleCheck.selfTest),
   ("Lung.SetupPlanCheck", Lung.SetupPlanCheck.selfTest),
