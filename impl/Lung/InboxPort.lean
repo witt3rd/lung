@@ -36,13 +36,13 @@ def dirBackend (dir : System.FilePath) : Backend where
   name := "directory"
   list := do
     unless ← dir.pathExists do return #[]
-    let entries := (← Lung.Inbox.sortedEntries dir).filter fun e => e.fileName.endsWith ".msg" && !e.fileName.startsWith "."
-    entries.mapM fun e => do pure ⟨(e.fileName.dropEnd 4).toString, ← IO.FS.readFile e.path⟩
+    let entries := (← Lung.Inbox.sortedEntries dir).filter fun e => LungSpec.InboxFiles.isItem e.fileName
+    entries.mapM fun e => do pure ⟨LungSpec.InboxFiles.itemId e.fileName, ← IO.FS.readFile e.path⟩
   ack id := do
-    let f := dir / s!"{id}.msg"
+    let f := dir / LungSpec.InboxFiles.itemFile id
     if ← f.pathExists then
       IO.FS.createDirAll (dir / "done")
-      IO.FS.rename f (dir / "done" / s!"{id}.msg")
+      IO.FS.rename f (dir / "done" / LungSpec.InboxFiles.itemFile id)
   send id text := Lung.Inbox.send dir id text
 
 def conformance (name : String) (mk : IO (Backend × IO Backend)) (quiet : Bool := false) : IO Bool := do
