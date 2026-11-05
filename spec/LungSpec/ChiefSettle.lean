@@ -81,6 +81,14 @@ def stewardDiedBody (f : Finished) (restarts : Nat) (hint : Bool) : List Seg :=
   [.lit "the steward for #", .num f.issue, .lit " DIED (exit ", .num f.rc.toNat, .lit ") without a report: ", .lit (Reading.lastLines f.err 3),
    .lit ". Restarts used: ", .num restarts, .lit " of 2."] ++ (if hint then restartHint f.issue else noRestartHint)
 
+/-- A steward whose whole report is a failed quota or auth (`HostDrive.reportText`): a limit stopped it (this machine's call breaker, a provider's quota, a key refused),
+and a fresh steward meets the same limit at once (2026-11-04, chef: #89 burned its two restarts on a breaker refusal). The report is kept; the chief is told not to restart it. -/
+def limitStop (rep : String) : Bool :=
+  rep.startsWith "[failed: LungSpec.FailureKind.quota]" || rep.startsWith "[failed: LungSpec.FailureKind.auth]"
+
+def stewardLimitBody (f : Finished) (rep : String) : List Seg :=
+  [.lit "the steward for #", .num f.issue, .lit " STOPPED at a limit: ", .lit rep, .lit ". A restart meets the same limit (a quota is the provider's, or this machine's call breaker, LUNG_CALLS_PER_HOUR; an auth failure needs a new key): do not start_steward; ask_principal."]
+
 def stewardReportBody (f : Finished) (rep : String) : List Seg :=
   [.lit "steward for #", .num f.issue, .lit " finished (exit ", .num f.rc.toNat, .lit "). Its report:\n", .lit rep, .lit "\nNext: verify_ask ", .num f.issue,
    .lit ", or ask_principal if a decision is needed."]
@@ -101,6 +109,10 @@ def stewardSettle (st : Chief.State) (f : Finished) (it : Chief.Item) : Settled 
     { state := st', offersRestart := hint,
       note := some (.failure, s!"steward died (exit {f.rc}) without a report: {Reading.lastLines f.err 3}"),
       message := render (bracket (stewardDiedBody f it.restarts hint)) }
+  else if limitStop rd.report then
+    { state := st', report := some rd.report,
+      note := some (.failure, s!"steward stopped at a limit, not restarted: {rd.report}"),
+      message := render (bracket (stewardLimitBody f rd.report)) }
   else
     { state := st', report := some rd.report,
       note := some (.progress, s!"steward finished (exit {f.rc}). Report:\n{rd.report}"),
@@ -147,7 +159,7 @@ theorem settle_state_steward (st : Chief.State) (f : Finished) (it : Chief.Item)
     (settle st f).state = Chief.memberDone st (Reading.readChief f.issue true f.rc f.out).ev := by
   have h : f.reading = Reading.readChief f.issue true f.rc f.out := by simp [Finished.reading, hk, BEq.beq, Chief.Member.beq]
   simp only [settle, hf, hk, stewardSettle, h]
-  split <;> rfl
+  split <;> (try split) <;> rfl
 
 /-- A validator's event carries exactly the verdict the reader found. -/
 theorem settle_state_validator (st : Chief.State) (f : Finished) (it : Chief.Item) (hf : st.find f.issue = some it) (hk : f.kind = .validator) :
@@ -169,7 +181,7 @@ theorem settle_died_no_report (st : Chief.State) (f : Finished) (it : Chief.Item
 theorem settle_reported (st : Chief.State) (f : Finished) (it : Chief.Item) (hf : st.find f.issue = some it) (hk : f.kind = .steward)
     (hd : diedOf f.reading.ev = false) : (settle st f).report = some f.reading.report := by
   simp only [settle, hf, hk, stewardSettle, hd]
-  simp
+  by_cases hl : limitStop f.reading.report = true <;> simp [hl]
 
 /-- The body of a message the model reads, for every case of a settle. -/
 def settleBody (st : Chief.State) (f : Finished) : List Seg :=
@@ -179,7 +191,7 @@ def settleBody (st : Chief.State) (f : Finished) : List Seg :=
     let rd := f.reading
     let hint := restartLegal (Chief.memberDone st rd.ev) f.issue
     match f.kind with
-    | .steward => if diedOf rd.ev then stewardDiedBody f it.restarts hint else stewardReportBody f rd.report
+    | .steward => if diedOf rd.ev then stewardDiedBody f it.restarts hint else if limitStop rd.report then stewardLimitBody f rd.report else stewardReportBody f rd.report
     | .validator => if passOf rd.ev then validatorPassBody f.issue else validatorFailBody f.issue rd.said hint
 
 theorem settle_message (st : Chief.State) (f : Finished) : (settle st f).message = render (bracket (settleBody st f)) := by
@@ -190,7 +202,7 @@ theorem settle_message (st : Chief.State) (f : Finished) : (settle st f).message
     cases hk : f.kind with
     | steward =>
       simp only [stewardSettle, Chief.memberDone]
-      split <;> simp_all
+      split <;> (try split) <;> simp_all
     | validator =>
       simp only [validatorSettle]
       split <;> simp_all [Chief.memberDone]
@@ -212,7 +224,7 @@ theorem settle_names_issue (st : Chief.State) (f : Finished) :
       cases hk : f.kind with
       | steward =>
         simp only []
-        split <;> simp [stewardDiedBody, stewardReportBody]
+        split <;> (try split) <;> simp [stewardDiedBody, stewardReportBody, stewardLimitBody]
       | validator =>
         simp only []
         split <;> simp [validatorPassBody, validatorFailBody]
@@ -236,7 +248,7 @@ theorem restart_hint_legal (st : Chief.State) (f : Finished) (h : (settle st f).
     cases hk : f.kind with
     | steward =>
       simp only [hf, hk, stewardSettle] at h ⊢
-      split at h <;> simp_all
+      split at h <;> (try split at h) <;> simp_all
     | validator =>
       simp only [hf, hk, validatorSettle] at h ⊢
       split at h <;> simp_all
