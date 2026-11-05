@@ -9,4 +9,4 @@ m3_bytes_d50 8880
 m3_bytes_d200 30480
 m4_allocs_turn0 3403
 m4_alloc_slope 439
-m5_faults 1993
+m5_faults 1985
