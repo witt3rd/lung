@@ -10,6 +10,13 @@ L=docs/proof-ledger.md
 fail() { echo "test_ledger_reach: FAIL: $*" >&2; exit 1; }
 row() { grep -F "| \`$1\` |" "$L" || fail "no row for $1"; }
 
+# Three independent Lean processes (~4-6 s each) run at the same time as the ledger gate's first run: the closure gate's measure (step 6), and the ledger gate run on a bogus bridge (step 7:
+# it FAILS, and a failing run writes nothing: LedgerGate.lean writes docs/proof-ledger.md only when it passes). The two runs that DO write the ledger (the first and the last) stay in order,
+# one at a time, with the greps between them. Each background result is read below (a missing one fails the test); only the pids started here are waited for or killed.
+bb=$(mktemp); cl=$(mktemp); trap 'rm -f "$bb" "$cl"; kill ${p1:-} ${p2:-} 2>/dev/null || true' EXIT
+printf 'LungSpec.System.turnCore LungSpec.mask_clean LungSpec.System.hostTurn\n' > "$bb"
+lake env lean --run scripts/ClosureGate.lean > "$cl" 2>&1 & p1=$!
+lake env lean --run scripts/LedgerGate.lean --bridges "$bb" >/dev/null 2>&1 & p2=$!
 out=$(lake env lean --run scripts/LedgerGate.lean 2>&1) || fail "the ledger gate failed: $out"
 grep -q '| reached by lung-agent |' "$L" || fail "no 'reached by lung-agent' column"
 grep -q 'reached by lung-agent:' "$L" || fail "no reached share in the summary"
@@ -39,7 +46,8 @@ p=$(sed -n 's/^\*\*\([0-9]*\) proved.*/\1/p' "$L")
 
 # 6. the gate's reach is the closure gate's: same count of spec definitions reachable from main
 mine=$(printf '%s\n' "$out" | sed -n 's/^ledger: reach: \([0-9]*\) spec definitions.*/\1/p')
-theirs=$(lake env lean --run scripts/ClosureGate.lean | sed -n 's/^  spec: //p' | sed -n 1p)
+wait $p1 || fail "the closure gate failed: $(cat "$cl")"; p1=
+theirs=$(sed -n 's/^  spec: //p' "$cl" | sed -n 1p)
 [ -n "$mine" ] && [ "$mine" = "$theirs" ] || fail "reach differs: ledger gate '$mine', closure gate '$theirs'"
 
 # 6b. F2: the aux filter (the closed set of kinds the gates do not count) is one text in both gates, so they cannot disagree on what is hidden;
@@ -51,8 +59,6 @@ blk() { sed -n '/^-- BEGIN GATE-AUX/,/^-- END GATE-AUX/p' "$1"; }
 [ "$(blk scripts/ClosureGate.lean | sed 's/_sunfold/_x/')" != "$(blk scripts/LedgerGate.lean)" ] || fail "the aux-agreement check cannot fail"
 
 # 7. a bridge that does not mention what it bridges is refused (the gate can fail here)
-bb=$(mktemp); trap 'rm -f "$bb"' EXIT
-printf 'LungSpec.System.turnCore LungSpec.mask_clean LungSpec.System.hostTurn\n' > "$bb"
-if lake env lean --run scripts/LedgerGate.lean --bridges "$bb" >/dev/null 2>&1; then fail "a bogus bridge was accepted"; fi
+if wait $p2; then p2=; fail "a bogus bridge was accepted"; fi; p2=
 lake env lean --run scripts/LedgerGate.lean >/dev/null
 echo "test_ledger_reach: ok"
