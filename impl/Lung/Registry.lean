@@ -11,6 +11,7 @@ import Lung.CliPlanCheck
 import Lung.Copilot
 import Lung.FinishCheck
 import Lung.FleetEntryCheck
+import Lung.InboxFilesCheck
 import Lung.InboxPort
 import Lung.Instances
 import Lung.InstancesCheck
@@ -47,6 +48,7 @@ import Lung.ShowCheck
 import Lung.SignCheck
 import Lung.Store
 import Lung.SubstrateCheck
+import Lung.ToolPortsCheck
 import Lung.Verifier
 import Lung.WireErrorCheck
 namespace Lung.Registry
@@ -63,6 +65,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.Copilot", Lung.Copilot.selfTest),
   ("Lung.FinishCheck", Lung.FinishCheck.selfTest),
   ("Lung.FleetEntryCheck", Lung.FleetEntryCheck.selfTest),
+  ("Lung.InboxFilesCheck", Lung.InboxFilesCheck.selfTest),
   ("Lung.InboxPort", Lung.InboxPort.selfTest),
   ("Lung.Instances", Lung.Instances.selfTest),
   ("Lung.InstancesCheck", Lung.InstancesCheck.selfTest),
@@ -99,6 +102,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.SignCheck", Lung.SignCheck.selfTest),
   ("Lung.Store", Lung.Store.selfTest),
   ("Lung.SubstrateCheck", Lung.SubstrateCheck.selfTest),
+  ("Lung.ToolPortsCheck", Lung.ToolPortsCheck.selfTest),
   ("Lung.Verifier", Lung.Verifier.selfTest),
   ("Lung.WireErrorCheck", Lung.WireErrorCheck.selfTest),
 ]
