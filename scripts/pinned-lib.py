@@ -8,6 +8,8 @@ so an untracked or edited file counts; `.git` never does). A missing SPEC_PATH i
     scripts/pinned-lib.py verify  [--lock F] [--manifest F] [--pkgs D]
           exit 0 when every package of the lake manifest is locked and every lock line is `absent` (not adopted yet) or `ok`; exit 1 and the reasons otherwise.
           `ok` = the manifest's rev is the lock's, the checkout's HEAD is that rev, and its spec_hash is the lock's. Anything else is BAD (a stale rev, a hash mismatch, a fork, an unlocked package).
+    scripts/pinned-lib.py fetch   [same]        a locked library whose checkout is MISSING (a cold CI runner, a fresh scratch tree) is cloned from the manifest's url and checked out at the LOCK's rev (never at the manifest's):
+          the fetch trusts nothing, `verify` runs after it and judges rev, HEAD and spec_hash exactly as before; an existing checkout is left alone (verify judges it); needs git and the network, no cache, no HOME.
     scripts/pinned-lib.py verdict [same]        one line per lock entry, `ROOT ok DIR HASH | absent | bad REASON`: what scripts/ClosureGate.lean reads (BAD counts as unverified glue there)
     scripts/pinned-lib.py names [--lock F]      the lock's library names (scripts/trust-ledger-check.sh requires an entry `pin:NAME`)
     scripts/pinned-lib.py protected [--list F]  the lock, this script and its tests are protected paths (scripts/protected-set.sh --superset): exit 1 and the unprotected ones otherwise
@@ -130,6 +132,21 @@ def main(argv):
         r = subprocess.run(["bash", os.path.join(HERE, "protected-set.sh"), "--superset", "/dev/stdin", a["list"]], input="\n".join(PROTECTED) + "\n", capture_output=True, text=True)
         if r.returncode: print("pinned-lib: not protected (scripts/protected-paths.txt must cover them, or a change could loosen the lock unseen):\n  " + "\n  ".join(r.stdout.split()), file=sys.stderr); return 1
         print("pinned-lib: the lock, its tool and its test are in the protected set")
+        return 0
+    if cmd == "fetch":
+        mf = load_manifest(a["manifest"])
+        base = a["pkgs"] or os.path.join(os.path.dirname(os.path.abspath(a["manifest"])), mf.get("packagesDir", ".lake/packages"))
+        listed = {str(p.get("name")).strip("«»"): p for p in mf.get("packages", [])}
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        for e in lock:
+            p = listed.get(e["name"]); pkg = os.path.join(base, e["name"])
+            if p is None or os.path.exists(pkg): continue
+            if p.get("rev") != e["rev"] or p.get("type") != "git" or not p.get("url"): continue   # verify names the mismatch; nothing is fetched for a pin that is already wrong
+            print(f"pinned-lib: fetching {e['name']} {e['rev'][:12]} from {p['url']}")
+            os.makedirs(base, exist_ok=True)
+            for cmd_ in (["git", "clone", "-q", "--no-checkout", p["url"], pkg], ["git", "-C", pkg, "checkout", "-q", "--detach", e["rev"]]):
+                r = subprocess.run(cmd_, env=env, capture_output=True, text=True, timeout=600)
+                if r.returncode: print(f"pinned-lib: {' '.join(cmd_[:3])} failed: {r.stderr.strip()[-300:]}", file=sys.stderr); return 1
         return 0
     verdicts, problems = judge(lock, a["manifest"], a["pkgs"])
     if cmd == "verdict":
