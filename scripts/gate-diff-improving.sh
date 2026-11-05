@@ -21,7 +21,8 @@ export GDI_HERE=$here GDI_SUITE=0 GDI_TOUCHED=0
 while :; do case ${1:-} in --suite-judged) GDI_SUITE=1; shift;; --touched) GDI_TOUCHED=1; shift;; *) break;; esac; done
 base=${1:?usage: gate-diff-improving.sh [--suite-judged|--touched] <base-ref> <head-ref>}; head=${2:?usage: gate-diff-improving.sh [--suite-judged|--touched] <base-ref> <head-ref>}
 mb=$(git merge-base "$base" "$head") || { echo "gate-diff-improving: no merge base for $base $head" >&2; exit 2; }
-exec python3 - "$mb" "$head" <<'PY'
+# The judge is bounded: GDI_TIMEOUT seconds (default 120), then exit 2 "cannot decide" with a clear message (a gate must never hold the land lock unbounded).
+rc=0; timeout -k 5 "${GDI_TIMEOUT:-120}" python3 - "$mb" "$head" <<'PY' || rc=$?
 import os, re, subprocess, sys, tempfile
 SUITE, TOUCHED, HERE = os.environ["GDI_SUITE"] == "1", os.environ["GDI_TOUCHED"] == "1", os.environ["GDI_HERE"]
 mb, head = sys.argv[1:3]
@@ -96,7 +97,8 @@ def baseline(p):
 
 # An ADDED tier1.sh line must be a plain step or a guard: a denylist of masks (`|| true`) is a list the next mask is not on (`! cmd`, `cmd && :`, `: $(cmd)`, `trap 'exit 0' EXIT`, `cmd &`).
 Q = r'(?:"(?:[^"\\]|\\.)*"|\'[^\']*\')'
-W = rf'(?:[A-Za-z0-9_./=:,+@%-]+|\$\{{?[A-Za-z_][A-Za-z0-9_]*\}}?|{Q})+'
+# W is one alternation under ONE quantifier, every alternative starting on a distinct character (a nested `(?:x+|y)+` backtracks exponentially on a long line that fails to match: it ran 47 min on one).
+W = rf'(?:[A-Za-z0-9_./=:,+@%-]|\$(?:\{{[A-Za-z_][A-Za-z0-9_]*\}}|[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_]))|{Q})+'
 R = rf'(?:>>? ?{W}|2>&1|>&2|2>>? ?{W}|< ?{W})'
 CMD = rf'{W}(?: (?:{W}|{R}))*'
 PLAIN = re.compile(rf'^{CMD}(?: \| {CMD})*$')
@@ -163,3 +165,4 @@ for p in sorted(changed & gen - set(RULES) - set(LISTS) - set(SOURCE) - {"script
 if not out: out.append("PASS (no gate-defining file changed)")
 print("\n".join(out)); print("FAIL" if bad else "PASS"); sys.exit(1 if bad else 0)
 PY
+case $rc in 124|137) echo "gate-diff-improving: FAIL: the judge ran past GDI_TIMEOUT=${GDI_TIMEOUT:-120}s and was killed (rc=$rc): cannot decide" >&2; exit 2;; *) exit "$rc";; esac
