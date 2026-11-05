@@ -5,6 +5,7 @@ import Lung.Jnl
 import Lung.Ledger
 import Lung.CopilotNet
 import LungSpec.RoleGuard
+import LungSpec.RoleQueue
 /-! # Roles are profiles (decision 0007)
 
 What a role is, built from the environment: its tool ports, its system text, its members, its door for messages from outside, the verifier's
@@ -32,10 +33,9 @@ def openQueue (dir : System.FilePath) : IO ((String → String → IO Unit) × A
   IO.FS.createDirAll dir
   let path := (dir / "queue.journal").toString
   let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
-  let all := entries.filterMap fun | .record k j => some (k, j) | _ => none
-  pure (fun kind j => jr.append (.record kind (LungSpec.Policy.redactText j)), all)
+  pure (fun kind j => jr.append (LungSpec.RoleQueue.recordEntry kind j), LungSpec.RoleQueue.records entries)
 
-def ofKind (all : Array (String × String)) (kind : String) : Array String := all.filterMap fun (k, j) => if k == kind then some j else none
+def ofKind (all : Array (String × String)) (kind : String) : Array String := LungSpec.RoleQueue.ofKind all kind
 
 /-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
 and this performs the one role that is set: it opens the ledger, the queue, the port, the sandbox. -/
@@ -93,7 +93,7 @@ def printMetrics (env : Lung.Interp.Env) : IO Unit := do
   let x ← env.stats.get
   IO.eprintln s!"[metrics] model calls {x.calls}, prompt tokens {x.prompt}, cached {x.cached} ({if x.prompt > 0 then x.cached * 100 / x.prompt else 0}%), explicit cache breaks {x.breaks}, model drift {x.drift}, store {(← env.store.get).size} records"
 
-def crashAfter : IO (Option Nat) := do pure ((← IO.getEnv "LUNG_CRASH_AFTER").bind String.toNat?)
+def crashAfter : IO (Option Nat) := do pure (LungSpec.RoleQueue.parseNat (← IO.getEnv "LUNG_CRASH_AFTER"))
 
 def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
     (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat) :
