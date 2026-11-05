@@ -5,6 +5,7 @@ import Lung.ChiefPlanCheck
 import Lung.ChiefSayCheck
 import Lung.ChiefSettleCheck
 import Lung.ClassifyTest
+import Lung.CliPlanCheck
 import Lung.Copilot
 import Lung.FinishCheck
 import Lung.FleetEntryCheck
@@ -46,6 +47,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.ChiefSayCheck", Lung.ChiefSayCheck.selfTest),
   ("Lung.ChiefSettleCheck", Lung.ChiefSettleCheck.selfTest),
   ("Lung", Lung.selfTest),
+  ("Lung.CliPlanCheck", Lung.CliPlanCheck.selfTest),
   ("Lung.Copilot", Lung.Copilot.selfTest),
   ("Lung.FinishCheck", Lung.FinishCheck.selfTest),
   ("Lung.FleetEntryCheck", Lung.FleetEntryCheck.selfTest),

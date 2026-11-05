@@ -1,0 +1,177 @@
+import LungSpec.Cli
+import LungSpec.Codec
+import LungSpec.Policy
+/-! # What a command of `lung-agent` asks of the handler, and what it says (decision 0007, the plan-record design: `CoreMain.run` becomes one interpreter)
+
+`CoreMain.run` took the parsed `Cli.Command` apart with a `match` of fourteen arms; each arm decided what to print and what to exit with (the
+usage of a refused line, `retired X` or `no instance X`, the chain-and-signature verdict of a journal and its exit 3, the line `watch` shows
+and where it cuts it, the profile of an `auth`, the words of a grant), and the compiler lifted the arms into functions of their own. Here the command's **plan** is data:
+the one effect it asks for, as an `Option` field, and the words and exit code that are known before the effect runs. The words that depend on how the effect went
+(`retired` or not, a stop refused, a journal signed or not, a login found or not) are the functions below, of that outcome. The handler is one interpreter over
+the plan: it performs the effect that is set and prints the `Output` the spec worded.
+
+* **A command asks for one effect, a refusal for none** (`plan_asks`, `plan_usage`): a line that was not understood prints its usage on stderr, exits 2 and asks for nothing.
+* **A grant reaches the handler only with the acts that were parsed** (`plan_grant_sound`: at least one, each needing the principal's authority).
+* **The run and the recovery are the command's** (`plan_prompt_iff`, `plan_recover_iff`): the prompt and the journal the handler is given are the ones the grammar parsed.
+* **The exit codes** are the spec's: `retire` and `stop` exit 0 exactly when they did the thing (`retireSay_exit`, `stopSay_exit`), an unsigned journal exits 3
+  and a signed one 0 (`verifySay_exit`), `watch` shows one line for each record from the one asked (`watchSay_length`), `models` lists each kind of agent once
+  (`modelKinds_complete`).
+
+What is **not** proved: that the handler performs the plan as written (one `if let` per field); the world reads (the environment, the journal, the index); the
+wording of the model and limits descriptions (`Route.describe`, `Limits.describe`), which are those modules' own. `impl/Lung/CliPlanCheck.lean` pins every line
+byte for byte against what `CoreMain.run` printed before. -/
+namespace LungSpec.CliPlan
+open LungSpec LungSpec.Cli
+
+/-- What a command prints, and the exit code it ends with. -/
+structure Output where
+  out  : List String := []
+  err  : List String := []
+  exit : Nat := 0
+  deriving DecidableEq
+
+/-- What a command asks the handler to do: at most one of these effects, and the words that need no outcome. -/
+structure Plan where
+  said : Output := {}
+  recover    : Option String := none
+  prompt     : Option String := none
+  models     : Option (List Policy.Kind) := none
+  limits     : Option Unit := none
+  verify     : Option String := none
+  ls         : Option Unit := none
+  retire     : Option String := none
+  stop       : Option (String × String) := none
+  watch      : Option (String × Nat) := none
+  login      : Option String := none
+  importPi   : Option (String × String) := none
+  authStatus : Option String := none
+  resolve    : Option (Nat × String) := none
+  away       : Option Bool := none
+  grant      : Option (Nat × Nat × List Act) := none
+
+/-- How many effects the plan asks for. -/
+def Plan.asks (p : Plan) : Nat :=
+  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.ls.isSome.toNat +
+  p.retire.isSome.toNat + p.stop.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
+  p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat
+
+/-! ### The words -/
+
+def defaultBase : String := "https://openrouter.ai/api/v1"
+def defaultProfile : String := "default"
+
+/-- The kinds of agent `models` lists, in this order. -/
+def modelKinds : List Policy.Kind := [.chief, .steward, .crew, .validator, .solo]
+
+theorem modelKinds_complete (k : Policy.Kind) : k ∈ modelKinds := by cases k <;> decide
+
+theorem modelKinds_nodup : modelKinds.Nodup := by decide
+
+def modelLine (k : Policy.Kind) (described : String) : String := s!"{k.name}: {described}"
+
+/-- `limits`: the model and where it is reached, then the limits it runs under. -/
+def limitsSay (model : String) (copilot : Bool) (base described : String) : Output :=
+  { out := [s!"model: {model} ({if copilot then "github-copilot" else base})", described] }
+
+def usageSay (u : Usage) : Output := { err := [u.text], exit := u.exit }
+
+/-- `verify-journal`: the records checked, and the signature (`none`: unsigned; `some (index, unsignedTail)`). An unsigned journal exits 3. -/
+def verifySay (path : String) (records : Nat) : Option (Nat × Nat) → Output
+  | none => { out := [s!"{path}: chain ok ({records} records), UNSIGNED"], exit := 3 }
+  | some (i, tail) => { out := [s!"{path}: chain ok ({records} records), signature ok at record {i}{if tail > 0 then s!" ({tail} unsigned after)" else ""}"] }
+
+theorem verifySay_exit (path : String) (n : Nat) (s : Option (Nat × Nat)) : (verifySay path n s).exit = if s.isNone then 3 else 0 := by
+  cases s <;> rfl
+
+def retireSay (id : String) : Bool → Output
+  | true => { out := [s!"retired {id}"] }
+  | false => { err := [s!"no instance {id}"], exit := 1 }
+
+theorem retireSay_exit (id : String) (ok : Bool) : (retireSay id ok).exit = if ok then 0 else 1 := by cases ok <;> rfl
+
+/-- `stop`: the refusal the index gave (`some words`), or the request. -/
+def stopSay (id : String) : Option String → Output
+  | none => { out := [s!"stop requested for {id}"] }
+  | some m => { err := [m], exit := 1 }
+
+theorem stopSay_exit (id : String) (r : Option String) : (stopSay id r).exit = if r.isNone then 0 else 1 := by cases r <;> rfl
+
+/-- `watch`: a line for each record from `from_` on, its index, a tab and its JSON cut at 200 characters. -/
+def watchSay (from_ : Nat) (entries : List Entry) : Output :=
+  { out := (entries.zipIdx.drop from_).map fun (e, i) => s!"{i}\t{(Entry.toJson e).compress.take 200}" }
+
+theorem watchSay_length (from_ : Nat) (entries : List Entry) : (watchSay from_ entries).out.length = entries.length - from_ := by
+  simp [watchSay]
+
+def importPiSay (prof : String) : Output :=
+  { err := [s!"imported the GitHub token from pi into profile '{prof}' (read-only on pi's store)"] }
+
+/-- `auth status`: the login shown (`none`: there is none). -/
+def authStatusSay (prof : String) : Option String → Output
+  | none => { err := [s!"no copilot login for profile '{prof}'"], exit := 1 }
+  | some l => { out := [s!"profile '{prof}': {l}"] }
+
+def resolveSay (k : Nat) : Output := { out := [s!"resolved decision {k}"] }
+
+def awaySay : Bool → Output
+  | true => { out := ["away: the chief will surface only what needs you"] }
+  | false => { out := ["back: the chief will report what happened"] }
+
+def grantSay (p r : Nat) (as : List Act) : Output :=
+  { out := [s!"granted {",".intercalate (as.map actName)} for project {p}, request {r}"] }
+
+/-! ### The plan -/
+
+/-- What the handler read: the profile (`LUNG_PROFILE`) and the home directory (`HOME`). -/
+structure Ctx where
+  profile : Option String
+  home : Option String
+
+def Ctx.prof (x : Ctx) : String := x.profile.getD defaultProfile
+
+/-- The store of pi's login, read-only: under the home directory (the working directory when there is none). -/
+def Ctx.piAuth (x : Ctx) : String := x.home.getD "." ++ "/.pi/agent/auth.json"
+
+/-- **The plan of a command.** -/
+def plan (x : Ctx) : Command → Plan
+  | .run p => { prompt := some p }
+  | .recover p => { recover := some p }
+  | .models => { models := some modelKinds }
+  | .limits => { limits := some () }
+  | .verifyJournal p => { verify := some p }
+  | .ls => { ls := some () }
+  | .retire id => { retire := some id }
+  | .stop id why => { stop := some (id, why) }
+  | .watch a n => { watch := some (a, n) }
+  | .auth .login => { login := some x.prof }
+  | .auth .importPi => { importPi := some (x.prof, x.piAuth), said := importPiSay x.prof }
+  | .auth .status => { authStatus := some x.prof }
+  | .resolve k a => { resolve := some (k, a), said := resolveSay k }
+  | .away b => { away := some b, said := awaySay b }
+  | .grant p q as => { grant := some (p, q, as), said := grantSay p q as }
+  | .usage u => { said := usageSay u }
+
+/-- **A command asks for one effect.** -/
+theorem plan_asks (x : Ctx) (c : Command) (h : ∀ u, c ≠ .usage u) : (plan x c).asks = 1 := by
+  cases c <;> first | rfl | exact absurd rfl (h _) | (rename_i v; cases v <;> rfl)
+
+/-- **A refused line is printed with its usage on stderr, exits 2, and asks for nothing.** -/
+theorem plan_usage (x : Ctx) (u : Usage) : (plan x (.usage u)).asks = 0 ∧ (plan x (.usage u)).said = { err := [u.text], exit := 2 } := ⟨rfl, rfl⟩
+
+theorem plan_prompt_iff (x : Ctx) (c : Command) (p : String) : (plan x c).prompt = some p ↔ c = .run p := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+theorem plan_recover_iff (x : Ctx) (c : Command) (p : String) : (plan x c).recover = some p ↔ c = .recover p := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- **A grant reaches the handler only with the acts the grammar parsed**: there is at least one, and each needs the principal's authority. -/
+theorem plan_grant_sound (x : Ctx) (args : List String) (p q : Nat) (as : List Act) (h : (plan x (parse args)).grant = some (p, q, as)) :
+    parse args = .grant p q as ∧ as ≠ [] ∧ ∀ a ∈ as, a.needsAuthority = true := by
+  have hc : parse args = .grant p q as := by
+    generalize parse args = c at h ⊢
+    cases c <;> simp [plan] at h <;> (try rename_i v; cases v <;> simp at h)
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    rfl
+  exact ⟨hc, grant_acts_privileged args p q as hc⟩
+
+end LungSpec.CliPlan

@@ -17,6 +17,7 @@ import LungSpec.ChiefSay
 import LungSpec.ChiefSettle
 import LungSpec.ChiefShow
 import LungSpec.Cli
+import LungSpec.CliPlan
 import LungSpec.Codec
 import LungSpec.Context
 import LungSpec.Continuation
