@@ -37,7 +37,9 @@ lean_exe skeleton where
 lean_exe «lung-agent» where
   root := `Lung.CoreMain
   srcDir := "impl"
-  moreLinkArgs := #["-lssl", "-lcrypto"]
+  -- `-no-pie`: a PIE pays one copy-on-write page fault (and one private 4 kB page per agent) for every page of relocated pointers (.data.rel.ro: 2.6 MB, ~690 of the ~2,020
+  -- startup faults, scripts/fgate.sh m5); a fixed-address image has none. Nothing here relies on the image's ASLR: tools run in the jail (docs/trust-boundary.md).
+  moreLinkArgs := #["-lssl", "-lcrypto", "-no-pie"]
 
 /-- Scale and fleet simulations of the verified actor runtime (not the agent). -/
 lean_exe «lung-sim» where
