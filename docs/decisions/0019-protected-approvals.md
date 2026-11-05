@@ -34,3 +34,11 @@ FILE-SET is the touched protected paths, plain, sorted (C locale), unique, comma
 
 ## Rollout
 Land as a protected change by main's 'land' (the landing that adds the file is judged by the relabel-attack suite; it turns the rule on). From then on every protected landing needs a pair: the approval line (landed by main) and the change.
+
+## Admission statements (test discipline: no new test without one)
+- **The 31 relabel attacks (`scripts/attacks/16-pa*.sh`)**: gate attacks, which stay whenever a gate changes. Each catches a way a protected landing gets through with the check stubbed or weakened, which nothing else catches. The oracle is main's recorded list of 28 attacks (vbm-land `attack-list.md`) run against real git, not the author's own assumption.
+- **`scripts/test_protected_approvals.sh`, mutants (19)**: crash mutants of a gate, which stay. Each stubs one guard in a copy of the check and requires its attack to get through, so an attack that nothing stops is found. The oracle is the real relabel runner on real git.
+- **`scripts/test_protected_approvals.sh`, controls and extra refusals**: they catch a check that refuses honest landings (the pair, a rename, a list edit, a withdrawal, net-zero) or misses refusals the 28 attacks leave open (bad keys, symlinked or executable approvals file, newline in a path, no list, unrebased head). Oracle: real git, the real `protected-set.sh`. The expected verdicts for the controls are the rule as main stated it, so this part leans on the author's reading; it is the first candidate to delete if a vendored lander (vbm-land) carries the same cases.
+- **`scripts/test_land_direct.sh`, the approval-pair, reuse and after-regeneration cases**: they catch the lander not calling the check at the right places, or exiting differently. Oracle: the real `land-direct` against a real bare remote. The Tier 1 command is a stand-in, as the rest of this test already has it.
+- No property here is proved by a theorem, so no test is deleted.
+- Evidence kinds: gate attacks (31 files), crash mutants (19), boundary checks (real git and a real remote through the lander), recorded cases (main's 28-attack list). No proof.
