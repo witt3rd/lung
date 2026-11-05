@@ -22,6 +22,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$(pwd)
 
+# The gate cache (scripts/gate-cache.sh, docs/decisions/0014-gate-cache.md): Tier 1's default invocation (exactly `--selftest`: no other baseline, no --from, no --no-build) that PASSED on these very
+# binaries, this kernel and these tools is not measured again; its stdout is replayed. Only a pass is stored (the key is taken after the run: the run builds), and a store that cannot write is not an error.
+if [ "$*" = --selftest ] && [ -z "${FGATE_CACHE_CHILD:-}" ]; then
+  scripts/gate-cache.sh lookup fgate && exit 0
+  cout=$(mktemp); crc=0; FGATE_CACHE_CHILD=1 "$0" --selftest > "$cout" || crc=$?
+  cat "$cout"; [ "$crc" != 0 ] || scripts/gate-cache.sh store fgate < "$cout"; rm -f "$cout"; exit "$crc"
+fi
+
 #       key                 budget  tolerance%
 KEYS="  m1_bytes_per_agent  600     0
         m2_bytes_per_turn   140     0
