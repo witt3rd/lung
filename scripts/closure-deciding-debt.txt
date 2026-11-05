@@ -43,9 +43,6 @@ Lung.Ports.pythonPort captain 2026-12-16 266 P no module window of its own: capp
 Lung.Ports.recallPort captain 2026-12-16 1298 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Ports.schemaName captain 2026-12-16 57 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Ports.verbPorts captain 2026-12-16 280 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
-Lung.Py.Reply.ofJson captain 2026-12-02 136 P python tool: decision to move into LungSpec
-Lung.Py.Sandbox.strike captain 2026-12-02 1954 P python tool: decision to move into LungSpec
-Lung.Py.gitCommonDir captain 2026-12-02 350 PB python tool: decision to move into LungSpec
 Lung.Sign.verify captain 2026-12-16 1266 P no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Store.excerpt captain 2026-12-16 147 B no module window of its own: capped at the latest confirmed window; decision to move into LungSpec
 Lung.Verifier.observe captain 2026-12-02 289 C verifier checks: decision to move into LungSpec
