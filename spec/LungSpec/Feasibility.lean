@@ -403,4 +403,69 @@ theorem task91_shapes :
     check {} .readOnly ["scripts/tier1.sh"] = .allow [] := by
   decide +kernel
 
+/-! ### The first write: what the jail's refusal says -/
+
+/-- The quoted strings of a text (`'a' -> 'b'`: the odd pieces of a split at `'`). -/
+def oddElems : List String → List String
+  | _ :: q :: rest => q :: oddElems rest
+  | _ => []
+
+/-- The paths one line of a failed shell command's output names as refused for being on a read-only file system. The shell tools' wording (`cp: cannot create regular file 'path': Read-only file system`,
+`bash: path: Read-only file system`: the text before the words, quoted strings if any, else the last word of its last `: ` piece) and Python's `OSError` (`[Errno 30] Read-only file system: 'path'`, the quoted strings after it)
+when a script run by the command raised it. -/
+def candidatesOfLine (line : String) : List String :=
+  match line.splitOn "[Errno 30] Read-only file system: " with
+  | _ :: rest :: _ => oddElems (rest.splitOn "'")
+  | _ =>
+    match line.splitOn ": Read-only file system" with
+    | before :: _ :: _ =>
+      let ps := before.splitOn "'"
+      let qs := if ps.length % 2 == 1 then oddElems ps else []   -- balanced quotes only: an apostrophe in a word (`couldn't`) is not a path
+      if qs.isEmpty then [(((((before.splitOn ": ").getLast?.getD before).trimAscii.toString).splitOn " ").getLast?.getD before)] else qs
+    | _ => []
+
+/-- The last non-empty line of a text. -/
+def lastLine (s : String) : String := (((s.splitOn "\n").map (·.trimAscii.toString)).filter (· ≠ "")).getLast?.getD ""
+
+/-- **Structure, not text (1): an uncaught exception.** The guest's answer carries the traceback of an exception that ended the strike in its own field (`error`); the write tools (`write`, `edit`, a bare `open`)
+raise `OSError` there, and its last line says `OSError: [Errno 30] Read-only file system: 'path'`. Only that last line counts: the same words anywhere else in a result (a doc or a log that was read and printed) are data. -/
+def errorCandidates (e : Option String) : List String :=
+  match e with
+  | none => []
+  | some t =>
+    match (lastLine t).splitOn "OSError: [Errno 30] Read-only file system: " with
+    | "" :: rest :: _ => oddElems (rest.splitOn "'")
+    | _ => []
+
+/-- **Structure, not text (2): a shell command that failed.** The `sh` helper starts the text of a command that exited non-zero with `[exit N]`; only then are its lines read for the shell's refusal. A command that exited 0
+(a `cat` or `grep` of a log that quotes the words) is not a refused write. -/
+def shellFailed (out : String) : Bool := out.startsWith "[exit " && !out.startsWith "[exit 0]"
+
+def shellCandidates (out : String) : List String :=
+  if shellFailed out then (out.splitOn "\n").flatMap candidatesOfLine else []
+
+/-- A path relative to the work tree: the work tree's prefix dropped from an absolute path inside it, anything else as it is. -/
+def relPath (work p : String) : String :=
+  if (work ++ "/").toList.isPrefixOf p.toList then String.ofList (p.toList.drop (work.length + 1)) else p
+
+/-- **The first write that cannot be**: the paths a STRUCTURED write failure says the jail refused to write that lie under the jail's read-only set (`ro`: the entries as the jail has them, absolute under the work tree
+`work`; a refusal elsewhere, e.g. the repository's own `.git`, is not this check's). The structure is the guest's: the uncaught exception of the strike (`error`) and the output texts that begin with a failed command's
+`[exit N]` (`outs`: what the strike printed and the value it returned). Result: `readOnly` paths relative to the work tree, once each in order. -/
+def writeBlock (ro : List String) (work : String) (error : Option String) (outs : List String) : List Blocked :=
+  let roRel := ro.map (relPath work)
+  ((errorCandidates error ++ outs.flatMap shellCandidates).filterMap fun p =>
+    match normalize (relPath work p) with
+    | some n => if jailHit roRel n then some ⟨.readOnly, n⟩ else none
+    | none => none).eraseDups
+
+/-- **Every path a first-write stop names is a read-only path** (never a protected-but-writable one, never one outside the repository). -/
+theorem writeBlock_readOnly (ro : List String) (work : String) (error : Option String) (outs : List String) : ∀ b ∈ writeBlock ro work error outs, b.kind = .readOnly := by
+  intro b hb
+  simp only [writeBlock] at hb
+  have := List.mem_eraseDups.1 hb
+  obtain ⟨p, _, hp⟩ := List.mem_filterMap.1 this
+  cases hn : normalize (relPath work p) with
+  | none => simp [hn] at hp
+  | some n => simp [hn] at hp; obtain ⟨_, rfl⟩ := hp; rfl
+
 end LungSpec.Feasibility
