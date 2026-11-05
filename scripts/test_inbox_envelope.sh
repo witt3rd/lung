@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline test of the stamped inbox (decision 0016 slice S2; LungSpec.Provenance): an inbox file that holds an envelope is read by its STAMP (signer, channel, kind), never by its text or its name.
 # A peer's item reaches the follow-up ring (sender 2), an observer's item is the observer's delivery (sender 3, starts nothing), a stop is found by kind (no `stop-` prefix) and only from the owner channel, a forged
-# or broken envelope is a stranger's, a level kind claiming the owner is a stranger's. The agent still finishes its own work (the mock's "done") when none of them is a stop. Bare files are read as before (test_host).
+# or broken envelope is a stranger's, a level kind claiming the owner is a stranger's. The agent still finishes its own work (the mock's "done") when none of them is a stop. A bare file is the commissioner's steer whatever its name: a file named stop-5 is not a stop.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
@@ -48,10 +48,12 @@ finish
 [[ $(ev s1) == *'"k":"cancel"'* ]] && ran_case || fail "an owner stop envelope was not a cancel"
 grep -q 'stop requested: enough, by kind' "$T/j" && ran_case || fail "the stop reason was not recorded"
 
-# 3. a bare file named like a stop is still a stop (compat until the writers move), and a bare file's text is the owner's steer as before
+# 3. a bare file is the commissioner's steer whatever its name: a file named like the old stop-N is NOT a stop (the name is never read), it is read as a steer and the agent finishes
 run three
 printf 'because' > "$T/j.inbox/stop-5.msg"
 finish
-[[ $(ev stop-5) == *'"k":"cancel"'* ]] && ran_case || fail "a bare stop-N file is no longer a cancel"
+[[ $(ev stop-5) == *'"ch":"owner"'* ]] && ran_case || fail "a bare file was not the owner's steer"
+grep -q '"k":"cancel"' "$T/j" && fail "a file NAMED stop-5 cancelled the agent: the name is read again"
+grep -q '"t":"done"' "$T/j" && ran_case || fail "the agent did not finish its own work"
 ran_done test_inbox_envelope
-echo "stamped inbox: a peer's item is a follow-up (sender 2), an observer's and a level's start nothing (sender 3), a stop is found by kind and only from the owner, forged and broken envelopes are strangers', bare stop- files still stop: ok"
+echo "stamped inbox: a peer's item is a follow-up (sender 2), an observer's and a level's start nothing (sender 3), a stop is found by kind and only from the owner, forged and broken envelopes are strangers', a bare stop-N file is a steer: ok"

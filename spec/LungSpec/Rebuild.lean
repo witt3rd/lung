@@ -6,13 +6,11 @@ Two decisions were handler code in `Interp.lean`:
 
 * **`rebuild`**: what a journal holds (the limits of its header, the out-of-line store, the recorded events, the inbox ids already admitted),
   and when it is refused. `Lung.Interp.rebuild` only parses the header's text into the driver's `Limits` and calls this.
-* **the inbox kind**: an item whose id starts with `stop-` asks the agent to stop (the instance index's `stop` writes one), anything else is a
-  steer; and what the machine's note about it says.
+* **the inbox item of a bare file**: a steer from the commissioner (a stop is an envelope's kind, `LungSpec.Provenance`, never a name), and what the machine's note about it says.
 
 The theorems tie each to the other side of its convention: `rebuild_of_write` says that what a run writes (`writeLog`: the header first, a
 store text under the next handle, an event with the inbox id it admits) is exactly what `rebuild` reads back, also through the JSON codec
-(`rebuild_of_written_json`, over `entry_roundtrip`); `stop_prefix_iff_cancel` and `stopId_is_cancel` say the id the writer stamps and the
-prefix the reader tests are one convention, so a stop request cannot be read as a steer nor a steer as a stop. -/
+(`rebuild_of_written_json`, over `entry_roundtrip`); `bare_never_cancel` says a bare file is never read as a stop, whatever its name. -/
 namespace LungSpec
 open _root_.LungSpec.System
 
@@ -139,22 +137,14 @@ theorem rebuildBody_out_of_order (h : Nat) (t : String) (es : List Entry) (s : A
   simp [rebuildBody, hh]
   rfl
 
-/-! ## The inbox kind -/
+/-! ## The inbox item of a bare file -/
 
-/-- The id prefix a stop request carries. -/
-def stopPrefix : String := "stop-"
-
-/-- What an inbox item asks, from its id alone: a stop request or a steer. -/
-def kindOfId (id : String) : ItemKind := if id.startsWith stopPrefix then .stop else .steer
-
-/-- The id the instance index stamps on a stop request (`n`: the time it was written). -/
-def stopId (n : Nat) : String := stopPrefix ++ toString n
-
-/-- The id the interpreter stamps on a message from a member that finished (`n`: time, `h`: hash of the text). -/
+/-- The id the interpreter stamps on a message from a member that finished (`n`: time, `h`: hash of the text). Nothing reads the name. -/
 def pumpId (n : Nat) (h : UInt64) : String := "pump-" ++ toString n ++ "-" ++ toString h
 
-/-- The item the interpreter admits for a listed inbox id: from the commissioner, kind by the id. -/
-def pollItem (id : String) : InboxItem := ⟨id, 1, .owner, kindOfId id⟩
+/-- The item the interpreter admits for a bare file (one that holds no envelope): from the commissioner, a steer. **No name makes a file a stop any more**: a stop is an envelope of kind `stop` from the owner
+channel (`LungSpec.Provenance`), found by its stamp. -/
+def pollItem (id : String) : InboxItem := ⟨id, 1, .owner, .steer⟩
 
 /-- The note the agent reads for an admitted item. -/
 def itemNote (k : ItemKind) (text : String) : String :=
@@ -167,27 +157,17 @@ def itemLabel : ItemKind → String
   | .stop => "stop"
   | .steer => "steer"
 
-/-- **An inbox item becomes a cancel exactly when its id starts with `stop-`.** -/
-theorem stop_prefix_iff_cancel (cap : Nat) (id : String) (h n : Nat) :
-    inboxEvent cap (pollItem id) h n = .cancel ↔ id.startsWith "stop-" = true := by
-  unfold inboxEvent pollItem kindOfId stopPrefix
-  by_cases hs : id.startsWith "stop-" = true <;> simp [hs]
+/-- **A bare file is never a cancel**, whatever its name: the old `stop-` prefix is not read. -/
+theorem bare_never_cancel (cap : Nat) (id : String) (h n : Nat) : inboxEvent cap (pollItem id) h n ≠ .cancel := by
+  simp [inboxEvent, pollItem]
 
-/-- The id the writer stamps is the prefix the reader tests: a stop request written by `stop` is always read as a cancel. -/
-theorem stopId_is_cancel (cap : Nat) (n h sz : Nat) : inboxEvent cap (pollItem (stopId n)) h sz = .cancel := by
-  rw [stop_prefix_iff_cancel]
-  simp [stopId, stopPrefix]
+/-- A bare file is the commissioner's steer. -/
+theorem bare_is_steer (cap : Nat) (id : String) (h n : Nat) :
+    inboxEvent cap (pollItem id) h n = .deliver .owner ⟨1, resultPayload cap h n⟩ := by
+  simp [inboxEvent, pollItem]
 
-/-- …and a member's message is never read as a stop: it is delivered. -/
-theorem pumpId_not_cancel (cap : Nat) (n : Nat) (hh : UInt64) (h sz : Nat) : inboxEvent cap (pollItem (pumpId n hh)) h sz ≠ .cancel := by
-  rw [Ne, stop_prefix_iff_cancel]
-  simp [pumpId]
-
-/-- The kind a note is written for is the kind the machine acts on: a stop note is for a cancel, a steer note for a delivery. -/
-theorem note_kind_matches (cap : Nat) (id : String) (h n : Nat) :
-    (kindOfId id = .stop ↔ inboxEvent cap (pollItem id) h n = .cancel) := by
-  rw [stop_prefix_iff_cancel]
-  unfold kindOfId stopPrefix
-  by_cases hs : id.startsWith "stop-" = true <;> simp [hs]
+/-- …and a member's message is never read as a stop either: it is delivered. -/
+theorem pumpId_not_cancel (cap : Nat) (n : Nat) (hh : UInt64) (h sz : Nat) : inboxEvent cap (pollItem (pumpId n hh)) h sz ≠ .cancel :=
+  bare_never_cancel cap _ h sz
 
 end LungSpec

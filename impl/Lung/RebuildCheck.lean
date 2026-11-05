@@ -28,10 +28,8 @@ def oldRebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × 
   pure (lim, store, evs.toList, srcs)
 
 /-- The inbox decisions as `Interp.poll` and `Instances.stop` made them, verbatim. -/
-def oldKind (id : String) : ItemKind := if id.startsWith "stop-" then .stop else .steer
 def oldNote (k : ItemKind) (text : String) : String := if k == .stop then s!"[stop requested: {text}]" else s!"[steer from your parent: {text}]"
 def oldLabel (k : ItemKind) : String := if k == .stop then "stop" else "steer"
-def oldStopId (n : Nat) : String := s!"stop-{n}"
 def oldPumpId (n : Nat) (h : UInt64) : String := s!"pump-{n}-{h}"
 
 def render : Except String (Lung.Limits × Array String × List SEvent × List String) → String
@@ -63,19 +61,19 @@ def selfTest : IO UInt32 := do
   -- the gate must be able to fail: the enumeration holds both accepted and refused journals
   let degenerate := okCases == 0 || okCases == total || cases == 0
   if degenerate then IO.eprintln s!"[rebuild check] FAILED: the enumeration is degenerate ({okCases}/{total} accepted)"
-  let ids := ["", "stop", "stop-", "stop-1", "stop-1700000000", "Stop-1", "xstop-1", " stop-1", "pump-5-12", "steer-1", "s", "inbox-1", "stop_1", "stop-é"]
+  let ids := ["", "stop", "stop-", "stop-1", "stop-1700000000", "Stop-1", "xstop-1", " stop-1", "pump-5-12", "steer-1", "s", "inbox-1", "stop_1", "stop-é", "halt-3"]
   let texts := ["", "why", "line\nbreak \"q\" é"]
   let mut badInbox := 0
   for id in ids do
-    let k := (pollItem id).kind
-    if k != oldKind id then badInbox := badInbox + 1; IO.eprintln s!"[rebuild check] kind differs for {repr id}"
+    -- a bare file is the commissioner's steer, whatever its name (the `stop-` prefix is gone), worded as before
+    if (pollItem id).kind != .steer then badInbox := badInbox + 1; IO.eprintln s!"[rebuild check] a bare file {repr id} is not a steer"
     if (pollItem id).id != id || (pollItem id).sender != 1 || (pollItem id).channel != .owner then
       badInbox := badInbox + 1; IO.eprintln s!"[rebuild check] item differs for {repr id}"
+    if (match inboxEvent 100 (pollItem id) 0 1 with | .cancel => true | _ => false) then badInbox := badInbox + 1; IO.eprintln s!"[rebuild check] a bare file {repr id} is a cancel"
     for t in texts do
-      if itemNote k t != oldNote k t then badInbox := badInbox + 1; IO.eprintln s!"[rebuild check] note differs for {repr id} {repr t}"
-    if itemLabel k != oldLabel k then badInbox := badInbox + 1; IO.eprintln s!"[rebuild check] label differs for {repr id}"
+      if itemNote .steer t != oldNote .steer t || itemNote .stop t != oldNote .stop t then badInbox := badInbox + 1; IO.eprintln s!"[rebuild check] note differs for {repr t}"
+    if itemLabel .steer != oldLabel .steer || itemLabel .stop != oldLabel .stop then badInbox := badInbox + 1; IO.eprintln s!"[rebuild check] label differs"
   for n in [0, 1, 123456789012345678] do
-    if stopId n != oldStopId n then badInbox := badInbox + 1; IO.eprintln s!"[rebuild check] stopId differs for {n}"
     for h in [(0 : UInt64), 18446744073709551615, 42] do
       if pumpId n h != oldPumpId n h then badInbox := badInbox + 1; IO.eprintln s!"[rebuild check] pumpId differs for {n} {h}"
   let ok := bad == 0 && badInbox == 0 && !degenerate
