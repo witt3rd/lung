@@ -1,0 +1,11 @@
+# Sealed tests (decision 0014, item 2): tests that run NO Lean code, so no Lean change can affect them; scripts/select-tests.py drops their Lean dependencies (what the lander scripts' DEFAULT
+# text names: lean:*, the executables, the Lean sources) and keeps the rest (the scripts they run, the data they read). One test per line: TEST [exe=NAME] [mod:M | only:M]...
+#   exe=NAME  the one Lean executable the test really runs (the poisoned world keeps that binary and replaces every other with a tripwire)
+#   mod:M     the Lean module M and everything it imports; only:M  the file of module M alone: the Lean code the test may depend on, checked against what the executable REACHES (scripts/SealedReach.lean)
+# This list is gate-defining (select-tests.py: a change to it selects every test). The claim is checked on every run that selects the checking tests: scripts/test_sealed_tests.sh runs each
+# listed test in a copy of the tree whose Lean and C sources are poisoned, whose `lake`/`lean`/`leanc` and executables are tripwires, and which must still pass; scripts/test_sealed_reach.sh checks the allowances.
+scripts/test_action_lander.sh
+scripts/test_deliver_pr.sh
+scripts/test_land_direct.sh
+scripts/test_land.sh exe=lung-check only:LungSpec.Lander only:Lung.LanderCheck only:Lung.Check
+scripts/test_sealed_tests.sh exe=lung-check only:LungSpec.Lander only:Lung.LanderCheck only:Lung.Check

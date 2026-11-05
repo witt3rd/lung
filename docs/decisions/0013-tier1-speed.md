@@ -56,7 +56,7 @@ Measured, `LUNG_SELECT=1 scripts/tier1.sh` against the base, warm `.lake`, same 
 **Honest result: the 60-second target holds for a delta no executable depends on, and fails for a spec/handler delta.** Why, and what it would take:
 1. A Lean change reaches 40 of 45 tests: every `lung-agent` test (honestly affected, 0-21 s) and the five lander-family tests (`test_action_lander` 77 s, `test_relabel_attacks` 44 s, `test_deliver_pr` 31 s, `test_land` 27 s, `test_land_direct`).
    The lander tests stub Tier 1 and the regenerators (`TIER1_CMD`, `REGEN_CMD`, ...), but the selector reads the default text in `scripts/land` and follows it to every gate script, so they are "affected by any Lean change". A sound precision fix needs
-   the stubbing to be checked, not declared (a traced run of the test, Tier 2 side); it is not done here. Without those five a Lean delta would run in ~44 s of gates + ~7 s of rebuild + the longest `lung-agent` test (22 s) = **~75 s**.
+   the stubbing to be checked, not declared; it is done for four of the five in 0014, slice 3 (`scripts/sealed-tests.txt`: a poisoned tree and tripwires). Without those five a Lean delta would run in ~44 s of gates + ~7 s of rebuild + the longest `lung-agent` test (22 s) = **~75 s**.
 2. The floor under any delta is the **44 s of serial gates** (step 1). Running the five big ones concurrently (40 s -> 14 s) would make a Lean delta ~35 s, but `scripts/tier1.sh` may only gain lines (`scripts/gate-diff-improving.sh`), so that is the owner's
    gate decision; it is recorded here, not worked around.
 3. Therefore the lever that does not depend on either is step 3: one Tier 1 for a whole batch.
