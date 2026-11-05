@@ -25,6 +25,7 @@ import LungSpec.Delivery
 import LungSpec.Excerpt
 import LungSpec.Fence
 import LungSpec.FinishCheck
+import LungSpec.FleetEntry
 import LungSpec.Fleetwork
 import LungSpec.Gate
 import LungSpec.Handoff
