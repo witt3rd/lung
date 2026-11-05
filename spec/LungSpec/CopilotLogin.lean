@@ -57,7 +57,7 @@ def readLogin (text : String) : Option Login :=
   | .ok j => Login.ofJson j
   | .error _ => none
 
-def Login.keys : List String := ["type", "refresh", "access", "expires"]
+noncomputable def Login.keys : List String := ["type", "refresh", "access", "expires"]
 
 /-- **What a login writes, it reads back.** -/
 theorem login_roundtrip (l : Login) : Login.ofJson l.toJson = some l := by
