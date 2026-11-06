@@ -80,8 +80,10 @@ fi
 vrc=0; vmsg="NOT verified: no verifier configured"
 if [ "$verify" = "python3 scripts/gate-finish.py --jail" ]; then
   echo "task: the finish check, outside the jail"
-  (cd "$work" && python3 scripts/gate-finish.py --outside) || vrc=$?
-  case $vrc in 0) vmsg="verified: the finish check passed";; 1) vmsg="NOT verified: the finish check FAILED";; *) vmsg="NOT verified: the finish check could not judge it";; esac
+  fco=$(mktemp "${TMPDIR:-/tmp}/finish-check.XXXXXX"); trap 'rm -f "$fco"' EXIT
+  (cd "$work" && python3 scripts/gate-finish.py --outside) | tee "$fco" || vrc=$?
+  inh=$(grep -o 'done, with inherited red.*' "$fco" | tail -1 || true)   # a failure the base commit also has: named in the verdict, never hidden
+  case $vrc in 0) vmsg="verified: the finish check passed${inh:+; $inh}";; 1) vmsg="NOT verified: the finish check FAILED";; *) vmsg="NOT verified: the finish check could not judge it";; esac
 elif [ -n "$verify" ]; then vmsg="verified only by the in-jail LUNG_TASK_VERIFY ($verify): the harness did not re-run it"; fi
 git -C "$work" add -A
 subject=$(printf '%s' "${prompt%%$'\n'*}" | cut -c1-72)

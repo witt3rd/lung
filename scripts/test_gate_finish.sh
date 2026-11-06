@@ -26,7 +26,15 @@ cat > "$T/bin/lake" <<'EOT'
 case $1 in env) [ "${CLOSURE_OUT:-}" = none ] || cat "$T/closure.out";; build) echo "lake $*" >> "$T/calls"; exit "${BUILD_RC:-0}";; esac
 EOT
 chmod +x "$T/bin/lake"
-printf '#!/usr/bin/env bash\necho "$*" >> "$T/tests-run"; exit "${TESTS_RC:-0}"\n' > "$T/repo/scripts/run-tests-parallel.sh"
+# the stand-in runner records its arguments (in the scratch tree it ran in) and prints the runner's `FAIL scripts/test_X.sh` line for a test whose marker file exists there: red/X in the base commit (a failure the
+# base has too), newred/X made by the change (a failure it brings); it exits $TESTS_RC when no marker fired (a failure with no recognisable line)
+cat > "$T/repo/scripts/run-tests-parallel.sh" <<'EOT'
+#!/usr/bin/env bash
+echo "$(basename "$PWD"): $*" >> "$T/tests-run"; rc=${TESTS_RC:-0}
+for t in "$@"; do n=${t##*/}; n=${n%.sh}; if [ ! -f "$t" ]; then echo "FAIL $t: no such script" >&2; rc=1; elif [ -z "${NOMARK:-}" ] && { [ -e "red/$n" ] || [ -e "newred/$n" ]; }; then echo "FAIL $t: exit 1 after 1 s" >&2; rc=1; fi; done
+exit "$rc"
+EOT
+chmod +x "$T/repo/scripts/run-tests-parallel.sh"; mkdir -p "$T/repo/red"; : > "$T/repo/red/test_core"   # test_core is red on the base
 git -C "$T/repo" init -q -b main; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm base   # the stand-ins are part of the base: a change to the runner would select every test
 chk() { # chk MODE: run the finish check in the scratch tree -> rc, output in $T/out
   rc=0; : > "$T/calls"; : > "$T/tests-run"
@@ -58,9 +66,20 @@ chk outside
 # LUNG_FINISH_JAIL_TESTS=1: the old split, kept as a switch: the jail runs the tests it can judge and defers the outside-only ones
 LUNG_FINISH_JAIL_TESTS=1 chk jail
 [ $rc = 0 ] && grep -q 'scripts/test_breaker.sh' "$T/tests-run" && ! grep -qE 'test_task.sh|test_select_tests.sh|test_mise_home.sh' "$T/tests-run" && grep -q 'scripts/test_task.sh' "$T/out" && ran_case || fail "the old split switch must run the judgeable tests in the jail and defer the outside-only ones (rc $rc)"
+# INHERITED RED (slice 1): a failed test is re-run ONCE on the base (a clean clone of HEAD), only the failed ones; the failures must be a subset of the base's, by name
+git -C "$T/repo" checkout -q -- .; git -C "$T/repo" clean -fdq; printf -- '-- touched\n' >> "$T/repo/$L/Lung/Breaker.lean"; chk outside
+[ $rc = 0 ] && grep -q 'scripts/test_core.sh' "$T/tests-run" && grep -q 'PASS; done, with inherited red (the base fails them too): scripts/test_core.sh$' "$T/out" && ran_case || fail "a test red on the base too must be named as inherited, and the check must pass (rc $rc)"
+line=$(grep '^  inh=' scripts/task); fco=$T/out; eval "${line%%   \#*}"   # the harness's own line that lifts the names into its verdict (scripts/task), run on the real output
+[ "$inh" = "done, with inherited red (the base fails them too): scripts/test_core.sh" ] && grep -q 'verified: the finish check passed${inh:+; $inh}' scripts/task && ran_case || fail "scripts/task must carry the inherited names into its verdict (got '$inh')"
+[ "$(wc -l < "$T/tests-run")" = 2 ] && [ "$(tail -1 "$T/tests-run")" = "base: scripts/test_core.sh" ] && [ "$(grep -c 'lake bui[l]d' "$T/calls")" = 2 ] && ran_case || fail "the base run must be ONE run of only the failed test, after the base is rebuilt (the diff touches Lean): $(tail -c 300 "$T/tests-run")"
+mkdir -p "$T/repo/newred"; : > "$T/repo/newred/test_breaker"; chk outside
+[ $rc = 1 ] && grep -q 'FAIL: selected tests failed.*new: scripts/test_breaker.sh' "$T/out" && ! grep -q 'new:.*test_core' "$T/out" && ! grep -q 'inherited red' "$T/out" && ran_case || fail "a failure the base does not have must FAIL the check, named as new, even beside an inherited one (rc $rc)"
+rm -r "$T/repo/newred"; printf 'x\n' > "$T/repo/scripts/test_added.sh"; mkdir -p "$T/repo/newred"; : > "$T/repo/newred/test_added"; chk outside   # the change ADDS test_added, which fails: it is not on the base, so it is new
+[ $rc = 1 ] && grep -q 'FAIL: selected tests failed.*new: scripts/test_added.sh' "$T/out" && ran_case || fail "a failing test the change adds is not on the base: its failure is new (rc $rc)"
+rm -r "$T/repo/newred" "$T/repo/scripts/test_added.sh"; NOMARK=1 TESTS_RC=1 chk outside   # the runner fails and prints no test line: nothing to compare, nothing inherited
+[ $rc = 1 ] && grep -q 'FAIL: selected tests failed' "$T/out" && ! grep -q inherited "$T/out" && [ "$(wc -l < "$T/tests-run")" = 1 ] && ran_case || fail "a failure with no recognisable test line is never inherited and the base is not run (rc $rc)"
 BUILD_RC=1 chk jail
 [ $rc = 1 ] && grep -q 'FAIL: the build failed' "$T/out" && [ ! -s "$T/tests-run" ] && ran_case || fail "a failed build must FAIL and run no test (rc $rc)"
-TESTS_RC=1 chk outside
-[ $rc = 1 ] && grep -q 'FAIL: selected tests failed' "$T/out" && ran_case || fail "a failing selected test must FAIL outside (rc $rc)"
+
 ran_done test_gate_finish
 echo "tier1: gate-finish: ok"
