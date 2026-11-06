@@ -10,4 +10,5 @@ m3_bytes_d200 30480
 # m4_allocs_turn0: RAISED 2696 -> 3002 by the per-call numbers (decision 0020: one journal append a model call); REQUIRED TARGET: back to <= 2900 by 2026-12-02, by folding the per-call numbers into the existing llm_reply record (no extra append). Approved by main (msg 229).
 m4_allocs_turn0 3002
 m4_alloc_slope 439
-m5_faults 1328
+# m5_faults: RAISED 1328 -> 1342 (+1.1%, budget 2100) by the per-call numbers and `lung-agent usage` (decision 0020: more module-initial constants and code in the binary, +8 minor faults a slice); REQUIRED TARGET: back to <= 1328 by 2026-12-02 (the startup-cost lane).
+m5_faults 1342
