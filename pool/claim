@@ -234,8 +234,8 @@ if [ "$o" = done ] && [ "$k" = verified ]; then
        fi;;
   esac
 fi
-jq -nc --arg o "$o" --arg k "$k" --arg s "$sha" --arg b "$br" --arg h "$me" --arg f "$fin" --arg v "$verdict" --arg ft "$ftests" --arg ls "$landed_sha" --arg w "$worker" --argjson tr "$trc" --argjson c "${calls:-0}" --argjson pt "${ptok:-0}" \
-  --argjson ct "${ctok:-0}" --argjson wall "$((t2 - t1))" --arg inf "${infer:-0}" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud}' > "$scratch/summary.json"
+jq -nc --arg o "$o" --arg k "$k" --arg s "$sha" --arg b "$br" --arg h "$me" --arg f "$fin" --arg v "$verdict" --arg ft "$ftests" --arg ls "$landed_sha" --arg pj "$project" --arg wh "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" --arg w "$worker" --argjson tr "$trc" --argjson c "${calls:-0}" --argjson pt "${ptok:-0}" \
+  --argjson ct "${ctok:-0}" --argjson wall "$((t2 - t1))" --arg inf "${infer:-0}" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,project:$pj,what:$wh,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud}' > "$scratch/summary.json"
 fin "$(cat "$scratch/summary.json")" && reported=1
 say "reported $id: $o${k:+($k)} sha=${sha:--} calls=$calls wall=$((t2 - t1))s (prebuild ${buildS}s) inference=${infer:-0}s (task exit $trc, agent exit ${arc:--})"
 [ -z "$landed_sha" ] || say "LANDED $id: $project main $landed_sha (the project's own lander, zero hands); the outcome is landed, with its sha"

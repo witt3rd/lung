@@ -48,5 +48,18 @@ add b1 nolander; tick
 # a project that is not a repository name
 printf '{"project":"x/../y","intent":"i","done_when":"d","files":"discover","needs":[],"mock":"ok"}' > "$T/bad.json"; pool/lung-q-git send pool c1 "$(cat "$T/bad.json")" >/dev/null
 tick; [ "$(outcome c1 | cut -f1,2)" = "$(printf 'blocked\tbadProject')" ] && ran_case || fail "a project that is not a repository name was not blocked(badProject): $(outcome c1)"
+# pool/task: ONE command enqueues a real task for any repository and reads its row back
+export LUNG_Q=$(pwd)/pool/lung-q-git
+id=$(pool/task withlander "Fix the   typo in docs" --done-when "docs/pilot-x.md exists" --files docs/x.md --priority 2 2>"$T/err") || fail "pool/task refused: $(cat "$T/err")"
+[[ $id =~ ^withlander-fix-the-typo-in-docs-[0-9a-f]{6}$ ]] && [ "$(pool/lung-q-git snapshot pool | jq -r --arg i "$id" 'select(.body.id==$i) | [.body.project, .body.priority, .body.files, .body.keys[0]] | @tsv')" = "$(printf 'withlander\t2\tdocs/x.md\tfile:withlander:docs/x.md')" ] && ran_case || fail "pool/task did not mint the id from repo and intent, or enqueue the item: $id"
+[ "$(pool/task --status "$id" | tail -n 1 | awk '{print $1, $2, $3, $4, $5, $6, $7}')" = "$id withlander pending - - - -" ] && ran_case || fail "the status of a waiting item: $(pool/task --status "$id")"
+id2=$(pool/task withlander "Fix the   typo in docs" --done-when "docs/pilot-x.md exists") && [ "$id2" != "$id" ] && ran_case || fail "the same words asked twice are not two items"
+if pool/task withlander "x" 2>"$T/err"; then fail "an item without --done-when was enqueued"; fi
+if pool/task "../x" "x" --done-when d 2>"$T/err"; then fail "a repository name that is a path was enqueued"; fi
+if pool/task withlander "x" --done-when d --files scripts/land-direct 2>"$T/err"; then fail "an item naming the repository's lander was enqueued"; fi
+grep -q "no crew can write (readOnlyPath: scripts/land-direct)" "$T/err" && ran_case || fail "the refusal of the lander file is not told: $(cat "$T/err")"
+row=$(pool/task --status a1 | tail -n 1)
+[[ $row =~ ^a1\ +withlander\ +finished\ +[0-9]+\ +[0-9]+\ +landed\(verified\)\ +$sha\ +add\ a\ pilot\ page ]] && ran_case || fail "the status row of the landed item a1 (sha $sha): $row"
+[ "$(pool/task --status | wc -l)" -ge 5 ] && ! pool/task --status nope 2>/dev/null && ran_case || fail "the status table, or an unknown id is not exit 1"
 ran_done test_pool_claim_foreign
 echo "tier1: pool claim foreign: a project is any repository by name: cloned to the cache, worktree from the fresh origin/main, landed by its own lander or blocked(noLander): ok"

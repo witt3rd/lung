@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# pool/task: the ONE command that enqueues a real task for any repository of ours, and reads its row back. It is the thing the firstmate harness calls.
+#   pool/task REPO "intent" --done-when "how it is checked" [--files a,b] [--priority N]     enqueue; prints the item id (and nothing else on stdout); exit 2 on a refusal (the words are on stderr)
+#   pool/task --status [ID]                                                                    the table row of ID (every item without one): id, repo, state, calls, seconds, outcome, landed sha, what
+# REPO is any witt3rd repository by name (the pool resolves it to this host's clone cache: pool/claim, pool/repo-cache). The id is minted from the repository and the intent:
+# `<repo>-<words of the intent>-<6 hex>` (the hex hashes the repository, the intent and the instant, so the same words asked twice are two items; an id is sent once, ever). The item is
+# an ordinary pool/enqueue item (a refusal there, e.g. a file the crew cannot write, is this command's refusal). `calls` and `seconds` are the run's (model calls, the task's wall clock); a
+# landed item shows the sha it has on that repository's main; an item still waiting or running shows `-` there.
+# Env: LUNG_Q (the port implementation, default lung-q beside this script) and its connection variables, LUNG_HOME.
+export LC_ALL=C
+set -uo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); Q=${LUNG_Q:-$HERE/lung-q}
+die() { echo "task: $*" >&2; exit 2; }
+usage() { sed -n '2,5p' "$0" >&2; exit 2; }
+T=$(mktemp -d "${TMPDIR:-/tmp}/lung-task.XXXXXX"); trap 'rm -rf "$T"' EXIT
+if [ "${1:-}" = --status ]; then
+  want=${2:-}; [ $# -le 2 ] || usage
+  "$Q" snapshot pool > "$T/snap" || exit $?; "$Q" outcomes pool > "$T/outs" || exit $?
+  rows=$(jq -rs --arg want "$want" '
+    def what: ((.intent // .what // "") | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]);
+    ([.[] | select(._s == "live")] | map({id: .body.id, repo: (.body.project // "-"), state: (if .visible then "pending" else "running@" + (.host // "?") end), calls: "-", secs: "-", out: "-", sha: "-", what: (.body | what)})) as $live
+    | ([.[] | select(._s == "fin")] | map({id: .id, repo: (.body.project // "-"), state: "finished", calls: ((.body.calls // "-") | tostring), secs: ((.body.wallS // "-") | tostring),
+        out: ((.body.outcome // "-") + (if (.body.kind // "") != "" then "(" + .body.kind + ")" else "" end)), sha: (.body.landedSha // "-" | if . == "" then "-" else . end), what: (.body | what)})) as $done
+    | ($done + ($live | map(select(. as $l | [$done[] | .id] | index($l.id) | not)))) | map(select($want == "" or .id == $want))
+    | .[] | [.id, .repo, .state, .calls, .secs, .out, .sha, .what] | @tsv' \
+    <(jq -c '. + {_s: "live"}' "$T/snap") <(jq -c '. + {_s: "fin"}' "$T/outs")) || exit 2
+  [ -n "$rows" ] || { [ -z "$want" ] || echo "task: no item $want in the pool" >&2; [ -z "$want" ] || exit 1; exit 0; }
+  { printf 'ID\tREPO\tSTATE\tCALLS\tSECONDS\tOUTCOME\tLANDED\tWHAT\n'; printf '%s\n' "$rows"; } | column -t -s "$(printf '\t')"
+  exit 0
+fi
+repo=; intent=; done_when=; files=; prio=
+args=(); while [ $# -gt 0 ]; do case $1 in
+  --done-when) done_when=${2:?--done-when needs a value}; shift;; --files) files=${2:?--files needs a value}; shift;; --priority) prio=${2:?--priority needs a number}; shift;;
+  -h|--help) usage;; -*) die "unknown flag $1";; *) args+=("$1");; esac; shift; done
+[ ${#args[@]} -eq 2 ] || usage
+repo=${args[0]}; intent=${args[1]}
+[[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $repo != *..* ]] || die "'$repo' is not a repository name (one path component: letters, digits, . _ -)"
+[ -n "$done_when" ] || die "--done-when is required: every item names how it is checked"
+[[ -z $prio || $prio =~ ^[0-9]$ ]] || die "--priority is one digit, 0-9"
+one() { tr -s '[:space:]' ' ' <<<"$1" | sed 's/^ //; s/ $//'; }   # a brief is key: value lines: one line each
+intent=$(one "$intent"); done_when=$(one "$done_when"); [ -n "$intent" ] || die "the intent is empty"
+slug=$(tr '[:upper:]' '[:lower:]' <<<"$intent" | tr -cs 'a-z0-9' '\n' | head -n 6 | paste -sd- | cut -c1-40 | sed 's/-*$//')
+hex=$(printf '%s\0%s\0%s' "$repo" "$intent" "$(date +%s%N)" | sha256sum | cut -c1-6)
+id=$repo-${slug:-task}-$hex
+{ echo "project: $repo"; echo "intent: $intent"; echo "done-when: $done_when"; [ -z "$files" ] || echo "files: $files"; [ -z "$prio" ] || echo "priority: $prio"; } > "$T/brief"
+"$HERE/enqueue" add "$id" --brief "$T/brief" --no-backlog > "$T/out" 2> "$T/err" || { cat "$T/err" >&2; [ ! -s "$T/out" ] || cat "$T/out" >&2; exit 2; }
+cat "$T/err" >&2
+echo "$id"
