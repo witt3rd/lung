@@ -96,6 +96,8 @@ structure Reply where
   finish : Option String
   /-- the prompt tokens and the cached ones, when the provider reports a prompt count (cache coherence) -/
   cache : Option (Nat × Nat)
+  /-- the provider's whole usage report (completion and reasoning tokens too): the per-call numbers (`LungSpec.CallNumbers`) -/
+  usage : Option Usage
 
 /-- Arguments that are empty or white space mean no arguments: `{}`. -/
 def args (a : String) : String := if a.trimAscii.isEmpty then "{}" else a
@@ -136,7 +138,7 @@ def read (r : Response) : Except String Reply :=
     let content := c.message.content.getD ""
     let calls := (c.message.toolCalls.map callOf).toArray
     if calls.isEmpty && content.trimAscii.isEmpty then .error "empty reply"
-    else .ok ⟨content, calls, cost r.usage, r.model, c.finishReason, cache r.usage⟩
+    else .ok ⟨content, calls, cost r.usage, r.model, c.finishReason, cache r.usage, r.usage⟩
 
 theorem read_empty (r : Response) (c : Choice) (cs : List Choice) (h : r.choices = c :: cs) (hc : (c.message.content.getD "").trimAscii.isEmpty = true)
     (ht : c.message.toolCalls = []) : read r = .error "empty reply" := by
@@ -149,6 +151,16 @@ theorem read_first (r : Response) (c : Choice) (cs : List Choice) (h : r.choices
   split at hr
   · simp at hr
   · simp at hr; subst hr; simp
+
+/-- **The report is kept whole**: a reply carries exactly the usage the provider reported, so the numbers of a call are its counts and nothing is lost on the way. -/
+theorem read_usage (r : Response) (rep : Reply) (hr : read r = .ok rep) : rep.usage = r.usage := by
+  unfold read at hr
+  split at hr
+  · simp at hr
+  · simp at hr
+    split at hr
+    · simp at hr
+    · simp at hr; subst hr; rfl
 
 /-- Missing indexes are read as 0 (the library refuses them by default). -/
 def policy : Policy := { missingIndexIsZero := true }
@@ -205,5 +217,74 @@ theorem decode_json (plain stream : String → Except String Reply) (raw : Strin
 
 theorem decode_stream (plain stream : String → Except String Reply) (raw : String) (h : isJson raw = false) : decode plain stream raw = stream raw := by
   simp [decode, h]
+
+/-! ### The route that served a call (OpenRouter names its backend in every chunk) -/
+
+/-- The key a provider names its backend under, with its closing quote and colon: an unescaped quote is a JSON key, never text (text has its quotes escaped, so `\"provider\":` inside a string does not match). -/
+def providerKey : String := "\"provider\":"
+
+def quote : Char := Char.ofNat 34
+
+/-- The word of a quoted value at the head of `cs` (white space may come first): up to the next quote. An empty word, or one with an escape in it, is none. -/
+def quotedWord (cs : List Char) : Option String :=
+  match cs.dropWhile Char.isWhitespace with
+  | q :: rest =>
+    if q = quote then
+      let p := String.ofList (rest.takeWhile (· != quote))
+      if p.isEmpty || p.toList.contains (Char.ofNat 92) then none else some p
+    else none
+  | [] => none
+
+/-- The backend that served a call, read from the head of the answer (the first chunk of a stream, or a plain answer's top level): the quoted word after the first `"provider":`.
+No such key, or a value that is not a clean word, is none. The library's `Response` does not carry it. -/
+def providerOf (head : String) : Option String :=
+  match head.splitOn providerKey with
+  | _ :: piece :: _ => quotedWord piece.toList
+  | _ => none
+
+/-- How much of the answer is read for the route: the first chunk carries it. -/
+def providerWindow : Nat := 2048
+
+/-- The route of a whole answer: read from its head. -/
+def routeOf (raw : String) : Option String := providerOf (raw.take providerWindow).toString
+
+theorem takeWhile_ne_quote (l : List Char) : ∀ c ∈ l.takeWhile (· != quote), c ≠ quote := by
+  induction l with
+  | nil => simp
+  | cons a l ih =>
+    intro c hc
+    by_cases h : (a != quote) = true
+    · have e : (a :: l).takeWhile (· != quote) = a :: l.takeWhile (· != quote) := List.takeWhile_cons_of_pos h
+      rw [e] at hc
+      rcases List.mem_cons.mp hc with rfl | hm
+      · simpa using h
+      · exact ih c hm
+    · have e : (a :: l).takeWhile (· != quote) = [] := List.takeWhile_cons_of_neg (by simpa using h)
+      rw [e] at hc
+      simp at hc
+
+/-- **A route is one clean word**: never empty, never holding a quote. -/
+theorem quotedWord_clean (cs : List Char) (p : String) (h : quotedWord cs = some p) : p ≠ "" ∧ quote ∉ p.toList := by
+  unfold quotedWord at h
+  split at h
+  · rename_i q rest _
+    split at h
+    · simp only at h
+      split at h
+      · simp at h
+      · simp at h; subst h
+        refine ⟨?_, ?_⟩
+        · rename_i hc; intro e; simp [e] at hc
+        · simp only [String.toList_ofList]
+          intro hm
+          exact takeWhile_ne_quote _ _ hm rfl
+    · simp at h
+  · simp at h
+
+theorem providerOf_clean (head p : String) (h : providerOf head = some p) : p ≠ "" ∧ quote ∉ p.toList := by
+  unfold providerOf at h
+  split at h
+  · exact quotedWord_clean _ _ h
+  · simp at h
 
 end LungSpec.WireReply
