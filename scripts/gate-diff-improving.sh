@@ -48,7 +48,7 @@ RULES = {
                                   (r"LungSpec/\S+", {"funcs": "free", "reuse": "free", **D("alloc", "apply", "panic", "rc")}, False)],
  "scripts/fbip-baseline.txt":    [(r"lp_\S+", {"fresh": "down", "reuse": "up", "wasted": "down"}, False)],
  "scripts/ledger-baseline.txt":  [(r"proved", {"f0": "up"}, False), (r"open", {"f0": "down"}, False), (r"total", {"f0": "up"}, False)],
- "scripts/footprint-baseline.txt": [(r"\S+", {"*": "down"}, False)],   # format not fixed yet: any number may only fall, no key may go
+ "scripts/footprint-baseline.txt": [(r"\S+", {"*": "down"}, False)],   # `key value` rows: any number may only fall, no key may go; a rise needs an approval on the base like the other positional files (APPROVABLE below)
 }
 LISTS = ["scripts/closure-handlers.txt", "scripts/closure-refined.txt", "scripts/protected-paths.txt", "scripts/closure-deciding-debt.txt", "scripts/generated-paths.txt",
          "scripts/protected-set.sh", "scripts/symbols.deny", "scripts/ledger-bridges.txt"]
@@ -74,9 +74,9 @@ def parse(text):
 
 
 APPROVALS = "scripts/baseline-approvals.txt"
-APPROVABLE = ("scripts/closure-baseline.txt", "scripts/cgate-baseline.txt", "scripts/fbip-baseline.txt", "scripts/ledger-baseline.txt")   # the files scripts/baseline-monotone.py also reads
+APPROVABLE = ("scripts/closure-baseline.txt", "scripts/cgate-baseline.txt", "scripts/fbip-baseline.txt", "scripts/ledger-baseline.txt", "scripts/footprint-baseline.txt")   # the files scripts/baseline-monotone.py also reads, and the footprint baseline (judged here only)
 def approval_key(p, k, f):   # the key as baseline-approvals.txt (and baseline-monotone.py) names it: a positional file by its key, a named-field file by `key field`
-    return k if p in ("scripts/closure-baseline.txt", "scripts/ledger-baseline.txt") else f"{k} {f}"
+    return k if p in ("scripts/closure-baseline.txt", "scripts/ledger-baseline.txt", "scripts/footprint-baseline.txt") else f"{k} {f}"
 def approved(p, k, f, a_s, b_s):
     """(True, the approval line) when a rise a_s -> b_s of this key is authorized exactly, one time, by a line already on the base; else (False, why not)."""
     if p not in APPROVABLE: return False, "no approvals for this file"

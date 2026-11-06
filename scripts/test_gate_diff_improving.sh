@@ -12,12 +12,13 @@ fail() { echo "tier1: gate-diff-improving: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 git init -q -b main "$T/r"; cd "$T/r"; git config user.email t@t; git config user.name t; git config core.hooksPath /dev/null
 mkdir -p scripts docs spec/LungSpec
-files="scripts/closure-baseline.txt scripts/cgate-baseline.txt scripts/fbip-baseline.txt scripts/ledger-baseline.txt scripts/tier1.sh scripts/closure-handlers.txt
+files="scripts/closure-baseline.txt scripts/cgate-baseline.txt scripts/fbip-baseline.txt scripts/ledger-baseline.txt scripts/footprint-baseline.txt scripts/tier1.sh scripts/closure-handlers.txt
 scripts/closure-refined.txt scripts/protected-paths.txt scripts/generated-paths.txt scripts/ClosureGate.lean scripts/LedgerGate.lean scripts/cgate.py scripts/fbip.py docs/proof-ledger.md"
 for f in $files; do cp "$root/$f" "$f"; done
 echo "-- ledger" > spec/LungSpec/Ledger.lean; echo unrelated > docs/other.md
 # the approvals ON THE BASE (the owner's word): one exact rise of the handler mass, one of a target (never honoured), one of an unverified module, one of an allocation (a named-field file)
 H=$(awk '$1=="handler_mass"{print $2}' scripts/closure-baseline.txt); TG=$(awk '$1=="handler_mass_target"{print $2}' scripts/closure-baseline.txt)
+F4=$(awk '$1=="m4_allocs_turn0"{print $2}' scripts/footprint-baseline.txt); F5=$(awk '$1=="m5_faults"{print $2}' scripts/footprint-baseline.txt)
 AL=$(grep -m1 '^LungSpec/Agent ' scripts/cgate-baseline.txt | sed -E 's/.* alloc=([0-9]+).*/\1/')
 cat > scripts/baseline-approvals.txt <<EOT
 # approvals (test)
@@ -25,6 +26,9 @@ closure-baseline.txt | handler_mass | $H | $((H + 7)) | the approved rise | 2026
 closure-baseline.txt | handler_mass_target | $TG | $((TG + 1)) | a target rise: never honoured | 2026-11-05
 closure-baseline.txt | Lung.CopilotNet | 7 | 9 | an approved module rise | 2026-11-05
 cgate-baseline.txt | LungSpec/Agent alloc | $AL | $((AL + 3)) | an approved allocation rise | 2026-11-05
+footprint-baseline.txt | m4_allocs_turn0 | $F4 | $((F4 + 306)) | an approved footprint rise (a key-value file: the bare key) | 2026-11-05
+footprint-baseline.txt | m5_faults | $F5 | $((F5 + 14)) | a second approved footprint rise, used twice below | 2026-11-05
+footprint-baseline.txt | m9_target | - | 5 | a footprint target: never honoured | 2026-11-05
 EOT
 git add -A; git commit -qm base; base=$(git rev-parse HEAD)
 # mut <name> <expected: pass|fail> <needle expected in the output> <command that mutates the tree>
@@ -93,6 +97,26 @@ mut "approved: a forged approval in the same change" fail "edits the approvals f
 mut "approved: the real rise with the approvals file touched" fail "edits the approvals file" eval "hm $((H + 7)); echo '# x' >> scripts/baseline-approvals.txt"
 mut "approved: a target rise, though a line names it" fail "target"       num 's/^handler_mass_target ([0-9]+)/echo "handler_mass_target $((\1+1))"/e' scripts/closure-baseline.txt
 mut "approved: no line for a new key"     fail "no approval line"       eval 'echo "Lung.New 1" >> scripts/closure-baseline.txt'
+# THE FOOTPRINT BASELINE (`key value` rows, scripts/fgate.sh): any number may only fall; a rise is approvable EXACTLY like the other positional files (the bare key, on the base, one time, never a target, never by the change itself)
+fp() { sed -i -E "s/^($1) [0-9]+/\1 $2/" scripts/footprint-baseline.txt; }
+mut "footprint: a fall"                       pass "footprint-baseline"    fp m1_bytes_per_agent 500
+mut "footprint: an approved rise"             pass "approved on the base"  fp m4_allocs_turn0 $((F4 + 306))
+mut "footprint: two approved rises"           pass "approved on the base"  eval "fp m4_allocs_turn0 $((F4 + 306)); fp m5_faults $((F5 + 14))"
+mut "footprint: the same rise, no line"       fail "no approval line"      fp m3_allocs_d0 99999
+mut "footprint: a key the line does not name" fail "no approval line"      fp m4_alloc_slope 99999
+mut "footprint: bigger than approved"         fail "no approval line"      fp m4_allocs_turn0 $((F4 + 307))
+mut "footprint: smaller than approved"        fail "no approval line"      fp m4_allocs_turn0 $((F4 + 305))
+mut "footprint: a key removed"                fail "removed"               eval "sed -i '/^m1_bytes_per_agent /d' scripts/footprint-baseline.txt"
+mut "footprint: a forged line in the same change" fail "edits the approvals file" eval "fp m3_allocs_d50 99999; echo 'footprint-baseline.txt | m3_allocs_d50 | 356 | 99999 | forged | 2099-01-01' >> scripts/baseline-approvals.txt"
+mut "footprint: the real rise with the approvals file touched" fail "edits the approvals file" eval "fp m4_allocs_turn0 $((F4 + 306)); echo '# x' >> scripts/baseline-approvals.txt"
+mut "footprint: a target, though a line names it" fail "target"            eval "echo 'm9_target 5' >> scripts/footprint-baseline.txt"
+mut "footprint: a new key, no line"           fail "no approval line"      eval "echo 'm8_new 5' >> scripts/footprint-baseline.txt"
+# ONE TIME: the approved footprint rise lands, the number falls back, the same rise again is "already used"
+fp m5_faults $((F5 + 14)); git add -A; git commit -qm "the approved footprint rise lands"; fp m5_faults "$F5"; git add -A; git commit -qm "the faults fall back"; base3=$(git rev-parse HEAD)
+fp m5_faults $((F5 + 14)); git add -A; git commit -qm "the same footprint rise again"
+out=$("$gate" "$base3" HEAD 2>&1) && rc=0 || rc=$?
+[ "$rc" = 1 ] && grep -qF "already used" <<<"$out" && ran_case || fail "a footprint approval was used twice ($out)"
+git reset -q --hard "$base"
 # ONE TIME: after the approved rise landed and the mass fell back, the same line does not authorize the same rise again
 hm $((H + 7)); git add -A; git commit -qm "the approved rise lands"; hm "$H"; git add -A; git commit -qm "the mass falls back"; base2=$(git rev-parse HEAD)
 hm $((H + 7)); git add -A; git commit -qm "the same rise again"
