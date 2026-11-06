@@ -923,4 +923,130 @@ theorem landed_only_through_gates {q : Queue} (h : Reachable q) (e : Entry) (he 
   have := (reachable_inv h).gates e he
   simpa [Entry.gatesOk, hl] using this
 
+
+/-! ## Determinism: `choose` reads the queue as a set (entries and registry up to order), so every host computing it from one log agrees. -/
+theorem prec_trans (pr : Params) (now : Nat) (a b c : Item) (h₁ : prec pr now a b = true) (h₂ : prec pr now b c = true) : prec pr now a c = true := by
+  simp only [prec, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at *
+  dsimp only [ItemId] at *
+  omega
+
+theorem prec_asym (pr : Params) (now : Nat) (a b : Item) (h₁ : prec pr now a b = true) (h₂ : prec pr now b a = true) : False := by
+  simp only [prec, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at *
+  dsimp only [ItemId] at *
+  omega
+
+theorem prec_total (pr : Params) (now : Nat) (a b : Item) (h : a.id ≠ b.id) : prec pr now a b = true ∨ prec pr now b a = true := by
+  simp only [prec, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+  dsimp only [ItemId] at *
+  omega
+
+theorem foldl_min {α : Type} (lt : α → α → Bool) (S : List α) (htr : ∀ a ∈ S, ∀ b ∈ S, ∀ c ∈ S, lt a b = true → lt b c = true → lt a c = true)
+    (htot : ∀ a ∈ S, ∀ b ∈ S, a ≠ b → lt a b = true ∨ lt b a = true) :
+    ∀ (xs : List α) (m : α), m ∈ S → (∀ x ∈ xs, x ∈ S) →
+      (xs.foldl (fun m y => if lt y m then y else m) m ∈ S) ∧
+      ∀ z ∈ m :: xs, z = xs.foldl (fun m y => if lt y m then y else m) m ∨ lt (xs.foldl (fun m y => if lt y m then y else m) m) z = true := by
+  intro xs
+  induction xs with
+  | nil => intro m hm _; simp [hm]
+  | cons y ys ih =>
+    intro m hm hys
+    have hy : y ∈ S := hys y List.mem_cons_self
+    have hys' : ∀ x ∈ ys, x ∈ S := fun x hx => hys x (List.mem_cons_of_mem _ hx)
+    simp only [List.foldl_cons]
+    by_cases hl : lt y m = true
+    · simp only [hl, ite_true]
+      obtain ⟨hr, hmin⟩ := ih y hy hys'
+      refine ⟨hr, fun z hz => ?_⟩
+      rcases List.mem_cons.1 hz with rfl | hz
+      · rcases hmin y List.mem_cons_self with h | h
+        · exact Or.inr (h ▸ hl)
+        · exact Or.inr (htr _ hr _ hy _ hm h hl)
+      · exact hmin z hz
+    · simp only [hl, Bool.false_eq_true, ite_false]
+      obtain ⟨hr, hmin⟩ := ih m hm hys'
+      refine ⟨hr, fun z hz => ?_⟩
+      rcases List.mem_cons.1 hz with rfl | hz
+      · exact hmin z List.mem_cons_self
+      · rcases List.mem_cons.1 hz with rfl | hz
+        · by_cases hym : z = m
+          · exact hmin z (hym ▸ List.mem_cons_self)
+          · have hmy : lt m z = true := by
+              rcases htot z hy m hm hym with h | h
+              · exact absurd h hl
+              · exact h
+            rcases hmin m List.mem_cons_self with h | h
+            · exact Or.inr (h ▸ hmy)
+            · exact Or.inr (htr _ hr _ hm _ hy h hmy)
+        · exact hmin z (List.mem_cons_of_mem _ hz)
+
+theorem best?_perm {α : Type} (lt : α → α → Bool) {l l' : List α} (hp : l.Perm l')
+    (htr : ∀ a ∈ l, ∀ b ∈ l, ∀ c ∈ l, lt a b = true → lt b c = true → lt a c = true)
+    (hasym : ∀ a ∈ l, ∀ b ∈ l, lt a b = true → lt b a = true → False)
+    (htot : ∀ a ∈ l, ∀ b ∈ l, a ≠ b → lt a b = true ∨ lt b a = true) : best? lt l = best? lt l' := by
+  have htr' : ∀ a ∈ l', ∀ b ∈ l', ∀ c ∈ l', lt a b = true → lt b c = true → lt a c = true :=
+    fun a ha b hb c hc => htr a (hp.mem_iff.2 ha) b (hp.mem_iff.2 hb) c (hp.mem_iff.2 hc)
+  have htot' : ∀ a ∈ l', ∀ b ∈ l', a ≠ b → lt a b = true ∨ lt b a = true :=
+    fun a ha b hb => htot a (hp.mem_iff.2 ha) b (hp.mem_iff.2 hb)
+  cases hl : l with
+  | nil => rw [hl] at hp; rw [hp.symm.eq_nil]
+  | cons x xs =>
+    cases hl' : l' with
+    | nil => rw [hl, hl'] at hp; exact absurd hp.length_eq (by simp)
+    | cons x' xs' =>
+      subst hl; subst hl'
+      obtain ⟨hr, hmin⟩ := foldl_min lt (x :: xs) htr htot xs x List.mem_cons_self (fun a ha => List.mem_cons_of_mem _ ha)
+      obtain ⟨hr', hmin'⟩ := foldl_min lt (x' :: xs') htr' htot' xs' x' List.mem_cons_self (fun a ha => List.mem_cons_of_mem _ ha)
+      simp only [best?, Option.some.injEq]
+      generalize xs.foldl (fun m y => if lt y m then y else m) x = r at *
+      generalize xs'.foldl (fun m y => if lt y m then y else m) x' = r' at *
+      by_cases h : r = r'
+      · exact h
+      · exfalso
+        have h1 := hmin r' (hp.mem_iff.2 hr')
+        have h2 := hmin' r (hp.mem_iff.1 hr)
+        rcases h1 with h1 | h1
+        · exact h h1.symm
+        · rcases h2 with h2 | h2
+          · exact h h2
+          · exact hasym r hr r' (hp.mem_iff.2 hr') h1 h2
+
+theorem used_perm (q r : Queue) (he : q.entries.Perm r.entries) (h : HostId) : q.used h = r.used h :=
+  (List.Perm.map _ he).sum_nat
+
+theorem canClaim_perm (q r : Queue) (he : q.entries.Perm r.entries) (e : Entry) (h : Quals) : q.canClaim e h = r.canClaim e h := by
+  have hl : ∀ x, x ∈ q.landedIds ↔ x ∈ r.landedIds := fun x => (List.Perm.filterMap _ he).mem_iff
+  have hk : ∀ k, k ∈ q.heldKeys ↔ k ∈ r.heldKeys := fun k => by simp [Queue.heldKeys, List.mem_flatMap, List.mem_filter, he.mem_iff]
+  simp only [Queue.canClaim, Queue.depsMet, Queue.keysFree, Queue.fitsNow, used_perm q r he]
+  have h1 : (e.item.deps.all (· ∈ q.landedIds)) = (e.item.deps.all (· ∈ r.landedIds)) := by simp [hl]
+  have h2 : (e.item.keys.all (· ∉ q.heldKeys)) = (e.item.keys.all (· ∉ r.heldKeys)) := by simp [hk]
+  rw [h1, h2]
+
+theorem deferred_perm (pr : Params) (now : Nat) (q r : Queue) (he : q.entries.Perm r.entries) (hh : q.registry.Perm r.registry)
+    (me : Quals) (e : Entry) : q.deferred pr now me e = r.deferred pr now me e := by
+  have : q.lighterPeer me e = r.lighterPeer me e := by
+    simp only [Queue.lighterPeer, Queue.fitsNow, Queue.wrank, used_perm q r he]
+    exact hh.any_eq
+  simp only [Queue.deferred, this]
+
+/-- DETERMINISM: the choice depends on what is in the queue and the registry, never on the order they are listed in. -/
+theorem choose_deterministic (pr : Params) (q r : Queue) (me : Quals) (lc : Local) (he : q.entries.Perm r.entries)
+    (hh : q.registry.Perm r.registry) (hq : (q.entries.map (·.item.id)).Nodup) : choose pr q me lc = choose pr r me lc := by
+  unfold choose
+  by_cases hr : (!ready pr me lc) = true
+  · simp [hr]
+  · simp only [hr, Bool.false_eq_true, ite_false]
+    have hP : (fun e : Entry => q.canClaim e me && !q.deferred pr lc.now me e) = (fun e : Entry => r.canClaim e me && !r.deferred pr lc.now me e) := by
+      funext e; rw [canClaim_perm q r he, deferred_perm pr lc.now q r he hh]
+    have hperm : ((q.entries.filter fun e => q.canClaim e me && !q.deferred pr lc.now me e).map (·.item)).Perm
+        ((r.entries.filter fun e => r.canClaim e me && !r.deferred pr lc.now me e).map (·.item)) := by
+      rw [← hP]; exact (he.filter _).map _
+    have hd : ∀ a ∈ ((q.entries.filter fun e => q.canClaim e me && !q.deferred pr lc.now me e).map (·.item)),
+        ∀ b ∈ ((q.entries.filter fun e => q.canClaim e me && !q.deferred pr lc.now me e).map (·.item)), a ≠ b → a.id ≠ b.id := by
+      intro a ha b hb hne hid
+      obtain ⟨e₁, h₁, rfl⟩ := List.mem_map.1 ha
+      obtain ⟨e₂, h₂, rfl⟩ := List.mem_map.1 hb
+      exact hne (by rw [inj_of_nodup_map (·.item.id) hq (List.mem_filter.1 h₁).1 (List.mem_filter.1 h₂).1 hid])
+    rw [best?_perm (prec pr lc.now) hperm (fun a _ b _ c _ => prec_trans pr lc.now a b c) (fun a _ b _ => prec_asym pr lc.now a b)
+      (fun a ha b hb hne => prec_total pr lc.now a b (hd a ha b hb hne))]
+
 end LungSpec.Pool
