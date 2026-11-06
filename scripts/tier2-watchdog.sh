@@ -45,7 +45,7 @@ case $note in
        if [ -z "$pr" ]; then note="reverted already on $base (see git log)"
        else rsha=$(git -C "$top" ls-remote --heads "$remote" "refs/heads/$branch" | cut -f1)
          if g pr merge "$pr" --squash --match-head-commit "$rsha" --subject "revert: tier2 fails on ${culprit:0:12} ($(git -C "$top" log -1 --format=%s "$culprit"))" --body "This reverts commit $culprit."; then note="reverted: PR #$pr merged"
-         else note="revert PR #$pr is open but the merge was refused (token or checks): land it with scripts/land $pr"; rc=1; fi; fi
+         else note="revert PR #$pr is open but the merge was refused (token or checks): merge it by hand: gh pr merge $pr --squash (scripts/land is retired)"; rc=1; fi; fi
      elif [ "$rrc" = 7 ]; then echo "$out" >&2; note="the first bad commit ${culprit:0:12} is itself a revert or carries Watchdog-Skip: not reverted. A person decides."; rc=1; nofreeze=1
      elif [ "$rrc" = 6 ]; then echo "$out" >&2; note="Tier 2 cannot be re-run on this runner (no Lean toolchain: the watchdog job needs mise and the cache, see ci.yml): not judged, NOT reverted. A person decides"; rc=1; nofreeze=1
      else echo "$out" >&2; note="the revert could not be made (conflicts with later commits on $base?): a person must revert ${culprit:0:12}"; rc=1; fi;;
@@ -69,6 +69,6 @@ $( [ "$culprit" = "$full" ] || echo "First bad commit, by bisecting: $culprit." 
 Watchdog: $note
 
 $( [ -n "$nofreeze" ] && echo "Landing is NOT frozen for this one (infra / skipped / not judged)." || echo "Landing is frozen (label $label) until the revert or the fix has landed and Tier 2 is green on main; only the fix or the revert lands meanwhile." )
-Fix the cause in a worktree (reproduce with scripts/tier2.sh${step:+ --only $step} on that commit) and re-land with scripts/land. Revert first, debug second."
+Fix the cause in a worktree (reproduce with scripts/tier2.sh${step:+ --only $step} on that commit) and re-land with scripts/land-direct. Revert first, debug second."
 fi
 exit "$rc"

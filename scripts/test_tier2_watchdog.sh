@@ -75,7 +75,7 @@ export TIER2_CMD='test ! -e BAD2'
 n=$(grep -c 'pr merge' "$T/gh.calls"); run "$c5"; [ "$rc" = 1 ] && grep -q "could not be made" "$T/out" && [ -n "$(state "fix: ${c5:0:12}")" ] && [ "$(grep -c 'pr merge' "$T/gh.calls")" = "$n" ] && ran_case || fail "a conflicting revert: $(cat "$T/out")"
 # a refused merge (the token may not push to main): the revert PR stays open, the issue says how to land it, exit 1, and landing stays FROZEN
 export TIER2_CMD='test ! -e BAD3'; echo 5 > BAD3; c7=$(commit "feat: bad3"); git push -q origin HEAD:main
-REFUSE=1 run "$c7"; [ "$rc" = 1 ] && grep -q "scripts/land 7" "$T/out" && mainfile BAD3 && [ "$(state "fix: ${c7:0:12}")" = "OPEN:tier2-freeze" ] && ran_case || fail "a refused merge: $(cat "$T/out")"
+REFUSE=1 run "$c7"; [ "$rc" = 1 ] && grep -q "gh pr merge 7 --squash" "$T/out" && mainfile BAD3 && [ "$(state "fix: ${c7:0:12}")" = "OPEN:tier2-freeze" ] && ran_case || fail "a refused merge: $(cat "$T/out")"
 frozen && ran_case || fail "a refused revert did not leave landing frozen"
 # Tier 2 is green on a commit containing it (the CI thaw job): the label goes, the issue stays open
 "$wd" --thaw "$(git --git-dir="$T/remote.git" rev-parse main)" >/dev/null; frozen && fail "--thaw <green main> did not lift the freeze"; [ "$(state "fix: ${c7:0:12}")" = "OPEN:" ] && ran_case || fail "thaw: $(cat "$T/issues")"

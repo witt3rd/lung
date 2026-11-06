@@ -24,7 +24,7 @@ key (`file:`, `extern:`, `module:`, `toolchain:`, `lib:`, `tool:`, `host:`, `os:
 - Not covered by the gate (say so rather than pretend): a tool called from a script that is not on the watch-list in `scripts/trust-ledger-check.sh`, and the *quality* of an entry's prose
   (the Test it names is checked to exist, not to be good; that is review's job). The ledger is reviewed on a schedule for this weakness (lean4c.md 0.3 rule 4).
 
-The count printed on every run, in `scripts/land`'s summary and in PR bodies: `trust ledger: N entries (... gaps)`.
+The count printed on every run, in `scripts/land-direct`'s summary and in PR bodies: `trust ledger: N entries (... gaps)`.
 
 **Tooling to replace (not a boundary of the machine, so no entry):** the protected-set approval rule, `scripts/protected-approvals.sh` and its records `scripts/protected-approvals.txt` (decision 0019), is a port of vbm-land's; replace by the vendored lander (vbm-land) after 2026-12-02.
 
@@ -157,7 +157,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 
 ### T14. git and gh (forge, worktrees, the ask ledger)
 - **What:** `git` (status of a worktree for the finish gate, `fetch`, worktrees, branches) and `gh` (read a PR's state, the GitHub ask ledger, open and merge PRs) as run by `Interp`, `Chief`, `Ledger` and the delivery and landing scripts. Their output decides when work is done or landed.
-- **Enters:** `impl/Lung/Interp.lean` (`git status --porcelain`), `impl/Lung/Chief.lean` (`git fetch`, `gh pr view`), `impl/Lung/Ledger.lean` (`gh`), `scripts/land`, `scripts/deliver-pr`, `scripts/task`.
+- **Enters:** `impl/Lung/Interp.lean` (`git status --porcelain`), `impl/Lung/Chief.lean` (`git fetch`, `gh pr view`), `impl/Lung/Ledger.lean` (`gh`), `scripts/land-direct`, `scripts/deliver-pr`, `scripts/task`.
 - **Assumes:** docs/worktrees.md for the worktree discipline; no written contract for the output formats parsed (`--porcelain`, `--jq .state`).
 - **Test:** `lung-check` (Ledger suite, with a `gh` shim), scripts/test_core_chief.sh, scripts/test_land.sh, scripts/test_deliver_pr.sh (all against shims and local bare remotes; never the real forge).
 - **Owner:** upstream git and the GitHub CLI; captain.
@@ -174,17 +174,17 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **Covers:** `tool:doppler`
 
 ### T16. Worktrunk (`wt`)
-- **What:** the worktree manager every change goes through (`scripts/wt`, `scripts/land`, the `pre-merge` hook that runs Tier 1).
-- **Enters:** `scripts/wt`, `scripts/land`, `scripts/githooks/pre-commit`, `Fleet.startLand` (`wt merge`).
+- **What:** the worktree manager every change goes through (`scripts/wt`, `scripts/land-direct`, the `pre-merge` hook that runs Tier 1).
+- **Enters:** `scripts/wt`, `scripts/land-direct`, `scripts/githooks/pre-commit`, `Fleet.startLand` (`wt merge`).
 - **Assumes:** docs/worktrees.md (rebase, Tier 1 as the pre-merge gate, merge, remove the worktree). Not installed by this repo (fleet-ops installs it).
 - **Test:** scripts/test_land.sh, scripts/test_githook.sh (scratch repos and shims).
 - **Owner:** upstream Worktrunk; fleet-ops installs it; captain.
-- **Plan:** accept, because the landing step is `scripts/land`, which fixes the order (protected set, Tier 1, merge) and fails closed; a bug in `wt` cannot land a change that Tier 1 refused.
+- **Plan:** accept, because the landing step is `scripts/land-direct`, which fixes the order (protected set, Tier 1, merge) and fails closed; a bug in `wt` cannot land a change that Tier 1 refused.
 - **Covers:** `tool:wt`
 
 ### T17. Gate and build utilities: `nm`, `jq`, `flock` (command), `timeout`
 - **What:** binutils `nm` (the substrate symbol gate), `jq` (e2e and landing scripts), the `flock` command (the landing and chief-run mutexes) and coreutils `timeout`. A wrong answer from them can make a gate pass.
-- **Enters:** `scripts/tier1.sh` (`nm`), `scripts/land`, `scripts/chief-run`, `scripts/tier2-revert.sh` (`flock`), `scripts/test_e2e_bootstrap.sh` (`jq`), `scripts/run-tests-parallel.sh` (`timeout`).
+- **Enters:** `scripts/tier1.sh` (`nm`), `scripts/land-direct`, `scripts/chief-run`, `scripts/tier2-revert.sh` (`flock`), `scripts/test_e2e_bootstrap.sh` (`jq`), `scripts/run-tests-parallel.sh` (`timeout`).
 - **Assumes:** no written contract; the gates that use them have negative self-tests (the symbol gate rejects a denylist naming a symbol the objects really import), which is what keeps a broken `nm` from silently passing.
 - **Test:** the symbol gate's own negative self-test in scripts/tier1.sh; scripts/test_run_parallel.sh.
 - **Owner:** the host; captain.
@@ -251,9 +251,9 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **What:** `ci.yml` runs Tier 1 on every push to main, on the self-hosted `[self-hosted, fleet]` runners of the lung host (a manual dispatch with `fallback_hosted` uses GitHub-hosted `ubuntu-latest`). The runner image, `actions/checkout@v4`, `actions/cache@v4` and `jdx/mise-action@v2` are third-party code with the repository's token; they are tag-pinned, not commit-pinned.
 - **Enters:** `.github/workflows/ci.yml` (the owner's merge: a workflow change is never agent-mergeable).
 - **Assumes:** no written contract: that the runner runs `scripts/tier1.sh` honestly and that a cache hit does not change the build's meaning (the key hashes `impl/**`, `spec/**`, `substrate/**`, the lakefile and the toolchain).
-- **Test:** none: nothing checks the CI platform (Tier 1 is also run by `scripts/land` locally, so a lying runner cannot land by itself).
+- **Test:** none: nothing checks the CI platform (Tier 1 is also run by `scripts/land-direct` locally, so a lying runner cannot land by itself).
 - **Owner:** captain (CODEOWNERS and the protected set).
-- **Plan:** sandbox. Pin every action by commit SHA and keep `permissions: contents: read`; accept the runner image, because landing is gated by `scripts/land` running Tier 1 on a clean checkout as well.
+- **Plan:** sandbox. Pin every action by commit SHA and keep `permissions: contents: read`; accept the runner image, because landing is gated by `scripts/land-direct` running Tier 1 on a clean checkout as well.
 - **Covers:** `file:.github/workflows/ci.yml`
 
 ## The measuring tool (never shipped)
@@ -266,15 +266,6 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Owner:** captain (the protected set lists the shim, the probe, the gate and both baselines).
 - **Plan:** accept, because it is test-only and cannot change what the agent does; replacing the wrapped-allocator count with the runtime's own heap statistics would remove it.
 - **Covers:** `extern:fp_stat` `extern:fp_touch` `extern:fp_zero`
-
-### T25. The Action lander (`delta-evaluator.yml`: a workflow that can merge with write permission)
-- **What:** `.github/workflows/delta-evaluator.yml` runs `scripts/action-lander` on pull_request_target, workflow_run, a 5-minute schedule and dispatch. By default (OBSERVE: repo variable `LUNG_LANDER` unset or not `action`) it only comments the decision of `scripts/land --dry-run` and logs agreement with the agent lander's real result in an issue; it merges nothing. With `LUNG_LANDER=action` it merges pull requests labeled `ready` with `GITHUB_TOKEN` (`contents`, `pull-requests`, `actions: write`) and dispatches `ci.yml` on main. It runs a PR's Tier 1 (that PR's code) with the token in the environment. The same third-party actions as T23.
-- **Enters:** `.github/workflows/delta-evaluator.yml` and the part of `.github/workflows/ci.yml` that accepts a dispatch (the owner's merge: a workflow change is never agent-mergeable). The flip from observe to active is the owner's, after 10 consecutive agreements between the Action's decision and the agent lander's result.
-- **Assumes:** that the checkout of `main` (never the PR's merge ref) is the engine that decides; that `ready` needs write access and a fork's PR is skipped; that `scripts/land` and `scripts/gate-diff-improving.sh` judge as they do for the agent lander; that observe mode cannot merge (the engine is called without `--dry-run` only when active); that main stays unprotected or lets the Actions identity merge.
-- **Test:** `scripts/test_action_lander.sh` (every decision, each with a negative; observe makes no merge, push, dispatch or label edit, with a stub engine and with the real `scripts/land` behind a gh shim), `scripts/test_delta_workflow.sh` (the wiring: single writer, trusted checkout, no PAT, observe by default, dispatch; each property has a negative; actionlint when installed). Not run on a GitHub runner by any test.
-- **Owner:** captain (CODEOWNERS and the protected set).
-- **Plan:** sandbox. Observe first (the default); keep Tier 1's own gates (it lands only what `scripts/land` lands); return to the agent lander with `gh variable delete LUNG_LANDER` if the field test is bad.
-- **Covers:** `file:.github/workflows/delta-evaluator.yml`
 
 ## Pinned libraries (specified by their own proofs, counted by lung only on a hash match)
 

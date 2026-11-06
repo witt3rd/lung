@@ -30,7 +30,7 @@ lean=$(real spec/LungSpec/Say.lean spec/LungSpec/Basic.lean impl/Lung/Breaker.le
 for t in $(grep -v '^#' scripts/sealed-tests.txt | awk 'NF && !/(mod|only):/ {print $1}') scripts/test_sealed_tests.sh; do case " $lean " in *" $t "*) fail "a Lean change selected the sealed test $t";; esac; done
 has scripts/test_sealed_reach.sh spec/LungSpec/Say.lean; has scripts/test_breaker.sh impl/Lung/Breaker.lean         # the reach check and the executables' tests are still selected by Lean
 for f in spec/LungSpec/Lander.lean impl/Lung/LanderCheck.lean impl/Lung/Check.lean; do has scripts/test_land.sh $f; has scripts/test_sealed_tests.sh $f; done   # the declared allowances
-for t in test_action_lander test_deliver_pr test_land_direct test_land; do has scripts/$t.sh scripts/land; done; has scripts/test_sealed_tests.sh scripts/land   # what they run still selects them
+has scripts/test_land_direct.sh scripts/land-direct; has scripts/test_sealed_tests.sh scripts/land-direct   # what they run still selects them
 [ "$(real scripts/sealed-tests.txt | wc -w)" = "$nall" ] && ran_case || fail "a change to the sealed list did not select every test (it is gate-defining)"
 for f in AGENTS.md lakefile.toml; do [ "$(real $f | wc -w)" = "$nall" ] && ran_case || fail "the unmapped path $f did not select every test ($nall)"; done
 [ "$(real docs/decisions/0013-tier1-speed.md | wc -w)" -lt "$nall" ] && ran_case || fail "a docs file nobody reads selected every test"

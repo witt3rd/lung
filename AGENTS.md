@@ -11,7 +11,7 @@ First call: `doppler run -p fleet -c dev_work -- mise exec -- lake build lung-ag
 Done: toolchain, `lakefile.toml`, Tier 1 gate (`scripts/tier1.sh`). Next (0001 staging): walking-skeleton stub agent with bytes/agent measurement, then the loop spec.
 
 ## Topology
-**Topology B, decided** (`docs/decisions/0012-land-direct.md`): lung has NO pull requests; commits land direct to main through one coordinator, `scripts/land-direct`. Topology A (ephemeral branch + one serial PR lander, `scripts/land`) is retired as the workers' path and stays only until nothing references it.
+**Topology B, decided** (`docs/decisions/0012-land-direct.md`): lung has NO pull requests; commits land direct to main through `scripts/land-direct`, which takes no lock (`docs/decisions/0020-lander-without-lock.md`). Topology A (ephemeral branch + one serial PR lander, and the landing Action) is retired and deleted.
 
 ## Landing: trunk-based, zero human (docs/worker-brief.md is the short form pasted into worker briefs)
 There is no human reviewer: the gates are the reviewer, and `main` must be green at every commit. Mechanical rules, in the order you meet them:

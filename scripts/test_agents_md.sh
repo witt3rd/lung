@@ -15,7 +15,7 @@ missing() { local r; for r in $(refs "$1"); do [ -e "$r" ] || echo "$r"; done; }
 # lacks FILE NEEDLE...: the needles (fixed strings) FILE does not contain
 lacks() { local f=$1 n; shift; for n in "$@"; do grep -qiF -- "$n" "$f" || echo "$n"; done; }
 
-common=(scripts/wt scripts/land scripts/tier1.sh scripts/lint-determinism.sh scripts/tier2-watchdog.sh scripts/regen-baselines.sh scripts/ClosureGate.lean
+common=(scripts/wt scripts/land-direct scripts/tier1.sh scripts/lint-determinism.sh scripts/tier2-watchdog.sh scripts/regen-baselines.sh scripts/ClosureGate.lean
         scripts/certify.py "specified share" "Task-ID:" "Agent-Run:" "Base-Certificate" "LC_ALL=C" "(coming)" "pkill -f" "sorry" "150 lines" "45 min"
         "OFF" "never merge" "wt merge" "force-push" "--hold" "freeze" "A boundary never decides" "spec PR lands first" "deciding-code detector" "--write")
 agents_only=(scripts/tier2.sh scripts/tier2-revert.sh scripts/protected-set.sh scripts/gate-diff-improving.sh scripts/baseline-monotone.py scripts/baseline-approvals.txt
@@ -27,7 +27,7 @@ for f in AGENTS.md docs/worker-brief.md; do
   m=$(missing "$f"); [ -z "$m" ] && ran_case || fail "$f references a path that does not exist (mark the line (coming) if it lands later): $(echo $m)"
 done
 # the brief is imperative and shorter; its own wording for the two places it differs ("spec first", the lander)
-brief=(scripts/wt scripts/land scripts/tier1.sh scripts/lint-determinism.sh scripts/tier2-watchdog.sh scripts/regen-baselines.sh scripts/ClosureGate.lean scripts/certify.py
+brief=(scripts/wt scripts/land-direct scripts/tier1.sh scripts/lint-determinism.sh scripts/tier2-watchdog.sh scripts/regen-baselines.sh scripts/ClosureGate.lean scripts/certify.py
        "specified share" "Task-ID:" "Agent-Run:" "Base-Certificate" "LC_ALL=C" "(coming)" "pkill -f" "sorry" "150 lines" "45 minutes" "OFF" "never merge" "wt merge"
        "force-push" "--hold" "frozen" "A boundary never decides" "spec PR lands before" "deciding-code detector" "--write")
 l=$(lacks AGENTS.md "${common[@]}" "${agents_only[@]}"); [ -z "$l" ] && ran_case || fail "AGENTS.md does not mention: $(echo $l)"
@@ -38,11 +38,11 @@ d=$(comm -13 <({ refs AGENTS.md; grep '(coming)' AGENTS.md | grep -oE 'scripts/[
 
 # 2. The check can fail.
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-printf 'Land with scripts/land and scripts/no-such-script.sh.\n' > "$T/bad.md"
+printf 'Land with scripts/land-direct and scripts/no-such-script.sh.\n' > "$T/bad.md"
 [ "$(missing "$T/bad.md")" = scripts/no-such-script.sh ] && ran_case || fail "a reference to a missing script is not caught"
-printf 'Land with scripts/no-such-script.sh (coming).\nSee docs/nothing-here.md.\nAnd scripts/test_*.sh, scripts/<name>, scripts/land.\n' > "$T/mixed.md"
+printf 'Land with scripts/no-such-script.sh (coming).\nSee docs/nothing-here.md.\nAnd scripts/test_*.sh, scripts/<name>, scripts/land-direct.\n' > "$T/mixed.md"
 [ "$(missing "$T/mixed.md")" = docs/nothing-here.md ] && ran_case || fail "a (coming) line, a glob or a placeholder is judged wrong: $(missing "$T/mixed.md")"
-printf 'only scripts/land is mentioned\n' > "$T/short.md"
-[ "$(lacks "$T/short.md" scripts/land scripts/wt)" = scripts/wt ] && ran_case || fail "a missing required mention is not caught"
+printf 'only scripts/land-direct is mentioned\n' > "$T/short.md"
+[ "$(lacks "$T/short.md" scripts/land-direct scripts/wt)" = scripts/wt ] && ran_case || fail "a missing required mention is not caught"
 ran_done test_agents_md
 echo "tier1: agents-md: ok"

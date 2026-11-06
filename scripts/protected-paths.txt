@@ -49,7 +49,7 @@ scripts/validate_gate
 scripts/test_validate_gate.sh
 scripts/tier2-revert.sh
 scripts/test_tier2_revert.sh
-scripts/land
+?scripts/land
 scripts/red-check
 scripts/infra-re.sh
 scripts/regen-baselines.sh
@@ -111,4 +111,4 @@ scripts/protected-approvals.txt
 scripts/test_protected_approvals.sh
 scripts/land-direct
 ?scripts/land-queue
-scripts/action-lander
+?scripts/action-lander

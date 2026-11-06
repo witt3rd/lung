@@ -2,7 +2,7 @@
 # Tier 1: scripts/tier2-revert.sh can fail and can act. Against a local bare remote (no network, no gh: a recording shim) with a stand-in Tier 2
 # ("fails when BAD exists"): a passing commit opens nothing; --dry-run opens nothing; a failing commit gets a revert branch pushed (main untouched)
 # and a PR command; a re-run proposes nothing twice; a failure that main's tip no longer shows (a later commit fixed it) is NOT reverted (exit 4); with --good the first bad commit
-# of several is bisected and that one is reverted; a freeze (the file marker, or the label on the issue) refuses non-fix PRs in scripts/land and lifts when the revert or a green commit covers it; tier2 runs are serial; a failure halts merging (a ref the merger checks) until cleared and later commits are not judged meanwhile; a conflicting revert and an off-main sha are refused; an already-reverted commit is skipped.
+# of several is bisected and that one is reverted; a freeze (the file marker, or the label on the issue) is reported by --frozen and lifts when the revert or a green commit covers it; tier2 runs are serial; a failure halts merging (a ref the merger checks) until cleared and later commits are not judged meanwhile; a conflicting revert and an off-main sha are refused; an already-reverted commit is skipped.
 export LC_ALL=C   # collation and order are the locale's unless pinned (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,7 +15,6 @@ git init -q --bare -b main "$T/remote.git"
 git clone -q "$T/remote.git" "$T/work" 2>/dev/null; cd "$T/work"; git config user.email t@t; git config user.name t; git config core.hooksPath /dev/null
 printf '#!/bin/sh\necho "$@" >> %s/gh.calls\n' "$T" > "$T/gh"; chmod +x "$T/gh"
 export GH="$T/gh" TIER2_CMD='test ! -e BAD' TIER2_HALT=1     # halting is opt-in (Tier 2 is not a gate); the default is checked below
-export RED_TIER1_WAIT=0   # red-check waits up to 60 s for an unfinished Tier 1 of main: this shim has no tier1 job
 commit() { git add -A; git commit -qm "$1"; git rev-parse HEAD; }
 echo 1 > f; c1=$(commit good); echo bad > BAD; c2=$(commit "bad change"); echo 2 > g; c3=$(commit later); git push -q origin HEAD:main
 run() { "$script" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
@@ -79,29 +78,22 @@ run --frozen; [ "$rc" = 0 ] && [ ! -e "$ff" ] && ran_case || fail "the revert la
 # a dry run freezes nothing
 mkrepo 5; echo 1 > f; g0=$(commit good); echo bad > BADX; x=$(commit culprit); git push -q origin HEAD:main
 run --dry-run --failed "$x"; [ "$rc" = 0 ] && [ ! -e "$(git rev-parse --git-common-dir)/lung-tier2-freeze" ] && ran_case || fail "a dry run froze landing"
-# the lander honours the freeze set by the watchdog on a CI runner (an open issue labelled tier2-freeze: no file reaches the lander): a non-fix PR is refused (names the sha),
-# the fix / the revert get past it, and it lands again once the label is lifted. (The marker FILE is scripts/land's own, tested in scripts/test_land.sh.)
-mkrepo 6; echo 1 > f; commit good >/dev/null; git push -q origin HEAD:main; git checkout -q -b feat; echo a > a; commit "feat: a" >/dev/null; git push -q origin feat; git checkout -q main
-git checkout -q -b fixb; echo b > b; commit "fix(ci): b" >/dev/null; git push -q origin fixb; git checkout -q main
-git checkout -q -b revert/tier2-abc; echo c > c; commit "revert: x" >/dev/null; git push -q origin revert/tier2-abc; git checkout -q main
+# the freeze set by the watchdog on a CI runner (an open issue labelled tier2-freeze: no file reaches a lander) is reported by --frozen (exit 1, names the sha) and lifted by --thaw. No lander reads it any more (the PR lander
+# scripts/land is retired, decision 0020: scripts/land-direct reads no CI and no freeze), so what is tested here is the watchdog's own marker, not a landing refused by it.
+mkrepo 6; echo 1 > f; commit good >/dev/null; git push -q origin HEAD:main
 sha=$(git rev-parse HEAD); echo "$sha" > "$T/labelled"
 cat > "$T/gh" <<SH
 #!/bin/bash
 echo "\$@" >> $T/gh.calls
 case "\$1 \$2" in
-  "pr view") case "\$3" in 1) tt=feat; ti="feat: a";; 2) tt=fixb; ti="fix(ci): b";; 3) tt=revert/tier2-abc; ti="revert: tier2 fails on abc";; *) exit 1;; esac
-     case "\$*" in *"--json body"*) printf "Task-ID: t\$3\\nAgent-Run: journal-\$3\\n";; *"--jq .title"*) echo "\$ti";; *) printf '%s\t%s\tmain\tOPEN\t%s\n' "\$3" "\$tt" "\$ti";; esac;;
-  "variable get") echo on;;   # the revert watchdog is ON (red-check honours the freeze label only then)
+  "variable get") echo on;;   # the revert watchdog is ON (the freeze label is honoured only then)
   "issue list") [ ! -e $T/labelled ] || printf '9\t%s\n' "\$(cut -c1-12 $T/labelled)";;
   "issue edit") rm -f $T/labelled;;
 esac
 SH
-export GH="$T/gh" TIER1_CMD=false GEN_CMD=true; unset TIER2_CMD
-lrun() { "$(dirname "$script")/land" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }
-lrun 1; [ "$rc" = 14 ] && grep -q "FROZEN" "$T/out" && grep -q "${sha:0:12}" "$T/out" && ! grep -q "Tier 1" "$T/out" && ran_case || fail "a non-fix PR was not refused while frozen: $(cat "$T/out")"
-lrun 2; grep -q "Tier 1 fails" "$T/out" && ran_case || fail "the fix PR was refused by the freeze: $(cat "$T/out")"
-lrun 3; grep -q "Tier 1 fails" "$T/out" && ran_case || fail "the revert PR was refused by the freeze: $(cat "$T/out")"
-LAND_FIX_FOR_RED=1 lrun 1; grep -q "Tier 1 fails" "$T/out" && ran_case || fail "LAND_FIX_FOR_RED=1 did not pass the freeze: $(cat "$T/out")"
-"$script" --thaw "$sha" >/dev/null; [ ! -e "$T/labelled" ] && ran_case || fail "thaw did not lift the label"; lrun 1; grep -q "Tier 1 fails" "$T/out" && ! grep -q FROZEN "$T/out" && ran_case || fail "the lander stayed frozen after the thaw: $(cat "$T/out")"
+export GH="$T/gh"; unset TIER2_CMD
+"$script" --frozen >"$T/out" 2>&1 && rc=0 || rc=$?; [ "$rc" = 1 ] && grep -q "${sha:0:12}" "$T/out" && ran_case || fail "--frozen did not report the freeze label with the sha (exit $rc): $(cat "$T/out")"
+"$script" --thaw "$sha" >/dev/null; [ ! -e "$T/labelled" ] && ran_case || fail "thaw did not lift the label"
+"$script" --frozen >"$T/out" 2>&1 && rc=0 || rc=$?; [ "$rc" = 0 ] && ran_case || fail "--frozen still reports a freeze after the thaw (exit $rc): $(cat "$T/out")"
 ran_done test_tier2_revert
-echo "tier2-revert: passing commit: nothing; dry run: nothing pushed; failing commit: halt ref + revert branch + PR, main untouched; later commit not judged while halted; runs serial; re-run idempotent; conflict and off-main sha refused; fixed at HEAD: not reverted (exit 4); culprit bisected; freeze set, honoured by the lander, lifted by revert/green/thaw: ok"
+echo "tier2-revert: passing commit: nothing; dry run: nothing pushed; failing commit: halt ref + revert branch + PR, main untouched; later commit not judged while halted; runs serial; re-run idempotent; conflict and off-main sha refused; fixed at HEAD: not reverted (exit 4); culprit bisected; freeze set, reported by --frozen, lifted by revert/green/thaw: ok"

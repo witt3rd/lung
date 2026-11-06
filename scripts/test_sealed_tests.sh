@@ -47,7 +47,7 @@ ctl() {   # NAME BODY: the stand-in's verdict in a poisoned world with every exe
   mk_world "$T/ctl-$1"; printf '#!/usr/bin/env bash\nset -e\n%s\n' "$2" > "$T/ctl-$1/tree/scripts/test_ctl.sh"
   if verdict "$T/ctl-$1" bash scripts/test_ctl.sh; then echo ok; else echo rejected; fi
 }
-[ "$(ctl clean 'echo fine; test -f scripts/land')" = ok ] && ran_case || fail "the clean stand-in was rejected: the checker rejects everything ($(cat "$T/ctl-clean/out"))"
+[ "$(ctl clean 'echo fine; test -f scripts/land-direct')" = ok ] && ran_case || fail "the clean stand-in was rejected: the checker rejects everything ($(cat "$T/ctl-clean/out"))"
 [ "$(ctl lake 'lake build >/dev/null 2>&1 || true')" = rejected ] && ran_case || fail "a stand-in that runs lake (and hides its failure) passed: the tripwire cannot fire"
 [ "$(ctl bin '.lake/build/bin/lung-agent --help >/dev/null 2>&1 || true')" = rejected ] && ran_case || fail "a stand-in that runs an executable (and hides its failure) passed: the tripwire cannot fire"
 [ "$(ctl src 'read -r first < spec/LungSpec/Basic.lean; case $first in POISON*) exit 1;; esac')" = rejected ] && ran_case || fail "a stand-in that reads a Lean source passed: the poison cannot be seen"
