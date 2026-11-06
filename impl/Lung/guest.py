@@ -326,15 +326,31 @@ def _install() -> None:
 
 
 def _load() -> None:
+    """Restore the namespace saved by the last strike (or exit). Format 2 (below) holds one pickle per value, so one value that no longer loads is dropped alone;
+    the older format (one pickle of the whole dict) is still read."""
     if NAMESPACE_PATH is None or not NAMESPACE_PATH.is_file():
         return
     try:
         with NAMESPACE_PATH.open("rb") as fh:
             loaded = pickle.load(fh)
         if isinstance(loaded, dict):
-            mods = loaded.pop("__modules__", {})
+            if loaded.get("__v__") == 2:
+                mods = loaded.get("modules", {})
+                vals = {}
+                for key, blob in loaded.get("values", {}).items():
+                    try:
+                        vals[key] = pickle.loads(blob)
+                        _SNAP[key] = (None, blob)
+                    except Exception as exc:  # noqa: BLE001
+                        sys.stderr.write(f"guest: dropped {key!r} from the saved namespace: {exc}\n")
+                for key, first in loaded.get("alias", {}).items():      # two names that held one object still hold one object
+                    if first in vals:
+                        vals[key] = vals[first]
+            else:
+                mods = loaded.pop("__modules__", {})
+                vals = loaded
             NS.clear()
-            NS.update(loaded)
+            NS.update(vals)
             NS.setdefault("__name__", "__guest__")
             import importlib
             for alias, name in mods.items():      # modules are re-imported, not pickled
@@ -346,31 +362,77 @@ def _load() -> None:
         sys.stderr.write(f"guest: failed to load namespace: {exc}\n")
 
 
+# ---- saving the namespace ----------------------------------------------------------------------------------------
+# Format 2 of namespace.pkl: {"__v__": 2, "values": {name: pickle bytes}, "alias": {name: the name that holds the same object}, "modules": {alias: module name}}. Each value is pickled ONCE per save (the old code pickled
+# every value twice and the whole dict again); an immutable value that is the same object as at the last save is not pickled again; the file is not rewritten when no
+# value's bytes changed. And a strike that cannot have changed the namespace does not save at all (`_may_change`): saving was ~27 ms per call at 8 MB of namespace.
+_SNAP: dict[str, tuple[Any, bytes]] = {}   # name -> (the object when immutable, else None; its pickle at the last save)
+_SAVED: dict[str, Any] | None = None       # the payload last written (None: nothing written by this guest yet)
+_IMMUTABLE = (str, bytes, int, float, complex, bool, type(None))
+# Names that reach the namespace without naming a variable in it.
+_DYNAMIC = {"globals", "locals", "vars", "eval", "exec", "compile", "setattr", "delattr", "__import__", "breakpoint"}
+_BINDERS = (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Global, ast.Nonlocal, ast.Delete, ast.Match, ast.ExceptHandler)
+
+
+def _may_change(code: str) -> bool:
+    """False only when the strike CANNOT change what a save would write: its code binds, imports, deletes or defines nothing, uses no dynamic-namespace builtin, and
+    names no variable of the namespace (a value changes in place only through a name that holds it, or an alias, which is such a name). The helpers and builtins are not
+    variables. Anything unparsable or unclear is True (save)."""
+    try:
+        for node in ast.walk(ast.parse(code, filename="<strike>", mode="exec")):
+            if isinstance(node, _BINDERS):
+                return True
+            if isinstance(node, ast.Name) and (not isinstance(node.ctx, ast.Load) or node.id in _DYNAMIC or (node.id in NS and node.id not in HELPERS)):
+                return True
+        return False
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _persist() -> list[str]:
+    """Save the namespace now (atomic: temp file, rename). Returns the names that cannot be saved."""
+    global _SAVED
     if NAMESPACE_PATH is None:
         return []
     import types
     dropped: list[str] = []
-    payload: dict[str, Any] = {}
+    values: dict[str, bytes] = {}
+    alias: dict[str, str] = {}
+    held: dict[int, str] = {}
     mods: dict[str, str] = {}
+    snap: dict[str, tuple[Any, bytes]] = {}
     for key, value in NS.items():
         if key in HELPERS or key.startswith("__"):
             continue
         if isinstance(value, types.ModuleType):
             mods[key] = value.__name__
             continue
-        try:
-            pickle.dumps(value)
-        except Exception:
-            dropped.append(key)
-            continue
-        payload[key] = value
-    payload["__modules__"] = mods
-    NAMESPACE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = NAMESPACE_PATH.with_suffix(".pkl.tmp")
-    with tmp.open("wb") as fh:
-        pickle.dump(payload, fh, protocol=pickle.HIGHEST_PROTOCOL)
-    tmp.replace(NAMESPACE_PATH)
+        if not isinstance(value, _IMMUTABLE):
+            if id(value) in held:
+                alias[key] = held[id(value)]
+                continue
+            held[id(value)] = key
+        old = _SNAP.get(key)
+        if isinstance(value, _IMMUTABLE) and old is not None and old[0] is value:
+            blob = old[1]                                   # the same immutable object as at the last save
+        else:
+            try:
+                blob = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+            except Exception:
+                dropped.append(key)
+                continue
+        values[key] = blob
+        snap[key] = (value if isinstance(value, _IMMUTABLE) else None, blob)
+    _SNAP.clear()
+    _SNAP.update(snap)
+    payload = {"__v__": 2, "values": values, "alias": alias, "modules": mods}
+    if payload != _SAVED:
+        NAMESPACE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = NAMESPACE_PATH.with_suffix(".pkl.tmp")
+        with tmp.open("wb") as fh:
+            pickle.dump(payload, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp.replace(NAMESPACE_PATH)
+        _SAVED = payload
     return dropped
 
 
@@ -401,6 +463,7 @@ def _split_last_expr(code: str) -> tuple[str | None, ast.expr | None]:
 def _strike(code: str) -> dict[str, Any]:
     stdout, stderr = io.StringIO(), io.StringIO()
     value: Any = None
+    dirty = _may_change(code)          # read before the strike runs: a strike that cannot change the namespace is not saved
     try:
         prelude, expr = _split_last_expr(code)
         with redirect_stdout(stdout), redirect_stderr(stderr):
@@ -408,7 +471,7 @@ def _strike(code: str) -> dict[str, Any]:
                 exec(compile(prelude, "<strike>", "exec"), NS, NS)
             if expr is not None:
                 value = eval(compile(ast.Expression(expr), "<strike>", "eval"), NS, NS)
-        dropped = _persist()
+        dropped = _persist() if dirty else []
         fresh = [d for d in dropped if d not in _told]
         if fresh:
             _told.update(fresh)
@@ -420,11 +483,20 @@ def _strike(code: str) -> dict[str, Any]:
                 "error": traceback.format_exc(limit=3)}
     except BaseException:  # noqa: BLE001 -- includes SystemExit from model code
         try:
-            _persist()
+            if dirty:
+                _persist()
         except Exception:  # noqa: BLE001
             pass
         return {"ok": False, "value": None, "stdout": stdout.getvalue(), "stderr": stderr.getvalue(),
                 "error": traceback.format_exc(limit=8)}
+
+
+def _save_on_exit() -> None:
+    """The last save: a strike judged unable to change the namespace is not saved, so whatever it changed behind the guest's back (a thread it started) is saved here."""
+    try:
+        _persist()
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"guest: could not save the namespace at exit: {exc}\n")
 
 
 def _handle(msg: dict[str, Any]) -> dict[str, Any]:
@@ -434,8 +506,12 @@ def _handle(msg: dict[str, Any]) -> dict[str, Any]:
     if op == "ping":
         return {**base, "value": "pong"}
     if op == "shutdown":
+        _save_on_exit()
         return base
     if op == "reset":
+        global _SAVED
+        _SNAP.clear()
+        _SAVED = None
         NS.clear()
         NS["__name__"] = "__guest__"
         _install()
@@ -450,7 +526,7 @@ def _handle(msg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _self_test() -> int:
-    global STORE, NAMESPACE_PATH
+    global STORE, NAMESPACE_PATH, _SAVED
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         STORE = Path(tmp)
@@ -502,6 +578,38 @@ def _self_test() -> int:
         PAR_TIMEOUT = 100
         assert not rs[0]["ok"] and "timed out" in rs[0]["error"] and rs[1]["out"] == "ok", rs
         open(fifo, "w").close()                                 # lets the stuck thread end
+        # saving: what survives a restart, and what a strike that cannot change the namespace costs
+        def restart() -> None:
+            global _SAVED
+            NS.clear(); NS["__name__"] = "__guest__"; _SNAP.clear(); _SAVED = None; _load(); _install()
+        pkl = Path(tmp) / "namespace.pkl"
+        assert _strike("l = [1]\nn = 5\nimport math")["ok"] and _strike("l.append(2)")["ok"]   # an in-place change through a name is saved
+        restart()
+        assert _strike("(l, n, math.floor(2.5))")["value"] == ([1, 2], 5, 2), "the namespace did not survive a restart"
+        _strike("l.append(3)")
+        before = pkl.stat().st_mtime_ns
+        assert _strike("print(1 + 1)")["stdout"] == "2\n" and _strike("len(read('/etc/hostname'))")["ok"] and pkl.stat().st_mtime_ns == before, "a strike that cannot change it saved"
+        mtime = pkl.stat().st_mtime_ns
+        _strike("n")                                                      # names a variable: saved, but no value changed: the file is not rewritten
+        assert pkl.stat().st_mtime_ns == mtime, "an unchanged namespace was rewritten"
+        for code, want in [("print(1+1)", False), ("sh('ls')", False), ("par(['echo a'])", False), ("len(l)", True), ("y = 1", True), ("import os", True), ("globals()", True),
+                           ("for i in range(2): pass", True), ("def f(): pass", True), ("del n", True), ("setattr(math, 'q', 1)", True), ("1 +", True)]:
+            assert _may_change(code) == want, (code, want)
+        r = _strike("import threading\nlock = threading.Lock()\nok = 1")
+        assert "lock" in r["stderr"] and r["ok"], r                       # a value that cannot be pickled is dropped and said once, the rest is saved
+        restart()
+        assert "lock" not in NS and NS["ok"] == 1 and NS["l"] == [1, 2, 3]
+        NS["late"] = [9]                                                  # changed behind a strike's back (a thread): saved at exit
+        _save_on_exit(); restart()
+        assert NS["late"] == [9]
+        with pkl.open("wb") as fh:                                        # the old format (one pickle of the dict) and one value that no longer loads
+            pickle.dump({"q": 7, "__modules__": {}}, fh)
+        restart(); assert NS["q"] == 7
+        with pkl.open("wb") as fh:
+            pickle.dump({"__v__": 2, "values": {"a": pickle.dumps(1), "b": b"junk"}, "modules": {}}, fh)
+        restart(); assert NS["a"] == 1 and "b" not in NS
+        _strike("p = []\nq = p")                                         # one object under two names stays one object after a restart
+        restart(); _strike("q.append(1)"); assert NS["p"] is NS["q"] and NS["p"] == [1]
     print("guest self-test ok")
     return 0
 
@@ -527,6 +635,7 @@ def main() -> int:
         sys.stdout.write(json.dumps(_handle(msg)) + "\n")
         if msg.get("op") == "shutdown":
             return 0
+    _save_on_exit()                       # stdin closed (the host went away)
     return 0
 
 

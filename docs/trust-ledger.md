@@ -113,6 +113,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **Enters:** `impl/Lung/guest.py`; `Lung.Python` (`impl/Lung/Python.lean`) starts it under `bwrap` and frames the exchange.
 - **Assumes:** docs/trust-boundary.md P1 (a call returns a bounded result or a failure, never both; a strike over the timeout kills the process group). The result is untrusted text; the machine decides nothing from it except through the proved turn.
 - **Test:** `lung-check` (the Python suite, `Lung.Py.selfTest`) and `guest.py --selftest` run on the real jail (impl/Lung/guest.py).
+- **What survives a restart** (`namespace.pkl`, format 2, one pickle per value): after every strike that names a variable, binds, imports, deletes or defines (`_may_change`), and at exit, the whole namespace as it then is (atomic temp file and rename; a value that cannot be pickled is dropped and said once; a value that no longer loads is dropped alone). Lost: what the strike in flight changed when the host killed the guest (as before); a change made behind a strike's back (a thread) after the last such strike, unless the guest exits cleanly; which parts of two *different* values were one shared object (two names for one object are kept as one).
 - **Owner:** captain; `python3` is the host's.
 - **Plan:** sandbox. Contained by T10; shrink by moving the framing and result bounding into Lean (the guest keeps only `exec`), and keep the workspace a throwaway worktree.
 - **Covers:** `file:impl/Lung/guest.py` `module:Lung.Python` `tool:python3`

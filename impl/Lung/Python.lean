@@ -273,6 +273,12 @@ def selfTest : IO UInt32 := do
   bad := bad + (← check "value" ((← run "x = 41\nx + 1") == "42"))
   sb.close
   bad := bad + (← check "state survives a respawn" ((← run "x") == "41"))
+  -- a value changed in place through its name is saved too (a save is skipped only for a strike that names no variable): killed guest, same list
+  discard <| run "l = [1]"
+  discard <| run "l.append(2)"
+  discard <| run "print(1 + 1)"
+  sb.close
+  bad := bad + (← check "an in-place change survives a killed guest" ((← run "l") == "[1,2]"))
   let f := (cfg.workdir / "a.txt").toString
   discard <| run s!"write({repr f}, 'one\\ntwo\\nthree\\n')"
   discard <| run s!"edit({repr f}, 'two', '2')"
