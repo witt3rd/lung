@@ -47,6 +47,8 @@ c --recover "$T/j-1" extra
 c verify-journal
 c verify-journal "$T/nope.journal"
 c verify-journal "$T/j-1" extra
+c usage
+c usage "$T/nope.journal"
 c watch
 c watch "$T/nope.journal"
 c watch "$T/j-1"

@@ -42,6 +42,7 @@ structure Plan where
   models     : Option (List Policy.Kind) := none
   limits     : Option Unit := none
   verify     : Option String := none
+  numbers    : Option String := none
   ls         : Option Unit := none
   retire     : Option String := none
   stop       : Option (String × String) := none
@@ -56,7 +57,7 @@ structure Plan where
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
-  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.ls.isSome.toNat +
+  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
   p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat
 
@@ -144,6 +145,7 @@ def plan (x : Ctx) : Command → Plan
   | .models => { models := some modelKinds }
   | .limits => { limits := some () }
   | .verifyJournal p => { verify := some p }
+  | .numbers p => { numbers := some p }
   | .ls => { ls := some () }
   | .retire id => { retire := some id }
   | .stop id why => { stop := some (id, why) }

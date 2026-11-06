@@ -107,6 +107,16 @@ exit 0
 -- stdout
 <T>/j-1: chain ok (9 records), signature ok at record 9
 -- stderr
+== lung-agent [usage]
+exit 0
+-- stdout
+no per-call numbers in this journal
+-- stderr
+== lung-agent [usage] [<T>/nope.journal]
+exit 0
+-- stdout
+no per-call numbers in this journal
+-- stderr
 == lung-agent [watch]
 exit 0
 -- stdout

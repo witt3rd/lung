@@ -94,6 +94,13 @@ def verifyJournal (path : String) : IO UInt32 := do
     | .unsigned => none
     | .signed i tail => some (i, tail)))
 
+/-- `usage JOURNAL`: what each model call took (tokens, cache, model latency) and what the harness spent around it, read from the journal's per-call records
+(`LungSpec.CallNumbers`: the reading, the totals and the table are the spec's). Read-only; never run on a live run's journal. -/
+def usageJournal (path : String) : IO UInt32 := do
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  for l in LungSpec.CallNumbers.render (LungSpec.CallNumbers.rows (LungSpec.CallNumbers.recsOf entries.toList)) do IO.println l
+  return 0
+
 /-- `watch`: a read-only view of a journal (no lock, never written), by instance id or path. -/
 def watch (arg : String) (from_ : Nat) : IO UInt32 := do
   let path := LungSpec.Instances.journalOf (← Lung.Instances.list (← Lung.Instances.home)).toList arg
@@ -116,6 +123,7 @@ def run (args : List String) : IO UInt32 := do
     let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
     out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base (← Lung.resolveLimits base key route.model route.copilot).describe
   if let some path := p.verify then return ← verifyJournal path
+  if let some path := p.numbers then return ← usageJournal path
   if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
   if let some () := p.wake then return ← Lung.Wake.run
   if let some id := p.retire then out := LungSpec.CliPlan.retireSay id (← Lung.Instances.retire (← Lung.Instances.home) id)

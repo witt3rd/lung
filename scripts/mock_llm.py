@@ -9,6 +9,7 @@ know the server is ready, with no fixed port and no sleep.
 SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - a request whose body is longer than N characters is refused with a provider-style context-overflow error (HTTP 400);
   - otherwise the next scripted reply is returned (the last one repeats).
+  - "provider": "NAME": the answer names this backend (`"provider":"NAME"`, as OpenRouter does in every chunk); absent, it names none.
   - "by_model": {"<model id>": {"replies": [...], ...}, ...}: a request whose "model" names an entry is answered from that entry (its own
     reply order and settings; keys it omits fall back to the top level); any other model gets the top-level replies. One server can thus
     play several roles, each lung-agent process picking its script through its LUNG_MODEL_<KIND>.
@@ -50,6 +51,7 @@ class H(BaseHTTPRequestHandler):
         text = replies[idx]; state["i"] += 1
         frs = script.get("finish_reasons", [])
         fr = frs[idx] if idx < len(frs) else script.get("finish_reason", "stop")
+        prov = {"provider": script["provider"]} if "provider" in script else {}     # the backend a router such as OpenRouter names in every chunk
         calls = None
         if isinstance(text, dict) and "tool_calls" in text:
             calls = [{"id": f"call_{state['i']}_{k}", "type": "function",
@@ -65,19 +67,19 @@ class H(BaseHTTPRequestHandler):
             if calls:
                 for k, c in enumerate(calls):
                     first = {"index": k, "id": c["id"], "type": "function", "function": {"name": c["function"]["name"], "arguments": ""}}
-                    self.wfile.write(("data: " + json.dumps({"model": script.get("served_model", "mock"), "choices": [{"delta": {"tool_calls": [first]}}]}) + "\n\n").encode())
+                    self.wfile.write(("data: " + json.dumps({**prov, "model": script.get("served_model", "mock"), "choices": [{"delta": {"tool_calls": [first]}}]}) + "\n\n").encode())
                     a = c["function"]["arguments"]
                     for i in range(0, len(a), 7):
                         part = {"index": k, "function": {"arguments": a[i:i+7]}}
                         self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"tool_calls": [part]}}]}) + "\n\n").encode())
             for i in range(0, len(text), piece):
-                self.wfile.write(("data: " + json.dumps({"model": script.get("served_model", "mock"), "choices": [{"delta": {"content": text[i:i+piece]}}]}) + "\n\n").encode())
+                self.wfile.write(("data: " + json.dumps({**prov, "model": script.get("served_model", "mock"), "choices": [{"delta": {"content": text[i:i+piece]}}]}) + "\n\n").encode())
             self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": fr}]}) + "\n\n").encode())
             self.wfile.write(("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": len(text)//3, "total_tokens": len(raw)//3 + len(text)//3}}) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n"); return
         msg = {"role": "assistant", "content": text or None}
         if calls: msg["tool_calls"] = calls
-        out = json.dumps({"model": script.get("served_model", "mock"), "choices": [{"message": msg}],
+        out = json.dumps({**prov, "model": script.get("served_model", "mock"), "choices": [{"message": msg}],
                           "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": 5, "total_tokens": len(raw)//3 + 5}}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
 

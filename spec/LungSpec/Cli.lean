@@ -73,6 +73,7 @@ inductive Command
   | models
   | limits
   | verifyJournal (path : String)
+  | numbers (path : String)      -- `usage JOURNAL`: the per-call numbers of a journal (`LungSpec.CallNumbers`)
   | ls
   | retire (id : String)
   | stop (id why : String)
@@ -87,7 +88,7 @@ inductive Command
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "ls", "retire", "stop", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "usage", "ls", "retire", "stop", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -111,6 +112,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "models" => .models
   | "limits" => .limits
   | "verify-journal" => .verifyJournal (r.getD 0 defaultJournal)
+  | "usage" => .numbers (r.getD 0 defaultJournal)
   | "ls" => .ls
   | "retire" => .retire (r.getD 0 "")
   | "stop" => match r with | id :: why => .stop id (" ".intercalate why) | [] => .usage .stop
@@ -136,6 +138,7 @@ def Command.render : Command → List String
   | .models => ["models"]
   | .limits => ["limits"]
   | .verifyJournal p => ["verify-journal", p]
+  | .numbers p => ["usage", p]
   | .ls => ["ls"]
   | .retire id => ["retire", id]
   | .stop id why => ["stop", id, why]
@@ -202,6 +205,7 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | models => rfl
   | limits => rfl
   | verifyJournal p => rfl
+  | numbers p => rfl
   | ls => rfl
   | retire id => rfl
   | stop id why => simp [Command.render, parse, parseVerb, String.intercalate_singleton]
