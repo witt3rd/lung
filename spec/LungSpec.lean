@@ -10,6 +10,7 @@ import LungSpec.Basic
 import LungSpec.Breaker
 import LungSpec.CallGuard
 import LungSpec.CallNumbers
+import LungSpec.CallTotals
 import LungSpec.Calls
 import LungSpec.ChatRequest
 import LungSpec.Chief
