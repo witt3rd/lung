@@ -86,6 +86,7 @@ grep -q '^Task-ID: t-a$' <<<"$(rgit log -1 --format=%B main)" && ran_case || fai
 [ "$(rgit for-each-ref --format='%(refname)')" = refs/heads/main ] && ran_case || fail "a: a ref other than main exists on the remote"
 [ "$(git rev-parse HEAD)" = "$head0" ] && [ -z "$(git status --porcelain)" ] && ran_case || fail "a: the worker's own worktree was touched"
 [ "$(wc -l < "$T/metrics.jsonl")" = 1 ] && python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read()); assert d["result"]=="landed" and d["commits"]==1 and d["group"]==1 and d["bisect"]==0 and d["total_s"]>=0 and d["wait_s"]>=0' "$T/metrics.jsonl" && ran_case || fail "a: no sane metrics line: $(cat "$T/metrics.jsonl")"
+[ -z "$(find "$common/lung-land-direct" -mindepth 1 -maxdepth 1 -name 'run.*' 2>/dev/null | LC_ALL=C sort)" ] && ran_case || fail "a: the run directory outlived a landing: $(ls "$common/lung-land-direct")"
 # 1b. a dry run pushes nothing
 sync d1; echo d1 > d1.txt; cm d1; m0=$(main); run --dry-run; [ "$rc" = 0 ] && [ "$(jf result)" = would-land ] && [ "$(main)" = "$m0" ] && ran_case || fail "dry run: $(cat "$T/out")"
 # 2. several local commits land in order, each as itself, linear history
@@ -108,8 +109,9 @@ rm -f "$T/hook.1"
 # 4. a conflicting rebase aborts, naming the file; main untouched; no rebase left in progress in the lander's worktree
 sync cf; sed -i 2s/line2/mine/ code.txt; cm cf; git -C "$T/other" pull -q origin main; sed -i 2s/line2/theirs/ "$T/other/code.txt"; cmo mv; git -C "$T/other" push -q origin HEAD:main; m0=$(main)
 run; [ "$rc" = 11 ] && [ "$(jf result)" = conflict ] && grep -q "not generated: code.txt" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a code conflict was not stopped (exit $rc): $(cat "$T/out")"
-lw=$common/lung-land-direct/wt
-[ -z "$(git -C "$lw" status --porcelain)" ] && [ ! -d "$(git -C "$lw" rev-parse --path-format=absolute --git-path rebase-merge)" ] && ran_case || fail "the lander worktree is left dirty or in a rebase"
+state=$common/lung-land-direct
+[ -z "$(git worktree list --porcelain | grep "^worktree $state/")" ] && ran_case || fail "a stopped run left its scratch worktree registered: $(git worktree list)"
+[ -z "$(find "$state" -mindepth 2 -maxdepth 2 ! -name '*.log' 2>/dev/null | LC_ALL=C sort)" ] && ran_case || fail "a stopped run kept more than its logs: $(find "$state" -mindepth 2 -maxdepth 2 | LC_ALL=C sort)"
 # 5. a baseline both sides rewrote: lands by itself (main's file taken, regenerated); a worsening one stops (12), main untouched
 sync g1; echo 8 > m1; printf 'm1 8\nm2 10\nm3 10\n' > base.txt; cm g1
 git -C "$T/other" pull -q origin main; echo 7 > "$T/other/m2"; printf 'm1 10\nm2 7\nm3 10\n' > "$T/other/base.txt"; cmo g2; git -C "$T/other" push -q origin HEAD:main
@@ -126,6 +128,8 @@ MAPS_OWNED=maps.txt run; [ "$rc" = 0 ] && grep -q "maps.txt is the generator's o
 grep -q '^Agent-Run: land-direct$' <<<"$(rgit log -1 --format=%B main)" && grep -q '^Task-ID: t-gd$' <<<"$(rgit log -1 --format=%B main)" && ran_case || fail "the lander's chore commit lacks its trailers"
 # 6. a failing Tier 1 lands nothing
 sync t; touch BAD; cm t; m0=$(main); run; [ "$rc" = 13 ] && [ "$(jf result)" = tier1 ] && grep -q "nothing lands" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a failing Tier 1 was not stopped (exit $rc): $(cat "$T/out")"
+[ "$(ls "$state"/run.*/tier1.log 2>/dev/null | wc -l)" = 1 ] && grep -q "BAD exists" "$state"/run.*/tier1.log && ran_case || fail "the failed run did not keep its Tier 1 log (and only logs): $(ls "$state")"
+rm -rf "$state"/run.*
 # 7. main moves during Tier 1 (someone else pushed): re-rebased, Tier 1 runs again on the new combination, then it lands on top of the newcomer
 sync mv1; echo mv1 > mv1.txt; cm mv1; rm -f "$T/t1n"; git -C "$T/other" pull -q origin main
 printf 'git -C %s/other pull -q origin main && echo late > %s/other/late.txt && git -C %s/other add -A && git -C %s/other commit -qm "feat(test): late" && git -C %s/other push -q origin HEAD:main\n' "$T" "$T" "$T" "$T" "$T" > "$T/hook.1"
@@ -178,6 +182,22 @@ sync sg1; echo sg1 > sg1.txt; cm sg1; STANDING_GRANT_CMD="$T/sg" run; [ "$rc" = 
 sync sg2; echo sg2 > sg2.txt; cm sg2; m0=$(main); echo 16 > "$T/sg.rc"; LUNG_DEPTH=1 STANDING_GRANT_CMD="$T/sg" run
 [ "$rc" = 16 ] && [ "$(jf result)" = standing-refused ] && [ "$(main)" = "$m0" ] && grep -qx "sg2 gate origin/main HEAD" "$T/sg.calls" && ran_case || fail "a fleet member's landing the grant refuses was not stopped with exit 16 (exit $rc): $(cat "$T/out") $(cat "$T/sg.calls" 2>/dev/null)"
 echo 0 > "$T/sg.rc"; LUNG_DEPTH=1 STANDING_GRANT_CMD="$T/sg" run; [ "$rc" = 0 ] && [ "$(showf sg2.txt)" = sg2 ] && ran_case || fail "a fleet member's landing the grant allows did not land (exit $rc): $(cat "$T/out")"
+# 11c. PER-RUN SCRATCH DIRECTORIES: everything one run writes is in its own run.<pid>.<random> directory (LAND_RUN_DIR reaches Tier 1; the worktree is inside it); a run that died leaves only itself behind
+# and the next run sweeps it after a day; a symlink, a live pid's directory and a recent one are never swept; the shared worktree of the old layout goes (under the lock)
+sync rd1; echo rd1 > rd1.txt; cm rd1; rm -f "$T/t1n"; printf 'echo "$LAND_RUN_DIR" > %s/rundir.seen; ls -d "$LAND_RUN_DIR/wt/.git" >> %s/rundir.seen; pwd -P > %s/rundir.cwd\n' "$T" "$T" "$T" > "$T/hook.1"
+run; rm -f "$T/hook.1"; rd=$(sed -n 1p "$T/rundir.seen")
+[ "$rc" = 0 ] && [[ "$rd" == "$state"/run.*.* ]] && [ "$(sed -n 2p "$T/rundir.seen")" = "$rd/wt/.git" ] && [ "$(cat "$T/rundir.cwd")" = "$(realpath -m "$rd/wt")" ] && [ ! -e "$rd" ] && ran_case || fail "Tier 1 did not run in this run's own scratch worktree (exit $rc, $rd): $(cat "$T/out")"
+mkdir -p "$T/elsewhere"; echo keep > "$T/elsewhere/f"; dead=999999
+while [ -d "/proc/$dead" ]; do dead=$((dead + 1)); done
+mkdir -p "$state/run.$dead.old" "$state/run.$dead.recent" "$state/run.$$.live" "$state/run.notapid.x"; echo x > "$state/run.$dead.old/f"; ln -s "$T/elsewhere" "$state/run.$dead.link"
+git worktree add -q --detach "$state/run.$dead.old/wt" origin/main
+touch -d '3 days ago' "$state/run.$dead.old" "$state/run.$dead.link" "$state/run.$$.live" "$state/run.notapid.x"; touch -h -d '3 days ago' "$state/run.$dead.link"
+sync rd2; echo rd2 > rd2.txt; cm rd2; run
+[ "$rc" = 0 ] && [ ! -e "$state/run.$dead.old" ] && [ -z "$(git worktree list --porcelain | grep "run.$dead.old")" ] && [ -d "$state/run.$dead.recent" ] && [ -d "$state/run.$$.live" ] && [ -d "$state/run.notapid.x" ] && ran_case || fail "the sweep of dead runs removed the wrong things or missed the dead one (exit $rc): $(ls -la "$state")"
+[ -e "$T/elsewhere/f" ] && ran_case || fail "the sweep followed a symlink and removed what it points to"
+rm -rf "$state/run.$dead.recent" "$state/run.$$.live" "$state/run.notapid.x" "$state/run.$dead.link"
+git worktree add -q --detach "$state/wt" origin/main; sync rd3; echo rd3 > rd3.txt; cm rd3; run
+[ "$rc" = 0 ] && [ ! -e "$state/wt" ] && ran_case || fail "the shared scratch worktree of the old layout was not removed (exit $rc): $(cat "$T/out")"
 # 12. bad input: nothing to land (exit 2), an unknown flag (2), a merge commit in the range (2)
 sync n; run; [ "$rc" = 2 ] && grep -q "nothing to land" "$T/out" && ran_case || fail "an empty range was not refused (exit $rc): $(cat "$T/out")"
 run --nonsense; [ "$rc" = 2 ] && ran_case || fail "an unknown flag was accepted"
