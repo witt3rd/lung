@@ -56,8 +56,8 @@ destroy() {  # the creator's finally: everything this claim's run made on this h
   if [ -n "$repo" ]; then wtr config state vars clear claim --branch "agent/$id" >/dev/null 2>&1; wtr remove "agent/$id" --force --foreground >/dev/null 2>&1
     # S0b: `wt remove` refuses on a clone whose HEAD is detached ("Cannot remove the default branch"): it left the worktree behind and said nothing. Verify, then fall back
     # to git itself (the branch with the agent's commit is kept: the artifact rule); say so loudly if the worktree still stands.
-    left=$(wt_of "$repo" "$id"); [ -z "$left" ] || { git -C "$repo" worktree remove --force "$left" >/dev/null 2>&1; git -C "$repo" worktree prune >/dev/null 2>&1; say "destroy: wt remove left $left; removed it with git worktree remove"; }
-    left=$(wt_of "$repo" "$id"); [ -z "$left" ] || say "DESTROY FAILED: worktree $left of $id still stands"
+    left=$(wt_of "$repo" "${br#agent/}"); [ -z "$left" ] || { git -C "$repo" worktree remove --force "$left" >/dev/null 2>&1; git -C "$repo" worktree prune >/dev/null 2>&1; say "destroy: wt remove left $left; removed it with git worktree remove"; }
+    left=$(wt_of "$repo" "${br#agent/}"); [ -z "$left" ] || say "DESTROY FAILED: worktree $left of $id still stands"
     rmdir "$repo.wt" 2>/dev/null; fi
   [ -z "$scratch" ] || rm -rf -- "$scratch"; rm -rf -- "$r"
 }
@@ -202,7 +202,7 @@ if [ "$o" = done ] && [ "$k" = verified ]; then
   case "${LUNG_LAND:-real}" in
     mock) landed_sha=mock;;
     off) say "verified $id held (LUNG_LAND=off): branch $br keeps the commit";;
-    *) wtp=$(wt_of "$repo" "$id")
+    *) wtp=$(wt_of "$repo" "${br#agent/}")
        if [ -z "$wtp" ]; then o=blocked; k=noWorktreeToLand
        else
          ( cd "$wtp" && LAND_DEADLINE=3600 LAND_ATTEMPTS=30 TEST_JOBS=2 timeout --kill-after=30 5400 mise exec -- scripts/land-direct ) > "$scratch/land.log" 2>&1; lrc=$?
