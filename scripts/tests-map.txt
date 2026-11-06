@@ -32,6 +32,7 @@ scripts/test_mise_home.sh: scripts/lib-ran.sh
 scripts/test_mock_models.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock_llm.py
 scripts/test_models.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_no_crash_record.sh: scripts/lib-no-crash-record.sh scripts/lib-ran.sh
+scripts/test_off_switch.sh: bin:lung-agent scripts/git-hermetic.sh scripts/lib-ran.sh scripts/mock_llm.py
 scripts/test_outcome.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_overflow.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_percall.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
