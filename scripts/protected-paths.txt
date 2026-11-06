@@ -2,7 +2,7 @@
 # scripts/land-direct refuses (exit 12) a landing whose rebased diff touches any entry (scripts/protected-set.sh reads this list as of the base: the change cannot loosen the list it is judged by).
 # One entry per line. A trailing "/" is a directory; anything else is exactly one path or a shell glob. "#" starts a comment. This list is itself listed.
 scripts/land-direct
-?scripts/land-revert
+scripts/land-revert
 scripts/protected-paths.txt
 scripts/protected-set.sh
 # signing keys (none are kept in this repository today: a key file added under these names is protected from the day it appears)

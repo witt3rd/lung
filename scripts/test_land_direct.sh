@@ -8,7 +8,7 @@
 #  a RED main does not stop landing (no CI is read): a Tier 1 that fails only with failures the bare base has lands as inherited red, a new failure or one with no FAIL line stops it (13); land-time commit checks stop a bad subject, no Task-ID, "Agent-Run: none recorded", >150 production lines without Diff-Budget.
 export LC_ALL=C
 set -euo pipefail
-unset LUNG_SELECT LUNG_SELECT_BASE LAND_LOCK_HELD LAND_LOCK_WAIT_SECONDS LAND_LEASE_STALE_SECONDS   # land-direct runs Tier 1 with LUNG_SELECT=1: a test of what the landers pass on must not inherit the caller's value
+unset LUNG_SELECT LUNG_SELECT_BASE LAND_LOCK_HELD LAND_LOCK_WAIT_SECONDS LAND_LEASE_STALE_SECONDS LAND_FAIL_PATTERN LAND_ATTEMPTS LAND_DEADLINE   # (LAND_FAIL_PATTERN: land-revert sets one that disables inherited red for ITS landing and Tier 1 inherits it: a test of inherited red must not)   land-direct runs Tier 1 with LUNG_SELECT=1: a test of what the landers pass on must not inherit the caller's value
 cd "$(dirname "$0")/.."
 . scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 . scripts/git-hermetic.sh   # hermetic git: no ambient config, explicit identity and branch (scripts/lint-git-hermetic.sh)
