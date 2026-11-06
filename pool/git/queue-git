@@ -39,6 +39,9 @@ preflight() {  # the deploy-key route or nothing (exit 3, no network): the key f
   export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none"   # the alias supplies the (checked) key; no agent keys, no password prompt
 }
 preflight
+readonly_check() {   # the pool runs on pgmq (pool/lung-q): a branch whose tip carries a root file READ-ONLY takes no new event (read, fold and table still work)
+  [ -f "$C/READ-ONLY" ] && { echo "queue-git: the git queue is READ-ONLY ($BR: $(head -1 "$C/READ-ONLY")): the pool runs on pgmq, use pool/lung-q" >&2; exit 4; }; return 0
+}
 g() { git -C "$C" -c user.name="$HOST" -c user.email="$HOST@fleet.invalid" -c commit.gpgsign=false "$@"; }
 sync() {   # the cache clone equals origin/$BR (never holds anything else)
   [ -d "$C/.git" ] || { mkdir -p "$(dirname "$C")"; timeout 120 git clone -q --single-branch -b "$BR" "$REMOTE" "$C" || return 2; }
@@ -74,6 +77,7 @@ case $op in
   append|append-if)
     mkdir -p "$HOME_"; exec 9>"$HOME_/.queue-$BR.lock"; flock 9
     if [ "$op" = append-if ]; then ver=$1; shift; fi
+    sync || exit 2; readonly_check
     kind=$1; item=$2; body=${3:-{\}}; id=${LUNG_EVENT_ID:-$(date +%s%3N)-$HOST-$$-$RANDOM}
     for try in 1 2 3 4 5 6 7 8; do
       sync || exit 2
@@ -85,6 +89,8 @@ case $op in
       if [ "$op" = append-if ] || [ $rc != 10 ]; then exit $rc; fi
       sleep "0.$((RANDOM % 9))"      # append (no CAS wanted): re-fetch, re-apply on the new tip, push again; the same id, so a retry never doubles
     done; exit 2 ;;
+  freeze) sync || exit 2; [ ! -f "$C/READ-ONLY" ] || { echo "$BR is read-only already"; exit 0; }   # `freeze REASON`: the one commit that makes the branch history
+          printf '%s\n' "${1:-the pool runs on pgmq}" > "$C/READ-ONLY"; g add READ-ONLY && g commit -q -m "q: read-only ($HOST)" && timeout 60 git -C "$C" push -q origin "HEAD:refs/heads/$BR" && echo "$BR is read-only" ;;
   drop) case $BR in queue|main|master) echo "refusing to drop $BR" >&2; exit 2;; esac
         t=$(mktemp -d "${TMPDIR:-/tmp}/lung-qdrop.XXXXXX"); git -C "$t" init -q; timeout 60 git -C "$t" push -q "$REMOTE" --delete "$BR"; rm -rf "$t" "$C" "$HOME_/.queue-$BR.lock" ;;
   auth) case $REMOTE in /*|file://*) echo "local remote: no key"; exit 0;; esac

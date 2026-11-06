@@ -76,7 +76,7 @@ for try in 1 2 3; do
   id=$("$FOLD" choose "$PROF" --snapshot "$HOME_/.snap.$$" --outcomes "$HOME_/.outs.$$" ${LUNG_POOL_HOSTS:+--hosts "$LUNG_POOL_HOSTS"} --patience "${LUNG_PATIENCE:-120}" --quantum "${LUNG_QUANTUM:-600}" $why) || exit 2
   [ -n "$id" ] || { say "idle: nothing to claim"; rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; exit 0; }
   [ -z "$dry" ] || { say "would claim $id"; rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; exit 0; }
-  project=$(jq -r --arg i "$id" 'select(.body.id==$i) | .body.project' "$HOME_/.snap.$$")
+  item=$(jq -c --arg i "$id" 'select(.body.id==$i) | .body' "$HOME_/.snap.$$"); project=$(jq -r .project <<<"$item")
   r=$HOME_/runs/$id; mkdir "$r" 2>/dev/null || { say "$id has a run record here already: skipped"; rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; exit 0; }   # host-local, before the claim
   echo $$ > "$r/pid"; awk '{print $22}' /proc/$$/stat > "$r/start"
   repo=$(p ".repos[\"$project\"] // empty"); echo "$repo" > "$r/repo"
@@ -95,7 +95,7 @@ say "claimed $id (message $msg, delivery $gen, lease ${LEASE}s)"; echo "{\"claim
 # LUNG_WORKER=real (default): lung's own task entry (scripts/task of the worktree: jail, finish check, harness commit) with the live model and the item's caps.
 # LUNG_WORKER=mock (pilot, conformance, no cost): the same entry against the scripted mock server (the item's `mock` field picks the script).
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/lung-run.XXXXXX"); echo "$scratch" > "$r/scratch"   # everything the run creates lives here or in the worktree
-item=$(jq -c --arg i "$id" '.items[$i]' <<<"$st"); mock=$(jq -r '.mock // "ok"' <<<"$item"); br=agent/$id; reported=; msrv=; apid=; t0=$(date +%s)
+mock=$(jq -r '.mock // "ok"' <<<"$item"); br=agent/$id; reported=; msrv=; apid=; t0=$(date +%s)
 cleanup() {
   trap - EXIT TERM INT HUP; [ -z "${bpid:-}" ] || kill "$bpid" 2>/dev/null; [ -z "$apid" ] || kill -TERM -- "-$apid" 2>/dev/null; [ -z "$msrv" ] || kill "$msrv" 2>/dev/null; wait 2>/dev/null
   # LUNG_KEEP_RUN=DIR: copy the evidence (journal, stamped output, summary) out BEFORE the scratch is destroyed (an experiment; the claim keeps nothing else)
