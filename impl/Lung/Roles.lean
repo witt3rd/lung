@@ -102,10 +102,12 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     IO (Lung.Interp.Env × Profile) := do
   let (gateCfg, gateRounds) ← gateFromEnv ((← IO.getEnv "LUNG_WORKDIR").getD ".") setup.members
   let storeR ← IO.mkRef texts
+  let reasoning ← if ← Lung.Reasoning.enabled then some <$> Lung.Reasoning.start jpath key else pure none
   let env : Lung.Interp.Env :=
     { store := storeR, calls := (← IO.mkRef #[]), tools := setup.ports.push (Lung.Ports.recallPort storeR), sandbox := setup.sandbox, spillDir := setup.spill,
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
-      inbox := (← inboxFor setup jpath), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)) }
+      inbox := (← inboxFor setup jpath), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)),
+      reasoning }
   pure (env, Lung.Interp.profileOf lim (setup.ports.size + 1) gateRounds)
 

@@ -5,6 +5,7 @@ import LungSpec.WireReply
 import LungSpec.Actor
 import LungSpec.Policy
 import LungSpec.Stored
+import LungSpec.ReasoningText
 /-! Native tool calling (the provider's own `tools` / `tool_calls`), on top of lung's append-only text context.
 
 The agent's context stays a list of text blocks (spec `Block`). A model reply that makes tool calls is stored as
@@ -66,6 +67,9 @@ def plainReply (raw : String) : Except String LungSpec.WireReply.Reply := LungSp
 
 /-- What lung takes from the provider's answer: a plain JSON answer or a stream of events (`LungSpec.WireReply.decode`). -/
 def decodeReply : String → Except String LungSpec.WireReply.Reply := LungSpec.WireReply.decode plainReply streamReply
+
+/-- The reasoning text of the provider's answer, read from the same bytes with the same pinned parser (`LungSpec.ReasoningText.ofAnswer`); the library's `Response` has the count and not the text. -/
+def reasoningOf (raw : String) : Option String := LungSpec.ReasoningText.ofAnswer parseData raw
 
 /-- Offline self-test of the stream folding: split content, a tool call whose arguments arrive in pieces, usage last. -/
 def selfTest : IO UInt32 := do

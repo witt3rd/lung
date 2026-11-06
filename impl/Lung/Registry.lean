@@ -42,6 +42,7 @@ import Lung.ProvenanceCheck
 import Lung.PyStrikeCheck
 import Lung.Python
 import Lung.ReadingCheck
+import Lung.ReasoningCheck
 import Lung.RebuildCheck
 import Lung.RecordsCheck
 import Lung.RefusalCheck
@@ -104,6 +105,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.PyStrikeCheck", Lung.PyStrikeCheck.selfTest),
   ("Lung.Py", Lung.Py.selfTest),
   ("Lung.ReadingCheck", Lung.ReadingCheck.selfTest),
+  ("Lung.ReasoningCheck", Lung.ReasoningCheck.selfTest),
   ("Lung.RebuildCheck", Lung.RebuildCheck.selfTest),
   ("Lung.RecordsCheck", Lung.RecordsCheck.selfTest),
   ("Lung.RefusalCheck", Lung.RefusalCheck.selfTest),

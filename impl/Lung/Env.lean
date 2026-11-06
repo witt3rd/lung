@@ -54,6 +54,7 @@ structure Env where
   seen : IO.Ref (List String)                      -- inbox ids already recorded in the journal
   gate : Option Lung.Verifier.Cfg := none                    -- the verifier's checks (the policy around them is the machine's)
   stop : IO.Ref (Option String)                              -- the report of a run that was ended at its first write to a read-only path (`LungSpec.Refusal.writeStop`); none while it runs
+  reasoning : Option Lung.Reasoning.Cfg := none                 -- where the model's reasoning text is kept beside the journal (`LUNG_REASONING_LOG=1`, decision 0021); never part of the context
 
 
 /-- Write a per-call number (`LungSpec.CallNumbers`, a record beside the chain: no event, no replay) to the journal; a run without one keeps none. -/

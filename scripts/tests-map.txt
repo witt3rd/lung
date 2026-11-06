@@ -37,6 +37,7 @@ scripts/test_pinned_lib.sh: lean-toolchain lean:* scripts/git-hermetic.sh script
 scripts/test_protected_set.sh: impl/Lung/ impl/Lung/Skeleton.lean scripts/git-hermetic.sh scripts/land-direct scripts/land-revert scripts/lib-ran.sh scripts/protected-paths.txt scripts/protected-set.sh scripts/test_core.sh
 scripts/test_ran_evidence.sh: scripts/check-zero-warning.sh scripts/lib-ran.sh scripts/ran-evidence.sh scripts/run-tests-parallel.sh scripts/tier1.sh
 scripts/test_reap.sh: scripts/lib-ran.sh scripts/lib-reap.sh
+scripts/test_reasoning_log.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_run_parallel.sh: scripts/heavy-tests.txt scripts/lib-ran.sh scripts/list-tests.sh scripts/run-tests-parallel.sh scripts/test_gate_cache.sh scripts/test_ledger_reach.sh scripts/test_sealed_reach.sh
 scripts/test_run_scoped.sh: scripts/lib-ran.sh scripts/run-scoped.sh
 scripts/test_sealed_reach.sh: lean:* scripts/SealedReach.lean scripts/lib-ran.sh scripts/sealed-tests.txt

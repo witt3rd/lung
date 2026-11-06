@@ -46,7 +46,7 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
   IO.eprintln (callLine e.model req.context.length)
   -- the per-call numbers (`LungSpec.CallNumbers`): the clock before the request and after the response; the arithmetic and the record are the spec's (`callRec`)
   let tSend ← IO.monoNanosNow
-  let result ← (Lung.Llm.chatReplyRoute e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs)).toBaseIO
+  let result ← (Lung.Llm.chatReplyRoute e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs) e.reasoning.isSome).toBaseIO
   let tEnd ← IO.monoNanosNow
   let wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   e.stats.modify fun x => { x with lastEnd := tEnd, tools := .none, gateMs := 0 }
@@ -59,7 +59,7 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
     let out := providerFailed f msg
     IO.eprintln out.say
     pure out.events
-  | .ok (parsed, route) =>
+  | .ok (parsed, route, reasoning) =>
     match parsed with
     | .error err =>
       numbers none route
@@ -84,6 +84,8 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
       let payload ← put e (storedText (replyText req e.lim.window r.content) native)
       -- a reply the provider cut off is never a finish: the agent is told, as a steer ahead of the reply (`finish`), and carries on
       let note ← (cutNote cut r.calls.size).mapM fun (line, text) => do IO.eprintln line; put e text
+      -- the model's reasoning, beside the chain and out of the context: a file by hash, then the record that names it (`LungSpec.ReasoningLog`); never a block, never read back
+      if let (some rc, some j) := (e.reasoning, e.journal) then Lung.Reasoning.record rc j reasoning (r.usage.bind (·.reasoningTokens))
       pure (finish payload r.cost cs cut note)
 
 end Lung.Interp

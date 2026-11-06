@@ -24,6 +24,8 @@ top = json.loads(sys.argv[2])
 states = {}           # per script (the model id, or None for the top level): its own reply counter
 LOG = os.environ.get("MOCK_LOG", os.devnull)   # no fixed shared default: a test that wants the log names it
 ARRIVE = os.environ.get("MOCK_ARRIVE")
+BODIES = os.environ.get("MOCK_BODIES")      # a directory: each request body is saved as N.json (N counts from 1), so a test can compare what two runs SENT, byte for byte
+posts = {"n": 0}
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -33,6 +35,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(n).decode()
+        if BODIES:
+            posts["n"] += 1; os.makedirs(BODIES, exist_ok=True); open(os.path.join(BODIES, f"{posts['n']}.json"), "w").write(raw)
         if ARRIVE: open(ARRIVE, "a").write("1\n")      # the request has ARRIVED (the reply is still to come): a test waits on this, not on a sleep
         script, state, tag = top, states.setdefault(None, {"i": 0}), ""
         if "by_model" in top:
@@ -53,6 +57,10 @@ class H(BaseHTTPRequestHandler):
         fr = frs[idx] if idx < len(frs) else script.get("finish_reason", "stop")
         prov = {"provider": script["provider"]} if "provider" in script else {}     # the backend a router such as OpenRouter names in every chunk
         calls = None
+        # "reasonings": the provider's reasoning text per reply (OpenRouter: message.reasoning, delta.reasoning), "reasoning_tokens": the count it reports (a reply may have the count and no text)
+        rs = script.get("reasonings", [])
+        reasoning = rs[idx] if idx < len(rs) else None
+        rdetail = {"completion_tokens_details": {"reasoning_tokens": script["reasoning_tokens"]}} if "reasoning_tokens" in script else {}
         if isinstance(text, dict) and "tool_calls" in text:
             calls = [{"id": f"call_{state['i']}_{k}", "type": "function",
                       "function": {"name": c["name"], "arguments": json.dumps(c.get("arguments", {}))}}
@@ -64,6 +72,8 @@ class H(BaseHTTPRequestHandler):
             # server-sent events: the reply in small deltas, then usage, then [DONE]; no content-length (read to close)
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Connection", "close"); self.end_headers()
             piece = script.get("delta_chars", 3)
+            for i in range(0, len(reasoning or ""), 11):
+                self.wfile.write(("data: " + json.dumps({"model": script.get("served_model", "mock"), "choices": [{"delta": {"content": "", "reasoning": reasoning[i:i+11]}}]}) + "\n\n").encode())
             if calls:
                 for k, c in enumerate(calls):
                     first = {"index": k, "id": c["id"], "type": "function", "function": {"name": c["function"]["name"], "arguments": ""}}
@@ -75,12 +85,13 @@ class H(BaseHTTPRequestHandler):
             for i in range(0, len(text), piece):
                 self.wfile.write(("data: " + json.dumps({**prov, "model": script.get("served_model", "mock"), "choices": [{"delta": {"content": text[i:i+piece]}}]}) + "\n\n").encode())
             self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": fr}]}) + "\n\n").encode())
-            self.wfile.write(("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": len(text)//3, "total_tokens": len(raw)//3 + len(text)//3}}) + "\n\n").encode())
+            self.wfile.write(("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": len(text)//3, "total_tokens": len(raw)//3 + len(text)//3, **rdetail}}) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n"); return
         msg = {"role": "assistant", "content": text or None}
+        if reasoning: msg["reasoning"] = reasoning
         if calls: msg["tool_calls"] = calls
         out = json.dumps({**prov, "model": script.get("served_model", "mock"), "choices": [{"message": msg}],
-                          "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": 5, "total_tokens": len(raw)//3 + 5}}).encode()
+                          "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": 5, "total_tokens": len(raw)//3 + 5, **rdetail}}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
 
 srv = HTTPServer(("127.0.0.1", int(sys.argv[1])), H)
