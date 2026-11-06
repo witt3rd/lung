@@ -70,6 +70,7 @@ import LungSpec.Provenance
 import LungSpec.Provider
 import LungSpec.PyStrike
 import LungSpec.Reading
+import LungSpec.ReasoningLog
 import LungSpec.ReasoningText
 import LungSpec.Rebuild
 import LungSpec.Records
