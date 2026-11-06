@@ -832,4 +832,95 @@ theorem gate_progress (c : Class) (ev : Evidence) (g : Gate) (hok : ∃ k, k < (
 theorem lose_evolves (e : Entry) (h : HostId) : Evolves e (e.lose h) ∧ (e.gatesOk → (e.lose h).gatesOk) := by
   unfold Entry.lose; split <;> simp [Evolves, Entry.gatesOk, State.holder?]
 
+theorem inv_stepCore (q : Queue) (hq : Inv q) : ∀ ev, Inv (stepCore q ev)
+  | .enqueue i => by
+    simp only [stepCore]; split
+    · exact hq
+    · exact inv_enqueue q i hq ‹_›
+  | .register H => inv_register q H hq
+  | .claim id h => inv_claim q id h hq
+  | .start id h => by
+    simp only [stepCore]; split
+    · split
+      · exact inv_found q id _ _ hq ‹_› ⟨rfl, Or.inr rfl⟩ (by simp [Entry.gatesOk])
+      · exact hq
+    · exact hq
+  | .report id h o => by
+    simp only [stepCore]; split
+    · split
+      · exact hq
+      · split
+        · exact inv_found q id _ _ hq ‹_› ⟨rfl, Or.inr rfl⟩ (fun _ => ⟨0, required_pos _, rfl⟩)
+        · exact inv_found q id _ _ hq ‹_› ⟨rfl, Or.inr rfl⟩ (fun _ => ⟨0, required_pos _, rfl⟩)
+        · exact inv_found q id _ _ hq ‹_› ⟨rfl, Or.inl rfl⟩ (by simp [Entry.gatesOk])
+        · exact inv_found q id _ _ hq ‹_› ⟨rfl, Or.inl rfl⟩ (by simp [Entry.gatesOk])
+        · exact inv_found q id _ _ hq ‹_› (lose_evolves _ _).1 (lose_evolves _ _).2
+    · split
+      · exact inv_found q id _ _ hq ‹_› (lose_evolves _ _).1 (lose_evolves _ _).2
+      · exact hq
+    · exact hq
+  | .gate id h g ok => by
+    simp only [stepCore]; split
+    · rename_i it w ev l lo hf
+      split
+      · exact hq
+      · rename_i hn
+        split
+        · exact inv_found q id _ _ hq hf ⟨rfl, Or.inl rfl⟩ (by simp [Entry.gatesOk])
+        · have hgo : ∃ k, k < (required it.cls).length ∧ ev.passed = (required it.cls).take k := hq.gates _ (Queue.find?_some hf).1
+          have hn' : nextGate it.cls ev = some g := by simp at hn; exact hn.2
+          obtain ⟨k, hk, h2, h3⟩ := gate_progress it.cls ev g hgo hn'
+          have h2' : ev.passed ++ [g] = (required it.cls).take (k + 1) := congrArg Evidence.passed h2
+          split
+          · rename_i hnone
+            rw [h3] at hnone
+            have : (required it.cls).length ≤ k + 1 := by simpa [List.getElem?_eq_none_iff] using hnone
+            exact inv_found q id _ _ hq hf ⟨rfl, Or.inl rfl⟩ (fun _ => by
+              show ev.passed ++ [g] = required it.cls
+              rw [h2']; exact List.take_of_length_le this)
+          · rename_i hsome
+            rw [h3] at hsome
+            have : k + 1 < (required it.cls).length := by simpa [List.getElem?_eq_none_iff] using hsome
+            exact inv_found q id _ _ hq hf ⟨rfl, Or.inr rfl⟩ (fun _ => ⟨k + 1, this, h2'⟩)
+    · exact hq
+  | .reclaim id => by
+    simp only [stepCore]; split
+    · rename_i e hf
+      split
+      · exact inv_found q id _ _ hq hf (lose_evolves _ _).1 (lose_evolves _ _).2
+      · exact hq
+    · exact hq
+  | .cancel id => by
+    simp only [stepCore]; split
+    · split
+      · exact hq
+      · exact inv_found q id _ _ hq ‹_› ⟨rfl, Or.inl rfl⟩ (by simp [Entry.gatesOk])
+    · exact hq
+  | .drain h => inv_drain q h hq
+  | .sweep => inv_sweep q hq
+
+theorem inv_empty : Inv Queue.empty :=
+  ⟨⟨by simp [Queue.empty], by simp [Queue.empty]⟩, by simp [Queue.empty], by simp [CapacityOk, Queue.empty],
+   by simp [KeysExclusive, Queue.empty], by simp [Queue.empty]⟩
+
+theorem reachable_inv {q : Queue} (h : Reachable q) : Inv q := by
+  induction h with
+  | init => exact inv_empty
+  | next e _ ih => have := inv_stepCore _ ih e; exact ⟨this.wf, this.held, this.cap, this.keys, this.gates⟩
+
+/-- (a) AT MOST ONE CLAIMANT PER ITEM, for every event sequence (so even if the store gave no compare-and-swap at all): one entry per id. -/
+theorem well_formed {q : Queue} (h : Reachable q) : WellFormed q := (reachable_inv h).wf
+
+/-- (c) A host's carried weight never exceeds its capacity, for every event sequence, not only the dispatchers'. -/
+theorem capacity_never_exceeded {q : Queue} (h : Reachable q) : CapacityOk q := (reachable_inv h).cap
+
+/-- (d) Two held items never share a serialisation key, fleet-wide. -/
+theorem keys_exclusive {q : Queue} (h : Reachable q) : KeysExclusive q := (reachable_inv h).keys
+
+/-- (e) LANDED ONLY THROUGH EVERY REQUIRED GATE, in order: a landed item's evidence is exactly its class's pipeline. -/
+theorem landed_only_through_gates {q : Queue} (h : Reachable q) (e : Entry) (he : e ∈ q.entries) (ev : Evidence)
+    (hl : e.state = .landed ev) : ev.passed = required e.item.cls := by
+  have := (reachable_inv h).gates e he
+  simpa [Entry.gatesOk, hl] using this
+
 end LungSpec.Pool
