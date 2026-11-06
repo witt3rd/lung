@@ -59,13 +59,13 @@ the context window can take), **policy** (a default someone chose); *knob* = how
 ## Model and context
 | Limit | Value | Where | Kind | Knob |
 |---|---|---|---|---|
-| `max_tokens` per reply | 4096 | `Main.lean` (`maxTokens`) | fit (reasoning models burn output on thinking; 1024 gave empty replies) | `LUNG_MAX_TOKENS` |
-| Prompt limit (context window) | 20000 tokens | `Main.lean` (`limit`), `Agent.limit` | fit | `LUNG_LIMIT` |
-| Handoff high-water mark | 3/4 of the limit | `Agent.issue` | proved (`issue_handoff_shrinks`) | none (spec) |
-| Compaction note / verbatim tail | 1/8 and 1/4 of the limit | `Agent.rebase`, `Main.lean` | proved (`rebase_size_le`, `handoff_shrinks`) | none |
-| Admission cap per input block | 4000 tokens | `Agent.init` (`admitCap`), `Main.lean` | proved (`deliver_accounted`) | none |
-| Protected elision | first and last block | `Context.lean` | proved | none |
-| Handles listed in a compaction request | 60 | `Main.lean` (`handleIndex`) | policy | none |
+| `max_tokens` per reply | 4096 | no longer sent: `maxTokens` is the environment's or none (`spec/LungSpec/RunLimits.lean`, `fromEnv_maxTokens`) | fit (reasoning models burn output on thinking; 1024 gave empty replies) | `LUNG_MAX_TOKENS` |
+| Prompt limit (context window) | 20000 tokens | no longer typed in: `window` is the provider's, `LUNG_WINDOW` or its alias `LUNG_LIMIT` (`windowEnv`, `spec/LungSpec/RunLimits.lean`) | fit | `LUNG_LIMIT` |
+| Handoff high-water mark | 3/4 of the limit | `Agent.issue` (`spec/LungSpec/Agent.lean`) | proved (`issue_handoff_shrinks`) | none (spec) |
+| Compaction note / verbatim tail | 1/8 and 1/4 of the limit | `Agent.rebase` (`spec/LungSpec/Agent.lean`) over `tailOf` (`spec/LungSpec/Context.lean`); the note's words are `noteWords` (`spec/LungSpec/Reply.lean`) | proved (`rebase_size_le`, `handoff_shrinks`) | none |
+| Admission cap per input block | 4000 tokens | `admitCapOf` (`spec/LungSpec/Policy.lean`), carried as `admitCap` (`spec/LungSpec/RunLimits.lean`) and handed to the machine by `agentInit` (`spec/LungSpec/AgentCore.lean`) | proved (`deliver_accounted`) | none |
+| Protected elision | first and last block | `elideMid`/`elideFirst` (`spec/LungSpec/Context.lean`) | proved | none |
+| Handles listed in a compaction request | 60 | `ModelPlan.handleIndex` (`hs.take 60`, `spec/LungSpec/Reply.lean`) | policy | none |
 
 ## Budget, calls and loops
 **What the spend cap bounds (stated plainly).** The budget and `spendCap` (`= budget + 1`, `Env.lean`) bound **ISSUED CALLS**, not real spend: no new model call is
@@ -76,31 +76,31 @@ Renaming `Agent.spent` to `left` in `spec/` is the honest fix of the name (about
 
 | Limit | Value | Where | Kind | Knob |
 |---|---|---|---|---|
-| Token budget per agent | 20000 cost units (cost-weighted: uncached 1, cached 1/10, output 4) | `Main.lean`, `Cost.lean` | policy (**too small for coding**) | `LUNG_BUDGET` |
-| Final-call reserve | budget / 10 | `Main.lean` | policy | none |
+| Token budget per agent | 20000 cost units (cost-weighted: uncached 1, cached 1/10, output 4) | `budget` (`spec/LungSpec/RunLimits.lean`); the weights are `weightedCost` (`spec/LungSpec/Policy.lean`) | policy (**too small for coding**) | `LUNG_BUDGET` |
+| Final-call reserve | budget / 10 | `reserveOf` (`spec/LungSpec/Policy.lean`), carried as `Limits.reserve` (`spec/LungSpec/RunLimits.lean`) | policy | none |
 | Retry attempts per call | 3 | `Agent.maxAttempts` | proved (`retry_step`) | none |
 | Retry backoff | 500 ms doubling, at most 10 s; the server's `Retry-After` honoured up to 120 s | `Agent.jexp`, `retryDelay` | proved (`retryDelay_le`, `retryDelay_honours_server`) | none |
 | **Model calls per hour, machine-wide** | 300 | `Breaker.lean` | safety (proved `allow_bounded`) | `LUNG_CALLS_PER_HOUR` |
-| Same python call repeated | refused on the 3rd | `Main.lean` (`pyHist`) | safety | none |
+| Same python call repeated | refused on the 3rd | no longer Python's own: every tool call is guarded (`doomLimit` = 2, `timesSeen`, `spec/LungSpec/CallGuard.lean`; `refusal`, `spec/LungSpec/Turn.lean`) | safety | none |
 | Same tool call repeated (doom loop) | refused on the 4th | `Tools.lean` (`dispatchGuarded`, limit 3) | proved | none |
-| **Scheduling rounds of the driver loop** | **1000** per supervision round | `Main.lean` (`for _ in [0:1000]`) | **artificial** (an iteration cap in a design that has none: the budget is the bound) | none |
-| Supervision rounds / restarts | 8 rounds, 2 restarts | `Main.lean`, `Supervisor.supervise` | proved (`restart_bounded`) | none |
-| Verifier / pattern / change rounds | 5 (6 in `scripts/task`, 4 in `scripts/validate`) | `Main.lean` | policy | `LUNG_VERIFY_ROUNDS` |
-| Steward "may not finish" nudges | 6 | `Main.lean` | policy | none |
+| **Scheduling rounds of the driver loop** | **1000** per supervision round | removed: the loop runs to quiescence (`hostStep`, `spec/LungSpec/Host.lean`; `drive`, `impl/Lung/Interp.lean`), no round cap | **artificial** (an iteration cap in a design that has none: the budget is the bound) | none |
+| Supervision rounds / restarts | 8 rounds, 2 restarts | `supervise` (`spec/LungSpec/Supervisor.lean`): a specified, proved standing design, **not wired into the binary** (its file header) | proved (`restart_bounded`) | none |
+| Verifier / pattern / change rounds | 5 (6 in `scripts/task`, 4 in `scripts/validate`) | `gateRounds` (`spec/LungSpec/RoleGuard.lean`), read by `gateFromEnv` (`impl/Lung/Roles.lean`) into the profile's `gateRounds` | policy | `LUNG_VERIFY_ROUNDS` |
+| Steward "may not finish" nudges | 6 | no longer exists: the finish gate is bounded by the profile's `gateRounds` (`gate_stops`, `spec/LungSpec/Verifier.lean`), there is no nudge counter | policy | none |
 
 ## Time and size at the edges
 | Limit | Value | Where | Kind | Knob |
 |---|---|---|---|---|
-| HTTP deadline per call | 120 s | `Main.lean`, `http.c` | safety | `LUNG_TIMEOUT_MS` |
-| HTTP response size | 8 MiB | `http.c` (`MAX_RESPONSE`) | safety | none (C) |
-| Python strike timeout | 120 s | `Python.Config`, driver | safety | `LUNG_PY_TIMEOUT_MS` |
-| Python helper output | 2000 lines / 50 KB (tail kept, full text spilled to a file) | `guest.py` | fit | none |
-| Python output steered back | 10000 chars (head and tail) | `Main.lean` | fit (**derived by hand from the 4000-token admission cap; the two must move together**) | none |
-| `read_file` / `recall` page | 2000 chars | `ToolRead.lean` (`pageChars`) | fit | none |
-| Async job wait | 600 s | `Main.lean` (`parseAsync`) | safety | none |
-| Mailbox | 8 messages per actor | `Main.lean` (`cap`) | proved (`perform_send_all_or_nothing`) | none |
-| Verifier output shown to the agent | 6000 chars | `Main.lean` | fit | none |
-| Copilot bearer renewal | 5 min before expiry | `Copilot.lean` | policy | none |
+| HTTP deadline per call | 120 s | `httpMs` (`spec/LungSpec/RunLimits.lean`), passed by `Lung.httpRequest` (`impl/Lung/Http.lean`) into `substrate/http.c` | safety | `LUNG_TIMEOUT_MS` |
+| HTTP response size | 8 MiB | `MAX_RESPONSE` (`substrate/http.c`) | safety | none (C) |
+| Python strike timeout | 120 s | `Config.timeoutMs` (`Lung.Py`, `impl/Lung/Python.lean`), set from `pyMs` (`spec/LungSpec/RunLimits.lean`) by `setupFor` (`impl/Lung/Roles.lean`) | safety | `LUNG_PY_TIMEOUT_MS` |
+| Python helper output | 2000 lines / 50 KB (tail kept, full text spilled to a file) | `MAX_LINES`/`MAX_BYTES` (`impl/Lung/guest.py`) | fit | none |
+| Python output steered back | 10000 chars (head and tail) | `excerptBytes` (`excerptBytesOf`, `spec/LungSpec/Policy.lean`), applied by `excerpt` (`impl/Lung/Store.lean`) | fit (**derived by hand from the 4000-token admission cap; the two must move together**) | none |
+| `read_file` / `recall` page | 2000 chars | `pages`/`readBack` (`spec/LungSpec/ToolPorts.lean`), served by `recallPort` (`impl/Lung/Ports.lean`) | fit | none |
+| Async job wait | 600 s | no longer exists: the job table (`spec/LungSpec/Async.lean`) is imported by the spec root only, by nothing in `impl/` | safety | none |
+| Mailbox | 8 messages per actor | the `cap` argument of `perform` (`impl/Lung/Runtime.lean`) over `LungSpec.perform` (`spec/LungSpec/Actor.lean`); the binary's own loop queues `Host` events (`spec/LungSpec/Host.lean`) | proved (`perform_send_all_or_nothing`) | none |
+| Verifier output shown to the agent | 6000 chars | no longer a number of its own: gate feedback is excerpted like every steered text (`runGate`, `impl/Lung/Interp.lean`; `excerpt`, `impl/Lung/Store.lean`) | fit | none |
+| Copilot bearer renewal | 5 min before expiry | `renew` (`spec/LungSpec/CopilotLogin.lean`), computed in `impl/Lung/Copilot.lean` | policy | none |
 
 ## Fleet
 | Limit | Value | Where | Kind | Knob |
