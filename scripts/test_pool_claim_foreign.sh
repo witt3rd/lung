@@ -53,6 +53,7 @@ export LUNG_Q=$(pwd)/pool/lung-q-git
 id=$(pool/task withlander "Fix the   typo in docs" --done-when "docs/pilot-x.md exists" --files docs/x.md --priority 2 2>"$T/err") || fail "pool/task refused: $(cat "$T/err")"
 [[ $id =~ ^withlander-fix-the-typo-in-docs-[0-9a-f]{6}$ ]] && [ "$(pool/lung-q-git snapshot pool | jq -r --arg i "$id" 'select(.body.id==$i) | [.body.project, .body.priority, .body.files, .body.keys[0]] | @tsv')" = "$(printf 'withlander\t2\tdocs/x.md\tfile:withlander:docs/x.md')" ] && ran_case || fail "pool/task did not mint the id from repo and intent, or enqueue the item: $id"
 [ "$(pool/task --status "$id" | tail -n 1 | awk '{print $1, $2, $3, $4, $5, $6, $7}')" = "$id withlander pending - - - -" ] && ran_case || fail "the status of a waiting item: $(pool/task --status "$id")"
+lb=$(pool/task withlander "needs a docker host" --done-when d --labels lean,docker) && [ "$(pool/lung-q-git snapshot pool | jq -r --arg i "$lb" 'select(.body.id==$i) | .body.needs | join(",")')" = lean,docker ] && ran_case || fail "--labels did not reach the item"
 id2=$(pool/task withlander "Fix the   typo in docs" --done-when "docs/pilot-x.md exists") && [ "$id2" != "$id" ] && ran_case || fail "the same words asked twice are not two items"
 if pool/task withlander "x" 2>"$T/err"; then fail "an item without --done-when was enqueued"; fi
 if pool/task "../x" "x" --done-when d 2>"$T/err"; then fail "a repository name that is a path was enqueued"; fi
