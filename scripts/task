@@ -55,25 +55,15 @@ echo "task: worktree $work"
 
 jdir=${LUNG_TASK_JOURNALS:-${LUNG_HOME:-$HOME/.lung}/journals}; mkdir -p "$jdir"   # never a fixed shared /tmp
 journal="$jdir/task-$id.journal"
+# read-only in the jail: that repository's own lander files and signing keys, nothing else (scripts/protected-jail.sh: its scripts/protected-paths.txt, else its lander's LAND_PROTECTED, else its scripts/land-direct)
+protect=${LUNG_JAIL_PROTECT:-$("$repo/scripts/protected-jail.sh" "$work")}
+fast=   # another repository's own FAST checks, when its lander names any (LAND_GATES_CMD in scripts/land.conf as of the base commit, which the agent cannot loosen); none named: its Tier 1 runs at landing
 if [ "$target" = "$repo" ]; then
   verify=${LUNG_TASK_VERIFY:-python3 scripts/gate-finish.py --jail}   # closure figures and the build, no test (not Tier 1: it cannot go green in there; docs/decisions/0020-finish-check.md)
-  # read-only in the jail: the lander's own files and the signing keys, exactly scripts/protected-paths.txt (a glob entry: the files that fit it); nothing else
-  jail_default() {
-    local l f out=""; local -a files=()
-    while IFS= read -r l || [ -n "$l" ]; do
-      l=${l%%#*}; l=${l//[[:space:]]/}; l=${l#\?}; [ -n "$l" ] || continue
-      case $l in
-        *[*?[]*) [ "${#files[@]}" -gt 0 ] || mapfile -t files < <(git -C "$work" ls-files -co --exclude-standard)
-                 for f in "${files[@]}"; do case $f in $l) out+="${out:+:}$f";; esac; done ;;   # $l is a shell glob, unquoted on purpose
-        *) out+="${out:+:}${l%/}" ;;
-      esac
-    done < "$work/scripts/protected-paths.txt"
-    printf '%s' "$out"
-  }
-  protect=${LUNG_JAIL_PROTECT:-$(jail_default)}
 else
-  verify=${LUNG_TASK_VERIFY:-}
-  protect=${LUNG_JAIL_PROTECT:-}
+  fast=$(git -C "$work" show HEAD:scripts/land.conf 2>/dev/null | sed -n 's/^LAND_GATES_CMD=//p' | tail -1 || true)
+  verify=${LUNG_TASK_VERIFY-$fast}
+  [ "$verify" = "$fast" ] || fast=
 fi
 set +e
 env LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain" LUNG_JAIL_PATH="$toolchain/bin" \
@@ -96,6 +86,10 @@ if [ "$verify" = "python3 scripts/gate-finish.py --jail" ]; then
   (cd "$work" && python3 scripts/gate-finish.py --outside) | tee "$fco" || vrc=$?
   inh=$(grep -o 'done, with inherited red.*' "$fco" | tail -1 || true)   # a failure the base commit also has: named in the verdict, never hidden
   case $vrc in 0) vmsg="verified: the finish check passed${inh:+; $inh}";; 1) vmsg="NOT verified: the finish check FAILED";; *) vmsg="NOT verified: the finish check could not judge it";; esac
+elif [ -n "$fast" ]; then
+  echo "task: the repository's own fast checks, outside the jail: $fast"
+  (cd "$work" && bash -c "$fast") || vrc=$?
+  case $vrc in 0) vmsg="verified: the repository's own fast checks passed ($fast); its Tier 1 runs at landing";; *) vmsg="NOT verified: the repository's own fast checks FAILED ($fast)"; vrc=1;; esac
 elif [ -n "$verify" ]; then vmsg="verified only by the in-jail LUNG_TASK_VERIFY ($verify): the harness did not re-run it"; fi
 git -C "$work" add -A
 subject=$(printf '%s' "${prompt%%$'\n'*}" | cut -c1-72)

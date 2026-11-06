@@ -17,9 +17,9 @@ cp scripts/protected-paths.txt "$T/repo/scripts/protected-paths.txt"
 git -C "$T/repo" init -q -b main && git -C "$T/repo" add -A && git -C "$T/repo" commit -q -m base
 printf '#!/usr/bin/env bash\necho "$1" >> %s/crew.ids\necho "committed on agent/t1"\n' "$T" > "$T/crew"; chmod +x "$T/crew"
 fail() { echo "tier1: feasibility: $1" >&2; cat "$T/out" >&2; exit 1; }
-# the default jail set of the spec is the lander's own files: the plain entries of scripts/protected-paths.txt, which scripts/task reads (jail_default)
+# the default jail set of the spec is the lander's own files: the plain entries of scripts/protected-paths.txt, which scripts/task reads (scripts/protected-jail.sh)
 want=$(sed 's/#.*//; s/[[:space:]]//g; /^$/d; /[*?]/d' scripts/protected-paths.txt | tr '\n' ':' | sed 's/:$//')
-grep -q 'protect=${LUNG_JAIL_PROTECT:-$(jail_default)}' scripts/task && ran_case || fail "scripts/task does not read its default jail set from scripts/protected-paths.txt"
+grep -q 'protect=${LUNG_JAIL_PROTECT:-$("$repo/scripts/protected-jail.sh" "$work")}' scripts/task && ran_case || fail "scripts/task does not read its default jail set from scripts/protected-paths.txt"
 got=$(sed -n 's/^def defaultJailReadOnly : List String := \[\(.*\)\]$/\1/p' spec/LungSpec/Feasibility.lean | tr -d '" ' | tr ',' ':')
 [ -n "$want" ] && [ "$want" = "$got" ] && ran_case || fail "the spec's default jail set ($got) is not scripts/task's ($want)"
 dg() { printf '{"tool_calls":[{"name":"delegate","arguments":{"goal":"g","done_when":"d","delivery":"branch","autonomy":"%s","files":"%s"}}]}' "$1" "$2"; }

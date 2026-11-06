@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# pool/repo-cache: THIS host's clone cache of a witt3rd repository, and nothing else. A project of the pool is any repository of ours by name.
+#   repo-cache NAME      clone git@github.com:witt3rd/NAME.git on first use to $LUNG_HOME/repos/NAME, fetch origin/main every call, print the clone's path (exit 0); exit 2: bad name, or the clone/fetch failed (one line)
+# The host's own ssh identity does the cloning (no new credential). The clone is only a cache of objects: no checkout of its own (a task's worktree is made from the fresh origin/main), never edited, never pushed from.
+# One flock per repository serialises two claims of the same repository on this host. Env: LUNG_HOME (~/.lung), LUNG_REPO_URL_BASE (git@github.com:witt3rd; a test points it at a local directory of bare repositories).
+export LC_ALL=C
+set -euo pipefail
+name=${1:?usage: repo-cache NAME}
+[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $name != *..* && $name != *.git ]] || { echo "repo-cache: '$name' is not a repository name (one path component: letters, digits, . _ -)" >&2; exit 2; }
+home=${LUNG_HOME:-$HOME/.lung}; dir=$home/repos/$name; url=${LUNG_REPO_URL_BASE:-git@github.com:witt3rd}/$name.git
+mkdir -p "$home/repos"
+(
+  flock -w 900 9 || { echo "repo-cache: $name is locked by another claim for 900 s" >&2; exit 2; }
+  if [ ! -d "$dir/.git" ]; then rm -rf -- "$dir"; timeout 900 git clone -q --no-checkout "$url" "$dir" 2>/dev/null || { rm -rf -- "$dir"; echo "repo-cache: cannot clone $url" >&2; exit 2; }; fi
+  timeout 120 git -C "$dir" fetch -q origin main 2>/dev/null || { echo "repo-cache: cannot fetch origin main of $url" >&2; exit 2; }
+) 9>"$home/repos/$name.lock"
+echo "$dir"

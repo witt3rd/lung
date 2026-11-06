@@ -7,7 +7,7 @@
 #   enqueue status               the pool as a table
 # BRIEF (key: value lines; # comments): project, intent, done-when (required), files (paths, comma separated, or `discover`), class (docs|impl|spec|scout...),
 #   priority (0-9), deps (pool ids that must be landed), keys (serialisation keys, e.g. file:x, chain:y; `file:<path>` is added for each named file),
-#   labels (capabilities the host needs: lean docker gpu heavy; default `lean` for project lung), weight (default 1), retries (default 1), mock (pilot only: ok|blocked|fail|stall|slow:SECS).
+#   labels (capabilities the host needs: lean docker gpu heavy; default `lean`: the crew's toolchain), weight (default 1), retries (default 1), mock (pilot only: ok|blocked|fail|stall|slow:SECS).
 # An item whose `files:` names a path no crew can write (read-only in the crew jail, protected, outside the repo) is refused at once, no model call: give it to a human lane (LUNG_CHECK: the lung-check binary).
 # Env: LUNG_Q (the port implementation, default lung-q beside this script), FM_TASKS (fm-tasks-axi.sh), LUNG_HOME, plus lung-q's connection variables. An id is sent ONCE, ever: no ID is reusable.
 export LC_ALL=C
@@ -35,21 +35,32 @@ unq = lambda v: json.loads(v) if v.startswith('"') else v
 lst = lambda v: [x.strip() for x in v.split(",") if x.strip() and x.strip() not in ("none", "-")]
 g = lambda k, d="": b.get(k) or (unq(bk[k]) if bk.get(k, "-") not in ("-", "") else d)
 project = g("project") or g("repo") or "lung"
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", project) or ".." in project: sys.exit("the project '%s' is not a repository name (one path component: letters, digits, . _ -)" % project)
 files = g("files", "discover"); named = [] if files == "discover" else lst(files)
 prio = g("priority", "3"); prio = int(prio) if prio.isdigit() else 3
-# a path no crew can write (the jail's read-only set, the protected set, not a path in the repository) refuses the item here, before any model call: the delegation's own classification (LungSpec.Feasibility.judge, through lung-check)
-if named and project == "lung":
+# a path no crew can write (the jail's read-only set, the protected set, not a path in the repository) refuses the item here, before any model call: the delegation's own classification (LungSpec.Feasibility.judge, through lung-check).
+# The set is the PROJECT's own: lung's scripts/protected-paths.txt, or for another repository its lander files as of its fresh origin/main (scripts/protected-jail.sh on this host's clone cache, pool/repo-cache).
+env, root = dict(os.environ), os.environ["LUNG_ROOT"]
+if named and project != "lung":
+    here = os.path.join(root, "pool")
+    c = subprocess.run([os.path.join(here, "repo-cache"), project], capture_output=True, text=True)
+    if c.returncode: sys.exit("enqueue: refused: the repository %s cannot be read (%s)" % (project, c.stderr.strip() or "repo-cache failed"))
+    root = c.stdout.strip()
+    j = subprocess.run([os.path.join(os.environ["LUNG_ROOT"], "scripts", "protected-jail.sh"), root, "origin/main"], capture_output=True, text=True)
+    if j.returncode: sys.exit("enqueue: the lander files of %s cannot be read: %s" % (project, j.stderr.strip()))
+    env["LUNG_JAIL_PROTECT"] = j.stdout
+if named:
     chk = os.environ["LUNG_CHECK"]
     if os.access(chk, os.X_OK):
-        r = subprocess.run([chk, "--item-files", os.environ["LUNG_ROOT"]] + named, capture_output=True, text=True)
+        r = subprocess.run([chk, "--item-files", root] + named, capture_output=True, text=True, env=env)
         if r.returncode == 1: sys.exit("enqueue: " + r.stdout.strip())
         if r.returncode: sys.exit("enqueue: lung-check --item-files failed (exit %d): %s" % (r.returncode, r.stderr.strip()))
     else: sys.stderr.write("enqueue: note: %s is not built, so the item's files were not checked against the crew jail\n" % chk)
 if not b.get("done-when"): sys.exit("the brief has no done-when (every item names how it is checked)")
 DISC = " WORK DISCIPLINE: read every file this item names in ONE call; grep the page once for the retired names, edit each hit with edit() (never rewrite a page), read only what a hit points at; do not check other claims (list what you doubt in the final message); the harness commits and runs the finish check: do not run git add/commit/stash or the finish check yourself; read() returns numbered lines: use open().read() to match text."
 item = {"project": project, "intent": (g("intent") or g("title")) + DISC, "done_when": b["done-when"], "files": files, "class": g("class") or ("scout" if bk.get("kind") == "scout" else "impl"),
-        "priority": prio, "deps": lst(b.get("deps") or bk.get("deps", "")), "keys": sorted(set(lst(b.get("keys", "")) + ["file:" + f for f in named])),
-        "needs": lst(b["labels"]) if "labels" in b else (["lean"] if project == "lung" else []), "weight": int(b.get("weight", 1)), "retries": int(b.get("retries", 1))}
+        "priority": prio, "deps": lst(b.get("deps") or bk.get("deps", "")), "keys": sorted(set(lst(b.get("keys", "")) + [("file:" if project == "lung" else "file:%s:" % project) + f for f in named])),
+        "needs": lst(b["labels"]) if "labels" in b else ["lean"], "weight": int(b.get("weight", 1)), "retries": int(b.get("retries", 1))}
 if b.get("mock"): item["mock"] = b["mock"]
 if not item["intent"]: sys.exit("the brief has no intent")
 print(json.dumps(item, sort_keys=True, separators=(",", ":")))
