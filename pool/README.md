@@ -5,5 +5,6 @@ agent instance, one shared `steer`. The lease is pgmq's visibility timeout (no r
 
 - `sql/lung.sql`: the lung layer over pgmq: idempotent send, claim by id, fenced renew, fenced finish, snapshot (who holds what), outcomes. `sql/grants.sql`: a host role holds the six functions and nothing else.
 - `lung-q`: the port as a psql wrapper (verbs, exit codes: its header). The database host is a config value (`LUNG_POOL_HOST`), so it can move.
-- `conformance.sh`: the port laws against a real Postgres+pgmq in its own throwaway database (Tier 2 on chef: `scripts/tier2.sh --only pool-conformance`). `PGIMAGE` pins the image by digest.
+- `conformance.sh [pgmq|git]`: the port laws against a real Postgres+pgmq in its own throwaway database (Tier 2 on chef: `scripts/tier2.sh --only pool-conformance`), or against the interim git queue; laws needing a lease, row locks, roles or a restart are SKIPped where the store has none. `PGIMAGE` pins the image by digest.
 - Tier 1 (`scripts/test_pool_q.sh`) checks the wrapper without a database.
+- `lung-q-git`, `git/`: the same port over the interim git queue (a copy of the live store and fold; read-only once the pool runs on pgmq). It fakes nothing: no lease, no row-level claims, the host name is the caller's word.

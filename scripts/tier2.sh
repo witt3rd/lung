@@ -87,8 +87,9 @@ fi
 #    or by name (`scripts/tier2.sh --only pool-conformance`). Where it is off, this line says so: it is not a pass.
 if want pool-conformance; then
   if [ "$only" = pool-conformance ] || [ "${LUNG_POOL_CONFORMANCE:-}" = on ]; then
-    echo "tier2: pool conformance (pool/conformance.sh: the port laws against a real Postgres + pgmq, its own throwaway database)"
-    pool/conformance.sh
+    echo "tier2: pool conformance (pool/conformance.sh: the port laws against a real Postgres + pgmq in its own throwaway database, and against the interim git queue)"
+    pool/conformance.sh pgmq
+    pool/conformance.sh git
   else
     echo "tier2: pool-conformance NOT RUN on this host (set LUNG_POOL_CONFORMANCE=on where docker and the pgmq image are available: chef)"
   fi

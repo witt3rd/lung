@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""fold: the fold of the work-pool log and `choose` (S0 interim twin of LungSpec.Pool; python3 stdlib, pure, no clock but NOW).
+  fold fold  < log        state as JSON (items, hosts, rejected events)
+  fold table < log        one line per item
+  fold choose PROFILE.json NOW [--patience S] [--quantum S] [--why] < log     the item this host should claim, or nothing
+The log is one JSON event per line, in log order. An event the step refuses changes nothing (it is listed as rejected), so
+"one claimant per item" holds for every event sequence, with or without a compare-and-swap store."""
+import json, sys
+ACTIVE = ("claimed", "running")
+
+def fold(events):
+    items, hosts, rej = {}, {}, []
+    carried = lambda h: sum(i["weight"] for i in items.values() if i["state"] in ACTIVE and i["holder"] == h)
+    landed = lambda d: d in items and items[d]["state"] == "landed"
+    held = lambda me: {k for j in items.values() if j["state"] in ACTIVE and j is not me for k in j["keys"]}
+    for n, e in enumerate(events):
+        k, it, h, b = e["kind"], e.get("item"), e["host"], e.get("body") or {}
+        i = items.get(it)
+        no = lambda why: rej.append({"n": n, "id": e["id"], "kind": k, "item": it, "host": h, "why": why})
+        if k == "register":
+            hosts[h] = {"labels": sorted(b.get("labels", [])), "capacity": b.get("capacity", 1), "draining": bool(b.get("draining"))}
+        elif k == "enqueue":
+            if i: no("duplicate id"); continue
+            items[it] = {"id": it, "state": "pending", "holder": None, "last_host": None, "n": n, "at": e["at"], "lost": 0, "lost_by": [], "lost_at": 0,
+                         "project": b.get("project", "lung"), "priority": int(b.get("priority", 3)), "class": b.get("class", "impl"),
+                         "needs": sorted(b.get("needs", [])), "weight": int(b.get("weight", 1)), "keys": sorted(b.get("keys", [])),
+                         "deps": sorted(b.get("deps", [])), "retries": int(b.get("retries", 1)), "not_before": int(b.get("not_before", 0)),
+                         "mock": b.get("mock", ""), "intent": b.get("intent", ""), "done_when": b.get("done_when", ""), "files": b.get("files", "discover"),
+                         "outcome": None}
+        elif not i: no("unknown item")
+        elif k == "claim":
+            hp = hosts.get(h)
+            why = ("not pending" if i["state"] != "pending" else "host not registered" if not hp or hp["draining"] else
+                   "not before" if e["at"] < i["not_before"] else
+                   "deps not landed" if not all(landed(d) for d in i["deps"]) else
+                   "keys held" if held(i) & set(i["keys"]) else
+                   "not qualified" if not set(i["needs"]) <= set(hp["labels"]) else
+                   "capacity" if carried(h) + i["weight"] > hp["capacity"] else None)
+            if why: no(why); continue
+            i.update(state="claimed", holder=h, last_host=h)
+        elif k == "reclaim":
+            if i["state"] in ACTIVE: i.update(state="pending", holder=None)
+            else: no("not held")
+        elif k == "cancel":
+            if i["state"] == "pending": i["state"] = "cancelled"
+            else: no("not pending")
+        elif i["holder"] != h and not (k == "landed" and i["last_host"] == h and i["state"] == "done"): no("not the holder")
+        elif k == "start" and i["state"] == "claimed": i["state"] = "running"
+        elif k == "reported" and i["state"] in ACTIVE and b.get("outcome") in ("done", "blocked", "needsClarification"):
+            i.update(state=b["outcome"], holder=None, outcome=b)
+        elif k == "lost" and i["state"] in ACTIVE:
+            i["lost"] += 1; i["lost_by"].append(h); i["lost_at"] = e["at"]; i["holder"] = None
+            i["state"], i["outcome"] = ("pending", None) if i["lost"] <= i["retries"] else ("blocked", {"outcome": "blocked", "kind": "lost"})
+        elif k == "landed" and i["state"] in ACTIVE + ("done",): i.update(state="landed", holder=None, outcome=b or {"outcome": "landed"})
+        else: no("illegal in state " + i["state"])
+    for i in items.values():   # derived view: nothing here is ever written back
+        v = i["state"]
+        if v == "pending":
+            if any(d in items and items[d]["state"] in ("blocked", "cancelled") for d in i["deps"]): v = "blocked(depFailed)"
+            elif not any(set(i["needs"]) <= set(p["labels"]) and i["weight"] <= p["capacity"] for p in hosts.values()): v = "unplaceable"
+        i["view"] = v
+    for p in hosts: hosts[p]["carried"] = carried(p)
+    return {"ver": len(events), "items": items, "hosts": hosts, "rejected": rej}
+
+def choose(st, prof, now, patience, quantum, why=None):
+    me, items, hosts = prof["id"], st["items"], st["hosts"]
+    note = lambda i, s: why is not None and why.append(f"{i['id']}: {s}")
+    held = lambda it: {k for j in items.values() if j["state"] in ACTIVE and j is not it for k in j["keys"]}
+    share = lambda p: (hosts[p]["carried"] / hosts[p]["capacity"], p)
+    cands = []
+    for i in items.values():
+        if i["state"] != "pending": continue
+        s = (("not before" if now < i["not_before"] else "") or ("deps not landed" if not all(d in items and items[d]["state"] == "landed" for d in i["deps"]) else "") or
+             ("keys held" if held(i) & set(i["keys"]) else "") or ("not qualified" if not set(i["needs"]) <= set(prof["labels"]) else "") or
+             ("capacity" if hosts.get(me, {}).get("carried", 0) + i["weight"] > prof["capacity"] else ""))
+        if s: note(i, s); continue
+        if me in i["lost_by"] and now - i["lost_at"] < patience: note(i, "I lost it: defer to the others"); continue
+        lighter = [p for p, hp in hosts.items() if p != me and not hp["draining"] and set(i["needs"]) <= set(hp["labels"]) and
+                   hp["carried"] + i["weight"] <= hp["capacity"] and share(p) < share(me)]
+        if lighter and now - i["at"] < patience: note(i, "defer to lighter " + min(lighter, key=share)); continue
+        cands.append(i)
+    cands.sort(key=lambda i: (-(i["priority"] + max(0, now - i["at"]) // quantum), i["at"], i["id"]))
+    return cands[0]["id"] if cands else None
+
+def table(st):
+    for i in sorted(st["items"].values(), key=lambda i: i["n"]):
+        o = i["outcome"] or {}
+        print(f'{i["id"]:<16} {i["view"]:<18} holder={i["holder"] or i["last_host"] or "-":<7} prio={i["priority"]} keys={",".join(i["keys"]) or "-"} deps={",".join(i["deps"]) or "-"} lost={i["lost"]} {o.get("outcome", "")} {o.get("kind", "")}'.rstrip())
+    print("hosts: " + " ".join(f'{p}(cap {h["capacity"]}, carried {h["carried"]}, {",".join(h["labels"])})' for p, h in sorted(st["hosts"].items())))
+    print(f'ver={st["ver"]} rejected={len(st["rejected"])}' + "".join(f'\n  rejected #{r["n"]} {r["kind"]} {r["item"]} by {r["host"]}: {r["why"]}' for r in st["rejected"]))
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    st = fold([json.loads(l) for l in sys.stdin if l.strip()])
+    if a[0] == "fold": print(json.dumps(st, sort_keys=True, indent=1))
+    elif a[0] == "table": table(st)
+    elif a[0] == "choose":
+        opt = lambda f, d: int(a[a.index(f) + 1]) if f in a else d
+        w = [] if "--why" in a else None
+        r = choose(st, json.load(open(a[1])), int(a[2]), opt("--patience", 120), opt("--quantum", 600), w)
+        for x in w or []: print("# " + x, file=sys.stderr)
+        if r: print(r)
