@@ -1,26 +1,24 @@
 #!/usr/bin/env bash
 # Land the worker's LOCAL commits DIRECT TO MAIN (docs/decisions/0012-land-direct.md): no branch pushed, no pull request, one coordinator.
-#   scripts/land-direct [--dry-run] [--check] [--group] [<rev>]     (--check: only the land-time checks; --group: the commits are batch entries scripts/land-queue checked one by one, the size budget is waived; scripts/land-queue calls it with LAND_LOCK_HELD=1) lands the commits origin/main..<rev> (default HEAD) of the worktree it is run in, each as itself (linear history)
-# Under ONE flock (<git common dir>/land.lock: the file scripts/land takes too, so the two landers exclude each other during the transition; all lung workers run on roger's worktrees):
+#   scripts/land-direct [--dry-run] [--check] [<rev>]     (--check: only the land-time checks) lands the commits origin/main..<rev> (default HEAD) of the worktree it is run in, each as itself (linear history)
+# NO LOCK: any number of landers run at once, each in its own run directory (docs/decisions/0020-lander-without-lock.md); git's refusal of a push that is not a fast-forward is the only arbiter. The steps:
 #   red-check (main's latest Tier 1 failed / frozen: only a fix(ci): / fix(tests): / revert commit lands) -> fetch -> rebase the commits onto origin/main in a scratch worktree
 #   (this run's own directory <git-dir>/lung-land-direct/run.<pid>.<random>/wt, removed at exit) -> regenerate (a rebase conflict ONLY in scripts/generated-paths.txt takes main's file and runs scripts/regen-baselines.sh: improvements only; the
 #   maps and aggregates scripts/regen-maps.sh ALWAYS) -> F3 (scripts/baseline-monotone.py; and, when the protected set is touched, scripts/gate-diff-improving.sh) on the rebased commits -> Tier 1 on that exact combination
 #   (LUNG_SELECT=1, delta selection, scripts/select-tests.sh, docs/decisions/0013-tier1-speed.md: ON here by default, LUNG_SELECT=0 runs every test; Tier 2 always runs them all) -> fetch again: main moved during Tier 1 = rebase and check again (3 tries) -> `git push origin <sha>:main`,
 #   a plain fast-forward push: there is no force anywhere in this script (the remote may refuse a push that is not a fast-forward; then the loop above runs again).
-# Land-time checks, before any lock or rebase, on EVERY commit: a Conventional subject `type(scope): summary`, a Task-ID trailer, no `Agent-Run: none recorded`; the production diff
+# Land-time checks, before any rebase, on EVERY commit: a Conventional subject `type(scope): summary`, a Task-ID trailer, no `Agent-Run: none recorded`; the production diff
 # (lines under impl/ spec/ substrate/, not generated files) over 150 needs a `Diff-Budget: <note>` trailer on a commit. A commit the lander adds (regenerated files) carries the tip's Task-ID.
-# HOLD: the marker <git common dir>/lung-land-hold (scripts/land --hold "<reason>" / --release) stops a landing, checked at the start, after the lock and right before the push (exit 14).
+# HOLD: the marker <git common dir>/lung-land-hold (scripts/land --hold "<reason>" / --release) stops a landing, checked at the start and right before the push (exit 14).
 # Exit codes: 0 landed | 1 stopped with a plain message (main kept moving, push refused, a bad commit message) | 2 bad input | 10 blocked: main is red (or unknowable) |
 #   11 rebase conflict: aborted, the files are named; resolve it in your worktree (git fetch && git rebase origin/main) and run again | 12 gate-diff: a baseline worse than main's, a protected path touched without its one-time approval on main (scripts/protected-approvals.sh), or a gate file changed
-#   worse | 13 Tier 1 fails (nothing lands) | 14 held: main frozen, or the hold marker | 15 busy: the lock was not free within LAND_LOCK_WAIT_SECONDS (default 90): run it again | 16 standing-refused: a steward's landing (LUNG_DEPTH set) the standing grant does not cover (a protected path, frozen, over a cap).
+#   worse | 13 Tier 1 fails (nothing lands) | 14 held: main frozen, or the hold marker | 16 standing-refused: a steward's landing (LUNG_DEPTH set) the standing grant does not cover (a protected path, frozen, over a cap).
 # The LAST line of stdout is JSON: {"sha","commits","tier1_seconds","handler_mass","specified_share","result","exit"} (null where not known; result: landed, would-land, blocked-red, conflict,
-# gate-diff, tier1, held, busy, error). Every run also appends one line to the metrics log ($LAND_DIRECT_LOG, default <git common dir>/land-direct.metrics.jsonl): ts, result, commits, wait_s (for the lock),
-# tier1_s, total_s (start to main), group (1 in single mode), bisect (0). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD, GATE_DIFF_CMD, RELABEL_CMD, LAND_DIRECT_LOG.
+# gate-diff, tier1, held, error). Every run also appends one line to the metrics log ($LAND_DIRECT_LOG, default <git common dir>/land-direct.metrics.jsonl): ts, result, commits,
+# tier1_s, total_s (start to main). Overridable for the self-test: REMOTE, BASE, GH, TIER1_CMD, REGEN_CMD, GEN_CMD, GATE_DIFF_CMD, RELABEL_CMD, LAND_DIRECT_LOG.
 # BOUNDED: every gate and step (fetch, push, red-check, protected-set, regenerate, F3, gate-diff, build, relabel suite, Tier 1) runs under `timeout --kill-after=30`: LAND_TIER1_TIMEOUT (default 1800 s; Tier 1, the build, the relabel suite),
 #   LAND_STEP_TIMEOUT (600 s; the rest), LAND_GIT_TIMEOUT (180 s; fetch, push). A step that runs over is killed with a plain line (`TIMED OUT: <step> ran past <n>s`) and the run stops as that step's failure.
-# LEASE: the lock (<git common dir>/land.lock, a flock) carries a lease: <git common dir>/land.lease (holder pid, its start time, task) and a heartbeat file land.lease.hb (touched around every step). A waiter that finds the
-#   heartbeat idle longer than LAND_LEASE_STALE_SECONDS (default 2400, above the longest step timeout) BREAKS the lease: it TERMs (then KILLs) the very process that took it (pid and start time must match), replaces the
-#   lock file, and logs the break (stderr and <git common dir>/land-lease.log). scripts/land and scripts/land-queue still take the flock by name (no lease: they are not broken by this).
+# LEGACY: the lock is gone (docs/decisions/0020-lander-without-lock.md). LAND_LOCK_WAIT_SECONDS, LAND_LEASE_STALE_SECONDS and LAND_LOCK_HELD in the environment are read and ignored, with ONE notice naming them; --group is no more (scripts/land-queue is deleted).
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 remote=${REMOTE:-origin}; base=${BASE:-main}; gh=${GH:-gh}
@@ -28,17 +26,16 @@ gdi=${GATE_DIFF_CMD:-$(cd "$(dirname "$0")" && pwd)/gate-diff-improving.sh}; rel
 # Tier 1 runs through scripts/tier1-clean: without the caller's LUNG_* environment (a steward's landing member carries LUNG_DEPTH, under which test_seed_queue fails)
 tier1=${TIER1_CMD:-$(cd "$(dirname "$0")" && pwd)/tier1-clean}; build=${BUILD_CMD:-mise exec -- lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
 here=$(cd "$(dirname "$0")" && pwd)
-dry=0; checkonly=0; group=0; args=(); for a in "$@"; do case $a in --dry-run) dry=1;; --check) checkonly=1;; --group) group=1;; -*) echo "usage: land-direct [--dry-run] [--check] [--group] [<rev>]" >&2; exit 2;; *) args+=("$a");; esac; done
-[ ${#args[@]} -le 1 ] || { echo "usage: land-direct [--dry-run] [--check] [--group] [<rev>]" >&2; exit 2; }
+dry=0; checkonly=0; args=(); for a in "$@"; do case $a in --dry-run) dry=1;; --check) checkonly=1;; -*) echo "usage: land-direct [--dry-run] [--check] [<rev>]" >&2; exit 2;; *) args+=("$a");; esac; done
+[ ${#args[@]} -le 1 ] || { echo "usage: land-direct [--dry-run] [--check] [<rev>]" >&2; exit 2; }
 rev=${args[0]:-HEAD}
-sha=; ncommits=; t1=; hm=; share=; result=error; waited=; t0=$(date +%s); common=; run=; top=
+sha=; ncommits=; t1=; hm=; share=; result=error; t0=$(date +%s); common=; run=; top=
 json_num() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && printf '%s' "$1" || printf null; }
 json_str() { [[ "${1:-}" =~ ^[A-Za-z0-9._-]+$ ]] && printf '"%s"' "$1" || printf null; }
 onexit() {
   local c=$?
-  if [ "$lease_mine" = 1 ] && grep -q "^pid=$$ " "$common/land.lease" 2>/dev/null; then rm -f "$common/land.lease" "$hbf"; fi   # our lease ends with us
-  if [ -n "$common" ]; then   # the measurements (one O_APPEND line each): commits merged per hour, commit-to-main time, group size, bisect rate
-    printf '{"ts":%s,"result":"%s","commits":%s,"wait_s":%s,"tier1_s":%s,"total_s":%s,"group":1,"bisect":0}\n' "$(date +%s)" "$result" "$(json_num "$ncommits")" "$(json_num "$waited")" "$(json_num "$t1")" "$(( $(date +%s) - t0 ))" >> "${LAND_DIRECT_LOG:-$common/land-direct.metrics.jsonl}" || true
+  if [ -n "$common" ]; then   # the measurements (one O_APPEND line each): commits merged per hour, commit-to-main time
+    printf '{"ts":%s,"result":"%s","commits":%s,"tier1_s":%s,"total_s":%s}\n' "$(date +%s)" "$result" "$(json_num "$ncommits")" "$(json_num "$t1")" "$(( $(date +%s) - t0 ))" >> "${LAND_DIRECT_LOG:-$common/land-direct.metrics.jsonl}" || true
   fi
   printf '{"sha":%s,"commits":%s,"tier1_seconds":%s,"handler_mass":%s,"specified_share":%s,"result":"%s","exit":%s}\n' "$(json_str "$sha")" "$(json_num "$ncommits")" "$(json_num "$t1")" "$(json_num "$hm")" "$(json_num "$share")" "$result" "$c"
   run_cleanup "$c"
@@ -51,19 +48,26 @@ run_cleanup() {
 }
 trap onexit EXIT
 # bounded SECS LABEL CMD...: the command under `timeout --kill-after=30` (its whole process group); over the bound it is killed and one plain line says which step and how long. Returns the command's exit code (124/137 = timed out).
-hbf=; lease_mine=0
-hb() { [ "$lease_mine" != 1 ] || touch "$hbf" 2>/dev/null || true; }   # the lease heartbeat: touched around every step
-bounded() { local s=$1 label=$2 rc=0; shift 2; hb; timeout --kill-after=30 "$s" "$@" || rc=$?; hb
+bounded() { local s=$1 label=$2 rc=0; shift 2; timeout --kill-after=30 "$s" "$@" || rc=$?
   if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then echo "land-direct: TIMED OUT: $label ran past ${s}s and was killed (exit $rc)" >&2; fi; return "$rc"; }
 lt=${LAND_TIER1_TIMEOUT:-1800}; st=${LAND_STEP_TIMEOUT:-600}; gt=${LAND_GIT_TIMEOUT:-180}
 # stop CODE RESULT MESSAGE: the plain message on stderr, then the exit code of the contract above (the JSON line follows from the EXIT trap)
 stop() { local code=$1; result=$2; shift 2; echo "land-direct: $*" >&2; exit "$code"; }
 die() { stop 1 error "$*"; }
+# fetch_base DIR: fetch the base branch. Landers of one clone fetch into the same remote-tracking ref and git refuses the loser ("cannot lock ref"): that one transient refusal is retried (jittered), anything else is a failure.
+fetch_base() { local i rc err
+  for i in 1 2 3 4 5 6 7 8; do
+    rc=0; err=$(bounded "$gt" "git fetch" git -C "$1" -c core.filesRefLockTimeout=2000 fetch -q "$remote" "$base" 2>&1) || rc=$?
+    [ "$rc" != 0 ] || return 0
+    grep -q 'cannot lock ref\|\.lock' <<<"$err" || break
+    sleep "0.$((RANDOM % 9 + 1))"
+  done
+  echo "$err" >&2; return "$rc"; }
 top=$(git rev-parse --show-toplevel) || exit 2
 common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)
 holdcheck() { local f=$common/lung-land-hold; [ ! -e "$f" ] || stop 14 held "HOLD in force ($f): $(sed -n 1p "$f" 2>/dev/null); not landing. scripts/land --release lifts it."; }
 holdcheck
-bounded "$gt" "git fetch" git -C "$top" fetch -q "$remote" "$base" || die "cannot fetch $remote $base"
+fetch_base "$top" || die "cannot fetch $remote $base"
 tip0=$(git -C "$top" rev-parse --verify -q "$rev^{commit}") || { echo "land-direct: no such revision: $rev" >&2; exit 2; }
 commits=$(git -C "$top" rev-list --reverse --topo-order "$remote/$base..$tip0")
 [ -n "$commits" ] || { echo "land-direct: nothing to land: $rev is already in $remote/$base" >&2; exit 2; }
@@ -85,64 +89,29 @@ done
 [ "$allfix" = 0 ] || title=$(git -C "$top" log -1 --format=%s "$tip0")
 gen0=$(git -C "$top" show "$remote/$base:scripts/generated-paths.txt" 2>/dev/null | sed 's/#.*//; s/[[:space:]]//g; /^$/d' || true)
 prod=$(git -C "$top" diff --numstat "$remote/$base...$tip0" -- impl spec substrate | awk -v g="$gen0" 'BEGIN{n=split(g,a,"\n"); for(i=1;i<=n;i++) x[a[i]]=1} !($3 in x) && $1!="-" {t+=$1+$2} END{print t+0}')
-if [ "$prod" -gt 150 ] && [ -z "$budget" ] && [ "$group" = 0 ]; then die "$prod production lines (impl/ spec/ substrate/, not generated) exceed the 150-line budget and no commit carries a 'Diff-Budget: <decomposition note>' trailer; not landing."; fi
-echo "land-direct: $ncommits commit(s); diff budget: $prod production lines (budget 150$([ "$prod" -le 150 ] || echo ", waived: ${budget:-by --group: scripts/land-queue checked each entry}"))"
+if [ "$prod" -gt 150 ] && [ -z "$budget" ]; then die "$prod production lines (impl/ spec/ substrate/, not generated) exceed the 150-line budget and no commit carries a 'Diff-Budget: <decomposition note>' trailer; not landing."; fi
+echo "land-direct: $ncommits commit(s); diff budget: $prod production lines (budget 150$([ "$prod" -le 150 ] || echo ", waived: $budget"))"
 [ "$checkonly" = 0 ] || { result=checked; echo "land-direct: --check: the land-time checks pass; nothing rebased, tested or pushed"; exit 0; }
 task=$(git -C "$top" log -1 --format=%B "$tip0" | sed -n 's/^Task-ID: *//p' | sed -n 1p)
 # --- main red / frozen: ONE definition, scripts/red-check (a fix(ci): / fix(tests): / revert commit, or LAND_FIX_FOR_RED=1, passes it)
 freeze=$common/lung-tier2-freeze
 red_check() { redrc=0; bounded "$st" red-check env RED_FREEZE="$freeze" BASE="$base" GH="$gh" "$here/red-check" --title "$title" || redrc=$?; }
 redstop() { case $redrc in 14) stop 14 held "$base is frozen (Tier 2 failed): only a fix/revert lands";; *) stop 10 blocked-red "$base is red (or unknowable): not landing";; esac; }
-# --- the lock: one coordinator. A worker that cannot get it in LAND_LOCK_WAIT_SECONDS gets exit 15 and runs it again.
-tw=$(date +%s); wait_s=${LAND_LOCK_WAIT_SECONDS:-90}; lease=$common/land.lease; hbf=$common/land.lease.hb; leaselog=$common/land-lease.log; stale=${LAND_LEASE_STALE_SECONDS:-2400}
-pstart() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; s=${s##*) }; set -- $s; echo "${20}"; }   # the process start time (field 22 of /proc/PID/stat): with the pid it names ONE process, a reused pid does not match
-lease_field() { sed -n "s/.*\<$1=\([^ ]*\).*/\1/p" "$lease" 2>/dev/null | sed -n 1p; }
-# lease_break: 0 when it broke a STALE lease (the holder's heartbeat idle over $stale seconds): the holder (the process whose pid AND start time the lease names) is TERMed with its children, then KILLed, the lock file is
-# replaced (the old inode stays locked by whatever survives: nothing waits on it) and the break is logged; 1 = no lease, or a live fresh one.
-lease_break() {
-  [ -r "$lease" ] || return 1
-  local ref=$hbf lpid lstart ltask age d c
-  [ -e "$ref" ] || ref=$lease
-  age=$(( $(date +%s) - $(stat -c %Y "$ref" 2>/dev/null || date +%s) )); [ "$age" -gt "$stale" ] || return 1
-  lpid=$(lease_field pid); lstart=$(lease_field start); ltask=$(lease_field task)
-  echo "land-direct: LEASE BROKEN: the lock holder (pid ${lpid:-?}, task ${ltask:-?}) beat no heartbeat for ${age}s (over ${stale}s): terminating it and replacing the lock (logged: $leaselog)" >&2
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) lease broken: holder pid=${lpid:-?} task=${ltask:-?} idle=${age}s stale_after=${stale}s broken_by_pid=$$" >> "$leaselog" || true
-  if [[ "${lpid:-}" =~ ^[0-9]+$ ]] && [ -n "$lstart" ] && [ "$(pstart "$lpid" || true)" = "$lstart" ]; then
-    for d in /proc/[0-9]*; do c=${d#/proc/}; if [ "$(awk '{sub(/^.*\) /,""); print $2}' "$d/stat" 2>/dev/null || true)" = "$lpid" ]; then kill -TERM "$c" 2>/dev/null || true; fi; done
-    kill -TERM "$lpid" 2>/dev/null || true; for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(pstart "$lpid" || true)" = "$lstart" ] || break; sleep 0.5; done
-    [ "$(pstart "$lpid" || true)" != "$lstart" ] || kill -KILL "$lpid" 2>/dev/null || true
-  fi
-  rm -f "$common/land.lock" "$lease" "$hbf"; return 0
-}
-# lease_acquire: the flock in 5 s slices until $wait_s; between slices a stale lease is broken; the lock file may have been replaced under us (a break): the held inode must be the file's, else reopen.
-lease_acquire() {
-  local deadline=$(( $(date +%s) + wait_s ))
-  while :; do
-    lease_break || true
-    exec 9>"$common/land.lock"
-    if flock -w 5 9; then [ "$(stat -Lc %i /proc/$$/fd/9)" != "$(stat -c %i "$common/land.lock" 2>/dev/null || echo x)" ] || return 0; continue; fi
-    [ "$(date +%s)" -lt "$deadline" ] || return 1
-  done
-}
-if [ "${LAND_LOCK_HELD:-}" != 1 ]; then   # LAND_LOCK_HELD=1: only scripts/land-queue sets it: it holds this very lock for the whole cycle and calls this script inside it
-  echo "land-direct: waiting for the lock (at most ${wait_s}s)"
-  lease_acquire || { waited=$(( $(date +%s) - tw )); stop 15 busy "another lander held the lock for ${waited}s; run land-direct again"; }
-  printf 'pid=%s start=%s task=%s at=%s\n' "$$" "$(pstart "$$" || echo 0)" "${task:-none}" "$(date +%s)" > "$lease"; lease_mine=1; hb
-fi
-waited=$(( $(date +%s) - tw ))
-unset LAND_LOCK_HELD   # it is the queue's word to THIS process only: Tier 1 and the tests it runs (test_land_direct, test_land_queue) must not inherit it
+# --- the old lock is gone: its knobs are read, ignored and named once
+ign=; for k in LAND_LOCK_WAIT_SECONDS LAND_LEASE_STALE_SECONDS LAND_LOCK_HELD; do [ -z "${!k:-}" ] || ign="$ign $k"; done; unset LAND_LOCK_HELD   # LAND_LOCK_HELD was the queue's word to its own land-direct only
+[ -z "$ign" ] || echo "land-direct: note:$ign ignored: there is no lock any more (any number of landers run at once; the remote's refusal of a non-fast-forward push is the arbiter); remove them" >&2
 holdcheck
 red_check; [ "$redrc" = 0 ] || redstop
 # ---- this run's own directory: everything one run writes (its scratch worktree, its logs) lives in <git common dir>/lung-land-direct/run.<pid>.<random>, so no two runs share a file.
 # Leftovers of runs that died (their pid is gone and the directory is over a day old) are swept; a symlink or a live pid's directory is never touched. The shared scratch worktree of the old layout (lung-land-direct/wt) is
-# removed once (we hold the lock here, as every old lander does).
+# removed once, only while the old lock is free (an old lander in another worktree holds it for its whole run).
 state=$common/lung-land-direct; mkdir -p "$state"
 for d in "$state"/run.*; do
   p=${d##*/run.}; p=${p%%.*}; [ -d "$d" ] && [ ! -L "$d" ] && [[ "$p" =~ ^[0-9]+$ ]] && [ ! -d "/proc/$p" ] && [ -n "$(find "$d" -maxdepth 0 -mmin +1440 2>/dev/null)" ] || continue
   [ ! -e "$d/wt/.git" ] || git -C "$top" worktree remove -f "$d/wt" >/dev/null 2>&1 || true
   rm -rf "$d"
 done
-[ ! -e "$state/wt/.git" ] || git -C "$top" worktree remove -f "$state/wt" >/dev/null 2>&1 || true
+[ ! -e "$state/wt/.git" ] || flock -n "$common/land.lock" git -C "$top" worktree remove -f "$state/wt" >/dev/null 2>&1 || true
 run=$(mktemp -d "$state/run.$$.XXXXXX") || die "cannot create a run directory under $state"
 export LAND_RUN_DIR=$run
 wt=$run/wt; git -C "$top" worktree add -q --detach "$wt" "$remote/$base"; [ -d "$top/.lake" ] && cp -a --reflink=auto "$top/.lake" "$wt/.lake" || true
@@ -157,7 +126,7 @@ prot=$(cd "$wt" && g checkout -q --detach "$tip0" && bounded "$st" protected-set
 case $prc in 0) echo "land-direct: protected set: none touched";; 1) echo "land-direct: protected set: TOUCHED ($(echo $prot)): allowed, every gate must pass";; *) echo "land-direct: protected set: could not be decided";; esac
 gen=$(git -C "$top" show "$remote/$base:scripts/generated-paths.txt" 2>/dev/null | sed 's/#.*//; s/[[:space:]]//g; /^$/d' || true)
 for attempt in 1 2 3; do
-  bounded "$gt" "git fetch" git -C "$wt" fetch -q "$remote" "$base" || die "cannot fetch $remote $base (timed out or failed)"; g reset -q --hard; g clean -fdq; g checkout -q --detach "$tip0"; regenned=0
+  fetch_base "$wt" || die "cannot fetch $remote $base (timed out or failed)"; g reset -q --hard; g clean -fdq; g checkout -q --detach "$tip0"; regenned=0
   if ! g rebase -q "$remote/$base" >/dev/null 2>&1; then
     while [ -d "$(g rev-parse --path-format=absolute --git-path rebase-merge)" ] || [ -d "$(g rev-parse --path-format=absolute --git-path rebase-apply)" ]; do
       conflicted=$(g diff --name-only --diff-filter=U); other=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$conflicted" || true)
@@ -216,7 +185,7 @@ for attempt in 1 2 3; do
   if [ -n "$dirty" ]; then g add -A; g commit -qm "chore: regenerate generated files after rebase onto $base" -m "Generated by scripts/land-direct." -m "$(printf 'Task-ID: %s\nAgent-Run: land-direct' "${task:-land-direct}")"; fi
   [ -z "$dirty" ] || pa_check "after-regeneration"
   sha=$(g rev-parse HEAD)
-  bounded "$gt" "git fetch" git -C "$wt" fetch -q "$remote" "$base" || die "cannot fetch $remote $base (timed out or failed)"
+  fetch_base "$wt" || die "cannot fetch $remote $base (timed out or failed)"
   if ! g merge-base --is-ancestor "$remote/$base" HEAD; then   # main moved during Tier 1: rebase and check again
     [ "$attempt" -lt 3 ] || die "$base moved three times during Tier 1; run land-direct again."
     echo "land-direct: $base moved during Tier 1: rebasing and checking again ($attempt of 3)"; continue
@@ -232,5 +201,5 @@ ss=$(awk '/^closure gate: spec [0-9]/ && !d {sub(/^closure gate: /, ""); print; 
 share=$(sed -n 's/.*specified share \([0-9][0-9.]*\)%.*/\1/p' <<<"$ss")
 if [ "$dry" = 1 ]; then result=would-land; echo "land-direct: dry run: would land ${sha:0:12} (tier1 ${t1}s); nothing pushed"; exit 0; fi
 result=landed
-echo "land-direct: ${sha:0:12} is $base: $ncommits commit(s), tier1 ${t1}s (waited ${waited}s for the lock), handler mass ${hm:-?} vs target ${tg:-?} ${ss:-specified share ? (floor ?)}"
+echo "land-direct: ${sha:0:12} is $base: $ncommits commit(s), tier1 ${t1}s, handler mass ${hm:-?} vs target ${tg:-?} ${ss:-specified share ? (floor ?)}"
 echo "land-direct: your branch still holds the pre-rebase commits ($base has them rebased): start the next task from a fresh worktree off $remote/$base"
