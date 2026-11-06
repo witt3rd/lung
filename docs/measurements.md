@@ -52,3 +52,19 @@ for the number and for its baseline. Counting allocator: `scripts/fgate-shim.c` 
 
 m1-m3 are exact (one thread, no clock): m3's counts are the probe's own reads removed (an empty window is measured and subtracted; the scout's 66/359/1,260 include them). m4's
 init noise is +-5 allocations of 416,000. The probe is imported by nothing (`lung-agent` never reaches it): it adds no executed or handler mass.
+
+## Per-call numbers (lung-agent usage)
+`lung-agent usage JOURNAL` opens the journal read-only and prints a table (one row per call, each row also showing `t_s`,
+seconds since the first response, and the route that served the call), the totals, **the one number: the share of wall
+time in model inference**, and the split of the rest. Each model call appends one `usage` record (about 200 bytes,
+never expired; a failed call too, `ok=false`, no tokens) and each verifier (finish gate) run a `gatetime` record (`ms`
+wall) that belongs to the call that finished; a row is one step — tools + harness + wait + model latency between the
+previous response and this one — so the rows add up to the wall time of the run plus the gates (all times whole ms of
+the harness's monotonic clock; the first call's `h` is 0). The `usage` fields:
+- `p` prompt, `c` cached, `o` completion, `r` reasoning (null when the provider does not report it) tokens, `u` cost
+  units, `m` model latency ms (request sent to response complete), `h` harness ms, `w` retry-wait ms, `n` tool calls in
+  the reply;
+- `at` the wall clock at the response (ms since the Unix epoch), `mo` the monotonic clock at the response (ms, so the
+  request was sent at `mo - m`), `pv` the route, the backend that served the call (null where the provider names none);
+- `t` the tools that ran **before** this call, since the previous response: `{ms wall, conc ran concurrently, per
+  [(tool, ms)]}` (`conc` is false today: a batch runs one after another).
