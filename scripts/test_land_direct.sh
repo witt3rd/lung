@@ -3,7 +3,7 @@
 # a gh shim for scripts/red-check, a stand-in Tier 1 ("fails when BAD exists", with a per-call hook) and a stand-in regenerator:
 #  a commit lands on main as itself (no branch pushed, no PR, linear, trailers kept, one JSON line, one metrics line); several local commits land in order; NO LOCK: two workers racing both run at once, the one whose main moved
 #  under it validates again and lands on top, a held or stale land.lock file stops nobody, the old lock's knobs are ignored with one notice; a conflicting rebase aborts naming the file; a baseline conflict regenerates by itself, a worsening one and an F3 rise stop;
-#  a failing Tier 1 lands nothing; main moving during Tier 1 re-rebases and re-runs; a refused push is retried (3 tries) and never forced; a hold marker stops it (also one set during Tier 1);
+#  a failing Tier 1 lands nothing; main moving during Tier 1 re-rebases and re-runs; a lost push race is retried on a bounded loop (exit 17 when main keeps moving) and nothing is ever forced; a hold marker stops it (also one set during Tier 1; --hold needs an owner and an expiry);
 #  every step is bounded (a Tier 1 or a gate past its timeout is killed, named, and stops the run);
 #  a red or frozen main blocks everything but a fix(ci): commit; land-time commit checks stop a bad subject, no Task-ID, "Agent-Run: none recorded", >150 production lines without Diff-Budget.
 export LC_ALL=C
@@ -177,6 +177,22 @@ run; [ "$rc" = 14 ] && [ "$(jf result)" = held ] && grep -q "owner says wait" "$
 rm -f "$common/lung-land-hold"; rm -f "$T/t1n"; printf 'echo mid-flight > %s\n' "$common/lung-land-hold" > "$T/hook.1"
 run; [ "$rc" = 14 ] && [ "$(main)" = "$m0" ] && ran_case || fail "a hold set during Tier 1 did not stop the push (exit $rc): $(cat "$T/out")"
 rm -f "$common/lung-land-hold" "$T/hook.1"; run; [ "$rc" = 0 ] && [ "$(showf h.txt)" = h ] && ran_case || fail "after release the commit did not land: $(cat "$T/out")"
+# 9b. the owner's hold from the command line (the two runs below write one metrics line each, the operations none): --hold REASON --owner NAME --for DURATION (refused without an owner or an expiry), --status, --release; an operation is no landing (no JSON line, no metrics line, no run directory);
+# a hold stops a landing (14) with its reason and owner; an expired one is not in force and is removed; a marker with no readable expiry (the legacy one, above) stays in force
+sync h2; echo h2 > h2.txt; cm h2; m0=$(main); ml=$(wc -l < "$T/metrics.jsonl"); hm_=$common/lung-land-hold; rm -f "$hm_"; rd0=$(find "$state" -mindepth 1 -maxdepth 1 -name 'run.*' 2>/dev/null | LC_ALL=C sort | wc -l)
+for bad in '--hold wait' '--hold wait --owner dt' '--hold wait --for 1h' '--hold wait --owner dt --for 5' '--hold wait --owner dt --for 1x' '--hold wait --owner bad/owner --for 1h'; do
+  # shellcheck disable=SC2086
+  "$land" $bad >"$T/out" 2>&1 && rc=0 || rc=$?; [ "$rc" = 2 ] && [ ! -e "$hm_" ] || fail "land-direct $bad was not refused with exit 2 and no marker (exit $rc): $(cat "$T/out")"
+done; ran_case
+"$land" --hold "quiet window" --owner dt --for 6h >"$T/out" 2>&1 && rc=0 || rc=$?; since=$(sed -n 's/^since=//p' "$hm_"); exp=$(sed -n 's/^expires=//p' "$hm_")
+[ "$rc" = 0 ] && [ "$(sed -n 1p "$hm_")" = "quiet window" ] && grep -qx 'owner=dt' "$hm_" && [ "$((exp - since))" = 21600 ] && grep -q 'HOLD set until' "$T/out" && ran_case || fail "--hold did not write the marker (exit $rc): $(cat "$T/out") / $(cat "$hm_")"
+"$land" --status >"$T/out" 2>&1; grep -q 'hold: quiet window (owner dt, expires ' "$T/out" && ran_case || fail "--status does not show the hold: $(cat "$T/out")"
+run; [ "$rc" = 14 ] && [ "$(jf result)" = held ] && grep -q 'quiet window' "$T/out" && grep -q 'owner dt' "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a hold set with --hold did not stop the landing (exit $rc): $(cat "$T/out")"
+sed -i "s/^expires=.*/expires=$(( $(date +%s) - 5 ))/" "$hm_"; run
+[ "$rc" = 0 ] && [ ! -e "$hm_" ] && [ "$(showf h2.txt)" = h2 ] && ran_case || fail "an expired hold stopped the landing or stayed (exit $rc): $(cat "$T/out")"
+"$land" --hold "again" --owner dt --for 1h >/dev/null 2>&1; "$land" --release >"$T/out" 2>&1 && rc=0 || rc=$?; "$land" --status >>"$T/out" 2>&1
+[ "$rc" = 0 ] && [ ! -e "$hm_" ] && grep -qx 'hold: none' "$T/out" && ran_case || fail "--release did not lift the hold: $(cat "$T/out")"
+[ "$(wc -l < "$T/metrics.jsonl")" = "$((ml + 2))" ] && [ "$(find "$state" -mindepth 1 -maxdepth 1 -name 'run.*' 2>/dev/null | LC_ALL=C sort | wc -l)" = "$rd0" ] && ran_case || fail "an operator operation wrote a metrics line or left a run directory"
 # 10. main red (Tier 1 of its latest push failed) blocks a feature commit and lets a fix(ci): commit through; frozen (Tier 2 failed, watchdog on) holds
 printf '5\tabc123abc123\tfeat: broke it\n' > "$T/latest"; printf 'tier1\tfailure\ntier2\t\n' > "$T/jobs"
 sync rd; echo rd > rd.txt; cm rd; m0=$(main); run; [ "$rc" = 10 ] && [ "$(jf result)" = blocked-red ] && [ "$(main)" = "$m0" ] && ran_case || fail "a red main did not block (exit $rc): $(cat "$T/out")"

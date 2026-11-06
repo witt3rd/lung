@@ -9,7 +9,7 @@
 #   a plain fast-forward push: there is no force anywhere in this script (the remote refuses a push that is not a fast-forward when main moved; that loses the race, jitter, and the loop above runs again).
 # Land-time checks, before any rebase, on EVERY commit: a Conventional subject `type(scope): summary`, a Task-ID trailer, no `Agent-Run: none recorded`; the production diff
 # (lines under impl/ spec/ substrate/, not generated files) over 150 needs a `Diff-Budget: <note>` trailer on a commit. A commit the lander adds (regenerated files) carries the tip's Task-ID.
-# HOLD: the marker <git common dir>/lung-land-hold (scripts/land --hold "<reason>" / --release) stops a landing, checked at the start and right before the push (exit 14).
+# HOLD: the marker <git common dir>/lung-land-hold (land-direct --hold "<reason>" --owner NAME --for 6h / --release / --status; a named owner and an expiry) stops a landing, checked at the start and right before the push (exit 14).
 # Exit codes: 0 landed | 1 stopped with a plain message (a push refused while main has not moved, a bad commit message) | 2 bad input | 10 blocked: main is red (or unknowable) |
 #   11 rebase conflict: aborted, the files are named; resolve it in your worktree (git fetch && git rebase origin/main) and run again | 12 gate-diff: a baseline worse than main's, a protected path touched without its one-time approval on main (scripts/protected-approvals.sh), or a gate file changed
 #   worse | 13 Tier 1 fails (nothing lands) | 14 held: main frozen, or the hold marker | 16 standing-refused: a steward's landing (LUNG_DEPTH set) the standing grant does not cover (a protected path, frozen, over a cap) | 17 moved: main moved faster than the lander could validate (LAND_ATTEMPTS / LAND_DEADLINE used up): nothing was pushed, run it again (not 16: that code was the standing grant's before this one). A rerun after a crash that followed an accepted push exits 0, "already landed" (when the pre-rebase commits themselves are in main there is nothing to land: exit 2).
@@ -26,14 +26,20 @@ gdi=${GATE_DIFF_CMD:-$(cd "$(dirname "$0")" && pwd)/gate-diff-improving.sh}; rel
 # Tier 1 runs through scripts/tier1-clean: without the caller's LUNG_* environment (a steward's landing member carries LUNG_DEPTH, under which test_seed_queue fails)
 tier1=${TIER1_CMD:-$(cd "$(dirname "$0")" && pwd)/tier1-clean}; build=${BUILD_CMD:-mise exec -- lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint}; regen=${REGEN_CMD:-mise exec -- scripts/regen-baselines.sh}; gens=${GEN_CMD:-mise exec -- scripts/regen-maps.sh}
 here=$(cd "$(dirname "$0")" && pwd)
-dry=0; checkonly=0; args=(); for a in "$@"; do case $a in --dry-run) dry=1;; --check) checkonly=1;; -*) echo "usage: land-direct [--dry-run] [--check] [<rev>]" >&2; exit 2;; *) args+=("$a");; esac; done
-[ ${#args[@]} -le 1 ] || { echo "usage: land-direct [--dry-run] [--check] [<rev>]" >&2; exit 2; }
+usage() { echo "usage: land-direct [--dry-run] [--check] [<rev>] | --hold REASON --owner NAME --for DURATION | --release | --status" >&2; exit 2; }
+dry=0; checkonly=0; args=(); op=; opreason=; owner=; dur=
+while [ $# -gt 0 ]; do case $1 in
+  --dry-run) dry=1;; --check) checkonly=1;; --release|--status) op=${1#--};;
+  --hold) op=hold; opreason=${2:?--hold needs a reason}; shift;; --owner) owner=${2:?--owner needs a name}; shift;; --for) dur=${2:?--for needs a duration}; shift;;
+  -*) usage;; *) args+=("$1");; esac; shift; done
+[ ${#args[@]} -le 1 ] || usage
 rev=${args[0]:-HEAD}
 sha=; ncommits=; t1=; hm=; share=; result=error; t0=$(date +%s); common=; run=; top=; tip0=; attempt=0; bsha=
 json_num() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && printf '%s' "$1" || printf null; }
 json_str() { [[ "${1:-}" =~ ^[A-Za-z0-9._-]+$ ]] && printf '"%s"' "$1" || printf null; }
 onexit() {
   local c=$?
+  [ -z "$op" ] || exit "$c"   # an operator operation (--hold, --release, --status) is no landing: no run directory, no metrics line, no JSON line
   if [ -n "$common" ]; then   # the measurements (one O_APPEND line each): commits merged per hour, commit-to-main time
     printf '{"ts":%s,"result":"%s","commits":%s,"commit":%s,"attempts":%s,"tier1_s":%s,"total_s":%s}\n' "$(date +%s)" "$result" "$(json_num "$ncommits")" "$(json_str "$tip0")" "$(json_num "$([ "$attempt" = 0 ] || echo "$attempt")")" "$(json_num "$t1")" "$(( $(date +%s) - t0 ))" >> "${LAND_DIRECT_LOG:-$common/land-direct.metrics.jsonl}" || true
   fi
@@ -65,7 +71,23 @@ fetch_base() { local i rc err
   echo "$err" >&2; return "$rc"; }
 top=$(git rev-parse --show-toplevel) || exit 2
 common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)
-holdcheck() { local f=$common/lung-land-hold; [ ! -e "$f" ] || stop 14 held "HOLD in force ($f): $(sed -n 1p "$f" 2>/dev/null); not landing. scripts/land --release lifts it."; }
+# The HOLD (the only thing that stops landing besides a failing change): a marker file <git common dir>/lung-land-hold, first line the reason, then owner=, since=, expires= lines. A hold has a named owner and an expiry
+# (`--hold REASON --owner NAME --for 6h` refuses to set one without either); an expired marker is not in force and is removed; a marker with no readable expiry (an old one, or one written by hand) stays in force: it fails closed.
+holdf=$common/lung-land-hold
+holdcheck() { local e; [ -e "$holdf" ] || return 0
+  e=$(sed -n 's/^expires=//p' "$holdf" 2>/dev/null | sed -n 1p)
+  if [[ "$e" =~ ^[0-9]+$ ]] && [ "$e" -le "$(date +%s)" ]; then rm -f "$holdf"; return 0; fi
+  stop 14 held "HOLD in force ($holdf): $(sed -n 1p "$holdf" 2>/dev/null)$(o=$(sed -n 's/^owner=//p' "$holdf" | sed -n 1p); [ -z "$o" ] || echo " (owner $o)"); not landing. land-direct --release lifts it."; }
+case $op in
+  hold) [ -n "$owner" ] && [ -n "$dur" ] || { echo "land-direct: --hold needs --owner NAME and --for DURATION (a hold has a named owner and an expiry)" >&2; exit 2; }
+    [[ "$owner" =~ ^[A-Za-z0-9._@-]+$ ]] || { echo "land-direct: --owner: letters, digits and ._@- only" >&2; exit 2; }
+    [[ "$dur" =~ ^([0-9]+)([smhd])$ ]] || { echo "land-direct: --for takes N followed by s, m, h or d (e.g. 6h)" >&2; exit 2; }
+    case ${BASH_REMATCH[2]} in s) unit=1;; m) unit=60;; h) unit=3600;; *) unit=86400;; esac; secs=$(( BASH_REMATCH[1] * unit )); now=$(date +%s)
+    printf '%s\nowner=%s\nsince=%s\nexpires=%s\n' "$(printf '%s' "$opreason" | tr '\n' ' ')" "$owner" "$now" "$((now + secs))" > "$holdf.tmp.$$" && mv -f "$holdf.tmp.$$" "$holdf"
+    echo "land-direct: HOLD set until $(date -u -d "@$((now + secs))" +%FT%TZ) by $owner: $opreason. land-direct --release lifts it."; exit 0;;
+  release) rm -f "$holdf"; echo "land-direct: hold released"; exit 0;;
+  status) if [ -e "$holdf" ]; then echo "hold: $(sed -n 1p "$holdf") (owner $(sed -n 's/^owner=//p' "$holdf" | sed -n 1p), expires $(e=$(sed -n 's/^expires=//p' "$holdf" | sed -n 1p); date -u -d "@$e" +%FT%TZ 2>/dev/null || echo "never: no readable expiry"))"; else echo "hold: none"; fi; exit 0;;
+esac
 holdcheck
 fetch_base "$top" || die "cannot fetch $remote $base"
 tip0=$(git -C "$top" rev-parse --verify -q "$rev^{commit}") || { echo "land-direct: no such revision: $rev" >&2; exit 2; }

@@ -20,7 +20,7 @@ mini() { local d=$1; mkdir -p "$d/scripts/githooks" "$d/spec" "$d/docs" "$d/scri
   cp scripts/protected-approvals.sh scripts/protected-set.sh scripts/protected-paths.txt scripts/land-direct scripts/baseline-approvals.txt scripts/relabel-attacks.sh scripts/git-hermetic.sh scripts/test_protected_approvals.sh "$d/scripts/"
   { grep '^#' scripts/protected-approvals.txt || true; } > "$d/scripts/protected-approvals.txt"   # its OWN approvals file (header only): never the repo's, whose live records (a real approval waiting for its landing) are not this test's business
   [ -z "${2:-}" ] || printf 'spec/live.lean | %s | a live record already on the base | %s\n' "$(printf 'ab%.0s' {1..32})" "$(date -u +%F)" >> "$d/scripts/protected-approvals.txt"
-  cp scripts/githooks/pre-commit "$d/scripts/githooks/"; cp scripts/attacks/*.sh "$d/scripts/attacks/"; echo "scripts/relabel-attacks.sh" > "$d/scripts/land"; printf "#!/bin/sh\n" > "$d/scripts/test_relabel_attacks.sh"; chmod +x "$d/scripts/test_relabel_attacks.sh"; echo keep > "$d/spec/keep.lean"; echo keep > "$d/docs/keep.md"
+  cp scripts/githooks/pre-commit "$d/scripts/githooks/"; cp scripts/attacks/*.sh "$d/scripts/attacks/"; printf "#!/bin/sh\n" > "$d/scripts/test_relabel_attacks.sh"; chmod +x "$d/scripts/test_relabel_attacks.sh"; echo keep > "$d/spec/keep.lean"; echo keep > "$d/docs/keep.md"
   git init -q "$d" && git -C "$d" config core.hooksPath /dev/null && git -C "$d" add -A && git -C "$d" commit -q -m base; }
 mini "$T/r"; cd "$T/r"; B=$(git rev-parse HEAD)
 reset() { git reset -q --hard "$B"; git clean -fdq; git checkout -q -B work "$B"; git config --unset-all diff.atkevil.textconv 2>/dev/null || true; : > .git/info/attributes; pa_base; }

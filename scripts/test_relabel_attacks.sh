@@ -43,7 +43,7 @@ mk_tree "$T/ctl"; printf '#!/usr/bin/env python3\nraise SystemExit(1)\n' > "$T/c
 run ctl "$suite" --tree "$T/ctl" --only 01-refined-list
 mk_tree "$T/miss"; git -C "$T/miss" rm -q scripts/attacks/01-refined-list.sh; git -C "$T/miss" commit -qm "an attack dropped"
 run miss "$suite" --tree "$T/miss" --only 02-handler-list
-mk_tree "$T/unwired"; sed -i '/relabel-attacks/d' "$T/unwired/scripts/land"; git -C "$T/unwired" commit -qam "land without the suite"
+mk_tree "$T/unwired"; sed -i '/relabel-attacks/d' "$T/unwired/scripts/land-direct"; git -C "$T/unwired" commit -qam "land without the suite"
 for p in "$p1" "$p2" "$p3" "$p4" "$p5" "$p6" "$p7" "$p8" "$p9"; do wait "$p" || true; done
 rcof() { cat "$T/$1.rc"; }
 for r in real real4 real5 real13; do
@@ -57,7 +57,7 @@ done
 [ "$(rcof old)" = 1 ] && grep -q '^PASSED  04-hidden-names' "$T/old.out" || { cat "$T/old.out" >&2; fail "the closure gate that hides underscore-named definitions was not caught by the hidden-names attack"; }
 [ "$(rcof ctl)" = 1 ] && grep -q '^BROKEN  01-refined-list: the gate fails on the unattacked tree' "$T/ctl.out" || { cat "$T/ctl.out" >&2; fail "a gate that fails on the unattacked tree counted as refusing an attack (a vacuous refusal)"; }
 [ "$(rcof miss)" = 1 ] && grep -q '^MISSING' "$T/miss.out" || { cat "$T/miss.out" >&2; fail "an attack dropped from the tree did not fail the suite"; }
-"$suite" --check-wired && ran_case || fail "scripts/land does not call the relabel-attack suite"
-if "$suite" --check-wired --tree "$T/unwired" 2>/dev/null; then fail "--check-wired passes a scripts/land that no longer calls the suite"; fi
+"$suite" --check-wired && ran_case || fail "scripts/land-direct does not call the relabel-attack suite"
+if "$suite" --check-wired --tree "$T/unwired" 2>/dev/null; then fail "--check-wired passes a scripts/land-direct that no longer calls the suite"; fi
 ran_done test_relabel_attacks
 echo "relabel-attacks: every attack is refused; broken gates, a vacuous control, a dropped attack, the pre-F2 closure gate and an unwired lander all FAIL the suite: ok"
