@@ -743,4 +743,93 @@ theorem keysFree_disjoint (q : Queue) (it : Item) (hk : q.keysFree it = true) (e
   simp at this
   exact this e he hh hke
 
+theorem inv_claim (q : Queue) (id : ItemId) (h : HostId) (hq : Inv q) : Inv (stepCore q (.claim id h)) := by
+  simp only [stepCore]
+  cases hf : q.find? id with
+  | none => simpa using hq
+  | some e =>
+    cases hH : q.host? h with
+    | none => simpa using hq
+    | some H =>
+      simp only
+      split
+      · rename_i hk
+        obtain ⟨he, hei⟩ := Queue.find?_some hf
+        obtain ⟨hHm, hHi⟩ := Queue.host?_some hH
+        simp only [Queue.canClaim, Bool.and_eq_true, beq_iff_eq] at hk
+        obtain ⟨⟨⟨⟨hp, -⟩, hkf⟩, -⟩, hfit⟩ := hk
+        simp only [Queue.fitsNow, Bool.and_eq_true, decide_eq_true_eq] at hfit
+        have hp' : e.state.holder? = none := by simp [hp, State.holder?]
+        have used' : ∀ k, (q.set id fun e => { e with state := .claimed ⟨h⟩ }).used k = q.used k + (if h == k then e.item.weight else 0) := by
+          intro k
+          have := sum_update id (fun e => { e with state := .claimed ⟨h⟩ }) (fun e => if e.state.holder?.map (·.host) == some k then e.item.weight else 0)
+            q.entries e he hei hq.wf.1
+          have h0 : (if e.state.holder?.map (·.host) == some k then e.item.weight else 0) = 0 := by simp [hp']
+          have h1 : (if ({ e with state := State.claimed ⟨h⟩ } : Entry).state.holder?.map (·.host) == some k then e.item.weight else 0)
+              = if h == k then e.item.weight else 0 := by simp [State.holder?]
+          rw [h0, h1] at this
+          simp only [Queue.set, Queue.used, List.map_map, Function.comp_def]
+          omega
+        refine ⟨⟨?_, hq.wf.2⟩, ?_, ?_, ?_, ?_⟩
+        · have e1 : (List.map (fun x => x.item.id) (q.set id fun e => { e with state := .claimed ⟨h⟩ }).entries) = q.entries.map (·.item.id) := by
+            simp only [Queue.set, List.map_map, Function.comp_def]
+            exact List.map_congr_left fun a _ => by by_cases t : a.item.id = id <;> simp [t]
+          rw [e1]; exact hq.wf.1
+        · intro e' he' w hw
+          obtain ⟨x, hx, rfl⟩ := List.mem_map.1 he'
+          by_cases t : x.item.id = id
+          · simp [t, State.holder?] at hw; exact ⟨H, hHm, by rw [hHi, ← hw]⟩
+          · simp [t] at hw; exact hq.held x hx w hw
+        · intro H' hH'
+          rw [used']
+          by_cases c : h == H'.id
+          · have : H' = H := inj_of_nodup_map (·.id) hq.wf.2 hH' hHm (by simp at c; rw [hHi]; exact c.symm)
+            subst this; simp at c; simp [c] at hfit ⊢; omega
+          · simp [c]; exact hq.cap H' hH'
+        · intro e₁' h₁' e₂' h₂' s₁ s₂ hne k hk'
+          obtain ⟨x₁, hx₁, rfl⟩ := List.mem_map.1 h₁'
+          obtain ⟨x₂, hx₂, rfl⟩ := List.mem_map.1 h₂'
+          by_cases t₁ : x₁.item.id = id <;> by_cases t₂ : x₂.item.id = id
+          · exact absurd (by simp [t₁, t₂]) hne
+          · simp [t₁] at hk'; simp [t₂] at s₂ ⊢
+            rw [inj_of_nodup_map (·.item.id) hq.wf.1 hx₁ he (t₁.trans hei.symm)] at hk'
+            exact keysFree_disjoint q e.item hkf x₂ hx₂ s₂ k hk'
+          · simp [t₂] at ⊢
+            simp [t₁] at hk' s₁
+            have := keysFree_disjoint q e.item hkf x₁ hx₁ s₁
+            rw [inj_of_nodup_map (·.item.id) hq.wf.1 hx₂ he (t₂.trans hei.symm)]
+            intro hh; exact this k hh hk'
+          · simp [t₁, t₂] at hk' s₁ s₂ hne ⊢
+            exact hq.keys x₁ hx₁ x₂ hx₂ (by simpa using s₁) (by simpa using s₂) hne k hk'
+        · intro e' he'
+          obtain ⟨x, hx, rfl⟩ := List.mem_map.1 he'
+          by_cases t : x.item.id = id
+          · simp [t, Entry.gatesOk]
+          · simpa [t] using hq.gates x hx
+      · exact hq
+
+theorem inv_found (q : Queue) (id : ItemId) (f : Entry → Entry) (e0 : Entry) (hq : Inv q) (hf : q.find? id = some e0)
+    (hEv : Evolves e0 (f e0)) (hok : e0.gatesOk → (f e0).gatesOk) : Inv (q.set id f) := by
+  obtain ⟨hm, hi⟩ := Queue.find?_some hf
+  have : ∀ e ∈ q.entries, e.item.id = id → e = e0 := fun e he h => inj_of_nodup_map (·.item.id) hq.wf.1 he hm (h.trans hi.symm)
+  exact inv_set q id f hq (fun e he h => by rw [this e he h]; exact hEv) (fun e he h => by rw [this e he h]; exact hok)
+
+theorem required_pos (c : Class) : 0 < (required c).length := by cases c <;> decide
+theorem required_lt (c : Class) : (required c).length < 7 := by cases c <;> decide
+theorem nextGate_take (c : Class) : ∀ k, k < 7 → nextGate c ⟨(required c).take k⟩ = (required c)[k]? := by cases c <;> decide
+
+theorem gate_progress (c : Class) (ev : Evidence) (g : Gate) (hok : ∃ k, k < (required c).length ∧ ev.passed = (required c).take k)
+    (hn : nextGate c ev = some g) :
+    ∃ k, k < (required c).length ∧ (⟨ev.passed ++ [g]⟩ : Evidence) = ⟨(required c).take (k + 1)⟩ ∧ nextGate c ⟨ev.passed ++ [g]⟩ = (required c)[k + 1]? := by
+  obtain ⟨k, hk, hp⟩ := hok
+  have hlt := required_lt c
+  have h1 : ev = ⟨(required c).take k⟩ := by cases ev; simp_all
+  rw [h1, nextGate_take c k (by omega)] at hn
+  have h2 : (⟨ev.passed ++ [g]⟩ : Evidence) = ⟨(required c).take (k + 1)⟩ := by
+    rw [hp, List.take_add_one, hn]; rfl
+  exact ⟨k, hk, h2, by rw [h2]; exact nextGate_take c (k + 1) (by omega)⟩
+
+theorem lose_evolves (e : Entry) (h : HostId) : Evolves e (e.lose h) ∧ (e.gatesOk → (e.lose h).gatesOk) := by
+  unfold Entry.lose; split <;> simp [Evolves, Entry.gatesOk, State.holder?]
+
 end LungSpec.Pool
