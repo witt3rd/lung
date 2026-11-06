@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tier 1: the finish check (scripts/gate-finish.py, docs/decisions/0020-finish-check.md) on a scratch copy of this tree, with the real selector and test list and a stand-in `lake` (canned closure output;
 # the build and the test runner record what they were asked). It must: pass a docs-only edit whose closure figures are the gate's and run no test; FAIL a doc that states a stale figure and name it;
-# select by the diff (a Lean edit selects the tests that use the changed module); exclude from the JAIL the tests that need a writable scripts/ or .git or the real HOME (scripts/gate-finish-outside.txt) and run them OUTSIDE;
+# select by the diff (a Lean edit selects the tests that use the changed module); run NO test in the JAIL (they run once, OUTSIDE, after the finish; LUNG_FINISH_JAIL_TESTS=1 is the old split with scripts/gate-finish-outside.txt);
 # say UNJUDGED, not FAIL, when it cannot judge (exit 0 in the jail, 3 outside); and fail a build failure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -47,16 +47,20 @@ CLOSURE_OUT=none chk outside
 [ $rc = 3 ] && grep -q 'UNJUDGED' "$T/out" && ran_case || fail "outside the jail UNJUDGED must be exit 3 (rc $rc)"
 git -C "$T/repo" checkout -q -- .; chk jail
 [ $rc = 0 ] && grep -q 'PASS: nothing changed' "$T/out" && ran_case || fail "no change must pass trivially"
-# a Lean edit: the build runs and the tests the diff selects; in the jail the outside-only ones are deferred, outside they run
+# a Lean edit: the jail builds (the agent can fix a warning at once) and runs NO test; the tests run ONCE, outside, after the finish (the verdict that counts)
 git -C "$T/repo" checkout -q -- .; printf -- '-- touched\n' >> "$T/repo/$L/Lung/Breaker.lean"; chk jail
-[ $rc = 0 ] && grep -q 'lake bui[l]d Lung LungSpec' "$T/calls" && grep -q 'scripts/test_breaker.sh' "$T/tests-run" && ran_case || fail "a Lean edit must build and run the selected tests in the jail (rc $rc)"
-! grep -qE 'test_task.sh|test_select_tests.sh|test_mise_home.sh' "$T/tests-run" && grep -q 'deferred to the harness.*scripts/test_task.sh' "$T/out" && grep -q 'PASS in the jail; the harness runs' "$T/out" && ran_case || fail "the outside-only tests must not run in the jail and must be named as deferred"
+[ $rc = 0 ] && grep -q 'lake bui[l]d Lung LungSpec' "$T/calls" && [ ! -s "$T/tests-run" ] && grep -q 'left to the harness, which runs them once after the finish.*scripts/test_breaker.sh' "$T/out" && grep -q 'PASS in the jail; the harness runs' "$T/out" && ran_case || fail "a Lean edit must build in the jail, run no test there and name the tests left to the harness (rc $rc)"
 ! grep -q 'scripts/test_cli.sh' <(cd "$T/repo" && python3 scripts/select-tests.py --files $D/HANDOFF.md --tests scripts/test_cli.sh) && ran_case || fail "the stand-in is wrong: a docs file selected a Lean test"
+TESTS_RC=1 chk jail
+[ $rc = 0 ] && [ ! -s "$T/tests-run" ] && ran_case || fail "a failing test cannot fail the jail run, which runs none (rc $rc)"
 chk outside
-[ $rc = 0 ] && grep -q 'scripts/test_task.sh' "$T/tests-run" && grep -q 'scripts/test_breaker.sh' "$T/tests-run" && ! grep -q deferred "$T/out" && ran_case || fail "outside the jail nothing is excluded (rc $rc)"
+[ $rc = 0 ] && grep -q 'scripts/test_task.sh' "$T/tests-run" && grep -q 'scripts/test_breaker.sh' "$T/tests-run" && ! grep -q 'left to the harness' "$T/out" && [ "$(grep -c test_breaker "$T/tests-run")" = 1 ] && ran_case || fail "outside the jail every selected test runs, once (rc $rc)"
+# LUNG_FINISH_JAIL_TESTS=1: the old split, kept as a switch: the jail runs the tests it can judge and defers the outside-only ones
+LUNG_FINISH_JAIL_TESTS=1 chk jail
+[ $rc = 0 ] && grep -q 'scripts/test_breaker.sh' "$T/tests-run" && ! grep -qE 'test_task.sh|test_select_tests.sh|test_mise_home.sh' "$T/tests-run" && grep -q 'scripts/test_task.sh' "$T/out" && ran_case || fail "the old split switch must run the judgeable tests in the jail and defer the outside-only ones (rc $rc)"
 BUILD_RC=1 chk jail
 [ $rc = 1 ] && grep -q 'FAIL: the build failed' "$T/out" && [ ! -s "$T/tests-run" ] && ran_case || fail "a failed build must FAIL and run no test (rc $rc)"
-TESTS_RC=1 chk jail
-[ $rc = 1 ] && grep -q 'FAIL: selected tests failed' "$T/out" && ran_case || fail "a failing selected test must FAIL (rc $rc)"
+TESTS_RC=1 chk outside
+[ $rc = 1 ] && grep -q 'FAIL: selected tests failed' "$T/out" && ran_case || fail "a failing selected test must FAIL outside (rc $rc)"
 ran_done test_gate_finish
 echo "tier1: gate-finish: ok"

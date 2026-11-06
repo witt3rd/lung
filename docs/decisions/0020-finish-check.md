@@ -30,3 +30,10 @@ Stated limit: the outside run repeats the in-jail tests (the agent cannot vouch 
 - `scripts/test_gate_finish.sh` (11 cases): catches a finish check that passes a stale closure figure, that runs a test for a docs edit, that runs the outside-only tests in the jail (the 2026-11-05 fight), that calls a missing tool a failure or a pass, or that hides a build or test failure.
   The oracle is the real selector, the real test list and git on a copy of this tree; the closure output and the build and test runner are stand-ins, and the real tools were run through the real jail on chef (above).
 - `scripts/test_task.sh` is unchanged and still covers the no-verifier path; the verdict paths (pass, fail, unjudged) were run through the real jail and `scripts/task` on chef with a mock model.
+
+## Amendment: the check runs once per stop (the 2026-11 readme run, data/lung-calls-analysis/report.md)
+A README-only change ran its 26 selected tests about three times (268 s of 374 s: the agent's own run, the in-jail gate, the harness run). The runs and what each protects:
+* the agent's own manual run (the brief says not to): it costs what the gate costs and decides nothing; the in-jail one now costs the figures and the build only (about 8 s), never a test;
+* the in-jail gate, at each finish attempt: the only run that can refuse the finish and steer the agent, so it judges what the agent can fix at once and what is a property of the tree (closure figures, the build);
+* the harness run, after the agent has stopped (real HOME, writable `scripts/` and `.git`): the verdict that counts, and now the only run of the selected tests. The agent cannot influence it and it reads no verdict of the jail.
+The tests left the jail because a pass there could not be trusted by the harness without a channel the agent cannot forge (so the harness repeated them) and the jail is the worse place to run them (a private HOME and TMPDIR, 6 tests deferred). The price: a failing test is no longer fed back to the agent before it stops; it ends `NOT verified: FAILED` with the test output. `LUNG_FINISH_JAIL_TESTS=1` restores the old split.

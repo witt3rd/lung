@@ -7,9 +7,9 @@
 #   1. `scripts/wt switch -c agent/<task-id>`: a fresh branch + worktree with a warm .lake cache.
 #   2. lung-agent runs in the Python jail with that worktree as its workspace. The governance surface is mounted
 #      READ-ONLY to it (spec/, CODEOWNERS, AGENTS.md, scripts/, .config/, .github/), so it cannot edit the specs,
-#      weaken a gate or change the hooks. It may not finish until the finish check (scripts/gate-finish.py: the checks the diff selects that the jail
-#      can judge; never Tier 1) passes AND it changed something. After it finishes the harness runs the same check outside the jail (nothing excluded)
-#      and says so: exit 0 verified, 1 the check failed, 3 it could not judge; the work is committed in every case.
+#      weaken a gate or change the hooks. It may not finish until the finish check (scripts/gate-finish.py --jail: closure figures and the build, what the agent
+#      can fix at once; never Tier 1, no test) passes AND it changed something. After it finishes the harness runs the check outside the jail: the verdict that
+#      counts, and the ONLY run of the selected tests. It says so: exit 0 verified, 1 the check failed, 3 it could not judge; the work is committed in every case.
 #   3. The harness (not the jail) commits the result. With --land it then runs `scripts/wt merge` (Tier 1 again as
 #      the pre-merge hook, merge, push); without it the worktree is left for review.
 # Model: claude-sonnet-5.5 through GitHub Copilot when a login exists (preferred), else
@@ -57,7 +57,7 @@ echo "task: worktree $work"
 jdir=${LUNG_TASK_JOURNALS:-${LUNG_HOME:-$HOME/.lung}/journals}; mkdir -p "$jdir"   # never a fixed shared /tmp
 journal="$jdir/task-$id.journal"
 if [ "$target" = "$repo" ]; then
-  verify=${LUNG_TASK_VERIFY:-python3 scripts/gate-finish.py --jail}   # the checks the diff selects that the jail can judge (not Tier 1: it cannot go green in there; docs/decisions/0020-finish-check.md)
+  verify=${LUNG_TASK_VERIFY:-python3 scripts/gate-finish.py --jail}   # closure figures and the build, no test (not Tier 1: it cannot go green in there; docs/decisions/0020-finish-check.md)
   protect=${LUNG_JAIL_PROTECT:-spec:substrate:CODEOWNERS:AGENTS.md:scripts:.config:.github}
 else
   verify=${LUNG_TASK_VERIFY:-}
@@ -75,7 +75,7 @@ echo "task: agent exit $rc; journal $journal"
 if [ -z "$(git -C "$work" status --porcelain)" ]; then
   echo "task: nothing changed in $work (left for inspection; \`scripts/wt remove\` to discard)"; exit 2
 fi
-# The finish check again, in the harness (real HOME, writable scripts/ and .git): everything the diff selects, so the verdict below is honest whatever the in-jail gate did.
+# The finish check in the harness (real HOME, writable scripts/ and .git): the figures and build again (cheap) and the only run of the tests the diff selects; the verdict below is honest whatever the in-jail gate did.
 # 0 passed, 1 failed, 3 could not be judged; the work is committed either way (kept), but "for review" is said only for a pass.
 vrc=0; vmsg="NOT verified: no verifier configured"
 if [ "$verify" = "python3 scripts/gate-finish.py --jail" ]; then
