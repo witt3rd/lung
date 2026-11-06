@@ -34,6 +34,8 @@ has scripts/test_land_direct.sh scripts/land-direct; has scripts/test_sealed_tes
 [ "$(real scripts/sealed-tests.txt | wc -w)" = "$nall" ] && ran_case || fail "a change to the sealed list did not select every test (it is gate-defining)"
 for f in AGENTS.md lakefile.toml; do [ "$(real $f | wc -w)" = "$nall" ] && ran_case || fail "the unmapped path $f did not select every test ($nall)"; done
 [ "$(real docs/decisions/0013-tier1-speed.md | wc -w)" -lt "$nall" ] && ran_case || fail "a docs file nobody reads selected every test"
+# the 2026-11 case on the REAL tree: README.md is only NAMED (a path tail, a sample list, the selector's own classification) by these, never read: a README-only change selects none of them
+rd=$(real README.md); for n in action_lander feasibility task agents_md; do t=scripts/test_$n.sh; case " $rd " in *" $t "*) fail "README.md selected $t, which only names it";; esac; done; ran_case   # select: data
 python3 - "$sel" <<'PY' && ran_case || fail "the oracle: a test names a scripts/ file that its map entry does not depend on (the selector would miss a change to it)"
 import importlib.util, re, sys
 s = importlib.util.spec_from_file_location("st", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
@@ -94,6 +96,18 @@ printf 'scripts/test_s.sh\n' > scripts/sealed-tests.txt; git add -A; git commit 
 ch impl/Lib/Common.lean; expect "scripts/test_a.sh scripts/test_b.sh"; ch impl/Lib/Leaf.lean; expect ""   # sealed with no allowance: no Lean change selects it
 git reset -q --hard; git rm -q -f scripts/sealed-tests.txt; git commit -qm unsealed; python3 "$sel" --write-map; git add -A; git commit -q --allow-empty -m unsealed2
 ch impl/Lib/OnlyB.lean;  expect "scripts/test_b.sh scripts/test_s.sh"   # not sealed (no list entry): the static scan's Lean dependencies apply again
+git reset -q --hard "$base0"; git clean -fdq
+# 2c. a path is a WHOLE repository path, a sample list is data, a citation is rationale (the 2026-11 README.md case: a README-only change selected 26 tests):
+#     test_tail names docs/ci/README.md (not README.md); test_sample lists README.md and docs/y.md as data it writes into a scratch tree; test_cite runs a script whose message cites a decision record;
+#     test_real names README.md for real; $r/README.md is built from a variable (a prefix before the repo-relative path is still the file)
+git reset -q --hard "$base0"; git clean -fdq; mkdir -p docs/decisions; echo r > README.md; echo y > docs/y.md; echo d > docs/decisions/0001-d.md   # select: data
+printf 'ls docs/ci/README.md\n' > scripts/test_tail.sh; printf 'for f in README.md docs/y.md; do : ; done   # select: data\n' > scripts/test_sample.sh   # select: data
+printf 'bash scripts/cite.sh\n' > scripts/test_cite.sh; printf 'echo "see docs/decisions/0001-d.md"\n' > scripts/cite.sh   # select: data
+printf 'cat README.md\n' > scripts/test_real.sh; printf 'r=$(pwd); cat "$r/docs/y.md"\n' > scripts/test_rooted.sh   # select: data
+python3 "$sel" --write-map; git add -A; git commit -qm whole
+ch README.md;                   expect "scripts/test_real.sh"          # not test_tail (docs/ci/README.md), not test_sample (data)   # select: data
+ch docs/y.md;                   expect "scripts/test_rooted.sh"        # a variable-rooted path is still the file; the data line of test_sample is not a dependency   # select: data
+ch docs/decisions/0001-d.md;    expect ""                              # a script's citation of a decision record is not a dependency   # select: data
 git reset -q --hard "$base0"; git clean -fdq
 # 3. the soundness check can fail: a map that lost a dependency omits an affected test; --check must reject it (and without --check the omission goes unseen)
 sed 's/ bin:eb//; s/ bin:ea//' scripts/tests-map.txt > "$T/stale.txt"

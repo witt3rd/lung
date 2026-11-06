@@ -85,7 +85,7 @@ for _ in $(seq 200); do [ -f "$T/crew.ids" ] && [ "$(wc -l < "$T/crew.ids")" -ge
 # D: the protected classification IS THE LANDER'S: for a corpus of paths, the ones the steward excludes as protectedPath are exactly the ones scripts/protected-approvals.sh (the real gate) says touch the
 # protected set (the jail set is emptied so only the protected list speaks)
 ROOT=$PWD; S=$T/scratch; mkdir -p "$S/scripts" && git -C "$S" init -q -b main && cp scripts/protected-paths.txt "$S/scripts/protected-paths.txt" && git -C "$S" add -A && git -C "$S" commit -q -m base
-cands="spec/LungSpec/Foo.lean substrate/x.c docs/trust-boundary.md docs/trust-ledger.md lean-toolchain lakefile.lean mise.toml AGENTS.md CODEOWNERS grants/a.json impl/Lung/Fleet.lean impl/Lung/Footprint.lean impl/Lung/guest.py impl/Lung/Other.lean docs/limits.md README.md specs/x scripts/tier1.sh scripts/lint-new.sh scripts/NewGate.lean scripts/new-baseline.txt scripts/gen-new.sh scripts/test_new.sh scripts/task .github/workflows/ci.yml .config/x"
+cands="spec/LungSpec/Foo.lean substrate/x.c docs/trust-boundary.md docs/trust-ledger.md lean-toolchain lakefile.lean mise.toml AGENTS.md CODEOWNERS grants/a.json impl/Lung/Fleet.lean impl/Lung/Footprint.lean impl/Lung/guest.py impl/Lung/Other.lean docs/limits.md README.md specs/x scripts/tier1.sh scripts/lint-new.sh scripts/NewGate.lean scripts/new-baseline.txt scripts/gen-new.sh scripts/test_new.sh scripts/task .github/workflows/ci.yml .config/x"   # select: data
 for f in $cands; do mkdir -p "$S/$(dirname "$f")"; echo x > "$S/$f"; done
 git -C "$S" add -A && git -C "$S" commit -q -m cands
 want=$( cd "$S" && "$ROOT/scripts/protected-approvals.sh" --touched HEAD~1 HEAD | LC_ALL=C sort )

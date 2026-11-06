@@ -9,7 +9,8 @@ import os, re, subprocess, sys
 MAP = "scripts/tests-map.txt"
 SEALED = "scripts/sealed-tests.txt"   # tests that run NO Lean code (checked: scripts/test_sealed_tests.sh, scripts/test_sealed_reach.sh); decision 0014, item 2
 GATE = {"scripts/tier1.sh", "scripts/run-tests-parallel.sh", "scripts/select-tests.sh", "scripts/select-tests.py", MAP, SEALED, "lakefile.lean", "lake-manifest.json", "lean-toolchain", "mise.toml"}
-LEAF = {"scripts/tier1.sh", "scripts/tier2.sh"}   # gate runners: their text is not a dependency (a change to tier1.sh is in GATE)
+LEAF = {"scripts/tier1.sh", "scripts/tier2.sh", "scripts/select-tests.py"}   # gate runners and the selector: their text is not a dependency (a change to one is in GATE); the selector names every path class and exe by construction
+DATA = "# select: data"   # a line that ends with this comment holds sample paths (data a test writes into a scratch tree), not dependencies: its paths are not scanned (its exe and Lean names still are)
 TOK = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_./+-]*")
 
 def git(*a, root):
@@ -51,12 +52,17 @@ def scan(tree, f):
     """What f's own code names: a repo path (file; 'dir/' when named with a slash), 'bin:EXE' (an exe and its import closure) or 'lean:*' (any Lean/substrate change).
     Over-approximate on purpose: a word that merely looks like a path counts. Memoized per tree (a tree does not change during a run)."""
     if f in tree.memo: return tree.memo[f]
-    text = "\n".join(code(l) for l in tree.read(f).split("\n")); out = {"bin:" + n for n in tree.exes if n in text}
+    lines = tree.read(f).split("\n"); text = "\n".join(code(l) for l in lines); out = {"bin:" + n for n in tree.exes if n in text}
+    ptext = "\n".join(code(l) for l in lines if not l.rstrip().endswith(DATA))
     if re.search(r"\.lake/build/bin/(?![\w-]+)", text): out |= {"bin:" + n for n in tree.exes}   # an exe named dynamically: any of them
     if re.search(r"(?<![\w./-])lake (?:env|build|exe)|lean --run|\.olean|\.lake/(?!build/bin/)", text): out.add("lean:*")   # builds or loads our modules itself
-    for tok in TOK.findall(text):
-        t0 = tok[2:] if tok.startswith("./") else tok   # a path built from a variable ("$root/scripts/x") tokenizes as "root/scripts/x": every suffix after a "/" is a candidate too
-        for c in (t0, "scripts/" + t0, *(t0[i + 1:] for i, ch in enumerate(t0) if ch == "/" and i + 1 < len(t0))):
+    for m in TOK.finditer(ptext):
+        tok = m.group(); t0 = tok[2:] if tok.startswith("./") else tok
+        # A path names a repository file as a WHOLE path ("docs/ci/README.md" is not README.md). Only a path built from a variable ("$root/scripts/x" tokenizes as "root/scripts/x") or from
+        # "../" stands for an unknown directory in front: there every suffix after a "/" is a candidate too.
+        rooted = ptext[m.start() - 1:m.start()] == "$" or tok.startswith("../")
+        if not f.startswith("scripts/test_") and t0.startswith(("docs/decisions/", "docs/studies/")): continue   # a script's mention of a decision record or a study is a citation (rationale), never an input: every one in lung today is one
+        for c in (t0, "scripts/" + t0, *((t0[i + 1:] for i, ch in enumerate(t0) if ch == "/" and i + 1 < len(t0)) if rooted else ())):
             if c in tree.files: out.add(c); break
             if "/" in c.rstrip("/") and c.rstrip("/") in tree.dirs: out.add(c.rstrip("/") + "/"); break
     tree.memo[f] = out = frozenset(out - {f}); return out
