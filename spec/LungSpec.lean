@@ -63,6 +63,7 @@ import LungSpec.Mandate
 import LungSpec.PeerGrant
 import LungSpec.Persist
 import LungSpec.Policy
+import LungSpec.Pool
 import LungSpec.Projection
 import LungSpec.Provenance
 import LungSpec.Provider
