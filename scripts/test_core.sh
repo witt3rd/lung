@@ -17,5 +17,27 @@ grep -q "python call 2" "$T/out" && fail "the unknown tool was run"
 [ "$(grep -c 'LLM call' "$T/out")" = 2 ] && ran_case || fail "expected exactly two model calls"
 grep -q "LLM call -> mock (5 blocks)" "$T/out" && ran_case || fail "the second request must carry prompt, the call turn and three paired results (5 blocks)"
 grep -q "report from agent: done: two and bee" "$T/out" && ran_case || fail "no final report"
+# The python namespace store is the run's own (decision: nothing under $HOME/.lung is shared by default): beside the run's journal when LUNG_PY_STATE is not named,
+# clean at the start of a fresh run unless LUNG_PY_RESUME asks for the last one. A mock reply sets a variable, the next run asks whether it is there ("True" is 4 chars, "False" 5).
+run_py() { # run_py JOURNAL CODE [ENV...]: one python call, then done; the output is $T/py.out
+  local j=$1 code=$2; shift 2
+  kill $srv 2>/dev/null || true
+  mock_serve "{\"replies\":[{\"tool_calls\":[{\"name\":\"python\",\"arguments\":{\"code\":\"$code\"}}]},\"done\"]}"
+  env HOME="$T/h" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_JOURNAL="$j" LUNG_WORKDIR="$T" "$@" \
+    timeout 60 .lake/build/bin/lung-agent "go" > "$T/py.out" 2>&1 || { cat "$T/py.out" >&2; exit 1; }
+}
+run_py "$T/ja.journal" "secret = 42"
+[ -f "$T/ja.journal.py/namespace.pkl" ] && [ -f "$T/ja.journal.py/guest.py" ] && ran_case || fail "the default store is not beside the journal ($T/ja.journal.py)"
+[ ! -e "$T/h/.lung/py" ] && ran_case || fail "a run wrote the shared store under HOME"
+run_py "$T/jb.journal" "print('secret' in globals())"
+grep -q "python call 0 -> 5 chars" "$T/py.out" && ran_case || fail "another journal's store is not its own: it saw the other run's variable"
+run_py "$T/ja.journal" "print('secret' in globals())"
+grep -q "python call 0 -> 5 chars" "$T/py.out" && ran_case || fail "a fresh run did not start with a clean namespace"
+run_py "$T/ja.journal" "secret = 42"
+run_py "$T/ja.journal" "print('secret' in globals())" LUNG_PY_RESUME=1
+grep -q "python call 0 -> 4 chars" "$T/py.out" && ran_case || fail "LUNG_PY_RESUME=1 did not keep the last namespace"
+run_py "$T/jc.journal" "print('secret' in globals())" LUNG_PY_STATE="$T/named"
+run_py "$T/jc.journal" "print('secret' in globals())" LUNG_PY_STATE="$T/ja.journal.py" LUNG_PY_RESUME=1
+grep -q "python call 0 -> 4 chars" "$T/py.out" && ran_case || fail "a named store (LUNG_PY_STATE) is not used as named"
 ran_done test_core
 echo "core: the proved machine drives a real tool turn (a held reply, a refused call answered by the machine, one batch, results paired in call order, the loop continues): ok"

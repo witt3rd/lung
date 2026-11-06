@@ -6,3 +6,4 @@ build/
 *.so
 *.journal
 __pycache__/
+*.journal.py/
