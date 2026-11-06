@@ -9,3 +9,5 @@ agent instance, one shared `steer`. The lease is pgmq's visibility timeout (no r
 - Tier 1 (`scripts/test_pool_q.sh`) checks the wrapper without a database.
 - `lung-q-git`, `git/`: the same port over the interim git queue (a copy of the live store and fold; read-only once the pool runs on pgmq). It fakes nothing: no lease, no row-level claims, the host name is the caller's word.
 - `sql/pgmq.sql`: pgmq v1.13.1 as PLAIN SQL (sha256 e861fcbd...463642), for a server whose image has no pgmq extension (the fleet's pgvector Postgres): `conformance.sh pgmq --plain` proves it (own labelled container, owner not a superuser).
+- `enqueue`, `claim`, `pool-fold`: the pool's scripts on the port (the pgmq twins of fm-lung-enqueue and fm-lung-claim; `choose` is pool/git/fold's, unchanged). `claim` renews its lease from a sidecar (LUNG_POOL_BEAT 30 s, LUNG_POOL_LEASE 120 s) and stops its worker when a renewal is refused.
+- `inbox`: a long-lived agent instance's inbox, `inbox_<instance>`: open, send, take, ack, list, close (the same port).

@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 fail() { echo "tier1: pool-q: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 Q=pool/lung-q
-bash -n "$Q" pool/conformance.sh pool/lung-q-git pool/git/queue-git && python3 -c "compile(open('pool/git/fold').read(), 'fold', 'exec')" && ran_case || fail "a pool script does not parse"
+bash -n "$Q" pool/conformance.sh pool/lung-q-git pool/git/queue-git pool/inbox pool/enqueue pool/claim && python3 -c "compile(open('pool/git/fold').read(), 'fold', 'exec')" && ran_case || fail "a pool script does not parse"
 # a stand-in client: records its arguments and the SQL it was given, answers from $STUB_ANSWER, exits $STUB_RC
 cat > "$T/psql" <<'STUB'
 #!/usr/bin/env bash
@@ -35,11 +35,19 @@ grep -q 'queue unreachable' <<<"$msg" && [ "$(wc -l <<<"$msg")" = 1 ] && ran_cas
 [ "$(LUNG_HOME=$T/home LUNG_POOL_HOST= PGHOST= rc "$Q" ping)" = 2 ] && ran_case || fail "no configured host must be exit 2, never a guess"
 printf 'LUNG_POOL_HOST=from-env-file\n' > "$T/pool.env"
 [ "$(PGPASSWORD=x LUNG_HOME=$T LUNG_POOL_HOST= PGHOST= LUNG_POOL_PORT=1 PGCONNECT_TIMEOUT=2 rc "$Q" ping)" = 3 ] && ran_case || fail "the host from \$LUNG_HOME/pool.env was not used (exit 3 = a connection was tried)"
+# the inbox is the port under another name: its verbs are send/claim-the-head/finish/snapshot/open/close on inbox_<instance>
+L=$T/lq; printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" | paste -sd" "\n' > "$L"; chmod +x "$L"
+[ "$(LUNG_Q=$L pool/inbox send cookie_3 m1 hello)" = 'send inbox_cookie_3 m1 {"kind":"steer","text":"hello"}' ] && [ "$(LUNG_Q=$L pool/inbox take cookie_3)" = 'claim inbox_cookie_3 - 120' ] && [ "$(LUNG_Q=$L pool/inbox ack cookie_3 5 2)" = 'finish inbox_cookie_3 5 2 {"outcome":"acked"}' ] && ran_case || fail "the inbox does not map onto the port verbs"
+[ "$(rc pool/inbox send 'Bad Name' m1 x)" = 2 ] && ran_case || fail "an instance name outside [a-z0-9_] is accepted"
 # the SQL layer and its grants name the same six functions; the admin ones are not granted to a host
 six="send claim renew finish snapshot outcomes"
-for f in $six; do grep -q "create or replace function lung\.$f(" pool/sql/lung.sql && grep -q "lung\.$f(" pool/sql/grants.sql || fail "function $f is not both defined and granted"; done
+for f in $six; do grep -qE "create (or replace )?function lung\.$f\(" pool/sql/lung.sql && grep -q "lung\.$f(" pool/sql/grants.sql || fail "function $f is not both defined and granted"; done
 ran_case
 host_line=$(sed -n '/^-- the six/,/to :"host_grp";/p' pool/sql/grants.sql)
 ! grep -qE 'lung\.(cancel|release|open_queue|close_queue)' <<<"$host_line" && ran_case || fail "an admin function is granted to the host group"
+# the git store can be frozen: after `freeze` an append is refused (exit 4) and read still works (a local bare remote, no key, no network)
+git init -q --bare "$T/r.git"; G() { LUNG_QUEUE_REMOTE=$T/r.git LUNG_QUEUE_BRANCH=qq LUNG_HOME=$T/gh LUNG_HOST=h pool/git/queue-git "$@"; }
+G init >/dev/null && G append enqueue i1 '{}' && [ "$(G read | wc -l | tr -d ' ')" = 1 ] && ran_case || fail "the git store does not append before the freeze"
+G freeze "test" >/dev/null && [ "$(rc G append enqueue i2 '{}')" = 4 ] && [ "$(G read | wc -l | tr -d ' ')" = 1 ] && ran_case || fail "a frozen git queue took an append, or stopped reading"
 ran_done test_pool_q
 echo "tier1: pool-q: the psql wrapper keeps its exit contract, passes values as variables and fails loud when the database is away: ok"

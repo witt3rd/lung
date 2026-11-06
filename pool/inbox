@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# pool/inbox: a long-lived agent instance's INBOX on the pool database: one queue `inbox_<instance>` per instance (the same port as the work queue: send, claim, finish).
+#   inbox open INSTANCE                       (lung_admin) create the queue; idempotent. INSTANCE: lowercase letters, digits, _ (the chief, a steward, cookie_3, ...)
+#   inbox send INSTANCE ID TEXT [KIND]        a message (KIND steer by default): sent once per ID, ever (the sender id `agent:<sender>/<cid>` of decision 0016 is the ID); exit 10 = already sent
+#   inbox take INSTANCE [LEASE_S]             lease the oldest message (send order): prints {"msg_id","gen","body"}; exit 10 = empty. The lease is 120 s; renew it (lung-q renew) while you work.
+#   inbox ack INSTANCE MSG GEN                acknowledge: finish it. Do this only after the agent's journal holding the message is safe OFF the host (the roaming agent's rule); a retry is accepted again
+#   inbox list INSTANCE                       the unacknowledged messages (lung-q snapshot)
+#   inbox close INSTANCE                      (lung_admin) drop the queue; refused (exit 10) while a message is in it: the instance reads and acks everything first
+# A message the reader never acks comes back after its lease (delivery number +1): the journal records by id, so a redelivery is applied once. The sender of a message is the database login, never a field the sender wrote.
+# Env: LUNG_Q (port implementation, default lung-q beside this script) and its connection variables.
+export LC_ALL=C
+set -uo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); Q=${LUNG_Q:-$HERE/lung-q}
+op=${1:-}; shift || true; inst=${1:-}; shift || true
+[[ $inst =~ ^[a-z0-9_]{1,40}$ ]] || { echo "inbox: INSTANCE is lowercase letters, digits and _ (got '$inst')" >&2; sed -n '2,12p' "$0" >&2; exit 2; }
+case $op in
+  open)  "$Q" open "inbox_$inst" ;;
+  send)  id=${1:?usage: send INSTANCE ID TEXT [KIND]}; text=${2:?}; kind=${3:-steer}
+         body=$(jq -nc --arg t "$text" --arg k "$kind" '{kind:$k, text:$t}') || exit 2; "$Q" send "inbox_$inst" "$id" "$body" ;;
+  take)  "$Q" claim "inbox_$inst" - "${1:-120}" ;;
+  ack)   "$Q" finish "inbox_$inst" "${1:?usage: ack INSTANCE MSG GEN}" "${2:?}" '{"outcome":"acked"}' ;;
+  list)  "$Q" snapshot "inbox_$inst" ;;
+  close) "$Q" close "inbox_$inst" ;;
+  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+esac
