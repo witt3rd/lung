@@ -301,6 +301,12 @@ def selfTest : IO UInt32 := do
   bad := bad + (← check "a skill is readable in the jail and read-only" (skRead.contains "ALPHA BODY" && skWrite.contains "[error]"))
   bad := bad + (← check "no network" ((← run "import socket; socket.create_connection(('1.1.1.1', 53), 2)").contains "[error]"))
   bad := bad + (← check "output is capped" ((← run "sh('seq 1 5000')").contains "truncated"))
+  -- par: four one-second calls finish inside a 3 s strike only if they run concurrently; results are in call order, a failing item hides nothing, a write is refused
+  let parOut ← run "par([('sh', 'sleep 1; echo a'), ('read', '/nonexistent/x'), ('sh', 'sleep 1; echo c'), ('write', '/tmp/par-no', 'x'), ('sh', 'sleep 1; echo e'), ('ls', '.')])"
+  let pos (needle : String) : Nat := ((parOut.splitOn needle)[0]!).length   -- where it first appears
+  bad := bad + (← check "par runs its calls concurrently, in call order, one record each"
+    (!parOut.contains "[killed" && !parOut.contains "[error]" && parOut.contains "FileNotFoundError" && parOut.contains "[3]" && parOut.contains "not 'write'" &&
+      pos "[0]" < pos "[1]" && pos "[1]" < pos "[2]" && pos "[2]" < pos "[4]" && pos "[4]" < pos "[5]" && parOut.contains "\nc\n" && parOut.contains "\ne\n"))
   bad := bad + (← check "env is cleared" ((← run "import os; 'OPENROUTER_API_KEY' in os.environ or 'DOPPLER_TOKEN' in os.environ") == "false"))
   bad := bad + (← check "runaway strike is killed" ((← run "import time; time.sleep(30)").contains "killed"))
   bad := bad + (← check "state survives the kill" ((← run "x") == "41"))

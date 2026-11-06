@@ -19,6 +19,8 @@ import pickle
 import re
 import subprocess
 import sys
+import threading
+import time
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -32,6 +34,14 @@ MAX_LINES = 2000
 MAX_BYTES = 50 * 1024
 _spill_n = 0
 _told: set[str] = set()   # unpicklable names already reported (say it once, not every strike)
+_lock = threading.Lock()  # par() runs helpers in threads: the spill counter and the once-only AGENTS.md notice are the only shared state
+
+# par() limits (data, docs/limits.md): calls per par, wall-clock seconds for the whole par (under the host's per-strike limit, so a slow item is
+# one error record, never a killed guest), and the bytes of all results together.
+PAR_WIDTH = 8
+PAR_TIMEOUT = 100
+PAR_TOTAL_BYTES = 4 * MAX_BYTES
+PAR_ALLOWED = ("read", "grep", "find", "ls", "sh")
 
 
 def _spill(text: str) -> str:
@@ -39,8 +49,10 @@ def _spill(text: str) -> str:
     global _spill_n
     base = (STORE / "spill") if STORE else Path("/tmp")
     base.mkdir(parents=True, exist_ok=True)
-    _spill_n += 1
-    p = base / f"out-{os.getpid()}-{_spill_n}.txt"
+    with _lock:
+        _spill_n += 1
+        n = _spill_n
+    p = base / f"out-{os.getpid()}-{n}.txt"
     p.write_text(text)
     return str(p)
 
@@ -82,6 +94,11 @@ _BASE = os.getcwd()
 
 
 def _nested(path: str) -> str:
+    with _lock:
+        return _nested_locked(path)
+
+
+def _nested_locked(path: str) -> str:
     try:
         p = Path(path).expanduser()
         p = p if p.is_absolute() else Path(_BASE) / p
@@ -233,7 +250,73 @@ def sh(cmd: str, timeout: int = 120, cwd: str | None = None) -> str:
     return f"[exit {code}]\n{body}" if code != 0 else (body if body else "[exit 0]")
 
 
-HELPERS = {"read": read, "write": write, "edit": edit, "grep": grep, "find": find, "ls": ls, "sh": sh}
+class ParResults(list):
+    """The records of one par(): a list of {"ok", "out", "error"}, one per call, in call order. As the last expression it shows as readable text."""
+
+    def text(self) -> str:
+        return "\n".join(r["head"] + ("\n" + r["out"] if r["ok"] else f" -> {r['error']}") for r in self)
+
+
+def _par_call(call: Any) -> str:
+    """Run one par item: (name, *args) with an optional trailing dict of keyword arguments, or a bare string (a shell command)."""
+    if isinstance(call, str):
+        call = ("sh", call)
+    if not isinstance(call, (tuple, list)) or not call or not isinstance(call[0], str):
+        raise ValueError("a par item is (name, *args[, {kwargs}]) or a shell command string")
+    name, args = call[0], list(call[1:])
+    kw = dict(args.pop()) if args and isinstance(args[-1], dict) else {}
+    if name not in PAR_ALLOWED:
+        raise ValueError(f"par runs only {', '.join(PAR_ALLOWED)}, not {name!r}: a write could conflict with a sibling call")
+    if name == "sh":
+        cmd = kw.get("cmd", args[0] if args else None)
+        t = kw.get("timeout", args[1] if len(args) > 1 else PAR_TIMEOUT)
+        return sh(cmd, timeout=min(t, PAR_TIMEOUT), cwd=kw.get("cwd", args[2] if len(args) > 2 else None))
+    return HELPERS[name](*args, **kw)
+
+
+def _par_cut(text: str, share: int) -> str:
+    """Keep the first `share` bytes of one result, the full text spilled to a file the agent can read."""
+    b = text.encode("utf-8", "replace")
+    if len(b) <= share:
+        return text
+    return b[:share].decode("utf-8", "ignore") + f"\n[cut at {share} bytes of {len(b)}: full text: {_spill(text)} (read it with read(path, offset=..))]"
+
+
+def par(calls: Any) -> ParResults:
+    """Run independent read-only calls CONCURRENTLY and return all results together, in call order, each with its own record.
+    par([("read", "a.py"), ("grep", "foo", "src", {"glob": "*.py"}), "git status"]). Only read, grep, find, ls and sh (a bare string is
+    sh) are allowed: they must not depend on each other nor write to the same files. An item that fails (or is not allowed) is one error
+    record and hides nothing else. At most PAR_WIDTH calls run (the rest are reported as not run); the whole par is cut off after
+    PAR_TIMEOUT seconds; all results together are capped (PAR_TOTAL_BYTES), the full text of a cut result spilled to a file."""
+    items = list(calls)
+    run = items[:PAR_WIDTH]
+    slots: list[Any] = [None] * len(run)
+
+    def work(i: int) -> None:
+        try:
+            slots[i] = (True, _par_call(run[i]))
+        except Exception as exc:  # noqa: BLE001 -- one item's failure is its own record
+            slots[i] = (False, f"{type(exc).__name__}: {exc}")
+
+    threads = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(len(run))]
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + PAR_TIMEOUT
+    for t in threads:
+        t.join(max(0.0, deadline - time.monotonic()))
+    share = PAR_TOTAL_BYTES // max(1, len(run))
+    res = ParResults()
+    for i, call in enumerate(items):
+        head = f"[{i}] {call if isinstance(call, str) else (', '.join(map(repr, call)) if isinstance(call, (tuple, list)) else repr(call))}"[:120]
+        got = slots[i] if i < len(run) else (False, f"not run: par runs at most {PAR_WIDTH} calls at once; send the rest in another par")
+        if got is None:
+            got = (False, f"timed out after {PAR_TIMEOUT}s (its result is lost)")
+        text = _par_cut(str(got[1]), share)
+        res.append({"head": head, "ok": got[0], "out": text if got[0] else "", "error": None if got[0] else text})
+    return res
+
+
+HELPERS = {"read": read, "write": write, "edit": edit, "grep": grep, "find": find, "ls": ls, "sh": sh, "par": par}
 
 NS: dict[str, Any] = {"__name__": "__guest__"}
 
@@ -294,6 +377,8 @@ def _persist() -> list[str]:
 def _jsonable(value: Any) -> Any:
     if value is None:
         return None
+    if isinstance(value, ParResults):
+        return value.text()
     try:
         json.dumps(value)
         return value
@@ -395,6 +480,28 @@ def _self_test() -> int:
         first = _strike(f"read({str(Path(tmp) / 'sub' / 'f.txt')!r})")["value"]
         again = _strike(f"read({str(Path(tmp) / 'sub' / 'f.txt')!r})")["value"]
         assert "SUBRULE" in first and "SUBRULE" not in again, (first, again)
+        # par: results in call order, one record each, a failing item hides nothing, writes are refused, concurrent, bounded
+        g = str(f)
+        r = _strike(f"par([('read', {g!r}), ('read', '/nonexistent/x'), 'echo hi', ('write', {g!r}, 'z'), ('nope',), 7])")
+        assert r["ok"] and isinstance(r["value"], str), r
+        rs = par([("read", g), ("read", "/nonexistent/x"), "echo hi", ("write", g, "z"), ("nope",), 7])
+        assert [x["ok"] for x in rs] == [True, False, True, False, False, False], rs
+        assert "2" in rs[0]["out"] and "FileNotFoundError" in rs[1]["error"] and rs[2]["out"] == "hi", rs
+        assert "write" in rs[3]["error"] and f.read_text().startswith("one"), rs[3]
+        t0 = time.monotonic()
+        rs = par([("sh", "sleep 1.%d; echo %d" % (PAR_WIDTH - i, i)) for i in range(PAR_WIDTH + 2)])   # the first finishes last
+        assert time.monotonic() - t0 < 2.5, "par is not concurrent"
+        assert [x["out"] for x in rs[:PAR_WIDTH]] == [str(i) for i in range(PAR_WIDTH)] and not any(x["ok"] for x in rs[PAR_WIDTH:]), rs
+        rs = par([("sh", "head -c 400000 /dev/zero | tr '\\0' y")] * PAR_WIDTH)
+        assert sum(len(x["out"].encode()) for x in rs) <= PAR_TOTAL_BYTES + PAR_WIDTH * 512 and "cut at" in rs[0]["out"], [len(x["out"]) for x in rs]
+        global PAR_TIMEOUT
+        fifo = str(Path(tmp) / "fifo")
+        os.mkfifo(fifo)
+        PAR_TIMEOUT = 1                                        # a call that never returns is its own error record, the others are kept
+        rs = par([("read", fifo), "echo ok"])
+        PAR_TIMEOUT = 100
+        assert not rs[0]["ok"] and "timed out" in rs[0]["error"] and rs[1]["out"] == "ok", rs
+        open(fifo, "w").close()                                 # lets the stuck thread end
     print("guest self-test ok")
     return 0
 

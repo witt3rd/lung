@@ -109,7 +109,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 ## The guest, its jail and the processes we start
 
 ### T09. The Python guest (the agent's general-purpose hand)
-- **What:** `guest.py` (427 lines of Python) and the `python3` it runs on execute model-written code. The agent writes the program; we neither proved nor wrote it.
+- **What:** `guest.py` (about 540 lines of Python, including `par`: read-only helpers run in threads) and the `python3` it runs on execute model-written code. The agent writes the program; we neither proved nor wrote it.
 - **Enters:** `impl/Lung/guest.py`; `Lung.Python` (`impl/Lung/Python.lean`) starts it under `bwrap` and frames the exchange.
 - **Assumes:** docs/trust-boundary.md P1 (a call returns a bounded result or a failure, never both; a strike over the timeout kills the process group). The result is untrusted text; the machine decides nothing from it except through the proved turn.
 - **Test:** `lung-check` (the Python suite, `Lung.Py.selfTest`) and `guest.py --selftest` run on the real jail (impl/Lung/guest.py).
