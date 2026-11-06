@@ -247,4 +247,87 @@ example : let q := run (mk [hq 1] [item 1]) [Event.claim 1 1, Event.start 1 1, E
           ((run q [Event.gate 1 1 .lander true]).stateOf 1, (run q ((required .impl).map fun g => Event.gate 1 1 g true)).stateOf 1)
             = (some (.gated ⟨1⟩ ⟨[]⟩), some (.landed ⟨required .impl⟩)) := by decide
 
+
+/-! ## The claim: what one host's dispatcher does. A pure function of the queue, this host's qualifications and its own load. -/
+
+def eff (pr : Params) (now : Nat) (it : Item) : Nat := it.priority + (now - it.enqueuedAt) / max 1 pr.quantum
+
+/-- Total order on items: effective priority (high first), then the older, then the smaller id. -/
+def prec (pr : Params) (now : Nat) (a b : Item) : Bool :=
+  eff pr now b < eff pr now a ||
+  (eff pr now a == eff pr now b && (a.enqueuedAt < b.enqueuedAt || (a.enqueuedAt == b.enqueuedAt && a.id < b.id)))
+
+def best? {α : Type} (lt : α → α → Bool) : List α → Option α
+  | []      => none
+  | x :: xs => some (xs.foldl (fun m y => if lt y m then y else m) x)
+
+/-- Load carried, in permille of capacity, by what the queue records. -/
+def Queue.wrank (q : Queue) (h : Quals) : Nat := q.used h.id * 1000 / max 1 h.capacity
+
+/-- Leveling, a SOFT rule: is there a registered peer (not one that lost the item) that would take it and is lighter (or as light with a smaller id)? -/
+def Queue.lighterPeer (q : Queue) (me : Quals) (e : Entry) : Bool :=
+  q.registry.any fun H => H.id != me.id && H.id ∉ e.lostOn && !H.draining && qualified H e.item && q.fitsNow H e.item &&
+    (q.wrank H < q.wrank me || (q.wrank H == q.wrank me && H.id < me.id))
+
+/-- Defer to a lighter peer, or to anyone after this host lost the item, but only for `patience` ticks: then any qualified ready host claims. -/
+def Queue.deferred (pr : Params) (now : Nat) (q : Queue) (me : Quals) (e : Entry) : Bool :=
+  now < e.item.enqueuedAt + pr.patience && (q.lighterPeer me e || me.id ∈ e.lostOn)
+
+/-- THE STEP OF THE PER-HOST DISPATCHER: nothing while the host's transient guard says no, else the best claimable, not deferred item this host
+is qualified for. No central dispatcher: every host calls this on its own copy of the queue, then `Port.claimOver`. -/
+def choose (pr : Params) (q : Queue) (me : Quals) (lc : Local) : Option ItemId :=
+  if !ready pr me lc then none
+  else (best? (prec pr lc.now) ((q.entries.filter fun e => q.canClaim e me && !q.deferred pr lc.now me e).map (·.item))).map (·.id)
+
+def pr₀ : Params := ⟨10, 5, 750, 20, 8⟩
+def lc₀ (now : Nat := 0) : Local := ⟨now, false, 100, 100, 30⟩   -- an idle host with room
+/-- One round: each host's own dispatcher, in host order, chooses and (the claim is accepted) claims. -/
+def round (pr : Params) (L : HostId → Local) (q : Queue) : Queue :=
+  q.registry.foldl (fun q H => match choose pr q H (L H.id) with | none => q | some id => step q (.claim id H.id)) q
+
+/-- "spread": six items, three equal idle hosts, each running ITS OWN dispatcher: two each, in a fixed order. -/
+example : holders (round pr₀ (fun _ => lc₀) (round pr₀ (fun _ => lc₀) (mk [hq 1, hq 2, hq 3] ((List.range 6).map (item ∘ (· + 1)))))) [1,2,3,4,5,6]
+    = [some 1, some 2, some 3, some 1, some 2, some 3] := by decide
+/-- "serialise": two items with one key are never held at once, even by different hosts. -/
+example : holders (round pr₀ (fun _ => lc₀) (mk [hq 1, hq 2] [item 1 1 ["file:scripts/land-direct"], item 2 1 ["file:scripts/land-direct"]])) [1, 2]
+    = [some 1, none] := by decide
+/-- "dependency": the second item waits for the first to land. -/
+example : holders (round pr₀ (fun _ => lc₀) (mk [hq 1] [item 1, item 2 1 [] [1]])) [1, 2] = [some 1, none] := by decide
+/-- "needs lean": a host without the label chooses nothing; the host with it takes the item. -/
+example : (choose pr₀ (mk [hq 1, hq 2 ["lean"]] [item 1 1 [] [] ["lean"]]) (hq 1) lc₀,
+           choose pr₀ (mk [hq 1, hq 2 ["lean"]] [item 1 1 [] [] ["lean"]]) (hq 2 ["lean"]) lc₀) = (none, some 1) := by decide
+/-- "a full disk is not an exclusion": below the floor the host claims nothing now, the sweep does NOT block the item, and with room it claims it. -/
+example : let q := mk [hq 1] [item 1]
+          let full : Local := ⟨0, false, 100, 5, 30⟩
+          (choose pr₀ q (hq 1) full, (run q [Event.sweep]).stateOf 1, choose pr₀ q (hq 1) lc₀) = (none, some .pending, some 1) := by decide
+/-- "host dies for good": administration reclaims, the item is pending again, the dead host defers it and another host takes it. -/
+example : let q := run (mk [hq 1, hq 2] [item 1]) [Event.claim 1 1, Event.start 1 1, Event.reclaim 1]
+          (q.stateOf 1, choose pr₀ q (hq 1) (lc₀ 1), choose pr₀ q (hq 2) (lc₀ 1)) = (some .pending, none, some 1) := by decide
+
+theorem quantum_pos (n : Nat) : 0 < max 1 n := Nat.lt_of_lt_of_le Nat.one_pos (Nat.le_max_left _ _)
+
+/-- (g) NO STARVATION. Aging: waiting raises effective priority without bound. -/
+theorem eff_unbounded (pr : Params) (it : Item) (B : Nat) : ∃ t, B ≤ eff pr t it := by
+  refine ⟨it.enqueuedAt + B * max 1 pr.quantum, ?_⟩
+  unfold eff
+  rw [Nat.add_sub_cancel_left, Nat.mul_div_cancel _ (quantum_pos _)]
+  omega
+
+/-- A later arrival that comes after the aging bound (`maxPriority` quanta) never ranks ahead of an item already waiting: after that bound
+only items that arrived before it can precede it, so none starves. -/
+theorem no_overtake_after_aging (pr : Params) (maxPriority : Nat) (a b : Item) (t : Nat)
+    (hp : b.priority ≤ maxPriority) (hlate : a.enqueuedAt < b.enqueuedAt) (hgap : a.enqueuedAt + maxPriority * max 1 pr.quantum ≤ b.enqueuedAt)
+    (hb : b.enqueuedAt ≤ t) : prec pr t b a = false := by
+  have hQ := quantum_pos pr.quantum
+  have hef : eff pr t b ≤ eff pr t a := by
+    unfold eff
+    obtain ⟨Q, hQe⟩ : ∃ Q, Q = max 1 pr.quantum := ⟨_, rfl⟩
+    rw [← hQe] at hQ hgap ⊢
+    clear hQe
+    have h3 : (t - b.enqueuedAt + maxPriority * Q) / Q ≤ (t - a.enqueuedAt) / Q := Nat.div_le_div_right (by omega)
+    rw [Nat.add_mul_div_right _ _ hQ] at h3
+    omega
+  simp only [prec, Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not, beq_eq_false_iff_ne, ne_eq]
+  exact ⟨by omega, Or.inr ⟨by omega, Or.inl (by omega)⟩⟩
+
 end LungSpec.Pool
