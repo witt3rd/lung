@@ -1,6 +1,6 @@
 # RE-BASE 2026-11-03 (owner ruling: "proved" means proved about the code that runs): proved 34 -> 31. Three claims were demoted to partial by
 # the reach rule in scripts/LedgerGate.lean because every theorem they cite is about a model lung-agent never runs: three-roles,
 # duplicate-delivery-is-idempotent, an-observer-cannot-prompt. This is the only deliberate fall; from here proved may only rise.
-proved 41
+proved 43
 open 8
-total 82
+total 84
