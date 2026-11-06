@@ -7,6 +7,7 @@ m3_allocs_d200 1256
 m3_bytes_d0 1840
 m3_bytes_d50 8880
 m3_bytes_d200 30480
-m4_allocs_turn0 2696
+# m4_allocs_turn0: RAISED 2696 -> 3002 by the per-call numbers (decision 0020: one journal append a model call); REQUIRED TARGET: back to <= 2900 by 2026-12-02, by folding the per-call numbers into the existing llm_reply record (no extra append). Approved by main (msg 229).
+m4_allocs_turn0 3002
 m4_alloc_slope 439
 m5_faults 1328
