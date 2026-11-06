@@ -1,6 +1,7 @@
 // Trusted substrate: one HTTP/1.1 POST over TLS (docs/trust-boundary.md).
 // Small by design: no redirects, no proxies, no cookies, no keep-alive, no compression, a silence
-// deadline (every byte read restarts it: a hung route ends the call, a long answer does not), bounded response. Nothing here is verified; everything the proofs assume
+// deadline (every byte read restarts it: a hung route ends the call, a long answer does not; in an event stream only a `data:` event does, so a route that keeps the
+// connection warm with comment lines and never answers ends the call too), bounded response. Nothing here is verified; everything the proofs assume
 // about it is listed in the trust boundary. TLS: OpenSSL (statically linked from the Lean
 // toolchain), TLS >= 1.2, peer certificate and hostname verified.
 #define _POSIX_C_SOURCE 200809L
@@ -16,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -25,6 +27,7 @@ enum { MAX_RESPONSE = 64 * 1024 * 1024, MAX_ERR = 200 };
 typedef struct { char *p; size_t n, cap; } buf_t;
 typedef struct {
   int fd; SSL *ssl; SSL_CTX *ctx; long long deadline, idle_ms;
+  int sse;              // an event stream: a byte restarts the deadline only if it carries a `data:` event (see lung_http_request)
   int cancel_fd;        // eventfd that aborts the call when it becomes readable (-1 = none)
   char err[512];        // message
   char tag[24];         // classification tag: transport | timeout | output | http<status>
@@ -100,7 +103,7 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
   for (;;) {
     if (c->ssl) {
       int r = SSL_read(c->ssl, out, (int)cap);
-      if (r > 0) { c->deadline = now_ms() + c->idle_ms; return r; }
+      if (r > 0) { if (!c->sse) c->deadline = now_ms() + c->idle_ms; return r; }
       int e = SSL_get_error(c->ssl, r);
       if (e == SSL_ERROR_ZERO_RETURN) return 0;
       if (e == SSL_ERROR_WANT_READ) { if (wait_fd(c, POLLIN)) return -1; }
@@ -109,7 +112,7 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
       else return fail(c, "tls read failed");
     } else {
       ssize_t r = read(c->fd, out, cap);
-      if (r > 0) c->deadline = now_ms() + c->idle_ms;
+      if (r > 0 && !c->sse) c->deadline = now_ms() + c->idle_ms;
       if (r >= 0) return r;
       if (errno == EAGAIN || errno == EWOULDBLOCK) { if (wait_fd(c, POLLIN)) return -1; }
       else if (errno != EINTR) return fail(c, "read failed");
@@ -318,12 +321,28 @@ LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg
   if (conn_write(&c, req, (size_t)hn) || conn_write(&c, bd, bl)) goto out;
 
   char tmp[16384];
+  size_t scan = 0;                           // event stream: where the search for a new `data:` line resumes
   for (;;) {
     ssize_t r = conn_read(&c, tmp, sizeof tmp);
     if (r < 0) goto out;
     if (r == 0) break;
     if (raw.n + (size_t)r > MAX_RESPONSE) { fail_t(&c, "output", "response too large"); goto out; }
     if (buf_add(&raw, tmp, (size_t)r)) { fail(&c, "oom"); goto out; }
+    // Progress in an event stream is a `data:` event, not any byte: SSE comment lines (": OPENROUTER PROCESSING") keep a hung route's
+    // connection warm for ever. Everything up to the end of the headers restarts the deadline as before.
+    if (!c.sse) {
+      char *he = strstr(raw.p, "\r\n\r\n");
+      if (he) {
+        for (const char *h = raw.p; h < he; h++) if (strncasecmp(h, "text/event-stream", 17) == 0) c.sse = 1;
+        scan = (size_t)(he - raw.p) + 2;     // the CRLF that ends the last header line may open a `\ndata:` line
+        c.deadline = now_ms() + c.idle_ms;
+      }
+    }
+    if (c.sse) {
+      for (const char *d; scan < raw.n && (d = strstr(raw.p + scan, "\ndata:")); scan = (size_t)(d - raw.p) + 6)
+        c.deadline = now_ms() + c.idle_ms;
+      if (raw.n > 6 && scan < raw.n - 6) scan = raw.n - 6;
+    }
   }
 
   // Parse status line + headers.

@@ -74,6 +74,12 @@ class H(BaseHTTPRequestHandler):
             # server-sent events: the reply in small deltas, then usage, then [DONE]; no content-length (read to close)
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Connection", "close"); self.end_headers()
             piece = script.get("delta_chars", 3)
+            ka = script.get("keepalive_ms")      # a provider that holds the connection with SSE comment lines (OpenRouter: ": OPENROUTER PROCESSING"): "keepalive_for_ms" of them (default: for ever), then the reply
+            if ka:
+                end = time.time() + script.get("keepalive_for_ms", 1e9) / 1000
+                try:
+                    while time.time() < end: self.wfile.write(b": OPENROUTER PROCESSING\n\n"); self.wfile.flush(); time.sleep(ka / 1000)
+                except OSError: return
             for i in range(0, len(reasoning or ""), 11):
                 self.wfile.write(("data: " + json.dumps({"model": script.get("served_model", "mock"), "choices": [{"delta": {"content": "", "reasoning": reasoning[i:i+11]}}]}) + "\n\n").encode())
             if calls:

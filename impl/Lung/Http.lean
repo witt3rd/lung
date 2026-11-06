@@ -17,7 +17,7 @@ private opaque httpRequestC (method : @& String) (url : @& String) (bearer : @& 
 def Cancel.none : UInt32 := 0xFFFFFFFF
 
 /-- POST `body` (JSON) to `url` (`http://` or `https://`; no redirects). `bearer` empty = no
-Authorization header. Deadline `timeoutMs` of silence: every byte received restarts it, so a route that never answers ends the call and a long streamed answer does not. Errors on transport failure, TLS
+Authorization header. Deadline `timeoutMs` of silence: every byte received restarts it (in an event stream, only a `data:` event does: comment keepalives are not progress), so a route that never answers ends the call and a long streamed answer does not. Errors on transport failure, TLS
 verification failure, or any non-2xx status. -/
 def httpPost (url bearer body : String) (timeoutMs : UInt32 := 120000) (cancel : UInt32 := Cancel.none) :
     IO String :=
