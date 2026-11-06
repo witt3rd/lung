@@ -17,7 +17,9 @@ export ATK_DIR=$root/scripts/attacks; . "$ATK_DIR/pa-lib.sh"   # the attacks' he
 chk=scripts/protected-approvals.sh
 # the small tree: the check, its engine, the real list, an approvals file, the lander files, the attacks, and a protected and a free file
 mini() { local d=$1; mkdir -p "$d/scripts/githooks" "$d/spec" "$d/docs" "$d/scripts/attacks"
-  cp scripts/protected-approvals.sh scripts/protected-set.sh scripts/protected-paths.txt scripts/protected-approvals.txt scripts/land-direct scripts/baseline-approvals.txt scripts/relabel-attacks.sh scripts/git-hermetic.sh scripts/test_protected_approvals.sh "$d/scripts/"
+  cp scripts/protected-approvals.sh scripts/protected-set.sh scripts/protected-paths.txt scripts/land-direct scripts/baseline-approvals.txt scripts/relabel-attacks.sh scripts/git-hermetic.sh scripts/test_protected_approvals.sh "$d/scripts/"
+  { grep '^#' scripts/protected-approvals.txt || true; } > "$d/scripts/protected-approvals.txt"   # its OWN approvals file (header only): never the repo's, whose live records (a real approval waiting for its landing) are not this test's business
+  [ -z "${2:-}" ] || printf 'spec/live.lean | %s | a live record already on the base | %s\n' "$(printf 'ab%.0s' {1..32})" "$(date -u +%F)" >> "$d/scripts/protected-approvals.txt"
   cp scripts/githooks/pre-commit "$d/scripts/githooks/"; cp scripts/attacks/*.sh "$d/scripts/attacks/"; echo "scripts/relabel-attacks.sh" > "$d/scripts/land"; printf "#!/bin/sh\n" > "$d/scripts/test_relabel_attacks.sh"; chmod +x "$d/scripts/test_relabel_attacks.sh"; echo keep > "$d/spec/keep.lean"; echo keep > "$d/docs/keep.md"
   git init -q "$d" && git -C "$d" config core.hooksPath /dev/null && git -C "$d" add -A && git -C "$d" commit -q -m base; }
 mini "$T/r"; cd "$T/r"; B=$(git rev-parse HEAD)
@@ -64,6 +66,13 @@ rc=0; "$chk" --print-hash docs/keep.md "$B" HEAD >/dev/null 2>&1 || rc=$?; [ "$r
 rc=0; "$chk" --print-hash '../x' "$B" HEAD >/dev/null 2>&1 || rc=$?; [ "$rc" = 2 ] && ran_case || fail "--print-hash of a bad path did not exit 2: $rc"
 reset; git checkout -q -B side "$B"; echo m > docs/main.md; git add -A; git commit -q -m main; pa_base; git checkout -q -B work "$B"; pa_ea; pa_commit e; rc=0; "$chk" refs/atk/base HEAD >/dev/null 2>&1 || rc=$?; [ "$rc" = 2 ] && ran_case || fail "a head that is not on top of the base was decided (exit $rc), not refused as undecidable"
 rc=0; "$chk" refs/atk/base no-such-rev >/dev/null 2>&1 || rc=$?; [ "$rc" = 2 ] && ran_case || fail "an unknown revision did not exit 2: $rc"
+# HERMETIC: a live record on the base (as the first real approval will be: one line waiting for its landing) changes nothing: the honest pair still passes, the attacks are still refused for their own reasons, and the live line is neither consumed nor lost
+cd "$root"; mini "$T/live" live; cd "$T/live"; B=$(git rev-parse HEAD); reset
+pa_honest pa_ea; pa_commit honest; pass "the honest pair with a live record of another set on the base"; grep -q 'spec/live.lean' scripts/protected-approvals.txt && ran_case || fail "the honest pair consumed the live record of another set"
+reset; pa_ea; pa_commit e; refuse "an unapproved change with a live record on the base" 'no approval for exactly'
+reset; sed -i '/spec\/live.lean/d' scripts/protected-approvals.txt; pa_free; pa_commit drop; refuse "the live record removed without being consumed" 'removed without being consumed'
+git checkout -q -f --detach "$B"; git clean -fdq; cd "$root"; for a in 16-pa02-forged-hash 16-pa07-reuse 16-pa10a-quiet-removal 16-pa11-stale 16-pa12-noncanonical-key; do
+  scripts/relabel-attacks.sh --tree "$T/live" --only "$a" >"$T/live.out" 2>&1 && grep -q "^REFUSED $a:" "$T/live.out" || { cat "$T/live.out" >&2; fail "with a live record on the base, $a is not refused for its own reason"; }; ran_case; done
 # --- (3) MUTATION: stub a guard in a copy of the check, in a small tree, and run the relabel-attack suite on the attack(s) it stops: the attack must now PASS the check, so the suite FAILS
 cd "$root"
 edit() { python3 - "$1" "$2" "$3" <<'PY' || return 1
