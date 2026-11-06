@@ -330,4 +330,90 @@ theorem no_overtake_after_aging (pr : Params) (maxPriority : Nat) (a b : Item) (
   simp only [prec, Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not, beq_eq_false_iff_ne, ne_eq]
   exact ⟨by omega, Or.inr ⟨by omega, Or.inl (by omega)⟩⟩
 
+
+/-! ## The queue port: an abstract store with swappable implementations (a git repo, a database). Its laws are the conformance suite. -/
+structure Port where
+  S            : Type
+  empty        : S
+  log          : S → List Event                     -- the total order every reader sees
+  appendIf     : S → Nat → Event → Option S         -- COMPARE-AND-SWAP: append iff the log is still `v` long; `none` = stale, read again
+  empty_log    : log empty = []
+  append_log   : ∀ s v e s', appendIf s v e = some s' → log s' = log s ++ [e]
+  cas_fresh    : ∀ s v e s', appendIf s v e = some s' → v = (log s).length
+  cas_stale    : ∀ s v e, v ≠ (log s).length → appendIf s v e = none
+  cas_complete : ∀ s e, ∃ s', appendIf s (log s).length e = some s'   -- absent faults, a fresh append succeeds
+
+def Port.queue (P : Port) (s : P.S) : Queue := run Queue.empty (P.log s)
+
+/-- The claim is a port operation: append `claim` at the version the choice was made on; `none` = someone appended first, read again. -/
+def Port.claimOver (P : Port) (s : P.S) (id : ItemId) (h : HostId) : Option P.S :=
+  P.appendIf s (P.queue s).ver (Event.claim id h)
+
+/-- Of two compare-and-swaps taken at one version, at most one wins. -/
+theorem cas_one_winner (P : Port) (s s₁ : P.S) (v : Nat) (e₁ e₂ : Event) (h₁ : P.appendIf s v e₁ = some s₁) :
+    P.appendIf s₁ v e₂ = none := by
+  apply P.cas_stale
+  have h1 := P.cas_fresh _ _ _ _ h₁
+  have h2 := P.append_log _ _ _ _ h₁
+  rw [h2]; simp; omega
+
+/-- All readers of one log fold to one queue. -/
+theorem readers_agree (P : Port) (s s' : P.S) (h : P.log s = P.log s') : P.queue s = P.queue s' := by simp [Port.queue, h]
+
+/-- The version a claimant reads is the log position: a claim taken on a stale version is refused by the port. -/
+theorem queue_ver_is_log_length (P : Port) (s : P.S) : (P.queue s).ver = (P.log s).length := by
+  simp [Port.queue, ver_run, Queue.empty]
+
+/-! ## Theorems of the step and the claim -/
+/-- Whatever sends a claim, the fold accepts it only when the item is pending, its deps landed, its keys are free, and the (registered) host
+is qualified with room: so at most one claimant per item, qualification and serialisation hold for every event sequence. -/
+theorem claim_accepted (q : Queue) (id : ItemId) (h : HostId) (hc : (step q (.claim id h)).entries ≠ q.entries) :
+    ∃ e H, q.find? id = some e ∧ q.host? h = some H ∧ q.canClaim e H = true := by
+  unfold step stepCore at hc
+  cases hf : q.find? id with
+  | none => simp [hf] at hc
+  | some e =>
+    cases hh : q.host? h with
+    | none => simp [hf, hh] at hc
+    | some H =>
+      by_cases hk : q.canClaim e H = true
+      · exact ⟨e, H, rfl, rfl, hk⟩
+      · simp [hf, hh, hk] at hc
+
+theorem claim_only_from_pending (q : Queue) (id : ItemId) (h : HostId) (e : Entry) (he : q.find? id = some e)
+    (hc : (step q (.claim id h)).entries ≠ q.entries) : e.state = .pending := by
+  obtain ⟨e', H, hf, -, hk⟩ := claim_accepted q id h hc
+  rw [he] at hf; cases hf
+  simp [Queue.canClaim] at hk; exact hk.1.1.1.1
+
+theorem claim_requires_qualified (q : Queue) (id : ItemId) (h : HostId) (e : Entry) (he : q.find? id = some e)
+    (hc : (step q (.claim id h)).entries ≠ q.entries) :
+    ∃ H, q.host? h = some H ∧ qualified H e.item = true ∧ q.fitsNow H e.item = true := by
+  obtain ⟨e', H, hf, hH, hk⟩ := claim_accepted q id h hc
+  rw [he] at hf; cases hf
+  simp [Queue.canClaim] at hk
+  exact ⟨H, hH, hk.1.2, hk.2⟩
+
+theorem claim_needs_keys_free (q : Queue) (id : ItemId) (h : HostId) (e : Entry) (he : q.find? id = some e)
+    (hc : (step q (.claim id h)).entries ≠ q.entries) : q.keysFree e.item = true := by
+  obtain ⟨e', H, hf, -, hk⟩ := claim_accepted q id h hc
+  rw [he] at hf; cases hf
+  simp [Queue.canClaim] at hk; exact hk.1.1.2
+
+/-- The step does not look at the host's load, disk or off switch: those are the claimant's own transient guard. -/
+theorem guard_is_local (pr : Params) (q : Queue) (me : Quals) (lc : Local) (h : ready pr me lc = false) : choose pr q me lc = none := by
+  simp [choose, h]
+
+theorem holder_stable_under_claim (q : Queue) (id : ItemId) (h : HostId) (hh : (q.holder? id).isSome) :
+    (step q (.claim id h)).holder? id = q.holder? id := by
+  have : (stepCore q (.claim id h)).entries = q.entries := by
+    refine Classical.byContradiction fun hc => ?_
+    unfold Queue.holder? at hh
+    cases hf : q.find? id with
+    | none => simp [hf] at hh
+    | some e =>
+      have := claim_only_from_pending q id h e hf hc
+      simp [hf, this, State.holder?] at hh
+  simp [Queue.holder?, Queue.find?, step, this]
+
 end LungSpec.Pool
