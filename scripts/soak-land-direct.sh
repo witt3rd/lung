@@ -20,8 +20,7 @@ if [ "\${LAND_ATTEMPT:-1}" = 1 ] || [ -n "\${SOAK_FULL_RERUN:-}" ]; then sleep \
 echo "ok   stub"
 SH
 printf '#!/bin/sh\nexit 0\n' > "$T/ok"; chmod +x "$T/ok"
-cp "$T/ok" "$T/gh"   # red-check reads CI through gh: this one finds nothing (no run, not red)
-export TIER1_CMD="sh $T/tier1.sh" REGEN_CMD="$T/ok" GEN_CMD="$T/ok" RELABEL_CMD="$T/ok" BUILD_CMD="$T/ok" GH="$T/gh" RED_TIER1_WAIT=0 RED_SLEEP="$T/ok" SOAK_FULL_RERUN="${SOAK_FULL_RERUN:-}"
+export TIER1_CMD="sh $T/tier1.sh" REGEN_CMD="$T/ok" GEN_CMD="$T/ok" RELABEL_CMD="$T/ok" BUILD_CMD="$T/ok" SOAK_FULL_RERUN="${SOAK_FULL_RERUN:-}"
 export LAND_DIRECT_LOG="$T/metrics.jsonl"; [ -z "${SOAK_ATTEMPTS:-}" ] || export LAND_ATTEMPTS=$SOAK_ATTEMPTS
 trl() { printf 'Task-ID: soak-%s\nAgent-Run: soak' "$1"; }
 # world NAME: a bare remote with one clone; the base has the files the lander's own checks read

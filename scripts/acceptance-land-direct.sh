@@ -2,7 +2,7 @@
 # ACCEPTANCE of the lock-free lander on the REAL tree (docs/decisions/0020-lander-without-lock.md; docs/gate-mechanism-acceptance.md): ONE REAL APPROVAL END TO END, then a race for it. Run by hand on chef or x (it runs the real
 # Tier 1 several times), NEVER from Tier 1: scripts/acceptance-land-direct.sh [REV]   (REV default HEAD; needs a built .lake in this checkout, which is copied to the scratch worktrees as the lander does)
 # A scratch world: a bare remote whose main is ONE root commit with REV's tree, one clone, worktrees. The change is a comment line appended to CODEOWNERS (a real protected path that is not gate-defining). Steps, all through the
-# REAL scripts/land-direct with the REAL Tier 1 (delta selection), the real gates and the real scripts/protected-approvals.sh (only GH is a stub: no CI is read):
+# REAL scripts/land-direct with the REAL Tier 1 (delta selection), the real gates and the real scripts/protected-approvals.sh (nothing is stubbed: landing reads no CI):
 #   1. the change with no approval on main: refused (12), nothing lands;  2. the approval record alone (its own commit, the exact diff hash the real script prints): lands;
 #   3. then two landers of the approved change at the same instant (the second carries one extra file) and a lander of a DIFFERENT protected edit with no record: the approved change lands exactly once and consumes its record,
 #      both approved landers exit 0, the other edit is refused (12), nothing of it reaches main.
@@ -15,7 +15,7 @@ root=$(pwd); rev=${1:-HEAD}; land=$root/scripts/land-direct
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-accept.XXXXXX"); [ -n "${ACCEPT_KEEP:-}" ] || trap 'rm -rf "$T"' EXIT
 fails=0; v() { echo "acceptance: $*"; }
 check() { local what=$1; shift; if "$@" >/dev/null 2>&1; then echo "  ok    $what"; else echo "  FAIL  $what"; fails=$((fails + 1)); fi; }
-printf '#!/bin/sh\nexit 0\n' > "$T/gh"; chmod +x "$T/gh"; export GH="$T/gh" RED_TIER1_WAIT=0 RED_SLEEP="$T/gh" LAND_DIRECT_LOG="$T/metrics.jsonl"
+export LAND_DIRECT_LOG="$T/metrics.jsonl"
 git_snapshot_repo "$rev" "$T/remote.git"; git -C "$T/remote.git" config receive.denyNonFastForwards true
 git clone -q "$T/remote.git" "$T/clone" 2>/dev/null; git -C "$T/clone" config core.hooksPath /dev/null
 [ ! -d "$root/.lake" ] || cp -a --reflink=auto "$root/.lake" "$T/clone/.lake"

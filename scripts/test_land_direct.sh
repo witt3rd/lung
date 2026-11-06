@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Tier 1: scripts/land-direct (docs/decisions/0012-land-direct.md) can land and can stop. Against a local bare remote (denyNonFastForwards, and an update hook that records every ref update),
-# a gh shim for scripts/red-check, a stand-in Tier 1 ("fails when BAD exists", with a per-call hook) and a stand-in regenerator:
+# a gh shim that must never be called (landing reads no CI), a stand-in Tier 1 ("fails when BAD exists", with a per-call hook) and a stand-in regenerator:
 #  a commit lands on main as itself (no branch pushed, no PR, linear, trailers kept, one JSON line, one metrics line); several local commits land in order; NO LOCK: two workers racing both run at once, the one whose main moved
 #  under it validates again and lands on top, a held or stale land.lock file stops nobody, the old lock's knobs are ignored with one notice; a conflicting rebase aborts naming the file; a baseline conflict regenerates by itself, a worsening one and an F3 rise stop;
 #  a failing Tier 1 lands nothing; main moving during Tier 1 re-rebases and re-runs; a lost push race is retried on a bounded loop (exit 17 when main keeps moving) and nothing is ever forced; a hold marker stops it (also one set during Tier 1; --hold needs an owner and an expiry);
 #  every step is bounded (a Tier 1 or a gate past its timeout is killed, named, and stops the run);
-#  a red or frozen main blocks everything but a fix(ci): commit; land-time commit checks stop a bad subject, no Task-ID, "Agent-Run: none recorded", >150 production lines without Diff-Budget.
+#  a RED main does not stop landing (no CI is read): a Tier 1 that fails only with failures the bare base has lands as inherited red, a new failure or one with no FAIL line stops it (13); land-time commit checks stop a bad subject, no Task-ID, "Agent-Run: none recorded", >150 production lines without Diff-Budget.
 export LC_ALL=C
 set -euo pipefail
 unset LUNG_SELECT LUNG_SELECT_BASE LAND_LOCK_HELD LAND_LOCK_WAIT_SECONDS LAND_LEASE_STALE_SECONDS   # land-direct runs Tier 1 with LUNG_SELECT=1: a test of what the landers pass on must not inherit the caller's value
@@ -42,24 +42,15 @@ n=$(cat $T/t1n 2>/dev/null || echo 0); n=$((n + 1)); echo $n > $T/t1n
 [ ! -e $T/hook.$n ] || sh $T/hook.$n
 echo "${LUNG_SELECT-unset} ${LUNG_SELECT_BASE-unset}" >> $T/sel.seen
 echo "${LAND_ATTEMPT-unset} ${LAND_PREV_BASE:-none} ${LAND_BASE_REF-unset} ${LUNG_SELECT_BASE-unset} $(git rev-parse HEAD~0 >/dev/null 2>&1 && git merge-base HEAD origin/main)" >> $T/env.seen
+[ ! -s FAILS ] || { cat FAILS; exit 1; }   # the stand-in for failing tests: the lines of the file are the runner's per-test FAIL lines
 echo "ok   scripts/stub.sh (0 s)"; echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)"
 SH
-cat > "$T/gh" <<'SH'
-#!/bin/bash
-# the shim answers scripts/red-check only: main's latest run ($T/latest: id sha title), its jobs ($T/jobs), the failed log, the LUNG_WATCHDOG variable ($T/watchdog)
-case "$1 $2" in
-  "variable get") [ -s $T/watchdog ] && cat $T/watchdog || { echo "gh: HTTP 404: Not Found" >&2; exit 1; };;
-  "run list") cat $T/latest 2>/dev/null || true;;
-  "run view") case "$*" in *--log-failed*) cat $T/faillog 2>/dev/null || true;; *) cat $T/jobs 2>/dev/null || true;; esac;;
-esac
-SH
-chmod +x "$T/gh"; printf '#!/bin/sh\n:\n' > "$T/sleep"; chmod +x "$T/sleep"
+mkdir -p "$T/ghshim"; printf '#!/bin/sh\necho "$*" >> "$T/gh.calls"; exit 1\n' > "$T/ghshim/gh"; chmod +x "$T/ghshim/gh"   # landing reads no CI: any call of gh is recorded and the test fails
 printf '#!/bin/sh\n[ -e "$T/bld.calls" ] || { echo "the suite ran before the scratch tree was built" >&2; exit 7; }\necho "$@" >> "$T/rel.calls"; echo "PASS relabel-attacks: stub"; exit "$(cat "$T/rel.rc" 2>/dev/null || echo 0)"\n' > "$T/rel"; chmod +x "$T/rel"   # the relabel-attack suite, stubbed (scripts/test_relabel_attacks.sh tests the real one)
 export RELABEL_CMD="$T/rel"
 printf '#!/bin/sh\necho built >> "$T/bld.calls"; exit "$(cat "$T/bld.rc" 2>/dev/null || echo 0)"\n' > "$T/bld"; chmod +x "$T/bld"   # the scratch tree's build, stubbed
 export BUILD_CMD="$T/bld"
-export RED_SLEEP="$T/sleep" RED_TIER1_WAIT=0 GH="$T/gh" TIER1_CMD="sh $T/tier1.sh" REGEN_CMD="sh $T/regen.sh" GEN_CMD="sh $T/gens.sh" PROTECTED_PATHS_FILE="$T/protected.txt" LAND_DIRECT_LOG="$T/metrics.jsonl"
-printf "# header\n" > "$T/kf.txt"; export KNOWN_FLAKY="$T/kf.txt"
+export PATH="$T/ghshim:$PATH" TIER1_CMD="sh $T/tier1.sh" REGEN_CMD="sh $T/regen.sh" GEN_CMD="sh $T/gens.sh" PROTECTED_PATHS_FILE="$T/protected.txt" LAND_DIRECT_LOG="$T/metrics.jsonl"
 trl() { printf 'Task-ID: t-%s\nAgent-Run: journal-%s' "$1" "$1"; }
 cm() { git add -A; git commit -qm "${2:-feat(test): $1}" -m "$(trl "$1")"; }
 cmo() { git -C "$T/other" add -A; git -C "$T/other" commit -qm "feat(test): $1" -m "$(trl "$1")"; }
@@ -193,13 +184,24 @@ sed -i "s/^expires=.*/expires=$(( $(date +%s) - 5 ))/" "$hm_"; run
 "$land" --hold "again" --owner dt --for 1h >/dev/null 2>&1; "$land" --release >"$T/out" 2>&1 && rc=0 || rc=$?; "$land" --status >>"$T/out" 2>&1
 [ "$rc" = 0 ] && [ ! -e "$hm_" ] && grep -qx 'hold: none' "$T/out" && ran_case || fail "--release did not lift the hold: $(cat "$T/out")"
 [ "$(wc -l < "$T/metrics.jsonl")" = "$((ml + 2))" ] && [ "$(find "$state" -mindepth 1 -maxdepth 1 -name 'run.*' 2>/dev/null | LC_ALL=C sort | wc -l)" = "$rd0" ] && ran_case || fail "an operator operation wrote a metrics line or left a run directory"
-# 10. main red (Tier 1 of its latest push failed) blocks a feature commit and lets a fix(ci): commit through; frozen (Tier 2 failed, watchdog on) holds
-printf '5\tabc123abc123\tfeat: broke it\n' > "$T/latest"; printf 'tier1\tfailure\ntier2\t\n' > "$T/jobs"
-sync rd; echo rd > rd.txt; cm rd; m0=$(main); run; [ "$rc" = 10 ] && [ "$(jf result)" = blocked-red ] && [ "$(main)" = "$m0" ] && ran_case || fail "a red main did not block (exit $rc): $(cat "$T/out")"
-sync fx; echo fx > fx.txt; cm fx "fix(ci): repair main"; run; [ "$rc" = 0 ] && [ "$(showf fx.txt)" = fx ] && ran_case || fail "a fix(ci): commit did not land on a red main (exit $rc): $(cat "$T/out")"
-printf '5\tabc123abc123\tfeat: ok\n' > "$T/latest"; printf 'tier1\tsuccess\ntier2\tfailure\n' > "$T/jobs"; echo "real regression" > "$T/faillog"; echo on > "$T/watchdog"
-sync fz; echo fz > fz.txt; cm fz; m0=$(main); run; [ "$rc" = 14 ] && [ "$(jf result)" = held ] && [ "$(main)" = "$m0" ] && ran_case || fail "a frozen main did not hold (exit $rc): $(cat "$T/out")"
-rm -f "$T/watchdog" "$T/latest" "$T/jobs" "$common/lung-tier2-freeze"; run; [ "$rc" = 0 ] && [ "$(showf fz.txt)" = fz ] && ran_case || fail "after the freeze lifted the commit did not land: $(cat "$T/out")"
+# 10. A RED MAIN DOES NOT STOP LANDING and no CI is read (a gh shim records any call; there is none). INHERITED RED: main carries a failing test (the stand-in FAILS file); a change that fails only with that failure lands, flagged in the metrics
+# line (one extra Tier 1, of the whole suite, on the bare base); a change that adds a failure, or one whose Tier 1 prints no FAIL line (a gate), stops (13); the timings after the failure's name are not compared
+git -C "$T/other" pull -q origin main; printf 'FAIL scripts/test_old.sh: exit 1 after 3 s (re-run alone: exit 1)\n' > "$T/other/FAILS"; cmo old-red; git -C "$T/other" push -q origin HEAD:main
+sync ir1; echo ir1 > ir1.txt; cm ir1; rm -f "$T/t1n"; : > "$T/sel.seen"; run
+[ "$rc" = 0 ] && [ "$(jf result)" = landed ] && grep -q "inherited red" "$T/out" && [ "$(showf ir1.txt)" = ir1 ] && [ "$(cat "$T/t1n")" = 2 ] && [ "$(tail -1 "$T/sel.seen")" = "0 unset" ] && ran_case || fail "a change failing only with main's own failure did not land as inherited red (exit $rc, tier1 x$(cat "$T/t1n" 2>/dev/null)): $(cat "$T/out")"
+python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().splitlines()[-1]); assert d["inherited_red"] is True and d["result"]=="landed", d' "$T/metrics.jsonl" && ran_case || fail "the metrics line does not flag inherited red: $(tail -1 "$T/metrics.jsonl")"
+[ -z "$(find "$state" -mindepth 2 -maxdepth 2 -name base 2>/dev/null | LC_ALL=C sort)" ] && [ -z "$(git worktree list --porcelain | grep "^worktree $state/")" ] && ran_case || fail "the base worktree of the inherited-red run was left behind"
+sync ir2; printf 'FAIL scripts/test_old.sh: exit 1 after 9 s (re-run alone: exit 1)\nFAIL scripts/test_new.sh: exit 1 after 1 s (re-run alone: exit 1)\n' > FAILS; cm ir2; m0=$(main); run
+[ "$rc" = 13 ] && [ "$(jf result)" = tier1 ] && grep -q "a failure main does not have: FAIL scripts/test_new.sh" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a change that adds a failure was not stopped (exit $rc): $(cat "$T/out")"
+sync ir3; printf 'FAIL scripts/test_old.sh: exit 1 after 27 s (re-run alone: exit 1)\n' > FAILS; cm ir3; run
+[ "$rc" = 0 ] && grep -q "inherited red" "$T/out" && ran_case || fail "the same failure with other timings was not inherited (exit $rc): $(cat "$T/out")"
+sync ir4; touch BAD; cm ir4; m0=$(main); rm -f "$T/t1n"; run
+[ "$rc" = 13 ] && ! grep -q "inherited" "$T/out" && [ ! -e "$T/t1n" ] && [ "$(main)" = "$m0" ] && ran_case || fail "a failure with no FAIL line was inherited (exit $rc): $(cat "$T/out")"
+sync ir5; echo ir5 > ir5.txt; cm ir5; LUNG_SELECT=1 LAND_FAIL_PATTERN='^NOMATCH' run; [ "$rc" = 13 ] && ran_case || fail "a pattern that matches nothing still inherited (exit $rc)"
+git -C "$T/other" pull -q origin main; git -C "$T/other" rm -q FAILS; cmo fix-red; git -C "$T/other" push -q origin HEAD:main   # main is green again
+sync fx; echo fx > fx.txt; cm fx; LAND_FIX_FOR_RED=1 run; [ "$rc" = 0 ] && grep -q 'note: LAND_FIX_FOR_RED ignored' "$T/out" && ran_case || fail "LAND_FIX_FOR_RED was not ignored with a notice (exit $rc): $(cat "$T/out")"
+[ ! -e "$T/gh.calls" ] && ran_case || fail "landing called gh: $(cat "$T/gh.calls")"
+: > "$T/sel.seen"   # the base runs above were whole-suite runs (LUNG_SELECT=0): the default-selection check further down judges the landings after this point
 # 11. land-time commit checks: each stops with its own message, main untouched
 seqf() { seq 1 "$1" | sed "s/^/$2/"; }
 sync k1; echo o > o.txt; cm k1 "update stuff"; m0=$(main); run; [ "$rc" = 1 ] && grep -q "Conventional" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a bad subject did not stop: $(cat "$T/out")"
