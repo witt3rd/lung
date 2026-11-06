@@ -93,12 +93,12 @@ Renaming `Agent.spent` to `left` in `spec/` is the honest fix of the name (about
 |---|---|---|---|---|
 | HTTP deadline per call | 120 s | `httpMs` (`spec/LungSpec/RunLimits.lean`), passed by `Lung.httpRequest` (`impl/Lung/Http.lean`) into `substrate/http.c` | safety | `LUNG_TIMEOUT_MS` |
 | HTTP response size | 8 MiB | `MAX_RESPONSE` (`substrate/http.c`) | safety | none (C) |
-| Python strike timeout | 120 s | `Config.timeoutMs` (`Lung.Py`, `impl/Lung/Python.lean`), set from `pyMs` (`spec/LungSpec/RunLimits.lean`) by `setupFor` (`impl/Lung/Roles.lean`) | safety | `LUNG_PY_TIMEOUT_MS` |
+| Python strike timeout | 120 s | `Config.timeoutMs` (`impl/Lung/Python.lean`, `Lung.Py.Config`), set from `pyMs` (`spec/LungSpec/RunLimits.lean`) by `setupFor` (`impl/Lung/Roles.lean`) | safety | `LUNG_PY_TIMEOUT_MS` |
 | Python helper output | 2000 lines / 50 KB (tail kept, full text spilled to a file) | `MAX_LINES`/`MAX_BYTES` (`impl/Lung/guest.py`) | fit | none |
-| Python output steered back | 10000 chars (head and tail) | `excerptBytes` (`excerptBytesOf`, `spec/LungSpec/Policy.lean`), applied by `excerpt` (`impl/Lung/Store.lean`) | fit (**derived by hand from the 4000-token admission cap; the two must move together**) | none |
+| Python output steered back | 10000 chars (head and tail) | no longer a number of its own: `Limits.excerptBytes` (`spec/LungSpec/RunLimits.lean`) over `excerptBytesOf` (`spec/LungSpec/Policy.lean`), applied by `excerpt` (`impl/Lung/Store.lean`) | fit (**derived by hand from the 4000-token admission cap; the two must move together**) | none |
 | `read_file` / `recall` page | 2000 chars | `pages`/`readBack` (`spec/LungSpec/ToolPorts.lean`), served by `recallPort` (`impl/Lung/Ports.lean`) | fit | none |
-| Async job wait | 600 s | no longer exists: the job table (`spec/LungSpec/Async.lean`) is imported by the spec root only, by nothing in `impl/` | safety | none |
-| Mailbox | 8 messages per actor | the `cap` argument of `perform` (`impl/Lung/Runtime.lean`) over `LungSpec.perform` (`spec/LungSpec/Actor.lean`); the binary's own loop queues `Host` events (`spec/LungSpec/Host.lean`) | proved (`perform_send_all_or_nothing`) | none |
+| Async job wait | 600 s | no longer exists: the job table (`LungSpec.Jobs`, `spec/LungSpec/Async.lean`) is a standing design, named by no `impl/` module and by no scheduling call: nothing waits on a job | safety | none |
+| Mailbox | 8 messages per actor | the `cap` argument of `perform` (`spec/LungSpec/Actor.lean`), chosen by the binary's caller (`impl/Lung/Runtime.lean`); the binary's own loop queues `Host` events (`spec/LungSpec/Host.lean`) | proved (`perform_send_all_or_nothing`) | none |
 | Verifier output shown to the agent | 6000 chars | no longer a number of its own: gate feedback is excerpted like every steered text (`runGate`, `impl/Lung/Interp.lean`; `excerpt`, `impl/Lung/Store.lean`) | fit | none |
 | Copilot bearer renewal | 5 min before expiry | `renew` (`spec/LungSpec/CopilotLogin.lean`), computed in `impl/Lung/Copilot.lean` | policy | none |
 
