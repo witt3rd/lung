@@ -1,3 +1,4 @@
 # One-time approvals of a PROTECTED-set change (scripts/protected-approvals.sh, docs/decisions/0019-protected-approvals.md). NOT scripts/baseline-approvals.txt (that file keeps its own format).
 # A record: FILE-SET | sha256 of the exact net diff over exactly that set | reason | YYYY-MM-DD   (FILE-SET: the touched protected paths, sorted, comma-joined; `scripts/protected-approvals.sh --print-hash @protected`)
 # It is read from main, lands ALONE (one line, its own commit, announced to main first), is good for 7 days, and is DELETED by the landing that uses it. Only main writes a line here, after its "land".
+scripts/land-direct | 45ed2acc1dada5da1ac8d21cd2445031c3f7634cfd4f9c1ecb613e10e80838f6 | lander deletion slice 1 of 7 (decision 0020) | 2026-11-06
