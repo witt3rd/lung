@@ -62,6 +62,7 @@ Measured, `LUNG_SELECT=1 scripts/tier1.sh` against the base, warm `.lake`, same 
 3. Therefore the lever that does not depend on either is step 3: one Tier 1 for a whole batch.
 
 ## Step 3: the batch cycle (`scripts/land-queue`)
+**Deleted by `0020-lander-without-lock.md`** (the queue spooled behind the lock; with no lock there is nothing to spool behind): `scripts/land-queue`, `scripts/test_land_queue.sh`, `--group`, `LAND_LOCK_HELD`. The text is kept as the measurement record.
 Built as a slice of decision 0012's design. Workers `land-queue enqueue` (admission per entry: `land-direct --check`; the entry is a spool directory `<git common dir>/land-queue/<id>/`, ids sort in arrival order); one cycle, run by whoever holds `land.lock` (no daemon), cherry-picks up to 50 entries
 in arrival order onto `origin/main` (a conflicting entry is ejected, `conflict`, the file named), then calls the **real** `land-direct --group` once on the chain (same F3, gate-diff, relabel-attack suite, Tier 1 with selection, plain fast-forward push). On a gate-diff or Tier 1 failure it bisects for the
 smallest failing prefix with `land-direct --group --dry-run` (ceil(log2 n) runs), ejects that prefix's last entry (`tier1`/`gate-diff`, its log kept in the entry's directory) and tries the rest as the landing. A pair that fails only together ejects the later one. No verdict from the lander (main kept moving, push refused) leaves entries pending for the next cycle.

@@ -1,6 +1,7 @@
 # 0012 Land direct to main: no pull requests, one coordinator (`scripts/land-direct`)
 
 Status: accepted (the owner's decision, via main). Slice 1 (single-commit mode) is built here; the batch cycle below is designed here and lands as the next slices.
+**Superseded in part by `0020-lander-without-lock.md`:** the lock, the lease, exit 15 `busy`, `scripts/land-queue` (the batch cycle below) and `--group` are deleted; landers run at once in their own run directories. The text below is the history of the lock design.
 Sources: `~/donald-azkg/agentic-delta-proofs.md` (Topology B: ephemeral worktree rebase, mutex, fast-forward push), `docs/decisions/0011-delta-selection.md`, `scripts/land`.
 
 ## Decision
