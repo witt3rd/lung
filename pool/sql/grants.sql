@@ -1,0 +1,21 @@
+-- pool/sql/grants.sql: who may call what. Run after lung.sql, by the admin. The functions are SECURITY DEFINER; nothing else is granted:
+-- a host role cannot read lung's tables, cannot touch pgmq's, cannot call the admin functions. Group names are overridable (psql -v host_grp=... -v door_grp=... -v admin_grp=... -v view_grp=...).
+\if :{?host_grp}  \else \set host_grp  lung_host  \endif
+\if :{?door_grp}  \else \set door_grp  lung_door  \endif
+\if :{?admin_grp} \else \set admin_grp lung_admin \endif
+\if :{?view_grp}  \else \set view_grp  lung_view  \endif
+select format('create role %I nologin', g) from (values (:'host_grp'), (:'door_grp'), (:'admin_grp'), (:'view_grp')) v(g) where not exists (select 1 from pg_roles where rolname = g) \gexec
+revoke all on schema lung from public;
+revoke all on all tables in schema lung from public;
+revoke all on all functions in schema lung from public;
+grant usage on schema lung to :"host_grp", :"door_grp", :"admin_grp", :"view_grp";
+-- the six: a host's whole interface
+grant execute on function lung.send(text, text, jsonb, int), lung.claim(text, text, int), lung.renew(text, bigint, int, int),
+                          lung.finish(text, bigint, int, jsonb), lung.snapshot(text), lung.outcomes(text) to :"host_grp";
+-- producers (the enqueuer, timers, the door): send only
+grant execute on function lung.send(text, text, jsonb, int) to :"door_grp";
+-- the captain and the chief: everything, including withdrawing, forcing a lease back and opening or closing an inbox
+grant execute on all functions in schema lung to :"admin_grp";
+revoke execute on function lung.host(), lung.qcheck(text) from :"host_grp", :"door_grp";
+-- dashboards: read-only tables, no function
+grant select on all tables in schema lung to :"view_grp";

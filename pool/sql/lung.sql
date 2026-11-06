@@ -1,0 +1,127 @@
+-- pool/sql/lung.sql: the lung layer over pgmq (design: data/lung-pool-pgmq-design/report.md section 3, Appendix A).
+-- What pgmq lacks and this adds: idempotent send, claim-by-id, fenced renew, fenced finish, who-holds, outcome. The lease is pgmq's own
+-- visibility timeout: nothing in here runs on a timer and nothing deletes. Policy (priority, aging, dependencies, keys, labels) is NOT here: it is `choose`, client side.
+-- Requires: `create extension pgmq`. Idempotent to re-run (create or replace; tables if not exists). Grants: pool/sql/grants.sql.
+create schema if not exists lung;
+create table if not exists lung.sent    (q text, id text, sender text not null default session_user, at timestamptz not null default now(), primary key (q, id));        -- the id outlives the message
+create table if not exists lung.hold    (q text, msg_id bigint, gen int, host text not null, at timestamptz not null default now(), primary key (q, msg_id, gen));       -- who held which delivery
+create table if not exists lung.outcome (q text, msg_id bigint, gen int not null, host text not null, body jsonb not null, at timestamptz not null default now(), primary key (q, msg_id));
+
+-- the calling host: the LOGIN role (session_user, never a field the caller wrote), without its `h_` prefix
+create or replace function lung.host() returns text language sql stable as $$ select regexp_replace(session_user::text, '^h_', '') $$;
+create or replace function lung.qcheck(p_q text) returns void language plpgsql stable set search_path = pgmq, pg_temp as $$
+begin
+  if not exists (select 1 from pgmq.meta where queue_name = p_q) then raise exception 'lung: no such queue %', p_q using errcode = 'P0002'; end if;
+end $$;
+
+-- 1. send: once per id, ever (pending, leased or finished). Returns the msg_id, or null when the id was sent before.
+create or replace function lung.send(p_q text, p_id text, p_body jsonb default '{}', p_delay int default 0) returns bigint
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare m bigint;
+begin
+  perform lung.qcheck(p_q);
+  if coalesce(p_id, '') = '' then raise exception 'lung: empty id'; end if;
+  if jsonb_typeof(p_body) is distinct from 'object' then raise exception 'lung: the body is a JSON object'; end if;
+  insert into lung.sent (q, id) values (p_q, p_id) on conflict do nothing;
+  if not found then return null; end if;
+  select pgmq.send(p_q, p_body || jsonb_build_object('id', p_id), jsonb_build_object('from', lung.host()), greatest(coalesce(p_delay, 0), 0)) into m;
+  return m;
+end $$;
+
+-- 2. claim: lease ONE message for p_lease seconds. p_id null: the head (an inbox, send order); else THAT item (the claimant's `choose` picked it).
+-- Returns nothing when it is leased, delayed, absent or EXHAUSTED (delivered retries+1 times: a steward decides, nobody claims it). gen = the delivery number = the fencing token.
+create or replace function lung.claim(p_q text, p_id text, p_lease int) returns table(msg_id bigint, gen int, body jsonb)
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare m pgmq.message_record; ex boolean; flt jsonb := case when p_id is null then '{}'::jsonb else jsonb_build_object('id', p_id) end;
+begin
+  perform lung.qcheck(p_q);
+  if p_lease is null or p_lease < 1 then raise exception 'lung: lease is at least 1 second'; end if;
+  if p_id is not null then   -- by id (the pool): an item already delivered retries+1 times is exhausted; the head claim (an inbox) has no retries
+    execute format('select exists (select 1 from pgmq.%I where message @> $1 and message ? ''retries'' and read_ct > (message->>''retries'')::int)', 'q_' || p_q) into ex using flt;
+    if ex then return; end if;
+  end if;
+  select * into m from pgmq.read(p_q, p_lease, 1, flt);
+  if m.msg_id is null then return; end if;
+  insert into lung.hold (q, msg_id, gen, host) values (p_q, m.msg_id, m.read_ct, lung.host());
+  return query select m.msg_id, m.read_ct, m.message;
+end $$;
+
+-- 3. renew: push the lease out. Fenced twice: by the delivery number and by the holder; allowed after expiry while nobody has taken the item (the number is unchanged).
+create or replace function lung.renew(p_q text, p_msg bigint, p_gen int, p_lease int) returns boolean
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare n int;
+begin
+  perform lung.qcheck(p_q);
+  if p_lease is null or p_lease < 1 then raise exception 'lung: lease is at least 1 second'; end if;
+  if not exists (select 1 from lung.hold h where h.q = p_q and h.msg_id = p_msg and h.gen = p_gen and h.host = lung.host()) then return false; end if;
+  execute format('update pgmq.%I set vt = clock_timestamp() + make_interval(secs => $1) where msg_id = $2 and read_ct = $3', 'q_' || p_q) using p_lease, p_msg, p_gen;
+  get diagnostics n = row_count; return n = 1;
+end $$;
+
+-- 4. finish: record the outcome and archive the message. Fenced like renew (a stale holder, or another host, is refused); a retry after a lost reply returns true again.
+create or replace function lung.finish(p_q text, p_msg bigint, p_gen int, p_outcome jsonb) returns boolean
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare n int;
+begin
+  perform lung.qcheck(p_q);
+  if jsonb_typeof(p_outcome) is distinct from 'object' then raise exception 'lung: the outcome is a JSON object'; end if;
+  if exists (select 1 from lung.outcome o where o.q = p_q and o.msg_id = p_msg and o.gen = p_gen and o.host = lung.host()) then return true; end if;
+  if not exists (select 1 from lung.hold h where h.q = p_q and h.msg_id = p_msg and h.gen = p_gen and h.host = lung.host()) then return false; end if;
+  execute format('select 1 from pgmq.%I where msg_id = $1 and read_ct = $2 for update', 'q_' || p_q) using p_msg, p_gen;
+  get diagnostics n = row_count; if n <> 1 then return false; end if;
+  insert into lung.outcome (q, msg_id, gen, host, body) values (p_q, p_msg, p_gen, lung.host(), p_outcome);
+  perform pgmq.archive(p_q, p_msg); return true;
+end $$;
+
+-- 5. snapshot: every live message of the queue, who held its last delivery, whether it can be claimed now: what `choose` reads. Times are the DATABASE's clock (epoch seconds).
+-- exhausted = claimable but delivered more than its `retries` times: derived, nothing is written, nothing moves.
+create or replace function lung.snapshot(p_q text) returns table(msg_id bigint, gen int, visible boolean, exhausted boolean, host text, enq_at double precision, vt_at double precision, db_now double precision, body jsonb)
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+begin
+  perform lung.qcheck(p_q);
+  return query execute format('select q.msg_id, q.read_ct, q.vt <= clock_timestamp(), q.vt <= clock_timestamp() and q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int,
+      h.host, extract(epoch from q.enqueued_at)::float8, extract(epoch from q.vt)::float8, extract(epoch from clock_timestamp())::float8, q.message
+    from pgmq.%I q left join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct order by q.msg_id', 'q_' || p_q, p_q);
+end $$;
+
+-- 6. outcomes: how every finished message of the queue ended (the facts `choose` reads for dependencies), in finish order of msg_id.
+create or replace function lung.outcomes(p_q text) returns table(msg_id bigint, gen int, host text, at double precision, body jsonb)
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+begin
+  perform lung.qcheck(p_q);
+  return query select o.msg_id, o.gen, o.host, extract(epoch from o.at)::float8, o.body from lung.outcome o where o.q = p_q order by o.msg_id;
+end $$;
+
+-- ADMIN (lung_admin only: the captain, the chief): withdraw an item, force a lease back, open and close an inbox. A forced release is the one administrative verb of the lease.
+create or replace function lung.cancel(p_q text, p_id text) returns boolean
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare m bigint; g int;
+begin
+  perform lung.qcheck(p_q);
+  execute format('select msg_id, read_ct from pgmq.%I where message @> jsonb_build_object(''id'', $1::text) for update', 'q_' || p_q) into m, g using p_id;
+  if m is null then return false; end if;
+  insert into lung.outcome (q, msg_id, gen, host, body) values (p_q, m, g, lung.host(), '{"outcome":"cancelled"}');
+  perform pgmq.archive(p_q, m); return true;
+end $$;
+create or replace function lung.release(p_q text, p_msg bigint) returns boolean
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+begin
+  perform lung.qcheck(p_q);
+  return exists (select 1 from pgmq.set_vt(p_q, p_msg, 0));
+end $$;
+create or replace function lung.open_queue(p_q text) returns void
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+begin
+  if p_q !~ '^(pool|steer|inbox_[a-z0-9_]{1,40})$' then raise exception 'lung: queue names are pool, steer, inbox_<instance>'; end if;
+  if not exists (select 1 from pgmq.meta where queue_name = p_q) then perform pgmq.create(p_q); end if;
+end $$;
+create or replace function lung.close_queue(p_q text) returns boolean
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare n bigint;
+begin
+  if p_q !~ '^inbox_[a-z0-9_]{1,40}$' then raise exception 'lung: only an inbox is closed'; end if;
+  perform lung.qcheck(p_q);
+  execute format('select count(*) from pgmq.%I', 'q_' || p_q) into n;
+  if n > 0 then return false; end if;   -- an inbox with a message in it is not closed: the instance finishes reading first
+  return pgmq.drop_queue(p_q);
+end $$;

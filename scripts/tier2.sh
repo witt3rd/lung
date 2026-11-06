@@ -17,7 +17,7 @@
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
-STEPS="tier1 footprint-slow leanchecker-spec leanchecker-impl axioms nanoda e2e"
+STEPS="tier1 footprint-slow leanchecker-spec leanchecker-impl axioms nanoda e2e pool-conformance"
 only=
 case "${1:-}" in
   --only) only=${2:?usage: tier2.sh [--only <step>]}; case " $STEPS " in *" $only "*) ;; *) echo "tier2: unknown step $only (steps: $STEPS)" >&2; exit 2;; esac;;
@@ -82,6 +82,16 @@ fi
 if want e2e; then
   echo "tier2: acceptance run, mock leg (scripts/test_e2e_bootstrap.sh: chief -> steward -> crew -> validate_gate -> PR, and the three FAIL twins)"
   scripts/test_e2e_bootstrap.sh
+fi
+# 7. The work-pool queue's port laws against a REAL Postgres+pgmq (pool/conformance.sh): it needs docker and a 700 MB image, so it runs only where the host says so (chef: LUNG_POOL_CONFORMANCE=on),
+#    or by name (`scripts/tier2.sh --only pool-conformance`). Where it is off, this line says so: it is not a pass.
+if want pool-conformance; then
+  if [ "$only" = pool-conformance ] || [ "${LUNG_POOL_CONFORMANCE:-}" = on ]; then
+    echo "tier2: pool conformance (pool/conformance.sh: the port laws against a real Postgres + pgmq, its own throwaway database)"
+    pool/conformance.sh
+  else
+    echo "tier2: pool-conformance NOT RUN on this host (set LUNG_POOL_CONFORMANCE=on where docker and the pgmq image are available: chef)"
+  fi
 fi
 [ -z "$disk_prev" ] || disk_mark "$disk_prev"
 disk_summary

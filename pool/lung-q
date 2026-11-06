@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# pool/lung-q: the fleet work queue and inbox PORT, pgmq implementation (a psql boundary: process spawn, like `git` and `gh`; it decides nothing).
+# Every verb is one call of the lung layer (pool/sql/lung.sql); the policy (`choose`, aging, dependencies, keys) is the claimant's, never here.
+#   lung-q send     QUEUE ID [BODY_JSON] [DELAY_S]   exit 0 prints the msg id | 10 this id was sent before (pending, leased or finished: an id is sent once, ever)
+#   lung-q claim    QUEUE ID|- LEASE_S               exit 0 prints {"msg_id","gen","body"} | 10 nothing (leased, delayed, absent, exhausted); `-` = the head (an inbox)
+#   lung-q renew    QUEUE MSG GEN LEASE_S            exit 0 renewed | 10 refused (stale delivery number, or not the holder)
+#   lung-q finish   QUEUE MSG GEN OUTCOME_JSON       exit 0 recorded (a retry after a lost reply is 0 again) | 10 refused
+#   lung-q snapshot QUEUE                            one JSON line per live message: msg_id gen visible exhausted host enq_at vt_at db_now body
+#   lung-q outcomes QUEUE                            one JSON line per finished message: msg_id gen host at body
+#   admin (lung_admin only):  cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | ping
+# Exit 3: the database is unreachable (one line on stderr, nothing started: fail-stop, loud, never a local spool). Exit 2: usage or an error the database refused.
+# Connection (the host is a CONFIG VALUE, so the database can move): LUNG_POOL_HOST (or PGHOST) LUNG_POOL_PORT (5432) LUNG_POOL_DB (lungpool) LUNG_POOL_USER (h_<this host>),
+# the password from PGPASSFILE (default ~/.lung/pool.pgpass) or PGPASSWORD (Doppler); it is never printed and never on a command line. `$LUNG_HOME/pool.env`, if present, is sourced first.
+# LUNG_POOL_PSQL names another client command (a test's `docker exec -i NAME psql ...`); it must read SQL on stdin.
+export LC_ALL=C
+set -uo pipefail
+HOME_=${LUNG_HOME:-$HOME/.lung}
+[ ! -r "$HOME_/pool.env" ] || . "$HOME_/pool.env"
+export PGHOST=${LUNG_POOL_HOST:-${PGHOST:-}} PGPORT=${LUNG_POOL_PORT:-${PGPORT:-5432}} PGDATABASE=${LUNG_POOL_DB:-${PGDATABASE:-lungpool}}
+export PGUSER=${LUNG_POOL_USER:-${PGUSER:-h_$(hostname -s)}} PGCONNECT_TIMEOUT=${PGCONNECT_TIMEOUT:-5}
+[ -n "${PGPASSWORD:-}" ] || export PGPASSFILE=${PGPASSFILE:-$HOME_/pool.pgpass}
+die() { echo "lung-q: $*" >&2; exit 2; }
+[ -n "$PGHOST" ] || [ -n "${LUNG_POOL_PSQL:-}" ] || die "no database host: set LUNG_POOL_HOST (the one config value that says where the pool lives)"
+read -r -a PSQL <<<"${LUNG_POOL_PSQL:-psql}"
+# run QUERY VAR=VALUE...: the query on stdin, the values as psql variables (quoted by psql as :'name', never spliced into the text)
+run() {
+  local q=$1 args=() out rc; shift
+  for kv in "$@"; do args+=(-v "$kv"); done
+  out=$(printf '%s\n' "$q" | "${PSQL[@]}" -X -qtA -v ON_ERROR_STOP=1 "${args[@]}" 2>&1); rc=$?
+  if [ $rc = 0 ]; then [ -z "$out" ] || printf '%s\n' "$out"; return 0; fi
+  case $out in
+    *"could not connect"*|*"connection to server"*|*"Connection refused"*|*"timeout expired"*|*"could not translate host"*|*"server closed the connection"*|*"the database system is"*)
+      echo "lung-q: queue unreachable ($PGHOST:$PGPORT): $(head -1 <<<"$out" | sed 's/password=[^ ]*/password=***/')" >&2; exit 3;;
+  esac
+  echo "lung-q: $(grep -m1 -E 'ERROR|FATAL' <<<"$out" | sed 's/^[^:]*: *//' || true)" >&2; exit 2
+}
+# yn QUERY VAR=VALUE...: a query returning one boolean: true -> 0, false -> 10
+yn() { local r; r=$(run "$@") || exit $?; case $r in t) exit 0;; f|"") exit 10;; *) die "unexpected answer: $r";; esac; }
+op=${1:-}; shift || true
+case $op in
+  send)     [ $# -ge 2 ] || die "usage: send QUEUE ID [BODY_JSON] [DELAY_S]"
+            r=$(run "select lung.send(:'q', :'id', :'body'::jsonb, :'delay'::int)" "q=$1" "id=$2" "body=${3:-{\}}" "delay=${4:-0}") || exit $?
+            [ -n "$r" ] || exit 10; echo "$r" ;;
+  claim)    [ $# -eq 3 ] || die "usage: claim QUEUE ID|- LEASE_S"
+            id=$2; [ "$id" != - ] || id=
+            r=$(run "select json_build_object('msg_id', msg_id, 'gen', gen, 'body', body) from lung.claim(:'q', nullif(:'id', ''), :'lease'::int)" "q=$1" "id=$id" "lease=$3") || exit $?
+            [ -n "$r" ] || exit 10; echo "$r" ;;
+  renew)    [ $# -eq 4 ] || die "usage: renew QUEUE MSG GEN LEASE_S"
+            yn "select lung.renew(:'q', :'m'::bigint, :'g'::int, :'l'::int)" "q=$1" "m=$2" "g=$3" "l=$4" ;;
+  finish)   [ $# -eq 4 ] || die "usage: finish QUEUE MSG GEN OUTCOME_JSON"
+            yn "select lung.finish(:'q', :'m'::bigint, :'g'::int, :'o'::jsonb)" "q=$1" "m=$2" "g=$3" "o=$4" ;;
+  snapshot) [ $# -eq 1 ] || die "usage: snapshot QUEUE"
+            run "select json_build_object('msg_id', msg_id, 'gen', gen, 'visible', visible, 'exhausted', exhausted, 'host', host, 'enq_at', enq_at, 'vt_at', vt_at, 'db_now', db_now, 'body', body) from lung.snapshot(:'q')" "q=$1" ;;
+  outcomes) [ $# -eq 1 ] || die "usage: outcomes QUEUE"
+            run "select json_build_object('msg_id', msg_id, 'gen', gen, 'host', host, 'at', at, 'body', body) from lung.outcomes(:'q')" "q=$1" ;;
+  cancel)   [ $# -eq 2 ] || die "usage: cancel QUEUE ID"; yn "select lung.cancel(:'q', :'id')" "q=$1" "id=$2" ;;
+  release)  [ $# -eq 2 ] || die "usage: release QUEUE MSG"; yn "select lung.release(:'q', :'m'::bigint)" "q=$1" "m=$2" ;;
+  open)     [ $# -eq 1 ] || die "usage: open QUEUE"; run "select lung.open_queue(:'q')" "q=$1" >/dev/null ;;
+  close)    [ $# -eq 1 ] || die "usage: close QUEUE"; yn "select lung.close_queue(:'q')" "q=$1" ;;
+  ping)     run "select 'ok ' || session_user" ;;
+  *)        sed -n '2,15p' "$0" >&2; exit 2 ;;
+esac
