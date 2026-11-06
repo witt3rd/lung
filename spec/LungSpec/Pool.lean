@@ -131,4 +131,120 @@ def Queue.fitsNow (q : Queue) (h : Quals) (it : Item) : Bool := !h.draining && q
 def Queue.canClaim (q : Queue) (e : Entry) (h : Quals) : Bool :=
   e.state == .pending && q.depsMet e.item && q.keysFree e.item && qualified h e.item && q.fitsNow h e.item
 
+inductive Event
+  | enqueue (i : Item)
+  | register (h : Quals)
+  | claim (id : ItemId) (h : HostId)
+  | start (id : ItemId) (h : HostId)
+  | report (id : ItemId) (h : HostId) (o : Outcome)
+  | gate (id : ItemId) (h : HostId) (g : Gate) (ok : Bool)
+  | reclaim (id : ItemId)
+  | cancel (id : ItemId)
+  | drain (h : HostId)
+  | sweep
+  deriving Repr
+
+def Queue.set (q : Queue) (id : ItemId) (f : Entry → Entry) : Queue :=
+  { q with entries := q.entries.map fun e => if e.item.id == id then f e else e }
+
+/-- A lost run: back to pending while retries remain (remembering where), else blocked. -/
+def Entry.lose (e : Entry) (h : HostId) : Entry :=
+  if e.left > 0 then { e with state := .pending, left := e.left - 1, lostOn := h :: e.lostOn } else { e with state := .blocked .lost }
+
+/-- Sweep: a pending item whose dependency can never land, or that NO REGISTERED HOST COULD EVER QUALIFY FOR, is blocked with a typed reason.
+Load, disk and the off switch are not inputs: a transient guard never blocks an item. -/
+def Queue.sweepEntry (q : Queue) (e : Entry) : Entry :=
+  if e.state != .pending then e
+  else if e.item.deps.any (fun d => match q.find? d with
+            | some d' => d'.state.terminal && !(match d'.state with | .landed _ => true | _ => false)
+            | none => true) then { e with state := .blocked .depFailed }
+  else if !(q.registry.any fun H => qualified H e.item) then { e with state := .blocked .unplaceable }
+  else e
+
+def Queue.sweep (q : Queue) : Queue := { q with entries := q.entries.map q.sweepEntry }
+
+def stepCore (q : Queue) : Event → Queue
+  | .enqueue i =>
+      if q.entries.any (·.item.id == i.id) then q else { q with entries := q.entries ++ [⟨i, .pending, i.retries, []⟩] }
+  | .register H =>
+      match q.host? H.id with
+      | none   => { q with registry := q.registry ++ [H] }
+      | some _ => if q.used H.id ≤ H.capacity then { q with registry := q.registry.map fun H' => if H'.id == H.id then H else H' } else q
+  | .claim id h =>
+      match q.find? id, q.host? h with
+      | some e, some H => if q.canClaim e H then q.set id fun e => { e with state := .claimed ⟨h⟩ } else q
+      | _, _ => q
+  | .start id h =>
+      match q.find? id with
+      | some ⟨_, .claimed w, _, _⟩ => if w.host == h then q.set id fun e => { e with state := .running w } else q
+      | _ => q
+  | .report id h o =>
+      match q.find? id with
+      | some ⟨_, .running w, _, _⟩ =>
+          if w.host != h then q else
+          match o with
+          | .done _ | .doneWithAssumptions _ => q.set id fun e => { e with state := .gated w ⟨[]⟩ }
+          | .blocked k          => q.set id fun e => { e with state := .blocked k }
+          | .needsClarification => q.set id fun e => { e with state := .needsClarification }
+          | .lost               => q.set id fun e => e.lose h
+      | some ⟨_, .claimed w, _, _⟩ =>   -- the worktree could not be made: only a loss can be reported from here
+          if w.host == h && o == .lost then q.set id fun e => e.lose h else q
+      | _ => q
+  | .gate id h g ok =>
+      match q.find? id with
+      | some ⟨it, .gated w ev, _, _⟩ =>
+          if w.host != h || nextGate it.cls ev != some g then q
+          else if !ok then q.set id fun e => { e with state := .blocked (.gateFailed g) }
+          else
+            let ev' : Evidence := ⟨ev.passed ++ [g]⟩
+            if (nextGate it.cls ev').isNone then q.set id fun e => { e with state := .landed ev' }
+            else q.set id fun e => { e with state := .gated w ev' }
+      | _ => q
+  | .reclaim id =>
+      match q.find? id with
+      | some e => match e.state.holder? with
+          | some w => q.set id fun e => e.lose w.host
+          | none => q
+      | none => q
+  | .cancel id =>
+      match q.find? id with
+      | some e => if e.state.terminal then q else q.set id fun e => { e with state := .cancelled }
+      | none => q
+  | .drain h => { q with registry := q.registry.map fun H => if H.id == h then { H with draining := true } else H }
+  | .sweep => q.sweep
+
+/-- Every appended event takes one position in the log, legal or not. -/
+def step (q : Queue) (e : Event) : Queue := { stepCore q e with ver := q.ver + 1 }
+
+def run (q : Queue) (es : List Event) : Queue := es.foldl step q
+
+theorem ver_run (q : Queue) (es : List Event) : (run q es).ver = q.ver + es.length := by
+  induction es generalizing q with
+  | nil => simp [run]
+  | cons e es ih =>
+    have := ih (step q e)
+    simp [run, step] at this ⊢
+    omega
+
+/-! ## Scenarios as examples (the acceptance tests of the design, closed by evaluation) -/
+def hq (i : Nat) (labels : List Label := []) : Quals := ⟨i, 4, labels, false⟩
+def item (i : Nat) (prio : Nat := 1) (keys : List Key := []) (deps : List ItemId := []) (needs : List Label := []) : Item :=
+  ⟨i, 0, .impl, prio, 0, keys, deps, 1, needs, 1⟩
+def mk (hosts : List Quals) (items : List Item) : Queue := run Queue.empty (hosts.map Event.register ++ items.map Event.enqueue)
+def holders (q : Queue) (ids : List ItemId) : List (Option HostId) := ids.map q.holder?
+
+
+/-- "a claim race": two hosts claim one item; the first in the log wins, the second changes nothing. -/
+example : (run (mk [hq 1, hq 2] [item 1]) [Event.claim 1 1, Event.claim 1 2]).holder? 1 = some 1 := by decide
+/-- "unqualified claim": a claim by a host without the label changes nothing, whoever sends it. -/
+example : (run (mk [hq 1, hq 2 ["lean"]] [item 1 1 [] [] ["lean"]]) [Event.claim 1 1]).holder? 1 = none := by decide
+/-- "capacity": a fifth unit of weight on a host of capacity 4 is refused by the step even if the claimant is wrong. -/
+example : (run (mk [hq 1] ((List.range 5).map (item ∘ (· + 1)))) ((List.range 5).map fun i => Event.claim (i + 1) 1)).used 1 = 4 := by decide
+/-- "unplaceable": an item needing a label no registered host has is blocked at the next sweep, with no model call. -/
+example : ((run (mk [hq 1] [item 1 1 [] [] ["gpu"]]) [Event.sweep]).stateOf 1) = some (.blocked .unplaceable) := by decide
+/-- "landed only through the gates": an `impl` item the holder reports done lands after its five gates in order; a gate out of order changes nothing. -/
+example : let q := run (mk [hq 1] [item 1]) [Event.claim 1 1, Event.start 1 1, Event.report 1 1 (.done 3)]
+          ((run q [Event.gate 1 1 .lander true]).stateOf 1, (run q ((required .impl).map fun g => Event.gate 1 1 g true)).stateOf 1)
+            = (some (.gated ⟨1⟩ ⟨[]⟩), some (.landed ⟨required .impl⟩)) := by decide
+
 end LungSpec.Pool
