@@ -525,4 +525,123 @@ theorem patience_bounds_deferral (pr : Params) (q : Queue) (me : Quals) (lc : Lo
   have : ¬ lc.now < e.item.enqueuedAt + pr.patience := Nat.not_lt.2 old
   simp [hc, Queue.deferred, this]
 
+
+/-! ## Invariants: for every event sequence, even one the port's compare-and-swap would have refused -/
+def CapacityOk (q : Queue) : Prop := ∀ H ∈ q.registry, q.used H.id ≤ H.capacity
+def KeysExclusive (q : Queue) : Prop :=
+  ∀ e₁ ∈ q.entries, ∀ e₂ ∈ q.entries, e₁.state.holder?.isSome → e₂.state.holder?.isSome → e₁.item.id ≠ e₂.item.id →
+    ∀ k ∈ e₁.item.keys, k ∉ e₂.item.keys
+
+inductive Reachable : Queue → Prop
+  | init : Reachable Queue.empty
+  | next {q} (e : Event) : Reachable q → Reachable (step q e)
+
+/-- An entry whose state is `landed` carries exactly the required gates; one in `gated` carries a proper prefix of them. -/
+def Entry.gatesOk (e : Entry) : Prop :=
+  match e.state with
+  | .landed ev => ev.passed = required e.item.cls
+  | .gated _ ev => ∃ k, k < (required e.item.cls).length ∧ ev.passed = (required e.item.cls).take k
+  | _ => True
+
+structure Inv (q : Queue) : Prop where
+  wf    : WellFormed q
+  held  : ∀ e ∈ q.entries, ∀ w, e.state.holder? = some w → ∃ H ∈ q.registry, H.id = w.host   -- only registered hosts hold
+  cap   : CapacityOk q
+  keys  : KeysExclusive q
+  gates : ∀ e ∈ q.entries, e.gatesOk
+
+theorem sum_le {α : Type} (l : List α) (f f' : α → Nat) (h : ∀ x ∈ l, f x ≤ f' x) : (l.map f).sum ≤ (l.map f').sum := by
+  induction l with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.map_cons, List.sum_cons]
+    have := ih (fun y hy => h y (List.mem_cons_of_mem _ hy)); have := h x List.mem_cons_self; omega
+
+/-- A step that rewrites entries without ever giving one a holder it did not have (and keeps the item) keeps every invariant. -/
+def Evolves (e e' : Entry) : Prop := e'.item = e.item ∧ (e'.state.holder? = none ∨ e'.state.holder? = e.state.holder?)
+
+theorem inv_map (q : Queue) (g : Entry → Entry) (hq : Inv q) (hg : ∀ e ∈ q.entries, Evolves e (g e))
+    (hok : ∀ e ∈ q.entries, e.gatesOk → (g e).gatesOk) : Inv { q with entries := q.entries.map g } := by
+  have used_le : ∀ h, ({ q with entries := q.entries.map g } : Queue).used h ≤ q.used h := by
+    intro h
+    simp only [Queue.used, List.map_map]
+    apply sum_le
+    intro e he
+    obtain ⟨hi, hh⟩ := hg e he
+    simp only [Function.comp, hi]
+    rcases hh with hh | hh <;> simp [hh]
+  refine ⟨⟨?_, hq.wf.2⟩, ?_, fun H hH => Nat.le_trans (used_le _) (hq.cap H hH), ?_, ?_⟩
+  · have := hq.wf.1; simp only [List.map_map]
+    have e : (List.map ((fun x => x.item.id) ∘ g) q.entries) = q.entries.map (·.item.id) :=
+      List.map_congr_left fun a ha => by simp [Function.comp, (hg a ha).1]
+    simpa [e] using this
+  · intro e' he' w hw
+    obtain ⟨e, he, rfl⟩ := List.mem_map.1 he'
+    obtain ⟨-, hh⟩ := hg e he
+    rcases hh with hh | hh
+    · simp [hh] at hw
+    · exact hq.held e he w (hh ▸ hw)
+  · intro e₁' h₁' e₂' h₂' s₁ s₂ hne k hk
+    obtain ⟨e₁, he₁, rfl⟩ := List.mem_map.1 h₁'
+    obtain ⟨e₂, he₂, rfl⟩ := List.mem_map.1 h₂'
+    obtain ⟨i₁, hh₁⟩ := hg e₁ he₁
+    obtain ⟨i₂, hh₂⟩ := hg e₂ he₂
+    have s₁' : e₁.state.holder?.isSome := by rcases hh₁ with h | h <;> simp_all
+    have s₂' : e₂.state.holder?.isSome := by rcases hh₂ with h | h <;> simp_all
+    rw [i₁, i₂] at hne; rw [i₁] at hk; rw [i₂]
+    exact hq.keys e₁ he₁ e₂ he₂ s₁' s₂' hne k hk
+  · intro e' he'
+    obtain ⟨e, he, rfl⟩ := List.mem_map.1 he'
+    exact hok e he (hq.gates e he)
+
+theorem Queue.host?_some {q : Queue} {h : HostId} {H : Quals} (hh : q.host? h = some H) : H ∈ q.registry ∧ H.id = h :=
+  ⟨List.mem_of_find?_eq_some hh, by simpa using List.find?_some hh⟩
+
+theorem inv_set (q : Queue) (id : ItemId) (f : Entry → Entry) (hq : Inv q)
+    (hf : ∀ e ∈ q.entries, e.item.id = id → Evolves e (f e))
+    (hok : ∀ e ∈ q.entries, e.item.id = id → e.gatesOk → (f e).gatesOk) : Inv (q.set id f) := by
+  refine inv_map q _ hq (fun e he => ?_) (fun e he hg => ?_)
+  · by_cases h : e.item.id = id
+    · simpa [h] using hf e he h
+    · simp [h]; exact ⟨rfl, Or.inr rfl⟩
+  · by_cases h : e.item.id = id
+    · simpa [h] using hok e he h hg
+    · simpa [h] using hg
+
+theorem used_zero (q : Queue) (h : HostId) (hn : ∀ e ∈ q.entries, e.state.holder?.map (·.host) ≠ some h) : q.used h = 0 := by
+  unfold Queue.used
+  generalize q.entries = l at hn
+  induction l with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, List.sum_cons]
+    rw [ih (fun e he => hn e (List.mem_cons_of_mem _ he))]
+    simp [hn x List.mem_cons_self]
+
+theorem inv_enqueue (q : Queue) (i : Item) (hq : Inv q) (hn : ¬ q.entries.any (·.item.id == i.id) = true) :
+    Inv { q with entries := q.entries ++ [⟨i, .pending, i.retries, []⟩] } := by
+  have hu : ∀ h, ({ q with entries := q.entries ++ [⟨i, .pending, i.retries, []⟩] } : Queue).used h = q.used h := by
+    intro h; simp [Queue.used, List.sum_append, State.holder?]
+  refine ⟨⟨?_, hq.wf.2⟩, ?_, fun H hH => by rw [hu]; exact hq.cap H hH, ?_, ?_⟩
+  · have := hq.wf.1
+    simp only [List.map_append, List.map_cons, List.map_nil, List.nodup_append, List.nodup_cons]
+    refine ⟨this, by simp, fun a ha b hb => ?_⟩
+    simp only [List.mem_singleton] at hb; subst hb
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.1 ha
+    intro hab; simp at hn; exact hn _ hx hab
+  · intro e he w hw
+    rcases List.mem_append.1 he with he | he
+    · exact hq.held e he w hw
+    · simp at he; subst he; simp [State.holder?] at hw
+  · intro e₁ h₁ e₂ h₂ s₁ s₂ hne k hk
+    rcases List.mem_append.1 h₁ with h₁ | h₁ <;> rcases List.mem_append.1 h₂ with h₂ | h₂
+    · exact hq.keys e₁ h₁ e₂ h₂ s₁ s₂ hne k hk
+    · simp at h₂; subst h₂; simp [State.holder?] at s₂
+    · simp at h₁; subst h₁; simp [State.holder?] at s₁
+    · simp at h₁; subst h₁; simp [State.holder?] at s₁
+  · intro e he
+    rcases List.mem_append.1 he with he | he
+    · exact hq.gates e he
+    · simp at he; subst he; simp [Entry.gatesOk]
+
 end LungSpec.Pool
