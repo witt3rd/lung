@@ -76,16 +76,16 @@ Renaming `Agent.spent` to `left` in `spec/` is the honest fix of the name (about
 
 | Limit | Value | Where | Kind | Knob |
 |---|---|---|---|---|
-| Token budget per agent | 20000 cost units (cost-weighted: uncached 1, cached 1/10, output 4) | `budget` (`spec/LungSpec/RunLimits.lean`); the weights are `weightedCost` (`spec/LungSpec/Policy.lean`) | policy (**too small for coding**) | `LUNG_BUDGET` |
+| Token budget per agent | 20000 cost units (cost-weighted: uncached 1, cached 1/10, output 4) | `Limits.budget` (`spec/LungSpec/RunLimits.lean`); the weights are `weightedCost` (`spec/LungSpec/Policy.lean`) | policy (**too small for coding**) | `LUNG_BUDGET` |
 | Final-call reserve | budget / 10 | `reserveOf` (`spec/LungSpec/Policy.lean`), carried as `Limits.reserve` (`spec/LungSpec/RunLimits.lean`) | policy | none |
-| Retry attempts per call | 3 | `Agent.maxAttempts` | proved (`retry_step`) | none |
-| Retry backoff | 500 ms doubling, at most 10 s; the server's `Retry-After` honoured up to 120 s | `Agent.jexp`, `retryDelay` | proved (`retryDelay_le`, `retryDelay_honours_server`) | none |
-| **Model calls per hour, machine-wide** | 300 | `Breaker.lean` | safety (proved `allow_bounded`) | `LUNG_CALLS_PER_HOUR` |
+| Retry attempts per call | 3 | `Agent.maxAttempts` (`spec/LungSpec/Agent.lean`) | proved (`retry_step`) | none |
+| Retry backoff | 500 ms doubling, at most 10 s; the server's `Retry-After` honoured up to 120 s | `Agent.jexp`, `Agent.retryDelay` (`spec/LungSpec/Agent.lean`) | proved (`retryDelay_le`, `retryDelay_honours_server`) | none |
+| **Model calls per hour, machine-wide** | 300 | `defaultCap`/`capOf` and the decision `permit` (`spec/LungSpec/Breaker.lean`), carried out by `Lung.Breaker` (`impl/Lung/Breaker.lean`) | safety (proved `allow_bounded`, `spec/LungSpec/Policy.lean`) | `LUNG_CALLS_PER_HOUR` |
 | Same python call repeated | refused on the 3rd | no longer Python's own: every tool call is guarded (`doomLimit` = 2, `timesSeen`, `spec/LungSpec/CallGuard.lean`; `refusal`, `spec/LungSpec/Turn.lean`) | safety | none |
-| Same tool call repeated (doom loop) | refused on the 4th | `Tools.lean` (`dispatchGuarded`, limit 3) | proved | none |
-| **Scheduling rounds of the driver loop** | **1000** per supervision round | removed: the loop runs to quiescence (`hostStep`, `spec/LungSpec/Host.lean`; `drive`, `impl/Lung/Interp.lean`), no round cap | **artificial** (an iteration cap in a design that has none: the budget is the bound) | none |
-| Supervision rounds / restarts | 8 rounds, 2 restarts | `supervise` (`spec/LungSpec/Supervisor.lean`): a specified, proved standing design, **not wired into the binary** (its file header) | proved (`restart_bounded`) | none |
-| Verifier / pattern / change rounds | 5 (6 in `scripts/task`, 4 in `scripts/validate`) | `gateRounds` (`spec/LungSpec/RoleGuard.lean`), read by `gateFromEnv` (`impl/Lung/Roles.lean`) into the profile's `gateRounds` | policy | `LUNG_VERIFY_ROUNDS` |
+| Same tool call repeated (doom loop) | refused on the 4th | `dispatchGuarded` (limit 3, `spec/LungSpec/Tools.lean`) | proved | none |
+| **Scheduling rounds of the driver loop** | **1000** per supervision round | removed: `Lung.Interp.drive` (`impl/Lung/Interp.lean`) runs to quiescence over `hostStep` (`spec/LungSpec/Host.lean`), there is no round cap (the budget is the bound) | **artificial** (an iteration cap in a design that has none: the budget is the bound) | none |
+| Supervision rounds / restarts | 8 rounds, 2 restarts | `supervise` (`spec/LungSpec/Supervisor.lean`): a specified, proved standing design, **not wired into the binary** (its file header; no `impl/` module imports it) | proved (`restart_bounded`) | none |
+| Verifier / pattern / change rounds | 5 (6 in `scripts/task`, 4 in `scripts/validate`) | `gateRounds` (`spec/LungSpec/RoleGuard.lean`), read by `Lung.Roles.gateFromEnv` (`impl/Lung/Roles.lean`) into the profile's `gateRounds` | policy | `LUNG_VERIFY_ROUNDS` |
 | Steward "may not finish" nudges | 6 | no longer exists: the finish gate is bounded by the profile's `gateRounds` (`gate_stops`, `spec/LungSpec/Verifier.lean`), there is no nudge counter | policy | none |
 
 ## Time and size at the edges
