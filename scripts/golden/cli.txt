@@ -82,14 +82,14 @@ exit 1
 exit 0
 -- stdout
 -- stderr
-[journal] signature ok (signed at record 6)
+[journal] signature ok (signed at record 7)
 [recover] 2 event(s) replayed from <T>/j-1
 [recover] nothing in flight
 == lung-agent [--recover] [<T>/j-1] [extra]
 exit 0
 -- stdout
 -- stderr
-[journal] signature ok (signed at record 7)
+[journal] signature ok (signed at record 8)
 [recover] 2 event(s) replayed from <T>/j-1
 [recover] nothing in flight
 == lung-agent [verify-journal]
@@ -105,7 +105,7 @@ exit 3
 == lung-agent [verify-journal] [<T>/j-1] [extra]
 exit 0
 -- stdout
-<T>/j-1: chain ok (8 records), signature ok at record 8
+<T>/j-1: chain ok (9 records), signature ok at record 9
 -- stderr
 == lung-agent [watch]
 exit 0
@@ -122,10 +122,11 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"h":2,"k":"put","t":"pong"}
-5	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
-6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":737,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":741,\"w\":<N>}","k":"r
+5	{"h":2,"k":"put","t":"pong"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
+7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [0]
 exit 0
@@ -134,20 +135,22 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"h":2,"k":"put","t":"pong"}
-5	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
-6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":737,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":741,\"w\":<N>}","k":"r
+5	{"h":2,"k":"put","t":"pong"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
+7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [2]
 exit 0
 -- stdout
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"h":2,"k":"put","t":"pong"}
-5	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
-6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":737,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":741,\"w\":<N>}","k":"r
+5	{"h":2,"k":"put","t":"pong"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
+7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [9999]
 exit 0
@@ -160,10 +163,11 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"h":2,"k":"put","t":"pong"}
-5	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
-6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":737,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":741,\"w\":<N>}","k":"r
+5	{"h":2,"k":"put","t":"pong"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
+7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [-1]
 exit 0
@@ -172,10 +176,11 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"h":2,"k":"put","t":"pong"}
-5	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
-6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":737,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":741,\"w\":<N>}","k":"r
+5	{"h":2,"k":"put","t":"pong"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
+7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] []
 exit 0
@@ -184,10 +189,11 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"h":2,"k":"put","t":"pong"}
-5	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
-6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":737,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":741,\"w\":<N>}","k":"r
+5	{"h":2,"k":"put","t":"pong"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
+7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [1_0]
 exit 0
@@ -200,10 +206,11 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"h":2,"k":"put","t":"pong"}
-5	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
-6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":737,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":741,\"w\":<N>}","k":"r
+5	{"h":2,"k":"put","t":"pong"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
+7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [1] [2] [3]
 exit 0
@@ -211,10 +218,11 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"h":2,"k":"put","t":"pong"}
-5	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
-6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":737,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":741,\"w\":<N>}","k":"r
+5	{"h":2,"k":"put","t":"pong"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
+7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
 -- stderr
 -- stdout
@@ -241,10 +249,11 @@ solo-<ID>	stopped	dead	<AGE>	<AGE>	retired	<T>/j-7
 == lung-agent [watch] [solo-<ID>] [4]
 exit 0
 -- stdout
-4	{"h":2,"k":"put","t":"pong"}
-5	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
-6	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-7	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":737,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":741,\"w\":<N>}","k":"r
+5	{"h":2,"k":"put","t":"pong"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":741},"k":"ev"}
+7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
 == lung-agent [stop] [solo-<ID>] [tired] [of] [it]
 exit 1

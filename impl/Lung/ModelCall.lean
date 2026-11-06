@@ -1,4 +1,5 @@
 import Lung.Env
+import Std.Time
 /-! # The model-call handler (decision 0007): one call, answered by events
 
 The `callLlm` port's handler: build the request from the context (rendered by `Lung.Native`, shaped by `LungSpec.Reply`), refuse a prompt that
@@ -34,25 +35,39 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
   if let some (line, ev) := plan.refused then
     IO.eprintln line
     return [ev]
-  if let some d := plan.delay then
-    let j ← IO.rand jitterLo jitterHi
-    IO.sleep (sleepMs d j).toUInt32
+  let waitMs ← match plan.delay with
+    | some d => do
+      let j ← IO.rand jitterLo jitterHi
+      IO.sleep (sleepMs d j).toUInt32
+      pure (sleepMs d j)
+    | none => pure 0
   let msgs := requestMsgs e.sysText (Lung.Native.render st req.context) (closing e.lim.window req)
   let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs (some (Json.arr (e.tools.map (·.schema)))) (toolsOff req) true
   IO.eprintln (callLine e.model req.context.length)
-  match ← (Lung.Llm.chatReply e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs)).toBaseIO with
+  -- the per-call numbers (`LungSpec.CallNumbers`): the clock before the request and after the response; the arithmetic and the record are the spec's (`callRec`)
+  let tSend ← IO.monoNanosNow
+  let result ← (Lung.Llm.chatReplyRoute e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs)).toBaseIO
+  let tEnd ← IO.monoNanosNow
+  let wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  e.stats.modify fun x => { x with lastEnd := tEnd, tools := .none, gateMs := 0 }
+  let numbers (reply : Option (Option VbmLlm.OpenAI.Usage × Nat)) (route : Option String) : IO Unit :=
+    note e (LungSpec.CallNumbers.callRec reply route sx.lastEnd tSend tEnd waitMs sx.gateMs wall sx.tools)
+  match result with
   | .error err =>
+    numbers none none
     let (f, msg) := Lung.classifyError (toString err)
     let out := providerFailed f msg
     IO.eprintln out.say
     pure out.events
-  | .ok parsed =>
+  | .ok (parsed, route) =>
     match parsed with
     | .error err =>
+      numbers none route
       let out := badReply (toString err)
       IO.eprintln out.say
       pure out.events
     | .ok r =>
+      numbers (some (r.usage, r.calls.size)) route
       if let some line := driftNote e.model r.served then
         e.stats.modify fun x => { x with drift := x.drift + 1 }
         IO.eprintln line

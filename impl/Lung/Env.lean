@@ -29,6 +29,9 @@ structure Stats where
   breaks : Nat := 0
   prevCtx : List Block := []
   prevEpoch : Nat := 0
+  lastEnd : Nat := 0     -- the monotonic ns at which the previous model response was complete (0: none yet): the per-call numbers' clock
+  tools : LungSpec.CallNumbers.Tools := .none   -- the tools run since then (the next call's record carries them)
+  gateMs : Nat := 0      -- wall ms of gates run since then (a record of their own)
 
 structure Env where
   store   : IO.Ref (Array String)              -- every text, out of line; handle 0 is the system text
@@ -52,6 +55,10 @@ structure Env where
   gate : Option Lung.Verifier.Cfg := none                    -- the verifier's checks (the policy around them is the machine's)
   stop : IO.Ref (Option String)                              -- the report of a run that was ended at its first write to a read-only path (`LungSpec.Refusal.writeStop`); none while it runs
 
+
+/-- Write a per-call number (`LungSpec.CallNumbers`, a record beside the chain: no event, no replay) to the journal; a run without one keeps none. -/
+def note (e : Env) (r : LungSpec.CallNumbers.Rec) : IO Unit := do
+  if let some j := e.journal then j.append r.toEntry
 
 /-- Store a text (see `Lung.Store.put`). -/
 def put (e : Env) (s0 : String) : IO Payload := Lung.Store.put e.store e.journal s0

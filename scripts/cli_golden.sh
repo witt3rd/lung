@@ -21,6 +21,7 @@ case_() {
       LUNG_CALLS_PER_HOUR=1000 LUNG_JOURNAL="$T/j-$d" LUNG_WORKDIR="$W" LUNG_PY_STATE="$T/state" $ENVX timeout 60 "$BIN" "$@" > "$o" 2> "$e" ); rc=$?
   { printf '== lung-agent'; printf ' [%s]' "$@"; printf '\n'; echo "exit $rc"; echo "-- stdout"; cat "$o"; echo "-- stderr"; cat "$e"; } \
     | sed -e "s#$T#<T>#g" -e "s#127.0.0.1:$port#127.0.0.1:<PORT>#g" -e 's/[0-9]\+ ms/<N> ms/g' \
+          -e 's/\\"\(m\|h\|w\|ms\|at\|mo\)\\":[0-9]\+/\\"\1\\":<N>/g' \
           -e 's/\(solo\|chief\|steward\|crew\|validator\)-[0-9]\+/\1-<ID>/g' -e 's/\t[0-9]\+s\t[0-9]\+s\t/\t<AGE>\t<AGE>\t/' \
           -e 's/([+]0x[0-9a-f]\+) \[0x[0-9a-f]\+\]$/<frame>/' -e 's#^/[^ ]*lung-agent[^ ]*<frame>$#<frame>#' -e 's#^/usr/lib/[^ ]*<frame>$#<frame>#' \
     | { if [ -n "${SORT:-}" ]; then LC_ALL=C sort; else cat; fi; }

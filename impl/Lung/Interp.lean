@@ -27,19 +27,29 @@ def runGate (e : Env) (reply : Payload) : IO SEvent := do
   pure (LungSpec.InterpPlan.gateDone verdict stored)
 
 /-- One tool call, run by its port and answered with the (excerpted) result, paired by the machine's call id (`LungSpec.InterpPlan.callDone`). -/
-def runCall (e : Env) (c : ToolCall) : IO SEvent := do
+def runCall (e : Env) (c : ToolCall) : IO (SEvent × String × Nat) := do
   let call := (← e.calls.get)[c.id]!
   let port := e.tools[LungSpec.InterpPlan.toolSlot c.tool]!
+  let t0 ← IO.monoNanosNow
   let (ran, text) ← port.run call.args
+  let ms := LungSpec.CallNumbers.ms t0 (← IO.monoNanosNow)
   let msg ← excerpt e text
   IO.eprintln (LungSpec.InterpPlan.callLine port.name c.id msg.length)
-  pure (LungSpec.InterpPlan.callDone c ran (← put e (Lung.Native.encodeToolResult call.id msg)))
+  pure (LungSpec.InterpPlan.callDone c ran (← put e (Lung.Native.encodeToolResult call.id msg)), port.name, ms)
 
 /-- A batch. Python's guest is one process with shared variables, so this handler runs its calls one after another; a handler
 for a parallel-safe tool would run them concurrently, and the machine accepts the answers in any order. -/
 def runBatch (e : Env) (batch : List ToolCall) : IO (List SEvent) := do
   let mut out : List SEvent := []
-  for c in batch do out := out ++ [← runCall e c]
+  let mut per : List (String × Nat) := []
+  let t0 ← IO.monoNanosNow
+  for c in batch do
+    let (ev, name, ms) ← runCall e c
+    out := out ++ [ev]
+    per := per ++ [(name, ms)]
+  let wall := LungSpec.CallNumbers.ms t0 (← IO.monoNanosNow)
+  -- the calls ran one after another: `conc` is false; the next model call's record carries them
+  e.stats.modify fun x => { x with tools := x.tools.merge (.batch wall per) }
   pure out
 
 /-- The inbox, polled at every boundary: what `intake` (the proved decision) accepts becomes input events, before whatever is already
@@ -91,7 +101,12 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         | some m => report.set (some m)
         | none => produced := produced ++ (← callModel e req).map (·, none)
       | .runTools b => produced := produced ++ (← runBatch e b).map (·, none)
-      | .gate reply => produced := produced ++ [(← runGate e reply, none)]
+      | .gate reply =>
+        let t0 ← IO.monoNanosNow
+        produced := produced ++ [(← runGate e reply, none)]
+        let ms := LungSpec.CallNumbers.ms t0 (← IO.monoNanosNow)
+        note e (LungSpec.CallNumbers.gateRec ms)
+        e.stats.modify fun x => { x with gateMs := x.gateMs + ms }
       | .report p => report.set (LungSpec.HostDrive.firstReport (← e.store.get) p (← report.get))
     drive p e (h'.enqueue produced) report
 

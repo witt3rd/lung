@@ -52,6 +52,12 @@ def chatReply (cp : Option String) (base key body : String) (timeoutMs : UInt32)
     (cancel : UInt32 := Lung.Cancel.none) : IO (Except String LungSpec.WireReply.Reply) := do
   pure (Lung.Native.decodeReply (← chatRaw cp base key body timeoutMs agentInit cancel))
 
+/-- The same call, and the backend that served it (`LungSpec.WireReply.providerOf`, read from the head of the answer). -/
+def chatReplyRoute (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (cancel : UInt32 := Lung.Cancel.none) : IO (Except String LungSpec.WireReply.Reply × Option String) := do
+  let raw ← chatRaw cp base key body timeoutMs agentInit cancel
+  pure (Lung.Native.decodeReply raw, LungSpec.WireReply.routeOf raw)
+
 /-- System text for native tool calling: one tool, `python`. -/
 def nativePreamble : String :=
   "PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working " ++
