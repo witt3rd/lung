@@ -11,6 +11,7 @@ role that is set (opens the ledger, the queue, the port, the sandbox: the world)
   when there is one.
 * **The role built is the mode's** (`plan_chief_iff`, `plan_steward_iff`, `plan_solo_iff`), and a steward is built only at the top or under a chief (`plan_steward_depth`).
 * **The numbers and directories are the environment's, with the defaults written once** (`plan_chief_project`, `chief_dir_default`, `plan_steward_caps`).
+* **The python namespace store is the run's own** (`stateOf_named`, `stateOf_per_journal`: beside the run's journal unless `LUNG_PY_STATE` names one, never the box-wide `$HOME/.lung/py/core`), and **a fresh run starts clean** unless `LUNG_PY_RESUME` is set (`staleNamespace`).
 * **The jail's path lists** have no empty entry (`splitPaths_ne_empty`), and a protected path is the work tree's own unless it was absolute (`protectPath_abs`, `protectPath_rel`).
 
 What is **not** proved: that the handler performs the plan as written (one `if let` per field); that the environment it read is the one it passes; what the
@@ -21,7 +22,7 @@ open LungSpec LungSpec.RoleGuard
 /-- The variables `setupFor` reads, in the order it read them. -/
 def vars : List String :=
   ["HOME", "LUNG_ROLE", "LUNG_REPO", "LUNG_PROJECT", "LUNG_DEPTH", "LUNG_CHIEF_DIR", "LUNG_MAX_ITEMS", "LUNG_FLEET_DIR", "LUNG_REQUEST", "LUNG_MAX_TASKS",
-   "LUNG_WORKDIR", "LUNG_PY_STATE", "LUNG_JAIL_RO", "LUNG_JAIL_PROTECT", "LUNG_JAIL_WORK_RO", "LUNG_JAIL_PATH", "LUNG_JAIL_NET"]
+   "LUNG_WORKDIR", "LUNG_PY_STATE", "LUNG_JAIL_RO", "LUNG_JAIL_PROTECT", "LUNG_JAIL_WORK_RO", "LUNG_JAIL_PATH", "LUNG_JAIL_NET", "LUNG_JOURNAL", "LUNG_PY_RESUME"]
 
 /-- What the handler read: the environment as a list of the variables `vars` names and what each held. -/
 abbrev Env := List (String × Option String)
@@ -90,6 +91,12 @@ def Plan.asks (p : Plan) : Nat := p.chief.isSome.toNat + p.steward.isSome.toNat 
 def projectOf (e : Env) : Nat := parseNat (e.get "LUNG_PROJECT") 1
 def depthOf (e : Env) : Nat := parseNat (e.get "LUNG_DEPTH") 0
 def homeOf (e : Env) : String := (e.get "HOME").getD "."
+/-- The journal of this run: the one a run starts, and the one `--recover` replays. It has one live writer, so it names one run. -/
+def defaultJournal : String := "lung-agent.journal"
+def journalOf (e : Env) : String := (e.get "LUNG_JOURNAL").getD defaultJournal
+/-- **The python namespace store is the run's own**: unless `LUNG_PY_STATE` names one, it sits beside the run's journal (made absolute: the jail binds it), never in a directory every run on the
+box shares (it was `$HOME/.lung/py/core`, which also held the guest's own source and another run's variables). A `--recover` of the run finds its store again. -/
+def stateOf (e : Env) (cwd : String) : String := (e.get "LUNG_PY_STATE").getD (protectPath cwd (journalOf e) ++ ".py")
 def repoOf (e : Env) (cwd : String) : String := (e.get "LUNG_REPO").getD cwd
 def chiefDirOf (e : Env) : String := (e.get "LUNG_CHIEF_DIR").getD (homeOf e ++ s!"/.lung/chief/{projectOf e}")
 def fleetDirOf (e : Env) : String := (e.get "LUNG_FLEET_DIR").getD (homeOf e ++ s!"/.lung/fleet/{projectOf e}")
@@ -104,7 +111,7 @@ def stewardOf (e : Env) (cwd : String) : StewardSetup :=
 
 def soloOf (e : Env) (cwd : String) : SoloSetup :=
   let work := (e.get "LUNG_WORKDIR").getD cwd
-  { work, state := (e.get "LUNG_PY_STATE").getD (homeOf e ++ "/.lung/py/core"), readOnlyPaths := splitPaths (e.get "LUNG_JAIL_RO"),
+  { work, state := stateOf e cwd, readOnlyPaths := splitPaths (e.get "LUNG_JAIL_RO"),
     protect := (splitPaths (e.get "LUNG_JAIL_PROTECT")).map (protectPath work), workReadOnly := (e.get "LUNG_JAIL_WORK_RO").isSome,
     pathExtra := (e.get "LUNG_JAIL_PATH").getD "", network := (e.get "LUNG_JAIL_NET").isSome, workNamed := e.get "LUNG_WORKDIR" }
 
@@ -117,6 +124,25 @@ def plan (e : Env) (cwd : String) : Plan :=
     | .chief => { chief := some (chiefOf e cwd) }
     | .steward => { steward := some (stewardOf e cwd) }
     | .solo => { solo := some (soloOf e cwd) }
+
+theorem stateOf_named (e : Env) (cwd s : String) (h : e.get "LUNG_PY_STATE" = some s) : stateOf e cwd = s := by simp [stateOf, h]
+
+/-- With no store named, the store is the journal's: two runs with different journals never share one. -/
+theorem stateOf_per_journal (e e' : Env) (cwd : String) (h : e.get "LUNG_PY_STATE" = none) (h' : e'.get "LUNG_PY_STATE" = none)
+    (hne : protectPath cwd (journalOf e) ≠ protectPath cwd (journalOf e')) : stateOf e cwd ≠ stateOf e' cwd := by
+  simp only [stateOf, h, h', Option.getD_none]
+  intro heq
+  exact hne ((String.append_left_inj ".py").mp heq)
+
+/-- **A fresh run starts with a clean namespace** unless a resume is asked for (`LUNG_PY_RESUME` set): the file to remove, or none. A recovery never asks (it resumes the run its journal holds). -/
+def staleNamespace (resume : Option String) (state : String) : Option String :=
+  match resume with
+  | some _ => none
+  | none => some (state ++ "/namespace.pkl")
+
+theorem staleNamespace_resume (r state : String) : staleNamespace (some r) state = none := rfl
+
+theorem staleNamespace_fresh (state : String) : staleNamespace none state = some (state ++ "/namespace.pkl") := rfl
 
 /-- **A refused process builds nothing**, and what it says is the guard's. -/
 theorem plan_refused (e : Env) (cwd : String) (why : String) (h : refusal (modeOf e) (depthOf e) = some why) :

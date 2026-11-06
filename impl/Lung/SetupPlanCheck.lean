@@ -30,9 +30,10 @@ def oldSteward (g : String → Option String) (cwd : String) : StewardSetup :=
     depth := oldNat (g "LUNG_DEPTH") 0, maxTasks := oldNat (g "LUNG_MAX_TASKS") 8 }
 
 def oldSolo (g : String → Option String) (cwd : String) : SoloSetup :=
-  let home := (g "HOME").getD "."
   let work := (g "LUNG_WORKDIR").getD cwd
-  { work, state := (g "LUNG_PY_STATE").getD (home ++ "/.lung/py/core"), readOnlyPaths := oldPaths (g "LUNG_JAIL_RO"),
+  -- the store is the run's own, beside its journal (it was $HOME/.lung/py/core, shared by every run on the box)
+  let journal := (g "LUNG_JOURNAL").getD "lung-agent.journal"
+  { work, state := (g "LUNG_PY_STATE").getD ((if journal.startsWith "/" then journal else cwd ++ "/" ++ journal) ++ ".py"), readOnlyPaths := oldPaths (g "LUNG_JAIL_RO"),
     protect := (oldPaths (g "LUNG_JAIL_PROTECT")).map (oldProtect work), workReadOnly := (g "LUNG_JAIL_WORK_RO").isSome,
     pathExtra := (g "LUNG_JAIL_PATH").getD "", network := (g "LUNG_JAIL_NET").isSome, workNamed := g "LUNG_WORKDIR" }
 
@@ -47,6 +48,8 @@ def selfTest : IO UInt32 := do
      ("dirs", set (set (set base "LUNG_CHIEF_DIR" "/c") "LUNG_FLEET_DIR" "/f") "LUNG_REPO" "/r"),
      ("caps", set (set (set base "LUNG_MAX_ITEMS" "2") "LUNG_MAX_TASKS" "5") "LUNG_REQUEST" "9"),
      ("work", set (set base "LUNG_WORKDIR" "/w") "LUNG_PY_STATE" "/s"),
+     ("journal rel", set base "LUNG_JOURNAL" "j/run.journal"), ("journal abs", set base "LUNG_JOURNAL" "/x/run.journal"),
+     ("journal and state", set (set base "LUNG_JOURNAL" "/x/run.journal") "LUNG_PY_STATE" "/s"),
      ("jail", set (set (set (set (set (set base "LUNG_WORKDIR" "/w") "LUNG_JAIL_RO" ":/a::b:") "LUNG_JAIL_PROTECT" ".git:/abs/p::q")
         "LUNG_JAIL_WORK_RO" "") "LUNG_JAIL_PATH" "/bin") "LUNG_JAIL_NET" "1")]
   for (name, e) in envs do
@@ -55,6 +58,10 @@ def selfTest : IO UInt32 := do
       if chiefOf e cwd != oldChief g cwd then fail s!"chief {name}"; bad := bad + 1
       if stewardOf e cwd != oldSteward g cwd then fail s!"steward {name}"; bad := bad + 1
       if soloOf e cwd != oldSolo g cwd then fail s!"solo {name}"; bad := bad + 1
+  -- the store: beside the journal (absolute), its own per journal, and clean at a fresh start unless a resume is asked for
+  if (soloOf (set base "LUNG_JOURNAL" "/x/run.journal") "/cwd").state != "/x/run.journal.py" || (soloOf base "/cwd").state != "/cwd/lung-agent.journal.py" then fail "store beside the journal"; bad := bad + 1
+  if (soloOf (set (set base "LUNG_JOURNAL" "/x/run.journal") "LUNG_PY_STATE" "/s") "/cwd").state != "/s" then fail "store named"; bad := bad + 1
+  if staleNamespace none "/s" != some "/s/namespace.pkl" || staleNamespace (some "1") "/s" != none then fail "stale namespace"; bad := bad + 1
   -- the jail's lists
   let jail := (envs.getLast!).2
   if (soloOf jail "/cwd").readOnlyPaths != ["/a", "b"] then fail "jail read-only split"; bad := bad + 1

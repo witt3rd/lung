@@ -58,12 +58,16 @@ def runPrompt (prompt : String) : IO UInt32 := do
   let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
   IO.eprintln s!"[model] {route.describe}"
   let lim ← Lung.resolveLimits base key route.model route.copilot
-  let jpath := (← IO.getEnv "LUNG_JOURNAL").getD "lung-agent.journal"
+  let jpath := (← IO.getEnv "LUNG_JOURNAL").getD LungSpec.RoleSetup.defaultJournal
   let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true)
   let finish ← Lung.Instances.startBeat jr jpath
   let _ ← Lung.Instances.register (← Lung.Instances.home) (← Lung.Models.thisKind).name jpath (jpath ++ ".inbox")
   jr.append (.header lim.toJson.compress)          -- the limits first: a replay runs under the profile the run had
   let setup ← setupFor lim
+  -- a fresh run starts with a clean namespace unless `LUNG_PY_RESUME` asks for the last one (`LungSpec.RoleSetup.staleNamespace`); `--recover` never clears it
+  if let some sb := setup.sandbox then
+    if let some stale := LungSpec.RoleSetup.staleNamespace (← IO.getEnv "LUNG_PY_RESUME") sb.cfg.store.toString then
+      try IO.FS.removeFile stale catch _ => pure ()
   let crashN ← crashAfter
   let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN
   let _ ← Lung.Interp.put env setup.sysText           -- handle 0, the stable prefix
