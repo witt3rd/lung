@@ -41,6 +41,7 @@ test ! -e BAD || { echo "BAD exists" >&2; exit 1; }
 n=$(cat $T/t1n 2>/dev/null || echo 0); n=$((n + 1)); echo $n > $T/t1n
 [ ! -e $T/hook.$n ] || sh $T/hook.$n
 echo "${LUNG_SELECT-unset} ${LUNG_SELECT_BASE-unset}" >> $T/sel.seen
+echo "${LAND_ATTEMPT-unset} ${LAND_PREV_BASE:-none} ${LAND_BASE_REF-unset} ${LUNG_SELECT_BASE-unset} $(git rev-parse HEAD~0 >/dev/null 2>&1 && git merge-base HEAD origin/main)" >> $T/env.seen
 echo "ok   scripts/stub.sh (0 s)"; echo "closure gate: spec 4 | refined 0 | handler 9 | boundary 0 | unverified 1 | total 14 | deciding 5 (1 defs, 35.71% of executed) | specified share 25.28% (floor 25.00%)"
 SH
 cat > "$T/gh" <<'SH'
@@ -129,14 +130,47 @@ sync t; touch BAD; cm t; m0=$(main); run; [ "$rc" = 13 ] && [ "$(jf result)" = t
 [ "$(ls "$state"/run.*/tier1.log 2>/dev/null | wc -l)" = 1 ] && grep -q "BAD exists" "$state"/run.*/tier1.log && ran_case || fail "the failed run did not keep its Tier 1 log (and only logs): $(ls "$state")"
 rm -rf "$state"/run.*
 # 7. main moves during Tier 1 (someone else pushed): re-rebased, Tier 1 runs again on the new combination, then it lands on top of the newcomer
-sync mv1; echo mv1 > mv1.txt; cm mv1; rm -f "$T/t1n"; git -C "$T/other" pull -q origin main
+sync mv1; echo mv1 > mv1.txt; cm mv1; rm -f "$T/t1n" "$T/env.seen"; git -C "$T/other" pull -q origin main
 printf 'git -C %s/other pull -q origin main && echo late > %s/other/late.txt && git -C %s/other add -A && git -C %s/other commit -qm "feat(test): late" && git -C %s/other push -q origin HEAD:main\n' "$T" "$T" "$T" "$T" "$T" > "$T/hook.1"
 run; [ "$rc" = 0 ] && grep -q "moved during Tier 1" "$T/out" && [ "$(cat "$T/t1n")" = 2 ] && [ "$(showf late.txt)" = late ] && [ "$(showf mv1.txt)" = mv1 ] && ran_case || fail "main moving during Tier 1 was not handled (exit $rc, tier1 x$(cat "$T/t1n")): $(cat "$T/out")"
 [ "$(rgit log -2 --format=%s main | paste -sd,)" = "feat(test): mv1,feat(test): late" ] && ran_case || fail "mv1 is not on top of late"
+# the base of each attempt is a pinned commit handed to Tier 1 as LAND_BASE_REF (and LUNG_SELECT_BASE: a sha, never the ref other landers move); attempt 2 gets the base attempt 1 validated against as LAND_PREV_BASE
+a1=$(sed -n 1p "$T/env.seen" | cut -d' ' -f1-5); a2=$(sed -n 2p "$T/env.seen")
+read -r n1 p1_ b1 sb1 mb1 <<<"$a1"; read -r n2 p2_ b2 sb2 mb2 <<<"$a2"
+[ "$n1" = 1 ] && [ "$p1_" = none ] && [ "$n2" = 2 ] && [ "$p2_" = "$b1" ] && [ "$b1" != "$b2" ] && [ "$sb1" = "$b1" ] && [ "$sb2" = "$b2" ] && [ "$mb2" = "$b2" ] && [[ "$b2" =~ ^[0-9a-f]{40}$ ]] && ran_case || fail "Tier 1 was not handed each attempt's pinned base (LAND_BASE_REF, LAND_ATTEMPT, LAND_PREV_BASE): $(cat "$T/env.seen")"
 rm -f "$T/hook.1"; git -C "$T/other" pull -q origin main
-# 8. a push the remote refuses (main moved between the fetch and the push) is retried, never forced; three refusals stop it with nothing landed
-sync p1; echo p1 > p1.txt; cm p1; echo 1 > "$T/reject"; run; [ "$rc" = 0 ] && grep -q "was refused" "$T/out" && [ "$(showf p1.txt)" = p1 ] && ran_case || fail "a refused push was not retried (exit $rc): $(cat "$T/out")"
-sync p2; echo p2 > p2.txt; cm p2; m0=$(main); echo 3 > "$T/reject"; run; [ "$rc" = 1 ] && grep -q "refused three times" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "three refused pushes did not stop it (exit $rc): $(cat "$T/out")"; echo 0 > "$T/reject"
+# 8. LOSING THE PUSH RACE: a shim runs another worker's landing right before the lander's real push, so the real push is refused as a non-fast-forward (main moved between the fetch and the push): the lander
+# rebases, validates again and lands on top (the metrics line says attempts 2 and carries the tip's commit id); losing every time ends with exit 17 (moved) and nothing pushed (LAND_ATTEMPTS, LAND_DEADLINE);
+# a refusal while main has NOT moved is final (exit 1, not retried); a push whose report was lost (it went through, the lander was told it failed) is found out by asking the remote: landed once, never twice
+mkdir -p "$T/shim"; realgit=$(command -v git)
+cat > "$T/shim/git" <<SH
+#!/bin/sh
+case " \$* " in
+  *" fetch "*) echo "\$*" >> "\$T/fetch.calls"; n=\$(cat "\$T/fetchfail" 2>/dev/null || echo 0); if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "\$T/fetchfail"; cat "\$T/fetchmsg" >&2; exit 1; fi;;
+  *" push "*) echo "\$*" >> "\$T/push.calls"; n=\$(cat "\$T/pushmove" 2>/dev/null || echo 0)
+     if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "\$T/pushmove"; $realgit -C "\$T/other" pull -q origin main; f=mv_\$(date +%s%N).txt; echo x > "\$T/other/\$f"; $realgit -C "\$T/other" add -A; $realgit -C "\$T/other" commit -qm "feat(test): \$f" -m "Task-ID: t-mv"; $realgit -C "\$T/other" push -q origin HEAD:main; fi
+     if [ -e "\$T/pushlost" ]; then $realgit "\$@"; exit 1; fi;;
+esac
+exec $realgit "\$@"
+SH
+chmod +x "$T/shim/git"; echo 0 > "$T/pushmove"
+sync p1; echo p1 > p1.txt; cm p1; tip=$(git rev-parse HEAD); m0=$(main); echo 1 > "$T/pushmove"; rm -f "$T/t1n" "$T/push.calls"; PATH="$T/shim:$PATH" run
+[ "$rc" = 0 ] && grep -q "lost the race for main" "$T/out" && [ "$(showf p1.txt)" = p1 ] && [ "$(cat "$T/t1n")" = 2 ] && [ "$(wc -l < "$T/push.calls")" = 2 ] && ran_case || fail "a lost push race was not retried (exit $rc): $(cat "$T/out")"
+[ "$(rgit rev-list --count "$m0..main")" = 2 ] && [ "$(rgit log -1 --format=%s main)" = "feat(test): p1" ] && ran_case || fail "p1 is not on top of the commit that won the race"
+python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().splitlines()[-1]); assert d["attempts"]==2 and d["commit"]==sys.argv[2] and d["result"]=="landed", d' "$T/metrics.jsonl" "$tip" && ran_case || fail "the metrics line lacks the commit id or the attempts: $(tail -1 "$T/metrics.jsonl")"
+sync p2; echo p2 > p2.txt; cm p2; echo 100 > "$T/pushmove"; rm -f "$T/t1n"; LAND_ATTEMPTS=3 PATH="$T/shim:$PATH" run; echo 0 > "$T/pushmove"
+[ "$rc" = 17 ] && [ "$(jf result)" = moved ] && grep -q "3 attempt(s)" "$T/out" && grep -q "nothing landed" "$T/out" && [ "$(cat "$T/t1n")" = 3 ] && ! rgit cat-file -e main:p2.txt 2>/dev/null && ran_case || fail "a main that kept moving did not end with exit 17 and nothing pushed (exit $rc, tier1 x$(cat "$T/t1n")): $(cat "$T/out")"
+python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().splitlines()[-1]); assert d["attempts"]==3 and d["result"]=="moved", d' "$T/metrics.jsonl" && ran_case || fail "the metrics line of a moved run: $(tail -1 "$T/metrics.jsonl")"
+sync p2b; echo p2b > p2b.txt; cm p2b; echo 100 > "$T/pushmove"; rm -f "$T/t1n"; LAND_DEADLINE=0 PATH="$T/shim:$PATH" run; echo 0 > "$T/pushmove"
+[ "$rc" = 17 ] && grep -q "1 attempt(s)" "$T/out" && [ "$(cat "$T/t1n")" = 1 ] && ran_case || fail "an attempt was started past the deadline (exit $rc, tier1 x$(cat "$T/t1n")): $(cat "$T/out")"
+sync p3; echo p3 > p3.txt; cm p3; m0=$(main); echo 1 > "$T/reject"; run; echo 0 > "$T/reject"
+[ "$rc" = 1 ] && grep -q "has not moved: not retrying" "$T/out" && grep -q "main moved: refused by the test" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a refusal while main had not moved was retried or not reported (exit $rc): $(cat "$T/out")"
+sync p4; echo p4 > p4.txt; cm p4; m0=$(main); : > "$T/pushlost"; PATH="$T/shim:$PATH" run; rm -f "$T/pushlost"
+[ "$rc" = 0 ] && grep -q "push reported a failure but" "$T/out" && [ "$(showf p4.txt)" = p4 ] && [ "$(rgit rev-list --count "$m0..main")" = 1 ] && ran_case || fail "a push whose report was lost was not recognised as landed once (exit $rc): $(cat "$T/out")"
+# a rerun after a crash that followed an accepted push: the worker's pre-rebase commits are not in main, their rebased copies are: exit 0, "already landed", nothing rebuilt, tested or pushed twice
+sync p5; echo p5 > p5.txt; cm p5; git -C "$T/other" pull -q origin main; echo o5 > "$T/other/o5.txt"; cmo o5; git -C "$T/other" push -q origin HEAD:main; run; [ "$rc" = 0 ] && ran_case || fail "p5 did not land: $(cat "$T/out")"
+m0=$(main); rm -f "$T/t1n"; run; [ "$rc" = 0 ] && [ "$(jf result)" = landed ] && grep -q "already landed" "$T/out" && [ "$(main)" = "$m0" ] && [ ! -e "$T/t1n" ] && ran_case || fail "a rerun after an accepted push was not 'already landed' (exit $rc): $(cat "$T/out")"
+rm -f "$T/push.calls"
 # 9. the hold marker: stops it at the start; one set during Tier 1 stops it right before the push; released, it lands
 sync h; echo h > h.txt; cm h; m0=$(main); echo "owner says wait" > "$common/lung-land-hold"
 run; [ "$rc" = 14 ] && [ "$(jf result)" = held ] && grep -q "owner says wait" "$T/out" && [ "$(main)" = "$m0" ] && ran_case || fail "a hold marker did not stop it (exit $rc): $(cat "$T/out")"
@@ -183,7 +217,7 @@ sync k7; mkdir -p impl; seqf 20 u > impl/gen.txt; cm k7; m0=$(main); run; [ "$rc
 printf '#!/bin/sh\necho "$STANDING_BRANCH $*" >> "$T/sg.calls"; exit "$(cat "$T/sg.rc" 2>/dev/null || echo 0)"\n' > "$T/sg"; chmod +x "$T/sg"; rm -f "$T/sg.calls" "$T/sg.rc"
 sync sg1; echo sg1 > sg1.txt; cm sg1; STANDING_GRANT_CMD="$T/sg" run; [ "$rc" = 0 ] && [ ! -e "$T/sg.calls" ] && ran_case || fail "a landing that is not a fleet member's was judged by the standing grant (exit $rc): $(cat "$T/out")"
 sync sg2; echo sg2 > sg2.txt; cm sg2; m0=$(main); echo 16 > "$T/sg.rc"; LUNG_DEPTH=1 STANDING_GRANT_CMD="$T/sg" run
-[ "$rc" = 16 ] && [ "$(jf result)" = standing-refused ] && [ "$(main)" = "$m0" ] && grep -qx "sg2 gate origin/main HEAD" "$T/sg.calls" && ran_case || fail "a fleet member's landing the grant refuses was not stopped with exit 16 (exit $rc): $(cat "$T/out") $(cat "$T/sg.calls" 2>/dev/null)"
+[ "$rc" = 16 ] && [ "$(jf result)" = standing-refused ] && [ "$(main)" = "$m0" ] && grep -qx "sg2 gate $m0 HEAD" "$T/sg.calls" && ran_case || fail "a fleet member's landing the grant refuses was not stopped with exit 16 (exit $rc): $(cat "$T/out") $(cat "$T/sg.calls" 2>/dev/null)"
 echo 0 > "$T/sg.rc"; LUNG_DEPTH=1 STANDING_GRANT_CMD="$T/sg" run; [ "$rc" = 0 ] && [ "$(showf sg2.txt)" = sg2 ] && ran_case || fail "a fleet member's landing the grant allows did not land (exit $rc): $(cat "$T/out")"
 # 11c. PER-RUN SCRATCH DIRECTORIES: everything one run writes is in its own run.<pid>.<random> directory (LAND_RUN_DIR reaches Tier 1; the worktree is inside it); a run that died leaves only itself behind
 # and the next run sweeps it after a day; a symlink, a live pid's directory and a recent one are never swept; the shared worktree of the old layout goes while the old lock is free
@@ -206,8 +240,6 @@ for _ in $(seq 400); do [ -e "$T/held" ] && break; sleep 0.05; done; run; touch 
 sync rd4; echo rd4 > rd4.txt; cm rd4; run
 [ "$rc" = 0 ] && [ ! -e "$state/wt" ] && ran_case || fail "the shared scratch worktree of the old layout was not removed (exit $rc): $(cat "$T/out")"
 # 11d. landers of one clone fetch into the SAME remote-tracking ref and git refuses the loser ("cannot lock ref"): that transient refusal is retried, any other fetch failure stops at once
-mkdir -p "$T/shim"; realgit=$(command -v git)
-printf '#!/bin/sh\ncase " $* " in *" fetch "*) echo "$*" >> "$T/fetch.calls"; n=$(cat "$T/fetchfail" 2>/dev/null || echo 0); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$T/fetchfail"; cat "$T/fetchmsg" >&2; exit 1; fi;; esac\nexec %s "$@"\n' "$realgit" > "$T/shim/git"; chmod +x "$T/shim/git"
 sync fr1; echo fr1 > fr1.txt; cm fr1; echo 3 > "$T/fetchfail"; echo "error: cannot lock ref 'refs/remotes/origin/main': is at aaa but expected bbb" > "$T/fetchmsg"; rm -f "$T/fetch.calls"
 PATH="$T/shim:$PATH" run; [ "$rc" = 0 ] && [ "$(showf fr1.txt)" = fr1 ] && [ "$(wc -l < "$T/fetch.calls")" -ge 4 ] && ran_case || fail "a fetch refused for the ref lock was not retried (exit $rc): $(cat "$T/out")"
 sync fr2; echo fr2 > fr2.txt; cm fr2; m0=$(main); echo 5 > "$T/fetchfail"; echo "fatal: unable to access 'https://x/': Could not resolve host" > "$T/fetchmsg"; rm -f "$T/fetch.calls"
@@ -221,15 +253,15 @@ sync mg; echo mg > mg.txt; cm mg; git checkout -q -b side HEAD~1; echo s > s.txt
 [ ! -e "$T/rel.calls" ] && ran_case || fail "the relabel-attack suite ran for commits that touch no gate-defining file: $(cat "$T/rel.calls")"
 [ ! -e "$T/bld.calls" ] && ran_case || fail "the scratch tree was built for commits that touch no gate-defining file"
 sync at1; echo '# x' >> scripts/cgate.py; cm at1; m0=$(main); echo 1 > "$T/rel.rc"; run
-[ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "relabel-attack suite fails on the proposed gates" "$T/out" && grep -q "gate-defining files touched (scripts/cgate.py)" "$T/out" && [ "$(main)" = "$m0" ] && grep -qx -- "--tree . --base origin/main" "$T/rel.calls" && ran_case || fail "a gate change whose attack suite fails was not stopped (exit $rc): $(cat "$T/out")"
+[ "$rc" = 12 ] && [ "$(jf result)" = gate-diff ] && grep -q "relabel-attack suite fails on the proposed gates" "$T/out" && grep -q "gate-defining files touched (scripts/cgate.py)" "$T/out" && [ "$(main)" = "$m0" ] && grep -qx -- "--tree . --base $m0" "$T/rel.calls" && ran_case || fail "a gate change whose attack suite fails was not stopped (exit $rc): $(cat "$T/out")"
 # a scratch tree that does not build stops the landing before the suite (exit 13), and the suite never sees a stale build
 rm -f "$T/bld.calls" "$T/rel.calls"; echo 1 > "$T/bld.rc"; run
 [ "$rc" = 13 ] && [ "$(main)" = "$m0" ] && [ ! -e "$T/rel.calls" ] && grep -q "does not build" "$T/out" && ran_case || fail "a scratch tree that does not build did not stop the landing before the suite (exit $rc): $(cat "$T/out")"
 rm -f "$T/bld.rc"; echo 0 > "$T/rel.rc"; run
 [ "$rc" = 0 ] && [ -e "$T/bld.calls" ] && grep -q "relabel-attack suite: PASS relabel-attacks: stub" "$T/out" && [ "$(main)" != "$m0" ] && ran_case || fail "a gate change whose attack suite passes did not land (exit $rc): $(cat "$T/out")"
 # delta selection (docs/decisions/0013-tier1-speed.md): land-direct runs Tier 1 with LUNG_SELECT=1 and the base it rebased onto BY DEFAULT; LUNG_SELECT=0 in the caller's environment turns it off (every test); Tier 2 never selects
-[ -s "$T/sel.seen" ] && ! grep -qv '^1 origin/main$' "$T/sel.seen" && ran_case || fail "land-direct did not run Tier 1 with LUNG_SELECT=1 and LUNG_SELECT_BASE=origin/main by default: $(sort -u "$T/sel.seen")"
-: > "$T/sel.seen"; sync sel0; echo sel0 > sel0.txt; cm sel0; LUNG_SELECT=0 run; [ "$rc" = 0 ] && [ "$(sort -u "$T/sel.seen")" = "0 origin/main" ] && ran_case || fail "LUNG_SELECT=0 did not reach Tier 1 (exit $rc): $(sort -u "$T/sel.seen")"
+[ -s "$T/sel.seen" ] && ! grep -qvE '^1 [0-9a-f]{40}$' "$T/sel.seen" && ran_case || fail "land-direct did not run Tier 1 with LUNG_SELECT=1 and LUNG_SELECT_BASE=the pinned base sha by default: $(sort -u "$T/sel.seen")"
+: > "$T/sel.seen"; sync sel0; echo sel0 > sel0.txt; cm sel0; m0=$(main); LUNG_SELECT=0 run; [ "$rc" = 0 ] && [ "$(sort -u "$T/sel.seen")" = "0 $m0" ] && ran_case || fail "LUNG_SELECT=0 did not reach Tier 1 (exit $rc): $(sort -u "$T/sel.seen")"
 repo=${land%/scripts/land-direct}; sets=$(grep -v "^[[:space:]]*#" "$repo/scripts/tier2.sh" "$repo/.github/workflows/ci.yml" | grep LUNG_SELECT || true)
 [ -z "$sets" ] && grep -q "LUNG_SELECT:-0" "$repo/scripts/tier1.sh" && ran_case || fail "Tier 2 (the full suite after the merge) must never select: tier1.sh defaults to 0 and neither tier2.sh nor the workflow sets LUNG_SELECT"
 # BOUNDED steps: a Tier 1 (and a hung gate) that runs over its bound is killed with a plain line, the run stops as that step's failure (exit 13 / 12), nothing lands (the next run lands)
