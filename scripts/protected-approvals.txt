@@ -1,3 +1,4 @@
 # One-time approvals of a PROTECTED-set change (scripts/protected-approvals.sh, docs/decisions/0019-protected-approvals.md). NOT scripts/baseline-approvals.txt (that file keeps its own format).
 # A record: FILE-SET | sha256 of the exact net diff over exactly that set | reason | YYYY-MM-DD   (FILE-SET: the touched protected paths, sorted, comma-joined; `scripts/protected-approvals.sh --print-hash @protected`)
 # It is read from main, lands ALONE (one line, its own commit, announced to main first), is good for 7 days, and is DELETED by the landing that uses it. Only main writes a line here, after its "land".
+scripts/footprint-baseline.txt | dfa9a19d3842cdf58c504521d7e34fcfc3151d693be401a38109f830ee047d9f | per-call numbers 3c: m5_faults 1328 -> 1342, target <= 1328 by 2026-12-02 (main's land) | 2026-11-06
