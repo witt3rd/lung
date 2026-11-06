@@ -5,11 +5,13 @@
 # (2) re-attach: a run record of this host whose worker is dead has its worktree destroyed (this script made it); its lease lapses by itself, nobody is told;
 # (3) read the pool (`lung-q snapshot` and `outcomes`), run `pool-fold choose` (the same `choose` as LungSpec.Pool.choose, pure, on the snapshot); (4) claim THAT item by id (`lung-q claim`: the store's own
 # conditional read, one winner; the loser chooses again, up to 3 times); (5) print the claim; with --run: renew the lease from a sidecar every LUNG_POOL_BEAT seconds (lease LUNG_POOL_LEASE),
-# lease a worktrunk worktree (scripts/wt switch -c agent/<item>), run lung's OWN task entry (the worktree's scripts/task: the jail, the finish check scripts/gate-finish.py, the harness commit) on the item
+# lease a worktree (lung: worktrunk, scripts/wt switch -c agent/<item>; ANY OTHER PROJECT, a witt3rd repository by name: a plain git worktree of this host's clone cache, pool/repo-cache, made from the freshly fetched origin/main),
+# run lung's OWN task entry (the lung clone's scripts/task, against that worktree: the jail with that repository's own lander files read-only, its own fast checks (LAND_GATES_CMD) or none, the harness commit) on the item
 # with the LIVE model, read the typed outcome, `lung-q finish` it (outcome, kind, sha, verdict, calls, tokens, wall, inference seconds), and DESTROY the worktree, scratch dir (journal, per-run python store)
 # and mock server in a trap, always. A refused renewal (the lease is lost: another host took the item) stops the worker and reports nothing. The agent's commit stays on the branch agent/<item>; NOTHING is pushed
 # or landed. --dry: choose only. --why: print why items were skipped. The database unreachable: one line, nothing started, exit 0 (fail-stop; no local spool).
-# Host profile: $LUNG_HOST_PROFILE or $LUNG_HOME/host.json, plus: model, budget | usd_cap+usd_per_mtok_in+usd_per_mtok_out, calls_per_hour, verify_rounds, wall_s, lung_bin.
+# Landing: a verified item lands THROUGH ITS PROJECT'S OWN scripts/land-direct, run in the item's worktree (a project without an executable one: blocked(noLander), never pushed by another route); lung's own run is unchanged.
+# Host profile: $LUNG_HOST_PROFILE or $LUNG_HOME/host.json (repos.lung: the lung clone, where scripts/task lives; repos.<name>, optional: an existing clone to use for that project instead of the cache), plus: model, budget | usd_cap+usd_per_mtok_in+usd_per_mtok_out, calls_per_hour, verify_rounds, wall_s, lung_bin.
 # Worker: LUNG_WORKER=real (default) or mock (a scripted server, no cost). LUNG_LAND=mock finishes a done item as `landed` (simulated) so dependencies unlock. Never runs as roger. LUNG_KEEP_RUN=DIR keeps the run's evidence.
 # Env: LUNG_HOME (~/.lung) LUNG_Q (the port implementation) LUNG_POOL_HOSTS (the fleet's host registry, optional) LUNG_PATIENCE (120 s) LUNG_QUANTUM (600 s) LUNG_POOL_LEASE (120) LUNG_POOL_BEAT (30)
 #      LUNG_PILOT_BARRIER (epoch ms: wait until then between choosing and claiming, to force a race), plus lung-q's connection variables.
@@ -48,16 +50,20 @@ snap() {   # the pool as the store shows it now; the database away is one line (
   [ $rc = 0 ] || { rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; [ $rc = 3 ] && exit 0; say "queue read failed ($rc)"; exit 2; }
 }
 wtr() { (cd "$repo" && scripts/wt "$@"); }                                    # worktrunk through lung's house wrapper, in the clone
-append() { timeout 90 "$Q" append "$@"; }
 
 wt_of() { git -C "$1" worktree list --porcelain 2>/dev/null | awk -v b="refs/heads/agent/$2" '$1=="worktree"{p=$2} $1=="branch"&&$2==b{print p}'; }   # the path of the worktree holding agent/<id>, if any
 destroy() {  # the creator's finally: everything this claim's run made on this host (worktree, claim variable, scratch, run record); idempotent
-  local id=$1 r=$HOME_/runs/$1 repo scratch; repo=$(cat "$r/repo" 2>/dev/null); scratch=$(cat "$r/scratch" 2>/dev/null)
-  if [ -n "$repo" ]; then wtr config state vars clear claim --branch "agent/$id" >/dev/null 2>&1; wtr remove "agent/$id" --force --foreground >/dev/null 2>&1
+  local id=$1 r=$HOME_/runs/$1 repo scratch bn pr; repo=$(cat "$r/repo" 2>/dev/null); scratch=$(cat "$r/scratch" 2>/dev/null); bn=$(cat "$r/branch" 2>/dev/null || echo "agent/$id"); bn=${bn#agent/}; pr=$(cat "$r/project" 2>/dev/null || echo lung)
+  if [ -n "$repo" ] && [ "$pr" = lung ]; then wtr config state vars clear claim --branch "agent/$bn" >/dev/null 2>&1; wtr remove "agent/$bn" --force --foreground >/dev/null 2>&1
     # S0b: `wt remove` refuses on a clone whose HEAD is detached ("Cannot remove the default branch"): it left the worktree behind and said nothing. Verify, then fall back
     # to git itself (the branch with the agent's commit is kept: the artifact rule); say so loudly if the worktree still stands.
-    left=$(wt_of "$repo" "${br#agent/}"); [ -z "$left" ] || { git -C "$repo" worktree remove --force "$left" >/dev/null 2>&1; git -C "$repo" worktree prune >/dev/null 2>&1; say "destroy: wt remove left $left; removed it with git worktree remove"; }
-    left=$(wt_of "$repo" "${br#agent/}"); [ -z "$left" ] || say "DESTROY FAILED: worktree $left of $id still stands"
+    left=$(wt_of "$repo" "$bn"); [ -z "$left" ] || { git -C "$repo" worktree remove --force "$left" >/dev/null 2>&1; git -C "$repo" worktree prune >/dev/null 2>&1; say "destroy: wt remove left $left; removed it with git worktree remove"; }
+    left=$(wt_of "$repo" "$bn"); [ -z "$left" ] || say "DESTROY FAILED: worktree $left of $id still stands"
+    rmdir "$repo.wt" 2>/dev/null
+  elif [ -n "$repo" ]; then   # another project: a plain git worktree of the clone cache; its branch goes only once it is on main (the lander's commit), else it is kept with the agent's commit (the artifact rule)
+    left=$(wt_of "$repo" "$bn"); [ -z "$left" ] || git -C "$repo" worktree remove --force "$left" >/dev/null 2>&1
+    left=$(wt_of "$repo" "$bn"); [ -z "$left" ] || say "DESTROY FAILED: worktree $left of $id still stands"
+    [ ! -e "$r/landed" ] || git -C "$repo" branch -D "agent/$bn" >/dev/null 2>&1
     rmdir "$repo.wt" 2>/dev/null; fi
   [ -z "$scratch" ] || rm -rf -- "$scratch"; rm -rf -- "$r"
 }
@@ -79,7 +85,8 @@ for try in 1 2 3; do
   item=$(jq -c --arg i "$id" 'select(.body.id==$i) | .body' "$HOME_/.snap.$$"); project=$(jq -r .project <<<"$item")
   r=$HOME_/runs/$id; mkdir "$r" 2>/dev/null || { say "$id has a run record here already: skipped"; rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; exit 0; }   # host-local, before the claim
   echo $$ > "$r/pid"; awk '{print $22}' /proc/$$/stat > "$r/start"
-  repo=$(p ".repos[\"$project\"] // empty"); echo "$repo" > "$r/repo"
+  [[ $project =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $project != *..* ]] || project=bad
+  repo=$(jq -r --arg p "$project" '.repos[$p] // empty' "$PROF"); echo "$repo" > "$r/repo"; echo "$project" > "$r/project"   # another project without a mapped clone: resolved to the clone cache after the claim (it may clone)
   [ -z "${LUNG_PILOT_BARRIER:-}" ] || while [ "$(date +%s%3N)" -lt "$LUNG_PILOT_BARRIER" ]; do sleep 0.02; done
   rc=0; cl=$("$Q" claim pool "$id" "$LEASE") || rc=$?
   [ $rc = 0 ] && { msg=$(jq -r .msg_id <<<"$cl"); gen=$(jq -r .gen <<<"$cl"); break; }
@@ -115,20 +122,32 @@ beat() {   # the lease sidecar: renew every BEAT seconds; refused = lost: stop t
 }
 trap 'exit 143' TERM INT HUP; trap cleanup EXIT
 beat & bpid=$!
+# The project: lung's own clone, or ANY other repository of ours by name (a plain git worktree of this host's clone cache). The tool is always lung's own scripts/task, from the lung clone (profile repos.lung).
+tool=$(p '.repos.lung // empty'); foreign=; [ "$project" = lung ] || foreign=1
+[ "$project" != bad ] || { fin '{"outcome":"blocked","kind":"badProject"}'; reported=1; exit 0; }
+if [ -n "$foreign" ]; then
+  [ -x "$tool/scripts/task" ] || { fin '{"outcome":"blocked","kind":"noRepoForProject"}'; reported=1; exit 0; }   # no lung clone here to run scripts/task from
+  if [ -z "$repo" ]; then repo=$("$HERE/repo-cache" "$project" 2>"$r/cache.err") || { say "repo-cache $project: $(cat "$r/cache.err")"; fin '{"outcome":"blocked","kind":"repoUnreadable"}'; reported=1; exit 0; }; echo "$repo" > "$r/repo"; fi
+fi
 if [ -z "$repo" ]; then fin '{"outcome":"blocked","kind":"noRepoForProject"}'; reported=1; exit 0; fi
 timeout 60 git -C "$repo" fetch -q origin main 2>/dev/null
 n=1; while git -C "$repo" rev-parse --verify -q "refs/heads/$br" >/dev/null; do n=$((n + 1)); br=agent/$id-$n; done   # a retry never meets the branch the last attempt kept
-tid=${br#agent/}
-out=$(wtr switch -c "$br" --base origin/main --no-cd --yes --format json 2>"$r/wt.err") || { say "worktree failed: $out $(cat "$r/wt.err")"; fin '{"outcome":"blocked","kind":"worktreeFailed"}'; reported=1; exit 0; }
-work=$(jq -r '.path' <<<"$out"); [ -d "$work" ] || { say "no worktree path in: $out"; exit 1; }
+tid=${br#agent/}; echo "$br" > "$r/branch"
+if [ -z "$foreign" ]; then
+  out=$(wtr switch -c "$br" --base origin/main --no-cd --yes --format json 2>"$r/wt.err") || { say "worktree failed: $out $(cat "$r/wt.err")"; fin '{"outcome":"blocked","kind":"worktreeFailed"}'; reported=1; exit 0; }
+  work=$(jq -r '.path' <<<"$out"); [ -d "$work" ] || { say "no worktree path in: $out"; exit 1; }
+  wtr config state vars set "claim=$id" --branch "$br" >/dev/null 2>&1; tooldir=$work
+else   # the fleet-git layout scripts/task also uses: <clone>.wt/agent-<id>, from the FRESHLY fetched origin/main (the clone's own main is only a cache)
+  work=$repo.wt/agent-$tid; git -C "$repo" worktree add -q "$work" -b "$br" origin/main 2>"$r/wt.err" || { say "worktree failed: $(cat "$r/wt.err")"; fin '{"outcome":"blocked","kind":"worktreeFailed"}'; reported=1; exit 0; }
+  tooldir=$tool
+fi
 base=$(git -C "$work" rev-parse HEAD)
-wtr config state vars set "claim=$id" --branch "$br" >/dev/null 2>&1
-say "worktree $work (branch $br, base ${base:0:9})"
+say "worktree $work (project $project, branch $br, base ${base:0:9})"
 mkdir -p "$scratch/home" "$scratch/journals" "$scratch/tmp"
 # PREBUILD (S1 finding): a new worktree copies the primary clone's .lake, which is as stale as the last build on this host; the finish check builds only when the diff has code, but its tests
 # (test_ledger_reach: "proved fell from 41 to 32") read that cache: a correct docs change then FAILS the check. So the harness brings the worktree's build up to date first, with the targets
 # gate-finish.py itself names, outside the jail, under a timeout: harness time, not the agent's (it then spends no calls and no tokens on a stale cache).
-tb=$(date +%s); targets=$(python3 - "$work" <<'PY'
+tb=$(date +%s); targets=; [ -n "$foreign" ] || targets=$(python3 - "$work" <<'PY'
 import importlib.util as u, sys
 s = u.spec_from_file_location("g", sys.argv[1] + "/scripts/gate-finish.py"); m = u.module_from_spec(s); s.loader.exec_module(m); print(*m.BUILD[2:])
 PY
@@ -151,10 +170,10 @@ You created it, you destroy it: before you finish, destroy every worktree, tmp d
 aenv=(PYTHONDONTWRITEBYTECODE=1 LUNG_HOME="$scratch/home" LUNG_PY_STATE="$scratch/state" LUNG_MAX_TASKS=1 LUNG_BUDGET="$budget" LUNG_CALLS_PER_HOUR="$(p '.calls_per_hour // 60')" LUNG_VERIFY_ROUNDS="$(p '.verify_rounds // 6')")
 if [ "$worker" = mock ]; then
   delay=0; [[ $mock == slow:* ]] && delay=$((${mock#slow:} * 1000)); [ "$mock" = stall ] && { delay=600000; aenv+=(LUNG_TIMEOUT_MS=3000); }   # stall: a route that never answers (a 3 s call deadline): the run ends blocked(providerStall)
-  code="open('docs/pilot-$id.md','w').write('made by $me for $id\\n')"; final="done: wrote docs/pilot-$id.md"
+  code="import os; os.makedirs('docs', exist_ok=True); open('docs/pilot-$id.md','w').write('made by $me for $id\\n')"; final="done: wrote docs/pilot-$id.md"
   [ "$mock" = blocked ] && { code="pass"; final="blocked: needs a decision, nothing changed"; }
   script=$(jq -nc --arg c "$code" --arg d "$final" --argjson t "$delay" '{delay_ms:$t,replies:[{tool_calls:[{name:"python",arguments:{code:$c}}]},$d]}')
-  python3 "$work/scripts/mock_llm.py" 0 "$script" > "$scratch/mock.port" & msrv=$!
+  python3 "$tooldir/scripts/mock_llm.py" 0 "$script" > "$scratch/mock.port" & msrv=$!
   for _ in $(seq 100); do grep -q '^PORT ' "$scratch/mock.port" && break; sleep 0.05; done; port=$(sed -n 's/^PORT //p' "$scratch/mock.port")
   [ "$mock" = fail ] && port=1                                                 # a dead port: the provider call fails, the run ends typed `failed`
   aenv+=(LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000); launch="env ${aenv[*]}"
@@ -165,9 +184,9 @@ fi
 # the worker runs in its own process group (the trap signals that group: a pid this run started); no LUNG_*/MOCK_* of the caller reaches anything except what is named here
 cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); do cleanenv+=(-u "$v"); done
 t1=$(date +%s)
-setsid env "${cleanenv[@]}" TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" bash -c '
+setsid env "${cleanenv[@]}" TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" ${foreign:+LUNG_TASK_REPO="$repo"} bash -c '
   cd "$1" && timeout --kill-after=20 "$2" mise exec -- scripts/task "$3" "$4" 2>&1 | while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done
-  exit "${PIPESTATUS[0]}"' _ "$work" "$(p '.wall_s // 900')" "$tid" "$prompt" > "$scratch/agent.out" 2>&1 & apid=$!
+  exit "${PIPESTATUS[0]}"' _ "$tooldir" "$(p '.wall_s // 900')" "$tid" "$prompt" > "$scratch/agent.out" 2>&1 & apid=$!
 wait "$apid"; trc=$?; kill -TERM -- "-$apid" 2>/dev/null; apid=; t2=$(date +%s)
 sed 's/^[0-9]*\.[0-9]* //' "$scratch/agent.out" > "$scratch/agent.out.plain"
 fin=$(sed -n 's/^report from agent: //p' "$scratch/agent.out.plain" | tail -1); arc=$(sed -n 's/^task: agent exit \([0-9]*\);.*/\1/p' "$scratch/agent.out.plain" | tail -1)
@@ -206,16 +225,18 @@ if [ "$o" = done ] && [ "$k" = verified ]; then
     off) say "verified $id held (LUNG_LAND=off): branch $br keeps the commit";;
     *) wtp=$(wt_of "$repo" "${br#agent/}")
        if [ -z "$wtp" ]; then o=blocked; k=noWorktreeToLand
+       elif [ ! -x "$wtp/scripts/land-direct" ]; then o=blocked; k=noLander; say "NOLANDER $id: $project has no executable scripts/land-direct: nothing is pushed by any other route; branch $br keeps the commit"
        else
-         ( cd "$wtp" && LAND_DEADLINE=3600 LAND_ATTEMPTS=30 TEST_JOBS=2 timeout --kill-after=30 5400 mise exec -- scripts/land-direct ) > "$scratch/land.log" 2>&1; lrc=$?
-         if [ "$lrc" = 0 ]; then landed_sha=$(git -C "$wtp" ls-remote origin refs/heads/main 2>/dev/null | cut -c1-7)
+         # the project's OWN lander, in the item's worktree (a repository we own lands direct); mise may meet an untrusted checkout of another repository: trust the clone cache's paths for this process only
+         ( cd "$wtp" && { [ -z "$foreign" ] || export MISE_TRUSTED_CONFIG_PATHS="$HOME_/repos"; } && LAND_DEADLINE=3600 LAND_ATTEMPTS=30 TEST_JOBS=2 timeout --kill-after=30 5400 mise exec -- scripts/land-direct ) > "$scratch/land.log" 2>&1; lrc=$?
+         if [ "$lrc" = 0 ]; then o=landed; landed_sha=$(tail -n 1 "$scratch/land.log" | jq -r '.sha // empty' 2>/dev/null | cut -c1-7); [ -n "$landed_sha" ] || landed_sha=$(git -C "$wtp" ls-remote origin refs/heads/main 2>/dev/null | cut -c1-7); : > "$r/landed"
          else o=blocked; k=landRefused; say "LAND $id: the lander said exit $lrc: $(tail -n 4 "$scratch/land.log" | tr '\n' ' ')"; fi
        fi;;
   esac
 fi
-jq -nc --arg o "$o" --arg k "$k" --arg s "$sha" --arg b "$br" --arg h "$me" --arg f "$fin" --arg v "$verdict" --arg ft "$ftests" --arg w "$worker" --argjson tr "$trc" --argjson c "${calls:-0}" --argjson pt "${ptok:-0}" \
-  --argjson ct "${ctok:-0}" --argjson wall "$((t2 - t1))" --arg inf "${infer:-0}" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud}' > "$scratch/summary.json"
+jq -nc --arg o "$o" --arg k "$k" --arg s "$sha" --arg b "$br" --arg h "$me" --arg f "$fin" --arg v "$verdict" --arg ft "$ftests" --arg ls "$landed_sha" --arg w "$worker" --argjson tr "$trc" --argjson c "${calls:-0}" --argjson pt "${ptok:-0}" \
+  --argjson ct "${ctok:-0}" --argjson wall "$((t2 - t1))" --arg inf "${infer:-0}" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud}' > "$scratch/summary.json"
 fin "$(cat "$scratch/summary.json")" && reported=1
 say "reported $id: $o${k:+($k)} sha=${sha:--} calls=$calls wall=$((t2 - t1))s (prebuild ${buildS}s) inference=${infer:-0}s (task exit $trc, agent exit ${arc:--})"
-if [ -n "$landed_sha" ]; then append landed "$id" "$(jq -nc --arg s "$landed_sha" --arg h "$me" '{sha:$s,landedBy:$h,ci:"unread"}')" && say "LANDED $id: lung main $landed_sha (the lander, zero hands)"; fi
+[ -z "$landed_sha" ] || say "LANDED $id: $project main $landed_sha (the project's own lander, zero hands); the outcome is landed, with its sha"
 exit 0

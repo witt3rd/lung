@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 fail() { echo "tier1: pool-q: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 Q=pool/lung-q
-bash -n "$Q" pool/conformance.sh pool/lung-q-git pool/git/queue-git pool/inbox pool/enqueue pool/claim && python3 -c "compile(open('pool/git/fold').read(), 'fold', 'exec')" && ran_case || fail "a pool script does not parse"
+bash -n "$Q" pool/conformance.sh pool/lung-q-git pool/git/queue-git pool/inbox pool/enqueue pool/claim pool/repo-cache && python3 -c "compile(open('pool/git/fold').read(), 'fold', 'exec')" && ran_case || fail "a pool script does not parse"
 # a stand-in client: records its arguments and the SQL it was given, answers from $STUB_ANSWER, exits $STUB_RC
 cat > "$T/psql" <<'STUB'
 #!/usr/bin/env bash
