@@ -26,8 +26,6 @@ key (`file:`, `extern:`, `module:`, `toolchain:`, `lib:`, `tool:`, `host:`, `os:
 
 The count printed on every run, in `scripts/land-direct`'s summary and in PR bodies: `trust ledger: N entries (... gaps)`.
 
-**Tooling to replace (not a boundary of the machine, so no entry):** the protected-set approval rule, `scripts/protected-approvals.sh` and its records `scripts/protected-approvals.txt` (decision 0019), is a port of vbm-land's; replace by the vendored lander (vbm-land) after 2026-12-02.
-
 Entry format: **What** it is; **Enters** where it enters (files, extern declarations); **Assumes** what the machine assumes of it (the contract); **Test** the conformance test that can fail; **Owner**; **Plan**.
 
 ## The C substrate and what it links
@@ -269,7 +267,7 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Covers:** `extern:fp_stat` `extern:fp_touch` `extern:fp_zero`
 
 ### T32. The revert watchdog (`land-revert.yml`: a workflow that can push to main with a bot token)
-- **What:** `.github/workflows/land-revert.yml` runs `scripts/land-revert` on a fleet runner when the Tier 1 job of a push to main failed (workflow_run of `ci`, conclusion failure, event push). It re-runs the whole Tier 1 to find the first failing commit and lands a revert of it through `scripts/land-direct` (every gate, the approval rule, Tier 1 on the rebased tree, no inherited red), with `LUNG_BOT_TOKEN` (a push token) in the environment. An alert (exit 3) opens an issue. OFF unless the repository variable `LUNG_REVERT` is `on`.
+- **What:** `.github/workflows/land-revert.yml` runs `scripts/land-revert` on a fleet runner when the Tier 1 job of a push to main failed (workflow_run of `ci`, conclusion failure, event push). It re-runs the whole Tier 1 to find the first failing commit and lands a revert of it through `scripts/land-direct` (every gate, the lander's own-files refusal, Tier 1 on the rebased tree, no inherited red), with `LUNG_BOT_TOKEN` (a push token) in the environment. An alert (exit 3) opens an issue. OFF unless the repository variable `LUNG_REVERT` is `on`.
 - **Enters:** `.github/workflows/land-revert.yml` (the owner's merge: a workflow change is protected), `scripts/land-revert`, `scripts/land-direct`; the checkout is main's own tip, never a PR.
 - **Assumes:** (contract: docs/decisions/0021-land-revert.md) that `scripts/land-direct` judges the revert as any change (a revert of the lander's own files is refused, 12, and becomes an issue: the owner lands it by hand); that `LUNG_BOT_TOKEN` can push to main and is not otherwise used; that the pinned Lean and the fleet runner give the same Tier 1 as the push CI (a failure that does not reproduce is never reverted, an infra failure is not either).
 - **Test:** `scripts/test_land_revert.sh` (a real bare remote and the real lander: bisect, dependents, generated-file conflict, flake, infra, revert of a revert, a second culprit, hold, a culprit in the lander's own files; each with a negative) and its structural cases for the workflow (off by default, one watchdog at a time, never a pull-request trigger). Not run on a GitHub runner by any test.
@@ -284,7 +282,7 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Enters:** `scripts/pinned-libs.lock`, `scripts/pinned-lib.py`, `lakefile.lean` and `lake-manifest.json` (the dependency, fetched by lake from the public `https://github.com/witt3rd/vbm-json.git` at the locked rev: no credential of any kind); the closure gate reads the verdict (`scripts/ClosureGate.lean`, `pinClass`).
 - **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs, which are re-checked by `leanchecker --fresh` and nanoda in the library's own Tier 2 (`scripts/tier2.sh` of vbm-json at the pinned rev) and summarised by its obligation ledger and scorecard card (the card is issued on the scorecard host: lung does not rebuild `LeanJsonProofs`); the Lean compiler's C for it (T07) and the lake checkout of the locked rev.
 - **Test:** scripts/test_pinned_lib.sh (a stale rev, an edited spec file, a fork, an unlocked package and a malformed lock all fail); the closure gate's own self-tests (`pinClass`, `pinOleans`).
-- **Owner:** captain (the lock and its approvals are protected paths); upstream vbm-json is ours (`witt3rd/vbm-json`).
+- **Owner:** captain (the lock is not a protected path: nothing needs approval to change it); upstream vbm-json is ours (`witt3rd/vbm-json`).
 - **Plan:** verify. Add the library's proof modules to lung's Tier 2 (`leanchecker`, nanoda) so the recheck is lung's own rather than the library's; until then the pin is a trusted-by-hash claim and says so.
 - **Covers:** `pin:vbm-json`
 
@@ -293,7 +291,7 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Enters:** `scripts/pinned-libs.lock`, `lakefile.lean` and `lake-manifest.json` (the dependency, fetched by lake from `https://github.com/witt3rd/vbm-llm.git` at the locked rev: no credential of any kind once the repository is public); the closure gate reads the verdict as for T26. Its own dependency is `vbm-json` at the rev T26 pins (no diamond).
 - **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs (`leanchecker --fresh` and nanoda in its own Tier 2, its obligation ledger and scorecard card; lung does not rebuild `VbmLlmProofs`), the Lean compiler's C for it (T07) and the lake checkout of the locked rev. That the stream's events are split as the convention says is lung's own code (`LungSpec.WireReply.events`) until the library's event splitter (`vbm-sse`) is pinned.
 - **Test:** scripts/test_pinned_lib.sh (each fails on a stale rev, an edited spec file, a fork, an unlocked package), the closure gate's own self-tests, and the model-call suites of lung (`Lung.WireReplyCheck`, the mock-model scripts).
-- **Owner:** captain (the lock and its approvals are protected paths); upstream vbm-llm is ours (`witt3rd/vbm-llm`).
+- **Owner:** captain (the lock is not a protected path: nothing needs approval to change it); upstream vbm-llm is ours (`witt3rd/vbm-llm`).
 - **Plan:** verify, as T26: add the library's proof modules to lung's Tier 2.
 - **Covers:** `pin:vbm-llm`
 
