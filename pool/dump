@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# pool/dump: one dump of the pool database to a directory (the NAS): a backup, not a cleanup: it creates a file and never deletes one. Nightly from a timer on a host that mounts the NAS.
+#   dump [DIR]      DIR defaults to $LUNG_POOL_DUMP_DIR (/mnt/nasty/backups/lungpool). Writes lungpool-<UTC>.dump (pg_dump -Fc, written under a .part name and renamed when complete) and its .sha256.
+# Connection: lung-q's variables (LUNG_POOL_HOST, LUNG_POOL_PORT, LUNG_POOL_DB) and a role that may read every table: the owner (LUNG_POOL_USER=lungpool_owner, PGPASSWORD from Doppler LUNGPOOL_OWNER_PASSWORD).
+# Recovery point: a day. The contents are re-derivable (pending items re-enqueue by id; landed work is in git); restore with `pg_restore -d NEWDB`, then the host and role grants of pool/sql/grants.sql.
+export LC_ALL=C
+set -euo pipefail
+dir=${1:-${LUNG_POOL_DUMP_DIR:-/mnt/nasty/backups/lungpool}}
+export PGHOST=${LUNG_POOL_HOST:?LUNG_POOL_HOST} PGPORT=${LUNG_POOL_PORT:-5432} PGDATABASE=${LUNG_POOL_DB:-lungpool} PGUSER=${LUNG_POOL_USER:?LUNG_POOL_USER} PGCONNECT_TIMEOUT=10
+mkdir -p "$dir"
+f=$dir/lungpool-$(date -u +%Y%m%dT%H%M%SZ).dump
+trap 'rm -f -- "$f.part"' EXIT      # only the partial file this run made
+timeout 600 pg_dump -Fc --no-owner -f "$f.part"
+pg_restore -l "$f.part" >/dev/null   # it reads back: a dump that cannot be listed is not a backup
+mv -- "$f.part" "$f"; ( cd "$dir" && sha256sum "$(basename "$f")" > "$(basename "$f").sha256" )
+echo "dump: $f $(stat -c %s "$f") bytes, $(pg_restore -l "$f" | grep -c 'TABLE DATA') tables with data"
