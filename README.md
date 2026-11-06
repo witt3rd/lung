@@ -7,8 +7,10 @@ fleet coordination are verified. Built to run thousands of concurrent
 Successor in spirit to `rung` (agent first, no macro formalism). Developed by
 autonomous agents under trunk-based development. See `docs/decisions/0001-direction.md`.
 
-Method notes (azkg): `~/donald-azkg/lean4c.md` (architecture),
-`lean4c-sdlc.md` (review/CI), `trunk-based-dev.md` (integration).
+Method notes: the architecture and its verification rules are
+`docs/decisions/0007-system-proof-architecture.md` (direction: `docs/decisions/0001-direction.md`), the landing and
+CI model `docs/decisions/0012-land-direct.md` with `docs/worker-brief.md`, and the running state of the work
+`docs/HANDOFF.md`.
 
 ## Layout
 - `spec/`  — Lean 4 specification: state spaces, invariants, theorems. **Locked**: governance surface.
@@ -20,14 +22,23 @@ Method notes (azkg): `~/donald-azkg/lean4c.md` (architecture),
 ## Status
 Spec, proofs, runtime and a real-model driver exist for the agent loop (budget, retry, cancel, steer/follow-up,
 compaction by handoff or summary with a verbatim tail), tools (total dispatch, paging, doom-loop guard, effect
-typing), the journal (hash-chained, replayable, crash-recoverable), and a supervising steward. Fleet coordination
-(mandate, leases, grants, continuation ladder, provider failover) is specified and proved but not yet wired.
+typing), the journal (hash-chained, replayable, crash-recoverable), and a supervising steward. Wired today: the solo,
+steward and chief profiles, the chief's standing queue (`scripts/chief-run`, `docs/queue.md`), crew (`scripts/task`)
+and its read-only validator (`scripts/validate`), the steward's fleet verbs running on the spec's transitions
+(`impl/Lung/Fleet.lean`, `impl/Lung/Chief.lean`). Only specified, not yet wired: leases, the continuation ladder, the
+mandate, provider failover (their `spec/` modules still say so).
 `docs/plan.md` is the ledger of what is done and what is left; `docs/studies/loop-coverage.md` compares against
 five other harnesses.
 
 ## Gates
-- `scripts/tier1.sh`: forbidden-construct grep, full build, offline self-tests, 20,000-agent smoke.
-- `scripts/tier2.sh`: Tier 1 + `leanchecker --fresh` + axiom gate + external kernel (nanoda) + C symbol gate.
+- `scripts/tier1.sh` (pre-land): forbidden constructs, pinned libraries, the full build with zero warnings, the C
+  substrate symbol gate, the trust ledger, the offline self-tests and smoke runs (20,000 agents, watchdog, ingress,
+  depth guards), and every `scripts/test_*.sh`; the ratchets (generated C, closure — specified share and handler mass —
+  footprint, in-place updates, obligation ledger) are measured and printed, never gated. A crew's own finishing gate is
+  the cheaper, diff-selected `scripts/gate-finish.py`, not Tier 1.
+- `scripts/tier2.sh` (post-merge, slow): Tier 1 again, the process half of the footprint gate, `leanchecker --fresh`
+  over `LungSpec` and `Lung`, the axiom gate, the external kernel (nanoda), the mock `e2e` acceptance run, and the pool
+  conformance legs (where the host enables them).
 
 ## Try it
 `doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "prompt"`
