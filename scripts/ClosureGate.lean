@@ -24,6 +24,11 @@ DEFINITIONS (single source: this gate; other scripts and digests quote its print
     the C substrate and the Python guest (unmeasured in nodes). Contains the UNVERIFIED mass (e.g. Lung.CopilotNet): an inventory that leaves it out is short by it.
   specified share = mass(spec) / executed mass. Every run prints the parts, never a bare percentage:
     `spec N | refined N | handler N | boundary N | unverified N | total N | deciding N (D defs, P% of executed) | specified share P% (floor M%)`.
+  After the code-mass block, three lines, printed and never gated (no baseline line, no failure path):
+    `handler mass by type: IO-typed N (head of the definition's type is IO, EIO, BaseIO or EStateM) | other N | sum N (handler mass N)` (IO-typed + other = the handler mass;
+     a match helper is charged its parent's type);
+    `handler mass naming no IO.*, System.*, EIO or BaseIO constant and no @[extern] in its own value: N of M` (the names in its OWN value, not the closure's);
+    `spec mass that no LungSpec theorem statement mentions: N (K of S definitions, spec in name only until a theorem constrains them)`.
     `deciding` is the G2 detector's mass (below): the part of the non-spec mass that DECIDES (parses, branches on a spec value, picks a spec constructor).
 THE DECIDING CHECK (G2; lean4c.md 0.3(3): classification is CHECKED, not declared). Over every reached impl definition that is not `@[extern]` (whatever
   its label: handler, refined or UNVERIFIED), the verdict is a function of (environment, definition name) only: no list of ours is read to decide it, so a
@@ -98,6 +103,31 @@ def rootOf (env : Environment) (n : Name) : Name :=
   match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).getRoot | none => .anonymous
 
 def isMatcherName (n : Name) : Bool := match n with | .str _ s => s.startsWith "match_" | _ => false
+
+/-- The first component of a constant's name: `IO.FS.readFile` is an `IO` constant (`Init.System.IO` is the module it lives in, not its name). -/
+def headName (n : Name) : Name := match n with | .str p _ | .num p _ => if p.isAnonymous then n else headName p | _ => n
+
+/-- The head of a definition's type after its leading binders (`Expr.getForallBody.getAppFn`): the monad or data type it RETURNS. -/
+def typeHead (ci : ConstantInfo) : Name := ci.type.getForallBody.getAppFn.constName?.getD .anonymous
+
+/-- The heads that make a definition IO-typed: the monads it can return in (a def returning `EStateM.Result` is not an `EStateM` def). -/
+def ioHeads : List Name := [`IO, `EIO, `BaseIO, `EStateM]
+
+def isIOHead (h : Name) : Bool := ioHeads.contains h
+
+/-- The head of `n`'s return type: a match helper (`match_*`, `_sparseCasesOn_*`) takes its PARENT's (a helper's own type repeats the parent's head only by luck). -/
+def headOf (env : Environment) (n : Name) : Name :=
+  if isMatcherName n || Meta.isMatcherCore env n then
+    match env.find? n.getPrefix with | some ci => typeHead ci | none => .anonymous
+  else match env.find? n with | some ci => typeHead ci | none => .anonymous
+
+/-- Does the definition name no `IO.*`, `System.*`, `EIO` or `BaseIO` constant in its OWN value (`Expr.getUsedConstants`, not the closure), and carry no `@[extern]`? -/
+def namesNoIO (env : Environment) (n : Name) : Bool :=
+  if isExtern env n then false else
+  match env.find? n with
+  | none => true
+  | some ci => (match ci.value? with | some v => v.getUsedConstants | none => #[]).all fun c =>
+      !(["IO", "System", "EIO", "BaseIO"].contains (headName c).toString)
 
 def isParseFn (n : Name) : Bool :=
   ["Lean.Json.parse", "Lean.Json.getObjVal?", "Lean.Json.getObjValAs?", "Lean.Json.getObjValD", "Lean.Json.getStr?", "Lean.Json.getNat?", "Lean.Json.getInt?",
@@ -305,6 +335,12 @@ structure Measure where
   pinned : Array (String × String × String × Nat × String) := #[]
   /-- definitions counted in `spec` that are a verified pinned library's, not `LungSpec`'s (the ledger gate counts `LungSpec` only: scripts/test_ledger_reach.sh subtracts these) -/
   pinnedSpecDefs : Nat := 0
+  /-- handler mass by return type: IO-typed (`IO`, `EIO`, `BaseIO`, `EStateM` head after the binders), the rest, and `handler` mass whose definitions name no `IO.*`/`System.*`/`EIO`/`BaseIO` constant and are no `@[extern]` (all printed, never gated) -/
+  handlerIO : Nat := 0
+  handlerOther : Nat := 0
+  handlerNoIO : Nat := 0
+  /-- mass of the spec definitions that no `LungSpec` theorem statement mentions (the count is `uncovered`'s size) -/
+  uncoveredMass : Nat := 0
 
 /-- `s.contains n` for a string `n` (a substring test), in time linear in `s`: `String.contains` with a string pattern costs ~3 ms per 10 KB, and the handler loop of every measurement asked it
 ~40 times of tier1.sh (0.6 s of each ~2 s measurement). `splitOn` finds the same occurrences; the empty needle is contained in everything, as with `contains`. -/
@@ -373,6 +409,10 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
   let mut skipped : Std.HashMap String Nat := {}
   let mut oursReached := 0
   let mut externReached := 0
+  let mut handlerIO := 0
+  let mut handlerOther := 0
+  let mut handlerNoIO := 0
+  let mut uncoveredMass := 0
   for n in reach.toList do
     let some ci := env.find? n | continue
     if classify env n != "toolchain" && isExtern env n then externReached := externReached + 1
@@ -401,10 +441,15 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
       implModMass := implModMass.insert m (implModMass.getD m 0 + size)
       if isMatcherName n then matchMass := matchMass.insert n.getPrefix (matchMass.getD n.getPrefix 0 + size)   -- a match helper is its user's mass
       else cands := cands.push (n, m, size)
-    if cls == "spec" && classify env n == "spec" && !mentioned.contains n then uncovered := uncovered.push n   -- a pinned library's definitions are covered by ITS ledger, not by our theorems
+    if cls == "spec" && classify env n == "spec" && !mentioned.contains n then
+      uncovered := uncovered.push n   -- a pinned library's definitions are covered by ITS ledger, not by our theorems
+      uncoveredMass := uncoveredMass + size
     if cls == "handler" then
       let m := match env.getModuleIdxFor? n with | some i => (env.header.moduleNames[i.toNat]!).toString | none => "?"
       handlerMods := handlerMods.insert m (handlerMods.getD m 0 + size)
+      -- printed, never gated: the handler mass by return type, and the handler mass that names no IO constant at all
+      if isIOHead (headOf env n) then handlerIO := handlerIO + size else handlerOther := handlerOther + size
+      if namesNoIO env n then handlerNoIO := handlerNoIO + size
       if args.contains "--handlers" && (m == "Lung.Fleet" || m == "Lung.Chief") then IO.println s!"  def {size} {n}"
     if cls == arg "--show" "" then IO.println s!"  [{cls}] {n}"
     -- `--emit`: one machine line per executed definition outside the proofs, for scripts/trust-ledger-check.sh (class, module root for the toolchain, then the name)
@@ -431,7 +476,8 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
   let unlocked : Array (String × String × String × Nat × String) := (pinMass.toArray.filter fun (r, _) => !pins.contains r).qsort (fun a b => a.1 < b.1) |>.map fun (r, ms) =>
     (r, "unlocked", "its root is not a line of scripts/pinned-libs.lock", ms, "UNVERIFIED")
   let pinned := locked ++ unlocked
-  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, deciding, implModMass, skipped, oursReached, externReached, pinned, pinnedSpecDefs }
+  return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, deciding, implModMass, skipped, oursReached, externReached, pinned, pinnedSpecDefs,
+           handlerIO, handlerOther, handlerNoIO, uncoveredMass }
 
 /-! G2 negative fixtures: real definitions, judged by the SAME `verdict` at elaboration (a broken detector stops this gate before it runs). Pure I/O passes;
 parsing, branching on a spec inductive, picking a spec constructor and comparing a string to a literal fail; the closed alphabet passes only when listed. -/
@@ -476,6 +522,10 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
   IO.println "code mass (expression nodes; a count of definitions can be moved by merging or splitting, mass cannot):"
   for c in ["spec", "refined", "handler", "boundary", "toolchain", "UNVERIFIED"] do
     IO.println s!"  {c}: {mass.getD c 0}"
+  -- the handler mass, three ways (printed, never gated: no baseline line, no failure path)
+  IO.println s!"closure gate: handler mass by type: IO-typed {m.handlerIO} (head of the definition's type is IO, EIO, BaseIO or EStateM) | other {m.handlerOther} | sum {m.handlerIO + m.handlerOther} (handler mass {mass.getD "handler" 0})"
+  IO.println s!"closure gate: handler mass naming no IO.*, System.*, EIO or BaseIO constant and no @[extern] in its own value: {m.handlerNoIO} of {mass.getD "handler" 0}"
+  IO.println s!"closure gate: spec mass that no LungSpec theorem statement mentions: {m.uncoveredMass} ({uncovered.size} of {counts.getD "spec" 0} definitions, spec in name only until a theorem constrains them)"
   let (sm, em) := shareOf mass
   let floor? := shareFloor base
   let dm := m.deciding.foldl (fun a d => a + d.2.2.1) 0
