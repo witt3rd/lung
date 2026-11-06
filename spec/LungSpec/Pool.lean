@@ -644,4 +644,103 @@ theorem inv_enqueue (q : Queue) (i : Item) (hq : Inv q) (hn : ¬ q.entries.any (
     · exact hq.gates e he
     · simp at he; subst he; simp [Entry.gatesOk]
 
+
+theorem inv_regmap (q : Queue) (g : Quals → Quals) (hq : Inv q) (hid : ∀ H ∈ q.registry, (g H).id = H.id)
+    (hcap : ∀ H ∈ q.registry, q.used (g H).id ≤ (g H).capacity) : Inv { q with registry := q.registry.map g } := by
+  refine ⟨⟨hq.wf.1, ?_⟩, ?_, ?_, hq.keys, hq.gates⟩
+  · have := hq.wf.2; simp only [List.map_map]
+    have e : List.map ((·.id) ∘ g) q.registry = q.registry.map (·.id) := List.map_congr_left fun a ha => by simp [Function.comp, hid a ha]
+    simpa [e] using this
+  · intro e he w hw
+    obtain ⟨H, hH, hi⟩ := hq.held e he w hw
+    exact ⟨g H, List.mem_map.2 ⟨H, hH, rfl⟩, by rw [hid H hH, hi]⟩
+  · intro H' hH'
+    obtain ⟨H, hH, rfl⟩ := List.mem_map.1 hH'
+    exact hcap H hH
+
+theorem inv_register (q : Queue) (H : Quals) (hq : Inv q) : Inv (stepCore q (.register H)) := by
+  simp only [stepCore]
+  cases hh : q.host? H.id with
+  | none =>
+    have hnot : ∀ H' ∈ q.registry, H'.id ≠ H.id := fun H' h' he => by
+      have := List.find?_eq_none.1 hh H' h'; simp [he] at this
+    refine ⟨⟨hq.wf.1, ?_⟩, ?_, ?_, hq.keys, hq.gates⟩
+    · have := hq.wf.2
+      simp only [List.map_append, List.map_cons, List.map_nil, List.nodup_append, List.nodup_cons]
+      refine ⟨this, by simp, fun a ha b hb => ?_⟩
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.1 ha
+      simp only [List.mem_singleton] at hb; subst hb; exact hnot x hx
+    · intro e he w hw
+      obtain ⟨H', hH', hi⟩ := hq.held e he w hw
+      exact ⟨H', List.mem_append_left _ hH', hi⟩
+    · intro H' hH'
+      rcases List.mem_append.1 hH' with h' | h'
+      · exact hq.cap H' h'
+      · simp at h'; subst h'
+        rw [used_zero]; · exact Nat.zero_le _
+        intro e he hne
+        cases hh : e.state.holder? with
+        | none => simp [hh] at hne
+        | some w =>
+          simp [hh] at hne
+          obtain ⟨H'', hH'', hi⟩ := hq.held e he w hh
+          exact hnot H'' hH'' (hi.trans hne)
+  | some H₀ =>
+    simp only
+    split
+    · rename_i hu
+      exact inv_regmap q (fun H' => if H'.id == H.id then H else H') hq
+        (fun H' _ => by split <;> simp_all) (fun H' hH' => by split <;> first | exact hu | exact hq.cap H' hH')
+    · exact hq
+
+theorem inv_drain (q : Queue) (h : HostId) (hq : Inv q) : Inv (stepCore q (.drain h)) :=
+  inv_regmap q (fun H => if H.id == h then { H with draining := true } else H) hq
+    (fun H _ => by by_cases c : H.id == h <;> simp [c]) (fun H hH => by by_cases c : H.id == h <;> simp [c] <;> exact hq.cap H hH)
+
+theorem sweepEntry_cases (q : Queue) (e : Entry) : q.sweepEntry e = e ∨ (e.state = .pending ∧ ∃ k, q.sweepEntry e = { e with state := .blocked k }) := by
+  unfold Queue.sweepEntry
+  split
+  · left; rfl
+  · rename_i h
+    simp at h
+    split
+    · right; exact ⟨h, _, rfl⟩
+    · split
+      · right; exact ⟨h, _, rfl⟩
+      · left; rfl
+
+theorem inv_sweep (q : Queue) (hq : Inv q) : Inv (stepCore q .sweep) := by
+  simp only [stepCore, Queue.sweep]
+  refine inv_map q _ hq (fun e _ => ?_) (fun e _ hg => ?_)
+  · rcases sweepEntry_cases q e with h | ⟨-, k, h⟩ <;> rw [h]
+    · exact ⟨rfl, Or.inr rfl⟩
+    · exact ⟨rfl, Or.inl rfl⟩
+  · rcases sweepEntry_cases q e with h | ⟨-, k, h⟩ <;> rw [h]
+    · exact hg
+    · simp [Entry.gatesOk]
+
+theorem sum_update (id : ItemId) (F : Entry → Entry) (c : Entry → Nat) :
+    ∀ (l : List Entry) (e0 : Entry), e0 ∈ l → e0.item.id = id → (l.map (·.item.id)).Nodup →
+    (l.map fun e => c (if e.item.id == id then F e else e)).sum + c e0 = (l.map c).sum + c (F e0)
+  | [], e0, hm, _, _ => by simp at hm
+  | x :: xs, e0, hm, hi, hn => by
+    simp only [List.map_cons, List.nodup_cons, List.mem_map, List.sum_cons] at hn ⊢
+    rcases List.mem_cons.1 hm with rfl | hm'
+    · have : (xs.map fun e => c (if e.item.id == id then F e else e)) = xs.map c := List.map_congr_left fun y hy => by
+        have : y.item.id ≠ id := fun hh => hn.1 ⟨y, hy, hh.trans hi.symm⟩
+        simp [this]
+      rw [this]; simp [hi]; omega
+    · have hx : x.item.id ≠ id := fun hh => hn.1 ⟨e0, hm', hi.trans hh.symm⟩
+      have := sum_update id F c xs e0 hm' hi hn.2
+      simp [hx] at this ⊢; omega
+
+theorem keysFree_disjoint (q : Queue) (it : Item) (hk : q.keysFree it = true) (e : Entry) (he : e ∈ q.entries)
+    (hh : e.state.holder?.isSome) : ∀ k ∈ it.keys, k ∉ e.item.keys := by
+  intro k hk' hke
+  simp only [Queue.keysFree, List.all_eq_true] at hk
+  have := hk k hk'
+  simp only [Queue.heldKeys, List.mem_flatMap, List.mem_filter] at this
+  simp at this
+  exact this e he hh hke
+
 end LungSpec.Pool
