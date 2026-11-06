@@ -124,30 +124,36 @@ theorem line_mentions (r : Rec) : ∃ a b : String, line r = a ++ toString r.id 
 
 /-! ## The brief, as the crew coder reads it, and one task, as the steward does -/
 
-/-- The brief of a task, in the words the crew coder's prompt carries. -/
+/-- The brief of a task, as the steward reads it back (`read_task`). -/
 def briefSegs (r : Rec) : List Seg :=
   [.lit "Goal: ", .lit r.goal, .lit "\nDone when: ", .lit r.doneWhen, .lit "\nDelivery: ", .lit r.delivery, .lit "\nAutonomy: ", .lit r.autonomy]
 
-def briefPrompt (r : Rec) : String := render (briefSegs r)
+/-- **The brief as the crew coder reads it: the EDIT to make.** The goal leads and is the work; the done-when is what the *validator* checks, said as such (the crew is not asked to quote greps or prove it in its report, and never runs the repository's Tier 1: the first observed run ran it three times, 508 s; those
+steers were obeyed as orders and cost the edit, `unproductive-calls` H4); delivery says, of this jail only, that it has no network and the harness commits, so the crew does not commit or push from it (a push in a jail with no route is a wasted probe; a repository with a network and `edit_and_commit` is not contradicted). -/
+def crewSegs (r : Rec) : List Seg :=
+  [.lit "Your task (make the edit; do not describe it): ", .lit r.goal, .lit "\nThe validator will check: ", .lit r.doneWhen,
+   .lit ". You do not prove this in your report: the edit is the work. Do not run the repository's Tier 1 or its test suite yourself: the harness runs the finish check and the validator judges the rest.\nDelivery: ", .lit r.delivery, .lit ". This jail has no network and the harness commits what you change, so do not commit or push from it.\nAutonomy: ", .lit r.autonomy]
+
+def briefPrompt (r : Rec) : String := render (crewSegs r)
 
 /-- The crew coder's prompt when its task is sent back: the brief, what the validator said, and the steward's instructions. -/
 def reworkPrompt (r : Rec) (instructions : String) : String :=
-  render (briefSegs r ++ [.lit "\n\nRework requested. Validator said: ", .lit r.verdict, .lit "\nInstructions: ", .lit instructions])
+  render (crewSegs r ++ [.lit "\n\nRework requested. Validator said: ", .lit r.verdict, .lit "\nInstructions: ", .lit instructions])
 
 /-- **The prompt carries the whole brief.** -/
 theorem prompt_mentions (r : Rec) : ∀ f ∈ [r.goal, r.doneWhen, r.delivery, r.autonomy], ∃ a b : String, briefPrompt r = a ++ f ++ b := by
   intro f hf
-  have : Seg.lit f ∈ briefSegs r := by
+  have : Seg.lit f ∈ crewSegs r := by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
-    rcases hf with rfl | rfl | rfl | rfl <;> simp [briefSegs]
+    rcases hf with rfl | rfl | rfl | rfl <;> simp [crewSegs]
   simpa [briefPrompt, Seg.text] using render_mentions this
 
 /-- **A sent-back task's prompt carries the verdict and the instructions** (and so the brief). -/
 theorem rework_mentions (r : Rec) (i : String) : ∀ f ∈ [r.goal, r.verdict, i], ∃ a b : String, reworkPrompt r i = a ++ f ++ b := by
   intro f hf
-  have : Seg.lit f ∈ briefSegs r ++ [.lit "\n\nRework requested. Validator said: ", .lit r.verdict, .lit "\nInstructions: ", .lit i] := by
+  have : Seg.lit f ∈ crewSegs r ++ [.lit "\n\nRework requested. Validator said: ", .lit r.verdict, .lit "\nInstructions: ", .lit i] := by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
-    rcases hf with rfl | rfl | rfl <;> simp [briefSegs]
+    rcases hf with rfl | rfl | rfl <;> simp [crewSegs]
   simpa [reworkPrompt, Seg.text] using render_mentions this
 
 /-- One task, shown: its id, stage, brief, author, worktree, verdict, pull request and last report. -/

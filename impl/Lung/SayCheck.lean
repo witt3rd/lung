@@ -13,8 +13,11 @@ open LungSpec LungSpec.Steward LungSpec.Records LungSpec.Refusal
 namespace Legacy
 def briefPrompt (r : Rec) : String :=
   s!"Goal: {r.goal}\nDone when: {r.doneWhen}\nDelivery: {r.delivery}\nAutonomy: {r.autonomy}"
+/-- The crew's prompt since the brief fix (the edit leads; the done-when is the validator's; the harness commits, no push): a deliberate difference, pinned as a literal. -/
+def crewPrompt (r : Rec) : String :=
+  s!"Your task (make the edit; do not describe it): {r.goal}\nThe validator will check: {r.doneWhen}. You do not prove this in your report: the edit is the work. Do not run the repository's Tier 1 or its test suite yourself: the harness runs the finish check and the validator judges the rest.\nDelivery: {r.delivery}. This jail has no network and the harness commits what you change, so do not commit or push from it.\nAutonomy: {r.autonomy}"
 def rework (r : Rec) (instructions : String) : String :=
-  briefPrompt r ++ "\n\nRework requested. Validator said: " ++ r.verdict ++ "\nInstructions: " ++ instructions
+  crewPrompt r ++ "\n\nRework requested. Validator said: " ++ r.verdict ++ "\nInstructions: " ++ instructions
 def list (rs : Array Rec) : String :=
   if rs.isEmpty then "(no tasks)" else "\n".intercalate (rs.toList.map fun r => s!"{r.id}  {stageName r.stage}  {r.goal.take 70}")
 def read (r : Rec) : String :=
@@ -60,7 +63,7 @@ def selfTest : IO UInt32 := do
         if Say.words { c with verb := v } fresh r != want then IO.eprintln s!"[say] {v} fresh={fresh}: {Say.words { c with verb := v } fresh r} <> {want}"; bad := bad + 1
   for r in RecordsCheck.recs ++ extra do
     n := n + 1
-    if Say.briefPrompt r != Legacy.briefPrompt r then IO.eprintln s!"[say] prompt of {r.id}"; bad := bad + 1
+    if Say.briefPrompt r != Legacy.crewPrompt r then IO.eprintln s!"[say] prompt of {r.id}"; bad := bad + 1
     if Say.reworkPrompt r "fix\nit é" != Legacy.rework r "fix\nit é" then IO.eprintln s!"[say] rework prompt of {r.id}"; bad := bad + 1
     if Say.read r != Legacy.read r then IO.eprintln s!"[say] read of {r.id}"; bad := bad + 1
   -- the listing: every prefix of the corpus, byte for byte (the newline-free goals)

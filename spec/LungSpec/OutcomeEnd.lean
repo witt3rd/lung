@@ -1,6 +1,7 @@
 import LungSpec.Outcome
 import LungSpec.Reply
 import LungSpec.Verifier
+import LungSpec.HostDrive
 /-! # How the machine ends a run in an outcome (docs/decisions/0020-typed-outcomes.md)
 
 `LungSpec.Outcome` is what a run's end *says*; this module is the machine's side of it, three facts about the step functions the profile's finish tool (`Profile.finishTool ≠ 0`) adds:
@@ -67,5 +68,28 @@ theorem terminal_step_outcome (continues : Payload → Bool) (s : Agent) (ev : E
       (Outcome.ofReport store final q).ok = true ∧ (Outcome.finalize none (Outcome.ofReport store final q)).isSome = true := by
   obtain ⟨to, q, h⟩ := terminal_step_report continues s ev hnt hT
   exact ⟨to, q, h, fun store final => ⟨Outcome.ofReport_ok store final q, rfl⟩⟩
+
+/-- **A run ended with this outcome** (the first-write stop): its record and its words, once. -/
+def endOutcome (o : Outcome.Outcome) (cur : Option String) : Option (Option Entry × String) :=
+  (Outcome.finalize cur o).map fun r => (some r.1, r.2)
+
+/-- **What the `report` action does** (the run's end): under the contract the one typed outcome (its record and its words, once); without it the reply's own words as always (`HostDrive.firstReport`). `none`: the run already reported, nothing is written. -/
+def endReport (on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) : Option (Option Entry × String) :=
+  if on = true then endOutcome (Outcome.ofReport store final p) cur
+  else match cur with
+    | some _ => none
+    | none => some (none, HostDrive.reportText store p)
+
+/-- Off, the report is exactly what it was (`HostDrive.firstReport`) and no record is written. -/
+theorem endReport_off (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
+    ((endReport false store final p cur).elim cur fun r => some r.2) = HostDrive.firstReport store p cur ∧ ∀ r ∈ endReport false store final p cur, r.1 = none := by
+  cases cur <;> simp [endReport, HostDrive.firstReport]
+
+/-- On, the end is recorded and reported once: the first time with the outcome's record and its words, never again. -/
+theorem endReport_on_once (store : Array String) (final : Bool) (p : Payload) (r : String) :
+    endReport true store final p (some r) = none ∧
+    endReport true store final p none = some (some (Outcome.record (Outcome.ofReport store final p)), Outcome.render (Outcome.ofReport store final p)) := ⟨rfl, rfl⟩
+
+theorem endOutcome_once (o : Outcome.Outcome) (r : String) : endOutcome o (some r) = none ∧ endOutcome o none = some (some (Outcome.record o), Outcome.render o) := ⟨rfl, rfl⟩
 
 end LungSpec.System

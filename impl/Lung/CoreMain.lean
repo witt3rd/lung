@@ -20,10 +20,11 @@ def emit (o : LungSpec.CliPlan.Output) : IO UInt32 := do
 /-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. What is settled, and every line said, is the spec's
 (`LungSpec.RecoverPlan.plan`); this reads the journal and performs the plan. -/
 def recover (path : String) : IO UInt32 := do
-  -- a run that ended with a blocked stop is not resumed (it would ask the model again): its marker is beside the journal (`LungSpec.Refusal.blockedMarker`)
-  if let some m ← (some <$> IO.FS.readFile (LungSpec.Refusal.blockedMarker path)).catchExceptions fun _ => pure none then
-    IO.eprintln (LungSpec.Refusal.recoverRefused path m)
-    return 1
+  -- a run that already ended holds its outcome (`LungSpec.Outcome.record`): it is not resumed, whatever else is in flight, and no model is called. Read before the journal is opened for writing.
+  let (_, ended) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  if let some o := LungSpec.Outcome.outcomeOf ended.toList then
+    IO.println (LungSpec.Outcome.recoverEnded path o)
+    return (LungSpec.Outcome.exitOf o).toUInt32
   let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
   let finish ← Lung.Instances.startBeat jr path
   let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
@@ -75,7 +76,6 @@ def runPrompt (prompt : String) : IO UInt32 := do
   let first ← Lung.Interp.put env prompt
   let report ← IO.mkRef none
   let _ ← Lung.Interp.drive p env { turn := t0, queue := [(.deliver .owner ⟨1, first⟩, none)] } report
-  for m in ← env.stop.get do IO.FS.writeFile (LungSpec.Refusal.blockedMarker jpath) m     -- the run ended at a blocked stop: `--recover` will not resume it
   finish
   printMetrics env
   match ← report.get with

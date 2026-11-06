@@ -22,7 +22,7 @@ structure Setup where
   sandbox : Option Lung.Py.Sandbox := none
   spill   : System.FilePath
   roleInbox : Bool := false              -- a role with members keeps an inbox even when nobody steers it
-  stop    : Option (IO.Ref (Option String)) := none   -- a coder's first-write stop (`Interp.drive` makes no further model call once it is set)
+  stop    : Option (IO.Ref (Option LungSpec.Outcome.Outcome)) := none   -- a coder's first-write stop (`Interp.drive` makes no further model call once it is set)
 
 /-- A natural from the environment; how it is read (unset or not a decimal is the default) is `LungSpec.RoleGuard.parseNat`. -/
 def natEnv (k : String) (d : Nat) : IO Nat := do
@@ -75,7 +75,7 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
     Lung.Store.excerpt lim.excerptBytes spill (← IO.monoNanosNow) out
   -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
   let orient ← Lung.Instructions.orientation s.workNamed true
-  pure { ports := #[Lung.Ports.pythonPort sb ex stop], sysText := Lung.Llm.nativePreamble ++ orient, sandbox := some sb, spill, stop := some stop }
+  pure { ports := #[Lung.Ports.pythonPort sb ex stop], sysText := Lung.Llm.nativePreamble ++ LungSpec.Outcome.sysNote (LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") true) ++ orient, sandbox := some sb, spill, stop := some stop }
 
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
 def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) : IO (Option Lung.Verifier.Cfg × Nat) := do
@@ -103,11 +103,15 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
   let (gateCfg, gateRounds) ← gateFromEnv ((← IO.getEnv "LUNG_WORKDIR").getD ".") setup.members
   let storeR ← IO.mkRef texts
   let reasoning ← if ← Lung.Reasoning.enabled then some <$> Lung.Reasoning.start jpath key else pure none
+  let callsR ← IO.mkRef #[]
+  -- the typed-outcome contract (`LungSpec.Outcome.enabled`): a solo coder only, off unless `LUNG_OUTCOMES=1`; its `finish` is the last tool, after `recall`
+  let outcomes := LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") (setup.members.isNone && setup.sandbox.isSome)
+  let base0 := setup.ports.push (Lung.Ports.recallPort storeR)
   let env : Lung.Interp.Env :=
-    { store := storeR, calls := (← IO.mkRef #[]), tools := setup.ports.push (Lung.Ports.recallPort storeR), sandbox := setup.sandbox, spillDir := setup.spill,
+    { store := storeR, calls := callsR, tools := (LungSpec.Outcome.toolsFor outcomes base0.toList (Lung.Ports.finishPort callsR)).toArray, sandbox := setup.sandbox, spillDir := setup.spill,
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
-      inbox := (← inboxFor setup jpath), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)),
-      reasoning }
-  pure (env, Lung.Interp.profileOf lim (setup.ports.size + 1) gateRounds)
+      inbox := (← inboxFor setup jpath), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
+      editSteer := (← IO.getEnv "LUNG_EDIT_STEER") == some "1" }
+  pure (env, Lung.Interp.profileOf lim (LungSpec.Outcome.toolCount outcomes base0.size) gateRounds (LungSpec.Outcome.finishSlot outcomes base0.size))
 

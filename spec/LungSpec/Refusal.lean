@@ -307,59 +307,14 @@ theorem fleet_mentions (c : FleetCtx) (r : Reply) : ∀ f ∈ fleetFacts c r, �
 
 end Fleet
 
-/-! ### The first-write stop: the report of a run that was ended at its first write to a read-only path -/
+/-! ### The first-write stop: the words of the reason a run was ended at its first write to a read-only path -/
 
-/-- What a crew is told, and what its report says, when its run is ended at its first write to a path the jail mounts read-only: the typed `blocked(readOnlyPath ...)` (the harness-authored
-outcome of the typed-outcome design), in plain words, and what to do. -/
-def writeStopBody (bs : List Feasibility.Blocked) : List Seg :=
-  [.lit "blocked(", .lit (Feasibility.tagOf bs), .lit "): this run wrote to a path that is ", .lit phJailRO, .lit ", so it was stopped at its first write there and no further model call was made. ",
+/-- What a crew is told, in plain words, when its run is ended at its first write to a path the jail mounts read-only, and what to do. It is the `reason` of the typed `blocked(readOnlyPath)` outcome
+(`LungSpec.Outcome.writeStopOutcome`: the harness-authored outcome, the same shape whoever decides). -/
+def writeStopReason : String :=
+  render [.lit "this run wrote to a path that is ", .lit phJailRO, .lit ", so it was stopped at its first write there and no further model call was made. ",
    .lit phToDo, .lit " give the change to a lane that can write there; name only files the crew can write; or declare the task read_only if it changes nothing."]
 
-def writeStopWording (bs : List Feasibility.Blocked) : String := render (bracket (writeStopBody bs))
-
-theorem writeStop_bracketed (bs : List Feasibility.Blocked) : ∃ body : String, writeStopWording bs = "[" ++ body ++ "]" := ⟨render (writeStopBody bs), render_bracket _⟩
-
-/-- **The report of a run's first write to a read-only path**, from the jail's read-only entries (absolute), the work tree and the STRUCTURED parts of a tool result (`Feasibility.writeBlock`: the uncaught
-exception, the outputs of a failed command): none when they name no refused write under them. -/
-def writeStop (ro : List String) (work : String) (error : Option String) (outs : List String) : Option String :=
-  match Feasibility.writeBlock ro work error outs with
-  | [] => none
-  | bs => some (writeStopWording bs)
-
-/-- **A stop only for a refused read-only write**: a report exists only when the result names such a path (`Feasibility.writeBlock` is non-empty), and it carries them. -/
-theorem writeStop_some (ro : List String) (work : String) (error : Option String) (outs : List String) (m : String) (h : writeStop ro work error outs = some m) :
-    ∃ bs, Feasibility.writeBlock ro work error outs = bs ∧ bs ≠ [] ∧ m = writeStopWording bs := by
-  unfold writeStop at h
-  cases hb : Feasibility.writeBlock ro work error outs with
-  | nil => simp [hb] at h
-  | cons x xs => simp [hb] at h; exact ⟨x :: xs, rfl, by simp, h.symm⟩
-
-/-- **The stop names every path it stopped on, in the typed tag.** -/
-theorem writeStop_mentions (bs : List Feasibility.Blocked) : ∃ a b : String, writeStopWording bs = a ++ Feasibility.tagOf bs ++ b := by
-  have hm : Seg.lit (Feasibility.tagOf bs) ∈ bracket (writeStopBody bs) := bracket_mem (by simp [writeStopBody])
-  obtain ⟨a, b, e⟩ := render_mentions hm
-  exact ⟨a, b, by simpa [writeStopWording, Seg.text] using e⟩
-
-
-/-- Where a run that ended with a blocked stop keeps its report: beside its journal. `lung-agent --recover` finds it there and refuses to resume (the stop ended the run in the handler with a model call pending, so a resumed run would ask the model again). -/
-def blockedMarker (journal : String) : String := journal ++ ".blocked"
-
-/-- What `--recover` says instead of resuming a run that ended with a blocked stop: bracketed, naming the journal and carrying the stop's own report. -/
-def recoverRefusedBody (journal report : String) : List Seg :=
-  [.lit "refused: the run in ", .lit journal, .lit " ended with a blocked stop and is not resumed (a resumed run would ask the model again). Its report: ", .lit report,
-   .lit " ", .lit phToDo, .lit " fix what blocked it (or give the change to a lane that can), then start a new task."]
-
-def recoverRefused (journal report : String) : String := render (bracket (recoverRefusedBody journal report))
-
-theorem recoverRefused_bracketed (j r : String) : ∃ body : String, recoverRefused j r = "[" ++ body ++ "]" := ⟨render (recoverRefusedBody j r), render_bracket _⟩
-
-/-- **The refusal names the journal and carries the stop's report.** -/
-theorem recoverRefused_mentions (j r : String) : (∃ a b : String, recoverRefused j r = a ++ j ++ b) ∧ ∃ a b : String, recoverRefused j r = a ++ r ++ b := by
-  have h1 : Seg.lit j ∈ bracket (recoverRefusedBody j r) := bracket_mem (by simp [recoverRefusedBody])
-  have h2 : Seg.lit r ∈ bracket (recoverRefusedBody j r) := bracket_mem (by simp [recoverRefusedBody])
-  obtain ⟨a, b, e⟩ := render_mentions h1
-  obtain ⟨a', b', e'⟩ := render_mentions h2
-  exact ⟨⟨a, b, by simpa [recoverRefused, Seg.text] using e⟩, ⟨a', b', by simpa [recoverRefused, Seg.text] using e'⟩⟩
 
 /-! ## Words the handlers still wrote inline, for a call that is not a reply of a verb -/
 

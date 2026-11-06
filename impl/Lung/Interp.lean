@@ -71,8 +71,31 @@ def poll (e : Env) : IO (List (SEvent × Option String)) := do
   e.seen.modify (LungSpec.Provenance.admitIdsE seen items ++ ·)
   pure out
 
+/-- Perform a run's end as the spec decided it (`LungSpec.System.endReport`): the record, if any, goes to the journal and the words become the report; nothing when the run already ended. -/
+def applyEnd (e : Env) (report : IO.Ref (Option String)) (r : Option (Option LungSpec.Entry × String)) : IO Unit := do
+  for (entry, text) in r do
+    for en in entry do for j in e.journal do j.append en
+    report.set (some text)
+
+/-- What `git status --porcelain` printed in the jail's work tree (`none`: no jail, not a repository, or the command failed). -/
+def readTree (e : Env) : IO (Option String) := do
+  let some sb := e.sandbox | return none
+  let o ← IO.Process.output { cmd := "git", args := #["-C", sb.cfg.workdir.toString, "status", "--porcelain"] }
+  return if o.exitCode == 0 then some o.stdout else none
+
 /-- Perform `act` when the flag says so, else answer `dflt`: the flag is the spec's decision, read here and not made. -/
 def onlyIf {α : Type} (flag : Bool) (act : IO α) (dflt : α) : IO α := if flag then act else pure dflt
+
+/-- The edit-milestone notice for the next call (`LungSpec.EditSteer.note` decides; this reads the tree only when the experiment is on, records the audit line and counts). -/
+def editNote (e : Env) (left : Nat) : IO (Option String) := do
+  let tree ← onlyIf e.editSteer (readTree e) none
+  match LungSpec.EditSteer.note e.editSteer tree e.lim.budget left (← e.stats.get).steered with
+  | none => pure none
+  | some (n, text) =>
+    e.stats.modify fun x => { x with steered := n }
+    if let some j := e.journal then j.append (.record "notice" text)
+    IO.eprintln s!"[core] edit notice {n} shown on this call only"
+    pure (some text)
 
 /-- The simulated process death after the `n`th recorded event (`crashAfter`: the test hook). -/
 def die (n : Nat) : IO Unit := do
@@ -96,10 +119,10 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         onlyIf (LungSpec.HostDrive.crashesAt e.crashAfter n) (die n) ()
       | .ack id => if let some ib := e.inbox then ib.ack id
       | .callLlm req =>
-        -- a run ended at its first write to a read-only path makes no further model call: its report is the typed block
+        -- a run ended at its first write to a read-only path makes no further model call: its end is the typed `blocked(readOnlyPath)`, recorded in the journal
         match ← e.stop.get with
-        | some m => report.set (some m)
-        | none => produced := produced ++ (← callModel e req).map (·, none)
+        | some o => applyEnd e report (LungSpec.System.endOutcome o (← report.get))
+        | none => produced := produced ++ (← callModel e req (← editNote e h'.turn.agent.budget)).map (·, none)
       | .runTools b => produced := produced ++ (← runBatch e b).map (·, none)
       | .gate reply =>
         let t0 ← IO.monoNanosNow
@@ -107,7 +130,9 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         let ms := LungSpec.CallNumbers.ms t0 (← IO.monoNanosNow)
         note e (LungSpec.CallNumbers.gateRec ms)
         e.stats.modify fun x => { x with gateMs := x.gateMs + ms }
-      | .report p => report.set (LungSpec.HostDrive.firstReport (← e.store.get) p (← report.get))
+      | .report p =>
+        -- the end: under the contract the one typed outcome (the `finish` the reply carries, else a block that says why), else the reply's own words, as always (`LungSpec.System.endReport`)
+        applyEnd e report (LungSpec.System.endReport e.outcomes (← e.store.get) h'.turn.agent.req.final p (← report.get))
     drive p e (h'.enqueue produced) report
 
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. What a journal holds, and when it is

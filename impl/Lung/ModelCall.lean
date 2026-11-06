@@ -25,7 +25,7 @@ def storeCalls (put : String → IO Payload) (tools : Array Lung.Ports.ToolPort)
 
 /-- One model call. A transport or provider failure is classified, never thrown. What the request is against the previous one and the window, what is said and what each
 outcome becomes are `LungSpec.ModelPlan`; this reads the world, calls the provider and performs what comes back. -/
-def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
+def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List SEvent) := do
   let st ← e.store.get
   let sx ← e.stats.get
   let plan := intake e.lim.window sx.prevCtx sx.prevEpoch sx.breaks req
@@ -41,12 +41,15 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
       IO.sleep (sleepMs d j).toUInt32
       pure (sleepMs d j)
     | none => pure 0
-  let msgs := requestMsgs e.sysText (Lung.Native.render st req.context) (closing e.lim.window req)
-  let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs (some (Json.arr (e.tools.map (·.schema)))) (toolsOff req) true
+  let closing := closingK e.outcomes e.lim.window req
+  let msgs0 := requestMsgs e.sysText (Lung.Native.render st req.context) closing
+  -- an ephemeral notice (`LungSpec.EditSteer`) is the request's tail only, never in the context; the final and a compaction request carry their own closing message instead
+  let msgs := match closing, tail with | none, some n => msgs0.push ("user", n) | _, _ => msgs0
+  let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs (some (Json.arr (e.tools.map (·.schema)))) (toolsOffK e.outcomes req) true
   IO.eprintln (callLine e.model req.context.length)
   -- the per-call numbers (`LungSpec.CallNumbers`): the clock before the request and after the response; the arithmetic and the record are the spec's (`callRec`)
   let tSend ← IO.monoNanosNow
-  let result ← (Lung.Llm.chatReplyRoute e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs) e.reasoning.isSome).toBaseIO
+  let result ← (Lung.Llm.chatReplyRoute e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs0) e.reasoning.isSome).toBaseIO
   let tEnd ← IO.monoNanosNow
   let wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   e.stats.modify fun x => { x with lastEnd := tEnd, tools := .none, gateMs := 0 }
@@ -75,7 +78,7 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
         IO.eprintln (usageLine pt ct)
         e.stats.modify fun x => { x with calls := x.calls + 1, prompt := x.prompt + pt, cached := x.cached + ct }
       let cut := cutOff req r.finish
-      let native := admitCalls req r.calls
+      let native := admitCallsK e.outcomes req r.calls
       -- the machine's calls: ids are its own; a call whose tool does not exist, or whose arguments do not parse or fit its schema, has args handle 0
       -- (refused as bad arguments)
       let base := (← e.calls.get).size

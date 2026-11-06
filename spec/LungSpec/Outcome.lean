@@ -1,7 +1,7 @@
 import Lean.Data.Json
 import LungSpec.Stored
 import LungSpec.Codec
-/-! # The typed outcome: how a run ends (docs/decisions/0019-typed-outcomes.md)
+/-! # The typed outcome: how a run ends (docs/decisions/0020-typed-outcomes.md)
 
 Every run ends in **exactly one typed outcome**, a closed sum of four: `done`, `doneWithAssumptions`, `blocked (kind, reason)`, `needsClarification (question, default)`. The harness reads the outcome, never a
 paragraph: a requester learns *done or not, and why* from the constructor and its closed `Kind`, not from words.
@@ -11,14 +11,14 @@ paragraph: a requester learns *done or not, and why* from the constructor and it
   harness's own and `parse` never produces them from a model's arguments.
 * **Nothing the parser trusts is free text** (`decodeRaw_tag`, `decodeRaw_kind`): the tag and the kind are read from the typed fields `outcome` and `kind` alone, and only by a table (`Tag.ofName`, `Kind.ofName`). The
   free-text fields (`reason`, `question`, `default`, each assumption, each quoted span) are bounded and shown to a reader; none of them decides a constructor, a kind, or what the machine does next.
-* **Bounded and non-empty** (`parse_ok`, `decode_ok`): a model's text is clipped to `maxText`, its lists to `maxItems`; an outcome with no assumption, no reason, no question or no default is not an outcome
+* **Non-empty, never cut** (`parse_ok`, `decode_ok`): no text and no list is cut or capped (no physical limit exists here, so none is allowed): the whole reason, question and every assumption is stored in the journal and reported; if a reader's context needs it short, the existing fold shows the head and says how to read the rest (`Store.excerpt`). An outcome with no assumption, no reason, no question or no default is not an outcome
   (`doneWithAssumptions` with nothing assumed is `done`; `blocked` without a reason is a shrug; `needsClarification` without a default is a stall). The call refuses it (`valid` is `parse.isSome`) and the
   model tries again.
 * **The journal reads it back** (`decodeRaw_toJson`, `decode_toJson`): the record a run ends with (`Entry.record "outcome"`, `finalize`) decodes to the outcome that was written.
 * **The one end** (`finalize_once`): the record is written the first time a run ends and never again (the report is set once, `HostDrive.firstReport`).
 * **Every end is an outcome** (`ofReport`, a total function; `ofReport_ok`): a reply that carries a valid `finish` call is that call's outcome (`ofReport_finish`); a failure is `blocked` with a kind
   (`ofFailure`: a spent budget is `budget`); a reply without a valid `finish` is `blocked` too: `budget` when it was the final call (**a cut-off is forced to end in one**, `ofReport_final`), `noFinish` otherwise,
-  carrying the model's last words, clipped, as the reason.
+  carrying the model's last words, whole, as the reason.
 
 What is **not** proved: that `Json.compress` and `Json.parse` are inverse on text (the toolchain); that the harness calls `finalize` at the run's end (`Interp.drive`); that a quoted span occurs in the result it cites
 (the harness checks that a cited call exists, `unknownRefs`, not what it said). -/
@@ -95,41 +95,15 @@ def Outcome.tag : Outcome → Tag
 def Outcome.evidence : Outcome → List Evidence
   | .done ev | .doneWithAssumptions _ ev | .blocked _ _ ev | .needsClarification _ _ ev => ev
 
-/-- The longest a free-text field is, in characters, and the most items a list holds. -/
-def maxText : Nat := 600
-def maxItems : Nat := 8
+def fullOk (s : String) : Bool := decide (0 < s.length)
+def evOk (ev : List Evidence) : Bool := ev.all fun e => fullOk e.call
 
-def textOk (s : String) : Bool := decide (s.length ≤ maxText)
-def fullOk (s : String) : Bool := decide (0 < s.length ∧ s.length ≤ maxText)
-def evOk (ev : List Evidence) : Bool := decide (ev.length ≤ maxItems) && ev.all fun e => fullOk e.call && textOk e.span
-
-/-- **Well-formed**: bounded everywhere, and the text that must say something does (`done_with_assumptions` assumes something, `blocked` says why, `needs_clarification` asks and has a default). -/
+/-- **Well-formed**: the text that must say something does (`done_with_assumptions` assumes something, `blocked` says why, `needs_clarification` asks and has a default). Nothing is bounded above. -/
 def Outcome.ok : Outcome → Bool
   | .done ev => evOk ev
-  | .doneWithAssumptions as ev => !as.isEmpty && decide (as.length ≤ maxItems) && as.all fullOk && evOk ev
+  | .doneWithAssumptions as ev => !as.isEmpty && as.all fullOk && evOk ev
   | .blocked _ r ev => fullOk r && evOk ev
   | .needsClarification q d ev => fullOk q && fullOk d && evOk ev
-
-/-- Cut a text to `n` characters. -/
-def clip (n : Nat) (s : String) : String := String.ofList (s.toList.take n)
-
-theorem clip_length (n : Nat) (s : String) : (clip n s).length ≤ n := by
-  simp [clip, String.length_ofList]
-  omega
-
-theorem clip_of_length_le {n : Nat} {s : String} (h : s.length ≤ n) : clip n s = s := by
-  simp only [clip]
-  rw [List.take_of_length_le (by simpa [String.length] using h)]
-  exact String.ofList_toList
-
-def Evidence.clip (e : Evidence) : Evidence := ⟨Outcome.clip maxText e.call, Outcome.clip maxText e.span⟩
-
-/-- A model's outcome cut to the bounds: every text to `maxText`, every list to `maxItems`. -/
-def Outcome.clipped : Outcome → Outcome
-  | .done ev => .done (ev.take maxItems |>.map Evidence.clip)
-  | .doneWithAssumptions as ev => .doneWithAssumptions ((as.take maxItems).map (clip maxText)) (ev.take maxItems |>.map Evidence.clip)
-  | .blocked k r ev => .blocked k (clip maxText r) (ev.take maxItems |>.map Evidence.clip)
-  | .needsClarification q d ev => .needsClarification (clip maxText q) (clip maxText d) (ev.take maxItems |>.map Evidence.clip)
 
 /-! ## The words on the wire: the `finish` call's arguments, and the journal's record
 
@@ -173,9 +147,9 @@ def decodeRaw (j : Json) : Option Outcome :=
 /-- The journal's reader: exactly what `toJson` writes of a well-formed outcome, any kind. -/
 def decode (j : Json) : Option Outcome := (decodeRaw j).filter Outcome.ok
 
-/-- **A model's `finish` arguments** as an outcome: the typed fields, clipped to the bounds, well-formed, and a kind only of the model's own. `none` refuses the call (a call whose arguments do not fit is answered as bad arguments). -/
+/-- **A model's `finish` arguments** as an outcome: the typed fields, whole, well-formed, and a kind only of the model's own. `none` refuses the call (a call whose arguments do not fit is answered as bad arguments). -/
 def parse (j : Json) : Option Outcome :=
-  ((decodeRaw j).map Outcome.clipped).filter fun o => o.ok && match o with | .blocked k _ _ => k.byModel | _ => true
+  (decodeRaw j).filter fun o => o.ok && match o with | .blocked k _ _ => k.byModel | _ => true
 
 /-! ## The report: how a run's end becomes its one outcome -/
 
@@ -200,11 +174,11 @@ def finishName : String := "finish"
 def finishOf (text : String) : Option Outcome :=
   (Stored.decodeAssistant text).bind fun d => (d.2.toList.find? (·.name == finishName)).bind fun c => ((Json.parse c.args).toOption).bind parse
 
-/-- What a run that ended without a valid `finish` says: the last words it had, clipped, after a fixed lead. -/
+/-- What a run that ended without a valid `finish` says: the last words it had, whole, after a fixed lead. -/
 def lead (final : Bool) : String :=
   if final then "the allowance was used and the final call made no valid finish; its last words: " else "the run ended without calling finish; its last words: "
 
-def lastWords (final : Bool) (text : String) : String := lead final ++ clip 400 text
+def lastWords (final : Bool) (text : String) : String := lead final ++ text
 
 /-- **The outcome of a run's end**, from its report payload (and whether the last call was the final one): the `finish` the reply carries, else a block that names why. Total: every end has one. -/
 def ofReport (store : Array String) (final : Bool) : Payload → Outcome
@@ -387,12 +361,11 @@ theorem finishOf_byModel {t : String} {k : Kind} {r : String} {ev : List Evidenc
 theorem failedReason_ok (k : FailureKind) : fullOk (failedReason k) = true := by
   cases k <;> decide
 
-theorem lead_len (b : Bool) : 0 < (lead b).length ∧ (lead b).length ≤ 100 := by cases b <;> decide
+theorem lead_len (b : Bool) : 0 < (lead b).length := by cases b <;> decide
 
 theorem lastWords_ok (final : Bool) (text : String) : fullOk (lastWords final text) = true := by
-  have hc := clip_length 400 text
   have hl := lead_len final
-  simp only [fullOk, lastWords, String.length_append, decide_eq_true_eq, maxText]
+  simp only [fullOk, lastWords, String.length_append, decide_eq_true_eq]
   omega
 
 /-- **Every end is a well-formed outcome.** -/
@@ -436,5 +409,139 @@ theorem render_mentions_question (q d : String) (ev : List Evidence) :
 
 /-- Every report text is bracketed. -/
 theorem render_bracketed (o : Outcome) : ∃ body : String, render o = "[" ++ body ++ "]" := ⟨_, rfl⟩
+
+/-! ## What the harness itself authors, and how the contract is switched on -/
+
+/-- The outcome of a run ended at its first write to a read-only path (`Feasibility.writeBlock` on the strike's structure): `blocked(readOnlyPath)`, its reason the plain words and the paths. -/
+def writeStopOutcome (ro : List String) (work : String) (error : Option String) (outs : List String) : Option Outcome :=
+  match Feasibility.writeBlock ro work error outs with
+  | [] => none
+  | bs => some (.blocked .readOnlyPath (Refusal.writeStopReason ++ " Paths: " ++ ", ".intercalate (bs.map (·.path))) [])
+
+/-- **A stop is only for a refused read-only write, and it is a well-formed `blocked(readOnlyPath)`.** -/
+theorem writeStopOutcome_some {ro : List String} {work : String} {error : Option String} {outs : List String} {o : Outcome}
+    (h : writeStopOutcome ro work error outs = some o) :
+    Feasibility.writeBlock ro work error outs ≠ [] ∧ o.ok = true ∧ ∃ r, o = .blocked .readOnlyPath r [] := by
+  unfold writeStopOutcome at h
+  cases hb : Feasibility.writeBlock ro work error outs with
+  | nil => simp [hb] at h
+  | cons x xs =>
+    simp only [hb, Option.some.injEq] at h
+    subst h
+    refine ⟨by simp, ?_, _, rfl⟩
+    have hl : 0 < (Refusal.writeStopReason ++ " Paths: " ++ ", ".intercalate ((x :: xs).map (·.path))).length := by
+      simp only [String.length_append]
+      have : 0 < Refusal.writeStopReason.length := by decide +kernel
+      omega
+    simp only [Outcome.ok, fullOk, evOk, Bool.and_eq_true, decide_eq_true_eq, List.all_nil, and_true]
+    exact hl
+
+theorem writeStopOutcome_none {ro : List String} {work : String} {error : Option String} {outs : List String}
+    (h : Feasibility.writeBlock ro work error outs = []) : writeStopOutcome ro work error outs = none := by
+  simp [writeStopOutcome, h]
+
+/-- **The contract is on** when the environment asks for it (`LUNG_OUTCOMES=1`) and the process is a solo coder (a crew or validator; the chief and steward end in their own reports): then the profile has a
+finish tool and the final call keeps its tools. Off by default. -/
+def enabled (var : Option String) (solo : Bool) : Bool := var == some "1" && solo
+
+theorem enabled_off (solo : Bool) : enabled none solo = false := rfl
+
+theorem enabled_iff (var : Option String) (solo : Bool) : enabled var solo = true ↔ var = some "1" ∧ solo = true := by
+  simp [enabled]
+
+/-- What the crew's system text adds under the contract (after the preamble that says to answer in plain text): the run ends by calling `finish`, and the work is the edit. -/
+def preambleNote : String :=
+  "OUTCOME CONTRACT. You end the run by calling the `finish` tool with one outcome (done, done_with_assumptions, blocked or needs_clarification), never by answering in plain text: plain text does not end it. " ++
+  "The edit is the work: make it early, check it, then finish. If the task cannot be done (a path you may not write, a missing input, a contradiction) say so with `finish(blocked)` at once; do not keep probing. " ++
+  "If the allowance runs out, your last call still has the python tool: make your best edit and finish.\n\n"
+
+/-- The crew's system text under the switch: the contract's note when on, nothing when off (so the system text of a run with the contract off is byte for byte as before). -/
+def sysNote (on : Bool) : String := if on then preambleNote else ""
+
+theorem sysNote_off : sysNote false = "" := rfl
+
+/-- **The tools of a run under the switch**: `finish` is the last tool, after the others (so no tool's number changes); with the switch off the list is exactly the others. -/
+def toolsFor {α : Type} (on : Bool) (base : List α) (fin : α) : List α := if on then base ++ [fin] else base
+
+theorem toolsFor_off {α : Type} (base : List α) (fin : α) : toolsFor false base fin = base := rfl
+
+theorem toolsFor_on {α : Type} (base : List α) (fin : α) : toolsFor true base fin = base ++ [fin] := rfl
+
+/-- The number of the finish tool in a profile (0: none) and how many tools the profile has, from the others' count. -/
+def finishSlot (on : Bool) (nBase : Nat) : Nat := if on then nBase + 1 else 0
+
+def toolCount (on : Bool) (nBase : Nat) : Nat := if on then nBase + 1 else nBase
+
+/-- With the switch on the finish tool is the last tool; off there is none. -/
+theorem finishSlot_last (nBase : Nat) : finishSlot true nBase = toolCount true nBase ∧ finishSlot false nBase = 0 ∧ toolCount false nBase = nBase := ⟨rfl, rfl, rfl⟩
+
+/-- The kinds the `finish` tool offers a model: exactly `Kind.byModel`. -/
+def modelKinds : List Kind := Kind.all.filter Kind.byModel
+
+theorem mem_modelKinds (k : Kind) : k ∈ modelKinds ↔ k.byModel = true := by
+  simp [modelKinds, Kind.mem_all]
+
+/-- What `finish` does when called: it runs (and ends the run) iff its arguments read as an outcome and cite only calls the run made; else the model is told which, and goes on. -/
+def finishRun (known : List String) (args : String) : Bool × String :=
+  match (Json.parse args).toOption.bind parse with
+  | none => (false, "[finish refused: the arguments do not fit the outcome. Give outcome (done, done_with_assumptions, blocked or needs_clarification) and the fields it needs.]")
+  | some o =>
+    match unknownRefs known o with
+    | [] => (true, "[outcome recorded: " ++ o.tag.name ++ "]")
+    | us => (false, "[finish refused: you cite calls this run did not make: " ++ ", ".intercalate us ++ ". Cite the ids of your own tool calls, or none.]")
+
+theorem finishRun_ok_iff (known : List String) (args : String) :
+    (finishRun known args).1 = true ↔ ∃ o, (Json.parse args).toOption.bind parse = some o ∧ unknownRefs known o = [] := by
+  unfold finishRun
+  cases h : (Json.parse args).toOption.bind parse with
+  | none => simp
+  | some o =>
+    cases hu : unknownRefs known o <;> simp [hu]
+
+/-- The tool's declaration: its enumerations are the spec's tables, so they cannot drift from what `parse` reads. -/
+def schema : Json :=
+  let str (d : String) : Json := Json.mkObj [("type", "string"), ("description", d)]
+  let strs (d : String) : Json := Json.mkObj [("type", "array"), ("description", d), ("items", Json.mkObj [("type", "string")])]
+  Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", finishName),
+    ("description", "End the run with your outcome. Call it once, last (it may follow your final edit in the same reply). done: the work is complete. done_with_assumptions: complete, and you list every assumption, including what you saw that is out of scope. " ++
+      "blocked: you cannot do it; give the kind and why. needs_clarification: the answer would change the work and no safe default exists; ask, and say what you would do if no one answers. Cited evidence is the id of a tool call of yours."),
+    ("parameters", Json.mkObj [("type", "object"),
+      ("properties", Json.mkObj [
+        ("outcome", Json.mkObj [("type", "string"), ("enum", Json.arr (Tag.all.map fun t => Json.str t.name).toArray)]),
+        ("assumptions", strs "done_with_assumptions: each assumption, one sentence"),
+        ("kind", Json.mkObj [("type", "string"), ("enum", Json.arr (modelKinds.map fun k => Json.str k.name).toArray)]),
+        ("reason", str "blocked: why, in plain words"),
+        ("question", str "needs_clarification: the question"),
+        ("default", str "needs_clarification: what you would do if no one answers"),
+        ("evidence", Json.mkObj [("type", "array"), ("description", "tool calls that show it"), ("items", Json.mkObj [("type", "object"),
+          ("properties", Json.mkObj [("call", str "the id of one of your tool calls"), ("span", str "a quote from its result (optional)")]), ("required", Json.arr #["call"])])])]),
+      ("required", Json.arr #["outcome"])])])]
+
+/-! ## `--recover` reads the outcome -/
+
+/-- The outcome a journal ended with: the first `outcome` record that reads (a run records one). -/
+def outcomeOf (es : List Entry) : Option Outcome :=
+  es.findSome? fun
+    | .record "outcome" j => (Json.parse j).toOption.bind decode
+    | _ => none
+
+/-- **A journal that holds its run's outcome is read back as it was written.** -/
+theorem outcomeOf_record (o : Outcome) (h : o.ok = true) (hp : Json.parse o.toJson.compress = .ok o.toJson) (es : List Entry) :
+    outcomeOf (record o :: es) = some o := by
+  have hd := decode_toJson h
+  simp only [outcomeOf, record, List.findSome?_cons, hp]
+  simp [Except.toOption, hd]
+
+/-- What `--recover` says of a run that already ended: it is not resumed and no model is called. -/
+def recoverEnded (journal : String) (o : Outcome) : String :=
+  "[recover] the run in " ++ journal ++ " already ended: " ++ render o ++ " It is not resumed; no model call was made."
+
+/-- The exit code: 0 for a run that did its work (`done`, `done_with_assumptions`), 1 for one that did not (`blocked`, `needs_clarification`). -/
+def exitOf : Outcome → Nat
+  | .done _ | .doneWithAssumptions _ _ => 0
+  | .blocked _ _ _ | .needsClarification _ _ _ => 1
+
+theorem recoverEnded_mentions (j : String) (o : Outcome) : (∃ a b : String, recoverEnded j o = a ++ render o ++ b) :=
+  ⟨"[recover] the run in " ++ j ++ " already ended: ", " It is not resumed; no model call was made.", by simp [recoverEnded, String.append_assoc]⟩
 
 end LungSpec.Outcome

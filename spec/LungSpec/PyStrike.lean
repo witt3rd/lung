@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.Records
+import LungSpec.Outcome
 /-! # One strike of the Python executor: what is sent, what came back and what becomes of the guest, as functions (glue D2b)
 
 `Python.Sandbox.strike` sent a request line to a guest process inside the jail, waited for its answer up to a wall-clock limit and decided, for each way it could end,
@@ -57,8 +58,8 @@ def Reply.render (r : Reply) : String :=
 /-- The output texts of a strike that can carry a failed command's `[exit N]` header: what it printed and the string it returned. -/
 def Reply.outs (r : Reply) : List String := [r.stdout, match r.value with | .str v => v | _ => ""]
 
-/-- **The first-write stop of a strike** (`LungSpec.Refusal.writeStop`): its uncaught exception and its failed commands' outputs, read as structure; none unless they name a refused write under the jail's read-only set. -/
-def Reply.writeStop (ro : List String) (work : String) (r : Reply) : Option String := LungSpec.Refusal.writeStop ro work r.error r.outs
+/-- **The first-write stop of a strike** (`LungSpec.Outcome.writeStopOutcome`): its uncaught exception and its failed commands' outputs, read as structure; none unless they name a refused write under the jail's read-only set. -/
+def Reply.writeStop (ro : List String) (work : String) (r : Reply) : Option Outcome.Outcome := Outcome.writeStopOutcome ro work r.error r.outs
 
 /-- A strike that did not run: not ok, nothing said but why. -/
 def failed (msg : String) : Reply := { ok := false, value := .null, stdout := "", stderr := "", error := some msg }

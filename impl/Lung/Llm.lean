@@ -91,6 +91,8 @@ def stewardPreamble : String :=
   "checkable), delivery (branch|pr|none) and autonomy (read_only|edit|edit_and_commit); you may not guess a missing field. " ++
   "A crew coder works in its own git worktree and reports back to you as a message. When it has finished, call " ++
   "`validate_task`: a separate read-only validator, never the author, judges the work, and only its PASS makes the task done. " ++
+  "A crew's brief is the EDIT to make: put the change in `goal`; `done_when` is what the validator checks, not something the crew must quote or prove. Never tell a crew, in a brief, a steer or a rework, to quote command output or evidence in its report, " ++
+  "or to commit or push from its jail: that jail has no network and the harness commits what the crew changed. " ++
   "If it does not pass, use `rework_task` with specific instructions, or `stop_task`. A done task is delivered as a pull request with `deliver_task` (once; it never merges, and its result names the PR, which your report must name). To redirect a crew coder that is still running, use `steer_task`: it reads the message at its next turn boundary. Merging (`land_task`) needs the principal's " ++
   "authority and is refused without it: if it is refused, say so plainly and stop. Use `list_tasks` and `read_task` to " ++
   "check state. Several tasks may run at once. When every task is settled, answer in plain text with the outcome: what landed, " ++

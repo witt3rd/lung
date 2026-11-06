@@ -17,8 +17,8 @@ namespace Lung.Interp
 
 /-- A profile, from its limits and how many tools it has (tool names are 1 .. n; 0 is "unknown"). A profile is data: a role is a
 different `ports` list, a different system text and different gates, never a different code path. -/
-def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) : Profile :=
-  LungSpec.RoleGuard.profileOf lim.window lim.reserve lim.admitCap lim.followCap lim.budget lim.callsPerHour nTools gateRounds
+def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) (finishTool : Nat := 0) : Profile :=
+  { LungSpec.RoleGuard.profileOf lim.window lim.reserve lim.admitCap lim.followCap lim.budget lim.callsPerHour nTools gateRounds with finishTool }
 
 /-- What a run measured (cache coherence, model drift). -/
 structure Stats where
@@ -32,6 +32,7 @@ structure Stats where
   lastEnd : Nat := 0     -- the monotonic ns at which the previous model response was complete (0: none yet): the per-call numbers' clock
   tools : LungSpec.CallNumbers.Tools := .none   -- the tools run since then (the next call's record carries them)
   gateMs : Nat := 0      -- wall ms of gates run since then (a record of their own)
+  steered : Nat := 0     -- the edit-milestone notices shown so far (`LungSpec.EditSteer.edit`)
 
 structure Env where
   store   : IO.Ref (Array String)              -- every text, out of line; handle 0 is the system text
@@ -53,8 +54,10 @@ structure Env where
   inbox : Option Lung.InboxPort.Backend := none   -- where the commissioner (or anyone) steers this agent
   seen : IO.Ref (List String)                      -- inbox ids already recorded in the journal
   gate : Option Lung.Verifier.Cfg := none                    -- the verifier's checks (the policy around them is the machine's)
-  stop : IO.Ref (Option String)                              -- the report of a run that was ended at its first write to a read-only path (`LungSpec.Refusal.writeStop`); none while it runs
+  stop : IO.Ref (Option LungSpec.Outcome.Outcome)            -- the outcome of a run that was ended at its first write to a read-only path (`LungSpec.Outcome.writeStopOutcome`); none while it runs
   reasoning : Option Lung.Reasoning.Cfg := none                 -- where the model's reasoning text is kept beside the journal (`LUNG_REASONING_LOG=1`, decision 0021); never part of the context
+  editSteer : Bool := false                                  -- the edit-milestone notice experiment is on (`LUNG_EDIT_STEER=1`, off by default; `LungSpec.EditSteer`)
+  outcomes : Bool := false                                   -- the typed-outcome contract is on (`LungSpec.Outcome.enabled`): the final call keeps its tools, `finish` ends the run
 
 
 /-- Write a per-call number (`LungSpec.CallNumbers`, a record beside the chain: no event, no replay) to the journal; a run without one keeps none. -/

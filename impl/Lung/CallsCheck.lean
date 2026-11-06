@@ -25,7 +25,7 @@ def tool (name desc : String) (props : List (String × String)) (req : List Stri
 
 def tools : Json := Json.arr #[
   tool "delegate" "Assign a task to a new crew coder, which works in its own git worktree. A brief needs all four fields; a missing one is refused. A task may name the files it will change; naming none is fine (the crew discovers where to edit). Named files are checked before any crew starts: a path the crew's jail mounts read-only (scripts/, spec/, ...) or the protected set holds is excluded and named in the reply, and the task is refused only if every path it names is one of those, or the finish gate is red on the base. A crew that discovers it must write a read-only path is stopped at that write."
-    [("goal", "What to build or change"), ("done_when", "What counts as complete (concrete, checkable)"),
+    [("goal", "The edit the crew must make: what to build or change (the crew's brief is this edit, not a report)"), ("done_when", "What the validator will check (concrete, checkable); the crew is not asked to prove it"),
      ("delivery", "branch | pr | none"), ("autonomy", "read_only | edit | edit_and_commit"),
      ("files", "Optional: the files (or directories) the task will change, relative to the repository root, comma or newline separated; leave empty to let the crew discover them")] ["goal", "done_when", "delivery", "autonomy", "files"],
   tool "validate_task" "Have a read-only validator, who is not the author, judge a finished task. Only a validator's PASS makes a task done." [("task", "Task id")] ["task"],
