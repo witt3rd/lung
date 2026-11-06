@@ -105,11 +105,9 @@ mk hslow 'sleep 30'; echo "$T/hslow.sh all" > "$T/slow.txt"
 HEAVY_TESTS_FILE="$T/slow.txt" "$run" "$T/hslow.sh" > /dev/null 2>&1 & rp=$!; sleep 1; kill -9 "$rp"; wait "$rp" 2>/dev/null || true
 HEAVY_TESTS_FILE="$T/slow.txt" timeout 20 "$run" "$T/ok1.sh" > "$T/out" 2>&1 && ran_case || fail "a run after an aborted one did not start: $(cat "$T/out")"
 # the real list: relabel_attacks holds the whole cap, and it caps its own parallel runs
-grep -qE '^scripts/test_relabel_attacks.sh +all\b' scripts/heavy-tests.txt && ran_case || fail "test_relabel_attacks is not weight all in scripts/heavy-tests.txt"
-grep -q 'i < 4' scripts/test_relabel_attacks.sh && ran_case || fail "test_relabel_attacks no longer caps its own parallel runs at 4"
 # the real list: every entry is a test script Tier 1 runs (list-tests.sh), so a rename or a typo cannot silently un-heavy a script; the four lean --run tests are in it
 real=$(sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e '/^$/d' scripts/heavy-tests.txt | awk '{print $1}'); alltests=$(scripts/list-tests.sh)
 for h in $real; do grep -qxF "$h" <<<"$alltests" && ran_case || fail "scripts/heavy-tests.txt names $h, which is not a Tier 1 test script"; done
-for h in scripts/test_gate_cache.sh scripts/test_ledger_reach.sh scripts/test_relabel_attacks.sh scripts/test_sealed_reach.sh; do grep -qxF "$h" <<<"$real" && ran_case || fail "$h (a full-Lean-environment test, ~3.7 GB) is not in scripts/heavy-tests.txt"; done
+for h in scripts/test_gate_cache.sh scripts/test_ledger_reach.sh scripts/test_sealed_reach.sh; do grep -qxF "$h" <<<"$real" && ran_case || fail "$h (a full-Lean-environment test, ~3.7 GB) is not in scripts/heavy-tests.txt"; done
 ran_done test_run_parallel
 echo "run-tests-parallel: parallel, isolated, and fails on a failing, flaky, missing or silently skipped script, and caps the heavy tests at 2 alive: ok"

@@ -93,10 +93,10 @@ n=0; for f in grants/standing.json scripts/standing-grant scripts/protected-path
   n=$((n + 1)); git -C "$R" checkout -q -B "p$n" main; mkdir -p "$R/$(dirname "$f")"; echo "x$n" >> "$R/$f"; git -C "$R" add -A; git -C "$R" commit -qm "feat: touch $f" -m "Task-ID: 7-t1"; git -C "$R" checkout -q main
   G "p$n"; [ "$rc" = 16 ] && grep -q "protected path" <<<"$out" && grep -q "$f" <<<"$out" && ran_case || fail "a change to the protected path $f was not refused (exit $rc): $out"
 done
-# an entry of the protected LIST that is not in the checker's floor (scripts/pinned-libs.lock) is refused through scripts/protected-set.sh; so is dropping it from the list in the same commit (the list is judged as of main)
-git -C "$R" checkout -q -B pl main; echo y >> "$R/scripts/pinned-libs.lock"; git -C "$R" add -A; git -C "$R" commit -qm "feat: lock" -m "Task-ID: 7-t1"; git -C "$R" checkout -q main
-G pl; [ "$rc" = 16 ] && grep -q "pinned-libs.lock" <<<"$out" && ran_case || fail "a path of scripts/protected-paths.txt was not refused (exit $rc): $out"
-git -C "$R" checkout -q -B pl2 main; echo y >> "$R/scripts/pinned-libs.lock"; sed -i '/pinned-libs.lock/d' "$R/scripts/protected-paths.txt"; git -C "$R" add -A; git -C "$R" commit -qm "feat: lock and list" -m "Task-ID: 7-t1"; git -C "$R" checkout -q main
+# an entry of the protected LIST that is not in the checker's floor (scripts/land-revert) is refused through scripts/protected-set.sh; so is dropping it from the list in the same commit (the list is judged as of main)
+git -C "$R" checkout -q -B pl main; echo y >> "$R/scripts/land-revert"; git -C "$R" add -A; git -C "$R" commit -qm "feat: lock" -m "Task-ID: 7-t1"; git -C "$R" checkout -q main
+G pl; [ "$rc" = 16 ] && grep -q "land-revert" <<<"$out" && ran_case || fail "a path of scripts/protected-paths.txt (land-revert) was not refused (exit $rc): $out"
+git -C "$R" checkout -q -B pl2 main; echo y >> "$R/scripts/land-revert"; sed -i '/land-revert/d' "$R/scripts/protected-paths.txt"; git -C "$R" add -A; git -C "$R" commit -qm "feat: lock and list" -m "Task-ID: 7-t1"; git -C "$R" checkout -q main
 G pl2; [ "$rc" = 16 ] && ran_case || fail "dropping a path from the list in the same commit passed (exit $rc): $out"
 # the checker's own floor holds with a list that protects nothing relevant (a loosened list is judged as of main, so this is the base here): the grant's own files and the list stay refused
 git -C "$R" checkout -q -B loose main; echo docs/zzz > "$R/scripts/protected-paths.txt"; git -C "$R" add -A; git -C "$R" commit -qm "feat: loose list" -m "Task-ID: 7-t1"
@@ -161,8 +161,5 @@ printf 'tier1\tsuccess\ntier2\t\n' > "$T/jobs.32"; rc S verify; [ "$rc" = 4 ] &&
 # the checker is wired: land-direct calls it for a fleet member's landing, chief-run mints through it, the files are protected
 code=$(grep -v '^[[:space:]]*#' scripts/land-direct); grep -q 'standing-grant' <<<"$code" && ran_case || fail "scripts/land-direct does not call the standing-grant check"
 code=$(grep -v '^[[:space:]]*#' scripts/chief-run); grep -q 'standing-grant" mint' <<<"$code" && ran_case || fail "scripts/chief-run does not mint through the standing-grant checker"
-for p in grants/standing.json scripts/standing-grant scripts/test_standing_grant.sh; do
-  scripts/protected-set.sh --superset /dev/stdin scripts/protected-paths.txt <<<"$p" >/dev/null && ran_case || fail "$p is not protected by scripts/protected-paths.txt"
-done
 ran_done test_standing_grant
 echo "tier1: standing-grant: inert until approved; widened, forged and protected-path grants refused; caps hold; a revert or a red freezes it and only the principal's channel lifts it: ok"

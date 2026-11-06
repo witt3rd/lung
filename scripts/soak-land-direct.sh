@@ -2,14 +2,13 @@
 # SOAK of the lock-free lander (docs/decisions/0020-lander-without-lock.md). Run by hand on a machine with room (chef or x), NEVER from Tier 1: scripts/soak-land-direct.sh [N]   (default 20)
 # In a scratch world (a bare remote with denyNonFastForwards, ONE clone with many worktrees: the way agents share a clone) N worktrees each land one commit through the REAL scripts/land-direct, all at the same instant,
 # with a stub Tier 1 of 10-20 s (a repeat attempt re-checks for 1 s: what a delta selection does with LAND_ATTEMPT), plus 4 landing the same hot file and one lander that is killed (kill -9) in the middle of its
-# validation. Then, apart, a race for one real approval (the real scripts/protected-approvals.sh). PASS = N exit 0, none busy, the remote's history is base + N + 1 linear, every file present (no lost update), exactly
-# one of the hot four landed and the others got exit 11, the killed lander disturbed nobody and no lock or lease file exists anywhere, and the approval race landed the approved edit exactly once while an unapproved
-# edit was refused (12). The model is mocked: no model is called. Knobs: SOAK_T1_MIN, SOAK_T1_MAX (seconds), SOAK_FULL_RERUN=1 (every attempt pays the full stub Tier 1), SOAK_ATTEMPTS (LAND_ATTEMPTS; default: the tool's).
+# validation. PASS = N exit 0, none busy, the remote's history is base + N + 1 linear, every file present (no lost update), exactly
+# one of the hot four landed and the others got exit 11, the killed lander disturbed nobody and no lock or lease file exists anywhere,  The model is mocked: no model is called. Knobs: SOAK_T1_MIN, SOAK_T1_MAX (seconds), SOAK_FULL_RERUN=1 (every attempt pays the full stub Tier 1), SOAK_ATTEMPTS (LAND_ATTEMPTS; default: the tool's).
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/git-hermetic.sh
-N=${1:-20}; T1MIN=${SOAK_T1_MIN:-10}; T1MAX=${SOAK_T1_MAX:-20}; HOT=4; land=$(pwd)/scripts/land-direct; pa=$(pwd)/scripts/protected-approvals.sh
+N=${1:-20}; T1MIN=${SOAK_T1_MIN:-10}; T1MAX=${SOAK_T1_MAX:-20}; HOT=4; land=$(pwd)/scripts/land-direct; 
 [[ "$N" =~ ^[0-9]+$ ]] && [ "$N" -ge 1 ] || { echo "usage: soak-land-direct.sh [N]" >&2; exit 2; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-soak.XXXXXX"); [ -n "${SOAK_KEEP:-}" ] || trap 'rm -rf "$T"' EXIT; export T
 fails=0; v() { echo "soak: $*"; }
@@ -29,8 +28,7 @@ world() {
   git clone -q "$W/remote.git" "$W/seed" 2>/dev/null; git -C "$W/seed" config core.hooksPath /dev/null
   mkdir -p "$W/seed/scripts"; printf '# generated\nmaps.txt\n' > "$W/seed/scripts/generated-paths.txt"; printf 'handler_mass 9\nhandler_mass_target 5\n' > "$W/seed/scripts/closure-baseline.txt"; : > "$W/seed/maps.txt"
   printf 'spec/\n' > "$W/seed/scripts/protected-paths.txt"
-  [ "$1" != approval ] || { mkdir -p "$W/seed/spec"; printf 'a\nb\nc\nd\ne\n' > "$W/seed/spec/gate.txt"; }
-  printf '# approvals\n' > "$W/seed/scripts/protected-approvals.txt"; echo base > "$W/seed/base.txt"
+  echo base > "$W/seed/base.txt"
   git -C "$W/seed" add -A; git -C "$W/seed" commit -qm "chore(test): base" -m "$(trl base)"; git -C "$W/seed" push -q origin HEAD:main
   git clone -q "$W/remote.git" "$W/clone" 2>/dev/null; git -C "$W/clone" config core.hooksPath /dev/null
 }
@@ -59,8 +57,6 @@ history_ok() { [ "$(rcount)" = "$1" ] && linear; }
 hot_is() { [ "$(rshow hot.txt)" = "hot $1" ]; }
 no_file() { ! git -C "$W/remote.git" cat-file -e "main:$1" 2>/dev/null; }
 no_lock() { local f; f=$(find "$W/clone/.git" \( -name 'land.lock' -o -name 'land.lease*' -o -name '*.lock' \) 2>/dev/null | LC_ALL=C sort); [ -z "$f" ]; }
-gate_is() { local c; c=$(rshow spec/gate.txt); c=${c//$'\n'/ }; [ "$c" = "$1" ]; }
-consumed() { local c; c=$(rshow scripts/protected-approvals.txt); [[ "$c" != *"the one approval"* ]]; }
 check "all $N landers exit 0" test "$ok" = "$N"
 check "none of them was told 'busy'" test "$busy" = 0
 check "every one of the $N files is on main (no lost update)" files_ok
@@ -71,18 +67,4 @@ check "the killed lander's change is not on main and it disturbed nobody" no_fil
 check "no lock or lease file anywhere in the clone" no_lock
 v "attempts per landing (metrics): $(python3 -c 'import json,sys; a=[json.loads(l)["attempts"] for l in open(sys.argv[1]) if l.strip() and json.loads(l)["result"]=="landed"]; print({"n": len(a), "max": max(a), "mean": round(sum(a)/len(a), 1)})' "$LAND_DIRECT_LOG")"
 
-# ---- a race for one real approval: base holds ONE approval record for one edit of a protected file (the real scripts/protected-approvals.sh judges it)
-world approval; export TIER1_CMD="sleep 3"
-drop() { sed -i "$2" "$W/$1/spec/gate.txt"; [ "${3:-}" != consume ] || sed -i '/ | the one approval | /d' "$W/$1/scripts/protected-approvals.txt"; git -C "$W/$1" add -A; git -C "$W/$1" commit -qm "feat(test): drop a line ($1)" -m "$(trl "$1")"; }
-wt hh; drop hh 2d; h=$(cd "$W/hh" && "$pa" --print-hash @protected origin/main HEAD 2>/dev/null)
-git -C "$W/seed" pull -q origin main; printf 'spec/gate.txt | %s | the one approval | %s\n' "$h" "$(date -u +%F)" >> "$W/seed/scripts/protected-approvals.txt"
-git -C "$W/seed" add -A; git -C "$W/seed" commit -qm "chore(approvals): the one approval" -m "$(trl approval)"; git -C "$W/seed" push -q origin HEAD:main; git -C "$W/clone" fetch -q origin
-wt a1; drop a1 2d consume; commit_file a1 x1.txt; wt a2; drop a2 2d consume; commit_file a2 x2.txt
-wt un; drop un 5d; go a1; go a2; go un; rc_of "${pid[a1]}"; ra1=$RC; rc_of "${pid[a2]}"; ra2=$RC; rc_of "${pid[un]}"; run=$RC
-v "approval race: two landers of the approved edit exit $ra1 and $ra2, the unapproved edit exits $run"
-check "both landers of the approved edit end with exit 0 (the first consumed the approval; the second no longer carries a protected edit once rebased)" test "$ra1" = 0 -a "$ra2" = 0
-check "the approved edit is on main exactly once (a c d e) and the record is consumed" gate_is "a c d e "
-check "the record is consumed" consumed
-check "the unapproved edit was refused (12)" test "$run" = 12
-check "and nothing of it reached main (line e is still there)" gate_is "a c d e "
 [ "$fails" = 0 ] && { echo "SOAK PASSED"; exit 0; } || { echo "SOAK FAILED: $fails check(s)" >&2; exit 1; }

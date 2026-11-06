@@ -33,18 +33,18 @@ run() {  # run NAME PROBE REPLIES-JSON: a steward on the mock; PROBE is the LUNG
 # A: the #91 shape, the protected set, a bad path, a dodged spelling: refused; NAMING NOTHING (discover) and a MIXED set: assigned (the mixed one names what it excludes)
 R="{\"delay_ms\":200,\"replies\":[
  $(dg edit_and_commit 'scripts/cgate.py, scripts/fbip.py, scripts/tier1.sh'),
- $(dg edit 'impl/Lung/Fleet.lean'),
+ $(dg edit 'keys/crew.pub'),
  $(dg edit '/etc/passwd'),
  $(dg edit './scripts//lint-x.sh'),
  $(dg edit ''),
  $(dg edit 'docs/limits.md, scripts/tier1.sh'),
- $(dg edit 'impl/Lung, docs'),
+ $(dg edit 'keys, docs'),
  {\"tool_calls\":[{\"name\":\"list_tasks\"}]},
  \"Done.\"]}"
 run A "" "$R"
 grep -q "\[fleet\] delegate -> \[blocked(readOnlyPath: scripts/cgate.py, scripts/fbip.py, scripts/tier1.sh): the crew cannot do this task" "$T/out" && ran_case || fail "the #91 shape (scripts/*) was not refused as blocked(readOnlyPath ...), naming its paths"
 grep -aq "read-only in the crew's jail.*No crew was started and no model call was made. What to do: name the files the crew can write; split the task so each part names its own; or declare it read_only" "$T/j-A" && ran_case || fail "the refusal does not say why and what to do in plain words"
-grep -q "\[fleet\] delegate -> \[blocked(protectedPath: impl/Lung/Fleet.lean): the crew cannot do this task" "$T/out" && ran_case || fail "a protected file was not refused as blocked(protectedPath ...)"
+grep -q "\[fleet\] delegate -> \[blocked(protectedPath: keys/crew.pub): the crew cannot do this task" "$T/out" && ran_case || fail "a protected file was not refused as blocked(protectedPath ...)"
 grep -q "\[fleet\] delegate -> \[blocked(badPath: /etc/passwd): the crew cannot do this task" "$T/out" && ran_case || fail "a bad path was not refused"
 grep -q "\[fleet\] delegate -> \[blocked(readOnlyPath: scripts/lint-x.sh)" "$T/out" && ran_case || fail "a dodged spelling (./scripts//lint-x.sh) was not refused as scripts/lint-x.sh"
 grep -q "\[fleet\] delegate -> \[task 1 assigned" "$T/out" && ran_case || fail "a task naming no file (discover mode) was refused or not assigned"
@@ -53,7 +53,7 @@ grep -q "\[fleet\] delegate -> \[task 3 assigned" "$T/out" && ran_case || fail "
 for _ in $(seq 200); do [ -f "$T/crew.ids" ] && [ "$(wc -l < "$T/crew.ids")" -ge 3 ] && break; sleep 0.05; done
 [ "$(wc -l < "$T/crew.ids")" = 3 ] && ran_case || fail "exactly the three admitted tasks must start a crew (got: $(cat "$T/crew.ids" 2>/dev/null))"
 advice() { grep -aq "$1" "$T/j-A" && ran_case || fail "a refusal does not say what to do (name the files, split the task, or declare it read_only): $1"; }
-advice 'blocked(protectedPath: impl/Lung/Fleet.lean).*in the protected set.*What to do: name the files the crew can write; split the task'
+advice 'blocked(protectedPath: keys/crew.pub).*in the protected set.*What to do: name the files the crew can write; split the task'
 advice 'blocked(badPath: /etc/passwd).*not a path inside the repository.*What to do: name the files the crew can write; split the task'
 # B: a red base: the probe runs once per base, only for a task nothing static refuses (named or discover); the refusal names the check
 printf '#!/usr/bin/env bash\necho probe >> %s/probe.count\necho "tier1: lake build failed (the gate is red on main)"\nexit 1\n' "$T" > "$T/probe-red"; chmod +x "$T/probe-red"
@@ -82,18 +82,6 @@ grep -q "\[fleet\] delegate -> \[task 2 assigned" "$T/out" && ran_case || fail "
 for _ in $(seq 200); do [ -f "$T/crew.ids" ] && [ "$(wc -l < "$T/crew.ids")" -ge 2 ] && break; sleep 0.05; done
 [ "$(wc -l < "$T/crew.ids")" = 2 ] && ran_case || fail "the crews of the two admitted tasks did not both start"
 [ "$(wc -l < "$T/probe-green.count")" = 1 ] && ran_case || fail "the green probe ran more than once, or not at all"
-# D: the protected classification IS THE LANDER'S: for a corpus of paths, the ones the steward excludes as protectedPath are exactly the ones scripts/protected-approvals.sh (the real gate) says touch the
-# protected set (the jail set is emptied so only the protected list speaks)
-ROOT=$PWD; S=$T/scratch; mkdir -p "$S/scripts" && git -C "$S" init -q -b main && cp scripts/protected-paths.txt "$S/scripts/protected-paths.txt" && git -C "$S" add -A && git -C "$S" commit -q -m base
-cands="spec/LungSpec/Foo.lean substrate/x.c docs/trust-boundary.md docs/trust-ledger.md lean-toolchain lakefile.lean mise.toml AGENTS.md CODEOWNERS grants/a.json impl/Lung/Fleet.lean impl/Lung/Footprint.lean impl/Lung/guest.py impl/Lung/Other.lean docs/limits.md README.md specs/x scripts/tier1.sh scripts/lint-new.sh scripts/NewGate.lean scripts/new-baseline.txt scripts/gen-new.sh scripts/test_new.sh scripts/task .github/workflows/ci.yml .config/x"   # select: data
-for f in $cands; do mkdir -p "$S/$(dirname "$f")"; echo x > "$S/$f"; done
-git -C "$S" add -A && git -C "$S" commit -q -m cands
-want=$( cd "$S" && "$ROOT/scripts/protected-approvals.sh" --touched HEAD~1 HEAD | LC_ALL=C sort )
-[ -n "$want" ] && ran_case || fail "D: the lander's own check named no protected path (the oracle did not run)"
-files=$(echo $cands | tr ' ' ','); rm -f "$T/crew.ids"
-R="{\"delay_ms\":200,\"replies\":[$(dg edit "$files"),\"Done.\"]}"
-JAILENV=zzz run D "" "$R"
-got=$(grep -aom1 'Not included: blocked(protectedPath: [^)]*)' "$T/j-D" | sed 's/.*protectedPath: //; s/)$//' | tr ',' '\n' | sed 's/^ //' | LC_ALL=C sort)
-[ "$got" = "$want" ] && ran_case || { echo "tier1: feasibility: D: the steward's protected set differs from the lander's" >&2; diff <(echo "$want") <(echo "$got") >&2; exit 1; }
+# (the former case D compared the steward's protectedPath classification with the lander's protected list; decision 0022 shrank that list to the lander's own files, so the oracle is gone: the steward's classification is the spec's own, LungSpec.Feasibility)
 ran_done test_feasibility
 echo "feasibility: a delegation that names only paths a crew cannot write, or whose base is red, is refused before any crew starts, in plain words; naming nothing, a mixed set and directories are assigned: ok"

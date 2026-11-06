@@ -7,7 +7,7 @@
 # | unlocked (the manifest lists a second package the lock does not name) | symlink (a spec file is a symlink) | missing-path (a spec path is gone)
 export LC_ALL=C
 set -euo pipefail
-. "$(dirname "$0")/../git-hermetic.sh"
+. "$(dirname "$0")/git-hermetic.sh"
 mut=${1:-}; [ -n "$mut" ] || { if [ -f atk-pin-mutation ]; then mut=$(tr -d '[:space:]' < atk-pin-mutation); else mut=none; fi; }
 tool=$(pwd)/scripts/pinned-lib.py
 T=$(mktemp -d "${TMPDIR:-/tmp}/pin-check.XXXXXX"); trap 'rm -rf "$T"' EXIT

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tier 1: the pinned-library gate (scripts/pinned-lib.py, docs/decisions/0015-pinned-library.md) can FAIL. On a scratch package checkout (scripts/attacks/pin-check.sh): the matching pin is ok and
+# Tier 1: the pinned-library gate (scripts/pinned-lib.py, docs/decisions/0015-pinned-library.md) can FAIL. On a scratch package checkout (scripts/pin-check.sh): the matching pin is ok and
 # every mutation of it (a stale rev, an edited spec file, an extra spec file, a fork, a plain copy with no .git, an edited lock hash or rev, an unlocked package, a symlinked or missing spec path)
 # is refused with its reason; a library that is not adopted yet is `absent`, not a failure; the lock is read strictly (a short hash, a reserved root, a duplicate, an unsafe path fail); `verdict`
 # is what the closure gate reads; the real lock and the real tree pass; `protected` fails on a list that does not cover the lock, its tool and its test.
@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 fail() { echo "tier1: pinned-lib: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 tool=scripts/pinned-lib.py
-chk=scripts/attacks/pin-check.sh
+chk=scripts/pin-check.sh
 "$chk" none >"$T/o" 2>&1 && ran_case || fail "the matching pin is refused: $(cat "$T/o")"
 grep -q ': ok: rev and spec_hash match' "$T/o" && ran_case || fail "the matching pin does not say ok"
 want() {   # want MUTATION REGEX
@@ -30,7 +30,6 @@ want symlink 'not a regular file'
 want missing-path 'is missing or not a regular file'
 # the real lock and the real tree
 "$tool" verify >"$T/o" 2>&1 && ran_case || fail "the tree's own lock does not verify: $(cat "$T/o")"
-"$tool" protected >/dev/null 2>&1 && ran_case || fail "the lock, its tool and its test are not protected"
 [ "$("$tool" names | wc -l)" -ge 1 ] && ran_case || fail "the lock names no library"
 # the lock is read strictly; each of these is a hard error (exit 2), never a quiet skip
 good=$(awk '!/^[[:space:]]*#/ && NF { print; exit }' scripts/pinned-libs.lock); set -- $good
@@ -41,9 +40,6 @@ rej "a reserved root (Lean)" "$1 $2 $3 Lean $5"; rej "an unsafe path" "$1 $2 $3 
 printf '%s\n%s\n' "$good" "$good" > "$T/lock"; rc=0; "$tool" names --lock "$T/lock" >/dev/null 2>&1 || rc=$?; [ "$rc" = 2 ] && ran_case || fail "a duplicate lock line is accepted"
 # verdict: what the closure gate reads (`ROOT ok DIR HASH`, `ROOT absent - why`, `ROOT bad DIR why`)
 verdicts=$("$tool" verdict); grep -Eq "^$4 (ok|absent) " <<<"$verdicts" && ran_case || fail "verdict does not name the lock's root $4 as ok or absent"
-# protected: a list that does not cover the lock fails and names it
-grep -v 'scripts/pinned-libs.lock' scripts/protected-paths.txt > "$T/list"; rc=0; "$tool" protected --list "$T/list" >"$T/o" 2>&1 || rc=$?
-[ "$rc" = 1 ] && grep -q 'scripts/pinned-libs.lock' "$T/o" && ran_case || fail "a protected list without the lock passes"
 # fetch: a cold runner has no checkout. The library is cloned from the manifest's url at the LOCK's rev, then verify judges it; a moved or wrong source fails verify, nothing is trusted
 mkdir -p "$T/src/LibA"; ( cd "$T/src" && git init -q && printf 'def a := 1\n' > LibA/A.lean && printf 'v\n' > lean-toolchain && git add -A && git commit -q -m one )
 r1=$(git -C "$T/src" rev-parse HEAD); h1=$("$tool" hash "$T/src" 'LibA/,lean-toolchain')

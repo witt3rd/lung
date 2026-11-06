@@ -6,5 +6,4 @@
 scripts/test_deliver_pr.sh
 scripts/test_gate_cache.sh
 scripts/test_ledger_reach.sh
-scripts/test_relabel_attacks.sh all   # the whole heavy cap: it runs alone among the heavy tests (and caps its own runs at 4)
 scripts/test_sealed_reach.sh

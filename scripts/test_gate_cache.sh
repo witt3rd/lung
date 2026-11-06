@@ -186,8 +186,7 @@ wire() {
 wp=(); for g in lung-check ledger fgate; do ( wire "$g" ) & wp+=($!); done
 wrc=0; for p in "${wp[@]}"; do wait "$p" || wrc=1; done
 [ "$wrc" = 0 ] || exit 1
-# 5. the judges run the FULL set: Tier 2 and the relabel-attack suite switch the cache off
+# 5. Tier 2 runs the FULL set: it switches the cache off
 grep -qE '^if want tier1; then LUNG_GATE_CACHE=off scripts/tier1\.sh; fi' "$root/scripts/tier2.sh" && ran_case || fail "scripts/tier2.sh does not run Tier 1 with LUNG_GATE_CACHE=off"
-grep -qE '^export LUNG_GATE_CACHE=off' "$root/scripts/relabel-attacks.sh" && ran_case || fail "scripts/relabel-attacks.sh does not export LUNG_GATE_CACHE=off"
 ran_done test_gate_cache
 echo "gate-cache: ok"

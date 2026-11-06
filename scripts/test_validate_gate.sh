@@ -11,7 +11,7 @@ fail() { echo "tier1: validate_gate: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 git init -q --bare -b main "$T/remote.git"; git clone -q "$T/remote.git" "$T/work" 2>/dev/null; cd "$T/work"
 git config user.email t@t; git config user.name t; git config core.hooksPath /dev/null
-mkdir -p docs spec scripts; echo d > docs/a.md; echo s > spec/s.lean; cp "$root/scripts/protected-paths.txt" scripts/
+mkdir -p docs spec scripts; echo d > docs/a.md; echo s > scripts/land-direct; cp "$root/scripts/protected-paths.txt" scripts/
 git add -A; git commit -qm base; git push -q origin HEAD:main; git fetch -q origin
 # stubs: tier1 records what it saw (HEAD, cleanliness, branch) and fails when RED exists; the judge records its arguments and says $SAYS
 cat > "$T/tier1.sh" <<STUB
@@ -38,10 +38,9 @@ read -r t_sha t_dirty t_branch t_dir < "$T/tier1.calls"
 # the ref may be a sha too, and the current branch need not be the ref
 git checkout -q main; run "$sha"; [ "$rc" = 0 ] && [ "$last" = "VERDICT: PASS $sha" ] && ran_case || fail "a sha ref did not pass: '$last'"
 # 2. a protected diff fails, names the path, and runs neither tier1 nor the judge, even when everything else would pass
-branch spec; echo x >> spec/s.lean; echo more >> docs/a.md; commit spec >/dev/null; run spec
-[ "$rc" = 1 ] && [ "$last" = "VERDICT: FAIL: protected: spec/s.lean" ] && ran_case || fail "a spec/ diff did not fail naming the path: rc=$rc '$last'"
+branch spec; echo x >> scripts/land-direct; echo more >> docs/a.md; commit spec >/dev/null; run spec
+[ "$rc" = 1 ] && [ "$last" = "VERDICT: FAIL: protected: scripts/land-direct" ] && ran_case || fail "a spec/ diff did not fail naming the path: rc=$rc '$last'"
 [ "$(ncalls tier1)" = 0 ] && [ "$(ncalls judge)" = 0 ] && ran_case || fail "a protected diff still ran tier1 or the judge"
-branch agents; echo x >> AGENTS.md; commit agents >/dev/null; run agents; [ "$rc" = 1 ] && grep -q 'protected: AGENTS.md' "$T/out" && ran_case || fail "an AGENTS.md diff did not fail: '$last'"
 branch gate; echo x >> scripts/protected-paths.txt; commit gate >/dev/null; run gate; [ "$rc" = 1 ] && grep -q 'protected: .*scripts/protected-paths.txt' "$T/out" && ran_case || fail "a change to the list did not fail: '$last'"
 # 3. a red tier1 fails and the judge is not asked
 branch red; touch RED; commit red >/dev/null; run red

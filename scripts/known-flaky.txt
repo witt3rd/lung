@@ -1,5 +1,0 @@
-# Known-flaky tests: a test script whose failure on main's Tier 1 is rerun ONCE before main counts as red (scripts/red-check). ENTRIES ARE DEBT: FIX AND REMOVE.
-# One entry per line: `test_name owner YYYY-MM-DD issue#`  (the name is the script's file name in scripts/; owner: who fixes it; issue: #N, the root-cause issue).
-#  - The date is the EXPIRY, at most 7 days from the day the entry is written. An EXPIRED entry is NOT LISTED: red-check treats the test as a plain failure (red), which forces the fix.
-#  - A test that guards the lander, red-check or the gates themselves (scripts/lint-known-flaky.sh: it names scripts/land, red-check, tier1/2, the gates...) needs a root-cause issue number: the lint fails without one.
-#  - Every rerun is appended to the log (git common dir/lung-known-flaky.log, or $RED_FLAKY_LOG); the lander prints the list SIZE in every landing line.

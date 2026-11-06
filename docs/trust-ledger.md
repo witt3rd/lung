@@ -159,7 +159,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What:** `git` (status of a worktree for the finish gate, `fetch`, worktrees, branches) and `gh` (read a PR's state, the GitHub ask ledger, open and merge PRs) as run by `Interp`, `Chief`, `Ledger` and the delivery and landing scripts. Their output decides when work is done or landed.
 - **Enters:** `impl/Lung/Interp.lean` (`git status --porcelain`), `impl/Lung/Chief.lean` (`git fetch`, `gh pr view`), `impl/Lung/Ledger.lean` (`gh`), `scripts/land-direct`, `scripts/deliver-pr`, `scripts/task`.
 - **Assumes:** docs/worktrees.md for the worktree discipline; no written contract for the output formats parsed (`--porcelain`, `--jq .state`).
-- **Test:** `lung-check` (Ledger suite, with a `gh` shim), scripts/test_core_chief.sh, scripts/test_land.sh, scripts/test_deliver_pr.sh (all against shims and local bare remotes; never the real forge).
+- **Test:** `lung-check` (Ledger suite, with a `gh` shim), scripts/test_core_chief.sh, scripts/test_deliver_pr.sh (all against shims and local bare remotes; never the real forge).
 - **Owner:** upstream git and the GitHub CLI; captain.
 - **Plan:** replace. A forge port in the spec with a conformance suite (the ledger already is one port); until then accept, because landing is gated by Tier 1 and by branch protection, not by a tool's text.
 - **Covers:** `tool:git` `tool:gh`
@@ -177,7 +177,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What:** the worktree manager every change goes through (`scripts/wt`, `scripts/land-direct`, the `pre-merge` hook that runs Tier 1).
 - **Enters:** `scripts/wt`, `scripts/land-direct`, `scripts/githooks/pre-commit`, `Fleet.startLand` (`wt merge`).
 - **Assumes:** docs/worktrees.md (rebase, Tier 1 as the pre-merge gate, merge, remove the worktree). Not installed by this repo (fleet-ops installs it).
-- **Test:** scripts/test_land.sh, scripts/test_githook.sh (scratch repos and shims).
+- **Test:** scripts/test_land_direct.sh, scripts/test_githook.sh (scratch repos and shims).
 - **Owner:** upstream Worktrunk; fleet-ops installs it; captain.
 - **Plan:** accept, because the landing step is `scripts/land-direct`, which fixes the order (protected set, Tier 1, merge) and fails closed; a bug in `wt` cannot land a change that Tier 1 refused.
 - **Covers:** `tool:wt`
@@ -273,7 +273,7 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **What:** `witt3rd/vbm-json`, a Lean library (`LeanJson`, imports `Init` only) whose parser is proved sound and complete against the RFC 8259 grammar and equal to its reference (`parseFast_eq_parse`). lung's closure gate counts its executed mass as **specified** only while the library on disk is exactly the one `scripts/pinned-libs.lock` names (the lake manifest's rev, the checkout's HEAD and the spec_hash of its spec files); any mismatch counts the same mass as UNVERIFIED glue and the ratchets fail.
 - **Enters:** `scripts/pinned-libs.lock`, `scripts/pinned-lib.py`, `lakefile.lean` and `lake-manifest.json` (the dependency, fetched by lake from the public `https://github.com/witt3rd/vbm-json.git` at the locked rev: no credential of any kind); the closure gate reads the verdict (`scripts/ClosureGate.lean`, `pinClass`).
 - **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs, which are re-checked by `leanchecker --fresh` and nanoda in the library's own Tier 2 (`scripts/tier2.sh` of vbm-json at the pinned rev) and summarised by its obligation ledger and scorecard card (the card is issued on the scorecard host: lung does not rebuild `LeanJsonProofs`); the Lean compiler's C for it (T07) and the lake checkout of the locked rev.
-- **Test:** scripts/test_pinned_lib.sh (a stale rev, an edited spec file, a fork, an unlocked package and a malformed lock all fail) and the relabel attacks `scripts/attacks/13*-pin-*.sh`; the closure gate's own self-tests (`pinClass`, `pinOleans`).
+- **Test:** scripts/test_pinned_lib.sh (a stale rev, an edited spec file, a fork, an unlocked package and a malformed lock all fail); the closure gate's own self-tests (`pinClass`, `pinOleans`).
 - **Owner:** captain (the lock and its approvals are protected paths); upstream vbm-json is ours (`witt3rd/vbm-json`).
 - **Plan:** verify. Add the library's proof modules to lung's Tier 2 (`leanchecker`, nanoda) so the recheck is lung's own rather than the library's; until then the pin is a trusted-by-hash claim and says so.
 - **Covers:** `pin:vbm-json`
@@ -282,7 +282,7 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **What:** `witt3rd/vbm-llm`, a Lean library (`VbmLlm`, imports `Init` and the `vbm-json` pin only) that reads the provider's reply (`OpenAI.decode`), folds its stream (`OpenAI.foldEvents`), normalizes the usage report (`Usage.tokens`), classes the finish reason and the HTTP status of a failure, each with proofs in its own `VbmLlmProofs`. lung counts its executed mass as **specified** only while the library on disk is exactly the one `scripts/pinned-libs.lock` names (the manifest's rev, the checkout's HEAD and the spec_hash of its spec files); a mismatch counts the same mass as UNVERIFIED glue and the ratchets fail.
 - **Enters:** `scripts/pinned-libs.lock`, `lakefile.lean` and `lake-manifest.json` (the dependency, fetched by lake from `https://github.com/witt3rd/vbm-llm.git` at the locked rev: no credential of any kind once the repository is public); the closure gate reads the verdict as for T26. Its own dependency is `vbm-json` at the rev T26 pins (no diamond).
 - **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs (`leanchecker --fresh` and nanoda in its own Tier 2, its obligation ledger and scorecard card; lung does not rebuild `VbmLlmProofs`), the Lean compiler's C for it (T07) and the lake checkout of the locked rev. That the stream's events are split as the convention says is lung's own code (`LungSpec.WireReply.events`) until the library's event splitter (`vbm-sse`) is pinned.
-- **Test:** scripts/test_pinned_lib.sh and the relabel attacks `scripts/attacks/13*-pin-*.sh` (each fails on a stale rev, an edited spec file, a fork, an unlocked package), the closure gate's own self-tests, and the model-call suites of lung (`Lung.WireReplyCheck`, the mock-model scripts).
+- **Test:** scripts/test_pinned_lib.sh (each fails on a stale rev, an edited spec file, a fork, an unlocked package), the closure gate's own self-tests, and the model-call suites of lung (`Lung.WireReplyCheck`, the mock-model scripts).
 - **Owner:** captain (the lock and its approvals are protected paths); upstream vbm-llm is ours (`witt3rd/vbm-llm`).
 - **Plan:** verify, as T26: add the library's proof modules to lung's Tier 2.
 - **Covers:** `pin:vbm-llm`
