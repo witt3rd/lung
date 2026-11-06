@@ -105,8 +105,8 @@ Renaming `Agent.spent` to `left` in `spec/` is the honest fix of the name (about
 ## Fleet
 | Limit | Value | Where | Kind | Knob |
 |---|---|---|---|---|
-| Tasks per steward | 8 | `Fleet.lean` | safety (proved shape: `spawn_ledger_bounded`) | `LUNG_MAX_TASKS` |
-| Fleet depth | chief at depth 0 only, steward at depth 0 or 1 | `Roles.setupFor`, which calls `LungSpec.RoleGuard.refusal` | safety (proved `admit_iff_depth_rule`, `no_fourth_level` about the guard the binary runs; Tier 1 pins it byte for byte and checks it end to end) | `LUNG_DEPTH` (set by the parent) |
+| Tasks per steward | 8 | the default is `parseNat (e.get "LUNG_MAX_TASKS") 8` in `stewardOf` (`spec/LungSpec/RoleSetup.lean`, the plan of `Roles.setupFor`), carried by `Fleet.maxTasks` (`impl/Lung/Fleet.lean`) | safety (proved `LungSpec.Steward.verb_cap`: no verb takes a steward above `maxTasks` slots) | `LUNG_MAX_TASKS` |
+| Fleet depth | chief at depth 0 only, steward at depth 0 or 1 | the `LUNG_DEPTH` check: `Roles.setupFor` (`impl/Lung/Roles.lean`) refuses through `LungSpec.RoleGuard.refusal` (`spec/LungSpec/RoleGuard.lean`), reached by `LungSpec.RoleSetup.plan` | safety (proved `admit_iff_depth_rule`, `no_fourth_level` about the guard the binary runs; Tier 1 pins it byte for byte and checks it end to end). `spawn_depth_bounded` (`spec/LungSpec/Mandate.lean`) is a model theorem about the fleet model's `Fleet.spawn`, not the binary's guard | `LUNG_DEPTH` (set by the parent) |
 | Validator budget | 300000 | `scripts/validate` | policy | `LUNG_BUDGET` |
 | Crew budget | 1500000 | `scripts/task` | policy | `LUNG_BUDGET` |
 
