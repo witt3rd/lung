@@ -416,4 +416,113 @@ theorem holder_stable_under_claim (q : Queue) (id : ItemId) (h : HostId) (hh : (
       simp [hf, this, State.holder?] at hh
   simp [Queue.holder?, Queue.find?, step, this]
 
+/-! ## What `choose` returns, and the queue's well-formedness -/
+def WellFormed (q : Queue) : Prop := (q.entries.map (·.item.id)).Nodup ∧ (q.registry.map (·.id)).Nodup
+
+theorem inj_of_nodup_map {α β : Type} (f : α → β) {l : List α} (h : (l.map f).Nodup) {a b : α} (ha : a ∈ l) (hb : b ∈ l)
+    (hi : f a = f b) : a = b := by
+  induction l with
+  | nil => simp at ha
+  | cons x xs ih =>
+    simp only [List.map_cons, List.nodup_cons, List.mem_map] at h
+    rcases List.mem_cons.1 ha with rfl | ha' <;> rcases List.mem_cons.1 hb with rfl | hb'
+    · rfl
+    · exact absurd ⟨b, hb', hi.symm⟩ h.1
+    · exact absurd ⟨a, ha', hi⟩ h.1
+    · exact ih h.2 ha' hb'
+
+theorem Queue.find?_some {q : Queue} {id : ItemId} {e : Entry} (h : q.find? id = some e) : e ∈ q.entries ∧ e.item.id = id :=
+  ⟨List.mem_of_find?_eq_some h, by simpa using List.find?_some h⟩
+
+
+theorem best?_mem {α : Type} (lt : α → α → Bool) (l : List α) (m : α) (h : best? lt l = some m) : m ∈ l := by
+  have key : ∀ (xs : List α) (x : α), xs.foldl (fun m y => if lt y m then y else m) x ∈ x :: xs := by
+    intro xs
+    induction xs with
+    | nil => intro x; simp
+    | cons y ys ih =>
+      intro x
+      have := ih (if lt y x then y else x)
+      simp only [List.foldl_cons]
+      by_cases hl : lt y x = true
+      · simp [hl] at this ⊢; exact Or.inr this
+      · simp [hl] at this ⊢
+        rcases this with h | h <;> simp [h]
+  cases l with
+  | nil => simp [best?] at h
+  | cons x xs => simp only [best?, Option.some.injEq] at h; subst h; exact key xs x
+
+theorem best?_isSome {α : Type} (lt : α → α → Bool) (l : List α) (x : α) (hx : x ∈ l) : (best? lt l).isSome = true := by
+  cases l with
+  | nil => simp at hx
+  | cons y ys => simp [best?]
+
+theorem find?_of_mem {q : Queue} (hw : WellFormed q) {e : Entry} (he : e ∈ q.entries) : q.find? e.item.id = some e := by
+  cases hf : q.find? e.item.id with
+  | none => exact absurd (List.find?_eq_none.1 hf e he) (by simp)
+  | some x =>
+    obtain ⟨hm, hi⟩ := Queue.find?_some hf
+    rw [inj_of_nodup_map (·.item.id) hw.1 hm he hi]
+
+/-- What `choose` returns, unpacked: a ready host, and an entry that is claimable by it and not deferred. -/
+theorem choose_entry (pr : Params) (q : Queue) (me : Quals) (lc : Local) (id : ItemId) (hw : WellFormed q) (h : choose pr q me lc = some id) :
+    ready pr me lc = true ∧ ∃ e, q.find? id = some e ∧ q.canClaim e me = true ∧ q.deferred pr lc.now me e = false := by
+  unfold choose at h
+  split at h
+  · simp at h
+  · rename_i hr
+    refine ⟨by simpa using hr, ?_⟩
+    obtain ⟨it, hit, rfl⟩ := Option.map_eq_some_iff.1 h
+    have := best?_mem _ _ _ hit
+    obtain ⟨e, he, rfl⟩ := List.mem_map.1 this
+    obtain ⟨he', hp⟩ := List.mem_filter.1 he
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hp
+    exact ⟨e, find?_of_mem hw he', hp.1, hp.2⟩
+
+theorem choose_requires_qualified (pr : Params) (q : Queue) (me : Quals) (lc : Local) (id : ItemId) (hw : WellFormed q)
+    (h : choose pr q me lc = some id) : ∃ e, q.find? id = some e ∧ qualified me e.item = true := by
+  obtain ⟨-, e, hf, hc, -⟩ := choose_entry pr q me lc id hw h
+  simp [Queue.canClaim] at hc
+  exact ⟨e, hf, hc.1.2⟩
+
+theorem find?_set (q : Queue) (id : ItemId) (f : Entry → Entry) (hf : ∀ x, (f x).item = x.item) (e : Entry) (hfind : q.find? id = some e) :
+    (q.set id f).find? id = some (f e) := by
+  have hi := (Queue.find?_some hfind).2
+  have : ((fun e' : Entry => e'.item.id == id) ∘ fun e' : Entry => if e'.item.id == id then f e' else e') = fun e' => e'.item.id == id := by
+    funext e'; by_cases t : e'.item.id = id <;> simp [t, hf]
+  simp only [Queue.set, Queue.find?, List.find?_map, this]
+  have hfind' : q.entries.find? (fun e' => e'.item.id == id) = some e := hfind
+  simp [hfind', hi]
+
+/-- (f) What `choose` returns is a claim the step accepts: the host named is then the holder. -/
+theorem choose_is_accepted (pr : Params) (q : Queue) (me : Quals) (lc : Local) (id : ItemId) (hw : WellFormed q)
+    (hme : q.host? me.id = some me) (h : choose pr q me lc = some id) :
+    ready pr me lc = true ∧ (step q (.claim id me.id)).holder? id = some me.id := by
+  obtain ⟨hr, e, hf, hc, -⟩ := choose_entry pr q me lc id hw h
+  refine ⟨hr, ?_⟩
+  have hs : (step q (.claim id me.id)).entries = (q.set id (fun e => { e with state := .claimed ⟨me.id⟩ })).entries := by
+    simp [step, stepCore, hf, hme, hc]
+  have hfind : (step q (.claim id me.id)).find? id = some { e with state := .claimed ⟨me.id⟩ } := by
+    have := find?_set q id (fun e => { e with state := .claimed ⟨me.id⟩ }) (fun _ => rfl) e hf
+    simpa only [Queue.find?, hs] using this
+  simp [Queue.holder?, hfind, State.holder?]
+
+theorem choose_defers_to_lighter_peer (pr : Params) (q : Queue) (me : Quals) (lc : Local) (id : ItemId) (e : Entry) (hw : WellFormed q)
+    (h : choose pr q me lc = some id) (he : q.find? id = some e) (young : lc.now < e.item.enqueuedAt + pr.patience) :
+    q.lighterPeer me e = false := by
+  obtain ⟨-, e', hf, -, hd⟩ := choose_entry pr q me lc id hw h
+  rw [he] at hf; cases hf
+  simp [Queue.deferred, young] at hd
+  exact hd.1
+
+theorem patience_bounds_deferral (pr : Params) (q : Queue) (me : Quals) (lc : Local) (e : Entry) (he : e ∈ q.entries)
+    (hr : ready pr me lc = true) (hc : q.canClaim e me = true) (old : e.item.enqueuedAt + pr.patience ≤ lc.now) :
+    (choose pr q me lc).isSome = true := by
+  unfold choose
+  simp only [hr, Bool.not_true, Bool.false_eq_true, ite_false, Option.isSome_map]
+  apply best?_isSome _ _ e.item
+  refine List.mem_map.2 ⟨e, List.mem_filter.2 ⟨he, ?_⟩, rfl⟩
+  have : ¬ lc.now < e.item.enqueuedAt + pr.patience := Nat.not_lt.2 old
+  simp [hc, Queue.deferred, this]
+
 end LungSpec.Pool
