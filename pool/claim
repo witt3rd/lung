@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# pool/claim: THIS host's dispatcher, one invocation = one tick (the pgmq twin of fm-lung-claim; run it ON the host).
+#   claim [--run] [--dry] [--why]
+# Tick: (1) guard (off switch, load, memory, disk: transient, a failed guard prints one line and exits 0, nothing is written or cleaned);
+# (2) re-attach: a run record of this host whose worker is dead has its worktree destroyed (this script made it); its lease lapses by itself, nobody is told;
+# (3) read the pool (`lung-q snapshot` and `outcomes`), run `pool-fold choose` (the same `choose` as LungSpec.Pool.choose, pure, on the snapshot); (4) claim THAT item by id (`lung-q claim`: the store's own
+# conditional read, one winner; the loser chooses again, up to 3 times); (5) print the claim; with --run: renew the lease from a sidecar every LUNG_POOL_BEAT seconds (lease LUNG_POOL_LEASE),
+# lease a worktrunk worktree (scripts/wt switch -c agent/<item>), run lung's OWN task entry (the worktree's scripts/task: the jail, the finish check scripts/gate-finish.py, the harness commit) on the item
+# with the LIVE model, read the typed outcome, `lung-q finish` it (outcome, kind, sha, verdict, calls, tokens, wall, inference seconds), and DESTROY the worktree, scratch dir (journal, per-run python store)
+# and mock server in a trap, always. A refused renewal (the lease is lost: another host took the item) stops the worker and reports nothing. The agent's commit stays on the branch agent/<item>; NOTHING is pushed
+# or landed. --dry: choose only. --why: print why items were skipped. The database unreachable: one line, nothing started, exit 0 (fail-stop; no local spool).
+# Host profile: $LUNG_HOST_PROFILE or $LUNG_HOME/host.json, plus: model, budget | usd_cap+usd_per_mtok_in+usd_per_mtok_out, calls_per_hour, verify_rounds, wall_s, lung_bin.
+# Worker: LUNG_WORKER=real (default) or mock (a scripted server, no cost). LUNG_LAND=mock finishes a done item as `landed` (simulated) so dependencies unlock. Never runs as roger. LUNG_KEEP_RUN=DIR keeps the run's evidence.
+# Env: LUNG_HOME (~/.lung) LUNG_Q (the port implementation) LUNG_POOL_HOSTS (the fleet's host registry, optional) LUNG_PATIENCE (120 s) LUNG_QUANTUM (600 s) LUNG_POOL_LEASE (120) LUNG_POOL_BEAT (30)
+#      LUNG_PILOT_BARRIER (epoch ms: wait until then between choosing and claiming, to force a race), plus lung-q's connection variables.
+export LC_ALL=C
+set -uo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); Q=${LUNG_Q:-$HERE/lung-q}; FOLD=$HERE/pool-fold; LEASE=${LUNG_POOL_LEASE:-120}; BEAT=${LUNG_POOL_BEAT:-30}
+HOME_=${LUNG_HOME:-$HOME/.lung}; PROF=${LUNG_HOST_PROFILE:-$HOME_/host.json}; export LUNG_HOME=$HOME_
+p() { jq -r "$1" "$PROF"; }
+me=$(p .id) || exit 2; export LUNG_HOST=$me
+say() { echo "$(date -u +%FT%TZ) $me: $*"; }
+[ "$me" != roger ] || { say "refused: roger is never a worker host"; exit 2; }
+run=; dry=; why=; for a in "$@"; do case $a in --run) run=1;; --dry) dry=1;; --why) why=--why;; *) echo "usage: fm-lung-claim [--run] [--dry] [--why]" >&2; exit 2;; esac; done
+mkdir -p "$HOME_/runs"
+
+# ---- (1) the guard: local readings only, never recorded
+cores=$(nproc); load=$(awk '{printf "%d", $1*1000}' /proc/loadavg); mem=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo); disk=$(df --output=avail -BG "$HOME_" | tail -1 | tr -dc 0-9)
+if   [ -e "$HOME_/pool.off" ]; then say "skipped: off switch ($HOME_/pool.off)"; exit 0
+elif [ $((load / cores)) -gt "$(p '.loadCeil // 750')" ]; then say "skipped: load1 $load/$cores permille over the ceiling"; exit 0
+elif [ "$mem" -lt "$(p '.memFloorGB // 8')" ]; then say "skipped: free memory ${mem} GB under the floor"; exit 0
+elif [ "$disk" -lt "$(p '.diskFloorGB // 20')" ]; then say "skipped: free disk ${disk} GB under the floor (a transient guard; nothing is swept)"; exit 0; fi
+
+# ---- (1b) the real worker's preconditions, checked BEFORE any claim (a host that cannot run it skips the tick and writes nothing): the binary, and a COST CAP.
+# The cap is LUNG_BUDGET, the run's own token budget in cost units (uncached input 1, cached 1/10, output 4: docs/limits.md) which the agent enforces; the profile gives it as `budget`
+# (units) or as `usd_cap` with the model's prices (`usd_per_mtok_in`, `usd_per_mtok_out`): units = cap / max(price_in, price_out/4), the dearest a unit can cost. Never max_tokens, never truncation.
+worker=${LUNG_WORKER:-real}; budget=
+if [ -n "$run" ] && [ "$worker" = real ]; then
+  [ -x "$(p '.lung_bin // empty')" ] || { say "skipped: lung_bin is not an executable (the real worker needs the pinned agent binary)"; exit 0; }
+  budget=$(p '.budget // empty')
+  [ -n "$budget" ] || budget=$(jq -r 'if (.usd_cap and .usd_per_mtok_in and .usd_per_mtok_out) then (.usd_cap * 1000000 / ([.usd_per_mtok_in, .usd_per_mtok_out / 4] | max) | floor) else empty end' "$PROF")
+  [ -n "$budget" ] && [ "$budget" -gt 0 ] 2>/dev/null || { say "skipped: the real worker needs a cost cap in the host profile (budget, or usd_cap with usd_per_mtok_in and usd_per_mtok_out)"; exit 0; }
+  [ -n "$(p '.model // empty')" ] || { say "skipped: the host profile names no model (the model lives in ONE place, the profile: no default, no fallback)"; exit 0; }
+else budget=${LUNG_MOCK_BUDGET:-100000}; fi
+
+snap() {   # the pool as the store shows it now; the database away is one line (lung-q says it), nothing started, exit 0
+  local rc=0; "$Q" snapshot pool > "$HOME_/.snap.$$" || rc=$?; [ $rc != 0 ] || "$Q" outcomes pool > "$HOME_/.outs.$$" || rc=$?
+  [ $rc = 0 ] || { rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; [ $rc = 3 ] && exit 0; say "queue read failed ($rc)"; exit 2; }
+}
+wtr() { (cd "$repo" && scripts/wt "$@"); }                                    # worktrunk through lung's house wrapper, in the clone
+append() { timeout 90 "$Q" append "$@"; }
+
+wt_of() { git -C "$1" worktree list --porcelain 2>/dev/null | awk -v b="refs/heads/agent/$2" '$1=="worktree"{p=$2} $1=="branch"&&$2==b{print p}'; }   # the path of the worktree holding agent/<id>, if any
+destroy() {  # the creator's finally: everything this claim's run made on this host (worktree, claim variable, scratch, run record); idempotent
+  local id=$1 r=$HOME_/runs/$1 repo scratch; repo=$(cat "$r/repo" 2>/dev/null); scratch=$(cat "$r/scratch" 2>/dev/null)
+  if [ -n "$repo" ]; then wtr config state vars clear claim --branch "agent/$id" >/dev/null 2>&1; wtr remove "agent/$id" --force --foreground >/dev/null 2>&1
+    # S0b: `wt remove` refuses on a clone whose HEAD is detached ("Cannot remove the default branch"): it left the worktree behind and said nothing. Verify, then fall back
+    # to git itself (the branch with the agent's commit is kept: the artifact rule); say so loudly if the worktree still stands.
+    left=$(wt_of "$repo" "$id"); [ -z "$left" ] || { git -C "$repo" worktree remove --force "$left" >/dev/null 2>&1; git -C "$repo" worktree prune >/dev/null 2>&1; say "destroy: wt remove left $left; removed it with git worktree remove"; }
+    left=$(wt_of "$repo" "$id"); [ -z "$left" ] || say "DESTROY FAILED: worktree $left of $id still stands"
+    rmdir "$repo.wt" 2>/dev/null; fi
+  [ -z "$scratch" ] || rm -rf -- "$scratch"; rm -rf -- "$r"
+}
+alive() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; s=${s##*) }; [ "${s%% *}" != Z ] && [ "$(echo "$s" | awk '{print $20}')" = "$2" ]; }
+
+# ---- (2) re-attach: a run record of mine whose worker is dead: I made its worktree, so I destroy it (and only it). The lease lapses on its own.
+for r in "$HOME_"/runs/*/; do [ -d "$r" ] || continue; id=$(basename "$r")
+  if [ -r "$r/pid" ] && alive "$(cat "$r/pid")" "$(cat "$r/start")"; then say "re-attach: $id is running here (pid $(cat "$r/pid")), left alone"; continue; fi
+  say "re-attach: the worker of $id is dead: destroying its worktree (its lease lapses on its own)"; destroy "$id"
+done
+
+# ---- (3)+(4) choose from the snapshot, then claim BY ID: the store hands that item to one host
+id=; msg=; gen=
+for try in 1 2 3; do
+  snap
+  id=$("$FOLD" choose "$PROF" --snapshot "$HOME_/.snap.$$" --outcomes "$HOME_/.outs.$$" ${LUNG_POOL_HOSTS:+--hosts "$LUNG_POOL_HOSTS"} --patience "${LUNG_PATIENCE:-120}" --quantum "${LUNG_QUANTUM:-600}" $why) || exit 2
+  [ -n "$id" ] || { say "idle: nothing to claim"; rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; exit 0; }
+  [ -z "$dry" ] || { say "would claim $id"; rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; exit 0; }
+  project=$(jq -r --arg i "$id" 'select(.body.id==$i) | .body.project' "$HOME_/.snap.$$")
+  r=$HOME_/runs/$id; mkdir "$r" 2>/dev/null || { say "$id has a run record here already: skipped"; rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; exit 0; }   # host-local, before the claim
+  echo $$ > "$r/pid"; awk '{print $22}' /proc/$$/stat > "$r/start"
+  repo=$(p ".repos[\"$project\"] // empty"); echo "$repo" > "$r/repo"
+  [ -z "${LUNG_PILOT_BARRIER:-}" ] || while [ "$(date +%s%3N)" -lt "$LUNG_PILOT_BARRIER" ]; do sleep 0.02; done
+  rc=0; cl=$("$Q" claim pool "$id" "$LEASE") || rc=$?
+  [ $rc = 0 ] && { msg=$(jq -r .msg_id <<<"$cl"); gen=$(jq -r .gen <<<"$cl"); break; }
+  rm -rf "$r"; lostid=$id; id=
+  [ $rc = 10 ] || { rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; [ $rc = 3 ] && exit 0; say "queue error $rc"; exit 2; }
+  say "lost the race for $lostid: another host holds it; choosing again (try $try)"
+done
+rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; [ -n "$id" ] || { say "lost the race 3 times; next tick"; exit 0; }
+say "claimed $id (message $msg, delivery $gen, lease ${LEASE}s)"; echo "{\"claimed\":\"$id\",\"host\":\"$me\",\"msg\":$msg,\"gen\":$gen}"
+[ -n "$run" ] || { destroy "$id"; exit 0; }      # a bare claim has no worker: its lease lapses by itself
+
+# ---- (6) run: the creator is this process; its trap destroys what it made, on success, failure, TERM, INT
+# LUNG_WORKER=real (default): lung's own task entry (scripts/task of the worktree: jail, finish check, harness commit) with the live model and the item's caps.
+# LUNG_WORKER=mock (pilot, conformance, no cost): the same entry against the scripted mock server (the item's `mock` field picks the script).
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/lung-run.XXXXXX"); echo "$scratch" > "$r/scratch"   # everything the run creates lives here or in the worktree
+item=$(jq -c --arg i "$id" '.items[$i]' <<<"$st"); mock=$(jq -r '.mock // "ok"' <<<"$item"); br=agent/$id; reported=; msrv=; apid=; t0=$(date +%s)
+cleanup() {
+  trap - EXIT TERM INT HUP; [ -z "${bpid:-}" ] || kill "$bpid" 2>/dev/null; [ -z "$apid" ] || kill -TERM -- "-$apid" 2>/dev/null; [ -z "$msrv" ] || kill "$msrv" 2>/dev/null; wait 2>/dev/null
+  # LUNG_KEEP_RUN=DIR: copy the evidence (journal, stamped output, summary) out BEFORE the scratch is destroyed (an experiment; the claim keeps nothing else)
+  if [ -n "${LUNG_KEEP_RUN:-}" ] && [ -d "$scratch" ]; then mkdir -p "$LUNG_KEEP_RUN/$id" && cp -a "$scratch/journals" "$scratch/agent.out" "$scratch/summary.json" "$LUNG_KEEP_RUN/$id/" 2>/dev/null
+    [ -z "${work:-}" ] || git -C "$work" diff "${base:-HEAD}" HEAD > "$LUNG_KEEP_RUN/$id/change.patch" 2>/dev/null; fi
+  destroy "$id"; say "trap: destroyed the worktree, scratch dir and mock server of $id"
+  [ -n "$reported" ] || say "no typed outcome for $id (signal, error or a lost lease): nothing reported, the lease lapses on its own"
+}
+fin() {   # fin OUTCOME_JSON: the one report of this delivery; refused = the lease was lost (another host took the item): say so, report nothing
+  local rc=0; "$Q" finish pool "$msg" "$gen" "$1" >/dev/null || rc=$?
+  [ $rc = 0 ] || say "finish refused or unreachable ($rc): this delivery ($gen) is not the holder's any more or the pool is away; the result stays on branch $br"
+  return $rc
+}
+beat() {   # the lease sidecar: renew every BEAT seconds; refused = lost: stop this run (TERM to the script, whose trap destroys what it made); unreachable = try again next beat
+  while sleep "$BEAT"; do "$Q" renew pool "$msg" "$gen" "$LEASE" >/dev/null 2>&1; rc=$?
+    case $rc in 0|3) ;; *) echo lost > "$scratch/lease.lost"; kill -TERM "$$" 2>/dev/null; break;; esac; done
+}
+trap 'exit 143' TERM INT HUP; trap cleanup EXIT
+beat & bpid=$!
+if [ -z "$repo" ]; then fin '{"outcome":"blocked","kind":"noRepoForProject"}'; reported=1; exit 0; fi
+timeout 60 git -C "$repo" fetch -q origin main 2>/dev/null
+n=1; while git -C "$repo" rev-parse --verify -q "refs/heads/$br" >/dev/null; do n=$((n + 1)); br=agent/$id-$n; done   # a retry never meets the branch the last attempt kept
+tid=${br#agent/}
+out=$(wtr switch -c "$br" --base origin/main --no-cd --yes --format json 2>"$r/wt.err") || { say "worktree failed: $out $(cat "$r/wt.err")"; fin '{"outcome":"blocked","kind":"worktreeFailed"}'; reported=1; exit 0; }
+work=$(jq -r '.path' <<<"$out"); [ -d "$work" ] || { say "no worktree path in: $out"; exit 1; }
+base=$(git -C "$work" rev-parse HEAD)
+wtr config state vars set "claim=$id" --branch "$br" >/dev/null 2>&1
+say "worktree $work (branch $br, base ${base:0:9})"
+mkdir -p "$scratch/home" "$scratch/journals" "$scratch/tmp"
+# PREBUILD (S1 finding): a new worktree copies the primary clone's .lake, which is as stale as the last build on this host; the finish check builds only when the diff has code, but its tests
+# (test_ledger_reach: "proved fell from 41 to 32") read that cache: a correct docs change then FAILS the check. So the harness brings the worktree's build up to date first, with the targets
+# gate-finish.py itself names, outside the jail, under a timeout: harness time, not the agent's (it then spends no calls and no tokens on a stale cache).
+tb=$(date +%s); targets=$(python3 - "$work" <<'PY'
+import importlib.util as u, sys
+s = u.spec_from_file_location("g", sys.argv[1] + "/scripts/gate-finish.py"); m = u.module_from_spec(s); s.loader.exec_module(m); print(*m.BUILD[2:])
+PY
+)
+if [ "$worker" = real ] && [ -n "$targets" ]; then
+  ( cd "$work" && timeout --foreground "$(p '.build_s // 900')" mise exec -- lake build $targets ) > "$scratch/build.log" 2>&1; brc=$?
+  say "prebuild: lake build $targets: exit $brc in $(( $(date +%s) - tb ))s"
+  [ "$brc" = 0 ] || { fin "$(jq -nc --arg b "$br" --arg h "$me" '{outcome:"blocked",kind:"buildFailed",branch:$b,host:$h}')"; reported=1; exit 0; }
+fi
+buildS=$(( $(date +%s) - tb ))
+prompt="$(jq -r '.intent' <<<"$item")
+
+Done when: $(jq -r '.done_when' <<<"$item")
+Files: $(jq -r '.files // "discover"' <<<"$item")
+
+You created it, you destroy it: before you finish, destroy every worktree, tmp dir, venv, cache and container you created, in your own trap; say so in your last status line."
+# TWO environments (S1 finding): the AGENT's (LUNG_HOME, store, caps, model: handed to the agent alone, through scripts/task's launcher seam LUNG_TASK_LAUNCH = `env VAR=.. [doppler run ..--]`) and the HARNESS's
+# (scripts/task itself and the finish check it runs outside the jail: that check starts the repo's own tests, which start mock agents, and they must NOT inherit this run's model, caps or home:
+# the first real run failed its finish check for exactly that, three tests that pass without LUNG_*; scripts/tier1-clean exists for the same reason). So the harness env holds only the task seams.
+aenv=(PYTHONDONTWRITEBYTECODE=1 LUNG_HOME="$scratch/home" LUNG_PY_STATE="$scratch/state" LUNG_MAX_TASKS=1 LUNG_BUDGET="$budget" LUNG_CALLS_PER_HOUR="$(p '.calls_per_hour // 60')" LUNG_VERIFY_ROUNDS="$(p '.verify_rounds // 6')")
+if [ "$worker" = mock ]; then
+  delay=0; [[ $mock == slow:* ]] && delay=$((${mock#slow:} * 1000))
+  code="open('docs/pilot-$id.md','w').write('made by $me for $id\\n')"; final="done: wrote docs/pilot-$id.md"
+  [ "$mock" = blocked ] && { code="pass"; final="blocked: needs a decision, nothing changed"; }
+  script=$(jq -nc --arg c "$code" --arg d "$final" --argjson t "$delay" '{delay_ms:$t,replies:[{tool_calls:[{name:"python",arguments:{code:$c}}]},$d]}')
+  python3 "$work/scripts/mock_llm.py" 0 "$script" > "$scratch/mock.port" & msrv=$!
+  for _ in $(seq 100); do grep -q '^PORT ' "$scratch/mock.port" && break; sleep 0.05; done; port=$(sed -n 's/^PORT //p' "$scratch/mock.port")
+  [ "$mock" = fail ] && port=1                                                 # a dead port: the provider call fails, the run ends typed `failed`
+  aenv+=(LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000); launch="env ${aenv[*]}"
+else
+  aenv+=(LUNG_MODEL="$(p '.model')")   # a provider prefix: the route is the item's, not whatever login the box has
+  launch="env ${aenv[*]} doppler run -p fleet -c dev_work --"   # the key is Doppler's (scripts/task's own launcher): it reaches only the agent process, is never read or printed here
+fi
+# the worker runs in its own process group (the trap signals that group: a pid this run started); no LUNG_*/MOCK_* of the caller reaches anything except what is named here
+cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); do cleanenv+=(-u "$v"); done
+t1=$(date +%s)
+setsid env "${cleanenv[@]}" TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" bash -c '
+  cd "$1" && timeout --kill-after=20 "$2" mise exec -- scripts/task "$3" "$4" 2>&1 | while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done
+  exit "${PIPESTATUS[0]}"' _ "$work" "$(p '.wall_s // 900')" "$tid" "$prompt" > "$scratch/agent.out" 2>&1 & apid=$!
+wait "$apid"; trc=$?; kill -TERM -- "-$apid" 2>/dev/null; apid=; t2=$(date +%s)
+sed 's/^[0-9]*\.[0-9]* //' "$scratch/agent.out" > "$scratch/agent.out.plain"
+fin=$(sed -n 's/^report from agent: //p' "$scratch/agent.out.plain" | tail -1); arc=$(sed -n 's/^task: agent exit \([0-9]*\);.*/\1/p' "$scratch/agent.out.plain" | tail -1)
+verdict=$(sed -n 's/^finish-check: \(PASS.*\|FAIL.*\|UNJUDGED.*\)/\1/p' "$scratch/agent.out.plain" | tail -1 | cut -c1-300)
+ftests=$(sed -n 's/^FAIL \(scripts\/test_[A-Za-z0-9_]*\.sh\).*/\1/p' "$scratch/agent.out.plain" | LC_ALL=C sort -u | paste -sd, -)
+met=$(sed -n 's/^\[metrics\] model calls \([0-9]*\), prompt tokens \([0-9]*\), cached \([0-9]*\).*/\1 \2 \3/p' "$scratch/agent.out.plain" | head -1); read -r calls ptok ctok <<<"${met:-0 0 0}"
+# inference vs harness wall: the agent prints "[core] LLM call ->" when it sends a request and "[core] usage: prompt N tokens, cached M" (or "provider failure") when the reply is in:
+# the stamped output (EPOCHREALTIME per line) gives the gap = inference seconds; everything else in the task wall (python calls, the in-jail gate, the outside finish check, the commit) is harness
+infer=$(awk '$2=="[metrics]" {exit} $2=="[core]" && $3=="LLM" && $4=="call" {t=$1} $2=="[core]" && ($3=="usage:" || $3=="provider") && t {s+=$1-t; t=0} END{printf "%.1f", s}' "$scratch/agent.out" 2>/dev/null)
+sha=; head=$(git -C "$work" rev-parse HEAD); [ "$head" = "$base" ] || sha=$(git -C "$work" rev-parse --short HEAD)
+marker=$(ls "$scratch/journals/"*.blocked 2>/dev/null | head -1)
+# ---- the typed outcome. TODAY (typed outcomes are not landed: issues 142/143) it is read from three places: the agent's last report line (its first word), the exit of scripts/task
+# (0 verified by the finish check, 1 the check FAILED, 2 nothing changed, 3 the check could not judge) and the blocked-stop marker beside the journal. Mapped to the queue's three terminals:
+#   report needsClarification*            -> needsClarification (agentAsked)        report blocked*, or a blocked-stop marker -> blocked (agentBlocked / blockedStop)
+#   report failed / none, agent exit != 0 -> blocked (agentFailed)                  anything else, by the task exit: 0 -> done (verified); 1 -> blocked (finishCheckFailed);
+#   2 -> blocked (noChange); 3 -> needsClarification (finishUnjudged: work kept, nobody vouched for it); 124/137 -> blocked (timeout); other -> blocked (taskFailed)
+# When doneWithAssumptions lands it maps to `done` + its assumptions (a landing then reads them first); the verdict and the numbers are in the event either way.
+k=
+case $fin in
+  needsClarification*) o=needsClarification; k=agentAsked;;
+  blocked*) o=blocked; k=agentBlocked;;
+  failed*|"[failed"*|"") o=blocked; k=agentFailed;;
+  *) case $trc in 0) o=done;; 1) o=blocked; k=finishCheckFailed;; 2) o=blocked; k=noChange;; 3) o=needsClarification; k=finishUnjudged;; 124|137) o=blocked; k=timeout;; *) o=blocked; k=taskFailed;; esac;;
+esac
+[ -z "$marker" ] || { o=blocked; k=blockedStop; }
+[ "$o" != done ] || [ -n "$sha" ] || { o=blocked; k=noChange; }
+[ "$o" = done ] && [ "$trc" = 0 ] && k=verified
+[ "$o" = done ] && [ "${LUNG_LAND:-}" = mock ] && o=landed   # simulated landing, nothing pushed: a dependency may now start
+# a verified result lands ITSELF before it is reported: the serialisation key stays held (claimed/running) until the commit is on main, so a serial successor always starts from the new main; no step between 'verified' and 'on main'. LUNG_LAND=off holds, =mock simulates.
+landed_sha=
+if [ "$o" = done ] && [ "$k" = verified ]; then
+  case "${LUNG_LAND:-real}" in
+    mock) landed_sha=mock;;
+    off) say "verified $id held (LUNG_LAND=off): branch $br keeps the commit";;
+    *) wtp=$(wt_of "$repo" "$id")
+       if [ -z "$wtp" ]; then o=blocked; k=noWorktreeToLand
+       else
+         ( cd "$wtp" && LAND_DEADLINE=3600 LAND_ATTEMPTS=30 TEST_JOBS=2 timeout --kill-after=30 5400 mise exec -- scripts/land-direct ) > "$scratch/land.log" 2>&1; lrc=$?
+         if [ "$lrc" = 0 ]; then landed_sha=$(git -C "$wtp" ls-remote origin refs/heads/main 2>/dev/null | cut -c1-7)
+         else o=blocked; k=landRefused; say "LAND $id: the lander said exit $lrc: $(tail -n 4 "$scratch/land.log" | tr '\n' ' ')"; fi
+       fi;;
+  esac
+fi
+jq -nc --arg o "$o" --arg k "$k" --arg s "$sha" --arg b "$br" --arg h "$me" --arg f "$fin" --arg v "$verdict" --arg ft "$ftests" --arg w "$worker" --argjson tr "$trc" --argjson c "${calls:-0}" --argjson pt "${ptok:-0}" \
+  --argjson ct "${ctok:-0}" --argjson wall "$((t2 - t1))" --arg inf "${infer:-0}" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud}' > "$scratch/summary.json"
+fin "$(cat "$scratch/summary.json")" && reported=1
+say "reported $id: $o${k:+($k)} sha=${sha:--} calls=$calls wall=$((t2 - t1))s (prebuild ${buildS}s) inference=${infer:-0}s (task exit $trc, agent exit ${arc:--})"
+if [ -n "$landed_sha" ]; then append landed "$id" "$(jq -nc --arg s "$landed_sha" --arg h "$me" '{sha:$s,landedBy:$h,ci:"unread"}')" && say "LANDED $id: lung main $landed_sha (the lander, zero hands)"; fi
+exit 0

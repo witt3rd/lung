@@ -6,7 +6,7 @@
 #   lung-q renew    QUEUE MSG GEN LEASE_S            exit 0 renewed | 10 refused (stale delivery number, or not the holder)
 #   lung-q finish   QUEUE MSG GEN OUTCOME_JSON       exit 0 recorded (a retry after a lost reply is 0 again) | 10 refused
 #   lung-q snapshot QUEUE                            one JSON line per live message: msg_id gen visible exhausted host enq_at vt_at db_now body
-#   lung-q outcomes QUEUE                            one JSON line per finished message: msg_id gen host at body
+#   lung-q outcomes QUEUE                            one JSON line per finished message: msg_id id gen host at body
 #   admin (lung_admin only):  cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | ping
 # Exit 3: the database is unreachable (one line on stderr, nothing started: fail-stop, loud, never a local spool). Exit 2: usage or an error the database refused.
 # Connection (the host is a CONFIG VALUE, so the database can move): LUNG_POOL_HOST (or PGHOST) LUNG_POOL_PORT (5432) LUNG_POOL_DB (lungpool) LUNG_POOL_USER (h_<this host>),
@@ -52,7 +52,7 @@ case $op in
   snapshot) [ $# -eq 1 ] || die "usage: snapshot QUEUE"
             run "select json_build_object('msg_id', msg_id, 'gen', gen, 'visible', visible, 'exhausted', exhausted, 'host', host, 'enq_at', enq_at, 'vt_at', vt_at, 'db_now', db_now, 'body', body) from lung.snapshot(:'q')" "q=$1" ;;
   outcomes) [ $# -eq 1 ] || die "usage: outcomes QUEUE"
-            run "select json_build_object('msg_id', msg_id, 'gen', gen, 'host', host, 'at', at, 'body', body) from lung.outcomes(:'q')" "q=$1" ;;
+            run "select json_build_object('msg_id', msg_id, 'id', id, 'gen', gen, 'host', host, 'at', at, 'body', body) from lung.outcomes(:'q')" "q=$1" ;;
   cancel)   [ $# -eq 2 ] || die "usage: cancel QUEUE ID"; yn "select lung.cancel(:'q', :'id')" "q=$1" "id=$2" ;;
   release)  [ $# -eq 2 ] || die "usage: release QUEUE MSG"; yn "select lung.release(:'q', :'m'::bigint)" "q=$1" "m=$2" ;;
   open)     [ $# -eq 1 ] || die "usage: open QUEUE"; run "select lung.open_queue(:'q')" "q=$1" >/dev/null ;;

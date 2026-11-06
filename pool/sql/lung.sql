@@ -84,12 +84,14 @@ begin
     from pgmq.%I q left join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct order by q.msg_id', 'q_' || p_q, p_q);
 end $$;
 
--- 6. outcomes: how every finished message of the queue ended (the facts `choose` reads for dependencies), in finish order of msg_id.
-create or replace function lung.outcomes(p_q text) returns table(msg_id bigint, gen int, host text, at double precision, body jsonb)
+-- 6. outcomes: how every finished message of the queue ended (the facts `choose` reads for dependencies), with the item id the message carried, in msg_id order.
+drop function if exists lung.outcomes(text);
+create function lung.outcomes(p_q text) returns table(msg_id bigint, id text, gen int, host text, at double precision, body jsonb)
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
 begin
   perform lung.qcheck(p_q);
-  return query select o.msg_id, o.gen, o.host, extract(epoch from o.at)::float8, o.body from lung.outcome o where o.q = p_q order by o.msg_id;
+  return query execute format('select o.msg_id, (select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), o.gen, o.host, extract(epoch from o.at)::float8, o.body
+    from lung.outcome o where o.q = %L order by o.msg_id', 'a_' || p_q, p_q);
 end $$;
 
 -- ADMIN (lung_admin only: the captain, the chief): withdraw an item, force a lease back, open and close an inbox. A forced release is the one administrative verb of the lease.

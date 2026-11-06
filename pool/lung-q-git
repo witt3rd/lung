@@ -78,7 +78,7 @@ case $op in
   outcomes)
     load
     jq -c '.items[] | select(.state!="pending" and .state!="claimed" and .state!="running") as $i |
-      {msg_id: $i.n, gen: ($i.lost + 1), host: $i.last_host, at: $i.at, body: ($i.outcome // {outcome: $i.state})}' "$T/st" ;;
+      {msg_id: $i.n, id: $i.id, gen: ($i.lost + 1), host: $i.last_host, at: $i.at, body: ($i.outcome // {outcome: $i.state})}' "$T/st" ;;
   cancel)   # the git fold withdraws only a PENDING item
     id=${2:?usage: cancel QUEUE ID}
     for _ in 1 2 3; do load; [ "$(field "$id" state)" = pending ] || exit 10
