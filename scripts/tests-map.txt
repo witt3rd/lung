@@ -34,6 +34,7 @@ scripts/test_no_crash_record.sh: scripts/lib-no-crash-record.sh scripts/lib-ran.
 scripts/test_overflow.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_percall.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_pinned_lib.sh: lean-toolchain lean:* scripts/git-hermetic.sh scripts/lib-ran.sh scripts/pin-check.sh scripts/pinned-lib.py scripts/pinned-libs.lock
+scripts/test_pool_q.sh: pool/conformance.sh pool/lung-q pool/sql/grants.sql pool/sql/lung.sql scripts/lib-ran.sh
 scripts/test_protected_set.sh: impl/Lung/ impl/Lung/Skeleton.lean scripts/git-hermetic.sh scripts/land-direct scripts/land-revert scripts/lib-ran.sh scripts/protected-paths.txt scripts/protected-set.sh scripts/test_core.sh
 scripts/test_ran_evidence.sh: scripts/check-zero-warning.sh scripts/lib-ran.sh scripts/ran-evidence.sh scripts/run-tests-parallel.sh scripts/tier1.sh
 scripts/test_reap.sh: scripts/lib-ran.sh scripts/lib-reap.sh
