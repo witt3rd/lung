@@ -8,10 +8,12 @@
 # BRIEF (key: value lines; # comments): project, intent, done-when (required), files (paths, comma separated, or `discover`), class (docs|impl|spec|scout...),
 #   priority (0-9), deps (pool ids that must be landed), keys (serialisation keys, e.g. file:x, chain:y; `file:<path>` is added for each named file),
 #   labels (capabilities the host needs: lean docker gpu heavy; default `lean` for project lung), weight (default 1), retries (default 1), mock (pilot only: ok|blocked|fail|stall|slow:SECS).
+# An item whose `files:` names a path no crew can write (read-only in the crew jail, protected, outside the repo) is refused at once, no model call: give it to a human lane (LUNG_CHECK: the lung-check binary).
 # Env: LUNG_Q (the port implementation, default lung-q beside this script), FM_TASKS (fm-tasks-axi.sh), LUNG_HOME, plus lung-q's connection variables. An id is sent ONCE, ever: no ID is reusable.
 export LC_ALL=C
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); Q=${LUNG_Q:-$HERE/lung-q}; FOLD=$HERE/pool-fold; FM_TASKS=${FM_TASKS:-$HERE/fm-tasks-axi.sh}
+export LUNG_ROOT=$(cd "$HERE/.." && pwd); export LUNG_CHECK=${LUNG_CHECK:-$LUNG_ROOT/.lake/build/bin/lung-check}   # the files check
 HOME_=${LUNG_HOME:-$HOME/.lung}
 die() { echo "enqueue: $*" >&2; exit 2; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-enq.XXXXXX"); trap 'rm -rf "$T"' EXIT
@@ -25,7 +27,7 @@ case $op in
     [ -r "$brief" ] || die "--brief FILE is required"
     show=; [ -n "$nob" ] || { show=$("$FM_TASKS" show "$bid" --full 2>&1) || die "backlog: $show"; }
     body=$(SHOW="$show" python3 - "$brief" <<'PY'
-import json, os, re, sys
+import json, os, re, subprocess, sys
 kv = lambda s: {m[1].lower(): m[2].strip() for l in s.splitlines() if (m := re.match(r"\s*([A-Za-z_-]+):\s*(.*)$", l)) and not l.lstrip().startswith("#")}
 b, bk = kv(open(sys.argv[1]).read()), kv(os.environ["SHOW"])
 if bk.get("held") == "yes" or bk.get("blocked") == "yes": sys.exit("the backlog item is held or blocked")
@@ -35,6 +37,14 @@ g = lambda k, d="": b.get(k) or (unq(bk[k]) if bk.get(k, "-") not in ("-", "") e
 project = g("project") or g("repo") or "lung"
 files = g("files", "discover"); named = [] if files == "discover" else lst(files)
 prio = g("priority", "3"); prio = int(prio) if prio.isdigit() else 3
+# a path no crew can write (the jail's read-only set, the protected set, not a path in the repository) refuses the item here, before any model call: the delegation's own classification (LungSpec.Feasibility.judge, through lung-check)
+if named and project == "lung":
+    chk = os.environ["LUNG_CHECK"]
+    if os.access(chk, os.X_OK):
+        r = subprocess.run([chk, "--item-files", os.environ["LUNG_ROOT"]] + named, capture_output=True, text=True)
+        if r.returncode == 1: sys.exit("enqueue: " + r.stdout.strip())
+        if r.returncode: sys.exit("enqueue: lung-check --item-files failed (exit %d): %s" % (r.returncode, r.stderr.strip()))
+    else: sys.stderr.write("enqueue: note: %s is not built, so the item's files were not checked against the crew jail\n" % chk)
 if not b.get("done-when"): sys.exit("the brief has no done-when (every item names how it is checked)")
 DISC = " WORK DISCIPLINE: read every file this item names in ONE call; grep the page once for the retired names, edit each hit with edit() (never rewrite a page), read only what a hit points at; do not check other claims (list what you doubt in the final message); the harness commits and runs the finish check: do not run git add/commit/stash or the finish check yourself; read() returns numbered lines: use open().read() to match text."
 item = {"project": project, "intent": (g("intent") or g("title")) + DISC, "done_when": b["done-when"], "files": files, "class": g("class") or ("scout" if bk.get("kind") == "scout" else "impl"),

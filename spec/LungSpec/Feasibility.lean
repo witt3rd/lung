@@ -269,6 +269,26 @@ def needsProbe (f : Facts) (a : Autonomy) (files : List String) : Bool :=
 def parseFiles (s : String) : List String :=
   (((s.splitOn "\n").flatMap (·.splitOn ",")).map (·.trimAscii.toString)).filter (· ≠ "")
 
+/-! ### The pool's check: an item that names a path no crew can write is refused when it is enqueued, before any model call
+
+The pool's `enqueue` reads the item's `files:` and asks the same `judge` the delegation does (no second list): a crew would burn a prebuild and calls and stop at its first write there. Unlike a delegation, which
+assigns a mixed set with its bad paths excluded, an item is a whole brief a human wrote with its `done-when`, so one path no crew can write is enough: the item goes to a lane that can write there. -/
+
+/-- The named paths no crew can write, and why. -/
+def itemBlocked (f : Facts) (files : List String) : List Blocked := files.filterMap (judge f)
+
+/-- The words of the refusal: which paths, and what to do. -/
+def itemRefusal (bs : List Blocked) : String :=
+  s!"refused: the item names a path no crew can write ({tagOf bs}): the crew jail keeps it read-only, it is protected, or it is not a path in the repository, so a crew run would spend a build and model calls and stop at its first write there. " ++
+  "What to do: give the item to a human lane that can write there, or name only files the crew can write."
+
+/-- A path an item names is refused exactly when `judge` blocks it. -/
+theorem itemBlocked_sound (f : Facts) (files : List String) (b : Blocked) (h : b ∈ itemBlocked f files) : ∃ p ∈ files, judge f p = some b := by
+  simpa [itemBlocked, List.mem_filterMap] using h
+
+/-- An item that names nothing (discover mode), or only writable paths, is not refused. -/
+theorem itemBlocked_discover (f : Facts) : itemBlocked f [] = [] := rfl
+
 /-- **A read-only task is never refused here**: it changes nothing. -/
 theorem check_readOnly_admits (f : Facts) (files : List String) : check f .readOnly files = .allow [] := by
   simp [check, staticCheck, baseCheck]
