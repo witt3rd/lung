@@ -72,6 +72,7 @@ import LungSpec.PyStrike
 import LungSpec.Reading
 import LungSpec.ReasoningLog
 import LungSpec.ReasoningText
+import LungSpec.ReasoningTier
 import LungSpec.Rebuild
 import LungSpec.Records
 import LungSpec.RecoverPlan
