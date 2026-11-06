@@ -14,10 +14,10 @@
 export LC_ALL=C
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-IMG=${LUNGQ_IMAGE:-$(cat "$HERE/PGIMAGE")}
 LABEL=com.lung.pool-conformance=1
-IMPL=pgmq; KEEP_IMAGE=
-for a in "$@"; do case $a in pgmq|git) IMPL=$a;; --keep-image) KEEP_IMAGE=1;; *) echo "usage: conformance.sh [pgmq|git] [--keep-image]" >&2; exit 2;; esac; done
+IMPL=pgmq; KEEP_IMAGE=; PLAIN=
+for a in "$@"; do case $a in pgmq|git) IMPL=$a;; --keep-image) KEEP_IMAGE=1;; --plain) PLAIN=1;; *) echo "usage: conformance.sh [pgmq|git] [--plain] [--keep-image]" >&2; exit 2;; esac; done
+IMG=${LUNGQ_IMAGE:-$(cat "$HERE/$([ -n "$PLAIN" ] && echo PGIMAGE.plain || echo PGIMAGE)")}
 TAG=lt$(openssl rand -hex 3); ID=lungq-conf-$$; DB=lungq_$TAG
 T=$(mktemp -d "${TMPDIR:-/tmp}/lungq-conf.XXXXXX"); chmod 700 "$T"
 had_image=; [ "$IMPL" != pgmq ] || ! docker image inspect "$IMG" >/dev/null 2>&1 || had_image=1
@@ -58,13 +58,19 @@ adm -c 'select 1' >/dev/null || { echo "conformance: the server does not answer"
 dbmade=1; GH=lg_host_$TAG; GD=lg_door_$TAG; GA=lg_admin_$TAG; GV=lg_view_$TAG
 adm -c "create database $DB" >/dev/null || exit 2
 ADB=$DB; export ADB
-adm -c 'create extension pgmq' >/dev/null || exit 2
-adm -f "$HERE/sql/lung.sql" >/dev/null || exit 2
+if [ -z "$PLAIN" ]; then adm -c 'create extension pgmq' >/dev/null || exit 2
+  adm -f "$HERE/sql/lung.sql" >/dev/null || exit 2
+else   # pgmq as PLAIN SQL (pool/sql/pgmq.sql, no extension: the server image is not touched): installed, with lung's layer, by a database owner that is NOT a superuser
+  OWN=lg_own_$TAG; roles+=("$OWN"); op=$(openssl rand -hex 12); echo "*:*:*:$OWN:$op" >> "$T/pgpass"
+  ADB=postgres adm -c "drop database $DB with (force)" >/dev/null; ADB=postgres adm -c "create role $OWN login password '$op'" >/dev/null || exit 2; ADB=postgres adm -c "create database $DB owner $OWN" >/dev/null || exit 2
+  adm -c "select count(*) from pg_available_extensions where name='pgmq'" | grep -qx 0 || { echo "conformance: --plain needs a server WITHOUT the pgmq extension" >&2; exit 2; }
+  OU=$AU; AU=$OWN; adm -f "$HERE/sql/pgmq.sql" >/dev/null || exit 2; adm -f "$HERE/sql/lung.sql" >/dev/null || exit 2; AU=$OU
+fi
 adm -v host_grp=$GH -v door_grp=$GD -v admin_grp=$GA -v view_grp=$GV -f "$HERE/sql/grants.sql" >/dev/null || exit 2
 roles=("$GH" "$GD" "$GA" "$GV")
 mkrole() { local r=h_$TAG$1 p; p=$(openssl rand -hex 12); roles+=("$r"); echo "*:*:*:$r:$p" >> "$T/pgpass"; printf "create role %s login password '%s' in role %s;" "$r" "$p" "$2" | adm -f - >/dev/null || exit 2; }
 for h in a b c; do mkrole $h "$GH"; done; mkrole door "$GD"; mkrole adm "$GA"
-adm -c "select pgmq.create('pool'); select pgmq.create('inbox_t')" >/dev/null || exit 2
+adm -c "select lung.open_queue('pool'); select lung.open_queue('inbox_t')" >/dev/null || exit 2
 fi
 # the port: LUNG_Q is the implementation under test; `as NAME verb args` = that host, `adm_q` = the admin role
 if [ "$IMPL" = pgmq ]; then
@@ -82,7 +88,7 @@ chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; ok=$((ok+1)); else echo "FAIL $
 CAPS=; [ "$IMPL" != pgmq ] || CAPS="lease rowlocks sender privileges"; [ -z "$own" ] || CAPS="$CAPS restart"
 need() { case " $CAPS " in *" $1 "*) return 0;; esac; echo "SKIP $2 (needs $1)"; skip=$((skip+1)); return 1; }
 jq_() { jq -r "$@"; }
-say "implementation under test: $LUNG_Q$([ "$IMPL" = pgmq ] && echo "; server $(adm -c 'show server_version'), pgmq $(adm -c "select extversion from pg_extension where extname='pgmq'"); database $DB")"
+say "implementation under test: $LUNG_Q$([ "$IMPL" = pgmq ] && echo "; server $(adm -c 'show server_version'), pgmq $([ -n "$PLAIN" ] && echo "as plain SQL, no extension (owner not a superuser: $(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))" || adm -c "select extversion from pg_extension where extname='pgmq'"); database $DB")"
 
 # ---- L1-L2 send
 m1=$(as door send pool i1 '{"retries":1}')

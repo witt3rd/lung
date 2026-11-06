@@ -8,3 +8,4 @@ agent instance, one shared `steer`. The lease is pgmq's visibility timeout (no r
 - `conformance.sh [pgmq|git]`: the port laws against a real Postgres+pgmq in its own throwaway database (Tier 2 on chef: `scripts/tier2.sh --only pool-conformance`), or against the interim git queue; laws needing a lease, row locks, roles or a restart are SKIPped where the store has none. `PGIMAGE` pins the image by digest.
 - Tier 1 (`scripts/test_pool_q.sh`) checks the wrapper without a database.
 - `lung-q-git`, `git/`: the same port over the interim git queue (a copy of the live store and fold; read-only once the pool runs on pgmq). It fakes nothing: no lease, no row-level claims, the host name is the caller's word.
+- `sql/pgmq.sql`: pgmq v1.13.1 as PLAIN SQL (sha256 e861fcbd...463642), for a server whose image has no pgmq extension (the fleet's pgvector Postgres): `conformance.sh pgmq --plain` proves it (own labelled container, owner not a superuser).
