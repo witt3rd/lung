@@ -22,7 +22,7 @@ run=$(mktemp -d "${TMPDIR:-/tmp}/lung-tier1.XXXXXX"); trap 'rm -rf "$run"' EXIT;
 # of main's push 8252118, root-caused and fixed in scripts/test_land.sh; the serial group stays until the cause of a flake is gone, scripts/known-flaky.txt)
 serial=(scripts/test_tier2_revert.sh scripts/test_tier2_watchdog.sh)
 
-# 1. Forbidden constructs anywhere in Lean sources (AGENTS.md "spec lock").
+# 1. Forbidden constructs anywhere in Lean sources (AGENTS.md "What is protected").
 #    Comments are allowed to mention them only on lines marked `-- tier1-allow`.
 bad=$(grep -rnE '\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\b' \
         --include='*.lean' spec impl | grep -v 'tier1-allow' || true)

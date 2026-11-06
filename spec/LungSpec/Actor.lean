@@ -4,7 +4,6 @@ import LungSpec.Topology
 An actor is a pure `step : S → Event → S × List Effect`. It *requests* effects; the runtime
 performs them. A `send` effect names only the destination and payload: the sender is stamped
 by the runtime from the true origin, and delivery is gated by the channel rule.
-Locked specification.
 -/
 namespace LungSpec
 

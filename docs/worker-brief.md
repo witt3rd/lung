@@ -4,9 +4,9 @@ Lean 4 + C23 verified agent harness; no human reviews code: the gates do, and `m
 
 1. Work only in a worktree made by `scripts/wt switch -c agent/<task-id>` (never raw `git worktree add`). Start from `git fetch origin && git rebase origin/main`. Run commands with `mise exec --`.
 2. Diff ≤150 lines of production code, 45 minutes without a passing build: over either, stop and write a decomposition plan.
-3. Spec first: the spec PR lands before the implementation that uses it, as an unwired proved module; a later PR wires `impl/` to it. New behaviour is behind a flag that defaults OFF. Interface change: expand, migrate, contract.
+3. Spec first: the spec change lands before the implementation that uses it, as an unwired proved module; a later change wires `impl/` to it. New behaviour is behind a flag that defaults OFF. Interface change: expand, migrate, contract.
 4. A boundary never decides: parsing, choosing, interpreting and rendering go in `spec/`, not in a handler. The closure gate's specified share (`scripts/ClosureGate.lean`) may only rise; handler mass may only fall. The deciding-code detector is coming.
-5. Forbidden without a spec-level change: `sorry`, `admit`, new `axiom`, `unsafe`, `[implemented_by]`/`[csimp]`. A hard proof: decompose, never weaken the statement. Never edit `spec/` or a gate or a baseline to make something pass.
+5. Forbidden: `sorry`, `admit`, new `axiom`, `unsafe`, `[implemented_by]`/`[csimp]`. A hard proof: decompose, never weaken the statement. Never weaken a statement, a gate or a baseline to make something pass.
 6. Determinism: sort every listing (`LC_ALL=C sort`, `export LC_ALL=C`); `scripts/lint-determinism.sh` fails Tier 1.
 7. Before pushing: `mise exec -- scripts/tier1.sh` green (zero warnings; target <60 s). Commit with a `Task-ID:` trailer (the revert watchdog finds the author by it); no rule refuses a message or a size (decision 0022).
 8. Land with `scripts/land-direct`, never open a PR, never push a branch: commit locally, run it, read its last JSON line (exit 11: your rebase conflicts, resolve it in your worktree and run it again; 17: main moved faster than the lander could validate, nothing landed, run it again; 13: Tier 1 failed, nothing landed). Never merge anything, never `scripts/wt merge`, never push or force-push `main` yourself.

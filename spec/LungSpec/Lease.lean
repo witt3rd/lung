@@ -6,7 +6,7 @@ STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03);
 One owner per identity. A lease is time-bounded; a takeover is only possible once it has expired
 (stale reclaim) and raises a fencing generation, so a late write from the old owner can be recognised
 and refused. Revival of a dead agent is gated: it is never revived if it was stopped on purpose, if its
-state is merely uncertain, or if it was revived too recently. Locked specification.
+state is merely uncertain, or if it was revived too recently.
 -/
 namespace LungSpec
 

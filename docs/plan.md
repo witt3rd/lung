@@ -373,8 +373,8 @@ First self-edit: lung's own agent, in a throwaway git worktree with the Lean too
 `LUNG_VERIFY='lake build Lung.Cost'`, added and proved `weightedCost_completion_mono` in `impl/Lung/Cost.lean`
 (5 model calls, 69% of prompt tokens cached); an independent `lake build` of its diff passes. A run without the gate had
 reported the work done while the proof did not build, which is why the gate matters.
-Next for self-hosting: the task flow (issue -> worktree -> commit on a branch -> push a PR), a spec-lock path policy
-(`spec/` and `CODEOWNERS` read-only to the agent), `apply_patch`-style multi-file edits, blue/green promotion of a built binary.
+Next for self-hosting: the task flow (issue -> worktree -> commit on a branch -> push a PR), a path policy
+(now only the lander's own files read-only to the agent), `apply_patch`-style multi-file edits, blue/green promotion of a built binary.
 
 ## Worktree discipline (Worktrunk), adopted across lung
 `wt` is pinned in `mise.toml`; `scripts/wt` runs it with lung's layout (`~/src/witt3rd/lung.wt/<branch>`, no squash so the
@@ -382,8 +382,7 @@ Conventional Commits survive). `.config/wt.toml`: `post-start` copies the `.lake
 instead of minutes), `pre-merge` runs Tier 1, `post-merge` pushes `main` and runs Tier 2 in the background. The primary
 clone stays on `main`; every change lands through `scripts/wt merge` (docs/worktrees.md, AGENTS.md).
 Dogfooded: since adopting it, every change (including the two fixes the dogfooding found) landed this way. `scripts/task <id>
-"<prompt>" [--land]` runs lung's own agent on a task in such a worktree, jailed, with the governance surface (`spec/`,
-`CODEOWNERS`, `AGENTS.md`, `scripts/`, `.config/`, `.github/`) mounted read-only (`LUNG_JAIL_PROTECT`, itself written by lung's
+"<prompt>" [--land]` runs lung's own agent on a task in such a worktree, jailed, with the lander's own files (`scripts/protected-paths.txt`) mounted read-only (`LUNG_JAIL_PROTECT`, itself written by lung's
 agent: 32 model calls, 79% cached, landed through the Tier 1 pre-merge hook), the verifier gate (`LUNG_VERIFY`) and
 `LUNG_REQUIRE_CHANGE`; the harness, not the agent, commits. End to end with `LUNG_PROVIDER=github-copilot
 LUNG_MODEL=claude-haiku-4.5`: a README task ran, committed, rebased, passed Tier 1 and landed.

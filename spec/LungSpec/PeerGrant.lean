@@ -4,7 +4,7 @@ import LungSpec.Actor
 STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
 
 Siblings talk only through a grant a common parent issued: single-use, short-lived, and *burned before it
-is checked*, so a wrong or late attempt also spends it (no guessing, no replay). Locked specification.
+is checked*, so a wrong or late attempt also spends it (no guessing, no replay).
 -/
 namespace LungSpec
 

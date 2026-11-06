@@ -6,7 +6,7 @@ STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03);
 A control loop *outside* the supervision tree, driven by a clock tick, that judges whether each worker is
 making progress (not merely alive) and acts on a stall. Its only authority is to observe, steer or cancel:
 it holds no tool capability at all, so it cannot do the workers' work, and its interventions are bounded and
-then escalated. Locked specification.
+then escalated.
 -/
 namespace LungSpec
 

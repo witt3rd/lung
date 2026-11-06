@@ -4,7 +4,7 @@ import LungSpec.Agent
 `Agent.issue` asks for a handoff (`LlmReq.handoff`) when the context still exceeds the limit after
 elision. The reply to such a request is the agent's own note, not a turn: the context is rebased onto
 `[commission, note]` (an explicit cache break) and the loop goes on. `agentStepH` is the agent step the
-runtime uses: the ordinary `agentStep`, except for that one reply. Locked specification.
+runtime uses: the ordinary `agentStep`, except for that one reply.
 -/
 namespace LungSpec
 

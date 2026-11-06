@@ -5,7 +5,7 @@ its content and the cap in force. The model sees a bounded **excerpt** (head and
 cut) plus a header saying what was cut; the whole content stays out of line and can be paged back.
 The admitted bytes are immutable afterwards: admitting an excerpt again changes nothing
 (`admit_idempotent`), so a later pass can never re-cut what an earlier request already sent. Generic
-over the unit (`Char`, line, token). Locked specification.
+over the unit (`Char`, line, token).
 -/
 namespace LungSpec
 

@@ -4,7 +4,7 @@ import LungSpec.Tools
 A turn's tool calls (each flagged exclusive or parallel-safe) are grouped into batches: consecutive
 parallel-safe calls may run together, an exclusive call always runs alone, and the batches in order
 contain exactly the calls in order, so results can be returned in call order with none lost or
-repeated. Locked specification.
+repeated.
 -/
 namespace LungSpec
 

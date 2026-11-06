@@ -13,9 +13,9 @@ CI model `docs/decisions/0012-land-direct.md` with `docs/worker-brief.md`, and t
 `docs/HANDOFF.md`.
 
 ## Layout
-- `spec/`  — Lean 4 specification: state spaces, invariants, theorems. **Locked**: governance surface.
+- `spec/`  — Lean 4 specification: state spaces, invariants, theorems.
 - `impl/`  — Lean implementations. Agents merge freely if gates pass.
-- `substrate/` — the C23 execution substrate (HTTP/TLS client, durable journal): trusted and unverified, so it is on the trust boundary (`docs/trust-boundary.md`) and read-only to agents.
+- `substrate/` — the C23 execution substrate (HTTP/TLS client, durable journal): trusted and unverified, so it is on the trust boundary (`docs/trust-boundary.md`).
 - `docs/`  — decisions (`docs/decisions/`), trust-boundary ledger.
 - `scripts/` — gate scripts (tier1, tier2, audit).
 

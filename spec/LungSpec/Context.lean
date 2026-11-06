@@ -7,7 +7,7 @@ changes bytes an earlier request had already sent, so it is a **cache break** an
 agent's `epoch` rises exactly when (and only when) the context was changed, and a request carries
 its epoch. Nothing else ever edits an earlier block. Elision keeps every block (so roles and call
 order survive), strictly shrinks the context each step, and is a no-op on a context that already
-fits (no needless break). Locked specification.
+fits (no needless break).
 -/
 namespace LungSpec
 

@@ -6,7 +6,7 @@ including each agent's outstanding `llm` request, but nothing will ever complete
 therefore **settles** every in-flight request by failing it as `interrupted`: not retried (the
 provider may have billed it), reported to the agent's commissioner, who decides whether to
 commission again. Settling is itself journaled, so recovery is replayable and idempotent
-(a crash during recovery is safe). Locked specification.
+(a crash during recovery is safe).
 -/
 namespace LungSpec
 

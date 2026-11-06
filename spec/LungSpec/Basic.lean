@@ -1,4 +1,4 @@
-/-! Locked specification root (see AGENTS.md "spec lock"). Placeholder. -/
+/-! Specification root. Placeholder. -/
 namespace LungSpec
 
 /-- Placeholder invariant; replaced by the actor/loop specs (docs/decisions/0001). -/

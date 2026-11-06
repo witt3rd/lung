@@ -7,7 +7,6 @@ STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03);
 The router layers (principal, chief, steward) *dispatch*: they commission, route and report, and hold no
 execution tool. Only crew *execute*, and crew cannot dispatch. This is enforced by the tool ruleset, not by a
 prompt (their experiment: a single session left to decide whether to delegate often did the work itself).
-Locked specification.
 -/
 namespace LungSpec
 

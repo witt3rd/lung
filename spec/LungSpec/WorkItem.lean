@@ -5,7 +5,7 @@ STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03);
 
 The typed protocol between a parent and the child it commissioned. Terminal states are absorbing; a
 child waiting on its parent (needs a decision, paused, out of budget) leaves that state only by a
-parent event; and every live item can always be failed, so nothing is stuck forever. Locked specification.
+parent event; and every live item can always be failed, so nothing is stuck forever.
 -/
 namespace LungSpec
 

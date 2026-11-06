@@ -2,7 +2,7 @@
 
 Principal -> chief -> steward -> crew. Two actors may exchange messages iff one is the
 other's parent or they share a parent. Channels are derived from the tree, never created
-by an agent. This file is locked specification.
+by an agent.
 -/
 namespace LungSpec
 

@@ -7,7 +7,7 @@ Events from the environment (chat messages, review comments, CI results) enter t
 *fast path* before any model is consulted: a policy per source drops noise, and an event on a thread that a
 worker has subscribed to goes **straight to that worker by code**, never through the router. Only an
 admitted event on an unsubscribed thread reaches the router (the *slow path*, a model call). A subscription
-is granted by the subscriber's parent, like a peer grant. Locked specification.
+is granted by the subscriber's parent, like a peer grant.
 -/
 namespace LungSpec
 

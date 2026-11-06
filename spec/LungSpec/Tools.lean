@@ -4,7 +4,7 @@ import LungSpec.Actor
 A tool call always gets exactly one result, whatever happens: unknown tool, bad arguments, denied by
 policy, or a tool that failed. The pipeline is total (`dispatch`), capabilities are a last-match-wins
 ruleset with deny as the default (so an unattended agent can do nothing it was not granted), and a
-call from a reply cut off by the length limit is never executed. Locked specification.
+call from a reply cut off by the length limit is never executed.
 -/
 namespace LungSpec
 

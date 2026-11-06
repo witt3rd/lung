@@ -7,7 +7,7 @@ STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03);
 How a parent reads a child's report and decides what to do about a failure. Only a transient provider
 failure that exhausted its own retries is restarted, a bounded number of times; a permanent failure,
 a lost call (`interrupted`: it may have been billed) and a finished item never restart on their own;
-anything the supervisor will not restart is escalated to its parent. Locked specification.
+anything the supervisor will not restart is escalated to its parent.
 -/
 namespace LungSpec
 

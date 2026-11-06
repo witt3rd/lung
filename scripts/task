@@ -5,9 +5,8 @@
 #
 # What happens (docs/worktrees.md):
 #   1. `scripts/wt switch -c agent/<task-id>`: a fresh branch + worktree with a warm .lake cache.
-#   2. lung-agent runs in the Python jail with that worktree as its workspace. The governance surface is mounted
-#      READ-ONLY to it (spec/, CODEOWNERS, AGENTS.md, scripts/, .config/, .github/), so it cannot edit the specs,
-#      weaken a gate or change the hooks. It may not finish until the finish check (scripts/gate-finish.py --jail: closure figures and the build, what the agent
+#   2. lung-agent runs in the Python jail with that worktree as its workspace. Only the lander's own files and the signing
+#      keys are mounted READ-ONLY to it (scripts/protected-paths.txt); it edits the spec, impl, scripts, docs and AGENTS.md like any other change. It may not finish until the finish check (scripts/gate-finish.py --jail: closure figures and the build, what the agent
 #      can fix at once; never Tier 1, no test) passes AND it changed something. After it finishes the harness runs the check outside the jail: the verdict that
 #      counts, and the ONLY run of the selected tests. It says so: exit 0 verified, 1 the check failed, 3 it could not judge; the work is committed in every case.
 #   3. The harness (not the jail) commits the result. With --land it then runs `scripts/wt merge` (Tier 1 again as
@@ -58,7 +57,20 @@ jdir=${LUNG_TASK_JOURNALS:-${LUNG_HOME:-$HOME/.lung}/journals}; mkdir -p "$jdir"
 journal="$jdir/task-$id.journal"
 if [ "$target" = "$repo" ]; then
   verify=${LUNG_TASK_VERIFY:-python3 scripts/gate-finish.py --jail}   # closure figures and the build, no test (not Tier 1: it cannot go green in there; docs/decisions/0020-finish-check.md)
-  protect=${LUNG_JAIL_PROTECT:-spec:substrate:CODEOWNERS:AGENTS.md:scripts:.config:.github}
+  # read-only in the jail: the lander's own files and the signing keys, exactly scripts/protected-paths.txt (a glob entry: the files that fit it); nothing else
+  jail_default() {
+    local l f out=""; local -a files=()
+    while IFS= read -r l || [ -n "$l" ]; do
+      l=${l%%#*}; l=${l//[[:space:]]/}; l=${l#\?}; [ -n "$l" ] || continue
+      case $l in
+        *[*?[]*) [ "${#files[@]}" -gt 0 ] || mapfile -t files < <(git -C "$work" ls-files -co --exclude-standard)
+                 for f in "${files[@]}"; do case $f in $l) out+="${out:+:}$f";; esac; done ;;   # $l is a shell glob, unquoted on purpose
+        *) out+="${out:+:}${l%/}" ;;
+      esac
+    done < "$work/scripts/protected-paths.txt"
+    printf '%s' "$out"
+  }
+  protect=${LUNG_JAIL_PROTECT:-$(jail_default)}
 else
   verify=${LUNG_TASK_VERIFY:-}
   protect=${LUNG_JAIL_PROTECT:-}

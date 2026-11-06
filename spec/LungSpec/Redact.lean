@@ -4,7 +4,7 @@ import LungSpec.Actor
 Secrets must not enter the context, the journal or a log. Redaction *replaces* a secret unit with a
 mask; it never drops one, never grows the text, runs in one linear pass, and is idempotent (redacting
 twice is redacting once), so applying it at every door is safe. Generic over the unit type; the
-runtime instantiates it with words. Locked specification.
+runtime instantiates it with words.
 -/
 namespace LungSpec
 

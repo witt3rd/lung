@@ -6,7 +6,7 @@ scheduling decisions* applied to it. The journal records exactly those: which ac
 external completions arrived, which external messages were injected. Agent steps are pure, so
 their effects need not be recorded: replaying the journal rebuilds the world. Recovery from a
 checkpoint plus a journal suffix equals recovery from scratch, and every world a journal can
-reach satisfies the invariants. Locked specification.
+reach satisfies the invariants.
 -/
 namespace LungSpec
 

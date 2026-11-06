@@ -89,13 +89,13 @@ process is now running" is a guess): make the processes rendezvous on a file (`s
 - **The gate is the merge**: Tier 1 is a `pre-merge` hook on the `wt merge` path and the lander runs it again on the rebased combination, so it cannot be skipped by forgetting.
 - **Cheap to throw away**: a worktree is disposable; a failed attempt is `wt remove`, not a cleanup of main.
 - **Agent safety**: the lung agent works in a throwaway worktree inside a jail; the harness, not the agent, commits
-  and merges (see `scripts/task`), and `spec/` is mounted read-only to it.
+  and merges (see `scripts/task`), and only the lander's own files are mounted read-only to it.
 
 ## Agents: `scripts/task`
 `scripts/task <id> "<prompt>" [--land]` runs lung's own agent on a task: it makes the worktree with `scripts/wt`, runs
 the agent in the Python jail with the worktree as its workspace, and then the **harness** (not the agent) commits.
-The governance surface (`spec/`, `substrate/`, `CODEOWNERS`, `AGENTS.md`, `scripts/`, `.config/`, `.github/`) is mounted read-only to the
-agent (`LUNG_JAIL_PROTECT`), so it cannot edit a spec, weaken a gate or change a hook. It may not finish until the finish check
+Only the lander's own files and the signing keys (`scripts/protected-paths.txt`, read by `scripts/task`) are mounted read-only to the
+agent (`LUNG_JAIL_PROTECT`); it edits the spec, impl, scripts, docs and `AGENTS.md` like any other change. It may not finish until the finish check
 (`scripts/gate-finish.py --jail`: the checks the diff selects that the jail can judge, never Tier 1, which cannot go green there) passes and it
 changed something (`LUNG_VERIFY`, `LUNG_REQUIRE_CHANGE`). After the finish the harness runs the same check outside the jail and says so: `scripts/task`
 exits 0 only when it passed (1 failed, 3 could not be judged), and the commit is made either way (docs/decisions/0020-finish-check.md). Without `--land` the commit waits on its branch

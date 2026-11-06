@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline test (mock model, stub crew) of the feasibility check at delegation (LungSpec.Feasibility; the unproductive-calls report, root cause 2, fix (c)).
 # A steward that delegates a task whose EVERY named path is one the crew cannot write is refused BEFORE any member starts: the refusal is typed blocked(kind: paths), says why and what to do in
-# plain words, and no crew runs (so no model call is made for it). The #91 shape: a task editing only scripts/*.sh is refused. Naming NO file (discover mode, the normal case) and a MIXED set
+# plain words, and no crew runs (so no model call is made for it). The #91 shape: a task editing only the lander's files (scripts/land-direct, ...) is refused. Naming NO file (discover mode, the normal case) and a MIXED set
 # are assigned (the mixed one names what it excludes); a directory is not refused for what it holds. A red base (a probe once per base; a refused task never costs a probe) refuses a
 # task that edits; a green base and a read-only task are admitted; the default jail set is the one scripts/task mounts. The first-write stop is scripts/test_write_stop.sh.
 set -euo pipefail
@@ -17,8 +17,9 @@ cp scripts/protected-paths.txt "$T/repo/scripts/protected-paths.txt"
 git -C "$T/repo" init -q -b main && git -C "$T/repo" add -A && git -C "$T/repo" commit -q -m base
 printf '#!/usr/bin/env bash\necho "$1" >> %s/crew.ids\necho "committed on agent/t1"\n' "$T" > "$T/crew"; chmod +x "$T/crew"
 fail() { echo "tier1: feasibility: $1" >&2; cat "$T/out" >&2; exit 1; }
-# the default jail set of the spec is the one scripts/task mounts read-only
-want=$(sed -n 's/^  protect=${LUNG_JAIL_PROTECT:-\(spec:[^}]*\)}$/\1/p' scripts/task)
+# the default jail set of the spec is the lander's own files: the plain entries of scripts/protected-paths.txt, which scripts/task reads (jail_default)
+want=$(sed 's/#.*//; s/[[:space:]]//g; /^$/d; /[*?]/d' scripts/protected-paths.txt | tr '\n' ':' | sed 's/:$//')
+grep -q 'protect=${LUNG_JAIL_PROTECT:-$(jail_default)}' scripts/task && ran_case || fail "scripts/task does not read its default jail set from scripts/protected-paths.txt"
 got=$(sed -n 's/^def defaultJailReadOnly : List String := \[\(.*\)\]$/\1/p' spec/LungSpec/Feasibility.lean | tr -d '" ' | tr ',' ':')
 [ -n "$want" ] && [ "$want" = "$got" ] && ran_case || fail "the spec's default jail set ($got) is not scripts/task's ($want)"
 dg() { printf '{"tool_calls":[{"name":"delegate","arguments":{"goal":"g","done_when":"d","delivery":"branch","autonomy":"%s","files":"%s"}}]}' "$1" "$2"; }
@@ -32,23 +33,23 @@ run() {  # run NAME PROBE REPLIES-JSON: a steward on the mock; PROBE is the LUNG
 }
 # A: the #91 shape, the protected set, a bad path, a dodged spelling: refused; NAMING NOTHING (discover) and a MIXED set: assigned (the mixed one names what it excludes)
 R="{\"delay_ms\":200,\"replies\":[
- $(dg edit_and_commit 'scripts/cgate.py, scripts/fbip.py, scripts/tier1.sh'),
+ $(dg edit_and_commit 'scripts/land-direct, scripts/land-revert, scripts/protected-set.sh'),
  $(dg edit 'keys/crew.pub'),
  $(dg edit '/etc/passwd'),
- $(dg edit './scripts//lint-x.sh'),
+ $(dg edit './scripts//protected-paths.txt'),
  $(dg edit ''),
- $(dg edit 'docs/limits.md, scripts/tier1.sh'),
+ $(dg edit 'docs/limits.md, scripts/land-direct'),
  $(dg edit 'keys, docs'),
  {\"tool_calls\":[{\"name\":\"list_tasks\"}]},
  \"Done.\"]}"
 run A "" "$R"
-grep -q "\[fleet\] delegate -> \[blocked(readOnlyPath: scripts/cgate.py, scripts/fbip.py, scripts/tier1.sh): the crew cannot do this task" "$T/out" && ran_case || fail "the #91 shape (scripts/*) was not refused as blocked(readOnlyPath ...), naming its paths"
+grep -q "\[fleet\] delegate -> \[blocked(readOnlyPath: scripts/land-direct, scripts/land-revert, scripts/protected-set.sh): the crew cannot do" "$T/out" && ran_case || fail "the #91 shape (the lander's files) was not refused as blocked(readOnlyPath ...), naming its paths"
 grep -aq "read-only in the crew's jail.*No crew was started and no model call was made. What to do: name the files the crew can write; split the task so each part names its own; or declare it read_only" "$T/j-A" && ran_case || fail "the refusal does not say why and what to do in plain words"
 grep -q "\[fleet\] delegate -> \[blocked(protectedPath: keys/crew.pub): the crew cannot do this task" "$T/out" && ran_case || fail "a protected file was not refused as blocked(protectedPath ...)"
 grep -q "\[fleet\] delegate -> \[blocked(badPath: /etc/passwd): the crew cannot do this task" "$T/out" && ran_case || fail "a bad path was not refused"
-grep -q "\[fleet\] delegate -> \[blocked(readOnlyPath: scripts/lint-x.sh)" "$T/out" && ran_case || fail "a dodged spelling (./scripts//lint-x.sh) was not refused as scripts/lint-x.sh"
+grep -q "\[fleet\] delegate -> \[blocked(readOnlyPath: scripts/protected-paths.txt)" "$T/out" && ran_case || fail "a dodged spelling (./scripts//protected-paths.txt) was not refused as scripts/protected-paths.txt"
 grep -q "\[fleet\] delegate -> \[task 1 assigned" "$T/out" && ran_case || fail "a task naming no file (discover mode) was refused or not assigned"
-grep -aq "task 2 assigned to crew coder #[0-9]*; it runs in its own worktree. Its result arrives as a message. Not included: blocked(readOnlyPath: scripts/tier1.sh); a crew cannot write that path and stops at its first write there" "$T/j-A" && ran_case || fail "a mixed set was not assigned with its bad path named as excluded"
+grep -aq "task 2 assigned to crew coder #[0-9]*; it runs in its own worktree. Its result arrives as a message. Not included: blocked(readOnlyPath: scripts/land-direct); a crew cannot write that path and stops at its first write there" "$T/j-A" && ran_case || fail "a mixed set was not assigned with its bad path named as excluded"
 grep -q "\[fleet\] delegate -> \[task 3 assigned" "$T/out" && ran_case || fail "a task naming directories (one holding protected files) was refused"
 for _ in $(seq 200); do [ -f "$T/crew.ids" ] && [ "$(wc -l < "$T/crew.ids")" -ge 3 ] && break; sleep 0.05; done
 [ "$(wc -l < "$T/crew.ids")" = 3 ] && ran_case || fail "exactly the three admitted tasks must start a crew (got: $(cat "$T/crew.ids" 2>/dev/null))"
@@ -59,7 +60,7 @@ advice 'blocked(badPath: /etc/passwd).*not a path inside the repository.*What to
 printf '#!/usr/bin/env bash\necho probe >> %s/probe.count\necho "tier1: lake build failed (the gate is red on main)"\nexit 1\n' "$T" > "$T/probe-red"; chmod +x "$T/probe-red"
 rm -f "$T/crew.ids"
 R="{\"delay_ms\":200,\"replies\":[
- $(dg edit 'scripts/tier1.sh'),
+ $(dg edit 'scripts/land-direct'),
  $(dg edit 'docs/limits.md'),
  $(dg edit ''),
  $(dg edit 'docs/limits.md, impl/Lung/Other.lean'),

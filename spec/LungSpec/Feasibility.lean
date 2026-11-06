@@ -2,13 +2,13 @@ import LungSpec.Delegation
 /-! # Is this delegation feasible? And the first write that proves it is not (the refusal at delegation; unproductive-calls report, root cause 2, fix (c))
 
 A crew that is handed a task it cannot do does not fail fast: it reads, searches and reports, and every call costs money (task #91: four files to edit, all of them
-in the jail's read-only `scripts/` and in the protected set, and a finish gate that was red on the base: 82 model calls and no edit). Whether a task can be done at all is
+in the jail's read-only `scripts/` and in the protected set (then the whole governance surface; today only the lander's files), and a finish gate that was red on the base: 82 model calls and no edit). Whether a task can be done at all is
 decidable from facts the harness has, as early as the information exists:
 
 * **At delegation, when files are named.** The delegate verb may carry the files the task will change (`files`). **Naming none is the normal case** (the agent discovers where to edit): it is
   *discover* mode, admitted and not checked here, and the same check runs at its first write (below). A task never has to guess files.
 * **Each named path is judged alone** (`judge`): not a path inside the repository (`badPath`), under an entry of the crew jail's read-only set (`readOnly`, `scripts/task`'s `LUNG_JAIL_PROTECT`,
-  by default `scripts/` and the other governance directories), or matched by the protected set (`protectedSet`, `scripts/protected-paths.txt`, matched as `scripts/protected-set.sh` matches it).
+  by default the lander's own files), or matched by the protected set (`protectedSet`, `scripts/protected-paths.txt`, matched as `scripts/protected-set.sh` matches it).
   **A directory is checked when a file under it is touched**: naming a directory that merely holds a protected file is fine; naming one that lies under a read-only entry is not.
 * **A mixed set refuses only the bad paths, and says which** (`check_admit_sound`, `check_mixed_admits`): the good ones go ahead, the task is assigned and the reply names the excluded paths. A task is refused whole
   only when *every* path it names is blocked (`check_refuses_all_blocked`): there is nothing left a crew could do. A `read_only` task changes nothing and is admitted as it was.
@@ -24,7 +24,7 @@ Every refusal is typed (`Why`, `Blocked`), decided here with no model call and n
 
 What is **not** proved: that the files the model named are the files the crew will change (the stop at the first write is the second wall, the jail's mount the third); that a symlink inside a
 writable directory does not lead into a read-only one (the jail mounts the real path read-only, so the write fails there and the stop reads it); that the probe tells the truth (`Base.ofProbe` reads its
-exit code and first line); that Python's and the shell's wording of a refused write is the two shapes `candidatesOfLine` reads; that a model cannot forge the `sh` helper's `[exit N]` header (it could only stop itself). A `[` in a protected entry is read literally (no entry has one). Locked specification. -/
+exit code and first line); that Python's and the shell's wording of a refused write is the two shapes `candidatesOfLine` reads; that a model cannot forge the `sh` helper's `[exit N]` header (it could only stop itself). A `[` in a protected entry is read literally (no entry has one). -/
 namespace LungSpec.Feasibility
 open LungSpec
 
@@ -62,8 +62,10 @@ def underDir (d n : String) : Bool := n.toList == d.toList || (d.toList ++ ['/']
 
 /-! ### The crew jail's read-only set -/
 
-/-- The paths `scripts/task` mounts read-only in the crew jail by default (its `LUNG_JAIL_PROTECT`): the governance surface. `scripts/test_feasibility.sh` pins it to the script. -/
-def defaultJailReadOnly : List String := ["spec", "substrate", "CODEOWNERS", "AGENTS.md", "scripts", ".config", ".github"]
+/-- The paths `scripts/task` mounts read-only in the crew jail by default (its `LUNG_JAIL_PROTECT`): the lander's own files, the plain (non-glob) entries of `scripts/protected-paths.txt`
+(the signing-key patterns there are globs the jail mounts when a file fits them). Nothing else is read-only: the crew edits the spec, the impl, the scripts, the docs and `AGENTS.md` like any other change.
+`scripts/test_feasibility.sh` pins it to that file; the handler's judge reads the file itself (`World.facts`). -/
+def defaultJailReadOnly : List String := ["scripts/land-direct", "scripts/land-revert", "scripts/protected-paths.txt", "scripts/protected-set.sh"]
 
 /-- Is the (normalised) path read-only in the jail: `d` or under an entry `d` of the set? Entries are normalised too; one that is not a path inside the repository (an absolute one) is dropped.
 A directory that merely *holds* an entry is not hit: it is checked when a file under it is touched. -/
@@ -149,12 +151,12 @@ def otherRepo (taskRepo : Option String) (repo : String) : Bool :=
   let t := (taskRepo.getD "").trimAscii.toString
   t ≠ "" && t ≠ repo
 
-/-- **The facts from the world**: the jail's list (`LUNG_JAIL_PROTECT`, colon-separated, else `scripts/task`'s default) and the protected list's text, which apply only when the crew works
+/-- **The facts from the world**: the jail's list (`LUNG_JAIL_PROTECT`, colon-separated, else `scripts/task`'s default: the protected list's plain entries) and the protected list's text, which apply only when the crew works
 on this repository (`scripts/task` protects nothing in another repository unless `LUNG_JAIL_PROTECT` says so); `base`: the finish gate's verdict. -/
 def World.facts (w : World) (base : Base) : Facts :=
   { jailRO := match w.jailEnv with
       | some v => (v.splitOn ":").filter (· ≠ "")
-      | none => if otherRepo w.taskRepo w.repo then [] else defaultJailReadOnly
+      | none => if otherRepo w.taskRepo w.repo then [] else (entriesOf w.protectedText).filter fun e => !hasGlob e
     protectedEntries := if otherRepo w.taskRepo w.repo then [] else entriesOf w.protectedText
     base }
 
@@ -410,17 +412,17 @@ theorem check_refuses_red (f : Facts) (a : Autonomy) (files : List String) (bs :
   | readOnly => exact absurd rfl ha
   | edit | editAndCommit => all_goals simp [check, hs, baseCheck, hb]
 
-/-- **The #91 shape**: a task that names only the gate scripts is refused, naming every one of them; a task that names them among a writable file is assigned with exactly them excluded; naming nothing is admitted
-(discover mode: the first write decides); a directory is not hit for what it holds. -/
+/-- **The #91 shape, now on the lander's own files**: a task that names only the lander's files is refused, naming every one of them; a task that names one among a writable file is assigned with exactly it excluded;
+the spec, the impl, the scripts, the docs and `AGENTS.md` are writable (the old governance surface is no longer read-only); naming nothing is admitted (discover mode: the first write decides); a directory is not hit for what it holds. -/
 theorem task91_shapes :
-    check {} .editAndCommit ["scripts/cgate.py", "scripts/tier1.sh"] = .refuse (.paths [⟨.readOnly, "scripts/cgate.py"⟩, ⟨.readOnly, "scripts/tier1.sh"⟩]) ∧
-    check {} .edit ["./scripts/tier1.sh"] = .refuse (.paths [⟨.readOnly, "scripts/tier1.sh"⟩]) ∧
-    check {} .edit ["docs/limits.md", "scripts/tier1.sh"] = .allow [⟨.readOnly, "scripts/tier1.sh"⟩] ∧
+    check {} .editAndCommit ["scripts/land-direct", "scripts/protected-set.sh"] = .refuse (.paths [⟨.readOnly, "scripts/land-direct"⟩, ⟨.readOnly, "scripts/protected-set.sh"⟩]) ∧
+    check {} .edit ["./scripts//land-revert"] = .refuse (.paths [⟨.readOnly, "scripts/land-revert"⟩]) ∧
+    check {} .edit ["docs/limits.md", "scripts/protected-paths.txt"] = .allow [⟨.readOnly, "scripts/protected-paths.txt"⟩] ∧
     check {} .edit ["docs/limits.md"] = .allow [] ∧
     check {} .edit [] = .allow [] ∧
-    check {} .edit ["impl", "docs"] = .allow [] ∧
-    check {} .edit ["scripts/sub"] = .refuse (.paths [⟨.readOnly, "scripts/sub"⟩]) ∧
-    check {} .readOnly ["scripts/tier1.sh"] = .allow [] := by
+    check {} .edit ["impl", "docs", "scripts"] = .allow [] ∧
+    check {} .edit ["spec/LungSpec/Feasibility.lean", "impl/Lung/Check.lean", "scripts/tier1.sh", "docs/worktrees.md", "AGENTS.md"] = .allow [] ∧
+    check {} .readOnly ["scripts/land-direct"] = .allow [] := by
   decide +kernel
 
 /-! ### The first write: what the jail's refusal says -/

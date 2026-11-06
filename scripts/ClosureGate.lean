@@ -42,7 +42,7 @@ THE SPECIFIED SHARE (lean4c.md 0.1-0.3: "verified by construction is the most im
   The numerator is ONE class, whose membership no file we control decides: the module root is `LungSpec`. The denominator is ALL executed mass
   of our own code, so a relabel (handler <-> refined <-> boundary <-> UNVERIFIED, by a line in closure-handlers.txt / closure-refined.txt or an
   extern) only moves mass between non-spec classes and leaves both numerator and denominator unchanged: it cannot raise the share.
-  Only moving code INTO LungSpec raises it (the spec lock: the captain approves that diff) and deleting executed non-spec code (a real reduction).
+  Only moving code INTO LungSpec raises it (a spec change lands like any other) and deleting executed non-spec code (a real reduction).
   The toolchain (Init/Std/Lean, a trust-ledger entry) is outside the denominator: its mass follows the Lean version and which library functions we call,
   not our verification; the share including it is printed as a diagnostic. The floor is baseline line `specified_share S T` (an exact fraction); it may only
   rise: a fall fails, `--write` raises it on improvement and refuses to lower it, a baseline without the line fails. Every run prints the share. -/

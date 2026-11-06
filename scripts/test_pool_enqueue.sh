@@ -13,12 +13,12 @@ add() {  # add ID FILES: the brief of a lung item naming FILES
   LUNG_Q="$T/q" LUNG_HOME="$T/home" pool/enqueue add "$1" --brief "$T/brief-$1" --no-backlog > "$T/out" 2> "$T/err" && return 0 || return 1
 }
 : > "$T/sent"; n=0
-add a1 "docs/limits.md, impl/Lung/Http.lean" && grep -q "^send pool a1 " "$T/sent" && ran_case || fail "an item naming writable files was not sent"
+add a1 "docs/limits.md, impl/Lung/Http.lean, spec/LungSpec/Pool.lean, scripts/tier1.sh, AGENTS.md" && grep -q "^send pool a1 " "$T/sent" && ran_case || fail "an item naming writable files was not sent"
 add a2 "discover" && grep -q "^send pool a2 " "$T/sent" && ran_case || fail "an item naming no files (discover) was not sent"
-for c in "scripts/tier1.sh|readOnlyPath: scripts/tier1.sh" "docs/a.md, AGENTS.md|readOnlyPath: AGENTS.md" "spec/LungSpec/Pool.lean|readOnlyPath: spec/LungSpec/Pool.lean" "keys/crew.pub|protectedPath: keys/crew.pub" "/etc/passwd|badPath: /etc/passwd"; do
+for c in "scripts/land-direct|readOnlyPath: scripts/land-direct" "docs/a.md, scripts/protected-set.sh|readOnlyPath: scripts/protected-set.sh" "keys/crew.pub|protectedPath: keys/crew.pub" "/etc/passwd|badPath: /etc/passwd"; do
   files=${c%%|*}; want=${c#*|}; n=$((n + 1))
   if add "r$n" "$files"; then fail "an item naming $files was sent"; fi
-  grep -q "^enqueue: refused: the item names a path no crew can write ($want).*What to do: give the item to a human lane" "$T/err" && ! grep -q "r$n" "$T/sent" && ran_case \
+  grep -q "^enqueue: refused: the item names a path no crew can write ($want).*What to do: give the item to a human lane" "$T/err" && ! grep -q "^send pool r$n " "$T/sent" && ran_case \
     || fail "the refusal of $files does not name the path and what to do, or the item was sent"
 done
 ran_done test_pool_enqueue

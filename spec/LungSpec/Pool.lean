@@ -1,5 +1,5 @@
 /-! # LungSpec.Pool: the fleet work pool as ROWS and PORT LAWS (the pgmq design, data/lung-pool-pgmq-design/report.md section 3.8), and the per-host claim step `choose`.
-Locked specification, UNWIRED: no `impl/` module imports it; `pool/lung-q` (the pgmq store) and `pool/lung-q-git` (the interim one) are the implementations of the port, and the dispatcher is later a handler
+Specification, UNWIRED: no `impl/` module imports it; `pool/lung-q` (the pgmq store) and `pool/lung-q-git` (the interim one) are the implementations of the port, and the dispatcher is later a handler
 of `choose`. Total functions.
 
 Two halves. (1) `choose`, UNCHANGED from the event-log shape (types, aging, leveling, determinism, the gates): a pure function of a SNAPSHOT of the queue, this host's qualifications and its own load.

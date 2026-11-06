@@ -13,7 +13,7 @@ decided here, and the handlers only read the environment, call these definitions
 * `profileOf_wf`, `profileOf_allows_iff`: the profile every run gets is well formed and permits exactly the tools it has;
 * `gateRounds_on_iff`: the finish gate is on iff a check was asked for or the role has members.
 
-Locked specification. -/
+-/
 namespace LungSpec.RoleGuard
 open LungSpec LungSpec.System
 

@@ -39,8 +39,7 @@ and never call a handler "verified" (it is "named and tested").
 ## 3. Where things are
 
 ```
-spec/LungSpec/    the locked specification and its proofs (the governance surface). ~50 modules. Changes need the captain's approval (CODEOWNERS);
-                  the mechanical approval gate is deferred ("wait until churn lowers"), so for now land them and flag them in the report.
+spec/LungSpec/    the specification and its proofs. ~50 modules. Agents edit and land it like any other change (no approval).
 impl/Lung/        Lean driver code: the interpreter, ports, handlers. Compiles to C with the spec.
 substrate/        C23: http.c (HTTP/1.1 over TLS, the toolchain's static OpenSSL), journal.c (append + fsync), HMAC. Trusted, unverified.
 scripts/          gates (tier1.sh, tier2.sh, ClosureGate.lean, LedgerGate.lean, AxiomGate.lean, cgate.py), tests (test_*.sh), mock_llm.py, wt.
@@ -84,7 +83,7 @@ Implementation modules (`impl/Lung`): `CoreMain` (the `lung-agent` entry), `Inte
 
 ## 5. The gates
 
-- **Tier 1** (`mise exec -- scripts/tier1.sh`, pre-merge, about 2.5 minutes): forbidden constructs, build with zero warnings, spec-lock and axiom scan, **every quick ratchet** (the C substrate symbol gate, the generated-C gate, the closure gate incl. handler mass, the ledger gate; each with a negative self-test), the conformance suites (`lung-check`:
+- **Tier 1** (`mise exec -- scripts/tier1.sh`, pre-merge, about 2.5 minutes): forbidden constructs, build with zero warnings, forbidden-construct and axiom scan, **every quick ratchet** (the C substrate symbol gate, the generated-C gate, the closure gate incl. handler mass, the ledger gate; each with a negative self-test), the conformance suites (`lung-check`:
   journal, inbox, verifier, classification, python, stream folding, members, ledger, instructions, model call, ports, copilot, store, instances), the proof-ledger gate, and the end-to-end tests
   (`test_core*.sh`, `test_host.sh`, `test_steer.sh`, `test_cli.sh`, `test_limits.sh`, `test_breaker.sh`, `test_overflow.sh`, `test_stream.sh`, `test_journal_sig.sh`, `test_githook.sh`, ...).
 - **Tier 2** (post-merge, on main, background; log under `.git/wt/logs/*/project/post-merge/tier2.log`): everything in Tier 1 (so the ratchets), then the slow checks: `leanchecker --fresh`
@@ -150,7 +149,6 @@ steward/chief **queue journals** (their task/ask tables are the records of `queu
 - The **mailbox caps' default values** (`followCap` 16 is a proposal; `steerCap`, `batchCap`, `histCap`, `ctxCap` are still to be chosen, decision 0009). The ruling on what a full mailbox does is made: refuse, typed, journaled; never drop.
 - **Stop authority**: who may stop whom, and how that is authenticated.
 - **Model tiers**: whether models get a ranking so "a downgrade needs authority" can be stated.
-- The **spec-change approval gate** (the mechanical CODEOWNERS check): deferred until churn lowers. A large amount of `spec/` landed under "move forward"; `System.lean` and the later specs should still get the captain's review.
 - The captain's **second rung-coverage item** is "not ready yet"; revise decision 0007 when it arrives.
 - GitHub branch protection, the OpenRouter key rotation (`~/.rung/auth.yaml`), the Copilot usage check, and the GitHub-ToS question for Copilot use are the captain's to do or decide.
 

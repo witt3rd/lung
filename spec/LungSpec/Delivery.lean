@@ -5,7 +5,7 @@ import LungSpec.Actor
 A completion, a hand-off or an escalation has been delivered when the receiving host's record holds it,
 and not before. Delivery is **idempotent by correlation id** (the same message delivered twice, as after a
 retry or a restart of the sender, is one line in the record), and the receipt a sender gets back names the
-record line and must be consumed **exactly once**. Locked specification.
+record line and must be consumed **exactly once**.
 -/
 namespace LungSpec
 

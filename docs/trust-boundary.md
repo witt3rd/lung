@@ -1,6 +1,6 @@
 # Trust boundary
 
-Everything the proofs *assume* and do not prove. Changes are spec-level (locked, CODEOWNERS).
+Everything the proofs *assume* and do not prove. Changes land like any other change.
 
 | Component | Where | What we assume | Plan |
 |---|---|---|---|

@@ -13,7 +13,6 @@ Three rules carry the design:
   scratch): uncommitted work is never discarded by retirement.
 
 A decision the principal must make is a **hold with a key**; only a resolution carrying that key closes it.
-Locked specification.
 -/
 namespace LungSpec
 

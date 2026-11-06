@@ -5,7 +5,7 @@ STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03);
 
 Work started ahead of need, on an environmental signal, and delivered only if it turns out to be useful.
 Because it may be thrown away, it may use **only reversible effects**, it is paid from a separate bounded
-speculation budget, and discarding it restores the world exactly. Locked specification.
+speculation budget, and discarding it restores the world exactly.
 -/
 namespace LungSpec
 

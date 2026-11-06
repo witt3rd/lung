@@ -8,7 +8,7 @@ token-denominated *budget* that every model reply must consume (at least one uni
 one-shot grace call, a final text-only call once the budget is down to its reserve, bounded
 retry of transient provider failures, and a closed failure taxonomy. Termination follows from
 the budget, not from a count. (Progress requirements and wall-clock bounds are separate
-mechanisms; see docs/studies/loop-coverage.md.) Locked specification.
+mechanisms; see docs/studies/loop-coverage.md.)
 -/
 set_option linter.unusedSimpArgs false
 
