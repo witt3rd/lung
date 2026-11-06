@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""The harness's finish check: cheap, and SELECTED by the diff (docs/decisions/0020-finish-check.md). Run from a worktree.
+  scripts/gate-finish.py --jail      what can be judged INSIDE the crew jail (scripts/ and .git read-only, a private HOME): the finish gate of scripts/task
+  scripts/gate-finish.py --outside   everything the diff selects, nothing excluded, run by scripts/task in the harness after the finish
+The change is the working tree against HEAD (what the harness commits). Checks, by what changed:
+  docs: every closure figure a changed doc states ("N spec/handler/UNVERIFIED definitions", "N mass", "N target") is one that scripts/ClosureGate.lean prints or scripts/closure-baseline.txt records
+  Lean/substrate: the build (warnings are errors); the tests scripts/select-tests.py selects for the diff (a file it cannot place selects all), minus scripts/gate-finish-outside.txt in the jail
+Three verdicts, the last line is `finish-check: VERDICT ...`: PASS (exit 0); FAIL: a check that can be judged here failed, fix the diff (exit 1);
+UNJUDGED: this place cannot judge (a tool missing, no figures to read, tests that need a writable scripts/ or .git or the real HOME): a typed refusal, never a failure to fight.
+In the jail UNJUDGED and the deferred tests exit 0 and say what the harness judges after the finish; outside, UNJUDGED is exit 3. Self-test: scripts/test_gate_finish.sh."""
+import os, re, subprocess, sys, tempfile
+
+DOC = re.compile(r"(docs/[^/]+\.md|README\.md)$")
+NOT_PROSE = {"docs/trust-boundary.md", "docs/trust-ledger.md", "docs/proof-ledger.md"}   # protected or generated: judged by the tests that name them
+BUILD = ["lake", "build", "Lung", "LungSpec", "lung-agent", "lung-sim", "lung-check", "skeleton", "lung-footprint"]   # as scripts/tier1.sh step 2
+CATS = ("spec", "handler", "UNVERIFIED")
+FIG = re.compile(r"(?:(?P<k>handler|spec|UNVERIFIED) mass(?: of)? (?P<a>[\d,]+(?:\.\d+)?k?)\b|(?P<n>[\d,]+(?:\.\d+)?k?) (?:(?P<c>handler|spec|UNVERIFIED) )?(?P<w>definitions|mass|target)\b)")
+
+def run(cmd, timeout, env=None):   # (exit code, output); (None, why) when it could not run or timed out
+    try: p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env); return p.returncode, p.stdout + p.stderr
+    except (OSError, subprocess.TimeoutExpired) as e: return None, f"{cmd[0]}: {e}"
+
+def changed():   # the working tree against HEAD; None when git cannot say
+    a, b = run(["git", "diff", "--name-only", "-z", "--no-renames", "HEAD"], 60), run(["git", "ls-files", "-o", "--exclude-standard", "-z"], 60)
+    return None if a[0] != 0 or b[0] != 0 else sorted((set(a[1].split("\0")) | set(b[1].split("\0"))) - {""})
+
+def added(f):   # the text the change adds to f (an untracked file: all of it)
+    rc, d = run(["git", "diff", "-U0", "HEAD", "--", f], 60)
+    if rc == 0 and d.strip(): return "\n".join(l[1:] for l in d.split("\n") if l.startswith("+") and not l.startswith("+++"))
+    with open(f, errors="replace") as h: return h.read()
+
+def figures():
+    """What the closure gate prints and its baseline records: {category: {"definitions": {n}, "mass": {n}}, "target": {n}}; a str says why they cannot be read."""
+    rc, out = run(["lake", "env", "lean", "--run", "scripts/ClosureGate.lean"], 300)
+    if rc is None: return out
+    sect, cnt, mass = "c", {}, {}
+    for l in out.split("\n"):
+        if l.startswith("code mass"): sect = "m"
+        m = re.fullmatch(r"  (spec|handler|UNVERIFIED): (\d+)", l)
+        if m: (cnt if sect == "c" else mass)[m[1]] = int(m[2])
+    if sorted(cnt) != sorted(CATS) or sorted(mass) != sorted(CATS): return "the closure gate printed no figures to read (exit %s): %s" % (rc, " ".join(out.split()[:20]))
+    try: base = dict(l.split()[:2] for l in open("scripts/closure-baseline.txt") if l[:1] != "#" and len(l.split()) >= 2)
+    except OSError as e: return f"cannot read scripts/closure-baseline.txt: {e}"
+    fig = {c: {"definitions": {cnt[c]}, "mass": {mass[c]}} for c in CATS}
+    fig["handler"]["mass"] |= {int(base["handler_mass"])} if "handler_mass" in base else set()      # the ratchet baseline is also a figure a doc may cite
+    fig["UNVERIFIED"]["mass"] |= {int(base["mass"])} if "mass" in base else set()
+    fig["target"] = {int(base["handler_mass_target"])} if "handler_mass_target" in base else set()
+    return fig
+
+def value(s):   # "125.3k" -> (125300, 50): the number and what its rounding allows; "1,586" -> (1586, 0)
+    s = s.replace(",", ""); k = s.endswith("k"); s = s.rstrip("k")
+    return (round(float(s) * 1000), 0.5 * 10 ** -(len(s.split(".")[1]) if "." in s else 0) * 1000) if k else (int(float(s)), 0)
+
+def stale(text, fig):   # the closure figures this text states that the gate does not print (a figure under 100 is not one)
+    bad, cat = [], "spec"
+    for m in FIG.finditer(text):
+        cat = m["k"] or m["c"] or cat; what = "mass" if m["k"] else m["w"]
+        ok = fig["target"] if what == "target" else fig[cat][what]; v, tol = value(m["a"] or m["n"])
+        if v >= 100 and not any(abs(v - x) <= tol for x in ok): bad.append(f"'{m[0]}' ({cat} {what}); the gate has {sorted(ok)}")
+    return bad
+
+def main(a):
+    mode = "outside" if "--outside" in a else "jail"; say = lambda s: print("finish-check: " + s, flush=True)
+    end = 0 if mode == "jail" else 3   # the exit of UNJUDGED
+    files = changed()
+    if files is None: say("UNJUDGED: git cannot say what changed here"); return end
+    if not files: say("PASS: nothing changed, nothing to check"); return 0
+    docs = [f for f in files if DOC.match(f) and f not in NOT_PROSE and os.path.isfile(f)]
+    code = [f for f in files if f.startswith(("impl/", "spec/", "substrate/")) or f in ("lakefile.lean", "lean-toolchain", "lake-manifest.json")]
+    fail, unjudged, deferred = [], [], []
+    if docs:
+        fig = figures()
+        if isinstance(fig, str): unjudged.append(fig)
+        else:
+            for f in docs: fail += [f"{f} states {b}" for b in stale(added(f), fig)]
+            say(f"closure figures of {len(docs)} changed doc(s) against the gate: {'stale' if fail else 'ok'}")
+    rc, tl = run(["scripts/list-tests.sh"], 60)
+    rc, sel = run(["python3", "scripts/select-tests.py", "--files", *files, "--tests", *tl.split()], 120) if rc == 0 else (rc, tl)
+    if rc != 0: unjudged.append("the test selector could not run: " + sel.strip()[:300])
+    else:
+        outside = {l.split("#")[0].strip() for l in open("scripts/gate-finish-outside.txt")} if mode == "jail" else set()
+        deferred = [t for t in sel.split() if t in outside]; tests = [t for t in sel.split() if t not in outside]
+        if code:
+            rc, o = run(BUILD, 1500)
+            if rc != 0: (fail if rc else unjudged).append("the build failed (zero warnings): " + o.strip()[-1500:])
+        if tests and not fail:
+            with tempfile.TemporaryDirectory() as tmp:
+                env = dict(os.environ); env.update(HOME=os.path.join(tmp, "home"), TMPDIR=tmp)   # a private HOME, as Tier 1 has: a test that starts an agent writes ~/.lung, and in the jail HOME is the shared scratch directory (the leak check fails it)
+                os.makedirs(env["HOME"])
+                if mode == "outside":   # ... with the real mise inside it: a test that runs a steward needs the toolchain (the jail has none of these, those tests are deferred)
+                    real = os.path.expanduser("~"); env.setdefault("GIT_CONFIG_GLOBAL", os.path.join(real, ".gitconfig"))
+                    for d in (".local/share/mise", ".local/state/mise", ".cache/mise"):
+                        os.makedirs(os.path.dirname(os.path.join(env["HOME"], d)), exist_ok=True); os.symlink(os.path.join(real, d), os.path.join(env["HOME"], d))
+                rc, o = run(["scripts/run-tests-parallel.sh", *tests], 1500, env)
+            if rc != 0: (fail if rc else unjudged).append(f"selected tests failed ({len(tests)} run): " + o.strip()[-1500:])
+        say(f"{len(tests)} selected test(s) run" + (f"; {len(deferred)} deferred to the harness (they need a writable scripts/ or .git or the real HOME): {' '.join(deferred)}" if deferred else ""))
+    if fail: say("FAIL: " + "; ".join(fail)); return 1
+    if unjudged: say("UNJUDGED: " + "; ".join(unjudged) + ("; the harness judges after the finish, nothing to fix here" if mode == "jail" else "")); return end
+    say("PASS" + (f" in the jail; the harness runs {len(deferred)} deferred test(s) after the finish" if deferred else "")); return 0
+
+if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

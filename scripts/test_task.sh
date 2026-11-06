@@ -22,6 +22,7 @@ crew() { # crew <task-id>: a fresh mock server per run (its script is one global
   kill $srv 2>/dev/null || true; srv=""
 }
 crew 7-t1
+grep -q 'for review (worktree .*NOT verified: no verifier configured)' "$T/out" && ran_case || fail "with no verifier configured scripts/task must say the result is NOT verified"
 git -C "$T/repo" rev-parse --verify -q agent/7-t1 >/dev/null && ran_case || fail "no branch agent/7-t1"
 [ "$(git -C "$T/repo" show agent/7-t1:notes.txt | tail -1)" = "edited by the crew" ] && ran_case || fail "the crew's edit is not committed on agent/7-t1"
 git -C "$T/repo" log -1 --format=%B agent/7-t1 | grep '^Task-ID: 7-t1$' >/dev/null && ran_case || fail "the commit does not carry the task id"

@@ -7,7 +7,9 @@
 #   1. `scripts/wt switch -c agent/<task-id>`: a fresh branch + worktree with a warm .lake cache.
 #   2. lung-agent runs in the Python jail with that worktree as its workspace. The governance surface is mounted
 #      READ-ONLY to it (spec/, CODEOWNERS, AGENTS.md, scripts/, .config/, .github/), so it cannot edit the specs,
-#      weaken a gate or change the hooks. It may not finish until scripts/tier1.sh passes AND it changed something.
+#      weaken a gate or change the hooks. It may not finish until the finish check (scripts/gate-finish.py: the checks the diff selects that the jail
+#      can judge; never Tier 1) passes AND it changed something. After it finishes the harness runs the same check outside the jail (nothing excluded)
+#      and says so: exit 0 verified, 1 the check failed, 3 it could not judge; the work is committed in every case.
 #   3. The harness (not the jail) commits the result. With --land it then runs `scripts/wt merge` (Tier 1 again as
 #      the pre-merge hook, merge, push); without it the worktree is left for review.
 # Model: claude-sonnet-5.5 through GitHub Copilot when a login exists (preferred), else
@@ -55,7 +57,7 @@ echo "task: worktree $work"
 jdir=${LUNG_TASK_JOURNALS:-${LUNG_HOME:-$HOME/.lung}/journals}; mkdir -p "$jdir"   # never a fixed shared /tmp
 journal="$jdir/task-$id.journal"
 if [ "$target" = "$repo" ]; then
-  verify=${LUNG_TASK_VERIFY:-scripts/tier1.sh}
+  verify=${LUNG_TASK_VERIFY:-python3 scripts/gate-finish.py --jail}   # the checks the diff selects that the jail can judge (not Tier 1: it cannot go green in there; docs/decisions/0020-finish-check.md)
   protect=${LUNG_JAIL_PROTECT:-spec:substrate:CODEOWNERS:AGENTS.md:scripts:.config:.github}
 else
   verify=${LUNG_TASK_VERIFY:-}
@@ -73,6 +75,14 @@ echo "task: agent exit $rc; journal $journal"
 if [ -z "$(git -C "$work" status --porcelain)" ]; then
   echo "task: nothing changed in $work (left for inspection; \`scripts/wt remove\` to discard)"; exit 2
 fi
+# The finish check again, in the harness (real HOME, writable scripts/ and .git): everything the diff selects, so the verdict below is honest whatever the in-jail gate did.
+# 0 passed, 1 failed, 3 could not be judged; the work is committed either way (kept), but "for review" is said only for a pass.
+vrc=0; vmsg="NOT verified: no verifier configured"
+if [ "$verify" = "python3 scripts/gate-finish.py --jail" ]; then
+  echo "task: the finish check, outside the jail"
+  (cd "$work" && python3 scripts/gate-finish.py --outside) || vrc=$?
+  case $vrc in 0) vmsg="verified: the finish check passed";; 1) vmsg="NOT verified: the finish check FAILED";; *) vmsg="NOT verified: the finish check could not judge it";; esac
+elif [ -n "$verify" ]; then vmsg="verified only by the in-jail LUNG_TASK_VERIFY ($verify): the harness did not re-run it"; fi
 git -C "$work" add -A
 subject=$(printf '%s' "${prompt%%$'\n'*}" | cut -c1-72)
 git -C "$work" commit -q -m "feat: $subject
@@ -80,9 +90,10 @@ git -C "$work" commit -q -m "feat: $subject
 Task-ID: $id
 Agent-Run: $journal"
 git -C "$work" log --stat --oneline -1
-if [ "$land" = "--land" ]; then
+if [ "$vrc" != 0 ]; then echo "task: committed on agent/$id for inspection ($vmsg). Nothing is landed or merged." >&2; exit "$vrc"
+elif [ "$land" = "--land" ]; then
   (cd "$work" && "$repo/scripts/wt" merge --yes)
 else
-  if [ "$target" = "$repo" ]; then echo "task: committed on agent/$id for review. Land: (cd $work && $repo/scripts/wt merge)"
-  else echo "task: committed on agent/$id in $target for review (worktree $work). Nothing is pushed or merged."; fi
+  if [ "$target" = "$repo" ]; then echo "task: committed on agent/$id for review ($vmsg). Land: (cd $work && $repo/scripts/wt merge)"
+  else echo "task: committed on agent/$id in $target for review (worktree $work; $vmsg). Nothing is pushed or merged."; fi
 fi
