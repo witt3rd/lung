@@ -32,8 +32,9 @@ structure Limits where
   windowFrom  : String := "fallback"
   /-- Cost units an agent may spend (cost-weighted tokens). Bounds a run; generous by default. -/
   budget      : Nat := 5000000
-  /-- HTTP deadline per model call: a hung connection, not a long answer. -/
-  httpMs      : Nat := 1800000
+  /-- HTTP deadline per model call: how long a route may be silent (no byte received), not how long an answer may take: a route that never answers
+  is a stall (`FailureKind.providerStall`) after this and one retry. -/
+  httpMs      : Nat := 90000
   /-- Python strike wall clock. -/
   pyMs        : Nat := 600000
   /-- Model calls per hour on this machine, all processes (a safety breaker, `Breaker.lean`). -/

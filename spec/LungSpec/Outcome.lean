@@ -6,8 +6,8 @@ import LungSpec.Codec
 Every run ends in **exactly one typed outcome**, a closed sum of four: `done`, `doneWithAssumptions`, `blocked (kind, reason)`, `needsClarification (question, default)`. The harness reads the outcome, never a
 paragraph: a requester learns *done or not, and why* from the constructor and its closed `Kind`, not from words.
 
-* **Closed** (`Tag.mem_all`, `Kind.mem_all`, `Kind.ofName_name`): four tags, ten blocked kinds, each with one name; a word that names none is refused, there is no default.
-* **The model names what only the model can know** (`parse_byModel`): of the ten kinds the model may claim six (what a requester acts on differently); `badPath`, `budget`, `runFailed` and `noFinish` are the
+* **Closed** (`Tag.mem_all`, `Kind.mem_all`, `Kind.ofName_name`): four tags, eleven blocked kinds, each with one name; a word that names none is refused, there is no default.
+* **The model names what only the model can know** (`parse_byModel`): of the eleven kinds the model may claim six (what a requester acts on differently); `badPath`, `budget`, `runFailed`, `noFinish` and `providerStall` are the
   harness's own and `parse` never produces them from a model's arguments.
 * **Nothing the parser trusts is free text** (`decodeRaw_tag`, `decodeRaw_kind`): the tag and the kind are read from the typed fields `outcome` and `kind` alone, and only by a table (`Tag.ofName`, `Kind.ofName`). The
   free-text fields (`reason`, `question`, `default`, each assumption, each quoted span) are bounded and shown to a reader; none of them decides a constructor, a kind, or what the machine does next.
@@ -47,17 +47,17 @@ theorem Tag.ofName_name (t : Tag) : Tag.ofName t.name = some t := by cases t <;>
 /-- Why a run could not be done, as something a requester acts on differently: re-route to a lane that may write there, hold until the base is green, resize or split, ask for access, fix the request. -/
 inductive Kind where
   | readOnlyPath | protectedPath | badPath | redBase | missingInput | noAccess | contradiction
-  | budget | runFailed | noFinish
+  | budget | runFailed | noFinish | providerStall
   deriving DecidableEq, Repr
 
 def Kind.all : List Kind :=
-  [.readOnlyPath, .protectedPath, .badPath, .redBase, .missingInput, .noAccess, .contradiction, .budget, .runFailed, .noFinish]
+  [.readOnlyPath, .protectedPath, .badPath, .redBase, .missingInput, .noAccess, .contradiction, .budget, .runFailed, .noFinish, .providerStall]
 
 theorem Kind.mem_all (k : Kind) : k ∈ Kind.all := by cases k <;> simp [Kind.all]
 
 def Kind.name : Kind → String
   | .readOnlyPath => "readOnlyPath" | .protectedPath => "protectedPath" | .badPath => "badPath" | .redBase => "redBase" | .missingInput => "missingInput"
-  | .noAccess => "noAccess" | .contradiction => "contradiction" | .budget => "budget" | .runFailed => "runFailed" | .noFinish => "noFinish"
+  | .noAccess => "noAccess" | .contradiction => "contradiction" | .budget => "budget" | .runFailed => "runFailed" | .noFinish => "noFinish" | .providerStall => "providerStall"
 
 /-- The kind a word stands for; `none` for a word that names none (there is no default kind). -/
 def Kind.ofName (n : String) : Option Kind := Kind.all.find? (·.name == n)
@@ -71,7 +71,7 @@ theorem Kind.name_ofName {n : String} {k : Kind} (h : Kind.ofName n = some k) : 
 /-- The kinds a model may claim in its `finish`: what it can see and a requester can act on. The rest are the harness's (a path it refused, a spent allowance, a failed run, a run that did not finish). -/
 def Kind.byModel : Kind → Bool
   | .readOnlyPath | .protectedPath | .redBase | .missingInput | .noAccess | .contradiction => true
-  | .badPath | .budget | .runFailed | .noFinish => false
+  | .badPath | .budget | .runFailed | .noFinish | .providerStall => false
 
 /-! ## The outcome -/
 
@@ -157,13 +157,17 @@ def parse (j : Json) : Option Outcome :=
 def failureName : FailureKind → String
   | .contentPolicy => "contentPolicy" | .refusal => "refusal" | .auth => "auth" | .forbidden => "forbidden" | .overflow => "overflow" | .quota => "quota" | .config => "config"
   | .provider => "provider" | .doomLoop => "doomLoop" | .interrupted => "interrupted" | .budgetExhausted => "budgetExhausted" | .oversized => "oversized"
-  | .notAccepting => "notAccepting" | .queueFull => "queueFull"
+  | .notAccepting => "notAccepting" | .queueFull => "queueFull" | .providerStall => "providerStall"
 
-def failedReason (k : FailureKind) : String := "the run failed: " ++ failureName k
+def failedReason (k : FailureKind) : String :=
+  match k with
+  | .providerStall => "the run failed: providerStall: the model route did not answer (no byte received within the call deadline, and again on its one retry), so the run was ended and no model call completed. What to do: retry the item later, or give it another route"
+  | _ => "the run failed: " ++ failureName k
 
 /-- A failure's kind of block: a spent budget is `budget`; a refused credential, permission or spend is `noAccess`; the rest is `runFailed`. -/
 def ofFailure : FailureKind → Kind
   | .budgetExhausted => .budget
+  | .providerStall => .providerStall
   | .auth | .forbidden | .quota => .noAccess
   | _ => .runFailed
 
@@ -359,7 +363,11 @@ theorem finishOf_byModel {t : String} {k : Kind} {r : String} {ev : List Evidenc
   exact parse_byModel hp
 
 theorem failedReason_ok (k : FailureKind) : fullOk (failedReason k) = true := by
-  cases k <;> decide
+  unfold failedReason fullOk
+  split
+  · decide +kernel
+  · have h : 0 < "the run failed: ".length := by decide
+    simp only [String.length_append, decide_eq_true_eq]; omega
 
 theorem lead_len (b : Bool) : 0 < (lead b).length := by cases b <;> decide
 

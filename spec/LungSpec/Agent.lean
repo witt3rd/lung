@@ -177,9 +177,18 @@ def ProviderClass.retryable : ProviderClass → Bool
   | .rateLimit | .overloaded | .transport | .timeout | .output => true   -- empty or malformed output is transient
   | _ => false
 
-/-- The closed mapping from a provider failure to why the turn stopped. -/
+/-- The attempts a failed call must still have for it to be retried: a route that did not answer (`timeout`) is asked once more, never twice (a stall must free the worker in
+minutes, not burn the wall limit); every other transient failure is retried while two attempts are left. -/
+def ProviderClass.floor : ProviderClass → Nat
+  | .timeout => 2
+  | _ => 1
+
+theorem ProviderClass.floor_pos (c : ProviderClass) : 1 ≤ c.floor := by cases c <;> decide
+
+/-- The closed mapping from a provider failure to why the turn stopped. A route that never answered is the harness's own typed `providerStall`. -/
 def ProviderClass.kind : ProviderClass → FailureKind
-  | .rateLimit | .overloaded | .transport | .timeout | .output => .provider
+  | .timeout => .providerStall
+  | .rateLimit | .overloaded | .transport | .output => .provider
   | .invalid => .config   -- a request no provider will accept is about us, not a transient outage: never restarted
   | .auth => .auth
   | .quota => .quota
@@ -256,7 +265,7 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
     match s.phase with
     | .awaitLlm =>
       if s.cancelled then s.failWith .interrupted s.parent
-      else if f.cls.retryable && decide (1 < s.attempts) then
+      else if f.cls.retryable && decide (f.cls.floor < s.attempts) then
         let r := { s.req with delayMs := retryDelay (maxAttempts - s.attempts) f }
         ({ s with attempts := s.attempts - 1, req := r }, [.callLlm r])
       else s.failWith f.cls.kind s.parent
@@ -430,6 +439,7 @@ theorem step_wf (hw : s.Wf) : (agentStep continues s ev).1.Wf := by
         grind
       · simpa [agentStep, hp] using hw0
     | llmFailed f =>
+      have hf := ProviderClass.floor_pos f.cls
       rcases hr : agentStep continues s (.sys (.llmFailed f)) with ⟨s', effs⟩
       show s'.Wf
       simp only [agentStep] at hr
@@ -474,7 +484,7 @@ theorem loop_call_spends {x : Payload} {u : Nat} {r : LlmReq} (hp : s.phase = .a
 
 /-- A retry consumes an attempt, not budget. -/
 theorem retry_step (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) (f : ProviderFailure) (hr : f.cls.retryable = true)
-    (ha : 1 < s.attempts) :
+    (ha : f.cls.floor < s.attempts) :
     (agentStep continues s (.sys (.llmFailed f))).1.attempts + 1 = s.attempts ∧
     (agentStep continues s (.sys (.llmFailed f))).1.budget = s.budget := by
   simp [agentStep, hp, hc, hr, ha]; omega
@@ -488,9 +498,9 @@ theorem final_reply_done (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) (
 /-- A non-retryable (or exhausted) provider failure ends the turn with exactly the kind the
 closed mapping assigns. -/
 theorem failure_reported (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) (f : ProviderFailure)
-    (hn : ¬ (f.cls.retryable = true ∧ 1 < s.attempts)) :
+    (hn : ¬ (f.cls.retryable = true ∧ f.cls.floor < s.attempts)) :
     agentStep continues s (.sys (.llmFailed f)) = s.failWith f.cls.kind s.parent := by
-  have hn' : ¬ ((f.cls.retryable && decide (1 < s.attempts)) = true) := by simpa using hn
+  have hn' : ¬ ((f.cls.retryable && decide (f.cls.floor < s.attempts)) = true) := by simpa using hn
   simp [agentStep, hp, hc, hn']
 
 /-- **The server's retry deadline is never undercut** (up to the cap). -/

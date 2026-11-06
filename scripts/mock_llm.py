@@ -9,6 +9,7 @@ know the server is ready, with no fixed port and no sleep.
 SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - a request whose body is longer than N characters is refused with a provider-style context-overflow error (HTTP 400);
   - otherwise the next scripted reply is returned (the last one repeats).
+  - "delay_ms": N: wait N ms before answering (a route that never answers: a delay longer than the test); "pace_ms": N: wait N ms between the streamed pieces of the answer.
   - "provider": "NAME": the answer names this backend (`"provider":"NAME"`, as OpenRouter does in every chunk); absent, it names none.
   - "by_model": {"<model id>": {"replies": [...], ...}, ...}: a request whose "model" names an entry is answered from that entry (its own
     reply order and settings; keys it omits fall back to the top level); any other model gets the top-level replies. One server can thus
@@ -85,6 +86,7 @@ class H(BaseHTTPRequestHandler):
                         self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"tool_calls": [part]}}]}) + "\n\n").encode())
             for i in range(0, len(text), piece):
                 self.wfile.write(("data: " + json.dumps({**prov, "model": script.get("served_model", "mock"), "choices": [{"delta": {"content": text[i:i+piece]}}]}) + "\n\n").encode())
+                time.sleep(script.get("pace_ms", 0) / 1000)      # a slow stream: bytes keep arriving, so a silence deadline must not end the call
             self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": fr}]}) + "\n\n").encode())
             self.wfile.write(("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": len(text)//3, "total_tokens": len(raw)//3 + len(text)//3, **rdetail}}) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n"); return

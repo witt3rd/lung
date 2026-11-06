@@ -150,7 +150,7 @@ You created it, you destroy it: before you finish, destroy every worktree, tmp d
 # the first real run failed its finish check for exactly that, three tests that pass without LUNG_*; scripts/tier1-clean exists for the same reason). So the harness env holds only the task seams.
 aenv=(PYTHONDONTWRITEBYTECODE=1 LUNG_HOME="$scratch/home" LUNG_PY_STATE="$scratch/state" LUNG_MAX_TASKS=1 LUNG_BUDGET="$budget" LUNG_CALLS_PER_HOUR="$(p '.calls_per_hour // 60')" LUNG_VERIFY_ROUNDS="$(p '.verify_rounds // 6')")
 if [ "$worker" = mock ]; then
-  delay=0; [[ $mock == slow:* ]] && delay=$((${mock#slow:} * 1000))
+  delay=0; [[ $mock == slow:* ]] && delay=$((${mock#slow:} * 1000)); [ "$mock" = stall ] && { delay=600000; aenv+=(LUNG_TIMEOUT_MS=3000); }   # stall: a route that never answers (a 3 s call deadline): the run ends blocked(providerStall)
   code="open('docs/pilot-$id.md','w').write('made by $me for $id\\n')"; final="done: wrote docs/pilot-$id.md"
   [ "$mock" = blocked ] && { code="pass"; final="blocked: needs a decision, nothing changed"; }
   script=$(jq -nc --arg c "$code" --arg d "$final" --argjson t "$delay" '{delay_ms:$t,replies:[{tool_calls:[{name:"python",arguments:{code:$c}}]},$d]}')
@@ -181,12 +181,14 @@ sha=; head=$(git -C "$work" rev-parse HEAD); [ "$head" = "$base" ] || sha=$(git 
 marker=$(ls "$scratch/journals/"*.blocked 2>/dev/null | head -1)
 # ---- the typed outcome. TODAY (typed outcomes are not landed: issues 142/143) it is read from three places: the agent's last report line (its first word), the exit of scripts/task
 # (0 verified by the finish check, 1 the check FAILED, 2 nothing changed, 3 the check could not judge) and the blocked-stop marker beside the journal. Mapped to the queue's three terminals:
+#   report providerStall (the route never answered) -> blocked (providerStall)
 #   report needsClarification*            -> needsClarification (agentAsked)        report blocked*, or a blocked-stop marker -> blocked (agentBlocked / blockedStop)
 #   report failed / none, agent exit != 0 -> blocked (agentFailed)                  anything else, by the task exit: 0 -> done (verified); 1 -> blocked (finishCheckFailed);
 #   2 -> blocked (noChange); 3 -> needsClarification (finishUnjudged: work kept, nobody vouched for it); 124/137 -> blocked (timeout); other -> blocked (taskFailed)
 # When doneWithAssumptions lands it maps to `done` + its assumptions (a landing then reads them first); the verdict and the numbers are in the event either way.
 k=
 case $fin in
+  "[failed: LungSpec.FailureKind.providerStall]"*|"[blocked(providerStall)"*) o=blocked; k=providerStall;;   # the model route never answered (twice): the run ended in minutes, no model call completed; retry the item later
   needsClarification*) o=needsClarification; k=agentAsked;;
   blocked*) o=blocked; k=agentBlocked;;
   failed*|"[failed"*|"") o=blocked; k=agentFailed;;

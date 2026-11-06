@@ -7,7 +7,7 @@
 #   enqueue status               the pool as a table
 # BRIEF (key: value lines; # comments): project, intent, done-when (required), files (paths, comma separated, or `discover`), class (docs|impl|spec|scout...),
 #   priority (0-9), deps (pool ids that must be landed), keys (serialisation keys, e.g. file:x, chain:y; `file:<path>` is added for each named file),
-#   labels (capabilities the host needs: lean docker gpu heavy; default `lean` for project lung), weight (default 1), retries (default 1), mock (pilot only: ok|blocked|fail|slow:SECS).
+#   labels (capabilities the host needs: lean docker gpu heavy; default `lean` for project lung), weight (default 1), retries (default 1), mock (pilot only: ok|blocked|fail|stall|slow:SECS).
 # Env: LUNG_Q (the port implementation, default lung-q beside this script), FM_TASKS (fm-tasks-axi.sh), LUNG_HOME, plus lung-q's connection variables. An id is sent ONCE, ever: no ID is reusable.
 export LC_ALL=C
 set -uo pipefail

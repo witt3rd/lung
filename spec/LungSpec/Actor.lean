@@ -13,6 +13,7 @@ namespace LungSpec
 inductive FailureKind where
   | contentPolicy | refusal | auth | forbidden | overflow | quota | config | provider
   | doomLoop | interrupted | budgetExhausted
+  | providerStall  -- the model route did not answer within the call deadline, twice: the run ends, the worker is freed, the requester may retry later
   | oversized      -- an input exceeded the receiver's admission cap
   | notAccepting   -- the receiver has finished and takes no further input
   | queueFull      -- the receiver's queue for this class of input is full (decision 0009): nothing was taken, the sender may retry

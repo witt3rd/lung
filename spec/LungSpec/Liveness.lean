@@ -79,7 +79,7 @@ theorem stepH_failed_progress (continues : Payload → Bool) (s : Agent) (f : Pr
     by_cases hc : s.cancelled = true
     · left; simp [agentStep, hp, hc, Agent.failWith, Terminal]
     · have hc' : s.cancelled = false := by simpa using hc
-      by_cases hr : f.cls.retryable = true ∧ 1 < s.attempts
+      by_cases hr : f.cls.retryable = true ∧ f.cls.floor < s.attempts
       · right; right
         have := retry_step continues s hp hc' f hr.1 hr.2
         refine ⟨?_, ?_, ?_⟩

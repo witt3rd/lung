@@ -17,7 +17,7 @@ def failureKinds : List (String × FailureKind) :=
   [("content_policy", .contentPolicy), ("refusal", .refusal), ("auth", .auth),
    ("forbidden", .forbidden), ("overflow", .overflow), ("quota", .quota), ("config", .config),
    ("provider", .provider), ("doom_loop", .doomLoop), ("interrupted", .interrupted),
-   ("budget_exhausted", .budgetExhausted), ("oversized", .oversized), ("not_accepting", .notAccepting), ("queue_full", .queueFull)]
+   ("budget_exhausted", .budgetExhausted), ("provider_stall", .providerStall), ("oversized", .oversized), ("not_accepting", .notAccepting), ("queue_full", .queueFull)]
 
 def providerClasses : List (String × ProviderClass) :=
   [("rate_limit", .rateLimit), ("overloaded", .overloaded), ("transport", .transport),

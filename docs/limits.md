@@ -19,7 +19,7 @@ context window    : 1000000 tokens (the provider's model list)
 admission cap     : 250000 tokens per input (a quarter of the window; larger inputs are excerpted, the whole is kept)
 excerpt size      : 749700 bytes (derived from the admission cap; cut by UTF-8 bytes, whole characters)
 budget            : 5000000 cost units, reserve 500000 for the final call
-http deadline     : 1800 s per model call
+http deadline     : 90 s of silence per model call
 python strike     : 600 s
 model calls/hour  : 300 on this machine (the breaker)
 follow-up queue   : 16 at once, a fixed ring (a full queue refuses with queueFull, journaled; steers have their own bound; at most 4000000 tokens held)
@@ -33,7 +33,7 @@ follow-up queue   : 16 at once, a fixed ring (a full queue refuses with queueFul
 | admission cap 4000 tokens (inputs over it refused as `oversized`) | **a quarter of the window**, and anything over it is **excerpted, never refused**; every text steered into an agent (tool results, verifier output, messages, the commission) goes through it |
 | python output hand-capped at 10000 chars | `excerptBytes`, **derived** from the admission cap; the whole output is saved to a file the agent can `read()` |
 | token budget 20000 | 5,000,000 (`LUNG_BUDGET`); still the thing that bounds a loop |
-| HTTP deadline 120 s | 1800 s (it is a hung-connection guard, not a cap on answer length) |
+| HTTP deadline 120 s | 1800 s (it is a hung-connection guard, not a cap on answer length), then 90 s of silence: every byte received restarts it, a route that never answers is a `providerStall` after one retry (the run ends in about 3 minutes) |
 | python strike 120 s | 600 s |
 | driver loop `for _ in [0:1000]` | **removed**: the budget, the call breaker and the timeouts are the bounds |
 | handoff note capped at `min 11997 ..` chars | `3 * (window / 8)` (derived) |
@@ -91,7 +91,7 @@ Renaming `Agent.spent` to `left` in `spec/` is the honest fix of the name (about
 ## Time and size at the edges
 | Limit | Value | Where | Kind | Knob |
 |---|---|---|---|---|
-| HTTP deadline per call | 120 s | `httpMs` (`spec/LungSpec/RunLimits.lean`), passed by `Lung.httpRequest` (`impl/Lung/Http.lean`) into `substrate/http.c` | safety | `LUNG_TIMEOUT_MS` |
+| HTTP deadline per call | 90 s of silence (every byte received restarts it; a stalled route gets one retry, then the run ends `providerStall`) | `httpMs` (`spec/LungSpec/RunLimits.lean`), passed by `Lung.httpRequest` (`impl/Lung/Http.lean`) into `substrate/http.c` | safety | `LUNG_TIMEOUT_MS` |
 | HTTP response size | 8 MiB | `MAX_RESPONSE` (`substrate/http.c`) | safety | none (C) |
 | Python strike timeout | 120 s | `Config.timeoutMs` (`impl/Lung/Python.lean`, `Lung.Py.Config`), set from `pyMs` (`spec/LungSpec/RunLimits.lean`) by `setupFor` (`impl/Lung/Roles.lean`) | safety | `LUNG_PY_TIMEOUT_MS` |
 | Python helper output | 2000 lines / 50 KB (tail kept, full text spilled to a file) | `MAX_LINES`/`MAX_BYTES` (`impl/Lung/guest.py`) | fit | none |

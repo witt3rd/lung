@@ -1,6 +1,6 @@
 // Trusted substrate: one HTTP/1.1 POST over TLS (docs/trust-boundary.md).
-// Small by design: no redirects, no proxies, no cookies, no keep-alive, no compression, hard
-// overall deadline, bounded response. Nothing here is verified; everything the proofs assume
+// Small by design: no redirects, no proxies, no cookies, no keep-alive, no compression, a silence
+// deadline (every byte read restarts it: a hung route ends the call, a long answer does not), bounded response. Nothing here is verified; everything the proofs assume
 // about it is listed in the trust boundary. TLS: OpenSSL (statically linked from the Lean
 // toolchain), TLS >= 1.2, peer certificate and hostname verified.
 #define _POSIX_C_SOURCE 200809L
@@ -24,7 +24,7 @@ enum { MAX_RESPONSE = 64 * 1024 * 1024, MAX_ERR = 200 };
 
 typedef struct { char *p; size_t n, cap; } buf_t;
 typedef struct {
-  int fd; SSL *ssl; SSL_CTX *ctx; long long deadline;
+  int fd; SSL *ssl; SSL_CTX *ctx; long long deadline, idle_ms;
   int cancel_fd;        // eventfd that aborts the call when it becomes readable (-1 = none)
   char err[512];        // message
   char tag[24];         // classification tag: transport | timeout | output | http<status>
@@ -60,7 +60,7 @@ static int buf_add(buf_t *b, const char *s, size_t n) {
   return 0;
 }
 
-// Wait for `events` on fd until the overall deadline.
+// Wait for `events` on fd until the deadline (which every byte read pushes out by `idle_ms`).
 static int wait_fd(conn_t *c, short events) {
   for (;;) {
     long long left = c->deadline - now_ms();
@@ -100,7 +100,7 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
   for (;;) {
     if (c->ssl) {
       int r = SSL_read(c->ssl, out, (int)cap);
-      if (r > 0) return r;
+      if (r > 0) { c->deadline = now_ms() + c->idle_ms; return r; }
       int e = SSL_get_error(c->ssl, r);
       if (e == SSL_ERROR_ZERO_RETURN) return 0;
       if (e == SSL_ERROR_WANT_READ) { if (wait_fd(c, POLLIN)) return -1; }
@@ -109,6 +109,7 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
       else return fail(c, "tls read failed");
     } else {
       ssize_t r = read(c->fd, out, cap);
+      if (r > 0) c->deadline = now_ms() + c->idle_ms;
       if (r >= 0) return r;
       if (errno == EAGAIN || errno == EWOULDBLOCK) { if (wait_fd(c, POLLIN)) return -1; }
       else if (errno != EINTR) return fail(c, "read failed");
@@ -256,7 +257,8 @@ LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg
                                            b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
                                            lean_obj_arg w) {
   (void)w;
-  conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .retry_ms = -1, .deadline = now_ms() + (timeout_ms ? timeout_ms : 120000) };
+  conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .retry_ms = -1, .idle_ms = timeout_ms ? timeout_ms : 120000 };
+  c.deadline = now_ms() + c.idle_ms;
   buf_t raw = {0}, dec = {0};
   char *req = NULL;
   lean_obj_res result = NULL;
