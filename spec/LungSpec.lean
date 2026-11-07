@@ -115,4 +115,5 @@ import LungSpec.Wake
 import LungSpec.Watchdog
 import LungSpec.WireError
 import LungSpec.WireReply
+import LungSpec.WireRequest
 import LungSpec.WorkItem

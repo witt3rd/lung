@@ -49,8 +49,8 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
   let closing := closingK e.outcomes e.lim.ctxLimit req
   let msgs0 := requestMsgs e.sysText (Lung.Native.render st req.context) closing
   -- an ephemeral notice (`LungSpec.EditSteer`) is the request's tail only, never in the context; the final and a compaction request carry their own closing message instead
-  let msgs := match closing, tail with | none, some n => msgs0.push ("user", n) | _, _ => msgs0
-  let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs (some (Json.arr (e.tools.map (·.schema)))) (toolsOffK e.outcomes req) true
+  let msgs := match closing, tail with | none, some n => msgs0.push (.text "user" n) | _, _ => msgs0
+  let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs e.toolDecls (toolsOffK e.outcomes req) true
   IO.eprintln (callLine e.model req.context.length)
   -- the per-call numbers (`LungSpec.CallNumbers`): the clock before the request and after the response; the arithmetic and the record are the spec's (`callRec`)
   let tSend ← IO.monoNanosNow

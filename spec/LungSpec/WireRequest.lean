@@ -1,0 +1,104 @@
+import VbmLlm.OpenAI.Request
+import Lean.Data.Json
+import LungSpec.Stored
+/-! # The chat-completions request of a call: lung's context in, the pinned library's request out (lane R3)
+
+The **wire contract** of the request (which members, in which order, how an absent one is left out, how a message and a tool declaration are shaped, the bytes) is the pinned library `vbm-llm` (decision 0015):
+`OpenAI.Request.encodeBytes`, the request as one buffer, equal to the reference printer of `vbm-json` (`encodeBytes_eq`) and read back to the same typed request (`decode_encode`). This module is lung's
+side of it, as functions with theorems: what lung puts INTO that request. It replaces `LungSpec.ChatRequest.body` (a `Lean.Json` object built member by member and `compress`ed).
+
+* **A message of the context is a message of the request, in order** (`messages_length`, `message_system`, `message_assistant`, `message_user`, `message_tool`, `message_asst_calls`): `system` is a system
+  message, `assistant` an assistant message with text and no calls, any other role a user message; a native assistant turn keeps its calls in order with their arguments verbatim and sends no text when it has
+  none (`content: null`, the library's shape since f7b07ba); a tool result is a tool message under its call's id. The messages are typed all the way (`LungSpec.Stored.Msg`): no provider JSON text is built
+  and read back.
+* **Lung limits nothing it was not told to** (`request_maxTokens`): `max_tokens` is in the request exactly when one was asked for.
+* **Streaming is the default and says what it wants** (`request_stream`, `request_usage`): a streamed call asks for the usage, a non-streaming one carries neither member.
+* **Tools are declared only when given, and a final or compaction call forbids using them** (`request_toolChoice`): `tool_choice` is `none` exactly when a tool is declared and they are switched off.
+
+What is **not** proved: that the provider honours the members; that the printed bytes are valid UTF-8 (the library's printer writes the bytes of strings; `body` reads them back and is the empty text if
+they were not, which no provider would take for a request); that `parse` is the pinned parser (`LeanJson.parseFast`, in `Lung.Native.parseData`).
+`impl/Lung/ChatRequestCheck.lean` pins the whole against the `Lean.Json` code it replaced and lists the deliberate differences: the members come out in the library's order (model, messages, tools, tool_choice,
+stream, stream_options, max_tokens) and a message's in `role, content` order (the old object was sorted by key: the same JSON, other bytes, one cache miss on the first call after the change); a tool entry that is
+no function declaration is left out (lung's own tools are all declarations: `Lung.ChatRequestCheck`); an assistant turn with no calls writes no `tool_calls: []`; an empty tool list writes no `tools`. -/
+namespace LungSpec.WireRequest
+open VbmLlm.OpenAI LeanJson LungSpec
+
+/-- A message of the context as a message of the request: text under `system` is a system message, under `assistant` an assistant message with text and no calls, under any other role a user message; a native
+assistant turn is an assistant message with its calls (its text absent when empty: the provider is sent `content: null`, which the library writes), and a tool result a tool message under its call's id. -/
+def message : Stored.Msg → RequestMessage
+  | .text "system" t => .system t
+  | .text "assistant" t => .assistant (some t) []
+  | .text _ t => .user t
+  | .asst c calls => .assistant (if c.isEmpty then none else some c) (calls.toList.map fun k => ⟨k.id, k.name, k.args⟩)
+  | .tool i c => .tool i c
+
+theorem message_system (t : String) : message (.text "system" t) = .system t := rfl
+
+theorem message_assistant (t : String) : message (.text "assistant" t) = .assistant (some t) [] := rfl
+
+theorem message_user (t : String) : message (.text "user" t) = .user t := rfl
+
+theorem message_tool (i c : String) : message (.tool i c) = .tool i c := rfl
+
+/-- **An assistant turn keeps its calls, in order, with the arguments as the model wrote them.** -/
+theorem message_asst_calls (c : String) (calls : Array Stored.Call) :
+    message (.asst c calls) = .assistant (if c.isEmpty then none else some c) (calls.toList.map fun k => ⟨k.id, k.name, k.args⟩) := rfl
+
+/-- One entry of the tools array as a declaration of the library: a function with its name, description and parameters; any other entry is none. -/
+def toolOf (parse : String → Option Value) (j : Lean.Json) : Option Tool :=
+  (parse j.compress).bind fun v => (decodeTool v).toOption
+
+/-- The declarations of the tools lung offers: the entries that are declarations, in order (a value that is not an array declares none). Written ONCE for a run (`Lung.Interp.Env.toolDecls`), not per call. -/
+def toolList (parse : String → Option Value) : Option Lean.Json → List Tool
+  | some (.arr xs) => xs.toList.filterMap (toolOf parse)
+  | _ => []
+
+theorem toolList_none (parse : String → Option Value) : toolList parse none = [] := rfl
+
+theorem toolList_length (parse : String → Option Value) (xs : Array Lean.Json) : (toolList parse (some (.arr xs))).length ≤ xs.size := by
+  simp only [toolList]
+  exact Nat.le_trans (List.length_filterMap_le _ _) (by simp)
+
+/-- **The request of a call.** The model, each block as a message in order, `max_tokens` when one was asked for, streaming (with the usage) when asked, the tools, and `tool_choice: none` when tools are switched off. -/
+def request (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (toolsOff stream : Bool) : Request :=
+  { model, messages := msgs.toList.map message, tools := ts,
+    toolChoice := if toolsOff && !ts.isEmpty then some .never else none,
+    stream := if stream then some true else none,
+    includeUsage := if stream then some true else none,
+    maxTokens }
+
+theorem messages_length (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
+    (request model mt msgs ts o s).messages.length = msgs.size := by
+  simp [request]
+
+theorem request_model (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
+    (request model mt msgs ts o s).model = model := rfl
+
+/-- **Lung limits nothing it was not told to.** -/
+theorem request_maxTokens (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
+    (request model mt msgs ts o s).maxTokens = mt := rfl
+
+theorem request_stream (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
+    (request model mt msgs ts o s).stream = some true ↔ s = true := by
+  cases s <;> simp [request]
+
+theorem request_usage (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
+    (request model mt msgs ts o s).includeUsage = some true ↔ s = true := by
+  cases s <;> simp [request]
+
+theorem request_toolChoice (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
+    (request model mt msgs ts o s).toolChoice = some .never ↔ (o = true ∧ ts.isEmpty = false) := by
+  cases o <;> cases h : ts.isEmpty <;> simp [request, h]
+
+theorem request_tools (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
+    (request model mt msgs ts o s).tools = ts := rfl
+
+/-- **The body of a call, as bytes**: the library's one-buffer encoding of the request. -/
+def bodyBytes (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) : ByteArray :=
+  (request model maxTokens msgs tools toolsOff stream).encodeBytes
+
+/-- The body as the text the substrate posts (the printer writes UTF-8: a body that is not is the empty text, which a provider refuses). -/
+def body (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) : String :=
+  (String.fromUTF8? (bodyBytes model maxTokens msgs tools toolsOff stream)).getD ""
+
+end LungSpec.WireRequest

@@ -17,10 +17,10 @@ namespace Lung.Llm
 /-- The one size estimate (`LungSpec.Policy.estimateTokens`, in UTF-8 bytes). -/
 def estimateTokens (text : String) : Nat := LungSpec.Policy.estimateTokens text.utf8ByteSize
 
-/-- The request body for a context: each block is a message, in order, byte for byte (`LungSpec.ChatRequest.body`). -/
-def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array (String × String))
-    (tools : Option Json := none) (toolsOff : Bool := false) (stream : Bool := true) : String :=
-  LungSpec.ChatRequest.body model maxTokens msgs tools toolsOff stream
+/-- The request body for a context: each block is a message, in order; the library writes the bytes (`LungSpec.WireRequest.body`, the pinned `Request.encodeBytes`). -/
+def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array LungSpec.Stored.Msg)
+    (tools : List VbmLlm.OpenAI.Tool := []) (toolsOff : Bool := false) (stream : Bool := true) : String :=
+  LungSpec.WireRequest.body model maxTokens msgs tools toolsOff stream
 
 /-- One raw chat-completions call (a server-sent-event stream when the provider streams). With a Copilot profile the
 bearer and host are resolved *per request* (the credential is minted on demand), the editor headers are added, and a
@@ -63,17 +63,17 @@ def selfTest : IO UInt32 := do
   let chk (what : String) (c : Bool) : IO Bool := do
     unless c do IO.eprintln s!"[model-call conformance] FAILED: {what}"
     pure c
-  let msgs : Array (String × String) := #[("system", "sys"), ("user", "hi"), ("@json", "{\"role\":\"tool\",\"content\":\"r\"}")]
+  let msgs : Array LungSpec.Stored.Msg := #[.text "system" "sys", .text "user" "hi", .tool "c1" "r"]
   let j (body : String) : Json := (Json.parse body).toOption.getD Json.null
   let get (x : Json) (k : String) : Option Json := (x.getObjVal? k).toOption
   let b := j (chatBody "m" none msgs)
   let arr := ((get b "messages").bind (·.getArr?.toOption)).getD #[]
   ok := (← chk "the model and the messages go in order, one message per block" ((get b "model") == some (Json.str "m") && arr.size == 3)) && ok
-  ok := (← chk "a role of @json carries a whole provider message" ((arr[2]?.bind fun m => get m "role") == some (Json.str "tool"))) && ok
+  ok := (← chk "a tool result is a whole provider message" ((arr[2]?.bind fun m => get m "role") == some (Json.str "tool"))) && ok
   ok := (← chk "no max_tokens unless one was asked for (lung does not limit what a model may produce)" ((get b "max_tokens").isNone)) && ok
   ok := (← chk "streaming is on by default, with usage included" ((get b "stream") == some (Json.bool true) && (get b "stream_options").isSome)) && ok
   ok := (← chk "no tools are declared unless given" ((get b "tools").isNone)) && ok
-  let b2 := j (chatBody "m" (some 4000) msgs (some (Json.arr #[Json.mkObj [("type", "function")]])) true false)
+  let b2 := j (chatBody "m" (some 4000) msgs (LungSpec.WireRequest.toolList Lung.Native.parseData (some (Json.arr #[Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "f")])]]))) true false)
   ok := (← chk "an asked-for max_tokens is sent" ((get b2 "max_tokens") == some (Json.num 4000))) && ok
   ok := (← chk "tools are declared, and tool_choice none on the final or a compaction call" ((get b2 "tools").isSome && (get b2 "tool_choice") == some (Json.str "none") && (get b2 "stream").isNone)) && ok
   let usage := "{\"choices\":[{\"message\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":120,\"prompt_tokens_details\":{\"cached_tokens\":100}}}"

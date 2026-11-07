@@ -102,8 +102,9 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
   -- the typed-outcome contract (`LungSpec.Outcome.enabled`): a solo coder only, off unless `LUNG_OUTCOMES=1`; its `finish` is the last tool, after `recall`
   let outcomes := LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") (setup.members.isNone && setup.sandbox.isSome)
   let base0 := setup.ports.push (Lung.Ports.recallPort storeR)
+  let toolPorts := (LungSpec.Outcome.toolsFor outcomes base0.toList (Lung.Ports.finishPort callsR)).toArray
   let env : Lung.Interp.Env :=
-    { store := storeR, calls := callsR, tools := (LungSpec.Outcome.toolsFor outcomes base0.toList (Lung.Ports.finishPort callsR)).toArray, sandbox := setup.sandbox,
+    { store := storeR, calls := callsR, tools := toolPorts, toolDecls := LungSpec.WireRequest.toolList Lung.Native.parseData (some (Json.arr (toolPorts.map (·.schema)))), sandbox := setup.sandbox,
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
       inbox := (← inboxFor setup jpath), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,

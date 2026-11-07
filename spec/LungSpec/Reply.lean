@@ -520,25 +520,31 @@ theorem closingK_final (w : Nat) (r : LlmReq) (h : r.final = true) (h2 : r.hando
   simp [closingK, requestTailK, h, h2]
 
 /-- The messages the provider is shown: the system text, the rendered context, the closing message (a user's) if there is one. -/
-def requestMsgs (sys : String) (rendered : Array (String × String)) (tail : Option String) : Array (String × String) :=
-  let m := #[("system", sys)] ++ rendered
+def requestMsgs (sys : String) (rendered : Array Stored.Msg) (tail : Option String) : Array Stored.Msg :=
+  let m := #[Stored.Msg.text "system" sys] ++ rendered
   match tail with
-  | some t => m.push ("user", t)
+  | some t => m.push (.text "user" t)
   | none => m
 
-/-- The call is made on the agent's initiative (a tool turn, not the user's message) unless the last message is the user's. -/
-def agentInitiated (msgs : Array (String × String)) : Bool := msgs.back?.map (·.1) != some "user"
+/-- The role a message goes out under: plain text under its own, a native assistant turn the assistant's, a tool result the tool's. -/
+def wireRole : Stored.Msg → String
+  | .text role _ => role
+  | .asst .. => "assistant"
+  | .tool .. => "tool"
 
-theorem requestMsgs_closing (sys : String) (rendered : Array (String × String)) (t : String) :
-    (requestMsgs sys rendered (some t)).back? = some ("user", t) := by
+/-- The call is made on the agent's initiative (a tool turn, not the user's message) unless the last message is the user's. -/
+def agentInitiated (msgs : Array Stored.Msg) : Bool := msgs.back?.map wireRole != some "user"
+
+theorem requestMsgs_closing (sys : String) (rendered : Array Stored.Msg) (t : String) :
+    (requestMsgs sys rendered (some t)).back? = some (.text "user" t) := by
   simp [requestMsgs]
 
-theorem requestMsgs_none (sys : String) (rendered : Array (String × String)) : requestMsgs sys rendered none = #[("system", sys)] ++ rendered := rfl
+theorem requestMsgs_none (sys : String) (rendered : Array Stored.Msg) : requestMsgs sys rendered none = #[Stored.Msg.text "system" sys] ++ rendered := rfl
 
 /-- A closing message is the user's, so the call is not on the agent's initiative. -/
-theorem agentInitiated_closing (sys : String) (rendered : Array (String × String)) (t : String) :
+theorem agentInitiated_closing (sys : String) (rendered : Array Stored.Msg) (t : String) :
     agentInitiated (requestMsgs sys rendered (some t)) = false := by
-  simp [agentInitiated, requestMsgs_closing]
+  simp [agentInitiated, requestMsgs_closing, wireRole]
 
 /-- A request with a closing message is a final call or a compaction request, and no other (`requestTail_none`). -/
 theorem closing_none_iff (w : Nat) (r : LlmReq) : closing w r = none ↔ r.final = false ∧ r.handoff = false :=

@@ -74,8 +74,8 @@ theorem reached_zero (total left : Nat) (h : (total - left) * 100 < 40 * total) 
   simp [reached, fractions, h1, h2]
 
 /-- **The notice is the request's tail only**: the messages with a closing line are the messages without it, plus that one line last; the context's own messages are unchanged. -/
-theorem requestMsgs_tail_only (sys : String) (rendered : Array (String × String)) (t : String) :
-    LungSpec.ModelPlan.requestMsgs sys rendered (some t) = (LungSpec.ModelPlan.requestMsgs sys rendered none).push ("user", t) := by
+theorem requestMsgs_tail_only (sys : String) (rendered : Array LungSpec.Stored.Msg) (t : String) :
+    LungSpec.ModelPlan.requestMsgs sys rendered (some t) = (LungSpec.ModelPlan.requestMsgs sys rendered none).push (.text "user" t) := by
   simp [LungSpec.ModelPlan.requestMsgs]
 
 end LungSpec.EditSteer

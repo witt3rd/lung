@@ -12,33 +12,18 @@ one assistant block whose text is a small JSON envelope (`encodeAssistant`); eac
 user-role block holding a `lung:tool` envelope (`encodeToolResult`). Both envelopes, and which messages the blocks
 become (`render`: every `tool_call` answered by exactly one `tool` message directly after it, an orphaned result as
 plain text, a placeholder for a call nobody answered, the rendered prefix stable when the context is extended by a reply)
-are the spec (`LungSpec.Stored`, with their theorems). What is left here is the provider's own JSON: the shape of an
-`assistant` message with `tool_calls` and of a `tool` message, and the bytes of the reply and the stream (read by the pinned library). -/
+are the spec (`LungSpec.Stored`, with their theorems). What is left here is the one native tool declaration and the bytes of the reply and the stream (read by the pinned library); the request's
+messages are written by the library too (`LungSpec.WireRequest`). -/
 open Lean LungSpec
 
 namespace Lung.Native
 
 export LungSpec.Stored (Call encodeAssistant encodeToolResult decodeAssistant decodeToolResult)
 
-/-- The provider message for an assistant turn with calls. -/
-def asstMessage (content : String) (calls : Array Call) : Json :=
-  Json.mkObj [("role", "assistant"), ("content", if content.isEmpty then Json.null else Json.str content),
-    ("tool_calls", Json.arr (calls.map fun c => Json.mkObj [("id", c.id), ("type", "function"),
-      ("function", Json.mkObj [("name", c.name), ("arguments", c.args)])]))]
-
-def toolMessage (id content : String) : Json :=
-  Json.mkObj [("role", "tool"), ("tool_call_id", id), ("content", content)]
-
-/-- A message of the next request in the provider's own shape: plain text under its role, or (as `@json`) a whole message object. -/
-def msgPair : LungSpec.Stored.Msg → String × String
-  | .text role s => (role, s)
-  | .asst content calls => ("@json", (asstMessage content calls).compress)
-  | .tool id content => ("@json", (toolMessage id content).compress)
-
-/-- Render blocks to provider messages as `(role, text)` pairs; a role of `@json` carries a whole message object as its text. Which messages, in
-what order, is `LungSpec.Stored.render`; this only gives each the provider's JSON. -/
-def render (st : Array String) (bs : List Block) : Array (String × String) :=
-  (LungSpec.Stored.render (fun h => st[h]!) bs).toArray.map msgPair
+/-- The messages of the next request, from the blocks: which messages, in what order, is `LungSpec.Stored.render`; the provider's own JSON around each is the library's
+(`LungSpec.WireRequest.message`, the pinned `Request.encodeBytes`). -/
+def render (st : Array String) (bs : List Block) : Array LungSpec.Stored.Msg :=
+  (LungSpec.Stored.render (fun h => st[h]!) bs).toArray
 
 /-- The one native tool: run Python in the jail. -/
 def tools : Json :=

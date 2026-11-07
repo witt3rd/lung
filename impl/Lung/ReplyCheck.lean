@@ -51,6 +51,21 @@ private def oldBlockText (st : Array String) : Block → (String × Bool × Stri
   | .elided true h => ("user", true, s!"[earlier input elided to save context; handle {h}: call the recall tool with handle {h} to read it]")
   | .elided false h => ("assistant", true, s!"[earlier reply elided to save context; handle {h}: call the recall tool with handle {h} to read it]")
 
+/-- The provider message for an assistant turn with calls, as `Lung.Native.asstMessage` built it before the library wrote the request (the oracle). -/
+def asstMessage (content : String) (calls : Array Lung.Native.Call) : Json :=
+  Json.mkObj [("role", "assistant"), ("content", if content.isEmpty then Json.null else Json.str content),
+    ("tool_calls", Json.arr (calls.map fun c => Json.mkObj [("id", c.id), ("type", "function"),
+      ("function", Json.mkObj [("name", c.name), ("arguments", c.args)])]))]
+
+def toolMessage (id content : String) : Json :=
+  Json.mkObj [("role", "tool"), ("tool_call_id", id), ("content", content)]
+
+/-- A message of the request as a `(role, text)` pair, as `Lung.Native.msgPair` made it (the oracle's shape: a role of `@json` carries a whole message object). -/
+def msgPair : LungSpec.Stored.Msg → String × String
+  | .text role s => (role, s)
+  | .asst content calls => ("@json", (asstMessage content calls).compress)
+  | .tool id content => ("@json", (toolMessage id content).compress)
+
 partial def oldRender (st : Array String) (bs : List Block) : Array (String × String) :=
   go bs #[]
 where
@@ -62,8 +77,8 @@ where
         match oldDecodeAssistant text with
         | some (content, calls) =>
           let (results, others) := collect calls rest
-          let msgs := #[("@json", (Lung.Native.asstMessage content calls).compress)] ++
-            (calls.map fun c => ("@json", (Lung.Native.toolMessage c.id (results.getD c.id "[no result]")).compress))
+          let msgs := #[("@json", (asstMessage content calls).compress)] ++
+            (calls.map fun c => ("@json", (toolMessage c.id (results.getD c.id "[no result]")).compress))
           go others (acc ++ msgs)
         | none => go rest (acc.push ("assistant", text))
       else
@@ -153,7 +168,7 @@ def selfTest : IO UInt32 := do
   for s in sequences full 3 ++ (sequences small 4).filter (·.length == 4) do
     n := n + 1
     let a := oldRender storeArr s
-    let b := Lung.Native.render storeArr s
+    let b := (Lung.Native.render storeArr s).map msgPair
     if a != b then
       bad := bad + 1
       if bad ≤ 3 then IO.eprintln s!"[reply check] render DIFFERS on {s.length} blocks:\n  old: {pairs a}\n  new: {pairs b}"

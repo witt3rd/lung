@@ -1,5 +1,6 @@
 import LungSpec
 import Lung.Env
+import Lung.ReplyCheck
 /-! # The model call's decisions, pinned against the handler code they replaced (`LungSpec.ModelPlan`, `LungSpec.Policy`; glue E1)
 
 The theorems say the request is recorded, a silent cache break is named only when it is one, an overflow is refused, a failure is one event, a route's setting is named, and so on.
@@ -119,7 +120,7 @@ def selfTest : IO UInt32 := do
   if jitterLo != 80 || jitterHi != 120 then fail "jitter"; bad := bad + 1
   -- the closing message, the messages and the initiative
   let hctxs : List (List Block) := ctxs ++ [(List.range 70).map fun i => Block.user 1 (.ref i 1)]
-  let rendered : List (Array (String × String)) := [#[], #[("user", "hi")], #[("user", "hi"), ("assistant", "yo")], #[("@json", "{}")], #[("user", "a"), ("@json", "{}")]]
+  let rendered : List (Array LungSpec.Stored.Msg) := [#[], #[.text "user" "hi"], #[.text "user" "hi", .text "assistant" "yo"], #[.asst "" #[]], #[.text "user" "a", .tool "i" "c"]]
   for ctx in hctxs do
     if handleIndex ctx != oldHandleIndex ctx then fail "handle index"; bad := bad + 1
     for window in [0, 800, 8000] do
@@ -129,9 +130,9 @@ def selfTest : IO UInt32 := do
             let req : LlmReq := { context := ctx, final, delayMs := 0, epoch := 0, handoff, summary }
             for r in rendered do
               n := n + 1
-              let (old, oldInit) := oldMsgs "sys" r req (oldSummary window) (oldHandoff window) (oldHandleIndex ctx)
+              let (old, oldInit) := oldMsgs "sys" (r.map Lung.ReplyCheck.msgPair) req (oldSummary window) (oldHandoff window) (oldHandleIndex ctx)
               let new := requestMsgs "sys" r (closing window req)
-              if old != new || oldInit != agentInitiated new then fail s!"messages {final} {handoff} {summary}"; bad := bad + 1
+              if old != new.map Lung.ReplyCheck.msgPair || oldInit != agentInitiated new then fail s!"messages {final} {handoff} {summary}"; bad := bad + 1
   for w in [0, 1, 7, 8, 800, 8000] do
     if summaryPrompt w != oldSummary w || handoffPrompt w != oldHandoff w then fail "prompts"; bad := bad + 1
   if callLine "m" 3 != "[core] LLM call -> m (3 blocks)" then fail "call line"; bad := bad + 1

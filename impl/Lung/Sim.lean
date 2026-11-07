@@ -162,9 +162,9 @@ def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : Str
     let a := 3 + i
     if let some req := rt.llm.getD a none then
       let st ← store.get
-      let msgs : Array (String × String) := req.context.toArray.filterMap fun
-        | .user _ (.ref h _) => some ("user", st[h]!)
-        | .assistant (.ref h _) => some ("assistant", st[h]!)
+      let msgs : Array LungSpec.Stored.Msg := req.context.toArray.filterMap fun
+        | .user _ (.ref h _) => some (.text "user" st[h]!)
+        | .assistant (.ref h _) => some (.text "assistant" st[h]!)
         | _ => none
       tasks := tasks.push (a, ← IO.asTask (prio := .dedicated) (chatReply cp base key (chatBody model lim.maxTokens msgs) lim.httpMs.toUInt32 false))
   IO.eprintln s!"[fleet] {tasks.size} calls in flight at once"

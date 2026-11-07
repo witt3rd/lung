@@ -38,6 +38,7 @@ structure Env where
   store   : IO.Ref (Array String)              -- every text, out of line; handle 0 is the system text
   calls   : IO.Ref (Array Lung.Native.Call)    -- the provider's calls, by the machine's call id
   tools   : Array Lung.Ports.ToolPort           -- tool name i+1 is `tools[i]`
+  toolDecls : List VbmLlm.OpenAI.Tool           -- their declarations as the request writes them, made once for the run (`LungSpec.WireRequest.toolList` of the schemas)
   sandbox : Option Lung.Py.Sandbox := none       -- the jail (verify commands run in it)
   pump    : IO (List String) := pure []          -- messages from outside (members that finished): moved into the inbox
   lim     : Lung.Limits
