@@ -92,6 +92,7 @@ import LungSpec.RoleGuard
 import LungSpec.RoleQueue
 import LungSpec.RoleSetup
 import LungSpec.Roles
+import LungSpec.RunEnd
 import LungSpec.RunLimits
 import LungSpec.Say
 import LungSpec.Schedule
