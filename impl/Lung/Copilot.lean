@@ -1,3 +1,4 @@
+import Lung.Clock
 import Lung.Http
 import LungSpec.CopilotLogin
 import LungSpec.Policy
@@ -32,8 +33,7 @@ def validProfile (p : String) : Bool := LungSpec.CopilotLogin.validProfile p
 
 /-- Unix time in ms. -/
 def nowMs : IO Nat := do
-  let out ← IO.Process.output { cmd := "date", args := #["+%s%3N"] }
-  pure (LungSpec.CopilotLogin.parseNow out.stdout)
+  pure (← Lung.Clock.nowMs)
 
 /-- Owner-only rights (0700 for a directory, 0600 for a file). -/
 def ownerOnly (dir : Bool) : IO.FileRight :=

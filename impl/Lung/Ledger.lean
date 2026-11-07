@@ -96,7 +96,7 @@ def selfTest : IO UInt32 := do
   let log := d / "gh.log"
   let json := "[{\"number\":5,\"state\":\"open\",\"title\":\"T5\",\"body\":\"## Intent\\n\\nDo five.\\n\\nDone when: five done\"},{\"number\":6,\"state\":\"closed\",\"title\":\"T6\",\"body\":\"x\"}]"
   IO.FS.writeFile shim ("#!/usr/bin/env bash\nif [ \"$1\" = api ]; then echo '" ++ json ++ "'; else echo \"$@\" >> " ++ log.toString ++ "; fi\n")
-  discard <| IO.Process.output { cmd := "chmod", args := #["+x", shim.toString] }
+  IO.setAccessRights shim { user := { read := true, write := true, execution := true } }   -- chmod +x: owner only, as the mode argument the shim needs
   let off := Backend.gh "o/r" 1 false shim.toString
   let on := Backend.gh "o/r" 1 true shim.toString
   let ga ← off.list
@@ -112,7 +112,7 @@ def selfTest : IO UInt32 := do
   let page (lo hi : Nat) : String := "[" ++ ",".intercalate ((List.range (hi - lo)).map fun i => item (lo + i)) ++ "]"
   let shim2 := d / "gh2"
   IO.FS.writeFile shim2 ("#!/usr/bin/env bash\necho '" ++ page 1 31 ++ "'\necho '" ++ page 31 36 ++ "'\n")
-  discard <| IO.Process.output { cmd := "chmod", args := #["+x", shim2.toString] }
+  IO.setAccessRights shim2 { user := { read := true, write := true, execution := true } }
   let big ← (Backend.gh "o/r" 1 false shim2.toString).list
   ok := (← chk "a charter of two pages (35 sub-issues) is listed whole, in order" (big.size == 35 && big.map (·.issue) == (Array.range 35).map (· + 1))) && ok
   if ok then IO.println "ledger conformance: file and gh backends keep the contract (open asks in order, notes, decisions, writes off by default): ok"; return 0

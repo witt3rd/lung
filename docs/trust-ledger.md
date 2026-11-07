@@ -58,13 +58,13 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **Covers:** `lib:ssl` `lib:crypto`
 
 ### T04. The CA bundle and the system clock
-- **What:** `/etc/ssl/certs/ca-certificates.crt` (or `SSL_CERT_FILE`) is the root of trust for every provider connection; certificate validity depends on the system clock; the call breaker, heartbeats, retry sleeps and Copilot token expiry read time (`date`, `time()`).
-- **Enters:** `substrate/http.c` (the CA path), `impl/Lung/Breaker.lean` and `impl/Lung/Copilot.lean` (`date +%s%3N`), `substrate/http.c` deadlines.
+- **What:** `/etc/ssl/certs/ca-certificates.crt` (or `SSL_CERT_FILE`) is the root of trust for every provider connection; certificate validity depends on the system clock; the call breaker, heartbeats, retry sleeps and Copilot token expiry read time (`Std.Time.Timestamp` through `impl/Lung/Clock.lean`, `time()` in the substrate).
+- **Enters:** `substrate/http.c` (the CA path), `impl/Lung/Clock.lean` (`Lung.Clock.nowMs`, read by `Breaker` and `Copilot`), `substrate/http.c` deadlines.
 - **Assumes:** docs/trust-boundary.md H2 (peer verified against the system bundle). A wrong clock or a planted CA breaks it silently. **trusted**.
 - **Test:** none (the mock model runs over plain HTTP; no test presents a bad certificate or a skewed clock).
 - **Owner:** the host (fleet-ops manages the CA bundle and time sync); captain.
 - **Plan:** accept, because the bundle and clock are operating-system policy on every fleet host; add a TLS negative test (expired and wrong-host certificates must fail) so H2 is at least tested.
-- **Covers:** `ca-bundle` `os:clock`
+- **Covers:** `ca-bundle` `os:clock` `module:Lung.Clock`
 
 ### T05. libc (glibc) and the kernel's syscall surface
 - **What:** the dynamic C library (`libc`, `libpthread`, `libdl`, `librt`, `libm`) every compiled piece links, including its allocator, `getaddrinfo` and stdio.
@@ -145,14 +145,14 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 
 ## Tools our code and our scripts call
 
-### T13. Host utilities run by handler code: `date`, `stat`, `chmod`
-- **What:** coreutils run as processes by handler code: `date +%s%3N` for the clock (`Breaker`, `Copilot`), `stat -c %a` for the credential file's mode check, `chmod +x` in the ledger's test shim.
-- **Enters:** `impl/Lung/Breaker.lean`, `impl/Lung/Copilot.lean`, `impl/Lung/Ledger.lean`.
-- **Assumes:** no written contract: the output format of each is parsed by handler code; a different `date` changes the call breaker's window.
-- **Test:** scripts/test_breaker.sh (the breaker's window) and `lung-check` (the Copilot credential suite).
+### T13. Host utilities run by handler code: `stat` (with the retired `date` and `chmod`)
+- **What:** the one coreutil run as a process by handler code: `stat -c %a` for the credential file's mode check (the Copilot suite). The clock is no longer a process (`Lung.Clock.nowMs` reads `Std.Time.Timestamp`: the `date +%s%3N` number, milliseconds since the epoch) and the ledger's test shims take their mode from `IO.setAccessRights`, so `date` and `chmod` left this entry: nothing under `impl/` spawns them any more (the checker requires no key for them), while the clock they read is still `os:clock` in T04, from `substrate/http.c`.
+- **Enters:** `impl/Lung/Copilot.lean` (its suite).
+- **Assumes:** no written contract: the output format (one `stat` octal mode) is parsed by handler code.
+- **Test:** `lung-check` (the Copilot credential suite).
 - **Owner:** the host (coreutils); captain.
-- **Plan:** replace. A clock and file-metadata read are `IO` primitives Lean already has (`IO.monoMsNow`, `System.FilePath.metadata`); spawning a process to read the time is deciding by parsing a tool's text. Remove the three spawns.
-- **Covers:** `tool:date` `tool:stat` `tool:chmod`
+- **Plan:** replace. A file-metadata read is an `IO` primitive Lean already has (`System.FilePath.metadata`; `IO.setAccessRights` replaced the two `chmod` spawns); spawning a process to read metadata is deciding by parsing a tool's text. Remove the last spawn.
+- **Covers:** `tool:stat`
 
 ### T14. git and gh (forge, worktrees, the ask ledger)
 - **What:** `git` (status of a worktree for the finish gate, `fetch`, worktrees, branches) and `gh` (read a PR's state, the GitHub ask ledger, open and merge PRs) as run by `Interp`, `Chief`, `Ledger` and the delivery and landing scripts. Their output decides when work is done or landed.

@@ -1,3 +1,4 @@
+import Lung.Clock
 import LungSpec.Breaker
 /-! The call breaker: a hard, machine-wide ceiling on model calls, kept outside any agent.
 
@@ -10,15 +11,11 @@ namespace Lung.Breaker
 def logPath : IO System.FilePath := do
   pure (((← IO.getEnv "LUNG_HOME").getD (((← IO.getEnv "HOME").getD ".") ++ "/.lung")) ++ "/calls.log")
 
-def nowMs : IO Nat := do
-  let out ← IO.Process.output { cmd := "date", args := #["+%s%3N"] }
-  pure (out.stdout.trimAscii.toString.toNat?.getD 0)
-
 /-- Check and record one call against the cap setting `capEnv` (the raw `LUNG_CALLS_PER_HOUR`) and the log at `path`: read the log, ask
 `LungSpec.Breaker.permit`, append the line it returns. Nothing here decides. -/
 def checkAt (capEnv : Option String) (path : System.FilePath) : IO (Except String Unit) := do
   IO.FS.createDirAll (path.parent.getD ".")
-  let now ← nowMs
+  let now ← Lung.Clock.nowMs
   let text ← if ← path.pathExists then IO.FS.readFile path else pure ""
   match LungSpec.Breaker.permit capEnv text now with
   | .ok line =>
