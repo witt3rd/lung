@@ -18,17 +18,19 @@ def selfTest : IO UInt32 := do
   let stream ← IO.FS.readFile "scripts/golden/openrouter-reasoning-stream.sse"
   let plain ← IO.FS.readFile "scripts/golden/openrouter-reasoning-plain.json"
   let said := "We need answer only number. 17*23=391."
-  let ofS := Lung.Native.reasoningOf stream
-  let ofP := Lung.Native.reasoningOf plain
+  let ofS := (Lung.Native.decodeReply stream).toOption.bind (·.reasoning)
+  let ofP := (Lung.Native.decodeReply plain).toOption.bind (·.reasoning)
   let mut ok := true
   ok := (← chk "a real stream: the pieces of delta.reasoning, in order" (ofS.map (·.startsWith "We need answer only number") == some true && (ofS.map (·.contains '*')) == some true)) && ok
   ok := (← chk "a real plain answer: message.reasoning" (ofP.map (·.startsWith "We need answer only number. 17*23=391.") == some true)) && ok
-  ok := (← chk "the reply is read as before (the library ignores the field): text and the reasoning count" (
+  ok := (← chk "the reply is read as before: text and the reasoning count" (
     (match Lung.Native.decodeReply stream with | .ok r => r.content == "391" && (r.usage.bind (·.reasoningTokens)) == some 19 | .error _ => false) &&
     (match Lung.Native.decodeReply plain with | .ok r => r.content == "391" && (r.usage.bind (·.reasoningTokens)) == some 17 | .error _ => false))) && ok
   ok := (← chk "an answer with no reasoning has none" (
-    (Lung.Native.reasoningOf "{\"choices\":[{\"message\":{\"content\":\"x\"}}]}").isNone &&
-    (Lung.Native.reasoningOf "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: [DONE]\n\n").isNone)) && ok
+    ((Lung.Native.decodeReply "{\"choices\":[{\"message\":{\"content\":\"x\"}}]}").toOption.bind (·.reasoning)).isNone &&
+    ((Lung.Native.decodeReply "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").toOption.bind (·.reasoning)).isNone &&
+    (match Lung.Native.decodeReply "{\"provider\":\"Novita\",\"choices\":[{\"message\":{\"content\":\"x\",\"reasoning_content\":\"r\"}}]}" with
+      | .ok r => r.provider == some "Novita" && r.reasoning == some "r" | .error _ => false))) && ok
   -- a body on disk
   let dir : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-reasoning-{← IO.monoNanosNow}"
   let body := "thinking about 17*23"

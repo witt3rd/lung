@@ -52,12 +52,6 @@ def chatReply (cp : Option String) (base key body : String) (timeoutMs : UInt32)
     (cancel : UInt32 := Lung.Cancel.none) : IO (Except String LungSpec.WireReply.Reply) := do
   pure (Lung.Native.decodeReply (← chatRaw cp base key body timeoutMs agentInit cancel))
 
-/-- The same call, the backend that served it (`LungSpec.WireReply.providerOf`, read from the head of the answer) and, when `reasoning` is asked for, the reasoning text of the same answer
-(`Lung.Native.reasoningOf`; the reply is read exactly as before). -/
-def chatReplyRoute (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool) (reasoning : Bool := false)
-    (cancel : UInt32 := Lung.Cancel.none) : IO (Except String LungSpec.WireReply.Reply × Option String × Option String) := do
-  let raw ← chatRaw cp base key body timeoutMs agentInit cancel
-  pure (Lung.Native.decodeReply raw, LungSpec.WireReply.routeOf raw, if reasoning then Lung.Native.reasoningOf raw else none)
 
 /-! The three standing instructions are spec data now (`LungSpec.Preamble`): the text a role reads, and the names it quotes, are decided there and
 this module only sends them. The bytes are pinned by `Lung.PreambleCheck` (the oracle is the text that lived here). -/
