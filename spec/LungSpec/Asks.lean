@@ -16,6 +16,9 @@ and performs the effects it is given; it decides nothing.
   makes no call, it says what it would have done on stderr. A decision request is a comment and then the label, in this order (`decision_on`); the file backend never calls `gh`
   (`file_never_gh`) and `gh` never writes a file (`gh_never_files`).
 * **What an ask writes, it reads back** (`ask_roundtrip`).
+* **A write `gh` refuses is a report, not a failure** (`ghFailureLine_states`): the ledger is a reference, so a status note or a decision request that `gh`
+  refuses (a missing label, no network) is said on stderr with `gh`'s own words (`ghFailureLine` around `ghFailure`) and the agent carries on.
+  A **read** that `gh` refuses is still the call's failure: the chief must not work a charter it could not read.
 
 What is **not** proved: that the handler reads every file the spec names and performs the effects in the order of the fields (one `if let` per field); the wording of `gh`'s own
 failure is the spec's (`ghFailure`) but that `gh` fails exactly when its exit code says so is the process boundary's. `impl/Lung/AsksCheck.lean` pins every function against the handler
@@ -412,6 +415,12 @@ theorem gh_never_files (r : String) (c : Nat) (w : Bool) (i k : Nat) (s : String
 /-- A `gh` call that exits non-zero fails the write with `gh`'s own words (the first word of the call, then its stderr trimmed). -/
 def ghFailure (exitCode : UInt32) (args : List String) (stderr : String) : Option String :=
   if exitCode != 0 then some s!"gh {args.headD ""} failed: {stderr.trimAscii}" else none
+
+/-- **A write `gh` refused is reported, not fatal**: the line on stderr that carries `gh`'s own words (the chief says it and carries on; the ledger is a reference, not the queue). -/
+def ghFailureLine (msg : String) : String := s!"[ledger] {msg}; carrying on"
+
+/-- **A refused write is said**: the line is exactly `gh`'s own words (its command and stderr), bracketed and followed by the words that it is not fatal. -/
+theorem ghFailureLine_states (msg : String) : ghFailureLine msg = "[ledger] " ++ msg ++ "; carrying on" := rfl
 
 theorem ghFailure_zero (a : List String) (e : String) : ghFailure 0 a e = none := by simp [ghFailure]
 

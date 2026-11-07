@@ -39,14 +39,21 @@ private def runGh (cmd : String) (args : List String) : IO String := do
   if let some m := LungSpec.Asks.ghFailure out.exitCode args out.stderr then throw (IO.userError m)
   pure out.stdout
 
-/-- Perform what the spec says a write is, in its order: the directory, the file, each `gh` call, the line on stderr. -/
+/-- A `gh` call that WRITES: a refusal is the spec's report on stderr (`ghFailureLine`, `gh`'s own words) and the chief carries on; a status note that could not be
+posted costs a link, not the run (the queue is the chief's own record). A call that cannot be run at all (no `gh` on the path) is still a failure. -/
+private def writeGh (cmd : String) (args : List String) : IO Unit := do
+  let out ← IO.Process.output { cmd, args := args.toArray }
+  if let some m := LungSpec.Asks.ghFailure out.exitCode args out.stderr then IO.eprintln (LungSpec.Asks.ghFailureLine m)
+
+/-- Perform what the spec says a write is, in its order: the directory, the file, each `gh` call (a refusal is the spec's line on stderr and the rest still
+happens), the line on stderr. -/
 private def Backend.perform (b : Backend) (e : LungSpec.Asks.Effects) : IO Unit := do
   if let some d := e.mkdir then IO.FS.createDirAll d
   if let some (p, t) := e.append then
     let h ← IO.FS.Handle.mk p .append
     h.putStr t; h.flush
   if let some (p, t) := e.write then IO.FS.writeFile p t
-  for args in e.gh do discard <| runGh b.cmd args
+  for args in e.gh do writeGh b.cmd args
   if let some m := e.warn then IO.eprintln m
 
 /-- The open asks: what the spec says to read (`Target.reads`: the directory's files, or `gh`'s answer), and the asks it makes of it (`Target.asks`). -/
@@ -107,6 +114,13 @@ def selfTest : IO UInt32 := do
   ok := (← chk "with writes on a note is a comment" ((← IO.FS.readFile log).contains "issue comment 5")) && ok
   on.decision 5 2 "q2"
   ok := (← chk "a decision is a comment and the awaiting-user label" ((← IO.FS.readFile log).contains "--add-label awaiting-user")) && ok
+  -- a WRITE that gh refuses (a label the repository does not have) is the spec's report on stderr, never an exception that ends the chief
+  let shim3 := d / "gh3"
+  IO.FS.writeFile shim3 "#!/usr/bin/env bash\necho 'could not add label: awaiting-user not found' >&2\nexit 1\n"
+  IO.setAccessRights shim3 { user := { read := true, write := true, execution := true } }
+  let refused := Backend.gh "o/r" 1 true shim3.toString
+  let (said, _) ← IO.FS.withIsolatedStreams (do refused.decision 5 1 "q"; pure "")
+  ok := (← chk s!"a write gh refuses is reported on stderr in gh's own words, not thrown ({said.trimAscii})" (said.contains "could not add label: awaiting-user not found" && said.contains "[ledger]")) && ok
   -- a charter of more than one page: `gh api --paginate` prints one array per page (35 sub-issues: pages of 30 and 5), and every one is listed, in order
   let item (n : Nat) : String := "{\"number\":" ++ toString n ++ ",\"state\":\"open\",\"title\":\"T\",\"body\":\"## Intent\\n\\nDo it.\\n\\nDone when: done\"}"
   let page (lo hi : Nat) : String := "[" ++ ",".intercalate ((List.range (hi - lo)).map fun i => item (lo + i)) ++ "]"
