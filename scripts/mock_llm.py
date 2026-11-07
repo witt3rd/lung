@@ -11,6 +11,7 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - otherwise the next scripted reply is returned (the last one repeats).
   - "delay_ms": N: wait N ms before answering (a route that never answers: a delay longer than the test); "pace_ms": N: wait N ms between the streamed pieces of the answer.
   - "provider": "NAME": the answer names this backend (`"provider":"NAME"`, as OpenRouter does in every chunk); absent, it names none.
+  - "refuse": {"status": N, "message": "TEXT"}: the provider refuses EVERY request with that HTTP status and that error message (402 quota, 401 auth): no reply is served.
   - "by_model": {"<model id>": {"replies": [...], ...}, ...}: a request whose "model" names an entry is answered from that entry (its own
     reply order and settings; keys it omits fall back to the top level); any other model gets the top-level replies. One server can thus
     play several roles, each lung-agent process picking its script through its LUNG_MODEL_<KIND>.
@@ -46,6 +47,11 @@ class H(BaseHTTPRequestHandler):
             except ValueError: model = None
             tag = f" model={model}"
             if model in top["by_model"]: script, state = {**top, **top["by_model"][model]}, states.setdefault(model, {"i": 0})
+        ref = script.get("refuse")          # the provider refuses every request with this status (a quota or an auth failure): no reply is served
+        if ref:
+            open(LOG, "a").write(f"{len(raw)} refuse{tag}\n")
+            err = json.dumps({"error": {"message": ref.get("message", "refused")}}).encode()
+            self.send_response(ref["status"]); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(err); return
         over = script.get("overflow_over_chars")
         if over and len(raw) > over:
             open(LOG, "a").write(f"{len(raw)} overflow{tag}\n")
