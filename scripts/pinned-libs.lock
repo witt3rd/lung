@@ -2,7 +2,8 @@
 # scripts/baseline-approvals.txt on the merge base (scripts/baseline-monotone.py: approval before use), and the closure gate counts a library as specified only while the library on disk
 # matches its line here (the lake manifest's rev, the checkout's HEAD, the spec_hash of its spec files). Never edit a line by hand: pin from a real checkout (scripts/pinned-lib.py hash).
 # NAME REV SPEC_HASH ROOT SPEC_PATHS
-vbm-json 320e4f8fd16330e97282baa75efea256547c357d 7517b9ae7f9792c64e71716085730c75aeb16c7fc6a47018b6bb52d37e9067e6 LeanJson LeanJson/,LeanJson.lean,LeanJsonProofs/Ledger.lean,lakefile.lean,lake-manifest.json,lean-toolchain
-vbm-llm b2ebfd01702eba3f066c87524f40eeac492b57f5 8eaa999d4e9f324e12fa007c0f844c051b37fe9302e363a28ad98effcdca5418 VbmLlm VbmLlm/,VbmLlm.lean,VbmLlmProofs/Ledger.lean,lakefile.lean,lake-manifest.json,lean-toolchain
+vbm-json c0d7830e775a5af5a41886981973faf7b19032e2 4b2e0477d4f1837bae0b5ca6ba6573543d67e15a24582ba7ed5d26d394bf87e7 LeanJson LeanJson/,LeanJson.lean,LeanJsonSimd/,LeanJsonSimd.lean,LeanJsonProofs/Ledger.lean,lakefile.lean,lake-manifest.json,lean-toolchain
+vbm-llm 0614900ac01346b1005c682613cf188b231fc59a 17627e987070b92a86db369011d4a13c07a2aaca9cf370ba4828be5bbaa3510b VbmLlm VbmLlm/,VbmLlm.lean,VbmLlmProofs/Ledger.lean,lakefile.lean,lake-manifest.json,lean-toolchain
 vbm-journal 059ce826ca88a49e59bd3ac2c2e1c00152c70bed 96c1446655283baee42ea6bcde50919b2f689ec2c5b5402facb6d4851b3d8c76 VbmJournal VbmJournal/,VbmJournal.lean,native/vbm_journal.c,lakefile.lean,lake-manifest.json,lean-toolchain
 vbm-context 47aa8f445a5ad9a110b828d2508f4c731e7b26a4 fd81e2433822150633db147b23447f66b634aa51daca12e5bcfdef82794d43c0 VbmContext VbmContext/,VbmContext.lean,VbmContextProofs/,lakefile.lean,lake-manifest.json,lean-toolchain
+vbm-simd 23bb8c6d2db29f373d377177cc8d551c70d13ede c9474fac277e8d982be59d9a0b16f13a0107a2df6adf55fc95641577da1543f6 VbmSimd VbmSimd/,VbmSimd.lean,include/,docs/SPEC.md,docs/trust-ledger.md,lakefile.lean,lake-manifest.json,lean-toolchain

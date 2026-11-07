@@ -44,6 +44,8 @@ scripts/lint-workflows.py
 # (rev, checkout HEAD, spec_hash of its spec files); the lock, its tool and its test are in the protected set. The closure gate counts a library as specified only on this same verdict.
 scripts/pinned-lib.py fetch   # a cold checkout (the CI runner, a scratch tree) has no packages yet: clone a missing pinned library at the LOCK's rev; verify below judges it, so nothing is trusted
 scripts/pinned-lib.py verify
+# vbm-json (from c0d7830) compiles LeanJsonSimd with `-include <its own dir>/.lake/packages/vbm-simd/include/vbm_simd.h`, but as a dependency lake puts vbm-simd beside it: link that path to the checkout (an upstream defect of vbm-json's lakefile, trust ledger T35).
+mkdir -p .lake/packages/vbm-json/.lake/packages; ln -sfn ../../../vbm-simd .lake/packages/vbm-json/.lake/packages/vbm-simd
 
 
 

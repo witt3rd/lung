@@ -5,10 +5,10 @@ package lung where
   leanOptions := #[⟨`warningAsError, true⟩, ⟨`autoImplicit, false⟩]
 
 /-- The pinned library (decision 0015): the verified JSON parser. The rev is the one `scripts/pinned-libs.lock` names; the closure gate counts its code as specified only while the checkout matches the lock. -/
-require «vbm-json» from git "https://github.com/witt3rd/vbm-json.git" @ "320e4f8fd16330e97282baa75efea256547c357d"
+require «vbm-json» from git "https://github.com/witt3rd/vbm-json.git" @ "c0d7830e775a5af5a41886981973faf7b19032e2"
 
 /-- The second pinned library (decision 0015, lane R3): the wire contract of the LLM provider conventions (reply decode, stream fold, usage, finish class, error classes). Its one dependency is `vbm-json`, the same pin as above: no diamond. -/
-require «vbm-llm» from git "https://github.com/witt3rd/vbm-llm.git" @ "b2ebfd01702eba3f066c87524f40eeac492b57f5"
+require «vbm-llm» from git "https://github.com/witt3rd/vbm-llm.git" @ "0614900ac01346b1005c682613cf188b231fc59a"
 
 /-- The third pinned library (decision 0015, slice 3 of the journal migration): the verified journal, a model and an implementation over six OS operations plus SHA-256, proved equal step for step (`impl_step_eq`). Its C shim table is `native/vbm_journal.c`. Imported by `Lung.JnlLib` (the adapter, unwired). -/
 require «vbm-journal» from git "https://github.com/witt3rd/vbm-journal.git" @ "059ce826ca88a49e59bd3ac2c2e1c00152c70bed"

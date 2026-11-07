@@ -313,6 +313,15 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Plan:** verify, as T26; replace lung's `LungSpec.Excerpt` and `elideUntil` by it (the following slices).
 - **Covers:** `pin:vbm-context`
 
+### T35. vbm-simd: the bit-parallel kernels `vbm-json` is built on, a pinned library and one trusted C header (decision 0015)
+- **What:** `witt3rd/vbm-simd` (`VbmSimd`, `Init` only), a dependency of `vbm-json` (from c0d7830) that lake pulls into lung's manifest as an inherited package at the rev `vbm-json` names. The parser and the printer of `vbm-json` run its compiled modules, and the generated C of `LeanJsonSimd` is compiled with its one trusted header `include/vbm_simd.h` (`-include`): about 100 lines of `static inline` C, the bodies of the `@[extern]` primitives whose Lean bodies are their specification (8-byte load, 4 and 8-byte stores, trailing-zero count, the CPU test, the AVX2 class masks, the short append). A wrong C body is a bug no Lean proof sees; the library's own ledger (T11, T12, T14 of vbm-json) carries the argument and its tests.
+- **Enters:** `scripts/pinned-libs.lock`, `lake-manifest.json` (inherited), `.lake/packages/vbm-simd/include/vbm_simd.h`, and a build-time symlink: `vbm-json`'s lakefile names the header as `<its own dir>/.lake/packages/vbm-simd/include/vbm_simd.h`, but as a dependency lake puts vbm-simd beside it, so `scripts/tier1.sh` links that path to the real checkout (an upstream defect of vbm-json's lakefile, worked around the same way in vbm-llm).
+- **Assumes:** decision 0015. **Trusted, not re-proved here:** the library's proofs and the header, the Lean compiler's C for it (T07) and the checkout of the locked rev; the lock's SPEC_PATHS for `vbm-json` also cover `LeanJsonSimd/` (the code that runs).
+- **Test:** scripts/test_pinned_lib.sh; the model-call suites of lung and `Lung.WireReplyCheck` run the parser on every recorded reply.
+- **Owner:** captain; upstream vbm-simd is ours (`witt3rd/vbm-simd`).
+- **Plan:** verify, as T26.
+- **Covers:** `pin:vbm-simd`
+
 ## The wake path today (what starts an agent, outside the proofs; decision 0016 replaces it slice by slice)
 
 Four things decide when the chief runs and none is in the closure: a bash script with embedded Python, a systemd unit that fires it, a second host that watches it, and a directory the
