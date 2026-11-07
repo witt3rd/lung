@@ -53,6 +53,7 @@ import LungSpec.InstructionsPlan
 import LungSpec.InterpPlan
 import LungSpec.Jail
 import LungSpec.Journal
+import LungSpec.JournalDrive
 import LungSpec.JournalOpen
 import LungSpec.JournalSig
 import LungSpec.Lander

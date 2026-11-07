@@ -36,7 +36,7 @@ def selfTest : IO UInt32 := do
     unless c do IO.eprintln s!"[store conformance] FAILED: {what}"
     pure c
   let texts ← IO.mkRef #["sys"]
-  let lines ← IO.mkRef (#[] : Array String)
+  let lines ← IO.mkRef ByteArray.empty
   let raw : Lung.Jnl.LogBackend := { Lung.Jnl.memLog lines with }
   let (j, _) ← Lung.Jnl.Journal.open raw
   let p1 ← put texts (some j) "hello world"
@@ -46,7 +46,7 @@ def selfTest : IO UInt32 := do
   let key := "sk-abcdefghijklmnopqrstuvwxyz0123456789"
   let _ ← put texts (some j) s!"my key is {key} ok"
   ok := (← chk "a credential-looking word never enters the store (redacted at the one door)" (!((← texts.get)[3]!.contains "sk-abc") && (← texts.get)[3]!.contains "[REDACTED]")) && ok
-  ok := (← chk "every text is in the journal before anything can refer to it" ((← lines.get).size == 3)) && ok
+  ok := (← chk "every text is in the journal before anything can refer to it" ((← Lung.Jnl.memLines lines).size == 3)) && ok
   let big := String.ofList (List.replicate 5000 'x')
   let ex (tool : String) (budget : Nat) (t : String) : IO String := excerpt tool budget texts (some j) t
   let nBefore := (← texts.get).size
@@ -115,8 +115,8 @@ def writeBody (dir : System.FilePath) (hash body : String) : IO Unit := do
   let text := body ++ "\n"
   if ← path.pathExists then
     if (← IO.FS.readFile path) == text then return
-    Lung.journalTruncate path.toString 0
-  Lung.journalAppend path.toString text
+    Lung.truncateDurable path.toString 0
+  Lung.appendDurable path.toString text.toUTF8
 
 /-- After a reply: plan (the spec decides what is written and what is said), write the file, then the record naming it. The record follows the file, so a record never names a text that is not there. -/
 def record (c : Cfg) (j : Lung.Jnl.Journal) (text : Option String) (tokens : Option Nat) : IO Unit := do

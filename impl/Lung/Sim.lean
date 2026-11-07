@@ -1,5 +1,4 @@
 import Lung.Runtime
-import Lung.JournalIO
 import Lung.Durable
 import Lung.Admission
 import LungSpec.Policy

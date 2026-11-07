@@ -425,7 +425,7 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
       match classify env n with
       | "spec" => "spec"
       | "toolchain" => "toolchain"
-      | "other" => pinClass pins pinBad (rootOf env n).toString
+      | "other" => if isExtern env n then "boundary" else pinClass pins pinBad (rootOf env n).toString   -- a pinned library's `@[extern]` is its C shim (its own ledger): a boundary item of ours too, not spec
       | "impl" =>
         if isExtern env n then "boundary" else
         let m := (env.header.moduleNames[(env.getModuleIdxFor? n).get!.toNat]!).toString

@@ -69,10 +69,10 @@ A process that dies never calls it, which is what makes `ended` mean something. 
 def startBeat (jr : Jnl.Journal) (journal : String) : IO (IO Unit) := do
   let period ← envMs "LUNG_BEAT_MS" 10000
   let seq ← IO.mkRef 0
-  let prog ← IO.mkRef ((← jr.count.get), (← wallMs))
+  let prog ← IO.mkRef ((← jr.count), (← wallMs))
   let emit (ended : Bool) : IO Unit := do
     let (c, t) ← prog.get
-    let x := mkBeat (← seq.modifyGet fun q => (q, q + 1)) (← wallMs) (← jr.count.get) c t ended (← jr.head)
+    let x := mkBeat (← seq.modifyGet fun q => (q, q + 1)) (← wallMs) (← jr.count) c t ended (← jr.head)
     prog.set (x.count, x.progressAt)
     IO.FS.writeFile (journal ++ ".beat.tmp") (x.render ++ "\n")
     IO.FS.rename (journal ++ ".beat.tmp") (journal ++ ".beat")

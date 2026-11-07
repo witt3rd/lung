@@ -25,8 +25,7 @@ lean_lib LungSpec where
   -- every module under spec/ is built, imported by the umbrella or not: a spec island cannot hide from the build
   globs := #[.andSubmodules `LungSpec]
 
-/-- Trusted C23 substrate (docs/trust-boundary.md): HTTP/1.1 over TLS and durable journal
-appends, OpenSSL linked statically from the Lean toolchain. -/
+/-- Trusted C23 substrate (docs/trust-boundary.md): HTTP/1.1 over TLS, OpenSSL linked statically from the Lean toolchain (the journal's durable I/O and SHA-256 are the pinned library's shim table, `vbm-journal`). -/
 def substrateObj (name : String) : FetchM (Job FilePath) := do
   let pkg ← getRootPackage
   let src ← inputTextFile (pkg.dir / "substrate" / s!"{name}.c")
@@ -34,12 +33,10 @@ def substrateObj (name : String) : FetchM (Job FilePath) := do
     #["-std=c2x", "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror"] "cc"
 
 target httpO pkg : FilePath := substrateObj "http"
-target journalO pkg : FilePath := substrateObj "journal"
 
 extern_lib liblungsubstrate pkg := do
   let a ← httpO.fetch
-  let b ← journalO.fetch
-  buildStaticLib (pkg.staticLibDir / nameToStaticLib "lungsubstrate") #[a, b]
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "lungsubstrate") #[a]
 
 lean_exe skeleton where
   root := `Lung.Skeleton

@@ -30,14 +30,14 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 
 ## The C substrate and what it links
 
-### T01. journal.c: durable append, truncate, SHA-256, HMAC
-- **What:** 126 lines of C23: one `write` plus `fsync` per journal line, truncate, SHA-256 and HMAC-SHA256 over OpenSSL's EVP. Unverified, unproved, trusted.
-- **Enters:** `substrate/journal.c`; `@[extern]` in `impl/Lung/Durable.lean` (`lung_journal_append`, `lung_journal_truncate`, `lung_sha256_hex`, `lung_hmac_sha256_hex`); used by `Lung.Jnl`, `Lung.JournalIO`, `Lung.Sign`.
-- **Assumes:** docs/trust-boundary.md A1-A11, stated in Lean as `spec/LungSpec/Substrate.lean` (`Appended`, proved over the file's bytes). The C meeting that contract is *not* proved; `fsync` honesty is the kernel's (T12).
-- **Test:** scripts/test_substrate.sh (fault injection on the real C; nine mutants must each be caught) and `lung-check` (impl/Lung/SubstrateCheck.lean, through the real externs).
+### T01. The journal's durable I/O and digest: `Lung.Durable` over the pinned library's shim table (was `substrate/journal.c`, deleted in the journal migration)
+- **What:** `Lung.sha256Hex`, `Lung.appendDurable` (write, fsync, fsync of the directory) and `Lung.truncateDurable`, three Lean definitions over the library's `@[extern]` shims (`VbmJournal.realWrite`, `realFsync`, `realFsyncDir`, `realTruncate`, `sha256`; the C is the library's `native/vbm_journal.c`, T33). The journal itself is `Lung.Jnl` over the library's driver; lung has no C of its own for it. The 126 lines of `substrate/journal.c` are gone.
+- **Enters:** `impl/Lung/Durable.lean`; used by `Lung.Store` (the reasoning log's files) and `Lung.sha256Hex`'s callers. The journal's records and signature go through `VbmJournal.driveSigned` (T33), not through here.
+- **Assumes:** docs/trust-boundary.md A1-A11, stated in Lean as `spec/LungSpec/Substrate.lean` (`Appended`, proved over the file's bytes); the C meeting that contract is the library's (its ledger S1-S7, tested against its Lean models) and is *not* proved; `fsync` honesty is the kernel's (T12).
+- **Test:** `lung-check` (impl/Lung/SubstrateCheck.lean: verbatim bytes, errors reported, truncate does not create, SHA-256 known answer, over the real shims); the library's own differential and crash tests; scripts/test_journal_sig.sh.
 - **Owner:** captain (CODEOWNERS: `substrate/`, `docs/trust-boundary.md`).
-- **Plan:** verify. The smallest C we have and the first target for RefinedC/VST (the write loop covers exactly n bytes, every error path closes the descriptor); until then it is tested against the stated contract with mutation checks and kept under the symbol denylist (scripts/symbols.deny).
-- **Covers:** `file:substrate/journal.c` `extern:lung_journal_append` `extern:lung_journal_truncate` `extern:lung_sha256_hex` `extern:lung_hmac_sha256_hex` `module:Lung.Durable` `os:fsync`
+- **Plan:** accept, because the library's SHA-256 and shims are its to verify (T33) and lung keeps no C of its own for them.
+- **Covers:** `module:Lung.Durable`
 
 ### T02. http.c: HTTP/1.1 over TLS, the cancel eventfd, blocking DNS
 - **What:** 396 lines of C23 that parse and frame HTTP (status, headers, chunked bodies, `Retry-After`), drive the OpenSSL handshake, poll a cancel eventfd and resolve names with `getaddrinfo`. It parses untrusted network data in C.
@@ -50,9 +50,9 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 
 ### T03. OpenSSL (libssl, libcrypto), linked statically from the Lean toolchain
 - **What:** the TLS stack and the digests. Linked statically (`ldd` on `lung-agent` shows no libssl or libcrypto), so its version is whatever the pinned Lean release bundles.
-- **Enters:** `lakefile.lean` (`-lssl -lcrypto` for `lung-agent`, `lung-sim`, `lung-check`); `substrate/http.c`, `substrate/journal.c`.
+- **Enters:** `lakefile.lean` (`-lssl -lcrypto` for `lung-agent`, `lung-sim`, `lung-check`); `substrate/http.c`.
 - **Assumes:** docs/trust-boundary.md H2 (certificate chain and host name verified, TLS 1.2 or later) and A9 (SHA-256 and HMAC are what the standard says). **trusted**, nothing checks it at run time.
-- **Test:** known-answer vectors for SHA-256 and HMAC in scripts/test_substrate.sh; none for TLS verification (H2 is exercised only against the plain-HTTP mock).
+- **Test:** none for TLS verification (H2 is exercised only against the plain-HTTP mock).
 - **Owner:** upstream OpenSSL, via the Lean release; captain pins it (`lean-toolchain`).
 - **Plan:** accept, because no verified TLS stack is available to a Lean/C build today and a hand-written one would be worse; the exposure is bounded by T02's contract (one request, bounded response, no redirects or proxies) and credentials are sent only over verified TLS. Revisit when a verified implementation exists (HACL*-based).
 - **Covers:** `lib:ssl` `lib:crypto`
@@ -81,19 +81,19 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What:** `lean.h`, the reference-counting and allocation runtime, `Init`, `Std` and `Lean` (JSON parsing is `Lean.Json`). The closure reaches 1,842 toolchain definitions; they are not measured as ours.
 - **Enters:** every compiled Lean module; `substrate/*.c` includes `<lean/lean.h>` and relies on its string and `IO` result layout.
 - **Assumes:** docs/trusted-compiler.md (sound runtime, extraction preserves semantics). A runtime bug is outside every proof.
-- **Test:** scripts/cgate.py (the emitted C reachable from the machine: allocation, indirect calls, refcounts, **no panic path**) and `lung-check` on the real header; the fault-injection shim `scripts/substrate_test/lean/lean.h` is kept in step by the two harnesses (A11).
+- **Test:** scripts/cgate.py (the emitted C reachable from the machine: allocation, indirect calls, refcounts, **no panic path**) and `lung-check` on the real header.
 - **Owner:** Lean FRO (upstream); captain pins the release (`lean-toolchain`, `mise.toml`).
 - **Plan:** accept, because rebuilding Lean's runtime is out of reach and it is pinned; shrink the exposure by reporting the toolchain-definition count in the closure gate and by the bare-metal item (T05) that replaces the allocator.
 - **Covers:** `lean-runtime` `toolchain:Init` `toolchain:Std` `toolchain:Lean`
 
 ### T07. The Lean compiler, the C compiler and the build pins
 - **What:** Lean's translation (term to LCNF to IR to C) of everything we proved, the C compiler (`cc`, `-std=c2x -O2`) for the substrate and the emitted C, `lake`, and the release tarball `mise` installs. Nothing proves the emitted C agrees with the specification.
-- **Enters:** `lean-toolchain`, `mise.toml`, `lakefile.lean` (`buildO ... "cc"`), `scripts/test_substrate.sh` (gcc for the test harness).
+- **Enters:** `lean-toolchain`, `mise.toml`, `lakefile.lean` (`buildO ... "cc"`).
 - **Assumes:** docs/trusted-compiler.md (what is trusted, what the gates check, the four options to stop trusting it). `Lean.trustCompiler` is not used by our proofs (grep) but is permitted in nanoda's config (T08).
 - **Test:** scripts/cgate.py and scripts/fbip.py (properties of the emitted C, not equivalence to the spec); the closure gate counts what executes.
 - **Owner:** Lean FRO and the C toolchain upstream; captain.
 - **Plan:** verify. Translation validation of the step functions (docs/trusted-compiler.md option 1, or differential testing, option 2, as the first step); drop `Lean.trustCompiler` from nanoda's list.
-- **Covers:** `file:lean-toolchain` `file:mise.toml` `file:lakefile.lean` `tool:cc` `tool:gcc` `tool:lake` `tool:mise`
+- **Covers:** `file:lean-toolchain` `file:mise.toml` `file:lakefile.lean` `tool:cc` `tool:lake` `tool:mise`
 
 ### T08. leanchecker and nanoda (the proof re-checkers, Tier 2)
 - **What:** the independent kernel replay (`leanchecker --fresh`) and the external checker (nanoda) over the exported proofs. They check proofs; nothing here runs inside `lung-agent`, but "proved" depends on them.
@@ -136,9 +136,9 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 
 ### T12. The operating system's file semantics (`flock`, `rename`, `fsync`)
 - **What:** the one-writer fence is an exclusive `flock` on `<journal>.lock`; the inbox, the signature, the heartbeat and the Copilot credential appear whole by `rename`; durability is the kernel's `fsync` (A1, A10).
-- **Enters:** `impl/Lung/Jnl.lean` (`tryLock`), `impl/Lung/Inbox.lean`, `impl/Lung/InboxPort.lean`, `impl/Lung/Sign.lean`, `impl/Lung/Instances.lean`, `impl/Lung/Copilot.lean` (`IO.FS.rename`), `substrate/journal.c` (`fsync`).
+- **Enters:** `impl/Lung/Jnl.lean` (`tryLock`), `impl/Lung/Inbox.lean`, `impl/Lung/InboxPort.lean`, `impl/Lung/Sign.lean`, `impl/Lung/Instances.lean`, `impl/Lung/Copilot.lean` (`IO.FS.rename`), the library's `vbm_fsync` and `vbm_replace` (T33).
 - **Assumes:** docs/trust-boundary.md A8 and A10: a local file system, rename atomic, `flock` released when the holder dies, `fsync` success means durable; an NFS or rclone mount voids them. Liveness by lock: docs/decisions/0010-liveness-by-heartbeat.md.
-- **Test:** scripts/test_substrate.sh (four concurrent writers, torn tails) and scripts/test_heartbeat.sh (a killed, wedged or crashed writer is dead). Nothing refuses a journal path on a network file system.
+- **Test:** `lung-check` (the journal suite: one live writer, torn tails), the library's crash test (T33) and scripts/test_heartbeat.sh (a killed, wedged or crashed writer is dead). Nothing refuses a journal path on a network file system.
 - **Owner:** the host OS and file system; captain.
 - **Plan:** accept, because the kernel is the only authority on file semantics and the fleet's journals live on local disk; add a startup refusal for network mounts (so the assumption is checked, not documented).
 - **Covers:** `os:flock` `os:rename`
@@ -236,13 +236,13 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Covers:** `module:Lung.Interp` `module:Lung.CoreMain` `module:Lung.Roles` `module:Lung.Env` `module:Lung.Instructions` `module:Lung.Ports`
 
 ### T22. Persistence and intake handlers: journal, signature, inbox, store, instances, ledger, verifier
-- **What:** `Lung.Jnl` and `Lung.JournalIO` (the chained, signed, fenced journal), `Lung.Sign`, `Lung.Inbox` and `Lung.InboxPort`, `Lung.Store` (out-of-line content and the one redaction door), `Lung.Instances` (index, heartbeat), `Lung.Ledger` (the ask ledger) and `Lung.Verifier` (the finish gate's checks).
-- **Enters:** `impl/Lung/Jnl.lean`, `impl/Lung/JournalIO.lean`, `impl/Lung/Sign.lean`, `impl/Lung/Inbox.lean`, `impl/Lung/InboxPort.lean`, `impl/Lung/Store.lean`, `impl/Lung/Instances.lean`, `impl/Lung/Ledger.lean`, `impl/Lung/Verifier.lean`.
+- **What:** `Lung.Jnl` (the journal as a port over the pinned library: the writer's lock, the key, the records' codec; the chained, signed, fenced journal), `Lung.Sign`, `Lung.Inbox` and `Lung.InboxPort`, `Lung.Store` (out-of-line content and the one redaction door), `Lung.Instances` (index, heartbeat), `Lung.Ledger` (the ask ledger) and `Lung.Verifier` (the finish gate's checks).
+- **Enters:** `impl/Lung/Jnl.lean`, `impl/Lung/Sign.lean`, `impl/Lung/Inbox.lean`, `impl/Lung/InboxPort.lean`, `impl/Lung/Store.lean`, `impl/Lung/Instances.lean`, `impl/Lung/Ledger.lean`, `impl/Lung/Verifier.lean`.
 - **Assumes:** docs/trust-boundary.md (the journal file, the journal signature) and `spec/LungSpec/Persist.lean` (the journal as a port, replay, `recover_eq`) plus the codec round trips in `spec/LungSpec/Codec.lean`; these are the best-specified handlers (the policy is the machine's, the implementation is the port).
 - **Test:** `lung-check` (journal, inbox, verifier, ledger, store and instances suites, each with broken backends that must be rejected), scripts/test_journal_sig.sh, scripts/test_heartbeat.sh.
 - **Owner:** captain; the lung caretaker.
 - **Plan:** verify. These are the ports with generic suites; the plan is theorems generic over every compliant implementation (decision 0007 section 11) and, for the file backends, the contracts of T01 and T12.
-- **Covers:** `module:Lung.Jnl` `module:Lung.JournalIO` `module:Lung.Sign` `module:Lung.Inbox` `module:Lung.InboxPort` `module:Lung.Store` `module:Lung.Instances` `module:Lung.Ledger` `module:Lung.Verifier`
+- **Covers:** `module:Lung.Jnl` `module:Lung.Sign` `module:Lung.Inbox` `module:Lung.InboxPort` `module:Lung.Store` `module:Lung.Instances` `module:Lung.Ledger` `module:Lung.Verifier`
 
 ## The platform that gates merges
 
@@ -302,7 +302,7 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Test:** scripts/test_pinned_lib.sh; the library's own differential and crash tests (its Tier 1).
 - **Owner:** captain; upstream vbm-journal is ours (`witt3rd/vbm-journal`, the vbm-foundation lane).
 - **Plan:** verify, as T26; replace T01's `substrate/journal.c` with this shim table.
-- **Covers:** `pin:vbm-journal`
+- **Covers:** `pin:vbm-journal` `module:VbmJournal.Real` `module:VbmJournal.Sha256`
 
 ### T34. vbm-context: context reduction under fixed budgets (the pointer excerpt, old-block elision, the primary prompt, the typed state, the tail), a pinned library (decision 0015; the context lane)
 - **What:** `witt3rd/vbm-context`, a Lean library (`VbmContext`, `Init` only, no dependency) with `VbmContextProofs`: the excerpt is a pure view of a text over a fixed byte budget (head, note, tail; the whole is the caller's to keep), elision replaces old bulky blocks by one-line placeholders naming a store handle in one counted batch and never touches the first block or the latest turns, and none of it reads a model's context window. Pinned at `47aa8f4`; lung counts its executed Lean mass as **specified** only while the checkout is the one `scripts/pinned-libs.lock` names. Nothing imports it in this slice.

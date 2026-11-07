@@ -13,7 +13,7 @@ open Lean LungSpec LungSpec.System LungSpec.JournalOpen
 
 /-- The loop `Journal.open` held: parse, find the chain hash, compare, decode; the first refusal ends it. -/
 def oldRead (lines : List String) : Except String (Array LungSpec.Entry × Array String × String) := do
-  let mut chain := Lung.genesis
+  let mut chain := Lung.Jnl.genesis
   let mut out : Array LungSpec.Entry := #[]
   let mut heads : Array String := #[]
   let mut i := 0
@@ -45,10 +45,10 @@ def same (a : Except String (Array LungSpec.Entry × Array String × String)) (b
 
 /-- The sealed lines of a log, by `Journal.sealRecord`. -/
 def sealAll (es : List LungSpec.Entry) : List String := Id.run do
-  let mut prev := Lung.genesis
+  let mut prev := Lung.Jnl.genesis
   let mut out := []
   for e in es do
-    let (l, c) := Lung.Jnl.sealRecord prev e
+    let (l, c) := LungSpec.JournalOpen.sealOf Lung.sha256Hex prev e
     out := out ++ [l]
     prev := c
   pure out
@@ -59,12 +59,12 @@ def selfTest : IO UInt32 := do
   let es : List LungSpec.Entry := [.header "{\"limits\":1}", .put 0 "text \"q\"\n é", .ev (.deliver .owner ⟨1, .ref 0 5⟩) (some "inbox-1"), .ev (.tick 3), .record "task" "{\"id\":1}"]
   let good := sealAll es
   let hash := Lung.sha256Hex
-  let readAll' := fun ls => readAll hash Lung.genesis ls
+  let readAll' := fun ls => readAll hash Lung.Jnl.genesis ls
   -- the damage: one case each of a clean log, an edited record, a deleted one, a swap, a torn half-line, no hash, an unknown kind with a valid hash, no lines
   let flip (l : String) : String := l.replace "text" "tExt"
   let noHash := (good.getD 1 "").replace "{\"c\":\"" "{\"d\":\""
   let unknown := (Json.mkObj [("k", "zz")]).compress
-  let unkHash := hash (Lung.genesis ++ "\n" ++ unknown)
+  let unkHash := hash (Lung.Jnl.genesis ++ "\n" ++ unknown)
   let unkLine := ((Json.mkObj [("k", "zz")]).setObjVal! "c" (Json.str unkHash)).compress
   let cases : List (String × List String) :=
     [("clean", good), ("empty", []), ("edited", good.set 1 (flip (good.getD 1 ""))), ("deleted", (good.take 1) ++ (good.drop 2)),

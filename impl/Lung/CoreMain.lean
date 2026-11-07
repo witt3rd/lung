@@ -84,15 +84,8 @@ def runPrompt (prompt : String) : IO UInt32 := do
 
 /-- `verify-journal`: check a journal's hash chain and its signature (fails closed); never run on a live run's journal. -/
 def verifyJournal (path : String) : IO UInt32 := do
-  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
-  let mut chain := Lung.genesis
-  let mut heads : Array String := #[]
-  for en in entries do
-    let (_, c) := Lung.Jnl.sealRecord chain en
-    chain := c; heads := heads.push c
-  emit (LungSpec.CliPlan.verifySay path entries.size (match ← Lung.Sign.verify path Lung.genesis heads with
-    | .unsigned => none
-    | .signed i tail => some (i, tail)))
+  let (entries, verdict) ← Lung.Jnl.inspect path
+  emit (LungSpec.CliPlan.verifySay path entries.size verdict)
 
 /-- `usage JOURNAL`: what each model call took (tokens, cache, model latency) and what the harness spent around it, read from the journal's per-call records
 (`LungSpec.CallNumbers`: the reading, the totals and the table are the spec's). Read-only; never run on a live run's journal. -/

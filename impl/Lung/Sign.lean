@@ -1,7 +1,4 @@
-import Lung.Durable
-import LungSpec.JournalSig
-import Lean.Data.Json
-/-! Signing the journal's chain head (closing the "tamper-evident, not tamper-proof" gap in docs/trust-boundary.md).
+/-! The journal's signing key and signature path (the signing itself, the file, the mac and the verdict, is the library's: `VbmJournal.driveSigned`, `VbmJournal.verdict`; `Lung.Jnl` is the caller). Signing the journal's chain head (closing the "tamper-evident, not tamper-proof" gap in docs/trust-boundary.md).
 
 The hash chain makes an edit, a deletion or a reordering of *some* records detectable, but anyone who can write the file can
 rebuild a consistent chain, or cut the journal back to an earlier point. So the head is signed: after every append the
@@ -34,31 +31,5 @@ def loadKey : IO String := do
   pure hex
 
 def sigPath (journal : String) : String := journal ++ ".sig"
-
-def macOf (key : String) (index : Nat) (head : String) : String := hmacSha256Hex key (LungSpec.JournalSig.macInput index head)
-
-/-- Sign the chain head after `index` records. Written whole by a rename. -/
-def sign (journal : String) (index : Nat) (head : String) : IO Unit := do
-  let key ← loadKey
-  let tmp := sigPath journal ++ ".tmp"
-  IO.FS.writeFile tmp (LungSpec.JournalSig.Sig.toJson ⟨index, head, macOf key index head⟩).compress
-  IO.FS.rename tmp (sigPath journal)
-
-/-- What verification found: no signature file (an older journal), or a valid signature, with the number of records after the signed point. -/
-inductive Verdict
-  | unsigned
-  | signed (index unsignedTail : Nat)
-
-/-- Check a journal's signature against its chain. `heads[i]` is the chain hash after record `i + 1`; `genesis` is the hash
-before the first. The file is read, the key loaded when there is a file, and `LungSpec.JournalSig.verdict` judges: it fails closed. -/
-def verify (journal : String) (genesis : String) (heads : Array String) : IO Verdict := do
-  let sp := System.FilePath.mk (sigPath journal)
-  let text ← if ← sp.pathExists then some <$> IO.FS.readFile sp else pure none
-  let key ← match text with
-    | none => pure ""
-    | some _ => loadKey
-  match LungSpec.JournalSig.verdict (hmacSha256Hex key) genesis heads text with
-  | .ok v => pure (match v.view with | none => .unsigned | some (i, k) => .signed i k)
-  | .error e => throw (IO.userError e)
 
 end Lung.Sign

@@ -43,7 +43,7 @@ def selfTest : IO UInt32 := do
   Lung.Reasoning.writeBody dir h body
   ok := (← chk "a torn file is written again, whole" ((← IO.FS.readFile (dir / h)) == body ++ "\n")) && ok
   -- records, through a real journal
-  let lines ← IO.mkRef (#[] : Array String)
+  let lines ← IO.mkRef ByteArray.empty
   let (j, _) ← Lung.Jnl.Journal.open (Lung.Jnl.memLog lines)
   let secretVal := "hunter2hunter2"
   let c : Lung.Reasoning.Cfg := { dir := dir / "run", vals := ReasoningText.secretValues [("DOPPLER_TOKEN", secretVal), ("HOME", "/home/someone")] }
@@ -52,14 +52,14 @@ def selfTest : IO UInt32 := do
   Lung.Reasoning.record c j none (some 40)
   Lung.Reasoning.record c j none (some 0)
   Lung.Reasoning.record c j none none
-  let recs := (← lines.get).filter (·.contains "reasoning")
-  ok := (← chk "a call with reasoning writes one record, a count with no text one, and a call with none nothing" ((← lines.get).size == 2 && recs.size == 2)) && ok
+  let recs := (← Lung.Jnl.memLines lines).filter (·.contains "reasoning")
+  ok := (← chk "a call with reasoning writes one record, a count with no text one, and a call with none nothing" ((← Lung.Jnl.memLines lines).size == 2 && recs.size == 2)) && ok
   let files := ((← (dir / "run").readDir).map (·.fileName)).qsort (· < ·)
   ok := (← chk "one body file, named by the hash the record holds" (files.size == 1 && (files.any fun f => recs[0]!.contains f.toList[0]! && (recs[0]!.splitOn f).length > 1))) && ok
   let kept ← IO.FS.readFile (dir / "run" / (files.getD 0 ""))
   ok := (← chk "the file has the text and neither the key by shape nor the given value" (
     (kept.splitOn "17*23").length > 1 && (kept.splitOn "sk-abc").length == 1 && (kept.splitOn secretVal).length == 1 && (kept.splitOn "[REDACTED]").length == 3)) && ok
-  ok := (← chk "the journal holds no text of the reasoning" (!(← lines.get).any (fun l => (l.splitOn "17*23").length > 1 || (l.splitOn secretVal).length > 1))) && ok
+  ok := (← chk "the journal holds no text of the reasoning" (!(← Lung.Jnl.memLines lines).any (fun l => (l.splitOn "17*23").length > 1 || (l.splitOn secretVal).length > 1))) && ok
   ok := (← chk "the second record says the text is absent" ((recs[1]!.splitOn "absent").length > 1)) && ok
   -- the whole text, never cut
   let long := String.ofList (List.replicate 100000 'w')

@@ -14,7 +14,6 @@ import Lung.Native
 import Lung.Fleet
 import Lung.Ledger
 import Lung.Chief
-import Lung.JournalIO
 import Lung.Runtime
 import Lung.Llm
 import Lung.Jnl

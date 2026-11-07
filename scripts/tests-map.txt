@@ -57,7 +57,6 @@ scripts/test_select_tests.sh: AGENTS.md bin:lung-agent docs/decisions/0013-tier1
 scripts/test_standing_grant.sh: .github/workflows/ci.yml AGENTS.md CODEOWNERS docs/trust-ledger.md grants/standing.json scripts/chief-run scripts/closure-baseline.txt scripts/git-hermetic.sh scripts/land-direct scripts/land-revert scripts/lib-ran.sh scripts/pinned-libs.lock scripts/protected-paths.txt scripts/protected-set.sh scripts/standing-grant
 scripts/test_steer.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh scripts/task
 scripts/test_stream.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
-scripts/test_substrate.sh: scripts/lib-ran.sh scripts/substrate_test/ substrate/journal.c
 scripts/test_task.sh: AGENTS.md bin:lung-agent scripts/git-hermetic.sh scripts/lib-ran.sh scripts/mock_llm.py scripts/task
 scripts/test_tier1_clean.sh: scripts/land-direct scripts/lib-ran.sh scripts/tier1-clean scripts/validate_gate
 scripts/test_tier2_revert.sh: scripts/git-hermetic.sh scripts/lib-ran.sh scripts/tier2-revert.sh
