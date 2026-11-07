@@ -15,7 +15,7 @@
 # deepseek/deepseek-v4.1-flash-1017 through OpenRouter. Override with LUNG_PROVIDER / LUNG_MODEL.
 # Seams: LUNG_TASK_LAUNCH is the launcher prefix (default `doppler run -p fleet -c dev_work --`; empty = none), LUNG_TASK_BIN the
 # agent binary (default .lake/build/bin/lung-agent). The steward passes the id `<request>-t<n>`, so two asks never share a branch.
-# Env: LUNG_BUDGET (default 1500000), LUNG_VERIFY_ROUNDS, LUNG_PY_TIMEOUT_MS, LUNG_JAIL_PROTECT.
+# Env: LUNG_BUDGET (default 1500000), LUNG_VERIFY_ROUNDS, LUNG_PY_TIMEOUT_MS, LUNG_JAIL_PROTECT, LUNG_TASK_RO / LUNG_TASK_PATH (colon lists: more read-only paths and PATH entries in the jail, which hides HOME: a repository's node, a database bundle).
 #
 # Another repository: LUNG_TASK_REPO=/path/to/repo scripts/task <id> "<prompt>". The worktree is a plain
 # `git worktree` at <repo>.wt/agent-<id> (the fleet-git layout), the agent is oriented by that repo's AGENTS.md (plus
@@ -57,6 +57,7 @@ jdir=${LUNG_TASK_JOURNALS:-${LUNG_HOME:-$HOME/.lung}/journals}; mkdir -p "$jdir"
 journal="$jdir/task-$id.journal"
 # read-only in the jail: that repository's own lander files and signing keys, nothing else (scripts/protected-jail.sh: its scripts/protected-paths.txt, else its lander's LAND_PROTECTED, else its scripts/land-direct)
 protect=${LUNG_JAIL_PROTECT:-$("$repo/scripts/protected-jail.sh" "$work")}
+jail_ro=
 fast=   # another repository's own FAST checks, when its lander names any (LAND_GATES_CMD in scripts/land.conf as of the base commit, which the agent cannot loosen); none named: its Tier 1 runs at landing
 if [ "$target" = "$repo" ]; then
   verify=${LUNG_TASK_VERIFY:-python3 scripts/gate-finish.py --jail}   # closure figures and the build, no test (not Tier 1: it cannot go green in there; docs/decisions/0020-finish-check.md)
@@ -64,9 +65,11 @@ else
   fast=$(git -C "$work" show HEAD:scripts/land.conf 2>/dev/null | sed -n 's/^LAND_GATES_CMD=//p' | tail -1 || true)
   verify=${LUNG_TASK_VERIFY-$fast}
   [ "$verify" = "$fast" ] || fast=
+  # a fast check reads HEAD, not the tree (checks.sh classifies merge-base..HEAD) and names $LAND_BASE_REF: scripts/verify-committed judges the tree as a commit on the worktree's base, in the jail and out of it
+  [ -z "$fast" ] || { verify=$(printf '%q %q %q' "$repo/scripts/verify-committed" "$(git -C "$work" rev-parse HEAD)" "$fast"); jail_ro=":$repo/scripts/verify-committed"; }
 fi
 set +e
-env LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain" LUNG_JAIL_PATH="$toolchain/bin" \
+env LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain${LUNG_TASK_RO:+:$LUNG_TASK_RO}$jail_ro" LUNG_JAIL_PATH="$toolchain/bin${LUNG_TASK_PATH:+:$LUNG_TASK_PATH}" \
   LUNG_JAIL_PROTECT="$protect" ${verify:+LUNG_VERIFY="$verify"} LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" \
   LUNG_PY_TIMEOUT_MS="${LUNG_PY_TIMEOUT_MS:-900000}" LUNG_BUDGET="${LUNG_BUDGET:-1500000}" LUNG_JOURNAL="$journal" \
   "${launch[@]}" mise exec -- "$bin" "$prompt"
@@ -88,7 +91,7 @@ if [ "$verify" = "python3 scripts/gate-finish.py --jail" ]; then
   case $vrc in 0) vmsg="verified: the finish check passed${inh:+; $inh}";; 1) vmsg="NOT verified: the finish check FAILED";; *) vmsg="NOT verified: the finish check could not judge it";; esac
 elif [ -n "$fast" ]; then
   echo "task: the repository's own fast checks, outside the jail: $fast"
-  (cd "$work" && bash -c "$fast") || vrc=$?
+  (cd "$work" && bash -c "$verify") || vrc=$?
   case $vrc in 0) vmsg="verified: the repository's own fast checks passed ($fast); its Tier 1 runs at landing";; *) vmsg="NOT verified: the repository's own fast checks FAILED ($fast)"; vrc=1;; esac
 elif [ -n "$verify" ]; then vmsg="verified only by the in-jail LUNG_TASK_VERIFY ($verify): the harness did not re-run it"; fi
 git -C "$work" add -A

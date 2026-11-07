@@ -9,3 +9,15 @@ When `main` of janus-infra/spire-venue goes red, the Spire watchdog (host et) po
 
     psql -h 100.65.5.5 -p 54322 -d lungpool -U lungpool_owner -v role=h_et -f pool/sql/producer-role.sql
     -- which is: revoke lung_host from h_et; grant lung_door to h_et;   (idempotent; creates the role if absent, then set its password to LUNGPOOL_ET_PASSWORD)
+## Consumer (x): the host profile (`~/.lung/host.json`)
+Per-project keys read by `pool/repo-cache` and `pool/claim` (a project without them behaves as before):
+
+| key | meaning |
+|---|---|
+| `labels` | add `spire` |
+| `repo_urls.<project>` | the clone url (default `git@github.com:witt3rd/<project>.git`); `git@github.com:janus-infra/spire-venue.git` goes through the host's `insteadOf` to the `github-janus` alias |
+| `landers.<project>` | the lander command run in the worktree (default `scripts/land-direct`): `scripts/land-spire/land` |
+| `prep.<project>` | a shell command run in the worktree, outside the jail, before the agent (the jail has no network): `npm ci` in `.`, `server`, `app` |
+| `tools.<project>` | directories put on PATH of the run and bound read-only in the jail (the jail hides HOME): node 22.23.4 (`mise`; the system node is below the venue engine); `ro.<project>`: other read-only paths |
+
+The fast check of a repository (`LAND_GATES_CMD` of its `scripts/land.conf`, `scripts/land-spire/checks.sh "$LAND_BASE_REF"`) reads `merge-base..HEAD`, not the working tree, and names `$LAND_BASE_REF`; `scripts/task` therefore runs it through `scripts/verify-committed BASE CMD` (a scratch clone with the tree committed on the worktree's base, `LAND_BASE_REF=BASE`), in the jail as the agent's loop and outside it as the verdict. In the jail HOME is hidden and the network is off: PG-lane tests skip there (checks.sh says so) and run in the harness's check, which has the real HOME (`~/.cache/spire-pg-bundle`, built once by `scripts/land-spire/pg-bundle.sh` from the venue's own image; no Postgres on PATH is needed).

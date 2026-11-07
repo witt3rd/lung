@@ -45,6 +45,20 @@ before=$(git -C "$T/urls/nolander.git" rev-parse main)
 add b1 nolander; tick
 [ "$(outcome b1 | cut -f1,2)" = "$(printf 'blocked\tnoLander')" ] && ran_case || fail "an item of a repository with no lander did not end blocked(noLander): $(outcome b1)"
 [ "$(git -C "$T/urls/nolander.git" rev-parse main)" = "$before" ] && git -C "$LUNG_HOME/repos/nolander" rev-parse --verify -q refs/heads/agent/b1 >/dev/null && ran_case || fail "the repository with no lander moved, or its agent branch was not kept"
+# the host profile's per-project keys: a repository of ANOTHER organisation (repo_urls: a clone url the default witt3rd base does not give), its own lander command (landers), a setup run by the harness before the agent (prep) and a toolchain on PATH (tools)
+mk altorg no; mv "$T/urls/altorg.git" "$T/elsewhere-altorg.git"; git clone -q "$T/elsewhere-altorg.git" "$T/alt-work"; mkdir -p "$T/tools/bin"; printf '#!/bin/sh\necho faketool-here\n' > "$T/tools/bin/faketool"; chmod +x "$T/tools/bin/faketool"
+mkdir -p "$T/alt-work/scripts"; printf '#!/usr/bin/env bash\nset -euo pipefail\n[ "$1" = --go ] || exit 9\ngit fetch -q origin main && git rebase -q origin/main && git push -q origin HEAD:main\nprintf "{\\"sha\\":\\"%%s\\",\\"result\\":\\"landed\\",\\"exit\\":0}\\n" "$(git rev-parse HEAD)"\n' > "$T/alt-work/scripts/land-alt"; chmod +x "$T/alt-work/scripts/land-alt"
+printf 'LAND_GATES_CMD=git diff --name-only "$LAND_BASE_REF" HEAD | grep -q "^docs/pilot-"\n' > "$T/alt-work/scripts/land.conf"   # a fast check that reads HEAD: green only if the agent's UNCOMMITTED page is seen (scripts/verify-committed, in the jail and out of it)
+git -C "$T/alt-work" add -A && git -C "$T/alt-work" commit -qm lander && git -C "$T/alt-work" push -q origin HEAD:main
+jq --arg u "$T/elsewhere-altorg.git" --arg t "$T/tools" '. + {repo_urls:{altorg:$u}, landers:{altorg:"scripts/land-alt --go"}, prep:{altorg:"echo prepped > .prep-marker; faketool > .prep-path"}, tools:{altorg:[$t]}}' "$T/host.json" > "$T/host2.json" && mv "$T/host2.json" "$T/host.json"
+add d1 altorg; tick
+[ "$(outcome d1 | cut -f1,2)" = "$(printf 'landed\tverified')" ] && [ -d "$LUNG_HOME/repos/altorg/.git" ] && ran_case || fail "a project with a repo_urls entry and its own lander did not land: $(outcome d1) $(tail -n 5 "$T/log")"
+[ "$(git -C "$T/elsewhere-altorg.git" show main:.prep-marker)" = prepped ] && [ "$(git -C "$T/elsewhere-altorg.git" show main:.prep-path)" = faketool-here ] && ran_case || fail "the profile's prep did not run in the worktree with the project's tools on PATH"
+git -C "$T/elsewhere-altorg.git" show main:docs/pilot-d1.md >/dev/null&& ran_case || fail "the file is not on the other organisation's main"
+# a prep that fails: blocked(prepFailed), no agent, nothing pushed
+jq '.prep.altorg = "exit 3"' "$T/host.json" > "$T/host2.json" && mv "$T/host2.json" "$T/host.json"; before=$(git -C "$T/elsewhere-altorg.git" rev-parse main)
+add d2 altorg; tick
+[ "$(outcome d2 | cut -f1,2)" = "$(printf 'blocked\tprepFailed')" ] && [ "$(git -C "$T/elsewhere-altorg.git" rev-parse main)" = "$before" ] && ran_case || fail "a failing prep did not end blocked(prepFailed): $(outcome d2)"
 # a project that is not a repository name
 printf '{"project":"x/../y","intent":"i","done_when":"d","files":"discover","needs":[],"mock":"ok"}' > "$T/bad.json"; pool/lung-q-git send pool c1 "$(cat "$T/bad.json")" >/dev/null
 tick; [ "$(outcome c1 | cut -f1,2)" = "$(printf 'blocked\tbadProject')" ] && ran_case || fail "a project that is not a repository name was not blocked(badProject): $(outcome c1)"

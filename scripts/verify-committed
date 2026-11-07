@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# verify-committed BASE CMD: run CMD (a shell string) on the CURRENT TREE of this worktree as a commit, for a fast check that reads HEAD and not the working tree (a repository's
+# LAND_GATES_CMD: `scripts/land-spire/checks.sh "$LAND_BASE_REF"` classifies `merge-base..HEAD`, so on uncommitted edits it sees an empty change and passes: a vacuous green).
+# A scratch clone of this worktree (objects shared, nothing written to this repository: its .git may be read-only, as in the crew jail) gets BASE checked out, the working tree
+# copied over it (tracked and untracked-not-ignored files; deleted files removed) and committed; CMD runs there with LAND_BASE_REF=BASE and LAND_TOP=<this worktree> (so node_modules
+# installed in the worktree are linked, not reinstalled). Exit = CMD's. The scratch directory is removed on every exit path. Used by scripts/task for another repository's fast checks.
+set -euo pipefail; export LC_ALL=C
+base=${1:?usage: verify-committed BASE CMD}; cmd=${2:?usage: verify-committed BASE CMD}
+top=$(git rev-parse --show-toplevel); s=$(mktemp -d "${TMPDIR:-/tmp}/verify-committed.XXXXXX"); trap 'rm -rf "$s"' EXIT
+git clone -q --shared --no-checkout "$top" "$s/w" && git -C "$s/w" checkout -q --detach "$(git -C "$top" rev-parse "$base^{commit}")"
+{ git -C "$top" diff -z --name-only --diff-filter=d "$base"; git -C "$top" ls-files -z --others --exclude-standard; } | tar -C "$top" --null -T - --ignore-failed-read -cf - | tar -C "$s/w" -xf -
+git -C "$top" diff -z --name-only --diff-filter=D "$base" | while IFS= read -r -d '' f; do rm -f "$s/w/$f"; done
+git -C "$s/w" add -A && git -C "$s/w" -c user.name=verify -c user.email=verify@localhost commit -q --allow-empty -m "verify-committed"
+cd "$s/w" && LAND_BASE_REF=$(git -C "$top" rev-parse "$base^{commit}") LAND_TOP=$top bash -c "$cmd"
