@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# pool/redmain-send: the Spire watchdog's sender. main of the venue went red: one pool item, the red evidence as full text. It SENDS and nothing else (a producer role: lung_door, `lung.send` only).
+#   redmain-send COMMIT TESTS LOGFILE     COMMIT: the red commit (the item id is redmain-<COMMIT>: a re-run is "already sent", exit 0, never a second item); TESTS: the failing test names, one per line or comma separated;
+#                                         LOGFILE: the log tail (`-` = stdin; its last 20000 bytes ride in the brief). Prints the id. Exit 3: the pool is unreachable (nothing sent).
+# Env: LUNG_REDMAIN_PROJECT (spire-venue: the pool project the claim resolves through its host profile `repo_urls`), LUNG_REDMAIN_NEEDS (spire: the label only host x carries), and lung-q's connection variables (LUNG_POOL_HOST, LUNG_POOL_USER=h_et, PGPASSWORD from Doppler).
+set -euo pipefail; export LC_ALL=C
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); Q=${LUNG_Q:-$HERE/lung-q}; P=${LUNG_REDMAIN_PROJECT:-spire-venue}
+sha=${1:?usage: redmain-send COMMIT TESTS LOGFILE}; tests=${2:?usage: redmain-send COMMIT TESTS LOGFILE}; log=${3:?usage: redmain-send COMMIT TESTS LOGFILE}
+[[ $sha =~ ^[0-9a-f]{7,40}$ ]] || { echo "redmain-send: '$sha' is not a commit id" >&2; exit 2; }
+body=$(jq -nc --arg p "$P" --arg s "$sha" --arg t "$(tr ',' '\n' <<<"$tests" | sed '/^[[:space:]]*$/d')" --arg l "$(tail -c 20000 -- "$([ "$log" = - ] && echo /dev/stdin || echo "$log")")" --arg n "${LUNG_REDMAIN_NEEDS:-spire}" --rawfile b "$HERE/redmain-brief.md" \
+  '{project:$p, intent:($b | split("@REPO@") | join($p) | split("@SHA@") | join($s) | split("@TESTS@") | join($t) | split("@LOG@") | join($l)),
+    done_when:"the failing tests pass and the venue'\''s fast checks (scripts/land-spire/checks.sh against origin/main) are green on the change", files:"discover", class:"impl", priority:9, deps:[], keys:["repo:\($p):main"], needs:[$n], weight:1, retries:1}')
+id=redmain-$sha; rc=0; "$Q" send pool "$id" "$body" >/dev/null || rc=$?
+case $rc in 0) echo "$id";; 10) echo "$id (already sent: nothing posted)";; *) exit "$rc";; esac
