@@ -89,7 +89,7 @@ theorem admitCallsK_false {α : Type} (r : LlmReq) (cs : Array α) : admitCallsK
 /-- **The final call's calls count under the contract**: its tools were offered, so what it calls is run (the machine runs a final reply's calls when the profile has a finish tool). -/
 theorem admitCallsK_final {α : Type} (r : LlmReq) (hh : r.handoff = false) (cs : Array α) : admitCallsK true r cs = cs := by simp [admitCallsK, toolsOffK, hh]
 
-/-- The longest a compaction note may be, in characters: three eighths of the window, less the instruction's three. -/
+/-- The longest a compaction note may be, in characters: three eighths of the limit it is given (the machine's prompt limit, `Limits.ctxLimit`: a fixed number, the window only a ceiling over it), less the instruction's three. -/
 def noteCap (window : Nat) : Nat := 3 * (window / 8) - 3
 
 /-- The text of a reply: a compaction note is cut to its bound; any other reply is as the model said it. -/
