@@ -12,7 +12,7 @@
 # or landed. --dry: choose only. --why: print why items were skipped. The database unreachable: one line, nothing started, exit 0 (fail-stop; no local spool).
 # Landing: a verified item lands THROUGH ITS PROJECT'S OWN lander (scripts/land-direct, or the host profile's landers.<project>, e.g. spire-venue's scripts/land-spire/land), run in the item's worktree (a project without an executable one: blocked(noLander), never pushed by another route); lung's own run is unchanged.
 # Host profile: $LUNG_HOST_PROFILE or $LUNG_HOME/host.json (repos.lung: the lung clone, where scripts/task lives; repos.<name>, optional: an existing clone to use for that project instead of the cache; per project, optional: repo_urls, landers, prep, tools, ro: docs/spire-repair.md), plus: model, budget | usd_cap+usd_per_mtok_in+usd_per_mtok_out, calls_per_hour, verify_rounds, wall_s, lung_bin.
-# Worker: LUNG_WORKER=real (default) or mock (a scripted server, no cost). LUNG_LAND=mock finishes a done item as `landed` (simulated) so dependencies unlock. Never runs as roger. LUNG_KEEP_RUN=DIR keeps the run's evidence.
+# Worker: LUNG_WORKER=real (default) or mock (a scripted server, no cost). LUNG_LAND=mock finishes a done item as `landed` (simulated) so dependencies unlock. Never runs as roger. LUNG_KEEP_RUN: the run's evidence is kept by default ($LUNG_HOME/kept/<id>/, newest 60 runs), =off disables it, =DIR picks another dir.
 # Env: LUNG_HOME (~/.lung) LUNG_Q (the port implementation) LUNG_POOL_HOSTS (the fleet's host registry, optional) LUNG_PATIENCE (120 s) LUNG_QUANTUM (600 s) LUNG_POOL_LEASE (120) LUNG_POOL_BEAT (30)
 #      LUNG_PILOT_BARRIER (epoch ms: wait until then between choosing and claiming, to force a race), plus lung-q's connection variables.
 export LC_ALL=C
@@ -105,9 +105,17 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/lung-run.XXXXXX"); echo "$scratch" > "$r/sc
 mock=$(jq -r '.mock // "ok"' <<<"$item"); br=agent/$id; reported=; msrv=; apid=; t0=$(date +%s)
 cleanup() {
   trap - EXIT TERM INT HUP; [ -z "${bpid:-}" ] || kill "$bpid" 2>/dev/null; [ -z "$apid" ] || kill -TERM -- "-$apid" 2>/dev/null; [ -z "$msrv" ] || kill "$msrv" 2>/dev/null; wait 2>/dev/null
-  # LUNG_KEEP_RUN=DIR: copy the evidence (journal, stamped output, summary) out BEFORE the scratch is destroyed (an experiment; the claim keeps nothing else)
-  if [ -n "${LUNG_KEEP_RUN:-}" ] && [ -d "$scratch" ]; then mkdir -p "$LUNG_KEEP_RUN/$id" && cp -a "$scratch/journals" "$scratch/agent.out" "$scratch/summary.json" "$LUNG_KEEP_RUN/$id/" 2>/dev/null
-    [ -z "${work:-}" ] || git -C "$work" diff "${base:-HEAD}" HEAD > "$LUNG_KEEP_RUN/$id/change.patch" 2>/dev/null; fi
+  # evidence is KEPT by default, copied out BEFORE the scratch is destroyed: journal, stamped output, summary and change.patch under $LUNG_HOME/kept/<id>/ (LUNG_KEEP_RUN=DIR picks another dir, =off disables)
+  keep=${LUNG_KEEP_RUN:-$HOME_/kept}
+  if [ "$keep" != off ] && [ -d "$scratch" ]; then
+    if mkdir -p "$keep/$id" && cp -a "$scratch/journals" "$scratch/agent.out" "$scratch/summary.json" "$keep/$id/" 2>/dev/null; then
+      [ -z "${work:-}" ] || git -C "$work" diff "${base:-HEAD}" HEAD > "$keep/$id/change.patch" 2>/dev/null
+      # bounded: only the default kept dir is pruned, and only inside it: the newest 60 run dirs stay, the older ones (never this run's) go
+      if [ "$keep" = "$HOME_/kept" ]; then
+        while IFS= read -r d; do [ -z "$d" ] || [ "$d" = "$keep/$id" ] || rm -rf -- "$d" 2>/dev/null
+        done < <(find "$keep" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n +61 | cut -d' ' -f2-)
+      fi
+    fi; fi
   destroy "$id"; say "trap: destroyed the worktree, scratch dir and mock server of $id"
   [ -n "$reported" ] || say "no typed outcome for $id (signal, error or a lost lease): nothing reported, the lease lapses on its own"
 }
