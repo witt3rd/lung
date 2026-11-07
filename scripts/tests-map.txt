@@ -63,6 +63,7 @@ scripts/test_tier2_revert.sh: scripts/git-hermetic.sh scripts/lib-ran.sh scripts
 scripts/test_tier2_watchdog.sh: scripts/git-hermetic.sh scripts/lib-ran.sh scripts/tier2-revert.sh scripts/tier2-watchdog.sh
 scripts/test_tmp_leak_check.sh: lean:* scripts/heavy-tests.txt scripts/lib-ran.sh scripts/ran-evidence.sh scripts/run-tests-parallel.sh scripts/tmp-leak-check.sh
 scripts/test_validate_gate.sh: scripts/git-hermetic.sh scripts/githooks/ scripts/land-direct scripts/lib-ran.sh scripts/protected-paths.txt scripts/validate scripts/validate_gate scripts/validate_repo
+scripts/test_verify_committed.sh: .gitignore scripts/git-hermetic.sh scripts/lib-ran.sh scripts/verify-committed
 scripts/test_wake_diff.sh: bin:lung-agent scripts/chief-run scripts/lib-ran.sh scripts/wake_diff.py
 scripts/test_weekly_line.sh: scripts/git-hermetic.sh scripts/land-direct scripts/lib-ran.sh scripts/weekly-line
 scripts/test_write_stop.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
