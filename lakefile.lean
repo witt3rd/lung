@@ -10,8 +10,8 @@ require «vbm-json» from git "https://github.com/witt3rd/vbm-json.git" @ "320e4
 /-- The second pinned library (decision 0015, lane R3): the wire contract of the LLM provider conventions (reply decode, stream fold, usage, finish class, error classes). Its one dependency is `vbm-json`, the same pin as above: no diamond. -/
 require «vbm-llm» from git "https://github.com/witt3rd/vbm-llm.git" @ "b2ebfd01702eba3f066c87524f40eeac492b57f5"
 
-/-- The third pinned library (decision 0015, slice 3 of the journal migration): the verified journal, a model and an implementation over six OS operations plus SHA-256, proved equal step for step (`impl_step_eq`). Its C shim table is `native/vbm_journal.c`. Nothing imports it yet. -/
-require «vbm-journal» from git "https://github.com/witt3rd/vbm-journal.git" @ "cc9bb4f3c3932b2af9e68ddb720bae2135c9ca1d"
+/-- The third pinned library (decision 0015, slice 3 of the journal migration): the verified journal, a model and an implementation over six OS operations plus SHA-256, proved equal step for step (`impl_step_eq`). Its C shim table is `native/vbm_journal.c`. Imported by `Lung.JnlLib` (the adapter, unwired). -/
+require «vbm-journal» from git "https://github.com/witt3rd/vbm-journal.git" @ "059ce826ca88a49e59bd3ac2c2e1c00152c70bed"
 
 /-- The fourth pinned library (decision 0015, the context lane): context reduction under fixed budgets that read no model window (the pointer excerpt, old-block elision, the primary prompt, the typed state, the ephemeral tail). It has no dependency. -/
 require «vbm-context» from git "https://github.com/witt3rd/vbm-context.git" @ "47aa8f445a5ad9a110b828d2508f4c731e7b26a4"

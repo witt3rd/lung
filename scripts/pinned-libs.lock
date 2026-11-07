@@ -4,5 +4,5 @@
 # NAME REV SPEC_HASH ROOT SPEC_PATHS
 vbm-json 320e4f8fd16330e97282baa75efea256547c357d 7517b9ae7f9792c64e71716085730c75aeb16c7fc6a47018b6bb52d37e9067e6 LeanJson LeanJson/,LeanJson.lean,LeanJsonProofs/Ledger.lean,lakefile.lean,lake-manifest.json,lean-toolchain
 vbm-llm b2ebfd01702eba3f066c87524f40eeac492b57f5 8eaa999d4e9f324e12fa007c0f844c051b37fe9302e363a28ad98effcdca5418 VbmLlm VbmLlm/,VbmLlm.lean,VbmLlmProofs/Ledger.lean,lakefile.lean,lake-manifest.json,lean-toolchain
-vbm-journal cc9bb4f3c3932b2af9e68ddb720bae2135c9ca1d cd62e93df1214c2263714331c9128aa65dd72b17a11dea262e3f36ef15a61164 VbmJournal VbmJournal/,VbmJournal.lean,native/vbm_journal.c,lakefile.lean,lake-manifest.json,lean-toolchain
+vbm-journal 059ce826ca88a49e59bd3ac2c2e1c00152c70bed 96c1446655283baee42ea6bcde50919b2f689ec2c5b5402facb6d4851b3d8c76 VbmJournal VbmJournal/,VbmJournal.lean,native/vbm_journal.c,lakefile.lean,lake-manifest.json,lean-toolchain
 vbm-context 47aa8f445a5ad9a110b828d2508f4c731e7b26a4 fd81e2433822150633db147b23447f66b634aa51daca12e5bcfdef82794d43c0 VbmContext VbmContext/,VbmContext.lean,VbmContextProofs/,lakefile.lean,lake-manifest.json,lean-toolchain
