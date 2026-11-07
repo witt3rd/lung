@@ -42,13 +42,22 @@ structure Limits where
   /-- Follow-ups (input from anyone but the commissioner) an agent holds at once, in a fixed ring (decision 0009). Its own bound, separate from every other
   queue: a full ring refuses the next follow-up with the typed `queueFull`, journaled, and never blocks a steer. Memory is at most this times the admission cap. -/
   followCap   : Nat := 16
+  /-- The working-context budget, in tokens (`LUNG_CTX_BUDGET`): past it old blocks are elided to store handles. A fixed config value: the model's window is not read (it is only a ceiling over the limit
+  derived from it, `Limits.ctxLimit`). -/
+  ctxBudget   : Nat := Policy.ctxBudgetDefault
+  /-- The bytes of head and tail one tool output may show before its whole is spilled out of line (`LUNG_EXCERPT_BYTES`); fixed, never derived from the window. -/
+  excerptBudget : Nat := Policy.excerptBytesDefault
   deriving DecidableEq
 
-/-- The largest single input the agent admits, in tokens: a quarter of the window. Bigger inputs are excerpted (head and tail kept, the whole stored and readable), never refused. -/
-def Limits.admitCap (l : Limits) : Nat := Policy.admitCapOf l.window
+/-- The prompt limit the machine works under (the agent's `limit`): twice the working budget, the model's window only a ceiling over it (`Policy.ctxLimitOf`). Every threshold the machine derives
+(elision at half of it, compaction at three quarters, the note an eighth, the kept tail a quarter) comes from this, so none reads the window except through the ceiling (`Policy.ctxLimitOf_window_free`). -/
+def Limits.ctxLimit (l : Limits) : Nat := Policy.ctxLimitOf l.ctxBudget l.window
 
-/-- The same, in UTF-8 bytes (the unit sizes are estimated in), for text steered into the context, with room for the excerpt note. Derived from `admitCap`. -/
-def Limits.excerptBytes (l : Limits) : Nat := Policy.excerptBytesOf l.window
+/-- The largest single input the agent admits, in tokens: a quarter of the prompt limit (the commission and every steer must fit it; a tool result is excerpted to the fixed budget long before). -/
+def Limits.admitCap (l : Limits) : Nat := Policy.admitCapOf l.ctxLimit
+
+/-- The bytes of head and tail one text bound for the context shows, in UTF-8 bytes (the unit sizes are estimated in), with room for the excerpt note: the fixed budget (a small limit makes it smaller). -/
+def Limits.excerptBytes (l : Limits) : Nat := Policy.excerptBytesOf l.excerptBudget l.ctxLimit
 
 /-- Reserve kept for the final call. -/
 def Limits.reserve (l : Limits) : Nat := Policy.reserveOf l.budget
@@ -57,18 +66,22 @@ def Limits.reserve (l : Limits) : Nat := Policy.reserveOf l.budget
 def Limits.fields (l : Limits) : List (String × Json) :=
   [("window", (l.window : Json)), ("window_from", Json.str l.windowFrom), ("budget", (l.budget : Json)), ("http_ms", (l.httpMs : Json)),
    ("py_ms", (l.pyMs : Json)), ("calls_per_hour", (l.callsPerHour : Json)), ("follow_cap", (l.followCap : Json)),
+   ("ctx_budget", (l.ctxBudget : Json)), ("excerpt_bytes", (l.excerptBudget : Json)),
    ("max_tokens", match l.maxTokens with | some n => (n : Json) | none => Json.null)]
 
 def Limits.keys : List String :=
-  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "max_tokens"]
+  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "ctx_budget", "excerpt_bytes", "max_tokens"]
 
 def Limits.toJson (l : Limits) : Json := Json.mkObj l.fields
 
-/-- The limits a header records: the five numbers are required; the source reads as `journal` and the follow-up bound as 16 where an older header has none. -/
+/-- The limits a header records: the five numbers are required; the source reads as `journal` and the follow-up bound as 16 where an older header has none. An older header has no context budget or
+excerpt budget either: they read as the values that reproduce what that run did (half the window, so the limit is the window; the excerpt a quarter of the window, less the note's room). -/
 def Limits.ofJson (j : Json) : Option Limits := do
   let n (k : String) : Option Nat := jreq j k
-  pure { window := ← n "window", windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
+  let w ← n "window"
+  pure { window := w, windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
          budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour", followCap := (n "follow_cap").getD 16,
+         ctxBudget := (n "ctx_budget").getD (w / 2), excerptBudget := (n "excerpt_bytes").getD (Policy.bytesForTokens (w / 4) - Policy.noteBytes),
          maxTokens := n "max_tokens" }
 
 theorem Limits.get {l : Limits} {k : String} {v : Json} (hm : (k, v) ∈ l.fields) : l.toJson.getObjVal? k = .ok v :=
@@ -83,6 +96,8 @@ theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
   have h4 : l.toJson.getObjVal? "py_ms" = .ok (l.pyMs : Json) := Limits.get (by simp [Limits.fields])
   have h5 : l.toJson.getObjVal? "calls_per_hour" = .ok (l.callsPerHour : Json) := Limits.get (by simp [Limits.fields])
   have h6 : l.toJson.getObjVal? "follow_cap" = .ok (l.followCap : Json) := Limits.get (by simp [Limits.fields])
+  have h8 : l.toJson.getObjVal? "ctx_budget" = .ok (l.ctxBudget : Json) := Limits.get (by simp [Limits.fields])
+  have h9 : l.toJson.getObjVal? "excerpt_bytes" = .ok (l.excerptBudget : Json) := Limits.get (by simp [Limits.fields])
   have h7 : jreq l.toJson "max_tokens" = l.maxTokens := by
     cases hm : l.maxTokens with
     | none =>
@@ -91,7 +106,7 @@ theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
     | some n =>
       have : l.toJson.getObjVal? "max_tokens" = .ok (n : Json) := Limits.get (by simp [Limits.fields, hm])
       exact jreq_of this
-  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, h7, h1]
+  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, jreq_of h8, jreq_of h9, h7, h1]
   simp [Except.toOption, Json.getStr?, pure, Except.pure]
 
 /-! ### Where the window comes from -/
@@ -101,7 +116,7 @@ abbrev Env := List (String × Option String)
 
 /-- The variables `resolveLimits` reads, in the order it read them. -/
 def vars : List String :=
-  ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP"]
+  ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP", "LUNG_CTX_BUDGET", "LUNG_EXCERPT_BYTES"]
 
 /-- A variable as a natural: unset, or not a decimal, is none. -/
 def Env.nat (e : Env) (k : String) : Option Nat := ((e.lookup k).bind id).bind String.toNat?
@@ -136,7 +151,8 @@ def fromEnv (e : Env) (provider : Option Nat) : Limits :=
   { maxTokens := e.nat "LUNG_MAX_TOKENS", window, windowFrom := fromWords from_,
     budget := (e.nat "LUNG_BUDGET").getD d.budget, httpMs := (e.nat "LUNG_TIMEOUT_MS").getD d.httpMs,
     pyMs := (e.nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (e.nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
-    followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap }
+    followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap,
+    ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD d.ctxBudget, excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD d.excerptBudget }
 
 /-- **No cap is invented**: the output cap is the environment's, or none. -/
 theorem fromEnv_maxTokens (e : Env) (p : Option Nat) : (fromEnv e p).maxTokens = e.nat "LUNG_MAX_TOKENS" := rfl
@@ -155,6 +171,10 @@ theorem fromEnv_window_provider (e : Env) (w : Nat) (h : windowEnv e = none) :
 theorem fromEnv_window_fallback (e : Env) (h : windowEnv e = none) :
     (fromEnv e none).window = 128000 ∧ (fromEnv e none).windowFrom = "fallback: the provider did not say" := by
   simp [fromEnv, h, Policy.windowChoice, fromWords]
+
+/-- **The fixed budgets are config, not the window's**: the environment names them or the defaults stand, whatever the window is. -/
+theorem fromEnv_ctxBudget (e : Env) (p : Option Nat) : (fromEnv e p).ctxBudget = (e.nat "LUNG_CTX_BUDGET").getD Policy.ctxBudgetDefault ∧
+    (fromEnv e p).excerptBudget = (e.nat "LUNG_EXCERPT_BYTES").getD Policy.excerptBytesDefault := ⟨rfl, rfl⟩
 
 /-- With nothing set, the limits are the defaults, from the fallback. -/
 theorem fromEnv_nil : fromEnv [] none = { windowFrom := "fallback: the provider did not say" } := rfl

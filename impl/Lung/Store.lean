@@ -1,5 +1,5 @@
 import LungSpec.Policy
-import LungSpec.Excerpt
+import VbmContext.Excerpt
 import Lung.Jnl
 import Lung.Llm
 import Lung.Durable
@@ -20,15 +20,15 @@ def put (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (s0 
   if let some j := journal then j.append (.put h s)
   pure (.ref h (Lung.Llm.estimateTokens s))
 
-/-- Text that goes into the context is never refused for being big: past `budget` bytes its head and tail are kept and the whole is written where
-the agent can read it back. What the agent sees, and when the whole is written, is `LungSpec.Excerpt` (bounded, head and tail kept: `excerpt_len_le`,
-`excerpt_keeps_head_tail`); this only writes the file. -/
-def excerpt (budget : Nat) (dir : System.FilePath) (n : Nat) (out : String) : IO String := do
-  let path := dir / LungSpec.Excerpt.spillName n
-  if LungSpec.Excerpt.needsSpill budget out then
-    IO.FS.createDirAll dir
-    IO.FS.writeFile path out
-  pure (LungSpec.Excerpt.excerpt budget path.toString out)
+/-- Text that goes into the context is never refused for being big: past `budget` bytes its head and tail are shown (`VbmContext.excerpt`, the pinned library's pure view: the whole text
+within the budget, else head, a note naming the tool and the handle, tail) and the **whole text is stored in full** (`put`: redacted, write-ahead in the journal) under that handle, where the
+agent reads it back with `recall`. Nothing is capped in what is stored. Only a cut text is stored twice (the whole, then the excerpt that is the block). `budget` is a number the caller passes
+(`Limits.excerptBytes`, fixed config, never the model's window). -/
+def excerpt (tool : String) (budget : Nat) (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (out : String) : IO String := do
+  if VbmContext.fits budget out then pure out
+  else
+    let whole ← put texts journal out
+    pure (VbmContext.excerpt tool budget whole.handle out)
 
 def selfTest : IO UInt32 := do
   let mut ok := true
@@ -48,25 +48,33 @@ def selfTest : IO UInt32 := do
   ok := (← chk "a credential-looking word never enters the store (redacted at the one door)" (!((← texts.get)[3]!.contains "sk-abc") && (← texts.get)[3]!.contains "[REDACTED]")) && ok
   ok := (← chk "every text is in the journal before anything can refer to it" ((← lines.get).size == 3)) && ok
   let big := String.ofList (List.replicate 5000 'x')
-  let d : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lung-store-{← IO.monoNanosNow}"
-  ok := (← chk "a text within the cap is returned whole" ((← excerpt 6000 d 0 big) == big)) && ok
-  let ex ← excerpt 1000 d 7 big
-  ok := (← chk "a longer text keeps its head and tail with a note saying how much was omitted" (ex.length < 1300 && ex.contains "characters omitted" && ex.contains "out-7.txt")) && ok
-  ok := (← chk "the whole text is saved where the note says" ((← IO.FS.readFile (d / "out-7.txt")) == big)) && ok
+  let ex (tool : String) (budget : Nat) (t : String) : IO String := excerpt tool budget texts (some j) t
+  let nBefore := (← texts.get).size
+  let whole ← ex "python" 6000 big
+  ok := (← chk "a text within the budget is returned whole and nothing is stored for it" (whole == big && (← texts.get).size == nBefore)) && ok
+  let n0 := (← texts.get).size
+  let cut ← ex "python" 1000 big
+  ok := (← chk "a longer text keeps its head and tail with a note naming the tool, the omitted count and the handle" (cut.length < 1300 && cut.contains "characters of python output omitted" && cut.contains s!"handle {n0}")) && ok
+  ok := (← chk "the whole text is stored in full under that handle (read it back with recall)" ((← texts.get)[n0]? == some big)) && ok
   -- F6: a multi-byte text must fit the admission cap in the unit the handler sizes it in (UTF-8 bytes, `Llm.estimateTokens`)
-  let window := 1000
+  let limit := 1000
   let euros := String.ofList (List.replicate 1000 '€')
-  let mb ← excerpt (LungSpec.Policy.excerptBytesOf window) d 8 euros
-  ok := (← chk s!"a multi-byte excerpt fits the admission cap ({Lung.Llm.estimateTokens mb} tokens > {LungSpec.Policy.admitCapOf window})" (Lung.Llm.estimateTokens mb ≤ LungSpec.Policy.admitCapOf window)) && ok
-  -- every width (1 to 4 bytes) and an odd budget: whole characters only, kept bytes within the budget, the note fits, the whole is saved
+  let mb ← ex "python" (LungSpec.Policy.excerptBytesOf LungSpec.Policy.excerptBytesDefault limit) euros
+  ok := (← chk s!"a multi-byte excerpt fits the admission cap ({Lung.Llm.estimateTokens mb} tokens > {LungSpec.Policy.admitCapOf limit})" (Lung.Llm.estimateTokens mb ≤ LungSpec.Policy.admitCapOf limit)) && ok
+  -- every width (1 to 4 bytes) and an odd budget: whole characters only, kept bytes within the budget, the note fits, the whole is stored
   for (name, ch) in [("1-byte", 'x'), ("2-byte", 'é'), ("3-byte", '€'), ("4-byte", '😀')] do
     let txt := String.ofList (List.replicate 1000 ch)
-    let ex ← excerpt 451 d 9 txt
-    let (hd, tl) := ((ex.splitOn "\n[... ")[0]!, (ex.splitOn "]\n").getLast!)
+    let n := (← texts.get).size
+    let e ← ex "python" 451 txt
+    let (hd, tl) := ((e.splitOn "\n[... ")[0]!, (e.splitOn "]\n").getLast!)
     ok := (← chk s!"{name}: head and tail are whole characters within the budget" (hd.utf8ByteSize + tl.utf8ByteSize ≤ 451 && hd.toList.all (· == ch) && tl.toList.all (· == ch))) && ok
-    ok := (← chk s!"{name}: the excerpt with its note fits the admission cap of a 1000-token window" (Lung.Llm.estimateTokens ex ≤ LungSpec.Policy.admitCapOf 1000)) && ok
-    ok := (← chk s!"{name}: the whole text is saved" ((← IO.FS.readFile (d / "out-9.txt")) == txt)) && ok
-  if ok then IO.println "store conformance: consecutive handles, redaction at the one door, write-ahead journal, excerpt with the whole text kept: ok"; return 0
+    ok := (← chk s!"{name}: the excerpt with its note fits the admission cap of a 1000-token limit" (Lung.Llm.estimateTokens e ≤ LungSpec.Policy.admitCapOf 1000)) && ok
+    ok := (← chk s!"{name}: the whole text is stored" ((← texts.get)[n]? == some txt)) && ok
+  -- the fixed budget: the default excerpt of a large output is the same for every window (it reads none)
+  let huge := String.ofList (List.replicate 200000 'y')
+  let h1 ← ex "sh" VbmContext.excerptBytes huge
+  ok := (← chk "a 200 KB output shows at most the fixed excerpt budget plus its note (about 2,700 tokens), whatever the window" (h1.utf8ByteSize ≤ VbmContext.excerptBytes + LungSpec.Policy.noteBytes)) && ok
+  if ok then IO.println "store conformance: consecutive handles, redaction at the one door, write-ahead journal, excerpt with the whole text stored: ok"; return 0
   else return 1
 
 end Lung.Store

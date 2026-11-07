@@ -32,7 +32,6 @@ import LungSpec.Delivery
 import LungSpec.DeviceFlow
 import LungSpec.Door
 import LungSpec.EditSteer
-import LungSpec.Excerpt
 import LungSpec.Feasibility
 import LungSpec.Fence
 import LungSpec.FinishCheck

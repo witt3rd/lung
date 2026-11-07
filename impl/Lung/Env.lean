@@ -18,7 +18,7 @@ namespace Lung.Interp
 /-- A profile, from its limits and how many tools it has (tool names are 1 .. n; 0 is "unknown"). A profile is data: a role is a
 different `ports` list, a different system text and different gates, never a different code path. -/
 def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) (finishTool : Nat := 0) : Profile :=
-  { LungSpec.RoleGuard.profileOf lim.window lim.reserve lim.admitCap lim.followCap lim.budget lim.callsPerHour nTools gateRounds with finishTool }
+  { LungSpec.RoleGuard.profileOf lim.ctxLimit lim.reserve lim.admitCap lim.followCap lim.budget lim.callsPerHour nTools gateRounds with finishTool }
 
 /-- What a run measured (cache coherence, model drift). -/
 structure Stats where
@@ -39,7 +39,6 @@ structure Env where
   calls   : IO.Ref (Array Lung.Native.Call)    -- the provider's calls, by the machine's call id
   tools   : Array Lung.Ports.ToolPort           -- tool name i+1 is `tools[i]`
   sandbox : Option Lung.Py.Sandbox := none       -- the jail (verify commands run in it)
-  spillDir : System.FilePath                     -- where an over-long text is kept whole
   pump    : IO (List String) := pure []          -- messages from outside (members that finished): moved into the inbox
   lim     : Lung.Limits
   model   : String
@@ -67,7 +66,7 @@ def note (e : Env) (r : LungSpec.CallNumbers.Rec) : IO Unit := do
 /-- Store a text (see `Lung.Store.put`). -/
 def put (e : Env) (s0 : String) : IO Payload := Lung.Store.put e.store e.journal s0
 
-/-- Excerpt a text bound for the context (see `Lung.Store.excerpt`). -/
-def excerpt (e : Env) (out : String) : IO String := do Lung.Store.excerpt e.lim.excerptBytes e.spillDir (← e.store.get).size out
+/-- Excerpt a text bound for the context, the output of `tool` (see `Lung.Store.excerpt`: the whole is stored, the context shows head and tail under the fixed budget). -/
+def excerpt (e : Env) (tool : String) (out : String) : IO String := Lung.Store.excerpt tool e.lim.excerptBytes e.store e.journal out
 
 end Lung.Interp

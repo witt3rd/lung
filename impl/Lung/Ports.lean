@@ -26,7 +26,7 @@ instance : Inhabited ToolPort := ⟨{ name := "", schema := Json.null, valid := 
 def schemaName (entry : Json) : String := LungSpec.ToolPorts.schemaName entry
 
 /-- The one native tool of a coder: Python in the jail. -/
-def pythonPort (sb : Lung.Py.Sandbox) (excerpt : String → IO String) (stop : IO.Ref (Option LungSpec.Outcome.Outcome)) : ToolPort where
+def pythonPort (sb : Lung.Py.Sandbox) (stop : IO.Ref (Option LungSpec.Outcome.Outcome)) : ToolPort where
   name := "python"
   schema := LungSpec.ToolPorts.firstDeclared Lung.Native.tools
   valid := LungSpec.ToolPorts.pyValid
@@ -35,8 +35,7 @@ def pythonPort (sb : Lung.Py.Sandbox) (excerpt : String → IO String) (stop : I
     -- the first write the jail refuses, read from the strike's STRUCTURE (its uncaught exception, a failed command's output), never from text that quotes the words: the spec's report ends the run (`Interp.drive`)
     for m in LungSpec.PyStrike.Reply.writeStop (sb.cfg.protect.toList.map (·.toString)) sb.cfg.workdir.toString r do
       stop.modify (·.or (some m))
-    let msg ← excerpt r.render
-    pure (r.ok, msg)
+    pure (r.ok, r.render)
 
 /-- The tool that ends a run with its typed outcome (`LungSpec.Outcome`): the arguments are the outcome; it ran, and so ends the run, iff they read and cite only calls the run made (`LungSpec.Outcome.finishRun`). -/
 def finishPort (calls : IO.Ref (Array Lung.Native.Call)) : ToolPort where

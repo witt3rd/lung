@@ -6,7 +6,7 @@ import Lung.CopilotNet
 /-! Every limit of a run, in one place.
 
 Principle: **lung does not limit what a model may produce or read.** There is no `max_tokens` unless one is asked for, the
-context window is the *model's* (discovered from the provider, not typed in), and anything larger than a single input may be
+context window is the *model's* (discovered from the provider, not typed in, and only a ceiling: context reduction runs on fixed budgets), and anything larger than a single input may be
 (a tool result, a pasted spec) is excerpted into the context while its full text is kept and can be read back: nothing is
 refused for being big. What remains are *safety* limits (a hung connection, a runaway process, a runaway spend) and they are
 generous, named, and printed (`lung-agent limits`). The effective limits of a run are stored in its journal (record 1), so a
@@ -27,9 +27,10 @@ def Limits.ofJson (j : Json) : Option Limits := LungSpec.RunLimits.Limits.ofJson
 def Limits.describe (l : Limits) : String :=
   let mt := match l.maxTokens with | some n => s!"{n} (LUNG_MAX_TOKENS)" | none => "none sent: the model decides"
   s!"max output tokens : {mt}
-context window    : {l.window} tokens ({l.windowFrom})
-admission cap     : {l.admitCap} tokens per input (a quarter of the window; larger inputs are excerpted, the whole is kept)
-excerpt size      : {l.excerptBytes} bytes (derived from the admission cap)
+context window    : {l.window} tokens ({l.windowFrom}); only a ceiling: nothing below is derived from it
+working context   : {l.ctxBudget} tokens (LUNG_CTX_BUDGET: past it old blocks are elided to store handles; the prompt limit is {l.ctxLimit}, compaction past three quarters of it)
+admission cap     : {l.admitCap} tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)
+excerpt size      : {l.excerptBytes} bytes of head and tail per tool output (LUNG_EXCERPT_BYTES, fixed; the whole is stored and read back with recall)
 budget            : {l.budget} cost units, reserve {l.reserve} for the final call
 http deadline     : {l.httpMs / 1000} s per model call
 python strike     : {l.pyMs / 1000} s

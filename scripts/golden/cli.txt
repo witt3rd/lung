@@ -128,7 +128,7 @@ exit 0
 == lung-agent [watch] [<T>/j-1]
 exit 0
 -- stdout
-0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"window_from\":\"the provider's model list\"}"
+0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"ctx_budget\":40000,\"excerpt_bytes\":8192,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"w
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
@@ -141,7 +141,7 @@ exit 0
 == lung-agent [watch] [<T>/j-1] [0]
 exit 0
 -- stdout
-0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"window_from\":\"the provider's model list\"}"
+0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"ctx_budget\":40000,\"excerpt_bytes\":8192,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"w
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
@@ -169,7 +169,7 @@ exit 0
 == lung-agent [watch] [<T>/j-1] [abc]
 exit 0
 -- stdout
-0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"window_from\":\"the provider's model list\"}"
+0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"ctx_budget\":40000,\"excerpt_bytes\":8192,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"w
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
@@ -182,7 +182,7 @@ exit 0
 == lung-agent [watch] [<T>/j-1] [-1]
 exit 0
 -- stdout
-0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"window_from\":\"the provider's model list\"}"
+0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"ctx_budget\":40000,\"excerpt_bytes\":8192,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"w
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
@@ -195,7 +195,7 @@ exit 0
 == lung-agent [watch] [<T>/j-1] []
 exit 0
 -- stdout
-0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"window_from\":\"the provider's model list\"}"
+0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"ctx_budget\":40000,\"excerpt_bytes\":8192,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"w
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
@@ -212,7 +212,7 @@ exit 0
 == lung-agent [watch] [<T>/j-1] [0x2]
 exit 0
 -- stdout
-0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"window_from\":\"the provider's model list\"}"
+0	{"k":"meta","t":"{\"budget\":5000000,\"calls_per_hour\":1000,\"ctx_budget\":40000,\"excerpt_bytes\":8192,\"follow_cap\":16,\"http_ms\":90000,\"max_tokens\":null,\"py_ms\":600000,\"window\":1000000,\"w
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
@@ -343,28 +343,30 @@ exit 0
 -- stdout
 model: mock (http://127.0.0.1:9/v1)
 max output tokens : none sent: the model decides
-context window    : 128000 tokens (fallback: the provider did not say)
-admission cap     : 32000 tokens per input (a quarter of the window; larger inputs are excerpted, the whole is kept)
-excerpt size      : 95700 bytes (derived from the admission cap)
+context window    : 128000 tokens (fallback: the provider did not say); only a ceiling: nothing below is derived from it
+working context   : 40000 tokens (LUNG_CTX_BUDGET: past it old blocks are elided to store handles; the prompt limit is 80000, compaction past three quarters of it)
+admission cap     : 20000 tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)
+excerpt size      : 8192 bytes of head and tail per tool output (LUNG_EXCERPT_BYTES, fixed; the whole is stored and read back with recall)
 budget            : 5000000 cost units, reserve 500000 for the final call
 http deadline     : 90 s per model call
 python strike     : 600 s
 model calls/hour  : 1000 on this machine (the breaker)
-follow-up queue   : 16 at once, a fixed ring (a full queue refuses with queueFull, journaled; steers have their own bound; at most 512000 tokens held)
+follow-up queue   : 16 at once, a fixed ring (a full queue refuses with queueFull, journaled; steers have their own bound; at most 320000 tokens held)
 -- stderr
 == lung-agent [limits] [extra]
 exit 0
 -- stdout
 model: mock (http://127.0.0.1:9/v1)
 max output tokens : none sent: the model decides
-context window    : 128000 tokens (fallback: the provider did not say)
-admission cap     : 32000 tokens per input (a quarter of the window; larger inputs are excerpted, the whole is kept)
-excerpt size      : 95700 bytes (derived from the admission cap)
+context window    : 128000 tokens (fallback: the provider did not say); only a ceiling: nothing below is derived from it
+working context   : 40000 tokens (LUNG_CTX_BUDGET: past it old blocks are elided to store handles; the prompt limit is 80000, compaction past three quarters of it)
+admission cap     : 20000 tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)
+excerpt size      : 8192 bytes of head and tail per tool output (LUNG_EXCERPT_BYTES, fixed; the whole is stored and read back with recall)
 budget            : 5000000 cost units, reserve 500000 for the final call
 http deadline     : 90 s per model call
 python strike     : 600 s
 model calls/hour  : 1000 on this machine (the breaker)
-follow-up queue   : 16 at once, a fixed ring (a full queue refuses with queueFull, journaled; steers have their own bound; at most 512000 tokens held)
+follow-up queue   : 16 at once, a fixed ring (a full queue refuses with queueFull, journaled; steers have their own bound; at most 320000 tokens held)
 -- stderr
 == lung-agent [auth]
 exit 2

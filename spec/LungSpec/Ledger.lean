@@ -11,7 +11,7 @@ only fall. A report may not call anything verified that is not `proved`. -/
 open Lean LungSpec LungSpec.System LungSpec.Steward
 open LungSpec.Chief (take_needs_complete_ask close_needs_landed hold_key_fresh restart_guard)
 open LungSpec.RoleGuard (admit_iff_depth_rule spawn_keeps_admission no_fourth_level)
-open LungSpec.Policy (allow_bounded cost_cached_mono excerpt_fits windowChoice_env modelChoice_role_wins modelChoice_fleet_over_house sameModel_refl mask_clean)
+open LungSpec.Policy (allow_bounded cost_cached_mono excerpt_fits admit_window_free ctxLimitOf_window_free windowChoice_env modelChoice_role_wins modelChoice_fleet_over_house sameModel_refl mask_clean)
 
 inductive Status where
   | proved (thms : List Name)
@@ -98,7 +98,7 @@ def ledger : List Obligation := [
   O "system.replay-reproduces-state" (.proved [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append, ``settle_quiet, ``sevent_roundtrip, ``entry_roundtrip, ``rebuild_of_write, ``rebuild_of_written_json]),
   O "system.journal-before-effect" (.partly [``journaled_persists_first, ``journaled_inv_reach, ``hostStep_record_first, ``hostStep_ack, ``hostStep_one_record, ``hostStep_fresh_first] "proved on the action list the host loop produces; the interpreter's one remaining promise is to perform the list in order (tested by the crash-after-persist cases)"),
   O "system.host-loop-consistent" (.proved [``hostStep_consistent, ``hostStep_queue]),
-  O "system.policies-are-the-spec" (.proved [``allow_bounded, ``cost_cached_mono, ``excerpt_fits, ``mask_clean, ``Excerpt.excerpt_len_le, ``Excerpt.excerpt_keeps_head_tail]),
+  O "system.policies-are-the-spec" (.proved [``allow_bounded, ``cost_cached_mono, ``excerpt_fits, ``mask_clean, ``admit_window_free, ``ctxLimitOf_window_free]),
   O "system.instance-index-never-overwrites" (.proved [``Instances.instance_roundtrip, ``Instances.pickId_safe, ``Instances.pickId_first, ``Instances.pickId_same]),
   O "system.instructions-outermost-first-closest-wins" (.proved [``Instructions.pathChain_chained, ``Instructions.pathChain_last, ``Instructions.parseFrontmatter_ne_empty, ``Instructions.addSkill_closest_wins, ``Instructions.stack_nodup, ``Instructions.withExtras_nodup, ``Instructions.vet_safe, ``Instructions.vet_partition, ``Instructions.stack_vet_safe]),
   O "system.jail-argv-is-the-spec" (.proved [``LungSpec.Jail.network_unshared_unless_granted, ``LungSpec.Jail.network_granted_iff, ``LungSpec.Jail.host_readonly_first, ``LungSpec.Jail.home_hidden, ``LungSpec.Jail.protect_after_workdir, ``LungSpec.Jail.git_protected_after_workdir, ``LungSpec.Jail.workdir_mode, ``LungSpec.Jail.environment_cleared_first, ``LungSpec.Jail.home_env_is_tmp, ``LungSpec.Jail.render_inj, ``LungSpec.Jail.invocation_command_last, ``LungSpec.Jail.skill_target_inside, ``LungSpec.Jail.unsafe_name_refused]),

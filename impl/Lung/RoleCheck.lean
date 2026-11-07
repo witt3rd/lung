@@ -33,7 +33,7 @@ def oldProfile (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat) : Profile w
   reg := ⟨fun t => 1 ≤ t && t ≤ nTools, fun t a => 1 ≤ t && t ≤ nTools && a != 0⟩
   rules := [fun t => if 1 ≤ t && t ≤ nTools then some .allow else none]
   route := 0
-  limits := { window := lim.window, reserve := lim.reserve, admitCap := lim.admitCap, followCap := lim.followCap, budget := lim.budget,
+  limits := { window := lim.ctxLimit, reserve := lim.reserve, admitCap := lim.admitCap, followCap := lim.followCap, budget := lim.budget,
               spendCap := lim.budget + 1, turnsPerMin := 0, quotaPerHour := lim.callsPerHour }
   memoryScope := 0
   kids := []

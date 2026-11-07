@@ -20,10 +20,10 @@ def runGate (e : Env) (reply : Payload) : IO SEvent := do
   let changed : IO Bool := do
     let o ← IO.Process.output { cmd := "git", args := #["-C", g.workdir, "status", "--porcelain"] }
     pure (LungSpec.InterpPlan.changedOf o.stdout)
-  let verdict ← Lung.Verifier.check g text strike changed (excerpt e)
+  let verdict ← Lung.Verifier.check g text strike changed pure
   let plan := LungSpec.InterpPlan.gatePlan verdict
   IO.eprintln plan.say
-  let stored ← plan.store.mapM fun msg => do put e (← excerpt e msg)
+  let stored ← plan.store.mapM fun msg => do put e (← excerpt e "verify" msg)
   pure (LungSpec.InterpPlan.gateDone verdict stored)
 
 /-- One tool call, run by its port and answered with the (excerpted) result, paired by the machine's call id (`LungSpec.InterpPlan.callDone`). -/
@@ -33,7 +33,7 @@ def runCall (e : Env) (c : ToolCall) : IO (SEvent × String × Nat) := do
   let t0 ← IO.monoNanosNow
   let (ran, text) ← port.run call.args
   let ms := LungSpec.CallNumbers.ms t0 (← IO.monoNanosNow)
-  let msg ← excerpt e text
+  let msg ← excerpt e port.name text
   IO.eprintln (LungSpec.InterpPlan.callLine port.name c.id msg.length)
   pure (LungSpec.InterpPlan.callDone c ran (← put e (Lung.Native.encodeToolResult call.id msg)), port.name, ms)
 
@@ -65,7 +65,7 @@ def poll (e : Env) : IO (List (SEvent × Option String)) := do
   for id in LungSpec.InterpPlan.ackIds seen (items.map (·.1)) do ib.ack id        -- recorded before a crash took the acknowledgement
   let mut out : List (SEvent × Option String) := []
   for a in LungSpec.Provenance.admitsE seen items do
-    let text ← excerpt e a.note
+    let text ← excerpt e "inbox" a.note
     IO.eprintln a.log
     out := out ++ (LungSpec.InterpPlan.pollEvent e.lim.admitCap a.toAdmit (← put e text)).toList
   e.seen.modify (LungSpec.Provenance.admitIdsE seen items ++ ·)

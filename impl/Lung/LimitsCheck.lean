@@ -7,10 +7,11 @@ the spec's functions with it over the environments, headers and provider answers
 namespace Lung.LimitsCheck
 open Lean LungSpec.RunLimits
 
-/-- `Limits.ofJson` as it was. -/
+/-- `Limits.ofJson` as it was (an older header names neither fixed budget: they read as the values that reproduce what that run did). -/
 def oldOfJson (j : Json) : Option Limits := do
   let n (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
-  pure { window := ← n "window", windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
+  let w ← n "window"
+  pure { window := w, ctxBudget := (n "ctx_budget").getD (w / 2), excerptBudget := (n "excerpt_bytes").getD (3 * (w / 4) - 300), windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
          budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour", followCap := (n "follow_cap").getD 16,
          maxTokens := n "max_tokens" }
 
@@ -18,6 +19,7 @@ def oldOfJson (j : Json) : Option Limits := do
 def oldToJson (l : Limits) : Json :=
   Json.mkObj [("window", l.window), ("window_from", l.windowFrom), ("budget", l.budget), ("http_ms", l.httpMs),
     ("py_ms", l.pyMs), ("calls_per_hour", l.callsPerHour), ("follow_cap", l.followCap),
+    ("ctx_budget", l.ctxBudget), ("excerpt_bytes", l.excerptBudget),
     ("max_tokens", match l.maxTokens with | some n => Json.num n | none => Json.null)]
 
 /-- `resolveLimits` as it was, over the environment and what the provider said when it was asked (`prov` is only read when no window was named, as the old code only asked then). -/
@@ -33,7 +35,8 @@ def oldResolve (env : String → Option String) (prov : Option Nat) : Limits :=
   { maxTokens := nat "LUNG_MAX_TOKENS", window, windowFrom := from_,
     budget := (nat "LUNG_BUDGET").getD d.budget, httpMs := (nat "LUNG_TIMEOUT_MS").getD d.httpMs,
     pyMs := (nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
-    followCap := (nat "LUNG_FOLLOW_CAP").getD d.followCap }
+    followCap := (nat "LUNG_FOLLOW_CAP").getD d.followCap,
+    ctxBudget := (nat "LUNG_CTX_BUDGET").getD d.ctxBudget, excerptBudget := (nat "LUNG_EXCERPT_BYTES").getD d.excerptBudget }
 
 /-- `discoverWindow` as it was, after the request: what a body says (the debug line is none for a plain provider and when no model matched). -/
 def oldDiscover (copilot : Bool) (model body : String) : Option Nat × Option String := Id.run do
@@ -102,6 +105,14 @@ def selfTest : IO UInt32 := do
     let (w, d) := oldDiscover cp "m" b
     let f := discover cp "m" b
     if f.window != w || f.debug != d then fail s!"discover {cp} {b}: differs"; bad := bad + 1
+  -- the fixed budgets read no window: the derived numbers are the same for every window above the ceiling, and a small window only lowers them
+  for w in [1, 400, 4000, 79999, 80000, 80001, 128000, 1000000, 9000000] do
+    n := n + 1
+    let l : Limits := { window := w }
+    let big : Limits := { window := 9000000 }
+    if w ≥ 80000 && (l.ctxLimit != big.ctxLimit || l.admitCap != big.admitCap || l.excerptBytes != big.excerptBytes) then
+      fail s!"window {w}: a derived number moved with the window"; bad := bad + 1
+    if l.ctxLimit > w || l.admitCap > l.ctxLimit / 4 || LungSpec.Policy.estimateTokens l.excerptBytes > l.admitCap then fail s!"window {w}: the ceiling or the cap is broken"; bad := bad + 1
   -- the environment: every variable on its own, the window names together, and each value shape
   let ks := vars
   for k in ks do for v in values do for pv in [none, some 4242] do

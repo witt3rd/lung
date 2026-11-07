@@ -22,7 +22,7 @@ base = cgate.root / "scripts" / "fbip-baseline.txt"
 P = "lp_lung_LungSpec_"
 GROUPS = {
     "host":  ["System_hostStep", "System_hostTurn", "System_Host_enqueue", "System_intake", "System_turnStep", "System_Turn_settle", "System_Turn_settleGate", "System_liftEff", "System_actsOf"],
-    "agent": ["agentStep", "Agent_issue", "Agent_failWith", "Agent_rebase", "Agent_charge", "Agent_fit", "elideUntil", "elideMid", "elideFirst", "overflowRecover"],
+    "agent": ["agentStep", "Agent_issue", "Agent_failWith", "Agent_rebase", "Agent_charge", "Agent_fit", "elideOld", "applyMarks", "overflowRecover"],
     "fleet": ["Chief_verb", "Chief_memberDone", "Chief_resolve", "Chief_State_start", "Chief_State_modify", "Chief_State_finish",
               "Steward_verb", "Steward_memberDone", "Steward_delegateSlot", "Steward_State_start", "Steward_State_modify", "Steward_State_finish", "Task_step", "System_delegate"],
 }

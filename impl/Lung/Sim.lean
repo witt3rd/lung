@@ -63,7 +63,7 @@ def applyRestart (rt : Lung.Rt Beh) (a : Nat) : Lung.Rt Beh :=
 def nActors : Nat := 5
 
 def initRt (lim : Lung.Limits) (bySum : Bool) : Lung.Rt Beh :=
-  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init lim.budget lim.reserve lim.admitCap lim.window lim.followCap true bySum), .sink none],
+  { st := #[.sink none, .sink none, .sink none, .agent (Agent.init lim.budget lim.reserve lim.admitCap lim.ctxLimit lim.followCap true bySum), .sink none],
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none, cancel := Array.replicate nActors false }
 

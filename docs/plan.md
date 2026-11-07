@@ -94,10 +94,10 @@ no-lost-wakeup invariant `Live`; write-ahead journal with replay and refinement;
 Done: append-only context with explicit breaks (`request_extends_or_break`, `fit_unchanged_or_break`);
 intake (`LungSpec.intake`: deterministic, idempotent head/tail excerpt, `intake_rendered_le`) and paging
 (`pages_cover`); fitting by elision as the one sanctioned cache break (`Context.lean`, `Agent.fit`,
-`issue_request_fits_or_stuck`, `fit_noop`: no needless break). The commission (first block) and the latest
-turn (last block) are protected: a live run showed that eliding the commission makes the model lose the task.
-When nothing elidable remains and the request still does not fit, the runtime refuses it as `overflow`
-rather than sending it. `LUNG_LIMIT` sets the prompt limit (tokens).
+`fit_noop`: no needless break; the decision is the pinned `vbm-context` library's, over a fixed working budget, not the window). The commission (first block) and the latest
+4 turns are protected: a live run showed that eliding the commission makes the model lose the task.
+A request over the model's window (the hard ceiling) is refused by the runtime as `overflow`
+rather than sent. `LUNG_CTX_BUDGET` sets the working-context budget (tokens), `LUNG_WINDOW` the ceiling.
 Remaining: elision with a summary (compaction) and its failure policy, hysteresis, cache-coherence and
 context-economy measurements, cost-weighted budget.
 

@@ -46,7 +46,7 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
   if let some (line, ev) := LungSpec.Off.callGate (← Lung.Instances.offActive) then
     IO.eprintln line
     return [ev]
-  let closing := closingK e.outcomes e.lim.window req
+  let closing := closingK e.outcomes e.lim.ctxLimit req
   let msgs0 := requestMsgs e.sysText (Lung.Native.render st req.context) closing
   -- an ephemeral notice (`LungSpec.EditSteer`) is the request's tail only, never in the context; the final and a compaction request carry their own closing message instead
   let msgs := match closing, tail with | none, some n => msgs0.push ("user", n) | _, _ => msgs0
@@ -89,7 +89,7 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
       let base := (← e.calls.get).size
       e.calls.modify (· ++ native)
       let cs ← storeCalls (put e) e.tools base native
-      let payload ← put e (storedText (replyText req e.lim.window r.content) native)
+      let payload ← put e (storedText (replyText req e.lim.ctxLimit r.content) native)
       -- a reply the provider cut off is never a finish: the agent is told, as a steer ahead of the reply (`finish`), and carries on
       let note ← (cutNote cut r.calls.size).mapM fun (line, text) => do IO.eprintln line; put e text
       -- the model's reasoning, beside the chain and out of the context: a file by hash, then the record that names it (`LungSpec.ReasoningLog`); never a block, never read back

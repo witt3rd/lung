@@ -66,12 +66,16 @@ def Agent.spent (s : Agent) : Nat := s.budget + (if s.grace then 1 else 0)
 def Agent.failWith (s : Agent) (k : FailureKind) (to : ActorId) : Agent × List Effect :=
   ({ s with phase := .failed }, [.send to (.failure k)])
 
-/-- Make the context fit the prompt limit by eliding the oldest bulky blocks, in one batch. Raises
-`epoch` exactly when something was elided (an explicit cache break); a context that already fits is
-returned untouched. -/
+/-- The context after fitting: within the working budget (half of the limit) it is as it is; past it the old bulky blocks are elided (`elideOld`: the pinned library's decision), keeping the first block
+and the latest `keepTurns` turns; past the limit itself (the provider refused a prompt and the agent lowered its limit, or a few huge turns) only the latest turn is kept. -/
+def Agent.fitCtx (s : Agent) : List Block :=
+  if ctxSize s.ctx ≤ Policy.elideAtOf s.limit then s.ctx
+  else elideOld (if ctxSize s.ctx ≤ s.limit then VbmContext.keepTurns else 1) s.ctx
+
+/-- Keep the working context within its budget by eliding the old bulky blocks, in one batch (`fitCtx`). The limit is a fixed number, the model's window only a ceiling over it. Raises `epoch` exactly
+when something was elided (an explicit cache break); a context within the budget is returned untouched. -/
 def Agent.fit (s : Agent) : Agent :=
-  let r := elideUntil s.limit s.ctx.length s.ctx
-  { s with ctx := r.1, epoch := s.epoch + (if r.2 then 1 else 0) }
+  { s with ctx := s.fitCtx, epoch := s.epoch + (if s.fitCtx = s.ctx then 0 else 1) }
 
 @[simp] theorem fit_phase (t : Agent) : t.fit.phase = t.phase := rfl
 @[simp] theorem fit_parent (t : Agent) : t.fit.parent = t.parent := rfl
@@ -92,12 +96,9 @@ a cache break is never silent. -/
 theorem fit_unchanged_or_break (t : Agent) :
     (t.fit.ctx = t.ctx ∧ t.fit.epoch = t.epoch) ∨ t.fit.epoch = t.epoch + 1 := by
   unfold Agent.fit
-  simp only []
-  by_cases h : (elideUntil t.limit t.ctx.length t.ctx).2 = true
+  by_cases h : t.fitCtx = t.ctx
+  · left; simp [h]
   · right; simp [h]
-  · left
-    have h' : (elideUntil t.limit t.ctx.length t.ctx).2 = false := by simpa using h
-    exact ⟨elideUntil_changed _ _ _ h', by simp [h']⟩
 
 theorem fit_prefix_or_epoch (t : Agent) : t.ctx <+: t.fit.ctx ∨ t.epoch < t.fit.epoch := by
   rcases fit_unchanged_or_break t with ⟨h1, _⟩ | h
@@ -114,7 +115,12 @@ theorem fit_ctx' (t : Agent) (c0 : List Block) (e0 : Nat) (hc : c0 <+: t.ctx) (h
 /-- Nothing in the context vanishes when fitting: the block survives or a placeholder stands in. -/
 theorem fit_keep (t : Agent) {b : Block} (hb : b ∈ t.ctx) :
     b ∈ t.fit.ctx ∨ ∃ u h, Block.elided u h ∈ t.fit.ctx := by
-  simpa [Agent.fit] using elideUntil_keep t.limit t.ctx.length t.ctx hb
+  unfold Agent.fit
+  dsimp only
+  unfold Agent.fitCtx
+  split
+  · exact Or.inl hb
+  · exact elideOld_keep hb
 
 theorem fit_keep_or (t : Agent) (b : Block) (hb : b ∈ t.ctx) (P : Prop) :
     b ∈ t.fit.ctx ∨ (∃ u h, Block.elided u h ∈ t.fit.ctx) ∨ P := by
@@ -122,26 +128,15 @@ theorem fit_keep_or (t : Agent) (b : Block) (hb : b ∈ t.ctx) (P : Prop) :
   · exact Or.inl h
   · exact Or.inr (Or.inl h)
 
-/-- Elision is the only thing that can leave a request over the limit: either the fitted context
-fits, or nothing bulky is left to elide (the runtime then refuses to send it as `overflow`). -/
-theorem fit_fits_or_stuck (t : Agent) :
-    ctxSize t.fit.ctx ≤ t.limit ∨ bulkyCount t.fit.ctx = 0 := by
-  have := elideUntil_fits_or_stuck t.limit t.ctx.length t.ctx (by
-    exact bulkyCount_le _)
-  simpa [Agent.fit] using this
-
-/-- A context that already fits is left exactly as it is: fitting never causes a needless break. -/
-theorem fit_noop {t : Agent} (h : ctxSize t.ctx ≤ t.limit) : t.fit = t := by
-  have h1 := elideUntil_noop h t.ctx.length
-  cases t
-  simp [Agent.fit] at h1 ⊢
-  simp [h1]
+/-- A context within the working budget is left exactly as it is: fitting never causes a needless break. -/
+theorem fit_noop {t : Agent} (h : ctxSize t.ctx ≤ Policy.elideAtOf t.limit) : t.fit = t := by
+  simp [Agent.fit, Agent.fitCtx, h]
 
 /-- Start a new model call over the current context (precondition: `canCall`). The context is first
-fitted to the limit (an explicit, counted cache break when anything is elided). If nothing bulky is
-left to elide and it still does not fit, the request is still issued as is and the **runtime refuses
-to send it**, completing it as an `overflow` failure (`issue_fits_or_stuck` says elision did all it
-could). A call at zero budget spends the grace call. -/
+fitted to the working budget (an explicit, counted cache break when anything is elided). If what is left
+(the commission and the latest turns are never elided) is still past three quarters of the limit, a handoff
+is asked for instead of a turn; a request over the model's window itself is refused by the runtime as an
+`overflow` failure (`Reply.intake`), the window being the hard ceiling. A call at zero budget spends the grace call. -/
 def Agent.issue (s : Agent) : Agent × List Effect :=
   let f := s.fit
   -- past the high-water mark (3/4 of the limit; the headroom holds the handoff instruction and note),
@@ -153,15 +148,6 @@ def Agent.issue (s : Agent) : Agent × List Effect :=
   ({ f with phase := .awaitLlm, grace := if 0 < f.budget then f.grace else false,
             attempts := maxAttempts, req := r },
    [.callLlm r])
-
-/-- **The request fits, or elision did all it could.** Every call the loop issues carries a context
-that fits the prompt limit, or one with nothing bulky left to elide; in that case the runtime
-refuses to send it and completes it as an `overflow` failure instead of wasting a call. -/
-theorem issue_request_fits_or_stuck (t : Agent) {r : LlmReq} (h : Effect.callLlm r ∈ t.issue.2) :
-    ctxSize r.context ≤ t.limit ∨ bulkyCount r.context = 0 := by
-  simp only [Agent.issue, List.mem_singleton, Effect.callLlm.injEq] at h
-  subst h
-  simpa using fit_fits_or_stuck t
 
 /-- Charge a reply: at least one unit, whatever it reported, so budget strictly falls. -/
 def Agent.charge (s : Agent) (usage : Nat) : Agent :=
@@ -321,9 +307,16 @@ theorem Agent.init_wf (budget reserve admitCap limit followCap : Nat) (grace : B
 theorem fit_admitted {t : Agent} (h : ∀ b ∈ t.ctx ++ t.pending ++ t.later, b.admitted t.admitCap) :
     ∀ b ∈ t.fit.ctx ++ t.pending ++ t.later, b.admitted t.admitCap := by
   intro b hb
-  simp only [Agent.fit, List.mem_append] at hb
+  simp only [List.mem_append] at hb
   rcases hb with (hb | hb) | hb
-  · rcases elideUntil_mem t.limit t.ctx.length t.ctx hb with h1 | ⟨u, k, rfl⟩
+  · have hc : b ∈ t.ctx ∨ ∃ u k, b = Block.elided u k := by
+      unfold Agent.fit at hb
+      dsimp only at hb
+      unfold Agent.fitCtx at hb
+      split at hb
+      · exact Or.inl hb
+      · exact elideOld_mem hb
+    rcases hc with h1 | ⟨u, k, rfl⟩
     · exact h b (by simp [h1])
     · simp [Block.admitted]
   · exact h b (by simp [hb])

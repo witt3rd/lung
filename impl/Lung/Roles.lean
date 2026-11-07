@@ -21,7 +21,6 @@ structure Setup where
   members : Option Lung.Verifier.Members := none
   pump    : IO (List String) := pure []
   sandbox : Option Lung.Py.Sandbox := none
-  spill   : System.FilePath
   roleInbox : Bool := false              -- a role with members keeps an inbox even when nobody steers it
   stop    : Option (IO.Ref (Option LungSpec.Outcome.Outcome)) := none   -- a coder's first-write stop (`Interp.drive` makes no further model call once it is set)
 
@@ -52,13 +51,13 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
     let away0 := LungSpec.awayOf ((ofKind all "away").toList.map (· == "on"))
     let ch ← Lung.Chief.Chief.open cdir c.repo c.project c.maxItems ledger (rec "item") (ofKind all "item") (rec "away") away0
     return { ports := Lung.Ports.chiefPorts ch, sysText := LungSpec.Preamble.chiefPreamble, members := some (Lung.Ports.chiefMembers ch),
-             pump := do pure (← ch.poll).toList, spill := cdir / "spill", roleInbox := true }
+             pump := do pure (← ch.poll).toList, roleInbox := true }
   if let some s := p.steward then
     let fdir : System.FilePath := s.dir
     let (rec, all) ← openQueue fdir
     let fl ← Lung.Fleet.Fleet.open fdir s.repo s.project s.request s.depth s.maxTasks (rec "task") (ofKind all "task")
     return { ports := Lung.Ports.fleetPorts fl, sysText := LungSpec.Preamble.stewardPreamble, members := some (Lung.Ports.fleetMembers fl),
-             pump := do pure (← fl.poll).toList, spill := fdir / "spill", roleInbox := true }
+             pump := do pure (← fl.poll).toList, roleInbox := true }
   let some s := p.solo | throw (IO.userError "no role")
   let work : System.FilePath := s.work
   let state : System.FilePath := s.state
@@ -70,13 +69,9 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
       pathExtra := s.pathExtra, network := s.network, timeoutMs := lim.pyMs }
   let sb ← Lung.Py.Sandbox.new cfg
   let stop ← IO.mkRef none
-  let spill := state / "spill"
-  let ex (out : String) : IO String := do
-    -- the same excerpt the interpreter applies to every text that enters the context
-    Lung.Store.excerpt lim.excerptBytes spill (← IO.monoNanosNow) out
   -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
   let orient ← Lung.Instructions.orientation s.workNamed true
-  pure { ports := #[Lung.Ports.pythonPort sb ex stop], sysText := LungSpec.Preamble.nativePreamble ++ LungSpec.Outcome.sysNote (LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") true) ++ orient, sandbox := some sb, spill, stop := some stop }
+  pure { ports := #[Lung.Ports.pythonPort sb stop], sysText := LungSpec.Preamble.nativePreamble ++ LungSpec.Outcome.sysNote (LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") true) ++ orient, sandbox := some sb, stop := some stop }
 
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
 def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) : IO (Option Lung.Verifier.Cfg × Nat) := do
@@ -108,7 +103,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
   let outcomes := LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") (setup.members.isNone && setup.sandbox.isSome)
   let base0 := setup.ports.push (Lung.Ports.recallPort storeR)
   let env : Lung.Interp.Env :=
-    { store := storeR, calls := callsR, tools := (LungSpec.Outcome.toolsFor outcomes base0.toList (Lung.Ports.finishPort callsR)).toArray, sandbox := setup.sandbox, spillDir := setup.spill,
+    { store := storeR, calls := callsR, tools := (LungSpec.Outcome.toolsFor outcomes base0.toList (Lung.Ports.finishPort callsR)).toArray, sandbox := setup.sandbox,
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
       inbox := (← inboxFor setup jpath), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
