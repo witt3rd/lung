@@ -53,6 +53,25 @@ so the ratchet reports both (it never refuses, decision 0022).
 JSON-RPC has no code in the tree (grep finds the words only in `docs/studies/codex-agent-loop.md`) and the
 C substrate and the Python guest are outside Lean: they are the carve-out table below.
 
+## After the journal migration (commit `f995d98`: `Lung.Jnl` runs on the pinned `vbm-journal`)
+
+Measured with the same two commands on `23fb0e6` (the parent) and `f995d98` (reported, not gated; the table above is the older snapshot):
+
+| | before (`23fb0e6`) | after (`f995d98`) |
+|---|---:|---:|
+| spec (specified) | 247,439 | 276,465 |
+| handler | 75,355 | 74,816 |
+| boundary (the library's extern shims) | 0 | 9 |
+| unverified (`Lung.Durable` is 77) | 1,939 | 2,016 |
+| specified share | 76.19 % | 78.25 % |
+| journal handlers: `Jnl` + `Sign` + `JournalIO` | 4,730 (3,380 + 1,347 + 3) | 4,273 (3,668 + 605) |
+| `substrate/journal.c` | 126 lines | deleted (the library's C is the shim table) |
+
+The handler mass fell by 539, of which the journal's 457: the protocol (recovery, append, the chain, the signature, the torn tail) is the library's now, but `Journal.open`'s sequence
+(1,364 nodes: take the lock, reset, drop the signature, load the key, recover, read, print the note) is still handler code. Most of the share rise (+2.06 points) is the library's
+30,454 reached nodes being counted as specified (its rev and spec_hash match the lock) and `LungSpec.JournalDrive`; lung's own proof effort is `JournalDrive` (about 120 lines).
+The library's `@[extern]` shims are counted as boundary items now (`scripts/ClosureGate.lean`: an extern of a pinned library is a boundary item, not spec).
+
 ## The carve-out table: executed, outside Lean, unverified
 
 Every row is an entry of `docs/trust-ledger.md`; the key column is its `Covers:` key, so the gate
@@ -61,7 +80,7 @@ entry fails.
 
 | Carve-out | Why it cannot be proved here | Ledger entry | Key |
 |---|---|---|---|
-| `substrate/journal.c` write + fsync (126 lines) | durable append is a syscall contract; the file's bytes are proved over it (`LungSpec.Substrate`, A1-A11) | T01 | `file:substrate/journal.c`, `extern:lung_journal_append`, `extern:lung_journal_truncate`, `os:fsync` |
+| The journal's shims: `native/vbm_journal.c` of the pinned `vbm-journal` (write, fsync, fsyncDir, truncate, readFile, replace, SHA-256; lung's own `substrate/journal.c` was deleted) | durable append is a syscall contract; the library proves its driver equal to its model over these (`impl_step_eq`), the C meeting its model is tested, not proved | T01, T33 | `module:Lung.Durable`, `module:VbmJournal.Real`, `module:VbmJournal.Sha256`, `pin:vbm-journal` |
 | `substrate/http.c` socket + TLS (417 lines) | no machine-checked model of the TLS stack exists here; only its assumed contract is stated | T02 | `file:substrate/http.c`, `extern:lung_http_request`, `os:eventfd`, `os:dns` |
 | OpenSSL (libssl, libcrypto) | linked statically from the Lean toolchain; remote and unmodelled | T03 | `lib:ssl`, `lib:crypto` |
 | libc and the kernel's syscall surface | glibc and the syscall surface are outside the proofs | T05 | `libc` |
