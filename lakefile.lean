@@ -10,6 +10,9 @@ require «vbm-json» from git "https://github.com/witt3rd/vbm-json.git" @ "320e4
 /-- The second pinned library (decision 0015, lane R3): the wire contract of the LLM provider conventions (reply decode, stream fold, usage, finish class, error classes). Its one dependency is `vbm-json`, the same pin as above: no diamond. -/
 require «vbm-llm» from git "https://github.com/witt3rd/vbm-llm.git" @ "b2ebfd01702eba3f066c87524f40eeac492b57f5"
 
+/-- The third pinned library (decision 0015, slice 3 of the journal migration): the verified journal, a model and an implementation over six OS operations plus SHA-256, proved equal step for step (`impl_step_eq`). Its C shim table is `native/vbm_journal.c`. Nothing imports it yet. -/
+require «vbm-journal» from git "https://github.com/witt3rd/vbm-journal.git" @ "cc9bb4f3c3932b2af9e68ddb720bae2135c9ca1d"
+
 @[default_target]
 lean_lib Lung where
   srcDir := "impl"

@@ -295,6 +295,15 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Plan:** verify, as T26: add the library's proof modules to lung's Tier 2.
 - **Covers:** `pin:vbm-llm`
 
+### T33. vbm-journal: the verified journal (a model, a driver over six OS operations and SHA-256, proved equal step for step), a pinned library (decision 0015; journal migration, slice 3)
+- **What:** `witt3rd/vbm-journal`, a Lean library (`VbmJournal`, `Init` only) with its own trusted C shim table `native/vbm_journal.c` (write, fsync, fsyncDir, truncate, readFile, replace, sha256), and `VbmJournalProofs` (`impl_step_eq`, `impl_run_eq`: the driver over the shims' models is the slice-1 model: append-only, chain integrity, crash consistency, fencing, recovery, the signed head). Pinned at `cc9bb4f`; lung counts its executed Lean mass as **specified** only while the checkout is the one `scripts/pinned-libs.lock` names. Nothing imports it yet: the adapter (`Lung.Jnl` over `driveSigned`/`readSigned`) and the deletion of the old handler code are the following slices.
+- **Enters:** `scripts/pinned-libs.lock`, `lakefile.lean`, `lake-manifest.json`; the library's C is built by lake with the dependency and linked into the executables that import it. Its C is the library's ledger (S1-S7, P1-P3 in its `docs/trust-ledger.md`), tested there against the Lean models.
+- **Assumes:** docs/decisions/0015-pinned-library.md; the library's own `docs/trust-ledger.md` (S1-S7, P1-P3). **Trusted, not re-proved here:** its proofs (its own Tier 1 and Lean kernel), its C shims, the Lean compiler's C for it (T07).
+- **Test:** scripts/test_pinned_lib.sh; the library's own differential and crash tests (its Tier 1).
+- **Owner:** captain; upstream vbm-journal is ours (`witt3rd/vbm-journal`, the vbm-foundation lane).
+- **Plan:** verify, as T26; replace T01's `substrate/journal.c` with this shim table.
+- **Covers:** `pin:vbm-journal`
+
 ## The wake path today (what starts an agent, outside the proofs; decision 0016 replaces it slice by slice)
 
 Four things decide when the chief runs and none is in the closure: a bash script with embedded Python, a systemd unit that fires it, a second host that watches it, and a directory the
