@@ -304,6 +304,15 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Plan:** verify, as T26; replace T01's `substrate/journal.c` with this shim table.
 - **Covers:** `pin:vbm-journal`
 
+### T34. vbm-context: context reduction under fixed budgets (the pointer excerpt, old-block elision, the primary prompt, the typed state, the tail), a pinned library (decision 0015; the context lane)
+- **What:** `witt3rd/vbm-context`, a Lean library (`VbmContext`, `Init` only, no dependency) with `VbmContextProofs`: the excerpt is a pure view of a text over a fixed byte budget (head, note, tail; the whole is the caller's to keep), elision replaces old bulky blocks by one-line placeholders naming a store handle in one counted batch and never touches the first block or the latest turns, and none of it reads a model's context window. Pinned at `47aa8f4`; lung counts its executed Lean mass as **specified** only while the checkout is the one `scripts/pinned-libs.lock` names. Nothing imports it in this slice.
+- **Enters:** `scripts/pinned-libs.lock`, `lakefile.lean`, `lake-manifest.json`. No C.
+- **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** its proofs (its own Tier 1 and Lean kernel), the Lean compiler's C for it (T07).
+- **Test:** scripts/test_pinned_lib.sh.
+- **Owner:** captain; upstream vbm-context is ours (`witt3rd/vbm-context`).
+- **Plan:** verify, as T26; replace lung's `LungSpec.Excerpt` and `elideUntil` by it (the following slices).
+- **Covers:** `pin:vbm-context`
+
 ## The wake path today (what starts an agent, outside the proofs; decision 0016 replaces it slice by slice)
 
 Four things decide when the chief runs and none is in the closure: a bash script with embedded Python, a systemd unit that fires it, a second host that watches it, and a directory the

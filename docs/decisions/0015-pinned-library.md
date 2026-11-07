@@ -36,3 +36,6 @@ Wired (lane R3), in the order the numbers allowed (each slice measured against t
 
 ## Slice 4: `vbm-journal`, the third pin (journal migration, slice 3 of that lane)
 `vbm-journal` (`witt3rd/vbm-journal`, rev `cc9bb4f`: slice 2, the verified implementation over the OS operations, proved equal to the slice-1 model) is pinned as the others (trust ledger T33; lock SPEC_PATHS `VbmJournal/ VbmJournal.lean native/vbm_journal.c lakefile.lean lake-manifest.json lean-toolchain`, the C shim table included so that an edit of it voids the pin). Nothing imports it in this slice; the adapter and the removal of `Lung.Jnl`'s handler code follow.
+
+## Slice 5: `vbm-context`, the fourth pin (the context lane)
+`vbm-context` (`witt3rd/vbm-context`, rev `47aa8f4`: the pointer excerpt, old-block elision under fixed budgets that read no model window, the primary prompt, the typed state, the ephemeral tail; `Init` only, no dependency) is pinned as the others (trust ledger T34; lock SPEC_PATHS `VbmContext/ VbmContext.lean VbmContextProofs/ lakefile.lean lake-manifest.json lean-toolchain`, its proofs included so that an edit of a claim voids the pin). Nothing imports it in this slice: the next slices wire the excerpt and the elision (lung's own `LungSpec.Excerpt` and `elideUntil` go) and fix the working-context budget, independent of the provider's window.
