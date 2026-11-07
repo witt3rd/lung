@@ -51,13 +51,13 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
     let (rec, all) ← openQueue cdir
     let away0 := LungSpec.awayOf ((ofKind all "away").toList.map (· == "on"))
     let ch ← Lung.Chief.Chief.open cdir c.repo c.project c.maxItems ledger (rec "item") (ofKind all "item") (rec "away") away0
-    return { ports := Lung.Ports.chiefPorts ch, sysText := Lung.Llm.chiefPreamble, members := some (Lung.Ports.chiefMembers ch),
+    return { ports := Lung.Ports.chiefPorts ch, sysText := LungSpec.Preamble.chiefPreamble, members := some (Lung.Ports.chiefMembers ch),
              pump := do pure (← ch.poll).toList, spill := cdir / "spill", roleInbox := true }
   if let some s := p.steward then
     let fdir : System.FilePath := s.dir
     let (rec, all) ← openQueue fdir
     let fl ← Lung.Fleet.Fleet.open fdir s.repo s.project s.request s.depth s.maxTasks (rec "task") (ofKind all "task")
-    return { ports := Lung.Ports.fleetPorts fl, sysText := Lung.Llm.stewardPreamble, members := some (Lung.Ports.fleetMembers fl),
+    return { ports := Lung.Ports.fleetPorts fl, sysText := LungSpec.Preamble.stewardPreamble, members := some (Lung.Ports.fleetMembers fl),
              pump := do pure (← fl.poll).toList, spill := fdir / "spill", roleInbox := true }
   let some s := p.solo | throw (IO.userError "no role")
   let work : System.FilePath := s.work
@@ -76,7 +76,7 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
     Lung.Store.excerpt lim.excerptBytes spill (← IO.monoNanosNow) out
   -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
   let orient ← Lung.Instructions.orientation s.workNamed true
-  pure { ports := #[Lung.Ports.pythonPort sb ex stop], sysText := Lung.Llm.nativePreamble ++ LungSpec.Outcome.sysNote (LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") true) ++ orient, sandbox := some sb, spill, stop := some stop }
+  pure { ports := #[Lung.Ports.pythonPort sb ex stop], sysText := LungSpec.Preamble.nativePreamble ++ LungSpec.Outcome.sysNote (LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") true) ++ orient, sandbox := some sb, spill, stop := some stop }
 
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
 def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) : IO (Option Lung.Verifier.Cfg × Nat) := do
