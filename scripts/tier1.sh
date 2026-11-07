@@ -62,6 +62,9 @@ ln -s "$HOME/.cache/mise" "$run/home/.cache/mise"   # hermetic-ok: the one share
 mkdir -p "$run/home"; export GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL:-$HOME/.gitconfig}; export HOME=$run/home   # hermetic-ok: reads the caller's gitconfig, writes nothing
 
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
+# The pinned libraries first, alone: on a cold tree vbm-json's link objects name vbm-simd's modules a second way (`@vbm-simd/+VbmSimd.X:o`), and two jobs of one module written at once in one lake run corrupt each other's
+# output (a truncated .setup.json, a missing .olean: the failed CI run of d37dbf0, a lander run on x). Built here they are up to date for the one build below.
+lake build VbmSimd LeanJson VbmLlm
 lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint
 # 2a. The zero-warning mechanism (scripts/check-zero-warning.sh): the option is set; a file with a warning FAILS with the warning's own diagnostic (a refused or missing lake also fails, with another message: that is not a pass); a clean file passes.
 scripts/check-zero-warning.sh
