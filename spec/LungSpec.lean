@@ -69,6 +69,7 @@ import LungSpec.Mailbox
 import LungSpec.Mandate
 import LungSpec.Mesh
 import LungSpec.MeshConfig
+import LungSpec.MeshPlan
 import LungSpec.Observer
 import LungSpec.ObserverWire
 import LungSpec.Off
