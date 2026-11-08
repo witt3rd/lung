@@ -64,6 +64,7 @@ import LungSpec.Liveness
 import LungSpec.LogFile
 import LungSpec.Mailbox
 import LungSpec.Mandate
+import LungSpec.Observer
 import LungSpec.Off
 import LungSpec.OffGate
 import LungSpec.Outcome
