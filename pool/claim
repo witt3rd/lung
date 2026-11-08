@@ -236,6 +236,8 @@ else
 fi
 # the worker runs in its own process group (the trap signals that group: a pid this run started); no LUNG_*/MOCK_* of the caller reaches anything except what is named here
 cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); do cleanenv+=(-u "$v"); done
+round=1; prompt0=$prompt   # the worker owns the job (HVTBD): task, land, and on a real landing failure back to the agent, at most 3 rounds
+while :; do
 t1=$(date +%s)
 setsid env "${cleanenv[@]}" TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"} bash -c '
   cd "$1" && timeout --kill-after=20 "$2" mise exec -- scripts/task "$3" "$4" 2>&1 | while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done
@@ -281,12 +283,27 @@ if [ "$o" = done ] && [ "$k" = verified ]; then
        elif lcmd=$(p ".landers[\"$project\"] // \"scripts/land-direct\""); [ ! -x "$wtp/${lcmd%% *}" ]; then o=blocked; k=noLander; say "NOLANDER $id: $project has no executable ${lcmd%% *}: nothing is pushed by any other route; branch $br keeps the commit"
        else
          # the project's OWN lander, in the item's worktree (a repository we own lands direct); mise may meet an untrusted checkout of another repository: trust the clone cache's paths for this process only
-         ( cd "$wtp" && { [ -z "$foreign" ] || export MISE_TRUSTED_CONFIG_PATHS="$HOME_/repos"; } && LAND_DEADLINE=3600 LAND_ATTEMPTS=30 TEST_JOBS=2 timeout --kill-after=30 5400 mise exec -- $lcmd ) > "$scratch/land.log" 2>&1; lrc=$?
+         for la in 1 2 3; do ( cd "$wtp" && { [ -z "$foreign" ] || export MISE_TRUSTED_CONFIG_PATHS="$HOME_/repos"; } && LAND_DEADLINE=3600 LAND_ATTEMPTS=30 TEST_JOBS=2 timeout --kill-after=30 5400 mise exec -- $lcmd ) >> "$scratch/land.log" 2>&1; lrc=$?; [ "$lrc" = 17 ] || break; done   # 17: main moved faster than the lander: land again, no agent needed
          if [ "$lrc" = 0 ]; then o=landed; landed_sha=$(tail -n 1 "$scratch/land.log" | jq -r '.sha // empty' 2>/dev/null | cut -c1-7); [ -n "$landed_sha" ] || landed_sha=$(git -C "$wtp" ls-remote origin refs/heads/main 2>/dev/null | cut -c1-7); : > "$r/landed"
          else o=blocked; k=landRefused; say "LAND $id: the lander said exit $lrc: $(tail -n 4 "$scratch/land.log" | tr '\n' ' ')"; fi
        fi;;
   esac
 fi
+# a REAL landing failure (13: Tier 1 failed on the rebased tree; 11: a rebase conflict) goes back to the agent: rebase the worktree onto main, give it the lander's words, run again
+if [ "$k" = landRefused ] && [ "$round" -lt 3 ] && { [ "$lrc" = 13 ] || [ "$lrc" = 11 ]; } && git -C "$wtp" fetch -q origin && git -C "$wtp" rebase -q origin/main 2>/dev/null; then
+  for f in "$scratch/journals/"*.journal; do [ -e "$f" ] && mv -f "$f" "${f%.journal}.r$round.journal"; done
+  cp -f "$scratch/land.log" "$scratch/land.r$round.log"; cp -f "$scratch/agent.out" "$scratch/agent.r$round.out"
+  round=$((round + 1))
+  prompt="$prompt0
+
+ROUND $round. Your commit did not land. The lander rebased it onto main and ran Tier 1; it failed (exit $lrc). The worktree is now rebased onto main. What the lander said:
+$(grep -a -E 'FAIL|fail|error|conflict|tier1:' "$scratch/land.log" | tail -n 30)
+Find the cause, fix it in this worktree, and finish again. Never weaken a check or a test to make it pass."
+  : > "$scratch/land.log"; say "REPAIR $id: round $round, the lander said exit $lrc"; continue
+fi
+[ -z "${wtp:-}" ] || git -C "$wtp" rebase --abort 2>/dev/null || :
+break
+done
 jq -nc --arg o "$o" --arg k "$k" --arg s "$sha" --arg b "$br" --arg h "$me" --arg f "$fin" --arg v "$verdict" --arg ft "$ftests" --arg ls "$landed_sha" --arg pj "$project" --arg wh "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" --arg w "$worker" --argjson tr "$trc" --argjson c "${calls:-0}" --argjson pt "${ptok:-0}" \
   --argjson ct "${ctok:-0}" --argjson wall "$((t2 - t1))" --arg inf "${infer:-0}" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,project:$pj,what:$wh,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud}' > "$scratch/summary.json"
 fin "$(cat "$scratch/summary.json")" && reported=1
