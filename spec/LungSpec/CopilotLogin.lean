@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import LungSpec.Records
+import LungSpec.JsonRead
 /-! # The Copilot credential store and its bearer cache, as functions (glue F2c)
 
 A Copilot login is a long-lived GitHub token exchanged on demand for a short-lived Copilot bearer (renewed five minutes before it expires) that also names the API host. `Lung.Copilot` kept the login's file

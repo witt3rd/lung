@@ -1,7 +1,7 @@
 import Lean.Data.Json
 import Std.Data.TreeMap.Raw.Lemmas
 import LungSpec.Actor
-import LungSpec.Records
+import LungSpec.JsonRead
 /-! # What the context stores for a tool turn, and how it is shown to the model (glue inventory rows 16a, 16b)
 
 The agent's context is a list of text blocks. A reply that makes tool calls is stored as one assistant block whose text is a small JSON envelope

@@ -1,6 +1,6 @@
 import Lean.Data.Json
 import LungSpec.Policy
-import LungSpec.Records
+import LungSpec.JsonRead
 /-! # The limits of a run, and where each comes from, as functions (glue F1a: `Lung.Limits`'s deciding code)
 
 `Lung.resolveLimits` read eight environment variables, chose where the context window comes from, and `discoverWindow` asked the provider for its model list, found the

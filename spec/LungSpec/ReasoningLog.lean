@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import LungSpec.Records
+import LungSpec.JsonRead
 import LungSpec.Codec
 import LungSpec.CallNumbers
 import LungSpec.ReasoningText

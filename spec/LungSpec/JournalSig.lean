@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import LungSpec.Records
+import LungSpec.JsonRead
 /-! # The journal's signature: what is signed, how it is read back and when a journal is accepted, as functions (glue F2a)
 
 The hash chain makes an edit of *some* record detectable, but anyone who can write the file can rebuild a consistent chain or cut the journal back. So the chain head is signed after every append:

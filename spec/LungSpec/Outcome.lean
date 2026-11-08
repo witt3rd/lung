@@ -1,3 +1,5 @@
+import LungSpec.Feasibility
+import LungSpec.Refusal
 import Lean.Data.Json
 import LungSpec.Stored
 import LungSpec.Codec

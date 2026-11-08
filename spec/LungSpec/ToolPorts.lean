@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import LungSpec.Records
+import LungSpec.JsonRead
 /-! # The tool ports' words: what a port's arguments say, what `recall` answers and what a verb port logs, as functions (glue F2b)
 
 A tool is a port (decision 0007 section 11): a name, the schema the model sees, a cheap check that the arguments fit, and a runner. `Lung.Ports` built the three ports and decided, in I/O code, what each

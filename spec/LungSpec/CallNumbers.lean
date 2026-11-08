@@ -1,6 +1,6 @@
 import Lean.Data.Json
 import Std.Data.TreeMap.Raw.Lemmas
-import LungSpec.Records
+import LungSpec.JsonRead
 import LungSpec.Codec
 import LungSpec.WireReply
 /-! # The per-call numbers: what each model call took and what the harness spent around it (the instrument of the efficiency work)
