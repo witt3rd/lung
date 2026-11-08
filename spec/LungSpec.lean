@@ -27,6 +27,7 @@ import LungSpec.Codec
 import LungSpec.Context
 import LungSpec.Continuation
 import LungSpec.CopilotLogin
+import LungSpec.Deadline
 import LungSpec.Delegation
 import LungSpec.Delivery
 import LungSpec.DeviceFlow
