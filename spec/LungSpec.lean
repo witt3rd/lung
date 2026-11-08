@@ -33,7 +33,6 @@ import LungSpec.Delivery
 import LungSpec.DeviceFlow
 import LungSpec.Door
 import LungSpec.EditSteer
-import LungSpec.PathGuard
 import LungSpec.Feasibility
 import LungSpec.Fence
 import LungSpec.FinishCheck
@@ -74,6 +73,7 @@ import LungSpec.Off
 import LungSpec.OffGate
 import LungSpec.Outcome
 import LungSpec.OutcomeEnd
+import LungSpec.PathGuard
 import LungSpec.PeerGrant
 import LungSpec.Persist
 import LungSpec.Policy
