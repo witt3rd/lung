@@ -17,7 +17,7 @@ CI model `docs/decisions/0012-land-direct.md` with `docs/worker-brief.md`, and t
 - `impl/`  — Lean implementations. Agents merge freely if gates pass.
 - `substrate/` — the C23 execution substrate (HTTP/TLS client, durable journal): trusted and unverified, so it is on the trust boundary (`docs/trust-boundary.md`).
 - `docs/`  — decisions (`docs/decisions/`), trust-boundary ledger.
-- `scripts/` — gate scripts (tier1, tier2, audit).
+- `scripts/` — gate scripts (tier1).
 
 ## Status
 Spec, proofs, runtime and a real-model driver exist for the agent loop (budget, retry, cancel, steer/follow-up,
@@ -36,7 +36,6 @@ five other harnesses.
   depth guards), and every `scripts/test_*.sh`; the ratchets (generated C, closure — specified share and handler mass —
   footprint, in-place updates, obligation ledger) are measured and printed, never gated. A crew's own finishing gate is
   the cheaper, diff-selected `scripts/gate-finish.py`, not Tier 1.
-- `scripts/tier2.sh` (post-merge, slow): Tier 1 again, the process half of the footprint gate, `leanchecker --fresh`
   over `LungSpec` and `Lung`, the axiom gate, the external kernel (nanoda), the mock `e2e` acceptance run, and the pool
   conformance legs (where the host enables them).
 
