@@ -7,8 +7,9 @@ Implemented in `impl/Lung/Instructions.lean`, `impl/Lung/guest.py` and `impl/Lun
 ## AGENTS.md: stacked along the path tree
 - **Above and at the workspace:** every `AGENTS.md` from the filesystem root down to the workspace, **outermost first**, is
   appended to the agent's system text (so `~/AGENTS.md` sets the machine's rules, a repo's file its own, and the more specific
-  text comes last and wins where they differ). The system text is persisted as the journal's first record, so it is the same
-  byte for byte for the whole run and across restarts (and the prompt cache stays warm).
+  text comes last and wins where they differ). The system text is persisted in the journal as the stored text handle 0 (the limits
+  header is the journal's first record), so it is the same byte for byte for the whole run and across restarts (and the prompt cache
+  stays warm).
 - **Below the workspace (nested):** an `AGENTS.md` in a subdirectory applies only to that subtree, so it is **not** preloaded.
   The first time the agent touches a path under it (`read`, `write`, `edit`, `ls`), the python helper prepends it to the result,
   once; `LUNG_AGENTS_SEEN` tells the guest what was already loaded.
@@ -34,7 +35,7 @@ Implemented in `impl/Lung/Instructions.lean`, `impl/Lung/guest.py` and `impl/Lun
 ## Not done
 - **Skills for the chief and steward** (they have no file tool and a fixed preamble instead of the workspace's instructions).
   A `read_skill` verb would do it.
-- **Trust gating** of project-level skills (the spec suggests it for untrusted repos). Every repo lung works on today is
+- **Trust gating** of project-level skills. Every repo lung works on today is
   ours; revisit before pointing it at a foreign checkout.
 - **Skill `scripts/`** run in the jail like any other code, but a skill that needs a tool the jail lacks will fail.
 - Skills loaded by the *harness* on a trigger (rather than by the model's choice) and re-reading skills when they change
