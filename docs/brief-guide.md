@@ -39,11 +39,10 @@ Each was too large, or unverifiable from inside the jail. Size is the discipline
     placeholders can land.
 
 ## Priorities
-A higher number is claimed first.
-1. Housekeeping, prose and style.
-2. Speed: fewer calls, fewer files, fewer tools.
-3. The smallest diff that has the outcome.
-4. Correctness of what lands: zero warnings, a real proof, no weakened statement.
+The pool item field `priority` is a natural number, and bigger is more urgent (`spec/LungSpec/Pool.lean`
+line 23). The effective priority adds one point per quantum of waiting (default 600 s, line 144, `eff`),
+so an older item eventually outranks a newer one with a higher number and nothing starves. Ties go to the
+older item, then to the smaller id.
 
 ## Checklist (one screen)
 - [ ] One outcome, in one sentence, with no "and".
