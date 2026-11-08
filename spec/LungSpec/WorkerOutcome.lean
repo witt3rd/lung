@@ -113,5 +113,49 @@ theorem done_only_exit_zero (trc : Nat) (r : Report) (marked : Bool) (d : Nat)
     | blockedWord => simp [classify, byReport] at h
     | failed => simp [classify, byReport] at h
 
+/-! ## `classify'`: the corrected precedence
+
+`classify` above is the spec of the bash today, kept for conformance. It reads the report word first, and the empty word is
+`agentFailed`, so a run killed at the wall — the `timeout` wrapper's 124, the kill's 137, which print no report line at all
+— is `blocked agentFailed` and never `blocked timeout`. `classify'` states the precedence the Worker layer wants
+(`docs/decisions/0024-worker-layer.md`): the harness killed the run, and a harness fact outranks an agent claim. -/
+
+/-- **The corrected precedence.** (1) A blocked marker is `blockedStop`. (2) Exit 124 or 137 is `blocked timeout`, whatever
+the report word says. (3) Otherwise `classify`. -/
+def classify' (trc : Nat) (r : Report) (marked : Bool) : Result :=
+  match marked, trc with
+  | true, _ => .blocked .blockedStop
+  | false, 124 => .blocked .timeout
+  | false, 137 => .blocked .timeout
+  | false, _ => classify trc r false
+
+/-- **The wall outranks the word**: exit 124 or 137 is `blocked timeout` for every report word. -/
+theorem timeout_wins (trc : Nat) (r : Report) (h : trc = 124 ∨ trc = 137) :
+    classify' trc r false = .blocked .timeout := by
+  rcases h with h | h <;> subst h <;> rfl
+
+/-- **A marker outranks everything**, as in `classify`. -/
+theorem marker_wins' (trc : Nat) (r : Report) : classify' trc r true = .blocked .blockedStop := rfl
+
+/-- **`classify'` is `classify` off the wall**: the two agree at every exit code but 124 and 137. -/
+theorem classify'_eq_classify (trc : Nat) (r : Report) (m : Bool) (h124 : trc ≠ 124) (h137 : trc ≠ 137) :
+    classify' trc r m = classify trc r m := by
+  cases m with
+  | true => rfl
+  | false => unfold classify'; split <;> simp_all
+
+/-- **The result is never `done` unless the task exit code is 0**, as for `classify`. -/
+theorem done_only_exit_zero' (trc : Nat) (r : Report) (m : Bool) (d : Nat)
+    (h : classify' trc r m = .done d) : trc = 0 := by
+  cases m with
+  | true => simp [classify'] at h
+  | false =>
+    by_cases h124 : trc = 124
+    · subst h124; simp [classify'] at h
+    · by_cases h137 : trc = 137
+      · subst h137; simp [classify'] at h
+      · rw [classify'_eq_classify trc r false h124 h137] at h
+        exact done_only_exit_zero trc r false d h
+
 end WorkerOutcome
 end LungSpec
