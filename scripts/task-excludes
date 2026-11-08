@@ -1,0 +1,8 @@
+# Build caches the harness never commits (scripts/task: git add -A with core.excludesFile). A project's own .gitignore applies as well.
+__pycache__/
+*.py[co]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+.DS_Store

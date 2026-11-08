@@ -90,7 +90,7 @@ elif [ -n "$fast" ]; then
   (cd "$work" && bash -c "$verify") || vrc=$?
   case $vrc in 0) vmsg="verified: the repository's own fast checks passed ($fast); its Tier 1 runs at landing";; *) vmsg="NOT verified: the repository's own fast checks FAILED ($fast)"; vrc=1;; esac
 elif [ -n "$verify" ]; then vmsg="verified only by the in-jail LUNG_TASK_VERIFY ($verify): the harness did not re-run it"; fi
-git -C "$work" add -A
+git -C "$work" -c core.excludesFile="$repo/scripts/task-excludes" add -A   # a project's own .gitignore applies; build caches never ride along
 subject=$(printf '%s' "${prompt%%$'\n'*}" | cut -c1-72)
 msg="feat: $subject
 

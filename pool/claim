@@ -149,18 +149,18 @@ fin() {   # fin OUTCOME_JSON: the one report of this delivery; refused = the lea
 }
 tel() {  # tel OUTCOME_JSON: ONE JSON line of run telemetry appended to $LUNG_HOME/items.jsonl; an observation, never a decision: no exit code, stdout or order of the run changes, a failed write is ignored
   local js=$1 o k t1s= att=1 n2 ts wall=; o=$(jq -r '.outcome // empty' <<<"$js" 2>/dev/null); k=$(jq -r '.kind // empty' <<<"$js" 2>/dev/null)
-  n2=$(awk '{print $1}' /proc/loadavg 2>/dev/null); ts=$(date +%s); [ -z "${t1:-}" ] || [ -z "${t2:-}" ] || wall=$((t2 - t1))
+  n2=$(awk '{print $1}' /proc/loadavg 2>/dev/null); ts=$(date +%s); wall=${sw:-}
   if [ -f "$scratch/land.log" ]; then att=$(grep -c 'main moved' "$scratch/land.log" 2>/dev/null); att=$((1 + ${att:-0})); t1s=$(tail -n 1 "$scratch/land.log" 2>/dev/null | jq -r '.tier1_seconds // empty' 2>/dev/null); fi
   jq -nc --arg id "$id" --arg host "$me" --arg project "$project" --arg outcome "$o" --arg kind "$k" --arg sha "${sha:-}" \
     --arg enq "${enq0:-}" --arg claim "$t0" --arg report "$ts" --arg wall "$wall" --arg calls "${calls:-}" --arg pt "${ptok:-}" --arg ct "${ctok:-}" \
-    --arg t1s "$t1s" --arg att "$att" --arg l1 "${ld0:-}" --arg l2 "$n2" \
+    --arg t1s "$t1s" --arg att "$att" --arg rounds "${round:-}" --arg l1 "${ld0:-}" --arg l2 "$n2" \
     'def n: if type == "string" and test("^-?[0-9]+([.][0-9]+)?$") then tonumber else null end;
      def s: if . == "" then null else . end;
      {id:($id|s), host:($host|s), project:($project|s), outcome:($outcome|s), kind:($kind|s), sha:($sha|s),
       enq_to_claim_s:([($enq|n), ($claim|n)] | if all(. != null) then (.[1] - .[0] | floor) else null end),
       claim_to_report_s:([($claim|n), ($report|n)] | if all(. != null) then .[1] - .[0] else null end),
       task_wall_s:($wall|n), calls:($calls|n), prompt_tokens:($pt|n), cached_tokens:($ct|n), tier1_seconds:($t1s|n),
-      land_attempts:($att|n), load1_at_claim:($l1|n), load1_at_report:($l2|n), ts_report:($report|n)}' 2>/dev/null >> "$HOME_/items.jsonl" || true
+      land_attempts:($att|n), rounds:($rounds|n), load1_at_claim:($l1|n), load1_at_report:($l2|n), ts_report:($report|n)}' 2>/dev/null >> "$HOME_/items.jsonl" || true
 }
 beat() {   # the lease sidecar: renew every BEAT seconds; refused = lost: stop this run (TERM to the script, whose trap destroys what it made); unreachable = try again next beat
   while sleep "$BEAT"; do "$Q" renew pool "$msg" "$gen" "$LEASE" >/dev/null 2>&1; rc=$?
@@ -238,7 +238,8 @@ else
 fi
 # the worker runs in its own process group (the trap signals that group: a pid this run started); no LUNG_*/MOCK_* of the caller reaches anything except what is named here
 cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); do cleanenv+=(-u "$v"); done
-round=1; prompt0=$prompt   # the worker owns the job (HVTBD): task, land, and on a real landing failure back to the agent, at most 3 rounds
+round=1; prompt0=$prompt   # the worker owns the job (HVTBD): task, land, and on a real failure back to the same instance, at most 3 rounds
+sc=0; sp=0; scc=0; sw=0; sinf=0; : > "$scratch/conflicted"   # what every round spent, summed for the report; the files a conflict left to resolve
 while :; do
 t1=$(date +%s)
 setsid env "${cleanenv[@]}" TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"} bash -c '
@@ -253,6 +254,7 @@ met=$(sed -n 's/^\[metrics\] model calls \([0-9]*\), prompt tokens \([0-9]*\), c
 # inference vs harness wall: the agent prints "[core] LLM call ->" when it sends a request and "[core] usage: prompt N tokens, cached M" (or "provider failure") when the reply is in:
 # the stamped output (EPOCHREALTIME per line) gives the gap = inference seconds; everything else in the task wall (python calls, the in-jail gate, the outside finish check, the commit) is harness
 infer=$(awk '$2=="[metrics]" {exit} $2=="[core]" && $3=="LLM" && $4=="call" {t=$1} $2=="[core]" && ($3=="usage:" || $3=="provider") && t {s+=$1-t; t=0} END{printf "%.1f", s}' "$scratch/agent.out" 2>/dev/null)
+sc=$((sc + ${calls:-0})); sp=$((sp + ${ptok:-0})); scc=$((scc + ${ctok:-0})); sw=$((sw + t2 - t1)); sinf=$(awk -v a="$sinf" -v b="${infer:-0}" 'BEGIN{printf "%.1f", a + b}')
 sha=; head=$(git -C "$work" rev-parse HEAD); [ "$head" = "$base" ] || sha=$(git -C "$work" rev-parse --short HEAD)
 marker=$(ls "$scratch/journals/"*.blocked 2>/dev/null | head -1)
 # ---- the typed outcome. TODAY (typed outcomes are not landed: issues 142/143) it is read from three places: the agent's last report line (its first word), the exit of scripts/task
@@ -282,6 +284,8 @@ if [ "$o" = done ] && [ "$k" = verified ]; then
     off) say "verified $id held (LUNG_LAND=off): branch $br keeps the commit";;
     *) wtp=$(wt_of "$repo" "${br#agent/}")
        if [ -z "$wtp" ]; then o=blocked; k=noWorktreeToLand
+       elif left=$(for f in $(cat "$scratch/conflicted"); do grep -q -E '^(<<<<<<<|>>>>>>>)( |$)' "$wtp/$f" 2>/dev/null && printf ' %s' "$f"; done); [ -n "$left" ]; then
+         o=blocked; k=landRefused; lrc=11; printf 'FAIL: git conflict markers are still in:%s\n' "$left" > "$scratch/land.log"; say "LAND $id: conflict markers left in:$left"
        elif lcmd=$(p ".landers[\"$project\"] // \"scripts/land-direct\""); [ ! -x "$wtp/${lcmd%% *}" ]; then o=blocked; k=noLander; say "NOLANDER $id: $project has no executable ${lcmd%% *}: nothing is pushed by any other route; branch $br keeps the commit"
        else
          # the project's OWN lander, in the item's worktree (a repository we own lands direct); mise may meet an untrusted checkout of another repository: trust the clone cache's paths for this process only
@@ -291,24 +295,52 @@ if [ "$o" = done ] && [ "$k" = verified ]; then
        fi;;
   esac
 fi
-# a REAL landing failure (13: Tier 1 failed on the rebased tree; 11: a rebase conflict) goes back to the agent: rebase the worktree onto main, give it the lander's words, run again
-if [ "$k" = landRefused ] && [ "$round" -lt 3 ] && { [ "$lrc" = 13 ] || [ "$lrc" = 11 ]; } && git -C "$wtp" fetch -q origin && git -C "$wtp" rebase -q origin/main 2>/dev/null; then
+# a REAL failure goes back to the SAME instance in the same worktree, at most 3 rounds: the lander's Tier 1 failed (13), the change conflicts with main (11),
+# or the project's own check before landing failed (finishCheckFailed). The worktree is first brought onto main; a change that conflicts is re-applied there by
+# git's three-way merge, its conflicts left as git's markers in the files git names, which the instance resolves (the lander is not run while any remains).
+repair=
+if [ "$round" -lt 3 ]; then
+  case "$k" in
+    landRefused) case "${lrc:-}" in 13) repair=tier1;; 11) repair=conflict;; esac;;
+    finishCheckFailed) repair=check;;
+  esac
+fi
+[ -z "$repair" ] || wtp=${wtp:-$(wt_of "$repo" "${br#agent/}")}
+if [ -n "$repair" ] && [ -n "${wtp:-}" ] && git -C "$wtp" fetch -q origin; then
   for f in "$scratch/journals/"*.journal; do [ -e "$f" ] && mv -f "$f" "${f%.journal}.r$round.journal"; done
-  cp -f "$scratch/land.log" "$scratch/land.r$round.log"; cp -f "$scratch/agent.out" "$scratch/agent.r$round.out"
+  cp -f "$scratch/land.log" "$scratch/land.r$round.log" 2>/dev/null; cp -f "$scratch/agent.out" "$scratch/agent.r$round.out"
+  said=$(grep -a -E 'FAIL|fail|error|conflict|tier1:|finish-check' "$scratch/land.log" "$scratch/agent.out.plain" 2>/dev/null | sed 's/^[^:]*://' | tail -n 30)
+  mb=$(git -C "$wtp" merge-base HEAD origin/main)
+  : > "$scratch/conflicted"
+  if ! git -C "$wtp" rebase -q origin/main 2>/dev/null; then
+    git -C "$wtp" rebase --abort 2>/dev/null || :
+    git -C "$wtp" diff --binary "$mb" HEAD > "$scratch/change.r$round.patch"
+    git -C "$wtp" reset -q --hard origin/main
+    git -C "$wtp" apply --3way "$scratch/change.r$round.patch" 2>/dev/null || :
+    git -C "$wtp" diff --name-only --diff-filter=U > "$scratch/conflicted"
+    repair=conflict
+  fi
   round=$((round + 1))
+  case $repair in
+    conflict) what="Your change conflicts with what landed on main since you started. The worktree is now main with your change re-applied by git's three-way merge; git left its conflict markers (<<<<<<<, =======, >>>>>>>) in: $(tr '\n' ' ' < "$scratch/conflicted"). Resolve every conflict so that both your change and main's hold, remove every marker, and finish again.";;
+    check) what="Your commit failed the project's own check before landing. The worktree is now rebased onto main. What the check said:
+$said";;
+    *) what="Your commit did not land: the lander rebased it onto main and its checks failed. The worktree is now rebased onto main. What the lander said:
+$said";;
+  esac
   prompt="$prompt0
 
-ROUND $round. Your commit did not land. The lander rebased it onto main and ran Tier 1; it failed (exit $lrc). The worktree is now rebased onto main. What the lander said:
-$(grep -a -E 'FAIL|fail|error|conflict|tier1:' "$scratch/land.log" | tail -n 30)
+ROUND $round. $what
 Find the cause, fix it in this worktree, and finish again. Never weaken a check or a test to make it pass."
-  : > "$scratch/land.log"; say "REPAIR $id: round $round, the lander said exit $lrc"; continue
+  : > "$scratch/land.log"; say "REPAIR $id: round $round ($repair)"; continue
 fi
 [ -z "${wtp:-}" ] || git -C "$wtp" rebase --abort 2>/dev/null || :
 break
 done
+calls=$sc; ptok=$sp; ctok=$scc; infer=$sinf   # every round's spend, not the last round's
 jq -nc --arg o "$o" --arg k "$k" --arg s "$sha" --arg b "$br" --arg h "$me" --arg f "$fin" --arg v "$verdict" --arg ft "$ftests" --arg ls "$landed_sha" --arg pj "$project" --arg wh "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" --arg w "$worker" --argjson tr "$trc" --argjson c "${calls:-0}" --argjson pt "${ptok:-0}" \
-  --argjson ct "${ctok:-0}" --argjson wall "$((t2 - t1))" --arg inf "${infer:-0}" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,project:$pj,what:$wh,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud}' > "$scratch/summary.json"
+  --argjson ct "${ctok:-0}" --argjson wall "$sw" --arg inf "$sinf" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,project:$pj,what:$wh,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud}' > "$scratch/summary.json"
 fin "$(cat "$scratch/summary.json")" && reported=1
-say "reported $id: $o${k:+($k)} sha=${sha:--} calls=$calls wall=$((t2 - t1))s (prebuild ${buildS}s) inference=${infer:-0}s (task exit $trc, agent exit ${arc:--})"
+say "reported $id: $o${k:+($k)} sha=${sha:--} rounds=$round calls=$calls wall=${sw}s (prebuild ${buildS}s) inference=${infer:-0}s (task exit $trc, agent exit ${arc:--})"
 [ -z "$landed_sha" ] || say "LANDED $id: $project main $landed_sha (the project's own lander, zero hands); the outcome is landed, with its sha"
 exit 0
