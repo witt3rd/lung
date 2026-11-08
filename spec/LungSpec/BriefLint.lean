@@ -9,7 +9,7 @@ namespace LungSpec
 namespace BriefLint
 
 /-- Why pool admission refuses a brief. -/
-inductive Reason where | runsTier1 | needsNetwork | noStopClause deriving Repr, DecidableEq
+inductive Reason where | runsTier1 | needsNetwork | noStopClause | runsTestScript deriving Repr, DecidableEq
 /-- The words a brief may not name: the gate the lander runs, never the worker. -/
 def deniedTier1 : List String := ["scripts/tier1.sh"]
 /-- The words a brief may not name: network and installer clients. -/
@@ -75,6 +75,26 @@ theorem lint_eq_nil_iff (w : List String) : lint w = [] ↔ (∃ s ∈ w, s ∈ 
     · rw [h] at h₁; exact absurd h₁ (by simp)
     · rw [h] at h₂; exact absurd h₂ (by simp)
     · rw [h₃] at h; exact absurd h (by decide)
+/-- The word prefixes a brief may not name: the repo's real tests, which need network and installer runs the jail
+does not have (`scripts/test_*.sh`). -/
+def deniedPrefixes : List String := ["scripts/test_"]
+/-- `p` is a prefix of `w`, read over `List Char` (never a `String` internal). -/
+def hasPrefix (p w : String) : Bool := p.toList.isPrefixOf w.toList
+def mentionsPrefix (ps words : List String) : Bool := words.any fun w => ps.any fun p => hasPrefix p w
+/-- **The extended lint**: the reasons of `lint`, plus `runsTestScript` for an unexcused denied prefix. -/
+def lint2 (words : List String) : List Reason :=
+  lint words ++ (if mentionsPrefix deniedPrefixes words && !excused words then [.runsTestScript] else [])
+/-- **Which reasons a brief has, extended**: the reasons of `lint`, or the unexcused denied prefix. -/
+theorem mem_lint2_iff (w : List String) (r : Reason) : r ∈ lint2 w ↔ r ∈ lint w ∨
+    (r = .runsTestScript ∧ mentionsPrefix deniedPrefixes w = true ∧ excused w = false) := by
+  unfold lint2; rw [List.mem_append]
+  by_cases h₁ : mentionsPrefix deniedPrefixes w = true <;> by_cases h₂ : excused w = true <;> simp_all
+/-- **A prefix mention, read out**: some denied prefix prefixes a named word. -/
+theorem mentionsPrefix_eq_true {ps w : List String} : mentionsPrefix ps w = true ↔
+    ∃ x ∈ w, ∃ p ∈ ps, hasPrefix p x = true := by
+  unfold mentionsPrefix; rw [List.any_eq_true]; constructor
+  · rintro ⟨x, hx, h⟩; exact ⟨x, hx, List.any_eq_true.1 h⟩
+  · rintro ⟨x, hx, p, hp, hpw⟩; exact ⟨x, hx, List.any_eq_true.2 ⟨p, hp, hpw⟩⟩
 /-- **Adding a word never removes the stop clause** unless the word added is itself a stop word. -/
 theorem noStopClause_cons {x : String} {w : List String} (h : .noStopClause ∈ lint w) (hx : x ∉ stopWords) :
     .noStopClause ∈ lint (x :: w) := by
@@ -85,5 +105,31 @@ theorem noStopClause_cons {x : String} {w : List String} (h : .noStopClause ∈ 
   refine Or.inr (Or.inr ⟨rfl, ?_⟩)
   unfold mentions at h₃ ⊢; rw [List.any_cons, h₃, Bool.or_false]
   cases hc : stopWords.contains x <;> simp_all
+/-- **An empty brief is refused for one reason only, still**: no stop clause (its prefix list is empty). -/
+theorem lint2_nil : lint2 [] = [.noStopClause] := by decide
+/-- **An unexcused denied prefix is refused**: a brief naming `scripts/test_task.sh` and no `NOT` gets
+`runsTestScript`. -/
+theorem runsTestScript_mem {w : List String} (h : ∃ x ∈ w, ∃ p ∈ deniedPrefixes, hasPrefix p x = true)
+    (hn : "NOT" ∉ w) : .runsTestScript ∈ lint2 w :=
+  (mem_lint2_iff w _).2 (Or.inr ⟨rfl, mentionsPrefix_eq_true.2 h,
+    by unfold excused; simpa using hn⟩)
+/-- **The excuse excuses the prefix too**: a brief holding `NOT` is never refused for `scripts/test_*`. -/
+theorem excused_lint2 {w : List String} (h : "NOT" ∈ w) : .runsTestScript ∉ lint2 w := by
+  rw [mem_lint2_iff]; rintro (h' | ⟨-, -, hc⟩)
+  · rw [mem_lint_iff] at h'
+    rcases h' with ⟨hr, -⟩ | ⟨hr, -⟩ | ⟨hr, -⟩ <;> exact absurd hr (by decide)
+  · unfold excused at hc; rw [List.contains_eq_mem] at hc; simp [h] at hc
+/-- **The extended lint is empty exactly when the brief is admissible**: `lint` is empty (a stop word and no
+unexcused denied word) and no unexcused denied prefix is named. -/
+theorem lint2_eq_nil_iff (w : List String) : lint2 w = [] ↔ lint w = [] ∧
+    ¬(mentionsPrefix deniedPrefixes w = true ∧ excused w = false) := by
+  rw [List.eq_nil_iff_forall_not_mem, List.eq_nil_iff_forall_not_mem]
+  constructor
+  · intro h; refine ⟨fun r hr => h r ((mem_lint2_iff w r).2 (Or.inl hr)), ?_⟩
+    rintro ⟨h₁, h₂⟩; exact h _ ((mem_lint2_iff w _).2 (Or.inr ⟨rfl, h₁, h₂⟩))
+  · rintro ⟨h₁, h₂⟩ r hr
+    rcases (mem_lint2_iff w r).1 hr with h' | ⟨-, h₃, h₄⟩
+    · exact h₁ r h'
+    · exact h₂ ⟨h₃, h₄⟩
 end BriefLint
 end LungSpec
