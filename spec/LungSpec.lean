@@ -120,3 +120,4 @@ import LungSpec.WireError
 import LungSpec.WireReply
 import LungSpec.WireRequest
 import LungSpec.WorkItem
+import LungSpec.WorkerOutcome
