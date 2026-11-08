@@ -1,0 +1,25 @@
+# Heuristic audit: decisions made by text, regex, keyword or fixed list in the three files (typed = a fixed syntax decides it, judgment = prose, intent or a silent parse decides it)
+- scripts/task:31 — `[[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]` plus a `*..*` test: decides the branch name and worktree path. typed
+- scripts/task:45 — `grep -x "branch refs/heads/agent/$id"` over `worktree list --porcelain`: decides whether the worktree exists yet. typed
+- scripts/task:65 — `sed -n 's/^LAND_GATES_CMD=//p'` reads another repo's fast check out of scripts/land.conf as text; `|| true` makes a parse miss a silent "no fast check". judgment
+- scripts/task:86 — `[ "$verify" = "python3 scripts/gate-finish.py --jail" ]`: an exact-string compare chooses the finish-check verdict path over the fast-check one. judgment
+- scripts/task:90 — `grep -o 'done, with inherited red.*'`: decides whether the verdict line is annotated as inherited red. typed
+- scripts/task:91,95 — two `case $vrc` statements map the check's exit code (0, 1, any other; 0, any nonzero) to verified / FAILED / could not judge. typed
+- scripts/gate-finish.py:13 — `DOC` = `(docs/[^/]+\.md|README\.md)$`: decides which changed docs are prose for the figure check (top level only). judgment
+- scripts/gate-finish.py:14 — `NOT_PROSE` fixed list of three docs is subtracted from that set. typed
+- scripts/gate-finish.py:15,93 — `BUILD` fixed exe list and `code` prefix list (impl/, spec/, substrate/) plus three filenames: decide whether the build check runs. typed
+- scripts/gate-finish.py:17 — `FIG` regex harvests "number [category] noun" claims from a doc's added lines (figures under 100 at line 83 ignored). judgment
+- scripts/gate-finish.py:39-41 — `re.fullmatch("  (spec|handler|UNVERIFIED): (\d+)")` parses the closure gate's printed figures; a category set that differs returns "no figures to read". typed
+- scripts/gate-finish.py:42-47 — `scripts/closure-baseline.txt` lines split into key/value, with the fixed keys `handler_mass`, `mass`, `handler_mass_target` accepted as figures. typed
+- scripts/gate-finish.py:50 — `RED` = `^(FAIL|FLAKY) scripts/test_*.sh`: inherited-red attribution comes from the runner's text, matched by test name. typed
+- scripts/gate-finish.py:75 — a trailing `k` is read as a thousands suffix and the decimals fix the tolerance: a text convention decides the numeric compare. typed
+- scripts/gate-finish.py:109 — each line of scripts/gate-finish-outside.txt is truncated at `#` before it is matched against a test name. typed
+- scripts/gate-finish.py:123-125 — the verdict is printed as the words PASS/FAIL/UNJUDGED and also returned as exit 0/1/3 (unjudged exit set at line 88). judgment
+- scripts/select-tests.py:11-13 — `GATE` (fixed path list that selects all), `LEAF` (scripts never scanned for dependencies), `DATA` (marker comment that stops path scanning). typed
+- scripts/select-tests.py:24-26 — regexes over lakefile.lean (`lean_exe ... root :=`), `^import` lines and impl/ or spec/ prefixes build the module graph; anything unresolved sets tree.ok false and selects all. typed
+- scripts/select-tests.py:57-58,75-76,88 — regexes route a text mention to `bin:EXE`, `lean:*` or a path; a scripts/ directory expands only to entries whose extension is "", .sh or .py, and sealed-test allowances only to `mod:`/`only:` words. typed
+- scripts/select-tests.py:64 — a non-test script's mention of docs/decisions/ or docs/studies/ is a citation, not an input. judgment
+- scripts/select-tests.py:95,114 — `re.fullmatch("scripts/test_[\w-]+\.sh")` (e2e prefix excluded) decides what is a test; AGENTS.md/CLAUDE.md basenames and the docs/, scripts/, .github/ prefixes decide "unmapped". typed
+- scripts/select-tests.py:107-120 — any reason string (deleted file, GATE member, unmapped path, unresolved import) makes the selection all tests; otherwise exact path, directory prefix, `lean:*`, `only:`/`mod:` prefix matching decides. typed
+- scripts/select-tests.py:131 — a scripts/tier1.sh diff whose added lines all match `par scripts/test_*.sh` or a comment is dropped from the change set, so it never forces a full select. typed
+- scripts/select-tests.py:138,151 — `after()` ends a flag's values at the next token starting with `--`; tests-map.txt is parsed as `name: dep dep` text, a missing map being no map. typed
