@@ -259,15 +259,15 @@ theorem delegate_assigned_feasible (s : State) (b : Brief) (files : List String)
       | refuse w => simp [verb, hc, hd, hf] at h
       | allow e => simp [verb, hc, hd, hf] at h; simp [h]
 
-/-- **The #91 shape, through the step**: a delegation that names only `scripts/land-direct` is refused (typed, naming the path), whatever else the state holds, and starts nothing. -/
+/-- **The #91 shape, through the step**: with a project whose read-only set holds `ro/a`, a delegation that names only `ro/a` is refused (typed, naming the path), whatever else the state holds, and starts nothing. -/
 theorem delegate_scripts_refused (maxTasks : Nat) (b : Brief) (hb : b.autonomy = some .editAndCommit) (hc : b.complete = true) (hm : 1 ≤ maxTasks) :
-    (verb { maxTasks, slots := [], running := [] } (.delegate b ["scripts/land-direct"])).reply = .refusedInfeasible (.paths [⟨.readOnly, "scripts/land-direct"⟩]) := by
+    (verb { maxTasks, slots := [], running := [], facts := { jailRO := ["ro/a"] } } (.delegate b ["ro/a"])).reply = .refusedInfeasible (.paths [⟨.readOnly, "ro/a"⟩]) := by
   have hs : delegateSlot 1 b ≠ none := by
     simp only [delegateSlot, ne_eq]
     simp only [Task.step, hc, ite_true]
     simp
   obtain ⟨sl, hsl⟩ := Option.ne_none_iff_exists'.1 hs
-  have hk : Feasibility.check ({} : Feasibility.Facts) .editAndCommit ["scripts/land-direct"] = .refuse (.paths [⟨.readOnly, "scripts/land-direct"⟩]) := by decide +kernel
+  have hk : Feasibility.check ({ jailRO := ["ro/a"] } : Feasibility.Facts) .editAndCommit ["ro/a"] = .refuse (.paths [⟨.readOnly, "ro/a"⟩]) := by decide +kernel
   have hlen : (([] : List Slot).length + 1) = 1 := rfl
   simp only [verb, Out.keep, List.length_nil, hsl, hb, Option.getD_some, hk]
   have : ¬ maxTasks < 0 + 1 := by omega

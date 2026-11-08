@@ -35,7 +35,7 @@ def okBody (fresh : Bool) : Reply → List Seg
   | .reworking id => [.lit "task ", .num id, .lit " sent back to its crew coder. Its result arrives as a message."]
   | .steerQueued id =>
     [.lit "steer queued for task ", .num id, .lit "'s crew coder", .lit (if fresh then "" else " (already queued)"), .lit "; it reads it at its next turn boundary."]
-  | .landing id => [.lit "landing task ", .num id, .lit " (scripts/land-direct: rebase onto main, Tier 1, fast-forward push). Its result arrives as a message."]
+  | .landing id => [.lit "landing task ", .num id, .lit " (the project's lander: rebase onto main, its checks, fast-forward push). Its result arrives as a message."]
   | .delivering id => [.lit "delivering task ", .num id, .lit ": opening its pull request. Its result (the PR url) arrives as a message."]
   | .stopped id => [.lit "task ", .num id, .lit " stopped and recorded as failed; its worktree is kept (nothing is discarded)"]
   | .listed | .shown _ | .refusedCap | .refusedBrief | .refusedInfeasible _ | .noSuchTask _ | .refusedStage _ _ | .refusedNotFinished _ | .refusedNotRunning _

@@ -228,8 +228,8 @@ def explainOf (bs : List Blocked) : String :=
   "; ".intercalate ([Feasibility.PathKind.readOnly, .protectedSet, .badPath].filterMap fun k =>
     if (Feasibility.group bs k).isEmpty then none
     else some (match k with
-      | .readOnly => phJailRO ++ " (scripts/, spec/, substrate/, CODEOWNERS, AGENTS.md, .config/ and .github/ by default)"
-      | .protectedSet => "in " ++ phProtected ++ " (scripts/protected-paths.txt), which lands as its own commit through scripts/land-direct, never as a crew's task"
+      | .readOnly => phJailRO ++ " (the project's protected paths)"
+      | .protectedSet => "in " ++ phProtected ++ ", which the project's owner changes by hand, never as a crew's task"
       | .badPath => "not a path inside the repository: name each file relative to the repository root, no leading `/`, no `..` out of it, not empty"))
 
 def fleetBody (c : FleetCtx) : Reply → List Seg

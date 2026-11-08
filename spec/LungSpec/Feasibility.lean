@@ -62,10 +62,6 @@ def underDir (d n : String) : Bool := n.toList == d.toList || (d.toList ++ ['/']
 
 /-! ### The crew jail's read-only set -/
 
-/-- The paths `scripts/task` mounts read-only in the crew jail by default (its `LUNG_JAIL_PROTECT`): the lander's own files, the plain (non-glob) entries of `scripts/protected-paths.txt`
-(the signing-key patterns there are globs the jail mounts when a file fits them). Nothing else is read-only: the crew edits the spec, the impl, the scripts, the docs and `AGENTS.md` like any other change.
-`scripts/test_feasibility.sh` pins it to that file; the handler's judge reads the file itself (`World.facts`). -/
-def defaultJailReadOnly : List String := ["scripts/land-direct", "scripts/land-revert", "scripts/protected-paths.txt", "scripts/protected-set.sh"]
 
 /-- Is the (normalised) path read-only in the jail: `d` or under an entry `d` of the set? Entries are normalised too; one that is not a path inside the repository (an absolute one) is dropped.
 A directory that merely *holds* an entry is not hit: it is checked when a file under it is touched. -/
@@ -134,7 +130,7 @@ def Base.ofProbe (rc : Nat) (out : String) : Base :=
 
 /-- The facts the check reads: the jail's read-only set, the protected set's entries, the finish gate's state on the base. -/
 structure Facts where
-  jailRO           : List String := defaultJailReadOnly
+  jailRO           : List String := []   -- the PROJECT's read-only paths (its protected list); the spec names no repository's files
   protectedEntries : List String := []
   base             : Base := .unknown
 
@@ -412,17 +408,18 @@ theorem check_refuses_red (f : Facts) (a : Autonomy) (files : List String) (bs :
   | readOnly => exact absurd rfl ha
   | edit | editAndCommit => all_goals simp [check, hs, baseCheck, hb]
 
-/-- **The #91 shape, now on the lander's own files**: a task that names only the lander's files is refused, naming every one of them; a task that names one among a writable file is assigned with exactly it excluded;
-the spec, the impl, the scripts, the docs and `AGENTS.md` are writable (the old governance surface is no longer read-only); naming nothing is admitted (discover mode: the first write decides); a directory is not hit for what it holds. -/
+/-- **The #91 shape**, over a project's read-only set `ro/a`, `ro/b`, `ro/c` (neutral names: the set is the project's input): a task that names only read-only files is refused, naming every one;
+a task that names one among a writable file is assigned with exactly it excluded; a dodged spelling is caught; naming nothing is admitted (discover mode: the first write decides); a directory
+is not hit for what it holds; with no project input nothing is read-only. -/
 theorem task91_shapes :
-    check {} .editAndCommit ["scripts/land-direct", "scripts/protected-set.sh"] = .refuse (.paths [⟨.readOnly, "scripts/land-direct"⟩, ⟨.readOnly, "scripts/protected-set.sh"⟩]) ∧
-    check {} .edit ["./scripts//land-revert"] = .refuse (.paths [⟨.readOnly, "scripts/land-revert"⟩]) ∧
-    check {} .edit ["docs/limits.md", "scripts/protected-paths.txt"] = .allow [⟨.readOnly, "scripts/protected-paths.txt"⟩] ∧
-    check {} .edit ["docs/limits.md"] = .allow [] ∧
-    check {} .edit [] = .allow [] ∧
-    check {} .edit ["impl", "docs", "scripts"] = .allow [] ∧
-    check {} .edit ["spec/LungSpec/Feasibility.lean", "impl/Lung/Check.lean", "scripts/tier1.sh", "docs/worktrees.md", "AGENTS.md"] = .allow [] ∧
-    check {} .readOnly ["scripts/land-direct"] = .allow [] := by
+    check { jailRO := ["ro/a", "ro/b", "ro/c"] } .editAndCommit ["ro/a", "ro/b"] = .refuse (.paths [⟨.readOnly, "ro/a"⟩, ⟨.readOnly, "ro/b"⟩]) ∧
+    check { jailRO := ["ro/a", "ro/b", "ro/c"] } .edit ["./ro//c"] = .refuse (.paths [⟨.readOnly, "ro/c"⟩]) ∧
+    check { jailRO := ["ro/a", "ro/b", "ro/c"] } .edit ["docs/x.md", "ro/c"] = .allow [⟨.readOnly, "ro/c"⟩] ∧
+    check { jailRO := ["ro/a", "ro/b", "ro/c"] } .edit ["docs/x.md"] = .allow [] ∧
+    check { jailRO := ["ro/a", "ro/b", "ro/c"] } .edit [] = .allow [] ∧
+    check { jailRO := ["ro/a", "ro/b", "ro/c"] } .edit ["impl", "docs", "ro"] = .allow [] ∧
+    check { jailRO := ["ro/a", "ro/b", "ro/c"] } .readOnly ["ro/a"] = .allow [] ∧
+    check {} .edit ["ro/a"] = .allow [] := by
   decide +kernel
 
 /-! ### The first write: what the jail's refusal says -/
