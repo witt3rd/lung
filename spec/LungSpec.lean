@@ -103,6 +103,7 @@ import LungSpec.Speculation
 import LungSpec.Steward
 import LungSpec.StewardPlan
 import LungSpec.Stored
+import LungSpec.Stuck
 import LungSpec.Substrate
 import LungSpec.Supervisor
 import LungSpec.System
