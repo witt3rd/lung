@@ -55,7 +55,7 @@ structure Ctx where
   repo        : String
   project     : Nat
   stewardCmd  : String
-  validateCmd : Option String
+  validateCmd : String   -- the project's validator command, read from the world
   item        : Option Records.Item
   ask         : Option (String × String × String) := none
   asks        : List ChiefShow.AskLine := []
@@ -78,7 +78,7 @@ def stewardProc (x : Ctx) (n : Nat) (i : Records.Item) : Proc :=
 
 /-- The validator for ask `n`: it judges the ask's Done when, and the branch `ref` when the work is delivered and not yet landed. -/
 def validatorProc (x : Ctx) (n : Nat) (i : Records.Item) (ref : String) : Proc :=
-  { issue := n, kind := "validator", cmd := x.validateCmd.getD (x.repo ++ "/scripts/validate_repo"),
+  { issue := n, kind := "validator", cmd := x.validateCmd,
     args := if ref.isEmpty then [i.doneWhen] else [i.doneWhen, ref], env := unsetEnv }
 
 def refuse (r : Chief.Reply) : Plan := { reply := r, refusal := some r }

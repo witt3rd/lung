@@ -129,7 +129,7 @@ esac
 SH
   chmod +x "$D/bin/gh"
   start_mock '{"replies": [{"tool_calls":[{"name":"list_asks"}]}, "listed"]}'
-  PATH="$D/bin:$PATH" LUNG_ROLE=chief LUNG_CHIEF_DIR="$D/chief-gh" LUNG_LEDGER="gh:owner/repo#7" LUNG_HOME="$D/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" \
+  PATH="$D/bin:$PATH" LUNG_ROLE=chief LUNG_VALIDATE_CMD="$D/validator" LUNG_CHIEF_DIR="$D/chief-gh" LUNG_LEDGER="gh:owner/repo#7" LUNG_HOME="$D/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" \
     LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$D/jgh" LUNG_CALLS_PER_HOUR=1000 timeout 60 $AGENT "List." > "$D/out4" 2>&1 || true
   stop_mock
   grep -q "#42 \[not taken\] Fix the login" "$D/out4" && grep -q "Done when: logging" "$D/out4" && ! grep -q "#43" "$D/out4" && ran_case || bad "the GitHub ledger did not parse the charter's sub-issues" "$D/out4"

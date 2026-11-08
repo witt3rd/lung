@@ -29,7 +29,7 @@ run_pair() {   # $1 = name, $2 = "off" (touch queue.off once both are calling) o
   MOCK_LOG="$D/mock.log" python3 scripts/mock_llm.py 0 "$script" > "$D/port" & srv=$!; pids+=("$srv")
   for _ in $(seq 100); do grep -q '^PORT ' "$D/port" && break; sleep 0.05; done
   port=$(sed -n 's/^PORT //p' "$D/port"); [ -n "$port" ] && ran_case || bad "the mock server printed no port"
-  env LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$D/chief" LUNG_LEDGER="file:$D/ledger" LUNG_REPO="$D/repo" LUNG_HOME="$D/home" \
+  env LUNG_ROLE=chief LUNG_VALIDATE_CMD="$D/repo/scripts/validate_repo" LUNG_CREW_CMD="$D/repo/scripts/task" LUNG_TASK_VALIDATE_CMD="$D/repo/scripts/validate" LUNG_LAND_CMD="$D/repo/scripts/land-direct" LUNG_DELIVER_CMD="$D/repo/scripts/deliver-pr" LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$D/chief" LUNG_LEDGER="file:$D/ledger" LUNG_REPO="$D/repo" LUNG_HOME="$D/home" \
     LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock-fleet LUNG_MODEL_CHIEF=mock-chief LUNG_MODEL_STEWARD=mock-steward LUNG_API_KEY=x \
     LUNG_JOURNAL="$D/chief/chief.journal" LUNG_CALLS_PER_HOUR=100000 timeout 40 $AGENT "Work the ledger." > "$D/out" 2>&1 & pid=$!; pids+=("$pid")
   waitcalls "$D/mock.log" mock-steward 3 && ran_case || bad "the steward was not calling the model" "$D/out"
@@ -78,7 +78,7 @@ sscript='{"delay_ms": 700, "by_model": {"mock-chief": {"replies": [{"tool_calls"
 MOCK_ARRIVE="$D/arrive" MOCK_LOG="$D/mock.log" python3 scripts/mock_llm.py 0 "$sscript" > "$D/port" & srv=$!; pids+=("$srv")
 for _ in $(seq 100); do grep -q '^PORT ' "$D/port" && break; sleep 0.05; done
 port=$(sed -n 's/^PORT //p' "$D/port"); [ -n "$port" ] && ran_case || bad "the mock server printed no port"
-env LUNG_ROLE=chief LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$D/chief" LUNG_LEDGER="file:$D/ledger" LUNG_REPO="$D/repo" LUNG_HOME="$D/home" \
+env LUNG_ROLE=chief LUNG_VALIDATE_CMD="$D/repo/scripts/validate_repo" LUNG_CREW_CMD="$D/repo/scripts/task" LUNG_TASK_VALIDATE_CMD="$D/repo/scripts/validate" LUNG_LAND_CMD="$D/repo/scripts/land-direct" LUNG_DELIVER_CMD="$D/repo/scripts/deliver-pr" LUNG_MAX_ITEMS=5 LUNG_CHIEF_DIR="$D/chief" LUNG_LEDGER="file:$D/ledger" LUNG_REPO="$D/repo" LUNG_HOME="$D/home" \
   LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock-fleet LUNG_MODEL_CHIEF=mock-chief LUNG_MODEL_STEWARD=mock-steward LUNG_API_KEY=x \
   LUNG_JOURNAL="$D/chief/chief.journal" LUNG_CALLS_PER_HOUR=100000 timeout 40 $AGENT "Work the ledger." > "$D/out" 2>&1 & pid=$!; pids+=("$pid")
 for _ in $(seq 400); do [ -f "$D/arrive" ] && [ "$(wc -l < "$D/arrive")" -ge 2 ] && break; sleep 0.05; done

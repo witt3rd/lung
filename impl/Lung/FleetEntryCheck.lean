@@ -62,7 +62,7 @@ def selfTest : IO UInt32 := do
       if authorized ts p r != permittedB (Legacy.tokens ts) p r .merge then IO.eprintln s!"[entry] authority differs ({k} files, {p}/{r})"; bad := bad + 1
   if !authorized tokenTexts 1 2 || !authorized tokenTexts 5 6 || authorized tokenTexts 7 7 || authorized [] 1 2 || authorized tokenTexts 1 3 then IO.eprintln "[entry] authority literals"; bad := bad + 1
   -- the door
-  let c : PlanCtx := { repo := "/r", dir := "/d", request := 9, depth := 0, crewCmd := none }
+  let c : PlanCtx := { repo := "/r", dir := "/d", request := 9, depth := 0, cmds := { crew := "c", validate := "v", land := "l", deliver := "d" } }
   let s : State := { maxTasks := 2, slots := [], running := [] }
   let recs := tableOf lines
   let text := fun (name args : String) (times : Nat) => (entry c s recs false (front name args times)).text?

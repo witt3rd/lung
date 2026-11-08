@@ -168,7 +168,12 @@ def Fleet.say (f : Fleet) (verbName : String) (r : Steward.Reply) (fresh : Bool 
 
 /-- What the plan needs from the world that the step does not know: where the steward lives, its record, the operator's crew command. -/
 def Fleet.planCtx (f : Fleet) : IO Steward.PlanCtx := do
-  pure { repo := f.repo.toString, dir := f.dir.toString, request := f.request, depth := f.depth, crewCmd := ← IO.getEnv "LUNG_CREW_CMD" }
+  let need (v : String) : IO String := do
+    match ← IO.getEnv v with
+    | some s => pure s
+    | none => throw (IO.userError s!"steward: {v} is not set: the project names the commands that start its members (LUNG_CREW_CMD, LUNG_TASK_VALIDATE_CMD, LUNG_LAND_CMD, LUNG_DELIVER_CMD)")
+  pure { repo := f.repo.toString, dir := f.dir.toString, request := f.request, depth := f.depth,
+         cmds := { crew := ← need "LUNG_CREW_CMD", validate := ← need "LUNG_TASK_VALIDATE_CMD", land := ← need "LUNG_LAND_CMD", deliver := ← need "LUNG_DELIVER_CMD" } }
 
 /-- The one interpreter: answer with the spec's words, or write what the plan saves, write back what it syncs, start what it starts, kill what it kills, send what it
 sends, say what it replies. -/

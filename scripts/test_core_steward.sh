@@ -26,7 +26,7 @@ R='{"delay_ms":700,"replies":[
  {"tool_calls":[{"name":"land_task","arguments":{"task":1}}]},
  "Task 1 is done and validated and delivered as https://example.test/pull/1; landing needs your authority."]}'
 MOCK_LOG=/dev/null mock_serve "$R"
-LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=1 LUNG_CREW_CMD="$T/crew" LUNG_HOME="$T/home" \
+LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=1 LUNG_TASK_VALIDATE_CMD="$T/repo/scripts/validate" LUNG_LAND_CMD="$T/repo/scripts/land-direct" LUNG_DELIVER_CMD="$T/repo/scripts/deliver-pr" LUNG_CREW_CMD="$T/crew" LUNG_HOME="$T/home" \
   LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
   timeout 90 .lake/build/bin/lung-agent "Add the thing to the project." > "$T/out" 2>&1 || true
 fail() { echo "tier1: core steward: $1" >&2; cat "$T/out" >&2; exit 1; }
@@ -52,7 +52,7 @@ R2='{"delay_ms":600,"replies":[
  {"tool_calls":[{"name":"read_task","arguments":{"task":1}}]},
  "Stopped."]}'
 MOCK_LOG=/dev/null mock_serve "$R2"
-LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet2" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=2 LUNG_CREW_CMD="$T/crew" LUNG_HOME="$T/home" \
+LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet2" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=2 LUNG_TASK_VALIDATE_CMD="$T/repo/scripts/validate" LUNG_LAND_CMD="$T/repo/scripts/land-direct" LUNG_DELIVER_CMD="$T/repo/scripts/deliver-pr" LUNG_CREW_CMD="$T/crew" LUNG_HOME="$T/home" \
   LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j2" LUNG_CALLS_PER_HOUR=1000 \
   timeout 90 .lake/build/bin/lung-agent "Do it." > "$T/out" 2>&1 || true
 grep -q "\[fleet\] rework_task -> \[task 1 sent back to its crew coder" "$T/out" && ran_case || fail "rework_task did not send the task back"
@@ -63,7 +63,7 @@ kill $srv 2>/dev/null || true; rm -rf "$T/fleet3"; mkdir -p "$T/fleet3"
 printf '#!/usr/bin/env bash\nexec sleep 6\n' > "$T/slowcrew"; chmod +x "$T/slowcrew"
 R3='{"delay_ms":500,"replies":[{"tool_calls":[{"name":"delegate","arguments":{"goal":"Slow","done_when":"done","delivery":"branch","autonomy":"edit","files":"docs/x.md"}}]},"working"]}'
 MOCK_LOG=/dev/null mock_serve "$R3"
-envC() { ${CE:-} env LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet3" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=3 LUNG_CREW_CMD="$T/slowcrew" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 "$@"; }
+envC() { ${CE:-} env LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet3" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=3 LUNG_TASK_VALIDATE_CMD="$T/repo/scripts/validate" LUNG_LAND_CMD="$T/repo/scripts/land-direct" LUNG_DELIVER_CMD="$T/repo/scripts/deliver-pr" LUNG_CREW_CMD="$T/slowcrew" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 "$@"; }
 ( CE=exec; envC LUNG_JOURNAL="$T/j3" timeout 60 .lake/build/bin/lung-agent "Go slow." ) > "$T/out" 2>&1 & p3=$!      # CE=exec: $p3 is the timeout itself, not a subshell around it
 for _ in $(seq 1200); do grep -q "task 1 assigned" "$T/out" && break; sleep 0.05; done     # the task is in flight: that is the moment to die, not a fixed 4 s
 kill $p3 2>/dev/null || true; wait $p3 2>/dev/null || true       # TERM, as the old timeout did

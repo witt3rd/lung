@@ -27,7 +27,7 @@ echo "task: committed on agent/t1"
 CREW
 chmod +x "$T/crew"
 serve '{"delay_ms": 800, "replies": [{"tool_calls":[{"name":"delegate","arguments":{"goal":"g","done_when":"d","delivery":"branch","autonomy":"edit","files":"docs/x.md"}}]},{"tool_calls":[{"name":"steer_task","arguments":{"task":1,"message":"switch to blue"}}]},{"tool_calls":[{"name":"list_tasks"}]},{"tool_calls":[{"name":"read_task","arguments":{"task":1}}]},{"tool_calls":[{"name":"steer_task","arguments":{"task":1,"message":"too late"}}]},{"tool_calls":[{"name":"stop_task","arguments":{"task":1}}]},"done"]}'
-LUNG_ROLE=steward LUNG_MAX_TASKS=2 LUNG_REPO="$PWD" LUNG_CREW_CMD="$T/crew" LUNG_FLEET_DIR="$T/fleet" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock \
+LUNG_ROLE=steward LUNG_MAX_TASKS=2 LUNG_REPO="$PWD" LUNG_TASK_VALIDATE_CMD="$PWD/scripts/validate" LUNG_LAND_CMD="$PWD/scripts/land-direct" LUNG_DELIVER_CMD="$PWD/scripts/deliver-pr" LUNG_CREW_CMD="$T/crew" LUNG_FLEET_DIR="$T/fleet" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock \
   LUNG_API_KEY=x LUNG_JOURNAL="$T/jb" LUNG_CALLS_PER_HOUR=1000 timeout 90 .lake/build/bin/lung-agent "Run the task." > "$T/outB" 2>&1 || true
 kill $srv 2>/dev/null || true
 grep -q "steer queued for task 1" "$T/outB" && grep -q "got: switch to blue" "$T/fleet/queue.journal" && grep -q "only a running crew member can be steered" "$T/outB" \

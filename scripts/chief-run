@@ -124,7 +124,10 @@ if [ -x "$root/scripts/standing-grant" ] && [ -e "${LUNG_HOME:-$HOME/.lung}/auth
   echo "chief-run: standing grant (exit $sg): $(tr '\n' ' ' <<<"$sgo")"
 fi
 export LUNG_ROLE=chief LUNG_MAX_ITEMS=${LUNG_MAX_ITEMS:-2} LUNG_MAX_TASKS=${LUNG_MAX_TASKS:-3} LUNG_CALLS_PER_HOUR=${LUNG_CALLS_PER_HOUR:-120} \
-  LUNG_BUDGET=${LUNG_BUDGET:-400000} LUNG_CHIEF_DIR=$dir LUNG_REPO=${LUNG_REPO:-$root} LUNG_JOURNAL=$journal
+  LUNG_BUDGET=${LUNG_BUDGET:-400000} LUNG_CHIEF_DIR=$dir LUNG_REPO=${LUNG_REPO:-$root} LUNG_JOURNAL=$journal \
+  LUNG_VALIDATE_CMD=${LUNG_VALIDATE_CMD:-${LUNG_REPO:-$root}/scripts/validate_repo} LUNG_CREW_CMD=${LUNG_CREW_CMD:-${LUNG_REPO:-$root}/scripts/task} \
+  LUNG_TASK_VALIDATE_CMD=${LUNG_TASK_VALIDATE_CMD:-${LUNG_REPO:-$root}/scripts/validate} LUNG_LAND_CMD=${LUNG_LAND_CMD:-${LUNG_REPO:-$root}/scripts/land-direct} \
+  LUNG_DELIVER_CMD=${LUNG_DELIVER_CMD:-${LUNG_REPO:-$root}/scripts/deliver-pr}   # lung's own commands: the project names them, the agent knows none
 calls_log=${LUNG_HOME:-$HOME/.lung}/calls.log            # the breaker's log: one millisecond stamp per model call, machine-wide
 t0=$(date +%s%3N); before=$(python3 - "$dir/queue.journal" <<'PY'
 import json, sys

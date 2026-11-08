@@ -126,18 +126,18 @@ theorem holdText_pr (n : Nat) (q o r pr : String) (h : pr.isEmpty = false) :
 /-- What a steward is told when it is started for an ask (its commission). -/
 def commission (n : Nat) (title intent doneWhen : String) : String :=
   "Work item #" ++ toString n ++ ": " ++ title ++ "\nIntent: " ++ intent ++ "\nDone when: " ++ doneWhen ++
-    "\nDelegate this to crew with the Done when above word for word (add no condition of your own: the validator judges exactly what you give it), have it validated, land it with land_task (scripts/land-direct to main: no pull request), and report the outcome."
+    "\nDelegate this to crew with the Done when above word for word (add no condition of your own: the validator judges exactly what you give it), have it validated, land it with land_task (the project's lander, to main: no pull request), and report the outcome."
 
 theorem commission_title (n : Nat) (t i d : String) : ∃ a b, commission n t i d = a ++ t ++ b :=
-  ⟨"Work item #" ++ toString n ++ ": ", "\nIntent: " ++ i ++ "\nDone when: " ++ d ++ "\nDelegate this to crew with the Done when above word for word (add no condition of your own: the validator judges exactly what you give it), have it validated, land it with land_task (scripts/land-direct to main: no pull request), and report the outcome.",
+  ⟨"Work item #" ++ toString n ++ ": ", "\nIntent: " ++ i ++ "\nDone when: " ++ d ++ "\nDelegate this to crew with the Done when above word for word (add no condition of your own: the validator judges exactly what you give it), have it validated, land it with land_task (the project's lander, to main: no pull request), and report the outcome.",
     by simp [commission, String.append_assoc]⟩
 
 theorem commission_intent (n : Nat) (t i d : String) : ∃ a b, commission n t i d = a ++ i ++ b :=
-  ⟨"Work item #" ++ toString n ++ ": " ++ t ++ "\nIntent: ", "\nDone when: " ++ d ++ "\nDelegate this to crew with the Done when above word for word (add no condition of your own: the validator judges exactly what you give it), have it validated, land it with land_task (scripts/land-direct to main: no pull request), and report the outcome.",
+  ⟨"Work item #" ++ toString n ++ ": " ++ t ++ "\nIntent: ", "\nDone when: " ++ d ++ "\nDelegate this to crew with the Done when above word for word (add no condition of your own: the validator judges exactly what you give it), have it validated, land it with land_task (the project's lander, to main: no pull request), and report the outcome.",
     by simp [commission, String.append_assoc]⟩
 
 theorem commission_done_when (n : Nat) (t i d : String) : ∃ a b, commission n t i d = a ++ d ++ b :=
-  ⟨"Work item #" ++ toString n ++ ": " ++ t ++ "\nIntent: " ++ i ++ "\nDone when: ", "\nDelegate this to crew with the Done when above word for word (add no condition of your own: the validator judges exactly what you give it), have it validated, land it with land_task (scripts/land-direct to main: no pull request), and report the outcome.",
+  ⟨"Work item #" ++ toString n ++ ": " ++ t ++ "\nIntent: " ++ i ++ "\nDone when: ", "\nDelegate this to crew with the Done when above word for word (add no condition of your own: the validator judges exactly what you give it), have it validated, land it with land_task (the project's lander, to main: no pull request), and report the outcome.",
     by simp [commission, String.append_assoc]⟩
 
 /-- The note the ledger gets when an ask closes. -/

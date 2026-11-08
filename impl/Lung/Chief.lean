@@ -195,7 +195,7 @@ def Chief.call (c : Chief) (name args : String) : IO String := do
     let need := LungSpec.ChiefEntry.reads call
     let asks ← readIf need.asks c.ledger.list #[]
     let ctx : LungSpec.ChiefPlan.Ctx :=
-      { dir := c.dir.toString, repo := c.repo.toString, project := c.project, stewardCmd := ← stewardCmd, validateCmd := ← IO.getEnv "LUNG_VALIDATE_CMD", item,
+      { dir := c.dir.toString, repo := c.repo.toString, project := c.project, stewardCmd := ← stewardCmd, validateCmd := ← (do match ← IO.getEnv "LUNG_VALIDATE_CMD" with | some s => pure s | none => throw (IO.userError "chief: LUNG_VALIDATE_CMD is not set: the project names its validator command")), item,
         asks := asks.toList.map fun a => { issue := a.issue, title := a.title, intent := a.intent, doneWhen := a.doneWhen : LungSpec.ChiefShow.AskLine },
         items := (← c.items.get).toList, landed := ← readIf need.landed (c.landed item) false }
     match LungSpec.ChiefPlan.plan (← c.state) (LungSpec.ChiefEntry.withAsk ctx call.issue) call with

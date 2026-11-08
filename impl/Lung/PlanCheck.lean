@@ -23,10 +23,10 @@ def line (c : PlanCtx) (id : Nat) (kind cmd : String) (args : Array String) : St
 
 /-- `Fleet.perform` as it stood (one line per act). -/
 def perform (c : PlanCtx) (r : Rec) (prompt : String) : Steward.Act → String
-  | .startCrew id => line c id "crew" (c.crewCmd.getD ((System.FilePath.mk c.repo) / "scripts" / "task").toString) #[s!"{c.request}-t{id}", prompt]
-  | .startValidator id => line c id "validator" ((System.FilePath.mk c.repo) / "scripts" / "validate").toString #[s!"{c.request}-t{id}", r.doneWhen]
-  | .startLand id => line c id "land" "bash" #["-c", "cd \"$1\" && \"$2\" && echo \"Merged to main: landed by scripts/land-direct\"", "_", r.worktree, ((System.FilePath.mk c.repo) / "scripts" / "land-direct").toString]
-  | .startDeliver id => line c id "deliver" "bash" #["-c", "cd \"$1\" && DELIVER_VERDICT=\"$3\" \"$4\" \"$(git symbolic-ref --short HEAD)\" \"$2\"", "_", r.worktree, s!"{c.request}-t{id}", r.verdict, ((System.FilePath.mk c.repo) / "scripts" / "deliver-pr").toString]
+  | .startCrew id => line c id "crew" c.cmds.crew #[s!"{c.request}-t{id}", prompt]
+  | .startValidator id => line c id "validator" c.cmds.validate #[s!"{c.request}-t{id}", r.doneWhen]
+  | .startLand id => line c id "land" "bash" #["-c", "cd \"$1\" && \"$2\" && echo \"Merged to main\"", "_", r.worktree, c.cmds.land]
+  | .startDeliver id => line c id "deliver" "bash" #["-c", "cd \"$1\" && DELIVER_VERDICT=\"$3\" \"$4\" \"$(git symbolic-ref --short HEAD)\" \"$2\"", "_", r.worktree, s!"{c.request}-t{id}", r.verdict, c.cmds.deliver]
   | .kill id => s!"kill {id}"
   | .queueSteer _ => ""
 
@@ -83,11 +83,11 @@ def recsOf (s : State) : List Rec :=
   s.slots.map fun sl => { id := sl.id, goal := s!"g{sl.id}", doneWhen := s!"done when {sl.id} \"q\"", delivery := "pr", autonomy := "edit", stage := sl.task.stage,
                           author := authorOf sl.id, worktree := s!"/w t/{sl.id}$x", verdict := "VERDICT: PASS\nok" }
 
-def ctx0 : PlanCtx := { repo := "/home/u/lung", dir := "/var/f", request := 9, depth := 0, crewCmd := none }
+def ctx0 : PlanCtx := { repo := "/home/u/lung", dir := "/var/f", request := 9, depth := 0, cmds := { crew := "/home/u/lung/scripts/task", validate := "/home/u/lung/scripts/validate", land := "/home/u/lung/scripts/land-direct", deliver := "/home/u/lung/scripts/deliver-pr" } }
 
 def ctxs : List PlanCtx :=
-  [{ repo := "/home/u/lung", dir := "/var/f", request := 9, depth := 0, crewCmd := none },
-   { repo := "/r", dir := "/d/e", request := 4, depth := 1, crewCmd := some "/opt/crew --x" }]
+  [{ repo := "/home/u/lung", dir := "/var/f", request := 9, depth := 0, cmds := { crew := "/home/u/lung/scripts/task", validate := "/home/u/lung/scripts/validate", land := "/home/u/lung/scripts/land-direct", deliver := "/home/u/lung/scripts/deliver-pr" } },
+   { repo := "/r", dir := "/d/e", request := 4, depth := 1, cmds := { crew := "/opt/crew --x", validate := "/r/v", land := "/r/l", deliver := "/r/d" } }]
 
 def selfTest : IO UInt32 := do
   let mut bad := 0
@@ -114,7 +114,7 @@ def selfTest : IO UInt32 := do
   let lit := fun (a : Steward.Act) => (c.proc r "P" a).map fun s => s!"{s.cmd} {s.args}"
   let want : List (Option String) :=
     [some "/home/u/lung/scripts/task [9-t1, P]", some "/home/u/lung/scripts/validate [9-t1, make test]",
-     some "bash [-c, cd \"$1\" && \"$2\" && echo \"Merged to main: landed by scripts/land-direct\", _, /w, /home/u/lung/scripts/land-direct]", none]
+     some "bash [-c, cd \"$1\" && \"$2\" && echo \"Merged to main\", _, /w, /home/u/lung/scripts/land-direct]", none]
   let got := [lit (.startCrew 1), lit (.startValidator 1), lit (.startLand 1), lit (.kill 1)]
   n := n + 1
   if got != want then IO.eprintln s!"[plan] command lines {got}"; bad := bad + 1

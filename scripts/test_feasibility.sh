@@ -23,7 +23,7 @@ run() {  # run NAME PROBE REPLIES-JSON: a steward on the mock; PROBE is the LUNG
   local name=$1 probe=$2 R=$3
   stopmock; rm -rf "$T/fleet-$name"; mkdir -p "$T/fleet-$name"
   MOCK_LOG="$T/mock-$name.log" mock_serve "$R"
-  env LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet-$name" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=1 LUNG_CREW_CMD="$T/crew" LUNG_HOME="$T/home" ${probe:+"LUNG_BASE_PROBE=$probe"} ${JAILENV:+"LUNG_JAIL_PROTECT=$JAILENV"} \
+  env LUNG_ROLE=steward LUNG_FLEET_DIR="$T/fleet-$name" LUNG_REPO="$T/repo" LUNG_PROJECT=1 LUNG_REQUEST=1 LUNG_TASK_VALIDATE_CMD="$T/repo/scripts/validate" LUNG_LAND_CMD="$T/repo/scripts/land-direct" LUNG_DELIVER_CMD="$T/repo/scripts/deliver-pr" LUNG_CREW_CMD="$T/crew" LUNG_HOME="$T/home" ${probe:+"LUNG_BASE_PROBE=$probe"} ${JAILENV:+"LUNG_JAIL_PROTECT=$JAILENV"} \
     LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j-$name" LUNG_CALLS_PER_HOUR=1000 \
     timeout 90 .lake/build/bin/lung-agent "Do the tasks." > "$T/out" 2>&1 || true
 }

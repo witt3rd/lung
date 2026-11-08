@@ -20,14 +20,20 @@ what their names say. `impl/Lung/PlanCheck.lean` pins every command line against
 namespace LungSpec.Steward
 open LungSpec LungSpec.Records LungSpec.Calls
 
-/-- What the plan needs from the world that the step does not know: where the steward lives and how deep it is. `crewCmd` is the operator's override
-of the crew coder's command (`LUNG_CREW_CMD`), when set. -/
+/-- The commands that start a member: the PROJECT's crew runner, validator, lander and delivery, read from the world. The spec names no repository's files. -/
+structure Cmds where
+  crew     : String
+  validate : String
+  land     : String
+  deliver  : String
+
+/-- What the plan needs from the world that the step does not know: where the steward lives, how deep it is, and the project's commands. -/
 structure PlanCtx where
   repo    : String
   dir     : String
   request : Nat
   depth   : Nat
-  crewCmd : Option String
+  cmds    : Cmds
 
 /-- One process to start: which member, which command and arguments, and the environment changes (`none` unsets). -/
 structure ProcSpec where
@@ -58,7 +64,6 @@ structure Plan where
 
 /-- The task's name outside the steward: `<request>-t<id>`, so two asks in one repo never share `agent/t1`. -/
 def PlanCtx.taskName (c : PlanCtx) (id : Nat) : String := s!"{c.request}-t{id}"
-def PlanCtx.script (c : PlanCtx) (n : String) : String := c.repo ++ "/scripts/" ++ n
 def PlanCtx.inboxPath (c : PlanCtx) (id : Nat) : String := c.dir ++ "/inbox/t" ++ toString id
 
 /-- A member must not inherit the steward's role or state, and it runs one level deeper: a member can never start members (depth cap `spawn_depth_bounded`).
@@ -72,12 +77,12 @@ def PlanCtx.member (c : PlanCtx) (id : Nat) (kind cmd : String) (args : List Str
 /-- The process an act starts (`r`: the task's record; `prompt`: the crew coder's brief), or none for an act that starts nothing. The worktree is text a
 crew printed: an argument, never shell source. -/
 def PlanCtx.proc (c : PlanCtx) (r : Rec) (prompt : String) : Act → Option ProcSpec
-  | .startCrew id => some (c.member id "crew" (c.crewCmd.getD (c.script "task")) [c.taskName id, prompt])
-  | .startValidator id => some (c.member id "validator" (c.script "validate") [c.taskName id, r.doneWhen])
-  | .startLand id => some (c.member id "land" "bash" ["-c", "cd \"$1\" && \"$2\" && echo \"Merged to main: landed by scripts/land-direct\"", "_", r.worktree, c.script "land-direct"])
+  | .startCrew id => some (c.member id "crew" c.cmds.crew [c.taskName id, prompt])
+  | .startValidator id => some (c.member id "validator" c.cmds.validate [c.taskName id, r.doneWhen])
+  | .startLand id => some (c.member id "land" "bash" ["-c", "cd \"$1\" && \"$2\" && echo \"Merged to main\"", "_", r.worktree, c.cmds.land])
   | .startDeliver id =>
     some (c.member id "deliver" "bash" ["-c", "cd \"$1\" && DELIVER_VERDICT=\"$3\" \"$4\" \"$(git symbolic-ref --short HEAD)\" \"$2\"", "_",
-      r.worktree, c.taskName id, r.verdict, c.script "deliver-pr"])
+      r.worktree, c.taskName id, r.verdict, c.cmds.deliver])
   | .kill _ | .queueSteer _ => none
 
 /-- The member an act starts (kind by the spawner's name for it), or none. -/

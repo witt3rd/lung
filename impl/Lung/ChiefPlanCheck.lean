@@ -18,7 +18,7 @@ def oldStewardEnv (dir : System.FilePath) (project n : Nat) : Array (String × O
 def item (stage : Stage) (report : String) : Item := { issue := 3, title := "T", intent := "I", doneWhen := "D", stage, report }
 
 def ctx (i : Option Item) (v : Option String) (ask : Option (String × String × String) := none) (landed : Bool := false) : Ctx :=
-  { dir := "/work/chief", repo := "/work/repo", project := 9, stewardCmd := "/bin/steward", validateCmd := v, item := i, ask, landed }
+  { dir := "/work/chief", repo := "/work/repo", project := 9, stewardCmd := "/bin/steward", validateCmd := v.getD "/work/repo/scripts/validate_repo", item := i, ask, landed }
 
 def stateOf (i : Item) (running : List (Nat × String)) : Chief.State := Projection.chiefState 5 1 [i] running
 
