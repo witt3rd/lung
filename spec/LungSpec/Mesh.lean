@@ -12,12 +12,35 @@ namespace LungSpec.Mesh
 inductive Instancing where | spawnable | named deriving DecidableEq, Repr
 inductive Lifetime where | ephemeral | durable deriving DecidableEq, Repr
 
+/-- What a run of a profile gets: every field optional, so a profile can overlay a base and say only what differs. `tools`: the capability
+sets the runtime builds for the run (configuration names them; the runtime implements them); `instructions`: the profile's instructions (a
+path); `readOnly`, `protect`, `network`: what its runs may touch. -/
+structure Settings where
+  tools        : Option (List String) := none
+  instructions : Option String := none
+  model        : Option String := none
+  budget       : Option Nat := none
+  callsPerHour : Option Nat := none
+  commissions  : Option Nat := none
+  gateRounds   : Option Nat := none
+  readOnly     : Option (List String) := none
+  protect      : Option (List String) := none
+  network      : Option Bool := none
+  deriving DecidableEq, Repr
+
+/-- An overlay over a base: field by field, the overlay's value where it has one, else the base's. -/
+def Settings.over (o b : Settings) : Settings :=
+  { tools := o.tools.or b.tools, instructions := o.instructions.or b.instructions, model := o.model.or b.model, budget := o.budget.or b.budget,
+    callsPerHour := o.callsPerHour.or b.callsPerHour, commissions := o.commissions.or b.commissions, gateRounds := o.gateRounds.or b.gateRounds,
+    readOnly := o.readOnly.or b.readOnly, protect := o.protect.or b.protect, network := o.network.or b.network }
+
 /-- A class of agents: configuration. `base`: the profile it overlays. -/
 structure Profile where
   id : String
   base : Option String
   instancing : Instancing
   learnsToClass : Bool
+  settings : Settings := {}
   deriving DecidableEq, Repr
 
 /-- An agent. -/
@@ -100,6 +123,39 @@ def Mesh.chain (m : Mesh) (p : String) : Nat → List Profile
     | none => []
     | some pr => pr :: (match pr.base with | none => [] | some b => m.chain b n)
 
+/-- **A profile's effective settings**: its overlay chain merged, the most specific profile winning field by field. -/
+def Mesh.settings (m : Mesh) (p : String) : Settings :=
+  (m.chain p (m.profiles.length + 1)).foldr (fun pr acc => pr.settings.over acc) {}
+
+/-- Who a run is: a durable (or already made) instance by id, or a commission to a pool, with the fresh id the runtime minted. -/
+inductive Who where | inst (id : String) | pool (pool fresh : String) deriving DecidableEq, Repr
+
+/-- What a run boots as: the instance, its effective settings, and its own state directory (by id: no project numbers, no role directories). -/
+structure Boot where
+  inst : Instance
+  settings : Settings
+  stateDir : String
+  deriving DecidableEq, Repr
+
+def stateDirOf (home id : String) : String := home ++ "/.lung/instances/" ++ id
+
+/-- **Booting a run**: an instance the mesh has, or a fresh ephemeral instance of a pool's spawnable profile; anything else is refused, in words. -/
+def Mesh.boot (m : Mesh) (home : String) : Who → Except String Boot
+  | .inst i =>
+    match m.instance? i with
+    | none => .error s!"no instance {i} in the mesh"
+    | some x => .ok { inst := x, settings := m.settings x.profile, stateDir := stateDirOf home i }
+  | .pool p f =>
+    match m.pool? p with
+    | none => .error s!"no pool {p} in the mesh"
+    | some pl =>
+      match m.profile? pl.profile with
+      | none => .error s!"pool {p} names no profile in the mesh"
+      | some pr =>
+        if pr.instancing = .spawnable ∧ m.instance? f = none then
+          .ok { inst := ⟨f, pl.profile, .ephemeral⟩, settings := m.settings pl.profile, stateDir := stateDirOf home f }
+        else .error s!"pool {p} cannot start {f}: its profile is not spawnable, or the id is taken"
+
 /-! ## The laws -/
 
 /-- The principal holds every action. -/
@@ -179,5 +235,43 @@ theorem chain_bounded (m : Mesh) (p : String) (n : Nat) : (m.chain p n).length �
       cases hb : pr.base with
       | none => simp [hb]
       | some b => simp only [hb, List.length_cons]; exact Nat.succ_le_succ (ih b)
+
+/-- An empty overlay changes nothing; the merge is associative (overlays of overlays). -/
+theorem over_empty (b : Settings) : Settings.over {} b = b := by
+  cases b; simp [Settings.over]
+
+theorem over_assoc (a b c : Settings) : (a.over b).over c = a.over (b.over c) := by
+  cases a; cases b; cases c; simp [Settings.over, Option.or_assoc]
+
+/-- **A profile's own setting wins over its base**: whatever the chain below says, a field the profile sets is the field its runs get. -/
+theorem settings_own {m : Mesh} {p : String} {pr : Profile} {t : List String} (hp : m.profile? p = some pr) (ht : pr.settings.tools = some t) :
+    (m.settings p).tools = some t := by
+  simp [Mesh.settings, Mesh.chain, hp, Settings.over, ht]
+
+/-- **A named instance boots only if the mesh has it**, with its own profile's settings and its own state directory. -/
+theorem boot_inst {m : Mesh} {home i : String} {b : Boot} (h : m.boot home (.inst i) = .ok b) :
+    m.instance? i = some b.inst ∧ b.settings = m.settings b.inst.profile ∧ b.stateDir = stateDirOf home i := by
+  unfold Mesh.boot at h
+  cases hx : m.instance? i with
+  | none => simp [hx] at h
+  | some x => simp only [hx, Except.ok.injEq] at h; subst h; exact ⟨rfl, rfl, rfl⟩
+
+/-- **A pool boots only a fresh ephemeral instance of a spawnable profile**: never a being, never an instance that exists. -/
+theorem boot_pool {m : Mesh} {home p f : String} {b : Boot} (h : m.boot home (.pool p f) = .ok b) :
+    b.inst.id = f ∧ b.inst.lifetime = .ephemeral ∧ m.instance? f = none ∧
+      ∃ pl pr, m.pool? p = some pl ∧ m.profile? pl.profile = some pr ∧ pr.instancing = .spawnable ∧ b.inst.profile = pl.profile := by
+  unfold Mesh.boot at h
+  cases hp : m.pool? p with
+  | none => simp [hp] at h
+  | some pl =>
+    cases hr : m.profile? pl.profile with
+    | none => simp [hp, hr] at h
+    | some pr =>
+      simp only [hp, hr] at h
+      by_cases hc : pr.instancing = .spawnable ∧ m.instance? f = none
+      · simp only [hc, and_self, ite_true, Except.ok.injEq] at h
+        subst h
+        exact ⟨rfl, rfl, hc.2, pl, pr, rfl, hr, hc.1, rfl⟩
+      · simp [hc] at h
 
 end LungSpec.Mesh
