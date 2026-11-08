@@ -99,4 +99,12 @@ for s in "$@"; do
 done
 if [ $bad = 0 ]; then echo "run-tests-parallel: $# scripts passed"; echo "ran: tests: $(cat "$out"/*.log | awk '/^ran: [^:]+: [0-9]+ cases$/ {t += $3} END {print t + 0}') cases"   # the evidence of the whole batch
 else echo "run-tests-parallel: FAILED${flaky:+ (flaky:$flaky)}" >&2; fi
+# DURABLE TEST TIMES (docs/decisions/0025-proportional-tier1.md): the same per-script seconds, the ten slowest, appended to tier1.sh's own log, so a script that dominates
+# stage 20 is visible after the lander has discarded the output above. The path is tier1.sh's `tier1_times`, exported because section 1d replaces HOME with a private one
+# (standalone, the default is a log in this shell's HOME). A failed write is ignored: nothing here changes an exit code, an output line or the order of the run.
+times_log=${tier1_times:-$HOME/.lung/tier1-times.log}; times_head=$(git rev-parse --short HEAD 2>/dev/null) || times_head=none
+mkdir -p "$(dirname "$times_log")" 2>/dev/null &&
+  { printf 'tests-times: %s head=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${times_head:-none}"
+    for s in "$@"; do awk -v n="$s" '{print "test-time: " $1 "s " n}' "$out/$(name "$s").secs" 2>/dev/null; done | LC_ALL=C sort -k2,2nr | head -n 10
+  } >>"$times_log" 2>/dev/null || :
 exit $bad

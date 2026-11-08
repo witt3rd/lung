@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 # Tier 1 wall time, printed to stderr at exit: one `tier1-time: NAME SECONDSs` line per stage, slowest first, then the total. MEASURED and PRINTED, never gated (decision 0022).
 # tstage NAME opens a stage (closing the previous one) at the top of each numbered section: a slow section shows itself. Nothing here decides anything.
 tier1_start=$SECONDS; tier1_mark=$tier1_start; tier1_stage='(start)'; tier1_stages=()
-tier1_times=${LUNG_TIER1_TIMES:-$HOME/.lung/tier1-times.log}; tier1_head=$(git rev-parse --short HEAD 2>/dev/null || echo none)   # the REAL HOME: section 1d replaces it below, so the durable path is captured here, before that
+tier1_times=${LUNG_TIER1_TIMES:-$HOME/.lung/tier1-times.log}; tier1_head=$(git rev-parse --short HEAD 2>/dev/null || echo none); export tier1_times   # the REAL HOME: section 1d replaces it below, so the durable path is captured here, before that
 tstage() { tier1_stages+=("$tier1_stage $((SECONDS - tier1_mark))"); tier1_mark=$SECONDS; tier1_stage=$1; }   # the stage just CLOSED gets the elapsed time; NAME opens the next one
 tier1_time_report() {   # the last stage is still open at exit (a refused tool stops the run inside it): close it here
   local line out tmp
