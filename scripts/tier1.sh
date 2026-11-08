@@ -8,15 +8,23 @@ cd "$(dirname "$0")/.."
 # Tier 1 wall time, printed to stderr at exit: one `tier1-time: NAME SECONDSs` line per stage, slowest first, then the total. MEASURED and PRINTED, never gated (decision 0022).
 # tstage NAME opens a stage (closing the previous one) at the top of each numbered section: a slow section shows itself. Nothing here decides anything.
 tier1_start=$SECONDS; tier1_mark=$tier1_start; tier1_stage='(start)'; tier1_stages=()
+tier1_times=${LUNG_TIER1_TIMES:-$HOME/.lung/tier1-times.log}; tier1_head=$(git rev-parse --short HEAD 2>/dev/null || echo none)   # the REAL HOME: section 1d replaces it below, so the durable path is captured here, before that
 tstage() { tier1_stages+=("$tier1_stage $((SECONDS - tier1_mark))"); tier1_mark=$SECONDS; tier1_stage=$1; }   # the stage just CLOSED gets the elapsed time; NAME opens the next one
 tier1_time_report() {   # the last stage is still open at exit (a refused tool stops the run inside it): close it here
-  local line
-  echo "tier1-time:" >&2
-  { for line in ${tier1_stages[@]+"${tier1_stages[@]}"} "$tier1_stage $((SECONDS - tier1_mark))"; do printf '%s\n' "$line"; done; } |
-    LC_ALL=C sort -k2,2nr | { while read -r n s; do echo "tier1-time: $n ${s}s" >&2; done; }
-  echo "tier1-time: total $((SECONDS - tier1_start)) s" >&2
+  local line out tmp
+  out=$({ for line in ${tier1_stages[@]+"${tier1_stages[@]}"} "$tier1_stage $((SECONDS - tier1_mark))"; do printf '%s\n' "$line"; done; } |
+    LC_ALL=C sort -k2,2nr | { while read -r n s; do echo "tier1-time: $n ${s}s"; done; echo "tier1-time: total $((SECONDS - tier1_start)) s"; })
+  echo "tier1-time:" >&2; printf '%s\n' "$out" >&2
+  # Durable copy: the lander discards Tier 1 stderr. The same lines, one block per run, a header first; a failed write is ignored (never the exit status) and the file is kept bounded.
+  if mkdir -p "$(dirname "$tier1_times")" 2>/dev/null; then   # an `if`, not `a && b`: a failing left side of && is exempt from errexit, one in a list is not
+    { printf 'tier1-times: %s host=%s head=%s exit=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname -s)" "$tier1_head" "${tier1_rc:-0}"
+      printf '%s\n' "$out"; } >>"$tier1_times" 2>/dev/null
+    [ "$(wc -l <"$tier1_times" 2>/dev/null || echo 0)" -le 2000 ] ||
+      { tmp=$(mktemp "${tier1_times}.XXXXXX" 2>/dev/null) && tail -n 1000 "$tier1_times" >"$tmp" && mv -f "$tmp" "$tier1_times"; } || :
+  fi 2>/dev/null
 }
-tier1_time_end() { rm -rf "$run"; tier1_time_report; }   # the exit trap: the run's private scratch goes FIRST, as before, then the table (both on every exit, failure included)
+tier1_rc=0
+tier1_time_end() { local rc=$?; rm -rf "$run"; tier1_rc=$rc; tier1_time_report; }   # the exit trap: the run's private scratch goes FIRST, as before, then the table (both on every exit, failure included)
 
 # RAN-EVIDENCE (docs/decisions/0016-ran-evidence.md): a gate or self-test that never ran must not pass. Every test script ends with `ran: NAME: N cases` (N > 0); scripts/run-tests-parallel.sh FAILS a script without it, and a refused
 # tool, a SKIPPED check or a stop by a guard is a failure, never a pass (scripts/ran-evidence.sh; the shared negative test is scripts/test_ran_evidence.sh). The serial gates below stop the run on a refused tool (set -e).
