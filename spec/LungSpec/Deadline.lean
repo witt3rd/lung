@@ -84,5 +84,66 @@ theorem wrapUp_reachable_of (l : Limit) (hs : l.soft ≤ 98) (hb : 100 ≤ l.bud
   have hle : l.soft * l.budget ≤ 100 * l.budget := Nat.mul_le_mul_right _ (by omega)
   omega
 end Limit
+
+namespace Phase
+
+/-- **`join` is monotone in both arguments**: a worse phase on either side never gives a worse join. -/
+theorem join_le_join {a b c d : Phase} (h₁ : a.rank ≤ c.rank) (h₂ : b.rank ≤ d.rank) :
+    (a.join b).rank ≤ (c.join d).rank := by
+  cases a <;> cases b <;> cases c <;> cases d <;> simp_all [join, rank]
+end Phase
+
+/-- A budget on a run in the two units it spends: wall `seconds` and model `calls`. A wall alone is the wrong
+budget for model-bound work (a call costs about 8 s, 98 percent of the wall is inference), so the call count is
+counted beside the clock and the worse of the two phases decides. -/
+structure Budget where
+  seconds : Limit
+  calls : Limit
+  deriving Repr, DecidableEq
+namespace Budget
+
+/-- **The phase** after `elapsed` seconds and `used` calls: the worse of the two limits. -/
+def phase (b : Budget) (elapsed used : Nat) : Phase := Phase.join (b.seconds.phase elapsed) (b.calls.phase used)
+
+/-- **Monotone in both arguments**: more elapsed or more calls is never a better phase. -/
+theorem phase_mono (b : Budget) {e e' u u' : Nat} (he : e ≤ e') (hu : u ≤ u') :
+    (b.phase e u).rank ≤ (b.phase e' u').rank :=
+  Phase.join_le_join (Limit.phase_mono b.seconds he) (Limit.phase_mono b.calls hu)
+
+/-- **stop when either limit is stop**: a spent wall or a spent call count ends the run. -/
+theorem phase_stop_iff (b : Budget) (elapsed used : Nat) :
+    b.phase elapsed used = .stop ↔ b.seconds.phase elapsed = .stop ∨ b.calls.phase used = .stop := by
+  unfold phase
+  generalize b.seconds.phase elapsed = s
+  generalize b.calls.phase used = c
+  cases s <;> cases c <;> decide
+
+/-- **run only when both are run**: anything but two fresh limits is a wrap-up or a stop. -/
+theorem phase_run_iff (b : Budget) (elapsed used : Nat) :
+    b.phase elapsed used = .run ↔ b.seconds.phase elapsed = .run ∧ b.calls.phase used = .run := by
+  unfold phase
+  generalize b.seconds.phase elapsed = s
+  generalize b.calls.phase used = c
+  cases s <;> cases c <;> decide
+
+/-- **`wrapUp` is reachable before `stop` on the calls axis alone**: a calls budget that wraps up below 100
+percent gives a call count that is `wrapUp`; the wall, still under its budget at zero, plays no part. -/
+theorem wrapUp_reachable_calls (b : Budget) (hbs : 0 < b.seconds.budget)
+    (h : b.calls.soft * b.calls.budget + 100 ≤ 100 * b.calls.budget) :
+    ∃ used, b.phase 0 used = .wrapUp := by
+  obtain ⟨used, hu⟩ := Limit.wrapUp_reachable b.calls h
+  have hns : b.seconds.phase 0 ≠ .stop := by
+    intro hst
+    have := (Limit.phase_stop_iff b.seconds 0).1 hst
+    omega
+  refine ⟨used, ?_⟩
+  unfold phase; rw [hu]
+  cases hs : b.seconds.phase 0 <;> first | exact absurd hs hns | decide
+
+/-- **A fresh run is `run`** when both budgets are positive and well-formed. -/
+theorem phase_zero (b : Budget) (hs : b.seconds.Valid) (hc : b.calls.Valid)
+    (hbs : 0 < b.seconds.budget) (hbc : 0 < b.calls.budget) : b.phase 0 0 = .run :=
+  (phase_run_iff b 0 0).2 ⟨Limit.phase_zero b.seconds hs hbs, Limit.phase_zero b.calls hc hbc⟩
+end Budget
 end Deadline
 end LungSpec
