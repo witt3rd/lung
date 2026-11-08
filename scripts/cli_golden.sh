@@ -92,8 +92,8 @@ c auth import-pi
 c auth status
 c auth ""
 c auth Status
-ENVX="LUNG_PROFILE=other"; c auth status
-ENVX="LUNG_PROFILE=../x"; c auth status
+ENVX="LUNG_AUTH_PROFILE=other"; c auth status
+ENVX="LUNG_AUTH_PROFILE=../x"; c auth status
 ENVX=""
 # --- the principal's channel
 c resolve

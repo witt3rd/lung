@@ -108,7 +108,7 @@ def watch (arg : String) (from_ : Nat) : IO UInt32 := do
 exit code of it); this is the interpreter over the plan: it performs the effect that is set and prints what the spec worded. The principal's `grant` is reached only
 with the acts the spec parsed. -/
 def run (args : List String) : IO UInt32 := do
-  let p := LungSpec.CliPlan.plan { profile := ← IO.getEnv "LUNG_PROFILE", home := ← IO.getEnv "HOME" } (LungSpec.Cli.parse args)
+  let p := LungSpec.CliPlan.plan { profile := ← IO.getEnv LungSpec.Policy.profileVar, home := ← IO.getEnv "HOME" } (LungSpec.Cli.parse args)
   if let some path := p.recover then return ← recover path
   if let some prompt := p.prompt then return ← runPrompt prompt
   let mut out := p.said

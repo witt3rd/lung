@@ -57,7 +57,7 @@ inductive Usage | stop | auth | resolve | away | grant
 
 def Usage.text : Usage → String
   | .stop => "usage: lung-agent stop INSTANCE [reason]"
-  | .auth => "usage: lung-agent auth login|import-pi|status   (LUNG_PROFILE selects the profile)"
+  | .auth => "usage: lung-agent auth login|import-pi|status   (LUNG_AUTH_PROFILE selects the login profile)"
   | .resolve => "usage: lung-agent resolve KEY \"answer\""
   | .away => "usage: lung-agent away on|off"
   | .grant => "usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]"

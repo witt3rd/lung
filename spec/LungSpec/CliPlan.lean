@@ -133,7 +133,7 @@ def grantSay (p r : Nat) (as : List Act) : Output :=
 
 /-! ### The plan -/
 
-/-- What the handler read: the profile (`LUNG_PROFILE`) and the home directory (`HOME`). -/
+/-- What the handler read: the login profile (`LUNG_AUTH_PROFILE`) and the home directory (`HOME`). -/
 structure Ctx where
   profile : Option String
   home : Option String

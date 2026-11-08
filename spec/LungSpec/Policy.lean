@@ -221,7 +221,7 @@ structure Route where
 /-- The variables the settings are read from. -/
 def roleVar : String := "LUNG_ROLE"
 def agentKindVar : String := "LUNG_AGENT_KIND"
-def profileVar : String := "LUNG_PROFILE"
+def profileVar : String := "LUNG_AUTH_PROFILE"
 def providerVar : String := "LUNG_PROVIDER"
 def modelVar : String := "LUNG_MODEL"
 @[inline] def modelVarOf (k : Kind) : String := s!"LUNG_MODEL_{k.envSuffix}"
@@ -236,7 +236,7 @@ def modelVar : String := "LUNG_MODEL"
 @[inline] def houseDefault (copilot : Bool) : String :=
   if copilot then "claude-sonnet-5.5" else "deepseek/deepseek-v4.1-flash-1017"
 
-/-- The route of a kind, from the values of `LUNG_PROFILE`, `LUNG_PROVIDER`, `LUNG_MODEL_<KIND>` and `LUNG_MODEL`. -/
+/-- The route of a kind, from the values of `LUNG_AUTH_PROFILE`, `LUNG_PROVIDER`, `LUNG_MODEL_<KIND>` and `LUNG_MODEL`. -/
 @[inline] def routeOf (kind : Kind) (profile provider per fleet : Option String) : Route :=
   let (spec, from_) := modelChoice per fleet
   let (provSpec, model) := match spec with

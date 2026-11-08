@@ -372,12 +372,12 @@ follow-up queue   : 16 at once, a fixed ring (a full queue refuses with queueFul
 exit 2
 -- stdout
 -- stderr
-usage: lung-agent auth login|import-pi|status   (LUNG_PROFILE selects the profile)
+usage: lung-agent auth login|import-pi|status   (LUNG_AUTH_PROFILE selects the login profile)
 == lung-agent [auth] [bogus]
 exit 2
 -- stdout
 -- stderr
-usage: lung-agent auth login|import-pi|status   (LUNG_PROFILE selects the profile)
+usage: lung-agent auth login|import-pi|status   (LUNG_AUTH_PROFILE selects the login profile)
 == lung-agent [auth] [status]
 exit 1
 -- stdout
@@ -392,7 +392,7 @@ no copilot login for profile 'default'
 exit 2
 -- stdout
 -- stderr
-usage: lung-agent auth login|import-pi|status   (LUNG_PROFILE selects the profile)
+usage: lung-agent auth login|import-pi|status   (LUNG_AUTH_PROFILE selects the login profile)
 == lung-agent [auth] [import-pi]
 exit 0
 -- stdout
@@ -407,12 +407,12 @@ profile 'default': <copilot login, access unminted>
 exit 2
 -- stdout
 -- stderr
-usage: lung-agent auth login|import-pi|status   (LUNG_PROFILE selects the profile)
+usage: lung-agent auth login|import-pi|status   (LUNG_AUTH_PROFILE selects the login profile)
 == lung-agent [auth] [Status]
 exit 2
 -- stdout
 -- stderr
-usage: lung-agent auth login|import-pi|status   (LUNG_PROFILE selects the profile)
+usage: lung-agent auth login|import-pi|status   (LUNG_AUTH_PROFILE selects the login profile)
 == lung-agent [auth] [status]
 exit 1
 -- stdout

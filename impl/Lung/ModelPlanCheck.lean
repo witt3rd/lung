@@ -178,7 +178,7 @@ def selfTest : IO UInt32 := do
             let r := routeOf kind profile prov per fleet
             if (r.copilot, r.model, r.source) != (c, m, s) then fail s!"route {repr kind.name} {repr per} {repr fleet}"; bad := bad + 1
             if r.describe != s!"{m} via {if c.isSome then "github-copilot" else "openrouter"} (from {s})" then fail "describe"; bad := bad + 1
-  if roleVar != "LUNG_ROLE" || agentKindVar != "LUNG_AGENT_KIND" || profileVar != "LUNG_PROFILE" || providerVar != "LUNG_PROVIDER" || modelVar != "LUNG_MODEL"
+  if roleVar != "LUNG_ROLE" || agentKindVar != "LUNG_AGENT_KIND" || profileVar != "LUNG_AUTH_PROFILE" || providerVar != "LUNG_PROVIDER" || modelVar != "LUNG_MODEL"
       || modelVarOf .crew != "LUNG_MODEL_CREW" then fail "variable names"; bad := bad + 1
   -- the handler's tool check: a schema consulted only for a tool that exists
   let valid : Nat → Json → Bool := fun _ _ => true
