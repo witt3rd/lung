@@ -1,0 +1,183 @@
+/-! # The actor mesh: the generic core every agent shares
+
+Every agent is an INSTANCE of a PROFILE. A profile is a class (instructions, model, tools, permissions, class memory: configuration, not code) and may
+overlay a base profile. An instance is EPHEMERAL (made for one commission, ends with its outcome; what it learns goes to its class) or DURABLE
+(long-lived, its own identity and memory; its learning reaches the class only if the profile says so). A profile is SPAWNABLE (a pool makes a fresh
+ephemeral instance of it per commission: a coder) or NAMED (instances are made deliberately, by an actor holding the authority to create: a project's
+steward, a being). Any instance may message any instance; a commission to a POOL starts a fresh ephemeral instance of the pool's profile; no profile
+is messaged directly. Authority is grants of named actions (the names are configuration); the principal is an instance and holds every action.
+Unwired: nothing imports this yet. -/
+namespace LungSpec.Mesh
+
+inductive Instancing where | spawnable | named deriving DecidableEq, Repr
+inductive Lifetime where | ephemeral | durable deriving DecidableEq, Repr
+
+/-- A class of agents: configuration. `base`: the profile it overlays. -/
+structure Profile where
+  id : String
+  base : Option String
+  instancing : Instancing
+  learnsToClass : Bool
+  deriving DecidableEq, Repr
+
+/-- An agent. -/
+structure Instance where
+  id : String
+  profile : String
+  lifetime : Lifetime
+  deriving DecidableEq, Repr
+
+/-- An addressable queue bound to one profile: a commission to it starts a fresh ephemeral instance of that profile. -/
+structure Pool where
+  id : String
+  profile : String
+  deriving DecidableEq, Repr
+
+inductive Address where | inst (id : String) | pool (id : String) deriving DecidableEq, Repr
+inductive Kind where | ask | commission | steer | cancel | report deriving DecidableEq, Repr
+
+structure Message where
+  src : String
+  dst : Address
+  kind : Kind
+  body : String
+  deriving DecidableEq, Repr
+
+structure Mesh where
+  principal : String
+  profiles  : List Profile
+  instances : List Instance
+  pools     : List Pool
+  grants    : List (String × String)
+
+def Mesh.profile? (m : Mesh) (p : String) : Option Profile := m.profiles.find? (·.id == p)
+def Mesh.instance? (m : Mesh) (i : String) : Option Instance := m.instances.find? (·.id == i)
+def Mesh.pool? (m : Mesh) (p : String) : Option Pool := m.pools.find? (·.id == p)
+
+/-- Authority: the principal holds every action; any other instance holds what it was granted. -/
+def Mesh.may (m : Mesh) (who action : String) : Bool := who == m.principal || m.grants.contains (who, action)
+
+/-- Delivery. To an instance: its inbox, nothing is created. To a pool: a FRESH ephemeral instance of the pool's profile, which must be spawnable
+(`fresh`: the id the runtime mints). `none`: no such sender or recipient, a named profile behind the pool, or the id is taken. -/
+def Mesh.deliver (m : Mesh) (msg : Message) (fresh : String) : Option (Mesh × String) :=
+  if m.instance? msg.src = none then none else
+  match msg.dst with
+  | .inst i => if m.instance? i = none then none else some (m, i)
+  | .pool p =>
+    match m.pool? p with
+    | none => none
+    | some pl =>
+      match m.profile? pl.profile with
+      | none => none
+      | some pr =>
+        if pr.instancing = .spawnable ∧ m.instance? fresh = none then
+          some ({ m with instances := ⟨fresh, pl.profile, .ephemeral⟩ :: m.instances }, fresh)
+        else none
+
+/-- Creating a named, durable instance (a steward for a project, a being) is a deliberate act: the creator holds `create`, the profile is named,
+the id is new. -/
+def Mesh.create (m : Mesh) (creator id profile : String) : Option Mesh :=
+  match m.profile? profile with
+  | none => none
+  | some pr =>
+    if m.may creator "create" = true ∧ pr.instancing = .named ∧ m.instance? id = none then
+      some { m with instances := ⟨id, profile, .durable⟩ :: m.instances }
+    else none
+
+inductive Scope where | profile (id : String) | inst (id : String) deriving DecidableEq, Repr
+
+/-- Where an instance's learning goes: an ephemeral one teaches its class; a durable one keeps its own, and teaches its class only if the profile
+says so. -/
+def Mesh.learnsInto (m : Mesh) (i : Instance) : List Scope :=
+  match i.lifetime with
+  | .ephemeral => [.profile i.profile]
+  | .durable => .inst i.id :: (if (m.profile? i.profile).any (·.learnsToClass) then [.profile i.profile] else [])
+
+/-- A profile's overlay chain, most specific first, at most `fuel` long: resolution always ends, even over a cyclic configuration. -/
+def Mesh.chain (m : Mesh) (p : String) : Nat → List Profile
+  | 0 => []
+  | n + 1 => match m.profile? p with
+    | none => []
+    | some pr => pr :: (match pr.base with | none => [] | some b => m.chain b n)
+
+/-! ## The laws -/
+
+/-- The principal holds every action. -/
+theorem principal_may (m : Mesh) (a : String) : m.may m.principal a = true := by simp [Mesh.may]
+
+/-- **Any to any**: there is no topology rule; any instance's message reaches any instance, and creates nothing. -/
+theorem deliver_any_to_any (m : Mesh) (src i f b : String) (k : Kind) (hs : m.instance? src ≠ none) (hi : m.instance? i ≠ none) :
+    m.deliver ⟨src, .inst i, k, b⟩ f = some (m, i) := by
+  simp [Mesh.deliver, hs, hi]
+
+/-- A message to an instance creates nothing and reaches exactly it. -/
+theorem deliver_inst {m m' : Mesh} {msg : Message} {f r i : String} (hd : msg.dst = .inst i) (h : m.deliver msg f = some (m', r)) :
+    m' = m ∧ r = i := by
+  unfold Mesh.deliver at h
+  rw [hd] at h
+  by_cases hs : m.instance? msg.src = none <;> by_cases hi : m.instance? i = none <;> simp_all
+
+/-- **A commission to a pool starts a fresh ephemeral instance of a spawnable profile**, and nothing else changes. -/
+theorem deliver_pool {m m' : Mesh} {msg : Message} {f r p : String} (hd : msg.dst = .pool p) (h : m.deliver msg f = some (m', r)) :
+    r = f ∧ m.instance? f = none ∧ ∃ pl pr, m.pool? p = some pl ∧ m.profile? pl.profile = some pr ∧ pr.instancing = .spawnable ∧
+      m' = { m with instances := ⟨f, pl.profile, .ephemeral⟩ :: m.instances } := by
+  unfold Mesh.deliver at h
+  rw [hd] at h
+  by_cases hs : m.instance? msg.src = none
+  · simp [hs] at h
+  · simp only [hs, ite_false] at h
+    cases hp : m.pool? p with
+    | none => simp [hp] at h
+    | some pl =>
+      cases hr : m.profile? pl.profile with
+      | none => simp [hp, hr] at h
+      | some pr =>
+        simp only [hp, hr] at h
+        by_cases hc : pr.instancing = .spawnable ∧ m.instance? f = none
+        · simp only [hc, and_self, ite_true, Option.some.injEq, Prod.mk.injEq] at h
+          exact ⟨h.2.symm, hc.2, pl, pr, rfl, hr, hc.1, h.1.symm⟩
+        · simp [hc] at h
+
+/-- **A named profile is never spawned by a message**: a pool bound to it delivers nothing. -/
+theorem named_never_spawned {m : Mesh} {msg : Message} {f p : String} {pl : Pool} {pr : Profile} (hd : msg.dst = .pool p)
+    (hp : m.pool? p = some pl) (hr : m.profile? pl.profile = some pr) (hn : pr.instancing = .named) : m.deliver msg f = none := by
+  unfold Mesh.deliver
+  rw [hd]
+  by_cases hs : m.instance? msg.src = none <;> simp [hs, hp, hr, hn]
+
+/-- **Creating a named instance needs the `create` authority**, a named profile and a new id; it adds exactly one durable instance. -/
+theorem create_sound {m m' : Mesh} {c i p : String} (h : m.create c i p = some m') :
+    m.may c "create" = true ∧ m.instance? i = none ∧ ∃ pr, m.profile? p = some pr ∧ pr.instancing = .named ∧
+      m' = { m with instances := ⟨i, p, .durable⟩ :: m.instances } := by
+  unfold Mesh.create at h
+  cases hr : m.profile? p with
+  | none => simp [hr] at h
+  | some pr =>
+    simp only [hr] at h
+    by_cases hc : m.may c "create" = true ∧ pr.instancing = .named ∧ m.instance? i = none
+    · simp only [hc, and_self, ite_true, Option.some.injEq] at h
+      exact ⟨hc.1, hc.2.2, pr, rfl, hc.2.1, h.symm⟩
+    · simp [hc] at h
+
+/-- An ephemeral instance's learning goes to its class only. -/
+theorem learns_ephemeral (m : Mesh) (i : Instance) (h : i.lifetime = .ephemeral) : m.learnsInto i = [.profile i.profile] := by
+  simp [Mesh.learnsInto, h]
+
+/-- A durable instance always keeps its own learning. -/
+theorem learns_durable_own (m : Mesh) (i : Instance) (h : i.lifetime = .durable) : Scope.inst i.id ∈ m.learnsInto i := by
+  simp [Mesh.learnsInto, h]
+
+/-- Overlay resolution always ends: the chain is never longer than its fuel. -/
+theorem chain_bounded (m : Mesh) (p : String) (n : Nat) : (m.chain p n).length ≤ n := by
+  induction n generalizing p with
+  | zero => simp [Mesh.chain]
+  | succ n ih =>
+    simp only [Mesh.chain]
+    cases m.profile? p with
+    | none => simp
+    | some pr =>
+      cases hb : pr.base with
+      | none => simp [hb]
+      | some b => simp only [hb, List.length_cons]; exact Nat.succ_le_succ (ih b)
+
+end LungSpec.Mesh
