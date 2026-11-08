@@ -128,6 +128,7 @@ cleanup() {
     [ ! -d "$scratch/journals" ] || { rm -rf -- "$keep/$id/journals" 2>/dev/null; cp -a "$scratch/journals" "$keep/$id/" 2>/dev/null; } || true   # replaced, never nested, when cleanup runs twice
     [ ! -f "$scratch/agent.out" ] || cp -a "$scratch/agent.out" "$keep/$id/" 2>/dev/null || true
     [ ! -f "$scratch/summary.json" ] || cp -a "$scratch/summary.json" "$keep/$id/" 2>/dev/null || true
+    [ ! -f "$scratch/land.log" ] || cp -a "$scratch/land.log" "$keep/$id/" 2>/dev/null || true   # the landing's own log: 4-24 minutes we cannot otherwise account for
     # bounded: only the default kept dir is pruned, and only inside it: the newest 60 run dirs stay, the older ones (never this run's) go
     if [ "$keep" = "$HOME_/kept" ] && [ -d "$keep" ]; then
       while IFS= read -r d; do [ -z "$d" ] || [ "$d" = "$keep/$id" ] || rm -rf -- "$d" 2>/dev/null
