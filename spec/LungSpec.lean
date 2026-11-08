@@ -58,7 +58,6 @@ import LungSpec.JournalDrive
 import LungSpec.JournalOpen
 import LungSpec.JournalSig
 import LungSpec.JsonRead
-import LungSpec.Mesh
 import LungSpec.Judge
 import LungSpec.Lander
 import LungSpec.Laws
@@ -68,6 +67,7 @@ import LungSpec.Liveness
 import LungSpec.LogFile
 import LungSpec.Mailbox
 import LungSpec.Mandate
+import LungSpec.Mesh
 import LungSpec.Observer
 import LungSpec.ObserverWire
 import LungSpec.Off
