@@ -27,7 +27,7 @@ cat > "$T/mesh.json" <<'J'
 J
 sed -i "s#INSTR_PATH#$T/steward.md#" "$T/mesh.json"
 JOURNAL="$T/j"; MODEL=mock
-boot() { env HOME="$T/home" LUNG_MESH="${MESH:-$T/mesh.json}" LUNG_REPO="$T/repo" ${JOURNAL:+LUNG_JOURNAL="$JOURNAL-$RANDOM"} ${MODEL:+LUNG_MODEL="$MODEL"} \
+boot() { env HOME="$T/home" LUNG_HOME="$T/home/.lung" LUNG_MESH="${MESH:-$T/mesh.json}" LUNG_REPO="$T/repo" ${JOURNAL:+LUNG_JOURNAL="$JOURNAL-$RANDOM"} ${MODEL:+LUNG_MODEL="$MODEL"} \
   LUNG_BASE_URL="http://127.0.0.1:${port:-1}/v1" LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_CREW_CMD=/bin/false LUNG_TASK_VALIDATE_CMD=/bin/false \
   LUNG_LAND_CMD=/bin/false LUNG_DELIVER_CMD=/bin/false "$@" timeout 60 $A "Report." > "$T/out" 2>&1; }
 refused() { local want=$1; shift; boot "$@" && fail "booted, wanted a refusal: $want"; grep -q "$want" "$T/out" && ran_case || fail "the refusal does not say: $want"; }
