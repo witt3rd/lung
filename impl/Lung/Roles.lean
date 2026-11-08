@@ -42,7 +42,17 @@ def ofKind (all : Array (String × String)) (kind : String) : Array String := Lu
 and this performs the one role that is set: it opens the ledger, the queue, the port, the sandbox. -/
 def setupFor (lim : Lung.Limits) : IO Setup := do
   let env ← LungSpec.RoleSetup.vars.mapM fun k => do pure (k, ← IO.getEnv k)
-  let p := LungSpec.RoleSetup.plan env (← IO.currentDir).toString
+  let cwd := (← IO.currentDir).toString
+  -- a run started as an instance boots from the deployment's mesh (`LungSpec.Mesh.planFromConfig`); without one, the role's environment as before
+  let p ← match ← IO.getEnv "LUNG_INSTANCE" with
+    | none => pure (LungSpec.RoleSetup.plan env cwd)
+    | some inst =>
+      let home := (← IO.getEnv "HOME").getD "."
+      let path := LungSpec.Mesh.meshPath (← IO.getEnv "LUNG_MESH") home
+      let text ← IO.FS.readFile path
+      match LungSpec.Mesh.planFromConfig text inst (← IO.getEnv "LUNG_POOL") home env cwd with
+      | .ok p => pure p
+      | .error why => throw (IO.userError s!"mesh {path}: {why}")
   if let some why := p.refusal then throw (IO.userError why)
   if let some c := p.chief then
     let some ledger ← Lung.Ledger.Backend.ofEnv | throw (IO.userError LungSpec.RoleSetup.chiefNeedsLedger)

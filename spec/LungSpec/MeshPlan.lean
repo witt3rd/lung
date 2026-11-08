@@ -1,5 +1,6 @@
 import LungSpec.Mesh
 import LungSpec.RoleSetup
+import LungSpec.MeshConfig
 /-! # From a booted instance to the kit a run builds (the bridge from the mesh to today's runtime)
 
 A run that boots from the mesh (`Mesh.boot`) builds the same kit a run builds today, so nothing downstream changes: the plan is a `RoleSetup.Plan`. What
@@ -67,5 +68,34 @@ theorem planOf_project_state (b : Boot) (e : Env) (cwd : String) (h : kitsOf b.s
     ∃ st, (planOf b e cwd).steward = some st ∧ st.dir = b.stateDir ∧ st.maxTasks = b.settings.commissions.getD 8 ∧ st.depth = 0 :=
   ⟨{ dir := b.stateDir, repo := repoOf e cwd, project := projectOf e, request := RoleGuard.parseNat (e.get "LUNG_REQUEST") 0, depth := 0,
      maxTasks := b.settings.commissions.getD 8 }, by simp only [planOf, h], rfl, rfl, rfl⟩
+
+/-- The name a run registers under in the instance index: its instance id when it booted from the mesh, else its kind (the old path). -/
+def indexName (inst : Option String) (kind : String) : String := inst.getD kind
+
+theorem indexName_inst (i k : String) : indexName (some i) k = i := rfl
+
+/-- Where the deployment's mesh is read from: `LUNG_MESH`, else `~/.lung/mesh.json`. -/
+def meshPath (v : Option String) (home : String) : String := v.getD (home ++ "/.lung/mesh.json")
+
+/-- A plan that is a refusal surfaces as the error, in its words; any other plan is the result. -/
+def surface (p : Plan) : Except String Plan :=
+  match p.refusal with
+  | some why => .error why
+  | none => .ok p
+
+/-- **What surfaces is never a refusal.** -/
+theorem surface_ok {p q : Plan} (h : surface p = .ok q) : q.refusal = none := by
+  unfold surface at h
+  split at h <;> simp_all
+
+/-- **A run's plan from the deployment's mesh**: the configuration's text, the instance (with a pool: the fresh id the runtime minted), home, the
+commission's environment and where the run started. Every refusal is in words: not JSON, a field the reader refuses, a problem of the
+configuration, a boot that is refused, a profile with no kit. -/
+def planFromConfig (text inst : String) (pool : Option String) (home : String) (e : Env) (cwd : String) : Except String Plan := do
+  let j ← (Lean.Json.parse text).mapError (s!"not JSON: {·}")
+  let m ← meshOf j
+  if !m.problems.isEmpty then throw ("; ".intercalate m.problems)
+  let b ← m.boot home (match pool with | some p => .pool p inst | none => .inst inst)
+  surface (planOf b e cwd)
 
 end LungSpec.Mesh

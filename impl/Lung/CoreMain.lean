@@ -1,3 +1,4 @@
+import LungSpec.MeshPlan
 import Lung.Interp
 import Lung.Models
 import Lung.Instructions
@@ -62,7 +63,7 @@ def runPrompt (prompt : String) : IO UInt32 := do
   let jpath := (← IO.getEnv "LUNG_JOURNAL").getD LungSpec.RoleSetup.defaultJournal
   let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true)
   let finish ← Lung.Instances.startBeat jr jpath
-  let _ ← Lung.Instances.register (← Lung.Instances.home) (← Lung.Models.thisKind).name jpath (LungSpec.Instances.inboxOf (← IO.getEnv "LUNG_INBOX") jpath)
+  let _ ← Lung.Instances.register (← Lung.Instances.home) (LungSpec.Mesh.indexName (← IO.getEnv "LUNG_INSTANCE") (← Lung.Models.thisKind).name) jpath (LungSpec.Instances.inboxOf (← IO.getEnv "LUNG_INBOX") jpath)
   jr.append (.header lim.toJson.compress)          -- the limits first: a replay runs under the profile the run had
   let setup ← setupFor lim
   -- a fresh run starts with a clean namespace unless `LUNG_PY_RESUME` asks for the last one (`LungSpec.RoleSetup.staleNamespace`); `--recover` never clears it
