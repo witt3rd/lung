@@ -8,6 +8,7 @@ import LungSpec.Async
 import LungSpec.Away
 import LungSpec.Basic
 import LungSpec.Breaker
+import LungSpec.BriefLint
 import LungSpec.CallGuard
 import LungSpec.CallNumbers
 import LungSpec.CallTotals
