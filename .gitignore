@@ -7,3 +7,4 @@ build/
 *.journal
 __pycache__/
 *.journal.py/
+lung-agent.journal*
