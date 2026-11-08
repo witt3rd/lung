@@ -108,14 +108,32 @@ cleanup() {
   # evidence is KEPT by default, copied out BEFORE the scratch is destroyed: journal, stamped output, summary and change.patch under $LUNG_HOME/kept/<id>/ (LUNG_KEEP_RUN=DIR picks another dir, =off disables)
   keep=${LUNG_KEEP_RUN:-$HOME_/kept}
   if [ "$keep" != off ] && [ -d "$scratch" ]; then
-    if mkdir -p "$keep/$id" && cp -a "$scratch/journals" "$scratch/agent.out" "$scratch/summary.json" "$keep/$id/" 2>/dev/null; then
-      [ -z "${work:-}" ] || git -C "$work" diff "${base:-HEAD}" HEAD > "$keep/$id/change.patch" 2>/dev/null
-      # bounded: only the default kept dir is pruned, and only inside it: the newest 60 run dirs stay, the older ones (never this run's) go
-      if [ "$keep" = "$HOME_/kept" ]; then
-        while IFS= read -r d; do [ -z "$d" ] || [ "$d" = "$keep/$id" ] || rm -rf -- "$d" 2>/dev/null
-        done < <(find "$keep" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n +61 | cut -d' ' -f2-)
+    mkdir -p "$keep/$id" 2>/dev/null   # every path below is attempted on its own: a missing file never stops the others, and cleanup may run twice
+    # change.patch FIRST, before the worktree goes: ALL work in the worktree relative to the base, committed, uncommitted and untracked. The worktree's own index and branch
+    # are never touched (the lander reads them): a throwaway index in the scratch dir (GIT_INDEX_FILE), read from the base, added and diffed there. A kept copy made by an
+    # earlier call is preferred over the empty worktree the next call may find.
+    if [ -n "${work:-}" ] && [ -d "$work" ] && [ -d "$keep/$id" ]; then
+      local prc=1 bb; bb=${base:-$(git -C "$work" rev-parse HEAD 2>/dev/null)}
+      if [ -n "$bb" ]; then
+        if GIT_INDEX_FILE="$scratch/keep.idx" git -C "$work" read-tree "$bb" 2>/dev/null \
+           && GIT_INDEX_FILE="$scratch/keep.idx" git -C "$work" add -A 2>/dev/null \
+           && GIT_INDEX_FILE="$scratch/keep.idx" git -C "$work" diff --cached --binary "$bb" > "$scratch/change.patch" 2>/dev/null; then prc=0
+        elif git -C "$work" diff --binary "$bb" > "$scratch/change.patch" 2>/dev/null; then prc=0   # plumbing refused: the index/HEAD diff, still no write to the worktree's index
+        fi
       fi
-    fi; fi
+      if [ "$prc" = 0 ]; then cp "$scratch/change.patch" "$keep/$id/change.patch" 2>/dev/null
+      elif [ -s "$work/change.patch" ]; then cp "$work/change.patch" "$keep/$id/change.patch" 2>/dev/null; fi   # a copy an earlier call already kept
+    fi
+    # the evidence, each file on its own (a wall kill leaves no summary.json; a failure may leave no agent.out): journal dir, stamped output, typed summary
+    [ ! -d "$scratch/journals" ] || { rm -rf -- "$keep/$id/journals" 2>/dev/null; cp -a "$scratch/journals" "$keep/$id/" 2>/dev/null; } || true   # replaced, never nested, when cleanup runs twice
+    [ ! -f "$scratch/agent.out" ] || cp -a "$scratch/agent.out" "$keep/$id/" 2>/dev/null || true
+    [ ! -f "$scratch/summary.json" ] || cp -a "$scratch/summary.json" "$keep/$id/" 2>/dev/null || true
+    # bounded: only the default kept dir is pruned, and only inside it: the newest 60 run dirs stay, the older ones (never this run's) go
+    if [ "$keep" = "$HOME_/kept" ] && [ -d "$keep" ]; then
+      while IFS= read -r d; do [ -z "$d" ] || [ "$d" = "$keep/$id" ] || rm -rf -- "$d" 2>/dev/null
+      done < <(find "$keep" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n +61 | cut -d' ' -f2-)
+    fi
+  fi
   destroy "$id"; say "trap: destroyed the worktree, scratch dir and mock server of $id"
   [ -n "$reported" ] || say "no typed outcome for $id (signal, error or a lost lease): nothing reported, the lease lapses on its own"
 }
