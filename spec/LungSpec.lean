@@ -57,6 +57,7 @@ import LungSpec.Journal
 import LungSpec.JournalDrive
 import LungSpec.JournalOpen
 import LungSpec.JournalSig
+import LungSpec.Judge
 import LungSpec.Lander
 import LungSpec.Laws
 import LungSpec.Lease
