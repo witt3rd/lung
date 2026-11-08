@@ -17,6 +17,7 @@ scripts/test_inbox_envelope.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-s
 scripts/test_instructions.sh: AGENTS.md bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_journal_sig.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_limits.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
+scripts/test_mesh_boot.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_models.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_off_switch.sh: bin:lung-agent scripts/deliver-pr scripts/git-hermetic.sh scripts/land-direct scripts/lib-ran.sh scripts/mock_llm.py scripts/task scripts/validate scripts/validate_repo
 scripts/test_outcome.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
