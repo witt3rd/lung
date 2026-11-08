@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 . scripts/git-hermetic.sh
 fail() { echo "tier1: gate-finish: $*" >&2; [ -f "${T:-/nonexistent}/out" ] && cat "$T/out" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/repo" "$T/bin"; git ls-files -co --exclude-standard -z | tar --null -T - -cf - | tar -xf - -C "$T/repo"
+mkdir -p "$T/repo" "$T/bin"; git ls-files -co --exclude-standard -z | tar --null --ignore-failed-read -T - -cf - | tar -xf - -C "$T/repo"
 # stand-ins: `lake env lean --run ...` prints the canned closure gate output (or nothing: CLOSURE_OUT=none), `lake build ...` records itself and exits $BUILD_RC; the test runner records its arguments
 cat > "$T/closure.out" <<'EOT'
 closure gate: definitions reachable from main, by class

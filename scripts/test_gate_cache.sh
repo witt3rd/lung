@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 root=$(pwd); fail() { echo "tier1: gate-cache: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export LUNG_GATE_CACHE=$T/cache
-S=$T/s; mkdir "$S"; git ls-files -co --exclude-standard -z | tar --null -T - -cf - | tar -x -C "$S"
+S=$T/s; mkdir "$S"; git ls-files -co --exclude-standard -z | tar --null --ignore-failed-read -T - -cf - | tar -x -C "$S"
 ( cd "$S" && git init -q . )
 # the build artifacts the lung-check and footprint keys read, as small fakes (the key is a function of their bytes, not of what they are; the real ones are 125 MB each)
 mkdir -p "$S/.lake/build/bin" "$S/.lake/build/scripts"
