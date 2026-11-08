@@ -4,7 +4,7 @@ of ledgers, chief records, resolutions and gates. For every case both are run in
 The corpus is seeded: the same seed gives the same cases on every box. Cases include the two drifts the old Python had (d6d4d37: the cap was missing; d2e4ee2: the cap counted the
 record, not the items in flight), and `--mutants` proves the test can fail: the same corpus run against the old script with each drift put back must show a difference.
   wake_diff.py BIN CHIEF_RUN [--cases N] [--seed S] [--mutants]"""
-import hashlib, json, os, random, re, shutil, stat, subprocess, sys, tempfile
+import hashlib, json, os, random, re, shutil, signal, stat, subprocess, sys, tempfile
 
 STAGES = ["spawned", "assigned", "active", "held", "stalled", "done", "failed", "retired"]
 GENESIS = hashlib.sha256(b"lung-journal-v1").hexdigest()
@@ -165,8 +165,8 @@ def run_gate(root, n, g, bin_, chief_run, stub):
             os.makedirs(os.path.join(home, "instances"))
             open(os.path.join(home, "instances", "chief-1.json"), "w").write(json.dumps({"id": "chief-1", "role": "chief", "journal": os.path.realpath(journal), "inbox": journal + ".inbox", "started": 1}))
             if g.get("retired"): open(os.path.join(home, "instances", "chief-1.retired"), "w").write("")
-        if g.get("lock"): held.append(subprocess.Popen(["flock", "-n", journal + ".lock", "sleep", "60"])); 
-        if g.get("runner"): held.append(subprocess.Popen(["flock", "-n", os.path.join(chief, "runner.lock"), "sleep", "60"]))
+        if g.get("lock"): held.append(subprocess.Popen(["flock", "-n", journal + ".lock", "sleep", "60"], start_new_session=True))
+        if g.get("runner"): held.append(subprocess.Popen(["flock", "-n", os.path.join(chief, "runner.lock"), "sleep", "60"], start_new_session=True))
         if held:
             import time; time.sleep(0.5)
         e = dict(env, LUNG_AGENT=stub, LUNG_REPO=d)
@@ -174,7 +174,11 @@ def run_gate(root, n, g, bin_, chief_run, stub):
         n_ = subprocess.run([bin_, "wake"], env=env, capture_output=True, text=True, timeout=120)
         return norm_old(o.returncode, o.stdout, o.stderr), norm_new(n_.returncode, n_.stdout, n_.stderr), (o.returncode, n_.returncode)
     finally:
-        for h in held: h.terminate(); h.wait()
+        # the holder is `flock` over `sleep 60`: its own session, killed whole, so the grandchild cannot outlive it and hold the test's pipes for 60 s (docs/test-wake-diff-slow.md fact 8)
+        for h in held:
+            try: os.killpg(h.pid, signal.SIGTERM)
+            except ProcessLookupError: pass
+            h.wait()
 
 def corpus(cases, seed):
     rnd = random.Random(seed)
