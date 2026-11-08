@@ -24,6 +24,10 @@ The surveys bound what can be built from here, and each boundary shaped this dec
 
 What must not happen: a second implementation of the numbers. The usage rows, the watch lines, the heartbeat rows and their exit codes are already `spec/`, with proofs; a viewer that recomputes any of them in Rust, in C or in a second Lean module splits the source of truth that the whole verification story rests on.
 
+### Libraries beyond lung
+
+`witt3rd/vbm-sse` is a verified SSE stream **reader** (HTML Standard 9.2.5 and 9.2.6, with proved chunk invariance) with C, WebAssembly, Python and Rust bindings. It is not pinned here (`lake-manifest.json` pins five libraries) and it has no server side. So: the Rust GUI consumes the observer stream through vbm-sse's generated Rust bindings, never a hand-written parser; lung's own client-side parser (`streamReply` in `impl/Lung/Native.lean`) is a candidate to replace by the pinned library — a later, separate change that would lower handler mass. The observer still emits its own events.
+
 ## Decision
 
 **1. The observer is Lean, in lung, and it is specified first.** A `spec/LungSpec/Observer.lean` defines the view model: queue rows (from `snapshot` and `outcomes`: msg id, id, gen, host, visible, vt, exhausted, enqueue time, outcome body) and per-host summaries (workers, live agents, per-agent totals) plus aggregates over them. It **reuses** `CallTotals`/`CallNumbers` (`Totals`, `Totals.share`, `hitPct`, `rows`, `render`), `Heartbeat` (`View`, `report`, `state`, `alarm`) and `CliPlan.watchSay` for the journal lines; it never re-derives what they prove, and it adds no second notion of a call, a wall time, a share or a beat. Theorems land with it in the same slice — at minimum that a view model row set is a function of its sources, that aggregates are sums over the rows, and that redacting the output never changes its length (via `redact_length`) and never leaves a masked unit.
