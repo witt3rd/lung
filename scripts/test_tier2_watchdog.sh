@@ -102,7 +102,7 @@ run "$y" https://example.test/o/r/actions/runs/5; [ "$rc" = 0 ] && grep -q "PR #
 grep -q -- "--head revert/tier2-${x:0:12}" "$T/gh.calls" && nocalls "revert/tier2-${y:0:12}" && nocalls "revert/tier2-${m1:0:12}" && ran_case || fail "the wrong commit was reverted: $(cat "$T/gh.calls")"
 ! mainfile BAD && mainfile m && mainfile g && mainfile h && ran_case || fail "main is not the culprit reverted with the other commits kept"
 [ "$(issues)" = 1 ] && [ -n "$(state "fix: ${x:0:12}")" ] && ran_case || fail "the issue is not for the culprit: $(cat "$T/issues")"
-# ---- 4. a runner with no toolchain cannot judge: nothing is reverted blind (the old workflow's watchdog job has no mise), the issue says so, exit 1
+# ---- 4. a runner with no toolchain cannot judge: nothing is reverted blind (the watchdog job has no mise), the issue says so, exit 1
 mk; echo 1 > f; g0=$(commit good); echo bad > BAD; b=$(commit "feat: bad change"); git push -q origin HEAD:main
 run_nocmd() { env -u TIER2_CMD TIER2_PREFLIGHT=false "$wd" "$@" >"$T/out" 2>&1 && rc=0 || rc=$?; }; run_nocmd "$b"
 [ "$rc" = 1 ] && grep -q "cannot be re-run" "$T/out" && nocalls 'pr create' && nocalls 'pr merge' && [ -n "$(state "fix: ${b:0:12}")" ] && ran_case || fail "a runner without a toolchain reverted or stayed silent (rc=$rc): $(cat "$T/out")"

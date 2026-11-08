@@ -253,14 +253,14 @@ LAND_TIER1_TIMEOUT=2 TIER1_CMD="sleep 100" run; [ "$rc" = 13 ] && [ "$(main)" = 
 printf '#!/bin/sh\nexec sleep 100\n' > "$T/hang"; chmod +x "$T/hang"
 GEN_CMD="$T/hang" LAND_STEP_TIMEOUT=2 run; [ "$rc" = 13 ] && [ "$(main)" = "$m0" ] && grep -q "TIMED OUT: regenerate maps ran past 2s" "$T/out" && ran_case || fail "a generator past its bound was not killed and named (exit $rc): $(cat "$T/out")"
 run; [ "$rc" = 0 ] && [ "$(main)" != "$m0" ] && ran_case || fail "the run after a timed-out one did not land (exit $rc): $(cat "$T/out")"
-# THE LANDER'S OWN FILES (scripts/protected-paths.txt on the base) are the ONE protected set: a landing that touches one is refused (12), nothing else is: a change that LOOKS protected (spec/, a baseline, a gate, AGENTS.md,
-# a workflow) lands with no ask, no record, no trailer. A change cannot loosen the list it is judged by (the base's list judges it).
+# THE LANDER'S OWN FILES (scripts/protected-paths.txt on the base) are the ONE protected set: a landing that touches one is refused (12), nothing else is: a change that LOOKS protected (spec/, a baseline, a gate, AGENTS.md)
+# lands with no ask, no record, no trailer. A change cannot loosen the list it is judged by (the base's list judges it).
 sync pa1; echo changed > scripts/land-own.sh; cm pa1; m0=$(main); run
 [ "$rc" = 12 ] && [ "$(jf result)" = refused ] && [ "$(main)" = "$m0" ] && grep -q "touches the lander's own files (scripts/land-own.sh)" "$T/out" && ran_case || fail "a change to a lander-own file landed or was refused for another reason (exit $rc): $(cat "$T/out")"
 sync pa2; sed -i '/land-own/d' scripts/protected-paths.txt; echo changed > scripts/land-own.sh; cm pa2; m0=$(main); run; [ "$rc" = 12 ] && [ "$(main)" = "$m0" ] && ran_case || fail "a change that drops its own file from the list landed (the base's list judges it; exit $rc): $(cat "$T/out")"
 sync pa3; echo x >> scripts/protected-paths.txt; cm pa3; m0=$(main); run; [ "$rc" = 12 ] && [ "$(main)" = "$m0" ] && ran_case || fail "a change to the list itself landed (exit $rc)"
-sync pa4; mkdir -p spec .github/workflows; echo 1 > spec/z.txt; echo 1 > .github/workflows/w.yml; echo '# rules' > AGENTS.md; printf 'handler_mass 99999\nhandler_mass_target 99999\n' > scripts/closure-baseline.txt; echo x >> scripts/cgate.py; cm pa4; run
-[ "$rc" = 0 ] && [ "$(showf spec/z.txt)" = 1 ] && [ "$(jf result)" = landed ] && ran_case || fail "a commit that LOOKS protected (spec/, a workflow, AGENTS.md, a baseline, a gate) did not land with no ask (exit $rc): $(cat "$T/out")"
+sync pa4; mkdir -p spec .github; echo 1 > spec/z.txt; echo 1 > .github/sample.yml; echo '# rules' > AGENTS.md; printf 'handler_mass 99999\nhandler_mass_target 99999\n' > scripts/closure-baseline.txt; echo x >> scripts/cgate.py; cm pa4; run
+[ "$rc" = 0 ] && [ "$(showf spec/z.txt)" = 1 ] && [ "$(jf result)" = landed ] && ran_case || fail "a commit that LOOKS protected (spec/, AGENTS.md, a baseline, a gate) did not land with no ask (exit $rc): $(cat "$T/out")"
 # every update of the whole run was to main, and a fast-forward (denyNonFastForwards would have refused anything else)
 [ -z "$(awk '$1 != "refs/heads/main"' "$T/updates")" ] && ran_case || fail "a ref other than main was updated: $(cat "$T/updates")"
 ran_done test_land_direct

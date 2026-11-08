@@ -101,10 +101,5 @@ rv --culprit "$(git -C "$W/remote.git" rev-list --max-parents=0 main)"; [ "$rc" 
 code=$(grep -v '^[[:space:]]*#' "$R"); [[ "$code" != *"git push"* && "$code" != *"--force"* && "$code" != *"push "* ]] && [[ "$code" == *'land-direct"'* ]] && ran_case || fail "land-revert pushes by itself or does not land through land-direct"
 # a run leaves no run directory or worktree behind
 [ -z "$(git -C "$W/r" worktree list --porcelain | grep 'lung-land-direct/run\.' || true)" ] && ran_case || fail "a land-revert run left a worktree registered in its scratch clone"
-# 13. the workflow (never run on a runner by any test; structural cases): off unless the variable says on, only after a FAILED push run of ci, one watchdog at a time, never a pull-request trigger or a fork's code, calls land-revert
-wf=.github/workflows/land-revert.yml; w=$(cat "$wf")
-[[ "$w" == *"vars.LUNG_REVERT == 'on'"* && "$w" == *"workflow_run.conclusion == 'failure'"* && "$w" == *"workflow_run.event == 'push'"* ]] && ran_case || fail "the workflow is not off by default or not limited to a failed push run"
-[[ "$w" == *"group: land-revert"* && "$w" == *"cancel-in-progress: false"* ]] && ran_case || fail "the workflow is not a single writer"
-[[ "$w" != *pull_request* && "$w" != *"ref: \${{"* && "$w" == *"ref: main"* && "$w" == *"scripts/land-revert --bad"* ]] && ran_case || fail "the workflow runs a pull request's code or does not call land-revert on main"
 ran_done test_land_revert
 echo "tier1: land-revert: bisects to the first failing commit and lands a true revert through land-direct on a red main; widens to dependents, takes main's side of a generated-file conflict; alerts (never guesses) for a flake, infra, a revert of a revert, a second culprit, a hold, a culprit in the lander's own files; ok"

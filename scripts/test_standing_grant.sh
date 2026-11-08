@@ -89,7 +89,7 @@ G() { rc=0; out=$(cd "$R" && LUNG_DEPTH=1 "$sg" gate main "$1" --repo "$R" --ref
 git -C "$R" checkout -q -B ok main; echo y >> "$R/docs/a.md"; echo y >> "$R/impl/x.lean"; git -C "$R" add -A; git -C "$R" commit -qm "feat: plain" -m "Task-ID: 7-t1"; git -C "$R" checkout -q main
 G ok; [ "$rc" = 0 ] && grep -q "none protected" <<<"$out" && ran_case || fail "the control: a change touching no protected path was refused (exit $rc): $out"
 n=0; for f in grants/standing.json scripts/standing-grant scripts/protected-paths.txt scripts/closure-baseline.txt scripts/baseline-approvals.txt AGENTS.md spec/S.lean scripts/land-direct scripts/chief-run \
-              docs/trust-ledger.md CODEOWNERS .github/workflows/ci.yml scripts/lint-new.sh scripts/new-baseline.txt scripts/test_standing_grant.sh; do
+              docs/trust-ledger.md CODEOWNERS .github/sample.yml scripts/lint-new.sh scripts/new-baseline.txt scripts/test_standing_grant.sh; do
   n=$((n + 1)); git -C "$R" checkout -q -B "p$n" main; mkdir -p "$R/$(dirname "$f")"; echo "x$n" >> "$R/$f"; git -C "$R" add -A; git -C "$R" commit -qm "feat: touch $f" -m "Task-ID: 7-t1"; git -C "$R" checkout -q main
   G "p$n"; [ "$rc" = 16 ] && grep -q "protected path" <<<"$out" && grep -q "$f" <<<"$out" && ran_case || fail "a change to the protected path $f was not refused (exit $rc): $out"
 done

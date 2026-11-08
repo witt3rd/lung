@@ -28,8 +28,8 @@ closure_inputs() {   # scripts/ClosureGate.lean: the module sources it measures,
 inputs() {
   case $name in
     closure|closure-emit) closure_inputs;;
-    trust-ledger)   # scripts/trust-ledger-check.sh greps impl, spec, substrate, scripts/ (tool names), the workflows, the build files and the ledger; it runs the closure --emit
-      { common; closure_inputs; files spec impl substrate .github scripts docs/trust-ledger.md; } | LC_ALL=C sort -u;;
+    trust-ledger)   # scripts/trust-ledger-check.sh greps impl, spec, substrate, scripts/ (tool names), the build files and the ledger; it runs the closure --emit
+      { common; closure_inputs; files spec impl substrate scripts docs/trust-ledger.md; } | LC_ALL=C sort -u;;
     ledger)   # scripts/LedgerGate.lean imports the oleans of spec/ and impl/ (the build is a function of them), reads its baseline and bridges, and REWRITES docs/proof-ledger.md: the key is taken
               # after the run too (a store), so a hit means that file already holds what the gate renders
       { common; files spec impl substrate scripts/LedgerGate.lean scripts/ledger-baseline.txt scripts/ledger-bridges.txt docs/proof-ledger.md; } | LC_ALL=C sort -u;;

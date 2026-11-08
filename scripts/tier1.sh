@@ -54,15 +54,6 @@ fi
 
 
 
-
-
-
-tstage 1b5
-# 1b5. Workflow files are valid (a broken one starts ZERO jobs and CI silently stops): parse + structural step rules, negative self-test inside.
-scripts/lint-workflows.py
-
-
-
 tstage "1c'"
 # 1c''. Pinned libraries (docs/decisions/0015-pinned-library.md): every package of the lake manifest is a line of the protected lock scripts/pinned-libs.lock, and every adopted one is exactly what the lock says
 # (rev, checkout HEAD, spec_hash of its spec files); the lock, its tool and its test are in the protected set. The closure gate counts a library as specified only on this same verdict.

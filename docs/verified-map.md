@@ -93,7 +93,7 @@ entry fails.
 | The OS file semantics (`flock`, `rename`) | the journal's one-live-writer and atomic rename are the kernel's | T12 | `os:flock`, `os:rename` |
 | The model providers and the CA bundle/clock | remote and untrusted; replies are parsed by handler code | T18, T04 | `host:openrouter.ai`, `host:api.individual.githubcopilot.com`, `host:api.enterprise.githubcopilot.com`; `ca-bundle`, `os:clock` |
 | GitHub OAuth for Copilot | needs the live GitHub service; no offline suite | T19 | `module:Lung.CopilotNet`, `host:github.com`, `host:api.github.com` |
-| GitHub Actions, the wake path outside the proofs | third-party YAML with a token; `chief-run` and its units | T23, T27-T30 | `file:.github/workflows/ci.yml`, `file:scripts/chief-run`, `outside:tick-unit`, `fs:resolutions` |
+| The wake path outside the proofs | `chief-run` and its units | T27-T30 | `file:scripts/chief-run`, `outside:tick-unit`, `fs:resolutions` |
 
 The handler rows of the table above (`Chief`, `Fleet`, `Interp`, ...) are ledger entries too — T20, T21,
 T22 and T19 name them under `module:` — because a module the gate classes `handler` is named and tested,

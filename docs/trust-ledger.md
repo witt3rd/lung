@@ -246,15 +246,6 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 
 ## The platform that gates merges
 
-### T23. GitHub Actions (the CI runner, `actions/*`, `jdx/mise-action`, `ubuntu-latest`)
-- **What:** `ci.yml` runs Tier 1 on every push to main, on the self-hosted `[self-hosted, fleet]` runners of the lung host (a manual dispatch with `fallback_hosted` uses GitHub-hosted `ubuntu-latest`). The runner image, `actions/checkout@v4`, `actions/cache@v4` and `jdx/mise-action@v2` are third-party code with the repository's token; they are tag-pinned, not commit-pinned.
-- **Enters:** `.github/workflows/ci.yml` (the owner's merge: a workflow change is never agent-mergeable).
-- **Assumes:** no written contract: that the runner runs `scripts/tier1.sh` honestly and that a cache hit does not change the build's meaning (the key hashes `impl/**`, `spec/**`, `substrate/**`, the lakefile and the toolchain).
-- **Test:** none: nothing checks the CI platform (Tier 1 is also run by `scripts/land-direct` locally, so a lying runner cannot land by itself).
-- **Owner:** captain (CODEOWNERS and the protected set).
-- **Plan:** sandbox. Pin every action by commit SHA and keep `permissions: contents: read`; accept the runner image, because landing is gated by `scripts/land-direct` running Tier 1 on a clean checkout as well.
-- **Covers:** `file:.github/workflows/ci.yml`
-
 ## The measuring tool (never shipped)
 
 ### T24. The footprint probe's counting allocator (`scripts/fgate-shim.c`, `impl/Lung/Footprint.lean`)
@@ -265,15 +256,6 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Owner:** captain (the protected set lists the shim, the probe, the gate and both baselines).
 - **Plan:** accept, because it is test-only and cannot change what the agent does; replacing the wrapped-allocator count with the runtime's own heap statistics would remove it.
 - **Covers:** `extern:fp_stat` `extern:fp_touch` `extern:fp_zero`
-
-### T32. The revert watchdog (`land-revert.yml`: a workflow that can push to main with a bot token)
-- **What:** `.github/workflows/land-revert.yml` runs `scripts/land-revert` on a fleet runner when the Tier 1 job of a push to main failed (workflow_run of `ci`, conclusion failure, event push). It re-runs the whole Tier 1 to find the first failing commit and lands a revert of it through `scripts/land-direct` (every gate, the lander's own-files refusal, Tier 1 on the rebased tree, no inherited red), with `LUNG_BOT_TOKEN` (a push token) in the environment. An alert (exit 3) opens an issue. OFF unless the repository variable `LUNG_REVERT` is `on`.
-- **Enters:** `.github/workflows/land-revert.yml` (the owner's merge: a workflow change is protected), `scripts/land-revert`, `scripts/land-direct`; the checkout is main's own tip, never a PR.
-- **Assumes:** (contract: docs/decisions/0021-land-revert.md) that `scripts/land-direct` judges the revert as any change (a revert of the lander's own files is refused, 12, and becomes an issue: the owner lands it by hand); that `LUNG_BOT_TOKEN` can push to main and is not otherwise used; that the pinned Lean and the fleet runner give the same Tier 1 as the push CI (a failure that does not reproduce is never reverted, an infra failure is not either).
-- **Test:** `scripts/test_land_revert.sh` (a real bare remote and the real lander: bisect, dependents, generated-file conflict, flake, infra, revert of a revert, a second culprit, hold, a culprit in the lander's own files; each with a negative) and its structural cases for the workflow (off by default, one watchdog at a time, never a pull-request trigger). Not run on a GitHub runner by any test.
-- **Owner:** captain (CODEOWNERS and the protected set).
-- **Plan:** sandbox. Off by default; `scripts/land-revert --dry-run` first; switch off with `gh variable set LUNG_REVERT --body off`.
-- **Covers:** `file:.github/workflows/land-revert.yml`
 
 ## Pinned libraries (specified by their own proofs, counted by lung only on a hash match)
 

@@ -27,7 +27,7 @@ After 0020 nothing reverted a red *Tier 1* push on main (`scripts/tier2-watchdog
 
 
 ## The workflow
-`.github/workflows/land-revert.yml` (workflow_run of `ci`, conclusion failure, event push; a fleet runner; `LUNG_BOT_TOKEN`; one watchdog at a time; OFF unless the variable `LUNG_REVERT` is `on`) finds the last green push run with `gh`, runs `scripts/land-revert`, and opens an issue on an alert. It is not run on a runner by any test: first use is `scripts/land-revert --dry-run` by hand. Trust-ledger entry T32.
+`.github/workflows/land-revert.yml` (workflow_run of `ci`, conclusion failure, event push; a fleet runner; `LUNG_BOT_TOKEN`; one watchdog at a time; OFF unless the variable `LUNG_REVERT` is `on`) finds the last green push run with `gh`, runs `scripts/land-revert`, and opens an issue on an alert. It is not run on a runner by any test: first use is `scripts/land-revert --dry-run` by hand.
 
 ## Not done
 No relabel attack was added (the suite's cost is paid by every gate-defining landing; `scripts/test_land_revert.sh` carries the negatives and is in the protected set). The Tier 2 watchdog stays as it is (PR based).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The post-merge watchdog (trunk-based development 3.5: revert first, debug second). CI runs it only when Tier 2 FAILED on a push to main (.github/workflows/ci.yml).
+# The post-merge watchdog (trunk-based development 3.5: revert first, debug second). Tier 2 runs it only when a push to main FAILED it.
 #   scripts/tier2-watchdog.sh <sha> [run-url]     <sha> is the commit whose Tier 2 failed (the pushed merge commit, not necessarily main's tip)
 #   scripts/tier2-watchdog.sh --thaw <sha>        Tier 2 is green on <sha> (the CI thaw job): lift the freeze markers it covers (the label; the `fix:` issue stays open until the cause is fixed)
 # It reverts only a commit that is STILL the cause (decision in scripts/tier2-revert.sh): the Tier 2 step that failed is parsed from the run's log
@@ -47,7 +47,7 @@ case $note in
          if g pr merge "$pr" --squash --match-head-commit "$rsha" --subject "revert: tier2 fails on ${culprit:0:12} ($(git -C "$top" log -1 --format=%s "$culprit"))" --body "This reverts commit $culprit."; then note="reverted: PR #$pr merged"
          else note="revert PR #$pr is open but the merge was refused (token or checks): merge it by hand: gh pr merge $pr --squash (scripts/land is retired)"; rc=1; fi; fi
      elif [ "$rrc" = 7 ]; then echo "$out" >&2; note="the first bad commit ${culprit:0:12} is itself a revert or carries Watchdog-Skip: not reverted. A person decides."; rc=1; nofreeze=1
-     elif [ "$rrc" = 6 ]; then echo "$out" >&2; note="Tier 2 cannot be re-run on this runner (no Lean toolchain: the watchdog job needs mise and the cache, see ci.yml): not judged, NOT reverted. A person decides"; rc=1; nofreeze=1
+     elif [ "$rrc" = 6 ]; then echo "$out" >&2; note="Tier 2 cannot be re-run on this runner (no Lean toolchain: the watchdog job needs mise and the cache): not judged, NOT reverted. A person decides"; rc=1; nofreeze=1
      else echo "$out" >&2; note="the revert could not be made (conflicts with later commits on $base?): a person must revert ${culprit:0:12}"; rc=1; fi;;
 esac
 echo "tier2-watchdog: $short: $note"

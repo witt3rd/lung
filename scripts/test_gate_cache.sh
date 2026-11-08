@@ -2,7 +2,7 @@
 # Tier 1: the gate cache (scripts/gate-cache.sh, docs/decisions/0014-gate-cache.md) is SOUND and the self-test can fail. In a scratch copy of the tree:
 #  - a stored pass is replayed byte for byte on the same inputs; LUNG_GATE_CACHE=off neither reads nor writes; an unknown gate is never cached;
 #  - every input the gates read changes the key of the gate that reads it (a module, the substrate, the toolchain pins, the gate source, its lists, tier1.sh, a new test script,
-#    the trust ledger, the workflows), and a file nobody reads (a doc, AGENTS.md) changes none: the docs-only slice is a hit;
+#    the trust ledger), and a file nobody reads (a doc, AGENTS.md) changes none: the docs-only slice is a hit;
 #  - ORACLE: every repo file the gate sources name is among the key's inputs (a gate that learns to read a new file without the key learning it fails here); the oracle is run
 #    on a scratch tree whose gate source names a file the key does not know, and must FAIL;
 #  - a failing trust-ledger check stores nothing;
@@ -81,7 +81,6 @@ $other n y n n n
 scripts/trust-ledger-check.sh n y n n n
 scripts/trust_ledger.py n y n n n
 docs/trust-ledger.md n y n n n
-.github/workflows/ci.yml n y n n n
 AGENTS.md n n n n n
 docs/decisions/0001-direction.md n n n n n
 scripts/tests-map.txt n y n n n

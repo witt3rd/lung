@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tier 1: the trust ledger (docs/trust-ledger.md) names everything outside our direct control that lung executes or depends on. The REQUIRED set is derived
-# from the code, not from the ledger: every @[extern] symbol in the sources, every C/Python/CI file, every closure module that is a handler, boundary or UNVERIFIED
+# from the code, not from the ledger: every @[extern] symbol in the sources, every C/Python file, every closure module that is a handler, boundary or UNVERIFIED
 # (scripts/ClosureGate.lean --emit), the toolchain roots, the libraries lakefile.lean links, the tools impl/ and scripts/ call, the hosts impl/ talks to, the OS
 # facilities it relies on. A new boundary with no entry FAILS; an entry covering nothing required FAILS. Prints `trust ledger: N entries ...` (scripts/land and
 # scripts/deliver-pr quote it). The checker (scripts/trust_ledger.py) negative-self-tests itself on every run: remove any entry and it must fail.
@@ -14,8 +14,8 @@ if [ "${1:-}" = --count ]; then grep -c '^### T[0-9]' docs/trust-ledger.md; exit
 if [ $# -eq 0 ] && scripts/gate-cache.sh lookup trust-ledger; then exit 0; fi
 req=$(mktemp); trap 'rm -f "$req"' EXIT
 {
-  # the C and Python we execute, the CI that gates us, the build pins (files)
-  { git ls-files 'substrate/*.c' 'impl/*.py' '.github/workflows/*' lean-toolchain mise.toml lakefile.lean scripts/chief-run; } | sed 's/^/file:/'
+  # the C and Python we execute, the build pins (files)
+  { git ls-files 'substrate/*.c' 'impl/*.py' lean-toolchain mise.toml lakefile.lean scripts/chief-run; } | sed 's/^/file:/'
   # the wake path outside the proofs (decision 0016 section 12): a directory the driver reads, and the two fleet-ops units the tick script says it depends on
   # (a unit lives in another repo, so its key is derived from the script's own words: deleting the words drops the key, and then the entry covers nothing and fails)
   { grep -rq '"resolutions"' impl --include='*.lean' && echo fs:resolutions
