@@ -8,9 +8,9 @@ scripts/test_core_chief.sh: bin:lung-agent scripts/git-hermetic.sh scripts/lib-r
 scripts/test_core_gate.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_core_recover.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_core_steer.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
-scripts/test_core_steward.sh: bin:lung-agent scripts/deliver-pr scripts/git-hermetic.sh scripts/lib-ran.sh scripts/mock-serve.sh scripts/task scripts/validate
+scripts/test_core_steward.sh: bin:lung-agent scripts/deliver-pr scripts/git-hermetic.sh scripts/land-direct scripts/lib-ran.sh scripts/mock-serve.sh scripts/task scripts/validate
 scripts/test_edit_steer.sh: bin:lung-agent scripts/git-hermetic.sh scripts/lib-ran.sh scripts/mock-serve.sh
-scripts/test_feasibility.sh: bin:lung-agent docs/limits.md lean:* scripts/git-hermetic.sh scripts/land-direct scripts/land-revert scripts/lib-ran.sh scripts/mock-serve.sh scripts/protected-jail.sh scripts/protected-paths.txt scripts/protected-set.sh scripts/task spec/LungSpec/Feasibility.lean
+scripts/test_feasibility.sh: bin:lung-agent docs/limits.md lean:* scripts/deliver-pr scripts/git-hermetic.sh scripts/land-direct scripts/lib-ran.sh scripts/mock-serve.sh scripts/protected-jail.sh scripts/protected-paths.txt scripts/protected-set.sh scripts/task scripts/validate
 scripts/test_heartbeat.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_host.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_inbox_envelope.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
@@ -18,14 +18,14 @@ scripts/test_instructions.sh: AGENTS.md bin:lung-agent scripts/lib-ran.sh script
 scripts/test_journal_sig.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_limits.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_models.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
-scripts/test_off_switch.sh: bin:lung-agent scripts/git-hermetic.sh scripts/lib-ran.sh scripts/mock_llm.py
+scripts/test_off_switch.sh: bin:lung-agent scripts/deliver-pr scripts/git-hermetic.sh scripts/land-direct scripts/lib-ran.sh scripts/mock_llm.py scripts/task scripts/validate scripts/validate_repo
 scripts/test_outcome.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_overflow.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_percall.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_provider_stall.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_reasoning_log.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
-scripts/test_standing_grant.sh: AGENTS.md CODEOWNERS docs/trust-ledger.md grants/standing.json scripts/chief-run scripts/closure-baseline.txt scripts/git-hermetic.sh scripts/land-direct scripts/land-revert scripts/lib-ran.sh scripts/pinned-libs.lock scripts/protected-paths.txt scripts/protected-set.sh scripts/standing-grant
-scripts/test_steer.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh scripts/task
+scripts/test_standing_grant.sh: AGENTS.md CODEOWNERS docs/trust-ledger.md grants/standing.json scripts/chief-run scripts/closure-baseline.txt scripts/git-hermetic.sh scripts/land-direct scripts/lib-ran.sh scripts/pinned-libs.lock scripts/protected-paths.txt scripts/protected-set.sh scripts/standing-grant
+scripts/test_steer.sh: bin:lung-agent scripts/deliver-pr scripts/land-direct scripts/lib-ran.sh scripts/mock-serve.sh scripts/task scripts/validate
 scripts/test_stream.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_task.sh: AGENTS.md bin:lung-agent scripts/git-hermetic.sh scripts/lib-ran.sh scripts/mock_llm.py scripts/task
 scripts/test_write_stop.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
