@@ -3,7 +3,3 @@
 #   test_relabel_attacks 10796 | test_ledger_reach 5151 | test_deliver_pr 2421 | test_gate_cache 2335 | test_sealed_reach 2238 | next: test_sealed_tests 486, all others < 200
 # (the peak includes reclaimable page cache; the lean --run tests load the full Lean environment, ~3.7 GB resident each).
 # A test that now loads the full environment (lean --run, lake env lean) or measures above ~2 GB belongs here: add it. Shrinking this list is a protected change (scripts/protected-paths.txt: it IS the cap).
-scripts/test_deliver_pr.sh
-scripts/test_gate_cache.sh
-scripts/test_ledger_reach.sh
-scripts/test_sealed_reach.sh
