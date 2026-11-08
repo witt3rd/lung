@@ -54,8 +54,8 @@ def discoverWindow (ask : LungSpec.RunLimits.WindowAsk) (base key model : String
 
 /-- Resolve the limits of a run: the environment's overrides first, then what the provider says, then the fallback (`LungSpec.RunLimits.fromEnv`); the provider is asked
 exactly when the environment names no window (`askProvider`). -/
-def resolveLimits (base key model : String) (copilot : Option String) : IO Limits := do
-  let env ← LungSpec.RunLimits.vars.mapM fun k => do pure (k, ← IO.getEnv k)
+def resolveLimits (base key model : String) (copilot : Option String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO Limits := do
+  let env ← LungSpec.RunLimits.vars.mapM fun k => do pure (k, ← get k)
   let provider ← match LungSpec.RunLimits.askProvider env with
     | some ask => discoverWindow ask base key model copilot
     | none => pure none

@@ -77,6 +77,40 @@ theorem indexName_inst (i k : String) : indexName (some i) k = i := rfl
 /-- Where the deployment's mesh is read from: `LUNG_MESH`, else `~/.lung/mesh.json`. -/
 def meshPath (v : Option String) (home : String) : String := v.getD (home ++ "/.lung/mesh.json")
 
+/-- **What a booted instance's settings mean as the run's knobs**: its journal and inbox in its own state directory, and the profile's model,
+budget, call quota, gate rounds and instructions where it names them. -/
+def varsOf (b : Boot) : List (String × String) :=
+  [("LUNG_JOURNAL", b.stateDir ++ "/journal"), ("LUNG_INBOX", b.stateDir ++ "/inbox")] ++
+  (b.settings.model.map fun m => [("LUNG_MODEL", m)]).getD [] ++
+  (b.settings.budget.map fun n => [("LUNG_BUDGET", toString n)]).getD [] ++
+  (b.settings.callsPerHour.map fun n => [("LUNG_CALLS_PER_HOUR", toString n)]).getD [] ++
+  (b.settings.gateRounds.map fun n => [("LUNG_VERIFY_ROUNDS", toString n)]).getD [] ++
+  (b.settings.instructions.map fun x => [("LUNG_INSTRUCTIONS", x)]).getD []
+
+/-- **A knob's value**: the environment's when it names one (an operator's or a test's explicit override), else the mesh's. -/
+def pick (env mesh : Option String) : Option String := env.or mesh
+
+theorem pick_env (v : String) (m : Option String) : pick (some v) m = some v := rfl
+theorem pick_mesh (m : Option String) : pick none m = m := by simp [pick]
+
+/-- The environment a kit is planned over: each variable the environment names keeps its value, the instance's knobs fill the rest. -/
+def overlay (e : Env) (vs : List (String × String)) : Env :=
+  e.map (fun (k, v) => (k, pick v (vs.lookup k))) ++ vs.map (fun (k, v) => (k, some v))
+
+/-- **A durable instance's journal is in its own state directory.** -/
+theorem varsOf_journal (b : Boot) : (varsOf b).lookup "LUNG_JOURNAL" = some (b.stateDir ++ "/journal") := by simp [varsOf]
+
+/-- **A durable instance's inbox is in its own state directory.** -/
+theorem varsOf_inbox (b : Boot) : (varsOf b).lookup "LUNG_INBOX" = some (b.stateDir ++ "/inbox") := by
+  have h1 : ("LUNG_INBOX" == "LUNG_JOURNAL") = false := by decide
+  simp [varsOf, List.lookup, h1]
+
+/-- **The profile's model is the run's**, when the profile names one. -/
+theorem varsOf_model (b : Boot) (m : String) (h : b.settings.model = some m) : (varsOf b).lookup "LUNG_MODEL" = some m := by
+  have h1 : ("LUNG_MODEL" == "LUNG_JOURNAL") = false := by decide
+  have h2 : ("LUNG_MODEL" == "LUNG_INBOX") = false := by decide
+  simp [varsOf, List.lookup, h, h1, h2]
+
 /-- A plan that is a refusal surfaces as the error, in its words; any other plan is the result. -/
 def surface (p : Plan) : Except String Plan :=
   match p.refusal with
@@ -88,14 +122,15 @@ theorem surface_ok {p q : Plan} (h : surface p = .ok q) : q.refusal = none := by
   unfold surface at h
   split at h <;> simp_all
 
-/-- **A run's plan from the deployment's mesh**: the configuration's text, the instance (with a pool: the fresh id the runtime minted), home, the
-commission's environment and where the run started. Every refusal is in words: not JSON, a field the reader refuses, a problem of the
-configuration, a boot that is refused, a profile with no kit. -/
-def planFromConfig (text inst : String) (pool : Option String) (home : String) (e : Env) (cwd : String) : Except String Plan := do
+/-- **A run booted from the deployment's mesh**: the instance's boot and the kit it builds (planned over the environment overlaid with the
+instance's knobs). Every refusal is in words: not JSON, a field the reader refuses, a problem of the configuration, a boot that is refused, a
+profile with no kit. -/
+def bootFromConfig (text inst : String) (pool : Option String) (home : String) (e : Env) (cwd : String) : Except String (Boot × Plan) := do
   let j ← (Lean.Json.parse text).mapError (s!"not JSON: {·}")
   let m ← meshOf j
   if !m.problems.isEmpty then throw ("; ".intercalate m.problems)
   let b ← m.boot home (match pool with | some p => .pool p inst | none => .inst inst)
-  surface (planOf b e cwd)
+  let p ← surface (planOf b (overlay e (varsOf b)) cwd)
+  pure (b, p)
 
 end LungSpec.Mesh

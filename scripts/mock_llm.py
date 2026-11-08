@@ -15,7 +15,7 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - "by_model": {"<model id>": {"replies": [...], ...}, ...}: a request whose "model" names an entry is answered from that entry (its own
     reply order and settings; keys it omits fall back to the top level); any other model gets the top-level replies. One server can thus
     play several roles, each lung-agent process picking its script through its LUNG_MODEL_<KIND>.
-If $MOCK_BODIES names a directory, each request body is also written there as req-<n>.json (n from 1), so a test can read what the model was shown.
+If $MOCK_BODIES names a directory, each request body is also written there as <n>.json (n from 1), so a test can read what the model was shown.
 Every request is appended as one line to $MOCK_LOG (default: none, os.devnull): its body length and whether it overflowed
 (with by_model, ` model=<id>` is appended). The line is written when the reply is sent; if $MOCK_ARRIVE names a file, a line is appended to it
 as each request ARRIVES, before the scripted delay, so a test can wait until a model call is in flight (scripts/mock-serve.sh, mock_wait_arrivals).

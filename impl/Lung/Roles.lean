@@ -1,3 +1,4 @@
+import Lung.Vars
 import Lung.Interp
 import Lung.Models
 import Lung.Instructions
@@ -40,19 +41,13 @@ def ofKind (all : Array (String × String)) (kind : String) : Array String := Lu
 
 /-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
 and this performs the one role that is set: it opens the ledger, the queue, the port, the sandbox. -/
-def setupFor (lim : Lung.Limits) : IO Setup := do
-  let env ← LungSpec.RoleSetup.vars.mapM fun k => do pure (k, ← IO.getEnv k)
-  let cwd := (← IO.currentDir).toString
-  -- a run started as an instance boots from the deployment's mesh (`LungSpec.Mesh.planFromConfig`); without one, the role's environment as before
-  let p ← match ← IO.getEnv "LUNG_INSTANCE" with
-    | none => pure (LungSpec.RoleSetup.plan env cwd)
-    | some inst =>
-      let home := (← IO.getEnv "HOME").getD "."
-      let path := LungSpec.Mesh.meshPath (← IO.getEnv "LUNG_MESH") home
-      let text ← IO.FS.readFile path
-      match LungSpec.Mesh.planFromConfig text inst (← IO.getEnv "LUNG_POOL") home env cwd with
-      | .ok p => pure p
-      | .error why => throw (IO.userError s!"mesh {path}: {why}")
+def setupKit (lim : Lung.Limits) (vars : Lung.Vars) : IO Setup := do
+  -- a run started as an instance was booted from the mesh (`Lung.Vars.load`); otherwise the role's environment, as before
+  let p ← match vars.plan with
+    | some p => pure p
+    | none => do
+      let env ← LungSpec.RoleSetup.vars.mapM fun k => do pure (k, ← IO.getEnv k)
+      pure (LungSpec.RoleSetup.plan env (← IO.currentDir).toString)
   if let some why := p.refusal then throw (IO.userError why)
   if let some c := p.chief then
     let some ledger ← Lung.Ledger.Backend.ofEnv | throw (IO.userError LungSpec.RoleSetup.chiefNeedsLedger)
@@ -83,18 +78,25 @@ def setupFor (lim : Lung.Limits) : IO Setup := do
   let orient ← Lung.Instructions.orientation s.workNamed true
   pure { ports := #[Lung.Ports.pythonPort sb stop], sysText := LungSpec.Preamble.nativePreamble ++ LungSpec.Outcome.sysNote (LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") true) ++ orient, sandbox := some sb, stop := some stop }
 
+/-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
+def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) : IO Setup := do
+  let s ← setupKit lim vars
+  match ← vars.get "LUNG_INSTRUCTIONS" with
+  | some path => pure { s with sysText := s.sysText ++ "\n\n" ++ (← IO.FS.readFile path) }
+  | none => pure s
+
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
-def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) : IO (Option Lung.Verifier.Cfg × Nat) := do
+def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.Verifier.Cfg × Nat) := do
   let pattern ← IO.getEnv "LUNG_REQUIRE_PATTERN"
   let verify ← IO.getEnv "LUNG_VERIFY"
   let requireChange := (← IO.getEnv "LUNG_REQUIRE_CHANGE").isSome
   -- whether there is a gate, and for how many rounds, is `LungSpec.RoleGuard.gateRounds` (`gateRounds_on_iff`)
-  let some rounds := LungSpec.RoleGuard.gateRounds pattern verify requireChange members.isSome (← IO.getEnv "LUNG_VERIFY_ROUNDS") | return (none, 0)
+  let some rounds := LungSpec.RoleGuard.gateRounds pattern verify requireChange members.isSome (← get "LUNG_VERIFY_ROUNDS") | return (none, 0)
   pure (some { members, pattern, verify, requireChange, workdir := work }, rounds)
 
-def inboxFor (_setup : Setup) (jpath : String) : IO (Option Lung.InboxPort.Backend) := do
+def inboxFor (_setup : Setup) (jpath : String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.InboxPort.Backend) := do
   -- every agent has an inbox: it is how it is steered and stopped; the index records this same directory (`LungSpec.Instances.inboxOf`)
-  pure (some (Lung.InboxPort.dirBackend (LungSpec.Instances.inboxOf (← IO.getEnv "LUNG_INBOX") jpath)))
+  pure (some (Lung.InboxPort.dirBackend (LungSpec.Instances.inboxOf (← get "LUNG_INBOX") jpath)))
 
 def printMetrics (env : Lung.Interp.Env) : IO Unit := do
   let x ← env.stats.get
@@ -103,9 +105,9 @@ def printMetrics (env : Lung.Interp.Env) : IO Unit := do
 def crashAfter : IO (Option Nat) := do pure (LungSpec.RoleQueue.parseNat (← IO.getEnv "LUNG_CRASH_AFTER"))
 
 def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
-    (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat) :
+    (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) :
     IO (Lung.Interp.Env × Profile) := do
-  let (gateCfg, gateRounds) ← gateFromEnv ((← IO.getEnv "LUNG_WORKDIR").getD ".") setup.members
+  let (gateCfg, gateRounds) ← gateFromEnv ((← IO.getEnv "LUNG_WORKDIR").getD ".") setup.members get
   let storeR ← IO.mkRef texts
   let reasoning ← if ← Lung.Reasoning.enabled then some <$> Lung.Reasoning.start jpath key else pure none
   let callsR ← IO.mkRef #[]
@@ -117,7 +119,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     { store := storeR, calls := callsR, tools := toolPorts, toolDecls := LungSpec.WireRequest.toolList Lung.Native.parseData (some (Json.arr (toolPorts.map (·.schema)))), sandbox := setup.sandbox,
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
-      inbox := (← inboxFor setup jpath), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
+      inbox := (← inboxFor setup jpath get), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
       editSteer := (← IO.getEnv "LUNG_EDIT_STEER") == some "1" }
   pure (env, Lung.Interp.profileOf lim (LungSpec.Outcome.toolCount outcomes base0.size) gateRounds (LungSpec.Outcome.finishSlot outcomes base0.size))
 

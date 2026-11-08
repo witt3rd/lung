@@ -20,9 +20,9 @@ def thisKind : IO Kind := do
   pure (LungSpec.Policy.kindOf (← IO.getEnv LungSpec.Policy.roleVar) (← IO.getEnv LungSpec.Policy.agentKindVar))
 
 /-- The route of a kind: the variables' values, resolved by `LungSpec.Policy.routeOf` (proved: the per-role setting wins, then the fleet's, then the house default). -/
-def resolve (kind : Kind) : IO Route := do
+def resolve (kind : Kind) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO Route := do
   let v := LungSpec.Policy.modelVarOf kind
   pure (LungSpec.Policy.routeOf kind (← IO.getEnv LungSpec.Policy.profileVar) (← IO.getEnv LungSpec.Policy.providerVar)
-    (← IO.getEnv v) (← IO.getEnv LungSpec.Policy.modelVar))
+    (← get v) (← get LungSpec.Policy.modelVar))
 
 end Lung.Models

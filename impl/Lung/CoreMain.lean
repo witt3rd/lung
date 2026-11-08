@@ -1,3 +1,4 @@
+import Lung.Vars
 import LungSpec.MeshPlan
 import Lung.Interp
 import Lung.Models
@@ -31,10 +32,11 @@ def recover (path : String) : IO UInt32 := do
   let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
     | .ok r => pure r
     | .error err => return ← emit (LungSpec.RecoverPlan.failedSay err)
-  let route ← Lung.Models.resolve (← Lung.Models.thisKind)
-  let setup ← setupFor lim
+  let vars ← Lung.Vars.load
+  let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
+  let setup ← setupFor lim vars
   let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
-  let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none
+  let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none vars.get
   let t : Turn := replayHost p evs
   IO.eprintln (LungSpec.RecoverPlan.replayedSay evs.length path)
   let note ← Lung.Interp.put env "[interrupted: the process died while this call was in flight; it was not run again]"
@@ -56,22 +58,23 @@ def chiefDir : IO System.FilePath := do
 /-- The run (the default command): one prompt, to the machine, to its report. -/
 def runPrompt (prompt : String) : IO UInt32 := do
   let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
-  let route ← Lung.Models.resolve (← Lung.Models.thisKind)
+  let vars ← Lung.Vars.load
+  let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
   let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
   IO.eprintln s!"[model] {route.describe}"
-  let lim ← Lung.resolveLimits base key route.model route.copilot
-  let jpath := (← IO.getEnv "LUNG_JOURNAL").getD LungSpec.RoleSetup.defaultJournal
+  let lim ← Lung.resolveLimits base key route.model route.copilot vars.get
+  let jpath := (← vars.get "LUNG_JOURNAL").getD LungSpec.RoleSetup.defaultJournal
   let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true)
   let finish ← Lung.Instances.startBeat jr jpath
-  let _ ← Lung.Instances.register (← Lung.Instances.home) (LungSpec.Mesh.indexName (← IO.getEnv "LUNG_INSTANCE") (← Lung.Models.thisKind).name) jpath (LungSpec.Instances.inboxOf (← IO.getEnv "LUNG_INBOX") jpath)
+  let _ ← Lung.Instances.register (← Lung.Instances.home) (LungSpec.Mesh.indexName (← IO.getEnv "LUNG_INSTANCE") (← Lung.Models.thisKind).name) jpath (LungSpec.Instances.inboxOf (← vars.get "LUNG_INBOX") jpath)
   jr.append (.header lim.toJson.compress)          -- the limits first: a replay runs under the profile the run had
-  let setup ← setupFor lim
+  let setup ← setupFor lim vars
   -- a fresh run starts with a clean namespace unless `LUNG_PY_RESUME` asks for the last one (`LungSpec.RoleSetup.staleNamespace`); `--recover` never clears it
   if let some sb := setup.sandbox then
     if let some stale := LungSpec.RoleSetup.staleNamespace (← IO.getEnv "LUNG_PY_RESUME") sb.cfg.store.toString then
       try IO.FS.removeFile stale catch _ => pure ()
   let crashN ← crashAfter
-  let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN
+  let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN vars.get
   let _ ← Lung.Interp.put env setup.sysText           -- handle 0, the stable prefix
   let t0 : Turn := { agent := agentInit p }
   let first ← Lung.Interp.put env prompt
