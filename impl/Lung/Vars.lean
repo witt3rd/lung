@@ -1,7 +1,7 @@
 import LungSpec.MeshPlan
 /-! # The run's knobs, read once, first
 
-A run started as an instance (`LUNG_INSTANCE`; with `LUNG_POOL`, a pool commission and its fresh id) boots from the deployment's mesh before
+A run started as an instance (`LUNG_INSTANCE`; with `LUNG_POOL`, a commission to that pool and its fresh id) boots from the deployment's mesh (`LUNG_MESH`, else `mesh.json` in lung's home) before
 anything else (`LungSpec.Mesh.bootFromConfig`), and its knobs are its profile's: `get` reads the environment first (an explicit override), then the
 mesh (`LungSpec.Mesh.pick`). A run that is not an instance reads nothing here: every knob is the environment's, as before. -/
 namespace Lung
@@ -15,7 +15,7 @@ def Vars.get (v : Vars) (k : String) : IO (Option String) := do
 
 def Vars.load : IO Vars := do
   let some inst ← IO.getEnv "LUNG_INSTANCE" | return {}
-  let home := (← IO.getEnv "HOME").getD "."
+  let home := (← IO.getEnv "LUNG_HOME").getD ((← IO.getEnv "HOME").getD "." ++ "/.lung")   -- lung's home, as `Lung.Instances.home` reads it
   let path := LungSpec.Mesh.meshPath (← IO.getEnv "LUNG_MESH") home
   let text ← IO.FS.readFile path
   let env ← LungSpec.RoleSetup.vars.mapM fun k => do pure (k, ← IO.getEnv k)

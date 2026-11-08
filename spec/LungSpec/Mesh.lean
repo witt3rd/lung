@@ -137,7 +137,8 @@ structure Boot where
   stateDir : String
   deriving DecidableEq, Repr
 
-def stateDirOf (home id : String) : String := home ++ "/.lung/instances/" ++ id
+/-- An instance's state directory, under lung's home (`LUNG_HOME`, default `~/.lung`): a pool run's home is its scratch, so its state goes with it. -/
+def stateDirOf (home id : String) : String := home ++ "/instances/" ++ id
 
 /-- **Booting a run**: an instance the mesh has, or a fresh ephemeral instance of a pool's spawnable profile; anything else is refused, in words. -/
 def Mesh.boot (m : Mesh) (home : String) : Who → Except String Boot

@@ -74,8 +74,8 @@ def indexName (inst : Option String) (kind : String) : String := inst.getD kind
 
 theorem indexName_inst (i k : String) : indexName (some i) k = i := rfl
 
-/-- Where the deployment's mesh is read from: `LUNG_MESH`, else `~/.lung/mesh.json`. -/
-def meshPath (v : Option String) (home : String) : String := v.getD (home ++ "/.lung/mesh.json")
+/-- Where the deployment's mesh is read from: `LUNG_MESH`, else `mesh.json` in lung's home. -/
+def meshPath (v : Option String) (home : String) : String := v.getD (home ++ "/mesh.json")
 
 /-- **What a booted instance's settings mean as the run's knobs**: its journal and inbox in its own state directory, and the profile's model,
 budget, call quota, gate rounds and instructions where it names them. -/
