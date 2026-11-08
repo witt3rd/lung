@@ -1,5 +1,4 @@
-import LungSpec.Feasibility
-import LungSpec.Refusal
+import LungSpec.PathGuard
 import Lean.Data.Json
 import LungSpec.Stored
 import LungSpec.Codec

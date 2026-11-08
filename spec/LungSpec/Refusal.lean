@@ -1,3 +1,5 @@
+import LungSpec.PathGuard
+import LungSpec.CallGuard
 import LungSpec.Chief
 import LungSpec.Steward
 /-! # What a refusal says (decision 0007: the wording leaves the handler)
@@ -95,8 +97,6 @@ def phAuthority := "the principal's explicit authority"
 def phBrief := "the brief is incomplete"
 def phCrewDone := "its crew has not finished"
 def phNoCall := "No crew was started and no model call was made."
-def phToDo := "What to do:"
-def phJailRO := "read-only in the crew's jail"
 def phProtected := "the protected set"
 def phBaseRed := "is red on the base"
 
@@ -307,25 +307,8 @@ theorem fleet_mentions (c : FleetCtx) (r : Reply) : ∀ f ∈ fleetFacts c r, �
 
 end Fleet
 
-/-! ### The first-write stop: the words of the reason a run was ended at its first write to a read-only path -/
-
-/-- What a crew is told, in plain words, when its run is ended at its first write to a path the jail mounts read-only, and what to do. It is the `reason` of the typed `blocked(readOnlyPath)` outcome
-(`LungSpec.Outcome.writeStopOutcome`: the harness-authored outcome, the same shape whoever decides). -/
-def writeStopReason : String :=
-  render [.lit "this run wrote to a path that is ", .lit phJailRO, .lit ", so it was stopped at its first write there and no further model call was made. ",
-   .lit phToDo, .lit " give the change to a lane that can write there; name only files the crew can write; or declare the task read_only if it changes nothing."]
-
-
 /-! ## Words the handlers still wrote inline, for a call that is not a reply of a verb -/
 
-/-- A verb called without an argument it needs. -/
-def needsArg (verb arg : String) : String := "[tool error: " ++ verb ++ " needs `" ++ arg ++ "`]"
-/-- The doom-loop guard's refusal (the same read-only call a third time). -/
-def repeatRefused : String := "[refused: that exact call already ran twice and nothing has changed; wait for a message from a member, or answer]"
-/-- Arguments that are not JSON. -/
-def badArgs : String := "[tool error: the arguments are not valid JSON]"
-/-- A verb name the handler does not have. -/
-def unknownVerb (name : String) : String := "[tool error: unknown verb " ++ name ++ "]"
 
 /-- These carry what they are about: the verb and the argument it lacks, the verb name that is unknown. -/
 theorem needsArg_names (verb arg : String) : needsArg verb arg = "[tool error: " ++ verb ++ " needs `" ++ arg ++ "`]" := by

@@ -1,4 +1,3 @@
-import LungSpec.Refusal
 /-! # The guard in front of a verb call (decision 0007: the arguments and the guard leave the handler)
 
 A model calls a verb by name with a JSON object. `Chief.call` and `Fleet.call` each decided, in I/O code, what that meant: which JSON values count
@@ -18,6 +17,20 @@ shown. One table drives both the tool schema the model reads and the guard that 
 
 What is **not** proved: that the JSON the handler turned into an `ArgVal` is what the model wrote (the handler reads the value's shape and nothing else);
 that a description tells the model the truth. `impl/Lung/ChiefCallsCheck.lean` pins the table byte for byte against the tool list the handler built before. -/
+
+namespace LungSpec.Refusal
+
+/-- A verb called without an argument it needs. -/
+def needsArg (verb arg : String) : String := "[tool error: " ++ verb ++ " needs `" ++ arg ++ "`]"
+/-- The doom-loop guard's refusal (the same read-only call a third time). -/
+def repeatRefused : String := "[refused: that exact call already ran twice and nothing has changed; wait for a message from a member, or answer]"
+/-- Arguments that are not JSON. -/
+def badArgs : String := "[tool error: the arguments are not valid JSON]"
+/-- A verb name the handler does not have. -/
+def unknownVerb (name : String) : String := "[tool error: unknown verb " ++ name ++ "]"
+
+end LungSpec.Refusal
+
 namespace LungSpec.CallGuard
 open LungSpec
 

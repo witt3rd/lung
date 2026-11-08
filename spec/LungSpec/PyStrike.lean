@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import LungSpec.Records
+import LungSpec.JsonRead
 import LungSpec.Outcome
 /-! # One strike of the Python executor: what is sent, what came back and what becomes of the guest, as functions (glue D2b)
 
