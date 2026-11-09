@@ -13,7 +13,7 @@ taskFailed`. (3) The blocked marker overrides both, to `blocked blockedStop`. So
 a `done` exit with a `blocked*` word is `agentBlocked`: the word decides first, the exit code only an unrecognised word.
 
 **Why `Result`/`Kind` and not `Pool.Outcome`/`Pool.BlockKind`.** The bash uses TEN kind words; `Pool.BlockKind`
-(`spec/LungSpec/Pool.lean:75`) has `readOnlyPath`, `protectedPath`, `redBase`, `classExceeded`, `conflict`, `budget`, `lost`,
+(`spec/LungSpec/Pool.lean:80`) has `readOnlyPath`, `protectedPath`, `redBase`, `classExceeded`, `conflict`, `budget`, `lost`,
 `depFailed`, `unplaceable`, `gateFailed g`: every one of the ten is absent, and `Pool.Outcome` has no kind on
 `needsClarification`. So this module states the bash's vocabulary and ships the bridge `toPool?`, which lands the shapes
 `Pool.Outcome` has and answers `none` where there is no case, rather than inventing one. `Pool.lean` is not edited.

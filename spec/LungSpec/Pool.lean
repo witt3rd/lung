@@ -2,7 +2,9 @@
 Specification, UNWIRED: no `impl/` module imports it; `pool/lung-q` (the pgmq store) and `pool/lung-q-git` (the interim one) are the implementations of the port, and the dispatcher is later a handler
 of `choose`. Total functions.
 
-Two halves. (1) `choose`, UNCHANGED from the event-log shape (types, aging, leveling, determinism, the gates): a pure function of a SNAPSHOT of the queue, this host's qualifications and its own load.
+Two halves. (1) `choose`, UNCHANGED from the event-log shape (types, aging, determinism, the gates): a pure function of a SNAPSHOT of the queue, this host's qualifications and its own slice's headroom.
+A host's SHARE of the machine is the kernel's (a cgroup CPU quota on the slice the pool runs in): the spec counts no items per host and weighs none, and no host levels against another; `ready` reads the
+slice's own pressure and memory use, never the machine's load average.
 (2) the STORE, as rows and not as a log: a leased queue with five operations (send, claim, renew, finish, and the snapshot that `choose` reads), whose laws are the conformance suite (pool/conformance.sh):
 sent once, a live claim excludes every other host, a takeover after expiry raises the delivery number (the fencing token: `Lease.takeover_raises_gen`), renew and finish are fenced by it, finish is
 idempotent on retry, a finished id is never sendable again, delay hides, exhaustion is derived. A log with a version compare-and-swap is gone: leases do not fit a log (a renewal every 30 s is event noise).
@@ -24,7 +26,6 @@ structure Item where
   enqueuedAt : Nat   -- the tick it was enqueued at
   keys       : List Key      -- serialisation keys (declared, plus the named files)
   deps       : List ItemId   -- every one must be `landed` before this runs
-  weight     : Nat           -- in the unit of `Quals.capacity`
   needs      : List Label    -- capabilities the host must have; no credential is a qualification
   retries    : Nat           -- how many times a lost run is started again
   deriving DecidableEq, Repr
@@ -32,32 +33,35 @@ structure Item where
 /-- What a host IS: stable, recorded in the queue. -/
 structure Quals where
   id       : HostId
-  capacity : Nat
   labels   : List Label
   draining : Bool := false
   deriving DecidableEq, Repr
 
-/-- What a host reads about itself NOW: transient, never recorded, never makes an item unplaceable (a full disk is a guard, not an exclusion). -/
+/-- What a host reads about itself NOW: its own pool slice (a cgroup: CPU pressure and memory use against that slice's limit) and the store's disk and free memory. Transient, never recorded, never makes an
+item unplaceable (a full disk is a guard, not an exclusion); the number of items it runs is not read here, because the kernel's quota on the slice bounds it. -/
 structure Local where
-  now          : Nat             -- the tick, as this host reads it
-  off          : Bool := false   -- `~/.lung/pool.off`
-  loadPermille : Nat
-  diskFreeGb   : Nat
-  memFreeGb    : Nat
+  now            : Nat             -- the tick, as this host reads it
+  off            : Bool := false   -- `~/.lung/pool.off`
+  cpuPressure    : Nat             -- permille of the last 10 s that the host's pool slice waited for a CPU (the slice's PSI `some avg10`)
+  memUsedPermille : Nat            -- the slice's memory in use, permille of its limit; 0 when it has none
+  diskFreeGb     : Nat
+  memFreeGb      : Nat
 
 structure Params where
-  quantum   : Nat   -- ticks of waiting worth one priority point (read as at least 1)
-  patience  : Nat   -- ticks an item waits before a host stops deferring it to a lighter peer
-  loadCeil  : Nat
-  diskFloor : Nat
-  memFloor  : Nat
+  quantum      : Nat   -- ticks of waiting worth one priority point (read as at least 1)
+  patience     : Nat   -- ticks an item a host lost waits before that host stops deferring it to the others
+  pressureCeil : Nat   -- permille of CPU pressure at or above which the slice has no headroom
+  memCeil      : Nat   -- permille of the slice's memory limit at or above which it has no headroom
+  diskFloor    : Nat
+  memFloor     : Nat
 
-/-- The transient guard of one host: pure in the host's own facts. -/
+/-- The transient guard of one host: pure in the host's own facts. The slice's headroom, not a count of items. -/
 def ready (pr : Params) (me : Quals) (lc : Local) : Bool :=
-  !lc.off && !me.draining && lc.loadPermille < pr.loadCeil && pr.diskFloor ≤ lc.diskFreeGb && pr.memFloor ≤ lc.memFreeGb
+  !lc.off && !me.draining && lc.cpuPressure < pr.pressureCeil && lc.memUsedPermille < pr.memCeil &&
+    pr.diskFloor ≤ lc.diskFreeGb && pr.memFloor ≤ lc.memFreeGb
 
-/-- The stable qualification: every needed label, and the item could ever fit. -/
-def qualified (h : Quals) (it : Item) : Bool := it.needs.all (· ∈ h.labels) && it.weight ≤ h.capacity
+/-- The stable qualification: every needed label. How much of the machine the host has is the kernel's quota, not a count here. -/
+def qualified (h : Quals) (it : Item) : Bool := it.needs.all (· ∈ h.labels)
 
 inductive Gate | feasible | verifier | classCheck | validator | approval | lander
   deriving DecidableEq, Repr
@@ -110,15 +114,13 @@ structure Entry where
   lostOn : List HostId := []   -- hosts that lost it: they defer it to others for a while
   deriving DecidableEq, Repr
 
-/-- The queue as `choose` reads it: a SNAPSHOT of the store's live rows (see `rowEntry`) plus the registry of hosts (data: their profiles). -/
+/-- The queue as `choose` reads it: a SNAPSHOT of the store's live rows (see `rowEntry`). No registry of hosts: a host judges no other host (`ready` is its own slice), and nothing here levels. -/
 structure Queue where
-  registry : List Quals
-  entries  : List Entry
+  entries : List Entry
 
-def Queue.empty : Queue := ⟨[], []⟩
+def Queue.empty : Queue := ⟨[]⟩
 
 def Queue.find? (q : Queue) (id : ItemId) : Option Entry := q.entries.find? (·.item.id == id)
-def Queue.host? (q : Queue) (h : HostId) : Option Quals := q.registry.find? (·.id == h)
 def Queue.holder? (q : Queue) (id : ItemId) : Option HostId := (q.find? id).bind fun e => e.state.holder?.map (·.host)
 def Queue.stateOf (q : Queue) (id : ItemId) : Option State := (q.find? id).map (·.state)
 def Queue.landedIds (q : Queue) : List ItemId :=
@@ -126,14 +128,10 @@ def Queue.landedIds (q : Queue) : List ItemId :=
 def Queue.depsMet (q : Queue) (it : Item) : Bool := it.deps.all (· ∈ q.landedIds)
 def Queue.heldKeys (q : Queue) : List Key := (q.entries.filter (·.state.holder?.isSome)).flatMap (·.item.keys)
 def Queue.keysFree (q : Queue) (it : Item) : Bool := it.keys.all (· ∉ q.heldKeys)
-/-- Weight host `h` carries, counted from the held rows of the snapshot (every host reading one snapshot computes the same number for every host). -/
-def Queue.used (q : Queue) (h : HostId) : Nat :=
-  (q.entries.map fun e => if e.state.holder?.map (·.host) == some h then e.item.weight else 0).sum
-/-- Room on host `h` for `it` by what the snapshot shows (the host's own load is the claimant's guard, not here). SOFT: two hosts reading one snapshot may both take the last room. -/
-def Queue.fitsNow (q : Queue) (h : Quals) (it : Item) : Bool := !h.draining && q.used h.id + it.weight ≤ h.capacity
-/-- Does this snapshot show the entry as claimable by `h`? The store re-checks only what it owns (the lease); dependencies, keys and room are the claimant's `choose`. -/
+/-- Does this snapshot show the entry as claimable by `h`? The store re-checks only what it owns (the lease); dependencies, keys and the labels are the claimant's `choose`. No count of items per host is
+checked here (nor anywhere): the kernel's quota on the host's slice and the guard (`ready`) bound what it runs. -/
 def Queue.canClaim (q : Queue) (e : Entry) (h : Quals) : Bool :=
-  e.state == .pending && q.depsMet e.item && q.keysFree e.item && qualified h e.item && q.fitsNow h e.item
+  e.state == .pending && q.depsMet e.item && q.keysFree e.item && qualified h e.item
 
 def Queue.set (q : Queue) (id : ItemId) (f : Entry → Entry) : Queue :=
   { q with entries := q.entries.map fun e => if e.item.id == id then f e else e }
@@ -152,61 +150,58 @@ def best? {α : Type} (lt : α → α → Bool) : List α → Option α
   | []      => none
   | x :: xs => some (xs.foldl (fun m y => if lt y m then y else m) x)
 
-/-- Load carried, in permille of capacity, by what the queue records. -/
-def Queue.wrank (q : Queue) (h : Quals) : Nat := q.used h.id * 1000 / max 1 h.capacity
-
-/-- Leveling, a SOFT rule: is there a registered peer (not one that lost the item) that would take it and is lighter (or as light with a smaller id)? -/
-def Queue.lighterPeer (q : Queue) (me : Quals) (e : Entry) : Bool :=
-  q.registry.any fun H => H.id != me.id && H.id ∉ e.lostOn && !H.draining && qualified H e.item && q.fitsNow H e.item &&
-    (q.wrank H < q.wrank me || (q.wrank H == q.wrank me && H.id < me.id))
-
-/-- Defer to a lighter peer, or to anyone after this host lost the item, but only for `patience` ticks: then any qualified ready host claims. -/
-def Queue.deferred (pr : Params) (now : Nat) (q : Queue) (me : Quals) (e : Entry) : Bool :=
-  now < e.item.enqueuedAt + pr.patience && (q.lighterPeer me e || me.id ∈ e.lostOn)
+/-- A host that LOST the item defers it to the others, but only for `patience` ticks: then any qualified ready host claims it. That is the only deferral: there is no leveling between hosts. -/
+def deferred (pr : Params) (now : Nat) (me : Quals) (e : Entry) : Bool :=
+  me.id ∈ e.lostOn && now < e.item.enqueuedAt + pr.patience
 
 /-- THE STEP OF THE PER-HOST DISPATCHER: nothing while the host's transient guard says no, else the best claimable, not deferred item this host
 is qualified for. No central dispatcher: every host calls this on its own copy of the queue, then `Port.claimOver`. -/
 def choose (pr : Params) (q : Queue) (me : Quals) (lc : Local) : Option ItemId :=
   if !ready pr me lc then none
-  else (best? (prec pr lc.now) ((q.entries.filter fun e => q.canClaim e me && !q.deferred pr lc.now me e).map (·.item))).map (·.id)
+  else (best? (prec pr lc.now) ((q.entries.filter fun e => q.canClaim e me && !deferred pr lc.now me e).map (·.item))).map (·.id)
 
-def pr₀ : Params := ⟨10, 5, 750, 20, 8⟩
-def lc₀ (now : Nat := 0) : Local := ⟨now, false, 100, 100, 30⟩   -- an idle host with room
+def pr₀ : Params := ⟨10, 5, 750, 900, 20, 8⟩
+def lc₀ (now : Nat := 0) : Local := ⟨now, false, 0, 0, 100, 30⟩   -- an idle host's slice with headroom and room on disk
 
 /-- What the store's claim gives the claimant's copy of the queue: the item is held by `h` (the snapshot the next reader sees). -/
 def Queue.take (q : Queue) (id : ItemId) (h : HostId) : Queue := q.set id fun e => { e with state := .claimed ⟨h⟩ }
 
-/-- One round: each host's own dispatcher, in host order, chooses and takes. (Sequential: the concurrent case is the store's claim, `claim_exclusive`.) -/
-def round (pr : Params) (L : HostId → Local) (q : Queue) : Queue :=
-  q.registry.foldl (fun q H => match choose pr q H (L H.id) with | none => q | some id => q.take id H.id) q
+/-- One round: each of these hosts runs its own dispatcher, in the order given, and takes what it chose. (Sequential: the concurrent case is the store's claim, `claim_exclusive`.) -/
+def round (pr : Params) (hosts : List Quals) (L : HostId → Local) (q : Queue) : Queue :=
+  hosts.foldl (fun q H => match choose pr q H (L H.id) with | none => q | some id => q.take id H.id) q
 
 /-! ## Scenarios as examples (the acceptance tests of the design, closed by evaluation) -/
-def hq (i : Nat) (labels : List Label := []) : Quals := ⟨i, 4, labels, false⟩
+def hq (i : Nat) (labels : List Label := []) : Quals := ⟨i, labels, false⟩
 def item (i : Nat) (prio : Nat := 1) (keys : List Key := []) (deps : List ItemId := []) (needs : List Label := []) : Item :=
-  ⟨i, 0, .impl, prio, 0, keys, deps, 1, needs, 1⟩
-def mk (hosts : List Quals) (items : List Item) : Queue := ⟨hosts, items.map fun i => ⟨i, .pending, i.retries, []⟩⟩
+  ⟨i, 0, .impl, prio, 0, keys, deps, needs, 1⟩
+def mk (items : List Item) : Queue := ⟨items.map fun i => ⟨i, .pending, i.retries, []⟩⟩
 def holders (q : Queue) (ids : List ItemId) : List (Option HostId) := ids.map q.holder?
 
 /-- "spread": six items, three equal idle hosts, each running ITS OWN dispatcher: two each, in a fixed order. -/
-example : holders (round pr₀ (fun _ => lc₀) (round pr₀ (fun _ => lc₀) (mk [hq 1, hq 2, hq 3] ((List.range 6).map (item ∘ (· + 1)))))) [1,2,3,4,5,6]
+example : holders (round pr₀ [hq 1, hq 2, hq 3] (fun _ => lc₀) (round pr₀ [hq 1, hq 2, hq 3] (fun _ => lc₀) (mk ((List.range 6).map (item ∘ (· + 1)))))) [1,2,3,4,5,6]
     = [some 1, some 2, some 3, some 1, some 2, some 3] := by decide
+-- The number of items a host runs is NO LONGER A SPEC CONCEPT: a host takes one item per `choose` and then chooses again, and what bounds how many it runs is the kernel's CPU quota on the pool's slice
+-- and the guard (`ready`, from the slice's pressure and memory use), not a count kept here. Nothing in this file restricts a second claim.
 /-- "serialise": two items with one key are never chosen together from one snapshot, even by different hosts. -/
-example : holders (round pr₀ (fun _ => lc₀) (mk [hq 1, hq 2] [item 1 1 ["file:scripts/land-direct"], item 2 1 ["file:scripts/land-direct"]])) [1, 2]
+example : holders (round pr₀ [hq 1, hq 2] (fun _ => lc₀) (mk [item 1 1 ["file:scripts/land-direct"], item 2 1 ["file:scripts/land-direct"]])) [1, 2]
     = [some 1, none] := by decide
 /-- "dependency": the second item waits for the first to land. -/
-example : holders (round pr₀ (fun _ => lc₀) (mk [hq 1] [item 1, item 2 1 [] [1]])) [1, 2] = [some 1, none] := by decide
+example : holders (round pr₀ [hq 1] (fun _ => lc₀) (mk [item 1, item 2 1 [] [1]])) [1, 2] = [some 1, none] := by decide
 /-- "needs lean": a host without the label chooses nothing; the host with it takes the item. -/
-example : (choose pr₀ (mk [hq 1, hq 2 ["lean"]] [item 1 1 [] [] ["lean"]]) (hq 1) lc₀,
-           choose pr₀ (mk [hq 1, hq 2 ["lean"]] [item 1 1 [] [] ["lean"]]) (hq 2 ["lean"]) lc₀) = (none, some 1) := by decide
+example : (choose pr₀ (mk [item 1 1 [] [] ["lean"]]) (hq 1) lc₀,
+           choose pr₀ (mk [item 1 1 [] [] ["lean"]]) (hq 2 ["lean"]) lc₀) = (none, some 1) := by decide
 /-- "a full disk is not an exclusion": below the floor the host claims nothing now, and with room it claims it. -/
-example : let q := mk [hq 1] [item 1]
-          let full : Local := ⟨0, false, 100, 5, 30⟩
+example : let q := mk [item 1]
+          let full : Local := ⟨0, false, 0, 0, 5, 30⟩
           (choose pr₀ q (hq 1) full, choose pr₀ q (hq 1) lc₀) = (none, some 1) := by decide
-/-- "capacity": a host of capacity 4 chooses four units of weight from one snapshot and then nothing (the snapshot it re-reads shows them held). -/
-example : (round pr₀ (fun _ => lc₀) (round pr₀ (fun _ => lc₀) (round pr₀ (fun _ => lc₀) (round pr₀ (fun _ => lc₀) (round pr₀ (fun _ => lc₀)
-    (mk [hq 1] ((List.range 5).map (item ∘ (· + 1)))))))) |>.used 1) = 4 := by decide
+/-- "the slice has no headroom": a slice that waited for a CPU (`cpuPressure` over `pressureCeil`), or whose memory is at its limit (`memUsedPermille` over `memCeil`), claims nothing now and does once it
+has headroom again. The machine's load average is not read anywhere: another host's work is the kernel's business, not this host's. -/
+example : let q := mk [item 1]
+          let busy : Local := ⟨0, false, 800, 0, 100, 30⟩
+          let tight : Local := ⟨0, false, 0, 950, 100, 30⟩
+          (choose pr₀ q (hq 1) busy, choose pr₀ q (hq 1) tight, choose pr₀ q (hq 1) lc₀) = (none, none, some 1) := by decide
 /-- "host dies for good": its lease lapses, the row is claimable again, the dead host defers it (it is in `lostOn`) and another host takes it. -/
-example : let q : Queue := ⟨[hq 1, hq 2], [⟨item 1, .pending, 0, [1]⟩]⟩
+example : let q : Queue := ⟨[⟨item 1, .pending, 0, [1]⟩]⟩
           (choose pr₀ q (hq 1) (lc₀ 1), choose pr₀ q (hq 2) (lc₀ 1)) = (none, some 1) := by decide
 
 theorem quantum_pos (n : Nat) : 0 < max 1 n := Nat.lt_of_lt_of_le Nat.one_pos (Nat.le_max_left _ _)
@@ -241,7 +236,7 @@ theorem guard_is_local (pr : Params) (q : Queue) (me : Quals) (lc : Local) (h : 
 
 
 /-! ## What `choose` returns, and the queue's well-formedness -/
-def WellFormed (q : Queue) : Prop := (q.entries.map (·.item.id)).Nodup ∧ (q.registry.map (·.id)).Nodup
+def WellFormed (q : Queue) : Prop := (q.entries.map (·.item.id)).Nodup
 
 theorem inj_of_nodup_map {α β : Type} (f : α → β) {l : List α} (h : (l.map f).Nodup) {a b : α} (ha : a ∈ l) (hb : b ∈ l)
     (hi : f a = f b) : a = b := by
@@ -286,11 +281,12 @@ theorem find?_of_mem {q : Queue} (hw : WellFormed q) {e : Entry} (he : e ∈ q.e
   | none => exact absurd (List.find?_eq_none.1 hf e he) (by simp)
   | some x =>
     obtain ⟨hm, hi⟩ := Queue.find?_some hf
-    rw [inj_of_nodup_map (·.item.id) hw.1 hm he hi]
+    have hw' : (q.entries.map (·.item.id)).Nodup := hw
+    simp only [inj_of_nodup_map (·.item.id) hw' hm he hi]
 
 /-- What `choose` returns, unpacked: a ready host, and an entry that is claimable by it and not deferred. -/
 theorem choose_entry (pr : Params) (q : Queue) (me : Quals) (lc : Local) (id : ItemId) (hw : WellFormed q) (h : choose pr q me lc = some id) :
-    ready pr me lc = true ∧ ∃ e, q.find? id = some e ∧ q.canClaim e me = true ∧ q.deferred pr lc.now me e = false := by
+    ready pr me lc = true ∧ ∃ e, q.find? id = some e ∧ q.canClaim e me = true ∧ deferred pr lc.now me e = false := by
   unfold choose at h
   split at h
   · simp at h
@@ -306,16 +302,18 @@ theorem choose_entry (pr : Params) (q : Queue) (me : Quals) (lc : Local) (id : I
 theorem choose_requires_qualified (pr : Params) (q : Queue) (me : Quals) (lc : Local) (id : ItemId) (hw : WellFormed q)
     (h : choose pr q me lc = some id) : ∃ e, q.find? id = some e ∧ qualified me e.item = true := by
   obtain ⟨-, e, hf, hc, -⟩ := choose_entry pr q me lc id hw h
-  simp [Queue.canClaim] at hc
-  exact ⟨e, hf, hc.1.2⟩
+  simp only [Queue.canClaim, Bool.and_eq_true] at hc
+  exact ⟨e, hf, hc.2⟩
 
-theorem choose_defers_to_lighter_peer (pr : Params) (q : Queue) (me : Quals) (lc : Local) (id : ItemId) (e : Entry) (hw : WellFormed q)
-    (h : choose pr q me lc = some id) (he : q.find? id = some e) (young : lc.now < e.item.enqueuedAt + pr.patience) :
-    q.lighterPeer me e = false := by
-  obtain ⟨-, e', hf, -, hd⟩ := choose_entry pr q me lc id hw h
-  rw [he] at hf; cases hf
-  simp [Queue.deferred, young] at hd
-  exact hd.1
+/-- A host that never lost an item is never deferred off it: nothing is levelled away from it. -/
+theorem deferred_of_not_lost (pr : Params) (now : Nat) (me : Quals) (e : Entry) (hnl : me.id ∉ e.lostOn) :
+    deferred pr now me e = false := by
+  simp [deferred, hnl]
+
+/-- A host that DID lose the item defers it to the others for `patience` ticks after it was enqueued. -/
+theorem lost_item_deferred (pr : Params) (now : Nat) (me : Quals) (e : Entry) (hl : me.id ∈ e.lostOn)
+    (hyoung : now < e.item.enqueuedAt + pr.patience) : deferred pr now me e = true := by
+  simp [deferred, hl, hyoung]
 
 theorem patience_bounds_deferral (pr : Params) (q : Queue) (me : Quals) (lc : Local) (e : Entry) (he : e ∈ q.entries)
     (hr : ready pr me lc = true) (hc : q.canClaim e me = true) (old : e.item.enqueuedAt + pr.patience ≤ lc.now) :
@@ -325,7 +323,7 @@ theorem patience_bounds_deferral (pr : Params) (q : Queue) (me : Quals) (lc : Lo
   apply best?_isSome _ _ e.item
   refine List.mem_map.2 ⟨e, List.mem_filter.2 ⟨he, ?_⟩, rfl⟩
   have : ¬ lc.now < e.item.enqueuedAt + pr.patience := Nat.not_lt.2 old
-  simp [hc, Queue.deferred, this]
+  simp [deferred, hc, this]
 
 
 theorem required_pos (c : Class) : 0 < (required c).length := by cases c <;> decide
@@ -343,7 +341,7 @@ theorem gate_progress (c : Class) (ev : Evidence) (g : Gate) (hok : ∃ k, k < (
     rw [hp, List.take_add_one, hn]; rfl
   exact ⟨k, hk, h2, by rw [h2]; exact nextGate_take c (k + 1) (by omega)⟩
 
-/-! ## Determinism: `choose` reads the queue as a set (entries and registry up to order), so every host computing it from one log agrees. -/
+/-! ## Determinism: `choose` reads the queue as a set (entries up to order), so every host computing it from one snapshot agrees. -/
 theorem prec_trans (pr : Params) (now : Nat) (a b c : Item) (h₁ : prec pr now a b = true) (h₂ : prec pr now b c = true) : prec pr now a c = true := by
   simp only [prec, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at *
   dsimp only [ItemId] at *
@@ -429,38 +427,28 @@ theorem best?_perm {α : Type} (lt : α → α → Bool) {l l' : List α} (hp : 
           · exact h h2
           · exact hasym r hr r' (hp.mem_iff.2 hr') h1 h2
 
-theorem used_perm (q r : Queue) (he : q.entries.Perm r.entries) (h : HostId) : q.used h = r.used h :=
-  (List.Perm.map _ he).sum_nat
-
 theorem canClaim_perm (q r : Queue) (he : q.entries.Perm r.entries) (e : Entry) (h : Quals) : q.canClaim e h = r.canClaim e h := by
   have hl : ∀ x, x ∈ q.landedIds ↔ x ∈ r.landedIds := fun x => (List.Perm.filterMap _ he).mem_iff
   have hk : ∀ k, k ∈ q.heldKeys ↔ k ∈ r.heldKeys := fun k => by simp [Queue.heldKeys, List.mem_flatMap, List.mem_filter, he.mem_iff]
-  simp only [Queue.canClaim, Queue.depsMet, Queue.keysFree, Queue.fitsNow, used_perm q r he]
+  simp only [Queue.canClaim, Queue.depsMet, Queue.keysFree]
   have h1 : (e.item.deps.all (· ∈ q.landedIds)) = (e.item.deps.all (· ∈ r.landedIds)) := by simp [hl]
   have h2 : (e.item.keys.all (· ∉ q.heldKeys)) = (e.item.keys.all (· ∉ r.heldKeys)) := by simp [hk]
   rw [h1, h2]
 
-theorem deferred_perm (pr : Params) (now : Nat) (q r : Queue) (he : q.entries.Perm r.entries) (hh : q.registry.Perm r.registry)
-    (me : Quals) (e : Entry) : q.deferred pr now me e = r.deferred pr now me e := by
-  have : q.lighterPeer me e = r.lighterPeer me e := by
-    simp only [Queue.lighterPeer, Queue.fitsNow, Queue.wrank, used_perm q r he]
-    exact hh.any_eq
-  simp only [Queue.deferred, this]
-
-/-- DETERMINISM: the choice depends on what is in the queue and the registry, never on the order they are listed in. -/
+/-- DETERMINISM: the choice depends on what is in the queue, never on the order the entries are listed in. -/
 theorem choose_deterministic (pr : Params) (q r : Queue) (me : Quals) (lc : Local) (he : q.entries.Perm r.entries)
-    (hh : q.registry.Perm r.registry) (hq : (q.entries.map (·.item.id)).Nodup) : choose pr q me lc = choose pr r me lc := by
+    (hq : (q.entries.map (·.item.id)).Nodup) : choose pr q me lc = choose pr r me lc := by
   unfold choose
   by_cases hr : (!ready pr me lc) = true
   · simp [hr]
   · simp only [hr, Bool.false_eq_true, ite_false]
-    have hP : (fun e : Entry => q.canClaim e me && !q.deferred pr lc.now me e) = (fun e : Entry => r.canClaim e me && !r.deferred pr lc.now me e) := by
-      funext e; rw [canClaim_perm q r he, deferred_perm pr lc.now q r he hh]
-    have hperm : ((q.entries.filter fun e => q.canClaim e me && !q.deferred pr lc.now me e).map (·.item)).Perm
-        ((r.entries.filter fun e => r.canClaim e me && !r.deferred pr lc.now me e).map (·.item)) := by
+    have hP : (fun e : Entry => q.canClaim e me && !deferred pr lc.now me e) = (fun e : Entry => r.canClaim e me && !deferred pr lc.now me e) := by
+      funext e; rw [canClaim_perm q r he]
+    have hperm : ((q.entries.filter fun e => q.canClaim e me && !deferred pr lc.now me e).map (·.item)).Perm
+        ((r.entries.filter fun e => r.canClaim e me && !deferred pr lc.now me e).map (·.item)) := by
       rw [← hP]; exact (he.filter _).map _
-    have hd : ∀ a ∈ ((q.entries.filter fun e => q.canClaim e me && !q.deferred pr lc.now me e).map (·.item)),
-        ∀ b ∈ ((q.entries.filter fun e => q.canClaim e me && !q.deferred pr lc.now me e).map (·.item)), a ≠ b → a.id ≠ b.id := by
+    have hd : ∀ a ∈ ((q.entries.filter fun e => q.canClaim e me && !deferred pr lc.now me e).map (·.item)),
+        ∀ b ∈ ((q.entries.filter fun e => q.canClaim e me && !deferred pr lc.now me e).map (·.item)), a ≠ b → a.id ≠ b.id := by
       intro a ha b hb hne hid
       obtain ⟨e₁, h₁, rfl⟩ := List.mem_map.1 ha
       obtain ⟨e₂, h₂, rfl⟩ := List.mem_map.1 hb
@@ -806,9 +794,9 @@ def Row.entry? (it : Item) (r : Row) (now : Nat) : Option Entry :=
     | some h => some ⟨it, .claimed ⟨h⟩, it.retries - r.gen, []⟩
     | none => none
 
-/-- The queue a host reads: the items it knows (the backlog) that have a live row, as the snapshot shows them, and the registry. -/
-def Store.view (s : Store) (now : Nat) (items : List Item) (registry : List Quals) : Queue :=
-  ⟨registry, items.filterMap fun it => (s.live it.id).bind fun r => r.entry? it now⟩
+/-- The queue a host reads: the items it knows (the backlog) that have a live row, as the snapshot shows them. -/
+def Store.view (s : Store) (now : Nat) (items : List Item) : Queue :=
+  ⟨items.filterMap fun it => (s.live it.id).bind fun r => r.entry? it now⟩
 
 theorem entry_pending (it : Item) (r : Row) (now : Nat) (e : Entry) (he : r.entry? it now = some e) (hp : e.state = .pending) :
     r.claimable now = true ∧ e.item = it := by
@@ -824,8 +812,8 @@ theorem entry_pending (it : Item) (r : Row) (now : Nat) (e : Entry) (he : r.entr
 
 /-- (f) WHAT `choose` RETURNS IS CLAIMABLE: the row of the chosen item is visible and not spent, so the store's claim of it succeeds unless another host (or the lease clock) changed the row since the snapshot:
 there is one winner, and the loser simply chooses again. -/
-theorem choose_then_claim (pr : Params) (s : Store) (now : Nat) (items : List Item) (registry : List Quals) (me : Quals) (lc : Local) (id : ItemId) (lease : Nat)
-    (hw : WellFormed (s.view now items registry)) (hle : 1 ≤ lease) (h : choose pr (s.view now items registry) me lc = some id) :
+theorem choose_then_claim (pr : Params) (s : Store) (now : Nat) (items : List Item) (me : Quals) (lc : Local) (id : ItemId) (lease : Nat)
+    (hw : WellFormed (s.view now items)) (hle : 1 ≤ lease) (h : choose pr (s.view now items) me lc = some id) :
     ∃ r, s.live id = some r ∧ r.claimable now = true ∧ (s.claim now id me.id lease).isSome = true := by
   obtain ⟨-, e, hf, hc, -⟩ := choose_entry pr _ me lc id hw h
   have hmem := (Queue.find?_some hf)
@@ -835,7 +823,7 @@ theorem choose_then_claim (pr : Params) (s : Store) (now : Nat) (items : List It
   | none => simp [hl] at hent
   | some r =>
     simp only [hl, Option.bind_some] at hent
-    have hpend : e.state = .pending := by simp [Queue.canClaim] at hc; exact hc.1.1.1.1
+    have hpend : e.state = .pending := by simp only [Queue.canClaim, Bool.and_eq_true, beq_iff_eq] at hc; exact hc.1.1.1
     obtain ⟨hcl, hei⟩ := entry_pending it r now e hent hpend
     have hidd : it.id = id := by rw [← hid, ← hei]
     subst hidd
