@@ -248,7 +248,7 @@ else
 fi
 # the worker runs in its own process group (the trap signals that group: a pid this run started); no LUNG_*/MOCK_* of the caller reaches anything except what is named here
 cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); do cleanenv+=(-u "$v"); done
-round=1; prompt0=$prompt   # the worker owns the job (HVTBD): task, land, and on a real failure back to the same instance, at most 3 rounds
+round=1; prompt0=$prompt   # the worker owns the job (HVTBD): task, land, and on a real failure back to the same instance, at most `repair_rounds` rounds (profile, default 6)
 sc=0; sp=0; scc=0; sw=0; sinf=0; : > "$scratch/conflicted"   # what every round spent, summed for the report; the files a conflict left to resolve
 while :; do
 t1=$(date +%s)
@@ -305,11 +305,12 @@ if [ "$o" = done ] && [ "$k" = verified ]; then
        fi;;
   esac
 fi
-# a REAL failure goes back to the SAME instance in the same worktree, at most 3 rounds: the lander's Tier 1 failed (13), the change conflicts with main (11),
+# a REAL failure goes back to the SAME instance in the same worktree, at most `repair_rounds` rounds (profile, default 6): the lander's Tier 1 failed (13), the change conflicts with main (11),
 # or the project's own check before landing failed (finishCheckFailed). The worktree is first brought onto main; a change that conflicts is re-applied there by
 # git's three-way merge, its conflicts left as git's markers in the files git names, which the instance resolves (the lander is not run while any remains).
 repair=
-if [ "$round" -lt 3 ]; then
+rmax=$(p '.repair_rounds // 6')
+if [ "$round" -lt "$rmax" ]; then
   case "$k" in
     landRefused) case "${lrc:-}" in 13) repair=tier1;; 11) repair=conflict;; esac;;
     finishCheckFailed) repair=check;;
@@ -338,10 +339,22 @@ $said";;
     *) what="Your commit did not land: the lander rebased it onto main and its checks failed. The worktree is now rebased onto main. What the lander said:
 $said";;
   esac
+  # What earlier rounds saw is part of the prompt, so the instance does not undo its own fix to satisfy the next failure; the guidance is words for the model's judgment (it may stop), not a rule the harness applies.
+  hist=; [ ! -s "$scratch/rounds.txt" ] || hist="
+
+What the earlier rounds saw, oldest first (they are yours: do not undo a fix of one of them to satisfy a later failure; a failure that comes back is a question to answer before you edit again):
+$(cat "$scratch/rounds.txt")"
+  lastr=; [ "$round" -lt "$rmax" ] || lastr=" This is the last round."
   prompt="$prompt0
 
-ROUND $round. $what
-Find the cause, fix it in this worktree, and finish again. Never weaken a check or a test to make it pass."
+ROUND $round of $rmax.$lastr $what$hist
+
+Find the cause, fix it in this worktree, and finish again. How to work this round:
+- A change that makes a check pass by teaching the check about what you changed is a patch, not a fix. If a check pins something you deliberately removed or renamed, change the check to match only that thing; if it fails for another reason, the other reason is the cause.
+- A failure that your change did not cause (it fails on main without it, or the machine or the network is at fault) is not yours to patch around: say so in your final message, name what you saw and what you left alone, and stop without a new commit.
+- If this failure is the same as one an earlier round saw, say what you changed then and why it was not the cause before you change something else.
+- Never weaken a check or a test to make it pass."
+  printf 'Round %s (%s):\n%s\n\n' "$((round - 1))" "$repair" "$(printf '%s\n' "$said" | head -n 12 | cut -c1-240)" >> "$scratch/rounds.txt"
   : > "$scratch/land.log"; say "REPAIR $id: round $round ($repair)"; continue
 fi
 [ -z "${wtp:-}" ] || git -C "$wtp" rebase --abort 2>/dev/null || :
