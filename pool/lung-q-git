@@ -27,7 +27,7 @@ is_item() { jq -e --arg i "$1" '.items[$i]' "$T/st" >/dev/null; }
 field() { jq -r --arg i "$1" ".items[\$i].$2 // empty" "$T/st"; }
 register() {   # a host that claims is a host of the pool: register it once
   jq -e --arg h "$HOST" '.hosts[$h]' "$T/st" >/dev/null && return 0
-  append_if "$ver" register - "{\"capacity\":${LUNG_POOL_CAPACITY:-1000},\"labels\":[]}" || true; load
+  append_if "$ver" register - "{\"labels\":[]}" || true; load
 }
 case $op in
   open) store init >/dev/null 2>&1 || unreachable init ;;

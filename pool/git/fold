@@ -10,7 +10,6 @@ ACTIVE = ("claimed", "running")
 
 def fold(events):
     items, hosts, rej = {}, {}, []
-    carried = lambda h: sum(i["weight"] for i in items.values() if i["state"] in ACTIVE and i["holder"] == h)
     landed = lambda d: d in items and items[d]["state"] == "landed"
     held = lambda me: {k for j in items.values() if j["state"] in ACTIVE and j is not me for k in j["keys"]}
     for n, e in enumerate(events):
@@ -18,12 +17,12 @@ def fold(events):
         i = items.get(it)
         no = lambda why: rej.append({"n": n, "id": e["id"], "kind": k, "item": it, "host": h, "why": why})
         if k == "register":
-            hosts[h] = {"labels": sorted(b.get("labels", [])), "capacity": b.get("capacity", 1), "draining": bool(b.get("draining"))}
+            hosts[h] = {"labels": sorted(b.get("labels", [])), "draining": bool(b.get("draining"))}
         elif k == "enqueue":
             if i: no("duplicate id"); continue
             items[it] = {"id": it, "state": "pending", "holder": None, "last_host": None, "n": n, "at": e["at"], "lost": 0, "lost_by": [], "lost_at": 0,
                          "project": b.get("project", "lung"), "priority": int(b.get("priority", 3)), "class": b.get("class", "impl"),
-                         "needs": sorted(b.get("needs", [])), "weight": int(b.get("weight", 1)), "keys": sorted(b.get("keys", [])),
+                         "needs": sorted(b.get("needs", [])), "keys": sorted(b.get("keys", [])),
                          "deps": sorted(b.get("deps", [])), "retries": int(b.get("retries", 1)), "not_before": int(b.get("not_before", 0)),
                          "mock": b.get("mock", ""), "intent": b.get("intent", ""), "done_when": b.get("done_when", ""), "files": b.get("files", "discover"),
                          "outcome": None}
@@ -34,8 +33,7 @@ def fold(events):
                    "not before" if e["at"] < i["not_before"] else
                    "deps not landed" if not all(landed(d) for d in i["deps"]) else
                    "keys held" if held(i) & set(i["keys"]) else
-                   "not qualified" if not set(i["needs"]) <= set(hp["labels"]) else
-                   "capacity" if carried(h) + i["weight"] > hp["capacity"] else None)
+                   "not qualified" if not set(i["needs"]) <= set(hp["labels"]) else None)
             if why: no(why); continue
             i.update(state="claimed", holder=h, last_host=h)
         elif k == "reclaim":
@@ -57,27 +55,21 @@ def fold(events):
         v = i["state"]
         if v == "pending":
             if any(d in items and items[d]["state"] in ("blocked", "cancelled") for d in i["deps"]): v = "blocked(depFailed)"
-            elif not any(set(i["needs"]) <= set(p["labels"]) and i["weight"] <= p["capacity"] for p in hosts.values()): v = "unplaceable"
+            elif not any(set(i["needs"]) <= set(p["labels"]) for p in hosts.values()): v = "unplaceable"
         i["view"] = v
-    for p in hosts: hosts[p]["carried"] = carried(p)
     return {"ver": len(events), "items": items, "hosts": hosts, "rejected": rej}
 
 def choose(st, prof, now, patience, quantum, why=None):
     me, items, hosts = prof["id"], st["items"], st["hosts"]
     note = lambda i, s: why is not None and why.append(f"{i['id']}: {s}")
     held = lambda it: {k for j in items.values() if j["state"] in ACTIVE and j is not it for k in j["keys"]}
-    share = lambda p: (hosts[p]["carried"] / hosts[p]["capacity"], p)
     cands = []
     for i in items.values():
         if i["state"] != "pending": continue
         s = (("not before" if now < i["not_before"] else "") or ("deps not landed" if not all(d in items and items[d]["state"] == "landed" for d in i["deps"]) else "") or
-             ("keys held" if held(i) & set(i["keys"]) else "") or ("not qualified" if not set(i["needs"]) <= set(prof["labels"]) else "") or
-             ("capacity" if hosts.get(me, {}).get("carried", 0) + i["weight"] > prof["capacity"] else ""))
+             ("keys held" if held(i) & set(i["keys"]) else "") or ("not qualified" if not set(i["needs"]) <= set(prof["labels"]) else ""))
         if s: note(i, s); continue
         if me in i["lost_by"] and now - i["lost_at"] < patience: note(i, "I lost it: defer to the others"); continue
-        lighter = [p for p, hp in hosts.items() if p != me and not hp["draining"] and set(i["needs"]) <= set(hp["labels"]) and
-                   hp["carried"] + i["weight"] <= hp["capacity"] and share(p) < share(me)]
-        if lighter and now - i["at"] < patience: note(i, "defer to lighter " + min(lighter, key=share)); continue
         cands.append(i)
     cands.sort(key=lambda i: (-(i["priority"] + max(0, now - i["at"]) // quantum), i["at"], i["id"]))
     return cands[0]["id"] if cands else None
@@ -86,7 +78,7 @@ def table(st):
     for i in sorted(st["items"].values(), key=lambda i: i["n"]):
         o = i["outcome"] or {}
         print(f'{i["id"]:<16} {i["view"]:<18} holder={i["holder"] or i["last_host"] or "-":<7} prio={i["priority"]} keys={",".join(i["keys"]) or "-"} deps={",".join(i["deps"]) or "-"} lost={i["lost"]} {o.get("outcome", "")} {o.get("kind", "")}'.rstrip())
-    print("hosts: " + " ".join(f'{p}(cap {h["capacity"]}, carried {h["carried"]}, {",".join(h["labels"])})' for p, h in sorted(st["hosts"].items())))
+    print("hosts: " + " ".join(f'{p}({",".join(h["labels"])})' for p, h in sorted(st["hosts"].items())))
     print(f'ver={st["ver"]} rejected={len(st["rejected"])}' + "".join(f'\n  rejected #{r["n"]} {r["kind"]} {r["item"]} by {r["host"]}: {r["why"]}' for r in st["rejected"]))
 
 if __name__ == "__main__":

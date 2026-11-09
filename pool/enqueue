@@ -7,7 +7,7 @@
 #   enqueue status               the pool as a table
 # BRIEF (key: value lines; # comments): project, intent, done-when (required), files (paths, comma separated, or `discover`), class (docs|impl|spec|scout...),
 #   priority (0-9), deps (pool ids that must be landed), keys (serialisation keys, e.g. file:x, chain:y; `file:<path>` is added for each named file),
-#   labels (capabilities the host needs: lean docker gpu heavy; default `lean`: the crew's toolchain), weight (default 1), retries (default 1), mock (pilot only: ok|blocked|fail|stall|slow:SECS).
+#   labels (capabilities the host needs: lean docker gpu heavy; default `lean`: the crew's toolchain), retries (default 1), mock (pilot only: ok|blocked|fail|stall|slow:SECS).
 # An item whose `files:` names a path no crew can write (read-only in the crew jail, protected, outside the repo) is refused at once, no model call: give it to a human lane (LUNG_CHECK: the lung-check binary).
 # Env: LUNG_Q (the port implementation, default lung-q beside this script), FM_TASKS (fm-tasks-axi.sh), LUNG_HOME, plus lung-q's connection variables. An id is sent ONCE, ever: no ID is reusable.
 export LC_ALL=C
@@ -60,7 +60,7 @@ if not b.get("done-when"): sys.exit("the brief has no done-when (every item name
 DISC = " WORK DISCIPLINE: read every file this item names in ONE call; grep the page once for the retired names, edit each hit with edit() (never rewrite a page), read only what a hit points at; do not check other claims (list what you doubt in the final message); the harness commits and runs the finish check: do not run git add/commit/stash or the finish check yourself; read() returns numbered lines: use open().read() to match text."
 item = {"project": project, "intent": (g("intent") or g("title")) + DISC, "done_when": b["done-when"], "files": files, "class": g("class") or ("scout" if bk.get("kind") == "scout" else "impl"),
         "priority": prio, "deps": lst(b.get("deps") or bk.get("deps", "")), "keys": sorted(set(lst(b.get("keys", "")) + [("file:" if project == "lung" else "file:%s:" % project) + f for f in named])),
-        "needs": lst(b["labels"]) if "labels" in b else ["lean"], "weight": int(b.get("weight", 1)), "retries": int(b.get("retries", 1))}
+        "needs": lst(b["labels"]) if "labels" in b else ["lean"], "retries": int(b.get("retries", 1))}
 if b.get("mock"): item["mock"] = b["mock"]
 if not item["intent"]: sys.exit("the brief has no intent")
 print(json.dumps(item, sort_keys=True, separators=(",", ":")))
@@ -70,7 +70,7 @@ PY
     case $rc in 0) echo "enqueued $id: $body";; 10) die "$id was sent before (an id is sent once, ever)";; *) exit $rc;; esac ;;
   cancel) "$Q" cancel pool "${1:?usage: cancel ID}" ;;
   reclaim) id=${1:?usage: reclaim ID}; reads; m=$(jq -r --arg i "$id" 'select(.body.id==$i) | .msg_id' "$T/snap"); [ -n "$m" ] || die "$id is not a live item"; "$Q" release pool "$m" ;;
-  status) reads; "$FOLD" table --snapshot "$T/snap" --outcomes "$T/outs" ${LUNG_POOL_HOSTS:+--hosts "$LUNG_POOL_HOSTS"} ;;
+  status) reads; "$FOLD" table --snapshot "$T/snap" --outcomes "$T/outs"  ;;
   report)
     mkdir -p "$HOME_"; seen=$HOME_/reported; touch "$seen"; reads
     { jq -r 'select(.exhausted) | [.body.id,"blocked","1","lost"] | @tsv' "$T/snap"

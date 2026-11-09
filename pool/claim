@@ -15,7 +15,7 @@
 #   pool's profile, from the host's mesh (LUNG_MESH, default ~/.lung/mesh.json); its state lives in the run's home (the scratch) and goes with it.
 # Host profile: $LUNG_HOST_PROFILE or $LUNG_HOME/host.json (repos.lung: the lung clone, where scripts/task lives; repos.<name>, optional: an existing clone to use for that project instead of the cache; per project, optional: repo_urls, landers, prep, tools, ro: docs/spire-repair.md), plus: model, budget | usd_cap+usd_per_mtok_in+usd_per_mtok_out, calls_per_hour, verify_rounds, wall_s, lung_bin.
 # Worker: LUNG_WORKER=real (default) or mock (a scripted server, no cost). LUNG_LAND=mock finishes a done item as `landed` (simulated) so dependencies unlock. Never runs as roger. LUNG_KEEP_RUN: the run's evidence is kept by default ($LUNG_HOME/kept/<id>/, newest 60 runs), =off disables it, =DIR picks another dir.
-# Env: LUNG_HOME (~/.lung) LUNG_Q (the port implementation) LUNG_POOL_HOSTS (the fleet's host registry, optional) LUNG_PATIENCE (120 s) LUNG_QUANTUM (600 s) LUNG_POOL_LEASE (120) LUNG_POOL_BEAT (30)
+# Env: LUNG_HOME (~/.lung) LUNG_Q (the port implementation) LUNG_PATIENCE (120 s) LUNG_QUANTUM (600 s) LUNG_POOL_LEASE (120) LUNG_POOL_BEAT (30)
 #      LUNG_PILOT_BARRIER (epoch ms: wait until then between choosing and claiming, to force a race), plus lung-q's connection variables.
 export LC_ALL=C
 set -uo pipefail
@@ -29,9 +29,19 @@ run=; dry=; why=; for a in "$@"; do case $a in --run) run=1;; --dry) dry=1;; --w
 mkdir -p "$HOME_/runs"
 
 # ---- (1) the guard: local readings only, never recorded
-cores=$(nproc); load=$(awk '{printf "%d", $1*1000}' /proc/loadavg); mem=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo); disk=$(df --output=avail -BG "$HOME_" | tail -1 | tr -dc 0-9)
+# The pool runs in ONE systemd slice (lung-pool.slice); the kernel enforces its share of the machine (CPUQuota, MemoryMax: set per host, `docs/pool-hosts.md`), so no count of items is kept anywhere.
+# A host claims while its slice has HEADROOM: its own CPU pressure (the share of the last 10 s some task of the slice waited for a CPU, because of its quota or because the box is busy) and its memory
+# use against its limit, both permille. Outside the slice (a manual run) there is nothing to read and nothing governs it.
+cg=$(sed -n 's/^0:://p' /proc/self/cgroup); sl=/sys/fs/cgroup${cg%/*}; press=0; mused=0
+if [ "${sl##*/}" = lung-pool.slice ]; then
+  press=$(awk '$1=="some"{sub("avg10=","",$2); printf "%d", $2*10}' "$sl/cpu.pressure" 2>/dev/null || echo 0); press=${press:-0}
+  mcur=$(cat "$sl/memory.current" 2>/dev/null || echo 0); mmax=$(cat "$sl/memory.max" 2>/dev/null || echo max)
+  [ "$mmax" = max ] || mused=$((mcur * 1000 / mmax))
+fi
+mem=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo); disk=$(df --output=avail -BG "$HOME_" | tail -1 | tr -dc 0-9)
 if   [ -e "$HOME_/pool.off" ]; then say "skipped: off switch ($HOME_/pool.off)"; exit 0
-elif [ $((load / cores)) -gt "$(p '.loadCeil // 750')" ]; then say "skipped: load1 $load/$cores permille over the ceiling"; exit 0
+elif [ "$press" -ge "$(p '.pressureCeil // 250')" ]; then say "skipped: the pool's slice waited for a CPU ${press} permille of the last 10 s (the ceiling): no headroom"; exit 0
+elif [ "$mused" -ge "$(p '.memCeil // 750')" ]; then say "skipped: the pool's slice uses ${mused} permille of its memory limit (the ceiling): no headroom"; exit 0
 elif [ "$mem" -lt "$(p '.memFloorGB // 8')" ]; then say "skipped: free memory ${mem} GB under the floor"; exit 0
 elif [ "$disk" -lt "$(p '.diskFloorGB // 20')" ]; then say "skipped: free disk ${disk} GB under the floor (a transient guard; nothing is swept)"; exit 0; fi
 
@@ -73,6 +83,7 @@ alive() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; s=${s##*) }
 
 # ---- (2) re-attach: a run record of mine whose worker is dead: I made its worktree, so I destroy it (and only it). The lease lapses on its own.
 for r in "$HOME_"/runs/*/; do [ -d "$r" ] || continue; id=$(basename "$r")
+  [ -r "$r/pid" ] || [ $(( $(date +%s) - $(stat -c %Y "$r") )) -ge 30 ] || continue   # another worker of this host is making it right now (workers run side by side): not dead
   if [ -r "$r/pid" ] && alive "$(cat "$r/pid")" "$(cat "$r/start")"; then say "re-attach: $id is running here (pid $(cat "$r/pid")), left alone"; continue; fi
   say "re-attach: the worker of $id is dead: destroying its worktree (its lease lapses on its own)"; destroy "$id"
 done
@@ -81,7 +92,7 @@ done
 id=; msg=; gen=
 for try in 1 2 3; do
   snap
-  id=$("$FOLD" choose "$PROF" --snapshot "$HOME_/.snap.$$" --outcomes "$HOME_/.outs.$$" ${LUNG_POOL_HOSTS:+--hosts "$LUNG_POOL_HOSTS"} --patience "${LUNG_PATIENCE:-120}" --quantum "${LUNG_QUANTUM:-600}" $why) || exit 2
+  id=$("$FOLD" choose "$PROF" --snapshot "$HOME_/.snap.$$" --outcomes "$HOME_/.outs.$$" --patience "${LUNG_PATIENCE:-120}" --quantum "${LUNG_QUANTUM:-600}" $why) || exit 2
   [ -n "$id" ] || { say "idle: nothing to claim"; rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; exit 0; }
   [ -z "$dry" ] || { say "would claim $id"; rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; exit 0; }
   item=$(jq -c --arg i "$id" 'select(.body.id==$i) | .body' "$HOME_/.snap.$$"); project=$(jq -r .project <<<"$item")

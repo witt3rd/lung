@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """pool/pool-fold: what a host reads from the pool: the snapshot and the outcomes of the store (pool/lung-q) as the items `choose` works on. python3 stdlib, pure, no clock but the one it is given.
-  pool-fold choose PROFILE.json --snapshot F --outcomes F [--hosts F] [--patience S] [--quantum S] [--why]   the item id this host should claim, or nothing
-  pool-fold table  --snapshot F --outcomes F [--hosts F]                                                 one line per item (live and finished)
+  pool-fold choose PROFILE.json --snapshot F --outcomes F [--patience S] [--quantum S] [--why]   the item id this host should claim, or nothing
+  pool-fold table  --snapshot F --outcomes F                                                 one line per item (live and finished)
 The snapshot is `lung-q snapshot pool` (one JSON row per line), the outcomes `lung-q outcomes pool`. A row is visible (claimable) or leased; a row delivered more than its retries is exhausted; an outcome is
 done | blocked | needsClarification | landed | cancelled. `choose` is pool/git/fold's, unchanged (its twin is LungSpec.Pool.choose); only the reading of the store differs: no log, no fold of events, no lost or reclaim events:
 a lapsed lease IS the loss (the row is visible again with a higher delivery number, and the host that last held it defers it to the others for `patience`).
---hosts: the registry of the fleet's hosts, {"id": {"labels": [...], "capacity": N, "draining": false}}: peers for the leveling deferral. Without it a host knows only itself."""
+"""
 import importlib.machinery, importlib.util, json, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 ld = importlib.machinery.SourceFileLoader("fold", os.path.join(here, "git", "fold"))
@@ -18,7 +18,7 @@ def state(snap, outs, hosts, me=None):
     def base(b, n, at):
         return {"id": b["id"], "state": "pending", "holder": None, "last_host": None, "n": n, "at": int(at), "lost": 0, "lost_by": [], "lost_at": 0,
                 "project": b.get("project", "lung"), "priority": int(b.get("priority", 3)), "class": b.get("class", "impl"), "needs": sorted(b.get("needs", [])),
-                "weight": int(b.get("weight", 1)), "keys": sorted(b.get("keys", [])), "deps": sorted(b.get("deps", [])), "retries": int(b.get("retries", 1)),
+                "keys": sorted(b.get("keys", [])), "deps": sorted(b.get("deps", [])), "retries": int(b.get("retries", 1)),
                 "not_before": 0, "mock": b.get("mock", ""), "intent": b.get("intent", ""), "done_when": b.get("done_when", ""), "files": b.get("files", "discover"), "outcome": None}
     now = 0
     for r in snap:
@@ -38,19 +38,15 @@ def state(snap, outs, hosts, me=None):
         items.setdefault(a["id"], a)
     return items, now
 
-def build(snap, outs, hostsfile, prof=None):
+def build(snap, outs, prof=None):
     hosts = {}
-    for h, v in (json.load(open(hostsfile)) if hostsfile and os.path.exists(hostsfile) else {}).items():
-        hosts[h] = {"labels": sorted(v.get("labels", [])), "capacity": v.get("capacity", 1), "draining": bool(v.get("draining"))}
-    if prof: hosts[prof["id"]] = {"labels": sorted(prof.get("labels", [])), "capacity": prof.get("capacity", 1), "draining": False}
+    if prof: hosts[prof["id"]] = {"labels": sorted(prof.get("labels", [])), "draining": False}
     items, now = state(snap, outs, hosts)
     for i in items.values():
         v = i["state"]
         if v == "pending" and any(d in items and items[d]["state"] in ("blocked", "cancelled") for d in i["deps"]): v = "blocked(depFailed)"
-        elif v == "pending" and hosts and not any(set(i["needs"]) <= set(p["labels"]) and i["weight"] <= p["capacity"] for p in hosts.values()): v = "unplaceable"
+        elif v == "pending" and hosts and not any(set(i["needs"]) <= set(p["labels"]) for p in hosts.values()): v = "unplaceable"
         i["view"] = v
-    for p in hosts:
-        hosts[p]["carried"] = sum(i["weight"] for i in items.values() if i["state"] in ("claimed", "running") and i["holder"] == p)
     return {"ver": 0, "items": items, "hosts": hosts, "rejected": []}, now
 
 if __name__ == "__main__":
@@ -58,11 +54,11 @@ if __name__ == "__main__":
     opt = lambda f, d=None: a[a.index(f) + 1] if f in a else d
     snap, outs = rows(opt("--snapshot")), rows(opt("--outcomes"))
     if a[0] == "choose":
-        prof = json.load(open(a[1])); st, dbnow = build(snap, outs, opt("--hosts"), prof)
+        prof = json.load(open(a[1])); st, dbnow = build(snap, outs, prof)
         w = [] if "--why" in a else None
         r = fold.choose(st, prof, dbnow or int(opt("--now", 0)), int(opt("--patience", 120)), int(opt("--quantum", 600)), w)
         for x in w or []: print("# " + x, file=sys.stderr)
         if r: print(r)
     elif a[0] == "table":
-        st, _ = build(snap, outs, opt("--hosts")); fold.table(st)
+        st, _ = build(snap, outs); fold.table(st)
     else: sys.exit(__doc__)
