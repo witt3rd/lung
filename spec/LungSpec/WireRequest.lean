@@ -60,12 +60,12 @@ theorem toolList_length (parse : String → Option Value) (xs : Array Lean.Json)
   exact Nat.le_trans (List.length_filterMap_le _ _) (by simp)
 
 /-- **The request of a call.** The model, each block as a message in order, `max_tokens` when one was asked for, streaming (with the usage) when asked, the tools, and `tool_choice: none` when tools are switched off. -/
-def request (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (toolsOff stream : Bool) : Request :=
+def request (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (toolsOff stream : Bool) (reasoning : Option String := none) : Request :=
   { model, messages := msgs.toList.map message, tools := ts,
     toolChoice := if toolsOff && !ts.isEmpty then some .never else none,
     stream := if stream then some true else none,
     includeUsage := if stream then some true else none,
-    maxTokens }
+    maxTokens, reasoningEffort := reasoning }
 
 theorem messages_length (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
     (request model mt msgs ts o s).messages.length = msgs.size := by
@@ -77,6 +77,10 @@ theorem request_model (model : String) (mt : Option Nat) (msgs : Array Stored.Ms
 /-- **Lung limits nothing it was not told to.** -/
 theorem request_maxTokens (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
     (request model mt msgs ts o s).maxTokens = mt := rfl
+
+/-- **Lung sets no reasoning level it was not told to**: `reasoning` is in the request exactly when one was asked for (`LUNG_REASONING`); otherwise the model's own default stands. -/
+theorem request_reasoning (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) (r : Option String) :
+    (request model mt msgs ts o s r).reasoningEffort = r := rfl
 
 theorem request_stream (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
     (request model mt msgs ts o s).stream = some true ↔ s = true := by
@@ -94,11 +98,11 @@ theorem request_tools (model : String) (mt : Option Nat) (msgs : Array Stored.Ms
     (request model mt msgs ts o s).tools = ts := rfl
 
 /-- **The body of a call, as bytes**: the library's one-buffer encoding of the request. -/
-def bodyBytes (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) : ByteArray :=
-  (request model maxTokens msgs tools toolsOff stream).encodeBytes
+def bodyBytes (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none) : ByteArray :=
+  (request model maxTokens msgs tools toolsOff stream reasoning).encodeBytes
 
 /-- The body as the text the substrate posts (the printer writes UTF-8: a body that is not is the empty text, which a provider refuses). -/
-def body (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) : String :=
-  (String.fromUTF8? (bodyBytes model maxTokens msgs tools toolsOff stream)).getD ""
+def body (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none) : String :=
+  (String.fromUTF8? (bodyBytes model maxTokens msgs tools toolsOff stream reasoning)).getD ""
 
 end LungSpec.WireRequest

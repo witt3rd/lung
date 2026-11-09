@@ -19,8 +19,8 @@ def estimateTokens (text : String) : Nat := LungSpec.Policy.estimateTokens text.
 
 /-- The request body for a context: each block is a message, in order; the library writes the bytes (`LungSpec.WireRequest.body`, the pinned `Request.encodeBytes`). -/
 def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array LungSpec.Stored.Msg)
-    (tools : List VbmLlm.OpenAI.Tool := []) (toolsOff : Bool := false) (stream : Bool := true) : String :=
-  LungSpec.WireRequest.body model maxTokens msgs tools toolsOff stream
+    (tools : List VbmLlm.OpenAI.Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none) : String :=
+  LungSpec.WireRequest.body model maxTokens msgs tools toolsOff stream reasoning
 
 /-- One raw chat-completions call (a server-sent-event stream when the provider streams). With a Copilot profile the
 bearer and host are resolved *per request* (the credential is minted on demand), the editor headers are added, and a

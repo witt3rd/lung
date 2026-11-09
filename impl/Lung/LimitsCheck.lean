@@ -13,14 +13,15 @@ def oldOfJson (j : Json) : Option Limits := do
   let w ← n "window"
   pure { window := w, ctxBudget := (n "ctx_budget").getD (w / 2), excerptBudget := (n "excerpt_bytes").getD (3 * (w / 4) - 300), windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
          budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour", followCap := (n "follow_cap").getD 16,
-         maxTokens := n "max_tokens" }
+         maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption) }
 
 /-- `Limits.toJson` as it was. -/
 def oldToJson (l : Limits) : Json :=
   Json.mkObj [("window", l.window), ("window_from", l.windowFrom), ("budget", l.budget), ("http_ms", l.httpMs),
     ("py_ms", l.pyMs), ("calls_per_hour", l.callsPerHour), ("follow_cap", l.followCap),
     ("ctx_budget", l.ctxBudget), ("excerpt_bytes", l.excerptBudget),
-    ("max_tokens", match l.maxTokens with | some n => Json.num n | none => Json.null)]
+    ("max_tokens", match l.maxTokens with | some n => Json.num n | none => Json.null),
+    ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null)]
 
 /-- `resolveLimits` as it was, over the environment and what the provider said when it was asked (`prov` is only read when no window was named, as the old code only asked then). -/
 def oldResolve (env : String → Option String) (prov : Option Nat) : Limits :=
@@ -32,7 +33,7 @@ def oldResolve (env : String → Option String) (prov : Option Nat) : Limits :=
     | (w, .env) => (w, "LUNG_WINDOW")
     | (w, .provider) => (w, "the provider's model list")
     | (w, .fallback) => (w, "fallback: the provider did not say")
-  { maxTokens := nat "LUNG_MAX_TOKENS", window, windowFrom := from_,
+  { maxTokens := nat "LUNG_MAX_TOKENS", reasoning := (env "LUNG_REASONING").bind fun s => if s.isEmpty then none else some s, window, windowFrom := from_,
     budget := (nat "LUNG_BUDGET").getD d.budget, httpMs := (nat "LUNG_TIMEOUT_MS").getD d.httpMs,
     pyMs := (nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
     followCap := (nat "LUNG_FOLLOW_CAP").getD d.followCap,

@@ -26,6 +26,8 @@ open Lean LungSpec LungSpec.Records
 structure Limits where
   /-- Output cap sent to the provider. `none` (the default) sends no `max_tokens`: the model decides. -/
   maxTokens   : Option Nat := none
+  /-- The reasoning effort asked of the model (`LUNG_REASONING`: the model's own word, `low`, `none`, ...; its model list says which it takes). None: nothing is sent and the model's default stands. -/
+  reasoning   : Option String := none
   /-- The model's context window, in tokens. -/
   window      : Nat := Policy.windowFallback
   /-- Where `window` came from (`LUNG_WINDOW`, the provider's model list, or the fallback). -/
@@ -66,10 +68,11 @@ def Limits.fields (l : Limits) : List (String × Json) :=
   [("window", (l.window : Json)), ("window_from", Json.str l.windowFrom), ("budget", (l.budget : Json)), ("http_ms", (l.httpMs : Json)),
    ("py_ms", (l.pyMs : Json)), ("calls_per_hour", (l.callsPerHour : Json)), ("follow_cap", (l.followCap : Json)),
    ("ctx_budget", (l.ctxBudget : Json)), ("excerpt_bytes", (l.excerptBudget : Json)),
-   ("max_tokens", match l.maxTokens with | some n => (n : Json) | none => Json.null)]
+   ("max_tokens", match l.maxTokens with | some n => (n : Json) | none => Json.null),
+   ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null)]
 
 def Limits.keys : List String :=
-  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "ctx_budget", "excerpt_bytes", "max_tokens"]
+  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "ctx_budget", "excerpt_bytes", "max_tokens", "reasoning"]
 
 def Limits.toJson (l : Limits) : Json := Json.mkObj l.fields
 
@@ -81,7 +84,7 @@ def Limits.ofJson (j : Json) : Option Limits := do
   pure { window := w, windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
          budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour", followCap := (n "follow_cap").getD 16,
          ctxBudget := (n "ctx_budget").getD (w / 2), excerptBudget := (n "excerpt_bytes").getD (Policy.bytesForTokens (w / 4) - Policy.noteBytes),
-         maxTokens := n "max_tokens" }
+         maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption) }
 
 theorem Limits.get {l : Limits} {k : String} {v : Json} (hm : (k, v) ∈ l.fields) : l.toJson.getObjVal? k = .ok v :=
   mkObj_get l.fields Limits.keys (by simp [Limits.fields, Limits.keys]) (by decide) hm
@@ -105,7 +108,15 @@ theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
     | some n =>
       have : l.toJson.getObjVal? "max_tokens" = .ok (n : Json) := Limits.get (by simp [Limits.fields, hm])
       exact jreq_of this
-  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, jreq_of h8, jreq_of h9, h7, h1]
+  have h10 : (l.toJson.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption) = l.reasoning := by
+    cases hr : l.reasoning with
+    | none =>
+      have : l.toJson.getObjVal? "reasoning" = .ok Json.null := Limits.get (by simp [Limits.fields, hr])
+      simp only [this]; rfl
+    | some s =>
+      have : l.toJson.getObjVal? "reasoning" = .ok (Json.str s) := Limits.get (by simp [Limits.fields, hr])
+      simp only [this]; rfl
+  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, jreq_of h8, jreq_of h9, h7, h10, h1]
   simp [Except.toOption, Json.getStr?, pure, Except.pure]
 
 /-! ### Where the window comes from -/
@@ -115,10 +126,13 @@ abbrev Env := List (String × Option String)
 
 /-- The variables `resolveLimits` reads, in the order it read them. -/
 def vars : List String :=
-  ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP", "LUNG_CTX_BUDGET", "LUNG_EXCERPT_BYTES"]
+  ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP", "LUNG_CTX_BUDGET", "LUNG_EXCERPT_BYTES", "LUNG_REASONING"]
 
 /-- A variable as a natural: unset, or not a decimal, is none. -/
 def Env.nat (e : Env) (k : String) : Option Nat := ((e.lookup k).bind id).bind String.toNat?
+
+/-- A variable as text: unset or empty is none. -/
+def Env.str (e : Env) (k : String) : Option String := ((e.lookup k).bind id).bind fun s => if s.isEmpty then none else some s
 
 /-- The window the environment names: `LUNG_WINDOW`, or the old name `LUNG_LIMIT`. -/
 def windowEnv (e : Env) : Option Nat := e.nat "LUNG_WINDOW" <|> e.nat "LUNG_LIMIT"
@@ -147,11 +161,14 @@ def fromWords : Policy.WindowFrom → String
 def fromEnv (e : Env) (provider : Option Nat) : Limits :=
   let d : Limits := {}
   let (window, from_) := Policy.windowChoice (windowEnv e) provider d.window
-  { maxTokens := e.nat "LUNG_MAX_TOKENS", window, windowFrom := fromWords from_,
+  { maxTokens := e.nat "LUNG_MAX_TOKENS", reasoning := e.str "LUNG_REASONING", window, windowFrom := fromWords from_,
     budget := (e.nat "LUNG_BUDGET").getD d.budget, httpMs := (e.nat "LUNG_TIMEOUT_MS").getD d.httpMs,
     pyMs := (e.nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (e.nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
     followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap,
     ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf window)) }
+
+/-- **No reasoning level is invented**: it is the environment's, or none (the model's own default stands). -/
+theorem fromEnv_reasoning (e : Env) (p : Option Nat) : (fromEnv e p).reasoning = e.str "LUNG_REASONING" := rfl
 
 /-- **No cap is invented**: the output cap is the environment's, or none. -/
 theorem fromEnv_maxTokens (e : Env) (p : Option Nat) : (fromEnv e p).maxTokens = e.nat "LUNG_MAX_TOKENS" := rfl
