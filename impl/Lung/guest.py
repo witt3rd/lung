@@ -597,6 +597,13 @@ def _self_test() -> int:
         restart(); assert NS["a"] == 1 and "b" not in NS
         _strike("p = []\nq = p")                                         # one object under two names stays one object after a restart
         restart(); _strike("q.append(1)"); assert NS["p"] is NS["q"] and NS["p"] == [1]
+    # a child that reads stdin gets end-of-file, never the protocol (the guest as the host runs it: a real process with a protocol pipe)
+    import subprocess as _sp
+    p = _sp.Popen([sys.executable, str(Path(__file__).resolve())], stdin=_sp.PIPE, stdout=_sp.PIPE, text=True)
+    p.stdin.write(json.dumps({"id": "1", "op": "strike", "code": "import subprocess\nprint(subprocess.run(['cat'], capture_output=True, text=True, timeout=20).stdout == '')"}) + "\n"); p.stdin.flush()
+    got = json.loads(p.stdout.readline())
+    p.stdin.write(json.dumps({"id": "2", "op": "shutdown"}) + "\n"); p.stdin.flush(); p.wait(timeout=20)
+    assert got.get("ok") and "True" in (got.get("stdout") or "") + str(got.get("value")), got
     print("guest self-test ok")
     return 0
 
@@ -609,7 +616,12 @@ def main() -> int:
     _load()
     _install()
     sys.stdout.reconfigure(line_buffering=True)
-    for raw in sys.stdin:
+    # The host's protocol is read from a copy of fd 0, and fd 0 itself becomes /dev/null: a child process (`rg` with no path, `cat`, a prompt)
+    # inherits it and reads end-of-file at once. Before, it read the protocol pipe: the call hung until the strike timeout, and the child could swallow the host's next message.
+    proto = os.fdopen(os.dup(0), "r", encoding="utf-8")
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    sys.stdin = open(os.devnull)
+    for raw in proto:
         line = raw.strip()
         if not line:
             continue
