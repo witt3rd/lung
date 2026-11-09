@@ -55,11 +55,14 @@ What a reduction saves is saved whatever the model's window is, so nothing that 
 (`ctxBudgetDefault`, 40000) past which old blocks are elided. Everything the machine derives from "the limit" (the elision point, the compaction high-water mark, the note, the kept tail) is derived from
 `ctxLimitOf`, which is the window only when the window is smaller than twice the budget (`ctxLimitOf_window_free`). -/
 
-/-- The working-context budget, in tokens: past it old blocks are elided to store handles. A config value (`LUNG_CTX_BUDGET`); the window is not read. -/
-def ctxBudgetDefault : Nat := 40000
+/-- The window assumed when neither the environment nor the provider says one. -/
+def windowFallback : Nat := 128000
 
-/-- The bytes of head and tail one tool output may show before it is spilled (`VbmContext.excerptBytes`); a config value (`LUNG_EXCERPT_BYTES`). -/
-def excerptBytesDefault : Nat := VbmContext.excerptBytes
+/-- The working-context budget, in tokens (`LUNG_CTX_BUDGET`): past it old blocks are elided to store handles. Unset, a run uses the model's own window (`fromEnv`); this is the structure default, the fallback window. -/
+def ctxBudgetDefault : Nat := windowFallback
+
+/-- The bytes of one tool output the context shows before the rest is spilled (`LUNG_EXCERPT_BYTES`). Unset it is the admission cap of the window, in bytes: no number of its own. -/
+def excerptBytesDefault : Nat := 3 * (windowFallback / 4)   -- = bytesForTokens (admitCapOf windowFallback), written out (those are defined below)
 
 /-- The prompt limit the machine works under: twice the working budget (the elision point is the budget, the compaction high-water mark three quarters of this limit). The model's window is only a ceiling over it. -/
 def ctxLimitOf (budget window : Nat) : Nat := min window (2 * budget)

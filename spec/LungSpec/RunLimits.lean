@@ -27,7 +27,7 @@ structure Limits where
   /-- Output cap sent to the provider. `none` (the default) sends no `max_tokens`: the model decides. -/
   maxTokens   : Option Nat := none
   /-- The model's context window, in tokens. -/
-  window      : Nat := 128000
+  window      : Nat := Policy.windowFallback
   /-- Where `window` came from (`LUNG_WINDOW`, the provider's model list, or the fallback). -/
   windowFrom  : String := "fallback"
   /-- Cost units an agent may spend (cost-weighted tokens). Bounds a run; generous by default. -/
@@ -42,8 +42,7 @@ structure Limits where
   /-- Follow-ups (input from anyone but the commissioner) an agent holds at once, in a fixed ring (decision 0009). Its own bound, separate from every other
   queue: a full ring refuses the next follow-up with the typed `queueFull`, journaled, and never blocks a steer. Memory is at most this times the admission cap. -/
   followCap   : Nat := 16
-  /-- The working-context budget, in tokens (`LUNG_CTX_BUDGET`): past it old blocks are elided to store handles. A fixed config value: the model's window is not read (it is only a ceiling over the limit
-  derived from it, `Limits.ctxLimit`). -/
+  /-- The working-context budget, in tokens (`LUNG_CTX_BUDGET`): past it old blocks are elided to store handles. Unset, it is the model's window (`fromEnv`): nothing below the window is invented. -/
   ctxBudget   : Nat := Policy.ctxBudgetDefault
   /-- The bytes of head and tail one tool output may show before its whole is spilled out of line (`LUNG_EXCERPT_BYTES`); fixed, never derived from the window. -/
   excerptBudget : Nat := Policy.excerptBytesDefault
@@ -152,7 +151,7 @@ def fromEnv (e : Env) (provider : Option Nat) : Limits :=
     budget := (e.nat "LUNG_BUDGET").getD d.budget, httpMs := (e.nat "LUNG_TIMEOUT_MS").getD d.httpMs,
     pyMs := (e.nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (e.nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
     followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap,
-    ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD d.ctxBudget, excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD d.excerptBudget }
+    ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf window)) }
 
 /-- **No cap is invented**: the output cap is the environment's, or none. -/
 theorem fromEnv_maxTokens (e : Env) (p : Option Nat) : (fromEnv e p).maxTokens = e.nat "LUNG_MAX_TOKENS" := rfl
@@ -169,15 +168,15 @@ theorem fromEnv_window_provider (e : Env) (w : Nat) (h : windowEnv e = none) :
 
 /-- With neither, the fallback, and it says so. -/
 theorem fromEnv_window_fallback (e : Env) (h : windowEnv e = none) :
-    (fromEnv e none).window = 128000 ∧ (fromEnv e none).windowFrom = "fallback: the provider did not say" := by
+    (fromEnv e none).window = Policy.windowFallback ∧ (fromEnv e none).windowFrom = "fallback: the provider did not say" := by
   simp [fromEnv, h, Policy.windowChoice, fromWords]
 
-/-- **The fixed budgets are config, not the window's**: the environment names them or the defaults stand, whatever the window is. -/
-theorem fromEnv_ctxBudget (e : Env) (p : Option Nat) : (fromEnv e p).ctxBudget = (e.nat "LUNG_CTX_BUDGET").getD Policy.ctxBudgetDefault ∧
-    (fromEnv e p).excerptBudget = (e.nat "LUNG_EXCERPT_BYTES").getD Policy.excerptBytesDefault := ⟨rfl, rfl⟩
+/-- **No cap is invented below the model's window**: the working-context budget is the environment's, or the model's window itself; the excerpt size is the environment's or the default. -/
+theorem fromEnv_ctxBudget (e : Env) (p : Option Nat) : (fromEnv e p).ctxBudget = (e.nat "LUNG_CTX_BUDGET").getD (fromEnv e p).window ∧
+    (fromEnv e p).excerptBudget = (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf (fromEnv e p).window)) := ⟨rfl, rfl⟩
 
 /-- With nothing set, the limits are the defaults, from the fallback. -/
-theorem fromEnv_nil : fromEnv [] none = { windowFrom := "fallback: the provider did not say" } := rfl
+theorem fromEnv_nil : fromEnv [] none = { windowFrom := "fallback: the provider did not say" } := rfl   -- the structure default of the budget is the fallback window, 128000
 
 /-! ### What the provider says -/
 

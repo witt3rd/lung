@@ -36,7 +36,7 @@ def oldResolve (env : String → Option String) (prov : Option Nat) : Limits :=
     budget := (nat "LUNG_BUDGET").getD d.budget, httpMs := (nat "LUNG_TIMEOUT_MS").getD d.httpMs,
     pyMs := (nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
     followCap := (nat "LUNG_FOLLOW_CAP").getD d.followCap,
-    ctxBudget := (nat "LUNG_CTX_BUDGET").getD d.ctxBudget, excerptBudget := (nat "LUNG_EXCERPT_BYTES").getD d.excerptBudget }
+    ctxBudget := (nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (nat "LUNG_EXCERPT_BYTES").getD (3 * (window / 4)) }
 
 /-- `discoverWindow` as it was, after the request: what a body says (the debug line is none for a plain provider and when no model matched). -/
 def oldDiscover (copilot : Bool) (model body : String) : Option Nat × Option String := Id.run do
@@ -105,14 +105,15 @@ def selfTest : IO UInt32 := do
     let (w, d) := oldDiscover cp "m" b
     let f := discover cp "m" b
     if f.window != w || f.debug != d then fail s!"discover {cp} {b}: differs"; bad := bad + 1
-  -- the fixed budgets read no window: the derived numbers are the same for every window above the ceiling, and a small window only lowers them
+  -- nothing below the model's window is invented: unset, the working context IS the window (and so the prompt limit), and the caps scale from it
   for w in [1, 400, 4000, 79999, 80000, 80001, 128000, 1000000, 9000000] do
     n := n + 1
-    let l : Limits := { window := w }
-    let big : Limits := { window := 9000000 }
-    if w ≥ 80000 && (l.ctxLimit != big.ctxLimit || l.admitCap != big.admitCap || l.excerptBytes != big.excerptBytes) then
-      fail s!"window {w}: a derived number moved with the window"; bad := bad + 1
+    let l := fromEnv [("LUNG_WINDOW", some (toString w))] none
+    if l.window != w || l.ctxBudget != w || l.ctxLimit != w then
+      fail s!"window {w}: the unset working context is not the window ({l.ctxBudget}, limit {l.ctxLimit})"; bad := bad + 1
     if l.ctxLimit > w || l.admitCap > l.ctxLimit / 4 || LungSpec.Policy.estimateTokens l.excerptBytes > l.admitCap then fail s!"window {w}: the ceiling or the cap is broken"; bad := bad + 1
+    let named := fromEnv [("LUNG_WINDOW", some (toString w)), ("LUNG_CTX_BUDGET", some "1000")] none
+    if named.ctxBudget != 1000 then fail s!"window {w}: a named LUNG_CTX_BUDGET did not win"; bad := bad + 1
   -- the environment: every variable on its own, the window names together, and each value shape
   let ks := vars
   for k in ks do for v in values do for pv in [none, some 4242] do
