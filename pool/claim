@@ -268,7 +268,7 @@ k=
 case $fin in
   "[failed: LungSpec.FailureKind.providerStall]"*|"[blocked(providerStall)"*) o=blocked; k=providerStall;;   # the model route never answered (twice): the run ended in minutes, no model call completed; retry the item later
   needsClarification*) o=needsClarification; k=agentAsked;;
-  blocked*) o=blocked; k=agentBlocked;;
+  blocked*|"[blocked"*) o=blocked; k=agentBlocked;;   # "[blocked(...)": the harness-typed stop (a first write to a read-only path), never a pass
   failed*|"[failed"*|"") o=blocked; k=agentFailed;;
   *) case $trc in 0) o=done;; 1) o=blocked; k=finishCheckFailed;; 2) o=blocked; k=noChange;; 3) o=needsClarification; k=finishUnjudged;; 124|137) o=blocked; k=timeout;; *) o=blocked; k=taskFailed;; esac;;
 esac
