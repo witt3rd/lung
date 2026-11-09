@@ -42,6 +42,9 @@ There is no human reviewer: the gates are the reviewer, and `main` must be green
 - Check a build succeeded (`&&`, not `;`) before running what it built, and read the first minute of output, not the last.
 - A guard that exists only as a theorem does not count until the runtime enforces it at the process boundary and Tier 1 checks it.
 
+## No caps, no limits of our own (docs/limits.md)
+**Do not add a cap, limit, budget, timeout, page size, truncation or numeric default for what a model reads, produces or does**: not in `spec/`, `impl/`, the guest, `pool/`, a script or a profile. The model's own window is the ceiling and nothing is derived below it by a typed number. A result too big to show becomes a **pointer** (stored whole; the context shows an excerpt and a handle; `recall` reads it back), never a hole and never a refusal. The only limits that exist protect the machine or the money (a hung connection, a runaway process, a spend or call breaker); each is named in `docs/limits.md` with the harm it prevents. A change that adds a number says in its message which harm the number prevents; if there is none, delete the number. Measured cost of ignoring this: 40,000 tokens of working context and an 8 KB cut in the middle made an agent re-read one file 121 times, 247 model calls for a 94-line change.
+
 ## Three invariants (docs/decisions/0006-one-core.md, 0007)
 1. **Lean and formal verification are at the core of everything.** Behaviour lands as a spec and proofs first; driver code is for I/O, not policy.
 2. **One agent core.** There are no distinct kinds of agent: every agent has the full capability set (context management, parallel tool calling, long-term memory, inbox and queues, journals, recovery, quotas and limits). A role is a **profile** (data), never a code path. **No new role-specific code in the driver.**
