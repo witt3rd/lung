@@ -4,7 +4,7 @@
 # slice's headroom allows (the kernel enforces the quota; claim reads the slice's pressure): there is no count. Stopping the service stops every worker (they are in its cgroup); their leases lapse and
 # other hosts take the items.
 h=$(hostname -s); HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-export PATH=$HOME/.lung/pool/bin:$PATH PYTHONDONTWRITEBYTECODE=1 LUNG_HOME=$HOME/.lung/pgmq LUNG_HOST_PROFILE=$HOME/.lung/host.json LUNG_HOST=$h
+export PATH=$HOME/.lung/pool/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:$PATH PYTHONDONTWRITEBYTECODE=1 LUNG_HOME=$HOME/.lung/pgmq LUNG_HOST_PROFILE=$HOME/.lung/host.json LUNG_HOST=$h
 export LUNG_POOL_HOST=100.65.5.5 LUNG_POOL_PORT=54322 LUNG_POOL_DB=lungpool LUNG_POOL_USER=h_$h LUNG_KEEP_RUN=$HOME/.lung/kept
 mkdir -p "$LUNG_HOME" "$LUNG_KEEP_RUN"; pw=LUNGPOOL_${h^^}_PASSWORD
 while true; do
