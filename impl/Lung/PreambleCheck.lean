@@ -22,7 +22,7 @@ def legacyNative : String :=
   "replacement, `old` must be unique (else it fails, so add context); grep(pattern, path='.', glob=None, ignore_case=False, " ++
   "literal=False, context=0, limit=100); find(glob, path='.'); ls(path='.'); sh(cmd, timeout=120) runs a shell command and " ++
   "returns its exit status and the END of its output (long output is cut; the full text is saved to a file you can read). " ++
-  "Keep each call small and check results before continuing. Never print huge outputs. When the task is done, answer in " ++
+  "Every call costs seconds: do as much as you can in one. Read, grep and list everything you need together, make all the edits you can, and check the combined result once; do not take one small step per call. Never print huge outputs. When the task is done, answer in " ++
   "plain text without calling a tool.\n\n"
 
 /-- The chief's text as `Lung.Llm.chiefPreamble` had it (verbatim; the oracle). -/
