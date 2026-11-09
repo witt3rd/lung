@@ -29,7 +29,7 @@ def render (st : Array String) (bs : List Block) : Array LungSpec.Stored.Msg :=
 def tools : Json :=
   Json.arr #[Json.mkObj [("type", "function"), ("function", Json.mkObj [
     ("name", "python"),
-    ("description", "Run Python code in the sandbox and return its stdout, the value of the last expression and any error. Variables persist between calls. Helpers are predefined: read(path, offset=1, limit=2000), write(path, content), edit(path, old, new, replace_all=False), grep(pattern, path='.', glob=None, ignore_case=False, literal=False, context=0, limit=100), find(glob, path='.'), ls(path='.'), sh(cmd, timeout=120)."),
+    ("description", "Run Python code in the sandbox and return its stdout, the value of the last expression and any error. Variables persist between calls. Helpers are predefined: read(path, offset=1, limit=2000), recall(handle, offset=1, limit=2000), write(path, content), edit(path, old, new, replace_all=False), grep(pattern, path='.', glob=None, ignore_case=False, literal=False, context=0), find(glob, path='.'), ls(path='.'), sh(cmd, timeout=None)."),
     ("parameters", Json.mkObj [("type", "object"),
       ("properties", Json.mkObj [("code", Json.mkObj [("type", "string"), ("description", "The Python code to run")])]),
       ("required", Json.arr #["code"])])])]]

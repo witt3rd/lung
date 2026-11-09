@@ -175,8 +175,8 @@ def text (st : Nat → String) : Block → String
   | .user _ (.failure k) => s!"[{repr k}]"
   | .assistant (.ref h _) => st h
   | .assistant (.failure k) => s!"[{repr k}]"
-  | .elided true h => s!"[earlier input elided to save context; handle {h}: call the recall tool with handle {h} to read it]"
-  | .elided false h => s!"[earlier reply elided to save context; handle {h}: call the recall tool with handle {h} to read it]"
+  | .elided true h => s!"[earlier input elided to save context; handle {h}: recall({h}) reads it back]"
+  | .elided false h => s!"[earlier reply elided to save context; handle {h}: recall({h}) reads it back]"
 
 /-- What a call that nobody answered is shown with. -/
 def noResult : String := "[no result]"

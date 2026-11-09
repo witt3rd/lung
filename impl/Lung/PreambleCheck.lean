@@ -18,9 +18,10 @@ def legacyNative : String :=
   "PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working " ++
   "directory; the rest of the machine is read-only and there is no network) and returns its stdout, the value of its last " ++
   "expression and any error. Variables persist between calls. Helpers are predefined: read(path, offset=1, limit=2000) " ++
-  "numbered lines with a note on how to continue; write(path, content); edit(path, old, new, replace_all=False) exact " ++
+  "numbered lines with a note on how to continue; recall(handle, offset=1, limit=2000) the same for a text that was moved out of " ++
+  "your context (a handle named in a note); write(path, content); edit(path, old, new, replace_all=False) exact " ++
   "replacement, `old` must be unique (else it fails, so add context); grep(pattern, path='.', glob=None, ignore_case=False, " ++
-  "literal=False, context=0, limit=100); find(glob, path='.'); ls(path='.'); sh(cmd, timeout=120) runs a shell command and " ++
+  "literal=False, context=0); find(glob, path='.'); ls(path='.'); sh(cmd, timeout=None) runs a shell command and " ++
   "returns its exit status and the END of its output (long output is cut; the full text is saved to a file you can read).\n\n"
 
 /-- The chief's text as `Lung.Llm.chiefPreamble` had it (verbatim; the oracle). -/

@@ -48,8 +48,8 @@ private def oldBlockText (st : Array String) : Block → (String × Bool × Stri
   | .user _ (.failure k) => ("user", false, s!"[{repr k}]")
   | .assistant (.ref h _) => ("assistant", false, st[h]!)
   | .assistant (.failure k) => ("assistant", false, s!"[{repr k}]")
-  | .elided true h => ("user", true, s!"[earlier input elided to save context; handle {h}: call the recall tool with handle {h} to read it]")
-  | .elided false h => ("assistant", true, s!"[earlier reply elided to save context; handle {h}: call the recall tool with handle {h} to read it]")
+  | .elided true h => ("user", true, s!"[earlier input elided to save context; handle {h}: recall({h}) reads it back]")
+  | .elided false h => ("assistant", true, s!"[earlier reply elided to save context; handle {h}: recall({h}) reads it back]")
 
 /-- The provider message for an assistant turn with calls, as `Lung.Native.asstMessage` built it before the library wrote the request (the oracle). -/
 def asstMessage (content : String) (calls : Array Lung.Native.Call) : Json :=

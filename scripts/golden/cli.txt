@@ -6,8 +6,8 @@ report from agent: pong
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~12 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 686 tokens, cached 0
-[metrics] model calls 1, prompt tokens 686, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 732 tokens, cached 0
+[metrics] model calls 1, prompt tokens 732, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
 == lung-agent [hello]
 exit 0
 -- stdout
@@ -16,8 +16,8 @@ report from agent: pong
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 676 tokens, cached 0
-[metrics] model calls 1, prompt tokens 676, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 722 tokens, cached 0
+[metrics] model calls 1, prompt tokens 722, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
 == lung-agent [hello] [ignored] [--recover]
 exit 0
 -- stdout
@@ -26,8 +26,8 @@ report from agent: pong
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 676 tokens, cached 0
-[metrics] model calls 1, prompt tokens 676, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 722 tokens, cached 0
+[metrics] model calls 1, prompt tokens 722, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
 == lung-agent [-x]
 exit 0
 -- stdout
@@ -36,8 +36,8 @@ report from agent: pong
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~1 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 675 tokens, cached 0
-[metrics] model calls 1, prompt tokens 675, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 721 tokens, cached 0
+[metrics] model calls 1, prompt tokens 721, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
 == lung-agent []
 exit 0
 -- stdout
@@ -46,8 +46,8 @@ report from agent: pong
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~0 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 675 tokens, cached 0
-[metrics] model calls 1, prompt tokens 675, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 721 tokens, cached 0
+[metrics] model calls 1, prompt tokens 721, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
 == lung-agent [Models]
 exit 0
 -- stdout
@@ -56,8 +56,8 @@ report from agent: pong
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 677 tokens, cached 0
-[metrics] model calls 1, prompt tokens 677, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 723 tokens, cached 0
+[metrics] model calls 1, prompt tokens 723, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
 == lung-agent [grant3]
 exit 0
 -- stdout
@@ -66,8 +66,8 @@ report from agent: pong
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 677 tokens, cached 0
-[metrics] model calls 1, prompt tokens 677, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 723 tokens, cached 0
+[metrics] model calls 1, prompt tokens 723, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
 == lung-agent [--recover]
 exit 1
 -- stdout
@@ -132,9 +132,9 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":686,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":690 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":732,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":736 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":690},"k":"ev"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":736},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
@@ -145,9 +145,9 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":686,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":690 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":732,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":736 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":690},"k":"ev"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":736},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
@@ -156,9 +156,9 @@ exit 0
 -- stdout
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":686,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":690 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":732,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":736 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":690},"k":"ev"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":736},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
@@ -173,9 +173,9 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":686,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":690 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":732,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":736 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":690},"k":"ev"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":736},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
@@ -186,9 +186,9 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":686,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":690 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":732,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":736 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":690},"k":"ev"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":736},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
@@ -199,9 +199,9 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":686,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":690 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":732,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":736 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":690},"k":"ev"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":736},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
@@ -216,9 +216,9 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":686,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":690 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":732,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":736 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":690},"k":"ev"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":736},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
@@ -228,9 +228,9 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working directory; the rest of the machine is read-only and there is
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":686,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":690 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":732,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":736 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":690},"k":"ev"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":736},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr
@@ -259,9 +259,9 @@ solo-<ID>	stopped	dead	<AGE>	<AGE>	retired	<T>/j-7
 == lung-agent [watch] [solo-<ID>] [4]
 exit 0
 -- stdout
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":686,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":690 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":732,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":736 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":690},"k":"ev"}
+6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":736},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
 -- stderr

@@ -65,9 +65,9 @@ def note (e : Env) (r : LungSpec.CallNumbers.Rec) : IO Unit := do
   if let some j := e.journal then j.append r.toEntry
 
 /-- Store a text (see `Lung.Store.put`). -/
-def put (e : Env) (s0 : String) : IO Payload := Lung.Store.put e.store e.journal s0
+def put (e : Env) (s0 : String) : IO Payload := Lung.Store.put e.store e.journal s0 (e.sandbox.map (·.cfg.store / "handles"))
 
 /-- Excerpt a text bound for the context, the output of `tool` (see `Lung.Store.excerpt`: the whole is stored, the context shows head and tail under the fixed budget). -/
-def excerpt (e : Env) (tool : String) (out : String) : IO String := Lung.Store.excerpt tool e.lim.excerptBytes e.store e.journal out
+def excerpt (e : Env) (tool : String) (out : String) : IO String := Lung.Store.excerpt tool e.lim.excerptBytes e.store e.journal out (e.sandbox.map (·.cfg.store / "handles"))
 
 end Lung.Interp

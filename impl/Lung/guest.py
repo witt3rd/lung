@@ -36,11 +36,6 @@ _spill_n = 0
 _told: set[str] = set()   # unpicklable names already reported (say it once, not every strike)
 _lock = threading.Lock()  # par() runs helpers in threads: the spill counter and the once-only AGENTS.md notice are the only shared state
 
-# par() limits (data, docs/limits.md): calls per par, wall-clock seconds for the whole par (under the host's per-strike limit, so a slow item is
-# one error record, never a killed guest), and the bytes of all results together.
-PAR_WIDTH = 8
-PAR_TIMEOUT = 100
-PAR_TOTAL_BYTES = 4 * MAX_BYTES
 PAR_ALLOWED = ("read", "grep", "find", "ls", "sh")
 
 
@@ -83,7 +78,7 @@ def _head(text: str, what: str = "output") -> str:
     b = s.encode("utf-8", "replace")
     if len(b) > MAX_BYTES:
         s = b[:MAX_BYTES].decode("utf-8", "replace")
-    return s
+    return f"[{what} truncated: showing the first part of {len(lines)} lines; full text: {_spill(text)} (read it with read(path, offset=..))]\n{s}"
 
 
 # ---- nested AGENTS.md: instructions that apply below the workspace -----------------------------------------------------
@@ -152,6 +147,16 @@ def read(path: str, offset: int = 1, limit: int = MAX_LINES) -> str:
     return note + text
 
 
+def recall(handle: int, offset: int = 1, limit: int = MAX_LINES) -> str:
+    """Read back a text that was moved out of the context (a handle named in an elision note): numbered lines like read()."""
+    if STORE is None:
+        return "[recall: there is no store in this guest]"
+    p = STORE / "handles" / str(int(handle))
+    if not p.is_file():
+        return f"[recall: no stored text under handle {handle}]"
+    return read(str(p), offset, limit)
+
+
 def write(path: str, content: str) -> str:
     """Create or overwrite a file (parent directories are created)."""
     note = _nested(path)
@@ -182,9 +187,9 @@ def edit(path: str, old: str, new: str, replace_all: bool = False) -> str:
 
 
 def grep(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bool = False,
-         literal: bool = False, context: int = 0, limit: int = 100) -> str:
+         literal: bool = False, context: int = 0) -> str:
     """Search file contents (ripgrep if present, honouring .gitignore). Returns `path:line:text` rows."""
-    args = ["rg", "-n", "--no-heading", "--color", "never", "-m", str(limit)]
+    args = ["rg", "-n", "--no-heading", "--color", "never"]
     if ignore_case:
         args.append("-i")
     if literal:
@@ -213,31 +218,29 @@ def grep(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bo
                             rows.append(f"{fp}:{i}:{line.rstrip()}")
                 except OSError:
                     pass
-        out = "\n".join(rows[:limit])
+        out = "\n".join(rows)
     return _head(out, "matches") or "(no matches)"
 
 
-def find(glob: str, path: str = ".", limit: int = 1000) -> str:
+def find(glob: str, path: str = ".") -> str:
     """List files matching a glob (e.g. '**/*.lean'), relative to `path`, sorted."""
     base = Path(path).expanduser()
     hits = sorted(str(p.relative_to(base)) for p in base.glob(glob)
                   if p.is_file() and ".git/" not in str(p) and ".lake/" not in str(p))
-    more = f"\n[{len(hits) - limit} more]" if len(hits) > limit else ""
-    return "\n".join(hits[:limit]) + more if hits else "(no files)"
+    return _head("\n".join(hits), "files") if hits else "(no files)"
 
 
-def ls(path: str = ".", limit: int = 500) -> str:
+def ls(path: str = ".") -> str:
     """List a directory (`/` marks directories)."""
     note = _nested(path)
     p = Path(path).expanduser()
     names = sorted((e.name + ("/" if e.is_dir() else "")) for e in p.iterdir())
-    more = f"\n[{len(names) - limit} more]" if len(names) > limit else ""
-    return note + ("\n".join(names[:limit]) + more if names else "(empty)")
+    return note + (_head("\n".join(names), "entries") if names else "(empty)")
 
 
-def sh(cmd: str, timeout: int = 120, cwd: str | None = None) -> str:
+def sh(cmd: str, timeout: int | None = None, cwd: str | None = None) -> str:
     """Run a shell command (bash -c). Returns the exit status and the *tail* of the combined output
-    (the full output is spilled to a file when long). A command over `timeout` seconds is killed."""
+    (the full output is spilled to a file when long). A command over `timeout` seconds, when one is given, is killed; the strike's own timeout bounds every call."""
     try:
         r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout, cwd=cwd)
         out = (r.stdout or "") + (r.stderr or "")
@@ -269,54 +272,39 @@ def _par_call(call: Any) -> str:
         raise ValueError(f"par runs only {', '.join(PAR_ALLOWED)}, not {name!r}: a write could conflict with a sibling call")
     if name == "sh":
         cmd = kw.get("cmd", args[0] if args else None)
-        t = kw.get("timeout", args[1] if len(args) > 1 else PAR_TIMEOUT)
-        return sh(cmd, timeout=min(t, PAR_TIMEOUT), cwd=kw.get("cwd", args[2] if len(args) > 2 else None))
+        return sh(cmd, timeout=kw.get("timeout", args[1] if len(args) > 1 else None), cwd=kw.get("cwd", args[2] if len(args) > 2 else None))
     return HELPERS[name](*args, **kw)
-
-
-def _par_cut(text: str, share: int) -> str:
-    """Keep the first `share` bytes of one result, the full text spilled to a file the agent can read."""
-    b = text.encode("utf-8", "replace")
-    if len(b) <= share:
-        return text
-    return b[:share].decode("utf-8", "ignore") + f"\n[cut at {share} bytes of {len(b)}: full text: {_spill(text)} (read it with read(path, offset=..))]"
 
 
 def par(calls: Any) -> ParResults:
     """Run independent read-only calls CONCURRENTLY and return all results together, in call order, each with its own record.
     par([("read", "a.py"), ("grep", "foo", "src", {"glob": "*.py"}), "git status"]). Only read, grep, find, ls and sh (a bare string is
     sh) are allowed: they must not depend on each other nor write to the same files. An item that fails (or is not allowed) is one error
-    record and hides nothing else. At most PAR_WIDTH calls run (the rest are reported as not run); the whole par is cut off after
-    PAR_TIMEOUT seconds; all results together are capped (PAR_TOTAL_BYTES), the full text of a cut result spilled to a file."""
+    record and hides nothing else. Every item runs; each result is bounded the way the helper bounds its own output."""
     items = list(calls)
-    run = items[:PAR_WIDTH]
-    slots: list[Any] = [None] * len(run)
+    slots: list[Any] = [None] * len(items)
 
     def work(i: int) -> None:
         try:
-            slots[i] = (True, _par_call(run[i]))
+            slots[i] = (True, _par_call(items[i]))
         except Exception as exc:  # noqa: BLE001 -- one item's failure is its own record
             slots[i] = (False, f"{type(exc).__name__}: {exc}")
 
-    threads = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(len(run))]
+    threads = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(len(items))]
     for t in threads:
         t.start()
-    deadline = time.monotonic() + PAR_TIMEOUT
     for t in threads:
-        t.join(max(0.0, deadline - time.monotonic()))
-    share = PAR_TOTAL_BYTES // max(1, len(run))
+        t.join()
     res = ParResults()
     for i, call in enumerate(items):
         head = f"[{i}] {call if isinstance(call, str) else (', '.join(map(repr, call)) if isinstance(call, (tuple, list)) else repr(call))}"[:120]
-        got = slots[i] if i < len(run) else (False, f"not run: par runs at most {PAR_WIDTH} calls at once; send the rest in another par")
-        if got is None:
-            got = (False, f"timed out after {PAR_TIMEOUT}s (its result is lost)")
-        text = _par_cut(str(got[1]), share)
+        got = slots[i]
+        text = str(got[1])
         res.append({"head": head, "ok": got[0], "out": text if got[0] else "", "error": None if got[0] else text})
     return res
 
 
-HELPERS = {"read": read, "write": write, "edit": edit, "grep": grep, "find": find, "ls": ls, "sh": sh, "par": par}
+HELPERS = {"read": read, "recall": recall, "write": write, "edit": edit, "grep": grep, "find": find, "ls": ls, "sh": sh, "par": par}
 
 NS: dict[str, Any] = {"__name__": "__guest__"}
 
@@ -565,19 +553,18 @@ def _self_test() -> int:
         assert "2" in rs[0]["out"] and "FileNotFoundError" in rs[1]["error"] and rs[2]["out"] == "hi", rs
         assert "write" in rs[3]["error"] and f.read_text().startswith("one"), rs[3]
         t0 = time.monotonic()
-        rs = par([("sh", "sleep 1.%d; echo %d" % (PAR_WIDTH - i, i)) for i in range(PAR_WIDTH + 2)])   # the first finishes last
-        assert time.monotonic() - t0 < 2.5, "par is not concurrent"
-        assert [x["out"] for x in rs[:PAR_WIDTH]] == [str(i) for i in range(PAR_WIDTH)] and not any(x["ok"] for x in rs[PAR_WIDTH:]), rs
-        rs = par([("sh", "head -c 400000 /dev/zero | tr '\\0' y")] * PAR_WIDTH)
-        assert sum(len(x["out"].encode()) for x in rs) <= PAR_TOTAL_BYTES + PAR_WIDTH * 512 and "cut at" in rs[0]["out"], [len(x["out"]) for x in rs]
-        global PAR_TIMEOUT
-        fifo = str(Path(tmp) / "fifo")
-        os.mkfifo(fifo)
-        PAR_TIMEOUT = 1                                        # a call that never returns is its own error record, the others are kept
-        rs = par([("read", fifo), "echo ok"])
-        PAR_TIMEOUT = 100
-        assert not rs[0]["ok"] and "timed out" in rs[0]["error"] and rs[1]["out"] == "ok", rs
-        open(fifo, "w").close()                                 # lets the stuck thread end
+        rs = par([("sh", "sleep 1.%d; echo %d" % (9 - i, i)) for i in range(10)])   # more than eight run, the first finishes last, all at once
+        assert time.monotonic() - t0 < 3.5, "par is not concurrent"
+        assert [x["out"] for x in rs] == [str(i) for i in range(10)] and all(x["ok"] for x in rs), rs
+        # nothing is cut but by the one bound every helper has: a long result is shown in part with a pointer to the file that holds the rest
+        rs = par([("sh", "head -c 400000 /dev/zero | tr '\\0' y")] * 2)
+        assert all("full text:" in x["out"] for x in rs), [len(x["out"]) for x in rs]
+        # recall: a stored text read back by its handle (the host mirrors the texts into STORE/handles)
+        (Path(tmp) / "handles").mkdir(exist_ok=True); (Path(tmp) / "handles" / "7").write_text("alpha\nbeta\n")
+        _old_store = STORE; STORE = Path(tmp)
+        got = recall(7); miss = recall(8)
+        STORE = _old_store
+        assert "alpha" in got and "beta" in got and "no stored text" in miss, (got, miss)
         # saving: what survives a restart, and what a strike that cannot change the namespace costs
         def restart() -> None:
             global _SAVED

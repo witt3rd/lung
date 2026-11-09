@@ -14,20 +14,24 @@ open LungSpec
 namespace Lung.Store
 
 /-- Store a text: redacted, appended, recorded in the journal first. Returns its handle and estimated size. -/
-def put (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (s0 : String) : IO Payload := do
+def put (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (s0 : String) (mirror : Option System.FilePath := none) : IO Payload := do
   let s := LungSpec.Policy.redactText s0
   let h ← texts.modifyGet fun a => (a.size, a.push s)
   if let some j := journal then j.append (.put h s)
+  -- the guest cannot see the journal (its /tmp is its own), so the text is also a file in its own state dir: `recall(h)` there reads it back
+  if let some d := mirror then
+    IO.FS.createDirAll d
+    IO.FS.writeFile (d / toString h) s
   pure (.ref h (Lung.Llm.estimateTokens s))
 
 /-- Text that goes into the context is never refused for being big: past `budget` bytes its head and tail are shown (`VbmContext.excerpt`, the pinned library's pure view: the whole text
 within the budget, else head, a note naming the tool and the handle, tail) and the **whole text is stored in full** (`put`: redacted, write-ahead in the journal) under that handle, where the
 agent reads it back with `recall`. Nothing is capped in what is stored. Only a cut text is stored twice (the whole, then the excerpt that is the block). `budget` is a number the caller passes
 (`Limits.excerptBytes`, fixed config, never the model's window). -/
-def excerpt (tool : String) (budget : Nat) (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (out : String) : IO String := do
+def excerpt (tool : String) (budget : Nat) (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (out : String) (mirror : Option System.FilePath := none) : IO String := do
   if VbmContext.fits budget out then pure out
   else
-    let whole ← put texts journal out
+    let whole ← put texts journal out mirror
     pure (VbmContext.excerpt tool budget whole.handle out)
 
 def selfTest : IO UInt32 := do
