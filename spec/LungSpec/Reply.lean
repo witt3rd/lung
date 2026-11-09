@@ -490,15 +490,24 @@ theorem sleepMs_zero (j : Nat) : sleepMs 0 j = 0 := by simp [sleepMs]
 /-- Messages in the compaction prompts: the note is capped at an eighth of the limit (the verbatim tail takes a quarter). -/
 def noteWords (limit : Nat) : Nat := limit / 8 * 3 / 5
 
+/-- The index's entry for a block: its handle and the kind of message it was. -/
+def handleEntry : Block → String
+  | .user _ p => s!"{p.handle} (user)"
+  | .assistant p => s!"{p.handle} (assistant)"
+  | .elided _ h => s!"{h} (elided)"
+
+/-- The handles a context indexes, oldest first: every block of it, one entry each, none dropped (a compaction drops none from the index:
+a handle the note does not name is one the agent cannot ask for). -/
+def handles (ctx : List Block) : List String := ctx.map handleEntry
+
+/-- The words the handle index puts before the handles. -/
+def indexHead : String :=
+  " The full text of your messages stays stored; cite the handles you may need in your note, and you can read one later with `TOOL recall H`. Handles, oldest first: "
+
 /-- The handles of the messages a compaction is about to drop, appended to the instruction (at the tail, so the cached prefix is untouched): the note can cite them and the
-agent can `recall` them later. -/
+agent can `recall` them later. Every handle of the context is listed; there is no cap. -/
 def handleIndex (ctx : List Block) : String :=
-  let hs := ctx.filterMap fun
-    | .user _ p => some s!"{p.handle} (user)"
-    | .assistant p => some s!"{p.handle} (assistant)"
-    | .elided _ h => some s!"{h} (elided)"
-  if hs.isEmpty then "" else
-    " The full text of your messages stays stored; cite the handles you may need in your note, and you can read one later with `TOOL recall H 0`. Handles, oldest first: " ++ ", ".intercalate (hs.take 60) ++ "."
+  if (handles ctx).isEmpty then "" else indexHead ++ ", ".intercalate (handles ctx) ++ "."
 
 def summaryPrompt (limit : Nat) : String :=
   s!"Keep it under {noteWords limit} words. Summarize the conversation so far for someone who will continue it without seeing it: the task, facts and results established, decisions made, and what remains. Neutral, factual, plain text, no TOOL line."
@@ -563,6 +572,20 @@ theorem closing_final (w : Nat) (r : LlmReq) (h : r.final = true) (h2 : r.handof
   simp [closing, requestTail, h, h2]
 
 theorem handleIndex_nil : handleIndex [] = "" := rfl
+
+theorem handles_nil : handles [] = [] := rfl
+
+/-- **Every block of the context is listed**, exactly once: the index keeps no entry back. -/
+theorem handles_length (ctx : List Block) : (handles ctx).length = ctx.length := by simp [handles]
+
+theorem handleIndex_all (ctx : List Block) (b : Block) (hb : b ∈ ctx) : handleEntry b ∈ handles ctx :=
+  List.mem_map_of_mem hb
+
+/-- **The index words carry the whole list**, oldest first, head and tail and every handle between them. -/
+theorem handleIndex_words (ctx : List Block) (h : handles ctx ≠ []) :
+    handleIndex ctx = indexHead ++ ", ".intercalate (handles ctx) ++ "." := by
+  have h0 : (handles ctx).isEmpty = false := List.isEmpty_eq_false_iff.mpr h
+  simp [handleIndex, h0]
 
 /-! ## The outcomes -/
 

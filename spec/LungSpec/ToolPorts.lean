@@ -3,14 +3,13 @@ import LungSpec.JsonRead
 /-! # The tool ports' words: what a port's arguments say, what `recall` answers and what a verb port logs, as functions (glue F2b)
 
 A tool is a port (decision 0007 section 11): a name, the schema the model sees, a cheap check that the arguments fit, and a runner. `Lung.Ports` built the three ports and decided, in I/O code, what each
-one reads from the arguments the model sent, which page of a stored text `recall` returns and in what words it refuses, and what a verb port says on stderr (2,000-odd expression nodes). Here each is a
+one reads from the arguments the model sent, which stored text `recall` returns and in what words it refuses, and what a verb port says on stderr (2,000-odd expression nodes). Here each is a
 function. The handler holds the store, runs the Python in the jail or calls the fleet and the chief, and says what it is given.
 
-* **`recall` serves a page of a stored text, and only that** (`readBack_ok_iff`, `readBack_unknown`, `readBack_past_end`): a handle names a stored text or it does not, and a page is inside the text (a text of no
-  characters has one empty page) or it is not; the answer is `true` exactly then, and a refusal says which of the two it was. The header names the handle, the page counted from one and the page count (`readBack_page`).
-* **What the arguments say is read the same way everywhere** (`recallArgs`, `recallValid`, `pyCode`, `pyValid`): the handle and the page are natural numbers (a missing page is the first, a missing handle 0, which is
-  a stored text or not), the code is a string; the machine refuses a call whose arguments do not fit before it runs (`recallValid_of`, `pyValid_of`, `pyValid_missing`), and an argument text that is not JSON reads as no arguments
-  (`pyCode_bad_json`).
+* **`recall` serves the whole stored text, and only that** (`readBack_ok_iff`, `readBack_unknown`): a handle names a stored text or it does not; the answer is `true` exactly when it does, and a refusal names the handle it
+  did not find. The answer is the stored text itself, un-paged (`readBack_text`): what is shown of a long text in the context is bounded by admission, not by `recall`.
+* **What the arguments say is read the same way everywhere** (`recallArgs`, `recallValid`, `pyCode`, `pyValid`): the handle is a natural number (a missing handle 0, which is a stored text or not), the code is a string; the
+  machine refuses a call whose arguments do not fit before it runs (`recallValid_of`, `pyValid_of`, `pyValid_missing`), and an argument text that is not JSON reads as no arguments (`pyCode_bad_json`).
 * **A function's name is the one its schema declares** (`schemaName`, `recall_schema_name`): the names a verb set declares, in order (`portNames`).
 * **A verb's line on stderr names its set, the verb and the first 110 characters of what it answered** (`verbLog`).
 
@@ -65,10 +64,9 @@ theorem pyCode_bad_json (args e : String) (h : Json.parse args = .error e) : pyC
 theorem pyCode_of (args : String) (j : Json) (s : String) (hp : Json.parse args = .ok j) (h : j.getObjVal? "code" = .ok (Json.str s)) : pyCode args = s := by
   simp [pyCode, hp, jstr_of h]
 
-/-- What `recall` is asked: the handle and the page (each 0 when it is missing or not a number; arguments that are not JSON read as an object with nothing in it). -/
-def recallArgs (args : String) : Nat × Nat :=
-  let j := (Json.parse args).toOption.getD Json.null
-  (jnat j "handle", jnat j "page")
+/-- What `recall` is asked: the handle (0 when it is missing or not a number; arguments that are not JSON read as an object with nothing in it). -/
+def recallArgs (args : String) : Nat :=
+  jnat ((Json.parse args).toOption.getD Json.null) "handle"
 
 /-- Do the arguments fit: the handle is a natural number. -/
 def recallValid (j : Json) : Bool := (jreq j "handle").isSome
@@ -76,56 +74,38 @@ def recallValid (j : Json) : Bool := (jreq j "handle").isSome
 theorem recallValid_of (j : Json) (n : Nat) (h : j.getObjVal? "handle" = .ok (n : Json)) : recallValid j = true := by
   simp [recallValid, jreq_of h]
 
-theorem recallArgs_of (args : String) (j : Json) (n m : Nat) (hp : Json.parse args = .ok j) (h : j.getObjVal? "handle" = .ok (n : Json))
-    (hg : j.getObjVal? "page" = .ok (m : Json)) : recallArgs args = (n, m) := by
-  simp only [recallArgs, hp, Except.toOption, Option.getD_some]
-  rw [jnat_of h, jnat_of hg]
+theorem recallArgs_of (args : String) (j : Json) (n : Nat) (hp : Json.parse args = .ok j) (h : j.getObjVal? "handle" = .ok (n : Json)) :
+    recallArgs args = n := by
+  simp only [recallArgs, hp, Except.toOption, Option.getD_some, jnat_of h]
 
 /-! ### `recall` -/
 
-/-- How many pages a text of `len` characters has: 2000 characters to a page, and a text with none has one empty page. -/
-def pages (len : Nat) : Nat := max ((len + 1999) / 2000) 1
-
-/-- What `recall` answers (`readBack`) for a handle and a page of the stored texts: whether it served, and the text for the model. -/
-def readBack (store : Array String) (h pg : Nat) : Bool × String :=
+/-- What `recall` answers (`readBack`) for a handle into the stored texts: whether it served, and the text for the model. The whole stored text, not a page of it: what the model is shown of a long text in its context is bounded at admission. -/
+def readBack (store : Array String) (h : Nat) : Bool × String :=
   match store[h]? with
   | none => (false, s!"[recall: there is no stored text with handle {h}]")
-  | some t =>
-    let n := (t.length + 1999) / 2000
-    if pg ≥ max n 1 then (false, s!"[recall: handle {h} has {n} page(s); page {pg} is past the end]")
-    else (true, s!"[handle {h}, page {pg + 1} of {max n 1}]\n" ++ ((t.drop (pg * 2000)).take 2000).toString)
+  | some t => (true, t)
 
-theorem readBack_unknown (store : Array String) (h pg : Nat) (hn : store[h]? = none) : (readBack store h pg).1 = false := by simp [readBack, hn]
+theorem readBack_unknown (store : Array String) (h : Nat) (hn : store[h]? = none) :
+    readBack store h = (false, s!"[recall: there is no stored text with handle {h}]") := by simp [readBack, hn]
 
-theorem readBack_past_end (store : Array String) (h pg : Nat) (t : String) (hs : store[h]? = some t) (hp : pages t.length ≤ pg) : (readBack store h pg).1 = false := by
-  simp only [readBack, hs, pages] at *
-  simp [hp]
-
-/-- **A page is served exactly for a stored text and a page inside it.** -/
-theorem readBack_ok_iff (store : Array String) (h pg : Nat) :
-    (readBack store h pg).1 = true ↔ ∃ t, store[h]? = some t ∧ pg < pages t.length := by
-  unfold readBack pages
+/-- **A stored text is served exactly when its handle exists.** -/
+theorem readBack_ok_iff (store : Array String) (h : Nat) : (readBack store h).1 = true ↔ ∃ t, store[h]? = some t := by
+  unfold readBack
   cases hs : store[h]? with
   | none => simp
-  | some t =>
-    simp only [Option.some.injEq, exists_eq_left']
-    split <;> simp_all
+  | some t => simp
 
-/-- A served page says which it is and carries its 2000 characters. -/
-theorem readBack_page (store : Array String) (h pg : Nat) (t : String) (hs : store[h]? = some t) (hp : pg < pages t.length) :
-    (readBack store h pg).2 = s!"[handle {h}, page {pg + 1} of {pages t.length}]\n" ++ ((t.drop (pg * 2000)).take 2000).toString := by
-  unfold pages at hp
-  simp only [readBack, hs, pages]
-  have : ¬ pg ≥ max ((t.length + 1999) / 2000) 1 := by omega
-  simp [this]
+/-- **The answer is the stored text, whole.** -/
+theorem readBack_text (store : Array String) (h : Nat) (t : String) (hs : store[h]? = some t) : (readBack store h).2 = t := by
+  simp only [readBack, hs]
 
 /-- The declaration of `recall`, as the provider takes it. -/
 def recallFunction : Json := Json.mkObj [
   ("name", "recall"),
-  ("description", "Read back the full text of a message that was elided from your context (the marker names its handle). Returns one page of 2000 characters and the page count."),
+  ("description", "Read back the full text of a message that was elided from your context (the marker names its handle). Returns the whole stored text."),
   ("parameters", Json.mkObj [("type", "object"),
-    ("properties", Json.mkObj [("handle", Json.mkObj [("type", "integer"), ("description", "The handle named in the elision marker")]),
-                               ("page", Json.mkObj [("type", "integer"), ("description", "0-based page; default 0")])]),
+    ("properties", Json.mkObj [("handle", Json.mkObj [("type", "integer"), ("description", "The handle named in the elision marker")])]),
     ("required", Json.arr #["handle"])])]
 
 /-- The schema the model sees for `recall`. -/

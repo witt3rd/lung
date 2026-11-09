@@ -66,8 +66,8 @@ def initRt (lim : Lung.Limits) (bySum : Bool) : Lung.Rt Beh :=
     mail := Array.replicate nActors [], sys := Array.replicate nActors [],
     llm := Array.replicate nActors none, cancel := Array.replicate nActors false }
 
-/-- The tool-call syntax the model is taught: a reply whose first line is `TOOL read_file PATH PAGE` or
-`TOOL recall HANDLE PAGE`. Returns (tool id, argument, page). -/
+/-- The tool-call syntax the model is taught: a reply whose first line is `TOOL read_file PATH` or
+`TOOL recall HANDLE`. Returns the tool id and its argument. -/
 def admitDemo (file : String) (cap : Nat) : IO UInt32 := do
   let text ← IO.FS.readFile file
   let (shown, cut) := Lung.admitText cap 7 text

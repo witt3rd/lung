@@ -16,7 +16,7 @@ def admitText (cap : Nat) (fullHandle : Nat) (text : String) : String × Bool :=
     let h := cap / 2
     let head := String.ofList (e.kept.take h)
     let tail := String.ofList (e.kept.drop h)
-    (s!"[truncated: kept {e.kept.length} of {e.total} characters; full content is stored as handle {fullHandle}, read it in pages]\n" ++
+    (s!"[truncated: kept {e.kept.length} of {e.total} characters; full content is stored as handle {fullHandle}, read it back with recall]\n" ++
       head ++ "\n[... " ++ toString (e.total - e.kept.length) ++ " characters omitted ...]\n" ++ tail, true)
   else (text, false)
 

@@ -1,23 +1,19 @@
 import LungSpec
 /-! # The tool ports' words as the handler had them before the spec did (`LungSpec.ToolPorts`)
 
-The theorems say a page is served exactly for a stored text and a page inside it, and what the arguments say. They do not say the words, the page's bytes and the defaults are those of `Ports.recallPort`,
-`pythonPort` and `verbPorts` before. This suite writes the old code out as it stood (`old*`: the oracle) and compares the spec over stored texts of every length that matters (empty, one page, a page and a
-character, several pages), every page around the end, arguments that fit and arguments that do not. Test code: not part of what `lung-agent` executes. -/
+The theorems say the whole stored text is served exactly for a handle that exists, and what the arguments say. They do not say the words and the defaults are those of `Ports.recallPort`,
+`pythonPort` and `verbPorts`. This suite writes that code out as it stands (`old*`: the oracle) and compares the spec over stored texts of every length that matters (empty, a character, the length a
+page used to be, several of them, text outside ASCII), handles that exist and handles that do not, arguments that fit and arguments that do not. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.ToolPortsCheck
 open Lean LungSpec.ToolPorts
 
-/-- `recallPort`'s runner as it was, over the stored texts. -/
+/-- `recallPort`'s runner, over the stored texts: the handle, and the whole text it names. -/
 def oldRecall (st : Array String) (args : String) : Bool × String :=
   let j := (Json.parse args).toOption.getD Json.null
   let h := ((j.getObjVal? "handle").toOption.bind (·.getNat?.toOption)).getD 0
-  let pg := ((j.getObjVal? "page").toOption.bind (·.getNat?.toOption)).getD 0
   match st[h]? with
   | none => (false, s!"[recall: there is no stored text with handle {h}]")
-  | some t =>
-    let pages := (t.length + 1999) / 2000
-    if pg ≥ max pages 1 then (false, s!"[recall: handle {h} has {pages} page(s); page {pg} is past the end]")
-    else (true, s!"[handle {h}, page {pg + 1} of {max pages 1}]\n" ++ ((t.drop (pg * 2000)).take 2000).toString)
+  | some t => (true, t)
 
 def oldRecallValid (j : Json) : Bool := ((j.getObjVal? "handle").toOption.bind (·.getNat?.toOption)).isSome
 
@@ -32,9 +28,9 @@ def texts : Array String :=
     "héllo wörld ✓ ".pushn 'x' 4000, "line\nbreak"]
 
 def argTexts : List String :=
-  ["{\"handle\":0}", "{\"handle\":1}", "{\"handle\":2,\"page\":0}", "{\"handle\":3,\"page\":1}", "{\"handle\":4,\"page\":1}", "{\"handle\":4,\"page\":2}", "{\"handle\":5,\"page\":2}", "{\"handle\":5,\"page\":3}",
-   "{\"handle\":5,\"page\":9}", "{\"handle\":6,\"page\":1}", "{\"handle\":7}", "{\"handle\":99}", "{\"handle\":\"1\"}", "{\"handle\":-1}", "{\"handle\":1.5}", "{\"page\":1}", "{}", "[]", "null", "", "nope", "{\"handle\":1,\"page\":\"x\"}",
-   "{\"handle\":1,\"page\":-2}", "{\"handle\":true}"]
+  ["{\"handle\":0}", "{\"handle\":1}", "{\"handle\":2}", "{\"handle\":3}", "{\"handle\":4}", "{\"handle\":5}", "{\"handle\":6}", "{\"handle\":7}", "{\"handle\":99}", "{\"handle\":\"1\"}",
+   "{\"handle\":-1}", "{\"handle\":1.5}", "{}", "[]", "null", "", "nope", "{\"handle\":true}",
+   "{\"handle\":1,\"page\":0}", "{\"handle\":5,\"page\":2}", "{\"handle\":1,\"page\":\"x\"}", "{\"page\":1}"]
 
 def schemas : List Json :=
   [recallSchema, Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "v1")])], Json.mkObj [("type", "function")], Json.mkObj [("function", Json.str "x")],
@@ -47,9 +43,9 @@ def selfTest : IO UInt32 := do
     unless c do IO.eprintln s!"[tool ports check] FAILED: {what}"
     pure (if c then 0 else 1)
   for a in argTexts do
-    let (h, pg) := recallArgs a
+    let h := recallArgs a
     n := n + 1
-    bad := bad + (← chk s!"recall of {repr a}" (readBack texts h pg == oldRecall texts a))
+    bad := bad + (← chk s!"recall of {repr a}" (readBack texts h == oldRecall texts a))
     let j := (Json.parse a).toOption.getD Json.null
     bad := bad + (← chk s!"recall valid {repr a}" (recallValid j == oldRecallValid j))
     bad := bad + (← chk s!"python valid {repr a}" (pyValid j == ((j.getObjVal? "code").toOption.bind (·.getStr?.toOption)).isSome))

@@ -42,13 +42,15 @@ def oldMsgs (sys : String) (rendered : Array (String × String)) (req : LlmReq) 
 
 def oldNoteWords (limit : Nat) : Nat := limit / 8 * 3 / 5
 
+/-- The handle index as the handler wrote it, with the cap of 60 deleted: every block's handle, oldest first, none dropped. The enumeration
+below reaches a context of 70 blocks, so a cap of any size is what this oracle would disagree with. -/
 def oldHandleIndex (ctx : List Block) : String :=
   let hs := ctx.filterMap fun
     | .user _ p => some s!"{p.handle} (user)"
     | .assistant p => some s!"{p.handle} (assistant)"
     | .elided _ h => some s!"{h} (elided)"
   if hs.isEmpty then "" else
-    " The full text of your messages stays stored; cite the handles you may need in your note, and you can read one later with `TOOL recall H 0`. Handles, oldest first: " ++ ", ".intercalate (hs.take 60) ++ "."
+    " The full text of your messages stays stored; cite the handles you may need in your note, and you can read one later with `TOOL recall H`. Handles, oldest first: " ++ ", ".intercalate hs ++ "."
 
 def oldSummary (limit : Nat) : String :=
   s!"Keep it under {oldNoteWords limit} words. Summarize the conversation so far for someone who will continue it without seeing it: the task, facts and results established, decisions made, and what remains. Neutral, factual, plain text, no TOOL line."
