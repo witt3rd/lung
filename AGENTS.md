@@ -23,6 +23,8 @@ Done: toolchain, `lakefile.toml`, Tier 1 gate (`scripts/tier1.sh`). Next (0001 s
 **Topology B, decided** (`docs/decisions/0012-land-direct.md`): lung has NO pull requests; commits land direct to main through `scripts/land-direct`, which takes no lock (`docs/decisions/0020-lander-without-lock.md`). Topology A (ephemeral branch + one serial PR lander, and the landing Action) is retired and deleted.
 
 ## Landing: trunk-based, zero human (docs/worker-brief.md is the short form pasted into worker briefs)
+> **Migrating (stage 1 done, 2026-11-10):** lung vendors vbm-land v0.9.0 in `.land/` (settings in `.land/land.conf`, read from main) and the pool lands lung items through `.land/land-direct`. `scripts/land-direct`, `protected-set.sh` and `protected-paths.txt` below are retired in stage 2.
+
 There is no human reviewer: the gates are the reviewer, and `main` must be green at every commit. Mechanical rules, in the order you meet them:
 - **Worktree.** Every change is made in a worktree made by `scripts/wt switch -c agent/<task-id>` (never raw `git worktree add`; docs/worktrees.md). The primary clone stays on `main` and is never edited. Start from a fresh `git fetch origin && git rebase origin/main`.
 - **Size and time.** Keep a diff small (about 150 lines of production code) and a change quick to build; the lander prints the number and never refuses on it.
