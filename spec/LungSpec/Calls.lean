@@ -1,6 +1,6 @@
 import Lean.Data.Json
-import LungSpec.Steward
-import LungSpec.Refusal
+import LungSpec.CallGuard
+import LungSpec.Feasibility
 import LungSpec.Turn
 /-! # The steward's tool calls: a verb table, a parser, a schema (decision 0007: the arguments leave the handler)
 
@@ -17,20 +17,20 @@ copies that could drift (a verb in one and not the other). Both are one table he
   verbs the parser knows, and each verb's schema arguments make a call that parses.
 * **Task verbs refuse a missing task alike** (`task_verb_needs_task`, `task_verbs_are_guarded`): every verb that reads a `task` is named `*_task`,
   and a `*_task` call without one is refused with `needsArg`, before the name is looked up (a made-up `x_task` is told it needs a task).
-* **A delegation is complete iff its four fields parse** (`briefOf_complete`, `assigned_needs_four_fields`): the machine's `delegate_needs_complete_brief`
-  tied to the fields the model sent: a task is assigned only if the goal and done-when are non-empty and the delivery and autonomy are words of the
+* **A delegation is complete iff its four fields parse** (`briefOf_complete`): the machine's `delegate_needs_complete_brief`
+  tied to the fields the model sent (`LungSpec.Steward.assigned_needs_four_fields`, where the state it is about lives): a task is assigned only if the goal and done-when are non-empty and the delivery and autonomy are words of the
   vocabulary.
-* **A delegation may name the files it changes; naming none is normal (discover mode), and a task is assigned only if what it names is feasible** (`assigned_call_feasible`, `LungSpec.Feasibility`): the `files` argument is read by `parseFiles`
+* **A delegation may name the files it changes; naming none is normal (discover mode), and a task is assigned only if what it names is feasible** (`LungSpec.Feasibility`, and `LungSpec.Steward.assigned_call_feasible` for the step): the `files` argument is read by `parseFiles`
   (comma or newline separated), and a call whose files are read-only in the crew's jail or protected, or whose base is red, is refused by the step before any member starts.
 * **The doom-loop guard is the machine's limit** (`repeatGuard`, `guard_uses_doomLimit`, `guard_spares_writers`): the same read-only call a third
-  time (`System.doomLimit`) is refused; a verb that changes state is never refused as a repeat.
+  time (`LungSpec.CallGuard.doomLimit`) is refused; a verb that changes state is never refused as a repeat.
 
 What is **not** proved: that the descriptions tell the model the truth; the JSON text -> value step (Lean's library, the toolchain); that a call's arguments
 make sense (a task id is any number; the step refuses an unknown one). The golden test (`impl/Lung/CallsCheck.lean`) pins the schema bytes and the
 parse of a corpus of calls against the code this replaces. -/
 open Lean
 namespace LungSpec.Calls
-open LungSpec LungSpec.Steward
+open LungSpec
 
 /-- A text argument (`""` when missing or not a string). -/
 def argStr (j : Json) (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
@@ -152,6 +152,18 @@ def Parse.refusal : Parse → Option String
   | .needsA v a => some (needsAText v a)
   | .unknown n => some (Refusal.unknownVerb n)
 
+/-- The call, as the step reads it (moved here from `LungSpec.Steward`, its only definitions are `Brief` and the files a delegation names). -/
+inductive Verb
+  | delegate (b : Brief) (files : List String)   -- `files`: the paths the task will change (checked before anything starts: `LungSpec.Feasibility`)
+  | validate (id : Nat)
+  | rework (id : Nat)
+  | steer (id : Nat) (messageGiven : Bool)
+  | land (id : Nat) (authorised : Bool)
+  | deliver (id : Nat)
+  | stop (id : Nat)
+  | list
+  | read (id : Nat)
+
 def deliveryOf : String → Option Delivery
   | "branch" => some .branch | "pr" => some .pullRequest | "none" => some .none | _ => none
 def autonomyOf : String → Option Autonomy
@@ -209,9 +221,9 @@ def call (name : String) (j : Json) : Parse :=
     | none => .unknown name
     | some v => v.parse j (task.getD 0)
 
-/-- The doom-loop guard: the same read-only call, seen `times` times already, is refused at the machine's limit (`System.doomLimit`). -/
+/-- The doom-loop guard: the same read-only call, seen `times` times already, is refused at the machine's limit (`LungSpec.CallGuard.doomLimit`). -/
 def repeatGuard (times : Nat) (name : String) : Bool :=
-  decide (System.doomLimit ≤ times) && ((V.ofName name).map V.readOnly == some true)
+  decide (LungSpec.CallGuard.doomLimit ≤ times) && ((V.ofName name).map V.readOnly == some true)
 
 /-- The front door: arguments that are not JSON, then the doom-loop guard (`times`: how often this exact call was made before), then the call. -/
 def front (name args : String) (times : Nat) : Parse :=
@@ -300,21 +312,9 @@ theorem briefOf_complete (g d l a : String) :
     (briefOf g d l a).complete = true ↔ g ≠ "" ∧ d ≠ "" ∧ (deliveryOf l).isSome = true ∧ (autonomyOf a).isSome = true := by
   simp [briefOf, Brief.complete, String.isEmpty_iff, and_assoc]
 
-/-- **A task is assigned only for a call whose four fields parse.** `delegate_needs_complete_brief`, tied to what the model sent. -/
-theorem assigned_needs_four_fields (s : State) (auth : Bool) (g d l a fs : String) (id author : Nat) (ex : List Feasibility.Blocked) (st : State) (acts : List Steward.Act)
-    (h : verb s ((Call.delegate g d l a fs).verb auth) = ⟨st, .assigned id author ex, acts⟩) :
-    g ≠ "" ∧ d ≠ "" ∧ (deliveryOf l).isSome = true ∧ (autonomyOf a).isSome = true :=
-  (briefOf_complete g d l a).mp (delegate_needs_complete_brief s _ _ id author ex st acts h)
-
-/-- **A task is assigned only for a call whose files are feasible.** The files the model sent, as `parseFiles` reads them, pass the feasibility check against the state's facts. -/
-theorem assigned_call_feasible (s : State) (auth : Bool) (g d l a fs : String) (id author : Nat) (ex : List Feasibility.Blocked) (st : State) (acts : List Steward.Act)
-    (h : verb s ((Call.delegate g d l a fs).verb auth) = ⟨st, .assigned id author ex, acts⟩) :
-    Feasibility.check s.facts ((briefOf g d l a).autonomy.getD .edit) (Feasibility.parseFiles fs) = .allow ex :=
-  delegate_assigned_feasible s _ _ id author ex st acts h
-
 /-- **The guard is the machine's limit.** A read-only call seen the machine's limit of times is refused as a repeat; one seen fewer times is not. -/
 theorem guard_uses_doomLimit (v : V) (hv : v.readOnly = true) (times : Nat) :
-    repeatGuard times v.name = true ↔ System.doomLimit ≤ times := by
+    repeatGuard times v.name = true ↔ LungSpec.CallGuard.doomLimit ≤ times := by
   simp [repeatGuard, V.ofName_name, hv]
 
 /-- **A verb that changes state is never refused as a repeat.** -/

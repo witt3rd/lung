@@ -1,6 +1,7 @@
 import LungSpec.Delegation
 import LungSpec.InPlace
 import LungSpec.Feasibility
+import LungSpec.Calls
 /-! # The steward's verbs, as a pure step (decision 0007: the decisions leave the handler)
 
 `impl/Lung/Fleet.lean` used to decide, inside I/O code, what each verb does: whether a task may be assigned, validated, reworked, steered,
@@ -39,16 +40,8 @@ def State.find (s : State) (id : Nat) : Option Slot := s.slots.find? (·.id == i
 def authorOf (id : Nat) : Nat := id * 2 + 1000
 def validatorOf (id : Nat) : Nat := id * 2 + 1001
 
-inductive Verb
-  | delegate (b : Brief) (files : List String)   -- `files`: the paths the task will change (checked before anything starts: `LungSpec.Feasibility`)
-  | validate (id : Nat)
-  | rework (id : Nat)
-  | steer (id : Nat) (messageGiven : Bool)
-  | land (id : Nat) (authorised : Bool)
-  | deliver (id : Nat)
-  | stop (id : Nat)
-  | list
-  | read (id : Nat)
+/-- The verbs the step decides on: the core's (`LungSpec.Calls.Verb`), so the parser's call and the step's verb are one type. -/
+abbrev Verb := LungSpec.Calls.Verb
 
 inductive Reply
   | assigned (id author : Nat) (excluded : List Feasibility.Blocked)   -- `excluded`: named paths a crew cannot write (a mixed set); empty for every other task
@@ -272,6 +265,18 @@ theorem delegate_scripts_refused (maxTasks : Nat) (b : Brief) (hb : b.autonomy =
   simp only [verb, Out.keep, List.length_nil, hsl, hb, Option.getD_some, hk]
   have : ¬ maxTasks < 0 + 1 := by omega
   simp [this]
+
+/-- **A task is assigned only for a call whose four fields parse.** `delegate_needs_complete_brief`, tied to what the model sent. -/
+theorem assigned_needs_four_fields (s : State) (auth : Bool) (g d l a fs : String) (id author : Nat) (ex : List Feasibility.Blocked) (st : State) (acts : List Act)
+    (h : verb s ((LungSpec.Calls.Call.delegate g d l a fs).verb auth) = ⟨st, .assigned id author ex, acts⟩) :
+    g ≠ "" ∧ d ≠ "" ∧ (LungSpec.Calls.deliveryOf l).isSome = true ∧ (LungSpec.Calls.autonomyOf a).isSome = true :=
+  (LungSpec.Calls.briefOf_complete g d l a).mp (delegate_needs_complete_brief s _ _ id author ex st acts h)
+
+/-- **A task is assigned only for a call whose files are feasible.** The files the model sent, as `parseFiles` reads them, pass the feasibility check against the state's facts. -/
+theorem assigned_call_feasible (s : State) (auth : Bool) (g d l a fs : String) (id author : Nat) (ex : List Feasibility.Blocked) (st : State) (acts : List Act)
+    (h : verb s ((LungSpec.Calls.Call.delegate g d l a fs).verb auth) = ⟨st, .assigned id author ex, acts⟩) :
+    Feasibility.check s.facts ((LungSpec.Calls.briefOf g d l a).autonomy.getD .edit) (Feasibility.parseFiles fs) = .allow ex :=
+  delegate_assigned_feasible s _ _ id author ex st acts h
 
 /-- **The validator is never the author.** -/
 theorem validator_not_author (id : Nat) : validatorOf id ≠ authorOf id := by
