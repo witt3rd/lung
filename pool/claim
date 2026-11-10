@@ -218,8 +218,7 @@ s = u.spec_from_file_location("g", sys.argv[1] + "/scripts/gate-finish.py"); m =
 PY
 )
 if [ "$worker" = real ] && [ -n "$targets" ]; then
-  # the pinned vbm-simd is reached by two paths: on a COLD tree lake builds it twice at once and one copy reads a file the other has not written (seen on et, a new host). Alone first, then the rest.
-  ( cd "$work" && timeout --foreground "$(p '.build_s // 900')" bash -c 'mise exec -- lake build VbmSimd:static LeanJson:static && mise exec -- lake build "$@"' _ $targets ) > "$scratch/build.log" 2>&1; brc=$?
+  ( cd "$work" && timeout --foreground "$(p '.build_s // 900')" mise exec -- lake build $targets ) > "$scratch/build.log" 2>&1; brc=$?
   say "prebuild: lake build $targets: exit $brc in $(( $(date +%s) - tb ))s"
   [ "$brc" = 0 ] || { fin "$(jq -nc --arg b "$br" --arg h "$me" '{outcome:"blocked",kind:"buildFailed",branch:$b,host:$h}')"; reported=1; exit 0; }
 fi
