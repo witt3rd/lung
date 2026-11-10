@@ -1,3 +1,4 @@
+import LungSpec.MemberPlan
 import LungSpec.ChiefCalls
 import LungSpec.ChiefSay
 import LungSpec.RoleGuard
@@ -23,29 +24,20 @@ What is **not** proved: that the handler performs the plan as written (it is one
 `impl/Lung/ChiefPlanCheck.lean` pins the processes the plan starts byte for byte against what `Chief.call` started before. -/
 namespace LungSpec.ChiefPlan
 open LungSpec LungSpec.ChiefCalls
+open LungSpec.MemberPlan (Proc)
+/-- The notes a plan writes, and so the core plan's fourth parameter. -/
+abbrev Prio : Type := Notice
 
-/-- A process to start: which ask, which kind of member, its command line and environment (`none`: unset). -/
-structure Proc where
-  issue : Nat
-  kind  : String
-  cmd   : String
-  args  : List String
-  env   : List (String × Option String)
+/-- The fleet's plan: the core's generic `MemberPlan.Plan` over the chief's own reply, state and records. -/
+abbrev Plan : Type := MemberPlan.Plan Chief.Reply Chief.State Records.Item Prio
 
-/-- What a verb asks the handler to do. A refusal (`refusal = some r`, the reply that is worded as one) asks for nothing. -/
-structure Plan where
-  reply   : Chief.Reply
-  refusal : Option Chief.Reply := none
-  sync  : Option Chief.State := none
-  save  : Option Records.Item := none
-  inbox : Option (Nat × String) := none
-  start : Option Proc := none
-  decision : Option (Nat × Nat × String) := none
-  note  : Option (Notice × Nat × String) := none
-  shown : Option String := none
+/-! ### The process and the plan (the core's records, unchanged: `LungSpec.MemberPlan`)
+
+A `Proc` names no fleet: which member, its command line and environment. A `Plan` says what a verb asks the handler to do; a refusal (`refusal = some r`, the reply that is
+worded as one) asks for nothing. Both moved here from `ChiefPlan` so that the spawn boundary (`LungSpec.OffGate`) is core; the fleet's plan is `MemberPlan.Plan Chief.Reply`. -/
 
 /-- Did the verb work? -/
-def Plan.ok (p : Plan) : Bool := p.refusal.isNone
+def Plan.ok (p : MemberPlan.Plan Chief.Reply Chief.State Records.Item Notice) : Bool := p.refusal.isNone
 
 /-- What the handler read from the world: where the chief lives, how a steward is started, the record of the ask, the ledger's ask (title, Intent, Done when) and the
 proof of landing (`ChiefLanded`) for the verbs that take them. -/
@@ -143,7 +135,7 @@ def plan (st : Chief.State) (x : Ctx) : Call → Option Plan
   | c@(.close n) =>
     let out := Chief.verb st (c.verb x.world)
     some (match out.reply with
-      | .closed _ => { reply := out.reply, sync := some out.state, note := some (.review, n, ChiefSay.closedNote ((x.item.map (·.verdict)).getD "")) }
+      | .closed _ => { reply := out.reply, sync := some out.state, note := some (Notice.review, n, ChiefSay.closedNote ((x.item.map (·.verdict)).getD "")) }
       | r => refuse r)
   | c@(.listAsks) =>
     let out := Chief.verb st (c.verb x.world)
@@ -166,22 +158,22 @@ theorem plan_isSome (st : Chief.State) (x : Ctx) (c : Call) : (plan st x c).isSo
   cases c <;> simp [plan, Call.planned]
 
 /-- **A plan that works carries the proved verb's reply.** -/
-theorem plan_ok_reply (st : Chief.State) (x : Ctx) (c : Call) (p : Plan) (h : plan st x c = some p) (hok : p.ok = true) :
+theorem plan_ok_reply (st : Chief.State) (x : Ctx) (c : Call) (p : Plan) (h : plan st x c = some p) (hok : Plan.ok p = true) :
     p.reply = (Chief.verb st (c.verb x.world)).reply := by
   cases c <;> simp only [plan, Option.some.injEq] at h <;> (try split at h) <;> (try subst h) <;> simp_all [refuse, Plan.ok]
 
 /-- **A refusal is the machine's reply**, or `notInRecord` when the record the verb needs is missing. -/
-theorem plan_refused_reply (st : Chief.State) (x : Ctx) (c : Call) (p : Plan) (h : plan st x c = some p) (hok : p.ok = false) :
+theorem plan_refused_reply (st : Chief.State) (x : Ctx) (c : Call) (p : Plan) (h : plan st x c = some p) (hok : Plan.ok p = false) :
     p.reply = (Chief.verb st (c.verb x.world)).reply ∨ (x.item = none ∧ ∃ n, c.issue = some n ∧ p.reply = .notInRecord n) := by
   cases c <;> simp only [plan, Option.some.injEq] at h <;> (try split at h) <;> (try subst h) <;> simp_all [refuse, Plan.ok, Call.issue]
 
 /-- **A refusal asks for nothing.** -/
-theorem plan_refused_inert (st : Chief.State) (x : Ctx) (c : Call) (p : Plan) (h : plan st x c = some p) (hok : p.ok = false) :
+theorem plan_refused_inert (st : Chief.State) (x : Ctx) (c : Call) (p : Plan) (h : plan st x c = some p) (hok : Plan.ok p = false) :
     p.sync = none ∧ p.save = none ∧ p.inbox = none ∧ p.start = none ∧ p.decision = none ∧ p.note = none ∧ p.shown = none := by
   cases c <;> simp only [plan, Option.some.injEq] at h <;> (try split at h) <;> (try subst h) <;> simp_all [refuse, Plan.ok]
 
 /-- **What works is a success of the machine** (so the handler words it with the confirmations, never a refusal). -/
-theorem plan_ok_success (st : Chief.State) (x : Ctx) (c : Call) (p : Plan) (h : plan st x c = some p) (hok : p.ok = true) :
+theorem plan_ok_success (st : Chief.State) (x : Ctx) (c : Call) (p : Plan) (h : plan st x c = some p) (hok : Plan.ok p = true) :
     Refusal.chiefIsOk p.reply = true := by
   cases c <;> simp only [plan, Option.some.injEq] at h <;> (try split at h) <;> (try subst h) <;> simp_all [refuse, Plan.ok, Refusal.chiefIsOk]
 
@@ -257,7 +249,7 @@ theorem note_only_when_closed (st : Chief.State) (x : Ctx) (c : Call) (p : Plan)
   all_goals exact verb_closed_issue _ _ _ _ ‹_›
 
 /-- **A close is made only with proof of landing** (`Chief.close_needs_landed` through the plan): the record holds the ask failed, or verified with the proof given. -/
-theorem plan_close_landed (st : Chief.State) (x : Ctx) (n : Nat) (p : Plan) (h : plan st x (.close n) = some p) (hok : p.ok = true) :
+theorem plan_close_landed (st : Chief.State) (x : Ctx) (n : Nat) (p : Plan) (h : plan st x (.close n) = some p) (hok : Plan.ok p = true) :
     ∃ it ∈ st.items, it.issue = n ∧ (it.task.stage = .failed ∨ (it.task.stage = .done ∧ x.landed = true)) := by
   simp only [plan, Call.verb, Option.some.injEq] at h
   split at h
@@ -290,7 +282,7 @@ theorem take_save_from_ask (st : Chief.State) (x : Ctx) (n : Nat) (p : Plan) (i 
 
 /-- **A listing is shown only for a listing the machine allowed**, and it is the spec's own words over what the handler read (`ChiefShow`). -/
 theorem shown_is_spec (st : Chief.State) (x : Ctx) (c : Call) (p : Plan) (t : String) (h : plan st x c = some p) (hs : p.shown = some t) :
-    p.ok = true ∧ ((c = .listAsks ∧ t = ChiefShow.listAsks x.asks x.items) ∨ (c = .listItems ∧ t = ChiefShow.listItems x.items) ∨
+    Plan.ok p = true ∧ ((c = .listAsks ∧ t = ChiefShow.listAsks x.asks x.items) ∨ (c = .listItems ∧ t = ChiefShow.listItems x.items) ∨
       ∃ n i, c = .read n ∧ x.item = some i ∧ t = ChiefShow.readItem i) := by
   cases c <;> simp only [plan, Option.some.injEq] at h <;> (try split at h) <;> (try subst h) <;> simp_all [refuse, Plan.ok]
 

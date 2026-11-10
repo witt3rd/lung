@@ -178,8 +178,13 @@ def Fleet.planCtx (f : Fleet) : IO Steward.PlanCtx := do
 /-- The one interpreter: answer with the spec's words, or write what the plan saves, write back what it syncs, start what it starts, kill what it kills, send what it
 sends, say what it replies. -/
 def Fleet.carry (f : Fleet) (name : String) (e : Steward.Entry) : IO String := do
-  -- the owner's off switch, read at every spawn: a call that would start a member is answered with the spec's refusal instead (`LungSpec.Off.fleetGate`)
-  let e := LungSpec.Off.fleetGate (← Lung.Instances.offActive) name e
+  -- the owner's off switch, read at every spawn: a call that would start a member is answered with the spec's refusal instead (`LungSpec.Off.fleetGate`, which reads only
+  -- the processes a plan starts, so a plan is handed to it as its own process list and a text as the words it is)
+  let starts : List LungSpec.MemberPlan.Proc := match e with | .text _ => [] | .plan p => p.procs.map fun s => { issue := s.id, kind := s.kind, cmd := s.cmd, args := s.args, env := s.env }
+  let e :=
+    match LungSpec.Off.fleetGate (← Lung.Instances.offActive) name (match e with | .text s => .inl s | .plan _ => .inr starts) with
+    | .inl s => Steward.Entry.text s
+    | .inr _ => e
   let some p := e.plan? | pure (e.text?.getD "")
   if let some r := p.save then f.save r
   if let some st := p.sync then f.sync st
