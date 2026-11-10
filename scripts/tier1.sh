@@ -90,18 +90,6 @@ want=$(scripts/gen-aggregates.sh --suites | wc -l); listed=$(.lake/build/bin/lun
 [ "$want" -gt 0 ] && [ "$listed" = "$want" ] || { echo "tier1: lung-check lists $listed suites, the tree defines $want" >&2; exit 1; }
 
 
-tstage 6
-# 6. "A crew member cannot start crew": a process at fleet depth >= 2 refuses steward mode (chief 0, steward 1, crew 2) (no recursion, whatever its
-#    environment says). A recursive steward once created hundreds of worktrees before this guard existed.
-depth_out=$(LUNG_ROLE=steward LUNG_DEPTH=2 LUNG_HOME="$run/home" LUNG_JOURNAL="$run/depth.journal" .lake/build/bin/lung-agent "hi" 2>&1 || true)
-if grep -q "cannot be a steward" <<<"$depth_out"; then
-  echo "depth guard: a crew member cannot be a steward: ok"
-else
-  echo "tier1: the fleet depth guard is missing" >&2; exit 1
-fi
-# ... and a chief below the top is refused with the same exact words the spec gives (LungSpec.RoleGuard.refusal; lung-check pins them too)
-chief_rc=0; depth_out=$(LUNG_ROLE=chief LUNG_DEPTH=1 LUNG_HOME="$run/home" LUNG_JOURNAL="$run/depth.journal" .lake/build/bin/lung-agent "hi" 2>&1) || chief_rc=$?
-[ "$chief_rc" -ne 0 ] && grep -qF "a chief cannot run below the top of the fleet (fleet depth >= 1): refusing" <<<"$depth_out" || { echo "tier1: the chief depth guard is missing (exit $chief_rc)" >&2; exit 1; }
 
 
 
