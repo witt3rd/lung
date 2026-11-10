@@ -71,6 +71,7 @@ import LungSpec.MemberPlan
 import LungSpec.Memory
 import LungSpec.Mesh
 import LungSpec.MeshConfig
+import LungSpec.MeshMemory
 import LungSpec.MeshPlan
 import LungSpec.Observer
 import LungSpec.ObserverWire
