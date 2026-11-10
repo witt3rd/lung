@@ -15,6 +15,18 @@ Status: sections 1-5 decided 2026-11-10 (captain); "Found" is fact (read in the 
 4. **Model and reasoning effort are configuration**: an abstract, ordered effort level on a session's profile, resolved by a registry (data) to a model and a reasoning setting. "A reviewer's model differs from the author's" is a property of the registry. The spec holds no vendor and no number.
 5. **Where it runs.** The cycle belongs to the landing step (a review hook that returns findings), not the inbox: a review needs the worker's unlanded tree. Reviewers run as the caller's children on the same host, read-only, in its scratch worktree. The inbox (0029) is for work that does not need the caller's tree.
 
+## Model classes (data, 2026-11-10; the spec names classes, never a vendor)
+Four classes, the captain's choice, the first three Spire's. They are host data (which route serves a class), not spec: changing one is a configuration change.
+
+| class | what it is | model today | port | measured |
+|---|---|---|---|---|
+| `fast` | cheap, quick chat | `anthropic/claude-haiku-5.5` | chat | |
+| `everyday` | the default worker | `deepseek/deepseek-v4.1-flash-1017` | chat | |
+| `frontier` | the most thought a task can ask for | `anthropic/claude-sonnet-5.5` | chat | 1M context, $2/$10 per M tokens, cache reads $0.10 per M, reasoning and tools; answered in 0.9 s |
+| `decision` | a typed judgement, never text | `typesafe/jev-1.14` | decisions (`POST /api/alpha/decisions`) | 0.2 to 0.5 s and about $0.0001 per call; `noul` (probability of yes), `choice`, `score` |
+
+`fast`, `everyday` and `frontier` are an ordered effort ladder over one chat port. `decision` is a different port: a request is a `state` and named typed `questions`, an answer is a typed value with probabilities, and there is no text and no explanation, so every judgement is journaled with its question and its state. `google/gemini-4-carbon` and `-argon` are not reachable with the fleet key (the workspace's zero-data-retention guardrail excludes the two endpoints it can reach); `frontier` is Sonnet until that changes.
+
 ## Found (2026-11-10)
 - `lung-agent --recover JOURNAL` replays the machine over a journal and settles an interrupted run. A run that has ENDED is not resumed: it prints its recorded outcome and calls no model (`CoreMain.recover`, `Outcome.recoverEnded`). A finished session cannot be continued today.
 - The pool's repair rounds are NOT a session: each round is a new instance with the original brief and a digest (12 lines of 240 characters) of the earlier rounds; its journal is renamed `.rN`. The truncation breaks the no-caps rule (AGENTS.md); the anti-flap text of `f1e7d9e` treats a symptom of stateless rounds.
