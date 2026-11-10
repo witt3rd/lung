@@ -2,7 +2,6 @@ import Lean.Data.Json
 import LungSpec.ChiefPlan
 import LungSpec.ChiefSettle
 import LungSpec.Projection
-import LungSpec.Away
 /-! # The chief's door, its memory and its principal's channel, as pure functions (glue B4: the last of `Chief`'s deciding code)
 
 After `ChiefPlan` took the verbs' effects, the chief's handler still decided six things in I/O code: how a call's JSON is read (`argView`) and which call it is

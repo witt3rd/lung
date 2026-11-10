@@ -1,4 +1,4 @@
-import LungSpec.Chief
+import LungSpec.System
 /-! # Away state (rung-fleet `away-state-is-a-record-fact`; decision 0007 addendum A.7)
 
 Whether the principal is watching is a fact in the chief's own record (the last `away` record of its queue journal), so it survives a restart and is not a

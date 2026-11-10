@@ -1,6 +1,6 @@
+import LungSpec.Away
 import LungSpec.Chief
 import LungSpec.Refusal
-import LungSpec.Away
 import LungSpec.Reading
 /-! # What the chief tells itself when a member finishes, and when the principal answers (decision 0007: the settle wording leaves the handler)
 

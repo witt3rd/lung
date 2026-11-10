@@ -3,7 +3,6 @@ import LungSpec.ChiefSay
 import LungSpec.RoleGuard
 import LungSpec.Records
 import LungSpec.ChiefLanded
-import LungSpec.Away
 import LungSpec.Projection
 import LungSpec.ChiefShow
 /-! # What a chief verb does, as a record (decision 0007, the plan-record design: `Chief.call` becomes one interpreter)
