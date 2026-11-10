@@ -61,5 +61,31 @@ fast() { # fast <task-id> <repo>: scripts/task on that repo with the verifier le
 git -C "$T/repo2" show agent/10-t1:notes.txt | grep -q "edited by the crew" && ran_case || fail "the change of the fast-checked task is not committed"
 printf 'LAND_BASE=main\nLAND_GATES_CMD=grep -q "a line the crew never writes" notes.txt\n' > "$T/repo2/scripts/land.conf"; git -C "$T/repo2" commit -qam "stricter fast checks"
 [ "$(fast 11-t1 "$T/repo2")" = 1 ] && grep -q "NOT verified: the repository's own fast checks FAILED" "$T/out" && ran_case || fail "a change failing the repository's own fast checks was verified (or the exit is not 1)"
+# The typed-outcome gate (LUNG_TASK_OUTCOME=1, which pool/claim sets): the harness commits ONLY a run whose typed outcome is done or done_with_assumptions, read
+# from the journal by `lung-agent outcome`; a blocked run is committed NOTHING and its work stays in the worktree (issue #143: a leftover scratch file is never the
+# item's change). Off, the commit is held behind the finish check alone, as every case above shows. A stubbed mise keeps this offline.
+gate() { # gate <task-id> <finish-json>: scripts/task on the scratch repo under the contract; prints the exit, leaves $T/out
+  local R rc=0
+  R=$(jq -nc --arg c 'open("notes.txt","a").write("edited by the crew\n")' --argjson f "$2" \
+      '{replies:[{tool_calls:[{name:"python",arguments:{code:$c}}]},{tool_calls:[{name:"finish",arguments:$f}]}]}')
+  python3 scripts/mock_llm.py 0 "$R" > "$T/port" & srv=$!
+  for _ in $(seq 50); do grep -q '^PORT ' "$T/port" 2>/dev/null && break; sleep 0.1; done
+  port=$(sed -n 's/^PORT //p' "$T/port"); [ -n "$port" ] && ran_case || fail "mock server not ready"
+  LUNG_TASK_REPO="$T/repo" LUNG_TASK_LAUNCH= LUNG_TASK_BIN="$T/lung-agent-pinned" LUNG_TASK_JOURNALS="$T" LUNG_TASK_VERIFY= LUNG_PROVIDER=mock \
+    LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_TASK_OUTCOME=1 \
+    PATH="$T/bin:$PATH" MISE_PREFIX="$T/toolchain" timeout 120 scripts/task "$1" "Append a line to notes.txt." > "$T/out" 2>&1 || rc=$?
+  kill $srv 2>/dev/null || true; srv=""; echo "$rc"
+}
+mkdir -p "$T/bin" "$T/toolchain/bin"
+printf '#!/bin/sh\n[ "$1" = exec ] || exit 0; shift; [ "$1" = -- ] && shift\nif [ "$1" = lean ] && [ "$2" = --print-prefix ]; then echo "$MISE_PREFIX"; exit 0; fi\nexec "$@"\n' > "$T/bin/mise"; chmod +x "$T/bin/mise"
+[ "$(gate 20-t1 '{"outcome":"done"}')" = 0 ] && grep -q "for review" "$T/out" && git -C "$T/repo" show agent/20-t1:notes.txt | grep -q "edited by the crew" && ran_case \
+  || fail "a done run under the contract was not committed"
+[ -s "$T/task-20-t1.journal" ] && ran_case \
+  || fail "scripts/task did not write \$LUNG_TASK_JOURNALS/task-<id>.journal, the exact name pool/claim reads the typed outcome from"
+base=$(git -C "$T/repo" rev-parse main)
+[ "$(gate 21-t1 '{"outcome":"blocked","kind":"missingInput","reason":"no such theorem"}')" = 2 ] && grep -q "the run's typed outcome is blocked" "$T/out" && ran_case \
+  || fail "a blocked run under the contract did not exit 2 with its typed kind named"
+[ "$(git -C "$T/repo" rev-parse agent/21-t1)" = "$base" ] && [ -n "$(git -C "$T/repo.wt/agent-21-t1" status --porcelain)" ] && ran_case \
+  || fail "a blocked run's work was committed (or its worktree was emptied): issue #143"
 ran_done test_task
 echo "tier1: task seams: ok"

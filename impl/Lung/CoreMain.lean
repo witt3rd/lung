@@ -98,6 +98,12 @@ def usageJournal (path : String) : IO UInt32 := do
   for l in LungSpec.CallNumbers.render (LungSpec.CallNumbers.rows (LungSpec.CallNumbers.recsOf entries.toList)) do IO.println l
   return 0
 
+/-- `outcome JOURNAL`: the typed outcome the run ended with, as ONE JSON line, read from the journal's own record by the spec's reader (`LungSpec.Outcome.outcomeOf`, the function `--recover` decides from);
+a journal with no outcome record prints `{"outcome":"none"}` (a crash or a wall kill: a defined state, not a guess). Read-only; never run on a live run's journal. -/
+def outcomeJournal (path : String) : IO UInt32 := do
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  emit (LungSpec.CliPlan.outcomeSay (LungSpec.Outcome.outcomeOf entries.toList))
+
 /-- `watch`: a read-only view of a journal (no lock, never written), by instance id or path. -/
 def watch (arg : String) (from_ : Nat) : IO UInt32 := do
   let path := LungSpec.Instances.journalOf (← Lung.Instances.list (← Lung.Instances.home)).toList arg
@@ -121,6 +127,7 @@ def run (args : List String) : IO UInt32 := do
     out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base (← Lung.resolveLimits base key route.model route.copilot).describe
   if let some path := p.verify then return ← verifyJournal path
   if let some path := p.numbers then return ← usageJournal path
+  if let some path := p.outcome then return ← outcomeJournal path
   if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
   if let some () := p.wake then return ← Lung.Wake.run
   if let some id := p.retire then out := LungSpec.CliPlan.retireSay id (← Lung.Instances.retire (← Lung.Instances.home) id)

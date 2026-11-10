@@ -132,6 +132,7 @@ chk "L4 the older items are untouched: the head claim gives the oldest visible (
 as door send $QP fz '{}' >/dev/null; fz=$(as a claim $QP fz 60); mf=$(jq -r .msg_id <<<"$fz")
 chk "L7 another host cannot finish a message it does not hold; the holder cannot finish with a wrong delivery number" "$(rc as c finish $QP "$mf" 1 '{"outcome":"done"}'),$(rc as a finish $QP "$mf" 7 '{"outcome":"done"}')" "10,10"
 chk "L7 the holder finishes; a retry after a lost reply is accepted again" "$(rc as a finish $QP "$mf" 1 '{"outcome":"done","sha":"abc"}'),$(rc as a finish $QP "$mf" 1 '{"outcome":"done","sha":"abc"}')" "0,0"
+chk "L7 the body keeps the typed outcome a worker reports (outcome, kind): the pool stores TYPED data, never a report line" "$(as door send $QP ko '{}' >/dev/null; mk=$(as a claim $QP ko 60 | jq -r .msg_id); as a finish $QP "$mk" 1 '{"outcome":"blocked","kind":"missingInput"}' >/dev/null; as a outcomes $QP | jq -r 'select(.body.kind=="missingInput" and .body.outcome=="blocked") | .body.outcome+"/"+.body.kind')" "blocked/missingInput"
 chk "L8 one outcome row, naming the item and the holder; the item is gone from the snapshot; its id can never be sent again; nothing can renew it" "$(as c outcomes $QP | jq -r 'select(.body.sha=="abc") | .id+"/"+.host+(.gen|tostring)'),$(as c snapshot $QP | jq -r 'select(.body.id=="fz")' | wc -l),$(rc as door send $QP fz '{}'),$(rc as a renew $QP "$mf" 1 60)" "fz/${HA}1,0,10,10"
 # ---- L9 delay
 as door send $QP dl '{}' 2 >/dev/null

@@ -74,6 +74,7 @@ inductive Command
   | limits
   | verifyJournal (path : String)
   | numbers (path : String)      -- `usage JOURNAL`: the per-call numbers of a journal (`LungSpec.CallNumbers`)
+  | outcome (path : String)      -- `outcome JOURNAL`: the run's typed end, one JSON line (`LungSpec.Outcome.outcomeOf`); a journal with no outcome record says `none`
   | ls
   | retire (id : String)
   | stop (id why : String)
@@ -89,7 +90,7 @@ inductive Command
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "usage", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -114,6 +115,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "limits" => .limits
   | "verify-journal" => .verifyJournal (r.getD 0 defaultJournal)
   | "usage" => .numbers (r.getD 0 defaultJournal)
+  | "outcome" => .outcome (r.getD 0 defaultJournal)
   | "ls" => .ls
   | "retire" => .retire (r.getD 0 "")
   | "stop" => match r with | id :: why => .stop id (" ".intercalate why) | [] => .usage .stop
@@ -141,6 +143,7 @@ def Command.render : Command → List String
   | .limits => ["limits"]
   | .verifyJournal p => ["verify-journal", p]
   | .numbers p => ["usage", p]
+  | .outcome p => ["outcome", p]
   | .ls => ["ls"]
   | .retire id => ["retire", id]
   | .stop id why => ["stop", id, why]
@@ -209,6 +212,7 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | limits => rfl
   | verifyJournal p => rfl
   | numbers p => rfl
+  | outcome p => rfl
   | ls => rfl
   | retire id => rfl
   | stop id why => simp [Command.render, parse, parseVerb, String.intercalate_singleton]

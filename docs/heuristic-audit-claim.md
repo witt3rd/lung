@@ -1,17 +1,16 @@
 # Heuristic audit — pool/claim: where text matching decides
 
 - L244 `sed 's/^[0-9]*\.[0-9]* //'` strips the EPOCHREALTIME stamp; every parse below reads the stripped file — typed.
-- L245 `fin` — last `report from agent: ` line; its first word picks the branch at 262-268 — typed.
+- L245 `fin` — last `report from agent: ` line: RETIRED as a decision (kept as text for a human). The item's outcome is the run's typed end read from its journal (`lung-agent outcome`, `LungSpec.Outcome`), mapped by a table in `pool/claim`.
 - L245 `arc` — `task: agent exit N`; used only in the say at 293, decides nothing — typed.
 - L246 `verdict` — `finish-check: PASS|FAIL|UNJUDGED`, tail -1, cut -c1-300: reported at 290-291, drives no branch — typed.
 - L247 `ftests` — `FAIL scripts/test_*.sh` names, sort -u, comma-joined: reported at 290-291, drives no branch — typed.
 - L248 `met` — `[metrics] model calls N, prompt tokens N, cached N`, head -1, default `0 0 0`: reported, no branch — typed.
 - L251 `infer` — awk pairs `[core] LLM call` with the next `[core] usage:`/`provider` line: a reported number only — typed.
 - L252 `head != base` (text shas) sets `sha` empty; with done that forces blocked/noChange at 270 — typed.
-- L253 `marker` — first `journals/*.blocked` file; 269 overrides any outcome to blocked/blockedStop — typed.
-- L262-265 `case $fin` prefixes providerStall / needsClarification* / blocked* choose the kind — typed.
-- L266 `failed*|"[failed"*|""` all become agentFailed: three texts, one kind, no discriminator — judgment.
-- L267 `case $trc` 0 done / 1 finishCheckFailed / 2 noChange / 3 finishUnjudged / 124|137 timeout / other taskFailed — typed.
+- `marker` — REMOVED: no `*.blocked` file is read anywhere (the run's typed record carries the stop).
+- `case $(jq .outcome)` on the journal's typed record: done|done_with_assumptions, blocked, needs_clarification, else noOutcome — typed.
+- L282-291 `case $trc` 0 verified / 1 finishCheckFailed / 2 noChange / 3 finishUnjudged / 124|137 timeout / other taskFailed, reached ONLY from a done end — typed.
 - L270 done with an empty sha becomes blocked/noChange (no commit means no done) — typed.
 - L271-272 `LUNG_LAND=mock` rewrites done as landed, which unlocks dependents — typed.
 - L281 `lcmd%% *` strips the lander's arguments and `-x` decides blocked/noLander — typed.

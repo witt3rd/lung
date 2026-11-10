@@ -7,15 +7,21 @@
 #   1. `scripts/wt switch -c agent/<task-id>`: a fresh branch + worktree with a warm .lake cache.
 #   2. lung-agent runs in the Python jail with that worktree as its workspace. Only the lander's own files and the signing
 #      keys are mounted READ-ONLY to it (scripts/protected-paths.txt); it edits the spec, impl, scripts, docs and AGENTS.md like any other change. It may not finish until the finish check (scripts/gate-finish.py --jail: closure figures and the build, what the agent
-#      can fix at once; never Tier 1, no test) passes AND it changed something. After it finishes the harness runs the check outside the jail: the verdict that
-#      counts, and the ONLY run of the selected tests. It says so: exit 0 verified, 1 the check failed, 3 it could not judge; the work is committed in every case.
-#   3. The harness (not the jail) commits the result. With --land it then runs `scripts/wt merge` (Tier 1 again as
-#      the pre-merge hook, merge, push); without it the worktree is left for review.
+#      can fix once; never Tier 1, no test) passes AND it changed something. After it finishes the harness runs the check outside the jail: the verdict that
+#      counts, and the ONLY run of the selected tests. Under the typed-outcome contract (LUNG_TASK_OUTCOME, set by `pool/claim`) the harness (not the jail) commits a
+#      run whose typed outcome is done or done_with_assumptions, and ONLY that: the outcome is read from the journal (`lung-agent outcome`,
+#      LungSpec.Outcome.outcomeOf), never from the agent's words. A blocked or needs_clarification run, or one that ended with no outcome record (a wall kill,
+#      a crash), is committed NOTHING: the harness never manufactures a change for a run that did not finish. Off, the commit is held behind the finish check alone.
+#      It says so: exit 0 verified, 1 the check failed, 3 it could not judge (work kept in the worktree). With --land a verified commit runs `scripts/wt merge`
+#      (Tier 1 again as the pre-merge hook, merge, push); without it the worktree is left for review.
 # Model: claude-sonnet-5.5 through GitHub Copilot when a login exists (preferred), else
 # deepseek/deepseek-v4.1-flash-1017 through OpenRouter. Override with LUNG_PROVIDER / LUNG_MODEL.
 # Seams: LUNG_TASK_LAUNCH is the launcher prefix (default `doppler run -p fleet -c dev_work --`; empty = none), LUNG_TASK_BIN the
 # agent binary (default .lake/build/bin/lung-agent). The steward passes the id `<request>-t<n>`, so two asks never share a branch.
 # Env: LUNG_BUDGET (default 1500000), LUNG_VERIFY_ROUNDS, LUNG_PY_TIMEOUT_MS, LUNG_JAIL_PROTECT, LUNG_TASK_RO / LUNG_TASK_PATH (colon lists: more read-only paths and PATH entries in the jail, which hides HOME: a repository's node, a database bundle).
+#      LUNG_TASK_OUTCOME (off unless the caller sets it; `pool/claim` sets it to 1): the run is under the typed-outcome contract, so the agent gets `finish`
+#      (LUNG_OUTCOMES=1, set here from this one flag) and the harness commits ONLY a run whose typed outcome is done or done_with_assumptions, read from the journal
+#      by `lung-agent outcome`. One flag, not two that could disagree. Off: the commit is held behind the finish check alone, as before.
 #
 # Another repository: LUNG_TASK_REPO=/path/to/repo scripts/task <id> "<prompt>". The worktree is a plain
 # `git worktree` at <repo>.wt/agent-<id> (the fleet-git layout), the agent is oriented by that repo's AGENTS.md (plus
@@ -68,15 +74,37 @@ else
   # a fast check reads HEAD, not the tree (checks.sh classifies merge-base..HEAD) and names $LAND_BASE_REF: scripts/verify-committed judges the tree as a commit on the worktree's base, in the jail and out of it
   [ -z "$fast" ] || { verify=$(printf '%q %q %q' "$repo/scripts/verify-committed" "$(git -C "$work" rev-parse HEAD)" "$fast"); jail_ro=":$repo/scripts/verify-committed"; }
 fi
+# ONE seam, one meaning: LUNG_TASK_OUTCOME says "this run is under the typed-outcome contract", so the harness turns the agent's contract on itself (LUNG_OUTCOMES=1
+# for the agent, below) and holds a non-done commit. It is never two switches that could disagree: a caller that sets the harness's gate without the agent's contract
+# would wait for a record that cannot exist, so the harness sets both from the one flag. LUNG_OUTCOMES is NOT exported: it reaches the agent through the env list below
+# and nothing else, so the finish check (and the repository's own tests it starts, which start mock agents) never inherits it (the S1 finding).
+[ "${LUNG_TASK_OUTCOME:-0}" = 0 ] || LUNG_OUTCOMES=1
 set +e
 env LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain${LUNG_TASK_RO:+:$LUNG_TASK_RO}$jail_ro" LUNG_JAIL_PATH="$toolchain/bin${LUNG_TASK_PATH:+:$LUNG_TASK_PATH}" \
-  LUNG_JAIL_PROTECT="$protect" ${verify:+LUNG_VERIFY="$verify"} LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" \
+  LUNG_JAIL_PROTECT="$protect" ${verify:+LUNG_VERIFY="$verify"} LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" ${LUNG_OUTCOMES:+LUNG_OUTCOMES="$LUNG_OUTCOMES"} \
   LUNG_PY_TIMEOUT_MS="${LUNG_PY_TIMEOUT_MS:-900000}" LUNG_BUDGET="${LUNG_BUDGET:-1500000}" LUNG_JOURNAL="$journal" \
   "${launch[@]}" mise exec -- "$bin" "$prompt"
 rc=$?
 set -e
 echo "task: agent exit $rc; journal $journal"
 
+# The run's typed end, read from the journal by the spec's own reader and by nothing else, and only when the caller says the agent ran under the contract
+# (`LUNG_TASK_OUTCOME`, which `pool/claim` sets): then the harness commits ONLY a done run, because the typed record carries the stop. A blocked or
+# needs_clarification run, and a journal with no outcome record (`none`: a wall kill, a crash, a route that never answered), are committed nothing.
+# issue #143: a leftover scratch file is never made into the item's change. The seam is the HARNESS's own and is dropped at once, so the finish check
+# below (and the repository's own tests it starts, which start agents of their own) never inherits it. A reader that fails holds the commit: a run whose
+# end cannot be read is not a done run.
+outcome=
+if [ "${LUNG_TASK_OUTCOME:-0}" != 0 ]; then
+  outcome=$("$bin" outcome "$journal" 2>/dev/null | jq -r '.outcome // empty' 2>/dev/null) || outcome=
+  [ "$outcome" = done ] || [ "$outcome" = done_with_assumptions ] || held=1
+fi
+unset LUNG_TASK_OUTCOME
+if [ -n "${held:-}" ]; then
+  echo "task: the run's typed outcome is ${outcome:-unreadable} (not done, not done_with_assumptions): nothing was committed; its work stays in $work for inspection (journal $(basename "$journal"))" >&2
+  git -C "$work" status --porcelain >&2
+  exit 2
+fi
 if [ -z "$(git -C "$work" status --porcelain)" ]; then
   echo "task: nothing changed in $work (left for inspection; \`scripts/wt remove\` to discard)"; exit 2
 fi

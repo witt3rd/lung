@@ -229,15 +229,19 @@ Done when: $(jq -r '.done_when' <<<"$item")
 Files: $(jq -r '.files // "discover"' <<<"$item")
 
 You created it, you destroy it: before you finish, destroy every worktree, tmp dir, venv, cache and container you created, in your own trap; say so in your last status line."
+# LUNG_TASK_OUTCOME=1 below, in the HARNESS env: every pool item runs under the typed-outcome contract, so ITS commit is decided by the typed record. scripts/task sets the
+# agent's own LUNG_OUTCOMES=1 from this one flag, so the two cannot disagree; the flag must not be in aenv, which goes to the agent through LUNG_TASK_LAUNCH and nowhere
+# else, and without it in the harness env the pool's rule would be a comment: scripts/task would commit whatever a blocked run left behind.
 # TWO environments (S1 finding): the AGENT's (LUNG_HOME, store, caps, model: handed to the agent alone, through scripts/task's launcher seam LUNG_TASK_LAUNCH = `env VAR=.. [doppler run ..--]`) and the HARNESS's
 # (scripts/task itself and the finish check it runs outside the jail: that check starts the repo's own tests, which start mock agents, and they must NOT inherit this run's model, caps or home:
 # the first real run failed its finish check for exactly that, three tests that pass without LUNG_*; scripts/tier1-clean exists for the same reason). So the harness env holds only the task seams.
 aenv=(LUNG_POOL=pool LUNG_INSTANCE="$tid" LUNG_MESH="${LUNG_MESH:-$HOME/.lung/mesh.json}" PYTHONDONTWRITEBYTECODE=1 LUNG_HOME="$scratch/home" LUNG_PY_STATE="$scratch/state" LUNG_MAX_TASKS=1 LUNG_BUDGET="$budget" LUNG_CALLS_PER_HOUR="$(p '.calls_per_hour // 60')" LUNG_VERIFY_ROUNDS="$(p '.verify_rounds // 6')" $(p '.window // empty | "LUNG_WINDOW=" + tostring') $(p '(.agent_env // {}) | to_entries[] | select(.key | test("^LUNG_[A-Z_]+$")) | "\(.key)=\(.value)"'))   # agent_env: any LUNG_ setting of the agent the profile names (context budget, excerpt size, reasoning level)
 if [ "$worker" = mock ]; then
   delay=0; [[ $mock == slow:* ]] && delay=$((${mock#slow:} * 1000)); [ "$mock" = stall ] && { delay=600000; aenv+=(LUNG_TIMEOUT_MS=3000); }   # stall: a route that never answers (a 3 s call deadline): the run ends blocked(providerStall)
-  code="import os; os.makedirs('docs', exist_ok=True); open('docs/pilot-$id.md','w').write('made by $me for $id\\n')"; final="done: wrote docs/pilot-$id.md"
-  [ "$mock" = blocked ] && { code="pass"; final="blocked: needs a decision, nothing changed"; }
-  script=$(jq -nc --arg c "$code" --arg d "$final" --argjson t "$delay" '{delay_ms:$t,replies:[{tool_calls:[{name:"python",arguments:{code:$c}}]},$d]}')
+  # the scripted agent ends by the typed `finish` (scripts/task sets LUNG_OUTCOMES=1 from LUNG_TASK_OUTCOME), never by a sentence: its last reply is the tool call
+  code="import os; os.makedirs('docs', exist_ok=True); open('docs/pilot-$id.md','w').write('made by $me for $id\\n')"; finj='{"outcome":"done"}'
+  [ "$mock" = blocked ] && { code="pass"; finj='{"outcome":"blocked","kind":"missingInput","reason":"needs a decision, nothing changed"}'; }
+  script=$(jq -nc --arg c "$code" --argjson f "$finj" --argjson t "$delay" '{delay_ms:$t,replies:[{tool_calls:[{name:"python",arguments:{code:$c}}]},{tool_calls:[{name:"finish",arguments:$f}]}]}')
   python3 "$tooldir/scripts/mock_llm.py" 0 "$script" > "$scratch/mock.port" & msrv=$!
   for _ in $(seq 100); do grep -q '^PORT ' "$scratch/mock.port" && break; sleep 0.05; done; port=$(sed -n 's/^PORT //p' "$scratch/mock.port")
   [ "$mock" = fail ] && port=1                                                 # a dead port: the provider call fails, the run ends typed `failed`
@@ -252,7 +256,7 @@ round=1; prompt0=$prompt   # the worker owns the job (HVTBD): task, land, and on
 sc=0; sp=0; scc=0; sw=0; sinf=0; : > "$scratch/conflicted"   # what every round spent, summed for the report; the files a conflict left to resolve
 while :; do
 t1=$(date +%s)
-setsid env "${cleanenv[@]}" TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"} bash -c '
+setsid env "${cleanenv[@]}" TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" LUNG_TASK_OUTCOME=1 ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"} bash -c '
   cd "$1" && timeout --kill-after=20 "$2" mise exec -- scripts/task "$3" "$4" 2>&1 | while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done
   exit "${PIPESTATUS[0]}"' _ "$tooldir" "$(p '.wall_s // 900')" "$tid" "$prompt" > "$scratch/agent.out" 2>&1 & apid=$!
 wait "$apid"; trc=$?; kill -TERM -- "-$apid" 2>/dev/null; apid=; t2=$(date +%s)
@@ -266,23 +270,29 @@ met=$(sed -n 's/^\[metrics\] model calls \([0-9]*\), prompt tokens \([0-9]*\), c
 infer=$(awk '$2=="[metrics]" {exit} $2=="[core]" && $3=="LLM" && $4=="call" {t=$1} $2=="[core]" && ($3=="usage:" || $3=="provider") && t {s+=$1-t; t=0} END{printf "%.1f", s}' "$scratch/agent.out" 2>/dev/null)
 sc=$((sc + ${calls:-0})); sp=$((sp + ${ptok:-0})); scc=$((scc + ${ctok:-0})); sw=$((sw + t2 - t1)); sinf=$(awk -v a="$sinf" -v b="${infer:-0}" 'BEGIN{printf "%.1f", a + b}')
 sha=; head=$(git -C "$work" rev-parse HEAD); [ "$head" = "$base" ] || sha=$(git -C "$work" rev-parse --short HEAD)
-marker=$(ls "$scratch/journals/"*.blocked 2>/dev/null | head -1)
-# ---- the typed outcome. TODAY (typed outcomes are not landed: issues 142/143) it is read from three places: the agent's last report line (its first word), the exit of scripts/task
-# (0 verified by the finish check, 1 the check FAILED, 2 nothing changed, 3 the check could not judge) and the blocked-stop marker beside the journal. Mapped to the queue's three terminals:
-#   report providerStall (the route never answered) -> blocked (providerStall)
-#   report needsClarification*            -> needsClarification (agentAsked)        report blocked*, or a blocked-stop marker -> blocked (agentBlocked / blockedStop)
-#   report failed / none, agent exit != 0 -> blocked (agentFailed)                  anything else, by the task exit: 0 -> done (verified); 1 -> blocked (finishCheckFailed);
-#   2 -> blocked (noChange); 3 -> needsClarification (finishUnjudged: work kept, nobody vouched for it); 124/137 -> blocked (timeout); other -> blocked (taskFailed)
-# When doneWithAssumptions lands it maps to `done` + its assumptions (a landing then reads them first); the verdict and the numbers are in the event either way.
+# ---- the item's terminal outcome, from TYPED DATA only (`fin` above is the agent's last words: it is kept in the report for a human to read and decides nothing here).
+# (1) The run's typed end, read from its journal by the spec's own reader (`lung-agent outcome`: LungSpec.Outcome.outcomeOf / toJson), never from the agent's report line.
+jout=$("$(p '.lung_bin')" outcome "$scratch/journals/task-$tid.journal" 2>/dev/null)   # scripts/task writes $LUNG_TASK_JOURNALS/task-<id>.journal; claim hands it LUNG_TASK_JOURNALS=$scratch/journals and the id $tid (pinned by scripts/test_task.sh)
+# (2) The exit of scripts/task, a typed number (0 verified by the finish check, 1 the check FAILED, 2 nothing committed, 3 the check could not judge).
+# The table (`Outcome.recoverEnded`'s split: done kinds are the work, blocked and needs_clarification are not):
+#   done, done_with_assumptions -> done, and the task exit decides verified / noChange / finishCheckFailed / finishUnjudged
+#   blocked(kind) -> blocked(kind) as the run typed it;  needs_clarification -> needsClarification;  no outcome record at all -> blocked(noOutcome)
+# No word of the report is read: a run that stopped without typing its end is `noOutcome`, never a guess at what it meant.
 k=
-case $fin in
-  "[failed: LungSpec.FailureKind.providerStall]"*|"[blocked(providerStall)"*) o=blocked; k=providerStall;;   # the model route never answered (twice): the run ended in minutes, no model call completed; retry the item later
-  needsClarification*) o=needsClarification; k=agentAsked;;
-  blocked*|"[blocked"*) o=blocked; k=agentBlocked;;   # "[blocked(...)": the harness-typed stop (a first write to a read-only path), never a pass
-  failed*|"[failed"*|"") o=blocked; k=agentFailed;;
-  *) case $trc in 0) o=done;; 1) o=blocked; k=finishCheckFailed;; 2) o=blocked; k=noChange;; 3) o=needsClarification; k=finishUnjudged;; 124|137) o=blocked; k=timeout;; *) o=blocked; k=taskFailed;; esac;;
+case $(jq -r '.outcome // empty' <<<"$jout" 2>/dev/null) in
+  done|done_with_assumptions)
+    case $trc in
+      0) o=done; k=verified;;
+      1) o=blocked; k=finishCheckFailed;;
+      2) o=blocked; k=noChange;;
+      3) o=needsClarification; k=finishUnjudged;;   # the check could not judge: the work is kept, nobody vouched for it
+      124|137) o=blocked; k=timeout;;
+      *) o=blocked; k=taskFailed;;
+    esac;;
+  blocked) o=blocked; k=$(jq -r '.kind // empty' <<<"$jout");;
+  needs_clarification) o=needsClarification; k=agentAsked;;
+  *) o=blocked; k=noOutcome;;
 esac
-[ -z "$marker" ] || { o=blocked; k=blockedStop; }
 [ "$o" != done ] || [ -n "$sha" ] || { o=blocked; k=noChange; }
 [ "$o" = done ] && [ "$trc" = 0 ] && k=verified
 [ "$o" = done ] && [ "${LUNG_LAND:-}" = mock ] && o=landed   # simulated landing, nothing pushed: a dependency may now start

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Offline test (mock model, the real jail) of the typed-outcome contract (LungSpec.Outcome, docs/decisions/0020-typed-outcomes.md), behind LUNG_OUTCOMES=1: a run ends in exactly one typed outcome, recorded in its
 # journal and reported in words; `finish` ends it; a bad finish is refused and the model tries again; the FINAL call (the budget end) KEEPS its tools, so the last edit can be made, and a final reply with no
-# valid finish is wrapped as blocked(budget) by the harness: nothing ends as an untyped paragraph. Off (no LUNG_OUTCOMES) nothing changes. `lung-agent --recover` reads the outcome and does not resume.
+# valid finish is wrapped as blocked(budget) by the harness: nothing ends as an untyped paragraph. Off (no LUNG_OUTCOMES) nothing changes. `lung-agent --recover` reads the outcome and does not resume,
+# and `lung-agent outcome JOURNAL` prints it as ONE JSON line (the pool's only source for an item's outcome: never the report text); a journal with no outcome record says {"outcome":"none"}.
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -81,5 +82,15 @@ for pair in "A:0" "C:1"; do
   rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-$n" LUNG_PY_STATE="$T/state-$n" timeout 60 .lake/build/bin/lung-agent --recover "$T/j-$n" > "$T/rec" 2>&1 || rc=$?
   [ "$rc" = "$want" ] && grep -q "already ended: \[" "$T/rec" && grep -q "It is not resumed; no model call was made." "$T/rec" && [ ! -e "$T/arrive-$n" ] && ran_case || { cat "$T/rec" >&2; fail "H: --recover of run $n (exit $rc, wanted $want) did not read its outcome without a model call"; }
 done
+# K: `lung-agent outcome JOURNAL` prints the run's typed end as one JSON line, the record's own fields (a caller reads `outcome` and `kind`): one test per tag, and `none` for a journal with no outcome record
+outc() { LUNG_JOURNAL="$1" .lake/build/bin/lung-agent outcome "$1" 2>/dev/null; }
+for pair in "A:done" "B:done_with_assumptions" "C:blocked:missingInput" "E:blocked:budget"; do
+  n=${pair%%:*}; rest=${pair#*:}; want=${rest%%:*}; kind=; [ "$want" = "$rest" ] || kind=${rest#*:}
+  j=$(outc "$T/j-$n"); rc=$?
+  [ "$rc" = 0 ] && [ "$(jq -r .outcome <<<"$j")" = "$want" ] && { [ -z "$kind" ] || [ "$(jq -r .kind <<<"$j")" = "$kind" ]; } && ran_case \
+    || fail "K: outcome of run $n is not the one JSON line $want${kind:+($kind)}: $j"
+done
+[ "$(outc "$T/j-G")" = '{"outcome":"none"}' ] && ran_case || fail "K: a journal with no outcome record (the contract off) did not print {\"outcome\":\"none\"}"
+[ "$(outc "$T/nope.journal")" = '{"outcome":"none"}' ] && ran_case || fail "K: a missing journal did not print {\"outcome\":\"none\"}"
 ran_done test_outcome
-echo "typed outcomes (LUNG_OUTCOMES=1): finish ends a run in one recorded outcome; a bad finish is refused and retried; the final call keeps its edit tool; a final call with no finish is blocked(budget); off, nothing changes; --recover reads the outcome: ok"
+echo "typed outcomes (LUNG_OUTCOMES=1): finish ends a run in one recorded outcome; a bad finish is refused and retried; the final call keeps its edit tool; a final call with no finish is blocked(budget); off, nothing changes; --recover and outcome JOURNAL read the record, and a run with none says so: ok"

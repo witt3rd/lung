@@ -2,6 +2,7 @@ import LungSpec.Cli
 import LungSpec.Codec
 import LungSpec.Policy
 import LungSpec.Off
+import LungSpec.Outcome
 /-! # What a command of `lung-agent` asks of the handler, and what it says (decision 0007, the plan-record design: `CoreMain.run` becomes one interpreter)
 
 `CoreMain.run` took the parsed `Cli.Command` apart with a `match` of fourteen arms; each arm decided what to print and what to exit with (the
@@ -22,7 +23,7 @@ What is **not** proved: that the handler performs the plan as written (one `if l
 wording of the model and limits descriptions (`Route.describe`, `Limits.describe`), which are those modules' own. `impl/Lung/CliPlanCheck.lean` pins every line
 byte for byte against what `CoreMain.run` printed before. -/
 namespace LungSpec.CliPlan
-open LungSpec LungSpec.Cli
+open LungSpec LungSpec.Cli LungSpec.Outcome
 
 /-- What a command prints, and the exit code it ends with. -/
 structure Output where
@@ -44,6 +45,7 @@ structure Plan where
   limits     : Option Unit := none
   verify     : Option String := none
   numbers    : Option String := none
+  outcome    : Option String := none
   ls         : Option Unit := none
   retire     : Option String := none
   stop       : Option (String × String) := none
@@ -59,7 +61,7 @@ structure Plan where
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
-  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.ls.isSome.toNat +
+  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
   p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat
 
@@ -90,6 +92,27 @@ def verifySay (path : String) (records : Nat) : Option (Nat × Nat) → Output
 
 theorem verifySay_exit (path : String) (n : Nat) (s : Option (Nat × Nat)) : (verifySay path n s).exit = if s.isNone then 3 else 0 := by
   cases s <;> rfl
+
+/-! ### `outcome JOURNAL`: the run's typed end, one JSON line (`LungSpec.Outcome`) -/
+
+/-- The one JSON line of a journal's typed outcome: the spec's own `Outcome.toJson`, whatever the tag, so only the record's `outcome` and `kind` fields are read by a caller, never a sentence. -/
+def outcomeLine (o : Outcome) : String := o.toJson.compress
+
+/-- The line of a journal with **no outcome record** (a wall-clock kill, a crash, a run whose route never answered): a defined state, `none`, not a guess. -/
+def noOutcomeLine : String := "{\"outcome\":\"none\"}"
+
+/-- `outcome`: the JSON line of the run's typed end (`some o`: the record the run wrote), or `none` when the journal holds no outcome record. -/
+def outcomeSay : Option Outcome → Output
+  | some o => { out := [outcomeLine o] }
+  | none => { out := [noOutcomeLine] }
+
+/-- A journal that holds its run's outcome is read back as it was written: the line names the same four tags and the same kind (`Outcome.decodeRaw_tag`, `Outcome.decodeRaw_kind`). -/
+theorem outcomeSay_some (o : Outcome) : (outcomeSay (some o)).out = [o.toJson.compress] := rfl
+
+/-- A journal with no outcome record says `none`: no tag is invented for it. -/
+theorem outcomeSay_none : (outcomeSay none).out = [noOutcomeLine] := rfl
+
+theorem noOutcomeLine_tag : (noOutcomeLine) = "{\"outcome\":\"none\"}" := rfl
 
 def retireSay (id : String) : Bool → Output
   | true => { out := [s!"retired {id}"] }
@@ -151,6 +174,7 @@ def plan (x : Ctx) : Command → Plan
   | .limits => { limits := some () }
   | .verifyJournal p => { verify := some p }
   | .numbers p => { numbers := some p }
+  | .outcome p => { outcome := some p }
   | .ls => { ls := some () }
   | .retire id => { retire := some id }
   | .stop id why => { stop := some (id, why) }
