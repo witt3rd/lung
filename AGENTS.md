@@ -7,7 +7,8 @@ Integration: `~/donald-azkg/trunk-based-dev.md`. This file is the operative summ
 
 ## Principles (read first: high-velocity trunk-based development)
 - The product is `spec/`, `impl/` and `substrate/`: the Lean spec, its proofs, and the code they verify. Everything else is development machinery.
-- Agents change the product. The machinery (`scripts/`, `pool/`, the lakefile, the toolchain pins) is protected: the lander refuses a change to it (exit 12) and the owner changes it by hand.
+- Agents change the product and the machinery alike (scripts, pool, goldens, tests, docs). Only what decides whether a change may land is protected ("What is protected" below): an agent must not be able to switch off the check that judges it.
+- **Code decides; a model judges; there is no third way.** CODE is deterministic: a function of typed data, specified and proved. JUDGMENT (did the change do what was asked? what did the agent mean? is this a secret?) is a model's: a decision model's typed answer through the Judge port (decision 0026), and a truth table in `spec/` turns it into the decision and fails closed. **No heuristics, anywhere**: no word lists, no regex or string-prefix matching on free text (an agent's report, a log, a diff), no guessing by shape, no numeric threshold standing in for understanding. A harness decision never comes from reading prose: it comes from typed data (a record in the journal, a field of a typed summary) or from a judge's typed answer. Parsing a format WE define (a wire line, a frontmatter, a path) is code and is fine.
 - Everything runs before the push, once, on the commit rebased onto main. Nothing runs after the push.
 - Proofs, not tests. A test exists only for what Lean does not prove: the product binary at its process boundary. Never a test of the development tooling.
 - A failure is a root-cause question, never a reason to add a check, gate, script or document. Nothing is added to the process without deleting something.
