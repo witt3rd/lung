@@ -2,6 +2,7 @@ import Lean.Data.Json
 import LeanJson.Parse
 import VbmLlm.OpenAI.Render
 import LungSpec.WireReply
+import LungSpec.RunLimits
 import LungSpec.Actor
 import LungSpec.Policy
 import LungSpec.Stored
@@ -52,6 +53,15 @@ def plainReply (raw : String) : Except String LungSpec.WireReply.Reply := LungSp
 /-- What lung takes from the provider's answer: a plain JSON answer or a stream of events (`LungSpec.WireReply.decode`). -/
 def decodeReply : String → Except String LungSpec.WireReply.Reply := LungSpec.WireReply.decode plainReply streamReply
 
+/-- What a usage report the library models left out, recovered from its total: the prompt count it reported, its total less that for the completion count (the pair the reply already gives wins). -/
+def refold (u : Option VbmLlm.OpenAI.Usage) (c : Option Nat) : Option Nat × Option Nat :=
+  match u with
+  | none => (none, c)
+  | some x => (x.promptTokens, match x.promptTokens, c with | some p, none => x.totalTokens.map (· - p) | _, c => c)
+
+/-- The cost of a reply under the run's weights (`LungSpec.RunLimits.limitsCost`; `WireReply.cost_split`). -/
+def weigh (l : LungSpec.RunLimits.Limits) (u : Option VbmLlm.OpenAI.Usage) : Nat := LungSpec.RunLimits.limitsCost l refold u
+
 /-- Offline self-test of the stream folding: split content, a tool call whose arguments arrive in pieces, usage last. -/
 def selfTest : IO UInt32 := do
   let sse := String.intercalate "\n\n" [
@@ -65,7 +75,7 @@ def selfTest : IO UInt32 := do
     "data: [DONE]", ""]
   let ok1 := match streamReply sse with
     | .ok r => r.content == "Hello" && r.calls.size == 1 && r.calls[0]!.id == "call_1" && r.calls[0]!.name == "python" &&
-                     r.calls[0]!.args == "{\"code\":\"1+1\"}" && r.cost == LungSpec.Policy.weightedCost 10 0 4
+                     r.calls[0]!.args == "{\"code\":\"1+1\"}" && weigh {} r.usage == LungSpec.Policy.weightedCost LungSpec.Policy.cachedPerMilleDefault LungSpec.Policy.outputPerMilleDefault 10 0 4
     | .error _ => false
   let fr (t : String) := (streamReply t).toOption.bind (·.finish)
   let ok2 := fr sse == some "tool_calls"

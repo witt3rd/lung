@@ -30,23 +30,59 @@ theorem allow_zero_cap (log : List Nat) (now window : Nat) : allow log now windo
 
 /-! ## Cost weighting (decision 0002) -/
 
-def outputWeight : Nat := 4
+/-- What a cached prompt token costs, per mille of an uncached one, when the run does not say (`LUNG_COST_CACHED_PERMILLE`). -/
+def cachedPerMilleDefault : Nat := 100
 
-/-- Uncached prompt tokens cost 1, cached 1/10 (rounded up), completion tokens 4. `cached` is clamped to `prompt`. -/
-def weightedCost (prompt cached completion : Nat) : Nat :=
+/-- What a completion token costs, per mille of an uncached prompt token, when the run does not say (`LUNG_COST_OUTPUT_PERMILLE`). -/
+def outputPerMilleDefault : Nat := 4000
+
+/-- The old weights as the defaults spell them: 1/10 in per mille, 4 in per mille. -/
+theorem cachedPerMilleDefault_eq : cachedPerMilleDefault = 100 := rfl
+theorem outputPerMilleDefault_eq : outputPerMilleDefault = 4000 := rfl
+
+/-- The cost of a call in cost units (a unit is one uncached prompt token): uncached prompt tokens 1000 per mille, cached ones `cachedPerMille` (rounded up, so a cached token costs
+something), completion tokens `outputPerMille` each. `cached` is clamped to `prompt`; the weights are the run's (`LungSpec.RunLimits.Limits.cachedPerMille`, `outputPerMille`). -/
+def weightedCost (cachedPerMille outputPerMille prompt cached completion : Nat) : Nat :=
   let c := min cached prompt
-  (prompt - c) + (c + 9) / 10 + outputWeight * completion
+  (prompt - c) + (c * cachedPerMille + 999) / 1000 + completion * outputPerMille / 1000
 
-/-- More of the same prompt served from cache never costs more. -/
-theorem cost_cached_mono (p c1 c2 o : Nat) (h : c1 ≤ c2) (hp : c2 ≤ p) :
-    weightedCost p c2 o ≤ weightedCost p c1 o := by
-  simp only [weightedCost, outputWeight]
-  have := Nat.min_eq_left hp
-  have h1 : min c1 p = c1 := Nat.min_eq_left (Nat.le_trans h hp)
-  rw [h1, this]
+/-- **The defaults are the weights that were there**: at 100 and 4000 every input costs what the invented weights charged, so a run that sets nothing is unchanged. -/
+theorem weightedCost_default (prompt cached completion : Nat) :
+    weightedCost cachedPerMilleDefault outputPerMilleDefault prompt cached completion =
+      (prompt - min cached prompt) + (min cached prompt + 9) / 10 + 4 * completion := by
+  have h : ∀ c : Nat, (c * 100 + 999) / 1000 = (c + 9) / 10 := by intro c; omega
+  simp only [weightedCost, cachedPerMilleDefault, outputPerMilleDefault, h]
   omega
 
-theorem weightedCost_zero : weightedCost 0 0 0 = 0 := by simp [weightedCost, outputWeight]
+/-- More of the same prompt served from cache never costs more, while a cached token is not dearer than an uncached one. -/
+theorem cost_cached_mono (w o p c1 c2 k : Nat) (hw : w ≤ 1000) (h : c1 ≤ c2) (hp : c2 ≤ p) :
+    weightedCost w o p c2 k ≤ weightedCost w o p c1 k := by
+  -- a cached token never costs more than an uncached one: `c` cached tokens sell for a unit each, so their weight is at most `c`
+  have key : ∀ c : Nat, (c * w + 999) / 1000 ≤ c := by
+    intro c
+    have hmul : c * w ≤ c * 1000 := Nat.mul_le_mul_left c hw
+    have hdiv : (c * w + 999) / 1000 ≤ (c * 1000 + 999) / 1000 := Nat.div_le_div_right (Nat.add_le_add_right hmul 999)
+    have hone : (c * 1000 + 999) / 1000 = c := by omega
+    omega
+  have hle : c1 * w ≤ c2 * w := Nat.mul_le_mul_right w h
+  have hd : (c1 * w + 999) / 1000 ≤ (c2 * w + 999) / 1000 := Nat.div_le_div_right (Nat.add_le_add_right hle 999)
+  have hp1 : min c1 p = c1 := Nat.min_eq_left (Nat.le_trans h hp)
+  have hp2 : min c2 p = c2 := Nat.min_eq_left hp
+  have hsplit : p - c1 = (p - c2) + (c2 - c1) := by omega
+  -- what the tokens a cache added weigh is at most what the same tokens cost uncached: by way of `w ≤ 1000` and 999 < 1000 per token
+  have hstep : (c2 * w + 999) / 1000 - (c1 * w + 999) / 1000 ≤ c2 - c1 := by
+    obtain ⟨d1, hd1⟩ : ∃ d1, (c1 * w + 999) / 1000 = d1 := ⟨_, rfl⟩
+    obtain ⟨d2, hd2⟩ : ∃ d2, (c2 * w + 999) / 1000 = d2 := ⟨_, rfl⟩
+    have e1 : d1 * 1000 ≤ c1 * w + 999 := by omega
+    have e2 : c2 * w ≤ d2 * 1000 := by omega
+    have hm : (c2 - c1) * w ≤ (c2 - c1) * 1000 := Nat.mul_le_mul_left (c2 - c1) hw
+    have hs : (c2 - c1) * w + c1 * w = c2 * w := by rw [Nat.sub_mul, Nat.sub_add_cancel hle]
+    omega
+  have hx : (c2 * w + 999) / 1000 ≤ (c1 * w + 999) / 1000 + (c2 - c1) := by omega
+  simp only [weightedCost, hp1, hp2, hsplit]
+  omega
+
+theorem weightedCost_zero (w o : Nat) : weightedCost w o 0 0 0 = 0 := by simp [weightedCost]
 
 /-! ## Context reduction: fixed budgets, the window only a ceiling (the captain's order, 2026-11-07)
 

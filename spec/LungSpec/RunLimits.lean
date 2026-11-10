@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import LungSpec.Policy
 import LungSpec.JsonRead
+import LungSpec.WireReply
 /-! # The limits of a run, and where each comes from, as functions (glue F1a: `Lung.Limits`'s deciding code)
 
 `Lung.resolveLimits` read eight environment variables, chose where the context window comes from, and `discoverWindow` asked the provider for its model list, found the
@@ -20,6 +21,7 @@ What is **not** proved: that the handler reads the variables `vars` names and se
 fails is no window (the handler's `try`). `impl/Lung/LimitsCheck.lean` pins every function against the code `Limits.lean` held. -/
 namespace LungSpec.RunLimits
 open Lean LungSpec LungSpec.Records
+open VbmLlm.OpenAI (Usage)
 
 /-! ### The limits -/
 
@@ -48,6 +50,10 @@ structure Limits where
   ctxBudget   : Nat := Policy.ctxBudgetDefault
   /-- The bytes of head and tail one tool output may show before its whole is spilled out of line (`LUNG_EXCERPT_BYTES`); fixed, never derived from the window. -/
   excerptBudget : Nat := Policy.excerptBytesDefault
+  /-- What a cached prompt token costs, in per mille of an uncached one (`LUNG_COST_CACHED_PERMILLE`): the model's price, not a cap. -/
+  cachedPerMille : Nat := Policy.cachedPerMilleDefault
+  /-- What a completion token costs, in per mille of an uncached prompt token (`LUNG_COST_OUTPUT_PERMILLE`): the model's price, not a cap. -/
+  outputPerMille : Nat := Policy.outputPerMilleDefault
   deriving DecidableEq
 
 /-- The prompt limit the machine works under (the agent's `limit`): twice the working budget, the model's window only a ceiling over it (`Policy.ctxLimitOf`). Every threshold the machine derives
@@ -63,27 +69,48 @@ def Limits.excerptBytes (l : Limits) : Nat := Policy.excerptBytesOf l.excerptBud
 /-- Reserve kept for the final call. -/
 def Limits.reserve (l : Limits) : Nat := Policy.reserveOf l.budget
 
+/-- **What a call costs the run**: `Policy.weightedCost` under the run's weights, of the prompt and cached tokens the provider reported, its completion tokens or the ones its total leaves, else
+its bare total. `refold` supplies what a report left out (`Lung.Native.refold` reads a report the library models, `LungSpec.AnthropicReply` one that also carries cache writes and a fresh input). -/
+def limitsCost (l : Limits) (refold : Option Usage → Option Nat → Option Nat × Option Nat) : Option Usage → Nat :=
+  WireReply.cost refold l.cachedPerMille l.outputPerMille
+
+/-- **The cost of a call under the run's weights**: the report's own counts when it gives both, else the recovered pair, else the bare total. -/
+theorem limitsCost_split (l : Limits) (refold : Option Usage → Option Nat → Option Nat × Option Nat) (u : Usage) (p c : Nat)
+    (hp : u.promptTokens = some p) (hc : u.completionTokens = some c) :
+    limitsCost l refold (some u) = Policy.weightedCost l.cachedPerMille l.outputPerMille p (u.cachedTokens.getD 0) c :=
+  WireReply.cost_split refold l.cachedPerMille l.outputPerMille u p c hp hc
+
+/-- **A run that sets no weights charges what `weightedCost` charges**: the run's cost is the old function of the report's own prompt and completion counts. -/
+theorem limitsCost_default (refold : Option Usage → Option Nat → Option Nat × Option Nat) (u : Usage) (p c : Nat)
+    (hp : u.promptTokens = some p) (hc : u.completionTokens = some c) :
+    limitsCost {} refold (some u) = Policy.weightedCost Policy.cachedPerMilleDefault Policy.outputPerMilleDefault p (u.cachedTokens.getD 0) c := by
+  simp [limitsCost, WireReply.cost, hp, hc]
+
 /-- What the journal's header records of a run's limits. -/
 def Limits.fields (l : Limits) : List (String × Json) :=
   [("window", (l.window : Json)), ("window_from", Json.str l.windowFrom), ("budget", (l.budget : Json)), ("http_ms", (l.httpMs : Json)),
    ("py_ms", (l.pyMs : Json)), ("calls_per_hour", (l.callsPerHour : Json)), ("follow_cap", (l.followCap : Json)),
    ("ctx_budget", (l.ctxBudget : Json)), ("excerpt_bytes", (l.excerptBudget : Json)),
+   ("cost_cached_per_mille", (l.cachedPerMille : Json)), ("cost_output_per_mille", (l.outputPerMille : Json)),
    ("max_tokens", match l.maxTokens with | some n => (n : Json) | none => Json.null),
    ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null)]
 
 def Limits.keys : List String :=
-  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "ctx_budget", "excerpt_bytes", "max_tokens", "reasoning"]
+  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "ctx_budget", "excerpt_bytes", "cost_cached_per_mille", "cost_output_per_mille", "max_tokens", "reasoning"]
 
 def Limits.toJson (l : Limits) : Json := Json.mkObj l.fields
 
 /-- The limits a header records: the five numbers are required; the source reads as `journal` and the follow-up bound as 16 where an older header has none. An older header has no context budget or
-excerpt budget either: they read as the values that reproduce what that run did (half the window, so the limit is the window; the excerpt a quarter of the window, less the note's room). -/
+excerpt budget either: they read as the values that reproduce what that run did (half the window, so the limit is the window; the excerpt a quarter of the window, less the note's room). An older
+header has no cost weights either: they read as the defaults, the weights that run's `weightedCost` charged. -/
 def Limits.ofJson (j : Json) : Option Limits := do
   let n (k : String) : Option Nat := jreq j k
   let w ← n "window"
   pure { window := w, windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
          budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour", followCap := (n "follow_cap").getD 16,
          ctxBudget := (n "ctx_budget").getD (w / 2), excerptBudget := (n "excerpt_bytes").getD (Policy.bytesForTokens (w / 4) - Policy.noteBytes),
+         cachedPerMille := (n "cost_cached_per_mille").getD Policy.cachedPerMilleDefault,
+         outputPerMille := (n "cost_output_per_mille").getD Policy.outputPerMilleDefault,
          maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption) }
 
 theorem Limits.get {l : Limits} {k : String} {v : Json} (hm : (k, v) ∈ l.fields) : l.toJson.getObjVal? k = .ok v :=
@@ -100,6 +127,8 @@ theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
   have h6 : l.toJson.getObjVal? "follow_cap" = .ok (l.followCap : Json) := Limits.get (by simp [Limits.fields])
   have h8 : l.toJson.getObjVal? "ctx_budget" = .ok (l.ctxBudget : Json) := Limits.get (by simp [Limits.fields])
   have h9 : l.toJson.getObjVal? "excerpt_bytes" = .ok (l.excerptBudget : Json) := Limits.get (by simp [Limits.fields])
+  have h11 : l.toJson.getObjVal? "cost_cached_per_mille" = .ok (l.cachedPerMille : Json) := Limits.get (by simp [Limits.fields])
+  have h12 : l.toJson.getObjVal? "cost_output_per_mille" = .ok (l.outputPerMille : Json) := Limits.get (by simp [Limits.fields])
   have h7 : jreq l.toJson "max_tokens" = l.maxTokens := by
     cases hm : l.maxTokens with
     | none =>
@@ -116,7 +145,7 @@ theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
     | some s =>
       have : l.toJson.getObjVal? "reasoning" = .ok (Json.str s) := Limits.get (by simp [Limits.fields, hr])
       simp only [this]; rfl
-  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, jreq_of h8, jreq_of h9, h7, h10, h1]
+  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, jreq_of h8, jreq_of h9, jreq_of h11, jreq_of h12, h7, h10, h1]
   simp [Except.toOption, Json.getStr?, pure, Except.pure]
 
 /-! ### Where the window comes from -/
@@ -126,7 +155,8 @@ abbrev Env := List (String × Option String)
 
 /-- The variables `resolveLimits` reads, in the order it read them. -/
 def vars : List String :=
-  ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP", "LUNG_CTX_BUDGET", "LUNG_EXCERPT_BYTES", "LUNG_REASONING"]
+  ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP", "LUNG_CTX_BUDGET", "LUNG_EXCERPT_BYTES",
+   "LUNG_COST_CACHED_PERMILLE", "LUNG_COST_OUTPUT_PERMILLE", "LUNG_REASONING"]
 
 /-- A variable as a natural: unset, or not a decimal, is none. -/
 def Env.nat (e : Env) (k : String) : Option Nat := ((e.lookup k).bind id).bind String.toNat?
@@ -165,7 +195,8 @@ def fromEnv (e : Env) (provider : Option Nat) : Limits :=
     budget := (e.nat "LUNG_BUDGET").getD d.budget, httpMs := (e.nat "LUNG_TIMEOUT_MS").getD d.httpMs,
     pyMs := (e.nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (e.nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
     followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap,
-    ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf window)) }
+    ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf window)),
+    cachedPerMille := (e.nat "LUNG_COST_CACHED_PERMILLE").getD d.cachedPerMille, outputPerMille := (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD d.outputPerMille }
 
 /-- **No reasoning level is invented**: it is the environment's, or none (the model's own default stands). -/
 theorem fromEnv_reasoning (e : Env) (p : Option Nat) : (fromEnv e p).reasoning = e.str "LUNG_REASONING" := rfl
@@ -191,6 +222,11 @@ theorem fromEnv_window_fallback (e : Env) (h : windowEnv e = none) :
 /-- **No cap is invented below the model's window**: the working-context budget is the environment's, or the model's window itself; the excerpt size is the environment's or the default. -/
 theorem fromEnv_ctxBudget (e : Env) (p : Option Nat) : (fromEnv e p).ctxBudget = (e.nat "LUNG_CTX_BUDGET").getD (fromEnv e p).window ∧
     (fromEnv e p).excerptBudget = (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf (fromEnv e p).window)) := ⟨rfl, rfl⟩
+
+/-- **The cost weights are the run's settings**: the environment's per mille, or the default that reproduces the weights that were there. -/
+theorem fromEnv_costWeights (e : Env) (p : Option Nat) :
+    (fromEnv e p).cachedPerMille = (e.nat "LUNG_COST_CACHED_PERMILLE").getD Policy.cachedPerMilleDefault ∧
+    (fromEnv e p).outputPerMille = (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD Policy.outputPerMilleDefault := ⟨rfl, rfl⟩
 
 /-- With nothing set, the limits are the defaults, from the fallback. -/
 theorem fromEnv_nil : fromEnv [] none = { windowFrom := "fallback: the provider did not say" } := rfl   -- the structure default of the budget is the fallback window, 128000

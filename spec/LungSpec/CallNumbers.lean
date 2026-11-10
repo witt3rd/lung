@@ -22,7 +22,8 @@ All times are whole ms from the harness's monotonic clock; a `Call` carries no w
 `waitMs`, `calls`, and per-tool `wallMs` (`conc` where it knows). `units` is ours (the budget's weighing); `harnessMs` needs the harness's own clocks.
 
 What is proved: **the codec round trips** (`call_roundtrip`, `tools_roundtrip`, `rec_roundtrip`; through the text, given the toolchain's parse of what it wrote: `ofEntry_toEntry`); an unknown record kind
-is not a number (`ofEntry_other`); and **the numbers weigh to the units the machine charged** (`ofReply_weighs`: when the provider reported both counts, `units = weightedCost prompt cached completion`).
+is not a number (`ofEntry_other`); and **the numbers weigh to the units the machine charged** (`ofReply_weighs`: when the provider reported both counts,
+`units = weightedCost` of them under the run's weights).
 
 What is **not** proved: that the clocks are right (a boundary: the handler's monotonic reads), that the provider's counts are what it consumed, or that `Json.compress` and `Json.parse` are inverse (the toolchain). -/
 open Lean LungSpec.Records
@@ -213,20 +214,26 @@ theorem ofEntry_other (k j : String) (h1 : k ≠ usageKind) (h3 : k ≠ gateKind
 
 /-! ## A call from what the provider reported -/
 
-/-- The numbers of a call that got a reply: the counts the provider reported (an unreported one is 0, reasoning stays unreported), the units the machine charged. -/
-def Call.ofReply (u : Option VbmLlm.OpenAI.Usage) (modelMs harnessMs waitMs calls : Nat) (tools : Tools) (wall mono : Nat) (provider : Option String) : Call :=
+/-- The numbers of a call that got a reply: the counts the provider reported (an unreported one is 0, reasoning stays unreported), the units the machine charged under the run's weights
+(`RunLimits.limitsCost` of `units`). -/
+def Call.ofReply (units : Option VbmLlm.OpenAI.Usage → Nat) (u : Option VbmLlm.OpenAI.Usage) (modelMs harnessMs waitMs calls : Nat) (tools : Tools) (wall mono : Nat)
+    (provider : Option String) : Call :=
   ⟨true, (u.bind (·.promptTokens)).getD 0, (u.bind (·.cachedTokens)).getD 0, (u.bind (·.completionTokens)).getD 0, u.bind (·.reasoningTokens),
-   WireReply.cost u, modelMs, harnessMs, waitMs, calls, tools, wall, mono, provider⟩
+   units u, modelMs, harnessMs, waitMs, calls, tools, wall, mono, provider⟩
 
 /-- A call that failed: its time is real, it has no tokens. -/
 def Call.failed (modelMs harnessMs waitMs : Nat) (tools : Tools) (wall mono : Nat) (provider : Option String) : Call :=
   ⟨false, 0, 0, 0, none, 0, modelMs, harnessMs, waitMs, 0, tools, wall, mono, provider⟩
 
-/-- **The numbers weigh to the units charged**: when the provider reported the prompt and the completion, the call's units are the weighted cost of what the record shows. -/
-theorem ofReply_weighs (x : VbmLlm.OpenAI.Usage) (p c : Nat) (hp : x.promptTokens = some p) (hc : x.completionTokens = some c) (a b d e : Nat) (t : Tools) (wl mo : Nat) (pv : Option String) :
-    (Call.ofReply (some x) a b d e t wl mo pv).units = LungSpec.Policy.weightedCost (Call.ofReply (some x) a b d e t wl mo pv).prompt (Call.ofReply (some x) a b d e t wl mo pv).cached
-      (Call.ofReply (some x) a b d e t wl mo pv).completion := by
-  simp [Call.ofReply, WireReply.cost_split x p c hp hc, hp, hc]
+/-- The units of a record, weighed again from its three counts at `w` and `o` (the run's weights, `LungSpec.RunLimits.limitsCost`). -/
+def Call.ofWeights (w o : Nat) (c : Call) : Nat := LungSpec.Policy.weightedCost w o c.prompt c.cached c.completion
+
+/-- **The numbers weigh to the units charged**: when the provider reported the prompt and the completion, the call's units are that weight of what the record shows. -/
+theorem ofReply_weighs (w o : Nat) (x : VbmLlm.OpenAI.Usage) (p c : Nat) (hp : x.promptTokens = some p) (hc : x.completionTokens = some c)
+    (units : Option VbmLlm.OpenAI.Usage → Nat) (hu : units (some x) = LungSpec.Policy.weightedCost w o p (x.cachedTokens.getD 0) c)
+    (a b d e : Nat) (t : Tools) (wl mo : Nat) (pv : Option String) :
+    (Call.ofReply units (some x) a b d e t wl mo pv).units = LungSpec.Policy.weightedCost w o p (x.cachedTokens.getD 0) c := by
+  simp [Call.ofReply, hp, hc, hu]
 
 /-! ## What the handler is told to write: the clocks' arithmetic and the record, as functions -/
 
@@ -248,16 +255,36 @@ theorem harnessOf_first (tSend waitMs gateMs : Nat) (tools : Tools) : harnessOf 
 theorem harnessOf_le (lastEnd tSend waitMs gateMs : Nat) (tools : Tools) : harnessOf lastEnd tSend waitMs gateMs tools ≤ ms lastEnd tSend := by
   unfold harnessOf; split <;> omega
 
-/-- The record of a model call: `reply` is what the provider reported, the number of tool calls in it and the backend that served it (`none`: the call failed); the times are the readings of the monotonic clock
-in ns (request sent, response complete, the previous response), the wall clock in ms at the response, and what ran in between. The route of a failed call is the one the failure named, if any. -/
-def callRec (reply : Option (Option VbmLlm.OpenAI.Usage × Nat)) (route : Option String) (lastEnd tSend tEnd waitMs gateMs wall : Nat) (tools : Tools) : Rec :=
+/-- What a reply weighs for the record: the units `Call.ofReply` writes for it, whatever it reported — a report of no tokens weighs 0, and the charge (`acceptedWeight`) is the one unit a
+reply is charged at least (`Agent.charge`). -/
+def WeighReply (units : Option VbmLlm.OpenAI.Usage → Nat) : Option VbmLlm.OpenAI.Usage → Nat := fun u => (Call.ofReply units u 0 0 0 0 (.batch 0 []) 0 0 none).units
+
+/-- What a reply the machine took is charged, in cost units of the run's weights: what it weighs for the record (`WeighReply`) when it got a reply — its tool calls are not counted, and a
+report of no tokens is charged the one unit `Agent.charge` charges at least — else the same one unit, so a call that got no reply still costs something and the budget falls
+(`Agent.charge_spent_lt`). The per-call record (`callRec`) and the agent's charge (`finish`, `LungSpec.Reply`) take this one number: the reply has no cost of its own (`WireReply.Reply.cost`). -/
+def acceptedWeight (units : Option VbmLlm.OpenAI.Usage → Nat) (reply : Option (Option VbmLlm.OpenAI.Usage × Nat)) : Nat :=
+  match reply with
+  | none => 1
+  | some (u, _) => WeighReply units u
+
+theorem acceptedWeight_reply (units : Option VbmLlm.OpenAI.Usage → Nat) (u : Option VbmLlm.OpenAI.Usage) (n : Nat) :
+    acceptedWeight units (some (u, n)) = WeighReply units u := rfl
+
+/-- A call that got no reply is charged the one unit: its record carries no units, and a reply may never be free of charge. -/
+theorem acceptedWeight_none (units : Option VbmLlm.OpenAI.Usage → Nat) : acceptedWeight units none = 1 := rfl
+
+/-- The record of a model call: `reply` is what the provider reported, the number of tool calls in it and the backend that served it (`none`: the call failed), weighed by `units` (the run's
+`RunLimits.limitsCost`); the times are the readings of the monotonic clock in ns (request sent, response complete, the previous response), the wall clock in ms at the response, and what ran in
+between. The route of a failed call is the one the failure named, if any. -/
+def callRec (units : Option VbmLlm.OpenAI.Usage → Nat) (reply : Option (Option VbmLlm.OpenAI.Usage × Nat)) (route : Option String) (lastEnd tSend tEnd waitMs gateMs wall : Nat)
+    (tools : Tools) : Rec :=
   let h := harnessOf lastEnd tSend waitMs gateMs tools
   match reply with
   | none => .call (.failed (ms tSend tEnd) h waitMs tools wall (tEnd / 1000000) route)
-  | some (u, n) => .call (.ofReply u (ms tSend tEnd) h waitMs n tools wall (tEnd / 1000000) route)
+  | some (u, n) => .call (.ofReply units u (ms tSend tEnd) h waitMs n tools wall (tEnd / 1000000) route)
 
-theorem callRec_failed (route : Option String) (lastEnd tSend tEnd waitMs gateMs wall : Nat) (tools : Tools) :
-    callRec none route lastEnd tSend tEnd waitMs gateMs wall tools =
+theorem callRec_failed (units : Option VbmLlm.OpenAI.Usage → Nat) (route : Option String) (lastEnd tSend tEnd waitMs gateMs wall : Nat) (tools : Tools) :
+    callRec units none route lastEnd tSend tEnd waitMs gateMs wall tools =
       .call (.failed (ms tSend tEnd) (harnessOf lastEnd tSend waitMs gateMs tools) waitMs tools wall (tEnd / 1000000) route) := rfl
 
 /-- The record of a gate run. -/

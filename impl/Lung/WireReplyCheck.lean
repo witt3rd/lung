@@ -1,11 +1,14 @@
 import Lung.Native
+import LungSpec.CallNumbers
 /-! # The model's reply as the glue read it before the pinned library (`LungSpec.WireReply`, decision 0015, lane R3)
 
 `Lung.Native.normalize` folded a stream into a `Lean.Json`, `parseReply` read it, `servedModel` and `finishReason` and `Llm.parseCache` read the same value again. The reading is now the pinned
 library's (`VbmLlm.OpenAI.decode` and `foldEvents`) under the policy of `LungSpec.WireReply`. The theorems say what the policy does to a typed reply; they do not say the pair answers what the
 `Lean.Json` code answered. This suite writes that code out (`old*`: the oracle, verbatim, test code that `lung-agent` does not execute) and compares it with `Lung.Native.decodeReply` over streams and
 plain replies of every shape lung meets (text in pieces, calls in pieces and interleaved, empty and blank arguments, every finish reason, usage with and without a cache count, CRLF line ends,
-comments, the sentinel present or not) and over the library's refusals. The **deliberate differences** are listed apart, each with the answer it now gives: a stream with no sentinel and no finish
+comments, the sentinel present or not) and over the library's refusals. The reply carries no cost of its own (the weights are the run's, `Lung.Native.weigh`): the cost compared is the one the
+machine charges for the report (`newCost`: `CallNumbers.acceptedWeight`, the units of the call's own record), which at the defaults is the old arithmetic's (`Policy.weightedCost_default`) or
+the one unit a report of no tokens is charged, and is checked again at a run's own weights. The **deliberate differences** are listed apart, each with the answer it now gives: a stream with no sentinel and no finish
 reason is refused (it was taken), a data frame that is not JSON is refused (it was skipped), an `error` chunk is refused with its message (the old text was the missing `choices`), a call's name is
 the first fragment's (it was concatenated), a tool call without an id or a name is refused (it was dropped), the strict parser refuses what `Lean.Json` accepted. -/
 namespace Lung.WireReplyCheck
@@ -19,6 +22,9 @@ structure OldReply where
   calls   : Array Lung.Native.Call
   cost    : Nat
   json    : Json
+
+/-- What the old weights charge, written out as they stood: uncached prompt tokens 1, cached 1/10 rounded up, completion 4 (`Policy.weightedCost` at its defaults: `weightedCost_default`). -/
+def oldCost (prompt cached completion : Nat) : Nat := (prompt - min cached prompt) + (min cached prompt + 9) / 10 + 4 * completion
 
 /-- Read a parsed chat-completions reply that may carry tool calls. An answer with neither text nor calls is a failed call. -/
 def oldParseReply (j : Json) : Except String OldReply := do
@@ -41,7 +47,7 @@ def oldParseReply (j : Json) : Except String OldReply := do
   let cached := (u.bind fun u => (u.getObjVal? "prompt_tokens_details").toOption.bind fun d =>
     (d.getObjVal? "cached_tokens").toOption.bind fun t => t.getNat?.toOption).getD 0
   let cost := match nat "prompt_tokens", nat "completion_tokens" with
-    | some p, some c => LungSpec.Policy.weightedCost p cached c
+    | some p, some c => oldCost p cached c
     | _, _ => (nat "total_tokens").getD 0
   pure ⟨content, calls, cost, j⟩
 
@@ -108,6 +114,13 @@ def oldCache (j : Json) : Option (Nat × Nat) := do
   pure (pt, ct)
 
 
+/-- The cost a live run charges for a report: what the machine hands `finish` (`LungSpec.CallNumbers.acceptedWeight` of `Lung.Native.weigh`), which is the units of the call's own record
+(`acceptedWeight_reply`) — the report's own counts when it gives both, else the pair `refold` recovers from its total, else the bare total, and never less than one unit (the machine charges
+a reply at least one, as it always did: `Agent.charge`; the report's own total is not charged twice). -/
+def newCost (r : LungSpec.WireReply.Reply) : Nat :=
+  let units := Lung.Native.weigh {}
+  LungSpec.CallNumbers.acceptedWeight units (some (r.usage, r.calls.size))
+
 /-- What the old pipeline gave: the pieces `ModelCall` read. -/
 def oldRead (raw : String) : Except String (String × Array (String × String × String) × Nat × Option String × Option String × Option (Nat × Nat)) := do
   let j ← oldNormalize raw
@@ -116,7 +129,7 @@ def oldRead (raw : String) : Except String (String × Array (String × String ×
 
 def newRead (raw : String) : Except String (String × Array (String × String × String) × Nat × Option String × Option String × Option (Nat × Nat)) := do
   let r ← Lung.Native.decodeReply raw
-  pure (r.content, r.calls.map fun c => (c.id, c.name, c.args), r.cost, r.served, r.finish, r.cache)
+  pure (r.content, r.calls.map fun c => (c.id, c.name, c.args), newCost r, r.served, r.finish, r.cache)
 
 def show' (x : Except String (String × Array (String × String × String) × Nat × Option String × Option String × Option (Nat × Nat))) : String :=
   match x with
@@ -227,6 +240,23 @@ def selfTest : IO UInt32 := do
   let mut oks := 0
   let mut errs := 0
   let fail (what s : String) (o nw : String) : IO Unit := IO.eprintln s!"[wire reply check] FAILED: {what}: {(s.take 100).toString.quote}\n  old {o}\n  new {nw}"
+  -- the weights are the run's: at the defaults the spec charges what the old arithmetic charged (`Policy.weightedCost_default`) or, for a report of no tokens, the one unit the machine
+  -- charges at least (`Agent.charge`; the old arithmetic charged nothing and the agent was charged one anyway); and a report the provider named both counts in is weighed by the run's
+  -- weights, not by its total
+  let corpus : List String := (streams.map Prod.fst) ++ dressed ++ plain
+  let mut weighed := 0
+  let mut priced := 0
+  for s in corpus do
+    if let .ok r := Lung.Native.decodeReply s then
+      if let (some p, some c) := (r.usage.bind (·.promptTokens), r.usage.bind (·.completionTokens)) then
+        n := n + 1
+        weighed := weighed + 1
+        if Lung.Native.weigh {} r.usage != max 1 (oldCost p ((r.usage.bind (·.cachedTokens)).getD 0) c) then
+          fail "the defaults weigh what the old arithmetic charges" s "" ""; bad := bad + 1
+        if Lung.Native.weigh { cachedPerMille := 3, outputPerMille := 600 } r.usage !=
+            (p - min ((r.usage.bind (·.cachedTokens)).getD 0) p) + (min ((r.usage.bind (·.cachedTokens)).getD 0) p * 3 + 999) / 1000 + c * 600 / 1000 then
+          fail "a run's weights are the weights charged" s "" ""; bad := bad + 1
+        else priced := priced + 1
   for (s, _) in streams do
     n := n + 1
     let o := oldRead s; let nw := newRead s
@@ -239,6 +269,7 @@ def selfTest : IO UInt32 := do
     if nw.toOption.isSome then oks := oks + 1 else errs := errs + 1
   -- the corpus is not vacuous
   if oks < 100 || errs < 20 then IO.eprintln s!"[wire reply check] FAILED: the corpus is lopsided ({oks} replies, {errs} refusals)"; bad := bad + 1
+  if weighed < 20 || priced != weighed then IO.eprintln s!"[wire reply check] FAILED: the cost corpus is too thin ({weighed} weighed, {priced} priced)"; bad := bad + 1
   -- the differences
   n := n + 10
   let isOk (x : Except String _) := x.toOption.isSome

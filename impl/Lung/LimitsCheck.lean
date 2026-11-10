@@ -7,19 +7,23 @@ the spec's functions with it over the environments, headers and provider answers
 namespace Lung.LimitsCheck
 open Lean LungSpec.RunLimits
 
-/-- `Limits.ofJson` as it was (an older header names neither fixed budget: they read as the values that reproduce what that run did). -/
+/-- `Limits.ofJson` as it was, **plus the two cost weights this change added**: a header records them and an older one reads the defaults (`LungSpec.Policy.cachedPerMilleDefault`,
+`outputPerMilleDefault`), which is the one thing that differs from the code it replaced (an older header names neither fixed budget: they read as the values that reproduce what that run did). -/
 def oldOfJson (j : Json) : Option Limits := do
   let n (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
   let w ← n "window"
   pure { window := w, ctxBudget := (n "ctx_budget").getD (w / 2), excerptBudget := (n "excerpt_bytes").getD (3 * (w / 4) - 300), windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
          budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour", followCap := (n "follow_cap").getD 16,
+         cachedPerMille := (n "cost_cached_per_mille").getD LungSpec.Policy.cachedPerMilleDefault,
+         outputPerMille := (n "cost_output_per_mille").getD LungSpec.Policy.outputPerMilleDefault,
          maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption) }
 
-/-- `Limits.toJson` as it was. -/
+/-- `Limits.toJson` as it was, **plus the two cost weights this change added**: the header now says what a cached and an output token cost. -/
 def oldToJson (l : Limits) : Json :=
   Json.mkObj [("window", l.window), ("window_from", l.windowFrom), ("budget", l.budget), ("http_ms", l.httpMs),
     ("py_ms", l.pyMs), ("calls_per_hour", l.callsPerHour), ("follow_cap", l.followCap),
     ("ctx_budget", l.ctxBudget), ("excerpt_bytes", l.excerptBudget),
+    ("cost_cached_per_mille", l.cachedPerMille), ("cost_output_per_mille", l.outputPerMille),
     ("max_tokens", match l.maxTokens with | some n => Json.num n | none => Json.null),
     ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null)]
 
@@ -37,7 +41,10 @@ def oldResolve (env : String → Option String) (prov : Option Nat) : Limits :=
     budget := (nat "LUNG_BUDGET").getD d.budget, httpMs := (nat "LUNG_TIMEOUT_MS").getD d.httpMs,
     pyMs := (nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
     followCap := (nat "LUNG_FOLLOW_CAP").getD d.followCap,
-    ctxBudget := (nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (nat "LUNG_EXCERPT_BYTES").getD (3 * (window / 4)) }
+    ctxBudget := (nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (nat "LUNG_EXCERPT_BYTES").getD (3 * (window / 4)),
+    -- the two cost weights are this change's: the environment's per mille, or the default that reproduces the weights that were there
+    cachedPerMille := (nat "LUNG_COST_CACHED_PERMILLE").getD LungSpec.Policy.cachedPerMilleDefault,
+    outputPerMille := (nat "LUNG_COST_OUTPUT_PERMILLE").getD LungSpec.Policy.outputPerMilleDefault }
 
 /-- `discoverWindow` as it was, after the request: what a body says (the debug line is none for a plain provider and when no model matched). -/
 def oldDiscover (copilot : Bool) (model body : String) : Option Nat × Option String := Id.run do
@@ -85,7 +92,10 @@ def headers : List String :=
     "{}", "not json", "{\"window\":1,\"budget\":2,\"http_ms\":3,\"py_ms\":4,\"calls_per_hour\":5}",
     "{\"window\":1,\"window_from\":\"x\",\"budget\":2,\"http_ms\":3,\"py_ms\":4,\"calls_per_hour\":5,\"follow_cap\":6,\"max_tokens\":7}",
     "{\"window\":1,\"budget\":2,\"http_ms\":3,\"py_ms\":4}", "{\"window\":\"1\",\"budget\":2,\"http_ms\":3,\"py_ms\":4,\"calls_per_hour\":5}",
-    "{\"window\":1,\"budget\":2,\"http_ms\":3,\"py_ms\":4,\"calls_per_hour\":5,\"max_tokens\":null,\"follow_cap\":\"x\",\"window_from\":3}" ]
+    "{\"window\":1,\"budget\":2,\"http_ms\":3,\"py_ms\":4,\"calls_per_hour\":5,\"max_tokens\":null,\"follow_cap\":\"x\",\"window_from\":3}",
+    "{\"window\":1,\"budget\":2,\"http_ms\":3,\"py_ms\":4,\"calls_per_hour\":5,\"cost_cached_per_mille\":3,\"cost_output_per_mille\":600}",
+    "{\"window\":1,\"budget\":2,\"http_ms\":3,\"py_ms\":4,\"calls_per_hour\":5,\"cost_cached_per_mille\":\"x\",\"cost_output_per_mille\":null}",
+    "{\"window\":1,\"budget\":2,\"http_ms\":3,\"py_ms\":4,\"calls_per_hour\":5,\"cost_cached_per_mille\":0,\"cost_output_per_mille\":0}" ]
 
 def selfTest : IO UInt32 := do
   let mut bad := 0
@@ -128,6 +138,15 @@ def selfTest : IO UInt32 := do
     let e : Env := [("LUNG_WINDOW", w1), ("LUNG_LIMIT", w2), ("LUNG_BUDGET", some "5"), ("LUNG_FOLLOW_CAP", some "2")]
     if fromEnv e pv != oldResolve (fun q => (e.lookup q).bind id) pv then fail s!"windows {w1} {w2} provider {pv}: differs"; bad := bad + 1
   if (askProvider []).map (·.path) != some "/models" || (askProvider []).map (·.timeoutMs) != some 20000 then fail "the request changed"; bad := bad + 1
+  -- the cost weights are the run's (`fromEnv_costWeights`): the environment's per mille, or the default that reproduces the weights that were there, junk and unset alike
+  for kv in [[], [("LUNG_COST_CACHED_PERMILLE", some "3"), ("LUNG_COST_OUTPUT_PERMILLE", some "600")], [("LUNG_COST_CACHED_PERMILLE", some "abc")],
+             [("LUNG_COST_OUTPUT_PERMILLE", some "-1")], [("LUNG_COST_CACHED_PERMILLE", some ""), ("LUNG_COST_OUTPUT_PERMILLE", some "0")]] do
+    n := n + 1
+    let e : Env := kv
+    let d : Limits := {}
+    if (fromEnv e none).cachedPerMille != (Env.nat e "LUNG_COST_CACHED_PERMILLE").getD d.cachedPerMille ||
+        (fromEnv e none).outputPerMille != (Env.nat e "LUNG_COST_OUTPUT_PERMILLE").getD d.outputPerMille then
+      fail s!"cost weights {kv}: not the run's"; bad := bad + 1
   if bad == 0 then IO.println s!"limits: the environment's window, the provider's list and the header read the same as the code they replaced on {n} cases: ok"
   return if bad == 0 then 0 else 1
 

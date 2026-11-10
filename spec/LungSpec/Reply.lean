@@ -637,7 +637,9 @@ theorem cutNote_iff (cut : Bool) (n : Nat) : (cutNote cut n).isSome = cut := by
 
 theorem cutNote_text (n : Nat) : (cutNote true n).map (·.2) = some cutOffNote := rfl
 
-/-- The events of a reply: the reply with its calls, marked truncated when cut off, preceded by the steer that tells the agent (`replyEvents`). -/
+/-- The events of a reply: the reply with its calls, marked truncated when cut off, preceded by the steer that tells the agent (`replyEvents`). `cost` is what the agent is charged, in cost
+units, and the machine hands it the number the call's own record carries (`LungSpec.CallNumbers.acceptedWeight`; `CallNumbers.acceptedWeight_reply`: one number) — a reply has no cost of its
+own. What `cost` must be is the theorem `CallNumbers.acceptedWeight_reply` (the record's units); what a journal line from elsewhere may say is not checked here. -/
 def finish (payload : Payload) (cost : Nat) (calls : List ToolCall) (cut : Bool) (note : Option Payload) : List SEvent :=
   replyEvents (.llmReply payload cost calls cut) cut note
 

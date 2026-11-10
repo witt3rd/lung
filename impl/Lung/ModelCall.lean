@@ -59,7 +59,7 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
   let wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   e.stats.modify fun x => { x with lastEnd := tEnd, tools := .none, gateMs := 0 }
   let numbers (reply : Option (Option VbmLlm.OpenAI.Usage × Nat)) (route : Option String) : IO Unit :=
-    note e (LungSpec.CallNumbers.callRec reply route sx.lastEnd tSend tEnd waitMs sx.gateMs wall sx.tools)
+    note e (LungSpec.CallNumbers.callRec (Lung.Native.weigh e.lim) reply route sx.lastEnd tSend tEnd waitMs sx.gateMs wall sx.tools)
   match result with
   | .error err =>
     numbers none none
@@ -94,6 +94,8 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
       let note ← (cutNote cut r.calls.size).mapM fun (line, text) => do IO.eprintln line; put e text
       -- the model's reasoning, beside the chain and out of the context: a file by hash, then the record that names it (`LungSpec.ReasoningLog`); never a block, never read back
       if let (some rc, some j) := (e.reasoning, e.journal) then Lung.Reasoning.record rc j r.reasoning (r.usage.bind (·.reasoningTokens))
-      pure (finish payload r.cost cs cut note)
+      -- the units the agent is charged are the units this call's record carries (`LungSpec.CallNumbers.acceptedWeight_reply`): the reply has no cost of its own
+      -- (`LungSpec.WireReply.Reply.cost`), so `finish` takes the weighing the record took, never the reply's zero
+      pure (finish payload (LungSpec.CallNumbers.acceptedWeight (Lung.Native.weigh e.lim) (some (r.usage, r.calls.size))) cs cut note)
 
 end Lung.Interp

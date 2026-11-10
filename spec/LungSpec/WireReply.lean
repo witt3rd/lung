@@ -15,6 +15,8 @@ is here, as functions with theorems, so that the handler (`Lung.Native`, `Lung.M
   white space, is called with `{}`** (`args_empty`: a tool with no parameters is called with `""` by some providers); everything else the model wrote is kept as it wrote it.
 * **The route and the reasoning text** are the library's fields of the same reply (`provider`, `reasoning`; `read_route`, `read_reasoning`): the backend OpenRouter names, and the model's reasoning verbatim, an empty one being none. A call whose reply is refused (empty, unfinished) has no route.
 * **The cost** is `Policy.weightedCost` of the prompt, the cached and the completion tokens when the provider reports both, else its `total_tokens`, else 0 (`cost_none`, `cost_split`, `cost_total`).
+  A reply that sums its prompt and completion into a total has weighed nothing but their raw count, so a weight read off it would be the sum's:
+  `LungSpec.RunLimits.limitsCost` recovers prompt and completion from that total (the cache the provider did report, or none) and weighs them with the run's weights.
 * **A stream is a reply only when it ended as one** (`ofOutcome`): a complete stream, or one that ended without the sentinel after a finish reason (`ofOutcome_truncated_unfinished`: no finish reason
   means the connection broke mid-reply, and a reply that may be half of what the model said is never taken); an `error` chunk is the provider's refusal and what was received is dropped
   (`ofOutcome_error`: the library hands the partial reply over, discarding it is lung's call).
@@ -90,6 +92,7 @@ theorem joined_next (data v : String) : joined data true v = data ++ "\n" ++ v :
 structure Reply where
   content : String
   calls : Array Call
+  /-- the reply has no cost of its own: the weights are the run's, so the numbers of the call (`LungSpec.CallNumbers`, `LungSpec.RunLimits.limitsCost`) carry it, `Lung.Native.weigh` -/
   cost : Nat
   /-- the model the provider says served the call (drift) -/
   served : Option String
@@ -113,22 +116,40 @@ theorem args_ne (a : String) (h : a.trimAscii.isEmpty = false) : args a = a := b
 
 def callOf (c : ToolCall) : Call := ⟨c.id, c.name, args c.arguments⟩
 
-/-- The cost of a call: weighed prompt, cached and completion tokens when both counts are reported, else the provider's total, else 0. -/
-def cost : Option Usage → Nat
+/-- The cost of a call: the prompt and cached tokens the provider reported, the completion tokens it reported or the ones its total leaves,
+weighed with `w` and `o` (`LungSpec.RunLimits.limitsCost`), else its `total_tokens`, else 0. `refold` is that recovery of the two counts. -/
+def cost (refold : Option Usage → Option Nat → Option Nat × Option Nat) (w o : Nat) : Option Usage → Nat
   | none => 0
   | some u =>
     match u.promptTokens, u.completionTokens with
-    | some p, some c => LungSpec.Policy.weightedCost p (u.cachedTokens.getD 0) c
-    | _, _ => u.totalTokens.getD 0
+    | some p, some c => LungSpec.Policy.weightedCost w o p (u.cachedTokens.getD 0) c
+    | _, _ =>
+      match refold (some u) u.completionTokens with
+      | (some p, some c) => LungSpec.Policy.weightedCost w o p (u.cachedTokens.getD 0) c
+      | (_, _) => u.totalTokens.getD 0
 
-theorem cost_none : cost none = 0 := rfl
+theorem cost_none (refold : Option Usage → Option Nat → Option Nat × Option Nat) (w o : Nat) : cost refold w o none = 0 := rfl
 
-theorem cost_split (u : Usage) (p c : Nat) (hp : u.promptTokens = some p) (hc : u.completionTokens = some c) :
-    cost (some u) = LungSpec.Policy.weightedCost p (u.cachedTokens.getD 0) c := by
+theorem cost_split (refold : Option Usage → Option Nat → Option Nat × Option Nat) (w o : Nat) (u : Usage) (p c : Nat)
+    (hp : u.promptTokens = some p) (hc : u.completionTokens = some c) :
+    cost refold w o (some u) = LungSpec.Policy.weightedCost w o p (u.cachedTokens.getD 0) c := by
   simp [cost, hp, hc]
 
-theorem cost_total (u : Usage) (h : u.promptTokens = none ∨ u.completionTokens = none) : cost (some u) = u.totalTokens.getD 0 := by
-  rcases h with h | h <;> simp [cost, h]
+/-- **A report whose counts are missing, and which `refold` cannot complete, costs its bare total** (its total, else 0). -/
+theorem cost_total (refold : Option Usage → Option Nat → Option Nat × Option Nat) (w o : Nat) (u : Usage)
+    (h : u.promptTokens = none ∨ u.completionTokens = none) (hr : refold (some u) u.completionTokens = (u.promptTokens, u.completionTokens)) :
+    cost refold w o (some u) = u.totalTokens.getD 0 := by
+  cases hc : u.completionTokens with
+  | none =>
+    have hr' : refold (some u) none = (u.promptTokens, none) := by rw [← hc]; exact hr
+    rw [cost, hc, hr']
+    cases hp : u.promptTokens with
+    | none => rfl
+    | some p => rfl
+  | some c =>
+    have hr' : refold (some u) (some c) = (u.promptTokens, some c) := by rw [← hc]; exact hr
+    have hp : u.promptTokens = none := by rcases h with h | h <;> simp_all
+    simp only [cost, hp, hc, hr']
 
 /-- The prompt and cached tokens of a report that has a prompt count. -/
 def cache : Option Usage → Option (Nat × Nat)
@@ -152,7 +173,7 @@ def read (r : Response) : Except String Reply :=
     let content := c.message.content.getD ""
     let calls := (c.message.toolCalls.map callOf).toArray
     if calls.isEmpty && content.trimAscii.isEmpty then .error "empty reply"
-    else .ok ⟨content, calls, cost r.usage, r.model, c.finishReason, cache r.usage, r.usage, nonEmpty r.provider, nonEmpty c.message.reasoning⟩
+    else .ok ⟨content, calls, 0, r.model, c.finishReason, cache r.usage, r.usage, nonEmpty r.provider, nonEmpty c.message.reasoning⟩
 
 theorem read_empty (r : Response) (c : Choice) (cs : List Choice) (h : r.choices = c :: cs) (hc : (c.message.content.getD "").trimAscii.isEmpty = true)
     (ht : c.message.toolCalls = []) : read r = .error "empty reply" := by
