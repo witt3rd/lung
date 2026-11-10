@@ -59,7 +59,7 @@ There is no human reviewer: the gates are the reviewer, and `main` must be green
 - **Tier 1 (the one gate, before the push):** `lake build` (zero warnings), the forbidden-construct scan, `lung-check`, the depth guards, and the tests of the product binary (`scripts/test_*.sh`).
 
 ## What is protected
-- The lander's own files, the signing keys, and the development machinery: `scripts/`, `pool/`, `.github/`, the lakefile and the toolchain pins (`scripts/protected-paths.txt`). `scripts/land-direct` refuses a change to them (exit 12), the crew jail mounts them read-only, and the owner changes them by hand. Agents edit and land the product (`spec/`, `impl/`, `substrate/`) and the docs.
+- What decides whether a change may land: the lander's own files, the signing keys, and the gate and its runner (`scripts/tier1.sh`, `scripts/tier1-clean`), listed in `scripts/protected-paths.txt`. `scripts/land-direct` refuses a change to them (exit 12), the crew jail mounts them read-only, and the owner changes them by hand. **Nothing else is protected**: an agent changes the product, the goldens, the tests, the baselines, `pool/`, `.github/` and the rest of `scripts/` like any other change, and Tier 1 judges it. The principles below (no caps, nothing added without deleting something, proofs over tests) are what keeps it honest, not a wall.
 - Forbidden anywhere: `sorry`, `admit`, new `axiom`, `unsafe`, `[implemented_by]`/`[csimp]` without an equivalence proof.
 - A proof is hard? Decompose the task; never weaken the statement.
 

@@ -2,13 +2,14 @@
 # scripts/land-direct refuses (exit 12) a landing whose rebased diff touches any entry (scripts/protected-set.sh reads this list as of the base: the change cannot loosen the list it is judged by).
 # One entry per line. A trailing "/" is a directory; anything else is exactly one path or a shell glob. "#" starts a comment. This list is itself listed.
 scripts/land-direct
+scripts/land-revert
 scripts/protected-paths.txt
 scripts/protected-set.sh
 # signing keys (none are kept in this repository today: a key file added under these names is protected from the day it appears)
 ?*.signers
 ?scripts/*.signers
 ?*.pub
-# THE DEVELOPMENT MACHINERY (the captain, 2026-11-08): agents change the product (spec/, impl/, substrate/) and the docs; the owner changes the machinery by hand.
-scripts/
-pool/
-.github/
+# WHAT DECIDES WHETHER A CHANGE MAY LAND: the gate and its runner. An agent must not be able to switch off the check that judges it. Nothing else is protected: goldens,
+# tests, baselines, pool/, .github/ and the rest of scripts/ are the agents' to change (a wall there stopped a correct change that had to re-pin a golden, 2026-11-10).
+scripts/tier1.sh
+scripts/tier1-clean
