@@ -44,6 +44,7 @@ import LungSpec.Heartbeat
 import LungSpec.Host
 import LungSpec.HostDrive
 import LungSpec.InPlace
+import LungSpec.Inbox
 import LungSpec.InboxFiles
 import LungSpec.InboxIntake
 import LungSpec.Ingress
@@ -109,6 +110,7 @@ import LungSpec.RunEnd
 import LungSpec.RunLimits
 import LungSpec.Say
 import LungSpec.Schedule
+import LungSpec.Session
 import LungSpec.Settle
 import LungSpec.Speculation
 import LungSpec.Steward
