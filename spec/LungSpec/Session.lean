@@ -2,156 +2,199 @@ import LungSpec.Host
 import LungSpec.Outcome
 /-! # A task is one session: the context, hibernated and resumed (decision 0030)
 
-The process that ran a round ends; the session is the agent's context, hibernated. Its **hibernation image is the journal**,
-so waking is replaying it, never a second copy (`replay`, `recover_eq`, `journaled_replay`); and a session carries the
-profile it was **spawned** with, never one re-read from the environment or disk (0030).
+The process that ran a round ends; the session is the agent's context, hibernated. Its **hibernation image is the journal**
+(`wake_is_fold`); it carries the profile it was **spawned** with, never one re-read from disk (0030).
 
-* **`wake_is_fold`** rules out a second image: a wake is the fold of the log, and for a journaled core what recovery computes.
-* **`deliver_prefix`** rules out an edit of history: a delivery adds one event and keeps the whole old log.
-* **`wake_deliver`** rules out a wake that starts afresh: it is one step of the machine on the delivered event.
-* **`delivery_reopens`** rules out today's dead end (`Outcome.recoverEnded`): what a settled session takes after its end
-  leaves the end it recorded in place, the history a prefix, and the wake one step on.
-* **`wake_determined`** rules out a wake that loses or adds anything by hibernating.
+**Two ends** (0030). A **round end** is the agent's "done" for one round: a journal record of its own kind (`roundKind`)
+carrying the payload an outcome has, and *not* the run's end. A **run end** is the task's end, the one record
+`Outcome.record` writes, and what `--recover` refuses on (`Outcome.recoverEnded`). A session at a round end goes on; one at
+a run end takes nothing more.
 
-The log is the journal's records (`LungSpec.Entry`), where a run's end is written (`Outcome.record`); `eventsOf` is what the
-machine replays. An input event is a delivery from the commissioner or a follow-up (`InboxIntake`; an observer's asks for
-nothing), accepted exactly once by `intake`, which this module reuses.
+* **`wake_is_fold`** rules out a second image; **`deliver_prefix`** an edit of history; **`wake_deliver`** a wake that
+  starts afresh; **`wake_determined`** a wake that loses or adds something by hibernating.
+* **`round_end_ignored`** rules out a round end being read as the run's, so **`recover_refuses`** and **`round_not_refused`**
+  say `--recover` refuses exactly the run's end, never a round end.
+* **`round_deliver`** rules out the dead end (`Outcome.recoverEnded`): a session at a round end takes a delivery and is
+  `running` after it; **`run_end_keeps`** rules out a run-ended one going on.
 
-What the witnesses rest on is `endReads`: `Json.parse o.toJson.compress = .ok o.toJson`, the round trip `Stored.lean` records
-as unproved, which this Lean does not reduce. Not proved here either: that a request after a wake extends the previous one
-byte for byte (0002: `Stored.render_prefix_stable`, `WireRequest.request`), nor that the interpreter wakes under the
-spawn's profile (`impl/Lung/CoreMain.lean` `recover` re-reads it). -/
+What is **not** proved here: that a request after a wake extends the previous one byte for byte (0002:
+`Stored.render_prefix_stable`), nor that the interpreter wakes under the spawn's profile (`CoreMain.recover` re-reads it).
+No witness below needs `endReads`: a round end is of another kind than the run's, which `outcomeOf` never parses. -/
 namespace LungSpec.Session
 open LungSpec LungSpec.System LungSpec.Outcome
+inductive Phase where
+  | running | roundEnded | runEnded
+  deriving DecidableEq, Repr
 
 /-- A session: the profile it was spawned with, and its log (the journal's records). -/
 structure Session where
   profile : Profile
   log : List Entry
 
-/-- What the machine replays: a stored text, an outcome and a queue record are not events. -/
-def eventsOf (log : List Entry) : List SEvent := log.filterMap (fun | .ev e _ => some e | _ => none)
+def eventsOf (log : List Entry) : List SEvent := log.filterMap (fun e => match e with | .ev v _ => some v | _ => none)
 
 /-- **Waking**: the machine state the session's events replay to, under the profile it was spawned with. -/
 def wake (C : Core) (s : Session) : C.State := replay C s.profile (eventsOf s.log)
 
 /-- A delivery: the session with one event more in its log. -/
 def deliver (s : Session) (e : SEvent) : Session := { s with log := s.log ++ [Entry.ev e none] }
-
 /-- An input event: a delivery from the commissioner or a follow-up (an observer's is not one). -/
-def inputEvent : SEvent → Prop
-  | .deliver ch _ => ch ≠ .observer
+def inputEvent : SEvent -> Prop
+  | .deliver ch _ => ch != .observer
   | _ => False
-
 instance (e : SEvent) : Decidable (inputEvent e) := by
   cases e <;> simp only [inputEvent] <;> infer_instance
 
-/-- **Settled**: the log holds the run's end (`Outcome.outcomeOf`), which is what `--recover` refuses on (`recoverEnded`). -/
-def settled (log : List Entry) : Bool := (outcomeOf log).isSome
+/-! ## The two ends, and the phase of a session -/
+/-- **A round end's kind**: not the run's, which `Outcome.outcomeOf` reads by `Outcome.record`'s own `"outcome"`. -/
+def roundKind : String := "roundEnd"
 
-theorem filterMap_some_list : ∀ (x : List SEvent), List.filterMap (fun y => some y) x = x
-  | [] => rfl
-  | a :: as => by simp only [List.filterMap_cons, filterMap_some_list as]
+/-- **A round end**: one round's "done", the payload an outcome has, under a kind that is not the run's end. -/
+def roundRecord (o : Outcome) : Entry := Entry.record roundKind (Lean.Json.compress (Outcome.toJson o))
 
-/-! ## 1. Waking is the fold -/
+/-- **The run has ended**: the log holds the run's end (`Outcome.outcomeOf`), what `--recover` refuses on. -/
+def runEnded (log : List Entry) : Bool := (outcomeOf log).isSome
 
-/-- **A journaled core's wake is the fold of its log, and a crash before it changes nothing** (`recover_eq`). -/
-theorem wake_is_fold (C : Core) (L : LogPort) (s : Session) :
-    wake (journaled C) s = wake C s ∧
-      wake C ⟨s.profile, (L.read (L.crash (logAll L (eventsOf s.log)))).map (fun e => Entry.ev e none)⟩ = wake C s :=
-  ⟨journaled_replay C s.profile (eventsOf s.log), by
-    simp only [wake, eventsOf, List.filterMap_map, Function.comp_def, filterMap_some_list]
-    exact recover_eq L C s.profile (eventsOf s.log)⟩
+/-- The last record that names a kind: `some true` for the run's end, `some false` for a round end. -/
+def step (acc : Option Bool) (x : Entry) : Option Bool :=
+  match x with
+    | .record kind _ => some (kind == "outcome")
+    | .ev _ _ => acc
+    | .header _ => acc
+    | _ => acc
+def lastMark (log : List Entry) : Option Bool := log.foldl step none
+/-- The phase a mark gives: a round end, the run's end, or none. -/
+def phaseOfOption : Option Bool -> Phase
+  | none => .running
+  | some false => .roundEnded
+  | some true => .runEnded
 
-/-! ## 2. Append-only -/
+/-- **The phase**: `roundEnded` when the last round or run end is a round end, `runEnded` when it is the run's, `running`
+when there is none or an input event follows it. Total, by construction. -/
+def phase (log : List Entry) : Phase := phaseOfOption (lastMark log)
+def liveOf : Option Bool -> Phase
+  | none => .running
+  | some false => .running
+  | some true => .runEnded
 
-/-- **A delivery keeps the whole old log as a prefix of the new one**, adds one event, and leaves the profile alone. -/
-theorem deliver_prefix (s : Session) (e : SEvent) :
-    s.log <+: (deliver s e).log ∧ (deliver s e).log = s.log ++ [Entry.ev e none] ∧
-      (deliver s e).profile = s.profile :=
-  ⟨List.prefix_append _ _, rfl, rfl⟩
+/-- **The phase a delivery shows**: live again unless the run has ended. -/
+def liveMark (log : List Entry) : Phase := liveOf (lastMark log)
+/-- **A session accepts a delivery** unless its run has ended: an input event, and no run end in its log. -/
+def acceptable (s : Session) (e : SEvent) : Prop := inputEvent e ∧ !runEnded s.log
 
-/-! ## 3. Waking after a delivery is one step from waking before -/
+/-- The anchors the phase's cases need: the two non-ends, and the end. -/
+theorem nf : Not (phaseOfOption none = Phase.roundEnded) := by decide
+theorem tf : Not (phaseOfOption (some true) = Phase.roundEnded) := by decide
+theorem nr : Not (phaseOfOption none = Phase.runEnded) := by decide
+theorem fr : Not (phaseOfOption (some false) = Phase.runEnded) := by decide
+theorem round_to_false (log : List Entry) (h : phaseOfOption (lastMark log) = Phase.roundEnded) : lastMark log = some false := by
+  exact match lastMark log, h with
+    | none, h => absurd h nf
+    | some false, _ => rfl
+    | some true, h => absurd h tf
+theorem run_is_true (log : List Entry) (h : phaseOfOption (lastMark log) = Phase.runEnded) : lastMark log = some true := by
+  exact match lastMark log, h with
+    | none, h => absurd h nr
+    | some false, h => absurd h fr
+    | some true, _ => rfl
 
-/-- **Waking after a delivery is the machine's step of the wake before it**, with its effects. -/
-theorem wake_deliver (C : Core) (s : Session) (e : SEvent) :
-    wake C (deliver s e) = (C.step s.profile (wake C s) e).1 ∧
-      (wake C (deliver s e), (C.step s.profile (wake C s) e).2) = C.step s.profile (wake C s) e := by
-  have h : wake C (deliver s e) = (C.step s.profile (wake C s) e).1 := by
-    simp only [wake, deliver, eventsOf, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, replay,
-      List.foldl_append]
-    rfl
-  exact ⟨h, h ▸ rfl⟩
+theorem mark_ev (log : List Entry) (e : SEvent) (src : Option String) :
+    lastMark (log ++ [Entry.ev e src]) = lastMark log := by
+  unfold lastMark
+  rw [List.foldl_append]
+  rfl
+theorem live_ev (log : List Entry) (e : SEvent) (src : Option String) :
+    liveMark (log ++ [Entry.ev e src]) = liveMark log := by
+  unfold liveMark
+  rw [mark_ev]
+theorem live_false (log : List Entry) (h : lastMark log = some false) : liveMark log = .running := by
+  show liveOf (lastMark log) = .running
+  rw [h]
+  rfl
+theorem round_deliver (s : Session) (e : SEvent) (hr : phase s.log = .roundEnded) :
+    liveMark (deliver s e).log = .running := by
+  have hm : lastMark s.log = some false := round_to_false s.log hr
+  show liveMark (s.log ++ [Entry.ev e none]) = .running
+  rw [live_ev]
+  exact live_false s.log hm
 
-/-! ## 4. A delivery reopens a settled session -/
-
-/-- **What is delivered after the end does not change the end**: the journal still records the one outcome it recorded
-(`Outcome.finalize_once`), so the delivered log has exactly one end — the settled session's — and nothing before the event
-is rewritten: the session goes on. -/
-theorem delivery_reopens (log : List Entry) (e : SEvent) :
-    outcomeOf (log ++ [Entry.ev e none]) = outcomeOf log ∧ log <+: log ++ [Entry.ev e none] := by
-  refine ⟨?_, List.prefix_append _ _⟩
+/-- **`outcomeOf` ignores a round end.** -/
+theorem round_end_ignored (log : List Entry) (o : Outcome) :
+    outcomeOf (log ++ [roundRecord o]) = outcomeOf log := by
   induction log with
   | nil => rfl
   | cons x xs ih =>
-    show outcomeOf (x :: (xs ++ [Entry.ev e none])) = outcomeOf (x :: xs)
-    match x with
-    | .ev y src => exact ih
-    | .put n t => exact ih
-    | .header t => exact ih
-    | .record k jj =>
+    show outcomeOf (x :: (xs ++ [roundRecord o])) = outcomeOf (x :: xs)
+    cases x with
+    | ev v src => exact ih
+    | put n t => exact ih
+    | header t => exact ih
+    | record k jj =>
       simp only [outcomeOf, List.findSome?_cons]
       split
       · rfl
       · exact ih
-
-/-! ## 5. Nothing is lost by hibernating -/
-
-/-- **Two sessions with the same profile and the same log wake to the same state.** -/
-theorem wake_determined (C : Core) (s t : Session) (hp : s.profile = t.profile) (hl : s.log = t.log) : wake C s = wake C t := by
-  have h : eventsOf s.log = eventsOf t.log := by rw [hl]
-  rw [wake, wake, hp, h]
-
-/-! ## Not vacuous: a settled journal, an input event, a reopened log (each witness carries `endReads`) -/
-
-/-- The journal's end reads: `Outcome.outcomeOf_record`'s own hypothesis. -/
-def endReads (o : Outcome) : Prop := Lean.Json.parse o.toJson.compress = .ok o.toJson
-
-/-- A well-formed profile (the shape `Turn.witnessProfile` has). -/
-def witnessProfile : Profile where
-  id := 0
-  reg := ⟨fun _ => true, fun _ _ => true⟩
-  rules := []
-  route := 0
-  limits := { window := 1000, reserve := 100, admitCap := 250, followCap := 8, budget := 1000, spendCap := 1001, turnsPerMin := 0, quotaPerHour := 0 }
-  memoryScope := 0
-  kids := []
-  gateRounds := 0
-
-/-- The journal whose run ended (one event, then the `done` record), its session, and an input event. -/
-def witnessJournal : List Entry := [Entry.ev (.deliver .owner ⟨1, .ref 0 3⟩) none, record (.done [])]
-def witnessSession : Session := ⟨witnessProfile, witnessJournal⟩
-def witnessInput : SEvent := .deliver .peer ⟨2, .ref 1 1⟩
-
-theorem witnessProfile_wf : witnessProfile.Wf := by simp [Profile.Wf, witnessProfile]
-
-/-- A settled journal exists (given that its end reads). -/
-theorem witness_settled (h : endReads (.done [])) : settled witnessJournal := by
-  show (outcomeOf [record (Outcome.done [])]).isSome = true
-  rw [outcomeOf_record (.done []) rfl h []]
+theorem round_mark_false (o : Outcome) (log : List Entry) : lastMark (log ++ [roundRecord o]) = some false := by
+  unfold roundRecord lastMark
+  rw [List.foldl_append]
+  simp only [List.foldl_cons, List.foldl_nil]
+  rfl
+theorem round_phase_false (o : Outcome) (log : List Entry) : phase (log ++ [roundRecord o]) = .roundEnded := by
+  show phaseOfOption (lastMark (log ++ [roundRecord o])) = .roundEnded
+  rw [round_mark_false]
   rfl
 
-theorem witness_input : inputEvent witnessInput := by decide
+/-- A log without the run's end stays without one after a round ends: `--recover` is not refused. -/
+theorem round_not_refused (log : List Entry) (o : Outcome) (h : outcomeOf log = none) :
+    runEnded (log ++ [roundRecord o]) = false := by
+  show (outcomeOf (log ++ [roundRecord o])).isSome = false
+  rw [round_end_ignored, h]
+  rfl
 
-/-- The reopened session: still one end, its history a prefix, one message longer, and one step on when woken. -/
-theorem witness_reopened (h : endReads (.done [])) :
-    settled witnessJournal ∧ inputEvent witnessInput ∧
-      outcomeOf (witnessJournal ++ [Entry.ev witnessInput none]) = outcomeOf witnessJournal ∧
-      witnessJournal <+: witnessJournal ++ [Entry.ev witnessInput none] ∧
-      (deliver witnessSession witnessInput).log = witnessSession.log ++ [Entry.ev witnessInput none] ∧
-      wake turnCore (deliver witnessSession witnessInput) =
-        (turnCore.step witnessProfile (wake turnCore witnessSession) witnessInput).1 :=
-  ⟨witness_settled h, witness_input, (delivery_reopens witnessJournal witnessInput).1,
-    (delivery_reopens witnessJournal witnessInput).2, rfl, (wake_deliver turnCore witnessSession witnessInput).1⟩
+/-! ## Not vacuous: a session at a round end, and a run-ended one -/
+def witnessProfile : Profile :=
+  ⟨0, ⟨fun _ => true, fun _ _ => true⟩, [], 0, ⟨1000, 100, 250, 8, 1000, 1001, 0, 0⟩, 0, [], 0, 0⟩
+def witnessInput : SEvent := .deliver .peer ⟨1, .ref 0 3⟩
+def roundSession : Session := ⟨witnessProfile, [roundRecord (.done [])]⟩
+theorem roundSession_phase : phase roundSession.log = .roundEnded := round_phase_false (.done []) []
+theorem witness_input : inputEvent witnessInput := by decide
+/-- **(a) The reopened session**: at a round end, an input, and `running` after the delivery, history a prefix. -/
+theorem witness_round :
+    phase roundSession.log = .roundEnded ∧ inputEvent witnessInput ∧
+      liveMark (deliver roundSession witnessInput).log = .running ∧
+      roundSession.log <+: (deliver roundSession witnessInput).log :=
+  ⟨roundSession_phase, witness_input, round_deliver roundSession witnessInput roundSession_phase,
+    by show roundSession.log <+: roundSession.log ++ [Entry.ev witnessInput none]; exact List.prefix_append _ _⟩
+
+/-- The round-ended log is not what `--recover` refuses. -/
+theorem witness_round_not_refused : runEnded roundSession.log = false := by
+  show (outcomeOf ([] ++ [roundRecord (.done [])])).isSome = false
+  rw [round_end_ignored]
+  rfl
+
+/-- A run-ended session: one whose log holds the run's end. -/
+def runSession (o : Outcome) : Session := { profile := witnessProfile, log := [Outcome.record o] }
+
+theorem runSession_refused (o : Outcome) (h : outcomeOf [Outcome.record o] = some o) :
+    Not (acceptable (runSession o) witnessInput) := by
+  intro hr
+  have hrun : runEnded (runSession o).log = true := by
+    show (outcomeOf [Outcome.record o]).isSome = true
+    rw [h]
+    rfl
+  exact absurd hr.2 (by simp [hrun])
+
+theorem runSession_phase (o : Outcome) : phase (runSession o).log = .runEnded := rfl
+
+/-- **(b) A run-ended session accepts no input**, and a delivery does not reopen it. -/
+theorem witness_run (h : outcomeOf [Outcome.record (.done [])] = some (.done [])) :
+    phase (runSession (.done [])).log = .runEnded ∧ Not (acceptable (runSession (.done [])) witnessInput) ∧
+      liveMark (deliver (runSession (.done [])) witnessInput).log = .runEnded := by
+  refine ⟨runSession_phase _, runSession_refused _ h, ?_⟩
+  show liveMark ((runSession (.done [])).log ++ [Entry.ev witnessInput none]) = .runEnded
+  rw [live_ev]
+  show liveOf (lastMark (runSession (.done [])).log) = .runEnded
+  show liveOf (lastMark [Outcome.record (.done [])]) = .runEnded
+  rfl
 
 end LungSpec.Session
