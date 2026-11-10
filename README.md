@@ -10,7 +10,7 @@ autonomous agents under trunk-based development. See `docs/decisions/0001-direct
 Method notes: the architecture and its verification rules are
 `docs/decisions/0007-system-proof-architecture.md` (direction: `docs/decisions/0001-direction.md`), the landing and
 CI model `docs/decisions/0012-land-direct.md` with `docs/worker-brief.md`, and the running state of the work
-`docs/HANDOFF.md`.
+`docs/HANDOFF.md`. The agent model (every agent an ephemeral instance on any host; an identity is a name for a memory; durable means memory and record, never a process): `docs/decisions/0028-agent-identity-and-memory.md`.
 
 ## Layout
 - `spec/`  — Lean 4 specification: state spaces, invariants, theorems.
