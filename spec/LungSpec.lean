@@ -67,6 +67,7 @@ import LungSpec.Liveness
 import LungSpec.LogFile
 import LungSpec.Mailbox
 import LungSpec.Mandate
+import LungSpec.MemberPlan
 import LungSpec.Mesh
 import LungSpec.MeshConfig
 import LungSpec.MeshPlan
