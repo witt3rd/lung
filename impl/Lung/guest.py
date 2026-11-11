@@ -36,7 +36,7 @@ _spill_n = 0
 _told: set[str] = set()   # unpicklable names already reported (say it once, not every strike)
 _lock = threading.Lock()  # par() runs helpers in threads: the spill counter and the once-only AGENTS.md notice are the only shared state
 
-PAR_ALLOWED = ("read", "grep", "find", "ls", "sh")
+PAR_ALLOWED = ("read", "read_many", "grep", "find", "ls", "sh")
 
 
 def _spill(text: str) -> str:
@@ -113,48 +113,90 @@ def _nested_locked(path: str) -> str:
 
 # ---- helper library (names injected into the namespace; not persisted) --------------------------------------
 
-def read(path: str, offset: int = 1, limit: int = MAX_LINES) -> str:
-    """Read a text file: numbered lines from `offset` (1-indexed), at most `limit` lines and 50KB.
-    Says how to continue when it stops short."""
-    note = _nested(path)
+def _lines(path: str, offset: int = 1, limit: int | None = None) -> str:
+    """The numbered lines of one file, from `offset` (1-based) to its end, or for `limit` lines: the body of `read` and of one
+    `read_many` item. Nothing is cut but by the caller's own `limit`: no page cap, no byte cap, no continuation note."""
     p = Path(path).expanduser()
     if p.is_dir():
-        return note + f"{path} is a directory; use ls({path!r})"
+        return f"{path} is a directory; use ls({path!r})"
     data = p.read_bytes()
     if b"\0" in data[:8192]:
-        return note + f"{path} looks binary ({len(data)} bytes)"
+        return f"{path} looks binary ({len(data)} bytes)"
     lines = data.decode("utf-8", "replace").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     total = len(lines)
     start = max(1, int(offset))
     if start > max(total, 1):
-        return note + f"[offset {start} is past the end: {total} lines]"
-    out, size, n = [], 0, 0
-    for i in range(start - 1, total):
-        if n >= limit:
-            break
-        row = f"{i + 1:>6}\t{lines[i]}"
-        size += len(row.encode("utf-8", "replace")) + 1
-        if size > MAX_BYTES and n > 0:
-            break
-        out.append(row)
-        n += 1
-    end = start + n - 1
-    text = "\n".join(out)
-    if end < total:
-        text += f"\n[showing lines {start}-{end} of {total}; continue with read({path!r}, offset={end + 1})]"
-    return note + text
+        return f"[offset {start} is past the end: {total} lines]"
+    stop = total if limit is None else min(total, start - 1 + max(0, int(limit)))
+    return "\n".join(f"{i + 1:>6}\t{lines[i]}" for i in range(start - 1, stop))
 
 
-def recall(handle: int, offset: int = 1, limit: int = MAX_LINES) -> str:
-    """Read back a text that was moved out of the context (a handle named in an elision note): numbered lines like read()."""
+def read(path: str, offset: int = 1, limit: int | None = None) -> str:
+    """Read a text file WHOLE, as numbered lines from `offset` (1-based). There is no page limit: a long file comes back in full,
+    and the harness admits the result like any other (a long one is kept out of line as a pointer), so the reader never cuts it.
+    `offset` and an explicit `limit` are there for a caller that asks for a range."""
+    return _nested(path) + _lines(path, offset, limit)
+
+
+def recall(handle: int, offset: int = 1, limit: int | None = None) -> str:
+    """Read back a text that was moved out of the context (a handle named in an elision note): WHOLE, numbered lines like read()."""
     if STORE is None:
         return "[recall: there is no store in this guest]"
     p = STORE / "handles" / str(int(handle))
     if not p.is_file():
-        return f"[recall: no stored text under handle {handle}]"
+        return f"[recall: no stored text under handle {int(handle)}]"
     return read(str(p), offset, limit)
+
+
+def _read_item(item: Any) -> str:
+    """One `read_many` item: a path (the whole file) or a (path, start, end) range of 1-based lines, both ends included. Anything
+    else is an error line for THAT item. The only parsing is of the path and the line numbers the caller states."""
+    if not isinstance(item, (tuple, list)):
+        return _lines(os.fspath(item))
+    if len(item) not in (2, 3):
+        return f"[read_many: {item!r} is not (path, start, end)]"
+    path, start = item[0], item[1]
+    end = item[2] if len(item) == 3 else None
+    if not isinstance(path, (str, os.PathLike)):
+        return f"[read_many: {item!r} has no path]"
+    if not isinstance(start, int) or isinstance(start, bool) or (end is not None and (not isinstance(end, int) or isinstance(end, bool))):
+        return f"[read_many: {os.fspath(path)}: {start!r}..{end!r} is not a line range]"
+    if end is None:
+        return _lines(os.fspath(path), start)
+    if end < start:
+        return f"[read_many: {os.fspath(path)}: the range {start}..{end} ends before it starts]"
+    return _lines(os.fspath(path), start, end - start + 1)
+
+
+def _item_head(item: Any) -> str:
+    """The line that introduces one `read_many` item's text: its path (and, for a range, the lines asked for)."""
+    if isinstance(item, (str, os.PathLike)):
+        return f"== {os.fspath(item)}"
+    if isinstance(item, (tuple, list)) and len(item) in (2, 3) and isinstance(item[0], (str, os.PathLike)):
+        end = "" if len(item) == 2 else f"..{item[2]}"
+        return f"== {os.fspath(item[0])} lines {item[1]}{end}"
+    return f"== {item!r}"
+
+
+def read_many(items: Any) -> str:
+    """Read MANY files in ONE call: `items` is a list whose elements are a path (the whole file) or a (path, start, end) range of
+    1-based lines (both ends included). Returns ONE text: every file in the order given, each introduced by its path, with the
+    same numbered lines `read` returns. A path that cannot be read is one error line for THAT item and the rest still return.
+    No limit on the number of files or on their size (the harness admits the result like any other)."""
+    try:
+        given = list(items)
+    except TypeError:
+        return f"[read_many: {items!r} is not a list of paths or (path, start, end) ranges]"
+    out = []
+    for item in given:
+        try:
+            body = _read_item(item)
+        except (OSError, ValueError) as exc:
+            body = f"[read_many: cannot read it: {type(exc).__name__}: {exc}]"
+        out.append(_item_head(item) + "\n" + body)
+    return "\n\n".join(out) if out else "[read_many: no items]"
 
 
 def write(path: str, content: str) -> str:
@@ -304,7 +346,7 @@ def par(calls: Any) -> ParResults:
     return res
 
 
-HELPERS = {"read": read, "recall": recall, "write": write, "edit": edit, "grep": grep, "find": find, "ls": ls, "sh": sh, "par": par}
+HELPERS = {"read": read, "read_many": read_many, "recall": recall, "write": write, "edit": edit, "grep": grep, "find": find, "ls": ls, "sh": sh, "par": par}
 
 NS: dict[str, Any] = {"__name__": "__guest__"}
 
@@ -559,6 +601,28 @@ def _self_test() -> int:
         # nothing is cut but by the one bound every helper has: a long result is shown in part with a pointer to the file that holds the rest
         rs = par([("sh", "head -c 400000 /dev/zero | tr '\\0' y")] * 2)
         assert all("full text:" in x["out"] for x in rs), [len(x["out"]) for x in rs]
+        # read: the WHOLE file, whatever its length (no page limit, no continuation note); and many files in one call
+        long = Path(tmp) / "long.txt"
+        long.write_text("".join(f"L{n}\n" for n in range(1, 2501)))
+        whole = _strike(f"read({str(long)!r})")["value"]
+        assert whole.count("\n") == 2499 and "  2500\tL2500" in whole and "  1\tL1" in whole and "continue with" not in whole, whole[-200:]
+        assert _strike(f"read({str(long)!r}, 2500)")["value"].strip().endswith("2500\tL2500")
+        picks = _strike(f"read({str(long)!r}, 3, 2)")["value"].split("\n")
+        assert len(picks) == 2 and picks[0].endswith("\tL3") and picks[1].endswith("\tL4"), picks
+        a, b = Path(tmp) / "a.txt", Path(tmp) / "b.txt"
+        a.write_text("alpha\nsecond\nthird\n"); b.write_text("beta\n")
+        many = _strike(f"read_many([{str(a)!r}, {str(b)!r}])")["value"]
+        assert many.index("alpha") < many.index("  2\tsecond") < many.index("beta") and str(a) in many.split("beta")[0] and str(b) in many.split("alpha")[1], many
+        assert many.count("==") == 2, many
+        mixed = _strike(f"read_many([{str(a)!r}, '/nonexistent/nope.txt', ({str(b)!r}, 1, 1)])")["value"]
+        assert "alpha" in mixed and "cannot read it" in mixed and "FileNotFoundError" in mixed and "beta" in mixed, mixed
+        assert mixed.index("alpha") < mixed.index("cannot read it") < mixed.index("beta"), mixed
+        rng = _strike(f"read_many([({str(a)!r}, 2, 3)])")["value"]
+        assert "second" in rng and "third" in rng and "alpha" not in rng, rng
+        assert _strike("read_many([])")["value"] == "[read_many: no items]"
+        assert "is not a list" in _strike("read_many(7)")["value"]
+        rs = par([("read_many", [str(a), str(b)]), ("read", str(long))])
+        assert rs[0]["ok"] and rs[1]["ok"] and "alpha" in rs[0]["out"] and "  2500\tL2500" in rs[1]["out"], [x["ok"] for x in rs]
         # recall: a stored text read back by its handle (the host mirrors the texts into STORE/handles)
         (Path(tmp) / "handles").mkdir(exist_ok=True); (Path(tmp) / "handles" / "7").write_text("alpha\nbeta\n")
         _old_store = STORE; STORE = Path(tmp)

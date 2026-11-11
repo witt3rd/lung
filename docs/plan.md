@@ -360,7 +360,8 @@ has no router LLM or channels yet; both are configuration once they exist).
 ## Self-hosting: the toolset (from pi, codex, opencode, grok-build, and rung's Python executor)
 Chosen design: **one general tool, the Python executor** (rung's idea: the model writes Python, a jailed stock-CPython
 guest runs it, the namespace persists), carrying a small helper library whose names and caps come from pi's tools
-(`read` with offset/limit and a "continue with offset=N" note, `edit` as exact unique replacement as in pi/opencode,
+(`read` with an optional offset for a caller that asks for a range and no page limit: a long file comes back whole and the admission
+mechanism keeps it out of line as a pointer (decision 0034), `read_many` for many files in one call, `edit` as exact unique replacement as in pi/opencode,
 `grep`/`find`/`ls` over ripgrep honouring .gitignore, `sh` with tail-truncated output and the full text spilled to a file as
 in pi's bash). It needs no tool schema, so any model can use it, multi-line arguments are natural, and one block can do a
 whole read-edit-test step. Containment is the jail (see trust-boundary), not a permission prompt.

@@ -5,8 +5,9 @@ import LungSpec.PyStrike
 
 The model writes Python; a stock CPython *guest* runs it inside a bubblewrap jail and returns stdout, the last
 expression's value and any error. The namespace persists across strikes (pickled), so the agent can build up
-state. One helper library (`read`, `write`, `edit`, `grep`, `find`, `ls`, `sh`) covers files and commands with
-capped, tail-truncated output, so one strike cannot flood the context.
+state. One helper library (`read`, `read_many`, `recall`, `write`, `edit`, `grep`, `find`, `ls`, `sh`, `par`) covers files and
+commands: `read` returns a whole file and `read_many` many of them in one call (no page limit of ours), and a long result is
+bounded at admission like every other tool result, never cut by the helper.
 
 Containment (unverified; docs/trust-boundary.md): the host is read-only, `$HOME` is hidden (no ssh keys, no
 tokens, no lung/pi/rung credentials), the only writable trees are the workspace and the guest's state dir, the
