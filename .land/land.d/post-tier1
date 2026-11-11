@@ -7,7 +7,9 @@ set -uo pipefail
 base_ref=${LAND_BASE_REF:-origin/main}
 bin=${LUNG_BIN:-$HOME/.lung/pool/bin/lung-agent}
 launch=${LUNG_REVIEW_LAUNCH-doppler run -p fleet -c dev_work --}
-model=${LUNG_REVIEW_MODEL:-anthropic/claude-sonnet-5.5}
+# INTERIM (2026-11-11): the everyday model, not the frontier one. The frontier route (an Anthropic model) caches a prompt prefix only with explicit cache_control markers, which lung does not send yet, so an agent loop pays the full
+# price of its whole growing prompt on every call (measured: about 18 times too dear). Back to LUNG_REVIEW_MODEL=anthropic/claude-sonnet-5.5 once the request carries the markers (decision 0034 order, "cache breakpoints").
+model=${LUNG_REVIEW_MODEL:-deepseek/deepseek-v4.1-flash-1017}
 reasoning=${LUNG_REVIEW_REASONING:-high}
 work=$PWD
 say() { echo "review: $*" >&2; }
