@@ -462,7 +462,8 @@ theorem enabled_iff (var : Option String) (solo : Bool) : enabled var solo = tru
 def preambleNote : String :=
   "OUTCOME CONTRACT. You end the run by calling the `finish` tool with one outcome (done, done_with_assumptions, blocked or needs_clarification), never by answering in plain text: plain text does not end it. " ++
   "The edit is the work: make it early, check it, then finish. If the task cannot be done (a path you may not write, a missing input, a contradiction) say so with `finish(blocked)` at once; do not keep probing. " ++
-  "If the allowance runs out, your last call still has the python tool: make your best edit and finish.\n\n"
+  "If the allowance runs out, your last call still has the python tool: make your best edit and finish. " ++
+  "Evidence is optional: omit it unless a tool result proves a claim; if you cite one, `call` is the id of that tool call's result, never the tool's name, and an unknown id refuses the finish.\n\n"
 
 /-- The crew's system text under the switch: the contract's note when on, nothing when off (so the system text of a run with the contract off is byte for byte as before). -/
 def sysNote (on : Bool) : String := if on then preambleNote else ""
@@ -513,7 +514,7 @@ def schema : Json :=
   let strs (d : String) : Json := Json.mkObj [("type", "array"), ("description", d), ("items", Json.mkObj [("type", "string")])]
   Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", finishName),
     ("description", "End the run with your outcome. Call it once, last (it may follow your final edit in the same reply). done: the work is complete. done_with_assumptions: complete, and you list every assumption, including what you saw that is out of scope. " ++
-      "blocked: you cannot do it; give the kind and why. needs_clarification: the answer would change the work and no safe default exists; ask, and say what you would do if no one answers. Cited evidence is the id of a tool call of yours."),
+      "blocked: you cannot do it; give the kind and why. needs_clarification: the answer would change the work and no safe default exists; ask, and say what you would do if no one answers. Evidence is OPTIONAL: leave it out unless a tool result proves a claim."),
     ("parameters", Json.mkObj [("type", "object"),
       ("properties", Json.mkObj [
         ("outcome", Json.mkObj [("type", "string"), ("enum", Json.arr (Tag.all.map fun t => Json.str t.name).toArray)]),
@@ -522,8 +523,8 @@ def schema : Json :=
         ("reason", str "blocked: why, in plain words"),
         ("question", str "needs_clarification: the question"),
         ("default", str "needs_clarification: what you would do if no one answers"),
-        ("evidence", Json.mkObj [("type", "array"), ("description", "tool calls that show it"), ("items", Json.mkObj [("type", "object"),
-          ("properties", Json.mkObj [("call", str "the id of one of your tool calls"), ("span", str "a quote from its result (optional)")]), ("required", Json.arr #["call"])])])]),
+        ("evidence", Json.mkObj [("type", "array"), ("description", "OPTIONAL: omit it unless a tool result proves a claim. Each entry cites one of your tool calls by the ID of its result, an opaque string, never by the name of the tool (not \"python\"); an unknown id refuses the finish."), ("items", Json.mkObj [("type", "object"),
+          ("properties", Json.mkObj [("call", str "the id of the result of one of your tool calls, not the tool's name"), ("span", str "a quote from its result (optional)")]), ("required", Json.arr #["call"])])])]),
       ("required", Json.arr #["outcome"])])])]
 
 /-! ## `--recover` reads the outcome -/
