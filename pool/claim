@@ -302,6 +302,13 @@ if [ "$rte" = 1 ]; then
   # `rmodel` empty is exactly "the router did not answer"
   [ -n "$rmodel" ] || { rmodel=$(p '.model'); rreason=$(p '.agent_env.LUNG_REASONING // empty'); rclass=; rlevel=; rcsrc=default; rlsrc=default; }
   say "route $id: class ${rclass:--} ($rcsrc), level ${rlevel:--} ($rlsrc), model $rmodel${rreason:+, reasoning $rreason}"
+  # THE BUDGET FOLLOWS THE ROUTE (decision 0032, interim until the agent enforces dollars): the cap is a DOLLAR fuse, so a dearer class gets fewer units for the same
+  # dollars: units = usd_cap / max(price_in, price_out/4) with the ROUTED class's own prices (the registry's usd_per_mtok_in/out). An explicit `budget` (units) in the profile wins,
+  # and a class with no prices keeps the host's budget as it was: nothing changes for a profile that spells none.
+  if [ "$worker" = real ] && [ -n "$rclass" ] && [ -z "$(p '.budget // empty')" ]; then
+    rb=$(jq -r --arg c "$rclass" 'if (.usd_cap and .classes[$c].usd_per_mtok_in and .classes[$c].usd_per_mtok_out) then (.usd_cap * 1000000 / ([.classes[$c].usd_per_mtok_in, .classes[$c].usd_per_mtok_out / 4] | max) | floor) else empty end' "$PROF" 2>/dev/null)
+    [ -z "$rb" ] || [ "$rb" -le 0 ] 2>/dev/null || { aenv+=(LUNG_BUDGET="$rb"); say "route $id: budget $rb units for class $rclass (usd_cap over that class's prices)"; }
+  fi
   # the agent's two members, appended LAST so a later assignment wins for the agent process alone (the profile's own values, and a mock worker's
   # LUNG_MODEL=mock, stay in place for every reader before it). With the `route` key off this branch never runs, and the launch is today's byte for byte.
   # A MOCK worker keeps LUNG_MODEL=mock (the no-cost pilot's scripted route, which answers whatever the model is called): the decision recorded in the

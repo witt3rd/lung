@@ -70,10 +70,11 @@ run() {
   mkdir -p "$h/pool" "$h/repos"
   git clone -q --no-checkout "$T/origin.git" "$h/repos/other"
   printf '%s' "$line" > "$h/route.line"; [ "${4:-}" = refuse ] && : > "$h/route.refuse" || rm -f "$h/route.refuse"
-  jq -nc --arg l "$L" --arg b "$T/bin/lung-agent" --argjson k "$key" \
+  jq -nc --arg l "$L" --arg b "$T/bin/lung-agent" --argjson k "$key" --arg priced "${PRICED:-0}" \
     '{id:"h1", labels:["lean"], repos:{lung:$l}, landers:{other:"scripts/land-stub"}, repair_rounds:2, lung_bin:$b, model:"m-configured", budget:120, wall_s:120, agent_env:{LUNG_REASONING:"low"},
       pressureCeil:1000, memCeil:1000, memFloorGB:0, diskFloorGB:0}
-     + (if $k == null then {} else {route: $k} end)' > "$h/host.json"
+     + (if $k == null then {} else {route: $k} end)
+     | if $priced == "1" then del(.budget) + {usd_cap: 10, usd_per_mtok_in: 0.15, usd_per_mtok_out: 0.6, classes: {everyday: {model: "m-everyday", usd_per_mtok_in: 2, usd_per_mtok_out: 10}}} else . end' > "$h/host.json"
   printf '%s\n' '{"msg_id":1,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at":0,"vt_at":0,"db_now":0,"body":{"id":"r1","project":"other","priority":3,"intent":"delete the unused import from notes.txt WORK DISCIPLINE: read every file","route_class":"fast","route_reasoning":"high","done_when":"it is done"}}' > "$h/snap"
   : > "$h/outs"
   cat > "$h/pool/lung-q" <<Q
@@ -123,6 +124,13 @@ grep -q 'LUNG_REASONING=high' "$B/launch" && ran_case || fail "B: the launcher d
 [ "$(grep -o 'LUNG_REASONING=[^ ]*' "$B/launch" | tail -1)" = LUNG_REASONING=high ] && ran_case || fail "B: the route's level is not the last LUNG_REASONING of the launcher"
 [ "$(jq -r .route.routeClass "$B/finished.json")/$(jq -r .route.routeLevel "$B/finished.json")" = "everyday/high" ] && ran_case \
   || fail "B: the event does not record the class and the level, typed: $(jq -c . "$B/finished.json")"
+# B2: THE BUDGET FOLLOWS THE ROUTE: with a usd_cap and the routed class's own prices (in 2, out 10 per M tokens) the agent's units are cap / max(in, out/4) = 10e6 / 2.5, and they are the
+# LAST LUNG_BUDGET of the launcher; with an explicit `budget` in the profile (case B above) NOTHING is appended and the profile's units stand
+PRICED=1 run b2 1 "$LINE"
+[ "$(cat "$T/b2/rc")" = 0 ] && [ "$(grep -o 'LUNG_BUDGET=[^ ]*' "$T/b2/launch" | tail -1)" = LUNG_BUDGET=4000000 ] && ran_case \
+  || fail "B2: the routed class's own prices did not set the budget to 4000000 units: $(grep -o 'LUNG_BUDGET=[^ ]*' "$T/b2/launch" | tr '\n' ' ')"
+[ "$(grep -c 'LUNG_BUDGET=' "$B/launch")" = 1 ] && [ "$(grep -o 'LUNG_BUDGET=[^ ]*' "$B/launch")" = LUNG_BUDGET=120 ] && ran_case \
+  || fail "B2: an explicit profile budget was overridden by the route: $(grep -o 'LUNG_BUDGET=[^ ]*' "$B/launch" | tr '\n' ' ')"
 [ "$(jq -r .route.routeModel "$B/finished.json")/$(jq -r .route.routeReasoning "$B/finished.json")" = "m-everyday/high" ] && ran_case \
   || fail "B: the event does not record the model and the parameter, typed: $(jq -c . "$B/finished.json")"
 [ "$(jq -r .route.routeClassSource "$B/finished.json")/$(jq -r .route.routeLevelSource "$B/finished.json")" = "item/router" ] && ran_case \
