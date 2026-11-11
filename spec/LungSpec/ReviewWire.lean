@@ -16,10 +16,12 @@ object whose only key is `findings`, an array of objects with exactly the keys `
   `DecodeError` (`extra_key_rejected`, `severity_rejected`, `severity_rejected_in_finding`), and a finding
   written twice is read by the toolchain's object reader, which this contract neither re-implements nor second-guesses.
 
-What is **not** proved: that an object holding a key twice is rejected — the toolchain's reader decides that, not this
-module; that a host serves `decode` and `schema` at the process boundary; and that a model's structured output honours
-the schema it is sent (the provider's contract, `docs/trust-boundary.md`). Pure: no I/O, no heuristic, no number.
-Unwired: nothing in `impl/` imports this module yet. -/
+What is **not** proved: that an object holding a key twice is rejected, or that it holds two members at all — the
+toolchain's object type is a sorted map of private structure, and the sizes this module decides are the sizes of
+objects written by name; that a host serves `decode` and `schema` at the process boundary; and that a model's
+structured output honours the schema it is sent (the provider's contract, `docs/trust-boundary.md`). Pure: no I/O, no
+heuristic, no number. Unwired: nothing in `impl/` imports this module yet. -/
+
 namespace LungSpec.ReviewWire
 
 /-! ## The typed answer -/
@@ -123,7 +125,8 @@ def keys : DecodeError := ⟨"the reply's object must have exactly one key, find
 /-- A finding has an extra key, lacks one of the three, or is not an object. -/
 def shape : DecodeError := ⟨"a finding must have exactly the keys declaration, severity and why"⟩
 
-/-- `severity` is not a string, or not the string "fix" or "note". -/
+/-- `severity` is a string and neither "fix" nor "note". (A `severity` that is no string at all is `shape`: the field
+is not there to read.) -/
 def severity : DecodeError := ⟨"severity must be fix or note"⟩
 
 end DecodeError
@@ -133,8 +136,9 @@ end DecodeError
 def verdict (r : Review) : Verdict :=
   if hasFix r then .blocked else if r.isEmpty then .clean else .notes
 
-/-- **The two questions the table asks are both decidable, so every review is in one of its cases**: has it a `fix`
-(yes or no), and is it empty (yes or no). -/
+/-- **The two questions the table asks always have an answer**: a review either has a `fix` or has not, and is
+either empty or not — so `verdict`, which asks exactly those two, is defined on every review and falls in one of its
+branches. (The verdict itself is `blocked_iff`, `verdict_notes` and `verdict_nil`.) -/
 theorem verdict_cases (r : Review) :
     (hasFix r = true ∨ hasFix r = false) ∧ (r.isEmpty = true ∨ r.isEmpty = false) :=
   ⟨by cases hasFix r <;> simp, by cases r.isEmpty <;> simp⟩
@@ -146,7 +150,8 @@ theorem verdict_fix {r : Review} {f : Finding} (h : f ∈ r) (hs : f.severity = 
   rw [show hasFix r = true from hasFix_iff.mpr ⟨f, h, hs⟩]
   rfl
 
-/-- **`blocked` implies a `fix`**: no case of the table but the `fix` case gives `blocked`. -/
+/-- **`blocked` exactly when a `fix`**: the table gives `blocked` for a finding that is a `fix` and for nothing
+else, so no other case of the table is ever `blocked`. -/
 theorem blocked_iff {r : Review} : verdict r = .blocked ↔ ∃ f ∈ r, f.severity = .fix := by
   by_cases hx : hasFix r = true
   · have hv : verdict r = .blocked := by unfold verdict; rw [ite_eq_left hx]
@@ -204,6 +209,11 @@ theorem verdictOf_ok (r : Review) : verdictOf (Except.ok r : Except DecodeError 
 theorem unreviewed_not_clean (e : Except DecodeError Review) (h : verdictOf e = .unreviewed) :
     verdictOf e ≠ .clean := by
   rw [h]; decide
+
+/-- **A reply that could not be decoded is never `clean`**, without first knowing its verdict: whatever `DecodeError`
+it failed with, it is no approval. -/
+theorem error_not_clean (d : DecodeError) : verdictOf (.error d) ≠ .clean := by
+  rw [verdictOf_error]; decide
 
 /-- **No review has the verdict `unreviewed`**: the table's three answers are its only ones. -/
 theorem verdict_of_review_ne_unreviewed (r : Review) : verdict r ≠ .unreviewed := by
@@ -286,11 +296,11 @@ def asObject : Lean.Json → Option (List (String × Lean.Json))
   | .obj t => some t.toList
   | _ => none
 
-/-- **A value that is not an object has no members**: `asObject` is `none` on it, so `decodeFinding` answers
-`DecodeError.shape` for it and `decode` answers `DecodeError.notObject`. -/
+/-- **`null` has no members**: `asObject` is `none` on it. -/
 theorem asObject_null : asObject (Lean.Json.null : Lean.Json) = none := rfl
 
-/-- **The entries `asObject` reads off an object are the map's, in its order**. -/
+/-- **The entries `asObject` reads off an object are the map's, in its order** — so `asObject` names the members
+that `decodeFinding` checks for the three keys and `decode` counts. -/
 theorem asObject_obj (t : Std.TreeMap.Raw String Lean.Json compare) :
     asObject (Lean.Json.obj t) = some t.toList := rfl
 
@@ -307,8 +317,8 @@ def decodeSeverity (s : String) : Except DecodeError Severity :=
   | none => throw DecodeError.severity
 
 /-- **Decoding a finding**: an object with exactly the three keys (`findingKeys`), a `severity` exactly `fix` or
-`note`, and nothing else — an extra key, a missing one, a value that is no string or another severity is a
-`DecodeError`, never a repair. -/
+`note`, and nothing else — an extra key, a missing one or a value that is no string is `DecodeError.shape`; a
+`severity` that is a string and neither `fix` nor `note` is `DecodeError.severity`. Never a repair, never a default. -/
 def decodeFinding (j : Lean.Json) : Except DecodeError Finding :=
   match asObject j with
   | some kv =>
@@ -332,6 +342,17 @@ def decode : Lean.Json → Except DecodeError Review
     else throw DecodeError.keys
   | _ => throw DecodeError.notObject
 
+/-- **A value that is not an object has no members, so `decodeFinding` answers `DecodeError.shape` for it**:
+`asObject` is `none` on it and there is no finding to read. -/
+theorem decodeFinding_of_not_object {j : Lean.Json} (hj : asObject j = none) :
+    decodeFinding j = .error DecodeError.shape := by
+  unfold decodeFinding
+  rw [hj]
+  rfl
+
+/-- **`decode` answers `DecodeError.notObject` for a value that is not an object**, `null` named. -/
+theorem decode_null : decode (Lean.Json.null : Lean.Json) = .error DecodeError.notObject := rfl
+
 /-- One finding, hand built: the object `schema` names. -/
 def oneJson (decl sev why : String) : Lean.Json :=
   Lean.Json.mkObj [("declaration", .str decl), ("severity", .str sev), ("why", .str why)]
@@ -340,8 +361,8 @@ def oneJson (decl sev why : String) : Lean.Json :=
 def reviewJson (xs : List Lean.Json) : Lean.Json :=
   Lean.Json.obj (Std.TreeMap.Raw.ofList [(reviewKey, Lean.Json.arr xs.toArray)])
 
-/-- **A finding on the wire reads back as that finding**: the one finding `oneJson` writes decodes to its three
-fields. -/
+/-- **A finding on the wire reads back as that finding**: the one finding `oneJson` writes — the three keys of
+`findingKeys`, in that order — decodes to its three fields, whole. -/
 theorem decode_one (decl sev why : String) (s : Severity) (hs : sev = s.name) :
     decodeFinding (oneJson decl sev why) = .ok ⟨decl, s, why⟩ := by
   subst hs
@@ -404,13 +425,38 @@ theorem error_unreviewed (e : DecodeError) : verdictOf (.error e) = .unreviewed 
 theorem unreviewed_ne_clean (e : Except DecodeError Review) (h : verdictOf e = .unreviewed) :
     verdictOf e ≠ .clean := unreviewed_not_clean e h
 
-/-- (e) **A reply whose object holds a second key is rejected**: such an object has two members, `decode` reads a
-one-member object, and a finding's keys are not the reply's one (both objects are written by name, not parsed). -/
+/-- (d) **A decode error is `unreviewed` and never `clean`**, stated the way (d) means it: of the error itself, with
+no verdict assumed. -/
+theorem error_unreviewed_not_clean (d : DecodeError) :
+    verdictOf (.error d) = .unreviewed ∧ verdictOf (.error d) ≠ .clean :=
+  ⟨verdictOf_error d, error_not_clean d⟩
+
+/-- A reply whose object is written by name: an empty array under `findings` and one second key beside it, which
+`schema` refuses. -/
+def extraKeyJson (extra : String) : Lean.Json :=
+  Lean.Json.obj (Std.TreeMap.Raw.ofList [(reviewKey, Lean.Json.arr #[]), (extra, Lean.Json.str "d")])
+
+/-- **(e) A reply whose object holds a second key is rejected**: `decode` reads an object of exactly one member,
+`findings`, and this object — written by name, with the key `findings` and one second key beside it — has two, so the
+answer it gives is `DecodeError.keys`. -/
 theorem extra_key_rejected :
-    (Std.TreeMap.Raw.ofList [(reviewKey, Lean.Json.arr #[]), ("declaration", Lean.Json.str "d")] :
-      Std.TreeMap.Raw String Lean.Json compare).size = 2 := by
-  unfold reviewKey
-  decide
+    decode (extraKeyJson "declaration") = .error DecodeError.keys := by
+  unfold extraKeyJson decode
+  split
+  next t h =>
+    rw [ite_eq_right (by
+      have ht : t = (Std.TreeMap.Raw.ofList [(reviewKey, Lean.Json.arr #[]), ("declaration", Lean.Json.str "d")] :
+          Std.TreeMap.Raw String Lean.Json compare) := (Lean.Json.obj.injEq .. ▸ h).symm
+      subst ht
+      decide)]
+    rfl
+  next h => exact nomatch (h _ rfl)
+
+/-- The claim of (e) is not vacuous: the object it rejects is what `extraKeyJson` writes, with the key `findings`
+`schema` names (an empty array under it) and one second key beside it. -/
+theorem extra_key_rejected_witness : extraKeyJson "declaration" =
+    Lean.Json.obj (Std.TreeMap.Raw.ofList [(reviewKey, Lean.Json.arr #[]), ("declaration", Lean.Json.str "d")]) :=
+  rfl
 
 /-- (f) **A review of two findings reads back as those two findings, in the order they were written**. -/
 theorem decode_example :
@@ -428,14 +474,43 @@ theorem severity_rejected (t : String) (h : t ≠ "fix") (h' : t ≠ "note") :
   rw [Severity.ofName?_eq_none h h']
   rfl
 
-/-- (g) **A finding whose severity is not one of the two names is rejected**: its `severity` field is read as a
-`Severity` by `decodeSeverity` and by nothing else. -/
-theorem severity_rejected_in_finding (t : String) (h : t ≠ "fix") (h' : t ≠ "note") :
-    (match field? (oneJson "d" t "w") "severity" with
-      | some sev => decodeSeverity sev
-      | none => (.ok Severity.fix : Except DecodeError Severity)) = .error DecodeError.severity := by
-  rw [show field? (oneJson "d" t "w") "severity" = some t from rfl]
-  exact severity_rejected t h h'
+/-- A finding written by name, key for key as `oneJson` writes one: `declaration`, `severity`, `why`. -/
+def findingOf (decl sev why : String) : Std.TreeMap.Raw String Lean.Json compare :=
+  Std.TreeMap.Raw.ofList [("declaration", Lean.Json.str decl), ("severity", Lean.Json.str sev), ("why", Lean.Json.str why)]
+
+/-- **`decodeFinding` on a finding written by name keeps its `severity` for `decodeSeverity`**: the three keys are
+there in order and the three fields are the ones written, so the severity's own decoding is the only thing left. -/
+theorem decodeFinding_findingOf (decl sev why : String) :
+    decodeFinding (Lean.Json.obj (findingOf decl sev why)) =
+      (do let s ← decodeSeverity sev; pure (⟨decl, s, why⟩ : Finding)) := by
+  unfold decodeFinding
+  rw [show asObject (Lean.Json.obj (findingOf decl sev why)) =
+      some [("declaration", Lean.Json.str decl), ("severity", Lean.Json.str sev), ("why", Lean.Json.str why)] from by
+    unfold asObject; rfl]
+  simp only
+  rw [show List.map Prod.fst [("declaration", Lean.Json.str decl), ("severity", Lean.Json.str sev), ("why", Lean.Json.str why)] =
+      ["declaration", "severity", "why"] from rfl]
+  rw [show (["declaration", "severity", "why"] : List String) = findingKeys from rfl]
+  simp only [ite_true]
+  rw [show field? (Lean.Json.obj (findingOf decl sev why)) "declaration" = some decl from by
+    unfold field? Lean.Json.getObjVal?; rfl]
+  rw [show field? (Lean.Json.obj (findingOf decl sev why)) "severity" = some sev from by
+    unfold field? Lean.Json.getObjVal?; rfl]
+  rw [show field? (Lean.Json.obj (findingOf decl sev why)) "why" = some why from by
+    unfold field? Lean.Json.getObjVal?; rfl]
+
+/-- **(g) `decodeFinding` rejects a finding whose severity is not one of the two names**, with
+`DecodeError.severity`: never a repair, never another severity. -/
+theorem severity_rejected_in_finding (t : String) (h : t ≠ "fix") (h' : t ≠ "note") (decl why : String) :
+    decodeFinding (Lean.Json.obj (findingOf decl t why)) = .error DecodeError.severity := by
+  rw [decodeFinding_findingOf decl t why, severity_rejected t h h']
+  rfl
+
+/-- The claim of (g) is not vacuous: `high` is neither name, and the finding carrying it is written by name with the
+three keys, a `d` and a `w` around it. -/
+theorem severity_rejected_in_finding_witness :
+    decodeFinding (Lean.Json.obj (findingOf "d" "high" "w")) = .error DecodeError.severity :=
+  severity_rejected_in_finding "high" (by decide) (by decide) "d" "w"
 
 /-- (h) **Adding a finding never improves the verdict**: `clean ≤ notes ≤ blocked`. -/
 theorem add_never_improves (f : Finding) (r : Review) : verdict r ≤ verdict (f :: r) :=
