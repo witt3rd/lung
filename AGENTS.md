@@ -18,7 +18,6 @@ Integration: `~/donald-azkg/trunk-based-dev.md`. This file is the operative summ
 Greenfield. Toolchain: Lean 4.35.0 pinned in `mise.toml` (release tarball via mise; no elan) and `lean-toolchain`. Run gates with `mise exec -- scripts/tier1.sh`. Build is `lakefile.lean` (C23 substrate in `substrate/http.c`: HTTP/1.1 over TLS via the toolchain's static OpenSSL; see `docs/trust-boundary.md`).
 Where the unverified mass is (handler and UNVERIFIED nodes by component, the carve-outs with their trust-ledger keys, and the plan-first rule for new behaviour): `docs/verified-map.md`.
 First call: `doppler run -p fleet -c dev_work -- mise exec -- lake build lung-agent && LUNG_MODEL='~deepseek/deepseek-v4-flash-latest' doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "prompt"`.
-Done: toolchain, `lakefile.toml`, Tier 1 gate (`scripts/tier1.sh`). Next (0001 staging): walking-skeleton stub agent with bytes/agent measurement, then the loop spec.
 
 ## Topology
 **Topology B, decided** (`docs/decisions/0012-land-direct.md`): lung has NO pull requests; commits land direct to main through `scripts/land-direct`, which takes no lock (`docs/decisions/0020-lander-without-lock.md`). Topology A (ephemeral branch + one serial PR lander, and the landing Action) is retired and deleted.
@@ -53,6 +52,8 @@ There is no human reviewer: the gates are the reviewer, and `main` must be green
 2. **One agent core.** There are no distinct kinds of agent: every agent has the full capability set (context management, parallel tool calling, long-term memory, inbox and queues, journals, recovery, quotas and limits). A role is a **profile** (data), never a code path. **No new role-specific code in the driver.** **Identity is not a kind** (`docs/decisions/0028-agent-identity-and-memory.md`): every agent is an ephemeral instance that can run on any host; an identity (Cookie, a steward, a chief) is a name for a memory, many instances of one identity may run at once, and orientation is disposition in the `AGENTS.md`, not structure.
 
 3. **Everything outside the core is a port** (docs/decisions/0007-system-proof-architecture.md §11): a contract in the spec, at least one implementation, a conformance suite; theorems are generic over every compliant implementation; the core names no concrete backend (journal, model provider, tool executor, memory, transport, signer, credentials, ...).
+
+4. **Logic lives in the specification** (docs/decisions/0035, vbm guideline `logic-lives-in-the-spec`): scripts and glue only bind ports and decide nothing; a new file in `scripts/` requires deleting one; behaviour lands its spec first; a temporary patch is only for money or damage happening now, labelled `TEMPORARY(until: what replaces it)` and listed in `docs/temporary.md`. Lung is an assembly of the vbm family (the dispatcher and the orchestrator are their own packages).
 
 ## Defensive coding
 - Every commit builds with zero warnings and passes Tier 1. New behaviour behind a feature flag defaulting off (see Landing).
