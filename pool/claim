@@ -13,7 +13,17 @@
 # Landing: a verified item lands THROUGH ITS PROJECT'S OWN lander (.land/land-direct, or scripts/land-direct of an older layout, or the host profile's landers.<project>, e.g. spire-venue's scripts/land-spire/land), run in the item's worktree (a project without an executable one: blocked(noLander), never pushed by another route); lung's own run is unchanged.
 # Mesh: a claimed item is a commission to the mesh pool `pool` (this queue): the agent boots as a fresh ephemeral instance named by the item's task id, of the
 #   pool's profile, from the host's mesh (LUNG_MESH, default ~/.lung/mesh.json); its state lives in the run's home (the scratch) and goes with it.
-# Host profile: $LUNG_HOST_PROFILE or $LUNG_HOME/host.json (repos.lung: the lung clone, where scripts/task lives; repos.<name>, optional: an existing clone to use for that project instead of the cache; per project, optional: repo_urls, landers, prep, tools, ro: docs/spire-repair.md), plus: model, budget | usd_cap+usd_per_mtok_in+usd_per_mtok_out, calls_per_hour, verify_rounds, wall_s, lung_bin.
+# Host profile: $LUNG_HOST_PROFILE or $LUNG_HOME/host.json (repos.lung: the lung clone, where scripts/task lives; repos.<name>, optional: an existing clone to use for that project instead of the cache; per project, optional: repo_urls, landers, prep, tools, ro: docs/spire-repair.md), plus: model, budget | usd_cap+usd_per_mtok_in+usd_per_mtok_out, calls_per_hour, verify_rounds, wall_s, lung_bin, review_enforce.
+# Review (decision 0031): the lander ALWAYS runs with LUNG_REVIEW_OUT naming a file in this run's scratch directory (outside the worktree), the file in which the project's post-tier1
+# hook writes its typed verdict {"verdict":"clean|notes|blocked|unreviewed","findings":[{"declaration","severity","why"}...]} (a project without that hook writes nothing there).
+# review_enforce (host profile, 0 unless it says 1) is the only switch:
+# with 1 the lander also gets LUNG_REVIEW_ENFORCE=1, so the hook may refuse a landing (its exit 1 is the lander's exit 12), and after THAT exit this script reads the file as TYPED data
+# (jq on that JSON; nothing is decoded from the run's words; any other exit - 13 Tier 1, 11 our conflict markers - is repaired on its code as before): blocked -> blocked(reviewFindings), repaired like any other failure (up to `repair_rounds`), the feedback the verdict JSON
+# WHOLE and the lander's output whole; unreviewed -> blocked(unableToReview), NEVER repaired (nothing in the worker's work is wrong) and never landed, the work kept as change.patch;
+# clean, notes, or no verdict in the file -> the refusal keeps the meaning it has today. With the key 1 the verdict is also recorded TYPED in the item's outcome event (`review`,
+# `reviewVerdict`); the file itself is kept with the run's evidence whenever the lander wrote one. With the key 0, LUNG_REVIEW_ENFORCE is REMOVED from the lander's environment (an
+# ambient one cannot enforce behind the host's back), the hook stays advisory, and an exit 12 is the non-repairable landRefused it has always been: the pool's outcomes and repairs
+# are exactly what they are today.
 # Worker: LUNG_WORKER=real (default) or mock (a scripted server, no cost). LUNG_LAND=mock finishes a done item as `landed` (simulated) so dependencies unlock. LUNG_KEEP_RUN: the run's evidence is kept by default ($LUNG_HOME/kept/<id>/, newest 60 runs), =off disables it, =DIR picks another dir.
 # Env: LUNG_HOME (~/.lung) LUNG_Q (the port implementation) LUNG_PATIENCE (120 s) LUNG_QUANTUM (600 s) LUNG_POOL_LEASE (120) LUNG_POOL_BEAT (30)
 #      LUNG_PILOT_BARRIER (epoch ms: wait until then between choosing and claiming, to force a race), plus lung-q's connection variables.
@@ -115,6 +125,8 @@ say "claimed $id (message $msg, delivery $gen, lease ${LEASE}s)"; echo "{\"claim
 # LUNG_WORKER=real (default): lung's own task entry (scripts/task of the worktree: jail, finish check, harness commit) with the live model and the item's caps.
 # LUNG_WORKER=mock (pilot, conformance, no cost): the same entry against the scripted mock server (the item's `mock` field picks the script).
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/lung-run.XXXXXX"); echo "$scratch" > "$r/scratch"   # everything the run creates lives here or in the worktree
+rvout=$scratch/review.json   # the reviewer's typed verdict, written by the lander's post-tier1 hook (LUNG_REVIEW_OUT): scratch, never the worktree, so it is not part of the change
+enf=$(p '.review_enforce // 0')   # the host profile's switch, default 0: the hook is advisory and an exit 12 stays the non-repairable landRefused it has always been
 mock=$(jq -r '.mock // "ok"' <<<"$item"); br=agent/$id; reported=; msrv=; apid=; t0=$(date +%s); ld0=$(awk '{print $1}' /proc/loadavg 2>/dev/null)   # t0 and ld0: claim time and the load then, for telemetry
 cleanup() {
   trap - EXIT TERM INT HUP; [ -z "${bpid:-}" ] || kill "$bpid" 2>/dev/null; [ -z "$apid" ] || kill -TERM -- "-$apid" 2>/dev/null; [ -z "$msrv" ] || kill "$msrv" 2>/dev/null; wait 2>/dev/null
@@ -142,6 +154,7 @@ cleanup() {
     [ ! -f "$scratch/agent.out" ] || cp -a "$scratch/agent.out" "$keep/$id/" 2>/dev/null || true
     [ ! -f "$scratch/summary.json" ] || cp -a "$scratch/summary.json" "$keep/$id/" 2>/dev/null || true
     [ ! -f "$scratch/land.log" ] || cp -a "$scratch/land.log" "$keep/$id/" 2>/dev/null || true   # the landing's own log: 4-24 minutes we cannot otherwise account for
+    [ ! -f "$scratch/review.json" ] || cp -a "$scratch/review.json" "$keep/$id/" 2>/dev/null || true   # the reviewer's typed verdict the lander wrote (any verdict): what a repair round was given, whole
     # bounded: only the default kept dir is pruned, and only inside it: the newest 60 run dirs stay, the older ones (never this run's) go
     if [ "$keep" = "$HOME_/kept" ] && [ -d "$keep" ]; then
       while IFS= read -r d; do [ -z "$d" ] || [ "$d" = "$keep/$id" ] || rm -rf -- "$d" 2>/dev/null
@@ -308,28 +321,55 @@ if [ "$o" = done ] && [ "$k" = verified ]; then
          o=blocked; k=landRefused; lrc=11; printf 'FAIL: git conflict markers are still in:%s\n' "$left" > "$scratch/land.log"; say "LAND $id: conflict markers left in:$left"
        elif lcmd=$(p ".landers[\"$project\"] // empty"); [ -n "$lcmd" ] || { [ -x "$wtp/.land/land-direct" ] && lcmd=.land/land-direct || lcmd=scripts/land-direct; }; [ ! -x "$wtp/${lcmd%% *}" ]; then o=blocked; k=noLander; say "NOLANDER $id: $project has no executable ${lcmd%% *}: nothing is pushed by any other route; branch $br keeps the commit"
        else
-         # the project's OWN lander, in the item's worktree (a repository we own lands direct); mise may meet an untrusted checkout of another repository: trust the clone cache's paths for this process only
-         for la in 1 2 3; do ( cd "$wtp" && { [ -z "$foreign" ] || export MISE_TRUSTED_CONFIG_PATHS="$HOME_/repos"; } && LAND_DEADLINE=3600 LAND_ATTEMPTS=30 timeout --kill-after=30 5400 mise exec -- $lcmd ) >> "$scratch/land.log" 2>&1; lrc=$?; [ "$lrc" = 17 ] || break; done   # 17: main moved faster than the lander: land again, no agent needed
+         # the project's OWN lander, in the item's worktree (a repository we own lands direct); mise may meet an untrusted checkout of another repository: trust the clone cache's paths for this process only.
+         # THE REVIEW (decision 0031): LUNG_REVIEW_OUT names a file in THIS run's scratch (outside the worktree, so the verdict is never part of the change); the lander's post-tier1 hook
+         # writes the typed verdict there, and the file is cleared before every attempt so a verdict is never read as a later attempt's. LUNG_REVIEW_ENFORCE is the host profile's one
+         # switch; with it 0 the variable is REMOVED from the lander's environment (an ambient one cannot enforce behind the host's back), so the hook stays advisory.
+         renv=(); if [ "$enf" = 1 ]; then renv+=(LUNG_REVIEW_ENFORCE=1); else renv+=(-u LUNG_REVIEW_ENFORCE); fi; renv+=(LUNG_REVIEW_OUT="$rvout")   # `env`'s -u comes before its assignments
+         for la in 1 2 3; do rm -f "$rvout"; ( cd "$wtp" && { [ -z "$foreign" ] || export MISE_TRUSTED_CONFIG_PATHS="$HOME_/repos"; } && env "${renv[@]}" LAND_DEADLINE=3600 LAND_ATTEMPTS=30 timeout --kill-after=30 5400 mise exec -- $lcmd ) >> "$scratch/land.log" 2>&1; lrc=$?; [ "$lrc" = 17 ] || break; done   # 17: main moved faster than the lander: land again, no agent needed
          if [ "$lrc" = 0 ]; then o=landed; landed_sha=$(tail -n 1 "$scratch/land.log" | jq -r '.sha // empty' 2>/dev/null | cut -c1-7); [ -n "$landed_sha" ] || landed_sha=$(git -C "$wtp" ls-remote origin refs/heads/main 2>/dev/null | cut -c1-7); : > "$r/landed"
-         else o=blocked; k=landRefused; say "LAND $id: the lander said exit $lrc: $(tail -n 4 "$scratch/land.log" | tr '\n' ' ')"; fi
+         else o=blocked; k=landRefused; say "LAND $id: the lander said exit $lrc: $(tail -n 4 "$scratch/land.log" | tr '\n' ' ')"
+           # What the refusal MEANS, from the reviewer's verdict as TYPED data: the file must hold exactly one JSON object, else it holds NO verdict (nothing is
+           # ever decoded from the log's words). Only a host that enforces review reads it at all, so with review_enforce 0 the item's outcome and repairs are what
+           # they are today. Only exit 12 is a hook's refusal (13 is Tier 1, 11 our own conflict markers, 17 nothing was refused): any other exit is repaired on
+           # its code exactly as before, whatever the reviewer wrote. And only a verdict the hook WROTE counts: a file with no JSON object in it is not a verdict
+           # (the project's hook writes {"verdict":"unreviewed"} when it cannot read the reviewer's journal, while a hook that refuses before it runs, for want
+           # of a binary or a viewpoint, writes nothing at all: today's hook, .land/land.d/post-tier1, does exactly that), so the refusal keeps the meaning it has
+           # today: blocked(landRefused).
+           if [ "$enf" = 1 ] && [ "$lrc" = 12 ]; then
+             revj=$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' "$rvout" 2>/dev/null)
+             case $(jq -r '.verdict // empty' <<<"${revj:-null}" 2>/dev/null) in
+               blocked) o=blocked; k=reviewFindings; say "REVIEW $id: the reviewer blocks this landing ($(jq -r '.findings | length' <<<"$revj") finding(s)): the findings go back to the worker whole";;
+               unreviewed) o=blocked; k=unableToReview; say "REVIEW $id: unreviewed (the reviewer could not judge the change): blocked(unableToReview), never repaired; branch $br keeps the commit";;
+               *) :;;   # clean, notes, or no verdict in the file: blocked(landRefused), repaired on the exit code exactly as today
+             esac
+           fi
+         fi
        fi;;
   esac
 fi
 # a REAL failure goes back to the SAME instance in the same worktree, at most `repair_rounds` rounds (profile, default 6): the lander's Tier 1 failed (13), the change conflicts with main (11),
-# or the project's own check before landing failed (finishCheckFailed). The worktree is first brought onto main; a change that conflicts is re-applied there by
-# git's three-way merge, its conflicts left as git's markers in the files git names, which the instance resolves (the lander is not run while any remains).
+# the project's own check before landing failed (finishCheckFailed), or a reviewer that ANSWERED blocked the landing (reviewFindings, its findings WHOLE as the feedback). The worktree is first
+# brought onto main; a change that conflicts is re-applied there by git's three-way merge, its conflicts left as git's markers in the files git names, which the instance resolves (the lander is
+# not run while any remains). blocked(unableToReview) is NOT here: nothing in the worker's work is wrong, so it is never run again.
 repair=
 rmax=$(p '.repair_rounds // 6')
 if [ "$round" -lt "$rmax" ]; then
   case "$k" in
     landRefused) case "${lrc:-}" in 13) repair=tier1;; 11) repair=conflict;; esac;;
     finishCheckFailed) repair=check;;
+    reviewFindings) repair=review;;
   esac
 fi
 [ -z "$repair" ] || wtp=${wtp:-$(wt_of "$repo" "${br#agent/}")}
 if [ -n "$repair" ] && [ -n "${wtp:-}" ] && git -C "$wtp" fetch -q origin; then
   for f in "$scratch/journals/"*.journal; do [ -e "$f" ] && mv -f "$f" "${f%.journal}.r$round.journal"; done
   cp -f "$scratch/land.log" "$scratch/land.r$round.log" 2>/dev/null; cp -f "$scratch/agent.out" "$scratch/agent.r$round.out"
+  # A reviewer that answered: the feedback is the verdict JSON VERBATIM (the findings whole, as typed) and this round's land.log WHOLE (every attempt's output, from the
+  # first byte), never a selection from either.
+  # The other failures keep the digest `said`, unchanged: the review path does not use it, and it is deleted in the contract step, with the sessions wiring it waits for
+  # (decision 0030, Order (2): the pool's repair rounds become a session, which removes the digest and its truncation).
+  [ "$repair" != review ] || { revj=$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' "$rvout" 2>/dev/null); whole=$(cat "$scratch/land.log" 2>/dev/null); }
   said=$(grep -a -E 'FAIL|fail|error|conflict|tier1:|finish-check' "$scratch/land.log" "$scratch/agent.out.plain" 2>/dev/null | sed 's/^[^:]*://' | tail -n 30)
   mb=$(git -C "$wtp" merge-base HEAD origin/main)
   : > "$scratch/conflicted"
@@ -346,6 +386,11 @@ if [ -n "$repair" ] && [ -n "${wtp:-}" ] && git -C "$wtp" fetch -q origin; then
     conflict) what="Your change conflicts with what landed on main since you started. The worktree is now main with your change re-applied by git's three-way merge; git left its conflict markers (<<<<<<<, =======, >>>>>>>) in: $(tr '\n' ' ' < "$scratch/conflicted"). Resolve every conflict so that both your change and main's hold, remove every marker, and finish again.";;
     check) what="Your commit failed the project's own check before landing. The worktree is now rebased onto main. What the check said:
 $said";;
+    review) what="A reviewer read your change (a lung agent in a read-only jail, judging the exact combination the landing gate just passed) and its verdict BLOCKS the landing. Its findings, whole and as typed:
+${revj:-}
+
+What the lander said, whole:
+$whole";;
     *) what="Your commit did not land: the lander rebased it onto main and its checks failed. The worktree is now rebased onto main. What the lander said:
 $said";;
   esac
@@ -362,17 +407,25 @@ ROUND $round of $rmax.$lastr $what$hist
 Find the cause, fix it in this worktree, and finish again. How to work this round:
 - A change that makes a check pass by teaching the check about what you changed is a patch, not a fix. If a check pins something you deliberately removed or renamed, change the check to match only that thing; if it fails for another reason, the other reason is the cause.
 - A failure that your change did not cause (it fails on main without it, or the machine or the network is at fault) is not yours to patch around: say so in your final message, name what you saw and what you left alone, and stop without a new commit.
+- A finding is a claim about your change, not a verdict you must obey: fix what is true, and where a finding is wrong say what the code does and why the finding misreads it, in your final message. Do not change a correct line to make a finding go away.
 - If this failure is the same as one an earlier round saw, say what you changed then and why it was not the cause before you change something else.
 - Never weaken a check or a test to make it pass."
-  printf 'Round %s (%s):\n%s\n\n' "$((round - 1))" "$repair" "$(printf '%s\n' "$said" | head -n 12 | cut -c1-240)" >> "$scratch/rounds.txt"
+  # what the next round is told about this one: a review's finding set and the lander's output both whole (as this round's prompt got them), and the digest `said` for the other failures
+  printf 'Round %s (%s):\n%s\n\n' "$((round - 1))" "$repair" "$([ "$repair" = review ] && printf '%s\n%s' "${revj:-}" "$whole" || printf '%s\n' "$said" | head -n 12 | cut -c1-240)" >> "$scratch/rounds.txt"
   : > "$scratch/land.log"; say "REPAIR $id: round $round ($repair)"; continue
 fi
 [ -z "${wtp:-}" ] || git -C "$wtp" rebase --abort 2>/dev/null || :
 break
 done
 calls=$sc; ptok=$sp; ctok=$scc; infer=$sinf   # every round's spend, not the last round's
+# The reviewer's verdict, recorded TYPED beside the item's outcome: `review` is the verdict object the lander wrote and `reviewVerdict` its tag (clean / notes / blocked / unreviewed),
+# so a later calibration reads it from the record and never from the log's words. It decides nothing here: the outcome is already set above. The file is read only when the host
+# enforces review (review_enforce 1), and the keys are added only when it holds a verdict, so with the key off the event is byte for byte the one it is today.
+revspec=null
+[ "$enf" != 1 ] || revspec=$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' "$rvout" 2>/dev/null)
+[ -n "$revspec" ] || revspec=null
 jq -nc --arg o "$o" --arg k "$k" --arg s "$sha" --arg b "$br" --arg h "$me" --arg f "$fin" --arg v "$verdict" --arg ft "$ftests" --arg ls "$landed_sha" --arg pj "$project" --arg wh "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" --arg w "$worker" --argjson tr "$trc" --argjson c "${calls:-0}" --argjson pt "${ptok:-0}" \
-  --argjson ct "${ctok:-0}" --argjson wall "$sw" --arg inf "$sinf" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,project:$pj,what:$wh,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud}' > "$scratch/summary.json"
+  --argjson ct "${ctok:-0}" --argjson wall "$sw" --arg inf "$sinf" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" --argjson rev "$revspec" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,project:$pj,what:$wh,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud} + (if $rev == null then {} else {review:$rev, reviewVerdict:($rev.verdict // null)} end)' > "$scratch/summary.json"
 fin "$(cat "$scratch/summary.json")" && reported=1
 say "reported $id: $o${k:+($k)} sha=${sha:--} rounds=$round calls=$calls wall=${sw}s (prebuild ${buildS}s) inference=${infer:-0}s (task exit $trc, agent exit ${arc:--})"
 [ -z "$landed_sha" ] || say "LANDED $id: $project main $landed_sha (the project's own lander, zero hands); the outcome is landed, with its sha"

@@ -72,3 +72,30 @@ pins `review`'s four command lines byte for byte. **Not proved**: that `Json.com
 calls it was written from (the toolchain and `Stored`; the witnesses take that as a hypothesis, as `Outcome.outcomeOf_record` does); that the handler asks the
 switch only in a solo coder's branch and fills the tool list and the number with `toolsFor`/`toolCountFor`/`endSlot` (the driver's; `scripts/test_review.sh`
 cases F, F2 and H run it against the real binary); that a provider honours the schema it is sent.
+
+## Built (order item 4, the pool's half): the findings go back whole, and the reviewer can enforce
+
+Landed in `pool/claim` behind ONE host-profile key, `review_enforce` (default 0, absent = the pool's outcomes and repairs exactly as they are today), with the
+boundary checks in `scripts/test_pool_claim_review.sh`:
+
+- **`LUNG_REVIEW_OUT` is always set** for a landing, to `review.json` in the run's scratch directory (outside the worktree, so a verdict is never part of the
+  change), and the file is cleared before every attempt. With `review_enforce` 0 the lander is given nothing else about review (an ambient `LUNG_REVIEW_ENFORCE`
+  in the caller's environment is removed from it), so the hook stays advisory and an exit 12 is the non-repairable `landRefused` it has always been: a
+  worker whose landing the hook refuses today would lose its work, which is why enforcement is a host's decision and not a default.
+- **With `review_enforce` 1** the lander also gets `LUNG_REVIEW_ENFORCE=1`, and after a refusal whose exit is 12 (the lander's "refused by a hook"; 13 is
+  Tier 1, 11 the pool's own conflict markers, and those are repaired on their code as before, whatever the reviewer wrote) the verdict is read as TYPED data
+  (exactly one JSON object in the file, `jq`; nothing decoded from the log's words): `blocked` -> `blocked(reviewFindings)`, repaired like any other failure (up to `repair_rounds`), its
+  feedback the verdict JSON VERBATIM (the findings whole) plus the lander's COMPLETE output; `unreviewed` -> `blocked(unableToReview)`, never
+  repaired and never landed, the work kept as `change.patch` (item 7). `clean`, `notes`, or a file with no verdict in it (another hook refused, or the lander
+  has no reviewer) leaves the refusal the non-repairable `landRefused` it is today: a verdict is never inferred from an absent file, and an absent file is never
+  an approval (item 3).
+- **The verdict is recorded typed** in the item's outcome event (`review`, `reviewVerdict`) when the host enforces review and the file holds one, and the file is
+  kept with the run's evidence, so a later calibration reads `clean` / `notes` / `blocked` / `unreviewed` from the record.
+- **Not deleted yet: the old feedback construction.** The digest (`grep`/`tail`/`cut` of the lander's output, `pool/claim`'s `said`) is still the feedback for
+  a Tier 1 failure (13), a conflicting change (11) and a failed project check (`finishCheckFailed`); the review path does NOT use it. It stays because
+  sessions-off cannot use a whole-text path (there is no continued session to hand it to: decision 0030's Order (2), which makes the pool's repair rounds a
+  session, is not landed), so deleting it now would leave those three failures with no feedback at all. Delete it in the contract step, with the sessions
+  wiring.
+- **Not in this item**: the fallback ladder by class and the class recorded in the verdict (item 7's ladder), and the sessions form of a repair round. A
+  project whose lander has NO `post-tier1` hook writes no file, so with `review_enforce` 1 its exit-12 refusals stay `landRefused` (not `unreviewed`): the
+  key is per host and off until a host's projects are known to run the hook.
