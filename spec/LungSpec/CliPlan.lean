@@ -6,6 +6,7 @@ import LungSpec.Outcome
 import LungSpec.ReviewTool
 import LungSpec.Questions
 import LungSpec.JudgeRun
+import LungSpec.RouteRun
 /-! # What a command of `lung-agent` asks of the handler, and what it says (decision 0007, the plan-record design: `CoreMain.run` becomes one interpreter)
 
 `CoreMain.run` took the parsed `Cli.Command` apart with a `match` of fourteen arms; each arm decided what to print and what to exit with (the
@@ -53,6 +54,7 @@ structure Plan where
   close      : Option (String × String) := none
   cont       : Option (String × String) := none
   judge      : Option (String × String) := none
+  route      : Option String := none
   ls         : Option Unit := none
   retire     : Option String := none
   stop       : Option (String × String) := none
@@ -68,7 +70,7 @@ structure Plan where
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
-  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.ls.isSome.toNat +
+  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.route.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
   p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat + p.close.isSome.toNat + p.cont.isSome.toNat
 
@@ -133,6 +135,19 @@ def judgeSay (setName : String) (js : List (String × LungSpec.Judge.Judgment)) 
 theorem judgeSay_line (setName : String) (js : List (String × LungSpec.Judge.Judgment)) :
     (judgeSay setName js).out = [LungSpec.JudgeRun.judgeLine setName js] ∧ (judgeSay setName js).exit = 0 :=
   ⟨rfl, rfl⟩
+
+/-- `route ITEM-JSON-FILE`: **the router's decision about one item**, as ONE JSON line — the class, the level, the model
+and the provider's reasoning parameter the host's registry serves for that pair, and where each of the two fields came
+from (`LungSpec.RouteRun.line` out of `Route.decide` and `Route.plan`). A FAILED JUDGEMENT is not a failure of the
+command: it is the host's configured default, tagged `default`, and the exit code is 0. What is not routed at all — an
+item naming a field its ladder does not hold, or a profile that spells no registry — is a refusal (exit 2, one line on
+stderr, no line on stdout). -/
+def routeSay (d : LungSpec.Route.Decision) (r : LungSpec.Route.Route) : Output :=
+  { out := [LungSpec.RouteRun.line d r] }
+
+/-- **The router's line is one line on stdout**, of the spec's own `line`, and exits 0. -/
+theorem routeSay_line (d : LungSpec.Route.Decision) (r : LungSpec.Route.Route) :
+    (routeSay d r).out = [LungSpec.RouteRun.line d r] ∧ (routeSay d r).exit = 0 := ⟨rfl, rfl⟩
 
 /-- A journal that holds its run's outcome is read back as it was written: the line names the same four tags and the same kind (`Outcome.decodeRaw_tag`, `Outcome.decodeRaw_kind`). -/
 theorem outcomeSay_some (o : Outcome) : (outcomeSay (some o)).out = [o.toJson.compress] := rfl
@@ -207,6 +222,7 @@ def plan (x : Ctx) : Command → Plan
   | .close p j => { close := some (p, j) }
   | .cont p m => { cont := some (p, m) }
   | .judge s f => { judge := some (s, f) }
+  | .routeCommand f => { route := some f }
   | .ls => { ls := some () }
   | .retire id => { retire := some id }
   | .stop id why => { stop := some (id, why) }
@@ -265,6 +281,19 @@ theorem plan_judge (x : Ctx) (s f : String) :
 
 /-- **The judge is the command's own effect, and its two words are the ones parsed.** -/
 theorem plan_judge_iff (x : Ctx) (c : Command) (s f : String) : (plan x c).judge = some (s, f) ↔ c = .judge s f := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- **`route` asks for one effect, and its item file is the one parsed**: the handler is given the path exactly as it was
+typed. What the line means (a route, or a refusal for the operator) is `LungSpec.RouteRun.route`'s; a refused routing is
+this command's exit 2, and `pool/claim` then keeps the host's configured route and records it as `default`
+(`LungSpec.ClaimPlan.plan`, `RouteOf.configured`). -/
+theorem plan_route (x : Ctx) (f : String) :
+    (plan x (.routeCommand f)).asks = 1 ∧ (plan x (.routeCommand f)).route = some f ∧
+      (plan x (.routeCommand f)).said = ({} : Plan).said :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- **`route` is the command's own effect, and its file is the one parsed.** -/
+theorem plan_route_iff (x : Ctx) (c : Command) (f : String) : (plan x c).route = some f ↔ c = .routeCommand f := by
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
 
 /-- **A grant reaches the handler only with the acts the grammar parsed**: there is at least one, and each needs the principal's authority. -/

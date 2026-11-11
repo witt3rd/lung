@@ -197,6 +197,71 @@ exit 2
 -- stdout
 -- stderr
 usage: lung-agent judge SET STATEFILE   (SET: fidelity)
+== lung-agent [route]
+exit 2
+-- stdout
+-- stderr
+usage: lung-agent route ITEM-JSON-FILE
+== lung-agent [route] [<T>/route-item.json]
+exit 0
+-- stdout
+{"class":"everyday","classSource":"default","level":"normal","levelSource":"default","model":"m-everyday","reasoning":"low"}
+-- stderr
+== lung-agent [route] [<T>/route-item-explicit.json]
+exit 2
+-- stdout
+-- stderr
+route: the host's classes object serves no high at or above frontier
+== lung-agent [route] [<T>/route-item.json] [extra]
+exit 0
+-- stdout
+{"class":"everyday","classSource":"default","level":"normal","levelSource":"default","model":"m-everyday","reasoning":"low"}
+-- stderr
+== lung-agent [route] [<T>/route-item.json]
+exit 2
+-- stdout
+-- stderr
+route: the host profile <T>/route-host-none.json spells no classes registry, or its route_default_class / route_default_level is not a value of its ladder
+== lung-agent [route] [<T>/nope.json]
+exit 2
+-- stdout
+-- stderr
+route: <T>/nope.json cannot be read
+== lung-agent [route] [<T>/route-item-list.json]
+exit 2
+-- stdout
+-- stderr
+route: <T>/route-item-list.json is not a JSON object
+== lung-agent [route] [<T>/route-item-classonly.json]
+exit 2
+-- stdout
+-- stderr
+route: the host's classes object serves no normal at or above frontier
+== lung-agent [route] [<T>/route-item-badclass.json]
+exit 2
+-- stdout
+-- stderr
+route: the item's route_class 'fastt' is not a class (fast, everyday, frontier)
+== lung-agent [route] [<T>/route-item-badlevel.json]
+exit 2
+-- stdout
+-- stderr
+route: the item's route_reasoning 'lots' is not a level (none, low, normal, high)
+== lung-agent [route] [<T>/route-item-ok.json]
+exit 0
+-- stdout
+{"class":"everyday","classSource":"item","level":"high","levelSource":"item","model":"m-everyday","reasoning":"high"}
+-- stderr
+== lung-agent [route] [<T>/route-item.json]
+exit 2
+-- stdout
+-- stderr
+usage: lung-agent route ITEM-JSON-FILE
+== lung-agent [route] [bogus]
+exit 2
+-- stdout
+-- stderr
+route: bogus cannot be read
 == lung-agent [verify-journal]
 exit 3
 -- stdout

@@ -29,8 +29,11 @@ about 3.0 of 3 (high) and a one-line doc fix 1.4, and it chose `frontier` for th
 brief got reasoning 2.79 (high) but class `fast`: the two questions are independent, so their answers can contradict, which is
 why the upward resolution is DATA (a registry that has no `(fast, high)` entry) and not a rule in this spec.
 
-Unwired: imported by nothing but the aggregator. The questions the judge is asked are data in `LungSpec.RouteQuestions`. Out of
-scope: escalating a retry or a failed round, the Judge client, and the claim wiring.
+**Wired at claim time** (2026-11-11): `LungSpec.RouteRun` is the command `lung-agent route` over this truth table (the state,
+the two questions on the judge's wire, the reply read back as `Answers`, the host's `classes` registry, the line) and
+`LungSpec.ClaimPlan` is what `pool/claim` records of its decision; `impl/Lung/Route.lean` is the I/O. The questions the judge
+is asked are data in `LungSpec.RouteQuestions`. Out of scope: escalating a retry or a failed round, the Judge client itself,
+and per-step effort (0034 section 3: this is the item's level, chosen once, not each request's).
 -/
 namespace LungSpec
 namespace Route

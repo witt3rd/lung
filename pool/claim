@@ -24,6 +24,17 @@
 # `reviewVerdict`); the file itself is kept with the run's evidence whenever the lander wrote one. With the key 0, LUNG_REVIEW_ENFORCE is REMOVED from the lander's environment (an
 # ambient one cannot enforce behind the host's back), the hook stays advisory, and an exit 12 is the non-repairable landRefused it has always been: the pool's outcomes and repairs
 # are exactly what they are today.
+# Router (decisions 0030 section 4, 0034): the host profile key `route` (default 0, absent = today's behaviour exactly: the single `model` and `agent_env`, nothing else)
+#   makes a claim ask the DECISION MODEL about the item, ONCE, after the claim and before the agent starts: `lung-agent route` (the spec is LungSpec.RouteRun: the item's
+#   own intent as the state, the host profile's `classes` registry as the data, the item's `route_class`/`route_reasoning` winning each field on its own), and the answer
+#   gives the agent's LUNG_MODEL and LUNG_REASONING. The whole decision (class, level, model, and where each field came from: item, router, default) is recorded TYPED
+#   in the item's outcome event (`route*` members, LungSpec.ClaimPlan), so every item shows what it was routed to. A router that cannot run or refuses (a profile with no
+#   `classes` registry, a non-zero exit, a line that is not JSON) is the host's CONFIGURED route — the profile's `model` and its `agent_env` — recorded as `default`,
+#   never a guess, and the run goes on. The registry a (class, level) pair is served by is DATA in the profile:
+#     "classes": {"fast": {"model": "<id>", "levels": {"none": "none", "low": "low", "high": "high"}}, "everyday": {...}, "frontier": {...}},
+#     "route_default_class": "everyday", "route_default_level": "normal"
+#   A pair a class does not spell resolves UPWARD to the nearest class that does (Route.resolve); `normal` maps to the middle provider value a host configures for the
+#   class, so a host whose provider has no middle value maps it to `low` in its own data (nothing is mapped in code).
 # Worker: LUNG_WORKER=real (default) or mock (a scripted server, no cost). LUNG_LAND=mock finishes a done item as `landed` (simulated) so dependencies unlock. LUNG_KEEP_RUN: the run's evidence is kept by default ($LUNG_HOME/kept/<id>/, newest 60 runs), =off disables it, =DIR picks another dir.
 # Env: LUNG_HOME (~/.lung) LUNG_Q (the port implementation) LUNG_PATIENCE (120 s) LUNG_QUANTUM (600 s) LUNG_POOL_LEASE (120) LUNG_POOL_BEAT (30)
 #      LUNG_PILOT_BARRIER (epoch ms: wait until then between choosing and claiming, to force a race), plus lung-q's connection variables.
@@ -127,6 +138,7 @@ say "claimed $id (message $msg, delivery $gen, lease ${LEASE}s)"; echo "{\"claim
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/lung-run.XXXXXX"); echo "$scratch" > "$r/scratch"   # everything the run creates lives here or in the worktree
 rvout=$scratch/review.json   # the reviewer's typed verdict, written by the lander's post-tier1 hook (LUNG_REVIEW_OUT): scratch, never the worktree, so it is not part of the change
 enf=$(p '.review_enforce // 0')   # the host profile's switch, default 0: the hook is advisory and an exit 12 stays the non-repairable landRefused it has always been
+rte=$(p '.route // empty')   # the router's switch: 1 asks the decision model about the item after the claim; absent or any other value is today's behaviour (LungSpec.ClaimPlan.RouteKey.on)
 mock=$(jq -r '.mock // "ok"' <<<"$item"); br=agent/$id; reported=; msrv=; apid=; t0=$(date +%s); ld0=$(awk '{print $1}' /proc/loadavg 2>/dev/null)   # t0 and ld0: claim time and the load then, for telemetry
 cleanup() {
   trap - EXIT TERM INT HUP; [ -z "${bpid:-}" ] || kill "$bpid" 2>/dev/null; [ -z "$apid" ] || kill -TERM -- "-$apid" 2>/dev/null; [ -z "$msrv" ] || kill "$msrv" 2>/dev/null; wait 2>/dev/null
@@ -258,11 +270,47 @@ if [ "$worker" = mock ]; then
   python3 "$tooldir/scripts/mock_llm.py" 0 "$script" > "$scratch/mock.port" & msrv=$!
   for _ in $(seq 100); do grep -q '^PORT ' "$scratch/mock.port" && break; sleep 0.05; done; port=$(sed -n 's/^PORT //p' "$scratch/mock.port")
   [ "$mock" = fail ] && port=1                                                 # a dead port: the provider call fails, the run ends typed `failed`
-  aenv+=(LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000); launch="env ${aenv[*]}"
+  aenv+=(LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000); ltail=
 else
   aenv+=(LUNG_MODEL="$(p '.model')")   # a provider prefix: the route is the item's, not whatever login the box has
-  launch="env ${aenv[*]} doppler run -p fleet -c dev_work --"   # the key is Doppler's (scripts/task's own launcher): it reaches only the agent process, is never read or printed here
+  ltail=" doppler run -p fleet -c dev_work --"   # the key is Doppler's (scripts/task's own launcher): it reaches only the agent process, is never read or printed here
 fi
+# ---- (5b) THE ROUTER (host profile key `route` = 1 only): the item's class and reasoning level, chosen at claim time from the DECISION MODEL's answers to
+# `lung-agent route` (LungSpec.RouteRun; the two questions of LungSpec.RouteQuestions), or the host's configured default when it cannot answer. It runs ONCE per
+# run (not per repair round: the level is the item's, and a round is the same work), after the claim and before the agent starts; its answer IS the agent's
+# LUNG_MODEL/LUNG_REASONING, and the whole decision is recorded typed in the outcome event below. Off (the default, and every value but 1): NOTHING here runs and
+# the two members are the ones the profile names, exactly as before.
+rclass=; rlevel=; rmodel=; rreason=; rcsrc=; rlsrc=
+if [ "$rte" = 1 ]; then
+  rit=$scratch/route.item.json    # the item AS THE ROUTER READS IT: the queue's own body, whole (its intent, and its route_class/route_reasoning if it names them)
+  jq -c '{intent: (.intent // ""), route_class: (.route_class // null), route_reasoning: (.route_reasoning // null)}' <<<"$item" > "$rit" 2>/dev/null
+  # the router's line, or nothing: a non-zero exit is a REFUSAL (a profile that spells no registry, an item whose field is not a value of its ladder), and the
+  # host's configured route is used instead, recorded as `default` -- never a guess and never an error of the run
+  # the key is Doppler's, through the SAME seam the agent's launch uses (it reaches the router's process and is never read or printed here); a seam that is
+  # missing or refused is a failed judgement like any other, so it is the host's configured route
+  # the profile it reads is THIS host's (`LUNG_HOST_PROFILE`), and an ambient LUNG_MODEL/LUNG_REASONING of the caller is dropped: the router's own judgment
+  # and this profile's registry are all it uses
+  if rline=$(env -u LUNG_MODEL -u LUNG_REASONING LUNG_HOST_PROFILE="$PROF" doppler run -p fleet -c dev_work -- \
+             "$(p '.lung_bin // empty')" route "$rit" 2>"$scratch/route.err"); then
+    rt=$(jq -c 'if type == "object" then . else empty end' <<<"${rline:-null}" 2>/dev/null)
+    rclass=$(jq -r '.class // empty' <<<"${rt:-null}" 2>/dev/null); rlevel=$(jq -r '.level // empty' <<<"${rt:-null}" 2>/dev/null)
+    rmodel=$(jq -r '.model // empty' <<<"${rt:-null}" 2>/dev/null);  rreason=$(jq -r '.reasoning // empty' <<<"${rt:-null}" 2>/dev/null)
+    rcsrc=$(jq -r '.classSource // empty' <<<"${rt:-null}" 2>/dev/null); rlsrc=$(jq -r '.levelSource // empty' <<<"${rt:-null}" 2>/dev/null)
+  else say "route $id: the router refused ($(head -n 1 "$scratch/route.err" 2>/dev/null)): the host's configured route is used, recorded as default"; fi
+  # the configured default: the profile's model and the reasoning its agent_env names, tagged `default`, with NO class and NO level (the router decided
+  # neither, so the record claims neither). A line that named a model but no class cannot come from `lung-agent route` (its six members are all there), so
+  # `rmodel` empty is exactly "the router did not answer"
+  [ -n "$rmodel" ] || { rmodel=$(p '.model'); rreason=$(p '.agent_env.LUNG_REASONING // empty'); rclass=; rlevel=; rcsrc=default; rlsrc=default; }
+  say "route $id: class ${rclass:--} ($rcsrc), level ${rlevel:--} ($rlsrc), model $rmodel${rreason:+, reasoning $rreason}"
+  # the agent's two members, appended LAST so a later assignment wins for the agent process alone (the profile's own values, and a mock worker's
+  # LUNG_MODEL=mock, stay in place for every reader before it). With the `route` key off this branch never runs, and the launch is today's byte for byte.
+  # A MOCK worker keeps LUNG_MODEL=mock (the no-cost pilot's scripted route, which answers whatever the model is called): the decision recorded in the
+  # event is still the router's, so a pilot run shows what a real one would have been launched with.
+  [ "$worker" != real ] || { aenv+=(LUNG_MODEL="$rmodel"); [ -z "$rreason" ] || aenv+=(LUNG_REASONING="$rreason"); }
+fi
+# the launcher, built LAST: the profile's members, then the router's (when it ran), then the seam (`doppler run` for the real worker, nothing for the mock).
+# With the `route` key off, the router's line appended nothing and this is exactly the `env <members> [doppler run ..--]` of today.
+launch="env ${aenv[*]}$ltail"
 # the worker runs in its own process group (the trap signals that group: a pid this run started); no LUNG_*/MOCK_* of the caller reaches anything except what is named here
 cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); do cleanenv+=(-u "$v"); done
 round=1; prompt0=$prompt   # the worker owns the job (HVTBD): task, land, and on a real failure back to the same instance, at most `repair_rounds` rounds (profile, default 6)
@@ -424,8 +472,16 @@ calls=$sc; ptok=$sp; ctok=$scc; infer=$sinf   # every round's spend, not the las
 revspec=null
 [ "$enf" != 1 ] || revspec=$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' "$rvout" 2>/dev/null)
 [ -n "$revspec" ] || revspec=null
+# The router's decision, recorded TYPED beside the item's outcome (LungSpec.ClaimPlan.RouteOf.json): `routeClass`, `routeLevel`, `routeModel`, `routeReasoning` and
+# the two sources, from the line (or from the host's configured route, both sources `default` and no class and no level: the router decided nothing, so the record
+# claims nothing). NEVER decoded from the run's words. With the `route` key off it is JSON `null` and no member is added, so the event is byte for byte today's.
+rtspec=null
+[ "$rte" != 1 ] || rtspec=$(jq -nc --arg c "$rclass" --arg l "$rlevel" --arg m "$rmodel" --arg rs "$rreason" --arg cs "${rcsrc:-default}" --arg ls "${rlsrc:-default}" \
+  '{routeClass: (if $c == "" then null else $c end), routeLevel: (if $l == "" then null else $l end), routeModel: $m,
+    routeReasoning: (if $rs == "" then null else $rs end), routeClassSource: $cs, routeLevelSource: $ls}' 2>/dev/null)
+[ -n "$rtspec" ] || rtspec=null
 jq -nc --arg o "$o" --arg k "$k" --arg s "$sha" --arg b "$br" --arg h "$me" --arg f "$fin" --arg v "$verdict" --arg ft "$ftests" --arg ls "$landed_sha" --arg pj "$project" --arg wh "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" --arg w "$worker" --argjson tr "$trc" --argjson c "${calls:-0}" --argjson pt "${ptok:-0}" \
-  --argjson ct "${ctok:-0}" --argjson wall "$sw" --arg inf "$sinf" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" --argjson rev "$revspec" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,project:$pj,what:$wh,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud} + (if $rev == null then {} else {review:$rev, reviewVerdict:($rev.verdict // null)} end)' > "$scratch/summary.json"
+  --argjson ct "${ctok:-0}" --argjson wall "$sw" --arg inf "$sinf" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" --argjson rev "$revspec" --argjson rt "$rtspec" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,project:$pj,what:$wh,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud} + (if $rev == null then {} else {review:$rev, reviewVerdict:($rev.verdict // null)} end) + (if $rt == null then {} else {route:$rt} end)' > "$scratch/summary.json"
 fin "$(cat "$scratch/summary.json")" && reported=1
 say "reported $id: $o${k:+($k)} sha=${sha:--} rounds=$round calls=$calls wall=${sw}s (prebuild ${buildS}s) inference=${infer:-0}s (task exit $trc, agent exit ${arc:--})"
 [ -z "$landed_sha" ] || say "LANDED $id: $project main $landed_sha (the project's own lander, zero hands); the outcome is landed, with its sha"

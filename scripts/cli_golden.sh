@@ -73,6 +73,37 @@ c judge fidelity "$T/state.json" extra
 ENVX="LUNG_JUDGE_TIMEOUT_MS=4294967296"
 c judge fidelity "$T/state.json"
 ENVX=""
+# --- route: the router's decision about one item, one JSON line (`LungSpec.RouteRun`). No key is in this closed
+# environment, so the judgement fails and both fields are the host's CONFIGURED default, tagged `default`; a profile that
+# spells no registry, an item with no intent and an item whose route_class is not a class are refusals (exit 2)
+printf '%s' '{"intent":"add the route verb WORK DISCIPLINE: read every file this item names in ONE call"}' > "$T/route-item.json"
+printf '%s' '{"intent":"a plain intent","route_class":"frontier","route_reasoning":"high"}' > "$T/route-item-explicit.json"
+jq -nc '{id:"h1", model:"m-default", route_default_class:"everyday", route_default_level:"normal",
+  classes:{everyday:{model:"m-everyday", levels:{none:"none", low:"low", normal:"low", high:"high"}}}}' > "$T/route-host.json"
+printf '%s' '{"id":"h1","model":"m-default"}' > "$T/route-host-none.json"
+printf '%s' '{"route_class":"frontier","intent":"only a class"}' > "$T/route-item-classonly.json"
+printf '%s' '{"intent":"a plain intent","route_class":"fastt"}' > "$T/route-item-badclass.json"
+printf '%s' '{"intent":"a plain intent","route_reasoning":"lots"}' > "$T/route-item-badlevel.json"
+printf '%s' '{"intent":"a plain intent","route_class":"everyday","route_reasoning":"high"}' > "$T/route-item-ok.json"
+printf '%s' '[1,2,3]' > "$T/route-item-list.json"
+c route
+ENVX="LUNG_HOST_PROFILE=$T/route-host.json"
+c route "$T/route-item.json"
+c route "$T/route-item-explicit.json"
+c route "$T/route-item.json" extra
+ENVX="LUNG_HOST_PROFILE=$T/route-host-none.json"
+c route "$T/route-item.json"
+ENVX="LUNG_HOST_PROFILE=$T/route-host.json"
+c route "$T/nope.json"
+c route "$T/route-item-list.json"
+c route "$T/route-item-classonly.json"
+c route "$T/route-item-badclass.json"
+c route "$T/route-item-badlevel.json"
+c route "$T/route-item-ok.json"
+ENVX="LUNG_JUDGE_TIMEOUT_MS=4294967296 LUNG_HOST_PROFILE=$T/route-host.json"
+c route "$T/route-item.json"
+ENVX=""
+c route bogus
 # --- verify-journal, watch, ls, retire, stop (the journal of case 1 is a real one)
 c verify-journal
 c verify-journal "$T/nope.journal"

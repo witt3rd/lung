@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # pool/enqueue: backlog item + brief -> a message in the pool; terminal outcomes -> back to the backlog (the pgmq twin of fm-lung-enqueue; runs where the backlog is).
-#   enqueue add ID --brief FILE [--backlog BID | --no-backlog]   one `send` (refused: bad id, an id sent before, no done-when, held/blocked backlog item)
+#   enqueue add ID --brief FILE [--backlog BID | --no-backlog] [--class NAME] [--reasoning NAME]   one `send` (refused: bad id, an id sent before, no done-when, held/blocked backlog item,
+#                                 an unknown --class/--reasoning name: refused at admission, never stored)
 #   enqueue report [--apply]     landed / blocked / needsClarification / exhausted items not yet reported: print the line firstmate acts on;
 #                                 --apply also runs `tasks-axi done` for the landed ones (a blocked item is firstmate's call: no auto-block)
 #   enqueue reclaim ID | cancel ID    administration (lung_admin): force a held item's lease back / withdraw an item
 #   enqueue status               the pool as a table
-# BRIEF (key: value lines; # comments): project, intent, done-when (required), files (paths, comma separated, or `discover`), class (docs|impl|spec|scout...),
+# ROUTE (decisions 0030 section 4, 0034): --class fast|everyday|frontier and --reasoning none|low|normal|high name the MODEL CLASS and the REASONING LEVEL the item
+#   asks for; they are stored as the item's route_class/route_reasoning (never the item's `class`, see below), and a name outside its ladder is refused here, at admission.
+#   Absent, the host's router decides them (pool/claim, the host profile's `route` key). They can also be written in the brief as `route_class:`/`route_reasoning:`.
+# BRIEF (key: value lines; # comments): project, intent, done-when (required), files (paths, comma separated, or `discover`), class (docs|impl|spec|scout...: the WORK class),
 #   priority (0-9), deps (pool ids that must be landed), keys (serialisation keys, e.g. file:x, chain:y; `file:<path>` is added for each named file),
 #   labels (capabilities the host needs: lean docker gpu heavy; default `lean`: the crew's toolchain), retries (default 1), mock (pilot only: ok|blocked|fail|stall|slow:SECS).
 # An item whose `files:` names a path no crew can write (read-only in the crew jail, protected, outside the repo) is refused at once, no model call: give it to a human lane (LUNG_CHECK: the lung-check binary).
@@ -21,12 +25,15 @@ reads() { "$Q" snapshot pool > "$T/snap" || exit $?; "$Q" outcomes pool > "$T/ou
 op=${1:-}; shift || true
 case $op in
   add)
-    id=${1:?usage: add ID --brief FILE}; shift; brief=; bid=$id; nob=
-    while [ $# -gt 0 ]; do case $1 in --brief) brief=$2; shift;; --backlog) bid=$2; shift;; --no-backlog) nob=1;; *) die "unknown flag $1";; esac; shift; done
+    id=${1:?usage: add ID --brief FILE}; shift; brief=; bid=$id; nob=; rclass=; rlvl=
+    while [ $# -gt 0 ]; do case $1 in --brief) brief=$2; shift;; --backlog) bid=$2; shift;; --no-backlog) nob=1;;
+      --class) rclass=${2:?--class needs a value}; shift;;         # the item's MODEL CLASS (fast|everyday|frontier), not its work class
+      --reasoning) rlvl=${2:?--reasoning needs a value}; shift;;   # the item's REASONING LEVEL (none|low|normal|high)
+      *) die "unknown flag $1";; esac; shift; done
     [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $id != *..* && $id != index ]] || die "bad id '$id' (one path component: letters, digits, . _ -)"
     [ -r "$brief" ] || die "--brief FILE is required"
     show=; [ -n "$nob" ] || { show=$("$FM_TASKS" show "$bid" --full 2>&1) || die "backlog: $show"; }
-    body=$(SHOW="$show" python3 - "$brief" <<'PY'
+    body=$(SHOW="$show" ROUTE_CLASS="$rclass" ROUTE_REASONING="$rlvl" python3 - "$brief" <<'PY'
 import json, os, re, subprocess, sys
 kv = lambda s: {m[1].lower(): m[2].strip() for l in s.splitlines() if (m := re.match(r"\s*([A-Za-z_-]+):\s*(.*)$", l)) and not l.lstrip().startswith("#")}
 b, bk = kv(open(sys.argv[1]).read()), kv(os.environ["SHOW"])
@@ -61,6 +68,13 @@ DISC = " WORK DISCIPLINE: read every file this item names in ONE call; grep the 
 item = {"project": project, "intent": (g("intent") or g("title")) + DISC, "done_when": b["done-when"], "files": files, "class": g("class") or ("scout" if bk.get("kind") == "scout" else "impl"),
         "priority": prio, "deps": lst(b.get("deps") or bk.get("deps", "")), "keys": sorted(set(lst(b.get("keys", "")) + [("file:" if project == "lung" else "file:%s:" % project) + f for f in named])),
         "needs": lst(b["labels"]) if "labels" in b else ["lean"], "retries": int(b.get("retries", 1))}
+# the ROUTER's two fields (or none): the flags first, then the brief's own lines; a name outside its ladder is refused here, before the send, so it is never stored
+RC, RL = ("fast", "everyday", "frontier"), ("none", "low", "normal", "high")
+for key, names in (("route_class", RC), ("route_reasoning", RL)):
+    given = os.environ.get(key.upper()) or b.get(key)   # the flag (ROUTE_CLASS / ROUTE_REASONING) first, then the brief's own line
+    if given:
+        if given not in names: sys.exit("enqueue: refused: the item's %s '%s' is not one of %s (the router's ladder; the item's WORK class is `class`)" % (key, given, ", ".join(names)))
+        item[key] = given
 if b.get("mock"): item["mock"] = b["mock"]
 if not item["intent"]: sys.exit("the brief has no intent")
 print(json.dumps(item, sort_keys=True, separators=(",", ":")))

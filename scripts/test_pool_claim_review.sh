@@ -78,7 +78,8 @@ run() {
   local vs; IFS='|' read -r -a vs <<<"$2"   # one verdict JSON per attempt (no pipe: the counter must survive the loop)
   for v in ${vs[@]+"${vs[@]}"}; do [ -z "$v" ] || printf '%s' "$v" > "$h/verdict.$i.json"; i=$((i + 1)); done
   jq -nc --arg l "$L" --arg b "$T/bin/lung-agent" --argjson e "$4" \
-    '{id:"h1", labels:["fast"], repos:{lung:$l}, landers:{other:"scripts/land-stub"}, lung_bin:$b, review_enforce:$e, wall_s:120}' > "$h/host.json"
+    '{id:"h1", labels:["fast"], repos:{lung:$l}, landers:{other:"scripts/land-stub"}, lung_bin:$b, review_enforce:$e, wall_s:120,
+      pressureCeil:1000, memCeil:1000, memFloorGB:0, diskFloorGB:0}' > "$h/host.json"   # a STUB host: the headroom guard's own reading of the machine is not this test's subject
   printf '%s\n' '{"msg_id":1,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at":0,"vt_at":0,"db_now":0,"body":{"id":"r1","project":"other","priority":3,"intent":"do the thing","done_when":"it is done"}}' > "$h/snap"
   : > "$h/outs"
   cat > "$h/pool/lung-q" <<Q

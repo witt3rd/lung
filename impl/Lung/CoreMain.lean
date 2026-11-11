@@ -9,6 +9,7 @@ import Lung.CopilotNet
 import Lung.Instances
 import Lung.Wake
 import Lung.Judge
+import Lung.Route
 import LungSpec.SessionRound
 /-! `lung-agent`: the interpreter over the proved machine, as an executable (decision 0007). One agent core; a role is a profile: a
 list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `steward`, or a solo coder). The machine is the same
@@ -199,6 +200,7 @@ def run (args : List String) : IO UInt32 := do
   if let some (path, json) := p.close then return ← closeJournal path json
   if let some (path, msg) := p.cont then return ← continueSession path msg
   if let some (setName, stateFile) := p.judge then return ← Lung.Judge.run setName stateFile
+  if let some itemFile := p.route then return ← Lung.Route.run itemFile
   if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
   if let some () := p.wake then return ← Lung.Wake.run
   if let some id := p.retire then out := LungSpec.CliPlan.retireSay id (← Lung.Instances.retire (← Lung.Instances.home) id)

@@ -13,8 +13,9 @@ Theorems: `parse_render` (every canonical command is recovered from its own rend
 `usage_judge_text` / `verb_mem_iff` (the words a refusal prints are the tables' own, and so is the list of verbs).
 
 **A known limitation of the grammar, not fixed here:** the first word of a line decides whether it is a command, so a prompt that
-begins with a verb cannot be given to the agent. Three verbs shadow real prompts today — `judge` (`judge SET STATEFILE`),
-`outcome` (`outcome [JOURNAL]`) and `review` (`review [JOURNAL]`) — and so do the older ones (`stop`, `retire`, `watch`, ...).
+begins with a verb cannot be given to the agent. Four verbs shadow real prompts today — `judge` (`judge SET STATEFILE`),
+`route` (`route ITEM-JSON-FILE`), `outcome` (`outcome [JOURNAL]`) and `review` (`review [JOURNAL]`) — and so do the older ones
+(`stop`, `retire`, `watch`, ...).
 What is lost is stated, not hidden: `Command.Canonical` excludes exactly those prompts (a prompt that is one of `verbs` has no
 rendering that reads back as itself, which is why `parse_render` takes the hypothesis), and a redesign (an explicit `--prompt`
 escape, or a verb taken as one only when its arguments parse) is a change of the grammar for another item, not a guard added to
@@ -62,7 +63,7 @@ def AuthVerb.word : AuthVerb → String
   | .login => "login" | .importPi => "import-pi" | .status => "status"
 
 /-- The commands that refuse a line they do not understand, each with its own usage text. -/
-inductive Usage | stop | auth | resolve | away | grant | judge
+inductive Usage | stop | auth | resolve | away | grant | judge | route
   deriving DecidableEq
 
 /-- **The names the question table has a row for**: `Questions.setNames`, the table's own list (`setNames_eq`), so the usage
@@ -96,6 +97,7 @@ def Usage.text : Usage → String
   | .away => "usage: lung-agent away on|off"
   | .grant => "usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]"
   | .judge => judgeUsage
+  | .route => "usage: lung-agent route ITEM-JSON-FILE"
 
 /-- **`judge`'s refusal lists the table's sets and only them**: the `SET:` words are `setNames`, which is `Questions.set`'s
 rows (`verb_mem_iff`), so the usage text has no second copy of the table to fall out of step. -/
@@ -121,6 +123,7 @@ inductive Command
   | cont (path message : String) -- `--continue JOURNAL --message TEXT`: wake the session (`Session.wake`), append the message as one follow-up event, and run to the next round end (`LungSpec.SessionRound`)
   | review (path : String)       -- `review JOURNAL`: a reviewer's typed result, one JSON line (`LungSpec.ReviewTool.verdictOfJournal` and its findings); no valid report is `unreviewed`
   | judge (set stateFile : String) -- `judge SET STATEFILE`: the decision model's answers to a named set of typed questions about the state, one JSON line (`LungSpec.JudgeRun.judgeLine`)
+  | routeCommand (itemFile : String) -- `route ITEM-JSON-FILE`: the item's class, level, model and reasoning parameter, one JSON line (`LungSpec.RouteRun.line`)
   | ls
   | retire (id : String)
   | stop (id why : String)
@@ -136,7 +139,7 @@ inductive Command
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "review", "close", "--continue", "judge", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "review", "close", "--continue", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -173,6 +176,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "close" => .close (r.getD 0 defaultJournal) (r.getD 1 "")
   | "--continue" => parseContinue r
   | "judge" => match r with | set :: f :: _ => .judge set f | _ => .usage .judge
+  | "route" => match r with | f :: _ => .routeCommand f | [] => .usage .route
   | "ls" => .ls
   | "retire" => .retire (r.getD 0 "")
   | "stop" => match r with | id :: why => .stop id (" ".intercalate why) | [] => .usage .stop
@@ -205,6 +209,7 @@ def Command.render : Command → List String
   | .close p j => ["close", p, j]
   | .cont p m => ["--continue", p, "--message", m]
   | .judge s f => ["judge", s, f]
+  | .routeCommand f => ["route", f]
   | .ls => ["ls"]
   | .retire id => ["retire", id]
   | .stop id why => ["stop", id, why]
@@ -222,6 +227,7 @@ def Command.render : Command → List String
   | .usage .away => ["away"]
   | .usage .grant => ["grant"]
   | .usage .judge => ["judge"]
+  | .usage .route => ["route"]
 
 /-- The commands whose rendering is read back as themselves: a run whose prompt is not a verb (it would be read as that verb), and a grant of at
 least one act, none `ordinary` (the act list has no name for it). Every other command is canonical as it stands. -/
@@ -279,6 +285,7 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | close p j => rfl
   | cont p m => simp [Command.render, parse, parseVerb, parseContinue, String.intercalate_singleton]
   | judge s f => rfl
+  | routeCommand f => rfl
   | ls => rfl
   | retire id => rfl
   | stop id why => simp [Command.render, parse, parseVerb, String.intercalate_singleton]

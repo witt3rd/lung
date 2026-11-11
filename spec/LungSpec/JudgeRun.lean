@@ -22,8 +22,10 @@ named sets of questions. This module is the **call**, as data and as a reading o
 
 **Wired** (`coreMain`): this module is imported by `LungSpec.CliPlan` and `impl/Lung/Judge.lean`, and `CoreMain.run` calls
 `Lung.Judge.run` for a `judge` command — so `lung-agent judge SET STATEFILE` is this module in production (decision 0026's
-slice 3, behind the command rather than a flag). What stays unwired is the Judge **port's** first consumer (0026's slice 4, a
-worker finish-check clause): nothing here starts an agent, a pool run or a router, and no gate calls a model.
+slice 3, behind the command rather than a flag). 0026's **first production consumer of the port** is now the router
+(2026-11-11): `lung-agent route` builds its two-question request with this module's `requestOf`/`requestBody`
+(`impl/Lung/Route.lean`) and reads the reply with `LungSpec.RouteRun.answersOf`, which is `JudgeWire.decode` under the two
+routing questions' names. Nothing in this module starts an agent or a pool run, and no gate calls a model.
 
 **What is not proved, and why.** That the endpoint answers at all, that its probabilities are calibrated, and that a host
 serves this codec over `substrate/http.c` (the provider's contract, `docs/trust-boundary.md`); that the environment variable

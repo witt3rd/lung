@@ -23,7 +23,11 @@ harness's own prose inflates the score, so a task buried in instructions is scor
 said yes to nearly everything, and the question discriminated nothing. A question that cannot separate its options is noise
 in the table, not information for it.
 
-Out of scope: how the answers reach this module, the `Judge` client, and escalating a retry. -/
+Wired (2026-11-11): `LungSpec.RouteRun.questions` is the wire form of these two questions (`reasoning` as a `score` over the
+levels' labels, `class` as a `choice` over the classes' keys, in the order above), `LungSpec.RouteRun.stateOf` is the state
+they are asked about (the item's intent, cut where `pool/enqueue`'s own clause begins), and `lung-agent route` asks them
+(decisions 0030/0034; `pool/claim` behind its `route` key). Out of scope: how the answers reach `LungSpec.Route`, the `Judge`
+client's transport, and escalating a retry. -/
 namespace LungSpec
 namespace RouteQuestions
 

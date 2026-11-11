@@ -21,6 +21,7 @@ import LungSpec.ChiefPlan
 import LungSpec.ChiefSay
 import LungSpec.ChiefSettle
 import LungSpec.ChiefShow
+import LungSpec.ClaimPlan
 import LungSpec.Cli
 import LungSpec.CliPlan
 import LungSpec.Codec
@@ -43,6 +44,7 @@ import LungSpec.Handoff
 import LungSpec.Heartbeat
 import LungSpec.Host
 import LungSpec.HostDrive
+import LungSpec.HostLife
 import LungSpec.InPlace
 import LungSpec.Inbox
 import LungSpec.InboxFiles
@@ -114,6 +116,7 @@ import LungSpec.RoleSetup
 import LungSpec.Roles
 import LungSpec.Route
 import LungSpec.RouteQuestions
+import LungSpec.RouteRun
 import LungSpec.RunEnd
 import LungSpec.RunLimits
 import LungSpec.Say
