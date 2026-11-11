@@ -92,6 +92,26 @@ exit 0
 [journal] signature ok (signed at record 8)
 [recover] 2 event(s) replayed from <T>/j-1
 [recover] nothing in flight
+== lung-agent [review]
+exit 0
+-- stdout
+{"findings":[],"verdict":"unreviewed"}
+-- stderr
+== lung-agent [review] [<T>/nope.journal]
+exit 0
+-- stdout
+{"findings":[],"verdict":"unreviewed"}
+-- stderr
+== lung-agent [review] [<T>/j-1]
+exit 0
+-- stdout
+{"findings":[],"verdict":"unreviewed"}
+-- stderr
+== lung-agent [review] [<T>/j-1] [extra]
+exit 0
+-- stdout
+{"findings":[],"verdict":"unreviewed"}
+-- stderr
 == lung-agent [verify-journal]
 exit 3
 -- stdout

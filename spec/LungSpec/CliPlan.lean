@@ -3,6 +3,7 @@ import LungSpec.Codec
 import LungSpec.Policy
 import LungSpec.Off
 import LungSpec.Outcome
+import LungSpec.ReviewTool
 /-! # What a command of `lung-agent` asks of the handler, and what it says (decision 0007, the plan-record design: `CoreMain.run` becomes one interpreter)
 
 `CoreMain.run` took the parsed `Cli.Command` apart with a `match` of fourteen arms; each arm decided what to print and what to exit with (the
@@ -46,6 +47,7 @@ structure Plan where
   verify     : Option String := none
   numbers    : Option String := none
   outcome    : Option String := none
+  review     : Option String := none
   ls         : Option Unit := none
   retire     : Option String := none
   stop       : Option (String × String) := none
@@ -61,7 +63,7 @@ structure Plan where
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
-  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.ls.isSome.toNat +
+  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.review.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
   p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat
 
@@ -105,6 +107,14 @@ def noOutcomeLine : String := "{\"outcome\":\"none\"}"
 def outcomeSay : Option Outcome → Output
   | some o => { out := [outcomeLine o] }
   | none => { out := [noOutcomeLine] }
+
+/-- `review JOURNAL`: a reviewer's typed result, one JSON line — the verdict the spec's reader computes (`LungSpec.ReviewTool.verdictOfJournal`) and the findings of
+the report it read (`LungSpec.ReviewTool.verdictLine`); a journal that never made a valid report says `unreviewed` and reports nothing, never an approval. -/
+def reviewSay (es : List Entry) : Output := { out := [LungSpec.ReviewTool.verdictLine es] }
+
+/-- The line a review prints is read from the journal's records alone (`verdictLine_verdict`, `verdictLine_unreviewed`). -/
+theorem reviewSay_some (es : List Entry) : (reviewSay es).out = [LungSpec.ReviewTool.verdictLine es] := rfl
+theorem reviewSay_exit (es : List Entry) : (reviewSay es).exit = 0 := rfl
 
 /-- A journal that holds its run's outcome is read back as it was written: the line names the same four tags and the same kind (`Outcome.decodeRaw_tag`, `Outcome.decodeRaw_kind`). -/
 theorem outcomeSay_some (o : Outcome) : (outcomeSay (some o)).out = [o.toJson.compress] := rfl
@@ -175,6 +185,7 @@ def plan (x : Ctx) : Command → Plan
   | .verifyJournal p => { verify := some p }
   | .numbers p => { numbers := some p }
   | .outcome p => { outcome := some p }
+  | .review p => { review := some p }
   | .ls => { ls := some () }
   | .retire id => { retire := some id }
   | .stop id why => { stop := some (id, why) }
@@ -208,6 +219,10 @@ theorem plan_stopAll_iff (x : Ctx) (c : Command) (d : Option String) : (plan x c
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
 
 theorem plan_recover_iff (x : Ctx) (c : Command) (p : String) : (plan x c).recover = some p ↔ c = .recover p := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- `review` is the command's own effect, and its journal is the one parsed. -/
+theorem plan_review_iff (x : Ctx) (c : Command) (p : String) : (plan x c).review = some p ↔ c = .review p := by
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
 
 /-- **A grant reaches the handler only with the acts the grammar parsed**: there is at least one, and each needs the principal's authority. -/

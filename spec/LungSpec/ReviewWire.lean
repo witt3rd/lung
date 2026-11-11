@@ -20,7 +20,7 @@ What is **not** proved: that an object holding a key twice is rejected, or that 
 toolchain's object type is a sorted map of private structure, and the sizes this module decides are the sizes of
 objects written by name; that a host serves `decode` and `schema` at the process boundary; and that a model's
 structured output honours the schema it is sent (the provider's contract, `docs/trust-boundary.md`). Pure: no I/O, no
-heuristic, no number. Unwired: nothing in `impl/` imports this module yet. -/
+heuristic, no number. Wired by `LungSpec.ReviewTool` (the `report_findings` tool and the journal reader) and `Lung.Ports.reportPort`. -/
 
 namespace LungSpec.ReviewWire
 

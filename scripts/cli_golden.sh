@@ -44,6 +44,11 @@ c --recover
 c --recover "$T/nope.journal"
 c --recover "$T/j-1"
 c --recover "$T/j-1" extra
+# --- review: the reviewer's typed result, one JSON line (the journal of case 1 is a solo coder's run: it made no report, so it is unreviewed)
+c review
+c review "$T/nope.journal"
+c review "$T/j-1"
+c review "$T/j-1" extra
 # --- verify-journal, watch, ls, retire, stop (the journal of case 1 is a real one)
 c verify-journal
 c verify-journal "$T/nope.journal"

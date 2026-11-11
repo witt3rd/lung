@@ -101,6 +101,7 @@ import LungSpec.Recovery
 import LungSpec.Redact
 import LungSpec.Refusal
 import LungSpec.Reply
+import LungSpec.ReviewTool
 import LungSpec.ReviewWire
 import LungSpec.Ring
 import LungSpec.RoleGuard

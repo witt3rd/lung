@@ -104,6 +104,13 @@ def outcomeJournal (path : String) : IO UInt32 := do
   let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
   emit (LungSpec.CliPlan.outcomeSay (LungSpec.Outcome.outcomeOf entries.toList))
 
+/-- `review JOURNAL`: the reviewer run's typed result as ONE JSON line, read from the journal's own records by the spec's reader (`LungSpec.ReviewTool.verdictOfJournal`
+and the review it decoded, `LungSpec.ReviewTool.verdictLine`): `{"verdict":"clean|notes|blocked|unreviewed","findings":[...]}`. A run that never made a valid report is
+`unreviewed` — never an approval. Read-only; never run on a live run's journal. -/
+def reviewJournal (path : String) : IO UInt32 := do
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  emit (LungSpec.CliPlan.reviewSay entries.toList)
+
 /-- `watch`: a read-only view of a journal (no lock, never written), by instance id or path. -/
 def watch (arg : String) (from_ : Nat) : IO UInt32 := do
   let path := LungSpec.Instances.journalOf (← Lung.Instances.list (← Lung.Instances.home)).toList arg
@@ -128,6 +135,7 @@ def run (args : List String) : IO UInt32 := do
   if let some path := p.verify then return ← verifyJournal path
   if let some path := p.numbers then return ← usageJournal path
   if let some path := p.outcome then return ← outcomeJournal path
+  if let some path := p.review then return ← reviewJournal path
   if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
   if let some () := p.wake then return ← Lung.Wake.run
   if let some id := p.retire then out := LungSpec.CliPlan.retireSay id (← Lung.Instances.retire (← Lung.Instances.home) id)

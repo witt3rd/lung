@@ -5,6 +5,7 @@ import Lung.Fleet
 import Lung.Chief
 import Lung.Verifier
 import LungSpec.ToolPorts
+import LungSpec.ReviewTool
 /-! # Tool ports (decision 0007 section 11): what a profile's tools are
 
 A tool is a port: a name, the schema the model sees, a cheap check that the arguments fit, and a runner. The machine decides whether a
@@ -43,6 +44,17 @@ def finishPort (calls : IO.Ref (Array Lung.Native.Call)) : ToolPort where
   schema := LungSpec.Outcome.schema
   valid j := (LungSpec.Outcome.parse j).isSome
   run args := do pure (LungSpec.Outcome.finishRun ((← calls.get).toList.map (·.id)) args)
+
+/-- The tool that ends a reviewer's run with its typed result (`LungSpec.ReviewTool`, decision 0031): the arguments are a `ReviewWire` review. It ran, and so
+ends the run, iff they read (`LungSpec.ReviewTool.reportRun`); an invalid report is refused **by the tool**, with the reason the wire named and the advice to
+call again, so the reviewer learns what to correct and the run goes on. So the machine is not asked to refuse a call whose JSON parsed (`valid := true`): the
+spec's own answer is the one the model reads. Arguments that are no JSON at all never reach it: the reply's reader stores no handle for them, and the machine
+refuses the call as bad arguments (`LungSpec.Reply.callCheck`, `LungSpec.ModelPlan.callCheck_refused`). -/
+def reportPort : ToolPort where
+  name := LungSpec.ReviewTool.reportName
+  schema := LungSpec.ReviewTool.schema
+  valid := fun _ => true
+  run args := do pure (LungSpec.ReviewTool.reportRun args)
 
 /-- Read back a text that was elided from the context (decision 0004): the whole stored text, un-paged (what the model is shown of a long
 one is bounded at admission, not here). Every profile has it: context management is part of the one core. What the arguments say and what

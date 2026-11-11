@@ -24,6 +24,7 @@ structure Setup where
   sandbox : Option Lung.Py.Sandbox := none
   roleInbox : Bool := false              -- a role with members keeps an inbox even when nobody steers it
   stop    : Option (IO.Ref (Option LungSpec.Outcome.Outcome)) := none   -- a coder's first-write stop (`Interp.drive` makes no further model call once it is set)
+  reviewer : Bool := false               -- the reviewer profile (`LUNG_REVIEWER=1`): `report_findings` in the tool list, and the text that says so
 
 /-- A natural from the environment; how it is read (unset or not a decimal is the default) is `LungSpec.RoleGuard.parseNat`. -/
 def natEnv (k : String) (d : Nat) : IO Nat := do
@@ -74,9 +75,12 @@ def setupKit (lim : Lung.Limits) (vars : Lung.Vars) : IO Setup := do
       pathExtra := s.pathExtra, network := s.network, timeoutMs := lim.pyMs }
   let sb ← Lung.Py.Sandbox.new cfg
   let stop ← IO.mkRef none
+  -- a reviewer (`LUNG_REVIEWER=1`, decision 0031) is an ordinary solo agent whose run ends with the typed `report_findings`: its system text says so and its
+  -- tool list gains that tool after `python` and `recall`. Off, the text and the tool list are byte for byte what a solo coder always had.
+  let reviewer := LungSpec.ReviewTool.enabled (← IO.getEnv "LUNG_REVIEWER")
   -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
   let orient ← Lung.Instructions.orientation s.workNamed true
-  pure { ports := #[Lung.Ports.pythonPort sb stop], sysText := LungSpec.Preamble.nativePreamble ++ LungSpec.Outcome.sysNote (LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") true) ++ orient, sandbox := some sb, stop := some stop }
+  pure { ports := #[Lung.Ports.pythonPort sb stop], sysText := LungSpec.Preamble.nativePreamble ++ LungSpec.Outcome.sysNote (LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") true) ++ LungSpec.ReviewTool.sysNote reviewer ++ orient, sandbox := some sb, stop := some stop, reviewer := reviewer }
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
 def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) : IO Setup := do
@@ -111,15 +115,20 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
   let storeR ← IO.mkRef texts
   let reasoning ← if ← Lung.Reasoning.enabled then some <$> Lung.Reasoning.start jpath key else pure none
   let callsR ← IO.mkRef #[]
-  -- the typed-outcome contract (`LungSpec.Outcome.enabled`): a solo coder only, off unless `LUNG_OUTCOMES=1`; its `finish` is the last tool, after `recall`
-  let outcomes := LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") (setup.members.isNone && setup.sandbox.isSome)
+  -- the typed-outcome contract (`LungSpec.Outcome.enabled`): a solo coder only, off unless `LUNG_OUTCOMES=1`; its `finish` is the last tool, after `recall`.
+  -- A reviewer's run ends with `report_findings` instead (`LungSpec.ReviewTool.outcomesOn`: one tool ends a run, `Profile.finishTool`, and in a reviewer's
+  -- profile it is the report).
+  let outcomes := LungSpec.ReviewTool.outcomesOn setup.reviewer (← IO.getEnv "LUNG_OUTCOMES") (setup.members.isNone && setup.sandbox.isSome)
   let base0 := setup.ports.push (Lung.Ports.recallPort storeR)
-  let toolPorts := (LungSpec.Outcome.toolsFor outcomes base0.toList (Lung.Ports.finishPort callsR)).toArray
+  -- the reviewer's tool (`LungSpec.ReviewTool.toolsFor`: after the base tools, before the finish tool), off unless `LUNG_REVIEWER=1`
+  let toolPorts := (LungSpec.ReviewTool.toolsFor setup.reviewer outcomes base0.toList Lung.Ports.reportPort (Lung.Ports.finishPort callsR)).toArray
   let env : Lung.Interp.Env :=
     { store := storeR, calls := callsR, tools := toolPorts, toolDecls := LungSpec.WireRequest.toolList Lung.Native.parseData (some (Json.arr (toolPorts.map (·.schema)))), sandbox := setup.sandbox,
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
       inbox := (← inboxFor setup jpath get), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
       editSteer := (← IO.getEnv "LUNG_EDIT_STEER") == some "1" }
-  pure (env, Lung.Interp.profileOf lim (LungSpec.Outcome.toolCount outcomes base0.size) gateRounds (LungSpec.Outcome.finishSlot outcomes base0.size))
+  -- the profile's tool count and the number of the tool that ends the run: `report_findings` in a reviewer's run, else the finish tool (`LungSpec.ReviewTool.endSlot`)
+  pure (env, Lung.Interp.profileOf lim (LungSpec.ReviewTool.toolCountFor setup.reviewer outcomes base0.size) gateRounds
+    (LungSpec.ReviewTool.endSlot setup.reviewer outcomes base0.size))
 

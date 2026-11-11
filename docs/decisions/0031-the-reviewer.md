@@ -34,3 +34,41 @@ Reasoning matters for judgement work (deepseek 6/8 to 8/8). Findings on two file
 
 ## Order (proposed)
 (1) `ReviewWire` (the typed contract); (2) typed outcomes in the pool; (3) the `report_findings` tool and a reader of its result; (4) the reviewer profile and viewpoint file, the hook, and the pool reading the verdict; (5) replay the known-defect set through the agent reviewer as the acceptance evidence.
+
+## Built (order item 3): the `report_findings` tool and the reader of its result
+
+Landed: `spec/LungSpec/ReviewTool.lean` (the tool, its declaration, and the journal reader), `Lung.Ports.reportPort`, the `LUNG_REVIEWER=1` profile switch
+(`Lung.Roles`, solo agents only, off by default), `lung-agent review JOURNAL` (`LungSpec.Cli`, `LungSpec.CliPlan`, `Lung.CoreMain`), and
+`scripts/test_review.sh`. Not in this item: the read-only jail profile, the viewpoint text, the lander hook, the pool wiring (order items 4-5).
+
+What the run does. With the switch on, the profile's tools are the solo coder's `python` and `recall` and then `report_findings` (`ReviewTool.toolsFor`;
+`toolsFor_third`: the third tool, `reportNumber`), and the system text gains `ReviewTool.reviewerNote`. `Profile.finishTool` is that number (`ReviewTool.endSlot`), so the machine
+ends the run by its own rule (`Turn.endsRun`: that tool ran and its result is a success), and the tool ran exactly when its arguments decoded
+(`ReviewTool.reportRun_ran`) — "a valid report ends the run" is one decision, not two. An invalid report does not end it: it is refused **by the tool** with
+the reason the wire named (`DecodeError.detail`) and the advice to call again, and the run goes on. So the port is `valid := true` and the spec's answer is
+what the model reads (a machine refusal would replace it with the generic bad-arguments line); arguments that are no JSON at all never reach the port (the
+reply's reader stores no handle, the machine refuses the call).
+
+What the reader reads, and what it does NOT. `ReviewTool.verdictOfJournal` is the verdict of the journal's reports, the last one deciding
+(`verdict_last`, `superseded_by_later_reports`). A report is a call to `report_findings` in the reply's stored envelope (`Stored.decodeAssistant`) **paired
+with the call the machine recorded at the same place** (`ReplyCall`, `isReport`): the name must be the tool's and the recorded tool number must not be 0. That
+second half is not decoration. The first version read the envelope alone, and `scripts/test_review.sh` caught it: a run with the switch OFF whose model calls
+`report_findings` anyway has that name and those arguments in the journal, and the reader counted it — a verdict from a tool the run did not have. The machine's
+tool number is the typed fact that the run's profile had it (`LungSpec.Reply.toolNumber` is 0 for a name the list does not hold); `reportsIn_not_report` and
+`witness_not_a_report` state it, and case F2 of the test runs it against the real binary. Nothing else of the journal is read: no text of the model's is
+searched, cut or compared.
+
+Admission statement. **Proofs**: (a) an invalid call is refused and is no report (`invalid_refused_no_report`, `reportRun_ran`); (b) a journal with no valid
+call is `unreviewed` (`no_report_unreviewed`); (c) a journal's verdict is its last valid report's, an earlier one superseded (`verdict_last`,
+`superseded_by_later_reports`); (d) `validArgs` holds exactly when `decode` is `ok` (`validArgs_iff`); (e) a journal whose only reports are invalid is
+`unreviewed` (`only_invalid_unreviewed`), each with a witness that its hypothesis can hold (`witness_refusal`, `witness_empty_journal`, `witness_superseded` — which also shows a `fix`'s verdict
+— `witness_only_invalid`, `witness_not_a_report`), plus (f) only a call the run's profile had the tool for is a report
+(`isReport_tool`, `reportsIn_not_report`) and the switch adds exactly one tool and only its own note (`toolsFor_off`, `off_is_as_before`, `sysNote_off`,
+`enabled_iff`). **Boundary checks**: `scripts/test_review.sh` (real binary, real jail, a stand-in at
+the provider boundary) — one `fix` is `blocked` with the finding whole, notes only is `notes`, an empty list is `clean`, a malformed report is refused (its
+reason in the journal) and the corrected one counts, a run that never reports is `unreviewed`, the switch off changes nothing, and the switch on adds exactly
+the one tool after the base tools and the note after the system text — read from the request bodies the stand-in received. `scripts/test_cli_golden.sh`
+pins `review`'s four command lines byte for byte. **Not proved**: that `Json.compress`/`Json.parse` are inverse and that a stored envelope reads back as the
+calls it was written from (the toolchain and `Stored`; the witnesses take that as a hypothesis, as `Outcome.outcomeOf_record` does); that the handler asks the
+switch only in a solo coder's branch and fills the tool list and the number with `toolsFor`/`toolCountFor`/`endSlot` (the driver's; `scripts/test_review.sh`
+cases F, F2 and H run it against the real binary); that a provider honours the schema it is sent.
