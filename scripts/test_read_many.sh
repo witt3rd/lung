@@ -56,17 +56,18 @@ check("an explicit limit is honoured", len(strike("read(%r, 3, 2)" % str(long)).
 # recall: the same, whole
 back = strike("recall(9)")
 check("a stored text comes back whole", [back.count("\n"), "  2500\tH2500" in back], [2499, True])
-# the text the model reads names the helpers it has: no paged reader is announced, read_many is (impl/Lung/Native.lean's tool declaration and
-# spec/LungSpec/Preamble.lean's system text)
+# the text the model reads names the helpers it has: read_many is announced, and no helper of it is announced with a page limit the code does not
+# have (impl/Lung/Native.lean's tool declaration and spec/LungSpec/Preamble.lean's system text)
 for src, in [("impl/Lung/Native.lean",), ("spec/LungSpec/Preamble.lean",)]:
     text = Path(src).read_text()
     check("%s announces read_many" % src, "read_many(items)" in text, True)
     check("%s announces no page limit" % src, ("limit=2000" in text, "limit=None" in text), (False, True))
+    check("%s says to read in one call" % src, "one call" in text.lower(), True)
 # par carries read_many (one call, several files, concurrently)
 guest.stdin.write(json.dumps({"id": "par", "op": "strike", "code": "sum(1 for r in par([('read_many', [%r, %r]), ('read', %r)]) if r['ok'])" % (a, b, str(long))}) + "\n"); guest.stdin.flush()
 check("par runs read_many", json.loads(guest.stdout.readline())["value"], 2)
 guest.stdin.write(json.dumps({"id": "end", "op": "shutdown"}) + "\n"); guest.stdin.flush(); guest.wait(timeout=30)
 PY
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do ran_case; done   # the 18 checks the Python above makes, all reached (a failed one exits the script before this line)
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do ran_case; done   # the 20 checks the Python above makes, all reached (a failed one exits the script before this line)
 ran_done test_read_many
 echo "read_many: many files in one call in order, ranges, a bad path is its own error line; read and recall return the whole text with no page limit: ok"

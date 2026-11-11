@@ -13,22 +13,17 @@ checked against the verb tables again, in the runtime, over the text as `ticks` 
 namespace Lung.PreambleCheck
 open LungSpec.Preamble
 
-/-- The solo coder's text as `Lung.Llm.nativePreamble` had it (verbatim; the oracle) with decision 0034 item 1's three changes made to it:
-the `read_many` helper, `limit=None` (the page limit deleted) on `read` and `recall`, and the two sentences telling the model to read
-everything one decision needs in one call. -/
+/-- The solo coder's text as decision 0034 item 1 left it (verbatim; the oracle): the helpers it names, `read_many` among them, and the
+one instruction to read everything one decision needs in one call. Not the bytes `Lung.Llm` had before the move: decision 0034 replaced
+them, and this pin says so. -/
 def legacyNative : String :=
-  "PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working " ++
-  "directory; the rest of the machine is read-only and there is no network) and returns its stdout, the value of its last " ++
-  "expression and any error. Variables persist between calls. Helpers are predefined: read(path, offset=1, limit=None) " ++
-  "numbered lines from offset to the end, the whole file, no page limit; read_many(items) many files in one call, items " ++
-  "listing a path (the whole file) or a (path, start, end) range of 1-based lines, answers in the order given, a path it " ++
-  "cannot read is one error line and the rest still return; recall(handle, offset=1, limit=None) the same for a text " ++
-  "that was moved out of your context (a handle named in a note); write(path, content); edit(path, old, new, " ++
-  "replace_all=False) exact replacement, `old` must be unique (else it fails, so add context); grep(pattern, path='.', " ++
-  "glob=None, ignore_case=False, literal=False, context=0); find(glob, path='.'); ls(path='.'); sh(cmd, timeout=None) " ++
-  "runs a shell command and returns its exit status and the END of its output (long output is cut; the full text is saved " ++
-  "to a file you can read). READ EVERYTHING YOU NEED FOR ONE DECISION IN ONE CALL: several paths at once with read_many, " ++
-  "or a path and the files it names. When you do not know where something is, grep first: do not open one file per step.\n\n"
+  "PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, " ++
+  "stdout and any error returned, variables kept between calls. Helpers: `read(path, offset=1, limit=None)`: a file whole, " ++
+  "numbered lines from `offset` (give `limit` only for a range); " ++
+  "`read_many(items)`: many paths, or (path, start, end) line ranges, in ONE call, in the order given, a bad path one error " ++
+  "line and the rest returned; `recall` the same for a text moved out of your context; `write`, `edit`, `grep` (first when " ++
+  "you do not know where something is), `find`, `ls`, `sh`. READ EVERYTHING ONE DECISION NEEDS IN ONE CALL: several paths " ++
+  "at once, or a path and the files it names, never one file per step.\n\n"
 
 /-- The chief's text as `Lung.Llm.chiefPreamble` had it (verbatim; the oracle). -/
 def legacyChief : String :=
@@ -61,7 +56,7 @@ def selfTest : IO UInt32 := do
   let chk (what : String) (c : Bool) : IO Bool := do
     unless c do IO.eprintln s!"[preamble conformance] FAILED: {what}"
     pure c
-  ok := (← chk "the solo coder's text is the bytes the handler had" (nativePreamble = legacyNative)) && ok
+  ok := (← chk "the solo coder's text is the bytes decision 0034 left" (nativePreamble = legacyNative)) && ok
   ok := (← chk "the chief's text is the bytes the handler had" (chiefPreamble = legacyChief)) && ok
   ok := (← chk "the steward's text is the bytes the handler had" (stewardPreamble = legacySteward)) && ok
   -- the quoted words, read at runtime: `ticks` of the text is the literal the theorems are stated over

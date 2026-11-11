@@ -8,7 +8,8 @@ sends them. They are the one place a role is *told* what its verbs are, so they 
 (`LungSpec.ChiefCalls.table`, `LungSpec.Calls.V.entry`, `LungSpec.Settle`), and the text the model reads names them.
 
 * **The three texts are here, byte for byte** (`nativePreamble`, `chiefPreamble`, `stewardPreamble`): `impl/Lung/PreambleCheck.lean` pins every byte
-  against the constants `Lung.Llm` had before the move (plus, for the solo coder, decision 0034 item 1's three changes), and `Lung.Llm`/`Lung.Roles` now read these.
+  against the constants `Lung.Llm` had before the move; the solo coder's text was rewritten by decision 0034 item 1 (the helpers named, `read_many`,
+  and the one instruction to read everything one decision needs in one call) and its pin is the text as decision 0034 left it. `Lung.Llm`/`Lung.Roles` read these.
 * **`ticks` reads the quoted words**: a backtick-quoted word in the text is a name the model is told to call or to fill (`python`, `take_ask`, `ref`,
   `done_when`), so it is read mechanically rather than trusted.
 * **Every quoted name is a name the role's own table has** (`chief_ticks_named`, `steward_ticks_named`, `settleVerbs_callable`): each backtick-quoted word of
@@ -26,18 +27,13 @@ namespace LungSpec.Preamble
 
 /-- System text for native tool calling: one tool, `python`. -/
 def nativePreamble : String :=
-  "PYTHON-MODE-NATIVE. You work by calling the `python` tool, which runs Python in a sandbox (your files are the working " ++
-  "directory; the rest of the machine is read-only and there is no network) and returns its stdout, the value of its last " ++
-  "expression and any error. Variables persist between calls. Helpers are predefined: read(path, offset=1, limit=None) " ++
-  "numbered lines from offset to the end, the whole file, no page limit; read_many(items) many files in one call, items " ++
-  "listing a path (the whole file) or a (path, start, end) range of 1-based lines, answers in the order given, a path it " ++
-  "cannot read is one error line and the rest still return; recall(handle, offset=1, limit=None) the same for a text " ++
-  "that was moved out of your context (a handle named in a note); write(path, content); edit(path, old, new, " ++
-  "replace_all=False) exact replacement, `old` must be unique (else it fails, so add context); grep(pattern, path='.', " ++
-  "glob=None, ignore_case=False, literal=False, context=0); find(glob, path='.'); ls(path='.'); sh(cmd, timeout=None) " ++
-  "runs a shell command and returns its exit status and the END of its output (long output is cut; the full text is saved " ++
-  "to a file you can read). READ EVERYTHING YOU NEED FOR ONE DECISION IN ONE CALL: several paths at once with read_many, " ++
-  "or a path and the files it names. When you do not know where something is, grep first: do not open one file per step.\n\n"
+  "PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, " ++
+  "stdout and any error returned, variables kept between calls. Helpers: `read(path, offset=1, limit=None)`: a file whole, " ++
+  "numbered lines from `offset` (give `limit` only for a range); " ++
+  "`read_many(items)`: many paths, or (path, start, end) line ranges, in ONE call, in the order given, a bad path one error " ++
+  "line and the rest returned; `recall` the same for a text moved out of your context; `write`, `edit`, `grep` (first when " ++
+  "you do not know where something is), `find`, `ls`, `sh`. READ EVERYTHING ONE DECISION NEEDS IN ONE CALL: several paths " ++
+  "at once, or a path and the files it names, never one file per step.\n\n"
 
 /-! ## The chief's text -/
 
@@ -80,8 +76,10 @@ def quoted : List String → List String
 /-- The words a text quotes in backticks, in order: the names the model is told to call or to fill. -/
 def ticks (s : String) : List String := quoted (s.splitOn "`")
 
-/-- The quoted words of `nativePreamble` (`python`, the tool it runs; `old`, `edit`'s argument). -/
-def nativeTicks : List String := ["python", "old"]
+/-- The quoted words of `nativePreamble`, in order: the tool it runs, the helpers it names, and the arguments it tells the model to pass. -/
+def nativeTicks : List String :=
+  ["python", "read(path, offset=1, limit=None)", "offset", "limit", "read_many(items)", "recall", "write", "edit", "grep", "find",
+   "ls", "sh"]
 
 /-- The quoted words of `chiefPreamble`, in order. -/
 def chiefTicks : List String :=
