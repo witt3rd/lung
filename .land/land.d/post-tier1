@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# post-tier1 hook (decision 0031): the REVIEWER. A lung agent reviews the exact combination Tier 1 just passed, in a read-only jail, and ends by calling `report_findings`;
+# the verdict is read as typed data from its journal (`lung-agent review`), never from its words. blocked or unreviewed refuses the landing (exit 1); clean or notes lets it land.
+# ADVISORY by default (LUNG_REVIEW_ENFORCE unset or 0): the verdict is printed and recorded but never refuses a landing; the pool turns enforcement on once it feeds findings back to the worker.
+# The viewpoint is read from the BASE (the law at main judges the change); the subject is the tree in the current directory (the lander's scratch worktree), mounted READ-ONLY.
+set -uo pipefail
+base_ref=${LAND_BASE_REF:-origin/main}
+bin=${LUNG_BIN:-$HOME/.lung/pool/bin/lung-agent}
+launch=${LUNG_REVIEW_LAUNCH-doppler run -p fleet -c dev_work --}
+model=${LUNG_REVIEW_MODEL:-anthropic/claude-sonnet-5.5}
+reasoning=${LUNG_REVIEW_REASONING:-high}
+work=$PWD
+say() { echo "review: $*" >&2; }
+refuse() { say "$*"; [ "${LUNG_REVIEW_ENFORCE:-0}" = 1 ] || { say "advisory: the landing proceeds"; exit 0; }; exit 1; }
+base=$(git merge-base "$base_ref" HEAD) || refuse "no merge base with $base_ref: unreviewed"
+viewpoint=$(git show "$base_ref:review/review.md" 2>/dev/null) || refuse "no review/review.md at $base_ref: unreviewed"
+[ -x "$bin" ] || refuse "no lung-agent at $bin: unreviewed"
+files=$(git diff --name-only "$base" HEAD)
+[ -n "$files" ] || { say "the change touches no file: nothing to review"; exit 0; }
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/lung-review.XXXXXX"); trap 'rm -rf "$scratch"' EXIT
+tc=$(mise exec -- lean --print-prefix) || refuse "no toolchain: unreviewed"
+prompt="$viewpoint
+
+THE CHANGE UNDER REVIEW. Base commit: $base. HEAD is checked out in your workspace (read-only). Changed files:
+$files
+
+Commit messages (what the change says it does):
+$(git log --format='- %s%n%b' "$base"..HEAD)
+
+Review it now with the python tool, then call report_findings once."
+# the agent runs under the reviewer contract; the whole workspace is read-only; its journal and home live OUTSIDE the tree
+env LUNG_REVIEWER=1 LUNG_PROVIDER=openrouter LUNG_MODEL="$model" LUNG_REASONING="$reasoning" LUNG_WORKDIR="$work" LUNG_JAIL_RO="$tc" LUNG_JAIL_PATH="$tc/bin" LUNG_JAIL_PROTECT="$work" \
+    LUNG_JOURNAL="$scratch/review.journal" LUNG_HOME="$scratch/home" LUNG_PY_STATE="$scratch/state" LUNG_BUDGET="${LUNG_REVIEW_BUDGET:-5000000}" LUNG_CALLS_PER_HOUR=1000 \
+    $launch "$bin" "$prompt" > "$scratch/agent.out" 2>&1 || say "the reviewer process exited non-zero (the journal decides)"
+verdict_json=$("$bin" review "$scratch/review.journal" 2>/dev/null) || verdict_json='{"findings":[],"verdict":"unreviewed"}'
+[ -z "${LUNG_REVIEW_OUT:-}" ] || printf '%s\n' "$verdict_json" > "$LUNG_REVIEW_OUT"
+verdict=$(jq -r '.verdict // "unreviewed"' <<<"$verdict_json")
+say "verdict: $verdict ($(jq -r '.findings | length' <<<"$verdict_json" 2>/dev/null || echo 0) finding(s))"
+jq -r '.findings[]? | "  [\(.severity)] \(.declaration): \(.why)"' <<<"$verdict_json" >&2
+case "$verdict" in clean|notes) exit 0;; esac
+[ "${LUNG_REVIEW_ENFORCE:-0}" = 1 ] || { say "advisory (LUNG_REVIEW_ENFORCE is not 1): the landing proceeds"; exit 0; }
+exit 1
