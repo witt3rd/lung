@@ -49,6 +49,16 @@ c review
 c review "$T/nope.journal"
 c review "$T/j-1"
 c review "$T/j-1" extra
+# --- close and --continue: the session driver (a round end is the agent's, the run end the harness's)
+c close
+c close "$T/nope.journal" '{"outcome":"done"}'
+c close "$T/j-1" '{"outcome":"done"}'
+c close "$T/j-1" 'not json'
+c close "$T/j-1" extra
+c --continue
+c --continue "$T/nope.journal"
+c --continue "$T/nope.journal" --message "go on"
+c --continue "$T/j-1" --message "go on"
 # --- judge: the decision model's answers to one named set of typed questions (`LungSpec.JudgeRun`). No key is in this
 # closed environment, so no call is made and every question is `failed`; an unknown set is a usage error, exit 2
 printf '%s' '{"brief":"link README.md to AGENTS.md","changed_files":["README.md"],"lines":"+1 -120","final_message":"done"}' > "$T/state.json"

@@ -117,6 +117,8 @@ inductive Command
   | verifyJournal (path : String)
   | numbers (path : String)      -- `usage JOURNAL`: the per-call numbers of a journal (`LungSpec.CallNumbers`)
   | outcome (path : String)      -- `outcome JOURNAL`: the run's typed end, one JSON line (`LungSpec.Outcome.outcomeOf`); a journal with no outcome record says `none`
+  | close (path json : String)   -- `close JOURNAL OUTCOME-JSON`: the harness appends the RUN END to a journal at a round end (`LungSpec.SessionRound.closeVerdict`); a run that ended, or a journal not at a round end, is refused
+  | cont (path message : String) -- `--continue JOURNAL --message TEXT`: wake the session (`Session.wake`), append the message as one follow-up event, and run to the next round end (`LungSpec.SessionRound`)
   | review (path : String)       -- `review JOURNAL`: a reviewer's typed result, one JSON line (`LungSpec.ReviewTool.verdictOfJournal` and its findings); no valid report is `unreviewed`
   | judge (set stateFile : String) -- `judge SET STATEFILE`: the decision model's answers to a named set of typed questions about the state, one JSON line (`LungSpec.JudgeRun.judgeLine`)
   | ls
@@ -134,7 +136,7 @@ inductive Command
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "review", "judge", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "review", "close", "--continue", "judge", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -147,6 +149,13 @@ def parseGrant (r : List String) : Command :=
   match (r.getD 0 "").toNat?, (r.getD 1 "").toNat?, actsOfCsv (r.getD 2 "") with
   | some p, some q, some as => .grant p q as
   | _, _, _ => .usage .grant
+
+/-- `--continue JOURNAL --message TEXT`: the journal (the default one, as `--recover` has it) and the message after `--message`, words joined by one
+space; a line with no `--message` continues with an empty message (a nudge). The words after the flag are the message, so quoting is the caller's. -/
+def parseContinue (r : List String) : Command :=
+  match r.drop 1 with
+  | "--message" :: ws => .cont (r.getD 0 defaultJournal) (" ".intercalate ws)
+  | _ => .cont (r.getD 0 defaultJournal) ""
 
 /-- `watch ARG [FROM]`: a FROM that is not a number reads as 0 (it used to panic, then read as 0: the diagnostic is gone, the behaviour is the same). -/
 def parseWatch (r : List String) : Command :=
@@ -161,6 +170,8 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "usage" => .numbers (r.getD 0 defaultJournal)
   | "outcome" => .outcome (r.getD 0 defaultJournal)
   | "review" => .review (r.getD 0 defaultJournal)
+  | "close" => .close (r.getD 0 defaultJournal) (r.getD 1 "")
+  | "--continue" => parseContinue r
   | "judge" => match r with | set :: f :: _ => .judge set f | _ => .usage .judge
   | "ls" => .ls
   | "retire" => .retire (r.getD 0 "")
@@ -191,6 +202,8 @@ def Command.render : Command → List String
   | .numbers p => ["usage", p]
   | .outcome p => ["outcome", p]
   | .review p => ["review", p]
+  | .close p j => ["close", p, j]
+  | .cont p m => ["--continue", p, "--message", m]
   | .judge s f => ["judge", s, f]
   | .ls => ["ls"]
   | .retire id => ["retire", id]
@@ -263,6 +276,8 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | numbers p => rfl
   | outcome p => rfl
   | review p => rfl
+  | close p j => rfl
+  | cont p m => simp [Command.render, parse, parseVerb, parseContinue, String.intercalate_singleton]
   | judge s f => rfl
   | ls => rfl
   | retire id => rfl
@@ -327,7 +342,7 @@ theorem parse_grant_sound (args : List String) (p q : Nat) (as : List Act) (h : 
       split at h
       all_goals first | (simp_all; done) | skip
       all_goals (try split at h)
-      all_goals (try simp [parseWatch, parseAuth] at h)
+      all_goals (try simp [parseWatch, parseAuth, parseContinue] at h)
       all_goals (try (split at h <;> simp at h))
       all_goals (try exact hw rfl)
 

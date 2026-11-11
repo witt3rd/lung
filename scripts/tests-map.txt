@@ -27,6 +27,7 @@ scripts/test_percall.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_provider_stall.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_reasoning_log.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_review.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
+scripts/test_session.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh
 scripts/test_standing_grant.sh: AGENTS.md CODEOWNERS docs/trust-ledger.md grants/standing.json scripts/chief-run scripts/closure-baseline.txt scripts/git-hermetic.sh scripts/land-direct scripts/lib-ran.sh scripts/pinned-libs.lock scripts/protected-paths.txt scripts/protected-set.sh scripts/standing-grant
 scripts/test_steer.sh: bin:lung-agent scripts/deliver-pr scripts/land-direct scripts/lib-ran.sh scripts/mock-serve.sh scripts/task scripts/validate
 scripts/test_stream.sh: bin:lung-agent scripts/lib-ran.sh scripts/mock-serve.sh

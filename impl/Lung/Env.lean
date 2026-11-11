@@ -58,6 +58,7 @@ structure Env where
   reasoning : Option Lung.Reasoning.Cfg := none                 -- where the model's reasoning text is kept beside the journal (`LUNG_REASONING_LOG=1`, decision 0021); never part of the context
   editSteer : Bool := false                                  -- the edit-milestone notice experiment is on (`LUNG_EDIT_STEER=1`, off by default; `LungSpec.EditSteer`)
   outcomes : Bool := false                                   -- the typed-outcome contract is on (`LungSpec.Outcome.enabled`): the final call keeps its tools, `finish` ends the run
+  session : Bool := false                                    -- the session switch is on (`LungSpec.SessionRound.on`, `LUNG_SESSION=1`, solo agents only): `finish` ends THIS PROCESS's round, not the run
 
 
 /-- Write a per-call number (`LungSpec.CallNumbers`, a record beside the chain: no event, no replay) to the journal; a run without one keeps none. -/

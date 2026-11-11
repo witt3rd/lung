@@ -112,6 +112,51 @@ exit 0
 -- stdout
 {"findings":[],"verdict":"unreviewed"}
 -- stderr
+== lung-agent [close]
+exit 1
+-- stdout
+-- stderr
+[close] the outcome JSON does not decode as an outcome (nothing was written)
+== lung-agent [close] [<T>/nope.journal] [{"outcome":"done"}]
+exit 1
+-- stdout
+-- stderr
+[close] <T>/nope.journal is not at a round end: no round to close (nothing was written)
+== lung-agent [close] [<T>/j-1] [{"outcome":"done"}]
+exit 1
+-- stdout
+-- stderr
+[close] <T>/j-1 is not at a round end: no round to close (nothing was written)
+== lung-agent [close] [<T>/j-1] [not json]
+exit 1
+-- stdout
+-- stderr
+[close] the outcome JSON does not decode as an outcome (nothing was written)
+== lung-agent [close] [<T>/j-1] [extra]
+exit 1
+-- stdout
+-- stderr
+[close] the outcome JSON does not decode as an outcome (nothing was written)
+== lung-agent [--continue]
+exit 1
+-- stdout
+-- stderr
+[continue] lung-agent.journal holds no round yet (no input event has been delivered): there is nothing to continue. Start it with a prompt. No model call was made.
+== lung-agent [--continue] [<T>/nope.journal]
+exit 1
+-- stdout
+-- stderr
+[continue] <T>/nope.journal holds no round yet (no input event has been delivered): there is nothing to continue. Start it with a prompt. No model call was made.
+== lung-agent [--continue] [<T>/nope.journal] [--message] [go on]
+exit 1
+-- stdout
+-- stderr
+[continue] <T>/nope.journal holds no round yet (no input event has been delivered): there is nothing to continue. Start it with a prompt. No model call was made.
+== lung-agent [--continue] [<T>/j-1] [--message] [go on]
+exit 1
+-- stdout
+-- stderr
+[continue] the session in <T>/j-1 has a call in flight: settle it with `lung-agent --recover <T>/j-1` first. It is not continued; no model call was made.
 == lung-agent [judge]
 exit 2
 -- stdout

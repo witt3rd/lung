@@ -7,6 +7,7 @@ import Lung.Ledger
 import Lung.CopilotNet
 import LungSpec.RoleGuard
 import LungSpec.RoleQueue
+import LungSpec.SessionRound
 import LungSpec.Instances
 /-! # Roles are profiles (decision 0007)
 
@@ -118,7 +119,11 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
   -- the typed-outcome contract (`LungSpec.Outcome.enabled`): a solo coder only, off unless `LUNG_OUTCOMES=1`; its `finish` is the last tool, after `recall`.
   -- A reviewer's run ends with `report_findings` instead (`LungSpec.ReviewTool.outcomesOn`: one tool ends a run, `Profile.finishTool`, and in a reviewer's
   -- profile it is the report).
-  let outcomes := LungSpec.ReviewTool.outcomesOn setup.reviewer (← IO.getEnv "LUNG_OUTCOMES") (setup.members.isNone && setup.sandbox.isSome)
+  -- the session switch (`LungSpec.SessionRound.enabled`, `LUNG_SESSION=1`, solo agents only): under it this process's ROUND ends at `finish`, and the run's
+  -- end is the harness's (`lung-agent close`). It turns the outcome contract on (`SessionRound.outcomesVar`: a round's end is a typed payload); off, the
+  -- variable is the one the caller had, byte for byte.
+  let session := LungSpec.SessionRound.on (← IO.getEnv "LUNG_SESSION") setup.reviewer (setup.members.isNone && setup.sandbox.isSome)
+  let outcomes := LungSpec.ReviewTool.outcomesOn setup.reviewer (LungSpec.SessionRound.outcomesVar session (← IO.getEnv "LUNG_OUTCOMES")) (setup.members.isNone && setup.sandbox.isSome)
   let base0 := setup.ports.push (Lung.Ports.recallPort storeR)
   -- the reviewer's tool (`LungSpec.ReviewTool.toolsFor`: after the base tools, before the finish tool), off unless `LUNG_REVIEWER=1`
   let toolPorts := (LungSpec.ReviewTool.toolsFor setup.reviewer outcomes base0.toList Lung.Ports.reportPort (Lung.Ports.finishPort callsR)).toArray
@@ -127,7 +132,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
       inbox := (← inboxFor setup jpath get), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
-      editSteer := (← IO.getEnv "LUNG_EDIT_STEER") == some "1" }
+      editSteer := (← IO.getEnv "LUNG_EDIT_STEER") == some "1", session }
   -- the profile's tool count and the number of the tool that ends the run: `report_findings` in a reviewer's run, else the finish tool (`LungSpec.ReviewTool.endSlot`)
   pure (env, Lung.Interp.profileOf lim (LungSpec.ReviewTool.toolCountFor setup.reviewer outcomes base0.size) gateRounds
     (LungSpec.ReviewTool.endSlot setup.reviewer outcomes base0.size))

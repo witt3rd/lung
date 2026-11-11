@@ -1,0 +1,588 @@
+import LungSpec.Session
+import LungSpec.OutcomeEnd
+import LungSpec.CliPlan
+/-! # The session driver: a round's end, a wake, and the continuation (decision 0030, item 1)
+
+A task is **one session** of the agent's context, hibernated and resumed (0030): the process ends after each round and is respawned
+CONTINUING its session, whose hibernation image is the journal (`Session.wake`). This module is what the driver needs for that, and the
+two ends it must not confuse:
+
+* **The switch** (`on`, `enabled`, `outcomesVar`): `LUNG_SESSION=1`, solo agents only, and never a reviewer (`on_reviewer`), off by default. With it off
+  the two functions the machine reads answer what they answered before, byte for byte (`endReportR_off`, `outcomesVar_off`); a journal that is not
+  at a round end has nothing to continue and is refused (`contVerdict_off` takes the switch as a parameter for exactly that reason: a log at a
+  round end is continued only under the switch that wrote the round end). With it on the outcome contract is on as well, because a round's end is
+  a typed payload (`finish`).
+* **A round end is not the run's end** (`endReportR`, `round_end_not_run_end`, `endReportR_round_entry`): under the switch the `report`
+  action writes a record of `Session.roundKind` carrying the outcome's payload, and never the run's record: the run's end (`Session.runEnded`)
+  is what it was, the journal's phase is `roundEnded`, and the run is closed only by the harness (`closeVerdict`, the `close` command).
+* **A wake reopens the round** (`resume`, `resume_idle`, `resume_unchanged`, `resume_inv`): a round end leaves the agent `done` and the
+  machine absorbs every later event (`terminal_absorbing`), so the continuation puts the replayed agent back to `idle` with the context, the
+  budget, the epoch and the commissioner the journal gave back. A turn that is not at a round end (something was in flight) is returned
+  untouched (`resume_unchanged`), so only the continuation's own path wakes a turn; `--recover` does not call `resume` at all.
+* **The message is one follow-up event, accepted exactly once** (`continueItem`, `continueQueue`, `continueQueue_fresh`,
+  `continueQueue_recorded`, `continueQueue_input`): it is an inbox item of the owner channel with an id derived from the journal's record
+  count and the message's hash, so the intake rule (`InboxIntake.intake`) admits it once and records its id in the same journal record as
+  the event (`HostAct.record e (some id)`); an id the journal already holds is not delivered again.
+* **The next request extends the history** (`continue_extends`): the message is appended to the context the wake replayed (then fitted),
+  so the request's context carries the whole previous context as a prefix, or carries a higher epoch (the explicit, counted break of an
+  elision: `Agent.fit_ctx'`).
+
+**The limitation this item accepts** (0030, "Open"; stated here as well as there): the *profile* is NOT recorded in the journal. `wake`
+replays the log under the profile the continuation was spawned with, and the driver re-reads the system text, the tool list and the
+limits from the environment and the disk (`CoreMain.recover` does the same). That is correct only while the continuation runs on the SAME
+host, in the SAME work tree, with the same settings: a repair round. Recording the primary prompt in the journal is a later item.
+
+What is **not** proved here: that a request after a wake extends the previous one **byte for byte** at the wire. The context half is
+`continue_extends`; the rendering half is `Stored.render_prefix_stable` (the step from one request to the next is an assistant block), and
+the system text and the stored texts must be the same, which is exactly the limitation above. `scripts/test_session.sh` checks the bytes at
+the mock provider's boundary (the first request's messages are a prefix of the second's). Nor that the handler performs these decisions
+(`CoreMain.closeJournal` appends `closeRecord` and prints `closeOut`; `CoreMain.continueSession` refuses with `contRefusal`, resumes with
+`resume`, delivers `continueQueue` and records the round end with `endReportR`). Nor that `Lung.Interp.Env.session` is set from `on` in
+`Lung.Roles.buildEnv` (the handler's wiring), nor that `jr.count` and `hash message` are the values `continueId` is meant to receive. -/
+namespace LungSpec.SessionRound
+open Lean LungSpec LungSpec.System
+
+/-! ## The switch -/
+
+/-- The session switch: `LUNG_SESSION=1`, solo agents only (the same shape as the outcome contract, `Outcome.enabled`). -/
+def enabled (var : Option String) (solo : Bool) : Bool := var == some "1" && solo
+
+theorem enabled_off (solo : Bool) : enabled none solo = false := rfl
+
+theorem enabled_iff (var : Option String) (solo : Bool) : enabled var solo = true ↔ var = some "1" ∧ solo = true := by
+  simp [enabled]
+
+/-- **A run whose `solo` is false is never a session**, whatever the variable says. Which runs are `solo` is the handler's choice, not this
+module's (`Lung.Roles.buildEnv` passes `setup.members.isNone && setup.sandbox.isSome`: a solo coder's kit alone). -/
+theorem enabled_solo (var : Option String) : enabled var false = false := by simp [enabled]
+
+/-- **The switch as a run reads it**: `LUNG_SESSION=1` for a solo agent that is not a reviewer. A reviewer's run ends with its typed report
+(`ReviewTool.outcomesOn`), so it is never a session (`on_reviewer`; the reviewer's own rounds are a later item, 0030). -/
+def on (var : Option String) (reviewer solo : Bool) : Bool := enabled var (solo && !reviewer)
+
+theorem on_off (solo : Bool) : on none false solo = false := rfl
+
+/-- **A reviewer is never a session**, whatever the environment says. -/
+theorem on_reviewer (var : Option String) (solo : Bool) : on var true solo = false := by simp [on, enabled]
+
+/-- **A run that is not a solo agent is never a session.** -/
+theorem on_not_solo (var : Option String) (reviewer : Bool) : on var reviewer false = false := by simp [on, enabled]
+
+/-- **A solo coder that is not a reviewer is a session exactly when the variable is `1`.** -/
+theorem on_solo_iff (var : Option String) : on var false true = true ↔ var = some "1" := by simp [on, enabled]
+
+/-- The variable the outcome contract reads, as the session switch leaves it: on, the contract is on (a round's end is a typed payload);
+off, exactly the variable the caller had. -/
+def outcomesVar (session : Bool) (var : Option String) : Option String := if session then some "1" else var
+
+/-- **With the session switch off, the outcome contract reads exactly what it read before.** -/
+theorem outcomesVar_off (var : Option String) : outcomesVar false var = var := rfl
+
+theorem outcomesVar_on (var : Option String) : outcomesVar true var = some "1" := rfl
+
+/-- **Off, the contract's own switch is unchanged**: the same `Outcome.enabled` answer, so `finish` is in the tool list exactly as before. -/
+theorem outcomesVar_off_enabled (var : Option String) (solo : Bool) :
+    Outcome.enabled (outcomesVar false var) solo = Outcome.enabled var solo := by
+  rw [outcomesVar_off]
+
+/-! ## The round's end, in the `report` action -/
+
+/-- **The `report` action's end, with the session switch**: under it, the round's end is a record of `Session.roundKind` carrying the
+outcome's payload (once per process: `Outcome.finalize`'s `cur`); without it, exactly `System.endReport` (the run's end). -/
+def endReportR (round on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
+    Option (Option Entry × String) :=
+  if round then
+    (Outcome.finalize cur (Outcome.ofReport store final p)).map fun r =>
+      (some (Session.roundRecord (Outcome.ofReport store final p)), r.2)
+  else System.endReport on store final p cur
+
+/-- **Off, the end is exactly what it was** (`System.endReport`, the run's end or the reply's words). -/
+theorem endReportR_off (on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
+    endReportR false on store final p cur = System.endReport on store final p cur := by
+  simp [endReportR]
+
+/-- **Under the switch a round's end is the round's record and the outcome's words**: `Session.roundRecord` (whose kind is not the run's,
+`Session.roundKind_ne_outcome`) and `Outcome.render`; a second end in the same process writes nothing (`endReportR_round_once`). -/
+theorem endReportR_round (on : Bool) (store : Array String) (final : Bool) (p : Payload) :
+    endReportR true on store final p none =
+      some (some (Session.roundRecord (Outcome.ofReport store final p)), Outcome.render (Outcome.ofReport store final p)) := by
+  simp [endReportR, Outcome.finalize]
+
+/-- **A process reports its round once**: a second end in the same process writes nothing, as the run's end did. -/
+theorem endReportR_round_once (on : Bool) (store : Array String) (final : Bool) (p : Payload) (r : String) :
+    endReportR true on store final p (some r) = none := by
+  simp [endReportR, Outcome.finalize]
+
+/-- **What the switch writes is a round end's record** (`Session.roundRecord`), whatever the reply said: never the run's, whose kind is
+`"outcome"` (`Session.roundKind_ne_outcome`), so `outcomeOf` never reads it (`Session.round_end_ignored`). -/
+theorem endReportR_round_entry (on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String)
+    (e : Option Entry × String) (he : e ∈ endReportR true on store final p cur) :
+    e.1 = some (Session.roundRecord (Outcome.ofReport store final p)) := by
+  cases cur with
+  | none =>
+    simp only [endReportR, reduceIte, Outcome.finalize, Option.map_some, Option.mem_def, Option.some.injEq] at he
+    rw [← he]
+  | some r => simp [endReportR, Outcome.finalize] at he
+
+/-- **A round end leaves the run open.** The record the session switch writes is not the run's end (`Session.mark_roundRecord`): the
+run's end is what it was, and the journal's phase is `roundEnded`. What follows from that phase is the handlers' business and is NOT stated
+here: that `--recover` does not refuse such a journal is the handler's (`CoreMain.recover`, checked in `scripts/test_session.sh` A2), and that
+`close` closes it is `closeVerdict_closed`. -/
+theorem round_end_not_run_end (log : List Entry) (o : LungSpec.Outcome.Outcome) (hr : Session.runEnded log = false) :
+    Session.runEnded (log ++ [Session.roundRecord o]) = false ∧ Session.phase (log ++ [Session.roundRecord o]) = Session.Phase.roundEnded :=
+  ⟨by rw [Session.runEnded_round]; exact hr, Session.phase_round log o hr⟩
+
+/-! ## The wake: the turn a continuation starts from -/
+
+/-- **The turn a woken session continues from.** A round end leaves the agent `done` (its `finish` ended the round) and the machine
+absorbs every later event (`terminal_absorbing`): a continuation puts the replayed agent back to `idle`, with the context, the budget, the
+epoch, the parent and the admission cap the journal gave back, and nothing held. A turn that is not at a round end is returned untouched. -/
+def resume (t : Turn) : Turn :=
+  if t.held = none ∧ t.agent.phase = .done then { t with agent := { t.agent with phase := .idle } } else t
+
+/-- **The resumed turn keeps the session and is ready for the next round.** -/
+theorem resume_idle {t : Turn} (hheld : t.held = none) (hph : t.agent.phase = .done) :
+    (resume t).agent.phase = .idle ∧ (resume t).agent.ctx = t.agent.ctx ∧ (resume t).agent.budget = t.agent.budget ∧
+      (resume t).agent.epoch = t.agent.epoch ∧ (resume t).agent.parent = t.agent.parent ∧
+      (resume t).agent.admitCap = t.agent.admitCap ∧ (resume t).held = none := by
+  have h : t.held = none ∧ t.agent.phase = .done := ⟨hheld, hph⟩
+  simp [resume, h]
+
+/-- **A turn that is not at a round end is not touched**: something was in flight, and settling it is the recovery's business. -/
+theorem resume_unchanged {t : Turn} (h : ¬ (t.held = none ∧ t.agent.phase = .done)) : resume t = t := by
+  simp [resume, h]
+
+/-- **A wake does not break the agent's well-formedness**: `Agent.Wf` holds of the resumed agent. Where the turn is at a round end it is
+resumed to `idle` with nothing in flight (`resume_idle`), so the in-flight clauses are vacuous there; a turn that is not at a round end is
+returned as it was (`resume_unchanged`), and its well-formedness is the hypothesis. -/
+theorem resume_agent_wf {t : Turn} (h : t.agent.Wf) : (resume t).agent.Wf := by
+  by_cases hc : t.held = none ∧ t.agent.phase = .done
+  · obtain ⟨h1, _, _, _, _, h6⟩ := h
+    have h6' : ∀ b ∈ (resume t).agent.ctx ++ (resume t).agent.pending ++ (resume t).agent.later,
+        Block.admitted (resume t).agent.admitCap b := by
+      intro b hb
+      have hb' : b ∈ t.agent.ctx ++ t.agent.pending ++ t.agent.later := by
+        simpa [resume, hc, Agent.later, List.append_assoc] using hb
+      simpa [resume, hc] using h6 b hb'
+    exact ⟨by simp [resume, hc, h1], by simp [resume, hc], by simp [resume, hc], by simp [resume, hc],
+      by simp [resume, hc], h6'⟩
+  · rw [resume_unchanged hc]; exact h
+
+/-- **The turn's invariant survives a wake**: `Turn.Inv` holds of the resumed turn, so the continued round starts from a state the machine's
+theorems apply to (the spend cap, the held-reply clauses and the agent's well-formedness are all kept). -/
+theorem resume_inv (p : Profile) {t : Turn} (h : Turn.Inv p t) : Turn.Inv p (resume t) := by
+  by_cases hc : t.held = none ∧ t.agent.phase = .done
+  · have hspent : (resume t).agent.spent = t.agent.spent := by simp [resume, hc, Agent.spent]
+    have hheld : (resume t).held = none := by simp [resume, hc]
+    refine ⟨⟨resume_agent_wf h.1.1, by rw [hspent]; exact h.1.2⟩, ?_, ?_, ?_⟩
+    · intro hn
+      obtain ⟨b1, b2⟩ := h.2.1 hc.1
+      exact ⟨by simpa [resume, hc] using b1, by simpa [resume, hc] using b2⟩
+    · intro hs
+      rw [hheld] at hs
+      exact absurd hs (by decide)
+    · intro hs
+      rw [hheld] at hs
+      exact absurd hs (by decide)
+  · rw [resume_unchanged hc]; exact h
+
+/-! ## The continuation's message: one follow-up event, accepted exactly once -/
+
+/-- The item a continuation message is: a steer from the commissioner (the owner channel), as a bare inbox file is
+(`Rebuild.pollItem`). -/
+def continueItem (id : String) : InboxItem := ⟨id, 1, .owner, .steer⟩
+
+/-- **The id of a continuation message**: the journal's record count and the message's hash. A message delivered at a new point of the
+journal is a new item; the same message at the same point is the same item, and the intake rule refuses an id the journal already holds
+(`continueQueue_recorded`). -/
+def continueId (records : Nat) (h : UInt64) : String := "continue-" ++ toString records ++ "-" ++ toString h
+
+/-- **The queue of a continuation**: the intake decision (`InboxIntake.intake`) on the one item, each admitted item as the machine's input
+event **paired with the id it admits**, which is the shape the host loop records as one entry (`HostAct.record e (some id)`): the event and its
+id cannot be separated. Whether the intake rule admits the item at all is `continueQueue_fresh` / `continueQueue_recorded`. -/
+def continueQueue (seen : List String) (cap : Nat) (id : String) (h n : Nat) : List (SEvent × Option String) :=
+  (intake seen [continueItem id]).map fun it => (inboxEvent cap it h n, some it.id)
+
+/-- The event an admitted continuation is: a delivery from the commissioner with the stored message. -/
+theorem continueQueue_event (cap : Nat) (id : String) (h n : Nat) :
+    inboxEvent cap (continueItem id) h n = .deliver .owner ⟨1, resultPayload cap h n⟩ := rfl
+
+/-- **A message the journal does not hold is one input event**, with its id to be recorded with it: the queue is exactly that pair. -/
+theorem continueQueue_fresh (seen : List String) (cap : Nat) (id : String) (h n : Nat) (hm : id ∉ seen) :
+    continueQueue seen cap id h n = [(.deliver .owner ⟨1, resultPayload cap h n⟩, some id)] := by
+  simp [continueQueue, continueItem, intake, hm, inboxEvent]
+
+/-- **A message the journal already holds is not delivered again** (the intake rule, `InboxIntake.intake_fresh`): nothing is appended. -/
+theorem continueQueue_recorded (seen : List String) (cap : Nat) (id : String) (h n : Nat) (hm : id ∈ seen) :
+    continueQueue seen cap id h n = [] := by
+  simp [continueQueue, continueItem, intake, hm]
+
+/-- **What a continuation delivers is an input event** (`Session.inputEvent`, which is the first half of `Session.acceptable`); the second
+half — that the log holds no run end — is the session's, not the queue's, and is `continue_accepts`. -/
+theorem continueQueue_input (seen : List String) (cap : Nat) (id : String) (h n : Nat) (hm : id ∉ seen) :
+    ∀ x ∈ continueQueue seen cap id h n, Session.inputEvent x.1 := by
+  rw [continueQueue_fresh seen cap id h n hm]
+  intro x hx
+  rw [List.mem_singleton] at hx
+  rw [hx]
+  exact decide_eq_true_eq.mpr trivial
+
+/-! ## The continuation extends the history -/
+
+/-- An agent that may call (`canCall`) starts its next call over its fitted context: the request's context and epoch are the fit's. -/
+theorem proceed_req (s : Agent) (hc : s.canCall = true) :
+    s.proceed.1.req.context = s.fit.ctx ∧ s.proceed.1.req.epoch = s.fit.epoch := by
+  unfold Agent.proceed
+  rw [hc]
+  exact ⟨rfl, rfl⟩
+
+/-- **A commission's first request extends the context it was given** (`fit_ctx'`): the message is appended, then fitted, so the whole
+previous context is a prefix of the new request's, or the epoch rose (an elision, the explicit and counted cache break). -/
+theorem deliver_request_extends (t : Turn) (e : Envelope) (hph : t.agent.phase = .idle)
+    (hs : e.payload.size ≤ t.agent.admitCap) (hc : t.agent.canCall = true) :
+    t.agent.ctx <+: (agentStep (fun _ => false) t.agent (.deliver e)).1.req.context ∨
+      t.agent.epoch < (agentStep (fun _ => false) t.agent (.deliver e)).1.req.epoch := by
+  have hkey : (agentStep (fun _ => false) t.agent (.deliver e)).1 =
+      ({ t.agent with parent := e.sender, ctx := t.agent.ctx ++ [Block.user e.sender e.payload] } : Agent).proceed.1 := by
+    simp only [agentStep, hph, hs, ite_true, Agent.proceed]
+  have hcan : ({ t.agent with parent := e.sender, ctx := t.agent.ctx ++ [Block.user e.sender e.payload] } : Agent).canCall = true := by
+    simpa [Agent.canCall] using hc
+  obtain ⟨h1, h2⟩ := proceed_req _ hcan
+  rw [hkey, h1, h2]
+  exact fit_ctx' _ t.agent.ctx t.agent.epoch (by simp) (by simp)
+
+/-- **The continuation's first request carries the whole previous context as a prefix** (or a higher epoch: an elision, the explicit and
+counted cache break, `fit_ctx'`). The message is appended to the context the wake replayed and the request is that context fitted: every block
+of the previous context is still in it, in order, so the previous request's messages are a prefix of the new one once the reply step is added
+(`Stored.render_prefix_stable`) — under the same profile and the same stored texts, which is exactly the limitation in this module's header. -/
+theorem continue_extends (p : Profile) (t : Turn) (ch : Channel) (hch : ch ≠ .observer) (e : Envelope)
+    (hph : t.agent.phase = .idle) (hs : e.payload.size ≤ t.agent.admitCap) (hc : t.agent.canCall = true) :
+    t.agent.ctx <+: (turnStep p t (.deliver ch e)).1.agent.req.context ∨
+      t.agent.epoch < (turnStep p t (.deliver ch e)).1.agent.req.epoch := by
+  have hstep : (turnStep p t (.deliver ch e)).1.agent = (agentStep (fun _ => false) t.agent (.deliver e)).1 := by
+    cases ch with
+    | observer => exact absurd rfl hch
+    | owner => rfl
+    | peer => rfl
+  rw [hstep]
+  exact deliver_request_extends t e hph hs hc
+
+/-! ## `close JOURNAL OUTCOME-JSON`: the harness's run end
+
+The run's end is the harness's, never the agent's (`finish` ends a round). `close` appends the one run-end record (`Outcome.record`) to a
+journal whose last mark is a round end, and refuses anything else. Each refusal is a typed `CloseVerdict`, so the handler prints the spec's
+words and exits the spec's code; the only data read is the typed journal (`rebuild`) and the outcome JSON, decoded by `Outcome.decode`. -/
+
+/-- What `close` may say: the record it appended, or why it appended none. -/
+inductive CloseVerdict where
+  | closed (o : LungSpec.Outcome.Outcome)
+  | noRoundEnd
+  | badOutcome
+  | alreadyEnded (o : LungSpec.Outcome.Outcome)
+  deriving DecidableEq
+
+/-- **The decision `close` makes**, from the log's run end, the outcome JSON and the log's phase, in that order: a run that already ended is
+refused (and named); an outcome JSON that does not decode (or is not well formed: `Outcome.decode` is the spec's reader) is refused; a log whose
+phase is not a round end is refused; else it decides `closed o` (the record that appends is `closeRecord`, the words `closeOut`). -/
+def closeVerdict (log : List Entry) (json : Option String) : CloseVerdict :=
+  match Outcome.outcomeOf log with
+  | some o => .alreadyEnded o
+  | none =>
+    match json.bind fun j => (Json.parse j).toOption.bind Outcome.decode with
+    | none => .badOutcome
+    | some o => if Session.phase log = Session.Phase.roundEnded then .closed o else .noRoundEnd
+
+/-- **A journal that already holds the run's end is refused**, naming it: nothing is appended. -/
+theorem closeVerdict_ended (log : List Entry) (o : LungSpec.Outcome.Outcome) (json : Option String)
+    (h : Outcome.outcomeOf log = some o) : closeVerdict log json = .alreadyEnded o := by
+  simp [closeVerdict, h]
+
+/-- **An outcome JSON that does not decode is refused** (and a well-formedness rule of `Outcome.decode` is the spec's, not a word list). -/
+theorem closeVerdict_bad (log : List Entry) (json : Option String) (h : Outcome.outcomeOf log = none)
+    (hj : json.bind (fun j => (Json.parse j).toOption.bind Outcome.decode) = none) : closeVerdict log json = .badOutcome := by
+  simp [closeVerdict, h, hj]
+
+/-- **A journal whose phase is not a round end is refused**: there is no round to close. -/
+theorem closeVerdict_noRound (log : List Entry) (json : Option String) (o : LungSpec.Outcome.Outcome)
+    (h : Outcome.outcomeOf log = none) (hj : json.bind (fun j => (Json.parse j).toOption.bind Outcome.decode) = some o)
+    (hp : Session.phase log ≠ Session.Phase.roundEnded) : closeVerdict log json = .noRoundEnd := by
+  simp [closeVerdict, h, hj, hp]
+
+/-- **A journal at a round end, with an outcome JSON that decodes, is closed with that outcome**: the decision is `closed o` (the record it
+names is `Outcome.record o`, `closeRecord_eq`; that appending it ends the run is `close_closes`). -/
+theorem closeVerdict_closed (log : List Entry) (json : Option String) (o : LungSpec.Outcome.Outcome)
+    (h : Outcome.outcomeOf log = none) (hj : json.bind (fun j => (Json.parse j).toOption.bind Outcome.decode) = some o)
+    (hp : Session.phase log = Session.Phase.roundEnded) : closeVerdict log json = .closed o := by
+  simp [closeVerdict, h, hj, hp]
+
+/-- **Closing ends the run**: the run-end record appended to a log whose run has not ended makes the phase `runEnded`. That this is the
+refusal of a delivery — and so of `--recover`'s and `--continue`'s resumption — is the spec's `Session.acceptable_iff` with
+`Session.runEnded_not_acceptable`, and the handlers' beyond that (`contVerdict_ended` here, checked in `scripts/test_session.sh` D). The
+`endReads` hypothesis is `Outcome.outcomeOf_record`'s own (the toolchain's JSON text functions), as in `Session`. -/
+theorem close_closes (log : List Entry) (o : LungSpec.Outcome.Outcome) (hok : o.ok = true) (hp : Session.endReads o)
+    (hr : Session.runEnded log = false) :
+    Session.phase (log ++ [Outcome.record o]) = Session.Phase.runEnded := by
+  rw [Session.phase_snoc]
+  cases hph : Session.phase log with
+  | runEnded => rw [Session.phase_runEnded_iff] at hph; rw [hph] at hr; exact absurd hr (by decide)
+  | running =>
+    show Session.step Session.Phase.running (Entry.record "outcome" o.toJson.compress) = Session.Phase.runEnded
+    have hm : Session.mark (Entry.record "outcome" o.toJson.compress) = true := Session.mark_outcome_record hok hp
+    rw [Session.step_running_record, hm, ite_eq_left rfl]
+  | roundEnded =>
+    show Session.step Session.Phase.roundEnded (Entry.record "outcome" o.toJson.compress) = Session.Phase.runEnded
+    have hm : Session.mark (Entry.record "outcome" o.toJson.compress) = true := Session.mark_outcome_record hok hp
+    rw [Session.step_round_record, hm, ite_eq_left rfl]
+
+/-- **The record `close` appends, as a plan**: the run-end record when the decision is `closed`, and `none` when it refused. A handler that
+appends what this names writes nothing on a refusal and never has to look at the verdict. -/
+def closeRecord (log : List Entry) (json : Option String) : Option Entry :=
+  match closeVerdict log json with
+  | .closed o => some (Outcome.record o)
+  | _ => none
+
+/-- **`close` writes something exactly when it decided `closed`.** -/
+theorem closeRecord_isSome (log : List Entry) (json : Option String) :
+    (closeRecord log json).isSome ↔ ∃ o, closeVerdict log json = .closed o := by
+  unfold closeRecord
+  cases hv : closeVerdict log json with
+  | closed o' => simp
+  | noRoundEnd => simp
+  | badOutcome => simp
+  | alreadyEnded o' => simp
+
+/-- **What `close` writes is the run's end**: the record of the outcome the decision named. -/
+theorem closeRecord_eq (log : List Entry) (json : Option String) (o : LungSpec.Outcome.Outcome)
+    (h : closeVerdict log json = .closed o) : closeRecord log json = some (Outcome.record o) := by
+  unfold closeRecord
+  rw [h]
+
+/-- **Nothing is written unless the decision is `closed`.** -/
+theorem closeRecord_none (log : List Entry) (json : Option String) (h : closeRecord log json = none) :
+    ∃ v, closeVerdict log json = v ∧ ∀ o, v ≠ .closed o := by
+  cases hv : closeVerdict log json with
+  | closed o =>
+    exfalso
+    unfold closeRecord at h
+    rw [hv] at h
+    exact absurd h (by simp)
+  | noRoundEnd => exact ⟨_, rfl, fun o h' => by cases h'⟩
+  | badOutcome => exact ⟨_, rfl, fun o h' => by cases h'⟩
+  | alreadyEnded o => exact ⟨_, rfl, fun o h' => by cases h'⟩
+
+/-- The exit code of a `close` decision: 0 for `closed` (the one verdict `closeRecord` writes on, `closeRecord_isSome`), 1 for every
+refusal (a refusal is not a success). -/
+def closeExit : CloseVerdict → Nat
+  | .closed _ => 0
+  | .noRoundEnd | .badOutcome | .alreadyEnded _ => 1
+
+theorem closeExit_closed (o : LungSpec.Outcome.Outcome) : closeExit (.closed o) = 0 := rfl
+
+theorem closeExit_refused (v : CloseVerdict) (h : ∀ o, v ≠ .closed o) : closeExit v = 1 := by
+  cases v <;> first | rfl | exact absurd rfl (h _)
+
+/-- **What `close` prints**, one line, naming the journal and the typed reason; the outcome's own words are the spec's `Outcome.render`. -/
+def closeSay (path : String) : CloseVerdict → String
+  | .closed o => s!"[close] {path} ended the run: " ++ Outcome.render o
+  | .noRoundEnd => s!"[close] {path} is not at a round end: no round to close (nothing was written)"
+  | .badOutcome => s!"[close] the outcome JSON does not decode as an outcome (nothing was written)"
+  | .alreadyEnded o => s!"[close] the run in {path} already ended: " ++ Outcome.render o ++ " It is not closed again."
+
+theorem closeSay_closed (path : String) (o : LungSpec.Outcome.Outcome) :
+    ∃ a b, closeSay path (.closed o) = a ++ Outcome.render o ++ b :=
+  ⟨s!"[close] {path} ended the run: ", "", by simp [closeSay]⟩
+
+theorem closeSay_ended (path : String) (o : LungSpec.Outcome.Outcome) :
+    ∃ a b, closeSay path (.alreadyEnded o) = a ++ Outcome.render o ++ b :=
+  ⟨s!"[close] the run in {path} already ended: ", " It is not closed again.", by simp [closeSay]⟩
+
+/-- **What `close` prints and exits with**, as a plan: the words of the decision and its exit code, in one value. -/
+def closeOut (path : String) (log : List Entry) (json : Option String) : CliPlan.Output :=
+  match closeVerdict log json with
+  | .closed o => { out := [closeSay path (.closed o)] }
+  | v => { err := [closeSay path v], exit := closeExit v }
+
+/-- **`close`'s exit code is the verdict's** (`closeExit`): with `closeOut_exit_closed` and `closeOut_exit_refused` it is 0 exactly when the
+decision was `closed`, so a caller that reads only the exit code learns whether the run's end was written. -/
+theorem closeOut_exit (path : String) (log : List Entry) (json : Option String) :
+    (closeOut path log json).exit = closeExit (closeVerdict log json) := by
+  unfold closeOut
+  cases closeVerdict log json <;> rfl
+
+theorem closeOut_exit_closed (path : String) (log : List Entry) (json : Option String) (o : LungSpec.Outcome.Outcome)
+    (h : closeVerdict log json = .closed o) : (closeOut path log json).exit = 0 := by
+  rw [closeOut_exit, h]; rfl
+
+theorem closeOut_exit_refused (path : String) (log : List Entry) (json : Option String) (v : CloseVerdict)
+    (h : closeVerdict log json = v) (hn : ∀ o, v ≠ .closed o) : (closeOut path log json).exit = 1 := by
+  rw [closeOut_exit, h]; exact closeExit_refused v hn
+
+/-- **The words of a continuation refused because the run has ended**, naming the outcome the journal holds (`Outcome.render`: the record's
+own, never a sentence of ours) and saying that no model call was made. That such a journal accepts no delivery is
+`Session.runEnded_not_acceptable`; the handler prints this line and returns `contExit` (`contSay`). -/
+def refuseEnded (path : String) (o : LungSpec.Outcome.Outcome) : String :=
+  s!"[continue] the session in {path} has ended: " ++ Outcome.render o ++ " It is not continued; no model call was made."
+
+theorem refuseEnded_mentions (path : String) (o : LungSpec.Outcome.Outcome) :
+    ∃ a b, refuseEnded path o = a ++ Outcome.render o ++ b :=
+  ⟨s!"[continue] the session in {path} has ended: ", " It is not continued; no model call was made.", by simp [refuseEnded]⟩
+
+/-! ## What `--continue` decides before it wakes anything -/
+
+/-- What a continuation decides from the journal alone: the run has ended (refused, named); no round has run yet (nothing was ever delivered:
+refused); a call is in flight (refused: settling it is `--recover`'s business, and a continuation of a half-settled round would continue a
+context nothing finished); the switch is off (a round's end is only recorded under `LUNG_SESSION=1`, so there is nothing to continue); or the
+session is woken. -/
+inductive ContVerdict where
+  | ended (o : LungSpec.Outcome.Outcome)
+  | notStarted
+  | inFlight
+  | offSwitch
+  | go
+  deriving DecidableEq
+
+/-- **The decision `--continue` makes**, from the log's run end, its events and its phase (the typed journal, nothing else): a run that ended is
+refused and named; a log with no event at all has no round to continue; a log at a round end is woken under the switch, and refused as `offSwitch`
+without it; any other log has something in flight. -/
+def contVerdict (session : Bool) (log : List Entry) : ContVerdict :=
+  match Outcome.outcomeOf log with
+  | some o => .ended o
+  | none =>
+    if Session.eventsOf log = [] then .notStarted
+    else if Session.phase log = Session.Phase.roundEnded then (if session then .go else .offSwitch) else .inFlight
+
+/-- **`--continue` refuses a run that has ended, and names it** (`Session.runEnded_not_acceptable`: a run end accepts no delivery). -/
+theorem contVerdict_ended (session : Bool) (log : List Entry) (o : LungSpec.Outcome.Outcome)
+    (h : Outcome.outcomeOf log = some o) : contVerdict session log = .ended o := by
+  simp [contVerdict, h]
+
+/-- **`--continue` goes at a round end under the switch.** -/
+theorem contVerdict_go (log : List Entry) (h : Outcome.outcomeOf log = none) (hev : Session.eventsOf log ≠ [])
+    (hp : Session.phase log = Session.Phase.roundEnded) : contVerdict true log = .go := by
+  simp [contVerdict, h, hev, hp]
+
+/-- **Without the switch there is no round end to continue**: a log at a round end is refused as `offSwitch` (the record that would be there
+is written only under the switch, `endReportR`). -/
+theorem contVerdict_off (log : List Entry) (h : Outcome.outcomeOf log = none) (hev : Session.eventsOf log ≠ [])
+    (hp : Session.phase log = Session.Phase.roundEnded) : contVerdict false log = .offSwitch := by
+  simp [contVerdict, h, hev, hp]
+
+/-- **A log that has seen an event and is neither ended nor at a round end has something in flight.** -/
+theorem contVerdict_inFlight (session : Bool) (log : List Entry) (h : Outcome.outcomeOf log = none)
+    (hev : Session.eventsOf log ≠ []) (hp : Session.phase log ≠ Session.Phase.roundEnded) :
+    contVerdict session log = .inFlight := by
+  simp [contVerdict, h, hev, hp]
+
+/-- **A journal with no event at all has no round to continue** (an empty journal, or one a process opened and died in before its first
+delivery): refused, and no model is called. -/
+theorem contVerdict_notStarted (session : Bool) (log : List Entry) (h : Outcome.outcomeOf log = none)
+    (hev : Session.eventsOf log = []) : contVerdict session log = .notStarted := by
+  simp [contVerdict, h, hev]
+
+/-- The exit code of a continuation decision: 0 for `go` (the round runs), 1 for every refusal. -/
+def contExit : ContVerdict → Nat
+  | .go => 0
+  | .ended _ | .notStarted | .inFlight | .offSwitch => 1
+
+theorem contExit_go : contExit .go = 0 := rfl
+
+theorem contExit_refused (v : ContVerdict) (h : v ≠ .go) : contExit v = 1 := by
+  cases v <;> first | rfl | exact absurd rfl h
+
+/-- **What `--continue` prints when it refuses**, one line, from the typed journal. -/
+def contSay (path : String) : ContVerdict → String
+  | .go => ""
+  | .ended o => refuseEnded path o
+  | .notStarted => s!"[continue] {path} holds no round yet (no input event has been delivered): there is nothing to continue. Start it with a prompt. No model call was made."
+  | .inFlight => s!"[continue] the session in {path} has a call in flight: settle it with `lung-agent --recover {path}` first. It is not continued; no model call was made."
+  | .offSwitch => s!"[continue] {path} is at a round end, and a round end is only recorded under LUNG_SESSION=1: set it, on the same host and in the same work tree. It is not continued; no model call was made."
+
+theorem contSay_ended (path : String) (o : LungSpec.Outcome.Outcome) : contSay path (.ended o) = refuseEnded path o := rfl
+
+/-- **The refusal `--continue` prints, as a plan**: `some` (the words and the exit code) when the continuation is refused, `none` when it goes.
+A handler that prints this and returns its code refuses exactly the refusals, and never has to look at the verdict. -/
+def contRefusal (path : String) (session : Bool) (log : List Entry) : Option CliPlan.Output :=
+  match contVerdict session log with
+  | .go => none
+  | v => some { err := [contSay path v], exit := contExit v }
+
+/-- **A continuation is refused exactly when the decision is not `go`** (so the handler's `if let some refusal := ...` fires precisely there). -/
+theorem contRefusal_go (path : String) (session : Bool) (log : List Entry) :
+    contRefusal path session log = none ↔ contVerdict session log = .go := by
+  unfold contRefusal
+  cases contVerdict session log <;> simp
+
+/-- **A refused continuation names the reason and exits 1.** -/
+theorem contRefusal_refused (path : String) (session : Bool) (log : List Entry) (v : ContVerdict)
+    (h : contVerdict session log = v) (hn : v ≠ .go) :
+    contRefusal path session log = some { err := [contSay path v], exit := 1 } := by
+  unfold contRefusal
+  rw [h]
+  simp [contExit_refused v hn]
+
+/-- What a round's end says under the switch: the round's words, then that the run is the harness's to close (the sentence names the `close`
+line to run, so a caller is never left thinking the task ended). -/
+def roundEndSay (path text : String) : String :=
+  "[session] round ended: " ++ text ++ " The run is not ended: the harness ends it with `lung-agent close " ++ path ++ " OUTCOME-JSON`."
+
+theorem roundEndSay_mentions (path text : String) : ∃ a b, roundEndSay path text = a ++ text ++ b :=
+  ⟨"[session] round ended: ", " The run is not ended: the harness ends it with `lung-agent close " ++ path ++ " OUTCOME-JSON`.", by
+    simp [roundEndSay, String.append_assoc]⟩
+
+
+/-- **A session at that log whose run has not ended accepts the continuation's input event** (`Session.acceptable`: an input event and no run
+end), for an id the journal does not hold, so a round end is continued and only the run's end is refused (`Session.runEnded_not_acceptable`).
+The session's profile is `Session.witnessProfile`: `acceptable` reads the log and the event, never the profile. -/
+theorem continue_accepts (log : List Entry) (cap : Nat) (id : String) (h n : Nat) (seen : List String) (hm : id ∉ seen)
+    (hr : Session.runEnded log = false) :
+    Session.acceptable ⟨Session.witnessProfile, log⟩ (.deliver .owner ⟨1, resultPayload cap h n⟩) := by
+  refine ⟨?_, hr⟩
+  have hq := continueQueue_input seen cap id h n hm (.deliver .owner ⟨1, resultPayload cap h n⟩, some id) ?_
+  · exact hq
+  · rw [continueQueue_fresh seen cap id h n hm]
+    simp
+
+/-! ## Not vacuous: each conditional statement has a case where its hypothesis holds -/
+
+/-- The switch is on for a solo agent under `LUNG_SESSION=1` (its hypothesis can be met). -/
+theorem witness_enabled : enabled (some "1") true = true := rfl
+
+/-- A turn of the machine as `agentInit` makes it under `Session.witnessProfile`, with one admitted input in its context: the shape a woken
+session has after `resume` (the witnesses below use it). -/
+def witnessTurn : Turn := { agent := { agentInit Session.witnessProfile with ctx := [.user 1 (.ref 0 3)] } }
+
+theorem witnessTurn_phase : witnessTurn.agent.phase = .idle := rfl
+
+theorem witnessTurn_held : witnessTurn.held = none := rfl
+
+/-- **The wake of a turn at a round end**: its phase is `idle` after it and the context is kept, for the concrete turn `witnessTurn` at a round
+end (`resume_idle`'s hypothesis holds there, so the statement is not vacuous). -/
+theorem witness_resume :
+    (resume { witnessTurn with agent := { witnessTurn.agent with phase := .done } }).agent.phase = .idle ∧
+      (resume { witnessTurn with agent := { witnessTurn.agent with phase := .done } }).agent.ctx = witnessTurn.agent.ctx := by
+  have h := resume_idle (t := { witnessTurn with agent := { witnessTurn.agent with phase := .done } }) rfl rfl
+  exact ⟨h.1, h.2.1⟩
+
+/-- **A fresh continuation is one input event carrying its id**, for an id no journal holds (`continueQueue_fresh`'s hypothesis holds there). -/
+theorem witness_continueQueue :
+    continueQueue [] 250 (continueId 7 42) 0 3 = [(.deliver .owner ⟨1, .ref 0 3⟩, some (continueId 7 42))] :=
+  continueQueue_fresh [] 250 _ 0 3 (by simp)
+
+/-- The log a round of a session leaves: the delivered input, then the round end's record. -/
+def roundLog : List Entry := [.ev (.deliver .owner ⟨1, .ref 0 3⟩) none, Session.roundRecord (.done [])]
+
+/-- **`--continue` goes on the journal a round leaves** (`contVerdict_go`'s hypothesis holds there: an event, a round end, no run end). -/
+theorem witness_contVerdict : contVerdict true roundLog = .go := by
+  refine contVerdict_go _ ?_ ?_ ?_
+  · simp only [roundLog, Outcome.outcomeOf, List.findSome?_cons, Session.roundRecord, Session.roundKind]
+    rfl
+  · simp [roundLog, Session.eventsOf]
+  · rfl
+
+/-- **A continuation's request extends the context it was given** (`continue_extends`'s hypothesis holds: an idle turn with an
+admission cap that admits the message and an allowance that may call), and the conclusion is decided for that case. -/
+theorem witness_continue_extends :
+    witnessTurn.agent.ctx <+: (turnStep Session.witnessProfile witnessTurn (.deliver .owner ⟨1, .ref 4 3⟩)).1.agent.req.context :=
+  continue_extends Session.witnessProfile witnessTurn .owner (by decide) ⟨1, .ref 4 3⟩ rfl (by decide) (by decide) |>.resolve_right (by decide)
+
+end LungSpec.SessionRound

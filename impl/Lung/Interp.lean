@@ -1,5 +1,6 @@
 import Lung.Env
 import Lung.ModelCall
+import LungSpec.SessionRound
 /-! # The interpreter (decision 0007)
 
 Run the proved machine and answer its actions. All ordering is `hostStep` (proved); this module performs the list in order: the verifier
@@ -71,7 +72,8 @@ def poll (e : Env) : IO (List (SEvent × Option String)) := do
   e.seen.modify (LungSpec.Provenance.admitIdsE seen items ++ ·)
   pure out
 
-/-- Perform a run's end as the spec decided it (`LungSpec.System.endReport`): the record, if any, goes to the journal and the words become the report; nothing when the run already ended. -/
+/-- Perform a run's end as the spec decided it (`LungSpec.System.endReport`, or `LungSpec.SessionRound.endReportR` under the session switch): the
+record, if any, goes to the journal and the words become the report; nothing when the run (or, under the switch, this round) already ended. -/
 def applyEnd (e : Env) (report : IO.Ref (Option String)) (r : Option (Option LungSpec.Entry × String)) : IO Unit := do
   for (entry, text) in r do
     for en in entry do for j in e.journal do j.append en
@@ -131,8 +133,9 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         note e (LungSpec.CallNumbers.gateRec ms)
         e.stats.modify fun x => { x with gateMs := x.gateMs + ms }
       | .report p =>
-        -- the end: under the contract the one typed outcome (the `finish` the reply carries, else a block that says why), else the reply's own words, as always (`LungSpec.System.endReport`)
-        applyEnd e report (LungSpec.System.endReport e.outcomes (← e.store.get) h'.turn.agent.req.final p (← report.get))
+        -- the end: under the contract the one typed outcome (the `finish` the reply carries, else a block that says why), else the reply's own words, as always
+        -- (`LungSpec.System.endReport`); under the session switch this process's ROUND ends, and the run's end stays the harness's (`LungSpec.SessionRound.endReportR`)
+        applyEnd e report (LungSpec.SessionRound.endReportR e.session e.outcomes (← e.store.get) h'.turn.agent.req.final p (← report.get))
     drive p e (h'.enqueue produced) report
 
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. What a journal holds, and when it is

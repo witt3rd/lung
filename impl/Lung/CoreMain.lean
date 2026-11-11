@@ -9,6 +9,7 @@ import Lung.CopilotNet
 import Lung.Instances
 import Lung.Wake
 import Lung.Judge
+import LungSpec.SessionRound
 /-! `lung-agent`: the interpreter over the proved machine, as an executable (decision 0007). One agent core; a role is a profile: a
 list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `steward`, or a solo coder). The machine is the same
 for all of them. Journal, recovery, steering, the finish gate: all in the machine. This file is the command line: the subcommands and the run. -/
@@ -84,7 +85,11 @@ def runPrompt (prompt : String) : IO UInt32 := do
   finish
   printMetrics env
   match ← report.get with
-  | some r => IO.println s!"report from agent: {r}"; return 0
+  | some r =>
+    IO.println s!"report from agent: {r}"
+    -- under the session switch this process ended its ROUND, not the run: say so, and that the run's end is the harness's (`lung-agent close`)
+    if env.session then IO.eprintln (LungSpec.SessionRound.roundEndSay jpath r)
+    return 0
   | none => IO.eprintln "no report"; return 1
 
 /-- `verify-journal`: check a journal's hash chain and its signature (fails closed); never run on a live run's journal. -/
@@ -104,6 +109,56 @@ a journal with no outcome record prints `{"outcome":"none"}` (a crash or a wall 
 def outcomeJournal (path : String) : IO UInt32 := do
   let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
   emit (LungSpec.CliPlan.outcomeSay (LungSpec.Outcome.outcomeOf entries.toList))
+
+/-- `close JOURNAL OUTCOME-JSON`: the HARNESS appends the run's end (`LungSpec.Outcome.record`) to a journal at a round end
+(`LungSpec.SessionRound.closeVerdict` decides; this opens the journal as its writer and appends the record it names). A run that already
+ended, a journal not at a round end and an outcome JSON that does not decode are refused, and nothing is written. -/
+def closeJournal (path json : String) : IO UInt32 := do
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  let log := entries.toList
+  -- the record to append is the spec's decision (`closeRecord`: `some` exactly when it decided `closed`), and so are the words and the exit code
+  if let some en := LungSpec.SessionRound.closeRecord log (some json) then
+    let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
+    jr.append en
+    jr.release
+  emit (LungSpec.SessionRound.closeOut path log (some json))
+
+/-- `--continue JOURNAL --message TEXT`: wake the session by replaying its journal (`LungSpec.Session.wake`, the recovery's own `Interp.rebuild`
+and `replayHost`), put the replayed turn back to `idle` (`LungSpec.SessionRound.resume`: a round end leaves the agent `done`), append the message as
+ONE follow-up event from the commissioner with its intake id in the same journal record (`LungSpec.SessionRound.continueQueue`, so `intake` accepts it
+exactly once), and run the machine on to the next round end or run end. A journal at a run end, a call in flight, and the switch being off are
+refused before any model is called (`contVerdict`). -/
+def continueSession (path message : String) : IO UInt32 := do
+  let session := LungSpec.SessionRound.on (← IO.getEnv "LUNG_SESSION") ((← IO.getEnv "LUNG_REVIEWER") == some "1") true
+  let (_, ended) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  -- refused before anything is opened for writing and before any model call, with the spec's words and exit code (`contRefusal`: `some` when refused)
+  if let some refusal := LungSpec.SessionRound.contRefusal path session ended.toList then return ← emit refusal
+  let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
+  let finish ← Lung.Instances.startBeat jr path
+  let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
+    | .ok r => pure r
+    | .error err => return ← emit (LungSpec.RecoverPlan.failedSay err)
+  let vars ← Lung.Vars.load
+  let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
+  let setup ← setupFor lim vars
+  let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
+  let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none vars.get
+  let t : Turn := LungSpec.SessionRound.resume (replayHost p evs)
+  IO.eprintln (LungSpec.RecoverPlan.replayedSay evs.length path)
+  -- the message is one stored text, and one inbox item whose id is recorded with the event it admits (`continueId`: the journal's count and the text's hash)
+  let payload ← Lung.Interp.put env message
+  let (h, n) := LungSpec.RecoverPlan.handleOf payload
+  let q := LungSpec.SessionRound.continueQueue srcs lim.admitCap (LungSpec.SessionRound.continueId (← jr.count) (hash message)) h n
+  let report ← IO.mkRef none
+  let _ ← Lung.Interp.drive p env { turn := t, queue := q } report
+  finish
+  printMetrics env
+  match ← report.get with
+  | some r =>
+    IO.println s!"report from agent: {r}"
+    if env.session then IO.eprintln (LungSpec.SessionRound.roundEndSay path r)
+    pure 0
+  | none => IO.eprintln "no report"; pure 1
 
 /-- `review JOURNAL`: the reviewer run's typed result as ONE JSON line, read from the journal's own records by the spec's reader (`LungSpec.ReviewTool.verdictOfJournal`
 and the review it decoded, `LungSpec.ReviewTool.verdictLine`): `{"verdict":"clean|notes|blocked|unreviewed","findings":[...]}`. A run that never made a valid report is
@@ -137,6 +192,8 @@ def run (args : List String) : IO UInt32 := do
   if let some path := p.numbers then return ← usageJournal path
   if let some path := p.outcome then return ← outcomeJournal path
   if let some path := p.review then return ← reviewJournal path
+  if let some (path, json) := p.close then return ← closeJournal path json
+  if let some (path, msg) := p.cont then return ← continueSession path msg
   if let some (setName, stateFile) := p.judge then return ← Lung.Judge.run setName stateFile
   if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
   if let some () := p.wake then return ← Lung.Wake.run

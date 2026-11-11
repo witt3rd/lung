@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Offline test (mock model, the real jail, no network, no paid call) of the SESSION DRIVER (decision 0030, `LungSpec.SessionRound`): under LUNG_SESSION=1 a task is
+# one session of the agent's context, hibernated and resumed. `finish` records a ROUND END (a record of `Session.roundKind`, the same payload an outcome has) and ends
+# THIS PROCESS's round; the RUN END is the harness's (`lung-agent close JOURNAL OUTCOME-JSON`, which appends `Outcome.record` to a journal at a round end);
+# `lung-agent --continue JOURNAL --message TEXT` wakes the session by replaying its journal and appends the message as ONE follow-up event on the SAME history (the
+# first request's messages are a byte-identical PREFIX of the second's: what the mock provider was shown is compared). A journal at a run end is refused, and calls no
+# model. Off (no LUNG_SESSION), `finish` ends the run exactly as before (scripts/test_outcome.sh pins that side).
+export LC_ALL=C
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. scripts/lib-ran.sh
+source scripts/mock-serve.sh
+srv=
+stopmock() { [ -z "$srv" ] || kill "$srv" 2>/dev/null || true; }
+T=$(mktemp -d); trap 'stopmock; rm -rf "$T"' EXIT
+fail() { echo "tier1: session: $1" >&2; cut -c1-400 "$T/out" >&2; exit 1; }
+jstr() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
+py() { printf '{"name":"python","arguments":{"code":%s}}' "$(jstr "$1")"; }
+fin() { printf '{"name":"finish","arguments":%s}' "$1"; }
+reply() { local s=""; for c in "$@"; do s="${s:+$s,}$c"; done; printf '{"tool_calls":[%s]}' "$s"; }
+calls() { if [ -f "$T/mock-$1.log" ]; then wc -l < "$T/mock-$1.log"; else echo 0; fi; }
+rounds() { grep -c '"kind":"roundEnd"' "$T/j-$1" || true; }
+runs() { grep -c '"kind":"outcome"' "$T/j-$1" || true; }
+# A: ROUND 1 of a session: an edit, then finish(done). The round ends with a ROUND END (not a run end), the report is the outcome's words, and no run end is written.
+rm -rf "$T/work-A"; mkdir -p "$T/work-A/scripts" "$T/work-A/docs"; rm -rf "$T/bodies-A"; mkdir -p "$T/bodies-A"
+MOCK_BODIES="$T/bodies-A" MOCK_LOG="$T/mock-A.log" mock_serve "{\"replies\":[$(reply "$(py 'open("docs/one.md","w").write("one")')"),$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}"
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+  LUNG_JOURNAL="$T/j-A" LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" LUNG_JAIL_PROTECT=scripts LUNG_SESSION=1 \
+  timeout 90 .lake/build/bin/lung-agent "Fix it." > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && [ "$(calls A)" = 2 ] && [ -f "$T/work-A/docs/one.md" ] && ran_case || fail "A: round 1 did not run (exit $rc, $(calls A) calls)"
+[ "$(rounds A)" = 1 ] && ran_case || fail "A: round 1 did not record a round end"
+[ "$(runs A)" = 0 ] && ran_case || fail "A: round 1 wrote the RUN's end (the round end is the agent's, the run end the harness's)"
+grep -q "report from agent: \[done\]" "$T/out" && ran_case || fail "A: the round's report is not the outcome's words"
+grep -q "\[session\] round ended: " "$T/out" && ran_case || fail "A: the round's end was not announced as a round end"
+[ "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent outcome "$T/j-A" 2>/dev/null)" = '{"outcome":"none"}' ] && ran_case || fail "A: a journal at a round end reported a run outcome"
+# A2: --recover of a journal at a ROUND END is NOT refused (a run end is; a round end is resumable). It runs with the session's own settings, which is the
+# limitation this item accepts and states (the profile is re-read from the environment: same host, same work tree, same switches).
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" \
+  LUNG_JOURNAL="$T/j-A" LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent --recover "$T/j-A" > "$T/rec" 2>&1 || rc=$?
+[ "$rc" = 0 ] && grep -q "nothing in flight" "$T/rec" && ran_case || { cat "$T/rec" >&2; fail "A2: --recover of a round end was refused (exit $rc)"; }
+! grep -q "already ended" "$T/rec" && ran_case || fail "A2: --recover treated a round end as the run's end"
+# B: ROUND 2 continues the SAME session: `--continue` with a message replays the journal, appends the message as ONE follow-up event, and runs on. The mock sees the
+# first round's request messages as a PREFIX of the second round's first request (byte for byte, decision 0002), and the second round's finish records another round end.
+stopmock
+MOCK_BODIES="$T/bodies-B" MOCK_LOG="$T/mock-B.log" mock_serve "{\"replies\":[$(reply "$(py 'open("docs/two.md","w").write("two")')"),$(reply "$(fin '{"outcome":"done_with_assumptions","assumptions":["round two"]}')"),\"never\"]}"
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+  LUNG_JOURNAL="$T/j-A" LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" LUNG_JAIL_PROTECT=scripts LUNG_SESSION=1 \
+  timeout 90 .lake/build/bin/lung-agent --continue "$T/j-A" --message "the review asked for two" > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && [ "$(calls B)" = 2 ] && [ -f "$T/work-A/docs/two.md" ] && ran_case || fail "B: round 2 did not run (exit $rc, $(calls B) calls)"
+[ "$(rounds A)" = 2 ] && ran_case || fail "B: round 2 did not record a second round end"
+[ "$(runs A)" = 0 ] && ran_case || fail "B: round 2 wrote the run's end"
+grep -q "report from agent: \[done with assumptions: round two\]" "$T/out" && ran_case || fail "B: round 2's report is not its outcome"
+python3 - "$T/bodies-A/1.json" "$T/bodies-B/1.json" <<'PY' && ran_case || fail "B: the continuation did not keep the session (the earlier messages are not a prefix)"
+import json, sys
+a, b = (json.load(open(p)) for p in sys.argv[1:3])
+ma, mb = a["messages"], b["messages"]
+assert len(ma) >= 2, "the first round's request is one system message and the prompt"
+assert mb[:len(ma)] == ma, "the earlier request's messages are not a byte-identical prefix of the continuation's"
+assert a["tools"] == b["tools"], "the tools differ: the profile was re-read, not resumed"
+extra = mb[len(ma):]
+assert any(m.get("role") == "user" and "the review asked for two" in (m.get("content") or "") for m in extra), "the message is not in the continuation's history"
+PY
+# B2: the message was accepted EXACTLY ONCE: the journal holds one record that carries its intake id, and it is the event that admitted it
+n_cont=$(grep -c '"src":"continue-' "$T/j-A" || true)
+[ "$n_cont" = 1 ] && ran_case || fail "B2: the continuation's message was admitted $n_cont times (exactly once is the rule)"
+# C: close: the harness appends the RUN END to a journal at a round end; `outcome JOURNAL` then reads it
+rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outcome":"done_with_assumptions","assumptions":["two rounds"]}' > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && grep -q "\[close\] .* ended the run: \[done with assumptions: two rounds\]" "$T/out" && ran_case || { cat "$T/out" >&2; fail "C: close did not append the run's end (exit $rc)"; }
+[ "$(runs A)" = 1 ] && ran_case || fail "C: close did not write exactly one run end"
+[ "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent outcome "$T/j-A" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["outcome"])')" = "done_with_assumptions" ] && ran_case || fail "C: outcome JOURNAL does not read what close wrote"
+# C2: close refuses a journal that already has a run end (and writes nothing)
+rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outcome":"done"}' > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -q "already ended: \[done with assumptions: two rounds\]" "$T/out" && [ "$(runs A)" = 1 ] && ran_case || { cat "$T/out" >&2; fail "C2: close of a closed journal was not refused"; }
+# C3: close refuses an outcome JSON that does not decode, and one the spec's reader refuses (a `blocked` with no reason)
+rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" 'not json' > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -q "already ended" "$T/out" && ran_case || fail "C3: a bad outcome JSON on a closed journal was not refused"
+rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outcome":"blocked"}' > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && ran_case || fail "C3: an outcome JSON that does not decode was accepted"
+# D: --continue on a CLOSED journal is refused, names the reason, and calls no model
+stopmock
+MOCK_ARRIVE="$T/arrive-D" MOCK_LOG="$T/mock-D.log" mock_serve '{"replies":["a continued run would have asked me"]}'
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" \
+  LUNG_JOURNAL="$T/j-A" LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent --continue "$T/j-A" --message "one more" > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -q "\[continue\] the session in .* has ended: \[done with assumptions: two rounds\]" "$T/out" && ran_case || { cat "$T/out" >&2; fail "D: --continue of a closed journal was not refused (exit $rc)"; }
+grep -q "no model call was made" "$T/out" && ran_case || fail "D: the refusal does not say no model call was made"
+[ ! -e "$T/arrive-D" ] && [ "$(calls D)" = 0 ] && ran_case || fail "D: --continue of a closed journal called the model"
+# E: --continue on a journal with something in flight is refused (settling it is --recover's business)
+rm -rf "$T/work-E"; mkdir -p "$T/work-E"; stopmock; MOCK_LOG="$T/mock-E.log" mock_serve '{"replies":["never"]}'
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T/work-E" \
+  LUNG_PY_STATE="$T/state-E" LUNG_JOURNAL="$T/j-E" LUNG_CRASH_AFTER=1 LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out" 2>&1 || rc=$?
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-E" \
+  LUNG_JOURNAL="$T/j-E" LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent --continue "$T/j-E" --message "go on" > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -q "has a call in flight" "$T/out" && [ "$(calls E)" = 0 ] && ran_case || { cat "$T/out" >&2; fail "E: --continue of a journal with a call in flight was not refused"; }
+# E2: --continue of a journal that never ran (no input event delivered, or no journal at all) is refused: there is no round to continue
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-E" \
+  LUNG_JOURNAL="$T/j-nope" LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent --continue "$T/j-nope" --message "go on" > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -q "holds no round yet" "$T/out" && [ "$(calls E)" = 0 ] && ran_case || { cat "$T/out" >&2; fail "E2: --continue of a journal that never ran was not refused"; }
+# F: OFF (no LUNG_SESSION): `finish` ends the RUN exactly as before: one outcome record, no round end, no `[session]` line (scripts/test_outcome.sh pins the rest)
+rm -rf "$T/work-F"; mkdir -p "$T/work-F"; stopmock; MOCK_LOG="$T/mock-F.log" mock_serve "{\"replies\":[$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}"
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+  LUNG_JOURNAL="$T/j-F" LUNG_WORKDIR="$T/work-F" LUNG_PY_STATE="$T/state-F" LUNG_OUTCOMES=1 timeout 90 .lake/build/bin/lung-agent "Fix it." > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && [ "$(runs F)" = 1 ] && [ "$(rounds F)" = 0 ] && ! grep -q "\[session\]" "$T/out" && ran_case || fail "F: with the switch off, finish no longer ended the run as it did"
+rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-F" '{"outcome":"done"}' > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -q "already ended" "$T/out" && ran_case || fail "F: close accepted a journal that already has the run's end"
+ran_done test_session
+echo "session driver (LUNG_SESSION=1): finish records a round end and ends the process's round; --continue wakes the journal and continues the SAME history (the earlier messages a byte prefix); close appends the run end and outcome JOURNAL reads it; a closed journal and one with a call in flight are refused with no model call; off, finish ends the run as before: ok"

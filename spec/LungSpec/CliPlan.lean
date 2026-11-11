@@ -50,6 +50,8 @@ structure Plan where
   numbers    : Option String := none
   outcome    : Option String := none
   review     : Option String := none
+  close      : Option (String × String) := none
+  cont       : Option (String × String) := none
   judge      : Option (String × String) := none
   ls         : Option Unit := none
   retire     : Option String := none
@@ -68,7 +70,7 @@ structure Plan where
 def Plan.asks (p : Plan) : Nat :=
   p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
-  p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat
+  p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat + p.close.isSome.toNat + p.cont.isSome.toNat
 
 /-! ### The words -/
 
@@ -202,6 +204,8 @@ def plan (x : Ctx) : Command → Plan
   | .numbers p => { numbers := some p }
   | .outcome p => { outcome := some p }
   | .review p => { review := some p }
+  | .close p j => { close := some (p, j) }
+  | .cont p m => { cont := some (p, m) }
   | .judge s f => { judge := some (s, f) }
   | .ls => { ls := some () }
   | .retire id => { retire := some id }
@@ -236,6 +240,14 @@ theorem plan_stopAll_iff (x : Ctx) (c : Command) (d : Option String) : (plan x c
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
 
 theorem plan_recover_iff (x : Ctx) (c : Command) (p : String) : (plan x c).recover = some p ↔ c = .recover p := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- `close` is the command's own effect, and its journal and outcome JSON are the ones parsed. -/
+theorem plan_close_iff (x : Ctx) (c : Command) (p j : String) : (plan x c).close = some (p, j) ↔ c = .close p j := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- `--continue` is the command's own effect, and its journal and message are the ones parsed. -/
+theorem plan_cont_iff (x : Ctx) (c : Command) (p m : String) : (plan x c).cont = some (p, m) ↔ c = .cont p m := by
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
 
 /-- `review` is the command's own effect, and its journal is the one parsed. -/

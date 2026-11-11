@@ -119,6 +119,7 @@ import LungSpec.RunLimits
 import LungSpec.Say
 import LungSpec.Schedule
 import LungSpec.Session
+import LungSpec.SessionRound
 import LungSpec.Settle
 import LungSpec.Speculation
 import LungSpec.Spend
