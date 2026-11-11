@@ -35,6 +35,14 @@
 #     "route_default_class": "everyday", "route_default_level": "normal"
 #   A pair a class does not spell resolves UPWARD to the nearest class that does (Route.resolve); `normal` maps to the middle provider value a host configures for the
 #   class, so a host whose provider has no middle value maps it to `low` in its own data (nothing is mapped in code).
+# Sessions (decisions 0030 and 0034, the pool's step 2): the host profile key `sessions` (default absent/0: today's behaviour byte for byte). With it 1 a task's
+#   repair rounds are ONE session: round 1 runs under LUNG_SESSION=1 (the agent's `finish` writes a ROUND END, not the run's end), and a repair round continues
+#   the SAME session in the SAME worktree with `scripts/task --continue <id> <message-file>` (`lung-agent --continue JOURNAL --message-file PATH`), whose
+#   message is the failure WHOLE: a short typed header (the kind of round and the lander's exit code) then the lander's COMPLETE output, from the file it
+#   was written in, never grepped, cut or summed up. The journal is ONE file for the task (no .rN renaming), and when the item reaches its terminal state
+#   the harness writes the RUN END with `lung-agent close JOURNAL --outcome-file PATH` (the item's typed outcome). The item's outcome is the payload of the
+#   LAST round end (`lung-agent round-end JOURNAL`), which `outcome` does not read (it reads the run's end). The flag-off path keeps its digest prompt, and
+#   `repair_rounds` is unchanged (still the bound on the rounds one item may be given). The rules are stated in `LungSpec.PoolSession`.
 # Worker: LUNG_WORKER=real (default) or mock (a scripted server, no cost). LUNG_LAND=mock finishes a done item as `landed` (simulated) so dependencies unlock. LUNG_KEEP_RUN: the run's evidence is kept by default ($LUNG_HOME/kept/<id>/, newest 60 runs), =off disables it, =DIR picks another dir.
 # Env: LUNG_HOME (~/.lung) LUNG_Q (the port implementation) LUNG_PATIENCE (120 s) LUNG_QUANTUM (600 s) LUNG_POOL_LEASE (120) LUNG_POOL_BEAT (30)
 #      LUNG_PILOT_BARRIER (epoch ms: wait until then between choosing and claiming, to force a race), plus lung-q's connection variables.
@@ -139,6 +147,7 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/lung-run.XXXXXX"); echo "$scratch" > "$r/sc
 rvout=$scratch/review.json   # the reviewer's typed verdict, written by the lander's post-tier1 hook (LUNG_REVIEW_OUT): scratch, never the worktree, so it is not part of the change
 enf=$(p '.review_enforce // 0')   # the host profile's switch, default 0: the hook is advisory and an exit 12 stays the non-repairable landRefused it has always been
 rte=$(p '.route // empty')   # the router's switch: 1 asks the decision model about the item after the claim; absent or any other value is today's behaviour (LungSpec.ClaimPlan.RouteKey.on)
+ses=$(p '.sessions // empty')   # the session switch: 1 makes the task's repair rounds ONE session; absent or any other value is today's behaviour byte for byte (LungSpec.PoolSession.sessions)
 mock=$(jq -r '.mock // "ok"' <<<"$item"); br=agent/$id; reported=; msrv=; apid=; t0=$(date +%s); ld0=$(awk '{print $1}' /proc/loadavg 2>/dev/null)   # t0 and ld0: claim time and the load then, for telemetry
 cleanup() {
   trap - EXIT TERM INT HUP; [ -z "${bpid:-}" ] || kill "$bpid" 2>/dev/null; [ -z "$apid" ] || kill -TERM -- "-$apid" 2>/dev/null; [ -z "$msrv" ] || kill "$msrv" 2>/dev/null; wait 2>/dev/null
@@ -265,8 +274,15 @@ if [ "$worker" = mock ]; then
   delay=0; [[ $mock == slow:* ]] && delay=$((${mock#slow:} * 1000)); [ "$mock" = stall ] && { delay=600000; aenv+=(LUNG_TIMEOUT_MS=3000); }   # stall: a route that never answers (a 3 s call deadline): the run ends blocked(providerStall)
   # the scripted agent ends by the typed `finish` (scripts/task sets LUNG_OUTCOMES=1 from LUNG_TASK_OUTCOME), never by a sentence: its last reply is the tool call
   code="import os; os.makedirs('docs', exist_ok=True); open('docs/pilot-$id.md','w').write('made by $me for $id\\n')"; finj='{"outcome":"done"}'
+  # a session's second round writes a NEW line (the first round's file is already there, so its own write would change nothing: a repair round needs a change)
+  code2=$code; [ "$ses" != 1 ] || code2="import os; os.makedirs('docs', exist_ok=True); open('docs/pilot-$id.md','a').write('a repair round: made by $me for $id\\n')"
   [ "$mock" = blocked ] && { code="pass"; finj='{"outcome":"blocked","kind":"missingInput","reason":"needs a decision, nothing changed"}'; }
   script=$(jq -nc --arg c "$code" --argjson f "$finj" --argjson t "$delay" '{delay_ms:$t,replies:[{tool_calls:[{name:"python",arguments:{code:$c}}]},{tool_calls:[{name:"finish",arguments:$f}]}]}')
+  # under the session switch a repair round is a SECOND round of the same scripted worker, so the script holds TWO pairs (edit, finish): the last reply of a
+  # mock repeats, and a session with one pair would spend its repair round on the finish it already gave. Each round's edit is its own (the second appends),
+  # so each round's work is a change the harness can commit: a repair round that changed nothing is not a repair.
+  [ "$ses" != 1 ] || script=$(jq -c --arg c2 "$code2" '{delay_ms, replies: [.replies[0], .replies[1], {tool_calls:[{name:"python",arguments:{code:$c2}}]}, .replies[1]]}' <<<"$script")
+  # the mock's replies: the FIRST round's pair (edit, finish), then the repair round's own pair (its edit APPENDS: a repair needs a change)
   python3 "$tooldir/scripts/mock_llm.py" 0 "$script" > "$scratch/mock.port" & msrv=$!
   for _ in $(seq 100); do grep -q '^PORT ' "$scratch/mock.port" && break; sleep 0.05; done; port=$(sed -n 's/^PORT //p' "$scratch/mock.port")
   [ "$mock" = fail ] && port=1                                                 # a dead port: the provider call fails, the run ends typed `failed`
@@ -317,16 +333,24 @@ if [ "$rte" = 1 ]; then
 fi
 # the launcher, built LAST: the profile's members, then the router's (when it ran), then the seam (`doppler run` for the real worker, nothing for the mock).
 # With the `route` key off, the router's line appended nothing and this is exactly the `env <members> [doppler run ..--]` of today.
+# THE SESSION SWITCH (host profile `sessions`, 1 only): round 1 runs under LUNG_SESSION=1, so the agent's finish ends THIS ROUND and the harness owns the
+# run's end (`lung-agent close`, below). It is appended LAST, like the router's members, so it reaches the agent process and nothing else (`LungSpec.PoolSession.sessions`);
+# with the key off nothing is appended and this line is exactly today's.
+[ "$ses" != 1 ] || aenv+=(LUNG_SESSION=1)
 launch="env ${aenv[*]}$ltail"
 # the worker runs in its own process group (the trap signals that group: a pid this run started); no LUNG_*/MOCK_* of the caller reaches anything except what is named here
-cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); do cleanenv+=(-u "$v"); done
+cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); do [ "$ses" = 1 ] && [ "$v" = LUNG_SESSION ] && continue; cleanenv+=(-u "$v"); done   # under the session switch the launcher's own LUNG_SESSION=1 is kept (a caller's ambient one too, which is the same value); off, nothing changes
 round=1; prompt0=$prompt   # the worker owns the job (HVTBD): task, land, and on a real failure back to the same instance, at most `repair_rounds` rounds (profile, default 6)
+# THE ROUND'S ARGUMENTS, as the harness hands them to scripts/task: a new prompt (`<id> <prompt>`), or -- under the session switch, from round 2 on, when a
+# failure's message file exists -- the continuation of the SAME session (`--continue <id> <message-file>`, `LungSpec.PoolSession.roundOf`: the failure
+# WHOLE, and the same one journal). Nothing else about the round differs; off, this is exactly today's two arguments.
+rargs=("$tid" "$prompt")   # off: exactly today's two arguments; the session path replaces this pair for a repair round (below, and in the repair block)
 sc=0; sp=0; scc=0; sw=0; sinf=0; : > "$scratch/conflicted"   # what every round spent, summed for the report; the files a conflict left to resolve
 while :; do
 t1=$(date +%s)
-setsid env "${cleanenv[@]}" TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" LUNG_TASK_OUTCOME=1 ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"} bash -c '
-  cd "$1" && timeout --kill-after=20 "$2" mise exec -- scripts/task "$3" "$4" 2>&1 | while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done
-  exit "${PIPESTATUS[0]}"' _ "$tooldir" "$(p '.wall_s // 900')" "$tid" "$prompt" > "$scratch/agent.out" 2>&1 & apid=$!
+setsid env "${cleanenv[@]}" TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" LUNG_TASK_OUTCOME=1 $([ "$ses" = 1 ] && echo LUNG_TASK_SESSION=1) ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"} bash -c '
+  cd "$1" && timeout --kill-after=20 "$2" mise exec -- scripts/task "${@:3}" 2>&1 | while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done
+  exit "${PIPESTATUS[0]}"' _ "$tooldir" "$(p '.wall_s // 900')" "${rargs[@]}" > "$scratch/agent.out" 2>&1 & apid=$!
 wait "$apid"; trc=$?; kill -TERM -- "-$apid" 2>/dev/null; apid=; t2=$(date +%s)
 sed 's/^[0-9]*\.[0-9]* //' "$scratch/agent.out" > "$scratch/agent.out.plain"
 fin=$(sed -n 's/^report from agent: //p' "$scratch/agent.out.plain" | tail -1); arc=$(sed -n 's/^task: agent exit \([0-9]*\);.*/\1/p' "$scratch/agent.out.plain" | tail -1)
@@ -340,7 +364,14 @@ sc=$((sc + ${calls:-0})); sp=$((sp + ${ptok:-0})); scc=$((scc + ${ctok:-0})); sw
 sha=; head=$(git -C "$work" rev-parse HEAD); [ "$head" = "$base" ] || sha=$(git -C "$work" rev-parse --short HEAD)
 # ---- the item's terminal outcome, from TYPED DATA only (`fin` above is the agent's last words: it is kept in the report for a human to read and decides nothing here).
 # (1) The run's typed end, read from its journal by the spec's own reader (`lung-agent outcome`: LungSpec.Outcome.outcomeOf / toJson), never from the agent's report line.
-jout=$("$(p '.lung_bin')" outcome "$scratch/journals/task-$tid.journal" 2>/dev/null)   # scripts/task writes $LUNG_TASK_JOURNALS/task-<id>.journal; claim hands it LUNG_TASK_JOURNALS=$scratch/journals and the id $tid (pinned by scripts/test_task.sh)
+# The file is scripts/task's own journal name under the directory claim hands it (pinned by scripts/test_task.sh; `LungSpec.PoolSession.journalName` computes the same name).
+jf="$scratch/journals/task-$tid.journal"   # scripts/task writes its journal at $LUNG_TASK_JOURNALS/this name (pinned by scripts/test_task.sh, and `LungSpec.PoolSession.journalName` is the same)
+jout=$("$(p '.lung_bin')" outcome "$jf" 2>/dev/null)   # the run's typed end (`LungSpec.Outcome.outcomeOf`), read here and not from the agent's report line
+# ...and under the session switch, BEFORE anything is closed, the outcome the item's LAST ROUND ended with: what the agent writes under LUNG_SESSION=1 is a
+# ROUND END, not the run's end (`LungSpec.SessionRound.endReportR`), which is why `round-end` reads it (`LungSpec.SessionRound.roundOutcomeOf`). The run end
+# the harness appends below is written AFTER this read (`closeAt`), so a `landed` item is still read from its round, and a run that was already closed (a
+# re-attach, a second look) falls back to the run's end above instead of losing it.
+[ "$ses" != 1 ] || jout=$("$(p '.lung_bin')" round-end "$jf" 2>/dev/null)
 # (2) The exit of scripts/task, a typed number (0 verified by the finish check, 1 the check FAILED, 2 nothing committed, 3 the check could not judge).
 # The table (`Outcome.recoverEnded`'s split: done kinds are the work, blocked and needs_clarification are not):
 #   done, done_with_assumptions -> done, and the task exit decides verified / noChange / finishCheckFailed / finishUnjudged
@@ -417,13 +448,26 @@ if [ "$round" -lt "$rmax" ]; then
   esac
 fi
 [ -z "$repair" ] || wtp=${wtp:-$(wt_of "$repo" "${br#agent/}")}
+# THE SESSION PATH (host profile `sessions` = 1) writes the failure WHOLE to a file first (`--message-file`, so neither a command line's length nor a
+# shell's quoting changes one byte of it) and then falls into the same rebase-and-continue block below; with the key off nothing here is written and
+# the block is exactly today's (rmax, the .rN renames and the digest `said`).
+if [ "$ses" = 1 ] && [ -n "$repair" ] && [ -n "${wtp:-}" ] && git -C "$wtp" fetch -q origin; then
+  { case $repair in
+      conflict) printf '*** REPAIR ROUND: the kind of round is conflict; the lander exited %s. ***\n\n' "${lrc:-0}";;
+      *) printf '*** REPAIR ROUND: the kind of round is %s; the lander exited %s. ***\n\n' "$repair" "${lrc:-0}";;
+    esac
+    cat "$scratch/land.log" 2>/dev/null
+    [ "$repair" != review ] || { printf '\n\nA reviewer read your change and its verdict, whole and as typed:\n'; cat "$rvout" 2>/dev/null; }
+  } > "$scratch/message.r$round.txt"
+  say "REPAIR $id: round $((round + 1)) ($repair), as ONE session: the failure goes back whole ($(wc -c < "$scratch/message.r$round.txt") bytes: the kind of round, the lander's exit code ${lrc:-0}, and the lander's complete output)"
+fi
 if [ -n "$repair" ] && [ -n "${wtp:-}" ] && git -C "$wtp" fetch -q origin; then
-  for f in "$scratch/journals/"*.journal; do [ -e "$f" ] && mv -f "$f" "${f%.journal}.r$round.journal"; done
+  [ "$ses" = 1 ] || for f in "$scratch/journals/"*.journal; do [ -e "$f" ] && mv -f "$f" "${f%.journal}.r$round.journal"; done   # one journal for the whole task under the session switch (`LungSpec.PoolSession.journalName`): nothing is renamed .rN
   cp -f "$scratch/land.log" "$scratch/land.r$round.log" 2>/dev/null; cp -f "$scratch/agent.out" "$scratch/agent.r$round.out"
   # A reviewer that answered: the feedback is the verdict JSON VERBATIM (the findings whole, as typed) and this round's land.log WHOLE (every attempt's output, from the
   # first byte), never a selection from either.
-  # The other failures keep the digest `said`, unchanged: the review path does not use it, and it is deleted in the contract step, with the sessions wiring it waits for
-  # (decision 0030, Order (2): the pool's repair rounds become a session, which removes the digest and its truncation).
+  # The other failures keep the digest `said`, unchanged: the review path does not use it, and under the session switch it is not built at all (the session holds
+  # what the earlier rounds saw). It stays for the flag-off path, and goes when a canary host has proved the session path (decision 0030).
   [ "$repair" != review ] || { revj=$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' "$rvout" 2>/dev/null); whole=$(cat "$scratch/land.log" 2>/dev/null); }
   said=$(grep -a -E 'FAIL|fail|error|conflict|tier1:|finish-check' "$scratch/land.log" "$scratch/agent.out.plain" 2>/dev/null | sed 's/^[^:]*://' | tail -n 30)
   mb=$(git -C "$wtp" merge-base HEAD origin/main)
@@ -450,7 +494,8 @@ $whole";;
 $said";;
   esac
   # What earlier rounds saw is part of the prompt, so the instance does not undo its own fix to satisfy the next failure; the guidance is words for the model's judgment (it may stop), not a rule the harness applies.
-  hist=; [ ! -s "$scratch/rounds.txt" ] || hist="
+  # what the earlier rounds saw is part of a NEW instance's prompt; a session already holds it (its journal is the history), so the digest is not read there
+  hist=; [ "$ses" = 1 ] || [ ! -s "$scratch/rounds.txt" ] || hist="
 
 What the earlier rounds saw, oldest first (they are yours: do not undo a fix of one of them to satisfy a later failure; a failure that comes back is a question to answer before you edit again):
 $(cat "$scratch/rounds.txt")"
@@ -465,14 +510,34 @@ Find the cause, fix it in this worktree, and finish again. How to work this roun
 - A finding is a claim about your change, not a verdict you must obey: fix what is true, and where a finding is wrong say what the code does and why the finding misreads it, in your final message. Do not change a correct line to make a finding go away.
 - If this failure is the same as one an earlier round saw, say what you changed then and why it was not the cause before you change something else.
 - Never weaken a check or a test to make it pass."
-  # what the next round is told about this one: a review's finding set and the lander's output both whole (as this round's prompt got them), and the digest `said` for the other failures
+  # what the next round is told about this one: a review's finding set and the lander's output both whole (as this round's prompt got them), and the digest `said`; a SESSION round reads none of it (the journal is its history)
   printf 'Round %s (%s):\n%s\n\n' "$((round - 1))" "$repair" "$([ "$repair" = review ] && printf '%s\n%s' "${revj:-}" "$whole" || printf '%s\n' "$said" | head -n 12 | cut -c1-240)" >> "$scratch/rounds.txt"
+  # THE NEXT ROUND'S ARGUMENTS: a new instance on the repaired prompt (today), or the SAME session continued with the failure's message file. The prompt is
+  # the next round's text, which `rargs` carries explicitly (a session's continuation does not read it: `LungSpec.PoolSession.roundOf`).
+  if [ "$ses" = 1 ]; then rargs=(--continue "$tid" "$scratch/message.r$((round - 1)).txt"); else rargs=("$tid" "$prompt"); fi
   : > "$scratch/land.log"; say "REPAIR $id: round $round ($repair)"; continue
 fi
 [ -z "${wtp:-}" ] || git -C "$wtp" rebase --abort 2>/dev/null || :
 break
 done
 calls=$sc; ptok=$sp; ctok=$scc; infer=$sinf   # every round's spend, not the last round's
+if [ "$ses" = 1 ]; then
+  # the outcome as the spec writes it (`Outcome.toJson`): the tag, and for a block its kind. The pool's own kind words are not the spec's, so a landed
+  # or a done item is a `done`, a needsClarification is a `needs_clarification` with a default, and a block keeps its kind when that word is one the spec
+  # holds (`Outcome.Kind.all`) and is `runFailed` (with the pool's word in the reason) when it is not: a word the spec does not know cannot be decoded by
+  # `close` (`closeVerdict_bad`), which would then write no run end at all. The item's outcome is reported from its last round end either way.
+  jq -nc --arg o "$o" --arg k "$k" --argjson spec '["readOnlyPath","protectedPath","badPath","redBase","missingInput","noAccess","contradiction","budget","runFailed","noFinish","providerStall"]' \
+    'if ($o == "landed" or $o == "done") then {outcome:"done"}
+     elif $o == "needsClarification" then {outcome:"needs_clarification", question:($k // "the item needs a decision"), default:"hold the item and ask"}
+     elif ($spec | index($k)) then {outcome:"blocked", kind:$k, reason:("the pool ended the item: " + $k)}
+     else {outcome:"blocked", kind:"runFailed", reason:("the pool ended the item: " + $o + " (" + $k + ")")} end' > "$scratch/close.json"
+  # THE SAME HOME THE WORKER RAN WITH: the journal is signed with the key under `LUNG_HOME` (Lung.Sign.keyPath), and the agent's own home is the run's
+  # scratch (`aenv`'s LUNG_HOME): `close` opens that journal, so it must run under the same home or the mac it reads is another key's mystery.
+  crc=0; cmsg=$(env LUNG_HOME="$scratch/home" "$(p '.lung_bin')" close "$jf" --outcome-file "$scratch/close.json" 2>/dev/null) || crc=$?
+  # the line the command printed IS the record of the run end (its own words: `[close] ... ended the run: ...`): said here, so the run's log shows it
+  [ -z "$cmsg" ] || say "close $id: $cmsg"
+  [ "$crc" = 0 ] || say "close $id: refused ($crc): $cmsg (the item's outcome is the last round end's, which is reported all the same)"
+fi
 # The reviewer's verdict, recorded TYPED beside the item's outcome: `review` is the verdict object the lander wrote and `reviewVerdict` its tag (clean / notes / blocked / unreviewed),
 # so a later calibration reads it from the record and never from the log's words. It decides nothing here: the outcome is already set above. The file is read only when the host
 # enforces review (review_enforce 1), and the keys are added only when it holds a verdict, so with the key off the event is byte for byte the one it is today.

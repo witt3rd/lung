@@ -157,6 +157,61 @@ exit 1
 -- stdout
 -- stderr
 [continue] the session in <T>/j-1 has a call in flight: settle it with `lung-agent --recover <T>/j-1` first. It is not continued; no model call was made.
+== lung-agent [--continue] [<T>/nope.journal] [--message-file] [<T>/msg.txt]
+exit 1
+-- stdout
+-- stderr
+[continue] <T>/nope.journal holds no round yet (no input event has been delivered): there is nothing to continue. Start it with a prompt. No model call was made.
+== lung-agent [--continue] [<T>/nope.journal] [--message-file] [<T>/nope.txt]
+exit 2
+-- stdout
+-- stderr
+[continue] the message file <T>/nope.txt cannot be read; no model call was made.
+== lung-agent [--continue] [<T>/j-1] [--message-file] [<T>/msg.txt]
+exit 1
+-- stdout
+-- stderr
+[continue] the session in <T>/j-1 has a call in flight: settle it with `lung-agent --recover <T>/j-1` first. It is not continued; no model call was made.
+== lung-agent [close] [<T>/nope.journal] [--outcome-file] [<T>/out.json]
+exit 1
+-- stdout
+-- stderr
+[close] <T>/nope.journal is not at a round end: no round to close (nothing was written)
+== lung-agent [close] [<T>/j-1] [--outcome-file] [<T>/out.json]
+exit 1
+-- stdout
+-- stderr
+[close] <T>/j-1 is not at a round end: no round to close (nothing was written)
+== lung-agent [close] [<T>/j-1] [--outcome-file] [<T>/bad.json]
+exit 1
+-- stdout
+-- stderr
+[close] the outcome JSON does not decode as an outcome (nothing was written)
+== lung-agent [close] [<T>/j-1] [--outcome-file] [<T>/nope.json]
+exit 2
+-- stdout
+-- stderr
+[close] the outcome file <T>/nope.json cannot be read (nothing was written)
+== lung-agent [round-end]
+exit 0
+-- stdout
+{"outcome":"none"}
+-- stderr
+== lung-agent [round-end] [<T>/nope.journal]
+exit 0
+-- stdout
+{"outcome":"none"}
+-- stderr
+== lung-agent [round-end] [<T>/j-1]
+exit 0
+-- stdout
+{"outcome":"none"}
+-- stderr
+== lung-agent [round-end] [<T>/j-1] [extra]
+exit 0
+-- stdout
+{"outcome":"none"}
+-- stderr
 == lung-agent [judge]
 exit 2
 -- stdout

@@ -68,6 +68,14 @@ rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outco
 [ "$rc" = 0 ] && grep -q "\[close\] .* ended the run: \[done with assumptions: two rounds\]" "$T/out" && ran_case || { cat "$T/out" >&2; fail "C: close did not append the run's end (exit $rc)"; }
 [ "$(runs A)" = 1 ] && ran_case || fail "C: close did not write exactly one run end"
 [ "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent outcome "$T/j-A" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["outcome"])')" = "done_with_assumptions" ] && ran_case || fail "C: outcome JOURNAL does not read what close wrote"
+# C1b: round-end JOURNAL reads the payload of the LAST ROUND END (LungSpec.SessionRound.roundOutcomeOf), not the run's end: the journal holds two round ends
+# (round one `done`, round two `done_with_assumptions`) and one run end, and the reader answers round two's — which is how a harness decides an item from its
+# last round under the session switch (pool/claim's `sessions` key).
+[ "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-A" 2>/dev/null)" = '{"assumptions":["round two"],"evidence":[],"outcome":"done_with_assumptions"}' ] && ran_case \
+  || fail "round-end JOURNAL did not read the last round end's payload: $(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-A" 2>/dev/null)"
+# ...and a journal that holds no round end says so, the defined state `outcome` names (`none`), on a journal that ended as a run (F)
+[ "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-F" 2>/dev/null)" = '{"outcome":"none"}' ] && ran_case \
+  || fail "round-end of a journal with no round end did not say none: $(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-F" 2>/dev/null)"
 # C2: close refuses a journal that already has a run end (and writes nothing)
 rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outcome":"done"}' > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "already ended: \[done with assumptions: two rounds\]" "$T/out" && [ "$(runs A)" = 1 ] && ran_case || { cat "$T/out" >&2; fail "C2: close of a closed journal was not refused"; }
@@ -103,4 +111,4 @@ rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MOD
 rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-F" '{"outcome":"done"}' > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "already ended" "$T/out" && ran_case || fail "F: close accepted a journal that already has the run's end"
 ran_done test_session
-echo "session driver (LUNG_SESSION=1): finish records a round end and ends the process's round; --continue wakes the journal and continues the SAME history (the earlier messages a byte prefix); close appends the run end and outcome JOURNAL reads it; a closed journal and one with a call in flight are refused with no model call; off, finish ends the run as before: ok"
+echo "session driver (LUNG_SESSION=1): finish records a round end and ends the process's round; --continue wakes the journal and continues the SAME history (the earlier messages a byte prefix); close appends the run end and outcome JOURNAL reads it, while round-end JOURNAL reads the LAST round end's payload; a closed journal and one with a call in flight are refused with no model call; off, finish ends the run as before: ok"

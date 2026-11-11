@@ -90,6 +90,7 @@ import LungSpec.Permille
 import LungSpec.Persist
 import LungSpec.Policy
 import LungSpec.Pool
+import LungSpec.PoolSession
 import LungSpec.Preamble
 import LungSpec.Projection
 import LungSpec.Provenance

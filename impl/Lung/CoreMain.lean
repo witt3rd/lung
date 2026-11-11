@@ -113,6 +113,21 @@ def outcomeJournal (path : String) : IO UInt32 := do
   let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
   emit (LungSpec.CliPlan.outcomeSay (LungSpec.Outcome.outcomeOf entries.toList))
 
+/-- `round-end JOURNAL`: the typed payload of the journal's LAST round end, as ONE JSON line — the outcome the round ended with
+under the session switch (`LungSpec.SessionRound.endReportR` writes it), read here by the spec's reader for it
+(`LungSpec.SessionRound.roundOutcomeOf`, one fold, `Outcome.decode`) and worded by `LungSpec.CliPlan.roundSay`; a journal with no
+round end prints `{"outcome":"none"}`. Read-only, never on a live run's journal: a harness reads an item's LAST ROUND from it
+(`pool/claim`'s `sessions` key, decision 0030). The fold is `LungSpec.SessionRound.roundOutcomeOf`'s, written out here because the
+journal is read as I/O; that the two agree is `scripts/test_session.sh`'s and `scripts/test_pool_claim.sh`'s business, not a proof. -/
+def roundEndJournal (path : String) : IO UInt32 := do
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  -- the fold keeps the last round end that decodes; a journal with none is the defined state `none`, never a guess
+  let last := entries.toList.foldl (fun acc e =>
+    match e with
+    | .record k j => if k = LungSpec.Session.roundKind then ((Lean.Json.parse j).toOption.bind LungSpec.Outcome.decode <|> acc) else acc
+    | _ => acc) none
+  emit (LungSpec.CliPlan.roundSay last)
+
 /-- `close JOURNAL OUTCOME-JSON`: the HARNESS appends the run's end (`LungSpec.Outcome.record`) to a journal at a round end
 (`LungSpec.SessionRound.closeVerdict` decides; this opens the journal as its writer and appends the record it names). A run that already
 ended, a journal not at a round end and an outcome JSON that does not decode are refused, and nothing is written. -/
@@ -125,6 +140,24 @@ def closeJournal (path json : String) : IO UInt32 := do
     jr.append en
     jr.release
   emit (LungSpec.SessionRound.closeOut path log (some json))
+
+/-- The whole text of a file a command takes as its argument (`--message-file`, `--outcome-file`): `none` when it cannot be read, and
+the caller refuses. Nothing is cut: the text is the file's every byte, which is what a failure's complete output is. -/
+def readWhole (file : String) : IO (Option String) := do
+  try
+    let t ← IO.FS.readFile file
+    return some t
+  catch _ => return none
+
+/-- `close JOURNAL --outcome-file PATH`: `closeJournal` with the JSON read WHOLE from a file (`LungSpec.Cli.closeOf`), so a failure's
+text that a command line cannot hold is given exactly. An unreadable file is refused with one line and exit 2, and nothing is written. -/
+def closeFile (path file : String) : IO UInt32 := do
+  match ← readWhole file with
+  | some json => closeJournal path json
+  | none =>
+    IO.eprintln s!"[close] the outcome file {file} cannot be read (nothing was written)"
+    return 2
+
 
 /-- `--continue JOURNAL --message TEXT`: wake the session by replaying its journal (`LungSpec.Session.wake`, the recovery's own `Interp.rebuild`
 and `replayHost`), put the replayed turn back to `idle` (`LungSpec.SessionRound.resume`: a round end leaves the agent `done`), append the message as
@@ -165,6 +198,17 @@ def continueSession (path message : String) : IO UInt32 := do
     pure 0
   | none => IO.eprintln "no report"; pure 1
 
+/-- `--continue JOURNAL --message-file PATH`: `continueSession` with the message read WHOLE from a file (`LungSpec.Cli.contFile`). The
+message a repair round is given is the lander's complete output, which a command line cannot hold (and whose newlines a shell
+would eat); it is passed whole, and the store admits a long text as a pointer, never as a hole (`docs/limits.md`). An unreadable
+file is refused with one line and exit 2, and no model is called. -/
+def continueFile (path file : String) : IO UInt32 := do
+  match ← readWhole file with
+  | some msg => continueSession path msg
+  | none =>
+    IO.eprintln s!"[continue] the message file {file} cannot be read; no model call was made."
+    return 2
+
 /-- `review JOURNAL`: the reviewer run's typed result as ONE JSON line, read from the journal's own records by the spec's reader (`LungSpec.ReviewTool.verdictOfJournal`
 and the review it decoded, `LungSpec.ReviewTool.verdictLine`): `{"verdict":"clean|notes|blocked|unreviewed","findings":[...]}`. A run that never made a valid report is
 `unreviewed` — never an approval. Read-only; never run on a live run's journal. -/
@@ -196,9 +240,12 @@ def run (args : List String) : IO UInt32 := do
   if let some path := p.verify then return ← verifyJournal path
   if let some path := p.numbers then return ← usageJournal path
   if let some path := p.outcome then return ← outcomeJournal path
+  if let some path := p.roundEnd then return ← roundEndJournal path
   if let some path := p.review then return ← reviewJournal path
   if let some (path, json) := p.close then return ← closeJournal path json
+  if let some (path, file) := p.closeOf then return ← closeFile path file
   if let some (path, msg) := p.cont then return ← continueSession path msg
+  if let some (path, file) := p.contFile then return ← continueFile path file
   if let some (setName, stateFile) := p.judge then return ← Lung.Judge.run setName stateFile
   if let some itemFile := p.route then return ← Lung.Route.run itemFile
   if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)

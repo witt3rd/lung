@@ -2,6 +2,14 @@
 # Run lung's own agent on a task, in its own Worktrunk worktree, inside the jail, under the verifier gate.
 #
 #   scripts/task <task-id> "<prompt>" [--land]
+#   scripts/task --continue <task-id> <message-file>
+#
+# The second form is a REPAIR ROUND of the SAME session (decision 0030, the pool's `sessions` key): the agent is NOT started on a new prompt but
+# woken with `lung-agent --continue JOURNAL --message-file PATH` (LungSpec.SessionRound, `LungSpec.Cli.contFile`), so the round extends the context
+# the journal replayed (`LungSpec.PoolSession.session_extend`) and the message is the failure WHOLE (the lander's complete output, never a digest).
+# Everything else is the same: the same worktree (a rework reuses its existing one), the same jail, the same outcome contract and commit, the same
+# exit codes. Under it LUNG_SESSION=1 must be set by the caller (`pool/claim`'s configured launcher does, with its session on): the journal is at a
+# round end, which only a session writes, and --continue refuses it otherwise (`contVerdict_off`) before any model is called.
 #
 # What happens (docs/worktrees.md):
 #   1. `scripts/wt switch -c agent/<task-id>`: a fresh branch + worktree with a warm .lake cache.
@@ -19,6 +27,8 @@
 # Seams: LUNG_TASK_LAUNCH is the launcher prefix (default `doppler run -p fleet -c dev_work --`; empty = none), LUNG_TASK_BIN the
 # agent binary (default .lake/build/bin/lung-agent). The steward passes the id `<request>-t<n>`, so two asks never share a branch.
 # Env: LUNG_BUDGET (default 1500000), LUNG_VERIFY_ROUNDS, LUNG_PY_TIMEOUT_MS, LUNG_JAIL_PROTECT, LUNG_TASK_RO / LUNG_TASK_PATH (colon lists: more read-only paths and PATH entries in the jail, which hides HOME: a repository's node, a database bundle).
+#      LUNG_TASK_SESSION (off unless the caller sets it; `pool/claim` sets it to 1 with its host profile key `sessions` 1): this round is a SESSION round, so its
+#      typed end is the round's (`round-end`) and the run's end is the harness's (`close`), and `--continue` runs a repair round of the same session.
 #      LUNG_TASK_OUTCOME (off unless the caller sets it; `pool/claim` sets it to 1): the run is under the typed-outcome contract, so the agent gets `finish`
 #      (LUNG_OUTCOMES=1, set here from this one flag) and the harness commits ONLY a run whose typed outcome is done or done_with_assumptions, read from the journal
 #      by `lung-agent outcome`. One flag, not two that could disagree. Off: the commit is held behind the finish check alone, as before.
@@ -30,9 +40,18 @@
 # commits on the branch; a human reviews and lands.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-id=${1:?usage: scripts/task <task-id> "<prompt>" [--land]}
-prompt=${2:?usage: scripts/task <task-id> "<prompt>" [--land]}
-land=${3:-}
+cont=; msgfile=
+if [ "${1:-}" = "--continue" ]; then
+  cont=1; shift
+  id=${1:?usage: scripts/task --continue <task-id> <message-file>}; msgfile=${2:?usage: scripts/task --continue <task-id> <message-file>}
+  [ -r "$msgfile" ] || { echo "task: the message file '$msgfile' cannot be read" >&2; exit 1; }
+  prompt="a repair round of the session; the failure follows"   # the commit's own subject (`subject` below); the MESSAGE itself reaches the agent WHOLE, by --message-file
+  land=
+else
+  id=${1:?usage: scripts/task <task-id> "<prompt>" [--land]}
+  prompt=${2:?usage: scripts/task <task-id> "<prompt>" [--land]}
+  land=${3:-}
+fi
 # the id becomes a branch (agent/<id>) and a worktree path (<repo>.wt/agent-<id>): one safe path component, so it cannot name a path outside the worktree layout
 [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $id != *..* ]] || { echo "task: refusing the task id '$id': it must be one path component of letters, digits, '.', '_' and '-' (no '/', no '..')" >&2; exit 2; }
 repo=$PWD
@@ -79,11 +98,14 @@ fi
 # would wait for a record that cannot exist, so the harness sets both from the one flag. LUNG_OUTCOMES is NOT exported: it reaches the agent through the env list below
 # and nothing else, so the finish check (and the repository's own tests it starts, which start mock agents) never inherits it (the S1 finding).
 [ "${LUNG_TASK_OUTCOME:-0}" = 0 ] || LUNG_OUTCOMES=1
+# THE AGENT'S ARGUMENTS: a new prompt, or (a repair round of a session) the continuation of THIS task's journal with the failure read WHOLE from its file
+# (`LungSpec.Cli.contFile`). The journal is named explicitly on both: `--continue` reads the journal it is given, never a default name.
+aargs=("$prompt"); [ -z "$cont" ] || aargs=(--continue "$journal" --message-file "$msgfile")
 set +e
 env LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain${LUNG_TASK_RO:+:$LUNG_TASK_RO}$jail_ro" LUNG_JAIL_PATH="$toolchain/bin${LUNG_TASK_PATH:+:$LUNG_TASK_PATH}" \
   LUNG_JAIL_PROTECT="$protect" ${verify:+LUNG_VERIFY="$verify"} LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" ${LUNG_OUTCOMES:+LUNG_OUTCOMES="$LUNG_OUTCOMES"} \
   LUNG_PY_TIMEOUT_MS="${LUNG_PY_TIMEOUT_MS:-900000}" LUNG_BUDGET="${LUNG_BUDGET:-1500000}" LUNG_JOURNAL="$journal" \
-  "${launch[@]}" mise exec -- "$bin" "$prompt"
+  "${launch[@]}" mise exec -- "$bin" "${aargs[@]}"
 rc=$?
 set -e
 echo "task: agent exit $rc; journal $journal"
@@ -96,10 +118,13 @@ echo "task: agent exit $rc; journal $journal"
 # end cannot be read is not a done run.
 outcome=
 if [ "${LUNG_TASK_OUTCOME:-0}" != 0 ]; then
-  outcome=$("$bin" outcome "$journal" 2>/dev/null | jq -r '.outcome // empty' 2>/dev/null) || outcome=
+  # ONE reader, chosen by the kind of run the caller declared: a session round ends its ROUND (`finish` writes a round end, not the run's end: the harness closes the
+  # run, `lung-agent close`), so its typed end is `round-end` (`LungSpec.SessionRound.roundOutcomeOf`). Off, the run's end, exactly as before.
+  sessionreader=outcome; [ "${LUNG_TASK_SESSION:-0}" != 1 ] || sessionreader=round-end
+  outcome=$("$bin" $sessionreader "$journal" 2>/dev/null | jq -r '.outcome // empty' 2>/dev/null) || outcome=
   [ "$outcome" = done ] || [ "$outcome" = done_with_assumptions ] || held=1
 fi
-unset LUNG_TASK_OUTCOME
+unset LUNG_TASK_OUTCOME LUNG_TASK_SESSION LUNG_SESSION   # the seams are the harness's own and are dropped at once (the finish check below starts tests that start agents); LUNG_SESSION too, which a SESSION round set for the agent alone: a nested run must not inherit the switch
 if [ -n "${held:-}" ]; then
   echo "task: the run's typed outcome is ${outcome:-unreadable} (not done, not done_with_assumptions): nothing was committed; its work stays in $work for inspection (journal $(basename "$journal"))" >&2
   git -C "$work" status --porcelain >&2
@@ -119,7 +144,7 @@ elif [ -n "$fast" ]; then
   case $vrc in 0) vmsg="verified: the repository's own fast checks passed ($fast); its Tier 1 runs at landing";; *) vmsg="NOT verified: the repository's own fast checks FAILED ($fast)"; vrc=1;; esac
 elif [ -n "$verify" ]; then vmsg="verified only by the in-jail LUNG_TASK_VERIFY ($verify): the harness did not re-run it"; fi
 git -C "$work" -c core.excludesFile="$repo/scripts/task-excludes" add -A   # a project's own .gitignore applies; build caches never ride along
-subject=$(printf '%s' "${prompt%%$'\n'*}" | cut -c1-72)
+subject=$([ -z "$cont" ] && printf '%s' "${prompt%%$'\n'*}" | cut -c1-72 || printf 'a repair round of the session')
 msg="feat: $subject
 
 Task-ID: $id"

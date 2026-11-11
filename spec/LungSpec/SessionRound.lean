@@ -542,6 +542,83 @@ theorem continue_accepts (log : List Entry) (cap : Nat) (id : String) (h n : Nat
   · rw [continueQueue_fresh seen cap id h n hm]
     simp
 
+/-! ## `round-end JOURNAL`: the payload of the last round end (the pool's reader under the session switch)
+
+A journal of a session holds one round end per round and one run end at the task's end. `outcome JOURNAL` reads the run end
+(`Outcome.outcomeOf`), so a harness that must decide the item from its LAST ROUND asks for the round end's payload: that is this
+reader, `roundOutcomeOf`, and `CliPlan.roundSay` words the one JSON line it prints (`{"outcome":"none"}` when the journal holds no
+round end, the same defined state `noOutcomeLine` names). The record's payload is the outcome the round ended with, written by
+`endReportR` (`Session.roundRecord`), so the tag and the kind are read by `Outcome.decode`, exactly as `outcome` reads them. -/
+
+/-- **The outcome the LAST round end of a log carries**: a fold over the log that keeps the payload of the last record of
+`Session.roundKind` that decodes (`Outcome.decode`). A run end is not a round end (`Session.roundKind_ne_outcome`), so the run's
+own end never answers here. This is what `lung-agent round-end JOURNAL` prints (`CliPlan.roundSay`), read by a harness that must
+decide an item from its LAST ROUND (decision 0030; `pool/claim`'s `sessions` key). -/
+def roundOutcomeOf (es : List Entry) : Option LungSpec.Outcome.Outcome :=
+  es.foldl (fun acc e =>
+    match e with
+    | .record k j =>
+      if k = Session.roundKind then
+        (match (Json.parse j).toOption.bind LungSpec.Outcome.decode with | some o => some o | none => acc)
+      else acc
+    | _ => acc) none
+
+theorem roundOutcomeOf_nil : roundOutcomeOf [] = none := rfl
+
+theorem roundOutcomeOf_append (es ys : List Entry) :
+    roundOutcomeOf (es ++ ys) =
+      ys.foldl (fun acc e =>
+        match e with
+        | .record k j =>
+          if k = Session.roundKind then
+            (match (Json.parse j).toOption.bind LungSpec.Outcome.decode with | some o => some o | none => acc)
+          else acc
+        | _ => acc) (roundOutcomeOf es) :=
+  List.foldl_append
+
+/-- **A record of another kind leaves the answer as it was**: only a round end's record is read. -/
+theorem roundOutcomeOf_snoc_other (es : List Entry) (k : String) (j : String) (hk : k ≠ Session.roundKind) :
+    roundOutcomeOf (es ++ [Entry.record k j]) = roundOutcomeOf es := by
+  rw [roundOutcomeOf_append]
+  simp [roundOutcomeOf, hk]
+
+/-- **The last round end's record answers**, its payload read by the spec's own decoder. -/
+theorem roundOutcomeOf_snoc_round (es : List Entry) (j : String) (o : LungSpec.Outcome.Outcome)
+    (h : (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
+    roundOutcomeOf (es ++ [Entry.record Session.roundKind j]) = some o := by
+  rw [roundOutcomeOf_append]
+  simp [roundOutcomeOf, h]
+
+/-- **The run's end is not a round end**: appending it leaves the answer as it was (so a task the harness closed still shows
+the outcome of the round that finished it, `roundOutcomeOf_survives_close`). -/
+theorem roundOutcomeOf_run_end (es : List Entry) (o : LungSpec.Outcome.Outcome) :
+    roundOutcomeOf (es ++ [LungSpec.Outcome.record o]) = roundOutcomeOf es :=
+  roundOutcomeOf_snoc_other es "outcome" o.toJson.compress (fun h => Session.roundKind_ne_outcome h.symm)
+
+/-- **A task's journal holds the round's outcome after the round, and still after the harness closed the run**. -/
+theorem roundOutcomeOf_survives_close (es : List Entry) (j : String) (o : LungSpec.Outcome.Outcome)
+    (h : (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) (oc : LungSpec.Outcome.Outcome) :
+    roundOutcomeOf (es ++ [Entry.record Session.roundKind j, LungSpec.Outcome.record oc]) = some o := by
+  have h1 : roundOutcomeOf (es ++ [Entry.record Session.roundKind j]) = some o := roundOutcomeOf_snoc_round es j o h
+  have h2 : roundOutcomeOf ((es ++ [Entry.record Session.roundKind j]) ++ [LungSpec.Outcome.record oc]) = some o := by
+    rw [roundOutcomeOf_run_end]
+    exact h1
+  simpa [List.append_assoc] using h2
+
+/-- **The concrete case**: the log a session of one round leaves — the round's round end, then the harness's run end — reads
+back as the round's outcome (`done`). The `endReads` hypothesis is `Outcome.outcomeOf_record`'s own (the toolchain's JSON text
+functions), as in `Session`. -/
+theorem witness_roundOutcome (hp : Session.endReads (LungSpec.Outcome.Outcome.done []))
+    (hok : (LungSpec.Outcome.Outcome.done []).ok = true) :
+    roundOutcomeOf (Session.roundRecord (LungSpec.Outcome.Outcome.done []) :: [LungSpec.Outcome.record (LungSpec.Outcome.Outcome.done [])])
+      = some (LungSpec.Outcome.Outcome.done []) := by
+  have h : (Json.parse (Lean.Json.compress ((LungSpec.Outcome.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
+      = some (LungSpec.Outcome.Outcome.done []) := by
+    simp only [Session.endReads] at hp
+    rw [hp]
+    exact LungSpec.Outcome.decode_toJson hok
+  exact roundOutcomeOf_survives_close [] _ _ h _
+
 /-! ## Not vacuous: each conditional statement has a case where its hypothesis holds -/
 
 /-- The switch is on for a solo agent under `LUNG_SESSION=1` (its hypothesis can be met). -/

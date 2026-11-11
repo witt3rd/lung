@@ -70,5 +70,20 @@ byte-identical prefix of the continuation's, read from what the provider was sho
 call in flight refused with no model call; and off, the run ending as before. The golden transcript pins the new command lines
 (`scripts/golden/cli.txt`).
 
+## Landed (2026-11-11, the pool's step 2): a task's repair rounds are ONE session
+
+Behind the host profile key `sessions` (default absent/`0`: `pool/claim`'s flag-off path is byte for byte the one it had): round 1 runs
+under `LUNG_SESSION=1`, a repair round continues the SAME journal with `scripts/task --continue` → `lung-agent --continue JOURNAL
+--message-file PATH` (the failure WHOLE: a typed header — the kind of round and the lander's exit code — then the lander's COMPLETE
+output, never a digest; the command line cannot hold it, so a file carries it), and the harness writes the run's end once with
+`lung-agent close JOURNAL --outcome-file PATH` at the terminal state. The journal is one file for the task (no `.rN` renaming) and the
+item's outcome is the payload of its LAST round end, which `lung-agent round-end JOURNAL` prints (`LungSpec.SessionRound.roundOutcomeOf`; it
+is a verb of its own, `LungSpec.Cli.roundEnd`/`CliPlan.roundSay`, because `outcome` reads the run's end and `round-end` the round's).
+The spec of these rules is `spec/LungSpec/PoolSession.lean` (the switch, the shapes of a round and of the whole failure, and what
+`close` is asked for; it PROVES statements about that typed data and nothing about the shell) and the reader is
+`LungSpec.SessionRound.roundOutcomeOf`; the boundary check that the shell does what they state is `scripts/test_pool_claim.sh`. The
+digest of `rounds.txt` is written and read in the flag-off path only, and is deleted when a canary host proves this one. The tests of it: `scripts/test_session.sh` (`round-end` and `close`) and
+`scripts/test_pool_claim.sh` (a whole run under the key: two rounds, the prefix, the whole failure, one journal, one run end).
+
 ## Order (proposed)
 (1) the Session spec: an ended journal accepts an appended message and continues, the prefix intact; (2) `--continue` in the agent, and the pool's repair rounds become a session (this removes the digest and its truncation); (3) the Effort and registry spec; (4) the Principles, Finding and Verdict spec; (5) the review hook in the lander (vbm-land, generic); (6) the reviewer profiles. Replay a reviewer on the known defects (the Inbox file of `fb207b2`, the #146 theorem) before (5), as evidence.

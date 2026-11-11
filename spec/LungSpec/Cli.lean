@@ -13,9 +13,9 @@ Theorems: `parse_render` (every canonical command is recovered from its own rend
 `usage_judge_text` / `verb_mem_iff` (the words a refusal prints are the tables' own, and so is the list of verbs).
 
 **A known limitation of the grammar, not fixed here:** the first word of a line decides whether it is a command, so a prompt that
-begins with a verb cannot be given to the agent. Four verbs shadow real prompts today — `judge` (`judge SET STATEFILE`),
-`route` (`route ITEM-JSON-FILE`), `outcome` (`outcome [JOURNAL]`) and `review` (`review [JOURNAL]`) — and so do the older ones
-(`stop`, `retire`, `watch`, ...).
+begins with a verb cannot be given to the agent. Five verbs shadow real prompts today — `judge` (`judge SET STATEFILE`),
+`route` (`route ITEM-JSON-FILE`), `outcome` (`outcome [JOURNAL]`), `round-end` (`round-end [JOURNAL]`) and `review`
+(`review [JOURNAL]`) — and so do the older ones (`stop`, `retire`, `watch`, ...).
 What is lost is stated, not hidden: `Command.Canonical` excludes exactly those prompts (a prompt that is one of `verbs` has no
 rendering that reads back as itself, which is why `parse_render` takes the hypothesis), and a redesign (an explicit `--prompt`
 escape, or a verb taken as one only when its arguments parse) is a change of the grammar for another item, not a guard added to
@@ -119,8 +119,11 @@ inductive Command
   | verifyJournal (path : String)
   | numbers (path : String)      -- `usage JOURNAL`: the per-call numbers of a journal (`LungSpec.CallNumbers`)
   | outcome (path : String)      -- `outcome JOURNAL`: the run's typed end, one JSON line (`LungSpec.Outcome.outcomeOf`); a journal with no outcome record says `none`
+  | roundEnd (path : String)     -- `round-end JOURNAL`: the LAST round end's typed payload, one JSON line (`LungSpec.SessionRound.roundOutcomeOf`): what a harness reads a session's item from; a journal with no round end says `none`
   | close (path json : String)   -- `close JOURNAL OUTCOME-JSON`: the harness appends the RUN END to a journal at a round end (`LungSpec.SessionRound.closeVerdict`); a run that ended, or a journal not at a round end, is refused
+  | closeOf (path file : String) -- `close JOURNAL --outcome-file PATH`: the same, the outcome JSON read WHOLE from a file (a failure's text does not fit a command line, and shell quoting eats newlines)
   | cont (path message : String) -- `--continue JOURNAL --message TEXT`: wake the session (`Session.wake`), append the message as one follow-up event, and run to the next round end (`LungSpec.SessionRound`)
+  | contFile (path file : String) -- `--continue JOURNAL --message-file PATH`: the same, the message read WHOLE from a file (the lander's complete output, never a digest of it)
   | review (path : String)       -- `review JOURNAL`: a reviewer's typed result, one JSON line (`LungSpec.ReviewTool.verdictOfJournal` and its findings); no valid report is `unreviewed`
   | judge (set stateFile : String) -- `judge SET STATEFILE`: the decision model's answers to a named set of typed questions about the state, one JSON line (`LungSpec.JudgeRun.judgeLine`)
   | routeCommand (itemFile : String) -- `route ITEM-JSON-FILE`: the item's class, level, model and reasoning parameter, one JSON line (`LungSpec.RouteRun.line`)
@@ -139,7 +142,7 @@ inductive Command
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "review", "close", "--continue", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "round-end", "review", "close", "--continue", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -153,16 +156,34 @@ def parseGrant (r : List String) : Command :=
   | some p, some q, some as => .grant p q as
   | _, _, _ => .usage .grant
 
-/-- `--continue JOURNAL --message TEXT`: the journal (the default one, as `--recover` has it) and the message after `--message`, words joined by one
-space; a line with no `--message` continues with an empty message (a nudge). The words after the flag are the message, so quoting is the caller's. -/
+/-- `--continue JOURNAL [--message TEXT | --message-file PATH]`: the journal (the default one, as `--recover` has it), then either the
+message as the words after `--message`, joined by one space (quoting is the caller's), or a PATH whose whole text is the message
+(`--message-file`: what a failure too long for a command line, or one whose newlines a shell would eat, is given by). A line with
+neither continues with an empty message (a nudge); a line naming both takes the first flag that names one, and `--message` takes
+every word after it, so it must come last. -/
 def parseContinue (r : List String) : Command :=
   match r.drop 1 with
+  | "--message-file" :: f :: _ => .contFile (r.getD 0 defaultJournal) f
   | "--message" :: ws => .cont (r.getD 0 defaultJournal) (" ".intercalate ws)
   | _ => .cont (r.getD 0 defaultJournal) ""
+
+/-- `close JOURNAL [OUTCOME-JSON | --outcome-file PATH]`: the outcome JSON on the line, or the whole text of a file. Today's
+line is unchanged: `close JOURNAL JSON`, and `close JOURNAL` with no JSON at all (refused as an outcome that does not decode). -/
+def parseClose (r : List String) : Command :=
+  match r.drop 1 with
+  | "--outcome-file" :: f :: _ => .closeOf (r.getD 0 defaultJournal) f
+  | j :: _ => .close (r.getD 0 defaultJournal) j
+  | [] => .close (r.getD 0 defaultJournal) ""
 
 /-- `watch ARG [FROM]`: a FROM that is not a number reads as 0 (it used to panic, then read as 0: the diagnostic is gone, the behaviour is the same). -/
 def parseWatch (r : List String) : Command :=
   .watch (r.getD 0 defaultJournal) (((r.getD 1 "0").toNat?).getD 0)
+
+/-- `close` parses to `close`, `closeOf` or a usage only: a grant's constructor cannot come out of it (the refusal branch of
+`parse_grant_sound` needs exactly that). -/
+theorem parseClose_not_grant (r : List String) (p q : Nat) (as : List Act) : parseClose r ≠ .grant p q as := by
+  unfold parseClose
+  split <;> simp
 
 def parseVerb (w : String) (r : List String) : Command :=
   match w with
@@ -172,8 +193,9 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "verify-journal" => .verifyJournal (r.getD 0 defaultJournal)
   | "usage" => .numbers (r.getD 0 defaultJournal)
   | "outcome" => .outcome (r.getD 0 defaultJournal)
+  | "round-end" => .roundEnd (r.getD 0 defaultJournal)
   | "review" => .review (r.getD 0 defaultJournal)
-  | "close" => .close (r.getD 0 defaultJournal) (r.getD 1 "")
+  | "close" => parseClose r
   | "--continue" => parseContinue r
   | "judge" => match r with | set :: f :: _ => .judge set f | _ => .usage .judge
   | "route" => match r with | f :: _ => .routeCommand f | [] => .usage .route
@@ -205,9 +227,12 @@ def Command.render : Command → List String
   | .verifyJournal p => ["verify-journal", p]
   | .numbers p => ["usage", p]
   | .outcome p => ["outcome", p]
+  | .roundEnd p => ["round-end", p]
   | .review p => ["review", p]
   | .close p j => ["close", p, j]
+  | .closeOf p f => ["close", p, "--outcome-file", f]
   | .cont p m => ["--continue", p, "--message", m]
+  | .contFile p f => ["--continue", p, "--message-file", f]
   | .judge s f => ["judge", s, f]
   | .routeCommand f => ["route", f]
   | .ls => ["ls"]
@@ -281,9 +306,12 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | verifyJournal p => rfl
   | numbers p => rfl
   | outcome p => rfl
+  | roundEnd p => rfl
   | review p => rfl
-  | close p j => rfl
+  | close p j => simp [Command.render, parse, parseVerb, parseClose]
+  | closeOf p f => simp [Command.render, parse, parseVerb, parseClose]
   | cont p m => simp [Command.render, parse, parseVerb, parseContinue, String.intercalate_singleton]
+  | contFile p f => simp [Command.render, parse, parseVerb, parseContinue]
   | judge s f => rfl
   | routeCommand f => rfl
   | ls => rfl
@@ -349,7 +377,7 @@ theorem parse_grant_sound (args : List String) (p q : Nat) (as : List Act) (h : 
       split at h
       all_goals first | (simp_all; done) | skip
       all_goals (try split at h)
-      all_goals (try simp [parseWatch, parseAuth, parseContinue] at h)
+      all_goals (try simp [parseWatch, parseAuth, parseContinue, parseClose_not_grant] at h)
       all_goals (try (split at h <;> simp at h))
       all_goals (try exact hw rfl)
 

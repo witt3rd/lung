@@ -50,9 +50,12 @@ structure Plan where
   verify     : Option String := none
   numbers    : Option String := none
   outcome    : Option String := none
+  roundEnd   : Option String := none
   review     : Option String := none
   close      : Option (String × String) := none
+  closeOf    : Option (String × String) := none
   cont       : Option (String × String) := none
+  contFile   : Option (String × String) := none
   judge      : Option (String × String) := none
   route      : Option String := none
   ls         : Option Unit := none
@@ -70,9 +73,9 @@ structure Plan where
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
-  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.route.isSome.toNat + p.ls.isSome.toNat +
+  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.roundEnd.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.route.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
-  p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat + p.close.isSome.toNat + p.cont.isSome.toNat
+  p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat + p.close.isSome.toNat + p.closeOf.isSome.toNat + p.cont.isSome.toNat + p.contFile.isSome.toNat
 
 /-! ### The words -/
 
@@ -149,6 +152,23 @@ def routeSay (d : LungSpec.Route.Decision) (r : LungSpec.Route.Route) : Output :
 theorem routeSay_line (d : LungSpec.Route.Decision) (r : LungSpec.Route.Route) :
     (routeSay d r).out = [LungSpec.RouteRun.line d r] ∧ (routeSay d r).exit = 0 := ⟨rfl, rfl⟩
 
+/-- `round-end JOURNAL`: the payload of the journal's LAST round end, one JSON line — the record's own bytes (`Outcome.toJson`,
+read back by `Outcome.decode`), so a caller reads the same `outcome` and `kind` fields `outcome` prints — or `none` when the
+journal holds no round end. It is what a harness reads an item's LAST ROUND from under the session switch (decision 0030;
+`pool/claim`'s `sessions` key): `outcome` reads the run end, which under the switch only the harness writes (`close`). The
+round end's payload is the one the round ended with (`LungSpec.SessionRound.endReportR`), so this line is that outcome's. -/
+def roundSay (last : Option Outcome) : Output :=
+  match last with
+  | some o => { out := [outcomeLine o] }
+  | none => { out := [noOutcomeLine] }
+
+/-- **`round-end` prints the round's outcome, in the same shape `outcome` prints the run's**, and exits 0. -/
+theorem roundSay_some (o : Outcome) :
+    (roundSay (some o)).out = [o.toJson.compress] ∧ (roundSay (some o)).exit = 0 := ⟨rfl, rfl⟩
+
+/-- **A journal with no round end says `none`**, the defined state `outcome` names for a journal with no run end. -/
+theorem roundSay_none : (roundSay none).out = [noOutcomeLine] := rfl
+
 /-- A journal that holds its run's outcome is read back as it was written: the line names the same four tags and the same kind (`Outcome.decodeRaw_tag`, `Outcome.decodeRaw_kind`). -/
 theorem outcomeSay_some (o : Outcome) : (outcomeSay (some o)).out = [o.toJson.compress] := rfl
 
@@ -218,9 +238,12 @@ def plan (x : Ctx) : Command → Plan
   | .verifyJournal p => { verify := some p }
   | .numbers p => { numbers := some p }
   | .outcome p => { outcome := some p }
+  | .roundEnd p => { roundEnd := some p }
   | .review p => { review := some p }
   | .close p j => { close := some (p, j) }
+  | .closeOf p f => { closeOf := some (p, f) }
   | .cont p m => { cont := some (p, m) }
+  | .contFile p f => { contFile := some (p, f) }
   | .judge s f => { judge := some (s, f) }
   | .routeCommand f => { route := some f }
   | .ls => { ls := some () }
@@ -264,6 +287,23 @@ theorem plan_close_iff (x : Ctx) (c : Command) (p j : String) : (plan x c).close
 
 /-- `--continue` is the command's own effect, and its journal and message are the ones parsed. -/
 theorem plan_cont_iff (x : Ctx) (c : Command) (p m : String) : (plan x c).cont = some (p, m) ↔ c = .cont p m := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- **`--message-file` is a command of its own**, and its journal and path are the ones parsed: a handler that reads the file
+and calls the continuation hands over exactly the message the file holds, whole (`CoreMain.continueFile`: it reads the file
+and passes the text on unchanged; an unreadable file is a refusal, exit 2). -/
+theorem plan_contFile_iff (x : Ctx) (c : Command) (p f : String) : (plan x c).contFile = some (p, f) ↔ c = .contFile p f := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- **`close --outcome-file` is a command of its own**, and its journal and path are the ones parsed: a handler that reads the
+file and closes hands over exactly the outcome JSON the file holds (`CoreMain.closeFile`; an unreadable file is a refusal,
+exit 2, and nothing is written). -/
+theorem plan_closeOf_iff (x : Ctx) (c : Command) (p f : String) : (plan x c).closeOf = some (p, f) ↔ c = .closeOf p f := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- **`round-end` is a command of its own**, and its journal is the one parsed: a handler that reads the journal and prints
+the last round's outcome (`CoreMain.roundEndJournal`) words exactly what `roundSay` words. -/
+theorem plan_roundEnd_iff (x : Ctx) (c : Command) (p : String) : (plan x c).roundEnd = some p ↔ c = .roundEnd p := by
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
 
 /-- `review` is the command's own effect, and its journal is the one parsed. -/

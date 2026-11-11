@@ -59,6 +59,22 @@ c --continue
 c --continue "$T/nope.journal"
 c --continue "$T/nope.journal" --message "go on"
 c --continue "$T/j-1" --message "go on"
+# the FILE forms (`--message-file`, `--outcome-file`, LungSpec.Cli.contFile/closeOf): the whole text of a file, and a file that cannot be read
+printf 'the lander complete output:\nline one\nFAIL tier1\n' > "$T/msg.txt"
+printf '{"outcome":"done"}' > "$T/out.json"
+printf 'not json' > "$T/bad.json"
+c --continue "$T/nope.journal" --message-file "$T/msg.txt"
+c --continue "$T/nope.journal" --message-file "$T/nope.txt"
+c --continue "$T/j-1" --message-file "$T/msg.txt"
+c close "$T/nope.journal" --outcome-file "$T/out.json"
+c close "$T/j-1" --outcome-file "$T/out.json"
+c close "$T/j-1" --outcome-file "$T/bad.json"
+c close "$T/j-1" --outcome-file "$T/nope.json"
+# --- round-end: the payload of the journal's LAST round end (LungSpec.SessionRound.roundOutcomeOf): the item's last round under the session switch
+c round-end
+c round-end "$T/nope.journal"
+c round-end "$T/j-1"
+c round-end "$T/j-1" extra
 # --- judge: the decision model's answers to one named set of typed questions (`LungSpec.JudgeRun`). No key is in this
 # closed environment, so no call is made and every question is `failed`; an unknown set is a usage error, exit 2
 printf '%s' '{"brief":"link README.md to AGENTS.md","changed_files":["README.md"],"lines":"+1 -120","final_message":"done"}' > "$T/state.json"
