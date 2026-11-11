@@ -226,6 +226,10 @@ def watch (arg : String) (from_ : Nat) : IO UInt32 := do
 exit code of it); this is the interpreter over the plan: it performs the effect that is set and prints what the spec worded. The principal's `grant` is reached only
 with the acts the spec parsed. -/
 def run (args : List String) : IO UInt32 := do
+  -- `LUNG_CACHE` is a closed set (`LungSpec.CacheMark`): unset or empty for a route that needs no marker, `breakpoint` for one that does, and any other value is a usage error naming the
+  -- set, refused here before any effect (never silently read as off). It is read where the other run settings are read, and the limits record which setting the run had.
+  if let some line := LungSpec.CacheMark.verdict (← IO.getEnv LungSpec.CacheMark.var) then
+    return ← emit { err := [line], exit := 2 }
   let p := LungSpec.CliPlan.plan { profile := ← IO.getEnv LungSpec.Policy.profileVar, home := ← IO.getEnv "HOME" } (LungSpec.Cli.parse args)
   if let some path := p.recover then return ← recover path
   if let some prompt := p.prompt then return ← runPrompt prompt

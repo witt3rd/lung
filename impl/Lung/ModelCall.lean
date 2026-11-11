@@ -47,10 +47,16 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
     IO.eprintln line
     return [ev]
   let closing := closingK e.outcomes e.lim.ctxLimit req
-  let msgs0 := requestMsgs e.sysText (Lung.Native.render st req.context) closing
+  let rendered := Lung.Native.render st req.context
+  -- THE HISTORY: the system text and the rendered context, and nothing else (`LungSpec.CacheMark.history`) — the tail messages below come after it
+  let hist := requestMsgs e.sysText rendered none
+  let msgs0 := requestMsgs e.sysText rendered closing
   -- an ephemeral notice (`LungSpec.EditSteer`) is the request's tail only, never in the context; the final and a compaction request carry their own closing message instead
   let msgs := match closing, tail with | none, some n => msgs0.push (.text "user" n) | _, _ => msgs0
-  let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs e.toolDecls (toolsOffK e.outcomes req) true e.lim.reasoning
+  -- THE CACHE MARKER (decision 0002, `LungSpec.CacheMark`): the index of the last message of the HISTORY that can carry it, computed over `hist` alone, so no tail message (the closing
+  -- message, the ephemeral notice) is ever marked (`CacheMark.no_tail_marked`). Off (`LUNG_CACHE` unset, the default), `cacheAt` is `none` and the bytes are today's (`CacheMark.encode_off`).
+  let cacheAt := LungSpec.CacheMark.cacheAt (LungSpec.CacheMark.settingOf e.lim.cache) hist.toList
+  let body := Lung.Llm.chatBody e.model e.lim.maxTokens msgs e.toolDecls (toolsOffK e.outcomes req) true e.lim.reasoning cacheAt
   IO.eprintln (callLine e.model req.context.length)
   -- the per-call numbers (`LungSpec.CallNumbers`): the clock before the request and after the response; the arithmetic and the record are the spec's (`callRec`)
   let tSend ← IO.monoNanosNow

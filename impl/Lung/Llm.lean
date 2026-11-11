@@ -17,10 +17,12 @@ namespace Lung.Llm
 /-- The one size estimate (`LungSpec.Policy.estimateTokens`, in UTF-8 bytes). -/
 def estimateTokens (text : String) : Nat := LungSpec.Policy.estimateTokens text.utf8ByteSize
 
-/-- The request body for a context: each block is a message, in order; the library writes the bytes (`LungSpec.WireRequest.body`, the pinned `Request.encodeBytes`). -/
+/-- The request body for a context: each block is a message, in order; the library writes the bytes (`LungSpec.WireRequest.body`, the pinned `Request.encodeBytes`), with the cache marker
+request `cacheAt` (the index of the one message to mark: `LungSpec.CacheMark.markIndex` over the HISTORY, `none` when `LUNG_CACHE` is unset; it is never a message the tail adds). -/
 def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array LungSpec.Stored.Msg)
-    (tools : List VbmLlm.OpenAI.Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none) : String :=
-  LungSpec.WireRequest.body model maxTokens msgs tools toolsOff stream reasoning
+    (tools : List VbmLlm.OpenAI.Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none)
+    (cacheAt : Option Nat := none) : String :=
+  LungSpec.WireRequest.body model maxTokens msgs tools toolsOff stream reasoning cacheAt
 
 /-- One raw chat-completions call (a server-sent-event stream when the provider streams). With a Copilot profile the
 bearer and host are resolved *per request* (the credential is minted on demand), the editor headers are added, and a
@@ -80,7 +82,18 @@ def selfTest : IO UInt32 := do
   let cache (t : String) : Option (Nat × Nat) := (Lung.Native.decodeReply t).toOption.bind (·.cache)
   ok := (← chk "the provider's prompt and cached tokens are read" (cache usage == some (120, 100))) && ok
   ok := (← chk "a reply without usage reports none" (cache "{\"choices\":[{\"message\":{\"content\":\"x\"}}]}" == none)) && ok
-  if ok then IO.println "model-call conformance: the request body (order, @json, no invented max_tokens, streaming, tools), and usage parsing keep the contract: ok"; return 0
+  -- the cache marker: off (no index) is today's body byte for byte; on (the index of the last markable message) is the one-part array on that ONE message, its text unchanged
+  ok := (← chk "off, the body carries no cache marker (the marker is an argument, never a member)" ((chatBody "m" none msgs) == chatBody "m" none msgs [] false true none none &&
+    (LungSpec.WireRequest.body "m" none msgs) == (LungSpec.WireRequest.body "m" none msgs [] false true none none))) && ok
+  let marked := j (chatBody "m" none msgs [] false true none (some 1))
+  let marr := ((get marked "messages").bind (·.getArr?.toOption)).getD #[]
+  ok := (← chk "on, exactly one message carries the marker, and it is a one-part array" ((marr.size == 3) &&
+    ((marr[1]?.bind fun m => get m "content")).isSome &&
+    (((marr[1]?.bind fun m => get m "content") |>.bind (·.getArr?.toOption)).isSome) &&
+    ((((marr[0]?.bind fun m => get m "content")).bind (·.getArr?.toOption)).isNone))) && ok
+  ok := (← chk "the marker's text is the message's own text, unchanged" ((((marr[1]?.bind fun m => get m "content") |>.bind (·.getArr?.toOption)) |>.bind (fun a => a[0]?)) ==
+    some (Json.mkObj [("type", "text"), ("text", "hi"), ("cache_control", Json.mkObj [("type", "ephemeral")])]))) && ok
+  if ok then IO.println "model-call conformance: the request body (order, @json, no invented max_tokens, streaming, tools, the cache marker on one message with its text unchanged), and usage parsing keep the contract: ok"; return 0
   else return 1
 
 end Lung.Llm

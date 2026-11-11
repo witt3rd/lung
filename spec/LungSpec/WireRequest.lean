@@ -14,6 +14,8 @@ side of it, as functions with theorems: what lung puts INTO that request. It rep
 * **Lung limits nothing it was not told to** (`request_maxTokens`): `max_tokens` is in the request exactly when one was asked for.
 * **Streaming is the default and says what it wants** (`request_stream`, `request_usage`): a streamed call asks for the usage, a non-streaming one carries neither member.
 * **Tools are declared only when given, and a final or compaction call forbids using them** (`request_toolChoice`): `tool_choice` is `none` exactly when a tool is declared and they are switched off.
+* **The cache marker is the library's, and lung only says where** (`bodyBytes_none`, over `encodeWith_none`): the body carries the optional index of the one message to mark, which
+  `LungSpec.CacheMark` decides over the history; with no index (the setting off, the default) the bytes are the ones of a call that never carried a marker.
 
 What is **not** proved: that the provider honours the members; that the printed bytes are valid UTF-8 (the library's printer writes the bytes of strings; `body` reads them back and is the empty text if
 they were not, which no provider would take for a request); that `parse` is the pinned parser (`LeanJson.parseFast`, in `Lung.Native.parseData`).
@@ -97,12 +99,33 @@ theorem request_toolChoice (model : String) (mt : Option Nat) (msgs : Array Stor
 theorem request_tools (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
     (request model mt msgs ts o s).tools = ts := rfl
 
-/-- **The body of a call, as bytes**: the library's one-buffer encoding of the request. -/
-def bodyBytes (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none) : ByteArray :=
-  (request model maxTokens msgs tools toolsOff stream reasoning).encodeBytes
+/-- **The body of a call, as bytes**: the library's one-buffer encoding of the request, with the cache marker request `cacheAt` (the index of the one message to mark, `none` for no marker:
+`LungSpec.CacheMark` decides it, and with it `none` these are the bytes of a call that never carried one). -/
+def bodyBytes (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none)
+    (cacheAt : Option Nat := none) : ByteArray :=
+  (request model maxTokens msgs tools toolsOff stream reasoning).encodeBytesWith cacheAt
 
 /-- The body as the text the substrate posts (the printer writes UTF-8: a body that is not is the empty text, which a provider refuses). -/
-def body (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none) : String :=
-  (String.fromUTF8? (bodyBytes model maxTokens msgs tools toolsOff stream reasoning)).getD ""
+def body (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none)
+    (cacheAt : Option Nat := none) : String :=
+  (String.fromUTF8? (bodyBytes model maxTokens msgs tools toolsOff stream reasoning cacheAt)).getD ""
+
+/-- A list of messages written with no marker request is the library's plain encoding of each, in order (the library's own `encodeMessagesFrom` at `none`). -/
+theorem encodeMessagesFrom_none : ∀ (ms : List RequestMessage), encodeMessagesFrom none ms = ms.map encodeMessage
+  | [] => rfl
+  | m :: ms => by
+    show encodeMessage m :: encodeMessagesFrom none ms = encodeMessage m :: List.map encodeMessage ms
+    rw [encodeMessagesFrom_none ms]
+
+/-- **With no marker request the encoding is the library's plain one**: the cache marker is the encoder's one extra argument, and an absent index changes nothing. -/
+theorem encodeWith_none (r : Request) : r.encodeWith none = r.encode := by
+  unfold Request.encodeWith Request.encode
+  rw [encodeMessagesFrom_none]
+
+/-- **With no marker request the body is the one a call that never carried a marker sends**: no index, so the library's plain encoding (`encodeWith_none`). -/
+theorem bodyBytes_none (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool) (toolsOff stream : Bool) (reasoning : Option String) :
+    bodyBytes model maxTokens msgs tools toolsOff stream reasoning none = (request model maxTokens msgs tools toolsOff stream reasoning).encodeBytes := by
+  unfold bodyBytes
+  exact congrArg LeanJson.printBytes (encodeWith_none _)
 
 end LungSpec.WireRequest

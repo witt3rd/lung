@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.RunLimits
+import LungSpec.CacheMark
 import Lung.Http
 import Lung.Copilot
 import Lung.CopilotNet
@@ -27,8 +28,12 @@ def Limits.ofJson (j : Json) : Option Limits := LungSpec.RunLimits.Limits.ofJson
 def Limits.describe (l : Limits) : String :=
   let mt := match l.maxTokens with | some n => s!"{n} (LUNG_MAX_TOKENS)" | none => "none sent: the model decides"
   let rs := match l.reasoning with | some s => s!"{s} (LUNG_REASONING)" | none => "none sent: the model's own default"
+  let cache := match l.cache with
+    | some w => s!"{w} (LUNG_CACHE: the last markable message of each request's history carries the marker)"
+    | none => "off (LUNG_CACHE unset: no request carries a cache marker)"
   s!"max output tokens : {mt}
 reasoning effort  : {rs}
+cache marker      : {cache}
 context window    : {l.window} tokens ({l.windowFrom}); only a ceiling: nothing below is derived from it
 working context   : {l.ctxBudget} tokens (LUNG_CTX_BUDGET: past it old blocks are elided to store handles; the prompt limit is {l.ctxLimit}, compaction past three quarters of it)
 admission cap     : {l.admitCap} tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)

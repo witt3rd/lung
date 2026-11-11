@@ -62,18 +62,18 @@ exit 0
 TASK
 chmod +x "$L/scripts/task"
 
-# ---- one run: run NAME ROUTE-KEY-JSON ROUTE-LINE [REFUSE]. ROUTE-KEY-JSON is the profile `route` value as JSON (`null`: the key is absent). The profile's
-# own headroom readings are opened up (this is a stub host, and Tier 1 runs several of these at once: a real host's ceilings would skip the tick). Leaves
-# $T/NAME/{out,rc,finished.json,launch,route.item}
+# ---- one run: run NAME ROUTE-KEY-JSON ROUTE-LINE [REFUSE] [PROFILE-EXTRA]. ROUTE-KEY-JSON is the profile `route` value as JSON (`null`: the key is absent);
+# PROFILE-EXTRA is a JSON object merged into the profile (a registry, the prices a class spells). The profile's own headroom readings are opened up (this is a
+# stub host, and Tier 1 runs several of these at once: a real host's ceilings would skip the tick). Leaves $T/NAME/{out,rc,finished.json,launch,route.item}
 run() {
-  local h=$T/$1 rc=0 key=$2 line=$3
+  local h=$T/$1 rc=0 key=$2 line=$3 extra=${5:-}
   mkdir -p "$h/pool" "$h/repos"
   git clone -q --no-checkout "$T/origin.git" "$h/repos/other"
   printf '%s' "$line" > "$h/route.line"; [ "${4:-}" = refuse ] && : > "$h/route.refuse" || rm -f "$h/route.refuse"
-  jq -nc --arg l "$L" --arg b "$T/bin/lung-agent" --argjson k "$key" --arg priced "${PRICED:-0}" \
+  jq -nc --arg l "$L" --arg b "$T/bin/lung-agent" --argjson k "$key" --arg priced "${PRICED:-0}" --argjson x "${extra:-{\}}" \
     '{id:"h1", labels:["lean"], repos:{lung:$l}, landers:{other:"scripts/land-stub"}, repair_rounds:2, lung_bin:$b, model:"m-configured", budget:120, wall_s:120, agent_env:{LUNG_REASONING:"low"},
       pressureCeil:1000, memCeil:1000, memFloorGB:0, diskFloorGB:0}
-     + (if $k == null then {} else {route: $k} end)
+     + (if $k == null then {} else {route: $k} end) + $x
      | if $priced == "1" then del(.budget) + {usd_cap: 10, usd_per_mtok_in: 0.15, usd_per_mtok_out: 0.6, classes: {everyday: {model: "m-everyday", usd_per_mtok_in: 2, usd_per_mtok_out: 10}}} else . end' > "$h/host.json"
   printf '%s\n' '{"msg_id":1,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at":0,"vt_at":0,"db_now":0,"body":{"id":"r1","project":"other","priority":3,"intent":"delete the unused import from notes.txt WORK DISCIPLINE: read every file","route_class":"fast","route_reasoning":"high","done_when":"it is done"}}' > "$h/snap"
   : > "$h/outs"
@@ -155,6 +155,29 @@ grep -q 'LUNG_REASONING=low' "$C/launch" && ran_case || fail "C: a refused routi
   || fail "C: a refused routing is not recorded as the host's default: $(jq -c . "$C/finished.json")"
 [ "$(jq -r .route.routeModel "$C/finished.json")" = m-configured ] && ran_case || fail "C: the event does not name the model the run used: $(jq -c . "$C/finished.json")"
 grep -q 'the router refused' "$C/out" && ran_case || fail "C: the run says nothing about the router's refusal: $(grep 'route r1' "$C/out" || true)"
+
+# =============== D. THE CLASS'S CACHE KEY (`LungSpec.CacheMark`; the registry's `cache` value of a class, pool/README.md): with the key 1 the router chose
+# `everyday`; a class entry that names `cache: breakpoint` makes the launcher carry LUNG_CACHE=breakpoint for the agent, a class entry WITHOUT the key appends
+# nothing, and a DEFAULT route (the router refused: no class was chosen, so there is no entry to read) appends nothing either. With the key off nothing is read.
+CACHE_CLASSES='{"classes":{"everyday":{"model":"m-everyday","cache":"breakpoint"}}}'
+PLAIN_CLASSES='{"classes":{"everyday":{"model":"m-everyday"}}}'
+D=$T/d; run d 1 "$LINE" "" "$PLAIN_CLASSES"
+[ "$(cat "$D/rc")" = 0 ] || fail "D: pool/claim itself failed: exit $(cat "$D/rc")"
+[ -z "$(grep -o 'LUNG_CACHE=[^ ]*' "$D/launch" || true)" ] && ran_case || fail "D: a class entry with no cache key appended LUNG_CACHE: $(cat "$D/launch")"
+grep -q 'LUNG_MODEL=m-everyday' "$D/launch" && ran_case || fail "D: the routed class did not reach the launcher (the case is not testing what it says)"
+D2=$T/d2; run d2 1 "$LINE" "" "$CACHE_CLASSES"
+[ "$(cat "$D2/rc")" = 0 ] || fail "D2: pool/claim itself failed: exit $(cat "$D2/rc")"
+[ "$(grep -o 'LUNG_CACHE=[^ ]*' "$D2/launch" | tail -1)" = LUNG_CACHE=breakpoint ] && ran_case || fail "D2: a class naming cache breakpoint did not export LUNG_CACHE: $(cat "$D2/launch")"
+[ "$(grep -o 'LUNG_CACHE=[^ ]*' "$D2/launch" | wc -l)" = 1 ] && ran_case || fail "D2: the launcher carries more than one LUNG_CACHE: $(cat "$D2/launch")"
+grep -q 'class everyday takes the cache marker' "$D2/out" && ran_case || fail "D2: the run does not say the class takes the marker: $(grep 'route r1' "$D2/out" || true)"
+# the router's members stay LAST-ISH and the cache member is appended with them: the model member the router chose is still there
+grep -q 'LUNG_MODEL=m-everyday' "$D2/launch" && ran_case || fail "D2: appending the cache member lost the route's model: $(cat "$D2/launch")"
+# D3: the router refused (the host's configured route, no class chosen): nothing is read from the registry, so nothing is appended
+D3=$T/d3; run d3 1 '' refuse "$CACHE_CLASSES"
+[ "$(cat "$D3/rc")" = 0 ] && [ -z "$(grep -o 'LUNG_CACHE=[^ ]*' "$D3/launch" || true)" ] && ran_case || fail "D3: a default route appended a cache member: $(cat "$D3/launch" 2>/dev/null)"
+# D4: the route key off: no registry is read at all, whatever it names
+D4=$T/d4; run d4 null '' '' "$CACHE_CLASSES"
+[ "$(cat "$D4/rc")" = 0 ] && [ -z "$(grep -o 'LUNG_CACHE=[^ ]*' "$D4/launch" || true)" ] && ran_case || fail "D4: the route key off appended a cache member: $(cat "$D4/launch" 2>/dev/null)"
 
 ran_done test_pool_route
 echo "tier1: pool claim route: ok"

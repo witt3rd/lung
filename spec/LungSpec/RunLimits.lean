@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.Policy
+import LungSpec.CacheMark
 import LungSpec.JsonRead
 import LungSpec.WireReply
 /-! # The limits of a run, and where each comes from, as functions (glue F1a: `Lung.Limits`'s deciding code)
@@ -54,6 +55,9 @@ structure Limits where
   cachedPerMille : Nat := Policy.cachedPerMilleDefault
   /-- What a completion token costs, in per mille of an uncached prompt token (`LUNG_COST_OUTPUT_PERMILLE`): the model's price, not a cap. -/
   outputPerMille : Nat := Policy.outputPerMilleDefault
+  /-- The cache marker the requests carry (`LUNG_CACHE`, `LungSpec.CacheMark`): the word of the setting in force, `none` for a route that needs no marker.
+  Nothing related to what a model may read or produce: a hint that makes a later request read the prefix the earlier one sent. -/
+  cache : Option String := none
   deriving DecidableEq
 
 /-- The prompt limit the machine works under (the agent's `limit`): twice the working budget, the model's window only a ceiling over it (`Policy.ctxLimitOf`). Every threshold the machine derives
@@ -93,10 +97,11 @@ def Limits.fields (l : Limits) : List (String × Json) :=
    ("ctx_budget", (l.ctxBudget : Json)), ("excerpt_bytes", (l.excerptBudget : Json)),
    ("cost_cached_per_mille", (l.cachedPerMille : Json)), ("cost_output_per_mille", (l.outputPerMille : Json)),
    ("max_tokens", match l.maxTokens with | some n => (n : Json) | none => Json.null),
-   ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null)]
+   ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null),
+   ("cache", match l.cache with | some s => Json.str s | none => Json.null)]
 
 def Limits.keys : List String :=
-  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "ctx_budget", "excerpt_bytes", "cost_cached_per_mille", "cost_output_per_mille", "max_tokens", "reasoning"]
+  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "ctx_budget", "excerpt_bytes", "cost_cached_per_mille", "cost_output_per_mille", "max_tokens", "reasoning", "cache"]
 
 def Limits.toJson (l : Limits) : Json := Json.mkObj l.fields
 
@@ -111,7 +116,8 @@ def Limits.ofJson (j : Json) : Option Limits := do
          ctxBudget := (n "ctx_budget").getD (w / 2), excerptBudget := (n "excerpt_bytes").getD (Policy.bytesForTokens (w / 4) - Policy.noteBytes),
          cachedPerMille := (n "cost_cached_per_mille").getD Policy.cachedPerMilleDefault,
          outputPerMille := (n "cost_output_per_mille").getD Policy.outputPerMilleDefault,
-         maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption) }
+         maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption),
+         cache := (j.getObjVal? "cache").toOption.bind (·.getStr?.toOption) }
 
 theorem Limits.get {l : Limits} {k : String} {v : Json} (hm : (k, v) ∈ l.fields) : l.toJson.getObjVal? k = .ok v :=
   mkObj_get l.fields Limits.keys (by simp [Limits.fields, Limits.keys]) (by decide) hm
@@ -145,7 +151,15 @@ theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
     | some s =>
       have : l.toJson.getObjVal? "reasoning" = .ok (Json.str s) := Limits.get (by simp [Limits.fields, hr])
       simp only [this]; rfl
-  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, jreq_of h8, jreq_of h9, jreq_of h11, jreq_of h12, h7, h10, h1]
+  have h13 : (l.toJson.getObjVal? "cache").toOption.bind (·.getStr?.toOption) = l.cache := by
+    cases hc : l.cache with
+    | none =>
+      have : l.toJson.getObjVal? "cache" = .ok Json.null := Limits.get (by simp [Limits.fields, hc])
+      simp only [this]; rfl
+    | some s =>
+      have : l.toJson.getObjVal? "cache" = .ok (Json.str s) := Limits.get (by simp [Limits.fields, hc])
+      simp only [this]; rfl
+  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, jreq_of h8, jreq_of h9, jreq_of h11, jreq_of h12, h7, h10, h1, h13]
   simp [Except.toOption, Json.getStr?, pure, Except.pure]
 
 /-! ### Where the window comes from -/
@@ -156,7 +170,7 @@ abbrev Env := List (String × Option String)
 /-- The variables `resolveLimits` reads, in the order it read them. -/
 def vars : List String :=
   ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP", "LUNG_CTX_BUDGET", "LUNG_EXCERPT_BYTES",
-   "LUNG_COST_CACHED_PERMILLE", "LUNG_COST_OUTPUT_PERMILLE", "LUNG_REASONING"]
+   "LUNG_COST_CACHED_PERMILLE", "LUNG_COST_OUTPUT_PERMILLE", "LUNG_REASONING", "LUNG_CACHE"]
 
 /-- A variable as a natural: unset, or not a decimal, is none. -/
 def Env.nat (e : Env) (k : String) : Option Nat := ((e.lookup k).bind id).bind String.toNat?
@@ -187,7 +201,27 @@ def fromWords : Policy.WindowFrom → String
   | .provider => "the provider's model list"
   | .fallback => "fallback: the provider did not say"
 
-/-- The limits of a run: the environment's overrides first, then what the provider said (`provider`, none when it was not asked or did not say), then the fallback. -/
+/-- The cache marker's setting, read from the environment: `LungSpec.CacheMark.ofVar` over `LUNG_CACHE`. -/
+def cacheOf (e : Env) : Option CacheMark.Setting := ((CacheMark.ofVar ((e.lookup "LUNG_CACHE").bind id)).bind id)
+
+/-- **Off unless the run asks for it**: no `LUNG_CACHE` (or an empty one, or a word the set does not hold) means no cache marker, so a run that does not set the variable sends today's
+requests. A word outside the set is refused before anything is sent (`CacheMark.verdict`), never read as off. -/
+theorem cacheOf_unset : cacheOf [] = none := rfl
+
+/-- **The value of the set turns the marker on.** -/
+theorem cacheOf_breakpoint : cacheOf [("LUNG_CACHE", some "breakpoint")] = some .breakpoint := rfl
+
+/-- **The setting is read at `LUNG_CACHE`**: the variable, and nothing about a model or a provider, is where a run's cache marker comes from. -/
+theorem cacheOf_var (v : Option String) : cacheOf [("LUNG_CACHE", v)] = ((CacheMark.ofVar v).bind id) := rfl
+
+/-- An empty value is off, and so is an unset one. -/
+theorem cacheOf_empty : cacheOf [("LUNG_CACHE", some "")] = none := rfl
+
+/-- **A word outside the set reads as no setting here** — and the handler refuses it (`CacheMark.verdict`) before any request is made, so it is never silently off. -/
+theorem cacheOf_other : cacheOf [("LUNG_CACHE", some "on")] = none := rfl
+
+/-- The limits of a run: the environment's overrides first, then what the provider said (`provider`, none when it was not asked or did not say), then the fallback. The cache marker is the
+env's too (`cacheOf`, `LUNG_CACHE`), and an explicit setting — not a limit: it caps nothing a model reads or does. -/
 def fromEnv (e : Env) (provider : Option Nat) : Limits :=
   let d : Limits := {}
   let (window, from_) := Policy.windowChoice (windowEnv e) provider d.window
@@ -196,7 +230,8 @@ def fromEnv (e : Env) (provider : Option Nat) : Limits :=
     pyMs := (e.nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (e.nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
     followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap,
     ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf window)),
-    cachedPerMille := (e.nat "LUNG_COST_CACHED_PERMILLE").getD d.cachedPerMille, outputPerMille := (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD d.outputPerMille }
+    cachedPerMille := (e.nat "LUNG_COST_CACHED_PERMILLE").getD d.cachedPerMille, outputPerMille := (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD d.outputPerMille,
+    cache := CacheMark.record (cacheOf e) }
 
 /-- **No reasoning level is invented**: it is the environment's, or none (the model's own default stands). -/
 theorem fromEnv_reasoning (e : Env) (p : Option Nat) : (fromEnv e p).reasoning = e.str "LUNG_REASONING" := rfl
@@ -222,6 +257,15 @@ theorem fromEnv_window_fallback (e : Env) (h : windowEnv e = none) :
 /-- **No cap is invented below the model's window**: the working-context budget is the environment's, or the model's window itself; the excerpt size is the environment's or the default. -/
 theorem fromEnv_ctxBudget (e : Env) (p : Option Nat) : (fromEnv e p).ctxBudget = (e.nat "LUNG_CTX_BUDGET").getD (fromEnv e p).window ∧
     (fromEnv e p).excerptBudget = (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf (fromEnv e p).window)) := ⟨rfl, rfl⟩
+
+/-- **The cache marker is the run's setting, and its own word is what the journal records**: off unless `LUNG_CACHE` asks for it (`CacheMark.record`). -/
+theorem fromEnv_cache (e : Env) (p : Option Nat) : (fromEnv e p).cache = CacheMark.record (cacheOf e) := rfl
+
+/-- **Off, the limits record no marker**: a run with no `LUNG_CACHE` writes `cache: null`, and the request carries no index. -/
+theorem fromEnv_cache_off (e : Env) (p : Option Nat) (h : cacheOf e = none) : (fromEnv e p).cache = none := by
+  unfold fromEnv cacheOf at *
+  rw [h]
+  rfl
 
 /-- **The cost weights are the run's settings**: the environment's per mille, or the default that reproduces the weights that were there. -/
 theorem fromEnv_costWeights (e : Env) (p : Option Nat) :

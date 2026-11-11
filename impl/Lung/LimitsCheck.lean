@@ -7,8 +7,9 @@ the spec's functions with it over the environments, headers and provider answers
 namespace Lung.LimitsCheck
 open Lean LungSpec.RunLimits
 
-/-- `Limits.ofJson` as it was, **plus the two cost weights this change added**: a header records them and an older one reads the defaults (`LungSpec.Policy.cachedPerMilleDefault`,
-`outputPerMilleDefault`), which is the one thing that differs from the code it replaced (an older header names neither fixed budget: they read as the values that reproduce what that run did). -/
+/-- `Limits.ofJson` as it was, **plus the members later changes added**: the two cost weights (a header records them; an older one reads the defaults, `LungSpec.Policy.cachedPerMilleDefault`
+and `outputPerMilleDefault`) and the cache marker's setting (`cache`, `LungSpec.CacheMark`: absent in an older header, so it reads as no marker). Those are the only differences from the code
+it replaced (an older header names neither fixed budget either: they read as the values that reproduce what that run did). -/
 def oldOfJson (j : Json) : Option Limits := do
   let n (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
   let w ← n "window"
@@ -16,16 +17,18 @@ def oldOfJson (j : Json) : Option Limits := do
          budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour", followCap := (n "follow_cap").getD 16,
          cachedPerMille := (n "cost_cached_per_mille").getD LungSpec.Policy.cachedPerMilleDefault,
          outputPerMille := (n "cost_output_per_mille").getD LungSpec.Policy.outputPerMilleDefault,
-         maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption) }
+         maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption),
+         cache := (j.getObjVal? "cache").toOption.bind (·.getStr?.toOption) }
 
-/-- `Limits.toJson` as it was, **plus the two cost weights this change added**: the header now says what a cached and an output token cost. -/
+/-- `Limits.toJson` as it was, **plus the members later changes added**: the header now says what a cached and an output token cost, and which cache marker the run's requests carry. -/
 def oldToJson (l : Limits) : Json :=
   Json.mkObj [("window", l.window), ("window_from", l.windowFrom), ("budget", l.budget), ("http_ms", l.httpMs),
     ("py_ms", l.pyMs), ("calls_per_hour", l.callsPerHour), ("follow_cap", l.followCap),
     ("ctx_budget", l.ctxBudget), ("excerpt_bytes", l.excerptBudget),
     ("cost_cached_per_mille", l.cachedPerMille), ("cost_output_per_mille", l.outputPerMille),
     ("max_tokens", match l.maxTokens with | some n => Json.num n | none => Json.null),
-    ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null)]
+    ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null),
+    ("cache", match l.cache with | some s => Json.str s | none => Json.null)]
 
 /-- `resolveLimits` as it was, over the environment and what the provider said when it was asked (`prov` is only read when no window was named, as the old code only asked then). -/
 def oldResolve (env : String → Option String) (prov : Option Nat) : Limits :=
@@ -44,7 +47,9 @@ def oldResolve (env : String → Option String) (prov : Option Nat) : Limits :=
     ctxBudget := (nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (nat "LUNG_EXCERPT_BYTES").getD (3 * (window / 4)),
     -- the two cost weights are this change's: the environment's per mille, or the default that reproduces the weights that were there
     cachedPerMille := (nat "LUNG_COST_CACHED_PERMILLE").getD LungSpec.Policy.cachedPerMilleDefault,
-    outputPerMille := (nat "LUNG_COST_OUTPUT_PERMILLE").getD LungSpec.Policy.outputPerMilleDefault }
+    outputPerMille := (nat "LUNG_COST_OUTPUT_PERMILLE").getD LungSpec.Policy.outputPerMilleDefault,
+    -- and the cache marker's setting (this change's): `LUNG_CACHE`, read by `LungSpec.CacheMark.ofVar` (`cacheOf`)
+    cache := LungSpec.CacheMark.record (LungSpec.RunLimits.cacheOf [("LUNG_CACHE", env "LUNG_CACHE")]) }
 
 /-- `discoverWindow` as it was, after the request: what a body says (the debug line is none for a plain provider and when no model matched). -/
 def oldDiscover (copilot : Bool) (model body : String) : Option Nat × Option String := Id.run do

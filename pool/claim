@@ -35,6 +35,8 @@
 #     "route_default_class": "everyday", "route_default_level": "normal"
 #   A pair a class does not spell resolves UPWARD to the nearest class that does (Route.resolve); `normal` maps to the middle provider value a host configures for the
 #   class, so a host whose provider has no middle value maps it to `low` in its own data (nothing is mapped in code).
+#   A class entry may also carry `"cache": "breakpoint"` (LungSpec.CacheMark): a route whose provider caches a prompt prefix ONLY when the request asks for it needs the marker, and
+#   `claim` exports LUNG_CACHE=breakpoint for the agent with the route's other members; a class without the key, a default route and the `route` key off change nothing.
 # Sessions (decisions 0030 and 0034, the pool's step 2): the host profile key `sessions` (default absent/0: today's behaviour byte for byte). With it 1 a task's
 #   repair rounds are ONE session: round 1 runs under LUNG_SESSION=1 (the agent's `finish` writes a ROUND END, not the run's end), and a repair round continues
 #   the SAME session in the SAME worktree with `scripts/task --continue <id> <message-file>` (`lung-agent --continue JOURNAL --message-file PATH`), whose
@@ -330,6 +332,19 @@ if [ "$rte" = 1 ]; then
   # A MOCK worker keeps LUNG_MODEL=mock (the no-cost pilot's scripted route, which answers whatever the model is called): the decision recorded in the
   # event is still the router's, so a pilot run shows what a real one would have been launched with.
   [ "$worker" != real ] || { aenv+=(LUNG_MODEL="$rmodel"); [ -z "$rreason" ] || aenv+=(LUNG_REASONING="$rreason"); }
+  # THE CLASS'S CACHE KEY (LUNG_CACHE, `LungSpec.CacheMark`): which kinds of route need a cache marker is DATA in the registry, like `model` — the class entry's
+  # `"cache": "breakpoint"` (README). The class is known only after the route, so this is read here: when the router CHOSE a class and its entry names the setting, the
+  # agent's launcher carries LUNG_CACHE=<word>, appended with the route's other members (last, so it wins for the agent process alone); a class without the key, a
+  # DEFAULT route (the router chose no class: there is no entry to read) and the `route` key off change nothing at all.
+  if [ -n "$rclass" ]; then
+    rcach=$(jq -r --arg c "$rclass" '.classes[$c].cache // empty' "$PROF" 2>/dev/null)
+    case "${rcach:-}" in
+      "") : ;;
+      breakpoint) aenv+=(LUNG_CACHE="$rcach"); say "route $id: class $rclass takes the cache marker (cache $rcach)" ;;
+      *) # a word outside the set (`LungSpec.CacheMark.values`) is reported and never appended: the agent runs with no marker, exactly as with no key
+        say "route $id: class $rclass names cache '$rcach', which is not a value LUNG_CACHE takes (breakpoint): no marker is appended" ;;
+    esac
+  fi
 fi
 # the launcher, built LAST: the profile's members, then the router's (when it ran), then the seam (`doppler run` for the real worker, nothing for the mock).
 # With the `route` key off, the router's line appended nothing and this is exactly the `env <members> [doppler run ..--]` of today.

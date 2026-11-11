@@ -17,6 +17,8 @@ handles too. The agent follows a pointer with `recall(handle)` (the python helpe
 | Excerpt of one result | the admission cap in bytes (`LUNG_EXCERPT_BYTES` overrides) |
 | Output tokens | none sent (`LUNG_MAX_TOKENS` only if asked) |
 | Reasoning effort | none sent: the model's own default (`LUNG_REASONING=low` etc.; the provider's model list says which words a model takes: deepseek-v4.1-flash lists max, high, low, none and defaults to high). With a host's router on (`pool/claim`'s `route` key, decisions 0030/0034) the level the decision model chose is sent as `LUNG_REASONING`, the word the host's `classes` registry spells for it — the spec maps nothing |
+| Cache marker (`LUNG_CACHE`) | off (unset) unless the route needs it: `breakpoint` puts `cache_control: {"type":"ephemeral"}` on the last markable message of each request's HISTORY (never the closing tail nor the ephemeral notice), so the next call reads the prefix back from the provider's cache (`LungSpec.CacheMark`). Which route needs one is the host registry's `cache` value for the class (`pool/README.md`), never a model or provider name in code; any other value is a usage error (exit 2) — a SETTING, not a limit: it caps nothing |
+| `cache_control` on one message | not a limit either: it makes the prompt's cached prefix bill at the cached price (docs/decisions/0002) |
 
 ## What remains, and the harm each prevents
 | Limit | Value | Harm |
