@@ -59,6 +59,10 @@ c judge Fidelity "$T/state.json"
 c judge fidelity "$T/nope.json"
 c judge fidelity "$T/state.json"
 c judge fidelity "$T/state.json" extra
+# a LUNG_JUDGE_TIMEOUT_MS that does not fit the substrate's 32-bit word is a usage error (exit 2), never wrapped into 0
+ENVX="LUNG_JUDGE_TIMEOUT_MS=4294967296"
+c judge fidelity "$T/state.json"
+ENVX=""
 # --- verify-journal, watch, ls, retire, stop (the journal of case 1 is a real one)
 c verify-journal
 c verify-journal "$T/nope.journal"

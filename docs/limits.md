@@ -22,7 +22,7 @@ handles too. The agent follows a pointer with `recall(handle)` (the python helpe
 | Limit | Value | Harm |
 |---|---|---|
 | HTTP silence deadline | 90 s per model call | a hung connection |
-| Judge call silence deadline | 100 s per judge call (`LUNG_JUDGE_TIMEOUT_MS`; a call takes about 0.3 s) | a hung connection to the decisions endpoint: the judge call ends as `failed` instead of holding the caller forever |
+| Judge call silence deadline | 100 s of silence per judge call (`LUNG_JUDGE_TIMEOUT_MS`; a call takes about 0.3 s) | a hung connection to the decisions endpoint: the judge call ends as `failed` instead of holding the caller forever |
 | HTTP response size | 8 MiB (`substrate/http.c`) | memory |
 | Python strike timeout | 600 s (`LUNG_PY_TIMEOUT_MS`) | a runaway process |
 | Retries | 3, backoff up to 10 s, `Retry-After` up to 120 s | a dead provider |
@@ -35,6 +35,14 @@ handles too. The agent follows a pointer with `recall(handle)` (the python helpe
 | Heartbeat | dead after 30 s, stalled after 600 s | a lost process |
 | Pool | `wall_s`, `usd_cap`, `verify_rounds` in the host profile | one item taking a host |
 | What a python helper shows | 2000 lines / 50 KB, the rest spilled to a file with its path | one print flooding the context |
+
+**What a "silence deadline" is.** Both HTTP bounds are the substrate's one deadline (`substrate/http.c`): the clock restarts on
+every byte received (in an event stream, only on a `data:` event), so it ends a connection that **stops answering**; it is not a
+bound on the whole call. A route that trickles a byte at a time is therefore bounded only by the response size (8 MiB) and by its
+own pace, not by `LUNG_JUDGE_TIMEOUT_MS`. Enforcing a whole-call deadline would need a deadline the substrate does not restart
+(and the in-flight cancel handle, `Lung.Cancel`), which is a substrate change, not a number here. A `LUNG_JUDGE_TIMEOUT_MS` value
+above `4294967295` (the substrate's 32-bit words of milliseconds) is a **usage error** — exit 2, nothing asked — never wrapped into
+some other bound and never replaced by a default (`LungSpec.JudgeRun.deadlineOf_none`).
 
 ## Under review: arbitrary, kept only until a harm is named
 Mailbox of 8 messages per actor; the chief's and steward's wake budgets (6 and 12 per hour); the 2000-line / 50 KB helper bound (pi

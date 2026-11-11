@@ -16,14 +16,21 @@ named sets of questions. This module is the **call**, as data and as a reading o
 * **One entry per question, always all of them, in the set's order** (`judgmentsOf_names`: it is a `map` over the set).
 * **The cost the provider reports is exact, or absent**: `picodollarsOf` is the number of picodollars in the reported
   cost, and `picodollars_eq_scale` is the arithmetic identity behind it (there is no float in it); a cost it cannot name
-  exactly is `none`, never rounded, and a missing cost is never zero (`usageOf_no_cost`).
+  exactly is `none`, never rounded, and a missing cost is never zero (`usageOf_no_cost`). The record keeps that
+  distinction: a cost or a token count the provider did not report is JSON `null`, never `0` (`record_cost_absent`,
+  `record_tokens_absent`), and a reported `0` is the number `0` (`record_cost_zero`).
+
+**Wired** (`coreMain`): this module is imported by `LungSpec.CliPlan` and `impl/Lung/Judge.lean`, and `CoreMain.run` calls
+`Lung.Judge.run` for a `judge` command — so `lung-agent judge SET STATEFILE` is this module in production (decision 0026's
+slice 3, behind the command rather than a flag). What stays unwired is the Judge **port's** first consumer (0026's slice 4, a
+worker finish-check clause): nothing here starts an agent, a pool run or a router, and no gate calls a model.
 
 **What is not proved, and why.** That the endpoint answers at all, that its probabilities are calibrated, and that a host
 serves this codec over `substrate/http.c` (the provider's contract, `docs/trust-boundary.md`); that the environment variable
 a name stands for holds what that name says (`LUNG_JUDGE_URL`, `OPENROUTER_API_KEY`, ...: the handler reads it); that
-`Json.compress` keeps the numbers this record is built from (the toolchain's text functions). No I/O, no heuristic, no
-regex, no numeric limit is in this module: the transport bound is the handler's and is named in `docs/limits.md`.
-**Unwired**: nothing here starts an agent, a pool run or a router. -/
+`Json.compress` writes the record as the `Json` values below say it does (the toolchain's text functions). No I/O, no
+heuristic, no regex is in this module. The one number here, `Bounded.deadline`'s bound, is the transport's and is named in
+`docs/limits.md`; this module only refuses a bound that does not fit the substrate's word (`deadlineOf_ok`). -/
 namespace LungSpec
 namespace JudgeRun
 
@@ -261,32 +268,53 @@ def answersJson (js : List (String × Judge.Judgment)) : Json :=
     | .answer n => Json.mkObj [("judgment", Json.str "answer"), ("permille", (n : Json))]
     | .failed => Json.mkObj [("judgment", Json.str "failed")]))
 
+/-- **A reported number as the record writes it**: the number when there is one, JSON `null` when there is none. The
+absence is a `null` and never a `0`, because decision 0032 tells "not reported" from "free": an unpriceable or unreported
+cost is an ERROR, never zero, and a call that never happened reported no token count at all (`record_witness_free` versus
+`record_witness_unreported`). -/
+def numOrNull : Option Nat → Json
+  | some n => Json.num n
+  | none => Json.null
+
+/-- **A reported value is the record's**: `some n` is written as the number `n` and never as `null`. -/
+theorem numOrNull_some (n : Nat) : numOrNull (some n) = Json.num n := rfl
+
+/-- **An unreported value is `null`**: it is written as absent, so no reader can take it for a reported zero. -/
+theorem numOrNull_none : numOrNull none = Json.null := rfl
+
 /-- **The record of one call**: the set, its answers, the model snapshot the provider named, its usage, and the hash of
-the state the questions were asked about. No wording, no copy of the state, no verdict: evidence for calibration, not a
-decision. -/
-def record (setName stateHash : String) (js : List (String × Judge.Judgment)) (u : Usage) : Json :=
+the state the questions were asked about (or `null` when the state file could not be read, `Judge.stateHashOfNone`). No
+wording, no copy of the state, no verdict: evidence for calibration, not a decision. A number the provider did not report
+is JSON `null` — never `0` (`numOrNull`). -/
+def record (setName : String) (stateHash : Option String) (js : List (String × Judge.Judgment)) (u : Usage) : Json :=
   Json.mkObj
     [ ("set", Json.str setName)
     , ("answers", answersJson js)
     , ("model", Json.str (u.model.getD ""))
-    , ("cost_pico", Json.num (u.cost.getD 0))
-    , ("input_tokens", Json.num (u.inputTokens.getD 0))
-    , ("output_tokens", Json.num (u.outputTokens.getD 0))
-    , ("state_hash", Json.str stateHash) ]
+    , ("cost_pico", numOrNull u.cost)
+    , ("input_tokens", numOrNull u.inputTokens)
+    , ("output_tokens", numOrNull u.outputTokens)
+    , ("state_hash", stateHash.map Json.str |>.getD Json.null) ]
 
 /-- **The record names the set that was asked**: the first thing a later calibration filters on. -/
-theorem record_set (setName stateHash : String) (js : List (String × Judge.Judgment)) (u : Usage) :
+theorem record_set (setName : String) (stateHash : Option String) (js : List (String × Judge.Judgment)) (u : Usage) :
     (record setName stateHash js u).getObjVal? "set" = .ok (Json.str setName) := rfl
 
-/-- **The record carries the state's hash**, so two calls about one state can be told from two about another without the
-state itself. -/
-theorem record_stateHash (setName stateHash : String) (js : List (String × Judge.Judgment)) (u : Usage) :
-    (record setName stateHash js u).getObjVal? "state_hash" = .ok (Json.str stateHash) := rfl
+/-- **The record carries the state's hash**, when the state was read: so two calls about one state can be told from two
+about another without the state itself. -/
+theorem record_stateHash (setName hash : String) (js : List (String × Judge.Judgment)) (u : Usage) :
+    (record setName (some hash) js u).getObjVal? "state_hash" = .ok (Json.str hash) := rfl
+
+/-- **A call about no state records no state hash**: when the state file could not be read there is nothing to
+distinguish, so the record writes `null` — not the hash of any text, and in particular not the hash of the empty string (a
+genuinely empty state file's, `record_stateHash`), which the calls about no state would otherwise all share. -/
+theorem record_no_stateHash (setName : String) (js : List (String × Judge.Judgment)) (u : Usage) :
+    (record setName none js u).getObjVal? "state_hash" = .ok Json.null := rfl
 
 /-- **The record's `answers` member is `answersJson` of the entries it was given**: the entries as the record renders
 them, one member per entry. -/
-theorem record_answers (setName stateHash : String) (js : List (String × Judge.Judgment)) (u : Usage) :
-    (record setName stateHash js u).getObjVal? "answers" = .ok (answersJson js) := rfl
+theorem record_answers (setName : String) (stateHash : Option String) (js : List (String × Judge.Judgment))
+    (u : Usage) : (record setName stateHash js u).getObjVal? "answers" = .ok (answersJson js) := rfl
 
 /-- **A `failed` entry says only that**: no probability beside it, because none was read. -/
 theorem answersJson_failed (name : String) :
@@ -298,12 +326,60 @@ theorem answersJson_answer (name : String) (n : Nat) :
     answersJson [(name, .answer n)]
       = Json.mkObj [(name, Json.mkObj [("judgment", Json.str "answer"), ("permille", (n : Json))])] := rfl
 
-/-- **The record's cost field is always there**: `usage.cost` in picodollars, or 0 when the provider reported none — so a
-reader never has to tell "absent" from "free". (The zero is the *absence of a reported cost* in an audit line, not a
-price: `usageOf` reports `none`, and decision 0032's "never zero, never a guess" is about accounting a run's spend, which
-this record does not do.) -/
-theorem record_cost_none (setName stateHash : String) (js : List (String × Judge.Judgment)) :
-    (record setName stateHash js {}).getObjVal? "cost_pico" = .ok (Json.num 0) := rfl
+/-- **A call whose cost was not reported records no cost**: the cost is `null`, not `0` (decision 0032: an unpriceable call
+is never zero). A call that never happened, a reply with no `usage` and a cost finer than a picodollar all land here. -/
+theorem record_cost_absent (setName : String) (stateHash : Option String) (js : List (String × Judge.Judgment)) :
+    (record setName stateHash js {}).getObjVal? "cost_pico" = .ok Json.null := rfl
+
+/-- **A reported cost of `some 0` is recorded as the number 0**: a provider that says the call was free said a price, and
+the record keeps it as one. It is a different member from `record_cost_absent`'s `null`, which is the absence of a price:
+the two can never be read as one another. -/
+theorem record_cost_zero (setName : String) (stateHash : Option String) (js : List (String × Judge.Judgment)) :
+    (record setName stateHash js { cost := some 0 }).getObjVal? "cost_pico" = .ok (Json.num 0) := rfl
+
+/-- **Absent is not `0` in the record itself**: a call with no reported cost records `null` where a reported cost of `0`
+records the number `0` (`record_cost_zero`), so the two records differ and a reader of the audit trail can tell an
+unreported cost from a free call. -/
+theorem record_cost_absent_ne_zero (setName : String) (stateHash : Option String)
+    (js : List (String × Judge.Judgment)) :
+    (record setName stateHash js {}).getObjVal? "cost_pico"
+      ≠ (record setName stateHash js { cost := some 0 }).getObjVal? "cost_pico" := by
+  rw [record_cost_absent, record_cost_zero]
+  simp
+
+/-- **A call whose token counts were not reported records none**: `input_tokens` and `output_tokens` are `null`, never `0`
+— a run that was never made (or whose reply carried no `usage`) did not use zero tokens, it reported none. -/
+theorem record_tokens_absent (setName : String) (stateHash : Option String)
+    (js : List (String × Judge.Judgment)) :
+    (record setName stateHash js {}).getObjVal? "input_tokens" = .ok Json.null ∧
+      (record setName stateHash js {}).getObjVal? "output_tokens" = .ok Json.null :=
+  ⟨rfl, rfl⟩
+
+/-- **Reported token counts are recorded as reported**: a count `i` is the number `i` in the record (the `476` and the
+`70` of a measured reply, and a reported `0` as the number `0`, not `null`), where an unreported one is `null`
+(`record_tokens_absent`). -/
+theorem record_tokens_reported (setName : String) (stateHash : Option String)
+    (js : List (String × Judge.Judgment)) (i o : Nat) :
+    (record setName stateHash js { inputTokens := some i, outputTokens := some o }).getObjVal? "input_tokens"
+        = .ok (Json.num i) ∧
+      (record setName stateHash js { inputTokens := some i, outputTokens := some o }).getObjVal? "output_tokens"
+        = .ok (Json.num o) :=
+  ⟨rfl, rfl⟩
+
+/-- A witness that `record_cost_absent_ne_zero` is about two records a real call can produce: the measured usage — the
+cost the endpoint reported, 476 and 70 tokens — records the number 100000000 where a call with no reported cost records
+`null`, and the counts where it records `null` (`record_tokens_absent`). -/
+theorem record_cost_absent_ne_zero_witness :
+    let measured : Usage := JudgeRun.usageOf (Json.mkObj
+      [ ("usage", Json.mkObj [("input_tokens", (476 : Json)), ("output_tokens", (70 : Json)),
+          ("cost", Json.num (0.0001 : JsonNumber))]) ])
+    (record "fidelity" (some "ab") [("briefSatisfied", .answer 30)] measured).getObjVal? "cost_pico"
+        = .ok (Json.num 100000000) ∧
+      (record "fidelity" (some "ab") [("briefSatisfied", .answer 30)] {}).getObjVal? "cost_pico" = .ok Json.null ∧
+      (record "fidelity" (some "ab") [("briefSatisfied", .answer 30)] measured).getObjVal? "input_tokens"
+        = .ok (Json.num 476) ∧
+      (record "fidelity" (some "ab") [("briefSatisfied", .answer 30)] {}).getObjVal? "input_tokens" = .ok Json.null :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- A witness that a record of a real call is built and reads back in every member that matters: the `fidelity` example of
 the command line — 30 permille for `briefSatisfied`, `failed` for `scratchLeft` — with the model that answered, the cost of
@@ -322,6 +398,91 @@ theorem record_witness :
         { model := some "typesafe/jev-1.14-20260917", cost := some 100000000 }).getObjVal? "state_hash"
         = .ok (Json.str "ab") :=
   ⟨record_set _ _ _ _, rfl, rfl, record_stateHash _ _ _ _⟩
+
+/-! ## The transport bound of one call, and the state's hash
+
+Two facts the handler computes and the spec decides: what a `LUNG_JUDGE_TIMEOUT_MS` value **is** before it is handed to
+the substrate (a bound that fits the substrate's word, or a usage error — never a wrapped one), and what the record says
+about a state file that could not be read (**nothing**: an absent hash, never the hash of some text). -/
+
+/-- **The largest bound the substrate can be given**: its deadline is a `UInt32` of milliseconds, so a value beyond this one
+would have to be wrapped (modulo 2^32, and 2^32 ms is 0, which the substrate reads as *its* 120 s default) or truncated
+into some other number. A bound the operator set is either honoured as it is or refused (`deadlineOf_none`). -/
+def maxDeadlineMs : Nat := 2 ^ 32 - 1
+
+/-- **The bound to hand the substrate**: the value itself when it fits `maxDeadlineMs`. `timeoutMs` of the handler is this
+decision, and a `none` is the usage error it raises. -/
+def deadlineOf (n : Nat) : Option UInt32 :=
+  if n ≤ maxDeadlineMs then some n.toUInt32 else none
+
+/-- **A bound that fits is handed over unchanged**: what the operator set is what the substrate is given, no default, no
+arithmetic. -/
+theorem deadlineOf_ok {n : Nat} (h : n ≤ maxDeadlineMs) : deadlineOf n = some n.toUInt32 := by
+  unfold deadlineOf
+  rw [ite_eq_left h]
+
+/-- **A bound that does not fit is refused, never wrapped**: `timeoutMs` of 2^32 (`4294967296`) is not `0` (the substrate's
+120 s default), and no other number stands in for it. -/
+theorem deadlineOf_none {n : Nat} (h : maxDeadlineMs < n) : deadlineOf n = none := by
+  unfold deadlineOf maxDeadlineMs at *
+  rw [ite_eq_right]
+  omega
+
+/-- **The wrap this refuses is real**: 2^32 taken as a `UInt32` is 0, and the substrate reads a 0 bound as its own 120000 ms
+(`substrate/http.c`: `timeout_ms ? timeout_ms : 120000`) — the operator's bound silently replaced. It is why `deadlineOf`
+refuses instead of converting (`deadlineOf_none`). -/
+theorem toUInt32_wraps : (2 ^ 32 : Nat).toUInt32 = 0 := by decide
+
+/-- A witness that `deadlineOf_none`'s hypothesis can hold: 2^32 is above the bound and 2^32 - 1 (the largest accepted
+value) is not, so exactly that one word is refused and the one below it is handed over as itself. -/
+theorem deadlineOf_none_witness :
+    maxDeadlineMs < 2 ^ 32 ∧ deadlineOf (2 ^ 32) = none ∧ deadlineOf maxDeadlineMs = some maxDeadlineMs.toUInt32 :=
+  ⟨by decide, deadlineOf_none (by decide), deadlineOf_ok (by decide)⟩
+
+/-- `Nat.toUInt32` on a value that fits is the `UInt32` of that value: the wrap in `deadlineOf_ok` cannot happen under its
+hypothesis. -/
+theorem toUInt32_of_le {n : Nat} (h : n ≤ maxDeadlineMs) : n.toUInt32.toNat = n := by
+  have h' : n < 2 ^ 32 := by unfold maxDeadlineMs at h; omega
+  simp only [Nat.toUInt32]
+  show (UInt32.ofNat n).toNat = n
+  simp only [UInt32.ofNat]
+  exact Nat.mod_eq_of_lt h'
+
+/-- **What the handler knows about the state file**: the text when it could be read (to check it is a JSON object and
+to hash it), and the hash of exactly that text — or no text and no hash when the file could not be read at all. There is no
+`""` here: an unread file is an absence, not empty content. -/
+structure StateReport where
+  /-- The text that was read, `none` when the file could not be read. -/
+  text : Option String := none
+  /-- The hash of exactly `text` when there is one, `none` with it (`stateReport_absent_hash`, `stateReport_ofText`). -/
+  hash : Option String := none
+  deriving DecidableEq, Repr
+
+/-- **A state file that could not be read**: no text, no hash. -/
+def StateReport.absent : StateReport := {}
+
+/-- **A state file that was read**: its text, and the hash of that text. -/
+def StateReport.ofText (text : String) (sha256Hex : String → String) : StateReport :=
+  { text := some text, hash := some (sha256Hex text) }
+
+/-- **No state, no hash**: a state file that could not be read gives no hash at all (`StateReport.absent`) — not the hash of
+`""`, which a genuinely empty state file has (`stateReport_ofText` at `""`). The two are different members of
+`StateReport`, and the record writes them differently (`record_no_stateHash`). -/
+theorem stateReport_absent_hash : (StateReport.absent : StateReport).hash = none := rfl
+
+/-- **A state that was read reports the hash of its text**: `ofText` is the other member of the distinction, and what it
+hashes is the text and nothing else. -/
+theorem stateReport_ofText (text : String) (sha256Hex : String → String) :
+    (StateReport.ofText text sha256Hex).text = some text ∧
+      (StateReport.ofText text sha256Hex).hash = some (sha256Hex text) :=
+  ⟨rfl, rfl⟩
+
+/-- A witness that both halves of the distinction are reached: a state that was read (the empty file among them) reports
+the hash of its text, and one that could not be read reports none. -/
+theorem stateReport_absent_hash_witness :
+    (StateReport.ofText "" (fun _ => "h-empty")).hash = some "h-empty" ∧
+      (StateReport.absent : StateReport).hash = none :=
+  ⟨(stateReport_ofText "" _).2, stateReport_absent_hash⟩
 
 /-! ## The command line's line: `lung-agent judge SET STATEFILE` -/
 

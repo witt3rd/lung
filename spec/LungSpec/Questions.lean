@@ -200,7 +200,8 @@ and nothing else is done to it — no trimming, no case folding, no nearest matc
 
 /-- **The question sets, by name**: the one row so far, `fidelity`, which is this module's `all` — the three questions a
 finish check asks about a run (`set_fidelity`). A word the table has no row for is `none`, an unknown set: it is a usage
-error, never a guess (`set_none_of`). -/
+error, never a guess (`set_none_of`). The row `fidelity` names is `"fidelity"`, so the command line's usage text
+(`LungSpec.Cli`, which imports this module) lists this table and no second copy of it (`Cli.setNames_eq`). -/
 def set (s : String) : Option (List (String × JudgeWire.Question)) :=
   if s = "fidelity" then some all else none
 
@@ -221,6 +222,30 @@ theorem set_other_names :
 /-- A witness that `set_none_of`'s hypothesis can hold: the empty word is not the name of any set, so it selects none. -/
 theorem set_none_of_witness : "" ≠ "fidelity" ∧ set "" = none :=
   ⟨by decide, set_none_of (by decide)⟩
+
+/-- **The names this table has a row for**, as data: what a refusal of an unknown set name offers the caller
+(`LungSpec.Cli.setNames`, which is this list by `Cli.setNames_eq`). A new row is added here and to `set` together. -/
+def setNames : List String := ["fidelity"]
+
+/-- **A word is listed exactly when the table names it**: nothing is listed that `set` refuses, and no row is left out —
+the one source of the usage text's `SET:` list (`LungSpec.Cli.usage_judge_text`). -/
+theorem mem_setNames_iff {s : String} : s ∈ setNames ↔ (set s).isSome := by
+  unfold setNames
+  constructor
+  · intro h
+    have : s = "fidelity" := by simpa using h
+    subst this; rfl
+  · intro h
+    by_cases hs : s = "fidelity"
+    · subst hs; simp
+    · rw [set_none_of hs] at h
+      exact absurd h (by simp)
+
+/-- A witness that `mem_setNames_iff` is about a table with a row on each side: `fidelity` is listed and is a set, an empty
+word is neither. -/
+theorem mem_setNames_iff_witness : "fidelity" ∈ setNames ∧ ("": String) ∉ setNames ∧ setNames = ["fidelity"] :=
+  ⟨by decide, by decide, rfl⟩
+
 
 /-- **The set's questions have distinct names**: a request for it carries each question under its own name and no name
 twice (`JudgeWire.Request.toJson_carries_question`'s distinctness hypothesis). -/

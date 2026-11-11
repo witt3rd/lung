@@ -14,16 +14,23 @@ record. **Nothing here reads the reply's text**: the only reading of a reply is 
 
 **It never throws.** A missing key, no network, a non-200 answer, a timeout, a reply that does not decode, an unreadable
 state file — each of them gives `failed` for **every** question of the set (the spec's fail-closed rule); the record keeps
-what the call did report (`usage` is `none` when the call never happened, and the record's cost is then 0, the absence of a
-reported cost: `LungSpec.JudgeRun.record_cost_none`). A process that exited non-zero would leave a caller no line to read
-at all.
+what the call did report and nothing else (`usage` is `none` when the call never happened, and the record's `cost_pico`,
+`input_tokens` and `output_tokens` are then JSON `null`, never `0`: `LungSpec.JudgeRun.record_cost_absent`,
+`record_tokens_absent` — decision 0032's "an unpriceable call is never zero" is kept in the record too). A call that could
+not be made exits 0 and says so in its line, never non-zero with no line to read. Its two refusals are the grammar's and
+print the usage on stderr with exit 2: a set name the table does not hold, and a **bound the substrate cannot be given**
+(`LUNG_JUDGE_TIMEOUT_MS` above 2^32 - 1 ms), because a wrapped bound would silently replace the one the operator set
+(`LungSpec.JudgeRun.deadlineOf_none`).
 
 The environment names this file reads, and nothing else:
 * `LUNG_JUDGE_URL` — the endpoint (default the measured one, below).
 * `OPENROUTER_API_KEY` — the bearer. A call with no key fails closed and calls nothing.
 * `LUNG_JUDGE_MODEL` — the model (default `typesafe/jev-1.14`).
-* `LUNG_JUDGE_TIMEOUT_MS` — the transport bound of one call, and the only number in this file (a hung connection; named in
-  `docs/limits.md`). A call takes about 0.3 s.
+* `LUNG_JUDGE_TIMEOUT_MS` — the **silence** deadline of one call (`substrate/http.c`: every byte received restarts it, and in
+  an event stream only a `data:` event does), and the only number in this file (a hung connection; named in
+  `docs/limits.md`). A call takes about 0.3 s. A value that does not fit the substrate's 32-bit word is refused with the
+  usage on stderr and exit 2 (`LungSpec.JudgeRun.deadlineOf`): never wrapped into some other bound, never replaced by the
+  substrate's 120 s default.
 * `LUNG_HOME` — where `judgments.jsonl` (the audit trail) is appended. -/
 open Lean LungSpec
 
@@ -35,8 +42,9 @@ def defaultUrl : String := "https://openrouter.ai/api/alpha/decisions"
 /-- The model, measured (decision 0026): a System One decisions model. -/
 def defaultModel : String := "typesafe/jev-1.14"
 
-/-- The transport bound of one call in milliseconds: about 0.3 s is a call, so this is ~300 times a call; it ends a
-connection that never answers. `docs/limits.md` names the harm (a hung connection). -/
+/-- The **silence** bound of one call in milliseconds (every byte received restarts it: `substrate/http.c`): about 0.3 s is a
+call, so this is ~300 times a call, and it ends a connection that stops answering. `docs/limits.md` names the harm (a hung
+connection) and says it is a silence deadline, which is what the substrate enforces. -/
 def defaultTimeoutMs : Nat := 100000
 
 /-- The audit trail: one typed record per call, so thresholds can be calibrated later (the model gives no explanation). -/
@@ -90,13 +98,26 @@ def appendRecord (path : String) (j : Json) : IO Unit := do
 hold what should not be duplicated; the hash is enough to tell two calls' states apart). -/
 def stateHash (text : String) : String := Lung.sha256Hex text
 
+/-- **What was read of the state file**, as the spec's report: the text and the hash of exactly that text when the file could
+be read (`LungSpec.JudgeRun.stateReport_ofText`), and no text and no hash when it could not (`stateReport_absent_hash`). A
+file that could not be read is an absence, never the empty string: the two hash differently. -/
+def readState (path : String) : IO JudgeRun.StateReport := do
+  match ← readText? path with
+  | some text => return .ofText text stateHash
+  | none => return .absent
+
+
 /-- The timeout from the environment (`LUNG_JUDGE_TIMEOUT_MS`), read as a natural number (`LungSpec.RoleGuard.parseNat`:
-unset or not a decimal is the default). -/
+unset or not a decimal is the default). A decimal too large for `Nat` reads as the default too (the toolchain's reader
+gives `none`), which is the same rule every other bound in this repository follows; a value that *is* a number but does not
+fit the substrate's word is refused below, not defaulted. -/
 def timeoutMs : IO Nat := do
   pure (LungSpec.RoleGuard.parseNat (← IO.getEnv "LUNG_JUDGE_TIMEOUT_MS") defaultTimeoutMs)
 
-/-- A natural number in a `UInt32` for the substrate's deadline (the substrate takes its bound as `UInt32`). -/
-def toU32 (n : Nat) : UInt32 := n.toUInt32
+/-- **The substrate's deadline, or the refusal**: the bound the operator set when it fits the substrate's `UInt32`
+(`LungSpec.JudgeRun.deadlineOf_ok`: the same number), and `none` when it does not (`deadlineOf_none`) — the caller then
+prints the usage and exits 2 rather than hand the substrate a wrapped number. -/
+def deadline (n : Nat) : Option UInt32 := JudgeRun.deadlineOf n
 
 /-- What a command printed and the exit code it ends with: the spec's words (`LungSpec.CliPlan.Output`) on stdout and
 stderr, in that order. It is `CoreMain.emit`'s one line (`CoreMain` imports this module, so the other direction is a
@@ -109,32 +130,36 @@ def emit (o : LungSpec.CliPlan.Output) : IO UInt32 := do
 /-- **`lung-agent judge SET STATEFILE`**: the set's questions, asked once, and the line. Every failure is `failed` for the
 whole set (never an exception, never a guess), and one typed record of the call is appended to `$LUNG_HOME/judgments.jsonl`.
 The words are the spec's (`LungSpec.CliPlan.judgeSay`): the line on stdout, exit 0 whatever the judgments say, so a caller
-reads the answers as it reads `outcome` and `review`. A set the table does not name prints its usage on stderr and exits 2
-(`LungSpec.CliPlan.usageSay`). -/
+reads the answers as it reads `outcome` and `review`. A set the table does not name, and a `LUNG_JUDGE_TIMEOUT_MS` that
+does not fit the substrate's word, each print the usage on stderr and exit 2 (`LungSpec.CliPlan.usageSay`) with nothing
+asked and no record written. -/
 def run (setName stateFile : String) : IO UInt32 := do
   let some qs := LungSpec.Questions.set setName
+    | return ← emit (LungSpec.CliPlan.usageSay .judge)
+  -- A bound the substrate cannot be given is refused here, before anything is read or sent: never wrapped, never
+  -- replaced by the substrate's default (`LungSpec.JudgeRun.deadlineOf_none`).
+  let some bound := deadline (← timeoutMs)
     | return ← emit (LungSpec.CliPlan.usageSay .judge)
   let trail ← trailPath
   let model := (← IO.getEnv "LUNG_JUDGE_MODEL").getD defaultModel
   let url := (← IO.getEnv "LUNG_JUDGE_URL").getD defaultUrl
   let key := (← IO.getEnv "OPENROUTER_API_KEY").getD ""
-  let stateText ← readText? stateFile
-  let state := stateText.bind stateOfFile
+  let report ← readState stateFile
+  let state := report.text.bind stateOfFile
   let (js, reply) ← match state with
     | none => pure (allFailed qs, none)
     | some st =>
       let r : JudgeWire.Request := JudgeRun.requestOf model st qs
       if key.isEmpty then pure (allFailed qs, none)
       else
-        match ← post url key (JudgeRun.requestBody r) (toU32 (← timeoutMs)) with
+        match ← post url key (JudgeRun.requestBody r) bound with
         | .error _ => pure (allFailed qs, none)
         | .ok body =>
           match Json.parse body with
           | .ok reply => pure (JudgeRun.judgmentsOf model reply qs, some reply)
           | .error _ => pure (allFailed qs, none)
   let usage := reply.map JudgeRun.usageOf |>.getD {}
-  let hash := stateHash (stateText.getD "")
-  appendRecord trail (JudgeRun.record setName hash js usage)
+  appendRecord trail (JudgeRun.record setName report.hash js usage)
   emit (LungSpec.CliPlan.judgeSay setName js)
 
 end Lung.Judge

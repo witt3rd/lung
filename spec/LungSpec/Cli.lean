@@ -1,4 +1,5 @@
 import LungSpec.Delegation
+import LungSpec.Questions
 import Std.Data.String.ToNat
 /-! # The command line of `lung-agent` (glue inventory row 15)
 
@@ -8,7 +9,16 @@ command it is handed (I/O) and prints `Usage.text` for a refused line. A line th
 partly-parsed command: in particular `Command.grant` carries `List Act`, so a grant reaches `mint` only with acts that were parsed.
 
 Theorems: `parse_render` (every canonical command is recovered from its own rendering), `parse_grant_sound` / `grant_acts_privileged`
-(a grant's acts were all parsed from the argument, none is `ordinary`, there is at least one), `usage_exit` (a refused line exits 2). -/
+(a grant's acts were all parsed from the argument, none is `ordinary`, there is at least one), `usage_exit` (a refused line exits 2),
+`usage_judge_text` / `verb_mem_iff` (the words a refusal prints are the tables' own, and so is the list of verbs).
+
+**A known limitation of the grammar, not fixed here:** the first word of a line decides whether it is a command, so a prompt that
+begins with a verb cannot be given to the agent. Three verbs shadow real prompts today — `judge` (`judge SET STATEFILE`),
+`outcome` (`outcome [JOURNAL]`) and `review` (`review [JOURNAL]`) — and so do the older ones (`stop`, `retire`, `watch`, ...).
+What is lost is stated, not hidden: `Command.Canonical` excludes exactly those prompts (a prompt that is one of `verbs` has no
+rendering that reads back as itself, which is why `parse_render` takes the hypothesis), and a redesign (an explicit `--prompt`
+escape, or a verb taken as one only when its arguments parse) is a change of the grammar for another item, not a guard added to
+one verb. -/
 namespace LungSpec.Cli
 open LungSpec
 
@@ -55,13 +65,44 @@ def AuthVerb.word : AuthVerb → String
 inductive Usage | stop | auth | resolve | away | grant | judge
   deriving DecidableEq
 
+/-- **The names the question table has a row for**: `Questions.setNames`, the table's own list (`setNames_eq`), so the usage
+text's `SET:` list is the table's and nothing typed out beside it. Adding a set to `Questions.set` is adding it there, and
+the usage text follows it. -/
+def setNames : List String := LungSpec.Questions.setNames
+
+/-- **The usage text's `SET:` list is the question table's**: `Cli.setNames` is `Questions.setNames`, and that list is
+`Questions.set`'s rows and only them (`Questions.mem_setNames_iff`) — so a set added to the table is offered by the
+refusal and nobody has to remember a second copy. -/
+theorem setNames_eq : setNames = ["fidelity"] := LungSpec.Questions.mem_setNames_iff_witness.2.2
+
+/-- **A word is a set name exactly when the table names it**: nothing is listed that `Questions.set` refuses, and no row of
+the table is left out (`usage_judge_text`, the refusal's list). -/
+theorem verb_mem_iff {s : String} : s ∈ setNames ↔ (LungSpec.Questions.set s).isSome :=
+  LungSpec.Questions.mem_setNames_iff
+
+/-- The words between a set list's brackets: `a,b,c` and `a` (an empty list has none). -/
+def bracketSep (l : List String) : String := ",".intercalate l
+
+/-- The usage text's `SET:` note: the sets the table names, listed once (`setNames`), and nothing typed out beside it. -/
+def judgeSetsNote : String := s!"   (SET: {bracketSep setNames})"
+
+/-- The usage of `judge`, built from the set list the table gives (`usage_judge_text`). -/
+def judgeUsage : String := "usage: lung-agent judge SET STATEFILE" ++ judgeSetsNote
+
 def Usage.text : Usage → String
   | .stop => "usage: lung-agent stop INSTANCE [reason]"
   | .auth => "usage: lung-agent auth login|import-pi|status   (LUNG_AUTH_PROFILE selects the login profile)"
   | .resolve => "usage: lung-agent resolve KEY \"answer\""
   | .away => "usage: lung-agent away on|off"
   | .grant => "usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]"
-  | .judge => "usage: lung-agent judge SET STATEFILE   (SET: fidelity)"
+  | .judge => judgeUsage
+
+/-- **`judge`'s refusal lists the table's sets and only them**: the `SET:` words are `setNames`, which is `Questions.set`'s
+rows (`verb_mem_iff`), so the usage text has no second copy of the table to fall out of step. -/
+theorem usage_judge_text :
+    Usage.text .judge = "usage: lung-agent judge SET STATEFILE   (SET: " ++ bracketSep setNames ++ ")" ∧
+      judgeSetsNote = "   (SET: fidelity)" :=
+  ⟨rfl, by decide⟩
 
 /-- The exit code of a refused line (the same for every command). -/
 def Usage.exit (_ : Usage) : Nat := 2
