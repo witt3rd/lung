@@ -39,6 +39,8 @@ def recover (path : String) : IO UInt32 := do
   let setup ← setupFor lim vars
   let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
   let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none vars.get
+  -- the reminder state the journal holds (`LungSpec.Outcome.remindersOf`): a run that already recorded its one reminder gives no second one
+  env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
   let t : Turn := replayHost p evs
   IO.eprintln (LungSpec.RecoverPlan.replayedSay evs.length path)
   let note ← Lung.Interp.put env "[interrupted: the process died while this call was in flight; it was not run again]"
@@ -143,6 +145,8 @@ def continueSession (path message : String) : IO UInt32 := do
   let setup ← setupFor lim vars
   let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
   let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none vars.get
+  -- the reminder state the journal holds (`LungSpec.Outcome.remindersOf`): a run that already recorded its one reminder gives no second one
+  env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
   let t : Turn := LungSpec.SessionRound.resume (replayHost p evs)
   IO.eprintln (LungSpec.RecoverPlan.replayedSay evs.length path)
   -- the message is one stored text, and one inbox item whose id is recorded with the event it admits (`continueId`: the journal's count and the text's hash)

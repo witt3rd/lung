@@ -132,6 +132,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
       inbox := (← inboxFor setup jpath get), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
+      reminders := (← IO.mkRef LungSpec.Outcome.Reminders.none), reported := (← IO.mkRef false),
       editSteer := (← IO.getEnv "LUNG_EDIT_STEER") == some "1", session }
   -- the profile's tool count and the number of the tool that ends the run: `report_findings` in a reviewer's run, else the finish tool (`LungSpec.ReviewTool.endSlot`)
   pure (env, Lung.Interp.profileOf lim (LungSpec.ReviewTool.toolCountFor setup.reviewer outcomes base0.size) gateRounds

@@ -554,4 +554,299 @@ def exitOf : Outcome → Nat
 theorem recoverEnded_mentions (j : String) (o : Outcome) : (∃ a b : String, recoverEnded j o = a ++ render o ++ b) :=
   ⟨"[recover] the run in " ++ j ++ " already ended: ", " It is not resumed; no model call was made.", by simp [recoverEnded, String.append_assoc]⟩
 
+
+/-! ## A plain-text end under the contract: one reminder, then the end (the decided rule)
+
+Under the contract a run ends by calling `finish`. A model that ends its turn with a paragraph instead is a watched failure: it happened twice in real
+pool runs (the work done, checked, and left unlanded because the run ended `blocked(noFinish)`). The rule is a pure function of **typed facts only**: the
+contract's switch (the `on` the driver passes, derived from `enabled`), the state of the reminder (`Reminders`: none given yet, or one), and the reply's own
+typed facts (`EndFacts`: the request offered the profile's tools, its call list was empty, the provider did not cut it off, it was not the final call, the
+run had not ended). Not one word the model wrote is read. With the contract on and no reminder given, a plain end is `remind`: the harness gives one
+reminder message and the run goes on. With the one reminder already given it is the end, `blocked(noFinish)`, as before. With the contract off nothing
+changes: the end is today's (the run ends, no reminder). At most one reminder is ever given (`Reminders.give` only goes from `none` to `one`; the
+journal's `remindersOf` keeps it to one per run). A reply that had a tool call is not this rule's business at all: the machine's own rules apply
+(`Turn.endsRun`; a refused `finish` is answered and the model tries again). -/
+
+/-- The state of the no-finish reminder: none given yet, or the one the harness gave. -/
+inductive Reminders where
+  | none | one
+  deriving DecidableEq, Repr
+
+/-- What a no-tool-call end under the contract becomes: the reminder is given and the run goes on, or the run ends `blocked(noFinish)`. -/
+inductive NoFinish where
+  | remind | endRun
+  deriving DecidableEq, Repr
+
+/-- **What a no-tool-call end is.** Off, today's answer (the run ends, `endRun`). On, at most one reminder: `remind` while none was given, `endRun` once
+one was. -/
+def noFinishStep (on : Bool) : Reminders → NoFinish
+  | .none => if on then .remind else .endRun
+  | .one => .endRun
+
+/-- Giving the reminder: the count only ever goes from none to one. -/
+def Reminders.give : Reminders → Reminders
+  | .none => .one
+  | .one => .one
+
+/-- The end a step does not make, and the block it makes: `remind` records no outcome at all (no record, no report); `endRun` is the block whose kind is
+the harness's own `noFinish` and whose reason is the reply's own last words, which `ofReport` fills from the store. -/
+def endedOutcome : NoFinish → Option (Kind × String)
+  | .remind => none
+  | .endRun => some (.noFinish, "")
+
+/-- The reminder the harness appends, as one string: the contract's own data. It is delivered ahead of the reply as a steer from the agent's own
+commissioner (`reminderEvents`), so the machine's own step buffers it and `agentStep` delivers it into the history at the next turn boundary: the appended
+history is the agent's own, a cache-coherent extension of what it was shown. -/
+def reminderText : String :=
+  "The run is not over until you call `finish`: plain text does not end it. Call `finish` now with your outcome (done if the work is complete), and say nothing else needs doing."
+
+/-- The words of a reminder: the one message, bracketed as the harness's other notices are. -/
+def reminderMessage : String := "[" ++ reminderText ++ "]"
+
+/-- The kind of the record a given reminder leaves in the journal (`Entry.record`): a run's journal shows that the harness reminded the model once. It is
+a record of its own, never the run's `outcome` record, which `finalize` writes once. -/
+def reminderKind : String := "reminder"
+
+/-- The record a given reminder writes: the kind and the message the model was shown. -/
+def reminderRecord : Entry := .record reminderKind reminderMessage
+
+/-- The words printed when the reminder is given, so an operator reading the log sees the harness act. -/
+def reminderSay : String := "[core] the reply had no tool call: one reminder is given, and the run goes on"
+
+/-- **The turn's typed fact**: a reply made **no tool call** iff its call list is empty. Nothing about its text is read by what the rule decides on
+(the reply's words are only ever carried, whole, into a `blocked(noFinish)` reason by the existing `ofReport`). -/
+def noCall (calls : List ToolCall) : Bool := calls.isEmpty
+
+/-- **The typed facts of one reply's end** — the only things the reminder rule reads: whether the request offered the profile's tools (`own`: the negation
+of `Reply.toolsOffK`, so a compaction request does not), whether the turn made **no tool call** (`noCall`, from its call list), whether the provider cut
+the reply off (`truncated`: the machine already steers the agent then, `Reply.cutNote`), whether it was the final call (`final`: no call is left to remind
+into, so its end is the budget's as decided, `ofReport_final`), and whether the run had already ended (`ended`: its report is set, `HostDrive.firstReport`,
+and there is no next call for a reminder to go into). -/
+structure EndFacts where
+  own : Bool
+  noCall : Bool
+  truncated : Bool := false
+  final : Bool := false
+  ended : Bool := false
+  deriving DecidableEq, Repr
+
+/-- The end the reminder rule is about: the model's own turn, with no tool call, not cut off, not the final call, on a run that has not ended. -/
+def EndFacts.plain (f : EndFacts) : Bool := !f.ended && f.own && f.noCall && !f.truncated && !f.final
+
+/-- **The rule for one reply, as the machine applies it**: on a plain end (`EndFacts.plain`), the decision of `noFinishStep` — the reminder is given
+(`r.give`, once) or the run ends. Any other end gives nothing. Not one word of the reply is read. -/
+def reminderDecision (on : Bool) (r : Reminders) (f : EndFacts) : Option Reminders :=
+  if f.plain then (if noFinishStep on r = .remind then some r.give else none) else none
+
+/-- **The events a reply becomes, with the reminder**: the reminder is delivered **ahead of** the reply, as a steer from the agent's own commissioner
+(`who`, the sender the machine's own recovery steers use, `Turn.injectAll`: `⟨a.parent, x⟩`), exactly as the cut-off note is (`Reply.replyEvents`). The
+machine's own step buffers it before the reply is applied, so the reply ends a turn with a steer waiting from the commissioner, and the agent's rule
+(`Agent.wouldStop`: it does not stop while a steer is pending) issues the next call. Nothing at all when no reminder is due. -/
+def reminderEvents (who : ActorId) (rem : Option Payload) (reply : LungSpec.System.SEvent) : List LungSpec.System.SEvent :=
+  match rem with
+  | some (.ref h n) => [.deliver .owner ⟨who, .ref h n⟩, reply]
+  | _ => [reply]
+
+/-- **The reminder state a journal holds**: a run that already recorded its one reminder is `one` (its record is `reminderRecord`, whose kind is not the
+run's end), whatever else the journal holds. With it the rule says `endRun` (`no_second_reminder`), so "at most one reminder" is a property of the RUN, not
+of one process: a `--recover` or a `--continue` that seeds the state from this function gives no second one. What is **not** proved here: that the driver
+seeds it (`Lung.CoreMain.recover` and `continueSession` call `remindersOf` on the journal they read; `scripts/test_outcome.sh` R7 checks it at the
+boundary). -/
+def remindersOf : List Entry → Reminders
+  | [] => .none
+  | .record k _ :: es => if k == reminderKind then .one else remindersOf es
+  | _ :: es => remindersOf es
+
+/-! ### The theorems -/
+
+/-- **(a) With the contract on and no reminder given, a no-tool-call end is `remind` and never ends the run.** -/
+theorem remind_when_none : noFinishStep true .none = .remind := rfl
+
+theorem remind_never_ends : noFinishStep true .none ≠ .endRun := by decide
+
+/-- The step that reminds records no outcome: the run has not ended. -/
+theorem remind_no_outcome : endedOutcome (noFinishStep true .none) = none := rfl
+
+/-- **(b) With one reminder already given, a no-tool-call end is `blocked(noFinish)`.** -/
+theorem end_when_one : noFinishStep true .one = .endRun := rfl
+
+/-- The kind of that end is the harness's own `noFinish` (not one a model may claim: `parse_byModel`), and its reason is the reply's own last words,
+which `ofReport` fills from the store (`ofReport_nofinish`): the pair here is the kind and the empty placeholder. -/
+theorem end_when_one_blocks : endedOutcome (noFinishStep true .one) = some (.noFinish, "") := rfl
+
+/-- **(c) A valid `finish` ends the run whatever the reminder state.** A reply that carries a `finish` call is *not* a no-tool-call end (its call list is
+not empty, its `noCall` is false), so the reminder rule answers `none` for it, on either reminder state and either switch — it can neither delay nor alter
+the end — and the run's end is the outcome the `finish` carries, `done` included, on the final call and on an ordinary one. -/
+theorem valid_finish_ends (store : Array String) (h n : Nat) (ev : List Evidence) (hf : finishOf (store.getD h "") = some (.done ev))
+    (on : Bool) (r : Reminders) :
+    ofReport store true (.ref h n) = .done ev ∧ ofReport store false (.ref h n) = .done ev ∧
+      reminderDecision on r { own := true, noCall := false } = none :=
+  ⟨ofReport_finish hf, ofReport_finish hf, by
+    unfold reminderDecision
+    simp [EndFacts.plain]⟩
+
+/-- **(d) With the contract off the result is today's**: a no-tool-call end is the end, on either reminder state, and no reminder is given (so the
+history the model is shown is untouched, byte for byte). -/
+theorem off_ends_today (r : Reminders) : noFinishStep false r = .endRun := by cases r <;> rfl
+
+theorem off_ends_outcome (r : Reminders) : endedOutcome (noFinishStep false r) = some (.noFinish, "") := by cases r <;> rfl
+
+/-- **(e) At most one reminder is ever given**: the count only goes from none to one, and stays one. -/
+theorem Reminders.give_once (r : Reminders) : r.give = .one := by cases r <;> rfl
+
+theorem give_idempotent : Reminders.none.give.give = Reminders.none.give := rfl
+
+/-- A `remind` never happens twice: after the one reminder the step is the end. -/
+theorem remind_at_most_once (r : Reminders) (h : noFinishStep true r = .remind) : r = .none := by
+  cases r with
+  | none => rfl
+  | one => exact absurd h (by decide)
+
+/-- **The record a reminder writes never becomes the run's end**: its kind is not `"outcome"`, and `outcomeOf` reads only those, so a journal that holds it
+(first, as a run's reminder is) reads back the same end as one without it. -/
+theorem reminderRecord_kind : reminderKind ≠ "outcome" := by unfold reminderKind; decide
+
+theorem reminder_not_an_end (es : List Entry) : outcomeOf (reminderRecord :: es) = outcomeOf es := by
+  unfold reminderRecord reminderKind
+  simp [outcomeOf]
+
+/-- **A journal that holds the reminder says the reminder was given.** -/
+theorem remindersOf_given (es : List Entry) : remindersOf (reminderRecord :: es) = .one := by
+  unfold reminderRecord reminderKind
+  show (if ("reminder" == "reminder") = true then Reminders.one else remindersOf es) = Reminders.one
+  simp
+
+theorem remindersOf_nil : remindersOf [] = .none := rfl
+
+/-- **No second reminder from a journal that holds one**: the state `remindersOf` gives back is `one` once the record is in it, and with that state the
+rule says `none` for every fact and either switch. (That a resumed run *seeds* the state from the journal is the driver's, `Lung.CoreMain`; R7 of
+`scripts/test_outcome.sh` checks it at the boundary.) -/
+theorem no_second_reminder (es : List Entry) (on : Bool) (f : EndFacts) : reminderDecision on (remindersOf (reminderRecord :: es)) f = none := by
+  rw [remindersOf_given]
+  unfold reminderDecision
+  have hone : noFinishStep on Reminders.one = NoFinish.endRun := by cases on <;> rfl
+  have hne : NoFinish.endRun ≠ NoFinish.remind := by decide
+  rw [hone, ite_eq_right hne]
+  by_cases hp : f.plain = true <;> simp [hp]
+
+/-- **A reminder is given exactly when the rule says `remind`, and the count moves from none to one** (`r.give` is `one` whatever `r` was, so no state a
+reminder leaves can produce another). -/
+theorem reminderDecision_some {on : Bool} {r : Reminders} {f : EndFacts} {r' : Reminders}
+    (h : reminderDecision on r f = some r') : r' = r.give ∧ noFinishStep on r = .remind := by
+  unfold reminderDecision at h
+  by_cases hp : f.plain = true
+  · simp only [hp, ite_true] at h
+    by_cases hd : noFinishStep on r = NoFinish.remind
+    · simp only [hd, ite_true, Option.some.injEq] at h
+      exact ⟨h.symm, hd⟩
+    · have hd' : (if noFinishStep on r = NoFinish.remind then some r.give else none) = none := by
+        rw [ite_eq_right hd]
+      rw [hd'] at h
+      simp at h
+  · have hp' : (if f.plain = true then (if noFinishStep on r = NoFinish.remind then some r.give else none) else none) = none := by
+      rw [ite_eq_right hp]
+    rw [hp'] at h
+    simp at h
+
+/-- **Nothing is given unless the rule reminds**: the end was not a plain one (`f.plain = false`: not the agent's own request, a tool call, cut off, the
+final call, or a run that had already ended), or the decision is `endRun` (the one reminder already given, or the contract off). -/
+theorem reminderDecision_none {on : Bool} {r : Reminders} {f : EndFacts} (h : reminderDecision on r f = none) :
+    f.plain = false ∨ noFinishStep on r = .endRun := by
+  unfold reminderDecision at h
+  by_cases hp : f.plain = true
+  · simp only [hp, ite_true] at h
+    by_cases hd : noFinishStep on r = NoFinish.remind
+    · rw [hd] at h; simp at h
+    · exact Or.inr (by
+        cases hk : noFinishStep on r with
+        | remind => exact absurd hk hd
+        | endRun => rfl)
+  · exact Or.inl (by simpa using hp)
+
+/-- **Off, nothing is ever given**: with the contract off the decision is `none` for every reminder state and every set of facts, so no reminder record
+is written and no message is stored, and `reminderEvents` yields exactly the reply alone (`reminderEvents_none`): the run ends as it always did. -/
+theorem reminderDecision_off (r : Reminders) (f : EndFacts) : reminderDecision false r f = none := by
+  unfold reminderDecision
+  rw [off_ends_today]
+  by_cases hp : f.plain = true
+  · rw [ite_eq_left hp]
+    rw [ite_eq_right (show NoFinish.endRun ≠ NoFinish.remind by decide)]
+  · rw [ite_eq_right hp]
+
+/-- The event the rule is about: a reply with an empty call list. -/
+theorem noCall_nil : noCall [] = true := rfl
+
+/-- A reply that called a tool is not this event: the machine's own rules apply to it (`Turn.endsRun`). -/
+theorem noCall_cons {c : ToolCall} {cs : List ToolCall} : noCall (c :: cs) = false := rfl
+
+theorem reminderEvents_none (who : ActorId) (reply : LungSpec.System.SEvent) : reminderEvents who none reply = [reply] := rfl
+
+theorem reminderEvents_failure (who : ActorId) (k : FailureKind) (reply : LungSpec.System.SEvent) :
+    reminderEvents who (some (.failure k)) reply = [reply] := rfl
+
+/-- **A reminder comes first and the reply last**: the reminder is the event before the reply (so the machine buffers it as a steer before the reply is
+applied), its sender is the commissioner (`who`), and the last event of the pair is still the reply (`getLast?`), so the reply is the one applied. -/
+theorem reminderEvents_shape (who h n : Nat) (reply : LungSpec.System.SEvent) :
+    reminderEvents who (some (.ref h n)) reply = [.deliver .owner ⟨who, .ref h n⟩, reply] ∧
+      (reminderEvents who (some (.ref h n)) reply).getLast? = some reply :=
+  ⟨rfl, rfl⟩
+
+/-- **A reminder is a steer from the commissioner and nothing else**: the list is exactly the delivery and then the reply, in that order (no third
+event, nothing else the machine would read). -/
+theorem reminderEvents_steer (who h n : Nat) (reply : LungSpec.System.SEvent) :
+    reminderEvents who (some (.ref h n)) reply = [.deliver .owner ⟨who, .ref h n⟩, reply] := rfl
+
+/-- `plain` is false on a reply that called a tool, one that was cut off, one that was the final call, one on a run that had ended, and one that was not
+the agent's own request. -/
+theorem plain_false : (EndFacts.plain { own := true, noCall := false } = false) ∧
+    (EndFacts.plain { own := true, noCall := true, truncated := true } = false) ∧
+    (EndFacts.plain { own := true, noCall := true, final := true } = false) ∧
+    (EndFacts.plain { own := true, noCall := true, ended := true } = false) ∧
+    (EndFacts.plain { own := false, noCall := true } = false) := by decide
+
+/-! ### The witnesses (the hypotheses can be met, and the two sides of the switch are not the same function) -/
+
+/-- The reminder's words are non-empty: appending it is a message, and an empty one would be no reminder at all. -/
+theorem reminderMessage_ne_nil : reminderMessage ≠ "" := by
+  unfold reminderMessage reminderText
+  decide +kernel
+
+/-- One state of the rule and all three answers: on with no reminder it is `remind`, off on the same state it is the end, and on with the one reminder
+given it is the end. The two sides of the switch differ, so neither branch is vacuous. -/
+theorem witness_remind_differs : noFinishStep true .none = .remind ∧ noFinishStep false .none = .endRun ∧ noFinishStep true .one = .endRun :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- A witnessed turn of the rule: the first no-tool-call end reminds (no outcome is recorded), the second ends `blocked(noFinish)`. -/
+theorem witness_one_reminder : noFinishStep true Reminders.none = .remind ∧ noFinishStep true Reminders.none.give = .endRun ∧
+    endedOutcome (noFinishStep true Reminders.none) = none ∧ endedOutcome (noFinishStep true Reminders.none.give) = some (.noFinish, "") :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- **Witness: the event happens.** An empty call list is a reply that made no tool call, and a one-call list is not: `noCall [] = true` and
+`noCall [c] = false`, so the rule's `no-tool-call` side is inhabited and not a description of nothing. -/
+theorem witness_no_call : noCall [] = true ∧ noCall [⟨0, 0, 0⟩] = false := ⟨rfl, rfl⟩
+
+/-- **Witnesses of the decision**: the first plain end under the contract reminds and the run goes on; the second (the one reminder given) gives
+nothing; a reply that called a tool, one that was cut off, the final call, one on a run that had already ended, and one that was not the agent's own
+request give nothing; and with the contract off nothing is given, whatever else is the case. -/
+theorem witness_decision :
+    reminderDecision true .none { own := true, noCall := true } = some .one ∧
+      reminderDecision true .one { own := true, noCall := true } = none ∧
+      reminderDecision true .none { own := true, noCall := false } = none ∧
+      reminderDecision true .none { own := true, noCall := true, truncated := true } = none ∧
+      reminderDecision true .none { own := true, noCall := true, final := true } = none ∧
+      reminderDecision true .none { own := true, noCall := true, ended := true } = none ∧
+      reminderDecision true .none { own := false, noCall := true } = none ∧
+      reminderDecision false .none { own := true, noCall := true } = none :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- **Witness: a real reply that ends in words.** The mock's own paragraph (`scripts/test_outcome.sh` R1: "The work is complete and checked.") has an empty
+call list, and the machine reads nothing in its text: it does not even begin as the assistant envelope (`Stored.decodeAssistant`'s guard, whose first
+pattern is checked here), so its words are carried whole into the end's reason, never parsed. -/
+theorem witness_plain_reply : noCall [] = true ∧
+    (("The work is complete and checked." : String).startsWith "{\"lung\":\"asst\"" = false) := by
+  refine ⟨rfl, ?_⟩
+  rw [String.startsWith_string_eq_false_iff]
+  decide
+
+
 end LungSpec.Outcome

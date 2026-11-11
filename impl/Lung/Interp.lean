@@ -99,6 +99,24 @@ def editNote (e : Env) (left : Nat) : IO (Option String) := do
     IO.eprintln s!"[core] edit notice {n} shown on this call only"
     pure (some text)
 
+/-- The reminder the harness may give, once (`LungSpec.Outcome.reminderDecision` decides from typed facts only: the contract's switch, the reminder
+state, and the reply's own facts — its call list is empty or not, whether the provider cut it off, whether it was the final call). The message is the
+spec's own (`Outcome.reminderMessage`), stored as a text and delivered **ahead of the reply** (`Outcome.reminderEvents`), exactly as the cut-off note is:
+the machine's own step buffers it as a steer before the reply is applied, so the reply ends a turn with a steer waiting and the agent's own rule issues
+the next call. The state moves from `none` to `one` and never back, and the journal gets one `reminder` record. -/
+def remind (e : Env) (req : LlmReq) (calls : List ToolCall) (truncated : Bool) : IO (Option Payload) := do
+  let r ← e.reminders.get
+  let facts : LungSpec.Outcome.EndFacts :=
+    { own := !LungSpec.Reply.toolsOffK e.outcomes req, noCall := LungSpec.Outcome.noCall calls, truncated, final := req.final, ended := ← e.reported.get }
+  match LungSpec.Outcome.reminderDecision e.outcomes r facts with
+  | none => pure none
+  | some r' =>
+    e.reminders.set r'
+    if let some j := e.journal then j.append LungSpec.Outcome.reminderRecord
+    IO.eprintln LungSpec.Outcome.reminderSay
+    -- excerpted like every text bound for the context, so admission can never refuse it (it is small; the fold only ever shortens a long one)
+    pure (some (← put e (← excerpt e "harness" LungSpec.Outcome.reminderMessage)))
+
 /-- The simulated process death after the `n`th recorded event (`crashAfter`: the test hook). -/
 def die (n : Nat) : IO Unit := do
   IO.eprintln s!"[crash] simulated process death after recording event {n}, before its effects"
@@ -124,7 +142,18 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         -- a run ended at its first write to a read-only path makes no further model call: its end is the typed `blocked(readOnlyPath)`, recorded in the journal
         match ← e.stop.get with
         | some o => applyEnd e report (LungSpec.System.endOutcome o (← report.get))
-        | none => produced := produced ++ (← callModel e req (← editNote e h'.turn.agent.budget)).map (·, none)
+        | none =>
+          let evs ← callModel e req (← editNote e h'.turn.agent.budget)
+          -- a reply that ended its turn with no tool call: the contract's one reminder, delivered ahead of the reply (`LungSpec.Outcome.reminderEvents`),
+          -- so the machine's own step buffers it as a steer and the run goes on; the second such end gives none and the run ends (`noFinishStep`)
+          match evs with
+          | [ev] =>
+            match ev with
+            | .llmReply _ _ calls cut =>
+              let rem ← remind e req calls cut
+              produced := produced ++ (LungSpec.Outcome.reminderEvents h'.turn.agent.parent rem ev).map (·, none)
+            | _ => produced := produced ++ evs.map (·, none)
+          | _ => produced := produced ++ evs.map (·, none)
       | .runTools b => produced := produced ++ (← runBatch e b).map (·, none)
       | .gate reply =>
         let t0 ← IO.monoNanosNow
@@ -136,6 +165,8 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         -- the end: under the contract the one typed outcome (the `finish` the reply carries, else a block that says why), else the reply's own words, as always
         -- (`LungSpec.System.endReport`); under the session switch this process's ROUND ends, and the run's end stays the harness's (`LungSpec.SessionRound.endReportR`)
         applyEnd e report (LungSpec.SessionRound.endReportR e.session e.outcomes (← e.store.get) h'.turn.agent.req.final p (← report.get))
+    -- the run has ended if it has reported (`HostDrive.firstReport`): a run that ended reminds nobody, and the flag is the spec's typed fact
+    e.reported.set (← report.get).isSome
     drive p e (h'.enqueue produced) report
 
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. What a journal holds, and when it is
