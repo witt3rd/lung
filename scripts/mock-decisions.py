@@ -19,6 +19,16 @@ wrong type, a probability above 1 or a negative one, a stalled connection and a 
 Every request's body is appended to $MOCK_DECISIONS_LOG (default: none) as one line: its length and the names it asked
 about, so a test can check WHAT was asked (the set's questions, the state) without reading the reply.
 
+A script may also answer the two questions a money checkpoint asks (`LungSpec.SpendQuestions`: `progress` and
+`success`), which is what the money tests need:
+
+  {"answers": [{"progress": P, "success": S}, ...]}    one entry per call, in order; the last entry repeats
+
+P and S are probabilities (a JSON number, 0 to 1) for that call's `progress` and `success` questions. With "answers",
+the reply is built by the mock as `{"answers": {"progress": {"type":"noul","noul":P}, "success": {"type":"noul","noul":S}}}`
+for exactly the questions the request asked (a name the script does not carry is left out, which the wire refuses: that is
+the "judge did not answer" case, a `failed` judgement). "status" and "drop" still apply, so a scripted entry can fail.
+
 This is a mock of a PROVIDER, not of our code: it decides nothing. The reading of a reply is LungSpec.JudgeWire.decode.
 """
 import json, os, sys, time
@@ -57,6 +67,12 @@ class H(BaseHTTPRequestHandler):
         idx = min(state["i"], len(replies) - 1)
         state["i"] += 1
         r = replies[idx]
+        if "answers" in script and "body" not in r:
+            # a money checkpoint's two questions, answered from the script (`LungSpec.SpendQuestions`)
+            ans = script["answers"]
+            a = ans[min(state["i"] - 1, len(ans) - 1)]
+            body_obj = {"answers": {k: {"type": "noul", "noul": v} for k, v in a.items() if k in asked}}
+            r = {**r, "body": json.dumps(body_obj)}
         time.sleep(r.get("delay_ms", 0) / 1000.0)
         if r.get("drop"):
             self.close_connection = True

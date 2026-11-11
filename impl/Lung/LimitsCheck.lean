@@ -8,8 +8,9 @@ namespace Lung.LimitsCheck
 open Lean LungSpec.RunLimits
 
 /-- `Limits.ofJson` as it was, **plus the members later changes added**: the two cost weights (a header records them; an older one reads the defaults, `LungSpec.Policy.cachedPerMilleDefault`
-and `outputPerMilleDefault`) and the cache marker's setting (`cache`, `LungSpec.CacheMark`: absent in an older header, so it reads as no marker). Those are the only differences from the code
-it replaced (an older header names neither fixed budget either: they read as the values that reproduce what that run did). -/
+and `outputPerMilleDefault`), the cache marker's setting (`cache`, `LungSpec.CacheMark`: absent in an older header, so it reads as no marker) and the money settings of `LUNG_SPEND`
+(`spend`, this change's: an older header has none, which reads as off — read back by the spec's own `LungSpec.RunLimits.spendOf`, since the record of the money settings is the spec's
+and not a second decision). Those are the only differences from the code it replaced (an older header names neither fixed budget either: they read as the values that reproduce what that run did). -/
 def oldOfJson (j : Json) : Option Limits := do
   let n (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
   let w ← n "window"
@@ -18,7 +19,7 @@ def oldOfJson (j : Json) : Option Limits := do
          cachedPerMille := (n "cost_cached_per_mille").getD LungSpec.Policy.cachedPerMilleDefault,
          outputPerMille := (n "cost_output_per_mille").getD LungSpec.Policy.outputPerMilleDefault,
          maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption),
-         cache := (j.getObjVal? "cache").toOption.bind (·.getStr?.toOption) }
+         cache := (j.getObjVal? "cache").toOption.bind (·.getStr?.toOption), spend := LungSpec.RunLimits.spendOf j }
 
 /-- `Limits.toJson` as it was, **plus the members later changes added**: the header now says what a cached and an output token cost, and which cache marker the run's requests carry. -/
 def oldToJson (l : Limits) : Json :=
@@ -28,7 +29,10 @@ def oldToJson (l : Limits) : Json :=
     ("cost_cached_per_mille", l.cachedPerMille), ("cost_output_per_mille", l.outputPerMille),
     ("max_tokens", match l.maxTokens with | some n => Json.num n | none => Json.null),
     ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null),
-    ("cache", match l.cache with | some s => Json.str s | none => Json.null)]
+    ("cache", match l.cache with | some s => Json.str s | none => Json.null),
+    -- the money settings (decision 0032, this change's): `LUNG_SPEND`'s allowance, fuse and prices, written as the spec's
+    -- `LungSpec.RunLimits.spendJson` writes them and read back by `spendOf` (the oracle reads none: off is the old header)
+    ("spend", match l.spend with | some s => LungSpec.RunLimits.spendJson s | none => Json.null)]
 
 /-- `resolveLimits` as it was, over the environment and what the provider said when it was asked (`prov` is only read when no window was named, as the old code only asked then). -/
 def oldResolve (env : String → Option String) (prov : Option Nat) : Limits :=

@@ -106,6 +106,10 @@ structure Reply where
   provider : Option String
   /-- the model's reasoning text of the first choice, verbatim (the library's `reasoning`: the pieces of a stream in order); empty is none -/
   reasoning : Option String
+  /-- **the cost the provider reported for this call** (`usage.cost`), as the number it wrote, when it reported one: the
+  accounting decision 0032 sums (`LungSpec.Money.ofAmount` reads it exactly into picodollars). `none` is no report,
+  never zero. -/
+  reportedCost : Option VbmLlm.Amount := none
 
 /-- Arguments that are empty or white space mean no arguments: `{}`. -/
 def args (a : String) : String := if a.trimAscii.isEmpty then "{}" else a
@@ -173,7 +177,8 @@ def read (r : Response) : Except String Reply :=
     let content := c.message.content.getD ""
     let calls := (c.message.toolCalls.map callOf).toArray
     if calls.isEmpty && content.trimAscii.isEmpty then .error "empty reply"
-    else .ok ⟨content, calls, 0, r.model, c.finishReason, cache r.usage, r.usage, nonEmpty r.provider, nonEmpty c.message.reasoning⟩
+    else .ok ⟨content, calls, 0, r.model, c.finishReason, cache r.usage, r.usage, nonEmpty r.provider,
+      nonEmpty c.message.reasoning, r.usage.bind (fun x => x.cost)⟩
 
 theorem read_empty (r : Response) (c : Choice) (cs : List Choice) (h : r.choices = c :: cs) (hc : (c.message.content.getD "").trimAscii.isEmpty = true)
     (ht : c.message.toolCalls = []) : read r = .error "empty reply" := by
@@ -187,7 +192,21 @@ theorem read_first (r : Response) (c : Choice) (cs : List Choice) (h : r.choices
   · simp at hr
   · simp at hr; subst hr; simp
 
-/-- **The report is kept whole**: a reply carries exactly the usage the provider reported, so the numbers of a call are its counts and nothing is lost on the way. -/
+/-- **The reported cost is the provider's own number, carried whole**: a reply's `reportedCost` is the `usage.cost` the
+pinned library read off the answer, or `none` when it reported none — never a zero standing in for an absence
+(decision 0032). -/
+theorem read_reportedCost (r : Response) (rep : Reply) (hr : read r = .ok rep) :
+    rep.reportedCost = r.usage.bind (fun x => x.cost) := by
+  obtain ⟨id, model, choices, usage, provider⟩ := r
+  cases choices with
+  | nil => simp [read] at hr
+  | cons c cs =>
+    simp only [read] at hr
+    split at hr
+    · simp at hr
+    · simp only [Except.ok.injEq] at hr
+      rw [← hr]
+
 theorem read_usage (r : Response) (rep : Reply) (hr : read r = .ok rep) : rep.usage = r.usage := by
   unfold read at hr
   split at hr

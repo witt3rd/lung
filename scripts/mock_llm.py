@@ -15,6 +15,11 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - "by_model": {"<model id>": {"replies": [...], ...}, ...}: a request whose "model" names an entry is answered from that entry (its own
     reply order and settings; keys it omits fall back to the top level); any other model gets the top-level replies. One server can thus
     play several roles, each lung-agent process picking its script through its LUNG_MODEL_<KIND>.
+  - "no_usage": true: the reply carries no `usage` object at all (neither a cost nor a token count), which is the "cannot be
+    priced at all" case.
+  - "cost": N (or "costs": [N, ...], one per reply): the cost the provider REPORTS for the call, as `usage.cost` (decision 0032: the
+    accounting is the number the provider wrote). Absent, the reply reports no cost at all (never `0`), which is what a provider that
+    prices nothing says; a script that names a cost writes it in both the plain and the streamed answer.
 If $MOCK_BODIES names a directory, each request body is also written there as <n>.json (n from 1), so a test can read what the model was shown.
 Every request is appended as one line to $MOCK_LOG (default: none, os.devnull): its body length and whether it overflowed
 (with by_model, ` model=<id>` is appended). The line is written when the reply is sent; if $MOCK_ARRIVE names a file, a line is appended to it
@@ -69,6 +74,12 @@ class H(BaseHTTPRequestHandler):
         rs = script.get("reasonings", [])
         reasoning = rs[idx] if idx < len(rs) else None
         rdetail = {"completion_tokens_details": {"reasoning_tokens": script["reasoning_tokens"]}} if "reasoning_tokens" in script else {}
+        # the cost the provider reports (`usage.cost`, decision 0032): the number it wrote, per reply, or absent (never 0)
+        cs = script.get("costs", [])
+        cost = cs[idx] if idx < len(cs) else script.get("cost")
+        cdetail = {"cost": cost} if cost is not None else {}
+        # "no_usage": true: the reply carries NO usage object at all (a provider that reports neither a cost nor a token count)
+        nousage = script.get("no_usage", False)
         if isinstance(text, dict) and "tool_calls" in text:
             calls = [{"id": f"call_{state['i']}_{k}", "type": "function",
                       "function": {"name": c["name"], "arguments": json.dumps(c.get("arguments", {}))}}
@@ -100,13 +111,14 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.write(("data: " + json.dumps({**prov, "model": script.get("served_model", "mock"), "choices": [{"delta": {"content": text[i:i+piece]}}]}) + "\n\n").encode())
                 time.sleep(script.get("pace_ms", 0) / 1000)      # a slow stream: bytes keep arriving, so a silence deadline must not end the call
             self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": fr}]}) + "\n\n").encode())
-            self.wfile.write(("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": len(text)//3, "total_tokens": len(raw)//3 + len(text)//3, **rdetail}}) + "\n\n").encode())
+            if not nousage:
+                self.wfile.write(("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": len(text)//3, "total_tokens": len(raw)//3 + len(text)//3, **rdetail, **cdetail}}) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n"); return
         msg = {"role": "assistant", "content": text or None}
         if reasoning: msg["reasoning"] = reasoning
         if calls: msg["tool_calls"] = calls
         out = json.dumps({**prov, "model": script.get("served_model", "mock"), "choices": [{"message": msg}],
-                          "usage": {"prompt_tokens": len(raw)//3, "completion_tokens": 5, "total_tokens": len(raw)//3 + 5, **rdetail}}).encode()
+                          **({} if nousage else {"usage": {"prompt_tokens": len(raw)//3, "completion_tokens": 5, "total_tokens": len(raw)//3 + 5, **rdetail, **cdetail}})}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
 
 srv = HTTPServer(("127.0.0.1", int(sys.argv[1])), H)

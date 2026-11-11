@@ -575,6 +575,7 @@ working context   : 128000 tokens (LUNG_CTX_BUDGET: past it old blocks are elide
 admission cap     : 32000 tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)
 excerpt size      : 95700 bytes of head and tail per tool output (LUNG_EXCERPT_BYTES, fixed; the whole is stored and read back with recall)
 budget            : 5000000 cost units, reserve 500000 for the final call
+money             : off (LUNG_SPEND unset: the cost units above are the limit)
 http deadline     : 90 s per model call
 python strike     : 600 s
 model calls/hour  : 1000 on this machine (the breaker)
@@ -592,6 +593,7 @@ working context   : 128000 tokens (LUNG_CTX_BUDGET: past it old blocks are elide
 admission cap     : 32000 tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)
 excerpt size      : 95700 bytes of head and tail per tool output (LUNG_EXCERPT_BYTES, fixed; the whole is stored and read back with recall)
 budget            : 5000000 cost units, reserve 500000 for the final call
+money             : off (LUNG_SPEND unset: the cost units above are the limit)
 http deadline     : 90 s per model call
 python strike     : 600 s
 model calls/hour  : 1000 on this machine (the breaker)

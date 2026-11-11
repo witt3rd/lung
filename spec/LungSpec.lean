@@ -79,6 +79,7 @@ import LungSpec.Mesh
 import LungSpec.MeshConfig
 import LungSpec.MeshMemory
 import LungSpec.MeshPlan
+import LungSpec.Money
 import LungSpec.Observer
 import LungSpec.ObserverWire
 import LungSpec.Off
@@ -129,6 +130,7 @@ import LungSpec.Settle
 import LungSpec.Speculation
 import LungSpec.Spend
 import LungSpec.SpendQuestions
+import LungSpec.SpendRun
 import LungSpec.Steward
 import LungSpec.StewardPlan
 import LungSpec.Stored

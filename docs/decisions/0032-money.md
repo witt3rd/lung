@@ -27,5 +27,22 @@ A cap on money is a FUSE against runaway, not a quota on work. Four things were 
 - What the checkpoint judge sees (its state), calibrated on our history; and how often it is asked (once per allowance reached).
 - The fleet ledger: the queue's outcome events carry the cost; the claim-time check reads their sum for the day.
 
+## Landed (2026-11-11): the agent enforces it, behind `LUNG_SPEND=1`
+
+Stage 3 of the order below, as one item: `spec/LungSpec/Money.lean` reads a provider's reported cost exactly (integer
+arithmetic on its digits and exponent, a fraction of a picodollar rounded **up**; `1.68e-05` is `16 800 000` picodollars);
+`spec/LungSpec/SpendRun.lean` is the run's step (the settings, `Spend.record` + `Spend.plan` after each reply, the
+checkpoint's two questions, `Spend.resolve`, the typed stops). The settings (all default OFF, today's behaviour byte for
+byte): `LUNG_SPEND=1`, `LUNG_ALLOWANCE_USD`, `LUNG_FUSE_USD`, and — for a route whose provider reports no cost —
+`LUNG_PRICE_IN`/`LUNG_PRICE_CACHED`/`LUNG_PRICE_OUT` (dollars per million tokens). With `LUNG_SPEND=1` the cost units
+(`LUNG_BUDGET`) are **not** enforced: one limit, not two. The stops are `blocked(fuse)`, `blocked(noProgress)` and
+`blocked(unpriced)` — the harness's own kinds, recorded like any other end. **A call may overshoot the fuse by at most its
+own cost**, and that is stated, not hidden (`Spend.runSpend_le`; `docs/limits.md`). `scripts/test_spend.sh` covers the five
+cases offline (under the allowance: never asks; a high answer extends; a confidently low one stops `noProgress`; a failed
+judge extends; the fuse stops whatever the judge says; no cost and no prices stops `unpriced`; off nothing changes).
+What is **not** in it, and is the next stage: the pool's per-(class, level) allowance table and item override, the daily
+fleet ceiling at claim time, the `fuse`/`noProgress` kinds in the pool's own outcome mapping, and the deletion of
+`LUNG_BUDGET` (after a canary).
+
 ## Order
 (1) the Spend spec (pure, unwired); (2) the wire reads `usage.cost`; (3) the agent enforces allowance, judge and fuse; (4) the pool: claim-time fleet ceiling and the registry data; (5) delete the units.

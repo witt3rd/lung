@@ -39,7 +39,7 @@ def recover (path : String) : IO UInt32 := do
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
   let setup ← setupFor lim vars
   let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
-  let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none vars.get
+  let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get
   -- the reminder state the journal holds (`LungSpec.Outcome.remindersOf`): a run that already recorded its one reminder gives no second one
   env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
   let t : Turn := replayHost p evs
@@ -79,7 +79,7 @@ def runPrompt (prompt : String) : IO UInt32 := do
     if let some stale := LungSpec.RoleSetup.staleNamespace (← IO.getEnv "LUNG_PY_RESUME") sb.cfg.store.toString then
       try IO.FS.removeFile stale catch _ => pure ()
   let crashN ← crashAfter
-  let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN vars.get
+  let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN prompt vars.get
   let _ ← Lung.Interp.put env setup.sysText           -- handle 0, the stable prefix
   let t0 : Turn := { agent := agentInit p }
   let first ← Lung.Interp.put env prompt
@@ -178,7 +178,7 @@ def continueSession (path message : String) : IO UInt32 := do
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
   let setup ← setupFor lim vars
   let base := (← IO.getEnv "LUNG_BASE_URL").getD LungSpec.CliPlan.defaultBase
-  let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none vars.get
+  let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get
   -- the reminder state the journal holds (`LungSpec.Outcome.remindersOf`): a run that already recorded its one reminder gives no second one
   env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
   let t : Turn := LungSpec.SessionRound.resume (replayHost p evs)
@@ -229,6 +229,11 @@ def run (args : List String) : IO UInt32 := do
   -- `LUNG_CACHE` is a closed set (`LungSpec.CacheMark`): unset or empty for a route that needs no marker, `breakpoint` for one that does, and any other value is a usage error naming the
   -- set, refused here before any effect (never silently read as off). It is read where the other run settings are read, and the limits record which setting the run had.
   if let some line := LungSpec.CacheMark.verdict (← IO.getEnv LungSpec.CacheMark.var) then
+    return ← emit { err := [line], exit := 2 }
+  -- a money setting that cannot be read (decision 0032, `LUNG_SPEND=1`) is a usage error too: an allowance of zero, an
+  -- allowance above the fuse, an amount that is not a decimal. Refused here, before any effect, so no run starts under a
+  -- number nobody chose (`LungSpec.SpendRun.settingsOf`).
+  if let some line := ← Lung.moneyRefusal (fun k => (IO.getEnv k : IO (Option String))) then
     return ← emit { err := [line], exit := 2 }
   let p := LungSpec.CliPlan.plan { profile := ← IO.getEnv LungSpec.Policy.profileVar, home := ← IO.getEnv "HOME" } (LungSpec.Cli.parse args)
   if let some path := p.recover then return ← recover path

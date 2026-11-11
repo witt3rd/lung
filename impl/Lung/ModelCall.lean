@@ -82,6 +82,8 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
       pure out.events
     | .ok r =>
       numbers (some (r.usage, r.calls.size)) r.provider
+      -- the money account's own numbers (decision 0032): what the provider said the call used, and the cost it reported
+      e.stats.modify fun x => { x with lastUsage := r.usage, lastReported := r.reportedCost }
       if let some line := driftNote e.model r.served then
         e.stats.modify fun x => { x with drift := x.drift + 1 }
         IO.eprintln line

@@ -117,6 +117,31 @@ def remind (e : Env) (req : LlmReq) (calls : List ToolCall) (truncated : Bool) :
     -- excerpted like every text bound for the context, so admission can never refuse it (it is small; the fold only ever shortens a long one)
     pure (some (← put e (← excerpt e "harness" LungSpec.Outcome.reminderMessage)))
 
+/-- **The run's money, after one model call** (decision 0032, `LUNG_SPEND=1`): the reply's reported cost and its usage are
+recorded in the run's account, `LungSpec.Spend.plan` is consulted, and at a checkpoint the two questions go to the decision
+model (`Lung.Spend.afterReply`). `true` when the run stopped — the stop is then the run's typed end, appended to the journal
+and reported (`LungSpec.System.endOutcome`), exactly as the read-only-path stop is — and `false` when it goes on. With the
+feature off (`e.lim.spend = none`) it does nothing and answers `false`: the run is the run it always was. -/
+def moneyStep (e : Env) (h : Host) (report : IO.Ref (Option String)) (evs : List SEvent) : IO Bool := do
+  match e.lim.spend with
+  | none => return false
+  | some _ =>
+    -- the reply's own numbers: what the provider said the call used, and the cost it reported (`Stats`, set by `callModel`)
+    let st ← e.stats.get
+    let (usage, reported) := match evs.getLast? with
+      | some (.llmReply _ _ _ _) => (st.lastUsage, st.lastReported)
+      | _ => (none, none)
+    let msgs := Lung.Native.render (← e.store.get) h.turn.agent.req.context
+    let (ctx, step) ← Lung.Spend.afterReply e.lim.spend (← e.money.get) e.intent (Lung.Spend.recentText msgs)
+      (Lung.Spend.usageOf usage) reported
+    e.money.set ctx
+    match step with
+    | .stop r =>
+      IO.eprintln (Lung.Spend.stopSay r)
+      applyEnd e report (LungSpec.System.endOutcome (Lung.Spend.stopOutcome r) (← report.get))
+      return true
+    | _ => return false
+
 /-- The simulated process death after the `n`th recorded event (`crashAfter`: the test hook). -/
 def die (n : Nat) : IO Unit := do
   IO.eprintln s!"[crash] simulated process death after recording event {n}, before its effects"
@@ -144,6 +169,12 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         | some o => applyEnd e report (LungSpec.System.endOutcome o (← report.get))
         | none =>
           let evs ← callModel e req (← editNote e h'.turn.agent.budget)
+          -- THE RUN'S MONEY (decision 0032, `LUNG_SPEND=1`): after the reply the account records what the call cost (the
+          -- provider's own number, or the route's prices, or an error) and `Spend.plan` is consulted; at a checkpoint the two
+          -- questions go to the decision model and `Spend.resolve` decides. A stop is the run's typed end, recorded like any
+          -- other. Off (`spend = none`) this is one `pure` and nothing changes.
+          let stopped ← moneyStep e h' report evs
+          if stopped then pure () else
           -- a reply that ended its turn with no tool call: the contract's one reminder, delivered ahead of the reply (`LungSpec.Outcome.reminderEvents`),
           -- so the machine's own step buffers it as a steer and the run goes on; the second such end gives none and the run ends (`noFinishStep`)
           match evs with

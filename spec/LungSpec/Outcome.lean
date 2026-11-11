@@ -7,9 +7,9 @@ import LungSpec.Codec
 Every run ends in **exactly one typed outcome**, a closed sum of four: `done`, `doneWithAssumptions`, `blocked (kind, reason)`, `needsClarification (question, default)`. The harness reads the outcome, never a
 paragraph: a requester learns *done or not, and why* from the constructor and its closed `Kind`, not from words.
 
-* **Closed** (`Tag.mem_all`, `Kind.mem_all`, `Kind.ofName_name`): four tags, eleven blocked kinds, each with one name; a word that names none is refused, there is no default.
-* **The model names what only the model can know** (`parse_byModel`): of the eleven kinds the model may claim six (what a requester acts on differently); `badPath`, `budget`, `runFailed`, `noFinish` and `providerStall` are the
-  harness's own and `parse` never produces them from a model's arguments.
+* **Closed** (`Tag.mem_all`, `Kind.mem_all`, `Kind.ofName_name`): four tags, fourteen blocked kinds, each with one name; a word that names none is refused, there is no default.
+* **The model names what only the model can know** (`parse_byModel`): of the fourteen kinds the model may claim six (what a requester acts on differently); `badPath`, `budget`, `runFailed`, `noFinish`, `providerStall`, `fuse`,
+  `noProgress` and `unpriced` are the harness's own and `parse` never produces them from a model's arguments.
 * **Nothing the parser trusts is free text** (`decodeRaw_tag`, `decodeRaw_kind`): the tag and the kind are read from the typed fields `outcome` and `kind` alone, and only by a table (`Tag.ofName`, `Kind.ofName`). The
   free-text fields (`reason`, `question`, `default`, each assumption, each quoted span) are bounded and shown to a reader; none of them decides a constructor, a kind, or what the machine does next.
 * **Non-empty, never cut** (`parse_ok`, `decode_ok`): no text and no list is cut or capped (no physical limit exists here, so none is allowed): the whole reason, question and every assumption is stored in the journal and reported; if a reader's context needs it short, the existing fold shows the head and says how to read the rest (`Store.excerpt`). An outcome with no assumption, no reason, no question or no default is not an outcome
@@ -49,16 +49,19 @@ theorem Tag.ofName_name (t : Tag) : Tag.ofName t.name = some t := by cases t <;>
 inductive Kind where
   | readOnlyPath | protectedPath | badPath | redBase | missingInput | noAccess | contradiction
   | budget | runFailed | noFinish | providerStall
+  | fuse | noProgress | unpriced
   deriving DecidableEq, Repr
 
 def Kind.all : List Kind :=
-  [.readOnlyPath, .protectedPath, .badPath, .redBase, .missingInput, .noAccess, .contradiction, .budget, .runFailed, .noFinish, .providerStall]
+  [.readOnlyPath, .protectedPath, .badPath, .redBase, .missingInput, .noAccess, .contradiction, .budget, .runFailed, .noFinish, .providerStall,
+   .fuse, .noProgress, .unpriced]
 
 theorem Kind.mem_all (k : Kind) : k ∈ Kind.all := by cases k <;> simp [Kind.all]
 
 def Kind.name : Kind → String
   | .readOnlyPath => "readOnlyPath" | .protectedPath => "protectedPath" | .badPath => "badPath" | .redBase => "redBase" | .missingInput => "missingInput"
   | .noAccess => "noAccess" | .contradiction => "contradiction" | .budget => "budget" | .runFailed => "runFailed" | .noFinish => "noFinish" | .providerStall => "providerStall"
+  | .fuse => "fuse" | .noProgress => "noProgress" | .unpriced => "unpriced"
 
 /-- The kind a word stands for; `none` for a word that names none (there is no default kind). -/
 def Kind.ofName (n : String) : Option Kind := Kind.all.find? (·.name == n)
@@ -73,6 +76,7 @@ theorem Kind.name_ofName {n : String} {k : Kind} (h : Kind.ofName n = some k) : 
 def Kind.byModel : Kind → Bool
   | .readOnlyPath | .protectedPath | .redBase | .missingInput | .noAccess | .contradiction => true
   | .badPath | .budget | .runFailed | .noFinish | .providerStall => false
+  | .fuse | .noProgress | .unpriced => false
 
 /-! ## The outcome -/
 

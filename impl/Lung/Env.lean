@@ -10,6 +10,7 @@ import Lung.Verifier
 import Lung.Ports
 import Lung.Models
 import Lung.Store
+import Lung.Spend
 import LungSpec.RoleGuard
 open LungSpec LungSpec.System Lean
 
@@ -18,7 +19,8 @@ namespace Lung.Interp
 /-- A profile, from its limits and how many tools it has (tool names are 1 .. n; 0 is "unknown"). A profile is data: a role is a
 different `ports` list, a different system text and different gates, never a different code path. -/
 def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) (finishTool : Nat := 0) : Profile :=
-  { LungSpec.RoleGuard.profileOf lim.ctxLimit lim.reserve lim.admitCap lim.followCap lim.budget lim.callsPerHour nTools gateRounds with finishTool }
+  { LungSpec.RoleGuard.profileOf lim.ctxLimit lim.reserve lim.admitCap lim.followCap
+      (LungSpec.RoleGuard.budgetOf lim.spend.isSome lim.budget) lim.callsPerHour nTools gateRounds with finishTool }
 
 /-- What a run measured (cache coherence, model drift). -/
 structure Stats where
@@ -33,6 +35,8 @@ structure Stats where
   tools : LungSpec.CallNumbers.Tools := .none   -- the tools run since then (the next call's record carries them)
   gateMs : Nat := 0      -- wall ms of gates run since then (a record of their own)
   steered : Nat := 0     -- the edit-milestone notices shown so far (`LungSpec.EditSteer.edit`)
+  lastUsage : Option VbmLlm.OpenAI.Usage := none    -- the usage report of the last model reply (the money account's counts, decision 0032)
+  lastReported : Option VbmLlm.Amount := none       -- the cost the last reply's provider reported (`usage.cost`), as it wrote it; none when it reported none
 
 structure Env where
   store   : IO.Ref (Array String)              -- every text, out of line; handle 0 is the system text
@@ -61,6 +65,8 @@ structure Env where
   reminders : IO.Ref LungSpec.Outcome.Reminders   -- the one no-finish reminder the harness may give (`LungSpec.Outcome.noFinishStep`); it only goes from `none` to `one`
   reported : IO.Ref (Bool)                        -- has the run ended (`HostDrive.firstReport`)? a run that ended reminds nobody
   session : Bool := false                                    -- the session switch is on (`LungSpec.SessionRound.on`, `LUNG_SESSION=1`, solo agents only): `finish` ends THIS PROCESS's round, not the run
+  money : IO.Ref Lung.Spend.Ctx   -- the run's exact spend (decision 0032, `LUNG_SPEND=1`): the account and the extensions the judge granted; off, it never moves
+  intent : String := ""                                       -- the item's INTENT: the first message of the run, as it was given (what a checkpoint's judge reads, `LungSpec.SpendQuestions.taskKey`)
 
 
 /-- Write a per-call number (`LungSpec.CallNumbers`, a record beside the chain: no event, no replay) to the journal; a run without one keeps none. -/

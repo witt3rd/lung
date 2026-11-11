@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.Policy
+import LungSpec.SpendRun
 import LungSpec.CacheMark
 import LungSpec.JsonRead
 import LungSpec.WireReply
@@ -20,6 +21,9 @@ text it got back to `discover`.
 
 What is **not** proved: that the handler reads the variables `vars` names and sends the request `windowAsk` is; that the provider answers what it answered; that a request that
 fails is no window (the handler's `try`). `impl/Lung/LimitsCheck.lean` pins every function against the code `Limits.lean` held. -/
+-- The header's round trip is one `simp` over a fifteen-field record: the default heartbeat budget does not reach it.
+set_option maxHeartbeats 1000000
+
 namespace LungSpec.RunLimits
 open Lean LungSpec LungSpec.Records
 open VbmLlm.OpenAI (Usage)
@@ -35,8 +39,13 @@ structure Limits where
   window      : Nat := Policy.windowFallback
   /-- Where `window` came from (`LUNG_WINDOW`, the provider's model list, or the fallback). -/
   windowFrom  : String := "fallback"
-  /-- Cost units an agent may spend (cost-weighted tokens). Bounds a run; generous by default. -/
+  /-- Cost units an agent may spend (cost-weighted tokens). Bounds a run; generous by default. With `LUNG_SPEND=1` it is
+  **not enforced**: one limit, not two (decision 0032). -/
   budget      : Nat := 5000000
+  /-- The **money** settings (decision 0032, `LUNG_SPEND=1`): `none` is off, and then the cost units above are the limit
+  they always were; `some` holds the dollar allowance, the dollar fuse and the route's prices, read exactly
+  (`LungSpec.SpendRun.settingsOf`). -/
+  spend       : Option SpendRun.Settings := none
   /-- HTTP deadline per model call: how long a route may be silent (no byte received), not how long an answer may take: a route that never answers
   is a stall (`FailureKind.providerStall`) after this and one retry. -/
   httpMs      : Nat := 90000
@@ -90,20 +99,33 @@ theorem limitsCost_default (refold : Option Usage → Option Nat → Option Nat 
     limitsCost {} refold (some u) = Policy.weightedCost Policy.cachedPerMilleDefault Policy.outputPerMilleDefault p (u.cachedTokens.getD 0) c := by
   simp [limitsCost, WireReply.cost, hp, hc]
 
-/-- What the journal's header records of a run's limits. -/
-def Limits.fields (l : Limits) : List (String × Json) :=
-  [("window", (l.window : Json)), ("window_from", Json.str l.windowFrom), ("budget", (l.budget : Json)), ("http_ms", (l.httpMs : Json)),
-   ("py_ms", (l.pyMs : Json)), ("calls_per_hour", (l.callsPerHour : Json)), ("follow_cap", (l.followCap : Json)),
-   ("ctx_budget", (l.ctxBudget : Json)), ("excerpt_bytes", (l.excerptBudget : Json)),
-   ("cost_cached_per_mille", (l.cachedPerMille : Json)), ("cost_output_per_mille", (l.outputPerMille : Json)),
-   ("max_tokens", match l.maxTokens with | some n => (n : Json) | none => Json.null),
-   ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null),
-   ("cache", match l.cache with | some s => Json.str s | none => Json.null)]
+/-- **The money settings as the journal's header writes them**: the allowance and the fuse in picodollars, and the route's
+three prices (a JSON `null` where there is none, so an absence is never read as a zero price). -/
+def spendJson (s : SpendRun.Settings) : Json :=
+  Json.mkObj
+    [ ("allowance_pico", (s.allowance : Json)), ("fuse_pico", (s.fuse : Json))
+    , ("price_in", match s.prices with | some p => (p.inP : Json) | none => Json.null)
+    , ("price_cached", match s.prices with | some p => (p.cachedP : Json) | none => Json.null)
+    , ("price_out", match s.prices with | some p => (p.outP : Json) | none => Json.null) ]
 
-def Limits.keys : List String :=
-  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "ctx_budget", "excerpt_bytes", "cost_cached_per_mille", "cost_output_per_mille", "max_tokens", "reasoning", "cache"]
+/-- **The money settings of one `spend` object**: its allowance and fuse (in picodollars) and the route's three prices,
+when it carries any. A missing amount is `none` — a `spend` object that says nothing is no setting. -/
+def spendObj (o : Json) : Option SpendRun.Settings :=
+  match jreq o "allowance_pico", jreq o "fuse_pico" with
+  | some allowance, some fuse =>
+    let p (k : String) : Option Nat := jreq o k
+    let prices :=
+      if (p "price_in").isNone ∧ (p "price_cached").isNone ∧ (p "price_out").isNone then none
+      else some { inP := (p "price_in").getD 0, cachedP := (p "price_cached").getD 0, outP := (p "price_out").getD 0 }
+    some { allowance, fuse, prices }
+  | _, _ => none
 
-def Limits.toJson (l : Limits) : Json := Json.mkObj l.fields
+/-- **The money settings a header records** (`spend`): the object `spendObj` reads, and `none` when the header carries no
+object at all (a run with the feature off, which is what every header written before this setting means). -/
+def spendOf (j : Json) : Option SpendRun.Settings :=
+  match (j.getObjVal? "spend").toOption with
+  | none => none
+  | some o => spendObj o
 
 /-- The limits a header records: the five numbers are required; the source reads as `journal` and the follow-up bound as 16 where an older header has none. An older header has no context budget or
 excerpt budget either: they read as the values that reproduce what that run did (half the window, so the limit is the window; the excerpt a quarter of the window, less the note's room). An older
@@ -117,10 +139,53 @@ def Limits.ofJson (j : Json) : Option Limits := do
          cachedPerMille := (n "cost_cached_per_mille").getD Policy.cachedPerMilleDefault,
          outputPerMille := (n "cost_output_per_mille").getD Policy.outputPerMilleDefault,
          maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption),
-         cache := (j.getObjVal? "cache").toOption.bind (·.getStr?.toOption) }
+         cache := (j.getObjVal? "cache").toOption.bind (·.getStr?.toOption), spend := spendOf j }
 
+/-- What the journal's header records of a run's limits. -/
+def Limits.fields (l : Limits) : List (String × Json) :=
+  [("window", (l.window : Json)), ("window_from", Json.str l.windowFrom), ("budget", (l.budget : Json)), ("http_ms", (l.httpMs : Json)),
+   ("py_ms", (l.pyMs : Json)), ("calls_per_hour", (l.callsPerHour : Json)), ("follow_cap", (l.followCap : Json)),
+   ("ctx_budget", (l.ctxBudget : Json)), ("excerpt_bytes", (l.excerptBudget : Json)),
+   ("cost_cached_per_mille", (l.cachedPerMille : Json)), ("cost_output_per_mille", (l.outputPerMille : Json)),
+   ("max_tokens", match l.maxTokens with | some n => (n : Json) | none => Json.null),
+   ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null),
+   ("cache", match l.cache with | some s => Json.str s | none => Json.null),
+   ("spend", match l.spend with | some s => spendJson s | none => Json.null)]
+
+def Limits.keys : List String :=
+  ["window", "window_from", "budget", "http_ms", "py_ms", "calls_per_hour", "follow_cap", "ctx_budget", "excerpt_bytes", "cost_cached_per_mille", "cost_output_per_mille", "max_tokens", "reasoning", "cache", "spend"]
+
+def Limits.toJson (l : Limits) : Json := Json.mkObj l.fields
+
+/-- A key of a header reads back its value, when the keys are distinct. -/
 theorem Limits.get {l : Limits} {k : String} {v : Json} (hm : (k, v) ∈ l.fields) : l.toJson.getObjVal? k = .ok v :=
-  mkObj_get l.fields Limits.keys (by simp [Limits.fields, Limits.keys]) (by decide) hm
+  Records.mkObj_get l.fields Limits.keys (by simp [Limits.fields, Limits.keys]) (by decide) hm
+
+/-- **The header's allowance is the run's**: the number a `spend` object carries under `allowance_pico` reads back as
+exactly the picodollars the settings hold. -/
+theorem spendJson_allowance (s : SpendRun.Settings) : jreq (spendJson s) "allowance_pico" = some s.allowance := by
+  simp only [jreq, spendJson]
+  rfl
+
+/-- **The header's fuse is the run's**. -/
+theorem spendJson_fuse (s : SpendRun.Settings) : jreq (spendJson s) "fuse_pico" = some s.fuse := by
+  simp only [jreq, spendJson]
+  rfl
+
+/-- **A `spend` object reads back the settings it was written from**: the allowance, the fuse and the prices a header
+records are the ones the run had. -/
+theorem spendObj_spendJson (s : SpendRun.Settings) : spendObj (spendJson s) = some s := by
+  obtain ⟨a, f, pr⟩ := s
+  cases pr with
+  | none => rfl
+  | some p => obtain ⟨i, c, o⟩ := p; rfl
+
+/-- **A header's money settings read back what a run wrote**: `spendOf` on the header `spendJson` wrote is the run's
+settings, so a recovery spends under the settings the run had. -/
+theorem spendOf_fields (s : SpendRun.Settings) : spendOf (Limits.toJson { spend := some s }) = some s := by
+  have hget : (Limits.toJson { spend := some s }).getObjVal? "spend" = .ok (spendJson s) :=
+    Limits.get (by simp [Limits.fields])
+  simp only [spendOf, hget, Except.toOption, spendObj_spendJson]
 
 /-- **What a run writes, a replay reads back.** -/
 theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
@@ -151,6 +216,15 @@ theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
     | some s =>
       have : l.toJson.getObjVal? "reasoning" = .ok (Json.str s) := Limits.get (by simp [Limits.fields, hr])
       simp only [this]; rfl
+  have h14 : spendOf l.toJson = l.spend := by
+    cases hs : l.spend with
+    | none =>
+      have hnull : l.toJson.getObjVal? "spend" = .ok Json.null := Limits.get (by simp [Limits.fields, hs])
+      simp only [spendOf, hnull, Except.toOption]
+      rfl
+    | some s =>
+      have hsp : l.toJson.getObjVal? "spend" = .ok (spendJson s) := Limits.get (by simp [Limits.fields, hs])
+      simp only [spendOf, hsp, Except.toOption, spendObj_spendJson]
   have h13 : (l.toJson.getObjVal? "cache").toOption.bind (·.getStr?.toOption) = l.cache := by
     cases hc : l.cache with
     | none =>
@@ -159,7 +233,7 @@ theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
     | some s =>
       have : l.toJson.getObjVal? "cache" = .ok (Json.str s) := Limits.get (by simp [Limits.fields, hc])
       simp only [this]; rfl
-  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, jreq_of h8, jreq_of h9, jreq_of h11, jreq_of h12, h7, h10, h1, h13]
+  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, jreq_of h8, jreq_of h9, jreq_of h11, jreq_of h12, h7, h10, h1, h13, h14]
   simp [Except.toOption, Json.getStr?, pure, Except.pure]
 
 /-! ### Where the window comes from -/
@@ -170,7 +244,9 @@ abbrev Env := List (String × Option String)
 /-- The variables `resolveLimits` reads, in the order it read them. -/
 def vars : List String :=
   ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP", "LUNG_CTX_BUDGET", "LUNG_EXCERPT_BYTES",
-   "LUNG_COST_CACHED_PERMILLE", "LUNG_COST_OUTPUT_PERMILLE", "LUNG_REASONING", "LUNG_CACHE"]
+   "LUNG_COST_CACHED_PERMILLE", "LUNG_COST_OUTPUT_PERMILLE", "LUNG_REASONING", "LUNG_CACHE",
+   -- the money settings (decision 0032, `LUNG_SPEND=1`): the switch, the two dollar amounts and the route's three prices
+   "LUNG_SPEND", "LUNG_ALLOWANCE_USD", "LUNG_FUSE_USD", "LUNG_PRICE_IN", "LUNG_PRICE_CACHED", "LUNG_PRICE_OUT"]
 
 /-- A variable as a natural: unset, or not a decimal, is none. -/
 def Env.nat (e : Env) (k : String) : Option Nat := ((e.lookup k).bind id).bind String.toNat?
@@ -220,8 +296,21 @@ theorem cacheOf_empty : cacheOf [("LUNG_CACHE", some "")] = none := rfl
 /-- **A word outside the set reads as no setting here** — and the handler refuses it (`CacheMark.verdict`) before any request is made, so it is never silently off. -/
 theorem cacheOf_other : cacheOf [("LUNG_CACHE", some "on")] = none := rfl
 
+/-- **The money settings the environment names** (`LUNG_SPEND=1` and the amounts, `LungSpec.SpendRun.settingsOf`):
+`none` when the switch is off, and the refusal (a usage error's line) when a setting cannot be read. -/
+def spendOfEnv (e : Env) : Except String (Option SpendRun.Settings) :=
+  SpendRun.settingsOf fun k => (e.lookup k).bind id
+
+/-- **Off, no money setting is read**: a run with no `LUNG_SPEND` keeps the cost units it always had, and no other money
+variable is looked at. -/
+theorem spendOfEnv_off (e : Env) (h : (e.lookup "LUNG_SPEND").bind id ≠ some "1") :
+    spendOfEnv e = .ok none :=
+  SpendRun.settingsOf_off _ h
+
 /-- The limits of a run: the environment's overrides first, then what the provider said (`provider`, none when it was not asked or did not say), then the fallback. The cache marker is the
-env's too (`cacheOf`, `LUNG_CACHE`), and an explicit setting — not a limit: it caps nothing a model reads or does. -/
+env's too (`cacheOf`, `LUNG_CACHE`), and an explicit setting — not a limit: it caps nothing a model reads or does. The money settings (`LUNG_SPEND`, `LungSpec.SpendRun`) are the environment's,
+and with them on the cost units of `budget` are not enforced (`SpendRun.budgetEnforced`). A money setting that cannot be read leaves `spend` as `none` here: the handler refuses it before a run
+starts (`Lung.Limits.moneyRefusal`), which is where a usage error belongs. -/
 def fromEnv (e : Env) (provider : Option Nat) : Limits :=
   let d : Limits := {}
   let (window, from_) := Policy.windowChoice (windowEnv e) provider d.window
@@ -231,7 +320,8 @@ def fromEnv (e : Env) (provider : Option Nat) : Limits :=
     followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap,
     ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf window)),
     cachedPerMille := (e.nat "LUNG_COST_CACHED_PERMILLE").getD d.cachedPerMille, outputPerMille := (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD d.outputPerMille,
-    cache := CacheMark.record (cacheOf e) }
+    cache := CacheMark.record (cacheOf e),
+    spend := (spendOfEnv e).toOption.bind id }
 
 /-- **No reasoning level is invented**: it is the environment's, or none (the model's own default stands). -/
 theorem fromEnv_reasoning (e : Env) (p : Option Nat) : (fromEnv e p).reasoning = e.str "LUNG_REASONING" := rfl

@@ -109,8 +109,12 @@ def printMetrics (env : Lung.Interp.Env) : IO Unit := do
 
 def crashAfter : IO (Option Nat) := do pure (LungSpec.RoleQueue.parseNat (← IO.getEnv "LUNG_CRASH_AFTER"))
 
+/-- The environment a run works in: the store, the tools, the journal, the limits and the switches. `intent` is the item's
+**INTENT** — the first message of the run, as it was given — which a money checkpoint hands to the decision model
+(`LungSpec.SpendQuestions.taskKey`): the request as it was given, never the agent's account of itself. -/
 def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
-    (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) :
+    (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat)
+    (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) :
     IO (Lung.Interp.Env × Profile) := do
   let (gateCfg, gateRounds) ← gateFromEnv ((← IO.getEnv "LUNG_WORKDIR").getD ".") setup.members get
   let storeR ← IO.mkRef texts
@@ -133,7 +137,8 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
       inbox := (← inboxFor setup jpath get), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
       reminders := (← IO.mkRef LungSpec.Outcome.Reminders.none), reported := (← IO.mkRef false),
-      editSteer := (← IO.getEnv "LUNG_EDIT_STEER") == some "1", session }
+      editSteer := (← IO.getEnv "LUNG_EDIT_STEER") == some "1", session,
+      money := (← IO.mkRef Lung.Spend.Ctx.initial), intent := intent }
   -- the profile's tool count and the number of the tool that ends the run: `report_findings` in a reviewer's run, else the finish tool (`LungSpec.ReviewTool.endSlot`)
   pure (env, Lung.Interp.profileOf lim (LungSpec.ReviewTool.toolCountFor setup.reviewer outcomes base0.size) gateRounds
     (LungSpec.ReviewTool.endSlot setup.reviewer outcomes base0.size))

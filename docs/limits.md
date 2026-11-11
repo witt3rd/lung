@@ -7,6 +7,23 @@ handles too. The agent follows a pointer with `recall(handle)` (the python helpe
 
 `lung-agent limits` prints the effective values and where each came from; the journal's first record stores them.
 
+**Money in the agent (decision 0032).** Off unless `LUNG_SPEND=1`, and then the run's money is real dollars, exactly: the
+sum, per call, of the cost the **provider reports** (`usage.cost`, read into picodollars by integer arithmetic on its own
+digits and exponent, `LungSpec.Money.ofAmount`), else the call's usage times the **route's prices** (`LUNG_PRICE_IN`,
+`LUNG_PRICE_CACHED`, `LUNG_PRICE_OUT`, dollars per million tokens), else an **error** — never zero and never a guess. The
+three limits that exist, and the harm each prevents:
+
+| Money | Value | Harm |
+|---|---|---|
+| Allowance (`LUNG_ALLOWANCE_USD`) | a dollar amount, DATA (per route, in the pool's registry, a later item) | not a limit on work: what a task is *expected* to need. A run that reaches it is **not** killed |
+| The checkpoint's judgement | two typed questions to the decision model (`LungSpec.SpendQuestions`), a truth table in `spec/` (`LungSpec.Spend.resolve`) | a run that is stuck burning money on nothing. `stop noProgress` needs a **confidently low** answer, and a failed call **extends** (a failed judgement is an ERROR, and the fuse is the backstop) |
+| Fuse (`LUNG_FUSE_USD`) | a dollar ceiling per run | a runaway. Nothing extends it, a judge least of all; a call may overshoot it by at most its own cost |
+| Unpriceable call | — | a provider that reports no cost on a route with no prices **stops the run** (`blocked(unpriced)`): the fuse cannot be enforced over a number nobody knows |
+
+A money setting that cannot be read is a **usage error** (exit 2, nothing asked): a dollar amount that is not a decimal, an
+allowance of zero, an allowance above the fuse. That is not a limit either — it is a refusal to run under a number nobody
+chose.
+
 ## What is derived from the window (no typed number)
 | | |
 |---|---|
@@ -30,6 +47,7 @@ handles too. The agent follows a pointer with `recall(handle)` (the python helpe
 | Retries | 3, backoff up to 10 s, `Retry-After` up to 120 s | a dead provider |
 | Call breaker | 300 model calls per hour, machine-wide (`LUNG_CALLS_PER_HOUR`) | runaway spend |
 | Cost budget | 5,000,000 cost units, a tenth reserved for the last call (`LUNG_BUDGET`) | runaway spend |
+| **Money fuse** (`LUNG_FUSE_USD`, with `LUNG_SPEND=1`) | a dollar ceiling per run, nothing extends it (`LungSpec.Spend.resolve_fuse`) | runaway spend in real dollars. The **allowance** (`LUNG_ALLOWANCE_USD`) is not a limit: at each checkpoint the decision model is asked whether the run is making progress, and anything but a confidently low answer **extends** it by one more allowance, up to the fuse. **A call may overshoot the fuse by at most its own cost** (decision 0032, `LungSpec.Spend.runSpend_le`): the account is checked after each reply, and a reply's cost is not known before it is made. With `LUNG_SPEND=1` the cost-unit budget is **not** enforced (one limit, not two): the two are never both on. |
 | Repeated identical tool call | refused on the 3rd | a doom loop |
 | Follow-up ring | 16 at once (`LUNG_FOLLOW_CAP`) | an unbounded queue |
 | Tasks per steward, fleet depth | 8, steward depth 0 or 1 | a fork bomb of agents |
