@@ -8,7 +8,7 @@ package lung where
 require «vbm-json» from git "https://github.com/witt3rd/vbm-json.git" @ "c0d7830e775a5af5a41886981973faf7b19032e2"
 
 /-- The second pinned library (decision 0015, lane R3): the wire contract of the LLM provider conventions (reply decode, stream fold, usage, finish class, error classes). Its one dependency is `vbm-json`, the same pin as above: no diamond. -/
-require «vbm-llm» from git "https://github.com/witt3rd/vbm-llm.git" @ "b2cf0598170f952efd47696501d36ae2ff235677"
+require «vbm-llm» from git "https://github.com/witt3rd/vbm-llm.git" @ "26dc3be81d0b6948ade9748526e9207c066fdfa4"
 
 /-- The third pinned library (decision 0015, slice 3 of the journal migration): the verified journal, a model and an implementation over six OS operations plus SHA-256, proved equal step for step (`impl_step_eq`). Its C shim table is `native/vbm_journal.c`. Imported by `Lung.JnlLib` (the adapter, unwired). -/
 require «vbm-journal» from git "https://github.com/witt3rd/vbm-journal.git" @ "059ce826ca88a49e59bd3ac2c2e1c00152c70bed"
