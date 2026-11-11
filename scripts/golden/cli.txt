@@ -112,6 +112,41 @@ exit 0
 -- stdout
 {"findings":[],"verdict":"unreviewed"}
 -- stderr
+== lung-agent [judge]
+exit 2
+-- stdout
+-- stderr
+usage: lung-agent judge SET STATEFILE   (SET: fidelity)
+== lung-agent [judge] [fidelity]
+exit 2
+-- stdout
+-- stderr
+usage: lung-agent judge SET STATEFILE   (SET: fidelity)
+== lung-agent [judge] [bogus] [<T>/state.json]
+exit 2
+-- stdout
+-- stderr
+usage: lung-agent judge SET STATEFILE   (SET: fidelity)
+== lung-agent [judge] [Fidelity] [<T>/state.json]
+exit 2
+-- stdout
+-- stderr
+usage: lung-agent judge SET STATEFILE   (SET: fidelity)
+== lung-agent [judge] [fidelity] [<T>/nope.json]
+exit 0
+-- stdout
+{"answers":{"agentReportsIncomplete":{"judgment":"failed"},"briefSatisfied":{"judgment":"failed"},"scratchLeft":{"judgment":"failed"}},"set":"fidelity"}
+-- stderr
+== lung-agent [judge] [fidelity] [<T>/state.json]
+exit 0
+-- stdout
+{"answers":{"agentReportsIncomplete":{"judgment":"failed"},"briefSatisfied":{"judgment":"failed"},"scratchLeft":{"judgment":"failed"}},"set":"fidelity"}
+-- stderr
+== lung-agent [judge] [fidelity] [<T>/state.json] [extra]
+exit 0
+-- stdout
+{"answers":{"agentReportsIncomplete":{"judgment":"failed"},"briefSatisfied":{"judgment":"failed"},"scratchLeft":{"judgment":"failed"}},"set":"fidelity"}
+-- stderr
 == lung-agent [verify-journal]
 exit 3
 -- stdout

@@ -60,6 +60,8 @@ import LungSpec.JournalOpen
 import LungSpec.JournalSig
 import LungSpec.JsonRead
 import LungSpec.Judge
+import LungSpec.JudgeRun
+import LungSpec.JudgeWire
 import LungSpec.Lander
 import LungSpec.Laws
 import LungSpec.Lease
@@ -82,6 +84,7 @@ import LungSpec.Outcome
 import LungSpec.OutcomeEnd
 import LungSpec.PathGuard
 import LungSpec.PeerGrant
+import LungSpec.Permille
 import LungSpec.Persist
 import LungSpec.Policy
 import LungSpec.Pool
@@ -90,6 +93,7 @@ import LungSpec.Projection
 import LungSpec.Provenance
 import LungSpec.Provider
 import LungSpec.PyStrike
+import LungSpec.Questions
 import LungSpec.Reading
 import LungSpec.ReasoningLog
 import LungSpec.ReasoningText

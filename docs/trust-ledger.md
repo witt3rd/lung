@@ -194,9 +194,9 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 
 ### T18. Model provider APIs and the code that reads their replies
 - **What:** OpenRouter (`openrouter.ai`) and GitHub Copilot's API (`api.individual.githubcopilot.com`, `api.enterprise.githubcopilot.com`) are remote, untrusted and paid. The codec, the request builder, retry and the model route are handler code that reads the provider's replies (`Native` alone is the largest parser of untrusted data we have).
-- **Enters:** `impl/Lung/Native.lean`, `impl/Lung/Llm.lean`, `impl/Lung/ModelCall.lean`, `impl/Lung/Models.lean`, `impl/Lung/Limits.lean` (window discovery, `GET /models`), `impl/Lung/Breaker.lean`; hosts named in `impl/Lung/CoreMain.lean` and `impl/Lung/Copilot.lean`.
-- **Assumes:** docs/limits.md (named limits; no invented `max_tokens`) and docs/trust-boundary.md (error classification: a misclassification changes retry-versus-stop, never safety). A provider's reply is never trusted for a decision outside the proved turn.
-- **Test:** `lung-check` (stream folding, classification, the codec), scripts/test_stream.sh, scripts/test_overflow.sh, scripts/test_mock_models.sh, scripts/test_models.sh, scripts/test_limits.sh, scripts/test_breaker.sh (the mock model only; never a paid call).
+- **Enters:** `impl/Lung/Native.lean`, `impl/Lung/Llm.lean`, `impl/Lung/ModelCall.lean`, `impl/Lung/Models.lean`, `impl/Lung/Limits.lean` (window discovery, `GET /models`), `impl/Lung/Breaker.lean` and `impl/Lung/Judge.lean` (the decisions endpoint, `openrouter.ai/api/alpha/decisions`); hosts named in `impl/Lung/CoreMain.lean` and `impl/Lung/Copilot.lean`.
+- **Assumes:** docs/limits.md (named limits; no invented `max_tokens`; the judge call's transport bound) and docs/trust-boundary.md (error classification: a misclassification changes retry-versus-stop, never safety). A provider's reply is never trusted for a decision outside the proved turn: a judge reply is read only by `LungSpec.JudgeWire.decode`, and one that does not decode is `failed` for every question (`LungSpec.JudgeRun.set_judgments_failed`).
+- **Test:** `lung-check` (stream folding, classification, the codec), scripts/test_stream.sh, scripts/test_overflow.sh, scripts/test_mock_models.sh, scripts/test_models.sh, scripts/test_limits.sh, scripts/test_breaker.sh, scripts/test_judge.sh (a mock endpoint only; never a paid call).
 - **Owner:** the providers; captain for the codec.
 - **Plan:** replace. A total, proved reply parser over the closed alphabet (HANDOFF 7.3: `Native` is not a round trip, it stays a handler until then) and the model call as a port with a conformance suite; the call breaker and the spend cap bound the damage meanwhile (docs/limits.md).
 - **Covers:** `host:openrouter.ai` `host:api.individual.githubcopilot.com` `host:api.enterprise.githubcopilot.com` `module:Lung.Native` `module:Lung.Llm` `module:Lung.ModelCall` `module:Lung.Models` `module:Lung.Limits` `module:Lung.Breaker`
@@ -227,13 +227,13 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Covers:** `module:Lung.Chief` `module:Lung.Fleet`
 
 ### T21. Interpreter, CLI and configuration glue
-- **What:** `Lung.Interp` (performs `hostStep`'s actions), `Lung.CoreMain` (the CLI), `Lung.Roles` (profiles by `LUNG_ROLE`), `Lung.Env`, `Lung.Instructions` (AGENTS.md discovery) and `Lung.Ports` (tool ports).
-- **Enters:** `impl/Lung/Interp.lean`, `impl/Lung/CoreMain.lean`, `impl/Lung/Roles.lean`, `impl/Lung/Env.lean`, `impl/Lung/Instructions.lean`, `impl/Lung/Ports.lean`.
+- **What:** `Lung.Interp` (performs `hostStep`'s actions), `Lung.CoreMain` (the CLI), `Lung.Roles` (profiles by `LUNG_ROLE`), `Lung.Env`, `Lung.Instructions` (AGENTS.md discovery), `Lung.Ports` (tool ports) and `Lung.Judge` (the judge call: the state file, the one HTTP request, the audit trail).
+- **Enters:** `impl/Lung/Interp.lean`, `impl/Lung/CoreMain.lean`, `impl/Lung/Roles.lean`, `impl/Lung/Env.lean`, `impl/Lung/Instructions.lean`, `impl/Lung/Ports.lean`, `impl/Lung/Judge.lean`.
 - **Assumes:** docs/decisions/0006-one-core.md (a role is a profile, data, never a code path; no new role-specific code in the driver) and docs/decisions/0008-goal-and-yardstick.md (the driver only performs I/O through ports).
-- **Test:** scripts/test_core.sh, scripts/test_core_recover.sh, scripts/test_core_gate.sh, scripts/test_cli.sh, scripts/test_instructions.sh.
+- **Test:** scripts/test_core.sh, scripts/test_core_recover.sh, scripts/test_core_gate.sh, scripts/test_cli.sh, scripts/test_instructions.sh, scripts/test_judge.sh.
 - **Owner:** captain; the lung caretaker.
-- **Plan:** replace. Shrink the driver to I/O: command-line and environment parsing and profile selection become total spec functions; `Interp` keeps only the performing of acts.
-- **Covers:** `module:Lung.Interp` `module:Lung.CoreMain` `module:Lung.Roles` `module:Lung.Env` `module:Lung.Instructions` `module:Lung.Ports`
+- **Plan:** replace. Shrink the driver to I/O: command-line and environment parsing and profile selection become total spec functions; `Interp` keeps only the performing of acts, and `Judge` only moves the bytes of one call (`LungSpec.JudgeRun` reads the reply and builds the record).
+- **Covers:** `module:Lung.Interp` `module:Lung.CoreMain` `module:Lung.Roles` `module:Lung.Env` `module:Lung.Instructions` `module:Lung.Ports` `module:Lung.Judge`
 
 ### T22. Persistence and intake handlers: journal, signature, inbox, store, instances, ledger, verifier
 - **What:** `Lung.Jnl` (the journal as a port over the pinned library: the writer's lock, the key, the records' codec; the chained, signed, fenced journal), `Lung.Sign`, `Lung.Inbox` and `Lung.InboxPort`, `Lung.Store` (out-of-line content and the one redaction door), `Lung.Instances` (index, heartbeat), `Lung.Ledger` (the ask ledger) and `Lung.Verifier` (the finish gate's checks).

@@ -22,6 +22,7 @@ handles too. The agent follows a pointer with `recall(handle)` (the python helpe
 | Limit | Value | Harm |
 |---|---|---|
 | HTTP silence deadline | 90 s per model call | a hung connection |
+| Judge call silence deadline | 100 s per judge call (`LUNG_JUDGE_TIMEOUT_MS`; a call takes about 0.3 s) | a hung connection to the decisions endpoint: the judge call ends as `failed` instead of holding the caller forever |
 | HTTP response size | 8 MiB (`substrate/http.c`) | memory |
 | Python strike timeout | 600 s (`LUNG_PY_TIMEOUT_MS`) | a runaway process |
 | Retries | 3, backoff up to 10 s, `Retry-After` up to 120 s | a dead provider |

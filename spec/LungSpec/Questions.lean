@@ -191,5 +191,40 @@ theorem absent_is_failed_witness :
         (JudgeWire.replyWith [("scratchLeft", JudgeWire.noulJson ⟨2, 2⟩)]) "briefSatisfied" = .failed :=
   ⟨by decide, absent_is_failed⟩
 
+
+/-! ## The question SETS, by name
+
+A caller names the set of questions it wants; a name it does not know is a **usage error**, never a guess at the nearest one
+(decision 0026: a heuristic is a boundary that decided). The table is exact: the name is compared as the byte string it is
+and nothing else is done to it — no trimming, no case folding, no nearest match (`set_none_of`, `set_other_names`). -/
+
+/-- **The question sets, by name**: the one row so far, `fidelity`, which is this module's `all` — the three questions a
+finish check asks about a run (`set_fidelity`). A word the table has no row for is `none`, an unknown set: it is a usage
+error, never a guess (`set_none_of`). -/
+def set (s : String) : Option (List (String × JudgeWire.Question)) :=
+  if s = "fidelity" then some all else none
+
+/-- **`fidelity` is a set**, and it is this module's three questions, in their order. -/
+theorem set_fidelity : set "fidelity" = some all := by unfold set; rw [ite_eq_left rfl]
+
+/-- **Every other name is `none`**: the table has no fallback row and no nearest match, so a word that is not a set name
+selects no questions at all. -/
+theorem set_none_of {s : String} (h : s ≠ "fidelity") : set s = none := by unfold set; rw [ite_eq_right h]
+
+/-- **No near name is a set**: a capitalised spelling, a truncated one, an empty one and one with blanks around it are all
+`none` — an unknown set is a usage error, and the table guesses nothing. (This module has no canonicalisation at all: the
+name is compared as the byte string it is.) -/
+theorem set_other_names :
+    set "Fidelity" = none ∧ set "fidelit" = none ∧ set "" = none ∧ set " fidelity " = none ∧ set "FIDELITY" = none := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> unfold set <;> rw [ite_eq_right (by decide)]
+
+/-- A witness that `set_none_of`'s hypothesis can hold: the empty word is not the name of any set, so it selects none. -/
+theorem set_none_of_witness : "" ≠ "fidelity" ∧ set "" = none :=
+  ⟨by decide, set_none_of (by decide)⟩
+
+/-- **The set's questions have distinct names**: a request for it carries each question under its own name and no name
+twice (`JudgeWire.Request.toJson_carries_question`'s distinctness hypothesis). -/
+theorem set_fidelity_nodup : (all.map Prod.fst).Nodup := all_nodup
+
 end Questions
 end LungSpec

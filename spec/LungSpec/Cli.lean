@@ -52,7 +52,7 @@ def AuthVerb.word : AuthVerb → String
   | .login => "login" | .importPi => "import-pi" | .status => "status"
 
 /-- The commands that refuse a line they do not understand, each with its own usage text. -/
-inductive Usage | stop | auth | resolve | away | grant
+inductive Usage | stop | auth | resolve | away | grant | judge
   deriving DecidableEq
 
 def Usage.text : Usage → String
@@ -61,6 +61,7 @@ def Usage.text : Usage → String
   | .resolve => "usage: lung-agent resolve KEY \"answer\""
   | .away => "usage: lung-agent away on|off"
   | .grant => "usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]"
+  | .judge => "usage: lung-agent judge SET STATEFILE   (SET: fidelity)"
 
 /-- The exit code of a refused line (the same for every command). -/
 def Usage.exit (_ : Usage) : Nat := 2
@@ -76,6 +77,7 @@ inductive Command
   | numbers (path : String)      -- `usage JOURNAL`: the per-call numbers of a journal (`LungSpec.CallNumbers`)
   | outcome (path : String)      -- `outcome JOURNAL`: the run's typed end, one JSON line (`LungSpec.Outcome.outcomeOf`); a journal with no outcome record says `none`
   | review (path : String)       -- `review JOURNAL`: a reviewer's typed result, one JSON line (`LungSpec.ReviewTool.verdictOfJournal` and its findings); no valid report is `unreviewed`
+  | judge (set stateFile : String) -- `judge SET STATEFILE`: the decision model's answers to a named set of typed questions about the state, one JSON line (`LungSpec.JudgeRun.judgeLine`)
   | ls
   | retire (id : String)
   | stop (id why : String)
@@ -91,7 +93,7 @@ inductive Command
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "review", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "review", "judge", "ls", "retire", "stop", "stop-all", "watch", "auth", "resolve", "away", "grant", "wake", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -118,6 +120,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "usage" => .numbers (r.getD 0 defaultJournal)
   | "outcome" => .outcome (r.getD 0 defaultJournal)
   | "review" => .review (r.getD 0 defaultJournal)
+  | "judge" => match r with | set :: f :: _ => .judge set f | _ => .usage .judge
   | "ls" => .ls
   | "retire" => .retire (r.getD 0 "")
   | "stop" => match r with | id :: why => .stop id (" ".intercalate why) | [] => .usage .stop
@@ -147,6 +150,7 @@ def Command.render : Command → List String
   | .numbers p => ["usage", p]
   | .outcome p => ["outcome", p]
   | .review p => ["review", p]
+  | .judge s f => ["judge", s, f]
   | .ls => ["ls"]
   | .retire id => ["retire", id]
   | .stop id why => ["stop", id, why]
@@ -163,6 +167,7 @@ def Command.render : Command → List String
   | .usage .resolve => ["resolve"]
   | .usage .away => ["away"]
   | .usage .grant => ["grant"]
+  | .usage .judge => ["judge"]
 
 /-- The commands whose rendering is read back as themselves: a run whose prompt is not a verb (it would be read as that verb), and a grant of at
 least one act, none `ordinary` (the act list has no name for it). Every other command is canonical as it stands. -/
@@ -217,6 +222,7 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | numbers p => rfl
   | outcome p => rfl
   | review p => rfl
+  | judge s f => rfl
   | ls => rfl
   | retire id => rfl
   | stop id why => simp [Command.render, parse, parseVerb, String.intercalate_singleton]

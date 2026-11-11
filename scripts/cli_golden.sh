@@ -49,6 +49,16 @@ c review
 c review "$T/nope.journal"
 c review "$T/j-1"
 c review "$T/j-1" extra
+# --- judge: the decision model's answers to one named set of typed questions (`LungSpec.JudgeRun`). No key is in this
+# closed environment, so no call is made and every question is `failed`; an unknown set is a usage error, exit 2
+printf '%s' '{"brief":"link README.md to AGENTS.md","changed_files":["README.md"],"lines":"+1 -120","final_message":"done"}' > "$T/state.json"
+c judge
+c judge fidelity
+c judge bogus "$T/state.json"
+c judge Fidelity "$T/state.json"
+c judge fidelity "$T/nope.json"
+c judge fidelity "$T/state.json"
+c judge fidelity "$T/state.json" extra
 # --- verify-journal, watch, ls, retire, stop (the journal of case 1 is a real one)
 c verify-journal
 c verify-journal "$T/nope.journal"

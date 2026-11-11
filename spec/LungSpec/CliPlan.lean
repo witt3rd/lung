@@ -4,6 +4,8 @@ import LungSpec.Policy
 import LungSpec.Off
 import LungSpec.Outcome
 import LungSpec.ReviewTool
+import LungSpec.Questions
+import LungSpec.JudgeRun
 /-! # What a command of `lung-agent` asks of the handler, and what it says (decision 0007, the plan-record design: `CoreMain.run` becomes one interpreter)
 
 `CoreMain.run` took the parsed `Cli.Command` apart with a `match` of fourteen arms; each arm decided what to print and what to exit with (the
@@ -48,6 +50,7 @@ structure Plan where
   numbers    : Option String := none
   outcome    : Option String := none
   review     : Option String := none
+  judge      : Option (String × String) := none
   ls         : Option Unit := none
   retire     : Option String := none
   stop       : Option (String × String) := none
@@ -63,7 +66,7 @@ structure Plan where
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
-  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.review.isSome.toNat + p.ls.isSome.toNat +
+  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
   p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat
 
@@ -115,6 +118,19 @@ def reviewSay (es : List Entry) : Output := { out := [LungSpec.ReviewTool.verdic
 /-- The line a review prints is read from the journal's records alone (`verdictLine_verdict`, `verdictLine_unreviewed`). -/
 theorem reviewSay_some (es : List Entry) : (reviewSay es).out = [LungSpec.ReviewTool.verdictLine es] := rfl
 theorem reviewSay_exit (es : List Entry) : (reviewSay es).exit = 0 := rfl
+
+/-- `judge SET STATEFILE`: **the decision model's answers to one named set of typed questions about a state**, as ONE
+JSON line — `{"set":…,"answers":{…}}`, one entry per question of the set and always all of them, built by the spec's
+`LungSpec.JudgeRun.judgeLine` out of `JudgeWire.judgmentOf`. A set the table does not name is a **usage error** and prints
+its usage (nothing is asked and no model is called); a call that fails speaks entirely through the line (`failed`, never an
+exception), so the exit code is 0 and the caller reads the answers, as it reads `outcome` and `review`. -/
+def judgeSay (setName : String) (js : List (String × LungSpec.Judge.Judgment)) : Output :=
+  { out := [LungSpec.JudgeRun.judgeLine setName js] }
+
+/-- **The judge's line is one line on stdout**, of the spec's own `judgeLine`, and exits 0 whatever the judgments say. -/
+theorem judgeSay_line (setName : String) (js : List (String × LungSpec.Judge.Judgment)) :
+    (judgeSay setName js).out = [LungSpec.JudgeRun.judgeLine setName js] ∧ (judgeSay setName js).exit = 0 :=
+  ⟨rfl, rfl⟩
 
 /-- A journal that holds its run's outcome is read back as it was written: the line names the same four tags and the same kind (`Outcome.decodeRaw_tag`, `Outcome.decodeRaw_kind`). -/
 theorem outcomeSay_some (o : Outcome) : (outcomeSay (some o)).out = [o.toJson.compress] := rfl
@@ -186,6 +202,7 @@ def plan (x : Ctx) : Command → Plan
   | .numbers p => { numbers := some p }
   | .outcome p => { outcome := some p }
   | .review p => { review := some p }
+  | .judge s f => { judge := some (s, f) }
   | .ls => { ls := some () }
   | .retire id => { retire := some id }
   | .stop id why => { stop := some (id, why) }
@@ -223,6 +240,19 @@ theorem plan_recover_iff (x : Ctx) (c : Command) (p : String) : (plan x c).recov
 
 /-- `review` is the command's own effect, and its journal is the one parsed. -/
 theorem plan_review_iff (x : Ctx) (c : Command) (p : String) : (plan x c).review = some p ↔ c = .review p := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- **The judge asks for one effect, and its two words are the ones parsed**: the handler is given the set name and the
+state file exactly as they were typed. Whether that name selects a set is `Questions.set`'s answer and is decided in
+`LungSpec.JudgeRun` — a name the table does not hold asks the model nothing (`Questions.set_none_of`, and the command's
+usage line is the refusal). -/
+theorem plan_judge (x : Ctx) (s f : String) :
+    (plan x (.judge s f)).asks = 1 ∧ (plan x (.judge s f)).judge = some (s, f) ∧
+      (plan x (.judge s f)).said = ({} : Plan).said :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- **The judge is the command's own effect, and its two words are the ones parsed.** -/
+theorem plan_judge_iff (x : Ctx) (c : Command) (s f : String) : (plan x c).judge = some (s, f) ↔ c = .judge s f := by
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
 
 /-- **A grant reaches the handler only with the acts the grammar parsed**: there is at least one, and each needs the principal's authority. -/
