@@ -99,3 +99,13 @@ boundary checks in `scripts/test_pool_claim_review.sh`:
 - **Not in this item**: the fallback ladder by class and the class recorded in the verdict (item 7's ladder), and the sessions form of a repair round. A
   project whose lander has NO `post-tier1` hook writes no file, so with `review_enforce` 1 its exit-12 refusals stay `landRefused` (not `unreviewed`): the
   key is per host and off until a host's projects are known to run the hook.
+
+## Status update (2026-11-11): the post-tier1 hook is removed
+
+Decision 4 above put the reviewer in the landing tool as a `post-tier1` hook. It was built (advisory), measured (it found all five known defects in the Inbox spec), and then REMOVED, for these reasons, which are the reasons it was the wrong shape and not that reviewers are unwanted:
+- It runs an AGENT inside a step the landing tool bounds at 600 s. A slow review was killed and the kill REFUSED a landing even though the hook was advisory.
+- It adds minutes and real money to every landing, and it ran on a route that did not cache its prompt (about 18 times too dear).
+- It was hand-written shell, outside the spec -> code path, and it grew special cases (a model default, a timeout, an environment seam) each time it hit a limit.
+
+The reviewer itself is unchanged and wanted: a lung agent in a read-only jail, ending with a typed `report_findings` (`ReviewWire`, `ReviewTool`, `lung-agent review`, landed and tested), whose findings go back to the worker. What is NOT yet designed is WHERE it runs and who starts it. That is to be SPECIFIED before it is built again (who starts a review, what it reads, how long it may run under the money design of 0032, what a refusal means), not scripted. `review/review.md` (the viewpoint, data) stays.
+
