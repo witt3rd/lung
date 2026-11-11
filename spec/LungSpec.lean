@@ -117,6 +117,8 @@ import LungSpec.Schedule
 import LungSpec.Session
 import LungSpec.Settle
 import LungSpec.Speculation
+import LungSpec.Spend
+import LungSpec.SpendQuestions
 import LungSpec.Steward
 import LungSpec.StewardPlan
 import LungSpec.Stored
