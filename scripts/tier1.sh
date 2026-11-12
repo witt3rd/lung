@@ -77,6 +77,8 @@ scripts/build-all.sh
 .land/tool/bin/land-lean axiom --selftest
 # 2c. The trust ledger (docs/trust-ledger.md): what cannot be proven is marked as trusted, and what must be marked is derived from the tree (the tool: vbm-land docs/lean-gates.md; the lung-specific keys: scripts/trust-keys-lung.sh, named in .land/lean.conf)
 .land/tool/bin/land-lean trust
+# 2d. The proof recheck (vbm-land docs/lean-gates.md, `land-lean recheck`): every proof of LungSpec and Lung and of everything they import (the vendored libraries and Lean's core included) replayed by a second kernel, leanchecker --fresh; its own negative self-test first. About 2 minutes, so it runs in the background beside the tests and is collected at the end.
+.land/tool/bin/land-lean recheck --selftest >"$run/recheck.out" 2>&1 & recheck_pid=$!
 tstage 3
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-check     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding
@@ -103,4 +105,6 @@ list=$(scripts/list-tests.sh)
 mapfile -t tests <<<"$list"   # (a failing list-tests, e.g. a misnamed test script, fails Tier 1 here)
 .land/tool/bin/run-tests-parallel "${tests[@]}"
 
+wait "$recheck_pid" || { cat "$run/recheck.out" >&2; echo "tier1: the proof recheck failed" >&2; exit 1; }
+cat "$run/recheck.out"
 echo "tier1: ok"

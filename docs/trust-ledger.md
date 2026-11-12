@@ -97,6 +97,15 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 
 ## The guest, its jail and the processes we start
 
+### T08. leanchecker (the proof replay, Tier 1)
+- **What:** Lean's own `leanchecker --fresh`, run by `land-lean recheck` over `LungSpec` and `Lung` and everything they import (the vendored libraries and Lean's core included): every declaration goes through the kernel again, in a fresh process, from the compiled files. It checks proofs; nothing here runs inside `lung-agent`, but "proved" depends on it.
+- **Enters:** `scripts/tier1.sh` (started in the background at the axiom gate, collected before `tier1: ok`); `.land/lean.conf` (`LAND_LEAN_RECHECK_MODULES`).
+- **Assumes:** that it is a faithful replay of the kernel. It runs the same kernel code as the build, so it catches a declaration that bypassed the kernel (the check skipped, an option or tactic that bypasses it) and an `.olean` an honest build did not produce; a bug in the kernel itself is shared and not caught (T01 trusts the kernel for that); no written contract beyond the Lean project's own documentation.
+- **Test:** `land-lean recheck --selftest`, run first in every Tier 1 (`.land/tool/lean/recheck-selftest.sh`): a true theorem is accepted, a false one added with the kernel check skipped is rejected, and a checker that accepts everything fails it.
+- **Owner:** Lean FRO; the owner.
+- **Plan:** accept because it is the toolchain's own tool (T01); a second, independent implementation (nanoda) is what would catch a kernel bug, and it needs an export step and its own pin: not wired.
+- **Covers:** `tool:leanchecker`
+
 ### T09. The Python guest (the agent's general-purpose hand)
 - **What:** `guest.py` (about 540 lines of Python, including `par`: read-only helpers run in threads) and the `python3` it runs on execute model-written code. The agent writes the program; we neither proved nor wrote it.
 - **Enters:** `impl/Lung/guest.py`; `Lung.Python` (`impl/Lung/Python.lean`) starts it under `bwrap` and frames the exchange.
