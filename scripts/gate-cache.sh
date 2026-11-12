@@ -22,7 +22,7 @@ case $name in closure|closure-emit|fgate|lung-check) ;; *) echo "gate-cache: unk
 files() { git ls-files -co --exclude-standard -- "$@" | LC_ALL=C sort -u; }
 common() { printf '%s\n' lean-toolchain lake-manifest.json lakefile.lean mise.toml scripts/gate-cache.sh; }
 closure_inputs() {   # scripts/ClosureGate.lean: the module sources it measures, its lists, tier1.sh and list-tests.sh, the files its handlers name (the NAMES of the test scripts are added by key())
-  { common; files spec impl substrate scripts/ClosureGate.lean 'scripts/closure-*.txt' scripts/tier1.sh scripts/list-tests.sh .land/pins.lock scripts/pin-roots.txt .land/tool/bin/land-pin
+  { common; files spec impl substrate scripts/ClosureGate.lean 'scripts/closure-*.txt' scripts/tier1.sh scripts/list-tests.sh .land/pins.lock scripts/pin-roots.txt .land/tool/bin/land-pin .land/tool/lean/LandWalk.lean
     grep -ohE 'scripts/[A-Za-z0-9_.-]+' scripts/closure-handlers.txt 2>/dev/null || true; } | LC_ALL=C sort -u
 }
 inputs() {

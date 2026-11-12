@@ -6,5 +6,5 @@
 # Run from anywhere inside a lung tree (a worktree, a base checkout): it builds the tree it is run in.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-lake build VbmSimd:static LeanJson:static VbmLlm
+lake build VbmSimd:static LeanJson:static VbmLlm LandLedger
 lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint

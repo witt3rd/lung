@@ -1,6 +1,7 @@
 import Lean
 import LungSpec
 import Lung
+import LandWalk
 /-! Tier 2 closure gate (decision 0007, section 5): what the `lung-agent` binary executes, classified.
 
 Walks every definition reachable from `main` and sorts it by where it comes from:
@@ -52,6 +53,7 @@ THE SPECIFIED SHARE (lean4c.md 0.1-0.3: "verified by construction is the most im
   not our verification; the share including it is printed as a diagnostic. The floor is baseline line `specified_share S T` (an exact fraction); it may only
   rise: a fall fails, `--write` raises it on improvement and refuses to lower it, a baseline without the line fails. Every run prints the share. -/
 open Lean
+open Land.Walk (walk isAux auxKind)   -- the reach walk and the skipped kinds are the landing tool's (lean/LandWalk.lean), the same code the obligation ledger uses
 
 def classify (env : Environment) (n : Name) : String :=
   match env.getModuleIdxFor? n with
@@ -64,39 +66,6 @@ def classify (env : Environment) (n : Name) : String :=
     else if r == `Init || r == `Std || r == `Lean then "toolchain"   -- the toolchain is exactly these roots: a library not named here is not free (it is "other": pinned and verified, or UNVERIFIED)
     else "other"
 
--- BEGIN GATE-AUX (identical in scripts/ClosureGate.lean and scripts/LedgerGate.lean: scripts/test_ledger_reach.sh diffs the two blocks)
-/-- The CLOSED set of definition kinds the gates do not count, by name (F2: a gate that hid every name with an underscore component hid every
-`private def` and every lambda-lift, so a definition could leave the count by being renamed). Nothing else is skipped: after the `private` prefix is
-stripped, `_f` lambda-lifts, `_sparseCasesOn_N` and `._unsafe_rec` bodies are definitions that decide, so they count. -/
-def auxKind (env : Environment) (n : Name) : Option String :=
-  if isAuxRecursor env n then some "auxRecursor"
-  else if isNoConfusion env n then some "noConfusion"
-  else if Meta.isMatcherCore env n then some "matcher"
-  else if (env.getProjectionFnInfo? n).isSome then some "projection"
-  else match env.find? n with
-   | some (.ctorInfo _) => some "constructor" | some (.recInfo _) => some "recursor" | some (.inductInfo _) => some "inductive"
-   | some (.quotInfo _) => some "quot" | some (.thmInfo _) => some "theorem" | some (.axiomInfo _) => some "axiom"
-   | _ => match (privateToUserName? n).getD n with
-     | .str _ s => if s == "_sunfold" || s == "_unfold" || s == "_boxed" || s.startsWith "_cstage" || s.startsWith "_proof_" then some "compiler-aux" else none
-     | _ => none
-
-def isAux (env : Environment) (n : Name) : Bool := (auxKind env n).isSome
--- END GATE-AUX
-
-partial def walk (env : Environment) (todo : List Name) (seen : NameSet) : NameSet :=
-  match todo with
-  | [] => seen
-  | n :: rest =>
-    if seen.contains n then walk env rest seen else
-    let seen := seen.insert n
-    match env.find? n with
-    | none => walk env rest seen
-    | some ci =>
-      let used : Array Name := (match ci.value? true with | some v => v.getUsedConstants | none => #[])
-      let impl := (match Compiler.getImplementedBy? env n with | some i => [i] | none => []) ++
-        -- a `partial def` is an opaque constant; its body lives in `<name>._unsafe_rec`
-        (if (env.find? (Name.str n "_unsafe_rec")).isSome then [Name.str n "_unsafe_rec"] else [])
-      walk env (used.toList ++ impl ++ rest) seen
 
 /-! The G2 detector (see the header). `verdict env alphabet n` is the whole decision: C/P/B/K letters, "" = does not decide. -/
 def rootOf (env : Environment) (n : Name) : Name :=
