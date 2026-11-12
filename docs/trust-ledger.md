@@ -383,3 +383,12 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Plan:** accept because every decision is a specified function and this module only moves bytes; the handler mass is measured and printed on every Tier 1 run (docs/verified-map.md).
 - **Covers:** `module:Lung.Route`
 
+### T40. vbm-work: the vocabulary of work, a pinned library (decision 0037)
+- **What:** the library `vbm-work` (https://github.com/witt3rd/vbm-work), vendored at a signed release (`vendor/vbm-work/`, locked in `.land/pins.lock`). `LungSpec.Outcome` takes its `Tag` and `Kind` from it: the alphabet of the typed outcome (four tags, fourteen kinds of block, their journal words), with the library's own proofs that the alphabets are closed and the words one to one. Its code runs in every decode that names a tag or a kind.
+- **Enters:** `.land/pins.lock`, `lakefile.lean` (the `require`), `vendor/vbm-work/`; `spec/LungSpec/Outcome.lean` (`open VbmWork (Tag Kind)`) and the modules that open it. No C.
+- **Assumes:** docs/decisions/0037-vbm-work.md. **Trusted, not re-proved here:** the library's proofs (its own Tier 1, proof replay and Lean kernel), the Lean compiler's C for it (T07) and the vendored copy of the signed release. The words are the journal's, unchanged: the outcome codec's own tests read records that carry them.
+- **Test:** `land-pin verify`, first in `scripts/tier1.sh` (an edited, added or deleted file, an unlocked library or a second copy of one fails it); scripts/test_outcome.sh.
+- **Owner:** the owner (the lock is `.land/pins.lock`); upstream vbm-work is the same owner's.
+- **Plan:** verify. As T26.
+- **Covers:** `pin:vbm-work`
+

@@ -4,3 +4,4 @@ vbm-json LeanJson
 vbm-llm VbmLlm
 vbm-journal VbmJournal
 vbm-context VbmContext
+vbm-work VbmWork

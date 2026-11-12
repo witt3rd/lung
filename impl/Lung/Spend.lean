@@ -193,7 +193,7 @@ def stopOutcome (r : LungSpec.Spend.StopReason) : LungSpec.Outcome.Outcome := Lu
 /-- **A stop ends the run**: `blocked(fuse)`, `blocked(noProgress)` or `blocked(unpriced)`, and the outcome is the one the
 harness records and reports like any other. -/
 theorem stopOutcome_ok (r : LungSpec.Spend.StopReason) :
-    (stopOutcome r).tag = LungSpec.Outcome.Tag.blocked ∧ (stopOutcome r).ok = true :=
+    (stopOutcome r).tag = VbmWork.Tag.blocked ∧ (stopOutcome r).ok = true :=
   let h := LungSpec.SpendRun.stopOutcome_ok r
   ⟨h.1, h.2.1⟩
 

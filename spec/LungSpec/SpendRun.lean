@@ -48,6 +48,7 @@ namespace SpendRun
 
 open LungSpec
 open LungSpec.Outcome
+open VbmWork (Tag Kind)   -- the vocabulary package's alphabet (decision 0037)
 
 /-! ## The settings -/
 

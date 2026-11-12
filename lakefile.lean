@@ -19,13 +19,14 @@ require «vbm-journal» from "vendor/vbm-journal"
 /-- Context reduction under fixed budgets that read no model window (the pointer excerpt, old-block elision, the primary prompt, the typed state, the ephemeral tail). It has no dependency. -/
 require «vbm-context» from "vendor/vbm-context"
 
+/-- The vocabulary of work (decision 0037; vbm-work docs/decisions/0001): the typed outcome's alphabet and the review words. -/
+require «vbm-work» from "vendor/vbm-work"
+
 @[default_target]
 lean_lib Lung where
   srcDir := "impl"
 
-lean_lib LandLedger where   -- the obligation-ledger vocabulary and walk the landing tool ships (`land-lean ledger`)
-  srcDir := ".land/tool/lean"
-  roots := #[`LandLedger, `LandWalk]
+require «land-ledger» from ".land/tool/lean"   -- the landing tool's Lean modules (the ledger vocabulary and the reach walk), a package it ships
 
 lean_lib LungSpec where
   srcDir := "spec"

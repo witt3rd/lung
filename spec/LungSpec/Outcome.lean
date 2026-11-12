@@ -2,6 +2,8 @@ import LungSpec.PathGuard
 import Lean.Data.Json
 import LungSpec.Stored
 import LungSpec.Codec
+import VbmWork
+import VbmWorkProofs.Outcome
 /-! # The typed outcome: how a run ends (docs/decisions/0020-typed-outcomes.md)
 
 Every run ends in **exactly one typed outcome**, a closed sum of four: `done`, `doneWithAssumptions`, `blocked (kind, reason)`, `needsClarification (question, default)`. The harness reads the outcome, never a
@@ -29,54 +31,8 @@ namespace LungSpec.Outcome
 
 /-! ## The alphabet -/
 
-/-- The four ways a run ends. -/
-inductive Tag where
-  | done | doneWithAssumptions | blocked | needsClarification
-  deriving DecidableEq, Repr
-
-def Tag.all : List Tag := [.done, .doneWithAssumptions, .blocked, .needsClarification]
-
-theorem Tag.mem_all (t : Tag) : t ∈ Tag.all := by cases t <;> simp [Tag.all]
-
-def Tag.name : Tag → String
-  | .done => "done" | .doneWithAssumptions => "done_with_assumptions" | .blocked => "blocked" | .needsClarification => "needs_clarification"
-
-def Tag.ofName (n : String) : Option Tag := Tag.all.find? (·.name == n)
-
-theorem Tag.ofName_name (t : Tag) : Tag.ofName t.name = some t := by cases t <;> decide
-
-/-- Why a run could not be done, as something a requester acts on differently: re-route to a lane that may write there, hold until the base is green, resize or split, ask for access, fix the request. -/
-inductive Kind where
-  | readOnlyPath | protectedPath | badPath | redBase | missingInput | noAccess | contradiction
-  | budget | runFailed | noFinish | providerStall
-  | fuse | noProgress | unpriced
-  deriving DecidableEq, Repr
-
-def Kind.all : List Kind :=
-  [.readOnlyPath, .protectedPath, .badPath, .redBase, .missingInput, .noAccess, .contradiction, .budget, .runFailed, .noFinish, .providerStall,
-   .fuse, .noProgress, .unpriced]
-
-theorem Kind.mem_all (k : Kind) : k ∈ Kind.all := by cases k <;> simp [Kind.all]
-
-def Kind.name : Kind → String
-  | .readOnlyPath => "readOnlyPath" | .protectedPath => "protectedPath" | .badPath => "badPath" | .redBase => "redBase" | .missingInput => "missingInput"
-  | .noAccess => "noAccess" | .contradiction => "contradiction" | .budget => "budget" | .runFailed => "runFailed" | .noFinish => "noFinish" | .providerStall => "providerStall"
-  | .fuse => "fuse" | .noProgress => "noProgress" | .unpriced => "unpriced"
-
-/-- The kind a word stands for; `none` for a word that names none (there is no default kind). -/
-def Kind.ofName (n : String) : Option Kind := Kind.all.find? (·.name == n)
-
-theorem Kind.ofName_name (k : Kind) : Kind.ofName k.name = some k := by cases k <;> decide
-
-theorem Kind.name_ofName {n : String} {k : Kind} (h : Kind.ofName n = some k) : k.name = n := by
-  have := List.find?_some h
-  simpa using this
-
-/-- The kinds a model may claim in its `finish`: what it can see and a requester can act on. The rest are the harness's (a path it refused, a spent allowance, a failed run, a run that did not finish). -/
-def Kind.byModel : Kind → Bool
-  | .readOnlyPath | .protectedPath | .redBase | .missingInput | .noAccess | .contradiction => true
-  | .badPath | .budget | .runFailed | .noFinish | .providerStall => false
-  | .fuse | .noProgress | .unpriced => false
+/-! The tags and the kinds, their words and the proofs that they are closed and one to one, are the vocabulary package's (`VbmWork`, decision 0037): re-exported here under the names this specification has always used. -/
+open VbmWork (Tag Kind)
 
 /-! ## The outcome -/
 
