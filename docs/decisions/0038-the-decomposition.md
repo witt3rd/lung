@@ -16,14 +16,14 @@ the command line, and the statement of what the assembly guarantees. This decisi
 | `vbm-memory` | scoped, append-only memory; recall that returns only what was retained | storage | exists (M1) |
 | `vbm-orchestrator` | carries ONE task through its cycle: worker, checks, reviewers, repair, close-out (0035) | `Agent` (run a session to an outcome), `Checks` (the lander's definitions as data), `Landing` | next |
 | `vbm-dispatcher` | ONE host's work: load and capacity, claim, lease, heartbeat, hand-over (0035) | `Queue` (send, claim, renew, finish, snapshot; the laws of `Pool.lean`), `HostLoad`, `Orchestrator` | planned |
-| `vbm-fleet` | the capacity of the WHOLE fleet, fixed and elastic: the host lifecycle and the pure `reconcile` (0033) | `Provider` (provision, status, terminate, list), `HostStatus`, `Demand` | planned |
+| `vbm-capacity` | the capacity of the WHOLE fleet, fixed and elastic: the host lifecycle and the pure `reconcile` (0033) | `Provider` (provision, status, terminate, list), `HostStatus`, `Demand` | planned |
 | `vbm-agent` | the agent core (0006, 0028): the session, context, tools and parallel calls, memory use, recovery | `Model`, `Tools`, `Journal`, `Memory` | extracted LAST (0035) |
 | gateways | how an outside channel (Telegram, mail, ...) meets the one inbox (0029): what must happen to a message in and an event out | `Channel` | planned |
 | `vbm-observer` | a read-only view of the fleet, the runs and the journals: the pure projection from typed state to a view; the UI is a boundary | `Feed` | planned |
 | judge, money, route, host | extracted when a second consumer appears (0035) | | later |
 | lung | the composition root: bindings, wiring, the command line, the assembly's guarantees | | shrinks to this |
 
-The names of the planned repositories are proposals; a name is final when its repository is created.
+The names of the planned repositories are proposals; a name is final when its repository is created. One is already settled: the capacity component is `vbm-capacity`, not `vbm-fleet`: a public repository's name must pass the public-readiness lint, which bans "fleet" (it is an internal word). Every public name and text of the family avoids the words the lint bans.
 
 ## Rules
 
@@ -40,7 +40,7 @@ The names of the planned repositories are proposals; a name is final when its re
 1. The task type, and the two machines' ports, specified: the orchestrator's input contract first.
 2. `vbm-orchestrator`: the cycle, specification first, then its interpreter; it deletes the worker, repair and landing parts of `pool/claim` and `scripts/task`.
 3. `vbm-dispatcher`, from `Pool`, `ClaimPlan`, `Lease`, `Heartbeat`, `Host`, `HostLife`, `Admission`; it deletes the claim script.
-4. `vbm-fleet`, in 0033's order: typed host status and the host conformance check for the FIXED fleet first, then the elastic provider.
+4. `vbm-capacity`, in 0033's order: typed host status and the host conformance check for the FIXED fleet first, then the elastic provider.
 5. The first gateway, when the inbox is wired (the Mesh flip and the Inbox wiring of 0029 are the prerequisite); the observer once the typed feeds it reads exist (the host status table of 0033).
 6. `vbm-agent`, last: the agent core is extracted once everything around it has a contract to meet.
 
