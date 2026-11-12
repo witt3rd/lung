@@ -2,7 +2,7 @@
 
 One file listing **everything outside our direct control that lung executes or depends on**: code we did not prove, code we did not write, and facilities we assume. It
 exists because of `~/donald-azkg/lean4c.md` section 0 (verified by construction is the first priority; the size of the unverified base and the handling of its boundary is
-the most critical measure) and decisions 0007/0008. A boundary with no entry here does not land (`scripts/trust-ledger-check.sh`, Tier 1).
+the most critical measure) and decisions 0007/0008. A boundary with no entry here does not land (``land-lean trust` (`scripts/trust-keys-lung.sh` for the lung-specific keys), Tier 1).
 
 **Snapshot at the commit that added this file** (closure gate, `lung-agent`): specified (`spec`) 342 definitions, 42,943 expression nodes; handler 400 definitions, 124,318 nodes;
 UNVERIFIED 6 definitions, 2,602 nodes; boundary (our `@[extern]`s in the closure) 4. So **about 25% of the executed mass of our own code is specified; about 73% is handler code
@@ -21,7 +21,7 @@ key (`file:`, `extern:`, `module:`, `toolchain:`, `lib:`, `tool:`, `host:`, `os:
 - A `Covers` key that names nothing real fails (a stale or invented cover), and **removing any entry fails** (the gate does this to itself on every run, one entry at a time: an entry that
   covers nothing required is padding). Dangling file references fail. An entry needs all seven fields, a **Plan** from `verify | replace | sandbox | accept`, and `accept` needs
   `because ...`. **Assumes** must link a written contract or say `no written contract` (counted as a gap); **Test** must name a test that can fail or say `none` (counted as a gap).
-- Not covered by the gate (say so rather than pretend): a tool called from a script that is not on the watch-list in `scripts/trust-ledger-check.sh`, and the *quality* of an entry's prose
+- Not covered by the gate (say so rather than pretend): a tool called from a script that is not on the watch-list in ``land-lean trust` (`scripts/trust-keys-lung.sh` for the lung-specific keys), and the *quality* of an entry's prose
   (the Test it names is checked to exist, not to be good; that is review's job). The ledger is reviewed on a schedule for this weakness (lean4c.md 0.3 rule 4).
 
 The count printed on every run, in `scripts/land-direct`'s summary and in PR bodies: `trust ledger: N entries (... gaps)`.
@@ -84,7 +84,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **Test:** scripts/cgate.py (the emitted C reachable from the machine: allocation, indirect calls, refcounts, **no panic path**) and `lung-check` on the real header.
 - **Owner:** Lean FRO (upstream); captain pins the release (`lean-toolchain`, `mise.toml`).
 - **Plan:** accept, because rebuilding Lean's runtime is out of reach and it is pinned; shrink the exposure by reporting the toolchain-definition count in the closure gate and by the bare-metal item (T05) that replaces the allocator.
-- **Covers:** `lean-runtime` `toolchain:Init` `toolchain:Std` `toolchain:Lean`
+- **Covers:** `lean-runtime` `toolchain:Init` `toolchain:Std` `toolchain:Lean` `lean-compiler` `clang-lld`
 
 ### T07. The Lean compiler, the C compiler and the build pins
 - **What:** Lean's translation (term to LCNF to IR to C) of everything we proved, the C compiler (`cc`, `-std=c2x -O2`) for the substrate and the emitted C, `lake`, and the release tarball `mise` installs. Nothing proves the emitted C agrees with the specification.
@@ -94,15 +94,6 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **Owner:** Lean FRO and the C toolchain upstream; captain.
 - **Plan:** verify. Translation validation of the step functions (docs/trusted-compiler.md option 1, or differential testing, option 2, as the first step); drop `Lean.trustCompiler` from nanoda's list.
 - **Covers:** `file:lean-toolchain` `file:mise.toml` `file:lakefile.lean` `tool:cc` `tool:lake` `tool:mise`
-
-### T08. leanchecker and nanoda (the proof re-checkers, Tier 2)
-- **What:** the independent kernel replay (`leanchecker --fresh`) and the external checker (nanoda) over the exported proofs. They check proofs; nothing here runs inside `lung-agent`, but "proved" depends on them.
-- **Enters:** `scripts/tier2.sh`, run after every merge on main.
-- **Assumes:** docs/trusted-compiler.md (nanoda's config permits `Lean.trustCompiler` with `unpermitted_axiom_hard_error: false`: wider than needed).
-- **Test:** .land/tool/bin/land-lean axiom (only `propext`, `Classical.choice`, `Quot.sound` in our constants) is the part of this that can fail; the checkers fail on a bad proof.
-- **Owner:** Lean FRO (leanchecker), the nanoda authors; captain.
-- **Plan:** accept, because two independent checkers are the point and a bug in one is caught by the other; tighten nanoda's permitted axioms (one-line follow-up in docs/trusted-compiler.md).
-- **Covers:** `tool:leanchecker` `tool:nanoda`
 
 ## The guest, its jail and the processes we start
 
@@ -149,7 +140,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What:** the one coreutil run as a process by handler code: `stat -c %a` for the credential file's mode check (the Copilot suite). The clock is no longer a process (`Lung.Clock.nowMs` reads `Std.Time.Timestamp`: the `date +%s%3N` number, milliseconds since the epoch) and the ledger's test shims take their mode from `IO.setAccessRights`, so `date` and `chmod` left this entry: nothing under `impl/` spawns them any more (the checker requires no key for them), while the clock they read is still `os:clock` in T04, from `substrate/http.c`.
 - **Enters:** `impl/Lung/Copilot.lean` (its suite).
 - **Assumes:** no written contract: the output format (one `stat` octal mode) is parsed by handler code.
-- **Test:** `lung-check` (the Copilot credential suite).
+- **Test:** `lung-check` (the Copilot credential suite, `impl/Lung/CopilotLoginCheck.lean`).
 - **Owner:** the host (coreutils); captain.
 - **Plan:** replace. A file-metadata read is an `IO` primitive Lean already has (`System.FilePath.metadata`; `IO.setAccessRights` replaced the two `chmod` spawns); spawning a process to read metadata is deciding by parsing a tool's text. Remove the last spawn.
 - **Covers:** `tool:stat`
@@ -158,7 +149,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What:** `git` (status of a worktree for the finish gate, `fetch`, worktrees, branches) and `gh` (read a PR's state, the GitHub ask ledger, open and merge PRs) as run by `Interp`, `Chief`, `Ledger` and the delivery and landing scripts. Their output decides when work is done or landed.
 - **Enters:** `impl/Lung/Interp.lean` (`git status --porcelain`), `impl/Lung/Chief.lean` (`git fetch`, `gh pr view`), `impl/Lung/Ledger.lean` (`gh`), `scripts/land-direct`, `scripts/deliver-pr`, `scripts/task`.
 - **Assumes:** docs/worktrees.md for the worktree discipline; no written contract for the output formats parsed (`--porcelain`, `--jq .state`).
-- **Test:** `lung-check` (Ledger suite, with a `gh` shim), scripts/test_core_chief.sh, scripts/test_deliver_pr.sh (all against shims and local bare remotes; never the real forge).
+- **Test:** `lung-check` (Ledger suite, with a `gh` shim), scripts/test_core_chief.sh.
 - **Owner:** upstream git and the GitHub CLI; captain.
 - **Plan:** replace. A forge port in the spec with a conformance suite (the ledger already is one port); until then accept, because landing is gated by Tier 1 and by branch protection, not by a tool's text.
 - **Covers:** `tool:git` `tool:gh`
@@ -167,7 +158,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What:** the fleet's secret store; `doppler run -p fleet -c dev_work --` injects provider keys into the agent's environment.
 - **Enters:** `scripts/task`, `scripts/validate`, `scripts/validate_repo` (never read by `impl/`).
 - **Assumes:** docs/trust-boundary.md (credentials; the jail clears the environment, P2). Secrets never enter the repo (AGENTS.md).
-- **Test:** none for doppler itself (scripts/test_e2e_bootstrap.sh uses a pass-through shim and is Tier 2); the guest's `--selftest` checks the jail does not see keys (impl/Lung/guest.py).
+- **Test:** none for doppler itself (the end-to-end bootstrap test, which used a pass-through shim, was retired); the guest's `--selftest` checks the jail does not see keys (impl/Lung/guest.py).
 - **Owner:** the fleet (secops); captain.
 - **Plan:** accept, because it is the house secret store and the only one in use; the exposure is bounded by redaction (`Lung.Store` is the one door) and by the jail (T10).
 - **Covers:** `tool:doppler`
@@ -176,16 +167,16 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What:** the worktree manager every change goes through (`scripts/wt`, `scripts/land-direct`, the `pre-merge` hook that runs Tier 1).
 - **Enters:** `scripts/wt`, `scripts/land-direct`, `scripts/githooks/pre-commit`, `Fleet.startLand` (`wt merge`).
 - **Assumes:** docs/worktrees.md (rebase, Tier 1 as the pre-merge gate, merge, remove the worktree). Not installed by this repo (fleet-ops installs it).
-- **Test:** scripts/test_land_direct.sh, scripts/test_githook.sh (scratch repos and shims).
+- **Test:** none: the tests that covered it (scratch repositories and shims) were retired with the old landing scripts.
 - **Owner:** upstream Worktrunk; fleet-ops installs it; captain.
 - **Plan:** accept, because the landing step is `scripts/land-direct`, which fixes the order (protected set, Tier 1, merge) and fails closed; a bug in `wt` cannot land a change that Tier 1 refused.
 - **Covers:** `tool:wt`
 
 ### T17. Gate and build utilities: `nm`, `jq`, `flock` (command), `timeout`
 - **What:** binutils `nm` (the substrate symbol gate), `jq` (e2e and landing scripts), the `flock` command (the landing and chief-run mutexes) and coreutils `timeout`. A wrong answer from them can make a gate pass.
-- **Enters:** `scripts/tier1.sh` (`nm`), `scripts/land-direct`, `scripts/chief-run`, `scripts/tier2-revert.sh` (`flock`), `scripts/test_e2e_bootstrap.sh` (`jq`), `.land/tool/bin/run-tests-parallel` (`timeout`).
+- **Enters:** `scripts/tier1.sh` (`nm`), `scripts/land-direct`, `scripts/chief-run`, `.land/tool/bin/run-tests-parallel` (`timeout`).
 - **Assumes:** no written contract; the gates that use them have negative self-tests (the symbol gate rejects a denylist naming a symbol the objects really import), which is what keeps a broken `nm` from silently passing.
-- **Test:** the symbol gate's own negative self-test in scripts/tier1.sh; scripts/test_run_parallel.sh.
+- **Test:** the symbol gate's own negative self-test in scripts/tier1.sh.
 - **Owner:** the host; captain.
 - **Plan:** accept, because they are the host's standard tools and every gate that uses them proves it can fail; any new one is a new key and needs its own entry.
 - **Covers:** `tool:nm` `tool:jq` `tool:flock` `tool:timeout`
@@ -196,7 +187,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What:** OpenRouter (`openrouter.ai`) and GitHub Copilot's API (`api.individual.githubcopilot.com`, `api.enterprise.githubcopilot.com`) are remote, untrusted and paid. The codec, the request builder, retry and the model route are handler code that reads the provider's replies (`Native` alone is the largest parser of untrusted data we have).
 - **Enters:** `impl/Lung/Native.lean`, `impl/Lung/Llm.lean`, `impl/Lung/ModelCall.lean`, `impl/Lung/Models.lean`, `impl/Lung/Limits.lean` (window discovery, `GET /models`), `impl/Lung/Breaker.lean` and `impl/Lung/Judge.lean` (the decisions endpoint, `openrouter.ai/api/alpha/decisions`); hosts named in `impl/Lung/CoreMain.lean` and `impl/Lung/Copilot.lean`.
 - **Assumes:** docs/limits.md (named limits; no invented `max_tokens`; the judge call's transport bound) and docs/trust-boundary.md (error classification: a misclassification changes retry-versus-stop, never safety). A provider's reply is never trusted for a decision outside the proved turn: a judge reply is read only by `LungSpec.JudgeWire.decode`, and one that does not decode is `failed` for every question (`LungSpec.JudgeRun.set_judgments_failed`).
-- **Test:** `lung-check` (stream folding, classification, the codec), scripts/test_stream.sh, scripts/test_overflow.sh, scripts/test_mock_models.sh, scripts/test_models.sh, scripts/test_limits.sh, scripts/test_breaker.sh, scripts/test_judge.sh (a mock endpoint only; never a paid call).
+- **Test:** `lung-check` (stream folding, classification, the codec), scripts/test_stream.sh, scripts/test_overflow.sh, scripts/test_models.sh, scripts/test_limits.sh, scripts/test_breaker.sh, scripts/test_judge.sh (a mock endpoint only; never a paid call).
 - **Owner:** the providers; captain for the codec.
 - **Plan:** replace. A total, proved reply parser over the closed alphabet (HANDOFF 7.3: `Native` is not a round trip, it stays a handler until then) and the model call as a port with a conformance suite; the call breaker and the spend cap bound the damage meanwhile (docs/limits.md).
 - **Covers:** `host:openrouter.ai` `host:api.individual.githubcopilot.com` `host:api.enterprise.githubcopilot.com` `module:Lung.Native` `module:Lung.Llm` `module:Lung.ModelCall` `module:Lung.Models` `module:Lung.Limits` `module:Lung.Breaker`
@@ -205,7 +196,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What:** the token exchange and the device login, which need the live GitHub service: `Lung.CopilotNet` (the six UNVERIFIED definitions, 2,602 nodes) and `Lung.Copilot` (the credential file, mode check, request headers). A long-lived GitHub token lives at `~/.lung/oauth/`.
 - **Enters:** `impl/Lung/CopilotNet.lean`, `impl/Lung/Copilot.lean`; hosts `github.com` and `api.github.com`.
 - **Assumes:** docs/trust-boundary.md (Copilot credential: created empty and restricted before the secret is written, never printed). Whether GitHub's terms allow a non-editor client to present an editor's identity is the owner's decision (rung's O18).
-- **Test:** `lung-check` (the credential suite) for `Lung.Copilot`; **none** for `Lung.CopilotNet`: it cannot run offline.
+- **Test:** `lung-check` (the credential suite, `impl/Lung/CopilotLoginCheck.lean`) for `Lung.Copilot`; **none** for `Lung.CopilotNet`: it cannot run offline.
 - **Owner:** captain (the terms question); GitHub for the service.
 - **Plan:** replace. Put the exchange behind a credentials port with a mock conformance suite so it becomes a tested handler, and replace the `date` and `stat` spawns (T13); drop it if OpenRouter is the only provider in use.
 - **Covers:** `module:Lung.CopilotNet` `module:Lung.Copilot` `host:github.com` `host:api.github.com`
@@ -261,53 +252,53 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 
 ### T26. vbm-json: the verified JSON parser lung links as a pinned library (decision 0015)
 - **What:** `witt3rd/vbm-json`, a Lean library (`LeanJson`, imports `Init` only) whose parser is proved sound and complete against the RFC 8259 grammar and equal to its reference (`parseFast_eq_parse`). lung's closure gate counts its executed mass as **specified** only while the library on disk is exactly the one `.land/pins.lock` names (the lake manifest's rev, the checkout's HEAD and the spec_hash of its spec files); any mismatch counts the same mass as UNVERIFIED glue and the ratchets fail.
-- **Enters:** `.land/pins.lock`, `.land/tool/bin/land-pin`, `lakefile.lean` and `lake-manifest.json` (the dependency, fetched by lake from the public `https://github.com/witt3rd/vbm-json.git` at the locked rev: no credential of any kind); the closure gate reads the verdict (`scripts/ClosureGate.lean`, `pinClass`).
-- **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs, which are re-checked by `leanchecker --fresh` and nanoda in the library's own Tier 2 (`scripts/tier2.sh` of vbm-json at the pinned rev) and summarised by its obligation ledger and scorecard card (the card is issued on the scorecard host: lung does not rebuild `LeanJsonProofs`); the Lean compiler's C for it (T07) and the lake checkout of the locked rev.
-- **Test:** scripts/test_pinned_lib.sh (a stale rev, an edited spec file, a fork, an unlocked package and a malformed lock all fail); the closure gate's own self-tests (`pinClass`, `pinOleans`).
+- **Enters:** `.land/pins.lock`, `lakefile.lean` (`require ... from "vendor/vbm-json"`), `vendor/vbm-json/` (a signed release vendored whole and checked by `land-pin verify`; nothing is fetched at build, no credential of any kind); the closure gate reads the verdict (`scripts/ClosureGate.lean`, `pinClass`).
+- **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs, which are re-checked by `leanchecker --fresh` and nanoda in the library's own Tier 2 job and summarised by its obligation ledger and scorecard card (the card is issued on the scorecard host: lung does not rebuild `LeanJsonProofs`); the Lean compiler's C for it (T07) and the vendored copy of the signed release.
+- **Test:** `land-pin verify`, first in `scripts/tier1.sh` (an edited, added or deleted file, an unlocked library or a second copy of one fails it); the closure gate's own self-tests (`pinClass`, `pinOleans`).
 - **Owner:** captain (the lock is not a protected path: nothing needs approval to change it); upstream vbm-json is ours (`witt3rd/vbm-json`).
 - **Plan:** verify. Add the library's proof modules to lung's Tier 2 (`leanchecker`, nanoda) so the recheck is lung's own rather than the library's; until then the pin is a trusted-by-hash claim and says so.
-- **Covers:** `pin:vbm-json`
+- **Covers:** `pin:vbm-json` `dep:vbm-json/include/vbm_json.h` `extern:s1_ld64` `extern:s1_st64`
 
 ### T31. vbm-llm: the wire contract of the LLM provider conventions, a pinned library (decision 0015, lane R3)
 - **What:** `witt3rd/vbm-llm`, a Lean library (`VbmLlm`, imports `Init` and the `vbm-json` pin only) that reads the provider's reply (`OpenAI.decode`), folds its stream (`OpenAI.foldEvents`), normalizes the usage report (`Usage.tokens`), classes the finish reason and the HTTP status of a failure, each with proofs in its own `VbmLlmProofs`. lung counts its executed mass as **specified** only while the library on disk is exactly the one `.land/pins.lock` names (the manifest's rev, the checkout's HEAD and the spec_hash of its spec files); a mismatch counts the same mass as UNVERIFIED glue and the ratchets fail.
-- **Enters:** `.land/pins.lock`, `lakefile.lean` and `lake-manifest.json` (the dependency, fetched by lake from `https://github.com/witt3rd/vbm-llm.git` at the locked rev: no credential of any kind once the repository is public); the closure gate reads the verdict as for T26. Its own dependency is `vbm-json` at the rev T26 pins (no diamond).
-- **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs (`leanchecker --fresh` and nanoda in its own Tier 2, its obligation ledger and scorecard card; lung does not rebuild `VbmLlmProofs`), the Lean compiler's C for it (T07) and the lake checkout of the locked rev. That the stream's events are split as the convention says is lung's own code (`LungSpec.WireReply.events`) until the library's event splitter (`vbm-sse`) is pinned.
-- **Test:** scripts/test_pinned_lib.sh (each fails on a stale rev, an edited spec file, a fork, an unlocked package), the closure gate's own self-tests, and the model-call suites of lung (`Lung.WireReplyCheck`, the mock-model scripts).
+- **Enters:** `.land/pins.lock`, `lakefile.lean` (`require ... from "vendor/vbm-llm"`), `vendor/vbm-llm/` (a signed release vendored whole and checked by `land-pin verify`; nothing is fetched at build, no credential of any kind); the closure gate reads the verdict as for T26. Its own dependency is `vbm-json` at the release T26 vendors (one copy of each in the closure).
+- **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs (`leanchecker --fresh` and nanoda in its own Tier 2, its obligation ledger and scorecard card; lung does not rebuild `VbmLlmProofs`), the Lean compiler's C for it (T07) and the vendored copy of the signed release. That the stream's events are split as the convention says is lung's own code (`LungSpec.WireReply.events`) until the library's event splitter (`vbm-sse`) is pinned.
+- **Test:** `land-pin verify`, first in `scripts/tier1.sh` (an edited, added or deleted file, an unlocked library or a second copy of one fails it); the closure gate's own self-tests, and the model-call suites of lung (`Lung.WireReplyCheck`, the mock-model scripts).
 - **Owner:** captain (the lock is not a protected path: nothing needs approval to change it); upstream vbm-llm is ours (`witt3rd/vbm-llm`).
 - **Plan:** verify, as T26: add the library's proof modules to lung's Tier 2.
 - **Covers:** `pin:vbm-llm`
 
 ### T33. vbm-journal: the verified journal (a model, a driver over six OS operations and SHA-256, proved equal step for step), a pinned library (decision 0015; journal migration, slice 3)
 - **What:** `witt3rd/vbm-journal`, a Lean library (`VbmJournal`, `Init` only) with its own trusted C shim table `native/vbm_journal.c` (write, fsync, fsyncDir, truncate, readFile, replace, sha256), and `VbmJournalProofs` (`impl_step_eq`, `impl_run_eq`: the driver over the shims' models is the slice-1 model: append-only, chain integrity, crash consistency, fencing, recovery, the signed head). Pinned at `059ce82` (slice 3 of the library: a flat-buffer reader, proved equal to the list reader, and the JSON-lines format lung writes, `Params.jsonl`, proved lawful); lung counts its executed Lean mass as **specified** only while the checkout is the one `.land/pins.lock` names. Imported by `Lung.JnlLib` only (the adapter over `driveSigned`/`readB`, unwired; `Lung.Jnl` is still the journal the agent runs): wiring it and the deletion of the old handler code are the following slices.
-- **Enters:** `.land/pins.lock`, `lakefile.lean`, `lake-manifest.json`; the library's C is built by lake with the dependency and linked into the executables that import it. Its C is the library's ledger (S1-S7, P1-P3 in its `docs/trust-ledger.md`), tested there against the Lean models.
+- **Enters:** `.land/pins.lock`, `lakefile.lean` (`require ... from "vendor/vbm-journal"`), `vendor/vbm-journal/` (a signed release vendored whole and checked by `land-pin verify`; nothing is fetched at build, no credential of any kind). Its C is built by lake with the dependency and linked into the executables that import it; that C is the library's own ledger (`docs/trust-ledger.md` of vbm-journal, T1 to T11), tested there against the Lean models.
 - **Assumes:** docs/decisions/0015-pinned-library.md; the library's own `docs/trust-ledger.md` (S1-S7, P1-P3). **Trusted, not re-proved here:** its proofs (its own Tier 1 and Lean kernel), its C shims, the Lean compiler's C for it (T07).
-- **Test:** scripts/test_pinned_lib.sh; the library's own differential and crash tests (its Tier 1).
+- **Test:** `land-pin verify`, first in `scripts/tier1.sh` (an edited, added or deleted file, an unlocked library or a second copy of one fails it); the library's own differential and crash tests (its Tier 1).
 - **Owner:** captain; upstream vbm-journal is ours (`witt3rd/vbm-journal`, the vbm-foundation lane).
 - **Plan:** verify, as T26; replace T01's `substrate/journal.c` with this shim table.
-- **Covers:** `pin:vbm-journal` `module:VbmJournal.Real` `module:VbmJournal.Sha256`
+- **Covers:** `pin:vbm-journal` `module:VbmJournal.Real` `module:VbmJournal.Sha256` `extern:vbm_write` `extern:vbm_fsync` `extern:vbm_fsync_dir` `extern:vbm_truncate` `extern:vbm_read_file` `extern:vbm_replace` `extern:vbm_sha256`
 
 ### T34. vbm-context: context reduction under fixed budgets (the pointer excerpt, old-block elision, the primary prompt, the typed state, the tail), a pinned library (decision 0015; the context lane)
 - **What:** `witt3rd/vbm-context`, a Lean library (`VbmContext`, `Init` only, no dependency) with `VbmContextProofs`: the excerpt is a pure view of a text over a fixed byte budget (head, note, tail; the whole is the caller's to keep), elision replaces old bulky blocks by one-line placeholders naming a store handle in one counted batch and never touches the first block or the latest turns, and none of it reads a model's context window. Pinned at `47aa8f4`; lung counts its executed Lean mass as **specified** only while the checkout is the one `.land/pins.lock` names. Imported by `Lung.Store` (`VbmContext.fits`, `excerpt`: the pointer excerpt of a tool output, whole text stored first) and `LungSpec.Context` (`VbmContext.elideOld`, through the adapter `Block.view` / `applyMarks`: old-block elision); lung's own `LungSpec.Excerpt`, `elideUntil`/`elideMid`/`elideFirst` and their proofs are deleted. Not imported: the primary prompt, the typed state, the tail, the request (lung's own preamble, handoff note and edit notice stay).
-- **Enters:** `.land/pins.lock`, `lakefile.lean`, `lake-manifest.json`. No C.
+- **Enters:** `.land/pins.lock`, `lakefile.lean` (`require ... from "vendor/vbm-context"`), `vendor/vbm-context/` (a signed release vendored whole and checked by `land-pin verify`; nothing is fetched at build, no credential of any kind). No C.
 - **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** its proofs (its own Tier 1 and Lean kernel), the Lean compiler's C for it (T07).
-- **Test:** scripts/test_pinned_lib.sh.
+- **Test:** `land-pin verify`, first in `scripts/tier1.sh` (an edited, added or deleted file, an unlocked library or a second copy of one fails it).
 - **Owner:** captain; upstream vbm-context is ours (`witt3rd/vbm-context`).
 - **Plan:** verify, as T26. The wired parts carry no proof of their own in lung: the excerpt's bound (`excerpt_len_le`) and head-and-tail theorems, the elision's idempotence, epoch and protected-block theorems are the library's (`VbmContextProofs`, not imported); lung proves the adapter's facts (`fit_keep`, `fit_noop`, `fit_unchanged_or_break`, `fit_admitted`) and the window-independence of the derived numbers (`ctxLimitOf_window_free`, `admit_window_free`).
 - **Covers:** `pin:vbm-context`
 
 ### T35. vbm-simd: the bit-parallel kernels `vbm-json` is built on, a pinned library and one trusted C header (decision 0015)
 - **What:** `witt3rd/vbm-simd` (`VbmSimd`, `Init` only), a dependency of `vbm-json` (from c0d7830) that lake pulls into lung's manifest as an inherited package at the rev `vbm-json` names. The parser and the printer of `vbm-json` run its compiled modules, and the generated C of `LeanJsonSimd` is compiled with its one trusted header `include/vbm_simd.h` (`-include`): about 100 lines of `static inline` C, the bodies of the `@[extern]` primitives whose Lean bodies are their specification (8-byte load, 4 and 8-byte stores, trailing-zero count, the CPU test, the AVX2 class masks, the short append). A wrong C body is a bug no Lean proof sees; the library's own ledger (T11, T12, T14 of vbm-json) carries the argument and its tests.
-- **Enters:** `.land/pins.lock`, `lake-manifest.json` (inherited), `.lake/packages/vbm-simd/include/vbm_simd.h`, and a build-time symlink: `vbm-json`'s lakefile names the header as `<its own dir>/.lake/packages/vbm-simd/include/vbm_simd.h`, but as a dependency lake puts vbm-simd beside it, so `scripts/tier1.sh` links that path to the real checkout (an upstream defect of vbm-json's lakefile, worked around the same way in vbm-llm).
-- **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs and the header, the Lean compiler's C for it (T07) and the checkout of the locked rev; the lock's SPEC_PATHS for `vbm-json` also cover `LeanJsonSimd/` (the code that runs).
-- **Test:** scripts/test_pinned_lib.sh; the model-call suites of lung and `Lung.WireReplyCheck` run the parser on every recorded reply.
+- **Enters:** `.land/pins.lock`, `vendor/vbm-simd/include/vbm_simd.h` (the trusted shim header, vendored beside `vbm-json` which builds on it: one copy in the closure), `vendor/vbm-simd/`.
+- **Assumes:** docs/decisions/0015-pinned-library.md. **Trusted, not re-proved here:** the library's proofs and the header, the Lean compiler's C for it (T07) and the vendored copy of the signed release.
+- **Test:** `land-pin verify`, first in `scripts/tier1.sh` (an edited, added or deleted file, an unlocked library or a second copy of one fails it); the model-call suites of lung and `Lung.WireReplyCheck` run the parser on every recorded reply.
 - **Owner:** captain; upstream vbm-simd is ours (`witt3rd/vbm-simd`).
 - **Plan:** verify, as T26.
-- **Covers:** `pin:vbm-simd`
+- **Covers:** `pin:vbm-simd` `dep:vbm-simd/include/vbm_simd.h` `extern:vbm_simd_append` `extern:vbm_simd_classify64` `extern:vbm_simd_ctz` `extern:vbm_simd_find_avx2` `extern:vbm_simd_find_neon` `extern:vbm_simd_has_avx2` `extern:vbm_simd_has_neon` `extern:vbm_simd_inset64` `extern:vbm_simd_ld64` `extern:vbm_simd_st32` `extern:vbm_simd_st64`
 
 ## The wake path today (what starts an agent, outside the proofs; decision 0016 replaces it slice by slice)
 
 Four things decide when the chief runs and none is in the closure: a bash script with embedded Python, a systemd unit that fires it, a second host that watches it, and a directory the
-principal writes to. Each is named here so the gate knows the wake path (0016 section 12). Their keys are derived from the tree (`scripts/trust-ledger-check.sh`): the script is a file,
+principal writes to. Each is named here so the gate knows the wake path (0016 section 12). Their keys are derived from the tree (``land-lean trust` (`scripts/trust-keys-lung.sh` for the lung-specific keys)): the script is a file,
 the unit and the dead-man are derived from the script's own words (it says it is run from a timer and read by a dead-man), the resolutions directory from the driver's source. A key
 vanishes only if that text is deleted, and then its entry covers nothing and fails: removing either is a protected edit.
 
@@ -347,11 +338,39 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Plan:** replace. **Proved: no** (the answer's effect is proved in `ChiefEntry`; that a file is from the principal is not). **Retired by slice D2** (resolutions become owner `steer` items through the door; the directory poll goes at T4 with the pre-check). Slice D2 of decision 0016 puts resolutions behind the door as `steer` items from the owner channel, stamped by the door's registry, and the pre-check's directory poll is deleted at zero references.
 - **Covers:** `fs:resolutions`
 
-### T31. Lung.Wake: the reader of `lung-agent wake` (decision 0016, slice W2)
+### T36. Lung.Wake: the reader of `lung-agent wake` (decision 0016, slice W2)
 - **What:** the handler of `lung-agent wake` (`impl/Lung/Wake.lean`, one definition to read each thing): it reads the runner lock, the environment, the agent's beat and the instance index, the ledger (`Lung.Ledger`, `gh` for a charter), the chief's queue journal (read-only, its chain verified; a bad chain throws) and the resolutions directory into the spec's `Reads` and `Facts`, and prints what `LungSpec.Wake.Reads.report` returns. It starts nothing and writes nothing in W2. Every decision (gates, verdicts, the chief's wants, the refusal's wording, the exit code) is `LungSpec.Wake`; the deciding-code detector finds none in it.
 - **Enters:** `impl/Lung/Wake.lean`, called from `impl/Lung/CoreMain.lean` for the `wake` command of `LungSpec.Cli`.
 - **Assumes:** spec/LungSpec/Wake.lean (the contract: `wake_iff`, `facts_irrelevant`, `wants_new_iff_verb_takes`) and docs/decisions/0016-wake-and-work.md. Not proved: that the reads are what is on disk (the lock, the beat file, the index, the ledger's answer, the chain).
-- **Test:** scripts/test_wake_diff.sh (the differential test: the old tick's pre-check against `lung-agent wake` over a seeded corpus, the two drifts of 2026-11-05 as cases, mutants that put each drift back and must differ, the liveness gate, the held lock and the off switch).
+- **Test:** none: the differential test of the old tick against `lung-agent wake` was retired with the old tick.
 - **Owner:** captain; the lung caretaker.
 - **Plan:** replace. **Proved: no** (reading only; the decisions are proved). Slice D3 moves the lock, the levels and the spool into the door's reads; `scripts/chief-run`'s Python is deleted at slice T4.
 - **Covers:** `module:Lung.Wake`
+
+### T37. Lung.Spend: the run's money, enforced (decision 0032, part 3)
+- **What:** the handler of the money step (`impl/Lung/Spend.lean`): it reads the world (the reported cost of a reply, the clock, the spend journal) and performs what the spec says. Every decision (the account, the allowance, the fuse, the stop) is a function of `LungSpec.Spend`, `LungSpec.Money` and `LungSpec.SpendRun`.
+- **Enters:** `impl/Lung/Spend.lean`, called after each model reply and at each checkpoint.
+- **Assumes:** spec/LungSpec/Spend.lean (the contract) and docs/decisions/0032-money.md. Not proved: that the reads are what the provider reported and what is on disk.
+- **Test:** scripts/test_spend.sh.
+- **Owner:** the owner.
+- **Plan:** accept because every decision is a specified function and this module only reads and performs; the handler mass is measured and printed on every Tier 1 run (docs/verified-map.md).
+- **Covers:** `module:Lung.Spend`
+
+### T38. Lung.Vars: the run's knobs, read once, first
+- **What:** the reader of a run's settings (`impl/Lung/Vars.lean`): the environment first (an explicit override), then the deployment's mesh (`LUNG_MESH`, else `mesh.json` in lung's home), by `LungSpec.Mesh.pick`.
+- **Enters:** `impl/Lung/Vars.lean`, read at the start of every run.
+- **Assumes:** spec/LungSpec/MeshPlan.lean (the contract: boot, pick). Not proved: that the environment and the file are what the operator wrote.
+- **Test:** scripts/test_mesh_boot.sh.
+- **Owner:** the owner.
+- **Plan:** accept because the choice of a knob is a specified function (`LungSpec.Mesh.pick`) and this module only reads the environment and the file.
+- **Covers:** `module:Lung.Vars`
+
+### T39. Lung.Route: the router at claim time (decisions 0030 section 4 and 0034)
+- **What:** `lung-agent route ITEM-JSON-FILE` (`impl/Lung/Route.lean`): reads the item and the host profile, sends the two routing questions to the judge through the one HTTP path, and prints the one line. Every decision is the spec's: the state of the item, its explicit fields, the questions on the wire, the reading of the reply, the host's registry, the decision and the route (`LungSpec.RouteRun`, `LungSpec.RouteQuestions`, through `Route.decide` and `Route.plan`).
+- **Enters:** `impl/Lung/Route.lean`, run by the pool's claim step before an item is given to an instance.
+- **Assumes:** spec/LungSpec/RouteRun.lean (the contract) and docs/decisions/0034-orientation.md. Not proved: that the reads are what is on disk and that the judge's reply is what the provider sent.
+- **Test:** scripts/test_route.sh and scripts/test_pool_route.sh.
+- **Owner:** the owner.
+- **Plan:** accept because every decision is a specified function and this module only moves bytes; the handler mass is measured and printed on every Tier 1 run (docs/verified-map.md).
+- **Covers:** `module:Lung.Route`
+

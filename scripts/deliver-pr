@@ -19,7 +19,7 @@ hmass=$(grep '^handler_mass ' "$here/closure-baseline.txt" 2>/dev/null || true)
 # the specified share (scripts/ClosureGate.lean): measured now when the toolchain is there, else the recorded floor
 sshare=$( (cd "$here/.." && timeout 120 mise exec -- lake env lean --run scripts/ClosureGate.lean 2>/dev/null) | awk '/^closure gate: spec [0-9]/ && !d {sub(/^closure gate: /, ""); print; d=1}' || true)
 [ -n "$sshare" ] || sshare=$(awk '$1=="specified_share" && $3>0 {printf "spec %d | total %d | specified share (floor %.2f%%)", $2, $3, 100*$2/$3}' "$here/closure-baseline.txt" 2>/dev/null || true)
-tledger=$("$here/trust-ledger-check.sh" --count 2>/dev/null || true)
+tledger=$(.land/tool/bin/land-lean trust --count 2>/dev/null || true)
 # the run is always recorded (scripts/land refuses "Agent-Run: none recorded"): the journal path, else the branch's own Agent-Run trailer, else this delivery (task, branch, head)
 run=${DELIVER_JOURNAL:-$(git log "$remote/$base..$branch" --format=%B 2>/dev/null | awk '!d && /^Agent-Run: / {sub(/^Agent-Run: */, ""); print; d=1}')}
 body="Task-ID: $task

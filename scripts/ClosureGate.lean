@@ -461,7 +461,7 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
       if namesNoIO env n then handlerNoIO := handlerNoIO + size
       if args.contains "--handlers" && (m == "Lung.Fleet" || m == "Lung.Chief") then IO.println s!"  def {size} {n}"
     if cls == arg "--show" "" then IO.println s!"  [{cls}] {n}"
-    -- `--emit`: one machine line per executed definition outside the proofs, for scripts/trust-ledger-check.sh (class, module root for the toolchain, then the name)
+    -- `--emit`: one machine line per executed definition outside the proofs, for scripts/trust-keys-lung.sh (class, module root for the toolchain, then the name)
     if args.contains "--emit" && cls != "spec" then
       IO.println s!"emit {cls} {match env.getModuleIdxFor? n with | some i => (if cls == "toolchain" then (env.header.moduleNames[i.toNat]!).getRoot else env.header.moduleNames[i.toNat]!).toString | none => "?"} {n}"
     if cls == "UNVERIFIED" then
@@ -857,7 +857,7 @@ def main (args : List String) : IO UInt32 := do
   let name := if args == ["--selftest"] then "closure" else if args == ["--emit"] then "closure-emit" else ""
   if name == "" then return ← run args false
   if let some out ← gateCache "lookup" name then IO.print out; return 0
-  if args == ["--emit"] then   -- prints the `emit` lines only (the one reader, scripts/trust-ledger-check.sh, reads nothing else)
+  if args == ["--emit"] then   -- prints the `emit` lines only (the one reader, scripts/trust-keys-lung.sh, reads nothing else)
     let (out, r) ← IO.FS.withIsolatedStreams (run args false)
     let ls := out.splitOn "\n"
     let emit := String.intercalate "\n" (ls.filter (·.startsWith "emit ")) ++ "\n"

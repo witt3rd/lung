@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 
 cmd=${1:-}; name=${2:-}
 case $cmd in key|inputs|lookup|store) ;; *) echo "usage: gate-cache.sh key|inputs|lookup|store NAME" >&2; exit 2;; esac
-case $name in closure|closure-emit|trust-ledger|ledger|fgate|lung-check) ;; *) echo "gate-cache: unknown gate '$name' (not cacheable)" >&2; [ "$cmd" = key ] || [ "$cmd" = inputs ] && exit 2; exit 1;; esac
+case $name in closure|closure-emit|ledger|fgate|lung-check) ;; *) echo "gate-cache: unknown gate '$name' (not cacheable)" >&2; [ "$cmd" = key ] || [ "$cmd" = inputs ] && exit 2; exit 1;; esac
 
 # the files a gate reads (sorted, tracked or new, never ignored); what it scans as a directory is listed by `git ls-files -co`, so a new file under it counts at once
 files() { git ls-files -co --exclude-standard -- "$@" | LC_ALL=C sort -u; }
@@ -28,8 +28,6 @@ closure_inputs() {   # scripts/ClosureGate.lean: the module sources it measures,
 inputs() {
   case $name in
     closure|closure-emit) closure_inputs;;
-    trust-ledger)   # scripts/trust-ledger-check.sh greps impl, spec, substrate, scripts/ (tool names), the build files and the ledger; it runs the closure --emit
-      { common; closure_inputs; files spec impl substrate scripts docs/trust-ledger.md; } | LC_ALL=C sort -u;;
     ledger)   # scripts/LedgerGate.lean imports the oleans of spec/ and impl/ (the build is a function of them), reads its baseline and bridges, and REWRITES docs/proof-ledger.md: the key is taken
               # after the run too (a store), so a hit means that file already holds what the gate renders
       { common; files spec impl substrate scripts/LedgerGate.lean scripts/ledger-baseline.txt scripts/ledger-bridges.txt docs/proof-ledger.md; } | LC_ALL=C sort -u;;
@@ -71,7 +69,7 @@ key() {
   local present=() f
   for f in $(artifacts); do [ -f "$f" ] || return 1; done   # no artifact, no key
   { echo "gate $name clock $clock lean $(lean --version 2>&1)"; echo "tests $tests"
-    case $name in closure|closure-emit|trust-ledger) echo "pins $(.land/tool/bin/land-pin verify 2>&1 || true)";; esac   # the verdict of the pinned libraries on disk (rev, HEAD, spec_hash): the closure gate counts their mass by it
+    case $name in closure|closure-emit) echo "pins $(.land/tool/bin/land-pin verify 2>&1 || true)";; esac   # the verdict of the pinned libraries on disk (rev, HEAD, spec_hash): the closure gate counts their mass by it
     case $name in lung-check|fgate) hostenv;; esac
     while IFS= read -r f; do if [ -f "$f" ]; then present+=("$f"); else echo "absent $f"; fi; done < <(inputs; artifacts)
     [ ${#present[@]} -eq 0 ] || sha256sum -- "${present[@]}"; } | sha256sum | cut -c1-64

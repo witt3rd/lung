@@ -75,7 +75,7 @@ The library's `@[extern]` shims are counted as boundary items now (`scripts/Clos
 ## The carve-out table: executed, outside Lean, unverified
 
 Every row is an entry of `docs/trust-ledger.md`; the key column is its `Covers:` key, so the gate
-(`scripts/trust-ledger-check.sh`, Tier 1) derives the required set from the tree and a new boundary with no
+(``land-lean trust` (`scripts/trust-keys-lung.sh` for the lung-specific keys), Tier 1) derives the required set from the tree and a new boundary with no
 entry fails.
 
 | Carve-out | Why it cannot be proved here | Ledger entry | Key |

@@ -75,6 +75,8 @@ tstage 2
 scripts/build-all.sh
 # 2b. The axiom gate (vbm-land docs/lean-gates.md; modules in .land/lean.conf): every constant of LungSpec and Lung depends only on the three standard axioms; its differential self-test runs with it. About 4 s.
 .land/tool/bin/land-lean axiom --selftest
+# 2c. The trust ledger (docs/trust-ledger.md): what cannot be proven is marked as trusted, and what must be marked is derived from the tree (the tool: vbm-land docs/lean-gates.md; the lung-specific keys: scripts/trust-keys-lung.sh, named in .land/lean.conf)
+.land/tool/bin/land-lean trust
 tstage 3
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-check     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding
