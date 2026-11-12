@@ -26,22 +26,17 @@ tier1_time_report() {   # the last stage is still open at exit (a refused tool s
 tier1_rc=0
 tier1_time_end() { local rc=$?; rm -rf "$run"; tier1_rc=$rc; tier1_time_report; }   # the exit trap: the run's private scratch goes FIRST, as before, then the table (both on every exit, failure included)
 
-# RAN-EVIDENCE (docs/decisions/0016-ran-evidence.md): a gate or self-test that never ran must not pass. Every test script ends with `ran: NAME: N cases` (N > 0); scripts/run-tests-parallel.sh FAILS a script without it, and a refused
-# tool, a SKIPPED check or a stop by a guard is a failure, never a pass (scripts/ran-evidence.sh; the shared negative test is scripts/test_ran_evidence.sh). The serial gates below stop the run on a refused tool (set -e).
-[ "$(grep -c '^ran_done()' scripts/lib-ran.sh)" = 1 ] || { echo "tier1: scripts/lib-ran.sh does not define ran_done" >&2; exit 1; }
-[ "$(grep -c '^must_fail()' scripts/lib-ran.sh)" = 1 ] || { echo "tier1: scripts/lib-ran.sh does not define must_fail" >&2; exit 1; }
-[ "$(grep -c '^  check-dir)' scripts/ran-evidence.sh)" = 1 ] || { echo "tier1: scripts/ran-evidence.sh does not define check-dir" >&2; exit 1; }
+# RAN-EVIDENCE (.land/tool/docs/ran-evidence.md): a gate or self-test that never ran must not pass. Every test script ends with `ran: NAME: N cases` (N > 0); .land/tool/bin/run-tests-parallel FAILS a script without it, and a refused
+# tool, a SKIPPED check or a stop by a guard is a failure, never a pass. The tools are the vendored ones (tested in vbm-land): land-check refuses an edited copy.
+[ "$(grep -c '^  check-dir)' .land/tool/bin/ran-evidence)" = 1 ] || { echo "tier1: .land/tool/bin/ran-evidence does not define check-dir" >&2; exit 1; }
 # One private scratch directory per run, removed on exit (also on failure), and exported as TMPDIR so every mktemp below (and in every test script) lands in it.
 # Many workers and the lander run Tier 1 on one machine at the same time: a fixed path outside it (/tmp/x.journal) is shared state, and two runs collide on it
 # (a flaky "the fleet depth guard is missing"). scripts/lint-hermetic.sh forbids a fixed /tmp path in a gate or test script.
 run=$(mktemp -d "${TMPDIR:-/tmp}/lung-tier1.XXXXXX"); trap 'tier1_time_end' EXIT; export TMPDIR=$run   # one EXIT handler for both: the scratch cleanup below, then the time table
 
 
-# The independent test scripts (scripts/test_*.sh) run in parallel at the end (scripts/run-tests-parallel.sh): Tier 1 wall time is the longest script, not the sum.
+# The independent test scripts (scripts/test_*.sh) run in parallel at the end (.land/tool/bin/run-tests-parallel): Tier 1 wall time is the longest script, not the sum.
 # A test script must use its own temp dirs and bind port 0 (scripts/mock-serve.sh).
-# SERIAL group: the tests of the LANDER (scripts/land, scripts/red-check, scripts/tier2-revert.sh) run AFTER the parallel batch, one at a time, never alongside it (a STOPGAP for a load flake
-# of main's push 8252118, root-caused and fixed in scripts/test_land.sh; the serial group stays until the cause of a flake is gone, scripts/known-flaky.txt)
-serial=()
 
 tstage 1
 # 1. Forbidden constructs anywhere in Lean sources (AGENTS.md "What is protected").
@@ -55,11 +50,9 @@ fi
 
 
 tstage "1c'"
-# 1c''. Pinned libraries (docs/decisions/0015-pinned-library.md): every package of the lake manifest is a line of the protected lock scripts/pinned-libs.lock, and every adopted one is exactly what the lock says
-# (rev, checkout HEAD, spec_hash of its spec files); the lock, its tool and its test are in the protected set. The closure gate counts a library as specified only on this same verdict.
-scripts/pinned-lib.py fetch   # a cold checkout (the CI runner, a scratch tree) has no packages yet: clone a missing pinned library at the LOCK's rev; verify below judges it, so nothing is trusted
-# vbm-json (from c0d7830) compiles LeanJsonSimd with `-include <its own dir>/.lake/packages/vbm-simd/include/vbm_simd.h`, but as a dependency lake puts vbm-simd beside it: link that path to the checkout (an upstream defect of vbm-json's lakefile, trust ledger T35).
-mkdir -p .lake/packages/vbm-json/.lake/packages; ln -sfn ../../../vbm-simd .lake/packages/vbm-json/.lake/packages/vbm-simd
+# 1c''. Pinned libraries (vbm-land docs/pin.md): every vendored library is exactly its lock line (.land/pins.lock: tag, commit, tree hash of the signed release), none is unlocked, and there is one copy of each in the closure. The closure gate counts a library
+# as specified only on this same verdict. Nothing is fetched: the libraries are in vendor/, so a cold checkout builds offline.
+.land/tool/bin/land-pin verify
 
 
 
@@ -106,7 +99,6 @@ tstage 20
 # There is no list to edit: a new test script is picked up by its name (each script's own header says what it proves). A failing, missing or silently skipped one fails Tier 1.
 list=$(scripts/list-tests.sh)
 mapfile -t tests <<<"$list"   # (a failing list-tests, e.g. a misnamed test script, fails Tier 1 here)
-pt=(); st=(); for t in "${tests[@]}"; do case " ${serial[*]} " in *" $t "*) st+=("$t");; *) pt+=("$t");; esac; done
-scripts/run-tests-parallel.sh "${pt[@]}" ${st[@]:+--serial "${st[@]}"}
+.land/tool/bin/run-tests-parallel "${tests[@]}"
 
 echo "tier1: ok"

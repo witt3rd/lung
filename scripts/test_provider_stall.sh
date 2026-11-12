@@ -4,7 +4,7 @@
 # stream that keeps sending data events is not cut (SSE comment keepalives are not data: a route that sends only those stalls too). The pool maps the typed end to blocked(providerStall) (pool/claim).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh
+. .land/tool/lib/ran.sh
 source scripts/mock-serve.sh
 srv=
 stopmock() { [ -z "$srv" ] || kill "$srv" 2>/dev/null || true; }

@@ -4,17 +4,20 @@ open System Lake DSL
 package lung where
   leanOptions := #[⟨`warningAsError, true⟩, ⟨`autoImplicit, false⟩]
 
-/-- The pinned library (decision 0015): the verified JSON parser. The rev is the one `scripts/pinned-libs.lock` names; the closure gate counts its code as specified only while the checkout matches the lock. -/
-require «vbm-json» from git "https://github.com/witt3rd/vbm-json.git" @ "c0d7830e775a5af5a41886981973faf7b19032e2"
+/-- The pinned libraries (decision 0015; vbm-land docs/pin.md): each is VENDORED at vendor/NAME at a signed release and locked in .land/pins.lock (tag, commit, tree hash), required by path, never fetched. The closure gate counts a library's code as specified only while the vendored tree matches the lock. The closure is listed flat, so the gate sees every root: vbm-llm and vbm-json carry their own copies of what they need inside them, identical (`land-pin verify` refuses a difference). -/
+require «vbm-simd» from "vendor/vbm-simd"
 
-/-- The second pinned library (decision 0015, lane R3): the wire contract of the LLM provider conventions (reply decode, stream fold, usage, finish class, error classes). Its one dependency is `vbm-json`, the same pin as above: no diamond. -/
-require «vbm-llm» from git "https://github.com/witt3rd/vbm-llm.git" @ "26dc3be81d0b6948ade9748526e9207c066fdfa4"
+/-- The verified JSON parser. -/
+require «vbm-json» from "vendor/vbm-json"
 
-/-- The third pinned library (decision 0015, slice 3 of the journal migration): the verified journal, a model and an implementation over six OS operations plus SHA-256, proved equal step for step (`impl_step_eq`). Its C shim table is `native/vbm_journal.c`. Imported by `Lung.JnlLib` (the adapter, unwired). -/
-require «vbm-journal» from git "https://github.com/witt3rd/vbm-journal.git" @ "059ce826ca88a49e59bd3ac2c2e1c00152c70bed"
+/-- The wire contract of the LLM provider conventions (reply decode, stream fold, usage, finish class, error classes). Its one dependency is `vbm-json`, the same release as above. -/
+require «vbm-llm» from "vendor/vbm-llm"
 
-/-- The fourth pinned library (decision 0015, the context lane): context reduction under fixed budgets that read no model window (the pointer excerpt, old-block elision, the primary prompt, the typed state, the ephemeral tail). It has no dependency. -/
-require «vbm-context» from git "https://github.com/witt3rd/vbm-context.git" @ "47aa8f445a5ad9a110b828d2508f4c731e7b26a4"
+/-- The verified journal, a model and an implementation over six OS operations plus SHA-256, proved equal step for step (`impl_step_eq`). Its C shim table is `native/vbm_journal.c`. Imported by `Lung.JnlLib` (the adapter, unwired). -/
+require «vbm-journal» from "vendor/vbm-journal"
+
+/-- Context reduction under fixed budgets that read no model window (the pointer excerpt, old-block elision, the primary prompt, the typed state, the ephemeral tail). It has no dependency. -/
+require «vbm-context» from "vendor/vbm-context"
 
 @[default_target]
 lean_lib Lung where

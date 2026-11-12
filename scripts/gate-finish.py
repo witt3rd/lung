@@ -68,7 +68,7 @@ def base_red(names, mode, rebuild):
         if os.path.isdir(".lake") and run(["cp", "-a", "--reflink=auto", ".lake", os.path.join(base, ".lake")], 600)[0] != 0: return None
         if rebuild and run(BUILD, 1500, cwd=base)[0] != 0: return None
         if not here: return set()
-        os.makedirs(os.path.join(tmp, "t")); rc, o = run(["scripts/run-tests-parallel.sh", *here], 1500, test_env(os.path.join(tmp, "t"), mode), base)
+        os.makedirs(os.path.join(tmp, "t")); rc, o = run([".land/tool/bin/run-tests-parallel", *here], 1500, test_env(os.path.join(tmp, "t"), mode), base)
         return None if rc is None or (rc != 0 and not RED.search(o)) else set(RED.findall(o))
 
 def value(s):   # "125.3k" -> (125300, 50): the number and what its rounding allows; "1,586" -> (1586, 0)
@@ -113,7 +113,7 @@ def main(a):
             rc, o = run(BUILD, 1500)
             if rc != 0: (fail if rc else unjudged).append("the build failed (zero warnings): " + o.strip()[-1500:])
         if tests and not fail:
-            with tempfile.TemporaryDirectory() as tmp: rc, o = run(["scripts/run-tests-parallel.sh", *tests], 1500, test_env(tmp, mode))
+            with tempfile.TemporaryDirectory() as tmp: rc, o = run([".land/tool/bin/run-tests-parallel", *tests], 1500, test_env(tmp, mode))
             if rc:   # a failed test: a failure the base also has is inherited (the lander's rule); a NEW one fails the check
                 mine = set(RED.findall(o)); theirs = base_red(sorted(mine), mode, bool(code)) if mine else None
                 if theirs is not None and mine <= theirs: inherited = sorted(mine)

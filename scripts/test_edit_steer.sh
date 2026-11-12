@@ -6,7 +6,7 @@
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh
+. .land/tool/lib/ran.sh
 . scripts/git-hermetic.sh
 source scripts/mock-serve.sh
 srv=

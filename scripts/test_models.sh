@@ -3,7 +3,7 @@
 # provider by prefix), and a provider that serves a different model than configured is reported as drift (mock model).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
+. .land/tool/lib/ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 bin=.lake/build/bin/lung-agent
 models() { env -u LUNG_PROVIDER -u LUNG_MODEL -u LUNG_MODEL_CHIEF -u LUNG_MODEL_STEWARD -u LUNG_MODEL_CREW -u LUNG_MODEL_VALIDATOR "$@" "$bin" models; }

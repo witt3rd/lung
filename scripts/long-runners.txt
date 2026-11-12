@@ -1,5 +1,5 @@
-# The declared long runners (scripts/check-scoped-runners.sh). They run under scripts/run-scoped.sh NAME MAXSEC CMD... (a bounded transient scope reaped on exit), so an aborted run cannot orphan.
+# The declared long runners (scripts/check-scoped-runners.sh). They run under .land/tool/bin/run-scoped.sh NAME MAXSEC CMD... (a bounded transient scope reaped on exit), so an aborted run cannot orphan.
 # `NAME`       a caller must wrap it: any command that runs NAME outside run-scoped.sh fails the lint.
-# `self NAME`  the runner scopes itself: its file must carry the guard line `RUN_SCOPED_INNER=1 exec scripts/run-scoped.sh ...` (callers may then run it plainly).
+# `self NAME`  the runner scopes itself: its file must carry the guard line `RUN_SCOPED_INNER=1 exec .land/tool/bin/run-scoped.sh ...` (callers may then run it plainly).
 # One basename per entry; "#" starts a comment. lung has no mutation or other long runner today: add one here when it gets one.
 # Lung's end-to-end acceptance run (scripts/test_e2e_bootstrap.sh) already runs its chief-run in its own session under timeout with a group-stopping trap: the same scheme as run-scoped.sh's fallback.

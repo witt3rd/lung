@@ -5,7 +5,7 @@
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh
+. .land/tool/lib/ran.sh
 source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":200,"provider":"MockRoute","replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1+1)"}},{"name":"python","arguments":{"code":"print(2+2)"}}]},"done: numbers"]}'

@@ -14,7 +14,7 @@
 #     is repaired on its code whatever the reviewer wrote: only the hook's own refusal (12) is read as a verdict.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh       # ran_case counts each executed check, ran_done prints `ran: NAME: N cases`
+. .land/tool/lib/ran.sh       # ran_case counts each executed check, ran_done prints `ran: NAME: N cases`
 . scripts/git-hermetic.sh  # hermetic git: no ambient config, explicit identity and branch
 fail() { echo "tier1: pool claim review: $*" >&2; [ -f "${T:-/nonexistent}/last" ] && cat "$T/last" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

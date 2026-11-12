@@ -6,7 +6,7 @@
 # task that edits; a green base and a read-only task are admitted; the default jail set is the one scripts/task mounts. The first-write stop is scripts/test_write_stop.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh
+. .land/tool/lib/ran.sh
 . scripts/git-hermetic.sh
 source scripts/mock-serve.sh
 srv=

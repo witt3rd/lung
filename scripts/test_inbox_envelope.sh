@@ -4,7 +4,7 @@
 # or broken envelope is a stranger's, a level kind claiming the owner is a stranger's. The agent still finishes its own work (the mock's "done") when none of them is a stop. A bare file is the commissioner's steer whatever its name: a file named stop-5 is not a stop.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
+. .land/tool/lib/ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv $ag 2>/dev/null || true; rm -rf "$T"' EXIT
 A=.lake/build/bin/lung-agent

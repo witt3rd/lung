@@ -8,7 +8,7 @@ import os, re, subprocess, sys
 
 MAP = "scripts/tests-map.txt"
 SEALED = "scripts/sealed-tests.txt"   # tests that run NO Lean code (checked: scripts/test_sealed_tests.sh, scripts/test_sealed_reach.sh); decision 0014, item 2
-GATE = {"scripts/tier1.sh", "scripts/run-tests-parallel.sh", "scripts/select-tests.sh", "scripts/select-tests.py", MAP, SEALED, "lakefile.lean", "lake-manifest.json", "lean-toolchain", "mise.toml"}
+GATE = {"scripts/tier1.sh", ".land/tool/bin/run-tests-parallel", ".land/pins.lock", "scripts/select-tests.sh", "scripts/select-tests.py", MAP, SEALED, "lakefile.lean", "lake-manifest.json", "lean-toolchain", "mise.toml"}
 LEAF = {"scripts/tier1.sh", "scripts/tier2.sh", "scripts/select-tests.py"}   # gate runners and the selector: their text is not a dependency (a change to one is in GATE); the selector names every path class and exe by construction
 DATA = "# select: data"   # a line that ends with this comment holds sample paths (data a test writes into a scratch tree), not dependencies: its paths are not scanned (its exe and Lean names still are)
 TOK = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_./+-]*")
@@ -24,8 +24,9 @@ class Tree:
         self.exes = dict(re.findall(r"lean_exe\s+«?([\w-]+)»?\s+where\s+root\s*:=\s*`([\w.]+)", self.read("lakefile.lean")))
         self.mod = {f[len(d) + 1:-5].replace("/", "."): f for f in sorted(self.files) for d in ("impl", "spec") if f.startswith(d + "/") and f.endswith(".lean")}
         self.imports = {m: re.findall(r"^import\s+([\w.]+)", self.read(f), re.M) for m, f in self.mod.items()}
-        # a pinned library's root (scripts/pinned-libs.lock, decision 0015) is outside the tree: its source is the checkout the lock names, and a change to it is a change to the lock, lakefile.lean or lake-manifest.json
-        pins = {l.split()[3] for l in self.read("scripts/pinned-libs.lock").split("\n") if l.strip() and not l.lstrip().startswith("#") and len(l.split()) >= 4}
+        # a pinned library's root (scripts/pin-roots.txt, decision 0015) is outside impl/ and spec/: its source is the vendored tree the lock names, and a change to it is a change to .land/pins.lock, lakefile.lean or lake-manifest.json
+        pins = {l.split()[1] for l in self.read("scripts/pin-roots.txt").split("
+") if l.strip() and not l.lstrip().startswith("#") and len(l.split()) >= 2}
         # the graph is usable only if every exe root exists and every import is ours, the toolchain's or a pinned library's
         self.ok = bool(self.exes) and all(r in self.mod for r in self.exes.values()) and \
             all(i in self.mod or i.split(".")[0] in {"Lean", "Init", "Std", "Lake"} | pins for v in self.imports.values() for i in v)

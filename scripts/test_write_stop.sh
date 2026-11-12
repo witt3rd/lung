@@ -5,7 +5,7 @@
 # that exited 0, another exception) never stops a run. A write elsewhere goes on as before; a mixed batch keeps the good edit it made first. `lung-agent --recover` refuses to resume a stopped run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh
+. .land/tool/lib/ran.sh
 source scripts/mock-serve.sh
 srv=
 stopmock() { [ -z "$srv" ] || kill "$srv" 2>/dev/null || true; }

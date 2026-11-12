@@ -1,0 +1,5 @@
+vbm-simd https://github.com/witt3rd/vbm-simd.git v0.1.1 efe7318debbc59972f954e6e156c76e3642cac16 fab954a6b97222aed89fc59a80df1d8d4968303ebf152ad59a576bb87ef0b30f
+vbm-json https://github.com/witt3rd/vbm-json.git v0.1.0 f9344176ae97fe1ff3e93c0873da8cda5b4310f2 1be243fa2b57653c8705c57363a40d1970b55bc7abb3222a0e7947739aff9453
+vbm-llm https://github.com/witt3rd/vbm-llm.git v0.1.0 bd445d5c77746a0466f0f5771ddc4be42c8b9bd8 a913efa0a6d6c0ad76b83e475daa44c0b61263e18a748a907ae0008f652b3172
+vbm-journal https://github.com/witt3rd/vbm-journal.git v0.1.0 16540cbcbfe19f4463e2d89bff0abf1f48c0c4cf f026fd0f96feadf3d03e775e17435a3ac2a8477fe3f2964ceac6a0006abbb03f
+vbm-context https://github.com/witt3rd/vbm-context.git v0.1.0 4c9cc8479101a623b44a4c135e157cd57e5ed46a b64d5fb08ec5730994a7afbe83733375069073a9df07067600ccdf041504f696

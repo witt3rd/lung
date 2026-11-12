@@ -4,7 +4,7 @@
 # grows through real tool results (the python tool), so the overflow comes from a real long run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
+. .land/tool/lib/ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 # The context grows through the python tool, which runs in a bubblewrap jail. Without a usable jail the tool answers with an error of a few
 # characters, the context never grows, and the overflow never comes: say that, instead of failing for a reason that looks like a recovery bug.

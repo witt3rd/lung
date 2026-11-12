@@ -10,7 +10,7 @@
 #   * the event records the whole decision TYPED (class, level, model, reasoning, and each field's source) whenever the key is 1.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh       # ran_case counts each executed check, ran_done prints `ran: NAME: N cases`
+. .land/tool/lib/ran.sh       # ran_case counts each executed check, ran_done prints `ran: NAME: N cases`
 . scripts/git-hermetic.sh  # hermetic git: no ambient config, explicit identity and branch
 fail() { echo "tier1: pool claim route: $*" >&2; [ -f "${T:-/nonexistent}/last" ] && cat "$T/last" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

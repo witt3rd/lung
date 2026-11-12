@@ -5,7 +5,7 @@
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh
+. .land/tool/lib/ran.sh
 source scripts/mock-serve.sh
 srv=; T=$(mktemp -d); trap '[ -z "$srv" ] || kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 fail() { echo "tier1: reasoning log: $1" >&2; cat "$T/out" "$T/v.out" >&2 2>/dev/null || true; exit 1; }

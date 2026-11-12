@@ -3,7 +3,7 @@
 # a reply the provider cut off (finish_reason length) is reported to the agent instead of being treated as complete.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
+. .land/tool/lib/ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 out=$(mktemp); T=$(mktemp -d)
 # 330,000 characters in 3-character deltas (110,000 events)

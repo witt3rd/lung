@@ -6,7 +6,7 @@
 #   profile's model is the one requested and its instructions reach the model); a coder from the code pool (a fresh ephemeral instance).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh
+. .land/tool/lib/ran.sh
 source scripts/mock-serve.sh
 T=$(mktemp -d); srv=; trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 A=.lake/build/bin/lung-agent

@@ -8,7 +8,7 @@ Walks every definition reachable from `main` and sorts it by where it comes from
   refined    an impl module listed in `scripts/closure-refined.txt` (has a refinement theorem to a spec definition)
   boundary   an `@[extern]` declaration (the C substrate: a named trust-boundary item)
   toolchain  Lean's own Init/Std/Lean (trusted, as in lean4c.md)
-  pinned     a definition of a PINNED LIBRARY (`scripts/pinned-libs.lock`, decision 0015): specified while the library on disk matches its lock line, else UNVERIFIED
+  pinned     a definition of a PINNED LIBRARY (`.land/pins.lock`, decision 0015): specified while the library on disk matches its lock line, else UNVERIFIED
   UNVERIFIED an impl definition with no proof behind it, and any module root that is neither ours, nor the toolchain, nor a verified pinned library
 The unverified count per module may only fall (`scripts/closure-baseline.txt`); the goal is zero. Exit 1 on growth.
 Handler mass has a baseline (`handler_mass`, the ceiling) and a TARGET (`handler_mass_target`, where it is meant to be). A baseline
@@ -275,7 +275,7 @@ def shareFloor (base : List String) : Option (Nat × Nat) :=
 
 def argOf (args : List String) (k d : String) : String := match args.dropWhile (· != k) with | _ :: v :: _ => v | _ => d
 
-/-! Pinned libraries (decision 0015). `scripts/pinned-lib.py verdict` judges the lock against the lake manifest and the checkout (rev, HEAD, spec_hash). A module root that is in neither
+/-! Pinned libraries (decision 0015). `land-pin verify` judges the vendored trees against the lock (the tree hash). A module root that is in neither
 `LungSpec`, `Lung` nor the toolchain is "other": its mass counts as SPEC only when its root is a lock line whose verdict is `ok` AND every module of that root was built from that very
 checkout (an olean from anywhere else is a fork: a local library that merely carries the name). Every other case is UNVERIFIED glue: a mismatch, an absent checkout, a library the lock does not name. -/
 structure Pin where
@@ -285,17 +285,26 @@ structure Pin where
   why : String
 deriving Inhabited
 
+/-- The pin facts of the vendored libraries (vbm-land docs/pin.md): the NAMES come from `land-pin list`, the verdict from `land-pin verify` (all-or-nothing: the vendored trees are exactly their lock), and the Lean
+module ROOT of each from `scripts/pin-roots.txt` (`NAME ROOT`, owned by this repository: the lock is language-neutral and does not know it). A locked library with no line there is an error, never a guess. -/
 def pinVerdicts (args : List String) : IO (Std.HashMap String Pin) := do
   let a := argOf args
-  let extra := (if a "--pin-lock" "" != "" then #["--lock", a "--pin-lock" ""] else #[]) ++ (if a "--pin-manifest" "" != "" then #["--manifest", a "--pin-manifest" ""] else #[]) ++
-    (if a "--pin-pkgs" "" != "" then #["--pkgs", a "--pin-pkgs" ""] else #[])
-  let o ← IO.Process.output { cmd := "python3", args := #["scripts/pinned-lib.py", "verdict"] ++ extra }
-  if o.exitCode != 0 then throw (IO.userError s!"closure gate: scripts/pinned-lib.py verdict failed: {o.stderr}")
+  let tool := a "--land-pin" ".land/tool/bin/land-pin"
+  let rootsFile := a "--pin-roots" "scripts/pin-roots.txt"
+  let roots := (← readLines rootsFile).filterMap fun l => match ((l.splitOn "#").headD "").trimAscii.toString.splitOn " " |>.filter (· != "") with
+    | [n, r] => some (n, r)
+    | _ => none
+  let names ← IO.Process.output { cmd := tool, args := #["list"] }
+  if names.exitCode != 0 then throw (IO.userError s!"closure gate: land-pin list failed: {names.stderr}")
+  let v ← IO.Process.output { cmd := tool, args := #["verify"] }
+  let st := if v.exitCode == 0 then "ok" else "bad"
+  let why := (v.stderr.trimAscii.toString).replace "\n" "; "
   let mut m : Std.HashMap String Pin := {}
-  for l in o.stdout.splitOn "\n" do
-    match l.splitOn " " with
-    | r :: st :: dir :: rest => if !l.startsWith "- " then m := m.insert r { root := r, status := st, dir, why := " ".intercalate rest }
-    | _ => pure ()
+  for n in names.stdout.splitOn "\n" do
+    if n == "" then continue
+    match roots.find? (fun p => p.1 == n) with
+    | some (_, r) => m := m.insert r { root := r, status := st, dir := s!"vendor/{n}", why }
+    | none => throw (IO.userError s!"closure gate: the pinned library {n} has no line in {rootsFile} (NAME and its Lean module root)")
   return m
 
 /-- Is every loaded module of the pin's root an olean under the locked checkout's own build directory? (`none` = yes, else the first offender) -/
@@ -474,7 +483,7 @@ def measureClosure (env : Environment) (args : List String) : IO Measure := do
     let st := if p.status == "ok" && pinBad.contains r then "bad" else p.status
     (r, st, (pinBad.get? r).getD p.why, pinMass.getD r 0, pinClass pins pinBad r)
   let unlocked : Array (String × String × String × Nat × String) := (pinMass.toArray.filter fun (r, _) => !pins.contains r).qsort (fun a b => a.1 < b.1) |>.map fun (r, ms) =>
-    (r, "unlocked", "its root is not a line of scripts/pinned-libs.lock", ms, "UNVERIFIED")
+    (r, "unlocked", "its root is not a locked library (.land/pins.lock, scripts/pin-roots.txt)", ms, "UNVERIFIED")
   let pinned := locked ++ unlocked
   return { counts, mass, perModule, perModuleMass, handlerMods, uncovered, bigDefs, deciding, implModMass, skipped, oursReached, externReached, pinned, pinnedSpecDefs,
            handlerIO, handlerOther, handlerNoIO, uncoveredMass }
@@ -532,7 +541,7 @@ def report (m : Measure) (args : List String) (baseFile : String) : IO UInt32 :=
   IO.println "closure gate: DEFINITIONS: executed mass = expression nodes of every definition reachable from Lung.CoreMain, classes spec+refined+handler+boundary+UNVERIFIED (toolchain, C substrate, Python guest excluded); specified share = spec mass / executed mass"
   IO.println s!"closure gate: spec {sm} | refined {mass.getD "refined" 0} | handler {mass.getD "handler" 0} | boundary {mass.getD "boundary" 0} | unverified {mass.getD "UNVERIFIED" 0} | total {em} | deciding {dm} ({m.deciding.size} defs, {pct dm em} of executed) | specified share {pct sm em} (floor {match floor? with | some (s0, t0) => pct s0 t0 | none => "none"})"
   for (r, st, why, pm, cl) in m.pinned do
-    IO.println s!"closure gate: pinned library {r}: {st}{if st == "ok" then " (rev and spec_hash match scripts/pinned-libs.lock)" else if st == "absent" then " (in the lock, not adopted)" else s!" ({why})"}; reached mass {pm}, counted as {if pm == 0 then "nothing" else cl}{if pm > 0 && cl != "spec" then " (unverified glue: the ratchets fail)" else ""}"
+    IO.println s!"closure gate: pinned library {r}: {st}{if st == "ok" then " (the vendored tree matches .land/pins.lock)" else if st == "absent" then " (in the lock, not adopted)" else s!" ({why})"}; reached mass {pm}, counted as {if pm == 0 then "nothing" else cl}{if pm > 0 && cl != "spec" then " (unverified glue: the ratchets fail)" else ""}"
   IO.println s!"  specified share = spec mass {sm} / executed mass {em} (spec+refined+handler+boundary+UNVERIFIED; the toolchain's {mass.getD "toolchain" 0} is outside it; with it: {pct sm (em + mass.getD "toolchain" 0)}). Not counted at all: the C substrate and the Python guest."
   IO.println "closure gate: deciding mass by module (G2 strict C/P/B/K, label-blind; share = of that module's own non-extern mass):"
   let mut dmods : Std.HashMap String (Nat × Nat) := {}

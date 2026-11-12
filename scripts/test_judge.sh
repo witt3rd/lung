@@ -11,7 +11,7 @@
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh
+. .land/tool/lib/ran.sh
 srv=
 stopmock() { [ -z "$srv" ] || kill "$srv" 2>/dev/null || true; srv=; }
 T=$(mktemp -d); trap 'stopmock; rm -rf "$T"' EXIT

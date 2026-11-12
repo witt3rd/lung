@@ -1,5 +1,5 @@
 # Sourced by the tests: start the mock model (scripts/mock_llm.py) on a free port, ready when this returns. No fixed port, no sleep,
-# so tests can run in parallel (scripts/run-tests-parallel.sh).
+# so tests can run in parallel (.land/tool/bin/run-tests-parallel).
 #   mock_serve SCRIPT_JSON   (MOCK_LOG=... may prefix the call)  sets $srv (the server's pid; kill it by that pid) and $port.
 mock_serve() {
   local pf; pf=$(mktemp)

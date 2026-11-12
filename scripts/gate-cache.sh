@@ -22,7 +22,7 @@ case $name in closure|closure-emit|trust-ledger|ledger|fgate|lung-check) ;; *) e
 files() { git ls-files -co --exclude-standard -- "$@" | LC_ALL=C sort -u; }
 common() { printf '%s\n' lean-toolchain lake-manifest.json lakefile.lean mise.toml scripts/gate-cache.sh; }
 closure_inputs() {   # scripts/ClosureGate.lean: the module sources it measures, its lists, tier1.sh and list-tests.sh, the files its handlers name (the NAMES of the test scripts are added by key())
-  { common; files spec impl substrate scripts/ClosureGate.lean 'scripts/closure-*.txt' scripts/tier1.sh scripts/list-tests.sh scripts/pinned-libs.lock scripts/pinned-lib.py
+  { common; files spec impl substrate scripts/ClosureGate.lean 'scripts/closure-*.txt' scripts/tier1.sh scripts/list-tests.sh .land/pins.lock scripts/pin-roots.txt .land/tool/bin/land-pin
     grep -ohE 'scripts/[A-Za-z0-9_.-]+' scripts/closure-handlers.txt 2>/dev/null || true; } | LC_ALL=C sort -u
 }
 inputs() {
@@ -71,7 +71,7 @@ key() {
   local present=() f
   for f in $(artifacts); do [ -f "$f" ] || return 1; done   # no artifact, no key
   { echo "gate $name clock $clock lean $(lean --version 2>&1)"; echo "tests $tests"
-    case $name in closure|closure-emit|trust-ledger) echo "pins $(python3 scripts/pinned-lib.py verdict 2>&1 | awk '{ $3 = ""; print }' || true)";; esac   # the verdict of the pinned libraries on disk (rev, HEAD, spec_hash): the closure gate counts their mass by it
+    case $name in closure|closure-emit|trust-ledger) echo "pins $(.land/tool/bin/land-pin verify 2>&1 || true)";; esac   # the verdict of the pinned libraries on disk (rev, HEAD, spec_hash): the closure gate counts their mass by it
     case $name in lung-check|fgate) hostenv;; esac
     while IFS= read -r f; do if [ -f "$f" ]; then present+=("$f"); else echo "absent $f"; fi; done < <(inputs; artifacts)
     [ ${#present[@]} -eq 0 ] || sha256sum -- "${present[@]}"; } | sha256sum | cut -c1-64

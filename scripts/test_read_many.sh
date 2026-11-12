@@ -4,7 +4,7 @@
 # with no page limit and no "how to continue" note. No network, no model call: stock CPython on impl/Lung/guest.py, in its own store.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/lib-ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
+. .land/tool/lib/ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/store" "$T/ws"
 printf 'alpha\nsecond\nthird\n' > "$T/ws/a.txt"
