@@ -8,6 +8,7 @@ replacement is a defect. Reviewers read this list.
 | frontier class parked (`classes_parked` in host.json) | it ran uncached and cost ~18x too much | prompt cache breakpoints (landed 5d706ce; un-park after the first cached frontier run is measured) | the key is removed after that run |
 | `usd_cap` 10 in host.json | the old fixed limit killed productive runs | money enforcement: allowance, judge, fuse (decision 0032, item 3ad58e) | the money step lands |
 | `LUNG_BUDGET` units | the old per-run budget | the same money step | the same |
-| per-host `prep` commands for vbm-* repos | a nested dependency layout broke clean builds | a vendored, offline closure (family design M1) | M1 succeeds |
 | `review_enforce` flag and the reviewer seams in `pool/claim` | the hook placement was wrong (0035) | the orchestrator runs reviewers | the orchestrator lands |
 | `pool/claim`, `scripts/task` as logic-bearing scripts | they predate the rule | the dispatcher and the orchestrator | M4 and M5 |
+
+Resolved 2026-11-12: the per-host `prep` commands (a workaround for the nested dependency layout) are deleted from every host's `host.json`; the libraries are vendored (decision 0036), a fresh worktree copies the vendored build products and its first build is incremental. The `prep` hook in `pool/claim` is now unused and goes with the dispatcher rewrite (decision 0035).
