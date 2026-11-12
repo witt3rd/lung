@@ -10,5 +10,6 @@ replacement is a defect. Reviewers read this list.
 | `LUNG_BUDGET` units | the old per-run budget | the same money step | the same |
 | `review_enforce` flag and the reviewer seams in `pool/claim` | the hook placement was wrong (0035) | the orchestrator runs reviewers | the orchestrator lands |
 | `pool/claim`, `scripts/task` as logic-bearing scripts | they predate the rule | the dispatcher and the orchestrator | M4 and M5 |
+| building the vendored libraries first and alone (`scripts/build-all.sh`) | vbm-json's link objects name vbm-simd's modules a second way, and one `lake build` of many targets intermittently corrupts a module's output | vbm-json builds without that second path (vbm-json issue 1) | the issue is closed and a clean build of every target in one `lake build` passes repeatedly |
 
 Resolved 2026-11-12: the per-host `prep` commands (a workaround for the nested dependency layout) are deleted from every host's `host.json`; the libraries are vendored (decision 0036), a fresh worktree copies the vendored build products and its first build is incremental. The `prep` hook in `pool/claim` is now unused and goes with the dispatcher rewrite (decision 0035).

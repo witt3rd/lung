@@ -71,10 +71,8 @@ mkdir -p "$run/home"; export GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL:-$HOME/.gitco
 
 tstage 2
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
-# The pinned libraries first, alone: on a cold tree vbm-json's link objects name vbm-simd's modules a second way (`@vbm-simd/+VbmSimd.X:o`), and two jobs of one module written at once in one lake run corrupt each other's
-# output (a truncated .setup.json, a missing .olean or .c.o: the failed CI runs of d37dbf0 and 5506f77, a lander run on x). Built here, objects included (:static), they are up to date for the one build below.
-lake build VbmSimd:static LeanJson:static VbmLlm
-lake build Lung LungSpec lung-agent lung-sim lung-check skeleton lung-footprint
+# scripts/build-all.sh (also the finish gate's and the pool prebuild's build): the pinned libraries first and alone, then everything the gates read.
+scripts/build-all.sh
 tstage 3
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-check     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding

@@ -12,7 +12,7 @@ import os, re, shutil, subprocess, sys, tempfile
 
 DOC = re.compile(r"(docs/[^/]+\.md|README\.md)$")
 NOT_PROSE = {"docs/trust-boundary.md", "docs/trust-ledger.md", "docs/proof-ledger.md"}   # protected or generated: judged by the tests that name them
-BUILD = ["lake", "build", "Lung", "LungSpec", "lung-agent", "lung-sim", "lung-check", "skeleton", "lung-footprint"]   # as scripts/tier1.sh step 2
+BUILD = ["scripts/build-all.sh"]   # tier1.sh step 2, the same script: the pool prebuild runs it too
 CATS = ("spec", "handler", "UNVERIFIED")
 FIG = re.compile(r"(?:(?P<k>handler|spec|UNVERIFIED) mass(?: of)? (?P<a>[\d,]+(?:\.\d+)?k?)\b|(?P<n>[\d,]+(?:\.\d+)?k?) (?:(?P<c>handler|spec|UNVERIFIED) )?(?P<w>definitions|mass|target)\b)")
 

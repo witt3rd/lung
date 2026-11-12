@@ -250,12 +250,12 @@ fi
 # gate-finish.py itself names, outside the jail, under a timeout: harness time, not the agent's (it then spends no calls and no tokens on a stale cache).
 tb=$(date +%s); targets=; [ -n "$foreign" ] || targets=$(python3 - "$work" <<'PY'
 import importlib.util as u, sys
-s = u.spec_from_file_location("g", sys.argv[1] + "/scripts/gate-finish.py"); m = u.module_from_spec(s); s.loader.exec_module(m); print(*m.BUILD[2:])
+s = u.spec_from_file_location("g", sys.argv[1] + "/scripts/gate-finish.py"); m = u.module_from_spec(s); s.loader.exec_module(m); print(*m.BUILD)
 PY
 )
 if [ "$worker" = real ] && [ -n "$targets" ]; then
-  ( cd "$work" && timeout --foreground "$(p '.build_s // 900')" mise exec -- lake build $targets ) > "$scratch/build.log" 2>&1; brc=$?
-  say "prebuild: lake build $targets: exit $brc in $(( $(date +%s) - tb ))s"
+  ( cd "$work" && timeout --foreground "$(p '.build_s // 900')" mise exec -- $targets ) > "$scratch/build.log" 2>&1; brc=$?
+  say "prebuild: $targets: exit $brc in $(( $(date +%s) - tb ))s"
   [ "$brc" = 0 ] || { fin "$(jq -nc --arg b "$br" --arg h "$me" '{outcome:"blocked",kind:"buildFailed",branch:$b,host:$h}')"; reported=1; exit 0; }
 fi
 buildS=$(( $(date +%s) - tb ))
