@@ -99,7 +99,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What:** the independent kernel replay (`leanchecker --fresh`) and the external checker (nanoda) over the exported proofs. They check proofs; nothing here runs inside `lung-agent`, but "proved" depends on them.
 - **Enters:** `scripts/tier2.sh`, run after every merge on main.
 - **Assumes:** docs/trusted-compiler.md (nanoda's config permits `Lean.trustCompiler` with `unpermitted_axiom_hard_error: false`: wider than needed).
-- **Test:** scripts/AxiomGate.lean (only `propext`, `Classical.choice`, `Quot.sound` in our constants) is the part of this that can fail; the checkers fail on a bad proof.
+- **Test:** .land/tool/bin/land-lean axiom (only `propext`, `Classical.choice`, `Quot.sound` in our constants) is the part of this that can fail; the checkers fail on a bad proof.
 - **Owner:** Lean FRO (leanchecker), the nanoda authors; captain.
 - **Plan:** accept, because two independent checkers are the point and a bug in one is caught by the other; tighten nanoda's permitted axioms (one-line follow-up in docs/trusted-compiler.md).
 - **Covers:** `tool:leanchecker` `tool:nanoda`

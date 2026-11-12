@@ -73,6 +73,8 @@ tstage 2
 # 2. Build; warningAsError is set in lakefile.toml, so any warning fails.
 # scripts/build-all.sh (also the finish gate's and the pool prebuild's build): the pinned libraries first and alone, then everything the gates read.
 scripts/build-all.sh
+# 2b. The axiom gate (vbm-land docs/lean-gates.md; modules in .land/lean.conf): every constant of LungSpec and Lung depends only on the three standard axioms; its differential self-test runs with it. About 4 s.
+.land/tool/bin/land-lean axiom --selftest
 tstage 3
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-check     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding
