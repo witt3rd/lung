@@ -1,6 +1,6 @@
 # 0037: `vbm-work`: what it holds, what it does not, and the order
 
-Status: S1 done 2026-11-12 (`vbm-work` v0.1.0 released, private until published); refines the candidate list of 0035 after reading the specifications themselves.
+Status: S1 done 2026-11-12 (`vbm-work` released and public); S2 done 2026-11-12: lung takes the alphabet (`Tag`, `Kind`), the outcome with its citations, and the review words (`Severity`, `Finding`, `Review`, `Verdict`, `DecodeError` and the verdict table with its proofs) from it. Not done: `WorkerOutcome` is deleted when the pool reads the typed outcome directly (it still documents the bash `pool/claim` runs); the one list of kinds of block; refines the candidate list of 0035 after reading the specifications themselves.
 Corrected 2026-11-12, after the package was written: this decision first said the 84 theorems of `Outcome.lean` move. Only five are about the alphabet; the other seventy-nine are about the wire, the report, recovery and the reminder rule and stay here. The package carries NEW proofs about the vocabulary (closed alphabets, one-to-one words, the six kinds a model may claim, what makes an outcome well formed, the review decision table), not a transplant.
 Builds on: 0035 (the family; the dispatcher and the orchestrator), 0020 (typed outcomes), 0031 (reviewers).
 

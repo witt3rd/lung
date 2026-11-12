@@ -1,4 +1,6 @@
 import Lean
+import VbmWork
+import VbmWorkProofs.Review
 /-! # ReviewWire: the typed contract of a reviewer (decision 0030)
 
 A reviewer is a lung agent with a *viewpoint* (0030 section 1), and what it reports is **typed data**, never prose for a
@@ -24,95 +26,12 @@ heuristic, no number. Wired by `LungSpec.ReviewTool` (the `report_findings` tool
 
 namespace LungSpec.ReviewWire
 
-/-! ## The typed answer -/
+/-! ## The typed answer, the verdict and the decode error: the vocabulary package's (`VbmWork`, decision 0037)
 
-/-- What a finding *is*: `fix`, a theorem, definition or claim that is wrong in a way that matters; `note`, wording or
-something minor. The reviewer rates its own findings, and only `fix` stops a landing. -/
-inductive Severity where
-  | fix
-  | note
-  deriving Repr, DecidableEq
-
-namespace Severity
-
-/-- The severity's wire name: exactly what a reviewer writes and `schema` accepts. -/
-def name : Severity → String
-  | .fix => "fix"
-  | .note => "note"
-
-/-- The severity of a wire name: exactly `"fix"` or `"note"`; any other text names no severity. -/
-def ofName? : String → Option Severity
-  | "fix" => some .fix
-  | "note" => some .note
-  | _ => none
-
-/-- **Names and severities are one to one**: a name is read back as the severity that spells it. -/
-theorem ofName?_name (s : Severity) : ofName? s.name = some s := by cases s <;> rfl
-
-/-- **Only the two names are severities**: any other text is `none`, never a guess. -/
-theorem ofName?_eq_none {t : String} (h : t ≠ "fix") (h' : t ≠ "note") : ofName? t = none := by
-  unfold ofName?; split <;> simp_all
-
-end Severity
-
-/-- One finding of one reviewer: the `declaration` it is about, the `severity` the reviewer rated it, and `why`. -/
-structure Finding where
-  declaration : String
-  severity : Severity
-  why : String
-  deriving Repr, DecidableEq
-
-/-- The findings of one reviewer in one round. `[]` is a reviewer that looked and found nothing. -/
-abbrev Review := List Finding
-
-/-- Has this review a `fix`? The one question the verdict asks of a review. -/
-def hasFix (r : Review) : Bool := r.any fun f => f.severity == .fix
-
-/-- **A review has a `fix` exactly when one of its findings is a `fix`**. -/
-theorem hasFix_iff {r : Review} : hasFix r = true ↔ ∃ f ∈ r, f.severity = .fix := by
-  unfold hasFix
-  rw [List.any_eq_true]
-  refine ⟨fun ⟨f, hf, hfx⟩ => ⟨f, hf, ?_⟩, fun ⟨f, hf, hfx⟩ => ⟨f, hf, by rw [hfx]; rfl⟩⟩
-  cases hs : f.severity <;> simp_all
-
-/-! ## The verdict -/
-
-/-- What a round's review comes to: `clean`, no finding at all; `notes`, findings and none of them a `fix`; `blocked`,
-some finding is a `fix`; `unreviewed`, a reply that could not be decoded — an error, never an approval. -/
-inductive Verdict where
-  | clean
-  | notes
-  | blocked
-  | unreviewed
-  deriving Repr, DecidableEq
-
-namespace Verdict
-
-/-- The order as a number: `clean` 0, `notes` 1, `blocked` 2, and `unreviewed` 3, which is in no review's order because
-no review produces it (`verdict_of_review_ne_unreviewed`). -/
-def rank : Verdict → Nat
-  | .clean => 0
-  | .notes => 1
-  | .blocked => 2
-  | .unreviewed => 3
-
-/-- The ladder `clean ≤ notes ≤ blocked`. -/
-instance : LE Verdict := ⟨fun a b => a.rank ≤ b.rank⟩
-
-/-- The ladder `clean < notes < blocked`. -/
-instance : LT Verdict := ⟨fun a b => a.rank < b.rank⟩
-
-/-- **`clean` is the least verdict**: it is `clean ≤` every verdict. -/
-theorem clean_le (v : Verdict) : Verdict.clean ≤ v := by cases v <;> exact Nat.zero_le _
-
-end Verdict
+The severity, the finding, the review, the verdict and the table that decides it, with the proofs of the table, are `vbm-work`'s; this specification keeps the names it has always used and the wire below. -/
+open VbmWork (Severity Finding Review hasFix Verdict DecodeError verdict verdictOf hasFix_iff verdict_cases verdict_fix blocked_iff notes_not_blocked verdict_notes verdict_nil verdictOf_error verdictOf_ok unreviewed_not_clean error_not_clean verdict_of_review_ne_unreviewed)
 
 /-! ## The wire -/
-
-/-- Why a reply is not a review. `detail` is the whole text; **nothing is ever repaired, defaulted or guessed**. -/
-structure DecodeError where
-  detail : String
-  deriving Repr, DecidableEq
 
 namespace DecodeError
 
@@ -130,98 +49,6 @@ is not there to read.) -/
 def severity : DecodeError := ⟨"severity must be fix or note"⟩
 
 end DecodeError
-
-/-- **The verdict of a review**: `blocked` if any finding is a `fix`, else `notes` if there is any finding, else
-`clean`. -/
-def verdict (r : Review) : Verdict :=
-  if hasFix r then .blocked else if r.isEmpty then .clean else .notes
-
-/-- **The two questions the table asks always have an answer**: a review either has a `fix` or has not, and is
-either empty or not — so `verdict`, which asks exactly those two, is defined on every review and falls in one of its
-branches. (The verdict itself is `blocked_iff`, `verdict_notes` and `verdict_nil`.) -/
-theorem verdict_cases (r : Review) :
-    (hasFix r = true ∨ hasFix r = false) ∧ (r.isEmpty = true ∨ r.isEmpty = false) :=
-  ⟨by cases hasFix r <;> simp, by cases r.isEmpty <;> simp⟩
-
-
-/-- **A review with a `fix` is `blocked`**. -/
-theorem verdict_fix {r : Review} {f : Finding} (h : f ∈ r) (hs : f.severity = .fix) : verdict r = .blocked := by
-  unfold verdict
-  rw [show hasFix r = true from hasFix_iff.mpr ⟨f, h, hs⟩]
-  rfl
-
-/-- **`blocked` exactly when a `fix`**: the table gives `blocked` for a finding that is a `fix` and for nothing
-else, so no other case of the table is ever `blocked`. -/
-theorem blocked_iff {r : Review} : verdict r = .blocked ↔ ∃ f ∈ r, f.severity = .fix := by
-  by_cases hx : hasFix r = true
-  · have hv : verdict r = .blocked := by unfold verdict; rw [ite_eq_left hx]
-    exact ⟨fun _ => hasFix_iff.mp hx, fun _ => hv⟩
-  · have hfx : ¬ hasFix r = true := hx
-    rw [show verdict r = (if r.isEmpty then (Verdict.clean : Verdict) else .notes) from by
-      unfold verdict; rw [ite_eq_right hfx]]
-    by_cases he : r.isEmpty = true
-    · rw [ite_eq_left he]
-      refine ⟨fun hb => absurd hb (by decide), ?_⟩
-      rintro ⟨g, hg, _⟩
-      rw [List.isEmpty_iff] at he
-      subst he
-      exact absurd hg (by simp)
-    · rw [ite_eq_right he]
-      exact ⟨fun hb => absurd hb (by decide), fun ⟨g, hg, hfs⟩ => absurd (hasFix_iff.mpr ⟨g, hg, hfs⟩) hx⟩
-
-/-- **Notes only never blocks**: a review with no `fix` has a verdict that is not `blocked`. -/
-theorem notes_not_blocked {r : Review} (hfix : ∀ f ∈ r, f.severity ≠ .fix) : verdict r ≠ .blocked := by
-  intro hb
-  obtain ⟨f, hf, hfs⟩ := blocked_iff.mp hb
-  exact hfix f hf hfs
-
-/-- **Notes only is `notes`**: findings and not one `fix` is `notes`. -/
-theorem verdict_notes {r : Review} (hne : r ≠ [])
-    (hfix : ∀ f ∈ r, f.severity ≠ .fix) : verdict r = .notes := by
-  unfold verdict
-  have hx : ¬ hasFix r = true := by
-    intro hb
-    obtain ⟨f, hf, hfs⟩ := hasFix_iff.mp hb
-    exact hfix f hf hfs
-  rw [ite_eq_right hx]
-  have he : ¬ r.isEmpty = true := by
-    intro hb
-    exact hne (List.isEmpty_iff.mp hb)
-  rw [ite_eq_right he]
-
-/-- **The empty review is `clean`**. -/
-theorem verdict_nil : verdict ([] : Review) = .clean := by
-  unfold verdict
-  rfl
-
-/-- A reply that could not be decoded is `unreviewed`, and `unreviewed` is no review's verdict. -/
-def verdictOf : Except DecodeError Review → Verdict
-  | .ok r => verdict r
-  | .error _ => .unreviewed
-
-/-- **A reply that could not be decoded is `unreviewed`**, whatever the error. -/
-theorem verdictOf_error (e : DecodeError) : verdictOf (.error e) = .unreviewed := rfl
-
-/-- **A decoded reply is its review's verdict**. -/
-theorem verdictOf_ok (r : Review) : verdictOf (Except.ok r : Except DecodeError Review) = verdict r := rfl
-
-/-- **`unreviewed` is never `clean`**: a reviewer that did not answer is an error, never an approval. -/
-theorem unreviewed_not_clean (e : Except DecodeError Review) (h : verdictOf e = .unreviewed) :
-    verdictOf e ≠ .clean := by
-  rw [h]; decide
-
-/-- **A reply that could not be decoded is never `clean`**, without first knowing its verdict: whatever `DecodeError`
-it failed with, it is no approval. -/
-theorem error_not_clean (d : DecodeError) : verdictOf (.error d) ≠ .clean := by
-  rw [verdictOf_error]; decide
-
-/-- **No review has the verdict `unreviewed`**: the table's three answers are its only ones. -/
-theorem verdict_of_review_ne_unreviewed (r : Review) : verdict r ≠ .unreviewed := by
-  unfold verdict
-  cases h : hasFix r
-  · cases e : r.isEmpty <;> simp
-  · simp
-
 
 /-- **A review with a `fix` added is `blocked`**, whatever it was. -/
 theorem verdict_cons_fix (r : Review) (decl why : String) :

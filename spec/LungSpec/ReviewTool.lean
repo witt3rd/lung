@@ -15,7 +15,7 @@ calls it. The call's arguments ARE a `ReviewWire` review (`LungSpec.ReviewWire`:
   (`refusalOf`, `refusalText`), tells the reviewer to call again with a corrected report, and the run goes on.
 * **The reader** (`putText`, `entryReports`, `reportsOf`, `reportedReview`, `verdictOfJournal`): the review of the **last valid** `report_findings` call
   in a journal, decoded from the assistant envelope the reply stored (`Stored.decodeAssistant`: the entries and the decoder `LungSpec.Outcome.finishOf`
-  and `LungSpec.Session` read), and its verdict by `ReviewWire.verdict`. A journal that holds no valid report — none at all, or only invalid ones — is
+  and `LungSpec.Session` read), and its verdict by `VbmWork.verdict`. A journal that holds no valid report — none at all, or only invalid ones — is
   `unreviewed`: **never** an approval.
 * **The line a caller reads** (`verdictLine`): one JSON object, the verdict and the findings, written from the reader, never from prose.
 
@@ -36,11 +36,11 @@ open LungSpec (Entry ToolName)
 open LungSpec.System (SEvent)
 
 /-- The wire's types under the names this module uses. `LungSpec.Verdict` (in `LungSpec.System`'s scope) is the permission table, `allow`/`deny`: a review's
-verdict is always `ReviewWire.Verdict` here, so no reader has to guess which one a `.blocked` means. -/
-abbrev Review := ReviewWire.Review
-abbrev Finding := ReviewWire.Finding
-abbrev DecodeError := ReviewWire.DecodeError
-abbrev Verdict := ReviewWire.Verdict
+verdict is always `VbmWork.Verdict` here, so no reader has to guess which one a `.blocked` means. -/
+abbrev Review := VbmWork.Review
+abbrev Finding := VbmWork.Finding
+abbrev DecodeError := VbmWork.DecodeError
+abbrev Verdict := VbmWork.Verdict
 
 /-! ## The tool: its name, its place in a reviewer's profile, and its declaration -/
 
@@ -99,7 +99,7 @@ theorem argsJson_eq {args : String} {j : Json} (h : Json.parse args = .ok j) : a
   unfold argsJson; rw [h]; rfl
 
 /-- The review a call's arguments hold: `none` when they are no JSON, or when `decode` refuses them. -/
-def argsReview (args : String) : Option ReviewWire.Review := (argsJson args).bind fun j => (ReviewWire.decode j).toOption
+def argsReview (args : String) : Option VbmWork.Review := (argsJson args).bind fun j => (ReviewWire.decode j).toOption
 
 /-- The tool's verdict on a value that is already JSON: a port is handed the parsed arguments, so this is `validArgs` after the parse. -/
 def validJson (j : Json) : Bool := (ReviewWire.decode j).toOption.isSome
@@ -118,7 +118,7 @@ theorem validJson_iff (j : Json) : validJson j = true ↔ ∃ r, ReviewWire.deco
   cases ReviewWire.decode j <;> simp [Except.toOption]
 
 /-- A value the wire rejected is not valid. -/
-theorem validJson_false_of_error {j : Json} {e : ReviewWire.DecodeError} (h : ReviewWire.decode j = .error e) : validJson j = false := by
+theorem validJson_false_of_error {j : Json} {e : VbmWork.DecodeError} (h : ReviewWire.decode j = .error e) : validJson j = false := by
   unfold validJson; rw [h]; rfl
 
 /-- **(d) `validArgs` holds exactly when `decode` is `ok`**: the arguments parse to a value, and `decode` answers a review for that value. A `DecodeError` is
@@ -147,7 +147,7 @@ theorem invalid_not_a_report {args : String} (h : validArgs args = false) : args
 
 /-- Why an argument text is not a report: the wire's own `DecodeError` (its `detail` is the reason, by constructor), or `notObject` when the arguments are no
 JSON at all. `none` when they are a review. -/
-def refusalOf (args : String) : Option ReviewWire.DecodeError :=
+def refusalOf (args : String) : Option VbmWork.DecodeError :=
   match argsJson args with
   | none => some ReviewWire.DecodeError.notObject
   | some j => match ReviewWire.decode j with
@@ -155,22 +155,22 @@ def refusalOf (args : String) : Option ReviewWire.DecodeError :=
     | .error e => some e
 
 /-- The refusal of a value the wire rejected is the wire's own reason. -/
-theorem refusalOf_of_error {args : String} {j : Json} {e : ReviewWire.DecodeError}
+theorem refusalOf_of_error {args : String} {j : Json} {e : VbmWork.DecodeError}
     (hj : argsJson args = some j) (hd : ReviewWire.decode j = .error e) : refusalOf args = some e := by
   unfold refusalOf; rw [hj]; simp [hd]
 
 /-- The words an invalid call is answered with: the reason the wire named, and what to do about it. -/
-def refusalText (e : ReviewWire.DecodeError) : String :=
+def refusalText (e : VbmWork.DecodeError) : String :=
   "[report_findings refused: " ++ e.detail ++ ". Call it again with a corrected report: {\"findings\":[{\"declaration\":\"...\",\"severity\":\"fix\" or \"note\",\"why\":\"...\"}]}. Nothing was recorded, and the run goes on.]"
 
 /-- **The refusal names the reason the wire gave, word for word.** -/
-theorem refusalText_names (e : ReviewWire.DecodeError) : ∃ a b : String, refusalText e = a ++ e.detail ++ b :=
+theorem refusalText_names (e : VbmWork.DecodeError) : ∃ a b : String, refusalText e = a ++ e.detail ++ b :=
   ⟨"[report_findings refused: ",
    ". Call it again with a corrected report: {\"findings\":[{\"declaration\":\"...\",\"severity\":\"fix\" or \"note\",\"why\":\"...\"}]}. Nothing was recorded, and the run goes on.]",
    by simp [refusalText, String.append_assoc]⟩
 
 /-- The words a valid report is answered with: how many findings were recorded (the run is over; this is what the call's result says). -/
-def recordedText (r : ReviewWire.Review) : String := "[review recorded: " ++ toString r.length ++ " finding(s); the run ends]"
+def recordedText (r : VbmWork.Review) : String := "[review recorded: " ++ toString r.length ++ " finding(s); the run ends]"
 
 /-- **What `report_findings` does when called**: it runs and ends the run iff its arguments are a review, and says how many findings were recorded; otherwise
 it is refused with the reason and the run goes on, so the reviewer can correct the report. -/
@@ -185,7 +185,7 @@ theorem reportRun_invalid {args : String} (h : argsReview args = none) : (report
   unfold reportRun; rw [h]
 
 /-- **An invalid call's answer is the refusal of its reason** (what the model is told, by the constructor the wire gave). -/
-theorem reportRun_invalid_text {args : String} (h : argsReview args = none) {e : ReviewWire.DecodeError} (he : refusalOf args = some e) :
+theorem reportRun_invalid_text {args : String} (h : argsReview args = none) {e : VbmWork.DecodeError} (he : refusalOf args = some e) :
     reportRun args = (false, refusalText e) := by
   unfold reportRun; rw [h]; simp [he]
 
@@ -301,21 +301,21 @@ def reportsOf (es : List Entry) : List Review := es.flatMap (entryReports es)
 the run's profile had the tool for, or only invalid ones). -/
 def reportedReview (es : List Entry) : Option Review := (reportsOf es).getLast?
 
-/-- The verdict of a list of reports: the last one's (`ReviewWire.verdict`: `blocked` iff a finding is a `fix`, `notes` iff there are findings and none is,
+/-- The verdict of a list of reports: the last one's (`VbmWork.verdict`: `blocked` iff a finding is a `fix`, `notes` iff there are findings and none is,
 `clean` iff the list is empty); `unreviewed` when the list is empty — never an approval. -/
-def verdictOfReports (rs : List Review) : ReviewWire.Verdict :=
+def verdictOfReports (rs : List Review) : VbmWork.Verdict :=
   match rs.getLast? with
   | none => .unreviewed
-  | some r => ReviewWire.verdict r
+  | some r => VbmWork.verdict r
 
 /-- **The verdict of a journal**: the verdict of the reviews it records, in the order they were made, and `unreviewed` when it records none. -/
-def verdictOfJournal (es : List Entry) : ReviewWire.Verdict := verdictOfReports (reportsOf es)
+def verdictOfJournal (es : List Entry) : VbmWork.Verdict := verdictOfReports (reportsOf es)
 
 /-- A journal's verdict is its reports', in the order they were made. -/
 theorem verdictOfJournal_eq (es : List Entry) : verdictOfJournal es = verdictOfReports (reportsOf es) := rfl
 
 /-- **(b) With no valid call the verdict is `unreviewed`**: a reviewer that reported nothing is an error, never an approval. -/
-theorem no_report_unreviewed {es : List Entry} (h : reportedReview es = none) : verdictOfJournal es = ReviewWire.Verdict.unreviewed := by
+theorem no_report_unreviewed {es : List Entry} (h : reportedReview es = none) : verdictOfJournal es = VbmWork.Verdict.unreviewed := by
   unfold reportedReview at h
   unfold verdictOfJournal verdictOfReports
   rw [h]
@@ -323,7 +323,7 @@ theorem no_report_unreviewed {es : List Entry} (h : reportedReview es = none) : 
 /-- **(c) A journal's verdict is its LAST valid report's.** Whenever the reports a journal holds end with `r`, its verdict is `r`'s verdict: whatever it
 reported before, that is superseded. -/
 theorem verdict_last {es : List Entry} {rs : List Review} {r : Review} (h : reportsOf es = rs ++ [r]) :
-    verdictOfJournal es = ReviewWire.verdict r := by
+    verdictOfJournal es = VbmWork.verdict r := by
   unfold verdictOfJournal verdictOfReports
   rw [h]
   simp
@@ -355,7 +355,7 @@ theorem earlier_report_superseded {es es' : List Entry} {rs rs' : List Review} {
 /-- **(e) A journal whose only reports are invalid is `unreviewed`**: when no entry of it holds a valid report (a call of the run's report tool whose
 arguments the wire decodes), it records no report at all — not `clean`, not `blocked`, not `notes`. -/
 theorem only_invalid_unreviewed (es : List Entry) (h : ∀ e ∈ es, entryReports es e = []) :
-    verdictOfJournal es = ReviewWire.Verdict.unreviewed := by
+    verdictOfJournal es = VbmWork.Verdict.unreviewed := by
   have hnil : reportsOf es = [] := by
     unfold reportsOf
     rw [List.flatMap_eq_nil_iff]
@@ -479,14 +479,14 @@ theorem verdict_of_two_replies (es es' : List Entry) (h : Nat) (content : String
 /-! ## The line a caller reads -/
 
 /-- The name a verdict is printed under: the four, each once. -/
-def verdictName : ReviewWire.Verdict → String
+def verdictName : VbmWork.Verdict → String
   | .clean => "clean" | .notes => "notes" | .blocked => "blocked" | .unreviewed => "unreviewed"
 
 /-- A finding on the wire, hand built: the object `schema` names, with its severity's own name. -/
-def findingJson (f : ReviewWire.Finding) : Json := ReviewWire.oneJson f.declaration f.severity.name f.why
+def findingJson (f : VbmWork.Finding) : Json := ReviewWire.oneJson f.declaration f.severity.name f.why
 
 /-- A review on the wire (or an empty list): the object `ReviewWire.schema` names. -/
-def reviewJsonOf (r : Option ReviewWire.Review) : Json := ReviewWire.reviewJson ((r.getD []).map findingJson)
+def reviewJsonOf (r : Option VbmWork.Review) : Json := ReviewWire.reviewJson ((r.getD []).map findingJson)
 
 /-- The findings field of the line: the findings of the journal's review, as the wire's array, or an empty list when it records none. -/
 def findingsJson (es : List Entry) : Json := Json.arr (((reportedReview es).getD []).map findingJson).toArray
@@ -513,11 +513,11 @@ theorem verdictLine_unreviewed {es : List Entry} (h : reportedReview es = none) 
 /-! ## Not vacuous: reports the wire accepts, a candidate it rejects, and the journals that report nothing -/
 
 /-- A report the wire accepts: one `fix`. -/
-def fixReport : ReviewWire.Review :=
+def fixReport : VbmWork.Review :=
   [⟨"delivery_reopens", .fix, "the docstring says a run end reopens a session; the code never does"⟩]
 
 /-- A report the wire accepts: one `note`. -/
-def noteReport : ReviewWire.Review := [⟨"verdict_mono_of_add", .note, "the name could say where the order comes from"⟩]
+def noteReport : VbmWork.Review := [⟨"verdict_mono_of_add", .note, "the name could say where the order comes from"⟩]
 
 /-- A candidate whose severity is no severity: what an invalid report carries. -/
 def badJson : Json := ReviewWire.reviewJson [ReviewWire.oneJson "d" "high" "w"]
@@ -526,7 +526,7 @@ def badJson : Json := ReviewWire.reviewJson [ReviewWire.oneJson "d" "high" "w"]
 theorem witness_values :
     ReviewWire.decode (reviewJsonOf (some fixReport)) = .ok fixReport ∧
       ReviewWire.decode (reviewJsonOf (some noteReport)) = .ok noteReport ∧
-      ReviewWire.decode (reviewJsonOf none) = .ok ([] : ReviewWire.Review) ∧
+      ReviewWire.decode (reviewJsonOf none) = .ok ([] : VbmWork.Review) ∧
       ReviewWire.decode badJson = .error ReviewWire.DecodeError.severity :=
   ⟨rfl, rfl, rfl, rfl⟩
 
@@ -556,7 +556,7 @@ theorem witness_refusal {badArgs : String} (hb : Json.parse badArgs = .ok badJso
   exact ⟨reportRun_invalid hnr, hro, ⟨a, b, by rw [reportRun_invalid_text hnr hro, hab]⟩⟩
 
 /-- **(b)'s hypothesis can hold**: the empty journal holds no report, and its verdict is `unreviewed`. -/
-theorem witness_empty_journal : reportedReview ([] : List Entry) = none ∧ verdictOfJournal ([] : List Entry) = ReviewWire.Verdict.unreviewed :=
+theorem witness_empty_journal : reportedReview ([] : List Entry) = none ∧ verdictOfJournal ([] : List Entry) = VbmWork.Verdict.unreviewed :=
   ⟨rfl, rfl⟩
 
 /-- The calls of a reply that reports: the tool's name and the arguments' text, as the driver stores them. -/
@@ -635,7 +635,7 @@ theorem pairs_unreported (args : String) :
 /-- **A journal of one reply the run had no report tool for records no report**, so its verdict is `unreviewed`: the words are there, the tool was not. -/
 theorem witness_not_a_report (args : String)
     (hd : Stored.decodeAssistant (Stored.encodeAssistant "" (reportCalls args)) = some ("", reportCalls args)) :
-    verdictOfJournal (unreportedEntry 0 "" (reportCalls args)) = ReviewWire.Verdict.unreviewed := by
+    verdictOfJournal (unreportedEntry 0 "" (reportCalls args)) = VbmWork.Verdict.unreviewed := by
   have hput : putText (unreportedEntry 0 "" (reportCalls args)) 0 = some (Stored.encodeAssistant "" (reportCalls args)) := by
     simp [unreportedEntry, putText]
   refine only_invalid_unreviewed _ ?_
@@ -661,7 +661,7 @@ theorem witness_superseded {noteArgs fixArgs : String}
     (hd1 : Stored.decodeAssistant (Stored.encodeAssistant "" (reportCalls fixArgs)) = some ("", reportCalls fixArgs)) :
     verdictOfJournal (replyEntry 0 "" (twoCalls noteArgs fixArgs)) =
         verdictOfJournal (replyEntry 0 "" (reportCalls fixArgs)) ∧
-      verdictOfJournal (replyEntry 0 "" (reportCalls fixArgs)) = ReviewWire.Verdict.blocked := by
+      verdictOfJournal (replyEntry 0 "" (reportCalls fixArgs)) = VbmWork.Verdict.blocked := by
   have hnp : argsReview noteArgs = some noteReport := by
     unfold argsReview; rw [argsJson_eq hn]; rfl
   have hfp : argsReview fixArgs = some fixReport := by
@@ -677,13 +677,13 @@ theorem witness_superseded {noteArgs fixArgs : String}
     rw [hpp]; rfl
   refine ⟨earlier_report_superseded h2 h1, ?_⟩
   rw [verdict_last h1]
-  exact ReviewWire.verdict_fix (List.mem_singleton_self _) rfl
+  exact VbmWork.verdict_fix (List.mem_singleton_self _) rfl
 
 /-- **(e)'s hypothesis can hold**: a reply whose only call names the tool but carries arguments the wire rejects records no report, and its verdict is
 `unreviewed` — not `clean`. -/
 theorem witness_only_invalid {badArgs : String} (hb : Json.parse badArgs = .ok badJson)
     (hd : Stored.decodeAssistant (Stored.encodeAssistant "" (reportCalls badArgs)) = some ("", reportCalls badArgs)) :
-    verdictOfJournal (replyEntry 0 "" (reportCalls badArgs)) = ReviewWire.Verdict.unreviewed := by
+    verdictOfJournal (replyEntry 0 "" (reportCalls badArgs)) = VbmWork.Verdict.unreviewed := by
   have hnr : argsReview badArgs = none := bad_not_a_report hb
   have hr : reportsOf (replyEntry 0 "" (reportCalls badArgs)) = [] := by
     rw [reportsOf_oneReply 0 "" _ hd]
