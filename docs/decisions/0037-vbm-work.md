@@ -1,6 +1,7 @@
 # 0037: `vbm-work`: what it holds, what it does not, and the order
 
-Status: proposed 2026-11-12; refines the candidate list of 0035 after reading the specifications themselves.
+Status: S1 done 2026-11-12 (`vbm-work` v0.1.0 released, private until published); refines the candidate list of 0035 after reading the specifications themselves.
+Corrected 2026-11-12, after the package was written: this decision first said the 84 theorems of `Outcome.lean` move. Only five are about the alphabet; the other seventy-nine are about the wire, the report, recovery and the reminder rule and stay here. The package carries NEW proofs about the vocabulary (closed alphabets, one-to-one words, the six kinds a model may claim, what makes an outcome well formed, the review decision table), not a transplant.
 Builds on: 0035 (the family; the dispatcher and the orchestrator), 0020 (typed outcomes), 0031 (reviewers).
 
 ## What `vbm-work` is
@@ -16,7 +17,8 @@ orchestrator and the dispatcher, 0035), whose specifications are the next steps;
    because the pool has another thing called evidence), `Outcome` (done, doneWithAssumptions, blocked, needsClarification), its tag and well-formedness
    (`Outcome.ok`: the text that must say something does).
 2. **The task** (`Pool.Item`, `Pool.Class`, keys, labels): what is asked, its class, priority, serialisation keys, dependencies and needs. The
-   queue's own facts (enqueue tick, retries) are the dispatcher's entry around it, not the task.
+   queue's own facts (enqueue tick, retries) are the dispatcher's entry around it, not the task. **Deferred** (2026-11-12): it has no property to prove yet, and
+   the family adds no vocabulary nobody consumes; it joins when the orchestrator's input contract is specified.
 3. **The review words** (`ReviewWire`: `Severity`, `Finding`, `Verdict`): the typed findings a reviewer returns; only `fix` blocks.
 4. **The kinds of block, one list.** Today two exist (`Outcome.Kind`, fourteen, and `Pool.BlockKind`, ten, plus the ten of `WorkerOutcome`); the
    wire words of `Outcome.Kind` are the journal's and do not change. The harness-side kinds the pool adds (a class exceeded, a conflict, a lost
@@ -35,10 +37,11 @@ orchestrator and the dispatcher, 0035), whose specifications are the next steps;
 
 ## Order (each step lands its specification first, behind the existing behaviour)
 
-1. **`vbm-work` v0.1.0**: the outcome vocabulary and the task, with proofs and the family's gates (axiom gate, proof replay, ledger, trust ledger), scaffolded
-   by the `new-vbm-library` skill. Lung is its first consumer: `LungSpec.Outcome` imports it for the alphabet and the outcome, keeping its
-   names (expand-and-contract), and its 84 theorems about the vocabulary move with it.
-2. **The review words** join (`Severity`, `Finding`, `Verdict`).
+1. **`vbm-work` v0.1.0 (done 2026-11-12)**: the outcome vocabulary and the review words (`Severity`, `Finding`, `Review`, `Verdict` and its table), with new
+   proofs and the family's gates (axiom gate, proof replay, ledger, trust ledger): 8 claims proved and one honest limit. The word tables are asserted equal
+   to this repository's at generation. Lung is its first consumer, next: `LungSpec.Outcome` and `LungSpec.ReviewWire` import it for the alphabet, the outcome and the
+   review words, keeping their names (expand-and-contract), and drop the five alphabet theorems and the review-table theorems it now proves.
+2. **The review words** joined in step 1 (they were already pure and proved).
 3. **One list of kinds**: `Pool.BlockKind` and `WorkerOutcome`'s kinds are mapped into it; `WorkerOutcome` retires.
 4. Then `vbm-orchestrator` (the cycle, specified first) and `vbm-dispatcher` (0035, M3 to M5).
 
