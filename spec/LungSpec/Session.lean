@@ -36,6 +36,7 @@ witnesses that need a run end's record to READ take that as a hypothesis, `endRe
 hypothesis, which the toolchain's JSON text functions leave unproved); the round-end witnesses need none. -/
 namespace LungSpec.Session
 open LungSpec LungSpec.System LungSpec.Outcome
+open VbmWork (Outcome)   -- the vocabulary package's typed outcome (decision 0037)
 
 /-- The phase of a session: no end yet, a round end (the agent's "done" for one round), or the run's end (the task's,
 which `--recover` refuses on). -/

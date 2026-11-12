@@ -48,6 +48,7 @@ namespace SpendRun
 
 open LungSpec
 open LungSpec.Outcome
+open VbmWork (Outcome)   -- the vocabulary package's typed outcome (decision 0037)
 open VbmWork (Tag Kind)   -- the vocabulary package's alphabet (decision 0037)
 
 /-! ## The settings -/
@@ -329,7 +330,7 @@ def stopReason : Spend.StopReason → String
   | .noProgress => "the decision model judged, confidently, that the run was not making progress"
   | .unpriced => "a model call's cost cannot be known (no reported cost and no route prices): the fuse cannot be enforced"
 
-/-- **A stop, as the run's end**: the harness's own `blocked` outcome, well formed (`Outcome.Outcome.ok`), carrying the
+/-- **A stop, as the run's end**: the harness's own `blocked` outcome, well formed (`VbmWork.Outcome.ok`), carrying the
 kind and the reason and no evidence. -/
 def stopOutcome (r : Spend.StopReason) : Outcome :=
   .blocked (stopKind r) (stopReason r) []

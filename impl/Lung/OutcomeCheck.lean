@@ -8,6 +8,7 @@ Admission (the new-test discipline): oracle is the toolchain's own text codec an
 the codec or the escapes change behaviour, and no theorem covers it. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.OutcomeCheck
 open LungSpec LungSpec.Outcome Lean
+open VbmWork (Outcome)   -- the vocabulary package's typed outcome (decision 0037)
 
 def selfTest : IO UInt32 := do
   let badR ← IO.mkRef 0

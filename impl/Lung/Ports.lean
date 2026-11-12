@@ -27,7 +27,7 @@ instance : Inhabited ToolPort := ⟨{ name := "", schema := Json.null, valid := 
 def schemaName (entry : Json) : String := LungSpec.ToolPorts.schemaName entry
 
 /-- The one native tool of a coder: Python in the jail. -/
-def pythonPort (sb : Lung.Py.Sandbox) (stop : IO.Ref (Option LungSpec.Outcome.Outcome)) : ToolPort where
+def pythonPort (sb : Lung.Py.Sandbox) (stop : IO.Ref (Option VbmWork.Outcome)) : ToolPort where
   name := "python"
   schema := LungSpec.ToolPorts.firstDeclared Lung.Native.tools
   valid := LungSpec.ToolPorts.pyValid

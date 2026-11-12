@@ -28,6 +28,7 @@ wording of the model and limits descriptions (`Route.describe`, `Limits.describe
 byte for byte against what `CoreMain.run` printed before. -/
 namespace LungSpec.CliPlan
 open LungSpec LungSpec.Cli LungSpec.Outcome
+open VbmWork (Outcome)   -- the vocabulary package's typed outcome (decision 0037)
 
 /-- What a command prints, and the exit code it ends with. -/
 structure Output where

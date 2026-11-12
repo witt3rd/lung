@@ -188,7 +188,7 @@ def intentOf (texts : Array String) (evs : List LungSpec.System.SEvent) : String
 
 /-- **The stop, as the run's end**: the spec's typed outcome (`LungSpec.SpendRun.stopOutcome`), which is one well-formed
 `blocked` outcome of the harness's own kinds (`LungSpec.SpendRun.stopOutcome_ok`). -/
-def stopOutcome (r : LungSpec.Spend.StopReason) : LungSpec.Outcome.Outcome := LungSpec.SpendRun.stopOutcome r
+def stopOutcome (r : LungSpec.Spend.StopReason) : VbmWork.Outcome := LungSpec.SpendRun.stopOutcome r
 
 /-- **A stop ends the run**: `blocked(fuse)`, `blocked(noProgress)` or `blocked(unpriced)`, and the outcome is the one the
 harness records and reports like any other. -/

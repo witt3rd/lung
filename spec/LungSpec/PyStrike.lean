@@ -59,7 +59,7 @@ def Reply.render (r : Reply) : String :=
 def Reply.outs (r : Reply) : List String := [r.stdout, match r.value with | .str v => v | _ => ""]
 
 /-- **The first-write stop of a strike** (`LungSpec.Outcome.writeStopOutcome`): its uncaught exception and its failed commands' outputs, read as structure; none unless they name a refused write under the jail's read-only set. -/
-def Reply.writeStop (ro : List String) (work : String) (r : Reply) : Option Outcome.Outcome := Outcome.writeStopOutcome ro work r.error r.outs
+def Reply.writeStop (ro : List String) (work : String) (r : Reply) : Option VbmWork.Outcome := Outcome.writeStopOutcome ro work r.error r.outs
 
 /-- A strike that did not run: not ok, nothing said but why. -/
 def failed (msg : String) : Reply := { ok := false, value := .null, stdout := "", stderr := "", error := some msg }

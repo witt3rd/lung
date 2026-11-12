@@ -101,11 +101,11 @@ same outcome (`Outcome.decode_toJson`, `SessionRound.closeVerdict_closed`). The 
 (`landRefused`, `noChange`, ...), so `pool/claim` maps the item's outcome onto one of `Outcome.Kind.all` before it hands the
 JSON over; a word `Kind.ofName` does not know would not decode, and `close` would refuse it (`closeVerdict_bad`) — which is
 why the shell maps rather than passes a pool kind through. -/
-def closeJson (o : LungSpec.Outcome.Outcome) : String := o.toJson.compress
+def closeJson (o : VbmWork.Outcome) : String := o.toJson.compress
 
 /-- **The JSON handed to `close` is the outcome's own**, `Outcome.toJson`'s compressed form and nothing else: no sentence of the
 harness's is ever the run end's data. -/
-theorem closeJson_eq (o : LungSpec.Outcome.Outcome) : closeJson o = o.toJson.compress := rfl
+theorem closeJson_eq (o : VbmWork.Outcome) : closeJson o = o.toJson.compress := rfl
 
 /-- **The run's end is asked for exactly when the session is on**: the journal and the JSON to close it with, or nothing. What
 then happens is `close`'s own decision (`SessionRound.closeVerdict`: a journal at a round end is closed, one that already

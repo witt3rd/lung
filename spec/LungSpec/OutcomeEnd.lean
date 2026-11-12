@@ -70,7 +70,7 @@ theorem terminal_step_outcome (continues : Payload → Bool) (s : Agent) (ev : E
   exact ⟨to, q, h, fun store final => ⟨Outcome.ofReport_ok store final q, rfl⟩⟩
 
 /-- **A run ended with this outcome** (the first-write stop): its record and its words, once. -/
-def endOutcome (o : Outcome.Outcome) (cur : Option String) : Option (Option Entry × String) :=
+def endOutcome (o : VbmWork.Outcome) (cur : Option String) : Option (Option Entry × String) :=
   (Outcome.finalize cur o).map fun r => (some r.1, r.2)
 
 /-- **What the `report` action does** (the run's end): under the contract the one typed outcome (its record and its words, once); without it the reply's own words as always (`HostDrive.firstReport`). `none`: the run already reported, nothing is written. -/
@@ -90,6 +90,6 @@ theorem endReport_on_once (store : Array String) (final : Bool) (p : Payload) (r
     endReport true store final p (some r) = none ∧
     endReport true store final p none = some (some (Outcome.record (Outcome.ofReport store final p)), Outcome.render (Outcome.ofReport store final p)) := ⟨rfl, rfl⟩
 
-theorem endOutcome_once (o : Outcome.Outcome) (r : String) : endOutcome o (some r) = none ∧ endOutcome o none = some (some (Outcome.record o), Outcome.render o) := ⟨rfl, rfl⟩
+theorem endOutcome_once (o : VbmWork.Outcome) (r : String) : endOutcome o (some r) = none ∧ endOutcome o none = some (some (Outcome.record o), Outcome.render o) := ⟨rfl, rfl⟩
 
 end LungSpec.System

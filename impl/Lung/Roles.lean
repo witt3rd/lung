@@ -24,7 +24,7 @@ structure Setup where
   pump    : IO (List String) := pure []
   sandbox : Option Lung.Py.Sandbox := none
   roleInbox : Bool := false              -- a role with members keeps an inbox even when nobody steers it
-  stop    : Option (IO.Ref (Option LungSpec.Outcome.Outcome)) := none   -- a coder's first-write stop (`Interp.drive` makes no further model call once it is set)
+  stop    : Option (IO.Ref (Option VbmWork.Outcome)) := none   -- a coder's first-write stop (`Interp.drive` makes no further model call once it is set)
   reviewer : Bool := false               -- the reviewer profile (`LUNG_REVIEWER=1`): `report_findings` in the tool list, and the text that says so
 
 /-- A natural from the environment; how it is read (unset or not a decimal is the default) is `LungSpec.RoleGuard.parseNat`. -/

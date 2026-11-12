@@ -128,7 +128,7 @@ theorem endReportR_round_entry (on : Bool) (store : Array String) (final : Bool)
 run's end is what it was, and the journal's phase is `roundEnded`. What follows from that phase is the handlers' business and is NOT stated
 here: that `--recover` does not refuse such a journal is the handler's (`CoreMain.recover`, checked in `scripts/test_session.sh` A2), and that
 `close` closes it is `closeVerdict_closed`. -/
-theorem round_end_not_run_end (log : List Entry) (o : LungSpec.Outcome.Outcome) (hr : Session.runEnded log = false) :
+theorem round_end_not_run_end (log : List Entry) (o : VbmWork.Outcome) (hr : Session.runEnded log = false) :
     Session.runEnded (log ++ [Session.roundRecord o]) = false ∧ Session.phase (log ++ [Session.roundRecord o]) = Session.Phase.roundEnded :=
   ⟨by rw [Session.runEnded_round]; exact hr, Session.phase_round log o hr⟩
 
@@ -275,10 +275,10 @@ words and exits the spec's code; the only data read is the typed journal (`rebui
 
 /-- What `close` may say: the record it appended, or why it appended none. -/
 inductive CloseVerdict where
-  | closed (o : LungSpec.Outcome.Outcome)
+  | closed (o : VbmWork.Outcome)
   | noRoundEnd
   | badOutcome
-  | alreadyEnded (o : LungSpec.Outcome.Outcome)
+  | alreadyEnded (o : VbmWork.Outcome)
   deriving DecidableEq
 
 /-- **The decision `close` makes**, from the log's run end, the outcome JSON and the log's phase, in that order: a run that already ended is
@@ -293,7 +293,7 @@ def closeVerdict (log : List Entry) (json : Option String) : CloseVerdict :=
     | some o => if Session.phase log = Session.Phase.roundEnded then .closed o else .noRoundEnd
 
 /-- **A journal that already holds the run's end is refused**, naming it: nothing is appended. -/
-theorem closeVerdict_ended (log : List Entry) (o : LungSpec.Outcome.Outcome) (json : Option String)
+theorem closeVerdict_ended (log : List Entry) (o : VbmWork.Outcome) (json : Option String)
     (h : Outcome.outcomeOf log = some o) : closeVerdict log json = .alreadyEnded o := by
   simp [closeVerdict, h]
 
@@ -303,14 +303,14 @@ theorem closeVerdict_bad (log : List Entry) (json : Option String) (h : Outcome.
   simp [closeVerdict, h, hj]
 
 /-- **A journal whose phase is not a round end is refused**: there is no round to close. -/
-theorem closeVerdict_noRound (log : List Entry) (json : Option String) (o : LungSpec.Outcome.Outcome)
+theorem closeVerdict_noRound (log : List Entry) (json : Option String) (o : VbmWork.Outcome)
     (h : Outcome.outcomeOf log = none) (hj : json.bind (fun j => (Json.parse j).toOption.bind Outcome.decode) = some o)
     (hp : Session.phase log ≠ Session.Phase.roundEnded) : closeVerdict log json = .noRoundEnd := by
   simp [closeVerdict, h, hj, hp]
 
 /-- **A journal at a round end, with an outcome JSON that decodes, is closed with that outcome**: the decision is `closed o` (the record it
 names is `Outcome.record o`, `closeRecord_eq`; that appending it ends the run is `close_closes`). -/
-theorem closeVerdict_closed (log : List Entry) (json : Option String) (o : LungSpec.Outcome.Outcome)
+theorem closeVerdict_closed (log : List Entry) (json : Option String) (o : VbmWork.Outcome)
     (h : Outcome.outcomeOf log = none) (hj : json.bind (fun j => (Json.parse j).toOption.bind Outcome.decode) = some o)
     (hp : Session.phase log = Session.Phase.roundEnded) : closeVerdict log json = .closed o := by
   simp [closeVerdict, h, hj, hp]
@@ -319,7 +319,7 @@ theorem closeVerdict_closed (log : List Entry) (json : Option String) (o : LungS
 refusal of a delivery — and so of `--recover`'s and `--continue`'s resumption — is the spec's `Session.acceptable_iff` with
 `Session.runEnded_not_acceptable`, and the handlers' beyond that (`contVerdict_ended` here, checked in `scripts/test_session.sh` D). The
 `endReads` hypothesis is `Outcome.outcomeOf_record`'s own (the toolchain's JSON text functions), as in `Session`. -/
-theorem close_closes (log : List Entry) (o : LungSpec.Outcome.Outcome) (hok : o.ok = true) (hp : Session.endReads o)
+theorem close_closes (log : List Entry) (o : VbmWork.Outcome) (hok : o.ok = true) (hp : Session.endReads o)
     (hr : Session.runEnded log = false) :
     Session.phase (log ++ [Outcome.record o]) = Session.Phase.runEnded := by
   rw [Session.phase_snoc]
@@ -352,7 +352,7 @@ theorem closeRecord_isSome (log : List Entry) (json : Option String) :
   | alreadyEnded o' => simp
 
 /-- **What `close` writes is the run's end**: the record of the outcome the decision named. -/
-theorem closeRecord_eq (log : List Entry) (json : Option String) (o : LungSpec.Outcome.Outcome)
+theorem closeRecord_eq (log : List Entry) (json : Option String) (o : VbmWork.Outcome)
     (h : closeVerdict log json = .closed o) : closeRecord log json = some (Outcome.record o) := by
   unfold closeRecord
   rw [h]
@@ -376,7 +376,7 @@ def closeExit : CloseVerdict → Nat
   | .closed _ => 0
   | .noRoundEnd | .badOutcome | .alreadyEnded _ => 1
 
-theorem closeExit_closed (o : LungSpec.Outcome.Outcome) : closeExit (.closed o) = 0 := rfl
+theorem closeExit_closed (o : VbmWork.Outcome) : closeExit (.closed o) = 0 := rfl
 
 theorem closeExit_refused (v : CloseVerdict) (h : ∀ o, v ≠ .closed o) : closeExit v = 1 := by
   cases v <;> first | rfl | exact absurd rfl (h _)
@@ -388,11 +388,11 @@ def closeSay (path : String) : CloseVerdict → String
   | .badOutcome => s!"[close] the outcome JSON does not decode as an outcome (nothing was written)"
   | .alreadyEnded o => s!"[close] the run in {path} already ended: " ++ Outcome.render o ++ " It is not closed again."
 
-theorem closeSay_closed (path : String) (o : LungSpec.Outcome.Outcome) :
+theorem closeSay_closed (path : String) (o : VbmWork.Outcome) :
     ∃ a b, closeSay path (.closed o) = a ++ Outcome.render o ++ b :=
   ⟨s!"[close] {path} ended the run: ", "", by simp [closeSay]⟩
 
-theorem closeSay_ended (path : String) (o : LungSpec.Outcome.Outcome) :
+theorem closeSay_ended (path : String) (o : VbmWork.Outcome) :
     ∃ a b, closeSay path (.alreadyEnded o) = a ++ Outcome.render o ++ b :=
   ⟨s!"[close] the run in {path} already ended: ", " It is not closed again.", by simp [closeSay]⟩
 
@@ -409,7 +409,7 @@ theorem closeOut_exit (path : String) (log : List Entry) (json : Option String) 
   unfold closeOut
   cases closeVerdict log json <;> rfl
 
-theorem closeOut_exit_closed (path : String) (log : List Entry) (json : Option String) (o : LungSpec.Outcome.Outcome)
+theorem closeOut_exit_closed (path : String) (log : List Entry) (json : Option String) (o : VbmWork.Outcome)
     (h : closeVerdict log json = .closed o) : (closeOut path log json).exit = 0 := by
   rw [closeOut_exit, h]; rfl
 
@@ -420,10 +420,10 @@ theorem closeOut_exit_refused (path : String) (log : List Entry) (json : Option 
 /-- **The words of a continuation refused because the run has ended**, naming the outcome the journal holds (`Outcome.render`: the record's
 own, never a sentence of ours) and saying that no model call was made. That such a journal accepts no delivery is
 `Session.runEnded_not_acceptable`; the handler prints this line and returns `contExit` (`contSay`). -/
-def refuseEnded (path : String) (o : LungSpec.Outcome.Outcome) : String :=
+def refuseEnded (path : String) (o : VbmWork.Outcome) : String :=
   s!"[continue] the session in {path} has ended: " ++ Outcome.render o ++ " It is not continued; no model call was made."
 
-theorem refuseEnded_mentions (path : String) (o : LungSpec.Outcome.Outcome) :
+theorem refuseEnded_mentions (path : String) (o : VbmWork.Outcome) :
     ∃ a b, refuseEnded path o = a ++ Outcome.render o ++ b :=
   ⟨s!"[continue] the session in {path} has ended: ", " It is not continued; no model call was made.", by simp [refuseEnded]⟩
 
@@ -434,7 +434,7 @@ refused); a call is in flight (refused: settling it is `--recover`'s business, a
 context nothing finished); the switch is off (a round's end is only recorded under `LUNG_SESSION=1`, so there is nothing to continue); or the
 session is woken. -/
 inductive ContVerdict where
-  | ended (o : LungSpec.Outcome.Outcome)
+  | ended (o : VbmWork.Outcome)
   | notStarted
   | inFlight
   | offSwitch
@@ -452,7 +452,7 @@ def contVerdict (session : Bool) (log : List Entry) : ContVerdict :=
     else if Session.phase log = Session.Phase.roundEnded then (if session then .go else .offSwitch) else .inFlight
 
 /-- **`--continue` refuses a run that has ended, and names it** (`Session.runEnded_not_acceptable`: a run end accepts no delivery). -/
-theorem contVerdict_ended (session : Bool) (log : List Entry) (o : LungSpec.Outcome.Outcome)
+theorem contVerdict_ended (session : Bool) (log : List Entry) (o : VbmWork.Outcome)
     (h : Outcome.outcomeOf log = some o) : contVerdict session log = .ended o := by
   simp [contVerdict, h]
 
@@ -497,7 +497,7 @@ def contSay (path : String) : ContVerdict → String
   | .inFlight => s!"[continue] the session in {path} has a call in flight: settle it with `lung-agent --recover {path}` first. It is not continued; no model call was made."
   | .offSwitch => s!"[continue] {path} is at a round end, and a round end is only recorded under LUNG_SESSION=1: set it, on the same host and in the same work tree. It is not continued; no model call was made."
 
-theorem contSay_ended (path : String) (o : LungSpec.Outcome.Outcome) : contSay path (.ended o) = refuseEnded path o := rfl
+theorem contSay_ended (path : String) (o : VbmWork.Outcome) : contSay path (.ended o) = refuseEnded path o := rfl
 
 /-- **The refusal `--continue` prints, as a plan**: `some` (the words and the exit code) when the continuation is refused, `none` when it goes.
 A handler that prints this and returns its code refuses exactly the refusals, and never has to look at the verdict. -/
@@ -554,7 +554,7 @@ round end, the same defined state `noOutcomeLine` names). The record's payload i
 `Session.roundKind` that decodes (`Outcome.decode`). A run end is not a round end (`Session.roundKind_ne_outcome`), so the run's
 own end never answers here. This is what `lung-agent round-end JOURNAL` prints (`CliPlan.roundSay`), read by a harness that must
 decide an item from its LAST ROUND (decision 0030; `pool/claim`'s `sessions` key). -/
-def roundOutcomeOf (es : List Entry) : Option LungSpec.Outcome.Outcome :=
+def roundOutcomeOf (es : List Entry) : Option VbmWork.Outcome :=
   es.foldl (fun acc e =>
     match e with
     | .record k j =>
@@ -583,7 +583,7 @@ theorem roundOutcomeOf_snoc_other (es : List Entry) (k : String) (j : String) (h
   simp [roundOutcomeOf, hk]
 
 /-- **The last round end's record answers**, its payload read by the spec's own decoder. -/
-theorem roundOutcomeOf_snoc_round (es : List Entry) (j : String) (o : LungSpec.Outcome.Outcome)
+theorem roundOutcomeOf_snoc_round (es : List Entry) (j : String) (o : VbmWork.Outcome)
     (h : (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
     roundOutcomeOf (es ++ [Entry.record Session.roundKind j]) = some o := by
   rw [roundOutcomeOf_append]
@@ -591,13 +591,13 @@ theorem roundOutcomeOf_snoc_round (es : List Entry) (j : String) (o : LungSpec.O
 
 /-- **The run's end is not a round end**: appending it leaves the answer as it was (so a task the harness closed still shows
 the outcome of the round that finished it, `roundOutcomeOf_survives_close`). -/
-theorem roundOutcomeOf_run_end (es : List Entry) (o : LungSpec.Outcome.Outcome) :
+theorem roundOutcomeOf_run_end (es : List Entry) (o : VbmWork.Outcome) :
     roundOutcomeOf (es ++ [LungSpec.Outcome.record o]) = roundOutcomeOf es :=
   roundOutcomeOf_snoc_other es "outcome" o.toJson.compress (fun h => Session.roundKind_ne_outcome h.symm)
 
 /-- **A task's journal holds the round's outcome after the round, and still after the harness closed the run**. -/
-theorem roundOutcomeOf_survives_close (es : List Entry) (j : String) (o : LungSpec.Outcome.Outcome)
-    (h : (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) (oc : LungSpec.Outcome.Outcome) :
+theorem roundOutcomeOf_survives_close (es : List Entry) (j : String) (o : VbmWork.Outcome)
+    (h : (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) (oc : VbmWork.Outcome) :
     roundOutcomeOf (es ++ [Entry.record Session.roundKind j, LungSpec.Outcome.record oc]) = some o := by
   have h1 : roundOutcomeOf (es ++ [Entry.record Session.roundKind j]) = some o := roundOutcomeOf_snoc_round es j o h
   have h2 : roundOutcomeOf ((es ++ [Entry.record Session.roundKind j]) ++ [LungSpec.Outcome.record oc]) = some o := by
@@ -608,12 +608,12 @@ theorem roundOutcomeOf_survives_close (es : List Entry) (j : String) (o : LungSp
 /-- **The concrete case**: the log a session of one round leaves — the round's round end, then the harness's run end — reads
 back as the round's outcome (`done`). The `endReads` hypothesis is `Outcome.outcomeOf_record`'s own (the toolchain's JSON text
 functions), as in `Session`. -/
-theorem witness_roundOutcome (hp : Session.endReads (LungSpec.Outcome.Outcome.done []))
-    (hok : (LungSpec.Outcome.Outcome.done []).ok = true) :
-    roundOutcomeOf (Session.roundRecord (LungSpec.Outcome.Outcome.done []) :: [LungSpec.Outcome.record (LungSpec.Outcome.Outcome.done [])])
-      = some (LungSpec.Outcome.Outcome.done []) := by
-  have h : (Json.parse (Lean.Json.compress ((LungSpec.Outcome.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
-      = some (LungSpec.Outcome.Outcome.done []) := by
+theorem witness_roundOutcome (hp : Session.endReads (VbmWork.Outcome.done []))
+    (hok : (VbmWork.Outcome.done []).ok = true) :
+    roundOutcomeOf (Session.roundRecord (VbmWork.Outcome.done []) :: [LungSpec.Outcome.record (VbmWork.Outcome.done [])])
+      = some (VbmWork.Outcome.done []) := by
+  have h : (Json.parse (Lean.Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
+      = some (VbmWork.Outcome.done []) := by
     simp only [Session.endReads] at hp
     rw [hp]
     exact LungSpec.Outcome.decode_toJson hok

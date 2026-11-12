@@ -36,51 +36,30 @@ open VbmWork (Tag Kind)
 
 /-! ## The outcome -/
 
-/-- A cited tool result: the provider's id of the call, and a quoted span of its result (`""`: the whole result). -/
-structure Evidence where
-  call : String
-  span : String
-  deriving DecidableEq, Repr
+/-! The cited tool result, the outcome, its tag, its citations and what makes it well formed are the vocabulary package's (`VbmWork`, decision 0037): the names this specification has always used are kept for them. -/
+open VbmWork (Outcome Citation fullOk)
 
-inductive Outcome where
-  | done (evidence : List Evidence)
-  | doneWithAssumptions (assumptions : List String) (evidence : List Evidence)
-  | blocked (kind : Kind) (reason : String) (evidence : List Evidence)
-  | needsClarification (question default : String) (evidence : List Evidence)
-  deriving DecidableEq, Repr
+abbrev Evidence := Citation
+abbrev evOk := VbmWork.citationsOk
 
-def Outcome.tag : Outcome → Tag
-  | .done _ => .done | .doneWithAssumptions _ _ => .doneWithAssumptions | .blocked _ _ _ => .blocked | .needsClarification _ _ _ => .needsClarification
-
-/-- The call ids an outcome cites. -/
-def Outcome.evidence : Outcome → List Evidence
-  | .done ev | .doneWithAssumptions _ ev | .blocked _ _ ev | .needsClarification _ _ ev => ev
-
-def fullOk (s : String) : Bool := decide (0 < s.length)
-def evOk (ev : List Evidence) : Bool := ev.all fun e => fullOk e.call
-
-/-- **Well-formed**: the text that must say something does (`done_with_assumptions` assumes something, `blocked` says why, `needs_clarification` asks and has a default). Nothing is bounded above. -/
-def Outcome.ok : Outcome → Bool
-  | .done ev => evOk ev
-  | .doneWithAssumptions as ev => !as.isEmpty && as.all fullOk && evOk ev
-  | .blocked _ r ev => fullOk r && evOk ev
-  | .needsClarification q d ev => fullOk q && fullOk d && evOk ev
+/-- The call ids an outcome cites (the package calls them citations). -/
+def _root_.VbmWork.Outcome.evidence (o : Outcome) : List Evidence := o.citations
 
 /-! ## The words on the wire: the `finish` call's arguments, and the journal's record
 
 One shape for both: `{"outcome": tag, "assumptions": [..], "kind": .., "reason": .., "question": .., "default": .., "evidence": [{"call": .., "span": ..}]}`, the fields each tag reads. -/
 
-def Evidence.toJson (e : Evidence) : Json := Json.mkObj [("call", e.call), ("span", e.span)]
+def _root_.VbmWork.Citation.toJson (e : Evidence) : Json := Json.mkObj [("call", e.call), ("span", e.span)]
 
-def evJson (ev : List Evidence) : Json := Json.arr (ev.map Evidence.toJson).toArray
+def evJson (ev : List Evidence) : Json := Json.arr (ev.map Citation.toJson).toArray
 
-def Outcome.fields : Outcome → List (String × Json)
+def _root_.VbmWork.Outcome.fields : Outcome → List (String × Json)
   | .done ev => [("outcome", "done"), ("evidence", evJson ev)]
   | .doneWithAssumptions as ev => [("outcome", "done_with_assumptions"), ("assumptions", Json.arr (as.map Json.str).toArray), ("evidence", evJson ev)]
   | .blocked k r ev => [("outcome", "blocked"), ("kind", k.name), ("reason", r), ("evidence", evJson ev)]
   | .needsClarification q d ev => [("outcome", "needs_clarification"), ("question", q), ("default", d), ("evidence", evJson ev)]
 
-def Outcome.toJson (o : Outcome) : Json := Json.mkObj o.fields
+def _root_.VbmWork.Outcome.toJson (o : Outcome) : Json := Json.mkObj o.fields
 
 def getS (j : Json) (k : String) : Option String := (j.getObjVal? k).toOption.bind (·.getStr?.toOption)
 def getL (j : Json) (k : String) : Option (List Json) := ((j.getObjVal? k).toOption.bind (·.getArr?.toOption)).map (·.toList)
@@ -224,38 +203,38 @@ theorem parse_byModel {j : Json} {k : Kind} {r : String} {ev : List Evidence} (h
   simp only [parse, Option.filter_eq_some_iff] at h
   simpa using (Bool.and_eq_true_iff.mp h.2).2
 
-theorem evJson_get (ev : List Evidence) : (evJson ev).getArr? = .ok (ev.map Evidence.toJson).toArray := rfl
+theorem evJson_get (ev : List Evidence) : (evJson ev).getArr? = .ok (ev.map Citation.toJson).toArray := rfl
 
 theorem Evidence.ofJson_toJson (e : Evidence) : Evidence.ofJson e.toJson = some e := by
-  have h0 : (Evidence.toJson e).getObjVal? "call" = .ok (Json.str e.call) := Records.mkObj_get _ ["call", "span"] rfl (by decide) (by simp)
-  have h1 : (Evidence.toJson e).getObjVal? "span" = .ok (Json.str e.span) := Records.mkObj_get _ ["call", "span"] rfl (by decide) (by simp)
+  have h0 : (Citation.toJson e).getObjVal? "call" = .ok (Json.str e.call) := Records.mkObj_get _ ["call", "span"] rfl (by decide) (by simp)
+  have h1 : (Citation.toJson e).getObjVal? "span" = .ok (Json.str e.span) := Records.mkObj_get _ ["call", "span"] rfl (by decide) (by simp)
   simp [Evidence.ofJson, getS, h0, h1, Json.getStr?, Except.toOption, pure, Except.pure]
 
-theorem evidence_roundtrip (ev : List Evidence) : (ev.map Evidence.toJson).mapM Evidence.ofJson = some ev := by
+theorem evidence_roundtrip (ev : List Evidence) : (ev.map Citation.toJson).mapM Evidence.ofJson = some ev := by
   induction ev with
   | nil => rfl
   | cons e es ih => simp only [List.map_cons, List.mapM_cons, Evidence.ofJson_toJson, ih]; rfl
 
-def Outcome.keys : Outcome → List String
+def _root_.VbmWork.Outcome.keys : Outcome → List String
   | .done _ => ["outcome", "evidence"]
   | .doneWithAssumptions _ _ => ["outcome", "assumptions", "evidence"]
   | .blocked _ _ _ => ["outcome", "kind", "reason", "evidence"]
   | .needsClarification _ _ _ => ["outcome", "question", "default", "evidence"]
 
-theorem Outcome.keys_nodup (o : Outcome) : o.keys.Nodup := by cases o <;> simp [Outcome.keys]
+theorem _root_.VbmWork.Outcome.keys_nodup (o : Outcome) : o.keys.Nodup := by cases o <;> simp [Outcome.keys]
 
 theorem toJson_get (o : Outcome) {k : String} {v : Json} (hm : (k, v) ∈ o.fields) : o.toJson.getObjVal? k = .ok v :=
   Records.mkObj_get o.fields o.keys (by cases o <;> rfl) o.keys_nodup hm
 
 theorem evidenceOf_of {j : Json} {ev : List Evidence} (h : j.getObjVal? "evidence" = .ok (evJson ev)) : evidenceOf j = some ev := by
   simp only [evidenceOf, h, evJson]
-  have hg : (Json.arr (ev.map Evidence.toJson).toArray).getArr? = .ok (ev.map Evidence.toJson).toArray := rfl
+  have hg : (Json.arr (ev.map Citation.toJson).toArray).getArr? = .ok (ev.map Citation.toJson).toArray := rfl
   rw [hg]
   simp only [Except.toOption]
   exact evidence_roundtrip ev
 
 theorem evidenceOf_toJson (o : Outcome) : evidenceOf o.toJson = some o.evidence :=
-  evidenceOf_of (toJson_get o (by cases o <;> simp [Outcome.fields, Outcome.evidence]))
+  evidenceOf_of (toJson_get o (by cases o <;> simp [Outcome.fields, Outcome.evidence, VbmWork.Outcome.citations]))
 
 theorem getS_of {j : Json} {k s : String} (h : j.getObjVal? k = .ok (Json.str s)) : getS j k = some s := by
   simp [getS, h, Json.getStr?, Except.toOption, pure, Except.pure]
@@ -340,12 +319,12 @@ theorem lastWords_ok (final : Bool) (text : String) : fullOk (lastWords final te
 /-- **Every end is a well-formed outcome.** -/
 theorem ofReport_ok (store : Array String) (final : Bool) (p : Payload) : (ofReport store final p).ok = true := by
   cases p with
-  | failure k => simp [ofReport, Outcome.ok, failedReason_ok, evOk]
+  | failure k => simp [ofReport, Outcome.ok, failedReason_ok, VbmWork.citationsOk]
   | ref h n =>
     simp only [ofReport]
     cases hf : finishOf (store.getD h "") with
     | some o => exact finishOf_ok hf
-    | none => simp [Outcome.ok, lastWords_ok, evOk]
+    | none => simp [Outcome.ok, lastWords_ok, VbmWork.citationsOk]
 
 /-- **A reply that carries a valid `finish` ends the run in that outcome.** -/
 theorem ofReport_finish {store : Array String} {final : Bool} {h n : Nat} {o : Outcome} (hf : finishOf (store.getD h "") = some o) :
@@ -402,7 +381,7 @@ theorem writeStopOutcome_some {ro : List String} {work : String} {error : Option
       simp only [String.length_append]
       have : 0 < Refusal.writeStopReason.length := by decide +kernel
       omega
-    simp only [Outcome.ok, fullOk, evOk, Bool.and_eq_true, decide_eq_true_eq, List.all_nil, and_true]
+    simp only [Outcome.ok, fullOk, VbmWork.citationsOk, Bool.and_eq_true, decide_eq_true_eq, List.all_nil, and_true]
     exact hl
 
 theorem writeStopOutcome_none {ro : List String} {work : String} {error : Option String} {outs : List String}
