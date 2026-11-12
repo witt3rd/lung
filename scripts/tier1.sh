@@ -79,6 +79,8 @@ scripts/build-all.sh
 .land/tool/bin/land-lean trust
 # 2d. The proof recheck (vbm-land docs/lean-gates.md, `land-lean recheck`): every proof of LungSpec and Lung and of everything they import (the vendored libraries and Lean's core included) replayed by a second kernel, leanchecker --fresh; its own negative self-test first. About 2 minutes, so it runs in the background beside the tests and is collected at the end.
 .land/tool/bin/land-lean recheck --selftest >"$run/recheck.out" 2>&1 & recheck_pid=$!
+# 2e. The obligation ledger (vbm-land docs/lean-gates.md, `land-lean ledger`): docs/proof-ledger.md rendered, every theorem a claim names checked, and each claim classed by whether its theorems are about code `lung-agent` runs. Reported, never gated (decision 0022): .land/lean.conf names no baseline.
+.land/tool/bin/land-lean ledger --selftest
 tstage 3
 # 3. Offline self-tests: the provider-error classification table against recorded substrate errors.
 .lake/build/bin/lung-check     # the ports' conformance suites (journal, inbox, verifier) incl. two broken backends each must reject; provider-error classification; the python executor; stream folding

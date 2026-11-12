@@ -1,31 +1,22 @@
 import Lean
 import LungSpec
+import LandLedger
 /-! # The obligation ledger (decision 0007, section 7)
 
 Every claim the system makes, keyed by the rung-fleet prop it discharges (`docs/rung-fleet-props.md`) or by the system
 theorem clause (`system.*`). A claim is `proved` only by naming theorems (double-backtick names are checked at
 elaboration, so a renamed or deleted theorem breaks this file), `partial` when theorems cover only a part (the note says
 which part is open), `open` when nothing is proved, or `limit` when no machine decides it (the note says who carries it).
-`scripts/LedgerGate.lean` renders `docs/proof-ledger.md` from this list and ratchets it: proved may only rise, open may
+`land-lean ledger` renders `docs/proof-ledger.md` from this list and ratchets it: proved may only rise, open may
 only fall. A report may not call anything verified that is not `proved`. -/
 open Lean LungSpec LungSpec.System LungSpec.Steward
 open LungSpec.Chief (take_needs_complete_ask close_needs_landed hold_key_fresh restart_guard)
 open LungSpec.RoleGuard (admit_iff_depth_rule spawn_keeps_admission no_fourth_level)
 open LungSpec.Policy (allow_bounded cost_cached_mono excerpt_fits admit_window_free ctxLimitOf_window_free windowChoice_env modelChoice_role_wins modelChoice_fleet_over_house sameModel_refl mask_clean)
 
-inductive Status where
-  | proved (thms : List Name)
-  | partly (thms : List Name) (open_ : String)
-  | open_ (note : String)
-  | limit (carriedBy : String)
+open Land.Ledger
 
-structure Obligation where
-  slug   : String
-  status : Status
-
-def O (slug : String) (s : Status) : Obligation := ⟨slug, s⟩
-
-def ledger : List Obligation := [
+def rawLedger : List Obligation := [
   -- 1 what the fleet is
   O "fleet-is-a-product-crate" (.limit "design convention; checked by review"),
   O "native-members-only" (.limit "design convention: no foreign-harness code path exists"),
@@ -123,3 +114,12 @@ def ledger : List Obligation := [
   O "system.no-forbidden-channel" (.partly [``turnStep_sends, ``crew_cross_branch_refused, ``inject_sound] "the machine addresses only its commissioner or the sender it refused (proved over the closed alphabets); delivery between hosts is the commission and inbox handlers' (a world-level statement is open)"),
   O "system.budget-never-exceeded" (.proved [``agent_left_within_cap, ``turn_left_within_cap, ``turnCore_calls_need_budget])
 ]
+
+/-- What the ledger adds to a claim the theorems do not say by themselves (the generated ledger prints it beside the claim). -/
+def caveats : List (String × String) := [
+  ("a-spend-cap-stops-and-says-why", "bounds ISSUED CALLS (cap = budget + 1), not real spend: `Agent.spent` is the amount REMAINING (renaming it to `left` is a spec change, the owner's call), an in-flight call's cost saturates, and the call breaker (calls per hour) is the second guard"),
+  ("an-observer-cannot-prompt", "proved of the machine, not live: the driver stamps every inbox item owner, sender 1 (Interp.lean:62), so the observer branch is never taken until intake stamps channels"),
+  ("a-steer-is-an-inbox-item", "the steer from the parent is live; the follow-up rule (a non-parent sender) is proved of the machine, not live: every inbox sender is 1 until intake stamps senders"),
+  ("escalation-goes-up-one-level", "the peer and observer rules are proved of the machine, not live: every inbox item is stamped owner, sender 1 until intake stamps channels")]
+
+def ledger : List Obligation := rawLedger.map fun o => match caveats.lookup o.slug with | some c => o.withCaveat c | none => o

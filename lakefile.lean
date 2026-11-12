@@ -23,6 +23,10 @@ require «vbm-context» from "vendor/vbm-context"
 lean_lib Lung where
   srcDir := "impl"
 
+lean_lib LandLedger where   -- the obligation-ledger vocabulary and walk the landing tool ships (`land-lean ledger`)
+  srcDir := ".land/tool/lean"
+  roots := #[`LandLedger, `LandWalk]
+
 lean_lib LungSpec where
   srcDir := "spec"
   -- every module under spec/ is built, imported by the umbrella or not: a spec island cannot hide from the build

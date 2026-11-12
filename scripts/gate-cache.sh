@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 
 cmd=${1:-}; name=${2:-}
 case $cmd in key|inputs|lookup|store) ;; *) echo "usage: gate-cache.sh key|inputs|lookup|store NAME" >&2; exit 2;; esac
-case $name in closure|closure-emit|ledger|fgate|lung-check) ;; *) echo "gate-cache: unknown gate '$name' (not cacheable)" >&2; [ "$cmd" = key ] || [ "$cmd" = inputs ] && exit 2; exit 1;; esac
+case $name in closure|closure-emit|fgate|lung-check) ;; *) echo "gate-cache: unknown gate '$name' (not cacheable)" >&2; [ "$cmd" = key ] || [ "$cmd" = inputs ] && exit 2; exit 1;; esac
 
 # the files a gate reads (sorted, tracked or new, never ignored); what it scans as a directory is listed by `git ls-files -co`, so a new file under it counts at once
 files() { git ls-files -co --exclude-standard -- "$@" | LC_ALL=C sort -u; }
@@ -28,9 +28,6 @@ closure_inputs() {   # scripts/ClosureGate.lean: the module sources it measures,
 inputs() {
   case $name in
     closure|closure-emit) closure_inputs;;
-    ledger)   # scripts/LedgerGate.lean imports the oleans of spec/ and impl/ (the build is a function of them), reads its baseline and bridges, and REWRITES docs/proof-ledger.md: the key is taken
-              # after the run too (a store), so a hit means that file already holds what the gate renders
-      { common; files spec impl substrate scripts/LedgerGate.lean scripts/ledger-baseline.txt scripts/ledger-bridges.txt docs/proof-ledger.md; } | LC_ALL=C sort -u;;
     fgate)    # scripts/fgate.sh --selftest: the probes and the agent are the artifacts; it reads its baseline, the counting shim, the mock model and its launcher
       { common; printf '%s\n' impl/Lung/Footprint.lean scripts/fgate.sh scripts/fgate-shim.c scripts/footprint-baseline.txt scripts/mock-serve.sh scripts/mock_llm.py; } | LC_ALL=C sort -u;;
     lung-check)   # the binary is the code; what it reads from the tree are the goldens its suites compare with (scripts/test_gate_cache.sh: every file its sources name as a literal is here)

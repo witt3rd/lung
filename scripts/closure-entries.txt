@@ -1,0 +1,2 @@
+# The entry points whose reach the obligation ledger classes a proof by (`land-lean ledger`): `main` of Lung.CoreMain, the binary lung-agent.
+main
