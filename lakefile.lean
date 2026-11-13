@@ -22,6 +22,9 @@ require «vbm-context» from "vendor/vbm-context"
 /-- The vocabulary of work (decision 0037; vbm-work docs/decisions/0001): the typed outcome's alphabet and the review words. -/
 require «vbm-work» from "vendor/vbm-work"
 
+/-- The orchestrator: the task cycle as a pure state machine (decisions 0039, 0040), with its wire and its conformance vectors. -/
+require «vbm-orchestrator» from "vendor/vbm-orchestrator"
+
 @[default_target]
 lean_lib Lung where
   srcDir := "impl"

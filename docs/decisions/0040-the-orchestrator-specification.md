@@ -1,6 +1,6 @@
 # 0040: `vbm-orchestrator`: the specification, as an outline
 
-Status: outline 2026-11-12, REVISED the same day: the first draft had a hard cap on rounds and on revalidations, which is the numeric threshold standing in for understanding that 0032 and the principles forbid. Progress is the Judge's; the fuse and a wall deadline are the only hard stops. To become the first specification of the repository. Implements 0039 (the contract) on 0037 (`vbm-work` v0.2.0) and 0038 (the decomposition).
+Status: the specification is complete and released (`vbm-orchestrator` v0.6.0: the machine, 12 proved claims, the reference model, 28 conformance vectors, the wire). The interpreter's first slice (the ports, the loop, and the suite that runs the loop over all 28 vectors, with mutants that must fail) is `Lung.Orchestrate` / `Lung.OrchestrateCheck`, unwired; the real ports and the wiring behind a flag are next. Outline 2026-11-12, REVISED the same day: the first draft had a hard cap on rounds and on revalidations, which is the numeric threshold standing in for understanding that 0032 and the principles forbid. Progress is the Judge's; the fuse and a wall deadline are the only hard stops. To become the first specification of the repository. Implements 0039 (the contract) on 0037 (`vbm-work` v0.2.0) and 0038 (the decomposition).
 It is deliberately close to Lean: when it holds, writing the specification is transcription, and the open questions at the end are the only things left to settle.
 
 ## What the machine is

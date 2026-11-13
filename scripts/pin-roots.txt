@@ -5,3 +5,4 @@ vbm-llm VbmLlm
 vbm-journal VbmJournal
 vbm-context VbmContext
 vbm-work VbmWork
+vbm-orchestrator VbmOrchestrator

@@ -3,4 +3,5 @@ vbm-json https://github.com/witt3rd/vbm-json.git v0.1.0 f9344176ae97fe1ff3e93c08
 vbm-llm https://github.com/witt3rd/vbm-llm.git v0.1.0 bd445d5c77746a0466f0f5771ddc4be42c8b9bd8 a913efa0a6d6c0ad76b83e475daa44c0b61263e18a748a907ae0008f652b3172
 vbm-journal https://github.com/witt3rd/vbm-journal.git v0.1.0 16540cbcbfe19f4463e2d89bff0abf1f48c0c4cf f026fd0f96feadf3d03e775e17435a3ac2a8477fe3f2964ceac6a0006abbb03f
 vbm-context https://github.com/witt3rd/vbm-context.git v0.1.0 4c9cc8479101a623b44a4c135e157cd57e5ed46a b64d5fb08ec5730994a7afbe83733375069073a9df07067600ccdf041504f696
-vbm-work https://github.com/witt3rd/vbm-work.git v0.2.0 a354070ceca8ea05d80457ed29aa214a9f6da921 0c57e4ba304db936f7a5ea8d45f54e7d3977ccba1666084db986a41cb4bc4398
+vbm-work https://github.com/witt3rd/vbm-work.git v0.3.0 70ddde5fe74f2f619fa0ae719c68083f44d4113c 1051d9bab54bb754d736a6b22eb8eb03154ccc3eaa1d19a057951f68351f54b6
+vbm-orchestrator https://github.com/witt3rd/vbm-orchestrator.git v0.6.0 be0885b62539b030b4ad1ef444906fb74f14f90e 19a9411692ef40dd6f796b1057b24d98ed21415e391da9e9ed9089f1306a6a8a
