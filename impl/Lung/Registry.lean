@@ -70,6 +70,7 @@ import Lung.ShowCheck
 import Lung.SignCheck
 import Lung.Store
 import Lung.SubstrateCheck
+import Lung.TaskVerifyCheck
 import Lung.ToolPortsCheck
 import Lung.Verifier
 import Lung.WireErrorCheck
@@ -147,6 +148,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.SignCheck", Lung.SignCheck.selfTest),
   ("Lung.Store", Lung.Store.selfTest),
   ("Lung.SubstrateCheck", Lung.SubstrateCheck.selfTest),
+  ("Lung.TaskVerifyCheck", Lung.TaskVerifyCheck.selfTest),
   ("Lung.ToolPortsCheck", Lung.ToolPortsCheck.selfTest),
   ("Lung.Verifier", Lung.Verifier.selfTest),
   ("Lung.WireErrorCheck", Lung.WireErrorCheck.selfTest),

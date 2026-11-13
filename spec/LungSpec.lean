@@ -140,6 +140,7 @@ import LungSpec.Stuck
 import LungSpec.Substrate
 import LungSpec.Supervisor
 import LungSpec.System
+import LungSpec.TaskVerify
 import LungSpec.ToolPorts
 import LungSpec.Tools
 import LungSpec.Topology
