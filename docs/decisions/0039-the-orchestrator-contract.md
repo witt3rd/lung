@@ -1,6 +1,6 @@
-# 0039: the task and the orchestrator's contract (DRAFT for the captain)
+# 0039: the task and the orchestrator's contract
 
-Status: draft 2026-11-12; nothing here is decided until the open questions at the end are answered. Builds on 0035 (the two machines), 0037 (`vbm-work`),
+Status: decided 2026-11-12 (captain: "as you recommend", on the six questions below, whose answers are recorded in "Decided"). Builds on 0035 (the two machines), 0037 (`vbm-work`),
 0038 (the decomposition), 0031 (reviewers), 0030 (sessions), 0020 (typed outcomes).
 
 ## What exists today (read from `pool/claim` and `scripts/task`, not from memory)
@@ -49,18 +49,14 @@ The properties to prove (each with a witness that its hypothesis can hold):
 return typed findings), `Landing` (land the validated tree, return `landed(sha)` or a typed refusal). The lander (vbm-land) DEFINES the principles, the reviewer
 definitions and the checks as data and performs the landing; it runs nothing agentic (0035).
 
-## Open questions (the captain's)
+## Decided (the captain, 2026-11-12: the recommendations below)
 
-1. **Checks run once, on the rebased tree** (the standard). The cycle you described is lint and test, then reviewers, then push. But today the lander
-   validates and pushes in ONE step, so lint and test before the reviewers would run twice (once here, once in the lander). Proposal: the lander gets two
-   steps, `validate` (rebase, run every check, no push; returns the rebased commit it tested) and `push` (a fast-forward of exactly that commit; if the base moved,
-   validate again). Reviewers then see the validated rebased tree, a repair re-validates, and nothing runs twice. This is a vbm-land feature. Alternative: accept the double run.
-2. **Two kinds of "class"**: agree to the names above (`ChangeClass` in the task; the model class in the profile)?
-3. **New kinds of block.** The cycle closes in outcomes today's fourteen kinds do not name (`reviewFindings` after the rounds, `unableToReview`, a conflict
-   left unresolved, rounds exhausted). They are journal words: adding them is a change to every reader of the journal. Add them to the one list of kinds (0037), as new words only?
-4. **The round bound** (`repair_rounds` today): a policy value of the host profile, or of the project's lander definitions?
-5. **Reviewer definitions**: where does the lander keep them (a directory of data files in `.land/`), and who writes the first set (the viewpoints: correctness, the repository's own rules, security)?
-6. **Preparation** (the clone cache, the worktree, the prebuild that takes about 145 s on a cold host) is the `Workspace` port: in scope of this machine, or the dispatcher's?
+1. **Checks run once, on the rebased tree: a two-step lander.** vbm-land gets `validate` (rebase, run every check, no push; returns the rebased commit it tested) and `push` (a fast-forward of exactly that commit; if the base moved, validate again). Reviewers see the validated rebased tree, a repair re-validates, and nothing runs twice. Lands in vbm-land before the orchestrator's interpreter.
+2. **Names:** `ChangeClass` in the task (docs, impl, spec, tightening, loosening, trustedC, infra, scout; the words are the constructor names, `impl` the default the pool already stores); the model class and the reasoning level belong to the worker's profile.
+3. **New kinds of block, new words only, four:** `checksFailed`, `reviewFindings`, `unableToReview`, `conflictUnresolved`. Running out of rounds is NOT a kind: a task that exhausts its rounds closes as the kind of its LAST failure (what the requester can act on). `reviewFindings` and `unableToReview` are already the pool's words (0031). All four are the harness's own: a model may never claim them (`byModel` is false). No existing word changes; an old journal decodes as before.
+4. **The round bound** is a policy value of the host profile (it protects spend: a runaway repair loop), named with that harm; a project's lander definitions may override it later.
+5. **Reviewer definitions** are data files the lander owns (in `.land/`); the first set (correctness, the repository's own rules, security) is written after the machine exists.
+6. **Preparation and cleanup are the orchestrator's `Workspace` port** (the clone cache, the worktree, the prebuild, the destroy); the dispatcher only hands over a task and takes back an outcome.
 
 ## Order after the answers
 
