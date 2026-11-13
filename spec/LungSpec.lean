@@ -85,6 +85,7 @@ import LungSpec.Observer
 import LungSpec.ObserverWire
 import LungSpec.Off
 import LungSpec.OffGate
+import LungSpec.OrchJudge
 import LungSpec.Outcome
 import LungSpec.OutcomeEnd
 import LungSpec.PathGuard
