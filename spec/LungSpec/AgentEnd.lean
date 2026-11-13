@@ -1,0 +1,86 @@
+import VbmWork
+/-! # What the harness does with a finished run, decided from its typed end alone (the orchestrator's agent port)
+
+A run ends with a typed outcome in its journal, or with none (a wall kill, a crash, a route that never answered). The harness commits the change of a done-type end and of nothing else
+(`scripts/task`'s rule, now a function), reports every other end as it stands, and reports a missing end as a typed `blocked noFinish`: it never reads the run's words to decide. A commit that fails
+is a typed `blocked runFailed` and reports no commit. Whether a done end with nothing to commit is a failure is the orchestrator's (it closes `noProgress`), not decided here.
+
+STATUS: unwired (the orchestrator's interpreter takes it). Decision: `docs/decisions/0040-the-orchestrator-specification.md`. -/
+namespace LungSpec.AgentEnd
+open VbmWork
+
+/-- What the harness does next. -/
+inductive Plan where
+  /-- A done-type end: commit the change, then report the outcome with the commit. -/
+  | commit (o : Outcome)
+  /-- Any other end: report it as it stands, with no commit. -/
+  | report (o : Outcome)
+  deriving DecidableEq, Repr
+
+/-- The end of a run that left none: typed, with the agent's exit code carried as a number for a person. -/
+def noEnd (exit : Nat) : Outcome :=
+  .blocked .noFinish ("the run ended with no typed outcome (the agent exited " ++ toString exit ++ ")") []
+
+/-- The tags whose change is committed. -/
+def commits : Tag → Bool
+  | .done | .doneWithAssumptions => true
+  | .blocked | .needsClarification => false
+
+/-- **The plan for a finished run**, from the journal's typed end (none: it left no end) and the agent's exit code. -/
+def planOf (exit : Nat) : Option Outcome → Plan
+  | some o => if commits o.tag then .commit o else .report o
+  | none => .report (noEnd exit)
+
+/-- **What is reported after a commit was tried**: the outcome with the commit when it succeeded (`none`: nothing was changed, the orchestrator decides what that means); a typed `blocked runFailed`
+and no commit when git failed. -/
+def afterCommit (o : Outcome) : Except String (Option String) → Outcome × Option String
+  | .ok c => (o, c)
+  | .error e => (.blocked .runFailed ("the change could not be committed: " ++ e) [], none)
+
+/-- **A commit is only ever made for a done-type end.** -/
+theorem planOf_commit_done (exit : Nat) (e : Option Outcome) (o : Outcome) (h : planOf exit e = .commit o) :
+    o.tag = .done ∨ o.tag = .doneWithAssumptions := by
+  unfold planOf at h
+  cases e with
+  | none => simp at h
+  | some x =>
+    simp only at h
+    split at h
+    · rename_i hc
+      have : x = o := by injection h
+      subst this
+      cases ht : x.tag <;> simp_all [commits]
+    · simp at h
+
+/-- A run that left no end is reported blocked `noFinish`, never committed. -/
+theorem planOf_none (exit : Nat) : planOf exit none = .report (noEnd exit) := rfl
+
+/-- A blocked or needs-clarification end is reported as it is. -/
+theorem planOf_blocked (exit : Nat) (k : Kind) (r : String) (cs : List Citation) :
+    planOf exit (some (.blocked k r cs)) = .report (.blocked k r cs) := rfl
+
+/-- A done end is committed. -/
+theorem planOf_done (exit : Nat) (cs : List Citation) : planOf exit (some (.done cs)) = .commit (.done cs) := rfl
+
+/-- **The end a run leaves none of is well formed** (it says why). -/
+theorem noEnd_ok (exit : Nat) : (noEnd exit).ok = true := by
+  have h1 : 0 < ("the run ended with no typed outcome (the agent exited ").length := by decide
+  have h2 : 0 < ("the run ended with no typed outcome (the agent exited " ++ toString exit ++ ")").length := by
+    rw [String.length_append, String.length_append]; omega
+  unfold noEnd Outcome.ok
+  simp only [fullOk, citationsOk, List.all_nil, Bool.and_eq_true, decide_eq_true_eq]
+  simpa using h2
+
+/-- A successful commit reports the outcome as it was, with the commit or none. -/
+theorem afterCommit_ok (o : Outcome) (c : Option String) : afterCommit o (.ok c) = (o, c) := rfl
+
+/-- **A commit that failed reports no commit, and a blocked `runFailed`.** -/
+theorem afterCommit_error (o : Outcome) (e : String) :
+    (afterCommit o (.error e)).2 = none ∧ (∃ r, (afterCommit o (.error e)).1 = .blocked .runFailed r []) :=
+  ⟨rfl, _, rfl⟩
+
+/-- Non-vacuity: a done end is committed, a blocked one is not, a missing one is `noFinish`. -/
+example : planOf 0 (some (.done [])) = .commit (.done []) ∧ planOf 0 (some (.blocked .budget "spent" [])) = .report (.blocked .budget "spent" []) ∧
+    planOf 137 none = .report (noEnd 137) := ⟨rfl, rfl, rfl⟩
+
+end LungSpec.AgentEnd
