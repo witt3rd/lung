@@ -20,3 +20,7 @@ Every run writes `trace.jsonl` in its evidence directory: each action the machin
 ## Rollback
 
 The flag is per host and defaults off. Turning it off returns the host to `pool/claim`'s own path with nothing else to undo. The old path is deleted only when a group has run clean on the whole fleet for a stretch the owner is content with.
+
+## Status log
+
+2026-11-13: group 1 (the orchestrated worker) is running as a canary on one host.
