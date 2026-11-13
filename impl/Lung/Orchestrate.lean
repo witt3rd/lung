@@ -22,6 +22,8 @@ structure Ports where
   report : Outcome → Option String → IO Unit
   /-- The world's own events (the lease is lost, the deadline passes), polled before every call. -/
   external : IO (Option Event)
+  /-- Told after every action: what was asked, what answered (`none`: the world intervened, or a report, which nothing answers) and how long it took. Observation only: nothing reads it back. -/
+  trace : Action → Option Event → Nat → IO Unit := fun _ _ _ => pure ()
 
 /-- Perform one action through its port. `none` for the report: nothing answers it, the run is over. -/
 def perform (p : Ports) : Action → IO (Option Event)
@@ -41,9 +43,12 @@ partial def drive (cfg : Config) (p : Ports) (s : State) (acts : List Action) : 
   | a :: rest =>
     unless rest.isEmpty do throw (IO.userError "the machine asked for more than one action at once")
     match ← p.external with
-    | some e => let r := step cfg s e; drive cfg p r.1 r.2   -- the world intervened: the pending call is not made
+    | some e => p.trace a (some e) 0; let r := step cfg s e; drive cfg p r.1 r.2   -- the world intervened: the pending call is not made
     | none =>
-      match ← perform p a with
+      let t0 ← IO.monoMsNow
+      let ev ← perform p a
+      p.trace a ev ((← IO.monoMsNow) - t0)
+      match ev with
       | none => pure s
       | some e => let r := step cfg s e; drive cfg p r.1 r.2
 

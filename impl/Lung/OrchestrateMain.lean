@@ -1,0 +1,90 @@
+import Lean.Data.Json
+import VbmOrchestratorWire
+import Lung.Orchestrate
+import Lung.OrchestrateLander
+import Lung.OrchestrateTaskAgent
+/-! # `lung-orchestrate`: one claimed task, driven by the orchestrator's machine
+
+The composition root of the orchestrated worker. It reads ONE typed JSON run spec (the claim writes it), builds the ports (the adopted worktree, the agent as `scripts/task`, the lander's two steps, no
+reviewers), drives the machine to its end through `Lung.Orchestrate.drive`, writes a typed trace of every action and event beside the run's evidence, and prints the one report as a JSON line on stdout:
+`{"outcome": ..., "landed": sha|null, "spent": picodollars}`. It decides nothing: every decision is the machine's (`vbm-orchestrator`) or a spec function.
+
+TEMPORARY(until: the dispatcher's workspace port makes the worktree): `prepare` adopts the worktree the claim made and `cleanup` leaves it to the claim's own teardown.
+TEMPORARY(until: the judge port lands, `LungSpec.OrchJudge`): the judge says `progressing` and nothing else, so the money fuse and the deadline are the only things that stop a repair loop (decision 0040 makes them the only HARD stops). -/
+namespace Lung.OrchestrateMain
+open Lean VbmOrchestrator Lung.Orchestrate
+
+structure RunSpec where
+  cfg : Config
+  /-- Wall-clock deadline, ms since the Unix epoch; none: no deadline. -/
+  deadlineMs : Option Nat
+  agent : Lung.OrchestrateTaskAgent.Spec
+
+def envOf (j : Json) : Except String (Array (String × Option String)) := do
+  let o ← j.getObj?
+  o.toList.toArray.mapM fun (k, v) => match v with
+    | .str s => pure (k, some s)
+    | .null => pure (k, none)
+    | _ => throw s!"the environment variable {k} is neither a string nor null"
+
+def getBool (j : Json) (k : String) : Except String Bool := do (← j.getObjVal? k).getBool?
+
+def RunSpec.ofJson (j : Json) : Except String RunSpec := do
+  let a ← j.getObjVal? "agent"
+  let cmd ← (← a.getObjVal? "command").getArr?
+  let command ← cmd.mapM fun x => x.getStr?
+  let reviewers ← (← (← j.getObjVal? "reviewers").getArr?).toList.mapM fun x => x.getStr?
+  let deadlineMs ← match j.getObjVal? "deadlineMs" with
+    | .ok .null | .error _ => pure none
+    | .ok v => pure (some (← v.getNat?))
+  pure { cfg := { fuse := ← VbmOrchestrator.Wire.getNat j "fuse", reviewers }, deadlineMs
+         agent := { command, cwd := ← VbmOrchestrator.Wire.getStr a "cwd", env := ← envOf (← a.getObjVal? "env"), workdir := ← VbmOrchestrator.Wire.getStr j "workdir",
+                    journal := ← VbmOrchestrator.Wire.getStr j "journal", scratch := ← VbmOrchestrator.Wire.getStr j "scratch",
+                    taskId := ← VbmOrchestrator.Wire.getStr j "taskId", prompt := ← VbmOrchestrator.Wire.getStr j "prompt", session := ← getBool a "session" } }
+
+def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+
+/-- The ports of the first deployment. -/
+def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (trace : IO.FS.Handle) : IO Ports := do
+  let t0 ← IO.monoMsNow
+  let n ← IO.mkRef 0
+  pure {
+    prepare := do
+      if ← System.FilePath.isDir sp.agent.workdir then pure .preparedOk else pure (.preparedFailed s!"the worktree {sp.agent.workdir} does not exist")
+    runAgent := fun r m => Lung.OrchestrateTaskAgent.runPort sp.agent prev r m
+    askJudge := fun _ _ _ => pure (.judged .progressing)
+    validate := fun c => Lung.OrchestrateLander.validatePort sp.agent.workdir c
+    review := fun _ => pure (.reviewed [])
+    push := fun c => Lung.OrchestrateLander.pushPort sp.agent.workdir c
+    cleanup := pure .cleaned
+    report := fun o l => do
+      let spent ← prev.get
+      IO.println (Json.mkObj [("outcome", VbmOrchestrator.Wire.outcomeJ o), ("landed", VbmOrchestrator.Wire.optS l), ("spent", toJson spent)]).compress
+    external := do
+      match sp.deadlineMs with
+      | some d => if (← nowMs) ≥ d then pure (some .deadline) else pure none
+      | none => pure none
+    trace := fun a e ms => do
+      let i ← n.modifyGet fun i => (i, i + 1)
+      let line := Json.mkObj [("n", toJson i), ("atMs", toJson ((← IO.monoMsNow) - t0)), ("ms", toJson ms), ("action", VbmOrchestrator.Wire.actionJ a),
+                              ("event", match e with | some ev => VbmOrchestrator.Wire.eventJ ev | none => Json.null)]
+      trace.putStrLn line.compress
+      trace.flush }
+
+def main (args : List String) : IO UInt32 := do
+  let [path] := args | IO.eprintln "usage: lung-orchestrate SPEC.json"; return 2
+  let some text ← (try pure (some (← IO.FS.readFile path)) catch _ => pure none) | IO.eprintln s!"lung-orchestrate: cannot read {path}"; return 2
+  let j ← match Json.parse text with
+    | .ok j => pure j
+    | .error e => IO.eprintln s!"lung-orchestrate: the spec is not JSON: {e}"; return 2
+  let sp ← match RunSpec.ofJson j with
+    | .ok s => pure s
+    | .error e => IO.eprintln s!"lung-orchestrate: the spec does not decode: {e}"; return 2
+  IO.FS.createDirAll sp.agent.scratch
+  let trace ← IO.FS.Handle.mk s!"{sp.agent.scratch}/trace.jsonl" .append
+  let prev ← IO.mkRef 0
+  let ports ← portsOf sp prev trace
+  let _ ← run sp.cfg ports
+  pure 0
+
+end Lung.OrchestrateMain

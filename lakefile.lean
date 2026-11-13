@@ -61,6 +61,12 @@ lean_exe «lung-agent» where
   -- startup faults, scripts/fgate.sh m5); a fixed-address image has none. Nothing here relies on the image's ASLR: tools run in the jail (docs/trust-boundary.md).
   moreLinkArgs := #["-lssl", "-lcrypto", "-no-pie"]
 
+/-- The orchestrated worker: one claimed task driven by the orchestrator's machine (decision 0041, group 1). Not test code, not the agent. -/
+lean_exe «lung-orchestrate» where
+  root := `Lung.OrchestrateExe
+  srcDir := "impl"
+  moreLinkArgs := #["-lssl", "-lcrypto", "-no-pie"]
+
 /-- Scale and fleet simulations of the verified actor runtime (not the agent). -/
 lean_exe «lung-sim» where
   root := `Lung.Sim

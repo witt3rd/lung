@@ -51,7 +51,7 @@ partial def pump (src : IO.FS.Stream) (dst : IO.FS.Handle) : IO Unit := do
 
 /-- Run the agent and return its exit code. Stderr is merged into stdout by the shell that starts it, so the file is in the order the agent wrote. -/
 def runProcess (sp : Spec) (args : Array String) (outFile : String) : IO UInt32 := do
-  let argv := sp.launch ++ #[sp.bin] ++ args
+  let argv := sp.launch ++ (if sp.bin.isEmpty then #[] else #[sp.bin]) ++ args   -- an empty `bin`: the launcher prefix is the whole command (the task adapter)
   let child ← IO.Process.spawn { cmd := "sh", args := #["-c", "exec \"$@\" 2>&1", "sh"] ++ argv, cwd := some sp.cwd, env := sp.env, stdout := .piped, stdin := .null }
   let out ← IO.FS.Handle.mk outFile .append
   pump (IO.FS.Stream.ofHandle child.stdout) out
