@@ -181,7 +181,8 @@ cleanup() {
     [ ! -f "$scratch/agent.out" ] || cp -a "$scratch/agent.out" "$keep/$id/" 2>/dev/null || true
     [ ! -f "$scratch/summary.json" ] || cp -a "$scratch/summary.json" "$keep/$id/" 2>/dev/null || true
     [ ! -f "$scratch/land.log" ] || cp -a "$scratch/land.log" "$keep/$id/" 2>/dev/null || true   # the landing's own log: 4-24 minutes we cannot otherwise account for
-    [ ! -f "$scratch/review.json" ] || cp -a "$scratch/review.json" "$keep/$id/" 2>/dev/null || true   # the reviewer's typed verdict the lander wrote (any verdict): what a repair round was given, whole
+    [ ! -f "$scratch/review.json" ] || cp -a "$scratch/review.json" "$keep/$id/" 2>/dev/null || true
+    for f in orch-spec.json orch-report.json orch.err trace.jsonl; do [ ! -f "$scratch/$f" ] || cp -a "$scratch/$f" "$keep/$id/" 2>/dev/null || true; done   # the orchestrated worker's spec, its typed report, its stderr and its trace: what a canary is observed from   # the reviewer's typed verdict the lander wrote (any verdict): what a repair round was given, whole
     # bounded: only the default kept dir is pruned, and only inside it: the newest 60 run dirs stay, the older ones (never this run's) go
     if [ "$keep" = "$HOME_/kept" ] && [ -d "$keep" ]; then
       while IFS= read -r d; do [ -z "$d" ] || [ "$d" = "$keep/$id" ] || rm -rf -- "$d" 2>/dev/null
