@@ -41,12 +41,13 @@ def argsOf (sp : Spec) (feedbackFile : Option String) : Array String :=
   | none => #[sp.prompt]
   | some f => #["--continue", sp.journal, "--message-file", f]
 
-/-- Copy a stream to a file as it arrives, bytes as they are. -/
+/-- Copy a stream to a file as it arrives, bytes as they are. One byte per read: `IO.FS.Handle.read n` is `fread`, which waits for `n` bytes or the end of the stream, so any larger
+buffer shows nothing until the agent exits (found on the first long run: an empty `agent.out` after sixteen minutes). The file is flushed at every newline, so a line is in it as soon as it is printed. -/
 partial def pump (src : IO.FS.Stream) (dst : IO.FS.Handle) : IO Unit := do
-  let bytes ← src.read 65536
-  if bytes.isEmpty then return
+  let bytes ← src.read 1
+  if bytes.isEmpty then dst.flush; return
   dst.write bytes
-  dst.flush
+  if bytes.get! 0 == 10 then dst.flush
   pump src dst
 
 /-- Run the agent and return its exit code. Stderr is merged into stdout by the shell that starts it, so the file is in the order the agent wrote. -/

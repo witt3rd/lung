@@ -77,6 +77,20 @@ def body (tmp : String) (run : Lung.OrchestrateAgent.Spec → IO.Ref Nat → Nat
   let jf ← writeJournal tmp "f" [LungSpec.Session.roundRecord doneO, LungSpec.Session.roundRecord r2]
   let ef ← run (mk jf 0 true) (← IO.mkRef 0) 1 .first
   if !same ef (.agentFinished r2 none 0) then bad := bad ++ [s!"(f) a session's end reported {repr ef}, not its last round end"]
+  -- (g) the output is kept WHILE the agent runs: a line it printed is in agent.out before it exits (a reader that waits for a full buffer shows nothing until the end)
+  let slow := s!"{tmp}/slow-agent"
+  IO.FS.writeFile slow "#!/bin/sh\necho first-line\ni=0\nwhile [ ! -e \"$FAKE_DIR/go\" ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done\necho second-line\n"
+  IO.setAccessRights slow { user := rwx, group := rwx, other := rwx }
+  let jg ← writeJournal tmp "g" [LungSpec.Outcome.record doneO]
+  let task ← IO.asTask (run { mk jg with bin := slow, scratch := s!"{tmp}/scratch-g" } (← IO.mkRef 0) 1 .first)
+  let mut seen := false
+  for _ in List.range 100 do
+    unless seen do
+      if has ((← (IO.FS.readFile s!"{tmp}/scratch-g/agent.out") <|> pure "")) "first-line" then seen := true
+      else IO.sleep 100
+  IO.FS.writeFile s!"{tmp}/go" "1"
+  let _ ← IO.wait task
+  unless seen do bad := bad ++ ["(g) a line the agent printed was not in agent.out while it ran"]
   pure bad
 
 def checks (run : Lung.OrchestrateAgent.Spec → IO.Ref Nat → Nat → AgentMode → IO Event) : IO (List String) := do
