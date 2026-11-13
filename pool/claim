@@ -152,6 +152,8 @@ rvout=$scratch/review.json   # the reviewer's typed verdict, written by the land
 enf=$(p '.review_enforce // 0')   # the host profile's switch, default 0: the hook is advisory and an exit 12 stays the non-repairable landRefused it has always been
 rte=$(p '.route // empty')   # the router's switch: 1 asks the decision model about the item after the claim; absent or any other value is today's behaviour (LungSpec.ClaimPlan.RouteKey.on)
 ses=$(p '.sessions // empty')   # the session switch: 1 makes the task's repair rounds ONE session; absent or any other value is today's behaviour byte for byte (LungSpec.PoolSession.sessions)
+orch=$(p '.orchestrate // 0')   # THE ORCHESTRATED WORKER (decision 0041, group 1): 1 hands the item to `lung-orchestrate` in place of the worker/repair/landing loop below; absent or any other value is today's loop
+{ [ "$orch" = 1 ] && [ "$ses" = 1 ] && [ "${LUNG_WORKER:-real}" = real ] && [ "${LUNG_LAND:-real}" = real ] && [ "$enf" != 1 ] && command -v lung-orchestrate >/dev/null; } || orch=0   # only the real worker, on the session path (a repair CONTINUES the session), with review not enforced, and the binary installed
 mock=$(jq -r '.mock // "ok"' <<<"$item"); br=agent/$id; reported=; msrv=; apid=; t0=$(date +%s); ld0=$(awk '{print $1}' /proc/loadavg 2>/dev/null)   # t0 and ld0: claim time and the load then, for telemetry
 cleanup() {
   trap - EXIT TERM INT HUP; [ -z "${bpid:-}" ] || kill "$bpid" 2>/dev/null; [ -z "$apid" ] || kill -TERM -- "-$apid" 2>/dev/null; [ -z "$msrv" ] || kill "$msrv" 2>/dev/null; wait 2>/dev/null
@@ -354,6 +356,8 @@ fi
 # run's end (`lung-agent close`, below). It is appended LAST, like the router's members, so it reaches the agent process and nothing else (`LungSpec.PoolSession.sessions`);
 # with the key off nothing is appended and this line is exactly today's.
 [ "$ses" != 1 ] || aenv+=(LUNG_SESSION=1)
+fuse_usd=$(p '.orchestrate_fuse_usd // 2')   # the item's money fuse in USD: the machine stops resuming the worker once the journals' exact spend reaches it, and the agent stops itself there too (allowance = fuse: it never asks the judge)
+[ "$orch" != 1 ] || aenv+=(LUNG_SPEND=1 LUNG_ALLOWANCE_USD="$fuse_usd" LUNG_FUSE_USD="$fuse_usd" $(p '.usd_per_mtok_in // empty | "LUNG_PRICE_IN=" + tostring') $(p '.usd_per_mtok_cached // empty | "LUNG_PRICE_CACHED=" + tostring') $(p '.usd_per_mtok_out // empty | "LUNG_PRICE_OUT=" + tostring'))
 launch="env ${aenv[*]}$ltail"
 # the worker runs in its own process group (the trap signals that group: a pid this run started); no LUNG_*/MOCK_* of the caller reaches anything except what is named here
 cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); do [ "$ses" = 1 ] && [ "$v" = LUNG_SESSION ] && continue; cleanenv+=(-u "$v"); done   # under the session switch the launcher's own LUNG_SESSION=1 is kept (a caller's ambient one too, which is the same value); off, nothing changes
@@ -363,7 +367,42 @@ round=1; prompt0=$prompt   # the worker owns the job (HVTBD): task, land, and on
 # WHOLE, and the same one journal). Nothing else about the round differs; off, this is exactly today's two arguments.
 rargs=("$tid" "$prompt")   # off: exactly today's two arguments; the session path replaces this pair for a repair round (below, and in the repair block)
 sc=0; sp=0; scc=0; sw=0; sinf=0; : > "$scratch/conflicted"   # what every round spent, summed for the report; the files a conflict left to resolve
-while :; do
+ospent=0; orounds=0
+if [ "$orch" = 1 ]; then
+  # ---- THE ORCHESTRATED WORKER (decision 0041, group 1): the machine of vbm-orchestrator drives the item (the agent as scripts/task, the lander's validate then push, repair rounds as ONE session)
+  # and reports once; this block only hands it the typed spec and maps its typed report back onto the variables the loop below sets, so everything after the loop is untouched.
+  t1=$(date +%s); jf="$scratch/journals/task-$tid.journal"; mkdir -p "$scratch/tmp"
+  wrapper='cd "$1" && timeout --kill-after=20 "$2" mise exec -- scripts/task "${@:3}" 2>&1 | while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done
+  exit "${PIPESTATUS[0]}"'
+  ej='{}'; for v in "${cleanenv[@]}"; do [ "$v" = -u ] || ej=$(jq -c --arg k "$v" '.[$k] = null' <<<"$ej"); done   # the variables the old launch removed
+  setkv=(TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" LUNG_TASK_OUTCOME=1 LUNG_TASK_SESSION=1 ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"})
+  for kv in "${setkv[@]}"; do ej=$(jq -c --arg k "${kv%%=*}" --arg v "${kv#*=}" '.[$k] = $v' <<<"$ej"); done
+  lcmd=$(p ".landers[\"$project\"] // empty"); [ -n "$lcmd" ] || { [ -x "$work/.land/land-direct" ] && lcmd=.land/land-direct || lcmd=scripts/land-direct; }   # the project's OWN lander, as the loop below finds it
+  landj=$(jq -nc --arg l "$lcmd" '["mise","exec","--"] + ($l | split(" "))')
+  owall=$(p '.orchestrate_wall_s // 21600')   # the item's wall: a hung run is the harm (docs/limits.md); the deadline closes the task as `timeout`
+  fuse_pico=$(jq -nr --argjson u "$fuse_usd" '$u * 1000000000000 | floor')
+  jq -n --argjson fuse "$fuse_pico" --argjson dl "$(( ($(date +%s) + owall) * 1000 ))" --arg work "$work" --arg jf "$jf" --arg scratch "$scratch" --arg tid "$tid" --arg prompt "$prompt" --argjson lander "$landj" --argjson env "$ej" --arg tooldir "$tooldir" --arg wall "$(p '.wall_s // 900')" --arg wrapper "$wrapper" \
+    '{fuse:$fuse, reviewers:[], deadlineMs:$dl, workdir:$work, journal:$jf, scratch:$scratch, taskId:$tid, prompt:$prompt, lander:$lander, agent:{command:["bash","-c",$wrapper,"_",$tooldir,$wall], cwd:$tooldir, session:true, env:$env}}' > "$scratch/orch-spec.json"
+  lenv=(LAND_DEADLINE=3600 LAND_ATTEMPTS=30 LUNG_REVIEW_OUT="$rvout"); [ -z "$foreign" ] || lenv+=(MISE_TRUSTED_CONFIG_PATHS="$HOME_/repos")
+  setsid timeout --kill-after=60 "$owall" env -u LUNG_REVIEW_ENFORCE "${lenv[@]}" lung-orchestrate "$scratch/orch-spec.json" > "$scratch/orch-report.json" 2> "$scratch/orch.err" & apid=$!
+  wait "$apid"; trc=$?; kill -TERM -- "-$apid" 2>/dev/null; apid=; t2=$(date +%s); sw=$((t2 - t1))
+  sha=; head=$(git -C "$work" rev-parse HEAD); [ "$head" = "$base" ] || sha=$(git -C "$work" rev-parse --short HEAD)
+  rep=$(tail -n 1 "$scratch/orch-report.json" 2>/dev/null); k=; fin=; verdict=; ftests=; lrc=; landed_sha=
+  if jq -e 'type == "object"' >/dev/null 2>&1 <<<"${rep:-}"; then
+    rland=$(jq -r '.landed // empty' <<<"$rep"); sc=$(jq -r '.calls // 0' <<<"$rep"); sp=$(jq -r '.promptTokens // 0' <<<"$rep"); scc=$(jq -r '.cachedTokens // 0' <<<"$rep")
+    ospent=$(jq -r '.spent // 0' <<<"$rep"); orounds=$(jq -r '.rounds // 0' <<<"$rep"); fin=$(jq -r '.outcome.reason // .outcome.question // empty' <<<"$rep")
+    case $(jq -r '.outcome.outcome // empty' <<<"$rep") in   # the machine's typed report: a done end is reported only after the lander pushed it
+      done|done_with_assumptions) if [ -n "$rland" ]; then o=landed; k=verified; landed_sha=$(printf %s "$rland" | cut -c1-7); : > "$r/landed"; else o=blocked; k=noChange; fi;;
+      needs_clarification) o=needsClarification; k=agentAsked;;
+      blocked) o=blocked; k=$(jq -r '.outcome.kind // "runFailed"' <<<"$rep");;
+      *) o=blocked; k=noOutcome;;
+    esac
+  else
+    case $trc in 124|137) o=blocked; k=timeout;; *) o=blocked; k=noOutcome;; esac   # no report: killed, or the orchestrator itself failed (its stderr is in orch.err)
+  fi
+  say "ORCH $id: $o($k) in $orounds round(s), $ospent picodollars, exit $trc"
+fi
+[ "$orch" = 1 ] || while :; do
 t1=$(date +%s)
 setsid env "${cleanenv[@]}" TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$(p '.lung_bin')" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" LUNG_TASK_OUTCOME=1 $([ "$ses" = 1 ] && echo LUNG_TASK_SESSION=1) ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"} bash -c '
   cd "$1" && timeout --kill-after=20 "$2" mise exec -- scripts/task "${@:3}" 2>&1 | while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done
@@ -570,7 +609,7 @@ rtspec=null
     routeReasoning: (if $rs == "" then null else $rs end), routeClassSource: $cs, routeLevelSource: $ls}' 2>/dev/null)
 [ -n "$rtspec" ] || rtspec=null
 jq -nc --arg o "$o" --arg k "$k" --arg s "$sha" --arg b "$br" --arg h "$me" --arg f "$fin" --arg v "$verdict" --arg ft "$ftests" --arg ls "$landed_sha" --arg pj "$project" --arg wh "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" --arg w "$worker" --argjson tr "$trc" --argjson c "${calls:-0}" --argjson pt "${ptok:-0}" \
-  --argjson ct "${ctok:-0}" --argjson wall "$sw" --arg inf "$sinf" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" --argjson rev "$revspec" --argjson rt "$rtspec" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,project:$pj,what:$wh,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud} + (if $rev == null then {} else {review:$rev, reviewVerdict:($rev.verdict // null)} end) + (if $rt == null then {} else {route:$rt} end)' > "$scratch/summary.json"
+  --argjson ct "${ctok:-0}" --argjson wall "$sw" --arg inf "$sinf" --arg orch "$orch" --argjson spp "${ospent:-0}" --argjson orr "${orounds:-0}" --argjson bud "$budget" --argjson bs "$buildS" --argjson pys "$([ -e "$scratch/state" ] && echo true || echo false)" --argjson rev "$revspec" --argjson rt "$rtspec" '{buildS:$bs,pyStore:$pys,outcome:$o,kind:$k,sha:$s,landedSha:$ls,project:$pj,what:$wh,branch:$b,host:$h,final:$f,verdict:$v,failedTests:$ft,worker:$w,taskExit:$tr,calls:$c,promptTokens:$pt,cachedTokens:$ct,wallS:$wall,inferS:($inf|tonumber),budgetUnits:$bud} + (if $orch == "1" then {orchestrated:true, spentPico:$spp, rounds:$orr} else {} end) + (if $rev == null then {} else {review:$rev, reviewVerdict:($rev.verdict // null)} end) + (if $rt == null then {} else {route:$rt} end)' > "$scratch/summary.json"
 fin "$(cat "$scratch/summary.json")" && reported=1
 say "reported $id: $o${k:+($k)} sha=${sha:--} rounds=$round calls=$calls wall=${sw}s (prebuild ${buildS}s) inference=${infer:-0}s (task exit $trc, agent exit ${arc:--})"
 [ -z "$landed_sha" ] || say "LANDED $id: $project main $landed_sha (the project's own lander, zero hands); the outcome is landed, with its sha"

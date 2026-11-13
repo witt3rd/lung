@@ -71,8 +71,11 @@ def toPush (s : Summary) (stderr : String) : PushResult :=
   | _ => .refused (carried s stderr)
 
 /-- Run the lander in `dir` and read its typed summary; the process's stderr rides along as text. -/
-def runLander (dir : String) (args : Array String) : IO (Except String Summary × String) := do
-  let out ← IO.Process.output { cmd := ".land/land-direct", args, cwd := some dir }
+def runLander (dir : String) (args : Array String) (command : Array String := #[".land/land-direct"]) : IO (Except String Summary × String) := do
+  let (cmd, pre) := match command.toList with
+    | c :: rest => (c, rest.toArray)
+    | [] => (".land/land-direct", #[])
+  let out ← IO.Process.output { cmd, args := pre ++ args, cwd := some dir }
   match (out.stdout.splitOn "\n").filter (· ≠ "") |>.getLast? with
   | none => pure (.error s!"the lander printed no summary (exit {out.exitCode})", out.stderr)
   | some l =>
@@ -83,8 +86,8 @@ def runLander (dir : String) (args : Array String) : IO (Except String Summary �
       else pure (.ok s, out.stderr)
 
 /-- The validate port: `land-direct --validate COMMIT` in the worktree. -/
-def validatePort (dir : String) (commit : String) : IO Event := do
-  let (r, err) ← runLander dir #["--validate", commit]
+def validatePort (dir : String) (commit : String) (command : Array String := #[".land/land-direct"]) : IO Event := do
+  let (r, err) ← runLander dir #["--validate", commit] command
   match r with
   | .error why => pure (.validated (.unavailable (why ++ (if blank err then "" else "\n" ++ err))))
   | .ok s =>
@@ -94,8 +97,8 @@ def validatePort (dir : String) (commit : String) : IO Event := do
     pure (.validated (toValidate s log err))
 
 /-- The push port: `land-direct --push SHA`, exactly the commit validate returned. -/
-def pushPort (dir : String) (sha : String) : IO Event := do
-  let (r, err) ← runLander dir #["--push", sha]
+def pushPort (dir : String) (sha : String) (command : Array String := #[".land/land-direct"]) : IO Event := do
+  let (r, err) ← runLander dir #["--push", sha] command
   match r with
   | .error why => pure (.pushed (.refused (why ++ (if blank err then "" else "\n" ++ err))))
   | .ok s => pure (.pushed (toPush s err))
