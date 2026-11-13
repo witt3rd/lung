@@ -3,6 +3,7 @@ import LungSpec.Actor
 import LungSpec.Admission
 import LungSpec.Agent
 import LungSpec.AgentCore
+import LungSpec.AgentEnd
 import LungSpec.Asks
 import LungSpec.Async
 import LungSpec.Away
@@ -11,7 +12,6 @@ import LungSpec.Breaker
 import LungSpec.CacheMark
 import LungSpec.CallGuard
 import LungSpec.CallNumbers
-import LungSpec.AgentEnd
 import LungSpec.CallTotals
 import LungSpec.Calls
 import LungSpec.ChatRequest

@@ -401,3 +401,11 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Plan:** verify, as T26.
 - **Covers:** `pin:vbm-orchestrator`
 
+### T42. sh (the POSIX shell that starts the orchestrator's agent)
+- **What:** the host's `sh`. `Lung.OrchestrateAgent.runProcess` starts the agent as `sh -c 'exec "$@" 2>&1' sh LAUNCHER BIN ARGS...`, so the agent's stderr arrives merged into its stdout in the order it wrote and one reader keeps it in `agent.out`. The shell `exec`s the agent (it is not its parent, so the exit code is the agent's) and interprets nothing else: every argument reaches the agent as one word.
+- **Enters:** `impl/Lung/OrchestrateAgent.lean` (the runtime port); `impl/Lung/OrchestrateWorkspaceCheck.lean` and `impl/Lung/OrchestrateAgentCheck.lean` (test fixtures only). Not wired into `lung-agent`.
+- **Assumes:** no written contract here beyond POSIX.1 `sh`, `exec` and `"$@"`: that `sh -c 'exec "$@" 2>&1' sh ...` runs its arguments as one command with no word splitting or expansion, redirects stderr to stdout, and exits with the command's code (POSIX.1 `sh`, `exec`, `"$@"`).
+- **Test:** `impl/Lung/OrchestrateAgentCheck.lean` runs the port through it: the agent's arguments arrive one per word (a prompt with spaces and a newline-bearing feedback path), both streams reach `agent.out`, and the agent's exit code is the port's.
+- **Owner:** the host's operating system (Arch: dash or bash as `/bin/sh`); captain.
+- **Plan:** accept, because it is POSIX and on every host; the exposure is the one line above, and a spawn that merges the streams without a shell would remove it (the toolchain's `IO.Process` cannot redirect stderr into stdout).
+- **Covers:** `tool:sh`
