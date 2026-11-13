@@ -60,6 +60,7 @@ def toValidate (s : Summary) (log : Option String) (stderr : String) : ValidateR
   | .tier1 => .failed (reportOf s log)
   | .conflict => .conflict (s.reason.getD "the change conflicts with the base" ++ (if s.files.isEmpty then "" else "\nconflicted files: " ++ " ".intercalate s.files))
   | .refused => .refused
+  | .moved => .moved
   | _ => .unavailable (carried s stderr)
 
 def toPush (s : Summary) (stderr : String) : PushResult :=

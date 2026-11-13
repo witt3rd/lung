@@ -32,7 +32,7 @@ def mappingFailures (toV : Summary → Option String → String → ValidateResu
   if v refused12 != some .refused then bad := bad + 1
   if v held != some (.unavailable "HOLD in force: stop; not landing. land-direct --release lifts it.") then bad := bad + 1
   if v held none "stderr words" != some (.unavailable "HOLD in force: stop; not landing. land-direct --release lifts it.\nstderr words") then bad := bad + 1
-  if (v moved).any (fun r => match r with | .unavailable _ => false | _ => true) then bad := bad + 1   -- a base that moved during validate is the lander being unavailable, not a result
+  if v moved != some .moved then bad := bad + 1   -- a base that outran the lander's attempts is `moved`: validate again, nothing was judged wrong
   if p landed != some (.landed "d9a9ea5ce99b12516c44ff59c9a8325f357475b5") then bad := bad + 1
   if p moved != some .baseMoved then bad := bad + 1
   if p unvalidated != some (.refused "no validated commit 77db1fdf: only a commit that land-direct --validate returned can be pushed") then bad := bad + 1
