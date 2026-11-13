@@ -144,4 +144,22 @@ O=$(outcome "$T/j-J")
 [ "$(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("outcome"), d.get("kind"))' <<<"$O")" = "blocked unpriced" ] \
   && ran_case || fail "J: a reply with no cost and no usage was priced instead of stopping unpriced: $O"
 ran_done test_spend
+# --- K: THE JOURNAL CARRIES WHAT EACH CALL COST (decision 0032, the ledger): with money on, every call that got a reply has a `usage` record whose `pc` is its exact cost in picodollars (the mock reports 0.0001 USD = 10^8);
+# with money off, no record claims a cost (`pc` null: nothing is recorded that was not asked for). The orchestrator's agent port reads the run's spend from these records (`CallNumbers.spentOf`).
+pcs() { python3 - "$1" <<'PY'
+import json, sys
+out = []
+for line in open(sys.argv[1], errors="replace"):
+    try: o = json.loads(line)
+    except ValueError: continue
+    if o.get("kind") == "usage":
+        out.append(json.loads(o["j"]).get("pc"))
+print(json.dumps(out))
+PY
+}
+run K "$(costed "{\"replies\":[$(reply "$(py 'open("docs/k.md","w").write("1")')"),$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}")" \
+  LUNG_SPEND=1 LUNG_ALLOWANCE_USD=1 LUNG_FUSE_USD=5
+[ "$(pcs "$T/j-K")" = "[100000000, 100000000]" ] && ran_case || fail "K: the journal's usage records do not carry the picodollars each call cost: $(pcs "$T/j-K")"
+run L "$(costed "{\"replies\":[$(reply "$(py 'open("docs/l.md","w").write("1")')"),$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}")"
+[ "$(pcs "$T/j-L")" = "[null, null]" ] && ran_case || fail "L: with money off a usage record claims a cost: $(pcs "$T/j-L")"
 echo "the run's money (LUNG_SPEND=1): the allowance is a checkpoint that asks the decision model (a high answer extends, a confidently low one stops noProgress, a failed one extends), the fuse always stops, a reply with no cost and no prices stops unpriced, a reply with no cost and no usage stops unpriced even with prices, the route's prices price a provider that reports counts and no cost, the settings are exact dollars and an unreadable one is a usage error (exit 2); off, nothing changes: ok"

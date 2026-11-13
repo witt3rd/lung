@@ -1,4 +1,5 @@
 import Lung.Env
+import Lung.Spend
 import Lung.Instances
 import Std.Time
 /-! # The model-call handler (decision 0007): one call, answered by events
@@ -64,11 +65,11 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
   let tEnd ← IO.monoNanosNow
   let wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   e.stats.modify fun x => { x with lastEnd := tEnd, tools := .none, gateMs := 0 }
-  let numbers (reply : Option (Option VbmLlm.OpenAI.Usage × Nat)) (route : Option String) : IO Unit :=
-    note e (LungSpec.CallNumbers.callRec (Lung.Native.weigh e.lim) reply route sx.lastEnd tSend tEnd waitMs sx.gateMs wall sx.tools)
+  let numbers (reply : Option (Option VbmLlm.OpenAI.Usage × Nat)) (route : Option String) (pico : Option Nat) : IO Unit :=
+    note e (LungSpec.CallNumbers.callRec (Lung.Native.weigh e.lim) reply route pico sx.lastEnd tSend tEnd waitMs sx.gateMs wall sx.tools)
   match result with
   | .error err =>
-    numbers none none
+    numbers none none none
     let (f, msg) := Lung.classifyError (toString err)
     let out := providerFailed f msg
     IO.eprintln out.say
@@ -76,12 +77,16 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
   | .ok parsed =>
     match parsed with
     | .error err =>
-      numbers none none
+      numbers none none none
       let out := badReply (toString err)
       IO.eprintln out.say
       pure out.events
     | .ok r =>
-      numbers (some (r.usage, r.calls.size)) r.provider
+      -- what the call cost, in picodollars, by the one function the money account uses (`SpendRun.callCost`); none where it cannot be known
+      let pico := match e.lim.spend with
+        | none => none
+        | some st => (LungSpec.SpendRun.callCost st (Lung.Spend.usageOf r.usage) r.reportedCost).toOption
+      numbers (some (r.usage, r.calls.size)) r.provider pico
       -- the money account's own numbers (decision 0032): what the provider said the call used, and the cost it reported
       e.stats.modify fun x => { x with lastUsage := r.usage, lastReported := r.reportedCost }
       if let some line := driftNote e.model r.served then

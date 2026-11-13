@@ -14,7 +14,7 @@ every decision is one of those spec functions, and this file only reads the worl
   became unknowable, and the number of extensions taken so far (`k`, which the checkpoint is computed from). The account is
   the run's, in memory (`Lung.Interp.Env.money`), and it ends with the process: what a run's end records is the typed stop
   (below), and what a *calibration* reads is the judge's own trail (`judgments.jsonl`, one record per checkpoint, appended
-  here exactly as `lung-agent judge` appends). Carrying the exact dollars into the journal's per-call records and the
+  here exactly as `lung-agent judge` appends). The journal's per-call records now carry each call's exact picodollars (`pc`, `LungSpec.CallNumbers.Call.pico`, read back by `spentOf`); carrying them into the
   pool's outcome events is the next stage of decision 0032 (the fleet ledger), not this one.
 * **It asks the decision model at a checkpoint** (`afterReply`, in its `ask` branch): the request is `LungSpec.JudgeRun.requestOf` over
   `LungSpec.SpendRun.questions` (the two questions of `LungSpec.SpendQuestions`) with the state `state` (`task`, `spent`,

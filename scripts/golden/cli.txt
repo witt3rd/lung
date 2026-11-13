@@ -357,7 +357,7 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
 6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
@@ -370,7 +370,7 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
 6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
@@ -381,7 +381,7 @@ exit 0
 -- stdout
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
 6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
@@ -398,7 +398,7 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
 6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
@@ -411,7 +411,7 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
 6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
@@ -424,7 +424,7 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
 6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
@@ -441,7 +441,7 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
 6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
@@ -453,7 +453,7 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
 6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
@@ -484,7 +484,7 @@ solo-<ID>	stopped	dead	<AGE>	<AGE>	retired	<T>/j-7
 == lung-agent [watch] [solo-<ID>] [4]
 exit 0
 -- stdout
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"pong"}
 6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
 7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}

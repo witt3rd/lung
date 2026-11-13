@@ -58,6 +58,7 @@ structure Call where
   wall : Nat                -- wall clock at the response, ms since the Unix epoch (the journal's only date)
   mono : Nat                -- the monotonic clock at the response, ms (differences are exact; the origin is the machine's boot)
   provider : Option String  -- the backend that served the call, where the provider names it
+  pico : Option Nat         -- what the call cost in picodollars (`SpendRun.callCost`: the provider's own number, else the route's prices); none where it could not be known (unpriced) or the run has no money settings
   deriving DecidableEq
 
 /-- A record of the numbers. -/
@@ -95,14 +96,14 @@ def jstrOpt (j : Json) (k : String) : Option String := (j.getObjVal? k).toOption
 
 def Call.fields (c : Call) : List (String × Json) :=
   [("ok", Json.bool c.ok), ("p", (c.prompt : Json)), ("c", (c.cached : Json)), ("o", (c.completion : Json)), ("r", optJson c.reasoning),
-   ("u", (c.units : Json)), ("m", (c.modelMs : Json)), ("h", (c.harnessMs : Json)), ("w", (c.waitMs : Json)), ("n", (c.calls : Json)), ("t", c.tools.toJson), ("at", (c.wall : Json)), ("mo", (c.mono : Json)), ("pv", optStr c.provider)]
+   ("u", (c.units : Json)), ("m", (c.modelMs : Json)), ("h", (c.harnessMs : Json)), ("w", (c.waitMs : Json)), ("n", (c.calls : Json)), ("t", c.tools.toJson), ("at", (c.wall : Json)), ("mo", (c.mono : Json)), ("pc", optJson c.pico), ("pv", optStr c.provider)]
 
 def Call.toJson (c : Call) : Json := Json.mkObj c.fields
 
 def Call.ofJson (j : Json) : Option Call := do
   pure ⟨jbool j "ok", jnat j "p", jnat j "c", jnat j "o", jreq j "r", jnat j "u", jnat j "m", jnat j "h", jnat j "w", jnat j "n",
     ((j.getObjVal? "t").toOption.bind Tools.ofJson).getD Tools.none, jnat j "at", jnat j "mo",
-    jstrOpt j "pv"⟩
+    jstrOpt j "pv", jreq j "pc"⟩
 
 /-- The journal kinds. -/
 def usageKind : String := "usage"
@@ -127,7 +128,7 @@ def Rec.ofEntry : Entry → Option Rec
 /-! ## Round trips (at the level of JSON values, as `Records`) -/
 
 theorem Call.get {c : Call} {k : String} {v : Json} (hm : (k, v) ∈ c.fields) : c.toJson.getObjVal? k = .ok v :=
-  Records.mkObj_get c.fields ["ok", "p", "c", "o", "r", "u", "m", "h", "w", "n", "t", "at", "mo", "pv"] rfl (by decide) hm
+  Records.mkObj_get c.fields ["ok", "p", "c", "o", "r", "u", "m", "h", "w", "n", "t", "at", "mo", "pc", "pv"] rfl (by decide) hm
 
 theorem Tools.get {t : Tools} {k : String} {v : Json} (hm : (k, v) ∈ t.fields) : t.toJson.getObjVal? k = .ok v :=
   Records.mkObj_get t.fields ["conc", "ms", "per"] rfl (by decide) hm
@@ -159,22 +160,23 @@ theorem jstr_opt {j : Json} {k : String} {o : Option String} (h : j.getObjVal? k
   unfold jstrOpt; rw [h]; cases o <;> rfl
 
 theorem call_roundtrip (c : Call) : Call.ofJson c.toJson = some c := by
-  obtain ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩ := c
-  have e0 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "ok" = .ok (Json.bool ok) := Call.get (by simp [Call.fields])
-  have e1 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "p" = .ok (p : Json) := Call.get (by simp [Call.fields])
-  have e2 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "c" = .ok (ca : Json) := Call.get (by simp [Call.fields])
-  have e3 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "o" = .ok (o : Json) := Call.get (by simp [Call.fields])
-  have e4 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "r" = .ok (optJson r) := Call.get (by simp [Call.fields])
-  have e5 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "u" = .ok (u : Json) := Call.get (by simp [Call.fields])
-  have e6 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "m" = .ok (m : Json) := Call.get (by simp [Call.fields])
-  have e7 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "h" = .ok (h : Json) := Call.get (by simp [Call.fields])
-  have e8 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "w" = .ok (w : Json) := Call.get (by simp [Call.fields])
-  have e9 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "n" = .ok (n : Json) := Call.get (by simp [Call.fields])
-  have e10 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "t" = .ok t.toJson := Call.get (by simp [Call.fields])
-  have e11 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "at" = .ok (wl : Json) := Call.get (by simp [Call.fields])
-  have e12 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "mo" = .ok (mo : Json) := Call.get (by simp [Call.fields])
-  have e13 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv⟩).getObjVal? "pv" = .ok (optStr pv) := Call.get (by simp [Call.fields])
-  simp only [Call.ofJson, e10, jnat_of e11, jnat_of e12, jstr_opt e13, tools_roundtrip, Except.toOption, Option.bind, Option.getD, jbool_of e0, jnat_of e1, jnat_of e2, jnat_of e3, jreq_opt e4, jnat_of e5, jnat_of e6, jnat_of e7, jnat_of e8, jnat_of e9]
+  obtain ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩ := c
+  have e0 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "ok" = .ok (Json.bool ok) := Call.get (by simp [Call.fields])
+  have e1 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "p" = .ok (p : Json) := Call.get (by simp [Call.fields])
+  have e2 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "c" = .ok (ca : Json) := Call.get (by simp [Call.fields])
+  have e3 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "o" = .ok (o : Json) := Call.get (by simp [Call.fields])
+  have e4 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "r" = .ok (optJson r) := Call.get (by simp [Call.fields])
+  have e5 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "u" = .ok (u : Json) := Call.get (by simp [Call.fields])
+  have e6 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "m" = .ok (m : Json) := Call.get (by simp [Call.fields])
+  have e7 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "h" = .ok (h : Json) := Call.get (by simp [Call.fields])
+  have e8 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "w" = .ok (w : Json) := Call.get (by simp [Call.fields])
+  have e9 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "n" = .ok (n : Json) := Call.get (by simp [Call.fields])
+  have e10 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "t" = .ok t.toJson := Call.get (by simp [Call.fields])
+  have e11 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "at" = .ok (wl : Json) := Call.get (by simp [Call.fields])
+  have e12 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "mo" = .ok (mo : Json) := Call.get (by simp [Call.fields])
+  have e13 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "pv" = .ok (optStr pv) := Call.get (by simp [Call.fields])
+  have e14 : (Call.toJson ⟨ok, p, ca, o, r, u, m, h, w, n, t, wl, mo, pv, pc⟩).getObjVal? "pc" = .ok (optJson pc) := Call.get (by simp [Call.fields])
+  simp only [Call.ofJson, e10, jnat_of e11, jnat_of e12, jstr_opt e13, jreq_opt e14, tools_roundtrip, Except.toOption, Option.bind, Option.getD, jbool_of e0, jnat_of e1, jnat_of e2, jnat_of e3, jreq_opt e4, jnat_of e5, jnat_of e6, jnat_of e7, jnat_of e8, jnat_of e9]
   rfl
 
 theorem gate_get (ms : Nat) : (Json.mkObj [("ms", (ms : Json))]).getObjVal? "ms" = .ok (ms : Json) :=
@@ -217,13 +219,13 @@ theorem ofEntry_other (k j : String) (h1 : k ≠ usageKind) (h3 : k ≠ gateKind
 /-- The numbers of a call that got a reply: the counts the provider reported (an unreported one is 0, reasoning stays unreported), the units the machine charged under the run's weights
 (`RunLimits.limitsCost` of `units`). -/
 def Call.ofReply (units : Option VbmLlm.OpenAI.Usage → Nat) (u : Option VbmLlm.OpenAI.Usage) (modelMs harnessMs waitMs calls : Nat) (tools : Tools) (wall mono : Nat)
-    (provider : Option String) : Call :=
+    (provider : Option String) (pico : Option Nat) : Call :=
   ⟨true, (u.bind (·.promptTokens)).getD 0, (u.bind (·.cachedTokens)).getD 0, (u.bind (·.completionTokens)).getD 0, u.bind (·.reasoningTokens),
-   units u, modelMs, harnessMs, waitMs, calls, tools, wall, mono, provider⟩
+   units u, modelMs, harnessMs, waitMs, calls, tools, wall, mono, provider, pico⟩
 
 /-- A call that failed: its time is real, it has no tokens. -/
 def Call.failed (modelMs harnessMs waitMs : Nat) (tools : Tools) (wall mono : Nat) (provider : Option String) : Call :=
-  ⟨false, 0, 0, 0, none, 0, modelMs, harnessMs, waitMs, 0, tools, wall, mono, provider⟩
+  ⟨false, 0, 0, 0, none, 0, modelMs, harnessMs, waitMs, 0, tools, wall, mono, provider, none⟩
 
 /-- The units of a record, weighed again from its three counts at `w` and `o` (the run's weights, `LungSpec.RunLimits.limitsCost`). -/
 def Call.ofWeights (w o : Nat) (c : Call) : Nat := LungSpec.Policy.weightedCost w o c.prompt c.cached c.completion
@@ -231,8 +233,8 @@ def Call.ofWeights (w o : Nat) (c : Call) : Nat := LungSpec.Policy.weightedCost 
 /-- **The numbers weigh to the units charged**: when the provider reported the prompt and the completion, the call's units are that weight of what the record shows. -/
 theorem ofReply_weighs (w o : Nat) (x : VbmLlm.OpenAI.Usage) (p c : Nat) (hp : x.promptTokens = some p) (hc : x.completionTokens = some c)
     (units : Option VbmLlm.OpenAI.Usage → Nat) (hu : units (some x) = LungSpec.Policy.weightedCost w o p (x.cachedTokens.getD 0) c)
-    (a b d e : Nat) (t : Tools) (wl mo : Nat) (pv : Option String) :
-    (Call.ofReply units (some x) a b d e t wl mo pv).units = LungSpec.Policy.weightedCost w o p (x.cachedTokens.getD 0) c := by
+    (a b d e : Nat) (t : Tools) (wl mo : Nat) (pv : Option String) (pc : Option Nat) :
+    (Call.ofReply units (some x) a b d e t wl mo pv pc).units = LungSpec.Policy.weightedCost w o p (x.cachedTokens.getD 0) c := by
   simp [Call.ofReply, hp, hc, hu]
 
 /-! ## What the handler is told to write: the clocks' arithmetic and the record, as functions -/
@@ -257,7 +259,7 @@ theorem harnessOf_le (lastEnd tSend waitMs gateMs : Nat) (tools : Tools) : harne
 
 /-- What a reply weighs for the record: the units `Call.ofReply` writes for it, whatever it reported — a report of no tokens weighs 0, and the charge (`acceptedWeight`) is the one unit a
 reply is charged at least (`Agent.charge`). -/
-def WeighReply (units : Option VbmLlm.OpenAI.Usage → Nat) : Option VbmLlm.OpenAI.Usage → Nat := fun u => (Call.ofReply units u 0 0 0 0 (.batch 0 []) 0 0 none).units
+def WeighReply (units : Option VbmLlm.OpenAI.Usage → Nat) : Option VbmLlm.OpenAI.Usage → Nat := fun u => (Call.ofReply units u 0 0 0 0 (.batch 0 []) 0 0 none none).units
 
 /-- What a reply the machine took is charged, in cost units of the run's weights: what it weighs for the record (`WeighReply`) when it got a reply — its tool calls are not counted, and a
 report of no tokens is charged the one unit `Agent.charge` charges at least — else the same one unit, so a call that got no reply still costs something and the budget falls
@@ -276,16 +278,38 @@ theorem acceptedWeight_none (units : Option VbmLlm.OpenAI.Usage → Nat) : accep
 /-- The record of a model call: `reply` is what the provider reported, the number of tool calls in it and the backend that served it (`none`: the call failed), weighed by `units` (the run's
 `RunLimits.limitsCost`); the times are the readings of the monotonic clock in ns (request sent, response complete, the previous response), the wall clock in ms at the response, and what ran in
 between. The route of a failed call is the one the failure named, if any. -/
-def callRec (units : Option VbmLlm.OpenAI.Usage → Nat) (reply : Option (Option VbmLlm.OpenAI.Usage × Nat)) (route : Option String) (lastEnd tSend tEnd waitMs gateMs wall : Nat)
+def callRec (units : Option VbmLlm.OpenAI.Usage → Nat) (reply : Option (Option VbmLlm.OpenAI.Usage × Nat)) (route : Option String) (pico : Option Nat) (lastEnd tSend tEnd waitMs gateMs wall : Nat)
     (tools : Tools) : Rec :=
   let h := harnessOf lastEnd tSend waitMs gateMs tools
   match reply with
   | none => .call (.failed (ms tSend tEnd) h waitMs tools wall (tEnd / 1000000) route)
-  | some (u, n) => .call (.ofReply units u (ms tSend tEnd) h waitMs n tools wall (tEnd / 1000000) route)
+  | some (u, n) => .call (.ofReply units u (ms tSend tEnd) h waitMs n tools wall (tEnd / 1000000) route pico)
 
-theorem callRec_failed (units : Option VbmLlm.OpenAI.Usage → Nat) (route : Option String) (lastEnd tSend tEnd waitMs gateMs wall : Nat) (tools : Tools) :
-    callRec units none route lastEnd tSend tEnd waitMs gateMs wall tools =
+theorem callRec_failed (units : Option VbmLlm.OpenAI.Usage → Nat) (route : Option String) (pico : Option Nat) (lastEnd tSend tEnd waitMs gateMs wall : Nat) (tools : Tools) :
+    callRec units none route pico lastEnd tSend tEnd waitMs gateMs wall tools =
       .call (.failed (ms tSend tEnd) (harnessOf lastEnd tSend waitMs gateMs tools) waitMs tools wall (tEnd / 1000000) route) := rfl
+
+/-! ## What a run cost, read back from its records -/
+
+/-- **What a run spent, in picodollars, and whether that is all of it**: the sum of the cost of every call record, and `true` only when every call that got a reply carries its cost. A call that got a reply and
+has no cost (unpriced: the provider reported no cost and no token counts) makes the total a LOWER BOUND, never a guess; a call that failed has no reply and costs nothing. The machine that decides money reads this. -/
+def spentOf : List Rec → Nat × Bool
+  | [] => (0, true)
+  | .call c :: rest => ((spentOf rest).1 + c.pico.getD 0, (spentOf rest).2 && (!c.ok || c.pico.isSome))
+  | .gate _ :: rest => spentOf rest
+
+theorem spentOf_nil : spentOf [] = (0, true) := rfl
+
+/-- **A reply with no cost makes the total a lower bound**: not known, whatever follows. -/
+theorem spentOf_unpriced (c : Call) (rest : List Rec) (hok : c.ok = true) (hn : c.pico = none) : (spentOf (.call c :: rest)).2 = false := by
+  simp [spentOf, hok, hn]
+
+/-- **A priced run reads exactly**: calls that all carry their cost sum to it, and the total is known. -/
+theorem spentOf_priced (c : Call) (p : Nat) (hp : c.pico = some p) : spentOf [.call c] = (p, true) := by
+  simp [spentOf, hp]
+
+/-- Non-vacuity: a reply that cost 7 picodollars, then a call that failed, then a reply that cost 5. -/
+example : spentOf [.call ⟨true, 1, 0, 1, none, 1, 0, 0, 0, 0, .none, 0, 0, none, some 7⟩, .call ⟨false, 0, 0, 0, none, 0, 0, 0, 0, 0, .none, 0, 0, none, none⟩, .call ⟨true, 1, 0, 1, none, 1, 0, 0, 0, 0, .none, 0, 0, none, some 5⟩] = (12, true) := by decide
 
 /-- The record of a gate run. -/
 def gateRec (wall : Nat) : Rec := .gate wall
