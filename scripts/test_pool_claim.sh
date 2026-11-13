@@ -51,8 +51,8 @@ mkdir -p "$T/bin"; printf '#!/bin/sh\n[ "$1" = exec ] || exit 0; shift; [ "$1" =
 printf '%s\n' '{"principal":"dt","profiles":[{"id":"principal","instancing":"named"},{"id":"coder","instancing":"spawnable","settings":{"tools":["code"]}}],"instances":[{"id":"dt","profile":"principal","lifetime":"durable"}],"pools":[{"id":"pool","profile":"coder"}]}' > "$T/mesh.json"
 # ---- the host profile: the project's clone (`repos.<project>`), where scripts/task lives (`repos.lung`), the agent binary, and the journal key under test
 prof() {  # the profile claim reads (LUNG_HOST_PROFILE)
-  jq -nc --arg repo "$T/$PROJ" --arg root "$ROOT" --arg bin "$BIN" --arg p "$PROJ" \
-    '{id:"pooltest",labels:["lean","docker","gpu","heavy"],repos:{lung:$root,($p):$repo},lung_bin:$bin,diskFloorGB:0,memFloorGB:0,repair_rounds:1,mock:{}}' > "$T/host.json"
+  jq -nc --arg repo "$T/$PROJ" --arg root "$ROOT" --arg bin "$BIN" --arg p "$PROJ" --arg tmp "$T/ptmp" \
+    '{id:"pooltest",tmp:$tmp,labels:["lean","docker","gpu","heavy"],repos:{lung:$root,($p):$repo},lung_bin:$bin,diskFloorGB:0,memFloorGB:0,repair_rounds:1,mock:{}}' > "$T/host.json"
 }
 prof
 # ---- the item: pool/enqueue with a brief; the mock field chooses the scripted agent
@@ -100,6 +100,8 @@ item st1 stall; tick st1
 item jp1 ok; tick jp1
 jf="$T/journals/task-jp1.journal"
 [ "$(field jp1 outcome)" = landed ] && [ -s "$jf" ] && ran_case || fail "claim did not read the typed record of jp1 at the journal path it hands the run: $(outcome jp1)"
+# E2: THE HOST PROFILE'S `tmp` IS WHERE THE SCRATCH LIVES: the claim made that directory and left no scratch beside it in the caller's TMPDIR (a tmpfs /tmp fills when two Tier 1 runs overlap)
+[ -d "$T/ptmp" ] && [ -z "$(ls -d "$T"/lung-run.* 2>/dev/null)" ] && ran_case || fail "the host profile's tmp key was not honoured: no $T/ptmp, or a scratch directory was made in the caller's TMPDIR"
 # F: every item ended exactly once; only the two ok items landed; no item that did not land reports a sha; every verified item has a commit
 [ "$(LUNG_HOST=pooltest pool/lung-q-git outcomes pool | jq -r .id | sort | uniq -d | wc -l)" = 0 ] && ran_case || fail "an item was finished twice"
 [ "$(LUNG_HOST=pooltest pool/lung-q-git outcomes pool | jq -r 'select(.body.outcome=="landed") | .id' | sort | paste -sd, -)" = "jp1,ok1" ] && ran_case || fail "not exactly the two ok items landed"

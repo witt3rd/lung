@@ -54,6 +54,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); Q=${LUNG_Q:-$HERE/lung-q}; F
 HOME_=${LUNG_HOME:-$HOME/.lung}; PROF=${LUNG_HOST_PROFILE:-$HOME_/host.json}; export LUNG_HOME=$HOME_
 p() { jq -r "$1" "$PROF"; }
 me=$(p .id) || exit 2; export LUNG_HOST=$me
+# the host profile's `tmp`: where this host's scratch lives. A tmpfs /tmp is RAM and fills when two Tier 1 runs overlap (x, 2026-11-13: ENOSPC mid-landing, the lease lost, the item redelivered); absent, TMPDIR as before
+tmpd=$(p '.tmp // empty'); [ -z "$tmpd" ] || { mkdir -p "$tmpd" && export TMPDIR=$tmpd || exit 2; }
 say() { echo "$(date -u +%FT%TZ) $me: $*"; }
 run=; dry=; why=; for a in "$@"; do case $a in --run) run=1;; --dry) dry=1;; --why) why=--why;; *) echo "usage: fm-lung-claim [--run] [--dry] [--why]" >&2; exit 2;; esac; done
 mkdir -p "$HOME_/runs"
