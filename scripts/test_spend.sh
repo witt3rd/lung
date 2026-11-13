@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 source scripts/mock-serve.sh
 srv=; dsrv=
 stopmock() { [ -z "$srv" ] || kill "$srv" 2>/dev/null || true; srv=; }   # the chat mock only: the decisions mock is `stopmock_dec`'s
-T=$(mktemp -d); trap 'stopmock; rm -rf "$T"' EXIT
+T=$(mktemp -d); trap 'stopmock; stopmock_dec; rm -rf "$T"' EXIT
 fail() { echo "tier1: spend: $1" >&2; cut -c1-400 "$T/out" 2>/dev/null >&2 || true; exit 1; }
 jstr() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
 py() { printf '{"name":"python","arguments":{"code":%s}}' "$(jstr "$1")"; }
