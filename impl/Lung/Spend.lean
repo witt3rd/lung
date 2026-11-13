@@ -100,10 +100,10 @@ def trail : IO String := Lung.Judge.trailPath
 /-- **One judge call**: the two questions and the state, posted through the one HTTP path with the substrate's deadline
 (`Lung.Judge.deadline`: a bound that does not fit is refused, never wrapped). `none` when no key is set, when the call
 failed, or when the reply is not JSON — each of them the fail-closed `failed` judgement below, never an answer. -/
-def call (model url key : String) (st : Json) (bound : UInt32) : IO (Option Json) := do
+def call (model url key : String) (st : Json) (bound : UInt32) (qs : List (String × JudgeWire.Question) := questions) : IO (Option Json) := do
   if key.isEmpty then return none
   try
-    let body := LungSpec.JudgeRun.requestBody (LungSpec.JudgeRun.requestOf model st questions)
+    let body := LungSpec.JudgeRun.requestBody (LungSpec.JudgeRun.requestOf model st qs)
     let reply ← Lung.httpPost url key body bound
     return (Json.parse reply).toOption
   catch _ => return none

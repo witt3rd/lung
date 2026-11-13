@@ -41,6 +41,7 @@ import Lung.OrchestrateAgentCheck
 import Lung.OrchestrateCheck
 import Lung.OrchestrateCommitCheck
 import Lung.OrchestrateEndCheck
+import Lung.OrchestrateJudgeCheck
 import Lung.OrchestrateLanderCheck
 import Lung.OrchestrateMainCheck
 import Lung.OrchestrateTaskAgentCheck
@@ -117,6 +118,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.OrchestrateCheck", Lung.OrchestrateCheck.selfTest),
   ("Lung.OrchestrateCommitCheck", Lung.OrchestrateCommitCheck.selfTest),
   ("Lung.OrchestrateEndCheck", Lung.OrchestrateEndCheck.selfTest),
+  ("Lung.OrchestrateJudgeCheck", Lung.OrchestrateJudgeCheck.selfTest),
   ("Lung.OrchestrateLanderCheck", Lung.OrchestrateLanderCheck.selfTest),
   ("Lung.OrchestrateMainCheck", Lung.OrchestrateMainCheck.selfTest),
   ("Lung.OrchestrateTaskAgentCheck", Lung.OrchestrateTaskAgentCheck.selfTest),

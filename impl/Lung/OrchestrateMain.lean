@@ -3,6 +3,7 @@ import VbmOrchestratorWire
 import Lung.Orchestrate
 import Lung.OrchestrateLander
 import Lung.OrchestrateTaskAgent
+import Lung.OrchestrateJudge
 import Lung.Jnl
 import LungSpec.CallNumbers
 /-! # `lung-orchestrate`: one claimed task, driven by the orchestrator's machine
@@ -12,7 +13,7 @@ reviewers), drives the machine to its end through `Lung.Orchestrate.drive`, writ
 `{"outcome": ..., "landed": sha|null, "spent": picodollars}`. It decides nothing: every decision is the machine's (`vbm-orchestrator`) or a spec function.
 
 TEMPORARY(until: the dispatcher's workspace port makes the worktree): `prepare` adopts the worktree the claim made and `cleanup` leaves it to the claim's own teardown.
-TEMPORARY(until: the judge port lands, `LungSpec.OrchJudge`): the judge says `progressing` and nothing else, so the money fuse and the deadline are the only things that stop a repair loop (decision 0040 makes them the only HARD stops). -/
+The judge is `Lung.OrchestrateJudge.ask`: after a failed round it asks the decision model whether the repairs are converging (`LungSpec.OrchJudge`), and only a confident `progressing` goes on; the money fuse and the deadline stay the hard stops. -/
 namespace Lung.OrchestrateMain
 open Lean VbmOrchestrator Lung.Orchestrate
 
@@ -60,11 +61,12 @@ def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUn
 def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (trace : IO.FS.Handle) : IO Ports := do
   let t0 ← IO.monoMsNow
   let n ← IO.mkRef 0
+  let judge ← Lung.OrchestrateJudge.configFromEnv
   pure {
     prepare := do
       if ← System.FilePath.isDir sp.agent.workdir then pure .preparedOk else pure (.preparedFailed s!"the worktree {sp.agent.workdir} does not exist")
     runAgent := fun r m => do rounds.modify (· + 1); Lung.OrchestrateTaskAgent.runPort sp.agent prev r m
-    askJudge := fun _ _ _ => pure (.judged .progressing)
+    askJudge := fun r fb spent => Lung.OrchestrateJudge.ask judge sp.agent.prompt r fb spent
     validate := fun c => Lung.OrchestrateLander.validatePort sp.agent.workdir c sp.lander
     review := fun _ => pure (.reviewed [])
     push := fun c => Lung.OrchestrateLander.pushPort sp.agent.workdir c sp.lander

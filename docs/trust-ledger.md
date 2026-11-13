@@ -409,3 +409,13 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Owner:** the host's operating system (Arch: dash or bash as `/bin/sh`); captain.
 - **Plan:** accept, because it is POSIX and on every host; the exposure is the one line above, and a spawn that merges the streams without a shell would remove it (the toolchain's `IO.Process` cannot redirect stderr into stdout).
 - **Covers:** `tool:sh`
+
+### T43. The loopback mock decision server (a test fixture)
+- **What:** `scripts/mock-decisions.py` on `127.0.0.1`, a port of its own, started by `impl/Lung/OrchestrateJudgeCheck.lean` to play a scripted decision model: a confident answer, an answer in the band between, an HTTP 500, a body that is not JSON. It is a mock of a PROVIDER; it decides nothing, and the port's reading of its reply is the spec's.
+- **Enters:** `impl/Lung/OrchestrateJudgeCheck.lean` only (test code; `lung-agent` and `lung-orchestrate` never start it, and nothing reaches 127.0.0.1 in production: the judge's URL is the provider's).
+- **Assumes:** scripts/mock-decisions.py (its own header is the written contract: `PORT 0` binds a free port and prints `PORT <n>` once listening; the script is a list of replies served in order; `answers` build the reply for exactly the questions asked).
+- **Test:** `impl/Lung/OrchestrateJudgeCheck.lean` is the test; scripts/test_judge.sh and scripts/test_spend.sh use the same server at the process boundary.
+- **Owner:** this repository; captain.
+- **Plan:** accept, because it is a loopback fixture for tests and no product code depends on it.
+- **Covers:** `host:127.0.0.1`
+
