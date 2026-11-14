@@ -11,6 +11,7 @@ cd "$(dirname "$0")/.."
 sg=$(pwd)/scripts/standing-grant
 fail() { echo "tier1: standing-grant: $*" >&2; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/h"   # the agent's HOME: the jail mounts a tmpfs there, and bwrap cannot create a mount point on a read-only disk root (it can under /tmp, where it has just mounted a tmpfs), so a TMPDIR on disk killed the jail silently
 unset LUNG_DEPTH LUNG_ROLE LUNG_FLEET_DIR STANDING_BRANCH LUNG_CALLS_PER_HOUR LUNG_MAX_ITEMS LUNG_AGENT
 export LUNG_HOME=$T/home GH=$T/gh; A=$LUNG_HOME/authority
 # a scratch repository whose files are this tree's governance files: the record, the protected list and its judge

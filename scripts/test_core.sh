@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 . .land/tool/lib/ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
+mkdir -p "$T/h"   # the agent's HOME: the jail mounts a tmpfs there, and bwrap cannot create a mount point on a read-only disk root (it can under /tmp, where it has just mounted a tmpfs), so a TMPDIR on disk killed the jail silently
 MOCK_LOG="$T/mock.log" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1+1)"}},{"name":"python","arguments":{"code":"print(\"bee\")"}},{"name":"rm","arguments":{"path":"/"}}]},"done: two and bee"]}'
 LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
   LUNG_JOURNAL="$T/j" LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" timeout 60 .lake/build/bin/lung-agent "Compute two things." > "$T/out" 2>&1 || { cat "$T/out" >&2; exit 1; }
