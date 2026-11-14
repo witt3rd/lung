@@ -128,9 +128,11 @@ def moneyStep (e : Env) (h : Host) (report : IO.Ref (Option String)) (evs : List
   | some _ =>
     -- the reply's own numbers: what the provider said the call used, and the cost it reported (`Stats`, set by `callModel`)
     let st ← e.stats.get
-    let (usage, reported) := match evs.getLast? with
-      | some (.llmReply _ _ _ _) => (st.lastUsage, st.lastReported)
-      | _ => (none, none)
+    -- a call that got NO REPLY (a typed provider failure) spends nothing new (`LungSpec.System`: a failure completes the call without a charge), so there is nothing to price: no cost is recorded and nothing is stopped.
+    -- Pricing it as a reply with no usage made one provider timeout end a whole task `unpriced`.
+    let (usage, reported) ← match evs.getLast? with
+      | some (.llmReply _ _ _ _) => pure (st.lastUsage, st.lastReported)
+      | _ => return false
     let msgs := Lung.Native.render (← e.store.get) h.turn.agent.req.context
     let (ctx, step) ← Lung.Spend.afterReply e.lim.spend (← e.money.get) e.intent (Lung.Spend.recentText msgs)
       (Lung.Spend.usageOf usage) reported
