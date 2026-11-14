@@ -60,7 +60,7 @@ sup=$(p '.supervise // 0')   # THE SUPERVISED RUN (decision 0042): 1 lets `lung-
 me=$(p .id) || exit 2; export LUNG_HOST=$me
 # the host profile's `tmp`: where this host's scratch lives. A tmpfs /tmp is RAM and fills when two Tier 1 runs overlap (x, 2026-11-13: ENOSPC mid-landing, the lease lost, the item redelivered); absent, TMPDIR as before
 tmpd=$(p '.tmp // empty'); [ -z "$tmpd" ] || { mkdir -p "$tmpd" && export TMPDIR=$tmpd || exit 2; }
-say() { echo "$(date -u +%FT%TZ) $me: $*"; }
+say() { if [ -n "${LUNG_CLAIM_WORKER:-}" ]; then echo "$(date -u +%FT%TZ) $me: $*" >&2; else echo "$(date -u +%FT%TZ) $me: $*"; fi; }   # worker mode (decision 0042): stdout carries the typed report as its LAST line, so what the worker says goes to stderr, which is the loop log
 run=; dry=; why=; for a in "$@"; do case $a in --run) run=1;; --dry) dry=1;; --why) why=--why;; *) echo "usage: fm-lung-claim [--run] [--dry] [--why]" >&2; exit 2;; esac; done
 mkdir -p "$HOME_/runs"
 
