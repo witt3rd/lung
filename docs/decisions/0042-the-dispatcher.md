@@ -42,3 +42,5 @@ Slice 1 (the repository, `vbm-dispatcher` v0.1.0) and the first parts of slice 2
 2026-11-15: the supervised run (`lung-dispatch run`) runs as a canary on one host (host profile key `supervise`).
 
 2026-11-15: the supervised run finished its first item with a typed event (a block, with the exact cost); a landing is next.
+
+2026-11-15: the supervised run takes the worker's typed report from a file it names (LUNG_REPORT_FILE), not from its stdout.
