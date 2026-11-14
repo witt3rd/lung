@@ -25,6 +25,9 @@ require «vbm-work» from "vendor/vbm-work"
 /-- The orchestrator: the task cycle as a pure state machine (decisions 0039, 0040), with its wire and its conformance vectors. -/
 require «vbm-orchestrator» from "vendor/vbm-orchestrator"
 
+/-- The work dispatcher (decision 0042; vbm-dispatcher docs/decisions/0001): the pool's guard and chooser with the store's port laws, and the two machines of a host (its tick, a claimed item's run). -/
+require «vbm-dispatcher» from "vendor/vbm-dispatcher"
+
 @[default_target]
 lean_lib Lung where
   srcDir := "impl"

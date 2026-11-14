@@ -1,4 +1,4 @@
-import LungSpec.Pool
+import VbmDispatcher.Pool
 /-! # LungSpec.WorkerOutcome: the typed outcome a worker reads off a task run
 The spec of `pool/claim:236-251`, bash today (`docs/worker-survey/2-claim.md`; `docs/decisions/0024-worker-layer.md`). Inputs:
 the exit of `mise exec -- scripts/task` (`$trc`), the report word (the first word of the agent's LAST `report from agent:` line,
@@ -13,7 +13,7 @@ taskFailed`. (3) The blocked marker overrides both, to `blocked blockedStop`. So
 a `done` exit with a `blocked*` word is `agentBlocked`: the word decides first, the exit code only an unrecognised word.
 
 **Why `Result`/`Kind` and not `Pool.Outcome`/`Pool.BlockKind`.** The bash uses TEN kind words; `Pool.BlockKind`
-(`spec/LungSpec/Pool.lean:80`) has `readOnlyPath`, `protectedPath`, `redBase`, `classExceeded`, `conflict`, `budget`, `lost`,
+(`VbmDispatcher/Pool.lean`, the vendored `vbm-dispatcher`) has `readOnlyPath`, `protectedPath`, `redBase`, `classExceeded`, `conflict`, `budget`, `lost`,
 `depFailed`, `unplaceable`, `gateFailed g`: every one of the ten is absent, and `Pool.Outcome` has no kind on
 `needsClarification`. So this module states the bash's vocabulary and ships the bridge `toPool?`, which lands the shapes
 `Pool.Outcome` has and answers `none` where there is no case, rather than inventing one. `Pool.lean` is not edited.
@@ -23,7 +23,7 @@ Outside these inputs: a `done` whose head equals the base degrades to `blocked n
 namespace LungSpec
 namespace WorkerOutcome
 
-open LungSpec.Pool (Outcome BlockKind)
+open VbmDispatcher.Pool (Outcome BlockKind)
 
 /-- The report word the bash matches: the head of the agent's last report line. `none` is the empty word (no line). -/
 inductive Report

@@ -1,22 +1,22 @@
-/-! # LungSpec.Pool: the fleet work pool as ROWS and PORT LAWS (the pgmq design, data/lung-pool-pgmq-design/report.md section 3.8), and the per-host claim step `choose`.
-Specification, UNWIRED: no `impl/` module imports it; `pool/lung-q` (the pgmq store) and `pool/lung-q-git` (the interim one) are the implementations of the port, and the dispatcher is later a handler
-of `choose`. Total functions.
+import VbmWork
+/-! # VbmDispatcher.Pool: a leased work queue as ROWS and PORT LAWS, and the per-host claim step `choose`.
+Specification: any leased queue that meets the port's laws implements the store, and the dispatcher's machines (`VbmDispatcher.Tick`, `VbmDispatcher.Run`) are handlers of `choose`. Total functions.
 
 Two halves. (1) `choose`, UNCHANGED from the event-log shape (types, aging, determinism, the gates): a pure function of a SNAPSHOT of the queue, this host's qualifications and its own slice's headroom.
 A host's SHARE of the machine is the kernel's (a cgroup CPU quota on the slice the pool runs in): the spec counts no items per host and weighs none, and no host levels against another; `ready` reads the
 slice's own pressure and memory use, never the machine's load average.
 (2) the STORE, as rows and not as a log: a leased queue with five operations (send, claim, renew, finish, and the snapshot that `choose` reads), whose laws are the conformance suite (pool/conformance.sh):
-sent once, a live claim excludes every other host, a takeover after expiry raises the delivery number (the fencing token: `Lease.takeover_raises_gen`), renew and finish are fenced by it, finish is
+sent once, a live claim excludes every other host, a takeover after expiry raises the delivery number (the fencing token: the fencing law (`takeover_raises_gen`)), renew and finish are fenced by it, finish is
 idempotent on retry, a finished id is never sendable again, delay hides, exhaustion is derived. A log with a version compare-and-swap is gone: leases do not fit a log (a renewal every 30 s is event noise).
 Serialisation keys are SOFT: `choose` skips an item whose key is held in its snapshot; two hosts claiming in one instant may both run (a typed conflict at the lander), so no invariant here claims otherwise. -/
-namespace LungSpec.Pool
+namespace VbmDispatcher.Pool
 abbrev ItemId := Nat
 abbrev HostId := Nat
-abbrev Key    := String   -- a serialisation key: "file:spec/LungSpec/Wake.lean", "chain:approval-17", "lander:lung"
+abbrev Key    := String   -- a serialisation key: "file:spec/Wake.lean", "chain:approval-17", "lander:main"
 abbrev Label  := String   -- a capability: "lean", "gpu", "docker": an item NEEDS labels, a host HAS them
 
-inductive Class | docs | impl | spec | tightening | loosening | trustedC | infra | scout
-  deriving DecidableEq, Repr
+/-- A change's class: the vocabulary of `vbm-work`, one list for the whole family. -/
+abbrev Class := VbmWork.ChangeClass
 
 structure Item where
   id         : ItemId
@@ -41,11 +41,12 @@ structure Quals where
 item unplaceable (a full disk is a guard, not an exclusion); the number of items it runs is not read here, because the kernel's quota on the slice bounds it. -/
 structure Local where
   now            : Nat             -- the tick, as this host reads it
-  off            : Bool := false   -- `~/.lung/pool.off`
+  off            : Bool := false   -- the host's off switch
   cpuPressure    : Nat             -- permille of the last 10 s that the host's pool slice waited for a CPU (the slice's PSI `some avg10`)
   memUsedPermille : Nat            -- the slice's memory in use, permille of its limit; 0 when it has none
   diskFreeGb     : Nat
   memFreeGb      : Nat
+  deriving DecidableEq, Repr
 
 structure Params where
   quantum      : Nat   -- ticks of waiting worth one priority point (read as at least 1)
@@ -54,6 +55,7 @@ structure Params where
   memCeil      : Nat   -- permille of the slice's memory limit at or above which it has no headroom
   diskFloor    : Nat
   memFloor     : Nat
+  deriving DecidableEq, Repr
 
 /-- The transient guard of one host: pure in the host's own facts. The slice's headroom, not a count of items. -/
 def ready (pr : Params) (me : Quals) (lc : Local) : Bool :=
@@ -117,6 +119,7 @@ structure Entry where
 /-- The queue as `choose` reads it: a SNAPSHOT of the store's live rows (see `rowEntry`). No registry of hosts: a host judges no other host (`ready` is its own slice), and nothing here levels. -/
 structure Queue where
   entries : List Entry
+  deriving DecidableEq, Repr
 
 def Queue.empty : Queue := ⟨[]⟩
 
@@ -459,7 +462,7 @@ theorem choose_deterministic (pr : Params) (q r : Queue) (me : Quals) (lc : Loca
 
 
 /-! ## The store: rows, five operations, and their laws (the port's conformance suite: pool/conformance.sh)
-A message is a ROW: its delivery number `gen` (pgmq `read_ct`: the FENCING TOKEN), the time it is visible from (`vt`: the end of the lease, on the DATABASE's clock, which every operation takes as `now`),
+A message is a ROW: its delivery number `gen` (the queue's read count: the FENCING TOKEN), the time it is visible from (`vt`: the end of the lease, on the DATABASE's clock, which every operation takes as `now`),
 who took that delivery, and the item's retries. A lease is the comparison `vt ≤ now` made by the next reader: nothing runs when it ends, nothing is deleted. `Store.sent` is the key table (an id outlives
 its message); `Store.done` is how a finished message ended. The operations are total; a refusal is `none`. The laws mirror `Lease.lean` (one owner at a time, a takeover raises the generation,
 a stale owner is refused) and add what a queue needs (idempotent send, finish once). -/
@@ -678,7 +681,7 @@ theorem one_winner (s s₁ : Store) (now id h₁ h₂ lease₁ lease₂ g) (h : 
       exact claim_exclusive _ now id h₂ lease₂ { r with gen := r.gen + 1, vt := now + lease₁, holder := some h₁ } (by simp [upd_same]) (by simp; omega)
     · cases h
 
-/-- (L5) A TAKEOVER RAISES THE DELIVERY NUMBER (`Lease.takeover_raises_gen`): the fencing token. -/
+/-- (L5) A TAKEOVER RAISES THE DELIVERY NUMBER (the fencing law (`takeover_raises_gen`)): the fencing token. -/
 theorem claim_raises_gen (s s' : Store) (now id h lease g) (hc : s.claim now id h lease = some (s', g)) :
     ∃ r, s.live id = some r ∧ g = r.gen + 1 ∧ s'.live id = some { r with gen := g, vt := now + lease, holder := some h } := by
   unfold Store.claim at hc
@@ -851,4 +854,4 @@ example :
      (match s.claim 10 1 30 5 with | none => some ((s.live 1).map (fun (r : Row) => r.exhausted 10)) | some _ => none))
     = some (some true) := by decide
 
-end LungSpec.Pool
+end VbmDispatcher.Pool

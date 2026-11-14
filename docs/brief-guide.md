@@ -39,7 +39,7 @@ Each was too large, or unverifiable from inside the jail. Size is the discipline
     placeholders can land.
 
 ## Priorities
-The pool item field `priority` is a natural number, and bigger is more urgent (`spec/LungSpec/Pool.lean`
+The pool item field `priority` is a natural number, and bigger is more urgent (`VbmDispatcher.Pool`, the vendored `vbm-dispatcher`
 line 23). The effective priority adds one point per quantum of waiting (default 600 s, line 144, `eff`),
 so an older item eventually outranks a newer one with a higher number and nothing starves. Ties go to the
 older item, then to the smaller id.

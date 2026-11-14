@@ -6,3 +6,4 @@ vbm-journal VbmJournal
 vbm-context VbmContext
 vbm-work VbmWork
 vbm-orchestrator VbmOrchestrator
+vbm-dispatcher VbmDispatcher
