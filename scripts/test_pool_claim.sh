@@ -50,9 +50,9 @@ mkdir -p "$T/bin"; printf '#!/bin/sh\n[ "$1" = exec ] || exit 0; shift; [ "$1" =
 # the host's MESH: the agent boots as an instance of the pool's profile, from this file (one pool profile, spawnable); the run's state lives in its own scratch
 printf '%s\n' '{"principal":"dt","profiles":[{"id":"principal","instancing":"named"},{"id":"coder","instancing":"spawnable","settings":{"tools":["code"]}}],"instances":[{"id":"dt","profile":"principal","lifetime":"durable"}],"pools":[{"id":"pool","profile":"coder"}]}' > "$T/mesh.json"
 # ---- the host profile: the project's clone (`repos.<project>`), where scripts/task lives (`repos.lung`), the agent binary, and the journal key under test
-prof() {  # the profile claim reads (LUNG_HOST_PROFILE)
+prof() {  # the profile claim reads (LUNG_HOST_PROFILE)   # pressureCeil and memCeil 1000 permille: the test runs inside the pool slice when a pool worker runs Tier 1, and must not skip for the host's real load (it did, under fleet load, and blocked a landing)
   jq -nc --arg repo "$T/$PROJ" --arg root "$ROOT" --arg bin "$BIN" --arg p "$PROJ" --arg tmp "$T/ptmp" \
-    '{id:"pooltest",tmp:$tmp,labels:["lean","docker","gpu","heavy"],repos:{lung:$root,($p):$repo},lung_bin:$bin,diskFloorGB:0,memFloorGB:0,repair_rounds:1,mock:{}}' > "$T/host.json"
+    '{id:"pooltest",tmp:$tmp,labels:["lean","docker","gpu","heavy"],repos:{lung:$root,($p):$repo},lung_bin:$bin,diskFloorGB:0,memFloorGB:0,pressureCeil:1000,memCeil:1000,repair_rounds:1,mock:{}}' > "$T/host.json"
 }
 prof
 # ---- the item: pool/enqueue with a brief; the mock field chooses the scripted agent
