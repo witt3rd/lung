@@ -58,14 +58,18 @@ def totals (journal : String) : IO (Nat × Nat × Nat) := do
 def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
 
 /-- The ports of the first deployment. -/
-def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (trace : IO.FS.Handle) : IO Ports := do
+def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle) : IO Ports := do
   let t0 ← IO.monoMsNow
   let n ← IO.mkRef 0
   let judge ← Lung.OrchestrateJudge.configFromEnv
   pure {
     prepare := do
       if ← System.FilePath.isDir sp.agent.workdir then pure .preparedOk else pure (.preparedFailed s!"the worktree {sp.agent.workdir} does not exist")
-    runAgent := fun r m => do rounds.modify (· + 1); Lung.OrchestrateTaskAgent.runPort sp.agent prev r m
+    runAgent := fun r m => do
+      rounds.modify (· + 1)
+      let e ← Lung.OrchestrateTaskAgent.runPort sp.agent prev r m
+      if let .agentFinished _ (some c) _ := e then commit.set (some c)   -- the commit the agent made, reported beside the outcome
+      pure e
     askJudge := fun r fb spent => Lung.OrchestrateJudge.ask judge sp.agent.prompt r fb spent
     validate := fun c => Lung.OrchestrateLander.validatePort sp.agent.workdir c sp.lander
     review := fun _ => pure (.reviewed [])
@@ -75,7 +79,7 @@ def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (trace : IO
       let spent ← prev.get
       let (calls, prompt, cached) ← totals sp.agent.journal
       IO.println (Json.mkObj [("outcome", VbmOrchestrator.Wire.outcomeJ o), ("landed", VbmOrchestrator.Wire.optS l), ("spent", toJson spent), ("rounds", toJson (← rounds.get)),
-        ("calls", toJson calls), ("promptTokens", toJson prompt), ("cachedTokens", toJson cached)]).compress
+        ("calls", toJson calls), ("promptTokens", toJson prompt), ("cachedTokens", toJson cached), ("commit", VbmOrchestrator.Wire.optS (← commit.get))]).compress
     external := do
       match sp.deadlineMs with
       | some d => if (← nowMs) ≥ d then pure (some .deadline) else pure none
@@ -100,7 +104,8 @@ def main (args : List String) : IO UInt32 := do
   let trace ← IO.FS.Handle.mk s!"{sp.agent.scratch}/trace.jsonl" .append
   let prev ← IO.mkRef 0
   let rounds ← IO.mkRef 0
-  let ports ← portsOf sp prev rounds trace
+  let commit ← IO.mkRef none
+  let ports ← portsOf sp prev rounds commit trace
   let _ ← run sp.cfg ports
   pure 0
 

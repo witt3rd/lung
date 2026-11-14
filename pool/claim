@@ -55,6 +55,8 @@ HOME_=${LUNG_HOME:-$HOME/.lung}; PROF=${LUNG_HOST_PROFILE:-$HOME_/host.json}; ex
 p() { jq -r "$1" "$PROF"; }
 disp=$(p '.dispatch // 0')   # THE DISPATCHER (decision 0042): 1 hands the guard, the choice and the claim to `lung-dispatch tick` (the tick machine of vbm-dispatcher); absent or any other value is today's shell, byte for byte
 { [ "$disp" = 1 ] && command -v lung-dispatch >/dev/null; } || disp=0
+sup=$(p '.supervise // 0')   # THE SUPERVISED RUN (decision 0042): 1 lets `lung-dispatch run` hold the item's lease and finish it with a typed event while this script, in WORKER MODE (LUNG_CLAIM_WORKER), prepares and runs the item and prints its typed report; needs dispatch, orchestrate, sessions, no review enforcement, the real worker and lander
+{ [ "$sup" = 1 ] && [ "$disp" = 1 ] && [ "$(p '.orchestrate // 0')" = 1 ] && [ "$(p '.sessions // empty')" = 1 ] && [ "$(p '.review_enforce // 0')" != 1 ] && [ "${LUNG_WORKER:-real}" = real ] && [ "${LUNG_LAND:-real}" = real ] && command -v lung-orchestrate >/dev/null; } || sup=0
 me=$(p .id) || exit 2; export LUNG_HOST=$me
 # the host profile's `tmp`: where this host's scratch lives. A tmpfs /tmp is RAM and fills when two Tier 1 runs overlap (x, 2026-11-13: ENOSPC mid-landing, the lease lost, the item redelivered); absent, TMPDIR as before
 tmpd=$(p '.tmp // empty'); [ -z "$tmpd" ] || { mkdir -p "$tmpd" && export TMPDIR=$tmpd || exit 2; }
@@ -128,12 +130,15 @@ done
 # ---- (3)+(4) choose from the snapshot, then claim BY ID: the store hands that item to one host
 if [ "$disp" = 1 ]; then
   # the tick: the host's guard, the choice (VbmDispatcher.Pool.choose) and the claim BY ID, as the machine of vbm-dispatcher decides them; the host's numbers come from the profile
+  if [ -n "${LUNG_CLAIM_WORKER:-}" ]; then cl=$(cat "$LUNG_CLAIM_FROM"); else   # worker mode: the supervisor's parent claimed the item and handed it over in a file
   cl=$(lung-dispatch tick "$PROF" pool "$LEASE" 2> "$HOME_/.dispatch.$$"); drc=$?
   [ ! -s "$HOME_/.dispatch.$$" ] || while IFS= read -r l; do say "$l"; done < "$HOME_/.dispatch.$$"; rm -f "$HOME_/.dispatch.$$"
   case $drc in 0) ;; 10|3) exit 0;; *) exit 2;; esac
+  fi
   id=$(jq -r .claimed <<<"$cl"); msg=$(jq -r .msg <<<"$cl"); gen=$(jq -r .gen <<<"$cl"); item=$(jq -c .body <<<"$cl"); enq0=$(jq -r '.enq // empty' <<<"$cl"); project=$(jq -r .project <<<"$item")
-  r=$HOME_/runs/$id; mkdir "$r" 2>/dev/null || { say "$id has a run record here already; its lease will lapse"; exit 0; }
-  echo $$ > "$r/pid"; awk '{print $22}' /proc/$$/stat > "$r/start"
+  r=$HOME_/runs/$id
+  if [ -z "${LUNG_CLAIM_WORKER:-}" ]; then mkdir "$r" 2>/dev/null || { say "$id has a run record here already; its lease will lapse"; exit 0; }
+  echo $$ > "$r/pid"; awk '{print $22}' /proc/$$/stat > "$r/start"; fi
   [[ $project =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $project != *..* ]] || project=bad
   repo=$(jq -r --arg p "$project" '.repos[$p] // empty' "$PROF"); echo "$repo" > "$r/repo"; echo "$project" > "$r/project"
 else
@@ -160,6 +165,20 @@ rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; [ -n "$id" ] || { say "lost the race 
 fi
 say "claimed $id (message $msg, delivery $gen, lease ${LEASE}s)"; echo "{\"claimed\":\"$id\",\"host\":\"$me\",\"msg\":$msg,\"gen\":$gen}"
 [ -n "$run" ] || { destroy "$id"; exit 0; }      # a bare claim has no worker: its lease lapses by itself
+if [ "$sup" = 1 ] && [ -z "${LUNG_CLAIM_WORKER:-}" ]; then
+  # THE SUPERVISED RUN: the lease is held, and the item finished, by `lung-dispatch run` from this first instant (the worker's own preparation is under the lease too); this script re-enters in worker mode as the supervised worker, prepares and runs the item, and prints the typed report
+  printf '%s' "$cl" > "$r/claimed.json"; keepd=${LUNG_KEEP_RUN:-$HOME_/kept}; [ "$keepd" != off ] || keepd=$HOME_/kept; mkdir -p "$keepd/$id" 2>/dev/null
+  owall=$(p '.orchestrate_wall_s // 21600')
+  jq -n --argjson msg "$msg" --argjson gen "$gen" --argjson lease "$LEASE" --argjson beat "$BEAT" --argjson dl "$(( ($(date +%s) + owall + 600) * 1000 ))" --arg self "$HERE/claim" --arg cwd "$PWD" --arg from "$r/claimed.json" --arg pidf "$r/worker.pid" \
+    --arg id "$id" --arg host "$me" --arg project "$project" --arg what "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" --arg summary "$keepd/$id/summary.json" \
+    '{queue:"pool", msg:$msg, gen:$gen, lease:$lease, beatMs:($beat*1000), pollMs:500, killAfterMs:20000, deadlineMs:$dl,
+      worker:{command:["bash",$self,"--run"], cwd:$cwd, env:{LUNG_CLAIM_WORKER:"1", LUNG_CLAIM_FROM:$from}, pidFile:$pidf},
+      base:{id:$id, host:$host, project:$project, what:$what}, summaryFile:$summary}' > "$r/run-spec.json"
+  lung-dispatch run "$r/run-spec.json" & spid=$!
+  trap 'kill -TERM "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; exit 143' TERM INT HUP
+  wait "$spid"; src=$?; trap - TERM INT HUP
+  say "SUPERVISED $id: lung-dispatch run exited $src"; exit 0
+fi
 
 # ---- (6) run: the creator is this process; its trap destroys what it made, on success, failure, TERM, INT
 # LUNG_WORKER=real (default): lung's own task entry (scripts/task of the worktree: jail, finish check, harness commit) with the live model and the item's caps.
@@ -210,6 +229,8 @@ cleanup() {
   [ -n "$reported" ] || say "no typed outcome for $id (signal, error or a lost lease): nothing reported, the lease lapses on its own"
 }
 fin() {   # fin OUTCOME_JSON: the one report of this delivery; refused = the lease was lost (another host took the item): say so, report nothing
+  if [ -n "${LUNG_CLAIM_WORKER:-}" ]; then   # worker mode: NOTHING is written to the store here; the supervisor finishes the item once, from the typed report this prints (a word of the pool's own is a `runFailed` carrying it)
+    jq -nc --argjson b "$1" '{outcome:{outcome:"blocked", kind:"runFailed", reason:("the pool ended the item: " + ($b.kind // "unknown")), citations:[]}, landed:null}'; return 0; fi
   local rc=0; "$Q" finish pool "$msg" "$gen" "$1" >/dev/null || rc=$?
   [ $rc = 0 ] || say "finish refused or unreachable ($rc): this delivery ($gen) is not the holder's any more or the pool is away; the result stays on branch $br"
   [ $rc = 0 ] && tel "$1"   # telemetry only, and only for a report the store accepted; its failure is ignored and no exit code moves
@@ -235,7 +256,7 @@ beat() {   # the lease sidecar: renew every BEAT seconds; refused = lost: stop t
     case $rc in 0|3) ;; *) echo lost > "$scratch/lease.lost"; kill -TERM "$$" 2>/dev/null; break;; esac; done
 }
 trap 'exit 143' TERM INT HUP; trap cleanup EXIT
-beat & bpid=$!
+[ -n "${LUNG_CLAIM_WORKER:-}" ] || { beat & bpid=$!; }   # worker mode: the supervisor holds the lease
 # The project: lung's own clone, or ANY other repository of ours by name (a plain git worktree of this host's clone cache). The tool is always lung's own scripts/task, from the lung clone (profile repos.lung).
 tool=$(p '.repos.lung // empty'); foreign=; [ "$project" = lung ] || foreign=1
 # a project's toolchain (host profile): tools.<project> = directories put on PATH (their bin/) here and in the jail, read-only there (the jail hides HOME); ro.<project> = more read-only paths (e.g. a database bundle)
@@ -419,6 +440,7 @@ if [ "$orch" = 1 ]; then
     case $trc in 124|137) o=blocked; k=timeout;; *) o=blocked; k=noOutcome;; esac   # no report: killed, or the orchestrator itself failed (its stderr is in orch.err)
   fi
   say "ORCH $id: $o($k) in $orounds round(s), $ospent picodollars, exit $trc"
+  [ -z "${LUNG_CLAIM_WORKER:-}" ] || { printf '%s\n' "${rep:-}"; reported=1; exit 0; }   # worker mode: the typed report is the LAST line this prints; the supervisor finishes the item
 fi
 [ "$orch" = 1 ] || while :; do
 t1=$(date +%s)
