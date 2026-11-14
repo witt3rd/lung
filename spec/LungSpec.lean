@@ -58,6 +58,7 @@ import LungSpec.Instructions
 import LungSpec.InstructionsPlan
 import LungSpec.InterpPlan
 import LungSpec.Jail
+import LungSpec.JailProtect
 import LungSpec.Journal
 import LungSpec.JournalDrive
 import LungSpec.JournalOpen
