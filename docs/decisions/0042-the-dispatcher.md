@@ -40,3 +40,5 @@ Slice 1 (the repository, `vbm-dispatcher` v0.1.0) and the first parts of slice 2
 2026-11-14: dispatch contention test, item first (priority 5).
 2026-11-14: dispatch contention test, item third (priority 1).
 2026-11-15: the supervised run (`lung-dispatch run`) runs as a canary on one host (host profile key `supervise`).
+
+2026-11-15: the supervised run finished its first item with a typed event (a block, with the exact cost); a landing is next.
