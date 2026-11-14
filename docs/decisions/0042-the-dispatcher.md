@@ -46,3 +46,5 @@ Slice 1 (the repository, `vbm-dispatcher` v0.1.0) and the first parts of slice 2
 2026-11-15: the supervised run takes the worker's typed report from a file it names (LUNG_REPORT_FILE), not from its stdout.
 
 2026-11-15: the supervised run's report file lives in the item's evidence directory, out of reach of the worker's cleanup.
+
+2026-11-15: the supervised run landed an item with its report in a file.
