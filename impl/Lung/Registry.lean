@@ -15,6 +15,7 @@ import Lung.DeviceFlowCheck
 import Lung.DispatchCheck
 import Lung.DispatchHostCheck
 import Lung.DispatchRunCheck
+import Lung.DispatchRunCliCheck
 import Lung.DispatchTickCheck
 import Lung.DoorCheck
 import Lung.FinishCheck
@@ -101,6 +102,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.DispatchCheck", Lung.DispatchCheck.selfTest),
   ("Lung.DispatchHostCheck", Lung.DispatchHostCheck.selfTest),
   ("Lung.DispatchRunCheck", Lung.DispatchRunCheck.selfTest),
+  ("Lung.DispatchRunCliCheck", Lung.DispatchRunCliCheck.selfTest),
   ("Lung.DispatchTickCheck", Lung.DispatchTickCheck.selfTest),
   ("Lung.DoorCheck", Lung.DoorCheck.selfTest),
   ("Lung.FinishCheck", Lung.FinishCheck.selfTest),

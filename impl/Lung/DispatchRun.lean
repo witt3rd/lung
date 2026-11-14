@@ -32,6 +32,10 @@ structure Spec where
   pidFile : String
   /-- What cleanup does (the caller's: today the claim's own teardown). -/
   cleanup : IO Unit
+  /-- The finish's body, from the worker's report, the last JSON line the worker printed (its own numbers) and the run's wall seconds. Default: the report itself. -/
+  finishBody : Report → Option Json → Nat → String := fun r _ _ => (VbmDispatcher.Wire.reportJ r).compress
+  /-- Told the body after the finish was attempted (the caller keeps it as evidence). -/
+  onFinish : String → IO Unit := fun _ => pure ()
 
 abbrev Child := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .inherit : IO.Process.StdioConfig }
 
@@ -39,6 +43,8 @@ structure Live where
   child : Child
   out : Task (Except IO.Error String)
   lastBeat : IO.Ref Nat
+  startMs : Nat
+  lastJson : IO.Ref (Option Json)
   exited : IO.Ref Bool
   deadlineFired : IO.Ref Bool
 
@@ -49,7 +55,8 @@ def start (sp : Spec) : IO Live := do
   let child ← IO.Process.spawn { cmd := "setsid", args := #["sh", "-c", "echo $$ > \"$1\"; shift; exec \"$@\"", "sh", sp.pidFile] ++ sp.command, cwd := some sp.cwd, env := sp.env,
                                   stdin := .null, stdout := .piped, stderr := .inherit }
   let out ← IO.asTask (prio := .dedicated) child.stdout.readToEnd
-  pure { child, out, lastBeat := ← IO.mkRef (← nowMs), exited := ← IO.mkRef false, deadlineFired := ← IO.mkRef false }
+  let t0 ← nowMs
+  pure { child, out, lastBeat := ← IO.mkRef t0, startMs := t0, lastJson := ← IO.mkRef none, exited := ← IO.mkRef false, deadlineFired := ← IO.mkRef false }
 
 /-- The worker's last non-empty stdout line, as the typed report (a line that does not decode is no report). -/
 def reportOfOutput (text : String) : Option Report :=
@@ -79,6 +86,7 @@ def worldEvent (sp : Spec) (w : Live) : IO (Option RunEvent) := do
   | some _ =>
     w.exited.set true
     let text ← match ← IO.wait w.out with | .ok t => pure t | .error _ => pure ""
+    w.lastJson.set (match ((text.splitOn "\n").filter (· ≠ "")).getLast? with | some l => (Json.parse l).toOption | none => none)
     pure (some (match reportOfOutput text with | some r => .workerReported r | none => .workerGone))
   | none =>
     let now ← nowMs
@@ -105,10 +113,13 @@ def portsOf (sp : Spec) (w : Live) : RunPorts where
     w.exited.set true
     pure .workerStopped
   finish := fun r => do
-    match ← Lung.PoolQueue.finish sp.conn sp.queue sp.msg sp.gen (VbmDispatcher.Wire.reportJ r).compress with
-    | .ok true => pure .finished
-    | .ok false => pure .finishRefused
-    | .error _ => pure .finishUnreachable
+    let body := sp.finishBody r (← w.lastJson.get) (((← nowMs) - w.startMs) / 1000)
+    let ev ← match ← Lung.PoolQueue.finish sp.conn sp.queue sp.msg sp.gen body with
+      | .ok true => pure RunEvent.finished
+      | .ok false => pure RunEvent.finishRefused
+      | .error _ => pure RunEvent.finishUnreachable
+    sp.onFinish body
+    pure ev
   cleanup := do sp.cleanup; pure .cleaned
   poll := worldEvent sp w
   wait := waitWorld sp w
