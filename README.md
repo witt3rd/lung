@@ -13,11 +13,23 @@ CI model `docs/decisions/0012-land-direct.md` with `docs/worker-brief.md`, and t
 `docs/HANDOFF.md`. The agent model (every agent an ephemeral instance on any host; an identity is a name for a memory; durable means memory and record, never a process): `docs/decisions/0028-agent-identity-and-memory.md`.
 
 ## Layout
-- `spec/`  — Lean 4 specification: state spaces, invariants, theorems.
-- `impl/`  — Lean implementations. Agents merge freely if gates pass.
-- `substrate/` — the C23 execution substrate (HTTP/TLS client, durable journal): trusted and unverified, so it is on the trust boundary (`docs/trust-boundary.md`).
+- `spec/`  — Lean 4 specification: state spaces, invariants, theorems (`LungSpec`).
+- `impl/`  — Lean implementations binding ports to I/O (`Lung`). Agents merge freely if gates pass.
+- `substrate/` — the C23 execution substrate (HTTP/TLS client): trusted and unverified, so it is on the trust boundary (`docs/trust-boundary.md`).
+- `vendor/` — signed releases of the `vbm-*` Lean libraries, locked in `.land/pins.lock` (`docs/decisions/0036-lung-takes-the-family.md`).
+- `.land/` — vendored `vbm-land` toolset (`land-direct`, `land-pin`, `land-ledger` Lean package, `.land/pins.lock`, `.land/land.conf`).
 - `docs/`  — decisions (`docs/decisions/`), trust-boundary ledger.
-- `scripts/` — gate scripts (tier1).
+- `scripts/` — gate scripts (`tier1.sh`, `pin-roots.txt`).
+
+## Composition (the `vbm-*` family)
+`lung` is an assembly of the `vbm-*` verified libraries rather than a monolith (`docs/decisions/0036-lung-takes-the-family.md`). Every dependency is vendored under `vendor/` at a signed release, locked in `.land/pins.lock` (tag, commit, tree hash), mapped to its Lean module root in `scripts/pin-roots.txt`, and required **flat** by path in `lakefile.lean` (never fetched at build time):
+
+- **Data & wire:** `vbm-simd` (`VbmSimd`), `vbm-json` (`LeanJson` — verified JSON parser), `vbm-llm` (`VbmLlm` — LLM provider wire contract, built over `vbm-json`).
+- **Agent substrates:** `vbm-journal` (`VbmJournal` — hash-chained durable journal proved step-equivalent to its C shim `native/vbm_journal.c`), `vbm-context` (`VbmContext` — pointer excerpts, elision, and context reduction).
+- **Work & fleet coordination:** `vbm-work` (`VbmWork` — typed outcome and review vocabulary), `vbm-orchestrator` (`VbmOrchestrator` — pure task-cycle state machine), `vbm-dispatcher` (`VbmDispatcher` — pool guard/chooser and host tick/claim machines).
+- **Landing & ledger:** `vbm-land` in `.land/`, which also provides `land-ledger` (`.land/tool/lean`) imported by `LungSpec.Ledger`.
+
+**How the layers compose:** `spec/` (`LungSpec`) imports the `vbm-*` specs and proofs to state end-to-end agent, wire, and fleet invariants; `impl/` (`Lung`) binds those pure state machines to concrete I/O ports and `substrate/http.c`, producing the binaries in `lakefile.lean` (`lung-agent`, `lung-orchestrate`, `lung-dispatch`, `lung-queue`, `lung-sim`, `lung-check`). Listing dependencies flat lets the closure gate (`scripts/ClosureGate.lean`) inspect every module root, while `land-pin verify` refuses duplicate or unpinned copies and counts a library as specified only when its vendored tree matches `.land/pins.lock`.
 
 ## Status
 Spec, proofs, runtime and a real-model driver exist for the agent loop (budget, retry, cancel, steer/follow-up,

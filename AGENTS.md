@@ -15,7 +15,7 @@ Integration: `~/donald-azkg/trunk-based-dev.md`. This file is the operative summ
 - The worker owns its change: when the lander refuses it, the worker fixes it and lands again until it converges.
 
 ## Status
-Greenfield. Toolchain: Lean 4.35.0 pinned in `mise.toml` (release tarball via mise; no elan) and `lean-toolchain`. Run gates with `mise exec -- scripts/tier1.sh`. Build is `lakefile.lean` (C23 substrate in `substrate/http.c`: HTTP/1.1 over TLS via the toolchain's static OpenSSL; see `docs/trust-boundary.md`). The Lean libraries lung depends on are vendored under `vendor/` at signed releases and locked in `.land/pins.lock` (decision `docs/decisions/0036-lung-takes-the-family.md`), and are never fetched at build time.
+Greenfield. Toolchain: Lean 4.35.0 pinned in `mise.toml` (release tarball via mise; no elan) and `lean-toolchain`. Run gates with `mise exec -- scripts/tier1.sh`. Build is `lakefile.lean` (C23 substrate in `substrate/http.c`: HTTP/1.1 over TLS via the toolchain's static OpenSSL; see `docs/trust-boundary.md`). The `vbm-*` Lean libraries lung composes (`vbm-simd`, `vbm-json`, `vbm-llm`, `vbm-journal`, `vbm-context`, `vbm-work`, `vbm-orchestrator`, `vbm-dispatcher`, plus `land-ledger` from `.land/tool/lean`) are vendored under `vendor/` at signed releases, locked in `.land/pins.lock`, mapped in `scripts/pin-roots.txt`, and required flat by path in `lakefile.lean` (decision `docs/decisions/0036-lung-takes-the-family.md`; never fetched at build time). `spec/` composes their specs/proofs and `impl/` binds their pure machines to I/O ports (`lung-agent`, `lung-orchestrate`, `lung-dispatch`, `lung-queue`, `lung-check`); see `README.md` ("Composition") and `lakefile.lean`.
 Where the unverified mass is (handler and UNVERIFIED nodes by component, the carve-outs with their trust-ledger keys, and the plan-first rule for new behaviour): `docs/verified-map.md`.
 First call: `doppler run -p fleet -c dev_work -- mise exec -- lake build lung-agent && LUNG_MODEL='~deepseek/deepseek-v4-flash-latest' doppler run -p fleet -c dev_work -- mise exec -- .lake/build/bin/lung-agent "prompt"`.
 
@@ -73,4 +73,4 @@ There is no human reviewer: the gates are the reviewer, and `main` must be green
 Context window economy and prompt-cache coherence are first-class goals alongside safety, correctness and efficiency (`docs/decisions/0002-context-economy.md`): every request extends the previous one byte for byte; tool results are bounded at admission and immutable afterwards; full content lives out of line.
 
 ## Layout
-`spec/` specs · `impl/` Lean · `substrate/` C23 (the trusted, unverified part) · `docs/` decisions, trust boundary · `scripts/` gates.
+`spec/` specs (`LungSpec`) · `impl/` Lean (`Lung`) · `substrate/` C23 (the trusted, unverified part) · `vendor/` pinned `vbm-*` libraries · `.land/` `vbm-land` (`land-direct`, `pins.lock`, `land-ledger`) · `docs/` decisions, trust boundary · `scripts/` gates.
