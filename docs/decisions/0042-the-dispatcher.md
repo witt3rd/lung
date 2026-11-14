@@ -38,3 +38,4 @@ Slice 1 (the repository, `vbm-dispatcher` v0.1.0) and the first parts of slice 2
 2026-11-14: the dispatcher's tick runs as a canary on one host (host profile key `dispatch`).
 
 2026-11-14: dispatch contention test, item first (priority 5).
+2026-11-14: dispatch contention test, item third (priority 1).
