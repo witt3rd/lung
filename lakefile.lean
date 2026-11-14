@@ -70,6 +70,11 @@ lean_exe «lung-orchestrate» where
   srcDir := "impl"
   moreLinkArgs := #["-lssl", "-lcrypto", "-no-pie"]
 
+/-- The pool's queue port as a command: the verbs and exit codes of `pool/lung-q`, over `psql`, so `LUNG_Q=lung-queue pool/conformance.sh` runs the store's laws against it. -/
+lean_exe «lung-queue» where
+  root := `Lung.QueueExe
+  srcDir := "impl"
+
 /-- Scale and fleet simulations of the verified actor runtime (not the agent). -/
 lean_exe «lung-sim» where
   root := `Lung.Sim
