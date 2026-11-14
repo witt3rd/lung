@@ -68,8 +68,10 @@ structure Env where
 structure Result where
   ended : TickResult
   claimed : Option (String × Lean.Json)
+  /-- When the item was enqueued, whole seconds of the database's clock (telemetry: the queue wait). -/
+  enq : Option Nat := none
 
-def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (Option (String × Lean.Json))) (ended : IO.Ref (Option TickResult)) : TickPorts where
+def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (Option (String × Lean.Json))) (enq : IO.Ref (Option Nat)) (ended : IO.Ref (Option TickResult)) : TickPorts where
   readHost := do pure (.readings (← Lung.DispatchHost.readLocal { e.paths with now := ← e.clock }))
   readQueue := do
     match ← Lung.PoolQueue.snapshot e.conn e.queue with
@@ -88,16 +90,20 @@ def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (O
     match ← Lung.PoolQueue.claim e.conn e.queue (some name) e.lease with
     | .error _ => pure .storeDown
     | .ok none => pure .claimLost
-    | .ok (some cl) => won.set (some (name, cl.body)); pure (.claimWon cl.msg cl.gen)
+    | .ok (some cl) =>
+      won.set (some (name, cl.body))
+      enq.set ((r.live.find? (·.1 == cl.msg)).map (·.2.enq))
+      pure (.claimWon cl.msg cl.gen)
   endTick := fun r => ended.set (some r)
 
 /-- One tick of this host. -/
 def tick (e : Env) : IO Result := do
   let rows ← IO.mkRef none
   let won ← IO.mkRef none
+  let enq ← IO.mkRef none
   let ended ← IO.mkRef none
-  let _ ← runTick e.profile.tickConfig (ports e rows won ended)
-  pure { ended := (← ended.get).getD .storeUnreachable, claimed := ← won.get }
+  let _ ← runTick e.profile.tickConfig (ports e rows won enq ended)
+  pure { ended := (← ended.get).getD .storeUnreachable, claimed := ← won.get, enq := ← enq.get }
 
 /-- The command: `tick PROFILE.json QUEUE LEASE_S`. -/
 def cli (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (args : List String) : IO UInt32 := do
@@ -112,7 +118,7 @@ def cli (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (args : L
       match r.ended with
       | .started _ msg gen =>
         let (name, body) := r.claimed.getD ("", Json.null)
-        IO.println (Json.mkObj [("claimed", name), ("host", profile.id), ("msg", toJson msg), ("gen", toJson gen), ("body", body)]).compress
+        IO.println (Json.mkObj [("claimed", name), ("host", profile.id), ("msg", toJson msg), ("gen", toJson gen), ("enq", match r.enq with | some n => toJson n | none => Json.null), ("body", body)]).compress
         pure 0
       | .skipped => IO.eprintln "dispatch: skipped: this host has no headroom"; pure 10
       | .idle => IO.eprintln "dispatch: idle: nothing to claim"; pure 10

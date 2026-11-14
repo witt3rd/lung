@@ -53,6 +53,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); Q=${LUNG_Q:-$HERE/lung-q}; FOLD=$HERE/pool-fold; LEASE=${LUNG_POOL_LEASE:-120}; BEAT=${LUNG_POOL_BEAT:-30}
 HOME_=${LUNG_HOME:-$HOME/.lung}; PROF=${LUNG_HOST_PROFILE:-$HOME_/host.json}; export LUNG_HOME=$HOME_
 p() { jq -r "$1" "$PROF"; }
+disp=$(p '.dispatch // 0')   # THE DISPATCHER (decision 0042): 1 hands the guard, the choice and the claim to `lung-dispatch tick` (the tick machine of vbm-dispatcher); absent or any other value is today's shell, byte for byte
+{ [ "$disp" = 1 ] && command -v lung-dispatch >/dev/null; } || disp=0
 me=$(p .id) || exit 2; export LUNG_HOST=$me
 # the host profile's `tmp`: where this host's scratch lives. A tmpfs /tmp is RAM and fills when two Tier 1 runs overlap (x, 2026-11-13: ENOSPC mid-landing, the lease lost, the item redelivered); absent, TMPDIR as before
 tmpd=$(p '.tmp // empty'); [ -z "$tmpd" ] || { mkdir -p "$tmpd" && export TMPDIR=$tmpd || exit 2; }
@@ -64,6 +66,8 @@ mkdir -p "$HOME_/runs"
 # The pool runs in ONE systemd slice (lung-pool.slice); the kernel enforces its share of the machine (CPUQuota, MemoryMax: set per host, `docs/pool-hosts.md`), so no count of items is kept anywhere.
 # A host claims while its slice has HEADROOM: its own CPU pressure (the share of the last 10 s some task of the slice waited for a CPU, because of its quota or because the box is busy) and its memory
 # use against its limit, both permille. Outside the slice (a manual run) there is nothing to read and nothing governs it.
+[ -z "$dry" ] || disp=0   # a dry run is the shell's: it only chooses
+if [ "$disp" != 1 ]; then
 cg=$(sed -n 's/^0:://p' /proc/self/cgroup); sl=/sys/fs/cgroup${cg%/*}; press=0; mused=0
 if [ "${sl##*/}" = lung-pool.slice ]; then
   press=$(awk '$1=="some"{sub("avg10=","",$2); printf "%d", $2*10}' "$sl/cpu.pressure" 2>/dev/null || echo 0); press=${press:-0}
@@ -76,6 +80,7 @@ elif [ "$press" -ge "$(p '.pressureCeil // 250')" ]; then say "skipped: the pool
 elif [ "$mused" -ge "$(p '.memCeil // 750')" ]; then say "skipped: the pool's slice uses ${mused} permille of its memory limit (the ceiling): no headroom"; exit 0
 elif [ "$mem" -lt "$(p '.memFloorGB // 8')" ]; then say "skipped: free memory ${mem} GB under the floor"; exit 0
 elif [ "$disk" -lt "$(p '.diskFloorGB // 20')" ]; then say "skipped: free disk ${disk} GB under the floor (a transient guard; nothing is swept)"; exit 0; fi
+fi
 
 # ---- (1b) the real worker's preconditions, checked BEFORE any claim (a host that cannot run it skips the tick and writes nothing): the binary, and a COST CAP.
 # The cap is LUNG_BUDGET, the run's own token budget in cost units (uncached input 1, cached 1/10, output 4: docs/limits.md) which the agent enforces; the profile gives it as `budget`
@@ -121,6 +126,17 @@ for r in "$HOME_"/runs/*/; do [ -d "$r" ] || continue; id=$(basename "$r")
 done
 
 # ---- (3)+(4) choose from the snapshot, then claim BY ID: the store hands that item to one host
+if [ "$disp" = 1 ]; then
+  # the tick: the host's guard, the choice (VbmDispatcher.Pool.choose) and the claim BY ID, as the machine of vbm-dispatcher decides them; the host's numbers come from the profile
+  cl=$(lung-dispatch tick "$PROF" pool "$LEASE" 2> "$HOME_/.dispatch.$$"); drc=$?
+  [ ! -s "$HOME_/.dispatch.$$" ] || while IFS= read -r l; do say "$l"; done < "$HOME_/.dispatch.$$"; rm -f "$HOME_/.dispatch.$$"
+  case $drc in 0) ;; 10|3) exit 0;; *) exit 2;; esac
+  id=$(jq -r .claimed <<<"$cl"); msg=$(jq -r .msg <<<"$cl"); gen=$(jq -r .gen <<<"$cl"); item=$(jq -c .body <<<"$cl"); enq0=$(jq -r '.enq // empty' <<<"$cl"); project=$(jq -r .project <<<"$item")
+  r=$HOME_/runs/$id; mkdir "$r" 2>/dev/null || { say "$id has a run record here already; its lease will lapse"; exit 0; }
+  echo $$ > "$r/pid"; awk '{print $22}' /proc/$$/stat > "$r/start"
+  [[ $project =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $project != *..* ]] || project=bad
+  repo=$(jq -r --arg p "$project" '.repos[$p] // empty' "$PROF"); echo "$repo" > "$r/repo"; echo "$project" > "$r/project"
+else
 id=; msg=; gen=
 for try in 1 2 3; do
   snap
@@ -141,6 +157,7 @@ for try in 1 2 3; do
   say "lost the race for $lostid: another host holds it; choosing again (try $try)"
 done
 rm -f "$HOME_/.snap.$$" "$HOME_/.outs.$$"; [ -n "$id" ] || { say "lost the race 3 times; next tick"; exit 0; }
+fi
 say "claimed $id (message $msg, delivery $gen, lease ${LEASE}s)"; echo "{\"claimed\":\"$id\",\"host\":\"$me\",\"msg\":$msg,\"gen\":$gen}"
 [ -n "$run" ] || { destroy "$id"; exit 0; }      # a bare claim has no worker: its lease lapses by itself
 
