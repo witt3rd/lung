@@ -50,7 +50,14 @@ def main (conn : Lung.PoolQueue.Conn) (args : List String) : IO UInt32 := do
     let some text ← (try pure (some (← IO.FS.readFile path)) catch _ => pure none) | IO.eprintln s!"dispatch: cannot read {path}"; pure 2
     match Json.parse text >>= specOf conn with
     | .error why => IO.eprintln s!"dispatch: {why}"; pure 2
-    | .ok sp => let _ ← Lung.DispatchRun.supervise sp; pure 0
+    | .ok sp =>
+      -- the summary is written only by a finish: its absence afterwards is how this says the run ended WITHOUT one (a worker that left no typed report, was stopped, or passed the deadline: the machine finishes nothing then and the lease lapses)
+      let sumFile := match Json.parse text with | .ok j => (j.getObjValAs? String "summaryFile").toOption | .error _ => none
+      if let some f := sumFile then (try IO.FS.removeFile f catch _ => pure ())
+      let _ ← Lung.DispatchRun.supervise sp
+      if let some f := sumFile then
+        unless ← System.FilePath.pathExists f do IO.eprintln s!"dispatch: the run ended without finishing item {sp.msg} (delivery {sp.gen}): its worker left no typed report at {sp.reportFile}, or was stopped or past the deadline; nothing was finished and the lease will lapse"
+      pure 0
   | _ => IO.eprintln "usage: lung-dispatch run SPEC.json"; pure 2
 
 end Lung.DispatchRunCli
