@@ -15,7 +15,7 @@ def baseJson : Json := Json.mkObj [("id", "lung-x"), ("host", "h1"), ("project",
 
 def specJson (dir worker : String) (base : Json := baseJson) : Json :=
   Json.mkObj [("queue", "pool"), ("msg", 7), ("gen", 2), ("lease", 120), ("beatMs", 150), ("pollMs", 20), ("killAfterMs", 2000), ("deadlineMs", Json.null),
-    ("worker", Json.mkObj [("command", Json.arr #["sh", "-c", worker]), ("cwd", dir), ("env", Json.mkObj []), ("pidFile", s!"{dir}/pid")]), ("base", base), ("summaryFile", s!"{dir}/summary.json")]
+    ("worker", Json.mkObj [("command", Json.arr #["sh", "-c", worker]), ("cwd", dir), ("env", Json.mkObj []), ("pidFile", s!"{dir}/pid"), ("reportFile", s!"{dir}/report.json")]), ("base", base), ("summaryFile", s!"{dir}/summary.json")]
 
 def connOf (dir : String) : Lung.PoolQueue.Conn :=
   { psql := #[s!"{dir}/psql"], env := #[("LOGF", some s!"{dir}/log"), ("RENEW", some "t"), ("FINISH", some "t")] }
@@ -32,7 +32,7 @@ def selfTest : IO UInt32 := do
   let note (m : String) : IO Unit := badR.modify (· ++ [m])
   -- (a) landed: the event, carried facts, one finish, the summary
   withScratch fun dir => do
-    let (rc, summary, log) ← run dir (specJson dir s!"sleep 0.4; echo '{landedLine}'")
+    let (rc, summary, log) ← run dir (specJson dir s!"sleep 0.4; echo '{landedLine}' > \"$LUNG_REPORT_FILE.tmp\" && mv \"$LUNG_REPORT_FILE.tmp\" \"$LUNG_REPORT_FILE\"")
     if rc != 0 then note s!"(a) exit {rc}"
     match Json.parse summary with
     | .error e => note s!"(a) the summary is not JSON: {e}"
@@ -50,7 +50,7 @@ def selfTest : IO UInt32 := do
     if count log "lung.renew" < 2 then note "(a) the lease was not renewed while the worker ran"
   -- (b) a typed stop keeps its kind; a number the worker did not print is null, not zero
   withScratch fun dir => do
-    let (_, summary, _) ← run dir (specJson dir s!"echo '{stopLine}'")
+    let (_, summary, _) ← run dir (specJson dir s!"echo '{stopLine}' > \"$LUNG_REPORT_FILE\"")
     match Json.parse summary with
     | .error e => note s!"(b) the summary is not JSON: {e}"
     | .ok ev =>
@@ -60,7 +60,7 @@ def selfTest : IO UInt32 := do
   -- (c) a base that claims landed cannot make a blocked worker landed
   withScratch fun dir => do
     let forged := Json.mkObj [("id", "lung-x"), ("outcome", "landed"), ("kind", "verified"), ("landedSha", "forged0")]
-    let (_, summary, _) ← run dir (specJson dir s!"echo '{stopLine}'" forged)
+    let (_, summary, _) ← run dir (specJson dir s!"echo '{stopLine}' > \"$LUNG_REPORT_FILE\"" forged)
     match Json.parse summary with
     | .error e => note s!"(c) the summary is not JSON: {e}"
     | .ok ev =>

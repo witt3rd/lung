@@ -4,7 +4,7 @@ import LungSpec.PoolEvent
 /-! # `lung-dispatch run SPEC.json`: supervise one claimed item
 
 Reads one typed JSON spec, starts the item's work as a worker in a session of its own, renews the item's lease from the first instant (the worker's own preparation is under the lease too), and finishes the item ONCE with the event `LungSpec.PoolEvent.event` composes from the
-worker's typed report, the numbers the worker printed about itself and the static facts the spec carries (`base`). The spec's every field is required; a worker that prints no typed report is `workerGone` and finishes nothing (the lease lapses and the queue offers the item
+worker's typed report (the file it was told to write), the numbers it reported about itself and the static facts the spec carries (`base`). The spec's every field is required; a worker that writes no typed report is `workerGone` and finishes nothing (the lease lapses and the queue offers the item
 again). Exit 0 when the run closed, 2 for a spec that does not decode. Not wired into `lung-agent`. Decision 0042. -/
 namespace Lung.DispatchRunCli
 open Lean VbmDispatcher
@@ -40,7 +40,7 @@ def specOf (conn : Lung.PoolQueue.Conn) (j : Json) : Except String Lung.Dispatch
   let summary ← str j "summaryFile"
   pure { conn, queue := ← str j "queue", msg := ← nat j "msg", gen := ← nat j "gen", lease := ← nat j "lease", beatMs := ← nat j "beatMs", pollMs := ← nat j "pollMs",
          killAfterMs := ← nat j "killAfterMs", deadlineMs := (match j.getObjVal? "deadlineMs" with | .ok v => v.getNat?.toOption | .error _ => none),
-         command := ← strs w "command", cwd := ← str w "cwd", env, pidFile := ← str w "pidFile", cleanup := pure (),
+         command := ← strs w "command", cwd := ← str w "cwd", env, pidFile := ← str w "pidFile", reportFile := ← str w "reportFile", cleanup := pure (),
          finishBody := fun r tj wall => (LungSpec.PoolEvent.event base r (telemetryOf tj) wall).compress,
          onFinish := fun body => IO.FS.writeFile summary (body ++ "\n") }
 

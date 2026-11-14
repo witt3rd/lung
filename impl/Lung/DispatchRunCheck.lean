@@ -23,15 +23,15 @@ def withScratch {α : Type} (act : String → IO α) : IO α := do
 
 def specOf (dir : String) (renew finish : String) (worker : String) (deadlineMs : Option Nat := none) (cleaned : IO.Ref Nat) : Spec :=
   { conn := { psql := #[s!"{dir}/psql"], env := #[("LOGF", some s!"{dir}/log"), ("RENEW", some renew), ("FINISH", some finish)] }, queue := "pool", msg := 7, gen := 2, lease := 120,
-    beatMs := 150, pollMs := 20, killAfterMs := 2000, deadlineMs, command := #["sh", "-c", worker], cwd := dir, pidFile := s!"{dir}/pid", cleanup := cleaned.modify (· + 1) }
+    beatMs := 150, pollMs := 20, killAfterMs := 2000, deadlineMs, command := #["sh", "-c", worker], cwd := dir, pidFile := s!"{dir}/pid", reportFile := s!"{dir}/report.json", cleanup := cleaned.modify (· + 1) }
 
 def body (supervise : Spec → IO RunPhase) : IO (List String) := do
   let badR ← IO.mkRef ([] : List String)
   let note (m : String) : IO Unit := badR.modify (· ++ [m])
-  -- (a) a worker that reports and exits: renewed while it ran, finished once with its report, cleaned once
+  -- (a) a worker that reports and exits (and keeps talking after the report: its words are for people, the typed report is the file): renewed while it ran, finished once with its report, cleaned once
   withScratch fun dir => do
     let cleaned ← IO.mkRef 0
-    let s ← supervise (specOf dir "t" "t" s!"sleep 0.6; echo '{reportLine}'" none cleaned)
+    let s ← supervise (specOf dir "t" "t" s!"sleep 0.6; echo '{reportLine}' > \"$LUNG_REPORT_FILE\"; echo 'trap: destroyed the worktree after the report'; echo 'and a line on stderr' >&2" none cleaned)
     let log ← (IO.FS.readFile s!"{dir}/log") <|> pure ""
     if s != .closed then note "(a) the run did not close"
     if count log "lung.renew" < 2 then note s!"(a) the lease was renewed {count log "lung.renew"} times while a 0.6 s worker ran with a 0.15 s beat"
@@ -41,7 +41,7 @@ def body (supervise : Spec → IO RunPhase) : IO (List String) := do
   -- (b) a worker that exits with no report: nothing is finished, cleanup runs once
   withScratch fun dir => do
     let cleaned ← IO.mkRef 0
-    let s ← supervise (specOf dir "t" "t" "echo not a report" none cleaned)
+    let s ← supervise (specOf dir "t" "t" "echo not a report; echo also not > \"$LUNG_REPORT_FILE\"" none cleaned)
     let log ← (IO.FS.readFile s!"{dir}/log") <|> pure ""
     if s != .closed then note "(b) the run did not close"
     if count log "lung.finish" != 0 then note "(b) a worker with no typed report was finished"
@@ -50,7 +50,7 @@ def body (supervise : Spec → IO RunPhase) : IO (List String) := do
   withScratch fun dir => do
     let cleaned ← IO.mkRef 0
     let t0 ← IO.monoMsNow
-    let s ← supervise (specOf dir "f" "t" s!"sleep 60; echo '{reportLine}'" none cleaned)
+    let s ← supervise (specOf dir "f" "t" s!"sleep 60; echo '{reportLine}' > \"$LUNG_REPORT_FILE\"" none cleaned)
     let took := (← IO.monoMsNow) - t0
     let log ← (IO.FS.readFile s!"{dir}/log") <|> pure ""
     if s != .closed then note "(c) the run did not close"

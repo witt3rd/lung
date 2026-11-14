@@ -6,8 +6,8 @@ import Lung.PoolQueue
 /-! # The run supervisor's ports: the worker as a process, the lease as the queue's renewal
 
 `Lung.Dispatch.driveRun` drives `VbmDispatcher.Run`. This module makes its ports real: the worker is a process started in a session of its own (so stopping it stops everything it started), the clock raises the world's events
-(`beat` every period, `deadline` at the run's deadline), the worker's exit is the event `workerReported` when its last stdout line decodes as the typed report and `workerGone` when it does not (nothing is read from the worker's words:
-a line that is not the typed report is no report), the lease is renewed and the item finished through the queue port, and cleanup is the caller's. It decides nothing: every decision is `Run.step`. The periods, the poll interval and
+(`beat` every period, `deadline` at the run's deadline), the worker's exit is the event `workerReported` when the REPORT FILE it was told to write (`LUNG_REPORT_FILE`: a channel that carries nothing else, written atomically) decodes as the typed report and `workerGone` when it is missing or does not decode (nothing is
+read from the worker's words: its stdout and stderr are for people, and go where the supervisor's go), the lease is renewed and the item finished through the queue port, and cleanup is the caller's. It decides nothing: every decision is `Run.step`. The periods, the poll interval and
 the grace before a kill are the caller's DATA: no default here. Not wired into `lung-agent`. Decision 0042. -/
 namespace Lung.DispatchRun
 open Lean VbmDispatcher Lung.Dispatch
@@ -30,6 +30,8 @@ structure Spec where
   cwd : String
   env : Array (String × Option String) := #[]
   pidFile : String
+  /-- Where the worker writes its typed report (told to it as `LUNG_REPORT_FILE`). Removed before the worker starts, so an earlier delivery's report is never read as this one's. -/
+  reportFile : String
   /-- What cleanup does (the caller's: today the claim's own teardown). -/
   cleanup : IO Unit
   /-- The finish's body, from the worker's report, the last JSON line the worker printed (its own numbers) and the run's wall seconds. Default: the report itself. -/
@@ -37,11 +39,10 @@ structure Spec where
   /-- Told the body after the finish was attempted (the caller keeps it as evidence). -/
   onFinish : String → IO Unit := fun _ => pure ()
 
-abbrev Child := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .inherit : IO.Process.StdioConfig }
+abbrev Child := IO.Process.Child { stdin := .null, stdout := .inherit, stderr := .inherit : IO.Process.StdioConfig }
 
 structure Live where
   child : Child
-  out : Task (Except IO.Error String)
   lastBeat : IO.Ref Nat
   startMs : Nat
   lastJson : IO.Ref (Option Json)
@@ -52,17 +53,18 @@ def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUn
 
 /-- Start the worker in a new session; the session leader writes its pid first, then becomes the worker. -/
 def start (sp : Spec) : IO Live := do
-  let child ← IO.Process.spawn { cmd := "setsid", args := #["sh", "-c", "echo $$ > \"$1\"; shift; exec \"$@\"", "sh", sp.pidFile] ++ sp.command, cwd := some sp.cwd, env := sp.env,
-                                  stdin := .null, stdout := .piped, stderr := .inherit }
-  let out ← IO.asTask (prio := .dedicated) child.stdout.readToEnd
+  try IO.FS.removeFile sp.reportFile catch _ => pure ()
+  let child ← IO.Process.spawn { cmd := "setsid", args := #["sh", "-c", "echo $$ > \"$1\"; shift; exec \"$@\"", "sh", sp.pidFile] ++ sp.command, cwd := some sp.cwd, env := sp.env.push ("LUNG_REPORT_FILE", some sp.reportFile),
+                                  stdin := .null, stdout := .inherit, stderr := .inherit }
   let t0 ← nowMs
-  pure { child, out, lastBeat := ← IO.mkRef t0, startMs := t0, lastJson := ← IO.mkRef none, exited := ← IO.mkRef false, deadlineFired := ← IO.mkRef false }
+  pure { child, lastBeat := ← IO.mkRef t0, startMs := t0, lastJson := ← IO.mkRef none, exited := ← IO.mkRef false, deadlineFired := ← IO.mkRef false }
 
-/-- The worker's last non-empty stdout line, as the typed report (a line that does not decode is no report). -/
-def reportOfOutput (text : String) : Option Report :=
-  match ((text.splitOn "\n").filter (· ≠ "")).getLast? with
-  | none => none
-  | some l => (Json.parse l >>= VbmDispatcher.Wire.reportOf).toOption
+/-- The typed report the worker wrote (a file that is missing, or does not decode, is no report), and the JSON it was read from (the worker's own numbers ride in it). -/
+def readReport (file : String) : IO (Option Report × Option Json) := do
+  let some text ← (try pure (some (← IO.FS.readFile file)) catch _ => pure none) | pure (none, none)
+  match Json.parse text with
+  | .error _ => pure (none, none)
+  | .ok j => pure ((VbmDispatcher.Wire.reportOf j).toOption, some j)
 
 /-- Signal the worker's whole session: TERM, then KILL after the grace. -/
 def stopSession (sp : Spec) (w : Live) : IO Unit := do
@@ -85,9 +87,9 @@ def worldEvent (sp : Spec) (w : Live) : IO (Option RunEvent) := do
   match ← w.child.tryWait with
   | some _ =>
     w.exited.set true
-    let text ← match ← IO.wait w.out with | .ok t => pure t | .error _ => pure ""
-    w.lastJson.set (match ((text.splitOn "\n").filter (· ≠ "")).getLast? with | some l => (Json.parse l).toOption | none => none)
-    pure (some (match reportOfOutput text with | some r => .workerReported r | none => .workerGone))
+    let (r, j) ← readReport sp.reportFile
+    w.lastJson.set j
+    pure (some (match r with | some r => .workerReported r | none => .workerGone))
   | none =>
     let now ← nowMs
     match sp.deadlineMs with
