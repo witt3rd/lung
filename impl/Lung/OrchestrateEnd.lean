@@ -29,6 +29,9 @@ def readEnd (journal : String) (round : Bool) : IO End := do
   let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) none (writer := false)
   let es := entries.toList
   let (spent, spentKnown) := LungSpec.CallNumbers.spentOf (LungSpec.CallNumbers.recsOf es)
-  pure { outcome := (if round then LungSpec.SessionRound.roundOutcomeOf es else LungSpec.Outcome.outcomeOf es), spent, spentKnown }
+  -- a run end is FINAL whether or not rounds are one session (nothing follows it): the agent writes one itself when its money stops it (`blocked(unpriced)`, `blocked(fuse)`), and ignoring it would turn a typed stop into `noFinish`;
+  -- under the session switch the last ROUND end answers when the run has not ended
+  let outcome := if round then (LungSpec.Outcome.outcomeOf es <|> LungSpec.SessionRound.roundOutcomeOf es) else LungSpec.Outcome.outcomeOf es
+  pure { outcome, spent, spentKnown }
 
 end Lung.OrchestrateEnd

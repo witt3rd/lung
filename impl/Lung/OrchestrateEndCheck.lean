@@ -54,15 +54,26 @@ def body (tmp : String) (read : String → Bool → IO End) : IO (List String) :
   let en ← read s!"{tmp}/never-written.journal" false
   if en.outcome.isSome || en.spent != 0 || !en.spentKnown then
     bad := bad ++ [s!"(c) a path holding no journal reads as {repr en.outcome} / {en.spent} / {en.spentKnown}, not none / 0 / known"]
-  -- (d) the round switch: the LAST round end answers under it, the run's own end without it
+  -- (d) the round switch: a run end is final in both modes (the agent writes one itself when its money stops it); with only round ends, the LAST one answers under the switch and none without it
   let r1 := Outcome.done []
   let r2 := Outcome.blocked .noFinish "the final call made no valid finish" []
   let runEnd := Outcome.doneWithAssumptions ["the values are out of scope"] []
   let pd ← writeJournal tmp "d"
     [LungSpec.Session.roundRecord r1, LungSpec.Session.roundRecord r2, LungSpec.Outcome.record runEnd]
   let roundEnd ← read pd true
-  if roundEnd.outcome != some r2 then
-    bad := bad ++ [s!"(d) with round the end reads as {repr roundEnd.outcome}, not the LAST round end's {repr (some r2)}"]
+  if roundEnd.outcome != some runEnd then
+    bad := bad ++ [s!"(d) with round the end reads as {repr roundEnd.outcome}, not the run's own final end {repr (some runEnd)}"]
+  let pr ← writeJournal tmp "d-rounds" [LungSpec.Session.roundRecord r1, LungSpec.Session.roundRecord r2]
+  let onlyRounds ← read pr true
+  if onlyRounds.outcome != some r2 then
+    bad := bad ++ [s!"(d) with round and only round ends, the end reads as {repr onlyRounds.outcome}, not the LAST round end's {repr (some r2)}"]
+  let noRounds ← read pr false
+  if noRounds.outcome.isSome then bad := bad ++ ["(d) without round, round ends were read as the run's end"]
+  -- (e) a money stop is the agent's own run end: under the round switch it must still be read (it was read as no end, and recorded as `noFinish`)
+  let stop := Outcome.blocked .unpriced "a model call's cost cannot be known" []
+  let pe ← writeJournal tmp "e" [Rec.toEntry (call true (some 3)), LungSpec.Outcome.record stop]
+  let stopped ← read pe true
+  if stopped.outcome != some stop then bad := bad ++ [s!"(e) a money stop under the round switch reads as {repr stopped.outcome}, not {repr (some stop)}"]
   let runObtained ← read pd false
   if runObtained.outcome != some runEnd then
     bad := bad ++ [s!"(d) without round the end reads as {repr runObtained.outcome}, not the run's own {repr (some runEnd)}"]
