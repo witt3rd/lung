@@ -1,0 +1,121 @@
+import Lung.DispatchTick
+/-! # The dispatcher's tick against a fake queue
+
+The queue is a fake psql that serves the snapshot, the outcomes and the claim by the query it reads (and logs every call), the host's readings come from fixture files, and the profile is real JSON. Checked: a tick claims exactly the item
+`choose` returns (the higher priority of two), by name, from the queue it was told; a host that is off reads no queue at all; a lost race reads again and, the item now held by another host, ends idle; an unreachable queue and a row that cannot be read
+each end `storeUnreachable`; a profile missing a number is refused by name; and the command line's exit codes. The suite shows it can fail: a tick that ignores the off switch and one that asks the wrong queue are each caught.
+Test code: not part of what `lung-agent` executes. -/
+namespace Lung.DispatchTickCheck
+open Lean VbmDispatcher Lung.DispatchTick
+
+def has (s sub : String) : Bool := (s.splitOn sub).length > 1
+def count (s sub : String) : Nat := (s.splitOn sub).length - 1
+
+def profileJson : Json :=
+  Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750), ("diskFloorGB", 0), ("memFloorGB", 0)]
+
+def row (msg : Nat) (id : String) (prio : Nat) (visible : Bool := true) (host : Option String := none) : String :=
+  (Json.mkObj [("msg_id", msg), ("gen", if visible then 0 else 1), ("visible", visible), ("exhausted", false), ("host", match host with | some h => Json.str h | none => Json.null),
+    ("enq_at", 1000), ("vt_at", if visible then 1000 else 3000), ("db_now", 2000),
+    ("body", Json.mkObj [("id", id), ("deps", Json.arr #[]), ("keys", Json.arr #[]), ("class", "impl"), ("needs", Json.arr #["lean"]), ("project", "lung"), ("retries", 1), ("priority", prio)])]).compress
+
+/-- A scratch directory with a fake psql: snapshot reads answer `snap.N` (the last one repeats), outcomes `outs`, claims `claim.out`; every call is logged. -/
+def withScratch {α : Type} (snaps : List (List String)) (outs : List String) (claimOut : String) (psqlExit : Nat) (act : String → IO α) : IO α := do
+  let dir := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/dispatch-tick-{← IO.monoNanosNow}"
+  IO.FS.createDirAll dir
+  for (rows, i) in snaps.zipIdx do IO.FS.writeFile s!"{dir}/snap.{i + 1}" ("\n".intercalate rows ++ "\n")
+  IO.FS.writeFile s!"{dir}/snap.last" ("\n".intercalate (snaps.getLast?.getD []) ++ "\n")
+  IO.FS.writeFile s!"{dir}/outs" ("\n".intercalate outs ++ "\n")
+  IO.FS.writeFile s!"{dir}/claim.out" claimOut
+  IO.FS.writeFile s!"{dir}/psql" (s!"#!/bin/sh\nq=$(cat)\nprintf '%s\\n' \"$@\" \"$q\" >> {dir}/log\nif [ {psqlExit} != 0 ]; then echo down >&2; exit {psqlExit}; fi\n" ++
+    s!"case \"$q\" in\n *lung.snapshot*) n=$(cat {dir}/n 2>/dev/null || echo 0); n=$((n+1)); echo $n > {dir}/n; if [ -f {dir}/snap.$n ]; then cat {dir}/snap.$n; else cat {dir}/snap.last; fi;;\n *lung.outcomes*) cat {dir}/outs;;\n *lung.claim*) cat {dir}/claim.out;;\nesac\n")
+  let rwx : IO.AccessRight := { read := true, write := true, execution := true }
+  IO.setAccessRights s!"{dir}/psql" { user := rwx, group := rwx, other := rwx }
+  try act dir finally IO.FS.removeDirAll dir
+
+def profile₀ : Profile := ⟨"h1", ["lean"], ⟨600, 120, 250, 750, 0, 0⟩⟩
+
+def envOf (dir : String) (queue : String := "pool") : Env :=
+  { profile := profile₀, conn := { psql := #[s!"{dir}/psql"] }, queue, lease := 120, paths := { cgroupSlice := none, offSwitch := s!"{dir}/off", diskDir := dir, now := 0 }, clock := pure 2000 }
+
+def failures (run : Env → IO Result) : IO (List String) := do
+  let badR ← IO.mkRef ([] : List String)
+  let note (m : String) : IO Unit := badR.modify (· ++ [m])
+  let claimed := "{\"msg_id\":9,\"gen\":1,\"body\":{\"id\":\"b\"}}\n"
+  -- (a) two pending items: the higher priority is claimed, by name, from the queue named
+  withScratch [[row 1 "a" 1, row 2 "b" 5]] [] claimed 0 fun dir => do
+    let r ← run (envOf dir)
+    match r.ended with
+    | .started _ 9 1 => pure ()
+    | other => note s!"(a) the tick ended {repr other}, not started with the store's message and generation"
+    if r.claimed.map (·.1) != some "b" then note s!"(a) it claimed {r.claimed.map (·.1)}, not b (priority 5)"
+    let log ← (IO.FS.readFile s!"{dir}/log") <|> pure ""
+    if count log "id=b" != 1 || has log "id=a" then note "(a) the claim was not for exactly the chosen item"
+    unless has log "q=pool" do note "(a) the queue named was not asked"
+  -- (b) the host is off: no queue is read at all
+  withScratch [[row 1 "a" 1]] [] claimed 0 fun dir => do
+    IO.FS.writeFile s!"{dir}/off" ""
+    let r ← run (envOf dir)
+    if r.ended != .skipped then note s!"(b) an off host ended {repr r.ended}"
+    if (← (IO.FS.readFile s!"{dir}/log") <|> pure "") != "" then note "(b) an off host read the queue"
+  -- (c) a lost race: the claim gives nothing, the queue is read again and the item is now held by another host: idle
+  withScratch [[row 1 "a" 1], [row 1 "a" 1 (visible := false) (host := some "x")]] [] "" 0 fun dir => do
+    let r ← run (envOf dir)
+    if r.ended != .idle then note s!"(c) after a lost race the tick ended {repr r.ended}, not idle"
+    let log ← (IO.FS.readFile s!"{dir}/log") <|> pure ""
+    if count log "lung.snapshot" != 2 then note s!"(c) the queue was read {count log "lung.snapshot"} times, not twice"
+  -- (d) an unreachable queue, and a row that cannot be read: nothing started
+  withScratch [[row 1 "a" 1]] [] claimed 2 fun dir => do
+    if (← run (envOf dir)).ended != .storeUnreachable then note "(d) an unreachable queue did not end storeUnreachable"
+  withScratch [["{\"msg_id\":1}"]] [] claimed 0 fun dir => do
+    if (← run (envOf dir)).ended != .storeUnreachable then note "(d) a row that cannot be read did not end storeUnreachable"
+    if has ((← (IO.FS.readFile s!"{dir}/log") <|> pure "")) "lung.claim" then note "(d) a claim was made over rows that could not be read"
+  -- (e) nothing to choose
+  withScratch [[]] [] claimed 0 fun dir => do
+    if (← run (envOf dir)).ended != .idle then note "(e) an empty queue did not end idle"
+  badR.get
+
+def cliCases : IO (List String) := do
+  let badR ← IO.mkRef ([] : List String)
+  let note (m : String) : IO Unit := badR.modify (· ++ [m])
+  withScratch [[row 1 "a" 1]] [] "{\"msg_id\":9,\"gen\":1,\"body\":{}}\n" 0 fun dir => do
+    IO.FS.writeFile s!"{dir}/profile.json" profileJson.compress
+    let e := envOf dir
+    if (← cli e.conn e.paths ["tick", s!"{dir}/profile.json", "pool", "120"]) != 0 then note "a won claim is not exit 0"
+    if (← cli e.conn e.paths ["tick", s!"{dir}/profile.json", "pool", "soon"]) != 2 then note "a lease that is not a number is not exit 2"
+    if (← cli e.conn e.paths ["bogus"]) != 2 then note "an unknown command is not exit 2"
+    -- a profile missing a number is refused by name
+    IO.FS.writeFile s!"{dir}/bad.json" ((Json.mkObj [("id", "h1"), ("labels", Json.arr #[])]).compress)
+    if (← cli e.conn e.paths ["tick", s!"{dir}/bad.json", "pool", "120"]) != 2 then note "a profile missing its numbers is not exit 2"
+    match Profile.ofJson profileJson with
+    | .ok p => if p.id != profile₀.id || p.labels != profile₀.labels || p.params != profile₀.params then note "the profile JSON does not decode to the profile the suite assumes"
+    | .error w => note s!"the suite's profile does not decode: {w}"
+    match Profile.ofJson (Json.mkObj [("id", "h1"), ("labels", Json.arr #[]), ("quantum", 1)]) with
+    | .error w => unless has w "patience" do note s!"the refusal does not name the missing key: {w}"
+    | .ok _ => note "a profile missing numbers decoded"
+    IO.FS.writeFile s!"{dir}/off" ""
+    if (← cli e.conn e.paths ["tick", s!"{dir}/profile.json", "pool", "120"]) != 10 then note "a tick that started nothing is not exit 10"
+  withScratch [[row 1 "a" 1]] [] "" 2 fun dir => do
+    IO.FS.writeFile s!"{dir}/profile.json" profileJson.compress
+    let e := envOf dir
+    if (← cli e.conn e.paths ["tick", s!"{dir}/profile.json", "pool", "120"]) != 3 then note "an unreachable queue is not exit 3"
+  badR.get
+
+def selfTest : IO UInt32 := do
+  let mut bad := 0
+  let honest ← failures tick
+  unless honest.isEmpty do
+    for l in honest do IO.eprintln s!"[dispatch-tick] {l}"
+    bad := bad + 1
+  let c ← cliCases
+  unless c.isEmpty do
+    for l in c do IO.eprintln s!"[dispatch-tick] {l}"
+    bad := bad + 1
+  -- the suite can fail: a tick that ignores the off switch, and one that asks the wrong queue
+  let ignoresOff (e : Env) : IO Result := tick { e with paths := { e.paths with offSwitch := "/nonexistent/off" } }
+  if (← failures ignoresOff).isEmpty then IO.eprintln "[dispatch-tick] a tick that ignores the off switch passes (the suite cannot fail)"; bad := bad + 1
+  let wrongQueue (e : Env) : IO Result := tick { e with queue := "other" }
+  if (← failures wrongQueue).isEmpty then IO.eprintln "[dispatch-tick] a tick that asks the wrong queue passes (the suite cannot fail)"; bad := bad + 1
+  pure (if bad == 0 then 0 else 1)
+
+end Lung.DispatchTickCheck

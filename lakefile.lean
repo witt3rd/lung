@@ -75,6 +75,11 @@ lean_exe «lung-queue» where
   root := `Lung.QueueExe
   srcDir := "impl"
 
+/-- The dispatcher: a host's tick (read the host, choose, claim) over the vendored vbm-dispatcher machines; `lung-dispatch tick PROFILE QUEUE LEASE_S` (decision 0042). -/
+lean_exe «lung-dispatch» where
+  root := `Lung.DispatchExe
+  srcDir := "impl"
+
 /-- Scale and fleet simulations of the verified actor runtime (not the agent). -/
 lean_exe «lung-sim» where
   root := `Lung.Sim
