@@ -428,3 +428,12 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Plan:** verify, as T26.
 - **Covers:** `pin:vbm-dispatcher`
 
+### T45. setsid and kill (the dispatcher's worker supervision)
+- **What:** `setsid` starts the claimed item's worker in a session of its own, and `kill` signals that whole session (`kill -TERM -- -PID`, then `-KILL` after the host's grace). `Lung.DispatchRun` starts the worker as `setsid sh -c 'echo $$ > PIDFILE; exec "$@"' sh PIDFILE COMMAND...`, so the session leader writes its pid and then becomes the worker.
+- **Enters:** `impl/Lung/DispatchRun.lean` (the runtime port); `impl/Lung/DispatchRunCheck.lean` (the suite). Not wired into `lung-agent`.
+- **Assumes:** no written contract beyond POSIX `kill` and util-linux `setsid`: that the worker and everything it starts share the new session's process group, that `kill -TERM -- -PID` signals the whole group, and that the pid the leader wrote is that group's id.
+- **Test:** impl/Lung/DispatchRunCheck.lean starts a worker that would run for a minute and requires that a refused renewal and the deadline each end it within seconds, with no finish made and one cleanup.
+- **Owner:** the host's operating system (util-linux, coreutils or procps); captain.
+- **Plan:** accept, because both are standard on every host and the exposure is the one line above; a spawn that could signal a process group directly would remove the pid file (the toolchain's `IO.Process.Child` offers no pid and only SIGKILL).
+- **Covers:** `tool:setsid` `tool:kill`
+
