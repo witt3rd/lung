@@ -53,6 +53,7 @@ import Lung.OrchestrateWorkspaceCheck
 import Lung.OutcomeCheck
 import Lung.PairingCheck
 import Lung.PlanCheck
+import Lung.PoolChooseCheck
 import Lung.PoolQueueCheck
 import Lung.PoolRowsCheck
 import Lung.Ports
@@ -138,6 +139,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.OutcomeCheck", Lung.OutcomeCheck.selfTest),
   ("Lung.PairingCheck", Lung.PairingCheck.selfTest),
   ("Lung.PlanCheck", Lung.PlanCheck.selfTest),
+  ("Lung.PoolChooseCheck", Lung.PoolChooseCheck.selfTest),
   ("Lung.PoolQueueCheck", Lung.PoolQueueCheck.selfTest),
   ("Lung.PoolRowsCheck", Lung.PoolRowsCheck.selfTest),
   ("Lung.Ports", Lung.Ports.selfTest),
