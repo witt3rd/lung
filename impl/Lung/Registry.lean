@@ -71,6 +71,7 @@ import Lung.RoleQueueCheck
 import Lung.SayCheck
 import Lung.SettleCheck
 import Lung.SetupPlanCheck
+import Lung.ShellGlobCheck
 import Lung.ShowCheck
 import Lung.SignCheck
 import Lung.Store
@@ -154,6 +155,7 @@ def suites : List (String × IO UInt32) := [
   ("Lung.SayCheck", Lung.SayCheck.selfTest),
   ("Lung.SettleCheck", Lung.SettleCheck.selfTest),
   ("Lung.SetupPlanCheck", Lung.SetupPlanCheck.selfTest),
+  ("Lung.ShellGlobCheck", Lung.ShellGlobCheck.selfTest),
   ("Lung.ShowCheck", Lung.ShowCheck.selfTest),
   ("Lung.SignCheck", Lung.SignCheck.selfTest),
   ("Lung.Store", Lung.Store.selfTest),

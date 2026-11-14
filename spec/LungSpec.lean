@@ -128,6 +128,7 @@ import LungSpec.Schedule
 import LungSpec.Session
 import LungSpec.SessionRound
 import LungSpec.Settle
+import LungSpec.ShellGlob
 import LungSpec.Speculation
 import LungSpec.Spend
 import LungSpec.SpendQuestions
