@@ -28,6 +28,13 @@ private def number (j : Json) (k : String) : Except String Nat :=
   | .ok (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then .ok n.mantissa.natAbs else .error s!"{k}: expected a whole number, read {n}"
   | .ok _ => .error s!"{k}: expected a number"
 
+/-- One time of the database's clock, in whole seconds: the store writes seconds WITH a fraction (`1793981898.74249`), read here as the non-negative number it is and truncated to the second, as `pool/pool-fold` truncates it. A negative number, or no number, is refused. (The first run against the live pool found the adapter refusing every fractional time: its hand-made fixtures had whole ones.) -/
+private def seconds (j : Json) (k : String) : Except String Nat :=
+  match j.getObjVal? k with
+  | .error e => .error s!"{k}: {e}"
+  | .ok (.num n) => if n.mantissa ≥ 0 then .ok (n.mantissa.natAbs / 10 ^ n.exponent) else .error s!"{k}: a negative time, read {n}"
+  | .ok _ => .error s!"{k}: expected a number"
+
 /-- One string. -/
 private def text (j : Json) (k : String) : Except String String :=
   match j.getObjVal? k with
@@ -149,13 +156,13 @@ structure Out where
 /-- A live message row. -/
 def snapOf (j : Json) : Except String Snap :=
   return { msg := ← number j "msg_id", gen := ← number j "gen", visible := ← flag j "visible", exhausted := ← flag j "exhausted",
-           host := ← text? j "host", enq := ← number j "enq_at", vt := ← number j "vt_at", now := ← number j "db_now",
+           host := ← text? j "host", enq := ← seconds j "enq_at", vt := ← seconds j "vt_at", now := ← seconds j "db_now",
            body := ← bodyOf (← record j "body") }
 
 /-- A finished message row. -/
 def outOf (j : Json) : Except String Out := do
   let b ← record j "body"
-  return { msg := ← number j "msg_id", id := ← text? j "id", gen := ← number j "gen", host := ← text j "host", tick := ← number j "at",
+  return { msg := ← number j "msg_id", id := ← text? j "id", gen := ← number j "gen", host := ← text j "host", tick := ← seconds j "at",
            ending := ← endingOf (← text b "outcome") }
 
 /-- Every line of one JSON list, typed, or the FIRST row that cannot be read, refused by name (`Problem.render`: which list, which row, which field). -/
