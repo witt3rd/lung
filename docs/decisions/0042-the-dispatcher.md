@@ -36,3 +36,5 @@ A new family repository, `vbm-dispatcher` (decision 0038: a port is owned by its
 Slice 1 (the repository, `vbm-dispatcher` v0.1.0) and the first parts of slice 2 are done, all unwired: the queue port (`Lung.PoolQueue` and the `lung-queue` command, which passes the store's conformance suite, 35 laws, against a real Postgres, and decides "unreachable" by psql's exit code where `pool/lung-q` matched its error text) and the interpreter core (`Lung.Dispatch`: `driveTick` and `driveRun`, which conform to all 28 vectors with mutants that must fail). The host-readings port is on the pool; the beat timer and the worker supervisor (starting `lung-orchestrate`) and the `lung-dispatch` command come next.
 
 2026-11-14: the dispatcher's tick runs as a canary on one host (host profile key `dispatch`).
+
+2026-11-14: dispatch contention test, item first (priority 5).
