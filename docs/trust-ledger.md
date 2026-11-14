@@ -145,14 +145,14 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 
 ## Tools our code and our scripts call
 
-### T13. Host utilities run by handler code: `stat` (with the retired `date` and `chmod`)
-- **What:** the one coreutil run as a process by handler code: `stat -c %a` for the credential file's mode check (the Copilot suite). The clock is no longer a process (`Lung.Clock.nowMs` reads `Std.Time.Timestamp`: the `date +%s%3N` number, milliseconds since the epoch) and the ledger's test shims take their mode from `IO.setAccessRights`, so `date` and `chmod` left this entry: nothing under `impl/` spawns them any more (the checker requires no key for them), while the clock they read is still `os:clock` in T04, from `substrate/http.c`.
-- **Enters:** `impl/Lung/Copilot.lean` (its suite).
-- **Assumes:** no written contract: the output format (one `stat` octal mode) is parsed by handler code.
-- **Test:** `lung-check` (the Copilot credential suite, `impl/Lung/CopilotLoginCheck.lean`).
+### T13. Host utilities run by handler code: `stat` and `df` (with the retired `date` and `chmod`)
+- **What:** the two coreutils run as processes by handler code, each answering one number: `stat -c %a` for the credential file's mode check (the Copilot suite), and `df --output=avail -BG DIR` for the free space of a directory (`Lung.DispatchHost.dfGb`, the dispatcher's host reading: the one data line of `df`'s answer, truncated to its digits). The clock is no longer a process (`Lung.Clock.nowMs` reads `Std.Time.Timestamp`: the `date +%s%3N` number, milliseconds since the epoch) and the ledger's test shims take their mode from `IO.setAccessRights`, so `date` and `chmod` left this entry: nothing under `impl/` spawns them any more (the checker requires no key for them), while the clock they read is still `os:clock` in T04, from `substrate/http.c`.
+- **Enters:** `impl/Lung/Copilot.lean` (its suite); `impl/Lung/DispatchHost.lean` (`dfOut`, unwired: nothing imports it yet).
+- **Assumes:** no written contract: the output format (one `stat` octal mode; `df`'s header line and then its data line, the figure followed by the byte-size `-BG` names) is parsed by handler code. A figure this reader cannot understand is 0, which a host profile's disk floor rejects, so a broken `df` fails closed and cannot make a host look roomy.
+- **Test:** `lung-check` (the Copilot credential suite, `impl/Lung/CopilotLoginCheck.lean`; the dispatcher's host suite, `impl/Lung/DispatchHostCheck.lean`, which builds no fixture for `df` but reads the real directory and requires a positive figure, and reads `df`'s grammar through `dfGb` on its header alone, a missing size suffix and a whole number).
 - **Owner:** the host (coreutils); captain.
-- **Plan:** replace. A file-metadata read is an `IO` primitive Lean already has (`System.FilePath.metadata`; `IO.setAccessRights` replaced the two `chmod` spawns); spawning a process to read metadata is deciding by parsing a tool's text. Remove the last spawn.
-- **Covers:** `tool:stat`
+- **Plan:** replace. A file-metadata read is an `IO` primitive Lean already has (`System.FilePath.metadata`; `IO.setAccessRights` replaced the two `chmod` spawns), and free space is `statvfs` on the same path (an `@[extern]` of our own, or `System.FilePath.metadata`'s file system statistics where the toolchain offers them): spawning a process to read a number is deciding by parsing a tool's text. The dispatcher's host port removes `df` as a spawn when it is wired.
+- **Covers:** `tool:stat` `tool:df`
 
 ### T14. git and gh (forge, worktrees, the ask ledger)
 - **What:** `git` (status of a worktree for the finish gate, `fetch`, worktrees, branches) and `gh` (read a PR's state, the GitHub ask ledger, open and merge PRs) as run by `Interp`, `Chief`, `Ledger` and the delivery and landing scripts. Their output decides when work is done or landed.
