@@ -79,7 +79,10 @@ def selfTest : IO UInt32 := do
   put slice "memory.max" "5000\n"
   put base "meminfo" "MemTotal:       65789916 kB\nMemFree:         1234567 kB\nMemAvailable:   33554432 kB\nBuffers:               0 kB\n"
   put base "off" ""
-  let p : Paths := { cgroupSlice := some slice.toString, meminfo := (base / "meminfo").toString, offSwitch := (base / "off").toString, diskDir := base.toString, now := 7 }
+  -- the machine's own pressure files as the kernel writes them (a drowning box: some task waited 45.18% of the last 10 s, every task was stalled on memory 10.52%)
+  put (base / "pressure") "cpu" "some avg10=45.18 avg60=25.21 avg300=11.75 total=89857661941\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+  put (base / "pressure") "memory" "some avg10=14.44 avg60=28.40 avg300=39.85 total=3397566354\nfull avg10=10.52 avg60=23.34 avg300=33.35 total=2629643755\n"
+  let p : Paths := { cgroupSlice := some slice.toString, procPressure := (base / "pressure").toString, meminfo := (base / "meminfo").toString, offSwitch := (base / "off").toString, diskDir := base.toString, now := 7 }
   let lc ← readLocal p
   IO.println s!"dispatch host: {repr lc}"
   -- each reading against the shell's own text, and against the number the shell prints for it
@@ -92,6 +95,14 @@ def selfTest : IO UInt32 := do
   check "cpu.pressure malformed is 0" (pressureOf (pressure "junk" "0.00")) 0
   check "cpu.pressure without a some line is 0" (pressureOf "full avg10=90.00 avg60=0.00 avg300=0.00 total=1\n") 0
   check "cpu.pressure of a missing file is 0" (pressureOf "") 0
+  -- the machine's two figures: CPU reads the `some` line, memory reads the `full` line (another figure of the same file), each truncated like the shell
+  check "machine cpu pressure 45.18 is the some line" lc.sysCpuPressure 451
+  check "machine memory stall 10.52 is the FULL line, not the some line (14.44)" lc.sysMemPressure 105
+  check "machine memory stall agrees with the shell's full reading" lc.sysMemPressure (pressureFull "some avg10=14.44 avg60=28.40 avg300=39.85 total=3397566354\nfull avg10=10.52 avg60=23.34 avg300=33.35 total=2629643755\n")
+  check "a pressure file without the wanted line is 0" (pressureLine "full" "some avg10=14.44 avg60=0 avg300=0 total=1\n") 0
+  check "a malformed machine figure is 0" (pressureLine "full" "full avg10=junk avg60=0 avg300=0 total=1\n") 0
+  let noPsi ← readLocal { p with procPressure := (base / "no-such-dir").toString }
+  check "a kernel with no pressure files reads 0 and 0 (unreadable is 0, never a guess)" (noPsi.sysCpuPressure + noPsi.sysMemPressure) 0
   check "memory 1234 of 5000 permille" lc.memUsedPermille (shellMem "1234" "5000")
   check "memory 1234 of 5000" lc.memUsedPermille 246
   check "memory of a max limit" (permille 1234 none) 0

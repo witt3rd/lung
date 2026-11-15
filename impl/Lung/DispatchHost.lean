@@ -20,6 +20,7 @@ open VbmDispatcher Pool
 structure Paths where
   cgroupSlice : Option String
   meminfo     : String := "/proc/meminfo"
+  procPressure : String := "/proc/pressure"   -- the kernel's pressure files for the WHOLE machine: `cpu` and `memory` under it
   offSwitch   : String
   diskDir     : String
   now         : Nat
@@ -45,12 +46,15 @@ def fields (l : String) : List String := (l.splitOn " ").filter (· != "")
 /-- The slice's CPU pressure in permille: ten times the `avg10` of the line whose first field is `some`, read by `tenths` (the shell: `awk '$1=="some"{sub("avg10=","",$2); printf "%d", $2*10}'`).
 Every other line is ignored, the `full` line among them (it is another figure: the tasks that ALL waited). A file that is missing, empty, holds no `some` line or whose `avg10` is malformed reads 0:
 an unreadable reading is 0, never a guess. -/
-def pressureOf (text : String) : Nat :=
-  let someLine := (text.splitOn "\n").find? fun l => (fields l)[0]? == some "some"
-  match someLine.bind (fun l => (fields l)[1]?) with
+def pressureLine (kind : String) (text : String) : Nat :=
+  let line := (text.splitOn "\n").find? fun l => (fields l)[0]? == some kind
+  match line.bind (fun l => (fields l)[1]?) with
   | none => 0
   | some key =>
     if key.startsWith "avg10=" then (tenths ((key.drop 6).toString)).getD 0 else 0
+
+/-- The slice's `cpu.pressure` figure: the `some` line (see `pressureLine`, which reads either line of any kernel pressure file, the machine's `/proc/pressure/cpu` and `/proc/pressure/memory` included). -/
+def pressureOf (text : String) : Nat := pressureLine "some" text
 
 /-- `memory.current` in permille of `memory.max`, integer division, exactly the shell's `mcur * 1000 / mmax` (truncated: 1234 of 5000 is 246). `none` for the limit (the word `max`, or a missing file) is 0:
 the slice has no limit to be measured against, and a limit of 0 gives the division no meaning, so it is 0 too (the shell's `cat ... || echo 0` would fail there, and 0 is the reading that adds no ceiling of
@@ -116,10 +120,15 @@ def readLocal (p : Paths) : IO Local := do
       let dir : System.FilePath := sl
       pure (pressureOf ((← readIf (dir / "cpu.pressure")).getD ""),
             permille ((natOf (← readIf (dir / "memory.current"))).getD 0) (natOf (← readIf (dir / "memory.max"))))
+  -- the MACHINE's pressure stall (the kernel's PSI for the whole box), which an idle slice cannot feel: some task waited for a CPU, and every non-idle task stalled on memory. A kernel without PSI has no file: 0, as every unreadable reading is.
+  let procDir : System.FilePath := p.procPressure
+  let sysCpuPressure := pressureLine "some" ((← readIf (procDir / "cpu")).getD "")
+  let sysMemPressure := pressureLine "full" ((← readIf (procDir / "memory")).getD "")
   pure { now := p.now,
          off := ← existsIn ((System.FilePath.mk p.offSwitch).parent.getD ".").toString ((System.FilePath.mk p.offSwitch).fileName.getD ""),
          cpuPressure, memUsedPermille,
          diskFreeGb := dfGb ((← dfOut p.diskDir).getD ""),
-         memFreeGb := memAvailableGb ((← readIf p.meminfo).getD "") }
+         memFreeGb := memAvailableGb ((← readIf p.meminfo).getD ""),
+         sysCpuPressure, sysMemPressure }
 
 end Lung.DispatchHost

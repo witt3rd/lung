@@ -12,7 +12,7 @@ def has (s sub : String) : Bool := (s.splitOn sub).length > 1
 def count (s sub : String) : Nat := (s.splitOn sub).length - 1
 
 def profileJson : Json :=
-  Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750), ("diskFloorGB", 0), ("memFloorGB", 0)]
+  Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750), ("diskFloorGB", 0), ("memFloorGB", 0), ("sysCpuCeil", 300), ("sysMemCeil", 100)]
 
 def row (msg : Nat) (id : String) (prio : Nat) (visible : Bool := true) (host : Option String := none) : String :=
   (Json.mkObj [("msg_id", msg), ("gen", if visible then 0 else 1), ("visible", visible), ("exhausted", false), ("host", match host with | some h => Json.str h | none => Json.null),
@@ -33,7 +33,7 @@ def withScratch {α : Type} (snaps : List (List String)) (outs : List String) (c
   IO.setAccessRights s!"{dir}/psql" { user := rwx, group := rwx, other := rwx }
   try act dir finally IO.FS.removeDirAll dir
 
-def profile₀ : Profile := ⟨"h1", ["lean"], ⟨600, 120, 250, 750, 0, 0⟩⟩
+def profile₀ : Profile := ⟨"h1", ["lean"], ⟨600, 120, 250, 750, 0, 0, 300, 100⟩⟩
 
 def envOf (dir : String) (queue : String := "pool") : Env :=
   { profile := profile₀, conn := { psql := #[s!"{dir}/psql"] }, queue, lease := 120, paths := { cgroupSlice := none, offSwitch := s!"{dir}/off", diskDir := dir, now := 0 }, clock := pure 2000 }

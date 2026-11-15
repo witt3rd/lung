@@ -249,8 +249,8 @@ def leanAnswer (snap out : List String) (labels : List String) (now : Nat) (muta
   | .ok rows =>
     let r := mutate rows
     let me : Quals := ⟨Lung.DispatchTick.hostIdOf "h1", labels, false⟩
-    let pr : Params := ⟨600, 120, 1000, 1000, 0, 0⟩
-    let lc : Local := ⟨now, false, 0, 0, 1000, 1000⟩
+    let pr : Params := ⟨600, 120, 1000, 1000, 0, 0, 1000, 1000⟩
+    let lc : Local := ⟨now, false, 0, 0, 1000, 1000, 0, 0⟩
     .ok (choose pr r.queue me lc)
 
 /-- A scenario as the two sides see it. -/

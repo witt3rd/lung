@@ -33,7 +33,7 @@ def Profile.ofJson (j : Json) : Except String Profile := do
       | .ok a => a.toList.mapM fun x => match x.getStr? with | .ok s => pure s | .error _ => throw "a label of the host profile is not a string"
       | .error _ => throw "the host profile's labels is not a list"
     | .error _ => throw "the host profile has no labels"
-  pure { id, labels, params := ⟨← num j "quantum", ← num j "patience", ← num j "pressureCeil", ← num j "memCeil", ← num j "diskFloorGB", ← num j "memFloorGB"⟩ }
+  pure { id, labels, params := ⟨← num j "quantum", ← num j "patience", ← num j "pressureCeil", ← num j "memCeil", ← num j "diskFloorGB", ← num j "memFloorGB", ← num j "sysCpuCeil", ← num j "sysMemCeil"⟩ }
 
 /-- A host's `HostId`: the hash of its name (ids are only ever compared for equality). -/
 def hostIdOf (name : String) : Nat := name.hash.toNat
