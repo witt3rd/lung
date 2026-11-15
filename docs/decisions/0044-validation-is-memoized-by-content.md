@@ -1,5 +1,7 @@
 # 0044: a validation stage is reused when what it reads is byte-identical (any project)
 
+Update 2026-11-15: lung now uses the inert-path form of this rule (vbm-land 0.19.1: `LAND_INERT`, a documentation change skips Tier 1) and the release candidate (`LAND_RC_CMD`); the general memo (slices 2 to 6) is still to build.
+
 Status: accepted 2026-11-15 (the owner: "re-validation isn't necessary unless the rebase touched what the work touches... this must work in the general case, across any kind of software project"). Slice 1 (the spec) lands with this record.
 
 ## Context
