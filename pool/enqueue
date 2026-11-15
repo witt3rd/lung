@@ -46,14 +46,14 @@ if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", project) or ".." in project: 
 files = g("files", "discover"); named = [] if files == "discover" else lst(files)
 prio = g("priority", "3"); prio = int(prio) if prio.isdigit() else 3
 # a path no crew can write (the jail's read-only set, the protected set, not a path in the repository) refuses the item here, before any model call: the delegation's own classification (LungSpec.Feasibility.judge, through lung-check).
-# The set is the PROJECT's own: lung's scripts/protected-paths.txt, or for another repository its lander files as of its fresh origin/main (scripts/protected-jail.sh on this host's clone cache, pool/repo-cache).
+# The set is the PROJECT's own: lung's scripts/protected-paths.txt, or for another repository its lander files as of its fresh origin/main (lung-protected on this host's clone cache, pool/repo-cache).
 env, root = dict(os.environ), os.environ["LUNG_ROOT"]
 if named and project != "lung":
     here = os.path.join(root, "pool")
     c = subprocess.run([os.path.join(here, "repo-cache"), project], capture_output=True, text=True)
     if c.returncode: sys.exit("enqueue: refused: the repository %s cannot be read (%s)" % (project, c.stderr.strip() or "repo-cache failed"))
     root = c.stdout.strip()
-    j = subprocess.run([os.path.join(os.environ["LUNG_ROOT"], "scripts", "protected-jail.sh"), root, "origin/main"], capture_output=True, text=True)
+    j = subprocess.run([__import__("shutil").which("lung-protected") or os.path.join(os.environ["LUNG_ROOT"], ".lake", "build", "bin", "lung-protected"), root, "origin/main"], capture_output=True, text=True)
     if j.returncode: sys.exit("enqueue: the lander files of %s cannot be read: %s" % (project, j.stderr.strip()))
     env["LUNG_JAIL_PROTECT"] = j.stdout
 if named:

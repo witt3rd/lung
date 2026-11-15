@@ -11,7 +11,7 @@ scripts/test_core_recover.sh: bin:lung-agent .land/tool/lib/ran.sh scripts/mock-
 scripts/test_core_steer.sh: bin:lung-agent .land/tool/lib/ran.sh scripts/mock-serve.sh
 scripts/test_core_steward.sh: bin:lung-agent scripts/deliver-pr scripts/git-hermetic.sh scripts/land-direct .land/tool/lib/ran.sh scripts/mock-serve.sh scripts/task scripts/validate
 scripts/test_edit_steer.sh: bin:lung-agent scripts/git-hermetic.sh .land/tool/lib/ran.sh scripts/mock-serve.sh
-scripts/test_feasibility.sh: bin:lung-agent docs/limits.md lean:* scripts/deliver-pr scripts/git-hermetic.sh scripts/land-direct .land/tool/lib/ran.sh scripts/mock-serve.sh scripts/protected-jail.sh scripts/protected-paths.txt scripts/protected-set.sh scripts/task scripts/validate
+scripts/test_feasibility.sh: bin:lung-agent docs/limits.md lean:* scripts/deliver-pr scripts/git-hermetic.sh scripts/land-direct .land/tool/lib/ran.sh scripts/mock-serve.sh bin:lung-protected scripts/protected-paths.txt scripts/protected-set.sh scripts/task scripts/validate
 scripts/test_heartbeat.sh: bin:lung-agent .land/tool/lib/ran.sh scripts/mock-serve.sh
 scripts/test_host.sh: bin:lung-agent .land/tool/lib/ran.sh scripts/mock-serve.sh
 scripts/test_inbox_envelope.sh: bin:lung-agent .land/tool/lib/ran.sh scripts/mock-serve.sh
@@ -37,5 +37,5 @@ scripts/test_session.sh: bin:lung-agent .land/tool/lib/ran.sh scripts/mock-serve
 scripts/test_standing_grant.sh: AGENTS.md CODEOWNERS docs/trust-ledger.md grants/standing.json scripts/chief-run scripts/closure-baseline.txt scripts/git-hermetic.sh scripts/land-direct .land/tool/lib/ran.sh .land/pins.lock scripts/protected-paths.txt scripts/protected-set.sh scripts/standing-grant
 scripts/test_steer.sh: bin:lung-agent scripts/deliver-pr scripts/land-direct .land/tool/lib/ran.sh scripts/mock-serve.sh scripts/task scripts/validate
 scripts/test_stream.sh: bin:lung-agent .land/tool/lib/ran.sh scripts/mock-serve.sh
-scripts/test_task.sh: AGENTS.md bin:lung-agent pool/claim scripts/git-hermetic.sh .land/tool/lib/ran.sh scripts/mock_llm.py scripts/task
+scripts/test_task.sh: AGENTS.md bin:lung-agent pool/claim scripts/git-hermetic.sh .land/tool/lib/ran.sh scripts/mock_llm.py scripts/task bin:lung-protected
 scripts/test_write_stop.sh: bin:lung-agent .land/tool/lib/ran.sh scripts/mock-serve.sh

@@ -80,6 +80,11 @@ lean_exe «lung-dispatch» where
   root := `Lung.DispatchExe
   srcDir := "impl"
 
+/-- The crew jail's read-only set of a repository, from `LungSpec.JailProtect` (decision 0043); `lung-protected ROOT [REV]`. -/
+lean_exe «lung-protected» where
+  root := `Lung.ProtectedExe
+  srcDir := "impl"
+
 /-- Scale and fleet simulations of the verified actor runtime (not the agent). -/
 lean_exe «lung-sim» where
   root := `Lung.Sim

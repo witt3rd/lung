@@ -11,6 +11,7 @@ T=$(mktemp -d); srv=""; trap '[ -z "$srv" ] || kill $srv 2>/dev/null || true; rm
 git init -q -b main "$T/repo"; git -C "$T/repo" config user.email t@t; git -C "$T/repo" config user.name t
 printf 'hello\n' > "$T/repo/notes.txt"; printf '# scratch\n' > "$T/repo/AGENTS.md"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm init
 cp .lake/build/bin/lung-agent "$T/lung-agent-pinned"
+cp .lake/build/bin/lung-protected "$T/lung-protected"   # scripts/task reads the jail set through lung-protected, found next to the agent binary it is given
 R='{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"open(\"notes.txt\",\"a\").write(\"edited by the crew\\n\")"}}]},"done: edited notes.txt"]}'
 crew() { # crew <task-id>: a fresh mock server per run (its script is one global order), then scripts/task on the scratch repo
   MOCK_LOG="$T/mock.log" python3 scripts/mock_llm.py 0 "$R" > "$T/port" & srv=$!

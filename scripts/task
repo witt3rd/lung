@@ -80,8 +80,8 @@ echo "task: worktree $work"
 
 jdir=${LUNG_TASK_JOURNALS:-${LUNG_HOME:-$HOME/.lung}/journals}; mkdir -p "$jdir"   # never a fixed shared /tmp
 journal="$jdir/task-$id.journal"
-# read-only in the jail: that repository's own lander files and signing keys, nothing else (scripts/protected-jail.sh: its scripts/protected-paths.txt, else its lander's LAND_PROTECTED, else its scripts/land-direct)
-protect=${LUNG_JAIL_PROTECT:-$("$repo/scripts/protected-jail.sh" "$work")}
+# read-only in the jail: that repository's own lander files and signing keys, nothing else (lung-protected, next to the agent binary: LungSpec.JailProtect over its scripts/protected-paths.txt, else its lander's LAND_PROTECTED, else its scripts/land-direct)
+protect=${LUNG_JAIL_PROTECT:-$("$(dirname "$bin")/lung-protected" "$work")}
 jail_ro=
 fast=   # another repository's own FAST checks, when its lander names any (LAND_GATES_CMD in scripts/land.conf as of the base commit, which the agent cannot loosen); none named: its Tier 1 runs at landing
 if [ "$target" = "$repo" ]; then
