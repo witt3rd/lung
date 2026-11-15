@@ -154,6 +154,7 @@ import LungSpec.Watchdog
 import LungSpec.WireError
 import LungSpec.WireReply
 import LungSpec.WireRequest
+import LungSpec.WorkBranch
 import LungSpec.WorkItem
 import LungSpec.Worker
 import LungSpec.WorkerOutcome
