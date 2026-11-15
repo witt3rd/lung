@@ -147,6 +147,7 @@ import LungSpec.ToolPorts
 import LungSpec.Tools
 import LungSpec.Topology
 import LungSpec.Turn
+import LungSpec.ValidateMemo
 import LungSpec.Validator
 import LungSpec.Verifier
 import LungSpec.Wake
