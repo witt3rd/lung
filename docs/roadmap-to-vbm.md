@@ -110,3 +110,22 @@ wc -l pool/claim pool/pool-fold pool/lung-q pool/lung-q-git pool/loop pool/git/f
 ```
 
 Numbers are expression nodes of the executed Lean closure (toolchain excluded); vendored `vbm-*` libraries count as specified only while `.land/pins.lock` verifies them.
+
+## 9. Throughput, separate from compliance: what limits parallel landing
+
+Measured 2026-11-15 (six disjoint one-line items queued at once; traces in `~/.lung/kept/*/trace.jsonl`; a Tier 1 timing on an idle 20-core host). VBM compliance is about what the system is; this is about how fast it lands work, and it was misdiagnosed for a week.
+
+| Finding | Evidence |
+|---|---|
+| **Repeated validation is the main waste.** Landing is serial at the tip of `main`; every lander that loses the race revalidates the whole commit. | six items cost ten validations; one item (et) paid 910 s + 1306 s + 650 s for a one-line file; 5 of 14 traced items repeated, all in the concurrent batch, none in sequential runs |
+| **Two concurrent Tier 1 runs barely slow each other on a quiet host.** CPU contention was the wrong explanation. | Tier 1 alone 196 s; two at once 222 s and 223 s (idle 20-core mcfeely, warm build, gate cache off) |
+| **A pool validation costs 2-5 times a warm Tier 1.** | 419-1091 s in the pool against 196 s warm; landings on a quiet host report 283-452 s: the scratch worktree rebuilds cold |
+| **A busy shared host is slow, and the admission rule cannot see why.** | `et` runs a third party's Chromium job (load 33); the claim guard reads the pool slice's pressure only |
+
+Fixes, by payoff (each one is a change to validation, none to the worker):
+1. **Validate a train, not a race.** Ready commits validated as one speculative combination and landed together; a failure drops that commit and revalidates only those behind it. Cost per N items goes from up to N runs each to about one. (The VBM rule, "everything runs once on the rebased combination", is what a train does.)
+2. **Start the scratch worktree from a warm build.** On btrfs a reflink or subvolume snapshot of a built tree is instant; this removes the cold rebuild (about 100-250 s per validation).
+3. **Admission reads whole-box load**, not only the slice's, so a host that someone else is using does not claim validation-heavy work.
+4. **A remote validator is worth building only for 1:1 cloud sandboxes** (small agent sandboxes, validation packed on a few large hosts): the cost is a pushed branch and a typed result, and the orchestrator's `validate` port already carries `validated`, `unavailable` and `moved`. For the LAN fleet, five 16-core hosts already are the big iron; splitting adds transfer and removes nothing.
+
+Open: the cause of the 2-5x gap is inferred (cold scratch build plus shared load), not yet broken down by phase; the first step of fix 2 is to time the lander's phases.
