@@ -396,7 +396,8 @@ fi
 # run's end (`lung-agent close`, below). It is appended LAST, like the router's members, so it reaches the agent process and nothing else (`LungSpec.PoolSession.sessions`);
 # with the key off nothing is appended and this line is exactly today's.
 [ "$ses" != 1 ] || aenv+=(LUNG_SESSION=1)
-fuse_usd=$(p '.orchestrate_fuse_usd // 2')   # the item's money fuse in USD: the machine stops resuming the worker once the journals' exact spend reaches it, and the agent stops itself there too (allowance = fuse: it never asks the judge)
+fuse_usd=$(jq -r --arg c "${rclass:-}" '(.classes[$c].fuse_usd // .orchestrate_fuse_usd // 2)' "$PROF" 2>/dev/null); [ -n "$fuse_usd" ] || fuse_usd=2   # a class may name its own fuse (`classes.<c>.fuse_usd`: the dearer, more capable classes cost more per call and finish in far fewer), else the host's, else 2
+# the item's money fuse in USD: the machine stops resuming the worker once the journals' exact spend reaches it, and the agent stops itself there too (allowance = fuse: it never asks the judge)
 [ "$orch" != 1 ] || aenv+=(LUNG_SPEND=1 LUNG_ALLOWANCE_USD="$fuse_usd" LUNG_FUSE_USD="$fuse_usd" $(p '.usd_per_mtok_in // empty | "LUNG_PRICE_IN=" + tostring') $(p '.usd_per_mtok_cached // empty | "LUNG_PRICE_CACHED=" + tostring') $(p '.usd_per_mtok_out // empty | "LUNG_PRICE_OUT=" + tostring'))
 launch="env ${aenv[*]}$ltail"
 # the worker runs in its own process group (the trap signals that group: a pid this run started); no LUNG_*/MOCK_* of the caller reaches anything except what is named here
