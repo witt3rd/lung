@@ -158,5 +158,6 @@ import LungSpec.WireRequest
 import LungSpec.WorkBranch
 import LungSpec.WorkEnv
 import LungSpec.WorkItem
+import LungSpec.WorkPrompt
 import LungSpec.Worker
 import LungSpec.WorkerOutcome
