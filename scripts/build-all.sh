@@ -10,3 +10,4 @@ cd "$(git rev-parse --show-toplevel)"
 lake build VbmSimd:static LeanJson:static VbmLlm LandLedger
 lake build Lung LungSpec lung-agent lung-orchestrate lung-queue lung-dispatch lung-protected lung-sim lung-check skeleton lung-footprint   # every binary the pool runs: a break in an entry point must fail the gate, not a canary
 # dbg
+# t
