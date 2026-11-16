@@ -2,7 +2,7 @@ import Lung.DispatchRun
 /-! # The run supervisor's ports, with a fake psql and fake workers
 
 The queue is a fake psql that logs every query and answers `t` or `f` to renewals and finishes as the test sets; the workers are shell scripts. Checked: a worker that prints the typed report and exits is finished once with that report, the
-lease was renewed while it ran and the cleanup ran once; a worker that exits with no report finishes nothing; a refused renewal stops a worker that would otherwise run for a minute (the whole session, here a child of its own) and finishes nothing;
+lease was renewed while it ran and the cleanup ran once; a worker that exits with no report finishes nothing; a refused renewal stops a worker that would otherwise run for six seconds (an honest stop takes a fraction of a second; the suite's broken supervisor, which never stops it, is shown up by the clock, so the worker runs six seconds and not sixty: sixty made this suite the one that held the whole gate for a minute) (the whole session, here a child of its own) and finishes nothing;
 the deadline stops it too. The suite shows it can fail: a supervisor that never cleans up and one that finishes a lost lease are caught. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.DispatchRunCheck
 open Lean VbmDispatcher Lung.Dispatch Lung.DispatchRun
@@ -50,18 +50,21 @@ def body (supervise : Spec → IO RunPhase) : IO (List String) := do
   withScratch fun dir => do
     let cleaned ← IO.mkRef 0
     let t0 ← IO.monoMsNow
-    let s ← supervise (specOf dir "f" "t" s!"sleep 60; echo '{reportLine}' > \"$LUNG_REPORT_FILE\"" none cleaned)
+    let s ← supervise (specOf dir "f" "t" s!"sleep 6; echo '{reportLine}' > \"$LUNG_REPORT_FILE\"" none cleaned)
     let took := (← IO.monoMsNow) - t0
     let log ← (IO.FS.readFile s!"{dir}/log") <|> pure ""
     if s != .closed then note "(c) the run did not close"
     if count log "lung.finish" != 0 then note "(c) a lost lease was finished"
-    if took > 10000 then note s!"(c) the worker was not stopped: the run took {took} ms"
+    if took > 3500 then note s!"(c) the worker was not stopped: the run took {took} ms (it would have run 6 s)"
     if (← cleaned.get) != 1 then note "(c) cleanup did not run exactly once"
   -- (d) the deadline stops a worker that never reports
   withScratch fun dir => do
     let cleaned ← IO.mkRef 0
     let d := (← nowMs) + 500
-    let s ← supervise (specOf dir "t" "t" "sleep 60" (some d) cleaned)
+    let t0 ← IO.monoMsNow
+    let s ← supervise (specOf dir "t" "t" "sleep 6" (some d) cleaned)
+    let took := (← IO.monoMsNow) - t0
+    if took > 3500 then note s!"(d) the deadline did not stop the worker: the run took {took} ms (it would have run 6 s)"
     let log ← (IO.FS.readFile s!"{dir}/log") <|> pure ""
     if s != .closed then note "(d) the run did not close"
     if count log "lung.finish" != 0 then note "(d) a run that hit its deadline was finished"

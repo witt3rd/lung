@@ -29,6 +29,40 @@ def itemFiles (repo : String) (files : List String) : IO UInt32 := do
   IO.println (LungSpec.Feasibility.itemRefusal bs)
   return 1
 
+/-- The machine's core count (`nproc`): how many suites run at once. It protects the machine (a run of every suite at once would starve the host); unreadable or 0 is 1, the one-at-a-time run. -/
+def cores : IO Nat := do
+  let o ← IO.Process.output { cmd := "nproc" }
+  pure (max 1 ((o.stdout.trimAscii.toString.toNat?).getD 1))
+
+abbrev SuiteResult := String × UInt32 × String × String
+
+/-- The first of the running suites to finish (the list is non-empty by its shape). -/
+def waitFirst : List (String × Task (Except IO.Error SuiteResult)) → IO SuiteResult
+  | [] => throw (IO.userError "lung-check: nothing to wait for")
+  | x :: xs => do
+    match ← IO.waitAny ((x :: xs).map (·.2)) (by simp) with
+    | .ok r => pure r
+    | .error e => throw e
+
+/-- A sliding window over the suites: keep `jobs` children running (`self --only NAME`), take each result as one finishes. A suite that cannot be started is a thrown error: the gate fails loudly. -/
+partial def slide (self : String) (jobs : Nat) (pending : List String)
+    (inflight : List (String × Task (Except IO.Error SuiteResult))) (done : Array SuiteResult) : IO (Array SuiteResult) := do
+  match pending with
+  | n :: rest =>
+    if inflight.length < jobs || inflight.isEmpty then
+      let t ← IO.asTask (do
+        let o ← IO.Process.output { cmd := self, args := #["--only", n] }
+        pure (n, o.exitCode, o.stdout, o.stderr))
+      slide self jobs rest ((n, t) :: inflight) done
+    else
+      let r ← waitFirst inflight
+      slide self jobs pending (inflight.filter (·.1 != r.1)) (done.push r)
+  | [] =>
+    if inflight.isEmpty then pure done
+    else
+      let r ← waitFirst inflight
+      slide self jobs [] (inflight.filter (·.1 != r.1)) (done.push r)
+
 def runSuites (args : List String) : IO UInt32 := do
   if args.head? == some "--item-files" then return ← itemFiles (args.getD 1 ".") (args.drop 2)
   if args.head? == some "--replay-land" then return ← Lung.LanderCheck.replayFile (args.getD 1 "")   -- scripts/land's decision log against LungSpec.Lander.step (scripts/test_land.sh)
@@ -38,9 +72,23 @@ def runSuites (args : List String) : IO UInt32 := do
   if args.head? == some "--list" then
     for (n, _) in Lung.Registry.suites do IO.println n
     return 0
+  if args.head? == some "--only" then   -- one suite, in this process: what each child of the parallel run below is
+    let n := args.getD 1 ""
+    match Lung.Registry.suites.find? (·.1 == n) with
+    | some (_, run) => return ← run
+    | none => IO.eprintln s!"lung-check: no suite named {n}"; return 2
+  -- every suite as a process of its own (its pid-named scratch directories cannot collide), a sliding window of as many as the machine has cores, the output of each printed in registry
+  -- order afterwards: the same lines, in the same order, as the one-process run that took minutes (the suites do not depend on each other)
+  let jobs := (← cores)
+  let results ← slide (← IO.appPath).toString jobs (Lung.Registry.suites.map (·.1)) [] #[]
   let mut failed : List String := []
-  for (n, run) in Lung.Registry.suites do
-    if (← run) != 0 then failed := n :: failed
+  for (n, _) in Lung.Registry.suites do
+    match results.find? (·.1 == n) with
+    | some (_, rc, out, err) =>
+      IO.print out
+      IO.eprint err
+      if rc != 0 then failed := n :: failed
+    | none => failed := n :: failed
   IO.println s!"lung-check: {Lung.Registry.suites.length} suites run, {failed.length} failed"
   for n in failed.reverse do IO.eprintln s!"lung-check: FAILED {n}"
   return if failed.isEmpty then 0 else 1
