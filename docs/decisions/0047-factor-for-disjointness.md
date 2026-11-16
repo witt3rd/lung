@@ -1,0 +1,24 @@
+# 0047: factor for disjointness, lung's measured backlog
+
+Status: accepted 2026-11-16 (the owner: "we can avoid conflicts and over-testing by factoring the code and factoring the tests and validation such that we minimize overlapping regions; this is a general principle of vbm-land, to be applied to any project we work on"). The general statement is the hub guideline `factor-for-disjointness.md` and vbm-land's README; this record is lung's own list, from what we measured, in the guideline's order of resort: factor, schedule, reuse, batch, buy.
+
+## The three overlaps, with lung's numbers
+- **Aggregates (every change edits one file).** Files touched by the largest share of the last 150 commits: `spec/LungSpec.lean` 14%, `impl/Lung/Registry.lean` 13%, `docs/trust-ledger.md` 10%, `scripts/tests-map.txt` 7%, `lakefile.lean` 7%, `scripts/golden/cli.txt` 7%. Each is an import list or registry that every new module must add a line to; each is regenerated (so no hand merge) but each regeneration changes the file, so each change invalidates everything that reads it.
+- **Hubs (a region most validations read).** The agent's harness: `CoreMain` 7,951 nodes, `Interp` 7,634, `Roles` 5,143, `Chief` 8,454, `Fleet` 6,709 (about 44% of `lung-agent`'s unverified mass), and every test script depends on `bin:lung-agent`, so an edit anywhere in its closure invalidates all of them.
+- **Wide stages (one stage reads everything).** `lung-check` was one stage over all 91 suites; the proof recheck is one stage over the whole closure (22,600 constants, 112 s, of which Lean's core and the vendored libraries never change between landings); the test batch is one stage over `lung-agent`.
+
+## The backlog (each item deletes an overlap, and says what proves it gone)
+1. **No registry file edited by every change.** `spec/LungSpec.lean` and `impl/Lung/Registry.lean` are generated from the file list; stop committing them and generate them at build (build-all and the pool prebuild already call the generator), so adding a module adds a file and edits none. Done when: a change that adds a module touches no file another module-adding change touches.
+2. **The trust ledger as one file per entry** (`docs/trust-ledger/T46.md`), assembled by the gate, so two changes that each add an entry do not conflict. Needs the family's trust-ledger tool (`land-lean trust`) to read a directory: a vbm-land change.
+3. **Per-suite stages** (0044 slice 5): each suite a stage with its module's import closure as inputs, so a change to one spec reruns its suite, not 91. Already one process per suite (17 s from 106 s); the memo makes the unchanged ones free.
+4. **The proof recheck by module**: the independent kernel replay is a pure function of each module's compiled bytes, so cache by digest and recheck only what changed (a vbm-land change to `land-lean recheck`; first find out whether `leanchecker` can be driven module by module).
+5. **Cut the harness hub by responsibility** (the plan's `vbm-agent` extraction, last): `Interp`, `Roles`, `CoreMain` are not one thing; each cut is a module whose edits invalidate only its own tests. Order: after the pipeline is on the standard.
+6. **Tests by the module they exercise**, not by the binary: a test script that drives the agent through a mock names the modules it needs (the tests-map today says `bin:lung-agent` for most of them); fewer, narrower dependencies mean fewer reruns, and the footprint recorder (0045) measures what each really executes.
+7. **`pool/claim` into the lung-work slices** (0043): each slice is a module, so an edit to how a branch is named reruns the branch rule's suite and nothing that reads the prompt.
+8. **Running logs out of the decision records** (the `## Status` lines edited by many changes): already inert (`LAND_INERT`), so it costs no validation, but a log everyone edits still conflicts; append-only entry files if it ever bites.
+
+## Measure it (the scoreboard's second half)
+The roadmap's scoreboard (docs/roadmap-to-vbm.md section 3) reports compliance per binary. It gains an **overlap** section, one command: per change the files written; per stage the files read; and three lists with a ratchet that may not rise: the **aggregates** (files written by more than 5% of the last 150 commits), the **hubs** (files read by more than 20% of stages), the **wide stages** (stages that read more than 20% of the tree). The same command runs on any repository that vendors vbm-land (the hub guideline), where a stage's reads come from its manifest (0044) or its measured footprint (0045).
+
+## What this does not do
+It does not split code to look tidy: factoring is by responsibility, and the list above is ordered by what the measurements say hurts, not by what is easiest. It does not replace validating the combination: a semantic conflict between disjoint files is found by the combination's validation (the train, 0046), which this makes cheap by making most of it reusable.
