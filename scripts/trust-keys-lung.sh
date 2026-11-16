@@ -14,6 +14,8 @@ cd "$(dirname "$0")/.."
     grep -q 'dead-man' scripts/chief-run && echo outside:dead-man || true; }
   # the closure: every handler / boundary / UNVERIFIED / refined module outside the proofs, and the toolchain roots
   lake env lean --run scripts/ClosureGate.lean --emit | awk '$1=="emit"{ if ($2=="toolchain") print "toolchain:" $3; else print "module:" $3 }' | sort -u
+  # the kernel's pressure files the dispatcher's guard decides from (decision 0042; vbm-dispatcher 0.3.0)
+  grep -rq '/proc/pressure' impl --include='*.lean' && echo os:psi || true
   # libraries linked, the runtime header, the system library bundle, the CA store
   { grep -ohE '"-l[a-z0-9]+"' lakefile.lean | tr -d '"' | sed 's/^-l/lib:/'; grep -q 'lean/lean.h' substrate/*.c && echo lean-runtime; echo libc
     grep -q 'ca-certificates' substrate/http.c && echo ca-bundle || true; } | sort -u
