@@ -291,6 +291,7 @@ fi
 # PREBUILD (S1 finding): a new worktree copies the primary clone's .lake, which is as stale as the last build on this host; the finish check builds only when the diff has code, but its tests
 # (test_ledger_reach: "proved fell from 41 to 32") read that cache: a correct docs change then FAILS the check. So the harness brings the worktree's build up to date first, with the targets
 # gate-finish.py itself names, outside the jail, under a timeout: harness time, not the agent's (it then spends no calls and no tokens on a stale cache).
+[ -n "$foreign" ] || [ ! -x "$work/.land/land.d/prepare" ] || ( cd "$work" && ./.land/land.d/prepare ) >/dev/null 2>&1 || true   # seed the worktree's build caches from this host's warm copy (the lander's own prepare hook): the prebuild below then rebuilds only what changed
 tb=$(date +%s); targets=; [ -n "$foreign" ] || targets=$(python3 - "$work" <<'PY'
 import importlib.util as u, sys
 s = u.spec_from_file_location("g", sys.argv[1] + "/scripts/gate-finish.py"); m = u.module_from_spec(s); s.loader.exec_module(m); print(*m.BUILD)

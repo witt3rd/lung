@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# prepare (a vbm-land hook: runs in the scratch worktree before the commit is validated): seed the build caches from this host's warm copy of the last landed build.
+# Lake rebuilds exactly what its content-hash traces say changed, so a stale or foreign warm cache can only cost time, never change a result (measured: copied into a fresh worktree at another
+# path, the 190 s cold build takes 2 s and rebuilds no module). It is an accelerator and never a verdict: every failure here is ignored. A release candidate (LAND_RC=1) gets a cold build.
+set -u
+[ "${LAND_RC:-}" != 1 ] || exit 0
+base=${LUNG_WARM_DIR:-$HOME/.cache/lung-warm}
+src=$(readlink -f "$base/current" 2>/dev/null) || exit 0
+[ -d "$src" ] || exit 0
+for p in .lake $(cd "$src" && ls -d vendor/*/.lake 2>/dev/null); do
+  [ -d "$src/$p" ] && [ ! -e "$p" ] || continue
+  mkdir -p "$(dirname "$p")" && cp -a --reflink=auto "$src/$p" "$p" 2>/dev/null || rm -rf "$p"
+done
+exit 0
