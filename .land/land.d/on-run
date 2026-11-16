@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # on-run (a vbm-land hook: at the end of every run, the scratch worktree still there): after a LANDING, keep this host's warm build cache current for the next one (`prepare` reads it).
 # The cache is a versioned directory behind a symlink that is flipped atomically (`mv -T`), so a reader resolves one complete version and a writer never changes it under a reader's feet;
-# versions older than 30 minutes are removed. On btrfs the copy is a reflink (instant); elsewhere an ordinary copy. Every failure is ignored: an accelerator, never a verdict.
+# versions older than 30 minutes are removed. On btrfs the copy is a reflink (instant); elsewhere an ordinary copy. Every failure is ignored (an accelerator, never a verdict) and every
+# decision is logged to $base/hook.log.
 set -u
-[ "${LAND_RESULT:-}" = landed ] || exit 0
-[ -d .lake/build ] || exit 0
 base=${LUNG_WARM_DIR:-$HOME/.cache/lung-warm}
-mkdir -p "$base" || exit 0
+log() { mkdir -p "$base" 2>/dev/null; printf '%s on-run %s\n' "$(date -u +%FT%TZ)" "$*" >> "$base/hook.log" 2>/dev/null; }
+[ "${LAND_RESULT:-}" = landed ] || { log "skipped: result is '${LAND_RESULT:-unset}', not landed"; exit 0; }
+[ -d .lake/build ] || { log "skipped: no .lake/build in $PWD"; exit 0; }
 new="$base/v.$(date +%s).$$"
-mkdir -p "$new" || exit 0
+mkdir -p "$new" || { log "cannot make $new"; exit 0; }
 for p in .lake $(ls -d vendor/*/.lake 2>/dev/null); do
-  mkdir -p "$new/$(dirname "$p")" && cp -a --reflink=auto "$p" "$new/$p" 2>/dev/null || { rm -rf "$new"; exit 0; }
+  if ! { mkdir -p "$new/$(dirname "$p")" && err=$(cp -a --reflink=auto "$p" "$new/$p" 2>&1); }; then log "copy of $p failed: $err"; rm -rf "$new"; exit 0; fi
 done
-ln -sfn "$(basename "$new")" "$base/current.$$" && mv -T "$base/current.$$" "$base/current"
+ln -sfn "$(basename "$new")" "$base/current.$$" && mv -T "$base/current.$$" "$base/current" || { log "cannot flip the symlink"; rm -rf "$new"; exit 0; }
 find "$base" -maxdepth 1 -name 'v.*' -mmin +30 ! -path "$new" -exec rm -rf {} + 2>/dev/null
+log "refreshed: current is $(basename "$new") ($(du -sh "$new" 2>/dev/null | cut -f1))"
 exit 0
