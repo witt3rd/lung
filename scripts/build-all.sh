@@ -7,6 +7,7 @@
 # Run from anywhere inside a lung tree (a worktree, a base checkout): it builds the tree it is run in.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+scripts/gen-aggregates.sh   # spec/LungSpec.lean and impl/Lung/Registry.lean are generated and not committed (decision 0047): a change that adds a module edits no file another module-adding change edits
 lake build VbmSimd:static LeanJson:static VbmLlm LandLedger
 lake build Lung LungSpec lung-agent lung-orchestrate lung-queue lung-dispatch lung-protected lung-sim lung-check skeleton lung-footprint   # every binary the pool runs: a break in an entry point must fail the gate, not a canary
 # dbg

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# THEY ARE NOT COMMITTED (decision 0047): scripts/build-all.sh runs this first, and both files are in .gitignore, so a change that adds a module edits no file that another module-adding change edits.
 # The two aggregates that every module-adding PR used to edit by hand, generated from the tree so that adding a module touches ONLY that module's files
 # (write reservations: ~/donald-azkg/agentic-delta-proofs.md section 5; edits to disjoint files commute):
 #   spec/LungSpec.lean     the umbrella: `import LungSpec.X` for every spec/LungSpec/**/*.lean that does not itself import the umbrella (Ledger would be a cycle)

@@ -1,4 +1,0 @@
-# The two generated aggregates (scripts/gen-aggregates.sh) are sets of one-line entries: two branches that each add an entry merge by taking both,
-# with no conflict (adding a module edits only its own files). scripts/gen-aggregates.sh --check compares line sets, so the merged file passes.
-spec/LungSpec.lean merge=union
-impl/Lung/Registry.lean merge=union
