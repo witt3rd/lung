@@ -36,7 +36,7 @@ def withScratch {α : Type} (snaps : List (List String)) (outs : List String) (c
 def profile₀ : Profile := ⟨"h1", ["lean"], ⟨600, 120, 250, 750, 0, 0, 300, 100⟩⟩
 
 def envOf (dir : String) (queue : String := "pool") : Env :=
-  { profile := profile₀, conn := { psql := #[s!"{dir}/psql"] }, queue, lease := 120, paths := { cgroupSlice := none, offSwitch := s!"{dir}/off", diskDir := dir, now := 0 }, clock := pure 2000 }
+  { profile := profile₀, conn := { psql := #[s!"{dir}/psql"] }, queue, lease := 120, paths := { cgroupSlice := none, procPressure := s!"{dir}/no-pressure-files", offSwitch := s!"{dir}/off", diskDir := dir, now := 0 }, clock := pure 2000 }
 
 def failures (run : Env → IO Result) : IO (List String) := do
   let badR ← IO.mkRef ([] : List String)
