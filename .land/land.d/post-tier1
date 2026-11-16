@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# on-run (a vbm-land hook: at the end of every run, the scratch worktree still there): after a LANDING, keep this host's warm build cache current for the next one (`prepare` reads it).
+# post-tier1 (a vbm-land hook: right after Tier 1 passed, in the scratch worktree with the tree it just built): keep this host's warm build cache current for the next landing (`prepare` reads it).
+# It runs here and not in on-run because on-run, called at the lander's exit, did not reliably leave a trace on a successful landing; a green Tier 1 build is a good warm copy whether or not the push then wins the race.
 # The cache is a versioned directory behind a symlink that is flipped atomically (`mv -T`), so a reader resolves one complete version and a writer never changes it under a reader's feet;
 # versions older than 30 minutes are removed. On btrfs the copy is a reflink (instant); elsewhere an ordinary copy. Every failure is ignored (an accelerator, never a verdict) and every
 # decision is logged to $base/hook.log.
 set -u
 base=${LUNG_WARM_DIR:-$HOME/.cache/lung-warm}
 log() { mkdir -p "$base" 2>/dev/null; printf '%s on-run %s\n' "$(date -u +%FT%TZ)" "$*" >> "$base/hook.log" 2>/dev/null; }
-[ "${LAND_RESULT:-}" = landed ] || { log "skipped: result is '${LAND_RESULT:-unset}', not landed"; exit 0; }
 [ -d .lake/build ] || { log "skipped: no .lake/build in $PWD"; exit 0; }
 new="$base/v.$(date +%s).$$"
 mkdir -p "$new" || { log "cannot make $new"; exit 0; }
@@ -15,5 +15,5 @@ for p in .lake $(ls -d vendor/*/.lake 2>/dev/null); do
 done
 ln -sfn "$(basename "$new")" "$base/current.$$" && mv -T "$base/current.$$" "$base/current" || { log "cannot flip the symlink"; rm -rf "$new"; exit 0; }
 find "$base" -maxdepth 1 -name 'v.*' -mmin +30 ! -path "$new" -exec rm -rf {} + 2>/dev/null
-log "refreshed: current is $(basename "$new") ($(du -sh "$new" 2>/dev/null | cut -f1))"
+log "post-tier1 refreshed: current is $(basename "$new") ($(du -sh "$new" 2>/dev/null | cut -f1))"
 exit 0
