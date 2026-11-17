@@ -66,7 +66,9 @@ def readReport (file : String) : IO (Option Report × Option Json) := do
 
 /-- Signal the worker's whole session: TERM, then KILL after the grace. -/
 def stopSession (sp : Spec) (w : Live) : IO Unit := do
-  let pid := pidOf (← (try IO.FS.readFile sp.pidFile catch _ => pure ""))
+  -- the pid the supervisor itself holds (it spawned the process, and `setsid` makes it the group's leader), never the pid FILE: the file is written by the worker's shell a moment after it starts, and a stop
+  -- that arrives before it exists (a deadline under load, a lease lost early) would signal nobody and wait out the whole run (measured: a 6 s worker not stopped by a 0.5 s deadline)
+  let pid := pidOf (toString w.child.pid)
   if let some args := termArgs pid then
     let _ ← IO.Process.output { cmd := "kill", args }
   let mut waited := 0

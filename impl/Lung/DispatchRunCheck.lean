@@ -69,6 +69,16 @@ def body (supervise : Spec → IO RunPhase) : IO (List String) := do
     if s != .closed then note "(d) the run did not close"
     if count log "lung.finish" != 0 then note "(d) a run that hit its deadline was finished"
     if (← cleaned.get) != 1 then note "(d) cleanup did not run exactly once"
+  -- (g) the stop does not depend on the pid FILE: a worker whose file can never be written is still stopped by its deadline (the race that left a 6 s worker running under load)
+  withScratch fun dir => do
+    let cleaned ← IO.mkRef 0
+    let d := (← nowMs) + 500
+    let t0 ← IO.monoMsNow
+    let s ← supervise { specOf dir "t" "t" "sleep 6" (some d) cleaned with pidFile := "/nonexistent-dir/worker.pid" }
+    let took := (← IO.monoMsNow) - t0
+    if took > 3500 then note s!"(g) a worker with no pid file was not stopped by its deadline: the run took {took} ms (it would have run 6 s)"
+    if s != .closed then note "(g) the run did not close"
+    if (← cleaned.get) != 1 then note "(g) cleanup did not run exactly once"
   badR.get
 
 def selfTest : IO UInt32 := do
