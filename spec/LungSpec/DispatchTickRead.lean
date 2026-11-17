@@ -1,0 +1,96 @@
+import LungSpec.DispatchTickPlan
+/-! # DispatchTickRead: what `lung-dispatch tick` still read and chose in its interpreter, as proved functions (decision 0043, second pass)
+
+`Lung.DispatchTick` was left with two functions that decided: `cli` matched the typed command (`DispatchTickPlan.Command`) and `sliceOf` read the process's cgroup file by splitting its text. Both are stated here, total and pure:
+
+* **the command's parts** (`commandParts`, `readTick`): the command line read by `DispatchTickPlan.parseArgs`, handed to the interpreter as a plain triple (profile path, queue, lease) or as the words the person is told (`Usage.text`); the interpreter matches no spec constructor;
+* **the pool's slice** (`cgroupLine`, `pathParts`, `sliceOfParts`, `sliceOfText`): the line `0::PATH` of `/proc/self/cgroup`, the directory of PATH, and the slice under the cgroup mount when that directory's last component is `lung-pool.slice`; any other file is no slice.
+
+Proved (each with a witness): `readTick_ok` (a command that parses hands over exactly its three parts), `readTick_err` (a refused command line hands over the words of its refusal), `readTick_witness` (the three shapes), `sliceOfText_none` (a file with no `0::` line is no slice), `sliceOfText_line` (the line found is the one read), `sliceOfParts_some` (a directory ending in the pool's slice gives the mount followed by that directory), `sliceOfParts_other` (a directory ending in anything else is no slice), `poolSlice_witness` (the shapes, by `decide`).
+
+Not proved here: that the interpreter reads the file named (it reads it and passes its text; an unreadable file is read as empty text). -/
+namespace LungSpec.DispatchTickRead
+open LungSpec.DispatchTickPlan
+
+/-- A command as its three parts: the profile's path, the queue's name, the lease. -/
+def commandParts : Command → String × String × Nat
+  | .tick p q l => (p, q, l)
+
+/-- The command line, read: the three parts, or the words the person is told. -/
+def readTick (args : List String) : Except String (String × String × Nat) :=
+  match parseArgs args with
+  | .ok c => .ok (commandParts c)
+  | .error u => .error u.text
+
+/-- **A command line that parses hands over exactly its three parts.** -/
+theorem readTick_ok (args : List String) (c : Command) (h : parseArgs args = .ok c) :
+    readTick args = .ok (commandParts c) := by
+  simp [readTick, h]
+
+/-- **A refused command line hands over the words of its refusal.** -/
+theorem readTick_err (args : List String) (u : Usage) (h : parseArgs args = .error u) :
+    readTick args = .error u.text := by
+  simp [readTick, h]
+
+/-- The witnesses: a good command line gives its parts, a lease that is no number and any other shape give the words. -/
+theorem readTick_witness :
+    readTick ["tick", "p.json", "pool", "120"] = .ok ("p.json", "pool", 120) ∧
+    readTick ["tick", "p.json", "pool", "soon"] = .error "dispatch: soon is not a number" ∧
+    readTick ["bogus"] = .error "usage: lung-dispatch tick PROFILE.json QUEUE LEASE_S" := by
+  have h1 := readTick_ok _ _ (parseArgs_tick "p.json" "pool" "120" 120 (Nat.toNat?_repr 120))
+  have h2 := readTick_err _ _ (parseArgs_lease "p.json" "pool" "soon" soon_none)
+  exact ⟨h1, h2, rfl⟩
+
+/-- The pool's slice, by its name. -/
+def poolSlice : String := "lung-pool.slice"
+
+/-- The line `0::PATH` of a cgroup file, if it has one. -/
+def cgroupLine (text : String) : Option String :=
+  (text.splitOn "\n").find? (·.startsWith "0::")
+
+/-- The components of the path on that line (after the `0::`). -/
+def pathParts (line : String) : List String :=
+  (line.drop 3).toString.splitOn "/"
+
+/-- **The slice from the path's components**: the directory is the path without its last component, joined under the mount; it is the pool's slice when the directory's own last component is `lung-pool.slice`; otherwise none. -/
+def sliceOfParts (mount : String) (parts : List String) : Option String :=
+  if (parts.dropLast.getLast?).getD "" == poolSlice then some (mount ++ "/".intercalate parts.dropLast) else none
+
+/-- **The slice this process runs in, when it is the pool's**, from the cgroup file's text: the `0::` line's path read by `sliceOfParts`; no such line is no slice. -/
+def sliceOfText (text mount : String) : Option String :=
+  match cgroupLine text with
+  | none => none
+  | some l => sliceOfParts mount (pathParts l)
+
+/-- **A file with no `0::` line is no slice.** -/
+theorem sliceOfText_none (text mount : String) (h : cgroupLine text = none) : sliceOfText text mount = none := by
+  simp [sliceOfText, h]
+
+/-- **The line found is the one read**: the slice is `sliceOfParts` of that line's components. -/
+theorem sliceOfText_line (text mount l : String) (h : cgroupLine text = some l) :
+    sliceOfText text mount = sliceOfParts mount (pathParts l) := by
+  simp [sliceOfText, h]
+
+/-- **A directory ending in the pool's slice gives the mount followed by the directory.** -/
+theorem sliceOfParts_some (mount : String) (parts : List String) (h : (parts.dropLast.getLast?).getD "" = poolSlice) :
+    sliceOfParts mount parts = some (mount ++ "/".intercalate parts.dropLast) := by
+  simp [sliceOfParts, h]
+
+/-- **A directory ending in anything else is no slice.** -/
+theorem sliceOfParts_other (mount : String) (parts : List String) (h : (parts.dropLast.getLast?).getD "" ≠ poolSlice) :
+    sliceOfParts mount parts = none := by
+  simp [sliceOfParts, h]
+
+/-- The witnesses: the pool's slice is found (`/user.slice/lung-pool.slice/run.scope`), another slice is not, a path with no directory is not, and a file with no line is not. -/
+theorem poolSlice_witness :
+    sliceOfParts "/sys/fs/cgroup" ["", "user.slice", "lung-pool.slice", "run.scope"] = some "/sys/fs/cgroup/user.slice/lung-pool.slice" ∧
+    sliceOfParts "/sys/fs/cgroup" ["", "user.slice", "other.slice", "run.scope"] = none ∧
+    sliceOfParts "/sys/fs/cgroup" [""] = none ∧
+    sliceOfText "" "/sys/fs/cgroup" = none := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
+  apply sliceOfText_none
+  have e : "".splitOn "\n" = [""] := by
+    unfold String.splitOn; rw [String.splitOnAux]; rfl
+  simp [cgroupLine, e]
+
+end LungSpec.DispatchTickRead

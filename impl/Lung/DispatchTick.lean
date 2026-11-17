@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Std.Time
 import LungSpec.DispatchTickPlan
+import LungSpec.DispatchTickRead
 import Lung.Dispatch
 import Lung.DispatchHost
 import Lung.PoolQueue
@@ -31,13 +32,7 @@ def Profile.tickConfig (p : Profile) : TickConfig := ⟨p.params, p.quals⟩
 /-- The slice this process runs in, when it is the pool's: the line `0::PATH` of `/proc/self/cgroup`, whose directory under the cgroup mount is the slice if its last component is `lung-pool.slice`. -/
 def sliceOf (cgroupFile : String) (mount : String := "/sys/fs/cgroup") : IO (Option String) := do
   let text ← (try IO.FS.readFile cgroupFile catch _ => pure "")
-  match (text.splitOn "\n").find? (·.startsWith "0::") with
-  | none => pure none
-  | some l =>
-    let path := (l.drop 3).toString
-    let dir := (path.splitOn "/").dropLast |> "/".intercalate
-    let last := ((dir.splitOn "/").getLast?).getD ""
-    pure (if last == "lung-pool.slice" then some (mount ++ dir) else none)
+  pure (LungSpec.DispatchTickRead.sliceOfText text mount)
 
 /-- What the tick needs to reach the world. -/
 structure Env where
@@ -93,9 +88,9 @@ def tick (e : Env) : IO Result := do
 
 /-- The command: `tick PROFILE.json QUEUE LEASE_S`. The command line, the profile and the exit are `LungSpec.DispatchTickPlan` (`parseArgs`, `profileOfText`, `settle`); this only reads the file, ticks and prints. -/
 def cli (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (args : List String) : IO UInt32 := do
-  match LungSpec.DispatchTickPlan.parseArgs args with
-  | .error u => IO.eprintln u.text; pure 2
-  | .ok (.tick profilePath queue l) =>
+  match LungSpec.DispatchTickRead.readTick args with
+  | .error words => IO.eprintln words; pure LungSpec.DispatchTickPlan.codeUsage.toUInt32
+  | .ok (profilePath, queue, l) =>
     let text ← (try IO.FS.readFile profilePath catch _ => pure "")
     match LungSpec.DispatchTickPlan.profileOfText text with
     | .error why => IO.eprintln s!"dispatch: {why}"; pure 2
