@@ -21,7 +21,7 @@ Proved: `outcomeOf_range` (the whole pair is one of eight fixed pairs, `(landed,
 total, it has one value per input, and its range is that finite set of words plus the run's kind), `outcomeOf_noEnd` (no run end gives `(blocked, noOutcome)`),
 `outcomeOf_blocked_kind` (a typed block keeps its kind verbatim), `outcomeOf_no_sha` (no sha: never `done`, never `landed`, so never `(done, verified)`), `outcomeOf_timeout` (exit 124 and exit 137 both
 give `(blocked, timeout)` for a done end), `closeJson_kind_unknown` (a block whose kind is outside the spec's list closes as `runFailed`), `closeJson_kind_known` (inside it, as that kind),
-`endOf_tag` and `endOf_none` (the reader). Each has a concrete example beside it.
+`endOf_tag` and `endOf_none` (the reader), and `poolEnd_blocked`, `poolEnd_reason_carries` and `poolEnd_landed_null` (the report a worker-mode claim writes when it ends an item with a word of its own). Each has a concrete example beside it.
 
 Not proved: that `Lean.Json` and jq read a document alike on every input the suite does not try, and the kind of a block when it is not a JSON string (the reader treats it as absent; jq would
 print a number or `true`; `lung-agent outcome` never writes one). -/
@@ -239,5 +239,44 @@ theorem endOf_none (j : Json) (h : ∀ t, j.getObjVal? "outcome" ≠ .ok (.str t
 example : endOf (Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "redBase")]) = some { tag := "blocked", kind := some "redBase" } := by decide
 
 example : endOf (Json.mkObj []) = none := by decide
+
+/-- **The report the claim writes in worker mode** when it ends an item with a word of its own (`fin()`'s `jq -nc --argjson b "$1" '{outcome:{outcome:"blocked", kind:"runFailed", reason:("the pool ended the item: " + ($b.kind // "unknown")), citations:[]}, landed:null}'`):
+a typed `runFailed` block carrying the word, and no landed sha. `kind` is the `.kind` of the claim's argument; when it has none (jq's `// "unknown"`) the caller passes `"unknown"`. -/
+def poolEnd (kind : String) : Json :=
+  Json.mkObj [("outcome", Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "runFailed"),
+      ("reason", Json.str ("the pool ended the item: " ++ kind)), ("citations", Json.arr #[])]),
+    ("landed", Json.null)]
+
+/-- The inner report of `poolEnd`. -/
+def poolEndOutcome (kind : String) : Json :=
+  Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "runFailed"),
+    ("reason", Json.str ("the pool ended the item: " ++ kind)), ("citations", Json.arr #[])]
+
+/-- The `outcome` member of the report is `poolEndOutcome`. -/
+theorem poolEnd_outcome (kind : String) : (poolEnd kind).getObjVal? "outcome" = .ok (poolEndOutcome kind) := by
+  unfold poolEnd poolEndOutcome; rfl
+
+/-- **The pool's end is a `runFailed` block**: its `outcome.outcome` is `"blocked"` and its `outcome.kind` is `"runFailed"`, whatever the word. -/
+theorem poolEnd_blocked (kind : String) :
+    ((poolEnd kind).getObjVal? "outcome").bind (fun o => o.getObjVal? "outcome") = .ok (Json.str "blocked") ∧
+    ((poolEnd kind).getObjVal? "outcome").bind (fun o => o.getObjVal? "kind") = .ok (Json.str "runFailed") := by
+  rw [poolEnd_outcome]
+  exact ⟨rfl, rfl⟩
+
+example : ((poolEnd "timeout").getObjVal? "outcome").bind (fun o => o.getObjVal? "outcome") = .ok (Json.str "blocked") := (poolEnd_blocked _).1
+
+/-- **The reason is the fixed sentence followed by the word verbatim.** -/
+theorem poolEnd_reason_carries (kind : String) :
+    ((poolEnd kind).getObjVal? "outcome").bind (fun o => o.getObjVal? "reason") = .ok (Json.str ("the pool ended the item: " ++ kind)) := by
+  rw [poolEnd_outcome]
+  exact rfl
+
+example : ((poolEnd "unknown").getObjVal? "outcome").bind (fun o => o.getObjVal? "reason") = .ok (Json.str "the pool ended the item: unknown") := poolEnd_reason_carries _
+
+/-- **No landed sha**: `landed` is null. -/
+theorem poolEnd_landed_null (kind : String) : (poolEnd kind).getObjVal? "landed" = .ok Json.null := by
+  rfl
+
+example : (poolEnd "x\"y").getObjVal? "landed" = .ok Json.null := poolEnd_landed_null _
 
 end LungSpec.WorkOutcome

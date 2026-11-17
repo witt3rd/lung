@@ -12,6 +12,8 @@ then compares the pair `(o, k)` and the `close.json` object with `LungSpec.WorkO
 The corpus is the product of nine run ends (done, done_with_assumptions, blocked with a kind of the spec, with another kind, with none and with a null one, needs_clarification, an unknown
 tag, a non-string tag, no document) with six task exits (0, 2, 3, 124, 137, 9), plus fixed cases for the sha (empty), `LUNG_LAND` (mock, off) and exits 1, and a corpus of `(o, k)` pairs for the
 close mapping alone. Two mutants must be caught (the suite fails when they are not): the exit table with 2 and 3 swapped, and a `closeJson` that keeps a kind the spec does not know.
+A third part compares `poolEnd` with the real `jq -nc --argjson b "$1" '{outcome:{outcome:"blocked", kind:"runFailed", reason:("the pool ended the item: " + ($b.kind // "unknown")), citations:[]}, landed:null}'` of `fin()`
+(worker mode), on four argument documents; a document with no kind, or a null one, is `"unknown"` for the spec (the caller's duty). A `poolEnd` that drops the kind from its reason must be caught too.
 Test code: not part of what `lung-agent` executes. -/
 namespace Lung.WorkOutcomeCheck
 open LungSpec.WorkOutcome Lean
@@ -148,6 +150,27 @@ def checkClose (f : String → String → Json) : IO (List String) := do
     if want != [got] then out := out ++ [s!"close {o} {k}: jq {want}, spec {got}"]
   pure out
 
+/-- The `fin()` program of the claim, worker mode: the argument document in `B`. -/
+def poolEndScript : String := "jq -nc --argjson b \"$B\" '{outcome:{outcome:\"blocked\", kind:\"runFailed\", reason:(\"the pool ended the item: \" + ($b.kind // \"unknown\")), citations:[]}, landed:null}' | jq -S -c .
+"
+
+/-- The argument documents of `fin()` and the word the spec is given for each (`"unknown"` when the document holds none). -/
+def poolEndCases : List (String × String) :=
+  [("{\"outcome\":\"blocked\",\"kind\":\"timeout\"}", "timeout"), ("{\"outcome\":\"blocked\",\"kind\":\"he said \\\"hi\\\" é\"}", "he said \"hi\" é"),
+   ("{\"outcome\":\"blocked\"}", "unknown"), ("{\"kind\":null}", "unknown"), ("{\"kind\":\"\"}", "")]
+
+/-- A `poolEnd` that forgets the kind in the reason: the third mutant. -/
+def poolEndNoKind (_ : String) : Json := poolEnd ""
+
+/-- The disagreements of a `poolEnd` with the real jq program. -/
+def checkPoolEnd (f : String → Json) : IO (List String) := do
+  let mut out := []
+  for (b, k) in poolEndCases do
+    let want ← runBash poolEndScript #[("B", some b)]
+    let got ← normalise (f k).compress
+    if want != [got] then out := out ++ [s!"poolEnd {b}: jq {want}, spec {got}"]
+  pure out
+
 def selfTest : IO UInt32 := do
   let mut bad := 0
   if cases.length < 25 then IO.eprintln s!"[work-outcome] {cases.length} cases: fewer than 25"; bad := bad + 1
@@ -156,6 +179,9 @@ def selfTest : IO UInt32 := do
   -- the suite can fail: the two mutants must be caught
   if (← checkTable swapped).isEmpty then IO.eprintln "[work-outcome] an exit table with 2 and 3 swapped passes (the suite cannot fail)"; bad := bad + 1
   if (← checkClose keepsUnknown).isEmpty then IO.eprintln "[work-outcome] a close mapping that keeps an unknown kind passes (the suite cannot fail)"; bad := bad + 1
+  if poolEndCases.length < 3 then IO.eprintln "[work-outcome] fewer than 3 poolEnd fixtures"; bad := bad + 1
+  for d in (← checkPoolEnd poolEnd) do IO.eprintln s!"[work-outcome] {d}"; bad := bad + 1
+  if (← checkPoolEnd poolEndNoKind).isEmpty then IO.eprintln "[work-outcome] a poolEnd without the kind in its reason passes (the suite cannot fail)"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)
 
 end Lung.WorkOutcomeCheck
