@@ -49,7 +49,11 @@ def real (c : Case) : IO String := do
   let item := (Json.mkObj [("id", Json.str cl.id), ("project", Json.str cl.project), ("intent", Json.str cl.intent)]).compress
   let what := dollarParen (← runJq #["-r", ".intent | sub(\" WORK DISCIPLINE:.*\"; \"\") | .[0:70]"] (item ++ "\n"))
   let dl := (f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000
-  let raw ← runJq #["-n", "--argjson", "wcmd", "[\"lung-work\",\"run\"]", "--argjson", "msg", toString cl.msg, "--argjson", "gen", toString cl.gen, "--argjson", "lease", toString f.lease,
+  -- the scope is NEW (no shell original): the replica is written from its decision (decision 0051 and ServePlan.scopeWrapper)
+  let wcmd := match f.slice with
+    | none => "[\"lung-work\",\"run\"]"
+    | some s => "[\"systemd-run\",\"--user\",\"--scope\",\"--quiet\",\"--slice=" ++ s ++ "\",\"lung-work\",\"run\"]"
+  let raw ← runJq #["-n", "--argjson", "wcmd", wcmd, "--argjson", "msg", toString cl.msg, "--argjson", "gen", toString cl.gen, "--argjson", "lease", toString f.lease,
       "--argjson", "beat", toString f.beatSeconds, "--argjson", "dl", toString dl, "--arg", "cwd", f.cwd, "--arg", "from", r ++ "/claimed.json", "--arg", "pidf", r ++ "/worker.pid",
       "--arg", "rptf", keepd ++ "/" ++ cl.id ++ "/report.json", "--arg", "id", cl.id, "--arg", "host", cl.host, "--arg", "project", cl.project, "--arg", "what", what,
       "--arg", "summary", keepd ++ "/" ++ cl.id ++ "/summary.json",
@@ -59,9 +63,9 @@ def real (c : Case) : IO String := do
   pure (dollarParen (← runJq #["-S", "-c", "."] raw))
 
 /-- One case. -/
-def mk (name : String) (intent : String) (keep : Option String) (id : String := "item-1") (now : Nat := 1794000000) (wall : Nat := 21600) : Case :=
+def mk (name : String) (intent : String) (keep : Option String) (id : String := "item-1") (now : Nat := 1794000000) (wall : Nat := 21600) (slice : Option String := none) : Case :=
   { name, claim := { id, msg := 41, gen := 3, project := "lung", intent, host := "roger" },
-    facts := { home := "/home/dt/.lung", keepRoot := keep, cwd := "/work/lung", lease := 120, beatSeconds := 30, nowSeconds := now, orchestrateWallSeconds := wall } }
+    facts := { home := "/home/dt/.lung", keepRoot := keep, cwd := "/work/lung", lease := 120, beatSeconds := 30, nowSeconds := now, orchestrateWallSeconds := wall, slice } }
 
 /-- A text of exactly `n` copies of one character. -/
 def rep (n : Nat) (c : Char) : String := String.ofList (List.replicate n c)
@@ -91,7 +95,9 @@ def cases : List Case :=
    mk "keep-off-like" "p" (some "offline"),
    mk "other-id" "p" none (id := "a.b-c_9"),
    mk "other-numbers" "p" none (now := 0) (wall := 0),
-   mk "big-wall" "p" none (now := 4102444800) (wall := 86400)]
+   mk "big-wall" "p" none (now := 4102444800) (wall := 86400),
+   mk "scoped" "p" none (slice := some "lung-pool.slice"),
+   mk "scoped-odd-name" "p" none (slice := some "a-b.c_d.slice")]
 
 /-- The cases on which a spec function differs from the real jq program. -/
 def check (g : Claim → Facts → Json) (c : Case) : IO (List String) := do
@@ -108,6 +114,9 @@ def mutantDeadline (c : Claim) (f : Facts) : Json := runSpecWith 0 70 c f
 /-- The mutant whose label is cut at 71 characters, not 70. -/
 def mutantCut (c : Claim) (f : Facts) : Json := runSpecWith 600 71 c f
 
+/-- The mutant that forgets the slice: no scope. -/
+def mutantNoScope (c : Claim) (f : Facts) : Json := runSpec c { f with slice := none }
+
 /-- The decode the spec must pass: the spec's own reader accepts every case. -/
 def decodes (c : Case) : Bool := (LungSpec.RunSpecRead.read (runSpec c.claim c.facts)).toOption.isSome
 
@@ -120,11 +129,14 @@ def selfTest : IO UInt32 := do
   -- the suite can fail: the two mutants must be caught
   let mut caughtDl := false
   let mut caughtCut := false
+  let mut caughtScope := false
   for c in cases do
     if !(← check mutantDeadline c).isEmpty then caughtDl := true
     if !(← check mutantCut c).isEmpty then caughtCut := true
+    if !(← check mutantNoScope c).isEmpty then caughtScope := true
   if !caughtDl then IO.eprintln "[serve-plan] a deadline without the 600 seconds passes (the suite cannot fail)"; bad := bad + 1
   if !caughtCut then IO.eprintln "[serve-plan] a label not cut at 70 passes (the suite cannot fail)"; bad := bad + 1
+  if !caughtScope then IO.eprintln "[serve-plan] a spec that drops the slice passes (the suite cannot fail)"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)
 
 end Lung.ServePlanCheck

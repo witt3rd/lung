@@ -375,14 +375,14 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Plan:** verify, as T26.
 - **Covers:** `pin:vbm-dispatcher`
 
-### T45. setsid and kill (the dispatcher's worker supervision)
-- **What:** `setsid` starts the claimed item's worker in a session of its own, and `kill` signals that whole session (`kill -TERM -- -PID`, then `-KILL` after the host's grace). `Lung.DispatchRun` starts the worker as `setsid sh -c 'echo $$ > PIDFILE; exec "$@"' sh PIDFILE COMMAND...`, so the session leader writes its pid and then becomes the worker.
+### T45. setsid, kill and systemd-run (the dispatcher's worker supervision)
+- **What:** `setsid` starts the claimed item's worker in a session of its own, and `kill` signals that whole session (`kill -TERM -- -PID`, then `-KILL` after the host's grace). `Lung.DispatchRun` starts the worker as `setsid sh -c 'echo $$ > PIDFILE; exec "$@"' sh PIDFILE COMMAND...`, so the session leader writes its pid and then becomes the worker. 2026-11-17: `systemd-run --user --scope --slice=S` puts each worker in its own scope under the pool's slice when the host profile names `scope_slice`, so that systemd-oomd kills the offending worker and not every worker of the host; LungSpec.ServePlan composes it, the supervisor runs it, and the serve test pins it with a fake. It replaces itself with the command: the pid and the process group are the worker's. Assumed: the user manager's bus is reachable from the pool service, which is why it is opt-in by host data.
 - **Enters:** `impl/Lung/DispatchRun.lean` (the runtime port); `impl/Lung/DispatchRunCheck.lean` (the suite). Not wired into `lung-agent`.
 - **Assumes:** no written contract beyond POSIX `kill` and util-linux `setsid`: that the worker and everything it starts share the new session's process group, that `kill -TERM -- -PID` signals the whole group, and that the pid the leader wrote is that group's id.
 - **Test:** impl/Lung/DispatchRunCheck.lean starts a worker that would run for a minute and requires that a refused renewal and the deadline each end it within seconds, with no finish made and one cleanup.
 - **Owner:** the host's operating system (util-linux, coreutils or procps); captain.
 - **Plan:** accept, because both are standard on every host and the exposure is the one line above; a spawn that could signal a process group directly would remove the pid file (the toolchain's `IO.Process.Child` offers no pid and only SIGKILL).
-- **Covers:** `tool:setsid` `tool:kill`
+- **Covers:** `tool:setsid` `tool:kill` `tool:systemd-run`
 
 ### T46. The kernel's pressure files (the dispatcher's guard)
 - **What:** `Lung.DispatchHost.readLocal` reads `/proc/pressure/cpu` (the `some` line) and `/proc/pressure/memory` (the `full` line): how much of the last 10 seconds some task of the WHOLE machine waited for a CPU, and every task was stalled on memory, as an integer permille (`avg10` times ten, truncated). Those two numbers are inputs of `VbmDispatcher.Pool.ready`, which decides whether this host may claim work, so a wrong reading lets a host claim onto a machine that someone else is drowning (a fleet host at load 304 that then ran out of memory) or keeps a healthy host idle.

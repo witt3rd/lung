@@ -112,9 +112,7 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
       IO.FS.writeFile s!"{runDir}/{name}" text
     let cwd ← IO.currentDir
     let keepRoot ← IO.getEnv "LUNG_KEEP_RUN"
-    let facts : LungSpec.ServePlan.Facts :=
-      { home, keepRoot, cwd := cwd.toString, lease, beatSeconds := beat, nowSeconds := ← nowSeconds,
-        orchestrateWallSeconds := LungSpec.ServeRun.wallOfProfile prof }
+    let facts := LungSpec.ServeRun.factsOf home keepRoot cwd.toString lease beat (← nowSeconds) prof
     IO.FS.createDirAll (LungSpec.ServePlan.keepDir facts ++ "/" ++ id)
     let specFile := LungSpec.ServeRun.specFileOf home id
     IO.FS.writeFile specFile ((LungSpec.ServePlan.runSpec plan facts).compress ++ "\n")

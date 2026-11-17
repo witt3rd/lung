@@ -80,6 +80,18 @@ rc=0; serve || rc=$?
 [ "$rc" = 2 ] && grep -q 'the claim has no `project`' "$T/err" && ran_case || fail "a claim without a project was not refused by name (exit $rc)"
 [ -z "$(ls "$T/home/runs")" ] && [ ! -e "$T/worker.claim" ] && ran_case || fail "a refused claim made a run record or started a worker"
 cp "$T/claim.item.good" "$T/claim.item"
+# a host that names a slice runs the worker in its own scope: `systemd-run --user --scope --quiet --slice=S lung-work run` (a fake systemd-run logs its words and runs the rest)
+cat > "$T/bin/systemd-run" <<SDR
+#!/bin/sh
+echo "\$*" > "$T/sdr.args"
+while [ "\${1#--}" != "\$1" ]; do shift; done
+exec "\$@"
+SDR
+chmod +x "$T/bin/systemd-run"; jq '.scope_slice = "lung-pool.slice"' "$T/profile.json" > "$T/profile.scoped.json"
+reset; rm -f "$T/sdr.args"; cp "$T/snap.item" "$T/snapshot"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.scoped.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a scoped host: serve failed"
+[ "$(cat "$T/sdr.args" 2>/dev/null)" = "--user --scope --quiet --slice=lung-pool.slice lung-work run" ] && ran_case || fail "the worker was not run in its own scope under the slice: $(cat "$T/sdr.args" 2>/dev/null)"
+[ "$(jq -r .outcome "$T/kept/item9/summary.json" 2>/dev/null)" = landed ] && ran_case || fail "a scoped worker's item was not finished"
 # a tick that hangs is ended by its watchdog, with a report of what it was doing (a store that never answers)
 reset; cp "$T/snap.item" "$T/snapshot"; s=$(date +%s); rc=0; serve HANG=1 LUNG_TICK_DEADLINE_S=2 || rc=$?
 [ "$rc" = 137 ] && [ $(( $(date +%s) - s )) -lt 20 ] && ran_case || fail "a hung tick was not ended by the watchdog (killed: exit 137) within seconds (exit $rc after $(( $(date +%s) - s )) s)"

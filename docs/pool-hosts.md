@@ -37,6 +37,10 @@ Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each
 - **`work` = 1**: `lung-work run` is the supervised worker in place of the worker half of `pool/claim` (which otherwise prepares and runs the item itself); the re-attach reaps with `lung-work reap` under the same key. `claim` also wants the binary on `PATH`.
 - **`serve` = 1**: `pool/loop` runs `lung-serve <host.json> pool <lease> <beat>` in place of `pool/claim --run`. `loop` also wants the binary on `PATH`; a host without it keeps `claim`.
 
+### Each worker in its own scope (`scope_slice`)
+
+`"scope_slice": "lung-pool.slice"` in `~/.lung/host.json` makes `lung-serve` run each worker as `systemd-run --user --scope --quiet --slice=lung-pool.slice lung-work run` (decision 0051): a transient scope per worker under the pool's slice, so that when memory pressure in the slice stays high `systemd-oomd` kills the offending worker and not every worker of the host. Absent: the worker is not given a scope, as before (a host or a test without a reachable user manager bus). Takes effect on the next claimed item, with no restart (each tick starts a fresh `lung-serve`); the binary must be rolled first.
+
 ### Rolling a host
 
 1. Drain it: `touch ~/.lung/pgmq/pool.off` and wait for the running items to finish, so no worker is killed mid-run.

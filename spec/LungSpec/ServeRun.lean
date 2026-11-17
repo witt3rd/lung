@@ -245,6 +245,12 @@ example : meOf (Json.mkObj []) = "?" := by decide +kernel
 /-- The default of `orchestrate_wall_s` when the profile has none: six hours (docs/limits.md, "Worker time settings"), a timeout against a hung run holding a worktree, never a limit on what a model reads or produces. -/
 def defaultWallSeconds : Nat := 21600
 
+/-- The host profile's `scope_slice`: the cgroup slice each worker's own scope goes under (absent: the worker is not given one, as before). -/
+def sliceOfProfile (prof : Json) : Option String := (prof.getObjVal? "scope_slice").toOption.bind (·.getStr?.toOption)
+
+example : sliceOfProfile (Json.mkObj []) = none := by decide +kernel
+example : sliceOfProfile (Json.mkObj [("scope_slice", "lung-pool.slice")]) = some "lung-pool.slice" := by decide +kernel
+
 /-- The profile's `orchestrate_wall_s`, else the default. -/
 def wallOfProfile (prof : Json) : Nat :=
   WorkRun.secondsOr ((prof.getObjVal? "orchestrate_wall_s").toOption.bind (·.getNat?.toOption)) defaultWallSeconds
@@ -287,5 +293,17 @@ example : claimedLine "i9" 9 1 120 = "claimed i9 (message 9, delivery 1, lease 1
 example : refusalLine (.missing "project") = "dispatch: the claim has no `project`" := rfl
 example : endedLine "i9" 0 = "SUPERVISED i9: the run ended (0)" := rfl
 example : alreadyLine "i9" = "i9 has a run record here already; its lease will lapse" := rfl
+
+/-- **The facts of a tick**: what the claiming process holds and what its host profile says (the wall, and the slice workers run in). -/
+def factsOf (home : String) (keepRoot : Option String) (cwd : String) (lease beat now : Nat) (prof : Json) : ServePlan.Facts :=
+  { home, keepRoot, cwd, lease, beatSeconds := beat, nowSeconds := now, orchestrateWallSeconds := wallOfProfile prof, slice := sliceOfProfile prof }
+
+theorem factsOf_slice (home keepRoot cwd lease beat now prof) : (factsOf home keepRoot cwd lease beat now prof).slice = sliceOfProfile prof := rfl
+
+theorem factsOf_wall (home keepRoot cwd lease beat now prof) : (factsOf home keepRoot cwd lease beat now prof).orchestrateWallSeconds = wallOfProfile prof := rfl
+
+theorem factsOf_carries (home keepRoot cwd lease beat now prof) :
+    (factsOf home keepRoot cwd lease beat now prof).home = home ∧ (factsOf home keepRoot cwd lease beat now prof).lease = lease ∧
+    (factsOf home keepRoot cwd lease beat now prof).beatSeconds = beat ∧ (factsOf home keepRoot cwd lease beat now prof).nowSeconds = now := ⟨rfl, rfl, rfl, rfl⟩
 
 end LungSpec.ServeRun
