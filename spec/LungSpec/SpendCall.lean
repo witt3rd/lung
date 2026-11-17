@@ -1,0 +1,134 @@
+import LungSpec.SpendRead
+/-! # LungSpec.SpendCall: what `Lung.Spend.afterReply` decides at a checkpoint, as pure functions (decision 0043, 0047)
+
+`Lung.Spend.afterReply` is the interpreter of the money step: it reads the environment, makes one HTTP call and appends one audit record. What it still chose by itself at a checkpoint is here, as total functions of typed data:
+
+* **Whether the call is made** (`callOf`): the substrate's deadline when it fits and is not zero, and `none` otherwise (the call is not made, and the judgement is `failed`, which extends the run). A bound that cannot be had is a typed `none`, never a default number.
+* **The judgements of a reply** (`judgments`): the two answers of a decoded reply; with no reply, the reading of a reply that carries nothing (every question `failed`).
+* **The usage the audit record carries** (`auditUsage`) and **the audit record itself** (`auditRecord`): the set `spend`, the answers, the usage of the reply (none, when no reply) and the hash of the state.
+* **The decision after the answers** (`settle`): the extensions taken and the decision, from the two answers of the set.
+
+Proved, each beside a non-vacuity witness: `callOf_none`, `callOf_zero`, `callOf_some`, `callOf_none_iff`, `judgments_none`, `judgments_some`, `judgments_names`, `auditUsage_none`, `auditUsage_some`, `auditRecord_set`, `auditRecord_hash`, `settle_fst`, `settle_snd`, `settle_empty`, `settle_fuse`.
+
+Not proved: that the audit record's content or the judge's answers are right (those are the judge's and `LungSpec.JudgeRun`'s). -/
+namespace LungSpec.SpendCall
+open Lean LungSpec
+
+/-! ## Whether the call is made -/
+
+/-- **The bound the call is made with**: the deadline when it fits and is not zero; `none` when it does not fit or is zero, and the call is then not made. -/
+def callOf (d : Option UInt32) : Option UInt32 :=
+  if SpendRead.bound d = 0 then none else some (SpendRead.bound d)
+
+/-- A deadline that does not fit makes no call. -/
+theorem callOf_none : callOf none = none := by
+  simp [callOf, SpendRead.bound]
+
+/-- A deadline of zero makes no call. -/
+theorem callOf_zero : callOf (some 0) = none := by
+  simp [callOf, SpendRead.bound]
+
+/-- A deadline that fits and is not zero is the bound of the call, unchanged. -/
+theorem callOf_some (b : UInt32) (h : b ≠ 0) : callOf (some b) = some b := by
+  simp [callOf, SpendRead.bound, h]
+
+/-- The call is not made exactly when the bound the substrate would be given is `0` (`SpendRead.bound`). -/
+theorem callOf_none_iff (d : Option UInt32) : callOf d = none ↔ SpendRead.bound d = 0 := by
+  unfold callOf
+  by_cases h : SpendRead.bound d = 0 <;> simp [h]
+
+example : callOf (some 5) = some 5 ∧ callOf (some 0) = none ∧ callOf none = none := by decide
+
+/-! ## The judgements of a reply -/
+
+/-- **The judgements of a checkpoint**: the two answers of the reply, `failed` for each the reply did not give; with no reply at all, the same reading of a reply that carries nothing, which is `failed` for both. -/
+def judgments (reply : Option Json) : List (String × Judge.Judgment) :=
+  match reply with
+  | none => JudgeRun.judgmentsOf "" (Json.mkObj []) SpendRun.questions
+  | some r => JudgeRun.judgmentsOf "" r SpendRun.questions
+
+/-- No reply is the reading of an empty one. -/
+theorem judgments_none : judgments none = JudgeRun.judgmentsOf "" (Json.mkObj []) SpendRun.questions := rfl
+
+/-- A reply is read as it is. -/
+theorem judgments_some (r : Json) : judgments (some r) = JudgeRun.judgmentsOf "" r SpendRun.questions := rfl
+
+/-- Whatever the reply, one entry per question of the checkpoint, none invented, none dropped. -/
+theorem judgments_names (reply : Option Json) : (judgments reply).map Prod.fst = ["progress", "success"] := by
+  cases reply <;> simp [judgments, JudgeRun.judgmentsOf_names] <;> decide +kernel
+
+example : (judgments none).map Prod.fst = ["progress", "success"] := judgments_names none
+
+/-! ## The audit record of the call -/
+
+/-- **The usage the record carries**: what the reply says about itself; nothing (`{}`) when the call produced no reply. -/
+def auditUsage (reply : Option Json) : JudgeRun.Usage :=
+  match reply with
+  | none => {}
+  | some r => JudgeRun.usageOf r
+
+/-- A call with no reply reports no usage. -/
+theorem auditUsage_none : auditUsage none = {} := rfl
+
+/-- A reply reports its own usage. -/
+theorem auditUsage_some (r : Json) : auditUsage (some r) = JudgeRun.usageOf r := rfl
+
+/-- **The audit record of a checkpoint's call**: the set `spend`, the answers, the usage and the hash of the state (never the state itself). -/
+def auditRecord (stateHash : String) (js : List (String × Judge.Judgment)) (reply : Option Json) : Json :=
+  JudgeRun.record "spend" (some stateHash) js (auditUsage reply)
+
+/-- The record names the set `spend`. -/
+theorem auditRecord_set (h : String) (js : List (String × Judge.Judgment)) (reply : Option Json) :
+    (auditRecord h js reply).getObjVal? "set" = .ok (Json.str "spend") := rfl
+
+/-- The record carries the hash it was given. -/
+theorem auditRecord_hash (h : String) (js : List (String × Judge.Judgment)) (reply : Option Json) :
+    (auditRecord h js reply).getObjVal? "state_hash" = .ok (Json.str h) := rfl
+
+/-- A call that made no reply records no cost: `null`, never `0`. -/
+example (h : String) (js : List (String × Judge.Judgment)) :
+    (auditRecord h js none).getObjVal? "cost_pico" = .ok Json.null := rfl
+
+/-! ## The decision after the answers -/
+
+/-- **The decision after the checkpoint's answers**: the extensions taken after it and the decision, from the set's two answers (`failed` for one it did not give). -/
+def settle (t : Judge.Thresholds) (st : SpendRun.Settings) (k : Nat) (a : Spend.Account)
+    (js : List (String × Judge.Judgment)) : Nat × Spend.Step :=
+  let decided := SpendRun.resolve t st k a (SpendRead.progressOf js) (SpendRead.successOf js)
+  (SpendRead.nextK k decided, decided)
+
+/-- The extensions taken are `SpendRead.nextK` of the decision. -/
+theorem settle_fst (t : Judge.Thresholds) (st : SpendRun.Settings) (k : Nat) (a : Spend.Account)
+    (js : List (String × Judge.Judgment)) :
+    (settle t st k a js).1 = SpendRead.nextK k (settle t st k a js).2 := rfl
+
+/-- The decision is `SpendRun.resolve` over the set's two answers. -/
+theorem settle_snd (t : Judge.Thresholds) (st : SpendRun.Settings) (k : Nat) (a : Spend.Account)
+    (js : List (String × Judge.Judgment)) :
+    (settle t st k a js).2 = SpendRun.resolve t st k a (SpendRead.progressOf js) (SpendRead.successOf js) := rfl
+
+/-- **A checkpoint that got no answers extends the run** (below the fuse, with every cost known): the fuse is the backstop. -/
+theorem settle_empty (t : Judge.Thresholds) (st : SpendRun.Settings) (k : Nat) (a : Spend.Account)
+    (hu : a.unknown = false) (hf : ¬ st.fuse ≤ a.spent) : settle t st k a [] = (k + 1, .extend) := by
+  have hp : SpendRead.progressOf [] = .failed := SpendRead.progressOf_absent [] rfl
+  have hs : SpendRead.successOf [] = .failed := SpendRead.successOf_absent [] rfl
+  unfold settle
+  rw [hp, hs, SpendRun.resolve_failed t st k a .failed hu hf]
+  rfl
+
+/-- **The fuse stops whatever the answers are**. -/
+theorem settle_fuse (t : Judge.Thresholds) (st : SpendRun.Settings) (k : Nat) (a : Spend.Account)
+    (js : List (String × Judge.Judgment)) (hu : a.unknown = false) (hf : st.fuse ≤ a.spent) :
+    (settle t st k a js).2 = .stop .fuse := by
+  rw [settle_snd]
+  exact SpendRun.resolve_fuse t st k a _ _ hu hf
+
+-- the hypotheses of `settle_empty` can hold: nothing spent, a fuse of one picodollar
+example : settle Judge.Thresholds.default ⟨1, 1, none⟩ 0 ⟨0, 0, 0, false⟩ [] = (1, .extend) :=
+  settle_empty _ _ _ _ rfl (by decide)
+
+-- the hypotheses of `settle_fuse` can hold: an account at the fuse
+example : (settle Judge.Thresholds.default ⟨1, 1, none⟩ 0 ⟨1, 1, 1, false⟩ []).2 = .stop .fuse :=
+  settle_fuse _ _ _ _ _ rfl (by decide)
+
+end LungSpec.SpendCall

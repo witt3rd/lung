@@ -112,10 +112,7 @@ def call (model url key : String) (st : Json) (bound : UInt32) (qs : List (Strin
 (`LungSpec.JudgeRun.judgmentsOf`, the fail-closed reading of a whole set); and with no reply at all, the same reading of a
 reply that carries nothing, which is `failed` for both (`LungSpec.JudgeRun.set_judgments_failed`). Nothing here reads a
 reply's text: the answers are `JudgeWire.decode`'s. -/
-def judgments (reply : Option Json) : List (String × Judge.Judgment) :=
-  match reply with
-  | none => LungSpec.JudgeRun.judgmentsOf "" (Json.mkObj []) questions
-  | some r => LungSpec.JudgeRun.judgmentsOf "" r questions
+def judgments (reply : Option Json) : List (String × Judge.Judgment) := LungSpec.SpendCall.judgments reply
 
 /-- **What the run does after one reply** (the spec's decision, performed): the reply's cost is recorded in the account,
 `Spend.plan` is consulted, and when it says `ask` the two questions go to the decision model and `Spend.resolve` turns
@@ -127,24 +124,21 @@ def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent 
   let step := LungSpec.SpendRun.afterReply st c.k c.account usage reported
   match LungSpec.SpendRead.askOf step.plan with
   | some _ =>
-    -- a bound the substrate cannot take is `0`: the call is not made, and `failed` extends the run
-    let bound := LungSpec.SpendRead.bound (Lung.Judge.deadline (← Lung.Judge.timeoutMs))
     let model := (← IO.getEnv "LUNG_JUDGE_MODEL").getD Lung.Judge.defaultModel
     let url := (← IO.getEnv "LUNG_JUDGE_URL").getD Lung.Judge.defaultUrl
     let key := (← IO.getEnv "OPENROUTER_API_KEY").getD ""
-    let js ← if bound == 0 then pure (judgments none)
-      else do
-        let reply ← call model url key (state intent step.account.spent st.allowance recent) bound
+    -- a bound the substrate cannot take (or `0`) makes no call: `failed` extends the run (`LungSpec.SpendCall.callOf`)
+    let js ← match LungSpec.SpendCall.callOf (Lung.Judge.deadline (← Lung.Judge.timeoutMs)) with
+      | none => pure (judgments none)
+      | some bound => do
+        let st' := state intent step.account.spent st.allowance recent
+        let reply ← call model url key st' bound
         -- the audit record of this call, as `lung-agent judge` writes it: the set's name, the answers, the usage and the
         -- hash of the state (never the state itself). A failed append is ignored (a read-only home must not turn a good
         -- judgement into a failed one), and the record is written whether the reply decoded or not
-        let u := reply.map LungSpec.JudgeRun.usageOf |>.getD {}
-        Lung.Judge.appendRecord (← trail) (LungSpec.JudgeRun.record "spend" (some (Lung.sha256Hex (state intent step.account.spent st.allowance recent).compress)) (judgments reply) u)
+        Lung.Judge.appendRecord (← trail) (LungSpec.SpendCall.auditRecord (Lung.sha256Hex st'.compress) (judgments reply) reply)
         pure (judgments reply)
-    let progress := LungSpec.SpendRead.progressOf js
-    let success := LungSpec.SpendRead.successOf js
-    let decided := LungSpec.SpendRun.resolve Judge.Thresholds.default st c.k step.account progress success
-    let k := LungSpec.SpendRead.nextK c.k decided
+    let (k, decided) := LungSpec.SpendCall.settle Judge.Thresholds.default st c.k step.account js
     return ({ account := step.account, k }, decided)
   | none => return ({ account := step.account, k := c.k }, step.plan)
 
