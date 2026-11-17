@@ -105,7 +105,7 @@ def call (model url key : String) (st : Json) (bound : UInt32) (qs : List (Strin
   try
     let body := LungSpec.JudgeRun.requestBody (LungSpec.JudgeRun.requestOf model st qs)
     let reply ← Lung.httpPost url key body bound
-    return (Json.parse reply).toOption
+    return LungSpec.SpendRead.parseReply reply
   catch _ => return none
 
 /-- **The judgements of a checkpoint**: the two answers of the reply, `failed` for each the reply did not give
@@ -123,13 +123,12 @@ its answers into the decision. A judge call that could not be made, or a reply t
 questions and therefore **extends** the run (the fuse is the backstop). -/
 def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent : String) (recent : String)
     (usage : Option LungSpec.Spend.Usage) (reported : Option VbmLlm.Amount) : IO (Ctx × LungSpec.Spend.Step) := do
-  let some st := settings | return (c, .continue)   -- off: nothing is recorded, nothing is asked, nothing stops
+  let some st := settings | return (c, LungSpec.SpendRead.idle)   -- off: nothing is recorded, nothing is asked, nothing stops
   let step := LungSpec.SpendRun.afterReply st c.k c.account usage reported
-  match step.plan with
-  | .ask =>
-    let bound ← match Lung.Judge.deadline (← Lung.Judge.timeoutMs) with
-      | some b => pure b
-      | none => pure 0   -- a bound the substrate cannot take: the call is not made, and `failed` extends the run
+  match LungSpec.SpendRead.askOf step.plan with
+  | some _ =>
+    -- a bound the substrate cannot take is `0`: the call is not made, and `failed` extends the run
+    let bound := LungSpec.SpendRead.bound (Lung.Judge.deadline (← Lung.Judge.timeoutMs))
     let model := (← IO.getEnv "LUNG_JUDGE_MODEL").getD Lung.Judge.defaultModel
     let url := (← IO.getEnv "LUNG_JUDGE_URL").getD Lung.Judge.defaultUrl
     let key := (← IO.getEnv "OPENROUTER_API_KEY").getD ""
@@ -142,12 +141,12 @@ def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent 
         let u := reply.map LungSpec.JudgeRun.usageOf |>.getD {}
         Lung.Judge.appendRecord (← trail) (LungSpec.JudgeRun.record "spend" (some (Lung.sha256Hex (state intent step.account.spent st.allowance recent).compress)) (judgments reply) u)
         pure (judgments reply)
-    let progress := LungSpec.SpendRun.judgmentOf js "progress"
-    let success := LungSpec.SpendRun.judgmentOf js "success"
+    let progress := LungSpec.SpendRead.progressOf js
+    let success := LungSpec.SpendRead.successOf js
     let decided := LungSpec.SpendRun.resolve Judge.Thresholds.default st c.k step.account progress success
-    let k := match decided with | .extend => c.k + 1 | _ => c.k
+    let k := LungSpec.SpendRead.nextK c.k decided
     return ({ account := step.account, k }, decided)
-  | _ => return ({ account := step.account, k := c.k }, step.plan)
+  | none => return ({ account := step.account, k := c.k }, step.plan)
 
 /-- **Off, nothing happens**: with `LUNG_SPEND` unset there are no money settings, so no cost is recorded, no question is
 asked and no stop is produced — the run is the run it always was. -/
@@ -156,19 +155,14 @@ theorem afterReply_off (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) 
     afterReply settings c intent recent usage reported = pure (c, .continue) := by
   unfold afterReply
   rw [h]
+  rfl
 
 /-- **The last events of the run, as TEXT for the model to read**: the messages the request carried, one after another,
 each with its role — the model's own words, the tools it called and what came back. No code parses this string: it is what
 a checkpoint's judge reads (`LungSpec.SpendQuestions.recentKey`), and nothing in the harness branches on it. It is whole:
 the run's own window is the only ceiling (AGENTS.md, `docs/limits.md`), and what a checkpoint should be shown is decision
 0032's open question, calibrated on our history and not cut here by a number nobody chose. -/
-def recentText (msgs : Array LungSpec.Stored.Msg) : String :=
-  String.intercalate "\n\n" (msgs.toList.map fun m =>
-    match m with
-    | .text role s => role ++ ": " ++ s
-    | .asst content calls => "assistant: " ++ content ++
-        (if calls.isEmpty then "" else " " ++ String.intercalate " " (calls.toList.map fun c => s!"[called {c.name} {c.args}]"))
-    | .tool id content => "tool result (" ++ id ++ "): " ++ content)
+def recentText (msgs : Array LungSpec.Stored.Msg) : String := LungSpec.SpendRead.recentText msgs
 
 /-- **The line a stop prints**, once: the harness's own words for the end it is recording, on stderr with the other
 diagnostics (the run's end itself is the journal's typed outcome, `LungSpec.SpendRun.stopOutcome`). -/
@@ -178,13 +172,7 @@ def stopSay (r : LungSpec.Spend.StopReason) : String :=
 /-- **The item's intent, as a run's own journal holds it**: the text of the first delivery (the commission), whole, or `""`
 when the run's journal holds none (a run with no commission is not a run). A recovered run hands the checkpoint the same
 intent the first one had, and never the agent's account of itself (`LungSpec.SpendQuestions.taskKey`). -/
-def intentOf (texts : Array String) (evs : List LungSpec.System.SEvent) : String :=
-  match evs.findSome? (fun e => match e with | .deliver _ env => some env.payload | _ => none) with
-  | some p =>
-    match p with
-    | .ref h _ => texts[h]?.getD ""
-    | .failure _ => ""
-  | none => ""
+def intentOf (texts : Array String) (evs : List LungSpec.System.SEvent) : String := LungSpec.SpendRead.intentOf texts evs
 
 /-- **The stop, as the run's end**: the spec's typed outcome (`LungSpec.SpendRun.stopOutcome`), which is one well-formed
 `blocked` outcome of the harness's own kinds (`LungSpec.SpendRun.stopOutcome_ok`). -/
