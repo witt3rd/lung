@@ -1,6 +1,7 @@
 import Lung.Copilot
 import LungSpec.DeviceFlow
 import LungSpec.CopilotNetRead
+import LungSpec.CopilotNetFlow
 import LeanJson.Parse
 /-! The Copilot network exchanges (decision 0007): the token exchange against GitHub and the device-code login. These need the real
 service and cannot run offline: they are the trust-boundary part of the credential port that no automated suite can cover, kept as
@@ -9,7 +10,7 @@ A token is never printed or logged. -/
 open Lean
 
 namespace Lung.CopilotNet
-open Lung.Copilot LungSpec.CopilotNetRead
+open Lung.Copilot LungSpec.CopilotNetRead LungSpec.CopilotNetFlow
 
 /-- Exchange the GitHub token for a Copilot token. An auth failure names the fix and never the token. -/
 def mint (refresh : String) : IO (String × Nat) := do
@@ -30,15 +31,16 @@ def login (profile : String) : IO Unit := do
   let mut interval := g.interval
   IO.eprintln (promptLine g.uri g.userCode)
   let t0 ← IO.monoMsNow
-  while withinLife t0 (← IO.monoMsNow) g.expiresIn do
-    IO.sleep (sleepMs interval)
+  repeat
+    let some ms := nap t0 (← IO.monoMsNow) g.expiresIn interval | break   -- the spec says how long to sleep, or that the grant has run out
+    IO.sleep ms
     let r ← Lung.httpRequest "POST" accessTokenUrl "" jsonHeaders formType (pollBody g.deviceCode)
     let st ← IO.ofExcept ((parsed r).bind (LungSpec.DeviceFlow.step · interval))
     interval := intervalOf interval st
     if let some tok := tokenOf st then
       save profile { refresh := tok, access := "", expires := 0 }
-      IO.eprintln "Logged in."
+      IO.eprintln loggedInMessage
       return
-  throw (IO.userError "device code expired; try again")
+  throw (IO.userError expiredMessage)
 
 end Lung.CopilotNet
