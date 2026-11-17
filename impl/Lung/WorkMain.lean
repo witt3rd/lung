@@ -7,6 +7,7 @@ import LungSpec.WorkSetup
 import LungSpec.WorkPlan
 import LungSpec.WorkLaunch
 import LungSpec.WorkOutcome
+import LungSpec.WorkRun
 import Lung.OrchestrateWorkspace
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
@@ -44,18 +45,14 @@ def executable? (p : String) : IO Bool := do pure ((← sh "test" #["-x", p]).1 
 
 /-! ## The host profile and the claim, as JSON values -/
 
-def key (j : Json) (k : String) : Option Json :=
-  match j.getObjVal? k with
-  | .ok Json.null => none
-  | .ok v => some v
-  | .error _ => none
+def key (j : Json) (k : String) : Option Json := WorkRun.member j k
 
 def strKey (j : Json) (k : String) : Option String := (key j k).bind (·.getStr?.toOption)
 
 def natKey (j : Json) (k : String) : Option Nat := (key j k).bind (·.getNat?.toOption)
 
 /-- A seconds setting of the host profile that guards the machine from a hung process (docs/limits.md): the profile's own value, else the one the shell has always used. -/
-def secondsOr (j : Json) (k : String) (dflt : Nat) : Nat := (natKey j k).getD dflt
+def secondsOr (j : Json) (k : String) (dflt : Nat) : Nat := WorkRun.secondsOr (natKey j k) dflt
 
 /-- `.<obj>.<project>` of the profile: a list of strings. -/
 def listOf (prof : Json) (obj project : String) : List String :=
@@ -121,38 +118,39 @@ def loadMade (home id : String) : IO Made := do
 def keepEvidence (keep id scratch : String) : IO Unit := do
   let dest := s!"{keep}/{id}"
   IO.FS.createDirAll dest
-  for f in ["change.patch", "agent.out", "summary.json", "land.log", "review.json", "orch-spec.json", "orch-report.json", "orch.err", "trace.jsonl"] do
+  for f in WorkRun.evidenceFiles do
     if ← exists? s!"{scratch}/{f}" then discard <| sh "cp" #["-a", s!"{scratch}/{f}", dest]
   if ← exists? s!"{scratch}/journals" then
     discard <| sh "rm" #["-rf", "--", s!"{dest}/journals"]
     discard <| sh "cp" #["-a", s!"{scratch}/journals", dest]
 
-/-- The default evidence directory keeps its newest 60 runs (disk, docs/limits.md); a chosen one is never pruned. -/
+/-- Remove the runs `WorkRun.toPrune` names from the evidence directory (the directories' modification times are what this reads). -/
 def pruneKept (keep runId : String) : IO Unit := do
   let entries ← (try (← System.FilePath.readDir keep).toList.mapM (fun e => do
-      let md ← e.path.metadata; pure (some (md.modified.sec, e.path.toString))) catch _ => pure [])
-  let dirs := (entries.filterMap id).toArray.qsort (fun a b => a.1 > b.1)
-  for (_, p) in dirs.toList.drop 60 do
-    unless p == s!"{keep}/{runId}" do discard <| sh "rm" #["-rf", "--", p]
+      let md ← e.path.metadata; pure (some ((md.modified.sec : Int), e.path.toString))) catch _ => pure [])
+  for p in WorkRun.toPrune (entries.filterMap id) s!"{keep}/{runId}" do discard <| sh "rm" #["-rf", "--", p]
 
-/-- Keep the evidence and destroy what the run made: the worktree (and `change.patch`, made from it first), the scratch and the run record. Idempotent. -/
+/-- Keep the evidence and destroy what the run made: the steps and their order are `WorkRun.steps`, each run here. Idempotent. -/
 def finish (c : Ctx) (m : Made) : IO Unit := do
   let keep ← keepRoot c
   let ws : Lung.OrchestrateWorkspace.Workspace := { repo := m.repo, path := m.work, branch := m.branch, scratch := m.scratch, base := m.base }
-  if !m.work.isEmpty && !m.base.isEmpty && (← exists? m.work) then Lung.OrchestrateWorkspace.keepPatch ws
-  unless keep == "off" || m.scratch.isEmpty do
-    keepEvidence keep c.id m.scratch
-    if keep == s!"{c.home}/kept" then pruneKept keep c.id
-  unless m.repo.isEmpty do
-    if m.project == "lung" then
-      discard <| sh "scripts/wt" #["config", "state", "vars", "clear", "claim", "--branch", m.branch] (some m.repo)
-      discard <| sh "scripts/wt" #["remove", m.branch, "--force", "--foreground"] (some m.repo)
-    unless m.work.isEmpty do discard <| sh "git" #["-C", m.repo, "worktree", "remove", "--force", m.work]
-    discard <| sh "git" #["-C", m.repo, "worktree", "prune"]
-    if m.landed && m.project != "lung" then discard <| sh "git" #["-C", m.repo, "branch", "-D", m.branch]
-    discard <| sh "rmdir" #[m.repo ++ ".wt"]
-  unless m.scratch.isEmpty do discard <| sh "rm" #["-rf", "--", m.scratch]
-  discard <| sh "rm" #["-rf", "--", runDir c]
+  let workExists ← if m.work.isEmpty then pure false else exists? m.work
+  let e : WorkRun.EndIn :=
+    { project := m.project, hasRepo := !m.repo.isEmpty, hasWork := !m.work.isEmpty, hasBase := !m.base.isEmpty, workExists, hasScratch := !m.scratch.isEmpty,
+      keep, home := c.home, landed := m.landed }
+  for s in WorkRun.steps e do
+    match s with
+    | .keepPatch => Lung.OrchestrateWorkspace.keepPatch ws
+    | .keepEvidence => keepEvidence keep c.id m.scratch
+    | .pruneKept => pruneKept keep c.id
+    | .wtClear => discard <| sh "scripts/wt" #["config", "state", "vars", "clear", "claim", "--branch", m.branch] (some m.repo)
+    | .wtRemove => discard <| sh "scripts/wt" #["remove", m.branch, "--force", "--foreground"] (some m.repo)
+    | .gitWorktreeRemove => discard <| sh "git" #["-C", m.repo, "worktree", "remove", "--force", m.work]
+    | .gitWorktreePrune => discard <| sh "git" #["-C", m.repo, "worktree", "prune"]
+    | .branchDelete => discard <| sh "git" #["-C", m.repo, "branch", "-D", m.branch]
+    | .rmdirWt => discard <| sh "rmdir" #[m.repo ++ ".wt"]
+    | .rmScratch => discard <| sh "rm" #["-rf", "--", m.scratch]
+    | .rmRunDir => discard <| sh "rm" #["-rf", "--", runDir c]
 
 /-! ## The steps -/
 
@@ -179,21 +177,17 @@ def askRouter (c : Ctx) (scratch : String) : IO (Option Json) := do
   | .ok j@(Json.obj _) => pure (some j)
   | _ => pure none
 
-/-- The router's answer as the agent's route (`WorkEnv.Route`), and the class it chose: the profile's own model with no class when the router did not answer. -/
+/-- The router's answer as the agent's route and the class it chose: read from JSON here, decided by `WorkRun.routeOf`. -/
 def routeOf (c : Ctx) (answer : Option Json) : WorkEnv.Route × Option String :=
-  let model := (answer.bind (strKey · "model")).getD ""
-  if model.isEmpty then
-    ({ model := (strKey c.prof "model").getD "", reasoning := (key c.prof "agent_env").bind (strKey · "LUNG_REASONING") |>.filter (!·.isEmpty), cache := none }, none)
-  else
-    let cls := (answer.bind (strKey · "class")).filter (!·.isEmpty)
-    let cache := cls.bind (fun k => (key c.prof "classes").bind (fun cs => key cs k) |>.bind (strKey · "cache"))
-    ({ model, reasoning := (answer.bind (strKey · "reasoning")).filter (!·.isEmpty), cache }, cls)
+  WorkRun.routeOf { model := (strKey c.prof "model").getD "", reasoning := (key c.prof "agent_env").bind (strKey · "LUNG_REASONING") }
+    (fun k => (key c.prof "classes").bind (fun cs => key cs k) |>.bind (strKey · "cache"))
+    { model := answer.bind (strKey · "model"), cls := answer.bind (strKey · "class"), reasoning := answer.bind (strKey · "reasoning") }
 
 /-- Run the worker. -/
 def run (c : Ctx) : IO UInt32 := do
   let project := c.project
   let tool := (key c.prof "repos").bind (strKey · "lung") |>.getD ""
-  let foreign := project != "lung"
+  let foreign := WorkRun.isForeign project
   let given := ((key c.prof "repos").bind (strKey · project)).getD ""
   let prep := (key c.prof "prep").bind (strKey · project)
   let mut made : Made := { project }
@@ -215,7 +209,7 @@ def run (c : Ctx) : IO UInt32 := do
   let (_, refs, _) ← sh "git" #["-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/"]
   let taken := (refs.splitOn "\n").filter (!·.isEmpty)
   let branch := WorkPlan.branchOf taken c.id
-  let tid := (branch.drop "agent/".length).toString
+  let tid := WorkRun.taskIdOf branch
   made := { made with branch }
   -- the scratch: everything the run creates lives here or in the worktree
   let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
@@ -225,18 +219,16 @@ def run (c : Ctx) : IO UInt32 := do
   recordMade c made
   -- the worktree
   let mut work := ""
-  let mut toolDir := ""
   if !foreign then
     let (code, out, err) ← sh "scripts/wt" #["switch", "-c", branch, "--base", "origin/main", "--no-cd", "--yes", "--format", "json"] (some repo)
     if let .blocked k := step .worktree code.toNat then say c s!"worktree failed: {trimmed out} {trimmed err}"; return ← endWith c made k
     work := ((Json.parse out).toOption.bind (strKey · "path")).getD ""
-    toolDir := work
     discard <| sh "scripts/wt" #["config", "state", "vars", "set", s!"claim={c.id}", "--branch", branch] (some repo)
   else
-    work := s!"{repo}.wt/agent-{tid}"
+    work := WorkRun.foreignWork repo tid
     let (code, _, err) ← sh "git" #["-C", repo, "worktree", "add", "-q", work, "-b", branch, "origin/main"]
     if let .blocked k := step .worktree code.toNat then say c s!"worktree failed: {trimmed err}"; return ← endWith c made k
-    toolDir := tool
+  let toolDir := WorkRun.toolDir project work tool
   let base := trimmed (← sh "git" #["-C", work, "rev-parse", "HEAD"]).2.1
   made := { made with work, base }
   recordMade c made
@@ -244,10 +236,10 @@ def run (c : Ctx) : IO UInt32 := do
   for d in ["home", "journals", "tmp"] do IO.FS.createDirAll s!"{scratch}/{d}"
   -- the project's toolchain on PATH (host profile tools.<project>)
   let xtools := listOf c.prof "tools" project
-  let xpath := ":".intercalate (xtools.map (· ++ "/bin"))
-  let xro := ":".intercalate (xtools ++ listOf c.prof "ro" project)
+  let xpath := WorkRun.toolPath xtools
+  let xro := WorkRun.roPath xtools (listOf c.prof "ro" project)
   let oldPath := (← IO.getEnv "PATH").getD ""
-  let penv : Env := if xpath.isEmpty then #[] else #[("PATH", some s!"{xpath}:{oldPath}")]
+  let penv : Env := match WorkRun.pathPrefix xpath oldPath with | some p => #[("PATH", some p)] | none => #[]
   -- PREP: the project's own setup, outside the jail, harness time
   if let some pcmd := prep then
     let (code, out, err) ← sh "timeout" #["--foreground", toString (secondsOr c.prof "prep_s" 900), "bash", "-c", pcmd] (some work) penv
@@ -258,7 +250,7 @@ def run (c : Ctx) : IO UInt32 := do
   if !foreign then
     if ← executable? s!"{work}/.land/land.d/prepare" then discard <| sh "./.land/land.d/prepare" #[] (some work) penv
     let (_, targets, _) ← sh "python3" #["-c", "import importlib.util as u, sys\ns = u.spec_from_file_location('g', sys.argv[1] + '/scripts/gate-finish.py'); m = u.module_from_spec(s); s.loader.exec_module(m); print(*m.BUILD)", work]
-    let ts := (trimmed targets).splitOn " " |>.filter (!·.isEmpty)
+    let ts := WorkRun.words (trimmed targets)
     unless ts.isEmpty do
       let t0 ← nowMs
       let (code, out, err) ← sh "timeout" (#["--foreground", toString (secondsOr c.prof "build_s" 900), "mise", "exec", "--"] ++ ts.toArray) (some work) penv
@@ -269,13 +261,10 @@ def run (c : Ctx) : IO UInt32 := do
   let answer ← askRouter c scratch
   let (route, cls) := routeOf c answer
   say c s!"route {c.id}: class {cls.getD "-"}, model {route.model}{route.reasoning.map (", reasoning " ++ ·) |>.getD ""}"
-  let landCmd ← do
-    match (key c.prof "landers").bind (strKey · project) with
-    | some l => pure l
-    | none => pure (if (← executable? s!"{work}/.land/land-direct") then ".land/land-direct" else "scripts/land-direct")
+  let landCmd := WorkRun.landCmd ((key c.prof "landers").bind (strKey · project)) (← executable? s!"{work}/.land/land-direct")
   let owall := secondsOr c.prof "orchestrate_wall_s" 21600
-  let deadlineMs := (← nowMs) + owall * 1000
-  let journal := s!"{scratch}/journals/task-{tid}.journal"
+  let deadlineMs := WorkRun.deadlineMs (← nowMs) owall
+  let journal := WorkRun.journalPath scratch tid
   let mesh := (← IO.getEnv "LUNG_MESH").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung/mesh.json"
   let lungBin := (strKey c.prof "lung_bin").getD ""
   let wall := toString (secondsOr c.prof "wall_s" 900)
@@ -284,10 +273,10 @@ def run (c : Ctx) : IO UInt32 := do
       session := true, route := some route, deadlineMs }
   -- the agent's own LUNG_ and MOCK_ variables are stripped from its environment (`WorkLaunch.strip`), the harness seams set (`WorkLaunch.seams`)
   let (_, envOut, _) ← sh "env" #["-0"]
-  let ambient := (envOut.splitOn "\x00").filterMap (fun kv => (kv.splitOn "=").head?.filter (!·.isEmpty))
+  let ambient := WorkRun.ambientNames envOut
   let launchEnv := fun (members : List (String × String)) =>
     WorkLaunch.envList ambient true
-      { scratch, lungBin, members, repo := if foreign then some repo else none, ro := if xro.isEmpty then none else some xro, path := if xpath.isEmpty then none else some xpath, wall }
+      { scratch, lungBin, members, repo := if foreign then some repo else none, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall }
   match WorkPlan.planWith launchEnv c.item c.prof cls facts with
   | .error r =>
     say c s!"no plan for {c.id}: {repr r}"
@@ -308,13 +297,12 @@ def run (c : Ctx) : IO UInt32 := do
     let err ← IO.ofExcept errTask.get
     IO.FS.writeFile s!"{scratch}/orch-report.json" out
     IO.FS.writeFile s!"{scratch}/orch.err" err
-    let rep := (out.splitOn "\n").filter (!·.isEmpty) |>.getLast?
-    let report := rep.bind (fun l => (Json.parse l).toOption)
-    let landed := (report.bind (key · "landed")).isSome
+    let report := WorkRun.reportOf out
+    let landed := WorkRun.landedOf report
     say c s!"ORCH {c.id}: exit {code} in {((← nowMs) - t1) / 1000}s, landed {landed}"
     if landed then IO.FS.writeFile s!"{runDir c}/landed" "\n"
     made := { made with landed }
-    if let some r := report then if let .obj _ := r then writeReport c r
+    if let some r := WorkRun.passOn report then writeReport c r
     finish c made
     pure 0
 
