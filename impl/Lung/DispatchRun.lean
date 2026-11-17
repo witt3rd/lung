@@ -3,14 +3,15 @@ import Std.Time
 import VbmDispatcherWire
 import Lung.Dispatch
 import Lung.PoolQueue
+import LungSpec.DispatchRunRead
 /-! # The run supervisor's ports: the worker as a process, the lease as the queue's renewal
 
 `Lung.Dispatch.driveRun` drives `VbmDispatcher.Run`. This module makes its ports real: the worker is a process started in a session of its own (so stopping it stops everything it started), the clock raises the world's events
 (`beat` every period, `deadline` at the run's deadline), the worker's exit is the event `workerReported` when the REPORT FILE it was told to write (`LUNG_REPORT_FILE`: a channel that carries nothing else, written atomically) decodes as the typed report and `workerGone` when it is missing or does not decode (nothing is
-read from the worker's words: its stdout and stderr are for people, and go where the supervisor's go), the lease is renewed and the item finished through the queue port, and cleanup is the caller's. It decides nothing: every decision is `Run.step`. The periods, the poll interval and
+read from the worker's words: its stdout and stderr are for people, and go where the supervisor's go), the lease is renewed and the item finished through the queue port, and cleanup is the caller's. It decides nothing: every decision is `Run.step` or `LungSpec.DispatchRunRead` (the report's reading, the clock, the queue's answers, the worker's command line and the signals). The periods, the poll interval and
 the grace before a kill are the caller's DATA: no default here. Not wired into `lung-agent`. Decision 0042. -/
 namespace Lung.DispatchRun
-open Lean VbmDispatcher Lung.Dispatch
+open Lean VbmDispatcher Lung.Dispatch LungSpec.DispatchRunRead
 
 structure Spec where
   conn : Lung.PoolQueue.Conn
@@ -54,23 +55,20 @@ def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUn
 /-- Start the worker in a new session; the session leader writes its pid first, then becomes the worker. -/
 def start (sp : Spec) : IO Live := do
   try IO.FS.removeFile sp.reportFile catch _ => pure ()
-  let child ← IO.Process.spawn { cmd := "setsid", args := #["sh", "-c", "echo $$ > \"$1\"; shift; exec \"$@\"", "sh", sp.pidFile] ++ sp.command, cwd := some sp.cwd, env := sp.env.push ("LUNG_REPORT_FILE", some sp.reportFile),
-                                  stdin := .null, stdout := .inherit, stderr := .inherit }
+  let plan := spawnPlan sp.command sp.env sp.pidFile sp.reportFile
+  let child ← IO.Process.spawn { cmd := plan.cmd, args := plan.args, cwd := some sp.cwd, env := plan.env, stdin := .null, stdout := .inherit, stderr := .inherit }
   let t0 ← nowMs
   pure { child, lastBeat := ← IO.mkRef t0, startMs := t0, lastJson := ← IO.mkRef none, exited := ← IO.mkRef false, deadlineFired := ← IO.mkRef false }
 
 /-- The typed report the worker wrote (a file that is missing, or does not decode, is no report), and the JSON it was read from (the worker's own numbers ride in it). -/
 def readReport (file : String) : IO (Option Report × Option Json) := do
-  let some text ← (try pure (some (← IO.FS.readFile file)) catch _ => pure none) | pure (none, none)
-  match Json.parse text with
-  | .error _ => pure (none, none)
-  | .ok j => pure ((VbmDispatcher.Wire.reportOf j).toOption, some j)
+  pure (reportRead (← (try pure (some (← IO.FS.readFile file)) catch _ => pure none)))
 
 /-- Signal the worker's whole session: TERM, then KILL after the grace. -/
 def stopSession (sp : Spec) (w : Live) : IO Unit := do
-  let pid := ((← (try IO.FS.readFile sp.pidFile catch _ => pure "")).trimAscii.toString)
-  unless pid.isEmpty do
-    let _ ← IO.Process.output { cmd := "kill", args := #["-TERM", "--", s!"-{pid}"] }
+  let pid := pidOf (← (try IO.FS.readFile sp.pidFile catch _ => pure ""))
+  if let some args := termArgs pid then
+    let _ ← IO.Process.output { cmd := "kill", args }
   let mut waited := 0
   let mut gone := false
   while !gone && waited < sp.killAfterMs do
@@ -78,7 +76,7 @@ def stopSession (sp : Spec) (w : Live) : IO Unit := do
     | some _ => gone := true
     | none => IO.sleep sp.pollMs.toUInt32; waited := waited + sp.pollMs
   unless gone do
-    unless pid.isEmpty do let _ ← IO.Process.output { cmd := "kill", args := #["-KILL", "--", s!"-{pid}"] }
+    if let some args := killNowArgs pid then let _ ← IO.Process.output { cmd := "kill", args }
     let _ ← w.child.wait
 
 /-- The next world event, if one has arrived: the worker's exit, the deadline, a beat; in that order. -/
@@ -89,14 +87,11 @@ def worldEvent (sp : Spec) (w : Live) : IO (Option RunEvent) := do
     w.exited.set true
     let (r, j) ← readReport sp.reportFile
     w.lastJson.set j
-    pure (some (match r with | some r => .workerReported r | none => .workerGone))
+    pure (some (exitEvent r))
   | none =>
-    let now ← nowMs
-    match sp.deadlineMs with
-    | some d => if now ≥ d && !(← w.deadlineFired.get) then w.deadlineFired.set true; return some .deadline
-    | none => pure ()
-    if now - (← w.lastBeat.get) ≥ sp.beatMs then w.lastBeat.set now; return some .beat
-    pure none
+    match clockStep (← nowMs) sp.deadlineMs (← w.deadlineFired.get) (← w.lastBeat.get) sp.beatMs with
+    | some (ev, fired, beat) => w.deadlineFired.set fired; w.lastBeat.set beat; pure (some ev)
+    | none => pure none
 
 partial def waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) := do
   match ← worldEvent sp w with
@@ -106,20 +101,14 @@ partial def waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) := do
 /-- The ports over a started worker. -/
 def portsOf (sp : Spec) (w : Live) : RunPorts where
   renew := do
-    match ← Lung.PoolQueue.renew sp.conn sp.queue sp.msg sp.gen sp.lease with
-    | .ok true => pure .renewed
-    | .ok false => pure .renewRefused
-    | .error _ => pure .renewUnreachable
+    pure (renewEvent (← Lung.PoolQueue.renew sp.conn sp.queue sp.msg sp.gen sp.lease))
   stopWorker := do
     stopSession sp w
     w.exited.set true
     pure .workerStopped
   finish := fun r => do
-    let body := sp.finishBody r (← w.lastJson.get) (((← nowMs) - w.startMs) / 1000)
-    let ev ← match ← Lung.PoolQueue.finish sp.conn sp.queue sp.msg sp.gen body with
-      | .ok true => pure RunEvent.finished
-      | .ok false => pure RunEvent.finishRefused
-      | .error _ => pure RunEvent.finishUnreachable
+    let body := sp.finishBody r (← w.lastJson.get) (wallSeconds (← nowMs) w.startMs)
+    let ev := finishEvent (← Lung.PoolQueue.finish sp.conn sp.queue sp.msg sp.gen body)
     sp.onFinish body
     pure ev
   cleanup := do sp.cleanup; pure .cleaned

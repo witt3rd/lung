@@ -19,8 +19,8 @@ cd "$(dirname "$0")/.."
   # libraries linked, the runtime header, the system library bundle, the CA store
   { grep -ohE '"-l[a-z0-9]+"' lakefile.lean | tr -d '"' | sed 's/^-l/lib:/'; grep -q 'lean/lean.h' substrate/*.c && echo lean-runtime; echo libc
     grep -q 'ca-certificates' substrate/http.c && echo ca-bundle || true; } | sort -u
-  # commands impl/ runs as processes
-  grep -rhoE 'cmd := "[a-zA-Z0-9_-]+"' impl --include='*.lean' | sed -E 's/.*"(.*)"/tool:\1/'
+  # commands impl/ runs as processes (a spec may compose the command, an interpreter runs it: both count)
+  grep -rhoE 'cmd := "[a-zA-Z0-9_-]+"' impl spec --include='*.lean' | sed -E 's/.*"(.*)"/tool:\1/'
   # hosts impl/ talks to (a bare "https://api." prefix is not a host)
   grep -rhoE 'https?://[a-z0-9-]+(\.[a-z0-9-]+)+' impl --include='*.lean' | sed -E 's#https?://##' | sort -u | sed 's/^/host:/'
   # OS facilities the machine relies on

@@ -1,0 +1,253 @@
+import Lean.Data.Json
+import VbmDispatcherWire
+/-! # DispatchRunRead: what the run supervisor's ports decide, as proved functions (decision 0042, 0043; roadmap section 3, decision 0047)
+
+`impl/Lung/DispatchRun.lean` makes the ports of `Lung.Dispatch.driveRun` real: it starts the worker, reads its report, signals it, raises the clock's events and maps the queue's answers to events. Every decision it made inline lives here as a pure
+function of typed data, and the impl only reads the file, runs the process, sleeps and stores the result (`Lung.DispatchRunCheck` is the differential suite and runs unchanged against the impl).
+
+* **The report is the file, decoded or nothing.** `reportRead` yields the typed report only when the text parses AND decodes; a missing file or bad JSON gives neither report nor JSON (`reportRead_missing`, `reportRead_noJson`), JSON that is no report keeps its JSON for the worker's numbers (`reportRead_noReport`), a report is read with its JSON (`reportRead_ok`) and never without it (`reportRead_report_json`).
+* **The worker's exit is a typed event**: its report when it left one, `workerGone` otherwise (`exitEvent_some`, `exitEvent_none`).
+* **The clock** (`clockStep`): the deadline fires once, when it has come and has not fired (`clockStep_deadline`, `clockStep_deadline_once`), and takes precedence over a beat due at the same instant (`clockStep_deadline_first`); with no deadline due a beat comes when a period has passed since the last (`clockStep_beat`, `clockStep_quiet`) and a beat never changes the deadline's state (`clockStep_beat_keeps`).
+* **The queue's answers** map to events totally: refused is not renewed or finished, an unreachable store is neither (`renewEvent_true`, `renewEvent_false`, `renewEvent_error`, `finishEvent_true`, `finishEvent_false`, `finishEvent_error`, and `renewEvent_ne_finishEvent` that the two never share an event).
+* **The worker's command line** (`spawnPlan`) carries the command, the pid file and the report file verbatim (`spawnPlan_cmd`, `spawnPlan_args_command`, `spawnPlan_pidFile`, `spawnPlan_env`); the report file is told to the worker as `LUNG_REPORT_FILE` last (`spawnPlan_env_last`).
+* **The stop**: the signals are named and map to distinct flags (`Signal.flag_injective`); a pid (`pidOf`, the file's text without its blanks) that is empty signals nobody and any other signals the pid's whole session, verbatim (`killArgs_blank`, `killArgs_session`); the polite stop is TERM and the hard stop KILL (`termArgs_flag`, `killNowArgs_flag`); the run's wall seconds are the whole seconds between start and now (`wallSeconds_lt`).
+
+Not proved: that `Json.parse` reads the file as the grammar says, that `setsid` and `kill` do what their names say, and the I/O around them (the suite runs them against fake workers). -/
+namespace LungSpec.DispatchRunRead
+open Lean VbmDispatcher
+
+/-! ## The report -/
+
+/-- The report in parsed JSON, and the JSON itself (the worker's own numbers ride in it, report or not). -/
+def reportOfJson (j : Json) : Option Report × Option Json :=
+  ((VbmDispatcher.Wire.reportOf j).toOption, some j)
+
+/-- The typed report in a report file's text and the JSON it was read from: a missing file, or text that does not parse, is neither; JSON that is no report is no report but keeps its JSON (the worker's numbers ride in it). -/
+def reportRead (text : Option String) : Option Report × Option Json :=
+  match text with
+  | none => (none, none)
+  | some t =>
+    match Json.parse t with
+    | .error _ => (none, none)
+    | .ok j => reportOfJson j
+
+/-- The worker's exit as the run's event: the report it left, or gone. -/
+def exitEvent : Option Report → RunEvent
+  | some r => .workerReported r
+  | none => .workerGone
+
+/-! ## The clock -/
+
+/-- One look at the clock while the worker lives: the event due, and the new state (has the deadline fired, when was the last beat). The deadline, once, comes first; then a beat when a period has passed since the last. -/
+def clockStep (now : Nat) (deadline : Option Nat) (fired : Bool) (lastBeat beatMs : Nat) : Option (RunEvent × Bool × Nat) :=
+  match deadline with
+  | some d =>
+    if now ≥ d && !fired then some (.deadline, true, lastBeat)
+    else if now - lastBeat ≥ beatMs then some (.beat, fired, now) else none
+  | none => if now - lastBeat ≥ beatMs then some (.beat, fired, now) else none
+
+/-- The run's wall seconds: whole seconds from its start to now. -/
+def wallSeconds (now start : Nat) : Nat := (now - start) / 1000
+
+/-! ## The queue's answers -/
+
+/-- A renewal's answer as an event: the store said yes, said no, or could not be asked. -/
+def renewEvent {ε : Type} : Except ε Bool → RunEvent
+  | .ok true => .renewed
+  | .ok false => .renewRefused
+  | .error _ => .renewUnreachable
+
+/-- A finish's answer as an event. -/
+def finishEvent {ε : Type} : Except ε Bool → RunEvent
+  | .ok true => .finished
+  | .ok false => .finishRefused
+  | .error _ => .finishUnreachable
+
+/-! ## Starting and stopping the worker -/
+
+/-- The process to start: the program, its arguments and the environment it adds. -/
+structure Plan where
+  cmd : String
+  args : Array String
+  env : Array (String × Option String)
+
+/-- The worker, started in a session of its own: the session leader writes its pid to the pid file, then becomes the command; the report file is told to it last as `LUNG_REPORT_FILE`. -/
+def spawnPlan (command : Array String) (env : Array (String × Option String)) (pidFile reportFile : String) : Plan :=
+  { cmd := "setsid", args := #["sh", "-c", "echo $$ > \"$1\"; shift; exec \"$@\"", "sh", pidFile] ++ command, env := env.push ("LUNG_REPORT_FILE", some reportFile) }
+
+/-- The signals the supervisor sends. -/
+inductive Signal where
+  | term
+  | kill
+  deriving DecidableEq, Repr
+
+/-- The flag `kill` takes for a signal. -/
+def Signal.flag : Signal → String
+  | .term => "-TERM"
+  | .kill => "-KILL"
+
+/-- The pid the session leader wrote: the file's text without its blanks. -/
+def pidOf (text : String) : String := text.trimAscii.toString
+
+/-- The `kill` arguments that signal the worker's whole session (the negated pid, as `pidOf` read it), none when the pid file holds no pid. -/
+def killArgs (sig : Signal) (pid : String) : Option (Array String) :=
+  if pid.isEmpty then none else some #[sig.flag, "--", s!"-{pid}"]
+
+/-- The arguments of the polite stop, and of the hard stop after the grace. -/
+def termArgs (pid : String) : Option (Array String) := killArgs .term pid
+def killNowArgs (pid : String) : Option (Array String) := killArgs .kill pid
+
+/-! ## What is proved -/
+
+theorem reportRead_missing : reportRead none = (none, none) := rfl
+
+theorem reportRead_noJson (t : String) (e : String) (h : Json.parse t = .error e) : reportRead (some t) = (none, none) := by
+  simp [reportRead, h]
+
+/-- Text that parses but is no report: no report, and the JSON is still carried. -/
+theorem reportRead_noReport (t : String) (j : Json) (e : String) (h : Json.parse t = .ok j) (hr : VbmDispatcher.Wire.reportOf j = .error e) :
+    reportRead (some t) = (none, some j) := by
+  simp [reportRead, reportOfJson, h, hr]; rfl
+
+/-- A report in a file is read, with its JSON. -/
+theorem reportRead_ok (t : String) (j : Json) (r : Report) (h : Json.parse t = .ok j) (hr : VbmDispatcher.Wire.reportOf j = .ok r) :
+    reportRead (some t) = (some r, some j) := by
+  simp [reportRead, reportOfJson, h, hr]; rfl
+
+/-- A report is never without its JSON. -/
+theorem reportRead_report_json (t : Option String) (r : Report) (h : (reportRead t).1 = some r) : (reportRead t).2.isSome = true := by
+  cases t with
+  | none => simp [reportRead] at h
+  | some t =>
+    unfold reportRead at h ⊢
+    cases hp : Json.parse t <;> simp [hp, reportOfJson] at h ⊢
+
+theorem exitEvent_some (r : Report) : exitEvent (some r) = .workerReported r := rfl
+
+theorem exitEvent_none : exitEvent none = .workerGone := rfl
+
+/-- The deadline fires when it has come and not yet fired. -/
+theorem clockStep_deadline (now d lastBeat beatMs : Nat) (h : d ≤ now) :
+    clockStep now (some d) false lastBeat beatMs = some (.deadline, true, lastBeat) := by
+  simp [clockStep, h]
+
+/-- It fires once: a fired deadline gives no deadline again, whatever the clock. -/
+theorem clockStep_deadline_once (now d lastBeat beatMs : Nat) (e : RunEvent) (s : Bool × Nat)
+    (h : clockStep now (some d) true lastBeat beatMs = some (e, s)) : e = .beat := by
+  unfold clockStep at h
+  by_cases hb : now - lastBeat ≥ beatMs <;> simp [hb] at h
+  exact h.1.symm
+
+/-- The deadline takes precedence over a beat that is due at the same instant. -/
+theorem clockStep_deadline_first (now d lastBeat beatMs : Nat) (h : d ≤ now) (_hb : beatMs ≤ now - lastBeat) :
+    (clockStep now (some d) false lastBeat beatMs).map (·.1) = some .deadline := by
+  simp [clockStep, h]
+
+/-- A beat is due when a period has passed since the last, and the beat is stamped now. -/
+theorem clockStep_beat (now lastBeat beatMs : Nat) (fired : Bool) (h : beatMs ≤ now - lastBeat) :
+    clockStep now none fired lastBeat beatMs = some (.beat, fired, now) := by
+  simp [clockStep, h]
+
+/-- Within a period, and with no deadline due, nothing happens. -/
+theorem clockStep_quiet (now lastBeat beatMs : Nat) (fired : Bool) (h : now - lastBeat < beatMs) :
+    clockStep now none fired lastBeat beatMs = none := by
+  have : ¬ now - lastBeat ≥ beatMs := by omega
+  simp [clockStep, this]
+
+/-- A beat leaves the deadline's state as it was. -/
+theorem clockStep_beat_keeps (now lastBeat beatMs : Nat) (deadline : Option Nat) (fired : Bool) (s : Bool × Nat)
+    (h : clockStep now deadline fired lastBeat beatMs = some (.beat, s)) : s.1 = fired := by
+  unfold clockStep at h
+  cases deadline with
+  | none => by_cases hb : now - lastBeat ≥ beatMs <;> simp [hb] at h; rw [← h]
+  | some d =>
+    by_cases hd : now ≥ d && !fired <;> by_cases hb : now - lastBeat ≥ beatMs <;> simp_all
+    all_goals (try rw [← h])
+
+/-- The wall seconds are whole seconds: a run of under a second took none, and the count never exceeds the span. -/
+theorem wallSeconds_lt (now start : Nat) : wallSeconds now start * 1000 ≤ now - start := by
+  unfold wallSeconds; omega
+
+theorem renewEvent_true {ε : Type} : renewEvent (ε := ε) (.ok true) = .renewed := rfl
+theorem renewEvent_false {ε : Type} : renewEvent (ε := ε) (.ok false) = .renewRefused := rfl
+theorem renewEvent_error {ε : Type} (e : ε) : renewEvent (.error e) = .renewUnreachable := rfl
+theorem finishEvent_true {ε : Type} : finishEvent (ε := ε) (.ok true) = .finished := rfl
+theorem finishEvent_false {ε : Type} : finishEvent (ε := ε) (.ok false) = .finishRefused := rfl
+theorem finishEvent_error {ε : Type} (e : ε) : finishEvent (.error e) = .finishUnreachable := rfl
+
+/-- A renewal's answer is never a finish's event. -/
+theorem renewEvent_ne_finishEvent {ε : Type} (a b : Except ε Bool) : renewEvent a ≠ finishEvent b := by
+  cases a with
+  | error _ => cases b with
+    | error _ => simp [renewEvent, finishEvent]
+    | ok v => cases v <;> simp [renewEvent, finishEvent]
+  | ok u => cases u <;> cases b with
+    | error _ => simp [renewEvent, finishEvent]
+    | ok v => cases v <;> simp [renewEvent, finishEvent]
+
+theorem spawnPlan_cmd (c : Array String) (e : Array (String × Option String)) (p r : String) : (spawnPlan c e p r).cmd = "setsid" := rfl
+
+/-- The command is the end of the arguments, verbatim. -/
+theorem spawnPlan_args_command (c : Array String) (e : Array (String × Option String)) (p r : String) :
+    (spawnPlan c e p r).args = #["sh", "-c", "echo $$ > \"$1\"; shift; exec \"$@\"", "sh", p] ++ c := rfl
+
+/-- The pid file is the script's first argument, verbatim. -/
+theorem spawnPlan_pidFile (c : Array String) (e : Array (String × Option String)) (p r : String) : (spawnPlan c e p r).args[4]? = some p := by
+  simp [spawnPlan, Array.getElem?_append]
+
+/-- The caller's environment is kept, in order, and the report file added after it. -/
+theorem spawnPlan_env (c : Array String) (e : Array (String × Option String)) (p r : String) :
+    (spawnPlan c e p r).env = e.push ("LUNG_REPORT_FILE", some r) := rfl
+
+theorem spawnPlan_env_last (c : Array String) (e : Array (String × Option String)) (p r : String) :
+    (spawnPlan c e p r).env.back? = some ("LUNG_REPORT_FILE", some r) := by
+  simp [spawnPlan]
+
+/-- The two signals have two flags. -/
+theorem Signal.flag_injective : Function.Injective Signal.flag := by
+  intro a b h; cases a <;> cases b <;> simp_all [Signal.flag]
+
+/-- A pid file holding only blanks signals nobody. -/
+theorem killArgs_blank (sig : Signal) (pid : String) (h : pid.isEmpty = true) : killArgs sig pid = none := by
+  simp [killArgs, h]
+
+/-- Any other pid file signals the session of the pid it holds, verbatim. -/
+theorem killArgs_session (sig : Signal) (pid : String) (h : pid.isEmpty = false) : killArgs sig pid = some #[sig.flag, "--", s!"-{pid}"] := by
+  simp [killArgs, h]
+
+/-- The polite stop signals with TERM, to the pid's whole session. -/
+theorem termArgs_flag (pid : String) (a : Array String) (h : termArgs pid = some a) : a[0]? = some "-TERM" := by
+  unfold termArgs killArgs at h
+  split at h <;> simp_all [Signal.flag]
+  rw [← h]; rfl
+
+/-- The hard stop signals with KILL. -/
+theorem killNowArgs_flag (pid : String) (a : Array String) (h : killNowArgs pid = some a) : a[0]? = some "-KILL" := by
+  unfold killNowArgs killArgs at h
+  split at h <;> simp_all [Signal.flag]
+  rw [← h]; rfl
+
+/-! ### Non-vacuity: concrete runs -/
+
+example : (reportRead none).1 = none := by decide
+example : (reportOfJson (Json.mkObj [("a", 1)])).1 = none := by decide +kernel
+example : (reportOfJson (Json.mkObj [("a", 1)])).2.isSome = true := by decide +kernel
+example : (reportOfJson (Json.mkObj [("outcome", Json.mkObj [("outcome", "done"), ("citations", Json.arr #[])]), ("landed", "abc1234")])).1.isSome = true := by decide +kernel
+
+example : clockStep 1000 (some 900) false 800 150 = some (.deadline, true, 800) := by decide
+example : clockStep 1000 (some 900) true 800 150 = some (.beat, true, 1000) := by decide
+example : clockStep 1000 (some 1100) false 800 150 = some (.beat, false, 1000) := by decide
+example : clockStep 1000 none false 900 150 = none := by decide
+example : clockStep 900 (some 1000) false 800 150 = none := by decide
+
+example : wallSeconds 5999 1000 = 4 := by decide
+example : renewEvent (ε := String) (.ok false) = .renewRefused := by decide
+example : finishEvent (.error "down") = .finishUnreachable := by decide
+example : (spawnPlan #["sh", "-c", "true"] #[("A", some "1")] "/p" "/r").args.size = 8 := by decide
+example : (spawnPlan #["x"] #[] "/p" "/r").env = #[("LUNG_REPORT_FILE", some "/r")] := by decide
+example : killArgs .term "" = none := by decide +kernel
+example : killArgs .kill "123" = some #["-KILL", "--", "-123"] := by decide +kernel
+example : termArgs "" = none := by decide +kernel
+example : killNowArgs "42" = some #["-KILL", "--", "-42"] := by decide +kernel
+
+end LungSpec.DispatchRunRead
