@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Offline test of `lung-serve` (decision 0043 slice 5): a pool host's tick as one program. The product binary at its process boundary, with a fake `psql` (the store: it logs every
+# query and answers the snapshot, the claim, the renewals and the finish) and a fake `lung-work` (the worker: run writes the typed report where the supervisor named it, reap logs the id it
+# was asked to reap). What it pins: an empty pool claims nothing; an item is claimed BY ID, its run record made, its worker started with the claim and the report file, the item finished once
+# from the typed report (the summary names the outcome and the landed sha); a worker that reports nothing finishes nothing; a run record whose worker is dead is reaped and a live one left alone;
+# an off host reads no queue; a bad command line exits 2.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. .land/tool/lib/ran.sh
+D=$PWD/.lake/build/bin/lung-serve
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+fail() { echo "tier1: serve: $1" >&2; [ ! -f "$T/err" ] || sed 's/^/     | /' "$T/err" >&2; exit 1; }
+mkdir -p "$T/bin" "$T/home/runs" "$T/kept" "$T/tmp"
+body='{"id":"item9","deps":[],"keys":[],"class":"impl","needs":["lean"],"project":"lung","retries":1,"priority":5,"intent":"make the change WORK DISCIPLINE: be careful","done_when":"made"}'
+printf '{"msg_id":9,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at":1000,"vt_at":1000,"db_now":2000,"body":%s}\n' "$body" > "$T/snap.item"
+printf '{"msg_id":9,"gen":1,"body":%s}\n' "$body" > "$T/claim.item"
+cat > "$T/bin/psql" <<PSQL
+#!/bin/sh
+q=\$(cat); printf '%s\n' "\$q" >> "$T/log"
+case "\$q" in
+  *lung.snapshot*) [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
+  *lung.outcomes*) :;;
+  *lung.claim*) cat "$T/claim.item";;
+  *lung.renew*) echo t;;
+  *lung.finish*) echo t;;
+esac
+PSQL
+cat > "$T/bin/lung-work" <<WORK
+#!/bin/sh
+case "\$1" in
+  reap) echo "\$2" >> "$T/reaped"; echo "\$LUNG_HOST_PROFILE" > "$T/reap.profile";;
+  run) id=\$(sed -n 's/.*"claimed":"\([^"]*\)".*/\1/p' "\$LUNG_CLAIM_FROM"); cp "\$LUNG_CLAIM_FROM" "$T/worker.claim"; cp "\$LUNG_HOME/runs/\$id/run-spec.json" "$T/spec.copy" 2>/dev/null
+       echo "\$LUNG_REPORT_FILE" > "$T/worker.report"
+       [ "\$WORKER" = silent ] || printf '{"commit":"e999067d118e","landed":"e999067d118e","outcome":{"citations":[],"outcome":"done"},"calls":3,"promptTokens":10,"cachedTokens":5,"spent":42,"rounds":1}\n' > "\$LUNG_REPORT_FILE"
+       rm -rf "\$LUNG_HOME/runs/\$id";;
+esac
+PSQL_END_PLACEHOLDER
+WORK
+sed -i '$d' "$T/bin/lung-work"
+chmod +x "$T/bin/psql" "$T/bin/lung-work"
+jq -n '{id:"h1", labels:["lean"], quantum:600, patience:120, pressureCeil:250, memCeil:750, diskFloorGB:0, memFloorGB:0, sysCpuCeil:300, sysMemCeil:100, orchestrate_wall_s:3600}' > "$T/profile.json"
+serve() { env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$@" "$D" "$T/profile.json" pool 120 30 > "$T/out" 2> "$T/err"; }
+count() { grep -c -- "$1" "$T/log" 2>/dev/null || true; }
+reset() { rm -f "$T/log" "$T/snapshot" "$T/reaped" "$T/reap.profile" "$T/worker.claim" "$T/worker.report" "$T/spec.copy"; rm -rf "$T/kept/"* "$T/home/runs/"* "$T/home/pool.off"; }
+
+# an empty pool: nothing claimed, no run record
+reset; serve && ran_case || fail "an empty pool: serve failed"
+[ "$(count lung.claim)" = 0 ] && [ -z "$(ls "$T/home/runs")" ] && ran_case || fail "an empty pool claimed something or made a run record"
+# an item: claimed by id, run to its end, finished once from the typed report
+reset; cp "$T/snap.item" "$T/snapshot"; serve && ran_case || fail "a claimed item: serve failed"
+[ "$(count lung.claim)" = 1 ] && ran_case || fail "the item was not claimed exactly once"
+[ "$(jq -r .claimed "$T/worker.claim")" = item9 ] && [ "$(jq -r .gen "$T/worker.claim")" = 1 ] && ran_case || fail "the worker was not handed the claim"
+[ "$(cat "$T/worker.report")" = "$T/kept/item9/report.json" ] && ran_case || fail "the worker was not told the report file under the evidence directory"
+[ "$(count lung.finish)" = 1 ] && ran_case || fail "the item was not finished exactly once"
+S="$T/kept/item9/summary.json"
+[ "$(jq -r '.outcome + "," + .kind + "," + .landedSha' "$S")" = "landed,verified,e999067" ] && ran_case || fail "the summary does not say landed, verified, with the sha"
+[ "$(jq -r '.calls, .project, .host' "$S" | paste -sd,)" = "3,lung,h1" ] && ran_case || fail "the summary lacks the worker's numbers or the item's identity"
+[ "$(jq -r '.what' "$S")" = "make the change" ] && ran_case || fail "the label is not the intent up to the discipline marker"
+[ "$(jq -r '(.deadlineMs / 1000 | floor) - (now | floor) | . > 4100 and . < 4300' "$T/spec.copy")" = true ] && ran_case || fail "the deadline is not now plus the wall plus slack"
+grep -q "claimed item9" "$T/err" && ran_case || fail "the claim is not said"
+# a worker that reports nothing: nothing is finished
+reset; cp "$T/snap.item" "$T/snapshot"; serve WORKER=silent && ran_case || fail "a silent worker: serve failed"
+[ "$(count lung.finish)" = 0 ] && [ ! -e "$T/kept/item9/summary.json" ] && ran_case || fail "a silent worker's item was finished"
+grep -q "ended without finishing" "$T/err" && ran_case || fail "a run that ended without a report is not said"
+# re-attach: a dead worker's record is reaped (by `lung-work reap`, handed the profile), a live one left alone
+reset; mkdir -p "$T/home/runs/dead1" "$T/home/runs/live1"
+echo 99999999 > "$T/home/runs/dead1/pid"; echo 1 > "$T/home/runs/dead1/start"
+echo $$ > "$T/home/runs/live1/pid"; awk '{print $22}' /proc/$$/stat > "$T/home/runs/live1/start"
+serve && ran_case || fail "re-attach: serve failed"
+[ "$(cat "$T/reaped" 2>/dev/null)" = dead1 ] && ran_case || fail "the dead worker's record was not reaped (or the live one was)"
+[ "$(cat "$T/reap.profile")" = "$T/profile.json" ] && ran_case || fail "the reap was not handed the host profile serve holds"
+grep -q "live1 is running here" "$T/err" && ran_case || fail "a live worker was not left alone"
+# a run record already here for the claimed id: not run twice
+reset; cp "$T/snap.item" "$T/snapshot"; mkdir -p "$T/home/runs/item9"; echo $$ > "$T/home/runs/item9/pid"; awk '{print $22}' /proc/$$/stat > "$T/home/runs/item9/start"
+serve && ran_case || fail "an existing record: serve failed"
+[ ! -e "$T/worker.claim" ] && grep -q "has a run record here already" "$T/err" && ran_case || fail "an item with a run record here was run again"
+# a claim that cannot be understood is refused by name, never run under a made-up value
+reset; cp "$T/snap.item" "$T/snapshot"; cp "$T/claim.item" "$T/claim.item.good"; printf '{"msg_id":9,"gen":1,"body":{"id":"item9","intent":"x"}}\n' > "$T/claim.item"
+rc=0; serve || rc=$?
+[ "$rc" = 2 ] && grep -q 'the claim has no `project`' "$T/err" && ran_case || fail "a claim without a project was not refused by name (exit $rc)"
+[ -z "$(ls "$T/home/runs")" ] && [ ! -e "$T/worker.claim" ] && ran_case || fail "a refused claim made a run record or started a worker"
+cp "$T/claim.item.good" "$T/claim.item"
+# an off host reads no queue at all
+reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"
+[ ! -e "$T/log" ] && ran_case || fail "an off host read the queue"
+# a bad command line
+rc=0; env -i PATH="$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x "$D" only-one-argument >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] && ran_case || fail "a bad command line did not exit 2 (exit $rc)"
+ran_done test_serve
+echo "lung-serve: a pool host's tick is one program: an empty pool claims nothing, an item is claimed by id and run to its typed end, a silent worker finishes nothing, a dead worker's record is reaped and a live one left alone, an off host reads no queue: ok"

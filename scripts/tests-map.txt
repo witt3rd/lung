@@ -26,13 +26,13 @@ scripts/test_outcome.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve
 scripts/test_overflow.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_percall.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_pool_claim.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent pool/claim pool/enqueue pool/git/queue-git pool/lung-q-git scripts/git-hermetic.sh scripts/land-direct scripts/mock-serve.sh scripts/task
-scripts/test_pool_claim_review.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent pool/claim pool/lung-q scripts/git-hermetic.sh scripts/mock_llm.py scripts/task scripts/wt
 scripts/test_pool_route.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent pool/claim pool/lung-q scripts/git-hermetic.sh scripts/task scripts/wt
 scripts/test_provider_stall.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_read_many.sh: .land/tool/lib/ran.sh impl/Lung/Native.lean impl/Lung/guest.py spec/LungSpec/Preamble.lean
 scripts/test_reasoning_log.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_review.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_route.sh: .land/tool/lib/ran.sh bin:lung-agent pool/enqueue pool/task scripts/mock-decisions.py scripts/task
+scripts/test_serve.sh: .land/tool/lib/ran.sh bin:lung-serve bin:lung-work
 scripts/test_session.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_spend.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-decisions.py scripts/mock-serve.sh scripts/task
 scripts/test_standing_grant.sh: .land/tool/lib/ran.sh AGENTS.md CODEOWNERS docs/trust-ledger.md grants/standing.json scripts/chief-run scripts/closure-baseline.txt scripts/git-hermetic.sh scripts/land-direct scripts/protected-paths.txt scripts/protected-set.sh scripts/standing-grant

@@ -80,6 +80,11 @@ lean_exe «lung-work» where
   root := `Lung.WorkExe
   srcDir := "impl"
 
+/-- A pool host's tick as one program: reap dead workers, tick, and run what it claims with `lung-work` (decision 0043 slice 5: replaces `pool/claim --run`). -/
+lean_exe «lung-serve» where
+  root := `Lung.ServeExe
+  srcDir := "impl"
+
 /-- The dispatcher: a host's tick (read the host, choose, claim) over the vendored vbm-dispatcher machines; `lung-dispatch tick PROFILE QUEUE LEASE_S` (decision 0042). -/
 lean_exe «lung-dispatch» where
   root := `Lung.DispatchExe

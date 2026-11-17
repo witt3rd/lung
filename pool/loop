@@ -9,6 +9,11 @@ export LUNG_POOL_HOST=100.65.5.5 LUNG_POOL_PORT=54322 LUNG_POOL_DB=lungpool LUNG
 mkdir -p "$LUNG_HOME" "$LUNG_KEEP_RUN"; pw=LUNGPOOL_${h^^}_PASSWORD
 while true; do
   git -C "$HERE/.." pull -q --ff-only origin main 2>/dev/null
-  doppler run -p fleet -c dev_work --command "PGPASSWORD=\$$pw exec $HERE/claim --run" >> "$LUNG_HOME/loop.log" 2>&1 &
+  if [ "$(jq -r '.serve // 0' "$LUNG_HOST_PROFILE" 2>/dev/null)" = 1 ] && command -v lung-serve >/dev/null; then   # THE TICK AS A PROGRAM (decision 0043 slice 5): `lung-serve` in place of claim; absent or any other value is claim as before
+    tmpd=$(jq -r '.tmp // empty' "$LUNG_HOST_PROFILE"); [ -z "$tmpd" ] || { mkdir -p "$tmpd" && export TMPDIR=$tmpd; }   # where this host's scratch lives (a tmpfs /tmp is RAM)
+    doppler run -p fleet -c dev_work --command "PGPASSWORD=\$$pw exec lung-serve $LUNG_HOST_PROFILE pool ${LUNG_POOL_LEASE:-120} ${LUNG_POOL_BEAT:-30}" >> "$LUNG_HOME/loop.log" 2>&1 &
+  else
+    doppler run -p fleet -c dev_work --command "PGPASSWORD=\$$pw exec $HERE/claim --run" >> "$LUNG_HOME/loop.log" 2>&1 &
+  fi
   sleep 20
 done
