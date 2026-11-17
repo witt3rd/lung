@@ -55,7 +55,7 @@ def body (tmp : String) (run : Lung.OrchestrateAgent.Spec → IO.Ref Nat → Nat
   if !same eb (.agentFinished doneO none 3) then bad := bad ++ [s!"(b) a resumed round reported {repr eb}, not done, no new commit and the 3 picodollars of this round"]
   let args := (← (IO.FS.readFile s!"{tmp}/args") <|> pure "")
   if args != s!"--continue\n{jb}\n--message-file\n{tmp}/scratch/feedback-2.txt\n" then bad := bad ++ [s!"(b) a resume was started with {args.replace "\n" " "}"]
-  if (← (IO.FS.readFile s!"{tmp}/scratch/feedback-2.txt") <|> pure "") != fb.text then bad := bad ++ ["(b) the feedback file is not the failure, whole"]
+  if (← (IO.FS.readFile s!"{tmp}/scratch/feedback-2.txt") <|> pure "") != LungSpec.OrchestrateAgentRead.framed fb then bad := bad ++ ["(b) the feedback file is not the framed failure"]
   -- (c) a blocked end commits nothing, even with a change in the worktree
   let jc ← writeJournal tmp "c" [Rec.toEntry (call true (some 1)), LungSpec.Outcome.record (.blocked .budget "spent" [])]
   IO.FS.writeFile s!"{wt}/a.txt" "three\n"

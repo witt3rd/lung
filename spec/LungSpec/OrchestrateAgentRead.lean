@@ -39,10 +39,66 @@ def outFile (scratch : String) : String := s!"{scratch}/agent.out"
 /-- Where the feedback of a resume round is written. -/
 def feedbackPath (scratch : String) (round : Nat) : String := s!"{scratch}/feedback-{round}.txt"
 
-/-- The feedback file of a round: none for a first run; for a resume, its path and the failure, whole. -/
+/-- What the worker is told BEFORE the failure's own words when a gate is red. The same for every cause: the change does not land until the gate is green, whoever caused the failure, and "this is not mine" is never a reason to stop. -/
+def checksPreamble : String :=
+  "The lander ran the checks on your commit and they FAILED. Your change does not land until they pass, and that holds whoever caused the failure. Fix it, whatever the cause:\n" ++
+  "- If your change broke something, repair your change.\n" ++
+  "- If the failure is in something you did not touch (a check that depends on the machine's load or the clock, a generated file that is stale on the base, a flaky test), it is still yours to resolve: re-run what failed to see whether it reproduces, and if it does, fix its cause. Tests, scripts and generated files are ordinary code here and you may change them.\n" ++
+  "- If it does not reproduce on a re-run, say so in your finish report and finish without changes: the same commit is validated again at once.\n" ++
+  "Never finish by saying that a failure is not yours and leaving it. The lander's report, whole, follows.\n\n"
+
+def conflictPreamble : String :=
+  "Your commit conflicts with the base (someone landed in the same place). Rebase your work onto the current base and resolve the conflict, keeping the intent of both changes, then finish. The lander's report, whole, follows.\n\n"
+
+def findingsPreamble : String :=
+  "Reviewers found defects in your change. Fix each one, or say in your finish report why a finding does not apply. The findings, whole, follow.\n\n"
+
+/-- The words of a resume round: the preamble of the failure's typed kind, then the failure whole. -/
+def framed : Feedback → String
+  | .checks r => checksPreamble ++ (Feedback.checks r).text
+  | .conflict r => conflictPreamble ++ (Feedback.conflict r).text
+  | .findings fs => findingsPreamble ++ (Feedback.findings fs).text
+
+/-- The failure's own words are never cut, summarised or reordered: they are the END of what the worker reads. -/
+theorem framed_ends_with_report (fb : Feedback) : ∃ p, framed fb = p ++ fb.text := by
+  cases fb with
+  | checks r => exact ⟨checksPreamble, rfl⟩
+  | conflict r => exact ⟨conflictPreamble, rfl⟩
+  | findings fs => exact ⟨findingsPreamble, rfl⟩
+
+/-- Non-vacuity: a concrete failure is framed by its kind's preamble and nothing else. -/
+example : framed (.checks "boom") = checksPreamble ++ "boom" := by decide +kernel
+
+/-- The feedback file of a round: none for a first run; for a resume, its path and the framed failure (the preamble, then the failure whole). -/
 def feedbackOf (scratch : String) (round : Nat) : AgentMode → Option (String × String)
   | .first => none
-  | .resume fb => some (feedbackPath scratch round, fb.text)
+  | .resume fb => some (feedbackPath scratch round, framed fb)
+
+/-- The commit a round reports. A round that moved `HEAD` reports the new head. A round that changed NOTHING reports none when it was the first (nothing was ever delivered: the orchestrator closes it `noProgress`), but the branch head when it was a RESUME: the earlier round's commit is still the work, the worker has judged the failure not to be the change's (a load-dependent check, a flake) and the orchestrator validates that same commit again instead of closing a good change as stuck. -/
+def roundCommit (mode : AgentMode) (headBefore head : Option String) : Option String :=
+  match head with
+  | none => none
+  | some h =>
+    if some h == headBefore then
+      (match mode with
+       | .first => none
+       | .resume _ => some h)
+    else some h
+
+theorem roundCommit_moved (mode : AgentMode) (b : Option String) (h : String) (hne : (some h == b) = false) : roundCommit mode b (some h) = some h := by
+  unfold roundCommit; simp [hne]
+
+theorem roundCommit_first_unchanged (h : String) : roundCommit .first (some h) (some h) = none := by
+  unfold roundCommit; simp
+
+theorem roundCommit_resume_unchanged (fb : Feedback) (h : String) : roundCommit (.resume fb) (some h) (some h) = some h := by
+  unfold roundCommit; simp
+
+theorem roundCommit_no_head (mode : AgentMode) (b : Option String) : roundCommit mode b none = none := rfl
+
+example : roundCommit .first (some "a") (some "b") = some "b" := by decide +kernel
+example : roundCommit (.resume (.checks "x")) (some "a") (some "a") = some "a" := by decide +kernel
+example : roundCommit .first (some "a") (some "a") = none := by decide +kernel
 
 /-! ## What a round cost, and what follows the run's end -/
 
@@ -106,7 +162,7 @@ theorem command_args (launch : Array String) (bin : String) (args : Array String
 theorem feedbackOf_first (scratch : String) (round : Nat) : feedbackOf scratch round .first = none := rfl
 
 /-- A resume writes the failure, whole, to a file of its round in the evidence directory. -/
-theorem feedbackOf_resume (scratch : String) (round : Nat) (fb : Feedback) : feedbackOf scratch round (.resume fb) = some (feedbackPath scratch round, fb.text) := rfl
+theorem feedbackOf_resume (scratch : String) (round : Nat) (fb : Feedback) : feedbackOf scratch round (.resume fb) = some (feedbackPath scratch round, framed fb) := rfl
 
 /-- The path is the evidence directory, `/feedback-`, the round and `.txt`, each verbatim. -/
 theorem feedbackPath_eq (scratch : String) (round : Nat) : feedbackPath scratch round = scratch ++ "/feedback-" ++ toString round ++ ".txt" := by
@@ -177,7 +233,7 @@ example : argsOf "p" "j" (some "/s/f") = #["--continue", "j", "--message-file", 
 example : argv #["doppler", "run"] "agent" #["p"] = #["doppler", "run", "agent", "p"] := by decide
 example : argv #["scripts/task"] "" #["id", "p"] = #["scripts/task", "id", "p"] := by decide
 example : command #[] "a" #["p"] = #["-c", "exec \"$@\" 2>&1", "sh", "a", "p"] := by decide
-example : feedbackOf "/s" 2 (.resume (.checks "boom")) = some ("/s/feedback-2.txt", (Feedback.checks "boom").text) := rfl
+example : feedbackOf "/s" 2 (.resume (.checks "boom")) = some ("/s/feedback-2.txt", framed (.checks "boom")) := rfl
 example : feedbackOf "/s" 2 .first = none := rfl
 example : roundCost 12 12 = (12, 0) ∧ roundCost 12 15 = (15, 3) ∧ roundCost 12 9 = (12, 0) := by decide
 example : (match afterEnd 0 (some (.done [])) 4 with | .ok _ => true | .error _ => false) = true := rfl

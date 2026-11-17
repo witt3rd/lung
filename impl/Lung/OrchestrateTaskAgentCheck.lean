@@ -40,13 +40,16 @@ def body (tmp : String) (run : Lung.OrchestrateTaskAgent.Spec → IO.Ref Nat →
   let h1 ← head
   if !same ea (.agentFinished doneO (some h1) 12) then bad := bad ++ [s!"(a) a committing round reported {repr ea}"]
   if (← (IO.FS.readFile s!"{tmp}/args") <|> pure "") != "t-1\ndo the thing\nsecond line\n" then bad := bad ++ ["(a) scripts/task was not given ID and PROMPT"]
-  -- (b) a resume: `--continue ID FILE`, the failure whole in the file; nothing was committed THIS round, so none (HEAD is still the earlier round's commit); the cost is the delta
+  -- (b) a resume: `--continue ID FILE`, the failure framed and whole in the file; nothing was committed THIS round, so the branch head is reported (HEAD is still the earlier round's commit: the orchestrator validates it again); the cost is the delta
   let jb ← writeJournal tmp "b" [Rec.toEntry (call true (some 7)), Rec.toEntry (call true (some 5)), Rec.toEntry (call true (some 3)), LungSpec.Outcome.record doneO]
   let fb := Feedback.checks "tests failed: X\nsecond line"
   let eb ← run (mk jb false) (← IO.mkRef 12) 2 (.resume fb)
-  if !same eb (.agentFinished doneO none 3) then bad := bad ++ [s!"(b) a resumed round that committed nothing reported {repr eb}"]
+  if !same eb (.agentFinished doneO (some h1) 3) then bad := bad ++ [s!"(b) a resumed round that committed nothing must report the branch head, reported {repr eb}"]
   if (← (IO.FS.readFile s!"{tmp}/args") <|> pure "") != s!"--continue\nt-1\n{tmp}/scratch/feedback-2.txt\n" then bad := bad ++ ["(b) a resume was not started with --continue ID FILE"]
-  if (← (IO.FS.readFile s!"{tmp}/scratch/feedback-2.txt") <|> pure "") != fb.text then bad := bad ++ ["(b) the feedback file is not the failure, whole"]
+  if (← (IO.FS.readFile s!"{tmp}/scratch/feedback-2.txt") <|> pure "") != LungSpec.OrchestrateAgentRead.framed fb then bad := bad ++ ["(b) the feedback file is not the framed failure"]
+  -- (b2) a FIRST round that changed nothing reports none (nothing was ever delivered)
+  let eb2 ← run (mk jb false) (← IO.mkRef 15) 1 .first
+  if !same eb2 (.agentFinished doneO none 0) then bad := bad ++ [s!"(b2) a first round that changed nothing reported {repr eb2}"]
   -- (c) a repair round that commits again reports the NEW commit
   let ec ← run (mk jb true) (← IO.mkRef 12) 3 (.resume fb)
   let h2 ← head

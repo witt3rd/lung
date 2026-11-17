@@ -1,5 +1,6 @@
 import VbmOrchestrator
 import LungSpec.AgentEnd
+import LungSpec.OrchestrateAgentRead
 import Lung.OrchestrateAgent
 /-! # The orchestrator's agent port, first deployment: `scripts/task` as the agent step
 
@@ -43,7 +44,7 @@ def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : I
     | .first => pure none
     | .resume fb =>
       let p := s!"{sp.scratch}/feedback-{round}.txt"
-      IO.FS.writeFile p fb.text
+      IO.FS.writeFile p (LungSpec.OrchestrateAgentRead.framed fb)
       pure (some p)
   let asAgent : Lung.OrchestrateAgent.Spec :=
     { launch := sp.command, bin := "", cwd := sp.cwd, env := sp.env, workdir := sp.workdir, journal := sp.journal, scratch := sp.scratch, prompt := sp.prompt,
@@ -56,9 +57,7 @@ def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : I
   let cost := e.spent - before
   let o := e.outcome.getD (LungSpec.AgentEnd.noEnd code.toNat)
   let head ← headOf sp.workdir
-  let commit := match head with
-    | some h => if some h == headBefore then none else some h
-    | none => none
+  let commit := LungSpec.OrchestrateAgentRead.roundCommit mode headBefore head
   pure (.agentFinished o commit cost)
 
 end Lung.OrchestrateTaskAgent
