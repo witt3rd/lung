@@ -8,6 +8,7 @@ import LungSpec.WorkPlan
 import LungSpec.WorkLaunch
 import LungSpec.WorkOutcome
 import LungSpec.WorkRun
+import LungSpec.WorkSteps
 import Lung.OrchestrateWorkspace
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
@@ -43,22 +44,10 @@ def readLine (p : String) : IO String := do pure (trimmed ((← readOpt p).getD 
 /-- Is the path an executable file? (`test -x`) -/
 def executable? (p : String) : IO Bool := do pure ((← sh "test" #["-x", p]).1 == 0)
 
-/-! ## The host profile and the claim, as JSON values -/
-
-def key (j : Json) (k : String) : Option Json := WorkRun.member j k
-
-def strKey (j : Json) (k : String) : Option String := (key j k).bind (·.getStr?.toOption)
-
-def natKey (j : Json) (k : String) : Option Nat := (key j k).bind (·.getNat?.toOption)
+/-! ## The host profile and the claim: read by `LungSpec.WorkSteps` (`strKey`, `natKey`, `listOf`, ...) -/
 
 /-- A seconds setting of the host profile that guards the machine from a hung process (docs/limits.md): the profile's own value, else the one the shell has always used. -/
-def secondsOr (j : Json) (k : String) (dflt : Nat) : Nat := WorkRun.secondsOr (natKey j k) dflt
-
-/-- `.<obj>.<project>` of the profile: a list of strings. -/
-def listOf (prof : Json) (obj project : String) : List String :=
-  match (key prof obj).bind (fun o => key o project) with
-  | some (Json.arr a) => a.toList.filterMap (·.getStr?.toOption)
-  | _ => []
+def secondsOr (j : Json) (k : String) (dflt : Nat) : Nat := WorkRun.secondsOr (WorkSteps.natKey j k) dflt
 
 structure Ctx where
   prof : Json
@@ -130,27 +119,18 @@ def pruneKept (keep runId : String) : IO Unit := do
       let md ← e.path.metadata; pure (some ((md.modified.sec : Int), e.path.toString))) catch _ => pure [])
   for p in WorkRun.toPrune (entries.filterMap id) s!"{keep}/{runId}" do discard <| sh "rm" #["-rf", "--", p]
 
-/-- Keep the evidence and destroy what the run made: the steps and their order are `WorkRun.steps`, each run here. Idempotent. -/
+/-- Keep the evidence and destroy what the run made: the acts and their order are `WorkSteps.endActs`, each run here. Idempotent. -/
 def finish (c : Ctx) (m : Made) : IO Unit := do
   let keep ← keepRoot c
   let ws : Lung.OrchestrateWorkspace.Workspace := { repo := m.repo, path := m.work, branch := m.branch, scratch := m.scratch, base := m.base }
   let workExists ← if m.work.isEmpty then pure false else exists? m.work
-  let e : WorkRun.EndIn :=
-    { project := m.project, hasRepo := !m.repo.isEmpty, hasWork := !m.work.isEmpty, hasBase := !m.base.isEmpty, workExists, hasScratch := !m.scratch.isEmpty,
-      keep, home := c.home, landed := m.landed }
-  for s in WorkRun.steps e do
-    match s with
-    | .keepPatch => Lung.OrchestrateWorkspace.keepPatch ws
-    | .keepEvidence => keepEvidence keep c.id m.scratch
-    | .pruneKept => pruneKept keep c.id
-    | .wtClear => discard <| sh "scripts/wt" #["config", "state", "vars", "clear", "claim", "--branch", m.branch] (some m.repo)
-    | .wtRemove => discard <| sh "scripts/wt" #["remove", m.branch, "--force", "--foreground"] (some m.repo)
-    | .gitWorktreeRemove => discard <| sh "git" #["-C", m.repo, "worktree", "remove", "--force", m.work]
-    | .gitWorktreePrune => discard <| sh "git" #["-C", m.repo, "worktree", "prune"]
-    | .branchDelete => discard <| sh "git" #["-C", m.repo, "branch", "-D", m.branch]
-    | .rmdirWt => discard <| sh "rmdir" #[m.repo ++ ".wt"]
-    | .rmScratch => discard <| sh "rm" #["-rf", "--", m.scratch]
-    | .rmRunDir => discard <| sh "rm" #["-rf", "--", runDir c]
+  let e := WorkSteps.endIn m.project m.repo m.work m.base m.scratch keep c.home workExists m.landed
+  for a in WorkSteps.endActs e m.repo m.work m.branch m.scratch (runDir c) do
+    match a with
+    | .inl 0 => Lung.OrchestrateWorkspace.keepPatch ws
+    | .inl 1 => keepEvidence keep c.id m.scratch
+    | .inl _ => pruneKept keep c.id
+    | .inr (cmd, args, cwd) => discard <| sh cmd args.toArray cwd
 
 /-! ## The steps -/
 
@@ -164,50 +144,49 @@ def endWith (c : Ctx) (m : Made) (kind : String) : IO UInt32 := do
 /-- The router's line, or nothing: a non-zero exit is a refusal and the host's configured route stands (decision 0030). -/
 def askRouter (c : Ctx) (scratch : String) : IO (Option Json) := do
   let file := s!"{scratch}/route.item.json"
-  let intent := (strKey c.item "intent").getD ""
-  let opt (k : String) : Json := (key c.item k).getD Json.null
-  IO.FS.writeFile file (Json.mkObj [("intent", intent), ("route_class", opt "route_class"), ("route_reasoning", opt "route_reasoning")]).compress
-  let lungBin := (strKey c.prof "lung_bin").getD ""
+  IO.FS.writeFile file (WorkSteps.routerFile c.item).compress
+  let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
   let (code, out, err) ← sh "doppler" #["run", "-p", "fleet", "-c", "dev_work", "--", lungBin, "route", file] none
     #[("LUNG_MODEL", none), ("LUNG_REASONING", none), ("LUNG_HOST_PROFILE", some c.profPath)]
   if code != 0 then
-    say c s!"route {c.id}: the router refused ({trimmed (err.splitOn "\n").head!}): the host's configured route is used, recorded as default"
+    say c s!"route {c.id}: the router refused ({WorkSteps.firstLine err}): the host's configured route is used, recorded as default"
     return none
-  match Json.parse (trimmed out) with
-  | .ok j@(Json.obj _) => pure (some j)
-  | _ => pure none
+  pure (WorkSteps.routerAnswer out)
 
-/-- The router's answer as the agent's route and the class it chose: read from JSON here, decided by `WorkRun.routeOf`. -/
-def routeOf (c : Ctx) (answer : Option Json) : WorkEnv.Route × Option String :=
-  WorkRun.routeOf { model := (strKey c.prof "model").getD "", reasoning := (key c.prof "agent_env").bind (strKey · "LUNG_REASONING") }
-    (fun k => (key c.prof "classes").bind (fun cs => key cs k) |>.bind (strKey · "cache"))
-    { model := answer.bind (strKey · "model"), cls := answer.bind (strKey · "class"), reasoning := answer.bind (strKey · "reasoning") }
+/-- Stop the item at a step whose gate named a kind (`WorkSteps.gate`); nothing when the run goes on. -/
+def stopAt (c : Ctx) (made : Made) (gate : Option String) : IO (Option UInt32) := do
+  match gate with
+  | some k => pure (some (← endWith c made k))
+  | none => pure none
 
-/-- Run the worker. -/
+/-- Run the worker: the interpreter of the plan `WorkSetup` states (`Step -> effect -> exit code -> WorkSetup.next`). Each step is an effect; its exit code goes through its gate in `LungSpec.WorkSteps`,
+and a gate that names a kind ends the item with it. Which steps run, what each failure ends with and the paths and environments come from the spec. -/
 def run (c : Ctx) : IO UInt32 := do
   let project := c.project
-  let tool := (key c.prof "repos").bind (strKey · "lung") |>.getD ""
+  let tool := WorkSteps.repoPath c.prof "lung"
   let foreign := WorkRun.isForeign project
-  let given := ((key c.prof "repos").bind (strKey · project)).getD ""
-  let prep := (key c.prof "prep").bind (strKey · project)
+  let own := WorkSteps.runsPrebuild foreign
+  let checkTool := WorkSteps.runsTool foreign
+  let supplied := WorkSteps.repoPath c.prof project
+  let askCache := WorkSteps.runsCache foreign supplied
+  let prep := WorkSteps.prepOf c.prof project
   let mut made : Made := { project }
-  let step := fun (s : WorkSetup.Step) (code : Nat) => WorkSetup.next s code
   -- the project, the tool, the clone
-  if let .blocked k := step .project (if WorkItem.validProject project then 0 else 1) then return ← endWith c made k
-  if foreign then
-    if let .blocked k := step .tool (← do pure (if (← executable? s!"{tool}/scripts/task") then 0 else 1)) then return ← endWith c made k
-  let mut repo := given
-  if foreign && repo.isEmpty then
+  if let some r ← stopAt c made (WorkSteps.projectGate project) then return r
+  if checkTool then
+    if let some r ← stopAt c made (WorkSteps.gTool (WorkSteps.okCode (← executable? s!"{tool}/scripts/task"))) then return r
+  let mut repo := supplied
+  if askCache then
     let (code, out, err) ← sh s!"{tool}/pool/repo-cache" #[project]
-    if let .blocked k := step .cache code.toNat then say c s!"repo-cache {project}: {trimmed err}"; return ← endWith c made k
+    if let some k := WorkSteps.gCache code.toNat then say c s!"repo-cache {project}: {trimmed err}"; return ← endWith c made k
     repo := trimmed out
-  if let .blocked k := step .repo (if repo.isEmpty then 1 else 0) then return ← endWith c made k
+  if let some r ← stopAt c made (WorkSteps.gRepo (WorkSteps.foundCode repo)) then return r
   made := { made with repo }
   recordMade c made
   discard <| sh "timeout" #["60", "git", "-C", repo, "fetch", "-q", "origin", "main"]
   -- the branch: the first free name (WorkBranch)
   let (_, refs, _) ← sh "git" #["-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/"]
-  let taken := (refs.splitOn "\n").filter (!·.isEmpty)
+  let taken := WorkSteps.takenOf refs
   let branch := WorkPlan.branchOf taken c.id
   let tid := WorkRun.taskIdOf branch
   made := { made with branch }
@@ -219,35 +198,35 @@ def run (c : Ctx) : IO UInt32 := do
   recordMade c made
   -- the worktree
   let mut work := ""
-  if !foreign then
+  if own then
     let (code, out, err) ← sh "scripts/wt" #["switch", "-c", branch, "--base", "origin/main", "--no-cd", "--yes", "--format", "json"] (some repo)
-    if let .blocked k := step .worktree code.toNat then say c s!"worktree failed: {trimmed out} {trimmed err}"; return ← endWith c made k
-    work := ((Json.parse out).toOption.bind (strKey · "path")).getD ""
+    if let some k := WorkSteps.gWorktree code.toNat then say c s!"worktree failed: {trimmed out} {trimmed err}"; return ← endWith c made k
+    work := WorkSteps.worktreePath out
     discard <| sh "scripts/wt" #["config", "state", "vars", "set", s!"claim={c.id}", "--branch", branch] (some repo)
   else
     work := WorkRun.foreignWork repo tid
     let (code, _, err) ← sh "git" #["-C", repo, "worktree", "add", "-q", work, "-b", branch, "origin/main"]
-    if let .blocked k := step .worktree code.toNat then say c s!"worktree failed: {trimmed err}"; return ← endWith c made k
+    if let some k := WorkSteps.gWorktree code.toNat then say c s!"worktree failed: {trimmed err}"; return ← endWith c made k
   let toolDir := WorkRun.toolDir project work tool
   let base := trimmed (← sh "git" #["-C", work, "rev-parse", "HEAD"]).2.1
   made := { made with work, base }
   recordMade c made
-  say c s!"worktree {work} (project {project}, branch {branch}, base {base.take 9})"
+  say c s!"worktree {work} (project {project}, branch {branch}, base {WorkSteps.short base})"
   for d in ["home", "journals", "tmp"] do IO.FS.createDirAll s!"{scratch}/{d}"
   -- the project's toolchain on PATH (host profile tools.<project>)
-  let xtools := listOf c.prof "tools" project
+  let xtools := WorkSteps.listOf c.prof "tools" project
   let xpath := WorkRun.toolPath xtools
-  let xro := WorkRun.roPath xtools (listOf c.prof "ro" project)
+  let xro := WorkRun.roPath xtools (WorkSteps.listOf c.prof "ro" project)
   let oldPath := (← IO.getEnv "PATH").getD ""
-  let penv : Env := match WorkRun.pathPrefix xpath oldPath with | some p => #[("PATH", some p)] | none => #[]
+  let penv : Env := (WorkSteps.pathEnv xpath oldPath).toArray
   -- PREP: the project's own setup, outside the jail, harness time
   if let some pcmd := prep then
     let (code, out, err) ← sh "timeout" #["--foreground", toString (secondsOr c.prof "prep_s" 900), "bash", "-c", pcmd] (some work) penv
     IO.FS.writeFile s!"{scratch}/prep.log" (out ++ err)
     say c s!"prep: exit {code}"
-    if let .blocked k := step .prep code.toNat then return ← endWith c made k
+    if let some r ← stopAt c made (WorkSteps.gPrep code.toNat) then return r
   -- PREBUILD: bring the worktree's build up to date with the targets the finish gate names, outside the jail
-  if !foreign then
+  if own then
     if ← executable? s!"{work}/.land/land.d/prepare" then discard <| sh "./.land/land.d/prepare" #[] (some work) penv
     let (_, targets, _) ← sh "python3" #["-c", "import importlib.util as u, sys\ns = u.spec_from_file_location('g', sys.argv[1] + '/scripts/gate-finish.py'); m = u.module_from_spec(s); s.loader.exec_module(m); print(*m.BUILD)", work]
     let ts := WorkRun.words (trimmed targets)
@@ -256,37 +235,30 @@ def run (c : Ctx) : IO UInt32 := do
       let (code, out, err) ← sh "timeout" (#["--foreground", toString (secondsOr c.prof "build_s" 900), "mise", "exec", "--"] ++ ts.toArray) (some work) penv
       IO.FS.writeFile s!"{scratch}/build.log" (out ++ err)
       say c s!"prebuild: {" ".intercalate ts}: exit {code} in {(← nowMs) - t0 |>.div 1000}s"
-      if let .blocked k := step .build code.toNat then return ← endWith c made k
+      if let some r ← stopAt c made (WorkSteps.gBuild code.toNat) then return r
   -- THE ROUTER, then the plan
   let answer ← askRouter c scratch
-  let (route, cls) := routeOf c answer
+  let (route, cls) := WorkSteps.routeFor c.prof answer
   say c s!"route {c.id}: class {cls.getD "-"}, model {route.model}{route.reasoning.map (", reasoning " ++ ·) |>.getD ""}"
-  let landCmd := WorkRun.landCmd ((key c.prof "landers").bind (strKey · project)) (← executable? s!"{work}/.land/land-direct")
+  let landCmd := WorkRun.landCmd (WorkSteps.landerOf c.prof project) (← executable? s!"{work}/.land/land-direct")
   let owall := secondsOr c.prof "orchestrate_wall_s" 21600
   let deadlineMs := WorkRun.deadlineMs (← nowMs) owall
   let journal := WorkRun.journalPath scratch tid
   let mesh := (← IO.getEnv "LUNG_MESH").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung/mesh.json"
-  let lungBin := (strKey c.prof "lung_bin").getD ""
+  let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
   let wall := toString (secondsOr c.prof "wall_s" 900)
-  let facts : WorkPlan.Facts :=
-    { taskId := tid, host := mesh, scratch, workdir := work, journal, lungBin, landCmd, agentCommand := WorkLaunch.agentCommand toolDir wall, agentCwd := toolDir, taken,
-      session := true, route := some route, deadlineMs }
+  let facts := WorkSteps.factsOf tid mesh scratch work journal lungBin landCmd toolDir wall taken route deadlineMs
   -- the agent's own LUNG_ and MOCK_ variables are stripped from its environment (`WorkLaunch.strip`), the harness seams set (`WorkLaunch.seams`)
   let (_, envOut, _) ← sh "env" #["-0"]
   let ambient := WorkRun.ambientNames envOut
-  let launchEnv := fun (members : List (String × String)) =>
-    WorkLaunch.envList ambient true
-      { scratch, lungBin, members, repo := if foreign then some repo else none, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall }
+  let launchEnv := WorkSteps.launchEnv ambient scratch lungBin foreign repo xro xpath wall
   match WorkPlan.planWith launchEnv c.item c.prof cls facts with
   | .error r =>
     say c s!"no plan for {c.id}: {repr r}"
-    return ← endWith c made "badItem"
+    endWith c made WorkSteps.badItem
   | .ok plan =>
-    let spec := plan.spec
-    IO.FS.writeFile s!"{scratch}/orch-spec.json" (spec.compress ++ "\n")
-    let rvout := s!"{scratch}/review.json"
-    let lenv : Env := #[("LUNG_REVIEW_ENFORCE", none), ("LAND_DEADLINE", some "3600"), ("LAND_ATTEMPTS", some "30"), ("LUNG_REVIEW_OUT", some rvout)]
-      ++ (if foreign then #[("MISE_TRUSTED_CONFIG_PATHS", some s!"{c.home}/repos")] else #[])
+    IO.FS.writeFile s!"{scratch}/orch-spec.json" (plan.spec.compress ++ "\n")
+    let lenv : Env := (WorkSteps.reviewEnv scratch c.home foreign).toArray
     let t1 ← nowMs
     -- the orchestrator stays in this worker's session: the supervisor's group kill reaches it
     let child ← IO.Process.spawn { cmd := "timeout", args := #["--kill-after=60", toString owall, "lung-orchestrate", s!"{scratch}/orch-spec.json"], env := penv ++ lenv,
@@ -312,26 +284,25 @@ def runFromEnv : IO UInt32 := do
   let profPath := (← IO.getEnv "LUNG_HOST_PROFILE").getD s!"{home}/host.json"
   let some claimFile ← IO.getEnv "LUNG_CLAIM_FROM" | do IO.eprintln "lung-work: LUNG_CLAIM_FROM is not set"; pure 2
   let some reportFile ← IO.getEnv "LUNG_REPORT_FILE" | do IO.eprintln "lung-work: LUNG_REPORT_FILE is not set"; pure 2
-  let .ok prof := Json.parse (← IO.FS.readFile profPath) | do IO.eprintln s!"lung-work: {profPath} is not JSON"; pure 2
-  let .ok claim := Json.parse (← IO.FS.readFile claimFile) | do IO.eprintln s!"lung-work: {claimFile} is not JSON"; pure 2
-  let id := (strKey claim "claimed").getD ""
-  let item := (key claim "body").getD Json.null
-  let c : Ctx := { prof, profPath, home, me := (strKey prof "id").getD "?", id, item, project := (strKey item "project").getD "bad", claimFile, reportFile }
+  let some prof := WorkSteps.parseJson (← IO.FS.readFile profPath) | do IO.eprintln s!"lung-work: {profPath} is not JSON"; pure 2
+  let some claim := WorkSteps.parseJson (← IO.FS.readFile claimFile) | do IO.eprintln s!"lung-work: {claimFile} is not JSON"; pure 2
+  let (id, item) := WorkSteps.claimOf claim
+  let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf prof, id, item, project := WorkSteps.projectOf item, claimFile, reportFile }
   run c
 
 /-- `lung-work reap ID`: keep and destroy what a killed worker left. -/
 def reap (id : String) : IO UInt32 := do
   let home := (← IO.getEnv "LUNG_HOME").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung"
   let profPath := (← IO.getEnv "LUNG_HOST_PROFILE").getD s!"{home}/host.json"
-  let .ok prof := Json.parse (← IO.FS.readFile profPath) | do IO.eprintln s!"lung-work: {profPath} is not JSON"; pure 2
-  let c : Ctx := { prof, profPath, home, me := (strKey prof "id").getD "?", id, item := Json.null, project := "", claimFile := "", reportFile := "" }
+  let some prof := WorkSteps.parseJson (← IO.FS.readFile profPath) | do IO.eprintln s!"lung-work: {profPath} is not JSON"; pure 2
+  let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf prof, id, item := Json.null, project := "", claimFile := "", reportFile := "" }
   finish c (← loadMade home id)
   pure 0
 
 def main (args : List String) : IO UInt32 :=
-  match args with
-  | ["run"] => runFromEnv
-  | ["reap", id] => reap id
-  | _ => do IO.eprintln "usage: lung-work run | lung-work reap ID"; pure 2
+  match WorkSteps.parseArgs args with
+  | some none => runFromEnv
+  | some (some id) => reap id
+  | none => do IO.eprintln "usage: lung-work run | lung-work reap ID"; pure 2
 
 end Lung.WorkMain
