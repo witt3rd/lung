@@ -1,4 +1,5 @@
 import LungSpec.JailProtect
+import LungSpec.ProtectedPlan
 /-! # `lung-protected ROOT [REV]`: the crew jail's read-only set of one repository
 
 Prints the paths colon-separated, the form `LUNG_JAIL_PROTECT` takes. `REV` reads the repository at that revision (`git show` / `git ls-tree`), else its working tree.
@@ -20,16 +21,13 @@ def readAt (root : String) (rev : Option String) (path : String) : IO (Option St
     try pure (some (← IO.FS.readFile (p / path))) catch _ => pure none
 
 def main (args : List String) : IO UInt32 := do
-  let some (root, rev) := (match args with | [r] => some (r, none) | [r, v] => some (r, some v) | _ => none)
+  let some (root, rev) := LungSpec.ProtectedPlan.parseArgs args
     | IO.eprintln "usage: lung-protected ROOT [REV]"; pure 2
-  let listing ← match rev with
-    | some v => git root ["ls-tree", "-r", "--name-only", v]
-    | none => git root ["ls-files", "-co", "--exclude-standard"]
+  let listing ← git root (LungSpec.ProtectedPlan.listArgs rev)
   let some text := listing | IO.eprintln s!"lung-protected: git cannot list the files of {root}"; pure 2
-  let files := (text.splitOn "\n").filter (· ≠ "")
   let own ← readAt root rev "scripts/protected-paths.txt"
   let conf ← readAt root rev "scripts/land.conf"
-  IO.print (":".intercalate (LungSpec.JailProtect.protectedSet own conf files))
+  IO.print (LungSpec.ProtectedPlan.render own conf text)
   pure 0
 
 end Lung.ProtectedMain
