@@ -37,26 +37,18 @@ open Lean LungSpec
 namespace Lung.Judge
 
 /-- The endpoint, measured (decision 0026): the alpha decisions endpoint, not the chat-completions one. -/
-def defaultUrl : String := "https://openrouter.ai/api/alpha/decisions"
+def defaultUrl : String := LungSpec.JudgeRead.defaultUrl
 
 /-- The model, measured (decision 0026): a System One decisions model. -/
-def defaultModel : String := "typesafe/jev-1.14"
+def defaultModel : String := LungSpec.JudgeRead.defaultModel
 
 /-- The **silence** bound of one call in milliseconds (every byte received restarts it: `substrate/http.c`): about 0.3 s is a
 call, so this is ~300 times a call, and it ends a connection that stops answering. `docs/limits.md` names the harm (a hung
 connection) and says it is a silence deadline, which is what the substrate enforces. -/
-def defaultTimeoutMs : Nat := 100000
+def defaultTimeoutMs : Nat := LungSpec.JudgeRead.defaultTimeoutMs
 
 /-- The audit trail: one typed record per call, so thresholds can be calibrated later (the model gives no explanation). -/
-def journalName : String := "judgments.jsonl"
-
-/-- The state file's object, or `none` when it is not JSON or is not a JSON object (a list, a number, a broken file). -/
-def stateOfFile (text : String) : Option Json :=
-  match Json.parse text with
-  | .ok j => match j with
-    | .obj _ => some j
-    | _ => none
-  | .error _ => none
+def journalName : String := LungSpec.JudgeRead.journalName
 
 /-- The state file's text, or `none` when it cannot be read at all. -/
 def readText? (path : String) : IO (Option String) := do
@@ -72,7 +64,7 @@ timeout, a reply that does not decode. It is the spec's `JudgeRun.judgmentsOf` o
 the spec proves is `failed` for the whole set (`JudgeRun.set_judgments_failed_witness`): the same function a good reply
 goes through, so there is one path and not two. -/
 def allFailed (qs : List (String × JudgeWire.Question)) : List (String × Judge.Judgment) :=
-  JudgeRun.judgmentsOf "" (Json.mkObj []) qs
+  JudgeRead.failedAll qs
 
 /-- **A call that could not be made renders every question `failed`**, whatever the set: that is the spec's fail-closed
 rule applied by the one function, not a second one beside it. -/
@@ -82,8 +74,7 @@ theorem allFailed_is_judgmentsOf (qs : List (String × JudgeWire.Question)) :
 /-- Where the audit trail lives: `$LUNG_HOME/judgments.jsonl`, else `~/.lung/judgments.jsonl` (the directory is made
 first; a trail that cannot be written is not a reason to fail a judgment, so a failed append is ignored). -/
 def trailPath : IO String := do
-  let home := (← IO.getEnv "LUNG_HOME").getD (((← IO.getEnv "HOME").getD ".") ++ "/.lung")
-  pure (home ++ "/" ++ journalName)
+  pure (JudgeRead.trailOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME"))
 
 /-- **Append one record to the audit trail**, durably (`Lung.appendDurable`: write, fsync, fsync of the directory). A
 failure to append is ignored: the judgment the caller asked for is the line on stdout, and a read-only home must not turn a
@@ -141,24 +132,12 @@ def run (setName stateFile : String) : IO UInt32 := do
   let some bound := deadline (← timeoutMs)
     | return ← emit (LungSpec.CliPlan.usageSay .judge)
   let trail ← trailPath
-  let model := (← IO.getEnv "LUNG_JUDGE_MODEL").getD defaultModel
-  let url := (← IO.getEnv "LUNG_JUDGE_URL").getD defaultUrl
-  let key := (← IO.getEnv "OPENROUTER_API_KEY").getD ""
+  let model := JudgeRead.modelOf (← IO.getEnv "LUNG_JUDGE_MODEL")
+  let url := JudgeRead.urlOf (← IO.getEnv "LUNG_JUDGE_URL")
+  let key := JudgeRead.keyOf (← IO.getEnv "OPENROUTER_API_KEY")
   let report ← readState stateFile
-  let state := report.text.bind stateOfFile
-  let (js, reply) ← match state with
-    | none => pure (allFailed qs, none)
-    | some st =>
-      let r : JudgeWire.Request := JudgeRun.requestOf model st qs
-      if key.isEmpty then pure (allFailed qs, none)
-      else
-        match ← post url key (JudgeRun.requestBody r) bound with
-        | .error _ => pure (allFailed qs, none)
-        | .ok body =>
-          match Json.parse body with
-          | .ok reply => pure (JudgeRun.judgmentsOf model reply qs, some reply)
-          | .error _ => pure (allFailed qs, none)
-  let usage := reply.map JudgeRun.usageOf |>.getD {}
+  let sent ← (JudgeRead.requestFor model key (JudgeRead.stateOfText report.text) qs).mapM fun body => post url key body bound
+  let (js, usage) := JudgeRead.settle model qs (sent.bind Except.toOption)
   appendRecord trail (JudgeRun.record setName report.hash js usage)
   emit (LungSpec.CliPlan.judgeSay setName js)
 
