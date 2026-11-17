@@ -53,17 +53,17 @@ def fileLogFenced (path : String) : IO LogBackend := do
   pure { fileLog path with
     fenced := true
     acquire := do
-      let h ← IO.FS.Handle.mk (path ++ ".lock") .write
+      let h ← IO.FS.Handle.mk (LungSpec.JnlRead.lockPath path) .write
       unless ← h.tryLock (exclusive := true) do
-        throw (IO.userError s!"journal: another live process holds {path} (it is being written; recover only after it has stopped)")
+        throw (IO.userError (LungSpec.JnlRead.heldMsg path))
       held.set (some h)
     release := do held.set none
     reset := do IO.FS.writeFile path "" }
 
 /-- Is a writer alive on this journal? It is when its `flock` is held; a crashed or finished writer has let go (the OS releases it). Reads only. -/
 def writerLive (path : String) : IO Bool := do
-  unless ← System.FilePath.pathExists (path ++ ".lock") do return false
-  let h ← IO.FS.Handle.mk (path ++ ".lock") .append
+  unless ← System.FilePath.pathExists (LungSpec.JnlRead.lockPath path) do return false
+  let h ← IO.FS.Handle.mk (LungSpec.JnlRead.lockPath path) .append
   if ← h.tryLock (exclusive := true) then
     h.unlock
     return false
@@ -95,10 +95,10 @@ def driveIO (signed : Bool) (mac : Nat → Digest → Bytes) (sh : Table) (st : 
 how a record is read and what the signature's verdict means are the spec's (`LungSpec.JournalOpen`, `LungSpec.JournalDrive`); the writer's recovery and the reading are the library's. -/
 def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) :
     IO (Journal × Array Entry) := do
-  let mode := LungSpec.JournalOpen.start writer fresh signPath.isSome
-  if mode.acquire then raw.acquire        -- one live writer per journal
-  if mode.reset then raw.reset            -- only after the place is ours: a refused second process must not touch the live journal
-  if mode.dropSig then if let some sp := signPath then (IO.FS.removeFile (Lung.Sign.sigPath sp)).catchExceptions fun _ => pure ()
+  let (acquire, reset, dropSig) := LungSpec.JnlRead.openPlan writer fresh signPath.isSome
+  if acquire then raw.acquire        -- one live writer per journal
+  if reset then raw.reset            -- only after the place is ours: a refused second process must not touch the live journal
+  if dropSig then if let some sp := signPath then (IO.FS.removeFile (Lung.Sign.sigPath sp)).catchExceptions fun _ => pure ()
   let signed := signPath.isSome
   let mac := macReal (asciiOf (← if signed then Lung.Sign.loadKey else pure ""))
   let st0 := (step params St.init .takeOver).1
@@ -110,7 +110,7 @@ def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer :
   let (r, v) ← run (readSigned params mac (if signed then raw.sh else { raw.sh with getSig := pure none }))
   let es ← ofExcept (LungSpec.JournalDrive.decodeFrom 1 r.entries)
   -- the signature must match the chain: a journal rewritten or cut back is refused (fails closed, in the library's `readSigned`)
-  match LungSpec.JournalOpen.sigNote (← IO.getEnv "LUNG_REQUIRE_SIG").isSome es.length (LungSpec.JournalDrive.verdictView v) with
+  match LungSpec.JournalOpen.sigNote (LungSpec.JnlRead.requireSig (← IO.getEnv "LUNG_REQUIRE_SIG")) es.length (LungSpec.JournalDrive.verdictView v) with
   | .ok note => note.forM IO.eprintln
   | .error err => throw (IO.userError err)
   pure ({ raw, st := ← IO.mkRef st, signed, mac }, es.toArray)
@@ -119,7 +119,7 @@ def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer :
 def Journal.state (j : Journal) : IO (Digest × Nat) := do
   match LungSpec.JournalDrive.readyOf (← j.st.get) with
   | some x => pure x
-  | none => throw (IO.userError "journal: the writer is not live (an earlier write failed, or this journal was opened to read)")
+  | none => throw (IO.userError LungSpec.JnlRead.notLiveMsg)
 
 def Journal.head (j : Journal) : IO String := do
   pure (String.fromUTF8! (← j.state).1.toByteArray)
@@ -128,7 +128,7 @@ def Journal.count (j : Journal) : IO Nat := do pure (← j.state).2
 
 /-- Append a record durably and advance the head (and the signature, when the head is signed). Returns when the library has made the record, and its signature, durable. -/
 def Journal.append (j : Journal) (e : Entry) : IO Unit := do
-  let some b := LungSpec.JournalDrive.bodyEntry e | throw (IO.userError "journal: a record's body holds a newline")
+  let some b := LungSpec.JournalDrive.bodyEntry e | throw (IO.userError LungSpec.JnlRead.newlineMsg)
   let (_, c) ← j.state
   let st ← j.st.get
   let (st', err) ← driveIO j.signed j.mac j.raw.sh st (.append st.gen b)
@@ -163,7 +163,7 @@ def memLog (store : IO.Ref ByteArray) (held : Option (IO.Ref Bool) := none) : Lo
       getSig := pure none }
   fenced := held.isSome
   acquire := match held with
-    | some h => do if ← h.get then throw (IO.userError "journal: another live writer holds this journal") else h.set true
+    | some h => do if ← h.get then throw (IO.userError LungSpec.JnlRead.memHeldMsg) else h.set true
     | none => pure ()
   release := match held with | some h => h.set false | none => pure ()
   reset := store.set ByteArray.empty
