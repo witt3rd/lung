@@ -1,0 +1,239 @@
+import LungSpec.WorkEnv
+import Lean.Data.Json
+/-! # WorkProfile: the numbers a worker takes from the host profile, with NO defaults (decision 0043, slice 2; roadmap section 3)
+
+TODAY `pool/claim` defaults numbers silently, in `jq` reads of the host profile (`~/.lung/host.json`), inside the orchestrated path:
+
+* the class fuse: `(.classes[$c].fuse_usd // .orchestrate_fuse_usd // 2)` and then `[ -n "$fuse_usd" ] || fuse_usd=2` (line 399): a profile with no fuse runs under a fuse of 2 dollars nobody chose;
+* `LUNG_CALLS_PER_HOUR="$(p '.calls_per_hour // 60')"` and `LUNG_VERIFY_ROUNDS="$(p '.verify_rounds // 6')"` (line 318): the call breaker and the verify rounds of a worker nobody set;
+* `owall=$(p '.orchestrate_wall_s // 21600')` (the item's wall; lines 171 and 423) and `"$(p '.wall_s // 900')"` (the agent's wall; lines 424 and 451);
+* the ones outside the worker's own numbers, listed so they are not forgotten: `repair_rounds // 6` (the old repair loop), `prep_s // 900` and `build_s // 900` (prep and prebuild), `pressureCeil // 250`,
+  `memCeil // 750`, `memFloorGB // 8`, `diskFloorGB // 20` (the headroom guard), `LUNG_POOL_LEASE:-120`, `LUNG_POOL_BEAT:-30`, `LUNG_PATIENCE:-120`, `LUNG_QUANTUM:-600` (the dispatcher's), `LUNG_MOCK_BUDGET:-100000`
+  (the mock worker's), and the `// 0` switches (`dispatch`, `supervise`, `orchestrate`, `review_enforce`, which are flags, not numbers).
+
+The rule (AGENTS.md "No caps, no limits of our own" and decision 0043): **every number a worker uses is the host profile's, and a missing one is a typed refusal, never a guessed default.** This module
+STATES the reading of the profile that keeps the rule. **Nothing calls it** (decision 0043 slice 2 lands the spec first; no `impl/` imports it); the boundary check against the real `jq` reads is
+`Lung.WorkProfileCheck`.
+
+* `profileOf` reads `LungSpec.WorkEnv.Profile` from the profile JSON. REQUIRED: `model`, `calls_per_hour`, `verify_rounds` and the fuse; OPTIONAL: `window`, `agent_env`, `usd_per_mtok_in`, `usd_per_mtok_cached`,
+  `usd_per_mtok_out` (an absent optional is `none`, never a number). The first missing required key, in that order, is the refusal.
+* `fuseOf` is the fuse of a routed class: the class's own `classes.<c>.fuse_usd`, else the host's `orchestrate_fuse_usd`, else the refusal `missing "orchestrate_fuse_usd"`. There is NO default.
+* **The fuse is DECIMAL TEXT carried verbatim** (never parsed here): a JSON string is kept byte for byte; a JSON number is rendered by Lean's `JsonNumber.toString`, which canonicalises a trailing zero
+  (`2.50` becomes `2.5`; `jq` 1.8 prints the literal `2.50`). A profile that wants the exact text writes the fuse as a JSON string.
+* A JSON `null` is an absent key (the reading `jq`'s `//` has); an empty fuse text is refused (the shell's `[ -n "$fuse_usd" ] || fuse_usd=2` made it 2).
+* The order of `agent_env` entries is the key order of the decoded object (sorted), where `jq`'s `to_entries` keeps the file's order: the keys are distinct, so the set of members is the same and only their
+  order in the list differs (the check compares in sorted order).
+
+Proved: `fuseOf_class_wins`, `fuseOf_host_when_class_has_none`, `fuseOf_refuses_when_neither` (the old default 2 is gone), `profileOf_refuses_missing_calls_per_hour`, `profileOf_carries_model`; each has a
+concrete non-vacuity witness beside it (`fuseOf_class_wins_witness`, `fuseOf_host_when_class_has_none_witness`, `fuseOf_refuses_when_neither_witness`,
+`profileOf_refuses_missing_calls_per_hour_witness`, `profileOf_carries_model_witness`). What is NOT proved: that `jq` and `Lean.Json` read every profile alike (the suite tries a fixed corpus). -/
+open Lean
+
+namespace LungSpec.WorkProfile
+
+/-- Why a profile is refused: a typed reason, never a guessed number. -/
+inductive Refusal where
+  /-- A required key is absent (or `null`). -/
+  | missing (key : String)
+  /-- A key holds a value of the wrong JSON type (a number that is not a natural number, a fuse that is not text or a number). -/
+  | wrongType (key : String)
+  /-- A text that must not be empty is empty (the fuse). -/
+  | empty (key : String)
+  deriving Repr, DecidableEq
+
+/-- A key of an object, when it is present and not `null` (`jq`'s `//` treats `null` as absent). -/
+def fieldOf (j : Json) (k : String) : Option Json :=
+  match j.getObjVal? k with
+  | .ok Json.null => none
+  | .ok v => some v
+  | .error _ => none
+
+/-- A required natural number. -/
+def natField (j : Json) (k : String) : Except Refusal Nat :=
+  match fieldOf j k with
+  | none => .error (.missing k)
+  | some v => match v.getNat? with
+    | .ok n => .ok n
+    | .error _ => .error (.wrongType k)
+
+/-- A decimal text carried verbatim: a string as it is, a number as Lean renders it; the empty text is refused and no other type is text. -/
+def textOf (k : String) (v : Json) : Except Refusal String :=
+  match v with
+  | .str s => if s.isEmpty then .error (.empty k) else .ok s
+  | .num n => .ok n.toString
+  | _ => .error (.wrongType k)
+
+/-- An optional natural number: absent is `none`. -/
+def optNat (j : Json) (k : String) : Except Refusal (Option Nat) :=
+  match fieldOf j k with
+  | none => .ok none
+  | some v => match v.getNat? with
+    | .ok n => .ok (some n)
+    | .error _ => .error (.wrongType k)
+
+/-- An optional decimal text: absent is `none`. -/
+def optText (j : Json) (k : String) : Except Refusal (Option String) :=
+  match fieldOf j k with
+  | none => .ok none
+  | some v => (textOf k v).map some
+
+/-- The profile's `agent_env`, unfiltered, as text members in the object's key order; absent is the empty list. -/
+def agentEnvOf (j : Json) : Except Refusal (List (String × String)) :=
+  match fieldOf j "agent_env" with
+  | none => .ok []
+  | some v => match v.getObj? with
+    | .error _ => .error (.wrongType "agent_env")
+    | .ok o => o.toList.mapM (fun kv => (textOf "agent_env" kv.2).map (fun s => (kv.1, s)))
+
+/-- The class's own fuse entry, when the item was routed to a class that names one: `classes.<cls>.fuse_usd`. -/
+def classFuse (j : Json) (cls : Option String) : Option Json :=
+  match cls with
+  | none => none
+  | some c => ((fieldOf j "classes").bind (fun cs => fieldOf cs c)).bind (fun e => fieldOf e "fuse_usd")
+
+/-- **The fuse**: the class's own `fuse_usd`, else the host's `orchestrate_fuse_usd`, else a refusal. There is no default (the shell's `// 2` and `fuse_usd=2` are gone). Carried as text, never parsed. -/
+def fuseOf (j : Json) (cls : Option String) : Except Refusal String :=
+  match classFuse j cls with
+  | some v => textOf "fuse_usd" v
+  | none => match fieldOf j "orchestrate_fuse_usd" with
+    | some v => textOf "orchestrate_fuse_usd" v
+    | none => .error (.missing "orchestrate_fuse_usd")
+
+/-- The profile, given the fuse its caller chose (the class's or the host's): the required keys in the order `model`, `calls_per_hour`, `verify_rounds`, then the optional ones. -/
+def profileWith (j : Json) (fuse : String) : Except Refusal WorkEnv.Profile :=
+  match fieldOf j "model" with
+  | none => .error (.missing "model")
+  | some mv =>
+    match mv with
+    | .str m =>
+      match natField j "calls_per_hour" with
+      | .error r => .error r
+      | .ok calls =>
+        match natField j "verify_rounds" with
+        | .error r => .error r
+        | .ok rounds =>
+          match optNat j "window" with
+          | .error r => .error r
+          | .ok w =>
+            match agentEnvOf j with
+            | .error r => .error r
+            | .ok ae =>
+              match optText j "usd_per_mtok_in" with
+              | .error r => .error r
+              | .ok pin =>
+                match optText j "usd_per_mtok_cached" with
+                | .error r => .error r
+                | .ok pc =>
+                  match optText j "usd_per_mtok_out" with
+                  | .error r => .error r
+                  | .ok pout =>
+                    .ok { model := m, callsPerHour := calls, verifyRounds := rounds, window := w, agentEnv := ae,
+                          fuseUsd := fuse, priceIn := pin, priceCached := pc, priceOut := pout }
+    | _ => .error (.wrongType "model")
+
+/-- **The profile for a routed class**: the class's fuse if it names one, else the host's; a missing fuse is the refusal (after `model`, `calls_per_hour` and `verify_rounds`, in the order of the list of required keys). -/
+def profileOfClass (j : Json) (cls : Option String) : Except Refusal WorkEnv.Profile :=
+  match fuseOf j cls with
+  | .ok f => profileWith j f
+  | .error r =>
+    match profileWith j "" with
+    | .error r' => .error r'
+    | .ok _ => .error r
+
+/-- **The host profile**: every required key (`model`, `calls_per_hour`, `verify_rounds`, the host's `orchestrate_fuse_usd`) or a refusal naming the first one missing. -/
+def profileOf (j : Json) : Except Refusal WorkEnv.Profile := profileOfClass j none
+
+/-! ## The fuse -/
+
+/-- **The class's own fuse wins**: when the class names one that is valid text, it is the fuse, whatever the host says. -/
+theorem fuseOf_class_wins (j : Json) (cls : Option String) (v : Json) (s : String)
+    (hc : classFuse j cls = some v) (hv : textOf "fuse_usd" v = .ok s) : fuseOf j cls = .ok s := by
+  unfold fuseOf; rw [hc]; exact hv
+
+/-- **With no class fuse, the host's is the fuse.** -/
+theorem fuseOf_host_when_class_has_none (j : Json) (cls : Option String) (v : Json) (s : String)
+    (hc : classFuse j cls = none) (hh : fieldOf j "orchestrate_fuse_usd" = some v)
+    (hv : textOf "orchestrate_fuse_usd" v = .ok s) : fuseOf j cls = .ok s := by
+  unfold fuseOf; rw [hc]; simp only [hh]; exact hv
+
+/-- **With neither, a refusal, never a default**: the old `// 2` is gone. -/
+theorem fuseOf_refuses_when_neither (j : Json) (cls : Option String)
+    (hc : classFuse j cls = none) (hh : fieldOf j "orchestrate_fuse_usd" = none) :
+    fuseOf j cls = .error (.missing "orchestrate_fuse_usd") := by
+  unfold fuseOf; rw [hc]; simp only [hh]
+
+/-- A profile for the witnesses: a host fuse of `5` (text) and a class `deep` with its own `"7.5"`; the class `plain` names none. -/
+def witnessProfile : Json :=
+  Json.mkObj [("orchestrate_fuse_usd", Json.str "5"),
+              ("classes", Json.mkObj [("deep", Json.mkObj [("fuse_usd", Json.str "7.5")]), ("plain", Json.mkObj [])])]
+
+/-- **`fuseOf_class_wins` can apply**: the class `deep` has its own fuse and gets it, not the host's `5`. -/
+theorem fuseOf_class_wins_witness : fuseOf witnessProfile (some "deep") = .ok "7.5" :=
+  fuseOf_class_wins _ _ (Json.str "7.5") "7.5" rfl rfl
+
+/-- **`fuseOf_host_when_class_has_none` can apply**: the class `plain` names no fuse, so it gets the host's `5`; so does an unrouted item. -/
+theorem fuseOf_host_when_class_has_none_witness :
+    fuseOf witnessProfile (some "plain") = .ok "5" ∧ fuseOf witnessProfile none = .ok "5" :=
+  ⟨fuseOf_host_when_class_has_none _ _ (Json.str "5") "5" rfl rfl rfl,
+   fuseOf_host_when_class_has_none _ _ (Json.str "5") "5" rfl rfl rfl⟩
+
+/-- **`fuseOf_refuses_when_neither` can apply**: a profile with no fuse anywhere is refused (it would have run under 2). -/
+theorem fuseOf_refuses_when_neither_witness :
+    fuseOf (Json.mkObj [("model", Json.str "m")]) (some "plain") = .error (.missing "orchestrate_fuse_usd") :=
+  fuseOf_refuses_when_neither _ _ rfl rfl
+
+/-! ## The profile -/
+
+/-- **A profile without `calls_per_hour` is refused** (the shell's `// 60` is gone): when the model is present and `calls_per_hour` is not, the refusal names `calls_per_hour`, whatever follows. -/
+theorem profileOf_refuses_missing_calls_per_hour (j : Json) (m : String)
+    (hm : fieldOf j "model" = some (Json.str m)) (hc : fieldOf j "calls_per_hour" = none) :
+    profileOf j = .error (.missing "calls_per_hour") := by
+  have key : ∀ f : String, profileWith j f = .error (.missing "calls_per_hour") := by
+    intro f
+    unfold profileWith natField
+    rw [hm]
+    simp only [hc]
+  unfold profileOf profileOfClass
+  rcases hf : fuseOf j none with r | f
+  · simp only []
+    rw [key ""]
+  · simp only []
+    exact key f
+
+/-- **`profileOf_refuses_missing_calls_per_hour` can apply**: a profile that names a model and nothing else is refused for the missing `calls_per_hour`. -/
+theorem profileOf_refuses_missing_calls_per_hour_witness :
+    profileOf (Json.mkObj [("model", Json.str "m"), ("orchestrate_fuse_usd", Json.str "5")]) = .error (.missing "calls_per_hour") :=
+  profileOf_refuses_missing_calls_per_hour _ "m" rfl rfl
+
+/-- A profile that `profileWith` read has the model the JSON names. -/
+theorem profileWith_model (j : Json) (f : String) (p : WorkEnv.Profile) (h : profileWith j f = .ok p) :
+    fieldOf j "model" = some (Json.str p.model) := by
+  unfold profileWith at h
+  cases hm : fieldOf j "model" with
+  | none => simp [hm] at h
+  | some mv =>
+    rw [hm] at h
+    cases mv with
+    | str m =>
+      simp only [] at h
+      repeat' split at h
+      all_goals first | (cases h; done) | (injection h with h; subst h; rfl) | skip
+    | _ => simp at h
+
+/-- **The profile carries its model**: a profile that was read has the model the JSON names, text for text. -/
+theorem profileOf_carries_model (j : Json) (p : WorkEnv.Profile) (h : profileOf j = .ok p) :
+    fieldOf j "model" = some (Json.str p.model) := by
+  unfold profileOf profileOfClass at h
+  rcases hf : fuseOf j none with r | f
+  · simp only [hf] at h
+    split at h <;> simp at h
+  · simp only [hf] at h
+    exact profileWith_model j f p h
+
+/-- **`profileOf_carries_model` can apply**: a complete profile is read, and its model is the one written. -/
+theorem profileOf_carries_model_witness :
+    ∃ p, profileOf (Json.mkObj [("model", Json.str "m"), ("calls_per_hour", (60 : Nat)), ("verify_rounds", (6 : Nat)),
+                                ("orchestrate_fuse_usd", Json.str "5")]) = .ok p ∧ p.model = "m" := by
+  refine ⟨{ model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "5" }, rfl, rfl⟩
+
+end LungSpec.WorkProfile
