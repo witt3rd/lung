@@ -29,7 +29,8 @@ def mappingFailures (toV : Summary → Option String → String → ValidateResu
   if v tier1 (some "the whole log\nline two") != some (.failed "the whole log\nline two") then bad := bad + 1
   if v tier1 none != some (.failed "Tier 1 (tests) fails on the rebased commits; nothing lands.") then bad := bad + 1
   if v conflict != some (.conflict "your commit(s) conflict with main in files that are not generated: same.txt.\nconflicted files: same.txt") then bad := bad + 1
-  if v refused12 != some .refused then bad := bad + 1
+  if v refused12 != some (.refused "the prepare hook failed") then bad := bad + 1
+  if v refused12 none "hook said: no" != some (.refused "the prepare hook failed\nhook said: no") then bad := bad + 1
   if v held != some (.unavailable "HOLD in force: stop; not landing. land-direct --release lifts it.") then bad := bad + 1
   if v held none "stderr words" != some (.unavailable "HOLD in force: stop; not landing. land-direct --release lifts it.\nstderr words") then bad := bad + 1
   if v moved != some .moved then bad := bad + 1   -- a base that outran the lander's attempts is `moved`: validate again, nothing was judged wrong
@@ -61,7 +62,7 @@ def selfTest : IO UInt32 := do
   let n := mappingFailures toValidate toPush
   if n != 0 then fail s!"the mapping fails {n} expectation(s)"; bad := bad + 1
   -- the suite can fail: a mapping that closes a held lander as a refusal, and one that treats a moved base as a refused push, are each caught
-  let heldAsRefused (s : Summary) (log : Option String) (err : String) : ValidateResult := if s.result == .held then .refused else toValidate s log err
+  let heldAsRefused (s : Summary) (log : Option String) (err : String) : ValidateResult := if s.result == .held then .refused "held" else toValidate s log err
   if mappingFailures heldAsRefused toPush == 0 then fail "a mapping that turns held into refused passes (the suite cannot fail)"; bad := bad + 1
   let movedAsRefused (s : Summary) (err : String) : PushResult := if s.result == .moved then .refused "moved" else toPush s err
   if mappingFailures toValidate movedAsRefused == 0 then fail "a mapping that turns a moved base into a refused push passes (the suite cannot fail)"; bad := bad + 1

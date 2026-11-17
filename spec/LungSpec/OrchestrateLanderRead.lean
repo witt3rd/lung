@@ -11,7 +11,7 @@ suite: the real lander's summaries, fake landers that misbehave, mutants of the 
 * The last non-empty stdout line is the summary; no line, a line that is not a summary, or a summary whose `exit` disagrees with the process's exit code is the lander UNAVAILABLE, never guessed at
   (`readOutput_exit`, `readOutput_empty`, `checkExit_mismatch`, `checkExit_ok`).
 * A summary becomes the machine's result: `validated` with a commit passes THAT commit, and without one it is unavailable (`toValidate_validated`, `toValidate_validated_nosha`); a red Tier 1 fails with the log when it
-  could be read, else the reason (`toValidate_tier1`, `reportOf_log`); a conflict carries its reason and its files (`toValidate_conflict`); `refused` and `moved` are their own results (`toValidate_refused`,
+  could be read, else the reason (`toValidate_tier1`, `reportOf_log`); a conflict carries its reason and its files (`toValidate_conflict`); `refused` carries the lander's reason and stderr whole (`toValidate_refused`: vbm-orchestrator 0.9.0, it used to be a bare word) and `moved` is its own result (
   `toValidate_moved`); every other result is unavailable with the reason and the stderr carried whole (`toValidate_other`, `carried_stderr`). A push landed names the commit or is refused (`toPush_landed`,
   `toPush_landed_nosha`), a moved base is `baseMoved` (`toPush_moved`), anything else is a refusal carrying the words (`toPush_other`).
 What is **not** proved: that the lander's summary is true; that the process exits when it says it does; that the log file holds what the lander wrote. -/
@@ -123,7 +123,7 @@ def toValidate (s : Summary) (log : Option String) (stderr : String) : ValidateR
     | none => .unavailable "the lander said validated but named no commit"
   | .tier1 => .failed (reportOf s log)
   | .conflict => .conflict (conflictText s)
-  | .refused => .refused
+  | .refused => .refused (carried s stderr)
   | .moved => .moved
   | _ => .unavailable (carried s stderr)
 
@@ -148,7 +148,7 @@ theorem toValidate_tier1 (s : Summary) (log : Option String) (e : String) (h : s
 theorem toValidate_conflict (s : Summary) (log : Option String) (e : String) (h : s.result = .conflict) : toValidate s log e = .conflict (conflictText s) := by
   simp [toValidate, h]
 
-theorem toValidate_refused (s : Summary) (log : Option String) (e : String) (h : s.result = .refused) : toValidate s log e = .refused := by
+theorem toValidate_refused (s : Summary) (log : Option String) (e : String) (h : s.result = .refused) : toValidate s log e = .refused (carried s e) := by
   simp [toValidate, h]
 
 theorem toValidate_moved (s : Summary) (log : Option String) (e : String) (h : s.result = .moved) : toValidate s log e = .moved := by
