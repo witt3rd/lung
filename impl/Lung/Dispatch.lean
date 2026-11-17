@@ -1,5 +1,6 @@
 import VbmDispatcher
 import VbmDispatcher.Model
+import LungSpec.DispatchRunRead
 /-! # The dispatcher's interpreter: the two machines driven through ports
 
 `VbmDispatcher.Tick` and `VbmDispatcher.Run` are pure machines: events in, actions out. This module performs the actions through ports and feeds the answers back, and decides nothing: every decision is `Tick.step` or `Run.step`.
@@ -67,7 +68,7 @@ partial def driveRun (p : RunPorts) (s : RunPhase) (acts : List RunAction) : IO 
   | a :: rest =>
     unless rest.isEmpty do throw (IO.userError "the run asked for more than one action at once")
     match ← p.poll with
-    | some e => let r := Run.step s e; driveRun p r.1 r.2   -- the world intervened: the pending call is not made
+    | some e => let r := LungSpec.DispatchRunRead.afterWorld s acts e; driveRun p r.1 r.2   -- the world intervened: the pending call is not made, unless the machine ignores the event (`afterWorld`)
     | none => let e ← performRun p a; let r := Run.step s e; driveRun p r.1 r.2
 
 def superviseRun (p : RunPorts) : IO RunPhase := driveRun p Run.start.1 Run.start.2

@@ -250,4 +250,35 @@ example : killArgs .kill "123" = some #["-KILL", "--", "-123"] := by decide +ker
 example : termArgs "" = none := by decide +kernel
 example : killNowArgs "42" = some #["-KILL", "--", "-42"] := by decide +kernel
 
+/-! ## A pending action survives an event the machine ignores -/
+
+/-- The world raised an event while `acts` were pending and not yet performed. When the machine has a rule for the event, its answer replaces what was pending (a worker's report makes a pending renewal pointless). When the machine IGNORES the event (the phase stays and nothing is asked: a beat while the worker is being stopped), the pending actions STAY. Dropping them lost the stop of a worker: `clockStep` fires the deadline once, a beat followed it before the stop was performed, the machine ignored the beat, and the empty answer replaced `[stopWorker]`, so no signal was ever sent and the worker ran to its end (measured on loaded pool hosts: a 0.5 s deadline, a 6 s worker). -/
+def afterWorld (s : RunPhase) (acts : List RunAction) (e : RunEvent) : RunPhase × List RunAction :=
+  match Run.step s e with
+  | (s', []) => if s' == s then (s, acts) else (s', [])
+  | r => r
+
+/-- An event the machine ignores leaves the pending actions where they were. -/
+theorem afterWorld_ignored (s : RunPhase) (acts : List RunAction) (e : RunEvent) (h : Run.step s e = (s, [])) : afterWorld s acts e = (s, acts) := by
+  unfold afterWorld; rw [h]; simp
+
+/-- An event that makes the machine ask something is the machine's answer, as before. -/
+theorem afterWorld_asks (s : RunPhase) (acts : List RunAction) (e : RunEvent) (h : (Run.step s e).2 ≠ []) : afterWorld s acts e = Run.step s e := by
+  unfold afterWorld
+  cases hr : Run.step s e with
+  | mk s' l =>
+    cases l with
+    | nil => rw [hr] at h; exact absurd rfl h
+    | cons a t => rfl
+
+/-- The case that was lost: a beat while the worker is being stopped keeps the stop. -/
+theorem afterWorld_beat_keeps_stop : afterWorld .stopping [.stopWorker] .beat = (.stopping, [.stopWorker]) := by decide +kernel
+
+/-- And so does the deadline (it fires once), and a worker's late report. -/
+theorem afterWorld_deadline_keeps_stop : afterWorld .stopping [.stopWorker] .deadline = (.stopping, [.stopWorker]) := by decide +kernel
+
+/-- Non-vacuity: where the machine has a rule the answer replaces the pending action (the deadline while running stops the worker; a beat renews). -/
+example : afterWorld .running [.renew] .deadline = (.stopping, [.stopWorker]) := by decide +kernel
+example : afterWorld .running [.renew] .beat = (.running, [.renew]) := by decide +kernel
+
 end LungSpec.DispatchRunRead

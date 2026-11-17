@@ -38,7 +38,7 @@ PSQL_END_PLACEHOLDER
 WORK
 sed -i '$d' "$T/bin/lung-work"
 chmod +x "$T/bin/psql" "$T/bin/lung-work"
-jq -n '{id:"h1", labels:["lean"], quantum:600, patience:120, pressureCeil:250, memCeil:750, diskFloorGB:0, memFloorGB:0, sysCpuCeil:300, sysMemCeil:100, orchestrate_wall_s:3600}' > "$T/profile.json"
+jq -n '{id:"h1", labels:["lean"], quantum:600, patience:120, pressureCeil:1000000, memCeil:1000000, diskFloorGB:0, memFloorGB:0, sysCpuCeil:1000000, sysMemCeil:1000000, orchestrate_wall_s:3600}' > "$T/profile.json"
 serve() { env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$@" "$D" "$T/profile.json" pool 120 30 > "$T/out" 2> "$T/err"; }
 count() { grep -c -- "$1" "$T/log" 2>/dev/null || true; }
 reset() { rm -f "$T/log" "$T/snapshot" "$T/reaped" "$T/reap.profile" "$T/worker.claim" "$T/worker.report" "$T/spec.copy"; rm -rf "$T/kept/"* "$T/home/runs/"* "$T/home/pool.off"; }

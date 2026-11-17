@@ -98,6 +98,17 @@ def selfTest : IO UInt32 := do
   let alwaysWon : TickEvent → TickEvent := fun e => match e with | .claimLost => .claimWon 1 1 | e => e
   if (← failures runTick alwaysWon superviseRun vs).1 == 0 then IO.eprintln "[dispatch] a tick whose claims always win passes (the suite cannot fail)"; bad := bad + 1
   if (← failures runTick id (fun p => runBlind p Run.start.1 Run.start.2) vs).1 == 0 then IO.eprintln "[dispatch] a run loop that never asks the world passes (the suite cannot fail)"; bad := bad + 1
+  -- the world's ignored event does not cancel a pending stop. The deadline fires ONCE; a beat the machine ignores while the worker is being stopped must not drop the stop (measured on loaded pool hosts: a 0.5 s deadline, a 6 s worker that ran to its end, no signal ever sent)
+  let polls ← IO.mkRef [RunEvent.deadline, .beat]
+  let waits ← IO.mkRef [RunEvent.beat]
+  let stops ← IO.mkRef 0
+  let pop (r : IO.Ref (List RunEvent)) : IO (Option RunEvent) := do
+    match ← r.get with
+    | [] => pure none
+    | e :: t => r.set t; pure (some e)
+  let scripted : RunPorts := { renew := pure .renewed, stopWorker := do stops.modify (· + 1); pure .workerStopped, finish := fun _ => pure .finished, cleanup := pure .cleaned, poll := pop polls, wait := pop waits }
+  let ph ← superviseRun scripted
+  if (← stops.get) != 1 || ph != .closed then IO.eprintln s!"[dispatch] a beat ignored while stopping dropped the pending stop (stops asked: {← stops.get})"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)
 
 end Lung.DispatchCheck
