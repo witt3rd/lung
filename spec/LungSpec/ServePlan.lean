@@ -1,0 +1,170 @@
+import Lean.Data.Json
+import LungSpec.RunSpecRead
+import LungSpec.WorkSpec
+/-! # LungSpec.ServePlan: the supervised run's spec, composed from a claim (decision 0043, slice 5)
+
+TODAY `pool/claim` (the supervised branch, lines 168-180: `jq -n --argjson wcmd .. --argjson msg .. --arg what "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" .. '{queue:"pool", msg:$msg, ..}' > "$r/run-spec.json"`)
+builds the spec that `lung-dispatch run` reads. This module STATES that spec as a pure function of the claim and of the facts the shell holds when it builds it, **unwired**: nothing imports it, and `Lung.ServePlanCheck`
+compares it with the real `jq` program of the claim on a fixed corpus.
+
+* `Claim`: the item and its delivery (`id`, `msg`, `gen`, `project`, `intent`, `host`). `Facts`: what the process holds (`home`, `keepRoot` = `LUNG_KEEP_RUN`, `cwd`, the lease, the beat, the clock, and the host
+  profile's `orchestrate_wall_s`, a REQUIRED number here: the shell's default 21600 is the caller's).
+* `keepDir`: the evidence directory: `LUNG_KEEP_RUN`, or `<home>/kept` when it is unset or `off`. (The shell's `${LUNG_KEEP_RUN:-..}` also treats the EMPTY string as unset: so does this, `keepDir_empty`.)
+* `label`: the display label of the item, its typed `title` when it has one, else its intent up to the first occurrence of the LITERAL text ` WORK DISCIPLINE:` (a plain search for the literal text over the characters, `beforeMarker`, never a regex; `String.splitOn`'s own lemmas are too thin in this toolchain to prove a prefix, so the search is written out), cut at 70
+  characters. **A label never decides anything**: it is shown to people (the summary's `what`), nothing branches on it. ONE known difference from the claim's jq: its `sub(" WORK DISCIPLINE:.*"; "")` is a regex whose `.` does
+  not match a newline, so text after a newline that follows the marker survives there; here everything after the marker goes. The suite's corpus has no newline after a marker.
+* `runSpec`: the spec itself; the worker's command is always `["lung-work","run"]`, the deadline is `(now + orchestrateWall + 600) * 1000` milliseconds.
+
+Proved: `runSpec_decodes` (for ALL claims and facts, `RunSpecRead.read` accepts the spec and reads the numbers, strings and command back), `deadline_eq`, `worker_command`, `carries` (id, host and project verbatim, msg and gen
+as numbers), `label_length`, `label_prefix` and `keepDir_unset_or_off`, each beside a non-vacuity witness.
+
+Not proved: that `Lean.Json.compress` and jq print a string alike (the suite compares them on the corpus), nor what `lung-dispatch run` does with the spec. -/
+namespace LungSpec.ServePlan
+open Lean
+
+/-- The claimed item and its delivery: the item's id, the queue message and delivery generation, its project, its intent text, and this host's id. -/
+structure Claim where
+  id : String
+  msg : Nat
+  gen : Nat
+  project : String
+  intent : String
+  host : String
+
+/-- What the claiming process holds: its home, `LUNG_KEEP_RUN`, its working directory, the lease and beat in seconds, the clock in seconds, and the host profile's `orchestrate_wall_s`. -/
+structure Facts where
+  home : String
+  keepRoot : Option String
+  cwd : String
+  lease : Nat
+  beatSeconds : Nat
+  nowSeconds : Nat
+  orchestrateWallSeconds : Nat
+
+/-- The evidence directory: `LUNG_KEEP_RUN`, or `<home>/kept` when it is unset, `off` or empty. -/
+def keepDir (f : Facts) : String :=
+  match f.keepRoot with
+  | none => f.home ++ "/kept"
+  | some k => if k = "off" ∨ k = "" then f.home ++ "/kept" else k
+
+/-- The characters before the first occurrence of the LITERAL marker ` WORK DISCIPLINE:` (a plain search for the text, never a pattern). -/
+def beforeMarker : List Char → List Char
+  | [] => []
+  | c :: cs => if " WORK DISCIPLINE:".toList.isPrefixOf (c :: cs) then [] else c :: beforeMarker cs
+
+/-- The label's text before it is cut: the title when there is one, else the intent up to the first ` WORK DISCIPLINE:`. -/
+def labelText (intent : String) (title : Option String) : List Char :=
+  match title with
+  | some t => t.toList
+  | none => beforeMarker intent.toList
+
+/-- The label with its cut open (the suite's mutant cuts elsewhere); `label` is the instance that matters. -/
+def labelWith (cut : Nat) (intent : String) (title : Option String) : String := String.ofList ((labelText intent title).take cut)
+
+/-- The display label of an item: its title, else its intent before the marker, at most 70 characters. A label is for people: nothing decides on it. -/
+def label (intent : String) (title : Option String) : String := labelWith 70 intent title
+
+/-- A natural number as JSON. -/
+def num (n : Nat) : Json := Json.num (JsonNumber.fromNat n)
+
+/-- The run directory of a claim: `<home>/runs/<id>`. -/
+def runDir (c : Claim) (f : Facts) : String := f.home ++ "/runs/" ++ c.id
+
+/-- The spec with the deadline's slack (600 seconds) and the label's cut (70 characters) open, so the suite can state its mutants; `runSpec` is the one instance that matters. -/
+def runSpecWith (slack cut : Nat) (c : Claim) (f : Facts) : Json :=
+  Json.mkObj
+    [("queue", Json.str "pool"), ("msg", num c.msg), ("gen", num c.gen), ("lease", num f.lease), ("beatMs", num (f.beatSeconds * 1000)),
+     ("pollMs", num 500), ("killAfterMs", num 20000), ("deadlineMs", num ((f.nowSeconds + f.orchestrateWallSeconds + slack) * 1000)),
+     ("worker", Json.mkObj
+        [("command", Json.arr #[Json.str "lung-work", Json.str "run"]), ("cwd", Json.str f.cwd),
+         ("env", Json.mkObj [("LUNG_CLAIM_WORKER", Json.str "1"), ("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json"))]),
+         ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))]),
+     ("base", Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith cut c.intent none))]),
+     ("summaryFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/summary.json"))]
+
+/-- The supervised run's spec for a claim. -/
+def runSpec (c : Claim) (f : Facts) : Json := runSpecWith 600 70 c f
+
+/-! ## What is proved -/
+
+/-- Witness inputs. -/
+def sampleClaim : Claim := { id := "item-1", msg := 7, gen := 2, project := "lung", intent := "do it WORK DISCIPLINE: x", host := "h1" }
+
+/-- Witness facts. -/
+def sampleFacts : Facts := { home := "/h", keepRoot := none, cwd := "/w", lease := 120, beatSeconds := 30, nowSeconds := 1000, orchestrateWallSeconds := 21600 }
+
+/-- **The spec is read.** For ALL claims and facts, `RunSpecRead.read` accepts it and reads back the queue, the numbers, the worker's command and files and the summary file. -/
+theorem runSpec_decodes (c : Claim) (f : Facts) :
+    (RunSpecRead.read (runSpec c f)).toOption.map (fun s =>
+      (s.queue, s.msg, s.gen, s.lease, s.beatMs, s.pollMs, s.killAfterMs, s.deadlineMs, s.worker.command, s.worker.cwd, s.worker.pidFile, s.worker.reportFile, s.summaryFile))
+    = some ("pool", c.msg, c.gen, f.lease, f.beatSeconds * 1000, 500, 20000, some ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000), #["lung-work", "run"], f.cwd,
+            runDir c f ++ "/worker.pid", keepDir f ++ "/" ++ c.id ++ "/report.json", keepDir f ++ "/" ++ c.id ++ "/summary.json") := by
+  simp only [runSpec, runSpecWith, num]
+  with_unfolding_all rfl
+
+example : (RunSpecRead.read (runSpec sampleClaim sampleFacts)).toOption.isSome = true := by decide +kernel
+
+/-- The deadline is `(now + orchestrate wall + 600) * 1000` milliseconds. -/
+theorem deadline_eq (c : Claim) (f : Facts) :
+    RunSpecRead.deadlineOf (runSpec c f) = some ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000) := by
+  simp only [runSpec, runSpecWith, num]
+  with_unfolding_all rfl
+
+example : RunSpecRead.deadlineOf (runSpec sampleClaim sampleFacts) = some ((1000 + 21600 + 600) * 1000) := deadline_eq _ _
+
+/-- The worker's command is exactly `["lung-work","run"]`. -/
+theorem worker_command (c : Claim) (f : Facts) :
+    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some #["lung-work", "run"] := by
+  simp only [runSpec, runSpecWith, num]
+  with_unfolding_all rfl
+
+example : ((runSpec sampleClaim sampleFacts).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some #["lung-work", "run"] := worker_command _ _
+
+/-- The item's id, host and project are carried verbatim, and the message and generation as numbers. -/
+theorem carries (c : Claim) (f : Facts) :
+    ((runSpec c f).getObjVal? "base").toOption.map (fun b => (RunSpecRead.str b "id" |>.toOption, RunSpecRead.str b "host" |>.toOption, RunSpecRead.str b "project" |>.toOption))
+      = some (some c.id, some c.host, some c.project) ∧
+    RunSpecRead.nat (runSpec c f) "msg" = .ok c.msg ∧ RunSpecRead.nat (runSpec c f) "gen" = .ok c.gen := by
+  simp only [runSpec, runSpecWith, num]
+  refine ⟨rfl, rfl, rfl⟩
+
+example : RunSpecRead.nat (runSpec sampleClaim sampleFacts) "msg" = .ok 7 := (carries sampleClaim sampleFacts).2.1
+
+/-- A label is at most 70 characters, a title's too. -/
+theorem label_length (intent : String) (title : Option String) : (label intent title).length ≤ 70 := by
+  simp only [label, labelWith, String.length_ofList, List.length_take]
+  omega
+
+example : (label (String.ofList (List.replicate 100 'x')) none).length = 70 := by decide +kernel
+
+/-- Without a title the label is a prefix of the intent. -/
+theorem label_prefix (intent : String) : (label intent none).toList <+: intent.toList := by
+  have h : ∀ l : List Char, beforeMarker l <+: l := by
+    intro l
+    induction l with
+    | nil => simp [beforeMarker]
+    | cons c cs ih =>
+      unfold beforeMarker
+      split
+      · exact List.nil_prefix
+      · exact List.prefix_cons_inj c |>.mpr ih
+  simp only [label, labelWith, labelText, String.toList_ofList]
+  exact (List.take_prefix _ _).trans (h _)
+
+example : (label "do it WORK DISCIPLINE: x" none) = "do it" := by decide +kernel
+
+/-- An unset `LUNG_KEEP_RUN` and `off` both give `<home>/kept`. -/
+theorem keepDir_unset_or_off (f : Facts) (h : f.keepRoot = none ∨ f.keepRoot = some "off") : keepDir f = f.home ++ "/kept" := by
+  rcases h with h | h <;> simp [keepDir, h]
+
+example : keepDir { sampleFacts with keepRoot := some "off" } = "/h/kept" := keepDir_unset_or_off _ (Or.inr rfl)
+example : keepDir sampleFacts = "/h/kept" := keepDir_unset_or_off _ (Or.inl rfl)
+example : keepDir { sampleFacts with keepRoot := some "/k" } = "/k" := by decide +kernel
+
+/-- An empty `LUNG_KEEP_RUN` is unset too, as the shell's `${..:-..}` has it. -/
+theorem keepDir_empty (f : Facts) (h : f.keepRoot = some "") : keepDir f = f.home ++ "/kept" := by
+  simp [keepDir, h]
+
+example : keepDir { sampleFacts with keepRoot := some "" } = "/h/kept" := keepDir_empty _ rfl
+
+end LungSpec.ServePlan
