@@ -9,6 +9,7 @@ import LungSpec.RoleGuard
 import LungSpec.RoleQueue
 import LungSpec.SessionRound
 import LungSpec.Instances
+import LungSpec.RolesRead
 /-! # Roles are profiles (decision 0007)
 
 What a role is, built from the environment: its tool ports, its system text, its members, its door for messages from outside, the verifier's
@@ -93,7 +94,7 @@ def inboxFor (_setup : Setup) (jpath : String) (get : String → IO (Option Stri
 
 def printMetrics (env : Lung.Interp.Env) : IO Unit := do
   let x ← env.stats.get
-  IO.eprintln s!"[metrics] model calls {x.calls}, prompt tokens {x.prompt}, cached {x.cached} ({if x.prompt > 0 then x.cached * 100 / x.prompt else 0}%), explicit cache breaks {x.breaks}, model drift {x.drift}, store {(← env.store.get).size} records"
+  IO.eprintln s!"[metrics] model calls {x.calls}, prompt tokens {x.prompt}, cached {x.cached} ({LungSpec.RolesRead.cachedPercent x.prompt x.cached}%), explicit cache breaks {x.breaks}, model drift {x.drift}, store {(← env.store.get).size} records"
 
 def crashAfter : IO (Option Nat) := do pure (LungSpec.RoleQueue.parseNat (← IO.getEnv "LUNG_CRASH_AFTER"))
 
@@ -104,7 +105,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat)
     (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) :
     IO (Lung.Interp.Env × Profile) := do
-  let (gateCfg, gateRounds) ← gateFromEnv ((← IO.getEnv "LUNG_WORKDIR").getD ".") setup.members get
+  let (gateCfg, gateRounds) ← gateFromEnv (LungSpec.RolesRead.workdirOf (← IO.getEnv "LUNG_WORKDIR")) setup.members get
   let storeR ← IO.mkRef texts
   let reasoning ← if ← Lung.Reasoning.enabled then some <$> Lung.Reasoning.start jpath key else pure none
   let callsR ← IO.mkRef #[]
@@ -114,8 +115,8 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
   -- the session switch (`LungSpec.SessionRound.enabled`, `LUNG_SESSION=1`, solo agents only): under it this process's ROUND ends at `finish`, and the run's
   -- end is the harness's (`lung-agent close`). It turns the outcome contract on (`SessionRound.outcomesVar`: a round's end is a typed payload); off, the
   -- variable is the one the caller had, byte for byte.
-  let session := LungSpec.SessionRound.on (← IO.getEnv "LUNG_SESSION") setup.reviewer (setup.members.isNone && setup.sandbox.isSome)
-  let outcomes := LungSpec.ReviewTool.outcomesOn setup.reviewer (LungSpec.SessionRound.outcomesVar session (← IO.getEnv "LUNG_OUTCOMES")) (setup.members.isNone && setup.sandbox.isSome)
+  let session := LungSpec.RolesRead.sessionOn (← IO.getEnv "LUNG_SESSION") setup.reviewer setup.members.isSome setup.sandbox.isSome
+  let outcomes := LungSpec.RolesRead.outcomesOf session setup.reviewer (← IO.getEnv "LUNG_OUTCOMES") setup.members.isSome setup.sandbox.isSome
   let base0 := setup.ports.push (Lung.Ports.recallPort storeR)
   -- the reviewer's tool (`LungSpec.ReviewTool.toolsFor`: after the base tools, before the finish tool), off unless `LUNG_REVIEWER=1`
   let toolPorts := (LungSpec.ReviewTool.toolsFor setup.reviewer outcomes base0.toList Lung.Ports.reportPort (Lung.Ports.finishPort callsR)).toArray
@@ -124,8 +125,8 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
       sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
       inbox := (← inboxFor setup jpath get), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
-      reminders := (← IO.mkRef LungSpec.Outcome.Reminders.none), reported := (← IO.mkRef false),
-      editSteer := (← IO.getEnv "LUNG_EDIT_STEER") == some "1", session,
+      reminders := (← IO.mkRef LungSpec.RolesRead.initialReminders), reported := (← IO.mkRef false),
+      editSteer := LungSpec.RolesRead.editSteerOn (← IO.getEnv "LUNG_EDIT_STEER"), session,
       money := (← IO.mkRef Lung.Spend.Ctx.initial), intent := intent }
   -- the profile's tool count and the number of the tool that ends the run: `report_findings` in a reviewer's run, else the finish tool (`LungSpec.ReviewTool.endSlot`)
   pure (env, Lung.Interp.profileOf lim (LungSpec.ReviewTool.toolCountFor setup.reviewer outcomes base0.size) gateRounds
