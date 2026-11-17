@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Std.Time
+import LungSpec.DispatchTickPlan
 import Lung.Dispatch
 import Lung.DispatchHost
 import Lung.PoolQueue
@@ -13,27 +14,12 @@ store could not be reached, 2 for a usage error. Not wired into `lung-agent`. De
 namespace Lung.DispatchTick
 open Lean VbmDispatcher Lung.Dispatch
 
-/-- The host profile's numbers and names, as the tick needs them; each required. -/
-structure Profile where
-  id : String
-  labels : List String
-  params : Pool.Params
+/-- The host profile (`LungSpec.DispatchTickPlan.Profile`): the numbers and names the tick needs, each required. -/
+abbrev Profile := LungSpec.DispatchTickPlan.Profile
 
-private def num (j : Json) (k : String) : Except String Nat :=
-  match j.getObjVal? k with
-  | .ok v => match v.getNat? with | .ok n => .ok n | .error _ => .error s!"the host profile's {k} is not a whole number"
-  | .error _ => .error s!"the host profile has no {k} (the dispatcher takes every number from the profile: none is defaulted)"
-
-def Profile.ofJson (j : Json) : Except String Profile := do
-  let id ← match j.getObjVal? "id" with
-    | .ok v => match v.getStr? with | .ok s => pure s | .error _ => throw "the host profile's id is not a string"
-    | .error _ => throw "the host profile has no id"
-  let labels ← match j.getObjVal? "labels" with
-    | .ok v => match v.getArr? with
-      | .ok a => a.toList.mapM fun x => match x.getStr? with | .ok s => pure s | .error _ => throw "a label of the host profile is not a string"
-      | .error _ => throw "the host profile's labels is not a list"
-    | .error _ => throw "the host profile has no labels"
-  pure { id, labels, params := ⟨← num j "quantum", ← num j "patience", ← num j "pressureCeil", ← num j "memCeil", ← num j "diskFloorGB", ← num j "memFloorGB", ← num j "sysCpuCeil", ← num j "sysMemCeil"⟩ }
+/-- The profile read from JSON: `LungSpec.DispatchTickPlan.readProfile`, its typed refusal told in words (the key is named). -/
+def Profile.ofJson (j : Json) : Except String Profile :=
+  (LungSpec.DispatchTickPlan.readProfile j).mapError (·.text)
 
 /-- A host's `HostId`: the hash of its name (ids are only ever compared for equality). -/
 def hostIdOf (name : String) : Nat := name.hash.toNat
@@ -105,25 +91,20 @@ def tick (e : Env) : IO Result := do
   let _ ← runTick e.profile.tickConfig (ports e rows won enq ended)
   pure { ended := (← ended.get).getD .storeUnreachable, claimed := ← won.get, enq := ← enq.get }
 
-/-- The command: `tick PROFILE.json QUEUE LEASE_S`. -/
+/-- The command: `tick PROFILE.json QUEUE LEASE_S`. The command line, the profile and the exit are `LungSpec.DispatchTickPlan` (`parseArgs`, `profileOfText`, `settle`); this only reads the file, ticks and prints. -/
 def cli (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (args : List String) : IO UInt32 := do
-  match args with
-  | ["tick", profilePath, queue, lease] =>
-    let some l := lease.toNat? | IO.eprintln s!"dispatch: {lease} is not a number"; pure 2
+  match LungSpec.DispatchTickPlan.parseArgs args with
+  | .error u => IO.eprintln u.text; pure 2
+  | .ok (.tick profilePath queue l) =>
     let text ← (try IO.FS.readFile profilePath catch _ => pure "")
-    match Json.parse text >>= Profile.ofJson with
+    match LungSpec.DispatchTickPlan.profileOfText text with
     | .error why => IO.eprintln s!"dispatch: {why}"; pure 2
     | .ok profile =>
       let r ← tick { profile, conn, queue, lease := l, paths, clock := do pure (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.val.toNat }
-      match r.ended with
-      | .started _ msg gen =>
-        let (name, body) := r.claimed.getD ("", Json.null)
-        IO.println (Json.mkObj [("claimed", name), ("host", profile.id), ("msg", toJson msg), ("gen", toJson gen), ("enq", match r.enq with | some n => toJson n | none => Json.null), ("body", body)]).compress
-        pure 0
-      | .skipped => IO.eprintln "dispatch: skipped: this host has no headroom"; pure 10
-      | .idle => IO.eprintln "dispatch: idle: nothing to claim"; pure 10
-      | .storeUnreachable => IO.eprintln "dispatch: the queue is unreachable (nothing started)"; pure 3
-  | _ => IO.eprintln "usage: lung-dispatch tick PROFILE.json QUEUE LEASE_S"; pure 2
+      let x := LungSpec.DispatchTickPlan.settle profile.id r.ended r.claimed r.enq
+      if let some o := x.out then IO.println o
+      if let some e := x.err then IO.eprintln e
+      pure x.code.toUInt32
 
 /-- The real command: the connection from the environment, the host's readings from `$LUNG_HOME` and the process's own cgroup. -/
 def main (args : List String) : IO UInt32 := do

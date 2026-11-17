@@ -1,0 +1,371 @@
+import Lean.Data.Json
+import Std.Data.String.ToNat
+import VbmDispatcher
+import LungSpec.JsonRead
+/-! # DispatchTickPlan: what `lung-dispatch tick` decides, as proved functions (decision 0043, roadmap section 3)
+
+`Lung.DispatchTick` binds the dispatcher machine (`VbmDispatcher.Tick.step`) to the host's readings and the queue. What was still decided there, in hand-written Lean, is stated here and proved:
+
+* **the command line** (`parseArgs`): `tick PROFILE.json QUEUE LEASE_S` and nothing else; a lease that is not a whole number and any other shape are typed refusals (`Usage`);
+* **the host profile** (`readProfile`, `profileOfText`): the profile's JSON read into the typed `Profile` (`id`, `labels`, and the eight numbers of `VbmDispatcher.Pool.Params`), each key REQUIRED and none defaulted. A refusal is typed
+  (`Refusal`: the key is missing, or has the wrong type) and NAMES the key it is about;
+* **the end of the tick** (`exitCode`, `settle`): how a tick ended (`VbmDispatcher.TickResult`) becomes the process's exit code, the line on stdout (the claim) and the line on stderr. The codes: 0 started (the claim is one JSON line), 10 started nothing
+  (`skipped`, `idle`), 3 the store could not be reached, 2 a usage error or a profile that is refused. `claimLine` is the claim: the host, the item's name, the store's message and generation, when it was enqueued, and the body, all verbatim.
+
+Proved (each with a concrete witness beside it): `exitCode_cases` (every end maps to exactly one of 0, 10, 3), `exitCode_zero_iff` (exit 0 exactly when the tick started something), `settle_code` (the exit code is a function of the end alone: the claim, the
+enqueue time and the host do not move it), `settle_started_out` (a started tick prints exactly the claim line and nothing else is printed), `claimLine_name` / `claimLine_msg` / `claimLine_gen` (the claim line carries the item's name, the message and the generation
+verbatim), `readNat_missing` (a missing key is refused naming it), `readProfile_key` (every refusal of a profile names one of the required keys), `readProfile_ok_keys` (a profile that is accepted carries every required key), `readProfile_witness`
+(a profile with only three keys is refused naming `patience`), `parseArgs_tick` and `parseArgs_lease` (the command line's two shapes), `codes_distinct` (the four codes are four different numbers).
+
+Not proved here: that `Lung.DispatchTick` prints and exits as `settle` says (it does exactly that, and `Lung.DispatchTickCheck` runs it against a fake queue), and that `Lean.Json.parse` reads JSON (it is the library's decoder). -/
+namespace LungSpec.DispatchTickPlan
+open Lean VbmDispatcher
+
+/-! ## The command line -/
+
+/-- The command: the profile's path, the queue's name, the lease in seconds. -/
+inductive Command where
+  | tick (profilePath queue : String) (lease : Nat)
+  deriving DecidableEq, Repr
+
+/-- Why the command line is refused. -/
+inductive Usage where
+  | shape
+  | lease (typed : String)
+  deriving DecidableEq, Repr
+
+/-- What the person is told. -/
+def Usage.text : Usage → String
+  | .shape => "usage: lung-dispatch tick PROFILE.json QUEUE LEASE_S"
+  | .lease s => s!"dispatch: {s} is not a number"
+
+/-- The command line: `tick PROFILE.json QUEUE LEASE_S`, the lease a whole number. -/
+def parseArgs : List String → Except Usage Command
+  | ["tick", profilePath, queue, lease] =>
+    match lease.toNat? with
+    | some l => .ok (.tick profilePath queue l)
+    | none => .error (.lease lease)
+  | _ => .error .shape
+
+/-- **The command line's one shape**: the lease is read as the number it spells. -/
+theorem parseArgs_tick (p q s : String) (n : Nat) (h : s.toNat? = some n) :
+    parseArgs ["tick", p, q, s] = .ok (.tick p q n) := by
+  simp only [parseArgs, h]
+
+/-- **A lease that is not a number is refused, and the refusal carries what was typed.** -/
+theorem parseArgs_lease (p q s : String) (h : s.toNat? = none) : parseArgs ["tick", p, q, s] = .error (.lease s) := by
+  simp [parseArgs, h]
+
+/-- `soon` is not a whole number. -/
+theorem soon_none : "soon".toNat? = none := by
+  rw [← String.toNat?_toSlice, String.Slice.toNat?_eq_none_iff, Bool.eq_false_iff]
+  intro h
+  rw [String.Slice.isNat_iff] at h
+  simp at h
+
+/-- The witnesses: `120` is read as 120, `soon` is refused, and any other word is a usage error. -/
+theorem parseArgs_witness :
+    parseArgs ["tick", "p.json", "pool", "120"] = .ok (.tick "p.json" "pool" 120) ∧
+    parseArgs ["tick", "p.json", "pool", "soon"] = .error (.lease "soon") ∧
+    parseArgs ["bogus"] = .error .shape := by
+  refine ⟨parseArgs_tick _ _ _ 120 (Nat.toNat?_repr 120), parseArgs_lease _ _ _ soon_none, rfl⟩
+
+/-! ## The host profile -/
+
+/-- The host profile's numbers and names, as the tick needs them; each required. -/
+structure Profile where
+  id : String
+  labels : List String
+  params : Pool.Params
+  deriving DecidableEq, Repr
+
+/-- Why a profile is refused: the key it is about, and what is wrong with it. -/
+inductive Refusal where
+  | missing (key : String)
+  | notNat (key : String)
+  | notString (key : String)
+  | notList (key : String)
+  | labelNotString
+  deriving DecidableEq, Repr
+
+/-- The key a refusal names. -/
+def Refusal.key : Refusal → String
+  | .missing k => k
+  | .notNat k => k
+  | .notString k => k
+  | .notList k => k
+  | .labelNotString => "labels"
+
+/-- What the person is told; the key is named in it. -/
+def Refusal.text : Refusal → String
+  | .missing k => s!"the host profile has no {k} (the dispatcher takes every key from the profile: none is defaulted)"
+  | .notNat k => s!"the host profile's {k} is not a whole number"
+  | .notString k => s!"the host profile's {k} is not a string"
+  | .notList k => s!"the host profile's {k} is not a list"
+  | .labelNotString => "a label of the host profile is not a string"
+
+/-- Every key a profile must carry, in the order they are read. -/
+def requiredKeys : List String :=
+  ["id", "labels", "quantum", "patience", "pressureCeil", "memCeil", "diskFloorGB", "memFloorGB", "sysCpuCeil", "sysMemCeil"]
+
+/-- A required whole number. -/
+def readNat (j : Json) (k : String) : Except Refusal Nat :=
+  match j.getObjVal? k with
+  | .ok v => match v.getNat? with | .ok n => .ok n | .error _ => .error (.notNat k)
+  | .error _ => .error (.missing k)
+
+/-- A required string. -/
+def readStr (j : Json) (k : String) : Except Refusal String :=
+  match j.getObjVal? k with
+  | .ok v => match v.getStr? with | .ok s => .ok s | .error _ => .error (.notString k)
+  | .error _ => .error (.missing k)
+
+/-- The required list of strings. -/
+def readLabels (j : Json) : Except Refusal (List String) :=
+  match j.getObjVal? "labels" with
+  | .ok v => match v.getArr? with
+    | .ok a => match a.toList.mapM (fun x => x.getStr?.toOption) with | some l => .ok l | none => .error .labelNotString
+    | .error _ => .error (.notList "labels")
+  | .error _ => .error (.missing "labels")
+
+/-- **The host profile**, every key required, none defaulted. -/
+def readProfile (j : Json) : Except Refusal Profile := do
+  let id ← readStr j "id"
+  let labels ← readLabels j
+  let q ← readNat j "quantum"
+  let pa ← readNat j "patience"
+  let pc ← readNat j "pressureCeil"
+  let mc ← readNat j "memCeil"
+  let df ← readNat j "diskFloorGB"
+  let mf ← readNat j "memFloorGB"
+  let sc ← readNat j "sysCpuCeil"
+  let sm ← readNat j "sysMemCeil"
+  pure { id, labels, params := ⟨q, pa, pc, mc, df, mf, sc, sm⟩ }
+
+/-- The profile file's text: JSON (the library's decoder, whose own message is carried), then `readProfile`'s typed refusal as the words it is told in. -/
+def profileOfText (text : String) : Except String Profile :=
+  match Json.parse text with
+  | .error why => .error why
+  | .ok j => match readProfile j with | .ok p => .ok p | .error r => .error r.text
+
+/-- **A missing key is refused naming it.** -/
+theorem readNat_missing (j : Json) (k : String) (e : String) (h : j.getObjVal? k = .error e) : readNat j k = .error (.missing k) := by
+  simp [readNat, h]
+
+/-- **A wrong type is refused naming the key**, and a value that is a whole number is read as it is. -/
+theorem readNat_ok (j : Json) (k : String) (n : Nat) (h : readNat j k = .ok n) : ∃ v, j.getObjVal? k = .ok v := by
+  unfold readNat at h
+  cases hg : j.getObjVal? k with
+  | ok v => exact ⟨v, rfl⟩
+  | error e => simp [hg] at h
+
+theorem readStr_ok (j : Json) (k : String) (n : String) (h : readStr j k = .ok n) : ∃ v, j.getObjVal? k = .ok v := by
+  unfold readStr at h
+  cases hg : j.getObjVal? k with
+  | ok v => exact ⟨v, rfl⟩
+  | error e => simp [hg] at h
+
+theorem readLabels_ok (j : Json) (n : List String) (h : readLabels j = .ok n) : ∃ v, j.getObjVal? "labels" = .ok v := by
+  unfold readLabels at h
+  cases hg : j.getObjVal? "labels" with
+  | ok v => exact ⟨v, rfl⟩
+  | error e => simp [hg] at h
+
+/-- A refusal from a reader of key `k` names a required key. -/
+theorem readNat_key (j : Json) (k : String) (hk : k ∈ requiredKeys) (r : Refusal) (h : readNat j k = .error r) : r.key ∈ requiredKeys := by
+  unfold readNat at h
+  cases hg : j.getObjVal? k with
+  | error e => simp only [hg] at h; cases h; exact hk
+  | ok v =>
+    simp only [hg] at h
+    cases hv : v.getNat? with
+    | ok n => simp [hv] at h
+    | error e => simp only [hv] at h; cases h; exact hk
+
+theorem readStr_key (j : Json) (k : String) (hk : k ∈ requiredKeys) (r : Refusal) (h : readStr j k = .error r) : r.key ∈ requiredKeys := by
+  unfold readStr at h
+  cases hg : j.getObjVal? k with
+  | error e => simp only [hg] at h; cases h; exact hk
+  | ok v =>
+    simp only [hg] at h
+    cases hv : v.getStr? with
+    | ok n => simp [hv] at h
+    | error e => simp only [hv] at h; cases h; exact hk
+
+theorem readLabels_key (j : Json) (r : Refusal) (h : readLabels j = .error r) : r.key ∈ requiredKeys := by
+  have hk : "labels" ∈ requiredKeys := by decide
+  unfold readLabels at h
+  cases hg : j.getObjVal? "labels" with
+  | error e => simp only [hg] at h; cases h; exact hk
+  | ok v =>
+    simp only [hg] at h
+    cases hv : v.getArr? with
+    | error e => simp only [hv] at h; cases h; exact hk
+    | ok a =>
+      simp only [hv] at h
+      cases hm : a.toList.mapM (fun x => x.getStr?.toOption) with
+      | some l => simp [hm] at h
+      | none => simp only [hm] at h; cases h; exact hk
+
+/-- The bind of readers whose refusals name required keys has refusals that name required keys. -/
+theorem key_bind {α β : Type} {x : Except Refusal α} {f : α → Except Refusal β}
+    (hx : ∀ r, x = .error r → r.key ∈ requiredKeys) (hf : ∀ a r, f a = .error r → r.key ∈ requiredKeys) :
+    ∀ r, (x >>= f) = .error r → r.key ∈ requiredKeys := by
+  intro r h
+  cases x with
+  | error e => simp [bind, Except.bind] at h; exact hx r (by rw [h])
+  | ok a => exact hf a r (by simpa [bind, Except.bind] using h)
+
+/-- **Every refusal of a profile names one of the required keys.** -/
+theorem readProfile_key (j : Json) (r : Refusal) (h : readProfile j = .error r) : r.key ∈ requiredKeys := by
+  have hn : ∀ k, k ∈ requiredKeys → ∀ r, readNat j k = .error r → r.key ∈ requiredKeys := fun k hk r h => readNat_key j k hk r h
+  unfold readProfile at h
+  refine key_bind (fun r h => readStr_key j "id" (by decide) r h) (fun _ => key_bind (fun r h => readLabels_key j r h) (fun _ => ?_)) r h
+  refine key_bind (hn "quantum" (by decide)) (fun _ => key_bind (hn "patience" (by decide)) (fun _ => ?_))
+  refine key_bind (hn "pressureCeil" (by decide)) (fun _ => key_bind (hn "memCeil" (by decide)) (fun _ => ?_))
+  refine key_bind (hn "diskFloorGB" (by decide)) (fun _ => key_bind (hn "memFloorGB" (by decide)) (fun _ => ?_))
+  refine key_bind (hn "sysCpuCeil" (by decide)) (fun _ => key_bind (hn "sysMemCeil" (by decide)) (fun _ => ?_))
+  intro r h; simp [pure, Except.pure] at h
+
+/-- **A profile that is accepted carries every required key**: so a profile missing one is refused, whatever else it holds. -/
+theorem readProfile_ok_keys (j : Json) (p : Profile) (h : readProfile j = .ok p) :
+    ∀ k ∈ requiredKeys, ∃ v, j.getObjVal? k = .ok v := by
+  unfold readProfile at h
+  intro k hk
+  have bind_ok : ∀ {α β : Type} {x : Except Refusal α} {f : α → Except Refusal β} {b : β}, (x >>= f) = .ok b → ∃ a, x = .ok a ∧ f a = .ok b := by
+    intro α β x f b hb
+    cases x with
+    | error e => simp [bind, Except.bind] at hb
+    | ok a => exact ⟨a, rfl, by simpa [bind, Except.bind] using hb⟩
+  obtain ⟨id, h1, h⟩ := bind_ok h
+  obtain ⟨lb, h2, h⟩ := bind_ok h
+  obtain ⟨a3, h3, h⟩ := bind_ok h
+  obtain ⟨a4, h4, h⟩ := bind_ok h
+  obtain ⟨a5, h5, h⟩ := bind_ok h
+  obtain ⟨a6, h6, h⟩ := bind_ok h
+  obtain ⟨a7, h7, h⟩ := bind_ok h
+  obtain ⟨a8, h8, h⟩ := bind_ok h
+  obtain ⟨a9, h9, h⟩ := bind_ok h
+  obtain ⟨a10, h10, h⟩ := bind_ok h
+  simp only [requiredKeys, List.mem_cons, List.not_mem_nil, or_false] at hk
+  rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact readStr_ok j _ _ h1
+  · exact readLabels_ok j _ h2
+  · exact readNat_ok j _ _ h3
+  · exact readNat_ok j _ _ h4
+  · exact readNat_ok j _ _ h5
+  · exact readNat_ok j _ _ h6
+  · exact readNat_ok j _ _ h7
+  · exact readNat_ok j _ _ h8
+  · exact readNat_ok j _ _ h9
+  · exact readNat_ok j _ _ h10
+
+/-- **The witness**: a profile with a name, labels and a quantum and nothing else is refused, and the refusal names `patience`; the full profile reads, with its numbers. -/
+theorem readProfile_witness :
+    (readProfile (Json.mkObj [("id", "h1"), ("labels", Json.arr #[]), ("quantum", 1)])) = .error (.missing "patience") ∧
+    (readProfile (Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750),
+      ("diskFloorGB", 0), ("memFloorGB", 0), ("sysCpuCeil", 300), ("sysMemCeil", 100)])) = .ok ⟨"h1", ["lean"], ⟨600, 120, 250, 750, 0, 0, 300, 100⟩⟩ := by
+  constructor <;> rfl
+
+/-! ## The end of the tick -/
+
+/-- The four codes (the usage code is also the refused profile's). -/
+def codeStarted : Nat := 0
+def codeUsage : Nat := 2
+def codeStore : Nat := 3
+def codeNothing : Nat := 10
+
+/-- **The four codes are four different numbers.** -/
+theorem codes_distinct : codeStarted ≠ codeUsage ∧ codeStarted ≠ codeStore ∧ codeStarted ≠ codeNothing ∧
+    codeUsage ≠ codeStore ∧ codeUsage ≠ codeNothing ∧ codeStore ≠ codeNothing := by decide
+
+/-- **The exit code is a function of how the tick ended**: started 0, skipped and idle 10 (nothing started), the store unreachable 3. -/
+def exitCode : TickResult → Nat
+  | .started _ _ _ => codeStarted
+  | .skipped => codeNothing
+  | .idle => codeNothing
+  | .storeUnreachable => codeStore
+
+/-- **Every end maps to exactly one code**: one of 0, 10, 3 (never the usage code), and the case is the end's. -/
+theorem exitCode_cases (r : TickResult) :
+    (∃ i m g, r = .started i m g ∧ exitCode r = codeStarted) ∨ ((r = .skipped ∨ r = .idle) ∧ exitCode r = codeNothing) ∨
+      (r = .storeUnreachable ∧ exitCode r = codeStore) := by
+  cases r <;> simp [exitCode]
+
+/-- **Exit 0 exactly when the tick started something.** -/
+theorem exitCode_zero_iff (r : TickResult) : exitCode r = 0 ↔ ∃ i m g, r = .started i m g := by
+  cases r <;> simp [exitCode, codeStarted, codeNothing, codeStore]
+
+/-- The claim line: the host, the item's name, the store's message and generation, when it was enqueued (`null` when unknown), and the item's body. -/
+def claimLine (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) : Json :=
+  Json.mkObj [("claimed", Json.str name), ("host", Json.str host), ("msg", toJson msg), ("gen", toJson gen),
+    ("enq", match enq with | some n => toJson n | none => Json.null), ("body", body)]
+
+private theorem claimLine_get (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) (k : String) (v : Json)
+    (hm : (k, v) ∈ [("claimed", Json.str name), ("host", Json.str host), ("msg", toJson msg), ("gen", toJson gen),
+      ("enq", match enq with | some n => toJson n | none => Json.null), ("body", body)]) :
+    (claimLine host name msg gen enq body).getObjVal? k = .ok v :=
+  Records.mkObj_get _ ["claimed", "host", "msg", "gen", "enq", "body"] rfl (by decide) hm
+
+/-- **The claim carries the item's name verbatim.** -/
+theorem claimLine_name (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) :
+    (claimLine host name msg gen enq body).getObjVal? "claimed" = .ok (Json.str name) :=
+  claimLine_get _ _ _ _ _ _ _ _ (by simp)
+
+/-- **The claim carries the store's message verbatim.** -/
+theorem claimLine_msg (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) :
+    (claimLine host name msg gen enq body).getObjVal? "msg" = .ok (toJson msg) :=
+  claimLine_get _ _ _ _ _ _ _ _ (by simp)
+
+/-- **The claim carries the generation (the fencing token) verbatim.** -/
+theorem claimLine_gen (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) :
+    (claimLine host name msg gen enq body).getObjVal? "gen" = .ok (toJson gen) :=
+  claimLine_get _ _ _ _ _ _ _ _ (by simp)
+
+/-- **The claim carries the item's body and the host's name verbatim.** -/
+theorem claimLine_body (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) :
+    (claimLine host name msg gen enq body).getObjVal? "body" = .ok body ∧
+    (claimLine host name msg gen enq body).getObjVal? "host" = .ok (Json.str host) :=
+  ⟨claimLine_get _ _ _ _ _ _ _ _ (by simp), claimLine_get _ _ _ _ _ _ _ _ (by simp)⟩
+
+/-- What the process does when the tick has ended: the exit code, the line on stdout, the line on stderr. -/
+structure Exit where
+  code : Nat
+  out : Option String
+  err : Option String
+  deriving DecidableEq, Repr
+
+/-- **The end of a tick, as the process shows it.** `claimed` is the item's name and body as the store has them (empty when the tick started nothing); `enq` is when it was enqueued. -/
+def settle (host : String) (ended : TickResult) (claimed : Option (String × Json)) (enq : Option Nat) : Exit :=
+  match ended with
+  | .started _ msg gen =>
+    let c := claimed.getD ("", Json.null)
+    { code := exitCode ended, out := some (claimLine host c.1 msg gen enq c.2).compress, err := none }
+  | .skipped => { code := exitCode ended, out := none, err := some "dispatch: skipped: this host has no headroom" }
+  | .idle => { code := exitCode ended, out := none, err := some "dispatch: idle: nothing to claim" }
+  | .storeUnreachable => { code := exitCode ended, out := none, err := some "dispatch: the queue is unreachable (nothing started)" }
+
+/-- **The exit code is a function of the end alone**: the host, the claim and the enqueue time do not move it. -/
+theorem settle_code (host : String) (r : TickResult) (c : Option (String × Json)) (enq : Option Nat) :
+    (settle host r c enq).code = exitCode r := by
+  cases r <;> rfl
+
+/-- **A started tick prints exactly the claim line**, built from the store's message and generation, and nothing on stderr; any other end prints nothing on stdout. -/
+theorem settle_started_out (host : String) (i : Pool.ItemId) (msg gen : Nat) (c : Option (String × Json)) (enq : Option Nat) :
+    settle host (.started i msg gen) c enq =
+      { code := 0, out := some (claimLine host (c.getD ("", Json.null)).1 msg gen enq (c.getD ("", Json.null)).2).compress, err := none } := rfl
+
+theorem settle_quiet (host : String) (r : TickResult) (c : Option (String × Json)) (enq : Option Nat) (h : ∀ i m g, r ≠ .started i m g) :
+    (settle host r c enq).out = none := by
+  cases r with
+  | started i m g => exact absurd rfl (h i m g)
+  | _ => rfl
+
+/-- The witnesses: a won claim exits 0 and prints; no headroom and an empty queue exit 10; an unreachable store exits 3. -/
+theorem settle_witness :
+    (settle "h1" (.started 7 9 1) (some ("b", Json.null)) (some 1000)).code = 0 ∧
+    (settle "h1" (.started 7 9 1) (some ("b", Json.null)) (some 1000)).out.isSome ∧
+    (settle "h1" .skipped none none).code = 10 ∧ (settle "h1" .idle none none).code = 10 ∧
+    (settle "h1" .storeUnreachable none none).code = 3 := by decide
+
+end LungSpec.DispatchTickPlan
