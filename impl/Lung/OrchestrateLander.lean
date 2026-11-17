@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import VbmOrchestrator
 import LungSpec.OrchestrateLanderRead
+import LungSpec.LanderSteps
 /-! # The orchestrator's lander port: `land-direct --validate` and `--push SHA`, as typed events
 
 The lander's last stdout line is a typed JSON summary (vbm-land `docs`, "Two steps, and a summary a program can read"): a `result` from a closed set, the `exit` code, and typed fields. This
@@ -21,9 +22,7 @@ def runLander (dir : String) (args : Array String) (command : Array String := #[
 /-- The validate port: `land-direct --validate COMMIT` in the worktree. -/
 def validatePort (dir : String) (commit : String) (command : Array String := #[".land/land-direct"]) : IO Event := do
   let (r, err) ← runLander dir (LungSpec.OrchestrateLanderRead.validateArgs commit) command
-  let log ← match r with
-    | .ok { log := some p, .. } => (do pure (some (← IO.FS.readFile p))) <|> pure none
-    | _ => pure none
+  let log ← if let some p := LungSpec.LanderSteps.logPathOf r then (do pure (some (← IO.FS.readFile p))) <|> pure none else pure none
   pure (.validated (LungSpec.OrchestrateLanderRead.validateOf r log err))
 
 /-- The push port: `land-direct --push SHA`, exactly the commit validate returned. -/
