@@ -1,0 +1,429 @@
+import Lean.Data.Json
+import VbmOrchestrator
+import VbmOrchestratorWire
+import LungSpec.CallTotals
+/-! # OrchestrateMainRead: the entry and port wiring of `lung-orchestrate`, decided (decision 0043; roadmap section 3, decision 0047)
+
+`Lung.OrchestrateMain` is the composition root of the orchestrated worker: it reads one run spec, builds the ports and prints the one report. Every decision it used to take lives here, as total functions of typed data, and the
+interpreter only reads the file, asks the world (is the worktree a directory, what time is it, what does the journal hold), writes and prints:
+
+* **The run spec** (`read`): each required field is required and refused by name when it is missing (`req_missing`, `read_missing_agent`) or of the wrong type (`nat_notNat`, `str_notString`, `bool_notBool`, `strs_notList`). The one optional
+  field, `deadlineMs`, is absent or `null` for no deadline (`deadlineOf_absent`, `deadlineOf_null`); a deadline that is present and is not a whole number is a REFUSAL, never no deadline (`deadlineOf_notNat`), and one that is a number is carried exactly (`deadlineOf_nat`).
+  The agent's environment is the object's pairs: a string is set, `null` is unset, anything else is refused naming the variable (`envVal_str`, `envVal_null`, `envVal_other`, `envOf_notObject`).
+* **How an entry fails** (`Failure`): no path or too many (`specPath_none`, `specPath_one`), a file that could not be read (`readText_none`, `readText_some`), a text that is not JSON, a spec that does not decode; every one is exit 2 and words
+  (`Failure.exitCode`, `Failure.text`); a good run is never confused with one (`exitCode_ne_zero`).
+* **The ports' small decisions**: a worktree that is not a directory fails the preparation, saying which (`prepareEvent_dir`, `prepareEvent_noDir`); the deadline is an event once now is at or past it, and never without one (`externalEvent_none`,
+  `externalEvent_before`, `externalEvent_after`); the commit reported beside the outcome is the last one an agent finished with, and a round without one leaves it (`commitAfter_finished`, `commitAfter_other`).
+* **The numbers of the journal** (`tallyOf`): only a call that got a reply is counted, with its prompt and cached tokens (`add_failed`, `add_ok`, `add_gate`, `tallyOf_nil`, `tallyOf_append`).
+* **The report and the trace** are composed here: the report carries the outcome, the landing, the spend, the rounds and the tally exactly as given, in the fixed set of keys (`reportFields_keys`, `reportFields_spent`, `reportFields_landed`,
+  `reportFields_commit`, `reportFields_calls`); a trace line carries its number, its two clocks and its action, and an answer of `null` when the world intervened (`traceFields_keys`, `traceFields_event_none`, `traceFields_n`); the trace goes to `SCRATCH/trace.jsonl` (`tracePath_eq`).
+
+Not proved: that `Lean.Json.getObjVal?`/`getNat?`/`parse` read JSON as the grammar says (the library's contract), that the filesystem says what a directory is, nor the binding of the ports to the machine (the suite `Lung.OrchestrateMainCheck`
+runs the real entry point on a spec whose worktree does not exist). -/
+namespace LungSpec.OrchestrateMainRead
+open Lean
+open VbmOrchestrator (Action)
+abbrev Event := VbmOrchestrator.Event
+abbrev Outcome := VbmWork.Outcome
+open VbmOrchestrator.Wire (outcomeJ optS actionJ eventJ)
+
+/-- Why a run spec is refused. -/
+inductive Refusal where
+  | missing (key : String)
+  | notNat (key : String)
+  | notString (key : String)
+  | notBool (key : String)
+  | notList (key : String)
+  | nonString (key : String)
+  | envNotObject
+  | envValue (key : String)
+  deriving DecidableEq, Repr
+
+/-- The words of a refusal. -/
+def Refusal.text : Refusal → String
+  | .missing k => s!"the run spec has no {k}"
+  | .notNat k => s!"the run spec's {k} is not a whole number"
+  | .notString k => s!"the run spec's {k} is not a string"
+  | .notBool k => s!"the run spec's {k} is not true or false"
+  | .notList k => s!"the run spec's {k} is not a list"
+  | .nonString k => s!"the run spec's {k} holds a non-string"
+  | .envNotObject => "the agent's env is not an object"
+  | .envValue k => s!"the agent's environment variable {k} is neither a string nor null"
+
+/-- A required field of an object. -/
+def req (j : Json) (k : String) : Except Refusal Json :=
+  match j.getObjVal? k with | .ok v => .ok v | .error _ => .error (.missing k)
+
+/-- A required whole number. -/
+def nat (j : Json) (k : String) : Except Refusal Nat := do
+  match (← req j k).getNat? with | .ok n => pure n | .error _ => throw (.notNat k)
+
+/-- A required string. -/
+def str (j : Json) (k : String) : Except Refusal String := do
+  match (← req j k).getStr? with | .ok s => pure s | .error _ => throw (.notString k)
+
+/-- A required true or false. -/
+def bool (j : Json) (k : String) : Except Refusal Bool := do
+  match (← req j k).getBool? with | .ok b => pure b | .error _ => throw (.notBool k)
+
+/-- A required list of strings. -/
+def strs (j : Json) (k : String) : Except Refusal (Array String) := do
+  match (← req j k).getArr? with
+  | .ok a => a.mapM fun x => match x.getStr? with | .ok s => pure s | .error _ => throw (.nonString k)
+  | .error _ => throw (.notList k)
+
+/-- One member of the agent's environment: a string is set, `null` is unset, anything else is a refusal naming the variable. -/
+def envVal (k : String) (v : Json) : Except Refusal (String × Option String) :=
+  match v with
+  | .str s => pure (k, some s) | .null => pure (k, none) | _ => throw (.envValue k)
+
+/-- The agent's environment: the object's pairs, in order. -/
+def envOf (e : Json) : Except Refusal (Array (String × Option String)) :=
+  match e.getObj? with
+  | .ok o => o.toList.toArray.mapM fun (k, v) => envVal k v
+  | .error _ => throw .envNotObject
+
+/-- The optional deadline: absent or `null` is none; anything else must be a whole number, or the spec is refused. -/
+def deadlineOf (j : Json) : Except Refusal (Option Nat) :=
+  match j.getObjVal? "deadlineMs" with
+  | .error _ => pure none
+  | .ok .null => pure none
+  | .ok v => match v.getNat? with | .ok n => pure (some n) | .error _ => throw (.notNat "deadlineMs")
+
+/-- The run spec, decoded: everything the entry point needs, as plain data. -/
+structure Decoded where
+  fuse : Nat
+  reviewers : List String
+  deadlineMs : Option Nat
+  lander : Array String
+  command : Array String
+  cwd : String
+  env : Array (String × Option String)
+  workdir : String
+  journal : String
+  scratch : String
+  taskId : String
+  prompt : String
+  session : Bool
+
+/-- **The decode.** The first problem in the order the fields are read (`agent` with its `command`, then `lander`, `reviewers`, `deadlineMs`, `fuse`, the agent's `cwd`, `env`, `session`, then `workdir`, `journal`, `scratch`, `taskId`, `prompt`) is the refusal. -/
+def read (j : Json) : Except Refusal Decoded := do
+  let a ← req j "agent"
+  let command ← strs a "command"
+  let lander ← strs j "lander"
+  let reviewers ← strs j "reviewers"
+  let deadlineMs ← deadlineOf j
+  pure { fuse := ← nat j "fuse", reviewers := reviewers.toList, deadlineMs, lander, command, cwd := ← str a "cwd", env := ← envOf (← req a "env"), workdir := ← str j "workdir",
+         journal := ← str j "journal", scratch := ← str j "scratch", taskId := ← str j "taskId", prompt := ← str j "prompt", session := ← bool a "session" }
+
+/-! ## How an entry fails -/
+
+/-- Why `lung-orchestrate` does not start. -/
+inductive Failure where
+  | usage
+  | unreadable (path : String)
+  | notJson (why : String)
+  | refused (r : Refusal)
+  deriving DecidableEq, Repr
+
+/-- The words printed to stderr. -/
+def Failure.text : Failure → String
+  | .usage => "usage: lung-orchestrate SPEC.json"
+  | .unreadable p => s!"lung-orchestrate: cannot read {p}"
+  | .notJson e => s!"lung-orchestrate: the spec is not JSON: {e}"
+  | .refused r => s!"lung-orchestrate: the spec does not decode: {r.text}"
+
+/-- The exit code of a run that did not start: always 2. -/
+def Failure.exitCode (_ : Failure) : UInt32 := 2
+
+/-- The one argument: the spec's path; no argument or more than one is the usage. -/
+def specPath : List String → Except Failure String
+  | [p] => .ok p
+  | _ => .error .usage
+
+/-- What reading the file gave: its text, or the refusal naming the path. -/
+def readText (path : String) : Option String → Except Failure String
+  | some t => .ok t
+  | none => .error (.unreadable path)
+
+/-- The text of a spec, decoded. -/
+def decodeText (text : String) : Except Failure Decoded :=
+  match Json.parse text with
+  | .error e => .error (.notJson e)
+  | .ok j => (read j).mapError .refused
+
+/-- Where the typed trace of a run is kept. -/
+def tracePath (scratch : String) : String := s!"{scratch}/trace.jsonl"
+
+/-! ## The ports' small decisions -/
+
+/-- The preparation: the claim's worktree must be there. -/
+def prepareEvent (workdir : String) (isDir : Bool) : Event :=
+  if isDir then .preparedOk else .preparedFailed s!"the worktree {workdir} does not exist"
+
+/-- The world's own event: the deadline, once now is at or past it. -/
+def externalEvent (deadlineMs : Option Nat) (now : Nat) : Option Event :=
+  match deadlineMs with
+  | some d => if now ≥ d then some .deadline else none
+  | none => none
+
+/-- The commit reported beside the outcome: the one the agent last finished with; a round that made none leaves it. -/
+def commitAfter (prev : Option String) : Event → Option String
+  | .agentFinished _ (some c) _ => some c
+  | _ => prev
+
+/-! ## The journal's numbers -/
+
+/-- The model calls that got a reply, and the prompt and cached tokens they used. -/
+structure Tally where
+  calls : Nat
+  prompt : Nat
+  cached : Nat
+  deriving DecidableEq, Repr
+
+/-- One record folded in: a call with a reply counts, a failed one and a gate do not. -/
+def Tally.add (t : Tally) : CallNumbers.Rec → Tally
+  | .call c => if c.ok then ⟨t.calls + 1, t.prompt + c.prompt, t.cached + c.cached⟩ else t
+  | .gate _ => t
+
+/-- The tally of the numbers a journal holds. -/
+def tallyOf (rs : List CallNumbers.Rec) : Tally := rs.foldl Tally.add ⟨0, 0, 0⟩
+
+/-- The tally of a journal's entries (any other record is no number). -/
+def tallyEntries (es : List LungSpec.Entry) : Tally := tallyOf (CallNumbers.recsOf es)
+
+/-! ## The report and the trace -/
+
+/-- The members of the one report line, every number as given. -/
+def reportFields (o : Outcome) (landed : Option String) (spent rounds : Nat) (t : Tally) (commit : Option String) : List (String × Json) :=
+  [("outcome", outcomeJ o), ("landed", optS landed), ("spent", toJson spent), ("rounds", toJson rounds),
+   ("calls", toJson t.calls), ("promptTokens", toJson t.prompt), ("cachedTokens", toJson t.cached), ("commit", optS commit)]
+
+/-- The report, as the line printed on stdout. -/
+def reportLine (o : Outcome) (landed : Option String) (spent rounds : Nat) (t : Tally) (commit : Option String) : String :=
+  (Json.mkObj (reportFields o landed spent rounds t commit)).compress
+
+/-- The members of one trace line: its number, the clock since the start, the action's own milliseconds, the action and what answered it (`null`: nothing did). -/
+def traceFields (n atMs ms : Nat) (a : Action) (e : Option Event) : List (String × Json) :=
+  [("n", toJson n), ("atMs", toJson atMs), ("ms", toJson ms), ("action", actionJ a),
+   ("event", match e with | some ev => eventJ ev | none => Json.null)]
+
+/-- A trace line, as written. -/
+def traceLine (n atMs ms : Nat) (a : Action) (e : Option Event) : String := (Json.mkObj (traceFields n atMs ms a e)).compress
+
+/-! ## What is proved -/
+
+/-- A field the object lacks is refused, naming it. -/
+theorem req_missing (j : Json) (k : String) (e : String) (h : j.getObjVal? k = .error e) : req j k = .error (.missing k) := by
+  simp [req, h]
+
+/-- A field the object has is returned as it is. -/
+theorem req_present (j : Json) (k : String) (v : Json) (h : j.getObjVal? k = .ok v) : req j k = .ok v := by
+  simp [req, h]
+
+/-- A whole number that is not one is refused naming the field. -/
+theorem nat_notNat (j : Json) (k : String) (v : Json) (h : j.getObjVal? k = .ok v) (hn : ∀ n, v.getNat? ≠ .ok n) : nat j k = .error (.notNat k) := by
+  unfold nat
+  rw [req_present j k v h]
+  cases hv : v.getNat? with
+  | ok n => exact absurd hv (hn n)
+  | error e => simp [bind, Except.bind, hv]; rfl
+
+/-- A string that is not one is refused naming the field. -/
+theorem str_notString (j : Json) (k : String) (v : Json) (h : j.getObjVal? k = .ok v) (hn : ∀ s, v.getStr? ≠ .ok s) : str j k = .error (.notString k) := by
+  unfold str
+  rw [req_present j k v h]
+  cases hv : v.getStr? with
+  | ok n => exact absurd hv (hn n)
+  | error e => simp [bind, Except.bind, hv]; rfl
+
+/-- A true-or-false that is not one is refused naming the field. -/
+theorem bool_notBool (j : Json) (k : String) (v : Json) (h : j.getObjVal? k = .ok v) (hn : ∀ b, v.getBool? ≠ .ok b) : bool j k = .error (.notBool k) := by
+  unfold bool
+  rw [req_present j k v h]
+  cases hv : v.getBool? with
+  | ok n => exact absurd hv (hn n)
+  | error e => simp [bind, Except.bind, hv]; rfl
+
+/-- A list that is not one is refused naming the field. -/
+theorem strs_notList (j : Json) (k : String) (v : Json) (h : j.getObjVal? k = .ok v) (hn : ∀ a, v.getArr? ≠ .ok a) : strs j k = .error (.notList k) := by
+  unfold strs
+  rw [req_present j k v h]
+  cases hv : v.getArr? with
+  | ok n => exact absurd hv (hn n)
+  | error e => simp [bind, Except.bind, hv]; rfl
+
+/-- A string member is set. -/
+theorem envVal_str (k s : String) : envVal k (.str s) = .ok (k, some s) := rfl
+
+/-- A `null` member is unset: the variable is removed from the environment, not set to the empty string. -/
+theorem envVal_null (k : String) : envVal k .null = .ok (k, none) := rfl
+
+/-- A number is neither: the run is refused, naming the variable. -/
+theorem envVal_other (k : String) (n : JsonNumber) : envVal k (.num n) = .error (.envValue k) := rfl
+
+/-- An environment that is not an object is refused. -/
+theorem envOf_notObject (n : JsonNumber) : envOf (.num n) = .error .envNotObject := rfl
+
+/-- No deadline in the spec: none. -/
+theorem deadlineOf_absent (j : Json) (e : String) (h : j.getObjVal? "deadlineMs" = .error e) : deadlineOf j = .ok none := by
+  simp [deadlineOf, h]; rfl
+
+/-- A `null` deadline: none. -/
+theorem deadlineOf_null (j : Json) (h : j.getObjVal? "deadlineMs" = .ok .null) : deadlineOf j = .ok none := by
+  simp [deadlineOf, h]; rfl
+
+/-- A deadline that is a whole number is carried exactly. -/
+theorem deadlineOf_nat (j : Json) (n : Nat) (h : j.getObjVal? "deadlineMs" = .ok (.num (n : JsonNumber))) : deadlineOf j = .ok (some n) := by
+  simp [deadlineOf, h, Json.getNat?]; rfl
+
+/-- **A deadline that is present and is no whole number is refused, never read as "no deadline"**: the run would otherwise go on without the stop its spec asked for. -/
+theorem deadlineOf_notNat (j : Json) (s : String) (h : j.getObjVal? "deadlineMs" = .ok (.str s)) : deadlineOf j = .error (.notNat "deadlineMs") := by
+  simp [deadlineOf, h, Json.getNat?]; rfl
+
+/-- A spec with no `agent` is refused naming it. -/
+theorem read_missing_agent (j : Json) (e : String) (h : j.getObjVal? "agent" = .error e) : read j = .error (.missing "agent") := by
+  simp [read, req_missing j "agent" e h, bind, Except.bind]
+
+/-- Every way an entry fails exits 2: never 0. -/
+theorem exitCode_ne_zero (f : Failure) : f.exitCode ≠ 0 := by
+  show (2 : UInt32) ≠ 0
+  decide
+
+/-- No argument is the usage. -/
+theorem specPath_none : specPath [] = .error .usage := rfl
+
+/-- One argument is the spec's path, as it is. -/
+theorem specPath_one (p : String) : specPath [p] = .ok p := rfl
+
+/-- Two arguments are the usage. -/
+theorem specPath_two (p q : String) (r : List String) : specPath (p :: q :: r) = .error .usage := rfl
+
+/-- A file that could not be read is refused naming its path. -/
+theorem readText_none (p : String) : readText p none = .error (.unreadable p) := rfl
+
+/-- A file that was read is its text, as it is. -/
+theorem readText_some (p t : String) : readText p (some t) = .ok t := rfl
+
+/-- The words of an unreadable file carry its path verbatim. -/
+theorem unreadable_text (p : String) : (Failure.unreadable p).text = s!"lung-orchestrate: cannot read {p}" := rfl
+
+/-- The trace is beside the run's evidence. -/
+theorem tracePath_eq (scratch : String) : tracePath scratch = s!"{scratch}/trace.jsonl" := rfl
+
+/-- A worktree that is a directory is prepared. -/
+theorem prepareEvent_dir (w : String) : match prepareEvent w true with | .preparedOk => True | _ => False := by
+  simp [prepareEvent]
+
+/-- A worktree that is not a directory fails the preparation, naming it. -/
+theorem prepareEvent_noDir (w : String) :
+    match prepareEvent w false with | .preparedFailed s => s = s!"the worktree {w} does not exist" | _ => False := by
+  simp [prepareEvent]
+
+/-- Without a deadline the world never intervenes. -/
+theorem externalEvent_none (now : Nat) : externalEvent none now = none := rfl
+
+/-- Before the deadline: nothing. -/
+theorem externalEvent_before (d now : Nat) (h : now < d) : externalEvent (some d) now = none := by
+  simp [externalEvent, Nat.not_le.mpr h]
+
+/-- At or past the deadline: the deadline event. -/
+theorem externalEvent_after (d now : Nat) (h : d ≤ now) : match externalEvent (some d) now with | some .deadline => True | _ => False := by
+  simp [externalEvent, h]
+
+/-- An agent that finished with a commit: that commit is reported. -/
+theorem commitAfter_finished (prev : Option String) (o : Outcome) (c : String) (n : Nat) : commitAfter prev (.agentFinished o (some c) n) = some c := rfl
+
+/-- An agent that finished with none, or any other event: what was reported stays. -/
+theorem commitAfter_none (prev : Option String) (o : Outcome) (n : Nat) : commitAfter prev (.agentFinished o none n) = prev := rfl
+
+/-- Any other event leaves the commit alone. -/
+theorem commitAfter_other (prev : Option String) : commitAfter prev .cleaned = prev := rfl
+
+/-- A failed call is not counted. -/
+theorem add_failed (t : Tally) (c : CallNumbers.Call) (h : c.ok = false) : t.add (.call c) = t := by
+  simp [Tally.add, h]
+
+/-- A call with a reply counts once, with its tokens. -/
+theorem add_ok (t : Tally) (c : CallNumbers.Call) (h : c.ok = true) : t.add (.call c) = ⟨t.calls + 1, t.prompt + c.prompt, t.cached + c.cached⟩ := by
+  simp [Tally.add, h]
+
+/-- A gate record is no call. -/
+theorem add_gate (t : Tally) (ms : Nat) : t.add (.gate ms) = t := rfl
+
+/-- No numbers, no tally. -/
+theorem tallyOf_nil : tallyOf [] = ⟨0, 0, 0⟩ := rfl
+
+/-- The tally of two journals' numbers together is the second folded onto the first. -/
+theorem tallyOf_append (a b : List CallNumbers.Rec) : tallyOf (a ++ b) = b.foldl Tally.add (tallyOf a) := by
+  simp [tallyOf, List.foldl_append]
+
+/-- The report's keys: the same eight, in the same order, whatever the run. -/
+theorem reportFields_keys (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) :
+    (reportFields o l s r t c).map (·.1) = ["outcome", "landed", "spent", "rounds", "calls", "promptTokens", "cachedTokens", "commit"] := rfl
+
+/-- The spend is reported exactly. -/
+theorem reportFields_spent (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("spent", toJson s) ∈ reportFields o l s r t c := by
+  simp [reportFields]
+
+/-- The landing is reported exactly: its sha, or `null` when nothing landed. -/
+theorem reportFields_landed (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("landed", optS l) ∈ reportFields o l s r t c := by
+  simp [reportFields]
+
+/-- The commit is reported exactly. -/
+theorem reportFields_commit (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("commit", optS c) ∈ reportFields o l s r t c := by
+  simp [reportFields]
+
+/-- The call count is the tally's. -/
+theorem reportFields_calls (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("calls", toJson t.calls) ∈ reportFields o l s r t c := by
+  simp [reportFields]
+
+/-- The trace line's keys. -/
+theorem traceFields_keys (n a m : Nat) (x : Action) (e : Option Event) : (traceFields n a m x e).map (·.1) = ["n", "atMs", "ms", "action", "event"] := rfl
+
+/-- An action that nothing answered has a `null` event. -/
+theorem traceFields_event_none (n a m : Nat) (x : Action) : ("event", Json.null) ∈ traceFields n a m x none := by
+  simp [traceFields]
+
+/-- The line's number is the one given. -/
+theorem traceFields_n (n a m : Nat) (x : Action) (e : Option Event) : ("n", toJson n) ∈ traceFields n a m x e := by
+  simp [traceFields]
+
+/-! ### Non-vacuity: concrete specs and values -/
+
+/-- A complete spec. -/
+def sample : Json :=
+  Json.mkObj [("fuse", 5000), ("reviewers", Json.arr #[]), ("deadlineMs", Json.null), ("workdir", "/w"), ("journal", "/s/j"), ("scratch", "/s"),
+    ("taskId", "t-1"), ("prompt", "do it"), ("lander", Json.arr #["mise", "exec"]),
+    ("agent", Json.mkObj [("command", Json.arr #["bash", "-c", "true"]), ("cwd", "/"), ("session", true), ("env", Json.mkObj [("A", "1"), ("B", Json.null)])])]
+
+/-- The refusal of a spec, if it is refused. -/
+def refusalOf (j : Json) : Option Refusal := match read j with | .error r => some r | .ok _ => none
+
+example : ((read sample).toOption.map (fun s => (s.fuse, s.taskId, s.deadlineMs, s.env, s.command, s.lander, s.session))
+    == some (5000, "t-1", none, #[("A", some "1"), ("B", none)], #["bash", "-c", "true"], #["mise", "exec"], true)) = true := by decide +kernel
+example : refusalOf (match sample with | .obj o => .obj (o.erase "fuse") | j => j) = some (.missing "fuse") := by decide +kernel
+example : refusalOf (match sample with | .obj o => .obj (o.erase "agent") | j => j) = some (.missing "agent") := by decide +kernel
+example : refusalOf (match sample with | .obj o => .obj (o.erase "prompt") | j => j) = some (.missing "prompt") := by decide +kernel
+example : refusalOf ((sample).setObjVal! "deadlineMs" (Json.str "soon")) = some (.notNat "deadlineMs") := by decide +kernel
+example : ((read ((sample).setObjVal! "deadlineMs" (Json.num 7))).toOption.map (·.deadlineMs)) = some (some 7) := by decide +kernel
+example : refusalOf ((sample).setObjVal! "agent" (Json.mkObj [("command", Json.arr #["x"]), ("cwd", "/"), ("session", true), ("env", Json.mkObj [("A", (3 : Nat))])])) = some (.envValue "A") := by decide +kernel
+
+example : specPath ["a.json"] = .ok "a.json" := rfl
+example : specPath [] = .error .usage := rfl
+example : prepareEvent "/w" true matches .preparedOk := rfl
+example : externalEvent (some 10) 10 matches some .deadline := rfl
+example : externalEvent (some 10) 9 matches none := rfl
+example : commitAfter (some "old") (.agentFinished (.done []) (some "new") 1) = some "new" := rfl
+example : commitAfter (some "old") (.agentFinished (.done []) none 1) = some "old" := rfl
+
+/-- A reply and a failed call and a gate: only the reply counts. -/
+def sampleCall : CallNumbers.Call :=
+  { ok := true, prompt := 100, cached := 40, completion := 0, reasoning := none, units := 0, modelMs := 0, harnessMs := 0, waitMs := 0, calls := 0,
+    tools := CallNumbers.Tools.none, wall := 0, mono := 0, provider := none, pico := none }
+
+example : tallyOf [.call sampleCall, .call { sampleCall with ok := false, prompt := 0, cached := 0 }, .gate 5] = ⟨1, 100, 40⟩ := by decide +kernel
+
+example : (reportFields (.done []) none 7 2 ⟨1, 100, 40⟩ (some "c1")).length = 8 := rfl
+
+end LungSpec.OrchestrateMainRead
