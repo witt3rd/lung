@@ -1,6 +1,7 @@
 
 import Lean.Data.Json
 import LungSpec
+import LungSpec.RouteRead
 import Lung.Http
 import Lung.Judge
 /-! `lung-agent route ITEM-JSON-FILE`: the router at claim time (decisions 0030 section 4 and 0034), the truth table of
@@ -12,7 +13,9 @@ questions on the wire (`RouteRun.questions`), the judge's reply read back as `Ro
 host's registry from its profile (`RouteRun.hostOf`, `RouteRun.registryOf`), the decision and the route
 (`RouteRun.route`, through `Route.decide` and `Route.plan`) and the ONE line (`RouteRun.line`). This file only moves
 bytes: it reads the item and the host profile, sends the request through the one HTTP path this repository has
-(`Lung.httpPost`, `substrate/http.c`: no new C), and prints the line.
+(`Lung.httpPost`, `substrate/http.c`: no new C), and prints the line. What it reads from a text and what it answers to each
+result (`LungSpec.RouteRead`: the item stage, the host stage, the profile's path, the request, the reply read back, the
+command's output and every refusal's words) is the spec's too.
 
 **It never throws, and a failed judgement is the default.** No key, no network, a non-200 answer, a timeout, a reply the
 wire refuses: the answers are the fail-closed `RouteRun.answersOf` of a reply with no answers, so both fields take the
@@ -34,58 +37,38 @@ open Lean LungSpec
 
 namespace Lung.Route
 
-/-- The item's JSON, or `none` when it is not a JSON object (a broken file, a list, a number). -/
-def objectOfFile (text : String) : Option Json :=
-  match Json.parse text with
-  | .ok j@(.obj _) => some j
-  | _ => none
-
-/-- **The one call**: the two questions about the item's own words, posted through the one HTTP path. `Except` on a
-transport failure, a TLS refusal or a non-2xx status (`Lung.httpPost`'s contract). -/
+/-- **The one call**: the request body posted through the one HTTP path; the reply read back by the spec (`RouteRead.parseReply`).
+`none` on a transport failure, a TLS refusal or a non-2xx status (`Lung.httpPost`'s contract). -/
 def ask (url key body : String) (timeoutMs : UInt32) : IO (Option Json) := do
   try
     let reply ← Lung.httpPost url key body timeoutMs
-    return (match Json.parse reply with | .ok j => some j | .error _ => none)
+    return RouteRead.parseReply reply
   catch _ => return none
 
 /-- **`lung-agent route ITEM-JSON-FILE`**: the item and the host profile in; ONE JSON line out, or the refusal (exit 2,
 one line on stderr, nothing routed). -/
 def run (itemFile : String) : IO UInt32 := do
   let say (o : LungSpec.CliPlan.Output) : IO UInt32 := Lung.Judge.emit o
-  let refuse (why : String) : IO UInt32 := say { err := [why], exit := 2 }
   -- the item: its own words, and the two fields it may name itself
-  let some itemText ← Lung.Judge.readText? itemFile
-    | return ← refuse s!"route: {itemFile} cannot be read"
-  let some item := objectOfFile itemText
-    | return ← refuse s!"route: {itemFile} is not a JSON object"
-  let state ← match RouteRun.stateOfItem item with
-    | .ok st => pure st
-    | .error why => return ← refuse s!"route: {why}"
-  let explicit ← match RouteRun.explicitOf item with
-    | .ok e => pure e
-    | .error why => return ← refuse s!"route: {why}"
-  -- the host's profile: the registry (data) and the two fallbacks a failed judgement takes
-  let profPath := (← IO.getEnv "LUNG_HOST_PROFILE").getD
-    ((← IO.getEnv "LUNG_HOME").getD ((← IO.getEnv "HOME").getD "." ++ "/.lung") ++ "/host.json")
-  let some profText ← Lung.Judge.readText? profPath
-    | return ← refuse s!"route: the host profile {profPath} cannot be read (it holds the classes registry)"
-  let some prof := objectOfFile profText
-    | return ← refuse s!"route: the host profile {profPath} is not a JSON object"
-  let some host := RouteRun.hostOf prof
-    | return ← refuse s!"route: the host profile {profPath} spells no classes registry, or its route_default_class / route_default_level is not a value of its ladder"
-  -- the judgement: a call that cannot be made is the fail-closed one (both fields `none`: the configured defaults)
-  let some bound := Lung.Judge.deadline (← Lung.Judge.timeoutMs)
-    | return ← refuse "usage: lung-agent route ITEM-JSON-FILE"
-  let model := (← IO.getEnv "LUNG_JUDGE_MODEL").getD Lung.Judge.defaultModel
-  let url := (← IO.getEnv "LUNG_JUDGE_URL").getD Lung.Judge.defaultUrl
-  let key := (← IO.getEnv "OPENROUTER_API_KEY").getD ""
-  let reply ← if key.isEmpty then pure none
-    else ask url key (JudgeRun.requestBody (JudgeRun.requestOf model state RouteRun.questions)) bound
-  let answers := match reply with
-    | some r => RouteRun.answersOf r
-    | none => RouteRun.answersOf (Json.mkObj [])
-  match RouteRun.route host explicit answers with
-  | .routed _ d r => say { out := [RouteRun.line d r] }
-  | .refused why => refuse s!"route: {why}"
+  let itemText ← Lung.Judge.readText? itemFile
+  match RouteRead.itemStage itemFile itemText with
+  | .error o => say o
+  | .ok (state, explicit) =>
+    -- the host's profile: the registry (data) and the two fallbacks a failed judgement takes
+    let profPath := RouteRead.profilePath (← IO.getEnv "LUNG_HOST_PROFILE") (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")
+    let profText ← Lung.Judge.readText? profPath
+    match RouteRead.hostStage profPath profText with
+    | .error o => say o
+    | .ok host =>
+      -- the judgement: a call that cannot be made is the fail-closed one (both fields `none`: the configured defaults)
+      let some bound := Lung.Judge.deadline (← Lung.Judge.timeoutMs)
+        | return ← say RouteRead.usage
+      let model := (← IO.getEnv "LUNG_JUDGE_MODEL").getD Lung.Judge.defaultModel
+      let url := (← IO.getEnv "LUNG_JUDGE_URL").getD Lung.Judge.defaultUrl
+      let key := (← IO.getEnv "OPENROUTER_API_KEY").getD ""
+      let reply ← match RouteRead.askBody key model state with
+        | some body => ask url key body bound
+        | none => pure none
+      say (RouteRead.finish host explicit (RouteRead.answersOfReply reply))
 
 end Lung.Route
