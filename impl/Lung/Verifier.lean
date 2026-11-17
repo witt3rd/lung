@@ -1,4 +1,5 @@
 import LungSpec.FinishCheck
+import LungSpec.VerifierRead
 /-! # The verifier port: the checks behind the finish gate (decision 0007)
 
 The policy (when to ask, how often, what a refusal does) is the machine's and is proved (`LungSpec.System.gate_*`), and so is the check
@@ -28,12 +29,12 @@ def Cfg.spec (g : Cfg) : LungSpec.FinishCheck.Cfg :=
 
 /-- Answer one question the spec asks: wait for the members, list the open work, ask whether the workspace changed, run the command.
 No policy here: whether the answer refuses, and what is said, is `LungSpec.FinishCheck`. -/
-def observe (g : Cfg) (strike : String → IO (Bool × String)) (changed : IO Bool) : (c : LungSpec.FinishCheck.Check) → IO c.Ans
-  | .finished => do match g.members with | some m => m.awaitAll | none => pure []
-  | .open_ => do match g.members with | some m => m.unsettled | none => pure []
-  | .pattern _ => pure ()
-  | .change => changed
-  | .verify cmd => strike cmd
+def observe (g : Cfg) (strike : String → IO (Bool × String)) (changed : IO Bool) : (c : LungSpec.FinishCheck.Check) → IO c.Ans :=
+  LungSpec.FinishCheck.Senses.observe
+    { finished := do match g.members with | some m => m.awaitAll | none => pure []
+      open_ := do match g.members with | some m => m.unsettled | none => pure []
+      change := changed
+      verify := strike }
 
 /-- Some feedback when the finish is refused, none when it passes: `LungSpec.FinishCheck.runM` over the checks `plan` names. `strike`
 runs a command (in the jail) and returns whether it ran and its rendered output; `changed` asks whether the workspace differs from its
