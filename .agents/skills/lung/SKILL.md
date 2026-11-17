@@ -119,3 +119,19 @@ scratchguide-check-readme (pool, noChange)           | blocked(noChange)  | -   
 7. **`lung-agent <anything that is not a verb>` is a prompt and starts a live run** (`--help` did; here it failed with 401). Use `--version`.
 8. `cancel` and `release` are admin-only. A cancelled item shows REPO `-`. Finished items stay in the pool table for good (my six scratch items are there).
 9. Do not give it: lander files, secrets, anything needing the network (the host profile's `prep` does installs), proofs or multi-module refactors, vague asks, several outcomes in one item.
+
+## 7. A blocked pool item: what to do when it is not yours and nobody is watching
+
+Read the outcomes with `pool/lung-q outcomes pool` (owner credentials; `kind` is typed). The host that ran the item keeps the evidence in `~/.lung/kept/<id>/`: `report.json` (the typed outcome and its reason), `orch-report.json`, `change.patch` (the worker's whole change), `journals/` (what the agent saw, including the lander's report) and `trace.jsonl`. The block digest (`lung-queue blocks CURSORFILE`, exit 10 when something new was blocked) is what tells you one exists.
+
+| kind | what it means now | what to do |
+|---|---|---|
+| `checksFailed` | the lander's Tier 1 failed and the worker could not turn it green. Since decision 0052 the worker is told a red gate is its to resolve whoever caused it, and a resumed round that changes nothing is validated again; so a block here means the SAME commit failed twice, or the worker's repair did not hold | read the failing test in the journal. A failure the change did not cause (a test that depends on the machine's load, a stale generated file) is a bug in the tests: fix its cause and land that, then rescue the item |
+| `noProgress` | a FIRST round changed nothing, or the Judge said the rounds were not converging | check `change.patch`: if it is non-empty the work is there; rescue it |
+| `noAccess` | the provider refused (401 or a quota) | check the key on that host (`doppler run ... -- env | grep OPENROUTER`), then resubmit |
+| `runFailed` | infrastructure, not the change: the workspace did not build or prepare, the lander was held or unreachable | resubmit the same brief with `pool/task` (a new id) once the cause is gone |
+| `fuse`, `timeout` | the money ceiling or the wall deadline | the item was too big: split it |
+
+**Rescue** (the worker's change is good but the gate refused it): in a worktree (`scripts/wt switch -c agent/<id>`), `git apply --3way --index ~/.lung/kept/<id>/change.patch` (copy the patch from the host that holds it), `scripts/build-all.sh`, `scripts/regen-maps.sh`, `LUNG_GATE_CACHE=off .lake/build/bin/lung-check`, `scripts/scoreboard.sh` (bank improved floors with `--write`), commit with a `Task-ID:`, and land with `.land/land-direct`. Say in the commit which pool item it rescues and why it was refused.
+
+**Do not** retry in a loop, cancel a blocked item (it stays as the record), or add a skip for the test that failed: a failure is a root-cause question (AGENTS.md).
