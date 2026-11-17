@@ -1,6 +1,6 @@
 # name  specified-share(hundredths of a percent)  deciding-nodes   (a floor: it moves only toward better; scripts/scoreboard.sh --write)
-lung-agent 7766 20895
-lung-orchestrate 8207 3084
+lung-agent 7843 17789
+lung-orchestrate 8208 3084
 lung-dispatch 7088 2521
 lung-queue 5169 0
 lung-work 6150 0
