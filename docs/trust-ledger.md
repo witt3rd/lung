@@ -50,10 +50,11 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 
 ### T03. OpenSSL (libssl, libcrypto), linked statically from the Lean toolchain
 - **What:** the TLS stack and the digests. Linked statically (`ldd` on `lung-agent` shows no libssl or libcrypto), so its version is whatever the pinned Lean release bundles.
+- **Headers (2026-11-16):** the C is compiled against the OpenSSL 3.6 headers VENDORED in `substrate/openssl-3.6/` (3.6.5, Apache-2.0), first on the include path, and not against the host's: the toolchain links 3.6.0, and a host whose system OpenSSL moved to 4.1 (chef, after an update) had been compiling against a different major ABI than it linked, and failed on a deprecation before anything could show whether it also ran wrongly. `substrate/http.c` asserts the headers are 3.6 at compile time and checks the linked library's major and minor against them at the first handshake (a mismatch refuses the call: "openssl header and library versions differ"). Headers 3.6.5 over a library 3.6.0 is the same series, a patch-level difference that every host already had.
 - **Enters:** `lakefile.lean` (`-lssl -lcrypto` for `lung-agent`, `lung-sim`, `lung-check`); `substrate/http.c`.
 - **Assumes:** docs/trust-boundary.md H2 (certificate chain and host name verified, TLS 1.2 or later) and A9 (SHA-256 and HMAC are what the standard says). **trusted**, nothing checks it at run time.
-- **Test:** none for TLS verification (H2 is exercised only against the plain-HTTP mock).
-- **Owner:** upstream OpenSSL, via the Lean release; captain pins it (`lean-toolchain`).
+- **Test:** none for TLS verification (H2 is exercised only against the plain-HTTP mock); the header/library agreement is checked by the compiler and at the first handshake, and exercised by every real model call.
+- **Owner:** upstream OpenSSL, via the Lean release; captain pins it (`lean-toolchain`) and replaces `substrate/openssl-3.6/` with the headers of whatever series the toolchain then links.
 - **Plan:** accept, because no verified TLS stack is available to a Lean/C build today and a hand-written one would be worse; the exposure is bounded by T02's contract (one request, bounded response, no redirects or proxies) and credentials are sent only over verified TLS. Revisit when a verified implementation exists (HACL*-based).
 - **Covers:** `lib:ssl` `lib:crypto`
 

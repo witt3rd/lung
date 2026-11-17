@@ -43,7 +43,7 @@ lean_lib LungSpec where
 def substrateObj (name : String) : FetchM (Job FilePath) := do
   let pkg ← getRootPackage
   let src ← inputTextFile (pkg.dir / "substrate" / s!"{name}.c")
-  buildO (pkg.buildDir / "substrate" / s!"{name}.o") src #["-I", (← getLeanIncludeDir).toString]
+  buildO (pkg.buildDir / "substrate" / s!"{name}.o") src #["-I", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "substrate" / "openssl-3.6").toString]
     #["-std=c2x", "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror"] "cc"
 
 target httpO pkg : FilePath := substrateObj "http"

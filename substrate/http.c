@@ -22,6 +22,11 @@
 #include <time.h>
 #include <unistd.h>
 
+// The OpenSSL headers are VENDORED (substrate/openssl-3.6/, put first on the include path by the lakefile): the Lean toolchain links OpenSSL 3.6 statically, and a build that
+// compiled against another major version's headers (a host whose system OpenSSL moved to 4.x did exactly that) would call one ABI and link another. The headers and the linked
+// library must agree: refused at compile time here, and again at the first handshake (tls_start) against the library actually linked.
+_Static_assert(OPENSSL_VERSION_MAJOR == 3 && OPENSSL_VERSION_MINOR == 6, "substrate/http.c is built against the vendored OpenSSL 3.6 headers");
+
 enum { MAX_RESPONSE = 64 * 1024 * 1024, MAX_ERR = 200 };
 
 typedef struct { char *p; size_t n, cap; } buf_t;
@@ -193,6 +198,7 @@ static int tcp_connect(conn_t *c, const url_t *u) {
 }
 
 static int tls_start(conn_t *c, const url_t *u) {
+  if ((OpenSSL_version_num() >> 28) != OPENSSL_VERSION_MAJOR || ((OpenSSL_version_num() >> 20) & 0xff) != OPENSSL_VERSION_MINOR) return fail(c, "openssl header and library versions differ");
   c->ctx = SSL_CTX_new(TLS_client_method());
   if (!c->ctx) return fail(c, "ssl ctx failed");
   SSL_CTX_set_min_proto_version(c->ctx, TLS1_2_VERSION);
