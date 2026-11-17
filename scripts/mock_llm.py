@@ -32,6 +32,7 @@ top = json.loads(sys.argv[2])
 states = {}           # per script (the model id, or None for the top level): its own reply counter
 LOG = os.environ.get("MOCK_LOG", os.devnull)   # no fixed shared default: a test that wants the log names it
 ARRIVE = os.environ.get("MOCK_ARRIVE")
+REQUIRE_KEY = os.environ.get("MOCK_REQUIRE_KEY")   # a credential the provider REQUIRES (`Authorization: Bearer <it>`): any other request is refused 401 as the real provider does, so a test can see a run that sent no key
 BODIES = os.environ.get("MOCK_BODIES")      # a directory: each request body is saved as N.json (N counts from 1), so a test can compare what two runs SENT, byte for byte
 posts = {"n": 0}
 
@@ -46,6 +47,10 @@ class H(BaseHTTPRequestHandler):
         if BODIES:
             posts["n"] += 1; os.makedirs(BODIES, exist_ok=True); open(os.path.join(BODIES, f"{posts['n']}.json"), "w").write(raw)
         if ARRIVE: open(ARRIVE, "a").write("1\n")      # the request has ARRIVED (the reply is still to come): a test waits on this, not on a sleep
+        if REQUIRE_KEY and self.headers.get("Authorization") != f"Bearer {REQUIRE_KEY}":
+            open(LOG, "a").write(f"{len(raw)} unauthorized\n")
+            err = json.dumps({"error": {"message": "No cookie auth credentials found", "code": 401}}).encode()
+            self.send_response(401); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(err); return
         script, state, tag = top, states.setdefault(None, {"i": 0}), ""
         if "by_model" in top:
             try: model = json.loads(raw).get("model")

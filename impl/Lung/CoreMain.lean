@@ -23,6 +23,11 @@ def emit (o : LungSpec.CliPlan.Output) : IO UInt32 := do
   o.out.forM IO.println
   pure o.exit.toUInt32
 
+/-- The provider key of this process: `LUNG_API_KEY`, else `OPENROUTER_API_KEY`. EVERY path that calls the provider takes it from here: a resumed run (`--continue`) passed a hard-coded EMPTY key, so its
+first call was a 401 on the real provider (the one repair round the orchestrated pool ever ran died with `No cookie auth credentials found`; an offline test with a provider that ignores credentials
+could not see it: `scripts/mock_llm.py` now can require one). -/
+def apiKey : IO String := do pure (LungSpec.CoreMainRead.keyOf (← IO.getEnv "LUNG_API_KEY") (← IO.getEnv "OPENROUTER_API_KEY"))
+
 /-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. What is settled, and every line said, is the spec's
 (`LungSpec.RecoverPlan.plan`); this reads the journal and performs the plan. -/
 def recover (path : String) : IO UInt32 := do
@@ -40,7 +45,7 @@ def recover (path : String) : IO UInt32 := do
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
   let setup ← setupFor lim vars
   let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
-  let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get
+  let (env, p) ← buildEnv lim route base (← apiKey) setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get
   -- the reminder state the journal holds (`LungSpec.Outcome.remindersOf`): a run that already recorded its one reminder gives no second one
   env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
   let t : Turn := replayHost p evs
@@ -61,7 +66,7 @@ def runPrompt (prompt : String) : IO UInt32 := do
   let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
   let vars ← Lung.Vars.load
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
-  let key := LungSpec.CoreMainRead.keyOf (← IO.getEnv "LUNG_API_KEY") (← IO.getEnv "OPENROUTER_API_KEY")
+  let key ← apiKey
   IO.eprintln (LungSpec.CoreMainRead.modelSay route.describe)
   let lim ← Lung.resolveLimits base key route.model route.copilot vars.get
   let jpath := LungSpec.CoreMainRead.journalPathOf (← vars.get "LUNG_JOURNAL")
@@ -166,7 +171,7 @@ def continueSession (path message : String) : IO UInt32 := do
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
   let setup ← setupFor lim vars
   let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
-  let (env, p) ← buildEnv lim route base "" setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get
+  let (env, p) ← buildEnv lim route base (← apiKey) setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get
   -- the reminder state the journal holds (`LungSpec.Outcome.remindersOf`): a run that already recorded its one reminder gives no second one
   env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
   let t : Turn := LungSpec.SessionRound.resume (replayHost p evs)
@@ -229,7 +234,7 @@ def run (args : List String) : IO UInt32 := do
   if let some () := p.limits then
     let route ← Lung.Models.resolve (← Lung.Models.thisKind)
     let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
-    let key := LungSpec.CoreMainRead.keyOf (← IO.getEnv "LUNG_API_KEY") (← IO.getEnv "OPENROUTER_API_KEY")
+    let key ← apiKey
     out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base (← Lung.resolveLimits base key route.model route.copilot).describe
   if let some path := p.verify then return ← verifyJournal path
   if let some path := p.numbers then return ← usageJournal path

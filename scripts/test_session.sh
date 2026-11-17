@@ -39,10 +39,10 @@ rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MOD
   LUNG_JOURNAL="$T/j-A" LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent --recover "$T/j-A" > "$T/rec" 2>&1 || rc=$?
 [ "$rc" = 0 ] && grep -q "nothing in flight" "$T/rec" && ran_case || { cat "$T/rec" >&2; fail "A2: --recover of a round end was refused (exit $rc)"; }
 ! grep -q "already ended" "$T/rec" && ran_case || fail "A2: --recover treated a round end as the run's end"
-# B: ROUND 2 continues the SAME session: `--continue` with a message replays the journal, appends the message as ONE follow-up event, and runs on. The mock sees the
+# B: (the mock REQUIRES the credential, as a real provider does: a resumed round once sent an EMPTY key, a 401 no offline test could see) ROUND 2 continues the SAME session: `--continue` with a message replays the journal, appends the message as ONE follow-up event, and runs on. The mock sees the
 # first round's request messages as a PREFIX of the second round's first request (byte for byte, decision 0002), and the second round's finish records another round end.
 stopmock
-MOCK_BODIES="$T/bodies-B" MOCK_LOG="$T/mock-B.log" mock_serve "{\"replies\":[$(reply "$(py 'open("docs/two.md","w").write("two")')"),$(reply "$(fin '{"outcome":"done_with_assumptions","assumptions":["round two"]}')"),\"never\"]}"
+MOCK_REQUIRE_KEY=x MOCK_BODIES="$T/bodies-B" MOCK_LOG="$T/mock-B.log" mock_serve "{\"replies\":[$(reply "$(py 'open("docs/two.md","w").write("two")')"),$(reply "$(fin '{"outcome":"done_with_assumptions","assumptions":["round two"]}')"),\"never\"]}"
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
   LUNG_JOURNAL="$T/j-A" LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" LUNG_JAIL_PROTECT=scripts LUNG_SESSION=1 \
   timeout 90 .lake/build/bin/lung-agent --continue "$T/j-A" --message "the review asked for two" > "$T/out" 2>&1 || rc=$?
