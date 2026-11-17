@@ -1,5 +1,6 @@
 import VbmOrchestrator
 import LungSpec.AgentEnd
+import LungSpec.OrchestrateAgentRead
 import Lung.OrchestrateEnd
 import Lung.OrchestrateCommit
 /-! # The orchestrator's agent port: run the agent, read its typed end, commit what it did
@@ -35,25 +36,24 @@ structure Spec where
   subject : String
   agentRun : Option String := none
 
-/-- The agent's arguments: a first run takes the prompt; a resume continues THIS journal with the failure read whole from a file. -/
+/-- The agent's arguments (`LungSpec.OrchestrateAgentRead.argsOf`): a first run takes the prompt; a resume continues THIS journal with the failure read whole from a file. -/
 def argsOf (sp : Spec) (feedbackFile : Option String) : Array String :=
-  match feedbackFile with
-  | none => #[sp.prompt]
-  | some f => #["--continue", sp.journal, "--message-file", f]
+  LungSpec.OrchestrateAgentRead.argsOf sp.prompt sp.journal feedbackFile
 
 /-- Copy a stream to a file as it arrives, bytes as they are. One byte per read: `IO.FS.Handle.read n` is `fread`, which waits for `n` bytes or the end of the stream, so any larger
 buffer shows nothing until the agent exits (found on the first long run: an empty `agent.out` after sixteen minutes). The file is flushed at every newline, so a line is in it as soon as it is printed. -/
 partial def pump (src : IO.FS.Stream) (dst : IO.FS.Handle) : IO Unit := do
   let bytes ← src.read 1
-  if bytes.isEmpty then dst.flush; return
-  dst.write bytes
-  if bytes.get! 0 == 10 then dst.flush
-  pump src dst
+  match LungSpec.OrchestrateAgentRead.pumpStep bytes with
+  | none => dst.flush
+  | some nl =>
+    dst.write bytes
+    if nl then dst.flush
+    pump src dst
 
 /-- Run the agent and return its exit code. Stderr is merged into stdout by the shell that starts it, so the file is in the order the agent wrote. -/
 def runProcess (sp : Spec) (args : Array String) (outFile : String) : IO UInt32 := do
-  let argv := sp.launch ++ (if sp.bin.isEmpty then #[] else #[sp.bin]) ++ args   -- an empty `bin`: the launcher prefix is the whole command (the task adapter)
-  let child ← IO.Process.spawn { cmd := "sh", args := #["-c", "exec \"$@\" 2>&1", "sh"] ++ argv, cwd := some sp.cwd, env := sp.env, stdout := .piped, stdin := .null }
+  let child ← IO.Process.spawn { cmd := "sh", args := LungSpec.OrchestrateAgentRead.command sp.launch sp.bin args, cwd := some sp.cwd, env := sp.env, stdout := .piped, stdin := .null }
   let out ← IO.FS.Handle.mk outFile .append
   pump (IO.FS.Stream.ofHandle child.stdout) out
   child.wait
@@ -61,22 +61,18 @@ def runProcess (sp : Spec) (args : Array String) (outFile : String) : IO UInt32 
 /-- One round of the worker, as the machine's event. `prev` holds the journal's spend after the previous round. -/
 def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event := do
   IO.FS.createDirAll sp.scratch
-  let feedback ← match mode with
-    | .first => pure none
-    | .resume fb =>
-      let p := s!"{sp.scratch}/feedback-{round}.txt"
-      IO.FS.writeFile p fb.text
-      pure (some p)
-  let code ← runProcess sp (argsOf sp feedback) s!"{sp.scratch}/agent.out"
+  let feedback ← match LungSpec.OrchestrateAgentRead.feedbackOf sp.scratch round mode with
+    | none => pure none
+    | some (p, text) => do IO.FS.writeFile p text; pure (some p)
+  let code ← runProcess sp (argsOf sp feedback) (LungSpec.OrchestrateAgentRead.outFile sp.scratch)
   let e ← Lung.OrchestrateEnd.readEnd sp.journal sp.session
   let before ← prev.get
-  prev.set (max before e.spent)
-  let cost := e.spent - before
-  match LungSpec.AgentEnd.planOf code.toNat e.outcome with
-  | .report o => pure (.agentFinished o none cost)
-  | .commit o =>
+  let (after, cost) := LungSpec.OrchestrateAgentRead.roundCost before e.spent
+  prev.set after
+  match LungSpec.OrchestrateAgentRead.afterEnd code.toNat e.outcome cost with
+  | .error ev => pure ev
+  | .ok o =>
     let r ← Lung.OrchestrateCommit.commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun
-    let (o', c) := LungSpec.AgentEnd.afterCommit o r
-    pure (.agentFinished o' c cost)
+    pure (LungSpec.OrchestrateAgentRead.finished cost o r)
 
 end Lung.OrchestrateAgent
