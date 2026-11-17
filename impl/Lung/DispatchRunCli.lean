@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Lung.DispatchRun
 import LungSpec.PoolEvent
+import LungSpec.RunSpecRead
 /-! # `lung-dispatch run SPEC.json`: supervise one claimed item
 
 Reads one typed JSON spec, starts the item's work as a worker in a session of its own, renews the item's lease from the first instant (the worker's own preparation is under the lease too), and finishes the item ONCE with the event `LungSpec.PoolEvent.event` composes from the
@@ -9,40 +10,18 @@ again). Exit 0 when the run closed, 2 for a spec that does not decode. Not wired
 namespace Lung.DispatchRunCli
 open Lean VbmDispatcher
 
-private def req (j : Json) (k : String) : Except String Json :=
-  match j.getObjVal? k with | .ok v => .ok v | .error _ => .error s!"the run spec has no {k}"
-private def nat (j : Json) (k : String) : Except String Nat := do
-  match (← req j k).getNat? with | .ok n => pure n | .error _ => throw s!"the run spec's {k} is not a whole number"
-private def str (j : Json) (k : String) : Except String String := do
-  match (← req j k).getStr? with | .ok s => pure s | .error _ => throw s!"the run spec's {k} is not a string"
-private def strs (j : Json) (k : String) : Except String (Array String) := do
-  match (← req j k).getArr? with
-  | .ok a => a.mapM fun x => match x.getStr? with | .ok s => pure s | .error _ => throw s!"the run spec's {k} holds a non-string"
-  | .error _ => throw s!"the run spec's {k} is not a list"
+/-- The worker's own numbers, as it printed them (the reading is `LungSpec.RunSpecRead.telemetryOf`). -/
+abbrev telemetryOf := LungSpec.RunSpecRead.telemetryOf
 
-/-- The worker's own numbers, as it printed them: a field it did not print is none. -/
-def telemetryOf (j : Option Json) : LungSpec.PoolEvent.Telemetry :=
-  match j with
-  | none => {}
-  | some j =>
-    let n (k : String) : Option Nat := match j.getObjVal? k with | .ok v => v.getNat?.toOption | .error _ => none
-    { spent := n "spent", rounds := n "rounds", calls := n "calls", promptTokens := n "promptTokens", cachedTokens := n "cachedTokens",
-      commit := match j.getObjVal? "commit" with | .ok (.str s) => some s | _ => none }
-
-/-- Decode the spec into the supervisor's. `summaryFile` receives the event that was finished with, whatever the store said. -/
-def specOf (conn : Lung.PoolQueue.Conn) (j : Json) : Except String Lung.DispatchRun.Spec := do
-  let w ← req j "worker"
-  let env ← match (← req w "env").getObj? with
-    | .ok o => o.toList.toArray.mapM fun (k, v) => match v with
-        | .str s => pure (k, some s) | .null => pure (k, none) | _ => throw s!"the worker's environment variable {k} is neither a string nor null"
-    | .error _ => throw "the worker's env is not an object"
-  let base ← req j "base"
-  let summary ← str j "summaryFile"
-  pure { conn, queue := ← str j "queue", msg := ← nat j "msg", gen := ← nat j "gen", lease := ← nat j "lease", beatMs := ← nat j "beatMs", pollMs := ← nat j "pollMs",
-         killAfterMs := ← nat j "killAfterMs", deadlineMs := (match j.getObjVal? "deadlineMs" with | .ok v => v.getNat?.toOption | .error _ => none),
-         command := ← strs w "command", cwd := ← str w "cwd", env, pidFile := ← str w "pidFile", reportFile := ← str w "reportFile", cleanup := pure (),
-         finishBody := fun r tj wall => (LungSpec.PoolEvent.event base r (telemetryOf tj) wall).compress,
-         onFinish := fun body => IO.FS.writeFile summary (body ++ "\n") }
+/-- Bind the decoded spec (`LungSpec.RunSpecRead.read`) to the supervisor's. `summaryFile` receives the event that was finished with, whatever the store said. -/
+def specOf (conn : Lung.PoolQueue.Conn) (j : Json) : Except String Lung.DispatchRun.Spec :=
+  match LungSpec.RunSpecRead.read j with
+  | .error r => .error r.text
+  | .ok d =>
+    .ok { conn, queue := d.queue, msg := d.msg, gen := d.gen, lease := d.lease, beatMs := d.beatMs, pollMs := d.pollMs, killAfterMs := d.killAfterMs, deadlineMs := d.deadlineMs,
+          command := d.worker.command, cwd := d.worker.cwd, env := d.worker.env, pidFile := d.worker.pidFile, reportFile := d.worker.reportFile, cleanup := pure (),
+          finishBody := fun r tj wall => (LungSpec.PoolEvent.event d.base r (telemetryOf tj) wall).compress,
+          onFinish := fun body => IO.FS.writeFile d.summaryFile (body ++ "\n") }
 
 def main (conn : Lung.PoolQueue.Conn) (args : List String) : IO UInt32 := do
   match args with
