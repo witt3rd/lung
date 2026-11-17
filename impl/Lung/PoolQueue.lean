@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.QueueCli
 /-! # The pool's queue port: the store's verbs over `psql`
 
 The port of the leased work queue (`VbmDispatcher.Pool`'s store laws: send once, claim with one winner, renew and finish fenced by the delivery number, snapshot, outcomes), implemented as a client of Postgres with the `lung` functions of
@@ -13,13 +14,8 @@ structure Conn where
   psql : Array String := #["psql"]
   env : Array (String × Option String) := #[]
 
-/-- Why a verb gave no answer. -/
-inductive Err where
-  /-- The database could not be reached (psql's exit code 2): fail-stop, nothing started, never a local spool. -/
-  | unreachable (words : String)
-  /-- The database refused the query, or the client failed some other way (exit codes 3 and the rest), or the answer was not one the verb can have. -/
-  | refused (words : String)
-  deriving Repr
+/-- Why a verb gave no answer: `LungSpec.QueueCli.Err` (psql's exit code 2 is unreachable, every other failing code a refusal). -/
+abbrev Err := LungSpec.QueueCli.Err
 
 private def trimmed (s : String) : String := s.trimAscii.toString
 
@@ -36,50 +32,29 @@ def run (c : Conn) (query : String) (vars : List (String × String)) : IO (Excep
   let out ← child.stdout.readToEnd
   let err ← child.stderr.readToEnd
   let code ← child.wait
-  match code with
-  | 0 => pure (.ok (trimmed out))
-  | 2 => pure (.error (.unreachable (trimmed err)))
-  | _ => pure (.error (.refused (trimmed err)))
+  match LungSpec.QueueCli.Err.ofCode code.toNat (trimmed err) with
+  | none => pure (.ok (trimmed out))
+  | some e => pure (.error e)
 
-private def asNat (what s : String) : Except Err Nat :=
-  match s.toNat? with
-  | some n => .ok n
-  | none => .error (.refused s!"{what}: the database answered {s}, not a number")
+/-- A store answer read by a spec reader: the reader's own refusal is a refusal. -/
+private def reading {α : Type} (r : Except Err String) (f : String → Except String α) : Except Err α :=
+  r.bind fun s => (f s).mapError .refused
 
 /-- `lung.send`: the message id, or none when this id was sent before (an id is sent once, ever). -/
 def send (c : Conn) (q id : String) (body : String := "{}") (delay : Nat := 0) : IO (Except Err (Option Nat)) := do
-  match ← run c "select lung.send(:'q', :'id', :'body'::jsonb, :'delay'::int)" [("q", q), ("id", id), ("body", body), ("delay", toString delay)] with
-  | .error e => pure (.error e)
-  | .ok "" => pure (.ok none)
-  | .ok r => pure ((asNat "send" r).map some)
+  pure (reading (← run c "select lung.send(:'q', :'id', :'body'::jsonb, :'delay'::int)" [("q", q), ("id", id), ("body", body), ("delay", toString delay)]) LungSpec.QueueCli.readMsg)
 
 /-- What a claim hands the claimant: the message, its delivery number (the fencing token of every renewal and of the finish) and the item's body. -/
-structure Claimed where
-  msg : Nat
-  gen : Nat
-  body : Json
+abbrev Claimed := LungSpec.QueueCli.Claimed
 
 /-- `lung.claim`: the item by id (`none`: the head of the queue, an inbox). `none` when nothing can be claimed (leased, delayed, absent, exhausted). -/
 def claim (c : Conn) (q : String) (id : Option String) (lease : Nat) : IO (Except Err (Option Claimed)) := do
   let sql := "select json_build_object('msg_id', msg_id, 'gen', gen, 'body', body) from lung.claim(:'q', nullif(:'id', ''), :'lease'::int)"
-  match ← run c sql [("q", q), ("id", id.getD ""), ("lease", toString lease)] with
-  | .error e => pure (.error e)
-  | .ok "" => pure (.ok none)
-  | .ok r =>
-    match Json.parse r with
-    | .error e => pure (.error (.refused s!"claim: the answer is not JSON: {e}"))
-    | .ok j =>
-      match j.getObjVal? "msg_id" >>= (·.getNat?), j.getObjVal? "gen" >>= (·.getNat?), j.getObjVal? "body" with
-      | .ok m, .ok g, .ok b => pure (.ok (some ⟨m, g, b⟩))
-      | _, _, _ => pure (.error (.refused "claim: the answer lacks msg_id, gen or body"))
+  pure (reading (← run c sql [("q", q), ("id", id.getD ""), ("lease", toString lease)]) LungSpec.QueueCli.readClaim)
 
 /-- A query that answers one boolean: `t` true, `f` (or nothing) false, anything else is not an answer. -/
 private def yes (c : Conn) (sql : String) (vars : List (String × String)) : IO (Except Err Bool) := do
-  match ← run c sql vars with
-  | .error e => pure (.error e)
-  | .ok "t" => pure (.ok true)
-  | .ok "f" | .ok "" => pure (.ok false)
-  | .ok r => pure (.error (.refused s!"unexpected answer: {r}"))
+  pure (reading (← run c sql vars) LungSpec.QueueCli.readBool)
 
 /-- `lung.renew`: renewed (true), or refused (false: a stale delivery number, or not the holder). -/
 def renew (c : Conn) (q : String) (msg gen lease : Nat) : IO (Except Err Bool) :=
@@ -89,17 +64,15 @@ def renew (c : Conn) (q : String) (msg gen lease : Nat) : IO (Except Err Bool) :
 def finish (c : Conn) (q : String) (msg gen : Nat) (outcome : String) : IO (Except Err Bool) :=
   yes c "select lung.finish(:'q', :'m'::bigint, :'g'::int, :'o'::jsonb)" [("q", q), ("m", toString msg), ("g", toString gen), ("o", outcome)]
 
-private def lines (s : String) : List String := (s.splitOn "\n").filter (· ≠ "")
-
 /-- Every live message, one JSON row each: what `choose` reads. -/
 def snapshot (c : Conn) (q : String) : IO (Except Err (List String)) := do
   let sql := "select json_build_object('msg_id', msg_id, 'gen', gen, 'visible', visible, 'exhausted', exhausted, 'host', host, 'enq_at', enq_at, 'vt_at', vt_at, 'db_now', db_now, 'body', body) from lung.snapshot(:'q')"
-  pure ((← run c sql [("q", q)]).map lines)
+  pure ((← run c sql [("q", q)]).map LungSpec.QueueCli.rows)
 
 /-- Every finished message, one JSON row each. -/
 def outcomes (c : Conn) (q : String) : IO (Except Err (List String)) := do
   let sql := "select json_build_object('msg_id', msg_id, 'id', id, 'gen', gen, 'host', host, 'at', at, 'body', body) from lung.outcomes(:'q')"
-  pure ((← run c sql [("q", q)]).map lines)
+  pure ((← run c sql [("q", q)]).map LungSpec.QueueCli.rows)
 
 def cancel (c : Conn) (q id : String) : IO (Except Err Bool) := yes c "select lung.cancel(:'q', :'id')" [("q", q), ("id", id)]
 def release (c : Conn) (q : String) (msg : Nat) : IO (Except Err Bool) := yes c "select lung.release(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
@@ -112,16 +85,13 @@ def ping (c : Conn) : IO (Except Err String) := run c "select 'ok ' || session_u
 /-- The connection from the environment, as `pool/lung-q` reads it: `LUNG_POOL_HOST` (or `PGHOST`), `LUNG_POOL_PORT`, `LUNG_POOL_DB`, `LUNG_POOL_USER` (default `h_<this host>`), the connect timeout, and the password from
 `PGPASSWORD` or from `PGPASSFILE` (default `$LUNG_HOME/pool.pgpass`); `LUNG_POOL_PSQL` names another client command. A missing host is none: there is nowhere to ask. -/
 def connFromEnv : IO (Option Conn) := do
-  let get (k : String) : IO (Option String) := do pure ((← IO.getEnv k).filter (· ≠ ""))
+  let get (k : String) : IO (Option String) := do pure (LungSpec.QueueCli.nonEmpty (← IO.getEnv k))
   let home := (← get "LUNG_HOME").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung"
   let host := (← get "LUNG_POOL_HOST") <|> (← get "PGHOST")
-  let psql := match ← get "LUNG_POOL_PSQL" with
-    | some s => (s.splitOn " ").filter (· ≠ "") |>.toArray
-    | none => #["psql"]
+  let psql := LungSpec.QueueCli.clientOf (← get "LUNG_POOL_PSQL")
   if host.isNone && (← get "LUNG_POOL_PSQL").isNone then return none
   let hostname := (← (try IO.FS.readFile "/etc/hostname" catch _ => pure "")).trimAscii.toString
-  let short := (hostname.splitOn ".").headD hostname
-  let user := (← get "LUNG_POOL_USER") <|> (← get "PGUSER") |>.getD s!"h_{short}"
+  let user := (← get "LUNG_POOL_USER") <|> (← get "PGUSER") |>.getD s!"h_{LungSpec.QueueCli.shortHost hostname}"
   let pw := (← get "PGPASSWORD")
   let passfile := (← get "PGPASSFILE").getD s!"{home}/pool.pgpass"
   pure (some { psql, env := #[("LC_ALL", some "C"), ("PGHOST", host), ("PGPORT", some ((← get "LUNG_POOL_PORT") <|> (← get "PGPORT") |>.getD "5432")),
@@ -129,38 +99,36 @@ def connFromEnv : IO (Option Conn) := do
     ("PGCONNECT_TIMEOUT", some ((← get "PGCONNECT_TIMEOUT").getD "5")),
     ("PGPASSFILE", if pw.isSome then none else some passfile)] })
 
-def usage : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | ping"
-
-/-- Exit codes: 0 answered, 10 a typed no (sent before, nothing to claim, a refused renewal or finish), 3 the database is unreachable, 2 a usage error or a query the database refused. -/
+/-- Exit codes (`LungSpec.QueueCli`): 0 answered, 10 a typed no (sent before, nothing to claim, a refused renewal or finish), 3 the database is unreachable, 2 a usage error or a query the database refused. -/
 def report {α : Type} (r : Except Err α) (ok : α → IO UInt32) : IO UInt32 :=
   match r with
   | .ok a => ok a
-  | .error (.unreachable w) => do IO.eprintln s!"lung-queue: queue unreachable: {w}"; pure 3
-  | .error (.refused w) => do IO.eprintln s!"lung-queue: {w}"; pure 2
+  | .error e => do IO.eprintln e.message; pure e.exit.toUInt32
 
-def yesNo (r : Except Err Bool) : IO UInt32 := report r fun b => pure (if b then 0 else 10)
+def yesNo (r : Except Err Bool) : IO UInt32 := report r fun b => pure (LungSpec.QueueCli.exitOfBool b).toUInt32
 
-def cli (c : Conn) (args : List String) : IO UInt32 := do
-  let usageErr : IO UInt32 := do IO.eprintln usage; pure 2
-  let nat (s : String) (k : Nat → IO UInt32) : IO UInt32 := match s.toNat? with | some n => k n | none => do IO.eprintln s!"lung-queue: {s} is not a number"; pure 2
-  match args with
-  | "send" :: q :: id :: rest =>
-    let (body, delay) := match rest with | [] => ("{}", "0") | [b] => (b, "0") | b :: d :: _ => (b, d)
-    nat delay fun d => do report (← send c q id body d) fun | some m => do IO.println m; pure 0 | none => pure 10
-  | ["claim", q, id, lease] =>
-    nat lease fun l => do report (← claim c q (if id == "-" then none else some id) l) fun
-      | some cl => do IO.println (Json.mkObj [("msg_id", toJson cl.msg), ("gen", toJson cl.gen), ("body", cl.body)]).compress; pure 0
-      | none => pure 10
-  | ["renew", q, m, g, l] => nat m fun m => nat g fun g => nat l fun l => do yesNo (← renew c q m g l)
-  | ["finish", q, m, g, o] => nat m fun m => nat g fun g => do yesNo (← finish c q m g o)
-  | ["snapshot", q] => do report (← snapshot c q) fun ls => do ls.forM IO.println; pure 0
-  | ["outcomes", q] => do report (← outcomes c q) fun ls => do ls.forM IO.println; pure 0
-  | ["cancel", q, id] => do yesNo (← cancel c q id)
-  | ["release", q, m] => nat m fun m => do yesNo (← release c q m)
-  | ["open", q] => do report (← openQueue c q) fun _ => pure 0
-  | ["close", q] => do yesNo (← closeQueue c q)
-  | ["ping"] => do report (← ping c) fun s => do IO.println s; pure 0
-  | _ => usageErr
+/-- What each command does against the store: the line was read by `LungSpec.QueueCli.parse`, and `Cmd.dispatch` hands each handler its command's fields. -/
+def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
+  send q id body delay := do report (← send c q id body delay) fun o => do
+    if let some m := o then IO.println m
+    pure (LungSpec.QueueCli.exitOfOpt o).toUInt32
+  claim q id lease := do report (← claim c q id lease) fun o => do
+    if let some cl := o then IO.println cl.line
+    pure (LungSpec.QueueCli.exitOfOpt o).toUInt32
+  renew q m g l := do yesNo (← renew c q m g l)
+  finish q m g o := do yesNo (← finish c q m g o)
+  snapshot q := do report (← snapshot c q) fun ls => do ls.forM IO.println; pure 0
+  outcomes q := do report (← outcomes c q) fun ls => do ls.forM IO.println; pure 0
+  cancel q id := do yesNo (← cancel c q id)
+  release q m := do yesNo (← release c q m)
+  open_ q := do report (← openQueue c q) fun _ => pure 0
+  close q := do yesNo (← closeQueue c q)
+  ping := do report (← ping c) fun s => do IO.println s; pure 0
+
+def cli (c : Conn) (args : List String) : IO UInt32 :=
+  match LungSpec.QueueCli.parse args with
+  | .ok cmd => cmd.dispatch (handlers c)
+  | .error r => do IO.eprintln r.message; pure r.exit.toUInt32
 
 def main (args : List String) : IO UInt32 := do
   match ← connFromEnv with
