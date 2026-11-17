@@ -2,6 +2,7 @@ import Lung.Env
 import Lung.ModelCall
 import LungSpec.SessionRound
 import LungSpec.InterpRun
+import LungSpec.InterpStep
 /-! # The interpreter (decision 0007)
 
 Run the proved machine and answer its actions. All ordering is `hostStep` (proved); this module performs the list in order: the verifier
@@ -141,6 +142,15 @@ def moneyStep (e : Env) (h : Host) (report : IO.Ref (Option String)) (evs : List
     applyEnd e report (LungSpec.System.endOutcome (Lung.Spend.stopOutcome r) (← report.get))
     return true
 
+/-- The rest of one model call that was not stopped by its money: a reply that ended its turn with no tool call: the contract's one reminder, delivered ahead of the reply
+(`LungSpec.Outcome.reminderEvents`), so the machine's own step buffers it as a steer and the run goes on; the second such end gives none and the run ends (`noFinishStep`).
+Answers the events the call becomes (`LungSpec.InterpRun.callProduced`). Whether this runs at all is `LungSpec.InterpStep.goesOn`. -/
+def afterCall (e : Env) (h' : Host) (req : LlmReq) (evs : List SEvent) : IO (List (SEvent × Option String)) := do
+  let rem ← match LungSpec.InterpRun.reminderAsk evs with
+    | some (_, calls, cut) => remind e req calls cut
+    | none => pure none
+  pure (LungSpec.InterpRun.callProduced h'.turn.agent.parent rem evs)
+
 /-- The simulated process death after the `n`th recorded event (`crashAfter`: the test hook). -/
 def die (n : Nat) : IO Unit := do
   IO.eprintln s!"[crash] simulated process death after recording event {n}, before its effects"
@@ -173,13 +183,7 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
           -- questions go to the decision model and `Spend.resolve` decides. A stop is the run's typed end, recorded like any
           -- other. Off (`spend = none`) this is one `pure` and nothing changes.
           let stopped ← moneyStep e h' report evs
-          if stopped then pure () else
-          -- a reply that ended its turn with no tool call: the contract's one reminder, delivered ahead of the reply (`LungSpec.Outcome.reminderEvents`),
-          -- so the machine's own step buffers it as a steer and the run goes on; the second such end gives none and the run ends (`noFinishStep`)
-          let rem ← match LungSpec.InterpRun.reminderAsk evs with
-            | some (_, calls, cut) => remind e req calls cut
-            | none => pure none
-          produced := produced ++ LungSpec.InterpRun.callProduced h'.turn.agent.parent rem evs
+          produced := produced ++ (← onlyIf (LungSpec.InterpStep.goesOn stopped) (afterCall e h' req evs) [])
       | .runTools b => produced := produced ++ (← runBatch e b).map (·, none)
       | .gate reply =>
         let t0 ← IO.monoNanosNow
@@ -192,7 +196,7 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         -- (`LungSpec.System.endReport`); under the session switch this process's ROUND ends, and the run's end stays the harness's (`LungSpec.SessionRound.endReportR`)
         applyEnd e report (LungSpec.SessionRound.endReportR e.session e.outcomes (← e.store.get) h'.turn.agent.req.final p (← report.get))
     -- the run has ended if it has reported (`HostDrive.firstReport`): a run that ended reminds nobody, and the flag is the spec's typed fact
-    e.reported.set (← report.get).isSome
+    e.reported.set (LungSpec.InterpStep.reportedOf (← report.get))
     drive p e (h'.enqueue produced) report
 
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. What a journal holds, and when it is
