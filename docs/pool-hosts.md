@@ -29,3 +29,19 @@ Stop taking new work: `touch ~/.lung/pgmq/pool.off` (running items finish). Stop
 These are the shares while the boxes are shared with other work; they move up as work moves here.
 
 **Not durable yet.** The slice's properties are runtime (they go at a reboot) and the loop is a transient unit; both are set by hand on each host today. They belong in fleet-ops (a `lung-pool.slice` drop-in and a `lung-pool-loop.service` per host, with the share above as host data), applied by the captain from roger.
+
+## Switches to the program path (work, serve)
+
+Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each on its own; both default to absent, which is the old path.
+
+- **`work` = 1**: `lung-work run` is the supervised worker in place of the worker half of `pool/claim` (which otherwise prepares and runs the item itself); the re-attach reaps with `lung-work reap` under the same key. `claim` also wants the binary on `PATH`.
+- **`serve` = 1**: `pool/loop` runs `lung-serve <host.json> pool <lease> <beat>` in place of `pool/claim --run`. `loop` also wants the binary on `PATH`; a host without it keeps `claim`.
+
+### Rolling a host
+
+1. Drain it: `touch ~/.lung/pgmq/pool.off` and wait for the running items to finish, so no worker is killed mid-run.
+2. Sync the clone (`~/src/witt3rd/lung`) and build: `scripts/build-all.sh`.
+3. Copy the binary (`lung-work`, `lung-serve`) to `~/.lung/pool/bin` (on the loop's `PATH`).
+4. Set the key in `~/.lung/host.json` (`"work": 1`, `"serve": 1`).
+5. For `serve`, restart the loop: `systemctl --user restart lung-pool-loop` (or stop and start the transient `systemd-run` unit above). The loop is a running bash script that reads its own code only at start, so it does not see the new key until it restarts; `work` reaches the next tick through `claim` and needs no restart.
+6. Remove `~/.lung/pgmq/pool.off` and watch `~/.lung/pgmq/loop.log`.
