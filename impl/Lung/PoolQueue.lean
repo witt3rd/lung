@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.QueueCli
+import LungSpec.BlockDigest
 /-! # The pool's queue port: the store's verbs over `psql`
 
 The port of the leased work queue (`VbmDispatcher.Pool`'s store laws: send once, claim with one winner, renew and finish fenced by the delivery number, snapshot, outcomes), implemented as a client of Postgres with the `lung` functions of
@@ -74,6 +75,27 @@ def outcomes (c : Conn) (q : String) : IO (Except Err (List String)) := do
   let sql := "select json_build_object('msg_id', msg_id, 'id', id, 'gen', gen, 'host', host, 'at', at, 'body', body) from lung.outcomes(:'q')"
   pure ((← run c sql [("q", q)]).map LungSpec.QueueCli.rows)
 
+/-- Saves the cursor: the number to a temp file beside the cursor file, then a rename (a reader never sees half a number). -/
+def saveCursor (file : String) (n : Nat) : IO Unit := do
+  let tmp := file ++ ".tmp"
+  IO.FS.writeFile tmp (toString n)
+  IO.FS.rename tmp file
+
+/-- `lung-queue blocks`: the queue `pool`'s outcomes, digested since the cursor in `file` (`LungSpec.BlockDigest`; a missing file means from now). The text goes to `out`, and only then the new cursor to `save`. The exit code is the digest's. -/
+def blocks (c : Conn) (file : String) (out : String → IO Unit := IO.println) (save : String → Nat → IO Unit := saveCursor) : IO UInt32 := do
+  match ← outcomes c "pool" with
+  | .error e => IO.eprintln e.message; pure e.exit.toUInt32
+  | .ok ls =>
+    let js := ls.map LungSpec.BlockDigest.ofLine
+    let saved ← (do pure (some (← IO.FS.readFile file))) <|> pure none
+    match LungSpec.BlockDigest.startCursor saved js with
+    | none => IO.eprintln s!"lung-queue: the cursor file {file} does not hold a number"; pure LungSpec.QueueCli.exitRefused.toUInt32
+    | some cur =>
+      let d := LungSpec.BlockDigest.digest cur js
+      out (LungSpec.BlockDigest.render d)
+      save file d.cursor
+      pure (LungSpec.BlockDigest.exitCode d).toUInt32
+
 def cancel (c : Conn) (q id : String) : IO (Except Err Bool) := yes c "select lung.cancel(:'q', :'id')" [("q", q), ("id", id)]
 def release (c : Conn) (q : String) (msg : Nat) : IO (Except Err Bool) := yes c "select lung.release(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
 def closeQueue (c : Conn) (q : String) : IO (Except Err Bool) := yes c "select lung.close_queue(:'q')" [("q", q)]
@@ -123,6 +145,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   release q m := do yesNo (← release c q m)
   open_ q := do report (← openQueue c q) fun _ => pure 0
   close q := do yesNo (← closeQueue c q)
+  blocks f := blocks c f
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=

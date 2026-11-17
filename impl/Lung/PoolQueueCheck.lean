@@ -3,7 +3,7 @@ import Lung.PoolQueue
 
 The client is a shell script that records its arguments and its stdin and answers with the stdout, stderr and exit code the test sets. Checked: the values go as `-v` variables and never into the SQL text; each verb reads its answer
 as the shell implementation did (`t`, `f` and nothing, a message id, the claim's JSON); the database being unreachable or refusing is decided by psql's EXIT CODE alone (an error text that says "could not connect" with exit 3 is a
-refusal, not an unreachable database); and the command line's exit codes are `pool/lung-q`'s. The suite shows it can fail: a port that flips a refused renewal and one that swaps the two kinds of failure are each caught.
+refusal, not an unreachable database); and the command line's exit codes are `pool/lung-q`'s. The suite shows it can fail: a port that flips a refused renewal, one that swaps the two kinds of failure, and a `blocks` that never advances the cursor are each caught. `blocks` (`LungSpec.BlockDigest`): a first run with no cursor file is quiet, a new block is exit 10 and named, the same look again is exit 0, a line that does not decode is counted and not fatal.
 The store's laws themselves (one winner, fencing, idempotent finish) are `pool/conformance.sh`'s, against a real Postgres. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.PoolQueueCheck
 open Lean Lung.PoolQueue
@@ -23,7 +23,7 @@ def withFake {α : Type} (out err : String) (code : Nat) (act : Conn → String 
 
 def read (p : String) : IO String := (IO.FS.readFile p) <|> pure ""
 
-def failures (renew' : Conn → String → Nat → Nat → Nat → IO (Except Err Bool)) (send' : Conn → String → String → String → Nat → IO (Except Err (Option Nat))) : IO (List String) := do
+def failures (blocks' : Conn → String → (String → IO Unit) → IO UInt32) (renew' : Conn → String → Nat → Nat → Nat → IO (Except Err Bool)) (send' : Conn → String → String → String → Nat → IO (Except Err (Option Nat))) : IO (List String) := do
   let badR ← IO.mkRef ([] : List String)
   let note (m : String) : IO Unit := badR.modify (· ++ [m])
   -- send: the message id; the values are variables, never in the SQL text
@@ -93,24 +93,70 @@ def failures (renew' : Conn → String → Nat → Nat → Nat → IO (Except Er
     if (← cli c ["bogus"]) != 2 then note ("an unknown verb is not exit 2")
     if (← cli c ["claim", "pool", "x", "soon"]) != 2 then note ("a lease that is not a number is not exit 2")
     if (← cli c ["send", "pool", "x"]) != 10 then note ("a send answered with nothing is not exit 10")
+  -- blocks: the cursor file, the text, the exit code
+  let row (m : Nat) (id o : String) : String :=
+    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":1.5,\"body\":\{\"outcome\":\"{o}\",\"kind\":\"gate\",\"what\":\"tier1 refused\",\"rounds\":3,\"calls\":40,\"spentPico\":1234000000000}}\n"
+  let quiet := row 1 "a" "landed" ++ row 2 "b" "landed"
+  let look (c : Conn) (d : String) : IO (UInt32 × String) := do
+    let outR ← IO.mkRef ""
+    let code ← blocks' c s!"{d}/cursor" fun t => outR.modify (· ++ t)
+    pure (code, ← outR.get)
+  -- a first run with no cursor file is quiet, and leaves the cursor at the largest id
+  withFake (quiet ++ row 3 "c" "blocked") "" 0 fun c d => do
+    let (code, text) ← look c d
+    if code != 0 then note ("blocks: a first run (no cursor file) is not exit 0")
+    if has text "c on" then note ("blocks: a first run reported an old block")
+    if (← read s!"{d}/cursor") != "3" then note ("blocks: a first run did not set the cursor to the largest id")
+  -- a quiet run, with a cursor
+  withFake quiet "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "1"
+    let (code, text) ← look c d
+    if code != 0 then note ("blocks: a run with no block is not exit 0")
+    unless has text "0 blocked, 1 landed since the last look" do note (s!"blocks: the header is wrong: {text}")
+  -- one new block: exit 10, names the id and kind; the same run again is quiet because the cursor moved
+  withFake (quiet ++ row 3 "c" "blocked") "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code, text) ← look c d
+    if code != 10 then note ("blocks: a new block is not exit 10")
+    unless has text "c on x: gate after 3 rounds, 40 calls, $1.23: tier1 refused" do note (s!"blocks: the text does not name the block: {text}")
+    if (← read s!"{d}/cursor") != "3" then note ("blocks: the cursor did not advance to 3")
+    let (code2, text2) ← look c d
+    if code2 != 0 then note ("blocks: the same block was reported twice (the second look is not exit 0)")
+    if has text2 "c on" then note ("blocks: the second look listed the block again")
+  -- a line that does not decode is counted, not fatal
+  withFake (quiet ++ "not json\n{\"msg_id\":4}\n" ++ row 5 "e" "blocked") "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code, text) ← look c d
+    if code != 10 then note ("blocks: a block after lines that do not decode is not exit 10")
+    unless has text "e on x" do note (s!"blocks: the block after undecodable lines is not listed: {text}")
+  -- the database being down is the port's exit 3, and no cursor is written
+  withFake "" "down" 2 fun c d => do
+    let (code, _) ← look c d
+    if code != 3 then note ("blocks: an unreachable database is not exit 3")
+    if (← read s!"{d}/cursor") != "" then note ("blocks: a cursor was written without an answer")
   badR.get
 
 def sendF (c : Conn) (q id b : String) (d : Nat) : IO (Except Err (Option Nat)) := send c q id b d
 
+def blocksF (c : Conn) (f : String) (out : String → IO Unit) : IO UInt32 := blocks c f out
+
 def selfTest : IO UInt32 := do
   let mut bad := 0
-  let honest ← failures renew sendF
+  let honest ← failures blocksF renew sendF
   unless honest.isEmpty do
     for l in honest do IO.eprintln s!"[pool-queue] {l}"
     bad := bad + 1
   let flipped (c : Conn) (q : String) (m g l : Nat) : IO (Except Err Bool) := do pure ((← renew c q m g l).map not)
-  if (← failures flipped sendF).isEmpty then IO.eprintln "[pool-queue] a port that flips a refused renewal passes (the suite cannot fail)"; bad := bad + 1
+  if (← failures blocksF flipped sendF).isEmpty then IO.eprintln "[pool-queue] a port that flips a refused renewal passes (the suite cannot fail)"; bad := bad + 1
   let swapped (c : Conn) (q : String) (m g l : Nat) : IO (Except Err Bool) := do
     match ← renew c q m g l with
     | .error (.unreachable w) => pure (.error (.refused w))
     | .error (.refused w) => pure (.error (.unreachable w))
     | r => pure r
-  if (← failures swapped sendF).isEmpty then IO.eprintln "[pool-queue] a port that swaps the two kinds of failure passes (the suite cannot fail)"; bad := bad + 1
+  if (← failures blocksF swapped sendF).isEmpty then IO.eprintln "[pool-queue] a port that swaps the two kinds of failure passes (the suite cannot fail)"; bad := bad + 1
+  -- a verb that never advances the cursor
+  let stuck (c : Conn) (f : String) (out : String → IO Unit) : IO UInt32 := blocks c f out (fun _ _ => pure ())
+  if (← failures stuck renew sendF).isEmpty then IO.eprintln "[pool-queue] a blocks verb that never advances the cursor passes (the suite cannot fail)"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)
 
 end Lung.PoolQueueCheck

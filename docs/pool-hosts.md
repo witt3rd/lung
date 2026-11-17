@@ -49,3 +49,7 @@ Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each
 4. Set the key in `~/.lung/host.json` (`"work": 1`, `"serve": 1`).
 5. For `serve`, restart the loop: `systemctl --user restart lung-pool-loop` (or stop and start the transient `systemd-run` unit above). The loop is a running bash script that reads its own code only at start, so it does not see the new key until it restarts; `work` reaches the next tick through `claim` and needs no restart.
 6. Remove `~/.lung/pgmq/pool.off` and watch `~/.lung/pgmq/loop.log`.
+
+## Blocked items, seen without looking (`lung-queue blocks`)
+
+`lung-queue blocks CURSORFILE` reads the queue `pool`'s outcomes, prints `lung pool: N blocked, M landed since the last look` and one line per new blocked item (`ID on HOST: KIND after R rounds, C calls, $S.SS: WHAT`), then writes the new cursor (the largest message id seen) to CURSORFILE by temp file and rename, and exits 10 when anything is blocked, else 0. A missing CURSORFILE means "from now": the first run is quiet and only records the cursor. A line that does not decode is skipped and counted, never guessed at; the decisions are `spec/LungSpec/BlockDigest.lean`'s. Run it from a timer and alert on exit 10.
