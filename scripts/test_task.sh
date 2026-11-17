@@ -88,5 +88,45 @@ base=$(git -C "$T/repo" rev-parse main)
   || fail "a blocked run under the contract did not exit 2 with its typed kind named"
 [ "$(git -C "$T/repo" rev-parse agent/21-t1)" = "$base" ] && [ -n "$(git -C "$T/repo.wt/agent-21-t1" status --porcelain)" ] && ran_case \
   || fail "a blocked run's work was committed (or its worktree was emptied): issue #143"
+# The SESSION seam, as the live launch sets it (pool/claim's launcher: LUNG_TASK_OUTCOME=1 LUNG_TASK_SESSION=1, and LUNG_SESSION=1 for the agent): the round's typed end is
+# `round-end`, not `outcome` (scripts/task reads the one the caller declared), and `--continue` is a repair round of the SAME journal (test_session.sh B is the same property
+# through lung-agent). sess <mock-script-json> <scripts/task args...>: a fresh mock per round, its request bodies in $T/bodies-N (N counts the rounds); prints the exit.
+sess() { # sess <bodies-dir-name> <mock-script-json> <scripts/task args...>
+  local d=$1 s=$2 rc=0; shift 2; mkdir -p "$T/$d"
+  MOCK_BODIES="$T/$d" python3 scripts/mock_llm.py 0 "$s" > "$T/port" & srv=$!
+  for _ in $(seq 50); do grep -q '^PORT ' "$T/port" 2>/dev/null && break; sleep 0.1; done
+  port=$(sed -n 's/^PORT //p' "$T/port"); [ -n "$port" ] && ran_case || fail "mock server not ready"
+  LUNG_TASK_REPO="$T/repo" LUNG_TASK_LAUNCH= LUNG_TASK_BIN="$T/lung-agent-pinned" LUNG_TASK_JOURNALS="$T" LUNG_TASK_VERIFY= LUNG_PROVIDER=mock \
+    LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+    LUNG_TASK_OUTCOME=1 LUNG_TASK_SESSION=1 LUNG_SESSION=1 \
+    PATH="$T/bin:$PATH" MISE_PREFIX="$T/toolchain" timeout 120 scripts/task "$@" > "$T/out" 2>&1 || rc=$?
+  kill $srv 2>/dev/null || true; srv=""; echo "$rc"
+}
+sreplies() { # sreplies <finish-json> <text>: an edit, then a finish
+  jq -nc --arg c "open(\"notes.txt\",\"a\").write(\"$2\\n\")" --argjson f "$1" \
+    '{replies:[{tool_calls:[{name:"python",arguments:{code:$c}}]},{tool_calls:[{name:"finish",arguments:$f}]},"never"]}'
+}
+# B1: round 1 through scripts/task, round 2 through scripts/task --continue: the mock's second request begins with the first request's messages, byte for byte
+printf 'the review asked for two, whole\nsecond line\n' > "$T/msg"
+[ "$(sess bodies-1 "$(sreplies '{"outcome":"done"}' round-one)" 30-t1 "Append a line to notes.txt.")" = 0 ] && ran_case || fail "B1: round 1 of a session through scripts/task did not exit 0"
+[ "$(sess bodies-2 "$(sreplies '{"outcome":"done"}' round-two)" --continue 30-t1 "$T/msg")" = 0 ] && ran_case || fail "B1: scripts/task --continue did not exit 0"
+python3 - "$T/bodies-1/1.json" "$T/bodies-2/1.json" <<'PY' && ran_case || fail "B1: the continuation through scripts/task did not extend the first round's request (earlier messages not a byte-identical prefix, or the message file's text not whole)"
+import json, sys
+a, b = (json.load(open(p)) for p in sys.argv[1:3])
+ma, mb = a["messages"], b["messages"]
+assert len(ma) >= 2, "too short"
+assert mb[:len(ma)] == ma, "not a prefix"
+assert any(m.get("role") == "user" and "the review asked for two, whole\nsecond line" in (m.get("content") or "") for m in mb[len(ma):]), "message missing"
+PY
+[ "$(grep -c '"kind":"roundEnd"' "$T/task-30-t1.journal")" = 2 ] && ran_case || fail "B1: the one journal does not hold the two rounds' round ends"
+[ "$(git -C "$T/repo" show agent/30-t1:notes.txt | tail -1)" = "round-two" ] && ran_case || fail "B1: round 2's change is not committed on agent/30-t1"
+# B2: under the session seam a blocked ROUND END exits 2 and commits nothing; a done one commits
+base=$(git -C "$T/repo" rev-parse main)
+[ "$(sess bodies-3 "$(sreplies '{"outcome":"blocked","kind":"missingInput","reason":"no such theorem"}' blocked-work)" 31-t1 "Append a line to notes.txt.")" = 2 ] && grep -q "the run's typed outcome is blocked" "$T/out" && ran_case \
+  || fail "B2: a blocked round end under the session seam did not exit 2 with its kind named"
+[ "$(git -C "$T/repo" rev-parse agent/31-t1)" = "$base" ] && [ -n "$(git -C "$T/repo.wt/agent-31-t1" status --porcelain)" ] && ran_case \
+  || fail "B2: a blocked round end's work was committed (or its worktree emptied)"
+[ "$(sess bodies-4 "$(sreplies '{"outcome":"done"}' done-work)" 32-t1 "Append a line to notes.txt.")" = 0 ] && git -C "$T/repo" show agent/32-t1:notes.txt | grep -q done-work && ran_case \
+  || fail "B2: a done round end under the session seam was not committed"
 ran_done test_task
 echo "tier1: task seams: ok"
