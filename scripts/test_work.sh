@@ -14,19 +14,19 @@ git clone -q "$T/origin.git" "$T/clone" 2>/dev/null
 ( cd "$T/clone" && git config user.email t@t && git config user.name t && echo hi > README && git add -A && git commit -qm init && git push -q origin HEAD:main )
 printf '#!/bin/sh\nexit 0\n' > "$T/tool/scripts/task"; chmod +x "$T/tool/scripts/task"
 printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "$T/bin/doppler"
-printf '#!/bin/sh\n[ "$1" = route ] || exit 3\ncase "$ROUTE" in refuse) echo nope >&2; exit 1;; *) echo "{\\"class\\":\\"everyday\\",\\"level\\":\\"normal\\",\\"model\\":\\"routed/m\\",\\"reasoning\\":\\"low\\",\\"classSource\\":\\"router\\",\\"levelSource\\":\\"router\\"}";; esac\n' > "$T/bin/lung-agent"
-printf '#!/bin/sh\ncp "$1" "%s/spec.copy"; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" > "$T/bin/lung-orchestrate"
+printf '#!/bin/sh\n[ "$1" = route ] || exit 3\njq -c . "$2" >> "%s/route.log"\ncase "$ROUTE" in refuse) echo nope >&2; exit 1;; *) echo "{\\"class\\":\\"everyday\\",\\"level\\":\\"normal\\",\\"model\\":\\"routed/m\\",\\"reasoning\\":\\"low\\",\\"classSource\\":\\"router\\",\\"levelSource\\":\\"router\\"}";; esac\n' "$T" > "$T/bin/lung-agent"
+printf '#!/bin/sh\ncp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" > "$T/bin/lung-orchestrate"
 chmod +x "$T/bin/doppler" "$T/bin/lung-agent" "$T/bin/lung-orchestrate"
 jq -n --arg tool "$T/tool" --arg clone "$T/clone" --arg lb "$T/bin/lung-agent" \
   '{id:"t1", model:"base/m", lung_bin:$lb, calls_per_hour:60, verify_rounds:6, orchestrate_fuse_usd:"2", route:1, sessions:1, orchestrate:1,
     classes:{everyday:{model:"routed/m", fuse_usd:"1.5"}}, repos:{lung:$tool, proj:$clone}}' > "$T/home/host.json"
-claim() { jq -nc --arg id "$1" --arg p "$2" '{claimed:$id, msg:1, gen:1, body:{id:$id, project:$p, intent:"make the change", done_when:"it is made"}}' > "$T/claim.$1.json"; }
+claim() { jq -nc --arg id "$1" --arg p "$2" --arg rc "${3:-}" --arg rr "${4:-}" '{claimed:$id, msg:1, gen:1, body:({id:$id, project:$p, intent:"make the change", done_when:"it is made"} + (if $rc == "" then {} else {route_class:$rc, route_reasoning:$rr} end))}' > "$T/claim.$1.json"; }
 work() { local id=$1; shift; mkdir -p "$T/home/runs/$id"; rm -f "$T/report.$id.json"
   env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_CLAIM_FROM="$T/claim.$id.json" LUNG_REPORT_FILE="$T/report.$id.json" LUNG_KEEP_RUN="$T/kept" "$@" "$W" run > "$T/out.$id" 2>&1; }
 leftovers() { git -C "$T/clone" worktree list | wc -l; }
 
 # a landed item: the report is the orchestrator's, the worktree and the scratch are gone, the evidence is kept
-claim item1 proj; work item1 && ran_case || fail "a landed item: lung-work failed: $(cat "$T/out.item1")"
+claim item1 proj everyday high; work item1 && ran_case || fail "a landed item: lung-work failed: $(cat "$T/out.item1")"
 [ "$(jq -c '.outcome.outcome' "$T/report.item1.json")" = '"done"' ] && [ "$(jq -r .landed "$T/report.item1.json")" = 0123456789abcdef ] && ran_case || fail "the report is not the orchestrator's last line"
 [ ! -e "$T/report.item1.json.tmp" ] && ran_case || fail "the report's temporary file was left"
 [ "$(leftovers)" = 1 ] && ran_case || fail "the worktree was not destroyed"
@@ -35,6 +35,11 @@ claim item1 proj; work item1 && ran_case || fail "a landed item: lung-work faile
 ! git -C "$T/clone" rev-parse --verify -q refs/heads/agent/item1 >/dev/null && ran_case || fail "a landed foreign item keeps its branch"
 for f in orch-spec.json orch-report.json change.patch; do [ -e "$T/kept/item1/$f" ] && ran_case || fail "evidence $f was not kept"; done
 S="$T/kept/item1/orch-spec.json"
+# B4: the orchestrator's journals directory is kept as evidence, after a run and after reap
+[ "$(cat "$T/kept/item1/journals/orch.journal" 2>/dev/null)" = journal ] && ran_case || fail "the run's journals were not kept as evidence"
+# B5: the router is handed the item's own body, once per run (the stub orchestrator runs one round; the router is asked before it)
+[ "$(wc -l < "$T/route.log")" = 1 ] && ran_case || fail "the router ran $(wc -l < "$T/route.log") times in one run, not once"
+[ "$(jq -c '[.intent, .route_class, .route_reasoning]' "$T/route.log")" = '["make the change","everyday","high"]' ] && ran_case || fail "the router was not handed the item's intent, route_class and route_reasoning"
 [ "$(jq -r .taskId "$S")" = item1 ] && ran_case || fail "the spec's task id is not the item's"
 [ "$(jq -r .fuse "$S")" = 1500000000000 ] && ran_case || fail "the fuse is not the routed class's own (1.5 USD in picodollars)"
 [ "$(jq -r '.prompt | startswith("make the change")' "$S")" = true ] && ran_case || fail "the prompt does not start with the intent"
@@ -71,6 +76,7 @@ base=$(git -C "$T/clone" rev-parse origin/main)
 echo "$T/clone" > "$T/home/runs/item7/repo"; echo proj > "$T/home/runs/item7/project"; echo "$T/clone.wt/agent-item7" > "$T/home/runs/item7/work"; echo agent/item7 > "$T/home/runs/item7/branch"
 echo "$T/tmp/lung-run.dead" > "$T/home/runs/item7/scratch"; echo "$base" > "$T/home/runs/item7/base"; echo journal > "$T/tmp/lung-run.dead/journals/j"
 env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_KEEP_RUN="$T/kept" "$W" reap item7 && ran_case || fail "reap failed"
+[ "$(cat "$T/kept/item7/journals/j" 2>/dev/null)" = journal ] && ran_case || fail "reap did not keep the killed worker's journals"
 grep -q new.txt "$T/kept/item7/change.patch" && ran_case || fail "reap did not keep the unsaved work as change.patch"
 [ ! -e "$T/clone.wt/agent-item7" ] && [ ! -e "$T/home/runs/item7" ] && [ ! -e "$T/tmp/lung-run.dead" ] && ran_case || fail "reap left the worktree, the run record or the scratch"
 git -C "$T/clone" rev-parse --verify -q refs/heads/agent/item7 >/dev/null && ran_case || fail "reap deleted a branch that never landed (the artifact rule)"
