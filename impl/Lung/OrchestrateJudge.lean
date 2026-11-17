@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import VbmOrchestrator
 import LungSpec.OrchJudge
+import LungSpec.JudgeSteps
 import Lung.Spend
 /-! # The orchestrator's judge port: is the repair loop converging?
 
@@ -8,7 +9,7 @@ After a round fails validation the machine asks one question: are the rounds so 
 returns what the spec says. The state is the four keys `LungSpec.OrchJudge.stateKeys` names: the task as it was given, the WHOLE failure the last round was given (text for the model to read; no code parses it),
 the round, and what the task has spent as dollars. The reply is read by `LungSpec.JudgeRun.judgmentsOf` (a reply that does not decode is `failed`) and decided by `LungSpec.OrchJudge.answerOf`: `progressing` only
 on a confident high answer, `stuck` only on a confident low one, `unavailable` otherwise, which the machine reads as `stuck`, so a judge that cannot be reached CLOSES the task (fail closed). Every call is
-audited in the same trail the money step writes. This module decides nothing: it builds the request and performs it. Not wired into `lung-agent`. -/
+audited in the same trail the money step writes. This module decides nothing: it builds the request and performs it; what it would decide (whether a call is made, what a missing reply stands for, the answer) is `LungSpec.JudgeSteps`. Not wired into `lung-agent`. -/
 namespace Lung.OrchestrateJudge
 open Lean VbmOrchestrator
 
@@ -38,14 +39,14 @@ def stateOf (task failure : String) (round spent : Nat) : Json :=
 /-- **Ask the decision model**, and decide with the spec's table. `task` is the item's intent; `fb` the failure the last round was given (carried whole); `spent` the task's picodollars so far. -/
 def ask (c : Config) (task : String) (round : Nat) (fb : Feedback) (spent : Nat) : IO Event := do
   let st := stateOf task fb.text round spent
-  let reply ← if c.bound == 0 then pure none else Lung.Spend.call c.model c.url c.key st c.bound wireQuestions
-  let js := match reply with
-    | none => LungSpec.OrchJudge.judgeReplyJudgments (Json.mkObj [])
-    | some r => LungSpec.JudgeRun.judgmentsOf "" r wireQuestions
-  let u := reply.map LungSpec.JudgeRun.usageOf |>.getD {}
+  let reply ← match LungSpec.JudgeSteps.callBound c.bound with
+    | none => pure none
+    | some b => Lung.Spend.call c.model c.url c.key st b wireQuestions
+  let js := LungSpec.JudgeSteps.judgmentsOfReply reply wireQuestions
+  let u := LungSpec.JudgeSteps.usageOfReply reply
   if let some t := c.trail then
     Lung.Judge.appendRecord t (LungSpec.JudgeRun.record "orchestrator" (some (Lung.sha256Hex st.compress)) js u)
-  pure (.judged (LungSpec.OrchJudge.answerOf LungSpec.Judge.Thresholds.default js))
+  pure (.judged (LungSpec.JudgeSteps.answerOfJudgments js))
 
 /-- The configuration from the environment, as the money step reads it (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`, the provider key) and the judge's own deadline. -/
 def configFromEnv : IO Config := do
