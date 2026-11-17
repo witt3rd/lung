@@ -1,6 +1,7 @@
 import Lung.Env
 import Lung.ModelCall
 import LungSpec.SessionRound
+import LungSpec.InterpRun
 /-! # The interpreter (decision 0007)
 
 Run the proved machine and answer its actions. All ordering is `hostStep` (proved); this module performs the list in order: the verifier
@@ -83,7 +84,7 @@ def applyEnd (e : Env) (report : IO.Ref (Option String)) (r : Option (Option Lun
 def readTree (e : Env) : IO (Option String) := do
   let some sb := e.sandbox | return none
   let o ← IO.Process.output { cmd := "git", args := #["-C", sb.cfg.workdir.toString, "status", "--porcelain"] }
-  return if o.exitCode == 0 then some o.stdout else none
+  return LungSpec.InterpRun.treeOf o.exitCode o.stdout
 
 /-- Perform `act` when the flag says so, else answer `dflt`: the flag is the spec's decision, read here and not made. -/
 def onlyIf {α : Type} (flag : Bool) (act : IO α) (dflt : α) : IO α := if flag then act else pure dflt
@@ -130,19 +131,15 @@ def moneyStep (e : Env) (h : Host) (report : IO.Ref (Option String)) (evs : List
     let st ← e.stats.get
     -- a call that got NO REPLY (a typed provider failure) spends nothing new (`LungSpec.System`: a failure completes the call without a charge), so there is nothing to price: no cost is recorded and nothing is stopped.
     -- Pricing it as a reply with no usage made one provider timeout end a whole task `unpriced`.
-    let (usage, reported) ← match evs.getLast? with
-      | some (.llmReply _ _ _ _) => pure (st.lastUsage, st.lastReported)
-      | _ => return false
+    let some (usage, reported) := LungSpec.InterpRun.priced evs st.lastUsage st.lastReported | return false
     let msgs := Lung.Native.render (← e.store.get) h.turn.agent.req.context
     let (ctx, step) ← Lung.Spend.afterReply e.lim.spend (← e.money.get) e.intent (Lung.Spend.recentText msgs)
       (Lung.Spend.usageOf usage) reported
     e.money.set ctx
-    match step with
-    | .stop r =>
-      IO.eprintln (Lung.Spend.stopSay r)
-      applyEnd e report (LungSpec.System.endOutcome (Lung.Spend.stopOutcome r) (← report.get))
-      return true
-    | _ => return false
+    let some r := LungSpec.InterpRun.stopOf step | return false
+    IO.eprintln (Lung.Spend.stopSay r)
+    applyEnd e report (LungSpec.System.endOutcome (Lung.Spend.stopOutcome r) (← report.get))
+    return true
 
 /-- The simulated process death after the `n`th recorded event (`crashAfter`: the test hook). -/
 def die (n : Nat) : IO Unit := do
@@ -179,14 +176,10 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
           if stopped then pure () else
           -- a reply that ended its turn with no tool call: the contract's one reminder, delivered ahead of the reply (`LungSpec.Outcome.reminderEvents`),
           -- so the machine's own step buffers it as a steer and the run goes on; the second such end gives none and the run ends (`noFinishStep`)
-          match evs with
-          | [ev] =>
-            match ev with
-            | .llmReply _ _ calls cut =>
-              let rem ← remind e req calls cut
-              produced := produced ++ (LungSpec.Outcome.reminderEvents h'.turn.agent.parent rem ev).map (·, none)
-            | _ => produced := produced ++ evs.map (·, none)
-          | _ => produced := produced ++ evs.map (·, none)
+          let rem ← match LungSpec.InterpRun.reminderAsk evs with
+            | some (_, calls, cut) => remind e req calls cut
+            | none => pure none
+          produced := produced ++ LungSpec.InterpRun.callProduced h'.turn.agent.parent rem evs
       | .runTools b => produced := produced ++ (← runBatch e b).map (·, none)
       | .gate reply =>
         let t0 ← IO.monoNanosNow
