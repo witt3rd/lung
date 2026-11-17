@@ -75,6 +75,11 @@ lean_exe «lung-queue» where
   root := `Lung.QueueExe
   srcDir := "impl"
 
+/-- The pool's supervised worker as a program: prepare one claimed item, run `lung-orchestrate` on it, write the typed report, keep the evidence, destroy what it made (decision 0043). -/
+lean_exe «lung-work» where
+  root := `Lung.WorkExe
+  srcDir := "impl"
+
 /-- The dispatcher: a host's tick (read the host, choose, claim) over the vendored vbm-dispatcher machines; `lung-dispatch tick PROFILE QUEUE LEASE_S` (decision 0042). -/
 lean_exe «lung-dispatch» where
   root := `Lung.DispatchExe

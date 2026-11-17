@@ -23,3 +23,8 @@ The supervised path is the only path. A host that cannot run `lung-work` skips, 
 
 ## Not decided here
 Reviewers (group 2), capacity, the observer and the agent library: they start when `pool/claim` is gone, and the first two can be specified in parallel, since they touch none of this.
+
+## Status (2026-11-17)
+Slices 1 to 3 are specs (`JailProtect`, `WorkBranch`, `WorkEnv`, `WorkPrompt`, `WorkSpec`, and since: `WorkItem`, `WorkProfile`, `WorkSetup`, `WorkPlan`, `WorkOutcome`, `WorkLaunch`). **Slice 4 is built, behind a switch:** `lung-work run` is the supervised worker (the environment is the supervisor's: `LUNG_CLAIM_FROM`, `LUNG_REPORT_FILE`) and `lung-work reap ID` keeps and destroys what a killed worker left. It runs the specs' decisions and does only I/O: the branch (`WorkBranch.pick`), the setup steps and their failure kinds (`WorkSetup`), the router and the plan (`WorkPlan.planWith` with `WorkLaunch.envList`), the orchestrator under `timeout`, the report written atomically where the supervisor named it, the evidence kept (`change.patch` from a throwaway index), everything it made destroyed. `scripts/test_work.sh` pins it (37 cases, a real clone and a real `git worktree`, three stubbed outside tools). The switch is the host profile key `work` = 1 (default absent: `pool/claim --run` as before); the re-attach reaps with `lung-work reap` under the same key. Nothing is deleted yet: slice 5 waits for a canary on each host.
+
+What the interpreter still decides itself (the scoreboard counts it: 39.9% specified at landing) is the next refactor: the router's fallback, the layout of paths, the lander's choice, the cleanup order and the retention count belong in the spec.

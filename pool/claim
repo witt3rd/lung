@@ -124,7 +124,7 @@ alive() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; s=${s##*) }
 for r in "$HOME_"/runs/*/; do [ -d "$r" ] || continue; id=$(basename "$r")
   [ -r "$r/pid" ] || [ $(( $(date +%s) - $(stat -c %Y "$r") )) -ge 30 ] || continue   # another worker of this host is making it right now (workers run side by side): not dead
   if [ -r "$r/pid" ] && alive "$(cat "$r/pid")" "$(cat "$r/start")"; then say "re-attach: $id is running here (pid $(cat "$r/pid")), left alone"; continue; fi
-  say "re-attach: the worker of $id is dead: destroying its worktree (its lease lapses on its own)"; destroy "$id"
+  say "re-attach: the worker of $id is dead: destroying its worktree (its lease lapses on its own)"; if [ "$(p '.work // 0')" = 1 ] && command -v lung-work >/dev/null; then lung-work reap "$id"; else destroy "$id"; fi
 done
 
 # ---- (3)+(4) choose from the snapshot, then claim BY ID: the store hands that item to one host
@@ -169,10 +169,11 @@ if [ "$sup" = 1 ] && [ -z "${LUNG_CLAIM_WORKER:-}" ]; then
   # THE SUPERVISED RUN: the lease is held, and the item finished, by `lung-dispatch run` from this first instant (the worker's own preparation is under the lease too); this script re-enters in worker mode as the supervised worker, prepares and runs the item, and prints the typed report
   printf '%s' "$cl" > "$r/claimed.json"; keepd=${LUNG_KEEP_RUN:-$HOME_/kept}; [ "$keepd" != off ] || keepd=$HOME_/kept; mkdir -p "$keepd/$id" 2>/dev/null
   owall=$(p '.orchestrate_wall_s // 21600')
-  jq -n --argjson msg "$msg" --argjson gen "$gen" --argjson lease "$LEASE" --argjson beat "$BEAT" --argjson dl "$(( ($(date +%s) + owall + 600) * 1000 ))" --arg self "$HERE/claim" --arg cwd "$PWD" --arg from "$r/claimed.json" --arg pidf "$r/worker.pid" --arg rptf "$keepd/$id/report.json" \
+  wcmd=$(jq -nc --arg s "$HERE/claim" '["bash",$s,"--run"]'); { [ "$(p '.work // 0')" = 1 ] && command -v lung-work >/dev/null; } && wcmd='["lung-work","run"]'   # THE WORKER AS A PROGRAM (decision 0043): the host profile's `work` = 1 runs the item with `lung-work run` in place of this script's own worker half below; absent or any other value is today's
+  jq -n --argjson wcmd "$wcmd" --argjson msg "$msg" --argjson gen "$gen" --argjson lease "$LEASE" --argjson beat "$BEAT" --argjson dl "$(( ($(date +%s) + owall + 600) * 1000 ))" --arg self "$HERE/claim" --arg cwd "$PWD" --arg from "$r/claimed.json" --arg pidf "$r/worker.pid" --arg rptf "$keepd/$id/report.json" \
     --arg id "$id" --arg host "$me" --arg project "$project" --arg what "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" --arg summary "$keepd/$id/summary.json" \
     '{queue:"pool", msg:$msg, gen:$gen, lease:$lease, beatMs:($beat*1000), pollMs:500, killAfterMs:20000, deadlineMs:$dl,
-      worker:{command:["bash",$self,"--run"], cwd:$cwd, env:{LUNG_CLAIM_WORKER:"1", LUNG_CLAIM_FROM:$from}, pidFile:$pidf, reportFile:$rptf},
+      worker:{command:$wcmd, cwd:$cwd, env:{LUNG_CLAIM_WORKER:"1", LUNG_CLAIM_FROM:$from}, pidFile:$pidf, reportFile:$rptf},
       base:{id:$id, host:$host, project:$project, what:$what}, summaryFile:$summary}' > "$r/run-spec.json"
   lung-dispatch run "$r/run-spec.json" & spid=$!
   trap 'kill -TERM "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; exit 143' TERM INT HUP

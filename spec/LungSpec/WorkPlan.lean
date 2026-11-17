@@ -80,7 +80,7 @@ structure Plan where
 def branchOf (taken : List String) (taskId : String) : String := WorkBranch.pick taken ("agent/" ++ taskId)
 
 /-- **The plan**: decode the item, read the profile for the class, read the fuse as picodollars, and assemble the rest from the landed functions. The first refusal is the answer. -/
-def plan (item : Json) (profile : Json) (cls : Option String) (f : Facts) : Except Refusal Plan :=
+def planWith (envOf : List (String × String) → List (String × Option String)) (item : Json) (profile : Json) (cls : Option String) (f : Facts) : Except Refusal Plan :=
   match WorkItem.decode item with
   | .error r => .error (.item r)
   | .ok it =>
@@ -97,12 +97,16 @@ def plan (item : Json) (profile : Json) (cls : Option String) (f : Facts) : Exce
               spec := WorkSpec.spec
                 { fusePico := pico, deadlineMs := f.deadlineMs, workdir := f.workdir, journal := f.journal, scratch := f.scratch,
                   taskId := f.taskId, prompt, landCmd := f.landCmd, agentCommand := f.agentCommand, agentCwd := f.agentCwd,
-                  agentEnv := env.map (fun kv => (kv.1, some kv.2)) } }
+                  agentEnv := envOf env } }
+
+/-- **The plan** with the spec's agent environment as the plain members (the first form of this module; `planWith` takes the builder the launch needs: `LungSpec.WorkLaunch.envList`). -/
+def plan (item : Json) (profile : Json) (cls : Option String) (f : Facts) : Except Refusal Plan :=
+  planWith (fun env => env.map (fun kv => (kv.1, some kv.2))) item profile cls f
 
 /-- **The branch is `WorkBranch`'s** for the task id (and the names the repository has). -/
 theorem plan_branch (item profile : Json) (cls : Option String) (f : Facts) (p : Plan)
     (h : plan item profile cls f = .ok p) : p.branch = WorkBranch.pick f.taken ("agent/" ++ f.taskId) := by
-  unfold plan at h
+  unfold plan planWith at h
   split at h
   · cases h
   · split at h
@@ -115,7 +119,7 @@ theorem plan_branch (item profile : Json) (cls : Option String) (f : Facts) (p :
 theorem plan_spec_carries (item profile : Json) (cls : Option String) (f : Facts) (p : Plan)
     (h : plan item profile cls f = .ok p) :
     p.spec.getObjVal? "taskId" = .ok (Json.str f.taskId) ∧ p.spec.getObjVal? "prompt" = .ok (Json.str p.prompt) := by
-  unfold plan at h
+  unfold plan planWith at h
   split at h
   · cases h
   · split at h
@@ -128,13 +132,13 @@ theorem plan_spec_carries (item profile : Json) (cls : Option String) (f : Facts
 /-- **An item refusal is the plan's refusal**, whatever the profile and the facts. -/
 theorem plan_refuses_item (item profile : Json) (cls : Option String) (f : Facts) (r : WorkItem.Refusal)
     (h : WorkItem.decode item = .error r) : plan item profile cls f = .error (.item r) := by
-  unfold plan; rw [h]
+  unfold plan planWith; rw [h]
 
 /-- **A profile refusal is the plan's refusal** when the item decodes, whatever the facts. -/
 theorem plan_refuses_profile (item profile : Json) (cls : Option String) (f : Facts) (it : WorkItem.Item) (r : WorkProfile.Refusal)
     (hi : WorkItem.decode item = .ok it) (h : WorkProfile.profileOfClass profile cls = .error r) :
     plan item profile cls f = .error (.profile r) := by
-  unfold plan; rw [hi]; simp only []; rw [h]
+  unfold plan planWith; rw [hi]; simp only []; rw [h]
 
 /-- **The same inputs give the same plan**: two runs on equal inputs that both answer, answer the same plan, and refuse the same refusal. -/
 theorem plan_deterministic (item item' profile profile' : Json) (cls cls' : Option String) (f f' : Facts)
@@ -160,7 +164,7 @@ def witnessFacts : Facts :=
 
 /-- `plan` answers on the witness inputs. -/
 theorem plan_ok_witness : ∃ p, plan witnessItem witnessProfile none witnessFacts = .ok p := by
-  unfold plan
+  unfold plan planWith
   have hi : WorkItem.decode witnessItem = .ok ⟨"fix it\n", "it builds", none, "lung", none, none, none⟩ := by rfl
   rw [hi]
   have hp : WorkProfile.profileOfClass witnessProfile none = .ok { model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.5" } := by

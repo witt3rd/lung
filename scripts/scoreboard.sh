@@ -11,7 +11,7 @@ export LC_ALL=C
 cd "$(dirname "$0")/.."
 base=scripts/scoreboard-baseline.txt; mode=${1:-}
 # name  module  entry : each shipped binary, by the module its executable's main lives in
-entries=("lung-agent Lung.CoreMain main" "lung-orchestrate Lung.OrchestrateMain Lung.OrchestrateMain.main" "lung-dispatch Lung.DispatchMain Lung.DispatchMain.main" "lung-queue Lung.PoolQueue Lung.PoolQueue.main" "lung-protected Lung.ProtectedMain Lung.ProtectedMain.main")
+entries=("lung-agent Lung.CoreMain main" "lung-orchestrate Lung.OrchestrateMain Lung.OrchestrateMain.main" "lung-dispatch Lung.DispatchMain Lung.DispatchMain.main" "lung-queue Lung.PoolQueue Lung.PoolQueue.main" "lung-work Lung.WorkMain Lung.WorkMain.main" "lung-protected Lung.ProtectedMain Lung.ProtectedMain.main")
 declare -A bshare bdec
 if [ -f "$base" ]; then while read -r n s d _; do [ -z "${n:-}" ] || [[ $n == \#* ]] || { bshare[$n]=$s; bdec[$n]=$d; }; done < "$base"; fi
 printf '%-18s %10s %12s %10s\n' binary "specified" "deciding" "(floor)"

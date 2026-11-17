@@ -25,8 +25,7 @@ class Tree:
         self.mod = {f[len(d) + 1:-5].replace("/", "."): f for f in sorted(self.files) for d in ("impl", "spec") if f.startswith(d + "/") and f.endswith(".lean")}
         self.imports = {m: re.findall(r"^import\s+([\w.]+)", self.read(f), re.M) for m, f in self.mod.items()}
         # a pinned library's root (scripts/pin-roots.txt, decision 0015) is outside impl/ and spec/: its source is the vendored tree the lock names, and a change to it is a change to .land/pins.lock, lakefile.lean or lake-manifest.json
-        pins = {l.split()[1] for l in self.read("scripts/pin-roots.txt").split("
-") if l.strip() and not l.lstrip().startswith("#") and len(l.split()) >= 2}
+        pins = {l.split()[1] for l in self.read("scripts/pin-roots.txt").split("\n") if l.strip() and not l.lstrip().startswith("#") and len(l.split()) >= 2}
         # the graph is usable only if every exe root exists and every import is ours, the toolchain's or a pinned library's
         self.ok = bool(self.exes) and all(r in self.mod for r in self.exes.values()) and \
             all(i in self.mod or i.split(".")[0] in {"Lean", "Init", "Std", "Lake"} | pins for v in self.imports.values() for i in v)
