@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Lung.DispatchRun
 import LungSpec.PoolEvent
+import LungSpec.DispatchRunCliRead
 import LungSpec.RunSpecRead
 /-! # `lung-dispatch run SPEC.json`: supervise one claimed item
 
@@ -14,29 +15,29 @@ open Lean VbmDispatcher
 abbrev telemetryOf := LungSpec.RunSpecRead.telemetryOf
 
 /-- Bind the decoded spec (`LungSpec.RunSpecRead.read`) to the supervisor's. `summaryFile` receives the event that was finished with, whatever the store said. -/
+def bind (conn : Lung.PoolQueue.Conn) (d : LungSpec.RunSpecRead.RunSpec) : Lung.DispatchRun.Spec :=
+  { conn, queue := d.queue, msg := d.msg, gen := d.gen, lease := d.lease, beatMs := d.beatMs, pollMs := d.pollMs, killAfterMs := d.killAfterMs, deadlineMs := d.deadlineMs,
+    command := d.worker.command, cwd := d.worker.cwd, env := d.worker.env, pidFile := d.worker.pidFile, reportFile := d.worker.reportFile, cleanup := pure (),
+    finishBody := fun r tj wall => (LungSpec.PoolEvent.event d.base r (telemetryOf tj) wall).compress,
+    onFinish := fun body => IO.FS.writeFile d.summaryFile (body ++ "\n") }
+
 def specOf (conn : Lung.PoolQueue.Conn) (j : Json) : Except String Lung.DispatchRun.Spec :=
   match LungSpec.RunSpecRead.read j with
   | .error r => .error r.text
-  | .ok d =>
-    .ok { conn, queue := d.queue, msg := d.msg, gen := d.gen, lease := d.lease, beatMs := d.beatMs, pollMs := d.pollMs, killAfterMs := d.killAfterMs, deadlineMs := d.deadlineMs,
-          command := d.worker.command, cwd := d.worker.cwd, env := d.worker.env, pidFile := d.worker.pidFile, reportFile := d.worker.reportFile, cleanup := pure (),
-          finishBody := fun r tj wall => (LungSpec.PoolEvent.event d.base r (telemetryOf tj) wall).compress,
-          onFinish := fun body => IO.FS.writeFile d.summaryFile (body ++ "\n") }
+  | .ok d => .ok (bind conn d)
 
 def main (conn : Lung.PoolQueue.Conn) (args : List String) : IO UInt32 := do
   match args with
   | [path] =>
-    let some text ← (try pure (some (← IO.FS.readFile path)) catch _ => pure none) | IO.eprintln s!"dispatch: cannot read {path}"; pure 2
-    match Json.parse text >>= specOf conn with
-    | .error why => IO.eprintln s!"dispatch: {why}"; pure 2
-    | .ok sp =>
+    let some text ← (try pure (some (← IO.FS.readFile path)) catch _ => pure none) | IO.eprintln (LungSpec.DispatchRunCliRead.unreadable path); pure LungSpec.DispatchRunCliRead.exitRefused
+    match LungSpec.DispatchRunCliRead.readText text with
+    | .error why => IO.eprintln (LungSpec.DispatchRunCliRead.refused why); pure LungSpec.DispatchRunCliRead.exitRefused
+    | .ok d =>
       -- the summary is written only by a finish: its absence afterwards is how this says the run ended WITHOUT one (a worker that left no typed report, was stopped, or passed the deadline: the machine finishes nothing then and the lease lapses)
-      let sumFile := match Json.parse text with | .ok j => (j.getObjValAs? String "summaryFile").toOption | .error _ => none
-      if let some f := sumFile then (try IO.FS.removeFile f catch _ => pure ())
-      let _ ← Lung.DispatchRun.supervise sp
-      if let some f := sumFile then
-        unless ← System.FilePath.pathExists f do IO.eprintln s!"dispatch: the run ended without finishing item {sp.msg} (delivery {sp.gen}): its worker left no typed report at {sp.reportFile}, or was stopped or past the deadline; nothing was finished and the lease will lapse"
-      pure 0
-  | _ => IO.eprintln "usage: lung-dispatch run SPEC.json"; pure 2
+      try IO.FS.removeFile d.summaryFile catch _ => pure ()
+      let _ ← Lung.DispatchRun.supervise (bind conn d)
+      unless ← System.FilePath.pathExists d.summaryFile do IO.eprintln (LungSpec.DispatchRunCliRead.endedWithout d.msg d.gen d.worker.reportFile)
+      pure LungSpec.DispatchRunCliRead.exitClosed
+  | _ => IO.eprintln LungSpec.DispatchRunCliRead.usage; pure LungSpec.DispatchRunCliRead.exitRefused
 
 end Lung.DispatchRunCli
