@@ -8,6 +8,7 @@ import LungSpec.DispatchTickPlan
 import Lung.DispatchTick
 import Lung.DispatchRunCli
 import LungSpec.WorkRun
+import LungSpec.ServeRun
 
 /-! # `lung-dispatch serve`: one tick of a pool host, end to end (decision 0043 slice 5)
 
@@ -21,14 +22,17 @@ open Lean
 
 def say (me msg : String) : IO Unit := do
   let o ← IO.Process.output { cmd := "date", args := #["-u", "+%FT%TZ"] }
-  IO.eprintln s!"{o.stdout.trimAscii.toString} {me}: {msg}"
+  IO.eprintln (LungSpec.ServeRun.sayLine o.stdout.trimAscii.toString me msg)
+
+/-- This host's home, from the environment (`LungSpec.ServeRun.homeOf`). -/
+def homeEnv : IO String := do pure (LungSpec.ServeRun.homeOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME"))
 
 def readOpt (p : String) : IO (Option String) := do
   try pure (some (← IO.FS.readFile p)) catch _ => pure none
 
 def readLine (p : String) : IO String := do pure ((← readOpt p).getD "").trimAscii.toString
 
-def natOf (s : String) : Option Nat := s.trimAscii.toString.toNat?
+def natOf (s : String) : Option Nat := LungSpec.ServeRun.natOfText s
 
 /-- The watchdog: a tick phase that has not ended by its deadline is a hang (one stuck for 48 minutes on roger, 2026-11-17, with no way to see why): write what the process was doing and exit, so a hung tick can never pile up. -/
 def watchdog (home me : String) (seconds : Nat) (done : IO.Ref Bool) : IO Unit := do
@@ -50,86 +54,81 @@ def nowSeconds : IO Nat := do pure (← Std.Time.Timestamp.now).toSecondsSinceUn
 def ageOf (p : String) : IO Nat := do
   try
     let md ← System.FilePath.metadata p
-    pure ((← nowSeconds) - md.modified.sec.toNat)
+    pure (LungSpec.ServeRun.ageFrom (← nowSeconds) md.modified.sec.toNat)
   catch _ => pure 0
 
 /-- The run records of this host whose worker is dead: reaped by `lung-work reap` (keep the evidence, destroy what was made). `LungSpec.Reattach.verdict` decides each. -/
 def reattach (home me profilePath : String) : IO Unit := do
-  let dir := s!"{home}/runs"
+  let dir := LungSpec.ServeRun.runsDir home
   unless ← System.FilePath.pathExists dir do return
   for e in (← System.FilePath.readDir dir) do
     unless ← e.path.isDir do continue
     let id := e.fileName
-    let pid := (← readOpt s!"{e.path}/pid").bind natOf
-    let start := (← readOpt s!"{e.path}/start").bind natOf
-    let proc ← match pid with
-      | some p => do pure ((← readOpt s!"/proc/{p}/stat").bind LungSpec.Reattach.statOf)
+    let r := LungSpec.ServeRun.recordOf (← readOpt (LungSpec.ServeRun.pidPath e.path.toString)) (← readOpt (LungSpec.ServeRun.startPath e.path.toString)) (← ageOf e.path.toString)
+    let proc ← match r.pid with
+      | some p => readOpt (LungSpec.ServeRun.procStatPath p)
       | none => pure none
-    let age ← ageOf e.path.toString
-    match LungSpec.Reattach.verdict { pid, start, ageSeconds := age } proc with
-    | .skip => pure ()
-    | .leave => say me s!"re-attach: {id} is running here (pid {pid.getD 0}), left alone"
-    | .reap =>
-      say me s!"re-attach: the worker of {id} is dead: destroying its worktree (its lease lapses on its own)"
+    match LungSpec.ServeRun.actionOf id profilePath r.pid (LungSpec.Reattach.verdict r (proc.bind LungSpec.Reattach.statOf)) with
+    | .nothing => pure ()
+    | .leave msg => say me msg
+    | .reap msg call =>
+      say me msg
       -- the same keep-and-destroy as the end of a run, by the worker's own binary: `serve` does not carry the interpreter
-      discard <| IO.Process.output { cmd := "lung-work", args := #["reap", id], env := #[("LUNG_HOST_PROFILE", some profilePath)] }
+      discard <| IO.Process.output { cmd := call.cmd, args := call.args.toArray, env := call.env.toArray.map (fun (k, v) => (k, some v)) }
 
 /-- This process's own start time (field 22 of its stat), the record the next tick compares against. -/
 def selfStart : IO String := do
-  let some t ← readOpt "/proc/self/stat" | pure ""
-  pure (match LungSpec.Reattach.statOf t with | some p => toString p.start | none => "")
+  pure (LungSpec.ServeRun.startText (← readOpt "/proc/self/stat"))
 
 /-- Serve one tick. -/
 def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profilePath queue : String) (lease beat : Nat) : IO UInt32 := do
-  let home := (← IO.getEnv "LUNG_HOME").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung"
+  let home ← homeEnv
   let profText ← (try IO.FS.readFile profilePath catch _ => pure "")
-  let some prof := (Json.parse profText).toOption | IO.eprintln s!"dispatch: {profilePath} is not JSON"; pure 2
-  let me := ((prof.getObjVal? "id").toOption.bind (·.getStr?.toOption)).getD "?"
+  let some prof := (Json.parse profText).toOption | IO.eprintln (LungSpec.ServeRun.profileNotJson profilePath); pure 2
+  let me := LungSpec.ServeRun.meOf prof
   let done ← IO.mkRef false
   let _ ← IO.asTask (prio := .dedicated) (watchdog home me (LungSpec.ServeWatch.deadline ((← IO.getEnv "LUNG_TICK_DEADLINE_S").bind natOf)) done)
   reattach home me profilePath
   match LungSpec.DispatchTickPlan.profileOfText profText with
-  | .error why => IO.eprintln s!"dispatch: {why}"; pure 2
+  | .error why => IO.eprintln (LungSpec.ServeRun.profileRefusedLine why); pure 2
   | .ok profile =>
     let r ← Lung.DispatchTick.tick { profile, conn, queue, lease, paths, clock := nowSeconds }
     done.set true
     let x := LungSpec.DispatchTickPlan.settle profile.id r.ended r.claimed r.enq
     if let some e := x.err then IO.eprintln e
     let some line := x.out | pure 0
-    let some j := (Json.parse line).toOption | IO.eprintln s!"dispatch: the claim is not JSON: {line}"; pure 2
+    let some j := (Json.parse line).toOption | IO.eprintln (LungSpec.ServeRun.claimNotJson line); pure 2
     let plan ← match LungSpec.ServeRead.claimOf me j with
       | .ok p => pure p
-      | .error r => do IO.eprintln s!"dispatch: {r.text}"; return 2
+      | .error r => do IO.eprintln (LungSpec.ServeRun.refusalLine r); return 2
     let { id, msg, gen, project, .. } := plan
-    say me s!"claimed {id} (message {msg}, delivery {gen}, lease {lease}s)"
-    let runDir := s!"{home}/runs/{id}"
-    if ← System.FilePath.pathExists runDir then
-      say me s!"{id} has a run record here already; its lease will lapse"; return 0
+    say me (LungSpec.ServeRun.claimedLine id msg gen lease)
+    let runDir := LungSpec.ServeRun.recordDir home id
+    let here ← System.FilePath.pathExists runDir
+    if LungSpec.ServeRun.gateRecord here == .already then
+      say me (LungSpec.ServeRun.alreadyLine id); return 0
     IO.FS.createDirAll runDir
-    IO.FS.writeFile s!"{runDir}/pid" s!"{← IO.Process.getPID}\n"
-    IO.FS.writeFile s!"{runDir}/start" s!"{← selfStart}\n"
-    IO.FS.writeFile s!"{runDir}/project" (project ++ "\n")
-    IO.FS.writeFile s!"{runDir}/claimed.json" line
+    for (name, text) in LungSpec.ServeRun.recordFiles (← IO.Process.getPID).toNat (← selfStart) project line do
+      IO.FS.writeFile s!"{runDir}/{name}" text
     let cwd ← IO.currentDir
     let keepRoot ← IO.getEnv "LUNG_KEEP_RUN"
     let facts : LungSpec.ServePlan.Facts :=
       { home, keepRoot, cwd := cwd.toString, lease, beatSeconds := beat, nowSeconds := ← nowSeconds,
-        orchestrateWallSeconds := LungSpec.WorkRun.secondsOr ((prof.getObjVal? "orchestrate_wall_s").toOption.bind (·.getNat?.toOption)) 21600 }
+        orchestrateWallSeconds := LungSpec.ServeRun.wallOfProfile prof }
     IO.FS.createDirAll (LungSpec.ServePlan.keepDir facts ++ "/" ++ id)
-    let specFile := s!"{runDir}/run-spec.json"
+    let specFile := LungSpec.ServeRun.specFileOf home id
     IO.FS.writeFile specFile ((LungSpec.ServePlan.runSpec plan facts).compress ++ "\n")
     let code ← Lung.DispatchRunCli.main conn [specFile]
-    say me s!"SUPERVISED {id}: the run ended ({code})"
+    say me (LungSpec.ServeRun.endedLine id code)
     pure 0
 
-def usage : IO UInt32 := do IO.eprintln "usage: lung-serve PROFILE.json QUEUE LEASE_S BEAT_S"; pure 2
+def usage : IO UInt32 := do IO.eprintln LungSpec.ServeRun.usageText; pure 2
 
 /-- The real command: the connection from the environment, the host's readings from `$LUNG_HOME` and the process's own cgroup (as `lung-dispatch tick`). -/
 def main (args : List String) : IO UInt32 := do
-  let [profilePath, queue, lease, beat] := args | usage
-  let (some l, some b) := (natOf lease, natOf beat) | usage
+  let some (profilePath, queue, l, b) := LungSpec.ServeRun.parseArgs args | usage
   let some conn ← Lung.PoolQueue.connFromEnv | IO.eprintln "dispatch: no database host: set LUNG_POOL_HOST"; pure 2
-  let home := (← IO.getEnv "LUNG_HOME").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung"
+  let home ← homeEnv
   let paths : Lung.DispatchHost.Paths :=
     { cgroupSlice := ← Lung.DispatchTick.sliceOf "/proc/self/cgroup", offSwitch := s!"{home}/pool.off", diskDir := home, now := 0 }
   serve conn paths profilePath queue l b

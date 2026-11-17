@@ -1,0 +1,291 @@
+import Lean.Data.Json
+import LungSpec.Reattach
+import LungSpec.ServePlan
+import LungSpec.ServeRead
+import LungSpec.WorkRun
+/-! # LungSpec.ServeRun: what `lung-serve` decides, as pure functions (decision 0043, slice 5)
+
+`Lung.ServeMain` (the `lung-serve` interpreter) reads files, calls the tick and the supervisor and writes files. Everything it DECIDED is here, as total functions of typed data, so that the interpreter only moves bytes:
+
+* **The run record's layout** (`recordFiles`): the files a claim writes under `<home>/runs/<id>/` and their exact contents (`pid`, `start`, `project`, `claimed.json`, as `(name, text)` pairs the interpreter writes in order), and the
+  paths (`runsDir`, `recordDir`, `procStatPath`, `specFileOf`). The reading side of the layout is shared with `lung-work` (`WorkMain.recordMade`/`loadMade` write and read `project`, `repo`, `work`, ... in the same directory);
+  that code is NOT moved by this module (a later item moves it): this module states the files `serve` makes, and `lung-work` still owns its own.
+* **The record read back** (`recordOf`, `natOfText`): the `pid` and `start` files' texts to a `Reattach.Record`. A text that is not a number is `none`, never 0.
+* **The re-attach** (`actionOf`): the verdict of `Reattach.verdict` mapped to what the interpreter does: skip does nothing, leave says one line and touches nothing, reap says one line and calls `lung-work reap ID` with the host profile.
+* **The order of a tick** (`tickOrder`): reap, tick, decode, record, spec, supervise, as data. (The interpreter performs them in this order; `scripts/test_serve.sh` observes it at the process boundary.)
+* **The tick's other decisions**: the command line (`parseArgs`), the home directory (`homeOf`), the host's id and wall (`meOf`, `wallOfProfile`), a record already here for the claimed id (`gateRecord`), the age of a directory (`ageFrom`),
+  the start time recorded for the process itself (`startText`).
+* **The say lines** (`sayLine`, `claimedLine`, `leaveLine`, `reapLine`, `alreadyLine`, `endedLine`, `profileNotJson`, `claimNotJson`, `refusalLine`, `usageText`) as functions of their inputs.
+
+Proved, each beside a non-vacuity witness: `natOfText_none_of_not_number` (text that is not a number is `none`), `recordFiles_names`, `recordFiles_project`, `recordFiles_claimed` (the claim is written verbatim), `recordOf_pid_none`,
+`actionOf_skip`, `actionOf_leave_no_reap`, `actionOf_reap_calls`, `actionOf_reap_ids` (a reap names the id and the profile), `tickOrder_first`, `tickOrder_last`, `tickOrder_record_before_spec`, `tickOrder_nodup`,
+`gate_record_exists`, `parseArgs_refuses_short`, `wallOfProfile_default`, `ageFrom_future`.
+
+Not proved: that the layout the files hold is what `lung-work` reads back (`scripts/test_serve.sh` runs both programs against each other), and one difference from the interpreter's old `String.toNat?`: a number written with `_` separators (`1_0`) is now `none` (no pid, start or lease was ever written so). -/
+namespace LungSpec.ServeRun
+open Lean
+
+/-! ## Numbers read from a file or an argument -/
+
+/-- The characters of a text without its leading and trailing whitespace. -/
+def trimChars (l : List Char) : List Char := ((l.dropWhile Char.isWhitespace).reverse.dropWhile Char.isWhitespace).reverse
+
+/-- A natural number read from a text: the trimmed text must be decimal digits and nothing else (`Reattach.natOf`); anything else is `none`, never 0. (`String.toNat?` also accepts `_` separators, which no pid, start time or lease ever held: the reading is the stricter one, and one a kernel can compute.) -/
+def natOfText (s : String) : Option Nat := Reattach.natOf (trimChars s.toList)
+
+/-- The same, for a file that may be absent. -/
+def natOfFile (t : Option String) : Option Nat := t.bind natOfText
+
+theorem natOfText_none_of_not_number (s : String) (h : Reattach.natOf (trimChars s.toList) = none) : natOfText s = none := h
+
+example : natOfText "abc" = none ∧ natOfText "" = none ∧ natOfText "-3" = none ∧ natOfText "4x" = none := by decide +kernel
+
+/-- A number with a newline round-trips (a family of concrete numbers). -/
+theorem natOfText_family : ∀ n ∈ [0, 1, 42, 99999, 4194304], natOfText (toString n ++ "\n") = some n := by decide +kernel
+
+example : natOfText " 42\n" = some 42 := by decide +kernel
+
+/-! ## Where things are -/
+
+/-- This host's home: `LUNG_HOME`, else `$HOME/.lung` (an unset `HOME` is empty, as the interpreter always had it). -/
+def homeOf (lungHome homeEnv : Option String) : String := lungHome.getD s!"{homeEnv.getD ""}/.lung"
+
+example : homeOf (some "/x") (some "/h") = "/x" := rfl
+example : homeOf none (some "/h") = "/h/.lung" := rfl
+example : homeOf none none = "/.lung" := rfl
+
+/-- The directory of the run records. -/
+def runsDir (home : String) : String := s!"{home}/runs"
+
+/-- One run record's directory. -/
+def recordDir (home id : String) : String := s!"{runsDir home}/{id}"
+
+/-- The stat file of a process. -/
+def procStatPath (pid : Nat) : String := s!"/proc/{pid}/stat"
+
+/-- The file a run's spec is written to. -/
+def specFileOf (home id : String) : String := s!"{recordDir home id}/run-spec.json"
+
+/-- The file a record's pid is read from. -/
+def pidPath (dir : String) : String := s!"{dir}/pid"
+
+/-- The file a record's start time is read from. -/
+def startPath (dir : String) : String := s!"{dir}/start"
+
+example : recordDir "/h" "i1" = "/h/runs/i1" := rfl
+example : specFileOf "/h" "i1" = "/h/runs/i1/run-spec.json" := rfl
+
+/-- The run record's own part of the layout: this process's pid, its start time (empty when unknown), the item's project and the claim line, each as the `(name, text)` the interpreter writes under the record's directory, in order. -/
+def recordFiles (pid : Nat) (start project line : String) : List (String × String) :=
+  [("pid", s!"{pid}\n"), ("start", s!"{start}\n"), ("project", project ++ "\n"), ("claimed.json", line)]
+
+theorem recordFiles_names (p : Nat) (s pr l : String) : (recordFiles p s pr l).map Prod.fst = ["pid", "start", "project", "claimed.json"] := rfl
+
+theorem recordFiles_claimed (p : Nat) (s pr l : String) : (recordFiles p s pr l).lookup "claimed.json" = some l := rfl
+
+theorem recordFiles_project (p : Nat) (s pr l : String) : (recordFiles p s pr l).lookup "project" = some (pr ++ "\n") := rfl
+
+example : recordFiles 7 "99" "lung" "{}" = [("pid", "7\n"), ("start", "99\n"), ("project", "lung\n"), ("claimed.json", "{}")] := rfl
+
+/-- The record a worker's files make: the pid and start read from their texts (each absent when its file is absent or not a number) and the directory's age. -/
+def recordOf (pidText startText : Option String) (age : Nat) : Reattach.Record :=
+  { pid := natOfFile pidText, start := natOfFile startText, ageSeconds := age }
+
+theorem recordOf_pid_none (st : Option String) (age : Nat) : (recordOf none st age).pid = none := rfl
+
+/-- What the files `recordFiles` wrote read back as: the pid and start put in (a family of concrete values). -/
+theorem recordOf_reads_recordFiles :
+    ∀ p ∈ [1, 4242, 99999], ∀ s ∈ [0, 7, 123456],
+      recordOf ((recordFiles p (toString s) "x" "l").lookup "pid") ((recordFiles p (toString s) "x" "l").lookup "start") 3 = ⟨some p, some s, 3⟩ := by
+  decide +kernel
+
+example : recordOf (some "abc") (some "") 5 = ⟨none, none, 5⟩ := by decide +kernel
+
+/-- A directory's age: now less its modification time, 0 when the time is ahead of the clock. -/
+def ageFrom (now modified : Nat) : Nat := now - modified
+
+theorem ageFrom_future (now modified : Nat) (h : now ≤ modified) : ageFrom now modified = 0 := by
+  unfold ageFrom; omega
+
+example : ageFrom 5 9 = 0 := ageFrom_future _ _ (by decide)
+example : ageFrom 100 40 = 60 := rfl
+
+/-- This process's own start time as the record holds it: field 22 of its stat (empty when the text is absent or not a stat line). -/
+def startText (stat : Option String) : String :=
+  match stat.bind Reattach.statOf with
+  | some p => toString p.start
+  | none => ""
+
+example : startText none = "" := rfl
+example : startText (some (Reattach.statText "x" 'S' 321)) = "321" := by decide +kernel
+example : startText (some "garbage") = "" := by decide +kernel
+
+/-! ## The re-attach -/
+
+/-- The command a reap runs: the worker's own binary, `reap ID`, handed the host profile through the environment. -/
+structure ReapCall where
+  cmd : String
+  args : List String
+  env : List (String × String)
+  deriving Repr, DecidableEq
+
+/-- What the interpreter does with a run record. -/
+inductive Action where
+  /-- Nothing: another worker is making the record right now. -/
+  | nothing
+  /-- Say a line, touch nothing: the worker is running here. -/
+  | leave (msg : String)
+  /-- Say a line, then run the call: the worker is dead. -/
+  | reap (msg : String) (call : ReapCall)
+  deriving Repr, DecidableEq
+
+/-- The line said when a worker is left alone. -/
+def leaveLine (id : String) (pid : Option Nat) : String := s!"re-attach: {id} is running here (pid {pid.getD 0}), left alone"
+
+/-- The line said when a dead worker's leftovers are reaped. -/
+def reapLine (id : String) : String := s!"re-attach: the worker of {id} is dead: destroying its worktree (its lease lapses on its own)"
+
+/-- The reap of a run record: `lung-work reap ID` with `LUNG_HOST_PROFILE`. -/
+def reapCall (id profilePath : String) : ReapCall := { cmd := "lung-work", args := ["reap", id], env := [("LUNG_HOST_PROFILE", profilePath)] }
+
+/-- **The re-attach's action** for a record's verdict: skip does nothing, leave says one line, reap says one line and reaps. -/
+def actionOf (id profilePath : String) (pid : Option Nat) : Reattach.Verdict → Action
+  | .skip => .nothing
+  | .leave => .leave (leaveLine id pid)
+  | .reap => .reap (reapLine id) (reapCall id profilePath)
+
+theorem actionOf_skip (id pp : String) (pid : Option Nat) : actionOf id pp pid .skip = .nothing := rfl
+
+theorem actionOf_leave_no_reap (id pp : String) (pid : Option Nat) : ∃ m, actionOf id pp pid .leave = .leave m := ⟨_, rfl⟩
+
+theorem actionOf_reap_calls (id pp : String) (pid : Option Nat) : ∃ m, actionOf id pp pid .reap = .reap m (reapCall id pp) := ⟨_, rfl⟩
+
+/-- A reap names the id it reaps and the profile it was handed. -/
+theorem actionOf_reap_ids (id pp : String) (pid : Option Nat) (v : Reattach.Verdict) (m : String) (c : ReapCall)
+    (h : actionOf id pp pid v = .reap m c) : c.args = ["reap", id] ∧ c.env = [("LUNG_HOST_PROFILE", pp)] ∧ c.cmd = "lung-work" := by
+  cases v <;> simp [actionOf] at h
+  obtain ⟨_, rfl⟩ := h
+  exact ⟨rfl, rfl, rfl⟩
+
+example : actionOf "d1" "/p.json" none .reap = .reap (reapLine "d1") ⟨"lung-work", ["reap", "d1"], [("LUNG_HOST_PROFILE", "/p.json")]⟩ := rfl
+example : actionOf "l1" "/p.json" (some 5) .leave = .leave "re-attach: l1 is running here (pid 5), left alone" := rfl
+example : actionOf "y" "/p.json" none .skip = .nothing := rfl
+
+/-- A record read from the run's directory is judged by `Reattach.verdict` and then mapped: the whole re-attach decision of one directory. -/
+def reattachAction (id profilePath : String) (pidText startText : Option String) (age : Nat) (stat : Option String) : Action :=
+  let r := recordOf pidText startText age
+  actionOf id profilePath r.pid (Reattach.verdict r (stat.bind Reattach.statOf))
+
+/-- A dead worker's record (a pid with no process) is reaped. -/
+example : reattachAction "d" "/p" (some "99999999\n") (some "1\n") 0 none = .reap (reapLine "d") (reapCall "d" "/p") := by decide +kernel
+
+/-- A live worker's record (its own stat text, its own start) is left alone. -/
+example : reattachAction "l" "/p" (some "4242\n") (some "12345\n") 0 (some (Reattach.statText "x" 'S' 12345)) = .leave (leaveLine "l" (some 4242)) := by decide +kernel
+
+/-- A pid file that is not a number is a record with no pid: young, it is skipped (never read as pid 0). -/
+example : reattachAction "n" "/p" (some "oops\n") none 3 none = .nothing := by decide +kernel
+
+/-! ## The order of a tick -/
+
+/-- The steps of one tick. -/
+inductive Step where
+  | reap | tick | decode | record | spec | supervise
+  deriving Repr, DecidableEq
+
+/-- **The order of a tick**: reap the dead, tick (guard, choice, claim), decode the claim, make the run record, compose the spec, supervise the run. -/
+def tickOrder : List Step := [.reap, .tick, .decode, .record, .spec, .supervise]
+
+theorem tickOrder_first : tickOrder.head? = some .reap := rfl
+
+theorem tickOrder_last : tickOrder.getLast? = some .supervise := rfl
+
+theorem tickOrder_nodup : tickOrder.Nodup := by decide
+
+/-- The record is made before its spec is composed, and both before the run is supervised. -/
+theorem tickOrder_record_before_spec : tickOrder.idxOf .record < tickOrder.idxOf .spec ∧ tickOrder.idxOf .spec < tickOrder.idxOf .supervise := by decide
+
+/-! ## The other decisions of a tick -/
+
+/-- A record already here for the claimed id: the item is not run twice (its lease lapses); otherwise the run goes on. -/
+inductive Gate where
+  | run
+  | already
+  deriving Repr, DecidableEq
+
+def gateRecord (recordExists : Bool) : Gate := if recordExists then .already else .run
+
+theorem gate_record_exists (b : Bool) : gateRecord b = .already ↔ b = true := by
+  cases b <;> simp [gateRecord]
+
+example : gateRecord true = .already ∧ gateRecord false = .run := ⟨rfl, rfl⟩
+
+/-- The command line: the profile path, the queue, the lease and the beat in seconds; `none` (the usage) when it has not four words or a number is not one. -/
+def parseArgs : List String → Option (String × String × Nat × Nat)
+  | [profilePath, queue, lease, beat] =>
+    match natOfText lease, natOfText beat with
+    | some l, some b => some (profilePath, queue, l, b)
+    | _, _ => none
+  | _ => none
+
+theorem parseArgs_refuses_short (a : String) : parseArgs [a] = none := rfl
+
+example : parseArgs ["p.json", "pool", "120", "30"] = some ("p.json", "pool", 120, 30) := by decide +kernel
+example : parseArgs ["p.json", "pool", "x", "30"] = none := by decide +kernel
+example : parseArgs ["p.json", "pool", "120"] = none := rfl
+
+/-- The usage line. -/
+def usageText : String := "usage: lung-serve PROFILE.json QUEUE LEASE_S BEAT_S"
+
+/-- The host's id, from its profile (`?` when it has none). -/
+def meOf (prof : Json) : String := ((prof.getObjVal? "id").toOption.bind (·.getStr?.toOption)).getD "?"
+
+example : meOf (Json.mkObj [("id", "h1")]) = "h1" := by decide +kernel
+example : meOf (Json.mkObj []) = "?" := by decide +kernel
+
+/-- The default of `orchestrate_wall_s` when the profile has none: six hours (docs/limits.md, "Worker time settings"), a timeout against a hung run holding a worktree, never a limit on what a model reads or produces. -/
+def defaultWallSeconds : Nat := 21600
+
+/-- The profile's `orchestrate_wall_s`, else the default. -/
+def wallOfProfile (prof : Json) : Nat :=
+  WorkRun.secondsOr ((prof.getObjVal? "orchestrate_wall_s").toOption.bind (·.getNat?.toOption)) defaultWallSeconds
+
+theorem wallOfProfile_default (prof : Json) (h : (prof.getObjVal? "orchestrate_wall_s").toOption.bind (·.getNat?.toOption) = none) : wallOfProfile prof = 21600 := by
+  simp [wallOfProfile, WorkRun.secondsOr, h, defaultWallSeconds]
+
+example : wallOfProfile (Json.mkObj []) = 21600 := wallOfProfile_default _ (by decide +kernel)
+example : wallOfProfile (Json.mkObj [("orchestrate_wall_s", 3600)]) = 3600 := by decide +kernel
+
+/-! ## The say lines -/
+
+/-- A line on stderr: the timestamp, the host, the message. -/
+def sayLine (date me msg : String) : String := s!"{date} {me}: {msg}"
+
+example : sayLine "T" "h1" "m" = "T h1: m" := rfl
+
+/-- The claim said. -/
+def claimedLine (id : String) (msg gen lease : Nat) : String := s!"claimed {id} (message {msg}, delivery {gen}, lease {lease}s)"
+
+/-- A record is here already. -/
+def alreadyLine (id : String) : String := s!"{id} has a run record here already; its lease will lapse"
+
+/-- The run ended. -/
+def endedLine (id : String) (code : UInt32) : String := s!"SUPERVISED {id}: the run ended ({code})"
+
+/-- The profile file is not JSON. -/
+def profileNotJson (path : String) : String := s!"dispatch: {path} is not JSON"
+
+/-- The tick's claim line is not JSON. -/
+def claimNotJson (line : String) : String := s!"dispatch: the claim is not JSON: {line}"
+
+/-- A claim refused, by the field. -/
+def refusalLine (r : ServeRead.Refusal) : String := s!"dispatch: {r.text}"
+
+/-- A profile that does not decode. -/
+def profileRefusedLine (why : String) : String := s!"dispatch: {why}"
+
+example : claimedLine "i9" 9 1 120 = "claimed i9 (message 9, delivery 1, lease 120s)" := rfl
+example : refusalLine (.missing "project") = "dispatch: the claim has no `project`" := rfl
+example : endedLine "i9" 0 = "SUPERVISED i9: the run ended (0)" := rfl
+example : alreadyLine "i9" = "i9 has a run record here already; its lease will lapse" := rfl
+
+end LungSpec.ServeRun
