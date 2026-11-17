@@ -294,11 +294,23 @@ example : refusalLine (.missing "project") = "dispatch: the claim has no `projec
 example : endedLine "i9" 0 = "SUPERVISED i9: the run ended (0)" := rfl
 example : alreadyLine "i9" = "i9 has a run record here already; its lease will lapse" := rfl
 
+/-- The host profile's `tmp`: where the worker's scratch lives (absent: the worker keeps its parent's `TMPDIR`). An empty string is none, as the shell's `jq -r '.tmp // empty'` and `[ -z .. ]` have it. -/
+def tmpOfProfile (prof : Json) : Option String :=
+  match (prof.getObjVal? "tmp").toOption.bind (·.getStr?.toOption) with
+  | some "" => none
+  | r => r
+
+example : tmpOfProfile (Json.mkObj []) = none := by decide +kernel
+example : tmpOfProfile (Json.mkObj [("tmp", "")]) = none := by decide +kernel
+example : tmpOfProfile (Json.mkObj [("tmp", "/dev/shm/x")]) = some "/dev/shm/x" := by decide +kernel
+
 /-- **The facts of a tick**: what the claiming process holds and what its host profile says (the wall, and the slice workers run in). -/
 def factsOf (home : String) (keepRoot : Option String) (cwd : String) (lease beat now : Nat) (prof : Json) : ServePlan.Facts :=
-  { home, keepRoot, cwd, lease, beatSeconds := beat, nowSeconds := now, orchestrateWallSeconds := wallOfProfile prof, slice := sliceOfProfile prof }
+  { home, keepRoot, cwd, lease, beatSeconds := beat, nowSeconds := now, orchestrateWallSeconds := wallOfProfile prof, slice := sliceOfProfile prof, tmp := tmpOfProfile prof }
 
 theorem factsOf_slice (home keepRoot cwd lease beat now prof) : (factsOf home keepRoot cwd lease beat now prof).slice = sliceOfProfile prof := rfl
+
+theorem factsOf_tmp (home keepRoot cwd lease beat now prof) : (factsOf home keepRoot cwd lease beat now prof).tmp = tmpOfProfile prof := rfl
 
 theorem factsOf_wall (home keepRoot cwd lease beat now prof) : (factsOf home keepRoot cwd lease beat now prof).orchestrateWallSeconds = wallOfProfile prof := rfl
 

@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.WorkEnv
+import LungSpec.PoolSession
 /-! # WorkRun: the pure decisions of `lung-work`, the pool worker's interpreter (decision 0043, slice 5; decision 0047)
 
 `Lung.WorkMain` reads files, runs processes and writes files; this module is everything it used to CHOOSE, as total functions with theorems and a witness beside each. The interpreter
@@ -9,7 +10,7 @@ asks them and does what they answer. Six groups:
    configured route and no class. Theorems: `routeOf_answered`, `routeOf_unanswered`, `routeOf_cache_read`, `routeOf_cache_class`.
 2. **The lander command** (`landCmd`): the host's `landers.<project>`, else `.land/land-direct` when that file is executable in the worktree, else `scripts/land-direct`. Theorems:
    `landCmd_host`, `landCmd_vendored`, `landCmd_default`.
-3. **The layout**: `foreignWork` (the worktree path of a foreign project), `taskIdOf` (the task id of a branch), `journalPath`, `toolPath` and `roPath` (the project's `PATH` and read-only list),
+3. **The layout**: `foreignWork` (the worktree path of a foreign project), `taskIdOf` (the task id of a branch), `journalPath` (`journalPath_eq`: the writer's `PoolSession.journalName`), `toolPath` and `roPath` (the project's `PATH` and read-only list),
    `pathPrefix` (the worker's `PATH` for a child), `ambientNames` (the variable names of `env -0`). Theorems: `taskIdOf_agent`, `toolPath_nil`, `toolPath_single`, `roPath_nil`,
    `pathPrefix_none`, `pathPrefix_some`, `mem_ambientNames`.
 4. **The report** (`lastLine`, `reportOf`, `passOn`, `landedOf`): the orchestrator's report is the LAST non-empty line of its stdout; it is passed on only when it parses as a JSON object; the item
@@ -173,6 +174,15 @@ theorem taskIdOf_agent (t : String) : taskIdOf ("agent/" ++ t) = t := by
 
 /-- The orchestrator's journal file, in the scratch's `journals`. -/
 def journalPath (scratch tid : String) : String := s!"{scratch}/journals/task-{tid}.journal"
+
+/-- **One string for the journal**: the reader's path (`WorkRun.journalPath scratch tid`) is the writer's name (`PoolSession.journalName`, which `scripts/task` writes and `test_task.sh` pins) under the
+directory `WorkLaunch.seams` hands it as `LUNG_TASK_JOURNALS` (`<scratch>/journals`). -/
+theorem journalPath_eq (s t : String) : journalPath s t = PoolSession.journalName (s ++ "/journals") t := by
+  simp only [journalPath, PoolSession.journalName, String.append_assoc]
+  rfl
+
+example : journalPath "/scratch" "item-7" = PoolSession.journalName "/scratch/journals" "item-7" := journalPath_eq _ _
+example : journalPath "/scratch" "item-7" = "/scratch/journals/task-item-7.journal" := by decide +kernel
 
 /-- **The project's `PATH`**: each toolchain's `bin`, joined by `:`. -/
 def toolPath (tools : List String) : String := ":".intercalate (tools.map (· ++ "/bin"))

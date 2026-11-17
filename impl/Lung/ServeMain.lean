@@ -113,6 +113,8 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
     let keepRoot ← IO.getEnv "LUNG_KEEP_RUN"
     let facts := LungSpec.ServeRun.factsOf home keepRoot cwd.toString lease beat (← nowSeconds) prof
     IO.FS.createDirAll (LungSpec.ServePlan.keepDir facts ++ "/" ++ id)
+    -- the worker's scratch lives under the profile's `tmp` (the spec puts it in its environment): the directory must exist, as `pool/loop`'s `mkdir -p` made it
+    if let some d := facts.tmp then IO.FS.createDirAll d
     let specFile := LungSpec.ServeRun.specFileOf home id
     IO.FS.writeFile specFile ((LungSpec.ServePlan.runSpec plan facts).compress ++ "\n")
     let code ← Lung.DispatchRunCli.main conn [specFile]

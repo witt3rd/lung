@@ -30,7 +30,7 @@ cat > "$T/bin/lung-work" <<WORK
 case "\$1" in
   reap) echo "\$2" >> "$T/reaped"; echo "\$LUNG_HOST_PROFILE" > "$T/reap.profile";;
   run) id=\$(sed -n 's/.*"claimed":"\([^"]*\)".*/\1/p' "\$LUNG_CLAIM_FROM"); cp "\$LUNG_CLAIM_FROM" "$T/worker.claim"; cp "\$LUNG_HOME/runs/\$id/run-spec.json" "$T/spec.copy" 2>/dev/null
-       echo "\$LUNG_REPORT_FILE" > "$T/worker.report"
+       echo "\$LUNG_REPORT_FILE" > "$T/worker.report"; echo "\$TMPDIR" > "$T/worker.tmpdir"
        [ "\$WORKER" = silent ] || printf '{"commit":"e999067d118e","landed":"e999067d118e","outcome":{"citations":[],"outcome":"done"},"calls":3,"promptTokens":10,"cachedTokens":5,"spent":42,"rounds":1}\n' > "\$LUNG_REPORT_FILE"
        rm -rf "\$LUNG_HOME/runs/\$id";;
 esac
@@ -41,7 +41,7 @@ chmod +x "$T/bin/psql" "$T/bin/lung-work"
 jq -n '{id:"h1", labels:["lean"], quantum:600, patience:120, pressureCeil:1000000, memCeil:1000000, diskFloorGB:0, memFloorGB:0, sysCpuCeil:1000000, sysMemCeil:1000000, orchestrate_wall_s:3600}' > "$T/profile.json"
 serve() { env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$@" "$D" "$T/profile.json" pool 120 30 > "$T/out" 2> "$T/err"; }
 count() { grep -c -- "$1" "$T/log" 2>/dev/null || true; }
-reset() { rm -f "$T/log" "$T/snapshot" "$T/reaped" "$T/reap.profile" "$T/worker.claim" "$T/worker.report" "$T/spec.copy"; rm -rf "$T/kept/"* "$T/home/runs/"* "$T/home/pool.off"; }
+reset() { rm -f "$T/log" "$T/snapshot" "$T/reaped" "$T/reap.profile" "$T/worker.claim" "$T/worker.report" "$T/worker.tmpdir" "$T/spec.copy"; rm -rf "$T/kept/"* "$T/home/runs/"* "$T/home/pool.off"; }
 
 # an empty pool: nothing claimed, no run record
 reset; serve && ran_case || fail "an empty pool: serve failed"
@@ -58,6 +58,12 @@ S="$T/kept/item9/summary.json"
 [ "$(jq -r '.what' "$S")" = "make the change" ] && ran_case || fail "the label is not the intent up to the discipline marker"
 [ "$(jq -r '(.deadlineMs / 1000 | floor) - (now | floor) | . > 4100 and . < 4300' "$T/spec.copy")" = true ] && ran_case || fail "the deadline is not now plus the wall plus slack: $(jq -r "(.deadlineMs / 1000 | floor) - (now | floor)" "$T/spec.copy")"
 grep -q "claimed item9" "$T/err" && ran_case || fail "the claim is not said"
+# the profile's `tmp` is the worker's TMPDIR (and only the worker's: the tick keeps its own); a profile without one leaves the worker the tick's TMPDIR
+[ "$(cat "$T/worker.tmpdir")" = "$T/tmp" ] && ran_case || fail "a profile without tmp changed the worker's TMPDIR: $(cat "$T/worker.tmpdir")"
+jq --arg t "$T/scratch-tmp" '.tmp = $t' "$T/profile.json" > "$T/profile.tmp.json"
+reset; cp "$T/snap.item" "$T/snapshot"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.tmp.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a host with tmp: serve failed"
+[ "$(cat "$T/worker.tmpdir")" = "$T/scratch-tmp" ] && ran_case || fail "the worker's TMPDIR is not the profile's tmp: $(cat "$T/worker.tmpdir")"
 # a worker that reports nothing: nothing is finished
 reset; cp "$T/snap.item" "$T/snapshot"; serve WORKER=silent && ran_case || fail "a silent worker: serve failed"
 [ "$(count lung.finish)" = 0 ] && [ ! -e "$T/kept/item9/summary.json" ] && ran_case || fail "a silent worker's item was finished"

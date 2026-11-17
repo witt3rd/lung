@@ -13,9 +13,10 @@ compares it with the real `jq` program of the claim on a fixed corpus.
 * `label`: the display label of the item, its typed `title` when it has one, else its intent up to the first occurrence of the LITERAL text ` WORK DISCIPLINE:` (a plain search for the literal text over the characters, `beforeMarker`, never a regex; `String.splitOn`'s own lemmas are too thin in this toolchain to prove a prefix, so the search is written out), cut at 70
   characters. **A label never decides anything**: it is shown to people (the summary's `what`), nothing branches on it. ONE known difference from the claim's jq: its `sub(" WORK DISCIPLINE:.*"; "")` is a regex whose `.` does
   not match a newline, so text after a newline that follows the marker survives there; here everything after the marker goes. The suite's corpus has no newline after a marker.
+* `workerEnv`: the worker's environment, the claim's two variables and `TMPDIR=<profile tmp>` when the host profile names a `tmp` (decision B3 of docs/studies/claim-test-map: `pool/loop`'s export moves here; the tick's own `TMPDIR` is unchanged).
 * `runSpec`: the spec itself; the worker's command is always `["lung-work","run"]`, the deadline is `(now + orchestrateWall + 600) * 1000` milliseconds.
 
-Proved: `runSpec_decodes` (for ALL claims and facts, `RunSpecRead.read` accepts the spec and reads the numbers, strings and command back), `deadline_eq`, `worker_command`, `carries` (id, host and project verbatim, msg and gen
+Proved: `runSpec_decodes` (for ALL claims and facts, `RunSpecRead.read` accepts the spec and reads the numbers, strings and command back), `deadline_eq`, `worker_command`, `workerEnv_tmp`, `workerEnv_none`, `workerEnv_tmpdir_iff`, `runSpec_tmpdir`, `carries` (id, host and project verbatim, msg and gen
 as numbers), `label_length`, `label_prefix` and `keepDir_unset_or_off`, each beside a non-vacuity witness.
 
 Not proved: that `Lean.Json.compress` and jq print a string alike (the suite compares them on the corpus), nor what `lung-dispatch run` does with the spec. -/
@@ -42,6 +43,8 @@ structure Facts where
   orchestrateWallSeconds : Nat
   /-- The cgroup slice the worker runs in, its own transient scope (the host profile's `scope_slice`): `none` runs it as before. -/
   slice : Option String := none
+  /-- The host profile's `tmp`: where the worker's scratch lives (a tmpfs `/tmp` is RAM). `none`: the worker's `TMPDIR` is its parent's, as before. -/
+  tmp : Option String := none
 
 /-- The evidence directory: `LUNG_KEEP_RUN`, or `<home>/kept` when it is unset, `off` or empty. -/
 def keepDir (f : Facts) : String :=
@@ -92,6 +95,11 @@ theorem scopeCommand_wrapper (s : String) : scopeCommand (some s) = #[(scopeWrap
 /-- The run directory of a claim: `<home>/runs/<id>`. -/
 def runDir (c : Claim) (f : Facts) : String := f.home ++ "/runs/" ++ c.id
 
+/-- **The worker's environment**: the claim's two variables, and `TMPDIR=<the profile's tmp>` when the profile names one (nothing otherwise). It is the WORKER's: the tick's own `TMPDIR` is not touched. -/
+def workerEnv (c : Claim) (f : Facts) : List (String × Json) :=
+  [("LUNG_CLAIM_WORKER", Json.str "1"), ("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json"))] ++
+    (match f.tmp with | none => [] | some t => [("TMPDIR", Json.str t)])
+
 /-- The spec with the deadline's slack (600 seconds) and the label's cut (70 characters) open, so the suite can state its mutants; `runSpec` is the one instance that matters. -/
 def runSpecWith (slack cut : Nat) (c : Claim) (f : Facts) : Json :=
   Json.mkObj
@@ -99,7 +107,7 @@ def runSpecWith (slack cut : Nat) (c : Claim) (f : Facts) : Json :=
      ("pollMs", num 500), ("killAfterMs", num 20000), ("deadlineMs", num ((f.nowSeconds + f.orchestrateWallSeconds + slack) * 1000)),
      ("worker", Json.mkObj
         [("command", Json.arr ((scopeCommand f.slice).map Json.str)), ("cwd", Json.str f.cwd),
-         ("env", Json.mkObj [("LUNG_CLAIM_WORKER", Json.str "1"), ("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json"))]),
+         ("env", Json.mkObj (workerEnv c f)),
          ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))]),
      ("base", Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith cut c.intent none))]),
      ("summaryFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/summary.json"))]
@@ -123,7 +131,7 @@ theorem runSpec_decodes (c : Claim) (f : Facts) :
     = some ("pool", c.msg, c.gen, f.lease, f.beatSeconds * 1000, 500, 20000, some ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000), scopeCommand f.slice, f.cwd,
             runDir c f ++ "/worker.pid", keepDir f ++ "/" ++ c.id ++ "/report.json", keepDir f ++ "/" ++ c.id ++ "/summary.json") := by
   simp only [runSpec, runSpecWith, num]
-  cases f.slice <;> simp only [scopeCommand] <;> with_unfolding_all rfl
+  cases ht : f.tmp <;> cases f.slice <;> simp only [scopeCommand, workerEnv, ht] <;> with_unfolding_all rfl
 
 example : (RunSpecRead.read (runSpec sampleClaim sampleFacts)).toOption.isSome = true := by decide +kernel
 
@@ -131,7 +139,7 @@ example : (RunSpecRead.read (runSpec sampleClaim sampleFacts)).toOption.isSome =
 theorem deadline_eq (c : Claim) (f : Facts) :
     RunSpecRead.deadlineOf (runSpec c f) = some ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000) := by
   simp only [runSpec, runSpecWith, num]
-  with_unfolding_all rfl
+  cases ht : f.tmp <;> simp only [workerEnv, ht] <;> with_unfolding_all rfl
 
 example : RunSpecRead.deadlineOf (runSpec sampleClaim sampleFacts) = some ((1000 + 21600 + 600) * 1000) := deadline_eq _ _
 
@@ -139,7 +147,7 @@ example : RunSpecRead.deadlineOf (runSpec sampleClaim sampleFacts) = some ((1000
 theorem worker_command (c : Claim) (f : Facts) :
     ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some (scopeCommand f.slice) := by
   simp only [runSpec, runSpecWith, num]
-  cases f.slice <;> simp only [scopeCommand] <;> with_unfolding_all rfl
+  cases ht : f.tmp <;> cases f.slice <;> simp only [scopeCommand, workerEnv, ht] <;> with_unfolding_all rfl
 
 /-- **With no slice the worker's command is exactly `["lung-work","run"]`** (today's). -/
 theorem worker_command_unscoped (c : Claim) (f : Facts) (h : f.slice = none) :
@@ -159,13 +167,45 @@ example : ((runSpec sampleClaim { sampleFacts with slice := some "lung-pool.slic
     some #["systemd-run", "--user", "--scope", "--quiet", "--slice=lung-pool.slice", "lung-work", "run"] := by
   rw [worker_command_scoped sampleClaim { sampleFacts with slice := some "lung-pool.slice" } "lung-pool.slice" rfl]; decide
 
+/-- **The worker's `TMPDIR` is a function of the host profile**: with `tmp := some t` the worker's environment is the claim's two variables and `TMPDIR=t`, `t` carried verbatim. -/
+theorem workerEnv_tmp (c : Claim) (f : Facts) (t : String) (h : f.tmp = some t) :
+    workerEnv c f = [("LUNG_CLAIM_WORKER", Json.str "1"), ("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json")), ("TMPDIR", Json.str t)] := by
+  simp [workerEnv, h]
+
+/-- **No `tmp` in the profile adds no variable**: the environment is exactly today's two. -/
+theorem workerEnv_none (c : Claim) (f : Facts) (h : f.tmp = none) :
+    workerEnv c f = [("LUNG_CLAIM_WORKER", Json.str "1"), ("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json"))] := by
+  simp [workerEnv, h]
+
+/-- Only a profile `tmp` adds a variable: whatever the facts, `TMPDIR` is in the environment exactly when `tmp` is named. -/
+theorem workerEnv_tmpdir_iff (c : Claim) (f : Facts) : (workerEnv c f).any (fun p => p.1 == "TMPDIR") = f.tmp.isSome := by
+  cases h : f.tmp <;> simp [workerEnv, h]
+
+/-- Non-vacuity: a profile with a `tmp` gives `TMPDIR`, one without gives no such variable. -/
+example : (workerEnv sampleClaim { sampleFacts with tmp := some "/dev/shm/lung" }).map (·.1) = ["LUNG_CLAIM_WORKER", "LUNG_CLAIM_FROM", "TMPDIR"] := by decide +kernel
+example : (workerEnv sampleClaim sampleFacts).map (·.1) = ["LUNG_CLAIM_WORKER", "LUNG_CLAIM_FROM"] := by decide +kernel
+example : workerEnv sampleClaim { sampleFacts with tmp := some "/t" } = [("LUNG_CLAIM_WORKER", Json.str "1"), ("LUNG_CLAIM_FROM", Json.str "/h/runs/item-1/claimed.json"), ("TMPDIR", Json.str "/t")] :=
+  workerEnv_tmp _ _ _ rfl
+
+/-- **The spec carries it**: the worker's `env` member `TMPDIR` of the spec is the profile's `tmp` verbatim, and is absent when the profile names none. -/
+theorem runSpec_tmpdir (c : Claim) (f : Facts) :
+    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (w.getObjVal? "env").toOption.bind (fun e => (e.getObjVal? "TMPDIR").toOption))
+      = f.tmp.map Json.str := by
+  simp only [runSpec, runSpecWith, num]
+  cases ht : f.tmp <;> simp only [workerEnv, ht] <;> with_unfolding_all rfl
+
+example : ((runSpec sampleClaim { sampleFacts with tmp := some "/t" }).getObjVal? "worker").toOption.bind (fun w => (w.getObjVal? "env").toOption.bind (fun e => (e.getObjVal? "TMPDIR").toOption))
+    = some (Json.str "/t") := runSpec_tmpdir _ _
+example : ((runSpec sampleClaim sampleFacts).getObjVal? "worker").toOption.bind (fun w => (w.getObjVal? "env").toOption.bind (fun e => (e.getObjVal? "TMPDIR").toOption)) = none :=
+  runSpec_tmpdir _ _
+
 /-- The item's id, host and project are carried verbatim, and the message and generation as numbers. -/
 theorem carries (c : Claim) (f : Facts) :
     ((runSpec c f).getObjVal? "base").toOption.map (fun b => (RunSpecRead.str b "id" |>.toOption, RunSpecRead.str b "host" |>.toOption, RunSpecRead.str b "project" |>.toOption))
       = some (some c.id, some c.host, some c.project) ∧
     RunSpecRead.nat (runSpec c f) "msg" = .ok c.msg ∧ RunSpecRead.nat (runSpec c f) "gen" = .ok c.gen := by
   simp only [runSpec, runSpecWith, num]
-  refine ⟨rfl, rfl, rfl⟩
+  cases ht : f.tmp <;> simp only [workerEnv, ht] <;> exact ⟨rfl, rfl, rfl⟩
 
 example : RunSpecRead.nat (runSpec sampleClaim sampleFacts) "msg" = .ok 7 := (carries sampleClaim sampleFacts).2.1
 
