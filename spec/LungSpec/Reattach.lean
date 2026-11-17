@@ -1,0 +1,190 @@
+/-! # Reattach: when a worker's run record means the worker is dead (decision 0043, slice 5)
+
+TODAY `pool/claim` re-attaches in shell (grep `re-attach` and `alive()`): for each run record directory of this host it is SKIPPED when it has no `pid` file and is younger than 30 seconds
+(another worker is making it right now), the worker is LEFT ALONE when it has a pid file and `alive PID START` holds, and otherwise the worker is dead and its leftovers are REAPED.
+`alive pid start` reads `/proc/<pid>/stat`: the file exists, the state letter (the first field after the `)` that closes the command name) is not `Z`, and the 20th field after that `)`
+(the process's start time, field 22 of the stat) equals the `start` the claim recorded from its own stat. This module STATES that decision as pure functions: `statOf` reads the TEXT
+of a stat file (a format WE read, so parsing it is code), `verdict` decides skip, leave or reap from a run record and what `statOf` found (`none` when the stat file is missing).
+**Nothing calls it** (unwired: the `lung-work` serve is the later wiring); the boundary check that compares it with the real `/proc` and a bash replica of `alive` is `Lung.ReattachCheck`.
+
+The command name sits between the FIRST `(` and the LAST `)` and may itself contain spaces and parentheses, so `statOf` splits at the last `)`, never the first.
+
+Proved (each with a concrete witness beside it): `verdict_young_skip` (no pid and younger than `youngSeconds` is skip); `verdict_alive_leave` (a pid whose process is not a zombie and has the
+recorded start is leave); `verdict_zombie_reap`; `verdict_start_mismatch_reap` (the same pid number reused by another process is reap: the point of the start field); `verdict_no_proc_reap`;
+`statOf_name_with_parens` (names holding spaces and `)` still give the right state and start, on a family of concrete stat texts); `verdict_total` (the verdict is exactly one of the three, and
+`verdict_skip_iff` and `verdict_leave_iff` say when). Not proved: that the kernel writes the stat format `statOf` reads (the suite reads the real `/proc`). -/
+namespace LungSpec.Reattach
+
+/-- What the stat file says about a process: its state letter and its start time (field 22 of the file, in clock ticks since boot). -/
+structure Proc where
+  /-- The process state letter (`R`, `S`, `D`, `Z`, ...). -/
+  state : Char
+  /-- The start time. -/
+  start : Nat
+  deriving Repr, DecidableEq
+
+/-- A run record directory as the claim sees it: the pid and the start it recorded (each absent when its file is absent) and how old the directory is. -/
+structure Record where
+  /-- The `pid` file's number, when the file exists. -/
+  pid : Option Nat
+  /-- The `start` file's number, when the file exists. -/
+  start : Option Nat
+  /-- Seconds since the directory was last modified. -/
+  ageSeconds : Nat
+  deriving Repr, DecidableEq
+
+/-- What to do with a run record. -/
+inductive Verdict
+  /-- Another worker is making it right now: not dead, not yet running. -/
+  | skip
+  /-- The worker is running here: left alone. -/
+  | leave
+  /-- The worker is dead: reap its leftovers. -/
+  | reap
+  deriving Repr, DecidableEq
+
+/-- The age under which a record with no pid file is left alone. It only covers the instant between a worker's directory being made and its pid file being written (a race on this host), never a model or a task. -/
+def youngSeconds : Nat := 30
+
+/-- The words of a character list, split on whitespace, in order. -/
+def words : List Char → List Char → List (List Char)
+  | [], cur => if cur.isEmpty then [] else [cur.reverse]
+  | c :: cs, cur =>
+    if c.isWhitespace then (if cur.isEmpty then words cs [] else cur.reverse :: words cs [])
+    else words cs (c :: cur)
+
+/-- A decimal number, with at least one digit and nothing else. -/
+def natOf (l : List Char) : Option Nat :=
+  if l.isEmpty then none
+  else l.foldl (fun acc c => acc.bind (fun n => if '0' ≤ c ∧ c ≤ '9' then some (n * 10 + (c.toNat - 48)) else none)) (some 0)
+
+/-- The stat text as characters: everything after the LAST `)` is read as fields, the first being the state and the 20th the start time. The text before it must hold a `(`. -/
+def statOfChars (l : List Char) : Option Proc :=
+  let rev := l.reverse
+  let tailRev := rev.takeWhile (fun c => c != ')')
+  match rev.drop tailRev.length with
+  | [] => none
+  | _ :: before =>
+    if before.contains '(' then
+      let fields := words tailRev.reverse []
+      match fields[0]?, fields[19]? with
+      | some st, some sv =>
+        match st, natOf sv with
+        | [c], some n => some { state := c, start := n }
+        | _, _ => none
+      | _, _ => none
+    else none
+
+/-- **The state and start time `/proc/<pid>/stat` says**, from its text; `none` when the text is not a stat line. -/
+def statOf (text : String) : Option Proc := statOfChars text.toList
+
+/-- Is the worker alive: the process exists, is not a zombie, and started when the record says. -/
+def alive (start : Option Nat) (proc : Option Proc) : Bool :=
+  match start, proc with
+  | some s, some p => (p.state != 'Z') && p.start == s
+  | _, _ => false
+
+/-- **The decision**: a record with no pid file is `skip` while it is younger than `youngSeconds` and `reap` after; a record with a pid is `leave` exactly when `alive`, else `reap`. -/
+def verdict (r : Record) (proc : Option Proc) : Verdict :=
+  match r.pid with
+  | none => if r.ageSeconds < youngSeconds then Verdict.skip else Verdict.reap
+  | some _ => if alive r.start proc then Verdict.leave else Verdict.reap
+
+/-- **A record with no pid younger than `youngSeconds` is skipped**, whatever the process table says. -/
+theorem verdict_young_skip (r : Record) (proc : Option Proc) (h : r.pid = none) (ha : r.ageSeconds < youngSeconds) :
+    verdict r proc = Verdict.skip := by
+  unfold verdict; rw [h]; simp [ha]
+
+/-- `verdict_young_skip`'s hypothesis can hold: a record with no pid, five seconds old, is skipped. -/
+theorem verdict_young_skip_witness : verdict ⟨none, none, 5⟩ none = Verdict.skip := verdict_young_skip _ _ rfl (by decide)
+
+/-- **A record with no pid that is not young is reaped** (the converse side of the threshold). -/
+theorem verdict_old_reap (r : Record) (proc : Option Proc) (h : r.pid = none) (ha : youngSeconds ≤ r.ageSeconds) :
+    verdict r proc = Verdict.reap := by
+  unfold verdict; rw [h]; simp [Nat.not_lt.2 ha]
+
+/-- `verdict_old_reap`'s hypothesis can hold: no pid, exactly thirty seconds old. -/
+theorem verdict_old_reap_witness : verdict ⟨none, none, 30⟩ none = Verdict.reap := verdict_old_reap _ _ rfl (by decide)
+
+/-- **A recorded pid whose process is not a zombie and has the recorded start is left alone**, at any age. -/
+theorem verdict_alive_leave (r : Record) (n : Nat) (p : Proc) (hp : r.pid = some n) (hs : r.start = some p.start) (hz : p.state ≠ 'Z') :
+    verdict r (some p) = Verdict.leave := by
+  unfold verdict alive; rw [hp, hs]; simp [hz]
+
+/-- `verdict_alive_leave`'s hypothesis can hold: a sleeping process of the recorded start is left alone. -/
+theorem verdict_alive_leave_witness : verdict ⟨some 7, some 99, 0⟩ (some ⟨'S', 99⟩) = Verdict.leave :=
+  verdict_alive_leave _ 7 ⟨'S', 99⟩ rfl rfl (by decide)
+
+/-- **A zombie is dead**, whatever its start time. -/
+theorem verdict_zombie_reap (r : Record) (n : Nat) (p : Proc) (hp : r.pid = some n) (hz : p.state = 'Z') :
+    verdict r (some p) = Verdict.reap := by
+  unfold verdict alive; rw [hp]; cases r.start <;> simp [hz]
+
+/-- `verdict_zombie_reap`'s hypothesis can hold: a zombie with the recorded start is reaped. -/
+theorem verdict_zombie_reap_witness : verdict ⟨some 7, some 99, 400⟩ (some ⟨'Z', 99⟩) = Verdict.reap :=
+  verdict_zombie_reap _ 7 ⟨'Z', 99⟩ rfl rfl
+
+/-- **A pid number reused by another process is dead**: the process there did not start when the record says (or the record has no start). -/
+theorem verdict_start_mismatch_reap (r : Record) (n : Nat) (p : Proc) (hp : r.pid = some n) (hs : r.start ≠ some p.start) :
+    verdict r (some p) = Verdict.reap := by
+  unfold verdict alive; rw [hp]
+  cases hst : r.start with
+  | none => simp
+  | some s =>
+    have hne : p.start ≠ s := fun h => hs (by rw [hst, h])
+    simp [hne]
+
+/-- `verdict_start_mismatch_reap`'s hypothesis can hold: a live sleeping process with another start time is reaped. -/
+theorem verdict_start_mismatch_reap_witness : verdict ⟨some 7, some 99, 0⟩ (some ⟨'S', 100⟩) = Verdict.reap :=
+  verdict_start_mismatch_reap _ 7 ⟨'S', 100⟩ rfl (by decide)
+
+/-- **A recorded pid with no stat file is dead.** -/
+theorem verdict_no_proc_reap (r : Record) (n : Nat) (hp : r.pid = some n) : verdict r none = Verdict.reap := by
+  unfold verdict alive; rw [hp]; cases r.start <;> simp
+
+/-- `verdict_no_proc_reap`'s hypothesis can hold: a pid and a start but no process. -/
+theorem verdict_no_proc_reap_witness : verdict ⟨some 7, some 99, 0⟩ none = Verdict.reap := verdict_no_proc_reap _ 7 rfl
+
+/-- **The verdict is exactly one of the three.** -/
+theorem verdict_total (r : Record) (proc : Option Proc) :
+    (verdict r proc = Verdict.skip ∨ verdict r proc = Verdict.leave ∨ verdict r proc = Verdict.reap) ∧
+    (verdict r proc = Verdict.skip → verdict r proc ≠ Verdict.leave ∧ verdict r proc ≠ Verdict.reap) ∧
+    (verdict r proc = Verdict.leave → verdict r proc ≠ Verdict.reap) := by
+  cases h : verdict r proc <;> simp
+
+/-- **Skip means no pid and young.** -/
+theorem verdict_skip_iff (r : Record) (proc : Option Proc) :
+    verdict r proc = Verdict.skip ↔ r.pid = none ∧ r.ageSeconds < youngSeconds := by
+  unfold verdict
+  cases hp : r.pid with
+  | none => by_cases h : r.ageSeconds < youngSeconds <;> simp [h]
+  | some n => by_cases h : alive r.start proc = true <;> simp [h]
+
+/-- **Leave means a pid and `alive`.** -/
+theorem verdict_leave_iff (r : Record) (proc : Option Proc) :
+    verdict r proc = Verdict.leave ↔ r.pid ≠ none ∧ alive r.start proc = true := by
+  unfold verdict
+  cases hp : r.pid with
+  | none => by_cases h : r.ageSeconds < youngSeconds <;> simp [h]
+  | some n => by_cases h : alive r.start proc = true <;> simp [h]
+
+/-- `verdict_total`'s three cases are all met: one record of each kind. -/
+theorem verdict_total_witness :
+    verdict ⟨none, none, 1⟩ none = Verdict.skip ∧ verdict ⟨some 1, some 2, 1⟩ (some ⟨'R', 2⟩) = Verdict.leave ∧
+      verdict ⟨some 1, some 2, 1⟩ none = Verdict.reap := ⟨rfl, rfl, rfl⟩
+
+/-- A stat line as the kernel writes it: the pid, the command name in parentheses, the state, eighteen more fields, the start time (field 22) and the rest. -/
+def statText (name : String) (state : Char) (start : Nat) : String :=
+  "4242 (" ++ name ++ ") " ++ String.singleton state ++ " 1 4242 4242 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 " ++ toString start ++ " 1000 200 18446744073709551615\n"
+
+/-- **A command name with spaces and `)` gives the right state and start**: every name of the family, including ones that look like the rest of a stat line, reads as the state and start put in. -/
+theorem statOf_name_with_parens :
+    ∀ name ∈ ["sleep", "a b", "x)y", "(((", ") (", "a) S 1 2 3", "w ) Z (q) 1 2", "(a (b) c)", "  ", ")"],
+      statOf (statText name 'S' 12345) = some ⟨'S', 12345⟩ ∧ statOf (statText name 'Z' 7) = some ⟨'Z', 7⟩ := by
+  decide
+
+/-- `statOf_name_with_parens` reads a text that is not a stat line as nothing: the family is not vacuous. -/
+theorem statOf_witness : statOf "no parens here" = none ∧ statOf "1 (a) S 1" = none ∧ statOf (statText "x" 'R' 1) ≠ none := by
+  decide
+
+end LungSpec.Reattach
