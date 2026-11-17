@@ -3,6 +3,7 @@ import Std.Time
 import LungSpec.Reattach
 import LungSpec.ServePlan
 import LungSpec.ServeRead
+import LungSpec.ServeWatch
 import LungSpec.DispatchTickPlan
 import Lung.DispatchTick
 import Lung.DispatchRunCli
@@ -28,6 +29,20 @@ def readOpt (p : String) : IO (Option String) := do
 def readLine (p : String) : IO String := do pure ((← readOpt p).getD "").trimAscii.toString
 
 def natOf (s : String) : Option Nat := s.trimAscii.toString.toNat?
+
+/-- The watchdog: a tick phase that has not ended by its deadline is a hang (one stuck for 48 minutes on roger, 2026-11-17, with no way to see why): write what the process was doing and exit, so a hung tick can never pile up. -/
+def watchdog (home me : String) (seconds : Nat) (done : IO.Ref Bool) : IO Unit := do
+  -- in short steps, so that the watchdog stands down within a fifth of a second of the tick's end: a process waits for its dedicated threads when it exits
+  for _ in [0:LungSpec.ServeWatch.steps seconds] do
+    if ← done.get then return
+    IO.sleep LungSpec.ServeWatch.pollMs.toUInt32
+  unless ← done.get do
+    let pid := toString (← IO.Process.getPID)
+    let o ← IO.Process.output { cmd := "sh", args := #["-c", LungSpec.ServeWatch.report, "sh", pid] }
+    try IO.FS.writeFile s!"{home}/hang.{pid}.txt" (o.stdout ++ o.stderr) catch _ => pure ()
+    say me s!"the tick phase did not end in {seconds} s: killing this process (what it was doing is in {home}/hang.{pid}.txt)"
+    -- not `IO.Process.exit`: the runtime waits for its reader tasks on exit, and a hung child's pipe is what those tasks are waiting on
+    discard <| IO.Process.output { cmd := "kill", args := #["-KILL", pid] }
 
 def nowSeconds : IO Nat := do pure (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.val.toNat
 
@@ -70,11 +85,14 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
   let profText ← (try IO.FS.readFile profilePath catch _ => pure "")
   let some prof := (Json.parse profText).toOption | IO.eprintln s!"dispatch: {profilePath} is not JSON"; pure 2
   let me := ((prof.getObjVal? "id").toOption.bind (·.getStr?.toOption)).getD "?"
+  let done ← IO.mkRef false
+  let _ ← IO.asTask (prio := .dedicated) (watchdog home me (LungSpec.ServeWatch.deadline ((← IO.getEnv "LUNG_TICK_DEADLINE_S").bind natOf)) done)
   reattach home me profilePath
   match LungSpec.DispatchTickPlan.profileOfText profText with
   | .error why => IO.eprintln s!"dispatch: {why}"; pure 2
   | .ok profile =>
     let r ← Lung.DispatchTick.tick { profile, conn, queue, lease, paths, clock := nowSeconds }
+    done.set true
     let x := LungSpec.DispatchTickPlan.settle profile.id r.ended r.claimed r.enq
     if let some e := x.err then IO.eprintln e
     let some line := x.out | pure 0

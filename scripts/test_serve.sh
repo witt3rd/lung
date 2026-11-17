@@ -18,7 +18,7 @@ cat > "$T/bin/psql" <<PSQL
 #!/bin/sh
 q=\$(cat); printf '%s\n' "\$q" >> "$T/log"
 case "\$q" in
-  *lung.snapshot*) [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
+  *lung.snapshot*) [ -z "\$HANG" ] || sleep 30; [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
   *lung.outcomes*) :;;
   *lung.claim*) cat "$T/claim.item";;
   *lung.renew*) echo t;;
@@ -56,7 +56,7 @@ S="$T/kept/item9/summary.json"
 [ "$(jq -r '.outcome + "," + .kind + "," + .landedSha' "$S")" = "landed,verified,e999067" ] && ran_case || fail "the summary does not say landed, verified, with the sha"
 [ "$(jq -r '.calls, .project, .host' "$S" | paste -sd,)" = "3,lung,h1" ] && ran_case || fail "the summary lacks the worker's numbers or the item's identity"
 [ "$(jq -r '.what' "$S")" = "make the change" ] && ran_case || fail "the label is not the intent up to the discipline marker"
-[ "$(jq -r '(.deadlineMs / 1000 | floor) - (now | floor) | . > 4100 and . < 4300' "$T/spec.copy")" = true ] && ran_case || fail "the deadline is not now plus the wall plus slack"
+[ "$(jq -r '(.deadlineMs / 1000 | floor) - (now | floor) | . > 4100 and . < 4300' "$T/spec.copy")" = true ] && ran_case || fail "the deadline is not now plus the wall plus slack: $(jq -r "(.deadlineMs / 1000 | floor) - (now | floor)" "$T/spec.copy")"
 grep -q "claimed item9" "$T/err" && ran_case || fail "the claim is not said"
 # a worker that reports nothing: nothing is finished
 reset; cp "$T/snap.item" "$T/snapshot"; serve WORKER=silent && ran_case || fail "a silent worker: serve failed"
@@ -80,6 +80,12 @@ rc=0; serve || rc=$?
 [ "$rc" = 2 ] && grep -q 'the claim has no `project`' "$T/err" && ran_case || fail "a claim without a project was not refused by name (exit $rc)"
 [ -z "$(ls "$T/home/runs")" ] && [ ! -e "$T/worker.claim" ] && ran_case || fail "a refused claim made a run record or started a worker"
 cp "$T/claim.item.good" "$T/claim.item"
+# a tick that hangs is ended by its watchdog, with a report of what it was doing (a store that never answers)
+reset; cp "$T/snap.item" "$T/snapshot"; s=$(date +%s); rc=0; serve HANG=1 LUNG_TICK_DEADLINE_S=2 || rc=$?
+[ "$rc" = 137 ] && [ $(( $(date +%s) - s )) -lt 20 ] && ran_case || fail "a hung tick was not ended by the watchdog (killed: exit 137) within seconds (exit $rc after $(( $(date +%s) - s )) s)"
+grep -q "did not end in 2 s: killing this process" "$T/err" && ran_case || fail "the watchdog did not say what it did"
+f=$(ls "$T"/home/hang.*.txt 2>/dev/null | head -1); [ -n "$f" ] && grep -q "== threads" "$f" && grep -q "== fds" "$f" && ran_case || fail "the watchdog left no report of what the process was doing"
+rm -f "$T"/home/hang.*.txt
 # an off host reads no queue at all
 reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"
 [ ! -e "$T/log" ] && ran_case || fail "an off host read the queue"

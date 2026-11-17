@@ -383,7 +383,7 @@ def rows (s : String) : List String := (s.splitOn "\n").filter (· ≠ "")
 /-- The client command: the words of `LUNG_POOL_PSQL`, or `psql`. -/
 def clientOf : Option String → Array String
   | some s => ((s.splitOn " ").filter (· ≠ "")).toArray
-  | none => #["psql"]
+  | none => #["timeout", "60", "psql"]   -- every call of the store is bounded (docs/limits.md, "psql call"): psql's own connect timeout covers only the connect, and a stalled query waits for ever
 
 /-- This host's short name: the hostname up to its first dot. -/
 def shortHost (hostname : String) : String := (hostname.splitOn ".").headD hostname

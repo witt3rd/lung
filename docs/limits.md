@@ -41,6 +41,8 @@ chose.
 | Limit | Value | Harm |
 |---|---|---|
 | HTTP silence deadline | 90 s per model call | a hung connection |
+| psql call | 60 s (`timeout 60 psql`, `LungSpec.QueueCli.clientOf`) | a hung connection to the pool's store: psql's connect timeout covers only the connect, and a call takes about 10 ms; a killed call reads as the store being away (a tick ends `storeDown`, a renewal is retried at the next beat), never as a lost lease |
+| Tick watchdog | 120 s (`LUNG_TICK_DEADLINE_S` for the test) | a tick that never ends: 165 ticks hung on roger from 15:25 to 16:20 UTC on 2026-11-17 (50 processes, 12 of them spinning), each started every 20 s by the loop; the watchdog writes what the process was doing to `<home>/hang.<pid>.txt` and kills the process (`kill -KILL`: a clean exit waits for the reader of the hung child's pipe) |
 | Judge call silence deadline | 100 s of silence per judge call (`LUNG_JUDGE_TIMEOUT_MS`; a call takes about 0.3 s) | a hung connection to the decisions endpoint: the judge call ends as `failed` instead of holding the caller forever |
 | HTTP response size | 8 MiB (`substrate/http.c`) | memory |
 | Python strike timeout | 600 s (`LUNG_PY_TIMEOUT_MS`) | a runaway process |
