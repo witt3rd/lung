@@ -422,7 +422,7 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 
 ### T44. vbm-dispatcher: the work dispatcher as a pinned library (decision 0042)
 - **What:** the library `vbm-dispatcher` (https://github.com/witt3rd/vbm-dispatcher), vendored at a signed release (`vendor/vbm-dispatcher/`, locked in `.land/pins.lock`): the pool's guard and chooser with the store's port laws (`VbmDispatcher.Pool`, moved here from `LungSpec.Pool`, which is deleted) and the host's two machines, a tick and a claimed item's run, with their proofs, reference models and conformance vectors.
-- **Enters:** `.land/pins.lock`, `lakefile.lean` (the `require`), `vendor/vbm-dispatcher/`; `spec/LungSpec/WorkerOutcome.lean` imports `VbmDispatcher.Pool`. The machines are not wired yet: the interpreter is the next slice.
+- **Enters:** `.land/pins.lock`, `lakefile.lean` (the `require`), `vendor/vbm-dispatcher/`. The machines are not wired yet: the interpreter is the next slice.
 - **Assumes:** vendor/vbm-dispatcher/docs/proof-ledger.md and vendor/vbm-dispatcher/docs/decisions/0001-vbm-dispatcher.md: the library's own proofs and independent re-check; lung does **not** re-prove them: the gate checks that the bytes are the bytes of the signed release (`land-pin verify`).
 - **Test:** `land-pin verify`, first in `scripts/tier1.sh`.
 - **Owner:** the owner (the lock is `.land/pins.lock`); upstream vbm-dispatcher is the same owner's.
