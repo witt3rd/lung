@@ -2,7 +2,7 @@
 # The boundary of booting from the mesh (LungSpec.Mesh.bootFromConfig and varsOf, proved; what is tested here is what Lean cannot see: that lung-agent
 # reads LUNG_INSTANCE, LUNG_POOL and the mesh file, builds the kit the plan names, and runs with its profile's knobs). Mock model, no network, no spend.
 #   refused, in words: an instance the mesh does not have; a being (a profile with no kit); a pool bound to a named profile; a mesh that is not JSON;
-#   a pool commission whose fresh id is taken. Built: a durable steward from its named profile (its state, journal and index entry its own; the
+#   a pool commission whose fresh id is taken. Built: a durable keeper (a named solo coder) from its named profile (its state, journal and index entry its own; the
 #   profile's model is the one requested and its instructions reach the model); a coder from the code pool (a fresh ephemeral instance).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,20 +12,20 @@ T=$(mktemp -d); srv=; trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 A=.lake/build/bin/lung-agent
 fail() { echo "tier1: mesh boot: $1" >&2; cat "$T/out" >&2 2>/dev/null || true; exit 1; }
 mkdir -p "$T/home" "$T/repo" "$T/bodies"
-echo "MARKER-STEWARD-INSTRUCTIONS: keep the project's house in order." > "$T/steward.md"
+echo "MARKER-KEEPER-INSTRUCTIONS: keep the house in order." > "$T/keeper.md"
 cat > "$T/mesh.json" <<'J'
 {"principal": "dt",
  "profiles": [{"id": "principal", "instancing": "named"},
-              {"id": "steward", "instancing": "named", "learns_to_class": true,
-               "settings": {"tools": ["project"], "commissions": 2, "model": "mesh-steward-model", "instructions": "INSTR_PATH"}},
+              {"id": "keeper", "instancing": "named", "learns_to_class": true,
+               "settings": {"tools": ["code"], "model": "mesh-keeper-model", "instructions": "INSTR_PATH"}},
               {"id": "coder", "instancing": "spawnable", "settings": {"tools": ["code"]}},
               {"id": "being", "instancing": "named"}],
  "instances": [{"id": "dt", "profile": "principal", "lifetime": "durable"},
-               {"id": "lung-steward", "profile": "steward", "lifetime": "durable"},
+               {"id": "lung-keeper", "profile": "keeper", "lifetime": "durable"},
                {"id": "cookie", "profile": "being", "lifetime": "durable"}],
  "pools": [{"id": "code", "profile": "coder"}]}
 J
-sed -i "s#INSTR_PATH#$T/steward.md#" "$T/mesh.json"
+sed -i "s#INSTR_PATH#$T/keeper.md#" "$T/mesh.json"
 JOURNAL="$T/j"; MODEL=mock
 boot() { env HOME="$T/home" LUNG_HOME="$T/home/.lung" LUNG_MESH="${MESH:-$T/mesh.json}" LUNG_REPO="$T/repo" ${JOURNAL:+LUNG_JOURNAL="$JOURNAL-$RANDOM"} ${MODEL:+LUNG_MODEL="$MODEL"} \
   LUNG_BASE_URL="http://127.0.0.1:${port:-1}/v1" LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_CREW_CMD=/bin/false LUNG_TASK_VALIDATE_CMD=/bin/false \
@@ -33,19 +33,19 @@ boot() { env HOME="$T/home" LUNG_HOME="$T/home/.lung" LUNG_MESH="${MESH:-$T/mesh
 refused() { local want=$1; shift; boot "$@" && fail "booted, wanted a refusal: $want"; grep -q "$want" "$T/out" && ran_case || fail "the refusal does not say: $want"; }
 refused "no instance nobody in the mesh" LUNG_INSTANCE=nobody
 refused "names no kit" LUNG_INSTANCE=cookie
-refused "cannot start lung-steward" LUNG_INSTANCE=lung-steward LUNG_POOL=code
+refused "cannot start lung-keeper" LUNG_INSTANCE=lung-keeper LUNG_POOL=code
 printf 'not json' > "$T/bad.json"; MESH="$T/bad.json" refused "not JSON" LUNG_INSTANCE=dt
 sed 's/"profile": "coder"}]}/"profile": "being"}]}/' "$T/mesh.json" > "$T/named-pool.json"
 MESH="$T/named-pool.json" refused "is named, not spawnable" LUNG_INSTANCE=c1 LUNG_POOL=code
-# built: the steward, from its profile alone (no journal, no model in the environment)
-MOCK_LOG=/dev/null MOCK_BODIES="$T/bodies" mock_serve '{"replies":[{"tool_calls":[{"name":"list_tasks"}]},"No tasks."]}'
-JOURNAL= MODEL= boot LUNG_INSTANCE=lung-steward || fail "the steward did not run"
-grep -q "\[fleet\] list_tasks" "$T/out" && ran_case || fail "the steward's verbs were not its tools"
-[ -d "$T/home/.lung/instances/lung-steward" ] && ran_case || fail "the steward's state is not in its instance's directory"
-[ -f "$T/home/.lung/instances/lung-steward/journal" ] && ran_case || fail "the steward's journal is not in its instance's directory"
-ls "$T/home/.lung/instances/" | grep -q '^lung-steward-.*\.json$' && ran_case || fail "the run is not indexed under its instance id: $(ls "$T/home/.lung/instances/")"
-grep -q '"model": *"mesh-steward-model"' "$T/bodies/1.json" && ran_case || fail "the profile's model was not the one requested"
-grep -q 'MARKER-STEWARD-INSTRUCTIONS' "$T/bodies/1.json" && ran_case || fail "the profile's instructions did not reach the model"
+# built: the keeper (a named solo coder), from its profile alone (no journal, no model in the environment)
+MOCK_LOG=/dev/null MOCK_BODIES="$T/bodies" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(7)"}}]},"All kept."]}'
+JOURNAL= MODEL= boot LUNG_INSTANCE=lung-keeper || fail "the keeper did not run"
+grep -q "All kept." "$T/out" && ran_case || fail "the keeper's answer did not come back"
+[ -d "$T/home/.lung/instances/lung-keeper" ] && ran_case || fail "the keeper's state is not in its instance's directory"
+[ -f "$T/home/.lung/instances/lung-keeper/journal" ] && ran_case || fail "the keeper's journal is not in its instance's directory"
+ls "$T/home/.lung/instances/" | grep -q '^lung-keeper-.*\.json$' && ran_case || fail "the run is not indexed under its instance id: $(ls "$T/home/.lung/instances/")"
+grep -q '"model": *"mesh-keeper-model"' "$T/bodies/1.json" && ran_case || fail "the profile's model was not the one requested"
+grep -q 'MARKER-KEEPER-INSTRUCTIONS' "$T/bodies/1.json" && ran_case || fail "the profile's instructions did not reach the model"
 kill $srv 2>/dev/null || true
 # built: a coder from the code pool
 MOCK_LOG=/dev/null mock_serve '{"replies":["Nothing to do."]}'

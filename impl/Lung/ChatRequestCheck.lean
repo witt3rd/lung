@@ -1,7 +1,5 @@
 import LungSpec
 import Lung.Ports
-import Lung.Fleet
-import Lung.Chief
 import Lung.ReplyCheck
 /-! # The chat request as the handler built it before the library did (`LungSpec.WireRequest`, the pinned `Request.encodeBytes`)
 
@@ -48,9 +46,9 @@ def contexts : List (Array LungSpec.Stored.Msg) :=
      .tool "c1" "", .tool "c2" "a \"b\" c", .text "assistant" "plain text", .text "user" "a", .text "user" "a"],
    #[.text "assistant" "é \"quoted\"\n", .text "system" ""]]
 
-/-- Every tool declaration lung ships (the python tool, the fleet's and the chief's verbs, the finish tool, recall), and the sets of them. -/
+/-- Every tool declaration lung ships (the python tool, the finish tool, recall; the fleet's and the chief's verbs were retired with their handlers: decision 0049), and the sets of them. -/
 def shipped : Array Json :=
-  (Lung.Native.tools.getArr?.toOption.getD #[]) ++ (Lung.Fleet.tools.getArr?.toOption.getD #[]) ++ (Lung.Chief.tools.getArr?.toOption.getD #[]) ++ #[LungSpec.Outcome.schema, LungSpec.ToolPorts.recallSchema]
+  (Lung.Native.tools.getArr?.toOption.getD #[]) ++ #[LungSpec.Outcome.schema, LungSpec.ToolPorts.recallSchema]
 
 def toolSets : List (Option Json) := [none, some (Json.arr shipped), some (Json.arr #[shipped[0]!]), some Lung.Native.tools]
 

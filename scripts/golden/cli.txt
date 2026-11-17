@@ -665,25 +665,25 @@ exit 2
 -- stderr
 usage: lung-agent resolve KEY "answer"
 == lung-agent [resolve] [3]
-exit 0
+exit 2
 -- stdout
-resolved decision 3
 -- stderr
+lung-agent resolve: retired with the chief and the steward (decision 0049)
 == lung-agent [resolve] [3] [yes]
-exit 0
+exit 2
 -- stdout
-resolved decision 3
 -- stderr
+lung-agent resolve: retired with the chief and the steward (decision 0049)
 == lung-agent [resolve] [3] [yes] [extra]
-exit 0
+exit 2
 -- stdout
-resolved decision 3
 -- stderr
+lung-agent resolve: retired with the chief and the steward (decision 0049)
 == lung-agent [resolve] [03] [yes]
-exit 0
+exit 2
 -- stdout
-resolved decision 3
 -- stderr
+lung-agent resolve: retired with the chief and the steward (decision 0049)
 == lung-agent [resolve] [-1] [yes]
 exit 2
 -- stdout
@@ -700,40 +700,40 @@ exit 2
 -- stderr
 usage: lung-agent resolve KEY "answer"
 == lung-agent [resolve] [1_0] [yes]
-exit 0
+exit 2
 -- stdout
-resolved decision 10
 -- stderr
+lung-agent resolve: retired with the chief and the steward (decision 0049)
 == lung-agent [resolve] [99999999999999999999999] [yes]
-exit 0
+exit 2
 -- stdout
-resolved decision 99999999999999999999999
 -- stderr
+lung-agent resolve: retired with the chief and the steward (decision 0049)
 == lung-agent [away]
 exit 2
 -- stdout
 -- stderr
 usage: lung-agent away on|off
 == lung-agent [away] [on]
-exit 0
+exit 2
 -- stdout
-away: the chief will surface only what needs you
 -- stderr
+lung-agent away: retired with the chief and the steward (decision 0049)
 == lung-agent [away] [off]
-exit 0
+exit 2
 -- stdout
-back: the chief will report what happened
 -- stderr
+lung-agent away: retired with the chief and the steward (decision 0049)
 == lung-agent [away] [ON]
 exit 2
 -- stdout
 -- stderr
 usage: lung-agent away on|off
 == lung-agent [away] [on] [extra]
-exit 0
+exit 2
 -- stdout
-away: the chief will surface only what needs you
 -- stderr
+lung-agent away: retired with the chief and the steward (decision 0049)
 == lung-agent [away] [bogus]
 exit 2
 -- stdout
@@ -755,25 +755,25 @@ exit 2
 -- stderr
 usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
 == lung-agent [grant] [3] [4] [merge]
-exit 0
+exit 2
 -- stdout
-granted merge for project 3, request 4
 -- stderr
+lung-agent grant: retired with the chief and the steward (decision 0049)
 == lung-agent [grant] [3] [4] [merge,discard]
-exit 0
+exit 2
 -- stdout
-granted merge,discard for project 3, request 4
 -- stderr
+lung-agent grant: retired with the chief and the steward (decision 0049)
 == lung-agent [grant] [5] [6] [merge,discard,irreversible,security]
-exit 0
+exit 2
 -- stdout
-granted merge,discard,irreversible,security for project 5, request 6
 -- stderr
+lung-agent grant: retired with the chief and the steward (decision 0049)
 == lung-agent [grant] [7] [8] [security,security]
-exit 0
+exit 2
 -- stdout
-granted security,security for project 7, request 8
 -- stderr
+lung-agent grant: retired with the chief and the steward (decision 0049)
 == lung-agent [grant] [3] [4] [ordinary]
 exit 2
 -- stdout
@@ -835,38 +835,29 @@ exit 2
 -- stderr
 usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
 == lung-agent [grant] [03] [004] [merge]
-exit 0
+exit 2
 -- stdout
-granted merge for project 3, request 4
 -- stderr
+lung-agent grant: retired with the chief and the steward (decision 0049)
 == lung-agent [grant] [1_0] [4] [merge]
-exit 0
+exit 2
 -- stdout
-granted merge for project 10, request 4
 -- stderr
+lung-agent grant: retired with the chief and the steward (decision 0049)
 == lung-agent [grant] [3] [4_0] [merge]
-exit 0
+exit 2
 -- stdout
-granted merge for project 3, request 40
 -- stderr
+lung-agent grant: retired with the chief and the steward (decision 0049)
 == lung-agent [grant] [3] [4] [merge,merge,discard]
-exit 0
+exit 2
 -- stdout
-granted merge,merge,discard for project 3, request 4
 -- stderr
+lung-agent grant: retired with the chief and the steward (decision 0049)
 == lung-agent [grant] [3] [4] [merge] [extra] [args]
-exit 0
+exit 2
 -- stdout
-granted merge for project 3, request 4
 -- stderr
-== authority files
-10--4.json: {"actions":["merge"],"project":10,"request":4}
-3--4.json: {"actions":["merge"],"project":3,"request":4}
-3--40.json: {"actions":["merge"],"project":3,"request":40}
-5--6.json: {"actions":["merge","discard","irreversible","security"],"project":5,"request":6}
-7--8.json: {"actions":["security","security"],"project":7,"request":8}
-== chief directory
-./away.txt: on
-./resolutions/10.txt: yes
-./resolutions/3.txt: yes
-./resolutions/99999999999999999999999.txt: yes
+lung-agent grant: retired with the chief and the steward (decision 0049)
+== retired: the principal's channel writes nothing (decision 0049)
+no authority directory

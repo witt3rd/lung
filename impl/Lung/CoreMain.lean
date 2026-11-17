@@ -5,9 +5,9 @@ import Lung.Models
 import Lung.Instructions
 import Lung.Jnl
 import Lung.Roles
+import Lung.Retired
 import Lung.CopilotNet
 import Lung.Instances
-import Lung.Wake
 import Lung.Judge
 import Lung.Route
 import LungSpec.SessionRound
@@ -54,11 +54,6 @@ def recover (path : String) : IO UInt32 := do
   finish
   printMetrics env
   emit (LungSpec.RecoverPlan.endSay (← report.get))
-
-/-- The principal's directory of chief state (`LUNG_CHIEF_DIR`, else under `HOME`, per project). -/
-def chiefDir : IO System.FilePath := do
-  let project ← natEnv "LUNG_PROJECT" 1
-  pure ((← IO.getEnv "LUNG_CHIEF_DIR").getD ((← IO.getEnv "HOME").getD "." ++ s!"/.lung/chief/{project}"))
 
 /-- The run (the default command): one prompt, to the machine, to its report. -/
 def runPrompt (prompt : String) : IO UInt32 := do
@@ -258,21 +253,21 @@ def run (args : List String) : IO UInt32 := do
   if let some (setName, stateFile) := p.judge then return ← Lung.Judge.run setName stateFile
   if let some itemFile := p.route then return ← Lung.Route.run itemFile
   if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
-  if let some () := p.wake then return ← Lung.Wake.run
+  if let some () := p.wake then return ← Lung.Retired.refuse "wake"
   if let some id := p.retire then out := LungSpec.CliPlan.retireSay id (← Lung.Instances.retire (← Lung.Instances.home) id)
   if let some (id, why) := p.stop then
     out := LungSpec.CliPlan.stopSay id (match ← Lung.Instances.stop (← Lung.Instances.home) id why with | .ok _ => none | .error m => some m)
   if let some d := p.stopAll then
-    let below ← match d with | some x => pure x | none => pure (← chiefDir).toString
+    let below ← match d with | some x => pure x | none => pure (← Lung.Instances.home).toString
     out := LungSpec.CliPlan.stopAllSay (← Lung.Instances.stopAll (← Lung.Instances.home) below)
   if let some (arg, from_) := p.watch then return ← watch arg from_
   -- the principal's channel (never run by an agent): log in, answer a held decision, be away, grant authority
   if let some prof := p.login then Lung.CopilotNet.login prof
   if let some (prof, path) := p.importPi then Lung.Copilot.importFromPi prof path
   if let some prof := p.authStatus then out := LungSpec.CliPlan.authStatusSay prof ((← Lung.Copilot.load prof).map toString)
-  if let some (k, answer) := p.resolve then Lung.Chief.resolve (← chiefDir) k answer
-  if let some on := p.away then Lung.Chief.setAway (← chiefDir) on
-  if let some (project, request, acts) := p.grant then Lung.Fleet.grant project request acts
+  if let some _ := p.resolve then return ← Lung.Retired.refuse "resolve"
+  if let some _ := p.away then return ← Lung.Retired.refuse "away"
+  if let some _ := p.grant then return ← Lung.Retired.refuse "grant"
   emit out
 
 /-- Whatever road `run` leaves by, the heartbeat sidecar is told to end (a clean end has already written its final `ended` beat; a failure has not, and is dead). -/

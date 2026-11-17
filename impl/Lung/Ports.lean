@@ -1,8 +1,6 @@
 import Lean.Data.Json
 import Lung.Native
 import Lung.Python
-import Lung.Fleet
-import Lung.Chief
 import Lung.Verifier
 import LungSpec.ToolPorts
 import LungSpec.ReviewTool
@@ -10,8 +8,7 @@ import LungSpec.ReviewTool
 
 A tool is a port: a name, the schema the model sees, a cheap check that the arguments fit, and a runner. The machine decides whether a
 call may run (known, valid, granted, not a repeat: `refusal`); the port only runs it. A role is a profile that bundles ports: a solo
-coder has `python`; a steward has the fleet verbs; a chief has the ledger and steward verbs. The fleet and chief runners are the
-existing state machines (`Fleet`, `Chief`), which use the proved delegation ladder; they are unverified handlers. -/
+coder has `python`. (The steward's fleet verbs and the chief's ledger verbs were retired with their handlers: decision 0049.) -/
 open Lean
 
 namespace Lung.Ports
@@ -67,28 +64,6 @@ def recallPort (store : IO.Ref (Array String)) : ToolPort where
     let h := LungSpec.ToolPorts.recallArgs args
     pure (LungSpec.ToolPorts.readBack (← store.get) h)
 
-/-- Ports for every function a verb set declares. `tag` prefixes the log line (`chief`, `fleet`). -/
-def verbPorts (tag : String) (tools : Json) (call : String → String → IO String) : Array ToolPort :=
-  (LungSpec.ToolPorts.declared tools).map fun entry =>
-    let name := LungSpec.ToolPorts.schemaName entry
-    { name, schema := entry, valid := fun _ => true,
-      run := fun args => do
-        let msg ← call name args
-        IO.eprintln (LungSpec.ToolPorts.verbLog tag name msg)
-        pure (true, msg) }
-
-def fleetPorts (fl : Lung.Fleet.Fleet) : Array ToolPort := verbPorts "fleet" Lung.Fleet.tools fl.call
-def chiefPorts (ch : Lung.Chief.Chief) : Array ToolPort := verbPorts "chief" Lung.Chief.tools ch.call
-
-/-- The members' side of the verifier, and the source of completion messages. -/
-def fleetMembers (fl : Lung.Fleet.Fleet) : Lung.Verifier.Members where
-  awaitAll := do pure (← fl.awaitAll).toList
-  unsettled := do pure ((← fl.unsettled).toList.map LungSpec.Projection.fleetOpenLine)
-
-def chiefMembers (ch : Lung.Chief.Chief) : Lung.Verifier.Members where
-  awaitAll := do pure (← ch.awaitAll).toList
-  unsettled := do pure ((← ch.unsettled).toList.map LungSpec.Projection.chiefOpenLine)
-
 /-! ## The conformance suite (the recall port; the python port is covered by the python executor's suite) -/
 
 def selfTest : IO UInt32 := do
@@ -108,9 +83,7 @@ def selfTest : IO UInt32 := do
   ok := (← chk "a page argument is ignored: the whole text, still" (okn && pn == long)) && ok
   let (oku, pu) ← r.run "{\"handle\":99}"
   ok := (← chk "an unknown handle is refused, naming the handle" (!oku && pu == "[recall: there is no stored text with handle 99]")) && ok
-  let ps := verbPorts "t" (Json.arr #[Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "v1")])]]) (fun n a => pure s!"{n}:{a}")
-  ok := (← chk "a verb port takes its name from the schema and passes the arguments through" (ps.size == 1 && ps[0]!.name == "v1" && (← ps[0]!.run "{}") == (true, "v1:{}"))) && ok
-  if ok then IO.println "ports conformance: recall answers a stored text whole and refuses an unknown handle; a verb port keeps its name and arguments: ok"; return 0
+  if ok then IO.println "ports conformance: recall answers a stored text whole and refuses an unknown handle: ok"; return 0
   else return 1
 
 end Lung.Ports

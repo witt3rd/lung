@@ -1,9 +1,9 @@
 import Lung.Vars
+import Lung.Retired
 import Lung.Interp
 import Lung.Models
 import Lung.Instructions
 import Lung.Jnl
-import Lung.Ledger
 import Lung.CopilotNet
 import LungSpec.RoleGuard
 import LungSpec.RoleQueue
@@ -51,20 +51,8 @@ def setupKit (lim : Lung.Limits) (vars : Lung.Vars) : IO Setup := do
       let env ← LungSpec.RoleSetup.vars.mapM fun k => do pure (k, ← IO.getEnv k)
       pure (LungSpec.RoleSetup.plan env (← IO.currentDir).toString)
   if let some why := p.refusal then throw (IO.userError why)
-  if let some c := p.chief then
-    let some ledger ← Lung.Ledger.Backend.ofEnv | throw (IO.userError LungSpec.RoleSetup.chiefNeedsLedger)
-    let cdir : System.FilePath := c.dir
-    let (rec, all) ← openQueue cdir
-    let away0 := LungSpec.awayOf ((ofKind all "away").toList.map (· == "on"))
-    let ch ← Lung.Chief.Chief.open cdir c.repo c.project c.maxItems ledger (rec "item") (ofKind all "item") (rec "away") away0
-    return { ports := Lung.Ports.chiefPorts ch, sysText := LungSpec.Preamble.chiefPreamble, members := some (Lung.Ports.chiefMembers ch),
-             pump := do pure (← ch.poll).toList, roleInbox := true }
-  if let some s := p.steward then
-    let fdir : System.FilePath := s.dir
-    let (rec, all) ← openQueue fdir
-    let fl ← Lung.Fleet.Fleet.open fdir s.repo s.project s.request s.depth s.maxTasks (rec "task") (ofKind all "task")
-    return { ports := Lung.Ports.fleetPorts fl, sysText := LungSpec.Preamble.stewardPreamble, members := some (Lung.Ports.fleetMembers fl),
-             pump := do pure (← fl.poll).toList, roleInbox := true }
+  if let some _ := p.chief then throw (Lung.Retired.role "chief")
+  if let some _ := p.steward then throw (Lung.Retired.role "steward")
   let some s := p.solo | throw (IO.userError "no role")
   let work : System.FilePath := s.work
   let state : System.FilePath := s.state

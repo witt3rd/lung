@@ -1,3 +1,5 @@
+> **Retired 2026-11-17 (decision 0049):** the chief and the steward this document describes no longer exist; the pool (`docs/pool-hosts.md`) replaced them. Kept as history.
+
 # The standing queue (slice S5 of "lung builds lung")
 
 Asks reach the chief through a **charter issue**; `scripts/chief-run` is the tick that wakes it. The process start *is* the tick (a real `tick` event is host

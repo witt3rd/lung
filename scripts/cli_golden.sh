@@ -213,7 +213,5 @@ c grant 1_0 4 merge
 c grant 3 4_0 merge
 c grant 3 4 merge,merge,discard
 c grant 3 4 merge extra args
-echo "== authority files"
-for f in "$H"/authority/*; do echo "$(basename "$f"): $(cat "$f")"; done | sed -e "s#$T#<T>#g"
-echo "== chief directory"
-(cd "$T/chief" && find . -type f | LC_ALL=C sort | while read -r f; do echo "$f: $(cat "$f")"; done)
+echo "== retired: the principal's channel writes nothing (decision 0049)"
+[ ! -e "$H/authority" ] && echo "no authority directory" || echo "AUTHORITY DIRECTORY EXISTS"
