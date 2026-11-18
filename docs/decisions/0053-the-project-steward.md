@@ -1,6 +1,6 @@
 # 0053: the project steward
 
-Status: proposed (2026-11-18), for the owner's review. Builds on 0028 (identity and memory), 0029 (one inbox), 0049 (the old chief and steward retired), 0043 (the dispatcher and worker as programs).
+Status: accepted in principle (2026-11-18; the owner answered the open questions, see the end). Builds on 0028 (identity and memory), 0029 (one inbox), 0049 (the old chief and steward retired), 0043 (the dispatcher and worker as programs).
 
 ## Why
 For three days the pool was fed by one person-shaped loop: the owner and the agent talk, the agent splits the work, submits a tranche, and sits idle until the next conversation; the fleet drains and waits. On 2026-11-18 the fleet was idle for an hour with a backlog of known work. The loop that should have kept it moving is a ROLE, not a conversation: the **project steward**, the second role after the worker. The agent that has been doing it by hand is the specification: what follows is a duty inventory taken from that practice, not an invention.
@@ -39,5 +39,8 @@ Measures (all typed, from outcomes and the queue): idle-capacity-with-ready-back
 ## Then
 The agent becomes the PORTFOLIO MANAGER: it oversees the stewards of several projects (each oversees its workers) through the same inbox, with the same soak; then the CHIEF role the same way. Nothing in this decision names a project, a host, a person or a channel: they are data.
 
+## Decided by the owner (2026-11-18)
+Autonomy as proposed above; the build path and its soak as proposed; a daily report plus a live console (0055); **budgets and goals are per-project data, set by the owner and mutable at any time, not fixed anywhere (the project's charter, 0055)**; the first steward is lung's own (dogfood), the vbm family and Loamis next.
+
 ## Not decided here
-The identity registry's home, who may send to whom, the thread key (0029 open questions; recommendations in docs/studies/mesh-wiring/README.md); the owner's autonomy limits per project (what a steward may decide alone); the budget envelope per project; which channel reaches the owner.
+The identity registry's home, who may send to whom, the thread key (0029 open questions: proceeding on the recommendations in docs/studies/mesh-wiring/README.md); which channel reaches the owner besides the console; the soak length per duty.
