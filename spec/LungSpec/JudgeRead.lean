@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import LungSpec.JudgeRun
 import LungSpec.RoleGuard
+import Std.Data.String.ToNat
 /-! # LungSpec.JudgeRead: what `lung-agent judge` decides, as pure functions (decision 0043, roadmap section 3)
 
 `Lung.Judge` (the interpreter of `lung-agent judge SET STATEFILE`) reads the state file, sends one request and appends one
@@ -11,6 +12,9 @@ record. Everything it used to DECIDE is here, as total functions of typed data, 
 * **The environment's words** (`modelOf`, `urlOf`, `keyOf`, `trailOf`, and the defaults `defaultUrl`, `defaultModel`,
   `defaultTimeoutMs`, `journalName`): an unset name is the default, an unset key is the empty one, the trail is
   `$LUNG_HOME/judgments.jsonl`, else `$HOME/.lung/judgments.jsonl`.
+* **The one configuration** (`configOf`): the four environment words (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`, `OPENROUTER_API_KEY`,
+  `LUNG_JUDGE_TIMEOUT_MS`) read once into a `Config`, which `lung-agent judge`, the router, the money step and the orchestrator's
+  port all take instead of repeating the defaults; `Config.deadline` is the substrate's bound or the refusal.
 * **Whether a call is made at all and what it carries** (`requestFor`): no state, or no key, and nothing is sent; otherwise the
   set's request body (`JudgeRun.requestBody`).
 * **What the answer settles to** (`settle`): the reply's body (absent when the call failed) is read as JSON; a body that is
@@ -19,6 +23,8 @@ record. Everything it used to DECIDE is here, as total functions of typed data, 
 
 Proved, each beside a non-vacuity witness: `stateOfJson_obj`, `stateOf_obj`, `stateOf_none_of_not_json`, `urlOf_none`, `modelOf_none`,
 `keyOf_none`, `trailOf_lung_home`, `trailOf_default`, `requestFor_no_state`, `requestFor_no_key`, `requestFor_some`,
+`stateOfText_none`, `stateOfText_some`, `configOfEnv_four`, `configOf_model`, `configOf_url`, `configOf_key`, `configOf_timeout_none`, `configOf_timeout_set`,
+`configOf_timeout_unreadable`, `configOf_deadline_fits`, `configOf_deadline_refused`, `configOf_none_deadline`, `parseJson_error`, `parseJson_ok`, `replyOf_error`, `replyOf_ok`, `settleReply_replyOf`,
 `failedAll_every`, `settleReply_none`, `settleReply_some`, `settleReply_names`, `settle_none`, `settle_unparsed`, `settle_parsed`, `settle_names`.
 
 Not proved: that `Json.parse` accepts exactly JSON (the toolchain's reader), and that the interpreter performs the request
@@ -64,6 +70,15 @@ example : stateOfJson Json.null = none := rfl
 
 /-- The state of a file that may have been unreadable: no text is no state. -/
 def stateOfText (text : Option String) : Option Json := text.bind stateOf
+
+/-- A state file that could not be read is no state. -/
+theorem stateOfText_none : stateOfText none = none := rfl
+
+/-- A state file that was read is the state of its text. -/
+theorem stateOfText_some (text : String) : stateOfText (some text) = stateOf text := rfl
+
+/-- Witness: a missing file and a file holding no object are both no state, and `stateOfText_some`'s text can be one. -/
+example : stateOfText none = none ∧ stateOfText (some "x") = stateOf "x" := ⟨rfl, rfl⟩
 
 
 /-! ## The environment's words -/
@@ -111,6 +126,102 @@ example : trailOf (some "/l") (some "/h") = "/l/judgments.jsonl" := rfl
 example : trailOf none (some "/h") = "/h/.lung/judgments.jsonl" := rfl
 example : trailOf none none = "./.lung/judgments.jsonl" := rfl
 
+/-! ## The one configuration -/
+
+/-- **The judge's configuration**: the model, the endpoint, the bearer (empty: no call) and the silence bound in milliseconds
+(`defaultTimeoutMs` unless the operator set one). -/
+structure Config where
+  /-- The decisions model. -/
+  model : String
+  /-- The endpoint. -/
+  url : String
+  /-- The bearer; the empty key makes no call. -/
+  key : String
+  /-- The silence bound of one call, in milliseconds, as the operator set it (before the substrate's word is checked). -/
+  timeoutMs : Nat
+  deriving DecidableEq, Repr
+
+/-- **The configuration from the four environment words**, each `none` when unset. The one place the defaults are applied. -/
+def configOf (model url key timeout : Option String) : Config :=
+  { model := modelOf model, url := urlOf url, key := keyOf key, timeoutMs := RoleGuard.parseNat timeout defaultTimeoutMs }
+
+/-- **The environment words the configuration reads, in the order `configOfEnv` takes them.** -/
+def envNames : List String := ["LUNG_JUDGE_MODEL", "LUNG_JUDGE_URL", "OPENROUTER_API_KEY", "LUNG_JUDGE_TIMEOUT_MS"]
+
+/-- **The configuration from the values of `envNames`, in that order** (a list shorter than four reads its missing words as unset). -/
+def configOfEnv (vs : List (Option String)) : Config :=
+  configOf (vs.getD 0 none) (vs.getD 1 none) (vs.getD 2 none) (vs.getD 3 none)
+
+/-- **The bound to hand the substrate, or the refusal**: the configured bound when it fits the substrate's 32-bit word
+(`JudgeRun.deadlineOf`), `none` when it does not (never wrapped). -/
+def Config.deadline (c : Config) : Option UInt32 := JudgeRun.deadlineOf c.timeoutMs
+
+theorem configOf_model (m u k t : Option String) : (configOf m u k t).model = modelOf m := rfl
+
+theorem configOf_url (m u k t : Option String) : (configOf m u k t).url = urlOf u := rfl
+
+theorem configOf_key (m u k t : Option String) : (configOf m u k t).key = keyOf k := rfl
+
+/-- An unset timeout is the default. -/
+theorem configOf_timeout_none (m u k : Option String) : (configOf m u k none).timeoutMs = defaultTimeoutMs := rfl
+
+/-- A timeout that reads as a decimal is that number. -/
+theorem configOf_timeout_set (m u k : Option String) (s : String) (n : Nat) (h : s.toNat? = some n) :
+    (configOf m u k (some s)).timeoutMs = n := by
+  simp [configOf, RoleGuard.parseNat, h]
+
+/-- A timeout that is not a decimal is the default. -/
+theorem configOf_timeout_unreadable (m u k : Option String) (s : String) (h : s.toNat? = none) :
+    (configOf m u k (some s)).timeoutMs = defaultTimeoutMs := by
+  simp [configOf, RoleGuard.parseNat, h]
+
+/-- A configured bound that fits the substrate's word is handed over unchanged. -/
+theorem configOf_deadline_fits (c : Config) (h : c.timeoutMs ≤ JudgeRun.maxDeadlineMs) :
+    c.deadline = some c.timeoutMs.toUInt32 := JudgeRun.deadlineOf_ok h
+
+/-- A configured bound that does not fit is refused, not wrapped. -/
+theorem configOf_deadline_refused (c : Config) (h : JudgeRun.maxDeadlineMs < c.timeoutMs) : c.deadline = none :=
+  JudgeRun.deadlineOf_none h
+
+/-- The list form is the four-word form: one value per name of `envNames`. -/
+theorem configOfEnv_four (m u k t : Option String) : configOfEnv [m, u, k, t] = configOf m u k t := rfl
+
+/-- Witness: `envNames` names exactly four words, one per value `configOfEnv_four` takes. -/
+example : envNames.length = 4 := rfl
+
+/-- With nothing set, the configuration is the measured defaults, no key (so no call) and a bound that fits. -/
+theorem configOf_none_deadline :
+    configOf none none none none = ⟨defaultModel, defaultUrl, "", defaultTimeoutMs⟩ ∧
+    (configOf none none none none).deadline = some 100000 :=
+  ⟨rfl, by decide +kernel⟩
+
+/-- `x` is not a decimal (the library's own lemmas, as `DispatchTickPlan.soon_none` does). -/
+theorem x_not_nat : "x".toNat? = none := by
+  rw [← String.toNat?_toSlice, String.Slice.toNat?_eq_none_iff, Bool.eq_false_iff]
+  intro h
+  rw [String.Slice.isNat_iff] at h
+  simp at h
+
+/-- `250` is a decimal. -/
+theorem n250 : "250".toNat? = some 250 := by
+  rw [← String.toNat?_toSlice]
+  have h : "250".toSlice.isNat = true := by
+    apply String.Slice.isNat_of_isDigit
+    · decide
+    · intro c hc
+      simp at hc
+      rcases hc with h | h | h <;> simp [h]
+  rw [String.Slice.toNat?_eq_some_ofDigitChars h]
+  simp
+  decide
+
+/-- Witnesses: the hypotheses of the timeout theorems and of both deadline theorems can hold. -/
+example : (configOf none none none (some "250")).timeoutMs = 250 := configOf_timeout_set _ _ _ _ _ n250
+example : (configOf none none none (some "x")).timeoutMs = defaultTimeoutMs := configOf_timeout_unreadable _ _ _ _ x_not_nat
+example : ({ model := "m", url := "u", key := "k", timeoutMs := 4294967295 } : Config).deadline = some 4294967295 := by decide +kernel
+example : ({ model := "m", url := "u", key := "k", timeoutMs := 4294967296 } : Config).deadline = none :=
+  configOf_deadline_refused _ (by decide)
+
 /-! ## Whether a call is made, and what it carries -/
 
 /-- **The request body to send, or nothing to send**: with no state, or with no key, no call is made. -/
@@ -144,6 +255,17 @@ example : requestFor "m" "" (some (Json.mkObj [])) Questions.all = none := rfl
 /-- The text read as JSON, or nothing. -/
 def parseJson (text : String) : Option Json := (Json.parse text).toOption
 
+/-- **The reply's text read back**: a body that is JSON is the reply; one that is not is no reply. -/
+theorem parseJson_error {text : String} {e : String} (h : Json.parse text = .error e) : parseJson text = none := by
+  unfold parseJson
+  rw [h]
+  rfl
+
+theorem parseJson_ok {text : String} {j : Json} (h : Json.parse text = .ok j) : parseJson text = some j := by
+  unfold parseJson
+  rw [h]
+  rfl
+
 /-- **Every question `failed`**: the spec's `judgmentsOf` on a reply with no `answers` object. -/
 def failedAll (qs : List (String × JudgeWire.Question)) : List (String × Judge.Judgment) :=
   JudgeRun.judgmentsOf "" (Json.mkObj []) qs
@@ -170,6 +292,29 @@ def settleReply (model : String) (qs : List (String × JudgeWire.Question)) (rep
 def settle (model : String) (qs : List (String × JudgeWire.Question)) (body : Option String) :
     List (String × Judge.Judgment) × JudgeRun.Usage :=
   settleReply model qs (body.bind parseJson)
+
+/-- **What one call's result is as a reply**: the body of a call that was made and answered, read as JSON; a transport
+failure, a TLS refusal, a non-2xx status (each an `Except.error`) and a body that is not JSON are the same thing, no reply. The one reading
+that `lung-agent judge`, the router and the money step share (`Lung.Judge.send`). -/
+def replyOf (r : Except String String) : Option Json := r.toOption.bind parseJson
+
+/-- A failed call is no reply. -/
+theorem replyOf_error (e : String) : replyOf (.error e) = none := rfl
+
+/-- A call that was answered is its body read as JSON: `parseJson`, which is `none` for a body that is not JSON. -/
+theorem replyOf_ok (b : String) : replyOf (.ok b) = parseJson b := rfl
+
+/-- **The settled result of a call's reply is the settle of its body**: the two readings agree. -/
+theorem settleReply_replyOf (model : String) (qs : List (String × JudgeWire.Question)) (r : Except String String) :
+    settleReply model qs (replyOf r) = settle model qs r.toOption := by
+  unfold settle replyOf
+  rfl
+
+/-- Witnesses: a failed call is no reply, and an answered call's reply is its body's reading (`Json.parse` does not reduce in the
+kernel, so the second is the theorem at one body, and `settleReply_replyOf` at a failure is the all-`failed` set). -/
+example : replyOf (.error "refused") = none := rfl
+example : replyOf (.ok "{}") = parseJson "{}" := replyOf_ok _
+example : (settleReply "m" Questions.all (replyOf (.error "refused"))).1.map Prod.snd = [.failed, .failed, .failed] := by decide +kernel
 
 /-- No reply: every question `failed`, no usage. -/
 theorem settleReply_none (model : String) (qs : List (String × JudgeWire.Question)) :

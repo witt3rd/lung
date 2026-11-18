@@ -8,7 +8,7 @@ import LungSpec.SpendRun
 
 * **The text the judge reads** (`recentText`): the request's messages, one after another, each with its role.
 * **The item's intent** (`intentOf`): the text of the first delivery of a run's journal, or `""`.
-* **The reply read** (`parseReply`): a reply that is not JSON is `none` (the fail-closed `failed` judgement follows).
+* **The reply read** (`readReply`; a call's text is read by `JudgeRead.replyOf`): a reply that is not JSON is `none` (the fail-closed `failed` judgement follows).
 * **The checkpoint** (`askOf`, `bound`, `progressOf`, `successOf`, `nextK`, `idle`): whether a plan asks the judge, the bound the substrate is given, the two answers of a set, the extensions taken after a decision, and the step with the money off.
 
 Proved, each beside a non-vacuity witness: `recentText_nil`, `recentText_text`, `recentText_tool`, `recentText_asst_nocalls`, `intentOf_nil`, `intentOf_ref`, `intentOf_failure`, `readReply_error`, `readReply_ok`, `askOf_iff`, `bound_none`, `bound_some`, `nextK_extend`, `nextK_other`, `progressOf_absent`, `successOf_absent`, `progress_success_names`.
@@ -81,9 +81,6 @@ example : intentOf #["a", "b"] [.cancel, .deliver .owner ⟨0, .ref 1 1⟩] = "b
 
 /-- **A parse's outcome, read**: the JSON when the text parsed, `none` when it did not (the judgement is then `failed`, which extends). -/
 def readReply (r : Except String Json) : Option Json := r.toOption
-
-/-- **The reply of a call, as JSON**: `none` when the text is not JSON. -/
-def parseReply (reply : String) : Option Json := readReply (Json.parse reply)
 
 /-- A reply that does not parse is `none`. -/
 theorem readReply_error (e : String) : readReply (.error e) = none := rfl

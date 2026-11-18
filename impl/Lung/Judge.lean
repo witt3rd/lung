@@ -36,40 +36,26 @@ open Lean LungSpec
 
 namespace Lung.Judge
 
-/-- The endpoint, measured (decision 0026): the alpha decisions endpoint, not the chat-completions one. -/
-def defaultUrl : String := LungSpec.JudgeRead.defaultUrl
-
-/-- The model, measured (decision 0026): a System One decisions model. -/
-def defaultModel : String := LungSpec.JudgeRead.defaultModel
-
-/-- The **silence** bound of one call in milliseconds (every byte received restarts it: `substrate/http.c`): about 0.3 s is a
-call, so this is ~300 times a call, and it ends a connection that stops answering. `docs/limits.md` names the harm (a hung
-connection) and says it is a silence deadline, which is what the substrate enforces. -/
-def defaultTimeoutMs : Nat := LungSpec.JudgeRead.defaultTimeoutMs
-
-/-- The audit trail: one typed record per call, so thresholds can be calibrated later (the model gives no explanation). -/
-def journalName : String := LungSpec.JudgeRead.journalName
-
 /-- The state file's text, or `none` when it cannot be read at all. -/
 def readText? (path : String) : IO (Option String) := do
   try return some (← IO.FS.readFile path) catch _ => return none
 
 /-- The one call: the set's request as `judge`'s bytes, posted to the endpoint with the bearer. `Except` on a transport
-failure, a TLS refusal or a non-2xx status (`Lung.httpPost`'s contract; the substrate's message). -/
+failure, a TLS refusal or a non-2xx status (`Lung.httpPost`'s contract; the substrate's message). The only `httpPost` in a
+`try` of the judge's closure. -/
 def post (url key body : String) (timeoutMs : UInt32) : IO (Except String String) := do
   try return .ok (← Lung.httpPost url key body timeoutMs) catch e => return .error (toString e)
 
-/-- **Every question `failed`**: the answers of a call that could not be made or read — no key, no network, a non-200, a
-timeout, a reply that does not decode. It is the spec's `JudgeRun.judgmentsOf` on a reply with no `answers` object, which
-the spec proves is `failed` for the whole set (`JudgeRun.set_judgments_failed_witness`): the same function a good reply
-goes through, so there is one path and not two. -/
-def allFailed (qs : List (String × JudgeWire.Question)) : List (String × Judge.Judgment) :=
-  JudgeRead.failedAll qs
+/-- **The one judge call, for every caller** (`lung-agent judge`, the router, the money step, the orchestrator's port): the body
+the spec chose to send (`JudgeRead.requestFor`, `none` when no call is made) posted through `post`, and the reply as the spec
+reads it (`JudgeRead.replyOf`: a transport failure and a body that is not JSON are the same thing, no reply). -/
+def send (url key : String) (bound : UInt32) (body : Option String) : IO (Option Json) := do
+  let sent ← body.mapM fun b => post url key b bound
+  pure (sent.bind JudgeRead.replyOf)
 
-/-- **A call that could not be made renders every question `failed`**, whatever the set: that is the spec's fail-closed
-rule applied by the one function, not a second one beside it. -/
-theorem allFailed_is_judgmentsOf (qs : List (String × JudgeWire.Question)) :
-    allFailed qs = JudgeRun.judgmentsOf "" (Json.mkObj []) qs := rfl
+/-- **The judge's configuration from the environment**: the four words (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`,
+`OPENROUTER_API_KEY`, `LUNG_JUDGE_TIMEOUT_MS`) read once, and every default is the spec's (`JudgeRead.configOf`). -/
+def config : IO JudgeRead.Config := JudgeRead.configOfEnv <$> JudgeRead.envNames.mapM fun n => (IO.getEnv n : IO (Option String))
 
 /-- Where the audit trail lives: `$LUNG_HOME/judgments.jsonl`, else `~/.lung/judgments.jsonl` (the directory is made
 first; a trail that cannot be written is not a reason to fail a judgment, so a failed append is ignored). -/
@@ -98,18 +84,6 @@ def readState (path : String) : IO JudgeRun.StateReport := do
   | none => return .absent
 
 
-/-- The timeout from the environment (`LUNG_JUDGE_TIMEOUT_MS`), read as a natural number (`LungSpec.RoleGuard.parseNat`:
-unset or not a decimal is the default). A decimal too large for `Nat` reads as the default too (the toolchain's reader
-gives `none`), which is the same rule every other bound in this repository follows; a value that *is* a number but does not
-fit the substrate's word is refused below, not defaulted. -/
-def timeoutMs : IO Nat := do
-  pure (LungSpec.RoleGuard.parseNat (← IO.getEnv "LUNG_JUDGE_TIMEOUT_MS") defaultTimeoutMs)
-
-/-- **The substrate's deadline, or the refusal**: the bound the operator set when it fits the substrate's `UInt32`
-(`LungSpec.JudgeRun.deadlineOf_ok`: the same number), and `none` when it does not (`deadlineOf_none`) — the caller then
-prints the usage and exits 2 rather than hand the substrate a wrapped number. -/
-def deadline (n : Nat) : Option UInt32 := JudgeRun.deadlineOf n
-
 /-- What a command printed and the exit code it ends with: the spec's words (`LungSpec.CliPlan.Output`) on stdout and
 stderr, in that order. It is `CoreMain.emit`'s one line (`CoreMain` imports this module, so the other direction is a
 cycle); the plan's wording is the spec's, this is only the printing. -/
@@ -129,15 +103,13 @@ def run (setName stateFile : String) : IO UInt32 := do
     | return ← emit (LungSpec.CliPlan.usageSay .judge)
   -- A bound the substrate cannot be given is refused here, before anything is read or sent: never wrapped, never
   -- replaced by the substrate's default (`LungSpec.JudgeRun.deadlineOf_none`).
-  let some bound := deadline (← timeoutMs)
+  let cfg ← config
+  let some bound := cfg.deadline
     | return ← emit (LungSpec.CliPlan.usageSay .judge)
   let trail ← trailPath
-  let model := JudgeRead.modelOf (← IO.getEnv "LUNG_JUDGE_MODEL")
-  let url := JudgeRead.urlOf (← IO.getEnv "LUNG_JUDGE_URL")
-  let key := JudgeRead.keyOf (← IO.getEnv "OPENROUTER_API_KEY")
   let report ← readState stateFile
-  let sent ← (JudgeRead.requestFor model key (JudgeRead.stateOfText report.text) qs).mapM fun body => post url key body bound
-  let (js, usage) := JudgeRead.settle model qs (sent.bind Except.toOption)
+  let reply ← send cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (JudgeRead.stateOfText report.text) qs)
+  let (js, usage) := JudgeRead.settleReply cfg.model qs reply
   appendRecord trail (JudgeRun.record setName report.hash js usage)
   emit (LungSpec.CliPlan.judgeSay setName js)
 

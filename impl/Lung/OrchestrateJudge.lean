@@ -19,7 +19,7 @@ structure Config where
   url : String
   /-- Empty: no key, so no call is made and the answer is `unavailable`. -/
   key : String
-  /-- The call's deadline in ms (`Lung.Judge.deadline`); 0: the substrate cannot take the bound, no call is made. -/
+  /-- The call's deadline in ms (`LungSpec.JudgeRead.Config.deadline`); 0: the substrate cannot take the bound, no call is made. -/
   bound : UInt32
   /-- Where each call is audited (the same trail the money step writes); none: not recorded. -/
   trail : Option String := none
@@ -41,7 +41,7 @@ def ask (c : Config) (task : String) (round : Nat) (fb : Feedback) (spent : Nat)
   let st := stateOf task fb.text round spent
   let reply ← match LungSpec.JudgeSteps.callBound c.bound with
     | none => pure none
-    | some b => Lung.Spend.call c.model c.url c.key st b wireQuestions
+    | some b => Lung.Judge.send c.url c.key b (LungSpec.JudgeRead.requestFor c.model c.key (some st) wireQuestions)
   let js := LungSpec.JudgeSteps.judgmentsOfReply reply wireQuestions
   let u := LungSpec.JudgeSteps.usageOfReply reply
   if let some t := c.trail then
@@ -50,10 +50,7 @@ def ask (c : Config) (task : String) (round : Nat) (fb : Feedback) (spent : Nat)
 
 /-- The configuration from the environment, as the money step reads it (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`, the provider key) and the judge's own deadline. -/
 def configFromEnv : IO Config := do
-  let bound := match Lung.Judge.deadline (← Lung.Judge.timeoutMs) with
-    | some b => b
-    | none => 0
-  pure { model := (← IO.getEnv "LUNG_JUDGE_MODEL").getD Lung.Judge.defaultModel, url := (← IO.getEnv "LUNG_JUDGE_URL").getD Lung.Judge.defaultUrl,
-         key := (← IO.getEnv "OPENROUTER_API_KEY").getD "", bound, trail := some (← Lung.Spend.trail) }
+  let cfg ← Lung.Judge.config
+  pure { model := cfg.model, url := cfg.url, key := cfg.key, bound := LungSpec.SpendRead.bound cfg.deadline, trail := some (← Lung.Spend.trail) }
 
 end Lung.OrchestrateJudge

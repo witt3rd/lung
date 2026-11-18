@@ -14,7 +14,7 @@ DECIDED is here, as total functions of typed data, so that the interpreter only 
 * **The host stage** (`hostStage`): the profile's text to the host's configuration, or the refusal.
 * **The usage refusal** (`usage`): a silence deadline the substrate cannot hold.
 * **The request** (`askBody`): the bytes posted, and NO request at all when there is no key (the judgement then fails closed).
-* **The reply read back** (`parseReply`, `answersOfReply`): a reply that is not JSON, or no reply at all, is the fail-closed answers.
+* **The reply read back** (`replyOf`, `answersOfReply`; the text is read by `JudgeRead.replyOf`, the one call's): a reply that is not JSON, or no reply at all, is the fail-closed answers.
 * **The command's output** (`finish`): the routed line on stdout with exit 0 (`CliPlan.routeSay`), or the refusal.
 
 Proved, each beside a non-vacuity witness: `objectOf_obj`, `refusal_exit`, `itemStageOf_error`, `itemStageOf_ok`, `itemStage_unreadable`,
@@ -216,9 +216,6 @@ def replyOf (r : Except String Json) : Option Json :=
   match r with
   | .ok j => some j
   | .error _ => none
-
-/-- **The reply's text read back**: `none` when the body is not JSON. -/
-def parseReply (text : String) : Option Json := replyOf (Json.parse text)
 
 /-- **A body that did not parse is no reply.** -/
 theorem replyOf_error (e : String) : replyOf (.error e) = none := rfl

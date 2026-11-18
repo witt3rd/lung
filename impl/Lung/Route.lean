@@ -2,7 +2,6 @@
 import Lean.Data.Json
 import LungSpec
 import LungSpec.RouteRead
-import Lung.Http
 import Lung.Judge
 /-! `lung-agent route ITEM-JSON-FILE`: the router at claim time (decisions 0030 section 4 and 0034), the truth table of
 `LungSpec.RouteRun` over the two questions of `LungSpec.RouteQuestions`.
@@ -12,8 +11,8 @@ What is the spec's, and not this file's: the item's own words and the state the 
 questions on the wire (`RouteRun.questions`), the judge's reply read back as `Route.Answers` (`RouteRun.answersOf`), the
 host's registry from its profile (`RouteRun.hostOf`, `RouteRun.registryOf`), the decision and the route
 (`RouteRun.route`, through `Route.decide` and `Route.plan`) and the ONE line (`RouteRun.line`). This file only moves
-bytes: it reads the item and the host profile, sends the request through the one HTTP path this repository has
-(`Lung.httpPost`, `substrate/http.c`: no new C), and prints the line. What it reads from a text and what it answers to each
+bytes: it reads the item and the host profile, sends the request through the one judge call this repository has
+(`Lung.Judge.send`, over `Lung.httpPost`, `substrate/http.c`: no new C), and prints the line. What it reads from a text and what it answers to each
 result (`LungSpec.RouteRead`: the item stage, the host stage, the profile's path, the request, the reply read back, the
 command's output and every refusal's words) is the spec's too.
 
@@ -37,14 +36,6 @@ open Lean LungSpec
 
 namespace Lung.Route
 
-/-- **The one call**: the request body posted through the one HTTP path; the reply read back by the spec (`RouteRead.parseReply`).
-`none` on a transport failure, a TLS refusal or a non-2xx status (`Lung.httpPost`'s contract). -/
-def ask (url key body : String) (timeoutMs : UInt32) : IO (Option Json) := do
-  try
-    let reply ← Lung.httpPost url key body timeoutMs
-    return RouteRead.parseReply reply
-  catch _ => return none
-
 /-- **`lung-agent route ITEM-JSON-FILE`**: the item and the host profile in; ONE JSON line out, or the refusal (exit 2,
 one line on stderr, nothing routed). -/
 def run (itemFile : String) : IO UInt32 := do
@@ -61,14 +52,10 @@ def run (itemFile : String) : IO UInt32 := do
     | .error o => say o
     | .ok host =>
       -- the judgement: a call that cannot be made is the fail-closed one (both fields `none`: the configured defaults)
-      let some bound := Lung.Judge.deadline (← Lung.Judge.timeoutMs)
+      let cfg ← Lung.Judge.config
+      let some bound := cfg.deadline
         | return ← say RouteRead.usage
-      let model := (← IO.getEnv "LUNG_JUDGE_MODEL").getD Lung.Judge.defaultModel
-      let url := (← IO.getEnv "LUNG_JUDGE_URL").getD Lung.Judge.defaultUrl
-      let key := (← IO.getEnv "OPENROUTER_API_KEY").getD ""
-      let reply ← match RouteRead.askBody key model state with
-        | some body => ask url key body bound
-        | none => pure none
+      let reply ← Lung.Judge.send cfg.url cfg.key bound (RouteRead.askBody cfg.key cfg.model state)
       say (RouteRead.finish host explicit (RouteRead.answersOfReply reply))
 
 end Lung.Route

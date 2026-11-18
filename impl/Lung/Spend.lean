@@ -18,7 +18,7 @@ every decision is one of those spec functions, and this file only reads the worl
   pool's outcome events is the next stage of decision 0032 (the fleet ledger), not this one.
 * **It asks the decision model at a checkpoint** (`afterReply`, in its `ask` branch): the request is `LungSpec.JudgeRun.requestOf` over
   `LungSpec.SpendRun.questions` (the two questions of `LungSpec.SpendQuestions`) with the state `state` (`task`, `spent`,
-  `allowance`, `recent`). The call is the one HTTP path this repository has (`Lung.httpPost`, `substrate/http.c`: no new
+  `allowance`, `recent`). The call is the one judge call this repository has (`Lung.Judge.send`, over `Lung.httpPost`, `substrate/http.c`: no new
   C); the reply is read by `LungSpec.JudgeRun.judgmentsOf` (fail-closed: a call that could not be made, or a reply that
   does not decode, is `failed` for both questions); and the record of the call is appended to `$LUNG_HOME/judgments.jsonl`
   exactly as `lung-agent judge` appends it (`LungSpec.JudgeRun.record`), so a calibration reads the checkpoint's questions
@@ -97,17 +97,6 @@ def questions : List (String × JudgeWire.Question) := LungSpec.SpendRun.questio
 /-- The audit trail of the judge's calls: the same file `lung-agent judge` appends to (`Lung.Judge.trailPath`). -/
 def trail : IO String := Lung.Judge.trailPath
 
-/-- **One judge call**: the two questions and the state, posted through the one HTTP path with the substrate's deadline
-(`Lung.Judge.deadline`: a bound that does not fit is refused, never wrapped). `none` when no key is set, when the call
-failed, or when the reply is not JSON — each of them the fail-closed `failed` judgement below, never an answer. -/
-def call (model url key : String) (st : Json) (bound : UInt32) (qs : List (String × JudgeWire.Question) := questions) : IO (Option Json) := do
-  if key.isEmpty then return none
-  try
-    let body := LungSpec.JudgeRun.requestBody (LungSpec.JudgeRun.requestOf model st qs)
-    let reply ← Lung.httpPost url key body bound
-    return LungSpec.SpendRead.parseReply reply
-  catch _ => return none
-
 /-- **The judgements of a checkpoint**: the two answers of the reply, `failed` for each the reply did not give
 (`LungSpec.JudgeRun.judgmentsOf`, the fail-closed reading of a whole set); and with no reply at all, the same reading of a
 reply that carries nothing, which is `failed` for both (`LungSpec.JudgeRun.set_judgments_failed`). Nothing here reads a
@@ -124,15 +113,13 @@ def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent 
   let step := LungSpec.SpendRun.afterReply st c.k c.account usage reported
   match LungSpec.SpendRead.askOf step.plan with
   | some _ =>
-    let model := (← IO.getEnv "LUNG_JUDGE_MODEL").getD Lung.Judge.defaultModel
-    let url := (← IO.getEnv "LUNG_JUDGE_URL").getD Lung.Judge.defaultUrl
-    let key := (← IO.getEnv "OPENROUTER_API_KEY").getD ""
+    let cfg ← Lung.Judge.config
     -- a bound the substrate cannot take (or `0`) makes no call: `failed` extends the run (`LungSpec.SpendCall.callOf`)
-    let js ← match LungSpec.SpendCall.callOf (Lung.Judge.deadline (← Lung.Judge.timeoutMs)) with
+    let js ← match LungSpec.SpendCall.callOf cfg.deadline with
       | none => pure (judgments none)
       | some bound => do
         let st' := state intent step.account.spent st.allowance recent
-        let reply ← call model url key st' bound
+        let reply ← Lung.Judge.send cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (some st') questions)
         -- the audit record of this call, as `lung-agent judge` writes it: the set's name, the answers, the usage and the
         -- hash of the state (never the state itself). A failed append is ignored (a read-only home must not turn a good
         -- judgement into a failed one), and the record is written whether the reply decoded or not
