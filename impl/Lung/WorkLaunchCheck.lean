@@ -5,7 +5,7 @@ import LungSpec.WorkLaunch
 the `ej='{}'; for v in "${cleanenv[@]}"; do ...` loop, the `setkv=(TMPDIR=... )` array, the `for kv in "${setkv[@]}"; do ej=$(jq -c ...)` loop and the `agent:{command:["bash","-c",$wrapper,"_",$tooldir,$wall], cwd:$tooldir, ...}`
 member of its `jq -n` program. This suite copies those lines into one bash script (`bashScript`, the claim's text with its inputs read from variables `T_*` and `p '.lung_bin'` read from `T_LUNGBIN`), runs it with the REAL bash, jq, compgen, grep and sort
 in an environment of its own (`env -i`, so the ambient `LUNG_*`/`MOCK_*` names are exactly the case's), and compares the agent member it prints with `LungSpec.WorkLaunch`'s, as `jq -S -c` on both sides. The environment goes through
-`WorkSpec.envObject`. It also checks that the claim file itself holds the wrapper assignment character for character (`wrapper`), so a drift of the claim is caught here.
+`WorkSpec.envObject`.  (`pool/claim` is deleted: the copies below are the record of what it did, and the wrapper text is now the spec's alone.)
 
 The corpus has 20 fixed cases: no ambient variables, one, many in unsorted order and in byte order (upper before lower case, digits, the bare prefix), `MOCK_` names, a name that does not match (`LUNGX`, `lung_a`, `MY_LUNG_A`), an ambient name that is also a seam
 (`LUNG_TASK_BIN`, `LUNG_PROVIDER`, `TMPDIR`), `LUNG_SESSION` with the switch on and off, a foreign project with repo, read-only paths and path, each alone, empty ones (not given), members with spaces and quotes, no members, and an odd wall.
@@ -122,16 +122,10 @@ def check (envf : List String → Bool → Seams → List (String × Option Stri
     if want != got then out := out ++ [s!"{c.name}:\n  claim {want}\n  spec  {got}"]
   pure out
 
-/-- The claim file holds the wrapper assignment verbatim, the second line indented as the spec has it. -/
-def wrapperInClaim : IO Bool := do
-  let text ← IO.FS.readFile "pool/claim"
-  pure ((text.splitOn ("  wrapper='" ++ wrapper ++ "'\n")).length == 2)
-
 def selfTest : IO UInt32 := do
   let mut bad := 0
   if cases.length < 15 then IO.eprintln s!"[work-launch] {cases.length} cases: fewer than 15"; bad := bad + 1
   for d in (← check envList) do IO.eprintln s!"[work-launch] {d}"; bad := bad + 1
-  if !(← wrapperInClaim) then IO.eprintln "[work-launch] the claim's wrapper is not the spec's wrapper text"; bad := bad + 1
   -- the suite can fail: the two mutants must be caught
   if (← check nullsAfter).isEmpty then IO.eprintln "[work-launch] nulls after the seams pass (the suite cannot fail)"; bad := bad + 1
   if (← check noTail).isEmpty then IO.eprintln "[work-launch] a launch without the doppler tail passes (the suite cannot fail)"; bad := bad + 1

@@ -8,7 +8,7 @@
 #   enqueue status               the pool as a table
 # ROUTE (decisions 0030 section 4, 0034): --class fast|everyday|frontier and --reasoning none|low|normal|high name the MODEL CLASS and the REASONING LEVEL the item
 #   asks for; they are stored as the item's route_class/route_reasoning (never the item's `class`, see below), and a name outside its ladder is refused here, at admission.
-#   Absent, the host's router decides them (pool/claim, the host profile's `route` key). They can also be written in the brief as `route_class:`/`route_reasoning:`.
+#   Absent, the host's router decides them (lung-work, the host profile's `route` key). They can also be written in the brief as `route_class:`/`route_reasoning:`.
 # BRIEF (key: value lines; # comments): project, intent, done-when (required), files (paths, comma separated, or `discover`), class (docs|impl|spec|scout...: the WORK class),
 #   priority (0-9), deps (pool ids that must be landed), keys (serialisation keys, e.g. file:x, chain:y; `file:<path>` is added for each named file),
 #   labels (capabilities the host needs: lean docker gpu heavy; default `lean`: the crew's toolchain), retries (default 1), mock (pilot only: ok|blocked|fail|stall|slow:SECS).

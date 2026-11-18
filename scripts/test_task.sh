@@ -62,7 +62,7 @@ fast() { # fast <task-id> <repo>: scripts/task on that repo with the verifier le
 git -C "$T/repo2" show agent/10-t1:notes.txt | grep -q "edited by the crew" && ran_case || fail "the change of the fast-checked task is not committed"
 printf 'LAND_BASE=main\nLAND_GATES_CMD=grep -q "a line the crew never writes" notes.txt\n' > "$T/repo2/scripts/land.conf"; git -C "$T/repo2" commit -qam "stricter fast checks"
 [ "$(fast 11-t1 "$T/repo2")" = 1 ] && grep -q "NOT verified: the repository's own fast checks FAILED" "$T/out" && ran_case || fail "a change failing the repository's own fast checks was verified (or the exit is not 1)"
-# The typed-outcome gate (LUNG_TASK_OUTCOME=1, which pool/claim sets): the harness commits ONLY a run whose typed outcome is done or done_with_assumptions, read
+# The typed-outcome gate (LUNG_TASK_OUTCOME=1, which lung-work sets): the harness commits ONLY a run whose typed outcome is done or done_with_assumptions, read
 # from the journal by `lung-agent outcome`; a blocked run is committed NOTHING and its work stays in the worktree (issue #143: a leftover scratch file is never the
 # item's change). Off, the commit is held behind the finish check alone, as every case above shows. A stubbed mise keeps this offline.
 gate() { # gate <task-id> <finish-json>: scripts/task on the scratch repo under the contract; prints the exit, leaves $T/out
@@ -82,13 +82,13 @@ printf '#!/bin/sh\n[ "$1" = exec ] || exit 0; shift; [ "$1" = -- ] && shift\nif 
 [ "$(gate 20-t1 '{"outcome":"done"}')" = 0 ] && grep -q "for review" "$T/out" && git -C "$T/repo" show agent/20-t1:notes.txt | grep -q "edited by the crew" && ran_case \
   || fail "a done run under the contract was not committed"
 [ -s "$T/task-20-t1.journal" ] && ran_case \
-  || fail "scripts/task did not write \$LUNG_TASK_JOURNALS/task-<id>.journal, the exact name pool/claim reads the typed outcome from"
+  || fail "scripts/task did not write \$LUNG_TASK_JOURNALS/task-<id>.journal, the exact name lung-work reads the typed outcome from"
 base=$(git -C "$T/repo" rev-parse main)
 [ "$(gate 21-t1 '{"outcome":"blocked","kind":"missingInput","reason":"no such theorem"}')" = 2 ] && grep -q "the run's typed outcome is blocked" "$T/out" && ran_case \
   || fail "a blocked run under the contract did not exit 2 with its typed kind named"
 [ "$(git -C "$T/repo" rev-parse agent/21-t1)" = "$base" ] && [ -n "$(git -C "$T/repo.wt/agent-21-t1" status --porcelain)" ] && ran_case \
   || fail "a blocked run's work was committed (or its worktree was emptied): issue #143"
-# The SESSION seam, as the live launch sets it (pool/claim's launcher: LUNG_TASK_OUTCOME=1 LUNG_TASK_SESSION=1, and LUNG_SESSION=1 for the agent): the round's typed end is
+# The SESSION seam, as the live launch sets it (lung-work's launcher: LUNG_TASK_OUTCOME=1 LUNG_TASK_SESSION=1, and LUNG_SESSION=1 for the agent): the round's typed end is
 # `round-end`, not `outcome` (scripts/task reads the one the caller declared), and `--continue` is a repair round of the SAME journal (test_session.sh B is the same property
 # through lung-agent). sess <mock-script-json> <scripts/task args...>: a fresh mock per round, its request bodies in $T/bodies-N (N counts the rounds); prints the exit.
 sess() { # sess <bodies-dir-name> <mock-script-json> <scripts/task args...>

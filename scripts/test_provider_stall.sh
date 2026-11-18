@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline test (the real agent against a mock model that never answers) of the provider stall: a model route that takes a connection and never sends a byte ends the run as the typed
 # `providerStall` after the call deadline (LUNG_TIMEOUT_MS, 90 s by default) and ONE retry, so a worker is freed in minutes and not at the wall limit; and the deadline is a SILENCE deadline, so a slow
-# stream that keeps sending data events is not cut (SSE comment keepalives are not data: a route that sends only those stalls too). The pool maps the typed end to blocked(providerStall) (pool/claim).
+# stream that keeps sending data events is not cut (SSE comment keepalives are not data: a route that sends only those stalls too). The pool maps the typed end to blocked(providerStall) (lung-work).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . .land/tool/lib/ran.sh

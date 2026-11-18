@@ -70,7 +70,7 @@ rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outco
 [ "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent outcome "$T/j-A" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["outcome"])')" = "done_with_assumptions" ] && ran_case || fail "C: outcome JOURNAL does not read what close wrote"
 # C1b: round-end JOURNAL reads the payload of the LAST ROUND END (LungSpec.SessionRound.roundOutcomeOf), not the run's end: the journal holds two round ends
 # (round one `done`, round two `done_with_assumptions`) and one run end, and the reader answers round two's — which is how a harness decides an item from its
-# last round under the session switch (pool/claim's `sessions` key).
+# last round under the session switch (lung-work's `sessions` key).
 [ "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-A" 2>/dev/null)" = '{"assumptions":["round two"],"evidence":[],"outcome":"done_with_assumptions"}' ] && ran_case \
   || fail "round-end JOURNAL did not read the last round end's payload: $(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-A" 2>/dev/null)"
 # ...and a journal that holds no round end says so, the defined state `outcome` names (`none`), on a journal that ended as a run (F)

@@ -21,8 +21,6 @@ scripts/test_off_switch.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock_ll
 scripts/test_outcome.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_overflow.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_percall.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
-scripts/test_pool_claim.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent pool/claim pool/enqueue pool/git/queue-git pool/lung-q-git scripts/git-hermetic.sh scripts/land-direct scripts/mock-serve.sh scripts/task
-scripts/test_pool_route.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent pool/claim pool/lung-q scripts/git-hermetic.sh scripts/task scripts/wt
 scripts/test_provider_stall.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_read_many.sh: .land/tool/lib/ran.sh impl/Lung/Native.lean impl/Lung/guest.py spec/LungSpec/Preamble.lean
 scripts/test_reasoning_log.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
@@ -33,6 +31,6 @@ scripts/test_session.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve
 scripts/test_spend.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-decisions.py scripts/mock-serve.sh scripts/task
 scripts/test_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_stream.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
-scripts/test_task.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent bin:lung-protected pool/claim scripts/git-hermetic.sh scripts/mock_llm.py scripts/task
-scripts/test_work.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-orchestrate bin:lung-work scripts/land-direct scripts/task
+scripts/test_task.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent bin:lung-protected bin:lung-work scripts/git-hermetic.sh scripts/mock_llm.py scripts/task
+scripts/test_work.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-orchestrate bin:lung-work pool/repo-cache scripts/land-direct scripts/task
 scripts/test_write_stop.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh

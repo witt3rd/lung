@@ -6,7 +6,7 @@ import Lean
 `pool/claim` is a bash dispatcher. This module STATES the rules its routing step decides by — what the profile's `route` key
 means, what the router's line gives the launch, and what the item's outcome event records — so that the rules are written
 once, in typed data, instead of only in the shell. **The bash does not call it** (a shell cannot call a Lean module), so
-`scripts/test_pool_claim.sh` is the boundary check that the two agree; what IS wired is the router itself
+`pool/claim` and its boundary check are deleted; what IS wired is the router itself
 (`LungSpec.RouteRun`, `impl/Lung/Route.lean`, `lung-agent route`). Decisions 0030 section 4 (a model and a reasoning effort
 are configuration, resolved by a registry that is DATA) and 0034's effort per task.
 
@@ -21,8 +21,7 @@ are configuration, resolved by a registry that is DATA) and 0034's effort per ta
 * **The event shows what the item was routed to** (`RouteOf.json`, `json_router`): typed members, never a sentence, so a
   later calibration reads the routing of every item from the records.
 
-What is **not** proved here: that `pool/claim` runs the line and exports the members (bash; `scripts/test_route.sh` and
-`scripts/test_pool_claim.sh` are the boundary checks), that the agent honours `LUNG_REASONING`
+What is **not** proved here: that `pool/claim` runs the line and exports the members (bash; `scripts/test_route.sh` is the boundary check), that the agent honours `LUNG_REASONING`
 (`LungSpec.RunLimits.fromEnv`), and that a provider accepts the parameter a host's registry spells for it (the provider's
 contract, `docs/trust-boundary.md`). -/
 namespace LungSpec

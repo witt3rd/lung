@@ -116,7 +116,7 @@ def outcomeJournal (path : String) : IO UInt32 := do
 under the session switch (`LungSpec.SessionRound.endReportR` writes it), read here by the spec's reader for it
 (`LungSpec.SessionRound.roundOutcomeOf`, one fold, `Outcome.decode`) and worded by `LungSpec.CliPlan.roundSay`; a journal with no
 round end prints `{"outcome":"none"}`. Read-only, never on a live run's journal: a harness reads an item's LAST ROUND from it
-(`pool/claim`'s `sessions` key, decision 0030). The reading is `LungSpec.SessionRound.roundOutcomeOf`'s (`LungSpec.CoreMainRead.roundEndOut`); `scripts/test_session.sh` and `scripts/test_pool_claim.sh` run the real binary. -/
+(`pool/claim`'s `sessions` key, decision 0030). The reading is `LungSpec.SessionRound.roundOutcomeOf`'s (`LungSpec.CoreMainRead.roundEndOut`); `scripts/test_session.sh` runs the real binary. -/
 def roundEndJournal (path : String) : IO UInt32 := do
   let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
   -- the last round end that decodes, worded by the spec (`roundEndOut`: `SessionRound.roundOutcomeOf` and `CliPlan.roundSay`)

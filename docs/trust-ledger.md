@@ -325,7 +325,7 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **What:** `lung-agent route ITEM-JSON-FILE` (`impl/Lung/Route.lean`): reads the item and the host profile, sends the two routing questions to the judge through the one HTTP path, and prints the one line. Every decision is the spec's: the state of the item, its explicit fields, the questions on the wire, the reading of the reply, the host's registry, the decision and the route (`LungSpec.RouteRun`, `LungSpec.RouteQuestions`, through `Route.decide` and `Route.plan`).
 - **Enters:** `impl/Lung/Route.lean`, run by the pool's claim step before an item is given to an instance.
 - **Assumes:** spec/LungSpec/RouteRun.lean (the contract) and docs/decisions/0034-orientation.md. Not proved: that the reads are what is on disk and that the judge's reply is what the provider sent.
-- **Test:** scripts/test_route.sh and scripts/test_pool_route.sh.
+- **Test:** scripts/test_route.sh.
 - **Owner:** the owner.
 - **Plan:** accept because every decision is a specified function and this module only moves bytes; the handler mass is measured and printed on every Tier 1 run (docs/verified-map.md).
 - **Covers:** `module:Lung.Route`

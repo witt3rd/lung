@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pool/conformance.sh: the PORT LAWS of the fleet work queue and inbox, run against a REAL Postgres + pgmq (no mocks), through the port's own verbs (pool/lung-q).
 # Tier 2 on chef (scripts/tier2.sh step pool-conformance), and by hand. NOT Tier 1: it needs docker and a 700 MB image.
-#   pool/conformance.sh [pgmq|git] [--plain] [--live] [--keep-image]          pgmq (default): pool/lung-q against Postgres+pgmq; git: pool/lung-q-git against a local bare git remote (the interim queue)
+#   pool/conformance.sh [--plain] [--live] [--keep-image]          pool/lung-q against Postgres+pgmq (the git queue and its leg are deleted: the pool runs on pgmq)
 # It creates its own throwaway database, roles and (when no server is named) its own labelled docker container, and destroys exactly those in its own trap, by name:
 #   no LUNGQ_SERVER_HOST  ->  ONE container `lungq-conf-<pid>` (label com.lung.pool-conformance=1, a named volume of its own, a random password in a 0600 file, no published port),
 #                              removed at the end with its volume, and the image only if this run pulled it. Needs docker.
@@ -13,18 +13,18 @@
 #            The laws run on two THROWAWAY inbox-shaped queues (inbox_<tag>p, inbox_<tag>i, inbox_<tag>z) that the trap purges and drops, with their rows in lung.sent/hold/outcome. Nothing else is touched.
 # Laws are tagged by the capability they need; an implementation without it does not run them (printed as SKIP, never as PASS): lease (the visibility timeout), rowlocks (claims of
 # different items do not collide), sender (the caller is a database login, not its own word), privileges (roles hold only their functions), restart (a server this run owns).
-# pgmq has all five (restart when this run owns the server); git has none: it passes the laws of the port itself (send once, claim by id and head, fenced finish, delay, one winner, cancel, unreachable).
+# pgmq has all five (restart when this run owns the server).
 # Output: PASS or FAIL per law, then `conformance: N passed, M failed, K skipped`. Exit 0 only if nothing failed and something ran. Credentials are never printed.
 export LC_ALL=C
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LABEL=com.lung.pool-conformance=1
-IMPL=pgmq; KEEP_IMAGE=; PLAIN=; LIVE=
-for a in "$@"; do case $a in pgmq|git) IMPL=$a;; --keep-image) KEEP_IMAGE=1;; --plain) PLAIN=1;; --live) LIVE=1;; *) echo "usage: conformance.sh [pgmq|git] [--plain] [--live] [--keep-image]" >&2; exit 2;; esac; done
+KEEP_IMAGE=; PLAIN=; LIVE=
+for a in "$@"; do case $a in --keep-image) KEEP_IMAGE=1;; --plain) PLAIN=1;; --live) LIVE=1;; *) echo "usage: conformance.sh [--plain] [--live] [--keep-image]" >&2; exit 2;; esac; done
 IMG=${LUNGQ_IMAGE:-$(cat "$HERE/$([ -n "$PLAIN" ] && echo PGIMAGE.plain || echo PGIMAGE)")}
 TAG=lt$(openssl rand -hex 3); ID=lungq-conf-$$; DB=lungq_$TAG
 T=$(mktemp -d "${TMPDIR:-/tmp}/lungq-conf.XXXXXX"); chmod 700 "$T"
-had_image=; [ "$IMPL" != pgmq ] || [ -n "$LIVE" ] || ! docker image inspect "$IMG" >/dev/null 2>&1 || had_image=1
+had_image=; [ -n "$LIVE" ] || ! docker image inspect "$IMG" >/dev/null 2>&1 || had_image=1
 own=; roles=(); dbmade=
 say() { echo "## $*"; }
 cleanup() {
@@ -45,7 +45,7 @@ cleanup() {
 }
 trap cleanup EXIT; trap 'exit 143' INT TERM HUP
 
-if [ "$IMPL" = pgmq ] && [ -z "$LIVE" ]; then
+if [ -z "$LIVE" ]; then
 # ---- the server
 if [ -z "${LUNGQ_SERVER_HOST:-}" ]; then
   command -v docker >/dev/null || { echo "conformance: no LUNGQ_SERVER_HOST and no docker" >&2; exit 2; }
@@ -91,28 +91,20 @@ fi
 QP=pool; QI=inbox_t; QZ=inbox_zz
 if [ -n "$LIVE" ]; then QP=inbox_${TAG}p; QI=inbox_${TAG}i; QZ=inbox_${TAG}z; fi
 # the port: LUNG_Q is the implementation under test; `as NAME verb args` = that host, `adm_q` = the admin role
-if [ "$IMPL" = pgmq ]; then
-  LUNG_Q=${LUNG_Q:-$HERE/lung-q}
-  rolename() { if [ -n "$LIVE" ]; then if [ "$1" = adm ]; then echo "$OWN"; else for kv in $LROLES; do [ "${kv%%=*}" = "$1" ] && echo "${kv#*=}"; done; fi; else echo "h_$TAG$1"; fi; }
-  as() { local n=$1; shift; LUNG_HOME=$T LUNG_POOL_HOST=$SH LUNG_POOL_PORT=$SP LUNG_POOL_DB=$DB LUNG_POOL_USER=$(rolename "$n") PGPASSFILE=$T/pgpass "$LUNG_Q" "$@"; }
-  [ -z "$LIVE" ] || { as adm open "$QP" && as adm open "$QI" && as adm open "$QZ"; } || { echo "conformance: the throwaway queues could not be opened" >&2; exit 2; }
-  [ -n "$LIVE" ] || { as adm open "$QP"; as adm open "$QI"; }
-else   # the git store: a local bare remote (no key, no network), one cache clone per host (LUNG_HOME), the host name is the caller's word
-  LUNG_Q=${LUNG_Q:-$HERE/lung-q-git}; git init -q --bare "$T/remote.git"; export LUNG_QUEUE_REMOTE=$T/remote.git LUNG_QUEUE_BRANCH=q$TAG
-  as() { local n=$1; shift; LUNG_HOME=$T/home-$n LUNG_HOST=$TAG$n "$LUNG_Q" "$@"; }
-  as adm open pool; as adm open inbox_t
-  rolename() { echo "$TAG$1"; }
-fi
+LUNG_Q=${LUNG_Q:-$HERE/lung-q}
+rolename() { if [ -n "$LIVE" ]; then if [ "$1" = adm ]; then echo "$OWN"; else for kv in $LROLES; do [ "${kv%%=*}" = "$1" ] && echo "${kv#*=}"; done; fi; else echo "h_$TAG$1"; fi; }
+as() { local n=$1; shift; LUNG_HOME=$T LUNG_POOL_HOST=$SH LUNG_POOL_PORT=$SP LUNG_POOL_DB=$DB LUNG_POOL_USER=$(rolename "$n") PGPASSFILE=$T/pgpass "$LUNG_Q" "$@"; }
+[ -z "$LIVE" ] || { as adm open "$QP" && as adm open "$QI" && as adm open "$QZ"; } || { echo "conformance: the throwaway queues could not be opened" >&2; exit 2; }
+[ -n "$LIVE" ] || { as adm open "$QP"; as adm open "$QI"; }
 rc() { "$@" >/dev/null 2>&1; echo $?; }
 raw() { local n=$1; shift; PGPASSFILE=$T/pgpass psql -X -qtA -h "$SH" -p "$SP" -U "$(rolename "$n")" -d "$DB" "$@" 2>&1; }
 RA=$(rolename a); RD=$(rolename door); HA=${RA#h_}; HB=$(rolename b); HB=${HB#h_}; HD=${RD#h_}; HM=$(rolename adm); HM=${HM#h_}
-[ "$IMPL" = pgmq ] || { HA=${TAG}a; HB=${TAG}b; HD=${TAG}door; HM=${TAG}adm; RD=h_${TAG}door; }
 ok=0; bad=0; skip=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; ok=$((ok+1)); else echo "FAIL $1: got '$2' want '$3'"; bad=$((bad+1)); fi; }
-CAPS=; [ "$IMPL" != pgmq ] || CAPS="lease rowlocks sender privileges"; [ -z "$own" ] || CAPS="$CAPS restart"; { [ "$IMPL" != pgmq ] || [ -n "$LIVE" ]; } || CAPS="$CAPS doorrole"
+CAPS="lease rowlocks sender privileges"; [ -z "$own" ] || CAPS="$CAPS restart"; [ -n "$LIVE" ] || CAPS="$CAPS doorrole"
 need() { case " $CAPS " in *" $1 "*) return 0;; esac; echo "SKIP $2 (needs $1)"; skip=$((skip+1)); return 1; }
 jq_() { jq -r "$@"; }
-say "implementation under test: $LUNG_Q$([ "$IMPL" = pgmq ] && echo "; server $(adm -c 'show server_version'), pgmq $([ -n "$PLAIN" ] && echo "as plain SQL, no extension (owner not a superuser: $(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))" || adm -c "select extversion from pg_extension where extname='pgmq'"); database $DB")"
+say "implementation under test: $LUNG_Q$(echo "; server $(adm -c 'show server_version'), pgmq $([ -n "$PLAIN" ] && echo "as plain SQL, no extension (owner not a superuser: $(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))" || adm -c "select extversion from pg_extension where extname='pgmq'"); database $DB")"
 
 # ---- L1-L2 send
 m1=$(as door send $QP i1 '{"retries":1}')
@@ -157,8 +149,8 @@ if need lease "L5-L6 and L10-L11: expiry, takeover, the zombie fence, exhaustion
   el=$(awk -v a="$tk" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}')
   chk "L11 a holder killed with SIGKILL (lease 4 s): another host has the item at delivery 2, ${el} s after the kill (within the lease)" "$got,$(awk -v e="$el" 'BEGIN{print (e>=1.5 && e<=5.5)}')" "2,1"
 fi
-# ---- L12 races: one item, many hosts, one winner (every implementation); different items, no needless loser (row locks only: a git log is one compare-and-swap)
-n=16; [ "$IMPL" = pgmq ] || n=6; wins=0; rounds=3
+# ---- L12 races: one item, many hosts, one winner ; different items, no needless loser
+n=16; wins=0; rounds=3
 for round in $(seq $rounds); do
   as door send $QP hot$round '{}' >/dev/null; rm -f "$T"/race.*
   for i in $(seq $n); do ( as $(echo a b c | cut -d' ' -f$((i%3+1))) claim $QP hot$round 30 >/dev/null 2>&1; echo $? > "$T/race.$i" ) & done; wait
@@ -188,13 +180,12 @@ if need privileges "L14-L15 only the admin withdraws a held item or manages queu
   chk "L15 the host role cannot call the admin functions or the helper that names the caller" "$(raw a -c "select lung.cancel('$QP','x')" | grep -c 'permission denied'),$(raw a -c 'select lung.host()' | grep -c 'permission denied')" "1,1"
 fi
 # ---- L16 the store goes away: fail-stop and loud (every implementation)
-if [ "$IMPL" = pgmq ]; then r=$(LUNG_HOME=$T LUNG_POOL_HOST=$SH LUNG_POOL_PORT=1 LUNG_POOL_USER=$RA PGPASSFILE=$T/pgpass PGCONNECT_TIMEOUT=2 "$LUNG_Q" claim $QP x 5 2>&1 >/dev/null; echo "rc=$?")
-else r=$(LUNG_HOME=$T/home-gone LUNG_HOST=$HA LUNG_QUEUE_REMOTE=$T/no-such-remote.git "$LUNG_Q" claim $QP x 5 2>&1 >/dev/null; echo "rc=$?"); fi
+r=$(LUNG_HOME=$T LUNG_POOL_HOST=$SH LUNG_POOL_PORT=1 LUNG_POOL_USER=$RA PGPASSFILE=$T/pgpass PGCONNECT_TIMEOUT=2 "$LUNG_Q" claim $QP x 5 2>&1 >/dev/null; echo "rc=$?")
 chk "L16 an unreachable store: exit 3 and one line saying so (nothing started, no local spool)" "$(grep -c 'queue unreachable' <<<"$r"),$(sed -n 's/^rc=//p' <<<"$r")" "1,3"
 if need restart "L17 durability across a server restart"; then
   as door send $QP dur1 '{}' >/dev/null; as door send $QP dur2 '{}' >/dev/null; as a claim $QP dur2 600 >/dev/null
   docker restart -t 5 "$ID" >/dev/null 2>&1; for _ in $(seq 120); do adm -c 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
   chk "L17 after a restart the pending item is claimable, the held one is still held (its lease survived), and the outcomes are intact" "$(rc as b claim $QP dur1 30),$(rc as b claim $QP dur2 30),$(as b outcomes $QP | wc -l | tr -d ' ')" "0,10,$(adm -c "select count(*) from lung.outcome where q='$QP'")"
 fi
-echo "conformance: $ok passed, $bad failed, $skip skipped (implementation: $IMPL, $(basename "$LUNG_Q"))"
+echo "conformance: $ok passed, $bad failed, $skip skipped ($(basename "$LUNG_Q"))"
 [ "$bad" = 0 ] && [ "$ok" -gt 0 ]

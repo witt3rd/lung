@@ -10,7 +10,7 @@ When `main` of janus-infra/spire-venue goes red, the Spire watchdog (host et) po
     psql -h <pool host> -p <pool port> -d <pool database> -U <pool owner> -v role=h_et -f pool/sql/producer-role.sql
     -- which is: revoke lung_host from h_et; grant lung_door to h_et;   (idempotent; creates the role if absent, then set its password to LUNGPOOL_ET_PASSWORD)
 ## Consumer (x): the host profile (`~/.lung/host.json`)
-Per-project keys read by `pool/repo-cache` and `pool/claim` (a project without them behaves as before):
+Per-project keys read by `pool/repo-cache` and `lung-work` (a project without them behaves as before):
 
 | key | meaning |
 |---|---|

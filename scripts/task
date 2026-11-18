@@ -8,7 +8,7 @@
 # woken with `lung-agent --continue JOURNAL --message-file PATH` (LungSpec.SessionRound, `LungSpec.Cli.contFile`), so the round extends the context
 # the journal replayed (`LungSpec.PoolSession.session_extend`) and the message is the failure WHOLE (the lander's complete output, never a digest).
 # Everything else is the same: the same worktree (a rework reuses its existing one), the same jail, the same outcome contract and commit, the same
-# exit codes. Under it LUNG_SESSION=1 must be set by the caller (`pool/claim`'s configured launcher does, with its session on): the journal is at a
+# exit codes. Under it LUNG_SESSION=1 must be set by the caller (`lung-work`'s configured launcher does, with its session on): the journal is at a
 # round end, which only a session writes, and --continue refuses it otherwise (`contVerdict_off`) before any model is called.
 #
 # What happens (docs/worktrees.md):
@@ -16,7 +16,7 @@
 #   2. lung-agent runs in the Python jail with that worktree as its workspace. Only the lander's own files and the signing
 #      keys are mounted READ-ONLY to it (scripts/protected-paths.txt); it edits the spec, impl, scripts, docs and AGENTS.md like any other change. It may not finish until the finish check (scripts/gate-finish.py --jail: closure figures and the build, what the agent
 #      can fix once; never Tier 1, no test) passes AND it changed something. After it finishes the harness runs the check outside the jail: the verdict that
-#      counts, and the ONLY run of the selected tests. Under the typed-outcome contract (LUNG_TASK_OUTCOME, set by `pool/claim`) the harness (not the jail) commits a
+#      counts, and the ONLY run of the selected tests. Under the typed-outcome contract (LUNG_TASK_OUTCOME, set by `lung-work`) the harness (not the jail) commits a
 #      run whose typed outcome is done or done_with_assumptions, and ONLY that: the outcome is read from the journal (`lung-agent outcome`,
 #      LungSpec.Outcome.outcomeOf), never from the agent's words. A blocked or needs_clarification run, or one that ended with no outcome record (a wall kill,
 #      a crash), is committed NOTHING: the harness never manufactures a change for a run that did not finish. Off, the commit is held behind the finish check alone.
@@ -27,9 +27,9 @@
 # Seams: LUNG_TASK_LAUNCH is the launcher prefix (default `doppler run -p fleet -c dev_work --`; empty = none), LUNG_TASK_BIN the
 # agent binary (default .lake/build/bin/lung-agent). The steward passes the id `<request>-t<n>`, so two asks never share a branch.
 # Env: LUNG_BUDGET (default 1500000), LUNG_VERIFY_ROUNDS, LUNG_PY_TIMEOUT_MS, LUNG_JAIL_PROTECT, LUNG_TASK_RO / LUNG_TASK_PATH (colon lists: more read-only paths and PATH entries in the jail, which hides HOME: a repository's node, a database bundle).
-#      LUNG_TASK_SESSION (off unless the caller sets it; `pool/claim` sets it to 1 with its host profile key `sessions` 1): this round is a SESSION round, so its
+#      LUNG_TASK_SESSION (off unless the caller sets it; `lung-work` sets it to 1 with its host profile key `sessions` 1): this round is a SESSION round, so its
 #      typed end is the round's (`round-end`) and the run's end is the harness's (`close`), and `--continue` runs a repair round of the same session.
-#      LUNG_TASK_OUTCOME (off unless the caller sets it; `pool/claim` sets it to 1): the run is under the typed-outcome contract, so the agent gets `finish`
+#      LUNG_TASK_OUTCOME (off unless the caller sets it; `lung-work` sets it to 1): the run is under the typed-outcome contract, so the agent gets `finish`
 #      (LUNG_OUTCOMES=1, set here from this one flag) and the harness commits ONLY a run whose typed outcome is done or done_with_assumptions, read from the journal
 #      by `lung-agent outcome`. One flag, not two that could disagree. Off: the commit is held behind the finish check alone, as before.
 #
@@ -111,7 +111,7 @@ set -e
 echo "task: agent exit $rc; journal $journal"
 
 # The run's typed end, read from the journal by the spec's own reader and by nothing else, and only when the caller says the agent ran under the contract
-# (`LUNG_TASK_OUTCOME`, which `pool/claim` sets): then the harness commits ONLY a done run, because the typed record carries the stop. A blocked or
+# (`LUNG_TASK_OUTCOME`, which `lung-work` sets): then the harness commits ONLY a done run, because the typed record carries the stop. A blocked or
 # needs_clarification run, and a journal with no outcome record (`none`: a wall kill, a crash, a route that never answered), are committed nothing.
 # issue #143: a leftover scratch file is never made into the item's change. The seam is the HARNESS's own and is dropped at once, so the finish check
 # below (and the repository's own tests it starts, which start agents of their own) never inherits it. A reader that fails holds the commit: a run whose

@@ -19,7 +19,7 @@ pinned library's own proof.
 
 * **The switch is a closed set** (`Setting`, `values`, `Setting.word`, `ofVar`): unset or empty is off, `breakpoint` is on, and any other value is a usage error naming the set — never a
   silent off (`ofVar_closed`, `ofVar_refused`, `verdict_iff`). A class the router chose may name the value in the host's registry (`Route.ofValue`, `Route.members`, `route_exports`), and
-  `claim` is the one place that appends it to a run's launcher (`pool/claim`; `scripts/test_pool_route.sh`).
+  `claim` is the one place that appends it to a run's launcher (`pool/claim`, now deleted).
 * **Off is today's request, byte for byte** (`cacheAt_off`, `encodeWith_none`, `encode_off`): no marker request is made, and a request encoded with no marker request is the plain encoding.
 * **The index** (`markIndex`, `markIndex_spec`, `markIndex_some_markable`, `markIndex_no_later`, `markIndex_none_iff`, `markIndex_lt_length`): `none` for an empty history or one whose
   messages cannot carry a marker; otherwise a message OF the history, which can carry one, past which no message of the history can.
@@ -34,8 +34,7 @@ pinned library's own proof.
 
 `LungSpec.RunLimits.cacheOf` is where a run reads the variable (`LUNG_CACHE`, one of `vars`), `Limits.cache` is where a journal records the setting it had, and
 `Lung.Interp.callModel` (impl/Lung/ModelCall.lean) marks the index this module computes over the HISTORY it built. The registry rule (`Route`) is stated here and performed
-where the class is known — `pool/claim`, in shell, over the host profile's JSON — because the router's answer and the launcher are that script's own: `scripts/test_pool_route.sh`
-checks what it appends.
+where the class is known — formerly `pool/claim`, in shell, over the host profile's JSON (deleted; its test `scripts/test_pool_route.sh` with it).
 
 What is **not** proved: that a provider honours the marker (a boundary, `docs/limits.md`); that the handler passes the index and the history this module computes — that is
 `Lung.Interp.callModel`'s wiring, and `scripts/test_cache_mark.sh` checks the bodies the provider was shown, byte for byte, with the marker moving and never on the tail; that

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pool/repo-cache: THIS host's clone cache of a repository, and nothing else. A project of the pool is any repository of the host's forge by name.
 #   repo-cache NAME      clone $LUNG_REPO_URL on first use to $LUNG_HOME/repos/NAME, fetch origin/main every call, print the clone's path (exit 0); exit 2: bad name, no LUNG_REPO_URL, or the clone/fetch failed (one line)
-# The URL is HOST DATA, never this script's: the host profile's `repo_url` template ("git@host:org/{name}.git") filled in by LungSpec.RepoUrl (lung-work does it) or, in shell glue, by pool/claim and pool/enqueue.
+# The URL is HOST DATA, never this script's: the host profile's `repo_url` template ("git@host:org/{name}.git") filled in by LungSpec.RepoUrl (lung-work does it) or, in shell glue, by lung-work and pool/enqueue.
 # A repository of another organisation is the profile's repo_urls.<name>. The host's own ssh identity does the cloning (no new credential). The clone is only a cache of objects: no checkout of its own (a task's worktree is made from the fresh origin/main), never edited, never pushed from.
 # One flock per repository serialises two claims of the same repository on this host. Env: LUNG_HOME (~/.lung), LUNG_REPO_URL (required: the clone URL of NAME; a test points it at a local bare repository).
 export LC_ALL=C

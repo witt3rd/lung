@@ -31,7 +31,7 @@ the ONE JSON line the command prints.
 What is **not** proved here: that the endpoint answers, that its probabilities are calibrated (`LungSpec.JudgeWire` says
 that for itself), that a host's profile holds the registry its `classes` object claims (`impl/Lung/Route.lean` reads it,
 and `registryOf` asks it for the pairs of the two ladders and nothing else), and that what `pool/claim` runs is this
-check (`scripts/test_route.sh` and `scripts/test_pool_claim.sh` are the boundary checks). Pure: no I/O, no float, no
+check (`scripts/test_route.sh` is the boundary check). Pure: no I/O, no float, no
 heuristic, no numeric limit. -/
 namespace LungSpec
 namespace RouteRun

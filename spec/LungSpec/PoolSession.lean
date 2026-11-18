@@ -7,7 +7,7 @@ import LungSpec.SessionRound
 conflicts with main — a repair round, up to the host profile's `repair_rounds`. This module STATES the rules of the session
 path behind the host profile key `sessions` (default off), so that they are written once, in typed data, instead of only in
 the shell. **The bash does not call it** (a shell cannot call a Lean module), and nothing here is a proof about the shell:
-it is the statement the shell is the boundary check of (`scripts/test_pool_claim.sh`), and the docstrings say which half is
+it is the statement the shell was the boundary check of (`scripts/test_pool_claim.sh`, deleted), and the docstrings say which half is
 which.
 
 * **The switch is a host profile key, and off means off** (`sessions`, `sessions_iff`): absent, `0`, or any other text is off,
@@ -17,7 +17,7 @@ which.
   `sessionRequest_wake`): the continuation's request carries the whole context the journal replayed as a prefix, or a higher
   epoch (an elision), which is `LungSpec.SessionRound.continue_extends`'s own statement about the machine. The structure here
   is the SHAPE of that request, and the bytes at the provider's boundary are checked, not proved, by
-  `scripts/test_pool_claim.sh` (the mock sees the first request's messages as a prefix of the continuation's).
+  `scripts/test_session.sh`.
 * **The failure goes back WHOLE** (`feedHeaderOf`, `wholeFailure`, `witness_whole`): the message is a short typed header — the
   kind of round and the lander's exit code, both of them the harness's own values, never a word read out of a log — followed
   by the lander's output, byte for byte. This module states the message's shape; that the harness puts the lander's COMPLETE
@@ -27,7 +27,7 @@ which.
   are not renamed `.rN`, and the run's end is asked for once, at the terminal state, from `lung-agent close`.
 
 What is **not** proved here: that `pool/claim` passes `--message-file` and `close`, and that `scripts/task` continues the
-session in the same work tree — the wiring, whose boundary check is `scripts/test_pool_claim.sh`; that `scripts/task` writes
+session in the same work tree — the wiring, whose boundary check was `scripts/test_pool_claim.sh` (deleted); that `scripts/task` writes
 its journal at `journalName` (`scripts/test_task.sh` pins that name); nor the bytes of `Outcome.toJson` (`Outcome.decode_toJson`
 is the journal's own round trip). -/
 namespace LungSpec
@@ -159,8 +159,7 @@ def sessionRequest (sent : Request) (message : String) : Request :=
 
 /-- **A session's next request EXTENDS the one before it**: the previous request's context is a prefix of the next one's. Nothing
 the worker was shown is dropped (the message is the one block added), so the worker keeps what it tried. Whether the provider
-serves that prefix from its cache is MEASURED, not proved (decision 0002; `scripts/test_pool_claim.sh` checks the bytes the
-mock was shown). -/
+serves that prefix from its cache is MEASURED, not proved (decision 0002; `scripts/test_session.sh` runs the real binary). -/
 theorem session_extend (sent : Request) (message : String) :
     sent.context <+: (sessionRequest sent message).context := by
   simp [sessionRequest]
