@@ -220,12 +220,12 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 
 ### T21. Interpreter, CLI and configuration glue
 - **What:** `Lung.Interp` (performs `hostStep`'s actions), `Lung.CoreMain` (the CLI), `Lung.Roles` (profiles by `LUNG_ROLE`), `Lung.Env`, `Lung.Instructions` (AGENTS.md discovery), `Lung.Ports` (tool ports) and `Lung.Judge` (the judge call: the state file, the one HTTP request, the audit trail).
-- **Enters:** `impl/Lung/Interp.lean`, `impl/Lung/CoreMain.lean`, `impl/Lung/Roles.lean`, `impl/Lung/Env.lean`, `impl/Lung/Instructions.lean`, `impl/Lung/Ports.lean`, `impl/Lung/Judge.lean`, `impl/Lung/Retired.lean` (the refusal of a retired command or role: it prints and exits, decision 0049).
+- **Enters:** `impl/Lung/Interp.lean`, `impl/Lung/CoreMain.lean`, `impl/Lung/Roles.lean`, `impl/Lung/Env.lean`, `impl/Lung/Instructions.lean`, `impl/Lung/Ports.lean`, `impl/Lung/Judge.lean`.
 - **Assumes:** docs/decisions/0006-one-core.md (a role is a profile, data, never a code path; no new role-specific code in the driver) and docs/decisions/0008-goal-and-yardstick.md (the driver only performs I/O through ports).
 - **Test:** scripts/test_core.sh, scripts/test_core_recover.sh, scripts/test_core_gate.sh, scripts/test_cli.sh, scripts/test_instructions.sh, scripts/test_judge.sh.
 - **Owner:** captain; the lung caretaker.
 - **Plan:** replace. Shrink the driver to I/O: command-line and environment parsing and profile selection become total spec functions; `Interp` keeps only the performing of acts, and `Judge` only moves the bytes of one call (`LungSpec.JudgeRun` reads the reply and builds the record).
-- **Covers:** `module:Lung.Interp` `module:Lung.CoreMain` `module:Lung.Roles` `module:Lung.Env` `module:Lung.Instructions` `module:Lung.Ports` `module:Lung.Judge` `module:Lung.Retired`
+- **Covers:** `module:Lung.Interp` `module:Lung.CoreMain` `module:Lung.Roles` `module:Lung.Env` `module:Lung.Instructions` `module:Lung.Ports` `module:Lung.Judge`
 
 ### T22. Persistence and intake handlers: journal, signature, inbox, store, instances, ledger, verifier
 - **What:** `Lung.Jnl` (the journal as a port over the pinned library: the writer's lock, the key, the records' codec; the chained, signed, fenced journal), `Lung.Sign`, `Lung.Inbox` and `Lung.InboxPort`, `Lung.Store` (out-of-line content and the one redaction door), `Lung.Instances` (index, heartbeat) and `Lung.Verifier` (the finish gate's checks).

@@ -26,4 +26,6 @@ A correction to the sizing: the "15,465 nodes" quoted for these two modules befo
 
 ## Not done here
 
-The fleet-ops units (`lung-chief-tick`, the dead-man) and `lung_chief_tick_enabled`; the dead specs; the `CliPlan` grammar for the retired commands (still parsed, then refused).
+The fleet-ops units (`lung-chief-tick`, the dead-man) and `lung_chief_tick_enabled`; the dead specs.
+
+**Done since (mesh-wiring step 1 item 4):** the grammar of the retired commands is deleted: `resolve`, `away`, `grant` and `wake` are no verbs (a line opening with one is a prompt, as any non-verb word is), `Lung.Retired` is gone, and `models` lists `crew`, `validator` and `solo` only. `LUNG_ROLE=chief|steward` is no longer refused in words: the role plan has no solo part for it, so setup stops with `no role`.

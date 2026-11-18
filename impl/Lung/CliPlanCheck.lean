@@ -26,12 +26,8 @@ def selfTest : IO UInt32 := do
   bad := bad + (← eq "import-pi" (importPiSay "p") { err := ["imported the GitHub token from pi into profile 'p' (read-only on pi's store)"] })
   bad := bad + (← eq "auth status" (authStatusSay "p" (some "L")) { out := ["profile 'p': L"] })
   bad := bad + (← eq "auth status, none" (authStatusSay "p" none) { err := ["no copilot login for profile 'p'"], exit := 1 })
-  bad := bad + (← eq "resolve" (resolveSay 4) { out := ["resolved decision 4"] })
-  bad := bad + (← eq "away on" (awaySay true) { out := ["away: the chief will surface only what needs you"] })
-  bad := bad + (← eq "away off" (awaySay false) { out := ["back: the chief will report what happened"] })
-  bad := bad + (← eq "grant" (grantSay 3 4 [.merge, .securitySensitive]) { out := ["granted merge,security for project 3, request 4"] })
-  if modelLine .chief "m via openrouter (from env)" != "chief: m via openrouter (from env)" then fail "models line"; bad := bad + 1
-  if (modelKinds.map (·.name)) != ["chief", "steward", "crew", "validator", "solo"] then fail "models order"; bad := bad + 1
+  if modelLine .crew "m via openrouter (from env)" != "crew: m via openrouter (from env)" then fail "models line"; bad := bad + 1
+  if (modelKinds.map (·.name)) != ["crew", "validator", "solo"] then fail "models order"; bad := bad + 1
   -- watch: an index, a tab, the entry's JSON cut at 200 characters, from the record asked
   let long : Entry := .header (String.ofList (List.replicate 400 'x'))
   let es : List Entry := [.header "a", long, .header "c"]
@@ -59,11 +55,8 @@ def selfTest : IO UInt32 := do
   if (plan { x with profile := some "w" } (parse ["auth", "status"])).authStatus != some "w" then fail "auth status, the profile"; bad := bad + 1
   if (one ["auth", "import-pi"]).importPi != some ("default", "/home/u/.pi/agent/auth.json") then fail "auth import-pi"; bad := bad + 1
   if (plan { x with home := none } (parse ["auth", "import-pi"])).importPi != some ("default", "./.pi/agent/auth.json") then fail "auth import-pi, no home"; bad := bad + 1
-  if (one ["resolve", "4", "yes"]).resolve != some (4, "yes") then fail "resolve"; bad := bad + 1
-  if (one ["away", "off"]).away != some false then fail "away"; bad := bad + 1
-  if (one ["grant", "3", "4", "merge,security"]).grant != some (3, 4, [.merge, .securitySensitive]) then fail "grant"; bad := bad + 1
   -- a refused line: its usage, exit 2, no effect
-  for (args, u) in [(["stop"], Usage.stop), (["auth"], .auth), (["resolve", "x"], .resolve), (["away"], .away), (["grant", "1", "2", "ordinary"], .grant)] do
+  for (args, u) in [(["stop"], Usage.stop), (["auth"], .auth)] do
     let p := one args
     if p.asks != 0 || p.said != { err := [u.text], exit := 2 } then fail s!"refusal {args}"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)

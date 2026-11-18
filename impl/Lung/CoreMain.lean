@@ -5,7 +5,6 @@ import Lung.Models
 import Lung.Instructions
 import Lung.Jnl
 import Lung.Roles
-import Lung.Retired
 import Lung.CopilotNet
 import Lung.Instances
 import Lung.Judge
@@ -213,8 +212,7 @@ def watch (arg : String) (from_ : Nat) : IO UInt32 := do
   emit (LungSpec.CliPlan.watchSay from_ entries.toList)
 
 /-- `lung-agent ARGS`: the grammar is the spec's (`LungSpec.Cli.parse`) and so is the plan of the command (`LungSpec.CliPlan.plan`: the one effect it asks for, and the words and
-exit code of it); this is the interpreter over the plan: it performs the effect that is set and prints what the spec worded. The principal's `grant` is reached only
-with the acts the spec parsed. -/
+exit code of it); this is the interpreter over the plan: it performs the effect that is set and prints what the spec worded. -/
 def run (args : List String) : IO UInt32 := do
   -- `LUNG_CACHE` is a closed set (`LungSpec.CacheMark`): unset or empty for a route that needs no marker, `breakpoint` for one that does, and any other value is a usage error naming the
   -- set, refused here before any effect (never silently read as off). It is read where the other run settings are read, and the limits record which setting the run had.
@@ -248,7 +246,6 @@ def run (args : List String) : IO UInt32 := do
   if let some (setName, stateFile) := p.judge then return ← Lung.Judge.run setName stateFile
   if let some itemFile := p.route then return ← Lung.Route.run itemFile
   if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
-  if let some () := p.wake then return ← Lung.Retired.refuse "wake"
   if let some id := p.retire then out := LungSpec.CliPlan.retireSay id (← Lung.Instances.retire (← Lung.Instances.home) id)
   if let some (id, why) := p.stop then
     out := LungSpec.CliPlan.stopSay id (match ← Lung.Instances.stop (← Lung.Instances.home) id why with | .ok _ => none | .error m => some m)
@@ -256,13 +253,10 @@ def run (args : List String) : IO UInt32 := do
     let below := LungSpec.CoreMainRead.stopAllBelow d (← Lung.Instances.home).toString
     out := LungSpec.CliPlan.stopAllSay (← Lung.Instances.stopAll (← Lung.Instances.home) below)
   if let some (arg, from_) := p.watch then return ← watch arg from_
-  -- the principal's channel (never run by an agent): log in, answer a held decision, be away, grant authority
+  -- the principal's channel (never run by an agent): log in
   if let some prof := p.login then Lung.CopilotNet.login prof
   if let some (prof, path) := p.importPi then Lung.Copilot.importFromPi prof path
   if let some prof := p.authStatus then out := LungSpec.CliPlan.authStatusSay prof ((← Lung.Copilot.load prof).map toString)
-  if let some _ := p.resolve then return ← Lung.Retired.refuse "resolve"
-  if let some _ := p.away then return ← Lung.Retired.refuse "away"
-  if let some _ := p.grant then return ← Lung.Retired.refuse "grant"
   emit out
 
 /-- Whatever road `run` leaves by, the heartbeat sidecar is told to end (a clean end has already written its final `ended` beat; a failure has not, and is dead). -/

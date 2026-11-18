@@ -17,7 +17,6 @@ the one effect it asks for, as an `Option` field, and the words and exit code th
 the plan: it performs the effect that is set and prints the `Output` the spec worded.
 
 * **A command asks for one effect, a refusal for none** (`plan_asks`, `plan_usage`): a line that was not understood prints its usage on stderr, exits 2 and asks for nothing.
-* **A grant reaches the handler only with the acts that were parsed** (`plan_grant_sound`: at least one, each needing the principal's authority).
 * **The run and the recovery are the command's** (`plan_prompt_iff`, `plan_recover_iff`): the prompt and the journal the handler is given are the ones the grammar parsed.
 * **The exit codes** are the spec's: `retire` and `stop` exit 0 exactly when they did the thing (`retireSay_exit`, `stopSay_exit`), an unsigned journal exits 3
   and a signed one 0 (`verifySay_exit`), `watch` shows one line for each record from the one asked (`watchSay_length`), `models` lists each kind of agent once
@@ -67,16 +66,12 @@ structure Plan where
   login      : Option String := none
   importPi   : Option (String × String) := none
   authStatus : Option String := none
-  resolve    : Option (Nat × String) := none
-  away       : Option Bool := none
-  grant      : Option (Nat × Nat × List Act) := none
-  wake       : Option Unit := none
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
   p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.roundEnd.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.route.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
-  p.resolve.isSome.toNat + p.away.isSome.toNat + p.grant.isSome.toNat + p.wake.isSome.toNat + p.close.isSome.toNat + p.closeOf.isSome.toNat + p.cont.isSome.toNat + p.contFile.isSome.toNat
+  p.close.isSome.toNat + p.closeOf.isSome.toNat + p.cont.isSome.toNat + p.contFile.isSome.toNat
 
 /-! ### The words -/
 
@@ -84,9 +79,11 @@ def defaultBase : String := "https://openrouter.ai/api/v1"
 def defaultProfile : String := "default"
 
 /-- The kinds of agent `models` lists, in this order. -/
-def modelKinds : List Policy.Kind := [.chief, .steward, .crew, .validator, .solo]
+def modelKinds : List Policy.Kind := [.crew, .validator, .solo]
 
-theorem modelKinds_complete (k : Policy.Kind) : k ∈ modelKinds := by cases k <;> decide
+/-- Every kind but the two retired roles (decision 0049) is listed: `Policy.Kind` still has `chief` and `steward` (`kindOf` and the model variables are the survivors', not changed here). -/
+theorem modelKinds_complete (k : Policy.Kind) (h1 : k ≠ .chief) (h2 : k ≠ .steward) : k ∈ modelKinds := by
+  cases k <;> simp_all [modelKinds]
 
 theorem modelKinds_nodup : modelKinds.Nodup := by decide
 
@@ -209,15 +206,6 @@ def authStatusSay (prof : String) : Option String → Output
   | none => { err := [s!"no copilot login for profile '{prof}'"], exit := 1 }
   | some l => { out := [s!"profile '{prof}': {l}"] }
 
-def resolveSay (k : Nat) : Output := { out := [s!"resolved decision {k}"] }
-
-def awaySay : Bool → Output
-  | true => { out := ["away: the chief will surface only what needs you"] }
-  | false => { out := ["back: the chief will report what happened"] }
-
-def grantSay (p r : Nat) (as : List Act) : Output :=
-  { out := [s!"granted {",".intercalate (as.map actName)} for project {p}, request {r}"] }
-
 /-! ### The plan -/
 
 /-- What the handler read: the login profile (`LUNG_AUTH_PROFILE`) and the home directory (`HOME`). -/
@@ -255,10 +243,6 @@ def plan (x : Ctx) : Command → Plan
   | .auth .login => { login := some x.prof }
   | .auth .importPi => { importPi := some (x.prof, x.piAuth), said := importPiSay x.prof }
   | .auth .status => { authStatus := some x.prof }
-  | .resolve k a => { resolve := some (k, a), said := resolveSay k }
-  | .away b => { away := some b, said := awaySay b }
-  | .grant p q as => { grant := some (p, q, as), said := grantSay p q as }
-  | .wake => { wake := some () }
   | .version => { said := { out := [versionLine] } }
   | .usage u => { said := usageSay u }
 
@@ -336,15 +320,5 @@ theorem plan_route (x : Ctx) (f : String) :
 /-- **`route` is the command's own effect, and its file is the one parsed.** -/
 theorem plan_route_iff (x : Ctx) (c : Command) (f : String) : (plan x c).route = some f ↔ c = .routeCommand f := by
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
-
-/-- **A grant reaches the handler only with the acts the grammar parsed**: there is at least one, and each needs the principal's authority. -/
-theorem plan_grant_sound (x : Ctx) (args : List String) (p q : Nat) (as : List Act) (h : (plan x (parse args)).grant = some (p, q, as)) :
-    parse args = .grant p q as ∧ as ≠ [] ∧ ∀ a ∈ as, a.needsAuthority = true := by
-  have hc : parse args = .grant p q as := by
-    generalize parse args = c at h ⊢
-    cases c <;> simp [plan] at h <;> (try rename_i v; cases v <;> simp at h)
-    obtain ⟨rfl, rfl, rfl⟩ := h
-    rfl
-  exact ⟨hc, grant_acts_privileged args p q as hc⟩
 
 end LungSpec.CliPlan

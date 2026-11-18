@@ -171,47 +171,7 @@ c auth Status
 ENVX="LUNG_AUTH_PROFILE=other"; c auth status
 ENVX="LUNG_AUTH_PROFILE=../x"; c auth status
 ENVX=""
-# --- the principal's channel
-c resolve
-c resolve notanumber x
-c resolve 3
+# --- the retired principal's channel (decision 0049, mesh-wiring step 1 item 4): `resolve`, `away`, `grant` and `wake` are no verbs any more,
+# so a line that opens with one is a PROMPT, as any word that is not a verb is: it starts a run (here, one that fails to reach its model)
 c resolve 3 yes
-c resolve 3 yes extra
-c resolve 03 yes
-c resolve -1 yes
-c resolve " 3" yes
-c resolve 3.0 yes
-c resolve 1_0 yes
-c resolve 99999999999999999999999 yes
-c away
-c away on
-c away off
-c away ON
-c away on extra
-c away bogus
-c grant
-c grant 3
-c grant 3 4
 c grant 3 4 merge
-c grant 3 4 merge,discard
-c grant 5 6 merge,discard,irreversible,security
-c grant 7 8 security,security
-c grant 3 4 ordinary
-c grant 3 4 merge,ordinary
-c grant 3 4 ""
-c grant 3 4 merge,
-c grant 3 4 ,merge
-c grant 3 4 Merge
-c grant 3 4 "merge, discard"
-c grant x y merge
-c grant 3 y merge
-c grant x 4 merge
-c grant -3 4 merge
-c grant +3 4 merge
-c grant 03 004 merge
-c grant 1_0 4 merge
-c grant 3 4_0 merge
-c grant 3 4 merge,merge,discard
-c grant 3 4 merge extra args
-echo "== retired: the principal's channel writes nothing (decision 0049)"
-[ ! -e "$H/authority" ] && echo "no authority directory" || echo "AUTHORITY DIRECTORY EXISTS"

@@ -548,8 +548,6 @@ no instance
 == lung-agent [models]
 exit 0
 -- stdout
-chief: mock via openrouter (from LUNG_MODEL)
-steward: mock via openrouter (from LUNG_MODEL)
 crew: mock via openrouter (from LUNG_MODEL)
 validator: mock via openrouter (from LUNG_MODEL)
 solo: mock via openrouter (from LUNG_MODEL)
@@ -557,8 +555,6 @@ solo: mock via openrouter (from LUNG_MODEL)
 == lung-agent [models] [extra]
 exit 0
 -- stdout
-chief: mock via openrouter (from LUNG_MODEL)
-steward: mock via openrouter (from LUNG_MODEL)
 crew: mock via openrouter (from LUNG_MODEL)
 validator: mock via openrouter (from LUNG_MODEL)
 solo: mock via openrouter (from LUNG_MODEL)
@@ -654,210 +650,35 @@ exit 1
 -- stdout
 -- stderr
 uncaught exception: bad profile name
-== lung-agent [resolve]
-exit 2
--- stdout
--- stderr
-usage: lung-agent resolve KEY "answer"
-== lung-agent [resolve] [notanumber] [x]
-exit 2
--- stdout
--- stderr
-usage: lung-agent resolve KEY "answer"
-== lung-agent [resolve] [3]
-exit 2
--- stdout
--- stderr
-lung-agent resolve: retired with the chief and the steward (decision 0049)
 == lung-agent [resolve] [3] [yes]
-exit 2
+exit 0
 -- stdout
+report from agent: [failed: LungSpec.FailureKind.provider]
 -- stderr
-lung-agent resolve: retired with the chief and the steward (decision 0049)
-== lung-agent [resolve] [3] [yes] [extra]
-exit 2
--- stdout
--- stderr
-lung-agent resolve: retired with the chief and the steward (decision 0049)
-== lung-agent [resolve] [03] [yes]
-exit 2
--- stdout
--- stderr
-lung-agent resolve: retired with the chief and the steward (decision 0049)
-== lung-agent [resolve] [-1] [yes]
-exit 2
--- stdout
--- stderr
-usage: lung-agent resolve KEY "answer"
-== lung-agent [resolve] [ 3] [yes]
-exit 2
--- stdout
--- stderr
-usage: lung-agent resolve KEY "answer"
-== lung-agent [resolve] [3.0] [yes]
-exit 2
--- stdout
--- stderr
-usage: lung-agent resolve KEY "answer"
-== lung-agent [resolve] [1_0] [yes]
-exit 2
--- stdout
--- stderr
-lung-agent resolve: retired with the chief and the steward (decision 0049)
-== lung-agent [resolve] [99999999999999999999999] [yes]
-exit 2
--- stdout
--- stderr
-lung-agent resolve: retired with the chief and the steward (decision 0049)
-== lung-agent [away]
-exit 2
--- stdout
--- stderr
-usage: lung-agent away on|off
-== lung-agent [away] [on]
-exit 2
--- stdout
--- stderr
-lung-agent away: retired with the chief and the steward (decision 0049)
-== lung-agent [away] [off]
-exit 2
--- stdout
--- stderr
-lung-agent away: retired with the chief and the steward (decision 0049)
-== lung-agent [away] [ON]
-exit 2
--- stdout
--- stderr
-usage: lung-agent away on|off
-== lung-agent [away] [on] [extra]
-exit 2
--- stdout
--- stderr
-lung-agent away: retired with the chief and the steward (decision 0049)
-== lung-agent [away] [bogus]
-exit 2
--- stdout
--- stderr
-usage: lung-agent away on|off
-== lung-agent [grant]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [3]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [3] [4]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
+[model] mock via openrouter (from LUNG_MODEL)
+[core] request: 1 blocks, ~3 tokens (window 128000), epoch 0, extends previous: true
+[core] LLM call -> mock (1 blocks)
+[core] provider failure (LungSpec.ProviderClass.transport): connect failed
+[core] request: 1 blocks, ~3 tokens (window 128000), epoch 0, extends previous: true
+[core] LLM call -> mock (1 blocks)
+[core] provider failure (LungSpec.ProviderClass.transport): connect failed
+[core] request: 1 blocks, ~3 tokens (window 128000), epoch 0, extends previous: true
+[core] LLM call -> mock (1 blocks)
+[core] provider failure (LungSpec.ProviderClass.transport): connect failed
+[metrics] model calls 0, prompt tokens 0, cached 0 (0%), explicit cache breaks 0, model drift 0, store 2 records
 == lung-agent [grant] [3] [4] [merge]
-exit 2
+exit 0
 -- stdout
+report from agent: [failed: LungSpec.FailureKind.provider]
 -- stderr
-lung-agent grant: retired with the chief and the steward (decision 0049)
-== lung-agent [grant] [3] [4] [merge,discard]
-exit 2
--- stdout
--- stderr
-lung-agent grant: retired with the chief and the steward (decision 0049)
-== lung-agent [grant] [5] [6] [merge,discard,irreversible,security]
-exit 2
--- stdout
--- stderr
-lung-agent grant: retired with the chief and the steward (decision 0049)
-== lung-agent [grant] [7] [8] [security,security]
-exit 2
--- stdout
--- stderr
-lung-agent grant: retired with the chief and the steward (decision 0049)
-== lung-agent [grant] [3] [4] [ordinary]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [3] [4] [merge,ordinary]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [3] [4] []
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [3] [4] [merge,]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [3] [4] [,merge]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [3] [4] [Merge]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [3] [4] [merge, discard]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [x] [y] [merge]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [3] [y] [merge]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [x] [4] [merge]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [-3] [4] [merge]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [+3] [4] [merge]
-exit 2
--- stdout
--- stderr
-usage: lung-agent grant PROJECT REQUEST merge[,discard,irreversible,security]
-== lung-agent [grant] [03] [004] [merge]
-exit 2
--- stdout
--- stderr
-lung-agent grant: retired with the chief and the steward (decision 0049)
-== lung-agent [grant] [1_0] [4] [merge]
-exit 2
--- stdout
--- stderr
-lung-agent grant: retired with the chief and the steward (decision 0049)
-== lung-agent [grant] [3] [4_0] [merge]
-exit 2
--- stdout
--- stderr
-lung-agent grant: retired with the chief and the steward (decision 0049)
-== lung-agent [grant] [3] [4] [merge,merge,discard]
-exit 2
--- stdout
--- stderr
-lung-agent grant: retired with the chief and the steward (decision 0049)
-== lung-agent [grant] [3] [4] [merge] [extra] [args]
-exit 2
--- stdout
--- stderr
-lung-agent grant: retired with the chief and the steward (decision 0049)
-== retired: the principal's channel writes nothing (decision 0049)
-no authority directory
+[model] mock via openrouter (from LUNG_MODEL)
+[core] request: 1 blocks, ~2 tokens (window 128000), epoch 0, extends previous: true
+[core] LLM call -> mock (1 blocks)
+[core] provider failure (LungSpec.ProviderClass.transport): connect failed
+[core] request: 1 blocks, ~2 tokens (window 128000), epoch 0, extends previous: true
+[core] LLM call -> mock (1 blocks)
+[core] provider failure (LungSpec.ProviderClass.transport): connect failed
+[core] request: 1 blocks, ~2 tokens (window 128000), epoch 0, extends previous: true
+[core] LLM call -> mock (1 blocks)
+[core] provider failure (LungSpec.ProviderClass.transport): connect failed
+[metrics] model calls 0, prompt tokens 0, cached 0 (0%), explicit cache breaks 0, model drift 0, store 2 records

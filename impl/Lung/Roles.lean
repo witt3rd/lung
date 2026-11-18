@@ -1,5 +1,4 @@
 import Lung.Vars
-import Lung.Retired
 import Lung.Interp
 import Lung.Models
 import Lung.Instructions
@@ -52,8 +51,6 @@ def setupKit (lim : Lung.Limits) (vars : Lung.Vars) : IO Setup := do
       let env ← LungSpec.RoleSetup.vars.mapM fun k => do pure (k, ← IO.getEnv k)
       pure (LungSpec.RoleSetup.plan env (← IO.currentDir).toString)
   if let some why := p.refusal then throw (IO.userError why)
-  if let some _ := p.chief then throw (Lung.Retired.role "chief")
-  if let some _ := p.steward then throw (Lung.Retired.role "steward")
   let some s := p.solo | throw (IO.userError "no role")
   let work : System.FilePath := s.work
   let state : System.FilePath := s.state
