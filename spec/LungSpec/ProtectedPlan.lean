@@ -5,7 +5,8 @@ import LungSpec.JailProtect
 (`listArgs`), how git's listing becomes the file list (`fileList`), and the printed answer (`render`, the `LUNG_JAIL_PROTECT` form of `JailProtect.protectedSet`).
 
 Theorems: `parseArgs_one`, `parseArgs_two`, `parseArgs_none` (the usage cases), `listArgs_rev`, `listArgs_tree`, `mem_fileList` (a file of the list is a non-empty line of the listing), `fileList_of_mem` (the converse),
-`fileList_empty`, `render_nil` (no file, no answer), with a witness for each.
+`fileList_empty`, `render_nil` (no file, no answer), and the sequence `main` runs: `inputPaths_eq` (the two files it reads, in order), `usage_out`, `listFailed_out` (both exit 2 and print nothing on stdout),
+`print_out` (the printed answer is `render`, exit 0, nothing on stderr), `out_code_zero` (only a printed answer exits 0), with a witness for each.
 -/
 namespace LungSpec.ProtectedPlan
 
@@ -63,5 +64,69 @@ theorem fileList_empty : fileList "" = [] := by
 theorem render_nil : render none none "" = "" := by
   rw [render, fileList_empty]
   decide +kernel
+
+/-- The repository file naming its own read-only list. -/
+def ownPath : String := "scripts/protected-paths.txt"
+
+/-- The repository file whose lander setting is the list's fallback. -/
+def confPath : String := "scripts/land.conf"
+
+/-- **The files `main` reads, and only after git has listed the tree.** -/
+def inputPaths : List String := [ownPath, confPath]
+
+/-- The usage line (to stderr). -/
+def usageLine : String := "usage: lung-protected ROOT [REV]\n"
+
+/-- The line printed when git cannot list the files of `root` (to stderr). -/
+def listFailedLine (root : String) : String := s!"lung-protected: git cannot list the files of {root}\n"
+
+/-- What the run ends in: the three ways `main` can finish, as typed data. -/
+inductive Outcome where
+  | usage : Outcome
+  | listFailed (root : String) : Outcome
+  | print (own conf : Option String) (text : String) : Outcome
+
+/-- What the interpreter writes: standard output, standard error, the exit code. -/
+structure Out where
+  stdout : String
+  stderr : String
+  code : UInt32
+  deriving DecidableEq
+
+/-- **The one total map from an outcome to what is written and the exit code.** -/
+def Outcome.out : Outcome → Out
+  | .usage => ⟨"", usageLine, 2⟩
+  | .listFailed root => ⟨"", listFailedLine root, 2⟩
+  | .print own conf text => ⟨render own conf text, "", 0⟩
+
+/-- **The two files read are the own list, then the lander's settings.** Rules out another path, or another order. -/
+theorem inputPaths_eq : inputPaths = ["scripts/protected-paths.txt", "scripts/land.conf"] := rfl
+
+/-- **A usage error is exit 2 and prints nothing on stdout.** Rules out a half answer on a bad command line. -/
+theorem usage_out : Outcome.usage.out = ⟨"", "usage: lung-protected ROOT [REV]\n", 2⟩ := rfl
+
+/-- **A failed listing is exit 2, names the root on stderr and prints nothing on stdout.** Rules out an answer built from a listing git did not give. -/
+theorem listFailed_out (root : String) :
+    (Outcome.listFailed root).out = ⟨"", "lung-protected: git cannot list the files of " ++ root ++ "\n", 2⟩ := rfl
+
+/-- **A listing that worked prints `render` and exits 0.** Rules out any other text, or a failure code, on success. -/
+theorem print_out (own conf : Option String) (text : String) :
+    (Outcome.print own conf text).out = ⟨render own conf text, "", 0⟩ := rfl
+
+/-- **Only a printed answer exits 0.** Rules out a usage or listing failure that reports success. -/
+theorem out_code_zero (o : Outcome) (h : o.out.code = 0) : ∃ own conf text, o = .print own conf text := by
+  cases o with
+  | usage => simp [Outcome.out] at h
+  | listFailed root => simp [Outcome.out] at h
+  | print own conf text => exact ⟨own, conf, text, rfl⟩
+
+/-- Non-vacuity of `out_code_zero`: the empty listing prints the empty answer and exits 0. -/
+example : (Outcome.print none none "").out.code = 0 := rfl
+
+/-- Non-vacuity of `listFailed_out` and `print_out`: concrete values. -/
+example : (Outcome.listFailed "/r").out.stderr = "lung-protected: git cannot list the files of /r\n" := by decide
+
+example : (Outcome.print none none "").out = ⟨"", "", 0⟩ := by
+  rw [print_out, render_nil]
 
 end LungSpec.ProtectedPlan

@@ -4,7 +4,7 @@ import LungSpec.ProtectedPlan
 
 Prints the paths colon-separated, the form `LUNG_JAIL_PROTECT` takes. `REV` reads the repository at that revision (`git show` / `git ls-tree`), else its working tree.
 It DECIDES nothing: which list is used, which entries are optional, which glob matches which file is `LungSpec.JailProtect.protectedSet`'s (decision 0043; it replaced
-`scripts/protected-jail.sh`). This reads the two files and the file list, the inputs the function takes, and prints its answer. Exit 2 on a usage error or when git cannot list the files. -/
+`scripts/protected-jail.sh`). This reads the two files and the file list, the inputs the function takes, and prints its answer. Exit 2 on a usage error or when git cannot list the files; the paths, the lines and the codes are `ProtectedPlan.Outcome.out`'s. -/
 namespace Lung.ProtectedMain
 
 /-- Run `git -C root args`: its stdout, or `none` when it exits non-zero. -/
@@ -20,14 +20,19 @@ def readAt (root : String) (rev : Option String) (path : String) : IO (Option St
     let p : System.FilePath := root
     try pure (some (← IO.FS.readFile (p / path))) catch _ => pure none
 
+/-- Write an outcome as the spec states it: stdout, stderr, the exit code. -/
+def run (o : LungSpec.ProtectedPlan.Outcome) : IO UInt32 := do
+  IO.eprint o.out.stderr
+  IO.print o.out.stdout
+  pure o.out.code
+
 def main (args : List String) : IO UInt32 := do
   let some (root, rev) := LungSpec.ProtectedPlan.parseArgs args
-    | IO.eprintln "usage: lung-protected ROOT [REV]"; pure 2
+    | run .usage
   let listing ← git root (LungSpec.ProtectedPlan.listArgs rev)
-  let some text := listing | IO.eprintln s!"lung-protected: git cannot list the files of {root}"; pure 2
-  let own ← readAt root rev "scripts/protected-paths.txt"
-  let conf ← readAt root rev "scripts/land.conf"
-  IO.print (LungSpec.ProtectedPlan.render own conf text)
-  pure 0
+  let some text := listing | run (.listFailed root)
+  let own ← readAt root rev LungSpec.ProtectedPlan.ownPath
+  let conf ← readAt root rev LungSpec.ProtectedPlan.confPath
+  run (.print own conf text)
 
 end Lung.ProtectedMain
