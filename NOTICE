@@ -1,0 +1,14 @@
+lung
+Copyright 2026 the lung authors.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party material used by this repository:
+
+* The vbm family (https://github.com/witt3rd), Apache License 2.0: vbm-context, vbm-dispatcher, vbm-journal, vbm-json, vbm-llm, vbm-orchestrator, vbm-simd and vbm-work, vendored unchanged at pinned releases under vendor/ (.land/pins.lock), and vbm-land, the landing tool, vendored unchanged at a pinned release in .land/tool/ (.land/PIN).
+
+* Lean 4 (https://github.com/leanprover/lean4), Apache License 2.0,
+  Copyright (c) Microsoft Corporation, Lean FRO LLC and the Lean contributors.
+  The Lean toolchain is downloaded at build time (mise.toml). The executables this repository builds link the Lean runtime statically.
+
+* OpenSSL 3.6 (https://www.openssl.org/), Apache License 2.0. Its public headers are vendored in substrate/openssl-3.6/ (with its LICENSE.txt) and the executables link the toolchain's static OpenSSL (substrate/http.c; docs/trust-boundary.md).
