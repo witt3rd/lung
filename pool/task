@@ -5,7 +5,7 @@
 #                                      --reasoning none|low|normal|high are the ROUTER's two fields (decisions 0030/0034): they override the host's router for this item, and an
 #                                      unknown name is refused here (never stored). Absent them, the item's host routes it (pool/claim, the profile's `route` key).
 #   pool/task --status [ID]                                                                    the table row of ID (every item without one): id, repo, state, calls, seconds, outcome, landed sha, what
-# REPO is any witt3rd repository by name (the pool resolves it to this host's clone cache: pool/claim, pool/repo-cache). The id is minted from the repository and the intent:
+# REPO is any repository of the host's forge by name (the pool resolves it to this host's clone cache: pool/claim, pool/repo-cache). The id is minted from the repository and the intent:
 # `<repo>-<words of the intent>-<6 hex>` (the hex hashes the repository, the intent and the instant, so the same words asked twice are two items; an id is sent once, ever). The item is
 # an ordinary pool/enqueue item (--labels: the capabilities a host must have to take it, default `lean`, the crew's toolchain; a refusal there, e.g. a file the crew cannot write, is this command's refusal). `calls` and `seconds` are the run's (model calls, the task's wall clock); a
 # landed item shows the sha it has on that repository's main; an item still waiting or running shows `-` there.

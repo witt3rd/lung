@@ -50,7 +50,10 @@ prio = g("priority", "3"); prio = int(prio) if prio.isdigit() else 3
 env, root = dict(os.environ), os.environ["LUNG_ROOT"]
 if named and project != "lung":
     here = os.path.join(root, "pool")
-    c = subprocess.run([os.path.join(here, "repo-cache"), project], capture_output=True, text=True)
+    # the clone URL is the host profile's data (repo_url template, repo_urls.<name>): glue only, it decides nothing; repo-cache refuses when there is none
+    pf = os.environ.get("LUNG_HOST_PROFILE") or os.path.join(os.environ.get("LUNG_HOME") or os.path.expanduser("~/.lung"), "host.json")
+    u = subprocess.run(["jq", "-r", "--arg", "n", project, '.repo_urls[$n] // ((.repo_url // empty | select(contains("{name}"))) | split("{name}") | join($n))', pf], capture_output=True, text=True).stdout.strip()
+    c = subprocess.run([os.path.join(here, "repo-cache"), project], capture_output=True, text=True, env=dict(env, LUNG_REPO_URL=u))
     if c.returncode: sys.exit("enqueue: refused: the repository %s cannot be read (%s)" % (project, c.stderr.strip() or "repo-cache failed"))
     root = c.stdout.strip()
     j = subprocess.run([__import__("shutil").which("lung-protected") or os.path.join(os.environ["LUNG_ROOT"], ".lake", "build", "bin", "lung-protected"), root, "origin/main"], capture_output=True, text=True)

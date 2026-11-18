@@ -15,7 +15,7 @@ Per-project keys read by `pool/repo-cache` and `pool/claim` (a project without t
 | key | meaning |
 |---|---|
 | `labels` | add `spire` |
-| `repo_urls.<project>` | the clone url (default `git@github.com:witt3rd/<project>.git`); `git@github.com:janus-infra/spire-venue.git` goes through the host's `insteadOf` to the `github-janus` alias |
+| `repo_urls.<project>` | the clone url of this project, overriding the profile's `repo_url` template (`git@host:org/{name}.git`, required: no default); `git@github.com:janus-infra/spire-venue.git` goes through the host's `insteadOf` to the `github-janus` alias |
 | `landers.<project>` | the lander command run in the worktree (default `scripts/land-direct`): `scripts/land-spire/land` |
 | `prep.<project>` | a shell command run in the worktree, outside the jail, before the agent (the jail has no network): `npm ci` in `.`, `server`, `app` |
 | `tools.<project>` | directories put on PATH of the run and bound read-only in the jail (the jail hides HOME): node 22.23.4 (`mise`; the system node is below the venue engine); `ro.<project>`: other read-only paths |

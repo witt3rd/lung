@@ -9,6 +9,7 @@ import LungSpec.WorkLaunch
 import LungSpec.WorkOutcome
 import LungSpec.WorkRun
 import LungSpec.WorkSteps
+import LungSpec.RepoUrl
 import Lung.OrchestrateWorkspace
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
@@ -177,9 +178,15 @@ def run (c : Ctx) : IO UInt32 := do
     if let some r ← stopAt c made (WorkSteps.gTool (WorkSteps.okCode (← executable? s!"{tool}/scripts/task"))) then return r
   let mut repo := supplied
   if askCache then
-    let (code, out, err) ← sh s!"{tool}/pool/repo-cache" #[project]
-    if let some k := WorkSteps.gCache code.toNat then say c s!"repo-cache {project}: {trimmed err}"; return ← endWith c made k
-    repo := trimmed out
+    -- the clone URL is the host profile's data (`LungSpec.RepoUrl`): a refusal ends the item like a clone that failed, saying which key is wrong
+    match RepoUrl.ofProfile c.prof project with
+    | .error r =>
+      say c s!"repo-cache {project}: {RepoUrl.message r}"
+      return ← endWith c made (WorkSteps.gCache 2 |>.getD WorkSteps.badItem)
+    | .ok url =>
+      let (code, out, err) ← sh s!"{tool}/pool/repo-cache" #[project] none #[("LUNG_REPO_URL", some url)]
+      if let some k := WorkSteps.gCache code.toNat then say c s!"repo-cache {project}: {trimmed err}"; return ← endWith c made k
+      repo := trimmed out
   if let some r ← stopAt c made (WorkSteps.gRepo (WorkSteps.foundCode repo)) then return r
   made := { made with repo }
   recordMade c made

@@ -70,8 +70,8 @@ run() {
   mkdir -p "$h/pool" "$h/repos"
   git clone -q --no-checkout "$T/origin.git" "$h/repos/other"
   printf '%s' "$line" > "$h/route.line"; [ "${4:-}" = refuse ] && : > "$h/route.refuse" || rm -f "$h/route.refuse"
-  jq -nc --arg l "$L" --arg b "$T/bin/lung-agent" --argjson k "$key" --arg priced "${PRICED:-0}" --argjson x "${extra:-{\}}" \
-    '{id:"h1", labels:["lean"], repos:{lung:$l}, landers:{other:"scripts/land-stub"}, repair_rounds:2, lung_bin:$b, model:"m-configured", budget:120, wall_s:120, agent_env:{LUNG_REASONING:"low"},
+  jq -nc --arg l "$L" --arg t "$T" --arg b "$T/bin/lung-agent" --argjson k "$key" --arg priced "${PRICED:-0}" --argjson x "${extra:-{\}}" \
+    '{id:"h1", labels:["lean"], repos:{lung:$l}, repo_url:($t + "/{name}.git"), landers:{other:"scripts/land-stub"}, repair_rounds:2, lung_bin:$b, model:"m-configured", budget:120, wall_s:120, agent_env:{LUNG_REASONING:"low"},
       pressureCeil:1000, memCeil:1000, memFloorGB:0, diskFloorGB:0}
      + (if $k == null then {} else {route: $k} end) + $x
      | if $priced == "1" then del(.budget) + {usd_cap: 10, usd_per_mtok_in: 0.15, usd_per_mtok_out: 0.6, classes: {everyday: {model: "m-everyday", usd_per_mtok_in: 2, usd_per_mtok_out: 10}}} else . end' > "$h/host.json"

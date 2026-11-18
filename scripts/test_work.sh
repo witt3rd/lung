@@ -68,6 +68,21 @@ claim item5 'bad/name'; work item5 && ran_case || fail "a bad project failed the
 [ "$(jq -r '.outcome.kind' "$T/report.item5.json")" = runFailed ] && jq -e '.outcome.reason | contains("badProject")' "$T/report.item5.json" >/dev/null && ran_case || fail "a bad project is not a runFailed carrying badProject"
 claim item6 unmapped; work item6 && ran_case || fail "a project with no clone failed the worker"
 jq -e '.outcome.reason | contains("noRepoForProject") or contains("repoUnreadable")' "$T/report.item6.json" >/dev/null && ran_case || fail "an unmapped project is not a typed end"
+# the clone URL is the host profile's data: with no repo_url template the project is refused, saying which key to set (worker and script alike)
+jq -e '.outcome.reason | contains("repoUnreadable")' "$T/report.item6.json" >/dev/null && grep -q "repo_url" "$T/out.item6" && ran_case || fail "a missing repo_url is not refused naming repo_url"
+cp "$PWD/pool/repo-cache" "$T/tool/pool/repo-cache"
+rc=0; env -u LUNG_REPO_URL LUNG_HOME="$T/home" "$T/tool/pool/repo-cache" unmapped > "$T/rc.out" 2> "$T/rc.err" || rc=$?
+[ "$rc" = 2 ] && grep -q "repo_url" "$T/rc.err" && ran_case || fail "repo-cache without LUNG_REPO_URL did not exit 2 naming repo_url"
+# the URL from the profile's template: {name} is the project, the clone is made from it, the item runs
+mkdir -p "$T/forge" && git clone -q --bare "$T/origin.git" "$T/forge/cached.git"
+cp "$T/home/host.json" "$T/home/host.json.orig"; jq --arg t "$T/forge/{name}.git" '. + {repo_url:$t}' "$T/home/host.json.orig" > "$T/home/host.json"
+claim item8 cached; work item8 && ran_case || fail "a project cloned from the profile's repo_url failed: $(cat "$T/out.item8")"
+[ -d "$T/home/repos/cached/.git" ] && [ "$(jq -r .landed "$T/report.item8.json")" = 0123456789abcdef ] && ran_case || fail "the clone of the profile's repo_url template was not made or the item did not run"
+# a template with no {name} is refused, naming the key
+jq --arg t "$T/forge/fixed.git" '. + {repo_url:$t}' "$T/home/host.json.orig" > "$T/home/host.json"; rm -rf "$T/home/repos/cached"
+claim item9 cached; work item9 && ran_case || fail "a template without {name} failed the worker"
+grep -q "repo_url" "$T/out.item9" && jq -e '.outcome.reason | contains("repoUnreadable")' "$T/report.item9.json" >/dev/null && [ ! -e "$T/home/repos/cached" ] && ran_case || fail "a template without {name} was not refused naming repo_url"
+cp "$T/home/host.json.orig" "$T/home/host.json"
 # reap: what a killed worker left is kept and destroyed by the same code
 mkdir -p "$T/home/runs/item7" "$T/tmp/lung-run.dead" "$T/tmp/lung-run.dead/journals"
 git -C "$T/clone" worktree add -q "$T/clone.wt/agent-item7" -b agent/item7 origin/main

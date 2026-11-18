@@ -5,7 +5,7 @@
 # (2) re-attach: a run record of this host whose worker is dead has its worktree destroyed (this script made it); its lease lapses by itself, nobody is told;
 # (3) read the pool (`lung-q snapshot` and `outcomes`), run `pool-fold choose` (the same `choose` as LungSpec.Pool.choose, pure, on the snapshot); (4) claim THAT item by id (`lung-q claim`: the store's own
 # conditional read, one winner; the loser chooses again, up to 3 times); (5) print the claim; with --run: renew the lease from a sidecar every LUNG_POOL_BEAT seconds (lease LUNG_POOL_LEASE),
-# lease a worktree (lung: worktrunk, scripts/wt switch -c agent/<item>; ANY OTHER PROJECT, a witt3rd repository by name: a plain git worktree of this host's clone cache, pool/repo-cache, made from the freshly fetched origin/main),
+# lease a worktree (lung: worktrunk, scripts/wt switch -c agent/<item>; ANY OTHER PROJECT, a repository by name: a plain git worktree of this host's clone cache, pool/repo-cache, made from the freshly fetched origin/main),
 # run lung's OWN task entry (the lung clone's scripts/task, against that worktree: the jail with that repository's own lander files read-only, its own fast checks (LAND_GATES_CMD) or none, the harness commit) on the item
 # with the LIVE model, read the typed outcome, `lung-q finish` it (outcome, kind, sha, verdict, calls, tokens, wall, inference seconds), and DESTROY the worktree, scratch dir (journal, per-run python store)
 # and mock server in a trap, always. A refused renewal (the lease is lost: another host took the item) stops the worker and reports nothing. The agent's commit stays on the branch agent/<item>; NOTHING is pushed
@@ -265,7 +265,7 @@ xpath=$(jq -r --arg p "$project" '(.tools[$p] // []) | map(. + "/bin") | join(":
 [ "$project" != bad ] || { fin '{"outcome":"blocked","kind":"badProject"}'; reported=1; exit 0; }
 if [ -n "$foreign" ]; then
   [ -x "$tool/scripts/task" ] || { fin '{"outcome":"blocked","kind":"noRepoForProject"}'; reported=1; exit 0; }   # no lung clone here to run scripts/task from
-  if [ -z "$repo" ]; then repo=$("$HERE/repo-cache" "$project" 2>"$r/cache.err") || { say "repo-cache $project: $(cat "$r/cache.err")"; fin '{"outcome":"blocked","kind":"repoUnreadable"}'; reported=1; exit 0; }; echo "$repo" > "$r/repo"; fi
+  if [ -z "$repo" ]; then repo=$(LUNG_REPO_URL=$(jq -r --arg n "$project" '.repo_urls[$n] // ((.repo_url // empty | select(contains("{name}"))) | split("{name}") | join($n))' "$PROF") "$HERE/repo-cache" "$project" 2>"$r/cache.err") || { say "repo-cache $project: $(cat "$r/cache.err")"; fin '{"outcome":"blocked","kind":"repoUnreadable"}'; reported=1; exit 0; }; echo "$repo" > "$r/repo"; fi
 fi
 if [ -z "$repo" ]; then fin '{"outcome":"blocked","kind":"noRepoForProject"}'; reported=1; exit 0; fi
 timeout 60 git -C "$repo" fetch -q origin main 2>/dev/null
