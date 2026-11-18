@@ -3,6 +3,7 @@ import LungSpec.QueueCli
 import LungSpec.QueueConn
 import LungSpec.BlockDigest
 import LungSpec.Requeue
+import LungSpec.BlocksProgram
 /-! # The pool's queue port: the store's verbs over `psql`
 
 The port of the leased work queue (`VbmDispatcher.Pool`'s store laws: send once, claim with one winner, renew and finish fenced by the delivery number, snapshot, outcomes), implemented as a client of Postgres with the `lung` functions of
@@ -98,47 +99,21 @@ def runAlert (cmd text : String) : IO Bool := do
     pure (code == 0)
   catch _ => pure false
 
+/-- The ports of `LungSpec.BlocksProgram`: each is one call against the store, the cursor file, the output or the operator's alert command. The program (`LungSpec.BlocksProgram.blocks`) and its performance (`Prog.run`) are the spec's. -/
+def blocksPorts (c : Conn) (out : String → IO Unit) (save : String → Nat × Nat → IO Unit) (alertRun : String → String → IO Bool) : LungSpec.BlocksProgram.Ports IO where
+  outcomes := outcomes c LungSpec.BlocksProgram.queueName
+  readCursor file := (do pure (some (← IO.FS.readFile file))) <|> pure none
+  original m := original c LungSpec.BlocksProgram.queueName m
+  send id body := send c LungSpec.BlocksProgram.queueName id body
+  out := out
+  errLine := IO.eprintln
+  alert := alertRun
+  save := save
+
 /-- `lung-queue blocks`: the queue `pool`'s outcomes, digested since the cursor in `file` (`LungSpec.BlockDigest`: the pair (finish instant, message id); a missing file, or an old one-integer file that is migrated with one line, means from now). With `--requeue`, each new block is planned by `planner` (`LungSpec.Requeue.plan`) and an infrastructure block is sent again, its original body unchanged, under `retryId`. The text goes to `out`; the alert command (`--alert`) runs when the exit code would be 10; only then, and only if the alert did not fail, the new cursor goes to `save` (`LungSpec.Requeue.settle`). The exit code is the spec's. -/
 def blocksWith (planner : List String → LungSpec.BlockDigest.Row → Bool → LungSpec.Requeue.Plan) (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts)
-    (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor) (alertRun : String → String → IO Bool := runAlert) : IO UInt32 := do
-  match ← outcomes c "pool" with
-  | .error e => IO.eprintln e.message; pure e.exit.toUInt32
-  | .ok ls =>
-    let js := ls.map LungSpec.BlockDigest.ofLine
-    let saved ← (do pure (some (← IO.FS.readFile file))) <|> pure none
-    match LungSpec.BlockDigest.startCursor saved js with
-    | none => IO.eprintln s!"lung-queue: the cursor file {file} does not hold a cursor (AT_MICROSECONDS MSGID)"; pure LungSpec.QueueCli.exitRefused.toUInt32
-    | some (cur, migrated) =>
-      if migrated then out (LungSpec.BlockDigest.migratedLine cur)
-      let d := LungSpec.BlockDigest.digest cur js
-      let kinds := LungSpec.Requeue.kindsOf o.kinds
-      let mut bodies : List (Option String) := []
-      for m in LungSpec.Requeue.wanted o d do
-        let b ← match ← original c "pool" m with
-          | .ok t => pure (LungSpec.Requeue.readBody (LungSpec.BlockDigest.ofLine t))
-          | .error _ => pure none
-        bodies := bodies ++ [b]
-      let f := planner kinds
-      let mut failed : Option Err := none
-      for (n, b) in LungSpec.Requeue.sendsOf f o d bodies do
-        if failed.isNone then
-          match ← send c "pool" n b with
-          | .ok _ => pure ()
-          | .error e => failed := some e
-      match failed with
-      | some e => IO.eprintln e.message; pure e.exit.toUInt32
-      | none =>
-        let ps := LungSpec.Requeue.planAllBy f d.blocked bodies
-        let text := LungSpec.Requeue.renderR o.requeue d ps
-        let code := LungSpec.Requeue.exitR o.requeue d ps
-        out text
-        let alerted ← match LungSpec.Requeue.alertOf o code with
-          | some cmd => do pure (some (← alertRun cmd text))
-          | none => pure none
-        let (final, advance) := LungSpec.Requeue.settle code alerted
-        if advance then save file d.cursor
-        pure final.toUInt32
-
+    (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor) (alertRun : String → String → IO Bool := runAlert) : IO UInt32 :=
+  (LungSpec.BlocksProgram.Prog.run (blocksPorts c out save alertRun) (LungSpec.BlocksProgram.blocks planner file o)).map Nat.toUInt32
 def blocks (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor)
     (alertRun : String → String → IO Bool := runAlert) : IO UInt32 :=
   blocksWith LungSpec.Requeue.plan c file o out save alertRun
