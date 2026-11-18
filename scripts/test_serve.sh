@@ -16,7 +16,7 @@ printf '{"msg_id":9,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at
 printf '{"msg_id":9,"gen":1,"body":%s}\n' "$body" > "$T/claim.item"
 cat > "$T/bin/psql" <<PSQL
 #!/bin/sh
-q=\$(cat); printf '%s\n' "\$q" >> "$T/log"
+q=\$(cat); printf '%s\n' "\$q" >> "$T/log"; printf '%s\n' "\$@" >> "$T/args"
 case "\$q" in
   *lung.snapshot*) printf '%s %s %s %s\\n' "\$PGHOST" "\$PGPORT" "\$PGDATABASE" "\$PGUSER" > "$T/conn"; [ -z "\$HANG" ] || sleep 30; [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
   *lung.outcomes*) :;;
@@ -41,7 +41,7 @@ chmod +x "$T/bin/psql" "$T/bin/lung-work"
 jq -n '{id:"h1", queue:{host:"profile.example", port:6000, db:"pdb"}, labels:["lean"], quantum:600, patience:120, pressureCeil:1000000, memCeil:1000000, diskFloorGB:0, memFloorGB:0, sysCpuCeil:1000000, sysMemCeil:1000000, orchestrate_wall_s:3600}' > "$T/profile.json"
 serve() { env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$@" "$D" "$T/profile.json" pool 120 30 > "$T/out" 2> "$T/err"; }
 count() { grep -c -- "$1" "$T/log" 2>/dev/null || true; }
-reset() { rm -f "$T/log" "$T/snapshot" "$T/reaped" "$T/reap.profile" "$T/worker.claim" "$T/worker.report" "$T/worker.tmpdir" "$T/spec.copy"; rm -rf "$T/kept/"* "$T/home/runs/"* "$T/home/pool.off"; }
+reset() { rm -f "$T/args" "$T/log" "$T/snapshot" "$T/reaped" "$T/reap.profile" "$T/worker.claim" "$T/worker.report" "$T/worker.tmpdir" "$T/spec.copy"; rm -rf "$T/kept/"* "$T/home/runs/"* "$T/home/pool.off"; }
 
 # an empty pool: nothing claimed, no run record
 reset; serve && ran_case || fail "an empty pool: serve failed"
@@ -117,6 +117,32 @@ reset; rm -f "$T/conn"; cp "$T/snap.item" "$T/snapshot"; serve LUNG_POOL_PORT=70
 jq 'del(.queue)' "$T/profile.json" > "$T/profile.noqueue.json"; reset; rm -f "$T/conn"; cp "$T/snap.item" "$T/snapshot"
 rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.noqueue.json" pool 120 30 > "$T/out" 2> "$T/err" || rc=$?
 [ "$rc" = 2 ] && grep -q 'no `queue.host`' "$T/err" && [ ! -e "$T/conn" ] && ran_case || fail "a profile with no queue and no environment was not refused naming queue.host (exit $rc)"
+# the claim reads the address (mesh wiring step 1, flag `addressed` in the profile, absent = off): rows are built from the item body plus extra keys; the claim is by the id the fake psql was handed (`id=`)
+jq '.addressed = 1' "$T/profile.json" > "$T/profile.addr.json"
+mkrow() { jq -nc --argjson m "$1" --arg id "$2" --argjson prio "$3" --argjson vis "$4" --argjson extra "$5" '{msg_id:$m,gen:(if $vis then 0 else 1 end),visible:$vis,exhausted:false,host:(if $vis then null else "x" end),enq_at:1000,vt_at:(if $vis then 1000 else 3000 end),db_now:2000,body:({id:$id,deps:[],keys:[],class:"impl",needs:["lean"],project:"lung",retries:1,priority:$prio,intent:"make the change",done_when:"made"} + $extra)}'; }
+claimed_id() { sed -n 's/^id=//p' "$T/args" 2>/dev/null | head -1; }
+tick_as() { env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$D" "$1" pool 120 30 > "$T/out" 2> "$T/err"; }
+# (a) today's items: the same claim with the flag on and off
+for prof in profile.json profile.addr.json; do
+  reset; { mkrow 1 a 1 true '{}'; mkrow 2 b 5 true '{}'; } > "$T/snapshot"; tick_as "$T/$prof" && ran_case || fail "(a) $prof: serve failed"
+  [ "$(claimed_id)" = b ] && [ "$(count lung.claim)" = 1 ] && ran_case || fail "(a) today's items were not claimed as before under $prof (claimed '$(claimed_id)')"
+done
+# (b) a steer of a held item is not claimed (the plain item is); with the flag off it is an ordinary item; once its target has ended it is claimed
+reset; { mkrow 1 t 1 false '{}'; mkrow 2 s 9 true '{"about":"t"}'; mkrow 3 n 1 true '{}'; } > "$T/snapshot"; tick_as "$T/profile.addr.json" && ran_case || fail "(b) a steer: serve failed"
+[ "$(claimed_id)" = n ] && ran_case || fail "(b) a steer of a held item was claimed (claimed '$(claimed_id)')"
+reset; { mkrow 1 t 1 false '{}'; mkrow 2 s 9 true '{"about":"t"}'; mkrow 3 n 1 true '{}'; } > "$T/snapshot"; tick_as "$T/profile.json" && ran_case || fail "(b) a steer, flag off: serve failed"
+[ "$(claimed_id)" = s ] && ran_case || fail "(b) with the flag off a steer is an ordinary item, as today (claimed '$(claimed_id)')"
+reset; { mkrow 2 s 9 true '{"about":"t"}'; mkrow 3 n 1 true '{}'; } > "$T/snapshot"; tick_as "$T/profile.addr.json" && ran_case || fail "(b) a steer of an ended item: serve failed"
+[ "$(claimed_id)" = s ] && ran_case || fail "(b) a steer whose target has ended was not claimed (claimed '$(claimed_id)')"
+# (c) a malformed `to` is not claimed, the tick ends as for "nothing to do" (exit 0, no claim), the typed refusal is on stderr, the row stays
+reset; mkrow 1 m 5 true '{"to":7}' > "$T/snapshot"; tick_as "$T/profile.addr.json" && ran_case || fail "(c) a malformed to: serve failed"
+[ "$(count lung.claim)" = 0 ] && grep -q 'addressed: item m is not claimed' "$T/err" && grep -q 'dispatch: idle' "$T/err" && ran_case || fail "(c) a malformed to was claimed, or not told on stderr"
+# (d) flag on, `to` set, this host has no identities: not claimed
+reset; { mkrow 1 w 9 true '{"to":"cookie"}'; mkrow 2 n 1 true '{}'; } > "$T/snapshot"; tick_as "$T/profile.addr.json" && ran_case || fail "(d) a to: serve failed"
+[ "$(claimed_id)" = n ] && ran_case || fail "(d) a row with to was claimed by a host without identities (claimed '$(claimed_id)')"
+reset; mkrow 1 w 9 true '{"to":"cookie"}' > "$T/snapshot"; tick_as "$T/profile.addr.json" && ran_case || fail "(d) a lone to: serve failed"
+[ "$(count lung.claim)" = 0 ] && ran_case || fail "(d) a lone row with to was claimed"
+# (the two mutants, a filter that drops nothing and one that drops every row with `about`, are run against the same tick in `lung-check` (Lung.DispatchTickCheck), where the filter can be swapped; each is caught there)
 # an off host reads no queue at all
 reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"
 [ ! -e "$T/log" ] && ran_case || fail "an off host read the queue"

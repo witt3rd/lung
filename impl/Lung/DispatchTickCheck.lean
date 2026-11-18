@@ -14,10 +14,10 @@ def count (s sub : String) : Nat := (s.splitOn sub).length - 1
 def profileJson : Json :=
   Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750), ("diskFloorGB", 0), ("memFloorGB", 0), ("sysCpuCeil", 300), ("sysMemCeil", 100)]
 
-def row (msg : Nat) (id : String) (prio : Nat) (visible : Bool := true) (host : Option String := none) : String :=
+def row (msg : Nat) (id : String) (prio : Nat) (visible : Bool := true) (host : Option String := none) (extra : List (String × Json) := []) : String :=
   (Json.mkObj [("msg_id", msg), ("gen", if visible then 0 else 1), ("visible", visible), ("exhausted", false), ("host", match host with | some h => Json.str h | none => Json.null),
     ("enq_at", 1000), ("vt_at", if visible then 1000 else 3000), ("db_now", 2000),
-    ("body", Json.mkObj [("id", id), ("deps", Json.arr #[]), ("keys", Json.arr #[]), ("class", "impl"), ("needs", Json.arr #["lean"]), ("project", "lung"), ("retries", 1), ("priority", prio)])]).compress
+    ("body", Json.mkObj (([("id", Json.str id), ("deps", Json.arr #[]), ("keys", Json.arr #[]), ("class", "impl"), ("needs", Json.arr #["lean"]), ("project", "lung"), ("retries", (1:Nat)), ("priority", prio)] : List (String × Json)) ++ extra))]).compress
 
 /-- A scratch directory with a fake psql: snapshot reads answer `snap.N` (the last one repeats), outcomes `outs`, claims `claim.out`; every call is logged. -/
 def withScratch {α : Type} (snaps : List (List String)) (outs : List String) (claimOut : String) (psqlExit : Nat) (act : String → IO α) : IO α := do
@@ -33,7 +33,7 @@ def withScratch {α : Type} (snaps : List (List String)) (outs : List String) (c
   IO.setAccessRights s!"{dir}/psql" { user := rwx, group := rwx, other := rwx }
   try act dir finally IO.FS.removeDirAll dir
 
-def profile₀ : Profile := ⟨"h1", ["lean"], ⟨600, 120, 250, 750, 0, 0, 300, 100⟩⟩
+def profile₀ : Profile := { id := "h1", labels := ["lean"], params := ⟨600, 120, 250, 750, 0, 0, 300, 100⟩ }
 
 def envOf (dir : String) (queue : String := "pool") : Env :=
   { profile := profile₀, conn := { psql := #[s!"{dir}/psql"] }, queue, lease := 120, paths := { cgroupSlice := none, procPressure := s!"{dir}/no-pressure-files", offSwitch := s!"{dir}/off", diskDir := dir, now := 0 }, clock := pure 2000 }
@@ -75,6 +75,59 @@ def failures (run : Env → IO Result) : IO (List String) := do
     if (← run (envOf dir)).ended != .idle then note "(e) an empty queue did not end idle"
   badR.get
 
+/-- The profile with the `addressed` switch on, and the env of a scratch directory under it. -/
+def envOn (dir : String) : Env := { envOf dir with profile := { profile₀ with addressed := true } }
+
+/-- Mutant: a filter that drops nothing. -/
+def dropsNothing : Bool → List String → List String × List (String × LungSpec.Addressing.Refusal) := fun _ l => (l, [])
+
+/-- Mutant: a filter that drops every row whose body has an `about` (and is blind to the rest of the address). -/
+def dropsAbout : Bool → List String → List String × List (String × LungSpec.Addressing.Refusal) := fun _ l =>
+  (l.filter fun line => match Json.parse line with
+    | .ok j => match j.getObjVal? "body" with
+      | .ok b => (b.getObjVal? "about").toOption.isNone
+      | .error _ => true
+    | .error _ => true, [])
+
+/-- The claim reads the address (mesh wiring step 1): (a) today's items are claimed as before, flag on and off; (b) a steer of a held item is not claimed, and is claimed once its target has ended; (c) a malformed `to` is not claimed, the tick ends idle;
+(d) a `to` is not claimed by a host without identities; and with the flag off every one of these rows is claimed as today. -/
+def addressedFailures (run : Env → IO Result) : IO (List String) := do
+  let badR ← IO.mkRef ([] : List String)
+  let note (m : String) : IO Unit := badR.modify (· ++ [m])
+  let claimed := "{\"msg_id\":9,\"gen\":1,\"body\":{\"id\":\"b\"}}\n"
+  let chose (r : Result) : Option String := r.claimed.map (·.1)
+  -- (a) today's items, flag on: the higher priority, as with the flag off
+  withScratch [[row 1 "a" 1, row 2 "b" 5]] [] claimed 0 fun dir => do
+    let r ← run (envOn dir)
+    if chose r != some "b" then note s!"(a) flag on: claimed {chose r}, not b"
+  -- (b) a steer of a held item (priority 9) is not claimed: the plain item is; the steer and the held target both stay
+  let held := row 1 "t" 1 (visible := false) (host := some "x")
+  let steer := row 2 "s" 9 (extra := [("about", "t")])
+  withScratch [[held, steer, row 3 "n" 1]] [] claimed 0 fun dir => do
+    let r ← run (envOn dir)
+    if chose r != some "n" then note s!"(b) a steer of a held item: claimed {chose r}, not n"
+  --     with the flag off the steer is an ordinary item, as today
+  withScratch [[held, steer, row 3 "n" 1]] [] claimed 0 fun dir => do
+    let r ← run { envOn dir with profile := profile₀ }
+    if chose r != some "s" then note s!"(b) flag off: claimed {chose r}, not s (the old behaviour)"
+  --     the target has ended (no live row): the steer is an ordinary item
+  withScratch [[steer, row 3 "n" 1]] [] claimed 0 fun dir => do
+    let r ← run (envOn dir)
+    if chose r != some "s" then note s!"(b) a steer of an ended item: claimed {chose r}, not s"
+  -- (c) a malformed `to`: nothing is claimed, the tick ends idle, the row stays
+  withScratch [[row 1 "m" 5 (extra := [("to", (7 : Nat))])]] [] claimed 0 fun dir => do
+    let r ← run (envOn dir)
+    if r.ended != .idle then note s!"(c) a malformed `to` ended {repr r.ended}, not idle"
+    if has ((← (IO.FS.readFile s!"{dir}/log") <|> pure "")) "lung.claim" then note "(c) a malformed `to` was claimed"
+  -- (d) a `to` on a host without identities: not claimed; a plain item beside it is
+  withScratch [[row 1 "w" 9 (extra := [("to", "cookie")]), row 2 "n" 1]] [] claimed 0 fun dir => do
+    let r ← run (envOn dir)
+    if chose r != some "n" then note s!"(d) a row with `to`: claimed {chose r}, not n"
+  withScratch [[row 1 "w" 9 (extra := [("to", "cookie")])]] [] claimed 0 fun dir => do
+    if (← run (envOn dir)).ended != .idle then note "(d) a lone row with `to` did not end idle"
+    if has ((← (IO.FS.readFile s!"{dir}/log") <|> pure "")) "lung.claim" then note "(d) a row with `to` was claimed"
+  badR.get
+
 def cliCases : IO (List String) := do
   let badR ← IO.mkRef ([] : List String)
   let note (m : String) : IO Unit := badR.modify (· ++ [m])
@@ -107,6 +160,18 @@ def selfTest : IO UInt32 := do
   unless honest.isEmpty do
     for l in honest do IO.eprintln s!"[dispatch-tick] {l}"
     bad := bad + 1
+  -- the claim reads the address; today's cases hold with the flag on; and the suite catches a filter that drops nothing and one that drops every row with `about`
+  let flagOn (e : Env) : IO Result := tick { e with profile := { e.profile with addressed := true } }
+  let onFailures ← failures flagOn
+  unless onFailures.isEmpty do
+    for l in onFailures do IO.eprintln s!"[dispatch-tick] flag on: {l}"
+    bad := bad + 1
+  let ad ← addressedFailures tick
+  unless ad.isEmpty do
+    for l in ad do IO.eprintln s!"[dispatch-tick] {l}"
+    bad := bad + 1
+  if (← addressedFailures fun e => tick { e with addressed := dropsNothing }).isEmpty then IO.eprintln "[dispatch-tick] a filter that drops nothing passes (the suite cannot fail)"; bad := bad + 1
+  if (← addressedFailures fun e => tick { e with addressed := dropsAbout }).isEmpty then IO.eprintln "[dispatch-tick] a filter that drops every row with `about` passes (the suite cannot fail)"; bad := bad + 1
   let c ← cliCases
   unless c.isEmpty do
     for l in c do IO.eprintln s!"[dispatch-tick] {l}"

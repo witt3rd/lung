@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Std.Time
+import LungSpec.AddressedRows
 import LungSpec.DispatchTickPlan
 import LungSpec.DispatchTickRead
 import Lung.Dispatch
@@ -44,6 +45,8 @@ structure Env where
   paths : Lung.DispatchHost.Paths
   /-- The tick's own clock, seconds. -/
   clock : IO Nat
+  /-- The claim's reading of the address (`LungSpec.AddressedRows.filter`, the flag being the profile's `addressed`); a field only so that the suite can swap in a wrong one and see it caught. -/
+  addressed : Bool → List String → List String × List (String × LungSpec.Addressing.Refusal) := LungSpec.AddressedRows.filter
 
 /-- What a tick leaves: how it ended, and when it started something, the item's name and body as the store has them. -/
 structure Result where
@@ -61,6 +64,9 @@ def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (O
       match ← Lung.PoolQueue.outcomes e.conn e.queue with
       | .error _ => pure .storeDown
       | .ok outs =>
+        -- with `addressed` on, the rows this host does not serve never reach `choose` (they stay in the store); a row whose address does not decode is told, with its typed refusal
+        let (data, refused) := e.addressed e.profile.addressed data
+        for (id, why) in refused do IO.eprintln (LungSpec.AddressedRows.refusalLine id why)
         let lb : Lung.PoolRows.Labels := { hostId := fun n => some (hostIdOf n), all := e.profile.labels }
         match Lung.PoolRows.queueOf lb data outs with
         | .error why => IO.eprintln s!"dispatch: the store's rows cannot be read: {why}"; pure .storeDown
