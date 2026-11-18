@@ -9,6 +9,7 @@ import LungSpec.WorkLaunch
 import LungSpec.WorkOutcome
 import LungSpec.WorkRun
 import LungSpec.WorkSteps
+import LungSpec.WorkCalls
 import LungSpec.RepoUrl
 import Lung.OrchestrateWorkspace
 
@@ -29,6 +30,9 @@ abbrev Env := Array (String × Option String)
 /-- A process, never an exception for a non-zero exit: its exit code, stdout and stderr. -/
 def sh (cmd : String) (args : Array String) (cwd : Option String := none) (env : Env := #[]) : IO (UInt32 × String × String) :=
   Lung.OrchestrateWorkspace.exec cmd args cwd env
+
+/-- Run a `LungSpec.WorkCalls.Call`: the spec names the process, this starts it. -/
+def perform (c : WorkCalls.Call) : IO (UInt32 × String × String) := sh c.cmd c.args.toArray c.cwd c.env.toArray
 
 def trimmed (s : String) : String := s.trimAscii.toString
 
@@ -172,10 +176,11 @@ def run (c : Ctx) : IO UInt32 := do
   let askCache := WorkSteps.runsCache foreign supplied
   let prep := WorkSteps.prepOf c.prof project
   let mut made : Made := { project }
+  let mut x := WorkCalls.Setup.start foreign project tool prep
   -- the project, the tool, the clone
   if let some r ← stopAt c made (WorkSteps.projectGate project) then return r
   if checkTool then
-    if let some r ← stopAt c made (WorkSteps.gTool (WorkSteps.okCode (← executable? s!"{tool}/scripts/task"))) then return r
+    if let some r ← stopAt c made (WorkSteps.gTool (← perform (WorkCalls.toolCall x)).1.toNat) then return r
   let mut repo := supplied
   if askCache then
     -- the clone URL is the host profile's data (`LungSpec.RepoUrl`): a refusal ends the item like a clone that failed, saying which key is wrong
@@ -184,39 +189,44 @@ def run (c : Ctx) : IO UInt32 := do
       say c s!"repo-cache {project}: {RepoUrl.message r}"
       return ← endWith c made (WorkSteps.gCache 2 |>.getD WorkSteps.badItem)
     | .ok url =>
-      let (code, out, err) ← sh s!"{tool}/pool/repo-cache" #[project] none #[("LUNG_REPO_URL", some url)]
+      x := x.withUrl url
+      let (code, out, err) ← perform (WorkCalls.cacheCall x)
       if let some k := WorkSteps.gCache code.toNat then say c s!"repo-cache {project}: {trimmed err}"; return ← endWith c made k
       repo := trimmed out
   if let some r ← stopAt c made (WorkSteps.gRepo (WorkSteps.foundCode repo)) then return r
   made := { made with repo }
+  x := x.withRepo repo
   recordMade c made
-  discard <| sh "timeout" #["60", "git", "-C", repo, "fetch", "-q", "origin", "main"]
+  discard <| perform (WorkCalls.fetchCall repo)
   -- the branch: the first free name (WorkBranch)
-  let (_, refs, _) ← sh "git" #["-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/"]
+  let (_, refs, _) ← perform (WorkCalls.refsCall repo)
   let taken := WorkSteps.takenOf refs
   let branch := WorkPlan.branchOf taken c.id
   let tid := WorkRun.taskIdOf branch
   made := { made with branch }
+  x := x.withBranch branch c.id
   -- the scratch: everything the run creates lives here or in the worktree
   let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
-  let (_, sOut, _) ← sh "mktemp" #["-d", s!"{tmp}/lung-run.XXXXXX"]
+  let (_, sOut, _) ← perform (WorkCalls.scratchCall tmp)
   let scratch := trimmed sOut
   made := { made with scratch }
   recordMade c made
   -- the worktree
   let mut work := ""
   if own then
-    let (code, out, err) ← sh "scripts/wt" #["switch", "-c", branch, "--base", "origin/main", "--no-cd", "--yes", "--format", "json"] (some repo)
+    let (code, out, err) ← perform (WorkCalls.worktreeCall x)
     if let some k := WorkSteps.gWorktree code.toNat then say c s!"worktree failed: {trimmed out} {trimmed err}"; return ← endWith c made k
     work := WorkSteps.worktreePath out
-    discard <| sh "scripts/wt" #["config", "state", "vars", "set", s!"claim={c.id}", "--branch", branch] (some repo)
+    discard <| perform (WorkCalls.claimVarCall x)
   else
     work := WorkRun.foreignWork repo tid
-    let (code, _, err) ← sh "git" #["-C", repo, "worktree", "add", "-q", work, "-b", branch, "origin/main"]
+    x := x.withWork work
+    let (code, _, err) ← perform (WorkCalls.worktreeCall x)
     if let some k := WorkSteps.gWorktree code.toNat then say c s!"worktree failed: {trimmed err}"; return ← endWith c made k
   let toolDir := WorkRun.toolDir project work tool
-  let base := trimmed (← sh "git" #["-C", work, "rev-parse", "HEAD"]).2.1
+  let base := trimmed (← perform (WorkCalls.headCall work)).2.1
   made := { made with work, base }
+  x := x.withWork work
   recordMade c made
   say c s!"worktree {work} (project {project}, branch {branch}, base {WorkSteps.short base})"
   for d in ["home", "journals", "tmp"] do IO.FS.createDirAll s!"{scratch}/{d}"
@@ -226,20 +236,22 @@ def run (c : Ctx) : IO UInt32 := do
   let xro := WorkRun.roPath xtools (WorkSteps.listOf c.prof "ro" project)
   let oldPath := (← IO.getEnv "PATH").getD ""
   let penv : Env := (WorkSteps.pathEnv xpath oldPath).toArray
+  x := x.withEnv penv.toList (secondsOr c.prof "prep_s" 900) (secondsOr c.prof "build_s" 900)
   -- PREP: the project's own setup, outside the jail, harness time
-  if let some pcmd := prep then
-    let (code, out, err) ← sh "timeout" #["--foreground", toString (secondsOr c.prof "prep_s" 900), "bash", "-c", pcmd] (some work) penv
+  if let some call := WorkCalls.prepCall x then
+    let (code, out, err) ← perform call
     IO.FS.writeFile s!"{scratch}/prep.log" (out ++ err)
     say c s!"prep: exit {code}"
     if let some r ← stopAt c made (WorkSteps.gPrep code.toNat) then return r
   -- PREBUILD: bring the worktree's build up to date with the targets the finish gate names, outside the jail
   if own then
-    if ← executable? s!"{work}/.land/land.d/prepare" then discard <| sh "./.land/land.d/prepare" #[] (some work) penv
-    let (_, targets, _) ← sh "python3" #["-c", "import importlib.util as u, sys\ns = u.spec_from_file_location('g', sys.argv[1] + '/scripts/gate-finish.py'); m = u.module_from_spec(s); s.loader.exec_module(m); print(*m.BUILD)", work]
+    if ← executable? s!"{work}/.land/land.d/prepare" then discard <| perform (WorkCalls.prepareCall work x.penv)
+    let (_, targets, _) ← perform (WorkCalls.targetsCall work)
     let ts := WorkRun.words (trimmed targets)
-    unless ts.isEmpty do
+    x := x.withTargets ts
+    if let some call := WorkCalls.buildCall x then
       let t0 ← nowMs
-      let (code, out, err) ← sh "timeout" (#["--foreground", toString (secondsOr c.prof "build_s" 900), "mise", "exec", "--"] ++ ts.toArray) (some work) penv
+      let (code, out, err) ← perform call
       IO.FS.writeFile s!"{scratch}/build.log" (out ++ err)
       say c s!"prebuild: {" ".intercalate ts}: exit {code} in {(← nowMs) - t0 |>.div 1000}s"
       if let some r ← stopAt c made (WorkSteps.gBuild code.toNat) then return r
