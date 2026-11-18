@@ -1,6 +1,7 @@
 import VbmOrchestrator
 import LungSpec.AgentEnd
 import LungSpec.OrchestrateAgentRead
+import LungSpec.OrchestrateMainRead
 import Lung.OrchestrateAgent
 /-! # The orchestrator's agent port, first deployment: `scripts/task` as the agent step
 
@@ -13,18 +14,8 @@ environment as DATA), and takes from the result exactly what the machine needs: 
 namespace Lung.OrchestrateTaskAgent
 open VbmOrchestrator Lung.OrchestrateAgent
 
-structure Spec where
-  /-- The command that runs `scripts/task` (the claim's `bash -c '... scripts/task "${@:3}"' _ TOOLDIR WALL`), before the task's own arguments. -/
-  command : Array String
-  cwd : String
-  /-- Set (`some`) or removed (`none`) in the agent's environment, over the orchestrator's own. -/
-  env : Array (String × Option String) := #[]
-  workdir : String
-  journal : String
-  scratch : String
-  taskId : String
-  prompt : String
-  session : Bool := true
+/-- The agent step's spec: the decoded run spec's agent part (`LungSpec.OrchestrateMainRead.AgentSpec`: command, cwd, environment, worktree, journal, scratch, task id, prompt, session). -/
+abbrev Spec := LungSpec.OrchestrateMainRead.AgentSpec
 
 /-- `scripts/task`'s arguments: the id and the prompt; or `--continue ID MESSAGE-FILE` (the same session, the failure read whole from the file). -/
 def argsOf (sp : Spec) (feedbackFile : Option String) : Array String :=

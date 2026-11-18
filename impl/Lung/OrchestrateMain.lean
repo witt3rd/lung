@@ -17,29 +17,19 @@ The judge is `Lung.OrchestrateJudge.ask`: after a failed round it asks the decis
 namespace Lung.OrchestrateMain
 open Lean VbmOrchestrator Lung.Orchestrate
 
-structure RunSpec where
-  cfg : Config
-  /-- Wall-clock deadline, ms since the Unix epoch; none: no deadline. -/
-  deadlineMs : Option Nat
-  agent : Lung.OrchestrateTaskAgent.Spec
-  /-- The lander's command, before `--validate COMMIT` / `--push SHA` (for instance `mise exec -- .land/land-direct`); run in the worktree. -/
-  lander : Array String
-
-def RunSpec.ofDecoded (d : LungSpec.OrchestrateMainRead.Decoded) : RunSpec :=
-  { cfg := { fuse := d.fuse, reviewers := d.reviewers }, deadlineMs := d.deadlineMs, lander := d.lander
-    agent := { command := d.command, cwd := d.cwd, env := d.env, workdir := d.workdir, journal := d.journal, scratch := d.scratch,
-               taskId := d.taskId, prompt := d.prompt, session := d.session } }
+/-- The run spec as the interpreter drives it: `LungSpec.OrchestrateMainRead.Decoded` itself (the decode already has the ports' shape). -/
+abbrev RunSpec := LungSpec.OrchestrateMainRead.Decoded
 
 /-- The decode is `LungSpec.OrchestrateMainRead.read`; this only binds its result to the ports' spec. -/
 def RunSpec.ofJson (j : Json) : Except String RunSpec :=
   match LungSpec.OrchestrateMainRead.read j with
   | .error r => .error r.text
-  | .ok d => .ok (RunSpec.ofDecoded d)
+  | .ok d => .ok d
 
-/-- The journal's model calls that got a reply, and the prompt and cached tokens they used (the tally is `LungSpec.OrchestrateMainRead.tallyEntries`; an unreadable journal is zeros, it decides nothing). -/
+/-- The journal's model calls that got a reply, and the prompt and cached tokens they used (the tally is `LungSpec.OrchestrateMainRead.tallyOfRead`: an unreadable journal is zeros, by that function). -/
 def totals (journal : String) : IO LungSpec.OrchestrateMainRead.Tally := do
-  let some (_, entries) ← (try pure (some (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) none (writer := false))) catch _ => pure none) | pure ⟨0, 0, 0⟩
-  pure (LungSpec.OrchestrateMainRead.tallyEntries entries.toList)
+  let got ← (try pure (some (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) none (writer := false))) catch _ => pure none)
+  pure (LungSpec.OrchestrateMainRead.tallyOfRead (got.map (·.2.toList)))
 
 def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
 
@@ -66,8 +56,9 @@ def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : I
       IO.println (LungSpec.OrchestrateMainRead.reportLine o l spent (← rounds.get) (← totals sp.agent.journal) (← commit.get))
     external := pure (LungSpec.OrchestrateMainRead.externalEvent sp.deadlineMs (← nowMs))
     trace := fun a e ms => do
-      let i ← n.modifyGet fun i => (i, i + 1)
-      trace.putStrLn (LungSpec.OrchestrateMainRead.traceLine i ((← IO.monoMsNow) - t0) ms a e)
+      let now ← IO.monoMsNow
+      let (i, atMs) ← n.modifyGet fun i => let st := LungSpec.OrchestrateMainRead.stampOf i t0 now; ((st.1, st.2.1), st.2.2)
+      trace.putStrLn (LungSpec.OrchestrateMainRead.traceLine i atMs ms a e)
       trace.flush }
 
 /-- Say why the entry does not start, and its exit code (`LungSpec.OrchestrateMainRead.Failure`). -/
@@ -82,7 +73,7 @@ def main (args : List String) : IO UInt32 := do
     match readText path got >>= decodeText with
     | .error f => refuse f
     | .ok d =>
-      let sp := RunSpec.ofDecoded d
+      let sp : RunSpec := d
       IO.FS.createDirAll sp.agent.scratch
       let trace ← IO.FS.Handle.mk (tracePath sp.agent.scratch) .append
       let prev ← IO.mkRef 0
@@ -90,6 +81,6 @@ def main (args : List String) : IO UInt32 := do
       let commit ← IO.mkRef none
       let ports ← portsOf sp prev rounds commit trace
       let _ ← Lung.Orchestrate.run sp.cfg ports
-      pure 0
+      pure runExit
 
 end Lung.OrchestrateMain

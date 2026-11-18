@@ -14,9 +14,12 @@ interpreter only reads the file, asks the world (is the worktree a directory, wh
   (`Failure.exitCode`, `Failure.text`); a good run is never confused with one (`exitCode_ne_zero`).
 * **The ports' small decisions**: a worktree that is not a directory fails the preparation, saying which (`prepareEvent_dir`, `prepareEvent_noDir`); the deadline is an event once now is at or past it, and never without one (`externalEvent_none`,
   `externalEvent_before`, `externalEvent_after`); the commit reported beside the outcome is the last one an agent finished with, and a round without one leaves it (`commitAfter_finished`, `commitAfter_other`).
-* **The numbers of the journal** (`tallyOf`): only a call that got a reply is counted, with its prompt and cached tokens (`add_failed`, `add_ok`, `add_gate`, `tallyOf_nil`, `tallyOf_append`).
+* **The numbers of the journal** (`tallyOf`): only a call that got a reply is counted, with its prompt and cached tokens (`add_failed`, `add_ok`, `add_gate`, `tallyOf_nil`, `tallyOf_append`); a journal that could not be read has the zero tally
+  (`tallyOfRead_none`, `tallyOfRead_some`, `tallyEntries_nil`).
+* **The run's own bookkeeping**: a trace line's number and clock are one pure step (`stampOf_next`, `stampOf_clock`, `stampOf_clock_before`); a run driven to its end exits 0 and no failed start does (`runExit_ne_failure`); a text that is not JSON is refused
+  as such (`decodeParsed_notJson`, `decodeParsed_json`, `decodeText_eq`).
 * **The report and the trace** are composed here: the report carries the outcome, the landing, the spend, the rounds and the tally exactly as given, in the fixed set of keys (`reportFields_keys`, `reportFields_spent`, `reportFields_landed`,
-  `reportFields_commit`, `reportFields_calls`); a trace line carries its number, its two clocks and its action, and an answer of `null` when the world intervened (`traceFields_keys`, `traceFields_event_none`, `traceFields_n`); the trace goes to `SCRATCH/trace.jsonl` (`tracePath_eq`).
+  `reportFields_commit`, `reportFields_calls`); a trace line carries its number, its two clocks and its action, and an answer of `null` when the world intervened (`traceFields_keys`, `traceFields_event_none`, `traceFields_n`); the lines are the compact text of those fields (`reportLine_eq`, `traceLine_eq`); the trace goes to `SCRATCH/trace.jsonl` (`tracePath_eq`).
 
 Not proved: that `Lean.Json.getObjVal?`/`getNat?`/`parse` read JSON as the grammar says (the library's contract), that the filesystem says what a directory is, nor the binding of the ports to the machine (the suite `Lung.OrchestrateMainCheck`
 runs the real entry point on a spec whose worktree does not exist). -/
@@ -90,21 +93,28 @@ def deadlineOf (j : Json) : Except Refusal (Option Nat) :=
   | .ok .null => pure none
   | .ok v => match v.getNat? with | .ok n => pure (some n) | .error _ => throw (.notNat "deadlineMs")
 
-/-- The run spec, decoded: everything the entry point needs, as plain data. -/
-structure Decoded where
-  fuse : Nat
-  reviewers : List String
-  deadlineMs : Option Nat
-  lander : Array String
+/-- The agent's part of the run spec: the command that runs the task, where and with what environment, and the task. The interpreter's agent port takes exactly this record. -/
+structure AgentSpec where
+  /-- The command that runs `scripts/task` (the claim's `bash -c '... scripts/task "${@:3}"' _ TOOLDIR WALL`), before the task's own arguments. -/
   command : Array String
   cwd : String
-  env : Array (String × Option String)
+  /-- Set (`some`) or removed (`none`) in the agent's environment, over the orchestrator's own. -/
+  env : Array (String × Option String) := #[]
   workdir : String
   journal : String
   scratch : String
   taskId : String
   prompt : String
-  session : Bool
+  session : Bool := true
+
+/-- The run spec, decoded: everything the entry point needs, as plain data, in the shape the interpreter drives (the machine's configuration, the deadline, the agent, the lander's command). -/
+structure Decoded where
+  cfg : VbmOrchestrator.Config
+  /-- Wall-clock deadline, ms since the Unix epoch; none: no deadline. -/
+  deadlineMs : Option Nat
+  agent : AgentSpec
+  /-- The lander's command, before `--validate COMMIT` / `--push SHA`; run in the worktree. -/
+  lander : Array String
 
 /-- **The decode.** The first problem in the order the fields are read (`agent` with its `command`, then `lander`, `reviewers`, `deadlineMs`, `fuse`, the agent's `cwd`, `env`, `session`, then `workdir`, `journal`, `scratch`, `taskId`, `prompt`) is the refusal. -/
 def read (j : Json) : Except Refusal Decoded := do
@@ -113,8 +123,9 @@ def read (j : Json) : Except Refusal Decoded := do
   let lander ← strs j "lander"
   let reviewers ← strs j "reviewers"
   let deadlineMs ← deadlineOf j
-  pure { fuse := ← nat j "fuse", reviewers := reviewers.toList, deadlineMs, lander, command, cwd := ← str a "cwd", env := ← envOf (← req a "env"), workdir := ← str j "workdir",
-         journal := ← str j "journal", scratch := ← str j "scratch", taskId := ← str j "taskId", prompt := ← str j "prompt", session := ← bool a "session" }
+  pure { cfg := { fuse := ← nat j "fuse", reviewers := reviewers.toList }, deadlineMs, lander
+         agent := { command, cwd := ← str a "cwd", env := ← envOf (← req a "env"), workdir := ← str j "workdir", journal := ← str j "journal", scratch := ← str j "scratch",
+                    taskId := ← str j "taskId", prompt := ← str j "prompt", session := ← bool a "session" } }
 
 /-! ## How an entry fails -/
 
@@ -146,14 +157,19 @@ def readText (path : String) : Option String → Except Failure String
   | some t => .ok t
   | none => .error (.unreadable path)
 
-/-- The text of a spec, decoded. -/
-def decodeText (text : String) : Except Failure Decoded :=
-  match Json.parse text with
+/-- What the JSON parser said about a spec's text, decoded: not JSON is `notJson` with the parser's words, JSON is read. -/
+def decodeParsed : Except String Json → Except Failure Decoded
   | .error e => .error (.notJson e)
   | .ok j => (read j).mapError .refused
 
+/-- The text of a spec, decoded. -/
+def decodeText (text : String) : Except Failure Decoded := decodeParsed (Json.parse text)
+
 /-- Where the typed trace of a run is kept. -/
 def tracePath (scratch : String) : String := s!"{scratch}/trace.jsonl"
+
+/-- A run that was driven to its end exits 0 whatever its outcome: the outcome is in the report line, which is what the caller reads (a failed start is `Failure.exitCode`). -/
+def runExit : UInt32 := 0
 
 /-! ## The ports' small decisions -/
 
@@ -191,6 +207,14 @@ def tallyOf (rs : List CallNumbers.Rec) : Tally := rs.foldl Tally.add ⟨0, 0, 0
 
 /-- The tally of a journal's entries (any other record is no number). -/
 def tallyEntries (es : List LungSpec.Entry) : Tally := tallyOf (CallNumbers.recsOf es)
+
+/-- The tally of a journal that may not have been readable: an unreadable journal holds no numbers, so it is the zero tally. -/
+def tallyOfRead : Option (List LungSpec.Entry) → Tally
+  | some es => tallyEntries es
+  | none => ⟨0, 0, 0⟩
+
+/-- The stamp of one trace line: the line's number (they count from 0, one per action), the clock since the start (monotonic, so never negative), and the next number. -/
+def stampOf (n t0 now : Nat) : Nat × Nat × Nat := (n, now - t0, n + 1)
 
 /-! ## The report and the trace -/
 
@@ -389,6 +413,51 @@ theorem traceFields_event_none (n a m : Nat) (x : Action) : ("event", Json.null)
 theorem traceFields_n (n a m : Nat) (x : Action) (e : Option Event) : ("n", toJson n) ∈ traceFields n a m x e := by
   simp [traceFields]
 
+/-- A text that is not JSON is refused as such, with the parser's words. -/
+theorem decodeParsed_notJson (e : String) : decodeParsed (.error e) = .error (.notJson e) := rfl
+
+/-- A text that is JSON is decoded as the run spec; a refusal is the spec's. -/
+theorem decodeParsed_json (j : Json) : decodeParsed (.ok j) = (read j).mapError .refused := rfl
+
+/-- The text is decoded as the parser read it (the parser is the library's contract, not proved here). -/
+theorem decodeText_eq (text : String) : decodeText text = decodeParsed (Json.parse text) := rfl
+
+/-- The tally of a journal's entries is the tally of the numbers they hold. -/
+theorem tallyEntries_eq (es : List LungSpec.Entry) : tallyEntries es = tallyOf (CallNumbers.recsOf es) := rfl
+
+/-- A journal with no entries has the zero tally. -/
+theorem tallyEntries_nil : tallyEntries [] = ⟨0, 0, 0⟩ := by
+  simp [tallyEntries, CallNumbers.recsOf, tallyOf]
+
+/-- **An unreadable journal is zeros**: the report says nothing was counted, it does not fail. -/
+theorem tallyOfRead_none : tallyOfRead none = ⟨0, 0, 0⟩ := rfl
+
+/-- A journal that was read is tallied as it is. -/
+theorem tallyOfRead_some (es : List LungSpec.Entry) : tallyOfRead (some es) = tallyEntries es := rfl
+
+/-- The stamp numbers the line as given and advances by one: the lines of a trace are numbered 0, 1, 2, ... with no gap and no repeat. -/
+theorem stampOf_next (n t0 now : Nat) : (stampOf n t0 now).1 = n ∧ (stampOf n t0 now).2.2 = n + 1 := ⟨rfl, rfl⟩
+
+/-- The clock is the time since the start when the clock is past it, and zero (never a wrap) when it is not. -/
+theorem stampOf_clock (n t0 now : Nat) : (stampOf n t0 now).2.1 = now - t0 := rfl
+
+/-- The clock reads `now - t0` exactly when `now` is at or past `t0`, and 0 before it. -/
+theorem stampOf_clock_before (n t0 now : Nat) (h : now ≤ t0) : (stampOf n t0 now).2.1 = 0 := by
+  simp [stampOf]; omega
+
+/-- A run that was driven to its end exits 0, and no failed start does. -/
+theorem runExit_ne_failure (f : Failure) : runExit ≠ f.exitCode := by
+  show (0 : UInt32) ≠ 2
+  decide
+
+/-- The report line is the compact text of the object of its fields (so its keys are `reportFields_keys`). -/
+theorem reportLine_eq (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) :
+    reportLine o l s r t c = (Json.mkObj (reportFields o l s r t c)).compress := rfl
+
+/-- The trace line is the compact text of the object of its fields (so its keys are `traceFields_keys`). -/
+theorem traceLine_eq (n a m : Nat) (x : Action) (e : Option Event) :
+    traceLine n a m x e = (Json.mkObj (traceFields n a m x e)).compress := rfl
+
 /-! ### Non-vacuity: concrete specs and values -/
 
 /-- A complete spec. -/
@@ -400,7 +469,7 @@ def sample : Json :=
 /-- The refusal of a spec, if it is refused. -/
 def refusalOf (j : Json) : Option Refusal := match read j with | .error r => some r | .ok _ => none
 
-example : ((read sample).toOption.map (fun s => (s.fuse, s.taskId, s.deadlineMs, s.env, s.command, s.lander, s.session))
+example : ((read sample).toOption.map (fun s => (s.cfg.fuse, s.agent.taskId, s.deadlineMs, s.agent.env, s.agent.command, s.lander, s.agent.session))
     == some (5000, "t-1", none, #[("A", some "1"), ("B", none)], #["bash", "-c", "true"], #["mise", "exec"], true)) = true := by decide +kernel
 example : refusalOf (match sample with | .obj o => .obj (o.erase "fuse") | j => j) = some (.missing "fuse") := by decide +kernel
 example : refusalOf (match sample with | .obj o => .obj (o.erase "agent") | j => j) = some (.missing "agent") := by decide +kernel
@@ -408,6 +477,14 @@ example : refusalOf (match sample with | .obj o => .obj (o.erase "prompt") | j =
 example : refusalOf ((sample).setObjVal! "deadlineMs" (Json.str "soon")) = some (.notNat "deadlineMs") := by decide +kernel
 example : ((read ((sample).setObjVal! "deadlineMs" (Json.num 7))).toOption.map (·.deadlineMs)) = some (some 7) := by decide +kernel
 example : refusalOf ((sample).setObjVal! "agent" (Json.mkObj [("command", Json.arr #["x"]), ("cwd", "/"), ("session", true), ("env", Json.mkObj [("A", (3 : Nat))])])) = some (.envValue "A") := by decide +kernel
+
+example : decodeParsed (.error "eof") matches .error (.notJson "eof") := rfl
+example : decodeParsed (.ok (Json.mkObj [])) matches .error (.refused (.missing "agent")) := by decide +kernel
+example : (decodeParsed (.ok sample)).toOption.isSome = true := by decide +kernel
+example : (stampOf 3 100 250) = (3, 150, 4) := rfl
+example : (stampOf 3 100 90) = (3, 0, 4) := rfl
+example : tallyOfRead (some []) = ⟨0, 0, 0⟩ := rfl
+example : runExit = 0 := rfl
 
 example : specPath ["a.json"] = .ok "a.json" := rfl
 example : specPath [] = .error .usage := rfl
