@@ -128,6 +128,36 @@ def addressedFailures (run : Env → IO Result) : IO (List String) := do
     if has ((← (IO.FS.readFile s!"{dir}/log") <|> pure "")) "lung.claim" then note "(d) a row with `to` was claimed"
   badR.get
 
+/-- A fake slice (`memory.max` of 6 GiB, `memory.current` as given, no CPU pressure) in the scratch directory, and the env that reads it with `running` items live. -/
+def envSlice (dir : String) (cur : Nat) (running : Nat) (reserve : Option Nat) : IO Env := do
+  IO.FS.createDirAll s!"{dir}/slice"
+  IO.FS.writeFile s!"{dir}/slice/memory.max" "6442450944\n"
+  IO.FS.writeFile s!"{dir}/slice/memory.current" s!"{cur}\n"
+  IO.FS.writeFile s!"{dir}/slice/cpu.pressure" "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+  let e := envOf dir
+  pure { e with profile := { profile₀ with claimReserveGb := reserve }, paths := { e.paths with cgroupSlice := some s!"{dir}/slice", running } }
+
+/-- A host claims only when one more peak fits (`claim_reserve_gb`, `LungSpec.DispatchHostRead.reserveOk`): a limit of 6 GiB with one item running refuses a reserve of 5 (the tick is skipped and reads no queue), an idle slice admits it,
+a slice already using 2 GiB refuses it, a reserve of 3 admits one running item (2 x 3 fits), and with no reserve one running item changes nothing. -/
+def reserveFailures (run : Env → IO Result) : IO (List String) := do
+  let badR ← IO.mkRef ([] : List String)
+  let note (m : String) : IO Unit := badR.modify (· ++ [m])
+  let claimed := "{\"msg_id\":9,\"gen\":1,\"body\":{\"id\":\"b\"}}\n"
+  let case (name : String) (cur running : Nat) (reserve : Option Nat) (wantClaim : Bool) : IO Unit :=
+    withScratch [[row 1 "a" 1, row 2 "b" 5]] [] claimed 0 fun dir => do
+      let r ← run (← envSlice dir cur running reserve)
+      let log ← (IO.FS.readFile s!"{dir}/log") <|> pure ""
+      match wantClaim, r.ended with
+      | true, .started _ 9 1 => pure ()
+      | false, .skipped => if log != "" then note s!"{name}: a skipped tick read the queue"
+      | _, other => note s!"{name}: the tick ended {repr other}, wanted {if wantClaim then "a claim" else "a skip"}"
+  case "one running, reserve 5, limit 6" 0 1 (some 5) false
+  case "idle, reserve 5, limit 6" 0 0 (some 5) true
+  case "idle but 2 GiB in use, reserve 5, limit 6" 2147483648 0 (some 5) false
+  case "one running, reserve 3, limit 6" 0 1 (some 3) true
+  case "one running, no reserve" 0 1 none true
+  badR.get
+
 def cliCases : IO (List String) := do
   let badR ← IO.mkRef ([] : List String)
   let note (m : String) : IO Unit := badR.modify (· ++ [m])
@@ -146,6 +176,9 @@ def cliCases : IO (List String) := do
     match Profile.ofJson (Json.mkObj [("id", "h1"), ("labels", Json.arr #[]), ("quantum", 1)]) with
     | .error w => unless has w "patience" do note s!"the refusal does not name the missing key: {w}"
     | .ok _ => note "a profile missing numbers decoded"
+    -- a `claim_reserve_gb` that is not a whole number is refused naming the key
+    IO.FS.writeFile s!"{dir}/reserve.json" ((profileJson.setObjVal! "claim_reserve_gb" (Json.str "five")).compress)
+    if (← cli e.conn e.paths ["tick", s!"{dir}/reserve.json", "pool", "120"]) != 2 then note "a claim_reserve_gb that is not a number is not exit 2"
     IO.FS.writeFile s!"{dir}/off" ""
     if (← cli e.conn e.paths ["tick", s!"{dir}/profile.json", "pool", "120"]) != 10 then note "a tick that started nothing is not exit 10"
   withScratch [[row 1 "a" 1]] [] "" 2 fun dir => do
@@ -172,6 +205,13 @@ def selfTest : IO UInt32 := do
     bad := bad + 1
   if (← addressedFailures fun e => tick { e with addressed := dropsNothing }).isEmpty then IO.eprintln "[dispatch-tick] a filter that drops nothing passes (the suite cannot fail)"; bad := bad + 1
   if (← addressedFailures fun e => tick { e with addressed := dropsAbout }).isEmpty then IO.eprintln "[dispatch-tick] a filter that drops every row with `about` passes (the suite cannot fail)"; bad := bad + 1
+  -- the reserve of `claim_reserve_gb`: the cases hold, and a verdict that ignores the reserve fails them
+  let rs ← reserveFailures tick
+  unless rs.isEmpty do
+    for l in rs do IO.eprintln s!"[dispatch-tick] {l}"
+    bad := bad + 1
+  let ignoresReserve (e : Env) : IO Result := tick { e with profile := { e.profile with claimReserveGb := none } }
+  if (← reserveFailures ignoresReserve).isEmpty then IO.eprintln "[dispatch-tick] a verdict that ignores the reserve passes (the suite cannot fail)"; bad := bad + 1
   let c ← cliCases
   unless c.isEmpty do
     for l in c do IO.eprintln s!"[dispatch-tick] {l}"

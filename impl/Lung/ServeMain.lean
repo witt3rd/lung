@@ -5,6 +5,7 @@ import LungSpec.ServePlan
 import LungSpec.ServeRead
 import LungSpec.ServeWatch
 import LungSpec.DispatchTickPlan
+import LungSpec.DispatchHostRead
 import Lung.DispatchTick
 import Lung.DispatchRunCli
 import LungSpec.WorkRun
@@ -58,10 +59,11 @@ def ageOf (p : String) : IO Nat := do
     pure (LungSpec.ServeRun.ageFrom (← nowSeconds) md.modified.sec.toNat)
   catch _ => pure 0
 
-/-- The run records of this host whose worker is dead: reaped by `lung-work reap` (keep the evidence, destroy what was made). `LungSpec.Reattach.verdict` decides each. -/
-def reattach (home me profilePath : String) : IO Unit := do
+/-- The run records of this host whose worker is dead: reaped by `lung-work reap` (keep the evidence, destroy what was made). `LungSpec.Reattach.verdict` decides each; the number that are not dead (`LungSpec.DispatchHostRead.liveCount`) is the `running` the claim's reserve counts: the one reader of run records, not a second. -/
+def reattach (home me profilePath : String) : IO Nat := do
   let dir := LungSpec.ServeRun.runsDir home
-  unless ← System.FilePath.pathExists dir do return
+  unless ← System.FilePath.pathExists dir do return 0
+  let mut verdicts : List LungSpec.Reattach.Verdict := []
   for e in (← System.FilePath.readDir dir) do
     unless ← e.path.isDir do continue
     let id := e.fileName
@@ -69,11 +71,14 @@ def reattach (home me profilePath : String) : IO Unit := do
     let proc ← match r.pid with
       | some p => readOpt (LungSpec.ServeRun.procStatPath p)
       | none => pure none
-    let (said, call) := LungSpec.ServeTick.stepsOf (LungSpec.ServeRun.actionOf id profilePath r.pid (LungSpec.Reattach.verdict r (proc.bind LungSpec.Reattach.statOf)))
+    let v := LungSpec.Reattach.verdict r (proc.bind LungSpec.Reattach.statOf)
+    verdicts := verdicts ++ [v]
+    let (said, call) := LungSpec.ServeTick.stepsOf (LungSpec.ServeRun.actionOf id profilePath r.pid v)
     if let some msg := said then say me msg
     -- the same keep-and-destroy as the end of a run, by the worker's own binary: `serve` does not carry the interpreter
     if let some c := call then
       discard <| IO.Process.output { cmd := c.cmd, args := c.args.toArray, env := c.env.toArray.map (fun (k, v) => (k, some v)) }
+  pure (LungSpec.DispatchHostRead.liveCount verdicts)
 
 /-- This process's own start time (field 22 of its stat), the record the next tick compares against. -/
 def selfStart : IO String := do
@@ -87,11 +92,11 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
   let me := LungSpec.ServeRun.meOf prof
   let done ← IO.mkRef false
   let _ ← IO.asTask (prio := .dedicated) (watchdog home me (LungSpec.ServeWatch.deadline ((← IO.getEnv "LUNG_TICK_DEADLINE_S").bind natOf)) done)
-  reattach home me profilePath
+  let running ← reattach home me profilePath
   match LungSpec.DispatchTickPlan.profileOfText profText with
   | .error why => IO.eprintln (LungSpec.ServeRun.profileRefusedLine why); pure 2
   | .ok profile =>
-    let r ← Lung.DispatchTick.tick { profile, conn, queue, lease, paths, clock := nowSeconds }
+    let r ← Lung.DispatchTick.tick { profile, conn, queue, lease, paths := { paths with running }, clock := nowSeconds }
     done.set true
     let x := LungSpec.DispatchTickPlan.settle profile.id r.ended r.claimed r.enq
     if let some e := x.err then IO.eprintln e

@@ -56,7 +56,7 @@ structure Result where
   enq : Option Nat := none
 
 def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (Option (String × Lean.Json))) (enq : IO.Ref (Option Nat)) (ended : IO.Ref (Option TickResult)) : TickPorts where
-  readHost := do pure (.readings (← Lung.DispatchHost.readLocal { e.paths with now := ← e.clock }))
+  readHost := do pure (.readings (← Lung.DispatchHost.readLocal { e.paths with now := ← e.clock, reserveGb := e.profile.claimReserveGb }))
   readQueue := do
     match ← Lung.PoolQueue.snapshot e.conn e.queue with
     | .error _ => pure .storeDown

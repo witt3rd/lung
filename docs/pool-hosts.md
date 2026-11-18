@@ -6,6 +6,8 @@ Any host takes any item for any project, side by side, as long as its **slice ha
 
 **Headroom.** Each tick `lung-serve` reads the slice's own CPU pressure (the share of the last 10 s that a task of the slice waited for a CPU, because of its quota or because the box is busy) and its memory use against its limit. Above `pressureCeil` (permille, default 250) or `memCeil` (permille, default 750) in the host profile it skips the tick and writes nothing; another host takes the item. Free disk and free memory floors stay (`diskFloorGB`, `memFloorGB`): they guard a full disk and an exhausted box, not the work.
 
+**Reserve.** The ceilings read what the slice uses NOW, and a validation (a Lean build and the whole Tier 1) peaks near 5 GB some minutes after it starts, so claims admitted in the same minute each see an empty slice and peak together (systemd-oomd killed a 6 GB slice's whole loop twice in one morning, 2026-11-18). The optional host-profile key `claim_reserve_gb` (GiB, absent = off, the guard exactly as above) is the memory one claim needs at its peak: the host claims only if the slice's `memory.max` minus the larger of its current use and (the run records of this host that are not dead x the reserve) is at least the reserve, so one more peak still fits (`LungSpec.DispatchHostRead.reserveOk`; a slice with no limit is not measured). A slice of 6 with one item running refuses a reserve of 5; an idle one admits it.
+
 **A host** is `~/.lung/host.json` (id, labels, model, `usd_cap`; the optional ceilings above), the pinned agent binary, `~/.lung/mesh.json` and a clone of lung at `~/src/witt3rd/lung`. Its loop is `pool/loop`, one claim per 20 s, each running to the end in the background.
 
 ```

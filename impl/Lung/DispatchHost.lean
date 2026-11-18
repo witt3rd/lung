@@ -13,7 +13,7 @@ Every pure reader below is total: a missing, empty or malformed input is 0, neve
 * `memAvailableGb`: `MemAvailable` of a meminfo in KiB divided by 1048576, truncated.
 * `dfGb`: the figure of `df --output=avail -BG`'s data line, truncated.
 
-The pure readers (`pressureOf`, `pressureLine`, `permille`, `memAvailableGb`, `dfGb`, `natOf`) and `localOf`, which turns the files' text into the guard's input, live in `LungSpec.DispatchHostRead` with their theorems.
+The pure readers (`pressureOf`, `pressureLine`, `permille`, `memAvailableGb`, `dfGb`, `natOf`) and `localOf` and `guardOf`, which turn the files' text into the guard's input, live in `LungSpec.DispatchHostRead` with their theorems.
 
 Not wired into `lung-agent`. Decision 0042. -/
 namespace Lung.DispatchHost
@@ -27,6 +27,9 @@ structure Paths where
   offSwitch   : String
   diskDir     : String
   now         : Nat
+  /-- The host profile's `claim_reserve_gb` (`none`: absent, the guard is what it was) and the number of this host's run records that are live (`LungSpec.DispatchHostRead.liveCount`, counted by the caller from the run records it already reads to re-attach). -/
+  reserveGb   : Option Nat := none
+  running     : Nat := 0
 
 
 -- The pure readers keep their names here (aliases of the spec's, no new definitions), for the callers and suites that open this namespace.
@@ -55,7 +58,7 @@ def existsIn (dir : String) (file : String) : IO Bool :=
   listing dir |>.map (·.contains file)
 
 
-/-- THE PORT: this host's own facts as `Pool.ready` reads them. It reads the files and hands their text to `LungSpec.DispatchHostRead.localOf`, which decides every figure. The slice's files are read only when the caller
+/-- THE PORT: this host's own facts as `Pool.ready` reads them. It reads the files and hands their text to `LungSpec.DispatchHostRead.guardOf` (`localOf`, and the reserve of `claim_reserve_gb`), which decides every figure. The slice's files are read only when the caller
 named the slice: `none` (a manual run outside it) hands over no slice, and choosing the slice is the caller's decision, not this reader's. -/
 def readLocal (p : Paths) : IO Local := do
   let slice ← match p.cgroupSlice with
@@ -65,9 +68,9 @@ def readLocal (p : Paths) : IO Local := do
       pure (some { cpuPressure := ← readIf (dir / "cpu.pressure"), memoryCurrent := ← readIf (dir / "memory.current"), memoryMax := ← readIf (dir / "memory.max") : SliceText })
   -- the MACHINE's pressure stall (the kernel's PSI for the whole box), which an idle slice cannot feel. A kernel without PSI has no file: `none`, which reads 0.
   let procDir : System.FilePath := p.procPressure
-  pure (localOf { slice, sysCpu := ← readIf (procDir / "cpu"), sysMem := ← readIf (procDir / "memory"), meminfo := ← readIf p.meminfo,
+  pure (guardOf { slice, sysCpu := ← readIf (procDir / "cpu"), sysMem := ← readIf (procDir / "memory"), meminfo := ← readIf p.meminfo,
                   dfOut := ← dfOut p.diskDir,
                   off := ← existsIn ((System.FilePath.mk p.offSwitch).parent.getD ".").toString ((System.FilePath.mk p.offSwitch).fileName.getD ""),
-                  now := p.now })
+                  now := p.now, reserveGb := p.reserveGb, running := p.running })
 
 end Lung.DispatchHost
