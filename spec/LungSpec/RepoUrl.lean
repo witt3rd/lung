@@ -290,7 +290,7 @@ theorem ofProfile_missing (prof : Json) (name : String)
 /-! ## Non-vacuity: the hypotheses can hold, and the refusals happen -/
 
 example : urlOf "git@forge.example:acme/{name}.git" "lung" = .ok "git@forge.example:acme/lung.git" := by rfl
-example : urlOf "https://git.example.org/{name}/{name}.git" "a.b-c_d" = .ok "https://git.example.org/a.b-c_d/a.b-c_d.git" := by rfl
+example : urlOf "git@h:o/{name}/{name}.git" "a.b-c_d" = .ok "git@h:o/a.b-c_d/a.b-c_d.git" := by rfl
 example : urlOf "git@host:org/fixed.git" "lung" = .error (.noPlaceholder "repo_url") := by rfl
 example : urlOf "git@host:org/{name}.git" "" = .error (.emptyName "repo_url") := by rfl
 example : urlOf "git@host:org/{name}.git" "a/b" = .error (.badName "repo_url" "a/b") := by rfl
