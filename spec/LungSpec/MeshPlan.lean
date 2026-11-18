@@ -133,4 +133,64 @@ def bootFromConfig (text inst : String) (pool : Option String) (home : String) (
   let p ← surface (planOf b (overlay e (varsOf b)) cwd)
   pure (b, p)
 
+/-! ## What a run reads before it boots: the environment's four words, decided -/
+
+/-- What booting from the mesh needs from the environment once the run is an instance: who, lung's home, and the mesh file's path. -/
+structure BootRead where
+  inst : String
+  home : String
+  path : String
+  deriving DecidableEq, Repr
+
+/-- **Whether a run boots from the mesh, and what it reads.** `inst`: `LUNG_INSTANCE`; `meshEnv`: `LUNG_MESH`; `lungHome`, `homeEnv`: `LUNG_HOME`, `HOME`. No instance
+is no mesh (and nothing is read); an instance reads `meshPath` under lung's home (`RoleGuard.lungHomeOf`, the one function the judge's trail uses too). -/
+def bootNeeds (inst meshEnv lungHome homeEnv : Option String) : Option BootRead :=
+  inst.map fun i =>
+    let h := RoleGuard.lungHomeOf lungHome homeEnv
+    { inst := i, home := h, path := meshPath meshEnv h }
+
+/-- **A run that is not an instance reads no mesh.** -/
+theorem bootNeeds_none (m l h : Option String) : bootNeeds none m l h = none := rfl
+
+/-- **An instance reads the mesh at `meshPath` under lung's home**, and boots as itself. -/
+theorem bootNeeds_some (i : String) (m l h : Option String) :
+    bootNeeds (some i) m l h =
+      some { inst := i, home := RoleGuard.lungHomeOf l h, path := meshPath m (RoleGuard.lungHomeOf l h) } := rfl
+
+/-- **`LUNG_MESH`, when set, is the file read**, wherever lung's home is. -/
+theorem bootNeeds_mesh_env (i p : String) (l h : Option String) : bootNeeds (some i) (some p) l h = some { inst := i, home := RoleGuard.lungHomeOf l h, path := p } := rfl
+
+/-- **The mesh's default place** is `mesh.json` in lung's home. -/
+theorem meshPath_default (home : String) : meshPath none home = home ++ "/mesh.json" := rfl
+
+/-- A refusal, named by the mesh file it came from: `mesh PATH: WHY`; a success passes unchanged. -/
+def named {α : Type} (path : String) (r : Except String α) : Except String α := r.mapError (fun why => "mesh " ++ path ++ ": " ++ why)
+
+/-- **A booted run's answer, with a refusal named by its file**: what `bootFromConfig` says over the text read at `r.path`. -/
+def loaded (r : BootRead) (text : String) (pool : Option String) (e : Env) (cwd : String) : Except String (Boot × Plan) :=
+  named r.path (bootFromConfig text r.inst pool r.home e cwd)
+
+/-- **A success is `bootFromConfig`'s**, unchanged. -/
+theorem loaded_ok (r : BootRead) (text : String) (pool : Option String) (e : Env) (cwd : String) (x : Boot × Plan) :
+    loaded r text pool e cwd = .ok x ↔ bootFromConfig text r.inst pool r.home e cwd = .ok x := by
+  unfold loaded named
+  cases h : bootFromConfig text r.inst pool r.home e cwd <;> simp [Except.mapError]
+
+/-- **A refusal begins `mesh PATH:`** and then says `bootFromConfig`'s words. -/
+theorem loaded_error (r : BootRead) (text : String) (pool : Option String) (e : Env) (cwd : String) (msg : String)
+    (h : loaded r text pool e cwd = .error msg) :
+    ∃ why, bootFromConfig text r.inst pool r.home e cwd = .error why ∧ msg = "mesh " ++ r.path ++ ": " ++ why := by
+  unfold loaded named at h
+  cases h2 : bootFromConfig text r.inst pool r.home e cwd with
+  | error why => simp [h2, Except.mapError] at h; exact ⟨why, rfl, by rw [← h]⟩
+  | ok x => simp [h2, Except.mapError] at h
+
+example : bootNeeds none (some "/m.json") (some "/l") (some "/h") = none := rfl
+example : bootNeeds (some "dt") none none (some "/h") = some ⟨"dt", "/h/.lung", "/h/.lung/mesh.json"⟩ := rfl
+example : bootNeeds (some "dt") (some "/m.json") (some "/l") (some "/h") = some ⟨"dt", "/l", "/m.json"⟩ := rfl
+
+/-- Non-vacuity of `loaded_error`: a refusal is named by its file, and a success is not touched. -/
+example : named "/l/mesh.json" (.error "no instance x in the mesh" : Except String Nat) = .error "mesh /l/mesh.json: no instance x in the mesh" := rfl
+example : named "/l/mesh.json" (.ok 1 : Except String Nat) = .ok 1 := rfl
+
 end LungSpec.Mesh

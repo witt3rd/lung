@@ -107,7 +107,7 @@ def keyOf (v : Option String) : String := v.getD ""
 
 /-- Where the audit trail lives: `$LUNG_HOME/judgments.jsonl`, else `$HOME/.lung/judgments.jsonl` (an unset `HOME` is `.`; the interpreter's old `.` default is kept). -/
 def trailOf (lungHome homeEnv : Option String) : String :=
-  lungHome.getD (homeEnv.getD "." ++ "/.lung") ++ "/" ++ journalName
+  RoleGuard.lungHomeOf lungHome homeEnv ++ "/" ++ journalName
 
 theorem urlOf_none : urlOf none = defaultUrl := rfl
 

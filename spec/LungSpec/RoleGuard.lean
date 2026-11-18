@@ -25,6 +25,18 @@ def parseNat (v : Option String) (d : Nat) : Nat := (v.bind String.toNat?).getD 
 
 theorem parseNat_none (d : Nat) : parseNat none d = d := rfl
 
+/-- **Lung's home**, the one function: `LUNG_HOME` when it is set, else `$HOME/.lung` (an unset `HOME` is `.`). The mesh's file, the judge's audit trail and the
+instances' index are all under it. -/
+def lungHomeOf (lungHome homeEnv : Option String) : String := lungHome.getD (homeEnv.getD "." ++ "/.lung")
+
+/-- A set `LUNG_HOME` is lung's home, whatever `HOME` is. -/
+theorem lungHomeOf_set (h : String) (o : Option String) : lungHomeOf (some h) o = h := rfl
+
+/-- Without `LUNG_HOME`, lung's home is `$HOME/.lung`. -/
+theorem lungHomeOf_default (h : String) : lungHomeOf none (some h) = h ++ "/.lung" := rfl
+
+example : lungHomeOf (some "/l") (some "/h") = "/l" ∧ lungHomeOf none (some "/h") = "/h/.lung" ∧ lungHomeOf none none = "./.lung" := ⟨rfl, rfl, rfl⟩
+
 /-- The mode a process runs in: `LUNG_ROLE`, where anything that is not `chief` or `steward` is the solo coder (the crew and the validators run solo). -/
 inductive Mode where
   | solo | chief | steward
