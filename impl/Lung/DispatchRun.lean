@@ -4,14 +4,15 @@ import VbmDispatcherWire
 import Lung.Dispatch
 import Lung.PoolQueue
 import LungSpec.DispatchRunRead
+import LungSpec.DispatchRunWorld
 /-! # The run supervisor's ports: the worker as a process, the lease as the queue's renewal
 
 `Lung.Dispatch.driveRun` drives `VbmDispatcher.Run`. This module makes its ports real: the worker is a process started in a session of its own (so stopping it stops everything it started), the clock raises the world's events
 (`beat` every period, `deadline` at the run's deadline), the worker's exit is the event `workerReported` when the REPORT FILE it was told to write (`LUNG_REPORT_FILE`: a channel that carries nothing else, written atomically) decodes as the typed report and `workerGone` when it is missing or does not decode (nothing is
-read from the worker's words: its stdout and stderr are for people, and go where the supervisor's go), the lease is renewed and the item finished through the queue port, and cleanup is the caller's. It decides nothing: every decision is `Run.step` or `LungSpec.DispatchRunRead` (the report's reading, the clock, the queue's answers, the worker's command line and the signals). The periods, the poll interval and
+read from the worker's words: its stdout and stderr are for people, and go where the supervisor's go), the lease is renewed and the item finished through the queue port, and cleanup is the caller's. It decides nothing: every decision is `Run.step`, `LungSpec.DispatchRunWorld` (the stop's grace, the look at the world, the wait) or `LungSpec.DispatchRunRead` (the report's reading, the clock, the queue's answers, the worker's command line and the signals). The periods, the poll interval and
 the grace before a kill are the caller's DATA: no default here. Not wired into `lung-agent`. Decision 0042. -/
 namespace Lung.DispatchRun
-open Lean VbmDispatcher Lung.Dispatch LungSpec.DispatchRunRead
+open Lean VbmDispatcher Lung.Dispatch LungSpec.DispatchRunRead LungSpec.DispatchRunWorld
 
 structure Spec where
   conn : Lung.PoolQueue.Conn
@@ -73,32 +74,32 @@ def stopSession (sp : Spec) (w : Live) : IO Unit := do
     let _ ← IO.Process.output { cmd := "kill", args }
   let mut waited := 0
   let mut gone := false
-  while !gone && waited < sp.killAfterMs do
+  while !gone do
+    let some _ := graceLook sp.killAfterMs waited | break
     match ← w.child.tryWait with
     | some _ => gone := true
-    | none => IO.sleep sp.pollMs.toUInt32; waited := waited + sp.pollMs
-  unless gone do
+    | none => IO.sleep sp.pollMs.toUInt32; waited := graceNext waited sp.pollMs
+  if let some _ := hardStop gone then
     if let some args := killNowArgs pid then let _ ← IO.Process.output { cmd := "kill", args }
     let _ ← w.child.wait
 
-/-- The next world event, if one has arrived: the worker's exit, the deadline, a beat; in that order. -/
+/-- The next world event, if one has arrived: the worker's exit, the deadline, a beat; in that order (`worldStep`). -/
 def worldEvent (sp : Spec) (w : Live) : IO (Option RunEvent) := do
-  if (← w.exited.get) then return none
-  match ← w.child.tryWait with
-  | some _ =>
-    w.exited.set true
-    let (r, j) ← readReport sp.reportFile
-    w.lastJson.set j
-    pure (some (exitEvent r))
-  | none =>
-    match clockStep (← nowMs) sp.deadlineMs (← w.deadlineFired.get) (← w.lastBeat.get) sp.beatMs with
-    | some (ev, fired, beat) => w.deadlineFired.set fired; w.lastBeat.set beat; pure (some ev)
-    | none => pure none
+  let exited ← w.exited.get
+  let mut gone := none
+  if !exited then
+    if let some _ ← w.child.tryWait then gone := some (← readReport sp.reportFile)
+  let l := worldLook exited (← w.deadlineFired.get) (← w.lastBeat.get) gone (← nowMs) sp.deadlineMs sp.beatMs
+  w.exited.set l.world.exited
+  w.deadlineFired.set l.world.fired
+  w.lastBeat.set l.world.lastBeat
+  if let some j := l.json then w.lastJson.set j
+  pure l.event
 
+/-- Wait for a world event (`waitStep`: the answer, or sleep and look again). -/
 partial def waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) := do
-  match ← worldEvent sp w with
-  | some e => pure (some e)
-  | none => if (← w.exited.get) then pure none else do IO.sleep sp.pollMs.toUInt32; waitWorld sp w
+  let ev ← worldEvent sp w
+  if let some a := waitStep ev (← w.exited.get) then pure a else do IO.sleep sp.pollMs.toUInt32; waitWorld sp w
 
 /-- The ports over a started worker. -/
 def portsOf (sp : Spec) (w : Live) : RunPorts where
