@@ -6,15 +6,15 @@ cd "$(dirname "$0")/.."
 . .land/tool/lib/ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 bin=.lake/build/bin/lung-agent
-models() { env -u LUNG_PROVIDER -u LUNG_MODEL -u LUNG_MODEL_CHIEF -u LUNG_MODEL_STEWARD -u LUNG_MODEL_CREW -u LUNG_MODEL_VALIDATOR "$@" "$bin" models; }
+models() { env -u LUNG_PROVIDER -u LUNG_MODEL -u LUNG_MODEL_SOLO -u LUNG_MODEL_CREW -u LUNG_MODEL_VALIDATOR "$@" "$bin" models; }
 out=$(models)
 grep -q "^validator: deepseek/deepseek-v4.1-flash-1017 via openrouter (from the house default)" <<<"$out" && ran_case || { echo "tier1: house default wrong: $out" >&2; exit 1; }
 out=$(models LUNG_PROVIDER=github-copilot)
 grep -q "^crew: claude-sonnet-5.5 via github-copilot (from the house default)" <<<"$out" && ran_case || { echo "tier1: copilot default wrong: $out" >&2; exit 1; }
-out=$(models LUNG_PROVIDER=github-copilot LUNG_MODEL=claude-z LUNG_MODEL_VALIDATOR=openrouter:deepseek/y LUNG_MODEL_CHIEF=copilot:claude-c)
+out=$(models LUNG_PROVIDER=github-copilot LUNG_MODEL=claude-z LUNG_MODEL_VALIDATOR=openrouter:deepseek/y LUNG_MODEL_SOLO=copilot:claude-c)
 grep -q "^validator: deepseek/y via openrouter (from LUNG_MODEL_VALIDATOR)" <<<"$out" && ran_case || { echo "tier1: per-role override wrong: $out" >&2; exit 1; }
 grep -q "^crew: claude-z via github-copilot (from LUNG_MODEL)" <<<"$out" && ran_case || { echo "tier1: fleet default wrong: $out" >&2; exit 1; }
-grep -q "^chief: claude-c via github-copilot (from LUNG_MODEL_CHIEF)" <<<"$out" && ran_case || { echo "tier1: chief override wrong: $out" >&2; exit 1; }
+grep -q "^solo: claude-c via github-copilot (from LUNG_MODEL_SOLO)" <<<"$out" && ran_case || { echo "tier1: solo override wrong: $out" >&2; exit 1; }
 # drift: the provider answers with a different model
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 run() {  # $1 = served model, $2 = out file
