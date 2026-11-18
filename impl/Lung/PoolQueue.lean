@@ -77,10 +77,10 @@ def outcomes (c : Conn) (q : String) : IO (Except Err (List String)) := do
   let sql := "select json_build_object('msg_id', msg_id, 'id', id, 'gen', gen, 'host', host, 'at', at, 'body', body) from lung.outcomes(:'q')"
   pure ((← run c sql [("q", q)]).map LungSpec.QueueCli.rows)
 
-/-- Saves the cursor: the number to a temp file beside the cursor file, then a rename (a reader never sees half a number). -/
-def saveCursor (file : String) (n : Nat) : IO Unit := do
+/-- Saves the cursor: the pair `AT_MICROSECONDS MSGID` (`LungSpec.BlockDigest.cursorText`) to a temp file beside the cursor file, then a rename (a reader never sees half a cursor). -/
+def saveCursor (file : String) (c : Nat × Nat) : IO Unit := do
   let tmp := file ++ ".tmp"
-  IO.FS.writeFile tmp (toString n)
+  IO.FS.writeFile tmp (LungSpec.BlockDigest.cursorText c)
   IO.FS.rename tmp file
 
 /-- `lung.original`: the body an item was sent with, read from the queue's archive of finished items by the message id of its outcome (an empty answer: none). -/
@@ -98,17 +98,18 @@ def runAlert (cmd text : String) : IO Bool := do
     pure (code == 0)
   catch _ => pure false
 
-/-- `lung-queue blocks`: the queue `pool`'s outcomes, digested since the cursor in `file` (`LungSpec.BlockDigest`; a missing file means from now). With `--requeue`, each new block is planned by `planner` (`LungSpec.Requeue.plan`) and an infrastructure block is sent again, its original body unchanged, under `retryId`. The text goes to `out`; the alert command (`--alert`) runs when the exit code would be 10; only then, and only if the alert did not fail, the new cursor goes to `save` (`LungSpec.Requeue.settle`). The exit code is the spec's. -/
+/-- `lung-queue blocks`: the queue `pool`'s outcomes, digested since the cursor in `file` (`LungSpec.BlockDigest`: the pair (finish instant, message id); a missing file, or an old one-integer file that is migrated with one line, means from now). With `--requeue`, each new block is planned by `planner` (`LungSpec.Requeue.plan`) and an infrastructure block is sent again, its original body unchanged, under `retryId`. The text goes to `out`; the alert command (`--alert`) runs when the exit code would be 10; only then, and only if the alert did not fail, the new cursor goes to `save` (`LungSpec.Requeue.settle`). The exit code is the spec's. -/
 def blocksWith (planner : List String → LungSpec.BlockDigest.Row → Bool → LungSpec.Requeue.Plan) (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts)
-    (out : String → IO Unit := IO.println) (save : String → Nat → IO Unit := saveCursor) (alertRun : String → String → IO Bool := runAlert) : IO UInt32 := do
+    (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor) (alertRun : String → String → IO Bool := runAlert) : IO UInt32 := do
   match ← outcomes c "pool" with
   | .error e => IO.eprintln e.message; pure e.exit.toUInt32
   | .ok ls =>
     let js := ls.map LungSpec.BlockDigest.ofLine
     let saved ← (do pure (some (← IO.FS.readFile file))) <|> pure none
     match LungSpec.BlockDigest.startCursor saved js with
-    | none => IO.eprintln s!"lung-queue: the cursor file {file} does not hold a number"; pure LungSpec.QueueCli.exitRefused.toUInt32
-    | some cur =>
+    | none => IO.eprintln s!"lung-queue: the cursor file {file} does not hold a cursor (AT_MICROSECONDS MSGID)"; pure LungSpec.QueueCli.exitRefused.toUInt32
+    | some (cur, migrated) =>
+      if migrated then out (LungSpec.BlockDigest.migratedLine cur)
       let d := LungSpec.BlockDigest.digest cur js
       let kinds := LungSpec.Requeue.kindsOf o.kinds
       let mut bodies : List (Option String) := []
@@ -138,7 +139,7 @@ def blocksWith (planner : List String → LungSpec.BlockDigest.Row → Bool → 
         if advance then save file d.cursor
         pure final.toUInt32
 
-def blocks (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit := IO.println) (save : String → Nat → IO Unit := saveCursor)
+def blocks (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor)
     (alertRun : String → String → IO Bool := runAlert) : IO UInt32 :=
   blocksWith LungSpec.Requeue.plan c file o out save alertRun
 

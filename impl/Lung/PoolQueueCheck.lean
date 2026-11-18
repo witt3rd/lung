@@ -107,7 +107,7 @@ def failures (blocks' : Conn → String → LungSpec.QueueCli.BlocksOpts → (St
     if (← cli c ["send", "pool", "x"]) != 10 then note ("a send answered with nothing is not exit 10")
   -- blocks: the cursor file, the text, the exit code
   let row (m : Nat) (id o : String) : String :=
-    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":1.5,\"body\":\{\"outcome\":\"{o}\",\"kind\":\"gate\",\"what\":\"tier1 refused\",\"rounds\":3,\"calls\":40,\"spentPico\":1234000000000}}\n"
+    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":{m}.5,\"body\":\{\"outcome\":\"{o}\",\"kind\":\"gate\",\"what\":\"tier1 refused\",\"rounds\":3,\"calls\":40,\"spentPico\":1234000000000}}\n"
   let quiet := row 1 "a" "landed" ++ row 2 "b" "landed"
   let look (c : Conn) (d : String) (o : LungSpec.QueueCli.BlocksOpts := {}) : IO (UInt32 × String) := do
     let outR ← IO.mkRef ""
@@ -118,41 +118,69 @@ def failures (blocks' : Conn → String → LungSpec.QueueCli.BlocksOpts → (St
     let (code, text) ← look c d
     if code != 0 then note ("blocks: a first run (no cursor file) is not exit 0")
     if has text "c on" then note ("blocks: a first run reported an old block")
-    if (← read s!"{d}/cursor") != "3" then note ("blocks: a first run did not set the cursor to the largest id")
+    if (← read s!"{d}/cursor") != "3500000 3" then note ("blocks: a first run did not set the cursor to the largest id")
   -- a quiet run, with a cursor
   withFake quiet "" 0 fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "1"
+    IO.FS.writeFile s!"{d}/cursor" "1500000 1"
     let (code, text) ← look c d
     if code != 0 then note ("blocks: a run with no block is not exit 0")
     unless has text "0 blocked, 1 landed since the last look" do note (s!"blocks: the header is wrong: {text}")
   -- one new block: exit 10, names the id and kind; the same run again is quiet because the cursor moved
   withFake (quiet ++ row 3 "c" "blocked") "" 0 fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code, text) ← look c d
     if code != 10 then note ("blocks: a new block is not exit 10")
     unless has text "c on x: gate after 3 rounds, 40 calls, $1.23: tier1 refused" do note (s!"blocks: the text does not name the block: {text}")
-    if (← read s!"{d}/cursor") != "3" then note ("blocks: the cursor did not advance to 3")
+    if (← read s!"{d}/cursor") != "3500000 3" then note ("blocks: the cursor did not advance to 3")
     let (code2, text2) ← look c d
     if code2 != 0 then note ("blocks: the same block was reported twice (the second look is not exit 0)")
     if has text2 "c on" then note ("blocks: the second look listed the block again")
   -- a line that does not decode is counted, not fatal
   withFake (quiet ++ "not json\n{\"msg_id\":4}\n" ++ row 5 "e" "blocked") "" 0 fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code, text) ← look c d
     if code != 10 then note ("blocks: a block after lines that do not decode is not exit 10")
     unless has text "e on x" do note (s!"blocks: the block after undecodable lines is not listed: {text}")
   -- a block whose numbers are null (the pool's own end report) is listed, never hidden; a row with a number of the wrong type is skipped
   let rowNull (m : Nat) (id : String) : String :=
-    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":1.5,\"body\":\{\"outcome\":\"blocked\",\"kind\":\"timeout\",\"what\":\"slow\",\"rounds\":null,\"calls\":null,\"spentPico\":null}}\n"
+    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":{m}.5,\"body\":\{\"outcome\":\"blocked\",\"kind\":\"timeout\",\"what\":\"slow\",\"rounds\":null,\"calls\":null,\"spentPico\":null}}\n"
   let rowBad (m : Nat) (id : String) : String :=
-    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"host\":\"x\",\"body\":\{\"outcome\":\"blocked\",\"calls\":\"many\"}}\n"
+    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"host\":\"x\",\"at\":{m}.5,\"body\":\{\"outcome\":\"blocked\",\"calls\":\"many\"}}\n"
   withFake (quiet ++ rowBad 3 "bad" ++ rowNull 4 "nul") "" 0 fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code, text) ← look c d
     if code != 10 then note ("blocks: a block with null numbers is not exit 10")
     unless has text "nul on x: timeout after 0 rounds, 0 calls, $0.00: slow" do note (s!"blocks: a block with null numbers is not listed: {text}")
     if has text "bad on" then note ("blocks: a row with a number of the wrong type was listed")
     unless has text "1 blocked" do note (s!"blocks: the header does not count one block: {text}")
+  -- the cursor is (finish instant, message id): an item sent early and finished late has the LOWER id and is still reported (2026-11-18: the id-only cursor lost it)
+  let rowAtS (m : Nat) (fin id o : String) : String :=
+    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":{fin},\"body\":\{\"outcome\":\"{o}\",\"kind\":\"fuse\",\"what\":\"late\",\"rounds\":1,\"calls\":2,\"spentPico\":0}}\n"
+  withFake (rowAtS 440 "100.000000" "p" "blocked" ++ rowAtS 436 "105.250000" "q" "blocked" ++ rowAtS 430 "90.0" "r" "blocked") "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "100000000 440"
+    let (code, text) ← look c d
+    if code != 10 then note (s!"blocks: a late finisher (lower id, later finish) is not exit 10: {code}")
+    unless has text "q on x" do note (s!"blocks: the late finisher (at 105, id 436) was not reported past the cursor (100, 440): {text}")
+    if has text "p on" || has text "r on" then note (s!"blocks: a row at or below the cursor was reported: {text}")
+    if (← read s!"{d}/cursor") != "105250000 436" then note (s!"blocks: the cursor is not the greatest pair: {← read s!"{d}/cursor"}")
+    let (code2, _) ← look c d
+    if code2 != 0 then note ("blocks: the late finisher was reported twice")
+  -- the old one-integer cursor file: from now, quietly, one line saying it was migrated; the new file has two integers
+  withFake (rowAtS 440 "100.0" "p" "blocked" ++ rowAtS 436 "105.0" "q" "blocked") "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "400\n"
+    let (code, text) ← look c d
+    if code != 0 then note (s!"blocks: an old one-integer cursor was not quiet (exit {code}): {text}")
+    if has text "q on" || has text "p on" then note (s!"blocks: an old cursor reported a block: {text}")
+    unless has text "migrated" do note (s!"blocks: an old cursor was not reported as migrated: {text}")
+    if (text.splitOn "migrated").length != 2 then note (s!"blocks: the migration is not said exactly once: {text}")
+    if (← read s!"{d}/cursor") != "105000000 436" then note (s!"blocks: the old cursor was not rewritten as a pair: {← read s!"{d}/cursor"}")
+    let (code2, text2) ← look c d
+    if code2 != 0 || has text2 "migrated" then note ("blocks: the migrated cursor was migrated again")
+  -- a cursor file that is neither one nor two integers is refused
+  withFake (rowAtS 1 "1.0" "p" "blocked") "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "1 2 3"
+    let (code, _) ← look c d
+    if code != 2 then note (s!"blocks: a cursor file of three words is not refused (exit {code})")
   -- the database being down is the port's exit 3, and no cursor is written
   withFake "" "down" 2 fun c d => do
     let (code, _) ← look c d
@@ -160,63 +188,63 @@ def failures (blocks' : Conn → String → LungSpec.QueueCli.BlocksOpts → (St
     if (← read s!"{d}/cursor") != "" then note ("blocks: a cursor was written without an answer")
   -- blocks --requeue: an infrastructure block is sent again ONCE, under `~retry`, with its original body; a retry that blocks again, and any other kind, is left for a person
   let rowK (m : Nat) (id o k : String) : String :=
-    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":1.5,\"body\":\{\"outcome\":\"{o}\",\"kind\":\"{k}\",\"what\":\"w\",\"rounds\":1,\"calls\":2,\"spentPico\":0}}\n"
+    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":{m}.5,\"body\":\{\"outcome\":\"{o}\",\"kind\":\"{k}\",\"what\":\"w\",\"rounds\":1,\"calls\":2,\"spentPico\":0}}\n"
   let sendCount (d : String) : IO Nat := do pure (((← read s!"{d}/sends").splitOn "id=").length - 1)
   let rq : LungSpec.QueueCli.BlocksOpts := { requeue := true }
   withQueue (quiet ++ rowK 3 "a" "blocked" "runFailed") [(3, "{\"prio\":2,\"files\":[\"x\"]}")] fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "2\n"   -- an editor's newline after the digits
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2\n"   -- an editor's newline after the digits
     let (code, text) ← look c d rq
     if code != 0 then note (s!"requeue: a block that was all resubmitted is not exit 0: {code}")
     unless has text "resubmitted as a~retry" do note (s!"requeue: the line does not say it was resubmitted: {text}")
     let sends ← read s!"{d}/sends"
     unless has sends "id=a~retry" && has sends "\"prio\":2" && has sends "\"files\":[\"x\"]" do note (s!"requeue: the send did not carry the original body under ~retry: {sends}")
     if has sends "\"id\"" then note ("requeue: the original id went into the body again")
-    if (← read s!"{d}/cursor") != "3" then note ("requeue: the cursor did not advance")
+    if (← read s!"{d}/cursor") != "3500000 3" then note ("requeue: the cursor did not advance")
     let _ ← look c d rq
     if (← sendCount d) != 1 then note (s!"requeue: the same run again sent again ({← sendCount d} sends)")
   -- a retry that blocks again is not sent again, and the digest is exit 10
   withQueue (quiet ++ rowK 3 "a~retry" "blocked" "runFailed") [(3, "{\"prio\":2}")] fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code, text) ← look c d rq
     if code != 10 then note (s!"requeue: a retry that blocked again is not exit 10: {code}")
     if (← sendCount d) != 0 then note ("requeue: a retry that blocked again was resubmitted")
     unless has text "needs a person: already resubmitted once" do note (s!"requeue: the line does not say a person is needed: {text}")
   -- a block that needs judgment is left
   withQueue (quiet ++ rowK 3 "a" "blocked" "checksFailed") [(3, "{\"prio\":1}")] fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code, text) ← look c d rq
     if code != 10 then note (s!"requeue: a checksFailed block is not exit 10: {code}")
     if (← sendCount d) != 0 then note ("requeue: a checksFailed block was resubmitted")
     unless has text "needs a person" do note (s!"requeue: the line does not say a person is needed: {text}")
   -- no body to read: left for a person; without --requeue nothing is sent and the text is today's
   withQueue (quiet ++ rowK 3 "a" "blocked" "noAccess") [] fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code, text) ← look c d rq
     if code != 10 || (← sendCount d) != 0 || !has text "the original body could not be read" then note (s!"requeue: a block with no readable body was not left for a person: {code} {text}")
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code2, text2) ← look c d
     if code2 != 10 || (← sendCount d) != 0 || has text2 "resubmitted" || has text2 "needs a person" then note ("blocks: without --requeue the behaviour is not today's")
   -- --retry-kinds replaces the default kinds
   withQueue (quiet ++ rowK 3 "a" "blocked" "fuse") [(3, "{\"prio\":1}")] fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code, _) ← look c d { requeue := true, kinds := some ["fuse", "timeout"] }
     if code != 0 || (← sendCount d) != 1 then note ("requeue: --retry-kinds did not make a fuse block retryable")
   -- --alert: the text on stdin of the operator's command; the cursor moves only after it succeeded
   withQueue (quiet ++ rowK 3 "c" "blocked" "checksFailed") [] fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code, _) ← look c d { alert := some s!"cat > {d}/alerted" }
     if code != 10 then note (s!"alert: a succeeding alert changed the exit code: {code}")
     unless has (← read s!"{d}/alerted") "c on x: checksFailed" do note ("alert: the command did not receive the digest text on stdin")
-    if (← read s!"{d}/cursor") != "3" then note ("alert: the cursor did not advance after a successful alert")
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    if (← read s!"{d}/cursor") != "3500000 3" then note ("alert: the cursor did not advance after a successful alert")
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code2, _) ← look c d { alert := some "cat >/dev/null; exit 1" }
     if code2 != 11 then note (s!"alert: a failing alert is not exit 11: {code2}")
-    if (← read s!"{d}/cursor") != "2" then note ("alert: the cursor moved although the alert failed")
+    if (← read s!"{d}/cursor") != "2500000 2" then note ("alert: the cursor moved although the alert failed")
   -- an alert is not run when every block was resubmitted (exit 0)
   withQueue (quiet ++ rowK 3 "a" "blocked" "runFailed") [(3, "{\"prio\":1}")] fun c d => do
-    IO.FS.writeFile s!"{d}/cursor" "2"
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code, _) ← look c d { requeue := true, alert := some s!"touch {d}/ran" }
-    if code != 0 || (← read s!"{d}/cursor") != "3" then note ("alert: failed on a digest that exits 0")
+    if code != 0 || (← read s!"{d}/cursor") != "3500000 3" then note ("alert: failed on a digest that exits 0")
     if ← System.FilePath.pathExists s!"{d}/ran" then note ("alert: ran when nothing was left for a person")
   badR.get
 

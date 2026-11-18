@@ -267,7 +267,7 @@ theorem settle_keeps_exit (exit : Nat) (a : Option Bool) (h : a ≠ some false) 
 
 /-! ## Witnesses -/
 
-def row (m : Nat) (id kind : String) : Row := ⟨m, id, "x", "blocked", kind, "w", 1, 2, 3⟩
+def row (m : Nat) (id kind : String) : Row := ⟨m, id, "x", "blocked", kind, "w", 1, 2, 3, m⟩
 
 theorem witness_retryId : retryId "a" = "a~retry" ∧ isRetry "a~retry" = true ∧ isRetry "a" = false := by decide +kernel
 
@@ -282,7 +282,7 @@ theorem witness_nobody : plan defaultRetryKinds (row 1 "a" "runFailed") false = 
 theorem witness_planAll : planAll defaultRetryKinds [row 1 "a" "runFailed", row 2 "b" "checksFailed", row 3 "c~retry" "runFailed", row 4 "d" "noAccess"] [some "{}", some "{}", some "{}"]
     = [.resubmit "a~retry", .leave .notRetryKind, .leave .alreadyRetried, .leave .noBody] := by decide +kernel
 
-def sampleDigest (rows : List Row) : Digest := ⟨rows, 0, 0, 0, 0⟩
+def sampleDigest (rows : List Row) : Digest := ⟨rows, 0, 0, 0, (0, 0)⟩
 
 theorem witness_exit : exitPlanned [.resubmit "a~retry"] = 0 ∧ exitPlanned [.resubmit "a~retry", .leave .noBody] = 10 ∧ exitPlanned [] = 0 := by decide +kernel
 
