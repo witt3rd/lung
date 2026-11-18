@@ -141,6 +141,18 @@ def failures (blocks' : Conn → String → LungSpec.QueueCli.BlocksOpts → (St
     let (code, text) ← look c d
     if code != 10 then note ("blocks: a block after lines that do not decode is not exit 10")
     unless has text "e on x" do note (s!"blocks: the block after undecodable lines is not listed: {text}")
+  -- a block whose numbers are null (the pool's own end report) is listed, never hidden; a row with a number of the wrong type is skipped
+  let rowNull (m : Nat) (id : String) : String :=
+    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":1.5,\"body\":\{\"outcome\":\"blocked\",\"kind\":\"timeout\",\"what\":\"slow\",\"rounds\":null,\"calls\":null,\"spentPico\":null}}\n"
+  let rowBad (m : Nat) (id : String) : String :=
+    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"host\":\"x\",\"body\":\{\"outcome\":\"blocked\",\"calls\":\"many\"}}\n"
+  withFake (quiet ++ rowBad 3 "bad" ++ rowNull 4 "nul") "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code, text) ← look c d
+    if code != 10 then note ("blocks: a block with null numbers is not exit 10")
+    unless has text "nul on x: timeout after 0 rounds, 0 calls, $0.00: slow" do note (s!"blocks: a block with null numbers is not listed: {text}")
+    if has text "bad on" then note ("blocks: a row with a number of the wrong type was listed")
+    unless has text "1 blocked" do note (s!"blocks: the header does not count one block: {text}")
   -- the database being down is the port's exit 3, and no cursor is written
   withFake "" "down" 2 fun c d => do
     let (code, _) ← look c d

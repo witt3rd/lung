@@ -5,7 +5,7 @@ On 2026-11-17 seventeen of 53 pool outcomes in a day were `blocked`, most of the
 
 Code decides on typed data only. A row's `outcome` is the word the worker's typed outcome record carries (`landed`, `blocked`, ...): it is compared whole, never searched. The `what` text is carried into the report verbatim and never read. There is no word list and no threshold.
 
-A line that does not decode (not JSON, or no `msg_id`, `id` or `body.outcome`, or a field of the wrong type) is SKIPPED and COUNTED (`Digest.skipped`), never guessed at. A field that is absent from `body` (`kind`, `what`, `rounds`, `calls`, `spentPico`; a landed row has no `what`) reads as the empty text or zero; a field that is present with the wrong type is an undecodable line.
+A line that does not decode (not JSON, or no `msg_id`, `id` or `body.outcome`, or a field of the wrong type) is SKIPPED and COUNTED (`Digest.skipped`), never guessed at. A field that is absent from `body` or `null` there (`kind`, `what`, `rounds`, `calls`, `spentPico`; a landed row has no `what`; the pool's own end report carries `null` numbers because the worker reported none) reads as the empty text or zero, so such a block is listed and never hidden; a field that is present with the wrong type is an undecodable line.
 
 The cursor: a missing cursor file means "from now" (`startCursor`): the cursor starts at the largest message id present and nothing is reported, so a first run is quiet. A cursor file that is not a number is refused, not guessed at.
 
@@ -16,6 +16,7 @@ Theorems:
 * `render_header`, `render_lines`: the text is the header and one line per blocked row.
 * `exitCode_quiet`, `exitCode_blocked`: no blocked row exits 0, some exits 10.
 * `startCursor_missing_quiet`, `startCursor_some`, `witness_cursorOf`: a first run, with no cursor file, lists nothing; a cursor file is the number it holds (white space around it is ignored) or refused.
+* `natOf_null`, `natOf_absent`, `natOf_wrong_type`, `witness_null_numbers`, `witness_null_numbers_listed`: a `null` number reads as zero as an absent one does; a number of the wrong type is still no reading; a blocked row whose numbers are all `null` decodes and is listed, and a row with a number of the wrong type is skipped and counted.
 Each has a witness over small concrete rows (`witness_*`). -/
 namespace LungSpec
 namespace BlockDigest
@@ -42,10 +43,11 @@ def textOf (j : Json) (k : String) : Option String :=
   | .ok (.str s) => some s
   | .ok _ => none
 
-/-- A whole-number field of an object: absent is zero, a natural number is itself, anything else is not a reading. -/
+/-- A whole-number field of an object: absent or null (a number the worker did not report, which `PoolEvent.event` writes as `null`) is zero, a natural number is itself, anything else is not a reading. -/
 def natOf (j : Json) (k : String) : Option Nat :=
   match j.getObjVal? k with
   | .error _ => some 0
+  | .ok .null => some 0
   | .ok v => v.getNat?.toOption
 
 /-- A line read as a row, or nothing. `msg_id`, `id`, and `body.outcome` must be there. -/
@@ -306,6 +308,33 @@ def rowJson (m : Nat) (id outcome : String) : Json :=
     ("body", Json.mkObj [("outcome", toJson outcome), ("kind", toJson "gate"), ("what", toJson "tier1 refused"), ("rounds", toJson 3), ("calls", toJson 40), ("spentPico", toJson 1234000000000)])]
 
 def sample : List Json := [rowJson 5 "a" "landed", rowJson 6 "b" "blocked", Json.null, rowJson 7 "c" "failed", rowJson 8 "d" "blocked"]
+
+/-- A blocked row as the pool's own end report writes it: the three numbers are `null`. -/
+def rowNullJson (m : Nat) (id outcome : String) : Json :=
+  Json.mkObj [("msg_id", toJson m), ("id", toJson id), ("gen", toJson 1), ("host", toJson "x"),
+    ("body", Json.mkObj [("outcome", toJson outcome), ("kind", toJson "timeout"), ("what", toJson "slow item"), ("rounds", Json.null), ("calls", Json.null), ("spentPico", Json.null)])]
+
+/-- A row whose `calls` is text: not a reading, so skipped and counted. -/
+def rowBadJson (m : Nat) (id : String) : Json :=
+  Json.mkObj [("msg_id", toJson m), ("id", toJson id), ("host", toJson "x"),
+    ("body", Json.mkObj [("outcome", toJson "blocked"), ("calls", toJson "many")])]
+
+theorem natOf_null (j : Json) (k : String) (h : j.getObjVal? k = .ok .null) : natOf j k = some 0 := by
+  simp [natOf, h]
+
+theorem natOf_absent (j : Json) (k : String) (e : String) (h : j.getObjVal? k = .error e) : natOf j k = some 0 := by
+  simp [natOf, h]
+
+theorem natOf_wrong_type (j : Json) (k s : String) (h : j.getObjVal? k = .ok (.str s)) : natOf j k = none := by
+  simp only [natOf, h]; rfl
+
+/-- The study's witness (N1): a blocked row whose numbers are `null` decodes, with zeros. -/
+theorem witness_null_numbers : decodeRow (rowNullJson 9 "n" "blocked") = some ⟨9, "n", "x", "blocked", "timeout", "slow item", 0, 0, 0⟩ := by decide +kernel
+
+/-- It is listed, not hidden; the row with a text number is skipped and counted, and the block beside it is still listed. -/
+theorem witness_null_numbers_listed :
+    ((digest 0 [rowNullJson 9 "n" "blocked", rowBadJson 10 "z"]).blocked.map (·.id)) = ["n"] ∧
+    (digest 0 [rowNullJson 9 "n" "blocked", rowBadJson 10 "z"]).skipped = 1 := by decide +kernel
 
 theorem witness_decode : decodeRow (rowJson 6 "b" "blocked") = some ⟨6, "b", "x", "blocked", "gate", "tier1 refused", 3, 40, 1234000000000⟩ := by decide +kernel
 theorem witness_skipped : decodeRow Json.null = none := decodeRow_null
