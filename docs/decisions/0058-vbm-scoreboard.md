@@ -1,6 +1,6 @@
 # 0058: the scoreboard as a library, `vbm-scoreboard`
 
-Status: proposed (2026-11-18). The owner asked whether the scoreboard should be formalised as a vbm library. Answer: yes. Builds on 0047 (the scoreboard), 0048 (reuse and the release-candidate audit), 0053/0055 (stewards, charters, the console), 0054 (metrics are proved functions).
+Status: accepted (2026-11-18); the repository `witt3rd/vbm-scoreboard` exists (private; skeleton landed through the lander the same day). The owner asked whether the scoreboard should be formalised as a vbm library. Answer: yes. Builds on 0047 (the scoreboard), 0048 (reuse and the release-candidate audit), 0053/0055 (stewards, charters, the console), 0054 (metrics are proved functions).
 
 ## What it is today
 `scripts/scoreboard.sh` (42 lines of shell) and `scripts/scoreboard-baseline.txt`: for each shipped binary the specified share and the deciding glue (from `scripts/ClosureGate.lean`), a baseline of FLOORS that only move toward better, `--check` (refuse a regression), `--write` (bank an improvement, never a worse number), wired to the release-candidate audit (`LAND_RC_CMD`). It has been the steward's objective function in practice (the numbers I report first), and it drove the campaign that took deciding glue from 17,789 to 0.
@@ -23,6 +23,12 @@ Each vbm-* project, and lung itself, maintains its OWN scorecard: how well the p
 - WHERE THINGS LIVE: the FLOORS and the HISTORY are the repository's (they are what the lander enforces and what the project has done); the TARGETS and the goals' weights are the owner's mutable DATA (the charter, 0055), so a goal can change without a commit. A scorecard view joins the two.
 - THE STANDARD AND THE OWN: every project may carry the family's common measures (for the Lean libraries: the proof ledger's gaps, vectors, warnings, the contract and trust ledgers, the gate's time), and it adds only what ITS goals call for.
 - FIRST STEP: each repository gets a draft `docs/scorecard.md` derived from its own documents (a worker reads the repository, cites where each goal is stated, runs the cheap commands, records real values, and lists the targets only the owner can set). `LungSpec.Health` states what is code in reading it: health (a regression dominates; an unmeasured metric fails closed), progress, stalls over a window the charter sets, and the ORDER of the unreached goals by the owner's weights. What to build to move a metric stays a judgment.
+
+## Decided (owner, 2026-11-18)
+- **A common core across the family.** Every library carries a small set the release-candidate audit checks, so the portfolio stays comparable: warnings, proof-ledger gaps, vectors present, contract- or trust-ledger gaps, gate seconds. Each project adds its own on top, from its own goals.
+- **The repository** `witt3rd/vbm-scoreboard` is created (private until the owner publishes it; the public-readiness checklist of the vbm-land skill applies). S0 is its skeleton and the direction order; S1 (the core) is the first pool item for it, extracted from `LungSpec.Scoreboard`; S2 (the wire library) and S3 (the tool) follow.
+- **Goal changes are proposals.** When a steward judges that a goal should change (a target reached, a metric that no longer reflects the aim) it SENDS the owner a proposal as an item and never edits the charter itself.
+- **Draft scorecards** for every repository of the family are produced by the pool (docs/scorecard.md in each), the first foreign-repository items it has run; ten of eleven were queued within the hour, three had landed verified at about $0.25 to $0.52 each.
 
 ## How we build it
 Incubate in lung (`LungSpec.Scoreboard`, fleet-parallel, known-good gates), then EXTRACT to `witt3rd/vbm-scoreboard` (Apache-2.0, signed releases, vendored back by pin) at the first stable point, as the other family members were. The shell script is deleted when the Lean binary replaces it (a new thing deletes an old one). The Lean closure gate stays a PROVIDER; whether it becomes its own library (`vbm-closure`) is decided later.
