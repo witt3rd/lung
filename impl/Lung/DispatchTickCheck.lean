@@ -79,10 +79,10 @@ def failures (run : Env → IO Result) : IO (List String) := do
 def envOn (dir : String) : Env := { envOf dir with profile := { profile₀ with addressed := true } }
 
 /-- Mutant: a filter that drops nothing. -/
-def dropsNothing : Bool → List String → List String × List (String × LungSpec.Addressing.Refusal) := fun _ l => (l, [])
+def dropsNothing : Bool → Bool → List String → List String × List (String × LungSpec.Addressing.Refusal) := fun _ _ l => (l, [])
 
 /-- Mutant: a filter that drops every row whose body has an `about` (and is blind to the rest of the address). -/
-def dropsAbout : Bool → List String → List String × List (String × LungSpec.Addressing.Refusal) := fun _ l =>
+def dropsAbout : Bool → Bool → List String → List String × List (String × LungSpec.Addressing.Refusal) := fun _ _ l =>
   (l.filter fun line => match Json.parse line with
     | .ok j => match j.getObjVal? "body" with
       | .ok b => (b.getObjVal? "about").toOption.isNone
@@ -126,7 +126,21 @@ def addressedFailures (run : Env → IO Result) : IO (List String) := do
   withScratch [[row 1 "w" 9 (extra := [("to", "cookie")])]] [] claimed 0 fun dir => do
     if (← run (envOn dir)).ended != .idle then note "(d) a lone row with `to` did not end idle"
     if has ((← (IO.FS.readFile s!"{dir}/log") <|> pure "")) "lung.claim" then note "(d) a row with `to` was claimed"
+  -- (e) a host with `identities` serves the row with a `to` (it routes it at the launch); a malformed one is still refused and a steer of a held item still held
+  let envIds (dir : String) : Env := { envOn dir with profile := { profile₀ with addressed := true, identities := true } }
+  withScratch [[row 1 "w" 9 (extra := [("to", "cookie")]), row 2 "n" 1]] [] claimed 0 fun dir => do
+    let r ← run (envIds dir)
+    if chose r != some "w" then note s!"(e) a host with identities: claimed {chose r}, not w (the row with a `to`)"
+  withScratch [[row 1 "m" 5 (extra := [("to", (7 : Nat))]), row 2 "n" 1]] [] claimed 0 fun dir => do
+    let r ← run (envIds dir)
+    if chose r != some "n" then note s!"(e) a host with identities: a malformed `to` made it claim {chose r}, not n"
+  withScratch [[held, row 2 "s" 9 (extra := [("about", "t"), ("to", "cookie")]), row 3 "n" 1]] [] claimed 0 fun dir => do
+    let r ← run (envIds dir)
+    if chose r != some "n" then note s!"(e) a host with identities: a steer of a held item was claimed ({chose r})"
   badR.get
+
+/-- Mutant: a filter that ignores the host's `identities` (it holds back every `to`, as a host without them does). -/
+def ignoresIdentities : Bool → Bool → List String → List String × List (String × LungSpec.Addressing.Refusal) := fun _ on l => LungSpec.AddressedRows.filter false on l
 
 /-- A fake slice (`memory.max` of 6 GiB, `memory.current` as given, no CPU pressure) in the scratch directory, and the env that reads it with `running` items live. -/
 def envSlice (dir : String) (cur : Nat) (running : Nat) (reserve : Option Nat) : IO Env := do
@@ -205,6 +219,7 @@ def selfTest : IO UInt32 := do
     bad := bad + 1
   if (← addressedFailures fun e => tick { e with addressed := dropsNothing }).isEmpty then IO.eprintln "[dispatch-tick] a filter that drops nothing passes (the suite cannot fail)"; bad := bad + 1
   if (← addressedFailures fun e => tick { e with addressed := dropsAbout }).isEmpty then IO.eprintln "[dispatch-tick] a filter that drops every row with `about` passes (the suite cannot fail)"; bad := bad + 1
+  if (← addressedFailures fun e => tick { e with addressed := ignoresIdentities }).isEmpty then IO.eprintln "[dispatch-tick] a filter that ignores the host's identities passes (the suite cannot fail)"; bad := bad + 1
   -- the reserve of `claim_reserve_gb`: the cases hold, and a verdict that ignores the reserve fails them
   let rs ← reserveFailures tick
   unless rs.isEmpty do

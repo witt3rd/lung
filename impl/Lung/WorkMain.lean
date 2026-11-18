@@ -6,6 +6,7 @@ import LungSpec.WorkBranch
 import LungSpec.WorkSetup
 import LungSpec.WorkPlan
 import LungSpec.WorkLaunch
+import LungSpec.LaunchRoute
 import LungSpec.WorkOutcome
 import LungSpec.WorkRun
 import LungSpec.WorkSteps
@@ -137,6 +138,25 @@ def finish (c : Ctx) (m : Made) : IO Unit := do
     | .inl _ => pruneKept keep c.id
     | .inr (cmd, args, cwd) => discard <| sh cmd args.toArray cwd
 
+/-! ## The route at launch (mesh wiring step 2: flag `identities`, `LungSpec.LaunchRoute`) -/
+
+/-- The mesh file: `LUNG_MESH`, else `$HOME/.lung/mesh.json`. -/
+def meshPath : IO String := do pure ((← IO.getEnv "LUNG_MESH").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung/mesh.json")
+
+/-- The route of an item: `LungSpec.LaunchRoute.decide` over the host profile's `identities` switch, the mesh file (read only for an item with a `to`; a file that is missing or not JSON is `null`, a registry with no identity) and the item. `dec` and `rt` are the
+decoder and the router (the suite swaps in wrong ones); the real ones are `Addressing.decode` and `Addressing.route`. -/
+def launchRoute (prof item : Json) (mesh : String) (dec : LaunchRoute.Decoder := Addressing.decode) (rt : LaunchRoute.Router := Addressing.route) : IO LaunchRoute.Verdict := do
+  let on := LaunchRoute.switchOn prof
+  let text ← if on then readOpt mesh else pure none
+  let registry := (WorkSteps.parseJson (text.getD "")).getD Json.null
+  pure (LaunchRoute.decideWith dec rt on registry item)
+
+/-- Stop the item without a report when the route refused it (`LaunchRoute.stopLine`): say why, clean up what exists, leave the lease to lapse; nothing when the run goes on. -/
+def refuseAt (c : Ctx) (made : Made) (line : Option String) : IO (Option UInt32) := do
+  match line with
+  | some l => do say c l; finish c made; pure (some LaunchRoute.refusedExit.toUInt32)
+  | none => pure none
+
 /-! ## The steps -/
 
 /-- Stop the item with a word of the pool's own and clean up what exists. -/
@@ -179,6 +199,9 @@ def run (c : Ctx) : IO UInt32 := do
   let mut x := WorkCalls.Setup.start foreign project tool prep
   -- the project, the tool, the clone
   if let some r ← stopAt c made (WorkSteps.projectGate project) then return r
+  -- the route at launch (flag `identities`, absent = off = today's launch): a refused address or identity starts nothing, writes no report and leaves the lease to lapse
+  let route ← launchRoute c.prof c.item (← meshPath)
+  if let some r ← refuseAt c made (LaunchRoute.stopLine c.id route) then return r
   if checkTool then
     if let some r ← stopAt c made (WorkSteps.gTool (← perform (WorkCalls.toolCall x)).1.toNat) then return r
   let mut repo := supplied
@@ -257,8 +280,8 @@ def run (c : Ctx) : IO UInt32 := do
       if let some r ← stopAt c made (WorkSteps.gBuild code.toNat) then return r
   -- THE ROUTER, then the plan
   let answer ← askRouter c scratch
-  let (route, cls) := WorkSteps.routeFor c.prof answer
-  say c s!"route {c.id}: class {cls.getD "-"}, model {route.model}{route.reasoning.map (", reasoning " ++ ·) |>.getD ""}"
+  let (rte, cls) := WorkSteps.routeFor c.prof answer
+  say c s!"route {c.id}: class {cls.getD "-"}, model {rte.model}{rte.reasoning.map (", reasoning " ++ ·) |>.getD ""}"
   let landCmd := WorkRun.landCmd (WorkSteps.landerOf c.prof project) (← executable? s!"{work}/.land/land-direct")
   let owall := secondsOr c.prof "orchestrate_wall_s" 21600
   let deadlineMs := WorkRun.deadlineMs (← nowMs) owall
@@ -266,11 +289,11 @@ def run (c : Ctx) : IO UInt32 := do
   let mesh := (← IO.getEnv "LUNG_MESH").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung/mesh.json"
   let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
   let wall := toString (secondsOr c.prof "wall_s" 900)
-  let facts := WorkSteps.factsOf tid mesh scratch work journal lungBin landCmd toolDir wall taken route deadlineMs
+  let facts := WorkSteps.factsOf tid mesh scratch work journal lungBin landCmd toolDir wall taken rte deadlineMs
   -- the agent's own LUNG_ and MOCK_ variables are stripped from its environment (`WorkLaunch.strip`), the harness seams set (`WorkLaunch.seams`)
   let (_, envOut, _) ← sh "env" #["-0"]
   let ambient := WorkRun.ambientNames envOut
-  let launchEnv := WorkSteps.launchEnv ambient scratch lungBin foreign repo xro xpath wall
+  let launchEnv := fun ms => WorkSteps.launchEnv ambient scratch lungBin foreign repo xro xpath wall (LaunchRoute.withMembers route ms)
   match WorkPlan.planWith launchEnv c.item c.prof cls facts with
   | .error r =>
     say c s!"no plan for {c.id}: {repr r}"

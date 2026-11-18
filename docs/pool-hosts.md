@@ -51,6 +51,7 @@ A worker that dies loses its lease; the item is claimed again and, when it is lo
 Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each on its own; both default to absent, which is the old path.
 
 - **`work` = 1**: `lung-work run` is the supervised worker; the re-attach reaps with `lung-work reap` under the same key. (The shell `pool/claim` that prepared and ran an item itself is deleted.)
+- **`identities` = 1** (mesh wiring step 2, optional, absent = off): the host routes an item addressed `to` an identity at the launch (`LungSpec.LaunchRoute`): the registry is the `identities` array of the mesh file (`LUNG_MESH`, else `~/.lung/mesh.json`), the item's identity reaches the agent as `LUNG_IDENTITY` and its profile as `LUNG_AGENT_PROFILE`; an unknown identity or a registry that does not decode starts nothing (exit 4, no report: the lease lapses and another host takes the item). The claim (`lung-dispatch tick`) then stops holding back items with a `to`. Turn `addressed` on all hosts first. Absent: the launch is byte for byte what it was. `lung-work` reads the key per item; the claim reads it per tick.
 - **`serve` = 1**: `pool/loop` runs `lung-serve <host.json> pool <lease> <beat>`. The loop always runs it and refuses to start, naming `lung-serve`, when the binary is not on `PATH`; the shell `pool/claim --run` it replaced is deleted.
 
 ### Each worker in its own scope (`scope_slice`)

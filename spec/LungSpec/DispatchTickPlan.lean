@@ -7,7 +7,7 @@ import LungSpec.JsonRead
 `Lung.DispatchTick` binds the dispatcher machine (`VbmDispatcher.Tick.step`) to the host's readings and the queue. What was still decided there, in hand-written Lean, is stated here and proved:
 
 * **the command line** (`parseArgs`): `tick PROFILE.json QUEUE LEASE_S` and nothing else; a lease that is not a whole number and any other shape are typed refusals (`Usage`);
-* **the host profile** (`readProfile`, `profileOfText`): the profile's JSON read into the typed `Profile` (`id`, `labels`, and the eight numbers of `VbmDispatcher.Pool.Params`), each key REQUIRED and none defaulted, except the optional switch `addressed` (`readSwitch`: absent, null or `0` is off, `1` is on, any other value is refused naming it; `readSwitch_absent`, `readSwitch_one`, `readSwitch_key`, `readSwitch_witness`). A refusal is typed
+* **the host profile** (`readProfile`, `profileOfText`): the profile's JSON read into the typed `Profile` (`id`, `labels`, and the eight numbers of `VbmDispatcher.Pool.Params`), each key REQUIRED and none defaulted, except the optional switch `addressed` and `identities` (`readSwitch`: absent, null or `0` is off, `1` is on, any other value is refused naming it; `readSwitch_absent`, `readSwitch_one`, `readSwitch_key`, `readSwitch_witness`). A refusal is typed
   (`Refusal`: the key is missing, or has the wrong type) and NAMES the key it is about;
 * **the end of the tick** (`exitCode`, `settle`): how a tick ended (`VbmDispatcher.TickResult`) becomes the process's exit code, the line on stdout (the claim) and the line on stderr. The codes: 0 started (the claim is one JSON line), 10 started nothing
   (`skipped`, `idle`), 3 the store could not be reached, 2 a usage error or a profile that is refused. `claimLine` is the claim: the host, the item's name, the store's message and generation, when it was enqueued, and the body, all verbatim.
@@ -79,6 +79,8 @@ structure Profile where
   params : Pool.Params
   /-- The `addressed` switch (mesh wiring step 1): the claim reads each row's address. OPTIONAL: absent is off. -/
   addressed : Bool := false
+  /-- The `identities` switch (mesh wiring step 2): this host routes an item with a `to` at the launch, so its claim does not hold such an item back (`LungSpec.AddressedRows.servable`). OPTIONAL: absent is off. -/
+  identities : Bool := false
   /-- `claim_reserve_gb` (GiB): the memory one claim is expected to need at its peak (`LungSpec.DispatchHostRead.reserveOk`). OPTIONAL: absent is no reserve and the guard as it was. -/
   claimReserveGb : Option Nat := none
   deriving DecidableEq, Repr
@@ -101,7 +103,7 @@ def Refusal.key : Refusal → String
   | .labelNotString => "labels"
 
 /-- The keys a profile MAY carry, each defaulted when absent (`addressed`: absent is off). -/
-def optionalKeys : List String := ["addressed", "claim_reserve_gb"]
+def optionalKeys : List String := ["addressed", "identities", "claim_reserve_gb"]
 
 /-- What the person is told; the key is named in it. -/
 def Refusal.text : Refusal → String
@@ -168,8 +170,9 @@ def readProfile (j : Json) : Except Refusal Profile := do
   let sc ← readNat j "sysCpuCeil"
   let sm ← readNat j "sysMemCeil"
   let ad ← readSwitch j "addressed"
+  let ids ← readSwitch j "identities"
   let cr ← readOptNat j "claim_reserve_gb"
-  pure { id, labels, params := ⟨q, pa, pc, mc, df, mf, sc, sm⟩, addressed := ad, claimReserveGb := cr }
+  pure { id, labels, params := ⟨q, pa, pc, mc, df, mf, sc, sm⟩, addressed := ad, identities := ids, claimReserveGb := cr }
 
 /-- The profile file's text: JSON (the library's decoder, whose own message is carried), then `readProfile`'s typed refusal as the words it is told in. -/
 def profileOfText (text : String) : Except String Profile :=
@@ -311,6 +314,8 @@ theorem readProfile_key (j : Json) (r : Refusal) (h : readProfile j = .error r) 
   refine key_bind (fun r h => ?_) (fun _ => ?_)
   · rw [readSwitch_key j _ r h]; decide
   refine key_bind (fun r h => ?_) (fun _ => ?_)
+  · rw [readSwitch_key j _ r h]; decide
+  refine key_bind (fun r h => ?_) (fun _ => ?_)
   · rw [readOptNat_key j _ r h]; decide
   · intro r h; simp [pure, Except.pure] at h
 
@@ -336,6 +341,7 @@ theorem readProfile_ok_keys (j : Json) (p : Profile) (h : readProfile j = .ok p)
   obtain ⟨a10, h10, h⟩ := bind_ok h
   obtain ⟨a11, h11, h⟩ := bind_ok h
   obtain ⟨a12, h12, h⟩ := bind_ok h
+  obtain ⟨a13, h13, h⟩ := bind_ok h
   simp only [requiredKeys, List.mem_cons, List.not_mem_nil, or_false] at hk
   rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact readStr_ok j _ _ h1

@@ -94,6 +94,34 @@ claim item12 other; work item12 && ran_case || fail "an explicit entry with no t
 claim item13 cached; work item13 && ran_case || fail "a project with neither key failed the worker"
 grep -q "repo_urls" "$T/out.item13" && grep -q "repo_url" "$T/out.item13" && jq -e '.outcome.reason | contains("repoUnreadable")' "$T/report.item13.json" >/dev/null && [ ! -e "$T/home/repos/cached" ] && ran_case || fail "a project with neither key was not refused naming both keys"
 cp "$T/home/host.json.orig" "$T/home/host.json"
+# the route at launch (mesh wiring step 2, host profile key `identities`, absent = off): an item addressed `to` an identity of the mesh file's registry is launched with its profile and `LUNG_IDENTITY`; an unknown one starts nothing
+mesh="$T/mesh.json"; jq -n '{identities:[{id:"forge",profile:"coder"},{id:"augur",profile:"being"}]}' > "$mesh"
+cp "$T/home/host.json" "$T/home/host.json.noid"; jq '. + {identities:1}' "$T/home/host.json.noid" > "$T/home/host.id.json"
+claimto() { jq -nc --arg id "$1" --argjson extra "$2" '{claimed:$id, msg:1, gen:1, body:({id:$id, project:"proj", intent:"make the change", done_when:"it is made"} + $extra)}' > "$T/claim.$1.json"; }
+launch_of() { jq -r '.agent.env.LUNG_TASK_LAUNCH' "$T/kept/$1/orch-spec.json"; }
+# flag on, a nameless item: the launch is byte for byte the launch with the flag off (the ids and scratch names aside), and carries neither member
+claim idnta proj; work idnta LUNG_MESH="$mesh" && claim idntb proj && cp "$T/home/host.id.json" "$T/home/host.json" && work idntb LUNG_MESH="$mesh" && ran_case || fail "a nameless item with identities on failed the worker: $(cat "$T/out.idntb")"
+normspec() { jq -S 'del(.deadlineMs)' "$1" | sed -E "s#lung-run\\.[A-Za-z0-9]+#S#g; s#idnt[ab]#ID#g"; }
+[ "$(normspec "$T/kept/idnta/orch-spec.json")" = "$(normspec "$T/kept/idntb/orch-spec.json")" ] && ! launch_of idntb | grep -q 'LUNG_IDENTITY\|LUNG_AGENT_PROFILE' && ran_case || fail "with identities on, a nameless item's spec is not today's: $(diff <(normspec "$T/kept/idnta/orch-spec.json") <(normspec "$T/kept/idntb/orch-spec.json"))"
+# flag on, a `to` the registry holds: the identity and the registry's profile reach the agent's launch
+claimto idntc '{"to":"forge"}'; work idntc LUNG_MESH="$mesh" && ran_case || fail "an item to a registered identity failed the worker: $(cat "$T/out.idntc")"
+launch_of idntc | grep -q ' LUNG_IDENTITY=forge ' && launch_of idntc | grep -q ' LUNG_AGENT_PROFILE=coder ' && [ "$(jq -r .landed "$T/report.idntc.json")" = 0123456789abcdef ] && ran_case || fail "the launch of an item to forge lacks LUNG_IDENTITY=forge and the registry's profile: $(launch_of idntc)"
+claimto idntd '{"to":"augur"}'; work idntd LUNG_MESH="$mesh" && launch_of idntd | grep -q ' LUNG_IDENTITY=augur ' && launch_of idntd | grep -q ' LUNG_AGENT_PROFILE=being ' && ran_case || fail "the launch of an item to augur is not its own identity and profile"
+# flag on, an item's own profile and a `to` together: refused, nothing started
+claimto idnte '{"to":"forge","profile":"judge"}'; rc=0; work idnte LUNG_MESH="$mesh" || rc=$?
+[ "$rc" = 4 ] && [ ! -e "$T/report.idnte.json" ] && grep -q 'profile. together with a .to.' "$T/out.idnte" && [ ! -e "$T/kept/idnte/orch-spec.json" ] && ran_case || fail "a profile with a to was not refused (exit $rc)"
+# flag on, an unknown identity: no worker, no report (the lease lapses), nothing left, the typed reason told
+claimto idntf '{"to":"ghost"}'; rc=0; work idntf LUNG_MESH="$mesh" || rc=$?
+[ "$rc" = 4 ] && [ ! -e "$T/report.idntf.json" ] && grep -q 'unknown identity ghost' "$T/out.idntf" && [ ! -e "$T/kept/idntf/orch-spec.json" ] && [ ! -e "$T/home/runs/idntf" ] && [ "$(leftovers)" = 1 ] && ran_case || fail "an unknown identity was started, or left something (exit $rc): $(cat "$T/out.idntf")"
+# a stale registry (no mesh file at all) refuses an item with a to and starts nothing; a nameless item does not need the mesh
+claimto idntg '{"to":"forge"}'; rc=0; work idntg LUNG_MESH="$T/no-such-mesh.json" || rc=$?
+[ "$rc" = 4 ] && [ ! -e "$T/report.idntg.json" ] && ran_case || fail "an item to an identity was started with no registry (exit $rc)"
+claim idnth proj; work idnth LUNG_MESH="$T/no-such-mesh.json" && ran_case || fail "a nameless item needed the mesh file"
+# flag OFF (the key absent): an item with a to is today's launch, carrying neither member, whatever the mesh file holds
+cp "$T/home/host.json.noid" "$T/home/host.json"
+claimto idnti '{"to":"ghost"}'; work idnti LUNG_MESH="$mesh" && ran_case || fail "with identities off, an item with a to failed the worker: $(cat "$T/out.idnti")"
+! launch_of idnti | grep -q 'LUNG_IDENTITY\|LUNG_AGENT_PROFILE' && ran_case || fail "with identities off, the launch carries an identity member"
+# the mutants of the route (a route that ignores `to`, an item's profile overriding an identity's) are the real reader's, shown to fail in Lung.IdentityCheck
 # reap: what a killed worker left is kept and destroyed by the same code
 mkdir -p "$T/home/runs/item7" "$T/tmp/lung-run.dead" "$T/tmp/lung-run.dead/journals"
 git -C "$T/clone" worktree add -q "$T/clone.wt/agent-item7" -b agent/item7 origin/main
