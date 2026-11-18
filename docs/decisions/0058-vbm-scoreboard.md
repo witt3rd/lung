@@ -18,6 +18,12 @@ A set of named METRICS, each with a DIRECTION (higher or lower is better), measu
 ## Where it connects
 The lander's RC audit and fast gate; the steward (a charter goal is a metric and a target; "scoreboard first" in every report); the console (`FleetView` rows, trends); telemetry (a reading is an event with the correlation fields of 0054); the portfolio (the same schema across projects, so a manager can compare them).
 
+## Every project keeps its own scorecard (owner, 2026-11-18)
+Each vbm-* project, and lung itself, maintains its OWN scorecard: how well the project is doing against ITS OWN goals, which will evolve. It is not a central dashboard of ours; it is a file of the project, derived from what the project says it is for. It is also how the project's caretakers, its stewards, judge its health, measure its progress and set its priorities: the steward reads the scorecard (0053 duties 1, 2 and 9) before anything else, and the portfolio manager compares projects through the same schema.
+- WHERE THINGS LIVE: the FLOORS and the HISTORY are the repository's (they are what the lander enforces and what the project has done); the TARGETS and the goals' weights are the owner's mutable DATA (the charter, 0055), so a goal can change without a commit. A scorecard view joins the two.
+- THE STANDARD AND THE OWN: every project may carry the family's common measures (for the Lean libraries: the proof ledger's gaps, vectors, warnings, the contract and trust ledgers, the gate's time), and it adds only what ITS goals call for.
+- FIRST STEP: each repository gets a draft `docs/scorecard.md` derived from its own documents (a worker reads the repository, cites where each goal is stated, runs the cheap commands, records real values, and lists the targets only the owner can set). `LungSpec.Health` states what is code in reading it: health (a regression dominates; an unmeasured metric fails closed), progress, stalls over a window the charter sets, and the ORDER of the unreached goals by the owner's weights. What to build to move a metric stays a judgment.
+
 ## How we build it
 Incubate in lung (`LungSpec.Scoreboard`, fleet-parallel, known-good gates), then EXTRACT to `witt3rd/vbm-scoreboard` (Apache-2.0, signed releases, vendored back by pin) at the first stable point, as the other family members were. The shell script is deleted when the Lean binary replaces it (a new thing deletes an old one). The Lean closure gate stays a PROVIDER; whether it becomes its own library (`vbm-closure`) is decided later.
 
