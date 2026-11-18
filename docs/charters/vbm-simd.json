@@ -1,0 +1,35 @@
+{
+  "project": "vbm-simd",
+  "repoUrl": "git@github.com:witt3rd/vbm-simd.git",
+  "version": 1,
+  "budget": {
+    "amountPico": 4000000000000,
+    "windowSeconds": 604800
+  },
+  "goals": [
+    {
+      "id": "g-standard",
+      "text": "Pass the standard's Level 1 floors (the card) and keep every claim proved or marked as a limit.",
+      "priority": 1,
+      "active": true
+    },
+    {
+      "id": "g-release",
+      "text": "Signed releases that other projects can pin.",
+      "priority": 2,
+      "active": true
+    },
+    {
+      "id": "g-own",
+      "text": "The goals this project's own docs/scorecard.md states (the owner refines this charter's goals from it).",
+      "priority": 3,
+      "active": true
+    }
+  ],
+  "autonomy": {
+    "alone": [
+      "landInProject",
+      "spend"
+    ]
+  }
+}

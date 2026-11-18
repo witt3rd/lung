@@ -1,0 +1,41 @@
+{
+  "project": "lung",
+  "repoUrl": "git@github.com:witt3rd/lung.git",
+  "version": 1,
+  "budget": {
+    "amountPico": 500000000000000,
+    "windowSeconds": 604800
+  },
+  "goals": [
+    {
+      "id": "g-steward",
+      "text": "A steward keeps the project's queue fed, safely, from a typed backlog and the project's scorecard: the fleet is never idle while ready work exists, and failures are seen and healed without a person.",
+      "priority": 1,
+      "active": true
+    },
+    {
+      "id": "g-runtime",
+      "text": "The fleet powers and builds the first product: the mesh (identities, inbox, gateways, memory), tenant isolation, an interactive lane, and a deployment that is data.",
+      "priority": 2,
+      "active": true
+    },
+    {
+      "id": "g-vbm",
+      "text": "Everything that decides is a proved specification and the interpreters only move bytes: deciding mass stays 0 and the specified share of every shipped binary rises.",
+      "priority": 3,
+      "active": true
+    },
+    {
+      "id": "g-generic",
+      "text": "Lung is generic and vendorable: nothing of ours is baked in, releases are signed, a project can vendor it and a deployment is a binding of ports to adapters.",
+      "priority": 4,
+      "active": true
+    }
+  ],
+  "autonomy": {
+    "alone": [
+      "landInProject",
+      "spend"
+    ]
+  }
+}
