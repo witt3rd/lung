@@ -35,13 +35,14 @@ begin
 end $$;
 
 -- 2. claim: lease ONE message for p_lease seconds. p_id null: the head (an inbox, send order); else THAT item (the claimant's `choose` picked it).
--- Returns nothing when it is leased, delayed, absent or EXHAUSTED (delivered retries+1 times: a steward decides, nobody claims it). gen = the delivery number = the fencing token.
+-- Returns nothing when it is leased, delayed, absent or EXHAUSTED (delivered retries+1 times: nobody claims it; `reap`, called first, finishes it as a runFailed block). gen = the delivery number = the fencing token.
 create or replace function lung.claim(p_q text, p_id text, p_lease int) returns table(msg_id bigint, gen int, body jsonb)
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
 declare m pgmq.message_record; ex boolean; flt jsonb := case when p_id is null then '{}'::jsonb else jsonb_build_object('id', p_id) end;
 begin
   perform lung.qcheck(p_q);
   if p_lease is null or p_lease < 1 then raise exception 'lung: lease is at least 1 second'; end if;
+  perform lung.reap(p_q);   -- the pool heals itself: an item that lost every lease becomes a typed block before anything is read (see 8)
   if p_id is not null then   -- by id (the pool): an item already delivered retries+1 times is exhausted; the head claim (an inbox) has no retries
     execute format('select exists (select 1 from pgmq.%I where message @> $1 and message ? ''retries'' and read_ct > (message->>''retries'')::int)', 'q_' || p_q) into ex using flt;
     if ex then return; end if;
@@ -108,6 +109,26 @@ begin
   perform lung.qcheck(p_q);
   execute format('select a.message - ''id'' from pgmq.%I a where a.msg_id = $1', 'a_' || p_q) into b using p_msg;
   return b;
+end $$;
+
+-- 8. reap: finish, as a typed block, every item that lost its lease on every delivery (the worker died each time). Such an item is `exhausted` (the definition of `snapshot`: claimable but
+-- delivered more than its `retries` times, so its lease is not live) and would otherwise sit there with no outcome, unseen by `lung-queue blocks` and never run again. One outcome is written, the
+-- shape `finish` writes (kind runFailed, the infrastructure kind that `--requeue` resubmits once), host = the last holder, and the message is archived. Fenced: `for update skip locked` means two
+-- reapers at once never take the same row, and the outcome's primary key refuses a second. Returns how many were reaped; idempotent, and a scan that finds none writes nothing. `claim` calls it first.
+create or replace function lung.reap(p_q text) returns int
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare r record; n int := 0;
+begin
+  perform lung.qcheck(p_q);
+  for r in execute format('select msg_id, read_ct from pgmq.%I where vt <= clock_timestamp() and message ? ''retries'' and read_ct > (message->>''retries'')::int order by msg_id for update skip locked', 'q_' || p_q) loop
+    insert into lung.outcome (q, msg_id, gen, host, body)
+      values (p_q, r.msg_id, r.read_ct, coalesce((select h.host from lung.hold h where h.q = p_q and h.msg_id = r.msg_id and h.gen = r.read_ct), lung.host()),
+              jsonb_build_object('outcome', 'blocked', 'kind', 'runFailed', 'what', 'the item lost its lease on every delivery (the worker died)', 'rounds', 0, 'calls', 0))
+      on conflict do nothing;
+    perform pgmq.archive(p_q, r.msg_id);
+    n := n + 1;
+  end loop;
+  return n;
 end $$;
 
 -- ADMIN (lung_admin only: the captain, the chief): withdraw an item, force a lease back, open and close an inbox. A forced release is the one administrative verb of the lease.

@@ -150,6 +150,22 @@ if need lease "L5-L6 and L10-L11: expiry, takeover, the zombie fence, exhaustion
   got=; while [ -z "$got" ] && [ "$(awk -v a="$tk" -v b="$(date +%s.%N)" 'BEGIN{print (b-a<10)}')" = 1 ]; do got=$(as b claim $QP kl 30 2>/dev/null | jq -r .gen); [ -n "$got" ] || sleep 0.2; done
   el=$(awk -v a="$tk" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}')
   chk "L11 a holder killed with SIGKILL (lease 4 s): another host has the item at delivery 2, ${el} s after the kill (within the lease)" "$got,$(awk -v e="$el" 'BEGIN{print (e>=1.5 && e<=5.5)}')" "2,1"
+  # ---- L19 reap: an item that lost its lease on every delivery is finished by the queue as a typed block (kind runFailed), by the next claim, once, never while held, never a finished one
+  # mkx ID LEASE: delivered retries+1 times (the first lease is forced back by the admin), the last lease LEASE seconds; every claim below reaps what has lapsed, so a batch is built inside one lease
+  mkx() { local m; as door send $QP "$1" '{"retries":1}' >/dev/null; m=$(as a claim $QP "$1" 600 | jq -r .msg_id); as adm release $QP "$m" >/dev/null; as b claim $QP "$1" "$2" >/dev/null; }
+  as door send $QP nf '{"retries":1}' >/dev/null; mn=$(as a claim $QP nf 60 | jq -r .msg_id); as a finish $QP "$mn" 1 '{"outcome":"done","sha":"nf1"}' >/dev/null
+  mkx rp 4; mkx hd 600; as door send $QP rtrig '{}' >/dev/null; sleep 4.5
+  chk "L19 before any claim the exhausted item is still in the snapshot with no outcome (nothing runs on a timer)" "$(as c snapshot $QP | jq -r 'select(.body.id=="rp") | .exhausted'),$(as c outcomes $QP | jq -r 'select(.id=="rp") | .id' | wc -l | tr -d ' ')" "true,0"
+  rt=$(rc as c claim $QP rtrig 30)
+  chk "L19 after the next claim of the queue the item is ABSENT from the snapshot, and the claim itself (a pending, not exhausted item) still wins" "$rt,$(as c snapshot $QP | jq -r 'select(.body.id=="rp") | .msg_id' | wc -l | tr -d ' ')" 0,0
+  chk "L19 and PRESENT in outcomes as ONE blocked runFailed, host the last holder, delivery 2, rounds 0, calls 0" "$(as c outcomes $QP | jq -r 'select(.id=="rp") | .body.outcome+"/"+.body.kind+"/"+.host+"/"+(.gen|tostring)+"/"+(.body.rounds|tostring)+"/"+(.body.calls|tostring)'),$(as c outcomes $QP | jq -r 'select(.id=="rp") | .id' | wc -l | tr -d ' ')" "blocked/runFailed/$HB/2/0/0,1"
+  chk "L19 the L10 item (exhausted earlier, reaped by a claim) is a blocked runFailed too, and nobody can claim it" "$(as c outcomes $QP | jq -r 'select(.id=="ex") | .body.kind'),$(rc as c claim $QP ex 30)" "runFailed,10"
+  chk "L19 an item that is HELD (live lease, delivered more than its retries) is never reaped" "$(as c snapshot $QP | jq -r 'select(.body.id=="hd") | .host+"/"+(.visible|tostring)+"/"+(.exhausted|tostring)'),$(as c outcomes $QP | jq -r 'select(.id=="hd") | .id' | wc -l | tr -d ' ')" "$HB/false/false,0"
+  chk "L19 an item that finished normally is untouched: its outcome is still done, one row" "$(as c outcomes $QP | jq -r 'select(.id=="nf") | .body.outcome+"/"+.body.sha'),$(as c outcomes $QP | jq -r 'select(.id=="nf") | .id' | wc -l | tr -d ' ')" "done/nf1,1"
+  mkx rq 3; mkx rr 3; sleep 3.5
+  raw a -c "select lung.reap('$QP')" > "$T/ra" & raw b -c "select lung.reap('$QP')" > "$T/rb" & wait
+  chk "L19 two hosts reaping at once both succeed and write ONE outcome per item: the counts add up to 2, each item has one row, and the table has one runFailed per reaped item (ex, rp, rq, rr)" "$(cat "$T/ra" "$T/rb" | grep -Ecx '[0-9]+'),$(cat "$T/ra" "$T/rb" | grep -Ex '[0-9]+' | awk '{s+=$1} END{print s+0}'),$(as c outcomes $QP | jq -r 'select(.id=="rq" or .id=="rr") | .id' | wc -l | tr -d ' '),$(adm -c "select count(*) from lung.outcome where q='$QP' and body->>'kind'='runFailed'")" "2,2,2,4"
+  chk "L19 reaping again writes nothing (idempotent), and the held item is still held and unreaped" "$(raw a -c "select lung.reap('$QP')"),$(as c outcomes $QP | jq -r 'select(.id=="hd") | .id' | wc -l | tr -d ' ')" "0,0"
 fi
 # ---- L12 races: one item, many hosts, one winner ; different items, no needless loser
 n=16; wins=0; rounds=3
