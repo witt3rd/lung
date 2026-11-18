@@ -4,12 +4,15 @@ import LungSpec.ServeRun
 
 The queue's address was a literal in a script that ships in the repository (`pool/loop` exported one operator's host, port, database and role). It is the operator's DATA: the host profile (`$LUNG_HOST_PROFILE`, `~/.lung/host.json`)
 carries `"queue": {"host": "...", "port": N, "db": "..."}`, and `LUNG_POOL_HOST`, `LUNG_POOL_PORT`, `LUNG_POOL_DB` and `LUNG_POOL_USER` in the environment take precedence when set (an empty value is unset). The role is
-`h_<id>` from the profile's `id` unless `LUNG_POOL_USER` says otherwise. This builds the address from those two sources as a pure function and REFUSES, naming the key, when the host, the port or the database is in neither: there is no default
+`h_<id>` from the profile's `id` unless `LUNG_POOL_USER` or the profile's `queue.user` (the FULL role name, verbatim: a managed pooler wants `ROLE.PROJECTREF`) says otherwise, in that order. The optional `queue.sslmode` (or `PGSSLMODE`, which wins) is one of
+the libpq modes and is passed on as `PGSSLMODE`; absent in both, nothing is set and the connection is as it was; any other value is a refusal naming `queue.sslmode` (or `PGSSLMODE`). This builds the address from those two sources as a pure function and REFUSES, naming the key, when the host, the port or the database is in neither: there is no default
 address, port or database name anywhere. The password is not here: the secret store is the operator's and stays a port (docs/pool-hosts.md). `Lung.PoolQueue.connFromProfile` reads the environment and the file and starts nothing else.
 
 Proved, each beside a non-vacuity witness: `hostOf_env`, `portOf_env`, `dbOf_env`, `userOf_env` (the environment wins over any profile), `addrOf_env_wins` (all four set: the profile is never consulted), `hostOf_profile` and `portOf_profile`
 (the profile alone is enough), `hostOf_refuses` and `portOf_refuses` and `dbOf_refuses` (in neither: a typed refusal naming the key), `portOf_env_not_number` (an environment port that is not a number is refused, not replaced by the profile's),
-`userOf_default` (`h_<id>`), `clientEnv_address` and `clientEnv_refuses` (the client's environment carries the address, or the refusal's text), `profilePathOf_env` and `profilePathOf_default`, `userOf_refuses_no_id`, `addrOf_profile_alone` (a whole profile gives a whole address). -/
+`userOf_default` (`h_<id>`), `clientEnv_address` and `clientEnv_refuses` (the client's environment carries the address, or the refusal's text), `profilePathOf_env` and `profilePathOf_default`, `userOf_refuses_no_id`, `addrOf_profile_alone` (a whole profile gives a whole address); the role and the mode of a managed queue: `userOf_profile` (the profile's role over `h_<id>`), `userOf_env_over_profile`
+(the environment's over the profile's), `userOf_verbatim` (a dotted role with a suffix survives unchanged), `sslOf_env` and `sslOf_profile` and `sslOf_env_over_profile` (precedence), `sslOf_absent` (in neither: none), `sslOf_refuses_profile` and `sslOf_refuses_env` (an unknown mode is refused, the key named),
+`clientEnv_no_ssl` (absent keys give today's environment byte for byte) and `clientEnv_ssl` (the chosen mode is the client's `PGSSLMODE`). -/
 namespace LungSpec.QueueConn
 open Lean
 
@@ -19,6 +22,7 @@ structure Env where
   port : Option String := none
   db : Option String := none
   user : Option String := none
+  ssl : Option String := none
   deriving DecidableEq, Repr
 
 /-- The queue's address and the role that connects to it. -/
@@ -34,12 +38,17 @@ inductive Refusal where
   | missing (key : String)
   | wrongType (key : String)
   | notNumber (key : String)
+  | badMode (key : String)
   deriving DecidableEq, Repr
+
+/-- The libpq `sslmode` values. -/
+def sslModes : List String := ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
 
 def Refusal.text : Refusal → String
   | .missing k => s!"the pool queue has no `{k}`: set it in the host profile or the environment"
   | .wrongType k => s!"the host profile's `{k}` is not of its type"
   | .notNumber k => s!"{k} is not a number"
+  | .badMode k => s!"{k} is not a libpq sslmode (one of {sslModes})"
 
 /-- An environment value, an empty one being unset. -/
 def nonEmpty (o : Option String) : Option String := o.filter (· ≠ "")
@@ -109,17 +118,31 @@ def dbOf (prof : Json) (e : Env) : Except Refusal String :=
     | .ok (some d) => .ok d
     | .ok none => .error (.missing "queue.db")
 
-/-- The role: the environment's, else `h_<id>` from the profile's `id`, else a refusal. -/
+/-- The role: the environment's, else the profile's `queue.user` (verbatim), else `h_<id>` from the profile's `id`, else a refusal. -/
 def userOf (prof : Json) (e : Env) : Except Refusal String :=
   match nonEmpty e.user with
   | some u => .ok u
   | none =>
-    match prof.getObjVal? "id" with
-    | .ok v =>
-      match v.getStr? with
-      | .ok id => if id = "" then .error (.missing "id") else .ok s!"h_{id}"
-      | .error _ => .error (.wrongType "id")
-    | .error _ => .error (.missing "id")
+    match profStr prof "user" with
+    | .error r => .error r
+    | .ok (some u) => .ok u
+    | .ok none =>
+      match prof.getObjVal? "id" with
+      | .ok v =>
+        match v.getStr? with
+        | .ok id => if id = "" then .error (.missing "id") else .ok s!"h_{id}"
+        | .error _ => .error (.wrongType "id")
+      | .error _ => .error (.missing "id")
+
+/-- The mode: the environment's `PGSSLMODE`, else the profile's `queue.sslmode`, else none (libpq's own default applies); a value that is not a libpq mode is refused, naming the key it came from. -/
+def sslOf (prof : Json) (e : Env) : Except Refusal (Option String) :=
+  match nonEmpty e.ssl with
+  | some m => if sslModes.contains m then .ok (some m) else .error (.badMode "PGSSLMODE")
+  | none =>
+    match profStr prof "sslmode" with
+    | .error r => .error r
+    | .ok none => .ok none
+    | .ok (some m) => if sslModes.contains m then .ok (some m) else .error (.badMode "queue.sslmode")
 
 /-- **The address**: host, port, database and role, each from the environment else the profile, or the first refusal. -/
 def addrOf (prof : Json) (e : Env) : Except Refusal Addr :=
@@ -143,13 +166,21 @@ structure Rest where
   passfile : Option String
   home : String
 
-/-- **The client's environment** for a host profile and the four variables: `LC_ALL`, the address (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`), the connect timeout (default 5 s: a hung connect is the harm it prevents, docs/limits.md) and the password file
-(`$home/pool.pgpass` unless named; unset when `PGPASSWORD` is set), or the address's refusal as text. -/
-def clientEnv (prof : Json) (hostE portE dbE userE : Option String) (r : Rest) : Except String (List (String × Option String)) :=
+/-- The client's environment before the mode: `LC_ALL`, the address, the connect timeout and the password file. -/
+def baseEnv (a : Addr) (r : Rest) : List (String × Option String) :=
+  [("LC_ALL", some "C"), ("PGHOST", some a.host), ("PGPORT", some (toString a.port)), ("PGDATABASE", some a.db), ("PGUSER", some a.user),
+    ("PGCONNECT_TIMEOUT", some ((nonEmpty r.timeout).getD "5")), ("PGPASSFILE", if r.hasPassword then none else some ((nonEmpty r.passfile).getD s!"{r.home}/pool.pgpass"))]
+
+/-- **The client's environment** for a host profile and the five variables: `LC_ALL`, the address (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`), the connect timeout (default 5 s: a hung connect is the harm it prevents, docs/limits.md) and the password file
+(`$home/pool.pgpass` unless named; unset when `PGPASSWORD` is set), then `PGSSLMODE` only when a mode is chosen, or the first refusal as text. -/
+def clientEnv (prof : Json) (hostE portE dbE userE sslE : Option String) (r : Rest) : Except String (List (String × Option String)) :=
   match addrOf prof { host := hostE, port := portE, db := dbE, user := userE } with
   | .error why => .error why.text
-  | .ok a => .ok [("LC_ALL", some "C"), ("PGHOST", some a.host), ("PGPORT", some (toString a.port)), ("PGDATABASE", some a.db), ("PGUSER", some a.user),
-      ("PGCONNECT_TIMEOUT", some ((nonEmpty r.timeout).getD "5")), ("PGPASSFILE", if r.hasPassword then none else some ((nonEmpty r.passfile).getD s!"{r.home}/pool.pgpass"))]
+  | .ok a =>
+    match sslOf prof { ssl := sslE } with
+    | .error why => .error why.text
+    | .ok none => .ok (baseEnv a r)
+    | .ok (some m) => .ok (baseEnv a r ++ [("PGSSLMODE", some m)])
 
 /-! ## The environment wins -/
 
@@ -164,6 +195,36 @@ theorem dbOf_env (prof : Json) (e : Env) (d : String) (hd : nonEmpty e.db = some
 
 theorem userOf_env (prof : Json) (e : Env) (u : String) (hu : nonEmpty e.user = some u) : userOf prof e = .ok u := by
   simp [userOf, hu]
+
+/-- The environment's role wins over the profile's `queue.user`. -/
+theorem userOf_env_over_profile (prof : Json) (e : Env) (u : String) (hu : nonEmpty e.user = some u) : userOf prof e = .ok u := by
+  simp [userOf, hu]
+
+/-- The profile's `queue.user` is the role as written, over `h_<id>`. -/
+theorem userOf_profile (prof : Json) (e : Env) (u : String) (he : nonEmpty e.user = none) (hp : profStr prof "user" = .ok (some u)) : userOf prof e = .ok u := by
+  simp [userOf, he, hp]
+
+theorem sslOf_env (prof : Json) (e : Env) (m : String) (he : nonEmpty e.ssl = some m) (hm : m ∈ sslModes) : sslOf prof e = .ok (some m) := by
+  simp [sslOf, he, hm]
+
+theorem sslOf_env_over_profile (prof : Json) (e : Env) (m : String) (he : nonEmpty e.ssl = some m) (hm : m ∈ sslModes) : sslOf prof e = .ok (some m) := by
+  simp [sslOf, he, hm]
+
+theorem sslOf_profile (prof : Json) (e : Env) (m : String) (he : nonEmpty e.ssl = none) (hp : profStr prof "sslmode" = .ok (some m)) (hm : m ∈ sslModes) : sslOf prof e = .ok (some m) := by
+  simp [sslOf, he, hp, hm]
+
+/-- In neither the environment nor the profile: no mode (libpq's own default applies). -/
+theorem sslOf_absent (prof : Json) (e : Env) (he : nonEmpty e.ssl = none) (hp : profStr prof "sslmode" = .ok none) : sslOf prof e = .ok none := by
+  simp [sslOf, he, hp]
+
+/-- An unknown mode in the profile is refused, naming `queue.sslmode`. -/
+theorem sslOf_refuses_profile (prof : Json) (e : Env) (m : String) (he : nonEmpty e.ssl = none) (hp : profStr prof "sslmode" = .ok (some m)) (hm : m ∉ sslModes) :
+    sslOf prof e = .error (.badMode "queue.sslmode") := by
+  simp [sslOf, he, hp, hm]
+
+/-- An unknown mode in the environment is refused, naming `PGSSLMODE`; the profile's is not used in its place. -/
+theorem sslOf_refuses_env (prof : Json) (e : Env) (m : String) (he : nonEmpty e.ssl = some m) (hm : m ∉ sslModes) : sslOf prof e = .error (.badMode "PGSSLMODE") := by
+  simp [sslOf, he, hm]
 
 /-- With all four set in the environment the profile is never consulted: any profile gives the same address. -/
 theorem addrOf_env_wins (p q : Json) (e : Env) (h d u : String) (n : Nat) (s : String)
@@ -193,32 +254,46 @@ theorem portOf_env_not_number (prof : Json) (e : Env) (s : String) (hs : nonEmpt
   simp [portOf, hs, hn]
 
 /-- The role defaults to `h_<id>`. -/
-theorem userOf_default (prof : Json) (e : Env) (id : String) (hu : nonEmpty e.user = none) (hid : prof.getObjVal? "id" = .ok (Json.str id)) (hne : id ≠ "") :
+theorem userOf_default (prof : Json) (e : Env) (id : String) (hu : nonEmpty e.user = none) (hpu : profStr prof "user" = .ok none) (hid : prof.getObjVal? "id" = .ok (Json.str id)) (hne : id ≠ "") :
     userOf prof e = .ok s!"h_{id}" := by
-  simp [userOf, hu, hid, Json.getStr?, hne, pure, Except.pure]
+  simp [userOf, hu, hpu, hid, Json.getStr?, hne, pure, Except.pure]
 
-theorem userOf_refuses_no_id (prof : Json) (e : Env) (hu : nonEmpty e.user = none) (hid : ∃ m, prof.getObjVal? "id" = .error m) : userOf prof e = .error (.missing "id") := by
+theorem userOf_refuses_no_id (prof : Json) (e : Env) (hu : nonEmpty e.user = none) (hpu : profStr prof "user" = .ok none) (hid : ∃ m, prof.getObjVal? "id" = .error m) : userOf prof e = .error (.missing "id") := by
   obtain ⟨m, hm⟩ := hid
-  simp [userOf, hu, hm]
+  simp [userOf, hu, hpu, hm]
 
-theorem clientEnv_address (t : Json) (h p d u : Option String) (r : Rest) (a : Addr) (hh : addrOf t { host := h, port := p, db := d, user := u } = .ok a) :
-    ∃ e, clientEnv t h p d u r = .ok e ∧ e.lookup "PGHOST" = some (some a.host) ∧ e.lookup "PGPORT" = some (some (toString a.port)) ∧ e.lookup "PGDATABASE" = some (some a.db) ∧ e.lookup "PGUSER" = some (some a.user) := by
-  simp [clientEnv, hh, List.lookup]
+theorem clientEnv_address (t : Json) (h p d u s : Option String) (r : Rest) (a : Addr) (m : Option String) (hh : addrOf t { host := h, port := p, db := d, user := u } = .ok a) (hs : sslOf t { ssl := s } = .ok m) :
+    ∃ e, clientEnv t h p d u s r = .ok e ∧ e.lookup "PGHOST" = some (some a.host) ∧ e.lookup "PGPORT" = some (some (toString a.port)) ∧ e.lookup "PGDATABASE" = some (some a.db) ∧ e.lookup "PGUSER" = some (some a.user) := by
+  cases m <;> simp [clientEnv, hh, hs, baseEnv, List.lookup]
 
-theorem clientEnv_refuses (t : Json) (h p d u : Option String) (r : Rest) (why : Refusal) (hh : addrOf t { host := h, port := p, db := d, user := u } = .error why) :
-    clientEnv t h p d u r = .error why.text := by
+theorem clientEnv_refuses (t : Json) (h p d u s : Option String) (r : Rest) (why : Refusal) (hh : addrOf t { host := h, port := p, db := d, user := u } = .error why) :
+    clientEnv t h p d u s r = .error why.text := by
   simp [clientEnv, hh]
+
+theorem clientEnv_refuses_ssl (t : Json) (h p d u s : Option String) (r : Rest) (a : Addr) (why : Refusal) (hh : addrOf t { host := h, port := p, db := d, user := u } = .ok a) (hs : sslOf t { ssl := s } = .error why) :
+    clientEnv t h p d u s r = .error why.text := by
+  simp [clientEnv, hh, hs]
+
+/-- Absent keys give today's environment, byte for byte: no `PGSSLMODE`. -/
+theorem clientEnv_no_ssl (t : Json) (h p d u s : Option String) (r : Rest) (a : Addr) (hh : addrOf t { host := h, port := p, db := d, user := u } = .ok a) (hs : sslOf t { ssl := s } = .ok none) :
+    clientEnv t h p d u s r = .ok (baseEnv a r) := by
+  simp [clientEnv, hh, hs]
+
+/-- A chosen mode is the client's `PGSSLMODE`, after everything else. -/
+theorem clientEnv_ssl (t : Json) (h p d u s : Option String) (r : Rest) (a : Addr) (m : String) (hh : addrOf t { host := h, port := p, db := d, user := u } = .ok a) (hs : sslOf t { ssl := s } = .ok (some m)) :
+    clientEnv t h p d u s r = .ok (baseEnv a r ++ [("PGSSLMODE", some m)]) := by
+  simp [clientEnv, hh, hs]
 
 def qProfile : Json := Json.mkObj [("id", "h1"), ("queue", Json.mkObj [("host", "q"), ("port", 1), ("db", "d")])]
 
 /-- A password in the environment unsets the password file; without one the default is `<home>/pool.pgpass`. -/
-example : clientEnv qProfile none none none none ⟨none, false, none, "/h"⟩
+example : clientEnv qProfile none none none none none ⟨none, false, none, "/h"⟩
     = .ok [("LC_ALL", some "C"), ("PGHOST", some "q"), ("PGPORT", some "1"), ("PGDATABASE", some "d"), ("PGUSER", some "h_h1"), ("PGCONNECT_TIMEOUT", some "5"), ("PGPASSFILE", some "/h/pool.pgpass")] := rfl
 
-example : clientEnv qProfile (some "e") (some "2") none none ⟨some "9", true, none, "/h"⟩
+example : clientEnv qProfile (some "e") (some "2") none none none ⟨some "9", true, none, "/h"⟩
     = .ok [("LC_ALL", some "C"), ("PGHOST", some "e"), ("PGPORT", some "2"), ("PGDATABASE", some "d"), ("PGUSER", some "h_h1"), ("PGCONNECT_TIMEOUT", some "9"), ("PGPASSFILE", none)] := rfl
 
-example : clientEnv (Json.mkObj []) none none none none ⟨none, false, none, "/h"⟩ = .error "the pool queue has no `queue.host`: set it in the host profile or the environment" := rfl
+example : clientEnv (Json.mkObj []) none none none none none ⟨none, false, none, "/h"⟩ = .error "the pool queue has no `queue.host`: set it in the host profile or the environment" := rfl
 
 /-- The host profile's path: `LUNG_HOST_PROFILE` when set and not empty, else `<home>/host.json`. -/
 def profilePathOf (envPath : Option String) (home : String) : String := (nonEmpty envPath).getD s!"{home}/host.json"
@@ -262,6 +337,26 @@ example : addrOf witnessProfile { port := some "x" } = .error (.notNumber "LUNG_
 example : addrOf Json.null {} = .error (.missing "queue.host") := rfl
 
 example : nonEmpty (some "") = none ∧ nonEmpty (some "a") = some "a" := by decide
+
+/-! ## A managed queue: the full role name and the mode -/
+
+def managedProfile : Json :=
+  Json.mkObj [("id", "h1"), ("queue", Json.mkObj [("host", "q"), ("port", 1), ("db", "d"), ("user", "app.abc123"), ("sslmode", "require")])]
+
+/-- A dotted role with a suffix survives unchanged (the profile's `id` is not used), and the mode is the profile's. -/
+theorem userOf_verbatim : userOf managedProfile {} = .ok "app.abc123" := rfl
+
+/-- Non-vacuity of the precedence theorems: the environment over that profile, the profile over `h_<id>`, the mode from either source. -/
+example : userOf managedProfile { user := some "robot" } = .ok "robot" := rfl
+example : userOf qProfile {} = .ok "h_h1" := rfl
+example : sslOf managedProfile {} = .ok (some "require") := rfl
+example : sslOf managedProfile { ssl := some "verify-full" } = .ok (some "verify-full") := rfl
+example : sslOf qProfile {} = .ok none := rfl
+example : sslOf managedProfile { ssl := some "bogus" } = .error (.badMode "PGSSLMODE") := rfl
+example : sslOf (Json.mkObj [("queue", Json.mkObj [("sslmode", "bogus")])]) {} = .error (.badMode "queue.sslmode") := rfl
+example : (Refusal.badMode "queue.sslmode").text = "queue.sslmode is not a libpq sslmode (one of [disable, allow, prefer, require, verify-ca, verify-full])" := rfl
+example : clientEnv managedProfile none none none none none ⟨none, true, none, "/h"⟩
+    = .ok [("LC_ALL", some "C"), ("PGHOST", some "q"), ("PGPORT", some "1"), ("PGDATABASE", some "d"), ("PGUSER", some "app.abc123"), ("PGCONNECT_TIMEOUT", some "5"), ("PGPASSFILE", none), ("PGSSLMODE", some "require")] := rfl
 
 /-- A whole profile alone gives a whole address. -/
 theorem addrOf_profile_alone : ∃ a, addrOf witnessProfile {} = .ok a ∧ a.host = "queue.example" ∧ a.port = 6000 ∧ a.db = "qdb" ∧ a.user = "h_h1" :=

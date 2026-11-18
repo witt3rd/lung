@@ -150,7 +150,7 @@ def ping (c : Conn) : IO (Except Err String) := run c "select 'ok ' || session_u
 
 /-! ## The command line: the verbs and exit codes of `pool/lung-q` -/
 
-/-- The connection, from the host profile and the environment: the address and the role are `LungSpec.QueueConn.addrOf`'s (the environment's `LUNG_POOL_HOST`, `LUNG_POOL_PORT`, `LUNG_POOL_DB`, `LUNG_POOL_USER` over the profile's `queue` and `id`; a key in neither is
+/-- The connection, from the host profile and the environment: the address and the role are `LungSpec.QueueConn.addrOf`'s (the environment's `LUNG_POOL_HOST`, `LUNG_POOL_PORT`, `LUNG_POOL_DB`, `LUNG_POOL_USER` over the profile's `queue` and `id`; the role may be the profile's `queue.user`, and `PGSSLMODE` or `queue.sslmode` is handed to every `psql` as `PGSSLMODE`; a key in neither is
 a refusal that names it, never a default). This only reads the profile file and the environment and adds what is the operator's: the connect timeout, and the password from `PGPASSWORD` or from `PGPASSFILE` (default `$LUNG_HOME/pool.pgpass`; the secret
 store stays a port); `LUNG_POOL_PSQL` names another client command. -/
 def connFromProfile (profilePath : String) : IO (Except String Conn) := do
@@ -158,7 +158,7 @@ def connFromProfile (profilePath : String) : IO (Except String Conn) := do
   let text ← (try IO.FS.readFile profilePath catch _ => pure "")
   let psql := LungSpec.QueueCli.clientOf (← get "LUNG_POOL_PSQL")
   let rest := ⟨← IO.getEnv "PGCONNECT_TIMEOUT", (← get "PGPASSWORD").isSome, ← IO.getEnv "PGPASSFILE", LungSpec.ServeRun.homeOf (← get "LUNG_HOME") (← IO.getEnv "HOME")⟩
-  pure ((LungSpec.QueueConn.clientEnv (LungSpec.QueueConn.profileJson text) (← IO.getEnv "LUNG_POOL_HOST") (← IO.getEnv "LUNG_POOL_PORT") (← IO.getEnv "LUNG_POOL_DB") (← IO.getEnv "LUNG_POOL_USER") rest).map fun env => { psql, env := env.toArray })
+  pure ((LungSpec.QueueConn.clientEnv (LungSpec.QueueConn.profileJson text) (← IO.getEnv "LUNG_POOL_HOST") (← IO.getEnv "LUNG_POOL_PORT") (← IO.getEnv "LUNG_POOL_DB") (← IO.getEnv "LUNG_POOL_USER") (← IO.getEnv "PGSSLMODE") rest).map fun env => { psql, env := env.toArray })
 
 /-- The connection of a command that is not handed a profile: the profile is `$LUNG_HOST_PROFILE` (default `$LUNG_HOME/host.json`). -/
 def connFromHost : IO (Except String Conn) := do

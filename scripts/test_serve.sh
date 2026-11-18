@@ -16,7 +16,7 @@ printf '{"msg_id":9,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at
 printf '{"msg_id":9,"gen":1,"body":%s}\n' "$body" > "$T/claim.item"
 cat > "$T/bin/psql" <<PSQL
 #!/bin/sh
-q=\$(cat); printf '%s\n' "\$q" >> "$T/log"; printf '%s\n' "\$@" >> "$T/args"
+q=\$(cat); printf '%s|%s\n' "\$PGUSER" "\${PGSSLMODE-unset}" > "$T/pgenv"; printf '%s\n' "\$q" >> "$T/log"; printf '%s\n' "\$@" >> "$T/args"
 case "\$q" in
   *lung.snapshot*) printf '%s %s %s %s\\n' "\$PGHOST" "\$PGPORT" "\$PGDATABASE" "\$PGUSER" > "$T/conn"; [ -z "\$HANG" ] || sleep 30; [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
   *lung.outcomes*) :;;
@@ -113,6 +113,28 @@ reset; rm -f "$T/conn"; cp "$T/snap.item" "$T/snapshot"; serve LUNG_POOL_USER=ro
 [ "$(cat "$T/conn" 2>/dev/null)" = "x 6000 pdb robot" ] && ran_case || fail "the environment did not override the profile's host and role: $(cat "$T/conn" 2>/dev/null)"
 reset; rm -f "$T/conn"; cp "$T/snap.item" "$T/snapshot"; serve LUNG_POOL_PORT=7000 LUNG_POOL_DB=edb && ran_case || fail "an environment port and database: serve failed"
 [ "$(cat "$T/conn" 2>/dev/null)" = "x 7000 edb h_h1" ] && ran_case || fail "the environment did not override the profile's port and database: $(cat "$T/conn" 2>/dev/null)"
+# a managed queue: the profile's `queue.user` (the full role, verbatim) and `queue.sslmode` reach every psql (the role, and PGSSLMODE in its environment); without them nothing is set
+reset; rm -f "$T/conn" "$T/pgenv"; cp "$T/snap.item" "$T/snapshot"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a profile without sslmode: serve failed"
+[ "$(cat "$T/pgenv")" = "h_h1|unset" ] && ran_case || fail "absent queue.user and queue.sslmode changed the connection: $(cat "$T/pgenv")"
+jq '.queue.user = "app.abc123" | .queue.sslmode = "require"' "$T/profile.json" > "$T/profile.managed.json"
+reset; rm -f "$T/conn" "$T/pgenv"; cp "$T/snap.item" "$T/snapshot"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.managed.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a managed profile: serve failed"
+[ "$(cat "$T/conn")" = "profile.example 6000 pdb app.abc123" ] && [ "$(cat "$T/pgenv")" = "app.abc123|require" ] && ran_case || fail "queue.user and queue.sslmode did not reach psql: $(cat "$T/conn") / $(cat "$T/pgenv")"
+# the environment wins: LUNG_POOL_USER over queue.user, PGSSLMODE over queue.sslmode
+reset; rm -f "$T/conn" "$T/pgenv"; cp "$T/snap.item" "$T/snapshot"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_KEEP_RUN="$T/kept" LUNG_POOL_USER=robot PGSSLMODE=verify-full "$D" "$T/profile.managed.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a managed profile with the environment: serve failed"
+[ "$(cat "$T/pgenv")" = "robot|verify-full" ] && ran_case || fail "the environment did not win over queue.user and queue.sslmode: $(cat "$T/pgenv")"
+# lung-queue builds the same connection (its ping runs the fake psql under the profile)
+rm -f "$T/pgenv"; Q=$PWD/.lake/build/bin/lung-queue
+env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.managed.json" LUNG_POOL_PSQL="$T/bin/psql" "$Q" ping > "$T/out" 2> "$T/err" && ran_case || fail "lung-queue ping with a managed profile failed"
+[ "$(cat "$T/pgenv")" = "app.abc123|require" ] && ran_case || fail "lung-queue did not hand queue.user and queue.sslmode to psql: $(cat "$T/pgenv")"
+# an unknown mode is refused, naming the key, and no psql runs
+jq '.queue.sslmode = "bogus"' "$T/profile.json" > "$T/profile.badmode.json"; reset; rm -f "$T/pgenv"; cp "$T/snap.item" "$T/snapshot"
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.badmode.json" pool 120 30 > "$T/out" 2> "$T/err" || rc=$?
+[ "$rc" = 2 ] && grep -q 'queue.sslmode is not a libpq sslmode' "$T/err" && [ ! -e "$T/pgenv" ] && ran_case || fail "a bad sslmode was not refused naming queue.sslmode (exit $rc)"
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.badmode.json" LUNG_POOL_PSQL="$T/bin/psql" "$Q" ping > "$T/out" 2> "$T/err" || rc=$?
+[ "$rc" = 2 ] && grep -q 'queue.sslmode is not a libpq sslmode' "$T/err" && [ ! -e "$T/pgenv" ] && ran_case || fail "lung-queue did not refuse a bad sslmode naming queue.sslmode (exit $rc)"
 # an address in neither the profile nor the environment is refused, naming the key: never a default
 jq 'del(.queue)' "$T/profile.json" > "$T/profile.noqueue.json"; reset; rm -f "$T/conn"; cp "$T/snap.item" "$T/snapshot"
 rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.noqueue.json" pool 120 30 > "$T/out" 2> "$T/err" || rc=$?
