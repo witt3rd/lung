@@ -9,9 +9,9 @@ revoke all on schema lung from public;
 revoke all on all tables in schema lung from public;
 revoke all on all functions in schema lung from public;
 grant usage on schema lung to :"host_grp", :"door_grp", :"admin_grp", :"view_grp";
--- the six: a host's whole interface
+-- the seven: a host's whole interface (original is read only by `lung-queue blocks --requeue`)
 grant execute on function lung.send(text, text, jsonb, int), lung.claim(text, text, int), lung.renew(text, bigint, int, int),
-                          lung.finish(text, bigint, int, jsonb), lung.snapshot(text), lung.outcomes(text) to :"host_grp";
+                          lung.finish(text, bigint, int, jsonb), lung.snapshot(text), lung.outcomes(text), lung.original(text, bigint) to :"host_grp";
 -- producers (the enqueuer, timers, the door): send only
 grant execute on function lung.send(text, text, jsonb, int) to :"door_grp";
 -- the captain and the chief: everything, including withdrawing, forcing a lease back and opening or closing an inbox

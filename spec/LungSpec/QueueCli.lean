@@ -11,7 +11,7 @@ Theorems:
 * `ofCode_none_iff`, `ofCode_unreachable_iff`, `exit_three_iff`: psql's exit 0 is an answer; exit code 2, and only 2, is "unreachable", and only an unreachable store exits 3; every other code is a refusal (`ofCode_refused_iff`).
 * `exits_distinct`: the four exit codes are four different numbers, so a typed no, an unreachable store and a refusal are never confused.
 * `parse_nil`, `parse_word`, `parse_unknown`: a line is one command whose word is the line's first word, or a refusal; an unknown word (and the empty line) is a usage refusal, and `refusal_exit` says every refusal exits 2.
-* `parse_ping`, `parse_snapshot`, `parse_outcomes`, `parse_open`, `parse_close`, `parse_blocks`, `parse_cancel`, `parse_release`, `parse_renew`, `parse_finish`, `parse_claim_head`, `parse_claim_id`, `parse_send` and `parse_send_defaults`: every verb's own line parses to its command; the claim's `-` is the head of the queue; a send's body and delay default to `{}` and `0`.
+* `parse_ping`, `parse_snapshot`, `parse_outcomes`, `parse_open`, `parse_close`, `parse_blocks`, `parse_blocks_flags`, `parse_blocks_bad`, `parse_cancel`, `parse_release`, `parse_renew`, `parse_finish`, `parse_claim_head`, `parse_claim_id`, `parse_send` and `parse_send_defaults`: every verb's own line parses to its command; the claim's `-` is the head of the queue; a send's body and delay default to `{}` and `0`.
 * `parse_wrong_arity`, `parse_not_number`: a verb with the wrong number of words is a usage refusal, and a number that is not one is refused naming it.
 * `dispatch_id`: giving `Cmd.dispatch` the constructors as handlers returns the command: a handler is handed exactly the command's fields.
 * `nonEmpty_empty`, `nonEmpty_some`, `readBool_t`, `readBool_f`, `readBool_empty`, `readBool_other`, `readMsg_empty`, `readClaim_empty`, `readClaim_not_json`, `ofJson_ok`, `ofJson_lacks_body`, `ofJson_example`: the readings of the store's answers, with the claim's row read only when it has all three fields. -/
@@ -91,6 +91,13 @@ theorem exit_refused_example : (Err.refused "x").exit = 2 := rfl
 
 /-! ## The command line -/
 
+/-- The flags of `blocks`: resubmit an infrastructure block once (`--requeue`), the kinds that count as infrastructure (`--retry-kinds K1,K2`: none given means `Requeue.defaultRetryKinds`), and the operator's alert command (`--alert CMD`). All data: nothing here names a host, a project or a service. -/
+structure BlocksOpts where
+  requeue : Bool := false
+  kinds : Option (List String) := none
+  alert : Option String := none
+  deriving Repr, DecidableEq
+
 /-- A command line read: one command, with its numbers already numbers. -/
 inductive Cmd where
   | send (q id body : String) (delay : Nat)
@@ -103,7 +110,7 @@ inductive Cmd where
   | release (q : String) (msg : Nat)
   | open_ (q : String)
   | close (q : String)
-  | blocks (file : String)
+  | blocks (file : String) (o : BlocksOpts)
   | ping
   deriving Repr
 
@@ -115,7 +122,7 @@ def Cmd.word : Cmd → String
 /-- The verbs, in the usage text's order. -/
 def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "ping"]
 
-def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE | ping (blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any; a missing CURSORFILE means from now, so a first run is quiet)"
+def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | ping (blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
 
 /-- A line the tool will not run. -/
 inductive Refusal where
@@ -133,6 +140,17 @@ def Refusal.message : Refusal → String
 def Refusal.exit (_ : Refusal) : Nat := exitRefused
 
 theorem refusal_exit (r : Refusal) : r.exit = exitRefused := rfl
+
+/-- The words of a comma list, empty words dropped. -/
+def kindList (v : String) : List String := ((v.toList.splitOn ',').filter (· ≠ [])).map String.ofList
+
+/-- The flags of `blocks`, read left to right: each at most the way it is spelt, a flag that is not one of the three (or lacking its value) is a usage refusal. A later flag of the same name replaces an earlier one. -/
+def parseBlocksFlags : List String → BlocksOpts → Except Refusal BlocksOpts
+  | [], o => .ok o
+  | "--requeue" :: rest, o => parseBlocksFlags rest { o with requeue := true }
+  | "--retry-kinds" :: v :: rest, o => parseBlocksFlags rest { o with kinds := some (kindList v) }
+  | "--alert" :: c :: rest, o => parseBlocksFlags rest { o with alert := some c }
+  | _, _ => .error .usage
 
 def num (s : String) : Except Refusal Nat :=
   match s.toNat? with
@@ -165,7 +183,9 @@ def parse : List String → Except Refusal Cmd
     pure (.release q m)
   | ["open", q] => pure (.open_ q)
   | ["close", q] => pure (.close q)
-  | ["blocks", f] => pure (.blocks f)
+  | "blocks" :: f :: flags => do
+    let o ← parseBlocksFlags flags {}
+    pure (.blocks f o)
   | ["ping"] => pure .ping
   | _ => .error .usage
 
@@ -210,7 +230,10 @@ theorem parse_word (args : List String) (c : Cmd) (h : parse args = .ok c) : arg
     · cases h; rfl
   · cases h; rfl
   · cases h; rfl
-  · cases h; rfl
+  · simp only [bind, Except.bind, pure, Except.pure] at h
+    split at h
+    · cases h
+    · cases h; rfl
   · cases h; rfl
   · cases h
 
@@ -224,7 +247,13 @@ theorem parse_snapshot : parse ["snapshot", "pool"] = .ok (.snapshot "pool") := 
 theorem parse_outcomes : parse ["outcomes", "pool"] = .ok (.outcomes "pool") := rfl
 theorem parse_open : parse ["open", "pool"] = .ok (.open_ "pool") := rfl
 theorem parse_close : parse ["close", "pool"] = .ok (.close "pool") := rfl
-theorem parse_blocks : parse ["blocks", "cur"] = .ok (.blocks "cur") := rfl
+theorem parse_blocks : parse ["blocks", "cur"] = .ok (.blocks "cur" {}) := rfl
+
+/-- The three flags, in any order. -/
+theorem parse_blocks_flags : parse ["blocks", "cur", "--alert", "notify", "--requeue", "--retry-kinds", "a,b"] = .ok (.blocks "cur" ⟨true, some ["a", "b"], some "notify"⟩) := rfl
+
+/-- A flag that is not one of the three, or lacks its value, is a usage refusal. -/
+theorem parse_blocks_bad : parse ["blocks", "cur", "--now"] = .error .usage ∧ parse ["blocks", "cur", "--alert"] = .error .usage := ⟨rfl, rfl⟩
 theorem parse_cancel : parse ["cancel", "pool", "x"] = .ok (.cancel "pool" "x") := rfl
 
 /-- The wrong number of words for a verb is a usage refusal. -/
@@ -273,7 +302,7 @@ structure Handlers (α : Type) where
   release : String → Nat → α
   open_ : String → α
   close : String → α
-  blocks : String → α
+  blocks : String → BlocksOpts → α
   ping : α
 
 def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
@@ -287,7 +316,7 @@ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .release q m => h.release q m
   | .open_ q => h.open_ q
   | .close q => h.close q
-  | .blocks f => h.blocks f
+  | .blocks f o => h.blocks f o
   | .ping => h.ping
 
 /-- The handlers that rebuild the command: a handler gets exactly the fields the line carried. -/

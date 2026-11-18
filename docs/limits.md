@@ -55,6 +55,7 @@ chose.
 | Tasks per steward, fleet depth | 8, steward depth 0 or 1 | a fork bomb of agents |
 | Gate rounds | per profile | a verifier that never passes |
 | Heartbeat | dead after 30 s, stalled after 600 s | a lost process |
+| Resubmission of an infrastructure block | **once per original item** (`LungSpec.Requeue.plan_never_twice`: an item whose id ends `~retry` is never resubmitted; `lung-queue blocks --requeue`) | a poison item bouncing for ever, spending money and machine time |
 | Pool | `wall_s`, `usd_cap`, `verify_rounds` in the host profile | one item taking a host |
 | What a python helper shows | 2000 lines / 50 KB, the rest spilled to a file with its path | one print flooding the context |
 

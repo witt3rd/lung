@@ -15,7 +15,7 @@ Theorems:
 * `digest_counts`: landed, other, blocked and skipped add up to exactly the lines that are beyond the cursor or undecodable.
 * `render_header`, `render_lines`: the text is the header and one line per blocked row.
 * `exitCode_quiet`, `exitCode_blocked`: no blocked row exits 0, some exits 10.
-* `startCursor_missing_quiet`, `startCursor_some`: a first run, with no cursor file, lists nothing; a cursor file is the number it holds or refused.
+* `startCursor_missing_quiet`, `startCursor_some`, `witness_cursorOf`: a first run, with no cursor file, lists nothing; a cursor file is the number it holds (white space around it is ignored) or refused.
 Each has a witness over small concrete rows (`witness_*`). -/
 namespace LungSpec
 namespace BlockDigest
@@ -274,11 +274,18 @@ theorem exitCode_blocked (d : Digest) (h : d.blocked ≠ []) : exitCode d = 10 :
 
 /-! ## The cursor file -/
 
-/-- Where a look starts: a missing cursor file is "from now" (the largest id present, so nothing is reported); a file holds a number exactly (the verb writes it with no newline), or it is refused. -/
+/-- The cursor a file holds: the digits, however much white space (an editor's newline) surrounds them. Anything else is refused. -/
+def cursorOf (s : String) : Option Nat :=
+  let cs := (((s.toList.dropWhile Char.isWhitespace).reverse.dropWhile Char.isWhitespace).reverse)
+  match cs with
+  | [] => none
+  | _ => cs.foldlM (fun n c => if c.isDigit then some (n * 10 + (c.toNat - 48)) else none) 0
+
+/-- Where a look starts: a missing cursor file is "from now" (the largest id present, so nothing is reported); a file holds a number, with or without white space around it (the verb writes it with no newline, an editor adds one), or it is refused. -/
 def startCursor (file : Option String) (lines : List Json) : Option Nat :=
   match file with
   | none => some (digest 0 lines).cursor
-  | some s => s.toNat?
+  | some s => cursorOf s
 
 /-- A first run, with no cursor file, reports nothing: never a flood. -/
 theorem startCursor_missing_quiet (lines : List Json) (n : Nat) (h : startCursor none lines = some n) : (digest n lines).blocked = [] := by
@@ -287,7 +294,10 @@ theorem startCursor_missing_quiet (lines : List Json) (n : Nat) (h : startCursor
   exact digest_cursor_stable 0 lines
 
 /-- A cursor file is read as the number it holds, or refused. -/
-theorem startCursor_some (s : String) (lines : List Json) : startCursor (some s) lines = s.toNat? := rfl
+theorem startCursor_some (s : String) (lines : List Json) : startCursor (some s) lines = cursorOf s := rfl
+
+/-- A trailing newline or space does not matter: the digits are read. -/
+theorem witness_cursorOf : cursorOf "7" = some 7 ∧ cursorOf "7\n" = some 7 ∧ cursorOf " 12 \n" = some 12 ∧ cursorOf "x" = none ∧ cursorOf "" = none := by decide +kernel
 
 /-! ## Witnesses: small concrete rows -/
 
@@ -309,8 +319,8 @@ theorem witness_counts : (digest 0 sample).landed = 1 ∧ (digest 0 sample).othe
 theorem witness_cursor : (digest 5 sample).cursor = 8 ∧ (digest 9 sample).cursor = 9 := by decide +kernel
 theorem witness_stable : (digest (digest 5 sample).cursor sample).blocked = [] := by decide +kernel
 theorem witness_quiet : exitCode (digest 8 sample) = 0 ∧ exitCode (digest 5 sample) = 10 := by decide +kernel
-theorem witness_start : startCursor none sample = some 8 ∧ startCursor (some "6") sample = "6".toNat? := by
-  exact ⟨by decide +kernel, rfl⟩
+theorem witness_start : startCursor none sample = some 8 ∧ startCursor (some "6\n") sample = some 6 := by
+  decide +kernel
 theorem witness_render : render (digest 6 sample) = "lung pool: 1 blocked, 0 landed since the last look\nd on x: gate after 3 rounds, 40 calls, $1.23: tier1 refused" := by decide +kernel
 theorem witness_dollars : dollars 0 = "0.00" ∧ dollars 1234000000000 = "1.23" ∧ dollars 1005000000000 = "1.01" := by decide +kernel
 

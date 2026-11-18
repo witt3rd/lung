@@ -1,9 +1,10 @@
 import Lung.PoolQueue
+import LungSpec.Requeue
 /-! # The queue port against a fake psql
 
 The client is a shell script that records its arguments and its stdin and answers with the stdout, stderr and exit code the test sets. Checked: the values go as `-v` variables and never into the SQL text; each verb reads its answer
 as the shell implementation did (`t`, `f` and nothing, a message id, the claim's JSON); the database being unreachable or refusing is decided by psql's EXIT CODE alone (an error text that says "could not connect" with exit 3 is a
-refusal, not an unreachable database); and the command line's exit codes are `pool/lung-q`'s. The suite shows it can fail: a port that flips a refused renewal, one that swaps the two kinds of failure, and a `blocks` that never advances the cursor are each caught. `blocks` (`LungSpec.BlockDigest`): a first run with no cursor file is quiet, a new block is exit 10 and named, the same look again is exit 0, a line that does not decode is counted and not fatal.
+refusal, not an unreachable database); and the command line's exit codes are `pool/lung-q`'s. The suite shows it can fail: a port that flips a refused renewal, one that swaps the two kinds of failure, and a `blocks` that never advances the cursor, one that resubmits a retry again and one whose alert never fails are each caught. `blocks` (`LungSpec.BlockDigest`): a first run with no cursor file is quiet, a new block is exit 10 and named, the same look again is exit 0, a line that does not decode is counted and not fatal. `blocks --requeue` (`LungSpec.Requeue`): a `runFailed` block is sent again once, under `~retry`, with its original body; the same run again sends nothing; a `~retry` that blocks again, a `checksFailed` block and a block whose body cannot be read are left (exit 10); `--retry-kinds` replaces the kinds; `--alert` gets the text on stdin and a failing one is exit 11 with the cursor kept.
 The store's laws themselves (one winner, fencing, idempotent finish) are `pool/conformance.sh`'s, against a real Postgres. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.PoolQueueCheck
 open Lean Lung.PoolQueue
@@ -21,9 +22,20 @@ def withFake {α : Type} (out err : String) (code : Nat) (act : Conn → String 
   IO.setAccessRights s!"{dir}/psql" { user := rwx, group := rwx, other := rwx }
   try act { psql := #[s!"{dir}/psql"] } dir finally IO.FS.removeDirAll dir
 
+/-- A fake psql that tells the store's calls apart by the query on stdin: `lung.original` answers the file `orig.<msg>` (the original body, or nothing), `lung.send` logs its id and body to `sends` and answers a message id, and every other query answers `out`. -/
+def withQueue {α : Type} (out : String) (origs : List (Nat × String)) (act : Conn → String → IO α) : IO α := do
+  let dir := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/poolq-{← IO.monoNanosNow}"
+  IO.FS.createDirAll dir
+  IO.FS.writeFile s!"{dir}/out" out
+  for (m, b) in origs do IO.FS.writeFile s!"{dir}/orig.{m}" b
+  IO.FS.writeFile s!"{dir}/psql" s!"#!/bin/sh\nprintf '%s\\n' \"$@\" > {dir}/args\ncat > {dir}/stdin\nif grep -q 'lung.original' {dir}/stdin; then\n  m=$(grep '^m=' {dir}/args | head -1 | cut -d= -f2)\n  cat {dir}/orig.$m 2>/dev/null\n  exit 0\nfi\nif grep -q 'lung.send' {dir}/stdin; then\n  grep '^id=\\|^body=' {dir}/args >> {dir}/sends\n  echo 99\n  exit 0\nfi\ncat {dir}/out\n"
+  let rwx : IO.AccessRight := { read := true, write := true, execution := true }
+  IO.setAccessRights s!"{dir}/psql" { user := rwx, group := rwx, other := rwx }
+  try act { psql := #[s!"{dir}/psql"] } dir finally IO.FS.removeDirAll dir
+
 def read (p : String) : IO String := (IO.FS.readFile p) <|> pure ""
 
-def failures (blocks' : Conn → String → (String → IO Unit) → IO UInt32) (renew' : Conn → String → Nat → Nat → Nat → IO (Except Err Bool)) (send' : Conn → String → String → String → Nat → IO (Except Err (Option Nat))) : IO (List String) := do
+def failures (blocks' : Conn → String → LungSpec.QueueCli.BlocksOpts → (String → IO Unit) → IO UInt32) (renew' : Conn → String → Nat → Nat → Nat → IO (Except Err Bool)) (send' : Conn → String → String → String → Nat → IO (Except Err (Option Nat))) : IO (List String) := do
   let badR ← IO.mkRef ([] : List String)
   let note (m : String) : IO Unit := badR.modify (· ++ [m])
   -- send: the message id; the values are variables, never in the SQL text
@@ -97,9 +109,9 @@ def failures (blocks' : Conn → String → (String → IO Unit) → IO UInt32) 
   let row (m : Nat) (id o : String) : String :=
     s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":1.5,\"body\":\{\"outcome\":\"{o}\",\"kind\":\"gate\",\"what\":\"tier1 refused\",\"rounds\":3,\"calls\":40,\"spentPico\":1234000000000}}\n"
   let quiet := row 1 "a" "landed" ++ row 2 "b" "landed"
-  let look (c : Conn) (d : String) : IO (UInt32 × String) := do
+  let look (c : Conn) (d : String) (o : LungSpec.QueueCli.BlocksOpts := {}) : IO (UInt32 × String) := do
     let outR ← IO.mkRef ""
-    let code ← blocks' c s!"{d}/cursor" fun t => outR.modify (· ++ t)
+    let code ← blocks' c s!"{d}/cursor" o fun t => outR.modify (· ++ t)
     pure (code, ← outR.get)
   -- a first run with no cursor file is quiet, and leaves the cursor at the largest id
   withFake (quiet ++ row 3 "c" "blocked") "" 0 fun c d => do
@@ -134,11 +146,71 @@ def failures (blocks' : Conn → String → (String → IO Unit) → IO UInt32) 
     let (code, _) ← look c d
     if code != 3 then note ("blocks: an unreachable database is not exit 3")
     if (← read s!"{d}/cursor") != "" then note ("blocks: a cursor was written without an answer")
+  -- blocks --requeue: an infrastructure block is sent again ONCE, under `~retry`, with its original body; a retry that blocks again, and any other kind, is left for a person
+  let rowK (m : Nat) (id o k : String) : String :=
+    s!"\{\"msg_id\":{m},\"id\":\"{id}\",\"gen\":1,\"host\":\"x\",\"at\":1.5,\"body\":\{\"outcome\":\"{o}\",\"kind\":\"{k}\",\"what\":\"w\",\"rounds\":1,\"calls\":2,\"spentPico\":0}}\n"
+  let sendCount (d : String) : IO Nat := do pure (((← read s!"{d}/sends").splitOn "id=").length - 1)
+  let rq : LungSpec.QueueCli.BlocksOpts := { requeue := true }
+  withQueue (quiet ++ rowK 3 "a" "blocked" "runFailed") [(3, "{\"prio\":2,\"files\":[\"x\"]}")] fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2\n"   -- an editor's newline after the digits
+    let (code, text) ← look c d rq
+    if code != 0 then note (s!"requeue: a block that was all resubmitted is not exit 0: {code}")
+    unless has text "resubmitted as a~retry" do note (s!"requeue: the line does not say it was resubmitted: {text}")
+    let sends ← read s!"{d}/sends"
+    unless has sends "id=a~retry" && has sends "\"prio\":2" && has sends "\"files\":[\"x\"]" do note (s!"requeue: the send did not carry the original body under ~retry: {sends}")
+    if has sends "\"id\"" then note ("requeue: the original id went into the body again")
+    if (← read s!"{d}/cursor") != "3" then note ("requeue: the cursor did not advance")
+    let _ ← look c d rq
+    if (← sendCount d) != 1 then note (s!"requeue: the same run again sent again ({← sendCount d} sends)")
+  -- a retry that blocks again is not sent again, and the digest is exit 10
+  withQueue (quiet ++ rowK 3 "a~retry" "blocked" "runFailed") [(3, "{\"prio\":2}")] fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code, text) ← look c d rq
+    if code != 10 then note (s!"requeue: a retry that blocked again is not exit 10: {code}")
+    if (← sendCount d) != 0 then note ("requeue: a retry that blocked again was resubmitted")
+    unless has text "needs a person: already resubmitted once" do note (s!"requeue: the line does not say a person is needed: {text}")
+  -- a block that needs judgment is left
+  withQueue (quiet ++ rowK 3 "a" "blocked" "checksFailed") [(3, "{\"prio\":1}")] fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code, text) ← look c d rq
+    if code != 10 then note (s!"requeue: a checksFailed block is not exit 10: {code}")
+    if (← sendCount d) != 0 then note ("requeue: a checksFailed block was resubmitted")
+    unless has text "needs a person" do note (s!"requeue: the line does not say a person is needed: {text}")
+  -- no body to read: left for a person; without --requeue nothing is sent and the text is today's
+  withQueue (quiet ++ rowK 3 "a" "blocked" "noAccess") [] fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code, text) ← look c d rq
+    if code != 10 || (← sendCount d) != 0 || !has text "the original body could not be read" then note (s!"requeue: a block with no readable body was not left for a person: {code} {text}")
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code2, text2) ← look c d
+    if code2 != 10 || (← sendCount d) != 0 || has text2 "resubmitted" || has text2 "needs a person" then note ("blocks: without --requeue the behaviour is not today's")
+  -- --retry-kinds replaces the default kinds
+  withQueue (quiet ++ rowK 3 "a" "blocked" "fuse") [(3, "{\"prio\":1}")] fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code, _) ← look c d { requeue := true, kinds := some ["fuse", "timeout"] }
+    if code != 0 || (← sendCount d) != 1 then note ("requeue: --retry-kinds did not make a fuse block retryable")
+  -- --alert: the text on stdin of the operator's command; the cursor moves only after it succeeded
+  withQueue (quiet ++ rowK 3 "c" "blocked" "checksFailed") [] fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code, _) ← look c d { alert := some s!"cat > {d}/alerted" }
+    if code != 10 then note (s!"alert: a succeeding alert changed the exit code: {code}")
+    unless has (← read s!"{d}/alerted") "c on x: checksFailed" do note ("alert: the command did not receive the digest text on stdin")
+    if (← read s!"{d}/cursor") != "3" then note ("alert: the cursor did not advance after a successful alert")
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code2, _) ← look c d { alert := some "cat >/dev/null; exit 1" }
+    if code2 != 11 then note (s!"alert: a failing alert is not exit 11: {code2}")
+    if (← read s!"{d}/cursor") != "2" then note ("alert: the cursor moved although the alert failed")
+  -- an alert is not run when every block was resubmitted (exit 0)
+  withQueue (quiet ++ rowK 3 "a" "blocked" "runFailed") [(3, "{\"prio\":1}")] fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2"
+    let (code, _) ← look c d { requeue := true, alert := some s!"touch {d}/ran" }
+    if code != 0 || (← read s!"{d}/cursor") != "3" then note ("alert: failed on a digest that exits 0")
+    if ← System.FilePath.pathExists s!"{d}/ran" then note ("alert: ran when nothing was left for a person")
   badR.get
 
 def sendF (c : Conn) (q id b : String) (d : Nat) : IO (Except Err (Option Nat)) := send c q id b d
 
-def blocksF (c : Conn) (f : String) (out : String → IO Unit) : IO UInt32 := blocks c f out
+def blocksF (c : Conn) (f : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit) : IO UInt32 := blocks c f o out
 
 def selfTest : IO UInt32 := do
   let mut bad := 0
@@ -155,8 +227,15 @@ def selfTest : IO UInt32 := do
     | r => pure r
   if (← failures blocksF swapped sendF).isEmpty then IO.eprintln "[pool-queue] a port that swaps the two kinds of failure passes (the suite cannot fail)"; bad := bad + 1
   -- a verb that never advances the cursor
-  let stuck (c : Conn) (f : String) (out : String → IO Unit) : IO UInt32 := blocks c f out (fun _ _ => pure ())
+  let stuck (c : Conn) (f : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit) : IO UInt32 := blocks c f o out (fun _ _ => pure ())
   if (← failures stuck renew sendF).isEmpty then IO.eprintln "[pool-queue] a blocks verb that never advances the cursor passes (the suite cannot fail)"; bad := bad + 1
+  -- a verb that resubmits a retry again (the one bound is gone)
+  let twice (c : Conn) (f : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit) : IO UInt32 :=
+    blocksWith (fun kinds r h => if r.kind ∈ kinds && h then .resubmit (LungSpec.Requeue.retryId r.id) else .leave .notRetryKind) c f o out
+  if (← failures twice renew sendF).isEmpty then IO.eprintln "[pool-queue] a blocks verb that resubmits a retry again passes (the suite cannot fail)"; bad := bad + 1
+  -- a verb that moves the cursor although the alert failed
+  let lax (c : Conn) (f : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit) : IO UInt32 := blocks c f o out (alertRun := fun _ _ => pure true)
+  if (← failures lax renew sendF).isEmpty then IO.eprintln "[pool-queue] a blocks verb whose alert never fails passes (the suite cannot fail)"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)
 
 end Lung.PoolQueueCheck

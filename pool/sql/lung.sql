@@ -94,6 +94,16 @@ begin
     from lung.outcome o where o.q = %L order by o.msg_id', 'a_' || p_q, p_q);
 end $$;
 
+-- 7. original: the body an item was sent with, read from the queue's archive by the message id of its outcome (null when there is none). A resubmission sends it again.
+create or replace function lung.original(p_q text, p_msg bigint) returns jsonb
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare b jsonb;
+begin
+  perform lung.qcheck(p_q);
+  execute format('select a.message - ''id'' from pgmq.%I a where a.msg_id = $1', 'a_' || p_q) into b using p_msg;
+  return b;
+end $$;
+
 -- ADMIN (lung_admin only: the captain, the chief): withdraw an item, force a lease back, open and close an inbox. A forced release is the one administrative verb of the lease.
 create or replace function lung.cancel(p_q text, p_id text) returns boolean
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
