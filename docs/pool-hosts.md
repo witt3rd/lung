@@ -16,6 +16,8 @@ systemctl --user set-property --runtime lung-pool.slice CPUQuota=<share% x cores
 systemd-run --user --unit=lung-pool-loop --slice=lung-pool.slice --collect ~/src/witt3rd/lung/pool/loop
 ```
 
+**The queue's address is host data.** `~/.lung/host.json` carries `"queue": {"host": "...", "port": N, "db": "..."}`; the role is `h_<id>` from the profile's `id`. `lung-serve`, `lung-dispatch` and `lung-queue` build the connection from it (`LungSpec.QueueConn`), and `LUNG_POOL_HOST`, `LUNG_POOL_PORT`, `LUNG_POOL_DB`, `LUNG_POOL_USER` in the environment take precedence when set. A host, port or database in neither is refused, naming the key (`queue.host`, ...): there is no default address, so any operator runs their own queue by writing their own profile. `lung-dispatch` and `lung-queue` read the profile at `$LUNG_HOST_PROFILE` (default `$LUNG_HOME/host.json`). The **password** is not host data: it stays the operator's secret store, a port (`pool/loop` hands it to the program from Doppler as `PGPASSWORD`, or the program reads `PGPASSFILE`, default `$LUNG_HOME/pool.pgpass`); nothing in the repository names it.
+
 Stop taking new work: `touch ~/.lung/pgmq/pool.off` (running items finish). Stop everything: `systemctl --user stop lung-pool-loop` (the workers are in its cgroup and stop; their leases lapse and other hosts take the items).
 
 | host | cores | RAM | share | CPUQuota | MemoryMax |

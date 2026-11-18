@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.QueueCli
+import LungSpec.QueueConn
 import LungSpec.BlockDigest
 /-! # The pool's queue port: the store's verbs over `psql`
 
@@ -104,22 +105,20 @@ def ping (c : Conn) : IO (Except Err String) := run c "select 'ok ' || session_u
 
 /-! ## The command line: the verbs and exit codes of `pool/lung-q` -/
 
-/-- The connection from the environment, as `pool/lung-q` reads it: `LUNG_POOL_HOST` (or `PGHOST`), `LUNG_POOL_PORT`, `LUNG_POOL_DB`, `LUNG_POOL_USER` (default `h_<this host>`), the connect timeout, and the password from
-`PGPASSWORD` or from `PGPASSFILE` (default `$LUNG_HOME/pool.pgpass`); `LUNG_POOL_PSQL` names another client command. A missing host is none: there is nowhere to ask. -/
-def connFromEnv : IO (Option Conn) := do
+/-- The connection, from the host profile and the environment: the address and the role are `LungSpec.QueueConn.addrOf`'s (the environment's `LUNG_POOL_HOST`, `LUNG_POOL_PORT`, `LUNG_POOL_DB`, `LUNG_POOL_USER` over the profile's `queue` and `id`; a key in neither is
+a refusal that names it, never a default). This only reads the profile file and the environment and adds what is the operator's: the connect timeout, and the password from `PGPASSWORD` or from `PGPASSFILE` (default `$LUNG_HOME/pool.pgpass`; the secret
+store stays a port); `LUNG_POOL_PSQL` names another client command. -/
+def connFromProfile (profilePath : String) : IO (Except String Conn) := do
   let get (k : String) : IO (Option String) := do pure (LungSpec.QueueCli.nonEmpty (← IO.getEnv k))
-  let home := (← get "LUNG_HOME").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung"
-  let host := (← get "LUNG_POOL_HOST") <|> (← get "PGHOST")
+  let text ← (try IO.FS.readFile profilePath catch _ => pure "")
   let psql := LungSpec.QueueCli.clientOf (← get "LUNG_POOL_PSQL")
-  if host.isNone && (← get "LUNG_POOL_PSQL").isNone then return none
-  let hostname := (← (try IO.FS.readFile "/etc/hostname" catch _ => pure "")).trimAscii.toString
-  let user := (← get "LUNG_POOL_USER") <|> (← get "PGUSER") |>.getD s!"h_{LungSpec.QueueCli.shortHost hostname}"
-  let pw := (← get "PGPASSWORD")
-  let passfile := (← get "PGPASSFILE").getD s!"{home}/pool.pgpass"
-  pure (some { psql, env := #[("LC_ALL", some "C"), ("PGHOST", host), ("PGPORT", some ((← get "LUNG_POOL_PORT") <|> (← get "PGPORT") |>.getD "5432")),
-    ("PGDATABASE", some ((← get "LUNG_POOL_DB") <|> (← get "PGDATABASE") |>.getD "lungpool")), ("PGUSER", some user),
-    ("PGCONNECT_TIMEOUT", some ((← get "PGCONNECT_TIMEOUT").getD "5")),
-    ("PGPASSFILE", if pw.isSome then none else some passfile)] })
+  let rest := ⟨← IO.getEnv "PGCONNECT_TIMEOUT", (← get "PGPASSWORD").isSome, ← IO.getEnv "PGPASSFILE", LungSpec.ServeRun.homeOf (← get "LUNG_HOME") (← IO.getEnv "HOME")⟩
+  pure ((LungSpec.QueueConn.clientEnv (LungSpec.QueueConn.profileJson text) (← IO.getEnv "LUNG_POOL_HOST") (← IO.getEnv "LUNG_POOL_PORT") (← IO.getEnv "LUNG_POOL_DB") (← IO.getEnv "LUNG_POOL_USER") rest).map fun env => { psql, env := env.toArray })
+
+/-- The connection of a command that is not handed a profile: the profile is `$LUNG_HOST_PROFILE` (default `$LUNG_HOME/host.json`). -/
+def connFromHost : IO (Except String Conn) := do
+  let home := LungSpec.ServeRun.homeOf (LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_HOME")) (← IO.getEnv "HOME")
+  connFromProfile (LungSpec.QueueConn.profilePathOf (← IO.getEnv "LUNG_HOST_PROFILE") home)
 
 /-- Exit codes (`LungSpec.QueueCli`): 0 answered, 10 a typed no (sent before, nothing to claim, a refused renewal or finish), 3 the database is unreachable, 2 a usage error or a query the database refused. -/
 def report {α : Type} (r : Except Err α) (ok : α → IO UInt32) : IO UInt32 :=
@@ -154,8 +153,8 @@ def cli (c : Conn) (args : List String) : IO UInt32 :=
   | .error r => do IO.eprintln r.message; pure r.exit.toUInt32
 
 def main (args : List String) : IO UInt32 := do
-  match ← connFromEnv with
-  | none => IO.eprintln "lung-queue: no database host: set LUNG_POOL_HOST (the one config value that says where the pool lives)"; pure 2
-  | some c => cli c args
+  match ← connFromHost with
+  | .error why => IO.eprintln s!"lung-queue: {why}"; pure 2
+  | .ok c => cli c args
 
 end Lung.PoolQueue

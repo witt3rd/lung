@@ -103,7 +103,9 @@ def cli (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (args : L
 
 /-- The real command: the connection from the environment, the host's readings from `$LUNG_HOME` and the process's own cgroup. -/
 def main (args : List String) : IO UInt32 := do
-  let some conn ← Lung.PoolQueue.connFromEnv | IO.eprintln "dispatch: no database host: set LUNG_POOL_HOST"; pure 2
+  let conn ← match ← Lung.PoolQueue.connFromHost with
+    | .ok c => pure c
+    | .error why => do IO.eprintln s!"dispatch: {why}"; return 2
   let home := (← IO.getEnv "LUNG_HOME").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung"
   let paths : Lung.DispatchHost.Paths := { cgroupSlice := ← sliceOf "/proc/self/cgroup", offSwitch := s!"{home}/pool.off", diskDir := home, now := 0 }
   cli conn paths args

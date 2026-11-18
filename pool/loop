@@ -5,14 +5,15 @@
 # other hosts take the items.
 h=$(hostname -s); HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export PATH=$HOME/.lung/pool/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:$PATH PYTHONDONTWRITEBYTECODE=1 LUNG_HOME=$HOME/.lung/pgmq LUNG_HOST_PROFILE=$HOME/.lung/host.json LUNG_HOST=$h
-export LUNG_POOL_HOST=100.65.5.5 LUNG_POOL_PORT=54322 LUNG_POOL_DB=lungpool LUNG_POOL_USER=h_$h LUNG_KEEP_RUN=$HOME/.lung/kept
+export LUNG_KEEP_RUN=$HOME/.lung/kept   # the queue address is the host profile's `queue` (docs/pool-hosts.md); the password stays the operator's secret store, below
 mkdir -p "$LUNG_HOME" "$LUNG_KEEP_RUN"; pw=LUNGPOOL_${h^^}_PASSWORD
 while true; do
   git -C "$HERE/.." pull -q --ff-only origin main 2>/dev/null
   if [ "$(jq -r '.serve // 0' "$LUNG_HOST_PROFILE" 2>/dev/null)" = 1 ] && command -v lung-serve >/dev/null; then   # THE TICK AS A PROGRAM (decision 0043 slice 5): `lung-serve` in place of claim; absent or any other value is claim as before
     tmpd=$(jq -r '.tmp // empty' "$LUNG_HOST_PROFILE"); [ -z "$tmpd" ] || { mkdir -p "$tmpd" && export TMPDIR=$tmpd; }   # where this host's scratch lives (a tmpfs /tmp is RAM)
     doppler run -p fleet -c dev_work --command "PGPASSWORD=\$$pw exec lung-serve $LUNG_HOST_PROFILE pool ${LUNG_POOL_LEASE:-120} ${LUNG_POOL_BEAT:-30}" >> "$LUNG_HOME/loop.log" 2>&1 &
-  else
+  else   # the old claim path, to be deleted: it still needs the address in its environment, read from the profile in one line
+    eval "$(jq -r '@sh "export LUNG_POOL_HOST=\(.queue.host) LUNG_POOL_PORT=\(.queue.port) LUNG_POOL_DB=\(.queue.db) LUNG_POOL_USER=h_\(.id)"' "$LUNG_HOST_PROFILE")"
     doppler run -p fleet -c dev_work --command "PGPASSWORD=\$$pw exec $HERE/claim --run" >> "$LUNG_HOME/loop.log" 2>&1 &
   fi
   sleep 20

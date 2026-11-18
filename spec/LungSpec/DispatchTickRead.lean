@@ -6,11 +6,23 @@ import LungSpec.DispatchTickPlan
 * **the command's parts** (`commandParts`, `readTick`): the command line read by `DispatchTickPlan.parseArgs`, handed to the interpreter as a plain triple (profile path, queue, lease) or as the words the person is told (`Usage.text`); the interpreter matches no spec constructor;
 * **the pool's slice** (`cgroupLine`, `pathParts`, `sliceOfParts`, `sliceOfText`): the line `0::PATH` of `/proc/self/cgroup`, the directory of PATH, and the slice under the cgroup mount when that directory's last component is `lung-pool.slice`; any other file is no slice.
 
-Proved (each with a witness): `readTick_ok` (a command that parses hands over exactly its three parts), `readTick_err` (a refused command line hands over the words of its refusal), `readTick_witness` (the three shapes), `sliceOfText_none` (a file with no `0::` line is no slice), `sliceOfText_line` (the line found is the one read), `sliceOfParts_some` (a directory ending in the pool's slice gives the mount followed by that directory), `sliceOfParts_other` (a directory ending in anything else is no slice), `poolSlice_witness` (the shapes, by `decide`).
+Proved (each with a witness): `runArgs_run` and `runArgs_tick` (a line that starts with `run` is a supervised run's, any other is a tick's), `readTick_ok` (a command that parses hands over exactly its three parts), `readTick_err` (a refused command line hands over the words of its refusal), `readTick_witness` (the three shapes), `sliceOfText_none` (a file with no `0::` line is no slice), `sliceOfText_line` (the line found is the one read), `sliceOfParts_some` (a directory ending in the pool's slice gives the mount followed by that directory), `sliceOfParts_other` (a directory ending in anything else is no slice), `poolSlice_witness` (the shapes, by `decide`).
 
 Not proved here: that the interpreter reads the file named (it reads it and passes its text; an unreadable file is read as empty text). -/
 namespace LungSpec.DispatchTickRead
 open LungSpec.DispatchTickPlan
+
+/-- The arguments after the word `run` when the command line starts with it (`lung-dispatch run SPEC.json`), else `none` (the line is a tick's). -/
+def runArgs : List String → Option (List String)
+  | w :: rest => if w = "run" then some rest else none
+  | [] => none
+
+theorem runArgs_run (rest : List String) : runArgs ("run" :: rest) = some rest := by simp [runArgs]
+
+theorem runArgs_tick (p q l : String) : runArgs [p, q, l] = none ∨ p = "run" := by
+  by_cases h : p = "run" <;> simp [runArgs, h]
+
+example : runArgs ["run", "spec.json"] = some ["spec.json"] ∧ runArgs ["p.json", "pool", "120"] = none ∧ runArgs [] = none := by decide
 
 /-- A command as its three parts: the profile's path, the queue's name, the lease. -/
 def commandParts : Command → String × String × Nat

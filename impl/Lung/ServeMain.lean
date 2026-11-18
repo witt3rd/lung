@@ -123,10 +123,12 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
 
 def usage : IO UInt32 := do IO.eprintln LungSpec.ServeRun.usageText; pure 2
 
-/-- The real command: the connection from the environment, the host's readings from `$LUNG_HOME` and the process's own cgroup (as `lung-dispatch tick`). -/
+/-- The real command: the connection from the host profile and the environment (`LungSpec.QueueConn`), the host's readings from `$LUNG_HOME` and the process's own cgroup (as `lung-dispatch tick`). -/
 def main (args : List String) : IO UInt32 := do
   let some (profilePath, queue, l, b) := LungSpec.ServeRun.parseArgs args | usage
-  let some conn ← Lung.PoolQueue.connFromEnv | IO.eprintln "dispatch: no database host: set LUNG_POOL_HOST"; pure 2
+  let conn ← match ← Lung.PoolQueue.connFromProfile profilePath with
+    | .ok c => pure c
+    | .error why => do IO.eprintln s!"dispatch: {why}"; return 2
   let home ← homeEnv
   let paths : Lung.DispatchHost.Paths :=
     { cgroupSlice := ← Lung.DispatchTick.sliceOf "/proc/self/cgroup", offSwitch := s!"{home}/pool.off", diskDir := home, now := 0 }

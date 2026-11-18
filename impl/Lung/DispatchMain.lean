@@ -1,13 +1,16 @@
 import Lung.DispatchTick
 import Lung.DispatchRunCli
-/-! `lung-dispatch`: `tick PROFILE QUEUE LEASE_S` (a host's tick) and `run SPEC.json` (supervise one claimed item). -/
+import LungSpec.DispatchTickRead
+/-! `lung-dispatch`: `tick PROFILE QUEUE LEASE_S` (a host's tick) and `run SPEC.json` (supervise one claimed item). Which of the two a line is, is `LungSpec.DispatchTickRead.runArgs`'s. -/
 namespace Lung.DispatchMain
 
 def main (args : List String) : IO UInt32 := do
-  match args with
-  | "run" :: rest =>
-    let some conn ← Lung.PoolQueue.connFromEnv | IO.eprintln "dispatch: no database host: set LUNG_POOL_HOST"; pure 2
+  match LungSpec.DispatchTickRead.runArgs args with
+  | some rest =>
+    let conn ← match ← Lung.PoolQueue.connFromHost with
+      | .ok c => pure c
+      | .error why => do IO.eprintln s!"dispatch: {why}"; return 2
     Lung.DispatchRunCli.main conn rest
-  | _ => Lung.DispatchTick.main args
+  | none => Lung.DispatchTick.main args
 
 end Lung.DispatchMain

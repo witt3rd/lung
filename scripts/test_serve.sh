@@ -18,7 +18,7 @@ cat > "$T/bin/psql" <<PSQL
 #!/bin/sh
 q=\$(cat); printf '%s\n' "\$q" >> "$T/log"
 case "\$q" in
-  *lung.snapshot*) [ -z "\$HANG" ] || sleep 30; [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
+  *lung.snapshot*) printf '%s %s %s %s\\n' "\$PGHOST" "\$PGPORT" "\$PGDATABASE" "\$PGUSER" > "$T/conn"; [ -z "\$HANG" ] || sleep 30; [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
   *lung.outcomes*) :;;
   *lung.claim*) cat "$T/claim.item";;
   *lung.renew*) echo t;;
@@ -38,7 +38,7 @@ PSQL_END_PLACEHOLDER
 WORK
 sed -i '$d' "$T/bin/lung-work"
 chmod +x "$T/bin/psql" "$T/bin/lung-work"
-jq -n '{id:"h1", labels:["lean"], quantum:600, patience:120, pressureCeil:1000000, memCeil:1000000, diskFloorGB:0, memFloorGB:0, sysCpuCeil:1000000, sysMemCeil:1000000, orchestrate_wall_s:3600}' > "$T/profile.json"
+jq -n '{id:"h1", queue:{host:"profile.example", port:6000, db:"pdb"}, labels:["lean"], quantum:600, patience:120, pressureCeil:1000000, memCeil:1000000, diskFloorGB:0, memFloorGB:0, sysCpuCeil:1000000, sysMemCeil:1000000, orchestrate_wall_s:3600}' > "$T/profile.json"
 serve() { env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$@" "$D" "$T/profile.json" pool 120 30 > "$T/out" 2> "$T/err"; }
 count() { grep -c -- "$1" "$T/log" 2>/dev/null || true; }
 reset() { rm -f "$T/log" "$T/snapshot" "$T/reaped" "$T/reap.profile" "$T/worker.claim" "$T/worker.report" "$T/worker.tmpdir" "$T/spec.copy"; rm -rf "$T/kept/"* "$T/home/runs/"* "$T/home/pool.off"; }
@@ -104,6 +104,19 @@ reset; cp "$T/snap.item" "$T/snapshot"; s=$(date +%s); rc=0; serve HANG=1 LUNG_T
 grep -q "did not end in 2 s: killing this process" "$T/err" && ran_case || fail "the watchdog did not say what it did"
 f=$(ls "$T"/home/hang.*.txt 2>/dev/null | head -1); [ -n "$f" ] && grep -q "== threads" "$f" && grep -q "== fds" "$f" && ran_case || fail "the watchdog left no report of what the process was doing"
 rm -f "$T"/home/hang.*.txt
+# the connection comes from the profile's `queue` alone (no LUNG_POOL_* in the environment), the role being h_<id>
+reset; rm -f "$T/conn"; cp "$T/snap.item" "$T/snapshot"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a connection from the profile alone: serve failed"
+[ "$(cat "$T/conn" 2>/dev/null)" = "profile.example 6000 pdb h_h1" ] && ran_case || fail "the connection is not the profile's queue and h_<id>: $(cat "$T/conn" 2>/dev/null)"
+# the environment overrides the profile, key by key (here the host and the role; the port and the database stay the profile's)
+reset; rm -f "$T/conn"; cp "$T/snap.item" "$T/snapshot"; serve LUNG_POOL_USER=robot && ran_case || fail "an environment override: serve failed"
+[ "$(cat "$T/conn" 2>/dev/null)" = "x 6000 pdb robot" ] && ran_case || fail "the environment did not override the profile's host and role: $(cat "$T/conn" 2>/dev/null)"
+reset; rm -f "$T/conn"; cp "$T/snap.item" "$T/snapshot"; serve LUNG_POOL_PORT=7000 LUNG_POOL_DB=edb && ran_case || fail "an environment port and database: serve failed"
+[ "$(cat "$T/conn" 2>/dev/null)" = "x 7000 edb h_h1" ] && ran_case || fail "the environment did not override the profile's port and database: $(cat "$T/conn" 2>/dev/null)"
+# an address in neither the profile nor the environment is refused, naming the key: never a default
+jq 'del(.queue)' "$T/profile.json" > "$T/profile.noqueue.json"; reset; rm -f "$T/conn"; cp "$T/snap.item" "$T/snapshot"
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.noqueue.json" pool 120 30 > "$T/out" 2> "$T/err" || rc=$?
+[ "$rc" = 2 ] && grep -q 'no `queue.host`' "$T/err" && [ ! -e "$T/conn" ] && ran_case || fail "a profile with no queue and no environment was not refused naming queue.host (exit $rc)"
 # an off host reads no queue at all
 reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"
 [ ! -e "$T/log" ] && ran_case || fail "an off host read the queue"

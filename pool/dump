@@ -6,7 +6,7 @@
 export LC_ALL=C
 set -euo pipefail
 dir=${1:-${LUNG_POOL_DUMP_DIR:-/mnt/nasty/backups/lungpool}}
-export PGHOST=${LUNG_POOL_HOST:?LUNG_POOL_HOST} PGPORT=${LUNG_POOL_PORT:-5432} PGDATABASE=${LUNG_POOL_DB:-lungpool} PGUSER=${LUNG_POOL_USER:?LUNG_POOL_USER} PGCONNECT_TIMEOUT=10
+export PGHOST=${LUNG_POOL_HOST:?LUNG_POOL_HOST} PGPORT=${LUNG_POOL_PORT:-5432} PGDATABASE=${LUNG_POOL_DB:?LUNG_POOL_DB} PGUSER=${LUNG_POOL_USER:?LUNG_POOL_USER} PGCONNECT_TIMEOUT=10
 mkdir -p "$dir"
 f=$dir/lungpool-$(date -u +%Y%m%dT%H%M%SZ).dump
 trap 'rm -f -- "$f.part"' EXIT      # only the partial file this run made
