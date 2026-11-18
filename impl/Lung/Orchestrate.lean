@@ -1,4 +1,5 @@
 import VbmOrchestrator
+import LungSpec.OrchestrateDrive
 /-! # The orchestrator's interpreter (decision 0040)
 
 The loop that connects the pure machine (`vbm-orchestrator`: `step`) to ports. It performs each action through the port that action asks and makes the port's typed answer the next
@@ -6,7 +7,7 @@ event; it decides NOTHING: whether to repair, to review, to push or to stop is t
 intervened (the lease lost, the deadline passed): that event takes the place of the answer, and the call it pre-empted is never made.
 
 The ports are a structure of functions so that the same loop runs against scripted ports (the conformance suite `Lung.OrchestrateCheck`, over the machine's own vectors) and, later, against
-the real workspace, agent, lander, reviewers and judge. Nothing here reads text: every answer is a typed event. Not wired into `lung-agent`; no `impl/` module imports it yet. -/
+the real workspace, agent, lander, reviewers and judge. Nothing here reads text: every answer is a typed event. `lung-orchestrate` (`Lung.OrchestrateMain`) runs it; `lung-agent` does not. -/
 namespace Lung.Orchestrate
 open VbmOrchestrator VbmWork
 
@@ -36,21 +37,22 @@ def perform (p : Ports) : Action → IO (Option Event)
   | .cleanup => some <$> p.cleanup
   | .report o l => do p.report o l; pure none
 
-/-- Drive the machine to its end. The machine asks for at most one action at a time (a step's list is empty or a singleton): if it ever asked for more, the loop stops loudly instead of dropping one. -/
+/-- Ask the world for its event only when the specification says to (`needsWorld`); otherwise there is none. -/
+def pollIf (b : Bool) (m : IO (Option Event)) : IO (Option Event) := if b then m else pure none
+
+/-- Drive the machine to its end. The ORDER of the loop is the specification's (`LungSpec.OrchestrateDrive.next`, `afterCall`: poll the world before a call, an intervening event takes the answer's place, a report ends the
+run, two actions at once are refused loudly); this loop only polls the world's port, calls the action's port, observes, and feeds the answer back. -/
 partial def drive (cfg : Config) (p : Ports) (s : State) (acts : List Action) : IO State := do
-  match acts with
-  | [] => pure s
-  | a :: rest =>
-    unless rest.isEmpty do throw (IO.userError "the machine asked for more than one action at once")
-    match ← p.external with
-    | some e => p.trace a (some e) 0; let r := step cfg s e; drive cfg p r.1 r.2   -- the world intervened: the pending call is not made
-    | none =>
+  let ext ← pollIf (LungSpec.OrchestrateDrive.needsWorld acts) p.external
+  (LungSpec.OrchestrateDrive.next cfg s acts ext).fold pure
+    (throw (IO.userError "the machine asked for more than one action at once"))
+    (fun a e s' acts' => do p.trace a (some e) 0; drive cfg p s' acts')
+    (fun a => do
       let t0 ← IO.monoMsNow
       let ev ← perform p a
       p.trace a ev ((← IO.monoMsNow) - t0)
-      match ev with
-      | none => pure s
-      | some e => let r := step cfg s e; drive cfg p r.1 r.2
+      let r := LungSpec.OrchestrateDrive.afterCall cfg s ev
+      drive cfg p r.1 r.2)
 
 /-- A whole run: from the machine's start. -/
 def run (cfg : Config) (p : Ports) : IO State := drive cfg p start.1 start.2
