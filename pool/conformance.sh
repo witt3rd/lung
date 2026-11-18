@@ -12,8 +12,9 @@
 #            passwords from the environment (`doppler run -p fleet -c dev_work --`): LUNGPOOL_OWNER_PASSWORD and LUNGPOOL_<HOST>_PASSWORD for the hosts in LUNGQ_LIVE_ROLES (a=h_chef b=h_x c=h_et door=h_prince).
 #            The laws run on two THROWAWAY inbox-shaped queues (inbox_<tag>p, inbox_<tag>i, inbox_<tag>z) that the trap purges and drops, with their rows in lung.sent/hold/outcome. Nothing else is touched.
 # Laws are tagged by the capability they need; an implementation without it does not run them (printed as SKIP, never as PASS): lease (the visibility timeout), rowlocks (claims of
-# different items do not collide), sender (the caller is a database login, not its own word), privileges (roles hold only their functions), restart (a server this run owns).
-# pgmq has all five (restart when this run owns the server).
+# different items do not collide), sender (the caller is a database login, not its own word), privileges (roles hold only their functions), restart (a server this run owns),
+# wake (OPTIONAL: a send raises a hint on the channel lung_ready that a LISTENing session receives; a store that cannot notify does not run L18 and the poll is the safety net).
+# pgmq has all six (restart when this run owns the server). LUNGQ_LUNG_SQL=FILE installs that file instead of pool/sql/lung.sql (to run the laws against a mutant of it).
 # Output: PASS or FAIL per law, then `conformance: N passed, M failed, K skipped`. Exit 0 only if nothing failed and something ran. Credentials are never printed.
 export LC_ALL=C
 set -uo pipefail
@@ -22,6 +23,7 @@ LABEL=com.lung.pool-conformance=1
 KEEP_IMAGE=; PLAIN=; LIVE=
 for a in "$@"; do case $a in --keep-image) KEEP_IMAGE=1;; --plain) PLAIN=1;; --live) LIVE=1;; *) echo "usage: conformance.sh [--plain] [--live] [--keep-image]" >&2; exit 2;; esac; done
 IMG=${LUNGQ_IMAGE:-$(cat "$HERE/$([ -n "$PLAIN" ] && echo PGIMAGE.plain || echo PGIMAGE)")}
+LSQL=${LUNGQ_LUNG_SQL:-$HERE/sql/lung.sql}
 TAG=lt$(openssl rand -hex 3); ID=lungq-conf-$$; DB=lungq_$TAG
 T=$(mktemp -d "${TMPDIR:-/tmp}/lungq-conf.XXXXXX"); chmod 700 "$T"
 had_image=; [ -n "$LIVE" ] || ! docker image inspect "$IMG" >/dev/null 2>&1 || had_image=1
@@ -66,12 +68,12 @@ dbmade=1; GH=lg_host_$TAG; GD=lg_door_$TAG; GA=lg_admin_$TAG; GV=lg_view_$TAG
 adm -c "create database $DB" >/dev/null || exit 2
 ADB=$DB; export ADB
 if [ -z "$PLAIN" ]; then adm -c 'create extension pgmq' >/dev/null || exit 2
-  adm -f "$HERE/sql/lung.sql" >/dev/null || exit 2
+  adm -f "$LSQL" >/dev/null || exit 2
 else   # pgmq as PLAIN SQL (pool/sql/pgmq.sql, no extension: the server image is not touched): installed, with lung's layer, by a database owner that is NOT a superuser
   OWN=lg_own_$TAG; roles+=("$OWN"); op=$(openssl rand -hex 12); echo "*:*:*:$OWN:$op" >> "$T/pgpass"
   ADB=postgres adm -c "drop database $DB with (force)" >/dev/null; ADB=postgres adm -c "create role $OWN login password '$op'" >/dev/null || exit 2; ADB=postgres adm -c "create database $DB owner $OWN" >/dev/null || exit 2
   adm -c "select count(*) from pg_available_extensions where name='pgmq'" | grep -qx 0 || { echo "conformance: --plain needs a server WITHOUT the pgmq extension" >&2; exit 2; }
-  OU=$AU; AU=$OWN; adm -f "$HERE/sql/pgmq.sql" >/dev/null || exit 2; adm -f "$HERE/sql/lung.sql" >/dev/null || exit 2; AU=$OU
+  OU=$AU; AU=$OWN; adm -f "$HERE/sql/pgmq.sql" >/dev/null || exit 2; adm -f "$LSQL" >/dev/null || exit 2; AU=$OU
 fi
 adm -v host_grp=$GH -v door_grp=$GD -v admin_grp=$GA -v view_grp=$GV -f "$HERE/sql/grants.sql" >/dev/null || exit 2
 roles=("$GH" "$GD" "$GA" "$GV")
@@ -101,7 +103,7 @@ raw() { local n=$1; shift; PGPASSFILE=$T/pgpass psql -X -qtA -h "$SH" -p "$SP" -
 RA=$(rolename a); RD=$(rolename door); HA=${RA#h_}; HB=$(rolename b); HB=${HB#h_}; HD=${RD#h_}; HM=$(rolename adm); HM=${HM#h_}
 ok=0; bad=0; skip=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; ok=$((ok+1)); else echo "FAIL $1: got '$2' want '$3'"; bad=$((bad+1)); fi; }
-CAPS="lease rowlocks sender privileges"; [ -z "$own" ] || CAPS="$CAPS restart"; [ -n "$LIVE" ] || CAPS="$CAPS doorrole"
+CAPS="lease rowlocks sender privileges wake"; [ -z "$own" ] || CAPS="$CAPS restart"; [ -n "$LIVE" ] || CAPS="$CAPS doorrole"
 need() { case " $CAPS " in *" $1 "*) return 0;; esac; echo "SKIP $2 (needs $1)"; skip=$((skip+1)); return 1; }
 jq_() { jq -r "$@"; }
 say "implementation under test: $LUNG_Q$(echo "; server $(adm -c 'show server_version'), pgmq $([ -n "$PLAIN" ] && echo "as plain SQL, no extension (owner not a superuser: $(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))" || adm -c "select extversion from pg_extension where extname='pgmq'"); database $DB")"
@@ -178,6 +180,24 @@ if need privileges "L14-L15 only the admin withdraws a held item or manages queu
   chk "L15 a host role cannot read lung's tables, pgmq's tables or call pgmq directly" "$(raw a -c 'select 1 from lung.sent' | grep -c 'permission denied'),$(raw a -c "select 1 from pgmq.q_$QP" | grep -c 'permission denied'),$(raw a -c "select pgmq.read('$QP',1,1)" | grep -c 'permission denied'),$(raw a -c "select pgmq.delete('$QP',1)" | grep -c 'permission denied')" "1,1,1,1"
   if need doorrole "L15 the producer role can send and nothing else"; then chk "L15 the producer role can send and nothing else" "$(rc as door send $QP pd1 '{}'),$(rc as door claim $QP pd1 5),$(rc as door snapshot $QP)" "0,2,2"; fi
   chk "L15 the host role cannot call the admin functions or the helper that names the caller" "$(raw a -c "select lung.cancel('$QP','x')" | grep -c 'permission denied'),$(raw a -c 'select lung.host()' | grep -c 'permission denied')" "1,1"
+fi
+# ---- L18 wake (optional capability, decision 0057): a NEW send raises one hint {queue, lane} on lung_ready; a duplicate raises none; the hint is never the arbiter (the laws above never wait for it)
+if need wake "L18 a send raises a wake hint on lung_ready"; then
+  { echo "listen lung_ready;"; echo "select 'listening';"; yes 'select pg_sleep(0.05);' | head -n 400; } > "$T/listen.sql"
+  ( PGPASSFILE=$T/pgpass exec psql -X -qtA -h "$SH" -p "$SP" -U "$(rolename a)" -d "$DB" -f "$T/listen.sql" > "$T/ntf" 2>&1 ) & lp=$!
+  for _ in $(seq 50); do grep -qx listening "$T/ntf" 2>/dev/null && break; sleep 0.1; done
+  notes() { sed -n 's/^Asynchronous notification "lung_ready" with payload "\(.*\)" received from server process.*$/\1/p' "$T/ntf" | jq -r --arg q "$1" 'select(.queue==$q) | .queue+"/"+.lane' | paste -sd, -; }
+  await() { for _ in $(seq 20); do [ "$(notes "$1" | tr , '\n' | grep -c .)" -ge "$2" ] && return 0; sleep 0.05; done; return 1; }   # at most one second
+  as door send $QP wk1 '{"lane":"interactive"}' >/dev/null; await $QP 1
+  chk "L18 a new send notifies, within a second, with the queue and the item's lane" "$(notes $QP)" "$QP/interactive"
+  as door send $QP wk2 '{}' >/dev/null; await $QP 2
+  chk "L18 an item without a lane key notifies with the lane batch (a missing key is not an error)" "$(notes $QP)" "$QP/interactive,$QP/batch"
+  as door send $QP wk1 '{"lane":"interactive"}' >/dev/null; as a send $QP wk2 '{}' >/dev/null; sleep 1
+  chk "L18 a duplicate send of an existing id notifies nothing (the sends were refused, exit 10, and no hint was raised)" "$(rc as door send $QP wk1 '{}'),$(notes $QP)" "10,$QP/interactive,$QP/batch"
+  as door send $QI wk3 '{"lane":"interactive"}' >/dev/null; await $QI 1
+  chk "L18 a send into another queue notifies with that queue's name, and the first queue hears nothing more" "$(notes $QI),$(notes $QP)" "$QI/interactive,$QP/interactive,$QP/batch"
+  chk "L18 the hint is not the arbiter: the notified item is claimed by id exactly as without any listener" "$(as b claim $QP wk1 30 | jq -r .body.id),$(rc as c claim $QP wk1 30)" "wk1,10"
+  kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null
 fi
 # ---- L16 the store goes away: fail-stop and loud (every implementation)
 r=$(LUNG_HOME=$T LUNG_POOL_HOST=$SH LUNG_POOL_PORT=1 LUNG_POOL_USER=$RA PGPASSFILE=$T/pgpass PGCONNECT_TIMEOUT=2 "$LUNG_Q" claim $QP x 5 2>&1 >/dev/null; echo "rc=$?")

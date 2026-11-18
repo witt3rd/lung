@@ -34,6 +34,10 @@ These are the shares while the boxes are shared with other work; they move up as
 
 **One fleet, projects of several owners (`repo_urls`).** The host profile's `repo_url` is one template (`git@host:owner/{name}.git`) and serves one owner. The optional `repo_urls` is an object from project name to a FULL clone URL (`"repo_urls": {"proj": "git@host:other-org/proj.git"}`): a project with an entry is cloned from it verbatim (it is data, never rewritten), any other project from the template, and a project with neither is refused with a message naming both keys (`LungSpec.RepoUrl.resolve`; the name rule applies in every case). `lung-work` and `pool/enqueue` read the same two keys.
 
+## Wake hint (`lung_ready`, optional)
+
+`lung.send` raises `pg_notify('lung_ready', '{"queue": Q, "lane": L}')` when, and only when, it wrote a NEW message (a re-send of an existing id returns null and notifies nothing); `L` is the item's own `lane` key, else `batch`. It is the local adapter of the optional `wake` capability of the queue port (decision 0057): a session that runs `LISTEN lung_ready` can start a tick at once. It is a HINT: the claim with its lease and fencing stays the arbiter, the poll stays the safety net (a lost or missing hint costs the poll interval, never an item), and a deployment whose database cannot notify simply does not subscribe. `pool/conformance.sh` law L18 checks it and is skipped when the `wake` capability is not offered. A live database needs `pool/sql/lung.sql` applied by the admin (no new grant: `send` is already granted).
+
 ## Switches to the program path (work, serve)
 
 Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each on its own; both default to absent, which is the old path.

@@ -25,6 +25,12 @@ begin
   insert into lung.sent (q, id) values (p_q, p_id) on conflict do nothing;
   if not found then return null; end if;
   select pgmq.send(p_q, p_body || jsonb_build_object('id', p_id), jsonb_build_object('from', lung.host()), greatest(coalesce(p_delay, 0), 0)) into m;
+  -- the wake capability (decision 0057): a NEW message raises a hint on channel lung_ready, {queue, lane}; `lane` is the item's own key, else 'batch'. A hint only (delivered at commit,
+  -- lost with no listener): the claim stays the arbiter and the poll the safety net. A duplicate id returned above and notifies nothing. Nothing in the notify may fail the send.
+  begin
+    perform pg_notify('lung_ready', jsonb_build_object('queue', p_q, 'lane', coalesce(p_body->>'lane', 'batch'))::text);
+  exception when others then null;
+  end;
   return m;
 end $$;
 
