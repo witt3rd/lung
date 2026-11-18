@@ -69,10 +69,10 @@ claim item5 'bad/name'; work item5 && ran_case || fail "a bad project failed the
 claim item6 unmapped; work item6 && ran_case || fail "a project with no clone failed the worker"
 jq -e '.outcome.reason | contains("noRepoForProject") or contains("repoUnreadable")' "$T/report.item6.json" >/dev/null && ran_case || fail "an unmapped project is not a typed end"
 # the clone URL is the host profile's data: with no repo_url template the project is refused, saying which key to set (worker and script alike)
-jq -e '.outcome.reason | contains("repoUnreadable")' "$T/report.item6.json" >/dev/null && grep -q "repo_url" "$T/out.item6" && ran_case || fail "a missing repo_url is not refused naming repo_url"
+jq -e '.outcome.reason | contains("repoUnreadable")' "$T/report.item6.json" >/dev/null && grep -q "repo_url" "$T/out.item6" && grep -q "repo_urls" "$T/out.item6" && ran_case || fail "neither repo_urls nor repo_url is not refused naming both keys"
 cp "$PWD/pool/repo-cache" "$T/tool/pool/repo-cache"
 rc=0; env -u LUNG_REPO_URL LUNG_HOME="$T/home" "$T/tool/pool/repo-cache" unmapped > "$T/rc.out" 2> "$T/rc.err" || rc=$?
-[ "$rc" = 2 ] && grep -q "repo_url" "$T/rc.err" && ran_case || fail "repo-cache without LUNG_REPO_URL did not exit 2 naming repo_url"
+[ "$rc" = 2 ] && grep -q "repo_url" "$T/rc.err" && grep -q "repo_urls" "$T/rc.err" && ran_case || fail "repo-cache without LUNG_REPO_URL did not exit 2 naming repo_urls and repo_url"
 # the URL from the profile's template: {name} is the project, the clone is made from it, the item runs
 mkdir -p "$T/forge" && git clone -q --bare "$T/origin.git" "$T/forge/cached.git"
 cp "$T/home/host.json" "$T/home/host.json.orig"; jq --arg t "$T/forge/{name}.git" '. + {repo_url:$t}' "$T/home/host.json.orig" > "$T/home/host.json"
@@ -82,6 +82,17 @@ claim item8 cached; work item8 && ran_case || fail "a project cloned from the pr
 jq --arg t "$T/forge/fixed.git" '. + {repo_url:$t}' "$T/home/host.json.orig" > "$T/home/host.json"; rm -rf "$T/home/repos/cached"
 claim item9 cached; work item9 && ran_case || fail "a template without {name} failed the worker"
 grep -q "repo_url" "$T/out.item9" && jq -e '.outcome.reason | contains("repoUnreadable")' "$T/report.item9.json" >/dev/null && [ ! -e "$T/home/repos/cached" ] && ran_case || fail "a template without {name} was not refused naming repo_url"
+# one profile, two owners: an explicit URL for one project (a repository the template cannot name), the template for another
+mkdir -p "$T/forge2" && git clone -q --bare "$T/origin.git" "$T/forge2/other.git"
+jq --arg t "$T/forge/{name}.git" --arg u "$T/forge2/other.git" '. + {repo_url:$t, repo_urls:{other:$u}}' "$T/home/host.json.orig" > "$T/home/host.json"; rm -rf "$T/home/repos/cached"
+claim item10 other; work item10 && ran_case || fail "a project with its own repo_urls entry failed: $(cat "$T/out.item10")"
+claim item11 cached; work item11 && ran_case || fail "a project on the template beside an explicit one failed: $(cat "$T/out.item11")"
+[ -d "$T/home/repos/other/.git" ] && [ -d "$T/home/repos/cached/.git" ] && [ "$(git -C "$T/home/repos/other" remote get-url origin)" = "$T/forge2/other.git" ] && [ "$(git -C "$T/home/repos/cached" remote get-url origin)" = "$T/forge/cached.git" ] && ran_case || fail "the explicit URL and the template were not each used for their own project"
+# an explicit entry with no template at all still serves its project, and another project is refused naming both keys
+jq --arg u "$T/forge2/other.git" '. + {repo_urls:{other:$u}}' "$T/home/host.json.orig" > "$T/home/host.json"; rm -rf "$T/home/repos/other" "$T/home/repos/cached"
+claim item12 other; work item12 && ran_case || fail "an explicit entry with no template failed: $(cat "$T/out.item12")"
+claim item13 cached; work item13 && ran_case || fail "a project with neither key failed the worker"
+grep -q "repo_urls" "$T/out.item13" && grep -q "repo_url" "$T/out.item13" && jq -e '.outcome.reason | contains("repoUnreadable")' "$T/report.item13.json" >/dev/null && [ ! -e "$T/home/repos/cached" ] && ran_case || fail "a project with neither key was not refused naming both keys"
 cp "$T/home/host.json.orig" "$T/home/host.json"
 # reap: what a killed worker left is kept and destroyed by the same code
 mkdir -p "$T/home/runs/item7" "$T/tmp/lung-run.dead" "$T/tmp/lung-run.dead/journals"

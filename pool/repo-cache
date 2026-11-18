@@ -9,7 +9,7 @@ set -euo pipefail
 name=${1:?usage: repo-cache NAME}
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $name != *..* && $name != *.git ]] || { echo "repo-cache: '$name' is not a repository name (one path component: letters, digits, . _ -)" >&2; exit 2; }
 url=${LUNG_REPO_URL:-}
-[ -n "$url" ] || { echo "repo-cache: LUNG_REPO_URL is not set: name the clone URL of $name as repo_url (a template with {name}) in the host profile" >&2; exit 2; }
+[ -n "$url" ] || { echo "repo-cache: LUNG_REPO_URL is not set: name the clone URL of $name as repo_urls.$name (a full URL) or repo_url (a template with {name}) in the host profile" >&2; exit 2; }
 home=${LUNG_HOME:-$HOME/.lung}; dir=$home/repos/$name
 mkdir -p "$home/repos"
 (

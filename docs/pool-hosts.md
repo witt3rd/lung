@@ -32,6 +32,8 @@ These are the shares while the boxes are shared with other work; they move up as
 
 **Not durable yet.** The slice's properties are runtime (they go at a reboot) and the loop is a transient unit; both are set by hand on each host today. They belong in fleet-ops (a `lung-pool.slice` drop-in and a `lung-pool-loop.service` per host, with the share above as host data), applied by the captain from roger.
 
+**One fleet, projects of several owners (`repo_urls`).** The host profile's `repo_url` is one template (`git@host:owner/{name}.git`) and serves one owner. The optional `repo_urls` is an object from project name to a FULL clone URL (`"repo_urls": {"proj": "git@host:other-org/proj.git"}`): a project with an entry is cloned from it verbatim (it is data, never rewritten), any other project from the template, and a project with neither is refused with a message naming both keys (`LungSpec.RepoUrl.resolve`; the name rule applies in every case). `lung-work` and `pool/enqueue` read the same two keys.
+
 ## Switches to the program path (work, serve)
 
 Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each on its own; both default to absent, which is the old path.

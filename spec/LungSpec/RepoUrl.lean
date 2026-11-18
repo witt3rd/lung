@@ -6,23 +6,27 @@ import LungSpec.WorkRun
 it. The URL is now DATA of the host profile: `"repo_url": "git@forge.example:acme/{name}.git"`, a template in which `{name}` is the project name (any forge, any organisation). This module is the one place that
 decides what URL a project has: `urlOf template name` replaces every `{name}` of the template with the name, and REFUSES, typed and naming the key `repo_url`, a template without `{name}` (`noPlaceholder`),
 an empty name (`emptyName`) and a name that is not a plain repository name (`badName`: it must start with a letter or digit, use only letters, digits, `.`, `_` and `-`, and contain no `..`; so no `/`, no
-`..` and no leading `-`). A name is data and must not escape the template. `ofProfile` reads the profile: a project's own `repo_urls.<name>` (a repository of another organisation, taken verbatim), else
-the template, else the refusal `missing`. `message` is the line a refused clone says. `lung-work` hands the result to `pool/repo-cache` as `LUNG_REPO_URL`; the script clones that and refuses when it is unset.
+`..` and no leading `-`). A name is data and must not escape the template. `resolve urls template name` is the decision of one project's URL: the name rule first, in every case (so an entry for a bad name
+is refused too), then the project's own entry of the profile's `repo_urls` (a full clone URL, perhaps of another organisation, taken verbatim: it is data, never rewritten), else the template through `urlOf`,
+else the refusal `neither`, which names BOTH keys (`repo_urls` and `repo_url`). `ofProfile` only reads the two keys out of the profile (`urlsOf`) and calls `resolve`. `message` is the line a refused clone says. `lung-work` hands the result to `pool/repo-cache` as `LUNG_REPO_URL`; the script clones that and refuses when it is unset.
 
 Proved (each with a witness beside it): `urlOf_ok` (a template with `{name}` and a plain name give the substitution), `urlOf_noPlaceholder`, `urlOf_emptyName` and `urlOf_badName` (the refusals), `urlOf_refusal_key`
 (every refusal names `repo_url`), `validName_no_slash`, `validName_not_dash` and `validName_noDots` (what a plain name is not), `mem_substL` and `urlOf_no_new_slash` (a name adds no `/` to the template: it cannot
-escape it), `substL_length` and `urlOf_injective` (distinct plain names give distinct URLs under one template), `ofProfile_override` and `ofProfile_template`. -/
+escape it), `substL_length` and `urlOf_injective` (distinct plain names give distinct URLs under one template), `resolve_explicit_wins`, `resolve_explicit_verbatim`, `resolve_template_fallback`, `resolve_refuses_neither`, `message_neither` (it names both keys) and `resolve_name_rule`. -/
 open Lean
 
 namespace LungSpec.RepoUrl
 
-/-- The profile key the template lives under, named by every refusal. -/
+/-- The profile key the template lives under, named by every refusal of the template. -/
 def key : String := "repo_url"
+
+/-- The profile key of the per-project URLs (an object from project name to a full clone URL). -/
+def urlsKey : String := "repo_urls"
 
 /-- Why a URL is refused: always about the key `repo_url`. -/
 inductive Refusal where
-  /-- The profile has no `repo_url` (and no `repo_urls` entry for the project). -/
-  | missing (key : String)
+  /-- The profile has neither a `repo_urls` entry for the project nor a `repo_url` template: both keys are named. -/
+  | neither (urlsKey tmplKey : String)
   /-- The template has no `{name}`: every project would get the same URL. -/
   | noPlaceholder (key : String)
   /-- The project name is empty. -/
@@ -33,7 +37,7 @@ inductive Refusal where
 
 /-- The key a refusal names. -/
 def Refusal.key : Refusal → String
-  | .missing k => k
+  | .neither _ k => k
   | .noPlaceholder k => k
   | .emptyName k => k
   | .badName k _ => k
@@ -75,18 +79,36 @@ def urlOf (template name : String) : Except Refusal String :=
   else if validName name = false then .error (.badName key name)
   else .ok (String.ofList (substL name.toList template.toList))
 
-/-- **The URL a profile gives a project**: its own `repo_urls.<name>` verbatim, else the template `repo_url` with the name put in, else `missing`. -/
-def ofProfile (prof : Json) (name : String) : Except Refusal String :=
-  match (WorkRun.member prof "repo_urls").bind (fun o => (WorkRun.member o name).bind (·.getStr?.toOption)) with
+/-- The project's own entry among the explicit URLs: the first entry for the name, verbatim. -/
+def urlFor (urls : List (String × String)) (name : String) : Option String :=
+  (urls.find? (fun p => p.1 == name)).map (·.2)
+
+/-- **The URL of a project**: the name rule first (in every case), then the project's own full URL verbatim, else the template through `urlOf`, else a refusal naming both keys. -/
+def resolve (urls : List (String × String)) (template : Option String) (name : String) : Except Refusal String :=
+  if validName name = false then .error (if name.isEmpty then .emptyName key else .badName key name)
+  else match urlFor urls name with
   | some u => .ok u
   | none =>
-    match (WorkRun.member prof "repo_url").bind (·.getStr?.toOption) with
+    match template with
     | some t => urlOf t name
-    | none => .error (.missing key)
+    | none => .error (.neither urlsKey key)
+
+/-- The profile's `repo_urls` entries whose value is a string (reading the profile's JSON object; nothing is decided here). -/
+def urlsOf (prof : Json) : List (String × String) :=
+  match WorkRun.member prof "repo_urls" with
+  | some o =>
+    match o.getObj? with
+    | .ok m => m.toList.filterMap (fun kv => (kv.2.getStr?.toOption).map (fun s => (kv.1, s)))
+    | .error _ => []
+  | none => []
+
+/-- **The URL a profile gives a project**: `resolve` of its `repo_urls` and its `repo_url`. -/
+def ofProfile (prof : Json) (name : String) : Except Refusal String :=
+  resolve (urlsOf prof) ((WorkRun.member prof "repo_url").bind (·.getStr?.toOption)) name
 
 /-- The line a refusal says (it names the key and the host profile). -/
 def message : Refusal → String
-  | .missing k => s!"the host profile has no {k} (the clone URL template, e.g. git@host:org/" ++ "{name}" ++ ".git)"
+  | .neither u k => "the host profile has neither " ++ u ++ " (an object from project name to its full clone URL) nor " ++ k ++ " (the clone URL template, e.g. git@host:org/" ++ "{name}" ++ ".git) for this project"
   | .noPlaceholder k => s!"{k} in the host profile has no " ++ "{name}" ++ ", so every project would get one URL"
   | .emptyName k => s!"the project name is empty (it fills {k} in the host profile)"
   | .badName k n => s!"'{n}' is not a repository name (letters, digits, . _ -; no .. and no leading -), so it cannot fill {k} in the host profile"
@@ -270,22 +292,36 @@ theorem urlOf_injective (t a b u : String) (ha : urlOf t a = .ok u) (hb : urlOf 
 
 /-! ## The profile -/
 
-/-- **A project's own `repo_urls` entry wins**, verbatim. -/
-theorem ofProfile_override (prof : Json) (name u : String)
-    (h : (WorkRun.member prof "repo_urls").bind (fun o => (WorkRun.member o name).bind (·.getStr?.toOption)) = some u) : ofProfile prof name = .ok u := by
-  simp [ofProfile, h]
+/-- **A project's own entry wins** over any template, and over no template. -/
+theorem resolve_explicit_wins (urls : List (String × String)) (t : Option String) (name u : String)
+    (hn : validName name = true) (h : urlFor urls name = some u) : resolve urls t name = .ok u := by
+  simp [resolve, hn, h]
 
-/-- **Without an entry, the template** is read from `repo_url` and put through `urlOf`. -/
-theorem ofProfile_template (prof : Json) (name t : String)
-    (h0 : (WorkRun.member prof "repo_urls").bind (fun o => (WorkRun.member o name).bind (·.getStr?.toOption)) = none)
-    (h : (WorkRun.member prof "repo_url").bind (·.getStr?.toOption) = some t) : ofProfile prof name = urlOf t name := by
-  simp [ofProfile, h0, h]
+/-- **The entry is taken verbatim**: the result is the entry itself whatever the template, and whatever the entry contains (a `{name}` in it is not filled). -/
+theorem resolve_explicit_verbatim (urls : List (String × String)) (t : String) (name u : String)
+    (hn : validName name = true) (h : urlFor urls name = some u) : resolve urls (some t) name = .ok u ∧ resolve urls none name = .ok u :=
+  ⟨resolve_explicit_wins urls _ name u hn h, resolve_explicit_wins urls _ name u hn h⟩
 
-/-- **No entry and no template is `missing repo_url`.** -/
-theorem ofProfile_missing (prof : Json) (name : String)
-    (h0 : (WorkRun.member prof "repo_urls").bind (fun o => (WorkRun.member o name).bind (·.getStr?.toOption)) = none)
-    (h : (WorkRun.member prof "repo_url").bind (·.getStr?.toOption) = none) : ofProfile prof name = .error (.missing key) := by
-  simp [ofProfile, h0, h]
+/-- **Without an entry, the template** through `urlOf`. -/
+theorem resolve_template_fallback (urls : List (String × String)) (t name : String)
+    (hn : validName name = true) (h : urlFor urls name = none) : resolve urls (some t) name = urlOf t name := by
+  simp [resolve, hn, h]
+
+/-- **Neither an entry nor a template is refused, naming both keys** (`repo_urls` and `repo_url`). -/
+theorem resolve_refuses_neither (urls : List (String × String)) (name : String)
+    (hn : validName name = true) (h : urlFor urls name = none) : resolve urls none name = .error (.neither "repo_urls" "repo_url") := by
+  simp [resolve, hn, h, urlsKey, key]
+
+/-- **The refusal's line names both keys**: each is a part of the message. -/
+theorem message_neither (u k : String) : message (.neither u k) =
+    "the host profile has neither " ++ u ++ " (an object from project name to its full clone URL) nor " ++ k ++ " (the clone URL template, e.g. git@host:org/" ++ "{name}" ++ ".git) for this project" := rfl
+
+/-- **The name rule holds in every case**: a name that is not a plain name is refused, even when an entry exists for it, and whatever the template. -/
+theorem resolve_name_rule (urls : List (String × String)) (t : Option String) (name : String) (hn : validName name = false) :
+    ∃ r, resolve urls t name = .error r ∧ (r = .emptyName key ∨ r = .badName key name) := by
+  by_cases he : name.isEmpty = true
+  · exact ⟨.emptyName key, by simp [resolve, hn, he], Or.inl rfl⟩
+  · exact ⟨.badName key name, by simp [resolve, hn, he], Or.inr rfl⟩
 
 /-! ## Non-vacuity: the hypotheses can hold, and the refusals happen -/
 
@@ -303,7 +339,19 @@ example : '/' ∈ "git@host:org/{name}.git".toList := by decide
 example : (urlOf "git@host:org/{name}.git" "a").toOption ≠ (urlOf "git@host:org/{name}.git" "b").toOption := by decide
 example : ofProfile (Json.mkObj [("repo_url", Json.str "git@h:o/{name}.git")]) "p" = .ok "git@h:o/p.git" := by rfl
 example : ofProfile (Json.mkObj [("repo_url", Json.str "git@h:o/{name}.git"), ("repo_urls", Json.mkObj [("p", Json.str "git@h:other/p.git")])]) "p" = .ok "git@h:other/p.git" := by rfl
-example : ofProfile (Json.mkObj []) "p" = .error (.missing "repo_url") := by rfl
+example : ofProfile (Json.mkObj [("repo_url", Json.str "git@h:o/{name}.git"), ("repo_urls", Json.mkObj [("p", Json.str "git@h:other/p.git")])]) "q" = .ok "git@h:o/q.git" := by rfl
+example : ofProfile (Json.mkObj []) "p" = .error (.neither "repo_urls" "repo_url") := by rfl
+example : urlFor [("p", "u")] "p" = some "u" := by decide
+example : resolve [("p", "git@h:other/p.git")] (some "git@h:o/{name}.git") "p" = .ok "git@h:other/p.git" := by rfl
+example : resolve [("p", "git@h:other/{name}.git")] (some "git@h:o/{name}.git") "p" = .ok "git@h:other/{name}.git" := by rfl
+example : resolve [("p", "git@h:other/{name}.git")] none "p" = .ok "git@h:other/{name}.git" := by rfl
+example : resolve [("p", "u")] (some "git@h:o/{name}.git") "q" = .ok "git@h:o/q.git" := by rfl
+example : resolve [] none "q" = .error (.neither "repo_urls" "repo_url") := by rfl
+example : resolve [("a/b", "u")] (some "git@h:o/{name}.git") "a/b" = .error (.badName "repo_url" "a/b") := by rfl
+example : resolve [("", "u")] none "" = .error (.emptyName "repo_url") := by rfl
+example : resolve [("-x", "u")] none "-x" = .error (.badName "repo_url" "-x") := by rfl
+example : validName "p" = true ∧ urlFor [("p", "u")] "p" = some "u" ∧ urlFor [] "q" = none := by decide
+example : validName "a/b" = false := by decide
 example : (Refusal.badName "repo_url" "x").key = "repo_url" := rfl
 
 end LungSpec.RepoUrl
