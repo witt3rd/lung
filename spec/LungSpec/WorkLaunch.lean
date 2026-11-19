@@ -1,4 +1,5 @@
 import LungSpec.WorkSpec
+import LungSpec.SortCore
 /-! # LungSpec.WorkLaunch: how the agent is launched (decision 0043, slice 3: the harness seams, the launch string, the ambient variables it strips, the agent command)
 
 TODAY `pool/claim` (the orchestrated block, from `launch="env ${aenv[*]}$ltail"` to `agent:{command:["bash","-c",$wrapper,"_",$tooldir,$wall], ...}`) builds the agent's launch in shell. This module STATES it as pure
@@ -6,7 +7,7 @@ functions, **unwired**: nothing imports it, and `Lung.WorkLaunchCheck` compares 
 
 * `launch members`: `"env "`, the members `KEY=VALUE` joined by single spaces, then `tail` (`" doppler run -p fleet -c dev_work --"`, the real worker's `ltail`; the orchestrated worker is always the real one).
 * `strip names session`: the ambient variable names the claim removes (`cleanenv`: `compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort`, without `LUNG_SESSION` when the session switch is on), sorted in byte order.
-  The sort is a function WE define (insertion sort on `≤` of strings, which for UTF-8 is codepoint order, the byte order `LC_ALL=C sort` uses).
+  The sort is a function WE define (`SortCore.sortBy` on `≤` of strings, which for UTF-8 is codepoint order, the byte order `LC_ALL=C sort` uses).
 * `seams s`: the harness's own members, assigned AFTER the nulls: `TMPDIR`, `LUNG_TASK_JOURNALS`, `LUNG_TASK_BIN`, `LUNG_PROVIDER`, `LUNG_TASK_LAUNCH`, `LUNG_TASK_OUTCOME`, `LUNG_TASK_SESSION`, then each of
   `LUNG_TASK_REPO`, `LUNG_TASK_RO`, `LUNG_TASK_PATH` ONLY when its value is given and non-empty (the claim's `${xro:+...}`; for the repo, `${foreign:+...}`: the caller passes `none` for a project of this tree).
 * `envList names session s`: the environment as `WorkSpec.specWith` takes it: a null per stripped name, in sorted order, then the seams; `WorkSpec.envObject` gives the later-wins semantics.
@@ -120,82 +121,30 @@ def keep (session : Bool) (n : String) : Bool := matchesPattern n && !(session &
 /-- Byte order of names (`LC_ALL=C sort`). -/
 def byteLe (a b : String) : Bool := decide (a ≤ b)
 
-/-- Insert a name into a sorted list. -/
-def ins (x : String) : List String → List String
-  | [] => [x]
-  | y :: ys => if byteLe x y = true then x :: y :: ys else y :: ins x ys
-
-/-- Insertion sort in byte order (structural, so `decide` can run it). -/
-def isort : List String → List String
-  | [] => []
-  | x :: xs => ins x (isort xs)
-
-theorem ins_perm (x : String) (l : List String) : (ins x l).Perm (x :: l) := by
-  induction l with
-  | nil => exact List.Perm.refl _
-  | cons y ys ih =>
-    unfold ins
-    by_cases h : byteLe x y = true
-    · simp [h]
-    · simp only [h]
-      exact (List.Perm.cons y ih).trans (List.Perm.swap x y ys)
-
-theorem isort_perm (l : List String) : (isort l).Perm l := by
-  induction l with
-  | nil => exact List.Perm.refl _
-  | cons x xs ih => exact (ins_perm x _).trans (List.Perm.cons x ih)
-
-theorem byteLe_trans {a b c : String} (h1 : byteLe a b = true) (h2 : byteLe b c = true) : byteLe a c = true := by
-  simp only [byteLe, decide_eq_true_eq] at *; exact String.le_trans h1 h2
-
-theorem byteLe_total (a b : String) : byteLe a b = true ∨ byteLe b a = true := by
-  simp only [byteLe, decide_eq_true_eq]; exact String.le_total a b
-
-theorem ins_sorted (x : String) (l : List String) (h : l.Pairwise (fun a b => byteLe a b = true)) :
-    (ins x l).Pairwise (fun a b => byteLe a b = true) := by
-  induction l with
-  | nil => simp [ins]
-  | cons y ys ih =>
-    rw [List.pairwise_cons] at h
-    unfold ins
-    by_cases hxy : byteLe x y = true
-    · simp only [hxy, ite_true]
-      refine List.Pairwise.cons ?_ (List.Pairwise.cons h.1 h.2)
-      intro z hz
-      rcases List.mem_cons.1 hz with rfl | hz
-      · exact hxy
-      · exact byteLe_trans hxy (h.1 z hz)
-    · simp only [hxy]
-      refine List.Pairwise.cons ?_ (ih h.2)
-      intro z hz
-      rcases List.mem_cons.1 ((ins_perm x ys).mem_iff.1 hz) with rfl | hz
-      · rcases byteLe_total y z with h1 | h1
-        · exact h1
-        · exact absurd h1 hxy
-      · exact h.1 z hz
-
-theorem isort_sorted (l : List String) : (isort l).Pairwise (fun a b => byteLe a b = true) := by
-  induction l with
-  | nil => simp [isort]
-  | cons x xs ih => exact ins_sorted x _ ih
+/-- Byte order is a total preorder: the hypothesis of `SortCore.sortBy_sorted`. -/
+theorem byteLe_totalPre : SortCore.TotalPre byteLe where
+  trans a b c h1 h2 := by
+    simp only [byteLe, decide_eq_true_eq] at *; exact String.le_trans h1 h2
+  total a b := by
+    simp only [byteLe, Bool.or_eq_true, decide_eq_true_eq]; exact String.le_total a b
 
 /-- **The names to strip**: the kept ones, sorted in byte order. -/
-def strip (names : List String) (session : Bool) : List String := isort (names.filter (keep session))
+def strip (names : List String) (session : Bool) : List String := SortCore.sortBy byteLe (names.filter (keep session))
 
 /-- `strip` is a permutation of the filtered input. -/
 theorem strip_perm (names : List String) (session : Bool) : (strip names session).Perm (names.filter (keep session)) :=
-  isort_perm _
+  SortCore.sortBy_perm _ _
 
 /-- `strip` is sorted in byte order. -/
 theorem strip_sorted (names : List String) (session : Bool) : (strip names session).Pairwise (fun a b => byteLe a b = true) :=
-  isort_sorted _
+  SortCore.sortBy_sorted byteLe_totalPre _
 
 /-- **Sound**: a stripped name is an input that matches the pattern, and `LUNG_SESSION` is stripped exactly when it is an input and the switch is off. -/
 theorem strip_sound (names : List String) (session : Bool) :
     (∀ n ∈ strip names session, n ∈ names ∧ matchesPattern n = true) ∧
     ("LUNG_SESSION" ∈ strip names session ↔ "LUNG_SESSION" ∈ names ∧ session = false) := by
   have mem : ∀ n, n ∈ strip names session ↔ n ∈ names ∧ keep session n = true := by
-    intro n; unfold strip; rw [(isort_perm _).mem_iff, List.mem_filter]
+    intro n; unfold strip; rw [SortCore.sortBy_mem, List.mem_filter]
   refine ⟨fun n hn => ?_, ?_⟩
   · have h := (mem n).1 hn
     refine ⟨h.1, ?_⟩
@@ -206,9 +155,9 @@ theorem strip_sound (names : List String) (session : Bool) :
     have hm : matchesPattern "LUNG_SESSION" = true := by decide
     cases session <;> simp [keep, hm]
 
-example : strip ["MOCK_B", "HOME", "LUNG_SESSION", "LUNG_A", "LUNGX", "lung_a"] false = ["LUNG_A", "LUNG_SESSION", "MOCK_B"] := by decide
+example : strip ["MOCK_B", "HOME", "LUNG_SESSION", "LUNG_A", "LUNGX", "lung_a"] false = ["LUNG_A", "LUNG_SESSION", "MOCK_B"] := by simp [strip, SortCore.sortBy, List.mergeSort, byteLe, keep, matchesPattern, hasPrefix]
 
-example : strip ["MOCK_B", "HOME", "LUNG_SESSION", "LUNG_A"] true = ["LUNG_A", "MOCK_B"] := by decide
+example : strip ["MOCK_B", "HOME", "LUNG_SESSION", "LUNG_A"] true = ["LUNG_A", "MOCK_B"] := by simp [strip, SortCore.sortBy, byteLe, keep, matchesPattern, hasPrefix]
 
 example : (strip ["LUNG_SESSION", "LUNG_A"] false).Pairwise (fun a b => byteLe a b = true) := strip_sorted _ _
 
