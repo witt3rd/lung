@@ -16,7 +16,7 @@ import Lung.OrchestrateWorkspace
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
 
-The worker half of `pool/claim` (worker mode, `LUNG_CLAIM_WORKER`) prepares one claimed item and runs it: it resolves the project and its clone, picks the branch, makes the worktree, runs the host's prep and
+The worker half of `pool/claim` (worker mode, `LUNG_CLAIM_WORKER`) prepares one claimed item and runs it: it resolves the project and its clone, picks the branch, makes the worktree, runs the repository's own hook, the host's prep and
 prebuild, asks the router, assembles the agent's environment, prompt and the orchestrator's spec, runs `lung-orchestrate`, writes the typed report where the supervisor named it, keeps the evidence and destroys
 what it made. Every DECISION in that sequence is a landed, proved function of `LungSpec` (`WorkItem`, `WorkProfile`, `WorkBranch`, `WorkSetup`, `WorkPlan`, `WorkEnv`, `WorkPrompt`, `WorkSpec`, `WorkLaunch`,
 `WorkOutcome`); this module is the I/O that runs them: it reads files, runs processes and writes files, and decides nothing the spec decides (the branch, the steps and their order, the plan, the report's shape).
@@ -260,6 +260,9 @@ def run (c : Ctx) : IO UInt32 := do
   let oldPath := (← IO.getEnv "PATH").getD ""
   let penv : Env := (WorkSteps.pathEnv xpath oldPath).toArray
   x := x.withEnv penv.toList (secondsOr c.prof "prep_s" 900) (secondsOr c.prof "build_s" 900)
+  -- THE REPOSITORY'S OWN HOOK (`.land/land.d/prepare`), for ANY project that has it: outside the jail, harness time, before the profile's prep; its exit is no verdict (`WorkSetup.next_hook`, `WorkSteps.gate_hook`)
+  if let some call := WorkCalls.hookCallIf x (← executable? s!"{work}/.land/land.d/prepare") then
+    discard <| perform call
   -- PREP: the project's own setup, outside the jail, harness time
   if let some call := WorkCalls.prepCall x then
     let (code, out, err) ← perform call
@@ -268,7 +271,6 @@ def run (c : Ctx) : IO UInt32 := do
     if let some r ← stopAt c made (WorkSteps.gPrep code.toNat) then return r
   -- PREBUILD: bring the worktree's build up to date with the targets the finish gate names, outside the jail
   if own then
-    if ← executable? s!"{work}/.land/land.d/prepare" then discard <| perform (WorkCalls.prepareCall work x.penv)
     let (_, targets, _) ← perform (WorkCalls.targetsCall work)
     let ts := WorkRun.words (trimmed targets)
     x := x.withTargets ts

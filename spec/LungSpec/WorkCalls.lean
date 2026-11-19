@@ -4,12 +4,12 @@ import LungSpec.WorkRun
 
 `Lung.WorkMain.run` used to write, step by step, the command, the arguments, the directory and the environment of every process the setup starts. Here they are data: `Call` is one process, `Setup` what the
 run knows so far, `stepCall` the process of a `WorkSetup.Step` (none for the two steps that start nothing, or when the step has nothing to run), and the other named calls the setup makes between the steps
-(`fetchCall`, `refsCall`, `scratchCall`, `claimVarCall`, `headCall`, `prepareCall`, `targetsCall`). The interpreter only performs a `Call` and gives its exit code to `WorkSteps.gate`.
+(`fetchCall`, `refsCall`, `scratchCall`, `claimVarCall`, `headCall`, `targetsCall`). The interpreter only performs a `Call` and gives its exit code to `WorkSteps.gate`.
 
 What is proved: `stepCall_project` and `stepCall_repo` (the project and repo steps start nothing), `stepCall_worktree_own` and `stepCall_worktree_foreign` (the tool's own project switches through `scripts/wt`, any
 other project through `git worktree add`), `stepCall_foreign_no_wt` (a foreign project's tool, worktree, prep and build never call `scripts/wt`), `stepCall_prep_none`
 and `stepCall_build_none` (no command, no targets: no call), `stepCall_prep_bounded` and `stepCall_build_bounded` (each runs under `timeout --foreground <seconds>`, in the worktree, under the toolchain's
-environment), `stepCall_tool` and `stepCall_cache` (the executable test of the tool's `scripts/task`; the clone made by `pool/repo-cache` for the project with the URL handed in the environment).
+environment), `stepCall_hook_bounded` and `hookCallIf_iff` (the repository's own hook, for any project, under the prep's bound), `stepCall_tool` and `stepCall_cache` (the executable test of the tool's `scripts/task`; the clone made by `pool/repo-cache` for the project with the URL handed in the environment).
 Not proved: that the real commands do what the arguments ask (that is `scripts/test_work.sh`, which runs the real tools). -/
 namespace LungSpec.WorkCalls
 open WorkSetup
@@ -47,7 +47,6 @@ def refsCall (repo : String) : Call := { cmd := "git", args := ["-C", repo, "for
 def scratchCall (tmp : String) : Call := { cmd := "mktemp", args := ["-d", tmp ++ "/lung-run.XXXXXX"] }
 def headCall (work : String) : Call := { cmd := "git", args := ["-C", work, "rev-parse", "HEAD"] }
 def targetsCall (work : String) : Call := { cmd := "python3", args := ["-c", targetsScript, work] }
-def prepareCall (work : String) (penv : List (String × Option String)) : Call := { cmd := "./.land/land.d/prepare", args := [], cwd := some work, env := penv }
 /-- The claim's id recorded as a variable of the tool's own worktree. -/
 def claimVarCall (x : Setup) : Call :=
   { cmd := "scripts/wt", args := ["config", "state", "vars", "set", "claim=" ++ x.claim, "--branch", x.branch], cwd := some x.repo }
@@ -58,6 +57,13 @@ def cacheCall (x : Setup) : Call := { cmd := x.tool ++ "/pool/repo-cache", args 
 def worktreeCall (x : Setup) : Call :=
   if x.foreign then { cmd := "git", args := ["-C", x.repo, "worktree", "add", "-q", x.work, "-b", x.branch, "origin/main"] }
   else { cmd := "scripts/wt", args := ["switch", "-c", x.branch, "--base", "origin/main", "--no-cd", "--yes", "--format", "json"], cwd := some x.repo }
+
+/-- The repository's own prepare hook, for any project: under the prep's harness-time bound, in the worktree, with the toolchain's environment. Its exit code is no verdict (`WorkSetup.next_hook`). -/
+def hookCall (x : Setup) : Call :=
+  { cmd := "timeout", args := ["--foreground", toString x.prepSecs, "./.land/land.d/prepare"], cwd := some x.work, env := x.penv }
+
+/-- The hook's process when the worktree has the hook (`WorkSteps.runsHook`), whatever the project: none otherwise. -/
+def hookCallIf (x : Setup) (hasHook : Bool) : Option Call := if hasHook then some (hookCall x) else none
 
 /-- The prep: none when the host has no command for the project. -/
 def prepCall (x : Setup) : Option Call :=
@@ -78,6 +84,7 @@ def stepCall (x : Setup) : Step → Option Call
   | .cache => some (cacheCall x)
   | .repo => none
   | .worktree => some (worktreeCall x)
+  | .hook => some (hookCall x)
   | .prep => prepCall x
   | .build => buildCall x
 
@@ -120,6 +127,7 @@ theorem stepCall_foreign_no_wt (x : Setup) (h : x.foreign = true) (s : Step) (hs
   | tool => simp [stepCall, toolCall] at hc; subst hc; simp
   | cache => exact absurd rfl hs
   | worktree => simp [stepCall, worktreeCall, h] at hc; subst hc; simp
+  | hook => simp [stepCall, hookCall] at hc; subst hc; simp
   | prep =>
     cases hp : x.prep with
     | none => simp [stepCall, prepCall, hp] at hc
@@ -143,6 +151,13 @@ theorem stepCall_build_bounded (x : Setup) (t : String) (ts : List String) (h : 
     stepCall x .build = some { cmd := "timeout", args := ["--foreground", toString x.buildSecs, "mise", "exec", "--"] ++ (t :: ts), cwd := some x.work, env := x.penv } := by
   simp [stepCall, buildCall, h]
 
+/-- **The repository's hook runs under `timeout --foreground <prep seconds>`, in the worktree, with the toolchain's environment.** -/
+theorem stepCall_hook_bounded (x : Setup) :
+    stepCall x .hook = some { cmd := "timeout", args := ["--foreground", toString x.prepSecs, "./.land/land.d/prepare"], cwd := some x.work, env := x.penv } := rfl
+
+/-- **A worktree without the hook starts no process for it; with it, any project gets the step's bounded call.** -/
+theorem hookCallIf_iff (x : Setup) : hookCallIf x false = none ∧ hookCallIf x true = stepCall x .hook := ⟨rfl, rfl⟩
+
 /-! ## Non-vacuity -/
 
 /-- A run of the tool's own project, with a prep and one target. -/
@@ -151,8 +166,10 @@ def ownRun : Setup := { project := "p", repo := "/r", branch := "agent/i", claim
 example : (stepCall ownRun .worktree).map (·.cmd) = some "scripts/wt" := by decide
 example : (stepCall { ownRun with foreign := true } .worktree).map (·.cmd) = some "git" := by decide
 example : stepCall { ownRun with foreign := true } .tool ≠ none := by decide
-example : (callsOf { ownRun with foreign := true } ⟨true, true, true, true, true⟩).map (·.cmd) = ["test", "git", "timeout"] := by decide
-example : (callsOf ownRun ⟨false, true, true, true, true⟩).map (·.cmd) = ["scripts/wt", "timeout", "timeout"] := by decide
+example : (callsOf { ownRun with foreign := true } ⟨true, true, true, true, true, false⟩).map (·.cmd) = ["test", "git", "timeout"] := by decide
+example : (callsOf ownRun ⟨false, true, true, true, true, false⟩).map (·.cmd) = ["scripts/wt", "timeout", "timeout"] := by decide
+example : (callsOf { ownRun with foreign := true } ⟨true, true, true, true, true, true⟩).map (·.cmd) = ["test", "git", "timeout", "timeout"] := by decide
+example : (stepCall ownRun .hook).map (·.args) = some ["--foreground", "5", "./.land/land.d/prepare"] := by decide
 example : stepCall { ownRun with prep := none } .prep = none ∧ stepCall { ownRun with targets := [] } .build = none := by decide
 example : (stepCall ownRun .prep).map (·.args) = some ["--foreground", "5", "bash", "-c", "make"] := by decide
 example : (stepCall ownRun .build).map (·.args) = some ["--foreground", "7", "mise", "exec", "--", "t"] := by decide

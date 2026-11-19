@@ -9,10 +9,10 @@ import LungSpec.WorkItem
 `Lung.WorkMain.run` is an interpreter of a plan: each setup step is an effect (a process, a file), its exit code goes through the spec, and the spec says what comes next. This module is the part of
 that plan that is not an effect, as total functions with theorems and a witness beside each:
 
-1. **The gates** (`gate`, `gProject` .. `gBuild`, `okCode`, `foundCode`): the step's exit code to the typed end of the item, `WorkSetup.next` read as "blocked with this kind, or go on".
-   Theorems: `gate_zero`, `gate_nonzero`, `gate_iff`, `gate_kinds`, `gate_ok`, `okCode_zero_iff`, `foundCode_zero_iff`.
-2. **Which steps run** (`runsTool`, `runsCache`, `runsPrebuild`, `cfgOf`): the conditions of `WorkSetup.steps`, as the questions the interpreter asks. Theorems: `runsTool_iff`, `runsCache_iff`,
-   `runsPrebuild_iff`.
+1. **The gates** (`gate`, `gProject` .. `gBuild`, `gHook`, `okCode`, `foundCode`): the step's exit code to the typed end of the item, `WorkSetup.next` read as "blocked with this kind, or go on".
+   Theorems: `gate_zero`, `gate_nonzero`, `gate_hook`, `gate_iff`, `gate_kinds`, `gate_ok`, `okCode_zero_iff`, `foundCode_zero_iff`.
+2. **Which steps run** (`runsTool`, `runsCache`, `runsHook`, `runsPrebuild`, `cfgOf`): the conditions of `WorkSetup.steps`, as the questions the interpreter asks. Theorems: `runsTool_iff`, `runsCache_iff`,
+   `runsHook_iff` (the repository's own prepare hook runs for ANY project that has it), `runsHook_foreign`, `runsPrebuild_iff`.
 3. **What the host profile and the claim say** (`strKey`, `natKey`, `listOf`, `repoPath`, `prepOf`, `landerOf`, `hostOf`, `answerOf`, `routeFor`): each a reading of a JSON value. Theorems: `strKey_missing`, `listOf_arr`, `routeFor_unanswered`.
 4. **What the commands printed** (`takenOf`, `worktreePath`, `short`, `firstLine`, `routerAnswer`, `routerFile`): the branch names a repository has, the worktree a switch made, a short sha, the router's
    answer. Theorems: `mem_takenOf`, `short_length`, `routerAnswer_obj`.
@@ -39,29 +39,34 @@ theorem gate_zero (s : WorkSetup.Step) : gate s 0 = none := by
   cases s <;> simp [gate, WorkSetup.next, WorkSetup.succ]
 
 /-- **A failure ends the item with the step's own kind.** -/
-theorem gate_nonzero (s : WorkSetup.Step) (c : Nat) (h : c ≠ 0) : gate s c = some (WorkSetup.failKind s) := by
-  simp [gate, WorkSetup.next_nonzero s c h]
+theorem gate_nonzero (s : WorkSetup.Step) (c : Nat) (h : c ≠ 0) (hs : s ≠ .hook) : gate s c = some (WorkSetup.failKind s) := by
+  simp [gate, WorkSetup.next_nonzero s c h hs]
+
+/-- **The repository's own hook never ends the item**: at any exit code the gate goes on (the gate that follows says what could not run). -/
+theorem gate_hook (c : Nat) : gate .hook c = none := by
+  simp [gate, WorkSetup.next_hook]
 
 /-- **The gate is `next` blocked**: it names a kind exactly when `WorkSetup.next` is blocked with it. -/
 theorem gate_iff (s : WorkSetup.Step) (c : Nat) (k : String) : gate s c = some k ↔ WorkSetup.next s c = .blocked k := by
   unfold gate
   cases h : WorkSetup.next s c <;> simp
 
-/-- The seven steps' gates. -/
+/-- The eight steps' gates. -/
 def gProject (code : Nat) : Option String := gate .project code
 def gTool (code : Nat) : Option String := gate .tool code
 def gCache (code : Nat) : Option String := gate .cache code
 def gRepo (code : Nat) : Option String := gate .repo code
 def gWorktree (code : Nat) : Option String := gate .worktree code
+def gHook (code : Nat) : Option String := gate .hook code
 def gPrep (code : Nat) : Option String := gate .prep code
 def gBuild (code : Nat) : Option String := gate .build code
 
 /-- **The kinds each step ends the item with**, as the claim's table says (`tool` and `repo` share one). -/
 theorem gate_kinds : gProject 1 = some "badProject" ∧ gTool 1 = some "noRepoForProject" ∧ gCache 1 = some "repoUnreadable" ∧
-    gRepo 1 = some "noRepoForProject" ∧ gWorktree 1 = some "worktreeFailed" ∧ gPrep 1 = some "prepFailed" ∧ gBuild 1 = some "buildFailed" := by decide
+    gRepo 1 = some "noRepoForProject" ∧ gWorktree 1 = some "worktreeFailed" ∧ gHook 1 = none ∧ gPrep 1 = some "prepFailed" ∧ gBuild 1 = some "buildFailed" := by decide
 
 /-- **An exit of 0 goes on at every step.** -/
-theorem gate_ok : gProject 0 = none ∧ gTool 0 = none ∧ gCache 0 = none ∧ gRepo 0 = none ∧ gWorktree 0 = none ∧ gPrep 0 = none ∧ gBuild 0 = none := by decide
+theorem gate_ok : gProject 0 = none ∧ gTool 0 = none ∧ gCache 0 = none ∧ gRepo 0 = none ∧ gWorktree 0 = none ∧ gHook 0 = none ∧ gPrep 0 = none ∧ gBuild 0 = none := by decide
 
 /-- The exit code of a check that holds (0) or does not (1): `test -x`, a valid project name. -/
 def okCode (ok : Bool) : Nat := if ok then 0 else 1
@@ -91,27 +96,40 @@ def runsCache (foreign : Bool) (supplied : String) : Bool := foreign && supplied
 /-- Is the prebuild run? Only for the tool's own project (a foreign project's targets are empty). -/
 def runsPrebuild (foreign : Bool) : Bool := !foreign
 
-/-- The claim's conditions for a foreign flag, the profile's clone path, a prep command, the worker being real and prebuild targets. -/
-def cfgOf (foreign : Bool) (supplied : String) (hasPrep workerReal hasTargets : Bool) : WorkSetup.Cfg :=
-  ⟨foreign, !supplied.isEmpty, hasPrep, workerReal, hasTargets⟩
+/-- Is the repository's own prepare hook run? When the worktree has it (an executable `.land/land.d/prepare`, the interpreter's `executable?`), whatever the project. -/
+def runsHook (hasHook : Bool) : Bool := hasHook
+
+/-- The claim's conditions for a foreign flag, the profile's clone path, a prep command, the worker being real, prebuild targets and the worktree's own hook. -/
+def cfgOf (foreign : Bool) (supplied : String) (hasPrep workerReal hasTargets hasHook : Bool) : WorkSetup.Cfg :=
+  ⟨foreign, !supplied.isEmpty, hasPrep, workerReal, hasTargets, hasHook⟩
 
 /-- **The tool is checked exactly when `WorkSetup.steps` has the `tool` step.** -/
 theorem runsTool_iff (cfg : WorkSetup.Cfg) : WorkSetup.Step.tool ∈ WorkSetup.steps cfg ↔ runsTool cfg.foreign = true := by
-  obtain ⟨a, b, c, d, e⟩ := cfg
-  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> decide
+  obtain ⟨a, b, c, d, e, f⟩ := cfg
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> decide
 
 /-- **`repo-cache` is asked exactly when `WorkSetup.steps` has the `cache` step.** -/
-theorem runsCache_iff (foreign : Bool) (supplied : String) (p w t : Bool) :
-    WorkSetup.Step.cache ∈ WorkSetup.steps (cfgOf foreign supplied p w t) ↔ runsCache foreign supplied = true := by
-  cases foreign <;> cases h : supplied.isEmpty <;> cases p <;> cases w <;> cases t <;> simp [WorkSetup.steps, cfgOf, runsCache, h]
+theorem runsCache_iff (foreign : Bool) (supplied : String) (p w t k : Bool) :
+    WorkSetup.Step.cache ∈ WorkSetup.steps (cfgOf foreign supplied p w t k) ↔ runsCache foreign supplied = true := by
+  cases foreign <;> cases h : supplied.isEmpty <;> cases p <;> cases w <;> cases t <;> cases k <;> simp [WorkSetup.steps, cfgOf, runsCache, h]
 
 /-- **A prebuild runs only where `WorkSetup.steps` has the `build` step, and then for a project of this tree.** -/
 theorem runsPrebuild_iff (cfg : WorkSetup.Cfg) : WorkSetup.Step.build ∈ WorkSetup.steps cfg ↔ (cfg.workerReal && cfg.hasTargets && runsPrebuild cfg.foreign) = true := by
-  obtain ⟨a, b, c, d, e⟩ := cfg
-  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> decide
+  obtain ⟨a, b, c, d, e, f⟩ := cfg
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> decide
+
+/-- **The repository's own hook runs exactly when `WorkSetup.steps` has the `hook` step**, for any project. -/
+theorem runsHook_iff (cfg : WorkSetup.Cfg) : WorkSetup.Step.hook ∈ WorkSetup.steps cfg ↔ runsHook cfg.hasHook = true := by
+  obtain ⟨a, b, c, d, e, f⟩ := cfg
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> decide
+
+/-- **A foreign project with a hook runs it, and one without runs nothing more than before.** -/
+theorem runsHook_foreign (supplied : String) (p w t : Bool) :
+    WorkSetup.Step.hook ∈ WorkSetup.steps (cfgOf true supplied p w t true) ∧ WorkSetup.Step.hook ∉ WorkSetup.steps (cfgOf true supplied p w t false) := by
+  cases h : supplied.isEmpty <;> cases p <;> cases w <;> cases t <;> simp [WorkSetup.steps, cfgOf, h]
 
 /-- Non-vacuity: a foreign project with no clone asks the cache; the tool's own project runs the prebuild. -/
-example : runsCache true "" = true ∧ runsCache true "/r" = false ∧ runsCache false "" = false ∧ runsTool true = true ∧ runsPrebuild false = true := by decide
+example : runsCache true "" = true ∧ runsCache true "/r" = false ∧ runsCache false "" = false ∧ runsTool true = true ∧ runsPrebuild false = true ∧ runsHook true = true ∧ runsHook false = false := by decide
 
 /-! ## 3. What the host profile and the claim say -/
 
@@ -371,7 +389,7 @@ theorem projectGate_valid (project : String) (h : WorkItem.validProject project 
   simp [projectGate, gProject, okCode, h, gate, WorkSetup.next, WorkSetup.succ]
 
 theorem projectGate_invalid (project : String) (h : WorkItem.validProject project = false) : projectGate project = some "badProject" := by
-  simp [projectGate, gProject, okCode, h, gate, WorkSetup.next, WorkSetup.failKind]
+  simp [projectGate, gProject, okCode, h, gate, WorkSetup.next, WorkSetup.failKind, WorkSetup.blocking]
 
 example : projectGate "bad/name" = some "badProject" := by decide
 
