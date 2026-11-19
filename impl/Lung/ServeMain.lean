@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Std.Time
 import LungSpec.Reattach
+import LungSpec.ServeReattach
 import LungSpec.DispatchRunWorld
 import LungSpec.PoolRowsRead
 import LungSpec.ServePlan
@@ -67,54 +68,47 @@ def heldLeases (conn : Lung.PoolQueue.Conn) (queue me : String) : IO (Option (Li
   | .error _ => pure none
   | .ok lines => pure (LungSpec.ServeRun.heldOfLines me lines)
 
-/-- Stop an orphan's worker: TERM its process group, wait the grace the supervisor gives (`LungSpec.DispatchRunWorld.graceLook`), then KILL it if it is still there (as `Lung.DispatchRun.stopSession`). The signals are the supervisor's (`LungSpec.ServeRun.stopTerm`, `stopKill`). -/
+/-- Stop an orphan's worker: TERM its process group, wait the grace the supervisor gives, then KILL it if it is still there (as `Lung.DispatchRun.stopSession`). Every decision is `LungSpec.ServeReattach.StopPlan`'s; this sends, looks and sleeps. -/
 def stopWorker (dir : String) : IO Unit := do
-  let pidText ← readOpt (LungSpec.ServeRun.workerPidPath dir)
-  if let some args := LungSpec.ServeRun.stopTerm pidText then
+  let plan := LungSpec.ServeReattach.stopPlanOf (← readOpt (LungSpec.ServeRun.workerPidPath dir))
+  if let some args := plan.term then
     discard <| IO.Process.output { cmd := "kill", args }
   let gone : IO Bool := do
-    match LungSpec.ServeRun.stopPid pidText with
-    | none => pure true
-    | some p => pure (LungSpec.ServeRun.goneOf (← readOpt (LungSpec.ServeRun.procStatPath p)))
+    let stat ← match plan.look with
+      | some p => readOpt p
+      | none => pure none
+    pure (LungSpec.ServeRun.goneOf stat)
   let mut waited := 0
-  while (LungSpec.DispatchRunWorld.graceLook LungSpec.ServeRun.stopGraceMs waited).isSome do
-    if ← gone then break
-    IO.sleep LungSpec.ServeRun.stopPollMs.toUInt32
-    waited := LungSpec.DispatchRunWorld.graceNext waited LungSpec.ServeRun.stopPollMs
-  unless ← gone do
-    if let some args := LungSpec.ServeRun.stopKill pidText then
-      discard <| IO.Process.output { cmd := "kill", args }
+  repeat
+    match plan.next waited (← gone) with
+    | none => break
+    | some w =>
+      IO.sleep plan.pollMs.toUInt32
+      waited := w
+  if let some args := plan.hard (← gone) then
+    discard <| IO.Process.output { cmd := "kill", args }
 
-/-- The run records of this host whose worker is dead: reaped by `lung-work reap` (keep the evidence, destroy what was made). `LungSpec.Reattach.step` decides each: a live worker whose lease the queue does not show as this host's is an orphan and is stopped, then reaped like a dead one. The queue is read once, and only when a live worker names a lease (`needsHeld`). The number that are not dead (`LungSpec.DispatchHostRead.liveCount` of `Reattach.countAs`) is the `running` the claim's reserve counts: the one reader of run records, not a second. -/
+/-- The run records of this host, performed as `LungSpec.ServeReattach.plan` has them: read every record's files, read the queue once when the plan wants it, then for each entry say its line, stop its worker, run its call (the reap by `lung-work reap`: keep the evidence, destroy what was made). The number that are not dead (`LungSpec.ServeReattach.runningOf`) is the `running` the claim's reserve counts. -/
 def reattach (conn : Lung.PoolQueue.Conn) (queue home me profilePath : String) : IO Nat := do
   let dir := LungSpec.ServeRun.runsDir home
   unless ← System.FilePath.pathExists dir do return 0
-  let mut verdicts : List LungSpec.Reattach.Verdict := []
-  let mut held : Option (Option (List LungSpec.Reattach.Lease)) := none
+  let mut seen : List LungSpec.ServeReattach.Facts := []
   for e in (← System.FilePath.readDir dir) do
     unless ← e.path.isDir do continue
-    let id := e.fileName
-    let r := LungSpec.ServeRun.recordOf (← readOpt (LungSpec.ServeRun.pidPath e.path.toString)) (← readOpt (LungSpec.ServeRun.startPath e.path.toString)) (← ageOf e.path.toString)
-    let proc ← match r.pid with
-      | some p => readOpt (LungSpec.ServeRun.procStatPath p)
+    let d := e.path.toString
+    let pidText ← readOpt (LungSpec.ServeRun.pidPath d)
+    let stat ← match LungSpec.ServeReattach.procPathOf pidText with
+      | some p => readOpt p
       | none => pure none
-    let stat := proc.bind LungSpec.Reattach.statOf
-    let lease := (← readOpt (LungSpec.ServeRun.claimedPath e.path.toString)).bind LungSpec.ServeTick.parseJson |>.bind LungSpec.ServeRun.leaseOfJson
-    let mut snap : Option (List LungSpec.Reattach.Lease) := none
-    if LungSpec.Reattach.needsHeld r stat lease then
-      if held.isNone then held := some (← heldLeases conn queue me)
-      snap := held.getD none
-    let d := LungSpec.Reattach.step snap lease r stat
-    verdicts := verdicts ++ [LungSpec.Reattach.countAs d]
-    let a := LungSpec.ServeRun.decisionAction id profilePath r.pid d
-    let (said, call) := LungSpec.ServeTick.stepsOf a
-    if let some msg := said then say me msg
-    if (LungSpec.ServeTick.afterStopOf a).isSome then stopWorker e.path.toString
-    let call := call <|> LungSpec.ServeTick.afterStopOf a
-    -- the same keep-and-destroy as the end of a run, by the worker's own binary: `serve` does not carry the interpreter
-    if let some c := call then
+    seen := seen ++ [LungSpec.ServeReattach.factsOf d e.fileName pidText (← readOpt (LungSpec.ServeRun.startPath d)) (← ageOf d) stat (← readOpt (LungSpec.ServeRun.claimedPath d))]
+  let held ← (LungSpec.ServeReattach.wantsHeld seen).mapM fun _ => heldLeases conn queue me
+  let entries := LungSpec.ServeReattach.plan profilePath (held.getD none) seen
+  for en in entries do
+    if let some msg := en.say then say me msg
+    if let some d := en.stop then stopWorker d
+    if let some c := en.call then
       discard <| IO.Process.output { cmd := c.cmd, args := c.args.toArray, env := c.env.toArray.map (fun (k, v) => (k, some v)) }
-  pure (LungSpec.DispatchHostRead.liveCount verdicts)
+  pure (LungSpec.ServeReattach.runningOf entries)
 
 /-- This process's own start time (field 22 of its stat), the record the next tick compares against. -/
 def selfStart : IO String := do
