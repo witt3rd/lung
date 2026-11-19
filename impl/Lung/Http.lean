@@ -23,7 +23,7 @@ def httpPost (url bearer body : String) (timeoutMs : UInt32 := 120000) (cancel :
     IO String :=
   httpRequestC "POST" url bearer "" "application/json" body timeoutMs cancel
 
-/-- A general request: method `GET` or `POST`, extra header lines (`Name: value`, separated by `\n`, no
+/-- A general request: method `GET`, `POST` or `PUT`, extra header lines (`Name: value`, separated by `\n`, no
 control bytes), a content type, and a body. Same deadline, cancel and error classification as `httpPost`. -/
 def httpRequest (method url bearer headers ctype body : String) (timeoutMs : UInt32 := 120000)
     (cancel : UInt32 := Cancel.none) : IO String :=

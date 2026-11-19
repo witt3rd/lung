@@ -5,6 +5,8 @@ import LungSpec.BlockDigest
 import LungSpec.Requeue
 import LungSpec.BlocksProgram
 import LungSpec.FleetViewRun
+import LungSpec.FleetPublish
+import Lung.Http
 import Std.Time
 /-! # The pool's queue port: the store's verbs over `psql`
 
@@ -136,6 +138,22 @@ def fleetPorts (c : Conn) : LungSpec.FleetViewRun.Ports IO where
 def fleetView (c : Conn) (tenant : String) : IO UInt32 := do
   pure (← LungSpec.FleetViewRun.run (fleetPorts c) tenant).toUInt32
 
+/-- The ports of `LungSpec.FleetPublish`: `fleet-view`'s, the one `PUT` of the substrate's TLS client (a failure is the substrate's typed error text, read by `LungSpec.FleetPublish.responseOf`) and the write of the stored form (a temp file beside it, then a rename). -/
+def publishPorts (c : Conn) : LungSpec.FleetPublish.Ports IO where
+  view := fleetPorts c
+  put url token timeoutMs body := do
+    try pure (.ok (← Lung.httpRequest "PUT" url token "" "application/json" body timeoutMs.toUInt32))
+    catch e => pure (.error (toString e))
+  store path text := (do
+    let tmp := path ++ ".tmp"
+    IO.FS.writeFile tmp text
+    IO.FS.rename tmp path
+    pure true) <|> pure false
+
+/-- `lung-queue fleet-publish TENANT`: the same view as `fleet-view`, sent to the console's edge ingest as one authenticated `PUT` (`LungSpec.FleetPublish.run`). The profile keys are `fleet_ingest_url`, `fleet_ingest_token_env` (the NAME of the variable that holds the bearer token) and `fleet_publish_timeout_ms`; the last published form is `$LUNG_HOME/fleet-published.json`. -/
+def fleetPublish (c : Conn) (tenant : String) : IO UInt32 := do
+  pure (← LungSpec.FleetPublish.run (publishPorts c) tenant).toUInt32
+
 def cancel (c : Conn) (q id : String) : IO (Except Err Bool) := yes c "select lung.cancel(:'q', :'id')" [("q", q), ("id", id)]
 def release (c : Conn) (q : String) (msg : Nat) : IO (Except Err Bool) := yes c "select lung.release(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
 def closeQueue (c : Conn) (q : String) : IO (Except Err Bool) := yes c "select lung.close_queue(:'q')" [("q", q)]
@@ -185,6 +203,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   close q := do yesNo (← closeQueue c q)
   blocks f o := blocks c f o
   fleetView t := fleetView c t
+  fleetPublish t := fleetPublish c t
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=

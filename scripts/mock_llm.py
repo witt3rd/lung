@@ -26,6 +26,7 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
                                `converging` answer is a string), "timeout" (wait "delay_ms", default 5000, before answering: a connection that stops answering), "status" (an HTTP error, "status": N, default 500);
                                "answers": the `answers` object verbatim (`mode` ok); "model": the snapshot named; "cost": the `usage.cost`.
     Every decisions request appends `decisions asked=<the question names, sorted, comma-joined>` to $MOCK_LOG, so a test can count the calls of each kind (and see that a shadow that is OFF made none).
+"ingest": {"status": N, "body": "TEXT"}: what `PUT` answers (the edge ingest of `lung-queue fleet-publish`); with $MOCK_REQUIRE_KEY a PUT without that bearer is answered 401.
 If $MOCK_BODIES names a directory, each request body is also written there as <n>.json (n from 1), so a test can read what the model was shown.
 Every request is appended as one line to $MOCK_LOG (default: none, os.devnull): its body length and whether it overflowed
 (with by_model, ` model=<id>` is appended). The line is written when the reply is sent; if $MOCK_ARRIVE names a file, a line is appended to it
@@ -47,6 +48,19 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         body = json.dumps({"data": [{"id": "mock", "context_length": 1000000}]}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+    def do_PUT(self):
+        # the console's edge ingest (`lung-queue fleet-publish`): one authenticated PUT of a snapshot. "ingest": {"status": N, "body": "TEXT"} is the answer (default 200 and `{}`); a wrong or absent bearer is refused 401 (MOCK_REQUIRE_KEY).
+        # Every request appends `ingest <body length> <answer status>` to $MOCK_LOG and is saved under $MOCK_BODIES like a POST (the token is never written anywhere).
+        n = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(n).decode()
+        if BODIES:
+            posts["n"] += 1; os.makedirs(BODIES, exist_ok=True); open(os.path.join(BODIES, f"{posts['n']}.json"), "w").write(raw)
+        ing = top.get("ingest", {})
+        status, text = ing.get("status", 200), ing.get("body", "{}")
+        if REQUIRE_KEY and self.headers.get("Authorization") != f"Bearer {REQUIRE_KEY}": status, text = 401, '{"error":"unauthorized"}'
+        open(LOG, "a").write(f"ingest {len(raw)} {status}\n")
+        out = text.encode()
+        self.send_response(status); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
     def decisions(self, raw):
         dec = top.get("decisions", {})
         try: asked = sorted(json.loads(raw).get("questions", {}).keys())

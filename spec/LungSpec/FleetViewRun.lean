@@ -17,7 +17,7 @@ The console's view of the live pool (`LungSpec.FleetProject.view`) as ONE canoni
 
 Proved (each beside a non-vacuity witness): `sortSec_perm`, `sortSec_nodupKeys`, `sortSec_sorted` (the order is by key and loses and adds no row), `sectionJson_size` (one object per row); `bucketOf_missing`, `bucketOf_zero` and `bucketOf_ok`
 (absent is a refusal naming the key, zero is refused, a positive whole number is read); `chartersDirOf_env` and `chartersDirOf_none`; `chartersOf_nil`, `chartersOf_unreadable` (a `*.json` file that cannot be read is refused) and `chartersOf_ignores_other` (a file that is not `*.json` is not read);
-`readLives_nil` (the reading of no rows is no rows; a bad row refuses the whole reading by `PoolRowsRead.readRowsFrom`, and the binary's test refuses a malformed row); `run_no_bucket` (a profile without the key refuses with exit 2, one line on stderr, and neither reads the store nor prints). -/
+`readLives_nil` (the reading of no rows is no rows; a bad row refuses the whole reading by `PoolRowsRead.readRowsFrom`, and the binary's test refuses a malformed row); `run_no_bucket` (`run` is `runWith` that prints the document: `fleet-publish` sends it instead, `LungSpec.FleetPublish`; a profile without the key refuses with exit 2, one line on stderr, and neither reads the store nor prints). -/
 namespace LungSpec.FleetViewRun
 open Lean LungSpec.FleetView
 
@@ -174,7 +174,7 @@ structure Ports (m : Type → Type) where
 def noDirText (d : String) : String := s!"lung-queue: fleet-view: the charters directory {d} cannot be read (LUNG_CHARTERS_DIR names another)"
 
 /-- `lung-queue fleet-view TENANT`: the profile's bucket, the charters, the snapshot, the outcomes, the clock; then the view, printed once. The first failure ends the run with one line on stderr and nothing printed. -/
-def run {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) : m Nat := do
+def runWith {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) (k : String → m Nat) : m Nat := do
   let home := ServeRun.homeOf (QueueCli.nonEmpty (← p.env "LUNG_HOME")) (← p.env "HOME")
   let prof ← p.readFile (QueueConn.profilePathOf (← p.env "LUNG_HOST_PROFILE") home)
   match bucketOf (QueueConn.profileJson (prof.getD "")) with
@@ -201,8 +201,11 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) : m Nat :=
               | .error w => do p.errLine s!"lung-queue: fleet-view: {w}"; pure QueueCli.exitRefused
               | .ok fins =>
                 let ms ← p.nowMs
-                p.out (render (FleetProject.view tenant (ms / 1000) bucket lives fins cs))
-                pure QueueCli.exitOk
+                k (render (FleetProject.view tenant (ms / 1000) bucket lives fins cs))
+
+/-- `lung-queue fleet-view TENANT`: `runWith` that prints the document once and exits 0. -/
+def run {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) : m Nat :=
+  runWith p tenant fun doc => do p.out doc; pure QueueCli.exitOk
 
 /-- What a run did, for the theorems. -/
 inductive Seen where
@@ -225,7 +228,7 @@ theorem run_no_bucket (prof : String) (names snap outs ms tenant)
     (h : bucketOf (QueueConn.profileJson prof) = .error missingText) :
     (run (tracePorts prof names snap outs ms) tenant).run [] = (QueueCli.exitRefused, [.env "LUNG_HOME", .env "HOME", .env "LUNG_HOST_PROFILE", .readFile "host.json", .errLine missingText]) := by
   have hp : ∀ home, QueueConn.profilePathOf (some "host.json") home = "host.json" := fun home => QueueConn.profilePathOf_env _ _ (by decide)
-  simp [run, tracePorts, h, hp, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+  simp [run, runWith, tracePorts, h, hp, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
 
 /-- Non-vacuity of `run_no_bucket`: a profile object without the key has no bucket. -/
 example : bucketOf (Json.mkObj [("id", Json.str "h")]) = .error missingText := by decide +kernel

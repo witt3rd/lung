@@ -1,4 +1,4 @@
-// Trusted substrate: one HTTP/1.1 POST over TLS (docs/trust-boundary.md).
+// Trusted substrate: one HTTP/1.1 request (GET, POST or PUT) over TLS (docs/trust-boundary.md).
 // Small by design: no redirects, no proxies, no cookies, no keep-alive, no compression, a silence
 // deadline (every byte read restarts it: a hung route ends the call, a long answer does not; in an event stream only a `data:` event does, so a route that keeps the
 // connection warm with comment lines and never answers ends the call too), bounded response. Nothing here is verified; everything the proofs assume
@@ -280,7 +280,7 @@ LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg
   const char *xh = lean_string_cstr(headers);   // extra header lines, separated by '\n'
   char *xhc = NULL;                              // the same with CRLF separators
 
-  if (strcmp(meth, "GET") != 0 && strcmp(meth, "POST") != 0) { fail(&c, "unsupported method"); goto out; }
+  if (strcmp(meth, "GET") != 0 && strcmp(meth, "POST") != 0 && strcmp(meth, "PUT") != 0) { fail(&c, "unsupported method"); goto out; }
   if (parse_url(lean_string_cstr(url), &u) != 0) { fail(&c, "unsupported or malformed url"); goto out; }
   if (has_ctl(u.host) || has_ctl(u.path) || has_ctl(tok) || has_ctl(ct)) { fail(&c, "control character in url or credential"); goto out; }
   {
