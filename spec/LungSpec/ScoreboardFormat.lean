@@ -1,7 +1,8 @@
 import Lean.Data.Json
+import LungSpec.SortCore
 /-! # ScoreboardFormat: the wire contract of the scoreboard library (decision 0058, order of work item 2)
 
-UNWIRED: nothing in `impl/` imports this module, and it imports only `Lean.Data.Json`. The types `Reading`, `Floor` and `Entry` below are the MINIMAL LOCAL structures of the core (`LungSpec.Scoreboard` had not landed when this was written), with the field names the decision gives (`metric`, `value`, `unit`; `metric`, `direction`, `floor`; the history entry's `at` is written `at_` because `at` is a Lean keyword): when the core lands they are replaced by its types, a rename and nothing more. No project, language or metric is named here: these formats are GENERIC.
+UNWIRED: nothing in `impl/` imports this module, and it imports only `Lean.Data.Json` and `LungSpec.SortCore` (the baseline order is `SortCore.sortBy`, core's merge sort). The types `Reading`, `Floor` and `Entry` below are the MINIMAL LOCAL structures of the core (`LungSpec.Scoreboard` had not landed when this was written), with the field names the decision gives (`metric`, `value`, `unit`; `metric`, `direction`, `floor`; the history entry's `at` is written `at_` because `at` is a Lean keyword): when the core lands they are replaced by its types, a rename and nothing more. No project, language or metric is named here: these formats are GENERIC.
 
 Three text formats, each one JSON object per line, each carrying `"v": 1` (the protocol version: a decoder refuses a version it does not know, typed, `Why.unknownVersion`):
 
@@ -461,73 +462,29 @@ theorem entryOfJson_entryJson (e : Entry) : entryOfJson (entryJson e) = .ok e :=
 
 /-! ## The order of a baseline -/
 
-def insertFloor (f : Floor) : List Floor → List Floor
-  | [] => [f]
-  | g :: gs => if f.metric ≤ g.metric then f :: g :: gs else g :: insertFloor f gs
+/-- The order of a baseline: `f` may come before `g` when `f`'s metric name is not after `g`'s. -/
+def floorLe (f g : Floor) : Bool := decide (f.metric ≤ g.metric)
 
-/-- A baseline in the order of its metrics' names (insertion sort, structural). -/
-def sortFloors : List Floor → List Floor
-  | [] => []
-  | f :: fs => insertFloor f (sortFloors fs)
+/-- `floorLe` is a total preorder (the hypothesis of the core sort's sortedness theorem). -/
+theorem floorLe_totalPre : SortCore.TotalPre floorLe where
+  trans a b c hab hbc := by
+    simp only [floorLe, decide_eq_true_eq] at hab hbc ⊢
+    exact String.le_trans hab hbc
+  total a b := by
+    simp only [floorLe, Bool.or_eq_true, decide_eq_true_eq]
+    exact String.le_total _ _
 
-theorem mem_insertFloor (x y : Floor) : ∀ l : List Floor, y ∈ insertFloor x l → y = x ∨ y ∈ l
-  | [], h => by simp [insertFloor] at h; exact Or.inl h
-  | g :: gs, h => by
-    unfold insertFloor at h
-    split at h
-    · simpa using h
-    · rcases List.mem_cons.mp h with e | e
-      · exact Or.inr (e ▸ List.mem_cons_self)
-      · rcases mem_insertFloor x y gs e with e' | e'
-        · exact Or.inl e'
-        · exact Or.inr (List.mem_cons_of_mem _ e')
+/-- A baseline in the order of its metrics' names (the core's stable merge sort). -/
+def sortFloors (l : List Floor) : List Floor := SortCore.sortBy floorLe l
 
-def Ordered (l : List Floor) : Prop := l.Pairwise (fun f g => f.metric ≤ g.metric)
-
-theorem insertFloor_ordered (x : Floor) : ∀ l : List Floor, Ordered l → Ordered (insertFloor x l)
-  | [], _ => by simp [insertFloor, Ordered]
-  | g :: gs, h => by
-    have hp := List.pairwise_cons.mp h
-    unfold insertFloor
-    split
-    · rename_i hx
-      refine List.pairwise_cons.mpr ⟨?_, h⟩
-      intro y hy
-      rcases List.mem_cons.mp hy with e | e
-      · exact e ▸ hx
-      · exact String.le_trans hx (hp.1 y e)
-    · rename_i hx
-      have hgx : g.metric ≤ x.metric := by
-        rcases String.le_total x.metric g.metric with h1 | h1
-        · exact absurd h1 hx
-        · exact h1
-      refine List.pairwise_cons.mpr ⟨?_, insertFloor_ordered x gs hp.2⟩
-      intro y hy
-      rcases mem_insertFloor x y gs hy with e | e
-      · exact e ▸ hgx
-      · exact hp.1 y e
-
-theorem insertFloor_perm (x : Floor) : ∀ l : List Floor, (insertFloor x l).Perm (x :: l)
-  | [] => List.Perm.refl _
-  | g :: gs => by
-    unfold insertFloor
-    split
-    · exact List.Perm.refl _
-    · exact ((insertFloor_perm x gs).cons g).trans (List.Perm.swap x g gs)
-
-theorem sortFloors_perm : ∀ l : List Floor, (sortFloors l).Perm l
-  | [] => List.Perm.refl _
-  | f :: fs => (insertFloor_perm f (sortFloors fs)).trans ((sortFloors_perm fs).cons f)
-
-theorem sortFloors_ordered : ∀ l : List Floor, Ordered (sortFloors l)
-  | [] => by simp [sortFloors, Ordered]
-  | f :: fs => insertFloor_ordered f _ (sortFloors_ordered fs)
+theorem sortFloors_perm (l : List Floor) : (sortFloors l).Perm l := SortCore.sortBy_perm floorLe l
 
 /-- The encoding of a baseline is in the order of the metrics' names: a file is diff-friendly. -/
 theorem encodeBaseline_sorted (b : Baseline) : (sortFloors b).Pairwise (fun f g => f.metric ≤ g.metric) :=
-  sortFloors_ordered b
+  (SortCore.sortBy_sorted floorLe_totalPre b).imp (fun h => by simpa [floorLe] using h)
 
-example : (sortFloors [⟨"b", .lower, 2⟩, ⟨"a", .higher, 1⟩]).map (·.metric) = ["a", "b"] := by decide +kernel
+example : (sortFloors [⟨"b", .lower, 2⟩, ⟨"a", .higher, 1⟩]).map (·.metric) = ["a", "b"] := by
+  simp [sortFloors, SortCore.sortBy, floorLe]
 
 /-! ## The three formats, over any parser and renderer -/
 
@@ -802,7 +759,7 @@ example : decodeReadingsWith (tableParse wTable) (encodeReadingsWith tableRender
 example : decodeBaselineWith (tableParse wTable) (encodeBaselineWith tableRender [wF1, wF2]) = .ok [wF2, wF1] := by
   have := decode_encode_baseline (tableParse wTable) tableRender [wF1, wF2] wFloorsOK (by decide)
   rw [this]
-  rfl
+  simp [sortFloors, SortCore.sortBy, floorLe, wF1, wF2]
 
 /-- Witness: `decode_encode_history` on the toy pair. -/
 example : decodeHistoryWith (tableParse wTable) (encodeHistoryWith tableRender [wE1, wE2]) = .ok [wE1, wE2] :=
