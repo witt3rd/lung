@@ -192,6 +192,12 @@ for bad in "--class fastt" "--reasoning lots" "--class Frontier" "--reasoning no
   enq $bad
   [ "$(cat "$T/enq.rc")" = 2 ] && grep -q "enqueue: refused: the item's route_" "$T/enq.out" && ran_case || fail "I: '$bad' was not refused at admission, or without a clear message: $(cat "$T/enq.out")"
 done
+# I3: pool/task passes --deps through: the item is sent with its dependencies, so a plan can be queued whole and release itself as each dependency lands
+rc=0; LUNG_Q="$Q" TMPDIR="$T" timeout 60 pool/task lung "a dependent one" --done-when "it is done" --deps "dep-one-aaaaaa,dep-two-bbbbbb" > "$T/task.out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && python3 -c 'import json,sys
+d=json.loads(open(sys.argv[1]).read())
+print("ok" if d.get("deps")==["dep-one-aaaaaa","dep-two-bbbbbb"] else "no: "+str(d))' "$T/sent" | grep -qx ok && ran_case \
+  || fail "I3: pool/task did not pass --deps through: rc=$rc $(cat "$T/task.out")"
 # I2: pool/task passes them through (its own command line, its own refusal), so the harness's one entry can name an item's route
 rc=0; LUNG_Q="$Q" TMPDIR="$T" timeout 60 pool/task lung "a mechanical one" --done-when "it is done" --class fast --reasoning none > "$T/task.out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && python3 -c 'import json,sys
