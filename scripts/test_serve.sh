@@ -18,7 +18,7 @@ cat > "$T/bin/psql" <<PSQL
 #!/bin/sh
 q=\$(cat); printf '%s|%s\n' "\$PGUSER" "\${PGSSLMODE-unset}" > "$T/pgenv"; printf '%s\n' "\$q" >> "$T/log"; printf '%s\n' "\$@" >> "$T/args"
 case "\$q" in
-  *lung.snapshot*) printf '%s %s %s %s\\n' "\$PGHOST" "\$PGPORT" "\$PGDATABASE" "\$PGUSER" > "$T/conn"; [ -z "\$HANG" ] || sleep 30; [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
+  *lung.snapshot*) [ -z "\$FAILQ" ] || exit 2; printf '%s %s %s %s\\n' "\$PGHOST" "\$PGPORT" "\$PGDATABASE" "\$PGUSER" > "$T/conn"; [ -z "\$HANG" ] || sleep 30; [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
   *lung.outcomes*) :;;
   *lung.claim*) cat "$T/claim.item";;
   *lung.renew*) echo t;;
@@ -165,6 +165,35 @@ reset; { mkrow 1 w 9 true '{"to":"cookie"}'; mkrow 2 n 1 true '{}'; } > "$T/snap
 reset; mkrow 1 w 9 true '{"to":"cookie"}' > "$T/snapshot"; tick_as "$T/profile.addr.json" && ran_case || fail "(d) a lone to: serve failed"
 [ "$(count lung.claim)" = 0 ] && ran_case || fail "(d) a lone row with to was claimed"
 # (the two mutants, a filter that drops nothing and one that drops every row with `about`, are run against the same tick in `lung-check` (Lung.DispatchTickCheck), where the filter can be swapped; each is caught there)
+# an orphan: a live worker whose item the queue does not show as held by this host (its item has an outcome, or another host holds it, or this host holds another delivery) is stopped (TERM to its
+# process group, KILL after the grace) and its leftovers reaped; a worker whose item and delivery ARE held is left alone; a snapshot that cannot be read stops nothing
+WPIDS=""
+trap 'for p in $WPIDS; do kill -KILL -- -$p 2>/dev/null || true; done; rm -rf "$T"' EXIT
+mkworker() { # ID MSG GEN: a live worker (its own session, as the supervisor starts it) with a run record naming the lease
+  setsid sleep 300 & local p=$!; WPIDS="$WPIDS $p"; mkdir -p "$T/home/runs/$1"
+  echo "$p" > "$T/home/runs/$1/pid"; echo "$p" > "$T/home/runs/$1/worker.pid"; sed 's/^.*) //' "/proc/$p/stat" | awk '{print $20}' > "$T/home/runs/$1/start"
+  printf '{"claimed":"%s","host":"h1","msg":%s,"gen":%s,"body":{}}\n' "$1" "$2" "$3" > "$T/home/runs/$1/claimed.json"; eval "W_$1=$p"; }
+alive_p() { [ -d "/proc/$1" ] && [ "$(sed 's/^.*) //' "/proc/$1/stat" | cut -c1)" != Z ]; }
+held_row() { jq -nc --argjson m "$1" --argjson g "$2" --arg h "$3" '{msg_id:$m,gen:$g,visible:false,exhausted:false,host:$h,enq_at:1000,vt_at:3000,db_now:2000,body:{id:"x",deps:[],keys:[],class:"impl",needs:["lean"],project:"lung",retries:1,priority:1,intent:"i",done_when:"d"}}'; }
+# (1) the item has an outcome: no live row of it at all
+reset; mkworker orph1 41 1; : > "$T/snapshot"; serve && ran_case || fail "an orphan (outcome): serve failed"
+sleep 0.3; ! alive_p "$W_orph1" && ran_case || fail "an orphan whose item has an outcome is still running"
+grep -q "orphan: orph1 is not held by this host" "$T/err" && [ "$(cat "$T/reaped" 2>/dev/null)" = orph1 ] && ran_case || fail "an orphan was not logged and reaped"
+! grep -q "orph1 is running here" "$T/err" && ran_case || fail "an orphan was also said to be left alone"
+# (2) another host holds it; (3) this host holds a later delivery
+reset; mkworker orph2 42 1; held_row 42 1 h2 > "$T/snapshot"; serve && ran_case || fail "an orphan (other holder): serve failed"
+sleep 0.3; ! alive_p "$W_orph2" && grep -q "orphan: orph2 is not held" "$T/err" && ran_case || fail "a worker of an item another host holds was not stopped"
+reset; mkworker orph3 43 1; held_row 43 2 h1 > "$T/snapshot"; serve && ran_case || fail "an orphan (stale delivery): serve failed"
+sleep 0.3; ! alive_p "$W_orph3" && grep -q "orphan: orph3 is not held" "$T/err" && ran_case || fail "a worker of a stale delivery was not stopped"
+# (4) held by this host at its delivery: left alone, still running
+reset; mkworker held1 44 3; held_row 44 3 h1 > "$T/snapshot"; serve && ran_case || fail "a held worker: serve failed"
+alive_p "$W_held1" && grep -q "held1 is running here" "$T/err" && [ ! -e "$T/reaped" ] && ran_case || fail "a worker whose item this host holds was not left alone"
+# (5) a snapshot that cannot be read (the store is unreachable) stops nothing, even for an item that would be an orphan
+reset; mkworker unread1 45 1; : > "$T/snapshot"; serve FAILQ=1 && ran_case || fail "an unreadable snapshot: serve failed"
+alive_p "$W_unread1" && grep -q "unread1 is running here" "$T/err" && ! grep -q "orphan:" "$T/err" && [ ! -e "$T/reaped" ] && ran_case || fail "an unreadable snapshot stopped a worker"
+printf 'not json\n' > "$T/snapshot"; serve && ran_case || fail "a snapshot row that is not JSON: serve failed"
+alive_p "$W_unread1" && ! grep -q "orphan:" "$T/err" && ran_case || fail "a snapshot that could not be read stopped a worker"
+for p in $WPIDS; do kill -KILL -- -$p 2>/dev/null || true; done; WPIDS=""
 # an off host reads no queue at all
 reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"
 [ ! -e "$T/log" ] && ran_case || fail "an off host read the queue"

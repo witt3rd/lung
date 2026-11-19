@@ -39,11 +39,26 @@ def sayOf : Action → Option String
   | .nothing => none
   | .leave msg => some msg
   | .reap msg _ => some msg
+  | .stop msg _ => some msg
 
 /-- The call an action runs (only a reap runs one). -/
 def callOf : Action → Option ReapCall
   | .reap _ call => some call
   | _ => none
+
+/-- The call an orphan's stop is followed by (the same reap of its leftovers, once the worker's group is gone); no other action stops anything. -/
+def afterStopOf : Action → Option ReapCall
+  | .stop _ call => some call
+  | _ => none
+
+theorem sayOf_stop (m : String) (c : ReapCall) : sayOf (.stop m c) = some m := rfl
+
+theorem callOf_stop_none (m : String) (c : ReapCall) : callOf (.stop m c) = none := rfl
+
+theorem afterStopOf_iff (a : Action) (c : ReapCall) : afterStopOf a = some c ↔ ∃ m, a = .stop m c := by
+  cases a <;> simp [afterStopOf]
+
+theorem afterStopOf_reap_none (m : String) (c : ReapCall) : afterStopOf (.reap m c) = none := rfl
 
 /-- Both at once: what to say, what to run. -/
 def stepsOf (a : Action) : Option String × Option ReapCall := (sayOf a, callOf a)

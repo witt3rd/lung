@@ -100,11 +100,17 @@ def workerEnv (c : Claim) (f : Facts) : List (String × Json) :=
   [("LUNG_CLAIM_WORKER", Json.str "1"), ("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json"))] ++
     (match f.tmp with | none => [] | some t => [("TMPDIR", Json.str t)])
 
+/-- The supervisor's poll while it waits for its worker, in milliseconds. -/
+def pollMs : Nat := 500
+
+/-- The grace the supervisor gives a worker between TERM and KILL, in milliseconds (the re-attach's stop of an orphan gives the same). -/
+def killAfterMs : Nat := 20000
+
 /-- The spec with the deadline's slack (600 seconds) and the label's cut (70 characters) open, so the suite can state its mutants; `runSpec` is the one instance that matters. -/
 def runSpecWith (slack cut : Nat) (c : Claim) (f : Facts) : Json :=
   Json.mkObj
     [("queue", Json.str "pool"), ("msg", num c.msg), ("gen", num c.gen), ("lease", num f.lease), ("beatMs", num (f.beatSeconds * 1000)),
-     ("pollMs", num 500), ("killAfterMs", num 20000), ("deadlineMs", num ((f.nowSeconds + f.orchestrateWallSeconds + slack) * 1000)),
+     ("pollMs", num pollMs), ("killAfterMs", num killAfterMs), ("deadlineMs", num ((f.nowSeconds + f.orchestrateWallSeconds + slack) * 1000)),
      ("worker", Json.mkObj
         [("command", Json.arr ((scopeCommand f.slice).map Json.str)), ("cwd", Json.str f.cwd),
          ("env", Json.mkObj (workerEnv c f)),

@@ -1,6 +1,8 @@
 import Lean.Data.Json
 import Std.Time
 import LungSpec.Reattach
+import LungSpec.DispatchRunWorld
+import LungSpec.PoolRowsRead
 import LungSpec.ServePlan
 import LungSpec.ServeRead
 import LungSpec.ServeWatch
@@ -59,11 +61,36 @@ def ageOf (p : String) : IO Nat := do
     pure (LungSpec.ServeRun.ageFrom (← nowSeconds) md.modified.sec.toNat)
   catch _ => pure 0
 
-/-- The run records of this host whose worker is dead: reaped by `lung-work reap` (keep the evidence, destroy what was made). `LungSpec.Reattach.verdict` decides each; the number that are not dead (`LungSpec.DispatchHostRead.liveCount`) is the `running` the claim's reserve counts: the one reader of run records, not a second. -/
-def reattach (home me profilePath : String) : IO Nat := do
+/-- The leases this host holds in the queue's snapshot (`LungSpec.ServeRun.heldOfLines`); `none` when the store cannot be reached or a row cannot be read: no evidence of anything, so no worker is stopped on it. -/
+def heldLeases (conn : Lung.PoolQueue.Conn) (queue me : String) : IO (Option (List LungSpec.Reattach.Lease)) := do
+  match ← Lung.PoolQueue.snapshot conn queue with
+  | .error _ => pure none
+  | .ok lines => pure (LungSpec.ServeRun.heldOfLines me lines)
+
+/-- Stop an orphan's worker: TERM its process group, wait the grace the supervisor gives (`LungSpec.DispatchRunWorld.graceLook`), then KILL it if it is still there (as `Lung.DispatchRun.stopSession`). The signals are the supervisor's (`LungSpec.ServeRun.stopTerm`, `stopKill`). -/
+def stopWorker (dir : String) : IO Unit := do
+  let pidText ← readOpt (LungSpec.ServeRun.workerPidPath dir)
+  if let some args := LungSpec.ServeRun.stopTerm pidText then
+    discard <| IO.Process.output { cmd := "kill", args }
+  let gone : IO Bool := do
+    match LungSpec.ServeRun.stopPid pidText with
+    | none => pure true
+    | some p => pure (LungSpec.ServeRun.goneOf (← readOpt (LungSpec.ServeRun.procStatPath p)))
+  let mut waited := 0
+  while (LungSpec.DispatchRunWorld.graceLook LungSpec.ServeRun.stopGraceMs waited).isSome do
+    if ← gone then break
+    IO.sleep LungSpec.ServeRun.stopPollMs.toUInt32
+    waited := LungSpec.DispatchRunWorld.graceNext waited LungSpec.ServeRun.stopPollMs
+  unless ← gone do
+    if let some args := LungSpec.ServeRun.stopKill pidText then
+      discard <| IO.Process.output { cmd := "kill", args }
+
+/-- The run records of this host whose worker is dead: reaped by `lung-work reap` (keep the evidence, destroy what was made). `LungSpec.Reattach.step` decides each: a live worker whose lease the queue does not show as this host's is an orphan and is stopped, then reaped like a dead one. The queue is read once, and only when a live worker names a lease (`needsHeld`). The number that are not dead (`LungSpec.DispatchHostRead.liveCount` of `Reattach.countAs`) is the `running` the claim's reserve counts: the one reader of run records, not a second. -/
+def reattach (conn : Lung.PoolQueue.Conn) (queue home me profilePath : String) : IO Nat := do
   let dir := LungSpec.ServeRun.runsDir home
   unless ← System.FilePath.pathExists dir do return 0
   let mut verdicts : List LungSpec.Reattach.Verdict := []
+  let mut held : Option (Option (List LungSpec.Reattach.Lease)) := none
   for e in (← System.FilePath.readDir dir) do
     unless ← e.path.isDir do continue
     let id := e.fileName
@@ -71,10 +98,19 @@ def reattach (home me profilePath : String) : IO Nat := do
     let proc ← match r.pid with
       | some p => readOpt (LungSpec.ServeRun.procStatPath p)
       | none => pure none
-    let v := LungSpec.Reattach.verdict r (proc.bind LungSpec.Reattach.statOf)
-    verdicts := verdicts ++ [v]
-    let (said, call) := LungSpec.ServeTick.stepsOf (LungSpec.ServeRun.actionOf id profilePath r.pid v)
+    let stat := proc.bind LungSpec.Reattach.statOf
+    let lease := (← readOpt (LungSpec.ServeRun.claimedPath e.path.toString)).bind LungSpec.ServeTick.parseJson |>.bind LungSpec.ServeRun.leaseOfJson
+    let mut snap : Option (List LungSpec.Reattach.Lease) := none
+    if LungSpec.Reattach.needsHeld r stat lease then
+      if held.isNone then held := some (← heldLeases conn queue me)
+      snap := held.getD none
+    let d := LungSpec.Reattach.step snap lease r stat
+    verdicts := verdicts ++ [LungSpec.Reattach.countAs d]
+    let a := LungSpec.ServeRun.decisionAction id profilePath r.pid d
+    let (said, call) := LungSpec.ServeTick.stepsOf a
     if let some msg := said then say me msg
+    if (LungSpec.ServeTick.afterStopOf a).isSome then stopWorker e.path.toString
+    let call := call <|> LungSpec.ServeTick.afterStopOf a
     -- the same keep-and-destroy as the end of a run, by the worker's own binary: `serve` does not carry the interpreter
     if let some c := call then
       discard <| IO.Process.output { cmd := c.cmd, args := c.args.toArray, env := c.env.toArray.map (fun (k, v) => (k, some v)) }
@@ -92,7 +128,7 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
   let me := LungSpec.ServeRun.meOf prof
   let done ← IO.mkRef false
   let _ ← IO.asTask (prio := .dedicated) (watchdog home me (LungSpec.ServeWatch.deadline ((← IO.getEnv "LUNG_TICK_DEADLINE_S").bind natOf)) done)
-  let running ← reattach home me profilePath
+  let running ← reattach conn queue home me profilePath
   match LungSpec.DispatchTickPlan.profileOfText profText with
   | .error why => IO.eprintln (LungSpec.ServeRun.profileRefusedLine why); pure 2
   | .ok profile =>

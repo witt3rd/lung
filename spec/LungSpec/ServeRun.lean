@@ -2,6 +2,9 @@ import Lean.Data.Json
 import LungSpec.Reattach
 import LungSpec.ServePlan
 import LungSpec.ServeRead
+import LungSpec.PoolRowsRead
+import LungSpec.DispatchRunRead
+import LungSpec.DispatchRunWorld
 import LungSpec.WorkRun
 /-! # LungSpec.ServeRun: what `lung-serve` decides, as pure functions (decision 0043, slice 5)
 
@@ -19,6 +22,7 @@ import LungSpec.WorkRun
 
 Proved, each beside a non-vacuity witness: `natOfText_none_of_not_number` (text that is not a number is `none`), `recordFiles_names`, `recordFiles_project`, `recordFiles_claimed` (the claim is written verbatim), `recordOf_pid_none`,
 `actionOf_skip`, `actionOf_leave_no_reap`, `actionOf_reap_calls`, `actionOf_reap_ids` (a reap names the id and the profile), `tickOrder_first`, `tickOrder_last`, `tickOrder_record_before_spec`, `tickOrder_nodup`,
+`decisionAction_stop`, `decisionAction_verdict`, `decisionAction_stop_iff` (an orphan is said and stopped, then reaped), `heldOf_mem` (a lease is held exactly when a live row of this host says so), `heldOf_witness`, `heldOfLines_unread`,
 `gate_record_exists`, `parseArgs_refuses_short`, `wallOfProfile_default`, `ageFrom_future`.
 
 Not proved: that the layout the files hold is what `lung-work` reads back (`scripts/test_serve.sh` runs both programs against each other), and one difference from the interpreter's old `String.toNat?`: a number written with `_` separators (`1_0`) is now `none` (no pid, start or lease was ever written so). -/
@@ -137,6 +141,8 @@ inductive Action where
   | leave (msg : String)
   /-- Say a line, then run the call: the worker is dead. -/
   | reap (msg : String) (call : ReapCall)
+  /-- Say a line, stop the worker's process group (TERM, the grace, KILL), then run the call (the reap of its leftovers): the worker is an orphan. -/
+  | stop (msg : String) (call : ReapCall)
   deriving Repr, DecidableEq
 
 /-- The line said when a worker is left alone. -/
@@ -184,6 +190,109 @@ example : reattachAction "l" "/p" (some "4242\n") (some "12345\n") 0 (some (Reat
 
 /-- A pid file that is not a number is a record with no pid: young, it is skipped (never read as pid 0). -/
 example : reattachAction "n" "/p" (some "oops\n") none 3 none = .nothing := by decide +kernel
+
+/-! ## The orphan: a live worker whose lease the queue does not show as this host's -/
+
+/-- The line said when an orphan is stopped. -/
+def orphanLine (id : String) : String := s!"orphan: {id} is not held by this host (outcome|other holder|stale delivery): stopping its worker"
+
+/-- **The re-attach's action** for a decision (`Reattach.step`): the three of `actionOf`, and for `stop` one line, the stop, and the reap of the leftovers. -/
+def decisionAction (id profilePath : String) (pid : Option Nat) : Reattach.Decision → Action
+  | .skip => actionOf id profilePath pid .skip
+  | .leave => actionOf id profilePath pid .leave
+  | .reap => actionOf id profilePath pid .reap
+  | .stop => .stop (orphanLine id) (reapCall id profilePath)
+
+theorem decisionAction_stop (id pp : String) (pid : Option Nat) : decisionAction id pp pid .stop = .stop (orphanLine id) (reapCall id pp) := rfl
+
+/-- Without a stop the action is `actionOf` of the verdict the decision came from. -/
+theorem decisionAction_verdict (id pp : String) (pid : Option Nat) (r : Reattach.Record) (proc : Option Reattach.Proc) (held : Option (List Reattach.Lease)) (lease : Option Reattach.Lease)
+    (h : Reattach.step held lease r proc ≠ Reattach.Decision.stop) : decisionAction id pp pid (Reattach.step held lease r proc) = actionOf id pp pid (Reattach.verdict r proc) := by
+  unfold Reattach.step at h ⊢
+  cases hv : Reattach.verdict r proc <;> simp_all [decisionAction]
+
+/-- A stop is said and followed by the reap of the id and profile it was handed. -/
+theorem decisionAction_stop_iff (id pp : String) (pid : Option Nat) (d : Reattach.Decision) (m : String) (c : ReapCall) :
+    decisionAction id pp pid d = .stop m c ↔ d = .stop ∧ m = orphanLine id ∧ c = reapCall id pp := by
+  cases d <;> simp [decisionAction, actionOf] <;> constructor <;> intro h <;> simp_all <;> exact h.symm
+
+example : decisionAction "o1" "/p.json" (some 5) .stop = .stop "orphan: o1 is not held by this host (outcome|other holder|stale delivery): stopping its worker" ⟨"lung-work", ["reap", "o1"], [("LUNG_HOST_PROFILE", "/p.json")]⟩ := rfl
+example : decisionAction "l1" "/p.json" (some 5) .leave = .leave (leaveLine "l1" (some 5)) := rfl
+
+/-- The lease a claim names (`claimed.json`): its message number and delivery number; `none` when either is absent or not a number. -/
+def leaseOfJson (j : Json) : Option Reattach.Lease :=
+  match ServeRead.natOf j "msg", ServeRead.natOf j "gen" with
+  | .ok m, .ok g => some (m, g)
+  | _, _ => none
+
+example : leaseOfJson (Json.mkObj [("claimed", "i9"), ("msg", 9), ("gen", 1)]) = some (9, 1) := by decide +kernel
+example : leaseOfJson (Json.mkObj [("claimed", "i9"), ("msg", 9)]) = none := by decide +kernel
+example : leaseOfJson (Json.mkObj [("msg", "nine"), ("gen", 1)]) = none := by decide +kernel
+
+/-- The leases THIS host holds in a snapshot: the rows whose recorded holder of the row's delivery is this host. (A lease whose time has only just lapsed still has its holder, and its renewal is still accepted by the store until another host claims the item: it is held, so the worker is left alone, the safe side.) An item held by another host, a row with no holder, and an item with no live row (it has an outcome) hold nothing. -/
+def heldOf (me : String) (snaps : List PoolRowsRead.Snap) : List Reattach.Lease :=
+  (snaps.filter fun s => s.host == some me).map fun s => (s.msg, s.gen)
+
+/-- A lease is held exactly when a live row of it says this host holds it. -/
+theorem heldOf_mem (me : String) (snaps : List PoolRowsRead.Snap) (l : Reattach.Lease) :
+    l ∈ heldOf me snaps ↔ ∃ s ∈ snaps, s.host = some me ∧ (s.msg, s.gen) = l := by
+  simp only [heldOf, List.mem_map, List.mem_filter, beq_iff_eq]
+  constructor
+  · rintro ⟨s, ⟨hs, h1⟩, h3⟩; exact ⟨s, hs, h1, h3⟩
+  · rintro ⟨s, hs, h1, h3⟩; exact ⟨s, ⟨hs, h1⟩, h3⟩
+
+/-- A snapshot row as the example needs it. -/
+def sampleSnap (msg gen : Nat) (visible : Bool) (host : Option String) : PoolRowsRead.Snap :=
+  { msg, gen, visible, exhausted := false, host, enq := 0, vt := 0, now := 0,
+    body := { id := "x", deps := [], keys := [], cls := .impl, needs := [], retries := 1, priority := 1 } }
+
+theorem heldOf_witness :
+    heldOf "h1" [sampleSnap 9 1 false (some "h1"), sampleSnap 8 2 false (some "h2"), sampleSnap 7 1 true (some "h1"), sampleSnap 6 1 false none] = [(9, 1), (7, 1)] := by decide +kernel
+
+/-- **The leases held, from the snapshot's rows as the store wrote them**: `none` when a row cannot be read (the snapshot is then no evidence of anything); the caller passes `none` itself when the store could not be reached. -/
+def heldOfLines (me : String) (lines : List String) : Option (List Reattach.Lease) :=
+  ((PoolRowsRead.readRows "snapshot" PoolRowsRead.snapOf lines).toOption).map (heldOf me)
+
+theorem heldOfLines_empty : heldOfLines "h1" [] = some [] := by decide +kernel
+
+/-- A snapshot with a row that cannot be read is unread: no lease is held, none is claimed to be held (`Json.parse` is a compiled parser the kernel does not unfold, so the witness that such a row exists is the process-boundary case of `scripts/test_serve.sh`). -/
+theorem heldOfLines_unread (me : String) (lines : List String) (e : String) (h : PoolRowsRead.readRows "snapshot" PoolRowsRead.snapOf lines = .error e) :
+    heldOfLines me lines = none := by
+  simp [heldOfLines, h, Except.toOption]
+
+/-- The file the worker's process-group leader wrote its pid to (`ServePlan`'s `pidFile`). -/
+def workerPidPath (dir : String) : String := s!"{dir}/worker.pid"
+
+example : workerPidPath "/h/runs/i1" = "/h/runs/i1/worker.pid" := rfl
+
+/-- The file a record's claim is read from. -/
+def claimedPath (dir : String) : String := s!"{dir}/claimed.json"
+
+/-- The grace of the stop, and its poll, in milliseconds: the supervisor's own (`ServePlan`). -/
+def stopGraceMs : Nat := ServePlan.killAfterMs
+def stopPollMs : Nat := ServePlan.pollMs
+
+/-- Is the process gone: no stat file, or a zombie (it only waits to be reaped). -/
+def goneOf (stat : Option String) : Bool :=
+  match stat.bind Reattach.statOf with
+  | none => true
+  | some p => p.state == 'Z'
+
+example : goneOf none = true ∧ goneOf (some (Reattach.statText "x" 'Z' 1)) = true ∧ goneOf (some (Reattach.statText "x" 'S' 1)) = false := by decide +kernel
+
+/-- The `kill` arguments of the polite stop and of the hard stop of the worker's process group: the supervisor's (`termArgs`, `killNowArgs`) over the pid file's text; `none` when the file holds no pid. -/
+def stopTerm (pidText : Option String) : Option (Array String) := DispatchRunRead.termArgs (DispatchRunRead.pidOf (pidText.getD ""))
+def stopKill (pidText : Option String) : Option (Array String) := DispatchRunRead.killNowArgs (DispatchRunRead.pidOf (pidText.getD ""))
+
+theorem stopTerm_flag (t : Option String) (a : Array String) (h : stopTerm t = some a) : a[0]? = some "-TERM" := DispatchRunRead.termArgs_flag _ a h
+
+theorem stopKill_flag (t : Option String) (a : Array String) (h : stopKill t = some a) : a[0]? = some "-KILL" := DispatchRunRead.killNowArgs_flag _ a h
+
+/-- The pid of the worker's group, as a number (for looking at its stat). -/
+def stopPid (pidText : Option String) : Option Nat := natOfFile pidText
+
+example : stopPid (some "42\n") = some 42 := by decide +kernel
+example : stopPid none = none := rfl
 
 /-! ## The order of a tick -/
 
