@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import LungSpec.WorkEnv
 import LungSpec.PoolSession
+import LungSpec.SortCore
 /-! # WorkRun: the pure decisions of `lung-work`, the pool worker's interpreter (decision 0043, slice 5; decision 0047)
 
 `Lung.WorkMain` reads files, runs processes and writes files; this module is everything it used to CHOOSE, as total functions with theorems and a witness beside each. The interpreter
@@ -303,44 +304,15 @@ theorem prunes_iff (keep home : String) : prunes keep home = true ↔ keep = hom
   unfold prunes
   simp
 
-/-- Insert an entry into a list sorted newest first (structural, so `decide` reduces it). -/
-def insertDesc (x : Int × String) : List (Int × String) → List (Int × String)
-  | [] => [x]
-  | y :: ys => if x.1 ≥ y.1 then x :: y :: ys else y :: insertDesc x ys
+/-- Newest first: `a` may come before `b` when its time is at least `b`'s (ties keep their input order). -/
+def newerLe (a b : Int × String) : Bool := decide (a.1 ≥ b.1)
 
-/-- Sort entries newest first. -/
-def sortDesc : List (Int × String) → List (Int × String)
-  | [] => []
-  | x :: xs => insertDesc x (sortDesc xs)
+/-- Sort entries newest first: core's stable merge sort (`SortCore.sortBy`) under `newerLe`. -/
+def sortDesc (l : List (Int × String)) : List (Int × String) := SortCore.sortBy newerLe l
 
-theorem mem_insertDesc (a x : Int × String) (l : List (Int × String)) : a ∈ insertDesc x l ↔ a = x ∨ a ∈ l := by
-  induction l with
-  | nil => simp [insertDesc]
-  | cons y ys ih =>
-    unfold insertDesc
-    by_cases h : x.1 ≥ y.1
-    · simp [h]
-    · simp [h, ih]
-      constructor <;> intro hh <;> rcases hh with hh | hh | hh <;> simp [hh]
+theorem mem_sortDesc (a : Int × String) (l : List (Int × String)) : a ∈ sortDesc l ↔ a ∈ l := SortCore.sortBy_mem _ _ _
 
-theorem mem_sortDesc (a : Int × String) (l : List (Int × String)) : a ∈ sortDesc l ↔ a ∈ l := by
-  induction l with
-  | nil => simp [sortDesc]
-  | cons x xs ih => simp [sortDesc, mem_insertDesc, ih]
-
-theorem length_insertDesc (x : Int × String) (l : List (Int × String)) : (insertDesc x l).length = l.length + 1 := by
-  induction l with
-  | nil => simp [insertDesc]
-  | cons y ys ih =>
-    unfold insertDesc
-    by_cases h : x.1 ≥ y.1
-    · simp [h]
-    · simp [h, ih]
-
-theorem length_sortDesc (l : List (Int × String)) : (sortDesc l).length = l.length := by
-  induction l with
-  | nil => simp [sortDesc]
-  | cons x xs ih => simp [sortDesc, length_insertDesc, ih]
+theorem length_sortDesc (l : List (Int × String)) : (sortDesc l).length = l.length := SortCore.sortBy_length _ _
 
 /-- **The runs to remove**: the entries (modification time, path) sorted newest first, all but the first `retain`, never the current run's own directory. -/
 def toPrune (entries : List (Int × String)) (current : String) : List String :=
@@ -367,9 +339,13 @@ theorem toPrune_mem (entries : List (Int × String)) (current p : String) (h : p
   exact ⟨e.1, (mem_sortDesc e entries).1 h2⟩
 
 /-- Non-vacuity: 62 runs of rising age lose the two oldest, and the current one is spared even when old. -/
-example : toPrune ((List.range 62).map (fun i => (((i : Nat) : Int), toString i))) "99" = ["1", "0"] := by decide
+example : toPrune ((List.range 62).map (fun i => (((i : Nat) : Int), toString i))) "99" = ["1", "0"] := by
+  simp [toPrune, sortDesc, SortCore.sortBy, newerLe, List.mergeSort, retain, List.range, List.range.loop]
+  decide +kernel
 
-example : toPrune ((List.range 62).map (fun i => (((i : Nat) : Int), toString i))) "0" = ["1"] := by decide
+example : toPrune ((List.range 62).map (fun i => (((i : Nat) : Int), toString i))) "0" = ["1"] := by
+  simp [toPrune, sortDesc, SortCore.sortBy, newerLe, List.mergeSort, retain, List.range, List.range.loop]
+  decide +kernel
 
 /-- One thing `finish` does, in the order it does it. -/
 inductive Step where
