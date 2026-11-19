@@ -1,9 +1,9 @@
 {
   "project": "loamis",
   "repoUrl": "git@github.com:Mantis-Systems/loamis.git",
-  "version": 1,
+  "version": 2,
   "budget": {
-    "amountPico": 100000000000000,
+    "amountPico": 300000000000000,
     "windowSeconds": 604800
   },
   "goals": [
@@ -14,15 +14,21 @@
       "active": true
     },
     {
+      "id": "g-experiments",
+      "text": "The instruments of the hard problems built and running reproducibly on synthetic data, ready for the real data the moment it arrives.",
+      "priority": 2,
+      "active": true
+    },
+    {
       "id": "g-foundation",
       "text": "A running foundation on the chosen stack (edge, transactional store, analytical store) that the fleet powers and builds on, behind the product's guardrails.",
-      "priority": 2,
+      "priority": 3,
       "active": true
     },
     {
       "id": "g-launch",
       "text": "The first launch milestone the plan defines, delivered with the guardrails intact (to be set once the plan is agreed).",
-      "priority": 3,
+      "priority": 4,
       "active": true
     }
   ],

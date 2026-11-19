@@ -1,0 +1,35 @@
+{
+  "project": "vbm-rng",
+  "repoUrl": "git@github.com:witt3rd/vbm-rng.git",
+  "version": 1,
+  "budget": {
+    "amountPico": 30000000000000,
+    "windowSeconds": 604800
+  },
+  "goals": [
+    {
+      "id": "g-spec",
+      "text": "A complete, proved specification of deterministic random streams, in parallel slices, that the first product consumes.",
+      "priority": 1,
+      "active": true
+    },
+    {
+      "id": "g-standard",
+      "text": "Pass the standard's Level 1 floors (the card) and keep every claim proved or marked as a limit.",
+      "priority": 2,
+      "active": true
+    },
+    {
+      "id": "g-release",
+      "text": "A signed release the first product can pin.",
+      "priority": 3,
+      "active": true
+    }
+  ],
+  "autonomy": {
+    "alone": [
+      "landInProject",
+      "spend"
+    ]
+  }
+}
