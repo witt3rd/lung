@@ -3,4 +3,4 @@ Lung.CopilotNet 7
 mass 1860
 handler_mass 74974
 handler_mass_target 71153
-specified_share 244031 320865
+unspecified_mass 63076

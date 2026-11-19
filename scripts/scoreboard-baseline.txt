@@ -1,8 +1,8 @@
-# name  specified-share(hundredths of a percent)  deciding-nodes   (a floor: it moves only toward better; scripts/scoreboard.sh --write)
-lung-agent 8070 0
-lung-orchestrate 8377 0
-lung-dispatch 7692 0
-lung-queue 7355 0
-lung-work 7107 0
-lung-serve 7530 0
-lung-protected 9090 0
+# name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)
+lung-agent 63076 0
+lung-orchestrate 14982 0
+lung-dispatch 17726 0
+lung-queue 9528 0
+lung-work 15133 0
+lung-serve 23009 0
+lung-protected 1086 0

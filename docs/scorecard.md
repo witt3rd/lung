@@ -22,13 +22,13 @@ Units are in each metric's name. `floor` is set equal to `now` as asked; the flo
 
 | metric | direction (higher or lower is better) | goal it serves | how to measure (the exact command, from the repository root) | now (value and date) | floor (= now) | target (blank: the owner sets it) |
 |---|---|---|---|---|---|---|
-| `specified-share-lung-agent-hundredths-of-percent` | higher | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-agent"{gsub(/[.%]/,"",$2); print $2}'` | 8037 (2026-11-18) | 8037 |  |
-| `specified-share-lung-orchestrate-hundredths-of-percent` | higher | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-orchestrate"{gsub(/[.%]/,"",$2); print $2}'` | 8279 (2026-11-18) | 8279 |  |
-| `specified-share-lung-dispatch-hundredths-of-percent` | higher | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-dispatch"{gsub(/[.%]/,"",$2); print $2}'` | 7657 (2026-11-18) | 7657 |  |
-| `specified-share-lung-queue-hundredths-of-percent` | higher | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-queue"{gsub(/[.%]/,"",$2); print $2}'` | 6323 (2026-11-18) | 6323 |  |
-| `specified-share-lung-work-hundredths-of-percent` | higher | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-work"{gsub(/[.%]/,"",$2); print $2}'` | 6466 (2026-11-18) | 6466 |  |
-| `specified-share-lung-serve-hundredths-of-percent` | higher | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-serve"{gsub(/[.%]/,"",$2); print $2}'` | 7498 (2026-11-18) | 7498 |  |
-| `specified-share-lung-protected-hundredths-of-percent` | higher | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-protected"{gsub(/[.%]/,"",$2); print $2}'` | 9004 (2026-11-18) | 9004 |  |
+| `unspecified-mass-lung-agent` | lower | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-agent"{print $2}'` | see `scripts/scoreboard-baseline.txt` (decision 0064; was the specified share in hundredths of a percent, higher) | its floor in that file |  |
+| `unspecified-mass-lung-orchestrate` | lower | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-orchestrate"{print $2}'` | see `scripts/scoreboard-baseline.txt` (decision 0064; was the specified share in hundredths of a percent, higher) | its floor in that file |  |
+| `unspecified-mass-lung-dispatch` | lower | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-dispatch"{print $2}'` | see `scripts/scoreboard-baseline.txt` (decision 0064; was the specified share in hundredths of a percent, higher) | its floor in that file |  |
+| `unspecified-mass-lung-queue` | lower | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-queue"{print $2}'` | see `scripts/scoreboard-baseline.txt` (decision 0064; was the specified share in hundredths of a percent, higher) | its floor in that file |  |
+| `unspecified-mass-lung-work` | lower | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-work"{print $2}'` | see `scripts/scoreboard-baseline.txt` (decision 0064; was the specified share in hundredths of a percent, higher) | its floor in that file |  |
+| `unspecified-mass-lung-serve` | lower | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-serve"{print $2}'` | see `scripts/scoreboard-baseline.txt` (decision 0064; was the specified share in hundredths of a percent, higher) | its floor in that file |  |
+| `unspecified-mass-lung-protected` | lower | G3 | `scripts/scoreboard.sh \| awk '$1=="lung-protected"{print $2}'` | see `scripts/scoreboard-baseline.txt` (decision 0064; was the specified share in hundredths of a percent, higher) | its floor in that file |  |
 | `deciding-glue-nodes-all-binaries` | lower | G2 | `scripts/scoreboard.sh \| awk '$1 ~ /^lung-/ && $3 ~ /^[0-9]+$/ {s+=$3} END{print s}'` | 0 (2026-11-18) | 0 |  |
 | `binaries-below-floor` | lower | G3 | `scripts/scoreboard.sh \| grep -c 'BELOW FLOOR'` | 1 (lung-agent: 8037 against a floor of 8038; 2026-11-18) | 1 |  |
 | `handler-nodes-lung-agent` | lower | G3 | `lake env lean --run scripts/ClosureGate.lean \| sed -nE 's/^closure gate: spec [0-9]+ \| refined [0-9]+ \| handler ([0-9]+) \|.*/\1/p'` | 56606 (2026-11-18) | 56606 |  |

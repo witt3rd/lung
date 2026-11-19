@@ -17,7 +17,7 @@ There is no third class. The measures (each is computed, none is a label):
 
 | Measure | Meaning | Today's gate |
 |---|---|---|
-| **Specified share** | spec mass / executed mass of a binary (expression nodes) | floor 76.05 % for `lung-agent` only |
+| **Specified share** | spec mass / executed mass of a binary (expression nodes) | reported only; the floor is the absolute unspecified mass (decision 0064) |
 | **Deciding glue** | code outside the spec that parses domain data, branches on domain types or chooses actions (the gate's rules C/P/B/K, blind to labels) | reported, with a dated debt file, for `lung-agent` only |
 | **Handler / boundary mass** | hand-written non-spec Lean; must shrink to named ports | `lung-agent` only |
 | **Ledger entries** | everything we do not control, each with a contract and a plan | 50 entries (T01 to T45 and others) |
