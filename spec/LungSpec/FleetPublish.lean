@@ -86,7 +86,7 @@ theorem timeoutOf_ok : timeoutOf (Json.mkObj [(timeoutKey, Json.num 5000)]) = .o
 
 theorem timeoutOf_too_big : timeoutOf (Json.mkObj [(timeoutKey, Json.num 4294967296)]) = .error (badText timeoutKey "a positive whole number of milliseconds that fits 32 bits") := by decide +kernel
 
-theorem settingsOf_ok : settingsOf (Json.mkObj [(urlKey, Json.str "https://e.example/in"), (tokenEnvKey, Json.str "T"), (timeoutKey, Json.num 5000)]) = .ok ⟨"https://e.example/in", "T", 5000⟩ := by decide +kernel
+theorem settingsOf_ok : settingsOf (Json.mkObj [(urlKey, Json.str "edge-url"), (tokenEnvKey, Json.str "T"), (timeoutKey, Json.num 5000)]) = .ok ⟨"edge-url", "T", 5000⟩ := by decide +kernel
 
 /-- Non-vacuity of `textOf_missing`: the empty profile lacks each key, and the refusal names it. -/
 example : settingsOf (Json.mkObj []) = .error (missingText urlKey) := by decide +kernel
