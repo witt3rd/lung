@@ -15,3 +15,7 @@ It is opt-in by host DATA, never a code default: a test or a host without a reac
 ## Not done here
 
 Per-scope limits (`MemoryHigh`, `MemoryMax` per worker) are not set: the slice's own caps still apply to the sum. A worker that dies this way is reported lost and redelivered, as before.
+
+## Amended (2026-11-18): the scope's lifetime follows the loop
+
+MEASURED: the scope lives outside the loop unit's control group, so when the loop was killed or restarted its workers survived as orphans (two ran for four hours on one host). The optional host-profile key `scope_bind_unit` (the name of the loop's own unit; DATA, no default) adds `-p BindsTo=UNIT -p After=UNIT` to the scope's command, so that the scope is stopped when the unit stops, fails or restarts (`ServePlan.scopeCommandBound`, `worker_command_bound`; absent, the command is exactly as before: `worker_command_unbound_unchanged`). It binds only when `scope_slice` is also set. `scripts/test_serve.sh` pins both with the fake `systemd-run`.

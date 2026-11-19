@@ -59,6 +59,8 @@ Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each
 
 `"scope_slice": "lung-pool.slice"` in `~/.lung/host.json` makes `lung-serve` run each worker as `systemd-run --user --scope --quiet --slice=lung-pool.slice lung-work run` (decision 0051): a transient scope per worker under the pool's slice, so that when memory pressure in the slice stays high `systemd-oomd` kills the offending worker and not every worker of the host. Absent: the worker is not given a scope, as before (a host or a test without a reachable user manager bus). Takes effect on the next claimed item, with no restart (each tick starts a fresh `lung-serve`); the binary must be rolled first.
 
+**Workers follow the loop (`scope_bind_unit`).** A worker's scope lives outside the loop unit's control group, so a killed or restarted loop used to leave its workers running as orphans. `"scope_bind_unit": "<the loop's unit name>"` (optional, with `scope_slice`; absent = as above) makes the scope command `systemd-run --user --scope --quiet --slice=S -p BindsTo=UNIT -p After=UNIT lung-work run`: the scope is stopped when the unit stops, fails or restarts (decision 0051, "Amended"). No unit name is a default: name your own loop's unit.
+
 ### Rolling a host
 
 1. Drain it: `touch ~/.lung/pgmq/pool.off` and wait for the running items to finish, so no worker is killed mid-run.

@@ -90,7 +90,7 @@ cp "$T/claim.item.good" "$T/claim.item"
 cat > "$T/bin/systemd-run" <<SDR
 #!/bin/sh
 echo "\$*" > "$T/sdr.args"
-while [ "\${1#--}" != "\$1" ]; do shift; done
+while :; do case "\$1" in -p) shift 2;; --*) shift;; *) break;; esac; done
 exec "\$@"
 SDR
 chmod +x "$T/bin/systemd-run"; jq '.scope_slice = "lung-pool.slice"' "$T/profile.json" > "$T/profile.scoped.json"
@@ -98,6 +98,12 @@ reset; rm -f "$T/sdr.args"; cp "$T/snap.item" "$T/snapshot"
 env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.scoped.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a scoped host: serve failed"
 [ "$(cat "$T/sdr.args" 2>/dev/null)" = "--user --scope --quiet --slice=lung-pool.slice lung-work run" ] && ran_case || fail "the worker was not run in its own scope under the slice: $(cat "$T/sdr.args" 2>/dev/null)"
 [ "$(jq -r .outcome "$T/kept/item9/summary.json" 2>/dev/null)" = landed ] && ran_case || fail "a scoped worker's item was not finished"
+# with `scope_bind_unit` the scope is bound to the loop's unit: the two properties come before the worker's command; without the key nothing is added (the case above)
+jq '.scope_bind_unit = "lung-pool-loop.service"' "$T/profile.scoped.json" > "$T/profile.bound.json"
+reset; rm -f "$T/sdr.args"; cp "$T/snap.item" "$T/snapshot"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.bound.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a bound scoped host: serve failed"
+[ "$(cat "$T/sdr.args" 2>/dev/null)" = "--user --scope --quiet --slice=lung-pool.slice -p BindsTo=lung-pool-loop.service -p After=lung-pool-loop.service lung-work run" ] && ran_case || fail "the scope was not bound to the loop's unit: $(cat "$T/sdr.args" 2>/dev/null)"
+[ "$(jq -r .outcome "$T/kept/item9/summary.json" 2>/dev/null)" = landed ] && ran_case || fail "a bound worker's item was not finished"
 # a tick that hangs is ended by its watchdog, with a report of what it was doing (a store that never answers)
 reset; cp "$T/snap.item" "$T/snapshot"; s=$(date +%s); rc=0; serve HANG=1 LUNG_TICK_DEADLINE_S=2 || rc=$?
 [ "$rc" = 137 ] && [ $(( $(date +%s) - s )) -lt 20 ] && ran_case || fail "a hung tick was not ended by the watchdog (killed: exit 137) within seconds (exit $rc after $(( $(date +%s) - s )) s)"

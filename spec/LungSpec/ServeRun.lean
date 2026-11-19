@@ -360,6 +360,16 @@ def sliceOfProfile (prof : Json) : Option String := (prof.getObjVal? "scope_slic
 example : sliceOfProfile (Json.mkObj []) = none := by decide +kernel
 example : sliceOfProfile (Json.mkObj [("scope_slice", "lung-pool.slice")]) = some "lung-pool.slice" := by decide +kernel
 
+/-- The host profile's `scope_bind_unit`: the name of the loop's own unit, to which each worker's scope is bound (absent or empty: no binding, as before; no unit name is a default). -/
+def bindUnitOfProfile (prof : Json) : Option String :=
+  match (prof.getObjVal? "scope_bind_unit").toOption.bind (·.getStr?.toOption) with
+  | some "" => none
+  | r => r
+
+example : bindUnitOfProfile (Json.mkObj []) = none := by decide +kernel
+example : bindUnitOfProfile (Json.mkObj [("scope_bind_unit", "")]) = none := by decide +kernel
+example : bindUnitOfProfile (Json.mkObj [("scope_bind_unit", "lung-pool-loop.service")]) = some "lung-pool-loop.service" := by decide +kernel
+
 /-- The profile's `orchestrate_wall_s`, else the default. -/
 def wallOfProfile (prof : Json) : Nat :=
   WorkRun.secondsOr ((prof.getObjVal? "orchestrate_wall_s").toOption.bind (·.getNat?.toOption)) defaultWallSeconds
@@ -415,9 +425,11 @@ example : tmpOfProfile (Json.mkObj [("tmp", "/dev/shm/x")]) = some "/dev/shm/x" 
 
 /-- **The facts of a tick**: what the claiming process holds and what its host profile says (the wall, and the slice workers run in). -/
 def factsOf (home : String) (keepRoot : Option String) (cwd : String) (lease beat now : Nat) (prof : Json) : ServePlan.Facts :=
-  { home, keepRoot, cwd, lease, beatSeconds := beat, nowSeconds := now, orchestrateWallSeconds := wallOfProfile prof, slice := sliceOfProfile prof, tmp := tmpOfProfile prof }
+  { home, keepRoot, cwd, lease, beatSeconds := beat, nowSeconds := now, orchestrateWallSeconds := wallOfProfile prof, slice := sliceOfProfile prof, tmp := tmpOfProfile prof, bindUnit := bindUnitOfProfile prof }
 
 theorem factsOf_slice (home keepRoot cwd lease beat now prof) : (factsOf home keepRoot cwd lease beat now prof).slice = sliceOfProfile prof := rfl
+
+theorem factsOf_bindUnit (home keepRoot cwd lease beat now prof) : (factsOf home keepRoot cwd lease beat now prof).bindUnit = bindUnitOfProfile prof := rfl
 
 theorem factsOf_tmp (home keepRoot cwd lease beat now prof) : (factsOf home keepRoot cwd lease beat now prof).tmp = tmpOfProfile prof := rfl
 

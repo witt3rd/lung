@@ -16,7 +16,7 @@ compares it with the real `jq` program of the claim on a fixed corpus.
 * `workerEnv`: the worker's environment, the claim's two variables and `TMPDIR=<profile tmp>` when the host profile names a `tmp` (decision B3 of docs/studies/claim-test-map: `pool/loop`'s export moves here; the tick's own `TMPDIR` is unchanged).
 * `runSpec`: the spec itself; the worker's command is always `["lung-work","run"]`, the deadline is `(now + orchestrateWall + 600) * 1000` milliseconds.
 
-Proved: `runSpec_decodes` (for ALL claims and facts, `RunSpecRead.read` accepts the spec and reads the numbers, strings and command back), `deadline_eq`, `worker_command`, `workerEnv_tmp`, `workerEnv_none`, `workerEnv_tmpdir_iff`, `runSpec_tmpdir`, `carries` (id, host and project verbatim, msg and gen
+Proved: `runSpec_decodes` (for ALL claims and facts, `RunSpecRead.read` accepts the spec and reads the numbers, strings and command back), `deadline_eq`, `worker_command`, `worker_command_unbound_unchanged`, `worker_command_bound`, `scopeCommandBound_insert`, `scopeCommandBound_unit`, `workerCommand_unbound`, `workerEnv_tmp`, `workerEnv_none`, `workerEnv_tmpdir_iff`, `runSpec_tmpdir`, `carries` (id, host and project verbatim, msg and gen
 as numbers), `label_length`, `label_prefix` and `keepDir_unset_or_off`, each beside a non-vacuity witness.
 
 Not proved: that `Lean.Json.compress` and jq print a string alike (the suite compares them on the corpus), nor what `lung-dispatch run` does with the spec. -/
@@ -45,6 +45,8 @@ structure Facts where
   slice : Option String := none
   /-- The host profile's `tmp`: where the worker's scratch lives (a tmpfs `/tmp` is RAM). `none`: the worker's `TMPDIR` is its parent's, as before. -/
   tmp : Option String := none
+  /-- The name of the loop's own unit (the host profile's `scope_bind_unit`): when the host also names a slice, the worker's scope is bound to it, so it is stopped when that unit stops, fails or restarts. `none`: the scope's command is exactly as before. -/
+  bindUnit : Option String := none
 
 /-- The evidence directory: `LUNG_KEEP_RUN`, or `<home>/kept` when it is unset, `off` or empty. -/
 def keepDir (f : Facts) : String :=
@@ -92,6 +94,34 @@ def scopeCommand : Option String → Array String
 theorem scopeCommand_wrapper (s : String) : scopeCommand (some s) = #[(scopeWrapper s).cmd] ++ (scopeWrapper s).args.toArray ++ #["lung-work", "run"] := by
   simp [scopeCommand, scopeWrapper]
 
+/-- **The scope bound to the loop's unit** (2026-11-18): the scoped command with `-p BindsTo=UNIT -p After=UNIT` between the wrapper's arguments and the worker's own command. A scope lives outside the loop unit's control group, so without this a killed or restarted loop left its workers running as orphans (two ran for four hours on one host). `systemd-run --property=`/`-p` takes the assignment of `systemctl set-property` (`man systemd-run`); `BindsTo=` stops the scope when the unit stops, fails or restarts, `After=` orders it after the unit (`man systemd.unit`: use `BindsTo=` together with `After=`). The unit's name is carried verbatim. -/
+def scopeCommandBound (s u : String) : Array String :=
+  #["systemd-run", "--user", "--scope", "--quiet", "--slice=" ++ s, "-p", "BindsTo=" ++ u, "-p", "After=" ++ u, "lung-work", "run"]
+
+/-- **The worker's command**: `scopeCommand`, bound to the loop's unit when the host names both a slice and a unit. A unit without a slice binds nothing (there is no scope). -/
+def workerCommand (slice bindUnit : Option String) : Array String :=
+  match slice, bindUnit with
+  | some s, some u => scopeCommandBound s u
+  | _, _ => scopeCommand slice
+
+/-- With the key absent the command is today's, for every slice. -/
+theorem workerCommand_unbound (slice : Option String) : workerCommand slice none = scopeCommand slice := by
+  cases slice <;> rfl
+
+/-- **With the key set (and a slice) the command is the scoped command with exactly the two properties inserted**, the worker's own command unchanged and last. -/
+theorem scopeCommandBound_insert (s u : String) :
+    scopeCommandBound s u = (scopeCommand (some s)).extract 0 5 ++ #["-p", "BindsTo=" ++ u, "-p", "After=" ++ u] ++ (scopeCommand (some s)).extract 5 7 ∧
+    (scopeCommandBound s u).extract 9 11 = #["lung-work", "run"] := by
+  constructor <;> rfl
+
+/-- The unit's name is carried verbatim, in both properties. -/
+theorem scopeCommandBound_unit (s u : String) : ("BindsTo=" ++ u) ∈ scopeCommandBound s u ∧ ("After=" ++ u) ∈ scopeCommandBound s u := by
+  simp [scopeCommandBound]
+
+/-- Non-vacuity: a unit name with a dot and a hyphen survives, and the command is the one written out. -/
+example : scopeCommandBound "lung-pool.slice" "lung-pool-loop.service" =
+    #["systemd-run", "--user", "--scope", "--quiet", "--slice=lung-pool.slice", "-p", "BindsTo=lung-pool-loop.service", "-p", "After=lung-pool-loop.service", "lung-work", "run"] := by decide +kernel
+
 /-- The run directory of a claim: `<home>/runs/<id>`. -/
 def runDir (c : Claim) (f : Facts) : String := f.home ++ "/runs/" ++ c.id
 
@@ -112,7 +142,7 @@ def runSpecWith (slack cut : Nat) (c : Claim) (f : Facts) : Json :=
     [("queue", Json.str "pool"), ("msg", num c.msg), ("gen", num c.gen), ("lease", num f.lease), ("beatMs", num (f.beatSeconds * 1000)),
      ("pollMs", num pollMs), ("killAfterMs", num killAfterMs), ("deadlineMs", num ((f.nowSeconds + f.orchestrateWallSeconds + slack) * 1000)),
      ("worker", Json.mkObj
-        [("command", Json.arr ((scopeCommand f.slice).map Json.str)), ("cwd", Json.str f.cwd),
+        [("command", Json.arr ((workerCommand f.slice f.bindUnit).map Json.str)), ("cwd", Json.str f.cwd),
          ("env", Json.mkObj (workerEnv c f)),
          ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))]),
      ("base", Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith cut c.intent none))]),
@@ -129,15 +159,15 @@ def sampleClaim : Claim := { id := "item-1", msg := 7, gen := 2, project := "lun
 /-- Witness facts. -/
 def sampleFacts : Facts := { home := "/h", keepRoot := none, cwd := "/w", lease := 120, beatSeconds := 30, nowSeconds := 1000, orchestrateWallSeconds := 21600 }
 
-set_option maxHeartbeats 1000000 in   -- one `rfl` decodes the whole spec for symbolic facts, in each of the two cases of the slice
+set_option maxHeartbeats 4000000 in   -- one `rfl` decodes the whole spec for symbolic facts, in each case of the slice and the bound unit
 /-- **The spec is read.** For ALL claims and facts, `RunSpecRead.read` accepts it and reads back the queue, the numbers, the worker's command and files and the summary file. -/
 theorem runSpec_decodes (c : Claim) (f : Facts) :
     (RunSpecRead.read (runSpec c f)).toOption.map (fun s =>
       (s.queue, s.msg, s.gen, s.lease, s.beatMs, s.pollMs, s.killAfterMs, s.deadlineMs, s.worker.command, s.worker.cwd, s.worker.pidFile, s.worker.reportFile, s.summaryFile))
-    = some ("pool", c.msg, c.gen, f.lease, f.beatSeconds * 1000, 500, 20000, some ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000), scopeCommand f.slice, f.cwd,
+    = some ("pool", c.msg, c.gen, f.lease, f.beatSeconds * 1000, 500, 20000, some ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000), workerCommand f.slice f.bindUnit, f.cwd,
             runDir c f ++ "/worker.pid", keepDir f ++ "/" ++ c.id ++ "/report.json", keepDir f ++ "/" ++ c.id ++ "/summary.json") := by
   simp only [runSpec, runSpecWith, num]
-  cases ht : f.tmp <;> cases f.slice <;> simp only [scopeCommand, workerEnv, ht] <;> with_unfolding_all rfl
+  cases ht : f.tmp <;> cases f.slice <;> cases f.bindUnit <;> simp only [workerCommand, scopeCommand, scopeCommandBound, workerEnv, ht] <;> with_unfolding_all rfl
 
 example : (RunSpecRead.read (runSpec sampleClaim sampleFacts)).toOption.isSome = true := by decide +kernel
 
@@ -149,29 +179,50 @@ theorem deadline_eq (c : Claim) (f : Facts) :
 
 example : RunSpecRead.deadlineOf (runSpec sampleClaim sampleFacts) = some ((1000 + 21600 + 600) * 1000) := deadline_eq _ _
 
-/-- The worker's command is `scopeCommand f.slice`. -/
+set_option maxHeartbeats 4000000 in   -- as `runSpec_decodes`
+/-- The worker's command is `workerCommand f.slice f.bindUnit`. -/
 theorem worker_command (c : Claim) (f : Facts) :
-    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some (scopeCommand f.slice) := by
+    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some (workerCommand f.slice f.bindUnit) := by
   simp only [runSpec, runSpecWith, num]
-  cases ht : f.tmp <;> cases f.slice <;> simp only [scopeCommand, workerEnv, ht] <;> with_unfolding_all rfl
+  cases ht : f.tmp <;> cases f.slice <;> cases f.bindUnit <;> simp only [workerCommand, scopeCommand, scopeCommandBound, workerEnv, ht] <;> with_unfolding_all rfl
 
 /-- **With no slice the worker's command is exactly `["lung-work","run"]`** (today's). -/
 theorem worker_command_unscoped (c : Claim) (f : Facts) (h : f.slice = none) :
     ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some #["lung-work", "run"] := by
   rw [worker_command, h]; rfl
 
-/-- **With a slice the worker runs in its own scope under it**: the command is `systemd-run --user --scope --quiet --slice=S lung-work run`. -/
-theorem worker_command_scoped (c : Claim) (f : Facts) (s : String) (h : f.slice = some s) :
+/-- **With a slice the worker runs in its own scope under it**: the command is `systemd-run --user --scope --quiet --slice=S lung-work run` (with no `scope_bind_unit`). -/
+theorem worker_command_scoped (c : Claim) (f : Facts) (s : String) (h : f.slice = some s) (hb : f.bindUnit = none) :
     ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
       some #["systemd-run", "--user", "--scope", "--quiet", "--slice=" ++ s, "lung-work", "run"] := by
-  rw [worker_command, h]; rfl
+  rw [worker_command, h, hb]; rfl
 
 example : ((runSpec sampleClaim sampleFacts).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some #["lung-work", "run"] := worker_command_unscoped _ _ rfl
+
+/-- **Without `scope_bind_unit` the worker's command is today's, for every input** (every claim, every facts, slice or not). -/
+theorem worker_command_unbound_unchanged (c : Claim) (f : Facts) (h : f.bindUnit = none) :
+    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some (scopeCommand f.slice) := by
+  rw [worker_command, h, workerCommand_unbound]
+
+/-- **With the key set (and a slice) the command is the scoped command with exactly `-p BindsTo=U -p After=U` inserted before the worker's own `lung-work run`.** -/
+theorem worker_command_bound (c : Claim) (f : Facts) (s u : String) (hs : f.slice = some s) (hb : f.bindUnit = some u) :
+    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
+      some #["systemd-run", "--user", "--scope", "--quiet", "--slice=" ++ s, "-p", "BindsTo=" ++ u, "-p", "After=" ++ u, "lung-work", "run"] := by
+  rw [worker_command, hs, hb]; rfl
+
+/-- Non-vacuity of the bound case: a sample with a slice and a unit whose name has a dot and a hyphen. -/
+example : ((runSpec sampleClaim { sampleFacts with slice := some "lung-pool.slice", bindUnit := some "lung-pool-loop.service" }).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
+    some #["systemd-run", "--user", "--scope", "--quiet", "--slice=lung-pool.slice", "-p", "BindsTo=lung-pool-loop.service", "-p", "After=lung-pool-loop.service", "lung-work", "run"] :=
+  worker_command_bound sampleClaim { sampleFacts with slice := some "lung-pool.slice", bindUnit := some "lung-pool-loop.service" } "lung-pool.slice" "lung-pool-loop.service" rfl rfl
+
+/-- Non-vacuity of the unbound case: a sample with a slice and no unit is today's scoped command. -/
+example : ((runSpec sampleClaim { sampleFacts with slice := some "lung-pool.slice" }).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
+    some (scopeCommand (some "lung-pool.slice")) := worker_command_unbound_unchanged _ _ rfl
 
 /-- Non-vacuity of the scoped case: a sample with a slice. -/
 example : ((runSpec sampleClaim { sampleFacts with slice := some "lung-pool.slice" }).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
     some #["systemd-run", "--user", "--scope", "--quiet", "--slice=lung-pool.slice", "lung-work", "run"] := by
-  rw [worker_command_scoped sampleClaim { sampleFacts with slice := some "lung-pool.slice" } "lung-pool.slice" rfl]; decide
+  rw [worker_command_scoped sampleClaim { sampleFacts with slice := some "lung-pool.slice" } "lung-pool.slice" rfl rfl]; decide
 
 /-- **The worker's `TMPDIR` is a function of the host profile**: with `tmp := some t` the worker's environment is the claim's two variables and `TMPDIR=t`, `t` carried verbatim. -/
 theorem workerEnv_tmp (c : Claim) (f : Facts) (t : String) (h : f.tmp = some t) :
