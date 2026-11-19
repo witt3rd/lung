@@ -60,7 +60,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 
 ### T04. The CA bundle and the system clock
 - **What:** `/etc/ssl/certs/ca-certificates.crt` (or `SSL_CERT_FILE`) is the root of trust for every provider connection; certificate validity depends on the system clock; the call breaker, heartbeats, retry sleeps and Copilot token expiry read time (`Std.Time.Timestamp` through `impl/Lung/Clock.lean`, `time()` in the substrate).
-- **Enters:** `substrate/http.c` (the CA path), `impl/Lung/Clock.lean` (`Lung.Clock.nowMs`, read by `Breaker` and `Copilot`), `substrate/http.c` deadlines.
+- **Enters:** `substrate/http.c` (the CA path), `impl/Lung/Clock.lean` (`Lung.Clock.nowMs`, read by `Breaker` and `Copilot`), `substrate/http.c` deadlines; `impl/Lung/PoolQueue.lean` (`lung-queue fleet-view` reads `Std.Time.Timestamp.now` for `now`, and the host profile's and the charters' files; `LungSpec.FleetViewRun` decides what they mean).
 - **Assumes:** docs/trust-boundary.md H2 (peer verified against the system bundle). A wrong clock or a planted CA breaks it silently. **trusted**.
 - **Test:** none (the mock model runs over plain HTTP; no test presents a bad certificate or a skewed clock).
 - **Owner:** the host (fleet-ops manages the CA bundle and time sync); captain.

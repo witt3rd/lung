@@ -4,6 +4,8 @@ import LungSpec.QueueConn
 import LungSpec.BlockDigest
 import LungSpec.Requeue
 import LungSpec.BlocksProgram
+import LungSpec.FleetViewRun
+import Std.Time
 /-! # The pool's queue port: the store's verbs over `psql`
 
 The port of the leased work queue (`VbmDispatcher.Pool`'s store laws: send once, claim with one winner, renew and finish fenced by the delivery number, snapshot, outcomes), implemented as a client of Postgres with the `lung` functions of
@@ -23,19 +25,23 @@ abbrev Err := LungSpec.QueueCli.Err
 
 private def trimmed (s : String) : String := s.trimAscii.toString
 
+/-- Run a command with the text on its standard input, all three streams piped: its exit code, its standard output and its standard error (the one place this port spawns a process). -/
+private def exec (cmd : String) (args : Array String) (env : Array (String × Option String)) (input : String) : IO (UInt32 × String × String) := do
+  let child ← IO.Process.spawn { cmd, args, env, stdin := .piped, stdout := .piped, stderr := .piped }
+  let (stdin, child) ← child.takeStdin
+  stdin.putStr input
+  stdin.flush
+  let out ← child.stdout.readToEnd
+  let err ← child.stderr.readToEnd
+  pure (← child.wait, out, err)
+
 /-- Run a query: the text on stdin, the values as psql variables. The answer is psql's stdout (one value per line, `-qtA`), typed by the exit code alone. -/
 def run (c : Conn) (query : String) (vars : List (String × String)) : IO (Except Err String) := do
   let (cmd, pre) := match c.psql.toList with
     | x :: rest => (x, rest.toArray)
     | [] => ("psql", #[])
   let args := pre ++ #["-X", "-qtA", "-v", "ON_ERROR_STOP=1"] ++ vars.foldl (fun a (k, v) => a ++ #["-v", s!"{k}={v}"]) #[]
-  let child ← IO.Process.spawn { cmd, args, env := c.env, stdin := .piped, stdout := .piped, stderr := .piped }
-  let (stdin, child) ← child.takeStdin
-  stdin.putStr (query ++ "\n")
-  stdin.flush
-  let out ← child.stdout.readToEnd
-  let err ← child.stderr.readToEnd
-  let code ← child.wait
+  let (code, out, err) ← exec cmd args c.env (query ++ "\n")
   match LungSpec.QueueCli.Err.ofCode code.toNat (trimmed err) with
   | none => pure (.ok (trimmed out))
   | some e => pure (.error e)
@@ -89,15 +95,12 @@ def original (c : Conn) (q : String) (msg : Nat) : IO (Except Err String) :=
   run c "select lung.original(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
 
 /-- The operator's alert command: `sh -c CMD` with the text on its standard input; true when it exited 0. -/
-def runAlert (cmd text : String) : IO Bool := do
-  try
-    let child ← IO.Process.spawn { cmd := "sh", args := #["-c", cmd], stdin := .piped }
-    let (stdin, child) ← child.takeStdin
-    stdin.putStr (text ++ "\n")
-    stdin.flush
-    let code ← child.wait
-    pure (code == 0)
-  catch _ => pure false
+def runAlert (cmd text : String) : IO Bool :=
+  (do
+    let (code, out, err) ← exec "sh" #["-c", cmd] #[] (text ++ "\n")
+    IO.print out
+    IO.eprint err
+    pure (code == 0)) <|> pure false
 
 /-- The ports of `LungSpec.BlocksProgram`: each is one call against the store, the cursor file, the output or the operator's alert command. The program (`LungSpec.BlocksProgram.blocks`) and its performance (`Prog.run`) are the spec's. -/
 def blocksPorts (c : Conn) (out : String → IO Unit) (save : String → Nat × Nat → IO Unit) (alertRun : String → String → IO Bool) : LungSpec.BlocksProgram.Ports IO where
@@ -117,6 +120,21 @@ def blocksWith (planner : List String → LungSpec.BlockDigest.Row → Bool → 
 def blocks (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor)
     (alertRun : String → String → IO Bool := runAlert) : IO UInt32 :=
   blocksWith LungSpec.Requeue.plan c file o out save alertRun
+
+/-- The ports of `LungSpec.FleetViewRun`: an environment variable, a file's text, a directory's names, the queue's snapshot and outcomes (the readers `blocks` uses), the clock and the output. Each is one call against the world; the program (`LungSpec.FleetViewRun.run`) is the spec's. -/
+def fleetPorts (c : Conn) : LungSpec.FleetViewRun.Ports IO where
+  env k := IO.getEnv k
+  readFile path := (do pure (some (← IO.FS.readFile path))) <|> pure none
+  listDir dir := (do pure (some ((← (System.FilePath.mk dir).readDir).toList.map (·.fileName)))) <|> pure none
+  snapshot := snapshot c LungSpec.BlocksProgram.queueName
+  outcomes := outcomes c LungSpec.BlocksProgram.queueName
+  nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  out := IO.println
+  errLine := IO.eprintln
+
+/-- `lung-queue fleet-view TENANT`: the console's view of the live pool as one JSON document (`LungSpec.FleetViewRun.run`). The profile is `$LUNG_HOST_PROFILE` (default `$LUNG_HOME/host.json`), the charters are the files of `$LUNG_CHARTERS_DIR` (default `docs/charters`). -/
+def fleetView (c : Conn) (tenant : String) : IO UInt32 := do
+  pure (← LungSpec.FleetViewRun.run (fleetPorts c) tenant).toUInt32
 
 def cancel (c : Conn) (q id : String) : IO (Except Err Bool) := yes c "select lung.cancel(:'q', :'id')" [("q", q), ("id", id)]
 def release (c : Conn) (q : String) (msg : Nat) : IO (Except Err Bool) := yes c "select lung.release(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
@@ -166,6 +184,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   open_ q := do report (← openQueue c q) fun _ => pure 0
   close q := do yesNo (← closeQueue c q)
   blocks f o := blocks c f o
+  fleetView t := fleetView c t
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=

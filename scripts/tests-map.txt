@@ -8,6 +8,7 @@ scripts/test_core_gate.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-ser
 scripts/test_core_recover.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_edit_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/git-hermetic.sh scripts/mock-serve.sh
+scripts/test_fleet_view.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/golden/ scripts/golden/fleet_view.json
 scripts/test_heartbeat.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_host.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_inbox_envelope.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
@@ -26,7 +27,7 @@ scripts/test_read_many.sh: .land/tool/lib/ran.sh impl/Lung/Native.lean impl/Lung
 scripts/test_reasoning_log.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_review.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_route.sh: .land/tool/lib/ran.sh bin:lung-agent pool/enqueue pool/task scripts/mock-decisions.py scripts/task
-scripts/test_serve.sh: .land/tool/lib/ran.sh bin:lung-serve bin:lung-work
+scripts/test_serve.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-serve bin:lung-work
 scripts/test_session.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_spend.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-decisions.py scripts/mock-serve.sh scripts/task
 scripts/test_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
