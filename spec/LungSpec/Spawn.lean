@@ -1,3 +1,5 @@
+import LungSpec.SortCore
+
 /-! # Spawn: an instance when work arrives (decision 0057, "why not spawn a worker on demand")
 
 STATUS: unwired. No `impl/` module imports it; no hook, executor or timer calls it yet.
@@ -206,65 +208,24 @@ example : onReady { ready := [], live := [], freeSlots := 0, mayFeed := fun _ =>
 
 /-! ## The reconciler -/
 
-/-- Insertion into a list sorted by item id (structural). -/
-def insertItem (x : Item) : List Item → List Item
-  | [] => [x]
-  | y :: ys => if x.id ≤ y.id then x :: y :: ys else y :: insertItem x ys
+/-- Item-id order as a Boolean order. -/
+def itemLe (a b : Item) : Bool := decide (a.id ≤ b.id)
 
-def sortItems : List Item → List Item
-  | [] => []
-  | x :: xs => insertItem x (sortItems xs)
+theorem itemLe_totalPre : SortCore.TotalPre itemLe where
+  trans a b c hab hbc := by
+    simp only [itemLe, decide_eq_true_eq] at hab hbc ⊢
+    exact String.le_trans hab hbc
+  total a b := by
+    simp only [itemLe, Bool.or_eq_true, decide_eq_true_eq]
+    exact String.le_total a.id b.id
 
-theorem mem_insertItem (a : Item) : ∀ (l : List Item) (x : Item), x ∈ insertItem a l ↔ x = a ∨ x ∈ l := by
-  intro l x
-  induction l with
-  | nil => simp [insertItem]
-  | cons y ys ih =>
-    unfold insertItem
-    split
-    · simp
-    · simp [ih]
-      exact ⟨fun h => by rcases h with h | h | h <;> simp [h], fun h => by rcases h with h | h | h <;> simp [h]⟩
+/-- Sort by item id: core's merge sort (`SortCore.sortBy`). -/
+def sortItems (l : List Item) : List Item := SortCore.sortBy itemLe l
 
-theorem mem_sortItems : ∀ (l : List Item) (x : Item), x ∈ sortItems l ↔ x ∈ l := by
-  intro l x
-  induction l with
-  | nil => simp [sortItems]
-  | cons y ys ih => simp [sortItems, mem_insertItem, ih]
+theorem mem_sortItems (l : List Item) (x : Item) : x ∈ sortItems l ↔ x ∈ l := SortCore.sortBy_mem itemLe l x
 
-theorem sorted_insertItem (a : Item) : ∀ (l : List Item), List.Pairwise (fun x y : Item => x.id ≤ y.id) l →
-    List.Pairwise (fun x y : Item => x.id ≤ y.id) (insertItem a l) := by
-  intro l
-  induction l with
-  | nil => intro _; simp [insertItem]
-  | cons y ys ih =>
-    intro h
-    rw [List.pairwise_cons] at h
-    unfold insertItem
-    split
-    · rename_i hle
-      rw [List.pairwise_cons, List.pairwise_cons]
-      refine ⟨?_, h.1, h.2⟩
-      intro z hz
-      rcases List.mem_cons.mp hz with hz | hz
-      · rw [hz]; exact hle
-      · exact String.le_trans hle (h.1 z hz)
-    · rename_i hlt
-      rw [List.pairwise_cons]
-      refine ⟨?_, ih h.2⟩
-      intro z hz
-      rcases (mem_insertItem a ys z).mp hz with hz | hz
-      · rw [hz]
-        rcases String.le_total a.id y.id with h1 | h1
-        · exact absurd h1 hlt
-        · exact h1
-      · exact h.1 z hz
-
-theorem sorted_sortItems : ∀ (l : List Item), List.Pairwise (fun x y : Item => x.id ≤ y.id) (sortItems l) := by
-  intro l
-  induction l with
-  | nil => simp [sortItems]
-  | cons y ys ih => exact sorted_insertItem y _ ih
+theorem sorted_sortItems (l : List Item) : List.Pairwise (fun x y : Item => x.id ≤ y.id) (sortItems l) :=
+  (SortCore.sortBy_sorted itemLe_totalPre l).imp (fun h => by simpa [itemLe] using h)
 
 /-- The items the reconciler must answer for: ready and with no live instance, in item-id order. -/
 def pending (f : Facts) : List Item :=
@@ -376,9 +337,12 @@ private def wf : Facts :=
     mayFeed := fun t => t != "t"
     delivery := fun _ => 0 }
 
-example : reconcile wf = [.spawn (spawnKey "a" 0) "a", .refuse "b" .noCapacity, .refuse "c" .noBudget] := by decide +kernel
-example : (reconcile wf).map Decision.item = ["a", "b", "c"] := by decide +kernel
-example : ((reconcile wf).filter Decision.isSpawn).length ≤ wf.freeSlots := by decide +kernel
+private theorem wf_reconcile : reconcile wf = [.spawn (spawnKey "a" 0) "a", .refuse "b" .noCapacity, .refuse "c" .noBudget] := by
+  simp [reconcile, pending, sortItems, SortCore.sortBy, List.mergeSort, itemLe, plan, wf, isLive, budgetKey]
+
+example : reconcile wf = [.spawn (spawnKey "a" 0) "a", .refuse "b" .noCapacity, .refuse "c" .noBudget] := wf_reconcile
+example : (reconcile wf).map Decision.item = ["a", "b", "c"] := by rw [wf_reconcile]; rfl
+example : ((reconcile wf).filter Decision.isSpawn).length ≤ wf.freeSlots := by rw [wf_reconcile]; decide +kernel
 end Witness
 
 /-! ## The end of an instance -/
@@ -446,10 +410,16 @@ section Progress
 private def pf : Facts :=
   { ready := [⟨"b", "l", none, true⟩, ⟨"a", "l", none, true⟩], live := [], freeSlots := 2, mayFeed := fun _ => true, delivery := fun _ => 0 }
 
-example : reconcile pf = [.spawn (spawnKey "a" 0) "a", .spawn (spawnKey "b" 0) "b"] := by decide +kernel
+private theorem pf_pending : pending pf = [⟨"a", "l", none, true⟩, ⟨"b", "l", none, true⟩] := by
+  simp [pending, sortItems, SortCore.sortBy, itemLe, pf, isLive]
+
+example : reconcile pf = [.spawn (spawnKey "a" 0) "a", .spawn (spawnKey "b" 0) "b"] := by
+  unfold reconcile
+  rw [pf_pending]
+  simp [plan, pf, budgetKey]
 example : 0 < pf.freeSlots ∧ ∃ i ∈ pending pf, pf.mayFeed (budgetKey i) = true :=
-  ⟨by decide, ⟨⟨"a", "l", none, true⟩, by decide +kernel, rfl⟩⟩
-example : (pending pf).length ≤ pf.freeSlots := by decide +kernel
+  ⟨by decide, ⟨⟨"a", "l", none, true⟩, by rw [pf_pending]; exact List.mem_cons_self, rfl⟩⟩
+example : (pending pf).length ≤ pf.freeSlots := by rw [pf_pending]; decide +kernel
 end Progress
 
 end LungSpec.Spawn
