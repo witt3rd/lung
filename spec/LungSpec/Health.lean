@@ -1,3 +1,4 @@
+import LungSpec.SortCore
 /-! # LungSpec.Health: a project's health and the order of its goals, from its scorecard (decisions 0058, 0053), **unwired**
 
 The owner's principle (2026-11-18): a project's scorecard is how well it is doing against its own goals, which evolve; its steward uses it to judge health, measure progress and set priorities. This module is the typed part
@@ -13,7 +14,7 @@ floor or progress entry of a metric; goals that share a metric share that entry.
 * **Progress** (`progressOf`): one `Progress` per goal that has a target: permille of the way from the floor to the target (1000 once the target is reached, 0 when unmeasured or not past the floor), whether the target is reached, and whether the
   metric has `stalled` (`stalled window h m`: the last `window` history entries of the metric all have the same `after`; fewer than `window` entries, or a window of 0, is not stalled).
 * **Order** (`order`): the metrics of the goals not yet reached, by (priority ascending, remaining distance `1000 - permille` descending, metric name): the steward's list of what to work on. A goal with no progress entry counts as
-  unreached with the whole distance left. Insertion sort (`isort`), structural, proved sorted and a permutation of its input; the order is a total order on its keys, so the result does not depend on the order of the goals.
+  unreached with the whole distance left. The shared sort over core (`isort` is `SortCore.sortBy` by `rowLe`), proved sorted and a permutation of its input; the order is a total order on its keys, so the result does not depend on the order of the goals.
 
 Proved, each beside a non-vacuity witness: `status_regressed_dominates`, `status_healthy_iff`, `status_unmeasured_fails_closed`, `order_permutation`, `order_respects_priority`, `order_deterministic`, `order_total`, `stalled_needs_window`,
 `stalled_constant`, `reached_target_removes`, `progress_bounds`. Also `verdictOf_unmeasured` and `progress_reached_iff` (the links from readings to the verdicts and the progress), `isort_perm` and `isort_sorted`.
@@ -420,58 +421,29 @@ theorem rowLe_antisymm (a b : Row) (h1 : rowLe a b) (h2 : rowLe b a) : a = b := 
         have := String.le_antisymm n1 n2
         subst this; subst e1; subst f1; rfl
 
-/-- Insert a row into a sorted list. -/
-def ins (x : Row) : List Row → List Row
-  | [] => [x]
-  | y :: ys => if rowLe x y then x :: y :: ys else y :: ins x ys
+/-- `rowLe` as a Boolean order, the shape the shared sort takes. -/
+def rowLeB (a b : Row) : Bool := decide (rowLe a b)
 
-/-- Insertion sort. -/
-def isort : List Row → List Row
-  | [] => []
-  | x :: xs => ins x (isort xs)
+theorem rowLeB_totalPre : SortCore.TotalPre rowLeB where
+  trans a b c h1 h2 := by
+    simp only [rowLeB, decide_eq_true_eq] at *
+    exact rowLe_trans a b c h1 h2
+  total a b := by
+    simp only [rowLeB, Bool.or_eq_true, decide_eq_true_eq]
+    exact order_total a b
 
-theorem ins_perm (x : Row) (l : List Row) : (ins x l).Perm (x :: l) := by
-  induction l with
-  | nil => exact List.Perm.refl _
-  | cons y ys ih =>
-    unfold ins
-    by_cases hxy : rowLe x y
-    · simp only [hxy, ↓reduceIte]; exact List.Perm.refl _
-    · simp only [hxy, ↓reduceIte]
-      exact ((ih.cons y).trans (List.Perm.swap x y ys))
+/-- The sort of rows: the shared sort over core (`SortCore.sortBy`, `List.mergeSort`) by `rowLe`. -/
+def isort : List Row → List Row := SortCore.sortBy rowLeB
 
-/-- **Insertion sort returns a permutation of its input.** -/
-theorem isort_perm (l : List Row) : (isort l).Perm l := by
-  induction l with
-  | nil => exact List.Perm.refl _
-  | cons x xs ih => exact (ins_perm x _).trans (ih.cons x)
+/-- **The sort returns a permutation of its input.** -/
+theorem isort_perm (l : List Row) : (isort l).Perm l := SortCore.sortBy_perm _ _
 
-theorem ins_sorted (x : Row) (l : List Row) (hl : l.Pairwise rowLe) : (ins x l).Pairwise rowLe := by
-  induction l with
-  | nil => simp [ins]
-  | cons y ys ih =>
-    unfold ins
-    obtain ⟨hy, hys⟩ := List.pairwise_cons.mp hl
-    by_cases hxy : rowLe x y
-    · simp only [hxy, ↓reduceIte]
-      refine List.pairwise_cons.mpr ⟨?_, hl⟩
-      intro b hb
-      rcases List.mem_cons.mp hb with rfl | hb
-      · exact hxy
-      · exact rowLe_trans _ _ _ hxy (hy b hb)
-    · simp only [hxy, ↓reduceIte]
-      refine List.pairwise_cons.mpr ⟨?_, ih hys⟩
-      intro b hb
-      have := (ins_perm x ys).mem_iff.mp hb
-      rcases List.mem_cons.mp this with rfl | hb
-      · exact (order_total y b).resolve_right hxy
-      · exact hy b hb
-
-/-- **Insertion sort returns a sorted list.** -/
+/-- **The sort returns a sorted list.** -/
 theorem isort_sorted (l : List Row) : (isort l).Pairwise rowLe := by
-  induction l with
-  | nil => exact List.Pairwise.nil
-  | cons x xs ih => exact ins_sorted x _ ih
+  have h := SortCore.sortBy_sorted rowLeB_totalPre l
+  refine List.Pairwise.imp ?_ h
+  intro a b hab
+  simpa [rowLeB] using hab
 
 /-- The progress entry of a metric (the first one). -/
 def lookup (ps : List Progress) (m : String) : Option Progress := ps.find? (·.metric == m)
@@ -541,20 +513,37 @@ theorem reached_target_removes (gs : List Goal) (ps : List Progress) (m : String
 /-- The witness's progress: `warn` reached, `cover` and `lat` open; `docs` has no target, so no entry. -/
 def prog : List Progress := progressOf 2 goals readings floors hist
 
-example : order goals prog = ["docs", "lat", "cover"] := by decide +kernel
-example : order goals [] = ["docs", "lat", "warn", "cover"] := by decide +kernel
+/-- The order of concrete goals, from their keys (`decide` cannot unfold the shared sort, which is well-founded; `simp` runs it). -/
+theorem order_of_rows (gs : List Goal) (ps : List Progress) (rows : List Row) (h : (unreached gs ps).map (rowOf ps) = rows) :
+    order gs ps = (isort rows).map (·.name) := by
+  unfold order orderRows; rw [h]
+
+example : order goals prog = ["docs", "lat", "cover"] := by
+  rw [order_of_rows _ _ [⟨2, 1000 - 666, "cover"⟩, ⟨1, 600, "lat"⟩, ⟨0, 1000, "docs"⟩] (by decide +kernel)]
+  simp [isort, SortCore.sortBy, List.mergeSort, rowLeB, rowLe]
+example : order goals [] = ["docs", "lat", "warn", "cover"] := by
+  rw [order_of_rows _ _ [⟨2, 1000, "cover"⟩, ⟨1, 1000, "warn"⟩, ⟨1, 1000, "lat"⟩, ⟨0, 1000, "docs"⟩] (by decide +kernel)]
+  simp [isort, SortCore.sortBy, List.mergeSort, rowLeB, rowLe]
 example : order [] prog = [] := by decide +kernel
-example : order (goals.reverse) prog = order goals prog := by decide +kernel
+example : order (goals.reverse) prog = order goals prog := by
+  rw [order_of_rows _ _ [⟨0, 1000, "docs"⟩, ⟨1, 600, "lat"⟩, ⟨2, 1000 - 666, "cover"⟩] (by decide +kernel),
+    order_of_rows _ _ [⟨2, 1000 - 666, "cover"⟩, ⟨1, 600, "lat"⟩, ⟨0, 1000, "docs"⟩] (by decide +kernel)]
+  simp [isort, SortCore.sortBy, List.mergeSort, rowLeB, rowLe]
 /-- Non-vacuity of `order_deterministic`: a permutation exists. -/
 example : order (goals.reverse) prog = order goals prog := order_deterministic _ _ _ (List.reverse_perm _)
 /-- Ties: same priority, the larger distance first, then the name. -/
 example : order [⟨"a", "x", 1, some 1⟩, ⟨"b", "y", 1, some 1⟩, ⟨"c", "z", 1, some 1⟩]
-    [⟨"x", 500, false, false⟩, ⟨"y", 100, false, false⟩, ⟨"z", 100, false, false⟩] = ["y", "z", "x"] := by decide +kernel
+    [⟨"x", 500, false, false⟩, ⟨"y", 100, false, false⟩, ⟨"z", 100, false, false⟩] = ["y", "z", "x"] := by
+  rw [order_of_rows _ _ [⟨1, 500, "x"⟩, ⟨1, 900, "y"⟩, ⟨1, 900, "z"⟩] (by decide +kernel)]
+  simp [isort, SortCore.sortBy, List.mergeSort, rowLeB, rowLe]
 /-- `order_permutation` on the witness: the unreached goals' metrics. -/
 example : (unreached goals prog).map (·.metric) = ["cover", "lat", "docs"] := by decide +kernel
 example : (order goals prog).Perm ((unreached goals prog).map (·.metric)) := order_permutation _ _
 /-- `order_respects_priority`: priorities 0, 1, 2 in order. -/
-example : (orderRows goals prog).map (·.prio) = [0, 1, 2] := by decide +kernel
+example : (orderRows goals prog).map (·.prio) = [0, 1, 2] := by
+  unfold orderRows
+  rw [show (unreached goals prog).map (rowOf prog) = [⟨2, 1000 - 666, "cover"⟩, ⟨1, 600, "lat"⟩, ⟨0, 1000, "docs"⟩] by decide +kernel]
+  simp [isort, SortCore.sortBy, List.mergeSort, rowLeB, rowLe]
 example : (orderRows goals prog).Pairwise (fun a b => a.prio ≤ b.prio) := order_respects_priority _ _
 /-- `reached_target_removes`: `warn` is reached (`lookup` finds its entry) and is absent. -/
 example : lookup prog "warn" = some ⟨"warn", 1000, true, false⟩ := by decide +kernel
@@ -562,6 +551,7 @@ example : "warn" ∉ order goals prog :=
   reached_target_removes _ _ "warn" ⟨"warn", 1000, true, false⟩ (by decide +kernel) rfl
 /-- `order_total`, on two keys. -/
 example : rowLe ⟨1, 5, "a"⟩ ⟨1, 5, "b"⟩ ∨ rowLe ⟨1, 5, "b"⟩ ⟨1, 5, "a"⟩ := order_total _ _
-example : isort [⟨2, 0, "a"⟩, ⟨1, 0, "b"⟩, ⟨1, 9, "c"⟩] = [⟨1, 9, "c"⟩, ⟨1, 0, "b"⟩, ⟨2, 0, "a"⟩] := by decide +kernel
+example : isort [⟨2, 0, "a"⟩, ⟨1, 0, "b"⟩, ⟨1, 9, "c"⟩] = [⟨1, 9, "c"⟩, ⟨1, 0, "b"⟩, ⟨2, 0, "a"⟩] := by
+  simp [isort, SortCore.sortBy, List.mergeSort, rowLeB, rowLe]
 
 end LungSpec.Health
