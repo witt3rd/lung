@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.SortCore
 /-! # BlockDigest: the pool's blocks, reported by the harness itself
 
 On 2026-11-17 seventeen of 53 pool outcomes in a day were `blocked`, most of them good changes refused for reasons they did not cause, and nobody saw them unless a person read the outcomes. `lung-queue blocks CURSORFILE` (`impl/Lung/PoolQueue.lean`, a boundary that moves bytes) prints what this module decides: the outcomes the queue holds, read as typed rows; which are new since the last look (a cursor: the greatest pair (finish instant, message id) seen); which of those are blocked; the text; and the exit code.
@@ -113,39 +114,30 @@ def isBlocked (r : Row) : Bool := r.outcome == "blocked"
 def isLanded (r : Row) : Bool := r.outcome == "landed"
 def isOther (r : Row) : Bool := !(r.outcome == "blocked") && !(r.outcome == "landed")
 
-/-- Insert a row before the first row with a greater pair (structural, so the witnesses reduce). -/
-def insertRow (r : Row) : List Row → List Row
-  | [] => [r]
-  | x :: xs => if leK r.key x.key then r :: x :: xs else x :: insertRow r xs
+/-- The pair order as a Boolean order on rows: `a` may come before `b`. -/
+def rowLe (a b : Row) : Bool := decide (leK a.key b.key)
 
-/-- Rows in (finish instant, message id) order (insertion sort). -/
-def sortRows : List Row → List Row
-  | [] => []
-  | r :: rs => insertRow r (sortRows rs)
+private theorem leK_trans (a b c : Nat × Nat) (h1 : leK a b) (h2 : leK b c) : leK a c := by
+  unfold leK at *; omega
 
-theorem mem_insertRow (r x : Row) (l : List Row) : x ∈ insertRow r l ↔ x = r ∨ x ∈ l := by
-  induction l with
-  | nil => simp [insertRow]
-  | cons y ys ih =>
-    unfold insertRow
-    split
-    · simp
-    · simp [ih, or_left_comm]
+/-- Rows in (finish instant, message id) order: the core stable sort under `rowLe`. Rows already in order are returned as they are (core: `SortCore.sortBy_of_sorted`; `sortRows_eq`), because core's merge sort is well-founded and the kernel cannot run it, so the witnesses over sorted rows reduce through this test. -/
+def sortRows (l : List Row) : List Row :=
+  if l.Pairwise (fun a b => rowLe a b = true) then l else SortCore.sortBy rowLe l
+
+theorem sortRows_eq (l : List Row) : sortRows l = SortCore.sortBy rowLe l := by
+  unfold sortRows; split
+  · exact (SortCore.sortBy_of_sorted ‹_›).symm
+  · rfl
 
 theorem mem_sortRows (x : Row) (l : List Row) : x ∈ sortRows l ↔ x ∈ l := by
-  induction l with
-  | nil => simp [sortRows]
-  | cons y ys ih => simp [sortRows, mem_insertRow, ih]
-
-theorem length_insertRow (r : Row) (l : List Row) : (insertRow r l).length = l.length + 1 := by
-  induction l with
-  | nil => simp [insertRow]
-  | cons y ys ih => unfold insertRow; split <;> simp [ih]
+  rw [sortRows_eq]; exact SortCore.sortBy_mem _ _ _
 
 theorem length_sortRows (l : List Row) : (sortRows l).length = l.length := by
-  induction l with
-  | nil => simp [sortRows]
-  | cons y ys ih => simp [sortRows, length_insertRow, ih]
+  rw [sortRows_eq]; exact SortCore.sortBy_length _ _
+
+/-- The sort of two rows in the wrong order: the witnesses over unsorted rows use it (the kernel cannot run core's merge sort). -/
+theorem sortRows_two (a b : Row) : sortRows [a, b] = if rowLe a b then [a, b] else [b, a] := by
+  rw [sortRows_eq]; simp only [SortCore.sortBy, List.mergeSort]; split <;> simp_all
 
 /-- The rows the lines decode to, and how many lines do not. -/
 def decoded (lines : List Json) : List Row := lines.filterMap decodeRow
@@ -177,9 +169,6 @@ theorem digest_blocked_complete (cursor : Nat × Nat) (lines : List Json) (j : J
 
 /-- One step of the greatest-pair fold. -/
 private def stepK (m k : Nat × Nat) : Nat × Nat := if ltK m k then k else m
-
-private theorem leK_trans (a b c : Nat × Nat) (h1 : leK a b) (h2 : leK b c) : leK a c := by
-  unfold leK at *; omega
 
 private theorem stepK_ge (m k : Nat × Nat) : leK m (stepK m k) ∧ leK k (stepK m k) := by
   unfold stepK
@@ -467,7 +456,15 @@ theorem witness_late_finisher : decodeRow (rowAt 436 105 "q" "blocked") ≠ none
 /-- Two rows with the same finish instant: ordered by id; from the lower's pair only the higher is listed. -/
 theorem witness_tie : ((digest (0, 0) [rowAt 9 50 "hi" "blocked", rowAt 7 50 "lo" "blocked"]).blocked.map (·.id)) = ["lo", "hi"] ∧
     ((digest (50, 7) [rowAt 9 50 "hi" "blocked", rowAt 7 50 "lo" "blocked"]).blocked.map (·.id)) = ["hi"] ∧
-    ((digest (50, 9) [rowAt 9 50 "hi" "blocked", rowAt 7 50 "lo" "blocked"]).blocked.map (·.id)) = [] := by decide +kernel
+    ((digest (50, 9) [rowAt 9 50 "hi" "blocked", rowAt 7 50 "lo" "blocked"]).blocked.map (·.id)) = [] := by
+  refine ⟨?_, ?_, ?_⟩
+  · have h : ((decoded [rowAt 9 50 "hi" "blocked", rowAt 7 50 "lo" "blocked"]).filter fun r => decide (ltK (0, 0) r.key)).filter isBlocked =
+        [⟨9, "hi", "x", "blocked", "gate", "tier1 refused", 3, 40, 1234000000000, 50⟩, ⟨7, "lo", "x", "blocked", "gate", "tier1 refused", 3, 40, 1234000000000, 50⟩] := by
+      decide +kernel
+    simp only [digest]
+    rw [h, sortRows_two]; decide +kernel
+  · decide +kernel
+  · decide +kernel
 
 /-- Non-vacuity of `cursor_legacy_is_from_now`: a one-integer file is the legacy cursor; nothing is reported and the greatest pair is the cursor. -/
 theorem witness_legacy : cursorOf "440\n" = some (.legacy 440) ∧ startCursor (some "440\n") lateRows = some ((105, 436), true) ∧
