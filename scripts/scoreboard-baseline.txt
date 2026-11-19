@@ -2,7 +2,7 @@
 lung-agent 63076 0
 lung-orchestrate 14982 0
 lung-dispatch 17726 0
-lung-queue 9528 0
-lung-work 15133 0
+lung-queue 9212 0
+lung-work 15129 0
 lung-serve 23009 0
 lung-protected 1086 0

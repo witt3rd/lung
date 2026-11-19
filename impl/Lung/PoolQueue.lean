@@ -27,7 +27,7 @@ abbrev Err := LungSpec.QueueCli.Err
 
 private def trimmed (s : String) : String := s.trimAscii.toString
 
-/-- Run a command with the text on its standard input, all three streams piped: its exit code, its standard output and its standard error (the one place this port spawns a process). -/
+/-- Run a command with the text on its standard input, all three streams piped: its exit code, its standard output and its standard error (the alert command's spawn; `run` below spawns `psql` inline: sharing this helper with it added 224 unspecified nodes to every binary that reaches `run`, `lung-dispatch` and `lung-serve`). -/
 private def exec (cmd : String) (args : Array String) (env : Array (String × Option String)) (input : String) : IO (UInt32 × String × String) := do
   let child ← IO.Process.spawn { cmd, args, env, stdin := .piped, stdout := .piped, stderr := .piped }
   let (stdin, child) ← child.takeStdin
@@ -43,7 +43,13 @@ def run (c : Conn) (query : String) (vars : List (String × String)) : IO (Excep
     | x :: rest => (x, rest.toArray)
     | [] => ("psql", #[])
   let args := pre ++ #["-X", "-qtA", "-v", "ON_ERROR_STOP=1"] ++ vars.foldl (fun a (k, v) => a ++ #["-v", s!"{k}={v}"]) #[]
-  let (code, out, err) ← exec cmd args c.env (query ++ "\n")
+  let child ← IO.Process.spawn { cmd, args, env := c.env, stdin := .piped, stdout := .piped, stderr := .piped }
+  let (stdin, child) ← child.takeStdin
+  stdin.putStr (query ++ "\n")
+  stdin.flush
+  let out ← child.stdout.readToEnd
+  let err ← child.stderr.readToEnd
+  let code ← child.wait
   match LungSpec.QueueCli.Err.ofCode code.toNat (trimmed err) with
   | none => pure (.ok (trimmed out))
   | some e => pure (.error e)
