@@ -20,6 +20,12 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - "cost": N (or "costs": [N, ...], one per reply): the cost the provider REPORTS for the call, as `usage.cost` (decision 0032: the
     accounting is the number the provider wrote). Absent, the reply reports no cost at all (never `0`), which is what a provider that
     prices nothing says; a script that names a cost writes it in both the plain and the streamed answer.
+  - "decisions": {...}: the decisions endpoint (`POST /api/alpha/decisions`, the typed-answers API the orchestrator's Judge and its shadow ask), served from this one script:
+      "progress": P            the Judge's question `progress` is answered with the probability P (default 0.5); a request that does not ask `progress` gets no such answer;
+      "shadow": {...}          what a request that asks `converging` and `cause` (the shadow) gets: "mode": "ok" (default: the scripted "answers", else the measured sample), "malformed" (a body that is not the wire's shapes: the
+                               `converging` answer is a string), "timeout" (wait "delay_ms", default 5000, before answering: a connection that stops answering), "status" (an HTTP error, "status": N, default 500);
+                               "answers": the `answers` object verbatim (`mode` ok); "model": the snapshot named; "cost": the `usage.cost`.
+    Every decisions request appends `decisions asked=<the question names, sorted, comma-joined>` to $MOCK_LOG, so a test can count the calls of each kind (and see that a shadow that is OFF made none).
 If $MOCK_BODIES names a directory, each request body is also written there as <n>.json (n from 1), so a test can read what the model was shown.
 Every request is appended as one line to $MOCK_LOG (default: none, os.devnull): its body length and whether it overflowed
 (with by_model, ` model=<id>` is appended). The line is written when the reply is sent; if $MOCK_ARRIVE names a file, a line is appended to it
@@ -41,6 +47,28 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         body = json.dumps({"data": [{"id": "mock", "context_length": 1000000}]}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+    def decisions(self, raw):
+        dec = top.get("decisions", {})
+        try: asked = sorted(json.loads(raw).get("questions", {}).keys())
+        except (ValueError, AttributeError): asked = []
+        open(LOG, "a").write(f"decisions asked={','.join(asked)}\n")
+        status, usage = 200, {"input_tokens": 366, "output_tokens": 63}
+        if "progress" in asked:
+            out = {"id": "gen-judge", "model": "mock-judge", "answers": {"progress": {"type": "noul", "noul": dec.get("progress", 0.5)}}, "usage": usage}
+        else:
+            sh = dec.get("shadow", {})
+            mode = sh.get("mode", "ok")
+            if mode == "timeout": time.sleep(sh.get("delay_ms", 5000) / 1000)
+            answers = sh.get("answers", {"converging": {"type": "noul", "noul": 0.33},
+                "cause": {"type": "choice", "choice": "environment_or_load", "probabilities": {"the_change": 0.08, "environment_or_load": 0.89, "unclear": 0.03}, "confidence": 0.83}})
+            if mode == "malformed": answers = {"converging": "high", "cause": {"type": "choice"}}
+            if mode == "status": status = sh.get("status", 500)
+            out = {"id": "gen-shadow", "model": sh.get("model", "typesafe/jev-1.14-mock"), "provider": "TypeSafe", "answers": answers,
+                   "usage": {**usage, "cost": sh.get("cost", 0.0000163)}}
+        body = json.dumps(out if status == 200 else {"error": {"message": "mock refusal", "code": status}}).encode()
+        try:
+            self.send_response(status); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        except OSError: pass
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(n).decode()
@@ -51,6 +79,7 @@ class H(BaseHTTPRequestHandler):
             open(LOG, "a").write(f"{len(raw)} unauthorized\n")
             err = json.dumps({"error": {"message": "No cookie auth credentials found", "code": 401}}).encode()
             self.send_response(401); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(err); return
+        if self.path.endswith("/api/alpha/decisions"): return self.decisions(raw)
         script, state, tag = top, states.setdefault(None, {"i": 0}), ""
         if "by_model" in top:
             try: model = json.loads(raw).get("model")
