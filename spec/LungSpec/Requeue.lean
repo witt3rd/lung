@@ -5,14 +5,16 @@ import Lean.Data.Json
 
 Of 53 pool outcomes in a day, 17 were blocked, and some were infrastructure rather than the change: `runFailed` (the workspace did not build, or the lander was held) and `noAccess` (a provider refused for a reason fixed on our side). Those are worth ONE automatic resubmission; a block that needs judgment needs a person, and the person must be told. `lung-queue blocks CURSORFILE --requeue` (`impl/Lung/PoolQueue.lean`, a boundary that moves bytes) performs what this module decides.
 
-Code decides on TYPED data only. The row's `kind` is the typed outcome kind a worker's outcome record carries (vbm-work); it is compared whole against the operator's list of kinds, and the `what` words are never read. The id format `~retry` is one WE define (`retryId`), so recognising it is not guessing. The kinds are DATA (`--retry-kinds`; the default is `defaultRetryKinds`), nothing here names a host, a project, a person or a chat service.
+Code decides on TYPED data only. The row's `kind` is the typed outcome kind a worker's outcome record carries (vbm-work); it is compared whole against the operator's list of kinds, and the `what` words are never read. The id format `-retry` is one WE define (`retryId`), so recognising it is not guessing. (The first form was `~retry`, and `~` is forbidden in a git reference name: the worker's branch is `agent/<id>`, so every retry ended `worktreeFailed`. `isRetry` still recognises the old spelling, so a retry already queued under it is never resubmitted either.) The kinds are DATA (`--retry-kinds`; the default is `defaultRetryKinds`), nothing here names a host, a project, a person or a chat service.
 
 A resubmission is the original body sent again under `retryId id` (the same priority, files and class). A retry that blocks again is never resubmitted: that is the one bound (`plan_never_twice`), the number `docs/limits.md` names.
 
 The text and the exit code: each blocked line of a requeueing run says `resubmitted as NEWID` or `needs a person: WHY`; the exit code is 10 exactly when SOME new block is left for a person (a digest in which every block was resubmitted exits 0 and still prints). Without `--requeue` the text and exit code are `BlockDigest`'s own, unchanged. The alert (`--alert CMD`, an operator's command) runs when the exit code would be 10, and the cursor moves only after it succeeded (`settle`).
 
 Theorems:
-* `retryId_isRetry`: the id a resubmission is sent under is recognised as a retry.
+* `retryId_isRetry`, `isRetry_legacy`: the id a resubmission is sent under (`-retry`) is recognised as a retry, and so is the old `~retry` spelling.
+* `retry_not_retried_either_form`: an item whose id ends in either spelling is never resubmitted (its plan is `leave alreadyRetried`).
+* `retryId_valid_ref`: `retryId id` is a valid git reference component (`validRef`, over the characters) whenever `id` is.
 * `plan_resubmit_sound`, `plan_never_twice`, `plan_leaves_other_kinds`, `plan_complete`: a resubmit implies a retryable kind, a first-time id and a readable body, under `retryId id`; a retry is never resubmitted; any other kind is left for a person; a retryable, first-time row with its body is resubmitted.
 * `length_planAllBy`: one plan per blocked row, whatever bodies were read.
 * `kindsOf_none`, `kindsOf_some`: `--retry-kinds` overrides `defaultRetryKinds`, and only it does.
@@ -32,15 +34,72 @@ open Lean BlockDigest
 def defaultRetryKinds : List String := ["runFailed", "noAccess"]
 
 /-- The suffix of a resubmitted item's id: a format this system defines. -/
-def retrySuffix : String := "~retry"
+def retrySuffix : String := "-retry"
+
+/-- The first suffix, `~`, which git forbids in a reference name: retries queued under it are still retries. -/
+def legacySuffix : String := "~retry"
 
 def retryId (id : String) : String := id ++ retrySuffix
 
-/-- The id is one this system gave a resubmission. -/
-def isRetry (id : String) : Bool := retrySuffix.toList.isSuffixOf id.toList
+/-- The id is one this system gave a resubmission, under either spelling. -/
+def isRetry (id : String) : Bool := retrySuffix.toList.isSuffixOf id.toList || legacySuffix.toList.isSuffixOf id.toList
 
 theorem retryId_isRetry (id : String) : isRetry (retryId id) = true := by
   simp [isRetry, retryId, retrySuffix, List.isSuffixOf]
+
+/-- The old `~retry` form is recognised too: a retry queued before the change is not resubmitted again. -/
+theorem isRetry_legacy (id : String) : isRetry (id ++ legacySuffix) = true := by
+  simp [isRetry, legacySuffix, List.isSuffixOf]
+
+/-! ## A valid git reference component
+
+The worker's branch is `agent/<id>`, so the id is a component of a reference name. `validRef` checks the rules of `git check-ref-format` that bear on one component, as a predicate over its characters: no space, `~`, `^`, `:`, `?`, `*`, `[`, `\` and no control character (below 32, or 127); no `..` and no `@{` anywhere; no leading or trailing `.` or `/`; not ending in `.lock`. -/
+
+def badRefChar (c : Char) : Bool :=
+  c == ' ' || c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' || c == '\\' || decide (c.toNat < 32) || c.toNat == 127
+
+/-- No two adjacent characters spell `..` or `@{`. -/
+def noBadPair : List Char → Bool
+  | a :: b :: r => !(a == '.' && b == '.') && !(a == '@' && b == '{') && noBadPair (b :: r)
+  | _ => true
+
+def validRef (l : List Char) : Bool :=
+  l.all (fun c => !badRefChar c) && noBadPair l
+  && (match l with | '.' :: _ => false | '/' :: _ => false | _ => true)
+  && (match l.reverse with | '.' :: _ => false | '/' :: _ => false | 'k' :: 'c' :: 'o' :: 'l' :: '.' :: _ => false | _ => true)
+
+theorem noBadPair_append (l : List Char) (h : noBadPair l = true) : noBadPair (l ++ "-retry".toList) = true := by
+  induction l with
+  | nil => decide +kernel
+  | cons a t ih =>
+    cases t with
+    | nil => simp [noBadPair]
+    | cons b r =>
+      simp only [noBadPair, Bool.and_eq_true] at h
+      have := ih h.2
+      simp only [List.cons_append, noBadPair, Bool.and_eq_true] at this ⊢
+      exact ⟨h.1, this⟩
+
+theorem validRef_append (l : List Char) (h : validRef l = true) : validRef (l ++ "-retry".toList) = true := by
+  have hp := noBadPair_append l (by simp only [validRef, Bool.and_eq_true] at h; exact h.1.1.2)
+  simp only [validRef, Bool.and_eq_true] at h ⊢
+  obtain ⟨⟨⟨ha, _⟩, hs⟩, _⟩ := h
+  refine ⟨⟨⟨?_, hp⟩, ?_⟩, ?_⟩
+  · simp only [List.all_append, Bool.and_eq_true]
+    exact ⟨ha, by decide +kernel⟩
+  · cases l with
+    | nil => decide +kernel
+    | cons a t =>
+      by_cases h1 : a = '.'
+      · subst h1; simp at hs
+      · by_cases h2 : a = '/'
+        · subst h2; simp at hs
+        · simp [h1, h2]
+  · simp
+
+/-- `retryId id` is a valid reference component whenever `id` is (the suffix adds only `-retry`: none of the forbidden characters, no pair, no new end or start). -/
+theorem retryId_valid_ref (id : String) (h : validRef id.toList = true) : validRef (retryId id).toList = true := by
+  simpa [retryId, retrySuffix] using validRef_append id.toList h
 
 /-- Why a block is left for a person. -/
 inductive Why where
@@ -88,6 +147,15 @@ theorem plan_never_twice (kinds : List String) (r : Row) (hb : Bool) (hr : isRet
 theorem plan_retryId_never (kinds : List String) (r : Row) (hb : Bool) (i : String) (hid : r.id = retryId i) (n : String) :
     plan kinds r hb ≠ .resubmit n :=
   plan_never_twice kinds r hb (by rw [hid]; exact retryId_isRetry i) n
+
+/-- Neither spelling is ever resubmitted: a retryable item whose id ends `-retry` or `~retry` is left, whatever its body. -/
+theorem retry_not_retried_either_form (kinds : List String) (r : Row) (hb : Bool) (i : String) (hk : r.kind ∈ kinds)
+    (hid : r.id = i ++ retrySuffix ∨ r.id = i ++ legacySuffix) : plan kinds r hb = .leave .alreadyRetried := by
+  have : isRetry r.id = true := by
+    rcases hid with h | h
+    · rw [h]; exact retryId_isRetry i
+    · rw [h]; exact isRetry_legacy i
+  simp [plan, hk, this]
 
 /-- Every other kind (checksFailed, noProgress, fuse, timeout, ...) is left for a person. -/
 theorem plan_leaves_other_kinds (kinds : List String) (r : Row) (hb : Bool) (h : r.kind ∉ kinds) :
@@ -269,27 +337,34 @@ theorem settle_keeps_exit (exit : Nat) (a : Option Bool) (h : a ≠ some false) 
 
 def row (m : Nat) (id kind : String) : Row := ⟨m, id, "x", "blocked", kind, "w", 1, 2, 3, m⟩
 
-theorem witness_retryId : retryId "a" = "a~retry" ∧ isRetry "a~retry" = true ∧ isRetry "a" = false := by decide +kernel
+theorem witness_retryId : retryId "a" = "a-retry" ∧ isRetry "a-retry" = true ∧ isRetry "a~retry" = true ∧ isRetry "a" = false := by decide +kernel
 
-/-- Sound, concretely: a runFailed first-time row with its body is resubmitted under `a~retry`. -/
-theorem witness_resubmit : plan defaultRetryKinds (row 1 "a" "runFailed") true = .resubmit "a~retry" := by decide +kernel
+/-- The old spelling stays a retry, and neither is resubmitted (the hypotheses of the two theorems can hold). -/
+theorem witness_legacy : isRetry ("a" ++ legacySuffix) = true ∧ plan defaultRetryKinds (row 1 "a~retry" "runFailed") true = .leave .alreadyRetried := by decide +kernel
+theorem witness_either_form : plan defaultRetryKinds (row 1 "a-retry" "noAccess") true = .leave .alreadyRetried ∧ "noAccess" ∈ defaultRetryKinds ∧ (row 1 "a-retry" "noAccess").id = "a" ++ retrySuffix := by decide +kernel
+theorem witness_valid_ref : validRef "agent-1".toList = true ∧ validRef (retryId "agent-1").toList = true ∧ validRef (retryId "").toList = true := by decide +kernel
+/-- And the predicate rejects what git rejects. -/
+theorem witness_invalid_ref : validRef "a~retry".toList = false ∧ validRef "a b".toList = false ∧ validRef "a..b".toList = false ∧ validRef "a@{b".toList = false ∧ validRef ".a".toList = false ∧ validRef "a/".toList = false ∧ validRef "a.lock".toList = false ∧ validRef "a:b".toList = false := by decide +kernel
+
+/-- Sound, concretely: a runFailed first-time row with its body is resubmitted under `a-retry`. -/
+theorem witness_resubmit : plan defaultRetryKinds (row 1 "a" "runFailed") true = .resubmit "a-retry" := by decide +kernel
 theorem witness_sound : ∃ n, plan defaultRetryKinds (row 1 "a" "noAccess") true = .resubmit n ∧ n = retryId "a" := ⟨_, by decide +kernel, rfl⟩
-theorem witness_never_twice : plan defaultRetryKinds (row 1 "a~retry" "runFailed") true = .leave .alreadyRetried := by decide +kernel
-theorem witness_never_twice_hyp : isRetry (row 1 "a~retry" "runFailed").id = true := by decide +kernel
+theorem witness_never_twice : plan defaultRetryKinds (row 1 "a-retry" "runFailed") true = .leave .alreadyRetried := by decide +kernel
+theorem witness_never_twice_hyp : isRetry (row 1 "a-retry" "runFailed").id = true := by decide +kernel
 theorem witness_other : plan defaultRetryKinds (row 1 "a" "checksFailed") true = .leave .notRetryKind ∧ plan defaultRetryKinds (row 1 "a" "fuse") true = .leave .notRetryKind ∧ ("checksFailed" ∉ defaultRetryKinds) := by decide +kernel
 theorem witness_complete_hyp : "runFailed" ∈ defaultRetryKinds ∧ isRetry (row 1 "a" "runFailed").id = false := by decide +kernel
 theorem witness_nobody : plan defaultRetryKinds (row 1 "a" "runFailed") false = .leave .noBody := by decide +kernel
-theorem witness_planAll : planAll defaultRetryKinds [row 1 "a" "runFailed", row 2 "b" "checksFailed", row 3 "c~retry" "runFailed", row 4 "d" "noAccess"] [some "{}", some "{}", some "{}"]
-    = [.resubmit "a~retry", .leave .notRetryKind, .leave .alreadyRetried, .leave .noBody] := by decide +kernel
+theorem witness_planAll : planAll defaultRetryKinds [row 1 "a" "runFailed", row 2 "b" "checksFailed", row 3 "c-retry" "runFailed", row 4 "d" "noAccess"] [some "{}", some "{}", some "{}"]
+    = [.resubmit "a-retry", .leave .notRetryKind, .leave .alreadyRetried, .leave .noBody] := by decide +kernel
 
 def sampleDigest (rows : List Row) : Digest := ⟨rows, 0, 0, 0, (0, 0)⟩
 
-theorem witness_exit : exitPlanned [.resubmit "a~retry"] = 0 ∧ exitPlanned [.resubmit "a~retry", .leave .noBody] = 10 ∧ exitPlanned [] = 0 := by decide +kernel
+theorem witness_exit : exitPlanned [.resubmit "a-retry"] = 0 ∧ exitPlanned [.resubmit "a-retry", .leave .noBody] = 10 ∧ exitPlanned [] = 0 := by decide +kernel
 
-theorem witness_render : renderPlanned (sampleDigest [row 1 "a" "runFailed", row 2 "b" "checksFailed"]) [.resubmit "a~retry", .leave .notRetryKind]
-    = "lung pool: 2 blocked, 0 landed since the last look\na on x: runFailed after 1 rounds, 2 calls, $0.00: w => resubmitted as a~retry\nb on x: checksFailed after 1 rounds, 2 calls, $0.00: w => needs a person: not an infrastructure block" := by decide +kernel
+theorem witness_render : renderPlanned (sampleDigest [row 1 "a" "runFailed", row 2 "b" "checksFailed"]) [.resubmit "a-retry", .leave .notRetryKind]
+    = "lung pool: 2 blocked, 0 landed since the last look\na on x: runFailed after 1 rounds, 2 calls, $0.00: w => resubmitted as a-retry\nb on x: checksFailed after 1 rounds, 2 calls, $0.00: w => needs a person: not an infrastructure block" := by decide +kernel
 
-theorem witness_sends : sends defaultRetryKinds [row 1 "a" "runFailed", row 2 "b" "checksFailed", row 3 "c" "noAccess", row 4 "d" "runFailed"] [some "{\"p\":1}", some "{}", none, some "{\"q\":2}"] = [("a~retry", "{\"p\":1}"), ("d~retry", "{\"q\":2}")] := by decide +kernel
+theorem witness_sends : sends defaultRetryKinds [row 1 "a" "runFailed", row 2 "b" "checksFailed", row 3 "c" "noAccess", row 4 "d" "runFailed"] [some "{\"p\":1}", some "{}", none, some "{\"q\":2}"] = [("a-retry", "{\"p\":1}"), ("d-retry", "{\"q\":2}")] := by decide +kernel
 
 theorem witness_kinds : kindsOf none = ["runFailed", "noAccess"] ∧ kindsOf (some ["fuse"]) = ["fuse"] := by decide +kernel
 
