@@ -1,3 +1,5 @@
+import LungSpec.SortCore
+
 /-! # Schedule: Smith's rule, the exchange argument (decision 0059, principle 3; unwired)
 
 ONE machine, jobs with a weight `w` and a processing time `p`. Run in a given order, each job completes at the running sum of the `p`s up to and including it, and the order costs the sum of
@@ -6,7 +8,7 @@ ONE machine, jobs with a weight `w` and a processing time `p`. Run in a given or
 
 * No division: `denser a b` is `b.p * a.w ≥ a.p * b.w`, so `a.w / a.p ≥ b.w / b.p` for positive times, and the rule is over `Nat` only.
 * `Sorted` is `List.Pairwise denser`: every job is at least as dense as each later one.
-* `smith` is an insertion sort by `denser`, ties (equal densities) by id; it is a permutation (`smith_perm`) and sorted when every `p` is positive (`smith_sorted`; positivity is what makes
+* `smith` is `SortCore.sortBy` (core's merge sort, decision 0062) by `denser`, ties (equal densities) by id; it is a permutation (`smith_perm`) and sorted when every `p` is positive (`smith_sorted`; positivity is what makes
   `denser` transitive, `denser_trans`, and the hypothesis is met by the witness `smith_example_sorted`).
 
 ## The proof, in three lemmas
@@ -57,18 +59,11 @@ def denser (a b : Job) : Bool := decide (b.p * a.w ≥ a.p * b.w)
 /-- Sorted by density: every job is at least as dense as each later one. -/
 def Sorted (l : List Job) : Prop := List.Pairwise (fun a b => denser a b = true) l
 
-/-- `a` goes in front of `b`: denser, and on equal densities the smaller id first. -/
-def lead (a b : Job) : Bool := denser a b && (!denser b a || decide (a.id < b.id))
+/-- `a` goes in front of `b`: denser, and on equal densities the smaller id first (`SortCore.lexLe`). -/
+def lead : Job → Job → Bool := SortCore.lexLe denser fun a b => decide (a.id ≤ b.id)
 
-/-- Insert a job into a list (sorted by `lead`). -/
-def insertJob (x : Job) : List Job → List Job
-  | [] => [x]
-  | y :: ys => if lead x y then x :: y :: ys else y :: insertJob x ys
-
-/-- Smith's order: an insertion sort by density, ties by id. -/
-def smith : List Job → List Job
-  | [] => []
-  | j :: js => insertJob j (smith js)
+/-- Smith's order: the core sort by `lead`. -/
+def smith (js : List Job) : List Job := SortCore.sortBy lead js
 
 theorem cost_eq_sum (order : List Job) :
     cost order = (List.zipWith (fun j c => j.w * c) order (completion order)).sum := by
@@ -166,76 +161,25 @@ theorem denser_total (a b : Job) : denser a b = true ∨ denser b a = true := by
   simp only [denser, decide_eq_true_eq, ge_iff_le]
   omega
 
-theorem insertJob_perm (x : Job) : ∀ l : List Job, (insertJob x l).Perm (x :: l) := by
-  intro l
-  induction l with
-  | nil => exact List.Perm.refl _
-  | cons y ys ih =>
-    unfold insertJob
-    split
-    · exact List.Perm.refl _
-    · exact ((List.Perm.cons y ih).trans (List.Perm.swap x y ys))
-
-theorem smith_perm (js : List Job) : (smith js).Perm js := by
-  induction js with
-  | nil => exact List.Perm.refl _
-  | cons j js ih => exact (insertJob_perm j (smith js)).trans (List.Perm.cons j ih)
-
-theorem lead_denser {a b : Job} (h : lead a b = true) : denser a b = true := by
-  unfold lead at h
-  simp only [Bool.and_eq_true] at h
-  exact h.1
-
-theorem insertJob_sorted (x : Job) (hx : 0 < x.p) :
-    ∀ l : List Job, (∀ j ∈ l, 0 < j.p) → Sorted l → Sorted (insertJob x l) := by
-  intro l
-  induction l with
-  | nil => intro _ _; exact List.pairwise_singleton _ _
-  | cons y ys ih =>
-    intro hp hs
-    have hs' : List.Pairwise (fun a b => denser a b = true) (y :: ys) := hs
-    have hs2 := hs'
-    rw [List.pairwise_cons] at hs2
-    unfold insertJob
-    split
-    · rename_i hl
-      have hxy := lead_denser hl
-      show List.Pairwise _ (x :: y :: ys)
-      rw [List.pairwise_cons]
-      refine ⟨?_, hs'⟩
-      intro z hz
-      rcases List.mem_cons.mp hz with rfl | hz
-      · exact hxy
-      · exact denser_trans x y z (hp y (List.mem_cons_self ..)) hxy (hs2.1 z hz)
-    · rename_i hl
-      have hyx : denser y x = true := by
-        rcases denser_total x y with h | h
-        · unfold lead at hl
-          simp only [Bool.and_eq_true, not_and, h, Bool.not_eq_true', Bool.or_eq_true,
-            decide_eq_true_eq, true_implies] at hl
-          cases hyx : denser y x
-          · simp [hyx] at hl
-          · rfl
-        · exact h
-      have ih' := ih (fun j hj => hp j (List.mem_cons_of_mem _ hj)) hs2.2
-      show List.Pairwise _ (y :: insertJob x ys)
-      rw [List.pairwise_cons]
-      refine ⟨?_, ih'⟩
-      intro z hz
-      have hz' := (insertJob_perm x ys).subset hz
-      rcases List.mem_cons.mp hz' with rfl | hz'
-      · exact hyx
-      · exact hs2.1 z hz'
+theorem smith_perm (js : List Job) : (smith js).Perm js := SortCore.sortBy_perm lead js
 
 /-- The Smith order is sorted by density, for jobs with positive processing times. -/
 theorem smith_sorted (js : List Job) (hp : ∀ j ∈ js, 0 < j.p) : Sorted (smith js) := by
-  induction js with
-  | nil => exact List.Pairwise.nil
-  | cons j js ih =>
-    have hj : 0 < j.p := hp j (List.mem_cons_self ..)
-    have hrest : ∀ k ∈ js, 0 < k.p := fun k hk => hp k (List.mem_cons_of_mem _ hk)
-    exact insertJob_sorted j hj (smith js)
-      (fun k hk => hrest k ((smith_perm js).subset hk)) (ih hrest)
+  have hT : SortCore.TotalPre (fun a b : {j : Job // 0 < j.p} => lead a.1 b.1) :=
+    SortCore.lexLe_totalPre (le1 := fun a b : {j : Job // 0 < j.p} => denser a.1 b.1)
+      (le2 := fun a b : {j : Job // 0 < j.p} => decide (a.1.id ≤ b.1.id))
+      ⟨fun a b c => denser_trans a.1 b.1 c.1 b.2, fun a b => by
+        simp only [Bool.or_eq_true]; exact denser_total a.1 b.1⟩
+      ⟨fun a b c h1 h2 => by simp only [decide_eq_true_eq] at *; exact String.le_trans h1 h2,
+       fun a b => by simp only [Bool.or_eq_true, decide_eq_true_eq]; exact String.le_total _ _⟩
+  have hm := List.map_mergeSort (r := fun a b : {j : Job // 0 < j.p} => lead a.1 b.1) (s := lead)
+    (f := Subtype.val) (l := js.attachWith _ hp) (fun _ _ _ _ => rfl)
+  rw [List.attachWith_map_subtype_val] at hm
+  have hs := SortCore.sortBy_sorted hT (js.attachWith _ hp)
+  unfold SortCore.Sorted SortCore.sortBy at hs
+  show List.Pairwise _ (js.mergeSort lead)
+  rw [← hm, List.pairwise_map]
+  exact hs.imp fun h => by simp only [lead, SortCore.lexLe, Bool.and_eq_true] at h; exact h.1
 
 /-- SMITH'S RULE: for jobs with positive processing times, the Smith order costs no more than any permutation. -/
 theorem smith_optimal (js : List Job) (hp : ∀ j ∈ js, 0 < j.p) :
@@ -260,7 +204,10 @@ theorem exJobs_pos : ∀ j ∈ exJobs, 0 < j.p := by decide
 theorem cost_of_smith_example :
     smith exJobs = [⟨"quick", 3, 1⟩, ⟨"mid", 2, 2⟩, ⟨"slow", 1, 3⟩] ∧
     completion (smith exJobs) = [1, 3, 6] ∧ cost (smith exJobs) = 15 ∧ cost exJobs = 27 ∧
-    cost (smith exJobs) < cost exJobs := by decide +kernel
+    cost (smith exJobs) < cost exJobs := by
+  have h : smith exJobs = [⟨"quick", 3, 1⟩, ⟨"mid", 2, 2⟩, ⟨"slow", 1, 3⟩] := by
+    simp [smith, SortCore.sortBy, exJobs, List.mergeSort, lead, SortCore.lexLe, denser]
+  rw [h]; decide +kernel
 
 /-- Non-vacuity of `smith_optimal`'s conclusion: the hypothesis holds and the given order is a permutation, so the theorem applies and gives `15 ≤ 27`. -/
 theorem smith_example_optimal : cost (smith exJobs) ≤ cost exJobs :=
