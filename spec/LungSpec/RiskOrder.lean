@@ -1,3 +1,4 @@
+import LungSpec.SortCore
 /-! # RiskOrder: test the hurdles in increasing cost over failure probability (decision 0059, principle 13; unwired)
 
 A project needs EVERY hurdle to clear (a series system). Hurdle `i` costs `c_i` to test and FAILS with probability `q_i`. They are tested one at a time, in some order, and testing stops at the
@@ -13,7 +14,7 @@ matter"). This module STATES the rule and PROVES it, by the exchange argument of
   cost of `order` when the position before it was reached with scaled reach `r` (scale `1000 ^ k` for `k` hurdles already passed): the sum over positions of `cost * (reach scaled by 1000 ^ position)
   * 1000 ^ (hurdles after it)`. So every term has the one scale `1000 ^ (n - 1)` for an order of `n ≥ 1` hurdles: `expectedCost order = expectedFrom 1 order` is the expected cost TIMES
   `1000 ^ (n - 1)`, an exact `Nat`. Two permutations of one list have the same `n`, so their costs compare directly.
-* `riskFirst` is an insertion sort by `sooner`, ties (equal ratios) by id; it is a permutation (`riskFirst_perm`) and sorted when every failure probability is positive (`riskFirst_sorted`;
+* `riskFirst` is core's stable sort (`SortCore.sortBy`, `List.mergeSort`) by `lead` (`sooner`, ties (equal ratios) by id); it is a permutation (`riskFirst_perm`) and sorted when every failure probability is positive (`riskFirst_sorted`;
   positivity is what makes `sooner` transitive, `sooner_trans`).
 
 ## The proof, in three lemmas
@@ -68,18 +69,14 @@ def sooner (a b : Hurdle) : Bool := decide (a.cost * b.failPermille ≤ b.cost *
 /-- Sorted by risk: every hurdle is at least as good to test first as each later one. -/
 def Sorted (l : List Hurdle) : Prop := List.Pairwise (fun a b => sooner a b = true) l
 
-/-- `a` goes in front of `b`: sooner, and on equal ratios the smaller id first. -/
-def lead (a b : Hurdle) : Bool := sooner a b && (!sooner b a || decide (a.id < b.id))
+/-- The order on ids that breaks a tie: `a` is at most `b`. -/
+def idLe (a b : String) : Bool := decide (a ≤ b)
 
-/-- Insert a hurdle into a list (sorted by `lead`). -/
-def insertHurdle (x : Hurdle) : List Hurdle → List Hurdle
-  | [] => [x]
-  | y :: ys => if lead x y then x :: y :: ys else y :: insertHurdle x ys
+/-- `a` goes in front of `b`: sooner, and on equal ratios the smaller id first (core's lexicographic composition, `SortCore.lexLe`). -/
+def lead (a b : Hurdle) : Bool := SortCore.lexLe sooner (SortCore.keyLe Hurdle.id idLe) a b
 
-/-- The risk-first order: an insertion sort by cost over failure probability, ties by id. -/
-def riskFirst : List Hurdle → List Hurdle
-  | [] => []
-  | h :: hs => insertHurdle h (riskFirst hs)
+/-- The risk-first order: core's stable sort (`SortCore.sortBy`) by `lead`, ties (equal ratio and id) in input order. -/
+def riskFirst (hs : List Hurdle) : List Hurdle := SortCore.sortBy lead hs
 
 /-- The expected cost is linear in the reach. -/
 theorem expectedFrom_eq_mul (l : List Hurdle) : ∀ r : Nat, expectedFrom r l = r * expectedFrom 1 l := by
@@ -206,77 +203,40 @@ theorem sooner_total (a b : Hurdle) : sooner a b = true ∨ sooner b a = true :=
   simp only [sooner, decide_eq_true_eq]
   omega
 
-theorem insertHurdle_perm (x : Hurdle) : ∀ l : List Hurdle, (insertHurdle x l).Perm (x :: l) := by
-  intro l
-  induction l with
-  | nil => exact List.Perm.refl _
-  | cons y ys ih =>
-    unfold insertHurdle
-    split
-    · exact List.Perm.refl _
-    · exact ((List.Perm.cons y ih).trans (List.Perm.swap x y ys))
-
 /-- The risk-first order is a permutation of the hurdles. -/
-theorem riskFirst_perm (hs : List Hurdle) : (riskFirst hs).Perm hs := by
-  induction hs with
-  | nil => exact List.Perm.refl _
-  | cons j js ih => exact (insertHurdle_perm j (riskFirst js)).trans (List.Perm.cons j ih)
+theorem riskFirst_perm (hs : List Hurdle) : (riskFirst hs).Perm hs :=
+  SortCore.sortBy_perm lead hs
 
 theorem lead_sooner {a b : Hurdle} (h : lead a b = true) : sooner a b = true := by
-  unfold lead at h
+  unfold lead SortCore.lexLe at h
   simp only [Bool.and_eq_true] at h
   exact h.1
 
-theorem insertHurdle_sorted (x : Hurdle) (hx : 0 < x.failPermille) :
-    ∀ l : List Hurdle, (∀ j ∈ l, 0 < j.failPermille) → Sorted l → Sorted (insertHurdle x l) := by
-  intro l
-  induction l with
-  | nil => intro _ _; exact List.pairwise_singleton _ _
-  | cons y ys ih =>
-    intro hp hs
-    have hs' : List.Pairwise (fun a b => sooner a b = true) (y :: ys) := hs
-    have hs2 := hs'
-    rw [List.pairwise_cons] at hs2
-    unfold insertHurdle
-    split
-    · rename_i hl
-      have hxy := lead_sooner hl
-      show List.Pairwise _ (x :: y :: ys)
-      rw [List.pairwise_cons]
-      refine ⟨?_, hs'⟩
-      intro z hz
-      rcases List.mem_cons.mp hz with rfl | hz
-      · exact hxy
-      · exact sooner_trans x y z (hp y (List.mem_cons_self ..)) hxy (hs2.1 z hz)
-    · rename_i hl
-      have hyx : sooner y x = true := by
-        rcases sooner_total x y with h | h
-        · unfold lead at hl
-          simp only [Bool.and_eq_true, not_and, h, Bool.not_eq_true', Bool.or_eq_true,
-            decide_eq_true_eq, true_implies] at hl
-          cases hyx : sooner y x
-          · simp [hyx] at hl
-          · rfl
-        · exact h
-      have ih' := ih (fun j hj => hp j (List.mem_cons_of_mem _ hj)) hs2.2
-      show List.Pairwise _ (y :: insertHurdle x ys)
-      rw [List.pairwise_cons]
-      refine ⟨?_, ih'⟩
-      intro z hz
-      have hz' := (insertHurdle_perm x ys).subset hz
-      rcases List.mem_cons.mp hz' with rfl | hz'
-      · exact hyx
-      · exact hs2.1 z hz'
+theorem idLe_totalPre : SortCore.TotalPre idLe where
+  trans a b c hab hbc := by
+    simp only [idLe, decide_eq_true_eq] at hab hbc ⊢
+    exact String.le_trans hab hbc
+  total a b := by
+    simp only [idLe, Bool.or_eq_true, decide_eq_true_eq]
+    exact String.le_total a b
 
 /-- The risk-first order is sorted by cost over failure probability, for hurdles that can fail. -/
 theorem riskFirst_sorted (hs : List Hurdle) (hp : ∀ j ∈ hs, 0 < j.failPermille) : Sorted (riskFirst hs) := by
-  induction hs with
-  | nil => exact List.Pairwise.nil
-  | cons j js ih =>
-    have hj : 0 < j.failPermille := hp j (List.mem_cons_self ..)
-    have hrest : ∀ k ∈ js, 0 < k.failPermille := fun k hk => hp k (List.mem_cons_of_mem _ hk)
-    exact insertHurdle_sorted j hj (riskFirst js)
-      (fun k hk => hrest k ((riskFirst_perm js).subset hk)) (ih hrest)
+  have hsoon : SortCore.TotalPre (SortCore.keyLe (fun x : {x // x ∈ hs} => x.val) sooner) :=
+    { trans := fun a b c hab hbc => sooner_trans a.val b.val c.val (hp _ b.property) hab hbc
+      total := fun a b => by
+        simp only [SortCore.keyLe, Bool.or_eq_true]
+        exact sooner_total a.val b.val }
+  have htot : SortCore.TotalPre (SortCore.keyLe (fun x : {x // x ∈ hs} => x.val) lead) :=
+    SortCore.lexLe_totalPre hsoon (SortCore.keyLe_totalPre (fun x : {x // x ∈ hs} => x.val.id) idLe_totalPre)
+  have hmap := List.map_mergeSort (r := SortCore.keyLe (fun x : {x // x ∈ hs} => x.val) lead) (s := lead)
+    (f := Subtype.val) (l := hs.attach) (fun _ _ _ _ => rfl)
+  rw [List.attach_map_subtype_val] at hmap
+  have h := SortCore.sortBy_sorted htot hs.attach
+  unfold riskFirst SortCore.sortBy
+  rw [← hmap]
+  exact List.Pairwise.imp (fun hab => lead_sooner hab)
+    ((List.pairwise_map (f := Subtype.val) (R := fun a b => lead a b = true)).mpr h)
 
 /-- THE RISK-FIRST RULE: for hurdles that can fail, testing in increasing cost over failure probability costs no more, in expectation, than any other order. -/
 theorem riskFirst_optimal (hs : List Hurdle) (hp : ∀ j ∈ hs, 0 < j.failPermille) :
@@ -328,7 +288,12 @@ theorem expensive_hard_can_wait :
     sooner cheapEasy dearHard = true ∧ sooner dearHard cheapEasy = false ∧
     riskFirst [dearHard, cheapEasy] = [cheapEasy, dearHard] ∧
     expectedCost [cheapEasy, dearHard] = 10000 ∧ expectedCost [dearHard, cheapEasy] = 10800 ∧
-    expectedCost [cheapEasy, dearHard] < expectedCost [dearHard, cheapEasy] := by decide +kernel
+    expectedCost [cheapEasy, dearHard] < expectedCost [dearHard, cheapEasy] := by
+  have h : riskFirst [dearHard, cheapEasy] = [cheapEasy, dearHard] := by
+    simp [riskFirst, SortCore.sortBy, lead, SortCore.lexLe, SortCore.keyLe, idLe, sooner,
+      dearHard, cheapEasy]
+  rw [h]
+  decide +kernel
 
 /-- Three hurdles: costs 5, 3, 2 and failure probabilities 100, 300, 600 permille. -/
 def exHurdles : List Hurdle :=
@@ -339,7 +304,11 @@ theorem expectedCost_example :
     riskFirst exHurdles = [⟨"hard", 2, 600, by decide⟩, ⟨"mid", 3, 300, by decide⟩, ⟨"slow", 5, 100, by decide⟩] ∧
     reachProduct exHurdles = 900 * 700 * 400 ∧
     expectedCost (riskFirst exHurdles) = 4600000 ∧ expectedCost (riskFirst exHurdles).reverse = 8960000 ∧
-    expectedCost (riskFirst exHurdles) < expectedCost (riskFirst exHurdles).reverse := by decide +kernel
+    expectedCost (riskFirst exHurdles) < expectedCost (riskFirst exHurdles).reverse := by
+  have h : riskFirst exHurdles = [⟨"hard", 2, 600, by decide⟩, ⟨"mid", 3, 300, by decide⟩, ⟨"slow", 5, 100, by decide⟩] := by
+    simp [riskFirst, SortCore.sortBy, List.mergeSort, lead, SortCore.lexLe, SortCore.keyLe, idLe, sooner, exHurdles]
+  rw [h]
+  decide +kernel
 
 /-- Non-vacuity of `riskFirst_optimal`: every hurdle of the witness can fail. -/
 theorem exHurdles_fail : ∀ j ∈ exHurdles, 0 < j.failPermille := by decide
