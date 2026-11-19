@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.SortCore
 /-! # LungSpec.Backlog: the steward's backlog, its readiness and its disjoint selection (decision 0053, duties 2 to 5), as a pure spec
 
 STATUS: unwired (nothing imports it; no `impl/` binds it yet). The spec lands first, the wiring after.
@@ -535,56 +536,17 @@ theorem before_antisymm {a b : Entry} (h1 : before a b = true) (h2 : before b a 
   · omega
   · exact ⟨h1, String.le_antisymm h1' h2'⟩
 
-/-- Insert into a list sorted by `before`. -/
-def insertE (e : Entry) : List Entry → List Entry
-  | [] => [e]
-  | x :: xs => if before e x then e :: x :: xs else x :: insertE e xs
+theorem before_totalPre : SortCore.TotalPre before where
+  trans a b c h1 h2 := before_trans h1 h2
+  total a b := by simpa using before_total a b
 
-/-- Insertion sort by (priority, id). -/
-def sortE : List Entry → List Entry
-  | [] => []
-  | x :: xs => insertE x (sortE xs)
+/-- The sort by (priority, id): the shared sort over core (`SortCore.sortBy`, `List.mergeSort`) by `before`. -/
+def sortE : List Entry → List Entry := SortCore.sortBy before
 
-theorem insertE_perm (e : Entry) (l : List Entry) : (insertE e l).Perm (e :: l) := by
-  induction l with
-  | nil => exact List.Perm.refl _
-  | cons x xs ih =>
-    by_cases h : before e x = true
-    · simp [insertE, h]
-    · simp only [insertE, h, Bool.false_eq_true, ite_false]
-      exact ((ih.cons x).trans (List.Perm.swap e x xs))
+theorem sortE_perm (l : List Entry) : (sortE l).Perm l := SortCore.sortBy_perm _ _
 
-theorem sortE_perm (l : List Entry) : (sortE l).Perm l := by
-  induction l with
-  | nil => exact List.Perm.refl _
-  | cons x xs ih => exact (insertE_perm x _).trans (ih.cons x)
-
-theorem insertE_sorted (e : Entry) (l : List Entry) (hl : l.Pairwise (fun a b => before a b = true)) :
-    (insertE e l).Pairwise (fun a b => before a b = true) := by
-  induction l with
-  | nil => simp [insertE]
-  | cons x xs ih =>
-    obtain ⟨h1, h2⟩ := List.pairwise_cons.1 hl
-    by_cases h : before e x = true
-    · simp only [insertE, h, ite_true]
-      refine List.pairwise_cons.2 ⟨?_, hl⟩
-      intro y hy
-      rcases List.mem_cons.1 hy with rfl | hy
-      · exact h
-      · exact before_trans h (h1 y hy)
-    · simp only [insertE, h, Bool.false_eq_true, ite_false]
-      refine List.pairwise_cons.2 ⟨?_, ih h2⟩
-      intro y hy
-      rcases List.mem_cons.1 ((insertE_perm e xs).mem_iff.1 hy) with rfl | hy
-      · rcases before_total y x with h' | h'
-        · exact absurd h' h
-        · exact h'
-      · exact h1 y hy
-
-theorem sortE_sorted (l : List Entry) : (sortE l).Pairwise (fun a b => before a b = true) := by
-  induction l with
-  | nil => simp [sortE]
-  | cons x xs ih => exact insertE_sorted x _ ih
+theorem sortE_sorted (l : List Entry) : (sortE l).Pairwise (fun a b => before a b = true) :=
+  SortCore.sortBy_sorted before_totalPre l
 
 /-- Greedy: the entries, in the order given, whose files avoid `h` (the keys held, and those of the entries taken), at most `n`. -/
 def pick : List String → Nat → List Entry → List Entry
@@ -801,22 +763,34 @@ example : en "c" ["y"] [] 3 ∉ ready goodB ⟨["c"], [], []⟩ := by decide +ke
 /-- Four entries: `p` and `q` share key `x`; `r` has `y`; `s` has `x` and `y`. -/
 def sel4 : List Entry := [en "s" ["x", "y"] [] 4, en "r" ["y"] [] 2, en "q" ["x"] [] 1, en "p" ["x"] [] 1]
 
+/-- The sort of `sel4`, by (priority, id): the shared sort is well-founded, so `decide` cannot run it and `simp` does. -/
+theorem sortE_sel4 : sortE sel4 = [en "p" ["x"] [] 1, en "q" ["x"] [] 1, en "r" ["y"] [] 2, en "s" ["x", "y"] [] 4] := by
+  simp [sortE, SortCore.sortBy, List.mergeSort, before, sel4, en]
+
+/-- The selection from `sel4`: `pick` over its sort. -/
+theorem select_sel4 (held : List String) (n : Nat) :
+    select held n sel4 = pick held n [en "p" ["x"] [] 1, en "q" ["x"] [] 1, en "r" ["y"] [] 2, en "s" ["x", "y"] [] 4] := by
+  unfold select; rw [sortE_sel4]
+
 /-- Greedy by (priority, id): `p` (priority 1, id before `q`), then `r`; `q` clashes with `p`, `s` with both. -/
-example : (select [] 5 sel4).map (·.id) = ["p", "r"] := by decide +kernel
+example : (select [] 5 sel4).map (·.id) = ["p", "r"] := by rw [select_sel4]; decide +kernel
 -- `select_bounded`: at most `n`.
-example : (select [] 1 sel4).map (·.id) = ["p"] ∧ (select [] 0 sel4).map (·.id) = [] := by decide +kernel
+example : (select [] 1 sel4).map (·.id) = ["p"] ∧ (select [] 0 sel4).map (·.id) = [] := by
+  simp only [select_sel4]; decide +kernel
 -- `select_disjoint`: `held` keys are avoided.
-example : (select ["x"] 5 sel4).map (·.id) = ["r"] := by decide +kernel
+example : (select ["x"] 5 sel4).map (·.id) = ["r"] := by rw [select_sel4]; decide +kernel
 example : disjoint (en "p" ["x"] [] 1) (en "r" ["y"] [] 2) = true ∧ disjoint (en "p" ["x"] [] 1) (en "q" ["x"] [] 1) = false := by decide
 -- `select_ready`: every selected entry is among those given (above: `p`, `r` are in `sel4`).
 example : ∀ e ∈ select [] 5 sel4, e ∈ sel4 := select_ready [] 5 sel4
 -- `select_priority`: `q` is skipped, for a clash with `p`, which runs before it; with `n = 1` it is skipped for the count too.
 example : en "q" ["x"] [] 1 ∈ sel4 ∧ en "q" ["x"] [] 1 ∉ select [] 5 sel4 ∧
     before (en "p" ["x"] [] 1) (en "q" ["x"] [] 1) = true ∧ disjoint (en "q" ["x"] [] 1) (en "p" ["x"] [] 1) = false := by
-  decide +kernel
-example : en "r" ["y"] [] 2 ∈ sel4 ∧ en "r" ["y"] [] 2 ∉ select [] 1 sel4 ∧ (select [] 1 sel4).length = 1 := by decide +kernel
+  simp only [select_sel4]; decide +kernel
+example : en "r" ["y"] [] 2 ∈ sel4 ∧ en "r" ["y"] [] 2 ∉ select [] 1 sel4 ∧ (select [] 1 sel4).length = 1 := by
+  simp only [select_sel4]; decide +kernel
 -- `select_deterministic`: a permutation of the input gives the same selection; its hypotheses hold.
-example : select [] 5 sel4 = select [] 5 sel4.reverse := by decide +kernel
+example : select [] 5 sel4 = select [] 5 sel4.reverse :=
+  select_deterministic [] 5 (List.reverse_perm _).symm (by decide)
 example : sel4.Perm sel4.reverse ∧ (sel4.map (·.id)).Nodup := ⟨List.reverse_perm _ |>.symm, by decide⟩
 
 end LungSpec.Backlog

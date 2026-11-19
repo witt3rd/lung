@@ -519,7 +519,33 @@ theorem plan_deterministic (i : Inputs) (es : List Backlog.Entry) (hp : es.Perm 
     dsimp only
     rw [hpf, hsel]
 
+/-- The selection, from the sort of its input: the shared sort is well-founded, so a witness gives the sorted list and `pick` is run by the kernel. -/
+theorem select_of_sorted (held : List String) (n : Nat) (rs l : List Backlog.Entry) (h : Backlog.sortE rs = l) :
+    Backlog.select held n rs = Backlog.pick held n l := by
+  unfold Backlog.select; rw [h]
+
+/-- The ready list of the witnesses' base inputs is `c, b, a`; its sort is `a, b, c`. -/
+theorem select_ready_cba (i : Inputs) (hr : ready i = [Backlog.en "c" ["x"] [] 3, Backlog.en "b" ["y"] [] 2, Backlog.en "a" ["x"] [] 1])
+    (held : List String) (n : Nat) :
+    Backlog.select held n (ready i) = Backlog.pick held n [Backlog.en "a" ["x"] [] 1, Backlog.en "b" ["y"] [] 2, Backlog.en "c" ["x"] [] 3] :=
+  select_of_sorted _ _ _ _ (by rw [hr]; simp [Backlog.sortE, SortCore.sortBy, List.mergeSort, Backlog.before, Backlog.en])
+
+/-- The ready list of one entry sorts to itself. -/
+theorem select_ready_c (i : Inputs) (hr : ready i = [Backlog.en "c" ["x"] [] 3]) (held : List String) (n : Nat) :
+    Backlog.select held n (ready i) = Backlog.pick held n [Backlog.en "c" ["x"] [] 3] :=
+  select_of_sorted _ _ _ _ (by rw [hr]; simp [Backlog.sortE, SortCore.sortBy])
+
+/-- Nothing ready, nothing selected. -/
+theorem select_ready_nil (i : Inputs) (hr : ready i = []) (held : List String) (n : Nat) :
+    Backlog.select held n (ready i) = [] :=
+  by rw [hr]; simp [Backlog.select, Backlog.sortE, SortCore.sortBy, Backlog.pick]
+
 /-! ## Witnesses -/
+
+/-- Runs a witness about `plan`: the selection is rewritten through the sort of the (small, known) ready list, then the kernel decides the rest. -/
+macro "plan_witness" : tactic =>
+  `(tactic| (simp (disch := decide +kernel) only [plan, feeding, feed, fed, paceFacts, select_ready_cba, select_ready_c, select_ready_nil]
+    <;> decide +kernel))
 
 /-- A backlog of three: `a` and `c` share the key `x`, `b` has `y`. -/
 def bl : Backlog.Backlog := ⟨[Backlog.en "c" ["x"] [] 3, Backlog.en "b" ["y"] [] 2, Backlog.en "a" ["x"] [] 1]⟩
@@ -535,7 +561,7 @@ def base : Inputs :=
   ⟨bl, [], [], [], [], [], chB, [], [], [], [], [], 2, 100, 2⟩
 
 /-- Feeding: `a` first (priority), then `b`; `c` clashes with `a` on `x`. -/
-theorem witness_feed : plan base = [.submit "a" ["x"], .submit "b" ["y"]] := by decide +kernel
+theorem witness_feed : plan base = [.submit "a" ["x"], .submit "b" ["y"]] := by plan_witness
 
 theorem witness_over_budget :
     Charter.mayFeed base.charter base.now base.spend = true ∧
@@ -553,7 +579,7 @@ def regressedI : Inputs := { base with floors := [⟨"cover", .higher, 80⟩], r
 theorem witness_regressed :
     plan regressedI = [.alert "regressed", .askOwner (.regressed ["cover"])] ∧
     plan { regressedI with readings := [⟨"cover", 80⟩] } = [.submit "a" ["x"], .submit "b" ["y"]] := by
-  decide +kernel
+  plan_witness
 
 theorem witness_regressed_theorem : submitted (plan regressedI) = [] :=
   plan_never_submits_when_regressed _ ["cover"] (by decide +kernel)
@@ -565,7 +591,7 @@ theorem witness_circuit :
     plan circuitI = [.alert "gate", .askOwner (.circuitOpen "gate")] ∧
     plan { base with rows := [row 1 "z" "blocked" "gate", row 2 "y" "blocked" "fuse"] } =
       [.submit "a" ["x"], .submit "b" ["y"]] := by
-  decide +kernel
+  plan_witness
 
 theorem witness_circuit_theorem : submitted (plan circuitI) = [] :=
   plan_never_submits_on_open_circuit _ "gate" (by decide +kernel)
@@ -575,17 +601,17 @@ theorem witness_only_ready :
     (ready { base with landedEarlier := ["a"], queued := ["b"], blockedEarlier := ["c"] }).map (·.id) = [] ∧
     (ready base).map (·.id) = ["c", "b", "a"] ∧
     submitted (plan { base with landedEarlier := ["a"], queued := ["b"], held := ["y"], blockedEarlier := [] }) = ["c"] := by
-  decide +kernel
+  plan_witness
 
 theorem witness_only_ready_theorem : ∃ e ∈ ready base, e.id = "a" ∧ e ∈ base.backlog.entries ∧
     (∀ d ∈ e.deps, d ∈ landedIds base) ∧ "a" ∉ base.queued ∧ "a" ∉ blockedIds base ∧ "a" ∉ landedIds base :=
-  plan_submits_only_ready base "a" (by decide +kernel)
+  plan_submits_only_ready base "a" (by rw [witness_feed]; decide +kernel)
 
 /-- Disjoint: two items were submitted and share no key; with `x` held, `a` and `c` wait. -/
 theorem witness_disjoint :
     submits (plan base) = [("a", ["x"]), ("b", ["y"])] ∧
     submitted (plan { base with held := ["x"], queued := ["q"], freeSlots := 3 }) = ["b"] := by
-  decide +kernel
+  plan_witness
 
 theorem witness_disjoint_theorem : (∀ p ∈ submits (plan base), ∀ k ∈ p.2, k ∉ base.held) ∧
     (submits (plan base)).Pairwise (fun p q => ∀ k ∈ p.2, k ∉ q.2) :=
@@ -596,7 +622,7 @@ theorem witness_bounded :
     (submitted (plan base)).length = 2 ∧ (Pace.decide (paceFacts base)).fed = 2 ∧
     (submitted (plan { base with queued := ["q"] })).length = 1 ∧
     (submitted (plan { base with freeSlots := 9 })).length = 2 := by
-  decide +kernel
+  plan_witness
 
 theorem witness_bounded_theorem : (submitted (plan base)).length ≤ (Pace.decide (paceFacts base)).fed ∧
     (submitted (plan base)).length ≤ base.freeSlots - base.queued.length ∧
@@ -619,7 +645,7 @@ theorem witness_proposes :
       [.submit "a" ["x"], .submit "b" ["y"]] ∧
     plan { goalI with readings := [] } =
       [.submit "a" ["x"], .submit "b" ["y"], .proposeGoalChange "cover" .metricUnmeasured] := by
-  decide +kernel
+  plan_witness
 
 theorem witness_proposes_theorem :
     (∀ a ∈ plan goalI, ∀ m w, a = .proposeGoalChange m w → ∃ g ∈ goalI.goals, g.metric = m ∧ g.target ≠ none) ∧
@@ -634,7 +660,7 @@ def stallH : List Health.Entry := [⟨"cover", 1, 80, 80⟩, ⟨"cover", 2, 80, 
 theorem witness_stalled :
     plan { goalI with goals := [⟨"g", "cover", 1, some 99⟩], readings := [⟨"cover", 85⟩], history := stallH } =
       [.submit "a" ["x"], .submit "b" ["y"], .proposeGoalChange "cover" .metricStalled] := by
-  decide +kernel
+  plan_witness
 
 /-- Deterministic: the reversed backlog gives the same ids; the hypotheses hold. -/
 theorem witness_deterministic :
