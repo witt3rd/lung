@@ -1,4 +1,5 @@
 import LungSpec.Pace
+import LungSpec.SortCore
 /-! # Flow: Little's law on a finite trace, saturating throughput, and a forecast as an interval from history
 
 Decision 0059, principles 5 and 8 (a theory of stewardship). UNWIRED: nothing in `impl/` imports this module. A steward, a dashboard and the scorecard read these functions instead of each writing its own arithmetic. Nothing here names a project, a host or a person.
@@ -7,7 +8,7 @@ Decision 0059, principles 5 and 8 (a theory of stewardship). UNWIRED: nothing in
 
 **Part 2, why a queue deeper than the capacity adds latency and no output.** `served queued capacity = min queued capacity` per tick. `served_saturates`: at or above the capacity it serves the capacity, and `served_flat`: two queues both at or above the capacity serve the same, so the depth beyond the capacity buys no output. `servedAfter` runs the queue for `t` ticks, first come first served: `servedAfter_eq` says it served `min queued (capacity * t)`, the first that many positions. `extra_queue_adds_wait`: the item at position `k` is still waiting after `t` ticks whenever `capacity * t ≤ k`, so it waits at least `k / capacity` ticks (stated without division); `served_by_tick`: it is served by tick `t` as soon as `k < capacity * t`, so the bound is tight. The link to `LungSpec.Pace`: `pace_feed_le_room` (the feed count never exceeds `freeSlots - queued`) and `pace_feed_fills_capacity` (a queue at or below the capacity stays at or below it after feeding): feeding to capacity, never beyond.
 
-**Part 3, the forecast.** `quantile h q` is the q-permille order statistic of a history by the nearest-rank rule over `sortNat h`, an insertion sort proved sorted (`sortNat_sorted`) and a permutation (`sortNat_perm`); the empty history gives 0 (`quantile_nil`), and a non-empty history gives one of its own values (`quantile_mem`). `forecast remaining capacity h qlo qhi` is `rounds = ceil (remaining / capacity)` times the quantiles: the interval `(rounds * quantile qlo, rounds * quantile qhi)` in the history's unit (`rounds_covers`: the rounds hold the remaining work). **The typed answer, chosen:** `Forecast` has `interval lo hi`, `noCapacity` (work remains and the capacity is 0) and `noHistory` (work remains, capacity is positive, and there is no history). A pair of numbers would have to make up a number for those two cases (0 would say "now", a big one would say "late") and a reader could not tell it from a measurement; a refusal says what is missing. With nothing remaining the answer is `interval 0 0` whatever the capacity and the history (`forecast_zero_remaining`).
+**Part 3, the forecast.** `quantile h q` is the q-permille order statistic of a history by the nearest-rank rule over `sortNat h`, `SortCore.sortBy` under `Nat.ble`, proved sorted (`sortNat_sorted`) and a permutation (`sortNat_perm`); the empty history gives 0 (`quantile_nil`), and a non-empty history gives one of its own values (`quantile_mem`). `forecast remaining capacity h qlo qhi` is `rounds = ceil (remaining / capacity)` times the quantiles: the interval `(rounds * quantile qlo, rounds * quantile qhi)` in the history's unit (`rounds_covers`: the rounds hold the remaining work). **The typed answer, chosen:** `Forecast` has `interval lo hi`, `noCapacity` (work remains and the capacity is 0) and `noHistory` (work remains, capacity is positive, and there is no history). A pair of numbers would have to make up a number for those two cases (0 would say "now", a big one would say "late") and a reader could not tell it from a measurement; a refusal says what is missing. With nothing remaining the answer is `interval 0 0` whatever the capacity and the history (`forecast_zero_remaining`).
 
 The function BOUNDS what is computed from the history it is given. That the future resembles the history is an assumption, not a theorem: nothing here proves or checks it.
 
@@ -156,66 +157,22 @@ theorem pace_feed_fills_capacity (f : Pace.Facts) (h : f.queued ≤ f.freeSlots)
 
 /-! ## Part 3: the forecast, an interval from history -/
 
-/-- Insert into a sorted list. -/
-def insertNat (x : Nat) : List Nat → List Nat
-  | [] => [x]
-  | y :: ys => if x ≤ y then x :: y :: ys else y :: insertNat x ys
-
-/-- Insertion sort, ascending. -/
-def sortNat : List Nat → List Nat
-  | [] => []
-  | x :: xs => insertNat x (sortNat xs)
-
-theorem insertNat_perm (x : Nat) : ∀ l : List Nat, (insertNat x l).Perm (x :: l)
-  | [] => List.Perm.refl _
-  | y :: ys => by
-    unfold insertNat
-    split
-    · exact List.Perm.refl _
-    · exact ((insertNat_perm x ys).cons y).trans (List.Perm.swap x y ys)
+/-- Ascending sort: `SortCore.sortBy` (core's merge sort) under `Nat.ble`. -/
+def sortNat (l : List Nat) : List Nat := SortCore.sortBy Nat.ble l
 
 /-- The sort returns a permutation of its input. -/
-theorem sortNat_perm : ∀ l : List Nat, (sortNat l).Perm l
-  | [] => List.Perm.refl _
-  | x :: xs => by
-    unfold sortNat
-    exact (insertNat_perm x (sortNat xs)).trans ((sortNat_perm xs).cons x)
-
-theorem insertNat_sorted (x : Nat) : ∀ l : List Nat, l.Pairwise (· ≤ ·) → (insertNat x l).Pairwise (· ≤ ·)
-  | [], _ => by simp [insertNat]
-  | y :: ys, hp => by
-    rw [List.pairwise_cons] at hp
-    obtain ⟨hy, hys⟩ := hp
-    unfold insertNat
-    split
-    · rename_i hxy
-      rw [List.pairwise_cons]
-      refine ⟨?_, List.pairwise_cons.mpr ⟨hy, hys⟩⟩
-      intro b hb
-      rcases List.mem_cons.mp hb with rfl | hb
-      · exact hxy
-      · exact Nat.le_trans hxy (hy b hb)
-    · rename_i hxy
-      rw [List.pairwise_cons]
-      refine ⟨?_, insertNat_sorted x ys hys⟩
-      intro b hb
-      have hm := (insertNat_perm x ys).mem_iff.mp hb
-      rcases List.mem_cons.mp hm with rfl | hm
-      · omega
-      · exact hy b hm
+theorem sortNat_perm (l : List Nat) : (sortNat l).Perm l := SortCore.sortBy_perm _ l
 
 /-- The sort returns an ascending list. -/
-theorem sortNat_sorted : ∀ l : List Nat, (sortNat l).Pairwise (· ≤ ·)
-  | [] => by simp [sortNat]
-  | x :: xs => by
-    unfold sortNat
-    exact insertNat_sorted x _ (sortNat_sorted xs)
+theorem sortNat_sorted (l : List Nat) : (sortNat l).Pairwise (· ≤ ·) :=
+  (SortCore.sortBy_sorted SortCore.ble_totalPre l).imp (fun h => Nat.ble_eq.mp h)
 
 /-- The q-permille order statistic of a history: the element of the ascending sort at index `min (n - 1) (q * n / 1000)` (so 0 is the least, 1000 the greatest, 500 an upper median). The empty history gives 0: the total function says nothing there, and `forecast` refuses before it uses it. -/
 def quantile (h : List Nat) (q : Nat) : Nat :=
   (sortNat h).getD (min ((sortNat h).length - 1) (q * (sortNat h).length / 1000)) 0
 
-theorem quantile_nil (q : Nat) : quantile [] q = 0 := rfl
+theorem quantile_nil (q : Nat) : quantile [] q = 0 := by
+  simp [quantile, sortNat, SortCore.sortBy]
 
 theorem getD_lt (s : List Nat) (i : Nat) (hi : i < s.length) : s.getD i 0 = s[i] := by
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
@@ -436,43 +393,56 @@ theorem witness_pace_feed :
     (Pace.decide ⟨4, 1, 5⟩).fed = 3 ∧ 1 + (Pace.decide ⟨4, 1, 5⟩).fed ≤ 4 ∧ 1 ≤ 4 ∧
     (Pace.decide ⟨2, 2, 5⟩).fed = 0 := by decide +kernel
 
-theorem witness_sort : sortNat [3, 1, 2, 1] = [1, 1, 2, 3] := by decide +kernel
+theorem witness_sort : sortNat [3, 1, 2, 1] = [1, 1, 2, 3] := by
+  simp [sortNat, SortCore.sortBy, List.mergeSort]
+
+theorem sort_ex : sortNat [5, 1, 9, 3] = [1, 3, 5, 9] := by simp [sortNat, SortCore.sortBy, List.mergeSort]
+
+theorem sort_ex10 : sortNat [50, 10, 90, 30] = [10, 30, 50, 90] := by
+  simp [sortNat, SortCore.sortBy, List.mergeSort]
+
+theorem quantile_ex (q : Nat) : quantile [5, 1, 9, 3] q = [1, 3, 5, 9].getD (min 3 (q * 4 / 1000)) 0 := by
+  simp [quantile, sort_ex]
+
+theorem quantile_ex10 (q : Nat) : quantile [50, 10, 90, 30] q = [10, 30, 50, 90].getD (min 3 (q * 4 / 1000)) 0 := by
+  simp [quantile, sort_ex10]
 
 theorem witness_quantile :
     quantile [] 500 = 0 ∧ quantile [5, 1, 9, 3] 0 = 1 ∧ quantile [5, 1, 9, 3] 500 = 5 ∧ quantile [5, 1, 9, 3] 1000 = 9 := by
-  decide +kernel
+  simp [quantile_nil, quantile_ex]
 
-theorem witness_quantile_mem : quantile [5, 1, 9, 3] 500 ∈ [5, 1, 9, 3] := by decide +kernel
+theorem witness_quantile_mem : quantile [5, 1, 9, 3] 500 ∈ [5, 1, 9, 3] := quantile_mem _ _ (by simp)
 
-theorem witness_quantile_mono : (0 : Nat) ≤ 500 ∧ quantile [5, 1, 9, 3] 0 ≤ quantile [5, 1, 9, 3] 500 := by decide +kernel
+theorem witness_quantile_mono : (0 : Nat) ≤ 500 ∧ quantile [5, 1, 9, 3] 0 ≤ quantile [5, 1, 9, 3] 500 :=
+  ⟨by decide, quantile_mono _ _ _ (by decide)⟩
 
-theorem witness_quantile_scales : quantile ([5, 1, 9, 3].map (fun x => 10 * x)) 500 = 10 * quantile [5, 1, 9, 3] 500 := by
-  decide +kernel
+theorem witness_quantile_scales : quantile ([5, 1, 9, 3].map (fun x => 10 * x)) 500 = 10 * quantile [5, 1, 9, 3] 500 :=
+  quantile_scales _ _ _
 
 theorem witness_rounds : rounds 7 3 = 3 ∧ rounds 6 3 = 2 ∧ rounds 0 3 = 0 ∧ 7 ≤ 3 * rounds 7 3 ∧ 3 * rounds 7 3 < 7 + 3 := by
-  decide +kernel
+  simp [rounds]
 
-theorem witness_forecast : forecast 7 3 [5, 1, 9, 3] 100 900 = .interval 3 27 := by decide +kernel
+theorem witness_forecast : forecast 7 3 [5, 1, 9, 3] 100 900 = .interval 3 27 := by simp [forecast, rounds, quantile_ex]
 
 theorem witness_forecast_zero_remaining : forecast 0 0 [] 100 900 = .interval 0 0 ∧ forecast 0 3 [4] 100 900 = .interval 0 0 := by
-  decide +kernel
+  simp [forecast]
 
-theorem witness_forecast_no_capacity : forecast 5 0 [4] 100 900 = .noCapacity := by decide +kernel
+theorem witness_forecast_no_capacity : forecast 5 0 [4] 100 900 = .noCapacity := by simp [forecast]
 
-theorem witness_forecast_empty_history : forecast 5 2 [] 100 900 = .noHistory := by decide +kernel
+theorem witness_forecast_empty_history : forecast 5 2 [] 100 900 = .noHistory := by simp [forecast]
 
 theorem witness_forecast_lo_le_hi :
-    (100 : Nat) ≤ 900 ∧ forecast 7 3 [5, 1, 9, 3] 100 900 = .interval 3 27 ∧ (3 : Nat) ≤ 27 := by decide +kernel
+    (100 : Nat) ≤ 900 ∧ forecast 7 3 [5, 1, 9, 3] 100 900 = .interval 3 27 ∧ (3 : Nat) ≤ 27 := by simp [forecast, rounds, quantile_ex]
 
 theorem witness_forecast_monotone_in_remaining :
     forecast 4 3 [5, 1, 9, 3] 100 900 = .interval 2 18 ∧ forecast 7 3 [5, 1, 9, 3] 100 900 = .interval 3 27 ∧
-    (2 : Nat) ≤ 3 ∧ (18 : Nat) ≤ 27 ∧ (4 : Nat) ≤ 7 := by decide +kernel
+    (2 : Nat) ≤ 3 ∧ (18 : Nat) ≤ 27 ∧ (4 : Nat) ≤ 7 := by simp [forecast, rounds, quantile_ex]
 
 theorem witness_forecast_monotone_in_capacity :
     forecast 7 3 [5, 1, 9, 3] 100 900 = .interval 3 27 ∧ forecast 7 4 [5, 1, 9, 3] 100 900 = .interval 2 18 ∧
-    (2 : Nat) ≤ 3 ∧ (18 : Nat) ≤ 27 ∧ (3 : Nat) ≤ 4 := by decide +kernel
+    (2 : Nat) ≤ 3 ∧ (18 : Nat) ≤ 27 ∧ (3 : Nat) ≤ 4 := by simp [forecast, rounds, quantile_ex]
 
 theorem witness_forecast_scales :
-    forecast 7 3 ([5, 1, 9, 3].map (fun x => 10 * x)) 100 900 = .interval 30 270 := by decide +kernel
+    forecast 7 3 ([5, 1, 9, 3].map (fun x => 10 * x)) 100 900 = .interval 30 270 := by simp [forecast, rounds, quantile_ex10]
 
 end LungSpec.Flow
