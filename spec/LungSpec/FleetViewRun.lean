@@ -11,13 +11,13 @@ The console's view of the live pool (`LungSpec.FleetProject.view`) as ONE canoni
 
 * THE TREND BUCKET is the host profile's `fleet_bucket_seconds` (`bucketOf`): a typed field read by a specified reader. Absent (or null) is a refusal that says the key is missing; a value that is not a positive whole number is a refusal that names the key. There is no default number of ours.
 * THE CHARTERS are the `*.json` files of a directory (`chartersDirOf`: the operator's `LUNG_CHARTERS_DIR`, else `docs/charters`), read in name order, each by `Charter.decode`; a file that cannot be read, is not JSON, does not decode, or repeats another's project is a refusal (`chartersOf`): nothing is skipped.
-* THE ROWS are read by `FleetProject.liveOf` and `finishedOf` through `PoolRowsRead.readRows`: one row that cannot be read refuses the whole view (`readLives`, `readFinished`), never skipped, never defaulted.
+* THE ROWS are read by `FleetProject.liveOf` and `finishedOf` line by line (`FleetProject.viewOfLines`): the rows they accept make the sections EXACTLY as if the refused rows were absent, and each refused row is one `unreadableRow` alert (its reason carried as data), never skipped silently, never defaulted, and never the end of the view. A landed outcome without a sha is a landed row with a null `landed_sha`.
 * THE DOCUMENT (`document`): each section is sorted by key (`sortSec`), so the same pool gives the same bytes whatever order the store listed the rows in; a section's keys stay distinct.
-* THE PROGRAM (`run`): the environment (the profile's path, the charters' directory), the profile, then the charters, then the store (snapshot, then outcomes), then the clock; the first failure ends the run with its exit code (2 a refusal, 3 an unreachable store) and one line on stderr, and nothing is printed; only a complete view is printed.
+* THE PROGRAM (`run`): the environment (the profile's path, the charters' directory), the profile, then the charters, then the store (snapshot, then outcomes), then the clock; the first failure of the I/O (a profile key, a charter file, the store) ends the run with its exit code (2 a refusal, 3 an unreachable store) and one line on stderr, and nothing is printed; a ROW that cannot be read never does (below).
 
 Proved (each beside a non-vacuity witness): `sortSec_perm`, `sortSec_nodupKeys`, `sortSec_sorted` (the order is by key and loses and adds no row), `sectionJson_size` (one object per row); `bucketOf_missing`, `bucketOf_zero` and `bucketOf_ok`
 (absent is a refusal naming the key, zero is refused, a positive whole number is read); `chartersDirOf_env` and `chartersDirOf_none`; `chartersOf_nil`, `chartersOf_unreadable` (a `*.json` file that cannot be read is refused) and `chartersOf_ignores_other` (a file that is not `*.json` is not read);
-`readLives_nil` (the reading of no rows is no rows; a bad row refuses the whole reading by `PoolRowsRead.readRowsFrom`, and the binary's test refuses a malformed row); `run_no_bucket` (`run` is `runWith` that prints the document: `fleet-publish` sends it instead, `LungSpec.FleetPublish`; a profile without the key refuses with exit 2, one line on stderr, and neither reads the store nor prints). -/
+`viewOf_nil` (no rows, the view of no rows; the refusal theorems are `FleetProject`'s: `viewBad_rows`, `viewBad_alerts`, `viewOfParsed_refusal_irrelevant`, `viewOfParsed_alerts_nodupKeys`, and the binary's test prints a document with a malformed row); `run_no_bucket` (`run` is `runWith` that prints the document: `fleet-publish` sends it instead, `LungSpec.FleetPublish`; a profile without the key refuses with exit 2, one line on stderr, and neither reads the store nor prints). -/
 namespace LungSpec.FleetViewRun
 open Lean LungSpec.FleetView
 
@@ -105,13 +105,13 @@ example : isCharterFile "x.json" = true ∧ isCharterFile "x.txt" = false := by 
 
 /-! ## The rows -/
 
-/-- The snapshot's rows, typed: the first row that cannot be read refuses the reading. -/
-def readLives (lines : List String) : Except String (List FleetProject.Live) := PoolRowsRead.readRows "snapshot" FleetProject.liveOf lines
+/-- The view of the store's lines (`FleetProject.viewOfLines`): the rows the typed readers accept make the sections, and each row they refuse is one `unreadableRow` alert; a row never refuses the view. -/
+def viewOf (tenant : String) (now bucket : Nat) (snap outs : List String) (cs : List Charter.Charter) : FleetProject.View :=
+  FleetProject.viewOfLines tenant now bucket snap outs cs
 
-/-- The outcomes' rows, typed: the first row that cannot be read refuses the reading. -/
-def readFinished (lines : List String) : Except String (List FleetProject.Finished) := PoolRowsRead.readRows "outcomes" FleetProject.finishedOf lines
-
-theorem readLives_nil : readLives [] = .ok [] := rfl
+/-- No rows, no refused rows: the view of nothing is the view of no rows. -/
+theorem viewOf_nil (t : String) (n b : Nat) (c : List Charter.Charter) : viewOf t n b [] [] c = FleetProject.view t n b [] [] c :=
+  FleetProject.viewBad_nil t n b [] [] c
 
 /-! ## The document -/
 
@@ -194,14 +194,8 @@ def runWith {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) (k : S
           match ← p.outcomes with
           | .error e => do p.errLine e.message; pure e.exit
           | .ok outs =>
-            match readLives snap with
-            | .error w => do p.errLine s!"lung-queue: fleet-view: {w}"; pure QueueCli.exitRefused
-            | .ok lives =>
-              match readFinished outs with
-              | .error w => do p.errLine s!"lung-queue: fleet-view: {w}"; pure QueueCli.exitRefused
-              | .ok fins =>
-                let ms ← p.nowMs
-                k (render (FleetProject.view tenant (ms / 1000) bucket lives fins cs))
+            let ms ← p.nowMs
+            k (render (viewOf tenant (ms / 1000) bucket snap outs cs))
 
 /-- `lung-queue fleet-view TENANT`: `runWith` that prints the document once and exits 0. -/
 def run {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) : m Nat :=

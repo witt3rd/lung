@@ -2,7 +2,7 @@
 # Offline test of `lung-queue fleet-view TENANT` (LungSpec.FleetViewRun): the product binary at its process boundary, with a fake `psql` (the store: it answers the snapshot and the outcomes
 # from files) and a throwaway host profile and charters directory. What it pins: the document is valid JSON with the six sections; a known set of rows gives the exact expected document (a golden:
 # the clock is the only thing the binary reads that the test cannot fix, so the rows are chosen to make no section depend on it: a charter without a budget, a bucket longer than the age of the pool);
-# a profile without `fleet_bucket_seconds` is refused with the typed message that says the key is missing, and the store is never asked; a malformed row is refused, not skipped, and nothing is printed.
+# a profile without `fleet_bucket_seconds` is refused with the typed message that says the key is missing, and the store is never asked; a malformed row is one `unreadableRow` alert beside the rows that read, and a landed outcome without a sha is a landed row with a null sha (exit 0, the document printed).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . .land/tool/lib/ran.sh
@@ -54,17 +54,25 @@ for v in 0 '"x"' -5 1.5; do
   rc=0; PROFILE="$T/profile.bad.json" view loamis || rc=$?
   [ "$rc" = 2 ] && grep -q 'fleet_bucket_seconds' "$T/err" && [ ! -s "$T/out" ] && ran_case || fail "a bucket of $v was not refused (exit $rc)"
 done
-# a malformed row is refused, never skipped: the whole view is refused and nothing is printed
+# a malformed row is NOT the end of the view: the document prints (exit 0), the readable rows are those of the same pool without it, and the row is one `unreadableRow` alert
 cp "$T/snapshot" "$T/snapshot.good"; echo 'this is not a row' >> "$T/snapshot"
 rc=0; view loamis || rc=$?
-[ "$rc" = 2 ] && grep -q 'snapshot row 4' "$T/err" && [ ! -s "$T/out" ] && ran_case || fail "a snapshot row that is not JSON was skipped or not refused (exit $rc)"
-cp "$T/snapshot.good" "$T/snapshot"; sed 's/"gen":1/"gen":"x"/' "$T/snapshot.good" > "$T/snapshot"
+[ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row | [.kind, .subject])' "$T/out")" = '[["unreadableRow","snapshot row 4"]]' ] \
+  && [ "$(jq -S -c '.sections.queue' "$T/out")" = "$(jq -S -c '.sections.queue' "$T/got.json")" ] && ran_case || fail "a snapshot row that is not JSON blanked the view or was not one alert (exit $rc)"
+sed 's/"gen":1/"gen":"x"/' "$T/snapshot.good" > "$T/snapshot"
 rc=0; view loamis || rc=$?
-[ "$rc" = 2 ] && grep -q 'snapshot row 3' "$T/err" && [ ! -s "$T/out" ] && ran_case || fail "a snapshot row with a field of the wrong type was skipped or not refused (exit $rc)"
+[ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row | [.kind, .subject])' "$T/out")" = '[["unreadableRow","snapshot row 3"]]' ] && [ "$(jq -r '.sections.alerts[0].row.message_id' "$T/out")" = 3 ] \
+  && [ "$(jq -r '.sections.alerts[0].row.project' "$T/out")" = p ] && [ "$(jq -c '.sections.queue | map(.row.id)' "$T/out")" = '["a","b","d"]' ] && ran_case || fail "a snapshot row with a field of the wrong type was not one alert next to the others (exit $rc)"
 cp "$T/snapshot.good" "$T/snapshot"
+# a landed outcome WITHOUT a sha is a landed row with a null sha, and one malformed outcome is an alert beside it: the document prints, exit 0
 echo '{"msg_id":11,"id":"e","gen":1,"host":"h1","at":1000,"body":{"outcome":"landed","project":"p"}}' >> "$T/outcomes"
+echo '{"msg_id":12,"id":"f","gen":1,"host":"h1","at":1000,"body":{"outcome":"finished","project":"p"}}' >> "$T/outcomes"
 rc=0; view loamis || rc=$?
-[ "$rc" = 2 ] && grep -q 'outcomes row 2' "$T/err" && [ ! -s "$T/out" ] && ran_case || fail "a landed outcome with no sha was skipped or not refused (exit $rc)"
+[ "$rc" = 0 ] && [ "$(jq -c '.sections.queue[] | select(.key == "e") | .row | [.state, .landed_sha]' "$T/out")" = '["landed",null]' ] \
+  && [ "$(jq -c '.sections.queue[] | select(.key == "d") | .row | [.state, .landed_sha]' "$T/out")" = '["landed","abc1234"]' ] \
+  && [ "$(jq -c '.sections.alerts | map(.row | [.kind, .subject])' "$T/out")" = '[["unreadableRow","outcomes row 3"]]' ] \
+  && [ "$(jq -r '.sections.portfolio[0].row.alerts' "$T/out")" = 1 ] && ran_case || fail "a landed outcome without a sha, and a malformed outcome, were not a null-sha landed row and one alert (exit $rc)"
+sed -i '$d' "$T/outcomes"; sed -i '$d' "$T/outcomes"
 # a charter that does not decode is refused too
 printf '{"project":"p","repoUrl":""}' > "$T/charters/bad.json"; sed -i '$d' "$T/outcomes"
 rc=0; view loamis || rc=$?

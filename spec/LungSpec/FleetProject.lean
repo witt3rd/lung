@@ -22,11 +22,15 @@ name. A `pending` item with a dependency that ended blocked or cancelled is `blo
 
 Proved (each beside a witness): `uniq_nodup`, `mem_uniq` (the dedup of ids); `queueRows_ids`, `queueRows_nodup`, `queueRows_length` (exactly one row per distinct item id; keys distinct); `mem_itemIds` (every live id and every finished id has its row);
 `QState.name_injective`, `ofPool_total`, `ofPool_landed_iff`, `stateKind_ofPool`, `fateState_ofPool` (the state mapping is total, one board state each, and the board's states are the pool's); `tally_get`, `tally_total`, `projectRow_counts`,
-`portfolio_total` (the counts of a `ProjectRow` are exactly the counts of that project's rows, and the six counts add up to the number of its rows); `queueRows_landed_sha`, `queueRows_sha_iff`, `queueRows_ready_no_sha`,
-`queueRows_blocked_kind` (a landed row has a sha, a ready row none, a blocked row a kind); `workerRows_length`, `workerRows_claimed` (one worker row per claimed item); `spentOf_budget`, `spentOf_no_budget`, `budgetPicoOf_charter` (spend within the
+`portfolio_total` (the counts of a `ProjectRow` are exactly the counts of that project's rows, and the six counts add up to the number of its rows); `queueRows_finished_sha`, `queueRows_landed_row`, `queueRows_sha_landed`, `queueRows_ready_no_sha`,
+`queueRows_blocked_kind` (a landed row carries the outcome's sha, or a null one when the outcome has none: outcomes recorded before `landedSha` existed; only a landed row has a sha, a ready row none, a blocked row a kind); `workerRows_length`, `workerRows_claimed` (one worker row per claimed item); `spentOf_budget`, `spentOf_no_budget`, `budgetPicoOf_charter` (spend within the
 charter's period, in pico-dollars); `trendRows_length`, `trendRows_whole` (a trend point per whole bucket, the bucket an input); `digestRows_lines` (one line per project, `FleetView.digestLine`); `view_congr`, `view_queue_ignores_now` (the view
 is a function of its inputs); `view_nodupKeys` (each section's keys are distinct, `FleetView.nodupKeys`); `view_delta_apply` (the delta between two successive views is `FleetView.diff`, and applying it to the old view gives the new one by lookup:
 `FleetView.diff_apply`).
+REFUSED ROWS (an unreadable row is an alert, never the end of the view): `readLine`/`readAll` read each line, `accepted` and `refused` split them; `readAll_length`, `accepted_refused_length` (every line is accepted or refused, once), `accepted_readAll_filter` and `viewOfParsed_refusal_irrelevant` (refusing a row changes nothing about the
+other rows' keys or values: the accepted rows and the queue, workers and trend are exactly those of the input without the refused lines), `refused_pos`, `refused_pos_nodup`, `Unreadable.subject_injective`, `viewOfParsed_alerts_nodupKeys` (each refused row is exactly one `unreadableRow` alert, with distinct keys),
+`viewBad_mem`, `viewBad_alerts`, `viewBad_alerts_length`, `viewBad_rows`, `viewBad_nil`, `viewBad_only_bad` (a view of only refused rows has empty queue sections and one alert per row), `portfolioWith_alerts`, `portfolioWith_projects`, `portfolioWith_unnamed` (a refused row that names its project is counted in that project's portfolio row, one that names none is in the alerts section only);
+`fateOfEnding_landed`, `fateOfEnding_landed_iff`, `fateState_ofPool` (a landed ending carries the outcome's sha or none; the reader refuses nothing for want of one). The alert row's extra fields `reason`, `message_id` and `project` are ignored by the console's decoder; the delta of the alerts section is `FleetView.diff` as for every section (`view_delta_apply`).
 
 Not proved: that the store's rows are the rows the readers are given, that the caller's `Run` is the host's run record, and `Faithful` (a hypothesis of `diff_apply`, true of any row built once). Honest gaps, each a typed field the store does not yet write:
 the snapshot has no claim time (`lung.hold.at`), so a claimed row's `at` and a worker's seconds since the claim fall back on the enqueue time unless a `Run` says; a finished item with no live row has no `class`, `priority`, `deps` or `title`. -/
@@ -92,7 +96,7 @@ structure Live where
 
 /-- How a finished item ended, as the board needs it: landed (with the commit), blocked (with its kind word), or cancelled. -/
 inductive Fate where
-  | landed (sha : String)
+  | landed (sha : Option String)
   | blocked (kind : String)
   | cancelled
   deriving DecidableEq, Repr
@@ -109,13 +113,13 @@ structure Finished where
   wallS : Option Nat
   deriving DecidableEq, Repr
 
-/-- The fate an ending and its two typed words give. A landed ending needs its sha (`PoolEvent.word_landed_iff`: landed only with a commit), and has none without it. `done` and `needsClarification` are not landed: blocked, the row's own kind or else the ending's own name. -/
-def fateOfEnding : Ending → Option String → Option String → Option Fate
-  | .landed, _, sha => sha.map Fate.landed
-  | .blocked, kind, _ => some (.blocked (kind.getD "blocked"))
-  | .done, kind, _ => some (.blocked (kind.getD "done"))
-  | .needsClarification, kind, _ => some (.blocked (kind.getD "needsClarification"))
-  | .cancelled, _, _ => some .cancelled
+/-- The fate an ending and its two typed words give, TOTAL. A landed ending carries the sha the outcome named, or none: outcomes recorded before the `landedSha` field existed are landed rows with a null sha (the contract's `landed_sha` is `string | null`), never a refusal. `done` and `needsClarification` are not landed: blocked, the row's own kind or else the ending's own name. -/
+def fateOfEnding : Ending → Option String → Option String → Fate
+  | .landed, _, sha => .landed sha
+  | .blocked, kind, _ => .blocked (kind.getD "blocked")
+  | .done, kind, _ => .blocked (kind.getD "done")
+  | .needsClarification, kind, _ => .blocked (kind.getD "needsClarification")
+  | .cancelled, _, _ => .cancelled
 
 /-- A number that may be absent or null (the store writes null for "not reported"); a present non-number is refused. -/
 def number? (j : Json) (k : String) : Except String (Option Nat) :=
@@ -130,24 +134,21 @@ def liveOf (j : Json) : Except String Live := do
   let b ← record j "body"
   return { snap := s, project := ← text b "project", intent := (← text? b "intent").getD "" }
 
-/-- A finished row, typed: `PoolRowsRead.outOf` and the body's `kind`, `landedSha`, `project`, `spentPico`, `wallS`. A landed outcome with no `landedSha` is refused by name. -/
+/-- A finished row, typed: `PoolRowsRead.outOf` and the body's `kind`, `landedSha`, `project`, `spentPico`, `wallS`. A landed outcome with no `landedSha` is a landed fate with no sha. -/
 def finishedOf (j : Json) : Except String Finished := do
   let o ← outOf j
   let b ← record j "body"
   let kind ← text? b "kind"
   let sha ← text? b "landedSha"
-  match fateOfEnding o.ending kind sha with
-  | none => .error "outcome: a landed outcome names no landedSha"
-  | some fate =>
-    return { msg := o.msg, id := o.id, host := o.host, tick := o.tick, fate := fate, project := ← text? b "project",
-             spentPico := ← number? b "spentPico", wallS := ← number? b "wallS" }
+  return { msg := o.msg, id := o.id, host := o.host, tick := o.tick, fate := fateOfEnding o.ending kind sha, project := ← text? b "project",
+           spentPico := ← number? b "spentPico", wallS := ← number? b "wallS" }
 
-/-- Only a landed ending with no sha has no fate. -/
-theorem fateOfEnding_none_iff (e : Ending) (k s : Option String) : fateOfEnding e k s = none ↔ e = .landed ∧ s = none := by
-  cases e <;> cases s <;> simp [fateOfEnding]
+/-- A landed ending carries exactly the sha the outcome named, present or absent: the reader refuses nothing for want of one. -/
+theorem fateOfEnding_landed (k : Option String) (sha : Option String) : fateOfEnding .landed k sha = .landed sha := rfl
 
-/-- A landed fate carries the sha the outcome named. -/
-theorem fateOfEnding_landed (k : Option String) (sha : String) : fateOfEnding .landed k (some sha) = some (.landed sha) := rfl
+/-- Only a landed ending has a landed fate. -/
+theorem fateOfEnding_landed_iff (e : Ending) (k s : Option String) : (∃ x, fateOfEnding e k s = .landed x) ↔ e = .landed := by
+  cases e <;> simp [fateOfEnding]
 
 /-! ## One row per item -/
 
@@ -180,7 +181,7 @@ example : firstLine "" = "" := by decide +kernel
 inductive PState where
   | pending (delayed : Bool)
   | claimed (host : String)
-  | landed (sha : String)
+  | landed (sha : Option String)
   | blocked (kind : String)
   | cancelled
   deriving DecidableEq, Repr
@@ -200,7 +201,7 @@ def PState.holder : PState → Option String
   | _ => none
 
 def PState.sha : PState → Option String
-  | .landed s => some s
+  | .landed s => s
   | _ => none
 
 def PState.delayed : PState → Bool
@@ -305,9 +306,9 @@ theorem stateKind_ofPool (st : PState) (met : Bool) : (stateKind st met false).1
   | cancelled => simp [stateKind, ofPool, PState.toPool]
 
 /-- A finished item's board state is the mapping of `PoolRowsRead.stateOf` of its ending (for the endings a fate is made of). -/
-theorem fateState_ofPool (e : Ending) (k s : Option String) (f : Fate) (h : fateOfEnding e k s = some f) (met held : Bool) :
-    (stateKind f.toP met false).1 = ofPool met held (stateOf e) := by
-  cases e <;> cases f <;> simp_all [fateOfEnding, stateKind, ofPool, stateOf, Fate.toP]
+theorem fateState_ofPool (e : Ending) (k s : Option String) (met held : Bool) :
+    (stateKind (fateOfEnding e k s).toP met false).1 = ofPool met held (stateOf e) := by
+  cases e <;> simp_all [fateOfEnding, stateKind, ofPool, stateOf, Fate.toP]
 
 /-- A row of the board. -/
 structure QueueRow where
@@ -368,8 +369,9 @@ theorem queueRows_mem (lives : List Live) (fins : List Finished) (id : String) :
 theorem stateKind_landed (st : PState) (met failed : Bool) : (stateKind st met failed).1 = .landed ↔ st.isLanded = true := by
   cases st <;> simp [stateKind, PState.isLanded] <;> (try split) <;> (try split) <;> simp
 
-theorem sha_isSome (st : PState) : st.sha.isSome = true ↔ st.isLanded = true := by
-  cases st <;> simp [PState.sha, PState.isLanded]
+/-- Only a landed item has a sha (a landed item may have none). -/
+theorem sha_some_landed (st : PState) (s : String) (h : st.sha = some s) : st.isLanded = true := by
+  cases st <;> simp_all [PState.sha, PState.isLanded]
 
 theorem stateKind_blocked_kind (st : PState) (met failed : Bool) :
     ((stateKind st met failed).1 = .blocked → (stateKind st met failed).2.isSome = true) ∧
@@ -379,25 +381,47 @@ theorem stateKind_blocked_kind (st : PState) (met failed : Bool) :
 theorem stateKind_ready (st : PState) (met failed : Bool) : (stateKind st met failed).1 = .ready → st.sha = none := by
   cases st <;> simp [stateKind, PState.sha] <;> (try split) <;> (try split) <;> simp
 
-/-- A landed row has a sha; no other row has one (so a ready row has none). -/
-theorem queueRows_sha_iff (lives : List Live) (fins : List Finished) (r : QueueRow) (h : r ∈ queueRows lives fins) :
-    r.landedSha.isSome = true ↔ r.state = .landed := by
+/-- Only a landed row has a sha (so a ready row has none). A landed row MAY have none: the outcome was recorded before the field existed (`queueRows_finished_sha`). -/
+theorem queueRows_sha_landed (lives : List Live) (fins : List Finished) (r : QueueRow) (h : r ∈ queueRows lives fins)
+    (s : String) (hs : r.landedSha = some s) : r.state = .landed := by
   unfold queueRows at h
   obtain ⟨p, _, rfl⟩ := List.mem_map.1 h
-  simp only [finalRow]
-  rw [sha_isSome, stateKind_landed]
+  simp only [finalRow] at hs ⊢
+  exact (stateKind_landed _ _ _).2 (sha_some_landed _ _ hs)
 
-theorem queueRows_landed_sha (lives : List Live) (fins : List Finished) (r : QueueRow) (h : r ∈ queueRows lives fins)
-    (hl : r.state = .landed) : ∃ s, r.landedSha = some s := by
-  have := (queueRows_sha_iff lives fins r h).2 hl
-  exact Option.isSome_iff_exists.1 this
+/-- A landed row is an item that stands landed, and its sha is that landing's: the outcome's own, present or absent. -/
+theorem queueRows_landed_row (lives : List Live) (fins : List Finished) (r : QueueRow) (h : r ∈ queueRows lives fins)
+    (hl : r.state = .landed) : ∃ p ∈ pres lives fins, p.id = r.id ∧ ∃ s, p.st = .landed s ∧ r.landedSha = s := by
+  unfold queueRows at h
+  obtain ⟨p, hp, rfl⟩ := List.mem_map.1 h
+  have hi : p.st.isLanded = true := (stateKind_landed _ _ _).1 hl
+  refine ⟨p, hp, rfl, ?_⟩
+  cases hs : p.st with
+  | landed s => exact ⟨s, rfl, by simp [finalRow, hs, PState.sha]⟩
+  | _ => simp [hs, PState.isLanded] at hi
 
 theorem queueRows_ready_no_sha (lives : List Live) (fins : List Finished) (r : QueueRow) (h : r ∈ queueRows lives fins)
     (hr : r.state = .ready) : r.landedSha = none := by
-  have := queueRows_sha_iff lives fins r h
   cases hs : r.landedSha with
   | none => rfl
-  | some s => simp [hs, hr] at this
+  | some s => have := queueRows_sha_landed lives fins r h s hs; simp [hr] at this
+
+/-- A row HAS a sha when the outcome has one, and has a null sha when it has none: an item that has no live row and whose last outcome landed is a landed row carrying exactly the outcome's sha (`s : Option String`: both cases). -/
+theorem queueRows_finished_sha (lives : List Live) (fins : List Finished) (id : String) (f : Finished) (s : Option String)
+    (hl : ∀ l ∈ lives, l.snap.body.id ≠ id) (hf : (fins.filter (fun g => g.id == some id)).getLast? = some f) (hs : f.fate = .landed s) :
+    ∃ r ∈ queueRows lives fins, r.id = id ∧ r.state = .landed ∧ r.landedSha = s := by
+  have hfm : f ∈ fins.filter (fun g => g.id == some id) := List.mem_of_getLast? hf
+  have hf2 := List.mem_filter.1 hfm
+  have hid : id ∈ itemIds lives fins := (mem_itemIds lives fins id).2 (Or.inr ⟨f, hf2.1, by simpa using hf2.2⟩)
+  have hnone : lives.find? (fun l => l.snap.body.id == id) = none := by
+    rw [List.find?_eq_none]
+    intro l hm; simpa using hl l hm
+  have hpre : preFor lives fins id = preOfFin id (some f) := by simp [preFor, hnone, hf]
+  refine ⟨finalRow (pres lives fins) (preFor lives fins id), ?_, ?_, ?_, ?_⟩
+  · exact List.mem_map.2 ⟨_, List.mem_map.2 ⟨id, hid, rfl⟩, rfl⟩
+  · simp [finalRow, preFor_id]
+  · simp [finalRow, hpre, preOfFin, hs, Fate.toP, stateKind]
+  · simp [finalRow, hpre, preOfFin, hs, Fate.toP, PState.sha]
 
 /-- Every blocked row has its block kind, and no other row has one. -/
 theorem queueRows_blocked_kind (lives : List Live) (fins : List Finished) (r : QueueRow) (h : r ∈ queueRows lives fins) :
@@ -869,6 +893,302 @@ theorem queue_delta_self (t : String) (n b : Nat) (l : List Live) (f : List Fini
     (hr : Renderable (view t n b l f c).queue) : delta View.queue (view t n b l f c) (view t n b l f c) = [] :=
   diff_self _ (view_queue_nodupKeys t n b l f c) hr
 
+/-! ## A row the readers refuse is an alert, never the end of the view -/
+
+/-- Which list a row came from: the queue's snapshot or its outcomes. -/
+inductive Which where
+  | snapshot | outcomes
+  deriving DecidableEq, Repr
+
+def Which.name : Which → String
+  | .snapshot => "snapshot"
+  | .outcomes => "outcomes"
+
+/-- What a refused row says of itself, as typed fields: why it was refused, its message id and its project when those two fields can be read. -/
+structure Why where
+  msg : Option Nat
+  project : Option String
+  reason : String
+  deriving DecidableEq, Repr
+
+/-- A refused row: the list, its position (from 1) and what it says of itself. -/
+structure Unreadable where
+  list : Which
+  pos : Nat
+  why : Why
+  deriving DecidableEq, Repr
+
+/-- The reading of one parsed line (`Json.parse` of it) by a typed reader: the row, or why it was refused (a line that is not JSON says nothing of itself; a row whose field fails still gives its `msg_id` and body `project` when those read). -/
+def readLine {α : Type} (parse : Json → Except String α) (line : Except String Json) : Except Why α :=
+  match line with
+  | .error e => .error ⟨none, none, s!"not one JSON object: {e}"⟩
+  | .ok j =>
+    match parse j with
+    | .error e => .error ⟨(number j "msg_id").toOption, ((record j "body").toOption.bind fun b => (text b "project").toOption), s!"a field: {e}"⟩
+    | .ok a => .ok a
+
+/-- Every line, each read or refused (with its position): NOTHING is dropped and nothing aborts the rest. -/
+def readAll {α : Type} (w : Which) (parse : Json → Except String α) : Nat → List (Except String Json) → List (Except Unreadable α)
+  | _, [] => []
+  | n, line :: rest => (Except.mapError (fun y => (⟨w, n, y⟩ : Unreadable)) (readLine parse line)) :: readAll w parse (n + 1) rest
+
+/-- The rows the reader accepted, in order. -/
+def accepted {α : Type} (l : List (Except Unreadable α)) : List α := l.filterMap Except.toOption
+
+/-- The rows the reader refused, in order. -/
+def refused {α : Type} (l : List (Except Unreadable α)) : List Unreadable :=
+  l.filterMap fun e => match e with | .error u => some u | .ok _ => none
+
+theorem readAll_length {α : Type} (w : Which) (p : Json → Except String α) : ∀ (ls : List (Except String Json)) (n : Nat), (readAll w p n ls).length = ls.length
+  | [], _ => rfl
+  | _ :: rest, n => by simp [readAll, readAll_length w p rest (n + 1)]
+
+theorem readAll_cons_ok {α : Type} (w : Which) (p : Json → Except String α) (n : Nat) (line : Except String Json) (rest : List (Except String Json)) (a : α)
+    (h : readLine p line = .ok a) : readAll w p n (line :: rest) = .ok a :: readAll w p (n + 1) rest := by
+  simp [readAll, h, Except.mapError]
+
+theorem readAll_cons_error {α : Type} (w : Which) (p : Json → Except String α) (n : Nat) (line : Except String Json) (rest : List (Except String Json)) (y : Why)
+    (h : readLine p line = .error y) : readAll w p n (line :: rest) = .error ⟨w, n, y⟩ :: readAll w p (n + 1) rest := by
+  simp [readAll, h, Except.mapError]
+
+theorem accepted_ok {α : Type} (a : α) (l : List (Except Unreadable α)) : accepted (.ok a :: l) = a :: accepted l := rfl
+theorem accepted_error {α : Type} (u : Unreadable) (l : List (Except Unreadable α)) : accepted (.error u :: l) = accepted l := rfl
+theorem refused_ok {α : Type} (a : α) (l : List (Except Unreadable α)) : refused (.ok a :: l) = refused l := rfl
+theorem refused_error {α : Type} (u : Unreadable) (l : List (Except Unreadable α)) : refused (.error u :: l) = u :: refused l := rfl
+
+/-- Every line is accepted or refused, once: the counts add up to the lines. -/
+theorem accepted_refused_length {α : Type} (w : Which) (p : Json → Except String α) : ∀ (ls : List (Except String Json)) (n : Nat),
+    (accepted (readAll w p n ls)).length + (refused (readAll w p n ls)).length = ls.length
+  | [], _ => rfl
+  | line :: rest, n => by
+    have ih := accepted_refused_length w p rest (n + 1)
+    cases h : readLine p line with
+    | ok a => rw [readAll_cons_ok w p n line rest a h, accepted_ok, refused_ok]; simp only [List.length_cons]; omega
+    | error y => rw [readAll_cons_error w p n line rest y h, accepted_error, refused_error]; simp only [List.length_cons]; omega
+
+/-- REFUSING A ROW CHANGES NOTHING ABOUT THE OTHERS: the accepted rows are the same as if the refused lines were absent (their positions aside, which no accepted row carries). -/
+theorem accepted_readAll_filter {α : Type} (w : Which) (p : Json → Except String α) : ∀ (ls : List (Except String Json)) (n m : Nat),
+    accepted (readAll w p n ls) = accepted (readAll w p m (ls.filter fun x => (readLine p x).toOption.isSome))
+  | [], _, _ => rfl
+  | line :: rest, n, m => by
+    cases h : readLine p line with
+    | ok a =>
+      have hf : (line :: rest).filter (fun x => (readLine p x).toOption.isSome) = line :: rest.filter (fun x => (readLine p x).toOption.isSome) := by
+        simp [h, Except.toOption]
+      rw [hf, readAll_cons_ok w p n line rest a h, readAll_cons_ok w p m line _ a h, accepted_ok, accepted_ok,
+        accepted_readAll_filter w p rest (n + 1) (m + 1)]
+    | error y =>
+      have hf : (line :: rest).filter (fun x => (readLine p x).toOption.isSome) = rest.filter (fun x => (readLine p x).toOption.isSome) := by
+        simp [h, Except.toOption]
+      rw [hf, readAll_cons_error w p n line rest y h, accepted_error]
+      exact accepted_readAll_filter w p rest (n + 1) m
+
+/-- A refused row's position is a position of a line of the list. -/
+theorem refused_pos {α : Type} (w : Which) (p : Json → Except String α) : ∀ (ls : List (Except String Json)) (n : Nat), ∀ u ∈ refused (readAll w p n ls),
+    n ≤ u.pos ∧ u.pos < n + ls.length ∧ u.list = w
+  | [], _, u, hu => by simp [readAll, refused] at hu
+  | line :: rest, n, u, hu => by
+    have ih := refused_pos w p rest (n + 1)
+    cases h : readLine p line with
+    | ok a =>
+      rw [readAll_cons_ok w p n line rest a h, refused_ok] at hu
+      have := ih u hu
+      simp only [List.length_cons]; exact ⟨by omega, by omega, this.2.2⟩
+    | error y =>
+      rw [readAll_cons_error w p n line rest y h, refused_error] at hu
+      rcases List.mem_cons.1 hu with rfl | hu
+      · simp
+      · have := ih u hu
+        simp only [List.length_cons]; exact ⟨by omega, by omega, this.2.2⟩
+
+/-- Every refused row has its own position: no two share one. -/
+theorem refused_pos_nodup {α : Type} (w : Which) (p : Json → Except String α) : ∀ (ls : List (Except String Json)) (n : Nat),
+    ((refused (readAll w p n ls)).map (·.pos)).Nodup
+  | [], _ => by simp [readAll, refused]
+  | line :: rest, n => by
+    have ih := refused_pos_nodup w p rest (n + 1)
+    cases h : readLine p line with
+    | ok a => rw [readAll_cons_ok w p n line rest a h, refused_ok]; exact ih
+    | error y =>
+      rw [readAll_cons_error w p n line rest y h, refused_error]
+      simp only [List.map_cons, List.nodup_cons]
+      refine ⟨?_, ih⟩
+      intro hm
+      obtain ⟨u, hu, hp⟩ := List.mem_map.1 hm
+      have := (refused_pos w p rest (n + 1) u hu).1
+      omega
+
+/-- The alert of a refused row: kind `unreadableRow`, its subject the list and the position (always present, and the one thing that tells two rows apart); its message id, its project and the typed reason are carried as data. -/
+def Unreadable.subject (u : Unreadable) : String := u.list.name ++ " row " ++ toString u.pos
+
+def unreadableKind : String := "unreadableRow"
+
+/-- The row of the alerts section: the contract's `kind`, `subject`, `since` (the row has no time of its own: 0), and the extra fields `reason`, `message_id` and `project` (the console ignores unknown fields). Key = kind and subject, as every alert. -/
+def Unreadable.toRow (u : Unreadable) : String × Json :=
+  (key2 unreadableKind u.subject, Json.mkObj [("kind", Json.str unreadableKind), ("subject", Json.str u.subject), ("since", num 0),
+    ("reason", Json.str u.why.reason), ("message_id", optNum u.why.msg), ("project", optStr u.why.project)])
+
+theorem Which.name_length (w : Which) : w.name.toList.length = 8 := by cases w <;> decide
+
+/-- The subject names the list and the position, and only them. -/
+theorem Unreadable.subject_injective (u v : Unreadable) (e : u.subject = v.subject) : u.list = v.list ∧ u.pos = v.pos := by
+  have h := congrArg String.toList e
+  simp only [Unreadable.subject, String.toList_append] at h
+  have hl : u.list.name.toList.length = v.list.name.toList.length := by rw [Which.name_length, Which.name_length]
+  have h2 : u.list.name.toList ++ (" row ".toList ++ (toString u.pos).toList) = v.list.name.toList ++ (" row ".toList ++ (toString v.pos).toList) := by
+    simpa [List.append_assoc] using h
+  obtain ⟨h3, h4⟩ := List.append_inj h2 hl
+  have h5 : (toString u.pos).toList = (toString v.pos).toList := List.append_cancel_left h4
+  refine ⟨?_, ?_⟩
+  · cases hu : u.list <;> cases hv : v.list <;> simp_all [Which.name]
+  · exact Nat.repr_inj.mp (String.toList_injective h5)
+
+/-- The unreadable rows that name project `p`, counted. -/
+def namedCount (bad : List Unreadable) (p : String) : Nat := (bad.filter fun u => u.why.project == some p).length
+
+/-- The portfolio rows with the refused rows that NAME their project counted among its alerts (a refused row that names none, or a project with no row, is in the alerts section only). -/
+def portfolioWith (bad : List Unreadable) (rows : List ProjectRow) : List ProjectRow :=
+  rows.map fun r => { r with alerts := r.alerts + namedCount bad r.project }
+
+/-- THE VIEW WITH THE REFUSED ROWS: the sections of the rows the readers accepted (`view`), plus one `unreadableRow` alert per refused row, counted in the portfolio row of the project it names, and in the digest. -/
+def viewBad (tenant : String) (now bucket : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) (bad : List Unreadable) : View :=
+  let v := view tenant now bucket lives fins cs
+  let pf := portfolioWith bad (portfolioRows now lives fins cs)
+  { v with portfolio := pf.map ProjectRow.toRow, alerts := v.alerts ++ bad.map Unreadable.toRow, digest := (digestRows pf).map DigestLine.toRow }
+
+/-- THE VIEW OF THE STORE'S PARSED LINES: every line read by its typed reader, the accepted rows projected, the refused ones alerts. Nothing aborts. -/
+def viewOfParsed (tenant : String) (now bucket : Nat) (snap outs : List (Except String Json)) (cs : List Charter.Charter) : View :=
+  let lr := readAll .snapshot liveOf 1 snap
+  let fr := readAll .outcomes finishedOf 1 outs
+  viewBad tenant now bucket (accepted lr) (accepted fr) cs (refused lr ++ refused fr)
+
+/-- THE VIEW OF THE STORE'S LINES: each line parsed as JSON (`Json.parse`; a line that does not parse is a refused row), then `viewOfParsed`. -/
+def viewOfLines (tenant : String) (now bucket : Nat) (snap outs : List String) (cs : List Charter.Charter) : View :=
+  viewOfParsed tenant now bucket (snap.map Json.parse) (outs.map Json.parse) cs
+
+/-- With nothing refused the view is `view`. -/
+theorem viewBad_nil (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) : viewBad t n b l f c [] = view t n b l f c := by
+  have h : portfolioWith [] (portfolioRows n l f c) = portfolioRows n l f c := by
+    unfold portfolioWith namedCount
+    simp
+  simp only [viewBad, h, List.map_nil, List.append_nil]
+  simp [view, digestRows]
+
+/-- The queue, the workers and the trend are those of the accepted rows, whatever was refused (refusing a row changes no other row's key or value). -/
+theorem viewBad_rows (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) (bad : List Unreadable) :
+    (viewBad t n b l f c bad).queue = (view t n b l f c).queue ∧ (viewBad t n b l f c bad).workers = (view t n b l f c).workers ∧
+    (viewBad t n b l f c bad).trend = (view t n b l f c).trend := ⟨rfl, rfl, rfl⟩
+
+/-- The alerts of the accepted rows are kept, in front, and the refused rows follow, one each, in order. -/
+theorem viewBad_alerts (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) (bad : List Unreadable) :
+    (viewBad t n b l f c bad).alerts = (view t n b l f c).alerts ++ bad.map Unreadable.toRow := rfl
+
+theorem viewBad_alerts_length (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) (bad : List Unreadable) :
+    (viewBad t n b l f c bad).alerts.length = (alertRows l f).length + bad.length := by
+  simp [viewBad_alerts, view]
+
+/-- The view of the lines does not depend on the refused lines: dropping them from the input gives the same queue, workers and trend. -/
+theorem viewOfParsed_refusal_irrelevant (t : String) (n b : Nat) (snap outs : List (Except String Json)) (c : List Charter.Charter) :
+    (viewOfParsed t n b snap outs c).queue = (viewOfParsed t n b (snap.filter fun x => (readLine liveOf x).toOption.isSome) (outs.filter fun x => (readLine finishedOf x).toOption.isSome) c).queue ∧
+    (viewOfParsed t n b snap outs c).workers = (viewOfParsed t n b (snap.filter fun x => (readLine liveOf x).toOption.isSome) (outs.filter fun x => (readLine finishedOf x).toOption.isSome) c).workers ∧
+    (viewOfParsed t n b snap outs c).trend = (viewOfParsed t n b (snap.filter fun x => (readLine liveOf x).toOption.isSome) (outs.filter fun x => (readLine finishedOf x).toOption.isSome) c).trend := by
+  simp only [viewOfParsed, viewBad, view]
+  rw [accepted_readAll_filter .snapshot liveOf snap 1 1, accepted_readAll_filter .outcomes finishedOf outs 1 1]
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- A project's portfolio row counts the refused rows that name it; no project is added or dropped. -/
+theorem portfolioWith_alerts (bad : List Unreadable) (rows : List ProjectRow) (r : ProjectRow) (h : r ∈ portfolioWith bad rows) :
+    ∃ r0 ∈ rows, r.project = r0.project ∧ r.alerts = r0.alerts + namedCount bad r.project := by
+  obtain ⟨r0, hr0, rfl⟩ := List.mem_map.1 h
+  exact ⟨r0, hr0, rfl, rfl⟩
+
+theorem portfolioWith_projects (bad : List Unreadable) (rows : List ProjectRow) : (portfolioWith bad rows).map (·.project) = rows.map (·.project) := by
+  simp [portfolioWith, Function.comp_def]
+
+/-- A refused row that names no project is in the alerts section only: the portfolio is untouched. -/
+theorem portfolioWith_unnamed (bad : List Unreadable) (rows : List ProjectRow) (h : ∀ u ∈ bad, u.why.project = none) : portfolioWith bad rows = rows := by
+  have hc : ∀ p, namedCount bad p = 0 := by
+    intro p
+    unfold namedCount
+    rw [List.length_eq_zero_iff, List.filter_eq_nil_iff]
+    intro u hu; simp [h u hu]
+  simp [portfolioWith, hc]
+
+/-- The alerts keys are distinct: the accepted rows' alerts (no kind with the separator or `unreadableRow`), then the refused rows, whose positions differ. -/
+theorem viewBad_alerts_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) (bad : List Unreadable)
+    (hk : ∀ a ∈ alertRows l f, NoSep a.kind ∧ a.kind ≠ unreadableKind)
+    (hs : (bad.map fun u => (u.list, u.pos)).Nodup) : nodupKeys (viewBad t n b l f c bad).alerts := by
+  have h1 : nodupKeys (view t n b l f c).alerts := view_alerts_nodupKeys t n b l f c (fun a ha => (hk a ha).1)
+  unfold nodupKeys at h1 ⊢
+  rw [viewBad_alerts, List.map_append, List.nodup_append]
+  refine ⟨h1, ?_, ?_⟩
+  · have hnos : NoSep unreadableKind := by decide +kernel
+    rw [List.map_map]
+    refine nodup_key bad (fun u => (u.list, u.pos)) (Prod.fst ∘ Unreadable.toRow) hs ?_
+    intro u _ v _ e
+    have e' : key2 unreadableKind u.subject = key2 unreadableKind v.subject := e
+    have := key2_injective _ _ _ _ hnos hnos e'
+    have := Unreadable.subject_injective u v this.2
+    simp [this.1, this.2]
+  · intro k hk1 k' hk2 e
+    obtain ⟨x, hx, hxk⟩ := List.mem_map.1 hk1
+    obtain ⟨y, hy, hyk⟩ := List.mem_map.1 hk2
+    obtain ⟨a, ha, rfl⟩ := List.mem_map.1 (show x ∈ (alertRows l f).map AlertRow.toRow from hx)
+    obtain ⟨u, _, rfl⟩ := List.mem_map.1 hy
+    have hnos : NoSep unreadableKind := by decide +kernel
+    have e' : key2 a.kind a.subject = key2 unreadableKind u.subject := by
+      have : (a.toRow).1 = (Unreadable.toRow u).1 := by rw [hxk, hyk]; exact e
+      exact this
+    exact (hk a ha).2 (key2_injective _ _ _ _ (hk a ha).1 hnos e').1
+
+/-- Every refused row is an alert of the view, and the alerts of the refused rows are as many as the refused rows. -/
+theorem viewBad_mem (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) (bad : List Unreadable) (u : Unreadable) (h : u ∈ bad) :
+    u.toRow ∈ (viewBad t n b l f c bad).alerts := by
+  rw [viewBad_alerts]; exact List.mem_append_right _ (List.mem_map.2 ⟨u, h, rfl⟩)
+
+/-- A view of only refused rows: no queue, no worker, no trend; the alerts are one per refused row. -/
+theorem viewBad_only_bad (t : String) (n b : Nat) (c : List Charter.Charter) (bad : List Unreadable) :
+    (viewBad t n b [] [] c bad).queue = [] ∧ (viewBad t n b [] [] c bad).workers = [] ∧ (viewBad t n b [] [] c bad).trend = [] ∧
+    (viewBad t n b [] [] c bad).alerts = bad.map Unreadable.toRow := by
+  refine ⟨rfl, rfl, ?_, ?_⟩
+  · simp [viewBad, view, trendRows, bucketIdx]
+  · simp [viewBad_alerts, view, alertRows, alertPairs, pres, itemIds, uniq]
+
+/-- The keys of the refused rows' alerts, across both lists, are distinct (the position is distinct within a list, the list's name tells the lists apart). -/
+theorem viewOfParsed_refused_nodup (snap outs : List (Except String Json)) :
+    ((refused (readAll .snapshot liveOf 1 snap) ++ refused (readAll .outcomes finishedOf 1 outs)).map fun u => (u.list, u.pos)).Nodup := by
+  rw [List.map_append, List.nodup_append]
+  have h1 := refused_pos_nodup .snapshot liveOf snap 1
+  have h2 := refused_pos_nodup .outcomes finishedOf outs 1
+  have key : ∀ (w : Which) (l : List Unreadable), (∀ u ∈ l, u.list = w) → (l.map (·.pos)).Nodup → (l.map fun u => (u.list, u.pos)).Nodup := by
+    intro w l hw hn
+    have : (l.map fun u => (u.list, u.pos)) = (l.map (·.pos)).map (fun q => (w, q)) := by
+      rw [List.map_map]
+      exact List.map_congr_left (fun u hu => by simp [hw u hu])
+    rw [this]
+    exact List.Pairwise.map (fun q => (w, q)) (fun x y h e => h (by simpa using e)) hn
+  refine ⟨key .snapshot _ (fun u hu => (refused_pos _ _ _ _ u hu).2.2) h1, key .outcomes _ (fun u hu => (refused_pos _ _ _ _ u hu).2.2) h2, ?_⟩
+  intro k hk k' hk' e
+  subst e
+  obtain ⟨u, hu, rfl⟩ := List.mem_map.1 hk
+  obtain ⟨v, hv, hvu⟩ := List.mem_map.1 hk'
+  have a1 := (refused_pos _ _ _ _ u hu).2.2
+  have a2 := (refused_pos _ _ _ _ v hv).2.2
+  have := congrArg Prod.fst hvu
+  simp [a1, a2] at this
+
+/-- THE VIEW OF THE STORE'S LINES has distinct alert keys: the refused rows' alerts are distinct from each other and from the accepted rows' (no accepted alert's kind is `unreadableRow`). -/
+theorem viewOfParsed_alerts_nodupKeys (t : String) (n b : Nat) (snap outs : List (Except String Json)) (c : List Charter.Charter)
+    (hk : ∀ a ∈ alertRows (accepted (readAll .snapshot liveOf 1 snap)) (accepted (readAll .outcomes finishedOf 1 outs)), NoSep a.kind ∧ a.kind ≠ unreadableKind) :
+    nodupKeys (viewOfParsed t n b snap outs c).alerts :=
+  viewBad_alerts_nodupKeys t n b _ _ c _ hk (viewOfParsed_refused_nodup snap outs)
+
+/-- Every line is accepted or refused, once: the view's refused rows and accepted rows are the store's lines. -/
+theorem viewOfParsed_count (snap outs : List (Except String Json)) :
+    (accepted (readAll .snapshot liveOf 1 snap)).length + (refused (readAll .snapshot liveOf 1 snap)).length = snap.length ∧
+    (accepted (readAll .outcomes finishedOf 1 outs)).length + (refused (readAll .outcomes finishedOf 1 outs)).length = outs.length :=
+  ⟨accepted_refused_length _ _ _ _, accepted_refused_length _ _ _ _⟩
+
 /-! ## Witnesses: a small pool, concrete -/
 
 /-- A live row: message `n`, item `id` of project `pr`, deps, and the snapshot's columns. -/
@@ -887,7 +1207,7 @@ def exLives : List Live :=
    mkLive 4 "x" "q" ["z"] true false none 0 "dep", mkLive 5 "s" "q" [] true false (some "h2") 1 "stale", mkLive 6 "e" "p" ["d"] true false none 0 "go"]
 
 def exFins : List Finished :=
-  [mkFin 10 "d" "p" (.landed "abc1234") 1000 (some 5) (some 7), mkFin 11 "z" "q" (.blocked "fuse") 1100 (some 9) none, mkFin 12 "k" "p" .cancelled 1200 none none]
+  [mkFin 10 "d" "p" (.landed (some "abc1234")) 1000 (some 5) (some 7), mkFin 11 "z" "q" (.blocked "fuse") 1100 (some 9) none, mkFin 12 "k" "p" .cancelled 1200 none none]
 
 def exCharters : List Charter.Charter := [{ Charter.budgeted with project := "p" }]
 
@@ -905,17 +1225,25 @@ example : (queueRows exLives exFins).length = 9 ∧ ((queueRows exLives exFins).
 /-- A repeated id (a live row and its outcome, two outcomes of one id) is still one row. -/
 example : (queueRows (exLives ++ exLives) (exFins ++ exFins)).length = 9 := by decide +kernel
 
-/-- Non-vacuity of `queueRows_landed_sha` and `queueRows_ready_no_sha`: the landed row has a sha, a ready row has none. -/
+/-- Non-vacuity of `queueRows_landed_row` and `queueRows_ready_no_sha`: the landed row has a sha, a ready row has none. -/
 example : (queueRows exLives exFins).any (fun r => r.state == .landed && r.landedSha == some "abc1234") = true := by decide +kernel
 example : (queueRows exLives exFins).any (fun r => r.state == .ready && r.landedSha == none) = true := by decide +kernel
-example : ∀ r ∈ queueRows exLives exFins, r.state = .landed → ∃ s, r.landedSha = some s := fun r h => queueRows_landed_sha _ _ r h
+example : ∀ r ∈ queueRows exLives exFins, r.landedSha = some "abc1234" → r.state = .landed := fun r h => queueRows_sha_landed _ _ r h _
+/-- Non-vacuity of `queueRows_finished_sha`, BOTH cases: an outcome with a sha is a landed row with it, one without is a landed row with a null sha. -/
+example : ∃ r ∈ queueRows [] [mkFin 1 "o" "p" (.landed (some "abc")) 5 none none], r.id = "o" ∧ r.state = .landed ∧ r.landedSha = some "abc" :=
+  queueRows_finished_sha [] _ "o" (mkFin 1 "o" "p" (.landed (some "abc")) 5 none none) (some "abc") (by simp) (by decide +kernel) rfl
+example : ∃ r ∈ queueRows [] [mkFin 1 "o" "p" (.landed none) 5 none none], r.id = "o" ∧ r.state = .landed ∧ r.landedSha = none :=
+  queueRows_finished_sha [] _ "o" (mkFin 1 "o" "p" (.landed none) 5 none none) none (by simp) (by decide +kernel) rfl
+example : (queueRows [] [mkFin 1 "o" "p" (.landed none) 5 none none]).map (fun r => (r.state.name, r.landedSha)) = [("landed", none)] := by decide +kernel
+example : ∀ r ∈ queueRows exLives exFins, r.state = .landed → ∃ p ∈ pres exLives exFins, p.id = r.id ∧ ∃ s, p.st = .landed s ∧ r.landedSha = s :=
+  fun r h => queueRows_landed_row _ _ r h
 example : ∀ r ∈ queueRows exLives exFins, r.state = .blocked → r.blockKind.isSome = true := fun r h => (queueRows_blocked_kind _ _ r h).1
 example : (queueRows exLives exFins).any (fun r => r.state == .blocked && r.blockKind == some "fuse") = true := by decide +kernel
 
-/-- Non-vacuity of `fateOfEnding_none_iff`: a landed ending with no sha has no fate. -/
-example : fateOfEnding .landed none none = none := by decide
-example : fateOfEnding .done none none = some (.blocked "done") := by decide
-example : fateOfEnding .landed (some "verified") (some "abc1234") = some (.landed "abc1234") := by decide
+/-- Non-vacuity of `fateOfEnding_landed` and `fateOfEnding_landed_iff`: a landed ending with no sha has no fate. -/
+example : fateOfEnding .landed none none = .landed none := by decide
+example : fateOfEnding .done none none = .blocked "done" := by decide
+example : fateOfEnding .landed (some "verified") (some "abc1234") = .landed (some "abc1234") := by decide
 
 /-- The board's six states, over the example pool, by project. -/
 example : tallyOf (queueRows exLives exFins) "p" = ⟨2, 1, 1, 1, 0, 1⟩ := by decide +kernel
@@ -965,7 +1293,7 @@ example : (view "t" 1250 100 exLives exFins exCharters).queue = (view "u" 1250 1
 
 /-- The delta between two successive views is `diff`: item `a` lands (its live row is gone, an outcome is there), and so `b`, which waited for it, is ready. Exactly those two rows change. -/
 def exLives2 : List Live := exLives.drop 1
-def exFins2 : List Finished := exFins ++ [mkFin 13 "a" "p" (.landed "def5678") 1240 (some 3) (some 2)]
+def exFins2 : List Finished := exFins ++ [mkFin 13 "a" "p" (.landed (some "def5678")) 1240 (some 3) (some 2)]
 
 example : (delta View.queue (view "t" 1250 100 exLives exFins exCharters) (view "t" 1250 100 exLives2 exFins2 exCharters)).map Change.key = ["b", "a"] := by decide +kernel
 example : (delta View.queue (view "t" 1250 100 exLives exFins exCharters) (view "t" 1250 100 exLives exFins exCharters)) = [] :=
@@ -986,11 +1314,48 @@ def finJ (word : String) : Json := Json.mkObj [("msg_id", (10 : Nat)), ("id", "d
 
 example : (liveOf liveJ).toOption.map (fun l => (l.snap.body.id, l.project, firstLine l.intent)) = some ("a", "p", "first line") := by decide +kernel
 example : (finishedOf (finJ "landed")).toOption.map (fun f => (f.id, f.fate, f.spentPico, f.wallS, f.project)) =
-    some (some "d", .landed "abc1234", some 5, some 7, some "p") := by decide +kernel
+    some (some "d", .landed (some "abc1234"), some 5, some 7, some "p") := by decide +kernel
 example : (finishedOf (finJ "blocked")).toOption.map (·.fate) = some (.blocked "verified") := by decide +kernel
 example : (finishedOf (finJ "finished")).toOption = none := by decide +kernel
-/-- A landed outcome with no `landedSha` is refused, never shown as landed. -/
+/-- A landed outcome with no `landedSha` is read: a landed fate with no sha (an outcome recorded before the field existed). -/
 example : (finishedOf (Json.mkObj [("msg_id", (10 : Nat)), ("id", "d"), ("gen", (1 : Nat)), ("host", "h1"), ("at", (1000 : Nat)),
-    ("body", Json.mkObj [("outcome", "landed")])])).toOption = none := by decide +kernel
+    ("body", Json.mkObj [("outcome", "landed")])])).toOption.map (·.fate) = some (.landed none) := by decide +kernel
+
+/-! ### Witnesses of the refused rows -/
+
+def goodLive : Except String Json := .ok liveJ
+def badLine : Except String Json := .error "unexpected character"
+def noShaOut : Except String Json := .ok (Json.mkObj [("msg_id", (11 : Nat)), ("id", "e"), ("gen", (1 : Nat)), ("host", "h1"), ("at", (1000 : Nat)),
+  ("body", Json.mkObj [("outcome", "landed"), ("project", "p")])])
+def badOut : Except String Json := .ok (Json.mkObj [("msg_id", (12 : Nat)), ("id", "f"), ("gen", (1 : Nat)), ("host", "h1"), ("at", (1000 : Nat)),
+  ("body", Json.mkObj [("outcome", "finished"), ("project", "p")])])
+
+/-- A readable snapshot row, an unreadable one; a landed outcome without a sha, an unreadable outcome that names its message and project. -/
+example : (accepted (readAll .snapshot liveOf 1 [goodLive, badLine])).length = 1 := by decide +kernel
+example : (refused (readAll .snapshot liveOf 1 [goodLive, badLine])).map (fun u => (u.list.name, u.pos, u.why.msg, u.why.project)) = [("snapshot", 2, none, none)] := by decide +kernel
+example : (refused (readAll .outcomes finishedOf 1 [noShaOut, badOut])).map (fun u => (u.subject, u.why.msg, u.why.project)) = [("outcomes row 2", some 12, some "p")] := by decide +kernel
+example : (accepted (readAll .outcomes finishedOf 1 [noShaOut, badOut])).map (·.fate) = [.landed none] := by decide +kernel
+
+/-- The view of those lines: the no-sha outcome is a landed row with a null sha, the unreadable outcome one alert, counted in project `p`'s portfolio row. -/
+example : (queueRows (accepted (readAll .snapshot liveOf 1 [goodLive, badLine])) (accepted (readAll .outcomes finishedOf 1 [noShaOut, badOut]))).map (fun r => (r.id, r.state.name, r.landedSha)) =
+    [("a", "ready", none), ("e", "landed", none)] := by decide +kernel
+example : ((viewOfParsed "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).alerts.map (·.1)) =
+    [key2 "unreadableRow" "snapshot row 2", key2 "unreadableRow" "outcomes row 2"] := by decide +kernel
+example : (viewOfParsed "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).alerts.length = 2 := by decide +kernel
+example : (portfolioWith (refused (readAll .snapshot liveOf 1 [goodLive, badLine]) ++ refused (readAll .outcomes finishedOf 1 [noShaOut, badOut]))
+    (portfolioRows 1250 (accepted (readAll .snapshot liveOf 1 [goodLive, badLine])) (accepted (readAll .outcomes finishedOf 1 [noShaOut, badOut])) exCharters)).map (fun r => (r.project, r.alerts)) =
+    [("p", 1)] := by decide +kernel
+/-- Non-vacuity of `viewOfParsed_alerts_nodupKeys`, `viewBad_nil` and `viewBad_only_bad`: only bad rows give an empty queue and one alert each. -/
+example : ∀ a ∈ alertRows (accepted (readAll .snapshot liveOf 1 [goodLive, badLine])) (accepted (readAll .outcomes finishedOf 1 [noShaOut, badOut])),
+    NoSep a.kind ∧ a.kind ≠ unreadableKind := by decide +kernel
+example : nodupKeys (viewOfParsed "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).alerts :=
+  viewOfParsed_alerts_nodupKeys _ _ _ _ _ _ (by decide +kernel)
+example : (viewOfParsed "t" 1250 100 [badLine, badLine] [badOut] exCharters).queue = [] ∧ (viewOfParsed "t" 1250 100 [badLine, badLine] [badOut] exCharters).alerts.length = 3 := by decide +kernel
+example : viewBad "t" 1250 100 exLives exFins exCharters [] = view "t" 1250 100 exLives exFins exCharters := viewBad_nil _ _ _ _ _ _
+/-- Refusing a row changes nothing about the others: the same queue without the bad line. -/
+example : (viewOfParsed "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).queue.map (·.1) = (viewOfParsed "t" 1250 100 [goodLive] [noShaOut] exCharters).queue.map (·.1) := by decide +kernel
+/-- Non-vacuity of `portfolioWith_unnamed`: a refused row that names no project leaves the portfolio as it was (it is an alert only). -/
+example : (viewOfParsed "t" 1250 100 [goodLive, badLine] [] exCharters).portfolio.map (·.1) = (viewOfParsed "t" 1250 100 [goodLive] [] exCharters).portfolio.map (·.1) := by decide +kernel
+example : (viewOfParsed "t" 1250 100 [goodLive, badLine] [] exCharters).alerts.length = 1 := by decide +kernel
 
 end LungSpec.FleetProject
