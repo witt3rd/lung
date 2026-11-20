@@ -410,3 +410,12 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Owner:** this repository; captain.
 - **Plan:** accept, because it is our own binary built from the same tree under the same gates, and the alternative (linking the worker into the dispatcher) put the interpreter's decisions into a second binary's closure (measured: lung-dispatch 2,521 to 8,398 deciding nodes, which is also why `serve` is its own binary). The installed copy's agreement with the tree is the roll's job; a marker string check per host is how it is verified today.
 - **Covers:** `tool:lung-work`
+
+### T49. systemctl, run by `lung-serve` to stop a worker's scope and sweep the pool slice
+- **What:** (2026-11-19) `lung-serve` runs `systemctl --user stop UNIT` for the scope of an orphan or dead worker (the unit named by the starter and recorded in the run directory's `scope` file) and, when the host profile names `orphan_scope_grace_s`, `systemctl --user show '*.scope' --timestamp=unix -p Id -p Slice -p ActiveState -p ActiveEnterTimestamp` to find the scopes of the pool slice that no run record claims. Stopping the scope kills every process in it, including the `lean` processes `lake` started in sessions of their own, which the process-group stop never reached.
+- **Enters:** `impl/Lung/ServeMain.lean` (`systemctl`, `stopScope`, `sweep`); the decisions are `spec/LungSpec/ScopeSweep.lean` and `spec/LungSpec/ServeReattach.lean`.
+- **Assumes:** no written contract beyond systemd's own manual (`man systemctl`): that `systemctl --user stop` of a scope kills its processes and exits 0 (or 5 when the unit is not loaded, which the spec treats as success), and that `show` prints `Key=value` lines with a blank line between units and `@SECONDS` under `--timestamp=unix` (the format `LungSpec.ScopeSweep.parseShow` reads). A listing that fails or does not parse stops nothing.
+- **Test:** `scripts/test_serve.sh` runs the binary against a fake `systemctl` that records its arguments (an orphan's scope is stopped after the group, a held worker's is not, a record with no scope behaves as before, exit 5 is success, a sweep stops only the old unclaimed scope of the slice and is off without the key); `LungSpec.ScopeSweep.parseShow_witness` pins the format.
+- **Owner:** the host's systemd; captain.
+- **Plan:** accept, because the user manager is already the owner of the scopes (decision 0051) and no other call stops every process of a unit.
+- **Covers:** `tool:systemctl`
