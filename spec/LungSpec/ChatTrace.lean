@@ -402,3 +402,121 @@ theorem resume (rs ss : List Entry) :
     rw [after_eq_drop, events_append, List.drop_left]
   exact ⟨h, by rw [h, ← events_append]⟩
 
+/-! ### An end body comes only from a typed outcome record -/
+
+/-- A usage record never makes an end body. -/
+theorem usageRec_not_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ (usageRec c j).2) : b.isEnd = false := by
+  unfold usageRec at hb
+  cases h : (Json.parse j).toOption.bind CallNumbers.Call.ofJson with
+  | none => rw [h] at hb; simp at hb
+  | some n =>
+    rw [h] at hb
+    simp only [List.mem_singleton] at hb
+    subst hb; rfl
+
+/-- A reasoning record never makes an end body. -/
+theorem reasoningRec_not_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ reasoningRec c j) : b.isEnd = false := by
+  unfold reasoningRec at hb
+  cases h : (Json.parse j).toOption.bind ReasoningLog.Rec.ofJson with
+  | none => rw [h] at hb; simp at hb
+  | some n =>
+    rw [h] at hb
+    simp only [List.mem_singleton] at hb
+    subst hb; rfl
+
+/-- A body of an end record is the end of the typed outcome its text decodes to, read with the context's `cancelled` flag. -/
+theorem endRec_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ (endRec c j).2) :
+    ∃ o, (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o ∧ b = endBody o c.cancelled := by
+  unfold endRec at hb
+  cases h : (Json.parse j).toOption.bind LungSpec.Outcome.decode with
+  | none => rw [h] at hb; simp at hb
+  | some o =>
+    rw [h] at hb
+    refine ⟨o, rfl, ?_⟩
+    by_cases hc : c.ended = true
+    · simp [hc] at hb
+    · simp only [hc, ite_false, Bool.false_eq_true, List.mem_singleton] at hb
+      exact hb
+
+/-- A reply's bodies are never an end. -/
+theorem replyBodies_not_end (content : String) (cs : List Stored.Call) (b : Body) (hb : b ∈ replyBodies content cs) : b.isEnd = false := by
+  unfold replyBodies at hb
+  simp only [List.mem_append, List.mem_map] at hb
+  rcases hb with hb | ⟨_, _, rfl⟩
+  · split at hb
+    · simp at hb
+    · simp only [List.mem_singleton] at hb; subst hb; rfl
+  · rfl
+
+/-- The reading of one record, by its kind. -/
+theorem bodies_record (c : Ctx) (k j : String) : bodies c (.record k j) =
+    (if k == CallNumbers.usageKind then usageRec c j
+    else if k == ReasoningLog.kind then (c, reasoningRec c j)
+    else if isEndKind k then endRec c j
+    else (c, [])) := rfl
+
+/-- **A turn ends only from the journal's typed outcome record**: an end body (`turnEnd` or `refusal`) comes only from a record of a round-end or outcome kind whose body decodes as a typed outcome, and is that outcome's `endBody`; never from text, a model reply, a tool result, a usage record or a reasoning record. -/
+theorem bodies_end (c : Ctx) (e : Entry) (b : Body) (hb : b ∈ (bodies c e).2) (he : b.isEnd = true) :
+    ∃ k j o, e = .record k j ∧ isEndKind k = true ∧ (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o ∧ b = endBody o c.cancelled := by
+  cases e with
+  | put h t => simp [bodies] at hb
+  | header _ => simp [bodies] at hb
+  | ev e _ =>
+    exfalso
+    simp only [bodies] at hb
+    cases e with
+    | deliver ch m =>
+      cases ch <;> simp at hb <;> (try subst hb) <;> simp_all [Body.isEnd]
+    | llmReply p r calls u =>
+      simp only at hb
+      cases h : readReply (c.payloadText p) calls with
+      | none => rw [h] at hb; simp at hb
+      | some v =>
+        rw [h] at hb
+        have := replyBodies_not_end v.1 v.2 b hb
+        simp [this] at he
+    | toolDone r h o =>
+      simp only [List.mem_singleton] at hb
+      subst hb; simp [Body.isEnd] at he
+    | _ => simp_all
+  | record k j =>
+    refine ⟨k, j, ?_⟩
+    rw [bodies_record] at hb
+    by_cases h1 : (k == CallNumbers.usageKind) = true
+    · simp only [h1, ite_true] at hb
+      have := usageRec_not_end c j b hb
+      simp [this] at he
+    · simp only [h1, ite_false, Bool.false_eq_true] at hb
+      by_cases h2 : (k == ReasoningLog.kind) = true
+      · simp only [h2, ite_true] at hb
+        have := reasoningRec_not_end c j b hb
+        simp [this] at he
+      · simp only [h2, ite_false, Bool.false_eq_true] at hb
+        by_cases h3 : isEndKind k = true
+        · simp only [h3, ite_true] at hb
+          obtain ⟨o, ho, hbo⟩ := endRec_end c j b hb
+          exact ⟨o, rfl, h3, ho, hbo⟩
+        · simp only [h3, ite_false, Bool.false_eq_true] at hb
+          simp at hb
+
+/-- **Non-vacuity**: a round-end record whose body decodes as a typed outcome `o` does produce its end body (so the hypothesis of `bodies_end` can be met). -/
+theorem bodies_roundEnd_witness (c : Ctx) (j : String) (o : VbmWork.Outcome) (hc : c.ended = false)
+    (h : (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
+    (bodies c (Entry.record Session.roundKind j)).2 = [endBody o c.cancelled] := by
+  rw [bodies_record]
+  have h1 : (Session.roundKind == CallNumbers.usageKind) = false := by decide
+  have h2 : (Session.roundKind == ReasoningLog.kind) = false := by decide
+  have h3 : isEndKind Session.roundKind = true := by decide
+  simp [h1, h2, h3, endRec, h, hc]
+
+/-- The witness's hypotheses hold for a concrete record: the round end of the outcome `done` (its text reads back, as in `Session.endReads`, the toolchain's JSON text functions). -/
+theorem bodies_roundEnd_done (hp : Session.endReads (VbmWork.Outcome.done [])) (hok : (VbmWork.Outcome.done []).ok = true) :
+    (bodies {} (Session.roundRecord (VbmWork.Outcome.done []))).2 = [.turnEnd .answered none] := by
+  have h : (Json.parse (Lean.Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
+      = some (VbmWork.Outcome.done []) := by
+    simp only [Session.endReads] at hp
+    rw [hp]
+    exact LungSpec.Outcome.decode_toJson hok
+  exact bodies_roundEnd_witness {} _ _ rfl h
+
+end LungSpec.ChatTrace
