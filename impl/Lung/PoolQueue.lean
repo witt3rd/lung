@@ -110,10 +110,13 @@ def runAlert (cmd text : String) : IO Bool :=
     IO.eprint err
     pure (code == 0)) <|> pure false
 
+/-- A call against the world that answers, or none when it fails (a file that cannot be read, a path with no metadata). -/
+private def attempt {α : Type} (x : IO α) : IO (Option α) := (do pure (some (← x))) <|> pure none
+
 /-- The ports of `LungSpec.BlocksProgram`: each is one call against the store, the cursor file, the output or the operator's alert command. The program (`LungSpec.BlocksProgram.blocks`) and its performance (`Prog.run`) are the spec's. -/
 def blocksPorts (c : Conn) (out : String → IO Unit) (save : String → Nat × Nat → IO Unit) (alertRun : String → String → IO Bool) : LungSpec.BlocksProgram.Ports IO where
   outcomes := outcomes c LungSpec.BlocksProgram.queueName
-  readCursor file := (do pure (some (← IO.FS.readFile file))) <|> pure none
+  readCursor file := attempt (IO.FS.readFile file)
   original m := original c LungSpec.BlocksProgram.queueName m
   send id body := send c LungSpec.BlocksProgram.queueName id body
   out := out
@@ -132,11 +135,11 @@ def blocks (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts) (out : 
 /-- The ports of `LungSpec.FleetViewRun`: an environment variable, a file's text, a directory's names, the queue's snapshot and outcomes (the readers `blocks` uses), the clock and the output. Each is one call against the world; the program (`LungSpec.FleetViewRun.run`) is the spec's. -/
 def fleetPorts (c : Conn) : LungSpec.FleetViewRun.Ports IO where
   env k := IO.getEnv k
-  readFile path := (do pure (some (← IO.FS.readFile path))) <|> pure none
-  listDir dir := (do pure (some ((← (System.FilePath.mk dir).readDir).toList.map (·.fileName)))) <|> pure none
+  readFile path := attempt (IO.FS.readFile path)
+  listDir dir := attempt (do pure ((← (System.FilePath.mk dir).readDir).toList.map (·.fileName)))
   snapshot := snapshot c LungSpec.BlocksProgram.queueName
   outcomes := outcomes c LungSpec.BlocksProgram.queueName
-  mtime path := try pure (some (← System.FilePath.metadata path).modified.sec) catch _ => pure none
+  mtime path := attempt (do pure (← System.FilePath.metadata path).modified.sec)
   nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   out := IO.println
   errLine := IO.eprintln
