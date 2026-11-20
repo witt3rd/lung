@@ -132,6 +132,147 @@ theorem round_end_not_run_end (log : List Entry) (o : VbmWork.Outcome) (hr : Ses
     Session.runEnded (log ++ [Session.roundRecord o]) = false ∧ Session.phase (log ++ [Session.roundRecord o]) = Session.Phase.roundEnded :=
   ⟨by rw [Session.runEnded_round]; exact hr, Session.phase_round log o hr⟩
 
+/-! ## A plain reply ends the round (`LUNG_REPLY_ENDS_ROUND=1`): a conversation's turn IS its reply
+
+Under the session switch a round ends with a typed report (`finish`). In a conversation the model answers in plain text and may forget `finish`:
+the harness then gave ONE reminder per run (`Outcome.remindersOf`) and recorded `blocked(noFinish)` at the second, a run end a `--continue` refuses, so a
+chat died though every answer was right. The switch below is data, never a code path of a role (decision 0028): off by default, solo agents under the
+session switch only. With it on, a reply that made NO tool call ends the round exactly as `finish` with outcome `done` and no evidence does (the same
+record, `Session.roundRecord (.done [])`, and the same words, `Outcome.render`), and no reminder is sent for it (`reminderOn`). A reply WITH tool calls, the
+final call (an allowance spent is `budget`, not an answer), and a provider failure are not touched (`endReportE_other`). The decision reads typed data
+only: the stored envelope of the reply (`Stored.decodeAssistant`, a format with a grammar) says whether it made calls; no word of the reply is read. -/
+
+/-- **The reply-ends-round switch**: `LUNG_REPLY_ENDS_ROUND=1`, meaningful only with the session switch on and a solo agent (the shape of `enabled`). -/
+def replyEnds (var : Option String) (session solo : Bool) : Bool := var == some "1" && session && solo
+
+/-- The variable's name. -/
+def replyName : String := "LUNG_REPLY_ENDS_ROUND"
+
+/-- The switch as a run reads it: the session switch is on only for a solo kit that is not a reviewer (`on`), so it is the `solo` fact as well. -/
+def replyEndsS (var : Option String) (session : Bool) : Bool := replyEnds var session session
+
+/-- Read the variable through the run's reader and decide (`replyEndsS`). -/
+def replyEndsIO (get : String → IO (Option String)) (session : Bool) : IO Bool := do pure (replyEndsS (← get replyName) session)
+
+theorem replyEnds_off (session solo : Bool) : replyEnds none session solo = false := rfl
+
+/-- **Not a solo agent: never.** -/
+theorem replyEnds_not_solo (var : Option String) (session : Bool) : replyEnds var session false = false := by simp [replyEnds]
+
+/-- **No session switch: never.** The variable alone does nothing. -/
+theorem replyEnds_no_session (var : Option String) (solo : Bool) : replyEnds var false solo = false := by simp [replyEnds]
+
+theorem replyEnds_iff (var : Option String) (session solo : Bool) :
+    replyEnds var session solo = true ↔ var = some "1" ∧ session = true ∧ solo = true := by
+  simp [replyEnds, Bool.and_assoc]
+
+/-- **A reply that made no tool call**, from the typed payload and the stored text it names: not the final call, not a failure, and the stored text is not an
+envelope that carries calls (`Stored.storedText`: a reply with calls is stored as the envelope, a plain one as its text). -/
+def plainReply (store : Array String) (final : Bool) : Payload → Bool
+  | .failure _ => false
+  | .ref h _ =>
+    !final && (match Stored.decodeAssistant (store.getD h "") with | none => true | some d => d.2.isEmpty)
+
+/-- **The round's end under the switch**: a plain reply ends the round as `finish done` (no evidence) does; every other end is `endReportR`'s, as it was. -/
+def endReportE (rep round on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
+    Option (Option Entry × String) :=
+  if rep && round && plainReply store final p then
+    (Outcome.finalize cur (VbmWork.Outcome.done [])).map fun r => (some (Session.roundRecord (VbmWork.Outcome.done [])), r.2)
+  else endReportR round on store final p cur
+
+/-- **The end, from the variable itself**: what the interpreter calls (the variable as the environment gave it, and the session switch: the run is a solo session
+exactly when `session` is true, `on`). -/
+def endReportV (rep : Bool) (session on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
+    Option (Option Entry × String) :=
+  endReportE rep session on store final p cur
+
+/-- **Variable unset: the end is `endReportR`'s, byte for byte.** -/
+theorem endReportV_off (session on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
+    endReportV false session on store final p cur = endReportR session on store final p cur := by
+  simp [endReportV, endReportE]
+
+/-- **Off, the end is byte for byte what it was** (`endReportR`, whatever it was). -/
+theorem endReportE_off (round on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
+    endReportE false round on store final p cur = endReportR round on store final p cur := by
+  simp [endReportE]
+
+/-- **Without the session switch the reply switch does nothing** (a run's end is the run's, as it was). -/
+theorem endReportE_no_round (rep on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
+    endReportE rep false on store final p cur = endReportR false on store final p cur := by
+  simp [endReportE]
+
+/-- **A plain reply is `finish done`'s round end**: the record and the words are the ones `endReportR` writes for a reply whose `finish` read as `done` with no
+evidence (`hfin`: the reply `p'` carries such a `finish`; `endReportR_round` then gives its record). -/
+theorem endReportE_plain (on : Bool) (store : Array String) (final : Bool) (p : Payload) (hp : plainReply store final p = true)
+    (store' : Array String) (final' : Bool) (p' : Payload) (hfin : Outcome.ofReport store' final' p' = VbmWork.Outcome.done []) :
+    endReportE true true on store final p none = endReportR true on store' final' p' none := by
+  rw [endReportR_round, hfin]
+  simp [endReportE, hp, Outcome.finalize]
+
+/-- **A plain reply ends the round `done`, once**: the record is `Session.roundRecord (.done [])` and the words `[done]`; a second end in the same process
+writes nothing. -/
+theorem endReportE_plain_done (on : Bool) (store : Array String) (final : Bool) (p : Payload) (hp : plainReply store final p = true) :
+    endReportE true true on store final p none =
+      some (some (Session.roundRecord (VbmWork.Outcome.done [])), Outcome.render (VbmWork.Outcome.done [])) ∧
+    ∀ r, endReportE true true on store final p (some r) = none := by
+  refine ⟨?_, fun r => ?_⟩ <;> simp [endReportE, hp, Outcome.finalize]
+
+/-- **A reply with tool calls (or the final call, or a failure) is untouched by the switch.** -/
+theorem endReportE_other (round on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String)
+    (h : plainReply store final p = false) : endReportE true round on store final p cur = endReportR round on store final p cur := by
+  simp [endReportE, h]
+
+/-- A reply whose stored envelope carries a call is not plain (the reply with tool calls, by its own stored text). -/
+theorem plainReply_calls (store : Array String) (h n : Nat) (t : String) (c : Stored.Call) (cs : Array Stored.Call)
+    (hd : Stored.decodeAssistant (store.getD h "") = some (t, #[c] ++ cs)) : plainReply store false (.ref h n) = false := by
+  show (!false && (match Stored.decodeAssistant (store.getD h "") with | none => true | some d => d.2.isEmpty)) = false
+  rw [hd]
+  simp
+
+/-- **The final call is never an answer** (an allowance spent ends `budget`, as it did). -/
+theorem plainReply_final (store : Array String) (p : Payload) : plainReply store true p = false := by
+  cases p <;> simp [plainReply]
+
+/-- **A provider failure is never an answer.** -/
+theorem plainReply_failure (store : Array String) (final : Bool) (k : FailureKind) : plainReply store final (.failure k) = false := rfl
+
+/-- **The reminder's contract switch, with the reply switch**: a plain reply is the round's end, so none is given for it (`reminderDecision_off`). -/
+def reminderOn (outcomes rep : Bool) : Bool := outcomes && !rep
+
+/-- **The reminder's contract switch, from the variable itself** (the interpreter's call). -/
+def reminderV (outcomes rep : Bool) : Bool := reminderOn outcomes rep
+
+/-- **The reminder decision of one reply, from the request, its calls and the variable**: `Outcome.reminderDecision` over the reply's facts (`own`: the request offered
+the profile's tools; `noCall`; `truncated`; `final`; `ended`), under `reminderV`. This is what the interpreter asks. -/
+def reminderStep (outcomes rep : Bool) (r : Outcome.Reminders) (req : LlmReq) (calls : List ToolCall)
+    (truncated ended : Bool) : Option Outcome.Reminders :=
+  Outcome.reminderDecision (reminderV outcomes rep) r
+    { own := !Reply.toolsOffK outcomes req, noCall := Outcome.noCall calls, truncated, final := req.final, ended }
+
+/-- **Variable unset: the decision is the contract's own** (`Outcome.reminderDecision`, byte for byte). -/
+theorem reminderStep_off (outcomes : Bool) (r : Outcome.Reminders) (req : LlmReq) (calls : List ToolCall) (truncated ended : Bool) :
+    reminderStep outcomes false r req calls truncated ended =
+      Outcome.reminderDecision outcomes r
+        { own := !Reply.toolsOffK outcomes req, noCall := Outcome.noCall calls, truncated, final := req.final, ended } := by
+  simp [reminderStep, reminderV, reminderOn]
+
+/-- **On, no reminder is given** (a plain reply is the round's end). -/
+theorem reminderStep_on (outcomes : Bool) (r : Outcome.Reminders) (req : LlmReq) (calls : List ToolCall) (truncated ended : Bool) :
+    reminderStep outcomes true r req calls truncated ended = none := by
+  simp [reminderStep, reminderV, reminderOn, Outcome.reminderDecision_off]
+
+/-- **Variable unset: the reminder rule reads what it read.** -/
+theorem reminderV_off (outcomes : Bool) : reminderV outcomes false = outcomes := by
+  simp [reminderV, reminderOn]
+
+/-- **Off, the reminder rule reads what it read.** -/
+theorem reminderOn_off (outcomes : Bool) : reminderOn outcomes false = outcomes := by simp [reminderOn]
+
+/-- **On, no reminder is ever given**, whatever the reminder state and the reply's facts. -/
+theorem reminderOn_none (outcomes : Bool) (r : Outcome.Reminders) (f : Outcome.EndFacts) :
+    Outcome.reminderDecision (reminderOn outcomes true) r f = none := by
+  simp [reminderOn, Outcome.reminderDecision_off]
+
 /-! ## The wake: the turn a continuation starts from -/
 
 /-- **The turn a woken session continues from.** A round end leaves the agent `done` (its `finish` ended the round) and the machine
@@ -661,5 +802,48 @@ admission cap that admits the message and an allowance that may call), and the c
 theorem witness_continue_extends :
     witnessTurn.agent.ctx <+: (turnStep Session.witnessProfile witnessTurn (.deliver .owner ⟨1, .ref 4 3⟩)).1.agent.req.context :=
   continue_extends Session.witnessProfile witnessTurn .owner (by decide) ⟨1, .ref 4 3⟩ rfl (by decide) (by decide) |>.resolve_right (by decide)
+
+/-- The switch is on for a solo agent in a session under `LUNG_REPLY_ENDS_ROUND=1` (the hypothesis of `replyEnds_iff` can be met). -/
+theorem witness_replyEnds : replyEnds (some "1") true true = true := rfl
+
+/-- **A plain reply is a round end, `done`, and the journal is continued**: the store holds the system text and the model's plain answer (handle 1); the
+end is the round record of `done` and the words `[done]`; the journal that holds it after the input event is at a round end (phase `roundEnded`), and
+`--continue` goes (`contVerdict`, `witness_contVerdict`'s log). -/
+theorem witness_plain_reply :
+    plainReply #["system", "It is done."] false (.ref 1 11) = true ∧
+    endReportE true true true #["system", "It is done."] false (.ref 1 11) none =
+      some (some (Session.roundRecord (VbmWork.Outcome.done [])), "[done]") ∧
+    Session.phase roundLog = Session.Phase.roundEnded ∧ contVerdict true roundLog = .go := by
+  have hp : plainReply #["system", "It is done."] false (.ref 1 11) = true := by
+    have hn : Stored.decodeAssistant "It is done." = none := by
+      have h1 : ("It is done.".startsWith "{\"lung\":\"asst\"" || "It is done.".startsWith "{\"calls\"" || "It is done.".startsWith "{\"content\"") = false := by decide +kernel
+      simp [Stored.decodeAssistant, h1, Stored.guard_false']
+    show (!false && (match Stored.decodeAssistant (#["system", "It is done."].getD 1 "") with | none => true | some d => d.2.isEmpty)) = true
+    rw [show #["system", "It is done."].getD 1 "" = "It is done." from rfl, hn]
+    rfl
+  refine ⟨hp, ?_, ?_, witness_contVerdict⟩
+  · rw [(endReportE_plain_done true _ _ _ hp).1]
+    rfl
+  · rfl
+
+/-- A reply with a tool call is not plain: the switch leaves its end alone. The reply is stored as `encodeAssistant`'s envelope with one call; reading it back
+is `Stored.decodeAssistant_encode`, whose two hypotheses are the toolchain's own (its JSON text functions), as in `ReviewTool`. -/
+theorem witness_reply_with_call (c : Stored.Call)
+    (hp : Json.parse (Stored.encodeAssistant "" #[c]) = .ok (Stored.asstJson "" #[c]))
+    (hs : (Stored.encodeAssistant "" #[c]).startsWith "{\"calls\"" = true) :
+    plainReply #["system", Stored.encodeAssistant "" #[c]] false (.ref 1 5) = false := by
+  have hd := Stored.decodeAssistant_encode "" #[c] hp hs
+  simp [plainReply, hd]
+
+/-- **The outcome the round end reads back as is `done`** (the record `endReportE` writes is `finish done`'s: its payload decodes to `done`), under
+`Session.endReads`'s own hypothesis (the toolchain's JSON text functions), as `witness_roundOutcome`. -/
+theorem plain_roundOutcome (hp : Session.endReads (VbmWork.Outcome.done [])) (hok : (VbmWork.Outcome.done []).ok = true) :
+    roundOutcomeOf [Session.roundRecord (VbmWork.Outcome.done [])] = some (VbmWork.Outcome.done []) := by
+  have h : (Json.parse (Lean.Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
+      = some (VbmWork.Outcome.done []) := by
+    simp only [Session.endReads] at hp
+    rw [hp]
+    exact LungSpec.Outcome.decode_toJson hok
+  exact roundOutcomeOf_snoc_round [] _ _ h
 
 end LungSpec.SessionRound

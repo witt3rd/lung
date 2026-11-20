@@ -211,5 +211,27 @@ rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MOD
 [ "$rc" = 0 ] && [ "$(runs F)" = 1 ] && [ "$(rounds F)" = 0 ] && ! grep -q "\[session\]" "$T/out" && ran_case || fail "F: with the switch off, finish no longer ended the run as it did"
 rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-F" '{"outcome":"done"}' > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "already ended" "$T/out" && ran_case || fail "F: close accepted a journal that already has the run's end"
+# G: LUNG_REPLY_ENDS_ROUND=1 (`LungSpec.SessionRound.replyEnds`, only with LUNG_SESSION=1): a PLAIN reply (no tool call, no `finish`) ends the round as `finish done` does, with no reminder, so a conversation
+# survives a forgotten `finish`. The journal is at a round end (`--continue` accepts it) and a second message gets a second round end. Off, the same mock reply still takes the old path (one reminder, then `blocked(noFinish)`).
+G_env() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+  LUNG_JOURNAL="$T/j-$1" LUNG_WORKDIR="$T/work-$1" LUNG_PY_STATE="$T/state-$1" LUNG_SESSION=1 "${@:2}"; }
+rm -rf "$T/work-G"; mkdir -p "$T/work-G/docs"; stopmock
+MOCK_LOG="$T/mock-G.log" mock_serve '{"replies":["Hello, here is my answer.","A second answer.","never"]}'
+rc=0; G_env G LUNG_REPLY_ENDS_ROUND=1 timeout 90 .lake/build/bin/lung-agent "Say hello." > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && [ "$(calls G)" = 1 ] && [ "$(rounds G)" = 1 ] && [ "$(runs G)" = 0 ] && [ "$(grep -c '"kind":"reminder"' "$T/j-G" || true)" = 0 ] && ran_case \
+  || { cat "$T/out" >&2; fail "G: a plain reply did not end the round with one call, one round end, no run end and no reminder (exit $rc, $(calls G) calls)"; }
+grep -q "report from agent: \[done\]" "$T/out" && ran_case || fail "G: the plain reply's round did not report \`done\`"
+chk '{"evidence":[],"outcome":"done"}' "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-G" 2>/dev/null)" && ran_case \
+  || fail "G: the round end is not finish done's payload: $(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-G" 2>/dev/null)"
+rc=0; G_env G LUNG_REPLY_ENDS_ROUND=1 timeout 90 .lake/build/bin/lung-agent --continue "$T/j-G" --message "and a second question" > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && [ "$(calls G)" = 2 ] && [ "$(rounds G)" = 2 ] && [ "$(runs G)" = 0 ] && ran_case || { cat "$T/out" >&2; fail "G: --continue of the plain-reply journal did not give a second round end (exit $rc, $(calls G) calls, $(rounds G) round ends)"; }
+# OFF (the same mock replies, no LUNG_REPLY_ENDS_ROUND): the old path: the first plain reply is reminded, the second ends blocked(noFinish)
+rm -rf "$T/work-H"; mkdir -p "$T/work-H/docs"; stopmock
+MOCK_LOG="$T/mock-H.log" mock_serve '{"replies":["Hello, here is my answer.","A second answer.","never"]}'
+rc=0; G_env H timeout 90 .lake/build/bin/lung-agent "Say hello." > "$T/out" 2>&1 || rc=$?
+[ "$(calls H)" = 2 ] && [ "$(grep -c '"kind":"reminder"' "$T/j-H")" = 1 ] && ran_case || { cat "$T/out" >&2; fail "G-off: the old reminder path changed (exit $rc, $(calls H) calls)"; }
+env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-H" 2>/dev/null | grep -q '"kind":"noFinish"' && ran_case || fail "G-off: the old path no longer ends blocked(noFinish)"
+# the test can fail: the switch-on expectation (a done round end, no reminder) is false of the off run
+! chk '{"evidence":[],"outcome":"done"}' "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-H" 2>/dev/null)" && ran_case || fail "G-off: a planted wrong expectation (done) was not reported"
 ran_done test_session
 echo "session driver (LUNG_SESSION=1): finish records a round end and ends the process's round; --continue wakes the journal and continues the SAME history (the earlier messages a byte prefix); close appends the run end and outcome JOURNAL reads it, while round-end JOURNAL reads the LAST round end's payload; a closed journal and one with a call in flight are refused with no model call; off, finish ends the run as before: ok"

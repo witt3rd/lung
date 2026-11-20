@@ -65,6 +65,7 @@ structure Env where
   reminders : IO.Ref LungSpec.Outcome.Reminders   -- the one no-finish reminder the harness may give (`LungSpec.Outcome.noFinishStep`); it only goes from `none` to `one`
   reported : IO.Ref (Bool)                        -- has the run ended (`HostDrive.firstReport`)? a run that ended reminds nobody
   session : Bool := false                                    -- the session switch is on (`LungSpec.SessionRound.on`, `LUNG_SESSION=1`, solo agents only): `finish` ends THIS PROCESS's round, not the run
+  replyEnds : Bool := false                                  -- a plain reply ends the round as `finish done` does (`LungSpec.SessionRound.replyEnds`, `LUNG_REPLY_ENDS_ROUND=1`, only with the session switch; off by default)
   money : IO.Ref Lung.Spend.Ctx   -- the run's exact spend (decision 0032, `LUNG_SPEND=1`): the account and the extensions the judge granted; off, it never moves
   intent : String := ""                                       -- the item's INTENT: the first message of the run, as it was given (what a checkpoint's judge reads, `LungSpec.SpendQuestions.taskKey`)
 

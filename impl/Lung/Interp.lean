@@ -107,10 +107,7 @@ spec's own (`Outcome.reminderMessage`), stored as a text and delivered **ahead o
 the machine's own step buffers it as a steer before the reply is applied, so the reply ends a turn with a steer waiting and the agent's own rule issues
 the next call. The state moves from `none` to `one` and never back, and the journal gets one `reminder` record. -/
 def remind (e : Env) (req : LlmReq) (calls : List ToolCall) (truncated : Bool) : IO (Option Payload) := do
-  let r ← e.reminders.get
-  let facts : LungSpec.Outcome.EndFacts :=
-    { own := !LungSpec.Reply.toolsOffK e.outcomes req, noCall := LungSpec.Outcome.noCall calls, truncated, final := req.final, ended := ← e.reported.get }
-  match LungSpec.Outcome.reminderDecision e.outcomes r facts with
+  match LungSpec.SessionRound.reminderStep e.outcomes e.replyEnds (← e.reminders.get) req calls truncated (← e.reported.get) with
   | none => pure none
   | some r' =>
     e.reminders.set r'
@@ -194,7 +191,7 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
       | .report p =>
         -- the end: under the contract the one typed outcome (the `finish` the reply carries, else a block that says why), else the reply's own words, as always
         -- (`LungSpec.System.endReport`); under the session switch this process's ROUND ends, and the run's end stays the harness's (`LungSpec.SessionRound.endReportR`)
-        applyEnd e report (LungSpec.SessionRound.endReportR e.session e.outcomes (← e.store.get) h'.turn.agent.req.final p (← report.get))
+        applyEnd e report (LungSpec.SessionRound.endReportV e.replyEnds e.session e.outcomes (← e.store.get) h'.turn.agent.req.final p (← report.get))
     -- the run has ended if it has reported (`HostDrive.firstReport`): a run that ended reminds nobody, and the flag is the spec's typed fact
     e.reported.set (LungSpec.InterpStep.reportedOf (← report.get))
     drive p e (h'.enqueue produced) report
