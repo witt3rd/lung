@@ -651,23 +651,31 @@ structure WorkerRow where
   «instance» : String
   item : String
   phase : String
-  spentPico : Nat
+  /-- What the run has spent so far, in pico-dollars; none when it is not recorded (NOT 0). -/
+  spentPico : Option Nat
   sinceSeconds : Nat
+  /-- Seconds since the worker's last recorded activity; none when no record of any is readable (never an invented value). -/
+  idleSeconds : Option Nat
 
-/-- A worker's identity is its host and instance; the rest is what the console shows about it. -/
+/-- A worker's identity is its host and instance; the rest is what the console shows about it. The spend and the idle seconds are `null` when they are not recorded. -/
 def WorkerRow.toRow (w : WorkerRow) : String × Json :=
   (key2 w.host w.«instance», Json.mkObj [("host", Json.str w.host), ("instance", Json.str w.«instance»), ("item", Json.str w.item),
-    ("phase", Json.str w.phase), ("spent_pico", num w.spentPico), ("since_seconds", num w.sinceSeconds)])
+    ("phase", Json.str w.phase), ("spent_pico", optNum w.spentPico), ("since_seconds", num w.sinceSeconds), ("idle_seconds", optNum w.idleSeconds)])
 
 /-- An alert: a kind of trouble about a subject, since a time. -/
 structure AlertRow where
   kind : String
   subject : String
   since : Nat
+  /-- The display title of the item (the queue row's), so the console can say WHAT needs attention. -/
+  title : String
+  /-- The item's project. -/
+  project : String
 
 /-- An alert's identity is its kind and subject. -/
 def AlertRow.toRow (a : AlertRow) : String × Json :=
-  (key2 a.kind a.subject, Json.mkObj [("kind", Json.str a.kind), ("subject", Json.str a.subject), ("since", num a.since)])
+  (key2 a.kind a.subject, Json.mkObj [("kind", Json.str a.kind), ("subject", Json.str a.subject), ("since", num a.since),
+    ("title", Json.str a.title), ("project", Json.str a.project)])
 
 /-- A project's line of the portfolio: its queue counts, spend, optional budget and open alerts (amounts in pico-dollars, integers, never floats). -/
 structure ProjectRow where
@@ -715,15 +723,15 @@ theorem trend_key_injective (t t' : TrendPoint) (h : NoSep t.series) (h' : NoSep
   exact ⟨this.1, Nat.repr_inj.mp this.2⟩
 
 /-- A worker's key is a function of its identity fields only: the numbers and the phase do not move it. -/
-theorem worker_key_identity (w : WorkerRow) (item phase : String) (s t : Nat) :
-    ({ w with item := item, phase := phase, spentPico := s, sinceSeconds := t } : WorkerRow).toRow.1 = w.toRow.1 := rfl
+theorem worker_key_identity (w : WorkerRow) (item phase : String) (s : Option Nat) (t : Nat) :
+    ({ w with item := item, phase := phase, spentPico := s, sinceSeconds := t, idleSeconds := none } : WorkerRow).toRow.1 = w.toRow.1 := rfl
 
 /-- A project's key is its name, and a trend point's key does not depend on its value. -/
 theorem trend_key_identity (t : TrendPoint) (v : Nat) : ({ t with value := v } : TrendPoint).toRow.1 = t.toRow.1 := rfl
 
-def exW1 : WorkerRow := { host := "h1", «instance» := "i1", item := "a", phase := "run", spentPico := 7, sinceSeconds := 3 }
+def exW1 : WorkerRow := { host := "h1", «instance» := "i1", item := "a", phase := "run", spentPico := some 7, sinceSeconds := 3, idleSeconds := none }
 def exW2 : WorkerRow := { exW1 with «instance» := "i2" }
-def exAl1 : AlertRow := { kind := "stuck", subject := "a", since := 5 }
+def exAl1 : AlertRow := { kind := "stuck", subject := "a", since := 5, title := "t", project := "p" }
 def exAl2 : AlertRow := { exAl1 with subject := "b" }
 def exP1 : ProjectRow := { project := "p1", ready := 1, held := 2, blocked := 3, running := 4, spentPico := 5, budgetPico := some 6, alerts := 7 }
 def exP2 : ProjectRow := { exP1 with project := "p2", budgetPico := none }

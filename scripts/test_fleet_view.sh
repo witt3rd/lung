@@ -78,6 +78,32 @@ printf '{"project":"p","repoUrl":""}' > "$T/charters/bad.json"; sed -i '$d' "$T/
 rc=0; view loamis || rc=$?
 [ "$rc" = 2 ] && grep -q 'bad.json does not decode' "$T/err" && [ ! -s "$T/out" ] && ran_case || fail "a charter that does not decode was not refused (exit $rc)"
 rm "$T/charters/bad.json"
+# WHAT AN ALERT MEANS (`FleetProject.needsPerson`), with the profile's `fleet_alert_window_seconds` 86400 and `fleet_auto_retry_kinds` [runFailed, noAccess]: an old block, a block superseded by a landed retry, a recent infrastructure block whose retry is in flight and
+# a recent block that needs a person: exactly ONE alert (its kind, subject, title and project); a worker with a beat file 20 minutes old is idle 1200 seconds (the clock is the binary's: a few seconds of slack), a worker with no record has null; its spend is null, never 0
+cp "$T/outcomes" "$T/outcomes.good"; cp "$T/snapshot" "$T/snapshot.good"
+now=$(date +%s)
+blk() { printf '{"msg_id":%s,"id":"%s","gen":1,"host":"h1","at":%s,"body":{"outcome":"blocked","kind":"%s","project":"p"}}\n' "$1" "$2" "$3" "$4"; }
+{ cat "$T/outcomes.good"; blk 20 old $((now - 200000)) fuse; blk 21 sup $((now - 100)) fuse
+  printf '{"msg_id":22,"id":"sup-retry","gen":1,"host":"h1","at":%s,"body":{"outcome":"landed","landedSha":"abc1234","project":"p"}}\n' "$((now - 50))"
+  blk 23 infra $((now - 100)) runFailed; blk 24 need $((now - 100)) fuse; } > "$T/outcomes"
+{ cat "$T/snapshot.good"; live 30 0 true null "$(body infra-retry '[]' p 'retry')"; live 31 1 false '"h1"' "$(body w2 '[]' p 'second')"; } > "$T/snapshot"
+mkdir -p "$T/home/runs/w" "$T/scratch/journals"; echo "$T/scratch" > "$T/home/runs/w/scratch"
+touch -d '20 minutes ago' "$T/scratch/journals/task-w.journal.beat"
+jq '.fleet_alert_window_seconds = 86400 | .fleet_auto_retry_kinds = ["runFailed","noAccess"]' "$T/profile.json" > "$T/profile.alerts.json"
+rc=0; PROFILE="$T/profile.alerts.json" view loamis || rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row | [.kind, .subject, .title, .project])' "$T/out")" = '[["fuse","need","","p"]]' ] && ran_case || fail "the alerts were not exactly the one block that needs a person (exit $rc)"
+[ "$(jq -r '.sections.portfolio[0].row.alerts' "$T/out")" = 1 ] && ran_case || fail "the portfolio row does not count the one alert"
+idle=$(jq -r '.sections.workers[] | select(.row.item == "w") | .row.idle_seconds' "$T/out")
+[ "$idle" -ge 1200 ] && [ "$idle" -le 1210 ] && ran_case || fail "a worker with a beat file 20 minutes old is not idle about 1200 seconds (got $idle)"
+[ "$(jq -r '.sections.workers[] | select(.row.item == "w2") | .row.idle_seconds' "$T/out")" = null ] && [ "$(jq -r '.sections.workers[] | select(.row.item == "w2") | .row.spent_pico' "$T/out")" = null ] && ran_case || fail "a worker with no record has idle_seconds and spent_pico null"
+# without the two keys, every unresolved block is an alert (no window, no auto-retry kinds): old, infra (its retry is in flight: still no alert) and need
+rc=0; view loamis || rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row.subject)' "$T/out")" = '["need","old"]' ] && ran_case || fail "with no keys the unresolved blocks were not the alerts (exit $rc)"
+# a window that is not a whole number is refused, naming the key
+jq '.fleet_alert_window_seconds = "x"' "$T/profile.json" > "$T/profile.bad.json"
+rc=0; PROFILE="$T/profile.bad.json" view loamis || rc=$?
+[ "$rc" = 2 ] && grep -q 'fleet_alert_window_seconds' "$T/err" && [ ! -s "$T/out" ] && ran_case || fail "a window of x was not refused naming the key (exit $rc)"
+cp "$T/outcomes.good" "$T/outcomes"; cp "$T/snapshot.good" "$T/snapshot"; rm -rf "$T/home/runs" "$T/scratch"
 # an unreachable store is exit 3, nothing printed
 printf '#!/bin/sh\ncat > /dev/null; exit 2\n' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters" LUNG_POOL_PSQL="$T/bin/psql.down" "$Q" fleet-view loamis > "$T/out" 2> "$T/err" || rc=$?

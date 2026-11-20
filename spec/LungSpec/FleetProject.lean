@@ -1,6 +1,7 @@
 import LungSpec.FleetView
 import LungSpec.PoolRowsRead
 import LungSpec.Charter
+import LungSpec.Requeue
 /-! # LungSpec.FleetProject: the projection from the pool's rows to the console's `FleetView` sections (decisions 0054 principle 2, 0055 consequence 4), as a pure spec
 
 STATUS: unwired (nothing in `impl/` imports it). The spec lands first, the wiring after. `FleetView` says what a view IS (keyed sections, a delta between two views); this module says what the pool's rows MAKE of it, as
@@ -27,6 +28,11 @@ Proved (each beside a witness): `uniq_nodup`, `mem_uniq` (the dedup of ids); `qu
 charter's period, in pico-dollars); `trendRows_length`, `trendRows_whole` (a trend point per whole bucket, the bucket an input); `digestRows_lines` (one line per project, `FleetView.digestLine`); `view_congr`, `view_queue_ignores_now` (the view
 is a function of its inputs); `view_nodupKeys` (each section's keys are distinct, `FleetView.nodupKeys`); `view_delta_apply` (the delta between two successive views is `FleetView.diff`, and applying it to the old view gives the new one by lookup:
 `FleetView.diff_apply`).
+WHAT AN ALERT MEANS (`needsPerson`, `alertOf`, `alertRows`; decided HERE, the console only renders): an alert is a blocked item that needs a person NOW, or a stale lease. A block is NOT an alert when it is superseded (a landed `<id>-retry`, or a later landing of the same project and non-empty title: `superseded`),
+when a retry of it is `ready` or `claimed` (`retryInFlight`), when its kind is in the profile's `fleet_auto_retry_kinds` and a retry row of it exists (`retryExists`; absent key means the EMPTY list; a block of such a kind with NO retry row IS an alert, and a retry that blocks again is its own alert), when it is older than `fleet_alert_window_seconds`
+(`recent`; absent means NO window) or when it is cancelled. Each alert row carries `kind`, `subject`, `since`, `title` and `project`. Proved: `alertOf_blocked`, `alertOf_unblocked`, `alertOf_cancelled`, `needsPerson_landedRetry`, `needsPerson_landedSameTitle`, `needsPerson_inFlight`, `needsPerson_autoRetried`, `needsPerson_stale`, `needsPerson_iff`,
+`needsPerson_no_retry`, `recent_no_window`, `recent_in_window`, `alertRows_subjects`; `projectRow_counts` (a portfolio row's `alerts` is exactly the number of alert rows naming its project); WORKERS: `workerRows_idle` (`idle_seconds` is `now` minus the activity time the I/O read for the item, null when none was), `workerRows_spent` (the spend is the run record's, null when not recorded), `claimedItems_workers`.
+`Extras` carries the profile's two keys and the activity times as DATA. `view_congr` and `view_delta_apply` hold with them.
 REFUSED ROWS (an unreadable row is an alert, never the end of the view): `readLine`/`readAll` read each line, `accepted` and `refused` split them; `readAll_length`, `accepted_refused_length` (every line is accepted or refused, once), `accepted_readAll_filter` and `viewOfParsed_refusal_irrelevant` (refusing a row changes nothing about the
 other rows' keys or values: the accepted rows and the queue, workers and trend are exactly those of the input without the refused lines), `refused_pos`, `refused_pos_nodup`, `Unreadable.subject_injective`, `viewOfParsed_alerts_nodupKeys` (each refused row is exactly one `unreadableRow` alert, with distinct keys),
 `viewBad_mem`, `viewBad_alerts`, `viewBad_alerts_length`, `viewBad_rows`, `viewBad_nil`, `viewBad_only_bad` (a view of only refused rows has empty queue sections and one alert per row), `portfolioWith_alerts`, `portfolioWith_projects`, `portfolioWith_unnamed` (a refused row that names its project is counted in that project's portfolio row, one that names none is in the alerts section only);
@@ -519,59 +525,97 @@ theorem budgetPicoOf_charter (cs : List Charter.Charter) (c : Charter.Charter) (
 
 /-! ## Alerts and workers -/
 
-/-- The alert of an item, with its project: a blocked row is an alert of kind = its block kind, subject = the item, since the row's `at`; any other row whose lease lapsed with nobody
-taking the item again is a `staleLease` alert, since the lease's expiry. At most one alert per item. -/
-def alertOf (p : Pre) (r : QueueRow) : Option (String × AlertRow) :=
+/-- What the host profile and the host's files add to the rows, as DATA: `retryKinds` (the profile's `fleet_auto_retry_kinds`: the block kinds the system retries by itself; absent means the EMPTY list), `window` (the profile's `fleet_alert_window_seconds`:
+a block older than it is no alert; absent means NO window, every unresolved block is an alert) and `activity` (for a claimed item, the time of its worker's last recorded activity, seconds since the epoch, as the I/O read it from the modification time of the worker's `.beat` file; an item with no entry has no readable record). -/
+structure Extras where
+  retryKinds : List String := []
+  window : Option Nat := none
+  activity : List (String × Nat) := []
+  deriving DecidableEq, Repr
+
+/-- Some row is the item's retry (`Requeue.retryId`) and landed: the item is superseded by it. -/
+def landedRetry (rs : List QueueRow) (r : QueueRow) : Bool := rs.any fun q => q.id == Requeue.retryId r.id && q.state == .landed
+
+/-- Another row of the same project with the same NON-EMPTY title landed later than the item's last change: the title is display data, but this is the one place the owner decided it identifies a re-issued item. -/
+def landedSameTitle (rs : List QueueRow) (r : QueueRow) : Bool :=
+  r.title != "" && rs.any fun q => q.id != r.id && q.project == r.project && q.title == r.title && q.state == .landed && decide (r.«at» < q.«at»)
+
+/-- Superseded: a landed retry, or a later landing of the same titled work. -/
+def superseded (rs : List QueueRow) (r : QueueRow) : Bool := landedRetry rs r || landedSameTitle rs r
+
+/-- A retry of the item is still `ready` or `claimed`: it is in flight, so the block is not an alert. -/
+def retryInFlight (rs : List QueueRow) (r : QueueRow) : Bool := rs.any fun q => q.id == Requeue.retryId r.id && (q.state == .ready || q.state == .claimed)
+
+/-- A retry row of the item exists, in any state. -/
+def retryExists (rs : List QueueRow) (r : QueueRow) : Bool := rs.any fun q => q.id == Requeue.retryId r.id
+
+/-- Recent: no window, or the block's last change is within the window (`at ≥ now - window`). -/
+def recent (ex : Extras) (now : Nat) (r : QueueRow) : Bool :=
+  match ex.window with
+  | none => true
+  | some w => decide (now - w ≤ r.«at»)
+
+/-- THE DECISION: a blocked item of kind `k` needs a person NOW: it is not superseded, no retry of it is in flight, it is not a block of a kind the system retries by itself that HAS been retried (a block of such a kind with NO retry row IS an alert: the watcher has not got to it, or it is a retry that blocked again, which is never retried twice), and it is recent. -/
+def needsPerson (ex : Extras) (now : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) : Bool :=
+  !superseded rs r && !retryInFlight rs r && !(ex.retryKinds.contains k && retryExists rs r) && recent ex now r
+
+/-- The alert of an item: a blocked row is an alert of kind = its block kind, subject = the item, since the row's `at`, when `needsPerson`; any other row whose lease lapsed with nobody taking the item again is a `staleLease` alert, since the lease's expiry.
+Both carry the display title and the project. At most one alert per item. -/
+def alertOf (ex : Extras) (now : Nat) (rs : List QueueRow) (p : Pre) (r : QueueRow) : Option AlertRow :=
   match r.state with
-  | .blocked => r.blockKind.map fun k => (r.project, { kind := k, subject := r.id, since := r.«at» })
-  | _ => p.stale.map fun e => (r.project, { kind := "staleLease", subject := r.id, since := e })
+  | .blocked =>
+    r.blockKind.bind fun k =>
+      if needsPerson ex now rs r k then some { kind := k, subject := r.id, since := r.«at», title := r.title, project := r.project } else none
+  | _ => p.stale.map fun e => { kind := "staleLease", subject := r.id, since := e, title := r.title, project := r.project }
 
-def alertPairs (lives : List Live) (fins : List Finished) : List (String × AlertRow) :=
+def alertRows (ex : Extras) (now : Nat) (lives : List Live) (fins : List Finished) : List AlertRow :=
   let ps := pres lives fins
-  ps.filterMap fun p => alertOf p (finalRow ps p)
+  ps.filterMap fun p => alertOf ex now (queueRows lives fins) p (finalRow ps p)
 
-def alertRows (lives : List Live) (fins : List Finished) : List AlertRow := (alertPairs lives fins).map (·.2)
-
-/-- The worker of a claimed item: its host (the lease's holder), its instance (the run record's, else the item itself: the lease is the only identity then), its phase (the run record's, else `claimed`), its spend so far (the run record's,
-else 0) and the seconds since the claim (`now` is a parameter; the claim time is the run record's, else the enqueue time). -/
-def workerOf (now : Nat) (p : Pre) : Option WorkerRow :=
+/-- The worker of a claimed item: its host (the lease's holder), its instance (the run record's, else the item itself: the lease is the only identity then), its phase (the run record's, else `claimed`), its spend so far (the run record's, else NOT RECORDED: none, never 0),
+the seconds since the claim (`now` is a parameter; the claim time is the run record's, else the enqueue time) and the seconds since its last recorded activity (`now` minus the activity time the caller read; none when no record is readable: never invented). -/
+def workerOf (ex : Extras) (now : Nat) (p : Pre) : Option WorkerRow :=
   match p.st with
   | .claimed h => some { host := h, «instance» := (p.run.map (·.«instance»)).getD p.id, item := p.id, phase := (p.run.map (·.phase)).getD "claimed",
-                         spentPico := (p.run.map (·.spentPico)).getD 0, sinceSeconds := now - p.claimedAt }
+                         spentPico := p.run.map (·.spentPico), sinceSeconds := now - p.claimedAt, idleSeconds := (ex.activity.lookup p.id).map (now - ·) }
   | _ => none
 
-def workerRows (now : Nat) (lives : List Live) (fins : List Finished) : List WorkerRow := (pres lives fins).filterMap (workerOf now)
+def workerRows (ex : Extras) (now : Nat) (lives : List Live) (fins : List Finished) : List WorkerRow := (pres lives fins).filterMap (workerOf ex now)
 
-theorem workerOf_isSome (now : Nat) (p : Pre) : (workerOf now p).isSome = true ↔ ∃ h, p.st = .claimed h := by
+/-- The items that are claimed: the ones whose worker's activity the caller must read. -/
+def claimedItems (lives : List Live) (fins : List Finished) : List String :=
+  (pres lives fins).filterMap fun p => match p.st with | .claimed _ => some p.id | _ => none
+
+theorem workerOf_isSome (ex : Extras) (now : Nat) (p : Pre) : (workerOf ex now p).isSome = true ↔ ∃ h, p.st = .claimed h := by
   cases hs : p.st <;> simp [workerOf, hs]
 
 theorem stateKind_claimed (st : PState) (met failed : Bool) : (stateKind st met failed).1 = .claimed ↔ ∃ h, st = .claimed h := by
   cases st <;> simp [stateKind] <;> (try split) <;> (try split) <;> simp
 
 /-- The worker rows are one per claimed item: as many as the board's claimed rows. -/
-theorem workerRows_length (now : Nat) (lives : List Live) (fins : List Finished) :
-    (workerRows now lives fins).length = (queueRows lives fins).countP (fun r => decide (r.state = .claimed)) := by
+theorem workerRows_length (ex : Extras) (now : Nat) (lives : List Live) (fins : List Finished) :
+    (workerRows ex now lives fins).length = (queueRows lives fins).countP (fun r => decide (r.state = .claimed)) := by
   unfold workerRows queueRows
   generalize pres lives fins = ps
-  have key : ∀ l : List Pre, (l.filterMap (workerOf now)).length = (l.map (finalRow ps)).countP (fun r => decide (r.state = .claimed)) := by
+  have key : ∀ l : List Pre, (l.filterMap (workerOf ex now)).length = (l.map (finalRow ps)).countP (fun r => decide (r.state = .claimed)) := by
     intro l
     induction l with
     | nil => rfl
     | cons p t ih =>
-      have h1 : (workerOf now p).isSome = true ↔ (finalRow ps p).state = .claimed := by
+      have h1 : (workerOf ex now p).isSome = true ↔ (finalRow ps p).state = .claimed := by
         rw [workerOf_isSome]; exact (stateKind_claimed _ _ _).symm
       by_cases hc : (finalRow ps p).state = .claimed
       · obtain ⟨w, hw⟩ := Option.isSome_iff_exists.1 (h1.2 hc)
         simp [hw, hc, ih]
-      · have : workerOf now p = none := by
-          cases hw : workerOf now p with
+      · have : workerOf ex now p = none := by
+          cases hw : workerOf ex now p with
           | none => rfl
           | some w => exact absurd (h1.1 (by simp [hw])) hc
         simp [this, hc, ih]
   exact key ps
 
 /-- Each worker row names a claimed item, held by the lease's holder. -/
-theorem workerRows_claimed (now : Nat) (lives : List Live) (fins : List Finished) (w : WorkerRow) (h : w ∈ workerRows now lives fins) :
+theorem workerRows_claimed (ex : Extras) (now : Nat) (lives : List Live) (fins : List Finished) (w : WorkerRow) (h : w ∈ workerRows ex now lives fins) :
     ∃ p ∈ pres lives fins, ∃ hst, p.st = .claimed hst ∧ w.item = p.id ∧ w.host = hst := by
   unfold workerRows at h
   obtain ⟨p, hp, hw⟩ := List.mem_filterMap.1 h
@@ -581,6 +625,40 @@ theorem workerRows_claimed (now : Nat) (lives : List Live) (fins : List Finished
     subst hw
     exact ⟨p, hp, hst, hs, rfl, rfl⟩
   | _ => simp [workerOf, hs] at hw
+
+/-- THE IDLE SECONDS: a worker's are `now` minus the activity time the caller read for its item, and NONE when no record was read for it (never a value of ours). -/
+theorem workerRows_idle (ex : Extras) (now : Nat) (lives : List Live) (fins : List Finished) (w : WorkerRow) (h : w ∈ workerRows ex now lives fins) :
+    w.idleSeconds = (ex.activity.lookup w.item).map (now - ·) := by
+  unfold workerRows at h
+  obtain ⟨p, _, hw⟩ := List.mem_filterMap.1 h
+  cases hs : p.st with
+  | claimed hst =>
+    simp only [workerOf, hs, Option.some.injEq] at hw
+    subst hw
+    rfl
+  | _ => simp [workerOf, hs] at hw
+
+/-- The spend so far is the run record's, and NOT RECORDED (none, never 0) when the item has no run record. -/
+theorem workerRows_spent (ex : Extras) (now : Nat) (lives : List Live) (fins : List Finished) (w : WorkerRow) (h : w ∈ workerRows ex now lives fins) :
+    ∃ p ∈ pres lives fins, p.id = w.item ∧ w.spentPico = p.run.map (·.spentPico) := by
+  unfold workerRows at h
+  obtain ⟨p, hp, hw⟩ := List.mem_filterMap.1 h
+  cases hs : p.st with
+  | claimed hst =>
+    simp only [workerOf, hs, Option.some.injEq] at hw
+    subst hw
+    exact ⟨p, hp, rfl, rfl⟩
+  | _ => simp [workerOf, hs] at hw
+
+/-- The items whose activity is read are exactly the workers' items. -/
+theorem claimedItems_workers (ex : Extras) (now : Nat) (lives : List Live) (fins : List Finished) :
+    (workerRows ex now lives fins).map (·.item) = claimedItems lives fins := by
+  unfold workerRows claimedItems
+  generalize pres lives fins = ps
+  induction ps with
+  | nil => rfl
+  | cons p t ih =>
+    cases hs : p.st <;> simp [workerOf, hs, ih]
 
 /-! ## The trend: whole buckets of time, the bucket an input -/
 
@@ -652,13 +730,13 @@ theorem digestRows_length (ps : List ProjectRow) : (digestRows ps).length = ps.l
 
 /-! ## The view -/
 
-def portfolioRows (now : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) : List ProjectRow :=
+def portfolioRows (ex : Extras) (now : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) : List ProjectRow :=
   let rows := queueRows lives fins
-  let als := alertPairs lives fins
+  let als := alertRows ex now lives fins
   (projects rows cs).map fun p =>
     { project := p, ready := (tallyOf rows p).ready, held := (tallyOf rows p).held, blocked := (tallyOf rows p).blocked,
       running := (tallyOf rows p).claimed, spentPico := spentOf cs p now fins, budgetPico := budgetPicoOf cs p,
-      alerts := (als.filter (·.1 == p)).length }
+      alerts := (als.filter (·.project == p)).length }
 
 /-- All the sections of the console's view, as `FleetView` keyed sections. -/
 structure View where
@@ -671,23 +749,25 @@ structure View where
   digest : Section
 
 /-- THE PROJECTION: the pool's rows (`lives`: the queue's snapshot; `fins`: the outcomes) and the charters, at `now`, with trend buckets of `bucket` seconds, as every section of the view. `tenant` is carried, never read. Nothing reads a clock. -/
-def view (tenant : String) (now bucket : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) : View :=
+def view (ex : Extras) (tenant : String) (now bucket : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) : View :=
   { tenant := tenant,
     queue := (queueRows lives fins).map QueueRow.toRow,
-    portfolio := (portfolioRows now lives fins cs).map ProjectRow.toRow,
-    workers := (workerRows now lives fins).map WorkerRow.toRow,
-    alerts := (alertRows lives fins).map AlertRow.toRow,
+    portfolio := (portfolioRows ex now lives fins cs).map ProjectRow.toRow,
+    workers := (workerRows ex now lives fins).map WorkerRow.toRow,
+    alerts := (alertRows ex now lives fins).map AlertRow.toRow,
     trend := (trendRows bucket now fins).map TrendPoint.toRow,
-    digest := (digestRows (portfolioRows now lives fins cs)).map DigestLine.toRow }
+    digest := (digestRows (portfolioRows ex now lives fins cs)).map DigestLine.toRow }
+
+variable {ex : Extras}
 
 /-- The view is a function of its inputs: the same inputs, the same view. `now` is a parameter. -/
 theorem view_congr (t t' : String) (n n' b b' : Nat) (l l' : List Live) (f f' : List Finished) (c c' : List Charter.Charter)
-    (h1 : t = t') (h2 : n = n') (h3 : b = b') (h4 : l = l') (h5 : f = f') (h6 : c = c') : view t n b l f c = view t' n' b' l' f' c' := by
+    (h1 : t = t') (h2 : n = n') (h3 : b = b') (h4 : l = l') (h5 : f = f') (h6 : c = c') : view ex t n b l f c = view ex t' n' b' l' f' c' := by
   subst h1; subst h2; subst h3; subst h4; subst h5; subst h6; rfl
 
 /-- The board does not depend on the time: it is a function of the rows alone. -/
 theorem view_queue_ignores_now (t : String) (n n' b b' : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) :
-    (view t n b l f c).queue = (view t n' b' l f c).queue := rfl
+    (view ex t n b l f c).queue = (view ex t n' b' l f c).queue := rfl
 
 /-! ## Keys -/
 
@@ -706,7 +786,7 @@ theorem nodupKeys_map {α : Type} (l : List α) (f : α → String × Json) : no
 
 /-- The board's keys are distinct, with no hypothesis. -/
 theorem view_queue_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) :
-    nodupKeys (view t n b l f c).queue := by
+    nodupKeys (view ex t n b l f c).queue := by
   simp only [view]
   rw [nodupKeys_map]
   exact queueRows_nodup l f
@@ -715,42 +795,45 @@ theorem projects_nodup (rows : List QueueRow) (cs : List Charter.Charter) : (pro
 
 /-- Every project of a row or of a charter has its portfolio row, and no other project has. -/
 theorem portfolioRows_projects (now : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) :
-    (portfolioRows now lives fins cs).map (·.project) = projects (queueRows lives fins) cs := by
+    (portfolioRows ex now lives fins cs).map (·.project) = projects (queueRows lives fins) cs := by
   simp [portfolioRows, Function.comp_def]
 
 theorem view_portfolio_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) :
-    nodupKeys (view t n b l f c).portfolio := by
+    nodupKeys (view ex t n b l f c).portfolio := by
   simp only [view]
   rw [nodupKeys_map]
-  have : (portfolioRows n l f c).map (fun a => a.toRow.1) = (portfolioRows n l f c).map (·.project) := rfl
+  have : (portfolioRows ex n l f c).map (fun a => a.toRow.1) = (portfolioRows ex n l f c).map (·.project) := rfl
   rw [this, portfolioRows_projects]
   exact projects_nodup _ _
 
 theorem view_digest_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) :
-    nodupKeys (view t n b l f c).digest := by
+    nodupKeys (view ex t n b l f c).digest := by
   simp only [view]
   rw [nodupKeys_map]
-  have : (digestRows (portfolioRows n l f c)).map (fun a => a.toRow.1) = (portfolioRows n l f c).map (·.project) := by
+  have : (digestRows (portfolioRows ex n l f c)).map (fun a => a.toRow.1) = (portfolioRows ex n l f c).map (·.project) := by
     simp [digestRows, DigestLine.toRow, Function.comp_def]
   rw [this, portfolioRows_projects]
   exact projects_nodup _ _
 
-theorem alertOf_subject (p : Pre) (r : QueueRow) (hr : r.id = p.id) (a : String × AlertRow) (h : alertOf p r = some a) : a.2.subject = p.id := by
+theorem alertOf_subject (now : Nat) (rs : List QueueRow) (p : Pre) (r : QueueRow) (hr : r.id = p.id) (a : AlertRow) (h : alertOf ex now rs p r = some a) : a.subject = p.id := by
   unfold alertOf at h
   cases hs : r.state <;> simp only [hs] at h
   all_goals first
+    | (obtain ⟨k, _, hk⟩ := Option.bind_eq_some_iff.1 h
+       split at hk
+       · cases hk; exact hr
+       · cases hk)
     | (obtain ⟨k, _, e⟩ := Option.map_eq_some_iff.1 h; subst e; exact hr)
-    | skip
-  all_goals (obtain ⟨k, _, e⟩ := Option.map_eq_some_iff.1 h; subst e; exact hr)
 
 /-- The alerts' subjects are distinct: at most one alert per item. -/
-theorem alertRows_subjects (lives : List Live) (fins : List Finished) : ((alertRows lives fins).map (·.subject)).Nodup := by
-  unfold alertRows alertPairs
+theorem alertRows_subjects (now : Nat) (lives : List Live) (fins : List Finished) : ((alertRows ex now lives fins).map (·.subject)).Nodup := by
+  unfold alertRows
   have hnd : ((pres lives fins).map (·.id)).Nodup := by
     simp only [pres, List.map_map, Function.comp_def, preFor_id, List.map_id']
     exact itemIds_nodup lives fins
   generalize pres lives fins = qs at hnd ⊢
-  have key : ∀ l : List Pre, (l.map (·.id)).Nodup → ((l.filterMap fun p => alertOf p (finalRow qs p)).map (·.2.subject)).Nodup := by
+  generalize queueRows lives fins = rs
+  have key : ∀ l : List Pre, (l.map (·.id)).Nodup → ((l.filterMap fun p => alertOf ex now rs p (finalRow qs p)).map (·.subject)).Nodup := by
     intro l
     induction l with
     | nil => intro _; simp
@@ -758,28 +841,103 @@ theorem alertRows_subjects (lives : List Live) (fins : List Finished) : ((alertR
       intro hn
       simp only [List.map_cons, List.nodup_cons] at hn
       have ht := ih hn.2
-      cases ha : alertOf p (finalRow qs p) with
+      cases ha : alertOf ex now rs p (finalRow qs p) with
       | none => simpa [List.filterMap_cons, ha] using ht
       | some a =>
-        have hs : a.2.subject = p.id := alertOf_subject p _ rfl a ha
+        have hs : a.subject = p.id := alertOf_subject now rs p _ rfl a ha
         simp only [List.filterMap_cons, ha, List.map_cons, List.nodup_cons, List.mem_map, hs]
         refine ⟨?_, ht⟩
         rintro ⟨x, hx, e⟩
         obtain ⟨q, hq, hqa⟩ := List.mem_filterMap.1 hx
-        have hs' : x.2.subject = q.id := alertOf_subject q _ rfl x hqa
+        have hs' : x.subject = q.id := alertOf_subject now rs q _ rfl x hqa
         exact hn.1 (List.mem_map.2 ⟨q, hq, by rw [← hs', e]⟩)
   simpa [List.map_map, Function.comp_def] using key qs hnd
 
+/-! ### What an alert means: a blocked item that NEEDS A PERSON, and is not stale
+
+IMPLEMENTED (the choice the item asks to state): the kinds of `fleet_auto_retry_kinds` are blocks the watcher retries ONCE by itself. A blocked item is NOT an alert when (a) a retry of it landed, or a later landing of the same non-empty title in the same project exists (superseded);
+(b) a retry of it is `ready` or `claimed` (in flight; for ANY kind), or its kind is in the auto-retry list and a retry row of it EXISTS in any state (the watcher already did its one retry: the retry is the row to watch, and a retry that blocks again is its own alert row);
+(c) it is older than the window; (d) it is cancelled (a cancelled row is not blocked). A block of an auto-retry kind with NO retry row IS an alert (the watcher has not retried it). A kind that is not in the list is never excused by (b)'s second half. -/
+
+/-- A blocked row with a kind is an alert exactly when `needsPerson` says so, and then carries its kind, id, `at`, title and project. -/
+theorem alertOf_blocked (now : Nat) (rs : List QueueRow) (p : Pre) (r : QueueRow) (k : String) (hs : r.state = .blocked) (hk : r.blockKind = some k) :
+    alertOf ex now rs p r = if needsPerson ex now rs r k = true then some { kind := k, subject := r.id, since := r.«at», title := r.title, project := r.project } else none := by
+  simp [alertOf, hs, hk]
+
+/-- A row that is not blocked and has no stale lease is no alert (so a `cancelled` row never is). -/
+theorem alertOf_unblocked (now : Nat) (rs : List QueueRow) (p : Pre) (r : QueueRow) (hs : r.state ≠ .blocked) (hl : p.stale = none) : alertOf ex now rs p r = none := by
+  cases h : r.state <;> simp_all [alertOf]
+
+theorem alertOf_cancelled (now : Nat) (rs : List QueueRow) (p : Pre) (r : QueueRow) (hs : r.state = .cancelled) (hl : p.stale = none) : alertOf ex now rs p r = none :=
+  alertOf_unblocked now rs p r (by simp [hs]) hl
+
+/-- (a) An item whose retry LANDED is not an alert. -/
+theorem needsPerson_landedRetry (now : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) (h : landedRetry rs r = true) : needsPerson ex now rs r k = false := by
+  simp [needsPerson, superseded, h]
+
+/-- (a) An item with a non-empty title that a later landing of the same project and title supersedes is not an alert. -/
+theorem needsPerson_landedSameTitle (now : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) (h : landedSameTitle rs r = true) : needsPerson ex now rs r k = false := by
+  simp [needsPerson, superseded, h]
+
+/-- (b) A retry in flight (`ready` or `claimed`) is not an alert, whatever the kind. -/
+theorem needsPerson_inFlight (now : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) (h : retryInFlight rs r = true) : needsPerson ex now rs r k = false := by
+  simp [needsPerson, h]
+
+/-- (b) A kind in the auto-retry list whose retry exists is not an alert. -/
+theorem needsPerson_autoRetried (now : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) (hk : ex.retryKinds.contains k = true) (h : retryExists rs r = true) :
+    needsPerson ex now rs r k = false := by
+  unfold needsPerson
+  rw [hk, h]
+  simp
+
+/-- (c) An item older than the window is not an alert. -/
+theorem needsPerson_stale (now w : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) (hw : ex.window = some w) (h : r.«at» < now - w) : needsPerson ex now rs r k = false := by
+  simp [needsPerson, recent, hw]
+  omega
+
+/-- THE CONVERSE, all four conditions at once: an item that is not superseded, has no retry in flight, is not an auto-retried kind with a retry, and is recent IS an alert. -/
+theorem needsPerson_iff (now : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) :
+    needsPerson ex now rs r k = true ↔
+      superseded rs r = false ∧ retryInFlight rs r = false ∧ ¬ (ex.retryKinds.contains k = true ∧ retryExists rs r = true) ∧ recent ex now r = true := by
+  unfold needsPerson
+  generalize superseded rs r = a
+  generalize retryInFlight rs r = b
+  generalize ex.retryKinds.contains k = c
+  generalize retryExists rs r = d
+  generalize recent ex now r = e
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> simp
+
+/-- (c) With NO window every block that is otherwise unresolved is an alert. -/
+theorem recent_no_window (now : Nat) (r : QueueRow) (h : ex.window = none) : recent ex now r = true := by
+  simp [recent, h]
+
+/-- (c) A block inside the window is recent. -/
+theorem recent_in_window (now w : Nat) (r : QueueRow) (hw : ex.window = some w) (h : now - w ≤ r.«at») : recent ex now r = true := by
+  simp [recent, hw, h]
+
+/-- A block of an auto-retry kind with NO retry row at all IS an alert (when it is otherwise unresolved and recent). -/
+theorem needsPerson_no_retry (now : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) (hs : superseded rs r = false) (hr : retryExists rs r = false)
+    (hw : recent ex now r = true) : needsPerson ex now rs r k = true := by
+  have hf : retryInFlight rs r = false := by
+    simp only [retryInFlight, retryExists] at *
+    rw [List.any_eq_false] at hr ⊢
+    intro q hq
+    have := hr q hq
+    simp only [Bool.not_eq_true] at this ⊢
+    simp [this]
+  rw [needsPerson_iff]
+  simp [hs, hf, hr, hw]
+
 theorem view_alerts_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter)
-    (hk : ∀ a ∈ alertRows l f, NoSep a.kind) : nodupKeys (view t n b l f c).alerts := by
+    (hk : ∀ a ∈ alertRows ex n l f, NoSep a.kind) : nodupKeys (view ex t n b l f c).alerts := by
   simp only [view]
   rw [nodupKeys_map]
-  exact nodup_key _ (·.subject) _ (alertRows_subjects l f) (fun a ha b hb e => (alert_key_injective a b (hk a ha) (hk b hb) e).2)
+  exact nodup_key _ (·.subject) _ (alertRows_subjects n l f) (fun a ha b hb e => (alert_key_injective a b (hk a ha) (hk b hb) e).2)
 
 /-- The worker rows' keys are distinct when the (host, instance) pairs are: no two claimed items on one host are run by one instance. -/
 theorem view_workers_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter)
-    (hid : ((workerRows n l f).map fun w => (w.host, w.«instance»)).Nodup) (hh : ∀ w ∈ workerRows n l f, NoSep w.host) :
-    nodupKeys (view t n b l f c).workers := by
+    (hid : ((workerRows ex n l f).map fun w => (w.host, w.«instance»)).Nodup) (hh : ∀ w ∈ workerRows ex n l f, NoSep w.host) :
+    nodupKeys (view ex t n b l f c).workers := by
   simp only [view]
   rw [nodupKeys_map]
   exact nodup_key _ (fun w => (w.host, w.«instance»)) _ hid
@@ -794,7 +952,7 @@ theorem trend_nodup_aux (bucket now : Nat) (fins : List Finished) (hb : 0 < buck
   | some t => simp [Nat.pos_iff_ne_zero.1 hb, List.nodup_range']
 
 theorem view_trend_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) :
-    nodupKeys (view t n b l f c).trend := by
+    nodupKeys (view ex t n b l f c).trend := by
   simp only [view]
   rw [nodupKeys_map]
   by_cases hb : b = 0
@@ -834,10 +992,10 @@ theorem view_trend_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List 
 /-- Every section's keys are distinct (`FleetView.nodupKeys`): the board, the portfolio, the trend and the digest with no hypothesis, the alerts when no kind carries the reserved separator (`NoSep`), the workers when
 no two claimed items share a host and an instance. -/
 theorem view_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter)
-    (hk : ∀ a ∈ alertRows l f, NoSep a.kind)
-    (hid : ((workerRows n l f).map fun w => (w.host, w.«instance»)).Nodup) (hh : ∀ w ∈ workerRows n l f, NoSep w.host) :
-    nodupKeys (view t n b l f c).queue ∧ nodupKeys (view t n b l f c).portfolio ∧ nodupKeys (view t n b l f c).workers ∧
-    nodupKeys (view t n b l f c).alerts ∧ nodupKeys (view t n b l f c).trend ∧ nodupKeys (view t n b l f c).digest :=
+    (hk : ∀ a ∈ alertRows ex n l f, NoSep a.kind)
+    (hid : ((workerRows ex n l f).map fun w => (w.host, w.«instance»)).Nodup) (hh : ∀ w ∈ workerRows ex n l f, NoSep w.host) :
+    nodupKeys (view ex t n b l f c).queue ∧ nodupKeys (view ex t n b l f c).portfolio ∧ nodupKeys (view ex t n b l f c).workers ∧
+    nodupKeys (view ex t n b l f c).alerts ∧ nodupKeys (view ex t n b l f c).trend ∧ nodupKeys (view ex t n b l f c).digest :=
   ⟨view_queue_nodupKeys t n b l f c, view_portfolio_nodupKeys t n b l f c, view_workers_nodupKeys t n b l f c hid hh,
    view_alerts_nodupKeys t n b l f c hk, view_trend_nodupKeys t n b l f c, view_digest_nodupKeys t n b l f c⟩
 
@@ -845,19 +1003,19 @@ theorem view_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List Finish
 
 /-- A project row's counts are exactly the counts of that project's board rows. -/
 theorem projectRow_counts (now : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) (r : ProjectRow)
-    (h : r ∈ portfolioRows now lives fins cs) :
+    (h : r ∈ portfolioRows ex now lives fins cs) :
     r.ready = ((queueRows lives fins).filter (fun q => q.project == r.project && q.state = .ready)).length ∧
     r.held = ((queueRows lives fins).filter (fun q => q.project == r.project && q.state = .held)).length ∧
     r.blocked = ((queueRows lives fins).filter (fun q => q.project == r.project && q.state = .blocked)).length ∧
     r.running = ((queueRows lives fins).filter (fun q => q.project == r.project && q.state = .claimed)).length ∧
-    r.alerts = ((alertPairs lives fins).filter (·.1 == r.project)).length := by
+    r.alerts = ((alertRows ex now lives fins).filter (·.project == r.project)).length := by
   unfold portfolioRows at h
   obtain ⟨p, _, rfl⟩ := List.mem_map.1 h
   simp [tallyOf, count, List.countP_eq_length_filter]
 
 /-- The six counts add up to the number of the project's rows: ready, held, blocked, running, landed and cancelled partition them. -/
 theorem portfolio_total (now : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) (r : ProjectRow)
-    (h : r ∈ portfolioRows now lives fins cs) :
+    (h : r ∈ portfolioRows ex now lives fins cs) :
     r.ready + r.held + r.blocked + r.running + (tallyOf (queueRows lives fins) r.project).landed + (tallyOf (queueRows lives fins) r.project).cancelled
       = ((queueRows lives fins).filter (·.project == r.project)).length := by
   unfold portfolioRows at h
@@ -868,7 +1026,7 @@ theorem portfolio_total (now : Nat) (lives : List Live) (fins : List Finished) (
 
 /-- The budget of a project's row is its charter's, and its spend is within the charter's period. -/
 theorem portfolio_budget (now : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) (r : ProjectRow)
-    (h : r ∈ portfolioRows now lives fins cs) : r.budgetPico = budgetPicoOf cs r.project ∧ r.spentPico = spentOf cs r.project now fins := by
+    (h : r ∈ portfolioRows ex now lives fins cs) : r.budgetPico = budgetPicoOf cs r.project ∧ r.spentPico = spentOf cs r.project now fins := by
   unfold portfolioRows at h
   obtain ⟨p, _, rfl⟩ := List.mem_map.1 h
   exact ⟨rfl, rfl⟩
@@ -884,13 +1042,13 @@ theorem view_delta_apply (s : View → Section) (a b : View) (hb : nodupKeys (s 
 
 /-- For the board, the hypothesis on the new view is discharged: only `Faithful` remains (rows built once). -/
 theorem queue_delta_apply (t t' : String) (n n' b b' : Nat) (l l' : List Live) (f f' : List Finished) (c c' : List Charter.Charter)
-    (hf : Faithful (view t n b l f c).queue (view t' n' b' l' f' c').queue) (k : String) :
-    lookup (apply (delta View.queue (view t n b l f c) (view t' n' b' l' f' c')) (view t n b l f c).queue) k = lookup (view t' n' b' l' f' c').queue k :=
+    (hf : Faithful (view ex t n b l f c).queue (view ex t' n' b' l' f' c').queue) (k : String) :
+    lookup (apply (delta View.queue (view ex t n b l f c) (view ex t' n' b' l' f' c')) (view ex t n b l f c).queue) k = lookup (view ex t' n' b' l' f' c').queue k :=
   view_delta_apply View.queue _ _ (view_queue_nodupKeys t' n' b' l' f' c') hf k
 
 /-- Nothing changed, nothing sent (`FleetView.diff_self`), for a board whose rows can be rendered. -/
 theorem queue_delta_self (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter)
-    (hr : Renderable (view t n b l f c).queue) : delta View.queue (view t n b l f c) (view t n b l f c) = [] :=
+    (hr : Renderable (view ex t n b l f c).queue) : delta View.queue (view ex t n b l f c) (view ex t n b l f c) = [] :=
   diff_self _ (view_queue_nodupKeys t n b l f c) hr
 
 /-! ## A row the readers refuse is an alert, never the end of the view -/
@@ -1051,24 +1209,28 @@ def portfolioWith (bad : List Unreadable) (rows : List ProjectRow) : List Projec
   rows.map fun r => { r with alerts := r.alerts + namedCount bad r.project }
 
 /-- THE VIEW WITH THE REFUSED ROWS: the sections of the rows the readers accepted (`view`), plus one `unreadableRow` alert per refused row, counted in the portfolio row of the project it names, and in the digest. -/
-def viewBad (tenant : String) (now bucket : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) (bad : List Unreadable) : View :=
-  let v := view tenant now bucket lives fins cs
-  let pf := portfolioWith bad (portfolioRows now lives fins cs)
+def viewBad (ex : Extras) (tenant : String) (now bucket : Nat) (lives : List Live) (fins : List Finished) (cs : List Charter.Charter) (bad : List Unreadable) : View :=
+  let v := view ex tenant now bucket lives fins cs
+  let pf := portfolioWith bad (portfolioRows ex now lives fins cs)
   { v with portfolio := pf.map ProjectRow.toRow, alerts := v.alerts ++ bad.map Unreadable.toRow, digest := (digestRows pf).map DigestLine.toRow }
 
 /-- THE VIEW OF THE STORE'S PARSED LINES: every line read by its typed reader, the accepted rows projected, the refused ones alerts. Nothing aborts. -/
-def viewOfParsed (tenant : String) (now bucket : Nat) (snap outs : List (Except String Json)) (cs : List Charter.Charter) : View :=
+def viewOfParsed (ex : Extras) (tenant : String) (now bucket : Nat) (snap outs : List (Except String Json)) (cs : List Charter.Charter) : View :=
   let lr := readAll .snapshot liveOf 1 snap
   let fr := readAll .outcomes finishedOf 1 outs
-  viewBad tenant now bucket (accepted lr) (accepted fr) cs (refused lr ++ refused fr)
+  viewBad ex tenant now bucket (accepted lr) (accepted fr) cs (refused lr ++ refused fr)
 
 /-- THE VIEW OF THE STORE'S LINES: each line parsed as JSON (`Json.parse`; a line that does not parse is a refused row), then `viewOfParsed`. -/
-def viewOfLines (tenant : String) (now bucket : Nat) (snap outs : List String) (cs : List Charter.Charter) : View :=
-  viewOfParsed tenant now bucket (snap.map Json.parse) (outs.map Json.parse) cs
+def viewOfLines (ex : Extras) (tenant : String) (now bucket : Nat) (snap outs : List String) (cs : List Charter.Charter) : View :=
+  viewOfParsed ex tenant now bucket (snap.map Json.parse) (outs.map Json.parse) cs
+
+/-- The claimed items of a pool given as the store's lines (the items whose worker's activity the I/O reads), by the same readers `viewOfLines` uses. -/
+def claimedOfLines (snap outs : List String) : List String :=
+  claimedItems (accepted (readAll .snapshot liveOf 1 (snap.map Json.parse))) (accepted (readAll .outcomes finishedOf 1 (outs.map Json.parse)))
 
 /-- With nothing refused the view is `view`. -/
-theorem viewBad_nil (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) : viewBad t n b l f c [] = view t n b l f c := by
-  have h : portfolioWith [] (portfolioRows n l f c) = portfolioRows n l f c := by
+theorem viewBad_nil (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) : viewBad ex t n b l f c [] = view ex t n b l f c := by
+  have h : portfolioWith [] (portfolioRows ex n l f c) = portfolioRows ex n l f c := by
     unfold portfolioWith namedCount
     simp
   simp only [viewBad, h, List.map_nil, List.append_nil]
@@ -1076,22 +1238,22 @@ theorem viewBad_nil (t : String) (n b : Nat) (l : List Live) (f : List Finished)
 
 /-- The queue, the workers and the trend are those of the accepted rows, whatever was refused (refusing a row changes no other row's key or value). -/
 theorem viewBad_rows (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) (bad : List Unreadable) :
-    (viewBad t n b l f c bad).queue = (view t n b l f c).queue ∧ (viewBad t n b l f c bad).workers = (view t n b l f c).workers ∧
-    (viewBad t n b l f c bad).trend = (view t n b l f c).trend := ⟨rfl, rfl, rfl⟩
+    (viewBad ex t n b l f c bad).queue = (view ex t n b l f c).queue ∧ (viewBad ex t n b l f c bad).workers = (view ex t n b l f c).workers ∧
+    (viewBad ex t n b l f c bad).trend = (view ex t n b l f c).trend := ⟨rfl, rfl, rfl⟩
 
 /-- The alerts of the accepted rows are kept, in front, and the refused rows follow, one each, in order. -/
 theorem viewBad_alerts (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) (bad : List Unreadable) :
-    (viewBad t n b l f c bad).alerts = (view t n b l f c).alerts ++ bad.map Unreadable.toRow := rfl
+    (viewBad ex t n b l f c bad).alerts = (view ex t n b l f c).alerts ++ bad.map Unreadable.toRow := rfl
 
 theorem viewBad_alerts_length (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) (bad : List Unreadable) :
-    (viewBad t n b l f c bad).alerts.length = (alertRows l f).length + bad.length := by
+    (viewBad ex t n b l f c bad).alerts.length = (alertRows ex n l f).length + bad.length := by
   simp [viewBad_alerts, view]
 
 /-- The view of the lines does not depend on the refused lines: dropping them from the input gives the same queue, workers and trend. -/
 theorem viewOfParsed_refusal_irrelevant (t : String) (n b : Nat) (snap outs : List (Except String Json)) (c : List Charter.Charter) :
-    (viewOfParsed t n b snap outs c).queue = (viewOfParsed t n b (snap.filter fun x => (readLine liveOf x).toOption.isSome) (outs.filter fun x => (readLine finishedOf x).toOption.isSome) c).queue ∧
-    (viewOfParsed t n b snap outs c).workers = (viewOfParsed t n b (snap.filter fun x => (readLine liveOf x).toOption.isSome) (outs.filter fun x => (readLine finishedOf x).toOption.isSome) c).workers ∧
-    (viewOfParsed t n b snap outs c).trend = (viewOfParsed t n b (snap.filter fun x => (readLine liveOf x).toOption.isSome) (outs.filter fun x => (readLine finishedOf x).toOption.isSome) c).trend := by
+    (viewOfParsed ex t n b snap outs c).queue = (viewOfParsed ex t n b (snap.filter fun x => (readLine liveOf x).toOption.isSome) (outs.filter fun x => (readLine finishedOf x).toOption.isSome) c).queue ∧
+    (viewOfParsed ex t n b snap outs c).workers = (viewOfParsed ex t n b (snap.filter fun x => (readLine liveOf x).toOption.isSome) (outs.filter fun x => (readLine finishedOf x).toOption.isSome) c).workers ∧
+    (viewOfParsed ex t n b snap outs c).trend = (viewOfParsed ex t n b (snap.filter fun x => (readLine liveOf x).toOption.isSome) (outs.filter fun x => (readLine finishedOf x).toOption.isSome) c).trend := by
   simp only [viewOfParsed, viewBad, view]
   rw [accepted_readAll_filter .snapshot liveOf snap 1 1, accepted_readAll_filter .outcomes finishedOf outs 1 1]
   exact ⟨rfl, rfl, rfl⟩
@@ -1116,9 +1278,9 @@ theorem portfolioWith_unnamed (bad : List Unreadable) (rows : List ProjectRow) (
 
 /-- The alerts keys are distinct: the accepted rows' alerts (no kind with the separator or `unreadableRow`), then the refused rows, whose positions differ. -/
 theorem viewBad_alerts_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) (bad : List Unreadable)
-    (hk : ∀ a ∈ alertRows l f, NoSep a.kind ∧ a.kind ≠ unreadableKind)
-    (hs : (bad.map fun u => (u.list, u.pos)).Nodup) : nodupKeys (viewBad t n b l f c bad).alerts := by
-  have h1 : nodupKeys (view t n b l f c).alerts := view_alerts_nodupKeys t n b l f c (fun a ha => (hk a ha).1)
+    (hk : ∀ a ∈ alertRows ex n l f, NoSep a.kind ∧ a.kind ≠ unreadableKind)
+    (hs : (bad.map fun u => (u.list, u.pos)).Nodup) : nodupKeys (viewBad ex t n b l f c bad).alerts := by
+  have h1 : nodupKeys (view ex t n b l f c).alerts := view_alerts_nodupKeys t n b l f c (fun a ha => (hk a ha).1)
   unfold nodupKeys at h1 ⊢
   rw [viewBad_alerts, List.map_append, List.nodup_append]
   refine ⟨h1, ?_, ?_⟩
@@ -1133,7 +1295,7 @@ theorem viewBad_alerts_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : L
   · intro k hk1 k' hk2 e
     obtain ⟨x, hx, hxk⟩ := List.mem_map.1 hk1
     obtain ⟨y, hy, hyk⟩ := List.mem_map.1 hk2
-    obtain ⟨a, ha, rfl⟩ := List.mem_map.1 (show x ∈ (alertRows l f).map AlertRow.toRow from hx)
+    obtain ⟨a, ha, rfl⟩ := List.mem_map.1 (show x ∈ (alertRows ex n l f).map AlertRow.toRow from hx)
     obtain ⟨u, _, rfl⟩ := List.mem_map.1 hy
     have hnos : NoSep unreadableKind := by decide +kernel
     have e' : key2 a.kind a.subject = key2 unreadableKind u.subject := by
@@ -1143,16 +1305,16 @@ theorem viewBad_alerts_nodupKeys (t : String) (n b : Nat) (l : List Live) (f : L
 
 /-- Every refused row is an alert of the view, and the alerts of the refused rows are as many as the refused rows. -/
 theorem viewBad_mem (t : String) (n b : Nat) (l : List Live) (f : List Finished) (c : List Charter.Charter) (bad : List Unreadable) (u : Unreadable) (h : u ∈ bad) :
-    u.toRow ∈ (viewBad t n b l f c bad).alerts := by
+    u.toRow ∈ (viewBad ex t n b l f c bad).alerts := by
   rw [viewBad_alerts]; exact List.mem_append_right _ (List.mem_map.2 ⟨u, h, rfl⟩)
 
 /-- A view of only refused rows: no queue, no worker, no trend; the alerts are one per refused row. -/
 theorem viewBad_only_bad (t : String) (n b : Nat) (c : List Charter.Charter) (bad : List Unreadable) :
-    (viewBad t n b [] [] c bad).queue = [] ∧ (viewBad t n b [] [] c bad).workers = [] ∧ (viewBad t n b [] [] c bad).trend = [] ∧
-    (viewBad t n b [] [] c bad).alerts = bad.map Unreadable.toRow := by
+    (viewBad ex t n b [] [] c bad).queue = [] ∧ (viewBad ex t n b [] [] c bad).workers = [] ∧ (viewBad ex t n b [] [] c bad).trend = [] ∧
+    (viewBad ex t n b [] [] c bad).alerts = bad.map Unreadable.toRow := by
   refine ⟨rfl, rfl, ?_, ?_⟩
   · simp [viewBad, view, trendRows, bucketIdx]
-  · simp [viewBad_alerts, view, alertRows, alertPairs, pres, itemIds, uniq]
+  · simp [viewBad_alerts, view, alertRows, pres, itemIds, uniq]
 
 /-- The keys of the refused rows' alerts, across both lists, are distinct (the position is distinct within a list, the list's name tells the lists apart). -/
 theorem viewOfParsed_refused_nodup (snap outs : List (Except String Json)) :
@@ -1179,8 +1341,8 @@ theorem viewOfParsed_refused_nodup (snap outs : List (Except String Json)) :
 
 /-- THE VIEW OF THE STORE'S LINES has distinct alert keys: the refused rows' alerts are distinct from each other and from the accepted rows' (no accepted alert's kind is `unreadableRow`). -/
 theorem viewOfParsed_alerts_nodupKeys (t : String) (n b : Nat) (snap outs : List (Except String Json)) (c : List Charter.Charter)
-    (hk : ∀ a ∈ alertRows (accepted (readAll .snapshot liveOf 1 snap)) (accepted (readAll .outcomes finishedOf 1 outs)), NoSep a.kind ∧ a.kind ≠ unreadableKind) :
-    nodupKeys (viewOfParsed t n b snap outs c).alerts :=
+    (hk : ∀ a ∈ alertRows ex n (accepted (readAll .snapshot liveOf 1 snap)) (accepted (readAll .outcomes finishedOf 1 outs)), NoSep a.kind ∧ a.kind ≠ unreadableKind) :
+    nodupKeys (viewOfParsed ex t n b snap outs c).alerts :=
   viewBad_alerts_nodupKeys t n b _ _ c _ hk (viewOfParsed_refused_nodup snap outs)
 
 /-- Every line is accepted or refused, once: the view's refused rows and accepted rows are the store's lines. -/
@@ -1190,6 +1352,9 @@ theorem viewOfParsed_count (snap outs : List (Except String Json)) :
   ⟨accepted_refused_length _ _ _ _, accepted_refused_length _ _ _ _⟩
 
 /-! ## Witnesses: a small pool, concrete -/
+
+/-- No extras: no auto-retry kinds, no window, no activity. -/
+def exNone : Extras := {}
 
 /-- A live row: message `n`, item `id` of project `pr`, deps, and the snapshot's columns. -/
 def mkLive (n : Nat) (id pr : String) (deps : List String) (visible exhausted : Bool) (host : Option String) (gen : Nat) (intent : String) : Live :=
@@ -1251,16 +1416,19 @@ example : tallyOf (queueRows exLives exFins) "q" = ⟨1, 0, 0, 0, 2, 0⟩ := by 
 /-- Non-vacuity of `tally_total`: 2+1+1+1+0+1 = 6 rows of `p`. -/
 example : ((queueRows exLives exFins).filter (·.project == "p")).length = 6 := by decide +kernel
 
-example : (portfolioRows 1250 exLives exFins exCharters).map (fun r => ((r.project, r.ready, r.held, r.blocked), (r.running, r.spentPico, r.budgetPico, r.alerts))) =
+example : (portfolioRows exNone 1250 exLives exFins exCharters).map (fun r => ((r.project, r.ready, r.held, r.blocked), (r.running, r.spentPico, r.budgetPico, r.alerts))) =
     [(("p", 2, 1, 0), (1, 0, some 100, 0)), (("q", 1, 0, 2), (0, 9, none, 3))] := by decide +kernel
 
 /-- The alerts: each blocked row (kind = block kind, subject = item) and the stale lease. -/
-example : (alertRows exLives exFins).map (fun a => (a.kind, a.subject, a.since)) =
+example : (alertRows exNone 1250 exLives exFins).map (fun a => (a.kind, a.subject, a.since)) =
     [("depFailed", "x", 100), ("staleLease", "s", 150), ("fuse", "z", 1100)] := by decide +kernel
 
 /-- Non-vacuity of `workerRows_length`: one claimed item, one worker, 850 seconds since the claim at 400. -/
-example : (workerRows 1250 exLives exFins).map (fun w => (w.host, w.«instance», w.item, w.phase, w.spentPico, w.sinceSeconds)) = [("h1", "i1", "w", "edit", 7, 850)] := by decide +kernel
-example : (workerRows 1250 exLives exFins).length = 1 := by decide +kernel
+example : (workerRows exNone 1250 exLives exFins).map (fun w => (w.host, w.«instance», w.item, w.phase, w.sinceSeconds)) = [("h1", "i1", "w", "edit", 850)] := by decide +kernel
+/-- The spend is the run record's (here 7); the idle seconds are none: nothing was read for this worker. -/
+example : (workerRows exNone 1250 exLives exFins).map (fun w => w.spentPico) = [some 7] := by decide +kernel
+example : (workerRows exNone 1250 exLives exFins).map (fun w => w.idleSeconds) = [none] := by decide +kernel
+example : (workerRows exNone 1250 exLives exFins).length = 1 := by decide +kernel
 
 /-- Non-vacuity of the spend theorems: the budget is 100 pico-dollars per 10 seconds, so a landing at 1000 is outside the window ending 1250 and inside the one ending 1005. -/
 example : spentOf exCharters "p" 1250 exFins = 0 := by decide +kernel
@@ -1278,29 +1446,83 @@ example : trendRows 0 1250 exFins = [] := trendRows_zero_bucket _ _
 example : ∀ t ∈ trendRows 100 1250 exFins, t.«at» + 100 ≤ 1250 := fun t h => trendRows_whole 100 1250 exFins t h
 
 /-- Non-vacuity of `digestRows_lines`. -/
-example : (digestRows (portfolioRows 1250 exLives exFins exCharters)).map (·.line) =
+example : (digestRows (portfolioRows exNone 1250 exLives exFins exCharters)).map (·.line) =
     ["p ready=2 held=1 blocked=0 running=1 spent_pico=0 budget_pico=100 alerts=0", "q ready=1 held=0 blocked=2 running=0 spent_pico=9 budget_pico=none alerts=3"] := by decide +kernel
 
 /-- The view's keys are distinct in every section (the hypotheses of `view_nodupKeys` hold here). -/
-example : ∃ _ : (∀ a ∈ alertRows exLives exFins, NoSep a.kind), True := ⟨by decide +kernel, trivial⟩
-example : nodupKeys (view "t" 1250 100 exLives exFins exCharters).queue ∧ nodupKeys (view "t" 1250 100 exLives exFins exCharters).portfolio ∧
-    nodupKeys (view "t" 1250 100 exLives exFins exCharters).workers ∧ nodupKeys (view "t" 1250 100 exLives exFins exCharters).alerts ∧
-    nodupKeys (view "t" 1250 100 exLives exFins exCharters).trend ∧ nodupKeys (view "t" 1250 100 exLives exFins exCharters).digest :=
+example : ∃ _ : (∀ a ∈ alertRows exNone 1250 exLives exFins, NoSep a.kind), True := ⟨by decide +kernel, trivial⟩
+example : nodupKeys (view exNone "t" 1250 100 exLives exFins exCharters).queue ∧ nodupKeys (view exNone "t" 1250 100 exLives exFins exCharters).portfolio ∧
+    nodupKeys (view exNone "t" 1250 100 exLives exFins exCharters).workers ∧ nodupKeys (view exNone "t" 1250 100 exLives exFins exCharters).alerts ∧
+    nodupKeys (view exNone "t" 1250 100 exLives exFins exCharters).trend ∧ nodupKeys (view exNone "t" 1250 100 exLives exFins exCharters).digest :=
   view_nodupKeys "t" 1250 100 exLives exFins exCharters (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-- The view is a function of its inputs, and the same inputs give the same sections. -/
-example : (view "t" 1250 100 exLives exFins exCharters).queue = (view "u" 1250 100 exLives exFins exCharters).queue := rfl
+example : (view exNone "t" 1250 100 exLives exFins exCharters).queue = (view exNone "u" 1250 100 exLives exFins exCharters).queue := rfl
 
 /-- The delta between two successive views is `diff`: item `a` lands (its live row is gone, an outcome is there), and so `b`, which waited for it, is ready. Exactly those two rows change. -/
 def exLives2 : List Live := exLives.drop 1
 def exFins2 : List Finished := exFins ++ [mkFin 13 "a" "p" (.landed (some "def5678")) 1240 (some 3) (some 2)]
 
-example : (delta View.queue (view "t" 1250 100 exLives exFins exCharters) (view "t" 1250 100 exLives2 exFins2 exCharters)).map Change.key = ["b", "a"] := by decide +kernel
-example : (delta View.queue (view "t" 1250 100 exLives exFins exCharters) (view "t" 1250 100 exLives exFins exCharters)) = [] :=
+example : (delta View.queue (view exNone "t" 1250 100 exLives exFins exCharters) (view exNone "t" 1250 100 exLives2 exFins2 exCharters)).map Change.key = ["b", "a"] := by decide +kernel
+example : (delta View.queue (view exNone "t" 1250 100 exLives exFins exCharters) (view exNone "t" 1250 100 exLives exFins exCharters)) = [] :=
   queue_delta_self _ _ _ _ _ _ (by unfold Renderable; decide +kernel)
-example : ∀ k, lookup (apply (delta View.queue (view "t" 1250 100 exLives exFins exCharters) (view "t" 1250 100 exLives exFins exCharters))
-    (view "t" 1250 100 exLives exFins exCharters).queue) k = lookup (view "t" 1250 100 exLives exFins exCharters).queue k :=
+example : ∀ k, lookup (apply (delta View.queue (view exNone "t" 1250 100 exLives exFins exCharters) (view exNone "t" 1250 100 exLives exFins exCharters))
+    (view exNone "t" 1250 100 exLives exFins exCharters).queue) k = lookup (view exNone "t" 1250 100 exLives exFins exCharters).queue k :=
   queue_delta_apply _ _ _ _ _ _ _ _ _ _ _ _ (faithful_self _)
+
+/-! ### Witnesses of what an alert means
+
+A pool at `now` = 5200 with the window 1000 and the auto-retry kinds `runFailed`, `noAccess`: `old` (blocked `fuse` at 100: too old), `sup` (blocked `fuse` at 5000, its retry `sup-retry` LANDED: superseded), `infra` (blocked `runFailed` at 5000, its retry `infra-retry` is `ready`: in flight),
+`infra2` (blocked `runFailed` at 5000, NO retry: an alert), `need` (blocked `fuse` at 5000: an alert), and the cancelled `can`. -/
+
+def exAlertFins : List Finished :=
+  [mkFin 20 "old" "p" (.blocked "fuse") 100 none none, mkFin 21 "sup" "p" (.blocked "fuse") 5000 none none, mkFin 22 "sup-retry" "p" (.landed (some "abc")) 5100 none none,
+   mkFin 23 "infra" "p" (.blocked "runFailed") 5000 none none, mkFin 24 "infra2" "p" (.blocked "runFailed") 5000 none none,
+   mkFin 25 "need" "p" (.blocked "fuse") 5000 none none, mkFin 26 "can" "p" .cancelled 5000 none none]
+
+def exAlertLives : List Live := [mkLive 30 "infra-retry" "p" [] true false none 0 "retry"]
+
+def exAuto : Extras := { retryKinds := ["runFailed", "noAccess"], window := some 1000 }
+
+/-- Exactly the two blocks that need a person: `infra2` (an auto-retry kind with no retry) and `need`. -/
+example : (alertRows exAuto 5200 exAlertLives exAlertFins).map (fun a => (a.kind, a.subject, a.since)) = [("runFailed", "infra2", 5000), ("fuse", "need", 5000)] := by decide +kernel
+
+/-- Non-vacuity of `needsPerson_landedRetry`: `sup` has a landed retry, and is no alert. -/
+example : (queueRows exAlertLives exAlertFins).any (fun r => r.id == "sup" && landedRetry (queueRows exAlertLives exAlertFins) r) = true := by decide +kernel
+/-- Non-vacuity of `needsPerson_inFlight`: `infra`'s retry is ready. -/
+example : (queueRows exAlertLives exAlertFins).any (fun r => r.id == "infra" && retryInFlight (queueRows exAlertLives exAlertFins) r) = true := by decide +kernel
+/-- Non-vacuity of `needsPerson_stale` and `recent_in_window`: `old` (at 100) is outside the window, `need` (at 5000) inside. -/
+example : (queueRows exAlertLives exAlertFins).any (fun r => r.id == "old" && !recent exAuto 5200 r) = true ∧
+    (queueRows exAlertLives exAlertFins).any (fun r => r.id == "need" && recent exAuto 5200 r) = true := by decide +kernel
+/-- Non-vacuity of `recent_no_window`, and the converse: with NO window `old` is an alert too (and with no auto-retry kinds `infra` is not one only because its retry is in flight, `infra2` is one). -/
+example : (alertRows { exAuto with window := none } 5200 exAlertLives exAlertFins).map (·.subject) = ["old", "infra2", "need"] := by decide +kernel
+example : (alertRows { exAuto with retryKinds := [] } 5200 exAlertLives exAlertFins).map (·.subject) = ["infra2", "need"] := by decide +kernel
+/-- Non-vacuity of `needsPerson_autoRetried`: an auto-retry kind with a retry row that is not in flight (`infra3`, whose retry BLOCKED) is no alert; the retry is. A kind not in the list with a blocked retry is one. -/
+example : (alertRows exAuto 5200 [] [mkFin 40 "i3" "p" (.blocked "runFailed") 5000 none none, mkFin 41 "i3-retry" "p" (.blocked "runFailed") 5100 none none]).map (·.subject) = ["i3-retry"] := by decide +kernel
+example : (alertRows { exAuto with retryKinds := [] } 5200 [] [mkFin 40 "i3" "p" (.blocked "runFailed") 5000 none none, mkFin 41 "i3-retry" "p" (.blocked "runFailed") 5100 none none]).map (·.subject) = ["i3", "i3-retry"] := by decide +kernel
+/-- The same title, the same project, a later landing supersedes (`landedSameTitle`); an empty title never does. -/
+def exRow : QueueRow := { id := "a", project := "p", title := "fix it", state := .blocked, priority := 0, cls := "", holder := none, deps := [], blockKind := some "fuse", «at» := 100, spentPico := none, wallSeconds := none, landedSha := none }
+example : landedSameTitle [{ exRow with id := "b", state := .landed, «at» := 200 }] exRow = true := by decide +kernel
+example : landedSameTitle [{ exRow with id := "b", state := .landed, «at» := 50 }] exRow = false := by decide +kernel
+example : landedSameTitle [{ exRow with id := "b", state := .landed, «at» := 200, title := "" }] { exRow with title := "" } = false := by decide +kernel
+example : alertOf exNone 300 [{ exRow with id := "b", state := .landed, «at» := 200 }] ⟨"a", "p", "", 0, "", [], .blocked "fuse", 100, none, none, none, 0, none⟩ exRow = none := by decide +kernel
+/-- Non-vacuity of `alertOf_cancelled`/`alertOf_unblocked`: a cancelled row is no alert. -/
+example : alertOf exNone 300 [] ⟨"a", "p", "", 0, "", [], .cancelled, 100, none, none, none, 0, none⟩ { exRow with state := .cancelled, blockKind := none } = none :=
+  alertOf_cancelled _ _ _ _ rfl rfl
+/-- Each alert row carries its title and project (the queue row's own). -/
+example : (alertRows exNone 300 [{ (mkLive 1 "z" "p" [] true false none 2 "do it\nmore") with snap := { (mkLive 1 "z" "p" [] true false none 2 "x").snap with exhausted := true } }] []).map (fun a => (a.kind, a.title, a.project)) = [("lost", "do it", "p")] := by decide +kernel
+
+/-- The portfolio row's `alerts` counts exactly the alert rows naming the project (`projectRow_counts`): the pool above has two for `p`. -/
+example : (portfolioRows exAuto 5200 exAlertLives exAlertFins []).map (fun r => (r.project, r.alerts)) = [("p", 2)] := by decide +kernel
+/-- Non-vacuity of `workerRows_idle`: a worker whose item has an activity time read (4000) is idle 1200 seconds at 5200; one with none has null. -/
+example : (workerRows { activity := [("w", 4000)] } 1250 exLives exFins).map (·.idleSeconds) = [some (1250 - 4000)] := by decide +kernel
+example : (workerRows { activity := [("w", 50)] } 1250 exLives exFins).map (·.idleSeconds) = [some 1200] := by decide +kernel
+example : (workerRows { activity := [("other", 50)] } 1250 exLives exFins).map (·.idleSeconds) = [none] := by decide +kernel
+/-- Non-vacuity of `workerRows_spent`: a claimed item with no run record has spend `null` (not 0). -/
+example : (workerRows exNone 1250 [mkLive 9 "n" "p" [] false false (some "h1") 1 "x"] []).map (·.spentPico) = [none] := by decide +kernel
+example : claimedItems exLives exFins = ["w"] := by decide +kernel
+/-- The view is a function of its inputs, including the extras: `view_congr`. -/
+example : view exAuto "t" 5200 100 exAlertLives exAlertFins [] = view exAuto "t" 5200 100 exAlertLives exAlertFins [] := rfl
 
 /-! ### The readers, on the store's rows -/
 
@@ -1339,23 +1561,23 @@ example : (accepted (readAll .outcomes finishedOf 1 [noShaOut, badOut])).map (·
 /-- The view of those lines: the no-sha outcome is a landed row with a null sha, the unreadable outcome one alert, counted in project `p`'s portfolio row. -/
 example : (queueRows (accepted (readAll .snapshot liveOf 1 [goodLive, badLine])) (accepted (readAll .outcomes finishedOf 1 [noShaOut, badOut]))).map (fun r => (r.id, r.state.name, r.landedSha)) =
     [("a", "ready", none), ("e", "landed", none)] := by decide +kernel
-example : ((viewOfParsed "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).alerts.map (·.1)) =
+example : ((viewOfParsed exNone "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).alerts.map (·.1)) =
     [key2 "unreadableRow" "snapshot row 2", key2 "unreadableRow" "outcomes row 2"] := by decide +kernel
-example : (viewOfParsed "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).alerts.length = 2 := by decide +kernel
+example : (viewOfParsed exNone "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).alerts.length = 2 := by decide +kernel
 example : (portfolioWith (refused (readAll .snapshot liveOf 1 [goodLive, badLine]) ++ refused (readAll .outcomes finishedOf 1 [noShaOut, badOut]))
-    (portfolioRows 1250 (accepted (readAll .snapshot liveOf 1 [goodLive, badLine])) (accepted (readAll .outcomes finishedOf 1 [noShaOut, badOut])) exCharters)).map (fun r => (r.project, r.alerts)) =
+    (portfolioRows exNone 1250 (accepted (readAll .snapshot liveOf 1 [goodLive, badLine])) (accepted (readAll .outcomes finishedOf 1 [noShaOut, badOut])) exCharters)).map (fun r => (r.project, r.alerts)) =
     [("p", 1)] := by decide +kernel
 /-- Non-vacuity of `viewOfParsed_alerts_nodupKeys`, `viewBad_nil` and `viewBad_only_bad`: only bad rows give an empty queue and one alert each. -/
-example : ∀ a ∈ alertRows (accepted (readAll .snapshot liveOf 1 [goodLive, badLine])) (accepted (readAll .outcomes finishedOf 1 [noShaOut, badOut])),
+example : ∀ a ∈ alertRows exNone 1250 (accepted (readAll .snapshot liveOf 1 [goodLive, badLine])) (accepted (readAll .outcomes finishedOf 1 [noShaOut, badOut])),
     NoSep a.kind ∧ a.kind ≠ unreadableKind := by decide +kernel
-example : nodupKeys (viewOfParsed "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).alerts :=
+example : nodupKeys (viewOfParsed exNone "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).alerts :=
   viewOfParsed_alerts_nodupKeys _ _ _ _ _ _ (by decide +kernel)
-example : (viewOfParsed "t" 1250 100 [badLine, badLine] [badOut] exCharters).queue = [] ∧ (viewOfParsed "t" 1250 100 [badLine, badLine] [badOut] exCharters).alerts.length = 3 := by decide +kernel
-example : viewBad "t" 1250 100 exLives exFins exCharters [] = view "t" 1250 100 exLives exFins exCharters := viewBad_nil _ _ _ _ _ _
+example : (viewOfParsed exNone "t" 1250 100 [badLine, badLine] [badOut] exCharters).queue = [] ∧ (viewOfParsed exNone "t" 1250 100 [badLine, badLine] [badOut] exCharters).alerts.length = 3 := by decide +kernel
+example : viewBad exNone "t" 1250 100 exLives exFins exCharters [] = view exNone "t" 1250 100 exLives exFins exCharters := viewBad_nil _ _ _ _ _ _
 /-- Refusing a row changes nothing about the others: the same queue without the bad line. -/
-example : (viewOfParsed "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).queue.map (·.1) = (viewOfParsed "t" 1250 100 [goodLive] [noShaOut] exCharters).queue.map (·.1) := by decide +kernel
+example : (viewOfParsed exNone "t" 1250 100 [goodLive, badLine] [noShaOut, badOut] exCharters).queue.map (·.1) = (viewOfParsed exNone "t" 1250 100 [goodLive] [noShaOut] exCharters).queue.map (·.1) := by decide +kernel
 /-- Non-vacuity of `portfolioWith_unnamed`: a refused row that names no project leaves the portfolio as it was (it is an alert only). -/
-example : (viewOfParsed "t" 1250 100 [goodLive, badLine] [] exCharters).portfolio.map (·.1) = (viewOfParsed "t" 1250 100 [goodLive] [] exCharters).portfolio.map (·.1) := by decide +kernel
-example : (viewOfParsed "t" 1250 100 [goodLive, badLine] [] exCharters).alerts.length = 1 := by decide +kernel
+example : (viewOfParsed exNone "t" 1250 100 [goodLive, badLine] [] exCharters).portfolio.map (·.1) = (viewOfParsed exNone "t" 1250 100 [goodLive] [] exCharters).portfolio.map (·.1) := by decide +kernel
+example : (viewOfParsed exNone "t" 1250 100 [goodLive, badLine] [] exCharters).alerts.length = 1 := by decide +kernel
 
 end LungSpec.FleetProject

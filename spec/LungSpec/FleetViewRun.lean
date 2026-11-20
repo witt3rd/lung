@@ -2,6 +2,7 @@ import Lean.Data.Json
 import LungSpec.FleetProject
 import LungSpec.QueueCli
 import LungSpec.QueueConn
+import LungSpec.WorkRun
 import LungSpec.ServeRun
 /-! # LungSpec.FleetViewRun: `lung-queue fleet-view TENANT` as a program the interpreter only performs
 
@@ -10,6 +11,10 @@ The console's view of the live pool (`LungSpec.FleetProject.view`) as ONE canoni
 (`Lung.PoolQueue`) reads the host profile file, the charters' files, the queue's snapshot and outcomes and the clock, and prints; every branch, count and comparison is HERE. Nothing here names a host, a project, a person or a service.
 
 * THE TREND BUCKET is the host profile's `fleet_bucket_seconds` (`bucketOf`): a typed field read by a specified reader. Absent (or null) is a refusal that says the key is missing; a value that is not a positive whole number is a refusal that names the key. There is no default number of ours.
+* THE ALERTS' TWO KEYS (`retryKindsOf`, `windowOf`), typed profile fields, each optional: `fleet_auto_retry_kinds` (a list of strings: the block kinds the block watcher retries by itself; ABSENT or null MEANS THE EMPTY LIST, so no block is excused as auto-retried; anything that is not a list of strings is a refusal naming the key)
+  and `fleet_alert_window_seconds` (a whole number of seconds; ABSENT or null MEANS NO WINDOW, so every unresolved block is an alert; a value that is not a whole number is a refusal naming the key). What an alert IS is `FleetProject.needsPerson`.
+* A WORKER'S ACTIVITY (`activityPaths`, `activityOf`): the files of a claimed item's run record (`<home>/runs/<id>/scratch` and `branch`, written by `lung-work`) say where its journal is (`WorkRun.journalPath scratch (taskIdOf branch)`; with no `branch` file the task id is the item's); the I/O reads the modification time (seconds since the epoch) of the journal's `.beat` file and of the journal,
+  and the LATEST that can be read is the worker's last recorded activity; with no readable file there is none (`FleetProject.workerOf` then says `idle_seconds` null: never invented). The specification subtracts it from `now`.
 * THE CHARTERS are the `*.json` files of a directory (`chartersDirOf`: the operator's `LUNG_CHARTERS_DIR`, else `docs/charters`), read in name order, each by `Charter.decode`; a file that cannot be read, is not JSON, does not decode, or repeats another's project is a refusal (`chartersOf`): nothing is skipped.
 * THE ROWS are read by `FleetProject.liveOf` and `finishedOf` line by line (`FleetProject.viewOfLines`): the rows they accept make the sections EXACTLY as if the refused rows were absent, and each refused row is one `unreadableRow` alert (its reason carried as data), never skipped silently, never defaulted, and never the end of the view. A landed outcome without a sha is a landed row with a null `landed_sha`.
 * THE DOCUMENT (`document`): each section is sorted by key (`sortSec`), so the same pool gives the same bytes whatever order the store listed the rows in; a section's keys stay distinct.
@@ -54,6 +59,72 @@ theorem bucketOf_ok : bucketOf (Json.mkObj [(bucketKey, Json.num 3600)]) = .ok 3
 example : bucketOf (Json.mkObj []) = .error missingText := by decide +kernel
 example : bucketOf (Json.mkObj [(bucketKey, Json.str "x")]) = .error badBucketText := by decide +kernel
 example : bucketOf Json.null = .error missingText := by decide +kernel
+
+/-! ## The alerts' keys -/
+
+/-- The profile key of the kinds the system retries by itself. -/
+def retryKindsKey : String := "fleet_auto_retry_kinds"
+
+/-- The profile key of the alert window, in seconds. -/
+def windowKey : String := "fleet_alert_window_seconds"
+
+def badRetryKindsText : String := s!"lung-queue: fleet-view: the host profile's `{retryKindsKey}` is not a list of texts"
+def badWindowText : String := s!"lung-queue: fleet-view: the host profile's `{windowKey}` is not a whole number of seconds"
+
+/-- The auto-retry kinds: absent or null is the EMPTY list; a list of strings is read; anything else is refused naming the key. -/
+def retryKindsOf (prof : Json) : Except String (List String) :=
+  match prof.getObjVal? retryKindsKey with
+  | .error _ => .ok []
+  | .ok .null => .ok []
+  | .ok (.arr a) => a.toList.mapM fun j => match j with | .str t => .ok t | _ => .error badRetryKindsText
+  | .ok _ => .error badRetryKindsText
+
+/-- The alert window: absent or null is NO window; a whole number is the window; anything else is refused naming the key. -/
+def windowOf (prof : Json) : Except String (Option Nat) :=
+  match prof.getObjVal? windowKey with
+  | .error _ => .ok none
+  | .ok .null => .ok none
+  | .ok v => match v.getNat? with
+    | .ok n => .ok (some n)
+    | .error _ => .error badWindowText
+
+theorem retryKindsOf_absent : retryKindsOf (Json.mkObj []) = .ok [] := by decide +kernel
+theorem retryKindsOf_list : retryKindsOf (Json.mkObj [(retryKindsKey, Json.arr #[Json.str "runFailed", Json.str "noAccess"])]) = .ok ["runFailed", "noAccess"] := by decide +kernel
+theorem retryKindsOf_bad : retryKindsOf (Json.mkObj [(retryKindsKey, Json.str "x")]) = .error badRetryKindsText := by decide +kernel
+theorem retryKindsOf_bad_item : retryKindsOf (Json.mkObj [(retryKindsKey, Json.arr #[Json.num 1])]) = .error badRetryKindsText := by decide +kernel
+theorem windowOf_absent : windowOf (Json.mkObj []) = .ok none := by decide +kernel
+theorem windowOf_ok : windowOf (Json.mkObj [(windowKey, Json.num 86400)]) = .ok (some 86400) := by decide +kernel
+theorem windowOf_bad : windowOf (Json.mkObj [(windowKey, Json.str "x")]) = .error badWindowText := by decide +kernel
+theorem windowOf_fraction : windowOf (Json.mkObj [(windowKey, Json.num ⟨15, 1⟩)]) = .error badWindowText := by decide +kernel
+
+/-! ## A worker's activity -/
+
+/-- The files whose modification times say when the worker of an item last did something: its journal's `.beat` and the journal itself, from the run record's `scratch` and `branch` texts (none without a scratch). -/
+def activityPaths (id : String) (scratch branch : Option String) : List String :=
+  match (QueueCli.nonEmpty scratch) with
+  | none => []
+  | some sc =>
+    let tid := match QueueCli.nonEmpty branch with | some b => WorkRun.taskIdOf b | none => id
+    let j := WorkRun.journalPath sc tid
+    [j ++ ".beat", j]
+
+/-- The line of a one-line record file: its text without the surrounding blanks. -/
+def lineOf (t : Option String) : Option String := t.map fun x => x.trimAscii.toString
+
+/-- The last activity: the latest of the modification times that could be read; none when none could. -/
+def lastOf (ts : List (Option Nat)) : Option Nat := (ts.filterMap id).max?
+
+theorem lastOf_nil : lastOf [] = none := rfl
+theorem lastOf_unreadable (n : Nat) : lastOf (List.replicate n none) = none := by simp [lastOf]
+theorem lastOf_single (t : Nat) : lastOf [some t] = some t := rfl
+theorem lastOf_latest (a b : Nat) : lastOf [some a, none, some b] = some (max a b) := by
+  simp [lastOf, List.max?, List.foldl]
+
+example : activityPaths "w" none none = [] := by decide +kernel
+example : activityPaths "w" (some "/s") (some "agent/w-2") = ["/s/journals/task-w-2.journal.beat", "/s/journals/task-w-2.journal"] := by decide +kernel
+example : activityPaths "w" (some "/s") none = ["/s/journals/task-w.journal.beat", "/s/journals/task-w.journal"] := by decide +kernel
+example : activityPaths "w" (some "") (some "agent/w") = [] := by decide +kernel
+example : lastOf [some 5, none, some 9] = some 9 := by decide +kernel
 
 /-! ## The charters -/
 
@@ -106,11 +177,11 @@ example : isCharterFile "x.json" = true ∧ isCharterFile "x.txt" = false := by 
 /-! ## The rows -/
 
 /-- The view of the store's lines (`FleetProject.viewOfLines`): the rows the typed readers accept make the sections, and each row they refuse is one `unreadableRow` alert; a row never refuses the view. -/
-def viewOf (tenant : String) (now bucket : Nat) (snap outs : List String) (cs : List Charter.Charter) : FleetProject.View :=
-  FleetProject.viewOfLines tenant now bucket snap outs cs
+def viewOf (ex : FleetProject.Extras) (tenant : String) (now bucket : Nat) (snap outs : List String) (cs : List Charter.Charter) : FleetProject.View :=
+  FleetProject.viewOfLines ex tenant now bucket snap outs cs
 
 /-- No rows, no refused rows: the view of nothing is the view of no rows. -/
-theorem viewOf_nil (t : String) (n b : Nat) (c : List Charter.Charter) : viewOf t n b [] [] c = FleetProject.view t n b [] [] c :=
+theorem viewOf_nil (ex : FleetProject.Extras) (t : String) (n b : Nat) (c : List Charter.Charter) : viewOf ex t n b [] [] c = FleetProject.view ex t n b [] [] c :=
   FleetProject.viewBad_nil t n b [] [] c
 
 /-! ## The document -/
@@ -165,6 +236,8 @@ structure Ports (m : Type → Type) where
   listDir : String → m (Option (List String))
   snapshot : m (Except QueueCli.Err (List String))
   outcomes : m (Except QueueCli.Err (List String))
+  /-- A file's modification time in seconds since the epoch, as the file system gives it (none: it cannot be read; a time before the epoch is read as 0). -/
+  mtime : String → m (Option Int)
   /-- Milliseconds since the Unix epoch. -/
   nowMs : m Nat
   out : String → m Unit
@@ -180,6 +253,11 @@ def runWith {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) (k : S
   match bucketOf (QueueConn.profileJson (prof.getD "")) with
   | .error w => do p.errLine w; pure QueueCli.exitRefused
   | .ok bucket =>
+  let profJ := QueueConn.profileJson (prof.getD "")
+  match retryKindsOf profJ, windowOf profJ with
+  | .error w, _ => do p.errLine w; pure QueueCli.exitRefused
+  | _, .error w => do p.errLine w; pure QueueCli.exitRefused
+  | .ok kinds, .ok window =>
     let dir := chartersDirOf (← p.env "LUNG_CHARTERS_DIR")
     match ← p.listDir dir with
     | none => do p.errLine (noDirText dir); pure QueueCli.exitRefused
@@ -195,7 +273,13 @@ def runWith {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) (k : S
           | .error e => do p.errLine e.message; pure e.exit
           | .ok outs =>
             let ms ← p.nowMs
-            k (render (viewOf tenant (ms / 1000) bucket snap outs cs))
+            let activity ← (FleetProject.claimedOfLines snap outs).mapM fun id => do
+              let rec_ := ServeRun.recordDir home id
+              let scratch := lineOf (← p.readFile (rec_ ++ "/scratch"))
+              let branch := lineOf (← p.readFile (rec_ ++ "/branch"))
+              let ts ← (activityPaths id scratch branch).mapM fun f => do pure ((← p.mtime f).map Int.toNat)
+              pure ((lastOf ts).map fun t => (id, t))
+            k (render (viewOf { retryKinds := kinds, window, activity := activity.filterMap id } tenant (ms / 1000) bucket snap outs cs))
 
 /-- `lung-queue fleet-view TENANT`: `runWith` that prints the document once and exits 0. -/
 def run {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) : m Nat :=
@@ -213,6 +297,7 @@ def tracePorts (prof : String) (names : Option (List String)) (snap outs : Excep
   listDir d := do modify (· ++ [.listDir d]); pure names
   snapshot := do modify (· ++ [.snapshot]); pure snap
   outcomes := do modify (· ++ [.outcomes]); pure outs
+  mtime _ := pure none
   nowMs := do modify (· ++ [.now]); pure ms
   out t := modify (· ++ [.out t])
   errLine t := modify (· ++ [.errLine t])

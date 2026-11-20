@@ -136,6 +136,7 @@ def fleetPorts (c : Conn) : LungSpec.FleetViewRun.Ports IO where
   listDir dir := (do pure (some ((← (System.FilePath.mk dir).readDir).toList.map (·.fileName)))) <|> pure none
   snapshot := snapshot c LungSpec.BlocksProgram.queueName
   outcomes := outcomes c LungSpec.BlocksProgram.queueName
+  mtime path := try pure (some (← System.FilePath.metadata path).modified.sec) catch _ => pure none
   nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   out := IO.println
   errLine := IO.eprintln
