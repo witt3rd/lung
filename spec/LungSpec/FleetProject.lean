@@ -28,9 +28,9 @@ Proved (each beside a witness): `uniq_nodup`, `mem_uniq` (the dedup of ids); `qu
 charter's period, in pico-dollars); `trendRows_length`, `trendRows_whole` (a trend point per whole bucket, the bucket an input); `digestRows_lines` (one line per project, `FleetView.digestLine`); `view_congr`, `view_queue_ignores_now` (the view
 is a function of its inputs); `view_nodupKeys` (each section's keys are distinct, `FleetView.nodupKeys`); `view_delta_apply` (the delta between two successive views is `FleetView.diff`, and applying it to the old view gives the new one by lookup:
 `FleetView.diff_apply`).
-WHAT AN ALERT MEANS (`needsPerson`, `alertOf`, `alertRows`; decided HERE, the console only renders): an alert is a blocked item that needs a person NOW, or a stale lease. A block is NOT an alert when it is superseded (a landed `<id>-retry`, or a later landing of the same project and non-empty title: `superseded`),
+WHAT AN ALERT MEANS (`needsPerson`, `alertOf`, `alertRows`; decided HERE, the console only renders): an alert is a blocked item that needs a person NOW, or a stale lease. A block is NOT an alert when it is superseded (a landed `<id>-retry`, or REPLACED: a later row of the same project and non-empty title that landed or is in flight, `replaced`; the item resubmitted under a new id; `superseded`),
 when a retry of it is `ready` or `claimed` (`retryInFlight`), when its kind is in the profile's `fleet_auto_retry_kinds` and a retry row of it exists (`retryExists`; absent key means the EMPTY list; a block of such a kind with NO retry row IS an alert, and a retry that blocks again is its own alert), when it is older than `fleet_alert_window_seconds`
-(`recent`; absent means NO window) or when it is cancelled. Each alert row carries `kind`, `subject`, `since`, `title` and `project`. Proved: `alertOf_blocked`, `alertOf_unblocked`, `alertOf_cancelled`, `needsPerson_landedRetry`, `needsPerson_landedSameTitle`, `needsPerson_inFlight`, `needsPerson_autoRetried`, `needsPerson_stale`, `needsPerson_iff`,
+(`recent`; absent means NO window) or when it is cancelled. Each alert row carries `kind`, `subject`, `since`, `title` and `project`. Proved: `alertOf_blocked`, `alertOf_unblocked`, `alertOf_cancelled`, `needsPerson_landedRetry`, `needsPerson_landedSameTitle`, `replaced_iff`, `needsPerson_replaced`, `replaced_empty_title`, `replaced_not_later`, `replaced_other_project`, `alertOf_title` (the alert's title is its row's), `needsPerson_inFlight`, `needsPerson_autoRetried`, `needsPerson_stale`, `needsPerson_iff`,
 `needsPerson_no_retry`, `recent_no_window`, `recent_in_window`, `alertRows_subjects`; `projectRow_counts` (a portfolio row's `alerts` is exactly the number of alert rows naming its project); WORKERS: `workerRows_idle` (`idle_seconds` is `now` minus the activity time the I/O read for the item, null when none was), `workerRows_spent` (the spend is the run record's, null when not recorded), `claimedItems_workers`.
 `Extras` carries the profile's two keys and the activity times as DATA. `view_congr` and `view_delta_apply` hold with them.
 REFUSED ROWS (an unreadable row is an alert, never the end of the view): `readLine`/`readAll` read each line, `accepted` and `refused` split them; `readAll_length`, `accepted_refused_length` (every line is accepted or refused, once), `accepted_readAll_filter` and `viewOfParsed_refusal_irrelevant` (refusing a row changes nothing about the
@@ -117,6 +117,8 @@ structure Finished where
   project : Option String
   spentPico : Option Nat
   wallS : Option Nat
+  /-- What the item was, when the outcome's body carries it: the `what` the claim records (the item's intent), else an `intent` (display only: its first line is the row's title, so that an alert says WHAT the item was and a resubmission is recognised). `none` when the outcome has none. -/
+  intent : Option String := none
   deriving DecidableEq, Repr
 
 /-- The fate an ending and its two typed words give, TOTAL. A landed ending carries the sha the outcome named, or none: outcomes recorded before the `landedSha` field existed are landed rows with a null sha (the contract's `landed_sha` is `string | null`), never a refusal. `done` and `needsClarification` are not landed: blocked, the row's own kind or else the ending's own name. -/
@@ -140,14 +142,16 @@ def liveOf (j : Json) : Except String Live := do
   let b ← record j "body"
   return { snap := s, project := ← text b "project", intent := (← text? b "intent").getD "" }
 
-/-- A finished row, typed: `PoolRowsRead.outOf` and the body's `kind`, `landedSha`, `project`, `spentPico`, `wallS`. A landed outcome with no `landedSha` is a landed fate with no sha. -/
+/-- A finished row, typed: `PoolRowsRead.outOf` and the body's `kind`, `landedSha`, `project`, `spentPico`, `wallS` and `what` (or `intent`; optional). A landed outcome with no `landedSha` is a landed fate with no sha. -/
 def finishedOf (j : Json) : Except String Finished := do
   let o ← outOf j
   let b ← record j "body"
   let kind ← text? b "kind"
   let sha ← text? b "landedSha"
+  let what ← text? b "what"
+  let intent ← text? b "intent"
   return { msg := o.msg, id := o.id, host := o.host, tick := o.tick, fate := fateOfEnding o.ending kind sha, project := ← text? b "project",
-           spentPico := ← number? b "spentPico", wallS := ← number? b "wallS" }
+           spentPico := ← number? b "spentPico", wallS := ← number? b "wallS", intent := what.orElse fun _ => intent }
 
 /-- A landed ending carries exactly the sha the outcome named, present or absent: the reader refuses nothing for want of one. -/
 theorem fateOfEnding_landed (k : Option String) (sha : Option String) : fateOfEnding .landed k sha = .landed sha := rfl
@@ -256,9 +260,9 @@ def preOfLive (l : Live) : Pre :=
     stale := if s.visible && !s.exhausted && decide (0 < s.gen) && s.host.isSome then some s.vt else none,
     claimedAt := claimed, run := l.run }
 
-/-- The item a finished row is (its id given; no live row, so no class, priority, deps or title). -/
+/-- The item a finished row is (its id given; no live row, so no class, priority or deps; its title is the first line of the intent the outcome carries, empty when it carries none). -/
 def preOfFin (id : String) : Option Finished → Pre
-  | some f => { id := id, project := f.project.getD "", title := "", priority := 0, cls := "", deps := [], st := f.fate.toP, «at» := f.tick,
+  | some f => { id := id, project := f.project.getD "", title := firstLine (f.intent.getD ""), priority := 0, cls := "", deps := [], st := f.fate.toP, «at» := f.tick,
                 spentPico := f.spentPico, wallS := f.wallS, stale := none, claimedAt := f.tick, run := none }
   | none => { id := id, project := "", title := "", priority := 0, cls := "", deps := [], st := .cancelled, «at» := 0,
               spentPico := none, wallS := none, stale := none, claimedAt := 0, run := none }
@@ -540,8 +544,14 @@ def landedRetry (rs : List QueueRow) (r : QueueRow) : Bool := rs.any fun q => q.
 def landedSameTitle (rs : List QueueRow) (r : QueueRow) : Bool :=
   r.title != "" && rs.any fun q => q.id != r.id && q.project == r.project && q.title == r.title && q.state == .landed && decide (r.«at» < q.«at»)
 
-/-- Superseded: a landed retry, or a later landing of the same titled work. -/
-def superseded (rs : List QueueRow) (r : QueueRow) : Bool := landedRetry rs r || landedSameTitle rs r
+/-- REPLACED: another row of the same project with the same NON-EMPTY title, in a state that is landed or in flight (`ready` or `claimed`), that is LATER than the item (its `at` is greater; a tie is not later). Typed data only: equality of fields of the rows, never a match on prose.
+A person or an orchestrator who resubmits a blocked item under a new id with the same title replaces it; so does a dependent whose dependency failed and was later re-issued. -/
+def replaced (rs : List QueueRow) (r : QueueRow) : Bool :=
+  r.title != "" && rs.any fun q =>
+    q.id != r.id && q.project == r.project && q.title == r.title && (q.state == .landed || q.state == .ready || q.state == .claimed) && decide (r.«at» < q.«at»)
+
+/-- Superseded: a landed retry, or a replacement of the same titled work (`replaced`: a later landed or in-flight row of the same project and title; it includes a later landing, `landedSameTitle`). -/
+def superseded (rs : List QueueRow) (r : QueueRow) : Bool := landedRetry rs r || landedSameTitle rs r || replaced rs r
 
 /-- A retry of the item is still `ready` or `claimed`: it is in flight, so the block is not an alert. -/
 def retryInFlight (rs : List QueueRow) (r : QueueRow) : Bool := rs.any fun q => q.id == Requeue.retryId r.id && (q.state == .ready || q.state == .claimed)
@@ -868,12 +878,62 @@ theorem alertOf_blocked (now : Nat) (rs : List QueueRow) (p : Pre) (r : QueueRow
 theorem alertOf_unblocked (now : Nat) (rs : List QueueRow) (p : Pre) (r : QueueRow) (hs : r.state ≠ .blocked) (hl : p.stale = none) : alertOf ex now rs p r = none := by
   cases h : r.state <;> simp_all [alertOf]
 
+/-- (6) The alert row's title is the queue row's title: the row it names, the same one the board shows (empty only when the row has none). -/
+theorem alertOf_title (now : Nat) (rs : List QueueRow) (p : Pre) (r : QueueRow) (a : AlertRow) (h : alertOf ex now rs p r = some a) : a.title = r.title := by
+  unfold alertOf at h
+  cases hs : r.state <;> simp only [hs] at h
+  all_goals first
+    | (obtain ⟨k, _, hk⟩ := Option.bind_eq_some_iff.1 h
+       split at hk
+       · cases hk; rfl
+       · cases hk)
+    | (obtain ⟨k, _, e⟩ := Option.map_eq_some_iff.1 h; subst e; rfl)
+
 theorem alertOf_cancelled (now : Nat) (rs : List QueueRow) (p : Pre) (r : QueueRow) (hs : r.state = .cancelled) (hl : p.stale = none) : alertOf ex now rs p r = none :=
   alertOf_unblocked now rs p r (by simp [hs]) hl
 
 /-- (a) An item whose retry LANDED is not an alert. -/
 theorem needsPerson_landedRetry (now : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) (h : landedRetry rs r = true) : needsPerson ex now rs r k = false := by
   simp [needsPerson, superseded, h]
+
+/-- THE REPLACED PREDICATE IS A FUNCTION OF THE ROWS ONLY: it holds exactly when the title is not empty and some row of the list has another id, the same project and title, a landed or in-flight state and a later `at`. No clock, no profile, no prose. -/
+theorem replaced_iff (rs : List QueueRow) (r : QueueRow) :
+    replaced rs r = true ↔ r.title ≠ "" ∧ ∃ q ∈ rs, q.id ≠ r.id ∧ q.project = r.project ∧ q.title = r.title ∧
+      (q.state = .landed ∨ q.state = .ready ∨ q.state = .claimed) ∧ r.«at» < q.«at» := by
+  simp only [replaced, Bool.and_eq_true, bne_iff_ne, ne_eq, List.any_eq_true, beq_iff_eq, Bool.or_eq_true, decide_eq_true_eq]
+  constructor
+  · rintro ⟨h, q, hq, ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩
+    exact ⟨h, q, hq, h1, h2, h3, or_assoc.1 h4, h5⟩
+  · rintro ⟨h, q, hq, h1, h2, h3, h4, h5⟩
+    exact ⟨h, q, hq, ⟨⟨⟨h1, h2⟩, h3⟩, or_assoc.2 h4⟩, h5⟩
+
+/-- A later landing of the same project and title is a replacement (the old rule is a case of the new). -/
+theorem landedSameTitle_replaced (rs : List QueueRow) (r : QueueRow) (h : landedSameTitle rs r = true) : replaced rs r = true := by
+  simp only [landedSameTitle, Bool.and_eq_true, bne_iff_ne, ne_eq, List.any_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+  obtain ⟨ht, q, hq, ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := h
+  exact (replaced_iff rs r).2 ⟨ht, q, hq, h1, h2, h3, Or.inl h4, h5⟩
+
+/-- (a) A REPLACED block is not an alert: a later landed or in-flight row of the same project and non-empty title exists. -/
+theorem needsPerson_replaced (now : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) (h : replaced rs r = true) : needsPerson ex now rs r k = false := by
+  simp [needsPerson, superseded, h]
+
+/-- An empty title never replaces anything. -/
+theorem replaced_empty_title (rs : List QueueRow) (r : QueueRow) (h : r.title = "") : replaced rs r = false := by
+  simp [replaced, h]
+
+/-- The rule is about LATER rows: when no row is later than the item, it is not replaced (an older landing of the same title leaves a block an alert). -/
+theorem replaced_not_later (rs : List QueueRow) (r : QueueRow) (h : ∀ q ∈ rs, q.«at» ≤ r.«at») : replaced rs r = false := by
+  cases hr : replaced rs r
+  · rfl
+  · obtain ⟨_, q, hq, _, _, _, _, hlt⟩ := (replaced_iff rs r).1 hr
+    exact absurd (h q hq) (by omega)
+
+/-- A block in another project is never replaced by the rows of this one: when no row shares the item's project, it is not replaced. -/
+theorem replaced_other_project (rs : List QueueRow) (r : QueueRow) (h : ∀ q ∈ rs, q.project ≠ r.project) : replaced rs r = false := by
+  cases hr : replaced rs r
+  · rfl
+  · obtain ⟨_, q, hq, _, hp, _⟩ := (replaced_iff rs r).1 hr
+    exact absurd hp (h q hq)
 
 /-- (a) An item with a non-empty title that a later landing of the same project and title supersedes is not an alert. -/
 theorem needsPerson_landedSameTitle (now : Nat) (rs : List QueueRow) (r : QueueRow) (k : String) (h : landedSameTitle rs r = true) : needsPerson ex now rs r k = false := by
@@ -1506,6 +1566,41 @@ example : landedSameTitle [{ exRow with id := "b", state := .landed, «at» := 2
 example : landedSameTitle [{ exRow with id := "b", state := .landed, «at» := 50 }] exRow = false := by decide +kernel
 example : landedSameTitle [{ exRow with id := "b", state := .landed, «at» := 200, title := "" }] { exRow with title := "" } = false := by decide +kernel
 example : alertOf exNone 300 [{ exRow with id := "b", state := .landed, «at» := 200 }] ⟨"a", "p", "", 0, "", [], .blocked "fuse", 100, none, none, none, 0, none⟩ exRow = none := by decide +kernel
+/-- (1) THE REPLACED PREDICATE, the Toast shape: a block (`toast-170e4e`, blocked, at 100) and the same title and project resubmitted under a NEW id that LANDED later (`toast-5a131b`, at 200): the block is replaced and no alert. -/
+def toastBlocked : QueueRow := { exRow with id := "toast-170e4e", title := "toast the toast" }
+def toastLanded : QueueRow := { toastBlocked with id := "toast-5a131b", state := .landed, blockKind := none, «at» := 200 }
+example : replaced [toastBlocked, toastLanded] toastBlocked = true := by decide +kernel
+example : needsPerson exNone 300 [toastBlocked, toastLanded] toastBlocked "fuse" = false := needsPerson_replaced _ _ _ _ (by decide +kernel)
+/-- ... and a later row IN FLIGHT (ready or claimed) replaces it too. -/
+example : replaced [toastBlocked, { toastLanded with state := .ready }] toastBlocked = true ∧ replaced [toastBlocked, { toastLanded with state := .claimed }] toastBlocked = true := by decide +kernel
+/-- A later row that is held, blocked or cancelled does not replace it. -/
+example : replaced [{ toastLanded with state := .held }] toastBlocked = false ∧ replaced [{ toastLanded with state := .blocked }] toastBlocked = false ∧
+    replaced [{ toastLanded with state := .cancelled }] toastBlocked = false := by decide +kernel
+/-- (2) A block whose only same-titled row is OLDER (or of the same time: a tie is not later) still is an alert: the rule is about LATER rows. -/
+example : replaced [toastBlocked, { toastLanded with «at» := 100 }] toastBlocked = false := by decide +kernel
+example : needsPerson exNone 300 [toastBlocked, { toastLanded with «at» := 50 }] toastBlocked "fuse" = true := by decide +kernel
+example : replaced [toastBlocked, { toastLanded with «at» := 50 }] toastBlocked = false := replaced_not_later _ _ (by decide +kernel)
+/-- (3) An empty title never replaces anything: two blocked rows with empty titles stay alerts, and a later landed row of an empty title does not replace. -/
+example : replaced [{ toastBlocked with title := "" }, { toastLanded with title := "" }] { toastBlocked with title := "" } = false := replaced_empty_title _ _ rfl
+example : needsPerson exNone 300 [{ toastBlocked with title := "" }, { toastLanded with title := "" }] { toastBlocked with title := "" } "fuse" = true := by decide +kernel
+example : (alertRows exNone 300 [] [mkFin 1 "e1" "p" (.blocked "fuse") 100 none none, mkFin 2 "e2" "p" (.blocked "fuse") 200 none none]).map (·.subject) = ["e1", "e2"] := by decide +kernel
+/-- (4) A row of another project with the same title does not replace the block. -/
+example : needsPerson exNone 300 [toastBlocked, { toastLanded with project := "other" }] toastBlocked "fuse" = true := by decide +kernel
+example : replaced [{ toastLanded with project := "other" }] toastBlocked = false := replaced_other_project _ _ (by decide +kernel)
+/-- A row of the same id is no replacement (the item is not its own replacement). -/
+example : replaced [{ toastLanded with id := toastBlocked.id }] toastBlocked = false := by decide +kernel
+/-- The Toast shape through `alertRows`, from outcomes that carry their intent: the block is no alert; with the landed row OLDER it is one, carrying its title (6). -/
+def toastBlockedFin (at_ : Nat) : Finished := { mkFin 1 "toast-170e4e" "p" (.blocked "fuse") at_ none none with intent := some "toast the toast\nmore words" }
+def toastLandedFin (at_ : Nat) : Finished := { mkFin 2 "toast-5a131b" "p" (.landed (some "abc")) at_ none none with intent := some "toast the toast" }
+example : (alertRows exNone 300 [] [toastBlockedFin 100, toastLandedFin 200]).map (·.subject) = [] := by decide +kernel
+example : (alertRows exNone 300 [] [toastBlockedFin 200, toastLandedFin 100]).map (fun a => (a.subject, a.title)) = [("toast-170e4e", "toast the toast")] := by decide +kernel
+/-- (6) Non-vacuity of `alertOf_title`: the alert's title is its queue row's. -/
+example : ∀ a ∈ alertRows exNone 300 [] [toastBlockedFin 200, toastLandedFin 100], ∃ r ∈ queueRows [] [toastBlockedFin 200, toastLandedFin 100], r.id = a.subject ∧ a.title = r.title := by
+  intro a ha
+  unfold alertRows at ha
+  obtain ⟨p, hp, hpa⟩ := List.mem_filterMap.1 ha
+  exact ⟨finalRow (pres [] [toastBlockedFin 200, toastLandedFin 100]) p, List.mem_map.2 ⟨p, hp, rfl⟩,
+    (alertOf_subject _ _ _ _ rfl a hpa).symm, alertOf_title _ _ _ _ _ hpa⟩
 /-- Non-vacuity of `alertOf_cancelled`/`alertOf_unblocked`: a cancelled row is no alert. -/
 example : alertOf exNone 300 [] ⟨"a", "p", "", 0, "", [], .cancelled, 100, none, none, none, 0, none⟩ { exRow with state := .cancelled, blockKind := none } = none :=
   alertOf_cancelled _ _ _ _ rfl rfl

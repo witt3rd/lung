@@ -103,6 +103,15 @@ rc=0; view loamis || rc=$?
 jq '.fleet_alert_window_seconds = "x"' "$T/profile.json" > "$T/profile.bad.json"
 rc=0; PROFILE="$T/profile.bad.json" view loamis || rc=$?
 [ "$rc" = 2 ] && grep -q 'fleet_alert_window_seconds' "$T/err" && [ ! -s "$T/out" ] && ran_case || fail "a window of x was not refused naming the key (exit $rc)"
+# A block is REPLACED (`FleetProject.replaced`) when a LATER row of the same project and the same non-empty title landed or is in flight (a resubmission under a new id): it is no alert. The same pair with the landed
+# row OLDER is an alert, and the alert carries the title of its row. Two cases: the later landing (no alert), the older landing (one alert: kind, subject, title, project)
+fin() { printf '{"msg_id":%s,"id":"%s","gen":1,"host":"h1","at":%s,"body":{"outcome":"%s","kind":"fuse","landedSha":"abc1234","project":"p","intent":"%s"}}\n' "$1" "$2" "$3" "$4" "$5"; }
+{ cat "$T/outcomes.good"; fin 50 rep-old $((now - 100)) blocked 'toast the toast'; fin 51 rep-new $((now - 50)) landed 'toast the toast'; } > "$T/outcomes"
+rc=0; PROFILE="$T/profile.alerts.json" view loamis || rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row.subject)' "$T/out")" = '[]' ] && [ "$(jq -r '.sections.queue[] | select(.key == "rep-old") | .row.state' "$T/out")" = blocked ] && ran_case || fail "a block with a later landing of the same project and title was an alert (exit $rc)"
+{ cat "$T/outcomes.good"; fin 52 rep-blk $((now - 50)) blocked 'toast the toast'; fin 53 rep-old2 $((now - 100)) landed 'toast the toast'; } > "$T/outcomes"
+rc=0; PROFILE="$T/profile.alerts.json" view loamis || rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row | [.kind, .subject, .title, .project])' "$T/out")" = '[["fuse","rep-blk","toast the toast","p"]]' ] && ran_case || fail "a block with only an OLDER landing of the same title was not one alert carrying its title (exit $rc)"
 cp "$T/outcomes.good" "$T/outcomes"; cp "$T/snapshot.good" "$T/snapshot"; rm -rf "$T/home/runs" "$T/scratch"
 # an unreachable store is exit 3, nothing printed
 printf '#!/bin/sh\ncat > /dev/null; exit 2\n' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
