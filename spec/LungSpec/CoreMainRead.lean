@@ -2,6 +2,7 @@ import LungSpec.SessionRound
 import LungSpec.RecoverPlan
 import LungSpec.RoleSetup
 import LungSpec.AgentCore
+import LungSpec.ChatTrace
 /-! # LungSpec.CoreMainRead: what `lung-agent`'s command line decides, as pure functions (decision 0043, decision 0047)
 
 `Lung.CoreMain` (the `lung-agent` interpreter) reads the environment and journals, runs the machine and prints. What it DECIDED beside the plans of `CliPlan`, `RecoverPlan` and `SessionRound` is here, as total functions of typed data, so that
@@ -126,6 +127,17 @@ theorem roundEndOut_some (es : List Entry) (j : String) (o : VbmWork.Outcome)
   simp [roundEndOut, SessionRound.roundOutcomeOf_snoc_round es j o h]
 
 example : roundEndOut [] = { out := [CliPlan.noOutcomeLine] } := rfl
+
+/-! ## The chat events -/
+
+/-- `chat-events`: the events of the journal after the `n`th (`ChatTrace.after`; `0` is the whole list), one compact JSON line each (`ChatEvent.toJson`), exit 0. -/
+def chatEventsOut (n : Nat) (entries : List Entry) : CliPlan.Output :=
+  { out := (ChatTrace.after n (ChatTrace.events entries)).map ChatTrace.ChatEvent.toJson }
+
+theorem chatEventsOut_exit (n : Nat) (es : List Entry) : (chatEventsOut n es).exit = 0 ∧ (chatEventsOut n es).err = [] := ⟨rfl, rfl⟩
+
+/-- Nothing is said of a journal with no records. -/
+example : chatEventsOut 0 [] = {} := rfl
 
 /-! ## Refusals -/
 

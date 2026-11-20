@@ -51,6 +51,7 @@ structure Plan where
   numbers    : Option String := none
   outcome    : Option String := none
   roundEnd   : Option String := none
+  chatEvents : Option (String × Nat) := none
   review     : Option String := none
   close      : Option (String × String) := none
   closeOf    : Option (String × String) := none
@@ -69,7 +70,7 @@ structure Plan where
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
-  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.roundEnd.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.route.isSome.toNat + p.ls.isSome.toNat +
+  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.roundEnd.isSome.toNat + p.chatEvents.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.route.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
   p.close.isSome.toNat + p.closeOf.isSome.toNat + p.cont.isSome.toNat + p.contFile.isSome.toNat
 
@@ -228,6 +229,7 @@ def plan (x : Ctx) : Command → Plan
   | .numbers p => { numbers := some p }
   | .outcome p => { outcome := some p }
   | .roundEnd p => { roundEnd := some p }
+  | .chatEvents p n => { chatEvents := some (p, n) }
   | .review p => { review := some p }
   | .close p j => { close := some (p, j) }
   | .closeOf p f => { closeOf := some (p, f) }
@@ -290,6 +292,15 @@ theorem plan_closeOf_iff (x : Ctx) (c : Command) (p f : String) : (plan x c).clo
 the last round's outcome (`CoreMain.roundEndJournal`) words exactly what `roundSay` words. -/
 theorem plan_roundEnd_iff (x : Ctx) (c : Command) (p : String) : (plan x c).roundEnd = some p ↔ c = .roundEnd p := by
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- **`chat-events` is a command of its own**, and its journal and the count seen are the ones parsed (`CoreMain.chatEventsJournal` reads the journal and words the events after that count). -/
+theorem plan_chatEvents_iff (x : Ctx) (c : Command) (p : String) (n : Nat) : (plan x c).chatEvents = some (p, n) ↔ c = .chatEvents p n := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- `chat-events` parses back from what it renders (witness of `Cli.parse_render` for it): the journal alone is the whole list, `--after N` the events after the Nth. -/
+example : Cli.parse (Cli.Command.chatEvents "j" 3).render = .chatEvents "j" 3 := Cli.parse_render _ trivial
+
+example : Cli.parse ["chat-events", "j"] = .chatEvents "j" 0 := rfl
 
 /-- `review` is the command's own effect, and its journal is the one parsed. -/
 theorem plan_review_iff (x : Ctx) (c : Command) (p : String) : (plan x c).review = some p ↔ c = .review p := by

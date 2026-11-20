@@ -76,6 +76,56 @@ rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outco
 # ...and a journal that holds no round end says so, the defined state `outcome` names (`none`), on a journal that ended as a run (F)
 [ "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-F" 2>/dev/null)" = '{"outcome":"none"}' ] && ran_case \
   || fail "round-end of a journal with no round end did not say none: $(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-F" 2>/dev/null)"
+# C1c: chat-events JOURNAL [--after N]: the typed events of the session as JSON lines (LungSpec.ChatTrace), read from the two-message journal j-A (two rounds, closed).
+# seq runs 1..n in order, every kind of the contract that a run makes appears (user, toolCall, toolResult, assistant or finish's turnEnd, usage), the first turn is 1 and the
+# message of the second round opens turn 2; `--after N` is exactly the events after the Nth; two runs are byte-identical; a trailing PARTIAL line is ignored (a live journal);
+# a corrupted chain prints nothing on standard output and exits 1.
+CE() { env LUNG_HOME="$T/home" .lake/build/bin/lung-agent chat-events "$@"; }
+chk() { [ "$1" = "$2" ]; }          # the expectation first: a planted wrong one must be reported as a failure below
+CE "$T/j-A" > "$T/ce1" 2> "$T/ce1e" && CE "$T/j-A" > "$T/ce2" && cmp -s "$T/ce1" "$T/ce2" && [ ! -s "$T/ce1e" ] && ran_case || fail "C1c: chat-events failed or two runs differ"
+n_ev=$(wc -l < "$T/ce1")
+ce_py() { python3 - "$@" <<'PY'
+import json, sys
+f, mode = sys.argv[1], sys.argv[2]
+ev = [json.loads(l) for l in open(f)]
+keys = {"user": ["seq","turn","kind","text"], "thinking": ["seq","turn","kind","text","tokens"], "toolCall": ["seq","turn","kind","id","tool","input"],
+        "toolResult": ["seq","turn","kind","id","ok","output","size","pointer"], "assistant": ["seq","turn","kind","text"],
+        "usage": ["seq","turn","kind","promptTokens","cachedTokens","outputTokens","spentPico"], "turnEnd": ["seq","turn","kind","outcome","reason"], "refusal": ["seq","turn","kind","reason"]}
+if mode == "seq":
+    print(",".join(str(e["seq"]) for e in ev))
+elif mode == "shape":
+    for e in ev: assert list(e.keys()) == keys[e["kind"]], e
+    ks = {e["kind"] for e in ev}
+    assert {"user", "toolCall", "toolResult", "usage", "turnEnd"} <= ks, ks
+    assert [e["kind"] for e in ev if e["turn"] == 1][0] == "user"
+    assert [e["kind"] for e in ev if e["turn"] == 2][0] == "user"
+    assert max(e["turn"] for e in ev) == 2
+    assert [e["text"] for e in ev if e["kind"] == "user" and e["turn"] == 2] == ["the review asked for two"]
+    assert [e["outcome"] for e in ev if e["kind"] == "turnEnd"] == ["answered", "answered"]
+    print("ok")
+PY
+}
+chk "$(seq -s, 1 "$n_ev")" "$(ce_py "$T/ce1" seq)" && [ "$n_ev" -ge 8 ] && ran_case || fail "C1c: seq is not 1..$n_ev in order"
+chk ok "$(ce_py "$T/ce1" shape 2>&1)" && ran_case || fail "C1c: the events do not have the contract's kinds and key order: $(ce_py "$T/ce1" shape 2>&1 | tail -3)"
+# the test can fail: a planted wrong expectation is reported
+! chk "$(seq -s, 1 $((n_ev + 1)))" "$(ce_py "$T/ce1" seq)" && ran_case || fail "C1c: a planted wrong expectation was not reported"
+CE "$T/j-A" --after 3 > "$T/ce3" && [ "$(tail -n +4 "$T/ce1")" = "$(cat "$T/ce3")" ] && [ "$(wc -l < "$T/ce3")" = "$((n_ev - 3))" ] && ran_case || fail "C1c: --after 3 is not the events after the third"
+CE "$T/j-A" --after "$n_ev" > "$T/ce4" && [ ! -s "$T/ce4" ] && ran_case || fail "C1c: --after n (all seen) printed events"
+# a live journal: the last record half written (no newline): the complete records' events, exit 0
+cp "$T/j-A" "$T/j-live"; printf '{"half":"a record being writ' >> "$T/j-live"
+CE "$T/j-live" > "$T/ce5" 2> "$T/ce5e" && cmp -s "$T/ce1" "$T/ce5" && ran_case || fail "C1c: a trailing partial line changed the events or failed ($(cat "$T/ce5e"))"
+# a corrupted chain: nothing on standard output, one line on standard error, exit 1
+python3 - "$T/j-A" "$T/j-bad" <<'PY'
+import sys
+ls = open(sys.argv[1]).read().split("\n")
+l = ls[3]; i = len(l) // 2
+ls[3] = l[:i] + ("0" if l[i] != "0" else "1") + l[i+1:]
+open(sys.argv[2], "w").write("\n".join(ls))
+PY
+rc=0; CE "$T/j-bad" > "$T/ce6" 2> "$T/ce6e" || rc=$?
+[ "$rc" = 1 ] && [ ! -s "$T/ce6" ] && [ "$(wc -l < "$T/ce6e")" = 1 ] && ran_case || fail "C1c: a corrupted chain did not fail closed (exit $rc, out $(wc -c < "$T/ce6") bytes)"
+rc=0; CE "$T/j-none" > "$T/ce7" 2> "$T/ce7e" || rc=$?
+[ "$rc" = 1 ] && [ ! -s "$T/ce7" ] && [ "$(wc -l < "$T/ce7e")" = 1 ] && ran_case || fail "C1c: an absent journal did not fail closed (exit $rc)"
 # C2: close refuses a journal that already has a run end (and writes nothing)
 rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outcome":"done"}' > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "already ended: \[done with assumptions: two rounds\]" "$T/out" && [ "$(runs A)" = 1 ] && ran_case || { cat "$T/out" >&2; fail "C2: close of a closed journal was not refused"; }

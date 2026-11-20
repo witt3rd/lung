@@ -54,7 +54,7 @@ def AuthVerb.word : AuthVerb → String
   | .login => "login" | .importPi => "import-pi" | .status => "status"
 
 /-- The commands that refuse a line they do not understand, each with its own usage text. -/
-inductive Usage | stop | auth | judge | route
+inductive Usage | stop | auth | judge | route | chat
   deriving DecidableEq
 
 /-- **The names the question table has a row for**: `Questions.setNames`, the table's own list (`setNames_eq`), so the usage
@@ -86,6 +86,7 @@ def Usage.text : Usage → String
   | .auth => "usage: lung-agent auth login|import-pi|status   (LUNG_AUTH_PROFILE selects the login profile)"
   | .judge => judgeUsage
   | .route => "usage: lung-agent route ITEM-JSON-FILE"
+  | .chat => "usage: lung-agent chat-events JOURNAL [--after N]"
 
 /-- **`judge`'s refusal lists the table's sets and only them**: the `SET:` words are `setNames`, which is `Questions.set`'s
 rows (`verb_mem_iff`), so the usage text has no second copy of the table to fall out of step. -/
@@ -112,6 +113,7 @@ inductive Command
   | closeOf (path file : String) -- `close JOURNAL --outcome-file PATH`: the same, the outcome JSON read WHOLE from a file (a failure's text does not fit a command line, and shell quoting eats newlines)
   | cont (path message : String) -- `--continue JOURNAL --message TEXT`: wake the session (`Session.wake`), append the message as one follow-up event, and run to the next round end (`LungSpec.SessionRound`)
   | contFile (path file : String) -- `--continue JOURNAL --message-file PATH`: the same, the message read WHOLE from a file (the lander's complete output, never a digest of it)
+  | chatEvents (path : String) (after : Nat) -- `chat-events JOURNAL [--after N]`: the session's typed events as JSON lines (`LungSpec.ChatTrace`), those after the Nth; the flag absent is the whole list (`after 0`)
   | review (path : String)       -- `review JOURNAL`: a reviewer's typed result, one JSON line (`LungSpec.ReviewTool.verdictOfJournal` and its findings); no valid report is `unreviewed`
   | judge (set stateFile : String) -- `judge SET STATEFILE`: the decision model's answers to a named set of typed questions about the state, one JSON line (`LungSpec.JudgeRun.judgeLine`)
   | routeCommand (itemFile : String) -- `route ITEM-JSON-FILE`: the item's class, level, model and reasoning parameter, one JSON line (`LungSpec.RouteRun.line`)
@@ -126,7 +128,7 @@ inductive Command
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "round-end", "review", "close", "--continue", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "round-end", "chat-events", "review", "close", "--continue", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -154,6 +156,16 @@ def parseClose (r : List String) : Command :=
   | j :: _ => .close (r.getD 0 defaultJournal) j
   | [] => .close (r.getD 0 defaultJournal) ""
 
+/-- `chat-events JOURNAL [--after N]`: the journal (the default one with no word), and the count of events already seen (absent: 0, the whole list). Any other shape, or an N that is not a number, is refused with the usage. -/
+def parseChat (r : List String) : Command :=
+  match r with
+  | [] => .chatEvents defaultJournal 0
+  | [p] => .chatEvents p 0
+  | [p, "--after", n] => match n.toNat? with
+    | some k => .chatEvents p k
+    | none => .usage .chat
+  | _ => .usage .chat
+
 /-- `watch ARG [FROM]`: a FROM that is not a number reads as 0 (it used to panic, then read as 0: the diagnostic is gone, the behaviour is the same). -/
 def parseWatch (r : List String) : Command :=
   .watch (r.getD 0 defaultJournal) (((r.getD 1 "0").toNat?).getD 0)
@@ -167,6 +179,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "usage" => .numbers (r.getD 0 defaultJournal)
   | "outcome" => .outcome (r.getD 0 defaultJournal)
   | "round-end" => .roundEnd (r.getD 0 defaultJournal)
+  | "chat-events" => parseChat r
   | "review" => .review (r.getD 0 defaultJournal)
   | "close" => parseClose r
   | "--continue" => parseContinue r
@@ -197,6 +210,7 @@ def Command.render : Command → List String
   | .numbers p => ["usage", p]
   | .outcome p => ["outcome", p]
   | .roundEnd p => ["round-end", p]
+  | .chatEvents p n => ["chat-events", p, "--after", Nat.repr n]
   | .review p => ["review", p]
   | .close p j => ["close", p, j]
   | .closeOf p f => ["close", p, "--outcome-file", f]
@@ -215,6 +229,7 @@ def Command.render : Command → List String
   | .usage .auth => ["auth"]
   | .usage .judge => ["judge"]
   | .usage .route => ["route"]
+  | .usage .chat => ["chat-events", "a", "b", "c"]
 
 /-- The commands whose rendering is read back as themselves: a run whose prompt is not a verb (it would be read as that verb). Every other command is canonical as it stands. -/
 def Command.Canonical : Command → Prop
@@ -238,6 +253,7 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | numbers p => rfl
   | outcome p => rfl
   | roundEnd p => rfl
+  | chatEvents p n => simp [Command.render, parse, parseVerb, parseChat, Nat.toNat?_repr]
   | review p => rfl
   | close p j => simp [Command.render, parse, parseVerb, parseClose]
   | closeOf p f => simp [Command.render, parse, parseVerb, parseClose]

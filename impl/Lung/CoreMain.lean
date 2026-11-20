@@ -11,6 +11,7 @@ import Lung.Judge
 import Lung.Route
 import LungSpec.SessionRound
 import LungSpec.CoreMainRead
+import LungSpec.ChatTrace
 /-! `lung-agent`: the interpreter over the proved machine, as an executable (decision 0007). One agent core; a role is a profile: a
 list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `steward`, or a solo coder). The machine is the same
 for all of them. Journal, recovery, steering, the finish gate: all in the machine. This file is the command line: the subcommands and the run. -/
@@ -98,28 +99,29 @@ def verifyJournal (path : String) : IO UInt32 := do
   let (entries, verdict) ← Lung.Jnl.inspect path
   emit (LungSpec.CliPlan.verifySay path entries.size verdict)
 
+/-- A read-only command over a journal: open it without a writer's place, give its records to the spec's reading of them (`f`), and print what the spec worded. -/
+def readJournal (path : String) (f : List Entry → LungSpec.CliPlan.Output) : IO UInt32 := do
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  emit (f entries.toList)
+
 /-- `usage JOURNAL`: what each model call took (tokens, cache, model latency) and what the harness spent around it, read from the journal's per-call records
 (`LungSpec.CallNumbers`: the reading, the totals and the table are the spec's). Read-only; never run on a live run's journal. -/
-def usageJournal (path : String) : IO UInt32 := do
-  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
-  for l in LungSpec.CallNumbers.render (LungSpec.CallNumbers.rows (LungSpec.CallNumbers.recsOf entries.toList)) do IO.println l
-  return 0
+def usageJournal (path : String) : IO UInt32 :=
+  readJournal path fun es => { out := LungSpec.CallNumbers.render (LungSpec.CallNumbers.rows (LungSpec.CallNumbers.recsOf es)) }
 
 /-- `outcome JOURNAL`: the typed outcome the run ended with, as ONE JSON line, read from the journal's own record by the spec's reader (`LungSpec.Outcome.outcomeOf`, the function `--recover` decides from);
 a journal with no outcome record prints `{"outcome":"none"}` (a crash or a wall kill: a defined state, not a guess). Read-only; never run on a live run's journal. -/
-def outcomeJournal (path : String) : IO UInt32 := do
-  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
-  emit (LungSpec.CliPlan.outcomeSay (LungSpec.Outcome.outcomeOf entries.toList))
+def outcomeJournal (path : String) : IO UInt32 :=
+  readJournal path fun es => LungSpec.CliPlan.outcomeSay (LungSpec.Outcome.outcomeOf es)
 
 /-- `round-end JOURNAL`: the typed payload of the journal's LAST round end, as ONE JSON line — the outcome the round ended with
 under the session switch (`LungSpec.SessionRound.endReportR` writes it), read here by the spec's reader for it
 (`LungSpec.SessionRound.roundOutcomeOf`, one fold, `Outcome.decode`) and worded by `LungSpec.CliPlan.roundSay`; a journal with no
 round end prints `{"outcome":"none"}`. Read-only, never on a live run's journal: a harness reads an item's LAST ROUND from it
 (`pool/claim`'s `sessions` key, decision 0030). The reading is `LungSpec.SessionRound.roundOutcomeOf`'s (`LungSpec.CoreMainRead.roundEndOut`); `scripts/test_session.sh` runs the real binary. -/
-def roundEndJournal (path : String) : IO UInt32 := do
-  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+def roundEndJournal (path : String) : IO UInt32 :=
   -- the last round end that decodes, worded by the spec (`roundEndOut`: `SessionRound.roundOutcomeOf` and `CliPlan.roundSay`)
-  emit (LungSpec.CoreMainRead.roundEndOut entries.toList)
+  readJournal path LungSpec.CoreMainRead.roundEndOut
 
 /-- `close JOURNAL OUTCOME-JSON`: the HARNESS appends the run's end (`LungSpec.Outcome.record`) to a journal at a round end
 (`LungSpec.SessionRound.closeVerdict` decides; this opens the journal as its writer and appends the record it names). A run that already
@@ -201,15 +203,26 @@ def continueFile (path file : String) : IO UInt32 := do
 /-- `review JOURNAL`: the reviewer run's typed result as ONE JSON line, read from the journal's own records by the spec's reader (`LungSpec.ReviewTool.verdictOfJournal`
 and the review it decoded, `LungSpec.ReviewTool.verdictLine`): `{"verdict":"clean|notes|blocked|unreviewed","findings":[...]}`. A run that never made a valid report is
 `unreviewed` — never an approval. Read-only; never run on a live run's journal. -/
-def reviewJournal (path : String) : IO UInt32 := do
-  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
-  emit (LungSpec.CliPlan.reviewSay entries.toList)
+def reviewJournal (path : String) : IO UInt32 :=
+  readJournal path LungSpec.CliPlan.reviewSay
+
+/-- `chat-events JOURNAL [--after N]`: the typed events of a session (`LungSpec.ChatTrace.events`, the page's event stream) as JSON lines, one compact object per line
+(`ChatEvent.toJson`, keys in the contract's order), those after the `N`th (`LungSpec.ChatTrace.after`; the flag absent means the WHOLE list, `after 0`), exit 0.
+A journal that cannot be read, or whose hash chain is broken (`Journal.open` verifies the whole chain and throws), prints NOTHING on standard output, its error on standard error and
+exits 1 (fail closed: the lines are printed only after the whole journal has been read and decoded).
+UNLIKE the other readers this one MAY run on a LIVE run's journal: it opens read-only (`writer := false`, no lock, nothing written) and the library's reader keeps only COMPLETE
+records (a trailing partial line, a write in flight, is dropped, never an error). That is sound because the journal is append-only (`LungSpec.ChatTrace.events_append`, `events_prefix`):
+the events of the records read are a PREFIX of the events of any later reading, and `resume` says a reader that has seen `n` events and reads again with `--after n` gets exactly the new ones.
+The contract is the spec's (`ChatTrace`); its gaps (thinking text, tool-result pointers, refused calls' results) are listed there and arrive here as `null`/absent. -/
+def chatEventsJournal (path : String) (after : Nat) : IO UInt32 := do
+  -- an absent journal is unreadable, not an empty one (the library's reader gives none): refused, nothing printed, exit 1
+  unless ← System.FilePath.pathExists path do throw (IO.userError s!"chat-events: no journal at {path}")
+  readJournal path (LungSpec.CoreMainRead.chatEventsOut after)
 
 /-- `watch`: a read-only view of a journal (no lock, never written), by instance id or path. -/
 def watch (arg : String) (from_ : Nat) : IO UInt32 := do
   let path := LungSpec.Instances.journalOf (← Lung.Instances.list (← Lung.Instances.home)).toList arg
-  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
-  emit (LungSpec.CliPlan.watchSay from_ entries.toList)
+  readJournal path (LungSpec.CliPlan.watchSay from_)
 
 /-- `lung-agent ARGS`: the grammar is the spec's (`LungSpec.Cli.parse`) and so is the plan of the command (`LungSpec.CliPlan.plan`: the one effect it asks for, and the words and
 exit code of it); this is the interpreter over the plan: it performs the effect that is set and prints what the spec worded. -/
@@ -238,6 +251,7 @@ def run (args : List String) : IO UInt32 := do
   if let some path := p.numbers then return ← usageJournal path
   if let some path := p.outcome then return ← outcomeJournal path
   if let some path := p.roundEnd then return ← roundEndJournal path
+  if let some (path, n) := p.chatEvents then return ← chatEventsJournal path n
   if let some path := p.review then return ← reviewJournal path
   if let some (path, json) := p.close then return ← closeJournal path json
   if let some (path, file) := p.closeOf then return ← closeFile path file
