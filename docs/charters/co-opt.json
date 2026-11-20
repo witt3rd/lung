@@ -1,0 +1,35 @@
+{
+  "project": "co-opt",
+  "repoUrl": "git@github.com:witt3rd/co-opt.git",
+  "version": 1,
+  "budget": {
+    "amountPico": 50000000000000,
+    "windowSeconds": 604800
+  },
+  "goals": [
+    {
+      "id": "g-crossing",
+      "text": "The crossing as a computable object (docs/engine-question-set.md, step 1 of the build sequence): the region's economic graph exists as typed data with its source and vintage, not as a document, so that the questions of groups B and C can be computed at all.",
+      "priority": 1,
+      "active": true
+    },
+    {
+      "id": "g-second-side",
+      "text": "The second side (step 2): a region-conditions vector and a counterparty-capability register scored against each other, so the engine can say who could close a link, not only that it is open.",
+      "priority": 2,
+      "active": true
+    },
+    {
+      "id": "g-time",
+      "text": "The time axis (step 3): dated shocks and the price series they touch, so the engine can say when acting would work. Built on the family's forecast and point-in-time pieces, not beside them.",
+      "priority": 3,
+      "active": true
+    },
+    {
+      "id": "g-family",
+      "text": "Everything general goes into the vbm-* libraries and is taken back by vendoring a signed release (docs/vbm-family.md): the held-out test, the figure with its source and vintage, the two-route comparison, the question-set scorecard. What is about a place or a doctrine stays in co-opt.",
+      "priority": 4,
+      "active": true
+    }
+  ]
+}
