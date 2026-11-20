@@ -213,11 +213,14 @@ exits 1 (fail closed: the lines are printed only after the whole journal has bee
 UNLIKE the other readers this one MAY run on a LIVE run's journal: it opens read-only (`writer := false`, no lock, nothing written) and the library's reader keeps only COMPLETE
 records (a trailing partial line, a write in flight, is dropped, never an error). That is sound because the journal is append-only (`LungSpec.ChatTrace.events_append`, `events_prefix`):
 the events of the records read are a PREFIX of the events of any later reading, and `resume` says a reader that has seen `n` events and reads again with `--after n` gets exactly the new ones.
-The contract is the spec's (`ChatTrace`); its gaps (thinking text, tool-result pointers, refused calls' results) are listed there and arrive here as `null`/absent. -/
+The events are priced with the operator's route prices (`LUNG_PRICE_IN`, `LUNG_PRICE_CACHED`, `LUNG_PRICE_OUT`, as `SpendRun` reads them; accounted, not limited: the chat runs without the fuse): `spentPico` is the call's cost in exact picodollars, `null` with no prices.
+The harness's reminder is a `notice`, not a `user` event. The contract is the spec's (`ChatTrace`); its gaps (thinking text, tool-result pointers, refused calls' results) are listed there and arrive here as `null`/absent. -/
 def chatEventsJournal (path : String) (after : Nat) : IO UInt32 := do
   -- an absent journal is unreadable, not an empty one (the library's reader gives none): refused, nothing printed, exit 1
   unless ← System.FilePath.pathExists path do throw (IO.userError s!"chat-events: no journal at {path}")
-  readJournal path (LungSpec.CoreMainRead.chatEventsOut after)
+  -- the route's prices, the operator's: read here as typed data and priced by the spec (`ChatTrace.output`: a malformed one is a refusal, exit 1, nothing on standard output)
+  let env ← LungSpec.ChatTrace.priceVars.mapM fun k => do pure (k, ← IO.getEnv k)
+  readJournal path (LungSpec.ChatTrace.output env after)
 
 /-- `watch`: a read-only view of a journal (no lock, never written), by instance id or path. -/
 def watch (arg : String) (from_ : Nat) : IO UInt32 := do

@@ -126,6 +126,57 @@ rc=0; CE "$T/j-bad" > "$T/ce6" 2> "$T/ce6e" || rc=$?
 [ "$rc" = 1 ] && [ ! -s "$T/ce6" ] && [ "$(wc -l < "$T/ce6e")" = 1 ] && ran_case || fail "C1c: a corrupted chain did not fail closed (exit $rc, out $(wc -c < "$T/ce6") bytes)"
 rc=0; CE "$T/j-none" > "$T/ce7" 2> "$T/ce7e" || rc=$?
 [ "$rc" = 1 ] && [ ! -s "$T/ce7" ] && [ "$(wc -l < "$T/ce7e")" = 1 ] && ran_case || fail "C1c: an absent journal did not fail closed (exit $rc)"
+# C1d: THE REMINDER IS NOT THE USER, and the cost is the operator's prices. A session round whose first reply is plain text (no `finish`) gets the harness's ONE reminder, delivered on the commissioner's
+# channel; chat-events reports it as a `notice` of the same turn (not a `user`), and the message of the next round is `user` turn 2. The `usage` lines carry `spentPico` as an exact decimal when
+# LUNG_PRICE_IN / LUNG_PRICE_CACHED / LUNG_PRICE_OUT are set (dollars per million tokens: picodollars per token are the same numbers), `null` when they are not; a malformed price refuses (exit 1, nothing on standard output).
+rm -rf "$T/work-N"; mkdir -p "$T/work-N/docs"; stopmock
+MOCK_LOG="$T/mock-N.log" mock_serve "{\"replies\":[\"The work is complete.\",$(reply "$(fin '{"outcome":"done"}')"),$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}"
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+  LUNG_JOURNAL="$T/j-N" LUNG_WORKDIR="$T/work-N" LUNG_PY_STATE="$T/state-N" LUNG_SESSION=1 LUNG_OUTCOMES=1 timeout 90 .lake/build/bin/lung-agent "Say hello." > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && grep -q "one reminder is given" "$T/out" && [ "$(grep -c '"kind":"reminder"' "$T/j-N")" = 1 ] && ran_case || fail "C1d: the reminder run did not give its one reminder (exit $rc)"
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+  LUNG_JOURNAL="$T/j-N" LUNG_WORKDIR="$T/work-N" LUNG_PY_STATE="$T/state-N" LUNG_SESSION=1 LUNG_OUTCOMES=1 timeout 90 .lake/build/bin/lung-agent --continue "$T/j-N" --message "and again" > "$T/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && ran_case || fail "C1d: the second round did not run (exit $rc)"
+CE "$T/j-N" > "$T/cn0" && ran_case || fail "C1d: chat-events of the reminder journal failed"
+cn_py() { python3 - "$@" <<'PY'
+import json, sys
+f, mode = sys.argv[1], sys.argv[2]
+ev = [json.loads(l) for l in open(f)]
+if mode == "turns":    # the kinds of the user-ish events, in order, with their turns
+    print(";".join("%s%d" % (e["kind"], e["turn"]) for e in ev if e["kind"] in ("user", "notice")))
+elif mode == "seq":
+    print(",".join(str(e["seq"]) for e in ev))
+elif mode == "notice":
+    ns = [e for e in ev if e["kind"] == "notice"]
+    assert len(ns) == 1 and list(ns[0].keys()) == ["seq", "turn", "kind", "text"], ns
+    assert ns[0]["text"].startswith("[The run is not over until you call `finish`"), ns[0]
+    assert [e["text"] for e in ev if e["kind"] == "user"] == ["Say hello.", "and again"]
+    print("ok")
+elif mode == "spent":   # every usage line carries a decimal string: the exact price of its own counts (in 2, cached 0.5, out 10 dollars per million tokens)
+    us = [e for e in ev if e["kind"] == "usage"]
+    assert us
+    for e in us:
+        want = (e["promptTokens"] - e["cachedTokens"]) * 2000000 + e["cachedTokens"] * 500000 + e["outputTokens"] * 10000000
+        assert e["spentPico"] == str(want), (e, want)
+    print("ok")
+elif mode == "null":
+    us = [e for e in ev if e["kind"] == "usage"]
+    assert us and all(e["spentPico"] is None for e in us), us
+    print("ok")
+PY
+}
+chk "user1;notice1;user2" "$(cn_py "$T/cn0" turns)" && ran_case || fail "C1d: the turns are not user1;notice1;user2: $(cn_py "$T/cn0" turns)"
+chk "$(seq -s, 1 "$(wc -l < "$T/cn0")")" "$(cn_py "$T/cn0" seq)" && ran_case || fail "C1d: seq is not 1..n with the notice counted"
+chk ok "$(cn_py "$T/cn0" notice 2>&1)" && ran_case || fail "C1d: the notice is not the reminder, one, with the contract's keys: $(cn_py "$T/cn0" notice 2>&1 | tail -2)"
+chk ok "$(cn_py "$T/cn0" null 2>&1)" && ran_case || fail "C1d: without prices a usage line is not null"
+CEP() { env LUNG_PRICE_IN="${PIN-2}" LUNG_PRICE_CACHED="${PCA-0.5}" LUNG_PRICE_OUT="${POU-10}" LUNG_HOME="$T/home" .lake/build/bin/lung-agent chat-events "$@"; }
+CEP "$T/j-N" > "$T/cn1" && chk ok "$(cn_py "$T/cn1" spent 2>&1)" && ran_case || fail "C1d: with prices a usage line is not the exact decimal price: $(cn_py "$T/cn1" spent 2>&1 | tail -2)"
+# the test can fail: a price that is not the operator's ($3 in) is reported as a difference
+PIN=3 CEP "$T/j-N" > "$T/cn2" && ! chk ok "$(cn_py "$T/cn2" spent 2>&1)" && ran_case || fail "C1d: a wrong price was not reported"
+for bad in "x" "-1" "1.2.3" ""; do
+  rc=0; PIN="$bad" CEP "$T/j-N" > "$T/cn3" 2> "$T/cn3e" || rc=$?
+  [ "$rc" = 1 ] && [ ! -s "$T/cn3" ] && [ -s "$T/cn3e" ] && ran_case || fail "C1d: a malformed price '$bad' did not fail closed (exit $rc, out $(wc -c < "$T/cn3") bytes)"
+done
 # C2: close refuses a journal that already has a run end (and writes nothing)
 rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outcome":"done"}' > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "already ended: \[done with assumptions: two rounds\]" "$T/out" && [ "$(runs A)" = 1 ] && ran_case || { cat "$T/out" >&2; fail "C2: close of a closed journal was not refused"; }
