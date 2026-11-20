@@ -23,7 +23,7 @@ import LungSpec.WorkRun
 Proved, each beside a non-vacuity witness: `natOfText_none_of_not_number` (text that is not a number is `none`), `recordFiles_names`, `recordFiles_project`, `recordFiles_claimed` (the claim is written verbatim), `recordOf_pid_none`,
 `actionOf_skip`, `actionOf_leave_no_reap`, `actionOf_reap_calls`, `actionOf_reap_ids` (a reap names the id and the profile), `tickOrder_first`, `tickOrder_last`, `tickOrder_record_before_spec`, `tickOrder_nodup`,
 `decisionAction_stop`, `decisionAction_verdict`, `decisionAction_stop_iff` (an orphan is said and stopped, then reaped), `heldOf_mem` (a lease is held exactly when a live row of this host says so), `heldOf_witness`, `heldOfLines_unread`,
-`gate_record_exists`, `parseArgs_refuses_short`, `wallOfProfile_default`, `ageFrom_future`.
+`recordFiles_scope`, `scopeRecordOf_none`, `scopeRecordOf_in_command` (the recorded scope is the `--unit=` of the worker's command), `scopeOfText_reads_record`, `gate_record_exists`, `parseArgs_refuses_short`, `wallOfProfile_default`, `ageFrom_future`.
 
 Not proved: that the layout the files hold is what `lung-work` reads back (`scripts/test_serve.sh` runs both programs against each other), and one difference from the interpreter's old `String.toNat?`: a number written with `_` separators (`1_0`) is now `none` (no pid, start or lease was ever written so). -/
 namespace LungSpec.ServeRun
@@ -80,16 +80,49 @@ example : recordDir "/h" "i1" = "/h/runs/i1" := rfl
 example : specFileOf "/h" "i1" = "/h/runs/i1/run-spec.json" := rfl
 
 /-- The run record's own part of the layout: this process's pid, its start time (empty when unknown), the item's project and the claim line, each as the `(name, text)` the interpreter writes under the record's directory, in order. -/
-def recordFiles (pid : Nat) (start project line : String) : List (String × String) :=
-  [("pid", s!"{pid}\n"), ("start", s!"{start}\n"), ("project", project ++ "\n"), ("claimed.json", line)]
+def recordFiles (pid : Nat) (start project line : String) (scope : Option String := none) : List (String × String) :=
+  [("pid", s!"{pid}\n"), ("start", s!"{start}\n"), ("project", project ++ "\n"), ("claimed.json", line)] ++ (scope.map fun u => ("scope", u ++ "\n")).toList
 
 theorem recordFiles_names (p : Nat) (s pr l : String) : (recordFiles p s pr l).map Prod.fst = ["pid", "start", "project", "claimed.json"] := rfl
 
-theorem recordFiles_claimed (p : Nat) (s pr l : String) : (recordFiles p s pr l).lookup "claimed.json" = some l := rfl
+theorem recordFiles_claimed (p : Nat) (s pr l : String) (u : Option String) : (recordFiles p s pr l u).lookup "claimed.json" = some l := by
+  cases u <;> rfl
 
-theorem recordFiles_project (p : Nat) (s pr l : String) : (recordFiles p s pr l).lookup "project" = some (pr ++ "\n") := rfl
+theorem recordFiles_project (p : Nat) (s pr l : String) (u : Option String) : (recordFiles p s pr l u).lookup "project" = some (pr ++ "\n") := by
+  cases u <;> rfl
+
+/-- **The scope's name is recorded by the starter** (the typed file `scope`, one line): with a scope the record holds it, verbatim; without one the record is today's four files. -/
+theorem recordFiles_scope (p : Nat) (s pr l u : String) : (recordFiles p s pr l (some u)).lookup "scope" = some (u ++ "\n") := rfl
 
 example : recordFiles 7 "99" "lung" "{}" = [("pid", "7\n"), ("start", "99\n"), ("project", "lung\n"), ("claimed.json", "{}")] := rfl
+example : recordFiles 7 "99" "lung" "{}" (some "lung-i-1-1.scope") = [("pid", "7\n"), ("start", "99\n"), ("project", "lung\n"), ("claimed.json", "{}"), ("scope", "lung-i-1-1.scope\n")] := rfl
+
+/-- The scope unit a worker is started in, as the record holds it: only when the host names a slice (no slice, no scope, nothing recorded). -/
+def scopeRecordOf (slice : Option String) (id : String) (msg gen : Nat) : Option String := slice.map fun _ => ServePlan.scopeUnitOf id msg gen
+
+theorem scopeRecordOf_none (id : String) (msg gen : Nat) : scopeRecordOf none id msg gen = none := rfl
+
+/-- **The recorded unit is the one the worker's command names**: for every slice, bound unit, id and delivery, the scope the record holds is the `--unit=` of the command (the two come from `ServePlan.scopeUnitOf`). -/
+theorem scopeRecordOf_in_command (s u : String) (id : String) (msg gen : Nat) :
+    ("--unit=" ++ ServePlan.scopeUnitOf id msg gen) ∈ ServePlan.workerCommand (some s) none (ServePlan.scopeUnitOf id msg gen) ∧
+    ("--unit=" ++ ServePlan.scopeUnitOf id msg gen) ∈ ServePlan.workerCommand (some s) (some u) (ServePlan.scopeUnitOf id msg gen) ∧
+    scopeRecordOf (some s) id msg gen = some (ServePlan.scopeUnitOf id msg gen) := by
+  simp [ServePlan.workerCommand, ServePlan.scopeCommand, ServePlan.scopeCommandBound, scopeRecordOf]
+
+/-- A recorded scope unit as read back: the text of the `scope` file, trimmed, when it is a unit name this program writes (`lung-` and the rest in the characters `ServePlan.unitKeep` and `:` allows, ending `.scope`, no leading dash); anything else is none: a file that is not a unit name is never handed to `systemctl`. -/
+def scopeOfText (t : Option String) : Option String :=
+  t.bind fun x =>
+    let cs := trimChars x.toList
+    if "lung-".toList.isPrefixOf cs ∧ ".scope".toList.isSuffixOf cs ∧ cs.all (fun c => ServePlan.unitKeep c || c == ':') then some (String.ofList cs) else none
+
+example : scopeOfText (some "lung-item9-9-1.scope\n") = some "lung-item9-9-1.scope" := by decide +kernel
+example : scopeOfText none = none ∧ scopeOfText (some "") = none ∧ scopeOfText (some "-x.scope") = none ∧ scopeOfText (some "lung-a b.scope") = none ∧ scopeOfText (some "lung-a.service") = none := by decide +kernel
+
+/-- **What the starter wrote is read back**: the unit a claim names is read as itself, for a family of concrete claims. -/
+theorem scopeOfText_reads_record :
+    ∀ id ∈ ["item9", "a.b-c_9", "x/y z", "é"], ∀ m ∈ [0, 9], ∀ g ∈ [1, 12],
+      scopeOfText ((recordFiles 1 "2" "p" "l" (scopeRecordOf (some "s.slice") id m g)).lookup "scope") = some (ServePlan.scopeUnitOf id m g) := by
+  decide +kernel
 
 /-- The record a worker's files make: the pid and start read from their texts (each absent when its file is absent or not a number) and the directory's age. -/
 def recordOf (pidText startText : Option String) (age : Nat) : Reattach.Record :=
@@ -268,6 +301,11 @@ example : workerPidPath "/h/runs/i1" = "/h/runs/i1/worker.pid" := rfl
 /-- The file a record's claim is read from. -/
 def claimedPath (dir : String) : String := s!"{dir}/claimed.json"
 
+/-- The file the starter wrote the worker's scope unit name to (`recordFiles`). -/
+def scopePath (dir : String) : String := s!"{dir}/scope"
+
+example : scopePath "/h/runs/i1" = "/h/runs/i1/scope" := rfl
+
 /-- The grace of the stop, and its poll, in milliseconds: the supervisor's own (`ServePlan`). -/
 def stopGraceMs : Nat := ServePlan.killAfterMs
 def stopPollMs : Nat := ServePlan.pollMs
@@ -369,6 +407,12 @@ def bindUnitOfProfile (prof : Json) : Option String :=
 example : bindUnitOfProfile (Json.mkObj []) = none := by decide +kernel
 example : bindUnitOfProfile (Json.mkObj [("scope_bind_unit", "")]) = none := by decide +kernel
 example : bindUnitOfProfile (Json.mkObj [("scope_bind_unit", "lung-pool-loop.service")]) = some "lung-pool-loop.service" := by decide +kernel
+
+/-- The host profile's `orphan_scope_grace_s`: the seconds a scope of the pool slice that no run record claims may live before the sweep stops it. Absent (or not a number): none, and the sweep is off (`ScopeSweep.refusal`); there is no default number. -/
+def scopeGraceOfProfile (prof : Json) : Option Nat := (prof.getObjVal? "orphan_scope_grace_s").toOption.bind (·.getNat?.toOption)
+
+example : scopeGraceOfProfile (Json.mkObj []) = none := by decide +kernel
+example : scopeGraceOfProfile (Json.mkObj [("orphan_scope_grace_s", 600)]) = some 600 := by decide +kernel
 
 /-- The profile's `orchestrate_wall_s`, else the default. -/
 def wallOfProfile (prof : Json) : Nat :=

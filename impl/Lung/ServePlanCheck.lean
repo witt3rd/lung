@@ -56,7 +56,7 @@ def real (c : Case) : IO String := do
       let bind := match f.bindUnit with
         | none => ""
         | some u => "\"-p\",\"BindsTo=" ++ u ++ "\",\"-p\",\"After=" ++ u ++ "\","
-      "[\"systemd-run\",\"--user\",\"--scope\",\"--quiet\",\"--slice=" ++ s ++ "\"," ++ bind ++ "\"lung-work\",\"run\"]"
+      "[\"systemd-run\",\"--user\",\"--scope\",\"--quiet\",\"--slice=" ++ s ++ "\",\"--unit=lung-" ++ cl.id ++ "-" ++ toString cl.msg ++ "-" ++ toString cl.gen ++ ".scope\"," ++ bind ++ "\"lung-work\",\"run\"]"
   let raw ← runJq #["-n", "--argjson", "wcmd", wcmd, "--argjson", "msg", toString cl.msg, "--argjson", "gen", toString cl.gen, "--argjson", "lease", toString f.lease,
       "--argjson", "beat", toString f.beatSeconds, "--argjson", "dl", toString dl, "--arg", "cwd", f.cwd, "--arg", "from", r ++ "/claimed.json", "--arg", "pidf", r ++ "/worker.pid",
       "--arg", "rptf", keepd ++ "/" ++ cl.id ++ "/report.json", "--arg", "id", cl.id, "--arg", "host", cl.host, "--arg", "project", cl.project, "--arg", "what", what,

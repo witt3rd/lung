@@ -63,6 +63,10 @@ Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each
 
 **Workers follow the loop (`scope_bind_unit`).** A worker's scope lives outside the loop unit's control group, so a killed or restarted loop used to leave its workers running as orphans. `"scope_bind_unit": "<the loop's unit name>"` (optional, with `scope_slice`; absent = as above) makes the scope command `systemd-run --user --scope --quiet --slice=S -p BindsTo=UNIT -p After=UNIT lung-work run`: the scope is stopped when the unit stops, fails or restarts (decision 0051, "Amended"). No unit name is a default: name your own loop's unit.
 
+**Reaping an orphan stops its scope (2026-11-19).** `lung-serve` gives each scoped worker a name (`systemd-run --unit=lung-<id>-<msg>-<gen>.scope`, `LungSpec.ServePlan.scopeUnitOf`) and writes it to the `scope` file of the run record before the worker starts. When the re-attach stops an orphan, or reaps a worker whose pid is gone, it then runs `systemctl --user stop UNIT` (after the group's TERM, grace and KILL, before the reap; `LungSpec.ServeReattach.Entry.stopScope`), which kills what `lake` and `lean` started in sessions of their own; exit 5 (not loaded) is success. A record with no `scope` file behaves as before.
+
+**Sweep of unclaimed scopes (`orphan_scope_grace_s`).** With `scope_slice` and `"orphan_scope_grace_s": N` (seconds; no default: absent, the tick says `sweep of unclaimed scopes is off` and stops nothing), each tick lists the scopes (`systemctl --user show '*.scope' ...`, `LungSpec.ScopeSweep`) and stops every active `lung-*.scope` of the slice that no run record of this host names and that has been active for more than N seconds: it catches orphans whose run directory was already cleaned. A listing that fails stops nothing. Pick N above the longest gap between a worker's start and its record being written (seconds), for example 600.
+
 ### Rolling a host
 
 1. Drain it: `touch ~/.lung/pgmq/pool.off` and wait for the running items to finish, so no worker is killed mid-run.

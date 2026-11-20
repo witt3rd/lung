@@ -96,13 +96,13 @@ SDR
 chmod +x "$T/bin/systemd-run"; jq '.scope_slice = "lung-pool.slice"' "$T/profile.json" > "$T/profile.scoped.json"
 reset; rm -f "$T/sdr.args"; cp "$T/snap.item" "$T/snapshot"
 env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.scoped.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a scoped host: serve failed"
-[ "$(cat "$T/sdr.args" 2>/dev/null)" = "--user --scope --quiet --slice=lung-pool.slice lung-work run" ] && ran_case || fail "the worker was not run in its own scope under the slice: $(cat "$T/sdr.args" 2>/dev/null)"
+[ "$(cat "$T/sdr.args" 2>/dev/null)" = "--user --scope --quiet --slice=lung-pool.slice --unit=lung-item9-9-1.scope lung-work run" ] && ran_case || fail "the worker was not run in its own scope under the slice: $(cat "$T/sdr.args" 2>/dev/null)"
 [ "$(jq -r .outcome "$T/kept/item9/summary.json" 2>/dev/null)" = landed ] && ran_case || fail "a scoped worker's item was not finished"
 # with `scope_bind_unit` the scope is bound to the loop's unit: the two properties come before the worker's command; without the key nothing is added (the case above)
 jq '.scope_bind_unit = "lung-pool-loop.service"' "$T/profile.scoped.json" > "$T/profile.bound.json"
 reset; rm -f "$T/sdr.args"; cp "$T/snap.item" "$T/snapshot"
 env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.bound.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a bound scoped host: serve failed"
-[ "$(cat "$T/sdr.args" 2>/dev/null)" = "--user --scope --quiet --slice=lung-pool.slice -p BindsTo=lung-pool-loop.service -p After=lung-pool-loop.service lung-work run" ] && ran_case || fail "the scope was not bound to the loop's unit: $(cat "$T/sdr.args" 2>/dev/null)"
+[ "$(cat "$T/sdr.args" 2>/dev/null)" = "--user --scope --quiet --slice=lung-pool.slice --unit=lung-item9-9-1.scope -p BindsTo=lung-pool-loop.service -p After=lung-pool-loop.service lung-work run" ] && ran_case || fail "the scope was not bound to the loop's unit: $(cat "$T/sdr.args" 2>/dev/null)"
 [ "$(jq -r .outcome "$T/kept/item9/summary.json" 2>/dev/null)" = landed ] && ran_case || fail "a bound worker's item was not finished"
 # a tick that hangs is ended by its watchdog, with a report of what it was doing (a store that never answers)
 reset; cp "$T/snap.item" "$T/snapshot"; s=$(date +%s); rc=0; serve HANG=1 LUNG_TICK_DEADLINE_S=2 || rc=$?
@@ -199,6 +199,60 @@ reset; mkworker unread1 45 1; : > "$T/snapshot"; serve FAILQ=1 && ran_case || fa
 alive_p "$W_unread1" && grep -q "unread1 is running here" "$T/err" && ! grep -q "orphan:" "$T/err" && [ ! -e "$T/reaped" ] && ran_case || fail "an unreadable snapshot stopped a worker"
 printf 'not json\n' > "$T/snapshot"; serve && ran_case || fail "a snapshot row that is not JSON: serve failed"
 alive_p "$W_unread1" && ! grep -q "orphan:" "$T/err" && ran_case || fail "a snapshot that could not be read stopped a worker"
+# (6) the SCOPE of an orphan is stopped: `systemctl --user stop UNIT` (a fake systemctl logs its arguments, and whether the worker's process group was already gone when it ran), after the group's TERM and
+# before the reap; a held worker's scope is not touched; a record with no recorded scope falls back to the group's stop alone; a dead worker's scope (an orphan of an orphan) is stopped too; "not loaded" (exit 5) is success
+cat > "$T/bin/systemctl" <<SCTL
+#!/bin/sh
+echo "\$*" >> "$T/sysctl.log"
+case "\$2" in
+  show) cat "$T/show.out" 2>/dev/null; [ ! -f "$T/show.fail" ] || exit 1;;
+  stop) p=\$(cat "$T/watch" 2>/dev/null); if [ -n "\$p" ] && [ -d "/proc/\$p" ] && [ "\$(sed 's/^.*) //' "/proc/\$p/stat" | cut -c1)" != Z ]; then echo live >> "$T/sysctl.when"; else echo gone >> "$T/sysctl.when"; fi
+        [ ! -f "$T/stop.rc" ] || exit \$(cat "$T/stop.rc");;
+esac
+SCTL
+chmod +x "$T/bin/systemctl"
+sreset() { reset; rm -f "$T/sysctl.log" "$T/sysctl.when" "$T/show.out" "$T/stop.rc" "$T/watch" "$T/show.fail"; }
+sreset; mkworker orphS 46 1; echo lung-orphS-46-1.scope > "$T/home/runs/orphS/scope"; echo "$W_orphS" > "$T/watch"; : > "$T/snapshot"; serve && ran_case || fail "an orphan with a scope: serve failed"
+[ "$(cat "$T/sysctl.log" 2>/dev/null)" = "--user stop lung-orphS-46-1.scope" ] && ran_case || fail "an orphan's scope was not stopped exactly once: $(cat "$T/sysctl.log" 2>/dev/null)"
+[ "$(cat "$T/sysctl.when")" = gone ] && [ "$(cat "$T/reaped" 2>/dev/null)" = orphS ] && ran_case || fail "the scope was not stopped after the group's TERM (and before the reap): $(cat "$T/sysctl.when")"
+sreset; mkworker heldS 47 1; echo lung-heldS-47-1.scope > "$T/home/runs/heldS/scope"; held_row 47 1 h1 > "$T/snapshot"; serve && ran_case || fail "a held worker with a scope: serve failed"
+alive_p "$W_heldS" && [ ! -e "$T/sysctl.log" ] && ran_case || fail "a held worker's scope was stopped"
+sreset; mkworker orphN 48 1; : > "$T/snapshot"; serve && ran_case || fail "an orphan with no recorded scope: serve failed"
+sleep 0.3; ! alive_p "$W_orphN" && [ ! -e "$T/sysctl.log" ] && [ "$(cat "$T/reaped" 2>/dev/null)" = orphN ] && ran_case || fail "an orphan with no recorded scope was not stopped as before, or a scope was stopped"
+sreset; mkdir -p "$T/home/runs/deadS"; echo 99999999 > "$T/home/runs/deadS/pid"; echo 1 > "$T/home/runs/deadS/start"; echo lung-deadS-49-1.scope > "$T/home/runs/deadS/scope"; serve && ran_case || fail "a dead worker with a scope: serve failed"
+[ "$(cat "$T/sysctl.log" 2>/dev/null)" = "--user stop lung-deadS-49-1.scope" ] && [ "$(cat "$T/reaped" 2>/dev/null)" = deadS ] && ran_case || fail "the scope of a worker already gone was not stopped"
+sreset; mkdir -p "$T/home/runs/deadT"; echo 99999999 > "$T/home/runs/deadT/pid"; echo 1 > "$T/home/runs/deadT/start"; echo lung-deadT-50-1.scope > "$T/home/runs/deadT/scope"; echo 5 > "$T/stop.rc"; serve && ran_case || fail "a scope that is not loaded: serve failed"
+! grep -q 'failed' "$T/err" && [ "$(cat "$T/reaped" 2>/dev/null)" = deadT ] && ran_case || fail "a scope that is not loaded (exit 5) was not treated as stopped"
+# a file `scope` that is not a unit name this program writes is never handed to systemctl
+sreset; mkdir -p "$T/home/runs/deadU"; echo 99999999 > "$T/home/runs/deadU/pid"; echo 1 > "$T/home/runs/deadU/start"; echo 'sshd.service' > "$T/home/runs/deadU/scope"; serve && ran_case || fail "a bad scope file: serve failed"
+[ ! -e "$T/sysctl.log" ] && ran_case || fail "a recorded name that is not a lung scope was handed to systemctl"
+# a worker started under a slice records its scope unit (the typed file the reaper reads), the one the command names
+sreset; cp "$T/snap.item" "$T/snapshot"; : > "$T/scope.seen"
+cat > "$T/bin/systemd-run" <<SDR
+#!/bin/sh
+cp "$T/home/runs/item9/scope" "$T/scope.seen"
+while :; do case "\$1" in -p) shift 2;; --*) shift;; *) break;; esac; done
+exec "\$@"
+SDR
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.scoped.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a scoped worker: serve failed"
+[ "$(cat "$T/scope.seen")" = lung-item9-9-1.scope ] && ran_case || fail "the starter did not record the scope unit before starting the worker: $(cat "$T/scope.seen")"
+# (7) the SWEEP: with `scope_slice` and `orphan_scope_grace_s`, a scope of the slice that no run record claims and that is older than the grace is stopped; a young one, a claimed one, one of another slice and one not named by lung are not
+now=$(date +%s)
+show() { printf 'Id=%s\nSlice=%s\nActiveState=active\nActiveEnterTimestamp=@%s\n\n' "$1" "$2" "$3"; }
+{ show lung-old1-61-1.scope lung-pool.slice $((now - 5000)); show lung-young1-62-1.scope lung-pool.slice $((now - 20)); show lung-claimed1-63-1.scope lung-pool.slice $((now - 5000))
+  show lung-other1-64-1.scope other.slice $((now - 5000)); show run-r1.scope lung-pool.slice $((now - 5000)); } > "$T/show.sweep"
+jq '.scope_slice = "lung-pool.slice" | .orphan_scope_grace_s = 600' "$T/profile.json" > "$T/profile.sweep.json"
+jq '.scope_slice = "lung-pool.slice"' "$T/profile.json" > "$T/profile.nograce.json"
+sreset; cp "$T/show.sweep" "$T/show.out"; mkworker claimed1 63 1; echo lung-claimed1-63-1.scope > "$T/home/runs/claimed1/scope"; held_row 63 1 h1 > "$T/snapshot"
+tick_as "$T/profile.sweep.json" && ran_case || fail "the sweep: serve failed"
+[ "$(grep -c ' stop ' "$T/sysctl.log")" = 1 ] && grep -qx -- '--user stop lung-old1-61-1.scope' "$T/sysctl.log" && ran_case || fail "the sweep did not stop exactly the unclaimed old scope of the slice: $(cat "$T/sysctl.log")"
+alive_p "$W_claimed1" && grep -q 'sweep: scope lung-old1-61-1.scope' "$T/err" && ran_case || fail "the sweep touched a claimed worker, or did not say what it stopped"
+# without the grace the sweep is off, says so, lists and stops nothing
+sreset; cp "$T/show.sweep" "$T/show.out"; : > "$T/snapshot"; tick_as "$T/profile.nograce.json" && ran_case || fail "a sweep without a grace: serve failed"
+[ ! -e "$T/sysctl.log" ] && grep -q 'sweep of unclaimed scopes is off: the host profile has no `orphan_scope_grace_s`' "$T/err" && ran_case || fail "a sweep without orphan_scope_grace_s was not refused by name, or listed or stopped something"
+# a listing that failed stops nothing
+sreset; cp "$T/show.sweep" "$T/show.out"; touch "$T/show.fail"; : > "$T/snapshot"; tick_as "$T/profile.sweep.json" && ran_case || fail "a failed listing: serve failed"
+! grep -q ' stop ' "$T/sysctl.log" && ran_case || fail "a listing that failed stopped a scope"
 for p in $WPIDS; do kill -KILL -- -$p 2>/dev/null || true; done; WPIDS=""
 # an off host reads no queue at all
 reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"

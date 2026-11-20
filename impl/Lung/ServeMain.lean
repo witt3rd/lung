@@ -2,6 +2,7 @@ import Lean.Data.Json
 import Std.Time
 import LungSpec.Reattach
 import LungSpec.ServeReattach
+import LungSpec.ScopeSweep
 import LungSpec.DispatchRunWorld
 import LungSpec.PoolRowsRead
 import LungSpec.ServePlan
@@ -88,10 +89,22 @@ def stopWorker (dir : String) : IO Unit := do
   if let some args := plan.hard (← gone) then
     discard <| IO.Process.output { cmd := "kill", args }
 
-/-- The run records of this host, performed as `LungSpec.ServeReattach.plan` has them: read every record's files, read the queue once when the plan wants it, then for each entry say its line, stop its worker, run its call (the reap by `lung-work reap`: keep the evidence, destroy what was made). The number that are not dead (`LungSpec.ServeReattach.runningOf`) is the `running` the claim's reserve counts. -/
-def reattach (conn : Lung.PoolQueue.Conn) (queue home me profilePath : String) : IO Nat := do
+/-- Run `systemctl` with the arguments a spec gave: its exit code and output (127 and nothing when it cannot be started: a host without systemd stops nothing). -/
+def systemctl (args : Array String) : IO (UInt32 × String) := do
+  try
+    let o ← IO.Process.output { cmd := "systemctl", args }
+    pure (o.exitCode, o.stdout)
+  catch _ => pure (127, "")
+
+/-- Stop a worker's scope (every process systemd holds in it): `systemctl --user stop UNIT`; "not loaded" is success (`LungSpec.ScopeSweep.stopOk`), any other failure is said and left for the next tick. -/
+def stopScope (me unit : String) : IO Unit := do
+  let (code, _) ← systemctl (LungSpec.ScopeSweep.stopArgs unit)
+  if let some msg := LungSpec.ScopeSweep.stopSay unit code then say me msg
+
+/-- The run records of this host, performed as `LungSpec.ServeReattach.plan` has them: read every record's files, read the queue once when the plan wants it, then for each entry say its line, stop its worker, stop its scope, run its call (the reap by `lung-work reap`: keep the evidence, destroy what was made). The number that are not dead (`LungSpec.ServeReattach.runningOf`) is the `running` the claim's reserve counts; the scopes the records own (`claimedScopes`) are what the sweep leaves alone. -/
+def reattach (conn : Lung.PoolQueue.Conn) (queue home me profilePath : String) : IO (Nat × List String) := do
   let dir := LungSpec.ServeRun.runsDir home
-  unless ← System.FilePath.pathExists dir do return 0
+  unless ← System.FilePath.pathExists dir do return (0, [])
   let mut seen : List LungSpec.ServeReattach.Facts := []
   for e in (← System.FilePath.readDir dir) do
     unless ← e.path.isDir do continue
@@ -100,15 +113,27 @@ def reattach (conn : Lung.PoolQueue.Conn) (queue home me profilePath : String) :
     let stat ← match LungSpec.ServeReattach.procPathOf pidText with
       | some p => readOpt p
       | none => pure none
-    seen := seen ++ [LungSpec.ServeReattach.factsOf d e.fileName pidText (← readOpt (LungSpec.ServeRun.startPath d)) (← ageOf d) stat (← readOpt (LungSpec.ServeRun.claimedPath d))]
+    seen := seen ++ [LungSpec.ServeReattach.factsOf d e.fileName pidText (← readOpt (LungSpec.ServeRun.startPath d)) (← ageOf d) stat (← readOpt (LungSpec.ServeRun.claimedPath d)) (← readOpt (LungSpec.ServeRun.scopePath d))]
   let held ← (LungSpec.ServeReattach.wantsHeld seen).mapM fun _ => heldLeases conn queue me
   let entries := LungSpec.ServeReattach.plan profilePath (held.getD none) seen
   for en in entries do
     if let some msg := en.say then say me msg
     if let some d := en.stop then stopWorker d
+    if let some u := en.stopScope then stopScope me u
     if let some c := en.call then
       discard <| IO.Process.output { cmd := c.cmd, args := c.args.toArray, env := c.env.toArray.map (fun (k, v) => (k, some v)) }
-  pure (LungSpec.ServeReattach.runningOf entries)
+  pure (LungSpec.ServeReattach.runningOf entries, LungSpec.ServeReattach.claimedScopes seen)
+
+/-- The sweep of the pool slice, performed as `LungSpec.ScopeSweep.plan` has it: list the scopes when the profile names the slice and the grace, then stop each unit the plan names (or say why the sweep is off). `claimed` is what the run records own. -/
+def sweep (me : String) (prof : Json) (claimed : List String) : IO Unit := do
+  let slice := LungSpec.ServeRun.sliceOfProfile prof
+  let grace := LungSpec.ServeRun.scopeGraceOfProfile prof
+  let scopes ← (LungSpec.ScopeSweep.wantsList slice grace).mapM fun _ => do
+    let (code, out) ← systemctl LungSpec.ScopeSweep.listArgs
+    pure (LungSpec.ScopeSweep.parseShow (LungSpec.ScopeSweep.listText code out))
+  for en in LungSpec.ScopeSweep.entries slice grace (← nowSeconds) claimed scopes do
+    if let some msg := en.say then say me msg
+    if let some u := en.stop then stopScope me u
 
 /-- This process's own start time (field 22 of its stat), the record the next tick compares against. -/
 def selfStart : IO String := do
@@ -122,7 +147,8 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
   let me := LungSpec.ServeRun.meOf prof
   let done ← IO.mkRef false
   let _ ← IO.asTask (prio := .dedicated) (watchdog home me (LungSpec.ServeWatch.deadline ((← IO.getEnv "LUNG_TICK_DEADLINE_S").bind natOf)) done)
-  let running ← reattach conn queue home me profilePath
+  let (running, claimed) ← reattach conn queue home me profilePath
+  sweep me prof claimed
   match LungSpec.DispatchTickPlan.profileOfText profText with
   | .error why => IO.eprintln (LungSpec.ServeRun.profileRefusedLine why); pure 2
   | .ok profile =>
@@ -142,7 +168,7 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
     if let some l := LungSpec.ServeTick.alreadySay id here then
       say me l; return 0
     IO.FS.createDirAll runDir
-    for (name, text) in LungSpec.ServeRun.recordFiles (← IO.Process.getPID).toNat (← selfStart) plan.project line do
+    for (name, text) in LungSpec.ServeRun.recordFiles (← IO.Process.getPID).toNat (← selfStart) plan.project line (LungSpec.ServeRun.scopeRecordOf (LungSpec.ServeRun.sliceOfProfile prof) id plan.msg plan.gen) do
       IO.FS.writeFile s!"{runDir}/{name}" text
     let cwd ← IO.currentDir
     let keepRoot ← IO.getEnv "LUNG_KEEP_RUN"
