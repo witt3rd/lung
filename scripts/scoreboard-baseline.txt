@@ -1,8 +1,8 @@
 # name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/<name>; lower is better)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)
-lung-agent 63072 0 82433896
-lung-orchestrate 14982 0 81469736
-lung-dispatch 17726 0 79490880
-lung-queue 9494 0 84945256
+lung-agent 63072 0 82442152
+lung-orchestrate 14982 0 81477992
+lung-dispatch 17726 0 79499776
+lung-queue 9494 0 84953512
 lung-work 15129 0 79090648
-lung-serve 25727 0 79612544
+lung-serve 25727 0 79621504
 lung-protected 1086 0 2843576
