@@ -1,6 +1,7 @@
 import VbmMemory
 import LungSpec.Mesh
 import LungSpec.Identity
+import LungSpec.MemoryPort
 /-! # LungSpec.MeshMigration: the bridge from the old mesh to identities (decision 0029 step 1, the EXPAND half)
 
 The old `Mesh` model has instances that are EPHEMERAL or DURABLE; the new `Identity` model has identities (names for memories) and nameless workers. The bridge: every DURABLE instance whose profile
@@ -117,22 +118,22 @@ example : ∃ r, migrate sample = .ok r ∧ ∃ x ∈ r.identities, x.id = "forg
 
 /-- **The flip is safe**: for a durable instance, every scope the old model let it learn into, mapped to the new scopes, is in the new attachment (its identity, its class). -/
 theorem learns_agree (m : Mesh.Mesh) (i : Mesh.Instance) (hd : i.lifetime = Mesh.Lifetime.durable) :
-    ∀ s ∈ m.learnsInto i, scopeOfOld s ∈ Identity.attach i.profile (some i.id) none := by
+    ∀ s ∈ m.learnsInto i, scopeOfOld s ∈ MemoryPort.attach i.profile (some i.id) none := by
   intro s hs
   simp only [Mesh.Mesh.learnsInto, hd] at hs
   split at hs
   · simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
-    rcases hs with rfl | rfl <;> simp [scopeOfOld, Identity.attach, VbmMemory.Attach.scopes]
+    rcases hs with rfl | rfl <;> simp [scopeOfOld, MemoryPort.attach, VbmMemory.Attach.scopes]
   · simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
     subst hs
-    simp [scopeOfOld, Identity.attach, VbmMemory.Attach.scopes]
+    simp [scopeOfOld, MemoryPort.attach, VbmMemory.Attach.scopes]
 
 /-- Witness: the steward `forge` (its profile teaches its class) learns into its identity and its class, both in the new attachment. -/
 example : sample.learnsInto ⟨"forge", "steward", .durable⟩ = [.inst "forge", .profile "steward"] ∧
     (sample.learnsInto ⟨"forge", "steward", .durable⟩).map scopeOfOld = [.identity "forge", .cls "steward"] ∧
-    Identity.attach "steward" (some "forge") none = [.cls "steward", .identity "forge"] := ⟨by rfl, by rfl, by rfl⟩
+    MemoryPort.attach "steward" (some "forge") none = [.cls "steward", .identity "forge"] := ⟨by rfl, by rfl, by rfl⟩
 
-example : ∀ s ∈ sample.learnsInto ⟨"forge", "steward", .durable⟩, scopeOfOld s ∈ Identity.attach "steward" (some "forge") none :=
+example : ∀ s ∈ sample.learnsInto ⟨"forge", "steward", .durable⟩, scopeOfOld s ∈ MemoryPort.attach "steward" (some "forge") none :=
   learns_agree sample _ rfl
 
 /-- **Two identities of one id are refused, typed**: when the identities' ids are names and repeat, the registry is a `duplicate` refusal. -/

@@ -1,6 +1,5 @@
 import Lean.Data.Json
 import LungSpec.WorkItem
-import VbmMemory
 /-! # LungSpec.Identity: an identity is a name for a memory (decision 0028, with the registry of 0029)
 
 Every agent is an ephemeral instance of a profile. A worker has no identity. An identity (Cookie, Forge, a project's steward, a portfolio's chief) is a NAME FOR A MEMORY and an inbox address; many instances of one
@@ -8,21 +7,17 @@ identity may run at once (no exclusivity, no lease, no fencing). Memory has scop
 identity-bearing agent). An instance reads from and writes to the scopes it is attached to: a worker, class + the domain of its item; a being, class + domain + identity. The identity registry is DATA: name -> profile,
 memory banks, orientation (the path of its `AGENTS.md`). This is the EXPAND half of expand-and-contract: the older `Mesh` model stays until a later change contracts it. Pure, unwired: nothing imports it.
 
-* `VbmMemory.Scope`, `Identity`, `Registry`, `Refusal` (typed: `missing` / `wrongType` name a field, `duplicate` and `notName` name an id, `unknown` names an identity the registry lacks).
+* `Identity`, `Registry`, `Refusal` (typed: `missing` / `wrongType` name a field, `duplicate` and `notName` name an id, `unknown` names an identity the registry lacks).
 * `Registry.make` refuses a duplicate id and an id that is not a name (`LungSpec.WorkItem.validProject`: one path component of letters, digits, `.`, `_`, `-`); `Registry.find?` looks an id up.
-* `attach`: `VbmMemory.Attach.scopes` of the profile, the identity and the domain: the class, then the domain when given, then the identity when given. `attachFor`: the profile of a registered identity and its attachment (an unknown identity is a refusal).
+* `attach`, `attachFor`: the scopes an instance is attached to, now in `LungSpec.MemoryPort` over `VbmMemory.Attach` (the registry here imports nothing of the memory library, so that nothing linked pays for it).
 * `decode`: the `identities` array of mesh.json (objects with `id`, `profile`, optional `banks` (array of strings) and `orientation` (string)). An ABSENT key is the EMPTY registry (every existing mesh.json lacks
   it); a present key of the wrong type (null included) is refused. Decode looks only at the `identities` member: that mesh.json is an object is the mesh decoder's business.
 
-Proved, each beside a non-vacuity witness: `attach_has_class`, `attach_identity_iff`, `attach_domain_iff`, `attach_nodup`, `attach_worker_has_no_identity`, `attachFor_interchangeable`,
-`make_refuses_duplicate`, `make_carries`, `decode_absent_is_empty`, `decode_refuses_duplicate`, `decode_carries_ids`.
+Proved, each beside a non-vacuity witness: `make_refuses_duplicate`, `make_carries`, `decode_absent_is_empty`, `decode_refuses_duplicate`, `decode_carries_ids`.
 
 Not proved: what a scope's bank holds (the memory port, a later slice); that the orientation path exists. -/
 namespace LungSpec.Identity
 open Lean
-
-/-! A memory scope is `VbmMemory.Scope`: a profile's class, a domain (a project, tool, system or person), an identity. -/
-open VbmMemory (Scope)
 
 /-- One registered identity: its name, the profile its instances run, its memory banks, the path of its `AGENTS.md`. -/
 structure Identity where
@@ -75,64 +70,6 @@ def Registry.make (l : List Identity) : Except Refusal Registry :=
 
 /-- The identity of this id, if registered. -/
 def Registry.find? (r : Registry) (id : String) : Option Identity := r.identities.find? (fun i => i.id == id)
-
-/-- The scopes an instance is attached to, as `VbmMemory.Attach.scopes` has them: the class, then the domain when given, then the identity when given. -/
-def attach (profile : String) (identity : Option String) (domain : Option String) : List Scope :=
-  (VbmMemory.Attach.mk profile identity domain.toList).scopes
-
-/-- The profile of a registered identity and the scopes its instance is attached to (its profile's class, the domain, its own identity). -/
-def attachFor (r : Registry) (identityId : String) (domain : Option String) : Except Refusal (String × List Scope) :=
-  match r.find? identityId with
-  | none => .error (.unknown identityId)
-  | some i => .ok (i.profile, attach i.profile (some i.id) domain)
-
-/-- `attachFor` as an instance asks for it: the instance id is passed and IGNORED (the function does not mention it), which is how "instances of one identity are interchangeable" is stated. -/
-def attachForInstance (r : Registry) (_instance : String) (identityId : String) (domain : Option String) : Except Refusal (String × List Scope) :=
-  attachFor r identityId domain
-
-/-- Every attachment holds the class of the profile. -/
-theorem attach_has_class (p : String) (i d : Option String) : Scope.cls p ∈ attach p i d := by
-  cases i <;> cases d <;> simp [attach, VbmMemory.Attach.scopes]
-
-example : Scope.cls "coder" ∈ attach "coder" none (some "lung") := attach_has_class _ _ _
-
-/-- An identity scope `n` is present iff the identity given is `n`. -/
-theorem attach_identity_iff (p : String) (i d : Option String) (n : String) :
-    Scope.identity n ∈ attach p i d ↔ i = some n := by
-  cases i <;> cases d <;> simp [attach, VbmMemory.Attach.scopes, eq_comm]
-
-example : Scope.identity "cookie" ∈ attach "being" (some "cookie") none := (attach_identity_iff _ _ _ _).2 rfl
-
-/-- A domain scope `n` is present iff the domain given is `n`. -/
-theorem attach_domain_iff (p : String) (i d : Option String) (n : String) :
-    Scope.domain n ∈ attach p i d ↔ d = some n := by
-  cases i <;> cases d <;> simp [attach, VbmMemory.Attach.scopes, eq_comm]
-
-example : Scope.domain "lung" ∈ attach "coder" none (some "lung") := (attach_domain_iff _ _ _ _).2 rfl
-
-/-- No scope is attached twice. -/
-theorem attach_nodup (p : String) (i d : Option String) : (attach p i d).Nodup := by
-  cases i <;> cases d <;> simp [attach, VbmMemory.Attach.scopes]
-
-example : (attach "being" (some "cookie") (some "lung")).Nodup := attach_nodup _ _ _
-
-/-- A worker (no identity given) has no identity scope (`VbmMemory.worker_no_identity_scope`, restated here so that this linked module need not import the library's proofs). -/
-theorem attach_worker_has_no_identity (p : String) (d : Option String) (n : String) : Scope.identity n ∉ attach p none d := by
-  intro h
-  have := (attach_identity_iff p none d n).1 h
-  simp at this
-
-example : attach "coder" none (some "lung") = [Scope.cls "coder", Scope.domain "lung"] := rfl
-
-/-- Two calls differing only in the instance that asks give the same answer. -/
-theorem attachFor_interchangeable (r : Registry) (a b : String) (id : String) (d : Option String) :
-    attachForInstance r a id d = attachForInstance r b id d := rfl
-
-/-- Witness: the answer is not an error, and carries the identity, the class and the domain. -/
-example : attachForInstance ⟨[⟨"forge", "coder", [], none⟩]⟩ "i1" "forge" (some "lung") =
-    .ok ("coder", [Scope.cls "coder", Scope.domain "lung", Scope.identity "forge"]) := rfl
-
-example : attachForInstance ⟨[]⟩ "i1" "forge" none = .error (.unknown "forge") := rfl
 
 /-- Two identities of one id (each a name) are refused as a duplicate. -/
 theorem make_refuses_duplicate (l : List Identity) (names : ∀ i ∈ l, WorkItem.validProject i.id = true)
