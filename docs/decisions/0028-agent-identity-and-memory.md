@@ -24,7 +24,7 @@ A `Scope` type and which scopes an instance is attached to; `retain` is monotone
 
 ## Open
 
-- Recall across several banks in one ranked, cited result (class + project + tool; class + identity). Prospecta takes one bank per call today.
+- Recall across several banks in one ranked, cited result (class + project + tool; class + identity). Decided in `0073-lung-memory-via-prospecta.md`: one lookup per attached bank, merged by score.
 - Consolidation and **supersession**: that a note corrects or replaces another, or that a lesson stopped holding. Not in Prospecta yet.
 - Learning from outcomes: linking a lesson to the later runs that used it and how they ended.
 - What a worker may write itself against what it may only propose.
