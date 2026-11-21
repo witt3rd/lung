@@ -14,7 +14,7 @@ reviewers), drives the machine to its end through `Lung.Orchestrate.drive`, writ
 `{"outcome": ..., "landed": sha|null, "spent": picodollars}`. It decides nothing: every decision is the machine's (`vbm-orchestrator`) or a spec function.
 
 TEMPORARY(until: the dispatcher's workspace port makes the worktree): `prepare` adopts the worktree the claim made and `cleanup` leaves it to the claim's own teardown.
-`lung-orchestrate judge-report [TRAIL]` prints the judge's report (`LungSpec.JudgeReport`) and runs nothing.
+The judge's report over these records is its own binary, `lung-judge-report` (`LungSpec.JudgeReport`).
 The judge is `Lung.OrchestrateJudge.ask`: after a failed round it asks the decision model whether the repairs are converging (`LungSpec.OrchJudge`), and only a confident `progressing` goes on; the money fuse and the deadline stay the hard stops. -/
 namespace Lung.OrchestrateMain
 open Lean VbmOrchestrator Lung.Orchestrate
@@ -39,7 +39,7 @@ def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUn
 def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle) : IO Ports := do
   let t0 ← IO.monoMsNow
   let n ← IO.mkRef 0
-  let judge := { (← Lung.OrchestrateJudge.configFromEnv) with taskId := sp.agent.taskId }
+  let judge ← Lung.OrchestrateJudge.configFromEnv sp.agent.taskId
   pure {
     prepare := do
       pure (LungSpec.OrchestrateMainRead.prepareEvent sp.agent.workdir (← System.FilePath.isDir sp.agent.workdir))
@@ -56,8 +56,7 @@ def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : I
     report := fun o l => do
       let spent ← prev.get
       -- the task's one end record, beside its round records (`LungSpec.JudgeRound.endJson`); a trail that cannot be written is not a reason to fail the report
-      if let some t := judge.trail then
-        Lung.Judge.appendRecord t (LungSpec.JudgeRound.endJson sp.agent.taskId o l (← rounds.get) spent)
+      judge.trail.forM (Lung.Judge.appendRecord · (LungSpec.JudgeRound.endJson sp.agent.taskId o l (← rounds.get) spent))
       IO.println (LungSpec.OrchestrateMainRead.reportLine o l spent (← rounds.get) (← totals sp.agent.journal) (← commit.get))
     external := pure (LungSpec.OrchestrateMainRead.externalEvent sp.deadlineMs (← nowMs))
     trace := fun a e ms => do
@@ -69,18 +68,8 @@ def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : I
 /-- Say why the entry does not start, and its exit code (`LungSpec.OrchestrateMainRead.Failure`). -/
 def refuse (f : LungSpec.OrchestrateMainRead.Failure) : IO UInt32 := do IO.eprintln f.text; pure f.exitCode
 
-/-- `judge-report [TRAIL]`: how often the shadow would have said `stuck` and how those tasks ended, over the trail's records (`LungSpec.JudgeReport.reportOfText`), as ONE JSON line. Read-only. -/
-def judgeReport (path : Option String) : IO UInt32 := do
-  let p ← match path with
-    | some p => pure p
-    | none => Lung.Judge.trailPath
-  match ← (try pure (some (← IO.FS.readFile p)) catch _ => pure none) with
-  | none => IO.eprintln s!"judge-report: cannot read {p}"; pure 2
-  | some text => IO.println (LungSpec.JudgeReport.reportOfText text).compress; pure 0
-
 open LungSpec.OrchestrateMainRead in
 def main (args : List String) : IO UInt32 := do
-  if let some path := LungSpec.JudgeReport.commandArgs args then return ← judgeReport path
   match specPath args with
   | .error f => refuse f
   | .ok path =>

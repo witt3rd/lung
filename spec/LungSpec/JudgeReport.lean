@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import LungSpec.JudgeRound
 import LungSpec.JudgeRun
+import LungSpec.CliPlan
 /-! # JudgeReport: how often the shadow would have said `stuck`, and what finally happened to those tasks
 
 The judge is promoted from shadow to deciding by a measurement, not a feeling (decision 0026: "Probabilities are inputs, not truth"). The measurement is this report, a pure function of the trail's typed records:
@@ -192,18 +193,34 @@ def reportOf (lines : List Json) : Json :=
 def reportOfText (text : String) : Json :=
   reportOf ((text.splitOn "\n").filterMap fun l => (Json.parse l).toOption)
 
-/-- **The command's arguments**: `judge-report` alone reads the host's trail; `judge-report PATH` reads that file; anything else is not this command. -/
+/-- **The command's arguments** (`lung-judge-report [TRAIL]`): none reads the host's trail, one reads that file, more is the usage. -/
 def commandArgs : List String → Option (Option String)
-  | ["judge-report"] => some none
-  | ["judge-report", p] => some (some p)
+  | [] => some none
+  | [p] => some (some p)
   | _ => none
 
-theorem commandArgs_default : commandArgs ["judge-report"] = some none := rfl
-theorem commandArgs_path (p : String) : commandArgs ["judge-report", p] = some (some p) := rfl
-theorem commandArgs_spec (p : String) : p ≠ "judge-report" → commandArgs [p] = none := by
-  intro h
-  unfold commandArgs
-  split <;> simp_all
+theorem commandArgs_default : commandArgs [] = some none := rfl
+theorem commandArgs_path (p : String) : commandArgs [p] = some (some p) := rfl
+theorem commandArgs_usage (a b : String) (rest : List String) : commandArgs (a :: b :: rest) = none := rfl
+
+/-- The usage, on stderr, exit 2. -/
+def usage : CliPlan.Output := { err := ["usage: lung-judge-report [TRAIL]"], exit := 2 }
+
+/-- **What the command prints**: the report line and exit 0 when the trail was read; a line on stderr naming the path and exit 2 when it was not. -/
+def say (path : String) : Option String → CliPlan.Output
+  | some text => { out := [(reportOfText text).compress] }
+  | none => { err := ["judge-report: cannot read " ++ path], exit := 2 }
+
+theorem say_unreadable (path : String) : (say path none).exit = 2 ∧ (say path none).out = [] := ⟨rfl, rfl⟩
+theorem say_read (path text : String) : (say path (some text)).exit = 0 ∧ (say path (some text)).out = [(reportOfText text).compress] := ⟨rfl, rfl⟩
+example : (say "/x" none).err = ["judge-report: cannot read /x"] := rfl
+
+/-- **The file the command reads**: the argument, else the host's trail; `none` for more than one argument (the usage). -/
+def pathOf (args : List String) (hostTrail : String) : Option String := (commandArgs args).map (·.getD hostTrail)
+
+theorem pathOf_default (h : String) : pathOf [] h = some h := rfl
+theorem pathOf_path (p h : String) : pathOf [p] h = some p := rfl
+theorem pathOf_usage (a b h : String) (rest : List String) : pathOf (a :: b :: rest) h = none := rfl
 
 /-! ## Non-vacuity: three tasks. A would be stopped by both and landed (a wrong stop); B would be stopped and blocked; C is never stopped and landed; the model was not asked on C. -/
 
@@ -226,8 +243,11 @@ example : ∀ v ∈ viewsOf judgeSource sampleRows sampleEnds, v.stops ≤ v.jud
 example : fateOfTask sampleEnds "Z" = .open_ := by decide +kernel
 example : fateOf ⟨"A", "done", none, true⟩ = .landed := fateOf_landed _ rfl
 example : fateOf ⟨"B", "blocked", some "checksFailed", false⟩ = .blocked "checksFailed" := fateOf_blocked _ rfl rfl
-example : commandArgs ["judge-report", "/x"] = some (some "/x") := commandArgs_path _
-example : commandArgs ["spec.json"] = none := commandArgs_spec _ (by decide)
+example : commandArgs ["/x"] = some (some "/x") := commandArgs_path _
+example : commandArgs ["a", "b"] = none := commandArgs_usage "a" "b" []
+example : pathOf ["a", "b"] "/h" = none := pathOf_usage _ _ _ []
+example : pathOf [] "/h" = some "/h" := pathOf_default _
+example : (say "/h" (some "")).exit = 0 := rfl
 -- a trail's lines read back: a round line and an end line are rows; a checkpoint's line is neither
 example : rowOf (JudgeRound.roundJson ⟨"A", 2, .checksFailed, 7, "h"⟩ (some Judge.Thresholds.default) (.answer 330) none .unavailable) =
     some ⟨"A", 2, "checksFailed", some .stuck, none⟩ := by decide +kernel

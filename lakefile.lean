@@ -101,6 +101,12 @@ lean_exe «lung-protected» where
   srcDir := "impl"
   moreLinkArgs := #["-s"]
 
+/-- How often the judge's shadow would have said `stuck`, and how those tasks ended, over the judge's trail; `lung-judge-report [TRAIL]` (`LungSpec.JudgeReport`). -/
+lean_exe «lung-judge-report» where
+  root := `Lung.JudgeReportExe
+  srcDir := "impl"
+  moreLinkArgs := #["-lssl", "-lcrypto", "-s"]
+
 /-- Scale and fleet simulations of the verified actor runtime (not the agent). -/
 lean_exe «lung-sim» where
   root := `Lung.Sim

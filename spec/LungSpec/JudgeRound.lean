@@ -3,6 +3,7 @@ import VbmOrchestrator
 import LungSpec.Judge
 import LungSpec.JudgeRun
 import LungSpec.JudgeShadow
+import LungSpec.JudgeSteps
 import LungSpec.OrchJudge
 import LungSpec.JsonRead
 /-! # JudgeRound: what a judged round WOULD decide, and the one typed record it leaves
@@ -202,6 +203,9 @@ def thresholdsJson : Option Judge.Thresholds → Json
   | some t => Json.mkObj [("lo_permille", (t.lo : Json)), ("hi_permille", (t.hi : Json))]
   | none => Json.null
 
+/-- **The decision model's answer, or `noReply` when it was not asked**: what `decisionOf` is handed (it ignores it). -/
+def decodedOf (m : Option (String × JudgeShadow.Decoded)) : JudgeShadow.Decoded := (m.map (·.2)).getD JudgeShadow.noReply
+
 /-- **The round record's body**: one per judged round. -/
 def roundBody (f : Facts) (t : Option Judge.Thresholds) (j : Judge.Judgment) (model : Option (String × JudgeShadow.Decoded)) (event : VbmOrchestrator.JudgeAnswer) : Json :=
   Json.mkObj
@@ -230,6 +234,21 @@ theorem judgeJson_fields (t : Option Judge.Thresholds) (j : Judge.Judgment) (e :
       (judgeJson t j e).getObjVal? "reading" = .ok (Json.str (readingOfSetting t j).name) := by
   refine ⟨?_, ?_, ?_⟩ <;>
   exact Records.mkObj_get _ ["permille", "reading", "would_decide", "event"] rfl (by decide) (by simp)
+
+/-- **Everything one judged round appends to the trail, in order**: the Judge's own record (`JudgeRun.record`), the decision model's record when it was asked (`JudgeShadow.recordOf`, joined by the state hash) and the round record. A list built here so
+the port only appends it. -/
+def trailOf (f : Facts) (t : Option Judge.Thresholds) (js : List (String × Judge.Judgment)) (u : JudgeRun.Usage) (model : Option (String × JudgeShadow.Decoded)) (event : VbmOrchestrator.JudgeAnswer) : List Json :=
+  let judge := JudgeSteps.answerOfJudgments js
+  [JudgeRun.record "orchestrator" (some f.stateHash) js u]
+    ++ (model.map fun m => JudgeShadow.recordOf m.1 f.round judge (some f.stateHash) JudgeShadow.Thresholds.default m.2).toList
+    ++ [roundJson f t (OrchJudge.judgmentOf js OrchJudge.progress.key) model event]
+
+/-- **The round record is the last of the trail, and the Judge's own record the first**: the shadow's, when there is one, is between. -/
+theorem trailOf_shape (f : Facts) (t : Option Judge.Thresholds) (js : List (String × Judge.Judgment)) (u : JudgeRun.Usage) (model : Option (String × JudgeShadow.Decoded)) (e : VbmOrchestrator.JudgeAnswer) :
+    (trailOf f t js u model e).head? = some (JudgeRun.record "orchestrator" (some f.stateHash) js u) ∧
+      (trailOf f t js u model e).getLast? = some (roundJson f t (OrchJudge.judgmentOf js OrchJudge.progress.key) model e) ∧
+      (trailOf f t js u model e).length = 2 + model.isSome.toNat := by
+  cases model <;> simp [trailOf, Bool.toNat]
 
 /-- **The end record's body**: the task's final outcome as the entry point reports it. -/
 def endBody (task : String) (o : VbmWork.Outcome) (landed : Option String) (rounds spent : Nat) : Json :=
@@ -280,6 +299,10 @@ example : (shadowReading (some Judge.Thresholds.default) (.ok { JudgeShadow.samp
 example : (shadowReading none (.ok JudgeShadow.sampleAnswer)) = .unreached := rfl
 -- the records
 def sampleFacts : Facts := ⟨"t1", 2, .checksFailed, 4495500000, "h"⟩
+example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} none .unavailable).length = 2 := by decide +kernel
+example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} (some ("m", .ok JudgeShadow.sampleAnswer)) .unavailable).length = 3 := by decide +kernel
+example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} none .unavailable).head? = some (JudgeRun.record "orchestrator" (some "h") [(OrchJudge.progress.key, .answer 330)] {}) :=
+  (trailOf_shape _ _ _ _ _ _).1
 example : (roundBody sampleFacts (some Judge.Thresholds.default) (.answer 330) none .unavailable).getObjVal? "feedback_kind" = .ok (Json.str "checksFailed") :=
   (roundBody_facts _ _ _ _ _).1
 example : (roundBody sampleFacts (some Judge.Thresholds.default) (.answer 330) (some ("m", .ok JudgeShadow.sampleAnswer)) .unavailable).getObjVal? "spent_pico" = .ok ((4495500000 : Nat) : Json) :=

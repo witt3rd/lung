@@ -1,6 +1,7 @@
 import LungSpec.SpendQuestions
 import LungSpec.JudgeRun
 import LungSpec.JudgeWire
+import LungSpec.Money
 import VbmOrchestrator
 /-! # OrchJudge: the orchestrator's progress question, and its truth table
 
@@ -119,6 +120,21 @@ def spentKey : StateKey :=
 /-- **The four keys a repair loop's state carries**, in the order this module lists them: `task`, `failure`, `round`,
 `spent`. This is the list the request builder reads; nothing here builds the state itself. -/
 def stateKeys : List StateKey := [taskKey, failureKey, roundKey, spentKey]
+
+/-- **The state the question is asked about**, as JSON: the four keys of `stateKeys`, each a string (the round as its digits, the spend as dollars). No code parses it back. -/
+def stateOf (task failure : String) (round spent : Nat) : Lean.Json :=
+  Lean.Json.mkObj
+    [ (taskKey.name, Lean.Json.str task), (failureKey.name, Lean.Json.str failure)
+    , (roundKey.name, Lean.Json.str (toString round)), (spentKey.name, Lean.Json.str (Money.toDecimal spent)) ]
+
+/-- **The state carries the failure whole**, under `failure`. -/
+theorem stateOf_failure (task failure : String) (round spent : Nat) :
+    (stateOf task failure round spent).getObjVal? "failure" = .ok (Lean.Json.str failure) := by
+  have := Records.mkObj_get [(taskKey.name, Lean.Json.str task), (failureKey.name, Lean.Json.str failure), (roundKey.name, Lean.Json.str (toString round)), (spentKey.name, Lean.Json.str (Money.toDecimal spent))]
+    ["task", "failure", "round", "spent"] rfl (by decide) (k := "failure") (v := Lean.Json.str failure) (by simp [failureKey])
+  exact this
+
+example : (stateOf "t" "f" 2 4495500000).getObjVal? "failure" = .ok (Lean.Json.str "f") := stateOf_failure _ _ _ _
 
 /-- **The question is `progress`**: the key the answer is filed under, as the table below reads it. -/
 theorem progress_key : progress.key = "progress" := rfl

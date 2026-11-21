@@ -1,4 +1,5 @@
 import LungSpec.OrchJudge
+import LungSpec.JudgeRead
 /-! # JudgeSteps: what the orchestrator's judge port decides, as small pure functions
 
 `Lung.OrchestrateJudge.ask` used to carry four small decisions inside its interpreter: whether a call is made at all (a
@@ -74,7 +75,27 @@ theorem no_reply_unavailable (qs : List (String × JudgeWire.Question)) :
     answerOfJudgments (judgmentsOfReply none qs) = VbmOrchestrator.JudgeAnswer.unavailable :=
   OrchJudge.answerOf_unavailable _
 
+/-- **The call the port makes**: the deadline and the body, `none` when either is missing (a zero deadline, no key, no state): then nothing is sent and the reply is none. -/
+def callOf (bound : UInt32) (model key : String) (st : Lean.Json) (qs : List (String × JudgeWire.Question)) : Option (UInt32 × String) :=
+  (callBound bound).bind fun b => (JudgeRead.requestFor model key (some st) qs).map fun body => (b, body)
+
+/-- **A zero deadline, or no key, makes no call.** -/
+theorem callOf_none (model key : String) (st : Lean.Json) (qs : List (String × JudgeWire.Question)) :
+    callOf 0 model key st qs = none ∧ callOf 5 model "" st qs = none := by
+  refine ⟨rfl, ?_⟩
+  simp [callOf, callBound, JudgeRead.requestFor]
+
+/-- **A deadline, a key and a state make the call with that deadline and the set's request.** -/
+theorem callOf_some (b : UInt32) (hb : (b == 0) = false) (model key : String) (st : Lean.Json) (qs : List (String × JudgeWire.Question)) (hk : key ≠ "") :
+    callOf b model key st qs = some (b, JudgeRun.requestBody (JudgeRun.requestOf model st qs)) := by
+  simp [callOf, callBound_pos hb, JudgeRead.requestFor_some model key st qs hk]
+
 /-! ## Non-vacuity -/
+
+example : callOf 0 "m" "k" (Lean.Json.mkObj []) [] = none := (callOf_none _ _ _ _).1
+example : callOf 5 "m" "" (Lean.Json.mkObj []) [] = none := (callOf_none "m" "k" (Lean.Json.mkObj []) []).2
+example : callOf 5 "m" "k" (Lean.Json.mkObj []) [] = some (5, JudgeRun.requestBody (JudgeRun.requestOf "m" (Lean.Json.mkObj []) [])) :=
+  callOf_some 5 (by decide) _ _ _ _ (by decide)
 
 example : callBound 0 = none := callBound_zero
 example : callBound 5000 = some 5000 := callBound_pos (b := 5000) (by decide)
