@@ -15,7 +15,7 @@ every decision between "the bytes of a request" and "the typed outcome of a reca
 * **The host profile** (`settingsOf`): three typed keys, none with a default of ours: `memory_url`, `memory_token_env` (the NAME of the environment variable that holds the bearer: a name, never a value, so no secret is in a profile or a log)
   and `memory_timeout_ms` (the transport's silence deadline, a positive whole number of milliseconds that fits the substrate's word: `settingsOf_timeout`; the harm is a hung connection holding the run's start, `docs/limits.md`).
 
-Unwired, and a leaf: this module imports the umbrella, so the umbrella does not import it, and no binary links it until a wiring slice imports `Lung.Memory`. NOT proved: that the substrate writes the tagged error for the failure it saw (the C boundary,
+A leaf: this module imports the umbrella, so the umbrella does not import it; `lung-agent` links it through `Lung.Memory` (slice 7). NOT proved: that the substrate writes the tagged error for the failure it saw (the C boundary,
 H4), that the provider's order is its ranking, that the provider reports a bank, a source or its retention truthfully (a confidentiality assumption of the trust ledger). No limit of ours on any text. Pure: no I/O, no heuristic. -/
 open Lean
 

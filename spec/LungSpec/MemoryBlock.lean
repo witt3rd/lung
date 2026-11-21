@@ -16,9 +16,8 @@ attack list asks, and ties the block to the wire's render:
 
 What is NOT proved: that the handler sends `handle` and `size` of exactly `inject cap outcome` (`size` is the handler's estimate; a size over the cap becomes the typed failure block, so a wrong estimate can cost the
 block but never the invariant); that one read is answered by one event (`HandlerSpec.memory_answers` says what an answer is; a second answer to the same key is two blocks, `remember_twice`: harmless data, not a
-second effect); that a model obeys a quotation as data. A known consequence for the wiring: with the event first, the memory block is the FIRST block of a run's first round, ahead of the brief, and the first block is
-the one the elision and the handoff keep as "the commission" (`Context`, `Agent.rebase`); `MemoryPlan.ctxOf` lists the brief first. The wiring slice must reconcile the two (a brief that is no longer first is
-elidable). -/
+second effect); that a model obeys a quotation as data. A known consequence for the wiring, reconciled in slice 7 (`MemoryPlan.roundActs`, `MemoryWiring`): with the event first the memory block is the FIRST block of a run's first round, ahead of the brief, and `MemoryPlan.ctxOf` now lists it first too; the first block is the one
+the elision and the handoff keep as "the commission" (`Context`, `Agent.rebase`), so with the switch on the brief is an ordinary block (elidable when bulky, its whole kept in the store under its handle) -/
 namespace LungSpec.System
 open LungSpec
 

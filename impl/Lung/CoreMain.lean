@@ -9,6 +9,8 @@ import Lung.CopilotNet
 import Lung.Instances
 import Lung.Judge
 import Lung.Route
+import Lung.Memory
+import LungSpec.MemoryWiring
 import LungSpec.SessionRound
 import LungSpec.CoreMainRead
 import LungSpec.ChatTrace
@@ -27,6 +29,16 @@ def emit (o : LungSpec.CliPlan.Output) : IO UInt32 := do
 first call was a 401 on the real provider (the one repair round the orchestrated pool ever ran died with `No cookie auth credentials found`; an offline test with a provider that ignores credentials
 could not see it: `scripts/mock_llm.py` now can require one). -/
 def apiKey : IO String := do pure (LungSpec.CoreMainRead.keyOf (← IO.getEnv "LUNG_API_KEY") (← IO.getEnv "OPENROUTER_API_KEY"))
+
+/-- The memory switch and profile of this process (`LungSpec.MemoryWiring.ofEnv`): off is `none`; a switch that is on with a profile that cannot be read is the spec's one refusal line. -/
+def memoryWiring : IO (Except String (Option LungSpec.MemoryWiring.Wiring)) := do
+  pure (LungSpec.MemoryWiring.ofEnv (← IO.getEnv LungSpec.MemoryWiring.var) (← IO.getEnv LungSpec.MemoryWiring.profileVar))
+
+/-- **The recall of a commission or a round** (`LungSpec.MemoryWiring.recallBlock`, slice 7; `LUNG_MEMORY=1`): the spec's program over three effects this supplies: the connection (`Lung.Memory.connect`: the bearer read from the variable the profile names, the one POST), the store
+(`Lung.Interp.put`: the block the plan renders, journaled before anything else) and the line said on standard error. The answer is the one event that delivers the block, to be put ahead of the delivery of the message itself (`startQueueOf`, `contQueueOf`); with the switch off, or no bank attached, nothing
+is due: nothing is asked, stored or journaled, and the answer is no event (`recallBlock_off`, `startQueueOf_none`). A provider that cannot answer is `unavailable`, one fixed line, never an exception: the turn goes on. Never called by a replay or `--recover`. -/
+def recallFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (m : LungSpec.MemoryPlan.Moment) (msg : String) (key : Nat) : IO (Option (SEvent × Option String)) :=
+  LungSpec.MemoryWiring.recallBlock (Lung.Memory.connect Lung.Memory.http) (Lung.Interp.put env) IO.eprintln env.lim.admitCap w m msg key
 
 /-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. What is settled, and every line said, is the spec's
 (`LungSpec.RecoverPlan.plan`); this reads the journal and performs the plan. -/
@@ -63,6 +75,9 @@ def recover (path : String) : IO UInt32 := do
 
 /-- The run (the default command): one prompt, to the machine, to its report. -/
 def runPrompt (prompt : String) : IO UInt32 := do
+  let mem ← match ← memoryWiring with
+    | .ok w => pure w
+    | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
   let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
   let vars ← Lung.Vars.load
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
@@ -84,8 +99,9 @@ def runPrompt (prompt : String) : IO UInt32 := do
   let _ ← Lung.Interp.put env setup.sysText           -- handle 0, the stable prefix
   let t0 : Turn := LungSpec.CoreMainRead.startTurn p
   let first ← Lung.Interp.put env prompt
+  let blk ← recallFront env mem .commission prompt 0
   let report ← IO.mkRef none
-  let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t0 (LungSpec.CoreMainRead.startQueue first)) report
+  let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t0 (LungSpec.MemoryWiring.startQueueOf blk first)) report
   finish
   printMetrics env
   -- under the session switch this process ended its ROUND, not the run: the spec says so (`reportOut`), and that the run's end is the harness's (`lung-agent close`)
@@ -163,6 +179,9 @@ def continueSession (path message : String) : IO UInt32 := do
   let (_, ended) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
   -- refused before anything is opened for writing and before any model call, with the spec's words and exit code (`contRefusal`: `some` when refused)
   if let some refusal := LungSpec.SessionRound.contRefusal path session ended.toList then return ← emit refusal
+  let mem ← match ← memoryWiring with
+    | .ok w => pure w
+    | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
   let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
   let finish ← Lung.Instances.startBeat jr path
   let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
@@ -181,8 +200,9 @@ def continueSession (path message : String) : IO UInt32 := do
   let payload ← Lung.Interp.put env message
   let (h, n) := LungSpec.RecoverPlan.handleOf payload
   let q := LungSpec.SessionRound.continueQueue srcs lim.admitCap (LungSpec.SessionRound.continueId (← jr.count) (hash message)) h n
+  let blk ← recallFront env mem .round message (← jr.count)
   let report ← IO.mkRef none
-  let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t q) report
+  let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t (LungSpec.MemoryWiring.contQueueOf blk q)) report
   finish
   printMetrics env
   let o := LungSpec.CoreMainRead.reportOut env.session path (← report.get)

@@ -1,18 +1,18 @@
 import LungSpec.MemoryWire
 import LungSpec.Admission
 import VbmWork
-/-! # MemoryPlan: the lifecycle of the memory provider, as a pure plan (slice 4 of the Prospecta-as-memory plan; UNWIRED)
+/-! # MemoryPlan: the lifecycle of the memory provider, as a pure plan (slice 4 of the Prospecta-as-memory plan; wired for the recall by slice 7, `MemoryWiring`)
 
 `MemoryWire` is the protocol of a remote, untrusted memory provider. This module is WHEN and WHERE and WHAT: when a run recalls, where the recalled block goes in the context, what a run retains and
-under which key, and the order of the facts the journal holds, written as total functions over typed data. **Unwired**: nothing in `impl/` or the agent machine imports it, no handler performs it, and
-the machine's `memoryReply` is slice 5 (`LungSpec.MemoryBlock`, also unwired); behaviour does not change. No judgement of lung's anywhere: a recall is the provider's ranking, a retain is the typed outcome, and a word is never read.
+under which key, and the order of the facts the journal holds, written as total functions over typed data. The RECALL is wired (slice 7: `LungSpec.MemoryWiring`, `Lung.CoreMain`, behind `LUNG_MEMORY=1`, off by default); the retain is not yet (slice 8). The machine's `memoryReply` is slice 5 (`LungSpec.MemoryBlock`). No judgement of lung's anywhere: a recall is the provider's ranking, a retain is the typed outcome, and a word is never read.
 No size limit of ours: the recalled block goes through the existing admission door (`LungSpec.intake`), whose cap the window derives.
 
 * **When to recall** (`recallDue`): the switch is on, the attached scopes are not empty, and the moment is the commission or a session round; never a model call (`recallDue_iff`, `recall_once`).
 * **Recall over N scopes** (`lookups`, `combine`): N single-bank lookups (the provider takes one bank per call), each settled by `MemoryWire.settle` (ZDR and scope), merged by the provider's score
   alone (`ranked_perm`, `ranked_sorted`: the same hits, best first; nothing added, dropped or re-judged). All or nothing, as the scope check is: one lookup unavailable makes the recall unavailable
   with its reason (`combine_unavailable`), and what is found is only what the lookups found (`combine_mem`, `combine_scope_safe`).
-* **Where it goes** (`roundActs`, `ctxOf`): ONE block, right after the brief (or the round's message), before the first model call, always through the admission door: the injected bytes are exactly
+* **Where it goes** (`roundActs`, `ctxOf`): ONE block, journaled BEFORE the brief (or the round's message) and so ahead of it in the context, before the first model call, always through the admission door (slice 7 reconciled this with the machine: `memoryReply`
+  reaches an agent that is not yet commissioned, so the block is the context's first and the brief follows; see `MemoryWiring`): the injected bytes are exactly
   `door cap (render records)`, `door` being the admission of `LungSpec.intake` (`injected_exact`; whole when it fits, `inject_found_whole`); an `empty` or `unavailable` recall is one fixed line (`MemoryWire.renderOutcome`).
 * **What to retain** (`Run.text?`, `Run.note`): the brief, the typed outcome's tag and kind, and the report, for `done`, `doneWithAssumptions` and `blocked`; never a clarification (`note_clarification`),
   never raw tool output or reasoning (`Run` has no field for them, and `text_congr`: assumptions, reasons and citations do not enter). The key is `lung:ROUND:ITEM`, typed fields only, so a replay or a
@@ -250,13 +250,14 @@ def Act.msg? : Act → Option Msg
   | .fact (.recorded b) => some (.memory b)
   | _ => none
 
-/-- The context a log gives: read from the FACTS alone, so a replay rebuilds it from the journaled block and never re-asks. -/
+/-- The context a log gives, in journal order: read from the FACTS alone, so a replay rebuilds it from the journaled block and never re-asks. -/
 def ctxOf (log : List Act) : List Msg := log.filterMap Act.msg?
 
-/-- **The plan of one commission or round**: the message is journaled; when a recall is due, ONE lookup effect, ONE recorded block, then the model call; otherwise exactly today's two steps. -/
+/-- **The plan of one commission or round**: when a recall is due, ONE lookup effect (it asks with the message), ONE recorded block, then the message is journaled and the model call follows; otherwise exactly today's two steps. The block is journaled
+BEFORE the message, as the machine takes it (`System.Agent.remember`: an agent not yet commissioned appends it, then the commission appends the brief), so a replay rebuilds `[block, message]` from the facts. -/
 def roundActs (c : Config) (cap : Nat) (m : Moment) (msg : String) (reps : List LookupReply) : List Act :=
   if recallDue c m then
-    [.fact (.brief msg), .eff (.lookup (lookups c msg)), .fact (.recorded (inject cap (recallOutcome c reps))), .eff .modelCall]
+    [.eff (.lookup (lookups c msg)), .fact (.recorded (inject cap (recallOutcome c reps))), .fact (.brief msg), .eff .modelCall]
   else [.fact (.brief msg), .eff .modelCall]
 
 /-- Today's commission: the message, then the call. -/
@@ -265,15 +266,15 @@ def today (msg : String) : List Act := [.fact (.brief msg), .eff .modelCall]
 /-- `a` occurs, and `b` after it. -/
 def Before (a b : Act) (l : List Act) : Prop := ∃ p q s, l = p ++ a :: (q ++ b :: s)
 
-/-- **The context of a recall**: the message, then exactly one memory block, which is the admitted rendering. -/
+/-- **The context of a recall**: exactly one memory block, which is the admitted rendering, then the message. -/
 theorem ctx_recall (c : Config) (cap : Nat) (m : Moment) (msg : String) (reps : List LookupReply) (h : recallDue c m = true) :
-    ctxOf (roundActs c cap m msg reps) = [.user msg, .memory (inject cap (recallOutcome c reps))] := by
+    ctxOf (roundActs c cap m msg reps) = [.memory (inject cap (recallOutcome c reps)), .user msg] := by
   simp [roundActs, h, ctxOf, List.filterMap, Act.msg?]
 
-/-- **Injected bytes are exactly the door's admission of `render records`**: when the recall found records, the block after the brief is the admitted rendering of those records. -/
+/-- **Injected bytes are exactly the door's admission of `render records`**: when the recall found records, the block before the brief is the admitted rendering of those records. -/
 theorem injected_exact (c : Config) (cap : Nat) (m : Moment) (msg : String) (reps : List LookupReply) (rs : List Record)
     (h : recallDue c m = true) (hf : recallOutcome c reps = .found rs) :
-    ctxOf (roundActs c cap m msg reps) = [.user msg, .memory (door cap (render rs))] := by
+    ctxOf (roundActs c cap m msg reps) = [.memory (door cap (render rs)), .user msg] := by
   rw [ctx_recall c cap m msg reps h, hf]; rfl
 
 /-- **One recall per commission or round, never per model call**: one lookup effect when due, none otherwise. -/
@@ -281,18 +282,19 @@ theorem recall_once (c : Config) (cap : Nat) (m : Moment) (msg : String) (reps :
     (roundActs c cap m msg reps).countP (fun a => match a with | .eff (.lookup _) => true | _ => false) = if recallDue c m then 1 else 0 := by
   by_cases h : recallDue c m = true <;> simp [roundActs, h]
 
-theorem brief_before_recorded (c : Config) (cap : Nat) (m : Moment) (msg : String) (reps : List LookupReply) (h : recallDue c m = true) :
-    Before (.fact (.brief msg)) (.fact (.recorded (inject cap (recallOutcome c reps)))) (roundActs c cap m msg reps) :=
-  ⟨[], [.eff (.lookup (lookups c msg))], [.eff .modelCall], by simp [roundActs, h]⟩
+/-- The block is journaled before the message it precedes in the context. -/
+theorem recorded_before_brief (c : Config) (cap : Nat) (m : Moment) (msg : String) (reps : List LookupReply) (h : recallDue c m = true) :
+    Before (.fact (.recorded (inject cap (recallOutcome c reps)))) (.fact (.brief msg)) (roundActs c cap m msg reps) :=
+  ⟨[.eff (.lookup (lookups c msg))], [], [.eff .modelCall], by simp [roundActs, h]⟩
 
 /-- **The recalled block is journaled before the first model call** (and so replay finds it there). -/
 theorem recall_recorded_before_call (c : Config) (cap : Nat) (m : Moment) (msg : String) (reps : List LookupReply) (h : recallDue c m = true) :
     Before (.fact (.recorded (inject cap (recallOutcome c reps)))) (.eff .modelCall) (roundActs c cap m msg reps) :=
-  ⟨[.fact (.brief msg), .eff (.lookup (lookups c msg))], [], [], by simp [roundActs, h]⟩
+  ⟨[.eff (.lookup (lookups c msg))], [.fact (.brief msg)], [], by simp [roundActs, h]⟩
 
 theorem lookup_before_recorded (c : Config) (cap : Nat) (m : Moment) (msg : String) (reps : List LookupReply) (h : recallDue c m = true) :
     Before (.eff (.lookup (lookups c msg))) (.fact (.recorded (inject cap (recallOutcome c reps)))) (roundActs c cap m msg reps) :=
-  ⟨[.fact (.brief msg)], [], [.eff .modelCall], by simp [roundActs, h]⟩
+  ⟨[], [], [.fact (.brief msg), .eff .modelCall], by simp [roundActs, h]⟩
 
 /-- **Off is today** (`CacheMark.encode_off`'s shape): the switch off gives today's journal and today's context; nothing is looked up. -/
 theorem off_is_today (c : Config) (cap : Nat) (m : Moment) (msg : String) (reps : List LookupReply) (h : c.on = false) :
@@ -505,8 +507,8 @@ example : inject 1000 (.unavailable .retention) = "(memory was not consulted: re
 -- the block is whole when it fits the cap; over the cap it is cut to exactly the cap (head and tail), never refused
 example : door 100 "abc" = "abc" := by decide +kernel
 example : 4 < "abcdefgh".toList.length := by decide +kernel
--- the context of a recall: the brief, then one block
-example : ctxOf (roundActs cfg 100000 .commission "t" [repA, repB]) = [.user "t", .memory (inject 100000 (.found [rB, rA]))] := by
+-- the context of a recall: one block, then the brief (the order the machine gives)
+example : ctxOf (roundActs cfg 100000 .commission "t" [repA, repB]) = [.memory (inject 100000 (.found [rB, rA])), .user "t"] := by
   rw [ctx_recall cfg _ _ _ _ (by decide), two_banks]
 -- off and no scopes are today
 example : roundActs { cfg with on := false } 10 .commission "t" [] = today "t" := (off_is_today _ _ _ _ _ rfl).1
