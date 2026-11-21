@@ -1,0 +1,17 @@
+https://github.com/ClickHouse/agent-skills 1008fd74c0912e2f4819d52324af8a2fac2b74c1 clickhouse-best-practices b776f5af461d1eb0e55d5179e6f2f8ffb6b857b455e3b601165320967291a148 Apache-2.0 2026-11-21:roger-agent
+https://github.com/ClickHouse/agent-skills 1008fd74c0912e2f4819d52324af8a2fac2b74c1 clickhouse-architecture-advisor b9487d1ec9b0489612bab15514677de8ad6eab2d23606c068a7938d971b4199c Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee cloudflare 7a626e055c2c17dc8e9ee10d59a4e2c621b9a3592c16e72899d487c832b53b51 Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee workers-best-practices ab70fa4687a8b5a12bbf4798e5c40c33fa64414308ccc4ebff5da5e228a6187e Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee durable-objects f457f117fecc3ecbc78c6e0393202e750849a9807a13d21131778a0b18cca357 Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee wrangler 495293ba00e76f1c480229c1e68aee1dca63bdce13681e21d89fbd4e8dc62811 Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee workers-development 2db999374bab542555fa6c8c9a725ea28f2581459fc8ab6bc5831c8aa5deaae5 Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee cloudflare-app-bootstrap 34ec21b4844527d2a8d7e80ecf5c79a0f0ebd51d65ab216afb1285b9ae4186ef Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee frameworks-on-cloudflare f2f90d9f45c9de6acd18f37ec4fa5b626b1d1f88e1714e9251f4c71bb7b385c8 Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee sandbox-stable b546bd018b6dad648fc48f12357e6eed73a20e7518495ca7e3111c4bf857363c Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee sandbox-next 55257283e6b0d432aca43f898ed57e8ee9666850e909779d74e27ea427d406e3 Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee k2 ed2f1755208b101b07f6be1cdc44308e8a435c60a0b11497295f3d4b613eb5b0 Apache-2.0 2026-11-21:roger-agent
+https://github.com/cloudflare/skills 5108325ecceabc899c761e07aa617b09c02445ee agents-sdk 61680c35e62790ea6b89d7ddcf6ada9b4f57781ce452798289b35325e3afe1ee Apache-2.0 2026-11-21:roger-agent
+https://github.com/supabase/agent-skills c9be0e931b7930f7d02126d04774d904c381e7d7 supabase 889d860ab00e7312b4372f023a1155a5b380e47323cc2342254a05b2c88370e7 MIT 2026-11-21:roger-agent
+https://github.com/supabase/agent-skills c9be0e931b7930f7d02126d04774d904c381e7d7 supabase-postgres-best-practices 7b213d85fc262be7602ce7352671227550c443bad5fa8e451136b70bfe669819 MIT 2026-11-21:roger-agent
+https://github.com/vercel-labs/ui 06a7633f9543125163574d508a0bbdc3a173042d ui-sdk adf71b295858584c3bb1c67def352cf284fa36e2031598fac078d151c219660a Apache-2.0 2026-11-21:roger-agent
+https://github.com/sveltejs/ai-tools f9d22f2f7f7cd5e4596eef5d108a69ac8f0dd48d svelte-core-bestpractices d715edc00587abd4f7db4ff798c1e0249a9848fa1e9bcde630b43b8ee0b5bf55 MIT 2026-11-21:roger-agent
