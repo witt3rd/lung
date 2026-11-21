@@ -17,7 +17,10 @@ code (2,000-odd expression nodes of parsing and branching). Here each is a funct
 * **A login never shows a token** (`shape_ignores_tokens`): what it prints depends only on whether a bearer was minted.
 * **pi's GitHub token is imported read-only** (`piRefresh_ok`): the `github-copilot` entry's `refresh`, with a message for each way it is not there.
 
-What is **not** proved: that the file is owner-only and written whole (the filesystem calls), that the exchange gives a valid bearer (GitHub's), the clock (`date`). `impl/Lung/CopilotLoginCheck.lean` pins every function against
+* **The store is the operator's, not the run's** (`storeDir_wins`, `storeDir_none`, `storeDir_empty`, `storeDir_indep`, `storeFileIn_compat`): `LUNG_OAUTH_DIR`, when set and non-empty, is the store directory (the profile file lies directly in it, whatever `LUNG_HOME` is); otherwise it is `<homeDir>/oauth`, as before.
+* **A refresh is written beside the file** (`tmpFile_beside`): a temporary name in the same directory, unique per writer, then renamed over the old file.
+
+What is **not** proved: that the file is owner-only and the rename is atomic (the filesystem calls), that the exchange gives a valid bearer (GitHub's), the clock (`date`). `impl/Lung/CopilotLoginCheck.lean` pins every function against
 the handler code it replaced. -/
 namespace LungSpec.CopilotLogin
 open Lean LungSpec
@@ -121,6 +124,60 @@ def homeDir (lungHome home : Option String) : String :=
 
 /-- The file of a profile's login, under `dir` or the home. -/
 def storeFile (dir : String) (profile : String) : String := dir ++ "/oauth/github-copilot--" ++ profile ++ ".json"
+
+/-- The file of a profile's login lying directly inside the store directory `dir`. -/
+def storeFileIn (dir : String) (profile : String) : String := dir ++ "/github-copilot--" ++ profile ++ ".json"
+
+/-- **The credential store's directory.** A login belongs to an operator on a host, not to a run, so its place does not follow `LUNG_HOME` (a pool run's home is its scratch):
+`LUNG_OAUTH_DIR` (`oauthDir`), when it is set and non-empty, IS the store directory; otherwise it is `<lung home>/oauth`, as before. -/
+def storeDir (oauthDir lungHome home : Option String) : String :=
+  match oauthDir with
+  | some d => if d.isEmpty then homeDir lungHome home ++ "/oauth" else d
+  | none => homeDir lungHome home ++ "/oauth"
+
+/-- **A non-empty `LUNG_OAUTH_DIR` is the store**, whatever `LUNG_HOME` and `HOME` are. -/
+theorem storeDir_wins (d : String) (hd : d.isEmpty = false) (lungHome home : Option String) : storeDir (some d) lungHome home = d := by
+  simp [storeDir, hd]
+
+/-- **Compatibility, unset**: without `LUNG_OAUTH_DIR` the store is today's, `<homeDir>/oauth`. -/
+theorem storeDir_none (lungHome home : Option String) : storeDir none lungHome home = homeDir lungHome home ++ "/oauth" := rfl
+
+/-- **Compatibility, empty**: an empty `LUNG_OAUTH_DIR` is as good as none. -/
+theorem storeDir_empty (lungHome home : Option String) : storeDir (some "") lungHome home = homeDir lungHome home ++ "/oauth" := by
+  simp [storeDir]
+
+/-- **With `LUNG_OAUTH_DIR` given, `LUNG_HOME` and `HOME` do not matter.** -/
+theorem storeDir_indep (d : String) (hd : d.isEmpty = false) (h1 h2 u1 u2 : Option String) : storeDir (some d) h1 u1 = storeDir (some d) h2 u2 := by
+  rw [storeDir_wins d hd, storeDir_wins d hd]
+
+/-- **Compatibility, the file**: with no (or an empty) `LUNG_OAUTH_DIR` a login lies where `storeFile` of the home put it. -/
+theorem storeFileIn_compat (o lungHome home : Option String) (p : String) (h : o = none ∨ o = some "") :
+    storeFileIn (storeDir o lungHome home) p = storeFile (homeDir lungHome home) p := by
+  rcases h with rfl | rfl <;> simp [storeDir, storeFileIn, storeFile, String.append_assoc]
+
+/-- Non-vacuity: a non-empty `LUNG_OAUTH_DIR` wins over a home that is set. -/
+example : storeDir (some "/o") (some "/h") (some "/u") = "/o" := by decide
+/-- Non-vacuity: unset and empty give the old directory. -/
+example : storeDir none (some "/h") (some "/u") = "/h/oauth" ∧ storeDir (some "") (some "/h") (some "/u") = "/h/oauth" ∧ storeDir none none (some "/u") = "/u/.lung/oauth" := by decide
+/-- Non-vacuity: the result does not move with `LUNG_HOME`. -/
+example : storeDir (some "/o") (some "/a") none = storeDir (some "/o") none (some "/b") := by decide
+/-- Non-vacuity: the old file and the new one are the same path. -/
+example : storeFileIn (storeDir none (some "/h") none) "p" = storeFile "/h" "p" := by decide
+
+/-! ### Writing it whole -/
+
+/-- The temporary name a writer uses: beside the file (the same directory, so the rename is one atomic step), and unique to the writer (`pid`, `nonce`), so two writers never share a temporary file. -/
+def tmpFile (path : String) (pid nonce : Nat) : String := path ++ ".tmp-" ++ toString pid ++ "-" ++ toString nonce
+
+/-- **A temporary file lies beside the file it replaces** (the same directory: its name is the file's path and a suffix) **and is never that file** (it is longer). -/
+theorem tmpFile_beside (path : String) (pid nonce : Nat) : tmpFile path pid nonce = path ++ (".tmp-" ++ toString pid ++ "-" ++ toString nonce) ∧ path.length < (tmpFile path pid nonce).length := by
+  have h5 : (".tmp-").length = 5 := by decide
+  refine ⟨by simp [tmpFile, String.append_assoc], ?_⟩
+  have h1 : ("-").length = 1 := by decide
+  simp [tmpFile, String.length_append, h5, h1]
+  omega
+
+example : tmpFile "/o/a.json" 7 9 = "/o/a.json.tmp-7-9" := by decide
 
 /-! ### The bearer -/
 
