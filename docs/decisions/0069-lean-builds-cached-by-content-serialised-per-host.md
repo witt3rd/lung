@@ -16,3 +16,8 @@ Status: accepted (2026-11-20; the owner: "something is really broken with these 
 
 ## What this does not claim
 That lung's and the vbm libraries' Tier 1 (150 to 260 s, dominated by the proof replay `leanchecker`, not by compilation) are fixed: the cache removes recompilation, not the replay; that memo remains open. And that the cache is safe against a hostile host: it assumes the lander's host is trusted, as the gate does.
+
+## Correction (2026-11-21): the cause named in decision 3 was inferred and is false
+The text above says the slow landing is fixed "at its cause: the quadratic membership test in the machine framework". That was an inference from a profile (two declarations took the kernel's time), not a measurement of the cause. It was then measured on one module at a time: a componentwise-membership domain (no linear scan) took Action from 66 s to 43 s, Route from 58 s to 47 s and TaskPlan from 58 s to 113 s. The cost is the kernel evaluating `machine.step` for every state, context and event; the scan is a minor part. The refactor was reverted (Loamis `docs/experiments/invariant-check-cost.md`). Decisions 1 and 2 stand and are what made the landings fast: the content-addressed cache means the 95 s is paid once per host, and the 1,532 s to 85 s improvement was the cache and the one-build-at-a-time rule, not the framework change. Lesson: measure the cause on ONE module before queuing a refactor of thirteen.
+
+A second finding the same day: the per-host build lock (decision 2) let a dead worker's build hold it for 2.5 hours and starve every other build on the host; a lock needs a known holder and a dead holder must be stopped (queued as its own item).
