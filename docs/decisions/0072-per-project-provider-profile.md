@@ -259,3 +259,7 @@ Re-read against each theorem's docstring, as AGENTS.md asks: I1 rules out a reso
 - **One credential per project** (as written) or a list keyed by class. Recommendation: one, until a project names the case.
 - **Where the cloud's broker runs for the local fleet:** never, or as a later pilot to end long-lived keys on hosts.
 - **The first pilot**: which project, which provider, and whether the first source is `scope` (the least new machinery: it needs slices 1 to 6 and W1 to W5), then `login`, then `broker`.
+
+## Addendum 2026-11-21: pointer to 0071
+
+The owner's answers of 2026-11-21 are recorded in 0071, "Addendum 2026-11-21: the owner's answers and what was measured". For this page: the pilot project is **lung itself**, on a **`login`** credential source (no new key; section 1 `login`, section 8 step 5), and the owner **authorises the charter edit when the pilot starts** (section 8 step 7). The class models are data: `fast` and `everyday` use the first model and `frontier` the second, `everyday` expected to change to a newer model next week (one class entry, section 1); the class `reasoning` mapping must not send `none` and should default to `low`, because reasoning is billed as output (0071, fact 4). The account is on token-based billing and every response reports its own cost, so the allowance of the pilot's credential is a money-like `credits` allowance with the `reported` cost function, not a multiplier. Nothing else on this page changes, and no charter is edited by the addendum.

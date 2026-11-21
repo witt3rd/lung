@@ -207,3 +207,51 @@ Re-read against each theorem's docstring, as AGENTS.md asks: `Tagged.add_mismatc
 - What the floor means when an allowance has no overage (a limit whose harm is not money): name the harm in `docs/limits.md`, or delete the floor for that allowance.
 - How a catalogue's freshness is handled: refetch per claim, per run, or on the provider's own signal; any lifetime in seconds would be a number of ours and needs its harm named. (This page records the cost functions a run started with, so staleness is visible, and fixes no lifetime.)
 - Whether `check = {call}` and `defer` are in the first wiring or follow it (they add a ledger write per call).
+
+## Addendum 2026-11-21: the owner's answers and what was measured
+
+Documents only, like the page it extends: the text above is kept as written and this section adds to it; where it says otherwise, this section is the later word (marked below). No `spec/`, `impl/`, profile, script or charter change comes with it. The four facts were measured on the live account on 2026-11-21 and given to me with the owner's answers; I did not repeat a measurement, and where "how" is stated it is the way the brief says each was found.
+
+### What was measured
+
+1. **The account is on TOKEN-BASED billing, not on multipliers.** How: every model entry of the provider's catalogue carries the warning that model multipliers no longer apply, and the account's own report names `token_based_billing`. The premium pool is a **credits pool**: entitlement 1,000,000, about 953,000 remaining, resetting on a date, overage permitted by the account. One credit is $0.01. So the Copilot case of this page ("Why: the case that exposed it", "Copilot, as one worked case") is **not** a multiplier times requests: it is a **money allowance** (unit `credits`, which is money at a fixed, declared value of a cent) with **per-token prices**. The `perRequest(multiplier)` cost function and the `requests` unit stay in the abstraction for the providers that bill that way; this account does not use them. **This supersedes the premise of "Copilot, as one worked case" and of worked case 2**; the abstraction itself (sections 1 to 5) is unchanged by it.
+2. **Every response reports its own cost.** How: each response carries `copilot_usage`, with `total_nano_aiu` and the rates it used. The cost function for this provider is therefore **`reported`** (the first row of the table in "2. The cost function"), and `LungSpec.ReportedUsage` specifies it. The per-token PRICES are a **cross-check** of the reported figure, not the source of a call's cost. Rates observed in the responses (credits per million tokens; reasoning tokens are billed as output):
+
+   | model | input | cached input | output |
+   |---|---|---|---|
+   | hydrogen | 150 | 7.5 | 750 |
+   | carbon | 200 | 10 | 1000 |
+
+   (`hydrogen` and `carbon` are the model names as the owner gave them; the profile carries the real ids as data.) The conversion from `total_nano_aiu` to the allowance's unit is a declared rate in the profile (the one declared conversion of the design, as the overage rate is); I did not establish its value and it is confirmed against the rates above when the cost function lands (slice 2).
+3. **The provider's usage counter LAGS and arrives in lumps.** How: 300,000 tokens produced no change in the counter for minutes, and `credits_used` moved while `remaining` did not. So the counter cannot be a per-call source: **the `reported` per-call cost is the only exact one**. The counter is usable only as the **periodic snapshot** (a floor check, the `reported` or `both(lower)` source of "1. An allowance"), never to settle a call. In the terms of "3. Spend is accounted per allowance": a `settle` comes from the response's own reported cost; a `snapshot` is appended when the counter is read, and a `drift` records what it undercut; a snapshot that is older than the lump it has not yet shown is not a statement that nothing was spent.
+4. **Reasoning is billed.** How: a model that defaults to high thinking burns credits on thinking tokens, at the output rate. So the project's class `levels` mapping (`reasoning : Option (level -> word)` of 0072, section 1) **must not send `none`** (these models do not support it) and **should default to `low`**. This is DATA in the project's profile, the project's own spelling of the levels; it is not a level chosen by the code because a model is "premium", which "What would be a cap of OUR OWN" (section 4) rules out. Whether the router may still ask for a higher level for a class is unchanged.
+
+### The owner's answers (decided)
+
+- **Calibration is unnecessary.** The rates are read from the response (fact 2); nothing is calibrated beforehand.
+- **Budget.** Refuse a claim below a **floor of 10 percent of the remaining pool**; **overage is not allowed** (overage `refused` in our allowance, although the account permits it). The harm the floor prevents is named here, as `docs/limits.md` requires: the pool is shared with other consumers of the account, and a run that crosses its end either stops them or, past it, is billed as overage the owner has refused. The number is the operator's data in the profile, not a default of ours.
+- **A pilot, behind a labelled guard.** Run a PILOT on ONE host for about 20 items, A/B against the current provider, with a **low calls-per-hour cap and a credits ceiling checked by the supervisor**, both labelled `TEMPORARY(until: the allowance wiring lands)` and listed in `docs/temporary.md` when the pilot starts (the entry is part of the pilot's landing, not of this page). Roll out only if the pilot holds; what "holds" means is the A/B's own typed outcomes and cost figures, not a threshold written here.
+- **Models per class** (data, not code). `fast` and `everyday` use the first model, `frontier` the second. `everyday` is expected to change to a newer model next week: a change of one class entry in the project's profile (0072, section 1), which is why it must be data.
+- **0071's open points** ("Open for the owner", answered in order):
+  1. **Order:** the full abstraction as written (slices 1 to 5, then wiring), with Copilot on the **counted** source first (the snapshot second, as the page recommends).
+  2. **The word:** the entitlement is called a **`Grant`** (0032's `Limits.allowance` keeps its name).
+  3. **The `source` rule:** `both(lower)` where money is at risk.
+  4. **A floor for an allowance with no overage:** none, unless the harm is named (name the harm or delete the floor). The pilot's 10 percent floor above is the case where the harm is named.
+  5. **Catalogue freshness:** no fixed lifetime (none is a number of ours).
+  6. **`check = {call}` and `defer`:** after the first wiring, not in it.
+  7. **The Copilot interim:** the pilot's labelled guard above is the interim; Copilot is not otherwise put on the orchestrated path with zero prices.
+- **0072:** the pilot project is **lung itself**, on a **`login`** credential source (no new key). The owner **authorises the charter edit when the pilot starts** (0072 step 7 would otherwise ask); this page does not edit a charter.
+
+### What follows for the slices above (stated, not yet done)
+
+- Slice 2 (`CostFn`) gets `reported` first for this provider, with the declared conversion from the provider's unit; `perToken` stays as the cross-check (a reported cost far from tokens times the rates is a typed fact in the journal, never a stop decided by a number of ours). Slice 3 reads the counter as a `snapshot`, with the lag of fact 3 in its non-vacuity witnesses (a snapshot that has not yet shown a settled draw must not raise the remaining: `both(lower)` already says so).
+- The Copilot worked case becomes: allowance `credits`, `entitlement 1 000 000` per `resetAt`, source `both(lower)`, overage `refused`, `floor` as above, cost function `reported`, `check = {claim}`.
+
+### What I doubt in this addendum (not checked)
+
+1. **"10 percent of the remaining pool"** is recorded as the owner wrote it. Remaining shrinks as the pool is used, so a floor that is a share of it falls with it; a share of the entitlement is a fixed number. Which is meant, I did not ask.
+2. **The conversion of `total_nano_aiu` to credits** and the claim that one credit is $0.01: taken from the brief, not derived here.
+3. **That the counter's lag has a bound.** It was seen for minutes; nothing says it is never longer.
+4. **That `copilot_usage` is present on every response** (including a failed or a cancelled call, and a streamed one): measured on the calls observed, not on all kinds.
+5. **Overage "not allowed"** is our allowance's policy; whether the provider also refuses it at the account is not recorded.
+6. **0071's fact (4), "Which calls are charged"** (`X-Initiator`), is not settled by a token-billed account either; the reported cost makes it moot for the cost of a call, but not for a count of calls.
