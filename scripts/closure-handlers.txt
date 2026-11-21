@@ -24,3 +24,9 @@ Lung.Roles roles scripts/test_instructions.sh needs=AGENTS.md
 Lung.CoreMain cli scripts/test_cli.sh+scripts/test_models.sh+scripts/test_limits.sh+scripts/test_journal_sig.sh+scripts/test_core_recover.sh needs=auth,models,limits,verify-journal,--recover
 Lung.Instances instance-index lung-check(scripts/tier1.sh)+scripts/test_host.sh+scripts/test_heartbeat.sh needs=SIGKILL,SIGSTOP,retire,unknown
 Lung.Memory memory lung-check(scripts/tier1.sh)
+Lung.Spend money scripts/test_spend.sh
+Lung.Judge judge scripts/test_judge.sh
+Lung.Route router scripts/test_route.sh
+Lung.Vars knobs scripts/test_mesh_boot.sh
+Lung.Durable durable lung-check(scripts/tier1.sh)
+Lung.Clock clock lung-check(scripts/tier1.sh)
