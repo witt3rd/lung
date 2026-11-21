@@ -79,6 +79,8 @@ def shadowFailures (ask : Lung.OrchestrateJudge.Config → String → Nat → Fe
     unless has tr "\"shadow\":{" && has tr "\"converging_millionths\":330000" && has tr "\"cause\":\"environment_or_load\"" && has tr "\"the_change\":80000" && has tr "\"cost_pico\":16300000" && has tr "\"refused\":null" && has tr "\"would_decide\":\"abstain\"" && has tr "\"judge\":\"progressing\"" do
       note (s!"A: the shadow record is not written with the decoded values: {tr}")
     unless has lg "decisions asked=progress\n" && has lg "decisions asked=cause,converging\n" do note (s!"A: the mock did not see one Judge call and one shadow call: {lg}")
+    unless has tr "\"round\":{" && has tr "\"feedback_kind\":\"checksFailed\"" && has tr "\"spent_pico\":4495500000" && has tr "\"reading\":\"progressing\"" && has tr "\"event\":\"progressing\"" && has tr "\"decision_model\":{" && has tr "\"reading\":\"unsettled\"" do
+      note (s!"A: the round record lacks the feedback kind, the spend, the readings or the event: {tr}")
     -- B: the Judge confident low and the shadow confident high: the event is still the Judge's `stuck`
     let (tr, _, _) ← run "{\"decisions\":{\"progress\":0.05,\"shadow\":{\"answers\":{\"converging\":{\"type\":\"noul\",\"noul\":0.9},\"cause\":{\"type\":\"choice\",\"choice\":\"unclear\",\"probabilities\":{\"the_change\":0.1,\"environment_or_load\":0.1,\"unclear\":0.8},\"confidence\":0.5}}}}}" (some "shadow-m") .stuck "B (the shadow says progressing, the Judge stuck)"
     unless has tr "\"would_decide\":\"progressing\"" && has tr "\"judge\":\"stuck\"" do note (s!"B: the record does not show the two opposite answers: {tr}")
@@ -98,6 +100,10 @@ def shadowFailures (ask : Lung.OrchestrateJudge.Config → String → Nat → Fe
     if has lg "converging" || has lg "asked=cause" then note (s!"F: the shadow is off and the mock saw a shadow call: {lg}")
     if has tr "shadow" then note (s!"F: the shadow is off and the trail holds a shadow line: {tr}")
     unless has tr "\"set\":\"orchestrator\"" do note (s!"F: the Judge's own record is missing: {tr}")
+    unless has tr "\"round\":{" && has tr "\"decision_model\":null" do note (s!"F: the shadow is off and the round record is missing or names a decision model: {tr}")
+    -- G: the Judge's answer is IN THE BAND: the event is `unavailable` and the record says `unsettled` with its probability, not `unreached`
+    let (tr, _, _) ← run "{\"decisions\":{\"progress\":0.5}}" none .unavailable "G (an answer in the band)"
+    unless has tr "\"reading\":\"unsettled\"" && has tr "\"permille\":500" && has tr "\"would_decide\":\"stuck\"" do note (s!"G: an answer in the band is not recorded as unsettled with its probability: {tr}")
   finally
     IO.FS.removeDirAll tmp
   badRef.get

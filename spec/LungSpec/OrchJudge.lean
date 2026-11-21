@@ -66,6 +66,21 @@ def progress : Question where
   kind := "noul"
   asks := "Given the task, the failure the last round was given and how much has been spent, are the rounds so far converging on what the task asks?"
 
+/-- **The progress question as the wire carries it**, with the two criteria the decision model reads (`noul.criteria` has exactly `true` and `false`): what makes the answer yes and what makes it no. They used to go out EMPTY
+(`noul … "" ""`), so the model was asked a yes/no question about one failure with nothing saying what a yes or a no looks like. Pure data: the wording is the model's to read, no code reads it. -/
+def progressWire : JudgeWire.Question :=
+  .noul progress.asks
+    "The rounds are converging: the latest failure is different from the earlier ones, or smaller, or is being repaired, and the task is closer to passing the checks."
+    "The rounds are not converging: the failure repeats, or is getting worse, or is unrelated to what the task asks."
+
+/-- **The wire question is `progress`'s own**: the same statement, with both criteria non-empty (so no `noul` goes out with empty criteria). -/
+theorem progressWire_asks : progressWire.instructions = progress.asks ∧ progressWire.typeName = progress.kind :=
+  ⟨rfl, rfl⟩
+
+/-- **Neither criterion is empty**: the question carries a criterion for yes and one for no. -/
+theorem progressWire_criteria : ∃ t f, progressWire = .noul progress.asks t f ∧ t ≠ "" ∧ f ≠ "" :=
+  ⟨_, _, rfl, by decide +kernel, by decide +kernel⟩
+
 /-- **The set is that one question**: every repair loop asks exactly `progress`, once, so a reply names it once and the
 table below reads one judgment and nothing else. -/
 def questions : List Question := [progress]
@@ -373,7 +388,7 @@ theorem answerOf_cases (t : Judge.Thresholds) (js : List (String × Judge.Judgme
 and the table turns that into `unavailable`, which the machine reads as `stuck`. This is the whole fail-closed path from
 "the call did not answer" to "the task closes". -/
 def judgeReplyJudgments (reply : Lean.Json) : List (String × Judge.Judgment) :=
-  JudgeRun.judgmentsOf "" reply [(progress.key, JudgeWire.Question.noul progress.asks "" "")]
+  JudgeRun.judgmentsOf "" reply [(progress.key, progressWire)]
 
 /-- **A reply that does not decode is `unavailable`**: the reading of the set's judgments for a reply with no `answers`
 object is nothing but `failed`, and the table turns that into `unavailable` (never a default `progressing`). -/
