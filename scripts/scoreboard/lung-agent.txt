@@ -1,4 +1,5 @@
 # lung-agent: name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/<name>; lower is better)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)
 # Re-banked on purpose (JudgeRound, JudgeReport, SinkLaws): this executable links the LungSpec aggregator and carries the initialisers of its new modules (unwired). The unspecified mass did not rise.
 # Re-banked on purpose (the Copilot credential store directory, `LungSpec.CopilotLogin.storeDir`/`loginFile`/`tmpFile`): the unspecified mass FELL (63072 to 62994) and the executable grew 384 bytes.
-lung-agent 62994 0 82450024
+# Re-banked on purpose (MemoryWire, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (82450024 to 82450728 bytes).
+lung-agent 62994 0 82450728

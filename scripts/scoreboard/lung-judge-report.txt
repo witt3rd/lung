@@ -1,4 +1,5 @@
 # lung-judge-report: name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/<name>; lower is better)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)
 # New binary (its first floor): the judge's round records, LungSpec.JudgeRound and LungSpec.JudgeReport.
 # Re-banked on purpose (JudgeRound, JudgeReport, SinkLaws): this executable links the LungSpec aggregator and carries the initialisers of its new modules (unwired). The unspecified mass did not rise.
-lung-judge-report 577 0 79290496
+# Re-banked on purpose (MemoryWire, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (79290496 to 79291328 bytes).
+lung-judge-report 577 0 79291328

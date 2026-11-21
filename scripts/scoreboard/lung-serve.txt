@@ -1,3 +1,4 @@
 # lung-serve: name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/<name>; lower is better)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)
 # Re-banked on purpose (JudgeRound, JudgeReport, SinkLaws): this executable links the LungSpec aggregator and carries the initialisers of its new modules (unwired). The unspecified mass did not rise.
-lung-serve 25727 0 79629952
+# Re-banked on purpose (MemoryWire, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (79629952 to 79630848 bytes).
+lung-serve 25727 0 79630848
