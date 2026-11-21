@@ -102,9 +102,9 @@ def stopScope (me unit : String) : IO Unit := do
   if let some msg := LungSpec.ScopeSweep.stopSay unit code then say me msg
 
 /-- The run records of this host, performed as `LungSpec.ServeReattach.plan` has them: read every record's files, read the queue once when the plan wants it, then for each entry say its line, stop its worker, stop its scope, run its call (the reap by `lung-work reap`: keep the evidence, destroy what was made). The number that are not dead (`LungSpec.ServeReattach.runningOf`) is the `running` the claim's reserve counts; the scopes the records own (`claimedScopes`) are what the sweep leaves alone. -/
-def reattach (conn : Lung.PoolQueue.Conn) (queue home me profilePath : String) : IO (Nat × List String) := do
+def reattach (conn : Lung.PoolQueue.Conn) (queue home me profilePath : String) (slice : Option String) : IO (Nat × List String × List String) := do
   let dir := LungSpec.ServeRun.runsDir home
-  unless ← System.FilePath.pathExists dir do return (0, [])
+  unless ← System.FilePath.pathExists dir do return (0, [], [])
   let mut seen : List LungSpec.ServeReattach.Facts := []
   for e in (← System.FilePath.readDir dir) do
     unless ← e.path.isDir do continue
@@ -113,7 +113,11 @@ def reattach (conn : Lung.PoolQueue.Conn) (queue home me profilePath : String) :
     let stat ← match LungSpec.ServeReattach.procPathOf pidText with
       | some p => readOpt p
       | none => pure none
-    seen := seen ++ [LungSpec.ServeReattach.factsOf d e.fileName pidText (← readOpt (LungSpec.ServeRun.startPath d)) (← ageOf d) stat (← readOpt (LungSpec.ServeRun.claimedPath d)) (← readOpt (LungSpec.ServeRun.scopePath d))]
+    -- the scope a record owns when its starter did not name one (`run-p<pid>-i<n>.scope`): read from the worker's own cgroup while the worker lives
+    let cgroup ← match LungSpec.ServeRun.cgroupPathOf (← readOpt (LungSpec.ServeRun.workerPidPath d)) with
+      | some c => readOpt c
+      | none => pure none
+    seen := seen ++ [LungSpec.ServeReattach.factsOf d e.fileName pidText (← readOpt (LungSpec.ServeRun.startPath d)) (← ageOf d) stat (← readOpt (LungSpec.ServeRun.claimedPath d)) (← readOpt (LungSpec.ServeRun.scopePath d)) slice cgroup]
   let held ← (LungSpec.ServeReattach.wantsHeld seen).mapM fun _ => heldLeases conn queue me
   let entries := LungSpec.ServeReattach.plan profilePath (held.getD none) seen
   for en in entries do
@@ -122,7 +126,27 @@ def reattach (conn : Lung.PoolQueue.Conn) (queue home me profilePath : String) :
     if let some u := en.stopScope then stopScope me u
     if let some c := en.call then
       discard <| IO.Process.output { cmd := c.cmd, args := c.args.toArray, env := c.env.toArray.map (fun (k, v) => (k, some v)) }
-  pure (LungSpec.ServeReattach.runningOf entries, LungSpec.ServeReattach.claimedScopes seen)
+  pure (LungSpec.ServeReattach.runningOf entries, LungSpec.ServeReattach.claimedScopes seen, LungSpec.ServeReattach.liveScopes entries)
+
+/-- The host's build lock (decision 0069: `flock` on `$LAKE_CACHE_DIR/.build.lock`), performed as `LungSpec.ServeReattach.lockPlan` has it: find the lock file's holders in `/proc/locks` (by the file's inode), read the holder's scope from its cgroup, say `build lock held by UNIT for N seconds`, write the holder record beside the lock, and stop a holder no live run record owns (a dead worker's scope cannot keep the lock). Off when `LAKE_CACHE_DIR` is not set (no lock to look at). -/
+def buildLock (me : String) (slice : Option String) (live : List String) : IO Unit := do
+  let some dir ← IO.getEnv "LAKE_CACHE_DIR" | return
+  let lock := LungSpec.ServeRun.lockPath dir
+  unless ← System.FilePath.pathExists lock do return
+  let some inode := LungSpec.ServeRun.natOfText (← IO.Process.output { cmd := "stat", args := #["-L", "-c", "%i", lock] }).stdout | return
+  let pids := LungSpec.ServeRun.lockPidsOf inode ((← readOpt "/proc/locks").getD "")
+  let mut cgroups : List (Option String) := []
+  for pid in pids do cgroups := cgroups ++ [← readOpt s!"/proc/{pid}/cgroup"]
+  let holder := LungSpec.ServeRun.lockHolderOf slice cgroups
+  let recPath := LungSpec.ServeRun.lockHolderPath dir
+  let prev := (← readOpt recPath).bind LungSpec.ServeRun.parseHolder
+  let now ← nowSeconds
+  let lp := LungSpec.ServeReattach.lockPlan holder prev now live
+  if let some msg := lp.say then say me msg
+  match lp.record with
+  | some (u, since) => try IO.FS.writeFile recPath (LungSpec.ServeRun.holderText u since) catch _ => pure ()
+  | none => try IO.FS.removeFile recPath catch _ => pure ()
+  if let some u := lp.stop then stopScope me u
 
 /-- The sweep of the pool slice, performed as `LungSpec.ScopeSweep.plan` has it: list the scopes when the profile names the slice and the grace, then stop each unit the plan names (or say why the sweep is off). `claimed` is what the run records own. -/
 def sweep (me : String) (prof : Json) (claimed : List String) : IO Unit := do
@@ -147,7 +171,9 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
   let me := LungSpec.ServeRun.meOf prof
   let done ← IO.mkRef false
   let _ ← IO.asTask (prio := .dedicated) (watchdog home me (LungSpec.ServeWatch.deadline ((← IO.getEnv "LUNG_TICK_DEADLINE_S").bind natOf)) done)
-  let (running, claimed) ← reattach conn queue home me profilePath
+  let slice := LungSpec.ServeRun.sliceOfProfile prof
+  let (running, claimed, live) ← reattach conn queue home me profilePath slice
+  buildLock me slice live
   sweep me prof claimed
   match LungSpec.DispatchTickPlan.profileOfText profText with
   | .error why => IO.eprintln (LungSpec.ServeRun.profileRefusedLine why); pure 2

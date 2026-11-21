@@ -109,11 +109,51 @@ theorem scopeRecordOf_in_command (s u : String) (id : String) (msg gen : Nat) :
     scopeRecordOf (some s) id msg gen = some (ServePlan.scopeUnitOf id msg gen) := by
   simp [ServePlan.workerCommand, ServePlan.scopeCommand, ServePlan.scopeCommandBound, scopeRecordOf]
 
+/-- Is this a scope name systemd gave a worker (ends `.scope`, no leading dash, only the characters `ServePlan.unitKeep` and `:` allow): the grammar of a name read from a cgroup path, never a search of prose. -/
+def validScopeName (cs : List Char) : Bool :=
+  ".scope".toList.isSuffixOf cs && !cs.isEmpty && cs.head? != some '-' && cs.all (fun c => ServePlan.unitKeep c || c == ':')
+
 /-- A recorded scope unit as read back: the text of the `scope` file, trimmed, when it is a unit name this program writes (`lung-` and the rest in the characters `ServePlan.unitKeep` and `:` allows, ending `.scope`, no leading dash); anything else is none: a file that is not a unit name is never handed to `systemctl`. -/
 def scopeOfText (t : Option String) : Option String :=
   t.bind fun x =>
     let cs := trimChars x.toList
     if "lung-".toList.isPrefixOf cs ∧ ".scope".toList.isSuffixOf cs ∧ cs.all (fun c => ServePlan.unitKeep c || c == ':') then some (String.ofList cs) else none
+
+/-- The pieces of a character list between each `sep`, in order (a path split at `/`, a text at `\n`). -/
+def splitAtChar (sep : Char) : List Char → List Char → List (List Char)
+  | [], cur => [cur.reverse]
+  | c :: cs, cur => if c == sep then cur.reverse :: splitAtChar sep cs [] else splitAtChar sep cs (c :: cur)
+
+/-- **The scope a worker runs in, read from its own cgroup** (`/proc/PID/cgroup`, cgroup v2: the line `0::/a/b/c.scope`, a grammar the kernel defines): the last component of the path, when it is a scope name AND one of the other components is the pool's slice (`scope_slice`). A worker not under the slice (a login session, no slice named) yields none, so a scope that is not the pool's is never recorded and never stopped. -/
+def scopeOfCgroup (slice : String) (text : String) : Option String :=
+  (splitAtChar '\n' text.toList []).findSome? fun l =>
+    match l with
+    | '0' :: ':' :: ':' :: path =>
+      let parts := splitAtChar '/' path []
+      match parts.getLast? with
+      | some last => if validScopeName last && (parts.dropLast).contains slice.toList then some (String.ofList last) else none
+      | none => none
+    | _ => none
+
+/-- The file the worker's cgroup is read from (the worker's own pid file names the pid). -/
+def cgroupPathOf (workerPidText : Option String) : Option String := (natOfFile workerPidText).map fun p => s!"/proc/{p}/cgroup"
+
+example : cgroupPathOf (some "42\n") = some "/proc/42/cgroup" ∧ cgroupPathOf none = none := by decide +kernel
+
+/-- The scope of a worker as its cgroup shows it, when the host names a slice. -/
+def adoptedScope (slice : Option String) (cgroupText : Option String) : Option String :=
+  slice.bind fun s => cgroupText.bind (scopeOfCgroup s)
+
+/-- A worker a pre-naming starter put in `run-p42-i7.scope` under the pool slice is read as that scope; the same worker with no slice named, under another slice, in a login session, or with a path that is no scope, is read as none. -/
+theorem scopeOfCgroup_witness :
+    scopeOfCgroup "lung-pool.slice" "0::/user.slice/user-1000.slice/user@1000.service/lung-pool.slice/run-p42-i7.scope\n" = some "run-p42-i7.scope" ∧
+    scopeOfCgroup "lung-pool.slice" "0::/user.slice/user-1000.slice/user@1000.service/other.slice/run-p42-i7.scope\n" = none ∧
+    scopeOfCgroup "lung-pool.slice" "0::/user.slice/user-1000.slice/session-3.scope\n" = none ∧
+    scopeOfCgroup "lung-pool.slice" "0::/user.slice/lung-pool.slice/lung-pool-loop.service\n" = none ∧
+    scopeOfCgroup "lung-pool.slice" "0::/\n" = none ∧
+    adoptedScope none (some "0::/lung-pool.slice/run-p1-i2.scope\n") = none ∧
+    adoptedScope (some "lung-pool.slice") (some "1:name=x:/q\n0::/lung-pool.slice/run-p1-i2.scope\n") = some "run-p1-i2.scope" := by
+  decide +kernel
 
 example : scopeOfText (some "lung-item9-9-1.scope\n") = some "lung-item9-9-1.scope" := by decide +kernel
 example : scopeOfText none = none ∧ scopeOfText (some "") = none ∧ scopeOfText (some "-x.scope") = none ∧ scopeOfText (some "lung-a b.scope") = none ∧ scopeOfText (some "lung-a.service") = none := by decide +kernel
@@ -122,6 +162,91 @@ example : scopeOfText none = none ∧ scopeOfText (some "") = none ∧ scopeOfTe
 theorem scopeOfText_reads_record :
     ∀ id ∈ ["item9", "a.b-c_9", "x/y z", "é"], ∀ m ∈ [0, 9], ∀ g ∈ [1, 12],
       scopeOfText ((recordFiles 1 "2" "p" "l" (scopeRecordOf (some "s.slice") id m g)).lookup "scope") = some (ServePlan.scopeUnitOf id m g) := by
+  decide +kernel
+
+/-- **The scope to stop for a record**: the one the starter recorded (`scope` file) when it names one, else the one the worker's own cgroup shows under the pool's slice. A worker started by a starter that did not name its scope runs in one systemd named (`run-p<pid>-i<n>.scope`, MEASURED 2026-11-21: it kept a build lock for 2.5 hours after its record was reaped); the record has no `scope` file, so only the cgroup knows it. -/
+def scopeFor (slice : Option String) (recorded cgroupText : Option String) : Option String :=
+  scopeOfText recorded <|> adoptedScope slice cgroupText
+
+/-- A recorded scope is never overridden by the cgroup's. -/
+theorem scopeFor_recorded (slice : Option String) (r c : Option String) (u : String) (h : scopeOfText r = some u) : scopeFor slice r c = some u := by
+  simp [scopeFor, h]
+
+/-- With no recorded scope the cgroup's is used. -/
+theorem scopeFor_adopted (slice : Option String) (r c : Option String) (h : scopeOfText r = none) : scopeFor slice r c = adoptedScope slice c := by
+  simp [scopeFor, h]
+
+theorem scopeFor_witness :
+    scopeFor (some "lung-pool.slice") none (some "0::/u.slice/lung-pool.slice/run-p42-i7.scope\n") = some "run-p42-i7.scope" ∧
+    scopeFor (some "lung-pool.slice") (some "lung-a-1-1.scope\n") (some "0::/u.slice/lung-pool.slice/run-p42-i7.scope\n") = some "lung-a-1-1.scope" ∧
+    scopeFor (some "lung-pool.slice") (some "sshd.service\n") (some "0::/u.slice/session-3.scope\n") = none ∧
+    scopeFor none none (some "0::/u.slice/lung-pool.slice/run-p42-i7.scope\n") = none := by
+  decide +kernel
+
+/-! ## The build lock's holder (decision 0069: one Lean build at a time per host, a `flock` on `$LAKE_CACHE_DIR/.build.lock`)
+
+A lock whose holder can outlive its worker turns the safety measure into a host-wide stall (2026-11-21). The holder is KNOWN, not guessed: the kernel lists every `flock` in `/proc/locks` with its holder's pid and the lock file's inode, the holder's scope is read from its cgroup, and the tick writes `<dir>/.build.lock.holder` (`UNIT SINCE`, a plain file beside the lock) and says `build lock held by UNIT for N seconds`. A dead holder is not waited out: its scope is in the reap's stop list (`ServeReattach.stopScopes`), and stopping the scope releases the lock. No timeout of ours. -/
+
+/-- The directory's lock file and its holder record. -/
+def lockPath (cacheDir : String) : String := s!"{cacheDir}/.build.lock"
+def lockHolderPath (cacheDir : String) : String := s!"{cacheDir}/.build.lock.holder"
+
+/-- The pids that HOLD a `flock` on a file of this inode, from `/proc/locks` (`N: FLOCK ADVISORY WRITE PID MAJ:MIN:INODE 0 EOF`; a waiter's line has `->` where `FLOCK` is, so it is not a holder). The format is the kernel's grammar. -/
+def lockPidsOf (inode : Nat) (text : String) : List Nat :=
+  (splitAtChar '\n' text.toList []).filterMap fun l =>
+    match Reattach.words l [] with
+    | _ :: k :: _ :: _ :: p :: dev :: _ =>
+      if k == "FLOCK".toList then
+        match Reattach.natOf p, (splitAtChar ':' dev []).getLast?.bind Reattach.natOf with
+        | some pid, some i => if i == inode then some pid else none
+        | _, _ => none
+      else none
+    | _ => none
+
+/-- The scope of the holder: the first holder whose cgroup shows a scope under the slice. -/
+def lockHolderOf (slice : Option String) (cgroups : List (Option String)) : Option String :=
+  cgroups.findSome? (adoptedScope slice)
+
+/-- The holder record's text, and its reading (`UNIT SINCE`, the unit a scope name, since a number). -/
+def holderText (unit : String) (since : Nat) : String := s!"{unit} {since}\n"
+
+def parseHolder (t : String) : Option (String × Nat) :=
+  match Reattach.words t.toList [] with
+  | [u, n] => if validScopeName u then (Reattach.natOf n).map fun s => (String.ofList u, s) else none
+  | _ => none
+
+/-- When the holder was first seen: kept while the same unit holds, now when it is a new holder. -/
+def holderSince (prev : Option (String × Nat)) (unit : String) (now : Nat) : Nat :=
+  match prev with
+  | some (u, s) => if u == unit then s else now
+  | none => now
+
+/-- **What the tick does with the lock**: with a holder, the record to write; with none, nothing is recorded (a stale record is removed). -/
+def lockRecordOf (holder : Option String) (prev : Option (String × Nat)) (now : Nat) : Option (String × Nat) :=
+  holder.map fun u => (u, holderSince prev u now)
+
+def lockLine (unit : String) (now since : Nat) : String := s!"build lock held by {unit} for {now - since} seconds"
+
+theorem holderSince_same (u : String) (s now : Nat) : holderSince (some (u, s)) u now = s := by simp [holderSince]
+
+theorem holderSince_new (u v : String) (s now : Nat) (h : u ≠ v) : holderSince (some (u, s)) v now = now := by simp [holderSince, h]
+
+theorem lockRecordOf_none (prev : Option (String × Nat)) (now : Nat) : lockRecordOf none prev now = none := rfl
+
+/-- A real `/proc/locks`: a waiter (`->`), another file's lock, a POSIX lock, and the holder of inode 131075 (pid 900). -/
+def sampleLocks : String :=
+  "1: POSIX  ADVISORY  WRITE 11 08:01:5 0 EOF\n2: FLOCK  ADVISORY  WRITE 900 08:01:131075 0 EOF\n2: -> FLOCK  ADVISORY  WRITE 901 08:01:131075 0 EOF\n3: FLOCK  ADVISORY  WRITE 902 08:01:77 0 EOF\n"
+
+theorem lockPidsOf_witness : lockPidsOf 131075 sampleLocks = [900] ∧ lockPidsOf 77 sampleLocks = [902] ∧ lockPidsOf 5 sampleLocks = [] := by
+  decide +kernel
+
+theorem lockHolder_witness :
+    lockHolderOf (some "p.slice") [some "0::/x/session-1.scope\n", some "0::/x/p.slice/run-p9-i1.scope\n"] = some "run-p9-i1.scope" ∧
+    lockHolderOf (some "p.slice") [none] = none ∧
+    parseHolder (holderText "run-p9-i1.scope" 5) = some ("run-p9-i1.scope", 5) ∧ parseHolder "x.service 5\n" = none ∧
+    lockRecordOf (some "u.scope") (some ("u.scope", 5)) 99 = some ("u.scope", 5) ∧
+    lockRecordOf (some "v.scope") (some ("u.scope", 5)) 99 = some ("v.scope", 99) ∧
+    lockLine "u.scope" 100 40 = "build lock held by u.scope for 60 seconds" := by
   decide +kernel
 
 /-- The record a worker's files make: the pid and start read from their texts (each absent when its file is absent or not a number) and the directory's age. -/

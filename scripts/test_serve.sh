@@ -236,6 +236,32 @@ exec "\$@"
 SDR
 env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" "$D" "$T/profile.scoped.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a scoped worker: serve failed"
 [ "$(cat "$T/scope.seen")" = lung-item9-9-1.scope ] && ran_case || fail "the starter did not record the scope unit before starting the worker: $(cat "$T/scope.seen")"
+# (6b) a worker whose starter did not name its scope (systemd named it `run-p<pid>-i<n>.scope`, no `scope` file in its record) and whose record reads dead (the pid file names the tick, which is gone): its scope
+# is read from the worker's own cgroup (under the pool slice) and stopped by name; and the host's BUILD LOCK (`flock` on $LAKE_CACHE_DIR/.build.lock) names its holder: a holder no live record owns is stopped, its holder
+# record is written beside the lock, and `build lock held by UNIT for N seconds` is said; a holder a live record owns is left alone. The test process's own scope stands in for the worker's (a fake cannot write /proc).
+own=$(sed -n 's/^0:://p' /proc/self/cgroup | head -1); OS=$(basename "$own"); OSL=$(basename "$(dirname "$own")")
+case "$OS" in
+  *.scope) jq --arg s "$OSL" '.scope_slice = $s' "$T/profile.json" > "$T/profile.own.json"; jq --arg s "other-$OSL" '.scope_slice = $s' "$T/profile.json" > "$T/profile.otherslice.json"
+    mkdir -p "$T/cache"; : > "$T/cache/.build.lock"
+    mkdead() { mkdir -p "$T/home/runs/$1"; echo 99999999 > "$T/home/runs/$1/pid"; echo 1 > "$T/home/runs/$1/start"; setsid sleep 300 & local p=$!; WPIDS="$WPIDS $p"; echo "$p" > "$T/home/runs/$1/worker.pid"; }
+    sreset; mkdead deadC; tick_as "$T/profile.own.json" && ran_case || fail "a dead worker whose scope was not recorded: serve failed"
+    [ "$(cat "$T/sysctl.log" 2>/dev/null)" = "--user stop $OS" ] && [ "$(cat "$T/reaped" 2>/dev/null)" = deadC ] && ran_case || fail "the scope of a dead worker with no recorded scope was not stopped by name from its cgroup: $(cat "$T/sysctl.log" 2>/dev/null)"
+    # it can fail: the same worker with the pool slice not its own (not the pool's scope) is never stopped
+    sreset; mkdead deadD; tick_as "$T/profile.otherslice.json" && ran_case || fail "a worker outside the slice: serve failed"
+    [ ! -e "$T/sysctl.log" ] && [ "$(cat "$T/reaped" 2>/dev/null)" = deadD ] && ran_case || fail "a scope outside the pool's slice was stopped: $(cat "$T/sysctl.log" 2>/dev/null)"
+    # the build lock: held (by a process in the test's scope) with no live record -> said, recorded, the holder stopped
+    setsid flock "$T/cache/.build.lock" sleep 300 & WPIDS="$WPIDS $!"; sleep 0.5
+    sreset; : > "$T/snapshot"; rm -f "$T/cache/.build.lock.holder"; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" LAKE_CACHE_DIR="$T/cache" "$D" "$T/profile.own.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a held build lock: serve failed"
+    grep -q "build lock held by $OS for [0-9]* seconds" "$T/err" && ran_case || fail "the holder of the build lock was not said"
+    [ "$(awk '{print $1}' "$T/cache/.build.lock.holder" 2>/dev/null)" = "$OS" ] && ran_case || fail "the holder was not recorded beside the lock: $(cat "$T/cache/.build.lock.holder" 2>/dev/null)"
+    grep -qx -- "--user stop $OS" "$T/sysctl.log" && ran_case || fail "a build-lock holder no live record owns was not stopped: $(cat "$T/sysctl.log" 2>/dev/null)"
+    # a holder a live record owns (a held worker whose record names that scope) is said but never stopped
+    sreset; mkworker lockL 71 1; echo "$OS" > "$T/home/runs/lockL/scope"; held_row 71 1 h1 > "$T/snapshot"
+    env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" LAKE_CACHE_DIR="$T/cache" "$D" "$T/profile.own.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "a lock held by a live worker: serve failed"
+    grep -q "build lock held by $OS" "$T/err" && [ ! -e "$T/sysctl.log" ] && alive_p "$W_lockL" && ran_case || fail "a build lock held by a live worker's scope was stopped: $(cat "$T/sysctl.log" 2>/dev/null)"
+    for p in $WPIDS; do kill -KILL -- -$p 2>/dev/null || true; done; WPIDS="" ;;
+  *) echo "test_serve: (6b) skipped its cgroup cases: this process is not in a systemd scope ($own)" >&2; ran_case ;;
+esac
 # (7) the SWEEP: with `scope_slice` and `orphan_scope_grace_s`, a scope of the slice that no run record claims and that is older than the grace is stopped; a young one, a claimed one, one of another slice and one not named by lung are not
 now=$(date +%s)
 show() { printf 'Id=%s\nSlice=%s\nActiveState=active\nActiveEnterTimestamp=@%s\n\n' "$1" "$2" "$3"; }

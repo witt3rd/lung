@@ -38,8 +38,18 @@ def procPathOf (pidText : Option String) : Option String := (ServeRun.natOfFile 
 def leaseOfText (claimed : Option String) : Option Reattach.Lease := (claimed.bind ServeTick.parseJson).bind ServeRun.leaseOfJson
 
 /-- The facts of a record from the texts of its files and its age. -/
-def factsOf (dir id : String) (pidText startText : Option String) (age : Nat) (stat claimed : Option String) (scopeText : Option String := none) : Facts :=
-  { dir, id, record := ServeRun.recordOf pidText startText age, proc := stat.bind Reattach.statOf, lease := leaseOfText claimed, scope := ServeRun.scopeOfText scopeText }
+def factsOf (dir id : String) (pidText startText : Option String) (age : Nat) (stat claimed : Option String) (scopeText : Option String := none)
+    (slice : Option String := none) (cgroupText : Option String := none) : Facts :=
+  { dir, id, record := ServeRun.recordOf pidText startText age, proc := stat.bind Reattach.statOf, lease := leaseOfText claimed, scope := ServeRun.scopeFor slice scopeText cgroupText }
+
+/-- The scope a record owns is the one the starter recorded, else the one the worker's own cgroup shows under the pool's slice (a worker whose starter did not name its scope: `run-p<pid>-i<n>.scope`). -/
+theorem factsOf_scope (d i : String) (p s : Option String) (a : Nat) (st c : Option String) (r : Option String) (sl : Option String) (cg : Option String) :
+    (factsOf d i p s a st c r sl cg).scope = ServeRun.scopeFor sl r cg := rfl
+
+theorem factsOf_scope_witness :
+    (factsOf "/d" "i" none none 0 none none none (some "lung-pool.slice") (some "0::/u/lung-pool.slice/run-p42-i7.scope\n")).scope = some "run-p42-i7.scope" ∧
+    (factsOf "/d" "i" none none 0 none none none none (some "0::/u/lung-pool.slice/run-p42-i7.scope\n")).scope = none := by
+  decide +kernel
 
 example : procPathOf (some "42\n") = some "/proc/42/stat" := by decide +kernel
 example : procPathOf none = none ∧ procPathOf (some "x") = none := by decide +kernel
@@ -205,6 +215,103 @@ theorem runningOf_le (es : List Entry) : runningOf es ≤ es.length := by
     _ = es.length := by simp
 
 theorem runningOf_witness : runningOf (plan "/p" (some []) [liveFacts, deadFacts, youngFacts]) = 1 := by decide +kernel
+
+/-- **A dead worker's whole scope is in the plan's stop list; a live worker's never is**: a record the verdict calls dead (the worker's pid is gone or reused), or an orphan, has its recorded scope stopped by NAME; a worker the verdict leaves alone and the queue holds has none. (The cause of 2026-11-21: the scope was not NAMED in the record, so the dead worker's `lung-work run`, `lake` and `lean` were in no list. `factsOf` now also reads the name from the worker's cgroup.) -/
+def stopScopes (es : List Entry) : List String := es.filterMap (·.stopScope)
+
+theorem stopScopes_mem (pp : String) (held : Option (List Reattach.Lease)) (fs : List Facts) (u : String) :
+    u ∈ stopScopes (plan pp held fs) ↔ ∃ f ∈ fs, f.scope = some u ∧
+      (Reattach.step held f.lease f.record f.proc = Reattach.Decision.stop ∨ Reattach.step held f.lease f.record f.proc = Reattach.Decision.reap) := by
+  simp only [stopScopes, plan, List.mem_filterMap, List.mem_map]
+  constructor
+  · rintro ⟨e, ⟨f, hf, rfl⟩, he⟩; exact ⟨f, hf, (stepOf_stopScope_iff pp held f u).1 he⟩
+  · rintro ⟨f, hf, h⟩; exact ⟨stepOf pp held f, ⟨f, hf, rfl⟩, (stepOf_stopScope_iff pp held f u).2 h⟩
+
+/-- A dead worker with a scope: the scope is in the stop list. -/
+theorem stopScopes_dead (pp : String) (held : Option (List Reattach.Lease)) (fs : List Facts) (f : Facts) (u : String) (hf : f ∈ fs)
+    (hs : f.scope = some u) (hv : Reattach.verdict f.record f.proc = Reattach.Verdict.reap) : u ∈ stopScopes (plan pp held fs) :=
+  (stopScopes_mem pp held fs u).2 ⟨f, hf, hs, Or.inr (((Reattach.reattach_total held f.lease f.record f.proc).2.2.1).2 hv)⟩
+
+/-- A live worker the queue holds: its scope is in no stop list (when no other record names it). -/
+theorem stopScopes_live (pp : String) (held : Option (List Reattach.Lease)) (fs : List Facts) (u : String)
+    (h : ∀ f ∈ fs, f.scope = some u → Reattach.verdict f.record f.proc = Reattach.Verdict.leave ∧ Reattach.orphan held f.lease = false) : u ∉ stopScopes (plan pp held fs) := by
+  intro hm
+  obtain ⟨f, hf, hs, hd⟩ := (stopScopes_mem pp held fs u).1 hm
+  obtain ⟨hv, ho⟩ := h f hf hs
+  have : Reattach.step held f.lease f.record f.proc = Reattach.Decision.leave := by unfold Reattach.step; simp [hv, ho]
+  rcases hd with hd | hd <;> rw [this] at hd <;> cases hd
+
+theorem stopScopes_witness :
+    stopScopes (plan "/p" none [{ deadFacts with scope := some "lung-i9-9-1.scope" }]) = ["lung-i9-9-1.scope"] ∧
+    stopScopes (plan "/p" (some [(9, 1)]) [{ liveFacts with scope := some "lung-i9-9-1.scope" }]) = [] := by
+  decide +kernel
+
+/-! ## The build lock's holder
+
+The scopes of the records that are not dead (`liveScopes`: the verdict is not reap, no orphan) are the only scopes allowed to hold the host's build lock. `lockPlan` reads the holder the interpreter found (`ServeRun.lockHolderOf`, from `/proc/locks` and the holder's cgroup) and says `build lock held by UNIT for N seconds`; a holder outside every live scope is stopped (a dead worker cannot keep the lock), by name; a holder in a live scope is left alone. There is no timeout of ours: the lander's own step timeout is the operator's data. -/
+
+/-- The scopes of the entries that are not dead. -/
+def liveScopes (es : List Entry) : List String := es.filterMap fun e => if e.counts == Reattach.Verdict.reap then none else e.claim
+
+/-- What the tick does about the lock: say who holds it and for how long, write the holder record, stop a holder no live record owns. -/
+structure LockPlan where
+  say : Option String
+  record : Option (String × Nat)
+  stop : Option String
+  deriving Repr, DecidableEq
+
+def lockPlan (holder : Option String) (prev : Option (String × Nat)) (now : Nat) (live : List String) : LockPlan :=
+  match holder with
+  | none => { say := none, record := none, stop := none }
+  | some u =>
+    let r := ServeRun.lockRecordOf (some u) prev now
+    { say := some (ServeRun.lockLine u now (ServeRun.holderSince prev u now)), record := r, stop := if live.contains u then none else some u }
+
+/-- **A holder is stopped exactly when no live record owns its scope**. -/
+theorem lockPlan_stop_iff (holder : Option String) (prev : Option (String × Nat)) (now : Nat) (live : List String) (u : String) :
+    (lockPlan holder prev now live).stop = some u ↔ holder = some u ∧ u ∉ live := by
+  cases holder with
+  | none => simp [lockPlan]
+  | some h =>
+    by_cases hl : h ∈ live
+    · simp [lockPlan, hl]
+      intro hh; subst hh; exact hl
+    · have hc : live.contains h = false := by simpa using hl
+      simp only [lockPlan, hc]
+      simp
+      intro h2; subst h2; exact hl
+
+/-- A live record's scope keeps the lock. -/
+theorem lockPlan_live_kept (u : String) (prev : Option (String × Nat)) (now : Nat) (live : List String) (h : u ∈ live) :
+    (lockPlan (some u) prev now live).stop = none := by
+  simp [lockPlan, h]
+
+/-- **A dead worker's scope cannot keep the lock**: the scope of a record the verdict calls dead is not live (when no live record names it), a holder in that scope is stopped (the witness: `lockPlan_witness`). -/
+theorem lockPlan_dead_stopped (pp : String) (held : Option (List Reattach.Lease)) (fs : List Facts) (u : String) (prev : Option (String × Nat)) (now : Nat)
+    (hall : ∀ g ∈ fs, g.scope = some u → Reattach.verdict g.record g.proc = Reattach.Verdict.reap) :
+    (lockPlan (some u) prev now (liveScopes (plan pp held fs))).stop = some u := by
+  rw [lockPlan_stop_iff]
+  refine ⟨rfl, ?_⟩
+  intro hm
+  simp only [liveScopes, plan, List.mem_filterMap, List.mem_map] at hm
+  obtain ⟨e, ⟨g, hg, rfl⟩, he⟩ := hm
+  have hgs : g.scope = some u := by
+    by_cases hc : (stepOf pp held g).counts == Reattach.Verdict.reap
+    · simp [hc] at he
+    · simp only [hc] at he; simpa [stepOf] using he
+  have hgv := hall g hg hgs
+  have hd : Reattach.step held g.lease g.record g.proc = Reattach.Decision.reap := ((Reattach.reattach_total held g.lease g.record g.proc).2.2.1).2 hgv
+  have : (stepOf pp held g).counts = Reattach.Verdict.reap := by simp [stepOf, hd, Reattach.countAs]
+  simp [this] at he
+
+theorem lockPlan_witness :
+    lockPlan none none 5 [] = { say := none, record := none, stop := none } ∧
+    lockPlan (some "run-p1-i2.scope") (some ("run-p1-i2.scope", 40)) 100 [] =
+      { say := some "build lock held by run-p1-i2.scope for 60 seconds", record := some ("run-p1-i2.scope", 40), stop := some "run-p1-i2.scope" } ∧
+    (lockPlan (some "lung-a-1-1.scope") none 100 ["lung-a-1-1.scope"]).stop = none ∧
+    liveScopes (plan "/p" (some []) [{ liveFacts with scope := some "u1" }, { deadFacts with scope := some "u2" }, { youngFacts with scope := some "u3" }]) = ["u3"] ∧
+    liveScopes (plan "/p" (some [(9, 1)]) [{ liveFacts with scope := some "u1" }]) = ["u1"] := by
+  decide +kernel
 
 /-! ## The stop of an orphan's worker -/
 
