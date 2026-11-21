@@ -1,4 +1,4 @@
-import Lean
+import Lean.Data.Json
 import LungSpec.CliPlan
 import LungSpec.RouteRun
 import LungSpec.JudgeRun

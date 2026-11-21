@@ -2,7 +2,7 @@ import LungSpec.Judge
 import LungSpec.JudgeWire
 import LungSpec.Questions
 import LungSpec.Permille
-import Lean
+import Lean.Data.Json
 /-! # JudgeRun: one call to the decision model, as the wire carries it
 
 `LungSpec.JudgeWire` is the wire contract (a `Request` out, a reply decoded); `LungSpec.Questions` is the wording and the

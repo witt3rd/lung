@@ -1,4 +1,4 @@
-import Lean
+import Lean.Data.Json
 /-! # Permille: the NUMBER RULE of the Judge wire
 
 Decision 0026: a Judge is a model asked one typed question, and the code turns its answer into the decision. The

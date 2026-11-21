@@ -56,56 +56,62 @@ lean_exe skeleton where
   root := `Lung.Skeleton
   srcDir := "impl"
 
+-- `-s` (strip) on every executable: symbol tables and debug info were 40 of 118 MB of the agent and nothing reads them at run time (docs/trust-boundary.md, "Footprint"). `--gc-sections` is already in leanc's own link line (measured: the .rsp files), so it is not repeated.
 /-- The agent: the interpreter over the proved machine (decision 0007). One binary; a role is a profile (`LUNG_ROLE`). -/
 lean_exe «lung-agent» where
   root := `Lung.CoreMain
   srcDir := "impl"
   -- `-no-pie`: a PIE pays one copy-on-write page fault (and one private 4 kB page per agent) for every page of relocated pointers (.data.rel.ro: 2.6 MB, ~690 of the ~2,020
   -- startup faults, scripts/fgate.sh m5); a fixed-address image has none. Nothing here relies on the image's ASLR: tools run in the jail (docs/trust-boundary.md).
-  moreLinkArgs := #["-lssl", "-lcrypto", "-no-pie"]
+  moreLinkArgs := #["-lssl", "-lcrypto", "-no-pie", "-s"]
 
 /-- The orchestrated worker: one claimed task driven by the orchestrator's machine (decision 0041, group 1). Not test code, not the agent. -/
 lean_exe «lung-orchestrate» where
   root := `Lung.OrchestrateExe
   srcDir := "impl"
-  moreLinkArgs := #["-lssl", "-lcrypto", "-no-pie"]
+  moreLinkArgs := #["-lssl", "-lcrypto", "-no-pie", "-s"]
 
 /-- The pool's queue port as a command: the verbs and exit codes of `pool/lung-q`, over `psql`, so `LUNG_Q=lung-queue pool/conformance.sh` runs the store's laws against it. -/
 lean_exe «lung-queue» where
   root := `Lung.QueueExe
   srcDir := "impl"
+  moreLinkArgs := #["-s"]
 
 /-- The pool's supervised worker as a program: prepare one claimed item, run `lung-orchestrate` on it, write the typed report, keep the evidence, destroy what it made (decision 0043). -/
 lean_exe «lung-work» where
   root := `Lung.WorkExe
   srcDir := "impl"
+  moreLinkArgs := #["-s"]
 
 /-- A pool host's tick as one program: reap dead workers, tick, and run what it claims with `lung-work` (decision 0043 slice 5: replaces `pool/claim --run`). -/
 lean_exe «lung-serve» where
   root := `Lung.ServeExe
   srcDir := "impl"
+  moreLinkArgs := #["-s"]
 
 /-- The dispatcher: a host's tick (read the host, choose, claim) over the vendored vbm-dispatcher machines; `lung-dispatch tick PROFILE QUEUE LEASE_S` (decision 0042). -/
 lean_exe «lung-dispatch» where
   root := `Lung.DispatchExe
   srcDir := "impl"
+  moreLinkArgs := #["-s"]
 
 /-- The crew jail's read-only set of a repository, from `LungSpec.JailProtect` (decision 0043); `lung-protected ROOT [REV]`. -/
 lean_exe «lung-protected» where
   root := `Lung.ProtectedExe
   srcDir := "impl"
+  moreLinkArgs := #["-s"]
 
 /-- Scale and fleet simulations of the verified actor runtime (not the agent). -/
 lean_exe «lung-sim» where
   root := `Lung.Sim
   srcDir := "impl"
-  moreLinkArgs := #["-lssl", "-lcrypto"]
+  moreLinkArgs := #["-lssl", "-lcrypto", "-s"]
 
 /-- The conformance suites of the ports (Tier 1); the agent itself carries no test code. -/
 lean_exe «lung-check» where
   root := `Lung.Check
   srcDir := "impl"
-  moreLinkArgs := #["-lssl", "-lcrypto"]
+  moreLinkArgs := #["-lssl", "-lcrypto", "-s"]
 
 /-- Test-only counting allocator for the footprint gate (scripts/fgate.sh): never linked into a shipped binary. -/
 target fgateShimO : FilePath := do
@@ -119,4 +125,4 @@ lean_exe «lung-footprint» where
   root := `Lung.Footprint
   srcDir := "impl"
   moreLinkObjs := #[fgateShimO]
-  moreLinkArgs := #["-Wl,--wrap=lean_alloc_small_object_core,--wrap=mi_malloc,--wrap=mi_free"]
+  moreLinkArgs := #["-Wl,--wrap=lean_alloc_small_object_core,--wrap=mi_malloc,--wrap=mi_free", "-s"]

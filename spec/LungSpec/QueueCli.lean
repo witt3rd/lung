@@ -1,4 +1,4 @@
-import Lean
+import Lean.Data.Json
 /-! # QueueCli: what `lung-queue` decides, as typed data
 
 `impl/Lung/PoolQueue.lean` is a boundary: it starts `psql` and moves bytes. What it used to decide inline is here, pure and proved: the command line read as a typed command (or a refusal), the failure kind and the exit code each answer of the

@@ -88,6 +88,26 @@ What the machine assumes: (P1) a tool call returns a bounded result or a failure
 status are its whole report, and whose journal is its own. Status: P1/P2 tested by `--selftest` and the Python suite; P3 tested by `Members.selfTest` with stub
 members; the strength of the jail is **trusted** (bubblewrap, kernel namespaces).
 
+## Footprint of the executables (measured 2026-11-20)
+
+Sizes in MB, before and after this change (`-s` on every executable except `skeleton`; the 12 modules that did a bare `import Lean` now import `Lean.Data.Json`, plus `Std.Time` for `Lung.Instances`):
+
+| executable | before | after |
+|---|---|---|
+| lung-agent | 124.0 | 82.4 |
+| lung-check | 134.7 | 90.5 |
+| lung-dispatch | 119.9 | 79.5 |
+| lung-footprint | 119.8 | 79.4 |
+| lung-orchestrate | 122.8 | 81.5 |
+| lung-protected | 4.5 | 2.8 |
+| lung-queue | 126.3 | 84.9 |
+| lung-serve | 120.0 | 79.6 |
+| lung-sim | 126.4 | 85.1 |
+| lung-work | 119.1 | 79.1 |
+| skeleton | 119.5 | 119.5 (not stripped: not shipped) |
+
+Why they are still large: the Lean emitter calls `lean_initialize()` (the initialiser of the WHOLE `Lean` library) in any module whose transitive imports include a module named `Lean.*` (`usesModuleFrom env `Lean`, `Lean/Compiler/IR/EmitUtil.lean`), and that call keeps the compiler and the tactic framework reachable, so `--gc-sections` (already in leanc's link line) cannot drop them. The 12 bare `import Lean` were narrowed, but about 90 other modules import `Lean.Data.Json` (the `Lean.Json` type of the wire), so the whole closure still emits `lean_initialize()`; only `lung-protected` (no `Lean.*` import) takes the light `lean_initialize_runtime_module()`. A few-megabyte agent needs the wire types moved off `Lean.Json` onto the vendored `LeanJson` (no `Lean.*` module anywhere in the closure): a change of every wire module, not an import edit. The saving that remains is `-s` (symbols and debug info), 30 to 40 MB per binary.
+
 ## Closure (measured by `scripts/ClosureGate.lean`, Tier 2)
 The premise of the project is that what executes is closed under the proofs. The closure gate walks every definition reachable from
 `main` and classifies it: `spec` (a `LungSpec` definition), `refined` (an impl module with a refinement theorem, listed in

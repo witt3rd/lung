@@ -2,7 +2,7 @@
 import LungSpec.Judge
 import LungSpec.Permille
 import LungSpec.JsonRead
-import Lean
+import Lean.Data.Json
 /-! # JudgeWire: the WIRE CONTRACT of the Judge port (decision 0026)
 
 Decision 0026 is *the model judges, the code decides*: a Judge is a decision model asked one typed question, its answer

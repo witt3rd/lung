@@ -1,4 +1,4 @@
-import Lean
+import Lean.Data.Json
 import VbmWork
 import VbmWorkProofs.Review
 /-! # ReviewWire: the typed contract of a reviewer (decision 0030)

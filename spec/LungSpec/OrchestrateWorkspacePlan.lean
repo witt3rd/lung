@@ -1,4 +1,4 @@
-import Lean
+import Lean.Data.Json
 /-! # The workspace port's decisions, as proved functions: names, command lines, refusals, what an exit code means
 
 `impl/Lung/OrchestrateWorkspace.lean` (the orchestrator's workspace port: a worktree to work in, `change.patch`, teardown) used to decide these itself; now it only runs `git` and the file system and
