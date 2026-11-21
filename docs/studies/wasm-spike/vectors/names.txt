@@ -1,0 +1,30 @@
+00 empty
+01 ws only
+02 not json
+03 truncated
+04 trailing bytes
+05 invalid utf8
+06 array top
+07 null top
+08 empty object
+09 missing field
+10 float
+11 negative
+12 exponent
+13 string number
+14 history not array
+15 history bad element
+16 deep nesting
+17 nothing remaining
+18 no capacity
+19 no history
+20 interval
+21 one element
+22 duplicates
+23 key order and spaces
+24 duplicate keys
+25 big numbers
+26 beyond 2^31 history
+27 beyond 2^63
+28 unicode key
+29 long history
