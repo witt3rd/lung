@@ -24,9 +24,14 @@
 #   12 refused by a hook, the protected-set rules, the vendored-copy drift check, or a regeneration that failed | 13 Tier 1 fails (nothing lands) | 14 held or frozen |
 #   16 base moved faster than the lander could validate (LAND_ATTEMPTS / LAND_DEADLINE used up): nothing was pushed; run it again. Run again after a crash that followed an accepted push: exit 0, "already landed".
 # The LAST line of stdout is JSON: {"sha","commits","tier1_seconds","result","exit"} plus any keys a `json-fields` hook prints (null where not known; result: landed,
-#   would-land, checked, conflict, refused, tier1, held, moved, error). Every run also appends one line to the metrics log
+#   would-land, checked, conflict, refused, tier1, held, moved, error). Every run also appends one line to the landings record (<git common dir>/vbm-land/landings.jsonl, docs/landings.md, read by land-metrics) and one to the metrics log
 #   ($LAND_DIRECT_LOG, default <git common dir>/vbm-land/metrics.jsonl): ts, result, commits, commit (the tip handed over), attempts, inherited_red, tier1_s, total_s.
 #   Tier 1 that fails ONLY with failures the bare base already has (the names the Tier 1 commands record in $LAND_FAILED_FILE; one extra run, only then) passes as "inherited red": a landing must not ADD a failure.
+#   The landings record is typed and versioned: {"v":1,"at","sha","base","commits","tier1_seconds","result","exit","first_commit_at"} (+ "validation" when inert or reused); a write that fails never changes the result or the exit code.
+# NO-BUILD HOST: the guard (bin/no-build-guard, the one reader of the marker) is asked at the HEAVY command, not at the door: heavy_gate runs immediately before the first command that can be heavy (Tier 1, every hook,
+#   the regeneration, LAND_GEN_CMD and LAND_AFFECTS_CMD commands) and a host with a no-build marker exits 2 with the guard's message, saying nothing landed and nothing was pushed. Git work (fetch, rebase, the inert and
+#   reuse decisions, the push) is light and runs on any host, so an inert landing lands there. A guard that is missing refuses a heavy command (fail closed), not an inert landing. No override. The operator operations,
+#   --check and --push start nothing heavy (docs/no-build-host.md).
 # BOUNDED: every step runs under `timeout --kill-after=30`: LAND_TIER1_TIMEOUT (Tier 1, regeneration of generated files by Tier 1 is part of it), LAND_STEP_TIMEOUT
 #   (hooks, regeneration), LAND_GIT_TIMEOUT (fetch, push). A step that runs over is killed with one plain line and the run stops as that step's failure.
 # Operator environment (not policy): REMOTE-independent knobs LAND_CONF, LAND_FIX_FOR_RED=1 (treat this change as a fix, so it passes a freeze), LAND_DIRECT_LOG, and the
@@ -57,15 +62,18 @@ if [ "$pushmode" = 1 ]; then [ ${#args[@]} = 0 ] && [ "$dry$checkonly$group" = 0
 
 hooks=; wt=; sha=; ncommits=; t1=; result=error; t0=$(date +%s); common=; state=; run=; extra_json=; tip0=; attempt=0; already=0; inherited=0; stage=; newfail=; hookcwd=
 validation=tier1; vjson=   # what judged this landing: tier1, or inert (every changed path is declared inert in LAND_INERT: nothing reads it); vjson is the summary key, present ONLY for inert and reused (LAND_REUSE: the base moved since the last passing validation, in nothing this change touches or depends on) so the usual line keeps its shape; set early, every exit prints the summary
-reason=; step=start; lastlines=; logfile=; cfiles=; bsha=
+reason=; step=start; lastlines=; logfile=; cfiles=; bsha=; first_at=
 jesc() { awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/\r/,""); if (NR>1) print "\\n"; print}'; }
 json_num() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && printf '%s' "$1" || printf null; }
 json_str() { [[ "${1:-}" =~ ^[A-Za-z0-9._-]+$ ]] && printf '"%s"' "$1" || printf null; }
 onexit() {
-  local c=$?
+  local c=$?; in_exit=1
   [ -z "$op" ] || { run_cleanup "$c"; exit "$c"; }
   if [ -n "$state" ] && [ -d "$state" ]; then   # the measurements, one O_APPEND line each: landings per hour, commit-to-main time
     printf '{"ts":%s,"result":"%s","commits":%s,"commit":%s,"attempts":%s,"inherited_red":%s,"tier1_s":%s,"total_s":%s,"exit":%s,"step":"%s","reason":"%s","last_lines":"%s"}\n' "$(date +%s)" "$result" "$(json_num "$ncommits")" "$(json_str "$tip0")" "$(json_num "$([ "$attempt" = 0 ] || echo "$attempt")")" "$([ "$inherited" = 1 ] && echo true || echo false)" "$(json_num "$t1")" "$(( $(date +%s) - t0 ))" "$c" "$step" "$(printf '%s\n' "$reason" | jesc)" "$(printf '%s\n' "$lastlines" | jesc)" >> "${LAND_DIRECT_LOG:-$state/metrics.jsonl}" 2>/dev/null || true
+  fi
+  if [ -n "$state" ] && [ -d "$state" ]; then   # the landings record (docs/landings.md): one typed line per terminal result, the facts of the summary line plus the two times; a failed write changes nothing (no result, no exit code, no output)
+    { printf '{"v":1,"at":%s,"sha":%s,"base":%s,"commits":%s,"tier1_seconds":%s,"result":"%s","exit":%s,"first_commit_at":%s%s}\n' "$(date -u +%s)" "$(json_str "$sha")" "$(json_str "$bsha")" "$(json_num "$ncommits")" "$(json_num "$t1")" "$result" "$c" "$(json_num "$first_at")" "$vjson" >> "$state/landings.jsonl"; } 2>/dev/null || true
   fi
   run_hook on-run >/dev/null 2>&1 || true
   local typed= f fl=   # what a caller needs to DECIDE, typed: the reason (carried text), the path of the failing stage's whole log, the conflicted files, the base this run saw
@@ -91,6 +99,20 @@ bounded() { local s=$1 label=$2 rc=0; shift 2; timeout --kill-after=30 "$s" "$@"
 stop() { local code=$1; result=$2; shift 2; reason="$*"; echo "land-direct: $*" >&2; exit "$code"; }
 die() { stop 1 error "$*"; }
 badinput() { echo "land-direct: $*" >&2; exit 2; }
+
+# ---- the heavy-host guard (docs/no-build-host.md), asked at the heavy command: a host that carries a no-build marker never runs Tier 1 (`lake build` there once took down a whole session), but it may land text.
+# heavy_gate is the ONE place the guard is asked and is called immediately before every command that can be heavy (t1stage, run_hook, the regeneration and affects commands): a site cannot be forgotten by copying a call.
+# It asks bin/no-build-guard and exits with ITS code (2); a missing guard refuses too (fail closed). The answer is kept, so later sites cost nothing. In the exit trap it only returns the code. There is NO override.
+gate_ok=0; in_exit=0
+heavy_gate() {   # heavy_gate [soft]: soft = return the guard's code instead of exiting (a site that runs after the push, or in the exit trap, where "nothing was pushed" would be false)
+  [ "$gate_ok" = 0 ] || return 0
+  local rc=0
+  if [ -x "$here/no-build-guard" ]; then "$here/no-build-guard" || rc=$?; else echo "land-direct: REFUSED: the heavy-host guard $here/no-build-guard is missing: refusing to run a heavy command without it." >&2; rc=2; fi
+  if [ "$rc" = 0 ]; then gate_ok=1; return 0; fi
+  if [ "${1:-}" = soft ] || [ "$in_exit" = 1 ]; then return "$rc"; fi
+  result=refused; reason="the heavy-host guard refused this host (exit $rc): nothing landed, nothing was pushed"
+  echo "land-direct: refused: this host may not run Tier 1 or any command of the repository; nothing landed and nothing was pushed (no override)" >&2; exit "$rc"
+}
 
 top=$(git rev-parse --show-toplevel 2>/dev/null) || badinput "not inside a git worktree"
 common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir); state=$common/vbm-land; mkdir -p "$state"
@@ -169,6 +191,7 @@ if [ -z "$commits" ]; then   # --push of a commit that is already in the base (a
 fi
 [ -z "$(git -C "$top" rev-list --merges "$remote/$base..$tip0")" ] || badinput "$rev has merge commits: history lands linear; rebase onto $remote/$base first"
 ncommits=$(wc -l <<<"$commits")
+first_at=$(git -C "$top" log --no-walk --format=%at $commits 2>/dev/null | LC_ALL=C sort -n | sed -n 1p || true)   # author time of the oldest landed commit (the commit-to-main clock starts there), for the landings record
 [ "$rev" != HEAD ] || [ -z "$(git -C "$top" status --porcelain --untracked-files=no)" ] || echo "land-direct: note: uncommitted changes in $top are not landed (only the $ncommits commit(s))" >&2
 
 # ---- land-time checks, per commit
@@ -205,6 +228,7 @@ prepare_hooks() {
 }
 # run_hook NAME [ARGS]: runs the hook in the scratch worktree, bounded; its output goes to stderr. Returns its exit code (0 when there is no such hook).
 run_hook() { local n=$1; shift; [ -n "$hooks" ] && [ -x "$hooks/$n" ] || return 0
+  heavy_gate || return $?
   (cd "${hookcwd:-$wt}" && LAND_RESULT=$result LAND_SHA=$sha LAND_COMMITS=$ncommits LAND_TIER1_SECONDS=$t1 bounded "$st" "hook $n" "$hooks/$n" "$@") >&2; }
 
 # ---- a freeze (a person's: a named owner and an expiry) stops landing but for a fix or a revert. A RED main does not: whoever sees it reverts the commit that made it red with git revert.
@@ -215,7 +239,7 @@ holdcheck; freezecheck
 
 # Tier 1 is two stages, the gates command then the test command. t1stage STAGE DIR LOG runs one of them in DIR (no command = nothing to run); 0 = green.
 t1cmd() { case $1 in gates) echo "$LAND_GATES_CMD";; *) echo "$LAND_TEST_CMD";; esac; }
-t1stage() { local c; c=$(t1cmd "$1"); [ -z "$c" ] || { : > "$4"; (cd "$2" && LAND_FAILED_FILE=$4 bounded "$lt" "Tier 1 $1" bash -c "$c") >"$3" 2>&1; }; }   # $4: where the command may RECORD what failed (LAND_FAILED_FILE: one name per line)
+t1stage() { local c; c=$(t1cmd "$1"); [ -z "$c" ] || { heavy_gate; : > "$4"; (cd "$2" && LAND_FAILED_FILE=$4 bounded "$lt" "Tier 1 $1" bash -c "$c") >"$3" 2>&1; }; }   # $4: where the command may RECORD what failed (LAND_FAILED_FILE: one name per line)
 # inherited_red STAGE: a landing must not ADD a failure, and one already on the base is not its fault. The Tier 1 commands RECORD what failed, one name per line, in $LAND_FAILED_FILE (bin/run-tests-parallel does
 # it for the scripts it runs): every name this stage recorded must also be recorded by the same stage on the bare base commit (one extra run, only here, in a scratch worktree of its own, prepared like the landing's).
 # The lander compares two sets of names; it never reads the words of the output. Nothing recorded = no inheritance.
@@ -260,7 +284,7 @@ more() { [ "$attempt" -lt "$LAND_ATTEMPTS" ] && [ "$(date +%s)" -lt "$deadline" 
 # paths on stdin, the paths they can affect on stdout; identity when unset) one the other touches, the earlier verdict still describes this combination and Tier 1 is not run again. Anything unsure is a
 # run: the tool, hooks and settings moving ($LAND_HOME/, the hooks directory, the conf file), a provider that fails, a regenerated file, a protected path touched, a base that is not a descendant. Best effort by design: what the rule lets
 # through that Tier 1 would have caught is an escape, found by the release candidate (README 4.8), which is also what audits LAND_AFFECTS_CMD.
-affects() { if [ -n "$LAND_AFFECTS_CMD" ]; then (cd "$wt" && bounded "$st" "LAND_AFFECTS_CMD" bash -c "$LAND_AFFECTS_CMD"); else cat; fi; }
+affects() { if [ -n "$LAND_AFFECTS_CMD" ]; then heavy_gate; (cd "$wt" && bounded "$st" "LAND_AFFECTS_CMD" bash -c "$LAND_AFFECTS_CMD"); else cat; fi; }
 reuse_ok() {
   g merge-base --is-ancestor "$prev" "$bsha" || return 1
   g diff --name-only --no-renames "$prev" "$bsha" > "$run/moved.txt" || return 1
@@ -293,16 +317,26 @@ while :; do
   if [ "$regenned" = 1 ]; then
     [ -n "$LAND_REGEN_CMD" ] || stop 12 refused "generated files conflicted and LAND_REGEN_CMD is not set: they cannot be regenerated; not landing."
     echo "land-direct: generated files conflicted: took $base's and regenerating"
-    rc=0; (cd "$wt" && bounded "$st" "regenerate (conflict)" bash -c "$LAND_REGEN_CMD") >"$run/regen.log" 2>&1 || rc=$?
+    heavy_gate; rc=0; (cd "$wt" && bounded "$st" "regenerate (conflict)" bash -c "$LAND_REGEN_CMD") >"$run/regen.log" 2>&1 || rc=$?
     [ "$rc" = 0 ] || { logfile=$run/regen.log; tail -3 "$run/regen.log" >&2; stop 12 refused "the regeneration after a conflict in generated files failed (exit $rc; log: $run/regen.log); not landing."; }
   fi
   if [ -n "$LAND_GEN_CMD" ]; then   # always regenerated on the rebased tree: two commits that each regenerated correctly can disagree once both are on base
-    rc=0; (cd "$wt" && bounded "$st" "regenerate" bash -c "$LAND_GEN_CMD") >"$run/gen.log" 2>&1 || rc=$?
+    heavy_gate; rc=0; (cd "$wt" && bounded "$st" "regenerate" bash -c "$LAND_GEN_CMD") >"$run/gen.log" 2>&1 || rc=$?
     [ "$rc" = 0 ] || { logfile=$run/gen.log; tail -3 "$run/gen.log" >&2; stop 13 tier1 "the generated files cannot be regenerated (exit $rc; log: $run/gen.log); not landing."; }
   fi
   # the protected set, judged on what would land (the rebased tree against base): touching it is allowed; the hooks and Tier 1 must pass
   g diff --name-only "$bsha" > "$run/touched.txt"; export LAND_TOUCHED_FILE=$run/touched.txt; prot_hit=
   if [ ${#prot_globs[@]} -gt 0 ]; then while IFS= read -r f; do matches_any "$f" "${prot_globs[@]}" && prot_hit="$prot_hit $f"; done < "$run/touched.txt"; fi
+  # the secret gate's own files (docs/secrets-gate.md): protected when the BASE has .gitleaks.toml (its presence is the opt-in; the change cannot switch it off or on in the same landing). They land only on
+  # one conscious `Protected: <reason>` trailer in any commit of the landing; a rename or a deletion counts as touching the old path too.
+  if g cat-file -e "$bsha:.gitleaks.toml" 2>/dev/null; then
+    sec_hit=; g diff --name-only --no-renames "$bsha" > "$run/touched.secrets.txt"
+    while IFS= read -r f; do matches_any "$f" .gitleaks.toml .gitleaksignore '.githooks/*' && sec_hit="$sec_hit $f"; done < "$run/touched.secrets.txt"
+    if [ -n "$sec_hit" ]; then
+      sec_msgs=$(g log --format=%B "$bsha..HEAD" | tr -d '\r'); grep -qE '^Protected: ..*' <<<"$sec_msgs" || stop 12 refused "the secret gate's files are protected (the base has .gitleaks.toml):${sec_hit}; a change to them lands only with a 'Protected: <reason>' trailer in one of its commits; not landing."
+      prot_hit="$prot_hit$sec_hit"; echo "land-direct: the secret gate's files touched (${sec_hit# }): allowed by the Protected: trailer"
+    fi
+  fi
   export LAND_PROTECTED_TOUCHED=${prot_hit# }
   [ -z "$prot_hit" ] && echo "land-direct: protected set: none touched" || echo "land-direct: protected set: TOUCHED ($LAND_PROTECTED_TOUCHED): allowed, every gate must pass"
   if [ "${LAND_OWNER:-}" != 1 ]; then while IFS= read -r f; do   # a signing keys file that already exists changes only by its owner (a first install of one is not a change)
@@ -362,7 +396,7 @@ while :; do
   sleep "$(awk -v n="$attempt" -v r="$RANDOM" 'BEGIN { m = n / 2; if (m > 10) m = 10; printf "%.2f", m * r / 32768 }')"   # jitter, so losers do not collide again
 done
 # extra JSON keys from the json-fields hook: `key=value` lines, key [a-z_]+, value a number or [A-Za-z0-9._-]+ (anything else is null)
-if [ -n "$hooks" ] && [ -x "$hooks/json-fields" ]; then
+if [ -n "$hooks" ] && [ -x "$hooks/json-fields" ] && heavy_gate soft; then   # after the push: a host that refuses skips the hook (its extra keys are optional) and never fails a landing that is done
   jf=$(cd "$wt" && bounded "$st" "hook json-fields" "$hooks/json-fields" 2>/dev/null || true)
   while IFS='=' read -r k v; do [[ "$k" =~ ^[a-z_][a-z0-9_]*$ ]] || continue
     case $k in sha|commits|tier1_seconds|result|exit|validation|reason|log|files|base) continue;; esac
