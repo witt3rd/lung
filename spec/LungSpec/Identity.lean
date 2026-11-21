@@ -1,7 +1,6 @@
 import Lean.Data.Json
 import LungSpec.WorkItem
 import VbmMemory
-import VbmMemoryProofs
 /-! # LungSpec.Identity: an identity is a name for a memory (decision 0028, with the registry of 0029)
 
 Every agent is an ephemeral instance of a profile. A worker has no identity. An identity (Cookie, Forge, a project's steward, a portfolio's chief) is a NAME FOR A MEMORY and an inbox address; many instances of one
@@ -117,9 +116,11 @@ theorem attach_nodup (p : String) (i d : Option String) : (attach p i d).Nodup :
 
 example : (attach "being" (some "cookie") (some "lung")).Nodup := attach_nodup _ _ _
 
-/-- A worker (no identity given) has no identity scope: `VbmMemory.worker_no_identity_scope`. -/
-theorem attach_worker_has_no_identity (p : String) (d : Option String) (n : String) : Scope.identity n ∉ attach p none d :=
-  VbmMemory.worker_no_identity_scope ⟨p, none, d.toList⟩ rfl n
+/-- A worker (no identity given) has no identity scope (`VbmMemory.worker_no_identity_scope`, restated here so that this linked module need not import the library's proofs). -/
+theorem attach_worker_has_no_identity (p : String) (d : Option String) (n : String) : Scope.identity n ∉ attach p none d := by
+  intro h
+  have := (attach_identity_iff p none d n).1 h
+  simp at this
 
 example : attach "coder" none (some "lung") = [Scope.cls "coder", Scope.domain "lung"] := rfl
 
