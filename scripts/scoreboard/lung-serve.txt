@@ -2,4 +2,5 @@
 # Re-banked on purpose (JudgeRound, JudgeReport, SinkLaws): this executable links the LungSpec aggregator and carries the initialisers of its new modules (unwired). The unspecified mass did not rise.
 # Re-banked on purpose (MemoryWire, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (79629952 to 79630848 bytes).
 # Re-banked on purpose (MemoryPlan, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (79630848 to 79631744 bytes).
-lung-serve 25727 0 79631744
+# Re-banked on purpose (vbm-memory v0.1.0 and MemoryPort over it, unwired; the named memory re-bank, owner call 7): this executable links the LungSpec aggregator and carries the initialisers of the four vbm-memory modules; the unspecified mass did not rise (79631744 to 79634816 bytes).
+lung-serve 25727 0 79634816
