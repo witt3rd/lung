@@ -419,3 +419,12 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Owner:** the host's systemd; captain.
 - **Plan:** accept, because the user manager is already the owner of the scopes (decision 0051) and no other call stops every process of a unit.
 - **Covers:** `tool:systemctl`
+
+### T50. vbm-memory: verified agent memory as a pinned library (decision 0028)
+- **What:** the library `vbm-memory` (https://github.com/witt3rd/vbm-memory), vendored at a signed release (`vendor/vbm-memory/`, locked in `.land/pins.lock`): the scopes of memory, the note, the append-only bank with recall's eligibility and derived notes, and an instance's attachment, with their proofs.
+- **Enters:** `.land/pins.lock`, `lakefile.lean` (the `require`), `vendor/vbm-memory/`; `spec/LungSpec/MemoryPort.lean` and `spec/LungSpec/Identity.lean` import `VbmMemory` (the duplicate scope, note and store definitions are deleted). Not wired: no `impl/` module imports it.
+- **Assumes:** vendor/vbm-memory/docs/decisions/0001-vbm-memory.md: the library's own proofs; lung does **not** re-prove them: the gate checks that the bytes are the bytes of the signed release (`land-pin verify`).
+- **Test:** `land-pin verify`, first in `scripts/tier1.sh`.
+- **Owner:** the owner (the lock is `.land/pins.lock`); upstream vbm-memory is the same owner's.
+- **Plan:** verify, as T26.
+- **Covers:** `pin:vbm-memory`

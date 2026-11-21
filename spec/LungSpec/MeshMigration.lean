@@ -1,3 +1,4 @@
+import VbmMemory
 import LungSpec.Mesh
 import LungSpec.Identity
 /-! # LungSpec.MeshMigration: the bridge from the old mesh to identities (decision 0029 step 1, the EXPAND half)
@@ -31,7 +32,7 @@ def migrate (m : Mesh.Mesh) : Except Identity.Refusal Identity.Registry :=
   Identity.Registry.make (identitiesOf m)
 
 /-- An old scope as a new one: a profile is a class, an instance is an identity. -/
-def scopeOfOld : Mesh.Scope → Identity.Scope
+def scopeOfOld : Mesh.Scope → VbmMemory.Scope
   | .profile p => .cls p
   | .inst i => .identity i
 
@@ -121,15 +122,15 @@ theorem learns_agree (m : Mesh.Mesh) (i : Mesh.Instance) (hd : i.lifetime = Mesh
   simp only [Mesh.Mesh.learnsInto, hd] at hs
   split at hs
   · simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
-    rcases hs with rfl | rfl <;> simp [scopeOfOld, Identity.attach]
+    rcases hs with rfl | rfl <;> simp [scopeOfOld, Identity.attach, VbmMemory.Attach.scopes]
   · simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
     subst hs
-    simp [scopeOfOld, Identity.attach]
+    simp [scopeOfOld, Identity.attach, VbmMemory.Attach.scopes]
 
 /-- Witness: the steward `forge` (its profile teaches its class) learns into its identity and its class, both in the new attachment. -/
 example : sample.learnsInto ⟨"forge", "steward", .durable⟩ = [.inst "forge", .profile "steward"] ∧
     (sample.learnsInto ⟨"forge", "steward", .durable⟩).map scopeOfOld = [.identity "forge", .cls "steward"] ∧
-    Identity.attach "steward" (some "forge") none = [.identity "forge", .cls "steward"] := ⟨by rfl, by rfl, by rfl⟩
+    Identity.attach "steward" (some "forge") none = [.cls "steward", .identity "forge"] := ⟨by rfl, by rfl, by rfl⟩
 
 example : ∀ s ∈ sample.learnsInto ⟨"forge", "steward", .durable⟩, scopeOfOld s ∈ Identity.attach "steward" (some "forge") none :=
   learns_agree sample _ rfl

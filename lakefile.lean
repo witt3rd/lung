@@ -28,6 +28,9 @@ require «vbm-orchestrator» from "vendor/vbm-orchestrator"
 /-- The work dispatcher (decision 0042; vbm-dispatcher docs/decisions/0001): the pool's guard and chooser with the store's port laws, and the two machines of a host (its tick, a claimed item's run). -/
 require «vbm-dispatcher» from "vendor/vbm-dispatcher"
 
+/-- Verified agent memory (decision 0028; vbm-memory docs/decisions/0001): scopes, notes, the append-only bank, recall's eligibility and derived notes, and an instance's attachment. `LungSpec.MemoryPort` is lung's port restated over it. -/
+require «vbm-memory» from "vendor/vbm-memory"
+
 @[default_target]
 lean_lib Lung where
   srcDir := "impl"
