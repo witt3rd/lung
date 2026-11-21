@@ -22,15 +22,10 @@ def editorHeaders : String := LungSpec.CopilotLogin.editorHeaders
 /-- A login (`LungSpec.CopilotLogin.Login`): the GitHub token, the latest minted Copilot token and when to replace it. Its text shows no token. -/
 abbrev Login := LungSpec.CopilotLogin.Login
 
-/-- The store directory: `dir` when one is given (a test's), else `LUNG_OAUTH_DIR` when set and non-empty, else `<lung home>/oauth`
-(`LungSpec.CopilotLogin.storeDir`). A login is the operator's on this host, so it does not follow a run's `LUNG_HOME`. -/
-def storeDir (dir : Option String := none) : IO String := do
-  match dir with
-  | some d => pure d
-  | none => pure (LungSpec.CopilotLogin.storeDir (← IO.getEnv "LUNG_OAUTH_DIR") (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME"))
-
+/-- The file of a profile's login (`LungSpec.CopilotLogin.loginFile`): in `dir` when one is given (a test's), else in the store directory `LUNG_OAUTH_DIR` names, else `<lung home>/oauth`.
+A login is the operator's on this host, so it does not follow a run's `LUNG_HOME`. -/
 def storePath (profile : String) (dir : Option String := none) : IO System.FilePath := do
-  pure (LungSpec.CopilotLogin.storeFileIn (← storeDir dir) profile)
+  IO.ofExcept (LungSpec.CopilotLogin.loginFile dir (← IO.getEnv "LUNG_OAUTH_DIR") (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME") profile)
 
 /-- A profile name is a path component (`LungSpec.CopilotLogin.validProfile`). -/
 def validProfile (p : String) : Bool := LungSpec.CopilotLogin.validProfile p
@@ -44,7 +39,6 @@ def ownerOnly (dir : Bool) : IO.FileRight :=
   { user := { read := true, write := true, execution := dir } }
 
 def save (profile : String) (l : Login) (dir : Option String := none) : IO Unit := do
-  if let some e := LungSpec.CopilotLogin.profileError profile then throw (IO.userError e)
   let path ← storePath profile dir
   let dir := path.parent.getD "."
   IO.FS.createDirAll dir
@@ -52,17 +46,12 @@ def save (profile : String) (l : Login) (dir : Option String := none) : IO Unit 
   -- many agents of one host share this file and each refreshes the bearer into it: the temporary file is this writer's own
   -- (`tmpFile`: beside the file, named by pid and clock), owner-only before the secret is written, renamed over the old one (one atomic step): a reader sees the old file or the new, never a torn one
   let tmp := LungSpec.CopilotLogin.tmpFile path.toString (← IO.Process.getPID).toNat (← IO.monoNanosNow)
-  try
-    IO.FS.writeFile tmp ""                       -- create, restrict, only then write the secret
-    IO.setAccessRights tmp (ownerOnly false)
-    IO.FS.writeFile tmp (LungSpec.CopilotLogin.Login.toJson l).compress
-    IO.FS.rename tmp path          -- replaced whole
-  catch e =>
-    try IO.FS.removeFile tmp catch _ => pure ()
-    throw e
+  IO.FS.writeFile tmp ""                       -- create, restrict, only then write the secret
+  IO.setAccessRights tmp (ownerOnly false)
+  IO.FS.writeFile tmp (LungSpec.CopilotLogin.Login.toJson l).compress
+  IO.FS.rename tmp path          -- replaced whole
 
 def load (profile : String) (dir : Option String := none) : IO (Option Login) := do
-  if let some e := LungSpec.CopilotLogin.profileError profile then throw (IO.userError e)
   let path ← storePath profile dir
   if !(← path.pathExists) then return none
   match LungSpec.CopilotLogin.readLogin (← IO.FS.readFile path) with

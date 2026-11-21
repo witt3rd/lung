@@ -135,6 +135,12 @@ def storeDir (oauthDir lungHome home : Option String) : String :=
   | some d => if d.isEmpty then homeDir lungHome home ++ "/oauth" else d
   | none => homeDir lungHome home ++ "/oauth"
 
+/-- The file of a profile's login: in `dir` when one is given (a test's), else in `storeDir`. -/
+def loginFile (dir oauthDir lungHome home : Option String) (profile : String) : Except String String :=
+  match profileError profile with
+  | some e => .error e
+  | none => .ok (storeFileIn (dir.getD (storeDir oauthDir lungHome home)) profile)
+
 /-- **A non-empty `LUNG_OAUTH_DIR` is the store**, whatever `LUNG_HOME` and `HOME` are. -/
 theorem storeDir_wins (d : String) (hd : d.isEmpty = false) (lungHome home : Option String) : storeDir (some d) lungHome home = d := by
   simp [storeDir, hd]
@@ -155,6 +161,14 @@ theorem storeFileIn_compat (o lungHome home : Option String) (p : String) (h : o
     storeFileIn (storeDir o lungHome home) p = storeFile (homeDir lungHome home) p := by
   rcases h with rfl | rfl <;> simp [storeDir, storeFileIn, storeFile, String.append_assoc]
 
+/-- With no explicit directory, a login lies in the store directory. -/
+theorem loginFile_none (o h u : Option String) (p : String) (hp : validProfile p = true) : loginFile none o h u p = .ok (storeFileIn (storeDir o h u) p) := by
+  simp [loginFile, profileError, hp]
+
+/-- A bad profile names no file. -/
+theorem loginFile_bad (d o h u : Option String) (p : String) (hp : validProfile p = false) : loginFile d o h u p = .error badProfileMsg := by
+  simp [loginFile, profileError, hp]
+
 /-- Non-vacuity: a non-empty `LUNG_OAUTH_DIR` wins over a home that is set. -/
 example : storeDir (some "/o") (some "/h") (some "/u") = "/o" := by decide
 /-- Non-vacuity: unset and empty give the old directory. -/
@@ -162,6 +176,10 @@ example : storeDir none (some "/h") (some "/u") = "/h/oauth" ∧ storeDir (some 
 /-- Non-vacuity: the result does not move with `LUNG_HOME`. -/
 example : storeDir (some "/o") (some "/a") none = storeDir (some "/o") none (some "/b") := by decide
 /-- Non-vacuity: the old file and the new one are the same path. -/
+example : loginFile none (some "/o") (some "/h") none "p" = .ok "/o/github-copilot--p.json" := by
+  rw [loginFile_none _ _ _ _ (by simp [validProfile]; decide)]; rfl
+example : loginFile none (some "/o") (some "/h") none "../x" = .error badProfileMsg := by
+  rw [loginFile_bad _ _ _ _ _ (by simp [validProfile])]
 example : storeFileIn (storeDir none (some "/h") none) "p" = storeFile "/h" "p" := by decide
 
 /-! ### Writing it whole -/

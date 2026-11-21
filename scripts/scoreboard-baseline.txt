@@ -1,6 +1,7 @@
 # name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/<name>; lower is better)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)
 # Re-banked on purpose (the judge's round records, LungSpec.JudgeRound and LungSpec.JudgeReport): the five executables that link the LungSpec aggregator carry the initialisers of its two new modules (+1.8 to +2.6 KB each; lung-work and lung-protected do not link it and did not move). The unspecified masses did not rise; lung-judge-report is a new binary (its first floor).
-lung-agent 63072 0 82443944
+# Re-banked on purpose (the Copilot credential store directory, `LungSpec.CopilotLogin.storeDir`/`loginFile`/`tmpFile` and their theorems): lung-agent's unspecified mass FELL (63072 to 62994) and its executable grew 384 bytes for the new spec definitions it links; no other binary moved.
+lung-agent 62994 0 82444328
 lung-orchestrate 14982 0 81497832
 lung-dispatch 17726 0 79502336
 lung-queue 9494 0 84955368
