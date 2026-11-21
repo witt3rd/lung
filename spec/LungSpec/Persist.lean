@@ -54,6 +54,12 @@ def journaled (C : Core) : Core where
     rcases hx with rfl | hx
     · rfl
     · exact C.cancel_starts_nothing p s h x hx
+  -- the journaled step is `persist e` then the step's own effects: for a memory block, the record of the block and nothing else
+  memory_records_only := fun p s k h n hi x hx => by
+    simp only [List.mem_cons] at hx
+    rcases hx with rfl | hx
+    · exact ⟨_, rfl⟩
+    · exact C.memory_records_only p s k h n hi x hx
 
 /-- **Journal-before-effect.** The first effect of every step is the record of its input. -/
 theorem journaled_persists_first (C : Core) (p : Profile) (s : C.State) (e : SEvent) :

@@ -196,7 +196,7 @@ theorem turnStep_call_needs_budget (p : Profile) (t : Turn) (hI : Turn.Inv p t) 
       have hc := settleGate_call _ _ _ h (hheld hh)
       exact (canCall_iff _).1 hc
     · simp at h
-  | memoryReply _ _ => simp [turnStep] at h
+  | memoryReply _ _ _ => simp [turnStep] at h
   | tick _ => simp [turnStep] at h
 
 /-- The statement of `CallsNeedBudget` (System.lean) holds for the tool-carrying machine. -/
@@ -355,7 +355,7 @@ theorem turnStep_sends (p : Profile) (t : Turn) (e : SEvent) {to : ActorId} {pl 
     · obtain ⟨h1, h2⟩ := pair_eq hts
       rw [← h1]; rw [← h2] at h; exact settleGate_sends _ _ _ h
     · simp only [Prod.mk.injEq] at hts; obtain ⟨rfl, rfl⟩ := hts; simp at h
-  | memoryReply _ _ => simp only [turnStep, Prod.mk.injEq] at hts; obtain ⟨rfl, rfl⟩ := hts; simp at h
+  | memoryReply _ _ _ => simp only [turnStep, Prod.mk.injEq] at hts; obtain ⟨rfl, rfl⟩ := hts; simp at h
   | tick _ => simp only [turnStep, Prod.mk.injEq] at hts; obtain ⟨rfl, rfl⟩ := hts; simp at h
 
 /-! ## The remaining clauses, stated for the machine that runs -/

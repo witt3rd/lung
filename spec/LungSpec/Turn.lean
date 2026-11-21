@@ -44,11 +44,6 @@ def refusalPayload : ToolOutcome → Payload
   | .repeated => .failure .doomLoop
   | _ => .failure .config
 
-/-- A result from a handler: its excerpted text if it fits the agent's admission cap, a typed failure otherwise, so
-admission can never refuse it and the call stays paired. -/
-def resultPayload (cap handle size : Nat) : Payload :=
-  if size ≤ cap then .ref handle size else .failure .oversized
-
 /-- A reply with calls runs them on a normal turn; on the final call only when the profile has a finish tool (the contract: the last call keeps the edit tool, `LungSpec.Outcome`). -/
 def toolTurn (p : Profile) (t : Turn) (calls : List ToolCall) : Bool :=
   decide (t.agent.phase = .awaitLlm) && !t.agent.cancelled && (!t.agent.req.final || decide (p.finishTool ≠ 0)) && !t.agent.req.handoff &&
@@ -147,6 +142,7 @@ def turnStep (p : Profile) (t : Turn) : SEvent → Turn × List SEffect
     else (t, [])
   | .gateDone pass h n =>
     if t.checking && t.held.isSome then t.settleGate pass (resultPayload t.agent.admitCap h n) else (t, [])
+  | .memoryReply _ h n => ({ t with agent := t.agent.remember h n }, [])   -- a recalled block is appended to the context; nothing is asked of the world, and nothing about the turn (held reply, batch, answers, finish check) changes
   | _ => (t, [])
 
 /-! ## Invariant -/
@@ -348,7 +344,12 @@ theorem turnStep_inv (p : Profile) (t : Turn) (h : Turn.Inv p t) (e : SEvent) : 
       · rename_i hnc
         exact inv_held p _ hi hph hh (waiting_of_not_complete _ (by simpa using hnc))
     · exact h
-  | memoryReply _ _ => simpa [turnStep] using h
+  | memoryReply _ hd n =>
+    obtain ⟨⟨hw, hs⟩, h1, h2, h3⟩ := h
+    simp only [turnStep]
+    refine ⟨⟨remember_wf hw hd n, ?_⟩, h1, ?_, h3⟩
+    · simpa [remember_spent] using hs
+    · intro hh; rw [show ({ t with agent := t.agent.remember hd n } : Turn).agent.phase = t.agent.phase from remember_phase _ _ _]; exact h2 hh
   | tick _ => simpa [turnStep] using h
   | gateDone pass hd n =>
     simp only [turnStep]
@@ -447,7 +448,7 @@ theorem turnStep_effOk (p : Profile) (t : Turn) (e : SEvent) : ∀ x ∈ (turnSt
       · exact settle _ x hx
       · simp at hx
     · simp at hx
-  | memoryReply _ _ => simp [turnStep] at hx
+  | memoryReply _ _ _ => simp [turnStep] at hx
   | tick _ => simp [turnStep] at hx
   | gateDone pass hd n =>
     simp only [turnStep] at hx
@@ -513,7 +514,7 @@ theorem turnStep_spent (p : Profile) (t : Turn) (e : SEvent) : (turnStep p t e).
       · exact settleOr_spent p _
       · exact Nat.le_refl _
     · exact Nat.le_refl _
-  | memoryReply _ _ => simp [turnStep]
+  | memoryReply _ hd n => simp [turnStep, remember_spent]
   | tick _ => simp [turnStep]
   | gateDone pass hd n =>
     simp only [turnStep]
@@ -547,6 +548,7 @@ def turnCore : Core where
   cancel_starts_nothing := fun p t _ x hx => by
     have := (cancel_step (continues := fun _ => false) (s := t.agent)).1
     simp [turnStep, delegate, agentStepH, this] at hx
+  memory_records_only := fun _ _ _ _ _ _ x hx => by simp [turnStep] at hx
 
 /-! ## Pairing and order (the protocol's point) -/
 

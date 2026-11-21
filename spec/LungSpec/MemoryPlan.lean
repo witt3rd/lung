@@ -5,7 +5,7 @@ import VbmWork
 
 `MemoryWire` is the protocol of a remote, untrusted memory provider. This module is WHEN and WHERE and WHAT: when a run recalls, where the recalled block goes in the context, what a run retains and
 under which key, and the order of the facts the journal holds, written as total functions over typed data. **Unwired**: nothing in `impl/` or the agent machine imports it, no handler performs it, and
-there is no `memoryReply` (that is slice 5); behaviour does not change. No judgement of lung's anywhere: a recall is the provider's ranking, a retain is the typed outcome, and a word is never read.
+the machine's `memoryReply` is slice 5 (`LungSpec.MemoryBlock`, also unwired); behaviour does not change. No judgement of lung's anywhere: a recall is the provider's ranking, a retain is the typed outcome, and a word is never read.
 No size limit of ours: the recalled block goes through the existing admission door (`LungSpec.intake`), whose cap the window derives.
 
 * **When to recall** (`recallDue`): the switch is on, the attached scopes are not empty, and the moment is the commission or a session round; never a model call (`recallDue_iff`, `recall_once`).
@@ -23,7 +23,7 @@ No size limit of ours: the recalled block goes through the existing admission do
   nothing is retained.
 
 What is NOT proved: that the handler performs the plan in this order (slice 6 and 7); that the provider ranks well, reports a bank, a source or its retention truthfully (a confidentiality assumption of
-the trust ledger); that the wire carries a score (`Hit.score` is the provider's typed number: `MemoryWire.Record` has none yet, so the decoder that fills it is slice 5's); that a reply is paired with
+the trust ledger); that the wire carries a score (`Hit.score` is the provider's typed number: `MemoryWire.Record` has none yet, so the decoder that fills it is a later slice's); that a reply is paired with
 its request (a missing reply is `unavailable transport`, the handler's); that `Nat.repr` is injective, which would make `Run.key` injective (the toolchain's); that a model obeys a quotation as data. -/
 namespace LungSpec.MemoryPlan
 open LungSpec.MemoryWire (Record Reason Outcome Request RetainOutcome RecallReply RetainReply Attestation settle settleRetain renderOutcome render)

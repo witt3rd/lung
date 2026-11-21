@@ -91,7 +91,7 @@ def SEvent.toJson : SEvent → Json
       ("calls", Json.arr (cs.toArray.map callJson))]
   | .llmFailed f => Json.mkObj [("k", "llm_failed"), ("f", Completion.toJson (.failed f))]
   | .toolDone r h n => Json.mkObj [("k", "tool_done"), ("id", r.callId), ("r", outcomeJson r.outcome), ("h", h), ("sz", n)]
-  | .memoryReply k p => Json.mkObj [("k", "memory_reply"), ("key", k), ("p", p)]
+  | .memoryReply k h n => Json.mkObj [("k", "memory_reply"), ("key", k), ("h", h), ("sz", n)]
   | .tick now => Json.mkObj [("k", "tick"), ("now", now)]
   | .gateDone pass h n => Json.mkObj [("k", "gate_done"), ("pass", pass), ("h", h), ("sz", n)]
   | .cancel => Json.mkObj [("k", "cancel")]
@@ -109,7 +109,7 @@ def SEvent.ofJson (j : Json) : Except String SEvent := do
     | .failed f => pure (.llmFailed f)
     | .reply .. => throw "llm_failed record holds a reply"
   | "tool_done" => pure (.toolDone ⟨← nat "id", ← outcomeOfJson (← j.getObjVal? "r")⟩ (← nat "h") (← nat "sz"))
-  | "memory_reply" => pure (.memoryReply (← nat "key") (← nat "p"))
+  | "memory_reply" => pure (.memoryReply (← nat "key") (← nat "h") (← nat "sz"))
   | "tick" => pure (.tick (← nat "now"))
   | "gate_done" => pure (.gateDone (← (← j.getObjVal? "pass").getBool?) (← nat "h") (← nat "sz"))
   | "cancel" => pure .cancel
@@ -174,7 +174,7 @@ theorem sevent_roundtrip (e : SEvent) : SEvent.ofJson (SEvent.toJson e) = .ok e 
     obtain ⟨id, o⟩ := r
     have h1 : SEvent.ofJson (SEvent.toJson (.toolDone ⟨id, o⟩ h n)) = (outcomeOfJson (outcomeJson o)).bind (fun o' => pure (.toolDone ⟨id, o'⟩ h n)) := rfl
     rw [h1, outcome_roundtrip]; rfl
-  | memoryReply k p => rfl
+  | memoryReply k h n => rfl
   | gateDone pass h n => cases pass <;> rfl
   | tick now => rfl
   | cancel => rfl

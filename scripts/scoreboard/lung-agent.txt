@@ -4,4 +4,5 @@
 # Re-banked on purpose (MemoryWire, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (82450024 to 82450728 bytes).
 # Re-banked on purpose (MemoryPlan, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (82450728 to 82451496 bytes).
 # Re-banked on purpose (vbm-memory v0.1.0 and MemoryPort over it, unwired; the named memory re-bank, owner call 7): this executable links the LungSpec aggregator and carries the initialisers of the four vbm-memory modules; the unspecified mass did not rise (82451496 to 82454504 bytes).
-lung-agent 62994 0 82454504
+# Re-banked on purpose (memoryReply in the agent machine, slice 5 of the memory plan, unwired: `Agent.remember`, its `Core` fields and `LungSpec.MemoryBlock`): spec code newly linked, no handler or impl change; the unspecified mass did not rise (82454504 to 82457576 bytes).
+lung-agent 62994 0 82457576

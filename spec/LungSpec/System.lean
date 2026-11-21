@@ -57,7 +57,7 @@ inductive SEvent where
   | llmReply (text : Payload) (usage : Nat) (calls : List ToolCall) (truncated : Bool)
   | llmFailed (f : ProviderFailure)
   | toolDone (r : ToolResult) (handle : Nat) (size : Nat)   -- one call's result; `handle` names its (excerpted) text in the store
-  | memoryReply (key : Nat) (payload : Nat)
+  | memoryReply (key : Nat) (handle : Nat) (size : Nat)   -- a recalled memory block: `key` names the read it answers, `handle` its (already admitted) text in the store, `size` its estimate; never an instruction (`memory_cannot_prompt`)
   | gateDone (pass : Bool) (handle : Nat) (size : Nat)   -- the verifier's verdict on a finish; on a refusal `handle` names its feedback text
   | tick (now : Nat)
   | cancel
@@ -113,6 +113,16 @@ structure Core where
     ∀ x ∈ (step p s e).2, ∀ q b, x = .commission q b → q ∈ p.kids
   -- a cancel is always honoured: no work is started by the cancelling step
   cancel_starts_nothing : ∀ p s, Inv p s → ∀ x ∈ (step p s .cancel).2, x.acts = false
+  -- a recalled memory block is DATA: the step that takes it asks the world for nothing but the record of the event itself (no send, no model call, no tool, no cancel, no child, no gate)
+  memory_records_only : ∀ p s k h n, Inv p s → ∀ x ∈ (step p s (.memoryReply k h n)).2, ∃ e, x = .persist e
+
+/-- **A recalled memory cannot prompt** (the memory twin of `an_observer_cannot_prompt`): the step that takes a memory block asks the world for nothing that acts (no model call, no tool, no child, no gate),
+so recalled text cannot start work; and it asks for no send and no cancel either (`memory_records_only`), so it cannot steer or stop. Generic over every `Core`. -/
+theorem memory_cannot_prompt (C : Core) (p : Profile) (s : C.State) (k h n : Nat) (hi : C.Inv p s) :
+    ∀ x ∈ (C.step p s (.memoryReply k h n)).2, x.acts = false := by
+  intro x hx
+  obtain ⟨e, rfl⟩ := C.memory_records_only p s k h n hi x hx
+  rfl
 
 /-! ## The boundary: what each handler promises (L4) -/
 
@@ -125,6 +135,32 @@ structure HandlerSpec where
     (∃ t u cs tr, e = .llmReply t u cs tr) ∨ (∃ f, e = .llmFailed f)
   -- a tool batch is answered per call, by that call's id (pairing)
   tools_paired : ∀ b e, answers (.runTools b) e → ∃ r h n, e = .toolDone r h n ∧ ∃ c ∈ b, c.id = r.callId
+  -- a memory read is answered by exactly one `memoryReply`, naming that read's key. A provider that is down, slow or garbled is not a missing answer: its typed failure IS the answer, a
+  -- block that is one fixed line (`MemoryWire.renderOutcome (.unavailable r)`), so the run goes on and nothing waits on memory
+  memory_answers : ∀ k e, answers (.memory (.read k)) e → ∃ h n, e = .memoryReply k h n
+  -- a memory write has no answering event: its settlement (retained or not) is a journal fact (`MemoryPlan.Fact`), never an input of the machine
+  memory_write_silent : ∀ k v e, ¬ answers (.memory (.write k v)) e
+
+/-- **Non-vacuity**: the clauses of `HandlerSpec` can all hold at once. A handler that answers a model call with a reply or a failure, a tool batch with one result per call id, a memory read with a
+`memoryReply` of its key, and a memory write with nothing, is a `HandlerSpec`. -/
+noncomputable def exampleHandler : HandlerSpec where
+  answers x e := match x, e with
+    | .callLlm _, .llmReply .. => True
+    | .callLlm _, .llmFailed _ => True
+    | .runTools b, .toolDone r _ _ => ∃ c ∈ b, c.id = r.callId
+    | .memory (.read k), .memoryReply k' _ _ => k' = k
+    | _, _ => False
+  llm_completes := fun r e h => by
+    cases e <;> simp_all
+  tools_paired := fun b e h => by
+    cases e <;> simp_all
+  memory_answers := fun k e h => by
+    cases e <;> simp_all
+  memory_write_silent := fun k v e h => by
+    cases e <;> simp_all
+
+/-- The memory clause is met by a real answer: the example handler answers the read of key 7 with the block `(handle 3, size 5)`. -/
+example : exampleHandler.answers (.memory (.read 7)) (.memoryReply 7 3 5) := rfl
 
 /-! ## Executions -/
 

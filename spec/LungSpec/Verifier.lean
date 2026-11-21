@@ -115,7 +115,7 @@ theorem turnStep_roundsOk (p : Profile) (t : Turn) (h : RoundsOk p t) (e : SEven
       · exact settleOr_roundsOk p _ h
       · exact h
     · exact h
-  | memoryReply _ _ => simp only [turnStep]; exact h
+  | memoryReply _ _ _ => simp only [turnStep]; exact h
   | tick _ => simp only [turnStep]; exact h
   | gateDone pass hd n =>
     simp only [turnStep]

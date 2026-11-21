@@ -17,6 +17,51 @@ def liftStep (r : Agent × List Effect) : Agent × List SEffect := (r.1, r.2.map
 def agentInit (p : Profile) : Agent :=
   Agent.init p.limits.budget p.limits.reserve p.limits.admitCap p.limits.window p.limits.followCap
 
+/-- A result from a handler: its excerpted text if it fits the agent's admission cap, a typed failure otherwise, so
+admission can never refuse it and the call stays paired. -/
+def resultPayload (cap handle size : Nat) : Payload :=
+  if size ≤ cap then .ref handle size else .failure .oversized
+
+theorem resultPayload_size (cap handle size : Nat) : (resultPayload cap handle size).size ≤ cap := by
+  unfold resultPayload; split <;> simp_all [Payload.size]
+
+/-- **Remember** (`memoryReply`): a recalled memory block enters the context as ONE block, appended at the end, through the same admission door as a tool result (`resultPayload`: whole if its stored
+text fits the cap, a typed `oversized` failure otherwise, never refused, never a hole). Nothing but `ctx` changes (`remember_ctx_only`): not the phase, the budget, the pending steers, the follow-ups, the call in
+flight or the cancel flag. So it cannot start, steer or stop work, and no effect comes with it. Before the commission (`idle`) the block goes in ahead of the brief, which is how a recall precedes the first call;
+while a call is in flight it is appended behind that call's context (`Wf`'s prefix clause is kept) and ahead of its reply; after the end (`done`, `failed`) it is dropped: nothing reads that context again. The
+source stamped on it is the commissioner's, as every machine-made block's is (a tool result, a handoff note): the quotation fence of `MemoryWire.render` is what marks it as data. -/
+def _root_.LungSpec.Agent.remember (s : Agent) (h n : Nat) : Agent :=
+  match s.phase with
+  | .idle | .awaitLlm => { s with ctx := s.ctx ++ [.user s.parent (resultPayload s.admitCap h n)] }
+  | .done | .failed => s
+
+/-- **Only the context changes**: whatever the phase, putting the context back as it was gives the agent it was. The phase, budget, grace, attempts, call in flight, epoch, cancel flag, steers and follow-ups are all
+untouched, so a memory block starts no call, steers nothing and stops nothing. -/
+theorem remember_ctx_only (s : Agent) (h n : Nat) : { s.remember h n with ctx := s.ctx } = s := by
+  unfold Agent.remember; split <;> rfl
+
+theorem remember_spent (s : Agent) (h n : Nat) : (s.remember h n).spent = s.spent := by
+  unfold Agent.remember; split <;> rfl
+
+theorem remember_phase (s : Agent) (h n : Nat) : (s.remember h n).phase = s.phase := by
+  unfold Agent.remember; split <;> rfl
+
+/-- The invariant survives: the block is admitted (it fits the cap or is a typed failure) and the call in flight keeps its prefix. -/
+theorem remember_wf {s : Agent} (hw : s.Wf) (h n : Nat) : (s.remember h n).Wf := by
+  unfold Agent.remember
+  split
+  all_goals first | exact hw | skip
+  all_goals
+    obtain ⟨h1, h2, h3, h4, h4e, h5⟩ := hw
+    refine ⟨h1, h2, h3, fun hp => (h4 hp).trans (List.prefix_append _ _), h4e, ?_⟩
+    intro b hb
+    simp only [List.mem_append, List.mem_singleton] at hb
+    rcases hb with ((hb | rfl) | hb) | hb
+    · exact h5 b (by simp [hb])
+    · exact resultPayload_size _ _ _
+    · exact h5 b (by simp [hb])
+    · exact h5 b (by simp [hb])
+
 /-- The agent's step over the closed alphabets. -/
 def agentStepS (continues : Payload → Bool) (s : Agent) : SEvent → Agent × List SEffect
   | .deliver .observer e => (s, [.send e.sender (.failure .forbidden)])
@@ -24,6 +69,7 @@ def agentStepS (continues : Payload → Bool) (s : Agent) : SEvent → Agent × 
   | .llmReply t u _ _ => liftStep (agentStepH continues s (.sys (.llmReply t u)))
   | .llmFailed f => liftStep (agentStepH continues s (.sys (.llmFailed f)))
   | .cancel => liftStep (agentStepH continues s .cancel)
+  | .memoryReply _ h n => (s.remember h n, [])
   | _ => (s, [])
 
 /-- Today's agent permits exactly what it emits: sends and model calls. Everything else is denied until its
@@ -85,7 +131,7 @@ theorem agentStepS_effs (continues : Payload → Bool) (s : Agent) (e : SEvent) 
   | llmFailed f => exact key _ hx
   | cancel => exact key _ hx
   | toolDone _ _ _ => simp [agentStepS] at hx
-  | memoryReply _ _ => simp [agentStepS] at hx
+  | memoryReply _ _ _ => simp [agentStepS] at hx
   | tick _ => simp [agentStepS] at hx
   | gateDone _ _ _ => simp [agentStepS] at hx
 
@@ -99,7 +145,7 @@ theorem agentStepS_state (continues : Payload → Bool) (s : Agent) (e : SEvent)
   | llmFailed f => exact key _
   | cancel => exact key _
   | toolDone _ _ _ => exact ⟨hw, Nat.le_refl _⟩
-  | memoryReply _ _ => exact ⟨hw, Nat.le_refl _⟩
+  | memoryReply _ h n => exact ⟨remember_wf hw h n, Nat.le_of_eq (remember_spent s h n)⟩
   | tick _ => exact ⟨hw, Nat.le_refl _⟩
   | gateDone _ _ _ => exact ⟨hw, Nat.le_refl _⟩
 
@@ -125,6 +171,7 @@ def agentCore (continues : Payload → Bool) : Core where
   cancel_starts_nothing := fun p s _ x hx => by
     have := (cancel_step (continues := continues) (s := s)).1
     simp [agentStepS, liftStep, agentStepH, this] at hx
+  memory_records_only := fun _ _ _ _ _ _ x hx => by simp [agentStepS] at hx
 
 /-- The system theorem, instantiated: the existing agent never overruns the spend cap its profile gave it, in any execution. -/
 theorem agent_left_within_cap (continues : Payload → Bool) (p : Profile) (hp : p.Wf) {s : Agent}

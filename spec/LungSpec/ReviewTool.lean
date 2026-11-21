@@ -424,7 +424,7 @@ theorem entryReports_same (es : List Entry) (h : Nat) (content : String) (calls 
     | .deliver ch env => rfl
     | .llmFailed f => rfl
     | .toolDone r hd n => rfl
-    | .memoryReply k p => rfl
+    | .memoryReply k hd n => rfl
     | .tick n => rfl
     | .gateDone b hd n => rfl
     | .cancel => rfl
