@@ -23,3 +23,4 @@ Lung.Interp interpreter scripts/test_core_recover.sh+scripts/test_core_steer.sh+
 Lung.Roles roles scripts/test_instructions.sh needs=AGENTS.md
 Lung.CoreMain cli scripts/test_cli.sh+scripts/test_models.sh+scripts/test_limits.sh+scripts/test_journal_sig.sh+scripts/test_core_recover.sh needs=auth,models,limits,verify-journal,--recover
 Lung.Instances instance-index lung-check(scripts/tier1.sh)+scripts/test_host.sh+scripts/test_heartbeat.sh needs=SIGKILL,SIGSTOP,retire,unknown
+Lung.Memory memory lung-check(scripts/tier1.sh)

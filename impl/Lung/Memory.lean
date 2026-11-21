@@ -1,0 +1,47 @@
+import LungSpec.MemoryRun
+import Lung.Http
+/-! `Lung.Memory`: the memory provider (`lung-memory/1`, `LungSpec.MemoryWire`) reached through the one HTTP request this repository has (`Lung.httpPost`, `substrate/http.c`): no new C, no new extern.
+UNWIRED: nothing in `CoreMain` or the interpreter calls it (slice 6 of the Prospecta-as-memory plan; slice 7 wires the recall).
+
+What is the spec's, and not this file's: every decision (`LungSpec.MemoryRun`): which requests may be sent (`askPlan`, `retainPlan`), what a failed call is (`reasonOfError`), what a reply is (`recallReplyOf`, `retainReplyOf`),
+what survives (`askOutcome`: ZDR, scope, the merge) and the host profile's keys (`settingsOf`). This file only moves bytes: it reads the bearer from the environment variable the profile NAMES, posts, and hands the result to the spec.
+**It never throws and never prints**: a failure is a typed `unavailable` outcome; the bearer goes to the transport and to nothing else (the spec's programs have no bearer among their inputs, so no outcome can hold it).
+
+**Trusted** (the trust-ledger entry, `module:Lung.Memory`, lands with the wiring slice: the gate derives its required keys from what `lung-agent` reaches, and an unwired module is not reached, so an entry now would be padding and fail): H1-H5 of the C
+client (docs/trust-boundary.md), that the provider reports a record's bank truthfully (the scope check compares the bank it SAYS), and that it tells the truth about retention (the zero-data-retention attestation is its claim). Not assumed for safety: that it ranks
+well, that its records are true, that it answers at all, or that its text is harmless (a fenced quotation, `MemoryWire.fence_unforgeable`; it cannot prompt, `memory_cannot_prompt`). The provider's URL is data in the host profile, never a literal here.
+
+The only number is the silence deadline (`memory_timeout_ms` in the host profile: the transport's, every byte received restarts it; the harm it prevents is a hung connection holding the run's start; `docs/limits.md`). -/
+open LungSpec
+
+namespace Lung.Memory
+
+/-- One POST: the url, the bearer, the body, the silence deadline in ms (`Lung.httpPost`'s shape). The seam the conformance suite replaces with an in-process provider. -/
+abbrev Transport := String → String → String → UInt32 → IO String
+
+/-- The real transport: the substrate's HTTP request. -/
+def http : Transport := fun url bearer body ms => Lung.httpPost url bearer body ms
+
+/-- One call as the spec's programs take it: the body in, the result out; a failure is the error text, never an exception. -/
+abbrev Post := String → IO (Except String String)
+
+/-- The call with a bearer in hand: a transport failure is the error text; no bearer sends nothing (`MemoryRun.noBearerText`). -/
+def poster (tr : Transport) (s : MemoryRun.Settings) (token : Option String) (body : String) : IO (Except String String) :=
+  match token with
+  | none => pure (.error (MemoryRun.noBearerText s.tokenEnv))
+  | some t => do try return .ok (← tr s.url t body s.timeoutMs.toUInt32) catch e => return .error (toString e)
+
+/-- **The connection**: the bearer is read from the environment variable the profile NAMES, now, and held by the returned call alone. -/
+def connect (tr : Transport) (s : MemoryRun.Settings) : IO Post := do
+  pure (poster tr s (MemoryRun.bearerOf (← IO.getEnv s.tokenEnv)))
+
+/-- **Recall for the task**: one lookup per attached bank (`MemoryPlan.lookups`), the outcome the spec settles. -/
+def recallTask (p : Post) (c : MemoryPlan.Config) (msg : String) : IO MemoryWire.Outcome := MemoryRun.ask p c (MemoryPlan.lookups c msg)
+
+/-- **Search** the attached banks for a query. -/
+def searchBanks (p : Post) (c : MemoryPlan.Config) (query : String) : IO MemoryWire.Outcome := MemoryRun.ask p c (MemoryRun.searches c query)
+
+/-- **Retain** a note (`MemoryPlan.Run.note`): the key makes a retry write nothing twice. -/
+def retainNote (p : Post) (c : MemoryPlan.Config) (n : MemoryPlan.Note) : IO MemoryWire.RetainOutcome := MemoryRun.retain p c n
+
+end Lung.Memory
