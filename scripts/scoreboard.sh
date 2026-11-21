@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The scoreboard (decision 0047, docs/roadmap-to-vbm.md section 3; the floor is decision 0064): how lung stands against VBM, per shipped binary, and how much its changes overlap. ONE command, no arguments to read:
 #   scripts/scoreboard.sh            print the table and the overlap lists
-#   scripts/scoreboard.sh --check    exit 1 if any binary's UNSPECIFIED MASS rose against scripts/scoreboard-baseline.txt (a floor that only falls) or its deciding mass is above 0; it first runs the --selftest
-#   scripts/scoreboard.sh --write    record improvements (and new binaries) in the baseline; it never records a higher unspecified mass, and always banks deciding 0
+#   scripts/scoreboard.sh --check    exit 1 if any binary's UNSPECIFIED MASS rose against its file scripts/scoreboard/<binary>.txt (a floor that only falls) or its deciding mass is above 0; it first runs the --selftest
+#   scripts/scoreboard.sh --write    record improvements (and new binaries) in the binary's own file, touching only the files that changed; it never records a higher unspecified mass, and always banks deciding 0
 #   scripts/scoreboard.sh --selftest the decision functions on synthetic numbers, each shown able to fail (no build): a planted rise of unspecified mass fails, a deletion of spec mass with it unchanged PASSES, a rise of deciding mass fails
-# The SIZE of each shipped executable is a second metric, `exe-bytes-<name>` (unit bytes, lower is better): the byte size of `.lake/build/bin/<name>`, an exact integer read by `stat`. It has the same kind of floor (the fourth column of the baseline; it only falls; --write banks a fall and never a rise).
+# The SIZE of each shipped executable is a second metric, `exe-bytes-<name>` (unit bytes, lower is better): the byte size of `.lake/build/bin/<name>`, an exact integer read by `stat`. It has the same kind of floor (the fourth column of its baseline file; it only falls; --write banks a fall and never a rise).
 # A binary that is not built is a typed refusal of that metric (printed as `refused`, red under --check, never recorded as zero or as a floor). docs/scorecard.md says why the size is measured.
 # A binary's numbers are scripts/ClosureGate.lean over that binary's own entry (the gate had only ever been pointed at lung-agent). The FLOOR is (a) deciding mass 0 and (b) the ABSOLUTE UNSPECIFIED MASS: refined + handler +
 # boundary + UNVERIFIED expression nodes (what the gate counts as not specified; the toolchain, the C substrate and the guest are outside it), lower is better. The specified share (spec / executed) is REPORTED, never a floor:
@@ -13,7 +13,8 @@
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
-base=scripts/scoreboard-baseline.txt; mode=${1:-}
+# One baseline file per binary (factor for disjointness: a landing that re-banks one binary edits one file; a new binary adds a file, nothing shared is edited). A file holds `#` comment lines (the recorded reasons) and one data line: name unspecified deciding exe-bytes.
+basedir=scripts/scoreboard; mode=${1:-}
 # The floor, as two pure decisions over typed numbers (the --selftest shows each can fail).
 # held UNSPEC DECIDING FLOOR : the unspecified mass did not rise above its floor ("-" = no floor yet) and the deciding mass is 0
 held() { { [ "$3" = - ] || [ "$1" -le "$3" ]; } && [ "$2" -eq 0 ]; }
@@ -55,7 +56,7 @@ if [ "$mode" = --check ]; then selftest || exit 1; fi
 entries=("lung-agent Lung.CoreMain main" "lung-orchestrate Lung.OrchestrateMain Lung.OrchestrateMain.main" "lung-dispatch Lung.DispatchMain Lung.DispatchMain.main" "lung-queue Lung.PoolQueue Lung.PoolQueue.main" "lung-work Lung.WorkMain Lung.WorkMain.main" "lung-serve Lung.ServeMain Lung.ServeMain.main" "lung-protected Lung.ProtectedMain Lung.ProtectedMain.main" "lung-judge-report Lung.JudgeReportMain Lung.JudgeReportMain.main")
 declare -A bun
 declare -A bex
-if [ -f "$base" ]; then while read -r n u _ x; do [ -z "${n:-}" ] || [[ $n == \#* ]] || { bun[$n]=$u; bex[$n]=${x:--}; }; done < "$base"; fi
+for f in "$basedir"/*.txt; do [ -f "$f" ] || continue; while read -r n u _ x; do [ -z "${n:-}" ] || [[ $n == \#* ]] || { bun[$n]=$u; bex[$n]=${x:--}; }; done < "$f"; done
 printf '%-18s %12s %10s %10s %10s\n' binary "unspecified" "deciding" "(floor)" "share"
 fail=0; declare -A nun
 for e in "${entries[@]}"; do read -r n m en <<<"$e"
@@ -87,8 +88,18 @@ echo "  hubs: dependencies named by more than 20% of the test scripts (scripts/t
 total=$(grep -c '^scripts/test_' scripts/tests-map.txt || true)
 grep '^scripts/test_' scripts/tests-map.txt | sed 's/^[^:]*: *//' | tr ' ' '\n' | grep -v '^$' | sort | uniq -c | sort -rn | awk -v t="$total" '$1 > t * 0.2 {printf "    %4.1f%%  %s\n", $1 / t * 100, $2}' | head -8
 if [ "$mode" = --write ]; then
-  { echo "# name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/<name>; lower is better)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)"
-    for e in "${entries[@]}"; do read -r n _ <<<"$e"; echo "$n $(banked "${nun[$n]}" "${bun[$n]:--}") 0 $(if [ "${nex[$n]}" = - ]; then echo "${bex[$n]:--}"; else banked "${nex[$n]}" "${bex[$n]:--}"; fi)"; done; } > "$base"; echo; echo "scoreboard: baseline written ($base)"
+  mkdir -p "$basedir"
+  for e in "${entries[@]}"; do read -r n _ <<<"$e"
+    f="$basedir/$n.txt"
+    line="$n $(banked "${nun[$n]}" "${bun[$n]:--}") 0 $(if [ "${nex[$n]}" = - ]; then echo "${bex[$n]:--}"; else banked "${nex[$n]}" "${bex[$n]:--}"; fi)"
+    if [ -f "$f" ]; then
+      [ "$(grep -v '^#' "$f" | grep -v '^$' || true)" = "$line" ] && continue   # unchanged: the file is not touched
+      { grep '^#' "$f" || true; echo "$line"; } > "$f.new" && mv "$f.new" "$f"
+    else
+      { echo "# $n: unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/$n; lower is better). A floor: it moves only toward better (decision 0064; scripts/scoreboard.sh --write). Record why a floor is re-banked on purpose as a comment line here."; echo "$line"; } > "$f"
+    fi
+    echo "scoreboard: baseline written ($f)"
+  done
 fi
 if [ "$mode" = --check ] && [ "$fail" = 1 ]; then echo "scoreboard: a binary fell below its floor (or an executable is not built)" >&2; exit 1; fi
 exit 0
