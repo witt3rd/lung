@@ -109,6 +109,6 @@ the decision is in the wrong place and belongs in `spec/` (AGENTS.md, "A boundar
 What un-planned features cost: **0.28 handler nodes per spec node**. That is the figure to hold against
 the measured ratio today, 76,235 handler nodes over 247,571 spec nodes (**0.31**): un-planned features —
 a feature written straight into a handler and moved into the spec afterwards — are what put those handler
-nodes there (HANDOFF section 7 item 3 records 50,565 nodes moved out so far). The recorded target is
+nodes there (50,565 nodes moved out so far, when last recorded). The recorded target is
 71,153 and the ratchet reports every node above it (5,082 today); the road down is the `vbm-*`
 conversions, never a relabel, and 0.28 is the ratio to watch fall as they land.

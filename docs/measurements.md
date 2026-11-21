@@ -31,7 +31,7 @@ Before this change nine of the 20 hand-edited `impl/Lung/Check.lean` (suite regi
 | after, same counting | 88 | 52 |
 
 Remaining conflicts by file (after): `Fleet.lean` 24, `Chief.lean` 16 (real code: a glue row moves one handler's logic, the same functions), `spec/LungSpec/Ledger.lean` 10 (the obligation list), `scripts/tier1.sh` 5 (one `par`
-line per test script), `docs/HANDOFF.md` 4. `lung-check` runs the same 25 suites before and after (its output, sorted, is identical but for one new summary line); Tier 1 fails if the count it ran, the count it lists
+line per test script). `lung-check` runs the same 25 suites before and after (its output, sorted, is identical but for one new summary line); Tier 1 fails if the count it ran, the count it lists
 and the count the tree defines differ.
 
 ## M3 — per-agent footprint, the efficiency yardstick (2026-11, Lean 4.35.0, x86_64; the scout's report is the source of the budget)

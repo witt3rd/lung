@@ -7,7 +7,7 @@ the most critical measure) and decisions 0007/0008. A boundary with no entry her
 **Snapshot at the commit that added this file** (closure gate, `lung-agent`): specified (`spec`) 342 definitions, 42,943 expression nodes; handler 400 definitions, 124,318 nodes;
 UNVERIFIED 6 definitions, 2,602 nodes; boundary (our `@[extern]`s in the closure) 4. So **about 25% of the executed mass of our own code is specified; about 73% is handler code
 that is only *named and tested*** (entries T20-T22 below, which are the largest item here and the one the plan is to shrink), and the C, the libraries, the compiler and the OS
-come on top. A *handler* is not verified (HANDOFF section 5). The numbers move: `lake env lean --run scripts/ClosureGate.lean`.
+come on top. A *handler* is not verified (`docs/verified-map.md`). The numbers move: `lake env lean --run scripts/ClosureGate.lean`.
 
 ## How the gate keeps this file true (and why relabeling cannot satisfy it)
 
@@ -73,7 +73,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **Assumes:** docs/trusted-compiler.md and docs/trust-boundary.md (A10 for file semantics). Only the substrate is checked, and only by symbol: the denylist in scripts/symbols.deny forbids unbounded libc symbols (`strcpy`, `sprintf`, `system`, `fork`, ...) in `substrate/*.o`. The Lean runtime's own libc use is not gated.
 - **Test:** the symbol gate (scripts/symbols.deny, Tier 1, with a negative self-test).
 - **Owner:** the host OS (Arch); captain.
-- **Plan:** replace. Bare metal (HANDOFF section 7, item 6): a link with no libc malloc, arenas and `io_uring`; until measured need asks for it, accept because the gate bounds what *we* call.
+- **Plan:** replace. Bare metal (the roadmap): a link with no libc malloc, arenas and `io_uring`; until measured need asks for it, accept because the gate bounds what *we* call.
 - **Covers:** `libc`
 
 ## The Lean toolchain
@@ -199,7 +199,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **Assumes:** docs/limits.md (named limits; no invented `max_tokens`; the judge call's transport bound) and docs/trust-boundary.md (error classification: a misclassification changes retry-versus-stop, never safety). A provider's reply is never trusted for a decision outside the proved turn: a judge reply is read only by `LungSpec.JudgeWire.decode`, and one that does not decode is `failed` for every question (`LungSpec.JudgeRun.set_judgments_failed`).
 - **Test:** `lung-check` (stream folding, classification, the codec), scripts/test_stream.sh, scripts/test_overflow.sh, scripts/test_models.sh, scripts/test_limits.sh, scripts/test_breaker.sh, scripts/test_judge.sh (a mock endpoint only; never a paid call).
 - **Owner:** the providers; captain for the codec.
-- **Plan:** replace. A total, proved reply parser over the closed alphabet (HANDOFF 7.3: `Native` is not a round trip, it stays a handler until then) and the model call as a port with a conformance suite; the call breaker and the spend cap bound the damage meanwhile (docs/limits.md).
+- **Plan:** replace. A total, proved reply parser over the closed alphabet (`Native` is not a round trip, it stays a handler until then) and the model call as a port with a conformance suite; the call breaker and the spend cap bound the damage meanwhile (docs/limits.md).
 - **Covers:** `host:openrouter.ai` `host:api.individual.githubcopilot.com` `host:api.enterprise.githubcopilot.com` `module:Lung.Native` `module:Lung.Llm` `module:Lung.ModelCall` `module:Lung.Models` `module:Lung.Limits` `module:Lung.Breaker`
 
 ### T19. GitHub OAuth for Copilot (the one UNVERIFIED code in the closure)

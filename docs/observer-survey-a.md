@@ -19,7 +19,7 @@
 
 ## 3. Where cost per token is computed
 
-- **No money is computed anywhere.** No USD/price/pricing table exists in `spec/`, `impl/`, `substrate/`, `scripts/` or `docs/` (one grep hit only: `docs/HANDOFF.md` saying live calls cost money). There is no per-provider rate, no `$/1k tokens`, no currency field in the journal.
+- **No money is computed anywhere.** No USD/price/pricing table exists in `spec/`, `impl/`, `substrate/`, `scripts/` or `docs/` (a document once said live calls cost money; it is gone). There is no per-provider rate, no `$/1k tokens`, no currency field in the journal.
 - **What exists is a cost *weight* per token**, in `spec/LungSpec/Policy.lean`: `outputWeight : Nat := 4` and `weightedCost (prompt cached completion) := (prompt - min cached prompt) + (min cached prompt + 9) / 10 + outputWeight * completion` — uncached prompt 1, cached 1/10 rounded up, completion 4, so a *unit* is "prompt-token equivalents", not money. Theorems: `cost_cached_mono`, `weightedCost_zero`.
 - Applied by `WireReply.cost` (`spec/LungSpec/WireReply.lean:117`): weighed prompt/cached/completion when both counts are reported, else the provider's `total_tokens`, else 0. `spec/LungSpec/CallNumbers.lean` `Call.ofReply` stores it as the record's `units` (`ofReply_weighs`), and `Agent.charge` (`spec/LungSpec/Agent.lean:152`) debits `budget - max 1 usage`.
 - So the arithmetic is all `spec/`; `impl/Lung/WireReplyCheck.lean:43` re-derives the same number from the wire as a check, and `impl/Lung/Limits.lean:34` prints "cost units" (a ratio of what the budget charges, not a cash figure). A real cost per token would have to be added: it does not exist today.

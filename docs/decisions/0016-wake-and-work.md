@@ -2,7 +2,7 @@
 
 Status: **proposed** (the owner's design, via main, with the scout's six changes adopted as decisions; the owner's two calls (one spool per agent plus a per-host index; a fresh process per wake) are adopted as stated). Nothing in this record is built.
 Evidence: the state-of-play note of 2026-11-05 on lung `5a3dfbf` (numbers from `lake env lean --run scripts/ClosureGate.lean --handlers --top`: `spec 180486 | handler 71147 | unverified 1860 | specified share 71.19%`). "Mass" is expression nodes; a "slice" is one landing (about a worker-day, 150-400 lines with proofs).
-Related: 0005 (fleet model), 0006 (one core), 0007 section 11 (everything outside the core is a port), 0009 (bounded queues), 0010 (liveness by heartbeat), `docs/queue.md` (today's tick), `docs/HANDOFF.md` sections 7-9.
+Related: 0005 (fleet model), 0006 (one core), 0007 section 11 (everything outside the core is a port), 0009 (bounded queues), 0010 (liveness by heartbeat), `docs/queue.md` (today's tick).
 Explainer for the owner: `docs/explainer/wake-and-work-v1/` (source and diagram), `docs/explainer/wake-and-work-v1.pdf` (13 pages) and `.pptx`; rebuild with `publishing build docs/explainer/wake-and-work-v1` (publishing v0.14.0), verify with `publishing check docs/explainer`.
 
 ## Decision
@@ -34,7 +34,7 @@ Each scenario names the check that closes it. "Test" is a script under `scripts/
 9. **The owner can silence it and still miss nothing.** `touch ~/.lung/queue.off`. Producers keep appending; no agent wakes; remove the file and the next evaluation wakes on what accumulated. *Closed by:* `off_never_wakes`, `off_still_records`.
 10. **The dead-man is outside.** The waker host's tick unit stops. A second host reads the waker's status file and the instance index (`lung-agent ls --check`) and alerts the owner inside two ticks; it does not need the door, the spool or the waker to be up. *Closed by:* `ls_exit_zero_all_alive_or_retired` (existing) and the status-age rule (section 11).
 11. **A forged label does not work.** A producer registered as `timer` tries to append a `stop`; an unregistered caller tries to append anything. Both are refused at the door and nothing is written. *Closed by:* `door_refuses_unregistered`, `provenance_ignores_payload`.
-12. **A stop needs authority.** A `stop` item from the owner channel or the agent's commissioner cancels the run (`stop_item_is_cancel`); from an observer it is ignored. This closes the open item in `docs/HANDOFF.md` section 7, item 8 (stop authority). *Closed by:* `stop_needs_owner_or_parent`.
+12. **A stop needs authority.** A `stop` item from the owner channel or the agent's commissioner cancels the run (`stop_item_is_cancel`); from an observer it is ignored. This closes the open item on stop authority. *Closed by:* `stop_needs_owner_or_parent`.
 
 ## 2. The decisions, and the argument for each
 

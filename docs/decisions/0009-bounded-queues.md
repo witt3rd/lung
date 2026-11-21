@@ -1,6 +1,6 @@
 # 0009. Bounded, in-place queues: the mailbox design
 
-**Status: slice 1 landed with this note; the owner's rulings below are binding (HANDOFF section 7 item 2). Default values are a policy proposal.**
+**Status: slice 1 landed with this note; the owner's rulings below are binding (the owner's ruling of 2026-11). Default values are a policy proposal.**
 
 ## Why
 Allocation cannot reach 0 while the agent's state is `List`-shaped: every append rebuilds a list, and nothing bounds it (the "bounded memory" ledger claim is a ratchet, not a proof).
