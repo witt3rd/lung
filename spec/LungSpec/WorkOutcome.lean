@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.RunFailedCause
 /-! # WorkOutcome: the item's terminal outcome, from typed data, as a proved function (decision 0043)
 
 TODAY `pool/claim` decides the item's terminal outcome in shell, in two tables. The first is under the comment "the item's terminal outcome, from TYPED DATA only": the run's typed end
@@ -21,7 +22,7 @@ Proved: `outcomeOf_range` (the whole pair is one of eight fixed pairs, `(landed,
 total, it has one value per input, and its range is that finite set of words plus the run's kind), `outcomeOf_noEnd` (no run end gives `(blocked, noOutcome)`),
 `outcomeOf_blocked_kind` (a typed block keeps its kind verbatim), `outcomeOf_no_sha` (no sha: never `done`, never `landed`, so never `(done, verified)`), `outcomeOf_timeout` (exit 124 and exit 137 both
 give `(blocked, timeout)` for a done end), `closeJson_kind_unknown` (a block whose kind is outside the spec's list closes as `runFailed`), `closeJson_kind_known` (inside it, as that kind),
-`endOf_tag` and `endOf_none` (the reader), and `poolEnd_blocked`, `poolEnd_reason_carries` and `poolEnd_landed_null` (the report a worker-mode claim writes when it ends an item with a word of its own). Each has a concrete example beside it.
+`endOf_tag` and `endOf_none` (the reader), and `poolEnd_blocked`, `poolEnd_reason_carries` and `poolEnd_landed_null` (the report a worker-mode claim writes when it ends an item with a word of its own), and `poolEndCause` (the same report with the typed cause of `RunFailedCause` beside the kind, producer P1: `poolEndCause_kind`, `poolEndCause_reason`, `poolEndCause_carries`, `poolEndCause_landed_null`). Each has a concrete example beside it.
 
 Not proved: that `Lean.Json` and jq read a document alike on every input the suite does not try, and the kind of a block when it is not a JSON string (the reader treats it as absent; jq would
 print a number or `true`; `lung-agent outcome` never writes one). -/
@@ -278,5 +279,64 @@ theorem poolEnd_landed_null (kind : String) : (poolEnd kind).getObjVal? "landed"
   rfl
 
 example : (poolEnd "x\"y").getObjVal? "landed" = .ok Json.null := poolEnd_landed_null _
+
+/-! ## The pool's end with its typed cause (producer P1, `RunFailedCause`)
+
+The report of `poolEnd` with the cause beside the kind: the setup step that failed and its exit code, or `badItem`, and the item's own `retryOf`. ADDITIVE: the `outcome`, `kind` and `reason` are `poolEndOutcome`'s, byte for byte,
+and every reader of the kind reads the same; the extra member `cause` is read by `RunFailedCause.ofBody`. -/
+
+/-- The inner report with the cause. -/
+def poolEndCauseOutcome (kind : String) (r : RunFailedCause.Recorded) : Json :=
+  Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "runFailed"),
+    ("reason", Json.str ("the pool ended the item: " ++ kind)), ("citations", Json.arr #[]), ("cause", r.toJson)]
+
+/-- **The report a worker writes when it ends an item with a word and a typed cause.** -/
+def poolEndCause (kind : String) (r : RunFailedCause.Recorded) : Json :=
+  Json.mkObj [("outcome", poolEndCauseOutcome kind r), ("landed", Json.null)]
+
+private theorem poolEndCause_keys : ["outcome", "kind", "reason", "citations", "cause"].Nodup := by decide
+
+private theorem poolEndCause_get (kind : String) (r : RunFailedCause.Recorded) {k : String} {v : Json}
+    (hm : (k, v) ∈ [("outcome", Json.str "blocked"), ("kind", Json.str "runFailed"), ("reason", Json.str ("the pool ended the item: " ++ kind)), ("citations", Json.arr #[]), ("cause", r.toJson)]) :
+    (poolEndCauseOutcome kind r).getObjVal? k = .ok v :=
+  Records.mkObj_get _ ["outcome", "kind", "reason", "citations", "cause"] rfl poolEndCause_keys hm
+
+/-- The `outcome` member of the report is `poolEndCauseOutcome`. -/
+theorem poolEndCause_outcome (kind : String) (r : RunFailedCause.Recorded) : (poolEndCause kind r).getObjVal? "outcome" = .ok (poolEndCauseOutcome kind r) :=
+  Records.mkObj_get [("outcome", poolEndCauseOutcome kind r), ("landed", Json.null)] ["outcome", "landed"] rfl (by decide) (by simp)
+
+/-- **Still a `runFailed` block**: the tag and the kind are those of `poolEnd`, whatever the cause, so every old reader is unchanged. -/
+theorem poolEndCause_kind (kind : String) (r : RunFailedCause.Recorded) :
+    (poolEndCauseOutcome kind r).getObjVal? "outcome" = .ok (Json.str "blocked") ∧ (poolEndCauseOutcome kind r).getObjVal? "kind" = .ok (Json.str "runFailed") :=
+  ⟨poolEndCause_get kind r (by simp), poolEndCause_get kind r (by simp)⟩
+
+/-- **The reason is `poolEnd`'s, verbatim.** -/
+theorem poolEndCause_reason (kind : String) (r : RunFailedCause.Recorded) :
+    (poolEndCauseOutcome kind r).getObjVal? "reason" = .ok (Json.str ("the pool ended the item: " ++ kind)) :=
+  poolEndCause_get kind r (by simp)
+
+/-- The `cause` member of the inner report is the record's object. -/
+theorem poolEndCause_cause (kind : String) (r : RunFailedCause.Recorded) : (poolEndCauseOutcome kind r).getObjVal? "cause" = .ok r.toJson :=
+  poolEndCause_get kind r (by simp)
+
+/-- **The cause written is the cause given**, step and exit code verbatim: the outcome's body reads back as the record. -/
+theorem poolEndCause_carries (kind : String) (r : RunFailedCause.Recorded) : RunFailedCause.ofBody (poolEndCauseOutcome kind r) = some r :=
+  RunFailedCause.ofBody_of (poolEndCause_get kind r (by simp))
+
+/-- **No landed sha**, as for `poolEnd`. -/
+theorem poolEndCause_landed_null (kind : String) (r : RunFailedCause.Recorded) : (poolEndCause kind r).getObjVal? "landed" = .ok Json.null :=
+  Records.mkObj_get [("outcome", poolEndCauseOutcome kind r), ("landed", Json.null)] ["outcome", "landed"] rfl (by decide) (by simp)
+
+/-- **The report a worker writes for an item**: the word, the typed cause, and the item's own `retryOf` (`RunFailedCause.recordFor`). -/
+def poolEndFor (item : Json) (kind : String) (cause : RunFailedCause.RunFailedCause) : Json := poolEndCause kind (RunFailedCause.recordFor item cause)
+
+/-- It carries the cause given. -/
+theorem poolEndFor_cause (item : Json) (kind : String) (cause : RunFailedCause.RunFailedCause) :
+    RunFailedCause.ofBody (poolEndCauseOutcome kind (RunFailedCause.recordFor item cause)) = some (RunFailedCause.recordFor item cause) := poolEndCause_carries _ _
+
+/-- Witness: a worktree step that failed with exit 128 is recorded, with the item it retries. -/
+example : RunFailedCause.ofBody (poolEndCauseOutcome "worktreeFailed" ⟨.setupStep .worktree 128, some "a"⟩) = some ⟨.setupStep .worktree 128, some "a"⟩ := poolEndCause_carries _ _
+
+example : RunFailedCause.ofBody (poolEndCauseOutcome "badItem" ⟨.badItem, none⟩) = some ⟨.badItem, none⟩ := poolEndCause_carries _ _
 
 end LungSpec.WorkOutcome

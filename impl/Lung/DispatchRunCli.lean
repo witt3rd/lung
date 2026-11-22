@@ -18,7 +18,7 @@ abbrev telemetryOf := LungSpec.RunSpecRead.telemetryOf
 def bind (conn : Lung.PoolQueue.Conn) (d : LungSpec.RunSpecRead.RunSpec) : Lung.DispatchRun.Spec :=
   { conn, queue := d.queue, msg := d.msg, gen := d.gen, lease := d.lease, beatMs := d.beatMs, pollMs := d.pollMs, killAfterMs := d.killAfterMs, deadlineMs := d.deadlineMs,
     command := d.worker.command, cwd := d.worker.cwd, env := d.worker.env, pidFile := d.worker.pidFile, reportFile := d.worker.reportFile, cleanup := pure (),
-    finishBody := fun r tj wall => (LungSpec.PoolEvent.event d.base r (telemetryOf tj) wall).compress,
+    finishBody := fun r tj wall => (LungSpec.RunSpecRead.eventOf d.base r tj wall).compress,
     onFinish := fun body => IO.FS.writeFile d.summaryFile (body ++ "\n") }
 
 def specOf (conn : Lung.PoolQueue.Conn) (j : Json) : Except String Lung.DispatchRun.Spec :=

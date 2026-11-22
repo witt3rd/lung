@@ -1,5 +1,6 @@
 import LungSpec.BlockDigest
 import LungSpec.QueueCli
+import LungSpec.RunFailedCause
 import Lean.Data.Json
 /-! # Requeue: an infrastructure block is resubmitted once, every other block is left for a person
 
@@ -7,7 +8,7 @@ Of 53 pool outcomes in a day, 17 were blocked, and some were infrastructure rath
 
 Code decides on TYPED data only. The row's `kind` is the typed outcome kind a worker's outcome record carries (vbm-work); it is compared whole against the operator's list of kinds, and the `what` words are never read. The id format `-retry` is one WE define (`retryId`), so recognising it is not guessing. (The first form was `~retry`, and `~` is forbidden in a git reference name: the worker's branch is `agent/<id>`, so every retry ended `worktreeFailed`. `isRetry` still recognises the old spelling, so a retry already queued under it is never resubmitted either.) The kinds are DATA (`--retry-kinds`; the default is `defaultRetryKinds`), nothing here names a host, a project, a person or a chat service.
 
-A resubmission is the original body sent again under `retryId id` (the same priority, files and class). A retry that blocks again is never resubmitted: that is the one bound (`plan_never_twice`), the number `docs/limits.md` names.
+A resubmission is the original body sent again under `retryId id` (the same priority, files and class), and stamped with `retryOf` = the original id (`RunFailedCause.stampRetry`: the typed link from a retry to the item it resubmits, so a count of `runFailed` rows can tell one work from its retry; the worker records it in its cause). A retry that blocks again is never resubmitted: that is the one bound (`plan_never_twice`), the number `docs/limits.md` names.
 
 The text and the exit code: each blocked line of a requeueing run says `resubmitted as NEWID` or `needs a person: WHY`; the exit code is 10 exactly when SOME new block is left for a person (a digest in which every block was resubmitted exits 0 and still prints). Without `--requeue` the text and exit code are `BlockDigest`'s own, unchanged. The alert (`--alert CMD`, an operator's command) runs when the exit code would be 10, and the cursor moves only after it succeeded (`settle`).
 
@@ -248,7 +249,7 @@ def sendsBy (f : Row → Bool → Plan) : List Row → List (Option String) → 
   | [], _ => []
   | r :: rs, hs =>
     match f r (hs.headD none).isSome, hs.headD none with
-    | .resubmit n, some b => (n, b) :: sendsBy f rs hs.tail
+    | .resubmit n, some b => (n, RunFailedCause.stampRetry r.id b) :: sendsBy f rs hs.tail
     | _, _ => sendsBy f rs hs.tail
 
 def sends (kinds : List String) : List Row → List (Option String) → List (String × String) := sendsBy (plan kinds)
@@ -364,7 +365,7 @@ theorem witness_exit : exitPlanned [.resubmit "a-retry"] = 0 ∧ exitPlanned [.r
 theorem witness_render : renderPlanned (sampleDigest [row 1 "a" "runFailed", row 2 "b" "checksFailed"]) [.resubmit "a-retry", .leave .notRetryKind]
     = "lung pool: 2 blocked, 0 landed since the last look\na on x: runFailed after 1 rounds, 2 calls, $0.00: w => resubmitted as a-retry\nb on x: checksFailed after 1 rounds, 2 calls, $0.00: w => needs a person: not an infrastructure block" := by decide +kernel
 
-theorem witness_sends : sends defaultRetryKinds [row 1 "a" "runFailed", row 2 "b" "checksFailed", row 3 "c" "noAccess", row 4 "d" "runFailed"] [some "{\"p\":1}", some "{}", none, some "{\"q\":2}"] = [("a-retry", "{\"p\":1}"), ("d-retry", "{\"q\":2}")] := by decide +kernel
+theorem witness_sends : (sends defaultRetryKinds [row 1 "a" "runFailed", row 2 "b" "checksFailed", row 3 "c" "noAccess", row 4 "d" "runFailed"] [some "{\"p\":1}", some "{}", none, some "{\"q\":2}"]).map Prod.fst = ["a-retry", "d-retry"] := by decide +kernel
 
 theorem witness_kinds : kindsOf none = ["runFailed", "noAccess"] ∧ kindsOf (some ["fuse"]) = ["fuse"] := by decide +kernel
 

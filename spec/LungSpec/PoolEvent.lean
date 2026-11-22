@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import VbmDispatcher
 import LungSpec.JsonRead
+import LungSpec.WorkOutcome
 /-! # LungSpec.PoolEvent: the event a finished item is recorded as
 
 When a claimed item ends, the pool records ONE event: its `outcome` word, a `kind`, and the facts a reader of the pool wants (the item, the host, the commit, what it cost). Until now the claim composed it in shell from many facts it had collected. This module is the
@@ -15,6 +16,7 @@ part that DECIDES, as proved functions of the worker's typed report (`VbmDispatc
 * **Where the wall time went** (`Stages`, optional, additive): the body MAY carry `stagesS`, an object of seven keys (`prepare`, `prebuild`, `agent`, `validate`, `push`, `cleanup`, and `queueWait`, `null` when not measured), each a whole number of seconds. An outcome without it
   is the outcome as it was (`Stages.ofBody_absent`, `stageFields_none`); the encoding round-trips (`Stages.roundtrip`); the six run stages sum to at most the wall time when their milliseconds do (`Stages.ofMs_within`). The worker writes it behind the host-profile
   key `stage_timing` (absent = off, `stageTimingOn`).
+* **A `runFailed` keeps its typed cause** (`RunFailedCause`, study `docs/studies/runfailed-2026-11`): the event copies the `cause` member of the worker's report (`causeOfReport`) when the kind is `runFailed` and the member decodes by the closed, fail-closed reader; an undecodable one is dropped, never guessed, and a body with none carries none (the reader says `unrecorded`). The cause is carried, never decided on (`causeField_other`, `causeOfReport_poolEnd`).
 
 STATUS: unwired (`lung-dispatch run` takes it). Decision 0042. -/
 namespace LungSpec.PoolEvent
@@ -239,16 +241,39 @@ structure Telemetry where
 /-- The first seven characters of a commit, as the pool has always written one. -/
 def short (sha : String) : String := (sha.take 7).toString
 
+/-- **The cause a worker's report carries**: its `outcome.cause`, only when it decodes (`RunFailedCause.Recorded.ofJson`, fail closed), written back in the reader's own shape. -/
+def causeOfReport (rj : Option Lean.Json) : Option Lean.Json :=
+  rj.bind fun j => (j.getObjVal? "outcome").toOption.bind fun o => (o.getObjVal? "cause").toOption.bind fun c =>
+    (RunFailedCause.Recorded.ofJson c).map RunFailedCause.Recorded.toJson
+
+/-- The event's `cause` member: only for a `runFailed` block, and only the one the report carried. -/
+def causeField (kind : String) (rj : Option Lean.Json) : List (String × Lean.Json) :=
+  if kind = "runFailed" then ((causeOfReport rj).map fun c => ("cause", c)).toList else []
+
+/-- **No other kind carries a cause** (a `landed` item or a `checksFailed` block has no `runFailed` cause to name). -/
+theorem causeField_other (kind : String) (rj : Option Lean.Json) (h : kind ≠ "runFailed") : causeField kind rj = [] := by
+  simp [causeField, h]
+
+/-- **A report that has no cause gives none.** -/
+theorem causeField_none (kind : String) : causeField kind none = [] := by
+  unfold causeField causeOfReport; split <;> simp
+
+/-- **What the pool's end wrote is what the event carries**: the report of `WorkOutcome.poolEndCause` gives back exactly the cause it was given. -/
+theorem causeOfReport_poolEnd (kind : String) (r : RunFailedCause.Recorded) :
+    causeOfReport (some (WorkOutcome.poolEndCause kind r)) = some r.toJson := by
+  unfold causeOfReport
+  simp [WorkOutcome.poolEndCause_outcome, WorkOutcome.poolEndCause_cause, RunFailedCause.ofJson_toJson, Except.toOption]
+
 /-- **The event.** The static facts of `base` are carried as they are (an object; anything else carries nothing), except the keys this function decides or measures, which it overwrites: `outcome`, `kind`, `sha`, `landedSha`, `orchestrated`, `spentPico`, `rounds`,
-`calls`, `promptTokens`, `cachedTokens`, `wallS`, and (only when the worker measured them) `stagesS`. `wallS` is the run's wall time in seconds, measured by the supervisor. -/
-def event (base : Lean.Json) (r : Report) (t : Telemetry) (wallS : Nat) : Lean.Json :=
+`calls`, `promptTokens`, `cachedTokens`, `wallS`, (only when the worker measured them) `stagesS`, and `cause` (only for a `runFailed`, from `rj`, the worker's report as JSON, when it carried one). `wallS` is the run's wall time in seconds, measured by the supervisor. -/
+def event (base : Lean.Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Lean.Json := none) : Lean.Json :=
   let (o, k) := word r
   let num : Option Nat → Lean.Json := fun n => match n with | some v => Lean.toJson v | none => Lean.Json.null
   let ours : List (String × Lean.Json) :=
     [("outcome", Lean.Json.str o), ("kind", Lean.Json.str k), ("sha", match t.commit with | some c => Lean.Json.str (short c) | none => Lean.Json.null),
      ("landedSha", match r.landed with | some c => Lean.Json.str (short c) | none => Lean.Json.null), ("orchestrated", Lean.Json.bool true),
      ("spentPico", num t.spent), ("rounds", num t.rounds), ("calls", num t.calls), ("promptTokens", num t.promptTokens),
-     ("cachedTokens", num t.cachedTokens), ("wallS", Lean.toJson wallS)] ++ stageFields t.stages
+     ("cachedTokens", num t.cachedTokens), ("wallS", Lean.toJson wallS)] ++ stageFields t.stages ++ causeField k rj
   let carried : List (String × Lean.Json) := match base with
     | .obj kvs => kvs.toList.filter fun (k, _) => !(ours.any fun (k', _) => k' == k)
     | _ => []

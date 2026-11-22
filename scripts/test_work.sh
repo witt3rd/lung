@@ -66,6 +66,8 @@ claim item4 proj; work item4 ORCH=silent && ran_case || fail "a silent orchestra
 # a word of the pool's own: a typed runFailed carrying it
 claim item5 'bad/name'; work item5 && ran_case || fail "a bad project failed the worker"
 [ "$(jq -r '.outcome.kind' "$T/report.item5.json")" = runFailed ] && jq -e '.outcome.reason | contains("badProject")' "$T/report.item5.json" >/dev/null && ran_case || fail "a bad project is not a runFailed carrying badProject"
+# the typed cause (RunFailedCause, producer P1): the step and its exit code ride beside the kind, and the item's own retryOf; the kind and reason are unchanged
+[ "$(jq -c '.outcome.cause | [.cause, .step, .exit, .retryOf]' "$T/report.item5.json")" = '["setupStep","project",1,null]' ] && ran_case || fail "a bad project's report does not record its typed cause (setupStep project 1): $(cat "$T/report.item5.json")"
 claim item6 unmapped; work item6 && ran_case || fail "a project with no clone failed the worker"
 jq -e '.outcome.reason | contains("noRepoForProject") or contains("repoUnreadable")' "$T/report.item6.json" >/dev/null && ran_case || fail "an unmapped project is not a typed end"
 # the clone URL is the host profile's data: with no repo_url template the project is refused, saying which key to set (worker and script alike)

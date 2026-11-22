@@ -8,6 +8,7 @@ import LungSpec.WorkPlan
 import LungSpec.WorkLaunch
 import LungSpec.LaunchRoute
 import LungSpec.WorkOutcome
+import LungSpec.WorkEnd
 import LungSpec.WorkRun
 import LungSpec.WorkSteps
 import LungSpec.WorkCalls
@@ -85,8 +86,8 @@ def writeReport (c : Ctx) (j : Json) : IO Unit := do
   IO.FS.writeFile tmp (j.compress ++ "\n")
   IO.FS.rename tmp c.reportFile
 
-/-- A word of the pool's own as the report (`WorkOutcome.poolEnd`, proved). -/
-def poolEnd (kind : String) : Json := WorkOutcome.poolEnd kind
+/-- An end of the pool's own: its word and its report with the typed cause (`WorkEnd`, proved). -/
+abbrev PoolEnd := WorkEnd.PoolEnd
 
 /-! ## What a run leaves, and its end: keep the evidence, destroy what was made -/
 
@@ -162,9 +163,9 @@ def refuseAt (c : Ctx) (made : Made) (line : Option String) : IO (Option UInt32)
 /-! ## The steps -/
 
 /-- Stop the item with a word of the pool's own and clean up what exists. -/
-def endWith (c : Ctx) (m : Made) (kind : String) : IO UInt32 := do
-  say c s!"{c.id}: ended by the pool: {kind}"
-  writeReport c (poolEnd kind)
+def endWith (c : Ctx) (m : Made) (e : PoolEnd) : IO UInt32 := do
+  (e.log c.id).forM (say c)
+  writeReport c e.report
   finish c m
   pure 0
 
@@ -181,10 +182,7 @@ def askRouter (c : Ctx) (scratch : String) : IO (Option Json) := do
   pure (WorkSteps.routerAnswer out)
 
 /-- Stop the item at a step whose gate named a kind (`WorkSteps.gate`); nothing when the run goes on. -/
-def stopAt (c : Ctx) (made : Made) (gate : Option String) : IO (Option UInt32) := do
-  match gate with
-  | some k => pure (some (← endWith c made k))
-  | none => pure none
+def stopAt (c : Ctx) (made : Made) (st : WorkSetup.Step) (code : Nat) (line : Option String := none) : IO (Option UInt32) := (WorkEnd.gateEndFor c.item st code line).mapM (endWith c made)
 
 /-- Run the worker: the interpreter of the plan `WorkSetup` states (`Step -> effect -> exit code -> WorkSetup.next`). Each step is an effect; its exit code goes through its gate in `LungSpec.WorkSteps`,
 and a gate that names a kind ends the item with it. Which steps run, what each failure ends with and the paths and environments come from the spec. -/
@@ -203,25 +201,25 @@ def run (c : Ctx) : IO UInt32 := do
   let mut made : Made := { project }
   let mut x := WorkCalls.Setup.start foreign project tool prep
   -- the project, the tool, the clone
-  if let some r ← stopAt c made (WorkSteps.projectGate project) then return r
+  if let some r ← stopAt c made WorkEnd.stepProject (WorkSteps.okCode (WorkItem.validProject project)) then return r
   -- the route at launch (flag `identities`, absent = off = today's launch): a refused address or identity starts nothing, writes no report and leaves the lease to lapse
   let route ← launchRoute c.prof c.item (← meshPath)
   if let some r ← refuseAt c made (LaunchRoute.stopLine c.id route) then return r
   if checkTool then
-    if let some r ← stopAt c made (WorkSteps.gTool (← perform (WorkCalls.toolCall x)).1.toNat) then return r
+    if let some r ← stopAt c made WorkEnd.stepTool (← perform (WorkCalls.toolCall x)).1.toNat then return r
   let mut repo := supplied
   if askCache then
     -- the clone URL is the host profile's data (`LungSpec.RepoUrl`): a refusal ends the item like a clone that failed, saying which key is wrong
     match RepoUrl.ofProfile c.prof project with
     | .error r =>
       say c s!"repo-cache {project}: {RepoUrl.message r}"
-      return ← endWith c made (WorkSteps.gCache 2 |>.getD WorkSteps.badItem)
+      return ← endWith c made (WorkEnd.endUrlRefused c.item)
     | .ok url =>
       x := x.withUrl url
       let (code, out, err) ← perform (WorkCalls.cacheCall x)
-      if let some k := WorkSteps.gCache code.toNat then say c s!"repo-cache {project}: {trimmed err}"; return ← endWith c made k
+      if let some r ← stopAt c made WorkEnd.stepCache code.toNat (some s!"repo-cache {project}: {trimmed err}") then return r
       repo := trimmed out
-  if let some r ← stopAt c made (WorkSteps.gRepo (WorkSteps.foundCode repo)) then return r
+  if let some r ← stopAt c made WorkEnd.stepRepo (WorkSteps.foundCode repo) then return r
   made := { made with repo }
   x := x.withRepo repo
   recordMade c made
@@ -243,14 +241,14 @@ def run (c : Ctx) : IO UInt32 := do
   let mut work := ""
   if own then
     let (code, out, err) ← perform (WorkCalls.worktreeCall x)
-    if let some k := WorkSteps.gWorktree code.toNat then say c s!"worktree failed: {trimmed out} {trimmed err}"; return ← endWith c made k
+    if let some r ← stopAt c made WorkEnd.stepWorktree code.toNat (some s!"worktree failed: {trimmed out} {trimmed err}") then return r
     work := WorkSteps.worktreePath out
     discard <| perform (WorkCalls.claimVarCall x)
   else
     work := WorkRun.foreignWork repo tid
     x := x.withWork work
     let (code, _, err) ← perform (WorkCalls.worktreeCall x)
-    if let some k := WorkSteps.gWorktree code.toNat then say c s!"worktree failed: {trimmed err}"; return ← endWith c made k
+    if let some r ← stopAt c made WorkEnd.stepWorktree code.toNat (some s!"worktree failed: {trimmed err}") then return r
   let toolDir := WorkRun.toolDir project work tool
   let base := trimmed (← perform (WorkCalls.headCall work)).2.1
   made := { made with work, base }
@@ -273,7 +271,7 @@ def run (c : Ctx) : IO UInt32 := do
     let (code, out, err) ← perform call
     IO.FS.writeFile s!"{scratch}/prep.log" (out ++ err)
     say c s!"prep: exit {code}"
-    if let some r ← stopAt c made (WorkSteps.gPrep code.toNat) then return r
+    if let some r ← stopAt c made WorkEnd.stepPrep code.toNat then return r
   -- PREBUILD: bring the worktree's build up to date with the targets the finish gate names, outside the jail
   if own then
     let (_, targets, _) ← perform (WorkCalls.targetsCall work)
@@ -285,7 +283,7 @@ def run (c : Ctx) : IO UInt32 := do
       IO.FS.writeFile s!"{scratch}/build.log" (out ++ err)
       prebuildMs := (← nowMs) - t0
       say c s!"prebuild: {" ".intercalate ts}: exit {code} in {prebuildMs / 1000}s"
-      if let some r ← stopAt c made (WorkSteps.gBuild code.toNat) then return r
+      if let some r ← stopAt c made WorkEnd.stepBuild code.toNat then return r
   -- THE ROUTER, then the plan
   let answer ← askRouter c scratch
   let (rte, cls) := WorkSteps.routeFor c.prof answer
@@ -305,7 +303,7 @@ def run (c : Ctx) : IO UInt32 := do
   match WorkPlan.planWith launchEnv c.item c.prof cls facts with
   | .error r =>
     say c s!"no plan for {c.id}: {repr r}"
-    endWith c made WorkSteps.badItem
+    endWith c made (WorkEnd.endNoPlan c.item)
   | .ok plan =>
     IO.FS.writeFile s!"{scratch}/orch-spec.json" (plan.spec.compress ++ "\n")
     let lenv : Env := (WorkSteps.reviewEnv scratch c.home foreign).toArray

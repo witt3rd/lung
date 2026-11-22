@@ -82,6 +82,9 @@ def telemetryOf (j : Option Json) : LungSpec.PoolEvent.Telemetry :=
       cachedTokens := numField j "cachedTokens", commit := match j.getObjVal? "commit" with | .ok (.str s) => some s | _ => none,
       stages := LungSpec.PoolEvent.Stages.ofBody j }
 
+/-- **The event a finished item is recorded as**: the static facts, the worker's report, its own numbers and its `cause` (`PoolEvent.event`), from the report's JSON as the supervisor read it. -/
+def eventOf (base : Json) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : Json := LungSpec.PoolEvent.event base r (telemetryOf tj) wall tj
+
 /-- The worker's part of the spec: what to run, where, with what added to its environment, where its pid and typed report go. -/
 structure Worker where
   command : Array String

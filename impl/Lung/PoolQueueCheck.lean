@@ -198,6 +198,7 @@ def failures (blocks' : Conn → String → LungSpec.QueueCli.BlocksOpts → (St
     unless has text "resubmitted as a-retry" do note (s!"requeue: the line does not say it was resubmitted: {text}")
     let sends ← read s!"{d}/sends"
     unless has sends "id=a-retry" && has sends "\"prio\":2" && has sends "\"files\":[\"x\"]" do note (s!"requeue: the send did not carry the original body under -retry: {sends}")
+    unless has sends "\"retryOf\":\"a\"" do note (s!"requeue: the resubmission does not name the item it retries (retryOf): {sends}")
     if has sends "\"id\"" then note ("requeue: the original id went into the body again")
     -- the sent id must be a branch name git accepts: `agent/<id>` is the worker's branch (2026-11-18: `~` made every retry end worktreeFailed)
     let sentId := ((sends.splitOn "id=").getD 1 "").takeWhile (· != '\n')

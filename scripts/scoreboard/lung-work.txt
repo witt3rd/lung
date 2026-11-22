@@ -2,4 +2,5 @@
 # Re-banked on purpose: the new spec modules' initialisers link into this executable (the executable-size ratchet is re-banked with this reason until the JSON diet removes the toolchain from it).
 # lung-work: name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/<name>; lower is better)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)
 # Re-banked on purpose, approved by the captain via main (m10-rebank; slice 10 of the memory plan: LungSpec.MemoryBanks, WorkProfile.memoryOf, WorkPlan.memoryMembersOf, linked through the aggregator; spec only, no impl change): unspecified mass unchanged (15416, deciding 0), the executable grew 79149848 to 79167896 bytes (+18048).
-lung-work 15416 0 79167896
+# Re-banked down (RunFailedCause, producer P1): the worker's setup ends (word, log lines, report with typed cause) are spec functions in LungSpec.WorkEnd; lung-work unspecified mass 15416 -> 15406 (deciding 0); the exe-bytes floor is unchanged.
+lung-work 15406 0 79167896

@@ -112,7 +112,7 @@ begin
 end $$;
 
 -- 8. reap: finish, as a typed block, every item that lost its lease on every delivery (the worker died each time). Such an item is `exhausted` (the definition of `snapshot`: claimable but
--- delivered more than its `retries` times, so its lease is not live) and would otherwise sit there with no outcome, unseen by `lung-queue blocks` and never run again. One outcome is written, the
+-- delivered more than its `retries` times, so its lease is not live) and would otherwise sit there with no outcome, unseen by `lung-queue blocks` and never run again. One outcome is written (its `cause` is `leaseLapsed` with the delivery count and the last holder: `RunFailedCause`, producer P3), the
 -- shape `finish` writes (kind runFailed, the infrastructure kind that `--requeue` resubmits once), host = the last holder, and the message is archived. Fenced: `for update skip locked` means two
 -- reapers at once never take the same row, and the outcome's primary key refuses a second. Returns how many were reaped; idempotent, and a scan that finds none writes nothing. `claim` calls it first.
 create or replace function lung.reap(p_q text) returns int
@@ -123,7 +123,10 @@ begin
   for r in execute format('select msg_id, read_ct from pgmq.%I where vt <= clock_timestamp() and message ? ''retries'' and read_ct > (message->>''retries'')::int order by msg_id for update skip locked', 'q_' || p_q) loop
     insert into lung.outcome (q, msg_id, gen, host, body)
       values (p_q, r.msg_id, r.read_ct, coalesce((select h.host from lung.hold h where h.q = p_q and h.msg_id = r.msg_id and h.gen = r.read_ct), lung.host()),
-              jsonb_build_object('outcome', 'blocked', 'kind', 'runFailed', 'what', 'the item lost its lease on every delivery (the worker died)', 'rounds', 0, 'calls', 0))
+              jsonb_build_object('outcome', 'blocked', 'kind', 'runFailed', 'what', 'the item lost its lease on every delivery (the worker died)', 'rounds', 0, 'calls', 0,
+                                 -- the typed cause (`LungSpec.RunFailedCause`, `leaseLapsed`): the row's own delivery count and last holder (null when none was recorded), never words
+                                 'cause', jsonb_build_object('cause', 'leaseLapsed', 'deliveries', r.read_ct,
+                                   'holder', (select h.host from lung.hold h where h.q = p_q and h.msg_id = r.msg_id and h.gen = r.read_ct), 'retryOf', null)))
       on conflict do nothing;
     perform pgmq.archive(p_q, r.msg_id);
     n := n + 1;
