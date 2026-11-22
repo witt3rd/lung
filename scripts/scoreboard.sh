@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The scoreboard (decision 0047, docs/roadmap-to-vbm.md section 3; the floor is decision 0064): how lung stands against VBM, per shipped binary, and how much its changes overlap. ONE command, no arguments to read:
 #   scripts/scoreboard.sh            print the table and the overlap lists
+#   scripts/scoreboard.sh --check-mass  the same check WITHOUT the executable sizes: what every landing runs. Sizes are a RELEASE property (an exact byte count that every landing moves made every landing collide on the baseline files), so only --check (the release candidate) enforces them.
 #   scripts/scoreboard.sh --check    exit 1 if any binary's UNSPECIFIED MASS rose against its file scripts/scoreboard/<binary>.txt (a floor that only falls) or its deciding mass is above 0; it first runs the --selftest
 #   scripts/scoreboard.sh --write    record improvements (and new binaries) in the binary's own file, touching only the files that changed; it never records a higher unspecified mass, and always banks deciding 0
 #   scripts/scoreboard.sh --selftest the decision functions on synthetic numbers, each shown able to fail (no build): a planted rise of unspecified mass fails, a deletion of spec mass with it unchanged PASSES, a rise of deciding mass fails
@@ -51,7 +52,7 @@ selftest() {
   return $bad
 }
 if [ "$mode" = --selftest ]; then selftest && { echo "scoreboard: selftest ok"; exit 0; }; exit 1; fi
-if [ "$mode" = --check ]; then selftest || exit 1; fi
+if [ "$mode" = --check ] || [ "$mode" = --check-mass ]; then selftest || exit 1; fi
 # name  module  entry : each shipped binary, by the module its executable's main lives in
 entries=("lung-agent Lung.CoreMain main" "lung-orchestrate Lung.OrchestrateMain Lung.OrchestrateMain.main" "lung-dispatch Lung.DispatchMain Lung.DispatchMain.main" "lung-queue Lung.PoolQueue Lung.PoolQueue.main" "lung-work Lung.WorkMain Lung.WorkMain.main" "lung-serve Lung.ServeMain Lung.ServeMain.main" "lung-protected Lung.ProtectedMain Lung.ProtectedMain.main" "lung-judge-report Lung.JudgeReportMain Lung.JudgeReportMain.main")
 declare -A bun
@@ -75,10 +76,10 @@ declare -A nex
 for e in "${entries[@]}"; do read -r n _ <<<"$e"
   fx=${bex[$n]:--}
   if b=$(exe_bytes ".lake/build/bin/$n"); then
-    nex[$n]=$b; mark=""; within "$b" "$fx" || { mark="  BELOW FLOOR"; fail=1; }
+    nex[$n]=$b; mark=""; within "$b" "$fx" || { mark="  BELOW FLOOR"; [ "$mode" = --check-mass ] || fail=1; }
     printf '%-30s %14s %14s%s\n' "exe-bytes-$n" "$b" "$fx" "$mark"
   else
-    nex[$n]=-; printf '%-30s %14s %14s  REFUSED: not built\n' "exe-bytes-$n" refused "$fx"; fail=1
+    nex[$n]=-; printf '%-30s %14s %14s  REFUSED: not built\n' "exe-bytes-$n" refused "$fx"; [ "$mode" = --check-mass ] || fail=1
   fi
 done
 echo; echo "overlap (reported, not gated):"
@@ -101,5 +102,5 @@ if [ "$mode" = --write ]; then
     echo "scoreboard: baseline written ($f)"
   done
 fi
-if [ "$mode" = --check ] && [ "$fail" = 1 ]; then echo "scoreboard: a binary fell below its floor (or an executable is not built)" >&2; exit 1; fi
+if { [ "$mode" = --check ] || [ "$mode" = --check-mass ]; } && [ "$fail" = 1 ]; then echo "scoreboard: a binary fell below its floor (or an executable is not built)" >&2; exit 1; fi
 exit 0

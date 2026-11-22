@@ -103,7 +103,7 @@ want=$(scripts/gen-aggregates.sh --suites | wc -l); listed=$(.lake/build/bin/lun
 tstage 20
 # 19b. The scoreboard (decision 0064): no binary may hold deciding mass, and the ABSOLUTE unspecified mass of each may only fall. Until 2026-11-19 only the release candidate ran this, and a worker's landing put 3068 deciding nodes into lung-serve unnoticed.
 sbout=$(mktemp); trap 'rm -f "$sbout"' EXIT
-scripts/scoreboard.sh --check > "$sbout" 2>&1 || { cat "$sbout" >&2; echo "tier1: the scoreboard check failed: a binary holds deciding mass or its unspecified mass rose (scripts/scoreboard.sh --check; move the decision into spec/, or re-bank with a recorded reason)" >&2; exit 1; }
+scripts/scoreboard.sh --check-mass > "$sbout" 2>&1 || { cat "$sbout" >&2; echo "tier1: the scoreboard check failed: a binary holds deciding mass or its unspecified mass rose (scripts/scoreboard.sh --check-masseck; move the decision into spec/, or re-bank with a recorded reason)" >&2; exit 1; }
 # 20. The test scripts, in parallel: every scripts/test_*.sh (sorted glob, scripts/list-tests.sh; the Tier 2 acceptance runs scripts/test_e2e_*.sh are exempt; a misnamed one is an error).
 # There is no list to edit: a new test script is picked up by its name (each script's own header says what it proves). A failing, missing or silently skipped one fails Tier 1.
 list=$(scripts/list-tests.sh)
