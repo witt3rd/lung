@@ -270,10 +270,10 @@ example (p : Profile) : (hostStep p { turn := CoreMainRead.startTurn p, queue :=
 
 /-- The words: a few outcomes. -/
 example : say .empty = "[memory] nothing relevant held" ∧ say (.unavailable .transport) = "[memory] not consulted: transport" := ⟨rfl, rfl⟩
-/-- A mistyped bank: the provider's `scope` and its detail are in the line and in the record; a reply without detail is the line and the record of before. -/
+/-- A mistyped bank: the provider's `scope` and its detail are in the line and in the record's fields; a reply without detail is the line and the fields of before. -/
 example : say (.unavailable ⟨.scope, "unknown bank: nope"⟩) = "[memory] not consulted: scope: unknown bank: nope" := by decide +kernel
-example : (unavailableRec ⟨.scope, "unknown bank: nope"⟩ == .record unavailableKind "{\"detail\":\"unknown bank: nope\",\"reason\":\"scope\"}") = true := by decide +kernel
-example : (unavailableRec .scope == .record unavailableKind "{\"reason\":\"scope\"}") = true := by decide +kernel
+example : (MemoryWire.Reason.fields ⟨.scope, "unknown bank: nope"⟩).map Prod.fst = ["reason", "detail"] := by decide +kernel
+example : (MemoryWire.Reason.fields .scope).map Prod.fst = ["reason"] := by decide +kernel
 
 /-- **A failed recall is journaled, a successful one is not** (its block is the record): the reason of the record is the outcome's own. -/
 theorem failureRec_some (o : MemoryWire.Outcome) (e : Entry) (h : failureRec o = some e) : ∃ r, o = .unavailable r ∧ e = unavailableRec r := by

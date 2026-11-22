@@ -67,7 +67,7 @@ def outcomeWord (o : VbmWork.Outcome) : String :=
   o.tag.name ++ (match kindOf o with | some k => "(" ++ k.name ++ ")" | none => "")
 
 /-- The first line of a text (all of it when it has one line; no bound on its length). -/
-def firstLine (t : String) : String := (t.splitOn "\n").headD ""
+def firstLine (t : String) : String := String.ofList (t.toList.takeWhile (· != '\n'))
 
 /-- **The notes' texts carry the run id** (slice 8b): the provider refuses (409) a text it already holds under another key, and a run's outcome and report used to read the same on every run (`outcome: done`, `[done]`), so only the first run of a bank could retain them. The brief's note
 is the brief under the run's name; the outcome's is its word and the brief's first line; the report's is the report under the run's name and the outcome's word. A run's notes are unique to the run by construction, and the same run (a resend after a crash, `notesOf` over the same journal) writes the same bytes. -/
@@ -88,6 +88,17 @@ example : briefText "r1" "fix it" ≠ briefText "r2" "fix it" ∧ outcomeText "r
 example : outcomeText "r1" "fix it\nmore lines" (.done []) = "outcome done of run r1: fix it" := by decide +kernel
 example : reportText "r1" "all green" (.done []) = "report of run r1 (done): all green" := by decide +kernel
 example : reportText "r1" "why" (.blocked .redBase "why" []) = "report of run r1 (blocked(redBase)): why" := by decide +kernel
+
+/-- **The notes of a finished run**: the brief, the outcome and the report, into the write bank, under the three keys, each text naming the run (`briefText`, `outcomeText`, `reportText`); none for a clarification, with the switch off, with no write bank, for a brief or a report that is empty or a request the provider may not act on. -/
+def notesOf (c : Config) (runId : String) (brief report : String) (o : VbmWork.Outcome) : List Note :=
+  match c.writeBank with
+  | none => []
+  | some b =>
+    if c.on && o.tag != .needsClarification then
+      [(Part.brief, brief, briefText runId brief), (.outcome, "the outcome note is always made", outcomeText runId brief o), (.report, report, reportText runId report o)].filterMap fun (p, src, t) =>
+        let n : Note := ⟨b, t, key runId p⟩
+        if src != "" && n.request.permitted c.banks && n.request.ok then some n else none
+    else []
 
 theorem notesOf_off (c : Config) (runId brief report : String) (o : VbmWork.Outcome) (h : c.on = false) : notesOf c runId brief report o = [] := by
   unfold notesOf; split <;> simp [h]

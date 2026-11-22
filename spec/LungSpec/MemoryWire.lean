@@ -136,10 +136,6 @@ def Reason.word (r : Reason) : String := r.kind.word
 
 def Reason.ofWord? (w : String) : Option Reason.Kind := (Reason.words.find? (·.1 == w)).map (·.2)
 
-/-- **A reason as the provider wrote it**: its word and, when it gave one, its `detail` (a text of any length; absent or not a string is none). -/
-def Reason.ofJson? (j : Json) : Option Reason :=
-  (str j "reason").bind Reason.ofWord? |>.map fun k => ⟨k, (str j "detail").getD ""⟩
-
 /-- **A reason on one line, for a person**: the word, then `: detail` when there is one (`[memory] not consulted: scope: unknown bank: b`). -/
 def Reason.say (r : Reason) : String := if r.detail = "" then r.word else r.word ++ ": " ++ r.detail
 
@@ -158,6 +154,10 @@ def str (j : Json) (k : String) : Option String :=
   match j.getObjVal? k with
   | .ok (.str s) => some s
   | _ => none
+
+/-- **A reason as the provider wrote it**: its word and, when it gave one, its `detail` (a text of any length; absent or not a string is none). -/
+def Reason.ofJson? (j : Json) : Option Reason :=
+  (str j "reason").bind Reason.ofWord? |>.map fun k => ⟨k, (str j "detail").getD ""⟩
 
 /-- An array of strings. -/
 def strs : Json → Option (List String)
@@ -505,7 +505,7 @@ theorem decode_toJson (rep : RecallReply) (h : rep.outcome.wf) : decode rep.toJs
         str_of (g _ _ (by simp))
       have hd : str (RecallReply.toJson ⟨.unavailable r, a⟩) "detail" = some r.detail :=
         str_of (g _ _ (by simp))
-      simp [decode, hr', decodeOutcome, hs, Reason.ofJson?, hrs, hd, Reason.ofWord_word]
+      simp [decode, hr', decodeOutcome, hs, Reason.ofJson?, hrs, hd, Reason.word, Reason.ofWord_word]
 
 /-! ### The decoder fails closed -/
 
@@ -647,7 +647,7 @@ theorem decodeRetain_toJson (rep : RetainReply) (h : rep.wf) : decodeRetain rep.
       have e2 : str (RetainReply.toJson ⟨.unavailable r, a⟩) "status" = some "unavailable" := str_of (g _ _ (by simp))
       have e3 : str (RetainReply.toJson ⟨.unavailable r, a⟩) "reason" = some r.word := str_of (g _ _ (by simp))
       have e4 : str (RetainReply.toJson ⟨.unavailable r, a⟩) "detail" = some r.detail := str_of (g _ _ (by simp))
-      simp [decodeRetain, e1, e2, Reason.ofJson?, e3, e4, Attestation.ofWord_word, Reason.ofWord_word]
+      simp [decodeRetain, e1, e2, Reason.ofJson?, e3, e4, Attestation.ofWord_word, Reason.word, Reason.ofWord_word]
 
 theorem strs_roundtrip (bs : List String) : strs (.arr (bs.map Json.str).toArray) = some bs := by
   simp only [strs]
