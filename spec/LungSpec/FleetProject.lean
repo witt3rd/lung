@@ -2,6 +2,7 @@ import LungSpec.FleetView
 import LungSpec.PoolRowsRead
 import LungSpec.Charter
 import LungSpec.Requeue
+import LungSpec.PoolEvent
 /-! # LungSpec.FleetProject: the projection from the pool's rows to the console's `FleetView` sections (decisions 0054 principle 2, 0055 consequence 4), as a pure spec
 
 STATUS: unwired (nothing in `impl/` imports it). The spec lands first, the wiring after. `FleetView` says what a view IS (keyed sections, a delta between two views); this module says what the pool's rows MAKE of it, as
@@ -119,6 +120,8 @@ structure Finished where
   wallS : Option Nat
   /-- What the item was, when the outcome's body carries it: the `what` the claim records (the item's intent), else an `intent` (display only: its first line is the row's title, so that an alert says WHAT the item was and a resubmission is recognised). `none` when the outcome has none. -/
   intent : Option String := none
+  /-- Where the wall time went, when the outcome's body carries `stagesS` (`PoolEvent.Stages`); `none` for an outcome of before the field. -/
+  stages : Option PoolEvent.Stages := none
   deriving DecidableEq, Repr
 
 /-- The fate an ending and its two typed words give, TOTAL. A landed ending carries the sha the outcome named, or none: outcomes recorded before the `landedSha` field existed are landed rows with a null sha (the contract's `landed_sha` is `string | null`), never a refusal. `done` and `needsClarification` are not landed: blocked, the row's own kind or else the ending's own name. -/
@@ -151,7 +154,7 @@ def finishedOf (j : Json) : Except String Finished := do
   let what ← text? b "what"
   let intent ← text? b "intent"
   return { msg := o.msg, id := o.id, host := o.host, tick := o.tick, fate := fateOfEnding o.ending kind sha, project := ← text? b "project",
-           spentPico := ← number? b "spentPico", wallS := ← number? b "wallS", intent := what.orElse fun _ => intent }
+           spentPico := ← number? b "spentPico", wallS := ← number? b "wallS", intent := what.orElse fun _ => intent, stages := PoolEvent.Stages.ofBody b }
 
 /-- A landed ending carries exactly the sha the outcome named, present or absent: the reader refuses nothing for want of one. -/
 theorem fateOfEnding_landed (k : Option String) (sha : Option String) : fateOfEnding .landed k sha = .landed sha := rfl
@@ -247,6 +250,7 @@ structure Pre where
   stale : Option Nat
   claimedAt : Nat
   run : Option Run
+  stages : Option PoolEvent.Stages := none
   deriving DecidableEq, Repr
 
 /-- The item a live row is, by the snapshot's own columns (`Row.entry?`: visible and not exhausted is pending, visible and exhausted is a lost block, not visible with a holder is claimed, not visible with none is a delayed send). -/
@@ -263,7 +267,7 @@ def preOfLive (l : Live) : Pre :=
 /-- The item a finished row is (its id given; no live row, so no class, priority or deps; its title is the first line of the intent the outcome carries, empty when it carries none). -/
 def preOfFin (id : String) : Option Finished → Pre
   | some f => { id := id, project := f.project.getD "", title := firstLine (f.intent.getD ""), priority := 0, cls := "", deps := [], st := f.fate.toP, «at» := f.tick,
-                spentPico := f.spentPico, wallS := f.wallS, stale := none, claimedAt := f.tick, run := none }
+                spentPico := f.spentPico, wallS := f.wallS, stale := none, claimedAt := f.tick, run := none, stages := f.stages }
   | none => { id := id, project := "", title := "", priority := 0, cls := "", deps := [], st := .cancelled, «at» := 0,
               spentPico := none, wallS := none, stale := none, claimedAt := 0, run := none }
 
@@ -335,13 +339,14 @@ structure QueueRow where
   spentPico : Option Nat
   wallSeconds : Option Nat
   landedSha : Option String
+  stages : Option PoolEvent.Stages := none
   deriving DecidableEq, Repr
 
 /-- The board row of an item, its dependencies looked up among all the items. -/
 def finalRow (ps : List Pre) (p : Pre) : QueueRow :=
   let sk := stateKind p.st (p.deps.all (landedIn ps)) (p.deps.any (failedIn ps))
   { id := p.id, project := p.project, title := p.title, state := sk.1, priority := p.priority, cls := p.cls, holder := p.st.holder, deps := p.deps,
-    blockKind := sk.2, «at» := p.«at», spentPico := p.spentPico, wallSeconds := p.wallS, landedSha := p.st.sha }
+    blockKind := sk.2, «at» := p.«at», spentPico := p.spentPico, wallSeconds := p.wallS, landedSha := p.st.sha, stages := p.stages }
 
 /-- THE BOARD: one row per distinct item id. -/
 def queueRows (lives : List Live) (fins : List Finished) : List QueueRow :=
@@ -448,10 +453,10 @@ def optStr : Option String → Json
 
 /-- The console's row of the board: the agreed field names. Key = `id`. -/
 def QueueRow.toRow (r : QueueRow) : String × Json :=
-  (r.id, Json.mkObj [("id", Json.str r.id), ("project", Json.str r.project), ("title", Json.str r.title), ("state", Json.str r.state.name),
+  (r.id, Json.mkObj ([("id", Json.str r.id), ("project", Json.str r.project), ("title", Json.str r.title), ("state", Json.str r.state.name),
     ("priority", num r.priority), ("class", Json.str r.cls), ("holder", optStr r.holder),
     ("deps", Json.arr (r.deps.map Json.str).toArray), ("block_kind", optStr r.blockKind), ("at", num r.«at»),
-    ("spent_pico", optNum r.spentPico), ("wall_seconds", optNum r.wallSeconds), ("landed_sha", optStr r.landedSha)])
+    ("spent_pico", optNum r.spentPico), ("wall_seconds", optNum r.wallSeconds), ("landed_sha", optStr r.landedSha)] ++ PoolEvent.stageFields r.stages))
 
 /-- One line of the digest, per project. Key = `project`. -/
 structure DigestLine where
@@ -1565,7 +1570,7 @@ def exRow : QueueRow := { id := "a", project := "p", title := "fix it", state :=
 example : landedSameTitle [{ exRow with id := "b", state := .landed, «at» := 200 }] exRow = true := by decide +kernel
 example : landedSameTitle [{ exRow with id := "b", state := .landed, «at» := 50 }] exRow = false := by decide +kernel
 example : landedSameTitle [{ exRow with id := "b", state := .landed, «at» := 200, title := "" }] { exRow with title := "" } = false := by decide +kernel
-example : alertOf exNone 300 [{ exRow with id := "b", state := .landed, «at» := 200 }] ⟨"a", "p", "", 0, "", [], .blocked "fuse", 100, none, none, none, 0, none⟩ exRow = none := by decide +kernel
+example : alertOf exNone 300 [{ exRow with id := "b", state := .landed, «at» := 200 }] ⟨"a", "p", "", 0, "", [], .blocked "fuse", 100, none, none, none, 0, none, none⟩ exRow = none := by decide +kernel
 /-- (1) THE REPLACED PREDICATE, the Toast shape: a block (`toast-170e4e`, blocked, at 100) and the same title and project resubmitted under a NEW id that LANDED later (`toast-5a131b`, at 200): the block is replaced and no alert. -/
 def toastBlocked : QueueRow := { exRow with id := "toast-170e4e", title := "toast the toast" }
 def toastLanded : QueueRow := { toastBlocked with id := "toast-5a131b", state := .landed, blockKind := none, «at» := 200 }
@@ -1602,7 +1607,7 @@ example : ∀ a ∈ alertRows exNone 300 [] [toastBlockedFin 200, toastLandedFin
   exact ⟨finalRow (pres [] [toastBlockedFin 200, toastLandedFin 100]) p, List.mem_map.2 ⟨p, hp, rfl⟩,
     (alertOf_subject _ _ _ _ rfl a hpa).symm, alertOf_title _ _ _ _ _ hpa⟩
 /-- Non-vacuity of `alertOf_cancelled`/`alertOf_unblocked`: a cancelled row is no alert. -/
-example : alertOf exNone 300 [] ⟨"a", "p", "", 0, "", [], .cancelled, 100, none, none, none, 0, none⟩ { exRow with state := .cancelled, blockKind := none } = none :=
+example : alertOf exNone 300 [] ⟨"a", "p", "", 0, "", [], .cancelled, 100, none, none, none, 0, none, none⟩ { exRow with state := .cancelled, blockKind := none } = none :=
   alertOf_cancelled _ _ _ _ rfl rfl
 /-- Each alert row carries its title and project (the queue row's own). -/
 example : (alertRows exNone 300 [{ (mkLive 1 "z" "p" [] true false none 2 "do it\nmore") with snap := { (mkLive 1 "z" "p" [] true false none 2 "x").snap with exhausted := true } }] []).map (fun a => (a.kind, a.title, a.project)) = [("lost", "do it", "p")] := by decide +kernel

@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import VbmDispatcher
+import LungSpec.JsonRead
 /-! # LungSpec.PoolEvent: the event a finished item is recorded as
 
 When a claimed item ends, the pool records ONE event: its `outcome` word, a `kind`, and the facts a reader of the pool wants (the item, the host, the commit, what it cost). Until now the claim composed it in shell from many facts it had collected. This module is the
@@ -10,6 +11,10 @@ part that DECIDES, as proved functions of the worker's typed report (`VbmDispatc
   is a blocked `noChange`, never a landed item (`word_landed_iff`).
 * **A block keeps its kind.** `blocked(k)` is `blocked` with the kind's own name (`word_blocked`), so a typed stop (`unpriced`, `fuse`, `timeout`, `checksFailed`) reaches the pool as itself, never as a generic failure.
 * **A request for a decision is `needsClarification`** (kind `agentAsked`), never `landed` or `blocked`.
+
+* **Where the wall time went** (`Stages`, optional, additive): the body MAY carry `stagesS`, an object of seven keys (`prepare`, `prebuild`, `agent`, `validate`, `push`, `cleanup`, and `queueWait`, `null` when not measured), each a whole number of seconds. An outcome without it
+  is the outcome as it was (`Stages.ofBody_absent`, `stageFields_none`); the encoding round-trips (`Stages.roundtrip`); the six run stages sum to at most the wall time when their milliseconds do (`Stages.ofMs_within`). The worker writes it behind the host-profile
+  key `stage_timing` (absent = off, `stageTimingOn`).
 
 STATUS: unwired (`lung-dispatch run` takes it). Decision 0042. -/
 namespace LungSpec.PoolEvent
@@ -46,6 +51,179 @@ example : word ⟨.done [], some "abc1234"⟩ = ("landed", "verified") := by sim
 example : word ⟨.done [], none⟩ = ("blocked", "noChange") := by simp [word]
 example : word ⟨.blocked .unpriced "a cost cannot be known" [], none⟩ = ("blocked", "unpriced") := by simp [word, Kind.name]
 
+/-! ## Where the wall time went (optional, additive) -/
+
+/-- The seconds each stage of a landing took, measured by the worker's own clock (whole seconds, rounded down per stage). `queueWait` (enqueue to claim, the database's clock) is `none` until something measures it: written `null`, never a zero that looks like a measurement. -/
+structure Stages where
+  prepare : Nat
+  prebuild : Nat
+  agent : Nat
+  validate : Nat
+  push : Nat
+  cleanup : Nat
+  queueWait : Option Nat := none
+  deriving DecidableEq, Repr
+
+/-- The seconds of the six stages the worker runs (the queue wait is before the run, so it is not part of the run's wall time). -/
+def Stages.runSum (s : Stages) : Nat := s.prepare + s.prebuild + s.agent + s.validate + s.push + s.cleanup
+
+/-- The stages from milliseconds: each rounded down to whole seconds. -/
+def Stages.ofMs (prepare prebuild agent validate push cleanup : Nat) : Stages :=
+  ⟨prepare / 1000, prebuild / 1000, agent / 1000, validate / 1000, push / 1000, cleanup / 1000, none⟩
+
+/-- **The run stages are within the wall time** (plus a stated slack of whole seconds). -/
+def Stages.within (s : Stages) (wallS slack : Nat) : Bool := decide (s.runSum ≤ wallS + slack)
+
+/-- **Stages measured in milliseconds that sum to at most the wall time sum, in seconds, to at most the wall time's seconds**, with no slack: rounding each stage down never adds time. -/
+theorem Stages.ofMs_within (a b c d e f wallMs : Nat) (h : a + b + c + d + e + f ≤ wallMs) :
+    (Stages.ofMs a b c d e f).within (wallMs / 1000) 0 = true := by
+  simp only [Stages.within, Stages.ofMs, Stages.runSum]
+  exact decide_eq_true (by omega)
+
+/-- Non-vacuity: the hypothesis can hold (1.5 s + 0.5 s of preparation, 3 s of agent; 5.2 s of wall), and the check can fail (a stage longer than the wall). -/
+example : (Stages.ofMs 1500 0 3000 500 0 0).within (5200 / 1000) 0 = true := Stages.ofMs_within _ _ _ _ _ _ _ (by decide)
+example : ({ prepare := 9, prebuild := 0, agent := 0, validate := 0, push := 0, cleanup := 0 } : Stages).within 5 0 = false := by decide
+
+/-- An optional whole number as JSON: none is `null`. -/
+def Stages.optNat : Option Nat → Lean.Json
+  | some n => (n : Lean.Json)
+  | none => Lean.Json.null
+
+theorem Stages.jreq_optNat (j : Lean.Json) (k : String) (q : Option Nat) (h : j.getObjVal? k = .ok (Stages.optNat q)) : jreq j k = q := by
+  cases q with
+  | none => simp [Stages.optNat] at h; simp [jreq, h, Lean.Json.getNat?, Except.toOption]; rfl
+  | some n => exact Records.jreq_of h
+
+/-- The members of the `stagesS` object: always the seven keys. -/
+def Stages.fields (s : Stages) : List (String × Lean.Json) :=
+  [("prepare", (s.prepare : Lean.Json)), ("prebuild", (s.prebuild : Lean.Json)), ("agent", (s.agent : Lean.Json)), ("validate", (s.validate : Lean.Json)),
+   ("push", (s.push : Lean.Json)), ("cleanup", (s.cleanup : Lean.Json)), ("queueWait", Stages.optNat s.queueWait)]
+
+def Stages.toJson (s : Stages) : Lean.Json := Lean.Json.mkObj s.fields
+
+/-- **The decoder**: the six run stages must be whole numbers; `queueWait` is a whole number or none (`null` or absent). -/
+def Stages.ofJson (j : Lean.Json) : Option Stages := do
+  let a ← jreq j "prepare"
+  let b ← jreq j "prebuild"
+  let c ← jreq j "agent"
+  let d ← jreq j "validate"
+  let e ← jreq j "push"
+  let f ← jreq j "cleanup"
+  pure ⟨a, b, c, d, e, f, jreq j "queueWait"⟩
+
+/-- **A body's stages**: its `stagesS` member read by the decoder; a body without one (every outcome written before this field) has none. -/
+def Stages.ofBody (body : Lean.Json) : Option Stages :=
+  match body.getObjVal? "stagesS" with
+  | .ok v => Stages.ofJson v
+  | .error _ => none
+
+theorem Stages.get (s : Stages) {k : String} {v : Lean.Json} (hm : (k, v) ∈ s.fields) : s.toJson.getObjVal? k = .ok v :=
+  Records.mkObj_get s.fields ["prepare", "prebuild", "agent", "validate", "push", "cleanup", "queueWait"] rfl (by decide) hm
+
+/-- **The encoding round-trips**: what `toJson` writes, `ofJson` reads back as the same stages. -/
+theorem Stages.roundtrip (s : Stages) : Stages.ofJson s.toJson = some s := by
+  obtain ⟨a, b, c, d, e, f, q⟩ := s
+  have e1 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "prepare" = .ok (a : Lean.Json) := Stages.get _ (by simp [Stages.fields])
+  have e2 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "prebuild" = .ok (b : Lean.Json) := Stages.get _ (by simp [Stages.fields])
+  have e3 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "agent" = .ok (c : Lean.Json) := Stages.get _ (by simp [Stages.fields])
+  have e4 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "validate" = .ok (d : Lean.Json) := Stages.get _ (by simp [Stages.fields])
+  have e5 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "push" = .ok (e : Lean.Json) := Stages.get _ (by simp [Stages.fields])
+  have e6 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "cleanup" = .ok (f : Lean.Json) := Stages.get _ (by simp [Stages.fields])
+  have e7 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "queueWait" = .ok (Stages.optNat q) := Stages.get _ (by simp [Stages.fields])
+  have hq := Stages.jreq_optNat _ _ q e7
+  simp only [Stages.ofJson, Records.jreq_of e1, Records.jreq_of e2, Records.jreq_of e3, Records.jreq_of e4, Records.jreq_of e5, Records.jreq_of e6, hq]
+  rfl
+
+/-- **An old outcome still decodes**: a body with no `stagesS` has no stages (and nothing else about it changes). -/
+theorem Stages.ofBody_absent (body : Lean.Json) (e : String) (h : body.getObjVal? "stagesS" = .error e) : Stages.ofBody body = none := by
+  simp [Stages.ofBody, h]
+
+/-- A body that carries the stages is read back as them. -/
+theorem Stages.ofBody_present (body : Lean.Json) (s : Stages) (h : body.getObjVal? "stagesS" = .ok s.toJson) : Stages.ofBody body = some s := by
+  simp [Stages.ofBody, h, Stages.roundtrip]
+
+/-- Non-vacuity: an outcome of before this field has none; one with the field is read. -/
+example : Stages.ofBody (Lean.Json.mkObj [("outcome", "landed"), ("wallS", 7)]) = none := by decide
+example : Stages.ofBody (Lean.Json.mkObj [("wallS", 7), ("stagesS", (Stages.ofMs 1000 0 2000 0 0 0).toJson)]) = some (Stages.ofMs 1000 0 2000 0 0 0) :=
+  Stages.ofBody_present _ _ (Records.mkObj_get _ ["wallS", "stagesS"] rfl (by decide) (by simp))
+
+/-- The report with `stagesS` set (an object only; any other value is left as it is, since it is no report). -/
+def Stages.into (report : Lean.Json) (s : Stages) : Lean.Json :=
+  match report with
+  | .obj m => .obj (m.insert "stagesS" s.toJson)
+  | other => other
+
+/-- **The stages are set on a report**, and read back as written. -/
+theorem Stages.into_get (m : Std.TreeMap.Raw String Lean.Json compare) (wf : m.WF) (s : Stages) : Stages.ofBody (Stages.into (.obj m) s) = some s := by
+  apply Stages.ofBody_present
+  simp [Stages.into, Lean.Json.getObjVal?, Std.TreeMap.Raw.get?_eq_getElem?, Std.TreeMap.Raw.getElem?_insert_self wf]
+  rfl
+
+/-- The harness's own trace line (one per action of the orchestrator: `{"action": {"action": NAME, ..}, "ms": N, ..}`) as the action's name and its milliseconds; any other value is none. -/
+def spanOf (j : Lean.Json) : Option (String × Nat) :=
+  match (j.getObjVal? "action").toOption.bind (fun a => (a.getObjVal? "action").toOption.bind (·.getStr?.toOption)) with
+  | some name => some (name, jnat j "ms")
+  | none => none
+
+/-- The spans of a trace file: one JSON object a line; a line that is not one is no span. -/
+def spansOfText (text : String) : List (String × Nat) :=
+  (text.splitOn "\n").filterMap fun l => (Lean.Json.parse l).toOption.bind spanOf
+
+/-- The milliseconds the trace spent in the actions of one name. -/
+def spanMs (spans : List (String × Nat)) (name : String) : Nat := ((spans.filter (·.1 == name)).map (·.2)).sum
+
+theorem spanMs_nil (name : String) : spanMs [] name = 0 := rfl
+
+/-- **Spans add**: the time in an action over two traces is the sum of its time in each. -/
+theorem spanMs_append (a b : List (String × Nat)) (name : String) : spanMs (a ++ b) name = spanMs a name + spanMs b name := by
+  simp [spanMs, List.filter_append]
+
+example : spanMs [("runAgent", 4000), ("validate", 90000), ("runAgent", 2500)] "runAgent" = 6500 := by decide
+example : spanOf (Lean.Json.mkObj [("action", Lean.Json.mkObj [("action", "push")]), ("ms", 12)]) = some ("push", 12) := by decide
+
+/-- **The six stages of a run from what the worker's clock and the orchestrator's trace say**: the setup (everything before the orchestrator starts, the prebuild inside it), the prebuild, the trace's `runAgent`, `validate` and `push` spans, and the worker's end (`finish`),
+all in milliseconds. `prepare` is the setup without its prebuild. -/
+def Stages.ofRun (setupMs prebuildMs cleanupMs : Nat) (spans : List (String × Nat)) : Stages :=
+  Stages.ofMs (setupMs - prebuildMs) prebuildMs (spanMs spans "runAgent") (spanMs spans "validate") (spanMs spans "push") cleanupMs
+
+/-- **A run's stages are within its wall time**: when the setup, the three spans and the end do not exceed the wall milliseconds (the prebuild is part of the setup), the stages sum to at most the wall seconds, with no slack. -/
+theorem Stages.ofRun_within (setupMs prebuildMs cleanupMs wallMs : Nat) (spans : List (String × Nat)) (hp : prebuildMs ≤ setupMs)
+    (h : setupMs + spanMs spans "runAgent" + spanMs spans "validate" + spanMs spans "push" + cleanupMs ≤ wallMs) :
+    (Stages.ofRun setupMs prebuildMs cleanupMs spans).within (wallMs / 1000) 0 = true := by
+  apply Stages.ofMs_within
+  omega
+
+/-- Non-vacuity: a 10 s setup with a 4 s prebuild, 3 s of agent, 2 s of validate and 1 s of push, then 1 s of cleanup, in 17.2 s of wall. -/
+example : (Stages.ofRun 10000 4000 1000 [("runAgent", 3000), ("validate", 2000), ("push", 1000)]).within (17200 / 1000) 0 = true :=
+  Stages.ofRun_within _ _ _ _ _ (by decide) (by decide)
+
+example : Stages.ofRun 10000 4000 1000 [("runAgent", 3000), ("validate", 2000), ("push", 1000)] = ⟨6, 4, 3, 2, 1, 1, none⟩ := by decide
+
+/-- **The host-profile key `stage_timing`**: the worker writes the stages only when it is 1 (absent or any other value is off). -/
+def stageTimingOn (prof : Lean.Json) : Bool := ((prof.getObjVal? "stage_timing").toOption.bind (·.getNat?.toOption)) == some 1
+
+theorem stageTimingOn_absent (prof : Lean.Json) (e : String) (h : prof.getObjVal? "stage_timing" = .error e) : stageTimingOn prof = false := by
+  simp [stageTimingOn, h, Except.toOption]
+
+example : stageTimingOn (Lean.Json.mkObj [("stage_timing", 1)]) = true ∧ stageTimingOn (Lean.Json.mkObj []) = false := by decide
+
+/-- **The report as the worker writes it**: with the stage timing off it is the report as it is; on, it carries the stages of the run (`Stages.ofRun` over the trace's text, an unreadable trace being no spans). -/
+def stagedReport (on : Bool) (report : Lean.Json) (setupMs prebuildMs cleanupMs : Nat) (trace : Option String) : Lean.Json :=
+  if on then Stages.into report (Stages.ofRun setupMs prebuildMs cleanupMs (spansOfText (trace.getD ""))) else report
+
+/-- **Off changes nothing**: with the stage timing off the report is written exactly as the orchestrator gave it. -/
+theorem stagedReport_off (report : Lean.Json) (a b c : Nat) (t : Option String) : stagedReport false report a b c t = report := rfl
+
+example : stagedReport false (Lean.Json.mkObj [("landed", "x")]) 1 2 3 none = Lean.Json.mkObj [("landed", "x")] := rfl
+
+/-- The members the stages add to an event: the one `stagesS`, or nothing when the worker reported none. -/
+def stageFields : Option Stages → List (String × Lean.Json)
+  | some s => [("stagesS", s.toJson)]
+  | none => []
+
+/-- **No stages, no new member**: an event without them has exactly the members it had. -/
+theorem stageFields_none : stageFields none = [] := rfl
+
 /-- What a worker reports about itself, as whole numbers (the journal's exact spend in picodollars, and counts); the commit the agent made, when it made one. A number the worker did not report is `none` and the event says `null`: never a zero that looks like a measurement. -/
 structure Telemetry where
   spent : Option Nat := none
@@ -54,13 +232,15 @@ structure Telemetry where
   promptTokens : Option Nat := none
   cachedTokens : Option Nat := none
   commit : Option String := none
+  /-- Where the wall time went, when the worker measured it (`Stages`): the event carries it as `stagesS`. -/
+  stages : Option Stages := none
   deriving DecidableEq, Repr
 
 /-- The first seven characters of a commit, as the pool has always written one. -/
 def short (sha : String) : String := (sha.take 7).toString
 
 /-- **The event.** The static facts of `base` are carried as they are (an object; anything else carries nothing), except the keys this function decides or measures, which it overwrites: `outcome`, `kind`, `sha`, `landedSha`, `orchestrated`, `spentPico`, `rounds`,
-`calls`, `promptTokens`, `cachedTokens`, `wallS`. `wallS` is the run's wall time in seconds, measured by the supervisor. -/
+`calls`, `promptTokens`, `cachedTokens`, `wallS`, and (only when the worker measured them) `stagesS`. `wallS` is the run's wall time in seconds, measured by the supervisor. -/
 def event (base : Lean.Json) (r : Report) (t : Telemetry) (wallS : Nat) : Lean.Json :=
   let (o, k) := word r
   let num : Option Nat → Lean.Json := fun n => match n with | some v => Lean.toJson v | none => Lean.Json.null
@@ -68,7 +248,7 @@ def event (base : Lean.Json) (r : Report) (t : Telemetry) (wallS : Nat) : Lean.J
     [("outcome", Lean.Json.str o), ("kind", Lean.Json.str k), ("sha", match t.commit with | some c => Lean.Json.str (short c) | none => Lean.Json.null),
      ("landedSha", match r.landed with | some c => Lean.Json.str (short c) | none => Lean.Json.null), ("orchestrated", Lean.Json.bool true),
      ("spentPico", num t.spent), ("rounds", num t.rounds), ("calls", num t.calls), ("promptTokens", num t.promptTokens),
-     ("cachedTokens", num t.cachedTokens), ("wallS", Lean.toJson wallS)]
+     ("cachedTokens", num t.cachedTokens), ("wallS", Lean.toJson wallS)] ++ stageFields t.stages
   let carried : List (String × Lean.Json) := match base with
     | .obj kvs => kvs.toList.filter fun (k, _) => !(ours.any fun (k', _) => k' == k)
     | _ => []

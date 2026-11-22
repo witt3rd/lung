@@ -79,7 +79,8 @@ def telemetryOf (j : Option Json) : LungSpec.PoolEvent.Telemetry :=
   | none => {}
   | some j =>
     { spent := numField j "spent", rounds := numField j "rounds", calls := numField j "calls", promptTokens := numField j "promptTokens",
-      cachedTokens := numField j "cachedTokens", commit := match j.getObjVal? "commit" with | .ok (.str s) => some s | _ => none }
+      cachedTokens := numField j "cachedTokens", commit := match j.getObjVal? "commit" with | .ok (.str s) => some s | _ => none,
+      stages := LungSpec.PoolEvent.Stages.ofBody j }
 
 /-- The worker's part of the spec: what to run, where, with what added to its environment, where its pid and typed report go. -/
 structure Worker where

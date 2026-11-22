@@ -12,6 +12,8 @@ import LungSpec.WorkRun
 import LungSpec.WorkSteps
 import LungSpec.WorkCalls
 import LungSpec.RepoUrl
+import LungSpec.PoolEvent
+import LungSpec.OrchestrateMainRead
 import Lung.OrchestrateWorkspace
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
@@ -187,6 +189,7 @@ def stopAt (c : Ctx) (made : Made) (gate : Option String) : IO (Option UInt32) :
 /-- Run the worker: the interpreter of the plan `WorkSetup` states (`Step -> effect -> exit code -> WorkSetup.next`). Each step is an effect; its exit code goes through its gate in `LungSpec.WorkSteps`,
 and a gate that names a kind ends the item with it. Which steps run, what each failure ends with and the paths and environments come from the spec. -/
 def run (c : Ctx) : IO UInt32 := do
+  let tStart ← nowMs
   let project := c.project
   let tool := WorkSteps.repoPath c.prof "lung"
   let foreign := WorkRun.isForeign project
@@ -195,6 +198,8 @@ def run (c : Ctx) : IO UInt32 := do
   let supplied := WorkSteps.repoPath c.prof project
   let askCache := WorkSteps.runsCache foreign supplied
   let prep := WorkSteps.prepOf c.prof project
+  let stageOn := PoolEvent.stageTimingOn c.prof   -- host-profile key `stage_timing` (absent = off): the outcome then carries `stagesS`
+  let mut prebuildMs := 0
   let mut made : Made := { project }
   let mut x := WorkCalls.Setup.start foreign project tool prep
   -- the project, the tool, the clone
@@ -278,7 +283,8 @@ def run (c : Ctx) : IO UInt32 := do
       let t0 ← nowMs
       let (code, out, err) ← perform call
       IO.FS.writeFile s!"{scratch}/build.log" (out ++ err)
-      say c s!"prebuild: {" ".intercalate ts}: exit {code} in {(← nowMs) - t0 |>.div 1000}s"
+      prebuildMs := (← nowMs) - t0
+      say c s!"prebuild: {" ".intercalate ts}: exit {code} in {prebuildMs / 1000}s"
       if let some r ← stopAt c made (WorkSteps.gBuild code.toNat) then return r
   -- THE ROUTER, then the plan
   let answer ← askRouter c scratch
@@ -304,6 +310,7 @@ def run (c : Ctx) : IO UInt32 := do
     IO.FS.writeFile s!"{scratch}/orch-spec.json" (plan.spec.compress ++ "\n")
     let lenv : Env := (WorkSteps.reviewEnv scratch c.home foreign).toArray
     let t1 ← nowMs
+    let setupMs := t1 - tStart
     -- the orchestrator stays in this worker's session: the supervisor's group kill reaches it
     let child ← IO.Process.spawn { cmd := "timeout", args := #["--kill-after=60", toString owall, "lung-orchestrate", s!"{scratch}/orch-spec.json"], env := penv ++ lenv,
                                     stdin := .null, stdout := .piped, stderr := .piped }
@@ -318,8 +325,16 @@ def run (c : Ctx) : IO UInt32 := do
     say c s!"ORCH {c.id}: exit {code} in {((← nowMs) - t1) / 1000}s, landed {landed}"
     if landed then IO.FS.writeFile s!"{runDir c}/landed" "\n"
     made := { made with landed }
-    if let some r := WorkRun.passOn report then writeReport c r
-    finish c made
+    let rep := WorkRun.passOn report
+    if stageOn then
+      -- the stages (`PoolEvent.stagedReport`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
+      let trace ← readOpt (OrchestrateMainRead.tracePath scratch)
+      let tEnd ← nowMs
+      finish c made
+      if let some r := rep then writeReport c (PoolEvent.stagedReport true r setupMs prebuildMs ((← nowMs) - tEnd) trace)
+    else
+      if let some r := rep then writeReport c r
+      finish c made
     pure 0
 
 /-- Read the claim and the host profile, then run. -/

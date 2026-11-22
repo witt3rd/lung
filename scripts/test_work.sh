@@ -15,7 +15,7 @@ git clone -q "$T/origin.git" "$T/clone" 2>/dev/null
 printf '#!/bin/sh\nexit 0\n' > "$T/tool/scripts/task"; chmod +x "$T/tool/scripts/task"
 printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "$T/bin/doppler"
 printf '#!/bin/sh\n[ "$1" = route ] || exit 3\njq -c . "$2" >> "%s/route.log"\ncase "$ROUTE" in refuse) echo nope >&2; exit 1;; *) echo "{\\"class\\":\\"everyday\\",\\"level\\":\\"normal\\",\\"model\\":\\"routed/m\\",\\"reasoning\\":\\"low\\",\\"classSource\\":\\"router\\",\\"levelSource\\":\\"router\\"}";; esac\n' "$T" > "$T/bin/lung-agent"
-printf '#!/bin/sh\ncp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" > "$T/bin/lung-orchestrate"
+printf '#!/bin/sh\ncp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\nif [ -n "$STAGE_SLEEP" ]; then sc=$(jq -r .scratch "$1"); echo "{\\"action\\":{\\"action\\":\\"runAgent\\"},\\"ms\\":1500}" >> "$sc/trace.jsonl"; echo "{\\"action\\":{\\"action\\":\\"validate\\"},\\"ms\\":300}" >> "$sc/trace.jsonl"; sleep 2; fi\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" > "$T/bin/lung-orchestrate"
 chmod +x "$T/bin/doppler" "$T/bin/lung-agent" "$T/bin/lung-orchestrate"
 jq -n --arg tool "$T/tool" --arg clone "$T/clone" --arg lb "$T/bin/lung-agent" \
   '{id:"t1", model:"base/m", lung_bin:$lb, calls_per_hour:60, verify_rounds:6, orchestrate_fuse_usd:"2", route:1, sessions:1, orchestrate:1,
@@ -122,6 +122,15 @@ cp "$T/home/host.json.noid" "$T/home/host.json"
 claimto idnti '{"to":"ghost"}'; work idnti LUNG_MESH="$mesh" && ran_case || fail "with identities off, an item with a to failed the worker: $(cat "$T/out.idnti")"
 ! launch_of idnti | grep -q 'LUNG_IDENTITY\|LUNG_AGENT_PROFILE' && ran_case || fail "with identities off, the launch carries an identity member"
 # the mutants of the route (a route that ignores `to`, an item's profile overriding an identity's) are the real reader's, shown to fail in Lung.IdentityCheck
+# stage timing (`LungSpec.PoolEvent.Stages`, host-profile key `stage_timing`): off, the report has no `stagesS`; on, it has the six stages as whole seconds that sum to at most the run's wall time (the orchestrator's trace gives the agent and validate spans)
+[ "$(jq -r 'has("stagesS")' "$T/report.item1.json")" = false ] && ran_case || fail "with stage_timing off the report carries stagesS"
+jq '. + {stage_timing:1}' "$T/home/host.json.noid" > "$T/home/host.json"
+claim stg proj; t0=$(date +%s); work stg STAGE_SLEEP=1 && ran_case || fail "a run with stage_timing failed: $(cat "$T/out.stg")"; t1=$(date +%s)
+[ "$(jq -c '.stagesS | keys' "$T/report.stg.json")" = '["agent","cleanup","prebuild","prepare","push","queueWait","validate"]' ] && ran_case || fail "the stages are not the closed set of keys"
+[ "$(jq -r '.stagesS | [.prepare,.prebuild,.agent,.validate,.push,.cleanup] | all(type == "number" and . >= 0 and . == floor)' "$T/report.stg.json")" = true ] && ran_case || fail "a stage is not a whole number of seconds"
+[ "$(jq -r '.stagesS.agent' "$T/report.stg.json")" = 1 ] && [ "$(jq -r '.stagesS.queueWait' "$T/report.stg.json")" = null ] && ran_case || fail "the agent stage is not the trace's 1.5 s, or queueWait is not null"
+[ "$(jq -r --argjson w $((t1 - t0)) '.stagesS | (.prepare + .prebuild + .agent + .validate + .push + .cleanup) <= $w' "$T/report.stg.json")" = true ] && [ "$(jq -r .landed "$T/report.stg.json")" = 0123456789abcdef ] && ran_case || fail "the stages exceed the run's wall time, or the report lost a member"
+cp "$T/home/host.json.noid" "$T/home/host.json"
 # reap: what a killed worker left is kept and destroyed by the same code
 mkdir -p "$T/home/runs/item7" "$T/tmp/lung-run.dead" "$T/tmp/lung-run.dead/journals"
 git -C "$T/clone" worktree add -q "$T/clone.wt/agent-item7" -b agent/item7 origin/main
