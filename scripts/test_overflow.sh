@@ -9,6 +9,7 @@ source scripts/mock-serve.sh
 # The context grows through the python tool, which runs in a bubblewrap jail. Without a usable jail the tool answers with an error of a few
 # characters, the context never grows, and the overflow never comes: say that, instead of failing for a reason that looks like a recovery bug.
 bwrap --ro-bind / / true 2>/dev/null && ran_case || { echo "tier1: overflow recovery needs a usable bubblewrap (the python tool's jail; on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0)" >&2; exit 1; }
+export LUNG_ORIENT=0 LUNG_SKILLS=0   # hermetic: the AGENTS.md and skills on the path above TMPDIR are not an input of the prompt this test counts (the same pin as scripts/fgate.sh)
 log=$(mktemp); out=$(mktemp); T=$(mktemp -d)
 call='{"tool_calls":[{"name":"python","arguments":{"code":"print(\"x\" * 1500)"}}]}'
 MOCK_LOG=$log mock_serve "{\"overflow_over_chars\": 9000, \"replies\": [$call,$call,$call,$call,$call,$call,$call,$call,$call,$call,\"All done.\"]}"

@@ -11,6 +11,7 @@ cd "$(dirname "$0")/.."
 source scripts/mock-serve.sh
 srv=
 stopmock() { [ -z "$srv" ] || kill "$srv" 2>/dev/null || true; }
+export LUNG_ORIENT=0 LUNG_SKILLS=0   # hermetic: the AGENTS.md and skills on the path above TMPDIR are not an input of the prompt this test counts (the same pin as scripts/fgate.sh)
 T=$(mktemp -d); trap 'stopmock; rm -rf "$T"' EXIT
 fail() { echo "tier1: edit steer: $1" >&2; cat "$T/out" >&2; exit 1; }
 jstr() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
