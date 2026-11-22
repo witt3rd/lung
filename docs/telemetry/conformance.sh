@@ -14,13 +14,15 @@
 #      in its EXIT trap. Nothing else on the server is touched.
 #
 # Laws verified against the real server:
-#   T1 Schema & version: `docs/telemetry/migrations/0001-events.sql` applies cleanly with `{database}` and profile
-#      `{ttl_days}`; `schema_version` reads 1; TTL comes from the parameter, never a constant.
+#   T1 Schema & version: `docs/telemetry/migrations/0001-events.sql` + `0002-mv-definer.sql` apply cleanly
+#      with `{database}` and profile `{ttl_days}`; `schema_version` reads 1; TTL comes from the parameter.
 #   T2 Least-privilege credential: the shipper's user holds ONLY `INSERT ON <db>.telemetry_events` —
 #      `SELECT`, `DROP` and `CREATE` by that user are refused by the server (HTTP 403).
+#   T2b Old schema (0001 alone, invoker MVs) FAILS an INSERT from the production INSERT-only user; applying
+#      `0002-mv-definer.sql` (and re-applying it idempotently) fixes it with `DEFINER = lung_mv`.
 #   T3 Delivery & all-kind schema fidelity: batches shipped via `lung-telemetry ship <profile> --once`
 #      land with exact typed columns (including `UInt128` `cost_pico` beyond 2^53 and `cost_known`
-#      distinguishing `null` from `"0"`), and update `telemetry_run_rollups` & `telemetry_hourly_health`.
+#      distinguishing `null` from `"0"`), and fill `telemetry_run_rollups` & `telemetry_hourly_health`.
 #   T4 Idempotent replay (`SinkLaws.deliver_idempotent`): deleting the shipper's cursor and re-shipping
 #      replays the exact batches (`insert_deduplication_token` + `deduplicate_blocks_in_dependent_materialized_views=1`)
 #      and overlapping partial batches (`ReplacingMergeTree` on `(tenant, toDate(at), run, seq)`): every
@@ -134,9 +136,10 @@ adm_q "SELECT 1" >/dev/null || { echo "conformance: ClickHouse server at $AURL d
 # ---- 2. Apply parameterized DDL (`migrations/0001-events.sql`) and create INSERT-only user
 dbmade=1
 INS_PW=$(openssl rand -hex 16)
+SQL2=${LUNG_TEL_SQL2:-$HERE/migrations/0002-mv-definer.sql}
 
-# Split SQL statements on `;` at end-of-line (stripping `--` comment lines first) and execute with query params
-python3 - "$SQL" "$AURL" "$AU" "$AP" "$DB" "$TTL_DAYS" <<'PY' || exit 2
+apply_sql() {
+  python3 - "$1" "$AURL" "$AU" "$AP" "$DB" "$TTL_DAYS" <<'PY' || exit 2
 import sys, urllib.request, urllib.parse
 sql_path, url, user, pw, db, ttl = sys.argv[1:7]
 lines = [l for l in open(sql_path, encoding="utf-8") if not l.lstrip().startswith("--")]
@@ -144,12 +147,14 @@ stmts = [s.strip() for s in "".join(lines).split(";\n") if s.strip()]
 for st in stmts:
     if st.endswith(";"): st = st[:-1].strip()
     if not st: continue
-    qs = urllib.parse.urlencode({"param_database": db, "param_ttl_days": ttl})
+    qs = urllib.parse.urlencode({"database": db, "param_database": db, "param_ttl_days": ttl})
     req = urllib.request.Request(f"{url}/?{qs}", data=st.encode("utf-8"), method="POST",
         headers={"X-ClickHouse-User": user, "X-ClickHouse-Key": pw})
     with urllib.request.urlopen(req, timeout=30) as resp:
         resp.read()
 PY
+}
+apply_sql "$SQL" 
 
 adm_q "CREATE USER $INS_USER IDENTIFIED WITH sha256_password BY '$INS_PW'" >/dev/null || exit 2
 adm_q "GRANT INSERT ON $DB.telemetry_events TO $INS_USER" >/dev/null || exit 2
@@ -212,6 +217,21 @@ chk "T2 INSERT-only user cannot SELECT, DROP or CREATE" \
   "$(ins_http_code "SELECT count() FROM $DB.telemetry_events"),$(ins_http_code "DROP TABLE $DB.telemetry_events"),$(ins_http_code "CREATE TABLE $DB.evil (x UInt8) ENGINE=Memory")" \
   "403,403,403"
 
+# ---- T2b: Old schema (0001 alone) MUST FAIL an INSERT from the production INSERT-only user; 0002 fixes it
+S0="$T/spool0"; mkdir -p "$S0"
+cat > "$S0/run-0.jsonl" <<'EOF'
+{"version":1,"tenant":"tenant_a","run":"run-0","item":"item-0","instance":"h1-supervisor-1","image":"img1","commit":"c1","seq":1,"at":1700000000000,"kind":"enqueued"}
+EOF
+write_profile "$T/p0.json" "$S0" 1 1
+ship_once "$T/p0.json"
+chk "T2b old schema (0001 alone) refuses INSERT from production INSERT-only user" \
+  "$(ins_http_code "INSERT INTO $DB.telemetry_events FORMAT JSONEachRow $(cat "$S0/run-0.jsonl")")" "403"
+apply_sql "$SQL2"
+apply_sql "$SQL2"
+chk "T2b after 0002 (applied twice idempotently), definer user exists and MVs use SQL SECURITY DEFINER" \
+  "$(adm_q "SELECT count() FROM system.users WHERE name='lung_mv'" | tr -d ' \n'),$(adm_q "SELECT count() FROM system.tables WHERE database='$DB' AND name IN ('telemetry_run_rollups_mv','telemetry_hourly_health_mv') AND create_table_query LIKE '%DEFINER = lung_mv SQL SECURITY DEFINER%'" | tr -d ' \n')" \
+  "1,2"
+
 # ---- T3 & T4: Delivery, UInt128 cost fidelity, MV rollups, and idempotent replay
 S1="$T/spool1"; mkdir -p "$S1"
 cat > "$S1/run-1.jsonl" <<'EOF'
@@ -224,6 +244,8 @@ EOF
 write_profile "$T/p1.json" "$S1" 2 3
 ship_once "$T/p1.json"; rc=$?
 chk "T3 first ship exits 0 and delivers 5 events" "$rc,$(adm_q "SELECT count() FROM $DB.telemetry_events FINAL WHERE run='run-1'" | tr -d ' \n')" "0,5"
+chk "T3 both MV rollup tables fill from the INSERT-only batch" \
+  "$(adm_q "SELECT count() FROM $DB.telemetry_run_rollups FINAL WHERE run='run-1'" | tr -d ' \n'),$(adm_q "SELECT sum(events) FROM $DB.telemetry_hourly_health FINAL" | tr -d ' \n')" "1,5"
 chk "T3 UInt128 cost_pico (>2^53) and cost_known (null vs priced) preserved" \
   "$(adm_q "SELECT seq, cost_known, toString(cost_pico) FROM $DB.telemetry_events FINAL WHERE run='run-1' AND kind='modelCall' ORDER BY seq FORMAT CSV" | tr -d '\"' | paste -sd';' -)" \
   "3,true,18000000000000000;4,false,0"
@@ -296,19 +318,21 @@ EOF
 migrate() { LUNG_CONF_ADMIN_PW="$AP" LUNG_CONF_SINK_PW="$INS_PW" "$BIN" migrate "$@" >"$T/mout" 2>"$T/merr"; }
 applied() { adm_q "SELECT number, hash FROM $1.schema_migrations ORDER BY number FORMAT CSV" 2>/dev/null | tr -d '"' | paste -sd';' -; }
 H1=$(sha256sum "$HERE/migrations/0001-events.sql" | cut -d' ' -f1)
-MD="$T/mig"; mkdir -p "$MD"; cp "$HERE/migrations/0001-events.sql" "$MD/"
+H2=$(sha256sum "$HERE/migrations/0002-mv-definer.sql" | cut -d' ' -f1)
+MD="$T/mig"; mkdir -p "$MD"; cp "$HERE/migrations/0001-events.sql" "$HERE/migrations/0002-mv-definer.sql" "$MD/"
 mig_profile "$T/m.json" "$DBM" "$MD" LUNG_CONF_ADMIN_PW
 migrate "$T/m.json"; rc=$?
-chk "M1 migrate from empty applies and records 0001" "$rc,$(applied "$DBM"),$(adm_q "SELECT count() FROM system.tables WHERE database='$DBM' AND name='telemetry_events'" | tr -d ' \n')" "0,1,$H1,1"
+chk "M1 migrate from empty applies and records 0001 and 0002" "$rc,$(applied "$DBM"),$(adm_q "SELECT count() FROM system.tables WHERE database='$DBM' AND name='telemetry_events'" | tr -d ' \n')" "0,1,$H1;2,$H2,1"
 migrate "$T/m.json"; rc=$?
-chk "M2 migrate again is a no-op" "$rc,$(applied "$DBM")" "0,1,$H1"
+chk "M2 migrate again is a no-op" "$rc,$(applied "$DBM")" "0,1,$H1;2,$H2"
 echo "-- edited after it was applied" >> "$MD/0001-events.sql"
 migrate "$T/m.json"; rc=$?
-chk "M3 an edited applied migration is refused and nothing is recorded" "$rc,$(applied "$DBM")" "2,1,$H1"
+chk "M3 an edited applied migration is refused and nothing is recorded" "$rc,$(applied "$DBM")" "2,1,$H1;2,$H2"
 cp "$HERE/migrations/0001-events.sql" "$MD/"
+rm -f "$MD/0002-mv-definer.sql"
 cp "$HERE/migrations/0001-events.sql" "$MD/0003-skip.sql"
 migrate "$T/m.json"; rc=$?
-chk "M4 a skipped number is refused and nothing is recorded" "$rc,$(applied "$DBM")" "2,1,$H1"
+chk "M4 a skipped number is refused and nothing is recorded" "$rc,$(applied "$DBM")" "2,1,$H1;2,$H2"
 mkdir -p "$T/mig1"; cp "$HERE/migrations/0001-events.sql" "$T/mig1/"
 mig_profile "$T/ma.json" "$DB" "$T/mig1" LUNG_CONF_ADMIN_PW
 n0=$(adm_q "SELECT count() FROM $DB.schema_version" | tr -d ' \n')
