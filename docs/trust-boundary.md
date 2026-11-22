@@ -113,8 +113,7 @@ The premise of the project is that what executes is closed under the proofs. The
 `main` and classifies it: `spec` (a `LungSpec` definition), `refined` (an impl module with a refinement theorem, listed in
 `scripts/closure-refined.txt`), `boundary` (an `@[extern]` of ours), `toolchain` (Lean's own, trusted) or **UNVERIFIED** (an impl
 definition with no proof behind it). The first run (2026-11-02) found 386 unverified definitions against 163 spec and 13 refined, led
-by `Lung.Main` (100), `Fleet` (48), `Chief` (34), `Copilot` (32), `JournalIO` (28), `Python` (24). The per-module count is the
-ratchet in `scripts/closure-baseline.txt`: it may only fall, and the goal is zero (decision 0007).
+by `Lung.Main` (100), `Fleet` (48), `Chief` (34), `Copilot` (32), `JournalIO` (28), `Python` (24). The goal is zero (decision 0007); the per-module count is printed by `scripts/ClosureGate.lean`, no file ratchets it.
 
 **Correction (same day).** The first measurement undercounted: a `partial def` is an opaque constant whose body lives in
 `<name>._unsafe_rec`, which the walk did not follow, so every partial function's callees were missed. With that fixed the

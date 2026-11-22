@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tier 1 (pre-landing gate): incremental build, zero warnings, no forbidden tokens, the Lean guards (symbol gate, trust ledger), the real tests. Run from the repo root.
-# The ratchet NUMBERS (generated-C counts, footprint, in-place updates, obligation ledger, closure: specified share and handler mass) are measured and PRINTED on every run and never gate it (decision 0022).
+# The ratchet NUMBERS (generated-C counts, footprint, in-place updates, obligation ledger) are measured and PRINTED on every run and never gate it (decision 0022).
 export LC_ALL=C   # collation, glob and ls order are the locale's unless pinned: never rely on the ambient one (scripts/lint-determinism.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."

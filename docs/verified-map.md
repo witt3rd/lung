@@ -45,9 +45,7 @@ share (76.00 %) and the deciding mass (0.71 %).
 | — of which: handler mass (named, tested, not verified) | 76,235 | 97.52 | 23.40 | |
 | — of which: spec, proved (not unverified; for the share) | 247,571 | — | 76.00 | |
 
-Two rows of context the same run prints: handler mass is 76,235, **5,082 above** the recorded target
-71,153 (`scripts/closure-baseline.txt`), and the specified share 76.00 % is **below** its 76.05 % floor,
-so the ratchet reports both (it never refuses, decision 0022).
+The specified share is reported and compared with nothing; the floor is the scoreboard's absolute unspecified mass (decision 0064).
 
 **Not in the table, because the gate does not count them:**
 JSON-RPC has no code in the tree (grep finds the words only in `docs/studies/codex-agent-loop.md`) and the

@@ -63,7 +63,7 @@ for e in "${entries[@]}"; do read -r n m en <<<"$e"
   line=$(mise exec -- lake env lean --run scripts/ClosureGate.lean --module "$m" --entry "$en" 2>&1 | grep -E '^closure gate: spec [0-9]' | head -1)
   [ -n "$line" ] || { echo "scoreboard: no measurement for $n ($m)" >&2; exit 2; }
   sh=$(sed -E 's/.*specified share ([0-9.]+)%.*/\1/' <<<"$line")   # reported only
-  u=$(sed -E 's/.*\| unspecified ([0-9]+) \(floor.*/\1/' <<<"$line")
+  u=$(sed -E 's/.*\| unspecified ([0-9]+)$/\1/' <<<"$line")
   d=$(sed -E 's/.*deciding ([0-9]+) \(.*/\1/' <<<"$line")
   nun[$n]=$u
   fl=${bun[$n]:--}

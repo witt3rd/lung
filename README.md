@@ -44,7 +44,7 @@ five other harnesses.
 ## Gates
 - `scripts/tier1.sh` (pre-land): forbidden constructs, pinned libraries, the full build with zero warnings, the C
   substrate symbol gate, the trust ledger, the offline self-tests and smoke runs (20,000 agents, watchdog, ingress,
-  depth guards), and every `scripts/test_*.sh`; the ratchets (generated C, closure — specified share and handler mass —
+  depth guards), and every `scripts/test_*.sh`; the ratchets (generated C,
   footprint, in-place updates, obligation ledger) are measured and printed, never gated. A crew's own finishing gate is
   the cheaper, diff-selected `scripts/gate-finish.py`, not Tier 1.
   over `LungSpec` and `Lung`, the axiom gate, the external kernel (nanoda), the mock `e2e` acceptance run, and the pool

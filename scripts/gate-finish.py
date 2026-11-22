@@ -3,7 +3,7 @@
   scripts/gate-finish.py --jail      what can be judged INSIDE the crew jail (scripts/ and .git read-only, a private HOME): the finish gate of scripts/task
   scripts/gate-finish.py --outside   everything the diff selects, nothing excluded, run by scripts/task in the harness after the finish
 The change is the working tree against HEAD (what the harness commits). Checks, by what changed:
-  docs: every closure figure a changed doc states ("N spec/handler/UNVERIFIED definitions", "N mass", "N target") is one that scripts/ClosureGate.lean prints or scripts/closure-baseline.txt records
+  docs: every closure figure a changed doc states ("N spec/handler/UNVERIFIED definitions", "N mass", "N target") is one that scripts/ClosureGate.lean prints
   Lean/substrate: the build (warnings are errors); the tests scripts/select-tests.py selects for the diff (a file it cannot place selects all): run OUTSIDE, once, never in the jail (LUNG_FINISH_JAIL_TESTS=1: the old split, see main())
 Three verdicts, the last line is `finish-check: VERDICT ...`: PASS (exit 0; a selected test that fails is re-run ONCE on the base, a clean clone of HEAD, only the failed ones: failures the base also has, by test name, are inherited and the line says `done, with inherited red: ...`; a new one is a FAIL); FAIL: a check that can be judged here failed, fix the diff (exit 1);
 UNJUDGED: this place cannot judge (a tool missing, no figures to read): a typed refusal, never a failure to fight.
@@ -30,7 +30,7 @@ def added(f):   # the text the change adds to f (an untracked file: all of it)
     with open(f, errors="replace") as h: return h.read()
 
 def figures():
-    """What the closure gate prints and its baseline records: {category: {"definitions": {n}, "mass": {n}}, "target": {n}}; a str says why they cannot be read."""
+    """What the closure gate prints: {category: {"definitions": {n}, "mass": {n}}, "target": {n}}; a str says why they cannot be read."""
     rc, out = run(["lake", "env", "lean", "--run", "scripts/ClosureGate.lean"], 300)
     if rc is None: return out
     sect, cnt, mass = "c", {}, {}
@@ -39,12 +39,8 @@ def figures():
         m = re.fullmatch(r"  (spec|handler|UNVERIFIED): (\d+)", l)
         if m: (cnt if sect == "c" else mass)[m[1]] = int(m[2])
     if sorted(cnt) != sorted(CATS) or sorted(mass) != sorted(CATS): return "the closure gate printed no figures to read (exit %s): %s" % (rc, " ".join(out.split()[:20]))
-    try: base = dict(l.split()[:2] for l in open("scripts/closure-baseline.txt") if l[:1] != "#" and len(l.split()) >= 2)
-    except OSError as e: return f"cannot read scripts/closure-baseline.txt: {e}"
     fig = {c: {"definitions": {cnt[c]}, "mass": {mass[c]}} for c in CATS}
-    fig["handler"]["mass"] |= {int(base["handler_mass"])} if "handler_mass" in base else set()      # the ratchet baseline is also a figure a doc may cite
-    fig["UNVERIFIED"]["mass"] |= {int(base["mass"])} if "mass" in base else set()
-    fig["target"] = {int(base["handler_mass_target"])} if "handler_mass_target" in base else set()
+    fig["target"] = set()   # the gate prints no target
     return fig
 
 RED = re.compile(r"^(?:FAIL|FLAKY) (scripts/test_[A-Za-z0-9_-]+\.sh)", re.M)   # the runner's per-test line (the lander's LAND_FAIL_PATTERN): tests are compared by NAME, never by timing

@@ -1,6 +1,0 @@
-# unverified definitions reachable from main, per impl module (scripts/ClosureGate.lean); may only fall
-Lung.CopilotNet 7
-mass 1860
-handler_mass 56558
-handler_mass_target 71153
-unspecified_mass 63076

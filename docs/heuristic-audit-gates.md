@@ -10,7 +10,6 @@
 - scripts/gate-finish.py:15,93 — `BUILD` fixed exe list and `code` prefix list (impl/, spec/, substrate/) plus three filenames: decide whether the build check runs. typed
 - scripts/gate-finish.py:17 — `FIG` regex harvests "number [category] noun" claims from a doc's added lines (figures under 100 at line 83 ignored). judgment
 - scripts/gate-finish.py:39-41 — `re.fullmatch("  (spec|handler|UNVERIFIED): (\d+)")` parses the closure gate's printed figures; a category set that differs returns "no figures to read". typed
-- scripts/gate-finish.py:42-47 — `scripts/closure-baseline.txt` lines split into key/value, with the fixed keys `handler_mass`, `mass`, `handler_mass_target` accepted as figures. typed
 - scripts/gate-finish.py:50 — `RED` = `^(FAIL|FLAKY) scripts/test_*.sh`: inherited-red attribution comes from the runner's text, matched by test name. typed
 - scripts/gate-finish.py:75 — a trailing `k` is read as a thousands suffix and the decimals fix the tolerance: a text convention decides the numeric compare. typed
 - scripts/gate-finish.py:109 — each line of scripts/gate-finish-outside.txt is truncated at `#` before it is matched against a test name. typed

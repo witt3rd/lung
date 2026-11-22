@@ -7,7 +7,7 @@ Status: built on branch `fm/lung-verifier`, NOT landed (a protected change: `scr
 508 s of its own Tier 1 runs plus 32 s in the harness gate (85% of the wall, 55 calls) and then `scripts/task` exited 0 "committed for review" though no verifier had passed.
 Now the gate is `scripts/gate-finish.py --jail`, and the harness repeats it outside the jail after the finish:
 
-* what is checked is selected by the diff: a docs-only edit checks that every closure figure the doc states ("N spec/handler/UNVERIFIED definitions", "N mass", "N target") is one the closure gate prints or `scripts/closure-baseline.txt` records (8 s);
+* what is checked is selected by the diff: a docs-only edit checks that every closure figure the doc states ("N spec/handler/UNVERIFIED definitions", "N mass", "N target") is one the closure gate prints (8 s);
   a Lean/substrate edit runs the build and the tests `scripts/select-tests.py` selects (anything unplaced selects all). Tier 1 is untouched: it stays the lander's gate.
 * three verdicts: PASS; FAIL (a check that can be judged here failed: fix the diff); UNJUDGED (this place cannot judge: a typed refusal, not a failure to fight). In the jail UNJUDGED and the tests listed in `scripts/gate-finish-outside.txt`
   (they need a writable `scripts/`/`.git` or the real HOME) let the finish stand and say what the harness judges later; outside the jail, UNJUDGED is exit 3.
