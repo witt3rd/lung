@@ -6,6 +6,7 @@ import LungSpec.Requeue
 import LungSpec.BlocksProgram
 import LungSpec.FleetViewRun
 import LungSpec.FleetPublish
+import LungSpec.HealthRun
 import Lung.Http
 import Std.Time
 /-! # The pool's queue port: the store's verbs over `psql`
@@ -214,6 +215,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   blocks f o := blocks c f o
   fleetView t := fleetView c t
   fleetPublish t := fleetPublish c t
+  health := LungSpec.HealthRun.exit (fleetPorts c)
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=

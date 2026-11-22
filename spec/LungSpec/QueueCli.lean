@@ -113,18 +113,19 @@ inductive Cmd where
   | blocks (file : String) (o : BlocksOpts)
   | fleetView (tenant : String)
   | fleetPublish (tenant : String)
+  | health (days : Option Nat) (human : Bool)
   | ping
   deriving Repr
 
 /-- The word that names the command. -/
 def Cmd.word : Cmd → String
   | .send .. => "send" | .claim .. => "claim" | .renew .. => "renew" | .finish .. => "finish" | .snapshot .. => "snapshot" | .outcomes .. => "outcomes"
-  | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .blocks .. => "blocks" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .ping => "ping"
+  | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .blocks .. => "blocks" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .health .. => "health" | .ping => "ping"
 
 /-- The verbs, in the usage text's order. -/
-def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "ping"]
+def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "health", "ping"]
 
-def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | fleet-view TENANT | fleet-publish TENANT | ping (fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
+def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
 
 /-- A line the tool will not run. -/
 inductive Refusal where
@@ -159,6 +160,16 @@ def num (s : String) : Except Refusal Nat :=
   | some n => .ok n
   | none => .error (.notNumber s)
 
+/-- `health`'s words: `[--human] [DAYS]` in either order, a number of days or none; anything else is a refusal. -/
+def parseHealth : List String → Except Refusal Cmd
+  | [] => pure (.health none false)
+  | ["--human"] => pure (.health none true)
+  | [d] => do let n ← num d; pure (.health (some n) false)
+  | ["--human", d] => do let n ← num d; pure (.health (some n) true)
+  | [d, "--human"] => do let n ← num d; pure (.health (some n) true)
+  | _ => .error .usage
+
+
 /-- The command line as a typed command or a refusal. Numbers are read left to right, so the first one that is not a number is the one named. A send's body defaults to `{}` and its delay to `0`; a claim's id `-` is the head of the queue. -/
 def parse : List String → Except Refusal Cmd
   | "send" :: q :: id :: rest => do
@@ -190,8 +201,19 @@ def parse : List String → Except Refusal Cmd
     pure (.blocks f o)
   | ["fleet-view", t] => pure (.fleetView t)
   | ["fleet-publish", t] => pure (.fleetPublish t)
+  | "health" :: rest => parseHealth rest
   | ["ping"] => pure .ping
   | _ => .error .usage
+
+/-- `health`'s parse is a `health` command. -/
+theorem parseHealth_word (rest : List String) (c : Cmd) (h : parseHealth rest = .ok c) : c.word = "health" := by
+  unfold parseHealth at h
+  split at h
+  · cases h; rfl
+  · cases h; rfl
+  all_goals first
+    | (simp only [bind, Except.bind, pure, Except.pure] at h; split at h <;> first | (cases h; rfl) | (cases h))
+    | cases h
 
 /-- The empty line is a usage refusal. -/
 theorem parse_nil : parse [] = .error .usage := rfl
@@ -240,6 +262,8 @@ theorem parse_word (args : List String) (c : Cmd) (h : parse args = .ok c) : arg
     · cases h; rfl
   · cases h; rfl
   · cases h; rfl
+  · rename_i rest
+    simp [parseHealth_word rest c h]
   · cases h; rfl
   · cases h
 
@@ -264,6 +288,13 @@ theorem parse_blocks_bad : parse ["blocks", "cur", "--now"] = .error .usage ∧ 
 theorem parse_fleet_view : parse ["fleet-view", "t"] = .ok (.fleetView "t") ∧ parse ["fleet-view"] = .error .usage ∧ parse ["fleet-view", "a", "b"] = .error .usage := ⟨rfl, rfl, rfl⟩
 /-- `fleet-publish` takes exactly one word, the tenant. -/
 theorem parse_fleet_publish : parse ["fleet-publish", "t"] = .ok (.fleetPublish "t") ∧ parse ["fleet-publish"] = .error .usage ∧ parse ["fleet-publish", "a", "b"] = .error .usage := ⟨rfl, rfl, rfl⟩
+/-- `health` takes `[--human] [DAYS]`: no word, days, the flag, both in either order; a word that is no number is refused naming it, more words are a usage refusal. -/
+theorem parse_health (n : Nat) (h : num "7" = .ok n) : parse ["health"] = .ok (.health none false) ∧ parse ["health", "--human"] = .ok (.health none true)
+    ∧ parse ["health", "7"] = .ok (.health (some n) false) ∧ parse ["health", "7", "--human"] = .ok (.health (some n) true)
+    ∧ parse ["health", "--human", "7"] = .ok (.health (some n) true) ∧ parse ["health", "1", "2", "3"] = .error .usage := by
+  refine ⟨rfl, rfl, ?_, ?_, ?_, rfl⟩ <;> simp [parse, parseHealth, h, bind, Except.bind, pure, Except.pure]
+theorem parse_health_not_number (h : "x".toNat? = none) : parse ["health", "x"] = .error (.notNumber "x") := by
+  simp [parse, parseHealth, num, h, bind, Except.bind]
 theorem parse_cancel : parse ["cancel", "pool", "x"] = .ok (.cancel "pool" "x") := rfl
 
 /-- The wrong number of words for a verb is a usage refusal. -/
@@ -315,6 +346,7 @@ structure Handlers (α : Type) where
   blocks : String → BlocksOpts → α
   fleetView : String → α
   fleetPublish : String → α
+  health : Option Nat → Bool → α
   ping : α
 
 def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
@@ -331,10 +363,11 @@ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .blocks f o => h.blocks f o
   | .fleetView t => h.fleetView t
   | .fleetPublish t => h.fleetPublish t
+  | .health d t => h.health d t
   | .ping => h.ping
 
 /-- The handlers that rebuild the command: a handler gets exactly the fields the line carried. -/
-def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .blocks, .fleetView, .fleetPublish, .ping⟩
+def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .blocks, .fleetView, .fleetPublish, .health, .ping⟩
 
 theorem dispatch_id (c : Cmd) : c.dispatch Handlers.id = c := by
   cases c <;> rfl

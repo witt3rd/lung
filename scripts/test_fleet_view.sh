@@ -120,4 +120,24 @@ rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE
 # the usage: no tenant is a usage refusal
 rc=0; view || rc=$?
 [ "$rc" = 2 ] && grep -q 'fleet-view TENANT' "$T/err" && ran_case || fail "fleet-view with no tenant was not a usage refusal (exit $rc)"
+# `lung-queue health [--human] [DAYS]` (LungSpec.HealthRun): ONE JSON document over a fixed set of synthetic outcome rows (the clock moves only the window's end: every figure checked here is independent of it), a line that is no row counted
+# in `unreadable`, a window with no row in it the empty report (null shares, no division by zero), the human text, and an unreachable store exit 3 with nothing printed
+hrow() { printf '{"msg_id":%s,"id":"%s","gen":1,"host":"%s","at":%s,"body":{"outcome":"%s","kind":"%s","project":"%s","rounds":%s,"calls":%s,"spentPico":%s,"wallS":%s,"promptTokens":%s,"cachedTokens":%s}}\n' "$@"; }
+{ hrow 1 a h1 1000 landed verified p 1 10 1000000000000 100 1000 500; hrow 2 b h1 90000 landed verified p 2 20 2000000000000 300 1000 250
+  hrow 3 c h2 100000 landed verified q 1 5 500000000000 200 500 0; hrow 4 d h2 100000 blocked fuse q 3 3 1000000000000 50 null null
+  printf '{"msg_id":5,"id":"e","gen":1,"host":"h1","at":1,"body":{"outcome":"cancelled","project":"p"}}\nnot a row\n'; } > "$T/outcomes"
+hq() { env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql" "$Q" health "$@" > "$T/out" 2> "$T/err"; }
+rc=0; hq || rc=$?
+[ "$rc" = 0 ] && [ "$(wc -l < "$T/out")" = 1 ] && jq -e . "$T/out" > /dev/null && ran_case || fail "health did not print one JSON document (exit $rc)"
+[ "$(jq -c '[.rows,.landed,.blocked,.cancelled,.unreadable]' "$T/out")" = '[5,3,1,1,1]' ] && ran_case || fail "health: the counts are not 3 landed, 1 blocked, 1 cancelled, 1 unreadable line"
+[ "$(jq -c '[.wall_p50_s,.wall_p90_s,.first_try_micro,.failure_micro,.cache_micro,.calls,.spent_pico]' "$T/out")" = '[200,300,666666,250000,300000,38,4500000000000]' ] && ran_case || fail "health: a figure is not the expected one"
+[ "$(jq -c '[.hosts[] | [.key,.rows]], [.not_landed[] | [.key,.rows,.spent_pico]], (.landed_per_day | add)' "$T/out" | tr '\n' ' ')" = '[["h1",3],["h2",2]] [["fuse",1,1000000000000]] 3 ' ] && ran_case || fail "health: the groups or the days are not the expected ones"
+rc=0; hq 1 || rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c '[.rows,.wall_p50_s,.failure_micro,.first_try_micro,.cache_micro,.landed_per_day]' "$T/out")" = '[0,null,null,null,null,[0]]' ] && ran_case || fail "health: a window with no row is not the empty report (exit $rc)"
+rc=0; hq --human || rc=$?
+[ "$rc" = 0 ] && grep -q '^rows 5: landed 3, blocked 1, cancelled 1 (1 unreadable)' "$T/out" && ran_case || fail "health --human did not print the human text (exit $rc)"
+rc=0; hq soon || rc=$?
+[ "$rc" = 2 ] && [ ! -s "$T/out" ] && ran_case || fail "health with a word that is no number was not refused (exit $rc)"
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql.down" "$Q" health > "$T/out" 2> "$T/err" || rc=$?
+[ "$rc" = 3 ] && [ ! -s "$T/out" ] && ran_case || fail "health on an unreachable store was not exit 3 with no output (exit $rc)"
 ran_done fleet_view
