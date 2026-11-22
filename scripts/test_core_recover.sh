@@ -285,5 +285,27 @@ wenv run-x "$(wprofile "$port" b1 true)" LUNG_JOURNAL="$T/jx" timeout 60 .lake/b
 grep -q '(memory was not consulted: retention)' "$T/bo/2.json" && grep -q '(memory: note not retained: retention)' "$T/bo/3.json" && grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && ran_case || fail "X: the retention lines or the report are missing"
 [ "$(recs "$T/jx" memory.retained)" = 0 ] && ran_case || fail "X: a note was believed stored by an unattested provider"
 
+# Y: S0 — a brief containing a credential-shaped word under memory_write_bank: what is posted equals the journal's stored text (never unredacted)
+newmock ''
+wenv run-y "$(wprofile "$port")" LUNG_JOURNAL="$T/jy" timeout 60 .lake/build/bin/lung-agent "Compute with sk-testsecretvalue1234567890." > "$T/out1" 2>&1 && ran_case || fail "Y: the run failed"
+python3 - "$T/jy" "$T/held" <<'PY' && ran_case || fail "Y: the posted body does not equal the journal's stored text"
+import json, sys
+puts, intents = {}, {}
+for l in open(sys.argv[1]):
+    r = json.loads(l)
+    if r.get("k") == "put": puts[r["h"]] = r["t"]
+    elif r.get("k") == "rec" and r.get("kind") == "memory.retain":
+        d = json.loads(r["j"])
+        intents[d["key"]] = d["text"]
+held = {}
+for l in open(sys.argv[2]):
+    _, src, _, txt = l.split(" ", 3)
+    held[src] = json.loads(txt)
+assert set(intents) == {"lung:run-y:brief", "lung:run-y:outcome", "lung:run-y:report"}, intents
+for k, h in intents.items():
+    assert held[k] == puts[h], (k, held[k], puts[h])
+    assert "sk-testsecretvalue" not in held[k], held[k]
+PY
+
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"

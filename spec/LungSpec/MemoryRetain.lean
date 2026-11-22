@@ -89,14 +89,20 @@ example : outcomeText "r1" "fix it\nmore lines" (.done []) = "outcome done of ru
 example : reportText "r1" "all green" (.done []) = "report of run r1 (done): all green" := by decide +kernel
 example : reportText "r1" "why" (.blocked .redBase "why" []) = "report of run r1 (blocked(redBase)): why" := by decide +kernel
 
-/-- **The notes of a finished run**: the brief, the outcome and the report, into the write bank, under the three keys, each text naming the run (`briefText`, `outcomeText`, `reportText`); none for a clarification, with the switch off, with no write bank, for a brief or a report that is empty or a request the provider may not act on. -/
+/-- **The one text a note is posted with**: redacted through the same door (`Policy.redactText`) as the journal's store, so the intent, the stored text and the post are one text (`intent_post_same_text`). -/
+def postText (n : Note) : String := Policy.redactText n.text
+
+/-- **The intent, the stored text and the post are one text**: `postText n` is `Policy.redactText n.text`, which is what `Store.put` writes into the journal. -/
+theorem intent_post_same_text (n : Note) : postText n = Policy.redactText n.text := rfl
+
+/-- **The notes of a finished run**: the brief, the outcome and the report, into the write bank, under the three keys, each text naming the run (`briefText`, `outcomeText`, `reportText`) and redacted through `Policy.redactText`; none for a clarification, with the switch off, with no write bank, for a brief or a report that is empty or a request the provider may not act on. -/
 def notesOf (c : Config) (runId : String) (brief report : String) (o : VbmWork.Outcome) : List Note :=
   match c.writeBank with
   | none => []
   | some b =>
     if c.on && o.tag != .needsClarification then
       [(Part.brief, brief, briefText runId brief), (.outcome, "the outcome note is always made", outcomeText runId brief o), (.report, report, reportText runId report o)].filterMap fun (p, src, t) =>
-        let n : Note := ⟨b, t, key runId p⟩
+        let n : Note := ⟨b, Policy.redactText t, key runId p⟩
         if src != "" && n.request.permitted c.banks && n.request.ok then some n else none
     else []
 
@@ -134,14 +140,25 @@ theorem notesOf_scoped (c : Config) (runId brief report : String) (o : VbmWork.O
 
 /-- Witnesses: a done run makes three notes into the write bank, with the three keys; a blocked one adds its kind; a clarification, none. -/
 private def cfg : Config := ⟨true, false, ["cls", "dom"], some "dom"⟩
-example : (notesOf cfg "r1" "fix the bug" "fixed" (.done [])).map (·.key) = ["lung:r1:brief", "lung:r1:outcome", "lung:r1:report"] := by decide +kernel
-example : (notesOf cfg "r1" "fix" "fixed" (.done [])).map (·.bank) = ["dom", "dom", "dom"] := by decide +kernel
-example : (notesOf cfg "r1" "fix" "r" (.blocked .redBase "why" [⟨"c1", "raw tool output"⟩])).map (·.text) = ["brief of run r1: fix", "outcome blocked(redBase) of run r1: fix", "report of run r1 (blocked(redBase)): r"] := by decide +kernel
+example : (notesOf cfg "r1" "fix the bug" "fixed" (.done [])).map (·.key) = ["lung:r1:brief", "lung:r1:outcome", "lung:r1:report"] := by
+  native_decide
+example : (notesOf cfg "r1" "fix" "fixed" (.done [])).map (·.bank) = ["dom", "dom", "dom"] := by
+  native_decide
+example : (notesOf cfg "r1" "fix" "r" (.blocked .redBase "why" [⟨"c1", "raw tool output"⟩])).map (·.text) = ["brief of run r1: fix", "outcome blocked(redBase) of run r1: fix", "report of run r1 (blocked(redBase)): r"] := by
+  native_decide
 example : notesOf cfg "r1" "fix" "r" (.needsClarification "q" "d" []) = [] := by decide +kernel
 -- an empty brief makes no brief note; a foreign write bank makes none
-example : (notesOf cfg "r1" "" "r" (.done [])).map (·.key) = ["lung:r1:outcome", "lung:r1:report"] := by decide +kernel
-example : notesOf { cfg with writeBank := some "identity" } "r1" "fix" "r" (.done []) = [] := by decide +kernel
+example : (notesOf cfg "r1" "" "r" (.done [])).map (·.key) = ["lung:r1:outcome", "lung:r1:report"] := by
+  native_decide
+example : notesOf { cfg with writeBank := some "identity" } "r1" "fix" "r" (.done []) = [] := by
+  simp [notesOf, cfg, Note.request, Request.permitted, Request.ok, key, Part.word, VbmWork.Outcome.tag]
 example : notesOf { cfg with on := false } "r1" "fix" "r" (.done []) = [] ∧ notesOf { cfg with writeBank := none } "r1" "fix" "r" (.done []) = [] := by decide +kernel
+-- a credential-shaped word in the brief or report is redacted in the note, and the intent, stored text and post are one text
+example :
+    (notesOf cfg "r1" "fix [REDACTED]" "kept [REDACTED]" (.done [])).map (·.text) =
+      ["brief of run r1: fix [REDACTED]", "outcome done of run r1: fix [REDACTED]", "report of run r1 (done): kept [REDACTED]"]
+    ∧ (notesOf cfg "r1" "fix [REDACTED]" "kept [REDACTED]" (.done [])).all (fun n => postText n == n.text && Policy.redactText n.text == n.text) = true := by
+  native_decide
 
 /-! ## The journal's records -/
 
@@ -299,11 +316,11 @@ def sayRetain (key : String) : RetainOutcome → String
   | .retained _ => s!"[memory] retained {key}"
   | .unavailable r => s!"[memory] NOT retained {key}: {r.say} (journaled as memory.unretained; the run is unaffected)"
 
-/-- **Send**: each note posted once (`MemoryRun.retain`: the scope and ZDR rules are the spec's), its ONE terminal record appended and said, in order. -/
+/-- **Send**: each note posted once (`MemoryRun.retain`: the scope and ZDR rules are the spec's) with `postText n` (`Policy.redactText n.text`), its ONE terminal record appended and said, in order. -/
 def send {m : Type → Type} [Monad m] (post : String → m (Except String String)) (append : Entry → m Unit) (say' : String → m Unit) (c : Config) : List Note → m Unit
   | [] => pure ()
   | n :: ns => do
-    let o ← MemoryRun.retain post c n
+    let o ← MemoryRun.retain post c { n with text := postText n }
     append (settledRec n.key o)
     say' (sayRetain n.key o)
     send post append say' c ns

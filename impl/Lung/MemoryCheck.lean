@@ -234,6 +234,35 @@ def toolHandlerClauses : IO (List String) := do
   bad := chk "no-write-bank-no-retain" ((Lung.Memory.portsOf Lung.Memory.http (some { w with config := { cfg with writeBank := none } }) "r" count put append (pure ())).map (·.name) == #["memory_search"]) bad
   return bad
 
+/-- **S0: what a retain posts equals the journal's stored text** (`postText` / `notesOf` redact credential-shaped words); the mutant (`unredactedMutant = true`, posting `n.text` directly on an unredacted note) fails this clause. -/
+def retainPostRedacted (unredactedMutant : Bool := false) : IO Bool := do
+  let f ← Fake.new .good
+  let secret := "sk-" ++ "12345678901234567890"
+  let brief := "fix " ++ secret
+  let rawNote : Note := ⟨"b1", LungSpec.MemoryRetain.briefText "r-s0" brief, LungSpec.MemoryRetain.key "r-s0" .brief⟩
+  let stored := LungSpec.Policy.redactText rawNote.text
+  if unredactedMutant then
+    let _ ← Lung.Memory.retainNote (callOf f) (cfg) rawNote
+    let held ← f.store.get
+    pure (held.length == 1 && held.all (·.text == stored))
+  else
+    let ns := LungSpec.MemoryRetain.notesOf (cfg) "r-s0" brief "done" (.done [])
+    let texts ← IO.mkRef (#[] : Array String)
+    let put (t : String) : IO Payload := do
+      let s := LungSpec.Policy.redactText t
+      let h ← texts.modifyGet fun a => (a.size, a.push s)
+      pure (.ref h s.length)
+    let intended ← LungSpec.MemoryRetain.intend put (fun _ => pure ()) (pure ()) ns
+    LungSpec.MemoryRetain.send (callOf f) (fun _ => pure ()) (fun _ => pure ()) (cfg) intended
+    let held ← f.store.get
+    let saved ← texts.get
+    let f2 ← Fake.new .good
+    LungSpec.MemoryRetain.send (callOf f2) (fun _ => pure ()) (fun _ => pure ()) (cfg) [rawNote]
+    let held2 ← f2.store.get
+    pure (held.length == 3 && saved.size == 3 && held.map (·.text) == saved.toList &&
+      held.all (fun r => (r.text.splitOn secret).length == 1) &&
+      held2.length == 1 && held2.all (·.text == stored))
+
 def selfTest : IO UInt32 := do
   let mut fails := 0
   let report (what : String) : IO Unit := IO.eprintln s!"[memory check] FAILED: {what}"
@@ -248,11 +277,13 @@ def selfTest : IO UInt32 := do
   for m in [Mutant.foreign, .garbage, .hang] do
     let tb ← toolClauses m
     unless tb.isEmpty do report s!"the tools fail against the {repr m} provider: {tb}"; fails := fails + 1
+  unless (← retainPostRedacted false) do report "retain-post-redacted fails"; fails := fails + 1
   -- the negative self-test: each mutant fails ITS clause
   for (m, clause) in [(Mutant.foreign, "scope"), (.duplicate, "retry-once"), (.garbage, "retain-recall"), (.hang, "retain-recall")] do
     let bad ← conformance m
     unless bad.contains clause do report s!"the mutant {repr m} was not caught by `{clause}` (failed: {bad})"; fails := fails + 1
-  if fails == 0 then IO.println "memory check: the handler, the two tools (search fenced, retain once, typed failures, ZDR, off is no tool) and the provider conformance suite pass against the good provider and each of four mutants (foreign scope, duplicated retry, garbage, hang) fails its clause: ok"; return 0
+  if (← retainPostRedacted true) then report "the mutant `posts the unredacted text` was not caught"; fails := fails + 1
+  if fails == 0 then IO.println "memory check: the handler, the two tools (search fenced, retain once, typed failures, ZDR, off is no tool), retain redaction and the provider conformance suite pass against the good provider and each of five mutants (foreign scope, duplicated retry, garbage, hang, posts the unredacted text) fails its clause: ok"; return 0
   else return 1
 
 end Lung.MemoryCheck
