@@ -158,6 +158,23 @@ claim stg proj; t0=$(date +%s); work stg STAGE_SLEEP=1 && ran_case || fail "a ru
 [ "$(jq -r '.stagesS.agent' "$T/report.stg.json")" = 1 ] && [ "$(jq -r '.stagesS.queueWait' "$T/report.stg.json")" = null ] && ran_case || fail "the agent stage is not the trace's 1.5 s, or queueWait is not null"
 [ "$(jq -r --argjson w $((t1 - t0)) '.stagesS | (.prepare + .prebuild + .agent + .validate + .push + .cleanup) <= $w' "$T/report.stg.json")" = true ] && [ "$(jq -r .landed "$T/report.stg.json")" = 0123456789abcdef ] && ran_case || fail "the stages exceed the run's wall time, or the report lost a member"
 cp "$T/home/host.json.noid" "$T/home/host.json"
+# telemetry (host profile key `telemetry`, absent = off): with it on a run leaves a spool whose lines are typed events with a gapless `seq`; with it off, nothing is written
+claim tel1 proj; work tel1 && ran_case || fail "a run with telemetry off failed"
+[ ! -e "$T/spool" ] && ran_case || fail "telemetry off wrote a spool"
+cp "$T/home/host.json" "$T/home/host.json.notel"
+jq --arg d "$T/spool" '. + {telemetry:{spool_dir:$d, tenant:"t0"}}' "$T/home/host.json.notel" > "$T/home/host.json"
+claim tel2 proj; work tel2 LUNG_IMAGE=img0 LUNG_COMMIT=c0 && ran_case || fail "a run with telemetry on failed: $(cat "$T/out.tel2")"
+S2="$T/spool/tel2.jsonl"
+[ -s "$S2" ] && [ "$(stat -c %a "$S2")" = 600 ] && [ "$(stat -c %a "$T/spool")" = 700 ] && ran_case || fail "the spool is missing or not owner-only"
+[ "$(jq -s -c '[.[].seq] == [range(1; length + 1)]' "$S2")" = true ] && ran_case || fail "the spool's seq are not 1..n"
+[ "$(jq -s -r 'all(.version == 1 and .tenant == "t0" and .run == "tel2" and .item == "tel2" and .image == "img0" and .commit == "c0" and (.at | type) == "number" and (.instance | length) > 0)' "$S2")" = true ] && ran_case || fail "a spool line lacks its envelope"
+[ "$(jq -s -c '[.[].kind]' "$S2")" = '["prepared","roundStarted","landed"]' ] && [ "$(jq -r 'select(.kind == "landed") | .sha' "$S2")" = 0123456789abcdef ] && ran_case || fail "the lifecycle events are not prepared, roundStarted, landed"
+# a spool that cannot be written is never an error to the run: the batch is counted and the run still reports
+chmod 500 "$T/spool"; rm -f "$T/spool/tel3.jsonl"
+claim tel3 proj; work tel3 && ran_case || fail "an unwritable spool failed the run"
+[ "$(jq -r .landed "$T/report.tel3.json")" = 0123456789abcdef ] && ran_case || fail "an unwritable spool changed the report"
+chmod 700 "$T/spool"
+cp "$T/home/host.json.notel" "$T/home/host.json"
 # reap: what a killed worker left is kept and destroyed by the same code
 mkdir -p "$T/home/runs/item7" "$T/tmp/lung-run.dead" "$T/tmp/lung-run.dead/journals"
 git -C "$T/clone" worktree add -q "$T/clone.wt/agent-item7" -b agent/item7 origin/main

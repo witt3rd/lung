@@ -40,6 +40,8 @@ structure Spec where
   finishBody : Report → Option Json → Nat → String := fun r _ _ => (VbmDispatcher.Wire.reportJ r).compress
   /-- Told the body after the finish was attempted (the caller keeps it as evidence). -/
   onFinish : String → IO Unit := fun _ => pure ()
+  /-- Told every event of the run as the machine takes it (the telemetry spool's feed; the default tells nobody). -/
+  onEvent : RunEvent → IO Unit := fun _ => pure ()
 
 abbrev Child := IO.Process.Child { stdin := .null, stdout := .inherit, stderr := .inherit : IO.Process.StdioConfig }
 
@@ -101,6 +103,12 @@ partial def waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) := do
   let ev ← worldEvent sp w
   if let some a := waitStep ev (← w.exited.get) then pure a else do IO.sleep sp.pollMs.toUInt32; waitWorld sp w
 
+/-- The same ports, each event they answer with told to `f` first (the answer is handed on unchanged). -/
+def observe (f : RunEvent → IO Unit) (p : RunPorts) : RunPorts :=
+  let tell (x : IO RunEvent) : IO RunEvent := do let e ← x; f e; pure e
+  let tellO (x : IO (Option RunEvent)) : IO (Option RunEvent) := do let e ← x; e.forM f; pure e
+  { renew := tell p.renew, stopWorker := tell p.stopWorker, finish := fun r => tell (p.finish r), cleanup := tell p.cleanup, poll := tellO p.poll, wait := tellO p.wait }
+
 /-- The ports over a started worker. -/
 def portsOf (sp : Spec) (w : Live) : RunPorts where
   renew := do
@@ -121,6 +129,6 @@ def portsOf (sp : Spec) (w : Live) : RunPorts where
 /-- Supervise one claimed item to the end: start the worker and drive the run machine. -/
 def supervise (sp : Spec) : IO RunPhase := do
   let w ← start sp
-  superviseRun (portsOf sp w)
+  superviseRun (observe sp.onEvent (portsOf sp w))
 
 end Lung.DispatchRun

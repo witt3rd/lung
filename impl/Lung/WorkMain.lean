@@ -15,7 +15,9 @@ import LungSpec.WorkCalls
 import LungSpec.RepoUrl
 import LungSpec.PoolEvent
 import LungSpec.OrchestrateMainRead
+import LungSpec.TelemetryLifecycle
 import Lung.OrchestrateWorkspace
+import Lung.TelemetrySpool
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
 
@@ -68,6 +70,8 @@ structure Ctx where
   project : String
   claimFile : String
   reportFile : String
+  /-- The run's telemetry spool: `none` unless the host profile's `telemetry` key turns it on (then every emit is a no-op). -/
+  spool : Option Lung.TelemetrySpool.Spool := none
 
 def say (c : Ctx) (msg : String) : IO Unit := do
   let (_, ts, _) ← sh "date" #["-u", "+%FT%TZ"]
@@ -165,6 +169,7 @@ def refuseAt (c : Ctx) (made : Made) (line : Option String) : IO (Option UInt32)
 /-- Stop the item with a word of the pool's own and clean up what exists. -/
 def endWith (c : Ctx) (m : Made) (e : PoolEnd) : IO UInt32 := do
   (e.log c.id).forM (say c)
+  Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mPoolEnd e.kind)
   writeReport c e.report
   finish c m
   pure 0
@@ -268,9 +273,11 @@ def run (c : Ctx) : IO UInt32 := do
     discard <| perform call
   -- PREP: the project's own setup, outside the jail, harness time
   if let some call := WorkCalls.prepCall x then
+    let tp ← nowMs
     let (code, out, err) ← perform call
     IO.FS.writeFile s!"{scratch}/prep.log" (out ++ err)
     say c s!"prep: exit {code}"
+    Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mGate "prep" ((← nowMs) - tp) code.toNat)
     if let some r ← stopAt c made WorkEnd.stepPrep code.toNat then return r
   -- PREBUILD: bring the worktree's build up to date with the targets the finish gate names, outside the jail
   if own then
@@ -283,7 +290,9 @@ def run (c : Ctx) : IO UInt32 := do
       IO.FS.writeFile s!"{scratch}/build.log" (out ++ err)
       prebuildMs := (← nowMs) - t0
       say c s!"prebuild: {" ".intercalate ts}: exit {code} in {prebuildMs / 1000}s"
+      Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mGate "prebuild" prebuildMs code.toNat)
       if let some r ← stopAt c made WorkEnd.stepBuild code.toNat then return r
+  Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mPrepared ((← nowMs) - tStart))
   -- THE ROUTER, then the plan
   let answer ← askRouter c scratch
   let (rte, cls) := WorkSteps.routeFor c.prof answer
@@ -309,6 +318,7 @@ def run (c : Ctx) : IO UInt32 := do
     let lenv : Env := (WorkSteps.reviewEnv scratch c.home foreign).toArray
     let t1 ← nowMs
     let setupMs := t1 - tStart
+    Lung.TelemetrySpool.emit c.spool TelemetryLifecycle.mStarted
     -- the orchestrator stays in this worker's session: the supervisor's group kill reaches it
     let child ← IO.Process.spawn { cmd := "timeout", args := #["--kill-after=60", toString owall, "lung-orchestrate", s!"{scratch}/orch-spec.json"], env := penv ++ lenv,
                                     stdin := .null, stdout := .piped, stderr := .piped }
@@ -321,6 +331,9 @@ def run (c : Ctx) : IO UInt32 := do
     let report := WorkRun.reportOf out
     let landed := WorkRun.landedOf report
     say c s!"ORCH {c.id}: exit {code} in {((← nowMs) - t1) / 1000}s, landed {landed}"
+    -- the telemetry of the orchestration (`LungSpec.TelemetryLifecycle`): the journal's projection, then the end's own events
+    Lung.TelemetrySpool.emitJournal c.spool rte.model t1 journal
+    Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd report code.toNat)
     if landed then IO.FS.writeFile s!"{runDir c}/landed" "\n"
     made := { made with landed }
     let rep := WorkRun.passOn report
@@ -344,7 +357,8 @@ def runFromEnv : IO UInt32 := do
   let some prof := WorkSteps.parseJson (← IO.FS.readFile profPath) | do IO.eprintln s!"lung-work: {profPath} is not JSON"; pure 2
   let some claim := WorkSteps.parseJson (← IO.FS.readFile claimFile) | do IO.eprintln s!"lung-work: {claimFile} is not JSON"; pure 2
   let (id, item) := WorkSteps.claimOf claim
-  let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf prof, id, item, project := WorkSteps.projectOf item, claimFile, reportFile }
+  let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf prof, id, item, project := WorkSteps.projectOf item, claimFile, reportFile,
+                   spool := ← Lung.TelemetrySpool.open? prof id "worker" }
   run c
 
 /-- `lung-work reap ID`: keep and destroy what a killed worker left. -/

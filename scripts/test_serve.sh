@@ -68,6 +68,16 @@ env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_PO
 reset; cp "$T/snap.item" "$T/snapshot"; serve WORKER=silent && ran_case || fail "a silent worker: serve failed"
 [ "$(count lung.finish)" = 0 ] && [ ! -e "$T/kept/item9/summary.json" ] && ran_case || fail "a silent worker's item was finished"
 grep -q "ended without finishing" "$T/err" && ran_case || fail "a run that ended without a report is not said"
+# telemetry (host profile key `telemetry`, absent = off): the supervisor's events are lines of the run's spool, `seq` gapless; with the key absent nothing is written
+reset; cp "$T/snap.item" "$T/snapshot"; serve && ran_case || fail "telemetry off: serve failed"
+[ ! -e "$T/spool" ] && ran_case || fail "telemetry off wrote a spool"
+jq --arg d "$T/spool" '. + {telemetry:{spool_dir:$d, tenant:"t0"}}' "$T/profile.json" > "$T/profile.tel.json"
+reset; cp "$T/snap.item" "$T/snapshot"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x LUNG_KEEP_RUN="$T/kept" LUNG_IMAGE=img0 LUNG_COMMIT=c0 "$D" "$T/profile.tel.json" pool 120 30 > "$T/out" 2> "$T/err" && ran_case || fail "telemetry on: serve failed"
+S2="$T/spool/item9.jsonl"
+[ -s "$S2" ] && [ "$(stat -c %a "$S2")" = 600 ] && [ "$(jq -s -c '[.[].seq] == [range(1; length + 1)]' "$S2")" = true ] && ran_case || fail "the supervisor's spool is missing, not owner-only, or its seq are not 1..n"
+[ "$(jq -s -r '.[0].kind + "," + (.[0].lease | tostring) + "," + .[0].tenant + "," + .[0].image + "," + .[0].commit + "," + .[0].run' "$S2")" = "claimed,120,t0,img0,c0,item9" ] && ran_case || fail "the first event is not the claim with the envelope's tenant, image and commit"
+jq -e -s 'all(.kind == "claimed" or .kind == "leaseBeat" or .kind == "leaseLapsed" or .kind == "infraFailure")' "$S2" >/dev/null && ran_case || fail "the supervisor emitted an event kind it has no mapping for"
 # re-attach: a dead worker's record is reaped (by `lung-work reap`, handed the profile), a live one left alone
 reset; mkdir -p "$T/home/runs/dead1" "$T/home/runs/live1"
 echo 99999999 > "$T/home/runs/dead1/pid"; echo 1 > "$T/home/runs/dead1/start"

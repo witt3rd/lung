@@ -15,6 +15,8 @@ import Lung.DispatchRunCli
 import LungSpec.WorkRun
 import LungSpec.ServeRun
 import LungSpec.ServeTick
+import LungSpec.TelemetryLifecycle
+import Lung.TelemetrySpool
 
 /-! # `lung-dispatch serve`: one tick of a pool host, end to end (decision 0043 slice 5)
 
@@ -204,7 +206,10 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
     if let some d := facts.tmp then IO.FS.createDirAll d
     let specFile := LungSpec.ServeRun.specFileOf home id
     IO.FS.writeFile specFile ((LungSpec.ServePlan.runSpec plan facts).compress ++ "\n")
-    let code ← Lung.DispatchRunCli.main conn [specFile]
+    -- the run's telemetry (host profile key `telemetry`; absent = off, nothing is opened or written): the claim, then every event the supervisor takes
+    let spool ← Lung.TelemetrySpool.open? prof id "supervisor"
+    Lung.TelemetrySpool.emit spool (LungSpec.TelemetryLifecycle.mClaimed lease)
+    let code ← Lung.DispatchRunCli.main conn [specFile] (Lung.TelemetrySpool.emitRun spool)
     say me (LungSpec.ServeRun.endedLine id code)
     pure 0
 
