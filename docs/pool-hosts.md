@@ -84,12 +84,7 @@ Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each
 
 ### Rolling a host
 
-1. Drain it: `touch ~/.lung/pgmq/pool.off` and wait for the running items to finish, so no worker is killed mid-run.
-2. Sync the clone (`~/src/witt3rd/lung`) and build: `scripts/build-all.sh`.
-3. Copy the binary (`lung-work`, `lung-serve`) to `~/.lung/pool/bin` (on the loop's `PATH`).
-4. Set the key in `~/.lung/host.json` (`"work": 1`, `"serve": 1`).
-5. For `serve`, restart the loop: `systemctl --user restart lung-pool-loop` (or stop and start the transient `systemd-run` unit above). The loop is a running bash script that reads its own code only at start, so it does not see the new key until it restarts; `work` reaches the next tick through `lung-serve` and needs no restart.
-6. Remove `~/.lung/pgmq/pool.off` and watch `~/.lung/pgmq/loop.log`.
+Moved to `docs/fleet-operations.md`, section 2 (drain, build in a separate worktree, install atomically with a kept copy, change the profile with a kept copy, restart the loop, lift the drain, verify), with the host checklist (section 1), the reboot order (3) and what is durable (4). The old steps told you to set `work` and `serve` in the profile; nothing reads those keys any more.
 
 ## Telemetry spool (`telemetry`, optional)
 
