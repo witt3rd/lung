@@ -4,7 +4,7 @@ import LungSpec.SessionRound
 /-! # PoolSession: a task's repair rounds as ONE session (decision 0030, the pool's step 2)
 
 `pool/claim` runs a task in rounds: the worker's round, then — when the lander refuses, the finish check fails or the change
-conflicts with main — a repair round, up to the host profile's `repair_rounds`. This module STATES the rules of the session
+conflicts with main — a repair round. This module STATES the rules of the session
 path behind the host profile key `sessions` (default off), so that they are written once, in typed data, instead of only in
 the shell. **The bash does not call it** (a shell cannot call a Lean module), and nothing here is a proof about the shell:
 it is the statement the shell was the boundary check of (`scripts/test_pool_claim.sh`, deleted), and the docstrings say which half is

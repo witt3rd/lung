@@ -68,20 +68,6 @@ def read (id : Nat) (kind : Member) (rc : UInt32) (out err : String) : Reading :
   | .deliver => { ev := .deliverDone id (between out "PR: ") }
   | .land => { ev := .landDone id (rc == 0 && (out ++ "\n" ++ err).contains "Merged to main") }
 
-/-- What a member's run told the chief. -/
-structure ChiefReading where
-  ev      : Chief.MemberEv
-  report  : String      -- a steward's last 12 lines
-  line    : String      -- a validator's verdict line
-  said    : String      -- what to record when the validator did not pass
-
-/-- Read a chief's member: a steward that exited non-zero without a report died; a validator is read as the steward's validator is. -/
-def readChief (issue : Nat) (steward : Bool) (rc : UInt32) (out : String) : ChiefReading :=
-  let rep := lastLines out 12
-  let (pass, line) := verdict out
-  if steward then { ev := .stewardDone issue (rc != 0 && rep.isEmpty), report := rep, line := "", said := "" }
-  else { ev := .validatorDone issue pass, report := "", line := line, said := said out line }
-
 /-! ## What the readings prove -/
 
 /-- The empty text carries no verdict line and passes nothing. -/
@@ -127,11 +113,6 @@ theorem landed_needs_merged_line (id : Nat) (rc : UInt32) (out err : String) (h 
     (out ++ "\n" ++ err).contains "Merged to main" = true := by
   simp only [read, MemberEv.landDone.injEq, true_and, Bool.and_eq_true, beq_iff_eq] at h
   exact h.2
-
-/-- A steward is read as having died only when it exited non-zero and said nothing. -/
-theorem steward_died_iff (issue : Nat) (rc : UInt32) (out : String) :
-    (readChief issue true rc out).ev = .stewardDone issue true ↔ rc ≠ 0 ∧ lastLines out 12 = "" := by
-  simp [readChief]
 
 /-- Editing the slot of an id leaves the slot found for that id the edit of the old one, when the edit keeps the id. -/
 theorem find_modify (s : State) (id : Nat) (f : Slot → Slot) (hf : ∀ x, (f x).id = x.id) (sl : Slot) (h : s.find id = some sl) :

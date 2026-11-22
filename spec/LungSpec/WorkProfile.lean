@@ -8,7 +8,7 @@ TODAY `pool/claim` defaults numbers silently, in `jq` reads of the host profile 
 * the class fuse: `(.classes[$c].fuse_usd // .orchestrate_fuse_usd // 2)` and then `[ -n "$fuse_usd" ] || fuse_usd=2` (line 399): a profile with no fuse runs under a fuse of 2 dollars nobody chose;
 * `LUNG_CALLS_PER_HOUR="$(p '.calls_per_hour // 60')"` and `LUNG_VERIFY_ROUNDS="$(p '.verify_rounds // 6')"` (line 318): the call breaker and the verify rounds of a worker nobody set;
 * `owall=$(p '.orchestrate_wall_s // 21600')` (the item's wall; lines 171 and 423) and `"$(p '.wall_s // 900')"` (the agent's wall; lines 424 and 451);
-* the ones outside the worker's own numbers, listed so they are not forgotten: `repair_rounds // 6` (the old repair loop), `prep_s // 900` and `build_s // 900` (prep and prebuild), `pressureCeil // 250`,
+* the ones outside the worker's own numbers, listed so they are not forgotten: `prep_s // 900` and `build_s // 900` (prep and prebuild), `pressureCeil // 250`,
   `memCeil // 750`, `memFloorGB // 8`, `diskFloorGB // 20` (the headroom guard), `LUNG_POOL_LEASE:-120`, `LUNG_POOL_BEAT:-30`, `LUNG_PATIENCE:-120`, `LUNG_QUANTUM:-600` (the dispatcher's), `LUNG_MOCK_BUDGET:-100000`
   (the mock worker's), and the `// 0` switches (`dispatch`, `supervise`, `orchestrate`, `review_enforce`, which are flags, not numbers).
 

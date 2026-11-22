@@ -5,7 +5,6 @@ replacement is a defect. Reviewers read this list.
 
 | patch | why | replaced by | deleted when |
 |---|---|---|---|
-| `usd_cap` 10 in host.json | the old fixed limit killed productive runs | money enforcement: allowance, judge, fuse (decision 0032, item 3ad58e) | the money step lands |
 | `LUNG_BUDGET` units | the old per-run budget | the same money step | the same |
 | `scripts/task` as a logic-bearing script | it predates the rule | the dispatcher and the orchestrator | M4 and M5 |
 | building the vendored libraries first and alone (`scripts/build-all.sh`) | vbm-json's link objects name vbm-simd's modules a second way, and one `lake build` of many targets intermittently corrupts a module's output | vbm-json builds without that second path (vbm-json issue 1) | the issue is closed and a clean build of every target in one `lake build` passes repeatedly |

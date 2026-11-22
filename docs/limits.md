@@ -29,7 +29,7 @@ chose.
 |---|---|
 | Working context (elision point) | the window (`LUNG_CTX_BUDGET` overrides) |
 | Prompt limit | the window |
-| Compaction | three quarters of the prompt limit; its note an eighth, the kept tail a quarter |
+| Compaction | three quarters of the prompt limit; its note an eighth, the kept tail a quarter; latest `keepTurns = 4` turns kept unelided (`VbmContext.keepTurns`) |
 | Admission cap per input | a quarter of the prompt limit; what is over it is excerpted, never refused |
 | Excerpt of one result | the admission cap in bytes (`LUNG_EXCERPT_BYTES` overrides) |
 | Output tokens | none sent (`LUNG_MAX_TOKENS` only if asked) |
@@ -48,26 +48,28 @@ chose.
 | Memory call silence deadline | `memory_timeout_ms` in the host profile (a positive whole number of milliseconds, at most 4294967295; **absent is 30000 ms** (`LungSpec.MemoryRun.defaultTimeoutMs`: owner, 2026-11-21, because the first live run showed a recall takes about 5 s, the provider running a query-writer model; this one key replaces the rule "absent is a refusal" the profile's other keys keep); a wrong value is still a refusal that names the key; `LungSpec.MemoryRun.settingsOf_timeout`, `defaultTimeoutMs_fits`) | a hung connection to the memory provider holding the run's start (the recall) or its end (the retain): the call ends as `unavailable timeout` (one fixed line in the context for a recall, `memory.unretained` in the journal for a retain) and the run goes on without memory. Wired behind `LUNG_MEMORY=1` (off by default; the profile is `LUNG_MEMORY_PROFILE`, `LungSpec.MemoryWiring`): the recall (slice 7) and the retain of the run's typed outcome (slice 8, `LungSpec.MemoryRetain`; only with `memory_write_bank` in the profile). A deadline of ours that is too short is a harm of its own, which is why the default is generous |
 | Fleet publish silence deadline | `fleet_publish_timeout_ms` in the host profile (a positive whole number of milliseconds, at most 4294967295; absent is a refusal that names the key: no default of ours) | a hung connection to the console's edge ingest holding the timer's unit (the call ends as `unreachable`, nothing is stored and the next run sends again) |
 | Telemetry sink shipping (`telemetry.sink` in the host profile; off when absent/`false`; no default of ours for any of the four numbers: missing or non-positive is a refusal naming the key, `LungSpec.TelemetryShip.SinkCfg.ofProfile`) | `timeout_ms` (positive ms ≤ 4294967295), `batch_rows` (positive), `max_attempts` (positive), `poll_ms` (positive) | `timeout_ms`: a hung connection to the analytical sink holding `lung-telemetry ship`; `batch_rows`: unbounded memory and HTTP payload per insert batch (nor tiny 1-row inserts flooding parts); `max_attempts`: spinning forever on a dead or refusing sink within one pass (retries use `LungSpec.Agent.retryDelay`: `500 ms .. 10 s`, `Retry-After` up to `120 s`); `poll_ms`: busy-looping the CPU and disk between passes of the spool directory |
-| HTTP response size | 8 MiB (`substrate/http.c`) | memory |
+| HTTP response size | 64 MiB (`substrate/http.c`) | memory |
 | Python strike timeout | 600 s (`LUNG_PY_TIMEOUT_MS`) | a runaway process |
-| Retries | 3, backoff up to 10 s, `Retry-After` up to 120 s | a dead provider |
+| Retries | 3 attempts (ends the run after 3), backoff up to 10 s, `Retry-After` up to 120 s | a dead provider |
 | Call breaker | 300 model calls per hour, machine-wide (`LUNG_CALLS_PER_HOUR`) | runaway spend |
 | Cost budget | 5,000,000 cost units, a tenth reserved for the last call (`LUNG_BUDGET`) | runaway spend |
 | **Money fuse** (`LUNG_FUSE_USD`, with `LUNG_SPEND=1`) | a dollar ceiling per run, nothing extends it (`LungSpec.Spend.resolve_fuse`) | runaway spend in real dollars. The **allowance** (`LUNG_ALLOWANCE_USD`) is not a limit: at each checkpoint the decision model is asked whether the run is making progress, and anything but a confidently low answer **extends** it by one more allowance, up to the fuse. **A call may overshoot the fuse by at most its own cost** (decision 0032, `LungSpec.Spend.runSpend_le`): the account is checked after each reply, and a reply's cost is not known before it is made. With `LUNG_SPEND=1` the cost-unit budget is **not** enforced (one limit, not two): the two are never both on. |
-| Repeated identical tool call | refused on the 3rd | a doom loop |
-| Follow-up ring | 16 at once (`LUNG_FOLLOW_CAP`) | an unbounded queue |
-| Tasks per steward, fleet depth | 8, steward depth 0 or 1 | a fork bomb of agents |
+| Repeated identical tool call | `doomLimit = 2` (`CallGuard.doomLimit`, duplicate `Turn.doomLimit`), refused on the 3rd | a doom loop |
+| Follow-up ring | 16 at once (`LUNG_FOLLOW_CAP`, under review: slice 11) | an unbounded queue |
+| Fleet depth (`LUNG_MAX_TASKS`, `LUNG_DEPTH`) | `LUNG_MAX_TASKS` default 8 (pool sets 1), steward depth 0 or 1 | a fork bomb of agents |
 | Gate rounds | per profile | a verifier that never passes |
 | Heartbeat | dead after 30 s, stalled after 600 s | a lost process |
 | Resubmission of an infrastructure block | **once per original item** (`LungSpec.Requeue.plan_never_twice`: an item whose id ends `-retry`, or `~retry` (the first spelling, which git forbids in a branch name, still recognised), is never resubmitted; `lung-queue blocks --requeue`) | a poison item bouncing for ever, spending money and machine time |
 | Feeding circuit | the newest **two** outcomes blocked with the same typed kind stop the feeding of that kind of work until the cause is understood (`LungSpec.Pace.circuit`, decision 0053; the steward reads it) | feeding the same failure again and again: money and machine time spent on items that will block for the same cause. A landing at the head resets it |
-| Pool | `wall_s`, `usd_cap`, `verify_rounds` in the host profile | one item taking a host |
+| Pool | `wall_s`, `verify_rounds` in the host profile | one item taking a host |
+| Git fetch / clone | 60 s `git fetch` (`WorkCalls`); 900 s clone, 120 s fetch (`pool/repo-cache`) | a hung git remote |
+| Evidence retention | `evidence_keep` in the host profile (60 runs) | unbounded disk use |
 | Claim reserve | `claim_reserve_gb` in the host profile (GiB; optional, absent = no reserve): a claim is admitted only if the slice's memory limit minus the larger of its current use and (live items x reserve) still holds one more reserve (`LungSpec.DispatchHostRead.reserveOk`) | the machine: an OOM kill (systemd-oomd, 2026-11-18, twice in one morning) of a whole pool slice, which loses every worker's lease. A validation peaks near 5 GB minutes after it starts, so claims admitted in the same minute each saw an empty slice and peaked together. It limits how many items a host takes at once, never what a model reads or does |
 | What a python helper shows | 2000 lines / 50 KB, the rest spilled to a file with its path | one print flooding the context |
 
 **What a "silence deadline" is.** Both HTTP bounds are the substrate's one deadline (`substrate/http.c`): the clock restarts on
 every byte received (in an event stream, only on a `data:` event), so it ends a connection that **stops answering**; it is not a
-bound on the whole call. A route that trickles a byte at a time is therefore bounded only by the response size (8 MiB) and by its
+bound on the whole call. A route that trickles a byte at a time is therefore bounded only by the response size (64 MiB) and by its
 own pace, not by `LUNG_JUDGE_TIMEOUT_MS`. Enforcing a whole-call deadline would need a deadline the substrate does not restart
 (and the in-flight cancel handle, `Lung.Cancel`), which is a substrate change, not a number here. A `LUNG_JUDGE_TIMEOUT_MS` value
 above `4294967295` (the substrate's 32-bit words of milliseconds) is a **usage error** — exit 2, nothing asked — never wrapped into
@@ -90,8 +92,7 @@ All four prevent a harm, so all four are documented; none is deleted. The number
 value written any other way (a string `"900"`) is not read and the default stands, silently.
 
 ## Under review: arbitrary, kept only until a harm is named
-Mailbox of 8 messages per actor; the chief's and steward's wake budgets (6 and 12 per hour); the 2000-line / 50 KB helper bound (pi
-uses the same numbers; a pointer already covers it).
+The 2000-line / 50 KB helper bound (pi uses the same numbers; a pointer already covers it).
 
 ## Deleted
 `max_tokens` 4096; a fixed 40,000-token working context (80,000 prompt limit); a typed 8,192-byte excerpt cut in the middle;

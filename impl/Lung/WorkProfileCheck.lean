@@ -10,7 +10,7 @@ Two differences are intended and each has an explicit fixture: a fuse of the EMP
 as a JSON NUMBER with a trailing zero (`2.50`: jq 1.8 prints the literal, `Lean.Json` canonicalises it to `2.5`; a profile that wants exact text writes a string). Two mutants must be caught: a `fuseOf` that
 falls back to 2 and one that prefers the host's fuse over the class's.
 
-The five hosts (x, chef, et, mcfeely, roger) are fixtures this file writes, in the shape `docs/pool-hosts.md` documents for `~/.lung/host.json` (id, labels, model, `usd_cap`, the ceilings); the real
+The five hosts (x, chef, et, mcfeely, roger) are fixtures this file writes, in the shape `docs/pool-hosts.md` documents for `~/.lung/host.json` (id, labels, model, the ceilings); the real
 `~/.lung` files are not read. The suite reports, per host, which required keys that shape lacks. Test code: not part of what `lung-agent` executes. -/
 open Lean LungSpec.WorkProfile
 
@@ -52,11 +52,11 @@ def corpus : List Case :=
    { name := "empty-fuse", json := "{" ++ core ++ ",\"orchestrate_fuse_usd\":\"\"}", cls := none, intendedDiff := true },
    { name := "number-trailing-zero", json := "{" ++ core ++ ",\"orchestrate_fuse_usd\":2.50}", cls := none, intendedDiff := true }]
 
-/-- The five hosts, in the shape `docs/pool-hosts.md` documents for `~/.lung/host.json`: id, labels, model, `usd_cap` and the ceilings; no `calls_per_hour`, `verify_rounds` or fuse. -/
+/-- The five hosts, in the shape `docs/pool-hosts.md` documents for `~/.lung/host.json`: id, labels, model and the ceilings; no `calls_per_hour`, `verify_rounds` or fuse. -/
 def hosts : List Case :=
   ["x", "chef", "et", "mcfeely", "roger"].map fun h =>
     { name := "host-" ++ h, cls := some "deep",
-      json := "{\"id\":\"" ++ h ++ "\",\"labels\":[\"lean\"],\"model\":\"~deepseek/deepseek-v4-flash-latest\",\"usd_cap\":10,\"pressureCeil\":250,\"memCeil\":750,\"diskFloorGB\":20,\"memFloorGB\":8}" }
+      json := "{\"id\":\"" ++ h ++ "\",\"labels\":[\"lean\"],\"model\":\"~deepseek/deepseek-v4-flash-latest\",\"pressureCeil\":250,\"memCeil\":750,\"diskFloorGB\":20,\"memFloorGB\":8}" }
 
 /-- Run `jq -nr --argjson p <profile> --arg c <class> <program>`; the program starts from `$p`. -/
 def jq (c : Case) (prog : String) : IO String := do

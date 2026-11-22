@@ -46,9 +46,6 @@ def topo : Topology where
   parent a := match a with
     | 1 => some 0 | 2 => some 1 | 3 => some 2 | 4 => some 2 | _ => none
 
-/-- Rough token estimate (bytes / 3, deliberately high; rung's rule). Fixed at admission. -/
-def cap : Nat := 8
-
 /-- Supervisor restart (`Agent.restart`): replace the failed child by a fresh agent with the budget it had
 left, and clear the steward's last report. Journaled as `Entry.restart`, so replay reproduces it. -/
 def applyRestart (rt : Lung.Rt Beh) (a : Nat) : Lung.Rt Beh :=

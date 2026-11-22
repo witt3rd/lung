@@ -25,7 +25,7 @@ Any host takes any item for any project, side by side, as long as its **slice ha
 
 **A project's setup lives in the project.** `lung-work` runs the repository's OWN hook, an executable `.land/land.d/prepare` in the fresh worktree, for ANY project that carries one (`LungSpec.WorkSetup`, step `hook`): outside the jail, under the same harness-time bound as `prep` (`prep_s`, `docs/limits.md`), before the profile's command. The hook is where a project fetches what its gate needs and the agent's jail (no network) cannot: the tools pinned in `mise.toml`, the packages of a frozen lockfile. A failing hook is no verdict of its own (the gate that follows says what could not run). The repository's hook is preferred; the host profile's `prep.<project>` is for what only ONE host needs (a mirror, a local cache path), runs after the hook and may add to or override it. There is no per-host line to keep in step with what the repository already says.
 
-**A host** is `~/.lung/host.json` (id, labels, model, `usd_cap`; the optional ceilings above), the pinned agent binary, `~/.lung/mesh.json` and a clone of lung at `~/src/witt3rd/lung`. Its loop is `pool/loop`, one claim per 20 s, each running to the end in the background.
+**A host** is `~/.lung/host.json` (id, labels, model; the optional ceilings above), the pinned agent binary, `~/.lung/mesh.json` and a clone of lung at `~/src/witt3rd/lung`. Its loop is `pool/loop`, one claim per 20 s, each running to the end in the background.
 
 ```
 # the share (runtime: set it again after a reboot, until fleet-ops declares it)

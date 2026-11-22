@@ -54,18 +54,6 @@ def fmt (r : Reading.Reading) : String :=
     | .crewDone i c => s!"crew {i} {c}" | .validatorDone i p => s!"validator {i} {p}" | .landDone i m => s!"land {i} {m}" | .deliverDone i u => s!"deliver {i} {u}"
   s!"{e} | {r.worktree} | {r.report} | {r.verdict}"
 
-def showChief (r : Reading.ChiefReading) : String :=
-  let e := match r.ev with | .stewardDone i d => s!"steward {i} {d}" | .validatorDone i p => s!"validator {i} {p}"
-  s!"{e} | {r.report} | {r.line} | {r.said}"
-
-/-- The old chief settle's reading. -/
-def legacyChief (issue : Nat) (steward : Bool) (rc : UInt32) (out : String) : Reading.ChiefReading :=
-  let rep := Legacy.lastLines out 12
-  if steward then { ev := .stewardDone issue (rc != 0 && rep.isEmpty), report := rep, line := "", said := "" }
-  else
-    let (pass, line) := Legacy.verdict out
-    { ev := .validatorDone issue pass, report := "", line := line, said := if line.isEmpty then s!"no VERDICT line: {Legacy.lastLines out 3}" else line }
-
 def selfTest : IO UInt32 := do
   let mut bad := 0
   let mut n := 0
@@ -79,9 +67,6 @@ def selfTest : IO UInt32 := do
           n := n + 1
           if fmt (Reading.read 7 k rc out err) != fmt (legacyRead 7 k rc out err) then
             IO.eprintln s!"[reading] {fmt (Reading.read 7 k rc out err)} <> {fmt (legacyRead 7 k rc out err)} on {repr out} / {repr err} / {rc}"; bad := bad + 1
-        for st in [true, false] do
-          if showChief (Reading.readChief 3 st rc out) != showChief (legacyChief 3 st rc out) then
-            IO.eprintln s!"[reading] chief reading differs on {repr out} / {rc}"; bad := bad + 1
   -- the old pins, as literals (the verdict reading: a pass needs PASS on the last verdict line; FAIL or no line never passes)
   let v := Reading.verdict
   unless (v "ok\nVERDICT: PASS\n").1 && !(v "VERDICT: FAIL\nnotes").1 && !(v "no verdict at all").1 && !(v "").1

@@ -79,24 +79,4 @@ theorem restart_wf (old : Agent) : (Agent.restart old).Wf := Agent.init_wf old.b
 theorem restart_fresh (old : Agent) : (Agent.restart old).ctx = [] ∧ (Agent.restart old).phase = .idle :=
   ⟨rfl, rfl⟩
 
-/-! ### Low-budget reminder -/
-
-/-- Remind the agent once, when a fifth or less of its budget is left. `sent` records that it was done. -/
-def remind (initial budget : Nat) (sent : Bool) : Bool × Bool :=
-  if sent = false ∧ budget * 5 ≤ initial then (true, true) else (false, sent)
-
-/-- At most once: after a reminder, no further one. -/
-theorem remind_once (initial budget budget' : Nat) (sent : Bool) (h : (remind initial budget sent).1 = true) :
-    (remind initial budget' (remind initial budget sent).2).1 = false := by
-  by_cases hs : sent = false ∧ budget * 5 ≤ initial
-  · simp [remind, hs]
-  · simp [remind, hs] at h
-
-theorem remind_only_when_low (initial budget : Nat) (sent : Bool) (h : (remind initial budget sent).1 = true) :
-    budget * 5 ≤ initial := by
-  unfold remind at h
-  split at h
-  · rename_i hc; exact hc.2
-  · simp at h
-
 end LungSpec
