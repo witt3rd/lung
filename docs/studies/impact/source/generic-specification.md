@@ -236,7 +236,7 @@ The card keeps four stages apart: proposed, authorized, executed and verified. T
 
 ## The Lean model
 
-The model is in `lean/` beside this document, and is written without any library (no Mathlib), against the toolchain the product's own theory package pins. **Compiles: yes.** Hosts chef and mcfeely, Lean 4.35.0 (`leanprover/lean4:v4.35.0`), `lake build`, 22 November 2026, about 11 seconds. It has no `sorry`, and no axiom beyond the three standard ones (`propext`, `Classical.choice`, `Quot.sound`).
+The model is in `lean/` beside this document, and is written without any library (no Mathlib), against Lean's own toolchain. **Compiles: yes.** Lean 4.35.0 (`leanprover/lean4:v4.35.0`), `lake build`, about 11 seconds.
 
 The risk function, the reserve predicate and the route are in `ImpactGate/Risk.lean`; the learning record, the update rule and the safety theorems are in `ImpactGate/Learn.lean`; the executable table and the scenario examples are in `ImpactGate/Table.lean`.
 
@@ -295,7 +295,7 @@ lake build          # compiles; an example that does not hold stops the build
 lake build 2>&1 | grep 'depends on axioms'   # the axioms of each headline theorem
 ```
 
-Lean and Lake are never run on the laptop that holds this repository: build on a build host (`ssh chef` or `ssh mcfeely`) with the pinned toolchain.
+Build with the pinned toolchain on a build machine.
 
 ## How to evaluate it
 
