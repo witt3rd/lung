@@ -50,15 +50,15 @@ def retainNote (p : Post) (c : MemoryPlan.Config) (n : MemoryPlan.Note) : IO Mem
 /-! ## The two tools (slice 9, `LungSpec.MemoryTools`)
 
 Ordinary tool ports (`Lung.Ports.ToolPort`): the machine decides whether a call may run (known, valid, granted, not a repeat: the doom-loop guard and the call breaker apply as for any tool) and the port only runs it. What each one asks, what it answers and what the journal holds
-is the spec's (`MemoryTools.search`, `retainCall`); the port reads the bearer, posts, stores a text and appends a record. A failure of the handler itself (a store or a journal that threw) is the spec's one fixed line, never an exception. -/
+is the spec's (`MemoryTools.search`, `retainCall`); the port reads the bearer, posts, stores a text and appends a record. A call that fails is loud: one `memory.tool_unavailable` record and one `[memory] <tool> failed: ...` line (`MemoryTools.toolFailure`), while the model's result stays the fixed line. A failure of the handler itself (a store or a journal that threw) is the spec's one fixed line, never an exception. -/
 
 /-- **`memory_search`**: the attached banks asked for the query (`MemoryTools.search`), the outcome the spec settles, rendered in the recall's fence. `conn` makes the call (`connect`: the bearer read when the tool runs, never before). -/
-def searchPort (conn : IO Post) (c : MemoryPlan.Config) : Lung.Ports.ToolPort where
+def searchPort (conn : IO Post) (c : MemoryPlan.Config) (append : Entry → IO Unit) : Lung.Ports.ToolPort where
   name := MemoryTools.searchName
   schema := MemoryTools.searchSchema
   valid := MemoryTools.searchValid
   run args := do
-    try MemoryTools.search (← conn) c args
+    try MemoryTools.search (← conn) append IO.eprintln c args
     catch _ => pure (false, MemoryTools.failedLine)
 
 /-- **`memory_retain`**: one note into the write bank (`MemoryTools.retainCall`). `count` is the number of notes this run holds (the next note's `n`; the hook that follows each intent moves it, so a note that was never intended never takes a number), `store` and `append` are
@@ -75,6 +75,6 @@ def retainPort (conn : IO Post) (c : MemoryPlan.Config) (runId : String) (count 
 /-- **The memory tools of a run** (`MemoryTools.toolsOf`): none with the switch off. -/
 def portsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
     (append : Entry → IO Unit) (hook : IO Unit) : Array Lung.Ports.ToolPort :=
-  (MemoryTools.toolsOf w (fun x => searchPort (connect tr x.settings) x.config) (fun x => retainPort (connect tr x.settings) x.config runId count store append hook)).toArray
+  (MemoryTools.toolsOf w (fun x => searchPort (connect tr x.settings) x.config append) (fun x => retainPort (connect tr x.settings) x.config runId count store append hook)).toArray
 
 end Lung.Memory

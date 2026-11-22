@@ -17,6 +17,8 @@ it reads the bearer, posts, stores a text and appends a record.
 * **Retain writes to the write bank only** (`noteOf`, `retainCall`), under the idempotent key `lung:<run id>:note:<n>` (`noteKey`), the text naming the run and the note (`noteText`: the provider refuses a text it already holds under another key, so the text of a second run
   never collides with the first's). The journal says it first: the text is stored, then `memory.note {key, scope, text}` (`MemoryRetain.noteIntentRec`), then the post, then ONE terminal record, `memory.retained` or `memory.unretained` (`MemoryRetain.settledRec`):
   a recovery resends an intent with no terminal record, once, by its key (`MemoryRetain.pendingNotes`, `planOf`: the run's own retain and a tool's note do not hide each other).
+* **A failed call is loud** (`toolFailure`, `toolUnavailableRec`, `sayToolFailure`): a search that is `unavailable` (and a retain refused before anything is sent) leaves one `memory.tool_unavailable {tool, reason[, detail]}` record and one `[memory] <tool> failed: <reason>[: <detail>]` line, as a recall that was not consulted does; the model's result stays the fixed line, and a call that worked leaves neither.
+  A retain that was sent and failed already leaves its own terminal record and line (`memory.unretained`, `MemoryRetain.sayRetain`), never a second one.
 * **Arguments fail closed** (`queryOf`, `textOf`, `searchValid`, `retainValid`): the arguments are a JSON object with a non-empty text under `query` (search) or `text` (retain). Anything else is refused by the machine before the tool runs (`valid`), and
   by the tool with a fixed line if it is ever run (`badSearchLine`, `badRetainLine`); no text of any length is refused (no bound of ours).
 * **A tool's result is data and cannot prompt** (`search_result_is_data`): the text the model reads is the wire's fenced rendering (its body lines are quoted, so none can be the closing line, the opening line, or start with `SYSTEM:`: `MemoryWire.fence_unforgeable`),
@@ -165,20 +167,47 @@ theorem searchReply_found (rs : List Record) :
     searchReply (MemoryWire.Outcome.found rs) = (true, render rs) ∧ ∀ l ∈ body rs, l ≠ closeLine ∧ l ≠ openLine ∧ ¬ ("SYSTEM:".toList <+: l) :=
   ⟨rfl, fence_unforgeable rs⟩
 
+/-- The kind of the journal record a failed tool call leaves, beside `MemoryWiring.unavailableKind` (a recall that was not consulted): `{"tool", "reason"}`, and `"detail"` when the provider gave one. An agent's own record, invisible to the queue readers and to `rebuild`. -/
+def toolUnavailableKind : String := "memory.tool_unavailable"
+
+/-- The record of a tool call that failed, with its typed reason: the model sees the fixed line, the operator and the journal see this (the provider's `detail` included). -/
+def toolUnavailableRec (tool : String) (r : Reason) : Entry := .record toolUnavailableKind (Json.mkObj (("tool", Json.str tool) :: r.fields)).compress
+
+/-- The one line on standard error for a failed tool call, the recall's `[memory] not consulted: <reason>[: <detail>]` with the tool named. -/
+def sayToolFailure (tool : String) (r : Reason) : String := s!"[memory] {tool} failed: {r.say}"
+
+/-- **A failed call is loud, a successful one is not**: the record and the line of an outcome, only for `unavailable` (found and empty leave neither). -/
+def toolFailure (tool : String) : MemoryWire.Outcome → Option (Entry × String)
+  | .unavailable r => some (toolUnavailableRec tool r, sayToolFailure tool r)
+  | _ => none
+
+theorem toolFailure_ok (tool : String) (rs : List Record) : toolFailure tool (.found rs) = none ∧ toolFailure tool .empty = none := ⟨rfl, rfl⟩
+theorem toolFailure_unavailable (tool : String) (r : Reason) : toolFailure tool (.unavailable r) = some (toolUnavailableRec tool r, sayToolFailure tool r) := rfl
+
+/-- Words and fields: the provider's detail is in the line and in the record; no detail is the line and the fields of the reason alone. -/
+example : sayToolFailure searchName ⟨.scope, "unknown bank: nope"⟩ = "[memory] memory_search failed: scope: unknown bank: nope" := by decide +kernel
+example : sayToolFailure retainName .transport = "[memory] memory_retain failed: transport" := by decide +kernel
+example : (("tool", Json.str searchName) :: (Reason.transport).fields).map Prod.fst = ["tool", "reason"] ∧ (("tool", Json.str searchName) :: (Reason.scope).fields).length = 2 := by decide +kernel
+
 /-- **A failed search is one fixed line**, typed, with no provider text in it. -/
 theorem searchReply_unavailable (r : Reason) : searchReply (MemoryWire.Outcome.unavailable r) = (false, s!"(memory was not consulted: {r.word})") := rfl
 
 theorem searchReply_empty : searchReply MemoryWire.Outcome.empty = (true, "(memory holds nothing relevant)") := rfl
 
 /-- **A search, as a program over its effects** (the shape of `MemoryRun.ask`): the arguments decoded (none: the fixed refusal, nothing sent), then the attached banks asked (`MemoryRun.searches`) and the outcome settled by the spec (ZDR, scope, the merge). -/
-def search {m : Type → Type} [Monad m] (post : String → m (Except String String)) (c : Config) (args : String) : m (Bool × String) :=
+def search {m : Type → Type} [Monad m] (post : String → m (Except String String)) (append : Entry → m Unit) (say' : String → m Unit) (c : Config) (args : String) : m (Bool × String) :=
   match queryOf args with
   | none => pure (false, badSearchLine)
-  | some q => do pure (searchReply (← MemoryRun.ask post c (MemoryRun.searches c q)))
+  | some q => do
+    let o ← MemoryRun.ask post c (MemoryRun.searches c q)
+    match toolFailure searchName o with
+    | some (e, l) => do append e; say' l
+    | none => pure ()
+    pure (searchReply o)
 
 /-- **A search that cannot be decoded sends nothing**: whatever the provider is. -/
-theorem search_bad_args {m : Type → Type} [Monad m] [LawfulMonad m] (post : String → m (Except String String)) (c : Config) (args : String) (h : queryOf args = none) :
-    search post c args = pure (false, badSearchLine) := by
+theorem search_bad_args {m : Type → Type} [Monad m] [LawfulMonad m] (post : String → m (Except String String)) (append : Entry → m Unit) (say' : String → m Unit) (c : Config) (args : String) (h : queryOf args = none) :
+    search post append say' c args = pure (false, badSearchLine) := by
   simp [search, h]
 
 /-- **The search's result is data, and cannot prompt.** (1) What the model reads is the wire's fenced rendering: for every record found, the body lines are quoted and cannot forge the fence (`MemoryWire.fence_unforgeable`), so the footer is where the result ends.
@@ -259,7 +288,10 @@ def retainCall {m : Type → Type} [Monad m] (store : String → m Payload) (app
   | none => pure (false, badRetainLine)
   | some t =>
     match noteOf c runId n (Policy.redactText t) with
-    | none => pure (retainReply (.unavailable .scope))
+    | none => do
+      append (toolUnavailableRec retainName .scope)
+      say' (sayToolFailure retainName .scope)
+      pure (retainReply (.unavailable .scope))
     | some note => do
       match ← store note.text with
       | .failure _ => pure (false, failedLine)
@@ -277,10 +309,11 @@ theorem retainCall_bad_args {m : Type → Type} [Monad m] (store : String → m 
     retainCall store append afterIntent post say' c runId n args = pure (false, badRetainLine) := by
   simp [retainCall, h]
 
-/-- **With the switch off, or no write bank, nothing is stored, journaled or sent** (the tool does not exist, and if it were called it would do nothing). -/
+/-- **With the switch off, or no write bank, nothing is stored or sent** (the tool does not exist, and if it were called it would only say, once, that it failed: `scope`). -/
 theorem retainCall_no_note {m : Type → Type} [Monad m] (store : String → m Payload) (append : Entry → m Unit) (afterIntent : m Unit)
     (post : String → m (Except String String)) (say' : String → m Unit) (c : Config) (runId : String) (n : Nat) (args t : String) (ht : textOf args = some t) (h : noteOf c runId n (Policy.redactText t) = none) :
-    retainCall store append afterIntent post say' c runId n args = pure (false, "(memory: note not retained: scope)") := by
+    retainCall store append afterIntent post say' c runId n args =
+      (do append (toolUnavailableRec retainName .scope); say' (sayToolFailure retainName .scope); pure (false, "(memory: note not retained: scope)")) := by
   simp [retainCall, ht, h, retainReply]; rfl
 
 end LungSpec.MemoryTools

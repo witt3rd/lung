@@ -147,7 +147,7 @@ def toolClauses (m : Mutant) : IO (List String) := do
     journal.modify (·.push (.put h t)); pure (.ref h t.length)
   let append (e : Entry) : IO Unit := journal.modify (·.push e)
   let hookRuns ← IO.mkRef 0
-  let search := Lung.Memory.searchPort conn (cfg)
+  let search := Lung.Memory.searchPort conn (cfg) append
   let retain := Lung.Memory.retainPort conn (cfg) "run-t" count put append (hookRuns.modify (· + 1))
   let q (k v : String) : String := (Json.mkObj [(k, v)]).compress
   -- declared names and arguments that fail closed
@@ -188,6 +188,9 @@ def toolClauses (m : Mutant) : IO (List String) := do
   | .garbage => bad := chk "search-garbage-typed" (!ran2 && line2 == "(memory was not consulted: malformed)") bad
   | .hang => bad := chk "search-hang-typed" (!ran2 && line2 == "(memory was not consulted: timeout)") bad
   | .duplicate => pure ()
+  -- a failed search leaves ONE typed record of its own (a good one leaves none); a retain that was not retained leaves its own `memory.unretained` and no second record
+  let nfail := (← journal.get).toList.countP fun | .record "memory.tool_unavailable" j => (j.splitOn "\"tool\":\"memory_search\"").length == 2 | _ => false
+  bad := chk "search-failure-journaled" (nfail == (if m == .good || m == .duplicate then 0 else 1)) bad
   -- a search that cannot be decoded sends nothing
   let sent := (← f.bodies.get).length
   let (ran4, line4) ← search.run "not json"
@@ -209,18 +212,19 @@ def toolHandlerClauses : IO (List String) := do
   -- down: both tools answer a typed line and the retain settles `unretained`
   let down : Lung.Memory.Transport := fun _ _ _ _ => throw (IO.userError "lung:http503:-1:overloaded")
   let connDown : IO Lung.Memory.Post := pure (Lung.Memory.poster down settings (some tok))
-  let (r1, l1) ← (Lung.Memory.searchPort connDown (cfg)).run (q "query" "x")
+  let (r1, l1) ← (Lung.Memory.searchPort connDown (cfg) append).run (q "query" "x")
   let (r2, l2) ← (Lung.Memory.retainPort connDown (cfg) "r" count put append (pure ())).run (q "text" "x")
   bad := chk "down-typed" (!r1 && l1 == "(memory was not consulted: transport)" && !r2 && l2 == "(memory: note not retained: transport)" && (← journal.get).any fun | .record "memory.unretained" _ => true | _ => false) bad
+  bad := chk "down-search-journaled" ((← journal.get).any fun | .record "memory.tool_unavailable" j => j == "{\"reason\":\"transport\",\"tool\":\"memory_search\"}" | _ => false) bad
   -- no bearer: nothing is sent
   let f ← Fake.new .good
   let connNone : IO Lung.Memory.Post := pure (callOf f none)
-  let (r3, _) ← (Lung.Memory.searchPort connNone (cfg)).run (q "query" "x")
+  let (r3, _) ← (Lung.Memory.searchPort connNone (cfg) append).run (q "query" "x")
   bad := chk "no-bearer-sends-nothing" (!r3 && (← f.bodies.get).isEmpty) bad
   -- ZDR required, an unattested provider: both refuse
   let u ← Fake.new .good .unattested
   let connU : IO Lung.Memory.Post := pure (callOf u)
-  let (r4, l4) ← (Lung.Memory.searchPort connU (cfg true)).run (q "query" "x")
+  let (r4, l4) ← (Lung.Memory.searchPort connU (cfg true) append).run (q "query" "x")
   let (r5, l5) ← (Lung.Memory.retainPort connU (cfg true) "r" count put append (pure ())).run (q "text" "y")
   bad := chk "zdr-refuses" (!r4 && l4 == "(memory was not consulted: retention)" && !r5 && l5 == "(memory: note not retained: retention)") bad
   -- the switch off: no tool

@@ -233,6 +233,7 @@ grep -q '^b1 lung:run-r:note:0 1 "note 0 of run run-r: Decided: the pool builds 
 p=$(lineof 'note 0 of run run-r' "$T/jr"); i=$(lineof '"kind":"memory.note"' "$T/jr"); r1=$(lineof '"kind":"memory.retained"' "$T/jr")
 [ -n "$p" ] && [ "$p" -lt "$i" ] && [ "$i" -lt "$r1" ] && ran_case || fail "R: the journal must hold the note's text, then its intent, then its terminal record ($p $i $r1)"
 grep -q "\[memory\] retained lung:run-r:note:0" "$T/out1" && ran_case || fail "R: the note's retain was not said"
+[ "$(recs "$T/jr" memory.tool_unavailable)" = 0 ] && ! grep -q "^\[memory\] memory_[a-z]* failed" "$T/out1" && ran_case || fail "R: a tool call that worked left a failure record or line"
 
 # S: a provider that answers with ANOTHER bank's record (it leaks): the whole search is unavailable, scope; the record is never shown, and the run goes on
 toolmock ',"foreign":true'
@@ -240,16 +241,19 @@ wenv run-s "$(wprofile "$port")" LUNG_JOURNAL="$T/js" timeout 60 .lake/build/bin
 grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && ran_case || fail "S: the run lost its report"
 [ "$(grep -o '(memory was not consulted: scope)' "$T/bo/2.json" | wc -l)" = 2 ] && ran_case || fail "S: the recall and the search must each be one fixed scope line"
 grep -q 'another scope' "$T/bo/1.json" "$T/bo/2.json" "$T/bo/3.json" && fail "S: a foreign record reached the model"
-ran_case
+grep -q "^\[memory\] memory_search failed: scope$" "$T/out1" && [ "$(recs "$T/js" memory.tool_unavailable)" = 1 ] && grep -q 'tool\\":\\"memory_search' "$T/js" && grep -q 'reason\\":\\"scope' "$T/js" && ran_case || fail "S: the failed search must be said once and journaled once, typed (tool, reason)"
 
 # T: a provider that answers garbage, and one that is down: both tools answer one typed line, the notes are `unretained`, and the run goes on to its report
 toolmock ',"mode":"garbage"'
 wenv run-t "$(wprofile "$port")" LUNG_JOURNAL="$T/jt" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "T: garbage stopped the run"
 grep -q '(memory was not consulted: malformed)' "$T/bo/2.json" && grep -q '(memory: note not retained: malformed)' "$T/bo/3.json" && grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && ran_case || fail "T: the typed lines or the report are missing"
 [ "$(recs "$T/jt" memory.note)" = 1 ] && [ "$(recs "$T/jt" memory.unretained)" = 4 ] && [ "$(heldn)" = 0 ] && ran_case || fail "T: one note intent and four unretained records, nothing held, expected"
+# each failed tool call leaves its loud trace: the search its own record and line, the retain its `memory.unretained` and its NOT retained line (one each, no second record)
+grep -q "^\[memory\] memory_search failed: malformed$" "$T/out1" && [ "$(recs "$T/jt" memory.tool_unavailable)" = 1 ] && grep -q "^\[memory\] NOT retained lung:run-t:note:0: malformed" "$T/out1" && ran_case || fail "T: the failed search and the failed retain must each be said and journaled"
 toolmock ''
 wenv run-t2 "$(wprofile 1)" LUNG_JOURNAL="$T/jt2" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "T: a provider that is down stopped the run"
 grep -q '(memory was not consulted: transport)' "$T/bo/2.json" && grep -q '(memory: note not retained: transport)' "$T/bo/3.json" && grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && ran_case || fail "T: the transport lines or the report are missing"
+grep -q "^\[memory\] memory_search failed: transport$" "$T/out1" && [ "$(recs "$T/jt2" memory.tool_unavailable)" = 1 ] && grep -q "^\[memory\] NOT retained lung:run-t2:note:0: transport" "$T/out1" && ran_case || fail "T: a down provider must leave the search's record and line, and the retain's"
 
 # U: a crash AFTER the note's intent and BEFORE its post (the hook counts the intent as a recorded event): nothing was posted; `--recover` resends the note once by its key, a second recovery sends nothing, and a duplicate replay of the same crashed journal writes nothing twice
 nb=$(awk '/"kind":"memory.note"/{exit} /"k":"ev"/{c++} END{print c+0}' "$T/jr")
