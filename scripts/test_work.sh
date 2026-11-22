@@ -15,7 +15,7 @@ git clone -q "$T/origin.git" "$T/clone" 2>/dev/null
 printf '#!/bin/sh\nexit 0\n' > "$T/tool/scripts/task"; chmod +x "$T/tool/scripts/task"
 printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "$T/bin/doppler"
 printf '#!/bin/sh\n[ "$1" = route ] || exit 3\njq -c . "$2" >> "%s/route.log"\ncase "$ROUTE" in refuse) echo nope >&2; exit 1;; *) echo "{\\"class\\":\\"everyday\\",\\"level\\":\\"normal\\",\\"model\\":\\"routed/m\\",\\"reasoning\\":\\"low\\",\\"classSource\\":\\"router\\",\\"levelSource\\":\\"router\\"}";; esac\n' "$T" > "$T/bin/lung-agent"
-printf '#!/bin/sh\ncp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\nif [ -n "$STAGE_SLEEP" ]; then sc=$(jq -r .scratch "$1"); echo "{\\"action\\":{\\"action\\":\\"runAgent\\"},\\"ms\\":1500}" >> "$sc/trace.jsonl"; echo "{\\"action\\":{\\"action\\":\\"validate\\"},\\"ms\\":300}" >> "$sc/trace.jsonl"; sleep 2; fi\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" > "$T/bin/lung-orchestrate"
+printf '#!/bin/sh\necho "$*" > "%s/orch.argv"; cp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\nif [ -n "$STAGE_SLEEP" ]; then sc=$(jq -r .scratch "$1"); echo "{\\"action\\":{\\"action\\":\\"runAgent\\"},\\"ms\\":1500}" >> "$sc/trace.jsonl"; echo "{\\"action\\":{\\"action\\":\\"validate\\"},\\"ms\\":300}" >> "$sc/trace.jsonl"; sleep 2; fi\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" "$T" > "$T/bin/lung-orchestrate"
 chmod +x "$T/bin/doppler" "$T/bin/lung-agent" "$T/bin/lung-orchestrate"
 jq -n --arg tool "$T/tool" --arg clone "$T/clone" --arg lb "$T/bin/lung-agent" \
   '{id:"t1", model:"base/m", lung_bin:$lb, calls_per_hour:60, verify_rounds:6, orchestrate_fuse_usd:"2", route:1, sessions:1, orchestrate:1,
@@ -121,6 +121,31 @@ claim idnth proj; work idnth LUNG_MESH="$T/no-such-mesh.json" && ran_case || fai
 cp "$T/home/host.json.noid" "$T/home/host.json"
 claimto idnti '{"to":"ghost"}'; work idnti LUNG_MESH="$mesh" && ran_case || fail "with identities off, an item with a to failed the worker: $(cat "$T/out.idnti")"
 ! launch_of idnti | grep -q 'LUNG_IDENTITY\|LUNG_AGENT_PROFILE' && ran_case || fail "with identities off, the launch carries an identity member"
+# MEMORY (decision 0073, slice 10): the host profile's optional `memory` object reaches the agent as `LUNG_MEMORY=1` and `LUNG_MEMORY_PROFILE=<json>` (the banks are derived from the profile word and the item's project,
+# `LungSpec.MemoryBanks`); absent is today's launch; the token's VALUE is in no argument vector and no file, only the NAME of its variable travels. Offline: the stub orchestrator, no provider.
+secret=s3cr3t-bearer-VALUE-0123
+memprof() { launch_of "$1" | tr ' ' '\n' | sed -n 's/^LUNG_MEMORY_PROFILE=//p'; }
+normmem() { jq -S 'del(.deadlineMs)' "$1" | sed -E "s#lung-run\\.[A-Za-z0-9]+#S#g; s#mem(on|off)#ID#g; s# LUNG_MEMORY=1##; s# LUNG_MEMORY_PROFILE=[^ ]*##"; }
+cp "$T/home/host.json.noid" "$T/home/host.json"
+claim memoff proj; work memoff MEMORY_TOKEN=$secret && ran_case || fail "no memory key: the worker failed: $(cat "$T/out.memoff")"
+! launch_of memoff | grep -q 'LUNG_MEMORY' && ran_case || fail "a profile with no memory key gives the agent a memory member"
+jq '. + {memory:{url:"http://memory.example:8080/memory", token_env:"MEMORY_TOKEN", timeout_ms:5000, zdr:true, profile:"coder", class_prefix:"lung-class-", domain_prefix:"lung-domain-", identity_bank:"cookie"}}' "$T/home/host.json.noid" > "$T/home/host.json"
+claim memon proj; work memon MEMORY_TOKEN=$secret && ran_case || fail "a profile with memory: the worker failed: $(cat "$T/out.memon")"
+[ "$(launch_of memon | tr ' ' '\n' | grep -c '^LUNG_MEMORY=1$')" = 1 ] && [ "$(memprof memon | wc -l)" = 1 ] && ran_case || fail "the launch lacks LUNG_MEMORY=1 or the profile is not one word: $(launch_of memon)"
+[ "$(memprof memon | jq -S -c .)" = '{"memory_banks":["lung-class-coder","lung-domain-proj","cookie"],"memory_timeout_ms":5000,"memory_token_env":"MEMORY_TOKEN","memory_url":"http://memory.example:8080/memory","memory_write_bank":"lung-domain-proj","memory_zdr":true}' ] && ran_case || fail "the memory profile is not the rule's: $(memprof memon)"
+launch_of memon | grep -q ' LUNG_MEMORY=1 LUNG_MEMORY_PROFILE={' && ran_case || fail "the two memory members are not adjacent and in order: $(launch_of memon)"
+[ "$(normmem "$T/kept/memoff/orch-spec.json")" = "$(normmem "$T/kept/memon/orch-spec.json")" ] && ran_case || fail "with memory on, the rest of the spec is not today's: $(diff <(normmem "$T/kept/memoff/orch-spec.json") <(normmem "$T/kept/memon/orch-spec.json"))"
+# the secret: its value is in no file the run wrote and no argument vector; the profile held only the variable's NAME
+! grep -rqF --exclude="host.json*" "$secret" "$T" 2>/dev/null && ! grep -qF "$secret" "$T/orch.argv" && ran_case || fail "the token's value reached a file or an argument vector"
+# a token that is a value (not a variable name) is refused, nothing started, and the value is not echoed
+jq --arg v "$secret" '. + {memory:{url:"http://m/memory", token_env:$v, zdr:false, profile:"coder", class_prefix:"lung-class-", domain_prefix:"lung-domain-"}}' "$T/home/host.json.noid" > "$T/home/host.json"
+claim membad proj; work membad MEMORY_TOKEN=$secret && ran_case || fail "a bad memory object failed the worker"
+grep -q 'memory.token_env' "$T/out.membad" && [ ! -e "$T/kept/membad/orch-spec.json" ] && ! grep -rqF --exclude="host.json*" "$secret" "$T" 2>/dev/null && ran_case || fail "a token that is a value was not refused by name, or its value was echoed: $(cat "$T/out.membad")"
+# the domain bank is the item's project: another project, the same rule, the other domain bank (the class bank unchanged)
+jq '. + {memory:{url:"http://m/memory", token_env:"MEMORY_TOKEN", zdr:false, profile:"coder", class_prefix:"lung-class-", domain_prefix:"lung-domain-"}}' "$T/home/host.json.noid" > "$T/home/host.json"
+jq '.repos.cached = .repos.proj' "$T/home/host.json" > "$T/home/host.json.m" && mv "$T/home/host.json.m" "$T/home/host.json"
+claim memdom cached; work memdom MEMORY_TOKEN=$secret && [ "$(memprof memdom | jq -c '[.memory_banks, .memory_write_bank, has("memory_timeout_ms")]')" = '[["lung-class-coder","lung-domain-cached"],"lung-domain-cached",false]' ] && ran_case || fail "another project does not get its own domain bank: $(memprof memdom)"
+cp "$T/home/host.json.noid" "$T/home/host.json"
 # the mutants of the route (a route that ignores `to`, an item's profile overriding an identity's) are the real reader's, shown to fail in Lung.IdentityCheck
 # stage timing (`LungSpec.PoolEvent.Stages`, host-profile key `stage_timing`): off, the report has no `stagesS`; on, it has the six stages as whole seconds that sum to at most the run's wall time (the orchestrator's trace gives the agent and validate spans)
 [ "$(jq -r 'has("stagesS")' "$T/report.item1.json")" = false ] && ran_case || fail "with stage_timing off the report carries stagesS"

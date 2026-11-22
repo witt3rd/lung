@@ -1,6 +1,7 @@
 import LungSpec
 import LungSpec.MemoryRun
 import LungSpec.CoreMainRead
+import LungSpec.MemoryBanks
 /-! # MemoryWiring: automatic recall, behind `LUNG_MEMORY=1` (slice 7 of the Prospecta-as-memory plan)
 
 `MemoryPlan` is WHEN and WHERE, `MemoryRun` is what the handler does with the provider's bytes, `MemoryBlock` is what the agent machine does with a recalled block (`memoryReply`). This module is what binds them in the
@@ -307,5 +308,27 @@ example (w : Wiring) (h : wiringOf goodProf = .ok w) : (due (some w) .commission
     have e : (wiringOf goodProf).map (fun w : Wiring => w.config.on) = .ok true := by decide +kernel
     rw [e] at this; simpa [Except.map] using this.symm
   refine ⟨?_, ?_, due_call _⟩ <;> simp [due, recallDue, hb, hon]
+
+/-! ## The pool's profile (slice 10: `MemoryBanks`, `WorkPlan.memoryMembersOf`)
+
+The pool hands a worker `LUNG_MEMORY=1` and `LUNG_MEMORY_PROFILE=<object>` built from the host profile's `memory` object (`MemoryBanks.profileJson`). The keys and the variables it writes are the ones this module reads, and the
+agent accepts the object it builds, with the banks, the ZDR flag and the write bank the rule derived. -/
+
+theorem banks_keys_agree :
+    MemoryBanks.urlKey = MemoryRun.urlKey ∧ MemoryBanks.tokenEnvKey = MemoryRun.tokenEnvKey ∧ MemoryBanks.timeoutKey = MemoryRun.timeoutKey ∧
+    MemoryBanks.banksKey = banksKey ∧ MemoryBanks.zdrKey = zdrKey ∧ MemoryBanks.writeBankKey = writeBankKey ∧
+    MemoryBanks.switchVar = var ∧ MemoryBanks.profileVar = profileVar := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- **The agent accepts what the pool builds** (witnesses): the documented rule, with and without a deadline and an identity bank, gives a wiring whose settings, banks, ZDR flag and write bank are the rule's, and whose
+write bank is the domain bank. -/
+theorem banks_profile_accepted :
+    ((MemoryBanks.attach MemoryBanks.witnessRule "lung").map fun a => (wiringOf (MemoryBanks.profileJson MemoryBanks.witnessRule a)).map
+        fun w => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank))
+      = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung"], true, some "lung-domain-lung")) ∧
+    ((MemoryBanks.attach { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } "lung").map fun a =>
+        (wiringOf (MemoryBanks.profileJson { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } a)).map
+        fun w => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank))
+      = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung", "cookie"], false, some "lung-domain-lung")) := by
+  constructor <;> rfl
 
 end LungSpec.MemoryWiring

@@ -4,6 +4,7 @@ import LungSpec.WorkBranch
 import LungSpec.WorkEnv
 import LungSpec.WorkPrompt
 import LungSpec.WorkSpec
+import LungSpec.MemoryBanks
 /-! # LungSpec.WorkPlan: the worker's plan, assembled from the landed specs (decision 0043, slice 3; roadmap section 3)
 
 TODAY `pool/claim` holds the worker's plan in a few hundred lines of shell: it reads the item with a `jq` per field, the profile with a `jq` per number (and defaults the missing ones), picks the branch
@@ -21,6 +22,11 @@ with a loop, builds the agent's environment, the prompt and the orchestrator's s
 Proved: `plan_branch` (the branch is `WorkBranch`'s for the task id), `plan_spec_carries` (the spec's `taskId` is the task id and its `prompt` is the plan's), `plan_refuses_item` and
 `plan_refuses_profile` (a refusal of the decoding is the plan's refusal, never replaced by another) and `plan_deterministic` (the same inputs give the same plan), each beside a non-vacuity witness
 (`plan_branch_witness`, `plan_spec_carries_witness`, `plan_refuses_item_witness`, `plan_refuses_profile_witness`, `plan_deterministic_witness`).
+
+**Memory (slice 10, decision 0073).** The host profile may carry a `memory` object (`WorkProfile.memoryOf`, `MemoryBanks.Rule`); `memoryMembersOf` turns it and the item's project into the two members `LUNG_MEMORY=1` and
+`LUNG_MEMORY_PROFILE=<json>`, which `plan` appends AFTER `WorkEnv.agentEnv` (so nothing in the profile's own `agent_env` overrides them). **Absent is today** (`memoryMembersOf_absent`, `plan_env_off`: the plan's environment is
+`agentEnv` and nothing else); a `memory` object that is not usable, or whose identity bank collides with a derived bank, is a profile refusal, never a silent off. The members carry the NAME of the token's variable and never a
+token (`MemoryBanks`); they are no harness key (`memoryMembersOf_no_harness`).
 
 Not proved: that the pieces agree with the shell (each landed module has its own suite), and that the agent's command, the lander's command and the paths are what the host runs (they are the caller's facts). -/
 namespace LungSpec.WorkPlan
@@ -76,6 +82,17 @@ structure Plan where
   /-- The orchestrator's input spec. -/
   spec : Json
 
+/-- **The memory members for an item**: the profile's `memory` rule (`WorkProfile.memoryOf`) attached to the item's project (`MemoryBanks.attach`: class, domain, identity), as the two members; none for no rule. An identity bank
+that is the class or the domain bank (the same bank twice) refuses, naming `memory.identity_bank`. -/
+def memoryMembersOf (profile : Json) (project : String) : Except WorkProfile.Refusal (List (String × String)) :=
+  match WorkProfile.memoryOf profile with
+  | .error r => .error r
+  | .ok none => .ok []
+  | .ok (some r) =>
+    match MemoryBanks.attach r project with
+    | none => .error (.wrongType "memory.identity_bank")
+    | some a => .ok (MemoryBanks.members (some r) (some a))
+
 /-- The branch for a task id: `WorkBranch.pick` over `agent/<id>`. -/
 def branchOf (taken : List String) (taskId : String) : String := WorkBranch.pick taken ("agent/" ++ taskId)
 
@@ -90,14 +107,17 @@ def planWith (envOf : List (String × String) → List (String × Option String)
       match WorkPrompt.picoOfUsd pr.fuseUsd with
       | none => .error (.fuse pr.fuseUsd)
       | some pico =>
-        let env := WorkEnv.agentEnv
-          { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route }
-        let prompt := WorkPrompt.prompt it.intent it.doneWhen it.files
-        .ok { branch := branchOf f.taken f.taskId, env, prompt
-              spec := WorkSpec.spec
-                { fusePico := pico, deadlineMs := f.deadlineMs, workdir := f.workdir, journal := f.journal, scratch := f.scratch,
-                  taskId := f.taskId, prompt, landCmd := f.landCmd, agentCommand := f.agentCommand, agentCwd := f.agentCwd,
-                  agentEnv := envOf env } }
+        match memoryMembersOf profile it.project with
+        | .error r => .error (.profile r)
+        | .ok mem =>
+          let env := WorkEnv.agentEnv
+            { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route } ++ mem
+          let prompt := WorkPrompt.prompt it.intent it.doneWhen it.files
+          .ok { branch := branchOf f.taken f.taskId, env, prompt
+                spec := WorkSpec.spec
+                  { fusePico := pico, deadlineMs := f.deadlineMs, workdir := f.workdir, journal := f.journal, scratch := f.scratch,
+                    taskId := f.taskId, prompt, landCmd := f.landCmd, agentCommand := f.agentCommand, agentCwd := f.agentCwd,
+                    agentEnv := envOf env } }
 
 /-- **The plan** with the spec's agent environment as the plain members (the first form of this module; `planWith` takes the builder the launch needs: `LungSpec.WorkLaunch.envList`). -/
 def plan (item : Json) (profile : Json) (cls : Option String) (f : Facts) : Except Refusal Plan :=
@@ -113,7 +133,9 @@ theorem plan_branch (item profile : Json) (cls : Option String) (f : Facts) (p :
     · cases h
     · split at h
       · cases h
-      · cases h; rfl
+      · split at h
+        · cases h
+        · cases h; rfl
 
 /-- **The spec carries the task id and the plan's prompt**, verbatim. -/
 theorem plan_spec_carries (item profile : Json) (cls : Option String) (f : Facts) (p : Plan)
@@ -126,8 +148,10 @@ theorem plan_spec_carries (item profile : Json) (cls : Option String) (f : Facts
     · cases h
     · split at h
       · cases h
-      · cases h
-        exact ⟨(WorkSpec.spec_carries _).2.1, (WorkSpec.spec_carries _).1⟩
+      · split at h
+        · cases h
+        · cases h
+          exact ⟨(WorkSpec.spec_carries _).2.1, (WorkSpec.spec_carries _).1⟩
 
 /-- **An item refusal is the plan's refusal**, whatever the profile and the facts. -/
 theorem plan_refuses_item (item profile : Json) (cls : Option String) (f : Facts) (r : WorkItem.Refusal)
@@ -145,6 +169,76 @@ theorem plan_deterministic (item item' profile profile' : Json) (cls cls' : Opti
     (hi : item = item') (hp : profile = profile') (hc : cls = cls') (hf : f = f') :
     plan item profile cls f = plan item' profile' cls' f' := by
   subst hi hp hc hf; rfl
+
+/-! ## Memory -/
+
+/-- **No `memory` key, no memory members** (and no refusal), whatever the project. -/
+theorem memoryMembersOf_absent (profile : Json) (project : String) (h : WorkProfile.fieldOf profile "memory" = none) : memoryMembersOf profile project = .ok [] := by
+  unfold memoryMembersOf
+  rw [WorkProfile.memoryOf_absent profile h]
+
+/-- **The memory members are no harness key**: `LUNG_MEMORY` and `LUNG_MEMORY_PROFILE`, never `LUNG_TASK_…`. -/
+theorem memoryMembersOf_no_harness (profile : Json) (project : String) (ms : List (String × String)) (h : memoryMembersOf profile project = .ok ms) :
+    ∀ kv ∈ ms, WorkEnv.startsWith WorkEnv.taskPrefix kv.1 = false := by
+  intro kv hkv
+  have hk : kv.1 ∈ ms.map Prod.fst := List.mem_map.2 ⟨kv, hkv, rfl⟩
+  unfold memoryMembersOf at h
+  split at h
+  · cases h
+  · cases h; simp at hk
+  · split at h
+    · cases h
+    · cases h
+      rcases MemoryBanks.members_keys (some _) (some _) with hm | hm
+      · rw [hm] at hk; simp at hk
+      · rw [hm] at hk
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+        rcases hk with hk | hk <;> rw [hk] <;> decide
+
+/-- **What the plan's environment is**: for every plan that was made, the item decoded, the profile was read for the class, the memory members were read, and the environment is `WorkEnv.agentEnv` followed by them. -/
+theorem plan_env (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p) :
+    ∃ it pr mem, WorkItem.decode item = .ok it ∧ WorkProfile.profileOfClass profile cls = .ok pr ∧ memoryMembersOf profile it.project = .ok mem ∧
+      p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route } ++ mem := by
+  unfold plan planWith at h
+  split at h
+  · cases h
+  · rename_i it hit
+    split at h
+    · cases h
+    · rename_i pr hpr
+      split at h
+      · cases h
+      · split at h
+        · cases h
+        · rename_i mem hmem
+          cases h
+          exact ⟨it, pr, mem, hit, hpr, hmem, rfl⟩
+
+/-- **Off is today**: a plan for a profile with no `memory` key has exactly `WorkEnv.agentEnv` as its environment, byte for byte what it was before slice 10. -/
+theorem plan_env_off (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p)
+    (hm : WorkProfile.fieldOf profile "memory" = none) :
+    ∃ pr, WorkProfile.profileOfClass profile cls = .ok pr ∧
+      p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route } := by
+  obtain ⟨it, pr, mem, _, hpr, hmem, he⟩ := plan_env item profile cls f p h
+  rw [memoryMembersOf_absent profile it.project hm] at hmem
+  cases hmem
+  exact ⟨pr, hpr, by rw [he]; simp⟩
+
+/-- **A memory profile is carried last**: with a usable rule the members `LUNG_MEMORY` and `LUNG_MEMORY_PROFILE` are the END of the environment, so no earlier member (the profile's own `agent_env` included) overrides them. -/
+theorem plan_env_on (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p) :
+    ∃ mem, (mem = [] ∨ mem.map Prod.fst = ["LUNG_MEMORY", "LUNG_MEMORY_PROFILE"]) ∧ ∃ front, p.env = front ++ mem := by
+  obtain ⟨it, pr, mem, _, _, hmem, he⟩ := plan_env item profile cls f p h
+  refine ⟨mem, ?_, _, he⟩
+  unfold memoryMembersOf at hmem
+  split at hmem
+  · cases hmem
+  · cases hmem; exact Or.inl rfl
+  · split at hmem
+    · cases hmem
+    · cases hmem
+      rcases MemoryBanks.members_keys (some _) (some _) with hm | hm
+      · exact Or.inl (List.map_eq_nil_iff.1 hm)
+      · exact Or.inr hm
 
 /-! ## Witnesses: the hypotheses can hold -/
 
@@ -203,5 +297,31 @@ theorem plan_refuses_profile_witness :
 theorem plan_deterministic_witness :
     plan witnessItem witnessProfile none witnessFacts = plan witnessItem witnessProfile none witnessFacts :=
   plan_deterministic _ _ _ _ _ _ _ _ rfl rfl rfl rfl
+
+/-! ## Memory witnesses: on, off, refused -/
+
+/-- The witness profile with the documented memory object (`WorkProfile.witnessMemory`; the documentation's example, in no host profile of the repository). -/
+noncomputable def witnessMemoryProfile : Json :=
+  Json.mkObj [("model", Json.str "m"), ("calls_per_hour", (60 : Nat)), ("verify_rounds", (6 : Nat)), ("orchestrate_fuse_usd", Json.str "2.5"), ("memory", WorkProfile.witnessMemory)]
+
+/-- **`plan_env_on` can apply**: the plan for the documented memory profile ends its environment with `LUNG_MEMORY` and `LUNG_MEMORY_PROFILE`, in that order. -/
+example : (match plan witnessItem witnessMemoryProfile none witnessFacts with
+    | .ok p => (p.env.map Prod.fst).reverse.take 2
+    | .error _ => []) = ["LUNG_MEMORY_PROFILE", "LUNG_MEMORY"] := by decide +kernel
+
+/-- **`plan_env_off` can apply**: the profile of the other witnesses has no `memory` key, the members are none, and the environment carries neither variable. -/
+example : memoryMembersOf witnessProfile "lung" = .ok [] := memoryMembersOf_absent _ _ rfl
+example : (match plan witnessItem witnessProfile none witnessFacts with
+    | .ok p => (p.env.map Prod.fst).contains "LUNG_MEMORY" || (p.env.map Prod.fst).contains "LUNG_MEMORY_PROFILE"
+    | .error _ => true) = false := by decide +kernel
+
+/-- The banks are the project's: the same profile for another project gives other domain banks in the members, the class bank unchanged (the profile object, by `MemoryBanks.attach`). -/
+example : (MemoryBanks.attach MemoryBanks.witnessRule "lung").map (·.banks) = some ["lung-class-coder", "lung-domain-lung"] ∧
+    (MemoryBanks.attach MemoryBanks.witnessRule "other").map (·.banks) = some ["lung-class-coder", "lung-domain-other"] := by decide +kernel
+
+/-- **An unusable memory object refuses the plan**, never a silent off: a token that is a value, not a name. -/
+example : plan witnessItem (Json.mkObj [("model", Json.str "m"), ("calls_per_hour", (60 : Nat)), ("verify_rounds", (6 : Nat)), ("orchestrate_fuse_usd", Json.str "2.5"),
+    ("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "sk-secret"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-")])]) none witnessFacts
+    = .error (.profile (.wrongType "memory.token_env")) := by rfl
 
 end LungSpec.WorkPlan

@@ -1,4 +1,5 @@
 import LungSpec.WorkEnv
+import LungSpec.MemoryBanks
 import Lean.Data.Json
 /-! # WorkProfile: the numbers a worker takes from the host profile, with NO defaults (decision 0043, slice 2; roadmap section 3)
 
@@ -245,5 +246,97 @@ theorem profileOf_carries_model_witness :
     ∃ p, profileOf (Json.mkObj [("model", Json.str "m"), ("calls_per_hour", (60 : Nat)), ("verify_rounds", (6 : Nat)),
                                 ("orchestrate_fuse_usd", Json.str "5")]) = .ok p ∧ p.model = "m" := by
   refine ⟨{ model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "5" }, rfl, rfl⟩
+
+/-! ## The memory rule (`memory`, slice 10 of the Prospecta-as-memory plan, decision 0073)
+
+The host profile may carry ONE optional object `memory` (`LungSpec.MemoryBanks.Rule`): `url`, `token_env` (the NAME of the variable that holds the bearer), `timeout_ms` (optional), `zdr`, `profile`, `class_prefix`,
+`domain_prefix`, `identity_bank` (optional). **Absent (or `null`) is no memory at all** (`memoryOf_absent`): nothing in the worker's environment changes. Present, every key but the two optional ones is required (no default of ours:
+a default would be a policy), a wrong type is `wrongType "memory.<key>"`, a text that is not usable (`MemoryBanks.Rule.ok`) is `wrongType` of the first key at fault, and the object itself not an object is `wrongType "memory"`. -/
+
+/-- A required text of the memory object. -/
+def memStr (m : Json) (k : String) : Except Refusal String :=
+  match fieldOf m k with
+  | none => .error (.missing ("memory." ++ k))
+  | some (.str s) => .ok s
+  | some _ => .error (.wrongType ("memory." ++ k))
+
+/-- An optional text of the memory object. -/
+def memOptStr (m : Json) (k : String) : Except Refusal (Option String) :=
+  match fieldOf m k with
+  | none => .ok none
+  | some (.str s) => .ok (some s)
+  | some _ => .error (.wrongType ("memory." ++ k))
+
+/-- The eight keys of the memory object, read in the order `url`, `token_env`, `timeout_ms`, `zdr`, `profile`, `class_prefix`, `domain_prefix`, `identity_bank`; the first wrong one is the refusal. -/
+def memoryFieldsOf (m : Json) : Except Refusal MemoryBanks.Rule := do
+  let url ← memStr m "url"
+  let tokenEnv ← memStr m "token_env"
+  let timeoutMs ← (match fieldOf m "timeout_ms" with
+    | none => .ok none
+    | some v => match v.getNat? with
+      | .ok n => .ok (some n)
+      | .error _ => .error (.wrongType "memory.timeout_ms"))
+  let zdr ← (match fieldOf m "zdr" with
+    | none => .error (.missing "memory.zdr")
+    | some (.bool b) => .ok b
+    | some _ => .error (.wrongType "memory.zdr"))
+  let profile ← memStr m "profile"
+  let classPrefix ← memStr m "class_prefix"
+  let domainPrefix ← memStr m "domain_prefix"
+  let identity ← memOptStr m "identity_bank"
+  pure { url, tokenEnv, timeoutMs, zdr, profile, classPrefix, domainPrefix, identity }
+
+/-- A rule is kept only when it is usable (`MemoryBanks.Rule.ok`); else the refusal names the first key at fault. -/
+def memoryRuleOf (r : MemoryBanks.Rule) : Except Refusal (Option MemoryBanks.Rule) :=
+  if r.ok then .ok (some r) else .error (.wrongType r.badKey)
+
+/-- **The memory rule of a host profile**: none when the key is absent, else the typed rule or the first refusal. -/
+def memoryOf (j : Json) : Except Refusal (Option MemoryBanks.Rule) :=
+  match fieldOf j "memory" with
+  | none => .ok none
+  | some (.obj o) => (memoryFieldsOf (.obj o)).bind memoryRuleOf
+  | some _ => .error (.wrongType "memory")
+
+/-- **No `memory` key, no memory**: the reading is `none` and nothing is refused, whatever else the profile holds. -/
+theorem memoryOf_absent (j : Json) (h : fieldOf j "memory" = none) : memoryOf j = .ok none := by
+  unfold memoryOf; rw [h]
+
+theorem memoryRuleOf_ok (r r' : MemoryBanks.Rule) (h : memoryRuleOf r = .ok (some r')) : r'.ok = true := by
+  unfold memoryRuleOf at h
+  split at h
+  · rename_i hr; cases h; exact hr
+  · cases h
+
+/-- **A rule that was read is usable**: every text well formed, the prefixes unrelated. -/
+theorem memoryOf_ok (j : Json) (r : MemoryBanks.Rule) (h : memoryOf j = .ok (some r)) : r.ok = true := by
+  unfold memoryOf at h
+  cases hf : fieldOf j "memory" with
+  | none => rw [hf] at h; cases h
+  | some v =>
+    rw [hf] at h
+    cases v with
+    | obj o =>
+      cases hm : memoryFieldsOf (.obj o) with
+      | error e => simp [hm, Except.bind] at h
+      | ok r0 => simp only [hm, Except.bind] at h; exact memoryRuleOf_ok _ _ h
+    | _ => simp at h
+
+/-- The good memory object of the documentation (commented in `docs/pool-hosts.md`; no profile of the repository carries it). -/
+noncomputable def witnessMemory : Json :=
+  Json.mkObj [("url", Json.str "http://memory:8080/memory"), ("token_env", Json.str "MEMORY_TOKEN"), ("timeout_ms", (30000 : Nat)), ("zdr", Json.bool true), ("profile", Json.str "coder"),
+              ("class_prefix", Json.str "lung-class-"), ("domain_prefix", Json.str "lung-domain-")]
+
+example : memoryOf (Json.mkObj [("model", Json.str "m")]) = .ok none := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.null)]) = .ok none := by rfl
+example : memoryOf (Json.mkObj [("memory", witnessMemory)]) = .ok (some MemoryBanks.witnessRule) := by rfl
+-- no default: a missing `zdr` and a missing `url` are refusals; so are a token that is a value, a non-object, and related prefixes
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u")])]) = .error (.missing "memory.token_env") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-")])])
+    = .error (.missing "memory.zdr") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "sk-secret-value"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-")])])
+    = .error (.wrongType "memory.token_env") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "c-d-")])])
+    = .error (.wrongType "memory.domain_prefix") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.str "on")]) = .error (.wrongType "memory") := by rfl
 
 end LungSpec.WorkProfile
