@@ -41,10 +41,26 @@ structure Record where
 /-- A record a caller may use: a bank, an id, a source and a date are all present (non-empty). The text may be anything, including empty, of any length. -/
 def Record.ok (r : Record) : Bool := r.bank != "" && r.id != "" && r.source != "" && r.date != ""
 
-/-- Why memory was not consulted. A closed alphabet, spelled once in `Reason.words`. `unknownBank` is the provider saying that a bank asked for does not exist (the first live run showed an unknown bank recalling EMPTY, so a mistyped bank silently recalled nothing; the provider side returns this typed reason instead). The spelling `unknown_bank` is OURS, the provider's to match (decision 0073). -/
-inductive Reason where
-  | transport | timeout | malformed | scope | cost | provider | retention | unknownBank
+/-- The word of why memory was not consulted: a closed alphabet, spelled once in `Reason.words`. `scope` is also what the provider says for a bank that does not exist (its `detail` names the bank: the provider's word, adopted; slice 8b). -/
+inductive Reason.Kind where
+  | transport | timeout | malformed | scope | cost | provider | retention
   deriving DecidableEq, Repr
+
+/-- **Why memory was not consulted**: a word of the closed alphabet and the provider's `detail` when it gave one (empty: none). The detail is carried to the stderr line and the journal record only; the context's line is the word alone (`renderOutcome_unavailable`: no provider text). -/
+structure Reason where
+  kind : Reason.Kind
+  detail : String := ""
+  deriving DecidableEq, Repr
+
+namespace Reason
+@[match_pattern, reducible] def transport : Reason := ⟨.transport, ""⟩
+@[match_pattern, reducible] def timeout : Reason := ⟨.timeout, ""⟩
+@[match_pattern, reducible] def malformed : Reason := ⟨.malformed, ""⟩
+@[match_pattern, reducible] def scope : Reason := ⟨.scope, ""⟩
+@[match_pattern, reducible] def cost : Reason := ⟨.cost, ""⟩
+@[match_pattern, reducible] def provider : Reason := ⟨.provider, ""⟩
+@[match_pattern, reducible] def retention : Reason := ⟨.retention, ""⟩
+end Reason
 
 /-- The typed outcome of a recall or a search: `found` (a NON-EMPTY list: `decode_found_valid`), `empty`, or `unavailable` with a reason. -/
 inductive Outcome where
@@ -110,13 +126,25 @@ def settleRetain (zdr : Bool) (rep : RetainReply) : RetainOutcome :=
 /-! # PART B: lung's wire (`lung-memory/1`) -/
 
 /-- The wire spelling of each reason: one word each, in one table. -/
-def Reason.words : List (String × Reason) :=
+def Reason.words : List (String × Reason.Kind) :=
   [("transport", .transport), ("timeout", .timeout), ("malformed", .malformed), ("scope", .scope),
-   ("cost", .cost), ("provider", .provider), ("retention", .retention), ("unknown_bank", .unknownBank)]
+   ("cost", .cost), ("provider", .provider), ("retention", .retention)]
 
-def Reason.word (r : Reason) : String := ((Reason.words.find? (·.2 == r)).map (·.1)).getD "?"
+def Reason.Kind.word (k : Reason.Kind) : String := ((Reason.words.find? (·.2 == k)).map (·.1)).getD "?"
 
-def Reason.ofWord? (w : String) : Option Reason := (Reason.words.find? (·.1 == w)).map (·.2)
+def Reason.word (r : Reason) : String := r.kind.word
+
+def Reason.ofWord? (w : String) : Option Reason.Kind := (Reason.words.find? (·.1 == w)).map (·.2)
+
+/-- **A reason as the provider wrote it**: its word and, when it gave one, its `detail` (a text of any length; absent or not a string is none). -/
+def Reason.ofJson? (j : Json) : Option Reason :=
+  (str j "reason").bind Reason.ofWord? |>.map fun k => ⟨k, (str j "detail").getD ""⟩
+
+/-- **A reason on one line, for a person**: the word, then `: detail` when there is one (`[memory] not consulted: scope: unknown bank: b`). -/
+def Reason.say (r : Reason) : String := if r.detail = "" then r.word else r.word ++ ": " ++ r.detail
+
+/-- The fields of a reason in a record or a reply: the word, and the detail only when there is one (a reason without detail is written as it always was). -/
+def Reason.fields (r : Reason) : List (String × Json) := ("reason", Json.str r.word) :: (if r.detail = "" then [] else [("detail", Json.str r.detail)])
 
 def Attestation.word : Attestation → String
   | .attested => "attested"
@@ -204,7 +232,7 @@ def decodeOutcome (j : Json) : Outcome :=
        | .ok (.arr a) => readRecords a
        | _ => .unavailable .malformed)
     else if s = "unavailable" then
-      (match (str j "reason").bind Reason.ofWord? with
+      (match Reason.ofJson? j with
        | some r => .unavailable r
        | none => .unavailable .malformed)
     else .unavailable .malformed
@@ -225,7 +253,7 @@ def decodeText (s : String) : RecallReply :=
 def Outcome.fields : Outcome → List (String × Json)
   | .found rs => [("status", "ok"), ("records", .arr (rs.map Record.toJson).toArray)]
   | .empty => [("status", "ok"), ("records", .arr #[])]
-  | .unavailable r => [("status", "unavailable"), ("reason", .str r.word)]
+  | .unavailable r => [("status", "unavailable"), ("reason", .str r.word), ("detail", .str r.detail)]
 
 def RecallReply.toJson (rep : RecallReply) : Json :=
   Json.mkObj (rep.outcome.fields ++ [("retention", .str rep.retention.word)])
@@ -238,7 +266,7 @@ def Outcome.wf : Outcome → Prop
 def RetainReply.toJson (rep : RetainReply) : Json :=
   Json.mkObj ((match rep.outcome with
     | .retained id => [("status", "retained"), ("id", .str id)]
-    | .unavailable r => [("status", "unavailable"), ("reason", .str r.word)]) ++ [("retention", .str rep.retention.word)])
+    | .unavailable r => [("status", "unavailable"), ("reason", .str r.word), ("detail", .str r.detail)]) ++ [("retention", .str rep.retention.word)])
 
 def decodeRetain (j : Json) : RetainReply :=
   match (str j "retention").bind Attestation.ofWord? with
@@ -252,7 +280,7 @@ def decodeRetain (j : Json) : RetainReply :=
          | some id => if id != "" then ⟨.retained id, a⟩ else ⟨.unavailable .malformed, a⟩
          | none => ⟨.unavailable .malformed, a⟩)
       else if s = "unavailable" then
-        (match (str j "reason").bind Reason.ofWord? with
+        (match Reason.ofJson? j with
          | some r => ⟨.unavailable r, a⟩
          | none => ⟨.unavailable .malformed, a⟩)
       else ⟨.unavailable .malformed, a⟩
@@ -398,7 +426,7 @@ theorem settleRetain_not_required (rep : RetainReply) : settleRetain false rep =
 
 /-! ## PART B theorems: the codec -/
 
-theorem Reason.ofWord_word (r : Reason) : Reason.ofWord? r.word = some r := by cases r <;> decide +kernel
+theorem Reason.ofWord_word (k : Reason.Kind) : Reason.ofWord? k.word = some k := by cases k <;> decide +kernel
 
 theorem Attestation.ofWord_word (a : Attestation) : Attestation.ofWord? a.word = some a := by cases a <;> decide +kernel
 
@@ -436,7 +464,7 @@ private theorem reply_gets (o : Outcome) (a : Attestation) :
   | empty =>
     exact str_of (g ([("status", Json.str "ok"), ("records", .arr #[]), ("retention", .str a.word)]) ["status", "records", "retention"] rfl (by decide +kernel) _ _ (by simp))
   | unavailable r =>
-    exact str_of (g ([("status", Json.str "unavailable"), ("reason", .str r.word), ("retention", .str a.word)]) ["status", "reason", "retention"] rfl (by decide +kernel) _ _ (by simp))
+    exact str_of (g ([("status", Json.str "unavailable"), ("reason", .str r.word), ("detail", .str r.detail), ("retention", .str a.word)]) ["status", "reason", "detail", "retention"] rfl (by decide +kernel) _ _ (by simp))
 
 /-- **Round trip of a reply**: what a provider writes (a well-formed outcome and its attestation) reads back as the same reply. -/
 theorem decode_toJson (rep : RecallReply) (h : rep.outcome.wf) : decode rep.toJson = rep := by
@@ -469,13 +497,15 @@ theorem decode_toJson (rep : RecallReply) (h : rep.outcome.wf) : decode rep.toJs
         g _ _ (by simp)
       simp [decode, hr', decodeOutcome, hs, hrec, readRecords]
     | unavailable r =>
-      have g := fun k v (hm : (k, v) ∈ ([("status", Json.str "unavailable"), ("reason", Json.str r.word), ("retention", .str a.word)] : List (String × Json))) =>
-        mkObj_get _ ["status", "reason", "retention"] rfl (by decide +kernel) hm
+      have g := fun k v (hm : (k, v) ∈ ([("status", Json.str "unavailable"), ("reason", Json.str r.word), ("detail", Json.str r.detail), ("retention", .str a.word)] : List (String × Json))) =>
+        mkObj_get _ ["status", "reason", "detail", "retention"] rfl (by decide +kernel) hm
       have hs : str (RecallReply.toJson ⟨.unavailable r, a⟩) "status" = some "unavailable" :=
         str_of (g _ _ (by simp))
       have hrs : str (RecallReply.toJson ⟨.unavailable r, a⟩) "reason" = some r.word :=
         str_of (g _ _ (by simp))
-      simp [decode, hr', decodeOutcome, hs, hrs, Reason.ofWord_word]
+      have hd : str (RecallReply.toJson ⟨.unavailable r, a⟩) "detail" = some r.detail :=
+        str_of (g _ _ (by simp))
+      simp [decode, hr', decodeOutcome, hs, Reason.ofJson?, hrs, hd, Reason.ofWord_word]
 
 /-! ### The decoder fails closed -/
 
@@ -611,12 +641,13 @@ theorem decodeRetain_toJson (rep : RetainReply) (h : rep.wf) : decodeRetain rep.
       have h' : id ≠ "" := h
       simp [decodeRetain, e1, e2, e3, Attestation.ofWord_word, h']
     | unavailable r =>
-      have g := fun k v (hm : (k, v) ∈ ([("status", Json.str "unavailable"), ("reason", Json.str r.word), ("retention", .str a.word)] : List (String × Json))) =>
-        mkObj_get _ ["status", "reason", "retention"] rfl (by decide +kernel) hm
+      have g := fun k v (hm : (k, v) ∈ ([("status", Json.str "unavailable"), ("reason", Json.str r.word), ("detail", Json.str r.detail), ("retention", .str a.word)] : List (String × Json))) =>
+        mkObj_get _ ["status", "reason", "detail", "retention"] rfl (by decide +kernel) hm
       have e1 : str (RetainReply.toJson ⟨.unavailable r, a⟩) "retention" = some a.word := str_of (g _ _ (by simp))
       have e2 : str (RetainReply.toJson ⟨.unavailable r, a⟩) "status" = some "unavailable" := str_of (g _ _ (by simp))
       have e3 : str (RetainReply.toJson ⟨.unavailable r, a⟩) "reason" = some r.word := str_of (g _ _ (by simp))
-      simp [decodeRetain, e1, e2, e3, Attestation.ofWord_word, Reason.ofWord_word]
+      have e4 : str (RetainReply.toJson ⟨.unavailable r, a⟩) "detail" = some r.detail := str_of (g _ _ (by simp))
+      simp [decodeRetain, e1, e2, Reason.ofJson?, e3, e4, Attestation.ofWord_word, Reason.ofWord_word]
 
 theorem strs_roundtrip (bs : List String) : strs (.arr (bs.map Json.str).toArray) = some bs := by
   simp only [strs]
@@ -892,10 +923,13 @@ example : (decode (Json.mkObj [("status", "ok"), ("retention", "attested")])).ou
 example : decode (Json.mkObj [("status", "ok"), ("records", .arr #[]), ("retention", "maybe")]) = bad := by decide +kernel
 example : (decode (Json.mkObj [("status", "unavailable"), ("reason", "because"), ("retention", "attested")])).outcome = .unavailable .malformed := by decide +kernel
 example : (decode (Json.mkObj [("status", "unavailable"), ("reason", "cost"), ("retention", "attested")])).outcome = .unavailable .cost := by decide +kernel
--- the typed unknown-bank reason: decoded from its word, for a recall and for a retain, never `malformed`
-example : (decode (Json.mkObj [("status", "unavailable"), ("reason", "unknown_bank"), ("retention", "attested")])).outcome = .unavailable .unknownBank := by decide +kernel
-example : decodeRetain (RetainReply.toJson ⟨.unavailable .unknownBank, .attested⟩) = ⟨.unavailable .unknownBank, .attested⟩ := by decide +kernel
-example : Reason.word .unknownBank = "unknown_bank" := by decide +kernel
+-- the provider's unknown bank: `scope` with a `detail`, carried by the decoder for a recall and for a retain; a reply without detail reads as before; `unknown_bank` is no word
+example : (decode (Json.mkObj [("status", "unavailable"), ("reason", "scope"), ("detail", "unknown bank: b"), ("retention", "attested")])).outcome = .unavailable ⟨.scope, "unknown bank: b"⟩ := by decide +kernel
+example : (decode (Json.mkObj [("status", "unavailable"), ("reason", "scope"), ("retention", "attested")])).outcome = .unavailable .scope := by decide +kernel
+example : (decodeRetain (Json.mkObj [("status", "unavailable"), ("reason", "scope"), ("detail", "unknown bank: b"), ("retention", "attested")])).outcome = .unavailable ⟨.scope, "unknown bank: b"⟩ := by decide +kernel
+example : (decode (Json.mkObj [("status", "unavailable"), ("reason", "unknown_bank"), ("retention", "attested")])).outcome = .unavailable .malformed := by decide +kernel
+example : (Reason.say ⟨.scope, "unknown bank: b"⟩ = "scope: unknown bank: b") ∧ Reason.say .scope = "scope" := by decide +kernel
+example : decodeRetain (RetainReply.toJson ⟨.unavailable ⟨.scope, "unknown bank: b"⟩, .attested⟩) = ⟨.unavailable ⟨.scope, "unknown bank: b"⟩, .attested⟩ := by decide +kernel
 example : decode (.str "garbage") = bad := by decide +kernel
 -- found is whole: the reply of the record array of the two-record witness is exactly them
 example : (decode (RecallReply.toJson ⟨.found [rec1, evil], .attested⟩)).outcome = .found [rec1, evil] := by decide +kernel

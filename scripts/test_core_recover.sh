@@ -143,7 +143,7 @@ for part in brief outcome report; do grep -q "\[memory\] retained lung:run-j:$pa
 o=$(lineof '"kind":"outcome"' "$T/jj"); i3=$(grep -n '"kind":"memory.retain"' "$T/jj" | tail -1 | cut -d: -f1); r1=$(lineof '"kind":"memory.retained"' "$T/jj")
 [ -n "$o" ] && [ "$o" -lt "$(lineof '"kind":"memory.retain"' "$T/jj")" ] && [ "$i3" -lt "$r1" ] && ran_case || fail "J: the journal must hold the outcome, then every intent, then the settled records ($o $i3 $r1)"
 [ "$(count '^memory retain b1$')" = 3 ] && [ "$(heldn)" = 3 ] && ran_case || fail "J: the provider must be sent three retains into b1 and hold three notes: $(cat "$T/held")"
-grep -q '^b1 lung:run-j:brief 1 "Compute."$' "$T/held" && grep -q '^b1 lung:run-j:outcome 1 "outcome: blocked\\nkind: missingInput"$' "$T/held" && grep -q '^b1 lung:run-j:report 1 "\[blocked(missingInput): no such theorem\]"$' "$T/held" && ran_case || fail "J: the held notes are not the brief, the outcome with its kind and the report: $(cat "$T/held")"
+grep -q '^b1 lung:run-j:brief 1 "brief of run run-j: Compute."$' "$T/held" && grep -q '^b1 lung:run-j:outcome 1 "outcome blocked(missingInput) of run run-j: Compute."$' "$T/held" && grep -q '^b1 lung:run-j:report 1 "report of run run-j (blocked(missingInput)): \[blocked(missingInput): no such theorem\]"$' "$T/held" && ran_case || fail "J: the held notes are not the brief, the outcome with its kind and the report: $(cat "$T/held")"
 grep -q "tool" "$T/held" && fail "J: a tool's words reached the provider"
 # the recovery of the finished run resends nothing (every key has its terminal record)
 wenv run-j "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jj" > "$T/out2" 2>&1 || true; [ "$(count '^memory retain')" = 3 ] && ran_case || fail "J: recovering a settled run posted again"
@@ -197,11 +197,19 @@ cmp -s "$T/o0.req" "$T/o1.req" && cmp -s "$T/o0.req" "$T/o2.req" && ran_case || 
 grep -q 'lung:run-o' "$T/o3" && fail "O: a retain key is in a journal of a run with no write bank"
 ran_case
 
-# P: a bank the provider does not know is LOUD, not empty: one stderr line and one journal record with the typed reason `unknown_bank` for the recall, the turn goes on; a retain into it is `unretained unknown_bank`
+# P: a bank the provider does not know is LOUD, not empty: the provider's word is `scope` with a `detail` (`unknown bank: <name>`); one stderr line and one journal record carry both for the recall, the turn goes on; a retain into it is `unretained scope`, with the detail
 newmock ',"unknown_banks":["nope"]'
 wenv run-p "$(wprofile "$port" nope false '["b1","nope"]')" LUNG_JOURNAL="$T/jp" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "P: an unknown bank failed the run"
-grep -q "\[memory\] FAILED: the provider has no such bank (unknown_bank)" "$T/out1" && grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && ran_case || fail "P: the loud line, or the turn's answer, is missing"
-[ "$(recs "$T/jp" memory.unavailable)" = 1 ] && grep -q 'reason\\":\\"unknown_bank' "$T/jp" && ran_case || fail "P: the journal must hold one typed unavailable record with the reason unknown_bank"
-grep -q "\[memory\] NOT retained lung:run-p:report: unknown_bank" "$T/out1" && [ "$(recs "$T/jp" memory.unretained)" = 3 ] && [ "$(heldn)" = 0 ] && ran_case || fail "P: the retain into an unknown bank must be unretained unknown_bank and hold nothing"
+grep -q "^\[memory\] not consulted: scope: unknown bank: nope$" "$T/out1" && grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && ran_case || fail "P: the loud line, or the turn's answer, is missing"
+[ "$(recs "$T/jp" memory.unavailable)" = 1 ] && grep -q 'reason\\":\\"scope' "$T/jp" && grep -q 'detail\\":\\"unknown bank: nope' "$T/jp" && ran_case || fail "P: the journal must hold one typed unavailable record with the reason scope and the detail"
+grep -q "\[memory\] NOT retained lung:run-p:report: scope: unknown bank: nope" "$T/out1" && [ "$(recs "$T/jp" memory.unretained)" = 3 ] && [ "$(heldn)" = 0 ] && ran_case || fail "P: the retain into an unknown bank must be unretained scope, with the detail, and hold nothing"
+
+# Q: the SECOND RUN (the live report's finding 1): the provider refuses (409) a text it already holds under another key. Two runs with the SAME brief and the same outcome, different run ids, into one bank: every text names its run, so BOTH retain all three notes
+newmock ',"refuse_duplicate_text":true'
+for id in run-q1 run-q2; do
+  wenv $id "$(wprofile "$port")" LUNG_JOURNAL="$T/j$id" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out$id" 2>&1 && ran_case || fail "Q: the run $id failed"
+  [ "$(recs "$T/j$id" memory.retained)" = 3 ] && [ "$(recs "$T/j$id" memory.unretained)" = 0 ] && ran_case || fail "Q: the run $id must retain all three notes (a 409 would leave some unretained)"
+done
+[ "$(heldn)" = 6 ] && ran_case || fail "Q: the provider must hold six notes, three per run: $(cat "$T/held")"
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"

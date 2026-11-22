@@ -18,7 +18,7 @@ environment variables, asks the provider through `Lung.Memory`, stores the block
   the recalled block BEFORE the first model call, which is issued by the delivery that follows it; a replay reads that record (`MemoryBlock.memory_replay_step`) and the recovery has no code that asks the provider (`MemoryPlan.replay_never_calls`).
 * **The context** (`MemoryPlan.roundActs`, reconciled in this slice): the block is first, the brief follows. A consequence worth naming: the context's first block is the one the elision keeps and a handoff's rebase keeps as "the
   commission", so with the switch on that block is the recalled one and the brief is an ordinary block (elidable when bulky: its whole stays in the store under its handle).
-* **What it says** (`say`): one line on standard error naming the outcome (never a record's text). A recall that was not consulted also leaves ONE journal record with its typed reason (`unavailableRec`, `failureRec`); a bank the provider does not know is `unknown_bank` and a louder line (`say`).
+* **What it says** (`say`): one line on standard error naming the outcome (never a record's text). A recall that was not consulted also leaves ONE journal record with its typed reason (`unavailableRec`, `failureRec`); a bank the provider does not know is `scope` with the provider's `detail`, in the line and in the record (`say`, `unavailableRec`).
 
 What is NOT proved: that the interpreter performs this (the cases run the real binary against `scripts/mock_llm.py`'s provider, in `test_core_recover.sh`; the handler's suite is `Lung.MemoryCheck`); that
 the provider tells the truth about a bank or its retention (the trust ledger, `module:Lung.Memory`); that a model obeys a quotation as data. Pure: no I/O, no heuristic. A leaf like `MemoryRun`: it imports the umbrella, so the umbrella does not import it. -/
@@ -195,18 +195,17 @@ theorem due_iff (w : Option Wiring) (m : Moment) (x : Wiring) : due w m = some x
       subst this
       exact hd h2
 
-/-- The words of a recall, said once on standard error: the outcome, never a record's text. A bank the provider does not know is LOUD (slice 8): a mistyped bank in a profile used to recall EMPTY, silently, and the provider now says `unknown_bank`. -/
+/-- The words of a recall, said once on standard error: the outcome, never a record's text. A bank the provider does not know is LOUD (slice 8b): the provider says `scope` with a `detail` (`unknown bank: <name>`), and the line carries it (`Reason.say`), so a mistyped bank in a profile is named. -/
 def say : MemoryWire.Outcome → String
   | .found rs => s!"[memory] recalled {rs.length} record(s) before the first call"
   | .empty => "[memory] nothing relevant held"
-  | .unavailable .unknownBank => "[memory] FAILED: the provider has no such bank (unknown_bank): a bank of the profile's memory_banks does not exist there, so nothing was recalled; fix the profile or create the bank. The turn goes on"
-  | .unavailable r => s!"[memory] not consulted: {r.word}"
+  | .unavailable r => s!"[memory] not consulted: {r.say}"
 
-/-- The kind of the journal record a recall that was not consulted leaves (an agent's own record: queue readers and `rebuild` pick their own kinds, so it is invisible to them): `{"reason": word}`. -/
+/-- The kind of the journal record a recall that was not consulted leaves (an agent's own record: queue readers and `rebuild` pick their own kinds, so it is invisible to them): `{"reason": word}`, and `"detail"` when the provider gave one. -/
 def unavailableKind : String := "memory.unavailable"
 
 /-- The record of a recall that was not consulted, with its typed reason. -/
-def unavailableRec (r : MemoryWire.Reason) : Entry := .record unavailableKind (Json.mkObj [("reason", r.word)]).compress
+def unavailableRec (r : MemoryWire.Reason) : Entry := .record unavailableKind (Json.mkObj r.fields).compress
 
 /-- The record a recall leaves besides its block: only a failure is journaled loudly, and the reason is the typed one. -/
 def failureRec : MemoryWire.Outcome → Option Entry
@@ -271,6 +270,10 @@ example (p : Profile) : (hostStep p { turn := CoreMainRead.startTurn p, queue :=
 
 /-- The words: a few outcomes. -/
 example : say .empty = "[memory] nothing relevant held" ∧ say (.unavailable .transport) = "[memory] not consulted: transport" := ⟨rfl, rfl⟩
+/-- A mistyped bank: the provider's `scope` and its detail are in the line and in the record; a reply without detail is the line and the record of before. -/
+example : say (.unavailable ⟨.scope, "unknown bank: nope"⟩) = "[memory] not consulted: scope: unknown bank: nope" := by decide +kernel
+example : (unavailableRec ⟨.scope, "unknown bank: nope"⟩ == .record unavailableKind "{\"detail\":\"unknown bank: nope\",\"reason\":\"scope\"}") = true := by decide +kernel
+example : (unavailableRec .scope == .record unavailableKind "{\"reason\":\"scope\"}") = true := by decide +kernel
 
 /-- **A failed recall is journaled, a successful one is not** (its block is the record): the reason of the record is the outcome's own. -/
 theorem failureRec_some (o : MemoryWire.Outcome) (e : Entry) (h : failureRec o = some e) : ∃ r, o = .unavailable r ∧ e = unavailableRec r := by

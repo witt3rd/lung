@@ -6,8 +6,8 @@ import LungSpec.MemoryWiring
 the journal says what was intended and what came of it, what a recovery resends, and the program the interpreter performs. The interpreter (`Lung.CoreMain`) only moves bytes: it reads the journal, stores a text, appends a record, asks the provider.
 
 * **What is retained** (`notesOf`): after the run's one typed outcome (`done`, `doneWithAssumptions`, `blocked`; never a clarification: `notesOf_clarification`), THREE notes into the one write bank the profile names, which is an attached bank
-  (`notesOf_scoped`): the brief, the outcome (its tag, and the kind of a blocked one) and the report, under the idempotent keys `lung:<run id>:brief`, `lung:<run id>:outcome`, `lung:<run id>:report` (`key`). The notes are built from the typed fields only: the brief as it was
-  given, the outcome's tag and kind, the report as the run reported it; never a tool's output, a reasoning or an assumption's or a citation's text (`outcomeText_congr`). A text that is empty makes no note. No write bank, a switch off: no note (`notesOf_off`, `notesOf_no_bank`).
+  (`notesOf_scoped`): the brief, the outcome (its tag, and the kind of a blocked one) and the report, each text naming the run (slice 8b: the provider refuses a text it already holds under another key, so a text that read the same on every run could be retained once per bank), under the idempotent keys `lung:<run id>:brief`, `lung:<run id>:outcome`, `lung:<run id>:report` (`key`). The notes are built from the typed fields only: the brief as it was
+  given, the outcome's tag and kind, the report as the run reported it; never a tool's output, a reasoning or an assumption's or a citation's text (`outcomeText_congr`). A brief or a report that is empty makes no note. No write bank, a switch off: no note (`notesOf_off`, `notesOf_no_bank`).
 * **The journal says it first** (`intentRec`, `settledRec`): for each note the text is STORED (a `put` record), then the write-ahead record `memory.retain {key, scope, text}` (the handle of the stored text) is appended, for ALL the notes, and only then the first POST;
   after each POST ONE terminal record, `memory.retained {key, id}` or `memory.unretained {key, reason}`. A recovery reads those records (`pendingNotes`): the intents with no terminal record, with the text from the stored one. It resends exactly those
   (`pendingNotes_pending`), once each, and a repeat is harmless (the key: `MemoryWire.retain_idempotent`, by source).
@@ -62,24 +62,32 @@ def key (runId : String) (p : Part) : String := s!"lung:{runId}:{p.word}"
 /-- The three keys of a run are three: one source each (a witness, for one id). -/
 example : key "r1" .brief ≠ key "r1" .outcome ∧ key "r1" .brief ≠ key "r1" .report ∧ key "r1" .outcome ≠ key "r1" .report := by decide +kernel
 
-/-- The outcome's note: its tag, and the kind of a blocked one. Typed fields only. -/
-def outcomeText (o : VbmWork.Outcome) : String :=
-  "outcome: " ++ o.tag.name ++ (match kindOf o with | some k => "\nkind: " ++ k.name | none => "")
+/-- The outcome as one word for a note: its tag, and the kind of a blocked one in parentheses (`done`, `blocked(redBase)`). Typed fields only. -/
+def outcomeWord (o : VbmWork.Outcome) : String :=
+  o.tag.name ++ (match kindOf o with | some k => "(" ++ k.name ++ ")" | none => "")
+
+/-- The first line of a text (all of it when it has one line; no bound on its length). -/
+def firstLine (t : String) : String := (t.splitOn "\n").headD ""
+
+/-- **The notes' texts carry the run id** (slice 8b): the provider refuses (409) a text it already holds under another key, and a run's outcome and report used to read the same on every run (`outcome: done`, `[done]`), so only the first run of a bank could retain them. The brief's note
+is the brief under the run's name; the outcome's is its word and the brief's first line; the report's is the report under the run's name and the outcome's word. A run's notes are unique to the run by construction, and the same run (a resend after a crash, `notesOf` over the same journal) writes the same bytes. -/
+def briefText (runId brief : String) : String := "brief of run " ++ runId ++ ": " ++ brief
+
+def outcomeText (runId brief : String) (o : VbmWork.Outcome) : String :=
+  "outcome " ++ outcomeWord o ++ " of run " ++ runId ++ ": " ++ firstLine brief
+
+def reportText (runId report : String) (o : VbmWork.Outcome) : String :=
+  "report of run " ++ runId ++ " (" ++ outcomeWord o ++ "): " ++ report
 
 /-- **Only the tag and the kind enter the outcome's text**: two outcomes with the same tag and kind give the same text, whatever their assumptions, reasons or citations say. -/
-theorem outcomeText_congr (o o' : VbmWork.Outcome) (ht : o.tag = o'.tag) (hk : kindOf o = kindOf o') : outcomeText o = outcomeText o' := by
-  simp [outcomeText, ht, hk]
+theorem outcomeText_congr (runId brief : String) (o o' : VbmWork.Outcome) (ht : o.tag = o'.tag) (hk : kindOf o = kindOf o') : outcomeText runId brief o = outcomeText runId brief o' := by
+  simp [outcomeText, outcomeWord, ht, hk]
 
-/-- **The notes of a finished run**: the brief, the outcome and the report, into the write bank, under the three keys; none for a clarification, with the switch off, with no write bank, for a text that is empty or a request the provider may not act on. -/
-def notesOf (c : Config) (runId : String) (brief report : String) (o : VbmWork.Outcome) : List Note :=
-  match c.writeBank with
-  | none => []
-  | some b =>
-    if c.on && o.tag != .needsClarification then
-      [(Part.brief, brief), (.outcome, outcomeText o), (.report, report)].filterMap fun (p, t) =>
-        let n : Note := ⟨b, t, key runId p⟩
-        if t != "" && n.request.permitted c.banks && n.request.ok then some n else none
-    else []
+/-- Witnesses (the second-run case of the live report): the same brief and the same outcome in two runs give three different texts in each, and every text names its run; a blocked outcome names its kind. -/
+example : briefText "r1" "fix it" ≠ briefText "r2" "fix it" ∧ outcomeText "r1" "fix it" (.done []) ≠ outcomeText "r2" "fix it" (.done []) ∧ reportText "r1" "fixed" (.done []) ≠ reportText "r2" "fixed" (.done []) := by decide +kernel
+example : outcomeText "r1" "fix it\nmore lines" (.done []) = "outcome done of run r1: fix it" := by decide +kernel
+example : reportText "r1" "all green" (.done []) = "report of run r1 (done): all green" := by decide +kernel
+example : reportText "r1" "why" (.blocked .redBase "why" []) = "report of run r1 (blocked(redBase)): why" := by decide +kernel
 
 theorem notesOf_off (c : Config) (runId brief report : String) (o : VbmWork.Outcome) (h : c.on = false) : notesOf c runId brief report o = [] := by
   unfold notesOf; split <;> simp [h]
@@ -117,7 +125,7 @@ theorem notesOf_scoped (c : Config) (runId brief report : String) (o : VbmWork.O
 private def cfg : Config := ⟨true, false, ["cls", "dom"], some "dom"⟩
 example : (notesOf cfg "r1" "fix the bug" "fixed" (.done [])).map (·.key) = ["lung:r1:brief", "lung:r1:outcome", "lung:r1:report"] := by decide +kernel
 example : (notesOf cfg "r1" "fix" "fixed" (.done [])).map (·.bank) = ["dom", "dom", "dom"] := by decide +kernel
-example : (notesOf cfg "r1" "fix" "r" (.blocked .redBase "why" [⟨"c1", "raw tool output"⟩])).map (·.text) = ["fix", "outcome: blocked\nkind: redBase", "r"] := by decide +kernel
+example : (notesOf cfg "r1" "fix" "r" (.blocked .redBase "why" [⟨"c1", "raw tool output"⟩])).map (·.text) = ["brief of run r1: fix", "outcome blocked(redBase) of run r1: fix", "report of run r1 (blocked(redBase)): r"] := by decide +kernel
 example : notesOf cfg "r1" "fix" "r" (.needsClarification "q" "d" []) = [] := by decide +kernel
 -- an empty brief makes no brief note; a foreign write bank makes none
 example : (notesOf cfg "r1" "" "r" (.done [])).map (·.key) = ["lung:r1:outcome", "lung:r1:report"] := by decide +kernel
@@ -139,7 +147,7 @@ def intentRec (n : Note) (h : Nat) : Entry := .record intentKind (intentJson n h
 /-- The terminal record of a retain: what the provider answered (the id it stored the note under), or the typed reason it was not retained. -/
 def settledRec (key : String) : RetainOutcome → Entry
   | .retained id => .record retainedKind (Json.mkObj [("key", key), ("id", id)]).compress
-  | .unavailable r => .record unretainedKind (Json.mkObj [("key", key), ("reason", r.word)]).compress
+  | .unavailable r => .record unretainedKind (Json.mkObj (("key", Json.str key) :: r.fields)).compress
 
 /-- An intent as the journal holds it. -/
 structure Intent where
@@ -275,7 +283,7 @@ theorem resendOwed_nothing (x : Wiring) (es : List Entry) (h : pendingNotes es =
 /-- The words of one settled retain, said on standard error: the key and the outcome, never the note's text. A retain that did not happen is loud. -/
 def sayRetain (key : String) : RetainOutcome → String
   | .retained _ => s!"[memory] retained {key}"
-  | .unavailable r => s!"[memory] NOT retained {key}: {r.word} (journaled as memory.unretained; the run is unaffected)"
+  | .unavailable r => s!"[memory] NOT retained {key}: {r.say} (journaled as memory.unretained; the run is unaffected)"
 
 /-- **Send**: each note posted once (`MemoryRun.retain`: the scope and ZDR rules are the spec's), its ONE terminal record appended and said, in order. -/
 def send {m : Type → Type} [Monad m] (post : String → m (Except String String)) (append : Entry → m Unit) (say' : String → m Unit) (c : Config) : List Note → m Unit

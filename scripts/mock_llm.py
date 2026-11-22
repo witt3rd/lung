@@ -29,7 +29,7 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
 "memory": {...}: the memory provider (`lung-memory/1`, `POST .../memory`: the body is the wire's request, `{"op":"recall"|"search"|"retain","banks":[...],...}`), served from this one script and BEFORE any model logic (it never counts as a model call, never writes $MOCK_BODIES):
       "records": [{"bank","id","text","source","date"}, ...]   what it holds; a recall or a search answers those of the banks asked, `empty` when there are none; "foreign": true answers every bank's records whatever was asked (a provider that leaks another scope);
       "retention": "attested"|"unattested" (default attested); "token": T   the bearer it REQUIRES (any other is refused 401); "mode": "garbage" (a body that is not JSON) or "status" (HTTP "status": N, default 503);
-      "retain_mode": the same two modes, for a retain only (a recall is served); "unknown_banks": [b, ...]   a recall or a retain naming one of them is answered `{"status":"unavailable","reason":"unknown_bank"}` (the provider's typed reason for a bank that does not exist);
+      "retain_mode": the same two modes, for a retain only (a recall is served); "unknown_banks": [b, ...]   a recall or a retain naming one of them is answered `{"status":"unavailable","reason":"scope","detail":"unknown bank: <b>"}` (the real provider's words for a bank that does not exist); "refuse_duplicate_text": true   a retain whose text is already held under ANOTHER source of the bank is refused with HTTP 409 and holds nothing (the real provider's rule);
       a retain is held by (bank, source), as the provider holds it: the same key replaces, a new key is added, and the answer is `{"status":"retained","id":"n<k>"}` (the id is the same for a repeated key).
     Every request appends `memory <op> <banks, comma-joined>` to $MOCK_LOG (a retain names its one bank), so a test can count the provider's calls apart from the model's; a retain also appends `held <bank> <source> <n>` (n = how many times that key was written),
     and `$MOCK_HELD`, when set, names a file rewritten with the whole held set, one `<bank> <source> <n> <text as JSON>` line each, so a test can read what the provider ended up holding.
@@ -105,7 +105,9 @@ class H(BaseHTTPRequestHandler):
         if mem.get("token") and self.headers.get("Authorization") != f"Bearer {mem['token']}": status, out = 401, json.dumps({"error": "unauthorized"})
         elif mode == "status": status, out = mem.get("status", 503), json.dumps({"error": "mock provider refusal"})
         elif mode == "garbage": out = "this is not json"
-        elif any(b in mem.get("unknown_banks", []) for b in banks): out = json.dumps({"status": "unavailable", "reason": "unknown_bank", "retention": mem.get("retention", "attested")})
+        elif any(b in mem.get("unknown_banks", []) for b in banks): out = json.dumps({"status": "unavailable", "reason": "scope", "detail": "unknown bank: " + next(b for b in banks if b in mem["unknown_banks"]), "retention": mem.get("retention", "attested")})
+        elif op == "retain" and mem.get("refuse_duplicate_text") and any(b == req.get("bank", "") and s != req.get("source", "") and v["text"] == req.get("text", "") for (b, s), v in kept.items()):
+            status, out = 409, json.dumps({"error": "the same content is already stored under another source"})
         elif op == "retain":
             k = (req.get("bank", ""), req.get("source", ""))
             n = kept.setdefault(k, {"id": f"n{len(kept)}", "writes": 0, "text": ""})
