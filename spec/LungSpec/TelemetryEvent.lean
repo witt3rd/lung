@@ -9,7 +9,7 @@ Every number that is a design choice (a sampling interval, a batch size, a reten
 
 ## What is proved (every theorem has a witness below it)
 
-* **Round trip** (`decode_encode`): `decode (encode e) = .ok e` for every WELL FORMED event (`Event.ok`: the known version, a non-empty tenant, a positive `seq`, a decimal cost). It is proved over all seventeen kinds and the five infrastructure reasons (by cases), and `roundtrip_witnesses`
+* **Round trip** (`decode_encode`): `decode (encode e) = .ok e` for every WELL FORMED event (`Event.ok`: the known version, a non-empty tenant, a positive `seq`, a decimal cost). It is proved over all eighteen kinds and the five infrastructure reasons (by cases), and `roundtrip_witnesses`
   names one event per kind with its well-formedness shown by `decide`. `encode_injective`: two well formed events with the same encoding are equal.
 * **Fail closed** (`decode`): the decoder reads the fields in the documented order and stops at the FIRST fault with a distinct constructor of `Refusal`, naming the path: `notObject`, `missing`, `wrongType`, `unknownVersion`, `emptyTenant`, `seqZero`, `unknownKind`, `unknownReason`,
   `unknownStream`, `badDecimal`. Nothing is defaulted: an absent optional cost is the explicit `null`, an unpriced call is never a zero, and `unknown` (the infrastructure reason) is a value that must be written, never what a missing field turns into.
@@ -25,7 +25,7 @@ Not proved: that `Json.compress` and `Json.parse` are inverse on text (the toolc
 
 Keys: `version tenant run item instance image commit seq at kind`, then by kind: `claimed`: `lease`; `prepared`: `seconds`; `roundStarted`: `n`; `roundEnded`: `n outcome`; `toolCall`: `name millis exitCode resultBytes`;
 `modelCall`: `model promptTokens cachedTokens outputTokens costPico millis` (`costPico` is a decimal STRING or `null`); `gateStep`: `name millis exitCode summary`; `reaped`: `scope`; `resourceSample`: `memoryBytes cpuMillis diskBytes group`;
-`infraFailure`: `reason` and, for `exited`, `status`; `landed`: `sha`; `blocked`: `blockKind` (the constructor's `kind` field: `kind` is the discriminator); `log`: `stream n text`; `loss`: `count lossKind`. `enqueued`, `leaseBeat` and `leaseLapsed` have no fields.
+`infraFailure`: `reason` and, for `exited`, `status`; `landed`: `sha`; `blocked`: `blockKind` (the constructor's `kind` field: `kind` is the discriminator); `log`: `stream n text`; `loss`: `count lossKind`; `memoryCall`: `memOp scope memOutcome` (and `memReason` when `memOutcome` is `unavailable`) `memRetention count resultBytes millis costPico`. `enqueued`, `leaseBeat` and `leaseLapsed` have no fields.
 
 ## Decision 0070's visibility requirements and what carries each
 
@@ -88,6 +88,26 @@ inductive LogStream where
   | stderr
   deriving DecidableEq, Repr
 
+/-- A memory provider operation. -/
+inductive MemOp where
+  | recall | search | retain
+  deriving DecidableEq, Repr
+
+/-- The settled outcome of a memory provider call. -/
+inductive MemOutcome where
+  | found | empty | unavailable | retained
+  deriving DecidableEq, Repr
+
+/-- Why a memory provider call was unavailable (matching `MemoryWire.Reason.Kind`). -/
+inductive MemReason where
+  | transport | timeout | malformed | scope | cost | provider | retention
+  deriving DecidableEq, Repr
+
+/-- Whether the memory provider attested zero data retention (`none` when no reply was read). -/
+inductive MemRetention where
+  | attested | unattested | none
+  deriving DecidableEq, Repr
+
 /-- What the event says: a CLOSED list. -/
 inductive Kind where
   | enqueued
@@ -112,6 +132,8 @@ inductive Kind where
   | log (stream : LogStream) (n : Nat) (text : String)
   /-- The COUNTED-LOSS event: `count` events of a kind that could not be delivered. Never a silent drop. -/
   | loss (count : Nat) (kind : String)
+  /-- A memory provider call (one per request): `costPico` is a decimal STRING, `none` when unreported: never zero. -/
+  | memoryCall (op : MemOp) (bank : String) (outcome : MemOutcome) (reason : Option MemReason) (retention : MemRetention) (records bytes millis : Nat) (costPico : Option String)
   deriving DecidableEq, Repr
 
 /-- One telemetry event. -/
@@ -125,9 +147,12 @@ structure Event where
 /-- A decimal string: non-empty, digits only (a grammar, not prose). -/
 def isDecimal (s : String) : Bool := !s.toList.isEmpty && s.toList.all Char.isDigit
 
-/-- The cost field is well formed: absent (`none`: unpriced) or a decimal. -/
+/-- The cost field is well formed: absent (`none`: unpriced) or a decimal; for `memoryCall`, `reason` is `some _` iff `outcome = .unavailable`. -/
 def Kind.costOk : Kind → Bool
   | .modelCall _ _ _ _ (some c) _ => isDecimal c
+  | .memoryCall _ _ o r _ _ _ _ cost =>
+    (match o, r with | .unavailable, some _ => true | .unavailable, none => false | _, some _ => false | _, none => true) &&
+    (match cost with | some c => isDecimal c | none => true)
   | _ => true
 
 /-- **Well formed**: the version this module knows, a non-empty tenant, a positive `seq`, and a decimal cost where there is one. These are exactly the faults `decode` refuses before it reads a value, so what is well formed is what survives the round trip. -/
@@ -156,6 +181,8 @@ inductive Refusal where
   | unknownReason (name : String)
   /-- The log `stream` is neither `stdout` nor `stderr`. -/
   | unknownStream (name : String)
+  /-- A memory call field (`memOp`, `memOutcome`, `memReason`, `memRetention`) names no known value. -/
+  | unknownMem (path name : String)
   /-- A cost is a string that is not a decimal. -/
   | badDecimal (path : String)
   deriving DecidableEq, Repr
@@ -171,11 +198,38 @@ def LogStream.name : LogStream → String
 def InfraReason.name : InfraReason → String
   | .outOfMemory => "outOfMemory" | .timedOut => "timedOut" | .evicted => "evicted" | .exited _ => "exited" | .unknown => "unknown"
 
+def MemOp.name : MemOp → String
+  | .recall => "recall" | .search => "search" | .retain => "retain"
+
+def MemOp.ofName : String → Option MemOp
+  | "recall" => some .recall | "search" => some .search | "retain" => some .retain | _ => none
+
+def MemOutcome.name : MemOutcome → String
+  | .found => "found" | .empty => "empty" | .unavailable => "unavailable" | .retained => "retained"
+
+def MemOutcome.ofName : String → Option MemOutcome
+  | "found" => some .found | "empty" => some .empty | "unavailable" => some .unavailable | "retained" => some .retained | _ => none
+
+def MemReason.name : MemReason → String
+  | .transport => "transport" | .timeout => "timeout" | .malformed => "malformed"
+  | .scope => "scope" | .cost => "cost" | .provider => "provider" | .retention => "retention"
+
+def MemReason.ofName : String → Option MemReason
+  | "transport" => some .transport | "timeout" => some .timeout | "malformed" => some .malformed
+  | "scope" => some .scope | "cost" => some .cost | "provider" => some .provider | "retention" => some .retention | _ => none
+
+def MemRetention.name : MemRetention → String
+  | .attested => "attested" | .unattested => "unattested" | .none => "none"
+
+def MemRetention.ofName : String → Option MemRetention
+  | "attested" => some .attested | "unattested" => some .unattested | "none" => some .none | _ => none
+
 def Kind.name : Kind → String
   | .enqueued => "enqueued" | .claimed _ => "claimed" | .prepared _ => "prepared" | .roundStarted _ => "roundStarted"
   | .roundEnded .. => "roundEnded" | .toolCall .. => "toolCall" | .modelCall .. => "modelCall" | .gateStep .. => "gateStep"
   | .leaseBeat => "leaseBeat" | .leaseLapsed => "leaseLapsed" | .reaped _ => "reaped" | .resourceSample .. => "resourceSample"
   | .infraFailure _ => "infraFailure" | .landed _ => "landed" | .blocked _ => "blocked" | .log .. => "log" | .loss .. => "loss"
+  | .memoryCall .. => "memoryCall"
 
 /-- The reason's members: its name, and for `exited` the status. -/
 def InfraReason.fields : InfraReason → Members
@@ -203,6 +257,11 @@ def Kind.fields : Kind → Members
   | .blocked k => [("blockKind", Json.str k)]
   | .log s n t => [("stream", Json.str s.name), ("n", (n : Json)), ("text", Json.str t)]
   | .loss c k => [("count", (c : Json)), ("lossKind", Json.str k)]
+  | .memoryCall op bank out rsn ret recs bytes ms cost =>
+    [("memOp", Json.str op.name), ("scope", Json.str bank), ("memOutcome", Json.str out.name)] ++
+    (match rsn with | some r => [("memReason", Json.str r.name)] | none => []) ++
+    [("memRetention", Json.str ret.name), ("count", (recs : Json)), ("resultBytes", (bytes : Json)), ("millis", (ms : Json)),
+     ("costPico", match cost with | some s => Json.str s | none => Json.null)]
 
 /-- The envelope's members, in the documented order. -/
 def Envelope.fields (v : Envelope) : Members :=
@@ -275,6 +334,20 @@ def decodeStream (g : String → Option Json) : Except Refusal LogStream := do
   | "stderr" => pure .stderr
   | _ => throw (.unknownStream s)
 
+/-- Read a closed word via `ofName`, failing closed with `unknownMem`. -/
+def reqMem {α : Type} (g : String → Option Json) (p : String) (f : String → Option α) : Except Refusal α := do
+  let s ← reqStr g p
+  match f s with
+  | some v => pure v
+  | none => throw (.unknownMem p s)
+
+/-- The memory reason: required iff `memOutcome` is `unavailable`; absent otherwise (present on non-`unavailable` is `wrongType`). -/
+def decodeMemReason (g : String → Option Json) : MemOutcome → Except Refusal (Option MemReason)
+  | .unavailable => do pure (some (← reqMem g "memReason" MemReason.ofName))
+  | _ => match g "memReason" with
+    | none => pure none
+    | some _ => throw (.wrongType "memReason")
+
 /-- The kind named `kn`, read from the members. -/
 def decodeKind (g : String → Option Json) (kn : String) : Except Refusal Kind :=
   match kn with
@@ -327,6 +400,17 @@ def decodeKind (g : String → Option Json) (kn : String) : Except Refusal Kind 
     let c ← reqNat g "count"
     let k ← reqStr g "lossKind"
     pure (.loss c k)
+  | "memoryCall" => do
+    let op ← reqMem g "memOp" MemOp.ofName
+    let bank ← reqStr g "scope"
+    let out ← reqMem g "memOutcome" MemOutcome.ofName
+    let rsn ← decodeMemReason g out
+    let ret ← reqMem g "memRetention" MemRetention.ofName
+    let recs ← reqNat g "count"
+    let bytes ← reqNat g "resultBytes"
+    let ms ← reqNat g "millis"
+    let cost ← reqCost g "costPico"
+    pure (.memoryCall op bank out rsn ret recs bytes ms cost)
   | _ => throw (.unknownKind kn)
 
 /-- The event from a way to look a member up. The envelope is read in the documented order, then the kind: the first fault is the one reported. -/
@@ -413,6 +497,7 @@ theorem keys_nodup (e : Event) : e.keys.Nodup := by
   rw [keys_eq]
   cases hk : e.kind with
   | infraFailure r => cases r <;> simp [Kind.fields, InfraReason.fields]
+  | memoryCall _ _ _ rsn _ _ _ _ _ => cases rsn <;> simp [Kind.fields]
   | _ => simp [Kind.fields]
 
 /-- **The documented order starts with the envelope**: `version tenant run item instance image commit seq at kind`. -/
@@ -423,6 +508,11 @@ theorem keys_envelope_prefix (e : Event) :
 theorem getNat_coe' (n : Nat) : (n : Json).getNat? = .ok n := LungSpec.getNat_coe n
 
 /-- The members of an event: its envelope's, then the kind's. -/
+theorem MemOp.ofName_name (x : MemOp) : MemOp.ofName x.name = some x := by cases x <;> rfl
+theorem MemOutcome.ofName_name (x : MemOutcome) : MemOutcome.ofName x.name = some x := by cases x <;> rfl
+theorem MemReason.ofName_name (x : MemReason) : MemReason.ofName x.name = some x := by cases x <;> rfl
+theorem MemRetention.ofName_name (x : MemRetention) : MemRetention.ofName x.name = some x := by cases x <;> rfl
+
 theorem decodeKind_fields (env : Envelope) (k : Kind) (h : k.costOk = true) :
     decodeKind (fun key => (Event.fields ⟨env, k⟩).lookup key) k.name = .ok k := by
   cases k with
@@ -430,6 +520,16 @@ theorem decodeKind_fields (env : Envelope) (k : Kind) (h : k.costOk = true) :
   | log s n t => cases s <;> simp [List.lookup, decodeKind, decodeStream, Kind.name, LogStream.name, Event.fields, Envelope.fields, Kind.fields, reqStr, reqNat, getNat_coe'] <;> rfl
   | modelCall m p c o cost ms =>
     cases cost <;> simp_all [List.lookup, decodeKind, Kind.name, Event.fields, Envelope.fields, Kind.fields, Kind.costOk, reqStr, reqNat, reqCost, getNat_coe'] <;> rfl
+  | memoryCall op bank out rsn ret recs bytes ms cost =>
+    cases out <;> cases rsn <;> cases cost <;>
+      simp_all [Kind.costOk, List.lookup, decodeKind, decodeMemReason, reqMem,
+        Kind.name, Event.fields, Envelope.fields, Kind.fields, reqStr, reqNat, reqCost, getNat_coe',
+        bind, Except.bind, pure, Except.pure]
+    all_goals (try (cases op <;> simp [MemOp.name, MemOp.ofName]))
+    all_goals (try (cases ret <;> simp [MemRetention.name, MemRetention.ofName]))
+    all_goals (try simp [MemOutcome.name, MemOutcome.ofName])
+    all_goals (try (rename_i r _ ; cases r <;> simp [MemReason.name, MemReason.ofName]))
+    all_goals (try (rename_i r; cases r <;> simp [MemReason.name, MemReason.ofName]))
   | _ => simp [List.lookup, decodeKind, Kind.name, Event.fields, Envelope.fields, Kind.fields, reqStr, reqNat, reqInt, getNat_coe', getInt_coe] <;> rfl
 
 
@@ -479,13 +579,17 @@ theorem encode_injective (a b : Event) (ha : a.ok = true) (hb : b.ok = true) (h 
 /-- A well formed envelope (the data are illustrative strings, not a tenant, an image or a commit of anyone). -/
 def env0 : Envelope := ⟨1, "t0", "r0", "i0", "w0", "sha256:d0", "c0", 1, 1000⟩
 
-/-- One event of every kind (seventeen), the infrastructure reasons and both streams included, a priced and an unpriced model call. -/
+/-- One event of every kind (eighteen), the infrastructure reasons, memory call variants and both streams included, a priced and an unpriced call. -/
 def samples : List Event :=
   [.enqueued, .claimed 30, .prepared 4, .roundStarted 1, .roundEnded 1 "done", .toolCall "read" 12 0 340,
    .modelCall "m0" 1000 600 80 (some "12345678901234567890") 900, .modelCall "m0" 10 0 5 none 40,
    .gateStep "build" 5000 (-1) "ok", .leaseBeat, .leaseLapsed, .reaped "scope0", .resourceSample 1048576 250 4096 "g0",
    .infraFailure .outOfMemory, .infraFailure .timedOut, .infraFailure .evicted, .infraFailure (.exited (-9)), .infraFailure .unknown,
-   .landed "abc1234", .blocked "gate", .log .stdout 1 "line", .log .stderr 2 "", .loss 3 "toolCall"].map fun k => ⟨env0, k⟩
+   .landed "abc1234", .blocked "gate", .log .stdout 1 "line", .log .stderr 2 "", .loss 3 "toolCall",
+   .memoryCall .recall "b0" .found none .attested 2 512 45 (some "50000"),
+   .memoryCall .search "b0" .empty none .unattested 0 12 20 none,
+   .memoryCall .retain "b0" .unavailable (some .timeout) .none 0 0 30000 none,
+   .memoryCall .retain "b0" .retained none .attested 0 64 18 (some "12345")].map fun k => ⟨env0, k⟩
 
 /-- Non-vacuity of `decode_encode`: every sample is well formed. -/
 theorem samples_ok : ∀ e ∈ samples, e.ok = true := by decide
@@ -493,8 +597,20 @@ theorem samples_ok : ∀ e ∈ samples, e.ok = true := by decide
 /-- **Witnesses of the round trip**: every kind, by the theorem. -/
 theorem roundtrip_witnesses : ∀ e ∈ samples, decode (encode e) = .ok e := fun e he => decode_encode e (samples_ok e he)
 
-/-- The samples cover all seventeen kind names, each once or more. -/
-example : (samples.map (·.kind.name)).eraseDups.length = 17 := by decide
+/-- The samples cover all eighteen kind names, each once or more. -/
+example : (samples.map (·.kind.name)).eraseDups.length = 18 := by decide
+
+/-- Cost well-formedness for `memoryCall`: absent or decimal, and `reason` iff `unavailable`. -/
+theorem memoryCall_costOk (op : MemOp) (bank : String) (out : MemOutcome) (rsn : Option MemReason)
+    (ret : MemRetention) (recs bytes ms : Nat) (cost : Option String) :
+    (Kind.memoryCall op bank out rsn ret recs bytes ms cost).costOk = true ↔
+    ((out = .unavailable ↔ rsn.isSome) ∧ ∀ c, cost = some c → isDecimal c = true) := by
+  cases out <;> cases rsn <;> cases cost <;> simp [Kind.costOk]
+
+/-- Two memory calls differing only in `outcome` encode differently (with `encode_injective`). -/
+example : encode ⟨env0, .memoryCall .recall "b0" .found none .attested 0 10 5 none⟩ ≠
+    encode ⟨env0, .memoryCall .recall "b0" .empty none .attested 0 10 5 none⟩ := fun h =>
+  absurd (encode_injective _ _ (by decide) (by decide) h) (by decide)
 
 /-- A concrete read back, evaluated: a priced model call. -/
 example : decode (encode ⟨env0, .modelCall "m0" 1000 600 80 (some "12345678901234567890") 900⟩) = .ok ⟨env0, .modelCall "m0" 1000 600 80 (some "12345678901234567890") 900⟩ :=
@@ -536,12 +652,16 @@ example : decode (Json.mkObj (env0.fields ++ [("kind", Json.str "claimed"), ("le
 /-- Not an object. -/
 example : decode (Json.arr #[]) = .error .notObject := rfl
 
-/-- A cost that is a string but no decimal; an infrastructure reason and a stream that name nothing known. `unknown` is never the default of a missing reason. -/
+/-- A cost that is a string but no decimal; an infrastructure reason, stream and memory fields that name nothing known. `unknown` is never the default of a missing reason. -/
 example : decode (encode ⟨env0, .modelCall "m" 1 0 1 (some "1.5") 1⟩) = .error (.badDecimal "costPico") := rfl
 example : decode (Json.mkObj (env0.fields ++ [("kind", Json.str "infraFailure"), ("reason", Json.str "gremlins")])) = .error (.unknownReason "gremlins") := rfl
 example : decode (Json.mkObj (env0.fields ++ [("kind", Json.str "infraFailure")])) = .error (.missing "reason") := rfl
 example : decode (Json.mkObj (env0.fields ++ [("kind", Json.str "log"), ("stream", Json.str "stdin")])) = .error (.unknownStream "stdin") := rfl
 example : decode (Json.mkObj (env0.fields ++ [("kind", Json.str "infraFailure"), ("reason", Json.str "exited")])) = .error (.missing "status") := rfl
+example : decode (encode ⟨env0, .memoryCall .recall "b0" .found none .attested 0 0 1 (some "1.5")⟩) = .error (.badDecimal "costPico") := rfl
+example : decode (Json.mkObj (env0.fields ++ [("kind", Json.str "memoryCall"), ("memOp", Json.str "bogus")])) = .error (.unknownMem "memOp" "bogus") := rfl
+example : decode (Json.mkObj (env0.fields ++ [("kind", Json.str "memoryCall"), ("memOp", Json.str "recall"), ("scope", Json.str "b0"), ("memOutcome", Json.str "unavailable")])) = .error (.missing "memReason") := rfl
+example : decode (Json.mkObj (env0.fields ++ [("kind", Json.str "memoryCall"), ("memOp", Json.str "recall"), ("scope", Json.str "b0"), ("memOutcome", Json.str "found"), ("memReason", Json.str "timeout")])) = .error (.wrongType "memReason") := rfl
 
 /-- **The refusals are fail-closed over the envelope**: an event whose `seq` is zero, whose version is known and whose tenant is not empty is refused as `seqZero`, whatever its kind. -/
 theorem decode_seqZero (e : Event) (hv : e.env.version = currentVersion) (ht : e.env.tenant.isEmpty = false) (hs : e.env.seq = 0) :
@@ -569,6 +689,9 @@ example : (Event.keys ⟨env0, .infraFailure (.exited (-9))⟩) =
     ["version", "tenant", "run", "item", "instance", "image", "commit", "seq", "at", "kind", "reason", "status"] := by decide
 
 example : (Event.keys ⟨env0, .modelCall "m" 1 0 1 none 1⟩).drop 10 = ["model", "promptTokens", "cachedTokens", "outputTokens", "costPico", "millis"] := by decide
+
+example : (Event.keys ⟨env0, .memoryCall .recall "b0" .unavailable (some .timeout) .none 0 0 30000 none⟩).drop 10 =
+    ["memOp", "scope", "memOutcome", "memReason", "memRetention", "count", "resultBytes", "millis", "costPico"] := by decide
 
 /-! ## Dedupe: delivery is at least once -/
 

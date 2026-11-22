@@ -82,6 +82,7 @@ def phasesOfKind : Kind → List Phase
   | .resourceSample .. => []
   | .log .. => []
   | .loss .. => []
+  | .memoryCall .. => []
 
 /-! ## The record -/
 
