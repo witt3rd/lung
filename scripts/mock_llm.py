@@ -155,6 +155,11 @@ class H(BaseHTTPRequestHandler):
         replies = script["replies"]
         idx = min(state["i"], len(replies) - 1)
         text = replies[idx]; state["i"] += 1
+        if isinstance(text, dict) and text.get("reset"):
+            import socket, struct
+            open(LOG, "a").write(f"{len(raw)} reset{tag}\n")
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            self.connection.close(); return
         dls = script.get("delays_ms", [])      # "delays_ms": [N, ...]: the latency of each reply by its place (a request that is abandoned and sent again takes the next place); else "delay_ms" for all
         time.sleep((dls[idx] if idx < len(dls) else script.get("delay_ms", 0)) / 1000)      # model latency (so asynchronous members can report in between)
         frs = script.get("finish_reasons", [])
