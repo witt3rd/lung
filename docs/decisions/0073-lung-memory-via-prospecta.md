@@ -17,6 +17,8 @@ Status: decided (owner, via firstmate, 2026-11). Builds on 0028 (identity is a n
    - slice 7 (`f7424cb`): lung-agent only, +1,131 unspecified mass (all handler; 62,994 to 64,125) and +51,584 B exe (82,457,576 to 82,509,160).
    **Any further re-bank needs the owner's word.**
 
+Operational requirements of a deployment (service, database, secrets by name, checks, reboot order, cloud mapping): `docs/memory-operations.md`.
+
 ## What is spec-proved, tested, trusted
 
 - **Proved** (`spec/`): the wire (`MemoryWire`: round trips, a decoder that fails closed, scope check, quote fence, ZDR rule); the lifecycle (`MemoryPlan`: when to recall, block placement, journal order, `off_is_today`); the machine (`memory_cannot_prompt`: recalled text cannot start, steer or stop work); the program and switch (`MemoryWiring`, `MemoryRun`: nothing is sent to an unattached bank, `replay_never_calls`, a failed lookup is `unavailable`); the port over `vbm-memory` v0.1.0.
