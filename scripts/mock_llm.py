@@ -9,6 +9,7 @@ know the server is ready, with no fixed port and no sleep.
 SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
   - a request whose body is longer than N characters is refused with a provider-style context-overflow error (HTTP 400);
   - otherwise the next scripted reply is returned (the last one repeats).
+  - "delays_ms": [N, ...]: the same, per reply by its place in the script (a place past the list takes "delay_ms"); each request takes its place when it arrives, so a request abandoned by the client does not hold the next one.
   - "delay_ms": N: wait N ms before answering (a route that never answers: a delay longer than the test); "pace_ms": N: wait N ms between the streamed pieces of the answer.
   - "provider": "NAME": the answer names this backend (`"provider":"NAME"`, as OpenRouter does in every chunk); absent, it names none.
   - "refuse": {"status": N, "message": "TEXT"}: the provider refuses EVERY request with that HTTP status and that error message (402 quota, 401 auth): no reply is served.
@@ -21,6 +22,7 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
     accounting is the number the provider wrote). Absent, the reply reports no cost at all (never `0`), which is what a provider that
     prices nothing says; a script that names a cost writes it in both the plain and the streamed answer.
   - "decisions": {...}: the decisions endpoint (`POST /api/alpha/decisions`, the typed-answers API the orchestrator's Judge and its shadow ask), served from this one script:
+      "call_progress": P       the question `call_progress` (a silent model call: is it still making progress?, `LungSpec.CallProgress`) is answered with the probability P (default 0.5);
       "progress": P            the Judge's question `progress` is answered with the probability P (default 0.5); a request that does not ask `progress` gets no such answer;
       "shadow": {...}          what a request that asks `converging` and `cause` (the shadow) gets: "mode": "ok" (default: the scripted "answers", else the measured sample), "malformed" (a body that is not the wire's shapes: the
                                `converging` answer is a string), "timeout" (wait "delay_ms", default 5000, before answering: a connection that stops answering), "status" (an HTTP error, "status": N, default 500);
@@ -40,7 +42,7 @@ Every request is appended as one line to $MOCK_LOG (default: none, os.devnull): 
 as each request ARRIVES, before the scripted delay, so a test can wait until a model call is in flight (scripts/mock-serve.sh, mock_wait_arrivals).
 """
 import json, os, sys, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 top = json.loads(sys.argv[2])
 states = {}           # per script (the model id, or None for the top level): its own reply counter
@@ -76,7 +78,9 @@ class H(BaseHTTPRequestHandler):
         except (ValueError, AttributeError): asked = []
         open(LOG, "a").write(f"decisions asked={','.join(asked)}\n")
         status, usage = 200, {"input_tokens": 366, "output_tokens": 63}
-        if "progress" in asked:
+        if "call_progress" in asked:
+            out = {"id": "gen-call-progress", "model": "mock-judge", "answers": {"call_progress": {"type": "noul", "noul": dec.get("call_progress", 0.5)}}, "usage": usage}
+        elif "progress" in asked:
             out = {"id": "gen-judge", "model": "mock-judge", "answers": {"progress": {"type": "noul", "noul": dec.get("progress", 0.5)}}, "usage": usage}
         else:
             sh = dec.get("shadow", {})
@@ -148,10 +152,11 @@ class H(BaseHTTPRequestHandler):
             open(LOG, "a").write(f"{len(raw)} overflow{tag}\n")
             err = json.dumps({"error": {"message": f"prompt token count of {len(raw)//3} exceeds the limit of {over//3}"}}).encode()
             self.send_response(400); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(err); return
-        time.sleep(script.get("delay_ms", 0) / 1000)      # model latency (so asynchronous members can report in between)
         replies = script["replies"]
         idx = min(state["i"], len(replies) - 1)
         text = replies[idx]; state["i"] += 1
+        dls = script.get("delays_ms", [])      # "delays_ms": [N, ...]: the latency of each reply by its place (a request that is abandoned and sent again takes the next place); else "delay_ms" for all
+        time.sleep((dls[idx] if idx < len(dls) else script.get("delay_ms", 0)) / 1000)      # model latency (so asynchronous members can report in between)
         frs = script.get("finish_reasons", [])
         fr = frs[idx] if idx < len(frs) else script.get("finish_reason", "stop")
         prov = {"provider": script["provider"]} if "provider" in script else {}     # the backend a router such as OpenRouter names in every chunk
@@ -207,6 +212,7 @@ class H(BaseHTTPRequestHandler):
                           **({} if nousage else {"usage": {"prompt_tokens": len(raw)//3, "completion_tokens": 5, "total_tokens": len(raw)//3 + 5, **rdetail, **cdetail}})}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
 
-srv = HTTPServer(("127.0.0.1", int(sys.argv[1])), H)
+srv = ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H)
+srv.daemon_threads = True
 if int(sys.argv[1]) == 0: print(f"PORT {srv.server_address[1]}", flush=True)
 srv.serve_forever()

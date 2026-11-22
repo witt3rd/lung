@@ -1,0 +1,427 @@
+import Lean.Data.Json
+import VbmOrchestrator
+import LungSpec.Judge
+import LungSpec.JudgeRun
+import LungSpec.JudgeWire
+import LungSpec.OrchJudge
+import LungSpec.JudgeSteps
+/-! # CallProgress: a provider that has gone quiet is a PROGRESS DECISION, not a timer
+
+**The measured cause (2026-11-22).** A run made 58 successful model calls and then a call of about 200,000 tokens got no first byte within a FIXED deadline, twice, and the run ended `blocked(providerStall)`: 26 minutes of good work
+thrown away. A model that THINKS before it speaks is silent while it is making progress; a number cannot tell that from a dead connection, and every such number bites later.
+
+**The design (the owner's rule).** While a call is outstanding the harness holds TYPED OBSERVATIONS (`Obs`: data, never prose) and the HISTORY of the latencies this run observed (`Sample`: data, never a constant). When, by a cadence computed from
+that history alone (`moment`), the call has been outstanding longer than the slowest similar call so far, the JUDGE is asked one typed question (`wire`: is this call still making progress?), and a truth table (`table`) turns the answer into the
+decision: `progressing` waits, `stuck` resumes, and `unavailable` (a judge that did not answer, or an answer in the band between the thresholds) WAITS: an unreachable judge is not evidence of a dead provider. The opposite fail-closed direction of
+the orchestrator's `progress` question, on purpose: there a dead end costs money, here a wrong `stuck` throws away a call the provider is still working on.
+
+* **The observation** (`Obs`): seconds since the request left (ms), bytes received so far, whether the connection is established, the provider's own status if it gave one, the request's size and its kind. A field the binding cannot observe is `none`,
+  never a guess (`optNat_none`).
+* **The cadence** (`moment`): the moment (ms since the request left) at which the judge is asked for the `asked`-th time. It is `(slowest similar latency + 1) * 2 ^ asked`: derived from the history only, strictly increasing in `asked`
+  (`moment_lt`), never earlier for a longer history (`moment_mono_history`), and `none` when no similar call has been observed (`moment_empty`: wait for the first answer). The `+ 1` is the unit that keeps the first moment after the slowest call
+  rather than at it (`moment_pos`); it is not a duration, it is not a number of seconds.
+* **The truth table** (`table`, `choose`): `resume` only from a confidently LOW answer (`choose_resume`), `wait` for everything else (`choose_failed`, `choose_nil`, `choose_band`, `table_unavailable`). It reads `Judge`'s own thresholds: this module adds none.
+* **The resume** (`Session`, `resume`, `move`): the SAME request is sent again on the SAME session. The journal and the spend are carried and never touched (`resume_journal`, `resume_spent`), the consecutive-stuck count is data (`resume_stuck`) and goes
+  back to zero at the first answer that is not `stuck` (`next_not_stuck`).
+* **No silence ends a run** (`move_stop_iff`, `judged_never_ends`, `silence_never_ends`): the only moves that end a run are the two runaway ceilings that already exist, the money fuse and the wall budget. A judged moment is `waitMore` or `resend`, whatever
+  it was told.
+* **The record** (`Record`, `Record.toJson`, `recordOf`): ONE typed line per judged moment, with the observation, the answer, the probability and the decision, so the judge's quality can be measured against what happened next
+  (`record_action`, `record_obs`).
+* **The switch** (`enabledOf`, `bound`): behind `LUNG_CALL_PROGRESS=1` (a host profile's `agent_env`), OFF by default; off, the call's deadline is what it always was (`bound_off`); on, the substrate is handed its own largest word, which no run reaches
+  (`bound_on`): the fixed first-byte deadline is not consulted.
+
+Pure: no I/O, no clock, no float, no word list. Not proved, said: that the judge's answer is right (the record exists to measure it), and that the substrate's counters (`bytes`, `connected`, `status`) are filled where it can observe them. -/
+namespace LungSpec
+namespace CallProgress
+open Lean VbmOrchestrator
+
+/-! ## The observations -/
+
+/-- **The kind of a request**: an ordinary turn, or the closing one (the final answer, a compaction or a handoff). Similar calls are of one kind. -/
+inductive Kind where
+  | turn
+  | closing
+  deriving DecidableEq, Repr
+
+/-- The kind's word in the state and the record. -/
+def Kind.name : Kind → String
+  | .turn => "turn" | .closing => "closing"
+
+/-- **One observed latency**: how long a call of `kind` took from the request leaving to its answer, in milliseconds. -/
+structure Sample where
+  kind : Kind
+  ms : Nat
+  deriving DecidableEq, Repr
+
+/-- **What is known of an outstanding call**: ms since the request left; bytes received so far; whether the connection is established; the provider's own status if it gave one (`none` for each the binding cannot observe: never a guess); the request's size in bytes; its kind. -/
+structure Obs where
+  sinceSendMs : Nat
+  bytes : Option Nat := none
+  connected : Option Bool := none
+  status : Option Nat := none
+  reqBytes : Nat
+  kind : Kind
+  deriving DecidableEq, Repr
+
+/-! ## The cadence: derived from the history only -/
+
+/-- The latencies of the calls like this one: the history's samples of the same kind. -/
+def similar (k : Kind) (h : List Sample) : List Nat := (h.filter fun s => s.kind == k).map (·.ms)
+
+/-- The slowest of a list of latencies (the empty list reads 0; callers ask only of a non-empty one). -/
+def slowestOf (xs : List Nat) : Nat := xs.foldr max 0
+
+/-- **The moment to ask the judge, the `asked`-th time** (ms since the request left): `(slowest similar latency + 1) * 2 ^ asked`; `none` when no similar call was ever observed (wait for the first answer). A function of the history and the count alone. -/
+def moment (h : List Sample) (k : Kind) (asked : Nat) : Option Nat :=
+  match similar k h with
+  | [] => none
+  | xs => some ((slowestOf xs + 1) * 2 ^ asked)
+
+/-- **Whether the judge is to be asked now**: a moment exists and the call has been outstanding for at least that long. -/
+def due (h : List Sample) (k : Kind) (asked since : Nat) : Bool :=
+  match moment h k asked with
+  | none => false
+  | some m => decide (m ≤ since)
+
+/-- **An empty history waits**: with no similar call observed there is no moment, and the judge is never asked. -/
+theorem moment_empty (h : List Sample) (k : Kind) (a : Nat) (he : similar k h = []) : moment h k a = none := by
+  simp [moment, he]
+
+/-- **No moment, never due**: with no similar call observed the call is simply waited for. -/
+theorem due_empty (h : List Sample) (k : Kind) (a s : Nat) (he : similar k h = []) : due h k a s = false := by
+  simp [due, moment_empty h k a he]
+
+/-- **The moment is the slowest similar call so far, plus the unit, times a power of two.** -/
+theorem moment_eq (h : List Sample) (k : Kind) (a : Nat) (x : Nat) (xs : List Nat) (hs : similar k h = x :: xs) :
+    moment h k a = some ((slowestOf (x :: xs) + 1) * 2 ^ a) := by
+  simp [moment, hs]
+
+/-- **A moment is after the slowest similar call**: positive, and at least one more than it (the first moment is past the slowest latency, never at it). -/
+theorem moment_pos (h : List Sample) (k : Kind) (a m : Nat) (hm : moment h k a = some m) : 0 < m := by
+  unfold moment at hm
+  split at hm
+  · simp at hm
+  · injection hm with hm
+    subst hm
+    exact Nat.mul_pos (Nat.succ_pos _) (Nat.pow_pos (by decide))
+
+/-- **The cadence grows**: each later moment is strictly later than the one before (the growing multiples). -/
+theorem moment_lt (h : List Sample) (k : Kind) {a b m n : Nat} (hab : a < b)
+    (hm : moment h k a = some m) (hn : moment h k b = some n) : m < n := by
+  unfold moment at hm hn
+  cases hxs : similar k h with
+  | nil => simp [hxs] at hm
+  | cons x xs =>
+    simp only [hxs, Option.some.injEq] at hm hn
+    subst hm hn
+    exact Nat.mul_lt_mul_of_pos_left (Nat.pow_lt_pow_right (by decide) hab) (Nat.succ_pos _)
+
+/-- A member is no more than the slowest. -/
+theorem le_slowestOf {x : Nat} {ys : List Nat} (hx : x ∈ ys) : x ≤ slowestOf ys := by
+  induction ys with
+  | nil => simp at hx
+  | cons y ys ih =>
+    simp only [slowestOf, List.foldr_cons]
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact Nat.le_max_left _ _
+    · exact Nat.le_trans (ih hx) (Nat.le_max_right _ _)
+
+/-- A list whose members are all in another is no slower. -/
+theorem slowestOf_mono {xs ys : List Nat} (h : ∀ x ∈ xs, x ∈ ys) : slowestOf xs ≤ slowestOf ys := by
+  induction xs with
+  | nil => simp [slowestOf]
+  | cons x xs ih =>
+    simp only [slowestOf, List.foldr_cons]
+    exact Nat.max_le.mpr ⟨le_slowestOf (h x (List.mem_cons_self ..)), ih fun y hy => h y (List.mem_cons_of_mem _ hy)⟩
+
+/-- **A longer history is never earlier**: when every sample of one history is in another, the moment of the second is not before the moment of the first (a slow call observed later only delays the question). -/
+theorem moment_mono_history {h h' : List Sample} (hs : ∀ s ∈ h, s ∈ h') (k : Kind) (a : Nat) {m m' : Nat}
+    (hm : moment h k a = some m) (hm' : moment h' k a = some m') : m ≤ m' := by
+  have hsub : ∀ x ∈ similar k h, x ∈ similar k h' := by
+    intro x hx
+    simp only [similar, List.mem_map, List.mem_filter] at hx ⊢
+    obtain ⟨s, ⟨hsm, hk⟩, rfl⟩ := hx
+    exact ⟨s, ⟨hs s hsm, hk⟩, rfl⟩
+  have key : slowestOf (similar k h) ≤ slowestOf (similar k h') := slowestOf_mono hsub
+  unfold moment at hm hm'
+  split at hm
+  · simp at hm
+  · split at hm'
+    · simp at hm'
+    · simp only [Option.some.injEq] at hm hm'
+      subst hm hm'
+      exact Nat.mul_le_mul_right _ (Nat.succ_le_succ key)
+
+/-- Non-vacuity: the slowest similar call was 45 s, a closing one 90 s; the first moment is just past 45 s, the next at twice that, and the other kind's history is its own. -/
+example : moment [⟨.turn, 16000⟩, ⟨.turn, 45000⟩, ⟨.closing, 90000⟩] .turn 0 = some 45001 := by decide
+example : moment [⟨.turn, 16000⟩, ⟨.turn, 45000⟩, ⟨.closing, 90000⟩] .turn 1 = some 90002 := by decide
+example : moment [⟨.turn, 16000⟩, ⟨.turn, 45000⟩, ⟨.closing, 90000⟩] .closing 0 = some 90001 := by decide
+example : moment [⟨.turn, 16000⟩] .closing 0 = none := by decide
+example : due [⟨.turn, 45000⟩] .turn 0 45000 = false ∧ due [⟨.turn, 45000⟩] .turn 0 45001 = true := by decide
+example : moment [⟨.turn, 45000⟩] .turn 0 = some 45001 ∧ moment [⟨.turn, 45000⟩, ⟨.turn, 60000⟩] .turn 0 = some 60001 :=
+  ⟨by decide, by decide⟩
+
+/-! ## The question, and the truth table -/
+
+/-- The question's key in the answers. -/
+def key : String := "call_progress"
+
+/-- **The question as the wire carries it**: one yes/no question about the outstanding call, with a criterion for each answer. Pure data: the wording is the model's to read, no code reads it. -/
+def wire : JudgeWire.Question :=
+  .noul "Given the observations of this outstanding model call (how long since the request left, the bytes received so far, whether the connection is established, the provider's status if any, the request's size and kind) and the latencies of the similar calls this run has seen, is the call still making progress?"
+    "The call is making progress: it is no slower than the similar calls were once its size is allowed for, or the provider is still working on it (reasoning is billed and silent), or bytes are still arriving."
+    "The call is not making progress: the connection is gone or not established, or nothing has arrived for far longer than any similar call took, and the provider has said nothing."
+
+/-- The one question's set, as the wire carries it. -/
+def questions : List (String × JudgeWire.Question) := [(key, wire)]
+
+/-- A natural or an absence, as the state carries it. -/
+def optNat (o : Option Nat) : Json := match o with | some n => (n : Json) | none => Json.null
+
+/-- **The state the question is asked about**: the observation and the similar latencies, all typed data. -/
+def stateOf (o : Obs) (h : List Sample) : Json :=
+  Json.mkObj [("since_send_ms", (o.sinceSendMs : Json)), ("bytes_received", optNat o.bytes),
+    ("connected", match o.connected with | some b => Json.bool b | none => Json.null), ("status", optNat o.status),
+    ("request_bytes", (o.reqBytes : Json)), ("kind", Json.str o.kind.name),
+    ("similar_latencies_ms", Json.arr ((similar o.kind h).map (fun n : Nat => (n : Json))).toArray)]
+
+/-- **What the binding cannot observe is `null`, never a guess.** -/
+theorem optNat_none : optNat none = Json.null := rfl
+
+/-- A reading is the number itself. -/
+theorem optNat_some (n : Nat) : optNat (some n) = (n : Json) := rfl
+
+/-- The decision. -/
+inductive Action where
+  | wait
+  | resume
+  deriving DecidableEq, Repr
+
+/-- **THE TRUTH TABLE**: `progressing` waits, `stuck` resumes, `unavailable` WAITS (an unreachable judge is not evidence of a dead provider). -/
+def table : JudgeAnswer → Action
+  | .progressing => .wait
+  | .stuck => .resume
+  | .unavailable => .wait
+
+/-- **An unreachable or unsure judge waits.** -/
+theorem table_unavailable : table .unavailable = .wait := rfl
+
+/-- **`resume` only from `stuck`.** -/
+theorem table_resume_iff (a : JudgeAnswer) : table a = .resume ↔ a = .stuck := by
+  cases a <;> simp [table]
+
+/-- **The judge's answer**: `Judge`'s own table (`OrchJudge.row`) at the question's judgment; a failed call is `unavailable`. -/
+def answerOf (t : Judge.Thresholds) (js : List (String × Judge.Judgment)) : JudgeAnswer :=
+  Judge.decide1 t JudgeAnswer.unavailable OrchJudge.row (OrchJudge.judgmentOf js key)
+
+/-- **The decision**: the table at the answer. -/
+def choose (t : Judge.Thresholds) (js : List (String × Judge.Judgment)) : Action := table (answerOf t js)
+
+/-- **FAIL TOWARD WAITING: a failed judgment waits.** -/
+theorem choose_failed (t : Judge.Thresholds) (js : List (String × Judge.Judgment)) (h : OrchJudge.judgmentOf js key = .failed) :
+    choose t js = .wait := by
+  simp [choose, answerOf, h, Judge.decide1, table]
+
+/-- **FAIL TOWARD WAITING: no judgment at all waits.** -/
+theorem choose_nil (t : Judge.Thresholds) : choose t [] = .wait :=
+  choose_failed t [] (by simp [OrchJudge.judgmentOf])
+
+/-- **An answer in the band between the thresholds waits.** -/
+theorem choose_band (t : Judge.Thresholds) (js : List (String × Judge.Judgment)) {p : Nat}
+    (h : OrchJudge.judgmentOf js key = .answer p) (hb : t.tri p = .unsettled) : choose t js = .wait := by
+  simp [choose, answerOf, h, Judge.decide1, hb, OrchJudge.row, table]
+
+/-- **A confident high answer waits.** -/
+theorem choose_high (t : Judge.Thresholds) (js : List (String × Judge.Judgment)) {p : Nat}
+    (h : OrchJudge.judgmentOf js key = .answer p) (hb : t.tri p = .yes) : choose t js = .wait := by
+  simp [choose, answerOf, h, Judge.decide1, hb, OrchJudge.row, table]
+
+/-- **`resume` only from a confidently LOW answer.** -/
+theorem choose_resume (t : Judge.Thresholds) (js : List (String × Judge.Judgment)) (h : choose t js = .resume) :
+    ∃ p, OrchJudge.judgmentOf js key = .answer p ∧ t.tri p = .no := by
+  unfold choose answerOf at h
+  cases hj : OrchJudge.judgmentOf js key with
+  | failed => simp [hj, Judge.decide1, table] at h
+  | answer p =>
+    refine ⟨p, rfl, ?_⟩
+    cases hb : t.tri p <;> simp [hj, Judge.decide1, hb, OrchJudge.row, table] at h ⊢
+
+/-- Non-vacuity: the table can resume (a confident low answer, 5 per cent) and can wait (a high one, 90 per cent; no answer). -/
+example : choose Judge.Thresholds.default [(key, .answer 50)] = .resume := by decide +kernel
+example : choose Judge.Thresholds.default [(key, .answer 900)] = .wait := by decide +kernel
+example : choose Judge.Thresholds.default [(key, .answer 500)] = .wait := by decide +kernel
+example : choose Judge.Thresholds.default [(key, .failed)] = .wait := by decide +kernel
+
+/-! ## The resume, and the only ways a run ends -/
+
+/-- **The session a call belongs to**: the run's journal and spend, and the number of consecutive `stuck` verdicts (data, so a pattern can be seen and decided on elsewhere). -/
+structure Session where
+  journal : String
+  spentPico : Nat
+  stuck : Nat
+  deriving DecidableEq, Repr
+
+/-- **The resume transition**: the same journal, the spend as it was, one more consecutive stuck verdict. -/
+def resume (s : Session) : Session := { s with stuck := s.stuck + 1 }
+
+theorem resume_journal (s : Session) : (resume s).journal = s.journal := rfl
+theorem resume_spent (s : Session) : (resume s).spentPico = s.spentPico := rfl
+theorem resume_stuck (s : Session) : (resume s).stuck = s.stuck + 1 := rfl
+
+/-- What happens at a moment of a watched call. -/
+inductive Event where
+  /-- The judge was asked and answered. -/
+  | judged (a : JudgeAnswer)
+  /-- The call was answered. -/
+  | replied
+  /-- The run's money fuse blew (it already exists: a dollar ceiling). -/
+  | fuse
+  /-- The item's wall budget ran out (it already exists). -/
+  | wall
+  deriving DecidableEq, Repr
+
+/-- The ceilings that end a run: both exist for the machine or the money, neither is a deadline of a call. -/
+inductive Cause where
+  | fuse
+  | wall
+  deriving DecidableEq, Repr
+
+/-- What the watch does next: keep waiting for the same call, finish (the call was answered), send the SAME request again on the SAME session, or end the run. -/
+inductive Move where
+  | waitMore
+  | answered
+  | resend (s : Session)
+  | stop (c : Cause)
+  deriving DecidableEq, Repr
+
+/-- **The watch's move**: a judged moment is the table's decision; an answer is the end of the watch; only a ceiling ends the run. -/
+def move (s : Session) : Event → Move
+  | .judged a => match table a with
+    | .wait => .waitMore
+    | .resume => .resend (resume s)
+  | .replied => .answered
+  | .fuse => .stop .fuse
+  | .wall => .stop .wall
+
+/-- **The session after an event**: a `stuck` verdict counts; anything else breaks the run of them. -/
+def next (s : Session) : Event → Session
+  | .judged .stuck => resume s
+  | _ => { s with stuck := 0 }
+
+/-- **Only a ceiling ends a run**: the move is `stop` exactly for the fuse and the wall budget, and for no other event. -/
+theorem move_stop_iff (s : Session) (e : Event) (c : Cause) :
+    move s e = .stop c ↔ (e = .fuse ∧ c = .fuse) ∨ (e = .wall ∧ c = .wall) := by
+  cases e with
+  | judged a => cases a <;> simp [move, table]
+  | replied => simp [move]
+  | fuse => cases c <;> simp [move]
+  | wall => cases c <;> simp [move]
+
+/-- **A judged moment never ends a run**: whatever the judge said, the watch waits or resends. -/
+theorem judged_never_ends (s : Session) (a : JudgeAnswer) (c : Cause) : move s (.judged a) ≠ .stop c := by
+  cases a <;> simp [move, table]
+
+/-- **No path ends a run for silence alone**: any sequence of judged moments, whatever it said and however long, moves to `waitMore` or `resend` at every step. -/
+theorem silence_never_ends (s : Session) (as : List JudgeAnswer) :
+    ∀ a ∈ as, move s (.judged a) = .waitMore ∨ ∃ s', move s (.judged a) = .resend s' := by
+  intro a _
+  cases a <;> simp [move, table]
+
+/-- **A resend is the resume of the session**, and only a `stuck` answer sends one. -/
+theorem move_resend_iff (s s' : Session) (a : JudgeAnswer) : move s (.judged a) = .resend s' ↔ a = .stuck ∧ s' = resume s := by
+  cases a <;> simp [move, table, eq_comm]
+
+/-- **An unreachable judge waits.** -/
+theorem move_unavailable (s : Session) : move s (.judged .unavailable) = .waitMore := rfl
+
+/-- **The stuck count is of CONSECUTIVE verdicts**: an answer that is not `stuck` starts it again. -/
+theorem next_not_stuck (s : Session) (a : JudgeAnswer) (h : a ≠ .stuck) : (next s (.judged a)).stuck = 0 := by
+  cases a <;> simp_all [next]
+
+/-- A reply starts it again too. -/
+theorem next_replied (s : Session) : (next s .replied).stuck = 0 := rfl
+
+/-- **The session is never changed but in its count**: the journal and the spend of every `next` are the session's. -/
+theorem next_journal (s : Session) (e : Event) : (next s e).journal = s.journal ∧ (next s e).spentPico = s.spentPico := by
+  cases e with
+  | judged a => cases a <;> simp [next, resume]
+  | _ => simp [next]
+
+/-- Non-vacuity: a stuck verdict resends with the count at 1; a second one at 2; the fuse is the one that stops. -/
+example : move ⟨"j", 7, 0⟩ (.judged .stuck) = .resend ⟨"j", 7, 1⟩ := by decide
+example : move ⟨"j", 7, 1⟩ (.judged .stuck) = .resend ⟨"j", 7, 2⟩ := by decide
+example : move ⟨"j", 7, 1⟩ (.judged .progressing) = .waitMore ∧ (next ⟨"j", 7, 1⟩ (.judged .progressing)).stuck = 0 := by decide
+example : move ⟨"j", 7, 2⟩ .fuse = .stop .fuse := rfl
+
+/-! ## The record: one line per judged moment -/
+
+/-- The word of an answer. -/
+def answerName : JudgeAnswer → String
+  | .progressing => "progressing" | .stuck => "stuck" | .unavailable => "unavailable"
+
+/-- The word of a decision. -/
+def Action.name : Action → String
+  | .wait => "wait" | .resume => "resume"
+
+/-- **One judged moment**: the observation, how many times the judge had been asked of this call, its answer and probability, the decision, and the consecutive-stuck count after it. -/
+structure Record where
+  obs : Obs
+  asked : Nat
+  answer : JudgeAnswer
+  probability : Option Nat
+  action : Action
+  stuck : Nat
+  deriving DecidableEq, Repr
+
+/-- **The record of a moment**, from what the moment had: the observation, the count, the judgments read and the session. -/
+def recordOf (t : Judge.Thresholds) (o : Obs) (asked : Nat) (js : List (String × Judge.Judgment)) (s : Session) : Record :=
+  { obs := o, asked
+    answer := answerOf t js
+    probability := match OrchJudge.judgmentOf js key with | .answer p => some p | .failed => none
+    action := choose t js
+    stuck := (next s (.judged (answerOf t js))).stuck }
+
+/-- **The record's decision is the table's.** -/
+theorem record_action (t : Judge.Thresholds) (o : Obs) (asked : Nat) (js : List (String × Judge.Judgment)) (s : Session) :
+    (recordOf t o asked js s).action = table (recordOf t o asked js s).answer := rfl
+
+/-- **The record carries the observation unchanged.** -/
+theorem record_obs (t : Judge.Thresholds) (o : Obs) (asked : Nat) (js : List (String × Judge.Judgment)) (s : Session) :
+    (recordOf t o asked js s).obs = o := rfl
+
+/-- **A failed judgment leaves no probability**: the record never invents one. -/
+theorem record_failed (t : Judge.Thresholds) (o : Obs) (asked : Nat) (js : List (String × Judge.Judgment)) (s : Session)
+    (h : OrchJudge.judgmentOf js key = .failed) : (recordOf t o asked js s).probability = none := by
+  simp [recordOf, h]
+
+/-- **The line**: `{"call_progress": {...}}`, one object, typed members only. -/
+def Record.toJson (r : Record) : Json :=
+  Json.mkObj [("call_progress", Json.mkObj
+    [("since_send_ms", (r.obs.sinceSendMs : Json)), ("bytes_received", optNat r.obs.bytes),
+     ("connected", match r.obs.connected with | some b => Json.bool b | none => Json.null), ("status", optNat r.obs.status),
+     ("request_bytes", (r.obs.reqBytes : Json)), ("kind", Json.str r.obs.kind.name), ("asked", (r.asked : Json)),
+     ("answer", Json.str (answerName r.answer)), ("probability", optNat r.probability),
+     ("action", Json.str r.action.name), ("consecutive_stuck", (r.stuck : Json))])]
+
+/-! ## The switch -/
+
+/-- **The switch**: `LUNG_CALL_PROGRESS=1` (a host profile's `agent_env`). Absent, or any other value, is OFF. -/
+def enabledOf (v : Option String) : Bool := if v = some "1" then true else false
+
+theorem enabledOf_none : enabledOf none = false := rfl
+example : enabledOf (some "1") = true ∧ enabledOf (some "0") = false := by decide
+
+/-- **The deadline handed to the substrate**: off, the call's own (today's, byte for byte); on, the substrate's largest word (`JudgeRun.maxDeadlineMs`, about 49 days: no run reaches it), so the fixed first-byte deadline is not consulted. -/
+def bound (on : Bool) (supplied : UInt32) : UInt32 := if on then JudgeRun.maxDeadlineMs.toUInt32 else supplied
+
+/-- **OFF is today's deadline.** -/
+theorem bound_off (supplied : UInt32) : bound false supplied = supplied := rfl
+
+/-- **ON ignores the fixed deadline**: whatever it was, the substrate gets its own largest word. -/
+theorem bound_on (supplied : UInt32) : bound true supplied = JudgeRun.maxDeadlineMs.toUInt32 := rfl
+
+/-- Non-vacuity: the two can differ (a 90 s deadline is not the largest word). -/
+example : bound true 90000 ≠ bound false 90000 := by decide +kernel
+
+end CallProgress
+end LungSpec

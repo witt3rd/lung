@@ -61,7 +61,7 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
   IO.eprintln (callLine e.model req.context.length)
   -- the per-call numbers (`LungSpec.CallNumbers`): the clock before the request and after the response; the arithmetic and the record are the spec's (`callRec`)
   let tSend ← IO.monoNanosNow
-  let result ← (Lung.Llm.chatReply e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs0)).toBaseIO
+  let result ← (Lung.Llm.chatReplyW e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs0) (if closing.isSome then .closing else .turn)).toBaseIO
   let tEnd ← IO.monoNanosNow
   let wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   e.stats.modify fun x => { x with lastEnd := tEnd, tools := .none, gateMs := 0 }
