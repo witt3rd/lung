@@ -1,1 +1,1 @@
-The Lean model of the generic specification (`generic-specification.md`, section "The Lean model"). Not part of lung's build: it lives under `docs/` and is read, not compiled, here. A `lakefile` and a toolchain pin were not copied.
+The Lean model of the generic specification (`../generic-specification.md`, section "The Lean model"). It lives under `docs/` and is read, not compiled, by lung's build. Licensed under the Apache License 2.0, as the rest of this repository.

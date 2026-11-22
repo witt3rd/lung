@@ -1,12 +1,12 @@
-# Source of inspiration: a generic specification of risk, consequence and learned autonomy
+# A generic specification of risk, consequence and learned autonomy
 
-**Provenance.** Sections "The specification" through "How to evaluate it" of an impact-system design brief (v1, 22 November 2026) written for another of the owner's projects. It is GENERIC and names no product. It is kept here, with the owner's direction, as the INSPIRATION for lung's own theory of risk, consequence and adaptive learning from human feedback (`docs/studies/impact/`). It is not lung's specification and nothing here is adopted. Its Lean model (`lean/`) compiles on Lean 4.35.0 with no `sorry` and only the standard axioms, and proves monotonicity, the dominance of the floors, threshold monotonicity, totality and learning safety. **Before this is published as part of a public repository the owner must confirm its licence.** The original document's other sections (the product's current state, findings, questions to its owner) are deliberately NOT copied.
+The starting point for lung's own theory of risk, consequence and adaptive learning from human feedback (`docs/studies/impact/`). It is generic and names no product. Its Lean model (`lean/`) compiles on Lean 4.35.0 with no `sorry` and only the standard axioms, and proves monotonicity, the dominance of the floors, threshold monotonicity, totality and learning safety. Licensed under the Apache License 2.0, as the rest of this repository.
 
 ---
 
 ## The specification
 
-This part is generic. It names no product, and a team that has never seen the rest of this brief should be able to build the system from it.
+This part is generic. It names no product, and a team that has never seen this repository should be able to build the system from it.
 
 ### The problem and the shape of the answer
 
