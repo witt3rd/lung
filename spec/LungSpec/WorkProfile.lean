@@ -339,4 +339,141 @@ example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("
     = .error (.wrongType "memory.domain_prefix") := by rfl
 example : memoryOf (Json.mkObj [("memory", Json.str "on")]) = .error (.wrongType "memory") := by rfl
 
+/-! ## The kept host ceilings and the call-breaker setting (caps audit, slice 3)
+
+The kept mechanisms (`orchestrate_wall_s`, `fetch_s`, `clone_s`, `evidence_keep`, `lease_s`, `beat_s`) are required host-profile data, and an unset `LUNG_CALLS_PER_HOUR` is a refusal naming the key. No number is defaulted here. -/
+
+/-- The six kept host-profile ceilings, in the order `ceilingsOf` reads them. -/
+structure Ceilings where
+  /-- Item wall (`orchestrate_wall_s`, seconds). -/
+  orchestrateWallS : Nat
+  /-- Git fetch timeout (`fetch_s`, seconds). -/
+  fetchS : Nat
+  /-- Git clone timeout (`clone_s`, seconds). -/
+  cloneS : Nat
+  /-- Kept evidence count (`evidence_keep`, runs). -/
+  evidenceKeep : Nat
+  /-- Queue lease (`lease_s`, seconds). -/
+  leaseS : Nat
+  /-- Lease heartbeat (`beat_s`, seconds). -/
+  beatS : Nat
+  deriving Repr, DecidableEq
+
+/-- **The kept ceilings of a host profile**: every key is required (`orchestrate_wall_s`, `fetch_s`, `clone_s`, `evidence_keep`, `lease_s`, `beat_s`); the first missing or ill-typed key is the refusal. -/
+def ceilingsOf (j : Json) : Except Refusal Ceilings :=
+  match natField j "orchestrate_wall_s" with
+  | .error r => .error r
+  | .ok orchestrateWallS =>
+    match natField j "fetch_s" with
+    | .error r => .error r
+    | .ok fetchS =>
+      match natField j "clone_s" with
+      | .error r => .error r
+      | .ok cloneS =>
+        match natField j "evidence_keep" with
+        | .error r => .error r
+        | .ok evidenceKeep =>
+          match natField j "lease_s" with
+          | .error r => .error r
+          | .ok leaseS =>
+            match natField j "beat_s" with
+            | .error r => .error r
+            | .ok beatS => .ok { orchestrateWallS, fetchS, cloneS, evidenceKeep, leaseS, beatS }
+
+/-- **The call-breaker cap from `LUNG_CALLS_PER_HOUR`**: unset, empty or non-natural is a refusal naming `LUNG_CALLS_PER_HOUR`, never a default of ours. -/
+def breakerCapOf (env : Option String) : Except Refusal Nat :=
+  match env with
+  | none => .error (.missing "LUNG_CALLS_PER_HOUR")
+  | some s =>
+    if s.isEmpty then .error (.empty "LUNG_CALLS_PER_HOUR")
+    else match s.toNat? with
+      | some n => .ok n
+      | none => .error (.wrongType "LUNG_CALLS_PER_HOUR")
+
+/-- The refusal's key name. -/
+def Refusal.key : Refusal → String
+  | .missing k => k
+  | .wrongType k => k
+  | .empty k => k
+
+/-- **A profile missing `orchestrate_wall_s` is refused naming it.** -/
+theorem ceilingsOf_refuses_missing_wall (j : Json) (h : fieldOf j "orchestrate_wall_s" = none) :
+    ceilingsOf j = .error (.missing "orchestrate_wall_s") := by
+  unfold ceilingsOf natField
+  rw [h]
+
+/-- **`ceilingsOf_refuses_missing_wall` can apply**: an empty profile is refused naming `orchestrate_wall_s`. -/
+theorem ceilingsOf_refuses_missing_wall_witness :
+    ceilingsOf (Json.mkObj []) = .error (.missing "orchestrate_wall_s") :=
+  ceilingsOf_refuses_missing_wall _ rfl
+
+/-- **A profile accepted by `ceilingsOf` has every one of the six keys as a natural number matching its field.** -/
+theorem ceilingsOf_carries (j : Json) (c : Ceilings) (h : ceilingsOf j = .ok c) :
+    natField j "orchestrate_wall_s" = .ok c.orchestrateWallS ∧
+    natField j "fetch_s" = .ok c.fetchS ∧
+    natField j "clone_s" = .ok c.cloneS ∧
+    natField j "evidence_keep" = .ok c.evidenceKeep ∧
+    natField j "lease_s" = .ok c.leaseS ∧
+    natField j "beat_s" = .ok c.beatS := by
+  unfold ceilingsOf at h
+  rcases h1 : natField j "orchestrate_wall_s" with r | w
+  · simp [h1] at h
+  · rcases h2 : natField j "fetch_s" with r | f
+    · simp [h1, h2] at h
+    · rcases h3 : natField j "clone_s" with r | cl
+      · simp [h1, h2, h3] at h
+      · rcases h4 : natField j "evidence_keep" with r | ek
+        · simp [h1, h2, h3, h4] at h
+        · rcases h5 : natField j "lease_s" with r | ls
+          · simp [h1, h2, h3, h4, h5] at h
+          · rcases h6 : natField j "beat_s" with r | bs
+            · simp [h1, h2, h3, h4, h5, h6] at h
+            · simp [h1, h2, h3, h4, h5, h6] at h
+              cases h
+              exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A complete ceilings object for the witnesses. -/
+def witnessCeilings : Json :=
+  Json.mkObj [("orchestrate_wall_s", (21600 : Nat)), ("fetch_s", (120 : Nat)), ("clone_s", (900 : Nat)),
+              ("evidence_keep", (60 : Nat)), ("lease_s", (120 : Nat)), ("beat_s", (30 : Nat))]
+
+/-- **`ceilingsOf_carries` can apply**: a profile with all six keys is read and carries each value. -/
+theorem ceilingsOf_carries_witness :
+    ∃ c, ceilingsOf witnessCeilings = .ok c ∧
+      c = { orchestrateWallS := 21600, fetchS := 120, cloneS := 900, evidenceKeep := 60, leaseS := 120, beatS := 30 } :=
+  ⟨_, rfl, rfl⟩
+
+/-- **An unset `LUNG_CALLS_PER_HOUR` is refused naming it.** -/
+theorem breakerCapOf_missing (env : Option String) (h : env = none) :
+    breakerCapOf env = .error (.missing "LUNG_CALLS_PER_HOUR") := by
+  subst h; rfl
+
+/-- **Any refused `breakerCapOf` names `LUNG_CALLS_PER_HOUR`.** -/
+theorem breakerCapOf_refusal_names (env : Option String) (r : Refusal) (h : breakerCapOf env = .error r) :
+    r.key = "LUNG_CALLS_PER_HOUR" := by
+  unfold breakerCapOf at h
+  cases env with
+  | none => cases h; rfl
+  | some s =>
+    by_cases he : s.isEmpty
+    · simp [he] at h; cases h; rfl
+    · simp only [he] at h
+      cases hn : s.toNat? <;> simp [hn] at h
+      cases h; rfl
+
+/-- **A valid natural number in `LUNG_CALLS_PER_HOUR` is accepted.** -/
+theorem breakerCapOf_ok (s : String) (n : Nat) (hne : s.isEmpty = false) (hn : s.toNat? = some n) :
+    breakerCapOf (some s) = .ok n := by
+  unfold breakerCapOf
+  simp [hne, hn]
+
+/-- **`breakerCapOf` witnesses**: unset and empty are refused naming `LUNG_CALLS_PER_HOUR`, and any string whose `toNat?` is `some 300` is accepted. -/
+theorem breakerCapOf_witness (s : String) (hne : s.isEmpty = false) (hn : s.toNat? = some 300) :
+    breakerCapOf none = .error (.missing "LUNG_CALLS_PER_HOUR") ∧
+    (∃ r, breakerCapOf (some "") = .error r ∧ r.key = "LUNG_CALLS_PER_HOUR") ∧
+    breakerCapOf (some s) = .ok 300 :=
+  ⟨breakerCapOf_missing none rfl,
+   ⟨.empty "LUNG_CALLS_PER_HOUR", rfl, breakerCapOf_refusal_names (some "") (.empty "LUNG_CALLS_PER_HOUR") rfl⟩,
+   breakerCapOf_ok s 300 hne hn⟩
+
 end LungSpec.WorkProfile
