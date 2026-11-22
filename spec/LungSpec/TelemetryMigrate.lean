@@ -1,8 +1,10 @@
-/-! # LungSpec.TelemetryMigrate: the pure plan of the telemetry store's migrations (decision 0070; UNWIRED)
+import Lean.Data.Json
+import LungSpec.TelemetryShip
+/-! # LungSpec.TelemetryMigrate: the pure plan of the telemetry store's migrations and the decisions of `lung-telemetry migrate` (decision 0070)
 
-The telemetry store's schema (`docs/telemetry/clickhouse.sql`, migration 0001, idempotent) changes over time as an ORDERED LIST of migrations, each a number and the hash of its content. The store records which are applied (number, hash). `plan files applied` is the whole decision of the migrate command, as a pure function of those two lists: it returns the migrations still to apply, in order, or REFUSES with a typed reason that names the number.
+The telemetry store's schema (`docs/telemetry/migrations/0001-events.sql`, migration 0001, idempotent) changes over time as an ORDERED LIST of migrations, each a number and the hash of its content. The store records which are applied (number, hash). `plan files applied` is the whole decision of the migrate command, as a pure function of those two lists: it returns the migrations still to apply, in order, or REFUSES with a typed reason that names the number.
 
-Specified here, nothing else: no I/O, no JSON, no hashing (a hash is carried text, compared for equality), no wiring (nothing imports this module; the command that reads the files and talks to the store is a later item). There is NO number of ours: the first migration's number is whatever the files say, and the only arithmetic is "the next number is the successor".
+Specified here, nothing else: no I/O, no JSON, no hashing (a hash is carried text, compared for equality), wired by `Lung.TelemetryMigrate`, the boundary that reads the files and talks to the store (the command's own decisions are the last section). There is NO number of ours: the first migration's number is whatever the files say, and the only arithmetic is "the next number is the successor".
 
 ## The rule
 
@@ -16,6 +18,7 @@ Specified here, nothing else: no I/O, no JSON, no hashing (a hash is carried tex
 -/
 
 namespace LungSpec.TelemetryMigrate
+open Lean
 
 /-- A migration: its number and the hash of its content (carried text, compared for equality). The store records an applied one in the same shape. -/
 structure Migration where
@@ -169,5 +172,199 @@ example : plan [m1, m2] [m2] = .error (.outOfOrder 2) := rfl
 example : plan [m1, m3] [m1] = .error (.gap 1 3) := rfl
 /-- The hypotheses of `plan_mismatch` can hold. -/
 example : checkChain none [m1, m2] = .ok () ∧ ("h1" ≠ "other") := ⟨rfl, by decide⟩
+
+/-! ## The command `lung-telemetry migrate [PROFILE.json] [--dry-run] [--adopt N]` (the boundary's decisions, all pure)
+
+The binary reads the profile, the migration files, the credential variable and the store, and carries bytes; everything it decides is below: the arguments, the profile's `telemetry.migrate` object, the refusal to use the shipper's credential, the file order, the statements of a file, the actions (apply or adopt) and every line it prints.
+
+* `--adopt N` records the plan's migrations numbered at most `N` as applied WITHOUT running them (a store that was migrated by hand); `N` must be a number the plan holds (`adoptUnknown`).
+* A migration is its file's statements, each one request, then one record in `schema_migrations`, written only after the server accepted every statement. The first refusal stops the run and names the number.
+* The admin credential is never the ingest one: the variable named by `telemetry.migrate.password_env` may be neither the shipper's (`telemetry.sink.password_env`) nor a key of the agent's `agent_env`, and the user may not be the shipper's. -/
+
+/-- What the command refuses or fails with; each prints one line and has one exit code. -/
+inductive Failure where
+  | usage
+  | noProfile
+  | profile (r : TelemetryShip.Refusal)
+  | unsetEnv (varName : String)
+  | sameCredential
+  | agentScope
+  | badName (file : String)
+  | plan (r : Refusal)
+  | badStore
+  | adoptUnknown (n : Nat)
+  | server (what : String)
+  | rejected (n : Nat) (what : String)
+  deriving DecidableEq, Repr
+
+def Failure.message : Failure → String
+  | .usage => "usage: lung-telemetry migrate [PROFILE.json] [--dry-run] [--adopt N]"
+  | .noProfile => "lung-telemetry: host profile is missing or not valid JSON"
+  | .profile r => r.message
+  | .unsetEnv v => s!"lung-telemetry: credential environment variable `{v}` (named by `telemetry.migrate.password_env`) is unset or empty"
+  | .sameCredential => "lung-telemetry: telemetry.migrate names the shipper's credential (variable or user): the admin credential is never the ingest one"
+  | .agentScope => "lung-telemetry: telemetry.migrate.password_env is a key of agent_env: the admin credential is never in the agent's environment"
+  | .badName f => s!"lung-telemetry: migration file `{f}` does not start with a number"
+  | .plan (.gap a n) => s!"lung-telemetry: refused: migration numbers jump from {a} to {n}"
+  | .plan (.duplicate n) => s!"lung-telemetry: refused: migration number {n} appears twice"
+  | .plan (.mismatch n _ _) => s!"lung-telemetry: refused: applied migration {n} was edited (its content hash differs from the one recorded)"
+  | .plan (.missingFile n) => s!"lung-telemetry: refused: migration {n} is applied but has no file"
+  | .plan (.outOfOrder n) => s!"lung-telemetry: refused: migration {n} is applied but an earlier one never was"
+  | .badStore => "lung-telemetry: schema_migrations holds a row that is not {number, hash}"
+  | .adoptUnknown n => s!"lung-telemetry: --adopt {n}: no unapplied migration has that number"
+  | .server w => s!"lung-telemetry: the store refused: {w}"
+  | .rejected n w => s!"lung-telemetry: migration {n} stopped (nothing recorded for it): {w}"
+
+/-- 3 when the store failed, 2 for every refusal made before or between its requests. -/
+def Failure.code : Failure → UInt32
+  | .server _ | .rejected _ _ => 3
+  | _ => 2
+
+/-- The arguments. -/
+structure Cli where
+  profile : Option String := none
+  dryRun : Bool := false
+  adopt : Option Nat := none
+  deriving DecidableEq, BEq, Repr
+
+def parseFlags (c : Cli) : List String → Option Cli
+  | [] => some c
+  | "--dry-run" :: r => parseFlags { c with dryRun := true } r
+  | "--adopt" :: n :: r =>
+    match n.toNat?, c.adopt with
+    | some k, none => parseFlags { c with adopt := some k } r
+    | _, _ => none
+  | p :: r => if p.startsWith "-" || c.profile.isSome then none else parseFlags { c with profile := some p } r
+
+def parseCli : List String → Option Cli
+  | "migrate" :: r => parseFlags {} r
+  | _ => none
+
+#guard parseCli ["migrate", "--dry-run", "--adopt", "1"] == some { dryRun := true, adopt := some 1 }
+#guard parseCli ["migrate", "p.json"] == some { profile := some "p.json" }
+#guard parseCli ["migrate", "--adopt"] == none
+#guard parseCli ["ship"] == none
+
+/-- `telemetry.migrate` in the host profile: all data, no default of ours. -/
+structure Cfg where
+  endpoint : String
+  database : String
+  user : String
+  passwordEnv : String
+  timeoutMs : Nat
+  ttlDays : Nat
+  dir : String
+  deriving DecidableEq, Repr
+
+private def u32Max : Nat := 4294967295
+
+private def field (j : Json) (k : String) : Except Failure Json :=
+  match j.getObjVal? k with
+  | .ok .null | .error _ => .error (.profile (.missing s!"telemetry.migrate.{k}"))
+  | .ok v => .ok v
+
+private def strField (j : Json) (k : String) : Except Failure String := do
+  match ← field j k with
+  | .str s => if s.isEmpty then throw (.profile (.badValue s!"telemetry.migrate.{k}")) else pure s
+  | _ => throw (.profile (.badValue s!"telemetry.migrate.{k}"))
+
+private def u32Field (j : Json) (k : String) : Except Failure Nat := do
+  match (← field j k).getNat? with
+  | .ok n => if 0 < n ∧ n ≤ u32Max then pure n else throw (.profile (.badValue s!"telemetry.migrate.{k}"))
+  | .error _ => throw (.profile (.badValue s!"telemetry.migrate.{k}"))
+
+/-- Read and judge `telemetry.migrate`: a missing key is a refusal naming it, and the admin credential is never the shipper's (variable name or user) nor named in the agent's `agent_env`. -/
+def Cfg.ofProfile (prof : Json) : Except Failure Cfg := do
+  let m ← field (prof.getObjValD "telemetry") "migrate"
+  let endpoint ← strField m "endpoint"
+  let database ← strField m "database"
+  unless TelemetryShip.isSafeIdent database do throw (.profile (.badValue "telemetry.migrate.database"))
+  let user ← strField m "user"
+  let passwordEnv ← strField m "password_env"
+  unless TelemetryShip.isEnvVarName passwordEnv do throw (.profile (.badValue "telemetry.migrate.password_env"))
+  let timeoutMs ← u32Field m "timeout_ms"
+  let ttlDays ← u32Field m "ttl_days"
+  let dir ← strField m "migrations_dir"
+  let snk := (prof.getObjValD "telemetry").getObjValD "sink"
+  if (snk.getObjValD "password_env").getStr?.toOption == some passwordEnv
+      || (snk.getObjValD "user").getStr?.toOption == some user then throw .sameCredential
+  match (prof.getObjValD "agent_env").getObjVal? passwordEnv with
+  | .ok _ => throw .agentScope
+  | .error _ => pure { endpoint, database, user, passwordEnv, timeoutMs, ttlDays, dir }
+
+/-- The files of the directory, `(name, content)`: each `.sql` file is a migration whose number is its name's leading digits (a `.sql` file without them is refused), sorted by number (a repeated number is then the plan's `duplicate`). `hash` is the boundary's digest of the content. -/
+def loadFiles (hash : String → String) (entries : List (String × String)) :
+    Except Failure (List (Migration × String)) := do
+  let mut out : List (Migration × String) := []
+  for (name, content) in entries do
+    if name.endsWith ".sql" then
+      match (name.takeWhile Char.isDigit).toNat? with
+      | some n => out := out ++ [(⟨n, hash content⟩, content)]
+      | none => throw (.badName name)
+  pure (out.mergeSort (fun a b => decide (a.1.number ≤ b.1.number)))
+
+/-- A file's statements: comment lines dropped, split where a line ends in `;`. -/
+def statements (sql : String) : List String :=
+  let kept := ((sql.splitOn "\n").filter (fun l => !(l.trimAsciiStart.startsWith "--"))).map (· ++ "\n")
+  ((String.join kept).splitOn ";\n").filterMap fun s =>
+    let t := s.trimAscii.toString
+    let t := if t.endsWith ";" then (t.dropEnd 1).toString else t
+    if t.isEmpty then none else some t
+
+#guard statements "-- c\nCREATE A;\nINSERT B\n  (1);\n" == ["CREATE A", "INSERT B\n  (1)"]
+
+/-- One step of the plan: record only (`adopt`) or run `sql`'s statements, then record. -/
+structure Action where
+  mig : Migration
+  statements : List String
+  adopt : Bool
+
+def Action.line (a : Action) : String :=
+  s!"{if a.adopt then "adopt" else "apply"} {a.mig.number} {a.mig.hash}"
+
+/-- The actions: the specified plan, its first migrations (numbered at most `adopt`) recorded without running. -/
+def actions (files : List (Migration × String)) (applied : List Migration) (adopt : Option Nat) :
+    Except Failure (List Action) :=
+  match plan (files.map (·.1)) applied with
+  | .error r => .error (.plan r)
+  | .ok p =>
+    match adopt with
+    | some n =>
+      if p.any (·.number == n) then
+        .ok (p.map fun m => { mig := m, statements := [], adopt := decide (m.number ≤ n) })
+      else .error (.adoptUnknown n)
+    | none => .ok (p.map fun m =>
+        { mig := m, statements := statements ((files.find? (·.1.number == m.number)).map (·.2) |>.getD ""), adopt := false })
+
+/-- What `--dry-run` (and a no-op) prints. -/
+def report (as : List Action) : List String :=
+  if as.isEmpty then ["up to date"] else as.map Action.line
+
+/-- The store's `schema_migrations`, from a `JSONEachRow` answer. -/
+def appliedOfRows (out : String) : Except Failure (List Migration) :=
+  ((out.splitOn "\n").filter (· ≠ "")).mapM fun l =>
+    match Json.parse l with
+    | .ok j => match j.getObjValAs? Nat "number", j.getObjValAs? String "hash" with
+      | .ok number, .ok hash => .ok ⟨number, hash⟩
+      | _, _ => .error .badStore
+    | .error _ => .error .badStore
+
+/-- `SELECT count() ...` answered `1`: the table exists. -/
+def tableExists (out : String) : Bool := out.trimAscii.toString == "1"
+
+def ensureSql : List String :=
+  ["CREATE DATABASE IF NOT EXISTS {database:Identifier}",
+   "CREATE TABLE IF NOT EXISTS {database:Identifier}.schema_migrations (number UInt32, hash String, applied_at DateTime64(3, 'UTC') DEFAULT now64(3)) ENGINE = MergeTree ORDER BY number"]
+def existsSql : String := "SELECT count() FROM system.tables WHERE database = {database:String} AND name = 'schema_migrations'"
+def readSql : String := "SELECT number, hash FROM {database:Identifier}.schema_migrations ORDER BY number FORMAT JSONEachRow"
+def recordSql : String := "INSERT INTO {database:Identifier}.schema_migrations (number, hash) SELECT {number:UInt32}, {hash:String}"
+
+/-- The request URL: the operator's parameters (`param_database`, `param_ttl_days`) and the statement's own. -/
+def requestUrl (c : Cfg) (extra : List (String × String)) : String :=
+  let ps := [("param_database", c.database), ("param_ttl_days", toString c.ttlDays)] ++ extra
+  s!"{TelemetryShip.trimSlash c.endpoint}/?" ++ "&".intercalate (ps.map fun (k, v) => k ++ "=" ++ TelemetryShip.pctEncode v)
+
+def recordParams (m : Migration) : List (String × String) :=
+  [("param_number", toString m.number), ("param_hash", m.hash)]
 
 end LungSpec.TelemetryMigrate

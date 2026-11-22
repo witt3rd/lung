@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # docs/telemetry/conformance.sh: Tier 2 conformance suite for the telemetry sink port (`LungSpec.SinkLaws`,
-# `Lung.SinkClickHouse`, `Lung.TelemetryShip`, `docs/telemetry/clickhouse.sql`) against a REAL ClickHouse server
+# `Lung.SinkClickHouse`, `Lung.TelemetryShip`, `docs/telemetry/migrations/0001-events.sql`, `Lung.TelemetryMigrate`) against a REAL ClickHouse server
 # in a throwaway database (never in Tier 1: needs a live server or Docker, like `pool/conformance.sh`).
 #
 # Modes:
@@ -14,7 +14,7 @@
 #      in its EXIT trap. Nothing else on the server is touched.
 #
 # Laws verified against the real server:
-#   T1 Schema & version: `docs/telemetry/clickhouse.sql` applies cleanly with `{database}` and profile
+#   T1 Schema & version: `docs/telemetry/migrations/0001-events.sql` applies cleanly with `{database}` and profile
 #      `{ttl_days}`; `schema_version` reads 1; TTL comes from the parameter, never a constant.
 #   T2 Least-privilege credential: the shipper's user holds ONLY `INSERT ON <db>.telemetry_events` —
 #      `SELECT`, `DROP` and `CREATE` by that user are refused by the server (HTTP 403).
@@ -33,6 +33,10 @@
 #      counted `loss` event (`loss_kind = 'sink:rejected'`, `count` = refused events) so `data + loss`
 #      equals the offered count; a transient refusal leaves the cursor unmoved and delivers on recovery.
 #   T7 Secret hygiene: the password never appears in the profile, cursor files, stdout or stderr.
+#   M1-M6 `lung-telemetry migrate` (`LungSpec.TelemetryMigrate`) with a distinct ADMIN credential: from an empty
+#      database it applies and records 0001; again it is a no-op; an edited applied migration and a skipped number
+#      are refused (exit 2, nothing more recorded); `--adopt 1` of the store already migrated by hand records 0001's
+#      content hash without running it; a profile naming the shipper's credential variable is refused.
 export LC_ALL=C
 set -uo pipefail
 
@@ -48,13 +52,15 @@ for a in "$@"; do
 done
 
 IMG=${LUNG_CH_IMAGE:-clickhouse/clickhouse-server:24.8-alpine}
-SQL=${LUNG_TEL_SQL:-$HERE/clickhouse.sql}
+SQL=${LUNG_TEL_SQL:-$HERE/migrations/0001-events.sql}
 BIN=${LUNG_TELEMETRY_BIN:-$ROOT/.lake/build/bin/lung-telemetry}
 [ -x "$BIN" ] || { echo "conformance: $BIN is not built (run scripts/build-all.sh first)" >&2; exit 2; }
 
 TAG=lt$(openssl rand -hex 3)
 ID=lung-tel-conf-$$
 DB=lung_tel_$TAG
+DBM=lung_tel_m_$TAG
+DBG=lung_tel_g_$TAG
 INS_USER=lung_ins_$TAG
 TTL_DAYS=14
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-tel-conf.XXXXXX")
@@ -85,6 +91,8 @@ cleanup() {
     say "cleanup: container $ID and volume $ID-data destroyed; labelled containers left: $(docker ps -a --filter "label=$LABEL" --format '{{.Names}}' | wc -l | tr -d ' ')"
   elif [ -n "$dbmade" ]; then
     adm_q "DROP DATABASE IF EXISTS $DB SYNC" >/dev/null 2>&1
+    adm_q "DROP DATABASE IF EXISTS $DBM SYNC" >/dev/null 2>&1
+    adm_q "DROP DATABASE IF EXISTS $DBG SYNC" >/dev/null 2>&1
     adm_q "DROP USER IF EXISTS $INS_USER" >/dev/null 2>&1
     say "cleanup: throwaway database $DB and user $INS_USER dropped"
   fi
@@ -123,7 +131,7 @@ for _ in $(seq 120); do
 done
 adm_q "SELECT 1" >/dev/null || { echo "conformance: ClickHouse server at $AURL did not answer" >&2; exit 2; }
 
-# ---- 2. Apply parameterized DDL (`clickhouse.sql`) and create INSERT-only user
+# ---- 2. Apply parameterized DDL (`migrations/0001-events.sql`) and create INSERT-only user
 dbmade=1
 INS_PW=$(openssl rand -hex 16)
 
@@ -273,6 +281,47 @@ chk "T6 refused batch retried with backoff (>= 0.4s) and counted as ONE loss(2, 
 # ---- T7: Secret never appears in profile, cursor, stdout or stderr
 ! grep -rqF "$INS_PW" "$T/p1.json" "$T/p2.json" "$T/p3.json" "$T/out" "$T/err" "$S1" "$S2" "$S3" 2>/dev/null
 chk "T7 credential never appears in files, cursors, stdout or stderr" "$?" "0"
+
+# ---- M1-M6: `lung-telemetry migrate` with a distinct admin credential (the admin's, never the shipper's)
+mig_profile() {  # file database migrations_dir password_env
+  cat > "$1" <<EOF
+{ "id": "conf-host",
+  "telemetry": {
+    "sink": { "endpoint": "$AURL", "database": "$2", "user": "$INS_USER", "password_env": "LUNG_CONF_SINK_PW",
+              "timeout_ms": 10000, "batch_rows": 2, "max_attempts": 2, "poll_ms": 500 },
+    "migrate": { "endpoint": "$AURL", "database": "$2", "user": "$AU", "password_env": "$4",
+                 "timeout_ms": 30000, "ttl_days": $TTL_DAYS, "migrations_dir": "$3" } } }
+EOF
+}
+migrate() { LUNG_CONF_ADMIN_PW="$AP" LUNG_CONF_SINK_PW="$INS_PW" "$BIN" migrate "$@" >"$T/mout" 2>"$T/merr"; }
+applied() { adm_q "SELECT number, hash FROM $1.schema_migrations ORDER BY number FORMAT CSV" 2>/dev/null | tr -d '"' | paste -sd';' -; }
+H1=$(sha256sum "$HERE/migrations/0001-events.sql" | cut -d' ' -f1)
+MD="$T/mig"; mkdir -p "$MD"; cp "$HERE/migrations/0001-events.sql" "$MD/"
+mig_profile "$T/m.json" "$DBM" "$MD" LUNG_CONF_ADMIN_PW
+migrate "$T/m.json"; rc=$?
+chk "M1 migrate from empty applies and records 0001" "$rc,$(applied "$DBM"),$(adm_q "SELECT count() FROM system.tables WHERE database='$DBM' AND name='telemetry_events'" | tr -d ' \n')" "0,1,$H1,1"
+migrate "$T/m.json"; rc=$?
+chk "M2 migrate again is a no-op" "$rc,$(applied "$DBM")" "0,1,$H1"
+echo "-- edited after it was applied" >> "$MD/0001-events.sql"
+migrate "$T/m.json"; rc=$?
+chk "M3 an edited applied migration is refused and nothing is recorded" "$rc,$(applied "$DBM")" "2,1,$H1"
+cp "$HERE/migrations/0001-events.sql" "$MD/"
+cp "$HERE/migrations/0001-events.sql" "$MD/0003-skip.sql"
+migrate "$T/m.json"; rc=$?
+chk "M4 a skipped number is refused and nothing is recorded" "$rc,$(applied "$DBM")" "2,1,$H1"
+mkdir -p "$T/mig1"; cp "$HERE/migrations/0001-events.sql" "$T/mig1/"
+mig_profile "$T/ma.json" "$DB" "$T/mig1" LUNG_CONF_ADMIN_PW
+n0=$(adm_q "SELECT count() FROM $DB.schema_version" | tr -d ' \n')
+migrate "$T/ma.json" --adopt 1; rc=$?
+migrate "$T/ma.json"; rc2=$?
+chk "M5 --adopt 1 records 0001 without running it, then migrate is a no-op" \
+  "$rc,$rc2,$(applied "$DB"),$(adm_q "SELECT count() FROM $DB.schema_version" | tr -d ' \n')" "0,0,1,$H1,$n0"
+mig_profile "$T/mg.json" "$DBG" "$T/mig1" LUNG_CONF_SINK_PW
+migrate "$T/mg.json"; rc=$?
+chk "M6 an admin credential variable equal to the shipper's is refused before any request" \
+  "$rc,$(adm_q "SELECT count() FROM system.databases WHERE name='$DBG'" | tr -d ' \n')" "2,0"
+! grep -rqF "$AP" "$T/m.json" "$T/ma.json" "$T/mout" "$T/merr" 2>/dev/null
+chk "M7 the admin credential never appears in a profile, stdout or stderr" "$?" "0"
 
 echo "conformance: $ok passed, $bad failed (telemetry-sink)"
 [ "$bad" = 0 ] && [ "$ok" -gt 0 ]
