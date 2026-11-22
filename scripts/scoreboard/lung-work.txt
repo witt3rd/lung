@@ -1,4 +1,5 @@
 # Re-banked on purpose (unspecified mass, the worker reads the harness clock at each stage boundary and hands the seconds to the specified PoolEvent stagesS encoding; the encoding and its checks are in spec/, the rest is clock reads (+287 nodes in lung-work))
 # Re-banked on purpose: the new spec modules' initialisers link into this executable (the executable-size ratchet is re-banked with this reason until the JSON diet removes the toolchain from it).
 # lung-work: name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/<name>; lower is better)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)
-lung-work 15416 0 79149848
+# Re-banked on purpose, approved by the captain via main (m10-rebank; slice 10 of the memory plan: LungSpec.MemoryBanks, WorkProfile.memoryOf, WorkPlan.memoryMembersOf, linked through the aggregator; spec only, no impl change): unspecified mass unchanged (15416, deciding 0), the executable grew 79149848 to 79167896 bytes (+18048).
+lung-work 15416 0 79167896
