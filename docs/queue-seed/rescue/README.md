@@ -1,0 +1,3 @@
+# Rescued patches (a starting point for the next worker, not part of the product)
+
+Each `.patch` is the work of a worker that built clean in its own jail and then died on the money ceiling or was refused by the scoreboard floor (the unspecified mass of a binary rose). A new worker starts from the patch (`git apply`, resolve what main moved), brings the unspecified mass back down by moving logic into `spec/` (re-bank a floor only with a recorded reason for code that is genuinely I/O), and DELETES its patch file in the same change. The scoreboard files are left out on purpose: they are regenerated against the rebased tree.

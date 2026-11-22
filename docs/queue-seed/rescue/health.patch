@@ -1,0 +1,1169 @@
+diff --git c/docs/pool-hosts.md i/docs/pool-hosts.md
+index 1543f37..a943ba1 100644
+--- c/docs/pool-hosts.md
++++ i/docs/pool-hosts.md
+@@ -97,4 +97,6 @@ The binary decides nothing (`LungSpec.FleetViewRun` is the program; `Lung.PoolQu
+ 
+ **Publishing it (`lung-queue fleet-publish TENANT`).** The same view, sent to the console's edge ingest as ONE authenticated `PUT` of the whole snapshot (the edge computes the deltas). Three host profile keys, all required (a missing key is refused with exit 2 and a message that names it; there is no default): `fleet_ingest_url` (the URL), `fleet_ingest_token_env` (the NAME of the environment variable that holds the bearer token: a name, never the value, so no secret is in a profile, an argument or a log) and `fleet_publish_timeout_ms` (the transport's silence deadline; see `docs/limits.md`). The policy is `LungSpec.FleetPublish.publishPlan`: the canonical form of the view is kept in `$LUNG_HOME/fleet-published.json`; a view equal to it is SKIPPED (nothing is sent, and the command says so, exit 0); a 2xx stores the new form; a non-2xx answer (exit 10, the edge's body, a 422's refusal list, verbatim on stderr) or no answer (exit 3) stores nothing, so the next run sends again. Test: `scripts/test_fleet_publish.sh` (the mock edge is `scripts/mock_llm.py`, `PUT`).
+ 
++**The fleet's health (`lung-queue health [--human] [DAYS]`).** Read-only, unwired into any loop: the queue's outcome rows of the last DAYS days (all of the record without DAYS) as ONE canonical JSON document (or, with `--human`, the text that is a function of it): landed per day, wall-time median and p90, first-try share, calls, cost (pico-dollars), cache share, busy workers, failure share, by host, by project and the not-landed kinds. Shares are integer millionths and a figure with no denominator is `null`. The program is `LungSpec.HealthRun`, the figures and their proofs `LungSpec.HealthReport`; a line that is no row is counted in `unreadable`. Test: `scripts/test_fleet_view.sh`.
++
+ How the console consumes it: the console's edge worker runs the command on a host that reaches the queue (for example `lung-queue fleet-view loamis`), takes the document as the current `FleetView` and sends its delta against the previous one (`LungSpec.FleetView.diff`) to the browsers; it never reads lung internals. Test: `scripts/test_fleet_view.sh` (the golden is `scripts/golden/fleet_view.json`).
+diff --git c/impl/Lung/PoolQueue.lean i/impl/Lung/PoolQueue.lean
+index 9a44180..2ad06d7 100644
+--- c/impl/Lung/PoolQueue.lean
++++ i/impl/Lung/PoolQueue.lean
+@@ -6,6 +6,7 @@ import LungSpec.Requeue
+ import LungSpec.BlocksProgram
+ import LungSpec.FleetViewRun
+ import LungSpec.FleetPublish
++import LungSpec.HealthRun
+ import Lung.Http
+ import Std.Time
+ /-! # The pool's queue port: the store's verbs over `psql`
+@@ -214,6 +215,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
+   blocks f o := blocks c f o
+   fleetView t := fleetView c t
+   fleetPublish t := fleetPublish c t
++  health d h := Nat.toUInt32 <$> LungSpec.HealthRun.run (fleetPorts c) d h
+   ping := do report (← ping c) fun s => do IO.println s; pure 0
+ 
+ def cli (c : Conn) (args : List String) : IO UInt32 :=
+diff --git c/scripts/test_fleet_view.sh i/scripts/test_fleet_view.sh
+index a4df36a..f15ae74 100755
+--- c/scripts/test_fleet_view.sh
++++ i/scripts/test_fleet_view.sh
+@@ -120,4 +120,24 @@ rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE
+ # the usage: no tenant is a usage refusal
+ rc=0; view || rc=$?
+ [ "$rc" = 2 ] && grep -q 'fleet-view TENANT' "$T/err" && ran_case || fail "fleet-view with no tenant was not a usage refusal (exit $rc)"
++# `lung-queue health [--human] [DAYS]` (LungSpec.HealthRun): ONE JSON document over a fixed set of synthetic outcome rows (the clock moves only the window's end: every figure checked here is independent of it), a line that is no row counted
++# in `unreadable`, a window with no row in it the empty report (null shares, no division by zero), the human text, and an unreachable store exit 3 with nothing printed
++hrow() { printf '{"msg_id":%s,"id":"%s","gen":1,"host":"%s","at":%s,"body":{"outcome":"%s","kind":"%s","project":"%s","rounds":%s,"calls":%s,"spentPico":%s,"wallS":%s,"promptTokens":%s,"cachedTokens":%s}}\n' "$@"; }
++{ hrow 1 a h1 1000 landed verified p 1 10 1000000000000 100 1000 500; hrow 2 b h1 90000 landed verified p 2 20 2000000000000 300 1000 250
++  hrow 3 c h2 100000 landed verified q 1 5 500000000000 200 500 0; hrow 4 d h2 100000 blocked fuse q 3 3 1000000000000 50 null null
++  printf '{"msg_id":5,"id":"e","gen":1,"host":"h1","at":1,"body":{"outcome":"cancelled","project":"p"}}\nnot a row\n'; } > "$T/outcomes"
++hq() { env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql" "$Q" health "$@" > "$T/out" 2> "$T/err"; }
++rc=0; hq || rc=$?
++[ "$rc" = 0 ] && [ "$(wc -l < "$T/out")" = 1 ] && jq -e . "$T/out" > /dev/null && ran_case || fail "health did not print one JSON document (exit $rc)"
++[ "$(jq -c '[.rows,.landed,.blocked,.cancelled,.unreadable]' "$T/out")" = '[5,3,1,1,1]' ] && ran_case || fail "health: the counts are not 3 landed, 1 blocked, 1 cancelled, 1 unreadable line"
++[ "$(jq -c '[.wall_p50_s,.wall_p90_s,.first_try_micro,.failure_micro,.cache_micro,.calls,.spent_pico]' "$T/out")" = '[200,300,666666,250000,300000,38,4500000000000]' ] && ran_case || fail "health: a figure is not the expected one"
++[ "$(jq -c '[.hosts[] | [.key,.rows]], [.not_landed[] | [.key,.rows,.spent_pico]], (.landed_per_day | add)' "$T/out" | tr '\n' ' ')" = '[["h1",3],["h2",2]] [["fuse",1,1000000000000]] 3 ' ] && ran_case || fail "health: the groups or the days are not the expected ones"
++rc=0; hq 1 || rc=$?
++[ "$rc" = 0 ] && [ "$(jq -c '[.rows,.wall_p50_s,.failure_micro,.first_try_micro,.cache_micro,.landed_per_day]' "$T/out")" = '[0,null,null,null,null,[0]]' ] && ran_case || fail "health: a window with no row is not the empty report (exit $rc)"
++rc=0; hq --human || rc=$?
++[ "$rc" = 0 ] && grep -q '^rows 5: landed 3, blocked 1, cancelled 1 (1 unreadable)' "$T/out" && ran_case || fail "health --human did not print the human text (exit $rc)"
++rc=0; hq soon || rc=$?
++[ "$rc" = 2 ] && [ ! -s "$T/out" ] && ran_case || fail "health with a word that is no number was not refused (exit $rc)"
++rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql.down" "$Q" health > "$T/out" 2> "$T/err" || rc=$?
++[ "$rc" = 3 ] && [ ! -s "$T/out" ] && ran_case || fail "health on an unreachable store was not exit 3 with no output (exit $rc)"
+ ran_done fleet_view
+diff --git c/spec/LungSpec/HealthReport.lean i/spec/LungSpec/HealthReport.lean
+new file mode 100644
+index 0000000..20f5ec3
+--- /dev/null
++++ i/spec/LungSpec/HealthReport.lean
+@@ -0,0 +1,324 @@
++import Lean.Data.Json
++import LungSpec.Flow
++import LungSpec.FleetProject
++/-! # LungSpec.HealthReport: the fleet's health as proved functions over outcome rows, **unwired** (decisions 0070 V1-V9, 0054; `lung-queue health`)
++
++The report the owner computed by hand over the outcome table, as a specification. `report w rows` takes the pool's finished rows and a WINDOW (a start and a length in seconds: time is an input, never read here) and returns ONE typed record. Exact integer
++arithmetic: shares in integer MILLIONTHS (`share n d`), money in pico-dollars, time in whole seconds. A figure that needs a denominator that is zero is `none` (never a division by zero, never a made-up 0).
++
++* THE ROWS in the window (`inWin`: `start ≤ tick < start + len`, the half-open window) are partitioned by how they ended: `landed`, `blocked`, `cancelled` (`report_partition`; `FleetProject.Fate`). Nothing else is counted.
++* LANDED PER DAY: one count per whole or partial day of the window (`buckets`), the day of a row being `(tick - start) / 86400`; the days add up to the landed count (`landedPerDay_sum`).
++* WALL TIME: the median and the p90 of the wall seconds of the LANDED rows that reported one, by `Flow.quantile` (an order statistic of the ascending sort at index `min (n-1) (⌊q·n/1000⌋)`: the nearest-rank rule in its upper form, 0-based). Proved: it is one of the values (`quantile_mem`, from `Flow`),
++  and at least the stated share of the values is at or below it (`quantile_share`: `q·n ≤ 1000·#{x ≤ quantile}` for `q ≤ 1000`). No value, no quantile (`none`).
++* FIRST-TRY SHARE: landed rows whose `rounds` is 1 over landed rows that reported `rounds`. CALLS and COST: the sums of what rows reported. CACHE SHARE: the cached tokens over the prompt tokens, over the rows that reported both.
++* BY HOST, BY PROJECT: one `Group` per distinct key, in key order, each with its counts (`groups_cover`, `groups_keys_nodup`, `groupOf_split`: a row is in the group of its key, once, and a group's three counts add up to its rows).
++* THE NOT-LANDED KINDS (`kinds`): the blocked rows grouped by their kind, with their count and their cost (`spentPico`). Cancelled rows are counted in `cancelled` and are not a kind of failure.
++* BUSY WORKERS: the sum of the wall seconds of the window's rows over the window's length, in millionths of a worker (`busyMicro`). Against `Flow` (Little's law, `little_identity`): a row is a visit `[tick - wall, tick)`, and when every wall fits before its tick the area under the number in the system IS the wall sum (`busy_area`); the figure is its floor division (`busy_bounds`).
++* FAILURE SHARE: blocked over landed plus blocked, cancelled excluded (`failure_eq`, `failure_ignores_cancelled`).
++* AN EMPTY WINDOW (`report_nil`): the stated empty report, every count 0, every share and quantile `none`.
++
++Proved each beside a witness; `incubating`: none. Unwired: `LungSpec.HealthRun` is the program. -/
++namespace LungSpec.HealthReport
++open LungSpec.FleetProject
++
++/-- Seconds in a day: the unit of the report's day buckets and of "busy workers". -/
++def daySeconds : Nat := 86400
++
++/-- A finished row, typed: when it finished (seconds), the host, the project (empty when the row names none), how it ended and the numbers its body reported (`none`: not reported, never 0). -/
++structure Row where
++  tick : Nat
++  host : String
++  project : String
++  fate : Fate
++  spentPico : Option Nat := none
++  wallS : Option Nat := none
++  rounds : Option Nat := none
++  calls : Option Nat := none
++  promptTokens : Option Nat := none
++  cachedTokens : Option Nat := none
++  deriving DecidableEq, Repr
++
++/-- The window: from `start` for `len` seconds, half open. -/
++structure Window where
++  start : Nat
++  len : Nat
++  deriving DecidableEq, Repr
++
++def inWin (w : Window) (r : Row) : Bool := decide (w.start ≤ r.tick ∧ r.tick < w.start + w.len)
++def landed (r : Row) : Bool := match r.fate with | .landed _ => true | _ => false
++def blocked (r : Row) : Bool := match r.fate with | .blocked _ => true | _ => false
++def cancelled (r : Row) : Bool := match r.fate with | .cancelled => true | _ => false
++/-- The kind of a blocked row (empty for any other: only used on blocked rows). -/
++def kindOf (r : Row) : String := match r.fate with | .blocked k => k | _ => ""
++
++/-- A share in integer millionths; no denominator, no share. -/
++def share (n d : Nat) : Option Nat := if d = 0 then none else some (n * 1000000 / d)
++/-- The sum of what rows reported. -/
++def sumOf (f : Row → Option Nat) (rs : List Row) : Nat := (rs.filterMap f).sum
++/-- A quantile of the values, or none when there is none. -/
++def quantile? (h : List Nat) (q : Nat) : Option Nat := if h = [] then none else some (Flow.quantile h q)
++
++theorem share_zero (n : Nat) : share n 0 = none := by simp [share]
++theorem share_pos (n d : Nat) (h : d ≠ 0) : share n d = some (n * 1000000 / d) := by simp [share, h]
++example : share 1 4 = some 250000 ∧ share 3 0 = none := by decide
++
++theorem length_split (rs : List Row) : rs.length = rs.countP landed + rs.countP blocked + rs.countP cancelled := by
++  induction rs with
++  | nil => simp
++  | cons r t ih =>
++    simp only [List.length_cons, List.countP_cons, ih]
++    cases h : r.fate <;> simp [landed, blocked, cancelled, h] <;> omega
++
++/-! ## The order statistic -/
++
++theorem count_ge (s : List Nat) (hs : s.Pairwise (· ≤ ·)) : ∀ i (hi : i < s.length), i + 1 ≤ s.countP (fun x => decide (x ≤ s[i])) := by
++  induction s with
++  | nil => intro i hi; simp at hi
++  | cons a t ih =>
++    intro i hi
++    rw [List.pairwise_cons] at hs
++    cases i with
++    | zero => simp
++    | succ k =>
++      have hk : k < t.length := by simpa using hi
++      have h1 := ih hs.2 k hk
++      have ha : a ≤ t[k] := hs.1 _ (List.getElem_mem hk)
++      simp only [List.getElem_cons_succ, List.countP_cons, ha, decide_true, ite_true]
++      omega
++
++/-- **At least the stated share of the values is at or below the quantile**: `q/1000` of the `n` values (`q ≤ 1000`). The rule is `Flow.quantile`'s: the element at index `min (n-1) ⌊q·n/1000⌋` of the ascending sort. -/
++theorem quantile_share (h : List Nat) (q : Nat) (hq : q ≤ 1000) (hne : h ≠ []) :
++    q * h.length ≤ 1000 * h.countP (fun x => decide (x ≤ Flow.quantile h q)) := by
++  have hl : 0 < (Flow.sortNat h).length := by rw [Flow.sortNat_length]; exact List.length_pos_iff.mpr hne
++  have hn : (Flow.sortNat h).length = h.length := Flow.sortNat_length h
++  obtain ⟨i, hi⟩ : ∃ i, i = min ((Flow.sortNat h).length - 1) (q * (Flow.sortNat h).length / 1000) := ⟨_, rfl⟩
++  have hlt : i < (Flow.sortNat h).length := by omega
++  have hqv : Flow.quantile h q = (Flow.sortNat h)[i] := by unfold Flow.quantile; rw [← hi, Flow.getD_lt _ _ hlt]
++  have hc := count_ge _ (Flow.sortNat_sorted h) i hlt
++  rw [hqv]
++  rw [((Flow.sortNat_perm h).countP_eq _)] at hc
++  rw [hn] at hi
++  have hm : q * h.length ≤ 1000 * h.length := Nat.mul_le_mul_right h.length hq
++  omega
++
++/-- Non-vacuity: the hypotheses hold (a non-empty history, `q = 900`), and the p90 of four values leaves at least 90 % at or below it. -/
++example : 900 * [50, 10, 90, 30].length ≤ 1000 * [50, 10, 90, 30].countP (fun x => decide (x ≤ Flow.quantile [50, 10, 90, 30] 900)) :=
++  quantile_share _ 900 (by decide) (by simp)
++
++theorem quantile?_mem (h : List Nat) (q v : Nat) (hv : quantile? h q = some v) : v ∈ h := by
++  unfold quantile? at hv
++  split at hv
++  · simp at hv
++  · simp at hv; subst hv; exact Flow.quantile_mem h q ‹_›
++theorem quantile?_nil (q : Nat) : quantile? [] q = none := by simp [quantile?]
++example : quantile? [50, 10, 90, 30] 900 = some 90 := by simp [quantile?, Flow.quantile_ex10]
++example : quantile? [50, 10, 90, 30] 500 = some 50 := by simp [quantile?, Flow.quantile_ex10]
++
++/-! ## Groups: by host, by project, by kind -/
++
++/-- The figures of the rows of one key. -/
++structure Group where
++  key : String
++  rows : Nat
++  landed : Nat
++  blocked : Nat
++  cancelled : Nat
++  spentPico : Nat
++  calls : Nat
++  deriving DecidableEq, Repr
++
++def groupOf (key : Row → String) (rs : List Row) (k : String) : Group :=
++  let g := rs.filter fun r => key r == k
++  { key := k, rows := g.length, landed := g.countP landed, blocked := g.countP blocked, cancelled := g.countP cancelled,
++    spentPico := sumOf (·.spentPico) g, calls := sumOf (·.calls) g }
++
++/-- The keys, each once, in key order. -/
++def keysOf (key : Row → String) (rs : List Row) : List String := ((uniq (rs.map key)).mergeSort fun a b => decide (a ≤ b))
++
++def groups (key : Row → String) (rs : List Row) : List Group := (keysOf key rs).map (groupOf key rs)
++
++theorem keysOf_perm (key : Row → String) (rs : List Row) : (keysOf key rs).Perm (uniq (rs.map key)) := List.mergeSort_perm _ _
++
++theorem groups_keys (key : Row → String) (rs : List Row) : (groups key rs).map (·.key) = keysOf key rs := by
++  simp [groups, groupOf, Function.comp_def]
++
++/-- A group per key, each key once. -/
++theorem groups_keys_nodup (key : Row → String) (rs : List Row) : ((groups key rs).map (·.key)).Nodup := by
++  rw [groups_keys]; exact (keysOf_perm key rs).nodup_iff.2 (uniq_nodup _)
++
++/-- Every row is in the group of its key. -/
++theorem groups_cover (key : Row → String) (rs : List Row) (r : Row) (h : r ∈ rs) : ∃ g ∈ groups key rs, g.key = key r := by
++  refine ⟨groupOf key rs (key r), List.mem_map.2 ⟨key r, ?_, rfl⟩, rfl⟩
++  exact (keysOf_perm key rs).mem_iff.2 ((mem_uniq _ _).2 (List.mem_map.2 ⟨r, h, rfl⟩))
++
++/-- A group's three counts add up to its rows. -/
++theorem groupOf_split (key : Row → String) (rs : List Row) (k : String) :
++    (groupOf key rs k).rows = (groupOf key rs k).landed + (groupOf key rs k).blocked + (groupOf key rs k).cancelled := length_split _
++
++theorem groupOf_rows (key : Row → String) (rs : List Row) (k : String) : (groupOf key rs k).rows = rs.countP fun r => key r == k := by
++  simp [groupOf, List.countP_eq_length_filter]
++
++example : (groups Row.host []) = [] := by simp [groups, keysOf, uniq]
++
++/-! ## Busy workers, against Flow -/
++
++/-- A row as a visit of the system: it was in it for its wall seconds, up to its finish. -/
++def visit (r : Row) (w : Nat) : Flow.Visit := ⟨r.tick - w, r.tick, Nat.sub_le _ _⟩
++def visits (rs : List Row) : List Flow.Visit := rs.filterMap fun r => r.wallS.map (visit r)
++def wallSum (rs : List Row) : Nat := sumOf (·.wallS) rs
++
++/-- The average number of busy workers over the window, in millionths: wall seconds over the window's length (none for an empty window). -/
++def busyMicro (w : Window) (rs : List Row) : Option Nat := if w.len = 0 then none else some (wallSum rs * 1000000 / w.len)
++
++/-- When every wall fits before its row's finish, the time the visits spent is the wall sum. -/
++theorem totalTime_visits (rs : List Row) (h : ∀ r ∈ rs, ∀ v, r.wallS = some v → v ≤ r.tick) : Flow.totalTime (visits rs) = wallSum rs := by
++  induction rs with
++  | nil => simp [visits, Flow.totalTime, wallSum, sumOf]
++  | cons r t ih =>
++    have iht := ih (fun x hx => h x (List.mem_cons_of_mem _ hx))
++    unfold visits wallSum sumOf at *
++    cases hw : r.wallS with
++    | none => simpa [List.filterMap_cons, hw] using iht
++    | some v =>
++      have hv := h r (List.mem_cons_self ..) v hw
++      simp only [List.filterMap_cons, hw, Option.map_some, Flow.totalTime, List.map_cons, List.sum_cons] at *
++      simp only [visit, Nat.sub_sub_self hv]
++      omega
++
++/-- **Little's law on the window**: the rows of the window are visits that have left by its end, and the area under the number of busy workers over the ticks before the window's end is exactly the wall sum. -/
++theorem busy_area (w : Window) (rs : List Row) (hin : ∀ r ∈ rs, inWin w r = true) (h : ∀ r ∈ rs, ∀ v, r.wallS = some v → v ≤ r.tick) :
++    Flow.area (visits rs) (w.start + w.len) = wallSum rs := by
++  rw [← totalTime_visits rs h, ← Flow.little_identity]
++  intro v hv
++  obtain ⟨r, hr, hvr⟩ := List.mem_filterMap.1 hv
++  obtain ⟨x, _, rfl⟩ := Option.map_eq_some_iff.1 hvr
++  have := hin r hr
++  simp [inWin, visit] at this ⊢
++  omega
++
++/-- The busy figure is the wall sum over the length, floored: `b · len ≤ wall · 10⁶ < (b + 1) · len`. -/
++theorem busy_bounds (w : Window) (rs : List Row) (b : Nat) (h : busyMicro w rs = some b) :
++    b * w.len ≤ wallSum rs * 1000000 ∧ wallSum rs * 1000000 < w.len * (b + 1) := by
++  unfold busyMicro at h
++  split at h
++  · simp at h
++  · simp at h; subst h
++    exact ⟨Nat.div_mul_le_self _ _, Nat.lt_mul_div_succ _ (by omega)⟩
++
++example : busyMicro ⟨0, 86400⟩ [{ tick := 100, host := "h", project := "p", fate := .cancelled, wallS := some 43200 }] = some 500000 := by decide
++example : busyMicro ⟨0, 0⟩ [] = none := rfl
++
++/-! ## The report -/
++
++/-- Whole or partial days of the window. -/
++def buckets (w : Window) : Nat := (w.len + daySeconds - 1) / daySeconds
++def dayOf (w : Window) (r : Row) : Nat := (r.tick - w.start) / daySeconds
++/-- Landed rows per day of the window, the first day first. -/
++def perDay (w : Window) (rs : List Row) : List Nat := (List.range (buckets w)).map fun i => (rs.filter landed).countP fun r => dayOf w r == i
++
++structure Report where
++  window : Window
++  rows : Nat
++  landed : Nat
++  blocked : Nat
++  cancelled : Nat
++  landedPerDay : List Nat
++  wallP50 : Option Nat
++  wallP90 : Option Nat
++  firstTry : Option Nat
++  calls : Nat
++  spentPico : Nat
++  cacheShare : Option Nat
++  busyMicro : Option Nat
++  failure : Option Nat
++  hosts : List Group
++  projects : List Group
++  notLanded : List Group
++  deriving DecidableEq, Repr
++
++def walls (rs : List Row) : List Nat := (rs.filter landed).filterMap (·.wallS)
++
++/-- The health report of the rows that finished in the window. -/
++def report (w : Window) (all : List Row) : Report :=
++  let rs := all.filter (inWin w)
++  let ls := rs.filter landed
++  let tok := rs.filterMap fun r => match r.promptTokens, r.cachedTokens with | some p, some c => some (p, c) | _, _ => none
++  let tried := ls.filterMap (·.rounds)
++  { window := w, rows := rs.length, landed := rs.countP landed, blocked := rs.countP blocked, cancelled := rs.countP cancelled,
++    landedPerDay := perDay w rs, wallP50 := quantile? (walls rs) 500, wallP90 := quantile? (walls rs) 900,
++    firstTry := share (tried.countP (· == 1)) tried.length, calls := sumOf (·.calls) rs, spentPico := sumOf (·.spentPico) rs,
++    cacheShare := share (tok.map (·.2)).sum (tok.map (·.1)).sum, busyMicro := busyMicro w rs,
++    failure := share (rs.countP blocked) (rs.countP landed + rs.countP blocked),
++    hosts := groups Row.host rs, projects := groups Row.project rs, notLanded := groups kindOf (rs.filter blocked) }
++
++/-- **The counts partition the rows**: landed, blocked and cancelled add up to the rows of the window. -/
++theorem report_partition (w : Window) (rs : List Row) : let r := report w rs; r.rows = r.landed + r.blocked + r.cancelled := length_split _
++
++/-- The empty report of a window. -/
++def empty (w : Window) : Report :=
++  { window := w, rows := 0, landed := 0, blocked := 0, cancelled := 0, landedPerDay := (List.range (buckets w)).map fun _ => 0, wallP50 := none, wallP90 := none,
++    firstTry := none, calls := 0, spentPico := 0, cacheShare := none, busyMicro := busyMicro w [], failure := none, hosts := [], projects := [], notLanded := [] }
++
++/-- **An empty window gives the stated empty report**: counts 0, every share and quantile `none`; no division by zero. -/
++theorem report_nil (w : Window) : report w [] = empty w := by
++  simp [report, empty, perDay, walls, quantile?, share, groups, keysOf, uniq, sumOf]
++
++/-- The same for rows that all fall outside the window. -/
++theorem report_outside (w : Window) (rs : List Row) (h : ∀ r ∈ rs, inWin w r = false) : report w rs = empty w := by
++  have : rs.filter (inWin w) = [] := List.filter_eq_nil_iff.2 (fun r hr => by simp [h r hr])
++  have e := report_nil w
++  simp only [report] at e ⊢
++  rw [this]; simpa using e
++
++/-- **The failure share's numerator and denominator are the stated sets**: blocked rows over landed plus blocked rows of the window. -/
++theorem failure_eq (w : Window) (rs : List Row) :
++    (report w rs).failure = share ((rs.filter (inWin w)).countP blocked) ((rs.filter (inWin w)).countP landed + (rs.filter (inWin w)).countP blocked) := rfl
++
++/-- Cancelled rows are excluded: a cancelled row changes neither the numerator nor the denominator. -/
++theorem failure_ignores_cancelled (w : Window) (rs : List Row) (c : Row) (hc : cancelled c = true) :
++    (report w (c :: rs)).failure = (report w rs).failure := by
++  simp only [report, List.filter_cons]
++  split <;> simp [List.countP_cons]
++  all_goals (cases h : c.fate <;> simp_all [landed, blocked, cancelled])
++
++theorem countP_lt_succ {α : Type} (f : α → Nat) (n : Nat) (xs : List α) :
++    xs.countP (fun x => decide (f x < n + 1)) = xs.countP (fun x => decide (f x < n)) + xs.countP (fun x => f x == n) := by
++  induction xs with
++  | nil => simp
++  | cons x t ih =>
++    simp only [List.countP_cons, ih]
++    by_cases h1 : f x < n
++    · have : f x ≠ n := by omega
++      simp [h1, this, show f x < n + 1 by omega]; omega
++    · by_cases h2 : f x = n
++      · simp [h2]; omega
++      · have : ¬ f x < n + 1 := by omega
++        simp [h1, h2, this]
++
++theorem sum_days {α : Type} (f : α → Nat) (xs : List α) (n : Nat) :
++    ((List.range n).map fun i => xs.countP fun x => f x == i).sum = xs.countP fun x => decide (f x < n) := by
++  induction n with
++  | zero => simp
++  | succ n ih => rw [List.range_succ, List.map_append, List.sum_append, ih, countP_lt_succ]; simp
++
++/-- The days add up to the landed rows: a row in the window is in a day the window has. -/
++theorem landedPerDay_sum (w : Window) (rs : List Row) : (report w rs).landedPerDay.sum = (report w rs).landed := by
++  simp only [report, perDay]
++  rw [sum_days (dayOf w), List.countP_eq_length_filter, List.countP_eq_length_filter]
++  simp only [List.filter_filter]
++  congr 1
++  apply List.filter_congr
++  intro r hr
++  by_cases hi : inWin w r = true
++  · simp only [inWin, decide_eq_true_eq] at hi
++    have : dayOf w r < buckets w := by
++      simp only [dayOf, buckets, daySeconds]
++      rw [Nat.div_lt_iff_lt_mul (by omega)]
++      omega
++    simp [this, hi, inWin, Bool.and_comm]
++  · simp [hi, Bool.and_comm]
++
++/-- Non-vacuity: one landed row at the 100th second of a one-day window is one landed row on day 0. -/
++example : (report ⟨0, 86400⟩ [{ tick := 100, host := "h", project := "p", fate := .landed none }]).landedPerDay = [1] := by decide
++
++end LungSpec.HealthReport
+diff --git c/spec/LungSpec/HealthRun.lean i/spec/LungSpec/HealthRun.lean
+new file mode 100644
+index 0000000..c42a3ef
+--- /dev/null
++++ i/spec/LungSpec/HealthRun.lean
+@@ -0,0 +1,177 @@
++import Lean.Data.Json
++import LungSpec.HealthReport
++import LungSpec.QueueCli
++import LungSpec.FleetViewRun
++/-! # LungSpec.HealthRun: `lung-queue health [--human] [DAYS]` as a program the interpreter only performs, **unwired** into every loop (it reads and prints)
++
++The same pattern as `LungSpec.FleetViewRun`: the PROGRAM is this function of its ports; the boundary (`Lung.PoolQueue`, with `fleet-view`'s ports) reads the queue's outcome rows and the clock and prints what `run` hands it. Every branch, count and comparison is HERE. Nothing here names a host, a project, a person or a service.
++
++* THE ROWS (`rowOf`, `readAll`): each outcome line is read by `FleetProject.finishedOf` (tick, host, project, fate, spend, wall) and the body's `rounds`, `calls`, `promptTokens`, `cachedTokens` (absent or null is `none`, never 0). A line that cannot be read is COUNTED (`unreadable` in the document), never skipped silently and never the end of the report (`readAll_count`).
++* THE WINDOW (`windowOf`): `DAYS` whole days ending at the clock (`now` inclusive); with no `DAYS` it is everything on record, from the earliest row to `now` (`windowOf_none_covers`: every row not after `now` is in it). There is no default number of days of ours. A window never starts before the epoch and `0` days is the empty window.
++* THE DOCUMENT (`document`): ONE canonical JSON object, shares in millionths, money in pico-dollars, a figure with no denominator `null`; `render` is its compact text. `human` is a function of the same record (percentages and dollars by integer arithmetic).
++* THE PROGRAM (`run`): the outcomes, then the clock; a failure of the store ends the run with its exit code and one line on stderr, nothing printed; else the text is printed once and the exit is 0.
++
++Proved (each with a witness): `readAll_count`, `windowOf_end`, `windowOf_none_covers`, `windowOf_days_len`, `windowOf_zero`, `run_unreachable`, `run_prints_once`; the figures themselves are `HealthReport`'s. -/
++namespace LungSpec.HealthRun
++open Lean LungSpec.HealthReport LungSpec.FleetProject LungSpec.PoolRowsRead
++
++/-- An outcome row as the report reads it. -/
++def rowOf (j : Json) : Except String Row := do
++  let f ← finishedOf j
++  let b ← record j "body"
++  return { tick := f.tick, host := f.host, project := f.project.getD "", fate := f.fate, spentPico := f.spentPico, wallS := f.wallS,
++           rounds := ← number? b "rounds", calls := ← number? b "calls", promptTokens := ← number? b "promptTokens", cachedTokens := ← number? b "cachedTokens" }
++
++/-- The rows the lines give, and how many lines could not be read. -/
++def readAll (lines : List String) : List Row × Nat :=
++  let rows := lines.filterMap fun l => match Json.parse l with | .error _ => none | .ok j => (rowOf j).toOption
++  (rows, lines.length - rows.length)
++
++/-- Nothing is lost: the rows and the unreadable lines are the lines. -/
++theorem readAll_count (lines : List String) : (readAll lines).1.length + (readAll lines).2 = lines.length := by
++  have := List.length_filterMap_le (fun l => match Json.parse l with | .error _ => none | .ok j => (rowOf j).toOption) lines
++  simp only [readAll]; omega
++
++example : readAll [] = ([], 0) := rfl
++/-- Non-vacuity of the reading: an outcome row as the store writes it is read, with the numbers its body does not report `none`. -/
++example : rowOf (Json.mkObj [("msg_id", toJson 1), ("id", Json.str "a"), ("gen", toJson 1), ("host", Json.str "h"), ("at", toJson 5),
++    ("body", Json.mkObj [("outcome", Json.str "cancelled")])]) = .ok { tick := 5, host := "h", project := "", fate := .cancelled } := by decide +kernel
++/-- A row with no `body` is not read (the line is then counted in `unreadable`). -/
++example : (rowOf (Json.mkObj [("msg_id", toJson 1)])).toOption = none := by decide +kernel
++
++/-- The window: `DAYS` days ending at `now` inclusive, or all of the record. -/
++def windowOf (days : Option Nat) (now : Nat) (rows : List Row) : Window :=
++  match days with
++  | some d => { start := now + 1 - min (d * daySeconds) (now + 1), len := min (d * daySeconds) (now + 1) }
++  | none => let s := rows.foldl (fun a r => min a r.tick) (now + 1); { start := s, len := now + 1 - s }
++
++/-- Every window ends just after `now`: the clock is the end, a row at `now` is in. -/
++theorem windowOf_end (days : Option Nat) (now : Nat) (rows : List Row) : (windowOf days now rows).start + (windowOf days now rows).len = now + 1 := by
++  cases days with
++  | some d => simp only [windowOf]; have := Nat.min_le_right (d * daySeconds) (now + 1); omega
++  | none =>
++    simp only [windowOf]
++    have h : ∀ (l : List Row) (a : Nat), l.foldl (fun a r => min a r.tick) a ≤ a := by
++      intro l; induction l with
++      | nil => intro a; simp
++      | cons r t ih => intro a; exact Nat.le_trans (ih _) (Nat.min_le_left _ _)
++    have := h rows (now + 1); omega
++
++theorem windowOf_days_len (d now : Nat) (rows : List Row) : (windowOf (some d) now rows).len ≤ d * daySeconds := Nat.min_le_left _ _
++
++theorem windowOf_zero (now : Nat) (rows : List Row) : (windowOf (some 0) now rows).len = 0 := by simp [windowOf]
++
++/-- With no `DAYS` the window holds every row that is not after the clock. -/
++theorem windowOf_none_covers (now : Nat) (rows : List Row) (r : Row) (hr : r ∈ rows) (ht : r.tick ≤ now) : inWin (windowOf none now rows) r = true := by
++  have h : ∀ (l : List Row) (a : Nat), r ∈ l → l.foldl (fun a r => min a r.tick) a ≤ r.tick := by
++    intro l; induction l with
++    | nil => intro a h; simp at h
++    | cons x t ih =>
++      intro a h
++      simp only [List.foldl_cons]
++      rcases List.mem_cons.1 h with rfl | h
++      · have g : ∀ (l : List Row) (a : Nat), l.foldl (fun a r => min a r.tick) a ≤ a := by
++          intro l; induction l with
++          | nil => intro a; simp
++          | cons r t ih => intro a; exact Nat.le_trans (ih _) (Nat.min_le_left _ _)
++        exact Nat.le_trans (g t _) (Nat.min_le_right _ _)
++      · exact ih _ h
++  have := h rows (now + 1) hr
++  have e := windowOf_end none now rows
++  simp only [inWin, decide_eq_true_eq]
++  simp only [windowOf] at e ⊢
++  omega
++
++example : windowOf (some 1) 100000 [] = ⟨100001 - 86400, 86400⟩ := rfl
++example : windowOf (some 1) 10 [] = ⟨0, 11⟩ := rfl
++example : windowOf none 100 [{ tick := 40, host := "h", project := "p", fate := .cancelled }] = ⟨40, 61⟩ := by decide
++
++/-! ## The document and the human text -/
++
++def num (n : Nat) : Json := toJson n
++def opt (o : Option Nat) : Json := match o with | some n => toJson n | none => Json.null
++
++def groupJson (g : Group) : Json :=
++  Json.mkObj [("key", Json.str g.key), ("rows", num g.rows), ("landed", num g.landed), ("blocked", num g.blocked), ("cancelled", num g.cancelled),
++    ("spent_pico", num g.spentPico), ("calls", num g.calls)]
++
++/-- The canonical document of a report (and of the count of lines that could not be read). -/
++def document (r : Report) (unreadable : Nat) : Json :=
++  Json.mkObj [("window", Json.mkObj [("start", num r.window.start), ("length_seconds", num r.window.len)]), ("unreadable", num unreadable),
++    ("rows", num r.rows), ("landed", num r.landed), ("blocked", num r.blocked), ("cancelled", num r.cancelled),
++    ("landed_per_day", Json.arr (r.landedPerDay.map num).toArray), ("wall_p50_s", opt r.wallP50), ("wall_p90_s", opt r.wallP90),
++    ("first_try_micro", opt r.firstTry), ("calls", num r.calls), ("spent_pico", num r.spentPico), ("cache_micro", opt r.cacheShare),
++    ("busy_workers_micro", opt r.busyMicro), ("failure_micro", opt r.failure),
++    ("hosts", Json.arr (r.hosts.map groupJson).toArray), ("projects", Json.arr (r.projects.map groupJson).toArray),
++    ("not_landed", Json.arr (r.notLanded.map groupJson).toArray)]
++
++def render (r : Report) (unreadable : Nat) : String := (document r unreadable).compress
++
++/-- A share in millionths as a percentage with two decimals (`1/3` is `33.33%`); none is a dash. -/
++def pct (o : Option Nat) : String :=
++  match o with
++  | none => "-"
++  | some m => s!"{m / 10000}.{if m % 10000 / 100 < 10 then "0" else ""}{m % 10000 / 100}%"
++
++/-- Pico-dollars as dollars with two decimals. -/
++def usd (p : Nat) : String := s!"${p / 10 ^ 12}.{if p % 10 ^ 12 / 10 ^ 10 < 10 then "0" else ""}{p % 10 ^ 12 / 10 ^ 10}"
++
++example : pct (some 333333) = "33.33%" ∧ pct (some 50000) = "5.00%" ∧ pct none = "-" := by decide +kernel
++example : usd 1234000000000 = "$1.23" ∧ usd 0 = "$0.00" := by decide +kernel
++
++def secs (o : Option Nat) : String := match o with | some n => s!"{n}s" | none => "-"
++
++def groupLine (g : Group) : String := s!"  {g.key}: {g.rows} rows, {g.landed} landed, {g.blocked} blocked, {g.cancelled} cancelled, {g.calls} calls, {usd g.spentPico}"
++
++/-- The human text: a function of the report alone. -/
++def human (r : Report) (unreadable : Nat) : String :=
++  let busy := match r.busyMicro with | some m => s!"{m / 1000000}.{(m % 1000000) / 10000}" | none => "-"
++  "\n".intercalate (
++    [s!"rows {r.rows}: landed {r.landed}, blocked {r.blocked}, cancelled {r.cancelled} ({unreadable} unreadable)",
++     s!"landed per day: {r.landedPerDay}", s!"wall p50 {secs r.wallP50}, p90 {secs r.wallP90}; first try {pct r.firstTry}; failure {pct r.failure}",
++     s!"calls {r.calls}, cost {usd r.spentPico}, cache {pct r.cacheShare}, busy workers {busy}", "hosts:"] ++ r.hosts.map groupLine ++ ["projects:"] ++ r.projects.map groupLine
++    ++ ["not landed, by kind:"] ++ r.notLanded.map groupLine)
++
++/-! ## The program -/
++
++/-- The ports are `fleet-view`'s (`FleetViewRun.Ports`): the program uses only `outcomes`, `nowMs`, `out` and `errLine`, so the boundary binds nothing new. -/
++abbrev Ports := FleetViewRun.Ports
++
++/-- `lung-queue health [--human] [DAYS]`. -/
++def run {m : Type → Type} [Monad m] (p : Ports m) (days : Option Nat) (asText : Bool) : m Nat := do
++  match ← p.outcomes with
++  | .error e => do p.errLine e.message; pure e.exit
++  | .ok lines =>
++    let now := (← p.nowMs) / 1000
++    let (rows, bad) := readAll lines
++    let r := report (windowOf days now rows) rows
++    p.out (if asText then human r bad else render r bad)
++    pure QueueCli.exitOk
++
++inductive Seen where
++  | outcomes | now | out (t : String) | errLine (t : String)
++  deriving DecidableEq, Repr
++
++def tracePorts (outs : Except QueueCli.Err (List String)) (ms : Nat) : Ports (StateM (List Seen)) where
++  env _ := pure none
++  readFile _ := pure none
++  listDir _ := pure none
++  snapshot := pure (.ok [])
++  outcomes := do modify (· ++ [.outcomes]); pure outs
++  mtime _ := pure none
++  nowMs := do modify (· ++ [.now]); pure ms
++  out t := modify (· ++ [.out t])
++  errLine t := modify (· ++ [.errLine t])
++
++/-- An unreachable or refusing store: its exit code, one line on stderr, the clock never read, nothing printed. -/
++theorem run_unreachable (e : QueueCli.Err) (ms : Nat) (days : Option Nat) (t : Bool) :
++    (run (tracePorts (.error e) ms) days t).run [] = (e.exit, [.outcomes, .errLine e.message]) := by
++  simp [run, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
++
++/-- A store that answers: the document is printed ONCE, and the exit is 0. -/
++theorem run_prints_once (lines : List String) (ms : Nat) (days : Option Nat) :
++    (run (tracePorts (.ok lines) ms) days false).run [] =
++      (QueueCli.exitOk, [.outcomes, .now, .out (render (report (windowOf days (ms / 1000) (readAll lines).1) (readAll lines).1) (readAll lines).2)]) := by
++  simp [run, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
++
++end LungSpec.HealthRun
+diff --git c/spec/LungSpec/QueueCli.lean i/spec/LungSpec/QueueCli.lean
+index cc4cee2..45c7600 100644
+--- c/spec/LungSpec/QueueCli.lean
++++ i/spec/LungSpec/QueueCli.lean
+@@ -113,18 +113,19 @@ inductive Cmd where
+   | blocks (file : String) (o : BlocksOpts)
+   | fleetView (tenant : String)
+   | fleetPublish (tenant : String)
++  | health (days : Option Nat) (human : Bool)
+   | ping
+   deriving Repr
+ 
+ /-- The word that names the command. -/
+ def Cmd.word : Cmd → String
+   | .send .. => "send" | .claim .. => "claim" | .renew .. => "renew" | .finish .. => "finish" | .snapshot .. => "snapshot" | .outcomes .. => "outcomes"
+-  | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .blocks .. => "blocks" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .ping => "ping"
++  | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .blocks .. => "blocks" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .health .. => "health" | .ping => "ping"
+ 
+ /-- The verbs, in the usage text's order. -/
+-def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "ping"]
++def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "health", "ping"]
+ 
+-def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | fleet-view TENANT | fleet-publish TENANT | ping (fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
++def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
+ 
+ /-- A line the tool will not run. -/
+ inductive Refusal where
+@@ -159,6 +160,16 @@ def num (s : String) : Except Refusal Nat :=
+   | some n => .ok n
+   | none => .error (.notNumber s)
+ 
++/-- `health`'s words: `[--human] [DAYS]` in either order, a number of days or none; anything else is a refusal. -/
++def parseHealth : List String → Except Refusal Cmd
++  | [] => pure (.health none false)
++  | ["--human"] => pure (.health none true)
++  | [d] => do let n ← num d; pure (.health (some n) false)
++  | ["--human", d] => do let n ← num d; pure (.health (some n) true)
++  | [d, "--human"] => do let n ← num d; pure (.health (some n) true)
++  | _ => .error .usage
++
++
+ /-- The command line as a typed command or a refusal. Numbers are read left to right, so the first one that is not a number is the one named. A send's body defaults to `{}` and its delay to `0`; a claim's id `-` is the head of the queue. -/
+ def parse : List String → Except Refusal Cmd
+   | "send" :: q :: id :: rest => do
+@@ -190,9 +201,20 @@ def parse : List String → Except Refusal Cmd
+     pure (.blocks f o)
+   | ["fleet-view", t] => pure (.fleetView t)
+   | ["fleet-publish", t] => pure (.fleetPublish t)
++  | "health" :: rest => parseHealth rest
+   | ["ping"] => pure .ping
+   | _ => .error .usage
+ 
++/-- `health`'s parse is a `health` command. -/
++theorem parseHealth_word (rest : List String) (c : Cmd) (h : parseHealth rest = .ok c) : c.word = "health" := by
++  unfold parseHealth at h
++  split at h
++  · cases h; rfl
++  · cases h; rfl
++  all_goals first
++    | (simp only [bind, Except.bind, pure, Except.pure] at h; split at h <;> first | (cases h; rfl) | (cases h))
++    | cases h
++
+ /-- The empty line is a usage refusal. -/
+ theorem parse_nil : parse [] = .error .usage := rfl
+ 
+@@ -240,6 +262,8 @@ theorem parse_word (args : List String) (c : Cmd) (h : parse args = .ok c) : arg
+     · cases h; rfl
+   · cases h; rfl
+   · cases h; rfl
++  · rename_i rest
++    simp [parseHealth_word rest c h]
+   · cases h; rfl
+   · cases h
+ 
+@@ -264,6 +288,13 @@ theorem parse_blocks_bad : parse ["blocks", "cur", "--now"] = .error .usage ∧
+ theorem parse_fleet_view : parse ["fleet-view", "t"] = .ok (.fleetView "t") ∧ parse ["fleet-view"] = .error .usage ∧ parse ["fleet-view", "a", "b"] = .error .usage := ⟨rfl, rfl, rfl⟩
+ /-- `fleet-publish` takes exactly one word, the tenant. -/
+ theorem parse_fleet_publish : parse ["fleet-publish", "t"] = .ok (.fleetPublish "t") ∧ parse ["fleet-publish"] = .error .usage ∧ parse ["fleet-publish", "a", "b"] = .error .usage := ⟨rfl, rfl, rfl⟩
++/-- `health` takes `[--human] [DAYS]`: no word, days, the flag, both in either order; a word that is no number is refused naming it, more words are a usage refusal. -/
++theorem parse_health (n : Nat) (h : num "7" = .ok n) : parse ["health"] = .ok (.health none false) ∧ parse ["health", "--human"] = .ok (.health none true)
++    ∧ parse ["health", "7"] = .ok (.health (some n) false) ∧ parse ["health", "7", "--human"] = .ok (.health (some n) true)
++    ∧ parse ["health", "--human", "7"] = .ok (.health (some n) true) ∧ parse ["health", "1", "2", "3"] = .error .usage := by
++  refine ⟨rfl, rfl, ?_, ?_, ?_, rfl⟩ <;> simp [parse, parseHealth, h, bind, Except.bind, pure, Except.pure]
++theorem parse_health_not_number (h : "x".toNat? = none) : parse ["health", "x"] = .error (.notNumber "x") := by
++  simp [parse, parseHealth, num, h, bind, Except.bind]
+ theorem parse_cancel : parse ["cancel", "pool", "x"] = .ok (.cancel "pool" "x") := rfl
+ 
+ /-- The wrong number of words for a verb is a usage refusal. -/
+@@ -315,6 +346,7 @@ structure Handlers (α : Type) where
+   blocks : String → BlocksOpts → α
+   fleetView : String → α
+   fleetPublish : String → α
++  health : Option Nat → Bool → α
+   ping : α
+ 
+ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
+@@ -331,10 +363,11 @@ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
+   | .blocks f o => h.blocks f o
+   | .fleetView t => h.fleetView t
+   | .fleetPublish t => h.fleetPublish t
++  | .health d t => h.health d t
+   | .ping => h.ping
+ 
+ /-- The handlers that rebuild the command: a handler gets exactly the fields the line carried. -/
+-def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .blocks, .fleetView, .fleetPublish, .ping⟩
++def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .blocks, .fleetView, .fleetPublish, .health, .ping⟩
+ 
+ theorem dispatch_id (c : Cmd) : c.dispatch Handlers.id = c := by
+   cases c <;> rfl
+diff --git c/spec/LungSpec/ReportedUsage.lean i/spec/LungSpec/ReportedUsage.lean
+new file mode 100644
+index 0000000..7137bb3
+--- /dev/null
++++ i/spec/LungSpec/ReportedUsage.lean
+@@ -0,0 +1,481 @@
++import Lean.Data.Json
++import LungSpec.JsonRead
++/-! # ReportedUsage: the cost a provider reports for one call, typed, read fail-closed, and checked against its own parts
++
++**Decision 0071** (the allowance abstraction: a cost function per model and allowance, whose source is either computed
++from prices or REPORTED by the provider). This module is the REPORTED source for a provider that bills per token and
++says, in every chat-completion response, what the call cost and at which rates.
++
++**The finding** (measured 2026-11-21 against the live provider). Every response carries a top-level object
++`copilot_usage` with the typed shape
++
++    {"token_details":[{"batch_size":B,"cost_per_batch":N,"model":"M","token_count":K,"token_type":T}, ...],
++     "total_nano_aiu":TOTAL}
++
++with `T` one of `input`, `cache_read`, `cache_write`, `output` (reasoning tokens are billed as output). `cost_per_batch`
++is the provider's price, in nano-AIU, of `batch_size` tokens. A model priced at 150 credits per million input tokens,
++7.5 cached and 750 output has `cost_per_batch` 150000000000, 7500000000, 0, 750000000000 for `batch_size` 1000000; a
++call of 35 input and 16 output tokens reported `total_nano_aiu` 17250000 = 35*150e9/1e6 + 16*750e9/1e6, exactly. So the
++provider tells us each call's exact cost AND the rates it used: no price table of ours is needed for it, and our
++per-token prices cannot drift from it.
++
++**Whose names these are.** The field names above (`copilot_usage`, `token_details`, `total_nano_aiu`, `batch_size`,
++`cost_per_batch`, `token_count`, `token_type`, `input`, `cache_read`, `cache_write`, `output`) are a provider's WIRE
++FORMAT that we read, not ours. They live in this module and nowhere else in `spec/`: the harness never sees them. The
++reader (`readResponse`) is an ADAPTER behind the usage port: what crosses the port is a `Reading` (an amount in
++nano-AIU, or `unreported`), and nothing else names the provider. The enumeration of token types is a closed set of
++wire tokens decoded against a grammar (a JSON string against four literals), not a reading of prose.
++
++**What is decided, and how it fails.**
++
++* **The decoder is fail-closed** (`decode`, `readResponse`): a field that is missing or of the wrong JSON type is a typed
++  refusal that names its path (`DecodeError.missing`, `.wrongType`; for example `copilot_usage.token_details[2].token_count`);
++  an UNKNOWN `token_type` is a refusal (`.unknownTokenType`), never skipped (a token class we do not know is money we
++  cannot place); a `batch_size` of 0 is a refusal (`.zeroBatch`: a rate per zero tokens is no rate, and the recomputation
++  would divide by it). **No field has a default, and none defaults to zero.**
++* **A response with NO `copilot_usage` is NOT zero cost**: it is `Reading.unreported`, a constructor of its own.
++  `copilot_usage` present but `null` or not an object is a refusal, not an absence.
++* **An allowance whose cost function is `reported` refuses to account for an unreported call** (`costOfReading`,
++  `unreported_refused`, `unreported_ne_ok`): it is the error `unreported`, which can never be an amount, `0` included. This
++  is the rule `docs/limits.md` ("never zero and never a guess") and `Spend.callCost` (`unpriced`) already state, for the
++  reported source. The cost-function variant `reported` of decision 0071 §2 is this function.
++* **The provider's number is the cost** (`costNano` is `total_nano_aiu`, as the provider wrote it). The parts are a CHECK on
++  it, never a replacement: `recomputedNano` is the sum over the details of `token_count * cost_per_batch / batch_size`.
++  That division is **exact** exactly when `batch_size` divides `token_count * cost_per_batch` (`detailExact`,
++  `detailNano_exact`). When it is not exact the recomputation is the floor of each term (a lower bound that loses less
++  than one nano-AIU a term, `detailNano_lt`), and **nothing is rounded silently**: the verdict (`consistency`) is then
++  `inexact`, which is never `agrees` (`consistency_agrees_iff`): we do not claim a match we did not compute.
++* **The unit.** One AI credit is 0.01 USD and one AIU is one credit, so one nano-AIU (1e-9 credit) is 1e-11 USD, that is
++  10 picodollars (`picoPerNano`, `toPico`; 1 USD = 10^12 `Spend.Pico`). The conversion is an exact multiplication in
++  `Nat` (`toPico_exact`, additive and monotone); it is a unit of the provider's credit, not a price of a model.
++
++**What is proved** (witnesses at the end of the file, `## Non-vacuity`): decoding what `toJson` wrote returns the value for
++every well-formed one (`decode_toJson`, `readResponse_wrapped`); a response without the field is `unreported`
++(`readResponse_absent`); `recomputedNano` is the sum of its parts (`recomputedNano_cons`, `_append`, `_eq_sum`);
++`consistency = agrees` iff every term is exact and the two totals are equal (`consistency_agrees_iff`), and when every
++term is exact iff the totals are equal (`consistency_agrees_exact`); `toPico` is exact, additive, monotone and injective.
++
++**What is not proved**: that the provider's totals and rates are true (a boundary, `docs/trust-boundary.md`); that
++`Json.parse` reads the wire as the grammar says (the toolchain). **Unwired**: no `impl/` module imports this file, and
++nothing here performs I/O or names a model or a limit. -/
++open Lean LungSpec.Records
++
++namespace LungSpec.ReportedUsage
++
++/-! ## The closed types -/
++
++/-- The class of tokens a detail bills: the four the provider names. A closed set: any other wire token is refused. -/
++inductive TokenType where
++  | input
++  | cacheRead
++  | cacheWrite
++  | output
++  deriving DecidableEq, Repr
++
++/-- The provider's wire token of a type. -/
++def TokenType.wire : TokenType → String
++  | .input => "input"
++  | .cacheRead => "cache_read"
++  | .cacheWrite => "cache_write"
++  | .output => "output"
++
++/-- A wire token as a type; any other text is `none` (the decoder refuses it). -/
++def TokenType.ofWire : String → Option TokenType
++  | "input" => some .input
++  | "cache_read" => some .cacheRead
++  | "cache_write" => some .cacheWrite
++  | "output" => some .output
++  | _ => none
++
++theorem TokenType.ofWire_wire (t : TokenType) : TokenType.ofWire t.wire = some t := by cases t <;> rfl
++
++/-- One line of the provider's bill: `tokenCount` tokens of one class, at `costPerBatch` nano-AIU per `batchSize`
++tokens, for a model. -/
++structure TokenDetail where
++  batchSize : Nat
++  costPerBatch : Nat
++  model : String
++  tokenCount : Nat
++  tokenType : TokenType
++  deriving DecidableEq, Repr
++
++/-- What the provider reported for one call: its lines and the total it states, in nano-AIU. -/
++structure ReportedUsage where
++  details : List TokenDetail
++  totalNano : Nat
++  deriving DecidableEq, Repr
++
++/-- What a response says about a call's cost. **`unreported` is its own constructor and is not a cost of zero.** -/
++inductive Reading where
++  | unreported
++  | reported (u : ReportedUsage)
++  deriving DecidableEq, Repr
++
++/-- Why a response was refused, with the path of the field (`copilot_usage.token_details[2].token_count`). -/
++inductive DecodeError where
++  | missing (path : String)
++  | wrongType (path : String)
++  | unknownTokenType (path : String) (text : String)
++  | zeroBatch (path : String)
++  deriving DecidableEq, Repr
++
++/-! ## The decoder (fail-closed) -/
++
++/-- A JSON value is an object. -/
++def isObject : Json → Bool
++  | .obj _ => true
++  | _ => false
++
++/-- A field of an object: a value that is not an object is `wrongType` at its path, an absent key is `missing`. -/
++def getField (j : Json) (path k : String) : Except DecodeError Json :=
++  if isObject j then
++    match j.getObjVal? k with
++    | .ok v => .ok v
++    | .error _ => .error (.missing s!"{path}.{k}")
++  else .error (.wrongType path)
++
++/-- A natural-number field (no default: a missing or mistyped one is a refusal). -/
++def natField (j : Json) (path k : String) : Except DecodeError Nat := do
++  let v ← getField j path k
++  match v.getNat? with
++  | .ok n => pure n
++  | .error _ => throw (.wrongType s!"{path}.{k}")
++
++/-- A text field. -/
++def strField (j : Json) (path k : String) : Except DecodeError String := do
++  let v ← getField j path k
++  match v.getStr? with
++  | .ok s => pure s
++  | .error _ => throw (.wrongType s!"{path}.{k}")
++
++/-- The path of the `i`-th line. -/
++def idxPath (path : String) (i : Nat) : String := s!"{path}[{i}]"
++
++/-- One line of the bill. -/
++def TokenDetail.decode (path : String) (j : Json) : Except DecodeError TokenDetail := do
++  let b ← natField j path "batch_size"
++  let c ← natField j path "cost_per_batch"
++  let m ← strField j path "model"
++  let n ← natField j path "token_count"
++  let t ← strField j path "token_type"
++  match TokenType.ofWire t with
++  | none => .error (.unknownTokenType s!"{path}.token_type" t)
++  | some ty =>
++    if b = 0 then .error (.zeroBatch s!"{path}.batch_size")
++    else .ok ⟨b, c, m, n, ty⟩
++
++/-- The lines, each at its index in the path. -/
++def decodeDetails (path : String) : Nat → List Json → Except DecodeError (List TokenDetail)
++  | _, [] => pure []
++  | i, j :: js => do
++    let d ← TokenDetail.decode (idxPath path i) j
++    let ds ← decodeDetails path (i + 1) js
++    pure (d :: ds)
++
++/-- The path of the lines. -/
++def detailsPath : String := "copilot_usage.token_details"
++
++/-- The `copilot_usage` object itself. -/
++def decode (j : Json) : Except DecodeError ReportedUsage := do
++  let path := "copilot_usage"
++  let arr ← getField j path "token_details"
++  let items ← match arr.getArr? with
++    | .ok a => pure a
++    | .error _ => throw (.wrongType detailsPath)
++  let ds ← decodeDetails detailsPath 0 items.toList
++  let t ← natField j path "total_nano_aiu"
++  pure ⟨ds, t⟩
++
++/-- **A whole response**: an object without `copilot_usage` is `unreported`; with it, the decoded usage or a refusal;
++a response that is not an object is a refusal. -/
++def readResponse (resp : Json) : Except DecodeError Reading :=
++  if isObject resp then
++    match resp.getObjVal? "copilot_usage" with
++    | .error _ => .ok .unreported
++    | .ok v => (Reading.reported ·) <$> decode v
++  else .error (.wrongType "$")
++
++/-! ## The encoder (what a round trip is against) -/
++
++def TokenDetail.toJson (d : TokenDetail) : Json :=
++  Json.mkObj [("batch_size", (d.batchSize : Json)), ("cost_per_batch", (d.costPerBatch : Json)), ("model", Json.str d.model),
++    ("token_count", (d.tokenCount : Json)), ("token_type", Json.str d.tokenType.wire)]
++
++def ReportedUsage.toJson (u : ReportedUsage) : Json :=
++  Json.mkObj [("token_details", Json.arr (u.details.map TokenDetail.toJson).toArray), ("total_nano_aiu", (u.totalNano : Json))]
++
++/-- A line the decoder would accept: a rate per a positive batch. -/
++def TokenDetail.WellFormed (d : TokenDetail) : Prop := 0 < d.batchSize
++
++/-- A usage the decoder would accept: every line well formed. -/
++def ReportedUsage.WellFormed (u : ReportedUsage) : Prop := ∀ d ∈ u.details, d.WellFormed
++
++theorem isObject_mkObj (l : List (String × Json)) : isObject (Json.mkObj l) = true := by simp [Json.mkObj, isObject]
++
++theorem getField_of {j : Json} {k : String} {v : Json} (path : String) (ho : isObject j = true)
++    (h : j.getObjVal? k = .ok v) : getField j path k = .ok v := by
++  simp [getField, ho, h]
++
++theorem natField_of {j : Json} {k : String} {n : Nat} (path : String) (ho : isObject j = true)
++    (h : j.getObjVal? k = .ok (n : Json)) : natField j path k = .ok n := by
++  simp [natField, getField_of path ho h, getNat_coe, bind, Except.bind, pure, Except.pure]
++
++theorem strField_of {j : Json} {k s : String} (path : String) (ho : isObject j = true)
++    (h : j.getObjVal? k = .ok (Json.str s)) : strField j path k = .ok s := by
++  simp [strField, getField_of path ho h, Json.getStr?, bind, Except.bind, pure, Except.pure]
++
++theorem TokenDetail.get {d : TokenDetail} {k : String} {v : Json}
++    (hm : (k, v) ∈ [("batch_size", (d.batchSize : Json)), ("cost_per_batch", (d.costPerBatch : Json)), ("model", Json.str d.model),
++      ("token_count", (d.tokenCount : Json)), ("token_type", Json.str d.tokenType.wire)]) :
++    d.toJson.getObjVal? k = .ok v :=
++  Records.mkObj_get _ ["batch_size", "cost_per_batch", "model", "token_count", "token_type"] rfl (by decide) hm
++
++theorem ReportedUsage.get {u : ReportedUsage} {k : String} {v : Json}
++    (hm : (k, v) ∈ [("token_details", Json.arr (u.details.map TokenDetail.toJson).toArray), ("total_nano_aiu", (u.totalNano : Json))]) :
++    u.toJson.getObjVal? k = .ok v :=
++  Records.mkObj_get _ ["token_details", "total_nano_aiu"] rfl (by decide) hm
++
++/-- **A line the decoder accepts reads back as written**, at any path. -/
++theorem TokenDetail.decode_toJson (path : String) (d : TokenDetail) (hw : d.WellFormed) :
++    TokenDetail.decode path d.toJson = .ok d := by
++  obtain ⟨b, c, m, n, t⟩ := d
++  have ho : isObject (TokenDetail.toJson ⟨b, c, m, n, t⟩) = true := isObject_mkObj _
++  have e1 := natField_of (n := b) path ho (TokenDetail.get (d := ⟨b, c, m, n, t⟩) (k := "batch_size") (by simp))
++  have e2 := natField_of (n := c) path ho (TokenDetail.get (d := ⟨b, c, m, n, t⟩) (k := "cost_per_batch") (by simp))
++  have e3 := strField_of (s := m) path ho (TokenDetail.get (d := ⟨b, c, m, n, t⟩) (k := "model") (by simp))
++  have e4 := natField_of (n := n) path ho (TokenDetail.get (d := ⟨b, c, m, n, t⟩) (k := "token_count") (by simp))
++  have e5 := strField_of (s := t.wire) path ho (TokenDetail.get (d := ⟨b, c, m, n, t⟩) (k := "token_type") (by simp))
++  have hb : b ≠ 0 := Nat.pos_iff_ne_zero.mp hw
++  simp [TokenDetail.decode, e1, e2, e3, e4, e5, TokenType.ofWire_wire, hb, bind, Except.bind]
++
++theorem decodeDetails_toJson (path : String) (ds : List TokenDetail) (hw : ∀ d ∈ ds, d.WellFormed) (i : Nat) :
++    decodeDetails path i (ds.map TokenDetail.toJson) = .ok ds := by
++  induction ds generalizing i with
++  | nil => simp [decodeDetails, pure, Except.pure]
++  | cons d ds ih =>
++    have h1 := TokenDetail.decode_toJson (idxPath path i) d (hw d (by simp))
++    have h2 := ih (fun x hx => hw x (by simp [hx])) (i + 1)
++    simp [decodeDetails, h1, h2, bind, Except.bind, pure, Except.pure]
++
++/-- **DECODING THEN ENCODING ROUND-TRIPS**: what `toJson` wrote for a well-formed usage decodes to that usage. -/
++theorem decode_toJson (u : ReportedUsage) (hw : u.WellFormed) : decode u.toJson = .ok u := by
++  obtain ⟨ds, t⟩ := u
++  have ho : isObject (ReportedUsage.toJson ⟨ds, t⟩) = true := isObject_mkObj _
++  have e1 : getField (ReportedUsage.toJson ⟨ds, t⟩) "copilot_usage" "token_details" =
++      .ok (Json.arr (ds.map TokenDetail.toJson).toArray) :=
++    getField_of _ ho (ReportedUsage.get (u := ⟨ds, t⟩) (k := "token_details") (by simp))
++  have e2 := natField_of (n := t) "copilot_usage" ho (ReportedUsage.get (u := ⟨ds, t⟩) (k := "total_nano_aiu") (by simp))
++  have e3 := decodeDetails_toJson detailsPath ds hw 0
++  simp [decode, e1, e2, e3, Json.getArr?, bind, Except.bind, pure, Except.pure]
++
++/-- **A response carrying the encoded usage reads as `reported`** (the response may hold other fields; here the one the
++reader looks at is the one that matters: a response is an object, and its `copilot_usage` decodes). -/
++theorem readResponse_wrapped (u : ReportedUsage) (hw : u.WellFormed) :
++    readResponse (Json.mkObj [("copilot_usage", u.toJson)]) = .ok (.reported u) := by
++  have ho := isObject_mkObj [("copilot_usage", u.toJson)]
++  have h : (Json.mkObj [("copilot_usage", u.toJson)]).getObjVal? "copilot_usage" = .ok u.toJson :=
++    Records.mkObj_get _ ["copilot_usage"] rfl (by decide) (by simp)
++  simp [readResponse, ho, h, decode_toJson u hw, Functor.map, Except.map]
++
++/-- **A response without `copilot_usage` is `unreported`, not an error and not zero.** -/
++theorem readResponse_absent (resp : Json) (ho : isObject resp = true) (e : String)
++    (h : resp.getObjVal? "copilot_usage" = .error e) : readResponse resp = .ok .unreported := by
++  simp [readResponse, ho, h]
++
++/-- A response that is not an object is refused. -/
++theorem readResponse_notObject (resp : Json) (h : isObject resp = false) :
++    readResponse resp = .error (.wrongType "$") := by
++  simp [readResponse, h]
++
++/-- **An unknown token type is refused, never ignored.** -/
++theorem decode_unknownType (path : String) (j : Json) (b c n : Nat) (m t : String)
++    (hb : natField j path "batch_size" = .ok b) (hc : natField j path "cost_per_batch" = .ok c)
++    (hm : strField j path "model" = .ok m) (hn : natField j path "token_count" = .ok n)
++    (ht : strField j path "token_type" = .ok t) (hu : TokenType.ofWire t = none) :
++    TokenDetail.decode path j = .error (.unknownTokenType s!"{path}.token_type" t) := by
++  simp [TokenDetail.decode, hb, hc, hm, hn, ht, hu, bind, Except.bind]
++
++/-- **A batch of zero tokens is refused** (the recomputation would divide by it). -/
++theorem decode_zeroBatch (path : String) (j : Json) (c n : Nat) (m t : String) (ty : TokenType)
++    (hb : natField j path "batch_size" = .ok 0) (hc : natField j path "cost_per_batch" = .ok c)
++    (hm : strField j path "model" = .ok m) (hn : natField j path "token_count" = .ok n)
++    (ht : strField j path "token_type" = .ok t) (hu : TokenType.ofWire t = some ty) :
++    TokenDetail.decode path j = .error (.zeroBatch s!"{path}.batch_size") := by
++  simp [TokenDetail.decode, hb, hc, hm, hn, ht, hu, bind, Except.bind]
++
++/-! ## The provider's total and the recomputation -/
++
++/-- **The cost of the call is the provider's total**, in nano-AIU, as it wrote it. -/
++def costNano (u : ReportedUsage) : Nat := u.totalNano
++
++/-- One line recomputed: `token_count * cost_per_batch / batch_size`, in `Nat` (a floor division). -/
++def detailNano (d : TokenDetail) : Nat := d.tokenCount * d.costPerBatch / d.batchSize
++
++/-- **The line is exact** exactly when `batch_size` divides `token_count * cost_per_batch`: then no nano-AIU is lost. -/
++def detailExact (d : TokenDetail) : Bool := d.tokenCount * d.costPerBatch % d.batchSize == 0
++
++/-- **The recomputed total**: the sum of the lines. Exact integer arithmetic; where a line is not exact it is the floor
++of that line, and `consistency` says so (`inexact`) instead of comparing. -/
++def recomputedNano (u : ReportedUsage) : Nat := (u.details.map detailNano).sum
++
++/-- Every line is exact. -/
++def allExact (u : ReportedUsage) : Bool := u.details.all detailExact
++
++theorem recomputedNano_cons (d : TokenDetail) (ds : List TokenDetail) (t : Nat) :
++    recomputedNano ⟨d :: ds, t⟩ = detailNano d + recomputedNano ⟨ds, t⟩ := by
++  simp [recomputedNano]
++
++theorem recomputedNano_append (a b : List TokenDetail) (t : Nat) :
++    recomputedNano ⟨a ++ b, t⟩ = recomputedNano ⟨a, t⟩ + recomputedNano ⟨b, t⟩ := by
++  simp [recomputedNano, List.sum_append]
++
++/-- **The recomputed total is the sum of the parts**, and does not depend on the provider's total. -/
++theorem recomputedNano_eq_sum (u : ReportedUsage) : recomputedNano u = (u.details.map detailNano).sum := rfl
++
++theorem recomputedNano_ignores_total (ds : List TokenDetail) (t t' : Nat) :
++    recomputedNano ⟨ds, t⟩ = recomputedNano ⟨ds, t'⟩ := rfl
++
++/-- **An exact line is exact**: `detailNano * batch_size = token_count * cost_per_batch`, nothing lost. -/
++theorem detailNano_exact (d : TokenDetail) (h : detailExact d = true) :
++    detailNano d * d.batchSize = d.tokenCount * d.costPerBatch := by
++  simp only [detailExact, beq_iff_eq] at h
++  unfold detailNano
++  exact Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero h)
++
++/-- **An inexact line loses less than one nano-AIU**: `token_count * cost_per_batch < (detailNano + 1) * batch_size`. -/
++theorem detailNano_lt (d : TokenDetail) (hb : 0 < d.batchSize) :
++    d.tokenCount * d.costPerBatch < (detailNano d + 1) * d.batchSize := by
++  unfold detailNano
++  have := Nat.div_add_mod (d.tokenCount * d.costPerBatch) d.batchSize
++  have := Nat.mod_lt (d.tokenCount * d.costPerBatch) hb
++  rw [Nat.add_mul, Nat.one_mul]
++  rw [Nat.mul_comm (d.tokenCount * d.costPerBatch / d.batchSize)]
++  omega
++
++/-- **The floor never exceeds the exact value**: `detailNano * batch_size ≤ token_count * cost_per_batch`. -/
++theorem detailNano_le (d : TokenDetail) : detailNano d * d.batchSize ≤ d.tokenCount * d.costPerBatch :=
++  Nat.div_mul_le_self _ _
++
++/-- A line with a zero rate costs nothing exactly (a free class is a value the provider wrote, not an absence). -/
++theorem detailNano_zero_rate (d : TokenDetail) (h : d.costPerBatch = 0) : detailNano d = 0 ∧ detailExact d = true := by
++  simp [detailNano, detailExact, h]
++
++/-! ## The verdict -/
++
++/-- **Does the provider's total agree with its own parts?** `inexact`: some line is not whole in nano-AIU, so the
++recomputation is a floor and no equality is claimed. -/
++inductive Consistency where
++  | agrees
++  | differs (total recomputed : Nat)
++  | inexact (total recomputed : Nat)
++  deriving DecidableEq, Repr
++
++def consistency (u : ReportedUsage) : Consistency :=
++  if allExact u then
++    if costNano u = recomputedNano u then .agrees else .differs (costNano u) (recomputedNano u)
++  else .inexact (costNano u) (recomputedNano u)
++
++/-- **`agrees` iff every line is exact and the two totals are equal**: an inexact usage never agrees. -/
++theorem consistency_agrees_iff (u : ReportedUsage) :
++    consistency u = .agrees ↔ allExact u = true ∧ costNano u = recomputedNano u := by
++  unfold consistency
++  by_cases h1 : allExact u = true <;> by_cases h2 : costNano u = recomputedNano u <;> simp [h1, h2]
++
++/-- **When every line is exact, `agrees` iff the provider's total equals the recomputed one.** -/
++theorem consistency_agrees_exact (u : ReportedUsage) (h : allExact u = true) :
++    consistency u = .agrees ↔ costNano u = recomputedNano u := by
++  rw [consistency_agrees_iff]; simp [h]
++
++theorem consistency_differs (u : ReportedUsage) (h : allExact u = true) (hn : costNano u ≠ recomputedNano u) :
++    consistency u = .differs (costNano u) (recomputedNano u) := by
++  simp [consistency, h, hn]
++
++theorem consistency_inexact (u : ReportedUsage) (h : allExact u = false) :
++    consistency u = .inexact (costNano u) (recomputedNano u) := by
++  simp [consistency, h]
++
++/-! ## The cost of a call, and the unit -/
++
++/-- Why a reported cost cannot be taken: the response did not report one. -/
++inductive CostError where
++  | unreported
++  deriving DecidableEq, Repr
++
++/-- **The cost function `reported`** (decision 0071 §2): the provider's total for a reported call; for an unreported
++call, the error `unreported`. It never prices a call at zero. -/
++def costOfReading : Reading → Except CostError Nat
++  | .unreported => .error .unreported
++  | .reported u => .ok (costNano u)
++
++/-- **An unreported call is refused**, not accounted. -/
++theorem unreported_refused : costOfReading .unreported = .error .unreported := rfl
++
++/-- **An unreported call is never a cost**: there is no amount it could be `ok` at, `0` included. -/
++theorem unreported_ne_ok (c : Nat) : costOfReading .unreported ≠ .ok c := by simp [costOfReading]
++
++/-- A reported call costs exactly what the provider's total says. -/
++theorem reported_ok (u : ReportedUsage) : costOfReading (.reported u) = .ok u.totalNano := rfl
++
++/-- **Reported and unreported are different readings, whatever the total**: a reported zero is a value; absence is not. -/
++theorem reported_ne_unreported (u : ReportedUsage) : Reading.reported u ≠ Reading.unreported := by simp
++
++/-- **Picodollars per nano-AIU: 10.** One AI credit (one AIU) is 0.01 USD = 10^10 picodollars and is 10^9 nano-AIU, so one
++nano-AIU is 10 picodollars. A unit of the provider's credit, not a price of any model. -/
++def picoPerNano : Nat := 10
++
++/-- A nano-AIU amount in picodollars (`Spend.Pico`, 1 USD = 10^12): an exact multiplication. -/
++def toPico (nano : Nat) : Nat := nano * picoPerNano
++
++theorem toPico_exact (n : Nat) : toPico n / picoPerNano = n ∧ toPico n % picoPerNano = 0 := by
++  simp [toPico, picoPerNano]
++
++theorem toPico_add (a b : Nat) : toPico (a + b) = toPico a + toPico b := by
++  simp [toPico, Nat.add_mul]
++
++theorem toPico_mono {a b : Nat} (h : a ≤ b) : toPico a ≤ toPico b := by
++  simp only [toPico]; exact Nat.mul_le_mul_right _ h
++
++theorem toPico_injective {a b : Nat} (h : toPico a = toPico b) : a = b := by
++  simp only [toPico, picoPerNano] at h; omega
++
++/-- The reported cost of a call in picodollars. -/
++def costPico (u : ReportedUsage) : Nat := toPico (costNano u)
++
++/-! ## Non-vacuity: the real call and the cases around it -/
++
++/-- The rates of the measured model: 150 credits per million input tokens, 7.5 cached, 750 output (nano-AIU per 10^6). -/
++def rateIn : Nat := 150000000000
++def rateCacheRead : Nat := 7500000000
++def rateOut : Nat := 750000000000
++
++private def line (ty : TokenType) (rate count : Nat) : TokenDetail := ⟨1000000, rate, "M", count, ty⟩
++
++/-- **Example 1, measured**: 35 input and 16 output tokens, `total_nano_aiu` 17250000 = 35*150e9/1e6 + 16*750e9/1e6. -/
++def callMeasured : ReportedUsage :=
++  ⟨[line .input rateIn 35, line .cacheRead rateCacheRead 0, line .cacheWrite 0 0, line .output rateOut 16], 17250000⟩
++
++/-- **Example 2** (same rates; a cached prompt): 100 input, 1000 cache_read, 10 output = 15000000 + 7500000 + 7500000. -/
++def callCached : ReportedUsage :=
++  ⟨[line .input rateIn 100, line .cacheRead rateCacheRead 1000, line .output rateOut 10], 30000000⟩
++
++/-- **Example 3** (same rates; a total that does not match its parts): the provider's total is one nano-AIU high. -/
++def callDiffers : ReportedUsage := ⟨callMeasured.details, 17250001⟩
++
++/-- A line that is not whole in nano-AIU: one token at 1 nano-AIU per million. -/
++def callInexact : ReportedUsage := ⟨[⟨1000000, 1, "M", 1, .input⟩], 0⟩
++
++example : recomputedNano callMeasured = 17250000 := by decide
++example : allExact callMeasured = true := by decide
++example : consistency callMeasured = .agrees := by decide
++example : costNano callMeasured = 17250000 := by decide
++example : costPico callMeasured = 172500000 := by decide
++example : recomputedNano callCached = 30000000 := by decide
++example : consistency callCached = .agrees := by decide
++example : consistency callDiffers = .differs 17250001 17250000 := by decide
++example : consistency callInexact = .inexact 0 0 := by decide
++example : consistency callInexact ≠ .agrees := by decide
++example : callMeasured.WellFormed := by
++  intro d hd; simp [callMeasured, line] at hd
++  rcases hd with h | h | h | h <;> subst h <;> simp [TokenDetail.WellFormed]
++
++end LungSpec.ReportedUsage
