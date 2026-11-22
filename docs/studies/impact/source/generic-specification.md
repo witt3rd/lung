@@ -299,7 +299,7 @@ Lean and Lake are never run on the laptop that holds this repository: build on a
 
 ## How to evaluate it
 
-The deleted judge had an evaluation that is worth restoring in shape (layer C): a labelled set, a gate on missed must-asks and false alarms, three runs scored on the worst, and no rate quoted over fewer than 30 labels. Here is a plan for the clean-room system.
+An evaluation of a rating system should have: a labelled set, a gate on missed must-asks and false alarms, three runs scored on the worst, and no rate quoted over fewer than 30 labels. Here is a plan for it.
 
 1. **Unit and property tests.** Port every Lean example (A and L scenarios) as a test. Run property tests with random events against the same theorems: no sequence lowers a floor, cut ≤ cap, bounded rise.
 2. **Shadow mode first.** Rate every decision, route all of them to a human, and record what would have happened. Compare the verdict with the human's answer. **Gate (proposed, question 3):** at least 30 rated, at least 90% matching, no *missed must-ask*, reviewed weekly. A *missed must-ask* is a decision the human says they had to decide that the system would have taken alone. The target is zero.
