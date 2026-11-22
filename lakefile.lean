@@ -110,6 +110,12 @@ lean_exe «lung-judge-report» where
   srcDir := "impl"
   moreLinkArgs := #["-lssl", "-lcrypto", "-s"]
 
+/-- The telemetry spool shipper (`lung-telemetry ship [PROFILE.json] [--once]`): reads a host's spool, keeps a cursor per file, batches and ships to the configured telemetry sink (`LungSpec.TelemetryShip`, `Lung.SinkClickHouse`). -/
+lean_exe «lung-telemetry» where
+  root := `Lung.TelemetryExe
+  srcDir := "impl"
+  moreLinkArgs := #["-lssl", "-lcrypto", "-s"]
+
 /-- Scale and fleet simulations of the verified actor runtime (not the agent). -/
 lean_exe «lung-sim» where
   root := `Lung.Sim

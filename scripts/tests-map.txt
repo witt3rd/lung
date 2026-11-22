@@ -34,5 +34,6 @@ scripts/test_spend.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-decisio
 scripts/test_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_stream.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_task.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent bin:lung-protected bin:lung-work scripts/git-hermetic.sh scripts/mock_llm.py scripts/task
+scripts/test_telemetry_ship.sh: .land/tool/lib/ran.sh bin:lung-telemetry
 scripts/test_work.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-orchestrate bin:lung-work pool/repo-cache scripts/land-direct scripts/task scripts/validate
 scripts/test_write_stop.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh

@@ -1,0 +1,648 @@
+import Lean.Data.Json
+import LungSpec.TelemetryEvent
+import LungSpec.TelemetryLifecycle
+import LungSpec.SinkLaws
+import LungSpec.WireError
+import LungSpec.Agent
+import LungSpec.BlockDigest
+import LungSpec.QueueConn
+import LungSpec.ServeRun
+import LungSpec.WorkSteps
+/-! # LungSpec.TelemetryShip: the telemetry sink's profile, batch deduplication, per-file spool cursor, retry backoff and counted-loss shipping (decision 0070 V1, V2, V8, amendment B; 0054 principle 4)
+
+The pure specification of the telemetry sink port's HTTP adapter and the spool shipper (`lung-telemetry ship`), naming no vendor, machine or address in the specification:
+* **Profile (`SinkCfg.ofProfile`)**: reads `telemetry.sink` from the host profile (`endpoint`, `database`, `user`, `password_env`, `timeout_ms`, `batch_rows`, `max_attempts`, `poll_ms`). Absent or `false` is OFF (`ok none`): no default address, database, user, batch size, attempt ceiling, poll interval or deadline of ours. `password_env` is an environment-variable NAME (`isEnvVarName`: upper-case ASCII letters, digits, underscores, starting with a letter), never a credential value; `credOf` reads the variable from the environment and never places a secret value in any refusal (`credOf_no_secret`). Every numeric bound names its harm (`docs/limits.md`): `timeout_ms` prevents a hung connection holding the shipper, `batch_rows` bounds part/memory size per HTTP request, `max_attempts` bounds retries per tick against a dead server, `poll_ms` spaces shipper ticks.
+* **Insert deduplication token (`dedupeToken`, `batchToken`)**: derived deterministically from `(run, loSeq, hiSeq)` (`batchToken_congr`: replaying the same batch yields the exact same token, so a retried or replayed HTTP insert is idempotent).
+* **Spool reader (`wholeLines`, `decodeSlice`)**: reads only `\n`-terminated lines (`wholeLines`), leaving any torn trailing fragment of a concurrent append for the next pass (never blocking the agent and never dropping a line mid-write). Each line in the slice `[offset, offset + batchRows)` is decoded by `TelemetryEvent.decode`: undecodable lines are counted (`bad`), never silently dropped (`decodeSlice_conserves`: `good.length + bad = slice.length`).
+* **Per-file cursor & retry/loss state machine (`Cursor`, `ErrKind`, `settleBatch`, `settleLoss`, `pendingLossEvent`)**:
+  - Transient errors (`ErrKind.transient`: network/transport, timeout, `429`, `5xx`, classified via `WireError.classify` with the exponential backoff `Agent.retryDelay` / `Agent.jexp`, `500 ms .. 10 s` and `Retry-After` up to `120 s`) and `auth` errors (`401`/`403`) NEVER advance the cursor and NEVER drop an event (`settleBatch_transient_keeps`, `settleBatch_auth_keeps`): the next pass retries the exact same slice with the same `(run, seq range)` token (at-least-once).
+  - Permanent server rejection of the payload (`ErrKind.rejected`: HTTP `400`/`422` after all `max_attempts` retries) cannot be delivered as data: `settleBatch` advances past the poison slice and adds `good.length + bad` to `Cursor.lost` (`settleBatch_rejected_counts`), and `pendingLossEvent` builds ONE counted `TelemetryEvent.Kind.loss` event (`lossKind = "sink:rejected"` or `"spool:corrupt"`) at a dedicated monotone sequence number `Cursor.lossSeq` so every dropped event is counted (`settleBatch_conserves`).
+
+incubating: none (specific to lung's telemetry). -/
+namespace LungSpec.TelemetryShip
+open Lean
+
+abbrev TelEvent := TelemetryEvent.Event
+
+/-- Upper bound on a transport silence deadline: fits the C substrate's 32-bit milliseconds word (`docs/limits.md`). -/
+def maxTimeoutMs : Nat := 4294967295
+
+/-- Starting sequence namespace for shipper-originated `loss` events so they never collide with a run's 1-based spool `seq`. -/
+def initialLossSeq : Nat := 1000000000
+
+/-- Upper-case environment variable identifier (`[A-Z][A-Z0-9_]*`), never a raw secret value. -/
+def isEnvVarName (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: cs => c.isUpper && cs.all fun x => x.isUpper || x.isDigit || x == '_'
+
+/-- Safe SQL/URL identifier (`[A-Za-z_][A-Za-z0-9_]*`) for database names. -/
+def isSafeIdent (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: cs => (c.isAlpha || c == '_') && cs.all fun x => x.isAlpha || x.isDigit || x == '_'
+
+/-- Operator settings under `telemetry.sink` in the host profile (all data, no defaults of ours). -/
+structure SinkCfg where
+  endpoint : String
+  database : String
+  user : String
+  passwordEnv : String
+  timeoutMs : Nat
+  batchRows : Nat
+  maxAttempts : Nat
+  pollMs : Nat
+  deriving DecidableEq, BEq, Repr
+
+/-- Typed refusals of the profile reader and CLI parser. -/
+inductive Refusal where
+  | missing (key : String)
+  | badValue (key : String)
+  | unsetEnv (varName : String)
+  | usage
+  deriving DecidableEq, BEq, Repr
+
+def Refusal.message : Refusal → String
+  | .missing k => s!"lung-telemetry: missing required profile key `{k}` (there is no default)"
+  | .badValue k => s!"lung-telemetry: invalid value for profile key `{k}`"
+  | .unsetEnv v => s!"lung-telemetry: credential environment variable `{v}` (named by `telemetry.sink.password_env`) is unset or empty"
+  | .usage => "usage: lung-telemetry ship [PROFILE.json] [--once]"
+
+private def reqStr (j : Json) (path k : String) : Except Refusal String :=
+  match j.getObjVal? k with
+  | .ok (.str s) => if s.isEmpty then .error (.badValue path) else .ok s
+  | .ok .null | .error _ => .error (.missing path)
+  | .ok _ => .error (.badValue path)
+
+private def reqPosNat (j : Json) (path k : String) : Except Refusal Nat :=
+  match j.getObjVal? k with
+  | .ok .null => .error (.missing path)
+  | .ok v => match v.getNat? with
+    | .ok n => if 0 < n then .ok n else .error (.badValue path)
+    | .error _ => .error (.badValue path)
+  | .error _ => .error (.missing path)
+
+/-- Read `telemetry.sink` from the host profile: absent or `false` is OFF (`ok none`); present checks every field fail-closed. -/
+def SinkCfg.ofProfile (prof : Json) : Except Refusal (Option SinkCfg) :=
+  match prof.getObjVal? "telemetry" with
+  | .error _ | .ok .null | .ok (.bool false) => .ok none
+  | .ok tel =>
+    match tel with
+    | .obj _ =>
+      match tel.getObjVal? "sink" with
+      | .error _ | .ok .null | .ok (.bool false) => .ok none
+      | .ok snk => do
+        let endpoint ← reqStr snk "telemetry.sink.endpoint" "endpoint"
+        let database ← reqStr snk "telemetry.sink.database" "database"
+        if !isSafeIdent database then throw (.badValue "telemetry.sink.database")
+        let user ← reqStr snk "telemetry.sink.user" "user"
+        let passwordEnv ← reqStr snk "telemetry.sink.password_env" "password_env"
+        if !isEnvVarName passwordEnv then throw (.badValue "telemetry.sink.password_env")
+        let timeoutMs ← reqPosNat snk "telemetry.sink.timeout_ms" "timeout_ms"
+        if timeoutMs > maxTimeoutMs then throw (.badValue "telemetry.sink.timeout_ms")
+        let batchRows ← reqPosNat snk "telemetry.sink.batch_rows" "batch_rows"
+        let maxAttempts ← reqPosNat snk "telemetry.sink.max_attempts" "max_attempts"
+        let pollMs ← reqPosNat snk "telemetry.sink.poll_ms" "poll_ms"
+        pure (some { endpoint, database, user, passwordEnv, timeoutMs, batchRows, maxAttempts, pollMs })
+    | _ => .error (.badValue "telemetry")
+
+theorem ofProfile_absent : SinkCfg.ofProfile (Json.mkObj []) = .ok none := rfl
+theorem ofProfile_tel_false : SinkCfg.ofProfile (Json.mkObj [("telemetry", Json.bool false)]) = .ok none := rfl
+theorem ofProfile_sink_false : SinkCfg.ofProfile (Json.mkObj [("telemetry", Json.mkObj [("sink", Json.bool false)])]) = .ok none := rfl
+
+def sampleProf : Json :=
+  Json.mkObj [("telemetry", Json.mkObj [
+    ("spool_dir", Json.str "/var/spool/tel"),
+    ("tenant", Json.str "t0"),
+    ("sink", Json.mkObj [
+      ("endpoint", Json.str "http://127.0.0.1:8123"),
+      ("database", Json.str "tel_db"),
+      ("user", Json.str "tel_inserter"),
+      ("password_env", Json.str "TEL_SINK_PASSWORD"),
+      ("timeout_ms", Json.num 10000),
+      ("batch_rows", Json.num 500),
+      ("max_attempts", Json.num 3),
+      ("poll_ms", Json.num 1000)
+    ])
+  ])]
+
+#guard (SinkCfg.ofProfile sampleProf).toOption == some (some ⟨"http://127.0.0.1:8123", "tel_db", "tel_inserter", "TEL_SINK_PASSWORD", 10000, 500, 3, 1000⟩)
+#guard (match SinkCfg.ofProfile (Json.mkObj [("telemetry", Json.mkObj [("sink", Json.mkObj [("endpoint", Json.str "http://x"), ("database", Json.str "d"), ("user", Json.str "u"), ("password_env", Json.str "s3cr3t-value!"), ("timeout_ms", Json.num 1000), ("batch_rows", Json.num 10), ("max_attempts", Json.num 2), ("poll_ms", Json.num 100)])])]) with | .error r => some r | .ok _ => none) == some (.badValue "telemetry.sink.password_env")
+
+/-- Read the credential from the environment variable named by `passwordEnv`: never embeds the secret value in a refusal. -/
+def credOf (varName : String) (val : Option String) : Except Refusal String :=
+  match val with
+  | some s => if s.isEmpty then .error (.unsetEnv varName) else .ok s
+  | none => .error (.unsetEnv varName)
+
+theorem credOf_no_secret (varName : String) (val : Option String) (r : Refusal) (h : credOf varName val = .error r) :
+    r = .unsetEnv varName := by
+  unfold credOf at h
+  cases val with
+  | none => injection h with h'; exact h'.symm
+  | some s =>
+    by_cases hs : s.isEmpty = true
+    · simp [hs] at h; exact h.symm
+    · simp [hs] at h
+
+example : credOf "TEL_PW" none = .error (.unsetEnv "TEL_PW") := rfl
+example : credOf "TEL_PW" (some "secret") = .ok "secret" := rfl
+
+/-! ## CLI parsing (`lung-telemetry ship [PROFILE.json] [--once]`) -/
+
+structure CliArgs where
+  profile : Option String
+  once : Bool
+  deriving DecidableEq, BEq, Repr
+
+def parseCli : List String → Except Refusal CliArgs
+  | ["ship"] => .ok ⟨none, false⟩
+  | ["ship", "--once"] => .ok ⟨none, true⟩
+  | ["ship", p] => if p.startsWith "-" then .error .usage else .ok ⟨some p, false⟩
+  | ["ship", p, "--once"] => if p.startsWith "-" then .error .usage else .ok ⟨some p, true⟩
+  | ["ship", "--once", p] => if p.startsWith "-" then .error .usage else .ok ⟨some p, true⟩
+  | _ => .error .usage
+
+theorem parseCli_ship : parseCli ["ship"] = .ok ⟨none, false⟩ := rfl
+theorem parseCli_once : parseCli ["ship", "--once"] = .ok ⟨none, true⟩ := rfl
+theorem parseCli_bad : parseCli ["other"] = .error .usage := rfl
+#guard (parseCli ["ship", "host.json", "--once"]).toOption == some ⟨some "host.json", true⟩
+
+/-! ## Deduplication token from `(run, seq range)` and wire formatting -/
+
+/-- Minimum and maximum `seq` of a non-empty batch. -/
+def seqRange : List TelEvent → Option (String × Nat × Nat)
+  | [] => none
+  | e :: rest =>
+    let lo := rest.foldl (fun m x => min m x.env.seq) e.env.seq
+    let hi := rest.foldl (fun m x => max m x.env.seq) e.env.seq
+    some (e.env.run, lo, hi)
+
+/-- Deterministic insert deduplication token derived from `(run, seq range)`. -/
+def dedupeToken (run : String) (lo hi : Nat) : String := s!"lung:{run}:{lo}:{hi}"
+
+def batchToken (evs : List TelEvent) : Option String :=
+  (seqRange evs).map fun (r, lo, hi) => dedupeToken r lo hi
+
+theorem batchToken_nil : batchToken [] = none := rfl
+theorem batchToken_congr {a b : List TelEvent} (h : a = b) : batchToken a = batchToken b := by subst h; rfl
+
+example : batchToken [⟨TelemetryEvent.env0, .enqueued⟩, ⟨{ TelemetryEvent.env0 with seq := 4 }, .leaseBeat⟩] = some "lung:r0:1:4" := by decide +kernel
+
+def trimSlash (s : String) : String :=
+  match s.toList.reverse with
+  | '/' :: rest => String.ofList rest.reverse
+  | _ => s
+
+def hexDigit (n : Nat) : Char :=
+  if n < 10 then Char.ofNat ('0'.toNat + n) else Char.ofNat ('A'.toNat + (n - 10))
+
+def pctEncode (s : String) : String :=
+  String.join (s.toUTF8.toList.map fun b =>
+    let n := b.toNat
+    let ch := Char.ofNat n
+    if ch.isAlpha || ch.isDigit || ch == '-' || ch == '_' || ch == '.' || ch == ':' then String.singleton ch
+    else String.ofList ['%', hexDigit (n / 16), hexDigit (n % 16)])
+
+/-- Header lines (`{userHdr}: {user}\n{keyHdr}: {password}`) carrying an insert-only user and credential to an HTTP sink adapter. -/
+def authHeadersOf (userHdr keyHdr user password : String) : String :=
+  s!"{userHdr}: {user}\n{keyHdr}: {password}"
+
+/-- Newline-delimited JSON payload: one `Event.line` per row. -/
+def batchBody (evs : List TelEvent) : String :=
+  String.join (evs.map fun e => e.line ++ "\n")
+
+theorem batchBody_nil : batchBody [] = "" := rfl
+theorem authHeadersOf_eq (uh kh u p : String) : authHeadersOf uh kh u p = uh ++ ": " ++ u ++ "\n" ++ kh ++ ": " ++ p := rfl
+
+/-! ## Retry classification and backoff (`WireError.classify` + `Agent.retryDelay`) -/
+
+inductive ErrKind where
+  | transient (waitMs : Nat)
+  | auth
+  | rejected (waitMs : Nat)
+  deriving DecidableEq, BEq, Repr
+
+/-- Classify a substrate HTTP error (`lung:<tag>:<retry_ms>:<msg>`) into retry behaviour and lease-style backoff (`Agent.retryDelay` over `Agent.jexp`). -/
+def classifySinkError (attemptIdx : Nat) (rawErr : String) : ErrKind :=
+  let (pf, _) := WireError.classify rawErr
+  let wait := retryDelay attemptIdx pf
+  match pf.cls with
+  | .auth | .quota => .auth
+  | .invalid | .config | .overflow | .refused => .rejected wait
+  | _ => .transient wait
+
+theorem classifySinkError_transient_bound (i : Nat) (raw : String) (w : Nat) (h : classifySinkError i raw = .transient w) :
+    w ≤ 120000 := by
+  unfold classifySinkError at h
+  dsimp only at h
+  cases hcls : (WireError.classify raw).1.cls <;> simp [hcls] at h <;> (subst h; exact retryDelay_le i _)
+
+#guard classifySinkError 0 "lung:http503:-1:unavailable" == .transient 500
+#guard classifySinkError 1 "lung:http503:-1:unavailable" == .transient 1000
+#guard classifySinkError 0 "lung:http401:-1:denied" == .auth
+#guard classifySinkError 0 "lung:http400:-1:bad json" == .rejected 500
+
+/-! ## Spool file lines, cursor codec, and counted-loss accounting -/
+
+/-- Run name from a spool filename `<run>.jsonl` (ignores `.` hidden files and non-`.jsonl` files). -/
+def runOfFileName (name : String) : Option String :=
+  let cs := name.toList
+  match cs with
+  | [] | '.' :: _ => none
+  | _ =>
+    if ".jsonl".toList.isSuffixOf cs then
+      let r := cs.take (cs.length - 6)
+      if r.isEmpty || r.contains '/' then none else some (String.ofList r)
+    else none
+
+theorem runOfFileName_ok : runOfFileName "item-1.jsonl" = some "item-1" := by decide +kernel
+theorem runOfFileName_dot : runOfFileName ".tmp.jsonl" = none := by decide +kernel
+theorem runOfFileName_ext : runOfFileName "item-1.cursor" = none := by decide +kernel
+
+/-- Complete `\n`-terminated lines of a spool file, dropping any incomplete trailing fragment currently being written (never reads half a line, never blocks the agent). -/
+def wholeLines (content : String) : List String :=
+  let parts := content.splitOn "\n"
+  (parts.dropLast).filter (· != "")
+
+#guard wholeLines "" == []
+#guard wholeLines "{\"a\":1}\n{\"b\":2}\n" == ["{\"a\":1}", "{\"b\":2}"]
+#guard wholeLines "{\"a\":1}\n{\"b\":" == ["{\"a\":1}"]
+
+/-- Decode one JSONL line to a typed event. -/
+def decodeLine (l : String) : Option TelEvent :=
+  match Json.parse l with
+  | .ok j => (TelemetryEvent.decode j).toOption
+  | .error _ => none
+
+/-- Decode a slice of complete JSONL lines: returns `(validEvents, badLineCount)`. -/
+def decodeSlice (lines : List String) : List TelEvent × Nat :=
+  let good := lines.filterMap decodeLine
+  (good, lines.length - good.length)
+
+/-- **Conservation on decode**: every line in the slice is either a decoded event or counted in `bad`. -/
+theorem decodeSlice_conserves (lines : List String) :
+    (decodeSlice lines).1.length + (decodeSlice lines).2 = lines.length := by
+  have := List.length_filterMap_le decodeLine lines
+  simp only [decodeSlice]
+  omega
+
+#guard (decodeSlice [TelemetryEvent.Event.line ⟨TelemetryEvent.env0, .enqueued⟩, "not-json"]).2 == 1
+#guard (decodeSlice [TelemetryEvent.Event.line ⟨TelemetryEvent.env0, .enqueued⟩, "not-json"]).1.length == 1
+
+/-- Per-spool-file cursor (`<spool_dir>/.ship/<run>.cursor`). -/
+structure Cursor where
+  offset : Nat := 0
+  lost : Nat := 0
+  lossSeq : Nat := initialLossSeq
+  lostKind : String := "sink:rejected"
+  deriving DecidableEq, BEq, Repr
+
+def Cursor.encode (c : Cursor) : String :=
+  s!"{c.offset} {c.lost} {c.lossSeq} {c.lostKind}\n"
+
+def Cursor.decode (s : String) : Cursor :=
+  match BlockDigest.words s.toList with
+  | [a, b, d] =>
+    match BlockDigest.digitsOf a, BlockDigest.digitsOf b, BlockDigest.digitsOf d with
+    | some o, some l, some q => ⟨o, l, if q == 0 then initialLossSeq else q, "sink:rejected"⟩
+    | _, _, _ => {}
+  | [a, b, d, k] =>
+    match BlockDigest.digitsOf a, BlockDigest.digitsOf b, BlockDigest.digitsOf d with
+    | some o, some l, some q => ⟨o, l, if q == 0 then initialLossSeq else q, String.ofList k⟩
+    | _, _, _ => {}
+  | _ => {}
+
+example : Cursor.decode (Cursor.encode ⟨12, 3, 1000000001, "sink:rejected"⟩) = ⟨12, 3, 1000000001, "sink:rejected"⟩ := by decide +kernel
+example : Cursor.decode "" = {} := by decide +kernel
+
+/-- Outcome of trying to ship one batch (up to `maxAttempts` attempts). -/
+inductive ShipResult where
+  | delivered
+  | transientFail
+  | authFail
+  | permanentReject
+  deriving DecidableEq, BEq, Repr
+
+/-- Build the shipper's counted `loss` event for `c.lost` dropped events when `c.lost > 0`. -/
+def pendingLossEvent (tenant run inst image commit : String) (nowMs : Nat) (c : Cursor) : Option TelEvent :=
+  if c.lost == 0 then none
+  else some ⟨⟨TelemetryEvent.currentVersion, tenant, run, run, inst, image, commit, c.lossSeq, nowMs⟩, .loss c.lost c.lostKind⟩
+
+theorem pendingLossEvent_none_iff (t r i im cm : String) (now : Nat) (c : Cursor) :
+    pendingLossEvent t r i im cm now c = none ↔ c.lost = 0 := by
+  unfold pendingLossEvent; split <;> simp_all
+
+theorem pendingLossEvent_ok (t r i im cm : String) (now : Nat) (c : Cursor) (ht : t.isEmpty = false) (hq : c.lossSeq ≠ 0)
+    (e : TelEvent) (he : pendingLossEvent t r i im cm now c = some e) : e.ok = true := by
+  unfold pendingLossEvent at he
+  split at he
+  · simp at he
+  · injection he with he'
+    subst he'
+    simp [TelemetryEvent.Event.ok, TelemetryEvent.currentVersion, ht, hq, TelemetryEvent.Kind.costOk]
+
+example : pendingLossEvent "t0" "r0" "ship-1" "" "" 5000 ⟨10, 0, initialLossSeq, "sink:rejected"⟩ = none := rfl
+example : (pendingLossEvent "t0" "r0" "ship-1" "" "" 5000 ⟨10, 4, initialLossSeq, "sink:rejected"⟩).map (·.kind) = some (.loss 4 "sink:rejected") := rfl
+
+/-- Update the cursor after attempting to ship a slice of `sliceLen` lines (`good` valid events + `bad` corrupt lines):
+* `delivered`: advances `offset` by `sliceLen`; adds `bad` to `lost` (tagged `"spool:corrupt"` when `bad > 0` and no prior loss).
+* `transientFail` / `authFail`: keeps `offset` and `lost` unchanged so ZERO events in the slice are lost (at-least-once).
+* `permanentReject`: advances `offset` by `sliceLen` so a poison batch cannot wedge the file, and adds `goodCount + bad` to `lost` (`"sink:rejected"`). -/
+def settleBatch (c : Cursor) (sliceLen goodCount bad : Nat) (res : ShipResult) : Cursor :=
+  match res with
+  | .delivered =>
+    let newLost := c.lost + bad
+    let kind := if c.lost == 0 && bad > 0 then "spool:corrupt" else c.lostKind
+    { c with offset := c.offset + sliceLen, lost := newLost, lostKind := kind }
+  | .transientFail | .authFail => c
+  | .permanentReject =>
+    { c with offset := c.offset + sliceLen, lost := c.lost + goodCount + bad, lostKind := "sink:rejected" }
+
+/-- **Transient failures never drop an event**: the cursor does not move. -/
+theorem settleBatch_transient_keeps (c : Cursor) (s g b : Nat) :
+    settleBatch c s g b .transientFail = c := rfl
+
+theorem settleBatch_auth_keeps (c : Cursor) (s g b : Nat) :
+    settleBatch c s g b .authFail = c := rfl
+
+/-- **Permanent rejections count every event in the slice**: `lost` grows by `goodCount + bad`. -/
+theorem settleBatch_rejected_counts (c : Cursor) (s g b : Nat) :
+    (settleBatch c s g b .permanentReject).lost = c.lost + g + b ∧
+    (settleBatch c s g b .permanentReject).offset = c.offset + s := ⟨rfl, rfl⟩
+
+/-- **Conservation across delivery or rejection**: when `goodCount + bad = sliceLen` (from `decodeSlice_conserves`), advancing by `sliceLen` either delivers `goodCount` data events and counts `bad` in `lost`, or counts all `sliceLen` in `lost`. -/
+theorem settleBatch_conserves (c : Cursor) (s g b : Nat) (h : g + b = s) (res : ShipResult)
+    (hadv : res = .delivered ∨ res = .permanentReject) :
+    (if res = .delivered then g else 0) + ((settleBatch c s g b res).lost - c.lost) = s := by
+  rcases hadv with rfl | rfl <;> simp [settleBatch] <;> omega
+
+/-- Settle the cursor after attempting to flush the pending `loss` event itself: clears `lost` and increments `lossSeq` on `.delivered`; keeps `lost` on any failure so a `loss` event is never lost either. -/
+def settleLoss (c : Cursor) (res : ShipResult) : Cursor :=
+  match res with
+  | .delivered => { c with lost := 0, lossSeq := c.lossSeq + 1 }
+  | _ => c
+
+theorem settleLoss_delivered (c : Cursor) :
+    (settleLoss c .delivered).lost = 0 ∧ (settleLoss c .delivered).lossSeq = c.lossSeq + 1 := ⟨rfl, rfl⟩
+
+theorem settleLoss_failed (c : Cursor) (res : ShipResult) (h : res ≠ .delivered) :
+    settleLoss c res = c := by cases res <;> simp_all [settleLoss]
+
+/-- Witnesses for `settleBatch` and `settleLoss`. -/
+example : settleBatch ⟨0, 0, initialLossSeq, "sink:rejected"⟩ 3 3 0 .transientFail = ⟨0, 0, initialLossSeq, "sink:rejected"⟩ := rfl
+example : (settleBatch ⟨0, 0, initialLossSeq, "sink:rejected"⟩ 3 3 0 .permanentReject).lost = 3 := rfl
+example : (settleBatch ⟨0, 0, initialLossSeq, "sink:rejected"⟩ 3 2 1 .delivered).lost = 1 := rfl
+example : (if ShipResult.permanentReject = .delivered then 3 else 0) + ((settleBatch {} 3 3 0 .permanentReject).lost - ({} : Cursor).lost) = 3 :=
+  settleBatch_conserves {} 3 3 0 rfl .permanentReject (Or.inr rfl)
+example : settleLoss ⟨3, 3, initialLossSeq, "sink:rejected"⟩ .delivered = ⟨3, 0, initialLossSeq + 1, "sink:rejected"⟩ := rfl
+example : settleLoss ⟨3, 3, initialLossSeq, "sink:rejected"⟩ .transientFail = ⟨3, 3, initialLossSeq, "sink:rejected"⟩ :=
+  settleLoss_failed _ _ (by decide)
+
+/-- Cursor path for a run inside `<spool_dir>/.ship/<run>.cursor`. -/
+def cursorDir (spoolDir : String) : String := s!"{spoolDir}/.ship"
+def cursorPath (spoolDir run : String) : String := s!"{spoolDir}/.ship/{run}.cursor"
+def spoolPath (spoolDir name : String) : String := s!"{spoolDir}/{name}"
+
+theorem cursorDir_eq (d : String) : cursorDir d = d ++ "/.ship" := rfl
+
+/-- The retry machine for a single batch: calls `post` up to `maxAttempts` times, sleeping `sleep w` on retryable or rejected errors before the final attempt, and returns `ShipResult`. -/
+def retryPost {m : Type → Type} [Monad m]
+    (post : m (Except String Unit)) (sleep : Nat → m Unit) (maxAttempts : Nat) : m ShipResult :=
+  let rec go : Nat → Nat → m ShipResult
+    | 0, _ => pure .transientFail
+    | fuel + 1, idx => do
+      match ← post with
+      | .ok () => pure .delivered
+      | .error raw =>
+        match classifySinkError idx raw with
+        | .auth => pure .authFail
+        | .transient w =>
+          match fuel with
+          | 0 => pure .transientFail
+          | _ => do sleep w; go fuel (idx + 1)
+        | .rejected w =>
+          match fuel with
+          | 0 => pure .permanentReject
+          | _ => do sleep w; go fuel (idx + 1)
+  go maxAttempts 0
+
+theorem retryPost_zero {m : Type → Type} [Monad m] (post : m (Except String Unit)) (sleep : Nat → m Unit) :
+    retryPost post sleep 0 = pure .transientFail := rfl
+
+/-- Witness: a batch refused once with HTTP 503 and accepted on the retry sleeps 500 ms (`Agent.jexp 0`) and returns `.delivered`. -/
+def traceRetry (replies : List (Except String Unit)) : ShipResult × List Nat :=
+  let step : StateM (List (Except String Unit) × List Nat) (Except String Unit) := do
+    let (rs, sleeps) ← get
+    match rs with
+    | [] => pure (.error "lung:transport:-1:eof")
+    | r :: rest => do set (rest, sleeps); pure r
+  let sl (w : Nat) : StateM (List (Except String Unit) × List Nat) Unit :=
+    modify fun (rs, sleeps) => (rs, sleeps ++ [w])
+  let (res, (_, sleeps)) := (retryPost step sl 3).run (replies, [])
+  (res, sleeps)
+
+#guard traceRetry [.error "lung:http503:-1:busy", .ok ()] == (.delivered, [500])
+#guard traceRetry [.error "lung:http400:-1:bad", .error "lung:http400:-1:bad", .error "lung:http400:-1:bad"] == (.permanentReject, [500, 1000])
+#guard traceRetry [.error "lung:http503:-1:busy", .error "lung:http503:-1:busy", .error "lung:http503:-1:busy"] == (.transientFail, [500, 1000])
+#guard traceRetry [.error "lung:http401:-1:no"] == (.authFail, [])
+
+/-- One step of shipping a spool file's complete lines from `cur`: returns `none` when caught up and no pending loss; otherwise `some (batchToPost, isLossFlush, settleFn)`. -/
+inductive FilePlan where
+  /-- Caught up and `lost = 0`: nothing to send or write. -/
+  | idle
+  /-- Corrupt-only slice (`good = []`, `sliceLen > 0`): advance cursor and count `bad` without making an empty HTTP request. -/
+  | skipCorrupt (next : Cursor)
+  /-- Send `batch` of data events; settle the cursor with the `ShipResult`. -/
+  | sendData (batch : List TelEvent) (sliceLen goodCount bad : Nat)
+  /-- Caught up on lines, `lost > 0`: flush ONE counted `loss` event `ev`. -/
+  | sendLoss (ev : TelEvent)
+  deriving DecidableEq, Repr
+
+def planFileStep (batchRows : Nat) (tenant run inst image commit : String) (nowMs : Nat)
+    (allLines : List String) (cur : Cursor) : FilePlan :=
+  let slice := (allLines.drop cur.offset).take batchRows
+  match slice with
+  | [] =>
+    match pendingLossEvent tenant run inst image commit nowMs cur with
+    | none => .idle
+    | some ev => .sendLoss ev
+  | _ =>
+    let (good, bad) := decodeSlice slice
+    match good with
+    | [] => .skipCorrupt (settleBatch cur slice.length 0 bad .delivered)
+    | _ => .sendData good slice.length good.length bad
+
+theorem planFileStep_caught_up_idle (b : Nat) (t r i im cm : String) (now : Nat) (ls : List String) (cur : Cursor)
+    (hlen : ls.length ≤ cur.offset) (hlost : cur.lost = 0) :
+    planFileStep b t r i im cm now ls cur = .idle := by
+  unfold planFileStep
+  rw [List.drop_eq_nil_of_le hlen]
+  simp [(pendingLossEvent_none_iff t r i im cm now cur).2 hlost]
+
+theorem planFileStep_caught_up_loss (b : Nat) (t r i im cm : String) (now : Nat) (ls : List String) (cur : Cursor)
+    (hlen : ls.length ≤ cur.offset) (hlost : cur.lost ≠ 0) :
+    ∃ ev, planFileStep b t r i im cm now ls cur = .sendLoss ev ∧ ev.kind = .loss cur.lost cur.lostKind := by
+  unfold planFileStep
+  rw [List.drop_eq_nil_of_le hlen]
+  simp [pendingLossEvent, hlost]
+
+example : planFileStep 10 "t0" "r0" "w0" "" "" 1000 [] {} = .idle :=
+  planFileStep_caught_up_idle 10 "t0" "r0" "w0" "" "" 1000 [] {} (by decide) rfl
+example : ∃ ev, planFileStep 10 "t0" "r0" "w0" "" "" 1000 [] { lost := 5 } = .sendLoss ev ∧ ev.kind = .loss 5 "sink:rejected" :=
+  planFileStep_caught_up_loss 10 "t0" "r0" "w0" "" "" 1000 [] { lost := 5 } (by decide) (by decide)
+
+/-- Cursor tmp path (`<dst>.tmp`) for atomic replacement. -/
+def cursorTmpPath (spoolDir run : String) : String := cursorPath spoolDir run ++ ".tmp"
+
+/-- Worst exit code across spool files: `0` when all delivered/rejected-and-counted, `3` on transient sink failure, `2` on auth failure (`2` dominates `3`). -/
+def mergeExit (acc : UInt32) : ShipResult → UInt32
+  | .delivered | .permanentReject => acc
+  | .transientFail => if acc == 2 then 2 else 3
+  | .authFail => 2
+
+theorem mergeExit_delivered (a : UInt32) : mergeExit a .delivered = a := rfl
+theorem mergeExit_auth (a : UInt32) : mergeExit a .authFail = 2 := rfl
+
+/-- Sort file names and pairs `(name, run)` of `<run>.jsonl` entries in deterministic lexical order (`List.mergeSort`). -/
+def spoolFilesOf (names : List String) : List (String × String) :=
+  let sorted := names.mergeSort (fun a b => decide (a ≤ b))
+  sorted.filterMap fun n => (runOfFileName n).map (n, ·)
+
+theorem spoolFilesOf_nil : spoolFilesOf [] = [] := by simp [spoolFilesOf]
+
+/-- Drain loop for one `<run>.jsonl` file over an abstract monad `m`, bounded by `fuel` slices (each non-idle step strictly advances `offset` or clears `lost`, so `lines.length + 2` steps always suffice). -/
+def drainFileM {m : Type → Type} [Monad m]
+    (readRaw : m String) (readCur : m Cursor) (writeCur : Cursor → m Unit)
+    (nowMs : m Nat) (post : List TelEvent → m (Except String Unit)) (sleep : Nat → m Unit)
+    (batchRows maxAttempts : Nat) (tenant inst image commit run : String) : m ShipResult := do
+  let raw ← readRaw
+  let lines := wholeLines raw
+  let rec loop : Nat → m ShipResult
+    | 0 => pure .delivered
+    | fuel + 1 => do
+      let cur ← readCur
+      match planFileStep batchRows tenant run inst image commit (← nowMs) lines cur with
+      | .idle => pure .delivered
+      | .skipCorrupt next =>
+        writeCur next
+        loop fuel
+      | .sendData batch sliceLen goodCount bad =>
+        let res ← retryPost (post batch) sleep maxAttempts
+        let next := settleBatch cur sliceLen goodCount bad res
+        writeCur next
+        match res with
+        | .delivered | .permanentReject => loop fuel
+        | .transientFail | .authFail => pure res
+      | .sendLoss ev =>
+        let res ← retryPost (post [ev]) sleep maxAttempts
+        writeCur (settleLoss cur res)
+        pure res
+  loop (lines.length + 2)
+
+/-- Top-level boot plan from CLI args + optional profile text + environment lookup: returns `Left (stderr, exitCode)` when done immediately, or `Right (prof, spoolDir, tenant, cfg, pw, once)` when shipping should run. -/
+structure ShipReady where
+  spoolDir : String
+  tenant : String
+  cfg : SinkCfg
+  password : String
+  once : Bool
+
+def bootPlan (args : List String) (explicitProf : Option String → Option String) (envProf envHome envHomeSys : Option String)
+    (getEnv : String → Option String) : Except (Option String × UInt32) (Json × ShipReady) :=
+  match parseCli args with
+  | .error r => .error (some r.message, 2)
+  | .ok cli =>
+    let home := ServeRun.homeOf envHome envHomeSys
+    let path := match cli.profile with
+      | some p => p
+      | none => QueueConn.profilePathOf envProf home
+    match (explicitProf (some path)).bind (fun txt => (Json.parse txt).toOption) with
+    | none => .error (some "lung-telemetry: host profile is missing or not valid JSON", 2)
+    | some prof =>
+      match TelemetryLifecycle.Cfg.ofProfile prof with
+      | none => .error (none, 0)
+      | some sc =>
+        match SinkCfg.ofProfile prof with
+        | .error r => .error (some r.message, 2)
+        | .ok none => .error (none, 0)
+        | .ok (some cfg) =>
+          match credOf cfg.passwordEnv (getEnv cfg.passwordEnv) with
+          | .error r => .error (some r.message, 2)
+          | .ok pw => .ok (prof, { spoolDir := sc.dir, tenant := sc.tenant, cfg, password := pw, once := cli.once })
+
+theorem bootPlan_bad_cli :
+    bootPlan [] (fun _ => none) none none none (fun _ => none) =
+      .error (some (Refusal.message .usage), 2) := rfl
+
+/-- Shipper instance label (`<host>/shipper/<pid>`) and `(image, commit)` provenance. -/
+def shipperMeta (prof : Json) (pid : Nat) (envImg envCom : Option String) : String × String × String :=
+  (TelemetryLifecycle.instanceName (WorkSteps.meOf prof) "shipper" pid,
+   TelemetryLifecycle.pick [envImg],
+   TelemetryLifecycle.pick [envCom])
+
+theorem shipperMeta_zero :
+    shipperMeta (Json.mkObj []) 0 none none = ("?-shipper-0", "", "") := rfl
+
+/-- Run `drainFile` across all `(name, run)` pairs from `entryNames` and fold the worst exit code with `mergeExit`. -/
+def shipPassM {m : Type → Type} [Monad m]
+    (entryNames : List String) (drainOne : String → String → m ShipResult) : m UInt32 :=
+  (spoolFilesOf entryNames).foldlM (fun acc (name, run) => do
+    pure (mergeExit acc (← drainOne name run))) 0
+
+theorem shipPassM_nil {m : Type → Type} [Monad m] (f : String → String → m ShipResult) :
+    shipPassM [] f = pure 0 := by
+  simp [shipPassM, spoolFilesOf]
+
+/-- Monadic boot plan: reads the profile file and the named credential env var only when needed, returning either `(stderr?, exitCode)` or `(prof, ShipReady)`. -/
+def bootM {m : Type → Type} [Monad m]
+    (args : List String)
+    (getEnv : String → m (Option String))
+    (readFileOpt : String → m (Option String)) : m (Except (Option String × UInt32) (Json × ShipReady)) := do
+  match parseCli args with
+  | .error r => pure (.error (some r.message, 2))
+  | .ok cli =>
+    let envProf ← getEnv "LUNG_HOST_PROFILE"
+    let envHome ← getEnv "LUNG_HOME"
+    let envHomeSys ← getEnv "HOME"
+    let path := cli.profile.getD (QueueConn.profilePathOf envProf (ServeRun.homeOf envHome envHomeSys))
+    match (← readFileOpt path).bind (fun txt => (Json.parse txt).toOption) with
+    | none => pure (.error (some "lung-telemetry: host profile is missing or not valid JSON", 2))
+    | some prof =>
+      match TelemetryLifecycle.Cfg.ofProfile prof with
+      | none => pure (.error (none, 0))
+      | some sc =>
+        match SinkCfg.ofProfile prof with
+        | .error r => pure (.error (some r.message, 2))
+        | .ok none => pure (.error (none, 0))
+        | .ok (some cfg) =>
+          match credOf cfg.passwordEnv (← getEnv cfg.passwordEnv) with
+          | .error r => pure (.error (some r.message, 2))
+          | .ok pw => pure (.ok (prof, { spoolDir := sc.dir, tenant := sc.tenant, cfg, password := pw, once := cli.once }))
+
+theorem bootM_bad_cli {m : Type → Type} [Monad m] (g : String → m (Option String)) (r : String → m (Option String)) :
+    bootM [] g r = pure (.error (some (Refusal.message .usage), 2)) := rfl
+
+/-- Dispatch after `bootM`: either emit optional stderr and exit `code`, or call `onOnce` (for `--once`) / `onLoop` (for daemon loop). -/
+def runBootM {m : Type → Type} [Monad m]
+    (b : Except (Option String × UInt32) (Json × ShipReady))
+    (eprintln : String → m Unit)
+    (onOnce : Json → ShipReady → m UInt32)
+    (onLoop : Json → ShipReady → m UInt32) : m UInt32 :=
+  match b with
+  | .error (msg?, code) => do
+    if let some msg := msg? then eprintln msg
+    pure code
+  | .ok (prof, ready) =>
+    if ready.once then onOnce prof ready else onLoop prof ready
+
+theorem runBootM_err_none {m : Type → Type} [Monad m]
+    (ep : String → m Unit) (o1 o2 : Json → ShipReady → m UInt32) (c : UInt32) :
+    runBootM (.error (none, c)) ep o1 o2 = pure c := rfl
+
+end LungSpec.TelemetryShip
+
+
+
+
+
