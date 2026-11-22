@@ -21,6 +21,8 @@ Theorems (the order of mounts is what bubblewrap executes: a later mount shadows
   (`safeComponent`: non-empty, no `/`, no NUL, not `.` or `..`); a name that fails is dropped from the argv, so no skill mounts outside `/tmp/skills`
   (a name `../etc` used to mount at `/tmp/etc`, `.` over `/tmp/skills` itself, `a/b` inside another skill's tree). The name is repo-controlled text;
   the instructions spec (`LungSpec.Instructions.vet`) refuses it first, typed and visible in the system text, and this is the second wall;
+* `oauth_hidden`, `oauth_absent`, `protect_after_workdir_no_oauth`: a login store named by the policy (`oauthDir`, the host's `oauth_dir`) that lies OUTSIDE the hidden home is covered by an empty tmpfs,
+  the last mount of the jail, so no path under it is reachable by a jailed shell tool (the agent's core reads it outside); with no store named the argv is what it was, byte for byte;
 * `git_protected_after_workdir`: the repository paths (the workdir's `.git`, and a linked worktree's repository) are read-only AFTER the workdir bind,
   so a hook or the config cannot be planted from inside: they run outside the jail. -/
 namespace LungSpec.Jail
@@ -36,6 +38,8 @@ structure Policy where
   roExtra    : List String := []              -- extra read-only trees
   pathExtra  : String := ""
   network    : Bool := false
+  /-- The host's login store (`oauth_dir`, `LUNG_OAUTH_DIR`): the agent's CORE reads it outside the jail, the shell tools inside must never. Empty = none named (the argv is then what it always was). -/
+  oauthDir   : String := ""
 
 /-- One bubblewrap option with its operands. -/
 inductive Op where
@@ -104,8 +108,13 @@ def envOps (p : Policy) : List Op :=
    .setenv "LUNG_PY_STORE" p.store, .setenv "LUNG_AGENTS_SEEN" p.agentsSeen, .setenv "GIT_CONFIG_GLOBAL" "/dev/null",
    .setenv "GIT_OPTIONAL_LOCKS" "0", .setenv "GIT_TERMINAL_PROMPT" "0"]
 
-/-- Everything after the workdir bind. -/
-def tailOps (p : Policy) : List Op := protectOps p ++ netOps p ++ envOps p
+/-- **The login store is hidden**: a directory named as the store (`oauth_dir`; not empty, not the root) is covered by an EMPTY tmpfs, the LAST mount of the jail (only `setenv`s follow): nothing mounted before it
+(the host, a grant, the workdir, a protected path) and nothing after it can show a file of the store (`oauth_hidden`). The agent's core reads the store OUTSIDE the jail; the shell tools it starts run inside.
+`home_hidden` already covers a store under `$HOME`; this covers one outside it. With no store named the segment is empty and the argv is what it always was. -/
+def oauthOps (p : Policy) : List Op := if p.oauthDir.isEmpty || p.oauthDir == "/" then [] else [.tmpfs p.oauthDir]
+
+/-- Everything after the workdir bind: the protected paths, the network, the login store's cover, then the environment. -/
+def tailOps (p : Policy) : List Op := protectOps p ++ netOps p ++ oauthOps p ++ envOps p
 
 def ops (p : Policy) (home : String) : List Op := base ++ homeOps home ++ grantOps p ++ workOps p ++ tailOps p
 
@@ -165,7 +174,7 @@ theorem network_granted_iff (p : Policy) (home : String) : Op.unshareNet ∈ ops
   constructor
   · intro h
     simp only [ops, tailOps, List.mem_append] at h
-    rcases h with (((h | h) | h) | h) | (h | h) | h
+    rcases h with (((h | h) | h) | h) | (((h | h) | h) | h)
     · simp [base] at h
     · unfold homeOps at h; split at h <;> simp_all
     · rcases mem_grantOps h with ⟨r, _, h⟩ | ⟨m, real, _, _, h⟩ <;> simp at h
@@ -175,6 +184,7 @@ theorem network_granted_iff (p : Policy) (home : String) : Op.unshareNet ∈ ops
       · simp at h
     · rcases mem_protectOps h with ⟨r, _, h⟩; simp at h
     · unfold netOps at h; split at h <;> simp_all
+    · unfold oauthOps at h; split at h <;> simp_all
     · rcases mem_envOps h with ⟨k, v, h⟩; simp at h
   · exact network_unshared_unless_granted p home
 
@@ -212,38 +222,81 @@ mount after that lies at a path the policy named: only a granted path can bring 
 theorem home_hidden (p : Policy) (home : String) (h1 : home ≠ "") (h2 : home ≠ "/") :
     ∃ pre post, ops p home = pre ++ [.tmpfs home] ++ post ∧ Op.roBind "/" "/" ∈ pre ∧
       ∀ o ∈ post, ∀ d, o.dest = some d →
-        d ∈ p.roExtra ++ p.skills.map (skillMount ∘ Prod.fst) ++ [p.store, p.workdir] ++ p.protect := by
+        d ∈ p.roExtra ++ p.skills.map (skillMount ∘ Prod.fst) ++ [p.store, p.workdir] ++ p.protect ++ [p.oauthDir] := by
   refine ⟨base, grantOps p ++ workOps p ++ tailOps p, ?_, by simp [base], ?_⟩
   · simp [ops, homeOps, h1, h2]
   · intro o ho d hd
     simp only [tailOps, List.mem_append] at ho
-    rcases ho with (ho | ho) | (ho | ho) | ho
+    rcases ho with (ho | ho) | (((ho | ho) | ho) | ho)
     · rcases mem_grantOps ho with ⟨r, hr, rfl⟩ | ⟨m, real, hr, _, rfl⟩
       · simp [Op.dest] at hd; subst hd; simp [hr]
-      · simp [Op.dest] at hd; subst hd; exact List.mem_append.2 (.inl (List.mem_append.2 (.inl (List.mem_append.2 (.inr
-          (List.mem_map.2 ⟨(m, real), hr, rfl⟩))))))
+      · simp [Op.dest] at hd; subst hd; exact List.mem_append.2 (.inl (List.mem_append.2 (.inl (List.mem_append.2 (.inl (List.mem_append.2 (.inr
+          (List.mem_map.2 ⟨(m, real), hr, rfl⟩))))))))
     · rcases mem_workOps ho with rfl | rfl | rfl
       · simp [Op.dest] at hd; subst hd; simp
       · rcases workBind_cases p with h | h <;> rw [h] at hd <;> simp [Op.dest] at hd <;> subst hd <;> simp
       · simp [Op.dest] at hd
     · rcases mem_protectOps ho with ⟨r, hr, rfl⟩; simp [Op.dest] at hd; subst hd; simp [hr]
     · rw [mem_netOps ho] at hd; simp [Op.dest] at hd
+    · unfold oauthOps at ho; split at ho
+      · simp at ho
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at ho; subst ho; simp [Op.dest] at hd; subst hd; simp
     · rcases mem_envOps ho with ⟨k, v, rfl⟩; simp [Op.dest] at hd
 
+/-- The cover of the login store is the only op of the tail that is not a read-only bind, a network flag or a `setenv`: if the tail has a writable mount, it is that empty tmpfs. -/
+theorem mem_oauthOps {p : Policy} {o : Op} (h : o ∈ oauthOps p) : o = .tmpfs p.oauthDir := by
+  unfold oauthOps at h; split at h <;> simp_all
+
+/-- **`oauth_hidden`: no path under the login store is reachable.** When the policy names a store (not empty, not `/`), the jail's mount list is some mounts, then the EMPTY tmpfs over the store, then ops that mount
+nothing (only `setenv`s): the tmpfs is the last mount, so whatever any earlier mount (the host, a grant, the workdir, a protected path) put at or under the store is covered by it, and nothing later brings a
+file back. -/
+theorem oauth_hidden (p : Policy) (home : String) (h1 : p.oauthDir ≠ "") (h2 : p.oauthDir ≠ "/") :
+    ∃ pre post, ops p home = pre ++ [.tmpfs p.oauthDir] ++ post ∧ Op.roBind "/" "/" ∈ pre ∧ ∀ o ∈ post, o.dest = none := by
+  refine ⟨base ++ homeOps home ++ grantOps p ++ workOps p ++ protectOps p ++ netOps p, envOps p, ?_, by simp [base], ?_⟩
+  · simp [ops, tailOps, oauthOps, h1, h2]
+  · intro o ho
+    obtain ⟨k, v, rfl⟩ := mem_envOps ho
+    rfl
+
+/-- **The mounts of the jail that name a path at or under the store are, besides the policy's own named paths, only the cover**: with no store named the argv is exactly what it was (`oauth_absent`). -/
+theorem oauth_absent (p : Policy) (home : String) (h : p.oauthDir = "") :
+    ops p home = base ++ homeOps home ++ grantOps p ++ workOps p ++ (protectOps p ++ netOps p ++ envOps p) := by
+  simp [ops, tailOps, oauthOps, h, List.append_assoc]
+
+/-- **`oauth_hidden` can apply**: a policy that names the store `/o` has the cover as its last mount, and the argv spells it `--tmpfs /o`; the same policy with no store has no such mount. -/
+theorem oauth_hidden_witness :
+    ((Op.tmpfs "/o") ∈ ops { store := "/s", workdir := "/w", oauthDir := "/o" } "" ∧
+      ((ops { store := "/s", workdir := "/w", oauthDir := "/o" } "").drop 13).head? = some (.tmpfs "/o") ∧
+      render (.tmpfs "/o") = ["--tmpfs", "/o"]) ∧
+    Op.tmpfs "/o" ∉ ops { store := "/s", workdir := "/w" } "" := by
+  refine ⟨⟨by decide, by decide, rfl⟩, by decide⟩
+
 /-- **Protected paths are read-only after the workdir bind (order matters), and nothing after it can make them writable.** Every protected
-path is a read-only bind in the tail that follows the workdir bind, and no op in that tail is a writable mount. -/
+path is a read-only bind in the tail that follows the workdir bind, and no op in that tail is a writable mount, EXCEPT the empty tmpfs over the login store
+(`oauthOps`; none when the policy names no store, `protect_after_workdir_no_oauth`): an empty cover holds no file, so it cannot make a protected file writable. -/
 theorem protect_after_workdir (p : Policy) (home : String) :
     ∃ pre post, ops p home = pre ++ [workBind p, .chdir p.workdir] ++ post ∧
-      (∀ q ∈ p.protect, Op.roBind q q ∈ post) ∧ (∀ o ∈ post, o.writableMount = false) := by
+      (∀ q ∈ p.protect, Op.roBind q q ∈ post) ∧ (∀ o ∈ post, o.writableMount = false ∨ o ∈ oauthOps p) := by
   refine ⟨base ++ homeOps home ++ grantOps p ++ [.bind p.store p.store], tailOps p, ?_, ?_, ?_⟩
   · simp [ops, workOps]
   · intro q hq; simp [tailOps, protectOps, hq]
   · intro o ho
     simp only [tailOps, List.mem_append] at ho
-    rcases ho with (ho | ho) | ho
-    · rcases mem_protectOps ho with ⟨r, _, rfl⟩; rfl
-    · rw [mem_netOps ho]; rfl
-    · rcases mem_envOps ho with ⟨k, v, rfl⟩; rfl
+    rcases ho with ((ho | ho) | ho) | ho
+    · rcases mem_protectOps ho with ⟨r, _, rfl⟩; exact Or.inl rfl
+    · rw [mem_netOps ho]; exact Or.inl rfl
+    · exact Or.inr ho
+    · rcases mem_envOps ho with ⟨k, v, rfl⟩; exact Or.inl rfl
+
+/-- **Without a login store, the original statement**: no op after the workdir bind is a writable mount. -/
+theorem protect_after_workdir_no_oauth (p : Policy) (home : String) (h : p.oauthDir = "") :
+    ∃ pre post, ops p home = pre ++ [workBind p, .chdir p.workdir] ++ post ∧
+      (∀ q ∈ p.protect, Op.roBind q q ∈ post) ∧ (∀ o ∈ post, o.writableMount = false) := by
+  obtain ⟨pre, post, he, hp, hw⟩ := protect_after_workdir p home
+  refine ⟨pre, post, he, hp, fun o ho => ?_⟩
+  rcases hw o ho with h' | h'
+  · exact h'
+  · simp [oauthOps, h] at h'
 
 /-- The workdir is mounted read-only exactly when the policy says so; the state dir is always a writable bind. -/
 theorem workdir_mode (p : Policy) (home : String) :
@@ -259,12 +312,12 @@ is a `setenv`. -/
 theorem environment_cleared_first (p : Policy) (home : String) :
     ∃ pre, ops p home = pre ++ envOps p ∧ Op.clearenv ∈ pre ∧ (∀ o ∈ pre, ∀ k v, o ≠ .setenv k v) ∧
       (∀ o ∈ envOps p, ∃ k v, o = .setenv k v) := by
-  refine ⟨base ++ homeOps home ++ grantOps p ++ workOps p ++ protectOps p ++ netOps p, ?_, by simp [base], ?_, ?_⟩
+  refine ⟨base ++ homeOps home ++ grantOps p ++ workOps p ++ protectOps p ++ netOps p ++ oauthOps p, ?_, by simp [base], ?_, ?_⟩
   · simp [ops, tailOps]
   · intro o ho k v hk
     subst hk
     simp only [List.mem_append] at ho
-    rcases ho with (((((h | h) | h) | h) | h) | h)
+    rcases ho with ((((((h | h) | h) | h) | h) | h) | h)
     · simp [base] at h
     · unfold homeOps at h; split at h <;> simp_all
     · rcases mem_grantOps h with ⟨r, _, h⟩ | ⟨m, real, _, _, h⟩ <;> simp at h
@@ -274,6 +327,7 @@ theorem environment_cleared_first (p : Policy) (home : String) :
       · simp at h
     · rcases mem_protectOps h with ⟨r, _, h⟩; simp at h
     · have := mem_netOps h; simp at this
+    · have := mem_oauthOps h; simp at this
   · exact fun o ho => mem_envOps ho
 
 /-- **The real home never leaks through the environment**: whatever is set as `HOME` is `/tmp`. -/
@@ -310,7 +364,8 @@ read-only binds in the tail that follows the workdir bind, and nothing in that t
 inside the workdir. -/
 theorem git_protected_after_workdir (p : Policy) (common : Option String) (home : String) :
     ∃ pre post, ops (withGit p common) home = pre ++ [workBind p, .chdir p.workdir] ++ post ∧
-      Op.roBind p.dotGit p.dotGit ∈ post ∧ (∀ c, common = some c → Op.roBind c c ∈ post) ∧ (∀ o ∈ post, o.writableMount = false) := by
+      Op.roBind p.dotGit p.dotGit ∈ post ∧ (∀ c, common = some c → Op.roBind c c ∈ post) ∧
+        (∀ o ∈ post, o.writableMount = false ∨ o ∈ oauthOps p) := by
   obtain ⟨pre, post, he, hp, hw⟩ := protect_after_workdir (withGit p common) home
   exact ⟨pre, post, he, hp _ (by simp [withGit]), fun c hc => hp _ (by simp [withGit, hc]), hw⟩
 

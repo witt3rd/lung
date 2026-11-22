@@ -1,5 +1,6 @@
 import LungSpec.WorkSpec
 import LungSpec.SortCore
+import LungSpec.Policy
 /-! # LungSpec.WorkLaunch: how the agent is launched (decision 0043, slice 3: the harness seams, the launch string, the ambient variables it strips, the agent command)
 
 TODAY `pool/claim` (the orchestrated block, from `launch="env ${aenv[*]}$ltail"` to `agent:{command:["bash","-c",$wrapper,"_",$tooldir,$wall], ...}`) builds the agent's launch in shell. This module STATES it as pure
@@ -8,7 +9,7 @@ functions, **unwired**: nothing imports it, and `Lung.WorkLaunchCheck` compares 
 * `launch members`: `"env "`, the members `KEY=VALUE` joined by single spaces, then `tail` (`" doppler run -p fleet -c dev_work --"`, the real worker's `ltail`; the orchestrated worker is always the real one).
 * `strip names session`: the ambient variable names the claim removes (`cleanenv`: `compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort`, without `LUNG_SESSION` when the session switch is on), sorted in byte order.
   The sort is a function WE define (`SortCore.sortBy` on `≤` of strings, which for UTF-8 is codepoint order, the byte order `LC_ALL=C sort` uses).
-* `seams s`: the harness's own members, assigned AFTER the nulls: `TMPDIR`, `LUNG_TASK_JOURNALS`, `LUNG_TASK_BIN`, `LUNG_PROVIDER`, `LUNG_TASK_LAUNCH`, `LUNG_TASK_OUTCOME`, `LUNG_TASK_SESSION`, then each of
+* `seams s`: the harness's own members, assigned AFTER the nulls: `TMPDIR`, `LUNG_TASK_JOURNALS`, `LUNG_TASK_BIN`, `LUNG_PROVIDER` (a FUNCTION OF THE MODEL SPEC, `providerOf`: never fixed by the launcher), `LUNG_TASK_LAUNCH`, `LUNG_TASK_OUTCOME`, `LUNG_TASK_SESSION`, then each of
   `LUNG_TASK_REPO`, `LUNG_TASK_RO`, `LUNG_TASK_PATH` ONLY when its value is given and non-empty (the claim's `${xro:+...}`; for the repo, `${foreign:+...}`: the caller passes `none` for a project of this tree).
 * `envList names session s`: the environment as `WorkSpec.specWith` takes it: a null per stripped name, in sorted order, then the seams; `WorkSpec.envObject` gives the later-wins semantics.
 * `agentCommand tooldir wall`: `["bash","-c",wrapper,"_",tooldir,wall]` (its cwd is the tool directory, the caller's).
@@ -18,6 +19,12 @@ Proved: `launch_prefix_suffix` (starts with `env `, ends with the doppler tail),
 (every stripped name matches the pattern and is an input; `LUNG_SESSION` is stripped exactly when it is ambient and the switch is off), `strip_sorted` and `strip_perm` (sorted, and a permutation of the filtered input),
 `seams_last_wins` (a seam's value is what the environment object holds after the nulls), `seams_order` (the first seven keys are the fixed ones in the fixed order, then the given optional ones) with `seams_optional`
 (an optional key is present exactly when its value is given and non-empty), and `agentCommand_shape`. Each beside a non-vacuity witness.
+
+**The provider follows the model** (`providerOf`, `seams_provider`, `provider_openrouter_spec`, `provider_copilot_spec`). The seam used to be the constant `openrouter`. A mock run (`lung-agent models`, `LUNG_PROVIDER=openrouter`) shows the agent
+core already reads a `copilot:` model spec as the Copilot route whatever `LUNG_PROVIDER` says, so only a plain id followed the constant; but the constant still told `scripts/task` and everything it starts that the
+run is OpenRouter's. The seam is now derived from the member `LUNG_MODEL` the launch carries (the last one: `modelOfMembers`) by `LungSpec.Policy.splitSpec` (`copilot:` gives `github-copilot`, anything else, an
+`openrouter:` spec and a plain id, gives `openrouter`, so every vector that held an `openrouter:` spec or a plain id is byte for byte what it was). **The login is per host, not per task** (`launch_oauth_dir`): a member
+`LUNG_OAUTH_DIR=<dir>` of the agent's environment is in the launch string like any other member, a PATH and never the login's contents; no seam names it (`seams_no_oauth`).
 
 Not proved: that bash's `compgen -e`, `grep` and `sort` list the names as the suite's replica does (the suite runs the real ones), nor anything the agent does with the environment. -/
 namespace LungSpec.WorkLaunch
@@ -29,6 +36,17 @@ def tail : String := " doppler run -p fleet -c dev_work --"
 /-- The fixed two-line bash text the agent's command runs (`wrapper` in the claim, verbatim, the second line indented by two spaces). -/
 def wrapper : String :=
   "cd \"$1\" && timeout --kill-after=20 \"$2\" mise exec -- scripts/task \"${@:3}\" 2>&1 | while IFS= read -r l; do printf \"%s %s\\n\" \"$EPOCHREALTIME\" \"$l\"; done\n  exit \"${PIPESTATUS[0]}\""
+
+/-- The model the launch carries: the value of the LAST member `LUNG_MODEL` (the route's model is appended after the profile's, so the last wins as `env` reads it); empty when there is none. -/
+def modelOfMembers (ms : List (String × String)) : String := ms.foldl (fun acc kv => if kv.1 = "LUNG_MODEL" then kv.2 else acc) ""
+
+/-- **The provider of a model spec** (`LungSpec.Policy.splitSpec` names it: the `copilot:` prefix is Copilot, so `github-copilot`; an `openrouter:` prefix, or no prefix at all, is `openrouter`, the seam's old
+constant). -/
+def providerOfSpec (spec : String) : String :=
+  if (LungSpec.Policy.splitSpec spec).1 = some "copilot" then "github-copilot" else "openrouter"
+
+/-- **The seam's provider** for a launch whose members are `ms`. -/
+def providerOf (ms : List (String × String)) : String := providerOfSpec (modelOfMembers ms)
 
 /-- One member as the launcher's word: `KEY=VALUE`. -/
 def item (kv : String × String) : String := kv.1 ++ "=" ++ kv.2
@@ -191,7 +209,7 @@ def opt (k : String) : Option String → List (String × String)
 /-- The seams with the launch builder open (the suite's mutant uses one without the tail). -/
 def seamsWith (lf : List (String × String) → String) (s : Seams) : List (String × String) :=
   [("TMPDIR", s.scratch ++ "/tmp"), ("LUNG_TASK_JOURNALS", s.scratch ++ "/journals"), ("LUNG_TASK_BIN", s.lungBin),
-   ("LUNG_PROVIDER", "openrouter"), ("LUNG_TASK_LAUNCH", lf s.members), ("LUNG_TASK_OUTCOME", "1"), ("LUNG_TASK_SESSION", "1")]
+   ("LUNG_PROVIDER", providerOf s.members), ("LUNG_TASK_LAUNCH", lf s.members), ("LUNG_TASK_OUTCOME", "1"), ("LUNG_TASK_SESSION", "1")]
   ++ opt "LUNG_TASK_REPO" s.repo ++ opt "LUNG_TASK_RO" s.ro ++ opt "LUNG_TASK_PATH" s.path
 
 /-- **The seams** (`setkv`). -/
@@ -214,6 +232,36 @@ theorem seams_order (s : Seams) :
     ((seams s).map Prod.fst).take 7 = fixedKeys ∧ ((seams s).map Prod.fst).drop 7 = optKeys s := by
   simp [seams, seamsWith, fixedKeys, optKeys]
 
+/-- **The provider follows the model**: the seam `LUNG_PROVIDER` is the provider of the model spec the launch carries, and nothing else decides it. -/
+theorem seams_provider (s : Seams) : ("LUNG_PROVIDER", providerOfSpec (modelOfMembers s.members)) ∈ seams s := by
+  simp [seams, seamsWith, providerOf]
+
+/-- **An `openrouter:` spec (and a plain id) keeps the old value**: the vectors that held one are what they were. -/
+theorem provider_openrouter_spec (spec : String) (h : spec.startsWith "copilot:" = false) : providerOfSpec spec = "openrouter" := by
+  unfold providerOfSpec LungSpec.Policy.splitSpec
+  by_cases h2 : spec.startsWith "openrouter:" = true <;> simp [h, h2]
+
+/-- **A `copilot:` spec is the Copilot provider**, as the agent core reads it. -/
+theorem provider_copilot_spec (spec : String) (h : spec.startsWith "copilot:" = true) : providerOfSpec spec = "github-copilot" := by
+  simp [providerOfSpec, LungSpec.Policy.splitSpec, h]
+
+/-- Non-vacuity: the three kinds of spec, on literals. -/
+example : providerOfSpec "openrouter:deepseek/x" = "openrouter" ∧ providerOfSpec "deepseek/x" = "openrouter" ∧ providerOfSpec "copilot:claude-x" = "github-copilot" ∧ providerOfSpec "" = "openrouter" := by
+  decide +kernel
+
+/-- The last `LUNG_MODEL` member is the model (a route's model after the profile's): on a literal list. -/
+example : providerOf [("LUNG_MODEL", "m/x"), ("A", "1"), ("LUNG_MODEL", "copilot:c")] = "github-copilot" ∧ providerOf [("LUNG_MODEL", "copilot:c"), ("LUNG_MODEL", "m/x")] = "openrouter" ∧ providerOf [] = "openrouter" := by
+  decide +kernel
+
+/-- **A launched member also receives the login directory** (a login is per host, not per task): a member `LUNG_OAUTH_DIR=<dir>` of the agent's environment is in the launch string, as the path text
+the profile named and nothing read from it. -/
+theorem launch_oauth_dir (m : List (String × String)) (d : String) (h : ("LUNG_OAUTH_DIR", d) ∈ m) :
+    ∃ p q, launch m = p ++ ("LUNG_OAUTH_DIR=" ++ d) ++ q := by
+  obtain ⟨p, q, hp⟩ := launch_members m ("LUNG_OAUTH_DIR", d) h
+  exact ⟨p, q, hp⟩
+
+example : ∃ p q, launch [("LUNG_OAUTH_DIR", "/o")] = p ++ ("LUNG_OAUTH_DIR=" ++ "/o") ++ q := launch_oauth_dir _ _ (by simp)
+
 /-- A key of an optional member is its own name, and it is there exactly when the value is given and non-empty. -/
 theorem opt_keys_mem (k k' : String) (o : Option String) :
     k' ∈ (opt k o).map Prod.fst ↔ k' = k ∧ ∃ v, o = some v ∧ v ≠ "" := by
@@ -226,6 +274,16 @@ theorem opt_keys_shape (k : String) (o : Option String) : (opt k o).map Prod.fst
   cases o with
   | none => simp [opt]
   | some v => by_cases h : v = "" <;> simp [opt, h]
+
+/-- **No seam names the login**: the seams carry no `LUNG_OAUTH_DIR` of their own (it reaches a launched member only through the agent's members, `launch_oauth_dir`), so the harness never sets, overrides or
+nulls it by a seam, and none of the seven fixed keys or an optional one is a login key. -/
+theorem seams_no_oauth (s : Seams) : "LUNG_OAUTH_DIR" ∉ (seams s).map Prod.fst := by
+  have e : (seams s).map Prod.fst = fixedKeys ++ optKeys s := by
+    have h := seams_order s
+    rw [← h.1, ← h.2, List.take_append_drop]
+  rw [e]
+  simp only [optKeys, List.mem_append, List.map_append, opt_keys_mem]
+  simp [fixedKeys]
 
 /-- **An optional key is present exactly when its value is given and non-empty.** -/
 theorem seams_optional (s : Seams) :

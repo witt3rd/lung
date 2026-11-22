@@ -29,6 +29,7 @@ structure Config where
   roExtra  : Array System.FilePath := #[]   -- extra read-only trees (e.g. the Lean toolchain)
   pathExtra : String := ""            -- extra PATH entries inside the jail
   network  : Bool := false
+  oauthDir : String := ""            -- the host's login store (`LUNG_OAUTH_DIR`): covered by an empty tmpfs inside the jail (LungSpec.Jail.oauthOps)
   timeoutMs : Nat := 120000
 
 /-- What the model sees of a strike: the spec's (`LungSpec.PyStrike.Reply`: how the guest's answer is read and worded is its too). -/
@@ -45,7 +46,7 @@ structure Sandbox where
 def Config.policy (cfg : Config) : LungSpec.Jail.Policy :=
   { store := cfg.store.toString, workdir := cfg.workdir.toString, skills := (cfg.skills.map fun (m, d) => (m, d.toString)).toList,
     agentsSeen := cfg.agentsSeen, workReadOnly := cfg.workReadOnly, protect := (cfg.protect.map (·.toString)).toList,
-    roExtra := (cfg.roExtra.map (·.toString)).toList, pathExtra := cfg.pathExtra, network := cfg.network }
+    roExtra := (cfg.roExtra.map (·.toString)).toList, pathExtra := cfg.pathExtra, network := cfg.network, oauthDir := cfg.oauthDir }
 
 /-- The argv of the jail. Every decision (what is mounted, in what order, the network, the environment) is `LungSpec.Jail.argv`
 (glue row 14); this only converts. -/
@@ -148,8 +149,8 @@ def runIn (dir : System.FilePath) (cmd : String) (args : Array String) : IO Bool
   pure (o.exitCode == 0)
 
 /-- Run `script` in a jail of `pol` (workdir `dir`): the output of the shell. -/
-def jailSh (pol : LungSpec.Jail.Policy) (script : String) : IO String := do
-  let home := (← IO.getEnv "HOME").getD ""
+def jailSh (pol : LungSpec.Jail.Policy) (script : String) (homeOverride : Option String := none) : IO String := do
+  let home := homeOverride.getD ((← IO.getEnv "HOME").getD "")
   let o ← IO.Process.output { cmd := "bwrap", args := (LungSpec.Jail.argv pol home ++ ["--", "/bin/sh", "-c", script]).toArray }
   pure (o.stdout ++ o.stderr)
 
@@ -251,6 +252,24 @@ def skillJailSelfTest (tmp : System.FilePath) : IO Nat := do
   IO.println s!"skill jail: {if bad == 0 then s!"ok ({hostileSkills.length} hostile names refused in the argv and in a real jail; the no-check mutant mounts each outside /tmp/skills; valid names mount at /tmp/skills/<name>)" else s!"{bad} FAILED"}"
   return bad
 
+/-- The login store is hidden from the jail's shell tools (`LungSpec.Jail.oauth_hidden`), at the process boundary and with no network: a fixture file with a made-up content lies in a directory the policy names as
+the store, and a jailed `cat` of it fails. The home is passed empty so that the home's own cover cannot be what hides it, and the mutant (no store named) must SHOW the content, or the check could not fail. -/
+def oauthJailSelfTest (tmp : System.FilePath) : IO Nat := do
+  let store := tmp / "oauth-jail-store"
+  let work := tmp / "oauth-jail-work"
+  let dir := tmp / "oauth-jail-login"
+  IO.FS.createDirAll store; IO.FS.createDirAll work; IO.FS.createDirAll dir
+  let fixture := dir / "login.json"
+  IO.FS.writeFile fixture "MADE-UP-LOGIN-CONTENT"
+  let pol : LungSpec.Jail.Policy := { store := store.toString, workdir := work.toString, oauthDir := dir.toString }
+  let hidden ← jailSh pol s!"cat {fixture}" (some "")
+  let shown ← jailSh { pol with oauthDir := "" } s!"cat {fixture}" (some "")
+  let mut bad := 0
+  if hidden.contains "MADE-UP-LOGIN-CONTENT" || !hidden.contains "No such file" then bad := bad + 1; IO.eprintln s!"oauth jail FAILED: a jailed cat reads the login store: {hidden}"
+  if !shown.contains "MADE-UP-LOGIN-CONTENT" then bad := bad + 1; IO.eprintln s!"oauth jail FAILED: the mutant (no store named) does not show the fixture: the check cannot fail ({shown})"
+  IO.println s!"oauth jail: {if bad == 0 then "ok (a jailed cat of a login in the named store fails; the mutant shows it)" else s!"{bad} FAILED"}"
+  return bad
+
 /-- Offline self-test of the executor and its jail (run by Tier 1): state persists across a kill, helpers work,
 the home directory and the network are not reachable, the host is read-only, a runaway strike is killed. -/
 def selfTest : IO UInt32 := do
@@ -320,6 +339,7 @@ def selfTest : IO UInt32 := do
   sb.close
   bad := bad + (← gitJailSelfTest tmp)
   bad := bad + (← skillJailSelfTest tmp)
+  bad := bad + (← oauthJailSelfTest tmp)
   IO.println s!"python executor: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
   return if bad == 0 then 0 else 1
 

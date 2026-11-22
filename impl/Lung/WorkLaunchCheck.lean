@@ -33,11 +33,13 @@ scratch=$T_SCRATCH; ses=$T_SES; repo=$T_REPO; xro=$T_RO; xpath=$T_PATH; tooldir=
 foreign=; [ -z "$repo" ] || foreign=1
 ltail=" doppler run -p fleet -c dev_work --"
 launch="env ${aenv[*]}$ltail"
+model=; for m in "${aenv[@]}"; do case $m in LUNG_MODEL=*) model=${m#LUNG_MODEL=};; esac; done
+provider=openrouter; case $model in copilot:*) provider=github-copilot;; esac
 cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); do [ "$ses" = 1 ] && [ "$v" = LUNG_SESSION ] && continue; cleanenv+=(-u "$v"); done
   wrapper='cd "$1" && timeout --kill-after=20 "$2" mise exec -- scripts/task "${@:3}" 2>&1 | while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done
   exit "${PIPESTATUS[0]}"'
   ej='{}'; for v in "${cleanenv[@]}"; do [ "$v" = -u ] || ej=$(jq -c --arg k "$v" '.[$k] = null' <<<"$ej"); done
-  setkv=(TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$T_LUNGBIN" LUNG_PROVIDER=openrouter LUNG_TASK_LAUNCH="$launch" LUNG_TASK_OUTCOME=1 LUNG_TASK_SESSION=1 ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"})
+  setkv=(TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$T_LUNGBIN" LUNG_PROVIDER=$provider LUNG_TASK_LAUNCH="$launch" LUNG_TASK_OUTCOME=1 LUNG_TASK_SESSION=1 ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"})
   for kv in "${setkv[@]}"; do ej=$(jq -c --arg k "${kv%%=*}" --arg v "${kv#*=}" '.[$k] = $v' <<<"$ej"); done
 jq -nc --argjson env "$ej" --arg tooldir "$tooldir" --arg wall "$T_WALL" --arg wrapper "$wrapper" '{command:["bash","-c",$wrapper,"_",$tooldir,$wall], cwd:$tooldir, env:$env}' | jq -S -c .
 "##
@@ -110,6 +112,9 @@ def cases : List Case :=
    mk "empty-optionals" [] false plain (some "") (some "") (some ""),
    mk "ro-with-space" [] false plain (some "/r") (some "/a b:/c") none,
    mk "no-members" ["LUNG_A"] false [],
+   mk "copilot-spec" ["LUNG_PROVIDER"] false [("LUNG_MODEL", "m/x"), ("LUNG_MODEL", "copilot:claude-x"), ("LUNG_OAUTH_DIR", "/o")],
+   mk "openrouter-spec" [] false [("LUNG_MODEL", "openrouter:m/x"), ("LUNG_OAUTH_DIR", "/o")],
+   mk "copilot-then-plain" [] false [("LUNG_MODEL", "copilot:c"), ("LUNG_MODEL", "plain/m")],
    mk "members-spaces-quotes" ["MOCK_A"] true [("LUNG_X", "a b"), ("LUNG_Y", "it's \"q\""), ("LUNG_Z", ""), ("LUNG_X", "last")] none none none "21600",
    mk "odd-wall" [] false plain none none none "0"]
 

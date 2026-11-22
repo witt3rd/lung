@@ -59,7 +59,8 @@ def setupKit (lim : Lung.Limits) (vars : Lung.Vars) : IO Setup := do
   let cfg : Lung.Py.Config :=
     { skills := skills.map (fun k => (k.name, k.dir)), agentsSeen := ":".intercalate seen, store := state, workdir := work,
       workReadOnly := s.workReadOnly, protect := (s.protect.map System.FilePath.mk).toArray, roExtra := (s.readOnlyPaths.map System.FilePath.mk).toArray,
-      pathExtra := s.pathExtra, network := s.network, timeoutMs := lim.pyMs }
+      pathExtra := s.pathExtra, network := s.network, timeoutMs := lim.pyMs,
+      oauthDir := (← IO.getEnv "LUNG_OAUTH_DIR").getD "" }
   let sb ← Lung.Py.Sandbox.new cfg
   let stop ← IO.mkRef none
   -- a reviewer (`LUNG_REVIEWER=1`, decision 0031) is an ordinary solo agent whose run ends with the typed `report_findings`: its system text says so and its

@@ -15,7 +15,7 @@ The rule (AGENTS.md "No caps, no limits of our own" and decision 0043): **every 
 STATES the reading of the profile that keeps the rule. **Nothing calls it** (decision 0043 slice 2 lands the spec first; no `impl/` imports it); the boundary check against the real `jq` reads is
 `Lung.WorkProfileCheck`.
 
-* `profileOf` reads `LungSpec.WorkEnv.Profile` from the profile JSON. REQUIRED: `model`, `calls_per_hour`, `verify_rounds` and the fuse; OPTIONAL: `window`, `agent_env`, `usd_per_mtok_in`, `usd_per_mtok_cached`,
+* `profileOf` reads `LungSpec.WorkEnv.Profile` from the profile JSON. REQUIRED: `model`, `calls_per_hour`, `verify_rounds` and the fuse; OPTIONAL: `window`, `agent_env`, `oauth_dir` (text, the empty one too: the host's login directory), `usd_per_mtok_in`, `usd_per_mtok_cached`,
   `usd_per_mtok_out` (an absent optional is `none`, never a number). The first missing required key, in that order, is the refusal.
 * `fuseOf` is the fuse of a routed class: the class's own `classes.<c>.fuse_usd`, else the host's `orchestrate_fuse_usd`, else the refusal `missing "orchestrate_fuse_usd"`. There is NO default.
 * **The fuse is DECIMAL TEXT carried verbatim** (never parsed here): a JSON string is kept byte for byte; a JSON number is rendered by Lean's `JsonNumber.toString`, which canonicalises a trailing zero
@@ -77,6 +77,13 @@ def optText (j : Json) (k : String) : Except Refusal (Option String) :=
   | none => .ok none
   | some v => (textOf k v).map some
 
+/-- An optional text, the empty one included (the host's `oauth_dir`: empty means none is named, which `WorkEnv.oauthMembers` decides): absent or `null` is `none`, a string is itself, any other type is refused. -/
+def optStr (j : Json) (k : String) : Except Refusal (Option String) :=
+  match fieldOf j k with
+  | none => .ok none
+  | some (.str s) => .ok (some s)
+  | some _ => .error (.wrongType k)
+
 /-- The profile's `agent_env`, unfiltered, as text members in the object's key order; absent is the empty list. -/
 def agentEnvOf (j : Json) : Except Refusal (List (String × String)) :=
   match fieldOf j "agent_env" with
@@ -127,8 +134,11 @@ def profileWith (j : Json) (fuse : String) : Except Refusal WorkEnv.Profile :=
                   match optText j "usd_per_mtok_out" with
                   | .error r => .error r
                   | .ok pout =>
-                    .ok { model := m, callsPerHour := calls, verifyRounds := rounds, window := w, agentEnv := ae,
-                          fuseUsd := fuse, priceIn := pin, priceCached := pc, priceOut := pout }
+                    match optStr j "oauth_dir" with
+                    | .error r => .error r
+                    | .ok od =>
+                      .ok { model := m, callsPerHour := calls, verifyRounds := rounds, window := w, agentEnv := ae,
+                            fuseUsd := fuse, priceIn := pin, priceCached := pc, priceOut := pout, oauthDir := od }
     | _ => .error (.wrongType "model")
 
 /-- **The profile for a routed class**: the class's fuse if it names one, else the host's; a missing fuse is the refusal (after `model`, `calls_per_hour` and `verify_rounds`, in the order of the list of required keys). -/

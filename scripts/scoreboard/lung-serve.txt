@@ -6,4 +6,4 @@
 # Re-banked on purpose (memoryReply in the agent machine, slice 5 of the memory plan, unwired: `Agent.remember`, its `Core` fields and `LungSpec.MemoryBlock`): spec code newly linked, no handler or impl change; the unspecified mass did not rise (79634816 to 79635136 bytes).
 # Re-banked on purpose (JournalEvents, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (79635136 to 79644224 bytes).
 # Re-banked on purpose (ReportedUsage, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (79644224 to 79647424 bytes).
-lung-serve 25727 0 79647424
+lung-serve 25727 0 79647488

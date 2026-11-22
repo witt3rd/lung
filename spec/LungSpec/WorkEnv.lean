@@ -76,6 +76,9 @@ structure Profile where
   priceCached : Option String := none
   /-- The profile's `usd_per_mtok_out`, when it names one. -/
   priceOut : Option String := none
+  /-- The profile's `oauth_dir` (optional; `none` or the empty string = the host names no login directory): the directory of the host's model login, a PATH and never the login's contents.
+  When non-empty the agent receives it as `LUNG_OAUTH_DIR` (`oauthMembers`). -/
+  oauthDir : Option String := none
   deriving Repr, DecidableEq
 
 /-- One worker's inputs: the profile, the item's identity, the scratch directory, the two switches and the router's answer. -/
@@ -280,10 +283,24 @@ def priceMembers (i : Input) : List (String × String) :=
 /-- The orchestrated run's members: the fuse, carried verbatim, and each price the profile names. -/
 def fuseMembers (i : Input) : List (String × String) := fuseCore i ++ priceMembers i
 
-/-- **The agent's environment**: the base members (with the profile's admitted `agent_env` and its model), then, with a route, the route's members, then, with the session switch, its member,
-then, orchestrated, the fuse members. A LIST in `env`'s assignment order: a later member of the same key wins. -/
-def agentEnv (i : Input) : List (String × String) :=
+/-- **The agent's environment without the login directory**: the base members (with the profile's admitted `agent_env` and its model), then, with a route, the route's members, then, with the
+session switch, its member, then, orchestrated, the fuse members. A LIST in `env`'s assignment order: a later member of the same key wins. -/
+def agentEnvCore (i : Input) : List (String × String) :=
   base i ++ (match i.route with | some r => routeMembers r | none => []) ++ sessionMembers i.session ++ (if i.orchestrated then fuseMembers i else [])
+
+/-- The key of the host's login directory, as the agent reads it (`Lung.Copilot`, `LungSpec.CopilotLogin.storeDir`). -/
+def oauthKey : String := "LUNG_OAUTH_DIR"
+
+/-- **The login directory's member**: `LUNG_OAUTH_DIR=<oauth_dir>` exactly when the profile names a NON-EMPTY directory, else nothing. The value is the profile's path text and nothing read from it:
+this function holds no file, so no login content can reach the environment through it. -/
+def oauthMembers (p : Profile) : List (String × String) :=
+  match p.oauthDir with
+  | some d => if d = "" then [] else [(oauthKey, d)]
+  | none => []
+
+/-- **The agent's environment**: `agentEnvCore`, then the login directory's member LAST, so no `agent_env` entry, no route, no switch and no fuse can override it (`oauth_resolve`). A profile with no
+`oauth_dir` gets exactly what it always got (`agentEnv_no_oauth`). -/
+def agentEnv (i : Input) : List (String × String) := agentEnvCore i ++ oauthMembers i.profile
 
 /-- The environment as `env` reads it: a later assignment of a key wins. -/
 def resolve (env : List (String × String)) (key : String) : Option String :=
@@ -338,8 +355,8 @@ theorem baseHead_spec (i : Input) (kv : String × String) (h : kv ∈ baseHead i
 theorem agentEnv_eq_pieces (i : Input) :
     agentEnv i = baseHead i ++ windowMembers i.profile ++ agentEnvOf i.profile ++ [("LUNG_MODEL", i.profile.model)] ++
       (match i.route with | some r => routeMembers r | none => []) ++ sessionMembers i.session ++
-      (if i.orchestrated then fuseMembers i else []) := by
-  unfold agentEnv base
+      (if i.orchestrated then fuseMembers i else []) ++ oauthMembers i.profile := by
+  unfold agentEnv agentEnvCore base
   simp [List.append_assoc]
 
 theorem baseHead_mem (i : Input) (kv : String × String) (h : kv ∈ baseHead i) : startsWith taskPrefix kv.1 = false := by
@@ -429,6 +446,19 @@ theorem fuseMembers_not_task (i : Input) (kv : String × String) (h : kv ∈ fus
         rw [hx] at h
         exact priceSingle "LUNG_PRICE_OUT" (by show startsWith taskPrefix "LUNG_PRICE_OUT" = false; decide) v kv h
 
+/-- **The login directory's member is no harness key**: its key is the literal `LUNG_OAUTH_DIR`. -/
+theorem oauthMem (p : Profile) (kv : String × String) (h : kv ∈ oauthMembers p) : startsWith taskPrefix kv.1 = false := by
+  unfold oauthMembers at h
+  cases hd : p.oauthDir with
+  | none => simp [hd] at h
+  | some d =>
+    by_cases he : d = ""
+    · simp [hd, he] at h
+    · simp only [hd, he, ite_false, List.mem_cons, List.not_mem_nil, or_false] at h
+      rcases h with rfl
+      show startsWith taskPrefix oauthKey = false
+      decide
+
 theorem fuseMem (i : Input) (kv : String × String) (h : kv ∈ (if i.orchestrated then fuseMembers i else [])) :
     startsWith taskPrefix kv.1 = false := by
   cases ho : i.orchestrated with
@@ -438,10 +468,10 @@ theorem fuseMem (i : Input) (kv : String × String) (h : kv ∈ (if i.orchestrat
 /-- **No harness-only key reaches the agent** (`no_harness_key`). Each piece of `agentEnv` writes literal keys and none of them is a harness key; every profile entry it keeps passed
 `admitted`, which refuses the prefix (`admitted_not_task`) — the shell's `^LUNG_[A-Z_]+$` would have admitted it, which is why the filter carries the second half. -/
 theorem no_harness_key (i : Input) (kv : String × String) (h : kv ∈ agentEnv i) : startsWith taskPrefix kv.1 = false := by
-  unfold agentEnv base at h
+  unfold agentEnv agentEnvCore base at h
   simp only [List.mem_append] at h
-  -- the ∨ tree, left to right: head, window, agent_env, model, route, session, fuse
-  rcases h with (((((((h | h) | h) | h) | h) | h) | h))
+  -- the ∨ tree, left to right: head, window, agent_env, model, route, session, fuse, oauth
+  rcases h with ((((((((h | h) | h) | h) | h) | h) | h)) | h)
   · exact baseHead_mem i kv h
   · exact windowMem i kv h
   · exact admitted_not_task (mem_agentEnvOf h)
@@ -449,6 +479,7 @@ theorem no_harness_key (i : Input) (kv : String × String) (h : kv ∈ agentEnv 
   · exact routeMem i kv h
   · exact sessionMem i.session kv h
   · exact fuseMem i kv h
+  · exact oauthMem i.profile kv h
 
 /-- **`no_harness_key`'s hypothesis can hold**: `LUNG_TASK_X` passes the shell's pattern, is dropped by the filter, and the profile's `LUNG_REASONING` still reaches the agent. -/
 theorem no_harness_key_witness :
@@ -525,11 +556,21 @@ theorem lastOf_cons_of_none (kv : String × String) (rest : List (String × Stri
   rw [lastOf, h]
   rw [ite_eq_left hk]
 
+/-- The login directory's member never names `LUNG_MODEL`, so it cannot change what `resolve` says of it. -/
+theorem resolve_model_oauth (l : List (String × String)) (p : Profile) :
+    resolve (l ++ oauthMembers p) "LUNG_MODEL" = resolve l "LUNG_MODEL" := by
+  unfold oauthMembers
+  cases p.oauthDir with
+  | none => simp
+  | some d => by_cases he : d = "" <;> simp [he, resolve, oauthKey, List.foldl]
+
 set_option linter.unusedSimpArgs false in
 /-- **`route_model_wins`**: with a route, the LAST `LUNG_MODEL` member carries the route's model — the profile's own member comes before the route's, so `env` gives the route's value. -/
 theorem route_model_wins (i : Input) (r : Route) (hr : i.route = some r) :
     resolve (agentEnv i) "LUNG_MODEL" = some r.model := by
-  unfold agentEnv base resolve
+  unfold agentEnv
+  rw [resolve_model_oauth]
+  unfold agentEnvCore base resolve
   rw [hr]
   unfold routeMembers routeModelMembers routeReasoningMembers routeCacheMembers sessionMembers fuseMembers fuseCore priceMembers
   cases hr2 : r.reasoning <;> cases hs : i.session <;> cases ho : i.orchestrated <;>
@@ -544,7 +585,9 @@ set_option linter.unusedSimpArgs false in
 /-- **`no_route_model`**: with no route, the LAST `LUNG_MODEL` is the profile's model, even when its own `agent_env` admitted a `LUNG_MODEL` (the model member comes after `agentEnvOf`). -/
 theorem no_route_model (i : Input) (hn : i.route = none) :
     resolve (agentEnv i) "LUNG_MODEL" = some i.profile.model := by
-  unfold agentEnv base resolve
+  unfold agentEnv
+  rw [resolve_model_oauth]
+  unfold agentEnvCore base resolve
   rw [hn]
   unfold windowMembers sessionMembers fuseMembers fuseCore priceMembers agentEnvOf
   cases hs : i.session <;> cases ho : i.orchestrated <;>
@@ -623,6 +666,15 @@ theorem fuse_keys (i : Input) :
   unfold fuseMembers fuseCore priceMembers
   cases i.orchestrated <;> cases i.profile.priceIn <;> cases i.profile.priceCached <;> cases i.profile.priceOut <;> simp
 
+/-- The login directory's member names none of the three keys. -/
+theorem oauth_keys_ne (p : Profile) :
+    "LUNG_SPEND" ∉ (oauthMembers p).map Prod.fst ∧ "LUNG_SESSION" ∉ (oauthMembers p).map Prod.fst ∧
+      "LUNG_CACHE" ∉ (oauthMembers p).map Prod.fst := by
+  unfold oauthMembers
+  cases p.oauthDir with
+  | none => simp
+  | some d => by_cases he : d = "" <;> simp [he, oauthKey]
+
 /-- A member's key is among the keys. -/
 theorem key_mem_of_mem {l : List (String × String)} {kv : String × String} (h : kv ∈ l) : kv.1 ∈ l.map Prod.fst :=
   List.mem_map.2 ⟨kv, h, rfl⟩
@@ -640,9 +692,10 @@ theorem spend_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG
     | none => simp
     | some r => simpa using (route_keys r).1
   rw [agentEnv_eq_pieces]
+  have ho := oauth_keys_ne i.profile
   simp only [List.map_append, List.mem_append]
   constructor
-  · rintro (((((((h1 | h1) | h1) | h1) | h1) | h1) | h1))
+  · rintro ((((((((h1 | h1) | h1) | h1) | h1) | h1) | h1) | h1))
     · exact absurd h1 hb
     · exact absurd h1 hw
     · exact absurd h1 ha
@@ -650,8 +703,9 @@ theorem spend_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG
     · exact absurd h1 hr
     · exact absurd h1 hs
     · exact hf.1 h1
-  · intro ho
-    exact Or.inr (hf.2 ho)
+    · exact absurd h1 ho.1
+  · intro hoc
+    exact Or.inl (Or.inr (hf.2 hoc))
 
 /-- A concrete input for the witnesses: a profile whose own `agent_env` names none of `LUNG_SPEND`, `LUNG_SESSION`, `LUNG_CACHE`. -/
 def witnessInput (session orchestrated : Bool) (route : Option Route) : Input :=
@@ -681,9 +735,10 @@ theorem session_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LU
     | none => simp
     | some r => simpa using (route_keys r).2.1
   rw [agentEnv_eq_pieces]
+  have ho := oauth_keys_ne i.profile
   simp only [List.map_append, List.mem_append]
   constructor
-  · rintro (((((((h1 | h1) | h1) | h1) | h1) | h1) | h1))
+  · rintro ((((((((h1 | h1) | h1) | h1) | h1) | h1) | h1) | h1))
     · exact absurd h1 hb
     · exact absurd h1 hw
     · exact absurd h1 ha
@@ -691,8 +746,9 @@ theorem session_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LU
     · exact absurd h1 hr
     · exact hs.1 h1
     · exact absurd h1 hf
+    · exact absurd h1 ho.2.1
   · intro hi
-    exact Or.inl (Or.inr (hs.2 hi))
+    exact Or.inl (Or.inl (Or.inr (hs.2 hi)))
 
 /-- **`session_iff`'s hypothesis can hold**: a profile with no `LUNG_SESSION` entry carries `LUNG_SESSION` with the switch on, and not with it off. -/
 theorem session_iff_witness :
@@ -713,9 +769,10 @@ theorem cache_breakpoint_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.
   have hs := (session_keys i.session).2.1
   have hf := (fuse_keys i).2.1
   rw [agentEnv_eq_pieces]
+  have ho := oauth_keys_ne i.profile
   simp only [List.mem_append]
   constructor
-  · rintro (((((((h1 | h1) | h1) | h1) | h1) | h1) | h1))
+  · rintro ((((((((h1 | h1) | h1) | h1) | h1) | h1) | h1) | h1))
     · exact absurd (key_mem_of_mem h1) hb
     · exact absurd (key_mem_of_mem h1) hw
     · exact absurd (key_mem_of_mem h1) ha
@@ -727,8 +784,9 @@ theorem cache_breakpoint_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.
         exact ⟨r, rfl, ((route_keys r).2.2 "breakpoint").1 h1 |>.1⟩
     · exact absurd (key_mem_of_mem h1) hs
     · exact absurd (key_mem_of_mem h1) hf
+    · exact absurd (key_mem_of_mem h1) ho.2.2
   · rintro ⟨r, hr, hc⟩
-    refine Or.inl (Or.inl (Or.inr ?_))
+    refine Or.inl (Or.inl (Or.inl (Or.inr ?_)))
     rw [hr]
     exact ((route_keys r).2.2 "breakpoint").2 ⟨hc, rfl⟩
 
@@ -742,8 +800,9 @@ theorem cache_only_breakpoint (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv
   have hs := (session_keys i.session).2.1
   have hf := (fuse_keys i).2.1
   rw [agentEnv_eq_pieces] at hv
+  have ho := oauth_keys_ne i.profile
   simp only [List.mem_append] at hv
-  rcases hv with (((((((h1 | h1) | h1) | h1) | h1) | h1) | h1))
+  rcases hv with ((((((((h1 | h1) | h1) | h1) | h1) | h1) | h1) | h1))
   · exact absurd (key_mem_of_mem h1) hb
   · exact absurd (key_mem_of_mem h1) hw
   · exact absurd (key_mem_of_mem h1) ha
@@ -755,6 +814,7 @@ theorem cache_only_breakpoint (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv
       exact (((route_keys r).2.2 v).1 h1).2
   · exact absurd (key_mem_of_mem h1) hs
   · exact absurd (key_mem_of_mem h1) hf
+  · exact absurd (key_mem_of_mem h1) ho.2.2
 
 /-- **The cache theorems' hypothesis can hold**: a profile with no `LUNG_CACHE` entry and a route whose class word is `breakpoint` carries `LUNG_CACHE=breakpoint`; with the word `other` it carries no `LUNG_CACHE`. -/
 theorem cache_witness :
@@ -767,5 +827,107 @@ theorem cache_witness :
     have hr' : r = ⟨"r", none, some "other"⟩ := (Option.some.inj hr).symm
     subst hr'
     exact absurd hc (by decide)
+
+/-! ## The login directory (`oauth_dir`): `LUNG_OAUTH_DIR`
+
+A login is per host, not per task: the host profile's optional `oauth_dir` names the directory the agent's core reads the model login from (`LungSpec.CopilotLogin.storeDir`). The member is the PATH only;
+nothing here reads the login's file, so no login content can reach the environment through this function. -/
+
+/-- The login directory's member is exactly `(LUNG_OAUTH_DIR, d)` for a non-empty `d` the profile names. -/
+theorem oauth_member_iff (p : Profile) (d : String) :
+    (oauthKey, d) ∈ oauthMembers p ↔ p.oauthDir = some d ∧ d ≠ "" := by
+  unfold oauthMembers
+  cases hd : p.oauthDir with
+  | none => simp
+  | some e =>
+    by_cases he : e = ""
+    · subst he; simp
+    · simp only [he, ite_false, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq, true_and, Option.some.injEq]
+      constructor
+      · intro h; exact ⟨h.symm, h ▸ he⟩
+      · intro h; exact h.1.symm
+
+/-- **The member is in the agent's environment when the profile names a non-empty directory.** -/
+theorem oauth_present (i : Input) (d : String) (hd : i.profile.oauthDir = some d) (hne : d ≠ "") : (oauthKey, d) ∈ agentEnv i := by
+  unfold agentEnv
+  exact List.mem_append.2 (Or.inr ((oauth_member_iff _ d).2 ⟨hd, hne⟩))
+
+/-- **With no directory, or an empty one, the profile adds no member**: the environment is the core's, byte for byte (what every profile without `oauth_dir` always got). -/
+theorem agentEnv_no_oauth (i : Input) (h : i.profile.oauthDir = none ∨ i.profile.oauthDir = some "") : agentEnv i = agentEnvCore i := by
+  unfold agentEnv oauthMembers
+  rcases h with h | h <;> simp [h]
+
+/-- **Nothing overrides it** (`oauth_resolve`): when the profile names a non-empty directory `d`, the value `env` gives `LUNG_OAUTH_DIR` is `d`, whatever the profile's own `agent_env` admitted: the member is
+the LAST of the list, after the `agent_env`, the route, the switches and the fuse. -/
+theorem oauth_resolve (i : Input) (d : String) (hd : i.profile.oauthDir = some d) (hne : d ≠ "") :
+    resolve (agentEnv i) oauthKey = some d := by
+  unfold agentEnv oauthMembers resolve
+  simp [hd, hne, List.foldl_append, List.foldl]
+
+/-- **The login directory is never a harness key**: its member's key is not `LUNG_TASK_…` (and `no_harness_key` holds for the whole list). -/
+theorem oauth_not_task (p : Profile) : ∀ kv ∈ oauthMembers p, startsWith taskPrefix kv.1 = false := oauthMem p
+
+/-- A route's members never name `LUNG_OAUTH_DIR`. -/
+theorem route_oauth_ne (r : Route) : oauthKey ∉ (routeMembers r).map Prod.fst := by
+  unfold routeMembers routeModelMembers routeReasoningMembers routeCacheMembers
+  cases hre : r.reasoning <;> cases hc : r.cache <;> simp [oauthKey]
+
+/-- The core names `LUNG_OAUTH_DIR` only through the profile's own `agent_env`. -/
+theorem core_oauth_key_ne (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ oauthKey) : oauthKey ∉ (agentEnvCore i).map Prod.fst := by
+  have hb : oauthKey ∉ (baseHead i).map Prod.fst := by simp [baseHead, oauthKey]
+  have hw : oauthKey ∉ (windowMembers i.profile).map Prod.fst := by
+    unfold windowMembers; cases i.profile.window <;> simp [oauthKey]
+  have ha := agentEnvOf_key_not_mem i.profile oauthKey h
+  have hr : oauthKey ∉ ((match i.route with | some r => routeMembers r | none => []) : List (String × String)).map Prod.fst := by
+    cases i.route with
+    | none => simp
+    | some r => exact route_oauth_ne r
+  have hs : oauthKey ∉ (sessionMembers i.session).map Prod.fst := by
+    unfold sessionMembers; cases i.session <;> simp [oauthKey]
+  have hf : oauthKey ∉ ((if i.orchestrated then fuseMembers i else []) : List (String × String)).map Prod.fst := by
+    unfold fuseMembers fuseCore priceMembers
+    cases i.orchestrated <;> cases i.profile.priceIn <;> cases i.profile.priceCached <;> cases i.profile.priceOut <;> simp [oauthKey]
+  unfold agentEnvCore base
+  simp only [List.map_append, List.mem_append, not_or]
+  refine ⟨⟨⟨⟨⟨⟨hb, hw⟩, ha⟩, ?_⟩, hr⟩, hs⟩, hf⟩
+  simp [oauthKey]
+
+/-- **`oauth_iff`: `LUNG_OAUTH_DIR` is a member exactly when the profile names a non-empty directory** (conditional: the profile's own `agent_env` must not carry the key, since `admitted` would let it through),
+and then it is that directory. -/
+theorem oauth_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ oauthKey) :
+    (oauthKey ∈ (agentEnv i).map Prod.fst) ↔ ∃ d, i.profile.oauthDir = some d ∧ d ≠ "" := by
+  have hc := core_oauth_key_ne i h
+  unfold agentEnv
+  rw [List.map_append, List.mem_append]
+  constructor
+  · rintro (h1 | h1)
+    · exact absurd h1 hc
+    · obtain ⟨kv, hkv, hk⟩ := List.mem_map.1 h1
+      obtain ⟨k, v⟩ := kv
+      have hk' : k = oauthKey := hk
+      subst hk'
+      exact ⟨v, (oauth_member_iff _ _).1 hkv⟩
+  · rintro ⟨d, hd, hne⟩
+    exact Or.inr (List.mem_map.2 ⟨(oauthKey, d), (oauth_member_iff _ _).2 ⟨hd, hne⟩, rfl⟩)
+
+/-- A concrete input for the login-directory witnesses: no `LUNG_OAUTH_DIR` of its own in `agent_env`, and the given `oauth_dir`. -/
+def oauthInput (d : Option String) : Input :=
+  { profile := { model := "m", callsPerHour := 1, verifyRounds := 1, agentEnv := [("LUNG_REASONING", "x")], oauthDir := d },
+    tid := "t", mesh := "m", scratch := "s", session := false, orchestrated := false, route := none }
+
+/-- **`oauth_iff`'s hypothesis can hold**: a profile with no `LUNG_OAUTH_DIR` entry of its own carries the member when `oauth_dir` is `/o`, and none when it is absent or empty; and with the member present,
+`resolve` gives `/o` even over an `agent_env` entry that names another. -/
+theorem oauth_witness :
+    (oauthKey ∈ (agentEnv (oauthInput (some "/o"))).map Prod.fst) ∧
+    (oauthKey ∉ (agentEnv (oauthInput none)).map Prod.fst) ∧
+    (oauthKey ∉ (agentEnv (oauthInput (some ""))).map Prod.fst) ∧
+    resolve (agentEnv { oauthInput (some "/o") with profile := { (oauthInput (some "/o")).profile with agentEnv := [("LUNG_OAUTH_DIR", "/theirs")] } }) oauthKey = some "/o" := by
+  have hn : ∀ d, ∀ kv ∈ (oauthInput d).profile.agentEnv, kv.1 ≠ oauthKey := by intro d; simp [oauthInput, oauthKey]
+  refine ⟨(oauth_iff _ (hn _)).2 ⟨"/o", rfl, by decide⟩, fun hm => ?_, fun hm => ?_, oauth_resolve _ "/o" rfl (by decide)⟩
+  · obtain ⟨d, hd, _⟩ := (oauth_iff _ (hn _)).1 hm
+    simp [oauthInput] at hd
+  · obtain ⟨d, hd, hne⟩ := (oauth_iff _ (hn _)).1 hm
+    have : "" = d := by simpa [oauthInput] using hd
+    exact hne this.symm
 
 end LungSpec.WorkEnv
