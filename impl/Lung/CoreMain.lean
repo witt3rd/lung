@@ -93,7 +93,7 @@ def recover (path : String) : IO UInt32 := do
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
   let setup ← setupFor lim vars
   let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
-  let (env, p) ← buildEnv lim route base (← apiKey) setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get
+  let (env, p) ← buildEnv lim route base (← apiKey) setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get mem (LungSpec.MemoryTools.noteCount entries.toList)
   -- the reminder state the journal holds (`LungSpec.Outcome.remindersOf`): a run that already recorded its one reminder gives no second one
   env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
   let t : Turn := replayHost p evs
@@ -132,7 +132,7 @@ def runPrompt (prompt : String) : IO UInt32 := do
     if let some stale := LungSpec.RoleSetup.staleNamespace (← IO.getEnv "LUNG_PY_RESUME") sb.cfg.store.toString then
       try IO.FS.removeFile stale catch _ => pure ()
   let crashN ← crashAfter
-  let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN prompt vars.get
+  let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN prompt vars.get mem
   let _ ← Lung.Interp.put env setup.sysText           -- handle 0, the stable prefix
   let t0 : Turn := LungSpec.CoreMainRead.startTurn p
   let first ← Lung.Interp.put env prompt
@@ -229,7 +229,7 @@ def continueSession (path message : String) : IO UInt32 := do
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
   let setup ← setupFor lim vars
   let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
-  let (env, p) ← buildEnv lim route base (← apiKey) setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get
+  let (env, p) ← buildEnv lim route base (← apiKey) setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get mem (LungSpec.MemoryTools.noteCount entries.toList)
   -- the reminder state the journal holds (`LungSpec.Outcome.remindersOf`): a run that already recorded its one reminder gives no second one
   env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
   let t : Turn := LungSpec.SessionRound.resume (replayHost p evs)

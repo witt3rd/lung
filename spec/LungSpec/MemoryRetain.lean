@@ -146,6 +146,8 @@ example : notesOf { cfg with on := false } "r1" "fix" "r" (.done []) = [] ∧ no
 /-! ## The journal's records -/
 
 def intentKind : String := "memory.retain"
+/-- The write-ahead record of a note the AGENT chose to keep with the `memory_retain` tool (slice 9, `LungSpec.MemoryTools`): the same fields as `memory.retain`, a kind of its own, so the run's one automatic retain (`planOf`) is not mistaken for it. -/
+def noteIntentKind : String := "memory.note"
 def retainedKind : String := "memory.retained"
 def unretainedKind : String := "memory.unretained"
 
@@ -154,6 +156,9 @@ def intentJson (n : Note) (h : Nat) : Json := Json.mkObj [("key", n.key), ("scop
 
 /-- The write-ahead record: `memory.retain {key, scope, text}`. -/
 def intentRec (n : Note) (h : Nat) : Entry := .record intentKind (intentJson n h).compress
+
+/-- The write-ahead record of a tool's note: `memory.note {key, scope, text}` (slice 9). -/
+def noteIntentRec (n : Note) (h : Nat) : Entry := .record noteIntentKind (intentJson n h).compress
 
 /-- The terminal record of a retain: what the provider answered (the id it stored the note under), or the typed reason it was not retained. -/
 def settledRec (key : String) : RetainOutcome → Entry
@@ -174,8 +179,13 @@ def Intent.ofJson (j : Json) : Option Intent := do
   pure ⟨← LungSpec.Outcome.getS j "key", ← LungSpec.Outcome.getS j "scope", ← getN j "text"⟩
 
 def intentOf : Entry → Option Intent
-  | .record k j => if k = intentKind then (Json.parse j).toOption.bind Intent.ofJson else none
+  | .record k j => if k = intentKind ∨ k = noteIntentKind then (Json.parse j).toOption.bind Intent.ofJson else none
   | _ => none
+
+/-- An intent of the run's AUTOMATIC retain (`memory.retain`), as opposed to a note the agent kept with the tool (`memory.note`). -/
+def autoIntent : Entry → Bool
+  | .record k j => k == intentKind && (intentOf (.record k j)).isSome
+  | _ => false
 
 /-- The key a terminal record settles. -/
 def settledKey : Entry → Option String
@@ -245,36 +255,32 @@ structure Plan where
   fresh : List Note
   resend : List Note
 
-/-- **The plan** from the journal as it is now: a journal that holds an intent only resends (a run retains once); else, with the run's brief and report in hand (`ctx`) and its one `outcome` record, the notes of that outcome; else nothing. A recovery of a
-finished run has no brief or report in hand (`ctx = none`), so it can only resend. -/
+/-- **The plan** from the journal as it is now. `resend`: every intent with no terminal record, whoever made it (the run's own, or a note the agent kept with the tool: slice 9). `fresh`: a journal that holds an AUTOMATIC intent makes no more (a run retains once);
+else, with the run's brief and report in hand (`ctx`) and its one `outcome` record, the notes of that outcome; else nothing. A recovery of a finished run has no brief or report in hand (`ctx = none`), so it can only resend. -/
 def planOf (c : Config) (runId : String) (ctx : Option (String × String)) (es : List Entry) : Plan :=
-  if es.any (fun e => (intentOf e).isSome) then ⟨[], pendingNotes es⟩
-  else
+  ⟨if es.any autoIntent then []
+   else
     match ctx, LungSpec.Outcome.outcomeOf es with
-    | some (b, r), some o => ⟨notesOf c runId b r o, []⟩
-    | _, _ => ⟨[], []⟩
+    | some (b, r), some o => notesOf c runId b r o
+    | _, _ => [], pendingNotes es⟩
 
-/-- **A run retains once**: with an intent in the journal nothing fresh is made. -/
-theorem planOf_after_intent (c : Config) (runId : String) (ctx : Option (String × String)) (es : List Entry) (h : es.any (fun e => (intentOf e).isSome) = true) :
+/-- **A run retains once**: with an automatic intent in the journal nothing fresh is made, and what is resent is what is pending. -/
+theorem planOf_after_intent (c : Config) (runId : String) (ctx : Option (String × String)) (es : List Entry) (h : es.any autoIntent = true) :
     (planOf c runId ctx es).fresh = [] ∧ (planOf c runId ctx es).resend = pendingNotes es := by
   simp [planOf, h]
 
 /-- **A recovery of a finished run only resends**. -/
 theorem planOf_resend_only (c : Config) (runId : String) (es : List Entry) : (planOf c runId none es).fresh = [] := by
-  unfold planOf; split
-  · rfl
-  · simp
+  unfold planOf; split <;> simp_all
 
 /-- **No outcome, no note**: a journal with no `outcome` record (a crash, a session round) owes nothing fresh. -/
 theorem planOf_no_outcome (c : Config) (runId : String) (ctx : Option (String × String)) (es : List Entry) (h : LungSpec.Outcome.outcomeOf es = none) :
     (planOf c runId ctx es).fresh = [] := by
-  unfold planOf; split
-  · rfl
-  · simp [h]
+  unfold planOf; split <;> simp [h]
 
-/-- **A finished run makes its notes**: no intent yet, its one outcome record in the journal and the brief and report in hand: the plan is the notes of that outcome, nothing resent. -/
-theorem planOf_fresh (c : Config) (runId b r : String) (es : List Entry) (o : VbmWork.Outcome) (hi : es.any (fun e => (intentOf e).isSome) = false) (ho : LungSpec.Outcome.outcomeOf es = some o) :
-    (planOf c runId (some (b, r)) es).fresh = notesOf c runId b r o ∧ (planOf c runId (some (b, r)) es).resend = [] := by
+/-- **A finished run makes its notes**: no automatic intent yet, its one outcome record in the journal and the brief and report in hand: the fresh notes are the notes of that outcome, and what is resent is what is pending. -/
+theorem planOf_fresh (c : Config) (runId b r : String) (es : List Entry) (o : VbmWork.Outcome) (hi : es.any autoIntent = false) (ho : LungSpec.Outcome.outcomeOf es = some o) :
+    (planOf c runId (some (b, r)) es).fresh = notesOf c runId b r o ∧ (planOf c runId (some (b, r)) es).resend = pendingNotes es := by
   simp [planOf, hi, ho]
 
 /-- **Whether a recovery of a finished run has anything to resend**: a retain is due and an intent of the journal has no terminal record. Only then is the journal opened as its writer. -/
@@ -283,10 +289,7 @@ def resendOwed (w : Option Wiring) (es : List Entry) : Bool := (retainDue w).any
 theorem resendOwed_off (es : List Entry) : resendOwed none es = false := rfl
 
 theorem resendOwed_nothing (x : Wiring) (es : List Entry) (h : pendingNotes es = []) : resendOwed (some x) es = false := by
-  have : (planOf x.config "" none es).resend = [] := by
-    unfold planOf; split
-    · simp [h]
-    · rfl
+  have : (planOf x.config "" none es).resend = [] := by simp [planOf, h]
   by_cases hs : x.config.writeBank.isSome = true <;> simp [resendOwed, retainDue, hs, this]
 
 /-! ## The program the interpreter performs -/

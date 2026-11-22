@@ -1,7 +1,10 @@
 import LungSpec.MemoryRun
+import LungSpec.MemoryWiring
+import LungSpec.MemoryTools
 import Lung.Http
+import Lung.Ports
 /-! `Lung.Memory`: the memory provider (`lung-memory/1`, `LungSpec.MemoryWire`) reached through the one HTTP request this repository has (`Lung.httpPost`, `substrate/http.c`): no new C, no new extern.
-UNWIRED: nothing in `CoreMain` or the interpreter calls it (slice 6 of the Prospecta-as-memory plan; slice 7 wires the recall).
+Wired by `CoreMain` (the recall and the retain, slices 7 and 8) and `Roles.buildEnv` (the two tools, slice 9).
 
 What is the spec's, and not this file's: every decision (`LungSpec.MemoryRun`): which requests may be sent (`askPlan`, `retainPlan`), what a failed call is (`reasonOfError`), what a reply is (`recallReplyOf`, `retainReplyOf`),
 what survives (`askOutcome`: ZDR, scope, the merge) and the host profile's keys (`settingsOf`). This file only moves bytes: it reads the bearer from the environment variable the profile NAMES, posts, and hands the result to the spec.
@@ -43,5 +46,35 @@ def searchBanks (p : Post) (c : MemoryPlan.Config) (query : String) : IO MemoryW
 
 /-- **Retain** a note (`MemoryPlan.Run.note`): the key makes a retry write nothing twice. -/
 def retainNote (p : Post) (c : MemoryPlan.Config) (n : MemoryPlan.Note) : IO MemoryWire.RetainOutcome := MemoryRun.retain p c n
+
+/-! ## The two tools (slice 9, `LungSpec.MemoryTools`)
+
+Ordinary tool ports (`Lung.Ports.ToolPort`): the machine decides whether a call may run (known, valid, granted, not a repeat: the doom-loop guard and the call breaker apply as for any tool) and the port only runs it. What each one asks, what it answers and what the journal holds
+is the spec's (`MemoryTools.search`, `retainCall`); the port reads the bearer, posts, stores a text and appends a record. A failure of the handler itself (a store or a journal that threw) is the spec's one fixed line, never an exception. -/
+
+/-- **`memory_search`**: the attached banks asked for the query (`MemoryTools.search`), the outcome the spec settles, rendered in the recall's fence. `conn` makes the call (`connect`: the bearer read when the tool runs, never before). -/
+def searchPort (conn : IO Post) (c : MemoryPlan.Config) : Lung.Ports.ToolPort where
+  name := MemoryTools.searchName
+  schema := MemoryTools.searchSchema
+  valid := MemoryTools.searchValid
+  run args := do
+    try MemoryTools.search (← conn) c args
+    catch _ => pure (false, MemoryTools.failedLine)
+
+/-- **`memory_retain`**: one note into the write bank (`MemoryTools.retainCall`). `count` is the number of notes this run holds (the next note's `n`; the hook that follows each intent moves it, so a note that was never intended never takes a number), `store` and `append` are
+the run's own (the text stored, the journal's records), `hook` is the interpreter's (the simulated death after an intent, the test's). -/
+def retainPort (conn : IO Post) (c : MemoryPlan.Config) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
+    (append : Entry → IO Unit) (hook : IO Unit) : Lung.Ports.ToolPort where
+  name := MemoryTools.retainName
+  schema := MemoryTools.retainSchema
+  valid := MemoryTools.retainValid
+  run args := do
+    try MemoryTools.retainCall store append (do count.modify (· + 1); hook) (← conn) IO.eprintln c runId (← count.get) args
+    catch _ => pure (false, MemoryTools.failedLine)
+
+/-- **The memory tools of a run** (`MemoryTools.toolsOf`): none with the switch off. -/
+def portsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
+    (append : Entry → IO Unit) (hook : IO Unit) : Array Lung.Ports.ToolPort :=
+  (MemoryTools.toolsOf w (fun x => searchPort (connect tr x.settings) x.config) (fun x => retainPort (connect tr x.settings) x.config runId count store append hook)).toArray
 
 end Lung.Memory

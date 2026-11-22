@@ -4,6 +4,9 @@ import Lung.Models
 import Lung.Instructions
 import Lung.Jnl
 import Lung.CopilotNet
+import Lung.Memory
+import LungSpec.MemoryTools
+import LungSpec.MemoryRetain
 import LungSpec.RoleGuard
 import LungSpec.RoleQueue
 import LungSpec.SessionRound
@@ -101,7 +104,8 @@ def crashAfter : IO (Option Nat) := do pure (LungSpec.RoleQueue.parseNat (← IO
 (`LungSpec.SpendQuestions.taskKey`): the request as it was given, never the agent's account of itself. -/
 def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
     (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat)
-    (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) :
+    (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
+    (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) :
     IO (Lung.Interp.Env × Profile) := do
   let (gateCfg, gateRounds) ← gateFromEnv (LungSpec.RolesRead.workdirOf (← IO.getEnv "LUNG_WORKDIR")) setup.members get
   let storeR ← IO.mkRef texts
@@ -115,13 +119,26 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
   -- variable is the one the caller had, byte for byte.
   let session := LungSpec.RolesRead.sessionOn (← IO.getEnv "LUNG_SESSION") setup.reviewer setup.members.isSome setup.sandbox.isSome
   let outcomes := LungSpec.RolesRead.outcomesOf session setup.reviewer (← IO.getEnv "LUNG_OUTCOMES") setup.members.isSome setup.sandbox.isSome
-  let base0 := setup.ports.push (Lung.Ports.recallPort storeR)
+  let persistedR ← IO.mkRef 0
+  -- the memory tools (`LungSpec.MemoryTools.toolsOf`, slice 9): none unless `LUNG_MEMORY=1` made a wiring, so the tool list and the request bytes are today's. A tool's note is stored through the run's own store and journal; its hook counts the note and
+  -- is the test's simulated death after an intent (the same `LUNG_CRASH_AFTER` count as an event)
+  let memPorts ← match mem with
+    | none => pure #[]
+    | some _ => do
+      let runId := LungSpec.MemoryRetain.runIdOf (← IO.getEnv LungSpec.MemoryRetain.runIdVar) (LungSpec.MemoryRetain.freshId ((← IO.getRandomBytes 8).toList.map (·.toNat)))
+      let count ← IO.mkRef priorNotes
+      let put (t : String) : IO Payload := Lung.Store.put storeR (some jr) t (setup.sandbox.map (·.cfg.store / "handles"))
+      let hook : IO Unit := do
+        let n ← persistedR.modifyGet fun n => (n + 1, n + 1)
+        Lung.Interp.onlyIf (LungSpec.HostDrive.crashesAt crashN n) (Lung.Interp.die n) ()
+      pure (Lung.Memory.portsOf Lung.Memory.http mem runId count put jr.append hook)
+  let base0 := (setup.ports.push (Lung.Ports.recallPort storeR)) ++ memPorts
   -- the reviewer's tool (`LungSpec.ReviewTool.toolsFor`: after the base tools, before the finish tool), off unless `LUNG_REVIEWER=1`
   let toolPorts := (LungSpec.ReviewTool.toolsFor setup.reviewer outcomes base0.toList Lung.Ports.reportPort (Lung.Ports.finishPort callsR)).toArray
   let env : Lung.Interp.Env :=
     { store := storeR, calls := callsR, tools := toolPorts, toolDecls := LungSpec.WireRequest.toolList Lung.Native.parseData (some (Json.arr (toolPorts.map (·.schema)))), sandbox := setup.sandbox,
       pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
-      sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := (← IO.mkRef 0), stats := (← IO.mkRef {}),
+      sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := persistedR, stats := (← IO.mkRef {}),
       inbox := (← inboxFor setup jpath get), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
       reminders := (← IO.mkRef LungSpec.RolesRead.initialReminders), reported := (← IO.mkRef false),
       editSteer := LungSpec.RolesRead.editSteerOn (← IO.getEnv "LUNG_EDIT_STEER"), session,
