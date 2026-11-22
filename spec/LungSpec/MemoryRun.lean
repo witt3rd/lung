@@ -12,8 +12,9 @@ every decision between "the bytes of a request" and "the typed outcome of a reca
   (`askOutcome_error`: one failed lookup makes the whole recall unavailable, never a partial result).
 * **What survives** (`askOutcome`): each lookup's reply gets the provider's order as its score (`lookupOf`: the provider lists best first; lung adds no judgement and `MemoryWire.Record` carries no score yet), then
   `MemoryPlan.recallOutcome` (ZDR, scope, the merge). `askOutcome_scope_safe`: whatever the replies, a found recall holds only records of attached banks.
-* **The host profile** (`settingsOf`): three typed keys, none with a default of ours: `memory_url`, `memory_token_env` (the NAME of the environment variable that holds the bearer: a name, never a value, so no secret is in a profile or a log)
+* **The host profile** (`settingsOf`): three typed keys; two have no default of ours (a missing one refuses): `memory_url`, `memory_token_env` (the NAME of the environment variable that holds the bearer: a name, never a value, so no secret is in a profile or a log)
   and `memory_timeout_ms` (the transport's silence deadline, a positive whole number of milliseconds that fits the substrate's word: `settingsOf_timeout`; the harm is a hung connection holding the run's start, `docs/limits.md`).
+  **The deadline alone has a documented default**, `defaultTimeoutMs` = 30000 ms, used when the key is absent (owner, 2026-11-21: a recall takes about 5 s); `settingsOf_timeout` holds either way (`defaultTimeoutMs_fits`).
 
 A leaf: this module imports the umbrella, so the umbrella does not import it; `lung-agent` links it through `Lung.Memory` (slice 7). NOT proved: that the substrate writes the tagged error for the failure it saw (the C boundary,
 H4), that the provider's order is its ranking, that the provider reports a bank, a source or its retention truthfully (a confidentiality assumption of the trust ledger). No limit of ours on any text. Pure: no I/O, no heuristic. -/
@@ -40,11 +41,18 @@ def textOf (prof : Json) (k : String) : Except String String :=
   | .ok (.str s) => if s = "" then .error (badText k "a non-empty text") else .ok s
   | .ok _ => .error (badText k "a non-empty text")
 
-/-- The silence deadline: a positive whole number of milliseconds that fits the substrate's 32-bit word (zero would be the substrate's own default, which is not ours to have). -/
+/-- **The default silence deadline**: 30000 ms, used when the profile has no `memory_timeout_ms` (owner, 2026-11-21: the first live run showed a recall takes about 5 s, because the provider runs a query-writer model, so a short deadline
+would turn a healthy recall into `unavailable timeout`). This one key replaces the rule "absent is a refusal" the other keys keep. The harm the number prevents is the same as ever: a hung connection holding the run's start (`docs/limits.md`). -/
+def defaultTimeoutMs : Nat := 30000
+
+theorem defaultTimeoutMs_fits : 0 < defaultTimeoutMs ∧ defaultTimeoutMs ≤ FleetPublish.maxTimeoutMs := by
+  unfold defaultTimeoutMs FleetPublish.maxTimeoutMs; decide
+
+/-- The silence deadline: absent (or `null`) is `defaultTimeoutMs`; present, a positive whole number of milliseconds that fits the substrate's 32-bit word (zero would be the substrate's own default, which is not ours to have). -/
 def timeoutOf (prof : Json) : Except String Nat :=
   match prof.getObjVal? timeoutKey with
-  | .error _ => .error (missingText timeoutKey)
-  | .ok .null => .error (missingText timeoutKey)
+  | .error _ => .ok defaultTimeoutMs
+  | .ok .null => .ok defaultTimeoutMs
   | .ok v =>
     match v.getNat? with
     | .ok n => if 0 < n ∧ n ≤ FleetPublish.maxTimeoutMs then .ok n else .error (badText timeoutKey "a positive whole number of milliseconds that fits 32 bits")
@@ -66,19 +74,26 @@ def settingsOf (prof : Json) : Except String Settings := do
 
 theorem settingsOf_ok : settingsOf (Json.mkObj [(urlKey, Json.str "u"), (tokenEnvKey, Json.str "T"), (timeoutKey, Json.num 5000)]) = .ok ⟨"u", "T", 5000⟩ := by decide +kernel
 example : settingsOf (Json.mkObj []) = .error (missingText urlKey) := by decide +kernel
-example : settingsOf (Json.mkObj [(urlKey, Json.str "u"), (tokenEnvKey, Json.str "T")]) = .error (missingText timeoutKey) := by decide +kernel
+-- the deadline is the one key with a default: absent (or null) is 30000 ms, a wrong one is still a refusal
+example : settingsOf (Json.mkObj [(urlKey, Json.str "u"), (tokenEnvKey, Json.str "T")]) = .ok ⟨"u", "T", 30000⟩ := by decide +kernel
+example : settingsOf (Json.mkObj [(urlKey, Json.str "u"), (tokenEnvKey, Json.str "T"), (timeoutKey, Json.null)]) = .ok ⟨"u", "T", 30000⟩ := by decide +kernel
+example : settingsOf (Json.mkObj [(urlKey, Json.str "u"), (tokenEnvKey, Json.str "T"), (timeoutKey, Json.str "5s")]) = .error (badText timeoutKey "a positive whole number of milliseconds that fits 32 bits") := by decide +kernel
 example : settingsOf (Json.mkObj [(urlKey, Json.str "u"), (tokenEnvKey, Json.str "T"), (timeoutKey, Json.num 0)]) = .error (badText timeoutKey "a positive whole number of milliseconds that fits 32 bits") := by decide +kernel
 
 theorem timeoutOf_fits (prof : Json) (n : Nat) (h : timeoutOf prof = .ok n) : 0 < n ∧ n ≤ FleetPublish.maxTimeoutMs := by
   unfold timeoutOf at h
   split at h
-  · simp at h
-  · simp at h
+  · cases h; exact defaultTimeoutMs_fits
+  · cases h; exact defaultTimeoutMs_fits
   · split at h
     · split at h
       · rename_i hn; simp at h; subst h; exact hn
       · simp at h
     · simp at h
+
+/-- **The deadline is the default when the profile names none**. -/
+theorem timeoutOf_absent (prof : Json) (e : String) (h : prof.getObjVal? timeoutKey = .error e) : timeoutOf prof = .ok defaultTimeoutMs := by
+  simp [timeoutOf, h]
 
 /-- **The deadline the handler is given is always one the substrate can be given**: positive and within its word, never wrapped and never zero. -/
 theorem settingsOf_timeout (prof : Json) (s : Settings) (h : settingsOf prof = .ok s) : 0 < s.timeoutMs ∧ s.timeoutMs ≤ FleetPublish.maxTimeoutMs := by

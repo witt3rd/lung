@@ -8,8 +8,8 @@ run: what the switch and the profile mean, whether a commission or a round recal
 environment variables, asks the provider through `Lung.Memory`, stores the block and puts the event first.
 
 * **The switch** (`switchOf`): `LUNG_MEMORY` is unset, empty or `0` (off, today's run) or `1` (on); any other value is a usage refusal that names the set, never a silent off (the `LUNG_CACHE` shape: `switchOf_closed`).
-* **The profile** (`wiringOf`, `ofEnv`): `LUNG_MEMORY_PROFILE` is a JSON object with the keys of `MemoryRun.settingsOf` (`memory_url`, `memory_token_env`, `memory_timeout_ms`) and two more, `memory_banks` (the attached scopes' banks: a list
-  of non-empty texts) and `memory_zdr` (whether the deployment requires zero data retention: a boolean, no default of ours, since a default here would be a policy). A switch that is on with a profile that is missing, not JSON or wrong in one key
+* **The profile** (`wiringOf`, `ofEnv`): `LUNG_MEMORY_PROFILE` is a JSON object with the keys of `MemoryRun.settingsOf` (`memory_url`, `memory_token_env`, and `memory_timeout_ms`, the one key with a documented default: 30000 ms) and three more, `memory_banks` (the attached scopes' banks: a list
+  of non-empty texts), `memory_zdr` (whether the deployment requires zero data retention: a boolean, no default of ours, since a default here would be a policy) and `memory_write_bank` (OPTIONAL, slice 8: the one attached bank the run's outcome is retained into; absent is no retain, and a bank that is not one of `memory_banks` refuses the run: `writeBankOf`). A switch that is on with a profile that is missing, not JSON or wrong in one key
   refuses the run before any effect (`ofEnv_on_missing`, `ofEnv_bad_json`); a token is never in the profile, only the NAME of its variable.
 * **When it recalls** (`due`): exactly `MemoryPlan.recallDue` over the profile's banks (`due_iff`): off or no attached bank is never a recall (`due_off`, `due_no_scopes`), a commission or a round is, and the interpreter asks it at no other moment.
 * **What it puts first** (`front`, `startQueueOf`, `contQueueOf`): the block, as stored text, becomes ONE `memoryReply` event (key, handle, size) with no inbox id, ahead of the commission's or the round's own delivery.
@@ -18,7 +18,7 @@ environment variables, asks the provider through `Lung.Memory`, stores the block
   the recalled block BEFORE the first model call, which is issued by the delivery that follows it; a replay reads that record (`MemoryBlock.memory_replay_step`) and the recovery has no code that asks the provider (`MemoryPlan.replay_never_calls`).
 * **The context** (`MemoryPlan.roundActs`, reconciled in this slice): the block is first, the brief follows. A consequence worth naming: the context's first block is the one the elision keeps and a handoff's rebase keeps as "the
   commission", so with the switch on that block is the recalled one and the brief is an ordinary block (elidable when bulky: its whole stays in the store under its handle).
-* **What it says** (`say`): one line on standard error naming the outcome (never a record's text).
+* **What it says** (`say`): one line on standard error naming the outcome (never a record's text). A recall that was not consulted also leaves ONE journal record with its typed reason (`unavailableRec`, `failureRec`); a bank the provider does not know is `unknown_bank` and a louder line (`say`).
 
 What is NOT proved: that the interpreter performs this (the cases run the real binary against `scripts/mock_llm.py`'s provider, in `test_core_recover.sh`; the handler's suite is `Lung.MemoryCheck`); that
 the provider tells the truth about a bank or its retention (the trust ledger, `module:Lung.Memory`); that a model obeys a quotation as data. Pure: no I/O, no heuristic. A leaf like `MemoryRun`: it imports the umbrella, so the umbrella does not import it. -/
@@ -35,6 +35,7 @@ def var : String := "LUNG_MEMORY"
 def profileVar : String := "LUNG_MEMORY_PROFILE"
 def banksKey : String := "memory_banks"
 def zdrKey : String := "memory_zdr"
+def writeBankKey : String := "memory_write_bank"
 
 /-- The switch as a value of a closed set: unset, empty or `0` is off, `1` is on, anything else is no setting (`none`: refused). -/
 def switchOf : Option String → Option Bool
@@ -63,7 +64,7 @@ def usageSay (v : Option String) : String :=
 
 /-- The line of a switch that is on and has no profile to say where the provider is. -/
 def noProfileText : String :=
-  s!"lung: memory: {var}=1 needs {profileVar}, a JSON object with the keys {MemoryRun.urlKey}, {MemoryRun.tokenEnvKey}, {MemoryRun.timeoutKey}, {banksKey} and {zdrKey} (there is no default)"
+  s!"lung: memory: {var}=1 needs {profileVar}, a JSON object with the keys {MemoryRun.urlKey}, {MemoryRun.tokenEnvKey}, {banksKey} and {zdrKey} (no default), and optionally {MemoryRun.timeoutKey} (default {MemoryRun.defaultTimeoutMs} ms) and {writeBankKey} (an attached bank the outcome is retained into; none: no retain)"
 
 def notJsonText : String := s!"lung: memory: {profileVar} is not a JSON object"
 
@@ -85,17 +86,57 @@ def zdrOf (prof : Json) : Except String Bool :=
   | .ok _ => .error (badText zdrKey "true or false")
   | .error _ => .error (missingText zdrKey)
 
+/-- The bank the run's outcome is retained into: absent (or `null`) is none (no retain); present, a non-empty text that is one of the attached banks, so a retain can only ever go to an attached bank. -/
+def writeBankOf (prof : Json) (banks : List String) : Except String (Option String) :=
+  match prof.getObjVal? writeBankKey with
+  | .error _ => .ok none
+  | .ok .null => .ok none
+  | .ok (.str s) => if s ≠ "" ∧ s ∈ banks then .ok (some s) else .error (badText writeBankKey s!"one of {banksKey}")
+  | .ok _ => .error (badText writeBankKey s!"one of {banksKey}")
+
 /-- Where and how to reach the provider, and what is attached. -/
 structure Wiring where
   settings : Settings
   config : Config
 
-/-- The wiring of a profile: the first key that is wrong refuses. Nothing is written by this run, so no write bank (the retain is a later slice's). -/
+/-- The wiring of a profile: the first key that is wrong refuses. The write bank is the profile's, when it names one (slice 8). -/
 def wiringOf (prof : Json) : Except String Wiring := do
   let settings ← settingsOf prof
   let banks ← banksOf prof
   let zdr ← zdrOf prof
-  pure { settings, config := { on := true, zdr, banks, writeBank := none } }
+  let writeBank ← writeBankOf prof banks
+  pure { settings, config := { on := true, zdr, banks, writeBank } }
+
+theorem writeBankOf_attached (prof : Json) (banks : List String) (b : String) (h : writeBankOf prof banks = .ok (some b)) : b ∈ banks := by
+  unfold writeBankOf at h
+  split at h
+  · simp at h
+  · simp at h
+  · split at h
+    · rename_i hc; simp at h; subst h; exact hc.2
+    · simp at h
+  · simp at h
+
+/-- **A write bank is an attached bank**: whatever the profile, a wiring that was made has a write bank only among its banks. -/
+theorem wiringOf_write_attached (prof : Json) (w : Wiring) (h : wiringOf prof = .ok w) (b : String) (hb : w.config.writeBank = some b) : b ∈ w.config.banks := by
+  unfold wiringOf at h
+  cases h1 : settingsOf prof with
+  | error e => simp [h1, bind, Except.bind] at h
+  | ok s =>
+    cases h2 : banksOf prof with
+    | error e => simp [h1, h2, bind, Except.bind] at h
+    | ok banks =>
+      cases h3 : zdrOf prof with
+      | error e => simp [h1, h2, h3, bind, Except.bind] at h
+      | ok z =>
+        cases h4 : writeBankOf prof banks with
+        | error e => simp [h1, h2, h3, h4, bind, Except.bind] at h
+        | ok wb =>
+          simp [h1, h2, h3, h4, bind, Except.bind, pure, Except.pure] at h
+          subst h
+          simp only at hb ⊢
+          rw [hb] at h4
+          exact writeBankOf_attached prof banks b h4
 
 /-- **What a run reads**: the switch's value and the profile's text. Off is `none` (nothing else is read); on is the wiring, or the one line that refuses the run. -/
 def ofEnv (flag prof : Option String) : Except String (Option Wiring) :=
@@ -154,11 +195,23 @@ theorem due_iff (w : Option Wiring) (m : Moment) (x : Wiring) : due w m = some x
       subst this
       exact hd h2
 
-/-- The words of a recall, said once on standard error: the outcome, never a record's text. -/
+/-- The words of a recall, said once on standard error: the outcome, never a record's text. A bank the provider does not know is LOUD (slice 8): a mistyped bank in a profile used to recall EMPTY, silently, and the provider now says `unknown_bank`. -/
 def say : MemoryWire.Outcome → String
   | .found rs => s!"[memory] recalled {rs.length} record(s) before the first call"
   | .empty => "[memory] nothing relevant held"
+  | .unavailable .unknownBank => "[memory] FAILED: the provider has no such bank (unknown_bank): a bank of the profile's memory_banks does not exist there, so nothing was recalled; fix the profile or create the bank. The turn goes on"
   | .unavailable r => s!"[memory] not consulted: {r.word}"
+
+/-- The kind of the journal record a recall that was not consulted leaves (an agent's own record: queue readers and `rebuild` pick their own kinds, so it is invisible to them): `{"reason": word}`. -/
+def unavailableKind : String := "memory.unavailable"
+
+/-- The record of a recall that was not consulted, with its typed reason. -/
+def unavailableRec (r : MemoryWire.Reason) : Entry := .record unavailableKind (Json.mkObj [("reason", r.word)]).compress
+
+/-- The record a recall leaves besides its block: only a failure is journaled loudly, and the reason is the typed one. -/
+def failureRec : MemoryWire.Outcome → Option Entry
+  | .unavailable r => some (unavailableRec r)
+  | _ => none
 
 /-- The event of a stored block: the machine's `memoryReply` with the read's key and the stored text's handle and size, no inbox id. A payload that is not a stored text has none (the store always answers one). -/
 def front (key : Nat) : Payload → Option (SEvent × Option String)
@@ -168,21 +221,24 @@ def front (key : Nat) : Payload → Option (SEvent × Option String)
 theorem front_ref (key h n : Nat) : front key (.ref h n) = some (.memoryReply key h n, none) := rfl
 
 /-- **The recall of a commission or a round, as a program over its effects** (the shape of `MemoryRun.ask`): when a recall is due, connect to the provider, ask it for the message (`MemoryRun.ask` over `MemoryPlan.lookups`), say what came of it, store the block
-the plan renders (`MemoryPlan.inject`: the admitted text; the store journals it first) and answer the event that delivers it. The interpreter supplies the three effects (`connect`, `store`, `say`) and nothing else: when nothing is due NONE of them runs
+the plan renders (`MemoryPlan.inject`: the admitted text; the store journals it first) and answer the event that delivers it. The interpreter supplies the four effects (`connect`, `store`, `say`, `note`: the record of a failure) and nothing else: when nothing is due NONE of them runs
 (`recallBlock_off`), and which requests go out, what a failed call is and what the block says are the spec's. -/
-def recallBlock {m : Type → Type} [Monad m] (connect : Settings → m (String → m (Except String String))) (store : String → m Payload) (say' : String → m Unit)
+def recallBlock {m : Type → Type} [Monad m] (connect : Settings → m (String → m (Except String String))) (store : String → m Payload) (say' : String → m Unit) (note : Entry → m Unit)
     (cap : Nat) (w : Option Wiring) (mo : Moment) (msg : String) (key : Nat) : m (Option (SEvent × Option String)) :=
   match due w mo with
   | none => pure none
   | some x => do
     let o ← MemoryRun.ask (← connect x.settings) x.config (MemoryPlan.lookups x.config msg)
     say' (say o)
+    match failureRec o with
+    | some e => note e
+    | none => pure ()
     pure (front key (← store (MemoryPlan.inject cap o)))
 
 /-- **Nothing due, nothing performed**: whatever the effects, a recall that is not due answers none and runs none of them. -/
-theorem recallBlock_off {m : Type → Type} [Monad m] (connect : Settings → m (String → m (Except String String))) (store : String → m Payload) (say' : String → m Unit)
+theorem recallBlock_off {m : Type → Type} [Monad m] (connect : Settings → m (String → m (Except String String))) (store : String → m Payload) (say' : String → m Unit) (note : Entry → m Unit)
     (cap : Nat) (w : Option Wiring) (mo : Moment) (msg : String) (key : Nat) (h : due w mo = none) :
-    recallBlock connect store say' cap w mo msg key = pure none := by
+    recallBlock connect store say' note cap w mo msg key = pure none := by
   simp [recallBlock, h]
 
 /-- The first queue of a run: the recall's event, when there is one, then the commission's own delivery (`CoreMainRead.startQueue`). -/
@@ -215,6 +271,13 @@ example (p : Profile) : (hostStep p { turn := CoreMainRead.startTurn p, queue :=
 
 /-- The words: a few outcomes. -/
 example : say .empty = "[memory] nothing relevant held" ∧ say (.unavailable .transport) = "[memory] not consulted: transport" := ⟨rfl, rfl⟩
+
+/-- **A failed recall is journaled, a successful one is not** (its block is the record): the reason of the record is the outcome's own. -/
+theorem failureRec_some (o : MemoryWire.Outcome) (e : Entry) (h : failureRec o = some e) : ∃ r, o = .unavailable r ∧ e = unavailableRec r := by
+  cases o <;> simp [failureRec] at h
+  rename_i r; exact ⟨r, rfl, h.symm⟩
+
+theorem failureRec_ok (rs : List MemoryWire.Record) : failureRec (.found rs) = none ∧ failureRec .empty = none := ⟨rfl, rfl⟩
 
 /-! ## Attacks and witnesses (each must hold) -/
 

@@ -11,6 +11,7 @@ import Lung.Judge
 import Lung.Route
 import Lung.Memory
 import LungSpec.MemoryWiring
+import LungSpec.MemoryRetain
 import LungSpec.SessionRound
 import LungSpec.CoreMainRead
 import LungSpec.ChatTrace
@@ -34,19 +35,54 @@ def apiKey : IO String := do pure (LungSpec.CoreMainRead.keyOf (← IO.getEnv "L
 def memoryWiring : IO (Except String (Option LungSpec.MemoryWiring.Wiring)) := do
   pure (LungSpec.MemoryWiring.ofEnv (← IO.getEnv LungSpec.MemoryWiring.var) (← IO.getEnv LungSpec.MemoryWiring.profileVar))
 
+/-- Append a record of the agent's own to the journal, when there is one (a failed recall's typed reason, `MemoryWiring.failureRec`; a retain's records, `MemoryRetain`). -/
+def journalNote (j : Option Lung.Jnl.Journal) (e : Lung.Jnl.Entry) : IO Unit := do
+  for jr in j do jr.append e
+
 /-- **The recall of a commission or a round** (`LungSpec.MemoryWiring.recallBlock`, slice 7; `LUNG_MEMORY=1`): the spec's program over three effects this supplies: the connection (`Lung.Memory.connect`: the bearer read from the variable the profile names, the one POST), the store
 (`Lung.Interp.put`: the block the plan renders, journaled before anything else) and the line said on standard error. The answer is the one event that delivers the block, to be put ahead of the delivery of the message itself (`startQueueOf`, `contQueueOf`); with the switch off, or no bank attached, nothing
 is due: nothing is asked, stored or journaled, and the answer is no event (`recallBlock_off`, `startQueueOf_none`). A provider that cannot answer is `unavailable`, one fixed line, never an exception: the turn goes on. Never called by a replay or `--recover`. -/
 def recallFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (m : LungSpec.MemoryPlan.Moment) (msg : String) (key : Nat) : IO (Option (SEvent × Option String)) :=
-  LungSpec.MemoryWiring.recallBlock (Lung.Memory.connect Lung.Memory.http) (Lung.Interp.put env) IO.eprintln env.lim.admitCap w m msg key
+  LungSpec.MemoryWiring.recallBlock (Lung.Memory.connect Lung.Memory.http) (Lung.Interp.put env) IO.eprintln (journalNote env.journal) env.lim.admitCap w m msg key
+
+/-- Run a memory effect that must never fail the run: any exception is one line on standard error and the run's report, outcome and exit code are as they were. -/
+def unfailing (act : IO Unit) : IO Unit := do
+  try act catch e => IO.eprintln s!"[memory] retain failed: {e} (the run is unaffected)"
+
+/-- **The retain of a finished run, given the journal as it is** (`LungSpec.MemoryRetain.retainEnd`, slice 8; `LUNG_MEMORY=1` with a write bank in the profile): the spec's program over the effects the caller supplies (the store of a note's text, the journal's records, the simulated
+death after an intent) and the two this adds: the connection with the one POST per note (`Lung.Memory.connect`, the bearer read from the variable the profile names) and the line said on standard error. The run's id is `LUNG_RUN_ID` or a fresh one (`runIdOf`, `freshId`). -/
+def retainWith (w : Option LungSpec.MemoryWiring.Wiring) (ctx : Option (String × String)) (es : List Lung.Jnl.Entry)
+    (store : String → IO Payload) (append : Lung.Jnl.Entry → IO Unit) (hook : IO Unit) : IO Unit := do
+  let id := LungSpec.MemoryRetain.runIdOf (← IO.getEnv LungSpec.MemoryRetain.runIdVar) (LungSpec.MemoryRetain.freshId ((← IO.getRandomBytes 8).toList.map (·.toNat)))
+  LungSpec.MemoryRetain.retainEnd (Lung.Memory.connect Lung.Memory.http) store append hook IO.eprintln w id ctx es
+
+/-- **The retain at the end of a run**: the journal is read as it is NOW (read-only, as `chat-events` does a live one) for the outcome and any intent, the texts are stored and the records appended through the run's own environment, and the test hook's simulated death fires after an intent
+(the same `LUNG_CRASH_AFTER` count as an event). With the switch off, or no write bank, nothing is read, stored, journaled or sent (`owesRetain_off`, `retainDue_off`): the guard is the spec's value. **A failure never blocks or fails the run**: it runs after the run's end, under `unfailing`. -/
+def retainFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (jpath : String) (ctx : Option (String × String)) : IO Unit :=
+  Lung.Interp.onlyIf (LungSpec.MemoryRetain.owesRetain w) (unfailing do
+    let (_, es) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog jpath) none (writer := false)
+    retainWith w ctx es.toList (Lung.Interp.put env) (journalNote env.journal) do
+      let n ← env.persisted.modifyGet fun n => (n + 1, n + 1)
+      Lung.Interp.onlyIf (LungSpec.HostDrive.crashesAt env.crashAfter n) (Lung.Interp.die n) ()) ()
+
+/-- **The resend of a recovery of a finished run**: the intents of its journal that have no terminal record, posted again (the key makes a repeat harmless) and settled; nothing is made fresh (`planOf_resend_only`), nothing is stored. The journal is opened as its writer only when the spec says there is something to resend (`resendOwed`). -/
+def resendEnded (path : String) (w : Option LungSpec.MemoryWiring.Wiring) (es : List Lung.Jnl.Entry) : IO Unit :=
+  Lung.Interp.onlyIf (LungSpec.MemoryRetain.resendOwed w es) (unfailing do
+    let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
+    retainWith w none es (fun _ => throw (IO.userError "no store: a recovery makes no fresh note")) jr.append (pure ())
+    jr.release) ()
 
 /-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. What is settled, and every line said, is the spec's
 (`LungSpec.RecoverPlan.plan`); this reads the journal and performs the plan. -/
 def recover (path : String) : IO UInt32 := do
+  let mem ← match ← memoryWiring with
+    | .ok w => pure w
+    | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
   -- a run that already ended holds its outcome (`LungSpec.Outcome.record`): it is not resumed, whatever else is in flight, and no model is called. Read before the journal is opened for writing.
   let (_, ended) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
   if let some o := LungSpec.Outcome.outcomeOf ended.toList then
     IO.println (LungSpec.Outcome.recoverEnded path o)
+    resendEnded path mem ended.toList          -- a retain the crash left with no terminal record (`LUNG_MEMORY=1` and a write bank only)
     return (LungSpec.Outcome.exitOf o).toUInt32
   let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
   let finish ← Lung.Instances.startBeat jr path
@@ -69,6 +105,7 @@ def recover (path : String) : IO UInt32 := do
   let some settle := plan.drive | finish; pure 0
   let report ← IO.mkRef none
   let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t settle) report
+  retainFront env mem path (some (texts.getD 1 "", (← report.get).getD ""))
   finish
   printMetrics env
   emit (LungSpec.RecoverPlan.endSay (← report.get))
@@ -102,6 +139,7 @@ def runPrompt (prompt : String) : IO UInt32 := do
   let blk ← recallFront env mem .commission prompt 0
   let report ← IO.mkRef none
   let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t0 (LungSpec.MemoryWiring.startQueueOf blk first)) report
+  retainFront env mem jpath (some (prompt, (← report.get).getD ""))
   finish
   printMetrics env
   -- under the session switch this process ended its ROUND, not the run: the spec says so (`reportOut`), and that the run's end is the harness's (`lung-agent close`)

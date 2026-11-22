@@ -41,9 +41,9 @@ structure Record where
 /-- A record a caller may use: a bank, an id, a source and a date are all present (non-empty). The text may be anything, including empty, of any length. -/
 def Record.ok (r : Record) : Bool := r.bank != "" && r.id != "" && r.source != "" && r.date != ""
 
-/-- Why memory was not consulted. A closed alphabet, spelled once in `Reason.words`. -/
+/-- Why memory was not consulted. A closed alphabet, spelled once in `Reason.words`. `unknownBank` is the provider saying that a bank asked for does not exist (the first live run showed an unknown bank recalling EMPTY, so a mistyped bank silently recalled nothing; the provider side returns this typed reason instead). The spelling `unknown_bank` is OURS, the provider's to match (decision 0073). -/
 inductive Reason where
-  | transport | timeout | malformed | scope | cost | provider | retention
+  | transport | timeout | malformed | scope | cost | provider | retention | unknownBank
   deriving DecidableEq, Repr
 
 /-- The typed outcome of a recall or a search: `found` (a NON-EMPTY list: `decode_found_valid`), `empty`, or `unavailable` with a reason. -/
@@ -112,7 +112,7 @@ def settleRetain (zdr : Bool) (rep : RetainReply) : RetainOutcome :=
 /-- The wire spelling of each reason: one word each, in one table. -/
 def Reason.words : List (String × Reason) :=
   [("transport", .transport), ("timeout", .timeout), ("malformed", .malformed), ("scope", .scope),
-   ("cost", .cost), ("provider", .provider), ("retention", .retention)]
+   ("cost", .cost), ("provider", .provider), ("retention", .retention), ("unknown_bank", .unknownBank)]
 
 def Reason.word (r : Reason) : String := ((Reason.words.find? (·.2 == r)).map (·.1)).getD "?"
 
@@ -892,6 +892,10 @@ example : (decode (Json.mkObj [("status", "ok"), ("retention", "attested")])).ou
 example : decode (Json.mkObj [("status", "ok"), ("records", .arr #[]), ("retention", "maybe")]) = bad := by decide +kernel
 example : (decode (Json.mkObj [("status", "unavailable"), ("reason", "because"), ("retention", "attested")])).outcome = .unavailable .malformed := by decide +kernel
 example : (decode (Json.mkObj [("status", "unavailable"), ("reason", "cost"), ("retention", "attested")])).outcome = .unavailable .cost := by decide +kernel
+-- the typed unknown-bank reason: decoded from its word, for a recall and for a retain, never `malformed`
+example : (decode (Json.mkObj [("status", "unavailable"), ("reason", "unknown_bank"), ("retention", "attested")])).outcome = .unavailable .unknownBank := by decide +kernel
+example : decodeRetain (RetainReply.toJson ⟨.unavailable .unknownBank, .attested⟩) = ⟨.unavailable .unknownBank, .attested⟩ := by decide +kernel
+example : Reason.word .unknownBank = "unknown_bank" := by decide +kernel
 example : decode (.str "garbage") = bad := by decide +kernel
 -- found is whole: the reply of the record array of the two-record witness is exactly them
 example : (decode (RecallReply.toJson ⟨.found [rec1, evil], .attested⟩)).outcome = .found [rec1, evil] := by decide +kernel

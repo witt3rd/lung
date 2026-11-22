@@ -29,7 +29,10 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
 "memory": {...}: the memory provider (`lung-memory/1`, `POST .../memory`: the body is the wire's request, `{"op":"recall"|"search"|"retain","banks":[...],...}`), served from this one script and BEFORE any model logic (it never counts as a model call, never writes $MOCK_BODIES):
       "records": [{"bank","id","text","source","date"}, ...]   what it holds; a recall or a search answers those of the banks asked, `empty` when there are none; "foreign": true answers every bank's records whatever was asked (a provider that leaks another scope);
       "retention": "attested"|"unattested" (default attested); "token": T   the bearer it REQUIRES (any other is refused 401); "mode": "garbage" (a body that is not JSON) or "status" (HTTP "status": N, default 503);
-    Every request appends `memory <op> <banks, comma-joined>` to $MOCK_LOG, so a test can count the provider's calls apart from the model's.
+      "retain_mode": the same two modes, for a retain only (a recall is served); "unknown_banks": [b, ...]   a recall or a retain naming one of them is answered `{"status":"unavailable","reason":"unknown_bank"}` (the provider's typed reason for a bank that does not exist);
+      a retain is held by (bank, source), as the provider holds it: the same key replaces, a new key is added, and the answer is `{"status":"retained","id":"n<k>"}` (the id is the same for a repeated key).
+    Every request appends `memory <op> <banks, comma-joined>` to $MOCK_LOG (a retain names its one bank), so a test can count the provider's calls apart from the model's; a retain also appends `held <bank> <source> <n>` (n = how many times that key was written),
+    and `$MOCK_HELD`, when set, names a file rewritten with the whole held set, one `<bank> <source> <n> <text as JSON>` line each, so a test can read what the provider ended up holding.
 "ingest": {"status": N, "body": "TEXT"}: what `PUT` answers (the edge ingest of `lung-queue fleet-publish`); with $MOCK_REQUIRE_KEY a PUT without that bearer is answered 401.
 If $MOCK_BODIES names a directory, each request body is also written there as <n>.json (n from 1), so a test can read what the model was shown.
 Every request is appended as one line to $MOCK_LOG (default: none, os.devnull): its body length and whether it overflowed
@@ -46,6 +49,8 @@ ARRIVE = os.environ.get("MOCK_ARRIVE")
 REQUIRE_KEY = os.environ.get("MOCK_REQUIRE_KEY")   # a credential the provider REQUIRES (`Authorization: Bearer <it>`): any other request is refused 401 as the real provider does, so a test can see a run that sent no key
 BODIES = os.environ.get("MOCK_BODIES")      # a directory: each request body is saved as N.json (N counts from 1), so a test can compare what two runs SENT, byte for byte
 posts = {"n": 0}
+HELD = os.environ.get("MOCK_HELD")           # a file rewritten with what the memory provider holds after each retain (see "memory" above)
+kept = {}                                  # the memory provider's notes by (bank, source)
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -93,11 +98,21 @@ class H(BaseHTTPRequestHandler):
         except ValueError: req = {}
         op, banks = req.get("op", "?"), req.get("banks", [])
         if not isinstance(banks, list): banks = []
+        if op == "retain": banks = [req.get("bank", "")]
         open(LOG, "a").write(f"memory {op} {','.join(banks)}\n")
         status, out = 200, ""
+        mode = mem.get("retain_mode") if op == "retain" and mem.get("retain_mode") else mem.get("mode")
         if mem.get("token") and self.headers.get("Authorization") != f"Bearer {mem['token']}": status, out = 401, json.dumps({"error": "unauthorized"})
-        elif mem.get("mode") == "status": status, out = mem.get("status", 503), json.dumps({"error": "mock provider refusal"})
-        elif mem.get("mode") == "garbage": out = "this is not json"
+        elif mode == "status": status, out = mem.get("status", 503), json.dumps({"error": "mock provider refusal"})
+        elif mode == "garbage": out = "this is not json"
+        elif any(b in mem.get("unknown_banks", []) for b in banks): out = json.dumps({"status": "unavailable", "reason": "unknown_bank", "retention": mem.get("retention", "attested")})
+        elif op == "retain":
+            k = (req.get("bank", ""), req.get("source", ""))
+            n = kept.setdefault(k, {"id": f"n{len(kept)}", "writes": 0, "text": ""})
+            n["writes"] += 1; n["text"] = req.get("text", "")
+            open(LOG, "a").write(f"held {k[0]} {k[1]} {n['writes']}\n")
+            if HELD: open(HELD, "w").write("".join(f"{b} {s} {v['writes']} {json.dumps(v['text'])}\n" for (b, s), v in kept.items()))
+            out = json.dumps({"status": "retained", "id": n["id"], "retention": mem.get("retention", "attested")})
         else:
             held = [r for r in mem.get("records", []) if mem.get("foreign") or r["bank"] in banks]
             out = json.dumps({"status": "ok", "records": held, "retention": mem.get("retention", "attested")})

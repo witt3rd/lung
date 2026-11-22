@@ -124,5 +124,84 @@ grep -q "LUNG_MEMORY_PROFILE" "$T/out1" && [ ! -e "$T/ji" ] && ran_case || fail 
 env_ LUNG_MEMORY=banana LUNG_JOURNAL="$T/ji" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && fail "I: a value outside the set ran"
 grep -q "LUNG_MEMORY=" "$T/out1" && [ ! -e "$T/ji" ] && ran_case || fail "I: the refusal must name the switch and write nothing"
 [ "$(count '^memory ')" = "$before" ] && ran_case || fail "I: a refused run asked the provider"
+
+# J-P: automatic RETAIN of the run's typed outcome (`LUNG_MEMORY=1`, a write bank in the profile, `LUNG_OUTCOMES=1`: slice 8). The notes are the brief, the outcome (its tag and kind) and the report, under `lung:<run id>:<brief|outcome|report>`; the journal says each intent
+# BEFORE the first post (`memory.retain`), then one terminal record per note (`memory.retained` or `memory.unretained`); `--recover` resends only the keys with no terminal record; a failure never fails the run.
+FIN='{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"blocked","kind":"missingInput","reason":"no such theorem"}}]}],"memory":{"token":"mt","records":[]%s}}'
+wprofile() { printf '{"memory_url":"http://127.0.0.1:%s/memory","memory_token_env":"MEM_TEST_TOKEN","memory_banks":%s,"memory_write_bank":"%s","memory_zdr":%s}' "$1" "${4:-[\"b1\"]}" "${2:-b1}" "${3:-false}"; }
+wenv() { local id=$1 prof=$2; shift 2; env_ LUNG_MEMORY=1 LUNG_OUTCOMES=1 LUNG_RUN_ID="$id" LUNG_MEMORY_PROFILE="$prof" MEM_TEST_TOKEN=mt "$@"; }
+newmock() { kill $srv 2>/dev/null || true; rm -rf "$T/mock.log" "$T/held" "$T/bo"; MOCK_BODIES="$T/bo" MOCK_HELD="$T/held" MOCK_LOG="$T/mock.log" mock_serve "$(printf "$FIN" "$1")"; }
+recs() { local n; n=$(grep -c "\"kind\":\"$2\"" "$1" 2>/dev/null || true); echo "${n:-0}"; }
+heldn() { grep -c '' "$T/held" 2>/dev/null || echo 0; }
+
+# J: a whole run: three notes, each intent journaled before the first post, one terminal record each, the keys the decision names; the run's answer and exit are unchanged
+newmock ''
+wenv run-j "$(wprofile "$port")" LUNG_JOURNAL="$T/jj" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "J: the run failed"
+grep -q "report from agent: \[blocked(missingInput): no such theorem\]" "$T/out1" && ran_case || fail "J: the run lost its typed report"
+for part in brief outcome report; do grep -q "\[memory\] retained lung:run-j:$part" "$T/out1" && ran_case || fail "J: the retain of $part was not said"; done
+[ "$(recs "$T/jj" memory.retain)" = 3 ] && [ "$(recs "$T/jj" memory.retained)" = 3 ] && [ "$(recs "$T/jj" memory.unretained)" = 0 ] && ran_case || fail "J: three intents and three settled records expected"
+o=$(lineof '"kind":"outcome"' "$T/jj"); i3=$(grep -n '"kind":"memory.retain"' "$T/jj" | tail -1 | cut -d: -f1); r1=$(lineof '"kind":"memory.retained"' "$T/jj")
+[ -n "$o" ] && [ "$o" -lt "$(lineof '"kind":"memory.retain"' "$T/jj")" ] && [ "$i3" -lt "$r1" ] && ran_case || fail "J: the journal must hold the outcome, then every intent, then the settled records ($o $i3 $r1)"
+[ "$(count '^memory retain b1$')" = 3 ] && [ "$(heldn)" = 3 ] && ran_case || fail "J: the provider must be sent three retains into b1 and hold three notes: $(cat "$T/held")"
+grep -q '^b1 lung:run-j:brief 1 "Compute."$' "$T/held" && grep -q '^b1 lung:run-j:outcome 1 "outcome: blocked\\nkind: missingInput"$' "$T/held" && grep -q '^b1 lung:run-j:report 1 "\[blocked(missingInput): no such theorem\]"$' "$T/held" && ran_case || fail "J: the held notes are not the brief, the outcome with its kind and the report: $(cat "$T/held")"
+grep -q "tool" "$T/held" && fail "J: a tool's words reached the provider"
+# the recovery of the finished run resends nothing (every key has its terminal record)
+wenv run-j "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jj" > "$T/out2" 2>&1 || true; [ "$(count '^memory retain')" = 3 ] && ran_case || fail "J: recovering a settled run posted again"
+
+# K: a crash BETWEEN the intents and the first post (the hook counts each intent as a recorded event): the recovery resends each pending key once, a second recovery sends nothing; the provider holds each note once
+n=$(grep -c '"k":"ev"' "$T/jj")
+newmock ''
+wenv run-k "$(wprofile "$port")" LUNG_JOURNAL="$T/jk" LUNG_CRASH_AFTER=$((n + 3)) timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && fail "K: the simulated crash did not happen"
+[ "$(recs "$T/jk" memory.retain)" = 3 ] && [ "$(recs "$T/jk" memory.retained)" = 0 ] && [ "$(count '^memory retain')" = 0 ] && ran_case || fail "K: the crash must leave three intents and no post: $(grep -c . "$T/mock.log")"
+m0=$(count ' ok'); cp "$T/jk" "$T/jk2"; for f in "$T"/jk.*; do [ -e "$f" ] && cp "$f" "$T/jk2.${f#"$T"/jk.}"; done
+wenv run-k "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jk" > "$T/out2" 2>&1 || true; grep -q "already ended" "$T/out2" && ran_case || fail "K: the recovery did not run"
+[ "$(count '^memory retain')" = 3 ] && [ "$(heldn)" = 3 ] && [ "$(recs "$T/jk" memory.retained)" = 3 ] && ran_case || fail "K: the recovery must resend the three pending keys once each"
+[ "$(count ' ok')" = "$m0" ] && ran_case || fail "K: the recovery made a model call"
+wenv run-k "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jk" > "$T/out2" 2>&1 || true; [ "$(count '^memory retain')" = 3 ] && ran_case || fail "K: a second recovery posted again"
+
+# L: a duplicate replay writes nothing twice: the same crashed journal (kept before its recovery) recovered AGAIN sends the same three keys to the provider, which holds them by source: still three notes, none doubled
+wenv run-k "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jk2" > "$T/out2" 2>&1 || true; grep -q "already ended" "$T/out2" && ran_case || fail "L: the duplicate recovery did not run"
+[ "$(count '^memory retain')" = 6 ] && [ "$(heldn)" = 3 ] && [ "$(grep -c ' 2 "' "$T/held")" = 3 ] && ran_case || fail "L: the provider must hold three notes, each written twice and kept once: $(cat "$T/held")"
+
+# M: a provider that fails the retain (it served the recall): each note is `memory.unretained` with its typed reason, said on standard error, and the run ends as it would have; a provider that is down altogether is the same
+newmock ',"retain_mode":"status"'
+wenv run-m "$(wprofile "$port")" LUNG_JOURNAL="$T/jm" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "M: a provider that refused the retain failed the run"
+grep -q "report from agent: \[blocked(missingInput): no such theorem\]" "$T/out1" && grep -q "\[memory\] NOT retained lung:run-m:brief: transport" "$T/out1" && ran_case || fail "M: the unretained line, or the run's report, is missing"
+[ "$(recs "$T/jm" memory.retain)" = 3 ] && [ "$(recs "$T/jm" memory.unretained)" = 3 ] && [ "$(recs "$T/jm" memory.retained)" = 0 ] && grep -q 'reason\\":\\"transport' "$T/jm" && ran_case || fail "M: three typed unretained records (transport) expected"
+wenv run-m "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jm" > "$T/out2" 2>&1 || true; [ "$(count '^memory retain')" = 3 ] && ran_case || fail "M: a recovery resent a settled (unretained) key"
+wenv run-m2 "$(wprofile 1)" LUNG_JOURNAL="$T/jm2" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && [ "$(recs "$T/jm2" memory.unretained)" = 3 ] && ran_case || fail "M: a provider that is down stopped the run or left a note unsettled"
+
+# N: zero data retention is required and the provider does not attest it: the retain is `unretained retention` (the write must not be believed stored), the run goes on
+newmock ',"retention":"unattested"'
+wenv run-n "$(wprofile "$port" b1 true)" LUNG_JOURNAL="$T/jn" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "N: an unattested provider failed the run"
+grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && grep -q "\[memory\] NOT retained lung:run-n:outcome: retention" "$T/out1" && [ "$(recs "$T/jn" memory.unretained)" = 3 ] && [ "$(recs "$T/jn" memory.retained)" = 0 ] && ran_case || fail "N: three unretained (retention) records and the report expected"
+
+# O: OFF IS TODAY, for the retain too: the switch unset or 0 with a write bank in the profile, or on with no write bank: no retain record, no retain post, and the journal's stored texts and events are the run that never heard of memory
+# (a fresh mock for each run: it numbers the model's tool calls across a whole server, so two runs on one server differ in those ids)
+newmock ''
+env_ LUNG_OUTCOMES=1 LUNG_JOURNAL="$T/o0" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o0.req" || fail "O: the plain run failed"
+newmock ''
+env_ LUNG_OUTCOMES=1 LUNG_MEMORY_PROFILE="$(wprofile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-o LUNG_JOURNAL="$T/o1" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o1.req" || fail "O: the switch unset failed"
+[ "$(count '^memory ')" = 0 ] && ran_case || fail "O: the provider was asked with the switch unset"
+newmock ''
+env_ LUNG_OUTCOMES=1 LUNG_MEMORY=0 LUNG_MEMORY_PROFILE="$(wprofile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-o LUNG_JOURNAL="$T/o2" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o2.req" || fail "O: the switch at 0 failed"
+[ "$(count '^memory ')" = 0 ] && ran_case || fail "O: the provider was asked with the switch at 0"
+newmock ''
+env_ LUNG_OUTCOMES=1 LUNG_MEMORY=1 LUNG_MEMORY_PROFILE="$(mem_profile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-o LUNG_JOURNAL="$T/o3" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o3.req" || fail "O: the switch on with no write bank failed"
+[ "$(count '^memory recall')" = 1 ] && [ "$(count '^memory retain')" = 0 ] && ran_case || fail "O: with the switch on and no write bank the provider must be asked to recall and never to retain"
+for j in o0 o1 o2 o3; do [ "$(recs "$T/$j" memory.retain)" = 0 ] && [ "$(recs "$T/$j" memory.retained)" = 0 ] && [ "$(recs "$T/$j" memory.unretained)" = 0 ] || fail "O: a retain record is in $j"; done
+shape "$T/o0" > "$T/s0"; shape "$T/o1" > "$T/s1"; shape "$T/o2" > "$T/s2"
+cmp -s "$T/s0" "$T/s1" && cmp -s "$T/s0" "$T/s2" && ran_case || fail "O: the journal differs with the switch off"
+cmp -s "$T/o0.req" "$T/o1.req" && cmp -s "$T/o0.req" "$T/o2.req" && ran_case || fail "O: the model's request differs with the switch off"
+# with the switch on and no write bank the run is slice 7's: the recall's records and nothing about a retain (the recall added its block, so the shape differs from the plain run's by that block only)
+grep -q 'lung:run-o' "$T/o3" && fail "O: a retain key is in a journal of a run with no write bank"
+ran_case
+
+# P: a bank the provider does not know is LOUD, not empty: one stderr line and one journal record with the typed reason `unknown_bank` for the recall, the turn goes on; a retain into it is `unretained unknown_bank`
+newmock ',"unknown_banks":["nope"]'
+wenv run-p "$(wprofile "$port" nope false '["b1","nope"]')" LUNG_JOURNAL="$T/jp" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "P: an unknown bank failed the run"
+grep -q "\[memory\] FAILED: the provider has no such bank (unknown_bank)" "$T/out1" && grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && ran_case || fail "P: the loud line, or the turn's answer, is missing"
+[ "$(recs "$T/jp" memory.unavailable)" = 1 ] && grep -q 'reason\\":\\"unknown_bank' "$T/jp" && ran_case || fail "P: the journal must hold one typed unavailable record with the reason unknown_bank"
+grep -q "\[memory\] NOT retained lung:run-p:report: unknown_bank" "$T/out1" && [ "$(recs "$T/jp" memory.unretained)" = 3 ] && [ "$(heldn)" = 0 ] && ran_case || fail "P: the retain into an unknown bank must be unretained unknown_bank and hold nothing"
 ran_done test_core_recover
-echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, and off is today: ok"
+echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"
