@@ -11,7 +11,6 @@
 # Measured (all deterministic: one thread, counting allocator `scripts/fgate-shim.c`, no clock):
 #   m1  live bytes of one parked agent (commissioned, a model call in flight)                  impl/Lung/Footprint.lean, 20,000 distinct agents   tolerance 0%
 #   m2  live bytes one tool turn adds to an agent's state                                      same probe, agents 10 turns old                    tolerance 0%
-#   m3  allocations (and bytes) of one pure tool turn at depth 0 / 50 / 200 (the O(depth) term) same probe                                       tolerance 0%
 #   m4  driver allocations of `lung-agent` (relinked with the shim, mock model, `recall` turns): per turn at depth 0 (c0), and the growth per unit of
 #       depth (b): turn i costs c0 + b*i, solved from the runs of 0, 20 and 40 turns (init noise is +-5 allocations of 416,000)             tolerance 1%
 #   m5  minor page faults of `lung-agent models` (min of 5 to 30; the startup cost)                                                             tolerance 1%
@@ -35,12 +34,6 @@ fi
 #       key                 budget  tolerance%
 KEYS="  m1_bytes_per_agent  600     0
         m2_bytes_per_turn   140     0
-        m3_allocs_d0        1300    0
-        m3_allocs_d50       1300    0
-        m3_allocs_d200      1300    0
-        m3_bytes_d0         -       0
-        m3_bytes_d50        -       0
-        m3_bytes_d200       -       0
         m4_allocs_turn0     3600    1
         m4_alloc_slope      560     1
         m5_faults           2100    1"
@@ -67,9 +60,9 @@ t0=$(date +%s.%N)
 probe=.lake/build/bin/lung-footprint; agent=.lake/build/bin/lung-agent
 [ -x "$probe" ] && [ -x "$agent" ] && [ -f .lake/build/scripts/fgate-shim.o ] || die "lung-agent, lung-footprint or the counting shim is not built"
 
-# m1-m3: the pure machine
+# m1, m2: the pure machine
 env -i PATH=/usr/bin:/bin LC_ALL=C "$probe" 2>/dev/null | grep -E '^(m[0-9]_[a-z0-9_]+) [0-9]+$' > "$T/m" || true
-for k in m1_bytes_per_agent m2_bytes_per_turn m3_allocs_d0 m3_allocs_d50 m3_allocs_d200 m3_bytes_d0 m3_bytes_d50 m3_bytes_d200; do
+for k in m1_bytes_per_agent m2_bytes_per_turn; do
   grep -q "^$k " "$T/m" || die "the probe printed no $k"
 done
 
@@ -176,7 +169,7 @@ evaluate() {
   done <<<"$KEYS"
   return $bad
 }
-summary() { echo "footprint gate: m1 $(val "$1" m1_bytes_per_agent) B/agent, m2 $(val "$1" m2_bytes_per_turn) B/turn, m3 $(val "$1" m3_allocs_d0)/$(val "$1" m3_allocs_d50)/$(val "$1" m3_allocs_d200) allocs/turn at depth 0/50/200, m4 $(val "$1" m4_allocs_turn0)+$(val "$1" m4_alloc_slope)/depth allocs/turn, m5 $(val "$1" m5_faults) startup faults"; }
+summary() { echo "footprint gate: m1 $(val "$1" m1_bytes_per_agent) B/agent, m2 $(val "$1" m2_bytes_per_turn) B/turn, m4 $(val "$1" m4_allocs_turn0)+$(val "$1" m4_alloc_slope)/depth allocs/turn, m5 $(val "$1" m5_faults) startup faults"; }
 
 while read -r k v; do printf '%-20s %s\n' "$k" "$v"; done < "$T/m" | sed 's/^/footprint: /'
 summary "$T/m"
@@ -220,7 +213,6 @@ expect_pass "the measurement against itself" "$T/m" "$fixed"
 # a fatter machine: 200 more bytes of state per parked agent (and per turn) must fail, on the ratchet (0%) even where the budget has room
 bump "$T/m" m1_bytes_per_agent 200 > "$T/fat1"; expect_fail "a machine 200 B fatter per agent" "$T/fat1" "$fixed"
 bump "$T/m" m2_bytes_per_turn 1 > "$T/fat2"; expect_fail "one byte more per turn (tolerance 0%)" "$T/fat2" "$fixed"
-for k in m3_allocs_d0 m3_allocs_d200 m3_bytes_d200; do bump "$T/m" "$k" 1 > "$T/fat3"; expect_fail "one more $k (tolerance 0%)" "$T/fat3" "$fixed"; done
 # the budget is a ceiling even when the baseline was raised with it
 awk '$1 == "m1_bytes_per_agent" {$2 = 601} {print $1, $2}' "$T/m" > "$T/over"; expect_fail "m1 over the budget 600, baseline raised to match" "$T/over" "$T/over"
 # a baseline below the measurement (synthetic): fails

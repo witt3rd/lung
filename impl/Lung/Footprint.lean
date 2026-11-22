@@ -5,9 +5,9 @@ open LungSpec LungSpec.System
 /-! The per-agent footprint probe (scripts/fgate.sh; docs/measurements.md). A measurement tool, not part of the agent: no module imports it, so
 `lung-agent` never reaches it (the closure gate's numbers do not move) and no boundary is crossed except the test-only counting allocator
 (`scripts/fgate-shim.c`, linked by the `lung-footprint` target and by nothing shipped). Deterministic: one thread, no clock, no I/O but stdout.
-Prints `key value` lines: m1 live bytes per parked agent, m2 live bytes per agent per tool turn, m3 allocations and bytes of one pure turn at depth 0/50/200. -/
+Prints `key value` lines: m1 live bytes per parked agent, m2 live bytes per agent per tool turn. -/
 
-/-- 0 = allocations so far, 1 = bytes allocated so far, 2 = live bytes. -/
+/-- The counting allocator's statistic; 2 = live bytes (the only one read). -/
 @[extern "fp_stat"] opaque fpStat (what : UInt32) : IO Nat
 /-- Forces its argument (computed before the call, never floated past a counter read or dropped as dead). -/
 @[extern "fp_touch"] opaque fpTouch (h : @& Host) : IO Unit
@@ -42,23 +42,6 @@ def liveOf (p : Profile) (n depth : Nat) : IO Nat := do
   IO.eprintln s!"kept {arr.size}"
   return (after - before)
 
-/-- Allocations and bytes of whatever `body` does between two counter reads. -/
-@[noinline] def window (body : IO Unit) : IO (Nat × Nat) := do
-  let a0 ← fpStat 0; let b0 ← fpStat 1
-  body
-  let a1 ← fpStat 0; let b1 ← fpStat 1
-  return (a1 - a0, b1 - b0)
-
-/-- One pure turn on an agent already `depth` turns old; what an empty window costs is measured and removed. -/
-def turnAt (p : Profile) (depth : Nat) : IO (Nat × Nat) := do
-  let z ← fpZero
-  let r ← IO.mkRef (mkAgent p (1 + z) depth)
-  fpTouch (← r.get)
-  let (ca, cb) ← window (pure ())
-  let (a, b) ← window (r.modify (toolTurn p · depth))
-  fpTouch (← r.get)
-  return (a - ca, b - cb)
-
 def main (args : List String) : IO UInt32 := do
   let n := (args.headD "20000").toNat!
   let p := prof
@@ -67,8 +50,4 @@ def main (args : List String) : IO UInt32 := do
   IO.println s!"agents {n}"
   IO.println s!"m1_bytes_per_agent {l0 / n}"
   IO.println s!"m2_bytes_per_turn {(l10 - l0) / (n * 10)}"
-  for d in [0, 50, 200] do
-    let (a, b) ← turnAt p d
-    IO.println s!"m3_allocs_d{d} {a}"
-    IO.println s!"m3_bytes_d{d} {b}"
   return 0

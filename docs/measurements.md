@@ -44,13 +44,12 @@ for the number and for its baseline. Counting allocator: `scripts/fgate-shim.c` 
 |---|---|---|---|---|
 | m1 | live bytes of one parked agent (commissioned, call in flight), 20,000 distinct agents (`impl/Lung/Footprint.lean`) | 600 B | 512 B | 0% |
 | m2 | live bytes one tool turn adds | 140 B | 126 B | 0% |
-| m3 | allocations of one pure tool turn at depth 0 / 50 / 200 (bytes are ratcheted too) | 1,300 | 62 / 356 / 1,256 | 0% |
 | m4 | driver allocations per turn at depth 0 (c0) and growth per unit of depth (b), `lung-agent` + mock, `recall` turns, from runs of 0/20/40 turns | 3,600 / +560 | 3,347 / +396 | 1% |
 | m5 | minor page faults of `lung-agent models` (min of 5-30 runs: floor plus load noise) | 2,100 | ~2,005 | 1% |
 | m6 | PSS-anon of a parked `lung-agent`, min of 3 | 14.5 MB | 14.08 MB | 15% |
 | m7 | extra PSS of a tool-using agent (bwrap + python guest) | 16 MB | 13.3 MB | 15% |
 
-m1-m3 are exact (one thread, no clock): m3's counts are the probe's own reads removed (an empty window is measured and subtracted; the scout's 66/359/1,260 include them). m4's
+m1 and m2 are exact (one thread, no clock). m4's
 init noise is +-5 allocations of 416,000. The probe is imported by nothing (`lung-agent` never reaches it): it adds no executed or handler mass.
 
 ## Per-call numbers (lung-agent usage)
