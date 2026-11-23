@@ -29,3 +29,5 @@ Lung: (1) a steward keeps each queue fed, safely, from a typed backlog and the s
 
 ## Next
 A gate that decodes every charter file on every landing (like the backlog's); `StewardPlan` reads the charter and the scorecard; the family-wide fixes the twelve scorecards found, taken once in the shared tool (the pairing of each theorem with a witness, one shared contract for the trust entries every library repeats, the proof replay done once per module, landing metrics recorded on every landing).
+
+**Note (2026-11-23):** The `vbm-*` family libraries moved into the family repository `witt3rd/vbm` under `lib/<name>/` with signed tags `<name>/vX.Y.Z` (and `.land/pins.lock` seven-field lines via `land-pin vendor NAME <family URL> NAME/vX.Y.Z --path lib/NAME`); the old per-library repositories are archived (read-only).

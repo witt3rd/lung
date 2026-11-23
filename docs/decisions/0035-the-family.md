@@ -38,3 +38,5 @@ the per-host `prep` commands, the `LUNG_BUDGET` units.
 Logic lives in a Lean specification; scripts bind ports and decide nothing; a new file in `scripts/` requires
 deleting one; behaviour lands its spec first; a temporary patch is allowed only when something is losing money or
 doing damage now, is labelled `TEMPORARY(until: <what replaces it>)`, and is listed in `docs/temporary.md`.
+
+**Note (2026-11-23):** The `vbm-*` family libraries moved into the family repository `witt3rd/vbm` under `lib/<name>/` with signed tags `<name>/vX.Y.Z` (and `.land/pins.lock` seven-field lines via `land-pin vendor NAME <family URL> NAME/vX.Y.Z --path lib/NAME`); the old per-library repositories are archived (read-only).

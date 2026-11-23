@@ -49,3 +49,5 @@ The names of the planned repositories are proposals; a name is final when its re
 - Whether each channel is its own repository or one gateway contract with channel bindings in lung (recommendation: one contract library; a binding gets its own repository only if a second application reuses it).
 - Where the assembly's composition theorems live while lung's `spec/` shrinks (recommendation: a small `System` module in lung, the only specification it keeps).
 - Where the identity registry lives (0029).
+
+**Note (2026-11-23):** The `vbm-*` family libraries moved into the family repository `witt3rd/vbm` under `lib/<name>/` with signed tags `<name>/vX.Y.Z` (and `.land/pins.lock` seven-field lines via `land-pin vendor NAME <family URL> NAME/vX.Y.Z --path lib/NAME`); the old per-library repositories are archived (read-only).

@@ -38,3 +38,5 @@ Incubate in lung (`LungSpec.Scoreboard`, fleet-parallel, known-good gates), then
 
 ## Not decided here
 Metric naming and units; whether a target is part of the baseline file or the charter (I lean to the charter: it is the owner's mutable data, the floor is the repository's); the repository's creation (on the owner's word).
+
+**Note (2026-11-23):** The `vbm-*` family libraries moved into the family repository `witt3rd/vbm` under `lib/<name>/` with signed tags `<name>/vX.Y.Z` (and `.land/pins.lock` seven-field lines via `land-pin vendor NAME <family URL> NAME/vX.Y.Z --path lib/NAME`); the old per-library repositories are archived (read-only).

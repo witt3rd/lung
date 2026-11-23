@@ -56,3 +56,5 @@ The sample grows with every real decision; the truth table's thresholds are chos
 
 ## Not decided here
 The weights and thresholds (the owner's, calibrated on the sample); whether the family set is a file of the registry or a repository of its own; the retirement period.
+
+**Note (2026-11-23):** The `vbm-*` family libraries moved into the family repository `witt3rd/vbm` under `lib/<name>/` with signed tags `<name>/vX.Y.Z` (and `.land/pins.lock` seven-field lines via `land-pin vendor NAME <family URL> NAME/vX.Y.Z --path lib/NAME`); the old per-library repositories are archived (read-only).

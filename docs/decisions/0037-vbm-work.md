@@ -55,3 +55,5 @@ their proofs under a new name, and lung's own 84 theorems keep passing against t
 
 The repository's license and visibility follow the other family libraries (public, MIT-style as vbm-memory). The exact fields of the neutral
 shape are settled when the module is written, and its first test is that lung's journal records still decode.
+
+**Note (2026-11-23):** The `vbm-*` family libraries moved into the family repository `witt3rd/vbm` under `lib/<name>/` with signed tags `<name>/vX.Y.Z` (and `.land/pins.lock` seven-field lines via `land-pin vendor NAME <family URL> NAME/vX.Y.Z --path lib/NAME`); the old per-library repositories are archived (read-only).

@@ -1,6 +1,6 @@
 {
   "project": "vbm-orchestrator",
-  "repoUrl": "git@github.com:witt3rd/vbm-orchestrator.git",
+  "repoUrl": "git@github.com:witt3rd/vbm.git",
   "version": 1,
   "budget": {
     "amountPico": 4000000000000,

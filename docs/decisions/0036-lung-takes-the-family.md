@@ -23,3 +23,5 @@ If any of these is ever needed again it is added to the TOOL (vbm-land), once, w
 ## Left for later
 
 Stage 2 (lung's own lander `scripts/land-direct`, `protected-set.sh`, the old steward and chief tests) and the pool hosts' `prep` commands (now unnecessary; removed from each host's `host.json` after this lands).
+
+**Note (2026-11-23):** The `vbm-*` family libraries moved into the family repository `witt3rd/vbm` under `lib/<name>/` with signed tags `<name>/vX.Y.Z` (and `.land/pins.lock` seven-field lines via `land-pin vendor NAME <family URL> NAME/vX.Y.Z --path lib/NAME`); the old per-library repositories are archived (read-only).

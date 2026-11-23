@@ -48,3 +48,5 @@ Slice 1 (the repository, `vbm-dispatcher` v0.1.0) and the first parts of slice 2
 2026-11-15: the supervised run's report file lives in the item's evidence directory, out of reach of the worker's cleanup.
 
 2026-11-15: the supervised run landed an item with its report in a file.
+
+**Note (2026-11-23):** The `vbm-*` family libraries moved into the family repository `witt3rd/vbm` under `lib/<name>/` with signed tags `<name>/vX.Y.Z` (and `.land/pins.lock` seven-field lines via `land-pin vendor NAME <family URL> NAME/vX.Y.Z --path lib/NAME`); the old per-library repositories are archived (read-only).
