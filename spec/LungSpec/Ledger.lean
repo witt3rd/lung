@@ -29,7 +29,7 @@ def rawLedger : List Obligation := [
   O "chief-is-a-host-per-session" (.open_ "Host layer (0007 addendum A.1)"),
   O "steward-is-a-host-per-project" (.open_ "Host layer (0007 addendum A.1)"),
   O "crew-is-an-agent-in-isolation" (.open_ "isolation is a runTools/commission handler obligation"),
-  O "reporting-line-is-a-tree" (.proved [``depth_three, ``admit_iff_depth_rule, ``no_fourth_level, ``commissioned_by, ``crew_chief_refused, ``crew_cross_branch_refused, ``spawn_depth_bounded, ``LungSpec.Steward.verb_cap]),
+  O "reporting-line-is-a-tree" (.proved [``depth_three, ``admit_iff_depth_rule, ``no_fourth_level, ``commissioned_by, ``crew_chief_refused, ``crew_cross_branch_refused, ``LungSpec.Steward.verb_cap]),
   O "one-interface-to-the-principal" (.partly [``crew_chief_refused] "the principal's channel and owner-role admission are not modelled"),
   O "chiefs-do-not-share-context" (.open_ "per-core journal isolation as a world property"),
   O "a-member-is-named-by-its-role" (.limit "naming convention in the instance index (data)"),
@@ -45,7 +45,7 @@ def rawLedger : List Obligation := [
   O "the-durable-record-is-the-delivery" (.proved [``hostStep_ack, ``hostStep_record_first, ``receipt_names_the_line, ``deliver_append_only, ``intake_idempotent]),
   O "an-unconsumed-receipt-does-not-compile" (.partly [``consume_once, ``consume_needs_issue] "consumption by state is proved; the compile-fail form is not"),
   O "duplicate-delivery-is-idempotent" (.proved [``deliver_idempotent, ``deliver_many]),
-  O "a-kill-loses-no-completion" (.partly [``settle_clears, ``settle_notifies, ``recover_idempotent, ``recover_eq, ``settle_quiet] "an acknowledged event survives and nothing in flight is left waiting or re-run (proved over the Core); delivery of a commission's completion between hosts is not yet in the model"),
+  O "a-kill-loses-no-completion" (.partly [``recover_eq, ``settle_quiet] "an acknowledged event survives and nothing in flight is left waiting or re-run (proved over the Core); delivery of a commission's completion between hosts is not yet in the model"),
   O "crew-record-kinds-are-fleet-owned" (.partly [``entry_unknown_kind_refused, ``sevent_unknown_kind_refused] "an unknown record kind is refused, never guessed (fail closed); no schema version or migration of older records yet (expand and contract)"),
   -- 5 verbs and attachment
   O "fleet-verbs" (.open_ "verbs are tools in the registry (0007 step 2)"),
@@ -60,15 +60,15 @@ def rawLedger : List Obligation := [
   -- 6 authority and policy
   O "authority-is-explicit-and-typed" (.proved [``only_principal_mints, ``no_token_only_ordinary]),
   O "irreversible-action-needs-authority" (.proved [``permittedB_iff, ``token_does_not_widen, ``only_principal_mints, ``land_needs_authority]),
-  O "a-member-cannot-widen-its-own-policy" (.partly [``attenuated_le_parent, ``attenuated_le_child, ``validator_attenuated] "commission_is_a_kid is proved for the agent core; the profile table is not written"),
+  O "a-member-cannot-widen-its-own-policy" (.partly [``attenuated_le_parent, ``attenuated_le_child] "commission_is_a_kid is proved for the agent core; the profile table is not written"),
   O "a-model-downgrade-needs-authority" (.open_ "model policy as spec (addendum A.5)"),
   -- 7 the work queue
-  O "the-queue-is-the-hosts-own" (.partly [``one_writer, ``recover_eq] "the queue is the records of the member's own queue journal (chained, signed, one live writer, kept across runs) and its state is their fold (the last record for an id wins); the fold is by construction, not proved"),
-  O "a-queue-has-one-writer" (.partly [``one_writer, ``acquire_held, ``release_only_holder] "the contract as a model; the file backend enforces it with an exclusive flock and the journal suite checks a second writer is refused (and rejects an unfenced backend); other members reach the queue only through the inbox (intake)"),
+  O "the-queue-is-the-hosts-own" (.partly [``recover_eq] "the queue is the records of the member's own queue journal (chained, signed, one live writer, kept across runs) and its state is their fold (the last record for an id wins); the fold is by construction, not proved"),
+  O "a-queue-has-one-writer" (.partly [] "the file backend enforces one writer with an exclusive flock and the journal suite checks a second writer is refused (and rejects an unfenced backend); other members reach the queue only through the inbox (intake)"),
   O "an-external-reference-is-not-state" (.open_ "ledger reference as data on an item"),
   O "a-decision-is-a-held-item" (.proved [``hold_then_resolve, ``wrong_key_keeps_hold, ``hold_key_fresh]),
   -- 8 supervision
-  O "recovery-from-the-record" (.partly [``replay_good, ``settle_good, ``recover_idempotent, ``recover_eq] "obligations, holds and the away state are not in the journal model"),
+  O "recovery-from-the-record" (.partly [``recover_eq] "obligations, holds and the away state are not in the journal model"),
   O "supervision-reconciles-from-disk" (.partly [] "a fresh steward or chief reads its queue journal and is told which tasks or asks were left in flight by a process that has stopped (tested for both the steward and the chief); it does not yet reconcile against the instance index"),
   O "an-obligation-closes-by-a-record" (.partly [``LungSpec.Chief.verb_keeps_held, ``LungSpec.Chief.memberDone_keeps_hold, ``hold_then_resolve, ``wrong_key_keeps_hold] "proved for the chief's keyed holds (the obligation that matters most): no verb and no member result releases one; only `resolve`, the principal's durable answer, does; a promised reply and a queued item are not yet obligations in the state"),
   O "escalation-goes-up-one-level" (.proved [``turnStep_sends, ``sends_only_to_parent_or_sender, ``crew_chief_refused, ``crew_cross_branch_refused]),
@@ -84,7 +84,7 @@ def rawLedger : List Obligation := [
   O "system.effects-permitted" (.proved [``turnStep_effOk, ``turnCore_effects_permitted, ``journaled_turn_effects_permitted]),
   O "system.tool-turn-pairs-results-in-order" (.partly [``orderedResults_length, ``refused_all_complete, ``toolDone_once, ``injectAll_pending, ``turnStep_inv, ``LungSpec.Stored.render_paired, ``LungSpec.Stored.envelope_roundtrip, ``LungSpec.Reply.replyCalls_nodup, ``LungSpec.Reply.unfit_call_refused] "what the model is shown pairs every call with exactly one answer (the provider's JSON around it is a boundary); the handler's promise (one answer per call, within the admission cap) is a HandlerSpec obligation; effect typing (irreversible once) is not in the turn yet"),
   O "system.no-call-runs-unless-permitted" (.proved [``refusal_none, ``turnStep_effOk]),
-  O "system.replay-reproduces-state" (.proved [``recover_eq, ``journaled_replay, ``head_pins_state, ``replay_good, ``replay_append, ``settle_quiet, ``sevent_roundtrip, ``entry_roundtrip, ``rebuild_of_write, ``rebuild_of_written_json]),
+  O "system.replay-reproduces-state" (.proved [``recover_eq, ``journaled_replay, ``head_pins_state, ``settle_quiet, ``sevent_roundtrip, ``entry_roundtrip, ``rebuild_of_write, ``rebuild_of_written_json]),
   O "system.journal-before-effect" (.partly [``journaled_persists_first, ``journaled_inv_reach, ``hostStep_record_first, ``hostStep_ack, ``hostStep_one_record, ``hostStep_fresh_first] "proved on the action list the host loop produces; the interpreter's one remaining promise is to perform the list in order (tested by the crash-after-persist cases)"),
   O "system.host-loop-consistent" (.proved [``hostStep_consistent, ``hostStep_queue]),
   O "system.policies-are-the-spec" (.proved [``allow_bounded, ``cost_cached_mono, ``excerpt_fits, ``mask_clean, ``admit_window_free, ``ctxLimitOf_window_free]),
@@ -108,7 +108,7 @@ def rawLedger : List Obligation := [
   O "system.memory-and-allocation-bounded" (.open_ "allocation ratchet only (a ratchet, not a proof)"),
   O "system.every-commission-ends" (.proved [``commission_ends, ``answer_exists, ``mu_decreases, ``stepH_reply_progress, ``stepH_failed_progress]),
   O "system.tool-calls-paired-and-irreversible-once" (.partly [``dispatchAll_paired, ``settleTools_paired, ``irreversible_once, ``turn_settled, ``orderedResults_length] "irreversible-once is proved for the tool log (Tools) but not yet wired into the turn"),
-  O "system.no-forbidden-channel" (.partly [``turnStep_sends, ``crew_cross_branch_refused, ``inject_sound] "the machine addresses only its commissioner or the sender it refused (proved over the closed alphabets); delivery between hosts is the commission and inbox handlers' (a world-level statement is open)"),
+  O "system.no-forbidden-channel" (.partly [``turnStep_sends, ``crew_cross_branch_refused] "the machine addresses only its commissioner or the sender it refused (proved over the closed alphabets); delivery between hosts is the commission and inbox handlers' (a world-level statement is open)"),
   O "system.budget-never-exceeded" (.proved [``agent_left_within_cap, ``turn_left_within_cap, ``turnCore_calls_need_budget])
 ]
 

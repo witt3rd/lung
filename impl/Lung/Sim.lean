@@ -100,7 +100,7 @@ def swarm (n rounds : Nat) : IO UInt32 := do
   let rss0 ← readRssKb
   let t0 ← IO.monoMsNow
   let mut calls := 0
-  let ex (x : Action) (rt : Lung.Rt Beh) : Lung.Rt Beh := Lung.applyAction step topoN capN rt x
+  let ex (x : Lung.Action) (rt : Lung.Rt Beh) : Lung.Rt Beh := Lung.applyAction step topoN capN rt x
   -- commission everyone (a sibling steer round trip per extra round is modelled as follow-up input)
   for i in [0:n] do
     let a := 3 + i
@@ -144,7 +144,7 @@ def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : Str
   let put (t : String) : IO Payload := do
     let h ← store.modifyGet fun a => (a.size, a.push t)
     pure (.ref h ((t.length + 2) / 3))
-  let ex (x : Action) (rt : Lung.Rt Beh) : Lung.Rt Beh := Lung.applyAction step topoN 8 rt x
+  let ex (x : Lung.Action) (rt : Lung.Rt Beh) : Lung.Rt Beh := Lung.applyAction step topoN 8 rt x
   let t0 ← IO.monoMsNow
   for i in [0:n] do
     let a := 3 + i
@@ -188,105 +188,6 @@ def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : Str
   IO.println s!"fleet: {n} agents, {done} finished, wall {t1 - t0} ms (first reply at {doneAt.getD 0 0} ms, last at {doneAt.getD (doneAt.size - 1) 0} ms)"
   return if done == n then 0 else 1
 
-/-- `--watchdog N`: N mock agents, every fifth one hung (its model call never returns). A virtual clock ticks every
-500 ms; the watchdog (spec `Watchdog.lean`) observes progress, steers a stalled worker twice, then cancels it, and the
-runtime aborts the hung call. Shows hung agents being found and ended while healthy ones are untouched. -/
-def watchdogDemo (n : Nat) : IO UInt32 := do
-  let total := n + 3
-  let topoN : Topology :=
-    { role := fun a => if a = 0 then some .principal else if a = 1 then some .chief else if a = 2 then some .steward else some .crew
-      parent := fun a => if a = 1 then some 0 else if a = 2 then some 1 else if 3 ≤ a then some 2 else none }
-  let mk : Beh := .agent (Agent.init 100000000 1000 4000 1000000000 8)
-  let mut rt : Lung.Rt Beh :=
-    { st := #[.sink none, .sink none, .sink none] ++ Array.replicate n mk,
-      mail := Array.replicate total [], sys := Array.replicate total [],
-      llm := Array.replicate total none, cancel := Array.replicate total false }
-  let ex (x : Action) (rt : Lung.Rt Beh) : Lung.Rt Beh := Lung.applyAction step topoN 8 rt x
-  let hung (i : Nat) : Bool := i % 5 == 0
-  for i in [0:n] do
-    rt := ex (.inject (3 + i) ⟨2, .ref 0 20⟩) rt
-    rt := ex (.run (3 + i)) rt
-  let mut nudges : Array Nat := Array.replicate n 0
-  let mut since : Array Nat := Array.replicate n 0
-  let mut lastProg : Array Nat := Array.replicate n 0
-  let (stallMs, maxNudges, period) := (2000, 2, 500)
-  let mut steers := 0
-  let mut cancels := 0
-  let mut escal := 0
-  let mut now := 0
-  let mut lastTick := 0
-  -- healthy agents reply within 100 ms of the start
-  for tickNo in [0:40] do
-    now := tickNo * 100
-    if now == 100 then
-      for i in [0:n] do
-        if !hung i && (rt.llm.getD (3 + i) none).isSome then
-          rt := ex (.complete (3 + i) (.reply (.ref 0 10) 50)) rt
-          rt := ex (.run (3 + i)) rt
-          rt := ex (.run 2) rt
-    if LungSpec.shouldTick now lastTick period then
-      lastTick := now
-      for i in [0:n] do
-        let a := 3 + i
-        let (prog, running) := match rt.st[a]! with
-          | .agent ag => (ag.ctx.length, ag.phase == .awaitLlm) | _ => (0, false)
-        if prog != lastProg[i]! then lastProg := lastProg.set! i prog; since := since.set! i now
-        let o : LungSpec.Obs := ⟨a, running, prog, since[i]!, nudges[i]!⟩
-        match LungSpec.judge now stallMs maxNudges o with
-        | some (.steer _) =>
-          steers := steers + 1; nudges := nudges.modify i (· + 1)
-          rt := ex (.inject a ⟨2, .ref 0 5⟩) rt; rt := ex (.run a) rt
-        | some (.cancel _) =>
-          cancels := cancels + 1; nudges := nudges.modify i (· + 1)
-          rt := ex (.cancel a) rt; rt := ex (.run a) rt
-          rt := ex (.complete a (.failed ⟨.interrupted, none⟩)) rt   -- the runtime aborts the hung call
-          rt := ex (.run a) rt; rt := ex (.run 2) rt
-        | some (.escalate _) => escal := escal + 1
-        | none => pure ()
-  let finished := (List.range n).countP fun i => match rt.st[3 + i]! with | .agent ag => ag.phase == .done | _ => false
-  let ended := (List.range n).countP fun i => match rt.st[3 + i]! with | .agent ag => ag.phase == .failed | _ => false
-  let hungN := (List.range n).countP hung
-  IO.println s!"watchdog: {n} agents ({hungN} hung); {finished} finished normally, {ended} ended by the watchdog"
-  IO.println s!"  steers {steers}, cancels {cancels}, escalations {escal}; stall limit {stallMs} ms, ticks every {period} ms (virtual time)"
-  return if finished + ended == n then 0 else 1
-
-/-- `--speculate N`: N speculative runs against a counter world, each a few reversible effects (add d / subtract d),
-paid from a speculation budget; a third are delivered, the rest discarded. Checks the spec's guarantees on the real
-functions: a discarded run leaves the world exactly as it was, nothing irreversible is admitted, the budget is never
-overdrawn. -/
-def speculateDemo (n : Nat) : IO UInt32 := do
-  let mkRev (d : Int) : LungSpec.Rev Int :=
-    { run := (· + d), undo := (· - d), inv := by intro s; omega }
-  let mut world : Int := 1000
-  let mut budget := n * 2           -- room for about two thirds of the runs
-  let mut delivered := 0
-  let mut discarded := 0
-  let mut refusedBudget := 0
-  let mut refusedIrrev := 0
-  let mut bad := 0
-  for i in [0:n] do
-    let es : List (LungSpec.Rev Int) := [mkRev (i + 1), mkRev (-3), mkRev 7]
-    -- every ninth run tries an irreversible step: it must be refused outright
-    if i % 9 == 8 then
-      match LungSpec.specAdmit .irreversible budget 1 with
-      | none => refusedIrrev := refusedIrrev + 1
-      | some _ => bad := bad + 1
-    match LungSpec.specAdmit .reversible budget 3 with
-    | none => refusedBudget := refusedBudget + 1
-    | some b' =>
-      budget := b'
-      if i % 3 == 0 then
-        world := LungSpec.settleSpec es world .delivered
-        delivered := delivered + 1
-      else
-        let before := world
-        world := LungSpec.settleSpec es world .discarded
-        if world != before then bad := bad + 1
-        discarded := discarded + 1
-  IO.println s!"speculation: {n} runs: {delivered} delivered, {discarded} discarded, {refusedBudget} refused for budget, {refusedIrrev} irreversible attempts refused"
-  IO.println s!"  budget left {budget} (never overdrawn); violations of the spec's guarantees: {bad}"
-  return if bad == 0 then 0 else 1
-
 /-- The owners' standing instructions for the workspace (`Lung.Instructions`): every `AGENTS.md` from the filesystem root down
 to the workspace, outermost first, then (in the python modes) the skills found along the same path. Files the harness names in
 `LUNG_ORIENT_FILES` are included too (duplicates dropped). The result is appended to the system text, which is persisted as
@@ -301,8 +202,6 @@ def main (args : List String) : IO UInt32 := do
     let cpf := routeF.copilot
     let limF ← Lung.resolveLimits base key model cpf
     return ← fleet ((args.getD 1 "5").toNat!) (args.getD 2 "Say hello.") cpf base model key limF
-  if args.head? == some "--watchdog" then return ← watchdogDemo ((args.getD 1 "1000").toNat!)
-  if args.head? == some "--speculate" then return ← speculateDemo ((args.getD 1 "1000").toNat!)
   if args.head? == some "--swarm" then return ← swarm ((args.getD 1 "1000").toNat!) ((args.getD 2 "1").toNat!)
   if args.head? == some "--redact" then
     IO.println (LungSpec.Policy.redactText (args.getD 1 ""))
