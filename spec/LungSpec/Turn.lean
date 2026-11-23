@@ -13,15 +13,12 @@ state machine, so it is proved instead of trusted:
 namespace LungSpec.System
 open LungSpec
 
-/-- A call repeated this many times is refused (the doom-loop guard). -/
-def doomLimit : Nat := 2
-
 structure Turn where
   agent : Agent
   batch : List ToolCall := []                    -- the calls of the reply being held, in the model's order
   got   : List (ToolResult × Payload) := []      -- answers so far (refusals first), with the payload that goes in the context
   held  : Option (Payload × Nat) := none         -- the reply (text, usage), applied once every call is answered
-  hist  : List (ToolName × Nat) := []            -- calls already made, for the doom-loop guard
+  hist  : List (ToolName × Nat) := []            -- read-only calls answered since the last state-changing call, for the doom-loop guard
   checking : Bool := false                       -- the held reply is a finish waiting for the verifier
   rounds : Nat := 0                              -- finishes the verifier has refused so far
 
@@ -29,10 +26,14 @@ structure Turn where
 def batchOk (calls : List ToolCall) (truncated : Bool) : Bool :=
   !truncated && decide ((calls.map (·.id)).Nodup)
 
+/-- Whether a call is a repeat of an identical call already answered with no state-changing call since. -/
+def isRepeated (hist : List (ToolName × Nat)) (c : ToolCall) : Bool :=
+  hist.contains (c.tool, c.args)
+
 /-- Why a call is answered without running, if it is. -/
 def refusal (p : Profile) (hist : List (ToolName × Nat)) (ok : Bool) (c : ToolCall) : Option ToolOutcome :=
   if ok = false then some .badArgs
-  else if doomLimit ≤ timesSeen hist c then some .repeated
+  else if isRepeated hist c then some .repeated
   else if p.reg.known c.tool = false then some .unknownTool
   else if p.reg.valid c.tool c.args = false then some .badArgs
   else if verdict p.rules c.tool = .deny then some .denied
@@ -127,7 +128,7 @@ def turnStep (p : Profile) (t : Turn) : SEvent → Turn × List SEffect
         calls.filterMap fun c => (refusal p t.hist ok c).map fun o => (⟨c.id, o⟩, refusalPayload o)
       let todo := calls.filter fun c => (refusal p t.hist ok c).isNone
       let t1 : Turn := { t with batch := calls, got := imm, held := some (x, u),
-                                hist := t.hist ++ todo.map fun c => (c.tool, c.args) }
+                                hist := if todo.any (fun c => !p.reg.readOnly c.tool) then [] else t.hist ++ todo.map fun c => (c.tool, c.args) }
       if todo.isEmpty then Turn.settleOr p t1 else (t1, [.runTools todo])
     else if gateTurn p t calls then
       ({ t with held := some (x, u), checking := true }, [.gate x])
@@ -627,7 +628,7 @@ invariant under it, so `Reach` is inhabited by a real state. -/
 
 def witnessProfile : Profile where
   id := 0
-  reg := ⟨fun _ => true, fun _ _ => true⟩
+  reg := { known := fun _ => true, valid := fun _ _ => true }
   rules := []
   route := 0
   limits := { window := 1000, reserve := 100, admitCap := 250, followCap := 8, budget := 1000, spendCap := 1001, turnsPerMin := 0, quotaPerHour := 0 }
@@ -640,5 +641,35 @@ theorem witnessProfile_wf : witnessProfile.Wf := by simp [Profile.Wf, witnessPro
 /-- The invariant is inhabited: under a well-formed profile the initial state satisfies it and is reachable. -/
 theorem turn_nonvacuous : Turn.Inv witnessProfile (turnCore.init witnessProfile) ∧ Reach turnCore witnessProfile (turnCore.init witnessProfile) :=
   ⟨turnCore.inv_init witnessProfile witnessProfile_wf, Reach.start⟩
+
+/-- **A repeated call is refused when `isRepeated` holds on a well-formed batch.** -/
+theorem refusal_repeated (p : Profile) (hist : List (ToolName × Nat)) (c : ToolCall)
+    (h : isRepeated hist c = true) : refusal p hist true c = some .repeated := by
+  simp [refusal, h]
+
+/-- **A state-changing call in a batch resets `hist`**, so a previously seen read-only call is admitted again. -/
+theorem turnStep_resets_hist_on_change (p : Profile) (t : Turn) (x : Payload) (u : Nat)
+    (calls : List ToolCall) (trunc : Bool)
+    (hnone : t.held.isSome = false) (htt : toolTurn p t calls = true)
+    (hc : ∃ c ∈ calls.filter (fun c => (refusal p t.hist (batchOk calls trunc) c).isNone), p.reg.readOnly c.tool = false) :
+    (turnStep p t (.llmReply x u calls trunc)).1.hist = [] := by
+  have hchg : (calls.filter (fun c => (refusal p t.hist (batchOk calls trunc) c).isNone)).any (fun c => !p.reg.readOnly c.tool) = true := by
+    rw [List.any_eq_true]
+    obtain ⟨c, hm, hr⟩ := hc
+    exact ⟨c, hm, by simp [hr]⟩
+  have hne : (calls.filter (fun c => (refusal p t.hist (batchOk calls trunc) c).isNone)).isEmpty = false := by
+    cases h : calls.filter (fun c => (refusal p t.hist (batchOk calls trunc) c).isNone) <;> simp_all
+  simp [turnStep, hnone, htt, hchg, hne]
+
+/-- Non-vacuity witness: a read-only call answered once is refused on repeat, and allowed again after a state-changing call. -/
+example :
+    let ro : Profile := { witnessProfile with reg := { known := fun _ => true, valid := fun _ _ => true, readOnly := fun t => t == 1 }, rules := [fun _ => some .allow] }
+    let t0 : Turn := { agent := { agentInit ro with phase := .awaitLlm } }
+    let t1 := (turnStep ro t0 (.llmReply (.failure .config) 0 [⟨1, 1, 5⟩] false)).1
+    refusal ro t1.hist true ⟨2, 1, 5⟩ = some .repeated ∧
+    let t1s := (turnStep ro t1 (.toolDone ⟨1, .ok 1⟩ 1 1)).1
+    let t2 := (turnStep ro t1s (.llmReply (.failure .config) 0 [⟨3, 2, 6⟩] false)).1
+    t2.hist = [] ∧ refusal ro t2.hist true ⟨4, 1, 5⟩ = none := by
+  decide
 
 end LungSpec.System

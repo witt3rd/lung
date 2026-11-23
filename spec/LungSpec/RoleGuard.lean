@@ -136,7 +136,7 @@ theorem budgetOf_on (b : Nat) : budgetOf true b = moneyUnits := rfl
 non-zero, the spend cap one grace call above the budget. A role is a different `nTools` and a different gate, never a different code path. -/
 def profileOf (window reserve admitCap followCap budget callsPerHour nTools gateRounds : Nat) : Profile where
   id := 0
-  reg := ⟨fun t => 1 ≤ t && t ≤ nTools, fun t a => 1 ≤ t && t ≤ nTools && a != 0⟩
+  reg := { known := fun t => 1 ≤ t && t ≤ nTools, valid := fun t a => 1 ≤ t && t ≤ nTools && a != 0 }
   rules := [fun t => if 1 ≤ t && t ≤ nTools then some .allow else none]
   route := 0
   limits := { window, reserve, admitCap, followCap, budget, spendCap := budget + 1, turnsPerMin := 0, quotaPerHour := callsPerHour }

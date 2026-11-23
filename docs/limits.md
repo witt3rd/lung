@@ -53,7 +53,6 @@ chose.
 | Call breaker | 300 model calls per hour, machine-wide (`LUNG_CALLS_PER_HOUR`) | runaway spend |
 | Cost budget | 5,000,000 cost units, a tenth reserved for the last call (`LUNG_BUDGET`) | runaway spend |
 | **Money fuse** (`LUNG_FUSE_USD`, with `LUNG_SPEND=1`) | a dollar ceiling per run, nothing extends it (`LungSpec.Spend.resolve_fuse`) | runaway spend in real dollars. The **allowance** (`LUNG_ALLOWANCE_USD`) is not a limit: at each checkpoint the decision model is asked whether the run is making progress, and anything but a confidently low answer **extends** it by one more allowance, up to the fuse. **A call may overshoot the fuse by at most its own cost** (decision 0032, `LungSpec.Spend.runSpend_le`): the account is checked after each reply, and a reply's cost is not known before it is made. With `LUNG_SPEND=1` the cost-unit budget is **not** enforced (one limit, not two): the two are never both on. |
-| Repeated identical tool call | `doomLimit = 2` (`CallGuard.doomLimit`, duplicate `Turn.doomLimit`), refused on the 3rd | a doom loop |
 | Follow-up ring | 16 at once (`LUNG_FOLLOW_CAP`, under review: slice 11) | an unbounded queue |
 | Fleet depth (`LUNG_MAX_TASKS`, `LUNG_DEPTH`) | `LUNG_MAX_TASKS` default 8 (pool sets 1), steward depth 0 or 1 | a fork bomb of agents |
 | Gate rounds | per profile | a verifier that never passes |
@@ -96,4 +95,4 @@ The 2000-line / 50 KB helper bound (pi uses the same numbers; a pointer already 
 ## Deleted
 `max_tokens` 4096; a fixed 40,000-token working context (80,000 prompt limit); a typed 8,192-byte excerpt cut in the middle;
 `recall` paging of 2000 characters; `grep` 100, `find` 1000, `ls` 500, `par` 8 calls / 100 s / 200 KB, `sh` default 120 s; the 60-handle
-list in a compaction request; the driver's 1000 rounds; the behavioural sentences of the solo coder's prompt ("keep each call small").
+list in a compaction request; the driver's 1000 rounds; the behavioural sentences of the solo coder's prompt ("keep each call small"); `doomLimit` 2 (`CallGuard.doomLimit`, `Turn.doomLimit`, replaced by `CallGuard.repeated` and `Turn.isRepeated` over typed history with state-changing reset).

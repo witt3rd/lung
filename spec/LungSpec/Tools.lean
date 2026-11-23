@@ -29,10 +29,11 @@ structure ToolResult where
   callId  : Nat
   outcome : ToolOutcome
 
-/-- What the registry knows: which tools exist and whether the arguments validate. -/
+/-- What the registry knows: which tools exist, whether the arguments validate, and whether a tool is read-only (default `false`: state-changing). -/
 structure Registry where
-  known : ToolName → Bool
-  valid : ToolName → Nat → Bool
+  known    : ToolName → Bool
+  valid    : ToolName → Nat → Bool
+  readOnly : ToolName → Bool := fun _ => false
 
 inductive Verdict | allow | deny
   deriving DecidableEq

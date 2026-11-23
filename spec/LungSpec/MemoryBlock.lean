@@ -112,7 +112,7 @@ theorem block_footer_once (cap : Nat) (rs : List Record) (hfit : (render rs).toL
 
 private noncomputable def prof : Profile where
   id := 0
-  reg := ⟨fun _ => true, fun _ _ => true⟩
+  reg := { known := fun _ => true, valid := fun _ _ => true }
   rules := []
   route := 0
   limits := { window := 1000, reserve := 100, admitCap := 250, followCap := 8, budget := 1000, spendCap := 1001, turnsPerMin := 0, quotaPerHour := 0 }

@@ -41,11 +41,11 @@ def showBrief (b : Brief) : String :=
   s!"goal={b.goal.isSome} done={b.doneWhen.isSome} delivery={match b.delivery with | some .branch => "branch" | some .pullRequest => "pr" | some .none => "none" | none => "-"} autonomy={match b.autonomy with | some .readOnly => "read_only" | some .edit => "edit" | some .editAndCommit => "edit_and_commit" | none => "-"} complete={b.complete}"
 
 /-- The old `Fleet.call`'s decisions, up to the point it asks the step: the refusal's words, or the verb and arguments. -/
-def decide (name args : String) (times : Nat) : String :=
+def decide (name args : String) (rep : Bool) : String :=
   match (Json.parse args).toOption with
   | none => Refusal.badArgs
   | some j =>
-    if times ≥ 2 && (name == "list_tasks" || name == "read_task") then Refusal.repeatRefused
+    if rep && (name == "list_tasks" || name == "read_task") then Refusal.repeatRefused
     else
       let idArg := argNat j "task"
       if idArg.isNone && name.endsWith "_task" then Refusal.needsArg name "task"
@@ -114,11 +114,11 @@ def selfTest : IO UInt32 := do
     IO.eprintln "[calls] schema names"; bad := bad + 1
   for name in names do
     for args in argss do
-      for times in [0, 1, 2, 3] do
+      for rep in [false, true] do
         n := n + 1
-        let got := fmt (Calls.front name args times)
-        let want := Legacy.decide name args times
-        if got != want then IO.eprintln s!"[calls] {name} {args} x{times}: got {repr got}, wanted {repr want}"; bad := bad + 1
+        let got := fmt (Calls.front name args rep)
+        let want := Legacy.decide name args rep
+        if got != want then IO.eprintln s!"[calls] {name} {args} rep={rep}: got {repr got}, wanted {repr want}"; bad := bad + 1
   -- the verbs the step gets: authority only for a landing, a steer's message is given
   if Call.verb true (.land 3) matches .land 3 true |> not then IO.eprintln "[calls] land verb"; bad := bad + 1
   if (Call.land 3).verb false matches .land 3 false |> not then IO.eprintln "[calls] land verb unauthorised"; bad := bad + 1

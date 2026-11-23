@@ -437,7 +437,7 @@ theorem wake_determined (C : Core) (s t : Session) (hp : s.profile = t.profile) 
 
 /-- A well-formed profile (the shape `Turn.witnessProfile` has). -/
 def witnessProfile : Profile :=
-  ⟨0, ⟨fun _ => true, fun _ _ => true⟩, [], 0, ⟨1000, 100, 250, 8, 1000, 1001, 0, 0⟩, 0, [], 0, 0⟩
+  ⟨0, { known := fun _ => true, valid := fun _ _ => true }, [], 0, ⟨1000, 100, 250, 8, 1000, 1001, 0, 0⟩, 0, [], 0, 0⟩
 
 theorem witnessProfile_wf : witnessProfile.Wf := by simp [Profile.Wf, witnessProfile]
 

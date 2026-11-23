@@ -30,7 +30,7 @@ def oldGate (pattern verify : Option String) (requireChange hasMembers : Bool) (
 
 def oldProfile (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat) : Profile where
   id := 0
-  reg := ⟨fun t => 1 ≤ t && t ≤ nTools, fun t a => 1 ≤ t && t ≤ nTools && a != 0⟩
+  reg := { known := fun t => 1 ≤ t && t ≤ nTools, valid := fun t a => 1 ≤ t && t ≤ nTools && a != 0 }
   rules := [fun t => if 1 ≤ t && t ≤ nTools then some .allow else none]
   route := 0
   limits := { window := lim.ctxLimit, reserve := lim.reserve, admitCap := lim.admitCap, followCap := lim.followCap, budget := lim.budget,

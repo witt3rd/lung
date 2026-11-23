@@ -22,8 +22,8 @@ copies that could drift (a verb in one and not the other). Both are one table he
   vocabulary.
 * **A delegation may name the files it changes; naming none is normal (discover mode), and a task is assigned only if what it names is feasible** (`LungSpec.Feasibility`, and `LungSpec.Steward.assigned_call_feasible` for the step): the `files` argument is read by `parseFiles`
   (comma or newline separated), and a call whose files are read-only in the crew's jail or protected, or whose base is red, is refused by the step before any member starts.
-* **The doom-loop guard is the machine's limit** (`repeatGuard`, `guard_uses_doomLimit`, `guard_spares_writers`): the same read-only call a third
-  time (`LungSpec.CallGuard.doomLimit`) is refused; a verb that changes state is never refused as a repeat.
+* **The doom-loop guard is a typed fact** (`repeatGuard`, `guard_repeated_iff`, `guard_spares_writers`): a read-only call already answered
+  with no state-changing call since is refused; a verb that changes state is never refused as a repeat.
 
 What is **not** proved: that the descriptions tell the model the truth; the JSON text -> value step (Lean's library, the toolchain); that a call's arguments
 make sense (a task id is any number; the step refuses an unknown one). The golden test (`impl/Lung/CallsCheck.lean`) pins the schema bytes and the
@@ -221,26 +221,26 @@ def call (name : String) (j : Json) : Parse :=
     | none => .unknown name
     | some v => v.parse j (task.getD 0)
 
-/-- The doom-loop guard: the same read-only call, seen `times` times already, is refused at the machine's limit (`LungSpec.CallGuard.doomLimit`). -/
-def repeatGuard (times : Nat) (name : String) : Bool :=
-  decide (LungSpec.CallGuard.doomLimit ≤ times) && ((V.ofName name).map V.readOnly == some true)
+/-- The doom-loop guard: a read-only call already answered with no state-changing call since (`rep = true`) is refused. -/
+def repeatGuard (rep : Bool) (name : String) : Bool :=
+  rep && ((V.ofName name).map V.readOnly == some true)
 
-/-- The front door: arguments that are not JSON, then the doom-loop guard (`times`: how often this exact call was made before), then the call. -/
-def front (name args : String) (times : Nat) : Parse :=
+/-- The front door: arguments that are not JSON, then the doom-loop guard (`rep`: whether this exact call was already answered since the last state-changing call), then the call. -/
+def front (name args : String) (rep : Bool) : Parse :=
   match Json.parse args with
   | .error _ => .badArgs
-  | .ok j => if repeatGuard times name then .repeated else call name j
+  | .ok j => if repeatGuard rep name then .repeated else call name j
 
 /-! ## What the table and the parser prove -/
 
 /-- **Total, and every refusal a statement.** Any name, any bytes and any history give a call, or a refusal whose words are bracketed. -/
-theorem front_total (name args : String) (times : Nat) :
-    (∃ c, front name args times = .ok c) ∨ ∃ t b : String, (front name args times).refusal = some t ∧ t = "[" ++ b ++ "]" := by
+theorem front_total (name args : String) (rep : Bool) :
+    (∃ c, front name args rep = .ok c) ∨ ∃ t b : String, (front name args rep).refusal = some t ∧ t = "[" ++ b ++ "]" := by
   have hb : ∀ t : String, t = Refusal.badArgs ∨ t = Refusal.repeatRefused ∨ (∃ v a, t = Refusal.needsArg v a) ∨ (∃ v a, t = needsAText v a) ∨ (∃ n, t = Refusal.unknownVerb n) →
       ∃ b : String, t = "[" ++ b ++ "]" := by
     rintro t (rfl | rfl | ⟨v, a, rfl⟩ | ⟨v, a, rfl⟩ | ⟨n, rfl⟩)
     · exact ⟨"tool error: the arguments are not valid JSON", by decide⟩
-    · exact ⟨"refused: that exact call already ran twice and nothing has changed; wait for a message from a member, or answer", by decide⟩
+    · exact ⟨"refused: that exact call already ran and nothing has changed since; wait for a change, or answer", by decide⟩
     · have h1 : "[tool error: " = "[" ++ "tool error: " := by decide
       have h2 : "`]" = "`" ++ "]" := by decide
       exact ⟨"tool error: " ++ v ++ " needs `" ++ a ++ "`", by simp only [Refusal.needsArg, h1, h2, String.append_assoc]⟩
@@ -312,13 +312,17 @@ theorem briefOf_complete (g d l a : String) :
     (briefOf g d l a).complete = true ↔ g ≠ "" ∧ d ≠ "" ∧ (deliveryOf l).isSome = true ∧ (autonomyOf a).isSome = true := by
   simp [briefOf, Brief.complete, String.isEmpty_iff, and_assoc]
 
-/-- **The guard is the machine's limit.** A read-only call seen the machine's limit of times is refused as a repeat; one seen fewer times is not. -/
-theorem guard_uses_doomLimit (v : V) (hv : v.readOnly = true) (times : Nat) :
-    repeatGuard times v.name = true ↔ LungSpec.CallGuard.doomLimit ≤ times := by
+/-- **A read-only call is refused iff `rep` is true.** -/
+theorem guard_repeated_iff (v : V) (hv : v.readOnly = true) (rep : Bool) :
+    repeatGuard rep v.name = true ↔ rep = true := by
   simp [repeatGuard, V.ofName_name, hv]
 
 /-- **A verb that changes state is never refused as a repeat.** -/
-theorem guard_spares_writers (v : V) (hv : v.readOnly = false) (times : Nat) : repeatGuard times v.name = false := by
+theorem guard_spares_writers (v : V) (hv : v.readOnly = false) (rep : Bool) : repeatGuard rep v.name = false := by
   simp [repeatGuard, V.ofName_name, hv]
+
+/-- Non-vacuity witness for `guard_repeated_iff` and `guard_spares_writers`. -/
+example : repeatGuard true V.list.name = true ∧ repeatGuard false V.list.name = false ∧ repeatGuard true V.delegate.name = false := by
+  decide
 
 end LungSpec.Calls

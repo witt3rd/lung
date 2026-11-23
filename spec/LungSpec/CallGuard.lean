@@ -10,8 +10,8 @@ shown. One table drives both the tool schema the model reads and the guard that 
 * **A subject is required where the schema says so** (`guard_needs_subject`, `guard_subject_ok`): a verb whose `required` list names the subject
   argument (`issue` for the chief, `task` for the steward) is refused, naming the argument, exactly when the call lacks it. Before, a name pattern
   (`endsWith "_ask"`, ...) decided this, so a verb added to the schema without the right suffix silently skipped the check.
-* **The doom-loop guard** (`guard_repeated`, `guard_repeat_only_read_only`): the same read-only call a third time is refused, never a verb that changes
-  state; the call key is one definition (`key`) and the count is `timesSeen`.
+* **The doom-loop guard** (`repeated`, `guard_repeated`, `guard_repeat_only_read_only`): a read-only call is refused when the same key was already
+  answered and no state-changing call has been admitted since (`repeated`), never a verb that changes state; no numeric limit.
 * **Arguments** (`natOf`, `strOf`): a number is a JSON number or a string of digits (models send either), a text is a JSON string, anything else reads
   as absent (`natOf_none`, `strOf_other`).
 
@@ -22,8 +22,8 @@ namespace LungSpec.Refusal
 
 /-- A verb called without an argument it needs. -/
 def needsArg (verb arg : String) : String := "[tool error: " ++ verb ++ " needs `" ++ arg ++ "`]"
-/-- The doom-loop guard's refusal (the same read-only call a third time). -/
-def repeatRefused : String := "[refused: that exact call already ran twice and nothing has changed; wait for a message from a member, or answer]"
+/-- The doom-loop guard's refusal (the same read-only call already ran and nothing changed since). -/
+def repeatRefused : String := "[refused: that exact call already ran and nothing has changed since; wait for a change, or answer]"
 /-- Arguments that are not JSON. -/
 def badArgs : String := "[tool error: the arguments are not valid JSON]"
 /-- A verb name the handler does not have. -/
@@ -73,20 +73,26 @@ theorem strOf_other (v : ArgVal) (h : ∀ t, v ≠ .str t) : strOf v = "" := by
 /-- The key of a call in the history of calls. -/
 def key (name args : String) : String := name ++ "|" ++ args
 
-/-- How many times this exact call (verb and arguments, as written) was already made. -/
-def timesSeen (seen : List String) (name args : String) : Nat := seen.count (key name args)
+/-- **The doom-loop predicate (`repeated`)**: a read-only call is repeated iff the same key was already answered
+(`seen` holds it since the last state-changing call: a state-changing call resets the read-only history to `[]`).
+No numeric limit: code decides from typed history alone. -/
+def repeated (seen : List String) (name args : String) : Bool := seen.contains (key name args)
 
-/-- Recording a call counts it once, and counts no other call (the history is a list of keys, newest first). -/
-theorem timesSeen_record (seen : List String) (name args : String) : timesSeen (key name args :: seen) name args = timesSeen seen name args + 1 := by
-  simp [timesSeen]
+/-- Recording a read-only call makes it `repeated`. -/
+theorem repeated_record (seen : List String) (name args : String) :
+    repeated (key name args :: seen) name args = true := by
+  simp [repeated]
 
-theorem timesSeen_record_other (seen : List String) (name args n2 a2 : String) (h : key n2 a2 ≠ key name args) :
-    timesSeen (key n2 a2 :: seen) name args = timesSeen seen name args := by
-  have hb : (key n2 a2 == key name args) = false := by simpa using h
-  simp [timesSeen, List.count_cons, hb]
+/-- Recording another call leaves `repeated` unchanged. -/
+theorem repeated_record_other (seen : List String) (name args n2 a2 : String) (h : key n2 a2 ≠ key name args) :
+    repeated (key n2 a2 :: seen) name args = repeated seen name args := by
+  simp [repeated, h.symm]
 
-/-- A read-only call already made this many times is refused. -/
-def doomLimit : Nat := 2
+/-- A state-changing call resets the read-only history, so no call is `repeated` after it. -/
+theorem repeated_after_change (name args : String) : repeated [] name args = false := rfl
+
+/-- Non-vacuity witness: a read-only call answered once is `repeated` until a state-changing call clears `seen`. -/
+example : repeated [key "list_tasks" "{}"] "list_tasks" "{}" = true ∧ repeated [] "list_tasks" "{}" = false := by decide
 
 /-- Why a call is not admitted. -/
 inductive Refused
@@ -105,28 +111,28 @@ def Refused.text : Refused → String
 /-- Does the table name this verb? -/
 def lookup (table : List VerbSpec) (name : String) : Option VerbSpec := table.find? (·.name == name)
 
-/-- **The guard.** `args` is `none` when the arguments are not a JSON object; `subject` is the argument that names what a verb is about. -/
-def guard (table : List VerbSpec) (subject : String) (name : String) (args : Option Args) (times : Nat) : Option Refused :=
+/-- **The guard.** `args` is `none` when the arguments are not a JSON object; `subject` is the argument that names what a verb is about; `rep` is whether this exact call was already answered since the last state-changing call (`repeated`). -/
+def guard (table : List VerbSpec) (subject : String) (name : String) (args : Option Args) (rep : Bool) : Option Refused :=
   match args with
   | none => some .badArgs
   | some a =>
     match lookup table name with
     | none => some (.unknown name)
     | some v =>
-      if v.readOnly && doomLimit ≤ times then some .repeated
+      if v.readOnly && rep then some .repeated
       else if v.required.contains subject && (natOf (a subject)).isNone then some (.needsArg name subject)
       else none
 
-theorem guard_bad_args (table : List VerbSpec) (subject name : String) (times : Nat) : guard table subject name none times = some .badArgs := rfl
+theorem guard_bad_args (table : List VerbSpec) (subject name : String) (rep : Bool) : guard table subject name none rep = some .badArgs := rfl
 
 /-- **A name the table does not have is refused as unknown** (whatever else is true of the call). -/
-theorem guard_unknown (table : List VerbSpec) (subject name : String) (a : Args) (times : Nat) (h : lookup table name = none) :
-    guard table subject name (some a) times = some (.unknown name) := by
+theorem guard_unknown (table : List VerbSpec) (subject name : String) (a : Args) (rep : Bool) (h : lookup table name = none) :
+    guard table subject name (some a) rep = some (.unknown name) := by
   simp [guard, h]
 
 /-- **A name the table has is never refused as unknown**: the table is the set of verbs the guard admits. -/
-theorem guard_known (table : List VerbSpec) (subject name : String) (a : Args) (times : Nat) (v : VerbSpec) (h : lookup table name = some v)
-    (r : Refused) (hr : guard table subject name (some a) times = some r) : ∀ n, r ≠ .unknown n := by
+theorem guard_known (table : List VerbSpec) (subject name : String) (a : Args) (rep : Bool) (v : VerbSpec) (h : lookup table name = some v)
+    (r : Refused) (hr : guard table subject name (some a) rep = some r) : ∀ n, r ≠ .unknown n := by
   intro n hn
   subst hn
   simp only [guard, h] at hr
@@ -134,38 +140,46 @@ theorem guard_known (table : List VerbSpec) (subject name : String) (a : Args) (
   all_goals simp at hr
 
 /-- **A verb whose schema requires the subject is refused, naming it, when the call lacks it** (unless it is the doom-loop's to refuse first). -/
-theorem guard_needs_subject (table : List VerbSpec) (subject name : String) (a : Args) (times : Nat) (v : VerbSpec) (h : lookup table name = some v)
-    (hreq : v.required.contains subject = true) (hmiss : natOf (a subject) = none) (hnr : ¬ (v.readOnly = true ∧ doomLimit ≤ times)) :
-    guard table subject name (some a) times = some (.needsArg name subject) := by
+theorem guard_needs_subject (table : List VerbSpec) (subject name : String) (a : Args) (rep : Bool) (v : VerbSpec) (h : lookup table name = some v)
+    (hreq : v.required.contains subject = true) (hmiss : natOf (a subject) = none) (hnr : ¬ (v.readOnly = true ∧ rep = true)) :
+    guard table subject name (some a) rep = some (.needsArg name subject) := by
   simp only [guard, h, hmiss, hreq]
-  have : (v.readOnly && decide (doomLimit ≤ times)) = false := by
-    cases hr : v.readOnly <;> simp_all
+  have : (v.readOnly && rep) = false := by
+    cases hr : v.readOnly <;> cases hrep : rep <;> simp_all
   simp [this]
 
 /-- …and the guard asks for the subject of no other verb, and for nothing else about it. -/
-theorem guard_subject_ok (table : List VerbSpec) (subject name : String) (a : Args) (times : Nat) (v : VerbSpec) (h : lookup table name = some v)
-    (hok : v.required.contains subject = false ∨ (natOf (a subject)).isSome = true) (hnr : ¬ (v.readOnly = true ∧ doomLimit ≤ times)) :
-    guard table subject name (some a) times = none := by
-  have : (v.readOnly && decide (doomLimit ≤ times)) = false := by
-    cases hr : v.readOnly <;> simp_all
+theorem guard_subject_ok (table : List VerbSpec) (subject name : String) (a : Args) (rep : Bool) (v : VerbSpec) (h : lookup table name = some v)
+    (hok : v.required.contains subject = false ∨ (natOf (a subject)).isSome = true) (hnr : ¬ (v.readOnly = true ∧ rep = true)) :
+    guard table subject name (some a) rep = none := by
+  have : (v.readOnly && rep) = false := by
+    cases hr : v.readOnly <;> cases hrep : rep <;> simp_all
   simp only [guard, h, this]
   cases hn : natOf (a subject) <;> simp_all
 
-/-- **The doom-loop guard refuses only a read-only call that was already made twice.** A verb that changes state is never refused as a repeat. -/
-theorem guard_repeat_only_read_only (table : List VerbSpec) (subject name : String) (a : Args) (times : Nat) (v : VerbSpec) (h : lookup table name = some v)
-    (hw : v.readOnly = false) : guard table subject name (some a) times ≠ some .repeated := by
+/-- **The doom-loop guard refuses only a read-only call that was already answered with no state change since.** A verb that changes state is never refused as a repeat. -/
+theorem guard_repeat_only_read_only (table : List VerbSpec) (subject name : String) (a : Args) (rep : Bool) (v : VerbSpec) (h : lookup table name = some v)
+    (hw : v.readOnly = false) : guard table subject name (some a) rep ≠ some .repeated := by
   simp [guard, h, hw]
 
-theorem guard_repeated (table : List VerbSpec) (subject name : String) (a : Args) (times : Nat) (v : VerbSpec) (h : lookup table name = some v)
-    (hr : v.readOnly = true) (ht : doomLimit ≤ times) : guard table subject name (some a) times = some .repeated := by
+theorem guard_repeated (table : List VerbSpec) (subject name : String) (a : Args) (rep : Bool) (v : VerbSpec) (h : lookup table name = some v)
+    (hr : v.readOnly = true) (ht : rep = true) : guard table subject name (some a) rep = some .repeated := by
   simp [guard, h, hr, ht]
+
+/-- Non-vacuity witnesses for `guard_repeated` and `guard_repeat_only_read_only`. -/
+example :
+    guard [{ name := "r", desc := "", readOnly := true }, { name := "w", desc := "", readOnly := false }] "id" "r" (some fun _ => .missing) true = some .repeated ∧
+    guard [{ name := "r", desc := "", readOnly := true }, { name := "w", desc := "", readOnly := false }] "id" "w" (some fun _ => .missing) true = none := by
+  constructor
+  · exact guard_repeated _ "id" "r" _ true { name := "r", desc := "", readOnly := true } (by simp [lookup]) rfl rfl
+  · simp [guard, lookup]
 
 set_option maxRecDepth 20000 in
 /-- A refusal is a bracketed statement the model can tell from content. -/
 theorem refused_bracketed (r : Refused) : ∃ body : String, r.text = "[" ++ body ++ "]" := by
   cases r with
   | badArgs => exact ⟨"tool error: the arguments are not valid JSON", by decide⟩
-  | repeated => exact ⟨"refused: that exact call already ran twice and nothing has changed; wait for a message from a member, or answer", by decide⟩
+  | repeated => exact ⟨"refused: that exact call already ran and nothing has changed since; wait for a change, or answer", by decide⟩
   | needsArg v a =>
     refine ⟨"tool error: " ++ v ++ " needs `" ++ a ++ "`", ?_⟩
     have e : "[tool error: " = "[" ++ "tool error: " := by decide
