@@ -2,6 +2,7 @@ import LungSpec
 import LungSpec.MemoryRun
 import LungSpec.CoreMainRead
 import LungSpec.MemoryBanks
+import LungSpec.MemoryBlock
 /-! # MemoryWiring: automatic recall, behind `LUNG_MEMORY=1` (slice 7 of the Prospecta-as-memory plan)
 
 `MemoryPlan` is WHEN and WHERE, `MemoryRun` is what the handler does with the provider's bytes, `MemoryBlock` is what the agent machine does with a recalled block (`memoryReply`). This module is what binds them in the

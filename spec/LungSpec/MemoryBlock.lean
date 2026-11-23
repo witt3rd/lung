@@ -1,6 +1,6 @@
 import LungSpec.Persist
 import LungSpec.MemoryPlan
-/-! # MemoryBlock: what the agent machine does with a recalled block (slice 5 of the Prospecta-as-memory plan; UNWIRED)
+/-! # MemoryBlock: what the agent machine does with a recalled block (slice 5 of the Prospecta-as-memory plan)
 
 `memoryReply key handle size` (`System.SEvent`) is how a recalled memory block enters the machine. The handler (a later slice) stores the text `MemoryPlan.inject cap outcome` out of line and sends the event with the
 handle and the size; the machine does ONE thing with it, `Agent.remember`: append one block to the context, through the admission door a tool result uses. This module states, over that one definition, what the
