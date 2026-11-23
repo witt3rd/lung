@@ -1,4 +1,4 @@
-import LungSpec
+import LungSpec.Actor
 /-! Array-backed runtime and its refinement of the spec's `runOne`
 (`LungSpec.Actor`). The proofs here show the implementation computes exactly what the
 specification computes, so spec theorems (e.g. `runOne_sound`) transfer. -/

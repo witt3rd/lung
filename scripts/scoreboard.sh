@@ -53,7 +53,7 @@ selftest() {
 if [ "$mode" = --selftest ]; then selftest && { echo "scoreboard: selftest ok"; exit 0; }; exit 1; fi
 if [ "$mode" = --check ]; then selftest || exit 1; fi
 # name  module  entry : each shipped binary, by the module its executable's main lives in
-entries=("lung-agent Lung.CoreMain main" "lung-orchestrate Lung.OrchestrateMain Lung.OrchestrateMain.main" "lung-dispatch Lung.DispatchMain Lung.DispatchMain.main" "lung-queue Lung.PoolQueue Lung.PoolQueue.main" "lung-work Lung.WorkMain Lung.WorkMain.main" "lung-serve Lung.ServeMain Lung.ServeMain.main" "lung-protected Lung.ProtectedMain Lung.ProtectedMain.main" "lung-judge-report Lung.JudgeReportMain Lung.JudgeReportMain.main" "lung-telemetry Lung.TelemetryShip Lung.TelemetryShip.main")
+entries=("lung-agent Lung.CoreMain main" "lung-orchestrate Lung.OrchestrateMain Lung.OrchestrateMain.main" "lung-dispatch Lung.DispatchMain Lung.DispatchMain.main" "lung-queue Lung.PoolQueue Lung.PoolQueue.main" "lung-work Lung.WorkMain Lung.WorkMain.main" "lung-serve Lung.ServeMain Lung.ServeMain.main" "lung-protected Lung.ProtectedMain Lung.ProtectedMain.main" "lung-judge-report Lung.JudgeReportMain Lung.JudgeReportMain.main" "lung-telemetry Lung.TelemetryShip Lung.TelemetryShip.main" "skeleton Lung.Skeleton main")
 declare -A bun
 declare -A bex
 for f in "$basedir"/*.txt; do [ -f "$f" ] || continue; while read -r n u _ x; do [ -z "${n:-}" ] || [[ $n == \#* ]] || { bun[$n]=$u; bex[$n]=${x:--}; }; done < "$f"; done
