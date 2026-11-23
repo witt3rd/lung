@@ -3,10 +3,10 @@ import LungSpec.JudgeShadow
 /-! # The judge port against the mock decision server
 
 The server is `scripts/mock-decisions.py` (a mock of a PROVIDER: it decides nothing), started per case with a script, on a port of its own. Checked: a confident high answer is `progressing`, a confident low one is `stuck`,
-an answer in the band between them is `unavailable`, and so are an HTTP 500, a body that is not JSON and no key at all (no call is made).
+and an answer in the band between them, an HTTP 500, a body that is not JSON and no key at all (no call is made) all fail toward waiting (`progressing`, `LungSpec.OrchWait`).
 
-**The shadow** (`LungSpec.JudgeShadow`) is checked against `scripts/mock_llm.py`'s decisions endpoint, over HTTP: with the profile's model set, the shadow record is written with the decoded values (millionths) beside the Judge's answer; a malformed answer is a record with `refused` set; a hung connection is recorded as refused within the bound; and in each the event is the Judge's alone, also when the shadow says the opposite. With the model absent no shadow call is made at all and no shadow line is written. Two mutants must fail every such case: a combine that lets the shadow decide, and a port that calls the shadow although it is off. The suite shows it can fail: a port that fails OPEN (an unreachable judge
-becomes `progressing`) and one that swaps the two confident answers are each caught. Test code: not part of what `lung-agent` executes. -/
+**The shadow** (`LungSpec.JudgeShadow`) is checked against `scripts/mock_llm.py`'s decisions endpoint, over HTTP: with the profile's model set, the shadow record is written with the decoded values (millionths) beside the Judge's answer; a malformed answer is a record with `refused` set; a hung connection is recorded as refused within the bound; and in each the event is the Judge's alone, also when the shadow says the opposite. With the model absent no shadow call is made at all and no shadow line is written. Two mutants must fail every such case: a combine that lets the shadow decide, and a port that calls the shadow although it is off. The suite shows it can fail: a port that fails CLOSED (an unreachable judge
+becomes `stuck`) and one that swaps the two confident answers are each caught. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.OrchestrateJudgeCheck
 open VbmOrchestrator Lung.OrchestrateJudge
 
@@ -31,10 +31,10 @@ def failures (ask : Lung.OrchestrateJudge.Config → String → Nat → Feedback
     pure (if same e (.judged want) then [] else [s!"{what}: {repr e}, not {repr (Event.judged want)}"])
   bad := bad ++ (← expect "a confident high answer" (← run "{\"answers\":[{\"progress\":0.95,\"success\":0.95}],\"replies\":[{}]}") .progressing)
   bad := bad ++ (← expect "a confident low answer" (← run "{\"answers\":[{\"progress\":0.05,\"success\":0.05}],\"replies\":[{}]}") .stuck)
-  bad := bad ++ (← expect "an answer in the band between" (← run "{\"answers\":[{\"progress\":0.5,\"success\":0.5}],\"replies\":[{}]}") .unavailable)
-  bad := bad ++ (← expect "an HTTP 500" (← run "{\"replies\":[{\"status\":500,\"body\":\"{}\"}]}") .unavailable)
-  bad := bad ++ (← expect "a body that is not JSON" (← run "{\"replies\":[{\"status\":200,\"body\":\"not json\"}]}") .unavailable)
-  bad := bad ++ (← expect "no key" (← run "{\"answers\":[{\"progress\":0.95,\"success\":0.95}],\"replies\":[{}]}" "") .unavailable)
+  bad := bad ++ (← expect "an answer in the band between" (← run "{\"answers\":[{\"progress\":0.5,\"success\":0.5}],\"replies\":[{}]}") .progressing)
+  bad := bad ++ (← expect "an HTTP 500" (← run "{\"replies\":[{\"status\":500,\"body\":\"{}\"}]}") .progressing)
+  bad := bad ++ (← expect "a body that is not JSON" (← run "{\"replies\":[{\"status\":200,\"body\":\"not json\"}]}") .progressing)
+  bad := bad ++ (← expect "no key" (← run "{\"answers\":[{\"progress\":0.95,\"success\":0.95}],\"replies\":[{}]}" "") .progressing)
   pure bad
 
 /-- Run `act` against `scripts/mock_llm.py` playing `script` (its decisions endpoint), with a log of the calls it received; the server is stopped whatever happens. `act` gets the endpoint's URL and the log's path. -/
@@ -101,8 +101,8 @@ def shadowFailures (ask : Lung.OrchestrateJudge.Config → String → Nat → Fe
     if has tr "shadow" then note (s!"F: the shadow is off and the trail holds a shadow line: {tr}")
     unless has tr "\"set\":\"orchestrator\"" do note (s!"F: the Judge's own record is missing: {tr}")
     unless has tr "\"round\":{" && has tr "\"decision_model\":null" do note (s!"F: the shadow is off and the round record is missing or names a decision model: {tr}")
-    -- G: the Judge's answer is IN THE BAND: the event is `unavailable` and the record says `unsettled` with its probability, not `unreached`
-    let (tr, _, _) ← run "{\"decisions\":{\"progress\":0.5}}" none .unavailable "G (an answer in the band)"
+    -- G: the Judge's answer is IN THE BAND: the event is `progressing` (`OrchWait`) and the record says `unsettled` with its probability, not `unreached`
+    let (tr, _, _) ← run "{\"decisions\":{\"progress\":0.5}}" none .progressing "G (an answer in the band)"
     unless has tr "\"reading\":\"unsettled\"" && has tr "\"permille\":500" && has tr "\"would_decide\":\"stuck\"" do note (s!"G: an answer in the band is not recorded as unsettled with its probability: {tr}")
   finally
     IO.FS.removeDirAll tmp
@@ -114,11 +114,11 @@ def selfTest : IO UInt32 := do
   unless honest.isEmpty do
     for l in honest do IO.eprintln s!"[orchestrate-judge] {l}"
     bad := bad + 1
-  let failOpen (c : Lung.OrchestrateJudge.Config) (t : String) (r : Nat) (fb : Feedback) (s : Nat) : IO Event := do
+  let failClosed (c : Lung.OrchestrateJudge.Config) (t : String) (r : Nat) (fb : Feedback) (s : Nat) : IO Event := do
     match ← ask c t r fb s with
-    | .judged .unavailable => pure (.judged .progressing)
+    | .judged .progressing => pure (.judged .stuck)
     | e => pure e
-  if (← failures failOpen).isEmpty then IO.eprintln "[orchestrate-judge] a port that fails open passes (the suite cannot fail)"; bad := bad + 1
+  if (← failures failClosed).isEmpty then IO.eprintln "[orchestrate-judge] a port that fails closed passes (the suite cannot fail)"; bad := bad + 1
   let swapped (c : Lung.OrchestrateJudge.Config) (t : String) (r : Nat) (fb : Feedback) (s : Nat) : IO Event := do
     match ← ask c t r fb s with
     | .judged .progressing => pure (.judged .stuck)

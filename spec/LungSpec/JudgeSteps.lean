@@ -1,4 +1,5 @@
 import LungSpec.OrchJudge
+import LungSpec.OrchWait
 import LungSpec.JudgeRead
 /-! # JudgeSteps: what the orchestrator's judge port decides, as small pure functions
 
@@ -62,18 +63,18 @@ theorem judgmentsOfReply_none (qs : List (String × JudgeWire.Question)) :
 theorem judgmentsOfReply_some (r : Lean.Json) (qs : List (String × JudgeWire.Question)) :
     judgmentsOfReply (some r) qs = JudgeRun.judgmentsOf "" r qs := rfl
 
-/-- **The answer**: the progress table at the captain's thresholds (`Judge.Thresholds.default`). -/
+/-- **The answer**: `OrchWait.answerOf` at the captain's thresholds (`Judge.Thresholds.default`). Only a confidently low answer is `stuck`; `progressing`, `unsettled`, and `failed` all resume (`progressing` to `VbmOrchestrator`). -/
 def answerOfJudgments (js : List (String × Judge.Judgment)) : VbmOrchestrator.JudgeAnswer :=
-  OrchJudge.answerOf Judge.Thresholds.default js
+  OrchWait.answerOf Judge.Thresholds.default js
 
-/-- The answer is the table at the defaults, nothing else. -/
+/-- The answer is `OrchWait.answerOf` at the defaults, nothing else. -/
 theorem answerOfJudgments_eq (js : List (String × Judge.Judgment)) :
-    answerOfJudgments js = OrchJudge.answerOf Judge.Thresholds.default js := rfl
+    answerOfJudgments js = OrchWait.answerOf Judge.Thresholds.default js := rfl
 
-/-- **FAIL CLOSED: no reply at all is `unavailable`**, for any question set: the machine reads it as `stuck`. -/
-theorem no_reply_unavailable (qs : List (String × JudgeWire.Question)) :
-    answerOfJudgments (judgmentsOfReply none qs) = VbmOrchestrator.JudgeAnswer.unavailable :=
-  OrchJudge.answerOf_unavailable _
+/-- **FAIL TOWARD WAITING: no reply at all resumes (`progressing`)**, for any question set: an unreachable judge does not close the task. -/
+theorem no_reply_resumes (qs : List (String × JudgeWire.Question)) :
+    answerOfJudgments (judgmentsOfReply none qs) = VbmOrchestrator.JudgeAnswer.progressing :=
+  OrchWait.answerOf_eq_progressing_of_unavailable (OrchJudge.answerOf_unavailable _)
 
 /-- **The call the port makes**: the deadline and the body, `none` when either is missing (a zero deadline, no key, no state): then nothing is sent and the reply is none. -/
 def callOf (bound : UInt32) (model key : String) (st : Lean.Json) (qs : List (String × JudgeWire.Question)) : Option (UInt32 × String) :=
@@ -104,9 +105,9 @@ example : (usageOfReply (some (Lean.Json.mkObj []))).cost = none := rfl
 example : judgmentsOfReply none [] = [(OrchJudge.progress.key, .failed)] := rfl
 example : answerOfJudgments [(OrchJudge.progress.key, .answer 900)] = VbmOrchestrator.JudgeAnswer.progressing := rfl
 example : answerOfJudgments [(OrchJudge.progress.key, .answer 50)] = VbmOrchestrator.JudgeAnswer.stuck := rfl
-example : answerOfJudgments [(OrchJudge.progress.key, .answer 500)] = VbmOrchestrator.JudgeAnswer.unavailable := rfl
-example : answerOfJudgments (judgmentsOfReply none []) = VbmOrchestrator.JudgeAnswer.unavailable :=
-  no_reply_unavailable []
+example : answerOfJudgments [(OrchJudge.progress.key, .answer 500)] = VbmOrchestrator.JudgeAnswer.progressing := rfl
+example : answerOfJudgments (judgmentsOfReply none []) = VbmOrchestrator.JudgeAnswer.progressing :=
+  no_reply_resumes []
 
 end JudgeSteps
 end LungSpec
