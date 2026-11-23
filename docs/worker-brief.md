@@ -4,7 +4,7 @@ Lean 4 + C23 verified agent harness; no human reviews code: the gates do, and `m
 
 1. Work only in a worktree made by `scripts/wt switch -c agent/<task-id>` (never raw `git worktree add`). Start from `git fetch origin && git rebase origin/main`. Run commands with `mise exec --`.
 2. Diff ≤150 lines of production code, 45 minutes without a passing build: over either, stop and write a decomposition plan.
-3. Spec first: the spec change lands before the implementation that uses it, as an unwired proved module; a later change wires `impl/` to it. New behaviour is behind a flag that defaults OFF. Interface change: expand, migrate, contract.
+3. Spec first (decision 0081): the spec change lands before the implementation that uses it, as an unwired proved module (imported by nothing); ONE wiring change switches `impl/` to it and deletes what it replaces (no feature flags; `git revert` is the rollback). Interface change: expand, migrate, contract (with the contract step planned in the same initiative).
 4. A boundary never decides: parsing, choosing, interpreting and rendering go in `spec/`, not in a handler. The closure gate (`scripts/ClosureGate.lean`) prints the specified share and the handler mass on every run and gates neither (decision 0022), and its deciding-mass detector (the G2 classifier) reports, not gates.
 5. Forbidden: `sorry`, `admit`, new `axiom`, `unsafe`, `[implemented_by]`/`[csimp]`. A hard proof: decompose, never weaken the statement. Never weaken a statement, a gate or a baseline to make something pass.
 6. Determinism: sort every listing (`LC_ALL=C sort`); every script exports `LC_ALL=C`.
