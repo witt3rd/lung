@@ -143,7 +143,7 @@ def switchOf (k : String) : Except String Nat → Except Refusal Bool
   | .ok 1 => .ok true
   | _ => .error (.notNat k)
 
-/-- An optional switch, as the host profile writes switches (`work`, `serve`): absent or null is off; a value is `switchOf`. -/
+/-- An optional switch in the host profile: absent or null is off; a value is `switchOf`. -/
 def readSwitch (j : Json) (k : String) : Except Refusal Bool :=
   match j.getObjVal? k with
   | .error _ => .ok false

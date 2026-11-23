@@ -10,7 +10,7 @@ TODAY `pool/claim` defaults numbers silently, in `jq` reads of the host profile 
 * `owall=$(p '.orchestrate_wall_s // 21600')` (the item's wall; lines 171 and 423) and `"$(p '.wall_s // 900')"` (the agent's wall; lines 424 and 451);
 * the ones outside the worker's own numbers, listed so they are not forgotten: `prep_s // 900` and `build_s // 900` (prep and prebuild), `pressureCeil // 250`,
   `memCeil // 750`, `memFloorGB // 8`, `diskFloorGB // 20` (the headroom guard), `LUNG_POOL_LEASE:-120`, `LUNG_POOL_BEAT:-30`, `LUNG_PATIENCE:-120`, `LUNG_QUANTUM:-600` (the dispatcher's), `LUNG_MOCK_BUDGET:-100000`
-  (the mock worker's), and the `// 0` switches (`dispatch`, `supervise`, `orchestrate`, `review_enforce`, which are flags, not numbers).
+  (the mock worker's).
 
 The rule (AGENTS.md "No caps, no limits of our own" and decision 0043): **every number a worker uses is the host profile's, and a missing one is a typed refusal, never a guessed default.** This module
 STATES the reading of the profile that keeps the rule. **Nothing calls it** (decision 0043 slice 2 lands the spec first; no `impl/` imports it); the boundary check against the real `jq` reads is

@@ -65,14 +65,10 @@ These are the shares while the boxes are shared with other work; they move up as
 
 A worker that dies loses its lease; the item is claimed again and, when it is lost on every delivery (`retries`+1 times), it is `exhausted`: visible in `lung.snapshot`, never claimed, and with no outcome, so `lung-queue blocks` could not see it (2026-11-18: systemd-oomd killed a host's loop twice and two items sat so, silently). `lung.reap(queue)` finishes each such item that is not held: it writes ONE outcome of the shape `finish` writes (`outcome` blocked, `kind` `runFailed`, `what` "the item lost its lease on every delivery (the worker died)", `rounds` 0, `calls` 0, `host` the last holder) and archives the message. It uses `snapshot`'s own definition of exhausted, takes the rows with `for update skip locked` and the outcome's primary key, so two hosts reaping at once write one outcome; it returns how many it reaped and writes nothing when none is exhausted. `lung.claim` calls it before it reads, so the pool heals itself with no watcher running. `lung-queue blocks` then lists the item as a `runFailed` block and `--requeue` resubmits it ONCE under `-retry`; a retry lost again is reaped again, is a `-retry` and needs a person (the one bound of `docs/limits.md`). `pool/conformance.sh` law L19 checks it. A live database needs `pool/sql/lung.sql` and `pool/sql/grants.sql` applied by the admin (`reap` is granted to the host group).
 
-## Switches to the program path (work, serve)
+## Program path and mesh switches
 
-Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each on its own; both default to absent, which is the old path.
-
-- **`work` = 1**: `lung-work run` is the supervised worker; the re-attach reaps with `lung-work reap` under the same key. (The shell `pool/claim` that prepared and ran an item itself is deleted.)
 - **`identities` = 1** (mesh wiring step 2, optional, absent = off): the host routes an item addressed `to` an identity at the launch (`LungSpec.LaunchRoute`): the registry is the `identities` array of the mesh file (`LUNG_MESH`, else `~/.lung/mesh.json`), the item's identity reaches the agent as `LUNG_IDENTITY` and its profile as `LUNG_AGENT_PROFILE`; an unknown identity or a registry that does not decode starts nothing (exit 4, no report: the lease lapses and another host takes the item). The claim (`lung-dispatch tick`) then stops holding back items with a `to`. Turn `addressed` on all hosts first. Absent: the launch is byte for byte what it was. `lung-work` reads the key per item; the claim reads it per tick.
 - **An orphan is stopped** (`LungSpec.Reattach.step`): at each tick `lung-serve` reads the queue's snapshot once, when a live worker's run record names a lease, and a worker whose lease (message and delivery of its `claimed.json`) the queue does not show as held by THIS host (the item has an outcome, another host holds it, or this host holds another delivery) is stopped (TERM to its process group, KILL after the supervisor's grace) and its leftovers reaped; the tick logs `orphan: ITEM is not held by this host (outcome|other holder|stale delivery): stopping its worker`. A snapshot that cannot be read (store unreachable) never stops a worker.
-- **`serve` = 1**: `pool/loop` runs `lung-serve <host.json> pool <lease> <beat>`. The loop always runs it and refuses to start, naming `lung-serve`, when the binary is not on `PATH`; the shell `pool/claim --run` it replaced is deleted.
 
 ### Each worker in its own scope (`scope_slice`)
 
@@ -86,7 +82,7 @@ Two host profile keys (`~/.lung/host.json`) move a host off the shell path, each
 
 ### Rolling a host
 
-Moved to `docs/fleet-operations.md`, section 2 (drain, build in a separate worktree, install atomically with a kept copy, change the profile with a kept copy, restart the loop, lift the drain, verify), with the host checklist (section 1), the reboot order (3) and what is durable (4). The old steps told you to set `work` and `serve` in the profile; nothing reads those keys any more.
+Moved to `docs/fleet-operations.md`, section 2 (drain, build in a separate worktree, install atomically with a kept copy, change the profile with a kept copy, restart the loop, lift the drain, verify), with the host checklist (section 1), the reboot order (3) and what is durable (4).
 
 ## Telemetry spool (`telemetry`, optional)
 
