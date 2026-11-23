@@ -12,7 +12,7 @@ they are subtle; a one-bit mistake in a carry trick is a parsing bug that no tes
 
 vbm-simd is the claim that the speed and the proof are one project. Each kernel is specified once as a tiny sequential machine that is obviously right, implemented as 64-bit word code in Lean (which compiles to
 plain C, to WebAssembly and to the other Lean targets), and **proved equal to the machine for every input and every bit position**. What stays trusted is a handful of `static inline` C functions (a load, a store, a bit count) with
-Lean models and differential tests, each with its own entry in a ledger. It is the shared core of [vbm-json](https://github.com/witt3rd/vbm-json)'s structural stage, and is meant for any library that scans bytes.
+Lean models and differential tests, each with its own entry in a ledger. It is the shared core of [vbm-json](../vbm-json)'s structural stage, and is meant for any library that scans bytes.
 
 ## What is proved today
 
@@ -29,7 +29,7 @@ Lean models and differential tests, each with its own entry in a ledger. It is t
 
 **The trusted C** is one header, [`include/vbm_simd.h`](include/vbm_simd.h): four primitives (`ld64`, `st64`, `st32`, `ctz`, each a few lines, each with a Lean model in `VbmSimd/Shims.lean` that is its specification) and the AVX2 and short-append bodies of later clauses, tested against the model on boundary and random cases and against deliberate mutants of the header (`scripts/test-shims.sh`). They are total: no call touches memory outside its array.
 
-The statements are about `UInt64` code, the code the Lean compiler turns into C, not about a model of it. Only the three standard axioms are used (checked by `scripts/AxiomGate.lean` on every run). [`docs/SPEC.md`](docs/SPEC.md) lists the clauses; [`docs/method.md`](docs/method.md) explains the proof pattern, which is the reusable part:
+The statements are about `UInt64` code, the code the Lean compiler turns into C, not about a model of it. Only the three standard axioms are used (checked by `.land/tool/bin/land-lean axiom` on every run). [`docs/SPEC.md`](docs/SPEC.md) lists the clauses; [`docs/method.md`](docs/method.md) explains the proof pattern, which is the reusable part:
 a carry chain is a sequential machine in disguise, so the proof is an induction over the bit index with an invariant relating the carry to the machine's state, whose step is a `decide` over a handful of Booleans.
 
 `bv_decide`, the obvious tool for fixed-width circuits, is **not** used and cannot be: it adds one axiom per theorem, which the axiom gate rejects and the independent proof checkers can only take on trust ([`docs/findings/bv-decide.md`](docs/findings/bv-decide.md)).
@@ -49,13 +49,17 @@ mise exec -- scripts/tier1.sh    # the whole check: build, shim tests, axiom gat
 
 ## Using it from another Lake project
 
-Pin a commit (not a branch) and compile your generated C with the shim header first:
+Vendor it with the landing tool, pinned to a signed release of the family repository, and compile your generated C with the shim header first:
+
+```sh
+land-pin vendor vbm-simd https://github.com/witt3rd/vbm vbm-simd/vX.Y.Z --path lib/vbm-simd
+```
 
 ```lean
-require «vbm-simd» from git "https://github.com/witt3rd/vbm-simd" @ "<commit>"
+require «vbm-simd» from "vendor/vbm-simd"
 
 lean_lib MyLib where
-  moreLeancArgs := #["-include", (__dir__ / ".lake" / "packages" / "vbm-simd" / "include" / "vbm_simd.h").toString]
+  moreLeancArgs := #["-include", (__dir__ / "vendor" / "vbm-simd" / "include" / "vbm_simd.h").toString]
 ```
 
 Your library may import `VbmSimd.*` (it brings `Init` only); a freestanding build must also provide the Lean runtime's array copy (`lean_copy_sarray`; the stores reach it as `lean_copy_sarray_nonlinear` when the array they write is shared). The proofs are `VbmSimdProofs.*`, a separate library that this package does not build by default (build it from your own tree with `lake build VbmSimdProofs` when your proofs import it).

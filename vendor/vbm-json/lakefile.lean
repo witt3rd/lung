@@ -4,8 +4,8 @@ open System Lake DSL
 package «vbm-json» where
   leanOptions := #[⟨`warningAsError, true⟩, ⟨`autoImplicit, false⟩]
 
-/-- The reusable verified bit-parallel kernels (the model of the vector operations, the proved kernels, the trusted shim header): a pinned, vendored dependency (vendor/vbm-simd, locked in .land/pins.lock: `land-pin`). -/
-require «vbm-simd» from "vendor/vbm-simd"
+/-- The reusable verified bit-parallel kernels (the model of the vector operations, the proved kernels, the trusted shim header): a pinned, vendored dependency (../vbm-simd, locked in .land/pins.lock: `land-pin`). -/
+require «vbm-simd» from "../vbm-simd"
 
 /-- The library: specification and code, one Lean core. Imports `Init` only (checked by Tier 1): this is what is compiled to C, to WASM and into
 every consumer, so nothing from `Std` or `Lean` may be in its closure (a `Lean.*` import forces full runtime initialisation). The export `vbm_json_parse_tape` is the bit-parallel parser of `LeanJsonSimd`, so the objects of that
@@ -21,9 +21,11 @@ lean_lib LeanJson where
 header (static inline loads, stores and ctz) first in every generated C file. It holds the export `vbm_json_parse_tape` (`parseTapeSimd`). -/
 lean_lib LeanJsonSimd where
   globs := #[.andSubmodules `LeanJsonSimd]
-  moreLeancArgs := #["-fno-builtin-memset", "-fno-builtin-memcpy", "-fno-builtin-memmove", "-include", (__dir__ / "vendor" / "vbm-simd" / "include" / "vbm_simd.h").toString]
+  moreLeancArgs := #["-fno-builtin-memset", "-fno-builtin-memcpy", "-fno-builtin-memmove", "-include", (__dir__ / ".." / "vbm-simd" / "include" / "vbm_simd.h").toString]
 
 /-- The proofs: may import `Std` and `Lean`; NEVER linked (nothing in `LeanJson` may import it, and no executable or export depends on it). -/
+require «land-ledger» from "../../.land/tool/lean"   -- the landing tool's Lean modules (the ledger vocabulary and the reach walk), a package it ships: required, never declared, so a repository that vendors this one shares a single copy
+
 lean_lib LeanJsonProofs where
   globs := #[.andSubmodules `LeanJsonProofs]
 
@@ -31,3 +33,8 @@ lean_lib LeanJsonProofs where
 lean_exe «vbm-json-vectors» where
   srcDir := "vectors"
   root := `Main
+
+/-- The size probe of `LeanJson.Compat` (`tests/compat/CompatSize.lean`): imports only `LeanJson.Compat`; its stripped size is recorded in `docs/trust-ledger.md`. Not part of any export. -/
+lean_exe «compat-size» where
+  srcDir := "tests/compat"
+  root := `CompatSize

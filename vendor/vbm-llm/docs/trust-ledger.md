@@ -49,13 +49,13 @@ Entry format: **What** it is; **Enters** where it enters; **Assumes** what we as
 ## The build and process tools
 
 ### T05. Lake and the build file
-- **What:** `lake` (shipped in the Lean release) reads `lakefile.lean` and builds the libraries; the file sets `warningAsError` and `autoImplicit false`, declares the module roots (`VbmLlm`, the Init-and-LeanJson-only one; `VbmLlmProofs`, never linked) and requires `vbm-json` at a pinned revision (`lake-manifest.json` records the resolved one).
+- **What:** `lake` (shipped in the Lean release) reads `lakefile.lean` and builds the libraries; the file sets `warningAsError` and `autoImplicit false`, declares the module roots (`VbmLlm`, the Init-and-LeanJson-only one; `VbmLlmProofs`, never linked) and requires `vbm-json` by path from its vendored copy (`vendor/vbm-json`, locked in `.land/pins.lock`; `lake-manifest.json` records the resolved packages).
 - **Enters:** `lakefile.lean`, `lake-manifest.json`; every `lake build` and `lake env lean --run` in `scripts/`.
 - **Assumes:** the build builds the files that are in the tree and nothing else; the root split and the import rule are enforced by Tier 1, not by Lake (scripts/tier1.sh: the import scan).
-- **Test:** scripts/tier1.sh (zero-warning check with its negative case; the import scan with its negative cases) and scripts/test_pinned_lib.sh (the manifest against the lock).
+- **Test:** scripts/tier1.sh (zero-warning check with its negative case; the import scan with its negative cases) and `land-pin verify` (the vendored closure against the lock).
 - **Owner:** the owner (CODEOWNERS: `lakefile.lean`, `lake-manifest.json`).
 - **Plan:** accept, because Lake is the Lean toolchain's own build tool and a change to it is a toolchain change (T01).
-- **Covers:** `file:lakefile.lean` `file:lake-manifest.json` `tool:lake`
+- **Covers:** `file:lakefile.lean` `tool:lake`
 
 ### T06. mise: installs the pinned Lean release
 - **What:** `mise` downloads and installs the Lean release tarball named in `mise.toml` from GitHub releases and puts it on `PATH` for `mise exec -- ...`.
@@ -66,40 +66,14 @@ Entry format: **What** it is; **Enters** where it enters; **Assumes** what we as
 - **Plan:** sandbox. Pin the release checksum in a mise lockfile; until then the tarball's integrity is GitHub's.
 - **Covers:** `tool:mise`
 
-### T07. git, gh, flock, python3: the process tooling
-- **What:** `git` and `gh` (the red-check, rebase and push steps of the pinned lander), `flock` (the lander's mutex), `python3` (the trust-ledger checker, the pin checker, the diff judge, the public-readiness lint). They run on the developer's machine; none is part of any artifact.
-- **Enters:** `.land/land-direct`, `.land/tool/`, `scripts/trust_ledger.py`, `scripts/gate-diff-improving.sh`, the Tier 1 scripts.
-- **Assumes:** they do what their manuals say; the self-tests of the scripts that use them (scratch repositories) are the check that our use of them is right; no written contract.
-- **Test:** scripts/test_protected_set.sh, scripts/test_gate_diff_improving.sh, scripts/test_pinned_lib.sh (each runs the real script against a scratch repository).
-- **Owner:** upstream tools; the owner approves the scripts (protected set).
-- **Plan:** accept, because they touch the process and not the artifact: a compromised tool could land a bad change, which the gates and the relabel-attack suite are there to catch.
-- **Covers:** `tool:git` `tool:gh` `tool:flock` `tool:python3`
+### T07. git and python3: the process tooling
+- **What:** `git` (rebase, push, the file lists the checks read) and `python3` (the trust-ledger checker of the landing tool and the public-readiness lint). They run on the developer's machine; none is part of any artifact.
+- **Enters:** `.land/land-direct`, `../../.land/tool/`, the Tier 1 scripts (`scripts/tier1.sh`).
+- **Assumes:** they do what their manuals say; the lint's own test (a scratch tree it must flag) is the check that our use of python3 is right; no written contract.
+- **Test:** `scripts/tier1.sh` (runs the real lint against scratch trees); the checker negative-tests itself on every run.
+- **Owner:** upstream tools; the owner approves the scripts.
+- **Plan:** accept because they touch the process and not the artifact: a compromised tool could land a bad change, which the gates are there to catch.
+- **Covers:** `tool:git` `tool:python3`
 
 ## The pinned libraries
 
-### T09. vbm-json: the verified JSON codec every reply is read through
-- **What:** the library `vbm-json` (https://github.com/witt3rd/vbm-json), a lake dependency at the pinned revision. Its `LeanJson.parseFast` turns the bytes of a reply into a `LeanJson.Value`; its own proofs (the fast parser equals the RFC 8259 reference, the reference is sound and complete) are the basis of every claim here that starts from a parsed value. Its code runs in every decode.
-- **Enters:** `lakefile.lean` (the `require`), `lake-manifest.json`, `.land/pins.lock`, `vendor/vbm-json/`; `VbmLlm/Wire.lean` imports `LeanJson.Value`, the vector checker calls `LeanJson.parseFast`.
-- **Assumes:** the library's own ledger and its own independent re-check (`leanchecker`, nanoda at the pinned revision); this repository does **not** re-prove them: the gate checks that the bytes are the bytes at the pinned revision (rev, checkout HEAD and the hash of the specification files), never that they were proved. See docs/decisions/0001-vbm-llm.md, section 3.
-- **Test:** scripts/test_pinned_lib.sh (a stale revision, an edited spec file, a fork, an unlocked package and a malformed lock each fail) and the relabel attacks scripts/attacks/13a-pin-stale-rev.sh, 13b, 13d, 13g, 13h, 13i, 13j.
-- **Owner:** the owner (the lock, its tool and its test are protected paths); upstream vbm-json is the same owner's.
-- **Plan:** verify. Re-check the library's proof modules in this repository so the recheck is ours rather than the library's; until then the pin is a trusted-by-hash claim and says so.
-- **Covers:** `pin:vbm-json`
-
-### T10. vbm-land: the vendored landing tool
-- **What:** a pinned, vendored copy of vbm-land (`.land/tool/`, the entry script `.land/land-direct`, the skills in `.agents/skills/`): the lander that rebases, runs Tier 1 on the exact combination and pushes a plain fast-forward to `main`. It runs with the credentials of whoever lands, and its hooks (`.land/land.d/`) run the diff judge and the relabel-attack suite.
-- **Enters:** `.land/PIN` (source, version, the commit, the manifest hash), `.land/land-direct`, `.land/land.conf`.
-- **Assumes:** the release at the pinned commit is what its manifest says (`.land/tool/bin/land-check` checks every vendored file against the manifest, offline, in Tier 1; with `--upstream` it also fetches the manifest at the pinned commit): a forged pin and tree edited together fail `--upstream`. The release's signature was not checked (no signers file): a gap; no written contract beyond the lander's own README.
-- **Test:** scripts/attacks/08d-vendored-copy-edited.sh and 08e-vendored-stray-file.sh (a local patch and a stray file are each refused by the drift check); the lander's own tests run in its repository.
-- **Owner:** upstream vbm-land (same owner); the pin is in the protected set.
-- **Plan:** verify. Record the release signer in `.land/land.signers` so installs and updates verify the signature.
-- **Covers:** `file:.land/PIN`
-
-### T11. vbm-simd: the bit-parallel kernels `vbm-json` is built on
-- **What:** the library `vbm-simd` (https://github.com/witt3rd/vbm-simd), a dependency of `vbm-json` that lake pulls in transitively at the revision `vbm-json` pins; its compiled objects are archived with `vbm-json`'s and run inside every parse. Nothing in `VbmLlm` imports it.
-- **Enters:** `lake-manifest.json` (an inherited package), `.land/pins.lock`, `vendor/vbm-json/vendor/vbm-simd/` (inside the vendored vbm-json).
-- **Assumes:** the same as T09: the gate checks that the bytes are the bytes at the pinned revision (rev, checkout HEAD, hash of the specification files), never that they were proved; the library's own ledger and trust ledger carry its proofs and its trusted shim header.
-- **Test:** scripts/test_pinned_lib.sh (as T09: a stale revision, an edited spec file, a fork, an unlocked package each fail).
-- **Owner:** the owner (the lock is a protected path); upstream vbm-simd is the same owner's.
-- **Plan:** verify. As T09.
-- **Covers:** `pin:vbm-simd`
