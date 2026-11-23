@@ -66,7 +66,7 @@ def shadowFailures (ask : Lung.OrchestrateJudge.Config → String → Nat → Fe
       let n ← trailN.modifyGet fun n => (n, n + 1)
       let trail := s!"{tmp}/trail-{n}.jsonl"
       withLlmMock script fun url log => do
-        let cfg : Lung.OrchestrateJudge.Config := { model := "m", url, key := "k", bound := 5000, trail := some trail, shadowModel := model, shadowBound := 400 }
+        let cfg : Lung.OrchestrateJudge.Config := { model := "m", url, key := "k", bound := 400, trail := some trail, shadowModel := model }
         let t0 ← IO.monoMsNow
         let e ← ask cfg "the task" 2 fb 4495500000
         let ms := (← IO.monoMsNow) - t0

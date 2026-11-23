@@ -23,13 +23,13 @@ acted on**: the record is evidence, `wouldDecide` is a column in it, and the mac
 * **The would-be decision** (`wouldDecide`): from the decoded answer and thresholds to `progressing | stuck | abstain`; a missing or refused answer is `stuck`, as the Judge's
   `unavailable` is (fail closed).
 * **Off by default** (`settingOf`, `modelOfProfile`, `callPlan`): the host profile's `judge_shadow_model` absent (or empty) means no call is built; so does no API key, no trail to record into and a bound
-  of zero. The call's bound is the profile's `judge_shadow_timeout_ms` (default `defaultTimeoutMs`). The cost the call reports belongs to the record (`cost_pico`) and NOT to the
+  of zero. The call shares the judge's deadline (`LUNG_JUDGE_TIMEOUT_MS`). The cost the call reports belongs to the record (`cost_pico`) and NOT to the
   task's spend.
 
 **The theorems.** `state_carries_failure`, `requestJson_model`, `requestJson_state`; `millionthsOf_refuses_too_fine`, `millionthsOf_le`, `millionthsOf_refuses_out_of_range`;
 `decodeChoice_ok_wellFormed`, `decodeChoice_refuses_not_an_option`, `decodeChoice_refuses_bad_sum`; `decodeNoul_le`; `decode_total`, `decode_ok_wellFormed`, `decode_refuses_out_of_range`,
 `decode_refuses_bad_sum`, `decode_refuses_missing_converging`, `decodeReply_none`; `wouldDecide_fails_closed`, `wouldDecide_monotone`, `wouldDecide_stuck_low`, `thresholds_default`,
-`decisionOf_ignores_shadow`; `record_refused`, `record_ok`, `record_judge`, `body_carries_failure`; `settingOf_absent`, `settingOf_empty`, `settingOf_some`, `boundOf_absent`, `modelOfProfile_none`, `modelOfProfile_set`, `callPlan_off`, `callPlan_no_key`,
+`decisionOf_ignores_shadow`; `record_refused`, `record_ok`, `record_judge`, `body_carries_failure`; `settingOf_absent`, `settingOf_empty`, `settingOf_some`, `modelOfProfile_none`, `modelOfProfile_set`, `callPlan_off`, `callPlan_no_key`,
 `callPlan_no_trail`, `callPlan_zero_bound`, `callPlan_carries`. Each has its non-vacuity witness at the end.
 
 **Not proved**: that the endpoint answers in these shapes and that the impl performs the plan and appends the record and nothing else (`Lung.OrchestrateJudgeCheck` runs the real port against
@@ -44,9 +44,6 @@ def whole : Nat := 1000000
 
 /-- The tolerance on choice probabilities summing to one, in millionths. -/
 def sumSlack : Nat := 1000
-
-/-- The shadow call's bound in milliseconds when the profile sets none: a hung connection must not hold the orchestrator (`docs/limits.md`). -/
-def defaultTimeoutMs : Nat := 5000
 
 /-! ## The request -/
 
@@ -578,16 +575,8 @@ theorem settingOf_empty : settingOf (some "") = none := by simp [settingOf]
 
 theorem settingOf_some (m : String) (h : m ≠ "") : settingOf (some m) = some m := by simp [settingOf, h]
 
-/-- **The shadow call's bound** in milliseconds: the profile's `judge_shadow_timeout_ms`, else `defaultTimeoutMs`; a value that does not fit the substrate's word is 0 (no call), never wrapped. -/
-def boundOf (v : Option Nat) : UInt32 := (JudgeRun.deadlineOf (v.getD defaultTimeoutMs)).getD 0
-
-theorem boundOf_absent : boundOf none = 5000 := by decide +kernel
-
 /-- **The setting from the host profile** (`judge_shadow_model`): no profile, a profile without the key, a key that is not a string and an empty one are each OFF. -/
 def modelOfProfile (prof : Option Json) : Option String := settingOf (prof.bind fun p => JudgeRun.strField? p "judge_shadow_model")
-
-/-- **The bound from the host profile** (`judge_shadow_timeout_ms`, a whole number of milliseconds). -/
-def boundOfProfile (prof : Option Json) : UInt32 := boundOf (prof.bind fun p => JudgeRun.natField? p "judge_shadow_timeout_ms")
 
 /-- No profile is OFF. -/
 theorem modelOfProfile_none : modelOfProfile none = none := rfl
@@ -751,9 +740,6 @@ example : callPlan (some "m") "k" true 5000 sampleFacts = some ⟨"m", requestBo
 example : settingOf (some "typesafe/jev-1.14") = some "typesafe/jev-1.14" := settingOf_some _ (by decide)
 example : modelOfProfile none = none := modelOfProfile_none
 example : modelOfProfile (some (Json.mkObj [("judge_shadow_model", Json.str "m")])) = some "m" := modelOfProfile_set _ (by decide)
-example : boundOfProfile none = 5000 := by decide +kernel
-example : boundOf (some 300) = 300 := by decide +kernel
-example : boundOf (some 4294967296) = 0 := by decide +kernel
 example : decisionOf [(OrchJudge.progress.key, .answer 900)] (.refused ⟨"x", .missing⟩) = .progressing := rfl
 example : decisionOf [(OrchJudge.progress.key, .answer 900)] (.ok sampleAnswer) = .progressing := rfl
 

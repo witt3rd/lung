@@ -15,7 +15,7 @@ the round, and what the task has spent as dollars. The reply is read by `LungSpe
 on a confident high answer, `stuck` only on a confident low one, `unavailable` otherwise, which the machine reads as `stuck`, so a judge that cannot be reached CLOSES the task (fail closed). Every call is
 audited in the same trail the money step writes.
 
-**The shadow** (`LungSpec.JudgeShadow`, behind the host profile's `judge_shadow_model`, absent = OFF = no extra call and no extra byte written): after the Judge's call, the same facts go to a decisions model and its decoded answer is APPENDED to the trail (`LungSpec.JudgeRound.trailOf`) as a `{"shadow": ...}` line beside the Judge's own record. The event this port returns is `LungSpec.JudgeShadow.decisionOf`: the Judge's answer alone, whatever the shadow said, was refused, or timed out. The shadow's cost is in its record (`cost_pico`) and is not added to the task's spend. Its bound is the profile's `judge_shadow_timeout_ms` (`docs/limits.md`). Any error (network, refusal, timeout) is a record with `refused` set.
+**The shadow** (`LungSpec.JudgeShadow`, behind the host profile's `judge_shadow_model`, absent = OFF = no extra call and no extra byte written): after the Judge's call, the same facts go to a decisions model and its decoded answer is APPENDED to the trail (`LungSpec.JudgeRound.trailOf`) as a `{"shadow": ...}` line beside the Judge's own record. The event this port returns is `LungSpec.JudgeShadow.decisionOf`: the Judge's answer alone, whatever the shadow said, was refused, or timed out. The shadow's cost is in its record (`cost_pico`) and is not added to the task's spend. It shares the Judge's own deadline (`bound`). Any error (network, refusal, timeout) is a record with `refused` set.
 
 **Every judged round writes one `{"round": ...}` record** (`LungSpec.JudgeRound`), shadow or not: the feedback's kind, the spend, the Judge's probability and what it would decide (the band kept: `unsettled` is an answer in the band, `unreached` a call that did not answer; both reach the machine as `unavailable`),
 the decision model's whole answer and its would-be decision, and the event. The entry point writes `{"end": ...}` once; `lung-judge-report` joins them.
@@ -36,8 +36,6 @@ structure Config where
   trail : Option String := none
   /-- The host profile's `judge_shadow_model`; none: the shadow is OFF and no call is made. -/
   shadowModel : Option String := none
-  /-- The shadow call's bound in ms (`judge_shadow_timeout_ms`); 0: no call. -/
-  shadowBound : UInt32 := 0
   /-- The task's id, written in each round record so a round can be joined to the task's end (`LungSpec.JudgeReport`). -/
   taskId : String := ""
   /-- The host profile's `judge_thresholds` (`LungSpec.JudgeRound.thresholdsOfProfile`): used only to READ the answers into the round record; the machine's event still comes from `LungSpec.JudgeSteps.answerOfJudgments`. -/
@@ -50,7 +48,7 @@ def wireQuestions : List (String × LungSpec.JudgeWire.Question) :=
 /-- **The shadow step**: what the plan says to call (`LungSpec.JudgeShadow.callPlan`: no model, no key, no trail or a zero bound is no call), the call, the typed decode of its reply, and the record appended to the trail. Any failure is a refusal in
 the record; this never throws and returns the decoded answer only so that the caller can hand it to `decisionOf`, which ignores it. -/
 def shadowStep (c : Config) (facts : LungSpec.JudgeShadow.Facts) : IO (Option (String × LungSpec.JudgeShadow.Decoded)) := do
-  match LungSpec.JudgeShadow.callPlan c.shadowModel c.key c.trail.isSome c.shadowBound facts with
+  match LungSpec.JudgeShadow.callPlan c.shadowModel c.key c.trail.isSome c.bound facts with
   | none => pure none
   | some call =>
     let d ← (do
@@ -89,7 +87,7 @@ def configFromEnv (taskId : String) : IO Config := do
   let cfg ← Lung.Judge.config
   let prof ← readProfile
   pure { model := cfg.model, url := cfg.url, key := cfg.key, bound := LungSpec.SpendRead.bound cfg.deadline, trail := some (← Lung.Spend.trail),
-         shadowModel := LungSpec.JudgeShadow.modelOfProfile prof, shadowBound := LungSpec.JudgeShadow.boundOfProfile prof,
+         shadowModel := LungSpec.JudgeShadow.modelOfProfile prof,
          thresholds := LungSpec.JudgeRound.thresholdsOfProfile prof, taskId }
 
 end Lung.OrchestrateJudge
