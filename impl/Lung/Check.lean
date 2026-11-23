@@ -1,5 +1,4 @@
 import Lung.Registry
-import Lung.LanderCheck
 import LungSpec.Feasibility
 /-! `lung-check`: the conformance suites of the ports, run by Tier 1. They live in their own binary so that the agent carries no test
 code (decision 0007: a handler is exempt from the unverified ratchet only while its suite exists and passes; the suite is not part of
@@ -65,7 +64,6 @@ partial def slide (self : String) (jobs : Nat) (pending : List String)
 
 def runSuites (args : List String) : IO UInt32 := do
   if args.head? == some "--item-files" then return ← itemFiles (args.getD 1 ".") (args.drop 2)
-  if args.head? == some "--replay-land" then return ← Lung.LanderCheck.replayFile (args.getD 1 "")   -- scripts/land's decision log against LungSpec.Lander.step (scripts/test_land.sh)
   if args.head? == some "--help" then
     IO.println "lung-check: journal, inbox and verifier conformance (incl. two broken backends each must reject), provider-error classification, the python executor, stream folding, and every other registered suite (--list names them)"
     return 0

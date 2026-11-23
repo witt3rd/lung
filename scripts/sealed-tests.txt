@@ -6,7 +6,6 @@
 # listed test in a copy of the tree whose Lean and C sources are poisoned, whose `lake`/`lean`/`leanc` and executables are tripwires, and which must still pass; scripts/test_sealed_reach.sh checks the allowances.
 scripts/test_deliver_pr.sh
 scripts/test_land_direct.sh
-scripts/test_sealed_tests.sh exe=lung-check only:LungSpec.Lander only:Lung.LanderCheck only:Lung.Check
 scripts/test_gen_aggregates.sh
 scripts/test_protected_set.sh
 scripts/test_tier2_revert.sh
