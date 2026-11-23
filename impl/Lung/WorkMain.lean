@@ -201,7 +201,6 @@ def run (c : Ctx) : IO UInt32 := do
   let supplied := WorkSteps.repoPath c.prof project
   let askCache := WorkSteps.runsCache foreign supplied
   let prep := WorkSteps.prepOf c.prof project
-  let stageOn := PoolEvent.stageTimingOn c.prof   -- host-profile key `stage_timing` (absent = off): the outcome then carries `stagesS`
   let mut prebuildMs := 0
   let mut made : Made := { project }
   let mut x := WorkCalls.Setup.start foreign project tool prep
@@ -337,15 +336,11 @@ def run (c : Ctx) : IO UInt32 := do
     if landed then IO.FS.writeFile s!"{runDir c}/landed" "\n"
     made := { made with landed }
     let rep := WorkRun.passOn report
-    if stageOn then
-      -- the stages (`PoolEvent.stagedReport`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
-      let trace ← readOpt (OrchestrateMainRead.tracePath scratch)
-      let tEnd ← nowMs
-      finish c made
-      if let some r := rep then writeReport c (PoolEvent.stagedReport true r setupMs prebuildMs ((← nowMs) - tEnd) trace)
-    else
-      if let some r := rep then writeReport c r
-      finish c made
+    -- the stages (`PoolEvent.stagedReport`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
+    let trace ← readOpt (OrchestrateMainRead.tracePath scratch)
+    let tEnd ← nowMs
+    finish c made
+    if let some r := rep then writeReport c (PoolEvent.stagedReport r setupMs prebuildMs ((← nowMs) - tEnd) trace)
     pure 0
 
 /-- Read the claim and the host profile, then run. -/

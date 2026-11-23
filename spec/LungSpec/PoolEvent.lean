@@ -13,9 +13,8 @@ part that DECIDES, as proved functions of the worker's typed report (`VbmDispatc
 * **A block keeps its kind.** `blocked(k)` is `blocked` with the kind's own name (`word_blocked`), so a typed stop (`unpriced`, `fuse`, `timeout`, `checksFailed`) reaches the pool as itself, never as a generic failure.
 * **A request for a decision is `needsClarification`** (kind `agentAsked`), never `landed` or `blocked`.
 
-* **Where the wall time went** (`Stages`, optional, additive): the body MAY carry `stagesS`, an object of seven keys (`prepare`, `prebuild`, `agent`, `validate`, `push`, `cleanup`, and `queueWait`, `null` when not measured), each a whole number of seconds. An outcome without it
-  is the outcome as it was (`Stages.ofBody_absent`, `stageFields_none`); the encoding round-trips (`Stages.roundtrip`); the six run stages sum to at most the wall time when their milliseconds do (`Stages.ofMs_within`). The worker writes it behind the host-profile
-  key `stage_timing` (absent = off, `stageTimingOn`).
+* **Where the wall time went** (`Stages`, additive): the body carries `stagesS`, an object of seven keys (`prepare`, `prebuild`, `agent`, `validate`, `push`, `cleanup`, and `queueWait`, `null` when not measured), each a whole number of seconds. An outcome without it
+  is the outcome as it was (`Stages.ofBody_absent`, `stageFields_none`); the encoding round-trips (`Stages.roundtrip`); the six run stages sum to at most the wall time when their milliseconds do (`Stages.ofMs_within`). The worker writes it unconditionally (`stagedReport`).
 * **A `runFailed` keeps its typed cause** (`RunFailedCause`, study `docs/studies/runfailed-2026-11`): the event copies the `cause` member of the worker's report (`causeOfReport`) when the kind is `runFailed` and the member decodes by the closed, fail-closed reader; an undecodable one is dropped, never guessed, and a body with none carries none (the reader says `unrecorded`). The cause is carried, never decided on (`causeField_other`, `causeOfReport_poolEnd`).
 
 Decision 0042. -/
@@ -201,22 +200,15 @@ example : (Stages.ofRun 10000 4000 1000 [("runAgent", 3000), ("validate", 2000),
 
 example : Stages.ofRun 10000 4000 1000 [("runAgent", 3000), ("validate", 2000), ("push", 1000)] = ⟨6, 4, 3, 2, 1, 1, none⟩ := by decide
 
-/-- **The host-profile key `stage_timing`**: the worker writes the stages only when it is 1 (absent or any other value is off). -/
-def stageTimingOn (prof : Lean.Json) : Bool := ((prof.getObjVal? "stage_timing").toOption.bind (·.getNat?.toOption)) == some 1
+/-- **The report as the worker writes it**: it carries the stages of the run (`Stages.ofRun` over the trace's text, an unreadable trace being no spans). -/
+def stagedReport (report : Lean.Json) (setupMs prebuildMs cleanupMs : Nat) (trace : Option String) : Lean.Json :=
+  Stages.into report (Stages.ofRun setupMs prebuildMs cleanupMs (spansOfText (trace.getD "")))
 
-theorem stageTimingOn_absent (prof : Lean.Json) (e : String) (h : prof.getObjVal? "stage_timing" = .error e) : stageTimingOn prof = false := by
-  simp [stageTimingOn, h, Except.toOption]
+theorem stagedReport_has_stages (m : Std.TreeMap.Raw String Lean.Json compare) (wf : m.WF) (a b c : Nat) (t : Option String) :
+    Stages.ofBody (stagedReport (.obj m) a b c t) = some (Stages.ofRun a b c (spansOfText (t.getD ""))) :=
+  Stages.into_get m wf _
 
-example : stageTimingOn (Lean.Json.mkObj [("stage_timing", 1)]) = true ∧ stageTimingOn (Lean.Json.mkObj []) = false := by decide
-
-/-- **The report as the worker writes it**: with the stage timing off it is the report as it is; on, it carries the stages of the run (`Stages.ofRun` over the trace's text, an unreadable trace being no spans). -/
-def stagedReport (on : Bool) (report : Lean.Json) (setupMs prebuildMs cleanupMs : Nat) (trace : Option String) : Lean.Json :=
-  if on then Stages.into report (Stages.ofRun setupMs prebuildMs cleanupMs (spansOfText (trace.getD ""))) else report
-
-/-- **Off changes nothing**: with the stage timing off the report is written exactly as the orchestrator gave it. -/
-theorem stagedReport_off (report : Lean.Json) (a b c : Nat) (t : Option String) : stagedReport false report a b c t = report := rfl
-
-example : stagedReport false (Lean.Json.mkObj [("landed", "x")]) 1 2 3 none = Lean.Json.mkObj [("landed", "x")] := rfl
+example : Stages.ofBody (stagedReport (.obj ∅) 1000 0 2000 none) = some (Stages.ofRun 1000 0 2000 (spansOfText "")) := stagedReport_has_stages _ Std.TreeMap.Raw.WF.empty _ _ _ _
 
 /-- The members the stages add to an event: the one `stagesS`, or nothing when the worker reported none. -/
 def stageFields : Option Stages → List (String × Lean.Json)

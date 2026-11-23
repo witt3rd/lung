@@ -149,15 +149,13 @@ jq '.repos.cached = .repos.proj' "$T/home/host.json" > "$T/home/host.json.m" && 
 claim memdom cached; work memdom MEMORY_TOKEN=$secret && [ "$(memprof memdom | jq -c '[.memory_banks, .memory_write_bank, has("memory_timeout_ms")]')" = '[["lung-class-coder","lung-domain-cached"],"lung-domain-cached",false]' ] && ran_case || fail "another project does not get its own domain bank: $(memprof memdom)"
 cp "$T/home/host.json.noid" "$T/home/host.json"
 # the mutants of the route (a route that ignores `to`, an item's profile overriding an identity's) are the real reader's, shown to fail in Lung.IdentityCheck
-# stage timing (`LungSpec.PoolEvent.Stages`, host-profile key `stage_timing`): off, the report has no `stagesS`; on, it has the six stages as whole seconds that sum to at most the run's wall time (the orchestrator's trace gives the agent and validate spans)
-[ "$(jq -r 'has("stagesS")' "$T/report.item1.json")" = false ] && ran_case || fail "with stage_timing off the report carries stagesS"
-jq '. + {stage_timing:1}' "$T/home/host.json.noid" > "$T/home/host.json"
-claim stg proj; t0=$(date +%s); work stg STAGE_SLEEP=1 && ran_case || fail "a run with stage_timing failed: $(cat "$T/out.stg")"; t1=$(date +%s)
+# stage timing (`LungSpec.PoolEvent.Stages`): the report always carries `stagesS` with the six stages as whole seconds that sum to at most the run's wall time (the orchestrator's trace gives the agent and validate spans)
+[ "$(jq -r 'has("stagesS")' "$T/report.item1.json")" = true ] && ran_case || fail "the report does not carry stagesS"
+claim stg proj; t0=$(date +%s); work stg STAGE_SLEEP=1 && ran_case || fail "a run with stage timing failed: $(cat "$T/out.stg")"; t1=$(date +%s)
 [ "$(jq -c '.stagesS | keys' "$T/report.stg.json")" = '["agent","cleanup","prebuild","prepare","push","queueWait","validate"]' ] && ran_case || fail "the stages are not the closed set of keys"
 [ "$(jq -r '.stagesS | [.prepare,.prebuild,.agent,.validate,.push,.cleanup] | all(type == "number" and . >= 0 and . == floor)' "$T/report.stg.json")" = true ] && ran_case || fail "a stage is not a whole number of seconds"
 [ "$(jq -r '.stagesS.agent' "$T/report.stg.json")" = 1 ] && [ "$(jq -r '.stagesS.queueWait' "$T/report.stg.json")" = null ] && ran_case || fail "the agent stage is not the trace's 1.5 s, or queueWait is not null"
 [ "$(jq -r --argjson w $((t1 - t0)) '.stagesS | (.prepare + .prebuild + .agent + .validate + .push + .cleanup) <= $w' "$T/report.stg.json")" = true ] && [ "$(jq -r .landed "$T/report.stg.json")" = 0123456789abcdef ] && ran_case || fail "the stages exceed the run's wall time, or the report lost a member"
-cp "$T/home/host.json.noid" "$T/home/host.json"
 # telemetry (host profile key `telemetry`, absent = off): with it on a run leaves a spool whose lines are typed events with a gapless `seq`; with it off, nothing is written
 claim tel1 proj; work tel1 && ran_case || fail "a run with telemetry off failed"
 [ ! -e "$T/spool" ] && ran_case || fail "telemetry off wrote a spool"
