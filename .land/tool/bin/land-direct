@@ -3,6 +3,7 @@
 #
 #   land-direct [--validate] [--check] [--group] [--conf PATH] [<rev>]   lands the commits <remote>/<base>..<rev> (default HEAD) of the worktree it is run in,
 #                                                             each as itself (linear history). --check runs only the land-time checks.
+#   --conf PATH: PATH is a path IN <remote>/<base> (default $LAND_CONF_FILE), the configuration file read from the base. It is not the operator's LAND_CONF (below), which is a FILE on disk.
 #   --group: the commits are batch entries a coordinator already checked one by one: the size budget is waived.
 #   land-direct --hold "<reason>" | --release                 stop / allow landings in this clone (checked at the start and again before the push)
 #   land-direct --freeze "<reason>" --owner NAME --for 6h     freeze landing but for fixes and reverts (owner and expiry are required) | --thaw
@@ -17,6 +18,7 @@
 #
 # CONFIGURATION is the repository's own file (default $LAND_CONF_FILE, lib/paths.sh; lib/conf.sh documents every key). It is read from <remote>/<base>, i.e. from what main
 # already says, so a commit cannot loosen the rules it is judged by; only when main has no such file yet (the first landing) is the working tree's copy used.
+# The AREAS file (.land/areas.json) is read from the base ONLY: a base with none is judged by its own configuration (LAND_TEST_CMD, ...) entirely, the working tree's file being validated and not applied (docs/areas.md section 7).
 # HOOKS are repository-owned executables in LAND_HOOKS_DIR, taken from <remote>/<base> too: pre-rebase, post-rebase, post-tier1, json-fields, on-run, prepare.
 #
 # Exit codes (the contract): 0 landed | 1 stopped with a plain message (base kept moving, push refused, a bad commit message) | 2 bad input or bad config |
@@ -34,17 +36,17 @@
 #   --check and --push start nothing heavy (docs/no-build-host.md).
 # BOUNDED: every step runs under `timeout --kill-after=30`: LAND_TIER1_TIMEOUT (Tier 1, regeneration of generated files by Tier 1 is part of it), LAND_STEP_TIMEOUT
 #   (hooks, regeneration), LAND_GIT_TIMEOUT (fetch, push). A step that runs over is killed with one plain line and the run stops as that step's failure.
-# Operator environment (not policy): REMOTE-independent knobs LAND_CONF, LAND_FIX_FOR_RED=1 (treat this change as a fix, so it passes a freeze), LAND_DIRECT_LOG, and the
+# Operator environment (not policy): REMOTE-independent knobs LAND_CONF (a configuration FILE on disk, read instead of the base's: the owner's recovery override, not a migration path; --conf names a path in the base), LAND_FIX_FOR_RED=1 (treat this change as a fix, so it passes a freeze), LAND_DIRECT_LOG, and the
 #   timeouts above. Policy keys are never read from the environment.
 # Commands the lander runs get: LAND_TOP (the worktree landed from), LAND_BASE_REF (<remote>/<base>), LAND_STATE_DIR (shared by every run of the clone: hold, freeze, metrics), LAND_RUN_DIR (this run's own: scratch worktree, hooks, logs), LAND_ATTEMPT (1, 2, ...) and LAND_PREV_BASE (the base commit the last attempt validated against; empty on the first), LAND_TASK (the tip's first required trailer value).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); lib=$here/../lib
-. "$lib/conf.sh"; . "$lib/freeze.sh"; . "$lib/paths.sh"
+. "$lib/conf.sh"; . "$lib/freeze.sh"; . "$lib/paths.sh"; . "$lib/areas.sh"
 # operator knobs first, then clear every policy variable so only the repository's file can set policy
 o_t1=${LAND_TIER1_TIMEOUT:-}; o_st=${LAND_STEP_TIMEOUT:-}; o_gt=${LAND_GIT_TIMEOUT:-}; o_conf=${LAND_CONF:-}; o_fixred=${LAND_FIX_FOR_RED:-}
 conf_defaults
 
-usage() { echo "usage: land-direct [--validate] [--check] [--group] [--conf PATH] [<rev>] | --push SHA | --hold REASON | --release | --freeze REASON --owner NAME --for DURATION | --thaw | --status | --print-gate-diff-hash FILE-SET [<rev>] | --print-gate-diff FILE-SET [<rev>] | --version" >&2; exit 2; }
+usage() { echo "usage: land-direct [--validate] [--check] [--group] [--conf PATH-IN-BASE] [<rev>] | --push SHA | --hold REASON | --release | --freeze REASON --owner NAME --for DURATION | --thaw | --status | --print-gate-diff-hash FILE-SET [<rev>] | --print-gate-diff FILE-SET [<rev>] | --version" >&2; exit 2; }
 dry=0; pushmode=0; pushrev=; checkonly=0; group=0; confpath=$LAND_CONF_FILE; [ -z "$o_conf" ] || confpath=$o_conf; args=(); op=; opreason=; owner=; dur=; pfile=
 while [ $# -gt 0 ]; do case $1 in
   --validate) dry=1;; --check) checkonly=1;; --group) group=1;;
@@ -168,11 +170,13 @@ if [ -n "$o_conf" ] && [ -r "$o_conf" ]; then conf_parse "$o_conf" < "$o_conf" |
 elif git -C "$top" cat-file -e "$remote/$base:$confpath" 2>/dev/null; then conf_parse "$remote/$base:$confpath" < <(git -C "$top" show "$remote/$base:$confpath") || exit 2; confsrc="$remote/$base:$confpath"
 elif [ -r "$top/$confpath" ]; then conf_parse "$confpath" < "$top/$confpath" || exit 2; confsrc="$confpath (working tree: $base has no $confpath yet)"
 else badinput "no configuration: $remote/$base has no $confpath and neither has the working tree (see lib/conf.sh)"; fi
+areas_setup "$top" "$remote/$base" "$run" || exit 2
 conf_validate || exit 2
 if [ "$LAND_REMOTE" != "$remote" ] || [ "$LAND_BASE" != "$base" ]; then   # the file names another remote or base: fetch that one
   remote=$LAND_REMOTE; base=$LAND_BASE
   git -C "$top" remote get-url "$remote" >/dev/null 2>&1 || badinput "LAND_REMOTE=$remote: no such remote"
   fetch_base "${o_gt:-$LAND_GIT_TIMEOUT}" "$top" || die "cannot fetch $remote $base"
+  areas_setup "$top" "$remote/$base" "$run" || exit 2; conf_validate || exit 2
 fi
 export LC_ALL=$LAND_LOCALE
 lt=${o_t1:-$LAND_TIER1_TIMEOUT}; st=${o_st:-$LAND_STEP_TIMEOUT}; gt=${o_gt:-$LAND_GIT_TIMEOUT}
@@ -208,6 +212,11 @@ for c in $commits; do
   subj=$(git -C "$top" log -1 --format=%s "$c"); body=$(git -C "$top" log -1 --format=%B "$c" | tr -d '\r')
   if [ "$LAND_CONVENTIONAL" = 1 ]; then grep -qE "$conv_re" <<<"$subj" || die "commit ${c:0:12}: the subject is not a Conventional Commit 'type(scope): summary' (types: $LAND_COMMIT_TYPES): '$subj'"; fi
   for t in $LAND_REQUIRE_TRAILERS; do grep -qE "^$t: ..*" <<<"$body" || die "commit ${c:0:12} ($subj): no '$t:' trailer (a '$t: <value>' line at the end of the commit message)"; done
+  if [ -n "$LAND_AUTHORS" ]; then   # the identity a commit claims: git does not verify it, and a forge links it to an account by this address
+    for who in "$(git -C "$top" log -1 --format=%ae "$c")" "$(git -C "$top" log -1 --format=%ce "$c")"; do
+      case " $LAND_AUTHORS " in *" $who "*) ;; *) die "commit ${c:0:12} ($subj): the address '$who' is not one of LAND_AUTHORS ($LAND_AUTHORS): set the identity (git config user.email) and amend the commit (git commit --amend --reset-author)";; esac
+    done
+  fi
   commit_is_fix "$c" || allfix=0
 done
 isfix=$allfix; [ "$o_fixred" != 1 ] || isfix=1
@@ -238,6 +247,7 @@ freezecheck() { freeze_active "$freezef" || return 0
 holdcheck; freezecheck
 
 # Tier 1 is two stages, the gates command then the test command. t1stage STAGE DIR LOG runs one of them in DIR (no command = nothing to run); 0 = green.
+stepcwd=   # the directory of an areas step (lib/areas.sh areas_steps), for the base run of inherited_red
 t1cmd() { case $1 in gates) echo "$LAND_GATES_CMD";; *) echo "$LAND_TEST_CMD";; esac; }
 t1stage() { local c; c=$(t1cmd "$1"); [ -z "$c" ] || { heavy_gate; : > "$4"; (cd "$2" && LAND_FAILED_FILE=$4 bounded "$lt" "Tier 1 $1" bash -c "$c") >"$3" 2>&1; }; }   # $4: where the command may RECORD what failed (LAND_FAILED_FILE: one name per line)
 # inherited_red STAGE: a landing must not ADD a failure, and one already on the base is not its fault. The Tier 1 commands RECORD what failed, one name per line, in $LAND_FAILED_FILE (bin/run-tests-parallel does
@@ -247,7 +257,7 @@ inherited_red() {
   local mine theirs; newfail=; mine=$(LC_ALL=C sort -u "$run/failed.$1" 2>/dev/null || true); [ -n "$mine" ] || return 1
   rm -rf "$run/base"; git -C "$top" worktree add -q -f --detach "$run/base" "$bsha" || return 1
   hookcwd=$run/base run_hook prepare || return 1
-  t1stage "$1" "$run/base" "$run/base.log" "$run/failed.base.$1" || true
+  t1stage "$1" "$run/base${stepcwd:+/$stepcwd}" "$run/base.log" "$run/failed.base.$1" || true
   theirs=$(LC_ALL=C sort -u "$run/failed.base.$1" 2>/dev/null || true)
   newfail=$(comm -23 <(printf '%s\n' "$mine") <(printf '%s\n' "$theirs") | sed -n 1p | cut -c1-200)
   git -C "$top" worktree remove -f "$run/base" >/dev/null 2>&1 || true
@@ -350,6 +360,7 @@ while :; do
   # inert paths (LAND_INERT): when EVERY path this landing changes is declared inert, and none is in the protected set, there is nothing for Tier 1 to judge (no command, hook or reviewer reads
   # these paths: the project declares it and audits it): it is not run, and neither is the post-tier1 hook. One non-inert path, or a protected one, and the whole of Tier 1 runs as always.
   inert=0
+  if [ "$have_areas" = 1 ]; then areas_tier1; else   # an areas file (docs/areas.md): its steps are Tier 1; closed by the fi after the line that sets t1 for inert and reused
   if [ ${#inert_globs[@]} -gt 0 ] && [ -z "$prot_hit" ] && [ -s "$run/touched.txt" ]; then
     g diff --name-status --no-renames "$bsha" > "$run/touched.paths.txt"   # a rename is a deletion plus an addition here (touched.txt, which the hooks and the signers rule read, is unchanged): a file moved INTO an inert path is still seen leaving its old one
     # a path that is DELETED (or renamed away) is never inert: a check can read a file's existence (a ledger entry citing it), and nothing can tell that from its content; editing or adding an inert path is what the declaration covers
@@ -371,6 +382,7 @@ while :; do
   step=post-tier1-hook; run_hook post-tier1 || stop 12 refused "the post-tier1 hook refused this change (a gate that judges the tree after Tier 1, such as an attack suite; see above)"
   fi
   [ "$inert$reuse" = 00 ] || { t1=0; prev=$bsha; }
+  fi
   # Tier 1 may render generated files: dirty only in generated paths = they were stale: commit them as a commit of the lander (carrying the tip's trailers)
   dirty=$(g status --porcelain | sed 's/^...//'); strays=$(grep -vxFf <(printf '%s\n' "$gen") <<<"$dirty" || true)
   [ -z "$strays" ] || stop 13 tier1 "Tier 1 left changes outside the generated paths: $(echo $strays); not landing."

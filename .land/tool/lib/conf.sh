@@ -9,7 +9,7 @@
 # The keys and their defaults are the stable interface of this tool (README, "Configuration"): conf_defaults sets them, conf_parse reads a file.
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/paths.sh"   # every consumer path, defined once (lib/paths.sh)
 
-land_conf_keys="LAND_BASE LAND_REMOTE LAND_GATES_CMD LAND_TEST_CMD LAND_REGEN_CMD LAND_GEN_CMD LAND_GENERATED_LIST LAND_REQUIRE_TRAILERS
+land_conf_keys="LAND_BASE LAND_REMOTE LAND_GATES_CMD LAND_TEST_CMD LAND_REGEN_CMD LAND_GEN_CMD LAND_GENERATED_LIST LAND_REQUIRE_TRAILERS LAND_AUTHORS
  LAND_CONVENTIONAL LAND_COMMIT_TYPES LAND_PROTECTED LAND_INERT LAND_HOOKS_DIR LAND_LOCALE LAND_ATTEMPTS LAND_DEADLINE LAND_TIER1_TIMEOUT
  LAND_STEP_TIMEOUT LAND_GIT_TIMEOUT LAND_RC_CMD LAND_RC_TIMEOUT LAND_REUSE LAND_AFFECTS_CMD"
 
@@ -31,6 +31,7 @@ conf_defaults() {
   LAND_REGEN_CMD=; LAND_GEN_CMD=                # regenerate generated files: after a conflict in them / always after the rebase
   LAND_GENERATED_LIST=                          # path (in the repository) of a file listing generated paths, one per line, `#` comments
   LAND_REQUIRE_TRAILERS=                        # trailer names every commit must carry, space separated (e.g. Task-ID)
+  LAND_AUTHORS=                                 # the addresses a commit's author AND committer may carry, space separated; none = not checked
   LAND_CONVENTIONAL=1                           # require `type(scope): summary` (or git's own `Revert "..."`)
   LAND_COMMIT_TYPES="feat fix docs chore refactor test perf build ci style revert"
   LAND_PROTECTED=                               # shell patterns (* matches /): the gate-defining set
@@ -70,7 +71,10 @@ conf_validate() {
   [[ "$LAND_REUSE" =~ ^[01]$ ]] || b "LAND_REUSE must be 0 or 1 (is '$LAND_REUSE')"
   [ "$LAND_ATTEMPTS" -ge 1 ] 2>/dev/null || b "LAND_ATTEMPTS must be at least 1 (is '$LAND_ATTEMPTS')"
   [[ "$LAND_REQUIRE_TRAILERS" =~ ^[A-Za-z0-9\ -]*$ ]] || b "LAND_REQUIRE_TRAILERS: trailer names are letters, digits and - separated by spaces"
-  [ -n "$LAND_GATES_CMD$LAND_TEST_CMD" ] || b "neither LAND_GATES_CMD nor LAND_TEST_CMD is set: there is no Tier 1, so nothing could gate a landing"
+  if [ "${LAND_AREAS_ON:-0}" = 1 ]; then   # an areas file (docs/areas.md): Tier 1 is its steps, and the lander never invents a command
+    [ -z "$LAND_GATES_CMD$LAND_TEST_CMD" ] || b "LAND_GATES_CMD and LAND_TEST_CMD are refused beside $LAND_AREAS_FILE: Tier 1 is the steps of the areas"
+    [ -z "$LAND_AFFECTS_CMD" ] || b "LAND_AFFECTS_CMD is refused beside $LAND_AREAS_FILE: the overlap of the areas is the declared dependency"
+  else [ -n "$LAND_GATES_CMD$LAND_TEST_CMD" ] || b "neither LAND_GATES_CMD nor LAND_TEST_CMD is set (and there is no $LAND_AREAS_FILE): there is no Tier 1, so nothing could gate a landing"; fi
   [ -z "$bad" ] || { echo "land.conf: $bad" >&2; return 2; }
 }
 
