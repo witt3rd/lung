@@ -256,12 +256,12 @@ theorem launchEnv_own (ambient : List String) (scratch lungBin repo xro xpath wa
     launchEnv ambient scratch lungBin false repo xro xpath wall members =
       WorkLaunch.envList ambient true { scratch, lungBin, members, repo := none, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall } := rfl
 
-/-- **The orchestrator's own environment**: the review switch unset, the lander's deadline and attempts, the review output; a foreign project also trusts the pool's `repos` for `mise`. -/
+/-- **The orchestrator's own environment**: the lander's deadline and attempts, the review output; a foreign project also trusts the pool's `repos` for `mise`. -/
 def reviewEnv (scratch home : String) (foreign : Bool) : List (String × Option String) :=
-  [("LUNG_REVIEW_ENFORCE", none), ("LAND_DEADLINE", some "3600"), ("LAND_ATTEMPTS", some "30"), ("LUNG_REVIEW_OUT", some (scratch ++ "/review.json"))]
+  [("LAND_DEADLINE", some "3600"), ("LAND_ATTEMPTS", some "30"), ("LUNG_REVIEW_OUT", some (scratch ++ "/review.json"))]
     ++ (if foreign then [("MISE_TRUSTED_CONFIG_PATHS", some (home ++ "/repos"))] else [])
 
-theorem reviewEnv_own (scratch home : String) : (reviewEnv scratch home false).length = 4 := by
+theorem reviewEnv_own (scratch home : String) : (reviewEnv scratch home false).length = 3 := by
   simp [reviewEnv]
 
 theorem reviewEnv_foreign (scratch home : String) : (reviewEnv scratch home true).getLast? = some ("MISE_TRUSTED_CONFIG_PATHS", some (home ++ "/repos")) := by

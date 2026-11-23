@@ -35,7 +35,7 @@ def oldSolo (g : String → Option String) (cwd : String) : SoloSetup :=
   let journal := (g "LUNG_JOURNAL").getD "lung-agent.journal"
   { work, state := (g "LUNG_PY_STATE").getD ((if journal.startsWith "/" then journal else cwd ++ "/" ++ journal) ++ ".py"), readOnlyPaths := oldPaths (g "LUNG_JAIL_RO"),
     protect := (oldPaths (g "LUNG_JAIL_PROTECT")).map (oldProtect work), workReadOnly := (g "LUNG_JAIL_WORK_RO").isSome,
-    pathExtra := (g "LUNG_JAIL_PATH").getD "", network := (g "LUNG_JAIL_NET").isSome, workNamed := g "LUNG_WORKDIR" }
+    pathExtra := (g "LUNG_JAIL_PATH").getD "", network := false, workNamed := g "LUNG_WORKDIR" }
 
 def selfTest : IO UInt32 := do
   let mut bad := 0
@@ -50,8 +50,8 @@ def selfTest : IO UInt32 := do
      ("work", set (set base "LUNG_WORKDIR" "/w") "LUNG_PY_STATE" "/s"),
      ("journal rel", set base "LUNG_JOURNAL" "j/run.journal"), ("journal abs", set base "LUNG_JOURNAL" "/x/run.journal"),
      ("journal and state", set (set base "LUNG_JOURNAL" "/x/run.journal") "LUNG_PY_STATE" "/s"),
-     ("jail", set (set (set (set (set (set base "LUNG_WORKDIR" "/w") "LUNG_JAIL_RO" ":/a::b:") "LUNG_JAIL_PROTECT" ".git:/abs/p::q")
-        "LUNG_JAIL_WORK_RO" "") "LUNG_JAIL_PATH" "/bin") "LUNG_JAIL_NET" "1")]
+     ("jail", set (set (set (set (set base "LUNG_WORKDIR" "/w") "LUNG_JAIL_RO" ":/a::b:") "LUNG_JAIL_PROTECT" ".git:/abs/p::q")
+        "LUNG_JAIL_WORK_RO" "") "LUNG_JAIL_PATH" "/bin")]
   for (name, e) in envs do
     let g := e.get
     for cwd in ["/cwd", "."] do

@@ -19,10 +19,10 @@ open Lean LungSpec.Instances LungSpec.InstancesRead
 def home : IO System.FilePath := do
   pure (System.FilePath.mk (LungSpec.RoleGuard.lungHomeOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")) / "instances")
 
-/-- Is the owner's off switch set right now (`LungSpec.Off.isOff`: `LUNG_QUEUE=off`, or the file `queue.off` beside the index, in `$LUNG_HOME`)? Read at every model call and every member spawn. -/
+/-- Is the owner's off switch set right now (`LungSpec.Off.isOff`: the file `queue.off` beside the index, in `$LUNG_HOME`)? Read at every model call and every member spawn. -/
 def offActive : IO Bool := do
   let home := LungSpec.RoleGuard.lungHomeOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")
-  pure (LungSpec.Off.isOff (← IO.getEnv "LUNG_QUEUE") (← (System.FilePath.mk home / "queue.off").pathExists))
+  pure (LungSpec.Off.isOff (← (System.FilePath.mk home / "queue.off").pathExists))
 
 /-- Every readable entry of the index (no liveness): the files `LungSpec.InstancesRead.indexFiles` names, read, and what `readEntries` makes of them. -/
 def entries (dir : System.FilePath) : IO (Array Instance) := do

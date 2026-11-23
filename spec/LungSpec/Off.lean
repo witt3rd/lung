@@ -7,10 +7,10 @@ import LungSpec.Supervisor
 /-! # The off switch is read where work starts, not only where a tick starts (the incident on chef: a steward leaked past a running tick)
 
 `queue.off` was read once, at the start of a chief's tick; a tick already running, and the stewards it had started, never read it again. The owner's off switch
-(`LUNG_QUEUE=off`, or the file `$LUNG_HOME/queue.off`) is now read at every **call boundary** (before a model call is sent) and at every **member spawn**; `lung-agent stop-all` is
+(the file `$LUNG_HOME/queue.off`) is now read at every **call boundary** (before a model call is sent) and at every **member spawn**; `lung-agent stop-all` is
 the owner's stop to every member of a chief directory.
 
-* **Off is one word** (`isOff`): the environment says `off`, or the file exists.
+* **Off is the file** (`isOff`): `$LUNG_HOME/queue.off` exists.
 * **A call is refused when off, and only then** (`callGate_iff`): a typed `llmFailed` of the class `off` (`callGate_failed`); the call is not sent.
 * **A refused call ends the turn and issues nothing further** (`off_ends_agent`, `off_ends_turn`, `off_no_call`): `off` is not retryable, so the agent fails with the kind
   `off` and its one effect is the report to its commissioner. So after the switch is set the model is asked for **at most the call already in flight**: the next boundary
@@ -19,22 +19,20 @@ the owner's stop to every member of a chief directory.
 * **No member starts when off** (`spawnAllowed_off`): a verb that would start a process is refused whole, before any of its effects (`spawnRefusal`); when on, the gate changes
   nothing (`spawnAllowed_on`, `spawnAllowed_none`).
 
-Not proved: that the handler reads the file and the environment as `isOff` is given them and asks the gate at every boundary (one `if let` in `callModel`, one `if` in each spawn
+Not proved: that the handler reads the file as `isOff` is given it and asks the gate at every boundary (one `if let` in `callModel`, one `if` in each spawn
 path; the incident test runs the shape end to end), and that the provider request already in flight ends (its own timeout bounds it). -/
 namespace LungSpec.Off
 open LungSpec LungSpec.System LungSpec.Instances
 
 /-! ### The word -/
 
-/-- The off switch: `LUNG_QUEUE=off`, or the file `$LUNG_HOME/queue.off` exists. -/
-def isOff (queueEnv : Option String) (offFile : Bool) : Bool := queueEnv == some "off" || offFile
-
-theorem isOff_other (v : String) (h : v ≠ "off") : isOff (some v) false = false := by simp [isOff, h]
+/-- The off switch: the file `$LUNG_HOME/queue.off` exists. -/
+def isOff (offFile : Bool) : Bool := offFile
 
 /-! ### The call boundary -/
 
 /-- The words printed for a call the off switch refused. -/
-def offSay : String := "[core] the off switch is set (LUNG_QUEUE=off or queue.off): the call is not sent (off)"
+def offSay : String := "[core] the off switch is set (queue.off): the call is not sent (off)"
 
 /-- The event a refused call is answered with: the class `off`, no wait asked for. -/
 def callEvent : SEvent := .llmFailed ⟨.off, none⟩
@@ -99,7 +97,7 @@ def spawnAllowed (off : Bool) (starts : Nat) : Bool := !off || starts == 0
 
 /-- The words of a refused spawn: bracketed like every refusal, naming the verb; nothing was started and nothing was recorded. -/
 def spawnRefusal (verb : String) : String :=
-  "[refused: the off switch is set (LUNG_QUEUE=off or queue.off): " ++ verb ++ " would start a member, so it did nothing; the owner lifts the switch]"
+  "[refused: the off switch is set (queue.off): " ++ verb ++ " would start a member, so it did nothing; the owner lifts the switch]"
 
 theorem spawnAllowed_off (n : Nat) (h : 0 < n) : spawnAllowed true n = false := by
   simp [spawnAllowed]; omega
@@ -108,7 +106,7 @@ theorem spawnAllowed_on (n : Nat) : spawnAllowed false n = true := by simp [spaw
 theorem spawnAllowed_none (off : Bool) : spawnAllowed off 0 = true := by simp [spawnAllowed]
 
 theorem spawnRefusal_names (v : String) : ∃ x y, spawnRefusal v = x ++ v ++ y :=
-  ⟨"[refused: the off switch is set (LUNG_QUEUE=off or queue.off): ", " would start a member, so it did nothing; the owner lifts the switch]", by
+  ⟨"[refused: the off switch is set (queue.off): ", " would start a member, so it did nothing; the owner lifts the switch]", by
     simp only [spawnRefusal, String.append_assoc]⟩
 
 /-! ### The spawn boundary, on the two plans that start members

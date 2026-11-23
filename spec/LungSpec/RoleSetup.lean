@@ -22,7 +22,7 @@ open LungSpec LungSpec.RoleGuard
 /-- The variables `setupFor` reads, in the order it read them. -/
 def vars : List String :=
   ["HOME", "LUNG_ROLE", "LUNG_REPO", "LUNG_PROJECT", "LUNG_DEPTH", "LUNG_CHIEF_DIR", "LUNG_MAX_ITEMS", "LUNG_FLEET_DIR", "LUNG_REQUEST", "LUNG_MAX_TASKS",
-   "LUNG_WORKDIR", "LUNG_PY_STATE", "LUNG_JAIL_RO", "LUNG_JAIL_PROTECT", "LUNG_JAIL_WORK_RO", "LUNG_JAIL_PATH", "LUNG_JAIL_NET", "LUNG_JOURNAL", "LUNG_PY_RESUME"]
+   "LUNG_WORKDIR", "LUNG_PY_STATE", "LUNG_JAIL_RO", "LUNG_JAIL_PROTECT", "LUNG_JAIL_WORK_RO", "LUNG_JAIL_PATH", "LUNG_JOURNAL", "LUNG_PY_RESUME"]
 
 /-- What the handler read: the environment as a list of the variables `vars` names and what each held. -/
 abbrev Env := List (String × Option String)
@@ -113,7 +113,7 @@ def soloOf (e : Env) (cwd : String) : SoloSetup :=
   let work := (e.get "LUNG_WORKDIR").getD cwd
   { work, state := stateOf e cwd, readOnlyPaths := splitPaths (e.get "LUNG_JAIL_RO"),
     protect := (splitPaths (e.get "LUNG_JAIL_PROTECT")).map (protectPath work), workReadOnly := (e.get "LUNG_JAIL_WORK_RO").isSome,
-    pathExtra := (e.get "LUNG_JAIL_PATH").getD "", network := (e.get "LUNG_JAIL_NET").isSome, workNamed := e.get "LUNG_WORKDIR" }
+    pathExtra := (e.get "LUNG_JAIL_PATH").getD "", network := false, workNamed := e.get "LUNG_WORKDIR" }
 
 /-- **The plan of a process**: refused by the guard, or the one role its mode names, with its directories and numbers. -/
 def plan (e : Env) (cwd : String) : Plan :=

@@ -5,7 +5,7 @@ import LungSpec.RunFailedCause
 TODAY `pool/claim` decides the item's terminal outcome in shell, in two tables. The first is under the comment "the item's terminal outcome, from TYPED DATA only": the run's typed end
 (`jout`, the JSON `lung-agent outcome` prints, whose `.outcome` is one of `done`, `done_with_assumptions`, `blocked`, `needs_clarification`, and whose `.kind` names a block) and the exit of
 `scripts/task` (`trc`: 0 verified, 1 the finish check failed, 2 nothing committed, 3 the check could not judge, 124 and 137 a kill by the wall, anything else a failure of the task) give the
-pair `(o, k)`; then a `done` without a commit sha becomes `blocked(noChange)`, a `done` with `trc` 0 is `verified`, and `LUNG_LAND=mock` turns a `done` into `landed`. The second is the
+pair `(o, k)`; then a `done` without a commit sha becomes `blocked(noChange)`, and a `done` with `trc` 0 is `verified`. The second is the
 `close.json` jq program (`--argjson spec`): a landed or done item closes as `{outcome: done}`, `needsClarification` as `needs_clarification` with the question, and a block keeps its kind when
 the spec's kind list holds it, else it is `runFailed` with the pool's word in the reason.
 
@@ -14,11 +14,11 @@ This module STATES both as pure functions; the boundary check that compares it w
 
 * `RunEnd` is the typed end: the tag word and, for a block, the kind word. `endOf` reads it from the JSON (an absent or non-string `outcome` is no end: jq prints a non-string as a word
   that no `case` arm knows, which is the same `noOutcome`).
-* `outcomeOf e taskExit sha land` is `(o, k)`, ported quirks included: a `blocked` end with no kind keeps the EMPTY kind (the shell's `jq -r '.kind // empty'`); the line that sets
+* `outcomeOf e taskExit sha` is `(o, k)`, ported quirks included: a `blocked` end with no kind keeps the EMPTY kind (the shell's `jq -r '.kind // empty'`); the line that sets
   `k=verified` for a `done` with exit 0 can change nothing (the table already says so) and is kept; a sha of the empty string is no sha.
 * `closeJson o k` is the object the jq program writes. A `needsClarification` question is `k` as it stands (`$k // "..."` never falls back: an argument is a string, never null).
 
-Proved: `outcomeOf_range` (the whole pair is one of eight fixed pairs, `(landed, verified)`, or a `blocked` pair carrying the run's own kind: the function is
+Proved: `outcomeOf_range` (the whole pair is one of eight fixed pairs, or a `blocked` pair carrying the run's own kind: the function is
 total, it has one value per input, and its range is that finite set of words plus the run's kind), `outcomeOf_noEnd` (no run end gives `(blocked, noOutcome)`),
 `outcomeOf_blocked_kind` (a typed block keeps its kind verbatim), `outcomeOf_no_sha` (no sha: never `done`, never `landed`, so never `(done, verified)`), `outcomeOf_timeout` (exit 124 and exit 137 both
 give `(blocked, timeout)` for a done end), `closeJson_kind_unknown` (a block whose kind is outside the spec's list closes as `runFailed`), `closeJson_kind_known` (inside it, as that kind),
@@ -71,17 +71,13 @@ def noShaStep (sha : Option String) (p : String × String) : String × String :=
 def verifiedStep (trc : Nat) (p : String × String) : String × String :=
   if p.1 = "done" ∧ trc = 0 then (p.1, "verified") else p
 
-/-- Line 3: `LUNG_LAND=mock` turns a `done` into `landed`. -/
-def mockStep (land : String) (p : String × String) : String × String :=
-  if p.1 = "done" ∧ land = "mock" then ("landed", p.2) else p
+/-- The whole outcome, given the done table: the two lines after the `case`. -/
+def outcomeWith (tbl : Nat → String × String) (e : Option RunEnd) (taskExit : Nat) (sha : Option String) : String × String :=
+  verifiedStep taskExit (noShaStep sha (tableWith tbl e taskExit))
 
-/-- The whole outcome, given the done table: the three lines after the `case`. -/
-def outcomeWith (tbl : Nat → String × String) (e : Option RunEnd) (taskExit : Nat) (sha : Option String) (land : String) : String × String :=
-  mockStep land (verifiedStep taskExit (noShaStep sha (tableWith tbl e taskExit)))
-
-/-- **The item's terminal outcome `(o, k)`** from the run's typed end, the exit of `scripts/task`, the commit sha (none or empty: no commit) and the value of `LUNG_LAND` (empty when unset). -/
-def outcomeOf (e : Option RunEnd) (taskExit : Nat) (sha : Option String) (land : String) : String × String :=
-  outcomeWith doneTable e taskExit sha land
+/-- **The item's terminal outcome `(o, k)`** from the run's typed end, the exit of `scripts/task`, and the commit sha (none or empty: no commit). -/
+def outcomeOf (e : Option RunEnd) (taskExit : Nat) (sha : Option String) : String × String :=
+  outcomeWith doneTable e taskExit sha
 
 /-- The kinds the spec holds (`Outcome.Kind.all`), as the claim's `--argjson spec` list. -/
 def specKinds : List String :=
@@ -101,23 +97,20 @@ def closeWith (known : String → Bool) (o k : String) : Json :=
 /-- **The `close.json` object** the claim writes for an item whose outcome is `(o, k)`. -/
 def closeJson (o k : String) : Json := closeWith (fun k => decide (k ∈ specKinds)) o k
 
-/-- The pairs the whole function can give besides a block's own kind: eight fixed pairs for the first table, and `(landed, verified)` after the mock landing. -/
+/-- The pairs the whole function can give besides a block's own kind: eight fixed pairs for the table. -/
 def fixedPairs : List (String × String) :=
   [("done", "verified"), ("blocked", "finishCheckFailed"), ("blocked", "noChange"), ("needsClarification", "finishUnjudged"),
    ("blocked", "timeout"), ("blocked", "taskFailed"), ("needsClarification", "agentAsked"), ("blocked", "noOutcome")]
 
-/-- A pair of the first table: one of the eight, or a block with any kind. -/
-def InRange0 (p : String × String) : Prop := p ∈ fixedPairs ∨ ∃ k, p = ("blocked", k)
-
-/-- A pair of the range: one of the eight, `(landed, verified)`, or a block with any kind. -/
-def InRange (p : String × String) : Prop := p ∈ fixedPairs ∨ p = ("landed", "verified") ∨ ∃ k, p = ("blocked", k)
+/-- A pair of the range: one of the eight, or a block with any kind. -/
+def InRange (p : String × String) : Prop := p ∈ fixedPairs ∨ ∃ k, p = ("blocked", k)
 
 theorem doneTable_mem (n : Nat) : doneTable n ∈ fixedPairs := by
   unfold doneTable
   split <;> simp [fixedPairs]
 
-theorem tableWith_range (e : Option RunEnd) (trc : Nat) : InRange0 (tableWith doneTable e trc) := by
-  unfold InRange0 tableWith
+theorem tableWith_range (e : Option RunEnd) (trc : Nat) : InRange (tableWith doneTable e trc) := by
+  unfold InRange tableWith
   cases e with
   | none => left; simp [fixedPairs]
   | some r =>
@@ -127,15 +120,15 @@ theorem tableWith_range (e : Option RunEnd) (trc : Nat) : InRange0 (tableWith do
       · right; exact ⟨r.kind.getD "", by simp [h2]⟩
       · by_cases h3 : r.tag = "needs_clarification" <;> left <;> simp [h1, h2, h3, fixedPairs]
 
-theorem noShaStep_range (sha : Option String) (p : String × String) (h : InRange0 p) : InRange0 (noShaStep sha p) := by
-  unfold InRange0 at h ⊢
+theorem noShaStep_range (sha : Option String) (p : String × String) (h : InRange p) : InRange (noShaStep sha p) := by
+  unfold InRange at h ⊢
   unfold noShaStep
   split
   · left; simp [fixedPairs]
   · exact h
 
-theorem verifiedStep_range (trc : Nat) (p : String × String) (h : InRange0 p) : InRange0 (verifiedStep trc p) := by
-  unfold InRange0 at h ⊢
+theorem verifiedStep_range (trc : Nat) (p : String × String) (h : InRange p) : InRange (verifiedStep trc p) := by
+  unfold InRange at h ⊢
   unfold verifiedStep
   split
   · rename_i hd
@@ -145,67 +138,54 @@ theorem verifiedStep_range (trc : Nat) (p : String × String) (h : InRange0 p) :
     · subst h; simp at hd
   · exact h
 
-theorem mockStep_range (land : String) (p : String × String) (h : InRange0 p) : InRange (mockStep land p) := by
-  unfold InRange0 at h
-  unfold InRange mockStep
-  split
-  · rename_i hd
-    rcases h with h | ⟨k, h⟩
-    · simp only [fixedPairs, List.mem_cons, List.not_mem_nil, or_false] at h
-      rcases h with h | h | h | h | h | h | h | h <;> subst h <;> simp_all [fixedPairs]
-    · subst h; simp at hd
-  · rcases h with h | ⟨k, h⟩
-    · left; exact h
-    · right; right; exact ⟨k, h⟩
-
-/-- **Total, one value per input, a finite range**: the outcome is one of the eight fixed pairs (`fixedPairs`), `(landed, verified)`, or `blocked` with the kind the run itself typed. -/
-theorem outcomeOf_range (e : Option RunEnd) (trc : Nat) (sha : Option String) (land : String) : InRange (outcomeOf e trc sha land) := by
+/-- **Total, one value per input, a finite range**: the outcome is one of the eight fixed pairs (`fixedPairs`), or `blocked` with the kind the run itself typed. -/
+theorem outcomeOf_range (e : Option RunEnd) (trc : Nat) (sha : Option String) : InRange (outcomeOf e trc sha) := by
   unfold outcomeOf outcomeWith
-  exact mockStep_range _ _ (verifiedStep_range _ _ (noShaStep_range _ _ (tableWith_range e trc)))
+  exact verifiedStep_range _ _ (noShaStep_range _ _ (tableWith_range e trc))
 
 /-- Witness: the range is met by an ordinary input. -/
-example : InRange (outcomeOf (some { tag := "done" }) 0 (some "abc1234") "") := outcomeOf_range _ _ _ _
+example : InRange (outcomeOf (some { tag := "done" }) 0 (some "abc1234")) := outcomeOf_range _ _ _
 
-example : outcomeOf (some { tag := "done" }) 0 (some "abc1234") "" = ("done", "verified") := by decide
+example : outcomeOf (some { tag := "done" }) 0 (some "abc1234") = ("done", "verified") := by decide
 
-/-- **No run end at all** is `(blocked, noOutcome)`, whatever the exit, the sha and `LUNG_LAND`. -/
-theorem outcomeOf_noEnd (trc : Nat) (sha : Option String) (land : String) : outcomeOf none trc sha land = ("blocked", "noOutcome") := by
-  simp [outcomeOf, outcomeWith, tableWith, noShaStep, verifiedStep, mockStep]
+/-- **No run end at all** is `(blocked, noOutcome)`, whatever the exit and the sha. -/
+theorem outcomeOf_noEnd (trc : Nat) (sha : Option String) : outcomeOf none trc sha = ("blocked", "noOutcome") := by
+  simp [outcomeOf, outcomeWith, tableWith, noShaStep, verifiedStep]
 
-example : outcomeOf none 0 (some "abc") "mock" = ("blocked", "noOutcome") := outcomeOf_noEnd _ _ _
+example : outcomeOf none 0 (some "abc") = ("blocked", "noOutcome") := outcomeOf_noEnd _ _
 
-/-- **A typed block keeps its kind verbatim**, whatever the exit, the sha and `LUNG_LAND`. -/
-theorem outcomeOf_blocked_kind (k : String) (trc : Nat) (sha : Option String) (land : String) :
-    outcomeOf (some { tag := "blocked", kind := some k }) trc sha land = ("blocked", k) := by
-  simp [outcomeOf, outcomeWith, tableWith, noShaStep, verifiedStep, mockStep]
+/-- **A typed block keeps its kind verbatim**, whatever the exit and the sha. -/
+theorem outcomeOf_blocked_kind (k : String) (trc : Nat) (sha : Option String) :
+    outcomeOf (some { tag := "blocked", kind := some k }) trc sha = ("blocked", k) := by
+  simp [outcomeOf, outcomeWith, tableWith, noShaStep, verifiedStep]
 
-example : outcomeOf (some { tag := "blocked", kind := some "redBase" }) 0 (some "abc") "mock" = ("blocked", "redBase") := outcomeOf_blocked_kind _ _ _ _
+example : outcomeOf (some { tag := "blocked", kind := some "redBase" }) 0 (some "abc") = ("blocked", "redBase") := outcomeOf_blocked_kind _ _ _
 
 theorem tableWith_not_landed (e : Option RunEnd) (trc : Nat) : (tableWith doneTable e trc).1 ≠ "landed" := by
   have h := tableWith_range e trc
-  unfold InRange0 at h
+  unfold InRange at h
   rcases h with h | ⟨k, h⟩
   · simp only [fixedPairs, List.mem_cons, List.not_mem_nil, or_false] at h
     rcases h with h | h | h | h | h | h | h | h <;> rw [h] <;> simp
   · rw [h]; simp
 
 /-- **A done end with no commit is never `(done, verified)`** (and never `landed`): no sha, or the empty one, makes it `blocked(noChange)` when the exit table said done. -/
-theorem outcomeOf_no_sha (e : Option RunEnd) (trc : Nat) (sha : Option String) (land : String) (h : sha.getD "" = "") :
-    (outcomeOf e trc sha land).1 ≠ "done" ∧ (outcomeOf e trc sha land).1 ≠ "landed" := by
-  unfold outcomeOf outcomeWith mockStep verifiedStep noShaStep
+theorem outcomeOf_no_sha (e : Option RunEnd) (trc : Nat) (sha : Option String) (h : sha.getD "" = "") :
+    (outcomeOf e trc sha).1 ≠ "done" ∧ (outcomeOf e trc sha).1 ≠ "landed" := by
+  unfold outcomeOf outcomeWith verifiedStep noShaStep
   have hl := tableWith_not_landed e trc
   generalize tableWith doneTable e trc = p at hl
   simp only [h, and_true]
   by_cases hp : p.1 = "done" <;> simp [hp, hl]
 
-example : outcomeOf (some { tag := "done" }) 0 none "mock" = ("blocked", "noChange") := by decide
+example : outcomeOf (some { tag := "done" }) 0 none = ("blocked", "noChange") := by decide
 
 /-- **A killed task** (exit 124 or 137) of a done end is `(blocked, timeout)`. -/
-theorem outcomeOf_timeout (r : RunEnd) (h : r.tag = "done" ∨ r.tag = "done_with_assumptions") (sha : Option String) (land : String) :
-    outcomeOf (some r) 124 sha land = ("blocked", "timeout") ∧ outcomeOf (some r) 137 sha land = ("blocked", "timeout") := by
-  simp [outcomeOf, outcomeWith, tableWith, doneTable, h, noShaStep, verifiedStep, mockStep]
+theorem outcomeOf_timeout (r : RunEnd) (h : r.tag = "done" ∨ r.tag = "done_with_assumptions") (sha : Option String) :
+    outcomeOf (some r) 124 sha = ("blocked", "timeout") ∧ outcomeOf (some r) 137 sha = ("blocked", "timeout") := by
+  simp [outcomeOf, outcomeWith, tableWith, doneTable, h, noShaStep, verifiedStep]
 
-example : outcomeOf (some { tag := "done_with_assumptions" }) 137 (some "abc") "" = ("blocked", "timeout") := by decide
+example : outcomeOf (some { tag := "done_with_assumptions" }) 137 (some "abc") = ("blocked", "timeout") := by decide
 
 /-- **A block outside the spec's list closes as `runFailed`**, with the pool's word in the reason. -/
 theorem closeJson_kind_unknown (o k : String) (ho : o = "blocked") (hk : k ∉ specKinds) :

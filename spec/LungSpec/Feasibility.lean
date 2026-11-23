@@ -79,9 +79,6 @@ def World.facts (w : World) (base : Base) : Facts :=
 
 /-! ### The probe of the finish gate on the base (the handler runs it; every decision about it is here) -/
 
-/-- The operator's probe command (`LUNG_BASE_PROBE`); an empty or unset one is none: the base is then `unknown`, which never refuses. -/
-def probeCmd (env : Option String) : Option String := env.filter (· ≠ "")
-
 /-- The probe is run by `timeout`, 900 seconds, under `bash -c`, in the primary clone. -/
 def probeArgv (cmd : String) : List String := ["900", "bash", "-c", cmd]
 
