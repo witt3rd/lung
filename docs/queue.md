@@ -113,7 +113,7 @@ Type=oneshot
 WorkingDirectory=%h/src/witt3rd/lung            # the clone of witt3rd/lung on main (Host: chef): the tick's own checkout, never a worktree anyone edits
 Environment=LUNG_HOME=%h/.lung LUNG_CHIEF_DIR=%h/.lung/chief/lung LUNG_REPO=%h/src/witt3rd/lung
 Environment=LUNG_AGENT=%h/.lung/bin/lung-agent     # the PINNED binary: a copy made by the owner's step below; never the build output
-Environment=LUNG_LEDGER=file:%h/.lung/queue/ledger # gh:witt3rd/lung#CHARTER once the charter issue exists; LUNG_LEDGER_WRITE stays unset (off) until then
+Environment=LUNG_LEDGER=file:%h/.lung/queue/ledger # gh:witt3rd/lung#CHARTER once the charter issue exists
 Environment=LUNG_PROVIDER=github-copilot LUNG_MODEL=claude-sonnet-5.5 LUNG_MODEL_VALIDATOR=openrouter:deepseek/deepseek-v4.1-flash-1017
 Environment=LUNG_MAX_ITEMS=2 LUNG_MAX_TASKS=3 LUNG_CALLS_PER_HOUR=120 LUNG_BUDGET=400000 CHIEF_RUN_TIMEOUT=1800 LUNG_PR_WRITE=1
 Environment=LUNG_GATE_TIER1="bash %h/.lung/bin/tier1-clean" LUNG_TASK_BIN=%h/.lung/bin/lung-agent LUNG_TASK_JOURNALS=%h/.lung/chief/lung/journals
@@ -147,12 +147,6 @@ WantedBy=timers.target
 
 The timer (15 min) is installed through fleet-ops, never by hand; nothing in this repo installs a unit. Offline test: `scripts/test_chief_run.sh` (Tier 1; mock
 model, stub steward; empty charter => zero model calls).
-
-## Shadow (decision 0016, slice W3)
-With `LUNG_WAKE_SHADOW=1` (default off; only with a pinned binary that has `lung-agent wake`) each tick, after it has decided (off, refused, idle, working, pre-check failed), asks `lung-agent wake` the same
-question, read-only (`LUNG_WAKE_HELD=1`: it is under this runner's lock; no provider and no key, so an older binary that reads `wake` as a prompt cannot spend) and appends one line to
-`$LUNG_CHIEF_DIR/wake-shadow.log`: `<UTC> same|DIFF old=[...] new=[...]` (the last 10,000 lines are kept: `LUNG_WAKE_SHADOW_KEEP`). It never changes what the tick does: the pre-check above stays the decision until a clean soak (a day with no DIFF), after which
-the timer producer (T1) and the deletion of this pre-check (T4) follow. Read it with `grep -c DIFF wake-shadow.log`.
 
 ## Order of a re-pin (decision 0016, slice S3: the stamped inbox)
 Since S3 every writer of an inbox (`lung-agent stop`, a steward steering its crew, the chief steering a steward, a finished member reporting back) files an **envelope**; an agent reads it by its stamp, and a stop is

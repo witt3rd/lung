@@ -188,40 +188,6 @@ def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : Str
   IO.println s!"fleet: {n} agents, {done} finished, wall {t1 - t0} ms (first reply at {doneAt.getD 0 0} ms, last at {doneAt.getD (doneAt.size - 1) 0} ms)"
   return if done == n then 0 else 1
 
-/-- `--ingress N`: route N synthetic environment events through the spec's `route` (admission policy, then
-pass-through to subscribed workers, then the router) and count what reached a model. Five sources: 0-2
-respond-to-explicit-only (chat), 3 candidate (CI), 4 ignored (a noisy bot); 50 threads, 12 of them owned. -/
-def ingressDemo (n : Nat) : IO UInt32 := do
-  let pol : LungSpec.Policy := fun s => if s ≤ 2 then .explicitOnly else if s == 3 then .candidate else .ignore
-  let router : Nat := 1
-  -- workers 100.. each subscribe to one owned thread (threads 0..11); thread 5 is also followed by worker 200
-  let subs : LungSpec.Subs := fun th =>
-    if th < 12 then (if th == 5 then [100 + th, 200] else [100 + th]) else []
-  let mut seed : Nat := 12345
-  let next (x : Nat) : Nat := (x * 1103515245 + 12345) % 2147483648
-  let mut dropped := 0
-  let mut fast := 0
-  let mut slow := 0
-  let mut baseline := 0          -- model decisions if every event went through the router
-  let t0 ← IO.monoMsNow
-  for _ in [0:n] do
-    seed := next seed; let src := (seed / 65536) % 5
-    seed := next seed; let th := (seed / 65536) % 50
-    seed := next seed; let expl := (seed / 65536) % 10 == 0     -- 1 in 10 addresses the agent
-    let t : LungSpec.Trigger := ⟨src, th, expl, .ref 0 20⟩
-    baseline := baseline + 1
-    match LungSpec.route pol subs router t with
-    | [] => dropped := dropped + 1
-    | [r] => if r == router then slow := slow + 1 else fast := fast + 1
-    | _ => fast := fast + 1
-  let t1 ← IO.monoMsNow
-  IO.println s!"ingress: {n} events in {t1 - t0} ms"
-  IO.println s!"  dropped by the fast path (no model, no wake): {dropped} ({dropped * 100 / n}%)"
-  IO.println s!"  passed straight to subscribed workers (no router call): {fast}"
-  IO.println s!"  reached the router (one model decision each): {slow}"
-  IO.println s!"  router decisions avoided vs sending everything to the router: {baseline - slow} of {baseline} ({(baseline - slow) * 100 / baseline}%)"
-  return 0
-
 /-- `--watchdog N`: N mock agents, every fifth one hung (its model call never returns). A virtual clock ticks every
 500 ms; the watchdog (spec `Watchdog.lean`) observes progress, steers a stalled worker twice, then cancels it, and the
 runtime aborts the hung call. Shows hung agents being found and ended while healthy ones are untouched. -/
@@ -335,7 +301,6 @@ def main (args : List String) : IO UInt32 := do
     let cpf := routeF.copilot
     let limF ← Lung.resolveLimits base key model cpf
     return ← fleet ((args.getD 1 "5").toNat!) (args.getD 2 "Say hello.") cpf base model key limF
-  if args.head? == some "--ingress" then return ← ingressDemo ((args.getD 1 "100000").toNat!)
   if args.head? == some "--watchdog" then return ← watchdogDemo ((args.getD 1 "1000").toNat!)
   if args.head? == some "--speculate" then return ← speculateDemo ((args.getD 1 "1000").toNat!)
   if args.head? == some "--swarm" then return ← swarm ((args.getD 1 "1000").toNat!) ((args.getD 2 "1").toNat!)
@@ -343,5 +308,5 @@ def main (args : List String) : IO UInt32 := do
     IO.println (LungSpec.Policy.redactText (args.getD 1 ""))
     return 0
   if args.head? == some "--intake" then return ← admitDemo (args.getD 1 "") ((args.getD 2 "2000").toNat!)
-  IO.eprintln "lung-sim: scale and fleet simulations of the verified runtime (not the agent; the agent is lung-agent).\n  --swarm N ROUNDS | --watchdog N | --ingress N | --speculate N | --fleet N PROMPT (real calls) | --intake FILE CAP | --redact TEXT"
+  IO.eprintln "lung-sim: scale and fleet simulations of the verified runtime (not the agent; the agent is lung-agent).\n  --swarm N ROUNDS | --watchdog N | --speculate N | --fleet N PROMPT (real calls) | --intake FILE CAP | --redact TEXT"
   return 2
