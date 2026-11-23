@@ -4,7 +4,7 @@ import LungSpec.ShellGlob
 
 `scripts/protected-jail.sh ROOT [REV]` prints the set of paths a crew's jail keeps read-only for ONE repository: that repository's own lander files and signing keys, nothing else. The
 script is the definition; this module is the same decision as a pure function, over the text of the two files it reads and the repository's file list, so that the set can be proved about
-(`protectedSet`) instead of only run. Nothing imports it yet: it is the spec of the script, unwired (branch by abstraction).
+(`protectedSet`) instead of only run. This is the spec of the script.
 
 What the script decides, in order:
 1. **Which list.** The repository's own `scripts/protected-paths.txt` when it has one: its plain entries are all kept, because the list is this repository's own. Else the LAST

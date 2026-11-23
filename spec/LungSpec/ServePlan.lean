@@ -4,7 +4,7 @@ import LungSpec.WorkSpec
 /-! # LungSpec.ServePlan: the supervised run's spec, composed from a claim (decision 0043, slice 5)
 
 TODAY `pool/claim` (the supervised branch, lines 168-180: `jq -n --argjson wcmd .. --argjson msg .. --arg what "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" .. '{queue:"pool", msg:$msg, ..}' > "$r/run-spec.json"`)
-builds the spec that `lung-dispatch run` reads. This module STATES that spec as a pure function of the claim and of the facts the shell holds when it builds it, **unwired**: nothing imports it, and `Lung.ServePlanCheck`
+builds the spec that `lung-dispatch run` reads. This module STATES that spec as a pure function of the claim and of the facts the shell holds when it builds it; `Lung.ServePlanCheck`
 compares it with the real `jq` program of the claim on a fixed corpus.
 
 * `Claim`: the item and its delivery (`id`, `msg`, `gen`, `project`, `intent`, `host`). `Facts`: what the process holds (`home`, `keepRoot` = `LUNG_KEEP_RUN`, `cwd`, the lease, the beat, the clock, and the host

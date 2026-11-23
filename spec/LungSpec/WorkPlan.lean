@@ -8,8 +8,7 @@ import LungSpec.MemoryBanks
 /-! # LungSpec.WorkPlan: the worker's plan, assembled from the landed specs (decision 0043, slice 3; roadmap section 3)
 
 TODAY `pool/claim` holds the worker's plan in a few hundred lines of shell: it reads the item with a `jq` per field, the profile with a `jq` per number (and defaults the missing ones), picks the branch
-with a loop, builds the agent's environment, the prompt and the orchestrator's spec. Each piece is now a landed pure function; this module is the ONE place that composes them, **unwired**: nothing in
-`impl/` imports it, and `Lung.WorkPlanCheck` compares it, case by case, with the same functions called one by one.
+with a loop, builds the agent's environment, the prompt and the orchestrator's spec. Each piece is now a landed pure function; this module is the ONE place that composes them, and `Lung.WorkPlanCheck` compares it, case by case, with the same functions called one by one.
 
 * `Facts`: what only the host knows and no JSON holds: the task id, the host (the mesh the agent's `LUNG_MESH` names), the scratch, workdir and journal paths, the `lung` binary path, the lander command,
   the agent's command and its working directory, plus the four things the pieces need that the shell reads off the machine: the branch names already taken (`taken`), the session switch, the router's

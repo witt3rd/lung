@@ -4,8 +4,7 @@ import LungSpec.JsonRead
 
 `LungSpec.MemoryPort` is lung's port for memory (notes, scopes, append-only writes). This module is the PROTOCOL a remote provider speaks to it, written the way `JudgeWire` writes the Judge's:
 the request and response types, an encoder and a decoder with round-trip theorems, a decoder that FAILS CLOSED, the scope check lung runs on what comes back, and the fence that quotes records into
-the context as data. The provider is treated like the model provider: remote, possibly wrong, never trusted for safety (report of 2026-11-21, sections 4.2 and 4.3). **Unwired**: nothing in `impl/`
-or the agent machine imports it; behaviour does not change. No length bound on any text (lung's rule: nothing refused for size).
+the context as data. The provider is treated like the model provider: remote, possibly wrong, never trusted for safety (report of 2026-11-21, sections 4.2 and 4.3). No length bound on any text (lung's rule: nothing refused for size).
 
 Two parts, kept apart so the first can move upstream to `vbm-memory` (M2) unchanged:
 

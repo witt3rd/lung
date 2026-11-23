@@ -42,7 +42,7 @@ the harness's own kind that decodes back to itself (`stopOutcome_ok`, `stopOutco
 **What is not proved**: that the provider reports the cost it reports, and that the decisions endpoint answers at all
 (boundaries, `docs/trust-boundary.md`); that the handler reads the variables these settings name and calls the judge
 (`impl/Lung/Spend.lean`); and the exactness of a provider's number against its own arithmetic (that is
-`LungSpec.Money`'s, not this module's). Unwired: nothing here reads the environment, a clock, a socket or a file. -/
+`LungSpec.Money`'s, not this module's). Nothing here reads the environment, a clock, a socket or a file. -/
 namespace LungSpec
 namespace SpendRun
 

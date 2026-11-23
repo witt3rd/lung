@@ -1,6 +1,6 @@
 /-! # LungSpec.WorkSetup: the worker's setup steps and what each failure becomes
 
-The setup of `pool/claim` between the heading "(6) run" and the agent launch, as a proved state machine (decision 0043; UNWIRED: nothing imports this module yet; `Lung.WorkSetupCheck` compares it with a bash
+The setup of `pool/claim` between the heading "(6) run" and the agent launch, as a proved state machine (decision 0043; `Lung.WorkSetupCheck` compares it with a bash
 reimplementation of the claim's sequence). Each step runs once, in this order, and the first that fails reports a typed `blocked` end (`fin '{"outcome":"blocked","kind":K}'`) and exits: no later step runs.
 
 | step       | claim                                                                                 | runs when                                   | kind on failure     |

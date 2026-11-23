@@ -5,7 +5,7 @@ import LungSpec.Requeue
 import LungSpec.PoolEvent
 /-! # LungSpec.FleetProject: the projection from the pool's rows to the console's `FleetView` sections (decisions 0054 principle 2, 0055 consequence 4), as a pure spec
 
-STATUS: unwired (nothing in `impl/` imports it). The spec lands first, the wiring after. `FleetView` says what a view IS (keyed sections, a delta between two views); this module says what the pool's rows MAKE of it, as
+`FleetView` says what a view IS (keyed sections, a delta between two views); this module says what the pool's rows MAKE of it, as
 proved functions of typed rows, a charter and a time that is a PARAMETER (`now`): nothing here reads a clock, a file or a word of prose.
 
 THE ROW THE BOARD NEEDS (agreed with the console's TypeScript contract; names are the JSON keys): `QueueRow` = `id`, `project`, `title`, `state` (`ready` | `held` | `claimed` | `landed` | `blocked` | `cancelled`), `priority`,

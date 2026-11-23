@@ -4,8 +4,6 @@ import Std.Data.TreeMap.Raw.WF
 import LungSpec.WorkItem
 /-! # LungSpec.Addressing: the address of an inbox item (decision 0029, "The inbox"; 0028), as a pure spec
 
-STATUS: unwired (nothing imports it; no `impl/` binds it yet). The spec lands first, the wiring after.
-
 ONE queue, items addressed by an OPTIONAL identity. Today's pool items (`LungSpec.WorkItem`: `intent`, `done_when`, `files`, `project`, ...) have none of the new fields and stay valid: the new fields are all
 optional and live in the SAME JSON object. The five fields (each an optional string; absent and null are none):
 

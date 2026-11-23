@@ -8,7 +8,7 @@ This module is **plain DATA**: the two questions as strings and lists, the state
 the words the run's events are rendered to. The **wire encoding is another module's job**: nothing here builds JSON,
 opens a socket, or names a provider, a model or an endpoint.
 
-`SpendQuestions` is imported by no `impl/` module (unwired), and it holds no code that decides anything: the table
+`SpendQuestions` holds no code that decides anything: the table
 in `LungSpec.Spend` decides what an answer means.
 -/
 namespace LungSpec

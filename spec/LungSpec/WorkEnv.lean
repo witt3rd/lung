@@ -3,8 +3,7 @@ import LungSpec.CacheMark
 
 TODAY `pool/claim` builds the agent's environment in shell: `aenv=(...)` right after the comment "TWO environments (S1 finding)", then the `LUNG_MODEL` after the worker branch, then the
 router's members, the class's cache word, the session switch and the fuse members, up to `launch="env ${aenv[*]}$ltail"`. This module STATES that decision as one pure function, `agentEnv`,
-over a host profile, an item, the router's answer and the two switches (session, orchestrated). **Nothing calls it**: it is unwired (decision 0043 slice 2 lands the spec first, as a module no
-`impl/` imports), and the boundary check that compares it with the real shell is `Lung.WorkEnvCheck`.
+over a host profile, an item, the router's answer and the two switches (session, orchestrated), and the boundary check that compares it with the real shell is `Lung.WorkEnvCheck`.
 
 The result is a LIST of key/value members in the order the shell builds them, because order is the semantics: `env A=1 A=2 cmd` runs `cmd` with `A=2`, so **a later member wins**. The route's
 model therefore has to come after the profile's, and the profile's after its `agent_env`.

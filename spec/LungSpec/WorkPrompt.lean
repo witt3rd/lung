@@ -1,7 +1,7 @@
 import Std.Data.String.ToNat
 /-! # LungSpec.WorkPrompt: the worker's prompt and a dollar amount in picodollars
 
-Two small pure functions of the worker's preparation (decision 0043, slice 3), UNWIRED: nothing imports this module yet; `Lung.WorkPromptCheck` compares it with the real bash and jq of `pool/claim`.
+Two small pure functions of the worker's preparation (decision 0043, slice 3); `Lung.WorkPromptCheck` compares it with the real bash and jq of `pool/claim`.
 
 ## `prompt`
 `pool/claim` (the variable `prompt=` after the comment "PREBUILD (S1 finding)") writes the intent, a blank line, `Done when: ` and the done-when text, a line `Files: ` and the files list (or the word `discover`),

@@ -1,7 +1,5 @@
 /-! # LungSpec.SortCore: one proved sorting adapter over Lean's core (decision 0062, "the first consolidation")
 
-STATUS: unwired (no module imports it yet; separate items migrate the ten hand-written insertion sorts onto it and delete them).
-
 Ten modules of this repository each define their own insertion sort with their own sortedness and permutation proofs. Lean's CORE already ships `List.mergeSort` (`Init.Data.List.Sort`)
 with its lemmas, so nothing here re-implements a sort: `sortBy` IS `List.mergeSort`, and every theorem below is a statement in the shape the ten modules use, closed by a core lemma.
 Nothing in this file is specific to a product (`incubating: candidate vbm-sort-core`, decision 0062: a second repository that uses it makes it a family library).

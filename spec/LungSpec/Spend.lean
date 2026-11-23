@@ -37,7 +37,7 @@ What is **not** proved: that the provider reports the cost it reports, or that i
 consumed (a boundary, `docs/trust-boundary.md`); how the wire carries `usage.cost` (another module); that a judge's
 probability is calibrated (that is `LungSpec.Judge`'s table and the captain's thresholds, decision 0026).
 
-**Unwired**: no `impl/` module imports this file, and nothing here performs I/O, reads a clock, or names a vendor, a
+Nothing here performs I/O, reads a clock, or names a vendor, a
 model or a limit: every limit is a parameter. -/
 namespace LungSpec
 namespace Spend

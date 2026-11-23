@@ -5,7 +5,7 @@ import LungSpec.WorkItem
 Every agent is an ephemeral instance of a profile. A worker has no identity. An identity (Cookie, Forge, a project's steward, a portfolio's chief) is a NAME FOR A MEMORY and an inbox address; many instances of one
 identity may run at once (no exclusivity, no lease, no fencing). Memory has scopes: the CLASS (what any instance of a profile learns), a DOMAIN (a project, a tool, a system, a person) and an IDENTITY (only for an
 identity-bearing agent). An instance reads from and writes to the scopes it is attached to: a worker, class + the domain of its item; a being, class + domain + identity. The identity registry is DATA: name -> profile,
-memory banks, orientation (the path of its `AGENTS.md`). This is the EXPAND half of expand-and-contract: the older `Mesh` model stays until a later change contracts it. Pure, unwired: nothing imports it.
+memory banks, orientation (the path of its `AGENTS.md`). This is the EXPAND half of expand-and-contract: the older `Mesh` model stays until a later change contracts it. Pure.
 
 * `Identity`, `Registry`, `Refusal` (typed: `missing` / `wrongType` name a field, `duplicate` and `notName` name an id, `unknown` names an identity the registry lacks).
 * `Registry.make` refuses a duplicate id and an id that is not a name (`LungSpec.WorkItem.validProject`: one path component of letters, digits, `.`, `_`, `-`); `Registry.find?` looks an id up.

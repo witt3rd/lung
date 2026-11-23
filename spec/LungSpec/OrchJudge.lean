@@ -39,8 +39,7 @@ end (`## Non-vacuity`), where each of the three answers is produced.
 the captain's calibration data), that a host reaches the endpoint at all (`docs/trust-boundary.md`), and that a caller
 sends `answerOf` the entries of this very set rather than another list.
 
-**Unwired**: no `impl/` module imports this file (`impl/Lung/Orchestrate.lean` speaks `VbmOrchestrator` directly, and
-its judge port is a function of the machine's own `Event`). Pure: no I/O, no clock, no float, no numeric limit, no
+Pure: no I/O, no clock, no float, no numeric limit, no
 regex, no word list; nothing here reads text. -/
 namespace LungSpec
 namespace OrchJudge

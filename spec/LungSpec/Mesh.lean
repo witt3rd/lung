@@ -5,8 +5,7 @@ overlay a base profile. An instance is EPHEMERAL (made for one commission, ends 
 (long-lived, its own identity and memory; its learning reaches the class only if the profile says so). A profile is SPAWNABLE (a pool makes a fresh
 ephemeral instance of it per commission: a coder) or NAMED (instances are made deliberately, by an actor holding the authority to create: a project's
 steward, a being). Any instance may message any instance; a commission to a POOL starts a fresh ephemeral instance of the pool's profile; no profile
-is messaged directly. Authority is grants of named actions (the names are configuration); the principal is an instance and holds every action.
-Unwired: nothing imports this yet. -/
+is messaged directly. Authority is grants of named actions (the names are configuration); the principal is an instance and holds every action. -/
 namespace LungSpec.Mesh
 
 inductive Instancing where | spawnable | named deriving DecidableEq, Repr

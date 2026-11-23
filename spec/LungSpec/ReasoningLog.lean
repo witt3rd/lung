@@ -5,7 +5,7 @@ import LungSpec.CallNumbers
 import LungSpec.ReasoningText
 /-! # The reasoning log: the record of one call's reasoning text and what is written for it (part 2 of 3; part 1 is `LungSpec.ReasoningText`, part 3 `LungSpec.ReasoningTier`)
 
-STATUS: unwired. Decision: `docs/decisions/0021-reasoning-log.md`. The count of reasoning tokens is not here: it is `LungSpec.CallNumbers.Call.reasoning`, the field of the call's `usage` record.
+Decision: `docs/decisions/0021-reasoning-log.md`. The count of reasoning tokens is not here: it is `LungSpec.CallNumbers.Call.reasoning`, the field of the call's `usage` record.
 
 The reasoning TEXT is kept out of the chain, in a file named by its own hash beside the journal (`<journal>.reasoning/<sha256>`, written, then the record that names it): the **record** (`Rec`, journal
 kind `reasoning`, one per call that had any reasoning) keeps the hash and the size, never the text, so the text can leave the host without touching the chain, and the chain still verifies. The model never

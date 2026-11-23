@@ -3,7 +3,7 @@ import Init
 Decision 0026: a Judge is a fast, cheap model asked one typed question, and a **truth table in `spec/`** turns its
 answer into the decision. `Thresholds` is the band in permille naturals (0 to 1000, never floats), `tri p` the band `p`
 falls in, `Judgment` what came back — `answer p`, or `failed`, an ERROR and never an answer — and `decide1`/`decide2`
-apply a total table and **fail closed**: a failed call gives `unjudged`, never a table row and never an accept. Unwired. -/
+apply a total table and **fail closed**: a failed call gives `unjudged`, never a table row and never an accept. -/
 namespace LungSpec
 namespace Judge
 /-- A verdict's band: `no` below, `yes` above, `unsettled` between. Ordered `no < unsettled < yes`. -/

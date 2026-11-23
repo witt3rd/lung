@@ -1,6 +1,6 @@
 import LungSpec.TelemetryEvent
 import LungSpec.SortCore
-/-! # LungSpec.FlightRecord: a run reconstructed from its typed events, with every gap named (decision 0070 V1 and V8; 0054; UNWIRED)
+/-! # LungSpec.FlightRecord: a run reconstructed from its typed events, with every gap named (decision 0070 V1 and V8; 0054)
 
 The supervisor must be able to reconstruct any run from storage alone (V1) and no failure may be silent (V8). This module is the pure reader of that: it takes the typed events of ONE run (`TelemetryEvent.Event`, as the sink delivered them: in any order, at least once), and gives back the run as a `FlightRecord`
 (its events in `seq` order, viewed as phases with their start and end times) or a typed `Refusal`, and it names, with a typed `Gap`, everything that is missing or unexplained. **Nothing imports it** (the spec lands first, a reader is a later item).

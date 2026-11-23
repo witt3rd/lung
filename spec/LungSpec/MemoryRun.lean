@@ -1,6 +1,6 @@
 import Lean.Data.Json
 import LungSpec
-/-! # MemoryRun: what the memory handler does with the provider's bytes, as functions (slice 6 of the Prospecta-as-memory plan; UNWIRED)
+/-! # MemoryRun: what the memory handler does with the provider's bytes, as functions (slice 6 of the Prospecta-as-memory plan)
 
 `MemoryWire` is the protocol, `MemoryPlan` the lifecycle. This module is the middle: the plan EXECUTED. The handler (`Lung.Memory`) is `post` and nothing else (`ask`, `retain` take it as a parameter, in any monad), so
 every decision between "the bytes of a request" and "the typed outcome of a recall or a retain" is here:

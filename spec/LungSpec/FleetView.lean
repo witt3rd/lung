@@ -2,8 +2,6 @@ import Lean.Data.Json
 import Std.Data.String.ToNat
 /-! # LungSpec.FleetView: the console's typed read model and the delta between two views (decisions 0055 consequences 4 to 6, 0054 principle 2), as a pure spec
 
-STATUS: unwired (nothing imports it; no `impl/` binds it yet). The spec lands first, the wiring after.
-
 THE POINT: any UI (a web console on an edge platform, a native observer, a terminal) renders the SAME typed view and receives the SAME typed deltas; the UI never reads lung internals. A view is a set
 of KEYED SECTIONS (portfolio, projects, workers, alerts, queue rows, trend points, digests). A section is a list of `(key, row)` with distinct keys; ORDER IS NOT PART OF A VIEW, so every statement
 about a view is by `lookup`, never by list equality. The delta between two views of one section is a typed list of `Change`s (`upsert` a new or different row, `remove` a key no longer present), and a

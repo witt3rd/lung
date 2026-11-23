@@ -86,7 +86,7 @@ TODAY `pool/claim` reads the item it claimed with one `jq -r` per field over `$i
 `{intent: (.intent // ""), route_class: (.route_class // null), route_reasoning: (.route_reasoning // null)}`. A missing `intent`, `done_when` or `project` becomes the STRING `null`
 (`jq -r` of null), which then goes into the prompt or names a repository. The writer is `pool/enqueue add`, which stores `project`, `intent`, `done_when`, `files` (always: a string, `discover`
 when none), `class`, `priority`, `deps`, `keys`, `needs`, `retries`, and `mock`, `route_class`, `route_reasoning` only when named. The worker uses seven of those; the others
-(`class`, `priority`, `deps`, `keys`, `needs`, `retries`, whatever a later writer adds) are ignored. This part of the module STATES the decoding as a pure function, **unwired**: nothing imports it,
+(`class`, `priority`, `deps`, `keys`, `needs`, `retries`, whatever a later writer adds) are ignored. This part of the module STATES the decoding as a pure function,
 and `Lung.WorkItemCheck` compares it with the real `jq` expressions of the claim on a fixed corpus.
 
 * `Item`: `intent`, `doneWhen`, `project` (strings), `files`, `mock`, `routeClass`, `routeReasoning` (optional strings).

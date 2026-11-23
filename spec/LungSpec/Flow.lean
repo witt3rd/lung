@@ -2,7 +2,7 @@ import LungSpec.Pace
 import LungSpec.SortCore
 /-! # Flow: Little's law on a finite trace, saturating throughput, and a forecast as an interval from history
 
-Decision 0059, principles 5 and 8 (a theory of stewardship). UNWIRED: nothing in `impl/` imports this module. A steward, a dashboard and the scorecard read these functions instead of each writing its own arithmetic. Nothing here names a project, a host or a person.
+Decision 0059, principles 5 and 8 (a theory of stewardship). A steward, a dashboard and the scorecard read these functions instead of each writing its own arithmetic. Nothing here names a project, a host or a person.
 
 **Part 1, Little's law as an identity.** A `Visit` is one item's stay in the system (`arrive ≤ depart`, whole ticks). `inSystem vs t` counts the visits with `arrive ≤ t < depart`; `totalTime vs` adds up the stays; `area vs horizon` adds `inSystem` over the ticks `t < horizon`. The discrete form of L = λW is an identity, not an estimate: when every visit has left by the horizon, the time all visits spent equals the area under the number in the system (`little_identity`). `avg_in_system_mul` states it without division: if the total time is `w` times the count (`w` is the average cycle time) the area is `w` times the count, and an average `l` in the system over the horizon (`l * horizon = area`) satisfies `l * horizon = w * count` (L times the horizon equals the count times W: L = λW with λ = count over horizon).
 

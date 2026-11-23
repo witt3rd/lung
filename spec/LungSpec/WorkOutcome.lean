@@ -9,7 +9,7 @@ pair `(o, k)`; then a `done` without a commit sha becomes `blocked(noChange)`, a
 `close.json` jq program (`--argjson spec`): a landed or done item closes as `{outcome: done}`, `needsClarification` as `needs_clarification` with the question, and a block keeps its kind when
 the spec's kind list holds it, else it is `runFailed` with the pool's word in the reason.
 
-This module STATES both as pure functions. **Nothing calls it** (unwired: the spec lands first); the boundary check that compares it with the real bash `case` and the real jq program is
+This module STATES both as pure functions; the boundary check that compares it with the real bash `case` and the real jq program is
 `Lung.WorkOutcomeCheck`.
 
 * `RunEnd` is the typed end: the tag word and, for a block, the kind word. `endOf` reads it from the JSON (an absent or non-string `outcome` is no end: jq prints a non-string as a word

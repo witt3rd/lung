@@ -18,7 +18,7 @@ part that DECIDES, as proved functions of the worker's typed report (`VbmDispatc
   key `stage_timing` (absent = off, `stageTimingOn`).
 * **A `runFailed` keeps its typed cause** (`RunFailedCause`, study `docs/studies/runfailed-2026-11`): the event copies the `cause` member of the worker's report (`causeOfReport`) when the kind is `runFailed` and the member decodes by the closed, fail-closed reader; an undecodable one is dropped, never guessed, and a body with none carries none (the reader says `unrecorded`). The cause is carried, never decided on (`causeField_other`, `causeOfReport_poolEnd`).
 
-STATUS: unwired (`lung-dispatch run` takes it). Decision 0042. -/
+Decision 0042. -/
 namespace LungSpec.PoolEvent
 open VbmWork VbmDispatcher
 

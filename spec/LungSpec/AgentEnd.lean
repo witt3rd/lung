@@ -5,7 +5,7 @@ A run ends with a typed outcome in its journal, or with none (a wall kill, a cra
 (`scripts/task`'s rule, now a function), reports every other end as it stands, and reports a missing end as a typed `blocked noFinish`: it never reads the run's words to decide. A commit that fails
 is a typed `blocked runFailed` and reports no commit. Whether a done end with nothing to commit is a failure is the orchestrator's (it closes `noProgress`), not decided here.
 
-STATUS: unwired (the orchestrator's interpreter takes it). Decision: `docs/decisions/0040-the-orchestrator-specification.md`. -/
+Decision: `docs/decisions/0040-the-orchestrator-specification.md`. -/
 namespace LungSpec.AgentEnd
 open VbmWork
 

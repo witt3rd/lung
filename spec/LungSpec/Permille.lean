@@ -20,7 +20,7 @@ spelling whose exponent is at most 6 (`(e)`), monotone at **every** exponent (`(
 the tie rounds up (`(a)`).
 Every theorem with a hypothesis comes with a named witness that the hypothesis can hold.
 
-Pure, and **unwired**: no I/O, and nothing imports it but the aggregator. -/
+Pure: no I/O. -/
 namespace LungSpec
 namespace Permille
 

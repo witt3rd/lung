@@ -2,7 +2,7 @@ import LungSpec.TelemetryEvent
 import LungSpec.SortCore
 import LungSpec.FlightRecord
 import VbmJournalProofs.Witness
-/-! # LungSpec.SinkLaws: the contracts of the evidence store and the telemetry sink, with reference models the conformance suites test against (decision 0070 amendment B, V1 to V9; 0054 principle 4; UNWIRED)
+/-! # LungSpec.SinkLaws: the contracts of the evidence store and the telemetry sink, with reference models the conformance suites test against (decision 0070 amendment B, V1 to V9; 0054 principle 4)
 
 Two PORTS (AGENTS.md invariant 3), each a contract in `spec/`, a reference model and a `Conforms` record of the laws any implementation must satisfy. The specification names no vendor, no cloud, no storage product, no machine and no person: an implementation is "a local file", "an object store" or "an analytical database"; decision 0070 names the products, this module names the ports.
 **Nothing imports it** (the spec lands first; the adapters and their conformance suites are later items). Time is an input (`Nat` epoch milliseconds, only carried in events); exact arithmetic on `Nat`; no float, no randomness, no model. Every number that is a design choice (the buffer's capacity `cap`, a sink's `room`) is a parameter the caller supplies: there is no literal in a definition.

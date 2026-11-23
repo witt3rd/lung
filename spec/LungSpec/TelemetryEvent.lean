@@ -1,10 +1,10 @@
 import Lean.Data.Json
 import LungSpec.JsonRead
-/-! # LungSpec.TelemetryEvent: the typed event every part of the harness emits, with its encoding and proofs (decision 0070 V1, V2, V9; 0054 principle 1; UNWIRED)
+/-! # LungSpec.TelemetryEvent: the typed event every part of the harness emits, with its encoding and proofs (decision 0070 V1, V2, V9; 0054 principle 1)
 
 One event is an **envelope** (who, where, when: tenant, run, item, instance, image digest, lung commit, a 1-based `seq` within the run, an epoch-millisecond `at`) and one **kind** from a CLOSED list (a state change, a tool call, a model call, a gate step, a lease event, a resource
 sample, an infrastructure failure with its typed reason, a landing, a block, a verbatim log line, and the COUNTED-LOSS event). The module also states the one JSON object an event is written as, the **fail-closed decoder** that reads it back, and the proofs that tie them.
-**Nothing imports it** (the spec lands first as an unwired module; a sink and a reader are later items). The specification names no vendor, no cloud, no storage product, no machine and no person: the consumers are PORTS (an `analytical sink`, an `object store`, a `queue`).
+The specification names no vendor, no cloud, no storage product, no machine and no person: the consumers are PORTS (an `analytical sink`, an `object store`, a `queue`).
 Every number that is a design choice (a sampling interval, a batch size, a retention) is a field or a parameter the caller supplies; the only constant is the format's own `currentVersion`. Time is an INPUT (`Nat`, epoch milliseconds); no clock, no float, no randomness, no model.
 
 ## What is proved (every theorem has a witness below it)

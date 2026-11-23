@@ -4,7 +4,7 @@ import LungSpec.Policy
 /-! # LungSpec.WorkLaunch: how the agent is launched (decision 0043, slice 3: the harness seams, the launch string, the ambient variables it strips, the agent command)
 
 TODAY `pool/claim` (the orchestrated block, from `launch="env ${aenv[*]}$ltail"` to `agent:{command:["bash","-c",$wrapper,"_",$tooldir,$wall], ...}`) builds the agent's launch in shell. This module STATES it as pure
-functions, **unwired**: nothing imports it, and `Lung.WorkLaunchCheck` compares it with a bash replica of the claim's own lines (and the claim's own wrapper text) on a fixed corpus.
+functions, and `Lung.WorkLaunchCheck` compares it with a bash replica of the claim's own lines (and the claim's own wrapper text) on a fixed corpus.
 
 * `launch members`: `"env "`, the members `KEY=VALUE` joined by single spaces, then `tail` (`" doppler run -p fleet -c dev_work --"`, the real worker's `ltail`; the orchestrated worker is always the real one).
 * `strip names session`: the ambient variable names the claim removes (`cleanenv`: `compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort`, without `LUNG_SESSION` when the session switch is on), sorted in byte order.

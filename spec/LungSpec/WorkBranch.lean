@@ -6,7 +6,7 @@ import Std.Data.String.ToNat
 `n=1; while git -C "$repo" rev-parse --verify -q "refs/heads/$br" >/dev/null; do n=$((n + 1)); br=agent/$id-$n; done`
 
 A retry must never meet the branch the last attempt kept. The branch is `agent/<id>`; if a branch of that name exists it is `agent/<id>-2`, then `agent/<id>-3`, and so on: the first name the repository
-does not already have. This module is the pure function that decides which one (`name`, `pickIndex`, `pick`), unwired: `Lung.WorkBranchCheck` compares it with the loop above. Decision 0043, slice 1.
+does not already have. This module is the pure function that decides which one (`name`, `pickIndex`, `pick`); `Lung.WorkBranchCheck` compares it with the loop above. Decision 0043, slice 1.
 
 The search is a STRUCTURAL recursion on a fuel `Nat` in general position after the two lists, never well-founded recursion (which does not reduce under `decide`): `pick` is the search at fuel
 `taken.length + 1`, because at most `taken.length` names can be taken, so one of the first `taken.length + 1` is free. Every definition here reduces in the kernel (`decide` below evaluates all three).

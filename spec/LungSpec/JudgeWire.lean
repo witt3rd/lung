@@ -45,7 +45,7 @@ permille). Every theorem with a hypothesis has a named `…_witness` beside it i
 What is **not** proved: that the endpoint answers at all, that its probabilities are calibrated, and that a host
 serves this codec over `substrate/http.c` (the provider's contract, `docs/trust-boundary.md`); that a JSON object
 holding one key twice cannot be built (`Lean.Json` objects are the toolchain's sorted maps, which hold each key once).
-Pure: no I/O, no heuristic, no float, no numeric limit. **Unwired**: nothing imports it but the aggregator; the
+Pure: no I/O, no heuristic, no float, no numeric limit. The
 question wording lives in `LungSpec.Questions` (`RouteQuestions.lean` is merged into it by a later change). -/
 
 namespace LungSpec

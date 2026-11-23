@@ -2,7 +2,7 @@ import LungSpec.FlightRecord
 import LungSpec.CallNumbers
 import LungSpec.Outcome
 import LungSpec.Session
-/-! # LungSpec.JournalEvents: the journal projected into typed telemetry events (decision 0070 V1, V2, V9; 0054 principle 1; UNWIRED)
+/-! # LungSpec.JournalEvents: the journal projected into typed telemetry events (decision 0070 V1, V2, V9; 0054 principle 1)
 
 The journal already records every model call, round end and outcome, but with no correlation field and no per-run sequence (`docs/studies/telemetry-audit`, rows 1 to 4). `project` is the PURE function from a run's context
 (`Ctx`: tenant, run, item, instance, image digest, lung commit, the model's name, the start time: all INPUTS) and its journal entries to `TelemetryEvent.Event`s: **one event per entry**, `seq` 1-based and gapless in journal order,

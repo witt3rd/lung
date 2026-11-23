@@ -4,8 +4,8 @@ import Std.Data.TreeMap.Raw.WF
 /-! # LungSpec.WorkSpec: the orchestrator's input spec, from the worker's plan (decision 0043, slice 3, second part)
 
 TODAY `pool/claim` (the orchestrated block, `jq -n --argjson fuse "$fuse_pico" ...`) assembles the spec `lung-orchestrate` reads with one `jq -n` program, and the lander's argv just above it with
-`landj=$(jq -nc --arg l "$lcmd" '["mise","exec","--"] + ($l | split(" "))')`. This module STATES both as pure functions over a `Plan` (the values the shell holds when it runs them), **unwired**:
-nothing imports it, and `Lung.WorkSpecCheck` compares it with the real `jq` program on a fixed corpus.
+`landj=$(jq -nc --arg l "$lcmd" '["mise","exec","--"] + ($l | split(" "))')`. This module STATES both as pure functions over a `Plan` (the values the shell holds when it runs them);
+`Lung.WorkSpecCheck` compares it with the real `jq` program on a fixed corpus.
 
 * `landerArgv`: `["mise","exec","--"]` followed by the command split on single spaces, empty pieces kept (`"a  b"` gives `["a","","b"]`, as jq's `split(" ")` and `String.splitOn " "` both do).
   ONE difference, known and intended: jq's `"" | split(" ")` is `[]` and `"".splitOn " "` is `[""]`; the claim never splits an empty command (`[ -n "$lcmd" ]` guards it), and the suite does not try it.

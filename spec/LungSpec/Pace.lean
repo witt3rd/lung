@@ -1,6 +1,6 @@
 /-! # Pace: when a steward feeds the queue, plans, or stops feeding
 
-Decision 0053 (duty 5, duty 7 and "Safe"): the rule that keeps the trains moving is CODE over typed facts. On 2026-11-18 the fleet was idle for an hour with a backlog of known work, because the rule lived in a conversation. This module is the rule: typed facts in, one decision out. It is unwired (no `impl/` imports it); a later change binds a port that supplies the facts and performs the decision.
+Decision 0053 (duty 5, duty 7 and "Safe"): the rule that keeps the trains moving is CODE over typed facts. On 2026-11-18 the fleet was idle for an hour with a backlog of known work, because the rule lived in a conversation. This module is the rule: typed facts in, one decision out.
 
 Code decides on typed data only. `Facts` are numbers a port reads from the queue, the backlog and the machines: `freeSlots` is the machines' own headroom (how many claims the hosts could take right now), never a number chosen here. `Outcome` rows are the typed kind and blocked flag a worker's outcome record carries (`BlockDigest.Row`, `Requeue`), compared whole; nothing here reads prose. Nothing names a project, a host or a person.
 

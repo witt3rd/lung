@@ -1,7 +1,7 @@
 import Lean.Data.Json
 import LungSpec.Flow
 import LungSpec.FleetProject
-/-! # LungSpec.HealthReport: the fleet's health as proved functions over outcome rows, **unwired** (decisions 0070 V1-V9, 0054; `lung-queue health`)
+/-! # LungSpec.HealthReport: the fleet's health as proved functions over outcome rows (decisions 0070 V1-V9, 0054; `lung-queue health`)
 
 The report the owner computed by hand over the outcome table, as a specification. `report w rows` takes the pool's finished rows and a WINDOW (a start and a length in seconds: time is an input, never read here) and returns ONE typed record. Exact integer
 arithmetic: shares in integer MILLIONTHS (`share n d`), money in pico-dollars, time in whole seconds. A figure that needs a denominator that is zero is `none` (never a division by zero, never a made-up 0).
@@ -17,7 +17,7 @@ arithmetic: shares in integer MILLIONTHS (`share n d`), money in pico-dollars, t
 * FAILURE SHARE: blocked over landed plus blocked, cancelled excluded (`failure_eq`, `failure_ignores_cancelled`).
 * AN EMPTY WINDOW (`report_nil`): the stated empty report, every count 0, every share and quantile `none`.
 
-Proved each beside a witness; `incubating`: none. Unwired: `LungSpec.HealthRun` is the program. -/
+Proved each beside a witness; `incubating`: none. `LungSpec.HealthRun` is the program. -/
 namespace LungSpec.HealthReport
 open LungSpec.FleetProject
 

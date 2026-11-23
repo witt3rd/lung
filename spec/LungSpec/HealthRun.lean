@@ -2,7 +2,7 @@ import Lean.Data.Json
 import LungSpec.HealthReport
 import LungSpec.QueueCli
 import LungSpec.FleetViewRun
-/-! # LungSpec.HealthRun: `lung-queue health [--human] [DAYS]` as a program the interpreter only performs, **unwired** into every loop (it reads and prints)
+/-! # LungSpec.HealthRun: `lung-queue health [--human] [DAYS]` as a program the interpreter only performs (it reads and prints)
 
 The same pattern as `LungSpec.FleetViewRun`: the PROGRAM is this function of its ports; the boundary (`Lung.PoolQueue`, with `fleet-view`'s ports) reads the queue's outcome rows and the clock and prints what `run` hands it. Every branch, count and comparison is HERE. Nothing here names a host, a project, a person or a service.
 

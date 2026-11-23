@@ -1,6 +1,6 @@
 import LungSpec.Rebuild
 import LungSpec.InterpPlan
-/-! # Provenance: who wrote an inbox item, through which channel, and what it is (decision 0016 section 2, D2; slice S1, unwired)
+/-! # Provenance: who wrote an inbox item, through which channel, and what it is (decision 0016 section 2, D2; slice S1)
 
 Today every inbox item is "sender 1, channel owner" and a stop was a file whose name started with `stop-` (`pollItem`, `kindOfId`, removed with S3): a new producer would turn a stranger's text into an
 order from the owner. This module is the fix as a specification, and nothing calls it yet (the next commit, S2, wires it into the directory inbox; D1/D2 put the door in front).

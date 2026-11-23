@@ -1,5 +1,5 @@
 import Lean.Data.Json
-/-! # LungSpec.Charter: a project's mutable goals, budget and autonomy as data, with history (decisions 0053, 0055), **unwired**
+/-! # LungSpec.Charter: a project's mutable goals, budget and autonomy as data, with history (decisions 0053, 0055)
 
 The owner's rule (0055): budgets and goals are per-project DATA, set by the owner and mutable at any time, never fixed in code and never a default of ours. This module states the record
 (`Charter`), its decoder from JSON (`decode`, with typed refusals that name the key), its append-only history (`append`, `current`), the one rule no data can override (`needsOwner`: the
