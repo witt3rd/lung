@@ -112,7 +112,7 @@ chk ok "$(ce_py "$T/ce1" shape 2>&1)" && ran_case || fail "C1c: the events do no
 CE "$T/j-A" --after 3 > "$T/ce3" && [ "$(tail -n +4 "$T/ce1")" = "$(cat "$T/ce3")" ] && [ "$(wc -l < "$T/ce3")" = "$((n_ev - 3))" ] && ran_case || fail "C1c: --after 3 is not the events after the third"
 CE "$T/j-A" --after "$n_ev" > "$T/ce4" && [ ! -s "$T/ce4" ] && ran_case || fail "C1c: --after n (all seen) printed events"
 # a live journal: the last record half written (no newline): the complete records' events, exit 0
-cp "$T/j-A" "$T/j-live"; printf '{"half":"a record being writ' >> "$T/j-live"
+cp "$T/j-A" "$T/j-live"; cp "$T/j-A.sig" "$T/j-live.sig"; printf '{"half":"a record being writ' >> "$T/j-live"
 CE "$T/j-live" > "$T/ce5" 2> "$T/ce5e" && cmp -s "$T/ce1" "$T/ce5" && ran_case || fail "C1c: a trailing partial line changed the events or failed ($(cat "$T/ce5e"))"
 # a corrupted chain: nothing on standard output, one line on standard error, exit 1
 python3 - "$T/j-A" "$T/j-bad" <<'PY'

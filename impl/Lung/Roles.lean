@@ -109,7 +109,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     IO (Lung.Interp.Env × Profile) := do
   let (gateCfg, gateRounds) ← gateFromEnv (LungSpec.RolesRead.workdirOf (← IO.getEnv "LUNG_WORKDIR")) setup.members get
   let storeR ← IO.mkRef texts
-  let reasoning ← if ← Lung.Reasoning.enabled then some <$> Lung.Reasoning.start jpath key else pure none
+  let reasoning := some (← Lung.Reasoning.start jpath key)
   let callsR ← IO.mkRef #[]
   -- the typed-outcome contract (`LungSpec.Outcome.enabled`): a solo coder only, off unless `LUNG_OUTCOMES=1`; its `finish` is the last tool, after `recall`.
   -- A reviewer's run ends with `report_findings` instead (`LungSpec.ReviewTool.outcomesOn`: one tool ends a run, `Profile.finishTool`, and in a reviewer's

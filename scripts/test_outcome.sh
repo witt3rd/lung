@@ -139,7 +139,7 @@ for pair in "A:0" "C:1" "R1:0" "R2:1"; do
   [ "$rc" = "$want" ] && grep -q "already ended: \[" "$T/rec" && grep -q "It is not resumed; no model call was made." "$T/rec" && [ ! -e "$T/arrive-$n" ] && ran_case || { cat "$T/rec" >&2; fail "H: --recover of run $n (exit $rc, wanted $want) did not read its outcome without a model call"; }
 done
 # K: `lung-agent outcome JOURNAL` prints the run's typed end as one JSON line, the record's own fields (a caller reads `outcome` and `kind`): one test per tag, and `none` for a journal with no outcome record
-outc() { LUNG_JOURNAL="$1" .lake/build/bin/lung-agent outcome "$1" 2>/dev/null; }
+outc() { LUNG_HOME="$T/home" LUNG_JOURNAL="$1" .lake/build/bin/lung-agent outcome "$1" 2>/dev/null; }
 for pair in "A:done" "B:done_with_assumptions" "C:blocked:missingInput" "E:blocked:budget" "R1:done" "R2:blocked:noFinish"; do
   n=${pair%%:*}; rest=${pair#*:}; want=${rest%%:*}; kind=; [ "$want" = "$rest" ] || kind=${rest#*:}
   j=$(outc "$T/j-$n"); rc=$?

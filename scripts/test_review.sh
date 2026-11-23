@@ -28,7 +28,7 @@ run() {  # run NAME REPLIES-JSON [ENV...]: a jailed reviewer on the mock; the ex
     timeout 90 .lake/build/bin/lung-agent "Review the change." > "$T/out" 2>&1 || rc=$?
 }
 calls() { grep -c 'LLM call' "$T/out" || true; }
-line() { LUNG_JOURNAL="$T/j-$1" .lake/build/bin/lung-agent review "$T/j-$1" 2>/dev/null; }
+line() { LUNG_HOME="$T/home" LUNG_JOURNAL="$T/j-$1" .lake/build/bin/lung-agent review "$T/j-$1" 2>/dev/null; }
 verdict() { python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("verdict"))' "$1"; }
 findings() { python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]).get("findings")))' "$1"; }
 FIX='{"findings":[{"declaration":"delivery_reopens","severity":"fix","why":"the docstring says the code does not"}]}'

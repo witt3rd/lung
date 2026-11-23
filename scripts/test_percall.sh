@@ -12,7 +12,7 @@ MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":200,"provider":"MockRoute","repli
 LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
   LUNG_JOURNAL="$T/j" LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out" 2>&1 || { cat "$T/out" >&2; exit 1; }
 fail() { echo "tier1: percall: $1" >&2; cat "$T/out" "$T/use" >&2; exit 1; }
-.lake/build/bin/lung-agent usage "$T/j" > "$T/use" 2>&1 || fail "usage exited non-zero"
+LUNG_HOME="$T/home" .lake/build/bin/lung-agent usage "$T/j" > "$T/use" 2>&1 || fail "usage exited non-zero"
 rows=$(awk '$1 ~ /^[0-9]+$/ && NF >= 13' "$T/use")
 [ "$(printf '%s\n' "$rows" | wc -l)" = 2 ] && ran_case || fail "expected one row for each of the two model calls"
 printf '%s\n' "$rows" | awk '{ if ($8 < 150 || $8 > 60000) exit 1 }' && ran_case || fail "model latency of a call is under the mock's 200 ms delay or over a minute"

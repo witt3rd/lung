@@ -194,6 +194,17 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "--version" => .version
   | _ => .run w
 
+/-- Strip the `--no-sig` harness seam flag from `args`, returning `(noSig, rest)`. -/
+def stripNoSig (args : List String) : Bool × List String :=
+  (args.contains "--no-sig", args.filter (· != "--no-sig"))
+
+theorem stripNoSig_absent (args : List String) (h : "--no-sig" ∉ args) : stripNoSig args = (false, args) := by
+  simp only [stripNoSig, List.contains_eq_mem, decide_eq_false h, Prod.mk.injEq, true_and]
+  exact List.filter_eq_self.mpr fun a ha => bne_iff_ne.mpr fun he => h (he ▸ ha)
+
+example : stripNoSig ["--no-sig", "outcome", "j"] = (true, ["outcome", "j"]) := rfl
+example : stripNoSig ["outcome", "j"] = (false, ["outcome", "j"]) := rfl
+
 /-- The whole grammar: total. No arguments is the default prompt; anything that is not a verb is the prompt. -/
 def parse : List String → Command
   | [] => .run defaultPrompt

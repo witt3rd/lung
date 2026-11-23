@@ -6,7 +6,7 @@ journal's `.sig` file records `{index, head, mac}` where `mac = HMAC-SHA256(key,
 in the lung home directory (mode 0600, hidden from the agent's jail, never in a repo). Verification fails closed on a bad mac, on
 a journal cut back *below* the signed index, and on a chain whose hash at the signed index is not the signed head. Records
 after the signed index (a crash between the append and the signature update) are an *unsigned tail*: reported, accepted. A
-journal with no `.sig` is reported unsigned (older journals); `LUNG_REQUIRE_SIG=1` refuses it.
+journal with no `.sig` is refused by default (`--no-sig` allows unsigned fixtures for tests).
 
 Not covered: someone who has the key can re-sign (the key is the root of trust); a journal can be deleted whole. The
 signature is not an append-only log anchored elsewhere. -/

@@ -59,7 +59,7 @@ structure Env where
   seen : IO.Ref (List String)                      -- inbox ids already recorded in the journal
   gate : Option Lung.Verifier.Cfg := none                    -- the verifier's checks (the policy around them is the machine's)
   stop : IO.Ref (Option VbmWork.Outcome)            -- the outcome of a run that was ended at its first write to a read-only path (`LungSpec.Outcome.writeStopOutcome`); none while it runs
-  reasoning : Option Lung.Reasoning.Cfg := none                 -- where the model's reasoning text is kept beside the journal (`LUNG_REASONING_LOG=1`, decision 0021); never part of the context
+  reasoning : Option Lung.Reasoning.Cfg := none                 -- where the model's reasoning text is kept beside the journal (decision 0021, always on); never part of the context
   editSteer : Bool := false                                  -- the edit-milestone notice experiment is on (`LUNG_EDIT_STEER=1`, off by default; `LungSpec.EditSteer`)
   outcomes : Bool := false                                   -- the typed-outcome contract is on (`LungSpec.Outcome.enabled`): the final call keeps its tools, `finish` ends the run
   reminders : IO.Ref LungSpec.Outcome.Reminders   -- the one no-finish reminder the harness may give (`LungSpec.Outcome.noFinishStep`); it only goes from `none` to `one`

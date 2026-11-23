@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Offline test (mock model, real journal and files) of the reasoning log (decision 0021: on by default, LUNG_REASONING_LOG=0 turns it off): the model's reasoning text is kept beside the journal in a file named by its
+# Offline test (mock model, real journal and files) of the reasoning log (decision 0021, always on): the model's reasoning text is kept beside the journal in a file named by its
 # hash, the journal keeps the hash and the sizes and never the text, a secret in it (by shape, by the exact value in the environment) is in neither, a count with no text is recorded as that,
-# a long body is kept whole, the log is off with LUNG_REASONING_LOG=0, and THE REQUESTS THE MODEL IS SENT ARE BYTE FOR BYTE THE SAME with the log on or off (it is never part of the context).
+# a long body is kept whole, and THE REQUESTS THE MODEL IS SENT ARE BYTE FOR BYTE THE SAME whether the provider returns reasoning or not (it is never part of the context).
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -34,15 +34,11 @@ if grep -q "PLAN-ONE\|PLAN-TWO\|add one and one" "$T/on.journal"; then fail "A: 
 if grep -rq "$KEY\|$VAL" "$d" "$T/on.journal" "$T/out"; then fail "A: a secret survived (by shape or by value)"; else ran_case; fi
 grep -q "REDACTED" "$d"/* && ran_case || fail "A: the masked words are not in the file"
 LUNG_HOME="$T/home" .lake/build/bin/lung-agent verify-journal "$T/on.journal" > "$T/v.out" 2>&1 && grep -q "signature ok" "$T/v.out" && ran_case || fail "A: the chain does not verify with the records in it"
-# B: the same run with the log off and no reasoning at all: what the model was sent is the same bytes (the context never holds the reasoning)
-run off "{\"replies\":[$CALL,\"done: two\"]}" LUNG_REASONING_LOG=0
-[ "$(ls "$T/on.bodies" | wc -l)" = 2 ] && [ "$(ls "$T/off.bodies" | wc -l)" = 2 ] && ran_case || fail "B: expected two requests in each run"
-for n in 1 2; do cmp -s "$T/on.bodies/$n.json" "$T/off.bodies/$n.json" && ran_case || fail "B: request $n differs with the log on (the cache would break)"; done
-[ ! -e "$T/off.journal.reasoning" ] && ! grep -q '"kind":"reasoning"' "$T/off.journal" && ran_case || fail "B: LUNG_REASONING_LOG=0 does not turn it off"
-# C: the log off while the provider returns reasoning: nothing is kept
-run offr "{\"replies\":[$CALL,\"done: two\"],\"reasonings\":[\"$R1\",\"$R2\"]}" LUNG_REASONING_LOG=0
-[ ! -e "$T/offr.journal.reasoning" ] && ! grep -q '"kind":"reasoning"' "$T/offr.journal" && ran_case || fail "C: reasoning kept with the log off"
-for n in 1 2; do cmp -s "$T/offr.bodies/$n.json" "$T/off.bodies/$n.json" && ran_case || fail "C: request $n differs"; done
+# B: the same run with no reasoning returned: what the model was sent is the same bytes (the context never holds the reasoning)
+run noreason "{\"replies\":[$CALL,\"done: two\"]}"
+[ "$(ls "$T/on.bodies" | wc -l)" = 2 ] && [ "$(ls "$T/noreason.bodies" | wc -l)" = 2 ] && ran_case || fail "B: expected two requests in each run"
+for n in 1 2; do cmp -s "$T/on.bodies/$n.json" "$T/noreason.bodies/$n.json" && ran_case || fail "B: request $n differs when reasoning is present (the cache would break)"; done
+[ ! -e "$T/noreason.journal.reasoning" ] && ! grep -q '"kind":"reasoning"' "$T/noreason.journal" && ran_case || fail "B: reasoning recorded when none was returned"
 # D: a count and no text: recorded as that, no file
 run count "{\"replies\":[\"done\"],\"reasoning_tokens\":9}"
 [ ! -e "$T/count.journal.reasoning" ] && grep -q 'absent' "$T/count.journal" && ran_case || fail "D: a count with no text is not recorded as absent"
@@ -51,4 +47,4 @@ python3 -c "import json;print(json.dumps({'replies':['done'],'reasonings':['w'*4
 run big "$(cat "$T/big.json")"
 [ "$(wc -c < "$T"/big.journal.reasoning/*)" = 40001 ] && grep -q '\\"n\\":40000' "$T/big.journal" && ran_case || fail "E: a long body is not kept whole"
 ran_done test_reasoning_log
-echo "reasoning log: the text beside the chain by hash, the journal without it, secrets masked, a count with no text said so, a long text kept whole, on by default and off with 0, the requests byte for byte unchanged: ok"
+echo "reasoning log: the text beside the chain by hash, the journal without it, secrets masked, a count with no text said so, a long text kept whole, always on, the requests byte for byte unchanged: ok"

@@ -42,7 +42,7 @@ def selfTest : IO UInt32 := do
   let texts ← IO.mkRef #["sys"]
   let lines ← IO.mkRef ByteArray.empty
   let raw : Lung.Jnl.LogBackend := { Lung.Jnl.memLog lines with }
-  let (j, _) ← Lung.Jnl.Journal.open raw
+  let (j, _) ← Lung.Jnl.Journal.open raw (requireSig := false)
   let p1 ← put texts (some j) "hello world"
   let p2 ← put texts (some j) "second"
   ok := (← chk "handles are consecutive from the end of the store" (match p1, p2 with | .ref 1 _, .ref 2 _ => true | _, _ => false)) && ok
@@ -98,9 +98,6 @@ namespace Reasoning
 structure Cfg where
   dir : System.FilePath
   vals : List String
-
-/-- The log is on unless `LUNG_REASONING_LOG=0` (decision 0021). -/
-def enabled : IO Bool := do pure ((← IO.getEnv "LUNG_REASONING_LOG") != some "0")
 
 /-- This process's environment as name and value pairs (`/proc/self/environ`: Linux; unreadable is empty). -/
 def environ : IO (List (String × String)) := do

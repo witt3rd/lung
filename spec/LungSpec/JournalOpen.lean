@@ -192,13 +192,13 @@ def signedNote (n tail : Nat) : String :=
 
 /-- **What the signature's verdict means for a journal with `count` records**: a note to print, or a refusal. `required` is whether a signature is demanded. -/
 def sigNote (required : Bool) (count : Nat) : Option (Nat × Nat) → Except String (Option String)
-  | none => if required && count > 0 then .error "journal has no signature and LUNG_REQUIRE_SIG is set" else .ok none
+  | none => if required && count > 0 then .error "journal has no signature" else .ok none
   | some (n, tail) => .ok (some (signedNote n tail))
 
 theorem sigNote_signed (required : Bool) (count n tail : Nat) : sigNote required count (some (n, tail)) = .ok (some (signedNote n tail)) := rfl
 
 theorem sigNote_unsigned_refused (count : Nat) (h : 0 < count) :
-    sigNote true count none = .error "journal has no signature and LUNG_REQUIRE_SIG is set" := by
+    sigNote true count none = .error "journal has no signature" := by
   simp [sigNote, h]
 
 theorem sigNote_unsigned_ok (required : Bool) (count : Nat) (h : required = false ∨ count = 0) : sigNote required count none = .ok none := by

@@ -39,9 +39,12 @@ grep -q "not the signed head" <<<"$out" && ran_case || { echo "tier1: a rewritte
 # another key (a different machine, or a replaced key file)
 mkdir -p "$T/other"; out=$(LUNG_HOME="$T/other" "$bin" verify-journal "$T/j" 2>&1 || true)
 grep -q "mac does not match" <<<"$out" && ran_case || { echo "tier1: a journal verified under the wrong key" >&2; exit 1; }
-# an unsigned journal is reported, and refused when a signature is required
+# an unsigned journal is reported by verify-journal, refused by default on open, and accepted with --no-sig
 rm "$T/j.sig"
 out=$(LUNG_HOME="$T/home" "$bin" verify-journal "$T/j" 2>&1 || true)
 grep -q "UNSIGNED" <<<"$out" && ran_case || { echo "tier1: an unsigned journal was not reported" >&2; exit 1; }
+rc=0; LUNG_HOME="$T/home" "$bin" outcome "$T/j" > "$T/out" 2> "$T/err" || rc=$?
+[ "$rc" != 0 ] && grep -q "journal has no signature" "$T/err" && ran_case || { echo "tier1: an unsigned journal was not refused by default (rc=$rc)" >&2; exit 1; }
+LUNG_HOME="$T/home" "$bin" --no-sig outcome "$T/j" > "$T/out" 2> "$T/err" && ran_case || { echo "tier1: --no-sig did not allow opening an unsigned journal" >&2; exit 1; }
 ran_done test_journal_sig
 echo "journal signature: signed at every append; cut-back, rewritten and wrong-key journals refused; unsigned reported: ok"

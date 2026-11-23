@@ -58,33 +58,33 @@ def retainWith (w : Option LungSpec.MemoryWiring.Wiring) (ctx : Option (String �
 
 /-- **The retain at the end of a run**: the journal is read as it is NOW (read-only, as `chat-events` does a live one) for the outcome and any intent, the texts are stored and the records appended through the run's own environment, and the test hook's simulated death fires after an intent
 (the same `LUNG_CRASH_AFTER` count as an event). With the switch off, or no write bank, nothing is read, stored, journaled or sent (`owesRetain_off`, `retainDue_off`): the guard is the spec's value. **A failure never blocks or fails the run**: it runs after the run's end, under `unfailing`. -/
-def retainFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (jpath : String) (ctx : Option (String × String)) : IO Unit :=
+def retainFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (jpath : String) (ctx : Option (String × String)) (requireSig : Bool := true) : IO Unit :=
   Lung.Interp.onlyIf (LungSpec.MemoryRetain.owesRetain w) (unfailing do
-    let (_, es) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog jpath) none (writer := false)
+    let (_, es) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog jpath) (some jpath) (writer := false) (requireSig := requireSig)
     retainWith w ctx es.toList (Lung.Interp.put env) (journalNote env.journal) do
       let n ← env.persisted.modifyGet fun n => (n + 1, n + 1)
       Lung.Interp.onlyIf (LungSpec.HostDrive.crashesAt env.crashAfter n) (Lung.Interp.die n) ()) ()
 
 /-- **The resend of a recovery of a finished run**: the intents of its journal that have no terminal record, posted again (the key makes a repeat harmless) and settled; nothing is made fresh (`planOf_resend_only`), nothing is stored. The journal is opened as its writer only when the spec says there is something to resend (`resendOwed`). -/
-def resendEnded (path : String) (w : Option LungSpec.MemoryWiring.Wiring) (es : List Lung.Jnl.Entry) : IO Unit :=
+def resendEnded (path : String) (w : Option LungSpec.MemoryWiring.Wiring) (es : List Lung.Jnl.Entry) (requireSig : Bool := true) : IO Unit :=
   Lung.Interp.onlyIf (LungSpec.MemoryRetain.resendOwed w es) (unfailing do
-    let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
+    let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := requireSig)
     retainWith w none es (fun _ => throw (IO.userError "no store: a recovery makes no fresh note")) jr.append (pure ())
     jr.release) ()
 
 /-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. What is settled, and every line said, is the spec's
 (`LungSpec.RecoverPlan.plan`); this reads the journal and performs the plan. -/
-def recover (path : String) : IO UInt32 := do
+def recover (path : String) (requireSig : Bool := true) : IO UInt32 := do
   let mem ← match ← memoryWiring with
     | .ok w => pure w
     | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
   -- a run that already ended holds its outcome (`LungSpec.Outcome.record`): it is not resumed, whatever else is in flight, and no model is called. Read before the journal is opened for writing.
-  let (_, ended) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  let (_, ended) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) (some path) (writer := false) (requireSig := requireSig)
   if let some o := LungSpec.Outcome.outcomeOf ended.toList then
     IO.println (LungSpec.Outcome.recoverEnded path o)
-    resendEnded path mem ended.toList          -- a retain the crash left with no terminal record (`LUNG_MEMORY=1` and a write bank only)
+    resendEnded path mem ended.toList requireSig          -- a retain the crash left with no terminal record (`LUNG_MEMORY=1` and a write bank only)
     return (LungSpec.Outcome.exitOf o).toUInt32
-  let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
+  let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := requireSig)
   let finish ← Lung.Instances.startBeat jr path
   let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
     | .ok r => pure r
@@ -105,13 +105,13 @@ def recover (path : String) : IO UInt32 := do
   let some settle := plan.drive | finish; pure 0
   let report ← IO.mkRef none
   let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t settle) report
-  retainFront env mem path (some (texts.getD 1 "", (← report.get).getD ""))
+  retainFront env mem path (some (texts.getD 1 "", (← report.get).getD "")) requireSig
   finish
   printMetrics env
   emit (LungSpec.RecoverPlan.endSay (← report.get))
 
 /-- The run (the default command): one prompt, to the machine, to its report. -/
-def runPrompt (prompt : String) : IO UInt32 := do
+def runPrompt (prompt : String) (requireSig : Bool := true) : IO UInt32 := do
   let mem ← match ← memoryWiring with
     | .ok w => pure w
     | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
@@ -122,7 +122,7 @@ def runPrompt (prompt : String) : IO UInt32 := do
   IO.eprintln (LungSpec.CoreMainRead.modelSay route.describe)
   let lim ← Lung.resolveLimits base key route.model route.copilot vars.get
   let jpath := LungSpec.CoreMainRead.journalPathOf (← vars.get "LUNG_JOURNAL")
-  let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true)
+  let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true) (requireSig := requireSig)
   let finish ← Lung.Instances.startBeat jr jpath
   let _ ← Lung.Instances.register (← Lung.Instances.home) (LungSpec.Mesh.indexName (← IO.getEnv "LUNG_INSTANCE") (← Lung.Models.thisKind).name) jpath (LungSpec.Instances.inboxOf (← vars.get "LUNG_INBOX") jpath)
   jr.append (LungSpec.CoreMainRead.headerEntry lim.toJson.compress)          -- the limits first: a replay runs under the profile the run had
@@ -139,7 +139,7 @@ def runPrompt (prompt : String) : IO UInt32 := do
   let blk ← recallFront env mem .commission prompt 0
   let report ← IO.mkRef none
   let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t0 (LungSpec.MemoryWiring.startQueueOf blk first)) report
-  retainFront env mem jpath (some (prompt, (← report.get).getD ""))
+  retainFront env mem jpath (some (prompt, (← report.get).getD "")) requireSig
   finish
   printMetrics env
   -- under the session switch this process ended its ROUND, not the run: the spec says so (`reportOut`), and that the run's end is the harness's (`lung-agent close`)
@@ -154,38 +154,38 @@ def verifyJournal (path : String) : IO UInt32 := do
   emit (LungSpec.CliPlan.verifySay path entries.size verdict)
 
 /-- A read-only command over a journal: open it without a writer's place, give its records to the spec's reading of them (`f`), and print what the spec worded. -/
-def readJournal (path : String) (f : List Entry → LungSpec.CliPlan.Output) : IO UInt32 := do
-  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+def readJournal (path : String) (f : List Entry → LungSpec.CliPlan.Output) (requireSig : Bool := true) : IO UInt32 := do
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) (some path) (writer := false) (requireSig := requireSig)
   emit (f entries.toList)
 
 /-- `usage JOURNAL`: what each model call took (tokens, cache, model latency) and what the harness spent around it, read from the journal's per-call records
 (`LungSpec.CallNumbers`: the reading, the totals and the table are the spec's). Read-only; never run on a live run's journal. -/
-def usageJournal (path : String) : IO UInt32 :=
-  readJournal path fun es => { out := LungSpec.CallNumbers.render (LungSpec.CallNumbers.rows (LungSpec.CallNumbers.recsOf es)) }
+def usageJournal (path : String) (requireSig : Bool := true) : IO UInt32 :=
+  readJournal path (fun es => { out := LungSpec.CallNumbers.render (LungSpec.CallNumbers.rows (LungSpec.CallNumbers.recsOf es)) }) requireSig
 
 /-- `outcome JOURNAL`: the typed outcome the run ended with, as ONE JSON line, read from the journal's own record by the spec's reader (`LungSpec.Outcome.outcomeOf`, the function `--recover` decides from);
 a journal with no outcome record prints `{"outcome":"none"}` (a crash or a wall kill: a defined state, not a guess). Read-only; never run on a live run's journal. -/
-def outcomeJournal (path : String) : IO UInt32 :=
-  readJournal path fun es => LungSpec.CliPlan.outcomeSay (LungSpec.Outcome.outcomeOf es)
+def outcomeJournal (path : String) (requireSig : Bool := true) : IO UInt32 :=
+  readJournal path (fun es => LungSpec.CliPlan.outcomeSay (LungSpec.Outcome.outcomeOf es)) requireSig
 
 /-- `round-end JOURNAL`: the typed payload of the journal's LAST round end, as ONE JSON line — the outcome the round ended with
 under the session switch (`LungSpec.SessionRound.endReportR` writes it), read here by the spec's reader for it
 (`LungSpec.SessionRound.roundOutcomeOf`, one fold, `Outcome.decode`) and worded by `LungSpec.CliPlan.roundSay`; a journal with no
 round end prints `{"outcome":"none"}`. Read-only, never on a live run's journal: a harness reads an item's LAST ROUND from it
 (`pool/claim`'s `sessions` key, decision 0030). The reading is `LungSpec.SessionRound.roundOutcomeOf`'s (`LungSpec.CoreMainRead.roundEndOut`); `scripts/test_session.sh` runs the real binary. -/
-def roundEndJournal (path : String) : IO UInt32 :=
+def roundEndJournal (path : String) (requireSig : Bool := true) : IO UInt32 :=
   -- the last round end that decodes, worded by the spec (`roundEndOut`: `SessionRound.roundOutcomeOf` and `CliPlan.roundSay`)
-  readJournal path LungSpec.CoreMainRead.roundEndOut
+  readJournal path LungSpec.CoreMainRead.roundEndOut requireSig
 
 /-- `close JOURNAL OUTCOME-JSON`: the HARNESS appends the run's end (`LungSpec.Outcome.record`) to a journal at a round end
 (`LungSpec.SessionRound.closeVerdict` decides; this opens the journal as its writer and appends the record it names). A run that already
 ended, a journal not at a round end and an outcome JSON that does not decode are refused, and nothing is written. -/
-def closeJournal (path json : String) : IO UInt32 := do
-  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+def closeJournal (path json : String) (requireSig : Bool := true) : IO UInt32 := do
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) (some path) (writer := false) (requireSig := requireSig)
   let log := entries.toList
   -- the record to append is the spec's decision (`closeRecord`: `some` exactly when it decided `closed`), and so are the words and the exit code
   if let some en := LungSpec.SessionRound.closeRecord log (some json) then
-    let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
+    let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := requireSig)
     jr.append en
     jr.release
   emit (LungSpec.SessionRound.closeOut path log (some json))
@@ -200,9 +200,9 @@ def readWhole (file : String) : IO (Option String) := do
 
 /-- `close JOURNAL --outcome-file PATH`: `closeJournal` with the JSON read WHOLE from a file (`LungSpec.Cli.closeOf`), so a failure's
 text that a command line cannot hold is given exactly. An unreadable file is refused with one line and exit 2, and nothing is written. -/
-def closeFile (path file : String) : IO UInt32 := do
+def closeFile (path file : String) (requireSig : Bool := true) : IO UInt32 := do
   match ← readWhole file with
-  | some json => closeJournal path json
+  | some json => closeJournal path json requireSig
   | none =>
     return ← emit (LungSpec.CoreMainRead.closeUnreadable file)
 
@@ -212,15 +212,15 @@ and `replayHost`), put the replayed turn back to `idle` (`LungSpec.SessionRound.
 ONE follow-up event from the commissioner with its intake id in the same journal record (`LungSpec.SessionRound.continueQueue`, so `intake` accepts it
 exactly once), and run the machine on to the next round end or run end. A journal at a run end, a call in flight, and the switch being off are
 refused before any model is called (`contVerdict`). -/
-def continueSession (path message : String) : IO UInt32 := do
+def continueSession (path message : String) (requireSig : Bool := true) : IO UInt32 := do
   let session := LungSpec.CoreMainRead.sessionOn (← IO.getEnv "LUNG_SESSION") (← IO.getEnv "LUNG_REVIEWER")
-  let (_, ended) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) none (writer := false)
+  let (_, ended) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) (some path) (writer := false) (requireSig := requireSig)
   -- refused before anything is opened for writing and before any model call, with the spec's words and exit code (`contRefusal`: `some` when refused)
   if let some refusal := LungSpec.SessionRound.contRefusal path session ended.toList then return ← emit refusal
   let mem ← match ← memoryWiring with
     | .ok w => pure w
     | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
-  let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
+  let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := requireSig)
   let finish ← Lung.Instances.startBeat jr path
   let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
     | .ok r => pure r
@@ -252,17 +252,17 @@ def continueSession (path message : String) : IO UInt32 := do
 message a repair round is given is the lander's complete output, which a command line cannot hold (and whose newlines a shell
 would eat); it is passed whole, and the store admits a long text as a pointer, never as a hole (`docs/limits.md`). An unreadable
 file is refused with one line and exit 2, and no model is called. -/
-def continueFile (path file : String) : IO UInt32 := do
+def continueFile (path file : String) (requireSig : Bool := true) : IO UInt32 := do
   match ← readWhole file with
-  | some msg => continueSession path msg
+  | some msg => continueSession path msg requireSig
   | none =>
     return ← emit (LungSpec.CoreMainRead.contUnreadable file)
 
 /-- `review JOURNAL`: the reviewer run's typed result as ONE JSON line, read from the journal's own records by the spec's reader (`LungSpec.ReviewTool.verdictOfJournal`
 and the review it decoded, `LungSpec.ReviewTool.verdictLine`): `{"verdict":"clean|notes|blocked|unreviewed","findings":[...]}`. A run that never made a valid report is
 `unreviewed` — never an approval. Read-only; never run on a live run's journal. -/
-def reviewJournal (path : String) : IO UInt32 :=
-  readJournal path LungSpec.CliPlan.reviewSay
+def reviewJournal (path : String) (requireSig : Bool := true) : IO UInt32 :=
+  readJournal path LungSpec.CliPlan.reviewSay requireSig
 
 /-- `chat-events JOURNAL [--after N]`: the typed events of a session (`LungSpec.ChatTrace.events`, the page's event stream) as JSON lines, one compact object per line
 (`ChatEvent.toJson`, keys in the contract's order), those after the `N`th (`LungSpec.ChatTrace.after`; the flag absent means the WHOLE list, `after 0`), exit 0.
@@ -273,17 +273,17 @@ records (a trailing partial line, a write in flight, is dropped, never an error)
 the events of the records read are a PREFIX of the events of any later reading, and `resume` says a reader that has seen `n` events and reads again with `--after n` gets exactly the new ones.
 The events are priced with the operator's route prices (`LUNG_PRICE_IN`, `LUNG_PRICE_CACHED`, `LUNG_PRICE_OUT`, as `SpendRun` reads them; accounted, not limited: the chat runs without the fuse): `spentPico` is the call's cost in exact picodollars, `null` with no prices.
 The harness's reminder is a `notice`, not a `user` event. The contract is the spec's (`ChatTrace`); its gaps (thinking text, tool-result pointers, refused calls' results) are listed there and arrive here as `null`/absent. -/
-def chatEventsJournal (path : String) (after : Nat) : IO UInt32 := do
+def chatEventsJournal (path : String) (after : Nat) (requireSig : Bool := true) : IO UInt32 := do
   -- an absent journal is unreadable, not an empty one (the library's reader gives none): refused, nothing printed, exit 1
   unless ← System.FilePath.pathExists path do throw (IO.userError s!"chat-events: no journal at {path}")
   -- the route's prices, the operator's: read here as typed data and priced by the spec (`ChatTrace.output`: a malformed one is a refusal, exit 1, nothing on standard output)
   let env ← LungSpec.ChatTrace.priceVars.mapM fun k => do pure (k, ← IO.getEnv k)
-  readJournal path (LungSpec.ChatTrace.output env after)
+  readJournal path (LungSpec.ChatTrace.output env after) requireSig
 
 /-- `watch`: a read-only view of a journal (no lock, never written), by instance id or path. -/
-def watch (arg : String) (from_ : Nat) : IO UInt32 := do
+def watch (arg : String) (from_ : Nat) (requireSig : Bool := true) : IO UInt32 := do
   let path := LungSpec.Instances.journalOf (← Lung.Instances.list (← Lung.Instances.home)).toList arg
-  readJournal path (LungSpec.CliPlan.watchSay from_)
+  readJournal path (LungSpec.CliPlan.watchSay from_) requireSig
 
 /-- `lung-agent ARGS`: the grammar is the spec's (`LungSpec.Cli.parse`) and so is the plan of the command (`LungSpec.CliPlan.plan`: the one effect it asks for, and the words and
 exit code of it); this is the interpreter over the plan: it performs the effect that is set and prints what the spec worded. -/
@@ -297,9 +297,11 @@ def run (args : List String) : IO UInt32 := do
   -- number nobody chose (`LungSpec.SpendRun.settingsOf`).
   if let some line := ← Lung.moneyRefusal (fun k => (IO.getEnv k : IO (Option String))) then
     return ← emit (LungSpec.CoreMainRead.refusalOut line)
+  let (noSig, args) := LungSpec.Cli.stripNoSig args
+  let requireSig := !noSig
   let p := LungSpec.CliPlan.plan (LungSpec.CoreMainRead.ctxOf (← IO.getEnv LungSpec.Policy.profileVar) (← IO.getEnv "HOME")) (LungSpec.Cli.parse args)
-  if let some path := p.recover then return ← recover path
-  if let some prompt := p.prompt then return ← runPrompt prompt
+  if let some path := p.recover then return ← recover path requireSig
+  if let some prompt := p.prompt then return ← runPrompt prompt requireSig
   let mut out := p.said
   if let some kinds := p.models then
     for k in kinds do IO.println (LungSpec.CliPlan.modelLine k (← Lung.Models.resolve k).describe)
@@ -309,15 +311,15 @@ def run (args : List String) : IO UInt32 := do
     let key ← apiKey
     out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base (← Lung.resolveLimits base key route.model route.copilot).describe
   if let some path := p.verify then return ← verifyJournal path
-  if let some path := p.numbers then return ← usageJournal path
-  if let some path := p.outcome then return ← outcomeJournal path
-  if let some path := p.roundEnd then return ← roundEndJournal path
-  if let some (path, n) := p.chatEvents then return ← chatEventsJournal path n
-  if let some path := p.review then return ← reviewJournal path
-  if let some (path, json) := p.close then return ← closeJournal path json
-  if let some (path, file) := p.closeOf then return ← closeFile path file
-  if let some (path, msg) := p.cont then return ← continueSession path msg
-  if let some (path, file) := p.contFile then return ← continueFile path file
+  if let some path := p.numbers then return ← usageJournal path requireSig
+  if let some path := p.outcome then return ← outcomeJournal path requireSig
+  if let some path := p.roundEnd then return ← roundEndJournal path requireSig
+  if let some (path, n) := p.chatEvents then return ← chatEventsJournal path n requireSig
+  if let some path := p.review then return ← reviewJournal path requireSig
+  if let some (path, json) := p.close then return ← closeJournal path json requireSig
+  if let some (path, file) := p.closeOf then return ← closeFile path file requireSig
+  if let some (path, msg) := p.cont then return ← continueSession path msg requireSig
+  if let some (path, file) := p.contFile then return ← continueFile path file requireSig
   if let some (setName, stateFile) := p.judge then return ← Lung.Judge.run setName stateFile
   if let some itemFile := p.route then return ← Lung.Route.run itemFile
   if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
@@ -327,7 +329,7 @@ def run (args : List String) : IO UInt32 := do
   if let some d := p.stopAll then
     let below := LungSpec.CoreMainRead.stopAllBelow d (← Lung.Instances.home).toString
     out := LungSpec.CliPlan.stopAllSay (← Lung.Instances.stopAll (← Lung.Instances.home) below)
-  if let some (arg, from_) := p.watch then return ← watch arg from_
+  if let some (arg, from_) := p.watch then return ← watch arg from_ requireSig
   -- the principal's channel (never run by an agent): log in
   if let some prof := p.login then Lung.CopilotNet.login prof
   if let some (prof, path) := p.importPi then Lung.Copilot.importFromPi prof path

@@ -7,7 +7,7 @@ the `.sig` file holds `{index, head, mac}` with `mac = HMAC-SHA256(key, "index:h
 I/O code). Here it is a function of the signature file's text (if there is one), the chain and the key's mac; the handler reads the file, loads the key and throws what it is told.
 
 * **What is signed is read back** (`sig_roundtrip`): the three fields of the file are the signature's.
-* **No file, no signature** (`verdict_none`): a journal with no `.sig` is reported unsigned (an older journal; refusing it is `LUNG_REQUIRE_SIG`'s).
+* **No file, no signature** (`verdict_none`): a journal with no `.sig` is reported unsigned (refused by default in `JournalOpen.sigNote` unless `--no-sig` is passed).
 * **A journal is accepted only if all four things hold** (`verdict_sound`, and the converse `verdict_signed`): the file reads (three fields, valid JSON), its mac is the key's mac of `index:head`, the journal has at
   least `index` records (it was not cut back below the signed point) and the chain's hash at `index` is the signed head (it was not rewritten). Otherwise it fails closed, each way with its own words
   (`verdict_unreadable`, `verdict_bad_mac`, `verdict_cut_back`, `verdict_rewritten`).

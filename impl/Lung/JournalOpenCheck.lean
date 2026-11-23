@@ -87,7 +87,7 @@ def selfTest : IO UInt32 := do
   -- the signature's words
   let note := signedNote 3 0 == "[journal] signature ok (signed at record 3)" && signedNote 3 2 == "[journal] signature ok (signed at record 3, 2 unsigned record(s) follow)"
   if !note then fail "signature words"; bad := bad + 1
-  let refuse := match sigNote true 2 none with | .error m => m == "journal has no signature and LUNG_REQUIRE_SIG is set" | .ok _ => false
+  let refuse := match sigNote true 2 none with | .error m => m == "journal has no signature" | .ok _ => false
   let lax := (match sigNote false 2 none with | .ok none => true | _ => false) && (match sigNote true 0 none with | .ok none => true | _ => false)
   if !(refuse && lax) then fail "signature policy"; bad := bad + 1
   -- the loop: the old condition for looking at the inbox, over idle/running agents with and without a queue

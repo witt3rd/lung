@@ -41,7 +41,7 @@ calls() { grep -c 'LLM call' "$T/out" || true; }
 # a provider that REPORTS a cost (`usage.cost`, decision 0032): the mock's `cost` key, added to a script's top level
 costed() { python3 -c 'import json,sys
 d = json.loads(sys.argv[1]); d["cost"] = float(sys.argv[2]); print(json.dumps(d))' "$1" "${2:-0.0001}"; }
-outcome() { LUNG_JOURNAL="$1" .lake/build/bin/lung-agent outcome "$1" 2>/dev/null; }
+outcome() { LUNG_HOME="$T/home" LUNG_JOURNAL="$1" .lake/build/bin/lung-agent outcome "$1" 2>/dev/null; }
 asked() { [ -f "$DLOG" ] && wc -l < "$DLOG" | tr -d ' ' || echo 0; }
 # --- A: THE SETTINGS AND THE LIMITS LINE. Off, nothing about the run changes: no money line but `off`; on, the allowance and
 # the fuse are printed as exact dollars, and the cost units are NOT enforced (decision 0032: one limit, not two)

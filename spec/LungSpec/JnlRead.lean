@@ -1,16 +1,14 @@
 import LungSpec.JournalOpen
 /-! # LungSpec.JnlRead: what the journal's handler decides, as pure functions (decision 0043, refactor of `Lung.Jnl`)
 
-`Lung.Jnl.Journal.open` read a `LungSpec.JournalOpen.Start` record and branched on its fields, and the module composed the writer's lock path, read an environment variable's presence as the
-"a signature is required" flag, and held the words of three refusals. Here each is a total function of typed data; `Lung.Jnl` only performs the effects.
+`Lung.Jnl.Journal.open` read a `LungSpec.JournalOpen.Start` record and branched on its fields, and the module composed the writer's lock path and held the words of four refusals. Here each is a total function of typed data; `Lung.Jnl` only performs the effects.
 
 * **The opening plan** (`openPlan`): `JournalOpen.start` as a plain triple (take the writer's place, start a new log, remove the old signature file), so the handler branches on three booleans it was handed, never on a spec record.
 * **The writer's lock** (`lockPath`): the file `flock` is taken on, beside the journal.
-* **The signature requirement** (`requireSig`): `LUNG_REQUIRE_SIG` set (to anything) means a signature is demanded.
 * **The words of the refusals** (`heldMsg`, `memHeldMsg`, `notLiveMsg`, `newlineMsg`).
 
 Proved, each beside a non-vacuity witness: `openPlan_acquire`, `openPlan_reset`, `openPlan_dropSig` (the signature file goes only with a new log over a signed journal), `openPlan_dropSig_reset`, `lockPath_ne`
-(the lock is never the journal itself), `lockPath_injective`, `requireSig_some`, `requireSig_none`.
+(the lock is never the journal itself), `lockPath_injective`.
 
 Not proved: that the handler performs the plan as written, and the OS's `flock`; `Lung.JournalOpenCheck` and the conformance suite (`Lung.Jnl.selfTest`) run the real journal. -/
 namespace LungSpec.JnlRead
@@ -54,17 +52,6 @@ theorem lockPath_injective (p q : String) (h : lockPath p = lockPath q) : p = q 
   simpa [lockPath] using h
 
 example : lockPath "/j/run.journal" = "/j/run.journal.lock" := rfl
-
-/-! ## The signature requirement -/
-
-/-- `LUNG_REQUIRE_SIG` is set (to anything, even empty): a signature is demanded. -/
-def requireSig (v : Option String) : Bool := v.isSome
-
-theorem requireSig_some (s : String) : requireSig (some s) = true := rfl
-
-theorem requireSig_none : requireSig none = false := rfl
-
-example : requireSig (some "") = true := rfl
 
 /-! ## The words of the refusals -/
 

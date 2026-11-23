@@ -93,7 +93,7 @@ def driveIO (signed : Bool) (mac : Nat → Digest → Bytes) (sh : Table) (st : 
 
 /-- Open a journal over a backend: take the writer's place, drop a torn tail, verify the whole chain (fail closed), return what it holds. What opening does first,
 how a record is read and what the signature's verdict means are the spec's (`LungSpec.JournalOpen`, `LungSpec.JournalDrive`); the writer's recovery and the reading are the library's. -/
-def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) :
+def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true) :
     IO (Journal × Array Entry) := do
   let (acquire, reset, dropSig) := LungSpec.JnlRead.openPlan writer fresh signPath.isSome
   if acquire then raw.acquire        -- one live writer per journal
@@ -110,8 +110,8 @@ def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer :
   let (r, v) ← run (readSigned params mac (if signed then raw.sh else { raw.sh with getSig := pure none }))
   let es ← ofExcept (LungSpec.JournalDrive.decodeFrom 1 r.entries)
   -- the signature must match the chain: a journal rewritten or cut back is refused (fails closed, in the library's `readSigned`)
-  match LungSpec.JournalOpen.sigNote (LungSpec.JnlRead.requireSig (← IO.getEnv "LUNG_REQUIRE_SIG")) es.length (LungSpec.JournalDrive.verdictView v) with
-  | .ok note => note.forM IO.eprintln
+  match LungSpec.JournalOpen.sigNote requireSig es.length (LungSpec.JournalDrive.verdictView v) with
+  | .ok note => if writer then note.forM IO.eprintln
   | .error err => throw (IO.userError err)
   pure ({ raw, st := ← IO.mkRef st, signed, mac }, es.toArray)
 
@@ -202,18 +202,18 @@ def conformance (name : String) (mk : IO (LogBackend × IO LogBackend × Hooks))
     pure c
   ok := (← check "an empty log reads empty" ((← hk.lines) == 0)) && ok
   ok := (← check "the backend fences writers" b.fenced) && ok
-  let (j, _) ← Journal.open b
+  let (j, _) ← Journal.open b (requireSig := false)
   let evs : List SEvent := [.deliver .owner ⟨1, .ref 3 10⟩, .llmReply (.ref 4 5) 9 [⟨0, 1, 5⟩] false, .toolDone ⟨0, .ok 2⟩ 6 2, .gateDone false 8 3, .cancel]
   for e in evs do j.append (.ev e)
   j.append (.put 7 "text with \"quotes\" and a newline\n and unicode é")
   let h1 ← j.head
   ok := (← check "append: lines come back in order, none lost or added" ((← hk.lines) == evs.length + 1)) && ok
   -- one live writer: a second opener is refused while the first holds the journal, and admitted once it lets go
-  let second ← (Journal.open (← reopen)).toBaseIO
+  let second ← (Journal.open (← reopen) (requireSig := false)).toBaseIO
   ok := (← check "a second live writer is refused" (match second with | .error _ => true | .ok _ => false)) && ok
   j.release
   -- durability: reopening the same storage yields the same records and the same head
-  let (j2, es) ← Journal.open (← reopen)
+  let (j2, es) ← Journal.open (← reopen) (requireSig := false)
   ok := (← check "durable: a reopened journal holds every acknowledged record" (es.size == evs.length + 1)) && ok
   ok := (← check "the head is a function of the log (reopen gives the same head)" ((← j2.head) == h1)) && ok
   ok := (← check "the codec round-trips the events" (es.toList.take evs.length |>.zip evs |>.all fun (a, e) => match a with | .ev x _ => (SEvent.toJson x).compress == (SEvent.toJson e).compress | _ => false)) && ok
@@ -225,13 +225,13 @@ def conformance (name : String) (mk : IO (LogBackend × IO LogBackend × Hooks))
   -- a torn tail is dropped, never half-read
   if let some tear := hk.tear then
     tear
-    let (j3, es3) ← Journal.open (← reopen)
+    let (j3, es3) ← Journal.open (← reopen) (requireSig := false)
     j3.release
     ok := (← check "a torn tail is dropped, the acknowledged records survive" (es3.size == evs.length + 2)) && ok
   -- tampering fails closed
   if let some corrupt := hk.corrupt then
     corrupt 1
-    let r ← (Journal.open (← reopen)).toBaseIO
+    let r ← (Journal.open (← reopen) (requireSig := false)).toBaseIO
     if let .ok (j4, _) := r then j4.release
     ok := (← check "an altered record breaks the chain (fails closed)" (match r with | .error _ => true | .ok _ => false)) && ok
   pure ok

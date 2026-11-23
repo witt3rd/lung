@@ -30,7 +30,7 @@ def RunSpec.ofJson (j : Json) : Except String RunSpec :=
 
 /-- The journal's model calls that got a reply, and the prompt and cached tokens they used (the tally is `LungSpec.OrchestrateMainRead.tallyOfRead`: an unreadable journal is zeros, by that function). -/
 def totals (journal : String) : IO LungSpec.OrchestrateMainRead.Tally := do
-  let got ← (try pure (some (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) none (writer := false))) catch _ => pure none)
+  let got ← (try pure (some (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) (some journal) (writer := false))) catch _ => pure none)
   pure (LungSpec.OrchestrateMainRead.tallyOfRead (got.map (·.2.toList)))
 
 def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat

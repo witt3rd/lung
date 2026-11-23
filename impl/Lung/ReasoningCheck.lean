@@ -44,7 +44,7 @@ def selfTest : IO UInt32 := do
   ok := (← chk "a torn file is written again, whole" ((← IO.FS.readFile (dir / h)) == body ++ "\n")) && ok
   -- records, through a real journal
   let lines ← IO.mkRef ByteArray.empty
-  let (j, _) ← Lung.Jnl.Journal.open (Lung.Jnl.memLog lines)
+  let (j, _) ← Lung.Jnl.Journal.open (Lung.Jnl.memLog lines) (requireSig := false)
   let secretVal := "hunter2hunter2"
   let c : Lung.Reasoning.Cfg := { dir := dir / "run", vals := ReasoningText.secretValues [("DOPPLER_TOKEN", secretVal), ("HOME", "/home/someone")] }
   let key := "sk-abcdefghijklmnopqrstuvwxyz0123456789"
