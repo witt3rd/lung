@@ -50,6 +50,14 @@ Run on `<user>` from `<clone>` (boundary test: `scripts/test_roll_host.sh`):
 
 After it returns, check `systemctl --user show lung-pool.slice -p CPUQuotaPerSecUSec -p MemoryMax -p MemoryHigh`, two or three ticks of `<lung-home>/loop.log` with no `dispatch:` refusal and no `<lung-home>/hang.*.txt`, and that the next claimed item reaches an outcome (`lung-queue outcomes pool`). If a tick refuses, `touch <lung-home>/pool.off` and rename `<pool-bin>/<name>.prev` and `<home>/host.json.prev` back into place.
 
+### Landed is not running
+
+A host runs the binaries installed in `<pool-bin>` at its **last roll** (`scripts/roll-host.sh`), not the tip of `<clone>` on `main`. Code landed on `main` (even after `pool/loop` pulls `<clone>`) changes nothing on the fleet until each host is rolled.
+
+- **How to check:** compare the installed binary's build time (e.g. `stat -c '%y' <pool-bin>/lung-agent`) or the commit it was built from (`lung-agent --version`) with the commit that landed the fix on `main`.
+- **When a fix is deployed:** a fix for a failure class is **not** deployed until **every** host that serves that class has rolled.
+- **Measured instance (2026-11-23):** the fleet was found running binaries about 16 hours older than a landed transport-failure fix.
+
 ## 3. The reboot order, and the checks after boot
 
 **Order** (each line needs the one before it):

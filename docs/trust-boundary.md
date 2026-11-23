@@ -31,7 +31,8 @@ Everything the proofs *assume* and do not prove. Changes land like any other cha
 
 - **Python executor** (`impl/Lung/Python.lean`, `impl/Lung/guest.py`): the agent's general-purpose hand. Containment is
   bubblewrap: the host is read-only, `$HOME` is replaced by an empty tmpfs (no ssh keys, no lung/pi/rung/Copilot
-  credentials, no Doppler config), only the workspace and the guest's state dir are writable, the environment is cleared
+  credentials, no Doppler config), so a worker's shell tools never see a login or a key (proved in `spec/LungSpec/Jail.lean`,
+  theorem `home_hidden`), only the workspace and the guest's state dir are writable, the environment is cleared
   (no `OPENROUTER_API_KEY`, no tokens), there is no network unless `LUNG_JAIL_NET` is set, and a strike over the timeout is
   killed. `--selftest` checks each of these on the real jail. Not proved: the jail is only as strong as bubblewrap and the
   kernel's namespaces; anything the workspace or an added read-only tree (`LUNG_JAIL_RO`) contains is visible to the model.
