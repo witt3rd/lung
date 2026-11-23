@@ -1,6 +1,8 @@
 # 0075: Flags, shadows, and unwired modules have exits
 
-Status: **proposed** (2026-11-22; for the owner). Documents only: no spec, no code, and no profile changes with this decision. Synthesis and inventory: `docs/studies/flags-audit/README.md` and `docs/studies/flags-audit/slices.md`. Amends `AGENTS.md` ("Features": "new behaviour is behind a flag defaulting OFF" and "spec change lands first, as an unwired module") once accepted.
+Status: **superseded** (by `0081-no-feature-flags.md` for feature flags, and by **evidence-gated exits** on 2026-11-23). Documents only: no spec, no code, and no profile changes with this decision. Synthesis and inventory: `docs/studies/flags-audit/README.md` and `docs/studies/flags-audit/slices.md`.
+
+> **Note (2026-11-23, Owner's Ruling):** Every calendar exit in this document (`by <YYYY-MM-DD>`, `wire-by: <YYYY-MM-DD>`, and the 14-day / `2026-12-20` shadow window below) is **superseded by evidence-gated exits** (`docs/studies/shadow-gates.md`). A shadow stage runs continuously, a typed function over recorded evidence computes the comparison, and the system raises a Decision Card to the owner the moment the evidence is decisive (or clearly never will be); silence is never approval.
 
 ## Why (measured 2026-11-22)
 
@@ -57,4 +59,4 @@ A flag without an exit is permanent; a shadow without a comparison proves nothin
 ## Not decided here
 
 - The exact syntax of the generator script (`scripts/gen-flags-register.sh` or subcommand of `lung-check`), left to Slice G1 after the stale-label cleanup.
-- Whether the owner wants a missed-rescue live arm for the decision-model progress judge (`judge_shadow_model`), decided on **2026-12-20** after reading the first 14-day `lung-judge-report` output.
+- Whether the owner wants a missed-rescue live arm for the decision-model progress judge (`judge_shadow_model`), decided by the owner when `lung-judge-report` evidence is decisive (see `docs/studies/shadow-gates.md`; calendar window superseded 2026-11-23).

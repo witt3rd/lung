@@ -131,25 +131,25 @@ Every slice is at most ~150 lines of production code/spec change (pure file dele
 19. **id:** `rf-o1-judge-shadow-enable` `[OWNER]`
     - **title:** Enable `judge_shadow_model` across all pool hosts in `fleet-ops` (`~/.lung/host.json`)
     - **files:** `fleet-ops` host profiles (external to this repo)
-    - **done-when:** `judge_shadow_model` is enabled on all pool hosts and collecting 2026-11-21+ rounds for 14 days.
+    - **done-when:** `judge_shadow_model` is enabled on all pool hosts, emitting `{"round": ...}` and `{"end": ...}` records continuously into `judgments.jsonl` for `LungSpec.JudgeReport.reportOf` (`docs/studies/shadow-gates.md`).
     - **verdict:** (e) WIRE / MEASURE
 
 20. **id:** `rf-o2-judge-shadow-resolve` `[OWNER]`
     - **title:** Promote `judge_shadow_model` to `decisionOf` (deleting `judge_shadow_model` key) or delete `JudgeShadow` + keys
     - **files:** `spec/LungSpec/{JudgeShadow,JudgeRound,JudgeReport}.lean`, `impl/Lung/{OrchestrateJudge,OrchestrateJudgeCheck,JudgeReportMain}.lean`, `scripts/mock_llm.py`
-    - **done-when:** After 14-day `lung-judge-report` comparison (wrong-stops <= Judge, right-stops >= Judge, band dominance resolved), either shadow decides and `judge_shadow_model`/`judge_shadow_timeout_ms` are deleted, or `JudgeShadow` + shadow code + keys are deleted; Tier 1 passes.
+    - **done-when:** `LungSpec.JudgeReport.reportOf` reaches its decisive/futile criterion (owner sample floor met, band dominance resolved, wrong-stops <= Judge AND right-stops >= Judge; or futile if zero disagreements/records) and the system raises a `DecisionCard` to the owner; either shadow decides and `judge_shadow_model`/`judge_shadow_timeout_ms` are deleted, or `JudgeShadow` + shadow code + keys are deleted; Tier 1 passes.
     - **verdict:** (e) or (c) [OWNER]
 
 21. **id:** `rf-o3-call-progress` `[OWNER]`
-    - **title:** Resolve `LUNG_CALL_PROGRESS` after 14-day live trial: promote and delete fixed-timeout `providerStall`, or delete `CallProgress`
+    - **title:** Resolve `LUNG_CALL_PROGRESS` via `CallProgressReport` evidence gate: promote and delete fixed-timeout `providerStall`, or delete `CallProgress`
     - **files:** `impl/Lung/Llm.lean`, `spec/LungSpec/CallProgress.lean`
-    - **done-when:** Based on 14 days of `call_progress` in `judgments.jsonl`, either `LUNG_CALL_PROGRESS` + fixed-timeout `providerStall` are deleted (adaptive watch unconditional), or `CallProgress.lean` + `Llm.lean` hook are deleted; Tier 1 passes.
+    - **done-when:** Typed join of `{"call_progress": ...}` and `{"end": ...}` in `judgments.jsonl` (`CallProgressReport`) reaches its decisive/futile criterion (sample floor met, `providerStall` drops AND false-stuck retries within owner budget `< 5%`; or futile/worse) and the system raises a `DecisionCard`; either `LUNG_CALL_PROGRESS` + fixed-timeout `providerStall` are deleted, or `CallProgress.lean` + `Llm.lean` hook are deleted; Tier 1 passes.
     - **verdict:** (b) or (c) [OWNER]
 
 22. **id:** `rf-o4-memory-0076` `[OWNER]`
     - **title:** Complete `0076` judged-recall + reflective-retain rollout and delete `LUNG_MEMORY` / `memory` switch
     - **files:** `impl/Lung/{CoreMain,WorkMain,Memory}.lean`, `spec/LungSpec/{MemoryWiring,WorkProfile,WorkPlan}.lean`, `scripts/test_core_recover.sh`
-    - **done-when:** `0076` modules land, pass 14-day `MemoryMeasure` comparison, and owner enables memory; `LUNG_MEMORY` switch is deleted (or memory wiring is deleted if cancelled); Tier 1 passes.
+    - **done-when:** `0076` modules land, `MemoryMeasure.Tally` over `memory.recall_judged`/`memory.helped`/`memory.cost`/`{"end": ...}` reaches its decisive/futile criterion (sample floor met, precision/cost/latency pass) and the system raises a `DecisionCard` to the owner; `LUNG_MEMORY` switch is deleted (or memory wiring is deleted if cancelled); Tier 1 passes.
     - **verdict:** (e) [OWNER]
 
 23. **id:** `rf-o5-telemetry-required` `[OWNER]`
@@ -167,7 +167,7 @@ Every slice is at most ~150 lines of production code/spec change (pure file dele
 25. **id:** `rf-o7-mesh-identities-and-contract` `[OWNER]`
     - **title:** Roll `$LUNG_MESH` `identities`, wire `Gateway`/`Lanes`/`SendId`/`SendTool`/`Delivery`, contract `MeshMigration`/`MemoryPort`, delete `identities`/`LUNG_IDENTITY`/`LUNG_AGENT_PROFILE`
     - **files:** `spec/LungSpec/{DispatchTickPlan,LaunchRoute,Gateway,Lanes,SendId,SendTool,Delivery,MeshMigration,MemoryPort}.lean`, `impl/Lung/{DispatchTick,WorkMain,CoreMain}.lean`, `scripts/test_work.sh`
-    - **done-when:** Canary `to` item succeeds on all 5 hosts; mesh modules are wired (or deleted if unlanded by 2027-01-17), `LUNG_IDENTITY`/`LUNG_AGENT_PROFILE` are wired or deleted, `identities` switch is deleted; Tier 1 passes.
+    - **done-when:** Canary `to` item succeeds on all 5 hosts; mesh modules are wired (or deleted if mesh rollout is cancelled), `LUNG_IDENTITY`/`LUNG_AGENT_PROFILE` are wired or deleted, `identities` switch is deleted; Tier 1 passes.
     - **verdict:** (b) TURN ON AND DELETE THE OFF PATH + (e) WIRE
 
 26. **id:** `rf-o8-oauth-dir` `[OWNER]`
@@ -183,9 +183,9 @@ Every slice is at most ~150 lines of production code/spec change (pure file dele
     - **verdict:** (b) TURN ON AND DELETE THE OFF PATH + (a) KEEP AS DATA
 
 28. **id:** `rf-o10-steward-shadow-and-decision` `[OWNER]`
-    - **title:** Land `mt-steward-shadow` + comparison (`Backlog`, `StewardPlan`, `Health`, `Metrics`), run 14 days, then wire assisted mode or delete all 4
+    - **title:** Land `mt-steward-shadow` + typed `0053` comparison (`Backlog`, `StewardPlan`, `Health`, `Metrics`), then wire assisted mode or delete all 4 on decisive `DecisionCard`
     - **files:** `spec/LungSpec/{Backlog,StewardPlan,Health,Metrics}.lean`, `impl/Lung/PoolQueue.lean`
-    - **done-when:** After 14-day comparison of `0053` measures, owner decides: either wire assisted steward or delete `Backlog`, `StewardPlan`, `Health`, `Metrics`, and `mt-steward-*`; Tier 1 passes.
+    - **done-when:** Typed comparison (`StewardMeasure`) over `steward_shadow_proposals`, oversight actions, and `lung.outcome` reaches its decisive/futile criterion (rated-wake sample floor met, 0 idle-capacity-with-ready-backlog hours, 0 conflicts, 0 over-budget proposals, 0 missed must-asks, agreement >= owner threshold; or futile/failing) and the system raises a `DecisionCard`; owner decides to wire assisted steward or delete `Backlog`, `StewardPlan`, `Health`, `Metrics`, and `mt-steward-*`; Tier 1 passes.
     - **verdict:** (e) WIRE OR DELETE
 
 29. **id:** `rf-o11-cloud-tenant` `[OWNER]`
