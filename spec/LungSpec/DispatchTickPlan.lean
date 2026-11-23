@@ -7,7 +7,7 @@ import LungSpec.JsonRead
 `Lung.DispatchTick` binds the dispatcher machine (`VbmDispatcher.Tick.step`) to the host's readings and the queue. What was still decided there, in hand-written Lean, is stated here and proved:
 
 * **the command line** (`parseArgs`): `tick PROFILE.json QUEUE LEASE_S` and nothing else; a lease that is not a whole number and any other shape are typed refusals (`Usage`);
-* **the host profile** (`readProfile`, `profileOfText`): the profile's JSON read into the typed `Profile` (`id`, `labels`, and the eight numbers of `VbmDispatcher.Pool.Params`), each key REQUIRED and none defaulted, except the optional switch `addressed` and `identities` (`readSwitch`: absent, null or `0` is off, `1` is on, any other value is refused naming it; `readSwitch_absent`, `readSwitch_one`, `readSwitch_key`, `readSwitch_witness`). A refusal is typed
+* **the host profile** (`readProfile`, `profileOfText`): the profile's JSON read into the typed `Profile` (`id`, `labels`, the eight numbers of `VbmDispatcher.Pool.Params`, and `claim_reserve_gb`), each key REQUIRED and none defaulted, except the optional switch `addressed` and `identities` (`readSwitch`: absent, null or `0` is off, `1` is on, any other value is refused naming it; `readSwitch_absent`, `readSwitch_one`, `readSwitch_key`, `readSwitch_witness`). A refusal is typed
   (`Refusal`: the key is missing, or has the wrong type) and NAMES the key it is about;
 * **the end of the tick** (`exitCode`, `settle`): how a tick ended (`VbmDispatcher.TickResult`) becomes the process's exit code, the line on stdout (the claim) and the line on stderr. The codes: 0 started (the claim is one JSON line), 10 started nothing
   (`skipped`, `idle`), 3 the store could not be reached, 2 a usage error or a profile that is refused. `claimLine` is the claim: the host, the item's name, the store's message and generation, when it was enqueued, and the body, all verbatim.
@@ -81,8 +81,8 @@ structure Profile where
   addressed : Bool := false
   /-- The `identities` switch (mesh wiring step 2): this host routes an item with a `to` at the launch, so its claim does not hold such an item back (`LungSpec.AddressedRows.servable`). OPTIONAL: absent is off. -/
   identities : Bool := false
-  /-- `claim_reserve_gb` (GiB): the memory one claim is expected to need at its peak (`LungSpec.DispatchHostRead.reserveOk`). OPTIONAL: absent is no reserve and the guard as it was. -/
-  claimReserveGb : Option Nat := none
+  /-- `claim_reserve_gb` (GiB): the memory one claim is expected to need at its peak (`LungSpec.DispatchHostRead.reserveOk`). REQUIRED (`0` opts out explicitly). -/
+  claimReserveGb : Nat
   deriving DecidableEq, Repr
 
 /-- Why a profile is refused: the key it is about, and what is wrong with it. -/
@@ -103,7 +103,7 @@ def Refusal.key : Refusal → String
   | .labelNotString => "labels"
 
 /-- The keys a profile MAY carry, each defaulted when absent (`addressed`: absent is off). -/
-def optionalKeys : List String := ["addressed", "identities", "claim_reserve_gb"]
+def optionalKeys : List String := ["addressed", "identities"]
 
 /-- What the person is told; the key is named in it. -/
 def Refusal.text : Refusal → String
@@ -115,7 +115,7 @@ def Refusal.text : Refusal → String
 
 /-- Every key a profile must carry, in the order they are read. -/
 def requiredKeys : List String :=
-  ["id", "labels", "quantum", "patience", "pressureCeil", "memCeil", "diskFloorGB", "memFloorGB", "sysCpuCeil", "sysMemCeil"]
+  ["id", "labels", "quantum", "patience", "pressureCeil", "memCeil", "diskFloorGB", "memFloorGB", "sysCpuCeil", "sysMemCeil", "claim_reserve_gb"]
 
 /-- A required whole number. -/
 def readNat (j : Json) (k : String) : Except Refusal Nat :=
@@ -150,13 +150,6 @@ def readSwitch (j : Json) (k : String) : Except Refusal Bool :=
   | .ok Json.null => .ok false
   | .ok v => switchOf k v.getNat?
 
-/-- An optional whole number: absent or null is `none`; a value that is not a whole number is refused naming the key. -/
-def readOptNat (j : Json) (k : String) : Except Refusal (Option Nat) :=
-  match j.getObjVal? k with
-  | .error _ => .ok none
-  | .ok Json.null => .ok none
-  | .ok v => match v.getNat? with | .ok n => .ok (some n) | .error _ => .error (.notNat k)
-
 /-- **The host profile**: every required key, none defaulted; the switches in `optionalKeys` default to off. -/
 def readProfile (j : Json) : Except Refusal Profile := do
   let id ← readStr j "id"
@@ -169,9 +162,9 @@ def readProfile (j : Json) : Except Refusal Profile := do
   let mf ← readNat j "memFloorGB"
   let sc ← readNat j "sysCpuCeil"
   let sm ← readNat j "sysMemCeil"
+  let cr ← readNat j "claim_reserve_gb"
   let ad ← readSwitch j "addressed"
   let ids ← readSwitch j "identities"
-  let cr ← readOptNat j "claim_reserve_gb"
   pure { id, labels, params := ⟨q, pa, pc, mc, df, mf, sc, sm⟩, addressed := ad, identities := ids, claimReserveGb := cr }
 
 /-- The profile file's text: JSON (the library's decoder, whose own message is carried), then `readProfile`'s typed refusal as the words it is told in. -/
@@ -212,27 +205,7 @@ theorem readSwitch_witness :
     readSwitch (Json.mkObj [("addressed", Json.null)]) "addressed" = .ok false := by
   refine ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-- **An absent `claim_reserve_gb` is no reserve**, and a number is read as it is (`readOptNat_witness`). -/
-theorem readOptNat_absent (j : Json) (k : String) (e : String) (h : j.getObjVal? k = .error e) : readOptNat j k = .ok none := by
-  simp [readOptNat, h]
 
-/-- **A refusal of an optional number names the key.** -/
-theorem readOptNat_key (j : Json) (k : String) (r : Refusal) (h : readOptNat j k = .error r) : r.key = k := by
-  unfold readOptNat at h
-  cases hg : j.getObjVal? k with
-  | error e => simp [hg] at h
-  | ok v =>
-    rw [hg] at h
-    cases v with
-    | null => cases h
-    | _ => simp only [Json.getNat?] at h; split at h <;> first | (cases h; rfl) | (cases h)
-
-/-- Witness: absent and null are none, `5` is some 5, a string is refused naming the key. -/
-theorem readOptNat_witness :
-    readOptNat (Json.mkObj []) "claim_reserve_gb" = .ok none ∧ readOptNat (Json.mkObj [("claim_reserve_gb", Json.null)]) "claim_reserve_gb" = .ok none ∧
-    readOptNat (Json.mkObj [("claim_reserve_gb", 5)]) "claim_reserve_gb" = .ok (some 5) ∧
-    readOptNat (Json.mkObj [("claim_reserve_gb", "x")]) "claim_reserve_gb" = .error (.notNat "claim_reserve_gb") := by
-  refine ⟨rfl, rfl, rfl, rfl⟩
 
 /-- **A missing key is refused naming it.** -/
 theorem readNat_missing (j : Json) (k : String) (e : String) (h : j.getObjVal? k = .error e) : readNat j k = .error (.missing k) := by
@@ -311,12 +284,11 @@ theorem readProfile_key (j : Json) (r : Refusal) (h : readProfile j = .error r) 
   refine key_bind (hn "pressureCeil" (by decide)) (fun _ => key_bind (hn "memCeil" (by decide)) (fun _ => ?_))
   refine key_bind (hn "diskFloorGB" (by decide)) (fun _ => key_bind (hn "memFloorGB" (by decide)) (fun _ => ?_))
   refine key_bind (hn "sysCpuCeil" (by decide)) (fun _ => key_bind (hn "sysMemCeil" (by decide)) (fun _ => ?_))
+  refine key_bind (hn "claim_reserve_gb" (by decide)) (fun _ => ?_)
   refine key_bind (fun r h => ?_) (fun _ => ?_)
   · rw [readSwitch_key j _ r h]; decide
   refine key_bind (fun r h => ?_) (fun _ => ?_)
   · rw [readSwitch_key j _ r h]; decide
-  refine key_bind (fun r h => ?_) (fun _ => ?_)
-  · rw [readOptNat_key j _ r h]; decide
   · intro r h; simp [pure, Except.pure] at h
 
 /-- **A profile that is accepted carries every required key**: so a profile missing one is refused, whatever else it holds. -/
@@ -343,7 +315,7 @@ theorem readProfile_ok_keys (j : Json) (p : Profile) (h : readProfile j = .ok p)
   obtain ⟨a12, h12, h⟩ := bind_ok h
   obtain ⟨a13, h13, h⟩ := bind_ok h
   simp only [requiredKeys, List.mem_cons, List.not_mem_nil, or_false] at hk
-  rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact readStr_ok j _ _ h1
   · exact readLabels_ok j _ h2
   · exact readNat_ok j _ _ h3
@@ -354,13 +326,16 @@ theorem readProfile_ok_keys (j : Json) (p : Profile) (h : readProfile j = .ok p)
   · exact readNat_ok j _ _ h8
   · exact readNat_ok j _ _ h9
   · exact readNat_ok j _ _ h10
+  · exact readNat_ok j _ _ h11
 
 /-- **The witness**: a profile with a name, labels and a quantum and nothing else is refused, and the refusal names `patience`; the full profile reads, with its numbers. -/
 theorem readProfile_witness :
     (readProfile (Json.mkObj [("id", "h1"), ("labels", Json.arr #[]), ("quantum", 1)])) = .error (.missing "patience") ∧
     (readProfile (Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750),
-      ("diskFloorGB", 0), ("memFloorGB", 0), ("sysCpuCeil", 300), ("sysMemCeil", 100)])) = .ok { id := "h1", labels := ["lean"], params := ⟨600, 120, 250, 750, 0, 0, 300, 100⟩ } := by
-  constructor <;> rfl
+      ("diskFloorGB", 0), ("memFloorGB", 0), ("sysCpuCeil", 300), ("sysMemCeil", 100)])) = .error (.missing "claim_reserve_gb") ∧
+    (readProfile (Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750),
+      ("diskFloorGB", 0), ("memFloorGB", 0), ("sysCpuCeil", 300), ("sysMemCeil", 100), ("claim_reserve_gb", 0)])) = .ok { id := "h1", labels := ["lean"], params := ⟨600, 120, 250, 750, 0, 0, 300, 100⟩, claimReserveGb := 0 } := by
+  refine ⟨rfl, rfl, rfl⟩
 
 /-! ## The end of the tick -/
 

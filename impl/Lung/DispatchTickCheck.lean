@@ -12,7 +12,7 @@ def has (s sub : String) : Bool := (s.splitOn sub).length > 1
 def count (s sub : String) : Nat := (s.splitOn sub).length - 1
 
 def profileJson : Json :=
-  Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750), ("diskFloorGB", 0), ("memFloorGB", 0), ("sysCpuCeil", 300), ("sysMemCeil", 100)]
+  Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750), ("diskFloorGB", 0), ("memFloorGB", 0), ("sysCpuCeil", 300), ("sysMemCeil", 100), ("claim_reserve_gb", 0)]
 
 def row (msg : Nat) (id : String) (prio : Nat) (visible : Bool := true) (host : Option String := none) (extra : List (String × Json) := []) : String :=
   (Json.mkObj [("msg_id", msg), ("gen", if visible then 0 else 1), ("visible", visible), ("exhausted", false), ("host", match host with | some h => Json.str h | none => Json.null),
@@ -33,7 +33,7 @@ def withScratch {α : Type} (snaps : List (List String)) (outs : List String) (c
   IO.setAccessRights s!"{dir}/psql" { user := rwx, group := rwx, other := rwx }
   try act dir finally IO.FS.removeDirAll dir
 
-def profile₀ : Profile := { id := "h1", labels := ["lean"], params := ⟨600, 120, 250, 750, 0, 0, 300, 100⟩ }
+def profile₀ : Profile := { id := "h1", labels := ["lean"], params := ⟨600, 120, 250, 750, 0, 0, 300, 100⟩, claimReserveGb := 0 }
 
 def envOf (dir : String) (queue : String := "pool") : Env :=
   { profile := profile₀, conn := { psql := #[s!"{dir}/psql"] }, queue, lease := 120, paths := { cgroupSlice := none, procPressure := s!"{dir}/no-pressure-files", offSwitch := s!"{dir}/off", diskDir := dir, now := 0 }, clock := pure 2000 }
@@ -143,7 +143,7 @@ def addressedFailures (run : Env → IO Result) : IO (List String) := do
 def ignoresIdentities : Bool → Bool → List String → List String × List (String × LungSpec.Addressing.Refusal) := fun _ on l => LungSpec.AddressedRows.filter false on l
 
 /-- A fake slice (`memory.max` of 6 GiB, `memory.current` as given, no CPU pressure) in the scratch directory, and the env that reads it with `running` items live. -/
-def envSlice (dir : String) (cur : Nat) (running : Nat) (reserve : Option Nat) : IO Env := do
+def envSlice (dir : String) (cur : Nat) (running : Nat) (reserve : Nat) : IO Env := do
   IO.FS.createDirAll s!"{dir}/slice"
   IO.FS.writeFile s!"{dir}/slice/memory.max" "6442450944\n"
   IO.FS.writeFile s!"{dir}/slice/memory.current" s!"{cur}\n"
@@ -152,12 +152,12 @@ def envSlice (dir : String) (cur : Nat) (running : Nat) (reserve : Option Nat) :
   pure { e with profile := { profile₀ with claimReserveGb := reserve }, paths := { e.paths with cgroupSlice := some s!"{dir}/slice", running } }
 
 /-- A host claims only when one more peak fits (`claim_reserve_gb`, `LungSpec.DispatchHostRead.reserveOk`): a limit of 6 GiB with one item running refuses a reserve of 5 (the tick is skipped and reads no queue), an idle slice admits it,
-a slice already using 2 GiB refuses it, a reserve of 3 admits one running item (2 x 3 fits), and with no reserve one running item changes nothing. -/
+a slice already using 2 GiB refuses it, a reserve of 3 admits one running item (2 x 3 fits), and with explicit opt-out `0` one running item changes nothing. -/
 def reserveFailures (run : Env → IO Result) : IO (List String) := do
   let badR ← IO.mkRef ([] : List String)
   let note (m : String) : IO Unit := badR.modify (· ++ [m])
   let claimed := "{\"msg_id\":9,\"gen\":1,\"body\":{\"id\":\"b\"}}\n"
-  let case (name : String) (cur running : Nat) (reserve : Option Nat) (wantClaim : Bool) : IO Unit :=
+  let case (name : String) (cur running : Nat) (reserve : Nat) (wantClaim : Bool) : IO Unit :=
     withScratch [[row 1 "a" 1, row 2 "b" 5]] [] claimed 0 fun dir => do
       let r ← run (← envSlice dir cur running reserve)
       let log ← (IO.FS.readFile s!"{dir}/log") <|> pure ""
@@ -165,11 +165,11 @@ def reserveFailures (run : Env → IO Result) : IO (List String) := do
       | true, .started _ 9 1 => pure ()
       | false, .skipped => if log != "" then note s!"{name}: a skipped tick read the queue"
       | _, other => note s!"{name}: the tick ended {repr other}, wanted {if wantClaim then "a claim" else "a skip"}"
-  case "one running, reserve 5, limit 6" 0 1 (some 5) false
-  case "idle, reserve 5, limit 6" 0 0 (some 5) true
-  case "idle but 2 GiB in use, reserve 5, limit 6" 2147483648 0 (some 5) false
-  case "one running, reserve 3, limit 6" 0 1 (some 3) true
-  case "one running, no reserve" 0 1 none true
+  case "one running, reserve 5, limit 6" 0 1 5 false
+  case "idle, reserve 5, limit 6" 0 0 5 true
+  case "idle but 2 GiB in use, reserve 5, limit 6" 2147483648 0 5 false
+  case "one running, reserve 3, limit 6" 0 1 3 true
+  case "one running, explicit opt-out 0" 0 1 0 true
   badR.get
 
 def cliCases : IO (List String) := do
@@ -190,9 +190,13 @@ def cliCases : IO (List String) := do
     match Profile.ofJson (Json.mkObj [("id", "h1"), ("labels", Json.arr #[]), ("quantum", 1)]) with
     | .error w => unless has w "patience" do note s!"the refusal does not name the missing key: {w}"
     | .ok _ => note "a profile missing numbers decoded"
-    -- a `claim_reserve_gb` that is not a whole number is refused naming the key
+    -- a `claim_reserve_gb` that is not a whole number is refused naming the key, and a profile missing `claim_reserve_gb` is refused naming it
     IO.FS.writeFile s!"{dir}/reserve.json" ((profileJson.setObjVal! "claim_reserve_gb" (Json.str "five")).compress)
     if (← cli e.conn e.paths ["tick", s!"{dir}/reserve.json", "pool", "120"]) != 2 then note "a claim_reserve_gb that is not a number is not exit 2"
+    let noReserve := Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750), ("diskFloorGB", 0), ("memFloorGB", 0), ("sysCpuCeil", 300), ("sysMemCeil", 100)]
+    match Profile.ofJson noReserve with
+    | .error w => unless has w "claim_reserve_gb" do note s!"missing claim_reserve_gb refusal does not name the key: {w}"
+    | .ok _ => note "a profile missing claim_reserve_gb decoded"
     IO.FS.writeFile s!"{dir}/off" ""
     if (← cli e.conn e.paths ["tick", s!"{dir}/profile.json", "pool", "120"]) != 10 then note "a tick that started nothing is not exit 10"
   withScratch [[row 1 "a" 1]] [] "" 2 fun dir => do
@@ -225,7 +229,7 @@ def selfTest : IO UInt32 := do
   unless rs.isEmpty do
     for l in rs do IO.eprintln s!"[dispatch-tick] {l}"
     bad := bad + 1
-  let ignoresReserve (e : Env) : IO Result := tick { e with profile := { e.profile with claimReserveGb := none } }
+  let ignoresReserve (e : Env) : IO Result := tick { e with profile := { e.profile with claimReserveGb := 0 } }
   if (← reserveFailures ignoresReserve).isEmpty then IO.eprintln "[dispatch-tick] a verdict that ignores the reserve passes (the suite cannot fail)"; bad := bad + 1
   let c ← cliCases
   unless c.isEmpty do
