@@ -1,4 +1,4 @@
-import LungSpec
+import LungSpec.WireError
 /-! Trusted substrate binding: one HTTP/1.1 POST, TLS-verified (`substrate/http.c`,
 docs/trust-boundary.md). UNVERIFIED: part of the trust boundary. -/
 namespace Lung
