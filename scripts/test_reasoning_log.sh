@@ -22,7 +22,7 @@ run() { # run NAME SCRIPT_JSON [ENV...]: the journal is $T/NAME.journal, the req
 }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 # A: the log on (the default: no variable), reasoning in both replies (the second with a count)
-run on "{\"replies\":[$CALL,\"done: two\"],\"reasonings\":[\"$R1\",\"$R2\"],\"reasoning_tokens\":7}"
+run on "{\"replies\":[$CALL,{\"tool_calls\":[{\"name\":\"finish\",\"arguments\":{\"outcome\":\"done\"}}]}],\"reasonings\":[\"$R1\",\"$R2\"],\"reasoning_tokens\":7}"
 d="$T/on.journal.reasoning"
 [ "$(ls "$d" | wc -l)" = 2 ] && ran_case || fail "A: expected two body files, one a call"
 for f in "$d"/*; do [ "$(basename "$f")" = "$(head -c -1 "$f" | sha256sum | cut -d' ' -f1)" ] && ran_case || fail "A: a body file is not named by the hash of its text"; done
@@ -35,7 +35,7 @@ if grep -rq "$KEY\|$VAL" "$d" "$T/on.journal" "$T/out"; then fail "A: a secret s
 grep -q "REDACTED" "$d"/* && ran_case || fail "A: the masked words are not in the file"
 LUNG_HOME="$T/home" .lake/build/bin/lung-agent verify-journal "$T/on.journal" > "$T/v.out" 2>&1 && grep -q "signature ok" "$T/v.out" && ran_case || fail "A: the chain does not verify with the records in it"
 # B: the same run with no reasoning returned: what the model was sent is the same bytes (the context never holds the reasoning)
-run noreason "{\"replies\":[$CALL,\"done: two\"]}"
+run noreason "{\"replies\":[$CALL,{\"tool_calls\":[{\"name\":\"finish\",\"arguments\":{\"outcome\":\"done\"}}]}]}"
 [ "$(ls "$T/on.bodies" | wc -l)" = 2 ] && [ "$(ls "$T/noreason.bodies" | wc -l)" = 2 ] && ran_case || fail "B: expected two requests in each run"
 for n in 1 2; do cmp -s "$T/on.bodies/$n.json" "$T/noreason.bodies/$n.json" && ran_case || fail "B: request $n differs when reasoning is present (the cache would break)"; done
 [ ! -e "$T/noreason.journal.reasoning" ] && ! grep -q '"kind":"reasoning"' "$T/noreason.journal" && ran_case || fail "B: reasoning recorded when none was returned"
@@ -43,7 +43,7 @@ for n in 1 2; do cmp -s "$T/on.bodies/$n.json" "$T/noreason.bodies/$n.json" && r
 run count "{\"replies\":[\"done\"],\"reasoning_tokens\":9}"
 [ ! -e "$T/count.journal.reasoning" ] && grep -q 'absent' "$T/count.journal" && ran_case || fail "D: a count with no text is not recorded as absent"
 # E: a long body is kept whole
-python3 -c "import json;print(json.dumps({'replies':['done'],'reasonings':['w'*40000]}))" > "$T/big.json"
+python3 -c "import json;print(json.dumps({'replies':[{'tool_calls':[{'name':'finish','arguments':{'outcome':'done'}}]}],'reasonings':['w'*40000]}))" > "$T/big.json"
 run big "$(cat "$T/big.json")"
 [ "$(wc -c < "$T"/big.journal.reasoning/*)" = 40001 ] && grep -q '\\"n\\":40000' "$T/big.journal" && ran_case || fail "E: a long body is not kept whole"
 ran_done test_reasoning_log

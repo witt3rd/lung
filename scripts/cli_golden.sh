@@ -11,7 +11,7 @@ source scripts/mock-serve.sh
 T=$(mktemp -d); srv=""; trap '[ -z "$srv" ] || kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 H="$T/home"; W="$T/work"; mkdir -p "$H" "$W" "$T/hh/.pi/agent"
 echo '{"github-copilot":{"refresh":"ghu_golden"}}' > "$T/hh/.pi/agent/auth.json"
-mock_serve '{"replies":["pong"]}'
+mock_serve '{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
 BASE="http://127.0.0.1:$port/v1"
 # one case: the environment is closed (no ambient LUNG_*; LUNG_ORIENT=0 LUNG_SKILLS=0: what sits above TMPDIR is not an input), the working directory is a scratch directory
 case_() {

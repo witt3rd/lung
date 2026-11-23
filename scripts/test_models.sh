@@ -18,7 +18,7 @@ grep -q "^solo: claude-c via github-copilot (from LUNG_MODEL_SOLO)" <<<"$out" &&
 # drift: the provider answers with a different model
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
 run() {  # $1 = served model, $2 = out file
-  MOCK_LOG=/dev/null mock_serve "{\"replies\": [\"ok\"], \"served_model\": \"$1\"}"
+  MOCK_LOG=/dev/null mock_serve "{\"replies\": [{\"tool_calls\":[{\"name\":\"finish\",\"arguments\":{\"outcome\":\"done\"}}]}], \"served_model\": \"$1\"}"
   LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=configured-model LUNG_API_KEY=x LUNG_JOURNAL="$T/j" LUNG_CALLS_PER_HOUR=1000 \
     timeout 60 "$bin" "Hi." > "$2" 2>&1 || true
   kill $srv 2>/dev/null || true

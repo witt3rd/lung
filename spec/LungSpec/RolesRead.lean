@@ -7,13 +7,13 @@ import LungSpec.Outcome
 functions of typed data, so that the handler only reads the environment and moves values:
 
 * `soloKit`: a kit is a solo coder's iff it has no members and has a sandbox (the one `solo` that the session switch and the outcome contract take);
-* `sessionOn`, `outcomesOf`: the session switch and the typed-outcome contract as one run reads them (the session turns the contract on; a reviewer has neither);
+* `sessionOn`, `outcomesOf`: the session switch and the typed-outcome contract as one run reads them (on for every solo coder; a reviewer has neither);
 * `editSteerOn`: the `LUNG_EDIT_STEER` switch;
 * `workdirOf`: the verifier's working directory (`LUNG_WORKDIR`, default `.`);
 * `initialReminders`: the no-finish reminder state a run starts in (none given);
 * `cachedPercent`: the share of the prompt tokens served from the cache, whole percent, 0 when there was no prompt.
 
-Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_session_on`, `outcomesOf_off`, `editSteerOn_iff`, `workdirOf_unset`,
+Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `editSteerOn_iff`, `workdirOf_unset`,
 `workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`.
 
 Not proved: that `buildEnv` passes these values to the fields they are named for (`scripts/test_*.sh` runs the binary). -/
@@ -43,20 +43,19 @@ theorem sessionOn_iff (var : Option String) (reviewer m s : Bool) :
 example : sessionOn (some "1") false false true = true := by decide
 example : sessionOn (some "1") false true true = false := by decide
 
-/-- The typed-outcome contract of a run: off for a reviewer, else `LUNG_OUTCOMES` read with the session turning it on, on a solo kit. -/
-def outcomesOf (session reviewer : Bool) (outcomesVar : Option String) (hasMembers hasSandbox : Bool) : Bool :=
-  ReviewTool.outcomesOn reviewer (SessionRound.outcomesVar session outcomesVar) (soloKit hasMembers hasSandbox)
+/-- The typed-outcome contract of a run: off for a reviewer, else on for a solo kit. -/
+def outcomesOf (reviewer hasMembers hasSandbox : Bool) : Bool :=
+  ReviewTool.outcomesOn reviewer (soloKit hasMembers hasSandbox)
 
-theorem outcomesOf_reviewer (session : Bool) (v : Option String) (m s : Bool) : outcomesOf session true v m s = false := rfl
+theorem outcomesOf_reviewer (m s : Bool) : outcomesOf true m s = false := rfl
 
-theorem outcomesOf_session_on (v : Option String) : outcomesOf true false v false true = true := by
-  simp [outcomesOf, ReviewTool.outcomesOn, SessionRound.outcomesVar, soloKit, Outcome.enabled]
+theorem outcomesOf_solo : outcomesOf false false true = true := rfl
 
-theorem outcomesOf_off (v : Option String) (m : Bool) : outcomesOf false false v m false = false := by
-  simp [outcomesOf, ReviewTool.outcomesOn, SessionRound.outcomesVar, soloKit, Outcome.enabled]
+theorem outcomesOf_off (m : Bool) : outcomesOf false m false = false := by
+  simp [outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled]
 
-example : outcomesOf false false (some "1") false true = true := by decide
-example : outcomesOf false false none false true = false := by decide
+example : outcomesOf false false true = true := by decide
+example : outcomesOf true false true = false := by decide
 
 /-- `LUNG_EDIT_STEER=1`. -/
 def editSteerOn (v : Option String) : Bool := v == some "1"

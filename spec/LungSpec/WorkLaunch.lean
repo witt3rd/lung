@@ -9,7 +9,7 @@ functions, and `Lung.WorkLaunchCheck` compares it with a bash replica of the cla
 * `launch members`: `"env "`, the members `KEY=VALUE` joined by single spaces, then `tail` (`" doppler run -p fleet -c dev_work --"`, the real worker's `ltail`; the orchestrated worker is always the real one).
 * `strip names session`: the ambient variable names the claim removes (`cleanenv`: `compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort`, without `LUNG_SESSION` when the session switch is on), sorted in byte order.
   The sort is a function WE define (`SortCore.sortBy` on `≤` of strings, which for UTF-8 is codepoint order, the byte order `LC_ALL=C sort` uses).
-* `seams s`: the harness's own members, assigned AFTER the nulls: `TMPDIR`, `LUNG_TASK_JOURNALS`, `LUNG_TASK_BIN`, `LUNG_PROVIDER` (a FUNCTION OF THE MODEL SPEC, `providerOf`: never fixed by the launcher), `LUNG_TASK_LAUNCH`, `LUNG_TASK_OUTCOME`, `LUNG_TASK_SESSION`, then each of
+* `seams s`: the harness's own members, assigned AFTER the nulls: `TMPDIR`, `LUNG_TASK_JOURNALS`, `LUNG_TASK_BIN`, `LUNG_PROVIDER` (a FUNCTION OF THE MODEL SPEC, `providerOf`: never fixed by the launcher), `LUNG_TASK_LAUNCH`, `LUNG_TASK_SESSION`, then each of
   `LUNG_TASK_REPO`, `LUNG_TASK_RO`, `LUNG_TASK_PATH` ONLY when its value is given and non-empty (the claim's `${xro:+...}`; for the repo, `${foreign:+...}`: the caller passes `none` for a project of this tree).
 * `envList names session s`: the environment as `WorkSpec.specWith` takes it: a null per stripped name, in sorted order, then the seams; `WorkSpec.envObject` gives the later-wins semantics.
 * `agentCommand tooldir wall`: `["bash","-c",wrapper,"_",tooldir,wall]` (its cwd is the tool directory, the caller's).
@@ -17,7 +17,7 @@ functions, and `Lung.WorkLaunchCheck` compares it with a bash replica of the cla
 
 Proved: `launch_prefix_suffix` (starts with `env `, ends with the doppler tail), `launch_members` (every member appears as `KEY=VALUE`) and `launch_members_order` (two members appear in their order), `strip_sound`
 (every stripped name matches the pattern and is an input; `LUNG_SESSION` is stripped exactly when it is ambient and the switch is off), `strip_sorted` and `strip_perm` (sorted, and a permutation of the filtered input),
-`seams_last_wins` (a seam's value is what the environment object holds after the nulls), `seams_order` (the first seven keys are the fixed ones in the fixed order, then the given optional ones) with `seams_optional`
+`seams_last_wins` (a seam's value is what the environment object holds after the nulls), `seams_order` (the first six keys are the fixed ones in the fixed order, then the given optional ones) with `seams_optional`
 (an optional key is present exactly when its value is given and non-empty), and `agentCommand_shape`. Each beside a non-vacuity witness.
 
 **The provider follows the model** (`providerOf`, `seams_provider`, `provider_openrouter_spec`, `provider_copilot_spec`). The seam used to be the constant `openrouter`. A mock run (`lung-agent models`, `LUNG_PROVIDER=openrouter`) shows the agent
@@ -209,7 +209,7 @@ def opt (k : String) : Option String → List (String × String)
 /-- The seams with the launch builder open (the suite's mutant uses one without the tail). -/
 def seamsWith (lf : List (String × String) → String) (s : Seams) : List (String × String) :=
   [("TMPDIR", s.scratch ++ "/tmp"), ("LUNG_TASK_JOURNALS", s.scratch ++ "/journals"), ("LUNG_TASK_BIN", s.lungBin),
-   ("LUNG_PROVIDER", providerOf s.members), ("LUNG_TASK_LAUNCH", lf s.members), ("LUNG_TASK_OUTCOME", "1"), ("LUNG_TASK_SESSION", "1")]
+   ("LUNG_PROVIDER", providerOf s.members), ("LUNG_TASK_LAUNCH", lf s.members), ("LUNG_TASK_SESSION", "1")]
   ++ opt "LUNG_TASK_REPO" s.repo ++ opt "LUNG_TASK_RO" s.ro ++ opt "LUNG_TASK_PATH" s.path
 
 /-- **The seams** (`setkv`). -/
@@ -219,17 +219,17 @@ def seams (s : Seams) : List (String × String) := seamsWith launch s
 def envList (names : List String) (session : Bool) (s : Seams) : List (String × Option String) :=
   (strip names session).map (fun n => (n, none)) ++ (seams s).map (fun kv => (kv.1, some kv.2))
 
-/-- The keys of the seven fixed seams, in order. -/
+/-- The keys of the six fixed seams, in order. -/
 def fixedKeys : List String :=
-  ["TMPDIR", "LUNG_TASK_JOURNALS", "LUNG_TASK_BIN", "LUNG_PROVIDER", "LUNG_TASK_LAUNCH", "LUNG_TASK_OUTCOME", "LUNG_TASK_SESSION"]
+  ["TMPDIR", "LUNG_TASK_JOURNALS", "LUNG_TASK_BIN", "LUNG_PROVIDER", "LUNG_TASK_LAUNCH", "LUNG_TASK_SESSION"]
 
 /-- The keys of the optional seams that are given, in order. -/
 def optKeys (s : Seams) : List String :=
   (opt "LUNG_TASK_REPO" s.repo ++ opt "LUNG_TASK_RO" s.ro ++ opt "LUNG_TASK_PATH" s.path).map Prod.fst
 
-/-- **The order of the seams**: the first seven keys are the fixed ones in the fixed order, and what follows is the optional ones that are given, in the order repo, ro, path. -/
+/-- **The order of the seams**: the first six keys are the fixed ones in the fixed order, and what follows is the optional ones that are given, in the order repo, ro, path. -/
 theorem seams_order (s : Seams) :
-    ((seams s).map Prod.fst).take 7 = fixedKeys ∧ ((seams s).map Prod.fst).drop 7 = optKeys s := by
+    ((seams s).map Prod.fst).take 6 = fixedKeys ∧ ((seams s).map Prod.fst).drop 6 = optKeys s := by
   simp [seams, seamsWith, fixedKeys, optKeys]
 
 /-- **The provider follows the model**: the seam `LUNG_PROVIDER` is the provider of the model spec the launch carries, and nothing else decides it. -/

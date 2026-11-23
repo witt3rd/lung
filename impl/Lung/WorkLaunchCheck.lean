@@ -39,7 +39,7 @@ cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); 
   wrapper='cd "$1" && timeout --kill-after=20 "$2" mise exec -- scripts/task "${@:3}" 2>&1 | while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done
   exit "${PIPESTATUS[0]}"'
   ej='{}'; for v in "${cleanenv[@]}"; do [ "$v" = -u ] || ej=$(jq -c --arg k "$v" '.[$k] = null' <<<"$ej"); done
-  setkv=(TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$T_LUNGBIN" LUNG_PROVIDER=$provider LUNG_TASK_LAUNCH="$launch" LUNG_TASK_OUTCOME=1 LUNG_TASK_SESSION=1 ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"})
+  setkv=(TMPDIR="$scratch/tmp" LUNG_TASK_JOURNALS="$scratch/journals" LUNG_TASK_BIN="$T_LUNGBIN" LUNG_PROVIDER=$provider LUNG_TASK_LAUNCH="$launch" LUNG_TASK_SESSION=1 ${foreign:+LUNG_TASK_REPO="$repo"} ${xro:+LUNG_TASK_RO="$xro"} ${xpath:+LUNG_TASK_PATH="$xpath"})
   for kv in "${setkv[@]}"; do ej=$(jq -c --arg k "${kv%%=*}" --arg v "${kv#*=}" '.[$k] = $v' <<<"$ej"); done
 jq -nc --argjson env "$ej" --arg tooldir "$tooldir" --arg wall "$T_WALL" --arg wrapper "$wrapper" '{command:["bash","-c",$wrapper,"_",$tooldir,$wall], cwd:$tooldir, env:$env}' | jq -S -c .
 "##
@@ -101,7 +101,7 @@ def cases : List Case :=
    mk "mock-only" ["MOCK_PORT", "MOCK_MODE"] true plain,
    mk "not-matching" ["LUNGX", "lung_a", "MY_LUNG_A", "MOCKX", "mock_a", "XLUNG_", "HOME"] false plain,
    mk "ambient-seam-bin" ["LUNG_TASK_BIN", "LUNG_TASK_LAUNCH", "LUNG_PROVIDER"] false plain,
-   mk "ambient-seam-tmpdir" ["TMPDIR", "LUNG_TASK_OUTCOME", "LUNG_TASK_SESSION"] true plain,
+   mk "ambient-seam-tmpdir" ["TMPDIR", "LUNG_TASK_LAUNCH", "LUNG_TASK_SESSION"] true plain,
    mk "session-on" ["LUNG_SESSION", "LUNG_A"] true (plain ++ [("LUNG_SESSION", "1")]),
    mk "session-off" ["LUNG_SESSION", "LUNG_A"] false plain,
    mk "session-on-only-session" ["LUNG_SESSION"] true plain,

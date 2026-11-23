@@ -29,7 +29,7 @@ run() {  # run NAME [ENV...]: a jailed coder on the mock, its bodies saved; the 
   stopmock; rm -rf "$T/work-$name"; mkdir -p "$T/work-$name/docs"; rm -rf "$T/bodies-$name"; mkdir -p "$T/bodies-$name"
   MOCK_BODIES="$T/bodies-$name" MOCK_LOG="$T/mock-$name.log" mock_serve "$SCRIPT"
   rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
-    LUNG_JOURNAL="$T/j-$name" LUNG_WORKDIR="$T/work-$name" LUNG_PY_STATE="$T/state-$name" LUNG_JAIL_PROTECT=scripts LUNG_OUTCOMES=1 \
+    LUNG_JOURNAL="$T/j-$name" LUNG_WORKDIR="$T/work-$name" LUNG_PY_STATE="$T/state-$name" LUNG_JAIL_PROTECT=scripts \
     "$@" timeout 120 .lake/build/bin/lung-agent "Fix it." > "$T/out-$name" 2>&1 || rc=$?
   echo "$rc" > "$T/rc-$name"
 }
@@ -140,7 +140,7 @@ BIG=$(python3 -c 'print("Fix it. " + "padding " * 4000)')
 stopmock; rm -rf "$T/work-fin" "$T/bodies-fin"; mkdir -p "$T/work-fin/docs" "$T/bodies-fin"
 MOCK_BODIES="$T/bodies-fin" MOCK_LOG="$T/mock-fin.log" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1)"}}]},"never"]}'
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_BUDGET=2000 \
-  LUNG_JOURNAL="$T/j-fin" LUNG_WORKDIR="$T/work-fin" LUNG_PY_STATE="$T/state-fin" LUNG_CACHE=breakpoint LUNG_OUTCOMES=1 \
+  LUNG_JOURNAL="$T/j-fin" LUNG_WORKDIR="$T/work-fin" LUNG_PY_STATE="$T/state-fin" LUNG_CACHE=breakpoint \
   timeout 120 .lake/build/bin/lung-agent "$BIG" > "$T/out-fin" 2>&1 || rc=$?
 [ "$(ls "$T/bodies-fin" | wc -l)" -ge 2 ] && ran_case || fail "E: the run made too few calls to reach its final one"
 python3 - "$T/bodies-fin" <<'PY' && ran_case || fail "E: the closing tail of the final call was the marked message (or the marker is not on the history's last markable message)"

@@ -388,14 +388,11 @@ theorem writeStopOutcome_none {ro : List String} {work : String} {error : Option
     (h : Feasibility.writeBlock ro work error outs = []) : writeStopOutcome ro work error outs = none := by
   simp [writeStopOutcome, h]
 
-/-- **The contract is on** when the environment asks for it (`LUNG_OUTCOMES=1`) and the process is a solo coder (a crew or validator; the chief and steward end in their own reports): then the profile has a
-finish tool and the final call keeps its tools. Off by default. -/
-def enabled (var : Option String) (solo : Bool) : Bool := var == some "1" && solo
+/-- **The contract is on** for every solo coder (a crew or validator; a reviewer ends in its own report): then the profile has a
+finish tool and the final call keeps its tools. -/
+def enabled (solo : Bool) : Bool := solo
 
-theorem enabled_off (solo : Bool) : enabled none solo = false := rfl
-
-theorem enabled_iff (var : Option String) (solo : Bool) : enabled var solo = true ↔ var = some "1" ∧ solo = true := by
-  simp [enabled]
+theorem enabled_iff (solo : Bool) : enabled solo = true ↔ solo = true := Iff.rfl
 
 /-- What the crew's system text adds under the contract (after the preamble that says to answer in plain text): the run ends by calling `finish`, and the work is the edit. -/
 def preambleNote : String :=

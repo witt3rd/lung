@@ -7,11 +7,10 @@ A task is **one session** of the agent's context, hibernated and resumed (0030):
 CONTINUING its session, whose hibernation image is the journal (`Session.wake`). This module is what the driver needs for that, and the
 two ends it must not confuse:
 
-* **The switch** (`on`, `enabled`, `outcomesVar`): `LUNG_SESSION=1`, solo agents only, and never a reviewer (`on_reviewer`), off by default. With it off
-  the two functions the machine reads answer what they answered before, byte for byte (`endReportR_off`, `outcomesVar_off`); a journal that is not
+* **The switch** (`on`, `enabled`): `LUNG_SESSION=1`, solo agents only, and never a reviewer (`on_reviewer`), off by default. With it off
+  the function the machine reads answers what it answered before, byte for byte (`endReportR_off`); a journal that is not
   at a round end has nothing to continue and is refused (`contVerdict_off` takes the switch as a parameter for exactly that reason: a log at a
-  round end is continued only under the switch that wrote the round end). With it on the outcome contract is on as well, because a round's end is
-  a typed payload (`finish`).
+  round end is continued only under the switch that wrote the round end).
 * **A round end is not the run's end** (`endReportR`, `round_end_not_run_end`, `endReportR_round_entry`): under the switch the `report`
   action writes a record of `Session.roundKind` carrying the outcome's payload, and never the run's record: the run's end (`Session.runEnded`)
   is what it was, the journal's phase is `roundEnded`, and the run is closed only by the harness (`closeVerdict`, the `close` command).
@@ -71,19 +70,7 @@ theorem on_not_solo (var : Option String) (reviewer : Bool) : on var reviewer fa
 /-- **A solo coder that is not a reviewer is a session exactly when the variable is `1`.** -/
 theorem on_solo_iff (var : Option String) : on var false true = true ↔ var = some "1" := by simp [on, enabled]
 
-/-- The variable the outcome contract reads, as the session switch leaves it: on, the contract is on (a round's end is a typed payload);
-off, exactly the variable the caller had. -/
-def outcomesVar (session : Bool) (var : Option String) : Option String := if session then some "1" else var
 
-/-- **With the session switch off, the outcome contract reads exactly what it read before.** -/
-theorem outcomesVar_off (var : Option String) : outcomesVar false var = var := rfl
-
-theorem outcomesVar_on (var : Option String) : outcomesVar true var = some "1" := rfl
-
-/-- **Off, the contract's own switch is unchanged**: the same `Outcome.enabled` answer, so `finish` is in the tool list exactly as before. -/
-theorem outcomesVar_off_enabled (var : Option String) (solo : Bool) :
-    Outcome.enabled (outcomesVar false var) solo = Outcome.enabled var solo := by
-  rw [outcomesVar_off]
 
 /-! ## The round's end, in the `report` action -/
 

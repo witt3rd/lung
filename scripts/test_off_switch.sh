@@ -38,7 +38,7 @@ sleep 0.5
 c1=$(cnt "$D/mock.log" mock)
 [ "$rc" = 0 ] && ran_case || bad "the agent did not end with its report (exit $rc)" "$D/out"
 [ $((c1 - c0)) -le 1 ] && ran_case || bad "the agent sent $((c1 - c0)) calls after the switch (one was in flight at most)" "$D/out"
-grep -q "report from agent: \[failed: LungSpec.FailureKind.off\]" "$D/out" && ran_case || bad "the report is not the typed off failure" "$D/out"
+grep -q "report from agent: \[blocked(runFailed): the run failed: off\]" "$D/out" && ran_case || bad "the report is not the typed off failure" "$D/out"
 grep -q "the off switch is set" "$D/out" && ran_case || bad "the refusal was not said" "$D/out"
 [ "$(alive)" = 0 ] && ran_case || bad "a member is still alive after the switch"
 kill "$srv" 2>/dev/null || true
@@ -52,7 +52,7 @@ sa=$(LUNG_HOME="$D/home" "$AGENT" stop-all "$D" 2>&1); src=$?
 [ "$src" = 0 ] && grep -q "stop requested for 1 member(s)" <<<"$sa" && ran_case || bad "stop-all did not ask the member to stop (exit $src): $sa"
 wait "$pid"; rc=$?
 for _ in $(seq 200); do [ "$(alive)" = 0 ] && break; sleep 0.1; done
-[ "$rc" = 0 ] && grep -q "report from agent: \[failed: LungSpec.FailureKind.interrupted\]" "$D/out" && ran_case || bad "the agent did not end typed-cancelled (exit $rc)" "$D/out"
+[ "$rc" = 0 ] && grep -q "report from agent: \[blocked(runFailed): the run failed: interrupted\]" "$D/out" && ran_case || bad "the agent did not end typed-cancelled (exit $rc)" "$D/out"
 [ "$(alive)" = 0 ] && ran_case || bad "the member is still alive after stop-all"
 sa2=$(LUNG_HOME="$D/home" "$AGENT" stop-all "$D" 2>&1); [ "$sa2" = "stop requested for 0 member(s)" ] && ran_case || bad "a second stop-all found somebody: $sa2"
 kill "$srv" 2>/dev/null || true

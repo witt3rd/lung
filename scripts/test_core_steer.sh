@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 . .land/tool/lib/ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
-MOCK_ARRIVE="$T/arrive" MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":1500,"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1)"}}]},"done"]}'
+MOCK_ARRIVE="$T/arrive" MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":1500,"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1)"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
 env_() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" LUNG_INBOX="$T/inbox" "$@"; }
 fail() { echo "tier1: core steer: $1" >&2; cat "$T/out" "$T/out2" 2>/dev/null >&2; exit 1; }
 drop() { mkdir -p "$T/inbox"; printf '%s' "$2" > "$T/inbox/.$1.tmp"; mv "$T/inbox/.$1.tmp" "$T/inbox/$1.msg"; }
@@ -21,7 +21,7 @@ grep -q "\[steer\] steer1" "$T/out" && ran_case || fail "A: the steer was not re
 [ "$(grep -c '\[steer\]' "$T/out")" = 1 ] && ran_case || fail "A: the same id was delivered more than once"
 grep -q "LLM call -> mock (4 blocks)" "$T/out" && ran_case || fail "A: the next request must carry the steer (prompt, call turn, steer, result = 4 blocks)"
 [ -f "$T/inbox/done/steer1.msg" ] && [ ! -f "$T/inbox/steer1.msg" ] && ran_case || fail "A: the steer was not acknowledged after it was recorded"
-grep -q "report from agent: done" "$T/out" && ran_case || fail "A: no final report"
+grep -q "report from agent: \[done\]" "$T/out" && ran_case || fail "A: no final report"
 [ "$(grep -c '"src":"steer1"' "$T/ja")" = 1 ] && ran_case || fail "A: the journal must record the inbox id with exactly one event"
 
 # B: die right after the steer event is journaled (before it is acknowledged); recovery must not deliver it again

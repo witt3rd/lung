@@ -17,27 +17,23 @@ run() {  # run SCRIPT-JSON [ENV...]: the agent on the mock, a 2 s call deadline
     LUNG_JOURNAL="$T/j" LUNG_WORKDIR="$T/work" LUNG_PY_STATE="$T/state" "$@" timeout 60 .lake/build/bin/lung-agent "Do it." > "$T/out" 2>&1 || true
   rm -f "$T/j"*
 }
-# A: a route that never answers (the answer is a long way off): two calls (the call and its one retry), then the typed end; well inside the timeout above
+# A: a route that never answers (the answer is a long way off): two calls (the call and its one retry), then the typed end blocked(providerStall), with the words of what to do; well inside the timeout above
 t0=$(date +%s)
 run '{"delay_ms":600000,"replies":["never"]}'
 t1=$(date +%s)
-[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: \[failed: LungSpec.FailureKind.providerStall\]" "$T/out" && [ $((t1 - t0)) -lt 30 ] && ran_case \
-  || fail "A: a route that never answers did not end as providerStall after two calls and quickly"
-# B: with the typed outcomes on, the end is blocked(providerStall), with the words of what to do
-run '{"delay_ms":600000,"replies":["never"]}' LUNG_OUTCOMES=1
-grep -q "report from agent: \[blocked(providerStall): the run failed: providerStall: the model route did not answer.*What to do: retry the item later" "$T/out" && ran_case \
-  || fail "B: with LUNG_OUTCOMES=1 the end was not blocked(providerStall)"
+[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: \[blocked(providerStall): the run failed: providerStall: the model route did not answer.*What to do: retry the item later" "$T/out" && [ $((t1 - t0)) -lt 30 ] && ran_case \
+  || fail "A: a route that never answers did not end as blocked(providerStall) after two calls and quickly"
 # C: a slow stream that keeps sending bytes (6 pieces, 0.7 s apart: over 4 s in all, over the 2 s deadline) is NOT cut: one call, answered
-run '{"pace_ms":700,"replies":["abcdefghijklmnopqr"]}'
-[ "$(grep -c 'LLM call' "$T/out")" = 1 ] && grep -q "report from agent: abcdefghijklmnopqr" "$T/out" && ran_case || fail "C: a slow stream that kept sending was cut by the silence deadline"
+run '{"pace_ms":700,"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"done_with_assumptions","assumptions":["abcdefghijklmnopqr"]}}]}]}'
+[ "$(grep -c 'LLM call' "$T/out")" = 1 ] && grep -q "report from agent: \[done with assumptions: abcdefghijklmnopqr\]" "$T/out" && ran_case || fail "C: a slow stream that kept sending was cut by the silence deadline"
 # D: a route that keeps the connection warm with SSE comment lines (": OPENROUTER PROCESSING", every 0.2 s) and never sends a data event is no progress: the same two calls, the typed end, in about the deadline
 t0=$(date +%s)
 run '{"keepalive_ms":200,"replies":["never"]}'
 t1=$(date +%s)
-[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: \[failed: LungSpec.FailureKind.providerStall\]" "$T/out" && [ $((t1 - t0)) -lt 30 ] && ran_case \
-  || fail "D: a keepalive-only stream (no data event) did not end as providerStall after two calls and quickly"
+[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: \[blocked(providerStall)" "$T/out" && [ $((t1 - t0)) -lt 30 ] && ran_case \
+  || fail "D: a keepalive-only stream (no data event) did not end as blocked(providerStall) after two calls and quickly"
 # E: comment lines for 1 s (under the deadline), then a slow stream of data events (over 4 s in all): not cut
-run '{"keepalive_ms":200,"keepalive_for_ms":1000,"pace_ms":700,"replies":["abcdefghijklmnopqr"]}'
-[ "$(grep -c 'LLM call' "$T/out")" = 1 ] && grep -q "report from agent: abcdefghijklmnopqr" "$T/out" && ran_case || fail "E: keepalives then a slow data stream was cut"
+run '{"keepalive_ms":200,"keepalive_for_ms":1000,"pace_ms":700,"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"done_with_assumptions","assumptions":["abcdefghijklmnopqr"]}}]}]}'
+[ "$(grep -c 'LLM call' "$T/out")" = 1 ] && grep -q "report from agent: \[done with assumptions: abcdefghijklmnopqr\]" "$T/out" && ran_case || fail "E: keepalives then a slow data stream was cut"
 ran_done test_provider_stall
 echo "provider stall: a silent route ends the run as providerStall after one retry; a slow stream is not cut: ok"

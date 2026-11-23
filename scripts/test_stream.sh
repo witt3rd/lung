@@ -21,10 +21,10 @@ fi
 
 # a reply cut off by the provider is not taken as complete: the agent is told and goes on
 kill $srv 2>/dev/null
-MOCK_LOG=/dev/null mock_serve '{"replies": ["a partial answ", "the complete answer"], "finish_reasons": ["length", "stop"]}'
+MOCK_LOG=/dev/null mock_serve '{"replies": ["a partial answ", {"tool_calls":[{"name":"finish","arguments":{"outcome":"done_with_assumptions","assumptions":["the complete answer"]}}]}], "finish_reasons": ["length", "stop"]}'
 LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL=$T/j2 \
   timeout 60 .lake/build/bin/lung-agent "Answer." > "$out" 2>&1 || true
-if grep -q "cut the reply off" "$out" && grep -q "report from agent: the complete answer" "$out"; then
+if grep -q "cut the reply off" "$out" && grep -q "report from agent: \[done with assumptions: the complete answer\]" "$out"; then
   echo "streaming: a reply cut off by the provider is reported to the agent, which carries on: ok"; ran_case
 else
   echo "tier1: the cut-off test failed" >&2; tail -c 600 "$out" >&2; exit 1

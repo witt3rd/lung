@@ -18,8 +18,8 @@ calls() { if [ -f "$T/mock.log" ]; then wc -l < "$T/mock.log"; else echo 0; fi; 
 start '{"replies":["done","all good VERDICT: PASS"]}'
 env_ LUNG_JOURNAL="$T/ja" LUNG_REQUIRE_PATTERN="VERDICT:" timeout 60 .lake/build/bin/lung-agent "Task." > "$T/out" 2>&1 && ran_case || fail "A: the run failed"
 grep -q "\[gate\] refused" "$T/out" && ran_case || fail "A: the first finish was not refused"
-grep -q "LLM call -> mock (3 blocks)" "$T/out" && ran_case || fail "A: the feedback must be in the second request (3 blocks)"
-grep -q "report from agent: all good VERDICT: PASS" "$T/out" && ran_case || fail "A: the passing finish was not the report"
+grep -q "LLM call -> mock (4 blocks)" "$T/out" && ran_case || fail "A: the feedback must be in the second request (4 blocks)"
+grep -q "report from agent: \[blocked(noFinish):.*all good VERDICT: PASS\]" "$T/out" && ran_case || fail "A: the passing finish was not the report"
 [ "$(calls)" = 2 ] && ran_case || fail "A: expected two model calls"
 stop
 
@@ -28,13 +28,13 @@ start '{"replies":["done"]}'
 env_ LUNG_JOURNAL="$T/jb" LUNG_REQUIRE_PATTERN="NEVER-THERE" LUNG_VERIFY_ROUNDS=2 timeout 60 .lake/build/bin/lung-agent "Task." > "$T/out" 2>&1 && ran_case || fail "B: the run failed"
 [ "$(grep -c '\[gate\] refused' "$T/out")" = 2 ] && ran_case || fail "B: the verifier must refuse exactly twice"
 [ "$(calls)" = 3 ] && ran_case || fail "B: expected three model calls (two refusals, then the finish stands)"
-grep -q "report from agent: done" "$T/out" && ran_case || fail "B: no report after the refusals ran out"
+grep -q "report from agent: \[blocked(noFinish):.*done\]" "$T/out" && ran_case || fail "B: no report after the refusals ran out"
 stop
 
 # C: a verify command that passes changes nothing (one call); one that fails refuses
 start '{"replies":["done"]}'
 env_ LUNG_JOURNAL="$T/jc" LUNG_VERIFY="true" timeout 60 .lake/build/bin/lung-agent "Task." > "$T/out" 2>&1 && ran_case || fail "C: the run failed"
-grep -q "\[gate\] passed" "$T/out" && [ "$(calls)" = 1 ] && ran_case || fail "C: a passing verifier must not cost a call"
+grep -q "\[gate\] passed" "$T/out" && [ "$(calls)" = 2 ] && ran_case || fail "C: a passing verifier must not cost an extra call beyond the reminder"
 stop
 start '{"replies":["done"]}'
 env_ LUNG_JOURNAL="$T/jd" LUNG_VERIFY="false" LUNG_VERIFY_ROUNDS=1 timeout 60 .lake/build/bin/lung-agent "Task." > "$T/out" 2>&1 && ran_case || fail "C: the run failed"

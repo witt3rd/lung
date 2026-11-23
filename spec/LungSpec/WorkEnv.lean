@@ -29,7 +29,7 @@ members (`LUNG_BASE_URL`, `LUNG_MODEL=mock`, `LUNG_API_KEY`), which are a test h
 ## The harness-only keys: a latent bug in the shell, closed here
 
 `LUNG_TASK_*` are the *harness's* seams (they go to `scripts/task`, never to the agent). The shell's `^LUNG_[A-Z_]+$` admits them all — `T`, `A`, `S`, `K` are capitals and `_` is in the class —
-so a profile whose `agent_env` named `LUNG_TASK_OUTCOME` would have handed it to the agent. `admitted` therefore ALSO drops keys with the prefix `LUNG_TASK_`, and `no_harness_key` proves the
+so a profile whose `agent_env` named `LUNG_TASK_BIN` would have handed it to the agent. `admitted` therefore ALSO drops keys with the prefix `LUNG_TASK_`, and `no_harness_key` proves the
 result carries no such key, from the filter alone (`agentEnvOf` keeps only admitted entries). That is the ONE intended difference from the shell, and `Lung.WorkEnvCheck` keeps it as an explicit
 expected-difference fixture.
 
@@ -156,7 +156,7 @@ theorem keyPattern_chars (k : String) (hl : k.toList.take 5 = lungPrefix) (ha : 
 
 /-- **A `LUNG_TASK_` key passes the shell's pattern**, whatever it goes on to spell (`s` need only be class characters). So the shell handed the harness's seams to the agent: this is the
 latent bug, on the prefix and on a concrete key the shell would have exported. -/
-theorem task_passes_pattern : keyPattern "LUNG_TASK_OUTCOME" = true ∧ keyPattern "LUNG_TASK_LAUNCH" = true := by decide
+theorem task_passes_pattern : keyPattern "LUNG_TASK_BIN" = true ∧ keyPattern "LUNG_TASK_LAUNCH" = true := by decide
 
 /-- **Does the profile's entry reach the agent?** It passes the shell's `^LUNG_[A-Z_]+$` AND it is not one of the harness's `LUNG_TASK_*` keys. The second half is the ONE intended
 difference from `pool/claim`: the shell's pattern admits `LUNG_TASK_*`, which would hand the harness's seams to the agent. -/
@@ -171,8 +171,8 @@ theorem admit_task (s : String) : admitted (taskPrefix ++ s) = false := by
   rw [ht, taskPrefix_chars, show taskPrefix.length = taskChars.length from rfl, List.take_left]
   simp
 
-/-- **The statement on the key the shell would have let through**: `LUNG_TASK_OUTCOME` passes the shell's pattern and `admitted` refuses it — the one intended difference. -/
-theorem admit_task_witness : keyPattern "LUNG_TASK_OUTCOME" = true ∧ admitted "LUNG_TASK_OUTCOME" = false := by decide
+/-- **The statement on the key the shell would have let through**: `LUNG_TASK_BIN` passes the shell's pattern and `admitted` refuses it — the one intended difference. -/
+theorem admit_task_witness : keyPattern "LUNG_TASK_BIN" = true ∧ admitted "LUNG_TASK_BIN" = false := by decide
 
 /-- A key `admitted` accepts passes the pattern. -/
 theorem admitted_pattern {k : String} (h : admitted k = true) : keyPattern k = true := by

@@ -1,73 +1,80 @@
 == lung-agent []
 exit 0
 -- stdout
-report from agent: pong
+report from agent: [done]
 -- stderr
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~12 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 718 tokens, cached 0
-[metrics] model calls 1, prompt tokens 718, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 1530 tokens, cached 0
+[core] finish call 0 -> 24 chars
+[metrics] model calls 1, prompt tokens 1530, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [hello]
 exit 0
 -- stdout
-report from agent: pong
+report from agent: [done]
 -- stderr
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 708 tokens, cached 0
-[metrics] model calls 1, prompt tokens 708, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 1521 tokens, cached 0
+[core] finish call 0 -> 24 chars
+[metrics] model calls 1, prompt tokens 1521, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [hello] [ignored] [--recover]
 exit 0
 -- stdout
-report from agent: pong
+report from agent: [done]
 -- stderr
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 708 tokens, cached 0
-[metrics] model calls 1, prompt tokens 708, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 1521 tokens, cached 0
+[core] finish call 0 -> 24 chars
+[metrics] model calls 1, prompt tokens 1521, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [-x]
 exit 0
 -- stdout
-report from agent: pong
+report from agent: [done]
 -- stderr
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~1 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 707 tokens, cached 0
-[metrics] model calls 1, prompt tokens 707, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 1520 tokens, cached 0
+[core] finish call 0 -> 24 chars
+[metrics] model calls 1, prompt tokens 1520, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent []
 exit 0
 -- stdout
-report from agent: pong
+report from agent: [done]
 -- stderr
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~0 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 706 tokens, cached 0
-[metrics] model calls 1, prompt tokens 706, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 1519 tokens, cached 0
+[core] finish call 0 -> 24 chars
+[metrics] model calls 1, prompt tokens 1519, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [Models]
 exit 0
 -- stdout
-report from agent: pong
+report from agent: [done]
 -- stderr
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 708 tokens, cached 0
-[metrics] model calls 1, prompt tokens 708, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 1521 tokens, cached 0
+[core] finish call 0 -> 24 chars
+[metrics] model calls 1, prompt tokens 1521, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [grant3]
 exit 0
 -- stdout
-report from agent: pong
+report from agent: [done]
 -- stderr
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 708 tokens, cached 0
-[metrics] model calls 1, prompt tokens 708, cached 0 (0%), explicit cache breaks 0, model drift 0, store 3 records
+[core] usage: prompt 1521 tokens, cached 0
+[core] finish call 0 -> 24 chars
+[metrics] model calls 1, prompt tokens 1521, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [--recover]
 exit 1
 -- stdout
@@ -81,17 +88,13 @@ exit 1
 == lung-agent [--recover] [<T>/j-1]
 exit 0
 -- stdout
+[recover] the run in <T>/j-1 already ended: [done] It is not resumed; no model call was made.
 -- stderr
-[journal] signature ok (signed at record 7)
-[recover] 2 event(s) replayed from <T>/j-1
-[recover] nothing in flight
 == lung-agent [--recover] [<T>/j-1] [extra]
 exit 0
 -- stdout
+[recover] the run in <T>/j-1 already ended: [done] It is not resumed; no model call was made.
 -- stderr
-[journal] signature ok (signed at record 8)
-[recover] 2 event(s) replayed from <T>/j-1
-[recover] nothing in flight
 == lung-agent [review]
 exit 0
 -- stdout
@@ -126,17 +129,17 @@ exit 1
 exit 1
 -- stdout
 -- stderr
-[close] <T>/j-1 is not at a round end: no round to close (nothing was written)
+[close] the run in <T>/j-1 already ended: [done] It is not closed again.
 == lung-agent [close] [<T>/j-1] [not json]
 exit 1
 -- stdout
 -- stderr
-[close] the outcome JSON does not decode as an outcome (nothing was written)
+[close] the run in <T>/j-1 already ended: [done] It is not closed again.
 == lung-agent [close] [<T>/j-1] [extra]
 exit 1
 -- stdout
 -- stderr
-[close] the outcome JSON does not decode as an outcome (nothing was written)
+[close] the run in <T>/j-1 already ended: [done] It is not closed again.
 == lung-agent [--continue]
 exit 1
 -- stdout
@@ -156,7 +159,7 @@ exit 1
 exit 1
 -- stdout
 -- stderr
-[continue] the session in <T>/j-1 has a call in flight: settle it with `lung-agent --recover <T>/j-1` first. It is not continued; no model call was made.
+[continue] the session in <T>/j-1 has ended: [done] It is not continued; no model call was made.
 == lung-agent [--continue] [<T>/nope.journal] [--message-file] [<T>/msg.txt]
 exit 1
 -- stdout
@@ -171,7 +174,7 @@ exit 2
 exit 1
 -- stdout
 -- stderr
-[continue] the session in <T>/j-1 has a call in flight: settle it with `lung-agent --recover <T>/j-1` first. It is not continued; no model call was made.
+[continue] the session in <T>/j-1 has ended: [done] It is not continued; no model call was made.
 == lung-agent [close] [<T>/nope.journal] [--outcome-file] [<T>/out.json]
 exit 1
 -- stdout
@@ -181,12 +184,12 @@ exit 1
 exit 1
 -- stdout
 -- stderr
-[close] <T>/j-1 is not at a round end: no round to close (nothing was written)
+[close] the run in <T>/j-1 already ended: [done] It is not closed again.
 == lung-agent [close] [<T>/j-1] [--outcome-file] [<T>/bad.json]
 exit 1
 -- stdout
 -- stderr
-[close] the outcome JSON does not decode as an outcome (nothing was written)
+[close] the run in <T>/j-1 already ended: [done] It is not closed again.
 == lung-agent [close] [<T>/j-1] [--outcome-file] [<T>/nope.json]
 exit 2
 -- stdout
@@ -330,7 +333,7 @@ exit 3
 == lung-agent [verify-journal] [<T>/j-1] [extra]
 exit 0
 -- stdout
-<T>/j-1: chain ok (9 records), signature ok at record 9
+<T>/j-1: chain ok (11 records), signature ok at record 11
 -- stderr
 == lung-agent [usage]
 exit 0
@@ -357,11 +360,13 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
-5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
-7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
+6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
+9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
+10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [0]
 exit 0
@@ -370,22 +375,26 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
-5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
-7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
+6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
+9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
+10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [2]
 exit 0
 -- stdout
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
-5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
-7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
+6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
+9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
+10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [9999]
 exit 0
@@ -398,11 +407,13 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
-5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
-7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
+6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
+9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
+10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [-1]
 exit 0
@@ -411,11 +422,13 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
-5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
-7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
+6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
+9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
+10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] []
 exit 0
@@ -424,15 +437,18 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
-5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
-7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
+6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
+9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
+10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [1_0]
 exit 0
 -- stdout
+10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [0x2]
 exit 0
@@ -441,11 +457,13 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
-5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
-7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
+6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
+9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
+10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
 -- stderr
 == lung-agent [watch] [<T>/j-1] [1] [2] [3]
 exit 0
@@ -453,11 +471,13 @@ exit 0
 1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
-5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
-7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
+6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
+9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
+10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
 -- stderr
 -- stderr
 -- stdout
@@ -484,11 +504,13 @@ solo-<ID>	stopped	dead	<AGE>	<AGE>	retired	<T>/j-7
 == lung-agent [watch] [solo-<ID>] [4]
 exit 0
 -- stdout
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":0,\"o\":1,\"ok\":true,\"p\":718,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":722 <rest cut: its length depends on the digits above>
-5	{"h":2,"k":"put","t":"pong"}
-6	{"e":{"calls":[],"k":"llm_reply","t":{"ref":2,"size":2},"trunc":false,"u":722},"k":"ev"}
-7	{"h":3,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
-8	{"h":4,"k":"put","t":"[interrupted: the process died while this call was in flight; it was not run again]"}
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
+6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
+9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
+10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
 -- stderr
 == lung-agent [stop] [solo-<ID>] [tired] [of] [it]
 exit 1
@@ -653,7 +675,7 @@ uncaught exception: bad profile name
 == lung-agent [resolve] [3] [yes]
 exit 0
 -- stdout
-report from agent: [failed: LungSpec.FailureKind.provider]
+report from agent: [blocked(runFailed): the run failed: provider]
 -- stderr
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~3 tokens (window 128000), epoch 0, extends previous: true
@@ -669,7 +691,7 @@ report from agent: [failed: LungSpec.FailureKind.provider]
 == lung-agent [grant] [3] [4] [merge]
 exit 0
 -- stdout
-report from agent: [failed: LungSpec.FailureKind.provider]
+report from agent: [blocked(runFailed): the run failed: provider]
 -- stderr
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 128000), epoch 0, extends previous: true

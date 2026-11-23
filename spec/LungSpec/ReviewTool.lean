@@ -695,7 +695,7 @@ theorem witness_only_invalid {badArgs : String} (hb : Json.parse badArgs = .ok b
 /-! ## The profile switch: what a reviewer's run adds to a solo coder's -/
 
 /-- The tools of a run's profile, in the order the request declares them: the base tools (a solo coder's `python` and `recall`), then `report_findings` when
-the reviewer switch is on (`LUNG_REVIEWER=1`), then the finish tool when the typed-outcome contract is on (`LUNG_OUTCOMES=1`; `outcomesOn` keeps it out of a
+the reviewer switch is on (`LUNG_REVIEWER=1`), then the finish tool when the typed-outcome contract is on (`outcomesOn` keeps it out of a
 reviewer's profile, which ends with the report). -/
 def toolsFor {α : Type} (reviewer outcomes : Bool) (base : List α) (report finish : α) : List α :=
   base ++ (if reviewer then [report] else []) ++ (if outcomes then [finish] else [])
@@ -739,18 +739,18 @@ theorem off_is_as_before (outcomes : Bool) (nBase : Nat) :
   cases outcomes <;> simp
 
 /-- **A run ends with one tool, so the two contracts are exclusive**: a reviewer's profile keeps the typed-outcome contract's `finish` out (`Lung.Roles.buildEnv`
-asks this, `outcomesOn`), so a reviewer's run has three tools and ends with tool 3 (`reportNumber`) whatever `LUNG_OUTCOMES` says. -/
-def outcomesOn (reviewer : Bool) (var : Option String) (solo : Bool) : Bool :=
-  !reviewer && LungSpec.Outcome.enabled var solo
+asks this, `outcomesOn`), so a reviewer's run has three tools and ends with tool 3 (`reportNumber`). -/
+def outcomesOn (reviewer solo : Bool) : Bool :=
+  !reviewer && LungSpec.Outcome.enabled solo
 
-/-- **A reviewer's run has the outcome contract off**, whatever the environment says. -/
-theorem outcomesOn_reviewer (var : Option String) (solo : Bool) : outcomesOn true var solo = false := rfl
+/-- **A reviewer's run has the outcome contract off**. -/
+theorem outcomesOn_reviewer (solo : Bool) : outcomesOn true solo = false := rfl
 
-/-- **A reviewer's profile counts three tools and ends with the report**, whatever `LUNG_OUTCOMES` says: with the outcome contract off for a reviewer
+/-- **A reviewer's profile counts three tools and ends with the report**: with the outcome contract off for a reviewer
 (`outcomesOn_reviewer`) and two base tools, `toolCountFor` is 3 and `endSlot` is `reportNumber`. That the driver fills the list with `toolsFor true
-(outcomesOn true var solo)` and the number with these two is `Lung.Roles.buildEnv`'s; this is the arithmetic it is held to. -/
-theorem reviewer_endSlot (var : Option String) (solo : Bool) :
-    endSlot true (outcomesOn true var solo) 2 = reportNumber ∧ toolCountFor true (outcomesOn true var solo) 2 = 3 := by
+(outcomesOn true solo)` and the number with these two is `Lung.Roles.buildEnv`'s; this is the arithmetic it is held to. -/
+theorem reviewer_endSlot (solo : Bool) :
+    endSlot true (outcomesOn true solo) 2 = reportNumber ∧ toolCountFor true (outcomesOn true solo) 2 = 3 := by
   refine ⟨rfl, rfl⟩
 
 /-- A reviewer's system text says the profile is one: the run ends by calling `report_findings`, its arguments the report, and plain text does not end it. -/

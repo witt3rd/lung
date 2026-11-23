@@ -13,6 +13,7 @@ T=$(mktemp -d); trap 'stopmock; rm -rf "$T"' EXIT
 fail() { echo "tier1: write stop: $1" >&2; cat "$T/out" >&2; exit 1; }
 jstr() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
 call() { printf '{"tool_calls":[{"name":"python","arguments":{"code":%s}}]}' "$(jstr "$1")"; }
+fin() { printf '{"tool_calls":[{"name":"finish","arguments":{"outcome":"done_with_assumptions","assumptions":[%s]}}]}' "$(jstr "$1")"; }
 run() {  # run NAME REPLIES-JSON: a jailed coder (scripts and spec read-only) on the mock
   local name=$1 R=$2
   stopmock; rm -rf "$T/work-$name"; mkdir -p "$T/work-$name/scripts" "$T/work-$name/docs" "$T/work-$name/spec"; echo old > "$T/work-$name/scripts/f"
@@ -39,21 +40,21 @@ run D "{\"replies\":[$(call 'open("docs/a.md","w").write("x")
 try:
     open("nodir/x","w")
 except OSError as e:
-    print("caught:", type(e).__name__)'),\"finished: all good\"]}"
-[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: finished: all good" "$T/out" && ran_case || fail "D: a run that wrote nothing read-only must go on to its next reply and finish"
+    print("caught:", type(e).__name__)'),$(fin "all good")]}"
+[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: \[done with assumptions: all good\]" "$T/out" && ran_case || fail "D: a run that wrote nothing read-only must go on to its next reply and finish"
 # E: NEGATIVE: a read that prints the words (a log that quotes the refusal; read(), cat, grep) does not stop the run
 run E "{\"replies\":[$(call 'q = "OSError: [Errno 30] Read-only file system: \x27scripts/x.sh\x27"
 open("docs/log.txt","w").write("boom\n" + q + "\n")
 print(read("docs/log.txt"))
 print(sh("cat docs/log.txt"))
 print(sh("grep -r Errno docs"))
-print(q)'),\"finished: only text\"]}"
-[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: finished: only text" "$T/out" && ran_case || fail "E: text that merely quotes the refusal stopped the run"
+print(q)'),$(fin "only text")]}"
+[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: \[done with assumptions: only text\]" "$T/out" && ran_case || fail "E: text that merely quotes the refusal stopped the run"
 grep -q "blocked(" "$T/out" && fail "E: a blocked report was made for quoted text"; ran_case
 # F: NEGATIVE: the words inside another exception, or a failed command that does not name a read-only path: no stop
 run F "{\"replies\":[$(call 'print(sh("cat scripts/none.sh"))
-raise ValueError("OSError: [Errno 30] Read-only file system: \x27scripts/x.sh\x27")'),\"finished: not a write\"]}"
-[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: finished: not a write" "$T/out" && ran_case || fail "F: another exception, or a failed read, stopped the run"
+raise ValueError("OSError: [Errno 30] Read-only file system: \x27scripts/x.sh\x27")'),$(fin "not a write")]}"
+[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: \[done with assumptions: not a write\]" "$T/out" && ran_case || fail "F: another exception, or a failed read, stopped the run"
 # H: the REAL tools' own refusals (the oracle is the jail and the tools, not our wording): cp, sed -i and touch in a read-only directory each end the run with the typed block
 run H1 "{\"replies\":[$(call 'print(sh("cp docs/../spec/../scripts/f scripts/copy-of-f"))'),\"never\"]}"
 grep -q "report from agent: \[blocked(readOnlyPath).*Paths: scripts/copy-of-f" "$T/out" && ran_case || fail "H1: a real cp into a read-only directory did not stop the run"
@@ -62,10 +63,10 @@ grep -q "report from agent: \[blocked(readOnlyPath).*Paths: scripts/" "$T/out" &
 run H3 "{\"replies\":[$(call 'print(sh("touch scripts/newfile"))'),\"never\"]}"
 grep -q "report from agent: \[blocked(readOnlyPath).*Paths: scripts/newfile" "$T/out" && ran_case || fail "H3: a real touch in a read-only directory did not stop the run"
 # I: NEGATIVE with a real command: one that exits 0 and merely prints the words is not a refused write
-run I "{\"replies\":[$(call 'print(sh("echo \"bash: scripts/a: Read-only file system\""))'),\"finished: only an echo\"]}"
-[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: finished: only an echo" "$T/out" && ran_case || fail "I: a command that exited 0 and printed the words stopped the run"
+run I "{\"replies\":[$(call 'print(sh("echo \"bash: scripts/a: Read-only file system\""))'),$(fin "only an echo")]}"
+[ "$(grep -c 'LLM call' "$T/out")" = 2 ] && grep -q "report from agent: \[done with assumptions: only an echo\]" "$T/out" && ran_case || fail "I: a command that exited 0 and printed the words stopped the run"
 # G: --recover reads the outcome record the stop wrote (no marker file): it says the run ended, exits 1 (blocked), and reaches no model; a run that was not stopped holds no outcome record
-[ "$(grep -c '"kind":"outcome"' "$T/j-D")" = 0 ] && ran_case || fail "G: a run that was not stopped recorded an outcome"
+! grep -q "readOnlyPath" "$T/j-D" && ran_case || fail "G: a run that was not stopped recorded readOnlyPath"
 stopmock; MOCK_ARRIVE="$T/arrive-G" mock_serve '{"replies":["a resumed run would have asked me"]}'
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" timeout 60 .lake/build/bin/lung-agent --recover "$T/j-A" > "$T/rec" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "already ended: \[blocked(readOnlyPath)" "$T/rec" && grep -q "It is not resumed; no model call was made." "$T/rec" && ran_case || { cat "$T/rec" >&2; fail "G: --recover did not read the stop's outcome and refuse to resume (exit $rc)"; }

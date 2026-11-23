@@ -74,7 +74,7 @@ def profiles : List (String × Profile) :=
    ("env-admitted", { model := "p-model", callsPerHour := 60, verifyRounds := 6,
                       agentEnv := [("LUNG_REASONING", "high"), ("LUNG_EXCERPT_BYTES", "4096"), ("NOT_A_LUNG_KEY", "x")] }),
    ("env-task", { model := "p-model", callsPerHour := 60, verifyRounds := 6,
-                  agentEnv := [("LUNG_TASK_OUTCOME", "1"), ("LUNG_REASONING", "low")] }),
+                  agentEnv := [("LUNG_TASK_BIN", "/x"), ("LUNG_REASONING", "low")] }),
    ("fuse-prices", { model := "p-model", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.50",
                      priceIn := some "0.27", priceCached := some "0.07", priceOut := some "1.10" }),
    ("fuse-only", { model := "p-model", callsPerHour := 60, verifyRounds := 6, fuseUsd := "5" })]
@@ -135,7 +135,7 @@ def intendedDifference : IO (List String) := do
   let got := (render (agentEnv c.input)).splitOn "
 " |>.filter (fun l => !l.isEmpty)
   let dropped := want.filter (fun w => w.startsWith "LUNG_TASK_")
-  if dropped == ["LUNG_TASK_OUTCOME=1"] && !got.contains "LUNG_TASK_OUTCOME=1" then pure []
+  if dropped == ["LUNG_TASK_BIN=/x"] && !got.contains "LUNG_TASK_BIN=/x" then pure []
   else pure [s!"{c.name}: the intended LUNG_TASK_ difference is not exactly one dropped member (bash {want}, spec {got})"]
 
 def selfTest : IO UInt32 := do

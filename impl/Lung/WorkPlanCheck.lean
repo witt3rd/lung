@@ -60,7 +60,7 @@ def cases : List Case :=
    ⟨"class-no-fuse", item "i" "d" "lung" [], classed, some "plain", facts "t9" [] true none⟩,
    ⟨"agent-env-prices-window", item "i" "d" "lung" [],
       profile (Json.str "2") [("window", (200000 : Nat)), ("usd_per_mtok_in", Json.str "0.5"), ("usd_per_mtok_cached", Json.str "0.05"), ("usd_per_mtok_out", Json.str "2"),
-        ("agent_env", Json.mkObj [("LUNG_REASONING", Json.str "low"), ("LUNG_TASK_OUTCOME", Json.str "1"), ("other", Json.str "x")])],
+        ("agent_env", Json.mkObj [("LUNG_REASONING", Json.str "low"), ("LUNG_TASK_BIN", Json.str "/x"), ("other", Json.str "x")])],
       none, facts "t10" ["agent/t10"] true none⟩,
    ⟨"route-no-session", item "i" "d" "lung" [("route_reasoning", Json.str "high")], profile (Json.str "2") [], none, facts "t11" [] false (some { model := "r2" })⟩]
 

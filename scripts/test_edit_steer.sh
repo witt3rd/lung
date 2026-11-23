@@ -22,7 +22,7 @@ run() {  # run NAME GIT(1|0) REPLIES-JSON [ENV...]
   stopmock; rm -rf "$T/work-$name" "$T/bodies-$name"; mkdir -p "$T/work-$name/docs" "$T/bodies-$name"
   [ "$git" = 1 ] && git -C "$T/work-$name" init -q && git -C "$T/work-$name" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
   MOCK_BODIES="$T/bodies-$name" MOCK_LOG="$T/mock-$name.log" mock_serve "$R"
-  env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_BUDGET=40000 \
+  env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_BUDGET=45000 \
     LUNG_JOURNAL="$T/j-$name" LUNG_WORKDIR="$T/work-$name" LUNG_PY_STATE="$T/state-$name" "$@" \
     timeout 90 .lake/build/bin/lung-agent "$BIG" > "$T/out" 2>&1 || true
 }

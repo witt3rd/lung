@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 . .land/tool/lib/ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
 source scripts/mock-serve.sh
 T=$(mktemp -d); trap 'kill $srv 2>/dev/null || true; rm -rf "$T"' EXIT
-MOCK_REQUIRE_KEY=x MOCK_LOG="$T/mock.log" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1+1)"}}]},"done"]}'
+MOCK_REQUIRE_KEY=x MOCK_LOG="$T/mock.log" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1+1)"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
 env_() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" "$@"; }
 fail() { echo "tier1: core recover: $1" >&2; cat "$T/out1" "$T/out2" 2>/dev/null >&2; exit 1; }
 calls() { if [ -f "$T/mock.log" ]; then wc -l < "$T/mock.log"; else echo 0; fi; }
@@ -35,10 +35,10 @@ grep -q "python call" "$T/out2" && fail "B: recovery re-ran the tool"
 rm -f "$T/mock.log"
 env_ LUNG_JOURNAL="$T/jc" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "C: the run failed"
 env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jc" > "$T/out2" 2>&1 && ran_case || fail "C: recovery failed"
-grep -q "nothing in flight" "$T/out2" && ran_case || fail "C: a finished run showed something in flight"
+grep -q "already ended: \[done\]" "$T/out2" && ran_case || fail "C: a finished run did not say already ended"
 # D: one live writer per journal: while a run is in flight, a second process on the same journal is refused and does not touch it
 rm -f "$T/mock.log"; kill $srv 2>/dev/null || true
-MOCK_ARRIVE="$T/arrive" MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":3000,"replies":["slow answer"]}'
+MOCK_ARRIVE="$T/arrive" MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":3000,"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"done_with_assumptions","assumptions":["slow answer"]}}]}]}'
 env_() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" "$@"; }
 env_ LUNG_WINDOW=100000 LUNG_JOURNAL="$T/jd" timeout 60 .lake/build/bin/lung-agent "Slow." > "$T/out1" 2>&1 & first=$!
 mock_wait_arrivals "$T/arrive" 1 && ran_case || fail "D: the first run never called the model"      # its call is in flight: it holds the journal's lock
@@ -47,13 +47,13 @@ env_ LUNG_WINDOW=100000 LUNG_JOURNAL="$T/jd" timeout 30 .lake/build/bin/lung-age
 grep -q "another live process holds" "$T/out2" && ran_case || fail "D: the refusal must say why"
 [ "$(wc -c < "$T/jd")" -ge "$size_before" ] && ran_case || fail "D: the refused process damaged the live journal"
 wait $first && ran_case || fail "D: the first run did not finish"
-grep -q "report from agent: slow answer" "$T/out1" && ran_case || fail "D: the first run lost its answer"
+grep -q "report from agent: \[done with assumptions: slow answer\]" "$T/out1" && ran_case || fail "D: the first run lost its answer"
 
 # E-H: automatic memory recall (`LUNG_MEMORY=1`, slice 7 of the Prospecta-as-lung-memory plan), against the mock provider of scripts/mock_llm.py (a `memory` script: the provider and the model share one server, and its log
 # tells the provider's lines from the model's). The recalled block is journaled BEFORE the first model call; a replay and `--recover` never ask the provider; a provider that is down is one fixed line and the turn goes on;
 # the switch off (or no bank attached) is today's run, request and journal alike.
 kill $srv 2>/dev/null || true; rm -f "$T/mock.log"
-MOCK_BODIES="$T/bodies" MOCK_LOG="$T/mock.log" mock_serve '{"replies":["done"],"memory":{"token":"mt","records":[{"bank":"b1","id":"r1","text":"the key lesson","source":"s1","date":"2026-11-21"},{"bank":"b9","id":"r9","text":"another scope","source":"s9","date":"2026-11-21"}]}}'
+MOCK_BODIES="$T/bodies" MOCK_LOG="$T/mock.log" mock_serve '{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}],"memory":{"token":"mt","records":[{"bank":"b1","id":"r1","text":"the key lesson","source":"s1","date":"2026-11-21"},{"bank":"b9","id":"r9","text":"another scope","source":"s9","date":"2026-11-21"}]}}'
 env_() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" "$@"; }
 mem_profile() { printf '{"memory_url":"http://127.0.0.1:%s/memory","memory_token_env":"MEM_TEST_TOKEN","memory_timeout_ms":5000,"memory_banks":%s,"memory_zdr":false}' "$1" "${2:-[\"b1\"]}"; }
 memenv() { env_ LUNG_MEMORY=1 LUNG_MEMORY_PROFILE="$(mem_profile "$port")" MEM_TEST_TOKEN=mt "$@"; }
@@ -61,11 +61,11 @@ count() { local n; n=$(grep -c "$1" "$T/mock.log" 2>/dev/null || true); echo "${
 lineof() { grep -n "$1" "$2" | head -1 | cut -d: -f1; }
 # shape JOURNAL: the records that say what the run was and did (limits, stored texts, events), without the hash chain
 shape() { python3 - "$1" <<'PY'
-import json, sys
+import json, re, sys
 for l in open(sys.argv[1]):
     r = json.loads(l)
     if r["k"] in ("meta", "put", "ev"):
-        r.pop("c", None); print(json.dumps(r, sort_keys=True))
+        r.pop("c", None); print(re.sub(r"call_\d+_0", "call_X_0", json.dumps(r, sort_keys=True)))
 PY
 }
 # the context the model was shown, by role: the system text apart, then the user blocks in order
@@ -92,16 +92,16 @@ grep -q "settled as interrupted; none is run again" "$T/out2" && ran_case || fai
 
 # F: a whole run with the recall: the model's first request holds the block, before the brief; the provider was asked once, for the attached bank only
 memenv LUNG_JOURNAL="$T/jf" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "F: the run failed"
-grep -q "report from agent: done" "$T/out1" && ran_case || fail "F: the run lost its answer"
+grep -q "report from agent: \[done\]" "$T/out1" && ran_case || fail "F: the run lost its answer"
 [ "$(count '^memory recall b1$')" = 2 ] && ran_case || fail "F: the provider must be asked for bank b1 once per run"
 users "$T/bodies/1.json" > "$T/ctx" ; [ "$(wc -l < "$T/ctx")" = 2 ] && grep -q "the key lesson" <(sed -n 1p "$T/ctx") && [ "$(sed -n 2p "$T/ctx")" = '"Compute."' ] && ran_case || fail "F: the request must hold the block, then the brief: $(cat "$T/ctx")"
 grep -q "another scope" "$T/bodies/1.json" && fail "F: another scope's record reached the model"
 # the replay of a finished run's journal asks nobody and finds the block in the journal
-env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jf" > "$T/out2" 2>&1 && grep -q "nothing in flight" "$T/out2" && [ "$(count '^memory ')" = 2 ] && ran_case || fail "F: recovering a finished run asked the provider"
+env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jf" > "$T/out2" 2>&1 && grep -q "already ended: \[done\]" "$T/out2" && [ "$(count '^memory ')" = 2 ] && ran_case || fail "F: recovering a finished run asked the provider"
 
 # G: a provider that is down is one fixed line in the context, and the turn goes on
 env_ LUNG_MEMORY=1 LUNG_MEMORY_PROFILE="$(mem_profile 1)" MEM_TEST_TOKEN=mt LUNG_JOURNAL="$T/jg" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "G: a provider that is down stopped the run"
-grep -q "\[memory\] not consulted: transport" "$T/out1" && grep -q "report from agent: done" "$T/out1" && ran_case || fail "G: the unavailable line, or the answer, is missing"
+grep -q "\[memory\] not consulted: transport" "$T/out1" && grep -q "report from agent: \[done\]" "$T/out1" && ran_case || fail "G: the unavailable line, or the answer, is missing"
 users "$T/bodies/2.json" > "$T/ctx"; [ "$(sed -n 1p "$T/ctx")" = '"(memory was not consulted: transport)"' ] && [ "$(sed -n 2p "$T/ctx")" = '"Compute."' ] && ran_case || fail "G: the request must hold the fixed line, then the brief: $(cat "$T/ctx")"
 
 # H: OFF IS TODAY. The switch unset, `0`, or on with no bank attached: the same request bytes and the same journal records as a run that never heard of memory, no provider call, no memory event
@@ -115,7 +115,7 @@ cmp -s "$T/bodies/$((n-2)).json" "$T/bodies/$((n-1)).json" && cmp -s "$T/bodies/
 shape "$T/h0" > "$T/s0"; shape "$T/h1" > "$T/s1"; shape "$T/h2" > "$T/s2"
 cmp -s "$T/s0" "$T/s1" && cmp -s "$T/s0" "$T/s2" && ran_case || fail "H: the journal records differ with the switch off"
 grep -q "memory_reply" "$T/h0" "$T/h1" "$T/h2" && fail "H: a memory event is in a journal of a run that recalled nothing"
-[ "$(wc -l < "$T/s0")" = 6 ] && ran_case || fail "H: today's journal has meta, three stored texts (system, brief, reply) and two events (delivery, reply): $(wc -l < "$T/s0") records"
+[ "$(wc -l < "$T/s0")" = 9 ] && ran_case || fail "H: today's journal has 9 records (meta, system, brief, delivery, reply, finish result): $(wc -l < "$T/s0") records"
 
 # I: a switch that is on and cannot be run is refused before any effect, in the spec's words; a value outside the set is refused too
 rm -f "$T/ji"
@@ -125,11 +125,11 @@ env_ LUNG_MEMORY=banana LUNG_JOURNAL="$T/ji" timeout 60 .lake/build/bin/lung-age
 grep -q "LUNG_MEMORY=" "$T/out1" && [ ! -e "$T/ji" ] && ran_case || fail "I: the refusal must name the switch and write nothing"
 [ "$(count '^memory ')" = "$before" ] && ran_case || fail "I: a refused run asked the provider"
 
-# J-P: automatic RETAIN of the run's typed outcome (`LUNG_MEMORY=1`, a write bank in the profile, `LUNG_OUTCOMES=1`: slice 8). The notes are the brief, the outcome (its tag and kind) and the report, under `lung:<run id>:<brief|outcome|report>`; the journal says each intent
+# J-P: automatic RETAIN of the run's typed outcome (`LUNG_MEMORY=1`, a write bank in the profile: slice 8). The notes are the brief, the outcome (its tag and kind) and the report, under `lung:<run id>:<brief|outcome|report>`; the journal says each intent
 # BEFORE the first post (`memory.retain`), then one terminal record per note (`memory.retained` or `memory.unretained`); `--recover` resends only the keys with no terminal record; a failure never fails the run.
 FIN='{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"blocked","kind":"missingInput","reason":"no such theorem"}}]}],"memory":{"token":"mt","records":[]%s}}'
 wprofile() { printf '{"memory_url":"http://127.0.0.1:%s/memory","memory_token_env":"MEM_TEST_TOKEN","memory_banks":%s,"memory_write_bank":"%s","memory_zdr":%s}' "$1" "${4:-[\"b1\"]}" "${2:-b1}" "${3:-false}"; }
-wenv() { local id=$1 prof=$2; shift 2; env_ LUNG_MEMORY=1 LUNG_OUTCOMES=1 LUNG_RUN_ID="$id" LUNG_MEMORY_PROFILE="$prof" MEM_TEST_TOKEN=mt "$@"; }
+wenv() { local id=$1 prof=$2; shift 2; env_ LUNG_MEMORY=1 LUNG_RUN_ID="$id" LUNG_MEMORY_PROFILE="$prof" MEM_TEST_TOKEN=mt "$@"; }
 newmock() { kill $srv 2>/dev/null || true; rm -rf "$T/mock.log" "$T/held" "$T/bo"; MOCK_BODIES="$T/bo" MOCK_HELD="$T/held" MOCK_LOG="$T/mock.log" mock_serve "$(printf "$FIN" "$1")"; }
 recs() { local n; n=$(grep -c "\"kind\":\"$2\"" "$1" 2>/dev/null || true); echo "${n:-0}"; }
 heldn() { grep -c '' "$T/held" 2>/dev/null || echo 0; }
@@ -179,15 +179,15 @@ grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && grep -q "\[mem
 # O: OFF IS TODAY, for the retain too: the switch unset or 0 with a write bank in the profile, or on with no write bank: no retain record, no retain post, and the journal's stored texts and events are the run that never heard of memory
 # (a fresh mock for each run: it numbers the model's tool calls across a whole server, so two runs on one server differ in those ids)
 newmock ''
-env_ LUNG_OUTCOMES=1 LUNG_JOURNAL="$T/o0" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o0.req" || fail "O: the plain run failed"
+env_ LUNG_JOURNAL="$T/o0" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o0.req" || fail "O: the plain run failed"
 newmock ''
-env_ LUNG_OUTCOMES=1 LUNG_MEMORY_PROFILE="$(wprofile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-o LUNG_JOURNAL="$T/o1" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o1.req" || fail "O: the switch unset failed"
+env_ LUNG_MEMORY_PROFILE="$(wprofile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-o LUNG_JOURNAL="$T/o1" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o1.req" || fail "O: the switch unset failed"
 [ "$(count '^memory ')" = 0 ] && ran_case || fail "O: the provider was asked with the switch unset"
 newmock ''
-env_ LUNG_OUTCOMES=1 LUNG_MEMORY=0 LUNG_MEMORY_PROFILE="$(wprofile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-o LUNG_JOURNAL="$T/o2" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o2.req" || fail "O: the switch at 0 failed"
+env_ LUNG_MEMORY=0 LUNG_MEMORY_PROFILE="$(wprofile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-o LUNG_JOURNAL="$T/o2" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o2.req" || fail "O: the switch at 0 failed"
 [ "$(count '^memory ')" = 0 ] && ran_case || fail "O: the provider was asked with the switch at 0"
 newmock ''
-env_ LUNG_OUTCOMES=1 LUNG_MEMORY=1 LUNG_MEMORY_PROFILE="$(mem_profile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-o LUNG_JOURNAL="$T/o3" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o3.req" || fail "O: the switch on with no write bank failed"
+env_ LUNG_MEMORY=1 LUNG_MEMORY_PROFILE="$(mem_profile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-o LUNG_JOURNAL="$T/o3" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && cp "$T/bo/1.json" "$T/o3.req" || fail "O: the switch on with no write bank failed"
 [ "$(count '^memory recall')" = 1 ] && [ "$(count '^memory retain')" = 0 ] && ran_case || fail "O: with the switch on and no write bank the provider must be asked to recall and never to retain"
 for j in o0 o1 o2 o3; do [ "$(recs "$T/$j" memory.retain)" = 0 ] && [ "$(recs "$T/$j" memory.retained)" = 0 ] && [ "$(recs "$T/$j" memory.unretained)" = 0 ] || fail "O: a retain record is in $j"; done
 shape "$T/o0" > "$T/s0"; shape "$T/o1" > "$T/s1"; shape "$T/o2" > "$T/s2"
@@ -270,12 +270,12 @@ wenv run-u "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover
 
 # V: OFF IS TODAY, for a model that calls the tools anyway: no tool exists (the request lists python, recall and finish only), each call is refused as an unknown tool, the provider is never asked, and no memory record is in the journal
 toolmock ''
-env_ LUNG_OUTCOMES=1 LUNG_MEMORY_PROFILE="$(wprofile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-v LUNG_JOURNAL="$T/jv" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "V: the run failed"
+env_ LUNG_MEMORY_PROFILE="$(wprofile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-v LUNG_JOURNAL="$T/jv" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "V: the run failed"
 [ "$(toolnames "$T/bo/1.json")" = "python,recall,finish" ] && ran_case || fail "V: with the switch off the tools are python, recall, finish: $(toolnames "$T/bo/1.json")"
 [ "$(count '^memory ')" = 0 ] && [ "$(grep -c 'memory\.' "$T/jv" || true)" = 0 ] && ran_case || fail "V: the provider was asked, or a memory record is in the journal, with the switch off"
 # a bank attached and no write bank: search only (the retain tool needs the bank it writes to)
 toolmock ''
-env_ LUNG_OUTCOMES=1 LUNG_MEMORY=1 LUNG_MEMORY_PROFILE="$(mem_profile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-v3 LUNG_JOURNAL="$T/jv3" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 || true
+env_ LUNG_MEMORY=1 LUNG_MEMORY_PROFILE="$(mem_profile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-v3 LUNG_JOURNAL="$T/jv3" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 || true
 [ "$(toolnames "$T/bo/1.json")" = "python,recall,memory_search,finish" ] && ran_case || fail "V: with no write bank the tools are python, recall, memory_search, finish: $(toolnames "$T/bo/1.json")"
 [ "$(count '^memory retain')" = 0 ] && ran_case || fail "V: a retain was sent with no write bank"
 

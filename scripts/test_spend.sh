@@ -34,7 +34,7 @@ run() {  # run NAME REPLIES-JSON [ENV...]: a jailed coder on the mock; the exit 
   stopmock; rm -rf "$T/work-$name"; mkdir -p "$T/work-$name/scripts" "$T/work-$name/docs"
   MOCK_LOG="$T/mock-$name.log" mock_serve "$R"
   local E=(LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000
-    LUNG_JOURNAL="$T/j-$name" LUNG_WORKDIR="$T/work-$name" LUNG_PY_STATE="$T/state-$name" LUNG_JAIL_PROTECT=scripts LUNG_OUTCOMES=1)
+    LUNG_JOURNAL="$T/j-$name" LUNG_WORKDIR="$T/work-$name" LUNG_PY_STATE="$T/state-$name" LUNG_JAIL_PROTECT=scripts)
   rc=0; env "${E[@]}" "$@" timeout 120 .lake/build/bin/lung-agent "Fix it." > "$T/out" 2>&1 || rc=$?
 }
 calls() { grep -c 'LLM call' "$T/out" || true; }

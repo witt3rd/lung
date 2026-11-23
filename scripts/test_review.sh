@@ -60,21 +60,16 @@ L=$(line D)
 run E "$(replies "$(text 'I reviewed it and everything is fine')" "$(text never)")" LUNG_REVIEWER=1
 L=$(line E)
 [ "$(verdict "$L")" = unreviewed ] && [ "$(findings "$L")" = '[]' ] && ran_case || fail "E: a run with no report is not unreviewed: $L"
-# F: OFF (no LUNG_REVIEWER): the tool is not in the profile, the reviewer's text is not in the request, and the run ends as it always did
-run F "$(replies "$(reply "$(report "$EMPTY")")" "$(text 'the final words')" "$(text never)")"
-[ "$(calls)" = 2 ] && grep -q "report from agent: the final words" "$T/out" && ran_case \
+# F: OFF (no LUNG_REVIEWER): `report_findings` is not in the profile (a solo coder has `finish` instead), the reviewer's text is not in the request, and calling `report_findings` records no report
+fin='{"name":"finish","arguments":{"outcome":"done_with_assumptions","assumptions":["the final words"]}}'
+run F "$(replies "$(reply "$(report "$EMPTY")")" "$(reply "$fin")" "$(text never)")"
+[ "$(calls)" = 2 ] && grep -q "report from agent: \[done with assumptions: the final words\]" "$T/out" && ran_case \
   || fail "F: with the switch off the run changed"
 # F2: OFF and a model that calls `report_findings` anyway: the run's profile had no such tool, so the machine recorded that call with tool number 0 and the
 # journal records NO report — the words are in the journal and they approve nothing (the reader reads the machine's record, not the text)
 [ "$(verdict "$(line F)")" = unreviewed ] && [ "$(findings "$(line F)")" = '[]' ] && grep -q 'report_findings' "$T/j-F" && ran_case \
   || fail "F2: a call to a tool the run did not have was read as a report: $(line F)"
-# H: LUNG_REVIEWER and LUNG_OUTCOMES both set: a run ends with ONE tool, the report (`LungSpec.ReviewTool.outcomesOn`), so the profile has no `finish` and the
-# report is what ends the run
-run H "$(replies "$(reply "$(report "$EMPTY")")" "$(text never)")" LUNG_REVIEWER=1 LUNG_OUTCOMES=1
-[ "$(calls)" = 1 ] && [ "$(verdict "$(line H)")" = clean ] && ran_case || fail "H: with both switches on the report did not end the run: $(line H)"
-# G: the switch really adds the tool and the text (read from what the provider was shown), and only those
-# what the provider was SHOWN: the tool list and the system text, read from the request bodies (a tool the model called appears in the history of a later
-# request whatever the switch says, so the check is on `tools` and on the system message, not on the whole body)
+# G: the reviewer switch adds `report_findings` (and drops `finish`, `LungSpec.ReviewTool.outcomesOn`) and adds the reviewer note
 python3 - "$T/bodies-A/1.json" "$T/bodies-F/1.json" <<'PY' && ran_case || fail "G: the reviewer's tool list or system text is not what the switch says"
 import json, sys
 on, off = (json.load(open(p)) for p in sys.argv[1:3])
@@ -82,10 +77,9 @@ names_on = [t["function"]["name"] for t in on["tools"]]
 names_off = [t["function"]["name"] for t in off["tools"]]
 sys_on = [m["content"] for m in on["messages"] if m["role"] == "system"][0]
 sys_off = [m["content"] for m in off["messages"] if m["role"] == "system"][0]
-assert names_on == names_off + ["report_findings"], names_on
-assert "finish" not in names_on, names_on
+assert names_on == [n for n in names_off if n != "finish"] + ["report_findings"], (names_on, names_off)
+assert "finish" not in names_on and "finish" in names_off, (names_on, names_off)
 assert "report_findings" not in sys_off and "REVIEWER." not in sys_off
-assert sys_on.startswith(sys_off), "the system text is not the run's own, with the reviewer's note after it"
 assert "REVIEWER. You end the run by calling the `report_findings` tool" in sys_on
 PY
 ran_done test_review

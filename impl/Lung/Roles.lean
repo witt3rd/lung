@@ -71,7 +71,7 @@ def setupKit (lim : Lung.Limits) (vars : Lung.Vars) : IO Setup := do
   let reviewer := LungSpec.ReviewTool.enabled (← IO.getEnv "LUNG_REVIEWER")
   -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
   let orient ← Lung.Instructions.orientation s.workNamed true
-  pure { ports := #[Lung.Ports.pythonPort sb stop], sysText := LungSpec.Preamble.nativePreamble ++ LungSpec.Outcome.sysNote (LungSpec.Outcome.enabled (← IO.getEnv "LUNG_OUTCOMES") true) ++ LungSpec.ReviewTool.sysNote reviewer ++ orient, sandbox := some sb, stop := some stop, reviewer := reviewer }
+  pure { ports := #[Lung.Ports.pythonPort sb stop], sysText := LungSpec.Preamble.nativePreamble ++ LungSpec.Outcome.sysNote (LungSpec.Outcome.enabled (!reviewer)) ++ LungSpec.ReviewTool.sysNote reviewer ++ orient, sandbox := some sb, stop := some stop, reviewer := reviewer }
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
 def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) : IO Setup := do
@@ -111,14 +111,12 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
   let storeR ← IO.mkRef texts
   let reasoning := some (← Lung.Reasoning.start jpath key)
   let callsR ← IO.mkRef #[]
-  -- the typed-outcome contract (`LungSpec.Outcome.enabled`): a solo coder only, off unless `LUNG_OUTCOMES=1`; its `finish` is the last tool, after `recall`.
-  -- A reviewer's run ends with `report_findings` instead (`LungSpec.ReviewTool.outcomesOn`: one tool ends a run, `Profile.finishTool`, and in a reviewer's
-  -- profile it is the report).
+  -- the typed-outcome contract (`LungSpec.Outcome.enabled`): on for every solo coder (off for a reviewer, whose run ends with `report_findings` instead,
+  -- `LungSpec.ReviewTool.outcomesOn`); its `finish` is the last tool, after `recall`.
   -- the session switch (`LungSpec.SessionRound.enabled`, `LUNG_SESSION=1`, solo agents only): under it this process's ROUND ends at `finish`, and the run's
-  -- end is the harness's (`lung-agent close`). It turns the outcome contract on (`SessionRound.outcomesVar`: a round's end is a typed payload); off, the
-  -- variable is the one the caller had, byte for byte.
+  -- end is the harness's (`lung-agent close`).
   let session := LungSpec.RolesRead.sessionOn (← IO.getEnv "LUNG_SESSION") setup.reviewer setup.members.isSome setup.sandbox.isSome
-  let outcomes := LungSpec.RolesRead.outcomesOf session setup.reviewer (← IO.getEnv "LUNG_OUTCOMES") setup.members.isSome setup.sandbox.isSome
+  let outcomes := LungSpec.RolesRead.outcomesOf setup.reviewer setup.members.isSome setup.sandbox.isSome
   let persistedR ← IO.mkRef 0
   -- the memory tools (`LungSpec.MemoryTools.toolsOf`, slice 9): none unless `LUNG_MEMORY=1` made a wiring, so the tool list and the request bytes are today's. A tool's note is stored through the run's own store and journal; its hook counts the note and
   -- is the test's simulated death after an intent (the same `LUNG_CRASH_AFTER` count as an event)
