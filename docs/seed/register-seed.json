@@ -1,0 +1,189 @@
+{
+  "version": 1,
+  "goals": [
+    {
+      "id": "P0",
+      "text": "Fleet healthy, diet release path, area split, telemetry on all hosts",
+      "priority": 0
+    },
+    {
+      "id": "P1",
+      "text": "Responsibility moves from the oversight agent to lung: state in Postgres, a steward runs, oversight only",
+      "priority": 1
+    },
+    {
+      "id": "P2",
+      "text": "A fleet ops UI that works, then adopted by Loamis",
+      "priority": 2
+    },
+    {
+      "id": "P3",
+      "text": "Lung in the cloud: Loamis first, then co-opt; easy onboarding of any service",
+      "priority": 3
+    },
+    {
+      "id": "G1",
+      "text": "The C23 binary diet: minimal footprint, no Lean bloat linked",
+      "priority": 1
+    },
+    {
+      "id": "G2",
+      "text": "Mass scorecards improve toward 100% formally verified Lean to C23 (advisory)",
+      "priority": 1
+    }
+  ],
+  "initiatives": [
+    {
+      "id": "I-01",
+      "goal": "P0",
+      "title": "Fleet roll",
+      "status": "et done; chef, mcfeely, x in progress (`/tmp/roll-driver2.log`)",
+      "next": "finish; verify failure rate falls",
+      "waits_on": "(none)"
+    },
+    {
+      "id": "I-02",
+      "goal": "G1",
+      "title": "Binary diet",
+      "status": "`vbm-json/v0.2.0` RELEASED (signed, 2026-11-23); inventory + slice plan LANDED (`docs/studies/binary-diet/`: skeleton 119.7 MB -> 2.8 MB by ONE import line, A1..A3 queued; A4 re-pin in flight; W1..W7 the `lung-work` pilot after A5)",
+      "next": "json 0.2.0 release (in flight) -> lung re-pin -> inventory study (queued) -> `lung-work` pilot -> every binary -> check no `Lean.*` in any closure",
+      "waits_on": "the release"
+    },
+    {
+      "id": "I-03",
+      "goal": "G2",
+      "title": "Scores",
+      "status": "`scripts/score` queued (the 17 cards are unscored)",
+      "next": "land it; score the libraries; work the trust ledgers down; lung binaries",
+      "waits_on": "(none)"
+    },
+    {
+      "id": "I-04",
+      "goal": "P0",
+      "title": "Lung area split + test classification",
+      "status": "(so a lung landing is cheap): placement studies done, synthesis queued",
+      "next": "plan, then split",
+      "waits_on": "synthesis"
+    },
+    {
+      "id": "I-05",
+      "goal": "P0",
+      "title": "Telemetry",
+      "status": "store live, shipper on one host",
+      "next": "shipper on the other three; journal event kinds; backup; health from the store",
+      "waits_on": "roll (I-01)"
+    },
+    {
+      "id": "I-06",
+      "goal": "P1",
+      "title": "State in the database",
+      "status": "(decision 0080): studies 1 to 3 queued/running",
+      "next": "schema -> walking skeleton: plan layer, register rendered from rows, a steward in shadow",
+      "waits_on": "studies"
+    },
+    {
+      "id": "I-07",
+      "goal": "P1",
+      "title": "The lung steward",
+      "status": "(none runs anywhere; specs only)",
+      "next": "first steward in shadow, self-rescheduling message, report as an inbox item; owns keeping the queue fed, host rolls, failure investigation",
+      "waits_on": "I-06"
+    },
+    {
+      "id": "I-08",
+      "goal": "P1",
+      "title": "Self-healing",
+      "status": "(failure opens an investigation): design study running",
+      "next": "decision 0078; first case: transient transport failure (fix landed, deployed by I-01)",
+      "waits_on": "study"
+    },
+    {
+      "id": "I-09",
+      "goal": "P1",
+      "title": "Impact / learned autonomy",
+      "status": "three studies landed",
+      "next": "decision 0079; new libraries born in `lib/`; shadow-rate proposed fixes",
+      "waits_on": "(none)"
+    },
+    {
+      "id": "I-10",
+      "goal": "P1",
+      "title": "No feature flags",
+      "status": "(decision 0081 LANDED; plan + 30 slices LANDED): 18 slices of Phases 1-3 QUEUED (rf-c1 is protected: owner lane; Phase 4 `[OWNER]` slices wait on the owner)",
+      "next": "retire every switch, slices that each delete code; last slice the check",
+      "waits_on": "(none)"
+    },
+    {
+      "id": "I-11",
+      "goal": "P1",
+      "title": "Caps audit",
+      "status": "slices 2,4,5,6,9,11,12 queued",
+      "next": "slices 7,8,10,13 after them",
+      "waits_on": "(none)"
+    },
+    {
+      "id": "I-12",
+      "goal": "P1",
+      "title": "Memory",
+      "status": "(off everywhere)",
+      "next": "design-docs index; judged recall; no ingestion until the owner reviews the seeds",
+      "waits_on": "OWNER"
+    },
+    {
+      "id": "I-13",
+      "goal": "P1",
+      "title": "Provider fallbacks",
+      "status": "(0072): one shared Copilot quota is the single-provider risk",
+      "next": "implement lung first",
+      "waits_on": "OWNER (order)"
+    },
+    {
+      "id": "I-14",
+      "goal": "P2",
+      "title": "Shared UI",
+      "status": "studies 2 and 3 running",
+      "next": "gateway contract; local fleet view on the database; commands as inbox messages; Loamis mounts it",
+      "waits_on": "I-06 (state)"
+    },
+    {
+      "id": "I-15",
+      "goal": "P3",
+      "title": "Lung in the cloud",
+      "status": "study queued today (parity inventory, onboarding, slices)",
+      "next": "same schema and code on Supabase; a worker in the cloud on a Loamis item; onboarding command; co-opt second",
+      "waits_on": "OWNER (cloud S0)"
+    },
+    {
+      "id": "I-16",
+      "goal": "P3",
+      "title": "Loamis cloud factory",
+      "status": "(0070, Loamis 0014)",
+      "next": "S0 provisioning",
+      "waits_on": "OWNER"
+    },
+    {
+      "id": "I-17",
+      "goal": null,
+      "title": "Family hub",
+      "status": "17 libraries migrated, archived",
+      "next": "tidy: `.gitleaks.toml` protected; contract docs (queued); hub lander to v0.28.0; seven planned libraries born in `lib/`",
+      "waits_on": "(none)"
+    },
+    {
+      "id": "I-18",
+      "goal": null,
+      "title": "co-opt",
+      "status": "**co-opt**",
+      "next": "move off lander v0.22.1; second cloud service (I-15)",
+      "waits_on": "I-15"
+    },
+    {
+      "id": "I-19",
+      "goal": null,
+      "title": "Housekeeping",
+      "status": "**Housekeeping**",
+      "next": "remove my scratch clones under `/var/tmp`; convert the blocked-digest timer to a message; roger console/gateway not running",
+      "waits_on": "(none)"
+    }
+  ]
+}

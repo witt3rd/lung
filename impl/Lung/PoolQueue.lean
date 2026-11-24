@@ -7,6 +7,7 @@ import LungSpec.BlocksProgram
 import LungSpec.FleetViewRun
 import LungSpec.FleetPublish
 import LungSpec.HealthRun
+import LungSpec.RegisterRun
 import Lung.Http
 import Std.Time
 /-! # The pool's queue port: the store's verbs over `psql`
@@ -165,6 +166,23 @@ def publishPorts (c : Conn) : LungSpec.FleetPublish.Ports IO where
 def fleetPublish (c : Conn) (tenant : String) : IO UInt32 := do
   pure (← LungSpec.FleetPublish.run (publishPorts c) tenant).toUInt32
 
+
+/-- The ports of `LungSpec.RegisterRun`: three read queries (goals, initiatives, asks), file read for seed import, and SQL exec. -/
+def registerPorts (c : Conn) : LungSpec.RegisterRun.Ports IO where
+  queryGoals := do
+    let sql := "select json_build_object('slug', slug, 'title', title, 'priority', priority) from lung.goals where slug <> 'unassigned' order by priority, slug"
+    pure ((← run c sql []).map LungSpec.QueueCli.rows)
+  queryInitiatives := do
+    let sql := "select json_build_object('slug', i.slug, 'goal_slug', case when g.slug = 'unassigned' then null else g.slug end, 'title', i.title, 'status', i.summary, 'next_step', i.next_step_note, 'waits_on', i.waiting_on_ref, 'priority', i.priority) from lung.initiatives i left join lung.goals g on g.goal_id = i.goal_id where i.status not in ('completed', 'abandoned') order by i.priority, i.slug"
+    pure ((← run c sql []).map LungSpec.QueueCli.rows)
+  queryAsks := do
+    let sql := "select json_build_object('ask_id', ask_id::text, 'question', question, 'reason_code', reason_code, 'status', status, 'priority_rank', priority_rank) from lung.asks where status = 'open' order by priority_rank, ask_id"
+    pure ((← run c sql []).map LungSpec.QueueCli.rows)
+  readFile path := attempt (IO.FS.readFile path)
+  execSql sql := run c sql []
+  out := IO.println
+  errLine := IO.eprintln
+
 def cancel (c : Conn) (q id : String) : IO (Except Err Bool) := yes c "select lung.cancel(:'q', :'id')" [("q", q), ("id", id)]
 def release (c : Conn) (q : String) (msg : Nat) : IO (Except Err Bool) := yes c "select lung.release(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
 def closeQueue (c : Conn) (q : String) : IO (Except Err Bool) := yes c "select lung.close_queue(:'q')" [("q", q)]
@@ -216,6 +234,8 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   fleetView t := fleetView c t
   fleetPublish t := fleetPublish c t
   health := LungSpec.HealthRun.exit (fleetPorts c)
+  register := (LungSpec.RegisterRun.runRegister (registerPorts c)).map Nat.toUInt32
+  registerImport p := (LungSpec.RegisterRun.runImport (registerPorts c) p).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=

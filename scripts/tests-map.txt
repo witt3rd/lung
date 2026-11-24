@@ -27,6 +27,7 @@ scripts/test_percall.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve
 scripts/test_provider_stall.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_read_many.sh: .land/tool/lib/ran.sh impl/Lung/Native.lean impl/Lung/guest.py spec/LungSpec/Preamble.lean
 scripts/test_reasoning_log.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
+scripts/test_register.sh: .land/tool/lib/ran.sh bin:lung-queue docs/seed/register-seed.json
 scripts/test_review.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_roll_host.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-check bin:lung-dispatch bin:lung-footprint bin:lung-judge-report bin:lung-orchestrate bin:lung-protected bin:lung-queue bin:lung-serve bin:lung-sim bin:lung-telemetry bin:lung-work bin:skeleton lean:* scripts/build-all.sh scripts/git-hermetic.sh scripts/roll-host.sh
 scripts/test_route.sh: .land/tool/lib/ran.sh bin:lung-agent pool/enqueue pool/task scripts/mock-decisions.py scripts/task
