@@ -77,8 +77,7 @@ zero, the fuse is an amount not below the allowance, and each price — when it 
 does not read is a usage error and nothing else; there is no default amount, because a default allowance would be a
 number nobody chose. -/
 def settingsOf (get : String → Option String) : Except String (Option Settings) :=
-  if (get "LUNG_ALLOWANCE_USD").isNone && (get "LUNG_FUSE_USD").isNone &&
-      (get "LUNG_PRICE_IN").isNone && (get "LUNG_PRICE_CACHED").isNone && (get "LUNG_PRICE_OUT").isNone then
+  if (get "LUNG_ALLOWANCE_USD").isNone && (get "LUNG_FUSE_USD").isNone then
     .ok none
   else
     match get "LUNG_ALLOWANCE_USD" with
