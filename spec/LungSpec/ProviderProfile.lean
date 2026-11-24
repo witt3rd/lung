@@ -161,19 +161,43 @@ structure RouteEntry where
 /-- Ordered route per class: head is primary, tail is fallbacks in order. -/
 abbrev Route := List RouteEntry
 
-/-- Per-class ordered routes and default class. -/
-structure ProjectModels where
-  fast         : Route
-  everyday     : Route
-  frontier     : Route
-  routeDefault : Route.Class
+/-- Validated model class identifier: covers LLM classes (`fast`, `everyday`, `frontier`),
+non-LLM classes (`decision`, `embedding`, `tts`, `stt`), and any future class without schema change. -/
+abbrev ModelClass := Ref
+
+/-- Typed class-to-route entry: `(className, orderedRoute)`. -/
+structure ClassRoute where
+  cls   : ModelClass
+  route : Route
   deriving DecidableEq, Repr
 
-/-- Look up the ordered route for a class. -/
-def ProjectModels.forClass (m : ProjectModels) : Route.Class → Route
-  | .fast => m.fast
-  | .everyday => m.everyday
-  | .frontier => m.frontier
+/-- Per-class ordered routes as an extensible typed map (`List ClassRoute`) and default class. -/
+structure ProjectModels where
+  routes       : List ClassRoute
+  routeDefault : ModelClass
+  deriving DecidableEq, Repr
+
+/-- Core LLM classes required on every project profile. -/
+def coreLlmClasses : List String := ["fast", "everyday", "frontier"]
+
+/-- Known non-LLM classes (extensible: any valid `Ref` is accepted as a `ModelClass`). -/
+def knownNonLlmClasses : List String := ["decision", "embedding", "tts", "stt"]
+
+/-- Look up the ordered route for a `ModelClass`; returns `none` if not configured (fail closed). -/
+def ProjectModels.lookup (m : ProjectModels) (c : ModelClass) : Option Route :=
+  (m.routes.find? (fun cr => cr.cls == c)).map (·.route)
+
+/-- Look up the ordered route by raw class name string; returns `none` if not configured. -/
+def ProjectModels.lookupStr (m : ProjectModels) (name : String) : Option Route :=
+  (m.routes.find? (fun cr => cr.cls.val == name)).map (·.route)
+
+/-- Convenience lookup for a `Route.Class` (returns `[]` if absent, non-empty in any `WellFormed` profile). -/
+def ProjectModels.forClass (m : ProjectModels) (c : Route.Class) : Route :=
+  let name := match c with
+    | .fast => "fast"
+    | .everyday => "everyday"
+    | .frontier => "frontier"
+  (m.lookupStr name).getD []
 
 /-- Project-wide fallback for reasoning/cache words when a `RouteEntry` omits them. -/
 structure Defaults where
@@ -201,27 +225,22 @@ structure ProviderProfile where
 def hasProviderRef (providers : List ProviderEntry) (r : Ref) : Bool :=
   providers.any (fun p => p.ref == r)
 
-/-- Profile well-formedness: non-empty unique providers, non-empty class routes, every `providerRef` resolves,
-every allowance is well-formed, and limits are positive. -/
+/-- Profile well-formedness: non-empty unique providers, unique class keys in `models.routes`,
+every configured class route is non-empty and resolves to `providers`, the three core LLM classes
+and `routeDefault` are present, every allowance is well-formed, and limits are positive. -/
 def WellFormed (p : ProviderProfile) : Prop :=
   p.providers ≠ [] ∧
   (p.providers.map (·.ref)).Nodup ∧
-  p.models.fast ≠ [] ∧
-  p.models.everyday ≠ [] ∧
-  p.models.frontier ≠ [] ∧
-  (∀ c : Route.Class, ∀ e ∈ p.models.forClass c, hasProviderRef p.providers e.providerRef = true) ∧
+  (p.models.routes.map (·.cls)).Nodup ∧
+  (∀ cr ∈ p.models.routes, cr.route ≠ [] ∧ ∀ e ∈ cr.route, hasProviderRef p.providers e.providerRef = true) ∧
+  (∀ c ∈ coreLlmClasses, (p.models.lookupStr c).isSome = true) ∧
+  (p.models.lookup p.models.routeDefault).isSome = true ∧
   (∀ e ∈ p.providers, e.allowance.WellFormed) ∧
   0 < p.limits.fusePico ∧ 0 < p.limits.wallSeconds
 
 instance (p : ProviderProfile) : Decidable (WellFormed p) := by
   unfold WellFormed
-  have hd : Decidable (∀ c : Route.Class, ∀ e ∈ p.models.forClass c, hasProviderRef p.providers e.providerRef = true) :=
-    decidable_of_iff
-      ((∀ e ∈ p.models.forClass .fast, hasProviderRef p.providers e.providerRef = true) ∧
-       (∀ e ∈ p.models.forClass .everyday, hasProviderRef p.providers e.providerRef = true) ∧
-       (∀ e ∈ p.models.forClass .frontier, hasProviderRef p.providers e.providerRef = true))
-      ⟨fun ⟨h1, h2, h3⟩ c => by cases c <;> assumption, fun h => ⟨h .fast, h .everyday, h .frontier⟩⟩
-  exact inferInstance
+  infer_instance
 
 /-- Fleet-level well-formedness (I9): across all project profiles, every credential reference is unique
 and every allowance id appears with at most one credential reference. -/
@@ -446,16 +465,33 @@ private def checkRouteRefs (cls : String) (providers : List ProviderEntry) : Rou
     if hasProviderRef providers e.providerRef then checkRouteRefs cls providers es
     else .error (.unknownProviderRef cls e.providerRef.val)
 
+private def decodeClassRoutes (o : Std.TreeMap.Raw String Json compare) : Except Refusal (List ClassRoute) :=
+  o.toList.filterMapM fun kv =>
+    if kv.1 == "routeDefault" then .ok none
+    else do
+      let cls ← decodeRef ("models." ++ kv.1) kv.1
+      match kv.2 with
+      | .arr xs => do
+        let entries ← xs.toList.mapM decodeRouteEntry
+        if entries.isEmpty then .error (.emptyRoute kv.1) else .ok (some ⟨cls, entries⟩)
+      | _ => .error (.wrongType ("models." ++ kv.1))
+
 def decodeModels (j : Json) : Except Refusal ProjectModels := do
   let mj ← match j.getObjVal? "models" with
     | .error _ => .error (.missing "models")
     | .ok v => .ok v
-  let fast ← decodeRoute "fast" mj
-  let everyday ← decodeRoute "everyday" mj
-  let frontier ← decodeRoute "frontier" mj
+  let obj ← match mj with
+    | .obj o => .ok o
+    | _ => .error (.wrongType "models")
+  let routes ← decodeClassRoutes obj
+  for c in coreLlmClasses do
+    if !(routes.any (fun cr => cr.cls.val == c)) then
+      .error (.missing ("models." ++ c))
   let defS ← reqStr "models." mj "routeDefault"
-  let routeDefault ← decodeClass defS
-  .ok { fast, everyday, frontier, routeDefault }
+  let routeDefault ← decodeRef "models.routeDefault" defS
+  if !(routes.any (fun cr => cr.cls == routeDefault)) then
+    .error (.invalidClass defS)
+  .ok { routes, routeDefault }
 
 def decodeDefaults (j : Json) : Except Refusal Defaults :=
   match j.getObjVal? "defaults" with
@@ -484,9 +520,8 @@ def decode (j : Json) : Except Refusal ProviderProfile := do
   | some dup => .error (.duplicateProviderRef dup.val)
   | none => pure ()
   let models ← decodeModels j
-  checkRouteRefs "fast" providers models.fast
-  checkRouteRefs "everyday" providers models.everyday
-  checkRouteRefs "frontier" providers models.frontier
+  for cr in models.routes do
+    checkRouteRefs cr.cls.val providers cr.route
   let defaults ← decodeDefaults j
   let limits ← decodeLimits j
   .ok { providers, models, defaults, limits }
@@ -524,14 +559,55 @@ theorem duplicate_provider_ref_refused (j : Json) (ps : List ProviderEntry) (xs 
     decode j = .error (.duplicateProviderRef dup.val) := by
   simp [decode, harr, hmap, hne, hdup, bind, Except.bind]
 
+private theorem find?_eq_some_mem_map {α : Type} {p : α → Bool} {xs : List α} {x : α}
+    (h : xs.find? p = some x) : x ∈ xs :=
+  List.mem_of_find?_eq_some h
+
 /-- Every `Route.Class` resolves to a non-empty `Route` in any `WellFormed` `ProviderProfile`. -/
 theorem class_entry_total (p : ProviderProfile) (hwf : WellFormed p) (c : Route.Class) :
     p.models.forClass c ≠ [] ∧ ∀ e ∈ p.models.forClass c, hasProviderRef p.providers e.providerRef = true := by
-  refine ⟨?_, hwf.2.2.2.2.2.1 c⟩
-  cases c
-  · exact hwf.2.2.1
-  · exact hwf.2.2.2.1
-  · exact hwf.2.2.2.2.1
+  have hcore := hwf.2.2.2.2.1
+  have hroutes := hwf.2.2.2.1
+  let name := match c with | .fast => "fast" | .everyday => "everyday" | .frontier => "frontier"
+  have hmemCore : name ∈ coreLlmClasses := by cases c <;> decide
+  have hsome := hcore name hmemCore
+  unfold ProjectModels.lookupStr at hsome
+  cases hfind : p.models.routes.find? (fun cr => cr.cls.val == name) with
+  | none => simp [hfind] at hsome
+  | some cr =>
+    have hcrMem : cr ∈ p.models.routes := List.mem_of_find?_eq_some hfind
+    have hcr := hroutes cr hcrMem
+    have heq : p.models.forClass c = cr.route := by
+      simp [ProjectModels.forClass, ProjectModels.lookupStr, name, hfind]
+    rw [heq]
+    exact hcr
+
+/-- Looking up a configured `ModelClass` (e.g. `decision`, `embedding`, `tts`, `stt`, or any future class)
+in a `WellFormed` profile returns a non-empty `Route` whose `providerRef`s all resolve. -/
+theorem lookup_configured_class (p : ProviderProfile) (hwf : WellFormed p) (c : ModelClass) (rt : Route)
+    (hlook : p.models.lookup c = some rt) :
+    rt ≠ [] ∧ ∀ e ∈ rt, hasProviderRef p.providers e.providerRef = true := by
+  unfold ProjectModels.lookup at hlook
+  cases hfind : p.models.routes.find? (fun cr => cr.cls == c) with
+  | none => simp [hfind] at hlook
+  | some cr =>
+    simp [hfind] at hlook
+    subst hlook
+    exact hwf.2.2.2.1 cr (List.mem_of_find?_eq_some hfind)
+
+/-- Missing-class refusal (fail closed): looking up a `ModelClass` not present in `models.routes`
+returns `none`, never falling back to a default or another class. -/
+theorem lookup_missing_class_none (m : ProjectModels) (c : ModelClass)
+    (habsent : ∀ cr ∈ m.routes, cr.cls ≠ c) :
+    m.lookup c = none := by
+  unfold ProjectModels.lookup
+  cases hfind : m.routes.find? (fun cr => cr.cls == c) with
+  | none => rfl
+  | some cr =>
+    have hmem := List.mem_of_find?_eq_some hfind
+    have heq : (cr.cls == c) = true := List.find?_some (p := fun cr : ClassRoute => cr.cls == c) hfind
+    rw [beq_iff_eq] at heq
+    exact absurd heq (habsent cr hmem)
 
 /-- `Fleet.wellFormed` guarantees that no two distinct entries in the fleet share a credential `ref`
 or an `allowance.id`. -/
@@ -614,10 +690,39 @@ def wSingleJson : Json :=
 /-- Witness: `lung` multi-provider profile decodes, is `WellFormed`, and carries the owner's exact routes. -/
 theorem witness_lung_decodes :
     ∃ p, decode wLungJson = .ok p ∧ WellFormed p ∧
-      p.models.fast.map (·.model) = ["copilot:gemini-4-hydrogen", "deepseek/deepseek-v4.1-flash-1017"] ∧
-      p.models.everyday.map (·.model) = ["copilot:gemini-4-hydrogen", "deepseek/deepseek-v4.1-flash-1017"] ∧
-      p.models.frontier.map (·.model) = ["copilot:gemini-4-hydrogen", "google/gemini-4-hydrogen"] := by
+      (p.models.forClass .fast).map (·.model) = ["copilot:gemini-4-hydrogen", "deepseek/deepseek-v4.1-flash-1017"] ∧
+      (p.models.forClass .everyday).map (·.model) = ["copilot:gemini-4-hydrogen", "deepseek/deepseek-v4.1-flash-1017"] ∧
+      (p.models.forClass .frontier).map (·.model) = ["copilot:gemini-4-hydrogen", "google/gemini-4-hydrogen"] := by
   refine ⟨_, rfl, by decide, rfl, rfl, rfl⟩
+
+/-- Extensible profile JSON including non-LLM classes (`decision`, `embedding`, `tts`, `stt`) and a custom class. -/
+def wExtensibleJson : Json :=
+  let hop (pRef model : String) : Json := Json.mkObj [("providerRef", pRef), ("model", model)]
+  let models := Json.mkObj
+    [ ("fast", Json.arr #[hop "copilot-primary" "m-fast"])
+    , ("everyday", Json.arr #[hop "copilot-primary" "m-everyday"])
+    , ("frontier", Json.arr #[hop "copilot-primary" "m-frontier"])
+    , ("decision", Json.arr #[hop "openrouter-fallback" "m-decision"])
+    , ("embedding", Json.arr #[hop "openrouter-fallback" "m-embed"])
+    , ("tts", Json.arr #[hop "openrouter-fallback" "m-tts"])
+    , ("stt", Json.arr #[hop "openrouter-fallback" "m-stt"])
+    , ("routeDefault", "everyday") ]
+  Json.mkObj
+    [ ("providers", Json.arr #[copilotProviderJson "ext-copilot" "ext-copilot-credits", openrouterFallbackJson "ext-openrouter-usd"])
+    , ("models", models)
+    , ("defaults", Json.mkObj [("reasoning", "low"), ("cache", Json.null)])
+    , ("limits", Json.mkObj [("fusePico", (5000000000000 : Nat)), ("wallSeconds", (21600 : Nat))]) ]
+
+/-- Witness: non-LLM classes (`decision`, `embedding`, `tts`, `stt`) decode, are `WellFormed`, and resolve;
+an unconfigured future class (`vision`) returns `none` (fail closed). -/
+theorem witness_non_llm_and_missing_class :
+    ∃ p, decode wExtensibleJson = .ok p ∧ WellFormed p ∧
+      (p.models.lookup ⟨"decision", by decide⟩).map (·.map (·.model)) = some ["m-decision"] ∧
+      (p.models.lookup ⟨"embedding", by decide⟩).map (·.map (·.model)) = some ["m-embed"] ∧
+      (p.models.lookup ⟨"tts", by decide⟩).map (·.map (·.model)) = some ["m-tts"] ∧
+      (p.models.lookup ⟨"stt", by decide⟩).map (·.map (·.model)) = some ["m-stt"] ∧
+      p.models.lookup ⟨"vision", by decide⟩ = none := by
+  refine ⟨_, rfl, by decide, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Witness: `vbm` multi-provider profile decodes and is `WellFormed`. -/
 theorem witness_vbm_decodes : ∃ p, decode wVbmJson = .ok p ∧ WellFormed p :=

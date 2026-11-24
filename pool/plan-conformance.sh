@@ -50,6 +50,8 @@ if [ -z "$own" ]; then echo "*:*:*:$OWN:$op" >> "$T/pgpass"; fi
 say "applying pool/sql/plan.sql as non-superuser $OWN (rolsuper=$(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))"
 adm < "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL apply 1"; exit 1; }
 adm < "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL apply 2 (idempotence)"; exit 1; }
+adm < "$HERE/sql/provider_config.sql" >/dev/null || { echo "FAIL provider_config apply 1"; exit 1; }
+adm < "$HERE/sql/provider_config.sql" >/dev/null || { echo "FAIL provider_config apply 2 (idempotence)"; exit 1; }
 
 ok=0; bad=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; ok=$((ok+1)); else echo "FAIL $1: got '$2' want '$3'"; bad=$((bad+1)); fi; }
@@ -64,9 +66,9 @@ must_fail() {
   fi
 }
 
-# Read-back verification: 8 tables (7 plan tables + plan_migrations), 5 recorded migration versions
-chk "read-back: 8 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('plan_migrations','goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors')")" "8"
-chk "read-back: 5 migration steps recorded" "$(adm -c "select string_agg(version::text || ':' || name, ',' order by version) from lung.plan_migrations")" "1:plan_goals,2:plan_asks_and_answers,3:plan_initiatives,4:plan_items_and_deps,5:plan_steward_cursors"
+# Read-back verification: 11 tables (7 plan + 3 provider_config + plan_migrations), 8 recorded migration versions
+chk "read-back: 11 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('plan_migrations','goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history')")" "11"
+chk "read-back: 8 migration steps recorded" "$(adm -c "select string_agg(version::text || ':' || name, ',' order by version) from lung.plan_migrations")" "1:plan_goals,2:plan_asks_and_answers,3:plan_initiatives,4:plan_items_and_deps,5:plan_steward_cursors,6:provider_project_providers,7:provider_project_model_routes,8:provider_project_provider_history"
 
 # Seed valid baseline rows for FK tests
 P1='00000000-0000-7000-8000-000000000001'
@@ -137,6 +139,42 @@ must_fail "N25 item_deps: cross-project dependency refused" "insert into lung.it
 # steward_cursors
 must_fail "N26 steward_cursors: duplicate (project_id, steward_identity_id) refused" "insert into lung.steward_cursors (project_id, steward_identity_id) values ('$P1', '$S1')"
 must_fail "N27 steward_cursors: negative last_seen_outcome_msg_id refused" "insert into lung.steward_cursors (project_id, steward_identity_id, last_seen_outcome_msg_id) values ('$P2', '$S1', -1)"
+
+# provider_config: seed valid multi-provider + extensible class routes (including decision, embedding, tts, stt)
+EV1='00000000-0000-7000-8000-000000000701'
+adm -c "
+  insert into lung.project_providers (project_id, provider_ref, provider_kind, priority, credential_source, credential_ref, allowance_id)
+  values
+    ('$P1', 'primary-sub', 'oauth-sub', 0, 'login', 'proj1-sub', 'proj1-sub-credits'),
+    ('$P1', 'api-backup', 'api-gateway', 1, 'scope', 'proj1-api', 'proj1-api-usd');
+  insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id, is_default)
+  values
+    ('$P1', 'fast', 0, 'primary-sub', 'model-fast-a', false),
+    ('$P1', 'fast', 1, 'api-backup', 'model-fast-b', false),
+    ('$P1', 'everyday', 0, 'primary-sub', 'model-everyday-a', true),
+    ('$P1', 'frontier', 0, 'primary-sub', 'model-frontier-a', false),
+    ('$P1', 'decision', 0, 'api-backup', 'model-decision-a', false),
+    ('$P1', 'embedding', 0, 'api-backup', 'model-embed-a', false),
+    ('$P1', 'tts', 0, 'api-backup', 'model-tts-a', false),
+    ('$P1', 'stt', 0, 'api-backup', 'model-stt-a', false);
+  insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version)
+  values ('$EV1', '$P1', 'operator', 'upsert_provider', '{\"provider_ref\":\"primary-sub\"}'::jsonb, 1);
+" >/dev/null || { echo "FAIL seed provider_config"; exit 1; }
+chk "provider_config valid rows inserted (incl. decision/embedding/tts/stt)" "1" "1"
+
+# Negative tests for provider_config constraints:
+must_fail "N28 project_providers: unsafe provider_ref refused" "insert into lung.project_providers (project_id, provider_ref, provider_kind, priority, credential_source, credential_ref, allowance_id) values ('$P2', 'bad ref;', 'api-gateway', 0, 'scope', 'p2-api', 'p2-usd')"
+must_fail "N29 project_providers: invalid credential_source refused" "insert into lung.project_providers (project_id, provider_ref, provider_kind, priority, credential_source, credential_ref, allowance_id) values ('$P2', 'p2-gw', 'api-gateway', 0, 'raw_key', 'p2-api', 'p2-usd')"
+must_fail "N30 project_providers: duplicate priority per project refused" "insert into lung.project_providers (project_id, provider_ref, provider_kind, priority, credential_source, credential_ref, allowance_id) values ('$P1', 'third-gw', 'api-gateway', 0, 'broker', 'p1-broker', 'p1-broker-usd')"
+must_fail "N31 project_providers: shared credential_ref across projects refused" "insert into lung.project_providers (project_id, provider_ref, provider_kind, priority, credential_source, credential_ref, allowance_id) values ('$P2', 'p2-gw', 'api-gateway', 0, 'scope', 'proj1-api', 'p2-usd')"
+must_fail "N32 project_providers: shared allowance_id across projects refused" "insert into lung.project_providers (project_id, provider_ref, provider_kind, priority, credential_source, credential_ref, allowance_id) values ('$P2', 'p2-gw', 'api-gateway', 0, 'scope', 'p2-api', 'proj1-api-usd')"
+must_fail "N33 project_model_routes: duplicate hop_order refused" "insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id) values ('$P1', 'fast', 0, 'api-backup', 'dup-hop')"
+must_fail "N34 project_model_routes: negative hop_order refused" "insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id) values ('$P1', 'vision', -1, 'api-backup', 'm-vis')"
+must_fail "N35 project_model_routes: unknown provider_ref FK refused" "insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id) values ('$P1', 'vision', 0, 'missing-ref', 'm-vis')"
+must_fail "N36 project_model_routes: empty model_id refused" "insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id) values ('$P1', 'vision', 0, 'api-backup', '')"
+must_fail "N37 project_model_routes: unsafe model_class refused" "insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id) values ('$P1', 'bad class;', 0, 'api-backup', 'm-vis')"
+must_fail "N38 project_provider_history: UPDATE refused (append-only)" "update lung.project_provider_history set actor = 'other' where event_id = '$EV1'"
+must_fail "N39 project_provider_history: DELETE refused (append-only)" "delete from lung.project_provider_history where event_id = '$EV1'"
 
 AU=$AU_SAVED
 echo "plan-conformance: $ok passed, $bad failed"
