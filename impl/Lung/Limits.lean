@@ -32,7 +32,7 @@ extends, and with them on the cost units are not enforced. A price is held per t
 is the unit `LUNG_PRICE_*` is given in. -/
 def Limits.describeMoney (l : Limits) : String :=
   match l.spend with
-  | none => s!"off (LUNG_SPEND unset: the cost units above are the limit)"
+  | none => "off (no LUNG_ALLOWANCE_USD / LUNG_FUSE_USD / LUNG_PRICE_* supplied: the cost units above are the limit)"
   | some s =>
     -- a price is held in picodollars PER TOKEN (a price in micro-dollars per million tokens is numerically one in
     -- picodollars per token); the line prints the dollars per MILLION tokens, which is what the setting is given in
@@ -40,7 +40,7 @@ def Limits.describeMoney (l : Limits) : String :=
     let prices := match s.prices with
       | none => "none given (a provider that reports no cost stops the run: unpriced)"
       | some p => s!"LUNG_PRICE_IN {perMillion p.inP}, LUNG_PRICE_CACHED {perMillion p.cachedP}, LUNG_PRICE_OUT {perMillion p.outP} per million tokens"
-    s!"ON (LUNG_SPEND=1): allowance {LungSpec.Money.toDecimal s.allowance} USD (a checkpoint asks the decision model; a confident low answer stops the run), fuse {LungSpec.Money.toDecimal s.fuse} USD (nothing extends it; a call may overshoot by at most its own cost), prices {prices}; the cost units are not enforced"
+    s!"ON: allowance {LungSpec.Money.toDecimal s.allowance} USD (a checkpoint asks the decision model; a confident low answer stops the run), fuse {LungSpec.Money.toDecimal s.fuse} USD (nothing extends it; a call may overshoot by at most its own cost), prices {prices}; the cost units are not enforced"
 
 def Limits.describe (l : Limits) : String :=
   let mt := match l.maxTokens with | some n => s!"{n} (LUNG_MAX_TOKENS)" | none => "none sent: the model decides"
@@ -76,7 +76,7 @@ def discoverWindow (ask : LungSpec.RunLimits.WindowAsk) (base key model : String
   catch _ => return none
 
 /-- **A money setting that cannot be read, as the refusal it is**: the usage error's one line (`LungSpec.SpendRun.refusal`),
-or `none` when the settings read (or the switch is off). The handler refuses it before a run starts — exit 2, nothing
+or `none` when the settings read (or none are supplied). The handler refuses it before a run starts — exit 2, nothing
 asked — because a run under a setting nobody can read is a run under a number nobody chose. -/
 def moneyRefusal (get : String → IO (Option String)) : IO (Option String) := do
   let mut env : List (String × Option String) := []

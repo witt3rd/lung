@@ -10,12 +10,12 @@ import LungSpec.Outcome
 them, as data and as functions of typed facts — the **settings**, the **step after each reply**, the **checkpoint's
 question**, and the **typed stop** it produces:
 
-* **The settings** (`Settings`): off unless `LUNG_SPEND=1` (then nothing about a run changes); on, a dollar allowance
+* **The settings** (`Settings`): active whenever any of `LUNG_ALLOWANCE_USD`, `LUNG_FUSE_USD`, or `LUNG_PRICE_*` is
+  supplied; `none` when none of them is set. When active: a dollar allowance
   (`LUNG_ALLOWANCE_USD`), a dollar fuse (`LUNG_FUSE_USD`), and — for a route whose provider reports no cost — the route's
   prices (`LUNG_PRICE_IN`, `LUNG_PRICE_CACHED`, `LUNG_PRICE_OUT`, dollars per million tokens, which are numerically
   picodollars per token). A setting that cannot be read is a **usage error** (`verdict`): an allowance of zero, an
-  allowance above the fuse, an amount that is not a decimal. `LUNG_BUDGET` is **not** enforced while `LUNG_SPEND` is on:
-  one limit, not two (`budgetEnforced`).
+  allowance above the fuse, an amount that is not a decimal.
 * **The step after a reply** (`afterReply`): the reply's cost is read from the provider's own report
   (`Money.ofAmount`, exactly, or the route's prices when it reported none, or an error: never zero), folded into the
   account (`Spend.record`), and `Spend.plan` is consulted. `continue`: the next call. `ask`: the run is approaching its
@@ -28,8 +28,7 @@ question**, and the **typed stop** it produces:
   harness's own kinds (`Kind`), and each renders one well-formed `blocked` outcome. The harness's mapping of a
   blocked kind already carries them (`LungSpec.Kind.ofName`), so a stop needs no new path.
 
-**What is proved.** Off, there are no settings and no refusal, whatever else is set (`settingsOf_off`), and the handler's
-step does nothing at all (`Lung.Spend.afterReply_off`); on, a reported cost is the cost and an unreadable one is never a
+**What is proved.** When active, a reported cost is the cost and an unreadable one is never a
 cost (`callCost_reported`, `callCost_unreadable`, `callCost_none`, `callCost_no_usage`: a provider that reported neither a
 cost nor a usage has priced nothing, and the run stops `unpriced`); the fuse stops whatever the judgement says
 (`afterReply_fuse`, on `Spend.resolve_fuse`); an unpriceable call stops `unpriced` (`afterReply_unpriced`); a failed
@@ -53,11 +52,10 @@ open VbmWork (Tag Kind)   -- the vocabulary package's alphabet (decision 0037)
 
 /-! ## The settings -/
 
-/-- **The variables this feature reads**, and nothing else: the switch, the two dollar amounts, and the route's three
-prices. `LUNG_BUDGET` is **not** among them: with the switch on it is not enforced (one limit, not two). -/
-def vars : List String := ["LUNG_SPEND", "LUNG_ALLOWANCE_USD", "LUNG_FUSE_USD", "LUNG_PRICE_IN", "LUNG_PRICE_CACHED", "LUNG_PRICE_OUT"]
+/-- **The variables this feature reads**, and nothing else: the two dollar amounts, and the route's three prices. -/
+def vars : List String := ["LUNG_ALLOWANCE_USD", "LUNG_FUSE_USD", "LUNG_PRICE_IN", "LUNG_PRICE_CACHED", "LUNG_PRICE_OUT"]
 
-/-- **What a run's money is, when the switch is on**: the allowance (what the task is expected to need), the fuse (an
+/-- **What a run's money is**: the allowance (what the task is expected to need), the fuse (an
 absolute ceiling nothing extends), and the route's prices (for a provider that reports no cost). -/
 structure Settings where
   /-- The dollar allowance: what a task is expected to need. -/
@@ -68,34 +66,20 @@ structure Settings where
   prices : Option Spend.Prices := none
   deriving DecidableEq, Repr
 
-/-- **The switch**: `LUNG_SPEND=1` turns the feature on, and anything else (unset, empty, another word) is **off** —
-today's behaviour, byte for byte. -/
-def on (v : Option String) : Bool := v == some "1"
-
-theorem on_unset : on none = false := rfl
-theorem on_empty : on (some "") = false := rfl
-theorem on_other : on (some "on") = false := rfl
-theorem on_one : on (some "1") = true := rfl
-
-/-- **`LUNG_BUDGET` is not enforced while the switch is on**: one limit, not two. (With it off, the cost units are the
-limit they always were.) -/
-def budgetEnforced (spend : Bool) : Bool := !spend
-
-theorem budgetEnforced_on : budgetEnforced true = false := rfl
-theorem budgetEnforced_off : budgetEnforced false = true := rfl
-
 /-- **What a setting that cannot be read says**: the usage error's one line, naming the variable and what is wrong. It is
 the operator's mistake (a typo, a zero allowance, an allowance above the fuse) and it is refused **before** any model is
 called, with exit 2 (the grammar's, `LungSpec.CliPlan.usageSay`). -/
-def refusal (var : String) (why : String) : String := s!"usage: {var} {why} (LUNG_SPEND=1 needs a dollar allowance and a dollar fuse)"
+def refusal (var : String) (why : String) : String := s!"usage: {var} {why} (dollar accounting needs a dollar allowance and a dollar fuse)"
 
-/-- **The settings, or the refusal**: the switch, the allowance, the fuse and the prices, read exactly
+/-- **The settings, or the refusal**: active whenever any of the allowance, fuse, or prices is set, read exactly
 (`Money.ofDecimal`: integer arithmetic on the digits, never a float). In this order: the allowance is an amount above
 zero, the fuse is an amount not below the allowance, and each price — when it is given — is an amount. A setting that
 does not read is a usage error and nothing else; there is no default amount, because a default allowance would be a
 number nobody chose. -/
 def settingsOf (get : String → Option String) : Except String (Option Settings) :=
-  if !on (get "LUNG_SPEND") then .ok none
+  if (get "LUNG_ALLOWANCE_USD").isNone && (get "LUNG_FUSE_USD").isNone &&
+      (get "LUNG_PRICE_IN").isNone && (get "LUNG_PRICE_CACHED").isNone && (get "LUNG_PRICE_OUT").isNone then
+    .ok none
   else
     match get "LUNG_ALLOWANCE_USD" with
     | none => .error (refusal "LUNG_ALLOWANCE_USD" "is not set")
@@ -145,25 +129,11 @@ and a millionth of a dollar per million tokens is one picodollar per token (`10 
 theorem price_per_token : Money.ofDecimal "0.15" = some 150000000000 ∧ (150000000000 : Nat) / 1000000 = 150000 ∧
     (1000000 : Nat) / 1000000 = 1 := by decide
 
-/-- **Off, there are no settings and no refusal**: a run that does not set `LUNG_SPEND` reads nothing else and behaves
-exactly as it did. -/
-theorem settingsOf_off (get : String → Option String) (h : get "LUNG_SPEND" ≠ some "1") :
-    settingsOf get = .ok none := by
-  have hb : on (get "LUNG_SPEND") = false := by
-    cases hv : get "LUNG_SPEND" with
-    | none => rfl
-    | some s =>
-      simp only [hv] at h ⊢
-      exact decide_eq_false (fun hs => h (by rw [hs]))
-  unfold settingsOf
-  rw [hb]
-  rfl
-
-/-- **On, an unreadable allowance is refused**: `LUNG_SPEND=1` with no allowance is a usage error, never a default. -/
-theorem settingsOf_noAllowance (get : String → Option String) (h : get "LUNG_SPEND" = some "1")
+/-- **An unreadable allowance is refused**: a fuse with no allowance is a usage error, never a default. -/
+theorem settingsOf_noAllowance (get : String → Option String) (f : String) (hf : get "LUNG_FUSE_USD" = some f)
     (ha : get "LUNG_ALLOWANCE_USD" = none) : settingsOf get = .error (refusal "LUNG_ALLOWANCE_USD" "is not set") := by
   unfold settingsOf
-  rw [show (on (get "LUNG_SPEND")) = true from by simp [on, h], ite_eq_right (by simp), ha]
+  simp [hf, ha]
 
 /-! ## One call's cost -/
 
@@ -358,8 +328,9 @@ theorem stopOutcome_decode (r : Spend.StopReason) :
 
 /-! ## Non-vacuity: every hypothesis above can be met -/
 
--- `settingsOf`: off is off, whatever else is set; on with no allowance is the refusal
-example : settingsOf (fun v => if v = "LUNG_FUSE_USD" then some "5" else none) = .ok none := rfl
+-- `settingsOf`: absent is none; fuse with no allowance is the refusal
+example : settingsOf (fun _ => none) = .ok none := rfl
+example : settingsOf (fun v => if v = "LUNG_FUSE_USD" then some "5" else none) = .error (refusal "LUNG_ALLOWANCE_USD" "is not set") := rfl
 
 -- the settings this repository's tests use: a 2-dollar allowance under a 5-dollar fuse, and a route's prices
 example : Money.ofDecimal "2" = some 2000000000000 ∧ Money.ofDecimal "5" = some 5000000000000 := by decide

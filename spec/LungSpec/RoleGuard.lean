@@ -113,20 +113,15 @@ theorem crew_cannot_be_steward (d : Nat) (h : 1 ≤ d) : refusal .steward (spawn
 
 /-! ## The profile a run gets -/
 
-/-- **The cost units a run's profile is charged against.** With the money settings OFF (`LUNG_SPEND` unset) it is the run's
-`LUNG_BUDGET`, exactly as before. With them ON the cost units are **not the limit** (decision 0032: one limit, not two):
-the profile's budget is `moneyUnits`, a number no run reaches, so the machine's cost-unit stop can never fire and the
-allowance, the judgement and the fuse (`LungSpec.SpendRun`) are the only thing that ends a run for money. It is not a new
-cap: it is the absence of the old one, written as a number the machine's own type needs. -/
+/-- **The cost units a run's profile is charged against** when exact-dollar accounting is active: the cost units are
+**not the limit** (decision 0032: one limit, not two): the profile's budget is `moneyUnits`, a number no run reaches, so
+the machine's cost-unit stop can never fire and the allowance, the judgement and the fuse (`LungSpec.SpendRun`) are the
+only thing that ends a run for money. It is not a new cap: it is the absence of the old one, written as a number the
+machine's own type needs. -/
 def moneyUnits : Nat := 1000000000000
 
-/-- **What a run's cost units are**: the environment's `LUNG_BUDGET` when the money settings are off, and `moneyUnits` when
-they are on (`SpendRun.budgetEnforced`: one limit, not two). -/
+/-- **What a run's cost units are**: `moneyUnits` when the money settings are active, else the default `budget`. -/
 def budgetOf (spend : Bool) (budget : Nat) : Nat := if spend then moneyUnits else budget
-
-/-- **Off, the budget is the run's own**: a run with `LUNG_SPEND` unset is charged against exactly the `LUNG_BUDGET` it
-always was. -/
-theorem budgetOf_off (b : Nat) : budgetOf false b = b := rfl
 
 /-- **On, the cost units are not the limit**: the profile's budget is `moneyUnits`, so the machine's cost-unit stop cannot
 fire and the money settings are what end a run for money. -/

@@ -34,7 +34,7 @@ if [ \"$route_on\" = 1 ]; then
   case \"${rcach:-}\" in \"\") : ;; breakpoint) aenv+=(LUNG_CACHE=\"$rcach\") ;; *) : ;; esac
 fi
 [ \"$ses\" != 1 ] || aenv+=(LUNG_SESSION=1)
-[ \"$orch\" != 1 ] || { aenv+=(LUNG_SPEND=1 LUNG_ALLOWANCE_USD=\"$fuse\" LUNG_FUSE_USD=\"$fuse\"); [ -z \"$pin\" ] || aenv+=(LUNG_PRICE_IN=\"$pin\"); [ -z \"$pcached\" ] || aenv+=(LUNG_PRICE_CACHED=\"$pcached\"); [ -z \"$pout\" ] || aenv+=(LUNG_PRICE_OUT=\"$pout\"); }
+[ \"$orch\" != 1 ] || { aenv+=(LUNG_ALLOWANCE_USD=\"$fuse\" LUNG_FUSE_USD=\"$fuse\"); [ -z \"$pin\" ] || aenv+=(LUNG_PRICE_IN=\"$pin\"); [ -z \"$pcached\" ] || aenv+=(LUNG_PRICE_CACHED=\"$pcached\"); [ -z \"$pout\" ] || aenv+=(LUNG_PRICE_OUT=\"$pout\"); }
 for m in \"${aenv[@]}\"; do printf '%s\n' \"$m\"; done
 "
 

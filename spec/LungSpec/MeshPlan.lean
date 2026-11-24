@@ -78,11 +78,10 @@ theorem indexName_inst (i k : String) : indexName (some i) k = i := rfl
 def meshPath (v : Option String) (home : String) : String := v.getD (home ++ "/mesh.json")
 
 /-- **What a booted instance's settings mean as the run's knobs**: its journal and inbox in its own state directory, and the profile's model,
-budget, call quota, gate rounds and instructions where it names them. -/
+call quota, gate rounds and instructions where it names them. -/
 def varsOf (b : Boot) : List (String × String) :=
   [("LUNG_JOURNAL", b.stateDir ++ "/journal"), ("LUNG_INBOX", b.stateDir ++ "/inbox")] ++
   (b.settings.model.map fun m => [("LUNG_MODEL", m)]).getD [] ++
-  (b.settings.budget.map fun n => [("LUNG_BUDGET", toString n)]).getD [] ++
   (b.settings.callsPerHour.map fun n => [("LUNG_CALLS_PER_HOUR", toString n)]).getD [] ++
   (b.settings.gateRounds.map fun n => [("LUNG_VERIFY_ROUNDS", toString n)]).getD [] ++
   (b.settings.instructions.map fun x => [("LUNG_INSTRUCTIONS", x)]).getD []

@@ -291,7 +291,7 @@ def run (args : List String) : IO UInt32 := do
   -- set, refused here before any effect (never silently read as off). It is read where the other run settings are read, and the limits record which setting the run had.
   if let some line := LungSpec.CacheMark.verdict (← IO.getEnv LungSpec.CacheMark.var) then
     return ← emit (LungSpec.CoreMainRead.refusalOut line)
-  -- a money setting that cannot be read (decision 0032, `LUNG_SPEND=1`) is a usage error too: an allowance of zero, an
+  -- a money setting that cannot be read (decision 0032) is a usage error too: an allowance of zero, an
   -- allowance above the fuse, an amount that is not a decimal. Refused here, before any effect, so no run starts under a
   -- number nobody chose (`LungSpec.SpendRun.settingsOf`).
   if let some line := ← Lung.moneyRefusal (fun k => (IO.getEnv k : IO (Option String))) then

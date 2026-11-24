@@ -23,7 +23,7 @@ members (`LUNG_BASE_URL`, `LUNG_MODEL=mock`, `LUNG_API_KEY`), which are a test h
 3. `LUNG_MODEL=<profile.model>`;
 4. with a route: `LUNG_MODEL=<route.model>`, then `LUNG_REASONING=<r>` when the route names one, then `LUNG_CACHE=breakpoint` exactly when the class entry's word is `breakpoint`;
 5. with the session switch: `LUNG_SESSION=1`;
-6. with the orchestrated switch: `LUNG_SPEND=1`, `LUNG_ALLOWANCE_USD=<fuseUsd>`, `LUNG_FUSE_USD=<fuseUsd>`, then `LUNG_PRICE_IN` / `LUNG_PRICE_CACHED` / `LUNG_PRICE_OUT` for each price the
+6. with the orchestrated switch: `LUNG_ALLOWANCE_USD=<fuseUsd>`, `LUNG_FUSE_USD=<fuseUsd>`, then `LUNG_PRICE_IN` / `LUNG_PRICE_CACHED` / `LUNG_PRICE_OUT` for each price the
    profile names.
 
 ## The harness-only keys: a latent bug in the shell, closed here
@@ -34,10 +34,9 @@ result carries no such key, from the filter alone (`agentEnvOf` keeps only admit
 expected-difference fixture.
 
 Proved about `agentEnv` (each with a concrete witness beside it): `no_harness_key` (no member's key starts with `LUNG_TASK_`); `route_model_wins` (with a route, the LAST `LUNG_MODEL` is the
-route's model); `no_route_model` (with no route, the LAST `LUNG_MODEL` is the profile's, even when its own `agent_env` admitted a `LUNG_MODEL`); `spend_iff` (`LUNG_SPEND` is a member exactly
-when the run is orchestrated); `session_iff` (`LUNG_SESSION` is a member exactly when the session switch is on); `cache_only_breakpoint` (every `LUNG_CACHE` member has the value `breakpoint`) and
-`cache_breakpoint_iff` (`LUNG_CACHE=breakpoint` is a member exactly when the route's class word is `breakpoint`). The last four are conditional, not plain equivalences: the profile's own `agent_env`
-is admitted by the same pattern and may itself name `LUNG_SPEND`, `LUNG_SESSION` or `LUNG_CACHE`, so each carries the hypothesis that the profile has no entry under that key.
+route's model); `no_route_model` (with no route, the LAST `LUNG_MODEL` is the profile's, even when its own `agent_env` admitted a `LUNG_MODEL`); `session_iff` (`LUNG_SESSION` is a member exactly when the session switch is on); `cache_only_breakpoint` (every `LUNG_CACHE` member has the value `breakpoint`) and
+`cache_breakpoint_iff` (`LUNG_CACHE=breakpoint` is a member exactly when the route's class word is `breakpoint`). The last three are conditional, not plain equivalences: the profile's own `agent_env`
+is admitted by the same pattern and may itself name `LUNG_SESSION` or `LUNG_CACHE`, so each carries the hypothesis that the profile has no entry under that key.
 
 What is **not** proved here: that `pool/claim` builds what this function says (the wiring; the boundary check is `Lung.WorkEnvCheck`, which runs a bash replica of the claim's assignment
 sequence beside `agentEnv` and requires byte equality except in the one documented case), nor that jq's `test("^LUNG_[A-Z_]+$")` and Lean's `keyPattern` agree on every string the suite does
@@ -213,7 +212,7 @@ theorem starts_lit : startsWith taskPrefix "LUNG_POOL" = false ∧ startsWith ta
     startsWith taskPrefix "LUNG_HOME" = false ∧ startsWith taskPrefix "LUNG_PY_STATE" = false ∧
     startsWith taskPrefix "LUNG_MAX_TASKS" = false ∧ startsWith taskPrefix "LUNG_CALLS_PER_HOUR" = false ∧
     startsWith taskPrefix "LUNG_VERIFY_ROUNDS" = false ∧ startsWith taskPrefix "LUNG_MODEL" = false ∧
-    startsWith taskPrefix "LUNG_SESSION" = false ∧ startsWith taskPrefix "LUNG_SPEND" = false ∧
+    startsWith taskPrefix "LUNG_SESSION" = false ∧
     startsWith taskPrefix "LUNG_ALLOWANCE_USD" = false ∧ startsWith taskPrefix "LUNG_FUSE_USD" = false ∧
     startsWith taskPrefix "LUNG_PRICE_IN" = false ∧ startsWith taskPrefix "LUNG_PRICE_CACHED" = false ∧
     startsWith taskPrefix "LUNG_PRICE_OUT" = false := by decide
@@ -271,7 +270,7 @@ def sessionMembers (b : Bool) : List (String × String) := if b then [("LUNG_SES
 
 /-- The fuse itself, carried verbatim. -/
 def fuseCore (i : Input) : List (String × String) :=
-  [("LUNG_SPEND", "1"), ("LUNG_ALLOWANCE_USD", i.profile.fuseUsd), ("LUNG_FUSE_USD", i.profile.fuseUsd)]
+  [("LUNG_ALLOWANCE_USD", i.profile.fuseUsd), ("LUNG_FUSE_USD", i.profile.fuseUsd)]
 
 /-- Each price the profile names, under its own key. -/
 def priceMembers (i : Input) : List (String × String) :=
@@ -422,8 +421,7 @@ theorem fuseMembers_not_task (i : Input) (kv : String × String) (h : kv ∈ fus
   rcases List.mem_append.1 h with h | h
   · unfold fuseCore at h
     simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-    rcases h with ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩
-    · show startsWith taskPrefix "LUNG_SPEND" = false; decide
+    rcases h with ⟨rfl, -⟩ | ⟨rfl, -⟩
     · show startsWith taskPrefix "LUNG_ALLOWANCE_USD" = false; decide
     · show startsWith taskPrefix "LUNG_FUSE_USD" = false; decide
   · unfold priceMembers at h
@@ -613,7 +611,7 @@ theorem route_model_wins_witness :
       = some "routed" :=
   route_model_wins _ ⟨"routed", none, none⟩ rfl
 
-/-! ## The three conditional theorems: `LUNG_SPEND`, `LUNG_SESSION`, `LUNG_CACHE`
+/-! ## The two conditional theorems: `LUNG_SESSION`, `LUNG_CACHE`
 
 The profile's own `agent_env` is admitted by the same key pattern, so each statement needs the hypothesis that the profile carries no entry under that key. -/
 
@@ -624,22 +622,20 @@ theorem agentEnvOf_key_not_mem (p : Profile) (k : String) (h : ∀ kv ∈ p.agen
   obtain ⟨kv, hkv, hk⟩ := List.mem_map.1 hm
   exact h kv (List.mem_filter.1 hkv).1 hk
 
-/-- The base head names none of the three keys. -/
+/-- The base head names neither key. -/
 theorem baseHead_keys_ne (i : Input) :
-    "LUNG_SPEND" ∉ (baseHead i).map Prod.fst ∧ "LUNG_SESSION" ∉ (baseHead i).map Prod.fst ∧
-      "LUNG_CACHE" ∉ (baseHead i).map Prod.fst := by
+    "LUNG_SESSION" ∉ (baseHead i).map Prod.fst ∧ "LUNG_CACHE" ∉ (baseHead i).map Prod.fst := by
   simp [baseHead]
 
-/-- `LUNG_WINDOW` is none of the three keys. -/
+/-- `LUNG_WINDOW` is neither key. -/
 theorem window_keys_ne (p : Profile) :
-    "LUNG_SPEND" ∉ (windowMembers p).map Prod.fst ∧ "LUNG_SESSION" ∉ (windowMembers p).map Prod.fst ∧
-      "LUNG_CACHE" ∉ (windowMembers p).map Prod.fst := by
+    "LUNG_SESSION" ∉ (windowMembers p).map Prod.fst ∧ "LUNG_CACHE" ∉ (windowMembers p).map Prod.fst := by
   unfold windowMembers
   cases p.window <;> simp
 
-/-- A route never names `LUNG_SPEND` or `LUNG_SESSION`; it names `LUNG_CACHE` exactly when the class word is `breakpoint`, and then with that value. -/
+/-- A route never names `LUNG_SESSION`; it names `LUNG_CACHE` exactly when the class word is `breakpoint`, and then with that value. -/
 theorem route_keys (r : Route) :
-    "LUNG_SPEND" ∉ (routeMembers r).map Prod.fst ∧ "LUNG_SESSION" ∉ (routeMembers r).map Prod.fst ∧
+    "LUNG_SESSION" ∉ (routeMembers r).map Prod.fst ∧
       (∀ v, ("LUNG_CACHE", v) ∈ routeMembers r ↔ r.cache = some "breakpoint" ∧ v = "breakpoint") := by
   unfold routeMembers routeModelMembers routeReasoningMembers routeCacheMembers
   cases hre : r.reasoning <;> cases hc : r.cache
@@ -650,25 +646,23 @@ theorem route_keys (r : Route) :
        · subst hw; simp
        · simp [hw])
 
-/-- The session piece names `LUNG_SESSION` exactly when the switch is on, and no other of the three. -/
+/-- The session piece names `LUNG_SESSION` exactly when the switch is on, and not `LUNG_CACHE`. -/
 theorem session_keys (b : Bool) :
-    "LUNG_SPEND" ∉ (sessionMembers b).map Prod.fst ∧ "LUNG_CACHE" ∉ (sessionMembers b).map Prod.fst ∧
+    "LUNG_CACHE" ∉ (sessionMembers b).map Prod.fst ∧
       ("LUNG_SESSION" ∈ (sessionMembers b).map Prod.fst ↔ b = true) := by
   unfold sessionMembers
   cases b <;> simp
 
-/-- The fuse piece names `LUNG_SPEND` exactly when orchestrated, and neither of the other two. -/
+/-- The fuse piece names neither `LUNG_SESSION` nor `LUNG_CACHE`. -/
 theorem fuse_keys (i : Input) :
     "LUNG_SESSION" ∉ ((if i.orchestrated then fuseMembers i else []) : List (String × String)).map Prod.fst ∧
-    "LUNG_CACHE" ∉ ((if i.orchestrated then fuseMembers i else []) : List (String × String)).map Prod.fst ∧
-      ("LUNG_SPEND" ∈ ((if i.orchestrated then fuseMembers i else []) : List (String × String)).map Prod.fst ↔ i.orchestrated = true) := by
+    "LUNG_CACHE" ∉ ((if i.orchestrated then fuseMembers i else []) : List (String × String)).map Prod.fst := by
   unfold fuseMembers fuseCore priceMembers
   cases i.orchestrated <;> cases i.profile.priceIn <;> cases i.profile.priceCached <;> cases i.profile.priceOut <;> simp
 
-/-- The login directory's member names none of the three keys. -/
+/-- The login directory's member names neither key. -/
 theorem oauth_keys_ne (p : Profile) :
-    "LUNG_SPEND" ∉ (oauthMembers p).map Prod.fst ∧ "LUNG_SESSION" ∉ (oauthMembers p).map Prod.fst ∧
-      "LUNG_CACHE" ∉ (oauthMembers p).map Prod.fst := by
+    "LUNG_SESSION" ∉ (oauthMembers p).map Prod.fst ∧ "LUNG_CACHE" ∉ (oauthMembers p).map Prod.fst := by
   unfold oauthMembers
   cases p.oauthDir with
   | none => simp
@@ -678,15 +672,20 @@ theorem oauth_keys_ne (p : Profile) :
 theorem key_mem_of_mem {l : List (String × String)} {kv : String × String} (h : kv ∈ l) : kv.1 ∈ l.map Prod.fst :=
   List.mem_map.2 ⟨kv, h, rfl⟩
 
-/-- **`LUNG_SPEND` is a member exactly when the run is orchestrated** (conditional: the profile's own `agent_env` must not carry the key, since `admitted` would let it through). -/
-theorem spend_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG_SPEND") :
-    ("LUNG_SPEND" ∈ (agentEnv i).map Prod.fst) ↔ i.orchestrated = true := by
+/-- A concrete input for the witnesses: a profile whose own `agent_env` names neither `LUNG_SESSION` nor `LUNG_CACHE`. -/
+def witnessInput (session orchestrated : Bool) (route : Option Route) : Input :=
+  { profile := { model := "m", callsPerHour := 1, verifyRounds := 1, agentEnv := [("LUNG_REASONING", "x")] },
+    tid := "t", mesh := "m", scratch := "s", session := session, orchestrated := orchestrated, route := route }
+
+/-- **`LUNG_SESSION` is a member exactly when the session switch is on** (conditional on the profile not carrying that key). -/
+theorem session_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG_SESSION") :
+    ("LUNG_SESSION" ∈ (agentEnv i).map Prod.fst) ↔ i.session = true := by
   have hb := (baseHead_keys_ne i).1
   have hw := (window_keys_ne i.profile).1
-  have ha := agentEnvOf_key_not_mem i.profile "LUNG_SPEND" h
-  have hs := (session_keys i.session).1
-  have hf := (fuse_keys i).2.2
-  have hr : "LUNG_SPEND" ∉ ((match i.route with | some r => routeMembers r | none => []) : List (String × String)).map Prod.fst := by
+  have ha := agentEnvOf_key_not_mem i.profile "LUNG_SESSION" h
+  have hs := (session_keys i.session).2
+  have hf := (fuse_keys i).1
+  have hr : "LUNG_SESSION" ∉ ((match i.route with | some r => routeMembers r | none => []) : List (String × String)).map Prod.fst := by
     cases hrt : i.route with
     | none => simp
     | some r => simpa using (route_keys r).1
@@ -700,52 +699,9 @@ theorem spend_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG
     · exact absurd h1 ha
     · simp at h1
     · exact absurd h1 hr
-    · exact absurd h1 hs
-    · exact hf.1 h1
-    · exact absurd h1 ho.1
-  · intro hoc
-    exact Or.inl (Or.inr (hf.2 hoc))
-
-/-- A concrete input for the witnesses: a profile whose own `agent_env` names none of `LUNG_SPEND`, `LUNG_SESSION`, `LUNG_CACHE`. -/
-def witnessInput (session orchestrated : Bool) (route : Option Route) : Input :=
-  { profile := { model := "m", callsPerHour := 1, verifyRounds := 1, agentEnv := [("LUNG_REASONING", "x")] },
-    tid := "t", mesh := "m", scratch := "s", session := session, orchestrated := orchestrated, route := route }
-
-/-- **`spend_iff`'s hypothesis can hold**: a profile with no `LUNG_SPEND` entry, orchestrated, carries `LUNG_SPEND`; the same input not orchestrated does not. -/
-theorem spend_iff_witness :
-    ("LUNG_SPEND" ∈ (agentEnv (witnessInput false true (none))).map Prod.fst) ∧
-    ("LUNG_SPEND" ∉ (agentEnv (witnessInput false false (none))).map Prod.fst) := by
-  constructor
-  · exact (spend_iff _ (by decide)).2 rfl
-  · intro hm
-    have := (spend_iff _ (by decide)).1 hm
-    exact absurd this (by decide)
-
-/-- **`LUNG_SESSION` is a member exactly when the session switch is on** (conditional on the profile not carrying that key). -/
-theorem session_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG_SESSION") :
-    ("LUNG_SESSION" ∈ (agentEnv i).map Prod.fst) ↔ i.session = true := by
-  have hb := (baseHead_keys_ne i).2.1
-  have hw := (window_keys_ne i.profile).2.1
-  have ha := agentEnvOf_key_not_mem i.profile "LUNG_SESSION" h
-  have hs := (session_keys i.session).2.2
-  have hf := (fuse_keys i).1
-  have hr : "LUNG_SESSION" ∉ ((match i.route with | some r => routeMembers r | none => []) : List (String × String)).map Prod.fst := by
-    cases hrt : i.route with
-    | none => simp
-    | some r => simpa using (route_keys r).2.1
-  rw [agentEnv_eq_pieces]
-  have ho := oauth_keys_ne i.profile
-  simp only [List.map_append, List.mem_append]
-  constructor
-  · rintro ((((((((h1 | h1) | h1) | h1) | h1) | h1) | h1) | h1))
-    · exact absurd h1 hb
-    · exact absurd h1 hw
-    · exact absurd h1 ha
-    · simp at h1
-    · exact absurd h1 hr
     · exact hs.1 h1
     · exact absurd h1 hf
-    · exact absurd h1 ho.2.1
+    · exact absurd h1 ho.1
   · intro hi
     exact Or.inl (Or.inl (Or.inr (hs.2 hi)))
 
@@ -762,11 +718,11 @@ theorem session_iff_witness :
 /-- **`LUNG_CACHE` with the value `breakpoint`, exactly when the route's class word is `breakpoint`** (conditional on the profile not carrying that key). -/
 theorem cache_breakpoint_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG_CACHE") :
     ("LUNG_CACHE", "breakpoint") ∈ agentEnv i ↔ ∃ r, i.route = some r ∧ r.cache = some "breakpoint" := by
-  have hb := (baseHead_keys_ne i).2.2
-  have hw := (window_keys_ne i.profile).2.2
+  have hb := (baseHead_keys_ne i).2
+  have hw := (window_keys_ne i.profile).2
   have ha := agentEnvOf_key_not_mem i.profile "LUNG_CACHE" h
-  have hs := (session_keys i.session).2.1
-  have hf := (fuse_keys i).2.1
+  have hs := (session_keys i.session).1
+  have hf := (fuse_keys i).2
   rw [agentEnv_eq_pieces]
   have ho := oauth_keys_ne i.profile
   simp only [List.mem_append]
@@ -780,24 +736,24 @@ theorem cache_breakpoint_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.
       | none => simp [hrt] at h1
       | some r =>
         rw [hrt] at h1
-        exact ⟨r, rfl, ((route_keys r).2.2 "breakpoint").1 h1 |>.1⟩
+        exact ⟨r, rfl, ((route_keys r).2 "breakpoint").1 h1 |>.1⟩
     · exact absurd (key_mem_of_mem h1) hs
     · exact absurd (key_mem_of_mem h1) hf
-    · exact absurd (key_mem_of_mem h1) ho.2.2
+    · exact absurd (key_mem_of_mem h1) ho.2
   · rintro ⟨r, hr, hc⟩
     refine Or.inl (Or.inl (Or.inl (Or.inr ?_)))
     rw [hr]
-    exact ((route_keys r).2.2 "breakpoint").2 ⟨hc, rfl⟩
+    exact ((route_keys r).2 "breakpoint").2 ⟨hc, rfl⟩
 
 /-- **`LUNG_CACHE` only ever carries `breakpoint`** (conditional on the profile not carrying that key). -/
 theorem cache_only_breakpoint (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG_CACHE") :
     ∀ v, ("LUNG_CACHE", v) ∈ agentEnv i → v = "breakpoint" := by
   intro v hv
-  have hb := (baseHead_keys_ne i).2.2
-  have hw := (window_keys_ne i.profile).2.2
+  have hb := (baseHead_keys_ne i).2
+  have hw := (window_keys_ne i.profile).2
   have ha := agentEnvOf_key_not_mem i.profile "LUNG_CACHE" h
-  have hs := (session_keys i.session).2.1
-  have hf := (fuse_keys i).2.1
+  have hs := (session_keys i.session).1
+  have hf := (fuse_keys i).2
   rw [agentEnv_eq_pieces] at hv
   have ho := oauth_keys_ne i.profile
   simp only [List.mem_append] at hv
@@ -810,10 +766,10 @@ theorem cache_only_breakpoint (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv
     | none => simp [hrt] at h1
     | some r =>
       rw [hrt] at h1
-      exact (((route_keys r).2.2 v).1 h1).2
+      exact (((route_keys r).2 v).1 h1).2
   · exact absurd (key_mem_of_mem h1) hs
   · exact absurd (key_mem_of_mem h1) hf
-  · exact absurd (key_mem_of_mem h1) ho.2.2
+  · exact absurd (key_mem_of_mem h1) ho.2
 
 /-- **The cache theorems' hypothesis can hold**: a profile with no `LUNG_CACHE` entry and a route whose class word is `breakpoint` carries `LUNG_CACHE=breakpoint`; with the word `other` it carries no `LUNG_CACHE`. -/
 theorem cache_witness :

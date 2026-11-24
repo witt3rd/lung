@@ -8,7 +8,7 @@ namespace Lung.LimitsCheck
 open Lean LungSpec.RunLimits
 
 /-- `Limits.ofJson` as it was, **plus the members later changes added**: the two cost weights (a header records them; an older one reads the defaults, `LungSpec.Policy.cachedPerMilleDefault`
-and `outputPerMilleDefault`), the cache marker's setting (`cache`, `LungSpec.CacheMark`: absent in an older header, so it reads as no marker) and the money settings of `LUNG_SPEND`
+and `outputPerMilleDefault`), the cache marker's setting (`cache`, `LungSpec.CacheMark`: absent in an older header, so it reads as no marker) and the money settings
 (`spend`, this change's: an older header has none, which reads as off — read back by the spec's own `LungSpec.RunLimits.spendOf`, since the record of the money settings is the spec's
 and not a second decision). Those are the only differences from the code it replaced (an older header names neither fixed budget either: they read as the values that reproduce what that run did). -/
 def oldOfJson (j : Json) : Option Limits := do
@@ -30,7 +30,7 @@ def oldToJson (l : Limits) : Json :=
     ("max_tokens", match l.maxTokens with | some n => Json.num n | none => Json.null),
     ("reasoning", match l.reasoning with | some s => Json.str s | none => Json.null),
     ("cache", match l.cache with | some s => Json.str s | none => Json.null),
-    -- the money settings (decision 0032, this change's): `LUNG_SPEND`'s allowance, fuse and prices, written as the spec's
+    -- the money settings (decision 0032, this change's): allowance, fuse and prices, written as the spec's
     -- `LungSpec.RunLimits.spendJson` writes them and read back by `spendOf` (the oracle reads none: off is the old header)
     ("spend", match l.spend with | some s => LungSpec.RunLimits.spendJson s | none => Json.null)]
 

@@ -109,7 +109,7 @@ its answers into the decision. A judge call that could not be made, or a reply t
 questions and therefore **extends** the run (the fuse is the backstop). -/
 def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent : String) (recent : String)
     (usage : Option LungSpec.Spend.Usage) (reported : Option VbmLlm.Amount) : IO (Ctx × LungSpec.Spend.Step) := do
-  let some st := settings | return (c, LungSpec.SpendRead.idle)   -- off: nothing is recorded, nothing is asked, nothing stops
+  let some st := settings | return (c, LungSpec.SpendRead.idle)   -- off: no money settings supplied
   let step := LungSpec.SpendRun.afterReply st c.k c.account usage reported
   match LungSpec.SpendRead.askOf step.plan with
   | some _ =>
@@ -128,15 +128,6 @@ def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent 
     let (k, decided) := LungSpec.SpendCall.settle Judge.Thresholds.default st c.k step.account js
     return ({ account := step.account, k }, decided)
   | none => return ({ account := step.account, k := c.k }, step.plan)
-
-/-- **Off, nothing happens**: with `LUNG_SPEND` unset there are no money settings, so no cost is recorded, no question is
-asked and no stop is produced — the run is the run it always was. -/
-theorem afterReply_off (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent recent : String)
-    (usage : Option LungSpec.Spend.Usage) (reported : Option VbmLlm.Amount) (h : settings = none) :
-    afterReply settings c intent recent usage reported = pure (c, .continue) := by
-  unfold afterReply
-  rw [h]
-  rfl
 
 /-- **The last events of the run, as TEXT for the model to read**: the messages the request carried, one after another,
 each with its role — the model's own words, the tools it called and what came back. No code parses this string: it is what

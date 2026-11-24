@@ -39,12 +39,11 @@ structure Limits where
   window      : Nat := Policy.windowFallback
   /-- Where `window` came from (`LUNG_WINDOW`, the provider's model list, or the fallback). -/
   windowFrom  : String := "fallback"
-  /-- Cost units an agent may spend (cost-weighted tokens). Bounds a run; generous by default. With `LUNG_SPEND=1` it is
-  **not enforced**: one limit, not two (decision 0032). -/
+  /-- Cost units an agent may spend (cost-weighted tokens). Bounds a run when exact-dollar accounting is not supplied;
+  with `spend` active it is **not enforced**: one limit, not two (decision 0032). -/
   budget      : Nat := 5000000
-  /-- The **money** settings (decision 0032, `LUNG_SPEND=1`): `none` is off, and then the cost units above are the limit
-  they always were; `some` holds the dollar allowance, the dollar fuse and the route's prices, read exactly
-  (`LungSpec.SpendRun.settingsOf`). -/
+  /-- The **money** settings (decision 0032): `none` when no fuse or prices are supplied; `some` holds the dollar
+  allowance, the dollar fuse and the route's prices, read exactly (`LungSpec.SpendRun.settingsOf`). -/
   spend       : Option SpendRun.Settings := none
   /-- HTTP deadline per model call: how long a route may be silent (no byte received), not how long an answer may take: a route that never answers
   is a stall (`FailureKind.providerStall`) after this and one retry. -/
@@ -245,8 +244,8 @@ abbrev Env := List (String × Option String)
 def vars : List String :=
   ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP", "LUNG_CTX_BUDGET", "LUNG_EXCERPT_BYTES",
    "LUNG_COST_CACHED_PERMILLE", "LUNG_COST_OUTPUT_PERMILLE", "LUNG_REASONING", "LUNG_CACHE",
-   -- the money settings (decision 0032, `LUNG_SPEND=1`): the switch, the two dollar amounts and the route's three prices
-   "LUNG_SPEND", "LUNG_ALLOWANCE_USD", "LUNG_FUSE_USD", "LUNG_PRICE_IN", "LUNG_PRICE_CACHED", "LUNG_PRICE_OUT"]
+   -- the money settings (decision 0032): the two dollar amounts and the route's three prices
+   "LUNG_ALLOWANCE_USD", "LUNG_FUSE_USD", "LUNG_PRICE_IN", "LUNG_PRICE_CACHED", "LUNG_PRICE_OUT"]
 
 /-- A variable as a natural: unset, or not a decimal, is none. -/
 def Env.nat (e : Env) (k : String) : Option Nat := ((e.lookup k).bind id).bind String.toNat?
@@ -296,20 +295,14 @@ theorem cacheOf_empty : cacheOf [("LUNG_CACHE", some "")] = none := rfl
 /-- **A word outside the set reads as no setting here** — and the handler refuses it (`CacheMark.verdict`) before any request is made, so it is never silently off. -/
 theorem cacheOf_other : cacheOf [("LUNG_CACHE", some "on")] = none := rfl
 
-/-- **The money settings the environment names** (`LUNG_SPEND=1` and the amounts, `LungSpec.SpendRun.settingsOf`):
-`none` when the switch is off, and the refusal (a usage error's line) when a setting cannot be read. -/
+/-- **The money settings the environment names** (`LungSpec.SpendRun.settingsOf`):
+`none` when no fuse or prices are supplied, and the refusal (a usage error's line) when a setting cannot be read. -/
 def spendOfEnv (e : Env) : Except String (Option SpendRun.Settings) :=
   SpendRun.settingsOf fun k => (e.lookup k).bind id
 
-/-- **Off, no money setting is read**: a run with no `LUNG_SPEND` keeps the cost units it always had, and no other money
-variable is looked at. -/
-theorem spendOfEnv_off (e : Env) (h : (e.lookup "LUNG_SPEND").bind id ≠ some "1") :
-    spendOfEnv e = .ok none :=
-  SpendRun.settingsOf_off _ h
-
 /-- The limits of a run: the environment's overrides first, then what the provider said (`provider`, none when it was not asked or did not say), then the fallback. The cache marker is the
-env's too (`cacheOf`, `LUNG_CACHE`), and an explicit setting — not a limit: it caps nothing a model reads or does. The money settings (`LUNG_SPEND`, `LungSpec.SpendRun`) are the environment's,
-and with them on the cost units of `budget` are not enforced (`SpendRun.budgetEnforced`). A money setting that cannot be read leaves `spend` as `none` here: the handler refuses it before a run
+env's too (`cacheOf`, `LUNG_CACHE`), and an explicit setting — not a limit: it caps nothing a model reads or does. The money settings (`LungSpec.SpendRun`) are the environment's,
+and with them active the cost units of `budget` are not enforced. A money setting that cannot be read leaves `spend` as `none` here: the handler refuses it before a run
 starts (`Lung.Limits.moneyRefusal`), which is where a usage error belongs. -/
 def fromEnv (e : Env) (provider : Option Nat) : Limits :=
   let d : Limits := {}
