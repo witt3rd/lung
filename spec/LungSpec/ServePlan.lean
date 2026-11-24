@@ -9,7 +9,7 @@ compares it with the real `jq` program of the claim on a fixed corpus.
 
 * `Claim`: the item and its delivery (`id`, `msg`, `gen`, `project`, `intent`, `host`). `Facts`: what the process holds (`home`, `keepRoot` = `LUNG_KEEP_RUN`, `cwd`, the lease, the beat, the clock, and the host
   profile's `orchestrate_wall_s`, a REQUIRED number here: the shell's default 21600 is the caller's).
-* `keepDir`: the evidence directory: `LUNG_KEEP_RUN`, or `<home>/kept` when it is unset or `off`. (The shell's `${LUNG_KEEP_RUN:-..}` also treats the EMPTY string as unset: so does this, `keepDir_empty`.)
+* `keepDir`: the evidence directory: `LUNG_KEEP_RUN`, or `<home>/kept` when it is unset or empty. (The shell's `${LUNG_KEEP_RUN:-..}` treats the EMPTY string as unset: so does this, `keepDir_empty`.)
 * `label`: the display label of the item, its typed `title` when it has one, else its intent up to the first occurrence of the LITERAL text ` WORK DISCIPLINE:` (a plain search for the literal text over the characters, `beforeMarker`, never a regex; `String.splitOn`'s own lemmas are too thin in this toolchain to prove a prefix, so the search is written out), cut at 70
   characters. **A label never decides anything**: it is shown to people (the summary's `what`), nothing branches on it. ONE known difference from the claim's jq: its `sub(" WORK DISCIPLINE:.*"; "")` is a regex whose `.` does
   not match a newline, so text after a newline that follows the marker survives there; here everything after the marker goes. The suite's corpus has no newline after a marker.
@@ -19,7 +19,7 @@ compares it with the real `jq` program of the claim on a fixed corpus.
 **The scope's name** (`scopeUnitOf`, 2026-11-19): `--unit=lung-<id>-<msg>-<gen>.scope` is given to `systemd-run`, so the starter can record it (`ServeRun.recordFiles`) and the reaper stop it by name; `scopeUnitOf_injective_witness` shows two ids that would collide unescaped stay apart.
 
 Proved: `runSpec_decodes` (for ALL claims and facts, `RunSpecRead.read` accepts the spec and reads the numbers, strings and command back), `deadline_eq`, `worker_command`, `worker_command_unbound_unchanged`, `worker_command_bound`, `scopeCommandBound_insert`, `scopeCommandBound_unit`, `workerCommand_unbound`, `workerEnv_tmp`, `workerEnv_none`, `workerEnv_tmpdir_iff`, `runSpec_tmpdir`, `carries` (id, host and project verbatim, msg and gen
-as numbers), `label_length`, `label_prefix` and `keepDir_unset_or_off`, each beside a non-vacuity witness.
+as numbers), `label_length`, `label_prefix` and `keepDir_unset`, each beside a non-vacuity witness.
 
 Not proved: that `Lean.Json.compress` and jq print a string alike (the suite compares them on the corpus), nor what `lung-dispatch run` does with the spec. -/
 namespace LungSpec.ServePlan
@@ -50,11 +50,11 @@ structure Facts where
   /-- The name of the loop's own unit (the host profile's `scope_bind_unit`): when the host also names a slice, the worker's scope is bound to it, so it is stopped when that unit stops, fails or restarts. `none`: the scope's command is exactly as before. -/
   bindUnit : Option String := none
 
-/-- The evidence directory: `LUNG_KEEP_RUN`, or `<home>/kept` when it is unset, `off` or empty. -/
+/-- The evidence directory: `LUNG_KEEP_RUN`, or `<home>/kept` when it is unset or empty. -/
 def keepDir (f : Facts) : String :=
   match f.keepRoot with
   | none => f.home ++ "/kept"
-  | some k => if k = "off" ∨ k = "" then f.home ++ "/kept" else k
+  | some k => if k = "" then f.home ++ "/kept" else k
 
 /-- The characters before the first occurrence of the LITERAL marker ` WORK DISCIPLINE:` (a plain search for the text, never a pattern). -/
 def beforeMarker : List Char → List Char
@@ -306,12 +306,11 @@ theorem label_prefix (intent : String) : (label intent none).toList <+: intent.t
 
 example : (label "do it WORK DISCIPLINE: x" none) = "do it" := by decide +kernel
 
-/-- An unset `LUNG_KEEP_RUN` and `off` both give `<home>/kept`. -/
-theorem keepDir_unset_or_off (f : Facts) (h : f.keepRoot = none ∨ f.keepRoot = some "off") : keepDir f = f.home ++ "/kept" := by
-  rcases h with h | h <;> simp [keepDir, h]
+/-- An unset `LUNG_KEEP_RUN` gives `<home>/kept`. -/
+theorem keepDir_unset (f : Facts) (h : f.keepRoot = none) : keepDir f = f.home ++ "/kept" := by
+  simp [keepDir, h]
 
-example : keepDir { sampleFacts with keepRoot := some "off" } = "/h/kept" := keepDir_unset_or_off _ (Or.inr rfl)
-example : keepDir sampleFacts = "/h/kept" := keepDir_unset_or_off _ (Or.inl rfl)
+example : keepDir sampleFacts = "/h/kept" := keepDir_unset _ rfl
 example : keepDir { sampleFacts with keepRoot := some "/k" } = "/k" := by decide +kernel
 
 /-- An empty `LUNG_KEEP_RUN` is unset too, as the shell's `${..:-..}` has it. -/

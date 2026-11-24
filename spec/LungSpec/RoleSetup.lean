@@ -11,7 +11,7 @@ role that is set (opens the ledger, the queue, the port, the sandbox: the world)
   when there is one.
 * **The role built is the mode's** (`plan_chief_iff`, `plan_steward_iff`, `plan_solo_iff`), and a steward is built only at the top or under a chief (`plan_steward_depth`).
 * **The numbers and directories are the environment's, with the defaults written once** (`plan_chief_project`, `chief_dir_default`, `plan_steward_caps`).
-* **The python namespace store is the run's own** (`stateOf_named`, `stateOf_per_journal`: beside the run's journal unless `LUNG_PY_STATE` names one, never the box-wide `$HOME/.lung/py/core`), and **a fresh run starts clean** unless `LUNG_PY_RESUME` is set (`staleNamespace`).
+* **The python namespace store is the run's own** (`stateOf_named`, `stateOf_per_journal`: beside the run's journal unless `LUNG_PY_STATE` names one, never the box-wide `$HOME/.lung/py/core`), and **a fresh run starts clean** (`staleNamespace`).
 * **The jail's path lists** have no empty entry (`splitPaths_ne_empty`), and a protected path is the work tree's own unless it was absolute (`protectPath_abs`, `protectPath_rel`).
 
 What is **not** proved: that the handler performs the plan as written (one `if let` per field); that the environment it read is the one it passes; what the
@@ -22,7 +22,7 @@ open LungSpec LungSpec.RoleGuard
 /-- The variables `setupFor` reads, in the order it read them. -/
 def vars : List String :=
   ["HOME", "LUNG_ROLE", "LUNG_REPO", "LUNG_PROJECT", "LUNG_DEPTH", "LUNG_CHIEF_DIR", "LUNG_MAX_ITEMS", "LUNG_FLEET_DIR", "LUNG_REQUEST", "LUNG_MAX_TASKS",
-   "LUNG_WORKDIR", "LUNG_PY_STATE", "LUNG_JAIL_RO", "LUNG_JAIL_PROTECT", "LUNG_JAIL_WORK_RO", "LUNG_JAIL_PATH", "LUNG_JOURNAL", "LUNG_PY_RESUME"]
+   "LUNG_WORKDIR", "LUNG_PY_STATE", "LUNG_JAIL_RO", "LUNG_JAIL_PROTECT", "LUNG_JAIL_WORK_RO", "LUNG_JAIL_PATH", "LUNG_JOURNAL"]
 
 /-- What the handler read: the environment as a list of the variables `vars` names and what each held. -/
 abbrev Env := List (String × Option String)
@@ -134,15 +134,11 @@ theorem stateOf_per_journal (e e' : Env) (cwd : String) (h : e.get "LUNG_PY_STAT
   intro heq
   exact hne ((String.append_left_inj ".py").mp heq)
 
-/-- **A fresh run starts with a clean namespace** unless a resume is asked for (`LUNG_PY_RESUME` set): the file to remove, or none. A recovery never asks (it resumes the run its journal holds). -/
-def staleNamespace (resume : Option String) (state : String) : Option String :=
-  match resume with
-  | some _ => none
-  | none => some (state ++ "/namespace.pkl")
+/-- **A fresh run starts with a clean namespace**: the file to remove. A recovery never removes it (it resumes the run its journal holds). -/
+def staleNamespace (state : String) : String :=
+  state ++ "/namespace.pkl"
 
-theorem staleNamespace_resume (r state : String) : staleNamespace (some r) state = none := rfl
-
-theorem staleNamespace_fresh (state : String) : staleNamespace none state = some (state ++ "/namespace.pkl") := rfl
+theorem staleNamespace_fresh (state : String) : staleNamespace state = state ++ "/namespace.pkl" := rfl
 
 /-- **A refused process builds nothing**, and what it says is the guard's. -/
 theorem plan_refused (e : Env) (cwd : String) (why : String) (h : refusal (modeOf e) (depthOf e) = some why) :

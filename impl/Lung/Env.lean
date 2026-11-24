@@ -34,7 +34,6 @@ structure Stats where
   lastEnd : Nat := 0     -- the monotonic ns at which the previous model response was complete (0: none yet): the per-call numbers' clock
   tools : LungSpec.CallNumbers.Tools := .none   -- the tools run since then (the next call's record carries them)
   gateMs : Nat := 0      -- wall ms of gates run since then (a record of their own)
-  steered : Nat := 0     -- the edit-milestone notices shown so far (`LungSpec.EditSteer.edit`)
   lastUsage : Option VbmLlm.OpenAI.Usage := none    -- the usage report of the last model reply (the money account's counts, decision 0032)
   lastReported : Option VbmLlm.Amount := none       -- the cost the last reply's provider reported (`usage.cost`), as it wrote it; none when it reported none
 
@@ -60,7 +59,6 @@ structure Env where
   gate : Option Lung.Verifier.Cfg := none                    -- the verifier's checks (the policy around them is the machine's)
   stop : IO.Ref (Option VbmWork.Outcome)            -- the outcome of a run that was ended at its first write to a read-only path (`LungSpec.Outcome.writeStopOutcome`); none while it runs
   reasoning : Option Lung.Reasoning.Cfg := none                 -- where the model's reasoning text is kept beside the journal (decision 0021, always on); never part of the context
-  editSteer : Bool := false                                  -- the edit-milestone notice experiment is on (`LUNG_EDIT_STEER=1`, off by default; `LungSpec.EditSteer`)
   outcomes : Bool := false                                   -- the typed-outcome contract is on (`LungSpec.Outcome.enabled`): the final call keeps its tools, `finish` ends the run
   reminders : IO.Ref LungSpec.Outcome.Reminders   -- the one no-finish reminder the harness may give (`LungSpec.Outcome.noFinishStep`); it only goes from `none` to `one`
   reported : IO.Ref (Bool)                        -- has the run ended (`HostDrive.firstReport`)? a run that ended reminds nobody

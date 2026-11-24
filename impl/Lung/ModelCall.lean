@@ -27,7 +27,7 @@ def storeCalls (put : String → IO Payload) (tools : Array Lung.Ports.ToolPort)
 
 /-- One model call. A transport or provider failure is classified, never thrown. What the request is against the previous one and the window, what is said and what each
 outcome becomes are `LungSpec.ModelPlan`; this reads the world, calls the provider and performs what comes back. -/
-def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List SEvent) := do
+def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
   let st ← e.store.get
   let sx ← e.stats.get
   let plan := intake e.lim.window sx.prevCtx sx.prevEpoch sx.breaks req
@@ -51,9 +51,7 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
   let rendered := Lung.Native.render st req.context
   -- THE HISTORY: the system text and the rendered context, and nothing else (`LungSpec.CacheMark.history`) — the tail messages below come after it
   let hist := requestMsgs e.sysText rendered none
-  let msgs0 := requestMsgs e.sysText rendered closing
-  -- an ephemeral notice (`LungSpec.EditSteer`) is the request's tail only, never in the context; the final and a compaction request carry their own closing message instead
-  let msgs := match closing, tail with | none, some n => msgs0.push (.text "user" n) | _, _ => msgs0
+  let msgs := requestMsgs e.sysText rendered closing
   -- THE CACHE MARKER (decision 0002, `LungSpec.CacheMark`): the index of the last message of the HISTORY that can carry it, computed over `hist` alone, so no tail message (the closing
   -- message, the ephemeral notice) is ever marked (`CacheMark.no_tail_marked`). Off (`LUNG_CACHE` unset, the default), `cacheAt` is `none` and the bytes are today's (`CacheMark.encode_off`).
   let cacheAt := LungSpec.CacheMark.cacheAt (LungSpec.CacheMark.settingOf e.lim.cache) hist.toList
@@ -61,7 +59,7 @@ def callModel (e : Env) (req : LlmReq) (tail : Option String := none) : IO (List
   IO.eprintln (callLine e.model req.context.length)
   -- the per-call numbers (`LungSpec.CallNumbers`): the clock before the request and after the response; the arithmetic and the record are the spec's (`callRec`)
   let tSend ← IO.monoNanosNow
-  let result ← (Lung.Llm.chatReplyW e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs0) (if closing.isSome then .closing else .turn)).toBaseIO
+  let result ← (Lung.Llm.chatReplyW e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs) (if closing.isSome then .closing else .turn)).toBaseIO
   let tEnd ← IO.monoNanosNow
   let wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   e.stats.modify fun x => { x with lastEnd := tEnd, tools := .none, gateMs := 0 }

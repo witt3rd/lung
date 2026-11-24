@@ -127,10 +127,9 @@ def runPrompt (prompt : String) (requireSig : Bool := true) : IO UInt32 := do
   let _ ← Lung.Instances.register (← Lung.Instances.home) (LungSpec.Mesh.indexName (← IO.getEnv "LUNG_INSTANCE") (← Lung.Models.thisKind).name) jpath (LungSpec.Instances.inboxOf (← vars.get "LUNG_INBOX") jpath)
   jr.append (LungSpec.CoreMainRead.headerEntry lim.toJson.compress)          -- the limits first: a replay runs under the profile the run had
   let setup ← setupFor lim vars
-  -- a fresh run starts with a clean namespace unless `LUNG_PY_RESUME` asks for the last one (`LungSpec.RoleSetup.staleNamespace`); `--recover` never clears it
+  -- a fresh run starts with a clean namespace (`LungSpec.RoleSetup.staleNamespace`); `--recover` never clears it
   if let some sb := setup.sandbox then
-    if let some stale := LungSpec.RoleSetup.staleNamespace (← IO.getEnv "LUNG_PY_RESUME") sb.cfg.store.toString then
-      try IO.FS.removeFile stale catch _ => pure ()
+    try IO.FS.removeFile (LungSpec.RoleSetup.staleNamespace sb.cfg.store.toString) catch _ => pure ()
   let crashN ← crashAfter
   let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN prompt vars.get mem
   let _ ← Lung.Interp.put env setup.sysText           -- handle 0, the stable prefix

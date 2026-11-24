@@ -81,25 +81,8 @@ def applyEnd (e : Env) (report : IO.Ref (Option String)) (r : Option (Option Lun
     for en in entry do for j in e.journal do j.append en
     report.set (some text)
 
-/-- What `git status --porcelain` printed in the jail's work tree (`none`: no jail, not a repository, or the command failed). -/
-def readTree (e : Env) : IO (Option String) := do
-  let some sb := e.sandbox | return none
-  let o ← IO.Process.output { cmd := "git", args := #["-C", sb.cfg.workdir.toString, "status", "--porcelain"] }
-  return LungSpec.InterpRun.treeOf o.exitCode o.stdout
-
 /-- Perform `act` when the flag says so, else answer `dflt`: the flag is the spec's decision, read here and not made. -/
 def onlyIf {α : Type} (flag : Bool) (act : IO α) (dflt : α) : IO α := if flag then act else pure dflt
-
-/-- The edit-milestone notice for the next call (`LungSpec.EditSteer.note` decides; this reads the tree only when the experiment is on, records the audit line and counts). -/
-def editNote (e : Env) (left : Nat) : IO (Option String) := do
-  let tree ← onlyIf e.editSteer (readTree e) none
-  match LungSpec.EditSteer.note e.editSteer tree e.lim.budget left (← e.stats.get).steered with
-  | none => pure none
-  | some (n, text) =>
-    e.stats.modify fun x => { x with steered := n }
-    if let some j := e.journal then j.append (.record "notice" text)
-    IO.eprintln s!"[core] edit notice {n} shown on this call only"
-    pure (some text)
 
 /-- The reminder the harness may give, once (`LungSpec.Outcome.reminderDecision` decides from typed facts only: the contract's switch, the reminder
 state, and the reply's own facts — its call list is empty or not, whether the provider cut it off, whether it was the final call). The message is the
@@ -174,7 +157,7 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
         match ← e.stop.get with
         | some o => applyEnd e report (LungSpec.System.endOutcome o (← report.get))
         | none =>
-          let evs ← callModel e req (← editNote e h'.turn.agent.budget)
+          let evs ← callModel e req
           -- THE RUN'S MONEY (decision 0032, `LUNG_SPEND=1`): after the reply the account records what the call cost (the
           -- provider's own number, or the route's prices, or an error) and `Spend.plan` is consulted; at a checkpoint the two
           -- questions go to the decision model and `Spend.resolve` decides. A stop is the run's typed end, recorded like any

@@ -8,12 +8,11 @@ functions of typed data, so that the handler only reads the environment and move
 
 * `soloKit`: a kit is a solo coder's iff it has no members and has a sandbox (the one `solo` that the session switch and the outcome contract take);
 * `sessionOn`, `outcomesOf`: the session switch and the typed-outcome contract as one run reads them (on for every solo coder; a reviewer has neither);
-* `editSteerOn`: the `LUNG_EDIT_STEER` switch;
 * `workdirOf`: the verifier's working directory (`LUNG_WORKDIR`, default `.`);
 * `initialReminders`: the no-finish reminder state a run starts in (none given);
 * `cachedPercent`: the share of the prompt tokens served from the cache, whole percent, 0 when there was no prompt.
 
-Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `editSteerOn_iff`, `workdirOf_unset`,
+Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
 `workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`.
 
 Not proved: that `buildEnv` passes these values to the fields they are named for (`scripts/test_*.sh` runs the binary). -/
@@ -56,14 +55,6 @@ theorem outcomesOf_off (m : Bool) : outcomesOf false m false = false := by
 
 example : outcomesOf false false true = true := by decide
 example : outcomesOf true false true = false := by decide
-
-/-- `LUNG_EDIT_STEER=1`. -/
-def editSteerOn (v : Option String) : Bool := v == some "1"
-
-theorem editSteerOn_iff (v : Option String) : editSteerOn v = true ↔ v = some "1" := by simp [editSteerOn]
-
-example : editSteerOn (some "1") = true := by decide
-example : editSteerOn none = false := by decide
 
 /-- The verifier's working directory: `LUNG_WORKDIR`, else the current directory `.`. -/
 def workdirOf (v : Option String) : String := v.getD "."

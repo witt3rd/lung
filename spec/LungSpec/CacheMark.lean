@@ -213,7 +213,7 @@ theorem route_exports (s : Setting) (v : String) (h : (var, v) ∈ Route.members
 structure Tail (α : Type) where
   /-- The request's closing message (`LungSpec.ModelPlan.closingK`'s), when there is one. -/
   closing : Option α := none
-  /-- The ephemeral notice the handler pushes after the closing message (`LungSpec.EditSteer`), when there is one. -/
+  /-- An ephemeral notice the handler pushes after the closing message, when there is one. -/
   notice  : Option α := none
   deriving Repr
 

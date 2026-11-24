@@ -19,7 +19,7 @@ grep -q "python call 2" "$T/out" && fail "the unknown tool was run"
 grep -q "LLM call -> mock (5 blocks)" "$T/out" && ran_case || fail "the second request must carry prompt, the call turn and three paired results (5 blocks)"
 grep -q "report from agent: \[done with assumptions: two and bee\]" "$T/out" && ran_case || fail "no final report"
 # The python namespace store is the run's own (decision: nothing under $HOME/.lung is shared by default): beside the run's journal when LUNG_PY_STATE is not named,
-# clean at the start of a fresh run unless LUNG_PY_RESUME asks for the last one. A mock reply sets a variable, the next run asks whether it is there ("True" is 4 chars, "False" 5).
+# clean at the start of a fresh run. A mock reply sets a variable, the next run asks whether it is there ("True" is 4 chars, "False" 5).
 run_py() { # run_py JOURNAL CODE [ENV...]: one python call, then done; the output is $T/py.out
   local j=$1 code=$2; shift 2
   kill $srv 2>/dev/null || true
@@ -34,11 +34,7 @@ run_py "$T/jb.journal" "print('secret' in globals())"
 grep -q "python call 0 -> 5 chars" "$T/py.out" && ran_case || fail "another journal's store is not its own: it saw the other run's variable"
 run_py "$T/ja.journal" "print('secret' in globals())"
 grep -q "python call 0 -> 5 chars" "$T/py.out" && ran_case || fail "a fresh run did not start with a clean namespace"
-run_py "$T/ja.journal" "secret = 42"
-run_py "$T/ja.journal" "print('secret' in globals())" LUNG_PY_RESUME=1
-grep -q "python call 0 -> 4 chars" "$T/py.out" && ran_case || fail "LUNG_PY_RESUME=1 did not keep the last namespace"
-run_py "$T/jc.journal" "print('secret' in globals())" LUNG_PY_STATE="$T/named"
-run_py "$T/jc.journal" "print('secret' in globals())" LUNG_PY_STATE="$T/ja.journal.py" LUNG_PY_RESUME=1
-grep -q "python call 0 -> 4 chars" "$T/py.out" && ran_case || fail "a named store (LUNG_PY_STATE) is not used as named"
+run_py "$T/jc.journal" "secret = 42" LUNG_PY_STATE="$T/named"
+[ -f "$T/named/namespace.pkl" ] && [ -f "$T/named/guest.py" ] && [ ! -e "$T/jc.journal.py" ] && ran_case || fail "a named store (LUNG_PY_STATE) is not used as named"
 ran_done test_core
 echo "core: the proved machine drives a real tool turn (a held reply, a refused call answered by the machine, one batch, results paired in call order, the loop continues): ok"

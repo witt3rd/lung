@@ -72,8 +72,6 @@ def discoverWindow (ask : LungSpec.RunLimits.WindowAsk) (base key model : String
         pure (t, b, Lung.Copilot.requestHeaders false)
     let body ← Lung.httpRequest "GET" (b ++ ask.path) tok hdrs "" "" (timeoutMs := ask.timeoutMs.toUInt32)
     let found := LungSpec.RunLimits.discover copilot.isSome model body
-    if let some line := found.debug then
-      if (← IO.getEnv "LUNG_LIMITS_DEBUG").isSome then IO.eprintln line
     return found.window
   catch _ => return none
 

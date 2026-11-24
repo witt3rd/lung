@@ -136,11 +136,9 @@ subject=$([ -z "$cont" ] && printf '%s' "${prompt%%$'\n'*}" | cut -c1-72 || prin
 msg="feat: $subject
 
 Task-ID: $id"
-# Agent-Run names the run's evidence, and only when there is evidence to name: kept/<id> under the kept dir (LUNG_KEEP_RUN, else
-# $LUNG_HOME/kept); LUNG_KEEP_RUN=off keeps nothing, so the trailer is left out. The scratch journal (LUNG_JOURNAL) dies with the
-# run's scratch directory, so a permanent commit never names it.
-keep=${LUNG_KEEP_RUN:-${LUNG_HOME:-$HOME/.lung}/kept}
-[ "$keep" = off ] || msg="$msg"$'\n'"Agent-Run: kept/$id"
+# Agent-Run names the run's evidence: kept/<id> under the kept dir (LUNG_KEEP_RUN, else $LUNG_HOME/kept).
+# The scratch journal (LUNG_JOURNAL) dies with the run's scratch directory, so a permanent commit never names it.
+msg="$msg"$'\n'"Agent-Run: kept/$id"
 git -C "$work" commit -q -m "$msg"
 git -C "$work" log --stat --oneline -1
 if [ "$vrc" != 0 ]; then echo "task: committed on agent/$id for inspection ($vmsg). Nothing is landed or merged." >&2; exit "$vrc"

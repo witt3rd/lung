@@ -4,7 +4,7 @@
   scripts/gate-finish.py --outside   everything the diff selects, nothing excluded, run by scripts/task in the harness after the finish
 The change is the working tree against HEAD (what the harness commits). Checks, by what changed:
   docs: every closure figure a changed doc states ("N spec/handler/UNVERIFIED definitions", "N mass", "N target") is one that scripts/ClosureGate.lean prints
-  Lean/substrate: the build (warnings are errors); the tests scripts/select-tests.py selects for the diff (a file it cannot place selects all): run OUTSIDE, once, never in the jail (LUNG_FINISH_JAIL_TESTS=1: the old split, see main())
+  Lean/substrate: the build (warnings are errors); the tests scripts/select-tests.py selects for the diff (a file it cannot place selects all): run OUTSIDE, once, never in the jail
 Three verdicts, the last line is `finish-check: VERDICT ...`: PASS (exit 0; a selected test that fails is re-run ONCE on the base, a clean clone of HEAD, only the failed ones: failures the base also has, by test name, are inherited and the line says `done, with inherited red: ...`; a new one is a FAIL); FAIL: a check that can be judged here failed, fix the diff (exit 1);
 UNJUDGED: this place cannot judge (a tool missing, no figures to read): a typed refusal, never a failure to fight.
 In the jail UNJUDGED and the tests left to the harness exit 0 and say what the harness judges after the finish; outside, UNJUDGED is exit 3. Self-test: scripts/test_gate_finish.sh."""
@@ -100,10 +100,7 @@ def main(a):
     else:
         # THE TESTS RUN ONCE per stop, where they can be judged for real: after the finish, outside (real HOME, writable scripts/ and .git; the verdict that counts). The jail judges what the agent can fix at once and
         # what is a property of the tree (closure figures, the build): a test there only repeated the outside run (the readme run: 26 tests, about 90 s, twice).
-        # LUNG_FINISH_JAIL_TESTS=1 restores the old split (the jail runs the tests it can judge, the list scripts/gate-finish-outside.txt waits); the outside run repeats them all either way.
-        if mode != "jail": outside = set()
-        elif os.environ.get("LUNG_FINISH_JAIL_TESTS"): outside = {l.split("#")[0].strip() for l in open("scripts/gate-finish-outside.txt")}
-        else: outside = None
+        outside = set() if mode != "jail" else None
         deferred = [t for t in sel.split() if outside is None or t in outside]; tests = [t for t in sel.split() if t not in deferred]
         if code:
             rc, o = run(BUILD, 1500)

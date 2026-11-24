@@ -58,10 +58,10 @@ def selfTest : IO UInt32 := do
       if chiefOf e cwd != oldChief g cwd then fail s!"chief {name}"; bad := bad + 1
       if stewardOf e cwd != oldSteward g cwd then fail s!"steward {name}"; bad := bad + 1
       if soloOf e cwd != oldSolo g cwd then fail s!"solo {name}"; bad := bad + 1
-  -- the store: beside the journal (absolute), its own per journal, and clean at a fresh start unless a resume is asked for
+  -- the store: beside the journal (absolute), its own per journal, and clean at a fresh start
   if (soloOf (set base "LUNG_JOURNAL" "/x/run.journal") "/cwd").state != "/x/run.journal.py" || (soloOf base "/cwd").state != "/cwd/lung-agent.journal.py" then fail "store beside the journal"; bad := bad + 1
   if (soloOf (set (set base "LUNG_JOURNAL" "/x/run.journal") "LUNG_PY_STATE" "/s") "/cwd").state != "/s" then fail "store named"; bad := bad + 1
-  if staleNamespace none "/s" != some "/s/namespace.pkl" || staleNamespace (some "1") "/s" != none then fail "stale namespace"; bad := bad + 1
+  if staleNamespace "/s" != "/s/namespace.pkl" then fail "stale namespace"; bad := bad + 1
   -- the jail's lists
   let jail := (envs.getLast!).2
   if (soloOf jail "/cwd").readOnlyPaths != ["/a", "b"] then fail "jail read-only split"; bad := bad + 1

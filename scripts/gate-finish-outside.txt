@@ -1,7 +1,0 @@
-# Tests the finish check does NOT run inside the crew jail (scripts/gate-finish.py --jail): they need a writable scripts/ or .git, or the real HOME (mise, ~/.lung). The harness runs them outside the jail after the finish.
-scripts/test_githook.sh
-scripts/test_mise_home.sh
-scripts/test_select_tests.sh
-scripts/test_steer.sh
-scripts/test_task.sh
-scripts/test_validate_gate.sh

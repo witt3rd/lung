@@ -8,7 +8,6 @@ scripts/test_core.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_gate.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_recover.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
-scripts/test_edit_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/git-hermetic.sh scripts/mock-serve.sh
 scripts/test_fleet_publish.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/mock-serve.sh
 scripts/test_fleet_view.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/golden/ scripts/golden/fleet_view.json
 scripts/test_heartbeat.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh

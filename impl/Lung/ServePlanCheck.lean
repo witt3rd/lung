@@ -3,7 +3,7 @@ import LungSpec.ServePlan
 
 `pool/claim` (the supervised branch, lines 168-180) builds the run spec with `jq -n --argjson wcmd "$wcmd" --argjson msg .. --argjson gen .. --argjson lease .. --argjson beat .. --argjson dl .. --arg cwd .. --arg from .. --arg pidf .. --arg rptf ..
 --arg id .. --arg host .. --arg project .. --arg what "$(jq -r '.intent | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]' <<<"$item")" --arg summary .. '{queue:"pool", msg:$msg, ...}'`. This suite runs those two programs, with the flags and the
-program text copied from the claim, on a fixed corpus (an intent without the marker, with it, longer than 70 characters, with unicode, `LUNG_KEEP_RUN` unset, `off` and a custom directory, ...), and compares the result with
+program text copied from the claim, on a fixed corpus (an intent without the marker, with it, longer than 70 characters, with unicode, `LUNG_KEEP_RUN` unset, empty and a custom directory, ...), and compares the result with
 `LungSpec.ServePlan.runSpec` as sorted compact JSON: `jq -S -c` on both sides (Lean spells a tab `\u0009` where jq writes `\t`: one JSON, two spellings). The shell's own arithmetic (`keepd`, the deadline, the beat) is written out in
 `shellKeep` and `real`. The worker's command is `["lung-work","run"]` (the claim's `work` = 1 branch).
 
@@ -35,10 +35,9 @@ def runJq (args : Array String) (input : String) : IO String := do
 /-- The shell's `$(...)`: every trailing newline removed. -/
 def dollarParen (s : String) : String := s.dropEndWhile (· == '\n') |>.toString
 
-/-- The shell's `keepd=${LUNG_KEEP_RUN:-$HOME_/kept}; [ "$keepd" != off ] || keepd=$HOME_/kept`. -/
+/-- The shell's `keepd=${LUNG_KEEP_RUN:-$HOME_/kept}`. -/
 def shellKeep (home : String) (keep : Option String) : String :=
-  let k := match keep with | some k => if k == "" then home ++ "/kept" else k | none => home ++ "/kept"
-  if k == "off" then home ++ "/kept" else k
+  match keep with | some k => if k == "" then home ++ "/kept" else k | none => home ++ "/kept"
 
 /-- The real program: the label's `jq -r` over the item, then the spec's `jq -n`, then `jq -S -c` over it. -/
 def real (c : Case) : IO String := do
@@ -93,7 +92,6 @@ def cases : List Case :=
    mk "quotes" "say \"hi\" and 'bye' \\ back $HOME `x` {\"a\":1}" none,
    mk "newline-before-marker" "line one\nline two WORK DISCIPLINE: x" none,
    mk "tab" "a\tb WORK DISCIPLINE: x" none,
-   mk "keep-off" "p" (some "off"),
    mk "keep-custom" "p" (some "/var/keep"),
    mk "keep-empty" "p" (some ""),
    mk "keep-off-like" "p" (some "offline"),
