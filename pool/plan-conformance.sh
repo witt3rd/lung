@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# pool/plan-conformance.sh: verify the plan layer DDL (`pool/sql/plan.sql`) against a disposable Postgres
+# (non-superuser owner, no local file, idempotent re-run, read-back verification, and negative tests for every constraint).
+export LC_ALL=C
+set -uo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+LABEL=com.lung.plan-conformance=1
+IMG=${LUNGQ_IMAGE:-$(cat "$HERE/PGIMAGE.plain")}
+TAG=pl$(openssl rand -hex 3); ID=lung-plan-conf-$$; DB=lungplan_$TAG
+T=$(mktemp -d "${TMPDIR:-/tmp}/lung-plan-conf.XXXXXX"); chmod 700 "$T"
+own=; roles=(); dbmade=
+say() { echo "## $*"; }
+cleanup() {
+  trap - EXIT INT TERM HUP
+  if [ -n "$own" ]; then
+    docker rm -f -v "$ID" >/dev/null 2>&1; docker volume rm "$ID-data" >/dev/null 2>&1
+    say "cleanup: container $ID and volume $ID-data destroyed"
+  elif [ -n "$dbmade" ]; then
+    ADB=postgres adm -c "drop database if exists $DB with (force)" >/dev/null 2>&1
+    for r in "${roles[@]}"; do ADB=postgres adm -c "drop role if exists $r" >/dev/null 2>&1; done
+    say "cleanup: database $DB dropped from $LUNGQ_SERVER_HOST"
+  fi
+  rm -rf -- "$T"
+}
+trap cleanup EXIT; trap 'exit 143' INT TERM HUP
+
+if [ -z "${LUNGQ_SERVER_HOST:-}" ]; then
+  command -v docker >/dev/null || { echo "plan-conformance: no LUNGQ_SERVER_HOST and no docker" >&2; exit 2; }
+  own=1; pw=$(openssl rand -hex 16); umask 077; echo "POSTGRES_PASSWORD=$pw" > "$T/env"
+  docker volume create --label "$LABEL" "$ID-data" >/dev/null || exit 2
+  docker run -d --name "$ID" --label "$LABEL" --env-file "$T/env" --memory 1g --cpus 2 --shm-size 128m -v "$ID-data:/var/lib/postgresql/data" "$IMG" >/dev/null || exit 2
+  for _ in $(seq 120); do docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
+  docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 || { echo "plan-conformance: container failed to answer" >&2; exit 2; }
+  adm() { docker exec -i "$ID" psql -X -qtA -U "${AU:-postgres}" -d "${ADB:-postgres}" -v ON_ERROR_STOP=1 "$@"; }
+else
+  SH=$LUNGQ_SERVER_HOST; SP=${LUNGQ_SERVER_PORT:-5432}; AU=${LUNGQ_ADMIN_USER:?LUNGQ_ADMIN_USER}; AP=${LUNGQ_ADMIN_PASSWORD:?LUNGQ_ADMIN_PASSWORD}
+  : > "$T/pgpass"; chmod 600 "$T/pgpass"; echo "$SH:$SP:*:$AU:$AP" >> "$T/pgpass"
+  adm() { PGPASSFILE=$T/pgpass psql -X -qtA -h "$SH" -p "$SP" -U "$AU" -d "${ADB:-postgres}" -v ON_ERROR_STOP=1 "$@"; }
+  for _ in $(seq 60); do adm -c 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
+fi
+
+# Create non-superuser owner + database (proves no superuser required)
+dbmade=1; OWN=lg_plan_own_$TAG; roles+=("$OWN"); op=$(openssl rand -hex 12)
+adm -c "create role $OWN login password '$op'" >/dev/null || exit 2
+adm -c "create database $DB owner $OWN" >/dev/null || exit 2
+ADB=$DB; export ADB
+AU_SAVED=${AU:-postgres}; AU=$OWN
+if [ -z "$own" ]; then echo "*:*:*:$OWN:$op" >> "$T/pgpass"; fi
+
+say "applying pool/sql/plan.sql as non-superuser $OWN (rolsuper=$(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))"
+adm < "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL apply 1"; exit 1; }
+adm < "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL apply 2 (idempotence)"; exit 1; }
+
+ok=0; bad=0
+chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; ok=$((ok+1)); else echo "FAIL $1: got '$2' want '$3'"; bad=$((bad+1)); fi; }
+must_fail() {
+  local name=$1 sql=$2 out
+  if out=$(adm -c "$sql" 2>&1); then
+    echo "FAIL $name: expected constraint refusal, succeeded"
+    bad=$((bad+1))
+  else
+    echo "PASS $name"
+    ok=$((ok+1))
+  fi
+}
+
+# Read-back verification: 8 tables (7 plan tables + plan_migrations), 5 recorded migration versions
+chk "read-back: 8 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('plan_migrations','goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors')")" "8"
+chk "read-back: 5 migration steps recorded" "$(adm -c "select string_agg(version::text || ':' || name, ',' order by version) from lung.plan_migrations")" "1:plan_goals,2:plan_asks_and_answers,3:plan_initiatives,4:plan_items_and_deps,5:plan_steward_cursors"
+
+# Seed valid baseline rows for FK tests
+P1='00000000-0000-7000-8000-000000000001'
+P2='00000000-0000-7000-8000-000000000002'
+T1='00000000-0000-7000-8000-000000000010'
+G1='00000000-0000-7000-8000-000000000101'
+G2='00000000-0000-7000-8000-000000000102'
+A1='00000000-0000-7000-8000-000000000201'
+A2='00000000-0000-7000-8000-000000000202'
+ANS1='00000000-0000-7000-8000-000000000301'
+I1='00000000-0000-7000-8000-000000000401'
+IT1='00000000-0000-7000-8000-000000000501'
+IT2='00000000-0000-7000-8000-000000000502'
+IT3='00000000-0000-7000-8000-000000000503'
+S1='00000000-0000-7000-8000-000000000601'
+
+adm -c "
+  insert into lung.goals (goal_id, project_id, slug, title, priority) values ('$G1', '$P1', 'g1', 'Goal 1', 1);
+  insert into lung.goals (goal_id, project_id, slug, title, priority) values ('$G2', '$P2', 'g2', 'Goal 2', 1);
+  insert into lung.asks (ask_id, tenant_id, project_id, question, reason_code) values ('$A1', '$T1', '$P1', 'Approve?', 'clarification');
+  insert into lung.asks (ask_id, tenant_id, project_id, question, reason_code) values ('$A2', '$T1', '$P2', 'Other?', 'clarification');
+  insert into lung.ask_answers (answer_id, ask_id, choice) values ('$ANS1', '$A1', 'yes');
+  insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title) values ('$I1', '$P1', '$G1', 'init-1', 'Init 1');
+  insert into lung.items (item_id, project_id, initiative_id, slug, title) values ('$IT1', '$P1', '$I1', 'item-1', 'Item 1');
+  insert into lung.items (item_id, project_id, initiative_id, slug, title) values ('$IT2', '$P1', '$I1', 'item-2', 'Item 2');
+  insert into lung.items (item_id, project_id, initiative_id, slug, title) values ('$IT3', '$P2', null, 'item-3', 'Item 3');
+  insert into lung.item_deps (project_id, item_id, depends_on_item_id) values ('$P1', '$IT2', '$IT1');
+  insert into lung.steward_cursors (project_id, steward_identity_id) values ('$P1', '$S1');
+" >/dev/null || { echo "FAIL seed baseline"; exit 1; }
+chk "baseline valid rows inserted" "1" "1"
+
+# Negative tests for every constraint:
+# goals
+must_fail "N1 goals: empty slug refused" "insert into lung.goals (goal_id, project_id, slug, title, priority) values (gen_random_uuid(), '$P1', '', 'T', 1)"
+must_fail "N2 goals: negative target refused" "insert into lung.goals (goal_id, project_id, slug, title, target, priority) values (gen_random_uuid(), '$P1', 'g-neg', 'T', -1, 1)"
+must_fail "N3 goals: duplicate (project_id, slug) refused" "insert into lung.goals (goal_id, project_id, slug, title, priority) values (gen_random_uuid(), '$P1', 'g1', 'Dup', 1)"
+
+# asks & ask_answers
+must_fail "N4 asks: invalid status refused" "insert into lung.asks (ask_id, tenant_id, project_id, question, reason_code, status) values (gen_random_uuid(), '$T1', '$P1', 'Q?', 'clarification', 'closed')"
+must_fail "N5 asks: invalid stage refused" "insert into lung.asks (ask_id, tenant_id, project_id, question, reason_code, stage) values (gen_random_uuid(), '$T1', '$P1', 'Q?', 'clarification', 'done')"
+must_fail "N6 asks: silence_default='accept' refused (silence never approves)" "insert into lung.asks (ask_id, tenant_id, project_id, question, reason_code, silence_default) values (gen_random_uuid(), '$T1', '$P1', 'Q?', 'clarification', 'accept')"
+must_fail "N7 asks: current_answer_id from another ask refused" "update lung.asks set current_answer_id = '$ANS1' where ask_id = '$A2'"
+must_fail "N8 ask_answers: invalid responder_kind refused" "insert into lung.ask_answers (answer_id, ask_id, responder_kind, choice) values (gen_random_uuid(), '$A1', 'bot', 'yes')"
+must_fail "N9 ask_answers: self-superseding answer refused" "insert into lung.ask_answers (answer_id, ask_id, choice, supersedes_answer_id) values ('00000000-0000-7000-8000-000000000399', '$A1', 'no', '00000000-0000-7000-8000-000000000399')"
+must_fail "N10 ask_answers: UPDATE refused (append-only)" "update lung.ask_answers set choice = 'no' where answer_id = '$ANS1'"
+must_fail "N11 ask_answers: DELETE refused (append-only)" "delete from lung.ask_answers where answer_id = '$ANS1'"
+
+# initiatives
+must_fail "N12 initiatives: invalid status refused" "insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status) values (gen_random_uuid(), '$P1', '$G1', 'bad-st', 'X', 'running')"
+must_fail "N13 initiatives: invalid next_step refused" "insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, next_step) values (gen_random_uuid(), '$P1', '$G1', 'bad-ns', 'X', 'do_it')"
+must_fail "N14 initiatives: invalid waiting_on_kind refused" "insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, waiting_on_kind) values (gen_random_uuid(), '$P1', '$G1', 'bad-wk', 'X', 'weather')"
+must_fail "N15 initiatives: waiting_decision without waiting_ask_id refused" "insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status) values (gen_random_uuid(), '$P1', '$G1', 'bad-wd', 'X', 'waiting_decision')"
+must_fail "N16 initiatives: goal_id from another project refused" "insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title) values (gen_random_uuid(), '$P1', '$G2', 'cross-g', 'X')"
+must_fail "N17 initiatives: waiting_ask_id from another project refused" "insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status, waiting_ask_id) values (gen_random_uuid(), '$P1', '$G1', 'cross-a', 'X', 'waiting_decision', '$A2')"
+must_fail "N18 initiatives: non-array progress_evidence refused" "insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, progress_evidence) values (gen_random_uuid(), '$P1', '$G1', 'bad-ev', 'X', '{}'::jsonb)"
+must_fail "N19 initiatives: duplicate (project_id, slug) refused" "insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title) values (gen_random_uuid(), '$P1', '$G1', 'init-1', 'Dup')"
+
+# items
+must_fail "N20 items: invalid status refused" "insert into lung.items (item_id, project_id, initiative_id, slug, title, status) values (gen_random_uuid(), '$P1', '$I1', 'bad-it', 'X', 'pending')"
+must_fail "N21 items: initiative_id from another project refused" "insert into lung.items (item_id, project_id, initiative_id, slug, title) values (gen_random_uuid(), '$P2', '$I1', 'cross-it', 'X')"
+must_fail "N22 items: duplicate (project_id, slug) refused" "insert into lung.items (item_id, project_id, initiative_id, slug, title) values (gen_random_uuid(), '$P1', '$I1', 'item-1', 'Dup')"
+
+# item_deps
+must_fail "N23 item_deps: self-dependency refused" "insert into lung.item_deps (project_id, item_id, depends_on_item_id) values ('$P1', '$IT1', '$IT1')"
+must_fail "N24 item_deps: duplicate edge refused" "insert into lung.item_deps (project_id, item_id, depends_on_item_id) values ('$P1', '$IT2', '$IT1')"
+must_fail "N25 item_deps: cross-project dependency refused" "insert into lung.item_deps (project_id, item_id, depends_on_item_id) values ('$P1', '$IT1', '$IT3')"
+
+# steward_cursors
+must_fail "N26 steward_cursors: duplicate (project_id, steward_identity_id) refused" "insert into lung.steward_cursors (project_id, steward_identity_id) values ('$P1', '$S1')"
+must_fail "N27 steward_cursors: negative last_seen_outcome_msg_id refused" "insert into lung.steward_cursors (project_id, steward_identity_id, last_seen_outcome_msg_id) values ('$P2', '$S1', -1)"
+
+AU=$AU_SAVED
+echo "plan-conformance: $ok passed, $bad failed"
+[ "$bad" = 0 ] && [ "$ok" -gt 0 ]
