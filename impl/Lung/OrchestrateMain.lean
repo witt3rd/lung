@@ -29,8 +29,8 @@ def RunSpec.ofJson (j : Json) : Except String RunSpec :=
   | .ok d => .ok d
 
 /-- The journal's model calls that got a reply, and the prompt and cached tokens they used (the tally is `LungSpec.OrchestrateMainRead.tallyOfRead`: an unreadable journal is zeros, by that function). -/
-def totals (journal : String) : IO LungSpec.OrchestrateMainRead.Tally := do
-  let got ← (try pure (some (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) (some journal) (writer := false))) catch _ => pure none)
+def totals (journal : String) (keyHome : Option String := none) : IO LungSpec.OrchestrateMainRead.Tally := do
+  let got ← (try pure (some (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) (some journal) (writer := false) (keyHome := keyHome))) catch _ => pure none)
   pure (LungSpec.OrchestrateMainRead.tallyOfRead (got.map (·.2.toList)))
 
 def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
@@ -57,7 +57,7 @@ def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : I
       let spent ← prev.get
       -- the task's one end record, beside its round records (`LungSpec.JudgeRound.endJson`); a trail that cannot be written is not a reason to fail the report
       judge.trail.forM (Lung.Judge.appendRecord · (LungSpec.JudgeRound.endJson sp.agent.taskId o l (← rounds.get) spent))
-      IO.println (LungSpec.OrchestrateMainRead.reportLine o l spent (← rounds.get) (← totals sp.agent.journal) (← commit.get))
+      IO.println (LungSpec.OrchestrateMainRead.reportLine o l spent (← rounds.get) (← totals sp.agent.journal (some s!"{sp.agent.scratch}/home")) (← commit.get))
     external := pure (LungSpec.OrchestrateMainRead.externalEvent sp.deadlineMs (← nowMs))
     trace := fun a e ms => do
       let now ← IO.monoMsNow

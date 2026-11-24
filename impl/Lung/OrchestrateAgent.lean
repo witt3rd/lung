@@ -65,7 +65,7 @@ def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : I
     | none => pure none
     | some (p, text) => do IO.FS.writeFile p text; pure (some p)
   let code ← runProcess sp (argsOf sp feedback) (LungSpec.OrchestrateAgentRead.outFile sp.scratch)
-  let e ← Lung.OrchestrateEnd.readEnd sp.journal sp.session
+  let e ← Lung.OrchestrateEnd.readEnd sp.journal sp.session (some s!"{sp.scratch}/home")
   let before ← prev.get
   let (after, cost) := LungSpec.OrchestrateAgentRead.roundCost before e.spent
   prev.set after

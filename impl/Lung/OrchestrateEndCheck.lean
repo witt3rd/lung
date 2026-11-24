@@ -88,8 +88,35 @@ def checks (read : String → Bool → IO End) : IO (List String) := do
   finally
     IO.FS.removeDirAll tmp
 
+/-- (d) The agent's own key. A run's journal is signed with the key in the agent's home (`LUNG_HOME=<scratch>/home`), not the host's: the harness reads it
+with that home, and with the ambient key alone it is refused (the failure this pins: every run's read crashed, "the mac does not match"). -/
+def runKey : IO (List String) := do
+  let tmp := (← IO.FS.createTempDir).toString
+  try
+    let home := s!"{tmp}/home"
+    IO.FS.createDirAll home
+    IO.FS.writeFile s!"{home}/journal.key" (String.ofList (List.replicate 64 'a'))
+    let path := s!"{tmp}/run.journal"
+    let (j, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (fresh := true) (keyHome := some home)
+    j.append (Rec.toEntry (call true (some 9)))
+    j.release
+    let mut bad : List String := []
+    let withHome ← (readEnd path false (some home)).toBaseIO
+    match withHome with
+    | .ok e => if e.spent != 9 then bad := bad ++ [s!"(d) the run's journal read with the run's home reads {e.spent} picodollars, not 9"]
+    | .error e => bad := bad ++ [s!"(d) the run's journal is refused with the run's own home: {e}"]
+    let ambient ← (readEnd path false none).toBaseIO
+    if let .ok _ := ambient then bad := bad ++ ["(d) the run's journal is accepted with the host's key (the verification checks nothing)"]
+    pure bad
+  finally
+    IO.FS.removeDirAll tmp
+
 def selfTest : IO UInt32 := do
   let mut bad := 0
+  let keyed ← runKey
+  unless keyed.isEmpty do
+    for l in keyed do IO.eprintln s!"[orchestrate-end] {l}"
+    bad := bad + 1
   let honest ← checks readEnd
   unless honest.isEmpty do
     for l in honest do IO.eprintln s!"[orchestrate-end] {l}"

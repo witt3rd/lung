@@ -42,7 +42,7 @@ def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : I
       session := sp.session, taskId := sp.taskId, subject := sp.prompt }
   let headBefore ← headOf sp.workdir
   let code ← runProcess asAgent (argsOf sp feedback) s!"{sp.scratch}/agent.out"
-  let e ← Lung.OrchestrateEnd.readEnd sp.journal sp.session
+  let e ← Lung.OrchestrateEnd.readEnd sp.journal sp.session (some s!"{sp.scratch}/home")
   let before ← prev.get
   prev.set (max before e.spent)
   let cost := e.spent - before

@@ -93,14 +93,15 @@ def driveIO (signed : Bool) (mac : Nat → Digest → Bytes) (sh : Table) (st : 
 
 /-- Open a journal over a backend: take the writer's place, drop a torn tail, verify the whole chain (fail closed), return what it holds. What opening does first,
 how a record is read and what the signature's verdict means are the spec's (`LungSpec.JournalOpen`, `LungSpec.JournalDrive`); the writer's recovery and the reading are the library's. -/
-def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true) :
+def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true)
+    (keyHome : Option String := none) :
     IO (Journal × Array Entry) := do
   let (acquire, reset, dropSig) := LungSpec.JnlRead.openPlan writer fresh signPath.isSome
   if acquire then raw.acquire        -- one live writer per journal
   if reset then raw.reset            -- only after the place is ours: a refused second process must not touch the live journal
   if dropSig then if let some sp := signPath then (IO.FS.removeFile (Lung.Sign.sigPath sp)).catchExceptions fun _ => pure ()
   let signed := signPath.isSome
-  let mac := macReal (asciiOf (← if signed then Lung.Sign.loadKey else pure ""))
+  let mac := macReal (asciiOf (← if signed then Lung.Sign.keyFor keyHome else pure ""))
   let st0 := (step params St.init .takeOver).1
   let st ← if writer then do
       let (st1, err) ← driveIO signed mac raw.sh st0 (.recover st0.gen)

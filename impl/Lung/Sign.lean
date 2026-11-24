@@ -30,6 +30,15 @@ def loadKey : IO String := do
   IO.FS.writeFile p hex
   pure hex
 
+/-- The key a HARNESS verifies a run's journal with: the run's own (`<home>/journal.key`, written by the agent that signed the journal, whose
+`LUNG_HOME` is `<scratch>/home`: `LungSpec.WorkEnv`) when it exists, else the ambient one. A read never creates a key (`loadKey` does): a key made
+by a reader could only be a different key, and the verdict would then blame the journal. -/
+def keyFor (home : Option String) : IO String := do
+  if let some h := home then
+    let p := System.FilePath.mk h / "journal.key"
+    if ← p.pathExists then return (← IO.FS.readFile p).trimAscii.toString
+  loadKey
+
 def sigPath (journal : String) : String := journal ++ ".sig"
 
 end Lung.Sign

@@ -25,8 +25,8 @@ structure End where
 (`LungSpec.SessionRound.roundOutcomeOf`), `false` the run's end (`LungSpec.Outcome.outcomeOf`; a round end is not a run end, so it is ignored). The
 spend is the same reading either way: every number record's cost summed, and whether every call that got a reply carried its cost. The journal is
 opened read-only, exactly as `lung-agent outcome` reads it, so a live run's journal is never locked or written. -/
-def readEnd (journal : String) (round : Bool) : IO End := do
-  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) (some journal) (writer := false)
+def readEnd (journal : String) (round : Bool) (keyHome : Option String := none) : IO End := do
+  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) (some journal) (writer := false) (keyHome := keyHome)
   let es := entries.toList
   let (spent, spentKnown) := LungSpec.CallNumbers.spentOf (LungSpec.CallNumbers.recsOf es)
   -- a run end is FINAL whether or not rounds are one session (nothing follows it): the agent writes one itself when its money stops it (`blocked(unpriced)`, `blocked(fuse)`), and ignoring it would turn a typed stop into `noFinish`;
