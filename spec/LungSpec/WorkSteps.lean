@@ -4,6 +4,8 @@ import LungSpec.WorkRun
 import LungSpec.WorkPlan
 import LungSpec.WorkLaunch
 import LungSpec.WorkItem
+import LungSpec.ProviderProfile
+import LungSpec.ProviderResolve
 /-! # WorkSteps: what `lung-work` asks of the spec between its effects (decision 0043, slice 5; decision 0047, second pass)
 
 `Lung.WorkMain.run` is an interpreter of a plan: each setup step is an effect (a process, a file), its exit code goes through the spec, and the spec says what comes next. This module is the part of
@@ -392,5 +394,145 @@ theorem projectGate_invalid (project : String) (h : WorkItem.validProject projec
   simp [projectGate, gProject, okCode, h, gate, WorkSetup.next, WorkSetup.failKind, WorkSetup.blocking]
 
 example : projectGate "bad/name" = some "badProject" := by decide
+
+/-! ## 9. Resolving route and credentials from a DB-loaded `ProviderProfile` (slice 3a, decisions 0072, 0080) -/
+
+/-- Outcome of resolving a `ProviderProfile` for a requested class and level against `HostFacts`:
+carries the `(WorkEnv.Route, Class)` pair, the resolved `ProviderResolve.ResolvedProvider`, and the
+credential environment members (`LUNG_PROVIDER`, plus `LUNG_OAUTH_DIR` or `LUNG_CREDENTIAL_FILE` for
+`login`/`broker` bindings) needed by `WorkMain`. Fails closed on missing class, missing/invalid
+profile, or unreachable DB. -/
+structure ResolvedRoute where
+  route    : WorkEnv.Route
+  cls      : String
+  resolved : ProviderResolve.ResolvedProvider
+  credEnv  : List (String × String)
+  deriving DecidableEq, Repr
+
+/-- Credential environment variables derived from a `ProviderResolve.ResolvedProvider`:
+always sets `LUNG_PROVIDER` to `r.kind`, plus `LUNG_OAUTH_DIR` for `login` or
+`LUNG_CREDENTIAL_FILE` for `broker` (empty path omitted; `scope` relies on launcher injection). -/
+def credEnvOf (r : ProviderResolve.ResolvedProvider) : List (String × String) :=
+  let bindMembers := match r.binding with
+    | .scope _ _ => []
+    | .login dir => if dir.isEmpty then [] else [(WorkEnv.oauthKey, dir)]
+    | .broker endpoint _ => if endpoint.isEmpty then [] else [("LUNG_CREDENTIAL_FILE", endpoint)]
+  [("LUNG_PROVIDER", r.kind)] ++ bindMembers
+
+private def toResolveCred : ProviderProfile.CredentialSource → ProviderResolve.CredentialKind
+  | .scope r => .scope r.val
+  | .login r => .login r.val
+  | .broker r => .broker r.val
+
+private def adapterCredKeys (a : ProviderProfile.AdapterData) : List String :=
+  a.filterMap fun (k, v) => if k == "credential_key" && !v.isEmpty then some v else none
+
+private def toResolveProvider (pe : ProviderProfile.ProviderEntry) : ProviderResolve.ProviderEntry :=
+  { ref := pe.ref.val
+    kind := pe.kind
+    credential := toResolveCred pe.credential
+    credentialKeys := adapterCredKeys pe.adapter
+    allowanceId := pe.allowance.id }
+
+private def lookupReasoningWord (lvl : Route.Level) : Option (List (Route.Level × String)) → Option String
+  | none => none
+  | some pairs => (pairs.find? (fun p => p.1 == lvl)).map (·.2)
+
+private def toResolveRouteEntry (lvl : Route.Level) (re : ProviderProfile.RouteEntry) :
+    ProviderResolve.ClassRouteEntry :=
+  { providerRef := re.providerRef.val
+    model := re.model
+    reasoning := lookupReasoningWord lvl re.reasoning
+    cache := re.cache }
+
+/-- Project a DB-loaded `ProviderProfile` onto a single requested class and reasoning level for
+`ProviderResolve.resolve`. Returns `none` when `cls` is not configured in `prof.models.routes`
+(fail closed: never falls back to `routeDefault` or another class). -/
+def projectForClass (prof : ProviderProfile.ProviderProfile) (cls : String)
+    (lvl : Route.Level := .low) : Option ProviderResolve.ProjectProfile :=
+  (prof.models.lookupStr cls).map fun rt =>
+    { providers := prof.providers.map toResolveProvider
+      route := rt.map (toResolveRouteEntry lvl)
+      defaults := { reasoning := prof.defaults.reasoning, cache := prof.defaults.cache } }
+
+/-- Resolve `(WorkEnv.Route, Class)` and credential env vars from a DB-loaded `ProviderProfile`
+(wrapped in `Except String` from `Lung.ProviderConfig`), failing closed on unreachable DB
+(`.error`), missing `ProviderProfile` (`none`), or missing requested class. -/
+def resolveFromProfile (project : String) (dbProfile : Except String (Option ProviderProfile.ProviderProfile))
+    (requestedClass : Option String) (lvl : Route.Level := .low)
+    (host : HostCredentials.HostFacts) (obs : String → ProviderFailover.ProviderObs)
+    (scopeNames : String → Option (List String)) : Except String (Option ResolvedRoute) :=
+  match dbProfile with
+  | .error dbErr => .error s!"provider DB unreachable: {dbErr}"
+  | .ok none => .ok none
+  | .ok (some prof) =>
+    let cls := requestedClass.getD prof.models.routeDefault.val
+    match projectForClass prof cls lvl with
+    | none => .error s!"missing class in provider profile: {cls}"
+    | some projProf =>
+      match ProviderResolve.resolve project (some (.ok projProf)) host obs scopeNames with
+      | .use r =>
+        let rte : WorkEnv.Route := { model := r.model, reasoning := r.reasoning, cache := r.cache }
+        .ok (some { route := rte, cls, resolved := r, credEnv := credEnvOf r })
+      | .decline why => .error s!"provider declined: {reprStr why}"
+      | .refuse why => .error s!"provider refused: {reprStr why}"
+      | .legacy _ => .error "unexpected legacy resolution for profiled project"
+
+/-- **Unreachable DB fails closed**: an `.error` from the DB loader always returns `.error`, never
+falling back to legacy or defaults. -/
+theorem resolveFromProfile_unreachable (project dbErr : String) (reqCls : Option String)
+    (lvl : Route.Level) (host : HostCredentials.HostFacts) (obs : String → ProviderFailover.ProviderObs)
+    (sn : String → Option (List String)) :
+    resolveFromProfile project (.error dbErr) reqCls lvl host obs sn =
+      .error s!"provider DB unreachable: {dbErr}" := rfl
+
+/-- **Missing class fails closed**: a requested class not present in `prof.models.routes`
+returns `.error` rather than falling back to `routeDefault` or another class. -/
+theorem resolveFromProfile_missing_class (project : String) (prof : ProviderProfile.ProviderProfile)
+    (cls : String) (lvl : Route.Level) (host : HostCredentials.HostFacts)
+    (obs : String → ProviderFailover.ProviderObs) (sn : String → Option (List String))
+    (hmiss : prof.models.lookupStr cls = none) :
+    resolveFromProfile project (.ok (some prof)) (some cls) lvl host obs sn =
+      .error s!"missing class in provider profile: {cls}" := by
+  simp [resolveFromProfile, projectForClass, hmiss]
+
+/-- **Matches `ProviderResolve`**: whenever `resolveFromProfile` succeeds with `some rr`,
+`rr.resolved` is the exact `ProviderResolve.resolve` outcome for `projectForClass prof rr.cls lvl`. -/
+theorem resolveFromProfile_matches_resolve (project : String) (prof : ProviderProfile.ProviderProfile)
+    (reqCls : Option String) (lvl : Route.Level) (host : HostCredentials.HostFacts)
+    (obs : String → ProviderFailover.ProviderObs) (sn : String → Option (List String))
+    (rr : ResolvedRoute)
+    (hok : resolveFromProfile project (.ok (some prof)) reqCls lvl host obs sn = .ok (some rr)) :
+    ∃ projProf, projectForClass prof rr.cls lvl = some projProf ∧
+      ProviderResolve.resolve project (some (.ok projProf)) host obs sn = .use rr.resolved ∧
+      rr.route = { model := rr.resolved.model, reasoning := rr.resolved.reasoning, cache := rr.resolved.cache } ∧
+      rr.credEnv = credEnvOf rr.resolved := by
+  simp only [resolveFromProfile] at hok
+  cases hp : projectForClass prof (reqCls.getD prof.models.routeDefault.val) lvl with
+  | none => simp [hp] at hok
+  | some projProf =>
+    simp only [hp] at hok
+    cases hr : ProviderResolve.resolve project (some (.ok projProf)) host obs sn with
+    | legacy _ => simp [hr] at hok
+    | decline _ => simp [hr] at hok
+    | refuse _ => simp [hr] at hok
+    | use r =>
+      simp only [hr, Except.ok.injEq, Option.some.injEq] at hok
+      subst hok
+      exact ⟨projProf, hp, hr, rfl, rfl⟩
+
+/-- Non-vacuity witness: missing class (`"vision"`) on `wLungJson` fails closed. -/
+example :
+    ∃ prof, ProviderProfile.decode ProviderProfile.wLungJson = .ok prof ∧
+      (resolveFromProfile "lung" (.ok (some prof)) (some "vision") .low HostCredentials.ownerHost
+        (fun _ => ⟨none, .ok⟩) (fun _ => none)).isOk = false := by
+  refine ⟨_, rfl, ?_⟩
+  decide
+
+/-- Non-vacuity witness: unreachable DB fails closed. -/
+example :
+    resolveFromProfile "lung" (.error "connection refused") (some "fast") .low HostCredentials.ownerHost
+      (fun _ => ⟨none, .ok⟩) (fun _ => none) = .error "provider DB unreachable: connection refused" := by
+  decide
 
 end LungSpec.WorkSteps
