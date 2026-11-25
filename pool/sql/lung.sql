@@ -6,6 +6,7 @@ create schema if not exists lung;
 create table if not exists lung.sent    (q text, id text, sender text not null default session_user, at timestamptz not null default now(), primary key (q, id));        -- the id outlives the message
 create table if not exists lung.hold    (q text, msg_id bigint, gen int, host text not null, at timestamptz not null default now(), primary key (q, msg_id, gen));       -- who held which delivery
 create table if not exists lung.outcome (q text, msg_id bigint, gen int not null, host text not null, body jsonb not null, at timestamptz not null default now(), primary key (q, msg_id));
+create table if not exists lung.project_stewards (project text primary key check (project <> ''), project_id uuid not null, steward text not null check (steward <> ''), active boolean not null default true, updated_at timestamptz not null default now());
 
 -- the calling host: the LOGIN role (session_user, never a field the caller wrote), without its `h_` prefix
 create or replace function lung.host() returns text language sql stable as $$ select regexp_replace(session_user::text, '^h_', '') $$;
@@ -15,22 +16,24 @@ begin
 end $$;
 
 -- 1. send: once per id, ever (pending, leased or finished). Returns the msg_id, or null when the id was sent before.
+-- When sending to `pool` for a project with an active registered steward (`lung.project_stewards`), attaches `reply_to` (and `project_id` if absent) per `StewardWakes.attachSteward`.
 create or replace function lung.send(p_q text, p_id text, p_body jsonb default '{}', p_delay int default 0) returns bigint
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
-declare m bigint;
+declare m bigint; v_body jsonb := p_body; v_steward text; v_proj_id uuid;
 begin
   perform lung.qcheck(p_q);
   if coalesce(p_id, '') = '' then raise exception 'lung: empty id'; end if;
   if jsonb_typeof(p_body) is distinct from 'object' then raise exception 'lung: the body is a JSON object'; end if;
   insert into lung.sent (q, id) values (p_q, p_id) on conflict do nothing;
   if not found then return null; end if;
-  select pgmq.send(p_q, p_body || jsonb_build_object('id', p_id), jsonb_build_object('from', lung.host()), greatest(coalesce(p_delay, 0), 0)) into m;
-  -- the wake capability (decision 0057): a NEW message raises a hint on channel lung_ready, {queue, lane}; `lane` is the item's own key, else 'batch'. A hint only (delivered at commit,
-  -- lost with no listener): the claim stays the arbiter and the poll the safety net. A duplicate id returned above and notifies nothing. Nothing in the notify may fail the send.
-  begin
-    perform pg_notify('lung_ready', jsonb_build_object('queue', p_q, 'lane', coalesce(p_body->>'lane', 'batch'))::text);
-  exception when others then null;
-  end;
+  if p_q = 'pool' and v_body ? 'project' and coalesce(v_body->>'reply_to', '') = '' then
+    select ps.steward, ps.project_id into v_steward, v_proj_id from lung.project_stewards ps where ps.project = v_body->>'project' and ps.active;
+    if found then
+      v_body := v_body || jsonb_build_object('reply_to', v_steward);
+      if coalesce(v_body->>'project_id', '') = '' then v_body := v_body || jsonb_build_object('project_id', v_proj_id::text); end if;
+    end if;
+  end if;
+  select pgmq.send(p_q, v_body || jsonb_build_object('id', p_id), jsonb_build_object('from', lung.host()), greatest(coalesce(p_delay, 0), 0)) into m;
   return m;
 end $$;
 
@@ -65,19 +68,33 @@ begin
   get diagnostics n = row_count; return n = 1;
 end $$;
 
--- 4. finish: record the outcome and archive the message. Fenced like renew (a stale holder, or another host, is refused); a retry after a lost reply returns true again.
+-- 4. finish: record the outcome, archive the message, and enqueue an `outcomeWake` to `reply_to` when present (`StewardWakes.outcomeReply`).
+-- Fenced like renew (a stale holder, or another host, is refused); a retry after a lost reply returns true again without re-waking.
 create or replace function lung.finish(p_q text, p_msg bigint, p_gen int, p_outcome jsonb) returns boolean
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
-declare n int;
+declare n int; v_msg jsonb; v_steward text; v_item_id text; v_proj_id text; v_inbox text; v_at_us bigint;
 begin
   perform lung.qcheck(p_q);
   if jsonb_typeof(p_outcome) is distinct from 'object' then raise exception 'lung: the outcome is a JSON object'; end if;
   if exists (select 1 from lung.outcome o where o.q = p_q and o.msg_id = p_msg and o.gen = p_gen and o.host = lung.host()) then return true; end if;
   if not exists (select 1 from lung.hold h where h.q = p_q and h.msg_id = p_msg and h.gen = p_gen and h.host = lung.host()) then return false; end if;
-  execute format('select 1 from pgmq.%I where msg_id = $1 and read_ct = $2 for update', 'q_' || p_q) using p_msg, p_gen;
+  execute format('select message from pgmq.%I where msg_id = $1 and read_ct = $2 for update', 'q_' || p_q) into v_msg using p_msg, p_gen;
   get diagnostics n = row_count; if n <> 1 then return false; end if;
   insert into lung.outcome (q, msg_id, gen, host, body) values (p_q, p_msg, p_gen, lung.host(), p_outcome);
-  perform pgmq.archive(p_q, p_msg); return true;
+  perform pgmq.archive(p_q, p_msg);
+  v_steward := nullif(v_msg->>'reply_to', '');
+  if v_steward is not null then
+    v_inbox := 'inbox_' || v_steward;
+    if exists (select 1 from pgmq.meta where queue_name = v_inbox) then
+      v_item_id := coalesce(nullif(v_msg->>'id', ''), p_msg::text);
+      v_proj_id := coalesce(nullif(v_msg->>'project_id', ''), nullif(v_msg->>'project', ''), '');
+      v_at_us := (extract(epoch from clock_timestamp()) * 1000000)::bigint;
+      perform lung.send(v_inbox, 'outcome:' || v_steward || ':' || v_item_id || ':' || p_gen::text,
+        jsonb_build_object('kind', 'outcome_wake', 'steward', v_steward, 'project_id', v_proj_id,
+          'item_id', v_item_id, 'gen', p_gen, 'outcome_kind', coalesce(nullif(p_outcome->>'outcome', ''), 'unknown'), 'at_us', v_at_us), 0);
+    end if;
+  end if;
+  return true;
 end $$;
 
 -- 5. snapshot: every live message of the queue, who held its last delivery, whether it can be claimed now: what `choose` reads. Times are the DATABASE's clock (epoch seconds).
@@ -117,10 +134,10 @@ end $$;
 -- reapers at once never take the same row, and the outcome's primary key refuses a second. Returns how many were reaped; idempotent, and a scan that finds none writes nothing. `claim` calls it first.
 create or replace function lung.reap(p_q text) returns int
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
-declare r record; n int := 0;
+declare r record; n int := 0; v_steward text; v_item_id text; v_proj_id text; v_inbox text; v_at_us bigint;
 begin
   perform lung.qcheck(p_q);
-  for r in execute format('select msg_id, read_ct from pgmq.%I where vt <= clock_timestamp() and message ? ''retries'' and read_ct > (message->>''retries'')::int order by msg_id for update skip locked', 'q_' || p_q) loop
+  for r in execute format('select msg_id, read_ct, message from pgmq.%I where vt <= clock_timestamp() and message ? ''retries'' and read_ct > (message->>''retries'')::int order by msg_id for update skip locked', 'q_' || p_q) loop
     insert into lung.outcome (q, msg_id, gen, host, body)
       values (p_q, r.msg_id, r.read_ct, coalesce((select h.host from lung.hold h where h.q = p_q and h.msg_id = r.msg_id and h.gen = r.read_ct), lung.host()),
               jsonb_build_object('outcome', 'blocked', 'kind', 'runFailed', 'what', 'the item lost its lease on every delivery (the worker died)', 'rounds', 0, 'calls', 0,
@@ -128,6 +145,20 @@ begin
                                  'cause', jsonb_build_object('cause', 'leaseLapsed', 'deliveries', r.read_ct,
                                    'holder', (select h.host from lung.hold h where h.q = p_q and h.msg_id = r.msg_id and h.gen = r.read_ct), 'retryOf', null)))
       on conflict do nothing;
+    if found then
+      v_steward := nullif(r.message->>'reply_to', '');
+      if v_steward is not null then
+        v_inbox := 'inbox_' || v_steward;
+        if exists (select 1 from pgmq.meta where queue_name = v_inbox) then
+          v_item_id := coalesce(nullif(r.message->>'id', ''), r.msg_id::text);
+          v_proj_id := coalesce(nullif(r.message->>'project_id', ''), nullif(r.message->>'project', ''), '');
+          v_at_us := (extract(epoch from clock_timestamp()) * 1000000)::bigint;
+          perform lung.send(v_inbox, 'outcome:' || v_steward || ':' || v_item_id || ':' || r.read_ct::text,
+            jsonb_build_object('kind', 'outcome_wake', 'steward', v_steward, 'project_id', v_proj_id,
+              'item_id', v_item_id, 'gen', r.read_ct, 'outcome_kind', 'blocked', 'at_us', v_at_us), 0);
+        end if;
+      end if;
+    end if;
     perform pgmq.archive(p_q, r.msg_id);
     n := n + 1;
   end loop;
@@ -166,4 +197,20 @@ begin
   execute format('select count(*) from pgmq.%I', 'q_' || p_q) into n;
   if n > 0 then return false; end if;   -- an inbox with a message in it is not closed: the instance finishes reading first
   return pgmq.drop_queue(p_q);
+end $$;
+create or replace function lung.register_steward(p_project text, p_project_id uuid, p_steward text) returns void
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+begin
+  if coalesce(p_project, '') = '' then raise exception 'lung: empty project'; end if;
+  if coalesce(p_steward, '') = '' then raise exception 'lung: empty steward'; end if;
+  insert into lung.project_stewards (project, project_id, steward, active, updated_at)
+    values (p_project, p_project_id, p_steward, true, now())
+    on conflict (project) do update set project_id = excluded.project_id, steward = excluded.steward, active = true, updated_at = now();
+end $$;
+create or replace function lung.unregister_steward(p_project text) returns boolean
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare n int;
+begin
+  update lung.project_stewards set active = false, updated_at = now() where project = p_project and active;
+  get diagnostics n = row_count; return n > 0;
 end $$;
