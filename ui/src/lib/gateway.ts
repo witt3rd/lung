@@ -1,7 +1,7 @@
 // Typed fail-closed client for the local read-only gateway (fleet.v1, register.v1, decisions.v1, providers.v1).
 // Exact pico-dollar integers are decoded as strings/bigint; missing measurements stay null, never 0.
 
-export type ViewName = "fleet.v1" | "register.v1" | "decisions.v1" | "providers.v1";
+export type ViewName = "fleet.v1" | "register.v1" | "decisions.v1" | "decisions-log.v1" | "providers.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -104,6 +104,36 @@ export interface RegisterData {
 
 export interface DecisionsData {
   open_asks: AskRow[];
+}
+
+export interface DecisionRecord {
+  decision_id: string;
+  decision_number: number;
+  scope_type: string;
+  scope_id: string;
+  areas: string[];
+  title: string;
+  status: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  sections: {
+    context: string;
+    decision: string;
+    consequences: string;
+    open_questions: string;
+    alternatives_considered: string;
+  };
+  design_doc_refs: string[];
+}
+
+export interface DecisionsLogData {
+  decisions: DecisionRecord[];
+}
+
+export interface CancelResult {
+  ok: boolean;
+  id: string;
+  queue: string;
 }
 
 export interface ProviderEntry {
@@ -275,6 +305,34 @@ function decodeDecisionsData(raw: unknown): DecisionsData {
   return { open_asks: asArr(raw.open_asks, "open_asks").map(decodeAsk) };
 }
 
+function decodeDecisionRecord(r: unknown): DecisionRecord {
+  if (!isObj(r) || !isObj(r.sections)) throw new GatewayError(502, "decode_error", "decision must be object");
+  return {
+    decision_id: asStr(r.decision_id, "decision_id"),
+    decision_number: asNum(r.decision_number, "decision_number"),
+    scope_type: asStr(r.scope_type, "scope_type"),
+    scope_id: asStr(r.scope_id, "scope_id"),
+    areas: asArr(r.areas, "areas").map((a, i) => asStr(a, `areas[${i}]`)),
+    title: asStr(r.title, "title"),
+    status: asStr(r.status, "status"),
+    decided_at: asOptStr(r.decided_at, "decided_at"),
+    decided_by: asOptStr(r.decided_by, "decided_by"),
+    sections: {
+      context: asStr(r.sections.context, "sections.context"),
+      decision: asStr(r.sections.decision, "sections.decision"),
+      consequences: asStr(r.sections.consequences, "sections.consequences"),
+      open_questions: asStr(r.sections.open_questions, "sections.open_questions"),
+      alternatives_considered: asStr(r.sections.alternatives_considered, "sections.alternatives_considered"),
+    },
+    design_doc_refs: asArr(r.design_doc_refs, "design_doc_refs").map((d, i) => asStr(d, `design_doc_refs[${i}]`)),
+  };
+}
+
+function decodeDecisionsLogData(raw: unknown): DecisionsLogData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "decisions-log.v1 data must be object");
+  return { decisions: asArr(raw.decisions, "decisions").map(decodeDecisionRecord) };
+}
+
 function decodeProvidersData(raw: unknown): ProvidersData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "providers.v1 data must be object");
   const projects = asArr(raw.projects, "projects").map((p) => {
@@ -361,7 +419,43 @@ export class GatewayClient {
   decisions(params?: { tenant?: string; project?: string }) {
     return this.fetchView("decisions.v1", decodeDecisionsData, params);
   }
+  decisionsLog(params?: { tenant?: string; project?: string }) {
+    return this.fetchView("decisions-log.v1", decodeDecisionsLogData, params);
+  }
   providers(params?: { tenant?: string; project?: string }) {
     return this.fetchView("providers.v1", decodeProvidersData, params);
+  }
+
+  private async postCommand(path: string, payload: unknown): Promise<unknown> {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return body;
+  }
+
+  async cancelItem(id: string, queue = "pool"): Promise<CancelResult> {
+    const raw = await this.postCommand("/v1/commands/cancel", { id, queue });
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "cancel response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      id: asStr(raw.id, "id"),
+      queue: asStr(raw.queue, "queue"),
+    };
+  }
+
+  async importProviders(doc: unknown): Promise<ViewEnvelope<"providers.v1", ProvidersData>> {
+    const raw = await this.postCommand("/v1/commands/providers-import", doc);
+    return decodeEnvelope(raw, "providers.v1", decodeProvidersData);
   }
 }

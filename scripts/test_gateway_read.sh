@@ -33,8 +33,11 @@ case "\$q" in
   *"from lung.goals"*) cat "$T/goals" ;;
   *"from lung.initiatives"*) cat "$T/initiatives" ;;
   *"from lung.asks"*) cat "$T/asks" ;;
+  *"from lung.decisions"*) cat "$T/decisions" ;;
   *"from lung.project_providers"*) cat "$T/providers" ;;
   *"from lung.project_model_routes"*) cat "$T/routes" ;;
+  *"lung.cancel("*) cat "$T/cancel_ans" ;;
+  *"begin;"*) cat "$T/sql_log" >/dev/null 2>&1 || true; echo "COMMIT" ;;
 esac
 PSQL
 chmod +x "$T/bin/psql"
@@ -51,6 +54,9 @@ printf '{"project_id":"00000000-0000-7000-8000-000000000001","project":"p","prov
 ' > "$T/providers"
 printf '{"project_id":"00000000-0000-7000-8000-000000000001","model_class":"everyday","hop_order":0,"provider_ref":"api-1","model_id":"m-1","reasoning":null,"cache_word":null,"is_default":true,"version":1}
 ' > "$T/routes"
+printf '{"decision_id":"00000000-0000-7000-8000-000000000080","decision_number":80,"scope_type":"project","scope_id":"00000000-0000-7000-8000-000000000001","areas":["state-db"],"title":"State lives in DB","status":"accepted","decided_at":"2026-11-24T00:00:00Z","decided_by":"00000000-0000-7000-8000-000000002001","sections":{"context":"c","decision":"d","consequences":"q","open_questions":"","alternatives_considered":""},"design_doc_refs":[]}
+' > "$T/decisions"
+echo "t" > "$T/cancel_ans"
 
 jq -n '{id:"h1", queue:{host:"x", port:6000, db:"d"}, fleet_bucket_seconds:100000000000}' > "$T/profile.json"
 
@@ -75,7 +81,8 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/healthz")
 [ "$code" = 200 ] && jq -e '.ok == true and .status == "ok"' "$T/body" >/dev/null && ran_case || fail "/healthz failed ($code)"
 
 # 2. CORS headers on localhost origin
-cors=$(curl -sS -D - -o /dev/null -H "Origin: http://localhost:5173" "http://127.0.0.1:$PORT/healthz" | grep -i '^access-control-allow-origin:' | tr -d '')
+cors=$(curl -sS -D - -o /dev/null -H "Origin: http://localhost:5173" "http://127.0.0.1:$PORT/healthz" | grep -i '^access-control-allow-origin:' | tr -d '
+')
 echo "$cors" | grep -qi 'http://localhost:5173' && ran_case || fail "CORS header missing for localhost:5173 ($cors)"
 
 # 3. /v1/views/fleet.v1
@@ -94,9 +101,35 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/providers.v1")
 [ "$code" = 200 ] && jq -e '.view == "providers.v1" and .freshness == "live" and .data.projects[0].project == "p"' "$T/body" >/dev/null && ran_case || fail "providers.v1 failed ($code): $(cat "$T/body")"
 
-# 7. Read-only: POST refused with 405
+# 6b. /v1/views/decisions-log.v1
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/decisions-log.v1")
+[ "$code" = 200 ] && jq -e '.view == "decisions-log.v1" and .freshness == "live" and .data.decisions[0].decision_number == 80' "$T/body" >/dev/null && ran_case || fail "decisions-log.v1 failed ($code): $(cat "$T/body")"
+
+# 7. Read-only views refuse POST with 405
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/v1/views/fleet.v1")
-[ "$code" = 405 ] && ran_case || fail "POST was not refused with 405 ($code)"
+[ "$code" = 405 ] && ran_case || fail "POST on view was not refused with 405 ($code)"
+
+# 7b. POST /v1/commands/cancel (valid, empty id -> 400, not found -> 409)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"a"}' "http://127.0.0.1:$PORT/v1/commands/cancel")
+[ "$code" = 200 ] && jq -e '.ok == true and .id == "a" and .queue == "pool"' "$T/body" >/dev/null && ran_case || fail "POST /v1/commands/cancel failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":""}' "http://127.0.0.1:$PORT/v1/commands/cancel")
+[ "$code" = 400 ] && ran_case || fail "empty cancel id did not return 400 ($code)"
+
+echo "f" > "$T/cancel_ans"
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"missing"}' "http://127.0.0.1:$PORT/v1/commands/cancel")
+[ "$code" = 409 ] && ran_case || fail "missing cancel id did not return 409 ($code)"
+echo "t" > "$T/cancel_ans"
+
+# 7c. POST /v1/commands/providers-import (valid -> 200 providers.v1, invalid -> 400)
+cat > "$T/prov_import.json" <<'JSON'
+{"version":1,"projects":{"p":{"providers":[{"ref":"api-1","kind":"api-adapter","credential":{"source":"scope","ref":"p-api"},"allowance":{"id":"p-usd","unit":"credits","grant":{"unlimited":true},"period":"none","source":"counted","overage":"refused","check":["claim"]}}],"models":{"fast":[{"providerRef":"api-1","model":"m-1"}],"everyday":[{"providerRef":"api-1","model":"m-1"}],"frontier":[{"providerRef":"api-1","model":"m-1"}],"routeDefault":"everyday"},"limits":{"fusePico":100,"wallSeconds":60}}}}
+JSON
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" --data-binary @"$T/prov_import.json" "http://127.0.0.1:$PORT/v1/commands/providers-import")
+[ "$code" = 200 ] && jq -e '.view == "providers.v1" and .data.projects[0].project == "p"' "$T/body" >/dev/null && ran_case || fail "POST /v1/commands/providers-import failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"version":1,"projects":{}}' "http://127.0.0.1:$PORT/v1/commands/providers-import")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "invalid providers-import did not return 400 ($code): $(cat "$T/body")"
 
 stop_gateway
 
@@ -106,7 +139,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/providers.v1; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done
