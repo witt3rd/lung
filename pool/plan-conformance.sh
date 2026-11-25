@@ -52,6 +52,10 @@ adm < "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL apply 1"; exit 1; }
 adm < "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL apply 2 (idempotence)"; exit 1; }
 adm < "$HERE/sql/provider_config.sql" >/dev/null || { echo "FAIL provider_config apply 1"; exit 1; }
 adm < "$HERE/sql/provider_config.sql" >/dev/null || { echo "FAIL provider_config apply 2 (idempotence)"; exit 1; }
+adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 1"; exit 1; }
+adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
+adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 1"; exit 1; }
+adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
 
 ok=0; bad=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; ok=$((ok+1)); else echo "FAIL $1: got '$2' want '$3'"; bad=$((bad+1)); fi; }
@@ -66,9 +70,9 @@ must_fail() {
   fi
 }
 
-# Read-back verification: 11 tables (7 plan + 3 provider_config + plan_migrations), 8 recorded migration versions
-chk "read-back: 11 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('plan_migrations','goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history')")" "11"
-chk "read-back: 8 migration steps recorded" "$(adm -c "select string_agg(version::text || ':' || name, ',' order by version) from lung.plan_migrations")" "1:plan_goals,2:plan_asks_and_answers,3:plan_initiatives,4:plan_items_and_deps,5:plan_steward_cursors,6:provider_project_providers,7:provider_project_model_routes,8:provider_project_provider_history"
+# Read-back verification: 13 tables (7 plan + 3 provider_config + 2 steward_shadow + plan_migrations), 10 recorded migration versions
+chk "read-back: 13 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('plan_migrations','goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports')")" "13"
+chk "read-back: 10 migration steps recorded" "$(adm -c "select string_agg(version::text || ':' || name, ',' order by version) from lung.plan_migrations")" "1:plan_goals,2:plan_asks_and_answers,3:plan_initiatives,4:plan_items_and_deps,5:plan_steward_cursors,6:provider_project_providers,7:provider_project_model_routes,8:provider_project_provider_history,9:steward_shadow_proposals,10:steward_reports"
 
 # Seed valid baseline rows for FK tests
 P1='00000000-0000-7000-8000-000000000001'
@@ -175,6 +179,32 @@ must_fail "N36 project_model_routes: empty model_id refused" "insert into lung.p
 must_fail "N37 project_model_routes: unsafe model_class refused" "insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id) values ('$P1', 'bad class;', 0, 'api-backup', 'm-vis')"
 must_fail "N38 project_provider_history: UPDATE refused (append-only)" "update lung.project_provider_history set actor = 'other' where event_id = '$EV1'"
 must_fail "N39 project_provider_history: DELETE refused (append-only)" "delete from lung.project_provider_history where event_id = '$EV1'"
+
+# steward_shadow_proposals & steward_reports: seed valid rows
+SP1='00000000-0000-7000-8000-000000000801'
+SR1='00000000-0000-7000-8000-000000000901'
+adm -c "
+  insert into lung.steward_shadow_proposals (proposal_id, project_id, steward_identity_id, wake_id, wake_kind, action_kind, proposed_action, plan_facts, queue_facts)
+  values ('$SP1', '$P1', '$S1', 'outcome:steward:it1:1', 'outcome_wake', 'submit', '{\"entry\":\"it2\"}'::jsonb, '{\"ready\":1}'::jsonb, '{\"free_slots\":2}'::jsonb);
+  insert into lung.steward_reports (report_id, project_id, steward_identity_id, recipient, report_body, summary_text, cursor_outcome_at_us, cursor_outcome_msg_id)
+  values ('$SR1', '$P1', '$S1', 'owner', '{\"ready\":1}'::jsonb, 'scoreboard ok', 1000, 5);
+" >/dev/null || { echo "FAIL seed steward_shadow"; exit 1; }
+chk "steward_shadow valid rows inserted" "1" "1"
+
+# Negative tests for steward_shadow_proposals & steward_reports constraints:
+must_fail "N40 steward_shadow_proposals: empty wake_id refused" "insert into lung.steward_shadow_proposals (proposal_id, project_id, steward_identity_id, wake_id, wake_kind, action_kind, proposed_action, plan_facts, queue_facts) values (gen_random_uuid(), '$P1', '$S1', '', 'outcome_wake', 'submit', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb)"
+must_fail "N41 steward_shadow_proposals: invalid wake_kind refused" "insert into lung.steward_shadow_proposals (proposal_id, project_id, steward_identity_id, wake_id, wake_kind, action_kind, proposed_action, plan_facts, queue_facts) values (gen_random_uuid(), '$P1', '$S1', 'w1', 'cron_tick', 'submit', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb)"
+must_fail "N42 steward_shadow_proposals: invalid action_kind refused" "insert into lung.steward_shadow_proposals (proposal_id, project_id, steward_identity_id, wake_id, wake_kind, action_kind, proposed_action, plan_facts, queue_facts) values (gen_random_uuid(), '$P1', '$S1', 'w1', 'timer_wake', 'edit_charter', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb)"
+must_fail "N43 steward_shadow_proposals: non-object plan_facts refused" "insert into lung.steward_shadow_proposals (proposal_id, project_id, steward_identity_id, wake_id, wake_kind, action_kind, proposed_action, plan_facts, queue_facts) values (gen_random_uuid(), '$P1', '$S1', 'w1', 'timer_wake', 'quiet', '{}'::jsonb, '[]'::jsonb, '{}'::jsonb)"
+must_fail "N44 steward_shadow_proposals: actual_outcome without actual_at refused" "insert into lung.steward_shadow_proposals (proposal_id, project_id, steward_identity_id, wake_id, wake_kind, action_kind, proposed_action, plan_facts, queue_facts, actual_outcome) values (gen_random_uuid(), '$P1', '$S1', 'w1', 'timer_wake', 'quiet', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb)"
+must_fail "N45 steward_shadow_proposals: UPDATE refused (append-only)" "update lung.steward_shadow_proposals set wake_id = 'w2' where proposal_id = '$SP1'"
+must_fail "N46 steward_shadow_proposals: DELETE refused (append-only)" "delete from lung.steward_shadow_proposals where proposal_id = '$SP1'"
+must_fail "N47 steward_reports: empty recipient refused" "insert into lung.steward_reports (report_id, project_id, steward_identity_id, recipient, report_body, summary_text) values (gen_random_uuid(), '$P1', '$S1', '', '{}'::jsonb, 'ok')"
+must_fail "N48 steward_reports: empty summary_text refused" "insert into lung.steward_reports (report_id, project_id, steward_identity_id, recipient, report_body, summary_text) values (gen_random_uuid(), '$P1', '$S1', 'owner', '{}'::jsonb, '')"
+must_fail "N49 steward_reports: non-object report_body refused" "insert into lung.steward_reports (report_id, project_id, steward_identity_id, recipient, report_body, summary_text) values (gen_random_uuid(), '$P1', '$S1', 'owner', '[]'::jsonb, 'ok')"
+must_fail "N50 steward_reports: negative cursor_outcome_msg_id refused" "insert into lung.steward_reports (report_id, project_id, steward_identity_id, recipient, report_body, summary_text, cursor_outcome_msg_id) values (gen_random_uuid(), '$P1', '$S1', 'owner', '{}'::jsonb, 'ok', -1)"
+must_fail "N51 steward_reports: UPDATE refused (append-only)" "update lung.steward_reports set summary_text = 'edited' where report_id = '$SR1'"
+must_fail "N52 steward_reports: DELETE refused (append-only)" "delete from lung.steward_reports where report_id = '$SR1'"
 
 AU=$AU_SAVED
 echo "plan-conformance: $ok passed, $bad failed"
