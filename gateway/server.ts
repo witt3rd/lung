@@ -93,6 +93,58 @@ async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   return JSON.parse(raw);
 }
 
+interface PaginationParams {
+  limit: number;
+  offset: number;
+  status: string;
+  q: string;
+}
+
+function parsePagination(params: URLSearchParams): { ok: true; value: PaginationParams } | { ok: false; detail: string } {
+  const rawLimit = params.get("limit");
+  const rawOffset = params.get("offset");
+  let limit = 20;
+  let offset = 0;
+  if (rawLimit !== null && rawLimit !== "") {
+    if (!/^\d+$/.test(rawLimit)) return { ok: false, detail: "limit must be a non-negative integer" };
+    limit = Number(rawLimit);
+    if (!Number.isSafeInteger(limit)) return { ok: false, detail: "limit out of range" };
+  }
+  if (rawOffset !== null && rawOffset !== "") {
+    if (!/^\d+$/.test(rawOffset)) return { ok: false, detail: "offset must be a non-negative integer" };
+    offset = Number(rawOffset);
+    if (!Number.isSafeInteger(offset)) return { ok: false, detail: "offset out of range" };
+  }
+  const status = (params.get("status") ?? "").trim().toLowerCase();
+  const q = (params.get("q") ?? "").trim().toLowerCase();
+  return { ok: true, value: { limit, offset, status, q } };
+}
+
+function asBigIntPico(v: unknown): bigint {
+  if (typeof v === "string" && /^\d+$/.test(v)) return BigInt(v);
+  if (typeof v === "number" && Number.isInteger(v) && v >= 0) return BigInt(v);
+  return 0n;
+}
+
+function formatPicoUsd(v: bigint): string {
+  const whole = v / 1_000_000_000_000n;
+  const rem = v % 1_000_000_000_000n;
+  const cents = rem / 10_000_000_000n;
+  const sub = (rem / 100_000_000n) % 100n;
+  if (whole === 0n && cents === 0n && v > 0n) {
+    return `$0.00${String(sub).padStart(2, "0")}`;
+  }
+  return `$${whole}.${String(cents).padStart(2, "0")}`;
+}
+
+function objOf(v: unknown): Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+function arrOf(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
 export function createGatewayServer(cfg: GatewayConfig): http.Server {
   return http.createServer(async (req, res) => {
     const headers = corsHeaders(req, cfg);
@@ -124,16 +176,154 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
 
     if (url.pathname === "/v1/views/fleet.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const pg = parsePagination(url.searchParams);
+      if (!pg.ok) return sendJson(res, 400, headers, { error: "bad_request", view: "fleet.v1", detail: pg.detail });
       const r = await runLungQueue(cfg.lungQueueBin, ["fleet-view", tenant]);
       if (!r.ok) return failClosed(res, headers, "fleet.v1", r);
-      const raw = r.json as Record<string, unknown>;
+      const raw = objOf(r.json);
+      const sections = objOf(raw.sections);
+      const portfolio = arrOf(sections.portfolio);
+      const workers = arrOf(sections.workers);
+      const alerts = arrOf(sections.alerts);
+      const queue = arrOf(sections.queue);
+      const filteredQueue = queue.filter((entry) => {
+        const row = objOf(objOf(entry).row);
+        if (project && String(row.project ?? "") !== project) return false;
+        if (pg.value.status && String(row.state ?? "").toLowerCase() !== pg.value.status) return false;
+        if (pg.value.q) {
+          const hay = `${String(row.id ?? "")} ${String(row.title ?? "")} ${String(row.project ?? "")} ${String(row.class ?? "")}`.toLowerCase();
+          if (!hay.includes(pg.value.q)) return false;
+        }
+        return true;
+      });
+      const total = filteredQueue.length;
+      const items = filteredQueue.slice(pg.value.offset, pg.value.offset + pg.value.limit);
       return sendJson(res, 200, headers, {
         view: "fleet.v1",
         tenant: (raw.tenant as string) ?? tenant,
         project: project ?? null,
         as_of_ms: nowMs,
         freshness: "live",
-        data: raw,
+        data: {
+          ...raw,
+          summary: { portfolio, alerts, trend: arrOf(sections.trend), digest: arrOf(sections.digest) },
+          workers,
+          items,
+          total,
+          limit: pg.value.limit,
+          offset: pg.value.offset,
+        },
+      });
+    }
+
+    if (url.pathname === "/v1/views/today.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const [fleetRes, regRes] = await Promise.all([
+        runLungQueue(cfg.lungQueueBin, ["fleet-view", tenant]),
+        runLungQueue(cfg.lungQueueBin, ["register", "--json"]),
+      ]);
+      if (!fleetRes.ok) return failClosed(res, headers, "today.v1", fleetRes);
+      if (!regRes.ok) return failClosed(res, headers, "today.v1", regRes);
+
+      const fleetRaw = objOf(fleetRes.json);
+      const sections = objOf(fleetRaw.sections);
+      const workers = arrOf(sections.workers);
+      const alerts = arrOf(sections.alerts);
+      const queue = arrOf(sections.queue);
+      const regData = objOf(objOf(regRes.json).data);
+      const openAsks = arrOf(regData.open_asks);
+
+      const cutoff24h = Math.floor(nowMs / 1000) - 86400;
+      let active = 0;
+      let idlePaused = 0;
+      const inFlight: Array<{ host: string; item: string; age_seconds: number }> = [];
+      for (const entry of workers) {
+        const w = objOf(entry).row ? objOf(objOf(entry).row) : objOf(entry);
+        const phase = String(w.phase ?? "");
+        if (phase === "idle" || phase === "paused") {
+          idlePaused++;
+        } else {
+          active++;
+          inFlight.push({
+            host: String(w.host ?? ""),
+            item: String(w.item ?? ""),
+            age_seconds: typeof w.since_seconds === "number" ? w.since_seconds : 0,
+          });
+        }
+      }
+
+      let landed24h = 0;
+      let blocked24h = 0;
+      let spend24hPico = 0n;
+      const recentBlocks: Array<{ kind: "block"; id: string; title: string; project: string; at: number; block_kind: string | null }> = [];
+      for (const entry of queue) {
+        const q = objOf(entry).row ? objOf(objOf(entry).row) : objOf(entry);
+        const state = String(q.state ?? "");
+        const at = typeof q.at === "number" ? q.at : 0;
+        if (at >= cutoff24h) {
+          if (state === "landed") landed24h++;
+          else if (state === "blocked") blocked24h++;
+          if (state === "landed" || state === "blocked" || state === "cancelled") {
+            spend24hPico += asBigIntPico(q.spent_pico);
+          }
+        }
+        if (state === "blocked") {
+          recentBlocks.push({
+            kind: "block",
+            id: String(q.id ?? ""),
+            title: String(q.title ?? ""),
+            project: String(q.project ?? ""),
+            at,
+            block_kind: typeof q.block_kind === "string" ? q.block_kind : null,
+          });
+        }
+      }
+
+      const askAttention = openAsks
+        .map((a) => {
+          const ask = objOf(a);
+          return {
+            kind: "ask" as const,
+            id: String(ask.ask_id ?? ""),
+            title: String(ask.question ?? ""),
+            reason_code: String(ask.reason_code ?? ""),
+            priority_rank: typeof ask.priority_rank === "number" ? ask.priority_rank : 999,
+          };
+        })
+        .sort((a, b) => a.priority_rank - b.priority_rank);
+      const alertAttention = alerts.map((a) => {
+        const al = objOf(a).row ? objOf(objOf(a).row) : objOf(a);
+        return {
+          kind: "alert" as const,
+          id: String(al.subject ?? ""),
+          title: String(al.title ?? ""),
+          project: String(al.project ?? ""),
+          alert_kind: String(al.kind ?? ""),
+          since: typeof al.since === "number" ? al.since : 0,
+        };
+      });
+      recentBlocks.sort((a, b) => b.at - a.at);
+      alertAttention.sort((a, b) => b.since - a.since);
+
+      const needsAttention = [...askAttention, ...alertAttention, ...recentBlocks].slice(0, 10);
+
+      return sendJson(res, 200, headers, {
+        view: "today.v1",
+        tenant: (fleetRaw.tenant as string) ?? tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          kpis: {
+            fleet: { active, idle_paused: idlePaused },
+            finished_24h: { landed: landed24h, blocked: blocked24h },
+            needs_you: openAsks.length,
+            spend_24h_usd: formatPicoUsd(spend24hPico),
+            spend_24h_pico: spend24hPico.toString(),
+          },
+          needs_attention: needsAttention,
+          in_flight: inFlight,
+        },
       });
     }
 
@@ -169,17 +359,38 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
 
     if (url.pathname === "/v1/views/decisions-log.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const pg = parsePagination(url.searchParams);
+      if (!pg.ok) return sendJson(res, 400, headers, { error: "bad_request", view: "decisions-log.v1", detail: pg.detail });
       const args = project ? ["decisions", "--json", project] : ["decisions", "--json"];
       const r = await runLungQueue(cfg.lungQueueBin, args);
       if (!r.ok) return failClosed(res, headers, "decisions-log.v1", r);
       const env = r.json as { data?: { decisions?: unknown[] }; tenant?: string | null; project?: string | null; as_of_ms?: number | null; freshness?: string };
+      const allDecisions = arrOf(env.data?.decisions);
+      const filtered = allDecisions.filter((entry) => {
+        const d = objOf(entry);
+        if (pg.value.status && String(d.status ?? "").toLowerCase() !== pg.value.status) return false;
+        if (pg.value.q) {
+          const areas = arrOf(d.areas).map((a) => String(a ?? "")).join(" ");
+          const hay = `${String(d.title ?? "")} ${String(d.decision_number ?? "")} ${areas}`.toLowerCase();
+          if (!hay.includes(pg.value.q)) return false;
+        }
+        return true;
+      });
+      const total = filtered.length;
+      const items = filtered.slice(pg.value.offset, pg.value.offset + pg.value.limit);
       return sendJson(res, 200, headers, {
         view: "decisions-log.v1",
         tenant: env.tenant ?? tenant,
         project: env.project ?? project ?? null,
         as_of_ms: env.as_of_ms ?? nowMs,
         freshness: env.freshness ?? "live",
-        data: { decisions: env.data?.decisions ?? [] },
+        data: {
+          decisions: items,
+          items,
+          total,
+          limit: pg.value.limit,
+          offset: pg.value.offset,
+        },
       });
     }
 

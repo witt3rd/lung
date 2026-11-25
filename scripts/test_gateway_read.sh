@@ -55,6 +55,8 @@ printf '{"project_id":"00000000-0000-7000-8000-000000000001","project":"p","prov
 printf '{"project_id":"00000000-0000-7000-8000-000000000001","model_class":"everyday","hop_order":0,"provider_ref":"api-1","model_id":"m-1","reasoning":null,"cache_word":null,"is_default":true,"version":1}
 ' > "$T/routes"
 printf '{"decision_id":"00000000-0000-7000-8000-000000000080","decision_number":80,"scope_type":"project","scope_id":"00000000-0000-7000-8000-000000000001","areas":["state-db"],"title":"State lives in DB","status":"accepted","decided_at":"2026-11-24T00:00:00Z","decided_by":"00000000-0000-7000-8000-000000002001","sections":{"context":"c","decision":"d","consequences":"q","open_questions":"","alternatives_considered":""},"design_doc_refs":[]}
+{"decision_id":"00000000-0000-7000-8000-000000000081","decision_number":81,"scope_type":"project","scope_id":"00000000-0000-7000-8000-000000000001","areas":["gateway"],"title":"No feature flags","status":"proposed","decided_at":null,"decided_by":null,"sections":{"context":"c","decision":"d","consequences":"q","open_questions":"","alternatives_considered":""},"design_doc_refs":[]}
+{"decision_id":"00000000-0000-7000-8000-000000000082","decision_number":82,"scope_type":"project","scope_id":"00000000-0000-7000-8000-000000000001","areas":["migrations"],"title":"Adopt pgroll","status":"accepted","decided_at":"2026-11-25T00:00:00Z","decided_by":"00000000-0000-7000-8000-000000002001","sections":{"context":"c","decision":"d","consequences":"q","open_questions":"","alternatives_considered":""},"design_doc_refs":[]}
 ' > "$T/decisions"
 echo "t" > "$T/cancel_ans"
 
@@ -85,9 +87,18 @@ cors=$(curl -sS -D - -o /dev/null -H "Origin: http://localhost:5173" "http://127
 ')
 echo "$cors" | grep -qi 'http://localhost:5173' && ran_case || fail "CORS header missing for localhost:5173 ($cors)"
 
-# 3. /v1/views/fleet.v1
+# 3. /v1/views/fleet.v1 (backwards-compatible + pagination + filtering)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/fleet.v1")
-[ "$code" = 200 ] && jq -e '.view == "fleet.v1" and .tenant == "loamis" and .freshness == "live" and (.data.sections.queue | length) == 2' "$T/body" >/dev/null && ran_case || fail "fleet.v1 failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.view == "fleet.v1" and .tenant == "loamis" and .freshness == "live" and (.data.sections.queue | length) == 2 and .data.total == 2 and .data.limit == 20 and .data.offset == 0 and (.data.items | length) == 2 and (.data.summary.portfolio | length) == 1' "$T/body" >/dev/null && ran_case || fail "fleet.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/fleet.v1?limit=1&offset=1&status=landed&q=d")
+[ "$code" = 200 ] && jq -e '.data.total == 1 and .data.limit == 1 and .data.offset == 1 and (.data.items | length) == 0' "$T/body" >/dev/null && ran_case || fail "fleet.v1 pagination/filter failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/fleet.v1?status=ready")
+[ "$code" = 200 ] && jq -e '.data.total == 1 and (.data.items | length) == 1 and .data.items[0].row.id == "a"' "$T/body" >/dev/null && ran_case || fail "fleet.v1 status filter failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/fleet.v1?limit=abc")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "fleet.v1 invalid limit did not return 400 ($code)"
 
 # 4. /v1/views/register.v1
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/register.v1")
@@ -101,9 +112,22 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/providers.v1")
 [ "$code" = 200 ] && jq -e '.view == "providers.v1" and .freshness == "live" and .data.projects[0].project == "p"' "$T/body" >/dev/null && ran_case || fail "providers.v1 failed ($code): $(cat "$T/body")"
 
-# 6b. /v1/views/decisions-log.v1
+# 6b. /v1/views/decisions-log.v1 (backwards-compatible + pagination + filtering)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/decisions-log.v1")
-[ "$code" = 200 ] && jq -e '.view == "decisions-log.v1" and .freshness == "live" and .data.decisions[0].decision_number == 80' "$T/body" >/dev/null && ran_case || fail "decisions-log.v1 failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.view == "decisions-log.v1" and .freshness == "live" and .data.decisions[0].decision_number == 80 and .data.total == 3 and .data.limit == 20 and .data.offset == 0 and (.data.items | length) == 3' "$T/body" >/dev/null && ran_case || fail "decisions-log.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/decisions-log.v1?limit=1&offset=1&status=accepted")
+[ "$code" = 200 ] && jq -e '.data.total == 2 and .data.limit == 1 and .data.offset == 1 and (.data.items | length) == 1 and .data.items[0].decision_number == 82' "$T/body" >/dev/null && ran_case || fail "decisions-log.v1 pagination failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/decisions-log.v1?q=GATEWAY")
+[ "$code" = 200 ] && jq -e '.data.total == 1 and .data.items[0].decision_number == 81' "$T/body" >/dev/null && ran_case || fail "decisions-log.v1 q filter failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/decisions-log.v1?q=82")
+[ "$code" = 200 ] && jq -e '.data.total == 1 and .data.items[0].decision_number == 82' "$T/body" >/dev/null && ran_case || fail "decisions-log.v1 number filter failed ($code): $(cat "$T/body")"
+
+# 6c. /v1/views/today.v1
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/today.v1")
+[ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) >= 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
 
 # 7. Read-only views refuse POST with 405
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/v1/views/fleet.v1")
@@ -139,7 +163,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done
