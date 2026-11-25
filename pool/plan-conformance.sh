@@ -56,6 +56,8 @@ adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow a
 adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
 adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 1"; exit 1; }
 adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
+adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 1"; exit 1; }
+adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 2 (idempotence)"; exit 1; }
 
 ok=0; bad=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; ok=$((ok+1)); else echo "FAIL $1: got '$2' want '$3'"; bad=$((bad+1)); fi; }
@@ -70,9 +72,9 @@ must_fail() {
   fi
 }
 
-# Read-back verification: 13 tables (7 plan + 3 provider_config + 2 steward_shadow + plan_migrations), 10 recorded migration versions
-chk "read-back: 13 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('plan_migrations','goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports')")" "13"
-chk "read-back: 10 migration steps recorded" "$(adm -c "select string_agg(version::text || ':' || name, ',' order by version) from lung.plan_migrations")" "1:plan_goals,2:plan_asks_and_answers,3:plan_initiatives,4:plan_items_and_deps,5:plan_steward_cursors,6:provider_project_providers,7:provider_project_model_routes,8:provider_project_provider_history,9:steward_shadow_proposals,10:steward_reports"
+# Read-back verification: 15 tables (7 plan + 3 provider_config + 2 steward_shadow + 2 decisions + plan_migrations), 12 recorded migration versions
+chk "read-back: 15 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('plan_migrations','goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links')")" "15"
+chk "read-back: 12 migration steps recorded" "$(adm -c "select string_agg(version::text || ':' || name, ',' order by version) from lung.plan_migrations")" "1:plan_goals,2:plan_asks_and_answers,3:plan_initiatives,4:plan_items_and_deps,5:plan_steward_cursors,6:provider_project_providers,7:provider_project_model_routes,8:provider_project_provider_history,9:steward_shadow_proposals,10:steward_reports,11:decisions_table,12:decision_links_table"
 
 # Seed valid baseline rows for FK tests
 P1='00000000-0000-7000-8000-000000000001'
@@ -205,6 +207,34 @@ must_fail "N49 steward_reports: non-object report_body refused" "insert into lun
 must_fail "N50 steward_reports: negative cursor_outcome_msg_id refused" "insert into lung.steward_reports (report_id, project_id, steward_identity_id, recipient, report_body, summary_text, cursor_outcome_msg_id) values (gen_random_uuid(), '$P1', '$S1', 'owner', '{}'::jsonb, 'ok', -1)"
 must_fail "N51 steward_reports: UPDATE refused (append-only)" "update lung.steward_reports set summary_text = 'edited' where report_id = '$SR1'"
 must_fail "N52 steward_reports: DELETE refused (append-only)" "delete from lung.steward_reports where report_id = '$SR1'"
+
+# decisions & decision_links: seed imported numbered decisions + sequence-generated decision + link
+D1='00000000-0000-7000-8000-000000001001'
+D2='00000000-0000-7000-8000-000000001002'
+D3='00000000-0000-7000-8000-000000001003'
+U1='00000000-0000-7000-8000-000000002001'
+adm -c "
+  insert into lung.decisions (decision_id, decision_number, scope_type, scope_id, areas, title, status, sections, design_doc_refs)
+  values ('$D1', 1, 'project', '$P1', array['state-db'], 'Imported decision 1', 'proposed', jsonb_build_object('context', 'c'), array['docs/studies/state-db/schema.md']);
+  insert into lung.decisions (decision_id, decision_number, scope_type, scope_id, areas, title, status, decided_at, decided_by, sections)
+  values ('$D2', 2, 'project', '$P1', array['state-db'], 'Imported decision 2', 'accepted', now(), '$U1', jsonb_build_object('context', 'c', 'decision', 'd'));
+  select setval('lung.decision_number_seq', (select max(decision_number) from lung.decisions), true);
+  insert into lung.decisions (decision_id, scope_type, scope_id, title, status, sections)
+  values ('$D3', 'tenant', '$T1', 'Next generated decision', 'proposed', '{}'::jsonb);
+  insert into lung.decision_links (from_decision_id, to_decision_id, link_kind)
+  values ('$D2', '$D1', 'supersedes');
+" >/dev/null || { echo "FAIL seed decisions"; exit 1; }
+chk "decisions: imported 1..2 preserved and nextval generated 3" "$(adm -c "select decision_number from lung.decisions where decision_id='$D3'")" "3"
+
+# Negative tests for decisions & decision_links constraints:
+must_fail "N53 decisions: invalid status refused" "insert into lung.decisions (decision_id, decision_number, scope_type, scope_id, title, status) values (gen_random_uuid(), 99, 'project', '$P1', 'Bad status', 'archived')"
+must_fail "N54 decisions: invalid scope_type refused" "insert into lung.decisions (decision_id, decision_number, scope_type, scope_id, title, status) values (gen_random_uuid(), 99, 'team', '$P1', 'Bad scope', 'proposed')"
+must_fail "N55 decisions: accepted without decided_at/decided_by refused" "insert into lung.decisions (decision_id, decision_number, scope_type, scope_id, title, status) values (gen_random_uuid(), 99, 'project', '$P1', 'Missing decided', 'accepted')"
+must_fail "N56 decisions: duplicate decision_number refused" "insert into lung.decisions (decision_id, decision_number, scope_type, scope_id, title, status) values (gen_random_uuid(), 1, 'project', '$P2', 'Dup num', 'proposed')"
+must_fail "N57 decisions: non-object sections refused" "insert into lung.decisions (decision_id, decision_number, scope_type, scope_id, title, sections) values (gen_random_uuid(), 99, 'project', '$P1', 'Bad sections', '[]'::jsonb)"
+must_fail "N58 decision_links: self-link refused" "insert into lung.decision_links (from_decision_id, to_decision_id, link_kind) values ('$D1', '$D1', 'amends')"
+must_fail "N59 decision_links: invalid link_kind refused" "insert into lung.decision_links (from_decision_id, to_decision_id, link_kind) values ('$D3', '$D1', 'replaces')"
+must_fail "N60 decision_links: unknown target decision FK refused" "insert into lung.decision_links (from_decision_id, to_decision_id, link_kind) values ('$D1', gen_random_uuid(), 'builds_on')"
 
 AU=$AU_SAVED
 echo "plan-conformance: $ok passed, $bad failed"
