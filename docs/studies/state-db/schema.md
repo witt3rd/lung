@@ -255,7 +255,7 @@ Charters exist at any scope (`'organisation' | 'portfolio' | 'project'`), so por
 ### 5.1 Core Tables Summary (Append-Only vs. Mutable)
 
 #### A. Append-Only Event & Ledger Tables (Immutable)
-1. **`schema_migrations`**: `(version int PK, name text, checksum text, additive bool, reversible bool, applied_at timestamptz)`.
+1. **`pgroll.migrations`**: managed by `pgroll` as the schema migration ledger (replaces custom `schema_migrations`, decision `0082`).
 2. **`charter_versions`**: `(charter_id, version, snapshot jsonb, changed_by, ask_id, created_at)` — PK `(charter_id, version)`.
 3. **`decision_events`**: `(event_id uuid PK, decision_id uuid, seq bigint, event_kind text, payload jsonb, actor_id uuid, created_at)`.
 4. **`plan_events`**: `(event_id uuid PK, project_id uuid, entity_kind 'goal'|'initiative'|'item', entity_id uuid, seq bigint, event_kind text, payload jsonb, actor_id text, created_at)` — source log from which `goals`, `initiatives`, and `items` transitions are audited/folded.
@@ -304,23 +304,18 @@ Every tenant- and project-scoped table carries `tenant_id uuid NOT NULL` (and `p
   - Cross-project dependency reads: exposed via a narrow `SECURITY DEFINER` function `lung.upstream_status(p_project_id uuid, p_kind text, p_ref text)` that returns only `(satisfied boolean, satisfied_at timestamptz)` without leaking upstream briefs, secrets, or items.
 - **No superuser required:** Application roles (`lung_host`, `lung_door`, `lung_steward`, `lung_gateway`, `lung_view`) are plain non-superuser roles. Queue operations (`lung.send`, `lung.claim`, `lung.finish`) remain `SECURITY DEFINER` with `SET search_path = lung, pgmq, pg_temp` and enforce `tenant_id` / `project_id` checks on every call.
 
-### 5.3 Lean-First Migrations
+### 5.3 `pgroll` Migrations and Transaction-Local `search_path` (Decision `0082`)
 
-Migrations are defined first in Lean (`LungSpec.Migrations`) as an ordered list of typed `Migration` records:
+Schema migrations for operational state tables use **`pgroll`** as the migration engine and ledger (`pgroll.migrations`), replacing the custom `LungSpec.Migrations` / `schema_migrations` checksum runner:
 
-```lean
-structure Migration where
-  version    : Nat
-  name       : String
-  additive   : Bool
-  reversible : Bool
-  sql        : String
-  checksum   : String   -- SHA-256 of canonical SQL
-```
-
-- **Same files everywhere:** A generator emits numbered SQL files (`migrations/0001_core_hierarchy.sql`, ...) directly from the Lean list. The exact same files run against local Postgres and managed Postgres.
-- **Fail-closed runner:** Before any service or worker starts, it verifies `schema_migrations` matches the binary's expected `(version, checksum)` prefix. Unknown versions, modified checksums, or unreachable Postgres fail closed immediately.
-- **Expand-and-contract:** Non-additive migrations (`additive = false`) are flagged at decode/gate time as `floor-unrecoverable` in the impact system, requiring explicit owner authorization.
+- **Migration definitions in git:** Numbered `pgroll` migration files (`pool/migrations/NNNN_<name>.json`) live alongside the code and run on one designated migration runner over a direct TLS/session connection (`pgroll start` → rolling deploy → `pgroll complete`, or `pgroll rollback`). Worker hosts never run `pgroll`.
+- **Compiled-in `StatePort.schemaVersion`:** Every binary carries its compiled-in `schemaVersion : String` contract (`LungSpec.StateVersion`, data rather than a feature flag).
+- **Transaction-local `search_path`:** Inside each transaction (alongside `app.tenant_id` in §5.2, compatible with transaction poolers), `StatePort` executes:
+  ```sql
+  SELECT set_config('search_path', '<versioned_schema>, public', true);
+  ```
+  and issues **unqualified** table names for state tables so old and new binaries resolve their respective `pgroll` versioned view schemas concurrently. Invalid or empty schema names fail closed (`LungSpec.StateVersion.searchPathSql`).
+- **Queue layer isolation:** `pgmq.*` and `lung.*` queue functions (`pool/sql/lung.sql`) pin `SET search_path = lung, pgmq, pg_temp` and use schema-qualified references, remaining unmanaged by `pgroll` and unaffected by client `search_path` changes.
 
 ### 5.4 The Typed State Port (`StatePort`)
 
@@ -346,7 +341,7 @@ Every binary (`lung-serve`, `lung-work`, `lung-queue`, `lung-gateway`, stewards)
   2. **CAS / race safety:** two concurrent `appendAllowance` calls at `expected_version = V` yield one `ok (V+1)` and one `stale` (`append_stale_none`).
   3. **Idempotence:** repeating `commitStewardPlan` or `lung.send` with the same `idempotency_key` creates at most one queue item and one state transition.
   4. **RLS isolation:** a connection scoped to `tenant A / project 1` cannot `SELECT`, `INSERT`, or `UPDATE` rows belonging to `tenant B` or `project 2`.
-  5. **Fail-closed:** when Postgres is unreachable or `schema_migrations` mismatches, every read/write returns `Err .unreachable` / `Err .schemaMismatch` and never falls back to a local file.
+  5. **Fail-closed:** when Postgres is unreachable or `StatePort.schemaVersion` is invalid/missing on the database, every read/write returns `Err .unreachable` / `Err .schemaMismatch` and never falls back to a local file.
 
 ---
 
