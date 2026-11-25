@@ -177,7 +177,20 @@ private def decodeBinding (repos : List String) (ref : String) (bj : Json) :
 
 private def decodeRepos (j : Json) : Except ReadRefusal (List String) :=
   match fieldOf j "repos" with
-  | none => .ok [] | some (.arr xs) => mapStrs "repos" xs.toList | some _ => .error (.wrongType "repos")
+  | none => .ok []
+  | some (.arr xs) => mapStrs "repos" xs.toList
+  | some (.obj o) => .ok (o.toList.map (·.1))
+  | some _ => .error (.wrongType "repos")
+
+private def repoUrlProjects (j : Json) : List String :=
+  let fromUrls := match fieldOf j "repo_urls" with
+    | some (.obj o) => o.toList.map (·.1)
+    | _ => []
+  let fromCreds := match fieldOf j "repo_url", fieldOf j "credentials" with
+    | some (.str _), some (.obj o) =>
+      o.toList.filterMap fun kv => match fieldOf kv.2 "project" with | some (.str p) => some p | _ => none
+    | _, _ => []
+  fromUrls ++ fromCreds
 
 private def decodeDefaultLauncher (j : Json) : Except ReadRefusal (Option (List String)) :=
   match fieldOf j "default_launcher" with
@@ -196,7 +209,8 @@ private def decodeCreds (repos : List String) (j : Json) : Except ReadRefusal (L
 /-- **Host facts reader**: decodes `repos`, optional `default_launcher`, and `credentials`
 into `HostFacts`, refusing non-safe words or unknown projects. -/
 def hostFactsOf (j : Json) : Except ReadRefusal HostFacts := do
-  let repos ← decodeRepos j
+  let baseRepos ← decodeRepos j
+  let repos := baseRepos ++ repoUrlProjects j
   let dl ← decodeDefaultLauncher j
   let creds ← decodeCreds repos j
   pure ⟨repos, dl, creds⟩
@@ -392,13 +406,13 @@ theorem hostFactsOf_wellFormed (j : Json) (h : HostFacts) (hok : hostFactsOf j =
   simp only [Bind.bind, Except.bind] at hok
   cases hr : decodeRepos j with
   | error e => rw [hr] at hok; cases hok
-  | ok repos =>
+  | ok baseRepos =>
     rw [hr] at hok; dsimp only at hok
     cases hdl : decodeDefaultLauncher j with
     | error e => rw [hdl] at hok; cases hok
     | ok dl =>
       rw [hdl] at hok; dsimp only at hok
-      cases hcr : decodeCreds repos j with
+      cases hcr : decodeCreds (baseRepos ++ repoUrlProjects j) j with
       | error e => rw [hcr] at hok; cases hok
       | ok creds =>
         rw [hcr] at hok
@@ -426,7 +440,7 @@ theorem hostFactsOf_wellFormed (j : Json) (h : HostFacts) (hok : hostFactsOf j =
           unfold decodeCreds at hcr
           split at hcr
           · cases hcr; simp at hb
-          · exact mapDecodeBinding_wellFormed repos _ creds hcr b hb
+          · exact mapDecodeBinding_wellFormed (baseRepos ++ repoUrlProjects j) _ creds hcr b hb
           · cases hcr
 
 /-! ## Non-vacuity witnesses (with the owner's concrete data for `lung` and `vbm`) -/

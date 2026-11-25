@@ -28,6 +28,14 @@ def readFromDb (c : Conn) (project : Option String) :
     | .error e => pure (.error e.message)
     | .ok rLines => pure (LungSpec.ProviderConfig.decodeDbRows pLines rLines)
 
+/-- Typed reader: load and reconstruct a project's `ProviderProfile` from Postgres.
+Fails closed on unreachable DB (`.error`) or malformed DB rows; returns `.ok none` if no rows exist. -/
+def readProjectProfile (c : Conn) (project : String) :
+    IO (Except String (Option LungSpec.ProviderProfile.ProviderProfile)) := do
+  match ← readFromDb c (some project) with
+  | .error e => pure (.error e)
+  | .ok (ps, rs) => pure (LungSpec.ProviderConfig.rowsToProfile ps rs)
+
 /-- Typed writer: validate JSON through `ProviderProfile.decode` + `Fleet.wellFormed` and upsert transactionally. -/
 def writeImportJson (c : Conn) (rawJson : String) (actor : String := "cli") : IO (Except String Unit) := do
   match LungSpec.ProviderConfig.decodeImportDoc rawJson with

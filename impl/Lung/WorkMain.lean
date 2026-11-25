@@ -18,6 +18,7 @@ import LungSpec.OrchestrateMainRead
 import LungSpec.TelemetryLifecycle
 import Lung.OrchestrateWorkspace
 import Lung.TelemetrySpool
+import Lung.ProviderConfig
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
 
@@ -292,10 +293,19 @@ def run (c : Ctx) : IO UInt32 := do
       Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mGate "prebuild" prebuildMs code.toNat)
       if let some r ← stopAt c made WorkEnd.stepBuild code.toNat then return r
   Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mPrepared ((← nowMs) - tStart))
-  -- THE ROUTER, then the plan
+  -- THE ROUTER, then the plan (Postgres ProviderProfile only; host-file model/classes path deleted)
   let answer ← askRouter c scratch
-  let (rte, cls) := WorkSteps.routeFor c.prof answer
-  say c s!"route {c.id}: class {cls.getD "-"}, model {rte.model}{rte.reasoning.map (", reasoning " ++ ·) |>.getD ""}"
+  let dbProfile ← match ← Lung.PoolQueue.connFromProfile c.profPath with
+    | .error e => pure (.error e)
+    | .ok conn => Lung.ProviderConfig.readProjectProfile conn project
+  let rr ← match WorkSteps.resolveForWork project c.prof answer dbProfile (fun _ => ⟨none, .ok⟩) (fun _ => none) with
+    | .error err =>
+      say c s!"provider config failed for {c.id}: {err}"
+      return ← endWith c made (WorkEnd.endNoPlan c.item)
+    | .ok rr => pure rr
+  let rte := rr.route
+  let cls := some rr.cls
+  say c s!"route {c.id}: class {rr.cls}, model {rte.model}{rte.reasoning.map (", reasoning " ++ ·) |>.getD ""}"
   let landCmd := WorkRun.landCmd (WorkSteps.landerOf c.prof project) (← executable? s!"{work}/.land/land-direct")
   let owall := secondsOr c.prof "orchestrate_wall_s" 21600
   let deadlineMs := WorkRun.deadlineMs (← nowMs) owall
@@ -307,7 +317,7 @@ def run (c : Ctx) : IO UInt32 := do
   -- the agent's own LUNG_ and MOCK_ variables are stripped from its environment (`WorkLaunch.strip`), the harness seams set (`WorkLaunch.seams`)
   let (_, envOut, _) ← sh "env" #["-0"]
   let ambient := WorkRun.ambientNames envOut
-  let launchEnv := fun ms => WorkSteps.launchEnv ambient scratch lungBin foreign repo xro xpath wall (LaunchRoute.withMembers route ms)
+  let launchEnv := fun ms => WorkSteps.launchEnv ambient scratch lungBin foreign repo xro xpath wall (LaunchRoute.withMembers route ms ++ rr.credEnv)
   match WorkPlan.planWith launchEnv c.item c.prof cls facts with
   | .error r =>
     say c s!"no plan for {c.id}: {repr r}"

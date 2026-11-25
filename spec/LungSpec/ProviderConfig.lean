@@ -287,6 +287,40 @@ def renderGatewayView (tenant : String) (projectFilter : Option String) (asOfMs 
     , ("view", Json.str "providers.v1") ]
   env.compress
 
+private def placeholderAllowance (id : String) : Allowance :=
+  { id, unit := .credits, grant := .unlimited, period := .none, source := .counted, overage := .refused, check := [.claim] }
+
+/-- Reconstruct a `ProviderProfile` from DB rows for a single project (sorted by `priority` / `hopOrder`).
+Returns `Ok none` when no provider rows exist for the project (fail closed at caller if required).
+Fails closed (`.error`) if provider rows exist without routes, a route has no `is_default`, or any
+`route.providerRef` is missing from `providers`. -/
+def rowsToProfile (provs : List DbProviderRow) (routes : List DbRouteRow) :
+    Except String (Option ProviderProfile) := do
+  if provs.isEmpty then return none
+  let sProvs := sortBy provBefore provs
+  let sRoutes := sortBy routeBefore routes
+  let providers : List ProviderEntry := sProvs.map fun p =>
+    { ref := p.ref, kind := p.kind, credential := p.credentialSource,
+      allowance := placeholderAllowance p.allowanceId, adapter := p.adapter }
+  let classes := distinctClasses sRoutes
+  let classRoutes : List ClassRoute := classes.filterMap fun cls =>
+    let hops := sRoutes.filter (·.modelClass.val == cls)
+    match hops with
+    | [] => none
+    | h :: _ =>
+      let entries : List RouteEntry := hops.map fun r =>
+        { providerRef := r.providerRef, model := r.modelId, reasoning := r.reasoning, cache := r.cacheWord }
+      some { cls := h.modelClass, route := entries }
+  if classRoutes.isEmpty then throw "provider profile has no model routes"
+  let some defRow := sRoutes.find? (·.isDefault)
+    | throw "provider profile has no default route (is_default)"
+  for cr in classRoutes do
+    for e in cr.route do
+      if !(hasProviderRef providers e.providerRef) then
+        throw s!"unknown provider ref {e.providerRef.val} in class {cr.cls.val}"
+  pure (some { providers, models := { routes := classRoutes, routeDefault := defRow.modelClass },
+               defaults := {}, limits := { fusePico := 1, wallSeconds := 1 } })
+
 /-! ## Pure program over ports -/
 
 /-- Ports for `lung-queue providers` and `lung-queue providers import`. -/
@@ -394,5 +428,11 @@ theorem witness_providers_empty :
         .out (renderGatewayView "default" (some "lung") 1763800000000 [] [])]) := by
   simp [runProviders, tracePorts, decodeDbRows, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
   rfl
+
+/-- `rowsToProfile` on empty rows returns `.ok none`. -/
+theorem rowsToProfile_empty (rs : List DbRouteRow) : rowsToProfile [] rs = .ok none := by
+  simp [rowsToProfile, pure, Except.pure]
+
+example : rowsToProfile [] [] = .ok none := rowsToProfile_empty []
 
 end LungSpec.ProviderConfig

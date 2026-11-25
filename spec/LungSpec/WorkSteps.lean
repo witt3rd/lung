@@ -6,6 +6,7 @@ import LungSpec.WorkLaunch
 import LungSpec.WorkItem
 import LungSpec.ProviderProfile
 import LungSpec.ProviderResolve
+import LungSpec.ProviderReaders
 /-! # WorkSteps: what `lung-work` asks of the spec between its effects (decision 0043, slice 5; decision 0047, second pass)
 
 `Lung.WorkMain.run` is an interpreter of a plan: each setup step is an effect (a process, a file), its exit code goes through the spec, and the spec says what comes next. This module is the part of
@@ -166,32 +167,14 @@ def prepOf (prof : Json) (project : String) : Option String := (WorkRun.member p
 /-- The project's lander command, when the profile names one. -/
 def landerOf (prof : Json) (project : String) : Option String := (WorkRun.member prof "landers").bind (strKey · project)
 
-/-- The cache word of a class of the profile. -/
-def classCache (prof : Json) (k : String) : Option String :=
-  (WorkRun.member prof "classes").bind (fun cs => WorkRun.member cs k) |>.bind (strKey · "cache")
-
-/-- What the profile says of the route: its model and its `agent_env.LUNG_REASONING`. -/
-def hostOf (prof : Json) : WorkRun.Host :=
-  { model := (strKey prof "model").getD "", reasoning := (WorkRun.member prof "agent_env").bind (strKey · "LUNG_REASONING") }
-
 /-- The router's answer, field by field. -/
 def answerOf (a : Option Json) : WorkRun.Answer :=
   { model := a.bind (strKey · "model"), cls := a.bind (strKey · "class"), reasoning := a.bind (strKey · "reasoning") }
-
-/-- **The agent's route and the class the router chose** (`WorkRun.routeOf`, read from the profile and the answer). -/
-def routeFor (prof : Json) (a : Option Json) : WorkEnv.Route × Option String :=
-  WorkRun.routeOf (hostOf prof) (classCache prof) (answerOf a)
-
-/-- **No answer is the host's route and no class.** -/
-theorem routeFor_unanswered (prof : Json) : (routeFor prof none).2 = none := by
-  simp [routeFor, answerOf, WorkRun.routeOf, WorkRun.keepNonEmpty]
 
 /-- Non-vacuity: a profile with a clone for `proj`, and a router that did not answer. -/
 example : repoPath (Json.mkObj [("repos", Json.mkObj [("proj", Json.str "/c")])]) "proj" = "/c" ∧ repoPath (Json.mkObj []) "proj" = "" := by decide
 
 example : listOf (Json.mkObj [("tools", Json.mkObj [("p", Json.arr #[Json.str "/a", Json.str "/b"])])]) "tools" "p" = ["/a", "/b"] := by decide
-
-example : (routeFor (Json.mkObj [("model", Json.str "m")]) none).1.model = "m" := by decide
 
 /-! ## 4. What the commands printed -/
 
@@ -533,6 +516,33 @@ example :
 example :
     resolveFromProfile "lung" (.error "connection refused") (some "fast") .low HostCredentials.ownerHost
       (fun _ => ⟨none, .ok⟩) (fun _ => none) = .error "provider DB unreachable: connection refused" := by
+  decide
+
+/-- Resolve route and credentials for a worker run from the host profile JSON, router answer,
+and DB-loaded `ProviderProfile`. Fails closed when DB is unreachable, no `ProviderProfile` exists
+for the project, the host profile has invalid `HostFacts`, or the requested class is missing. -/
+def resolveForWork (project : String) (profJson : Json) (answer : Option Json)
+    (dbProfile : Except String (Option ProviderProfile.ProviderProfile))
+    (obs : String → ProviderFailover.ProviderObs) (scopeNames : String → Option (List String)) :
+    Except String ResolvedRoute := do
+  let host ← (ProviderReaders.hostFactsOf profJson).mapError (fun r => s!"invalid host facts: {reprStr r}")
+  let ans := answerOf answer
+  let lvl := (ans.reasoning.bind ProviderProfile.decodeLevel).getD .low
+  match ← resolveFromProfile project dbProfile ans.cls lvl host obs scopeNames with
+  | some rr => pure rr
+  | none => throw s!"no provider profile in database for project: {project}"
+
+/-- **Missing DB profile fails closed in `resolveForWork`** (no fallback to host `model`/`classes`). -/
+theorem resolveForWork_missing_profile (project : String) (profJson : Json) (answer : Option Json)
+    (host : HostCredentials.HostFacts) (obs : String → ProviderFailover.ProviderObs)
+    (sn : String → Option (List String)) (hh : ProviderReaders.hostFactsOf profJson = .ok host) :
+    resolveForWork project profJson answer (.ok none) obs sn =
+      .error s!"no provider profile in database for project: {project}" := by
+  simp [resolveForWork, hh, resolveFromProfile, bind, Except.bind, Except.mapError, throw, throwThe, MonadExceptOf.throw]
+
+example :
+    resolveForWork "lung" (Json.mkObj []) none (.ok none) (fun _ => ⟨none, .ok⟩) (fun _ => none) =
+      .error "no provider profile in database for project: lung" := by
   decide
 
 end LungSpec.WorkSteps

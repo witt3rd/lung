@@ -14,15 +14,37 @@ git clone -q "$T/origin.git" "$T/clone" 2>/dev/null
 ( cd "$T/clone" && git config user.email t@t && git config user.name t && echo hi > README && git add -A && git commit -qm init && git push -q origin HEAD:main )
 printf '#!/bin/sh\nexit 0\n' > "$T/tool/scripts/task"; chmod +x "$T/tool/scripts/task"
 printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "$T/bin/doppler"
+cat > "$T/bin/psql" <<'PSQL'
+#!/bin/sh
+q=$(cat)
+[ -z "${PG_DOWN:-}" ] || exit 2
+case "$q" in
+  *lung.project_providers*)
+    [ -z "${PG_EMPTY:-}" ] || exit 0
+    case "$q" in
+      *3d8fe19f-7d72-4b37-8acb-86434a10acf9*) p=cached ;;
+      *7050fb6f-cd3e-4b14-85e2-3616b29bf13e*) p=other ;;
+      *) p=proj ;;
+    esac
+    printf '{"project_id":"00000000-0000-0000-0000-000000000001","project":"%s","provider_ref":"or-primary","provider_kind":"openrouter","priority":0,"credential_source":"login","credential_ref":"%s-login","allowance_id":"%s-usd","adapter":{},"version":1}\n' "$p" "$p" "$p"
+    ;;
+  *lung.project_model_routes*)
+    [ -z "${PG_EMPTY:-}" ] || exit 0
+    printf '{"project_id":"00000000-0000-0000-0000-000000000001","model_class":"everyday","hop_order":0,"provider_ref":"or-primary","model_id":"routed/m","reasoning":{"low":"low","normal":"normal","high":"high"},"cache_word":null,"is_default":true,"version":1}\n'
+    ;;
+esac
+PSQL
 printf '#!/bin/sh\n[ "$1" = route ] || exit 3\njq -c . "$2" >> "%s/route.log"\ncase "$ROUTE" in refuse) echo nope >&2; exit 1;; *) echo "{\\"class\\":\\"everyday\\",\\"level\\":\\"normal\\",\\"model\\":\\"routed/m\\",\\"reasoning\\":\\"low\\",\\"classSource\\":\\"router\\",\\"levelSource\\":\\"router\\"}";; esac\n' "$T" > "$T/bin/lung-agent"
 printf '#!/bin/sh\necho "$*" > "%s/orch.argv"; cp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\nif [ -n "$STAGE_SLEEP" ]; then sc=$(jq -r .scratch "$1"); echo "{\\"action\\":{\\"action\\":\\"runAgent\\"},\\"ms\\":1500}" >> "$sc/trace.jsonl"; echo "{\\"action\\":{\\"action\\":\\"validate\\"},\\"ms\\":300}" >> "$sc/trace.jsonl"; sleep 2; fi\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" "$T" > "$T/bin/lung-orchestrate"
-chmod +x "$T/bin/doppler" "$T/bin/lung-agent" "$T/bin/lung-orchestrate"
-jq -n --arg tool "$T/tool" --arg clone "$T/clone" --arg lb "$T/bin/lung-agent" \
+chmod +x "$T/bin/doppler" "$T/bin/psql" "$T/bin/lung-agent" "$T/bin/lung-orchestrate"
+jq -n --arg tool "$T/tool" --arg clone "$T/clone" --arg lb "$T/bin/lung-agent" --arg oauth "$T/oauth" \
   '{id:"t1", model:"base/m", lung_bin:$lb, calls_per_hour:60, verify_rounds:6, orchestrate_fuse_usd:"2", route:1, sessions:1, orchestrate:1,
-    classes:{everyday:{model:"routed/m", fuse_usd:"1.5"}}, repos:{lung:$tool, proj:$clone}}' > "$T/home/host.json"
+    queue:{host:"localhost", port:5432, db:"lung"},
+    credentials:{"proj-login":{project:"proj", login:{store:$oauth}}},
+    classes:{everyday:{fuse_usd:"1.5"}}, repos:{lung:$tool, proj:$clone}}' > "$T/home/host.json"
 claim() { jq -nc --arg id "$1" --arg p "$2" --arg rc "${3:-}" --arg rr "${4:-}" '{claimed:$id, msg:1, gen:1, body:({id:$id, project:$p, intent:"make the change", done_when:"it is made"} + (if $rc == "" then {} else {route_class:$rc, route_reasoning:$rr} end))}' > "$T/claim.$1.json"; }
 work() { local id=$1; shift; mkdir -p "$T/home/runs/$id"; rm -f "$T/report.$id.json"
-  env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_CLAIM_FROM="$T/claim.$id.json" LUNG_REPORT_FILE="$T/report.$id.json" LUNG_KEEP_RUN="$T/kept" "$@" "$W" run > "$T/out.$id" 2>&1; }
+  env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_CLAIM_FROM="$T/claim.$id.json" LUNG_REPORT_FILE="$T/report.$id.json" LUNG_KEEP_RUN="$T/kept" "$@" "$W" run > "$T/out.$id" 2>&1; }
 leftovers() { git -C "$T/clone" worktree list | wc -l; }
 
 # a landed item: the report is the orchestrator's, the worktree and the scratch are gone, the evidence is kept
@@ -55,10 +77,13 @@ S="$T/kept/item1/orch-spec.json"
 ( cd "$T/clone" && git branch agent/item2 origin/main )
 claim item2 proj; work item2 && ran_case || fail "a taken branch: lung-work failed"
 [ "$(jq -r .taskId "$T/kept/item2/orch-spec.json")" = item2-2 ] && ran_case || fail "a taken branch name is not made unique"
-# the router refusing is the host's configured route, not an error
+# the router refusing uses the DB profile's routeDefault ("everyday"), failing closed if DB is unreachable or missing
 claim item3 proj; work item3 ROUTE=refuse && ran_case || fail "a refusing router failed the run"
 grep -q "the router refused" "$T/out.item3" && ran_case || fail "a refused route is not said"
-[ "$(jq -r .fuse "$T/kept/item3/orch-spec.json")" = 2000000000000 ] && ran_case || fail "with no class the host's own fuse (2 USD) is not used"
+[ "$(jq -r .fuse "$T/kept/item3/orch-spec.json")" = 1500000000000 ] && ran_case || fail "with routeDefault=everyday, its class fuse (1.5 USD) was not used"
+# fail closed when Postgres is unreachable or project has no provider profile
+claim item3db proj; work item3db PG_DOWN=1 && [ "$(jq -r '.outcome.kind' "$T/report.item3db.json")" = runFailed ] && grep -q "provider DB unreachable" "$T/out.item3db" && ran_case || fail "unreachable Postgres did not fail closed"
+claim item3empty proj; work item3empty PG_EMPTY=1 && [ "$(jq -r '.outcome.kind' "$T/report.item3empty.json")" = runFailed ] && grep -q "no provider profile in database" "$T/out.item3empty" && ran_case || fail "missing DB provider profile did not fail closed"
 # an orchestrator that reports nothing: no report file (the supervisor sees the worker gone), and still cleaned up
 claim item4 proj; work item4 ORCH=silent && ran_case || fail "a silent orchestrator failed the worker"
 [ ! -e "$T/report.item4.json" ] && ran_case || fail "a report was written when the orchestrator reported nothing"
@@ -77,7 +102,7 @@ rc=0; env -u LUNG_REPO_URL LUNG_HOME="$T/home" "$T/tool/pool/repo-cache" unmappe
 [ "$rc" = 2 ] && grep -q "repo_url" "$T/rc.err" && grep -q "repo_urls" "$T/rc.err" && ran_case || fail "repo-cache without LUNG_REPO_URL did not exit 2 naming repo_urls and repo_url"
 # the URL from the profile's template: {name} is the project, the clone is made from it, the item runs
 mkdir -p "$T/forge" && git clone -q --bare "$T/origin.git" "$T/forge/cached.git"
-cp "$T/home/host.json" "$T/home/host.json.orig"; jq --arg t "$T/forge/{name}.git" '. + {repo_url:$t}' "$T/home/host.json.orig" > "$T/home/host.json"
+cp "$T/home/host.json" "$T/home/host.json.orig"; jq --arg t "$T/forge/{name}.git" --arg oauth "$T/oauth" '. + {repo_url:$t} | .credentials["cached-login"] = {project:"cached", login:{store:$oauth}}' "$T/home/host.json.orig" > "$T/home/host.json"
 claim item8 cached; work item8 && ran_case || fail "a project cloned from the profile's repo_url failed: $(cat "$T/out.item8")"
 [ -d "$T/home/repos/cached/.git" ] && [ "$(jq -r .landed "$T/report.item8.json")" = 0123456789abcdef ] && ran_case || fail "the clone of the profile's repo_url template was not made or the item did not run"
 # a template with no {name} is refused, naming the key
@@ -86,12 +111,12 @@ claim item9 cached; work item9 && ran_case || fail "a template without {name} fa
 grep -q "repo_url" "$T/out.item9" && jq -e '.outcome.reason | contains("repoUnreadable")' "$T/report.item9.json" >/dev/null && [ ! -e "$T/home/repos/cached" ] && ran_case || fail "a template without {name} was not refused naming repo_url"
 # one profile, two owners: an explicit URL for one project (a repository the template cannot name), the template for another
 mkdir -p "$T/forge2" && git clone -q --bare "$T/origin.git" "$T/forge2/other.git"
-jq --arg t "$T/forge/{name}.git" --arg u "$T/forge2/other.git" '. + {repo_url:$t, repo_urls:{other:$u}}' "$T/home/host.json.orig" > "$T/home/host.json"; rm -rf "$T/home/repos/cached"
+jq --arg t "$T/forge/{name}.git" --arg u "$T/forge2/other.git" --arg oauth "$T/oauth" '. + {repo_url:$t, repo_urls:{other:$u}} | .credentials["cached-login"] = {project:"cached", login:{store:$oauth}} | .credentials["other-login"] = {project:"other", login:{store:$oauth}}' "$T/home/host.json.orig" > "$T/home/host.json"; rm -rf "$T/home/repos/cached"
 claim item10 other; work item10 && ran_case || fail "a project with its own repo_urls entry failed: $(cat "$T/out.item10")"
 claim item11 cached; work item11 && ran_case || fail "a project on the template beside an explicit one failed: $(cat "$T/out.item11")"
 [ -d "$T/home/repos/other/.git" ] && [ -d "$T/home/repos/cached/.git" ] && [ "$(git -C "$T/home/repos/other" remote get-url origin)" = "$T/forge2/other.git" ] && [ "$(git -C "$T/home/repos/cached" remote get-url origin)" = "$T/forge/cached.git" ] && ran_case || fail "the explicit URL and the template were not each used for their own project"
 # an explicit entry with no template at all still serves its project, and another project is refused naming both keys
-jq --arg u "$T/forge2/other.git" '. + {repo_urls:{other:$u}}' "$T/home/host.json.orig" > "$T/home/host.json"; rm -rf "$T/home/repos/other" "$T/home/repos/cached"
+jq --arg u "$T/forge2/other.git" --arg oauth "$T/oauth" '. + {repo_urls:{other:$u}} | .credentials["other-login"] = {project:"other", login:{store:$oauth}}' "$T/home/host.json.orig" > "$T/home/host.json"; rm -rf "$T/home/repos/other" "$T/home/repos/cached"
 claim item12 other; work item12 && ran_case || fail "an explicit entry with no template failed: $(cat "$T/out.item12")"
 claim item13 cached; work item13 && ran_case || fail "a project with neither key failed the worker"
 grep -q "repo_urls" "$T/out.item13" && grep -q "repo_url" "$T/out.item13" && jq -e '.outcome.reason | contains("repoUnreadable")' "$T/report.item13.json" >/dev/null && [ ! -e "$T/home/repos/cached" ] && ran_case || fail "a project with neither key was not refused naming both keys"
@@ -145,7 +170,7 @@ claim membad proj; work membad MEMORY_TOKEN=$secret && ran_case || fail "a bad m
 grep -q 'memory.token_env' "$T/out.membad" && [ ! -e "$T/kept/membad/orch-spec.json" ] && ! grep -rqF --exclude="host.json*" "$secret" "$T" 2>/dev/null && ran_case || fail "a token that is a value was not refused by name, or its value was echoed: $(cat "$T/out.membad")"
 # the domain bank is the item's project: another project, the same rule, the other domain bank (the class bank unchanged)
 jq '. + {memory:{url:"http://m/memory", token_env:"MEMORY_TOKEN", zdr:false, profile:"coder", class_prefix:"lung-class-", domain_prefix:"lung-domain-"}}' "$T/home/host.json.noid" > "$T/home/host.json"
-jq '.repos.cached = .repos.proj' "$T/home/host.json" > "$T/home/host.json.m" && mv "$T/home/host.json.m" "$T/home/host.json"
+jq --arg oauth "$T/oauth" '.repos.cached = .repos.proj | .credentials["cached-login"] = {project:"cached", login:{store:$oauth}}' "$T/home/host.json" > "$T/home/host.json.m" && mv "$T/home/host.json.m" "$T/home/host.json"
 claim memdom cached; work memdom MEMORY_TOKEN=$secret && [ "$(memprof memdom | jq -c '[.memory_banks, .memory_write_bank, has("memory_timeout_ms")]')" = '[["lung-class-coder","lung-domain-cached"],"lung-domain-cached",false]' ] && ran_case || fail "another project does not get its own domain bank: $(memprof memdom)"
 cp "$T/home/host.json.noid" "$T/home/host.json"
 # the mutants of the route (a route that ignores `to`, an item's profile overriding an identity's) are the real reader's, shown to fail in Lung.IdentityCheck
