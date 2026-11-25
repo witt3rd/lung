@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# pool/plan-conformance.sh: verify the plan layer DDL (`pool/sql/plan.sql`) against a disposable Postgres
-# (non-superuser owner, no local file, idempotent re-run, read-back verification, and negative tests for every constraint).
+# pool/plan-conformance.sh: verify the plan layer schema (`pool/migrations/0001_plan_init.json` via `pgroll` when available,
+# or `pool/sql/*.sql` fallback) against a disposable Postgres (non-superuser owner, no local file, versioned schema
+# `search_path` access, read-back verification, and negative tests for every constraint).
 export LC_ALL=C
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -47,17 +48,32 @@ ADB=$DB; export ADB
 AU_SAVED=${AU:-postgres}; AU=$OWN
 if [ -z "$own" ]; then echo "*:*:*:$OWN:$op" >> "$T/pgpass"; fi
 
-say "applying pool/sql/plan.sql as non-superuser $OWN (rolsuper=$(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))"
-adm < "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL apply 1"; exit 1; }
-adm < "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL apply 2 (idempotence)"; exit 1; }
-adm < "$HERE/sql/provider_config.sql" >/dev/null || { echo "FAIL provider_config apply 1"; exit 1; }
-adm < "$HERE/sql/provider_config.sql" >/dev/null || { echo "FAIL provider_config apply 2 (idempotence)"; exit 1; }
-adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 1"; exit 1; }
-adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
-adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 1"; exit 1; }
-adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
-adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 1"; exit 1; }
-adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 2 (idempotence)"; exit 1; }
+say "applying plan schema as non-superuser $OWN (rolsuper=$(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))"
+SCHEMA_VER="lung_0001_plan_init"
+USE_PGROLL=0
+if command -v pgroll >/dev/null 2>&1; then
+  USE_PGROLL=1
+  if [ -n "$own" ]; then
+    PG_PORT=$(docker port "$ID" 5432/tcp | head -n1 | awk -F: '{print $NF}')
+    PG_URL="postgres://$OWN:$op@127.0.0.1:${PG_PORT:-5432}/$DB?sslmode=disable"
+  else
+    PG_URL="postgres://$OWN:$op@$SH:$SP/$DB?sslmode=${PGSSLMODE:-require}"
+  fi
+  adm -c "create schema if not exists lung" >/dev/null || { echo "FAIL create schema lung"; exit 1; }
+  pgroll init --postgres-url "$PG_URL" --pgroll-schema pgroll >/dev/null || { echo "FAIL pgroll init"; exit 1; }
+  pgroll migrate "$HERE/migrations" --postgres-url "$PG_URL" --pgroll-schema pgroll --schema lung --complete >/dev/null || { echo "FAIL pgroll migrate"; exit 1; }
+  pgroll status --postgres-url "$PG_URL" --pgroll-schema pgroll --schema lung >/dev/null || { echo "FAIL pgroll status"; exit 1; }
+else
+  say "pgroll not installed: applying pool/sql/*.sql directly"
+  adm < "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL apply 1"; exit 1; }
+  adm < "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL apply 2 (idempotence)"; exit 1; }
+  adm < "$HERE/sql/provider_config.sql" >/dev/null || { echo "FAIL provider_config apply 1"; exit 1; }
+  adm < "$HERE/sql/provider_config.sql" >/dev/null || { echo "FAIL provider_config apply 2 (idempotence)"; exit 1; }
+  adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 1"; exit 1; }
+  adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
+  adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 1"; exit 1; }
+  adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 2 (idempotence)"; exit 1; }
+fi
 
 ok=0; bad=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; ok=$((ok+1)); else echo "FAIL $1: got '$2' want '$3'"; bad=$((bad+1)); fi; }
@@ -72,9 +88,15 @@ must_fail() {
   fi
 }
 
-# Read-back verification: 15 tables (7 plan + 3 provider_config + 2 steward_shadow + 2 decisions + plan_migrations), 12 recorded migration versions
-chk "read-back: 15 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('plan_migrations','goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links')")" "15"
-chk "read-back: 12 migration steps recorded" "$(adm -c "select string_agg(version::text || ':' || name, ',' order by version) from lung.plan_migrations")" "1:plan_goals,2:plan_asks_and_answers,3:plan_initiatives,4:plan_items_and_deps,5:plan_steward_cursors,6:provider_project_providers,7:provider_project_model_routes,8:provider_project_provider_history,9:steward_shadow_proposals,10:steward_reports,11:decisions_table,12:decision_links_table"
+# Read-back verification: 14 state tables in lung schema (7 plan + 3 provider_config + 2 steward_shadow + 2 decisions)
+chk "read-back: 14 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links')")" "14"
+chk "read-back: lung.plan_migrations deleted" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name='plan_migrations'")" "0"
+if [ "$USE_PGROLL" = 1 ]; then
+  chk "read-back: pgroll.migrations recorded 0001_plan_init" "$(adm -c "select count(*) from pgroll.migrations where name='0001_plan_init' and done=true")" "1"
+  chk "read-back: versioned schema access via search_path" "$(adm -c "select set_config('search_path', '$SCHEMA_VER, public', true); select count(*) from goals")" "0"
+else
+  chk "read-back: search_path set_config succeeds for lung" "$(adm -c "select set_config('search_path', 'lung, public', true); select count(*) from goals")" "0"
+fi
 
 # Seed valid baseline rows for FK tests
 P1='00000000-0000-7000-8000-000000000001'

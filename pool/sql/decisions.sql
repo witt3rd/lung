@@ -1,7 +1,6 @@
 -- pool/sql/decisions.sql: decisions audit trail and directed links (decision 0080, docs/studies/state-db/schema.md §2.1 & §2.2).
 -- Additive, idempotent DDL (schema `lung`, no superuser, no local file): identical on local Postgres and managed Postgres.
--- Creates: `lung.decision_number_seq`, `lung.decisions`, `lung.decision_links`,
--- and records migrations 11..12 in `lung.plan_migrations`.
+-- Creates: `lung.decision_number_seq`, `lung.decisions`, `lung.decision_links`.
 --
 -- LungSpec.Decisions invariants (spec/LungSpec/Decisions.lean) enforced here as DB constraints:
 --   * `ScopeType` closed enum: CHECK (scope_type IN ('tenant','organisation','portfolio','project'))
@@ -15,13 +14,6 @@
 --   * Referential integrity on `lung.decision_links`: FKs `from_decision_id` and `to_decision_id` -> `lung.decisions(decision_id)`
 
 create schema if not exists lung;
-
-create table if not exists lung.plan_migrations (
-  version    int primary key,
-  name       text not null,
-  additive   boolean not null default true,
-  applied_at timestamptz not null default now()
-);
 
 create sequence if not exists lung.decision_number_seq as integer minvalue 1 start with 1;
 
@@ -59,8 +51,3 @@ create table if not exists lung.decision_links (
   check (from_decision_id <> to_decision_id)
 );
 
--- Record migration steps idempotently (following plan.sql 1..5, provider_config.sql 6..8, steward_shadow.sql 9..10).
-insert into lung.plan_migrations (version, name, additive) values
-  (11, 'decisions_table', true),
-  (12, 'decision_links_table', true)
-on conflict (version) do nothing;

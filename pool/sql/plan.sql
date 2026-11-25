@@ -1,7 +1,7 @@
 -- pool/sql/plan.sql: the plan layer's tables (decision 0080, docs/studies/state-db/schema.md §1 & §3).
 -- Additive, idempotent DDL (schema `lung`, no superuser, no local file): identical on local Postgres and managed Postgres.
 -- Creates: `lung.goals`, `lung.initiatives`, `lung.items`, `lung.item_deps`, `lung.asks`, `lung.ask_answers`, `lung.steward_cursors`
--- plus `lung.plan_migrations` (applied-step ledger) and append-only trigger on `lung.ask_answers`.
+-- and append-only trigger on `lung.ask_answers`.
 --
 -- PlanState invariants (spec/LungSpec/PlanState.lean) enforced here as DB constraints:
 --   * Initiative closed status (`InitiativeStatus`): CHECK (status IN ('proposed','active','waiting_decision','blocked','paused','completed','abandoned'))
@@ -29,13 +29,6 @@
 --   * `illegal_transition_changes_nothing`: `LungSpec.PlanState.step` / `apply` enforces valid state transition graph and optimistic CAS `version` increments.
 
 create schema if not exists lung;
-
-create table if not exists lung.plan_migrations (
-  version    int primary key,
-  name       text not null,
-  additive   boolean not null default true,
-  applied_at timestamptz not null default now()
-);
 
 -- 1. goals
 create table if not exists lung.goals (
@@ -195,11 +188,3 @@ create table if not exists lung.steward_cursors (
   primary key (project_id, steward_identity_id)
 );
 
--- Record migration steps idempotently.
-insert into lung.plan_migrations (version, name, additive) values
-  (1, 'plan_goals', true),
-  (2, 'plan_asks_and_answers', true),
-  (3, 'plan_initiatives', true),
-  (4, 'plan_items_and_deps', true),
-  (5, 'plan_steward_cursors', true)
-on conflict (version) do nothing;

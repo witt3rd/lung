@@ -240,6 +240,17 @@ def failures (blocks' : Conn → String → LungSpec.QueueCli.BlocksOpts → (St
     IO.FS.writeFile s!"{d}/cursor" "2500000 2"
     let (code, _) ← look c d { requeue := true, kinds := some ["fuse", "timeout"] }
     if code != 0 || (← sendCount d) != 1 then note ("requeue: --retry-kinds did not make a fuse block retryable")
+  -- StateVersion transaction-local search_path wiring (valid prepends set_config; invalid fails closed before spawning psql)
+  withFake "ok" "" 0 fun c d => do
+    match ← run (withStateVersion c) "select 1" [] with
+    | .ok _ =>
+      let sql ← read s!"{d}/stdin"
+      unless has sql "SELECT set_config('search_path', 'lung_0001_plan_init, public', true);" do
+        note s!"withStateVersion did not prepend search_path set_config: {sql}"
+    | .error e => note s!"withStateVersion failed on valid schema: {e.message}"
+    match ← run (withStateVersion c "bad'; drop table goals;--") "select 1" [] with
+    | .error (.refused _) => pure ()
+    | _ => note "withStateVersion did not fail closed on invalid schema name"
   -- --alert: the text on stdin of the operator's command; the cursor moves only after it succeeded
   withQueue (quiet ++ rowK 3 "c" "blocked" "checksFailed") [] fun c d => do
     IO.FS.writeFile s!"{d}/cursor" "2500000 2"

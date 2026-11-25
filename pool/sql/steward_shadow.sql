@@ -1,7 +1,7 @@
 -- pool/sql/steward_shadow.sql: shadow steward proposals and owner reports (self-governance slice 0, part 5).
 -- Additive, idempotent DDL (schema `lung`, no superuser, no local file): identical on local Postgres and managed Postgres.
 -- Creates: `lung.steward_shadow_proposals`, `lung.steward_reports`,
--- append-only triggers (`lung.prevent_mutation()`) on both, and records migrations 9..10 in `lung.plan_migrations`.
+-- and append-only triggers (`lung.prevent_mutation()`) on both.
 --
 -- StewardWakes / StewardPlan invariants enforced here as DB constraints:
 --   * `WakeMessage` closed `wake_kind`: CHECK (wake_kind IN ('outcome_wake','timer_wake','ask_answered','wake_hint'))
@@ -11,13 +11,6 @@
 --   * Append-only (`steward_shadow_proposals`, `steward_reports`): trigger `lung.prevent_mutation()` refuses UPDATE and DELETE
 
 create schema if not exists lung;
-
-create table if not exists lung.plan_migrations (
-  version    int primary key,
-  name       text not null,
-  additive   boolean not null default true,
-  applied_at timestamptz not null default now()
-);
 
 create or replace function lung.prevent_mutation() returns trigger
 language plpgsql as $$
@@ -72,8 +65,3 @@ create trigger steward_reports_append_only
   before update or delete on lung.steward_reports
   for each row execute function lung.prevent_mutation();
 
--- Record migration steps idempotently (following pool/sql/plan.sql 1..5 and provider_config.sql 6..8).
-insert into lung.plan_migrations (version, name, additive) values
-  (9, 'steward_shadow_proposals', true),
-  (10, 'steward_reports', true)
-on conflict (version) do nothing;

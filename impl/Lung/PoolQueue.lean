@@ -11,6 +11,7 @@ import LungSpec.RegisterRun
 import LungSpec.ProviderConfig
 import LungSpec.StewardAgreement
 import LungSpec.DecisionsRun
+import LungSpec.StateVersion
 import Lung.Http
 import Std.Time
 /-! # The pool's queue port: the store's verbs over `psql`
@@ -26,6 +27,7 @@ open Lean
 structure Conn where
   psql : Array String := #["psql"]
   env : Array (String × Option String) := #[]
+  schemaVersion : Option String := none
 
 /-- Why a verb gave no answer: `LungSpec.QueueCli.Err` (psql's exit code 2 is unreachable, every other failing code a refusal). -/
 abbrev Err := LungSpec.QueueCli.Err
@@ -42,15 +44,28 @@ private def exec (cmd : String) (args : Array String) (env : Array (String × Op
   let err ← child.stderr.readToEnd
   pure (← child.wait, out, err)
 
+/-- Prepend transaction-local `set_config('search_path', ...)` when `c.schemaVersion` is set, failing closed on invalid schema names. -/
+def withSearchPath (c : Conn) (query : String) : Except Err String :=
+  match c.schemaVersion with
+  | none => .ok query
+  | some sv =>
+    match LungSpec.StateVersion.searchPathSql sv with
+    | .ok stmt => .ok (stmt ++ ";\n" ++ query)
+    | .error .emptySchema => .error (.refused "empty StatePort.schemaVersion")
+    | .error (.invalidSchema name) => .error (.refused s!"invalid StatePort.schemaVersion: {name}")
+
 /-- Run a query: the text on stdin, the values as psql variables. The answer is psql's stdout (one value per line, `-qtA`), typed by the exit code alone. -/
 def run (c : Conn) (query : String) (vars : List (String × String)) : IO (Except Err String) := do
+  let fullQuery ← match withSearchPath c query with
+    | .ok q => pure q
+    | .error e => return .error e
   let (cmd, pre) := match c.psql.toList with
     | x :: rest => (x, rest.toArray)
     | [] => ("psql", #[])
   let args := pre ++ #["-X", "-qtA", "-v", "ON_ERROR_STOP=1"] ++ vars.foldl (fun a (k, v) => a ++ #["-v", s!"{k}={v}"]) #[]
   let child ← IO.Process.spawn { cmd, args, env := c.env, stdin := .piped, stdout := .piped, stderr := .piped }
   let (stdin, child) ← child.takeStdin
-  stdin.putStr (query ++ "\n")
+  stdin.putStr (fullQuery ++ "\n")
   stdin.flush
   let out ← child.stdout.readToEnd
   let err ← child.stderr.readToEnd
@@ -172,6 +187,7 @@ def fleetPublish (c : Conn) (tenant : String) : IO UInt32 := do
 
 /-- The ports of `LungSpec.RegisterRun`: three read queries (goals, initiatives, asks), file read for seed import, and SQL exec. -/
 def registerPorts (c : Conn) : LungSpec.RegisterRun.Ports IO where
+  -- State-port queries carry the compiled-in `StateVersion.schemaVersion` when `c.schemaVersion` is set.
   queryGoals := do
     let sql := "select json_build_object('slug', slug, 'title', title, 'priority', priority) from lung.goals where slug <> 'unassigned' order by priority, slug"
     pure ((← run c sql []).map LungSpec.QueueCli.rows)
@@ -260,6 +276,10 @@ def connFromProfile (profilePath : String) : IO (Except String Conn) := do
   let psql := LungSpec.QueueCli.clientOf (← get "LUNG_POOL_PSQL")
   let rest := ⟨← IO.getEnv "PGCONNECT_TIMEOUT", (← get "PGPASSWORD").isSome, ← IO.getEnv "PGPASSFILE", LungSpec.ServeRun.homeOf (← get "LUNG_HOME") (← IO.getEnv "HOME")⟩
   pure ((LungSpec.QueueConn.clientEnv (LungSpec.QueueConn.profileJson text) (← IO.getEnv "LUNG_POOL_HOST") (← IO.getEnv "LUNG_POOL_PORT") (← IO.getEnv "LUNG_POOL_DB") (← IO.getEnv "LUNG_POOL_USER") (← IO.getEnv "PGSSLMODE") rest).map fun env => { psql, env := env.toArray })
+
+/-- Attach the compiled-in `LungSpec.StateVersion.schemaVersion` contract to a `Conn` for state-table queries. -/
+def withStateVersion (c : Conn) (schemaVersion : String := LungSpec.StateVersion.schemaVersion) : Conn :=
+  { c with schemaVersion := some schemaVersion }
 
 /-- The connection of a command that is not handed a profile: the profile is `$LUNG_HOST_PROFILE` (default `$LUNG_HOME/host.json`). -/
 def connFromHost : IO (Except String Conn) := do

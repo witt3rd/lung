@@ -1,7 +1,7 @@
 -- pool/sql/provider_config.sql: per-project provider and extensible model-route config (decisions 0072, 0080).
 -- Additive, idempotent DDL (schema `lung`, no superuser, no local file): identical on local Postgres and managed Postgres.
 -- Creates: `lung.project_providers`, `lung.project_model_routes`, `lung.project_provider_history`
--- plus append-only trigger on `lung.project_provider_history` and records migrations in `lung.plan_migrations`.
+-- plus append-only trigger on `lung.project_provider_history`.
 --
 -- ProviderProfile invariants (spec/LungSpec/ProviderProfile.lean) enforced here as DB constraints:
 --   * Safe `Ref` identifier (`[A-Za-z0-9._-]+`, non-empty): CHECK (provider_ref ~ '^[A-Za-z0-9._-]+$') and same for `model_class`, `credential_ref`
@@ -13,13 +13,6 @@
 --   * Append-only audit history (`lung.project_provider_history`): trigger `lung.prevent_mutation()` refuses UPDATE/DELETE
 
 create schema if not exists lung;
-
-create table if not exists lung.plan_migrations (
-  version    int primary key,
-  name       text not null,
-  additive   boolean not null default true,
-  applied_at timestamptz not null default now()
-);
 
 -- 1. project_providers: ordered provider backends per project (credential by reference only)
 create table if not exists lung.project_providers (
@@ -83,9 +76,3 @@ create trigger project_provider_history_append_only
   before update or delete on lung.project_provider_history
   for each row execute function lung.prevent_mutation();
 
--- Record migration steps idempotently (following pool/sql/plan.sql versions 1..5).
-insert into lung.plan_migrations (version, name, additive) values
-  (6, 'provider_project_providers', true),
-  (7, 'provider_project_model_routes', true),
-  (8, 'provider_project_provider_history', true)
-on conflict (version) do nothing;
