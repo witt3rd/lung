@@ -9,6 +9,7 @@ import LungSpec.FleetPublish
 import LungSpec.HealthRun
 import LungSpec.RegisterRun
 import LungSpec.ProviderConfig
+import LungSpec.StewardAgreement
 import Lung.Http
 import Std.Time
 /-! # The pool's queue port: the store's verbs over `psql`
@@ -204,6 +205,17 @@ def providerPorts (c : Conn) : LungSpec.ProviderConfig.Ports IO where
   out := IO.println
   errLine := IO.eprintln
 
+/-- The ports of `LungSpec.StewardAgreement.runReport`: queries compared shadow proposals from `lung.steward_shadow_proposals` and reads `LUNG_STEWARD_GATE_POLICY`. -/
+def stewardReportPorts (c : Conn) : LungSpec.StewardAgreement.Ports IO where
+  queryCompared projOpt := do
+    let vars := match projOpt with
+      | some pid => [("project_id", pid)]
+      | none => []
+    pure ((← run c (LungSpec.StewardAgreement.selectComparedSql projOpt) vars).map LungSpec.QueueCli.rows)
+  readPolicyEnv := do pure (LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_STEWARD_GATE_POLICY"))
+  out := IO.println
+  errLine := IO.eprintln
+
 def cancel (c : Conn) (q id : String) : IO (Except Err Bool) := yes c "select lung.cancel(:'q', :'id')" [("q", q), ("id", id)]
 def release (c : Conn) (q : String) (msg : Nat) : IO (Except Err Bool) := yes c "select lung.release(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
 def closeQueue (c : Conn) (q : String) : IO (Except Err Bool) := yes c "select lung.close_queue(:'q')" [("q", q)]
@@ -259,6 +271,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   registerImport p := (LungSpec.RegisterRun.runImport (registerPorts c) p).map Nat.toUInt32
   providers proj := (LungSpec.ProviderConfig.runProviders (providerPorts c) proj).map Nat.toUInt32
   providersImport p := (LungSpec.ProviderConfig.runImport (providerPorts c) p).map Nat.toUInt32
+  stewardReport proj := (LungSpec.StewardAgreement.runReport (stewardReportPorts c) proj).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=
