@@ -267,7 +267,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   fleetView t := fleetView c t
   fleetPublish t := fleetPublish c t
   health := LungSpec.HealthRun.exit (fleetPorts c)
-  register := (LungSpec.RegisterRun.runRegister (registerPorts c)).map Nat.toUInt32
+  register asJson := (LungSpec.RegisterRun.runRegister (registerPorts c) asJson).map Nat.toUInt32
   registerImport p := (LungSpec.RegisterRun.runImport (registerPorts c) p).map Nat.toUInt32
   providers proj := (LungSpec.ProviderConfig.runProviders (providerPorts c) proj).map Nat.toUInt32
   providersImport p := (LungSpec.ProviderConfig.runImport (providerPorts c) p).map Nat.toUInt32

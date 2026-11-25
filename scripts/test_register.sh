@@ -51,6 +51,18 @@ tac "$T/initiatives" > "$T/initiatives.rev" && mv "$T/initiatives.rev" "$T/initi
 rc=0; runq register || rc=$?
 [ "$rc" = 0 ] && diff -u "$T/out.1" "$T/out" > /dev/null && ran_case || fail "register output depended on row order (exit $rc)"
 
+# 2b. `register --json` emits valid canonical JSON with gateway envelope and all goals, initiatives, and open asks
+rc=0; runq register --json || rc=$?
+[ "$rc" = 0 ] && jq -e . "$T/out" > /dev/null && ran_case || fail "register --json did not emit valid JSON (exit $rc)"
+[ "$(jq -r '.view' "$T/out")" = "register.v1" ]   && [ "$(jq -r '.freshness' "$T/out")" = "live" ]   && [ "$(jq -c '.data.goals | map(.slug)' "$T/out")" = '["P0","P1"]' ]   && [ "$(jq -c '.data.initiatives | map(.slug)' "$T/out")" = '["I-01","I-02"]' ]   && [ "$(jq -c '.data.open_asks | map(.ask_id)' "$T/out")" = '["A-1"]' ]   && ran_case || fail "register --json missing envelope or sorted goals/initiatives/open_asks: $(cat "$T/out")"
+
+# 2c. `register --json` order invariance: reversing store rows produces byte-identical canonical JSON
+cp "$T/out" "$T/json.1"
+tac "$T/goals" > "$T/goals.rev" && mv "$T/goals.rev" "$T/goals"
+tac "$T/initiatives" > "$T/initiatives.rev" && mv "$T/initiatives.rev" "$T/initiatives"
+rc=0; runq register --json || rc=$?
+[ "$rc" = 0 ] && diff -u "$T/json.1" "$T/out" > /dev/null && ran_case || fail "register --json depended on row order (exit $rc)"
+
 # 3. `register import` against docs/seed/register-seed.json: verify SQL is transactional & idempotent, and read-back renders all 6 goals + 19 initiatives
 # Populate mock read-back tables from the seed JSON using jq so the round-trip is checked end-to-end
 jq -c '.goals[] | {slug: .id, title: .text, priority: .priority}' docs/seed/register-seed.json > "$T/goals"

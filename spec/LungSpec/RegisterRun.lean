@@ -17,8 +17,8 @@ structure Ports (m : Type → Type) where
   out : String → m Unit
   errLine : String → m Unit
 
-/-- `lung-queue register`: read goals, initiatives, and asks rows, decode, render deterministically, and print once. -/
-def runRegister {m : Type → Type} [Monad m] (p : Ports m) : m Nat := do
+/-- `lung-queue register [--json]`: read goals, initiatives, and asks rows, decode, render deterministically (as canonical JSON when `asJson = true`, else text), and print once. -/
+def runRegister {m : Type → Type} [Monad m] (p : Ports m) (asJson : Bool := false) : m Nat := do
   match ← p.queryGoals with
   | .error e => do p.errLine e.message; pure e.exit
   | .ok gs =>
@@ -31,7 +31,7 @@ def runRegister {m : Type → Type} [Monad m] (p : Ports m) : m Nat := do
         match decodeRows gs is as with
         | .error msg => do p.errLine s!"lung-queue: register: {msg}"; pure QueueCli.exitRefused
         | .ok inp => do
-          p.out (render inp)
+          p.out (if asJson then renderJson inp else render inp)
           pure QueueCli.exitOk
 
 /-- `lung-queue register import [SEED_JSON]`: read the seed file, decode, run idempotent transactional SQL, read back rows, verify all seed goals and initiatives rendered, and print the rendered register. -/
@@ -92,6 +92,13 @@ theorem import_missing_file (path : String) :
 theorem witness_register_empty :
     (runRegister (tracePorts (.ok []) (.ok []) (.ok []))).run [] =
       (QueueCli.exitOk, [.queryGoals, .queryInitiatives, .queryAsks, .out (render ⟨[], [], []⟩)]) := by
+  simp [runRegister, tracePorts, decodeRows, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+  rfl
+
+/-- `register --json` on empty database rows emits canonical `renderJson` and exits 0. -/
+theorem witness_register_json_empty :
+    (runRegister (tracePorts (.ok []) (.ok []) (.ok [])) true).run [] =
+      (QueueCli.exitOk, [.queryGoals, .queryInitiatives, .queryAsks, .out (renderJson ⟨[], [], []⟩)]) := by
   simp [runRegister, tracePorts, decodeRows, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
   rfl
 

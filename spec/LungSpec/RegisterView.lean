@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import LungSpec.SortCore
 import LungSpec.PlanState
+import LungSpec.JsonRead
 /-! # LungSpec.RegisterView: the work register rendered deterministically from plan-layer rows (self-governance slice 0, part 3)
 
 Pure, total projection from plan rows (`GoalRow`, `InitiativeRow`, `AskRow` — typed projections of `lung.goals`, `lung.initiatives`, `lung.asks`) to the work register as text:
@@ -481,5 +482,180 @@ def seedImportSql (sd : SeedDoc) (projectId : String := "00000000-0000-7000-8000
   "\n".intercalate (["begin;"] ++ goalStmts ++ extraGoal ++ initStmts ++ ["commit;"])
 
 example : (decodeSeedGoal (Json.mkObj [("id", Json.str "P0"), ("text", Json.str "T"), ("priority", toJson 0)])).toOption.isSome = true := by decide +kernel
+
+/-! ## Canonical JSON encoding (`RegisterView.toJson`, `lung-queue register --json`) -/
+
+def askStatusStr : AskStatus → String
+  | .open => "open"
+  | .answered => "answered"
+  | .changed => "changed"
+  | .withdrawn => "withdrawn"
+
+def GoalRow.fields (g : GoalRow) : List (String × Json) :=
+  [("slug", Json.str g.slug), ("title", Json.str g.title), ("priority", toJson g.priority)]
+
+def GoalRow.toJson (g : GoalRow) : Json :=
+  Json.mkObj g.fields
+
+def InitiativeRow.fields (i : InitiativeRow) : List (String × Json) :=
+  [ ("slug", Json.str i.slug)
+  , ("goal_slug", match i.goalSlug with | some g => Json.str g | none => Json.null)
+  , ("title", Json.str i.title)
+  , ("status", Json.str i.status)
+  , ("next_step", Json.str i.nextStep)
+  , ("waits_on", Json.str i.waitsOn)
+  , ("priority", toJson i.priority) ]
+
+def InitiativeRow.toJson (i : InitiativeRow) : Json :=
+  Json.mkObj i.fields
+
+def AskRow.fields (a : AskRow) : List (String × Json) :=
+  [ ("ask_id", Json.str a.askId)
+  , ("question", Json.str a.question)
+  , ("reason_code", Json.str a.reasonCode)
+  , ("status", Json.str (askStatusStr a.status))
+  , ("priority_rank", toJson a.priorityRank) ]
+
+def AskRow.toJson (a : AskRow) : Json :=
+  Json.mkObj a.fields
+
+/-- Sorted, canonical JSON payload of the register (`goals`, `initiatives`, `open_asks`). -/
+def toJsonData (inp : RegisterInputs) : Json :=
+  Json.mkObj
+    [ ("goals", Json.arr ((sortGoals inp.goals).map GoalRow.toJson).toArray)
+    , ("initiatives", Json.arr ((sortInitiatives inp.initiatives).map InitiativeRow.toJson).toArray)
+    , ("open_asks", Json.arr ((openAsks inp.asks).map AskRow.toJson).toArray) ]
+
+/-- Gateway-envelope JSON document for `register.v1` (`docs/studies/shared-ui/gateway.md` §1). -/
+def toJsonEnvelope (tenant : Option String) (project : Option String) (asOfMs : Option Nat)
+    (freshness : String) (inp : RegisterInputs) : Json :=
+  Json.mkObj
+    [ ("view", Json.str "register.v1")
+    , ("tenant", match tenant with | some t => Json.str t | none => Json.null)
+    , ("project", match project with | some p => Json.str p | none => Json.null)
+    , ("as_of_ms", match asOfMs with | some ms => Lean.toJson ms | none => Json.null)
+    , ("freshness", Json.str freshness)
+    , ("data", toJsonData inp) ]
+
+/-- Canonical JSON document for `lung-queue register --json` (`register.v1` envelope with `freshness = "live"` and `data` containing sorted `goals`, `initiatives`, `open_asks`). -/
+def toJson (inp : RegisterInputs) (tenant : Option String := none) (project : Option String := none)
+    (asOfMs : Option Nat := none) (freshness : String := "live") : Json :=
+  toJsonEnvelope tenant project asOfMs freshness inp
+
+/-- Compact canonical JSON string for `lung-queue register --json`. -/
+def renderJson (inp : RegisterInputs) (tenant : Option String := none) (project : Option String := none)
+    (asOfMs : Option Nat := none) (freshness : String := "live") : String :=
+  (toJson inp tenant project asOfMs freshness).compress
+
+/-! ### Theorems and witnesses for canonical JSON encoding -/
+
+theorem parseAskStatus_roundtrip (s : AskStatus) : parseAskStatus (askStatusStr s) = s := by
+  cases s <;> rfl
+
+private theorem getObjValD_of {j : Json} {k : String} {v : Json} (h : j.getObjVal? k = .ok v) : j.getObjValD k = v := by
+  simp [Json.getObjValD, h, Except.toOption, Option.getD]
+
+private theorem getNat_toJson (n : Nat) : (Lean.toJson n).getNat? = .ok n := rfl
+
+theorem goalRow_roundtrip (g : GoalRow) : goalRowOfJson g.toJson = .ok g := by
+  have get : ∀ {k v}, (k, v) ∈ g.fields → g.toJson.getObjVal? k = .ok v :=
+    fun hm => LungSpec.Records.mkObj_get _ ["slug", "title", "priority"] rfl (by decide) hm
+  have h1 : g.toJson.getObjValD "slug" = Json.str g.slug := getObjValD_of (get (by simp [GoalRow.fields]))
+  have h2 : g.toJson.getObjValD "title" = Json.str g.title := getObjValD_of (get (by simp [GoalRow.fields]))
+  have h3 : g.toJson.getObjValD "priority" = Lean.toJson g.priority := getObjValD_of (get (by simp [GoalRow.fields]))
+  simp [goalRowOfJson, Json.getObjValAs?, fromJson?, FromJson.fromJson?, Json.getStr?, h1, h2, h3, getNat_toJson,
+    bind, Except.bind, pure, Except.pure]
+
+theorem initRow_roundtrip (i : InitiativeRow) : initRowOfJson i.toJson = .ok i := by
+  have get : ∀ {k v}, (k, v) ∈ i.fields → i.toJson.getObjVal? k = .ok v :=
+    fun hm => LungSpec.Records.mkObj_get _ ["slug", "goal_slug", "title", "status", "next_step", "waits_on", "priority"] rfl (by decide) hm
+  have h1 : i.toJson.getObjValD "slug" = Json.str i.slug := getObjValD_of (get (by simp [InitiativeRow.fields]))
+  have h2 : i.toJson.getObjVal? "goal_slug" = .ok (match i.goalSlug with | some g => Json.str g | none => Json.null) :=
+    get (by simp [InitiativeRow.fields])
+  have h3 : i.toJson.getObjValD "title" = Json.str i.title := getObjValD_of (get (by simp [InitiativeRow.fields]))
+  have h4 : i.toJson.getObjVal? "status" = .ok (Json.str i.status) := get (by simp [InitiativeRow.fields])
+  have h5 : i.toJson.getObjVal? "next_step" = .ok (Json.str i.nextStep) := get (by simp [InitiativeRow.fields])
+  have h6 : i.toJson.getObjVal? "waits_on" = .ok (Json.str i.waitsOn) := get (by simp [InitiativeRow.fields])
+  have h7 : i.toJson.getObjVal? "priority" = .ok (Lean.toJson i.priority) := get (by simp [InitiativeRow.fields])
+  cases hg : i.goalSlug <;>
+    (simp [initRowOfJson, strOr, optStr, natOr, Json.getObjValAs?, fromJson?, FromJson.fromJson?, Json.getStr?,
+      h1, h2, h3, h4, h5, h6, h7, getNat_toJson, hg, bind, Except.bind, pure, Except.pure, Except.toOption, Option.getD];
+     cases i; simp_all)
+
+theorem askRow_roundtrip (a : AskRow) : askRowOfJson a.toJson = .ok a := by
+  have get : ∀ {k v}, (k, v) ∈ a.fields → a.toJson.getObjVal? k = .ok v :=
+    fun hm => LungSpec.Records.mkObj_get _ ["ask_id", "question", "reason_code", "status", "priority_rank"] rfl (by decide) hm
+  have h1 : a.toJson.getObjValD "ask_id" = Json.str a.askId := getObjValD_of (get (by simp [AskRow.fields]))
+  have h2 : a.toJson.getObjValD "question" = Json.str a.question := getObjValD_of (get (by simp [AskRow.fields]))
+  have h3 : a.toJson.getObjVal? "reason_code" = .ok (Json.str a.reasonCode) := get (by simp [AskRow.fields])
+  have h4 : a.toJson.getObjVal? "status" = .ok (Json.str (askStatusStr a.status)) := get (by simp [AskRow.fields])
+  have h5 : a.toJson.getObjVal? "priority_rank" = .ok (Lean.toJson a.priorityRank) := get (by simp [AskRow.fields])
+  simp [askRowOfJson, strOr, natOr, Json.getObjValAs?, fromJson?, FromJson.fromJson?, Json.getStr?,
+    h1, h2, h3, h4, h5, getNat_toJson, parseAskStatus_roundtrip, bind, Except.bind, pure, Except.pure, Except.toOption, Option.getD]
+
+/-- **Determinism of JSON encoding**: permuting goals, initiatives, and asks (when keys are distinct) produces the exact same JSON value and compact JSON string. -/
+theorem toJson_deterministic (a b : RegisterInputs)
+    (hg : a.goals.Perm b.goals) (hndg : (a.goals.map (·.slug)).Nodup)
+    (hi : a.initiatives.Perm b.initiatives) (hndi : (a.initiatives.map (·.slug)).Nodup)
+    (ha : a.asks.Perm b.asks) (hnda : (a.asks.map (·.askId)).Nodup)
+    (tenant project : Option String) (asOfMs : Option Nat) (freshness : String) :
+    toJson a tenant project asOfMs freshness = toJson b tenant project asOfMs freshness ∧
+    renderJson a tenant project asOfMs freshness = renderJson b tenant project asOfMs freshness := by
+  have sg : sortGoals a.goals = sortGoals b.goals :=
+    sortBy_eq_of_perm_key goalBefore_totalPre (·.slug) (fun x y hx hy => (goalBefore_antisymm hx hy).2) hg hndg
+  have si : sortInitiatives a.initiatives = sortInitiatives b.initiatives :=
+    sortBy_eq_of_perm_key initBefore_totalPre (·.slug) (fun x y hx hy => (initBefore_antisymm hx hy).2) hi hndi
+  have sa : openAsks a.asks = openAsks b.asks := by
+    unfold openAsks
+    have hpf : (a.asks.filter fun x => x.status == .open).Perm (b.asks.filter fun x => x.status == .open) := ha.filter _
+    have hndf : ((a.asks.filter fun x => x.status == .open).map (·.askId)).Nodup :=
+      hnda.sublist (List.filter_sublist.map _)
+    exact sortBy_eq_of_perm_key askBefore_totalPre (·.askId) (fun x y hx hy => (askBefore_antisymm hx hy).2) hpf hndf
+  have hdata : toJsonData a = toJsonData b := by
+    unfold toJsonData
+    rw [sg, si, sa]
+  constructor
+  · unfold toJson toJsonEnvelope; rw [hdata]
+  · unfold renderJson toJson toJsonEnvelope; rw [hdata]
+
+/-- **Structural completeness of `toJsonData`**: `data` carries `goals`, `initiatives`, and `open_asks` arrays of exact lengths and encoded rows. -/
+theorem toJsonData_complete (inp : RegisterInputs) :
+    (toJsonData inp).getObjVal? "goals" = .ok (Json.arr ((sortGoals inp.goals).map GoalRow.toJson).toArray) ∧
+    (toJsonData inp).getObjVal? "initiatives" = .ok (Json.arr ((sortInitiatives inp.initiatives).map InitiativeRow.toJson).toArray) ∧
+    (toJsonData inp).getObjVal? "open_asks" = .ok (Json.arr ((openAsks inp.asks).map AskRow.toJson).toArray) ∧
+    ((sortGoals inp.goals).map GoalRow.toJson).length = inp.goals.length ∧
+    ((sortInitiatives inp.initiatives).map InitiativeRow.toJson).length = inp.initiatives.length ∧
+    (∀ a ∈ inp.asks, a.status = .open → a.toJson ∈ (openAsks inp.asks).map AskRow.toJson) := by
+  have get : ∀ {k v}, (k, v) ∈ [("goals", Json.arr ((sortGoals inp.goals).map GoalRow.toJson).toArray),
+      ("initiatives", Json.arr ((sortInitiatives inp.initiatives).map InitiativeRow.toJson).toArray),
+      ("open_asks", Json.arr ((openAsks inp.asks).map AskRow.toJson).toArray)] →
+      (toJsonData inp).getObjVal? k = .ok v :=
+    fun hm => LungSpec.Records.mkObj_get _ ["goals", "initiatives", "open_asks"] rfl (by decide) hm
+  refine ⟨get (by simp), get (by simp), get (by simp), ?_, ?_, ?_⟩
+  · simp [sortGoals, sortBy_length]
+  · simp [sortInitiatives, sortBy_length]
+  · intro a ha hopen
+    have hf : a ∈ inp.asks.filter (fun x => x.status == .open) :=
+      List.mem_filter.2 ⟨ha, by simp [hopen]⟩
+    exact List.mem_map_of_mem ((sortBy_mem askBefore _ a).2 hf)
+
+/-- Non-vacuity witnesses for round-trip, determinism, and structural completeness. -/
+theorem witness_goalRow_roundtrip : goalRowOfJson wG1.toJson = .ok wG1 := goalRow_roundtrip wG1
+theorem witness_initRow_roundtrip : initRowOfJson wI1.toJson = .ok wI1 ∧ initRowOfJson wI2.toJson = .ok wI2 :=
+  ⟨initRow_roundtrip wI1, initRow_roundtrip wI2⟩
+theorem witness_askRow_roundtrip : askRowOfJson wA1.toJson = .ok wA1 ∧ askRowOfJson wA2.toJson = .ok wA2 :=
+  ⟨askRow_roundtrip wA1, askRow_roundtrip wA2⟩
+theorem witness_toJson_deterministic :
+    toJson wInp = toJson wInpRev ∧ renderJson wInp = renderJson wInpRev :=
+  toJson_deterministic wInp wInpRev (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) none none none "live"
+theorem witness_toJson_envelope :
+    (toJson wInp).getObjVal? "view" = .ok (Json.str "register.v1") ∧
+    (toJson wInp).getObjVal? "freshness" = .ok (Json.str "live") ∧
+    (toJson wInp).getObjVal? "data" = .ok (toJsonData wInp) := by
+  have get : ∀ {k v}, (k, v) ∈ [("view", Json.str "register.v1"), ("tenant", Json.null), ("project", Json.null),
+      ("as_of_ms", Json.null), ("freshness", Json.str "live"), ("data", toJsonData wInp)] →
+      (toJson wInp).getObjVal? k = .ok v :=
+    fun hm => LungSpec.Records.mkObj_get _ ["view", "tenant", "project", "as_of_ms", "freshness", "data"] rfl (by decide) hm
+  exact ⟨get (by simp), get (by simp), get (by simp)⟩
 
 end LungSpec.RegisterView
