@@ -111,7 +111,7 @@ outcome=
 # run, `lung-agent close`), so its typed end is `round-end` (`LungSpec.SessionRound.roundOutcomeOf`). Off, the run's end, exactly as before.
 sessionreader=outcome; [ "${LUNG_TASK_SESSION:-0}" != 1 ] || sessionreader=round-end
 jhome=; for a in "${launch[@]}"; do case "$a" in LUNG_HOME=*) jhome=${a#LUNG_HOME=};; esac; done
-outcome=$(${jhome:+LUNG_HOME="$jhome"} "$bin" $sessionreader "$journal" 2>/dev/null | jq -r '.outcome // empty' 2>/dev/null) || outcome=
+outcome=$(env ${jhome:+LUNG_HOME="$jhome"} "$bin" $sessionreader "$journal" 2>/dev/null | jq -r '.outcome // empty' 2>/dev/null) || outcome=
 [ "$outcome" = done ] || [ "$outcome" = done_with_assumptions ] || held=1
 unset LUNG_TASK_SESSION LUNG_SESSION   # the seams are the harness's own and are dropped at once (the finish check below starts tests that start agents); LUNG_SESSION too, which a SESSION round set for the agent alone: a nested run must not inherit the switch
 if [ -n "${held:-}" ]; then
