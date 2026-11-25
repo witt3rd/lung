@@ -32,10 +32,14 @@ case "$q" in
     [ -z "${PG_EMPTY:-}" ] || exit 0
     printf '{"project_id":"00000000-0000-0000-0000-000000000001","model_class":"everyday","hop_order":0,"provider_ref":"or-primary","model_id":"routed/m","reasoning":{"low":"low","normal":"normal","high":"high"},"cache_word":null,"is_default":true,"version":1}\n'
     ;;
+  *"insert into lung.asks"*)
+    printf '%s\n' "$*" >> "${ASK_LOG:-/dev/null}"
+    printf '%s\n' "$q" >> "${ASK_SQL:-/dev/null}"
+    ;;
 esac
 PSQL
 printf '#!/bin/sh\n[ "$1" = route ] || exit 3\njq -c . "$2" >> "%s/route.log"\ncase "$ROUTE" in refuse) echo nope >&2; exit 1;; *) echo "{\\"class\\":\\"everyday\\",\\"level\\":\\"normal\\",\\"model\\":\\"routed/m\\",\\"reasoning\\":\\"low\\",\\"classSource\\":\\"router\\",\\"levelSource\\":\\"router\\"}";; esac\n' "$T" > "$T/bin/lung-agent"
-printf '#!/bin/sh\necho "$*" > "%s/orch.argv"; cp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\nif [ -n "$STAGE_SLEEP" ]; then sc=$(jq -r .scratch "$1"); echo "{\\"action\\":{\\"action\\":\\"runAgent\\"},\\"ms\\":1500}" >> "$sc/trace.jsonl"; echo "{\\"action\\":{\\"action\\":\\"validate\\"},\\"ms\\":300}" >> "$sc/trace.jsonl"; sleep 2; fi\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" "$T" > "$T/bin/lung-orchestrate"
+printf '#!/bin/sh\necho "$*" > "%s/orch.argv"; cp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\nif [ -n "$ORCH_FUSE" ]; then wd=$(jq -r .workdir "$1"); echo "partial salvage work" > "$wd/salvage.txt"; fuse=$(jq -r .fuse "$1"); echo "{\\"outcome\\":{\\"outcome\\":\\"blocked\\",\\"kind\\":\\"fuse\\",\\"reason\\":\\"the task reached its money ceiling\\",\\"citations\\":[]},\\"landed\\":null,\\"calls\\":2,\\"promptTokens\\":100,\\"cachedTokens\\":0,\\"spent\\":$fuse,\\"rounds\\":1}"; exit 0; fi\nif [ -n "$STAGE_SLEEP" ]; then sc=$(jq -r .scratch "$1"); echo "{\\"action\\":{\\"action\\":\\"runAgent\\"},\\"ms\\":1500}" >> "$sc/trace.jsonl"; echo "{\\"action\\":{\\"action\\":\\"validate\\"},\\"ms\\":300}" >> "$sc/trace.jsonl"; sleep 2; fi\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" "$T" > "$T/bin/lung-orchestrate"
 chmod +x "$T/bin/doppler" "$T/bin/psql" "$T/bin/lung-agent" "$T/bin/lung-orchestrate"
 jq -n --arg tool "$T/tool" --arg clone "$T/clone" --arg lb "$T/bin/lung-agent" --arg oauth "$T/oauth" \
   '{id:"t1", model:"base/m", lung_bin:$lb, calls_per_hour:60, verify_rounds:6, orchestrate_fuse_usd:"2", route:1, sessions:1, orchestrate:1,
@@ -210,5 +214,12 @@ env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_KEEP_RUN="$T/kept"
 grep -q new.txt "$T/kept/item7/change.patch" && ran_case || fail "reap did not keep the unsaved work as change.patch"
 [ ! -e "$T/clone.wt/agent-item7" ] && [ ! -e "$T/home/runs/item7" ] && [ ! -e "$T/tmp/lung-run.dead" ] && ran_case || fail "reap left the worktree, the run record or the scratch"
 git -C "$T/clone" rev-parse --verify -q refs/heads/agent/item7 >/dev/null && ran_case || fail "reap deleted a branch that never landed (the artifact rule)"
+# hard-cap escalation and salvage (HardCapEscalation): hitting LUNG_FUSE_USD preserves change.patch, writes escalation.json, attaches escalation to report, and opens exactly one lung.asks row with silence_default='wait'
+claim fuse1 proj; work fuse1 ORCH_FUSE=1 ASK_LOG="$T/fuse1.asks" ASK_SQL="$T/fuse1.sql" && ran_case || fail "hard-cap escalation run failed: $(cat "$T/out.fuse1")"
+grep -q "partial salvage work" "$T/kept/fuse1/change.patch" && ran_case || fail "hard-cap stop did not preserve worktree patch in kept/fuse1/change.patch"
+[ -s "$T/kept/fuse1/escalation.json" ] && [ "$(jq -r .item_id "$T/kept/fuse1/escalation.json")" = fuse1 ] && [ "$(jq -r .patch_dir "$T/kept/fuse1/escalation.json")" = "kept/fuse1/" ] && [ "$(jq -r .ask_id "$T/kept/fuse1/escalation.json")" != null ] && ran_case || fail "escalation.json missing or malformed: $(cat "$T/kept/fuse1/escalation.json" 2>/dev/null)"
+[ "$(jq -r '.outcome.kind' "$T/report.fuse1.json")" = fuse ] && [ "$(jq -r '.escalation.item_id' "$T/report.fuse1.json")" = fuse1 ] && [ "$(jq -r '.escalation.patch_dir' "$T/report.fuse1.json")" = "kept/fuse1/" ] && ran_case || fail "report did not carry typed escalation: $(cat "$T/report.fuse1.json")"
+[ "$(wc -l < "$T/fuse1.asks")" = 1 ] && [ "$(wc -l < "$T/fuse1.sql")" = 1 ] && ran_case || fail "expected exactly 1 lung.asks insert, got $(wc -l < "$T/fuse1.asks")"
+grep -q "'wait'" "$T/fuse1.sql" && grep -q "approve_tranche" "$T/fuse1.asks" && grep -q "salvage_and_split" "$T/fuse1.asks" && grep -q "abandon" "$T/fuse1.asks" && ran_case || fail "lung.asks insert lacked silence_default='wait' or the three typed choices"
 ran_done test_work
 echo "lung-work: the worker is a program: a landed item reports the orchestrator's line and leaves nothing; a taken branch is made unique; a refusing router is the host's route; a silent run writes no report; the pool's own words are typed; reap cleans a killed worker's leavings: ok"

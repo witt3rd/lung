@@ -290,7 +290,7 @@ example : lastLine "progress\n{\"landed\":1}\n\n" = some "{\"landed\":1}" := by 
 
 /-- **The evidence a run keeps** (each copied if it exists, on its own), then its `journals` directory. -/
 def evidenceFiles : List String :=
-  ["change.patch", "agent.out", "summary.json", "land.log", "review.json", "orch-spec.json", "orch-report.json", "orch.err", "trace.jsonl"]
+  ["change.patch", "agent.out", "summary.json", "land.log", "review.json", "orch-spec.json", "orch-report.json", "orch.err", "trace.jsonl", "escalation.json"]
 
 theorem evidenceFiles_nodup : evidenceFiles.Nodup := by decide
 

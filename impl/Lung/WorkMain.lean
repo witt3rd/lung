@@ -16,6 +16,9 @@ import LungSpec.RepoUrl
 import LungSpec.PoolEvent
 import LungSpec.OrchestrateMainRead
 import LungSpec.TelemetryLifecycle
+import LungSpec.Spend
+import LungSpec.RegisterView
+import LungSpec.ProviderConfig
 import Lung.OrchestrateWorkspace
 import Lung.TelemetrySpool
 import Lung.ProviderConfig
@@ -345,7 +348,33 @@ def run (c : Ctx) : IO UInt32 := do
     Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd report code.toNat)
     if landed then IO.FS.writeFile s!"{runDir c}/landed" "\n"
     made := { made with landed }
-    let rep := WorkRun.passOn report
+    let fusePico := (plan.spec.getObjValAs? Nat "fuse").toOption.getD 0
+    let escOpt := Spend.escalationOfReport c.id project fusePico report
+      (if Spend.isFuseReport report then some (RegisterView.deterministicUuid s!"hardcap:{project}:{c.id}") else none)
+    let mut rep := WorkRun.passOn report
+    if let some esc := escOpt then
+      IO.FS.writeFile s!"{scratch}/escalation.json" (esc.toJson.compress ++ "\n")
+      let askId := esc.askId.getD (RegisterView.deterministicUuid s!"hardcap:{project}:{c.id}")
+      let tenantId := (TelemetryLifecycle.Cfg.ofProfile c.prof).map (fun tc => ProviderConfig.projectUuid tc.tenant)
+        |>.getD (RegisterView.deterministicUuid "tenant:default")
+      let projUuid := ProviderConfig.projectUuid project
+      let question := s!"Item {c.id} ({project}) reached hard spend ceiling ({esc.fusePico} pico; spent {esc.spentPico} pico). Patch preserved in {esc.patchDir}change.patch."
+      let whyYours := "Hard spend ceiling reached; owner decision required to grant another tranche, salvage & split, or abandon."
+      let worstConseq := (Json.mkObj [("summary", Json.str "Additional spend beyond fuse if another tranche is approved; silence waits without discarding patch")]).compress
+      let evRefs := (Json.mkObj [("item_id", Json.str c.id), ("patch_dir", Json.str esc.patchDir), ("spent_pico", toJson esc.spentPico), ("fuse_pico", toJson esc.fusePico)]).compress
+      let vars : List (String × String) := [
+        ("ask_id", askId), ("tenant_id", tenantId), ("project_id", projUuid),
+        ("question", question), ("why_yours", whyYours), ("worst_consequence", worstConseq),
+        ("options", Spend.escalationOptionsJson.compress), ("evidence_refs", evRefs),
+        ("thread_key", s!"hardcap:{c.id}")
+      ]
+      match ← Lung.PoolQueue.connFromProfile c.profPath with
+      | .error e => say c s!"escalation ask skipped for {c.id} (DB unreachable): {e}"
+      | .ok conn =>
+        match ← Lung.PoolQueue.run conn Spend.insertEscalationAskSql vars with
+        | .error e => say c s!"escalation ask failed for {c.id}: {e.message}"
+        | .ok _ => say c s!"escalation ask opened for {c.id}: {askId}"
+      rep := rep.map (Spend.attachEscalation · esc)
     -- the stages (`PoolEvent.stagedReport`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
     let trace ← readOpt (OrchestrateMainRead.tracePath scratch)
     let tEnd ← nowMs

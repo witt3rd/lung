@@ -1,3 +1,4 @@
+import Lean.Data.Json
 import LungSpec.Judge
 /-! # Spend: money, exactly; an allowance that scales; a fuse nothing extends; and a judge that asks
 
@@ -548,6 +549,102 @@ theorem hardCapEscalation_witness :
     resolveEscalation e (some .salvageAndSplit) = .salvage "kept/item-1/" ∧
     resolveEscalation e (some .abandon) = .abandoned := by
   refine ⟨by decide, rfl, rfl, rfl, rfl, rfl⟩
+
+/-! ### Wiring helpers: typed JSON, `lung.asks` SQL, and fuse detection -/
+
+/-- Whether a worker report's outcome is a hard-cap stop (`outcome.outcome = "blocked"` and `outcome.kind = "fuse"`). -/
+def isFuseReport (report : Option Lean.Json) : Bool :=
+  match report with
+  | some j =>
+    match j.getObjVal? "outcome" with
+    | .ok o =>
+      match o.getObjVal? "outcome", o.getObjVal? "kind" with
+      | .ok (.str "blocked"), .ok (.str "fuse") => true
+      | _, _ => false
+    | _ => false
+  | none => false
+
+/-- Extract `spent` (in picodollars) from an orchestrator report, if present as a natural number. -/
+def reportSpent? (report : Option Lean.Json) : Option Pico :=
+  report.bind fun j => match j.getObjVal? "spent" with | .ok v => v.getNat?.toOption | _ => none
+
+/-- Build a `HardCapEscalation` when a report stopped on `fuse` (`isFuseReport report = true`), else `none`. -/
+def escalationOfReport (itemId projectId : String) (fusePico : Pico) (report : Option Lean.Json)
+    (askId : Option String := none) : Option HardCapEscalation :=
+  if isFuseReport report then
+    some {
+      itemId,
+      projectId,
+      patchDir := "kept/" ++ itemId ++ "/",
+      spentPico := max fusePico (reportSpent? report |>.getD fusePico),
+      fusePico,
+      askId
+    }
+  else none
+
+/-- The three owner choices offered in `lung.asks` when a run hits its hard ceiling (`LUNG_FUSE_USD`). -/
+def escalationOptionsJson : Lean.Json :=
+  Lean.Json.arr #[
+    Lean.Json.mkObj [("id", Lean.Json.str "approve_tranche"), ("label", Lean.Json.str "Approve another tranche")],
+    Lean.Json.mkObj [("id", Lean.Json.str "salvage_and_split"), ("label", Lean.Json.str "Salvage & split")],
+    Lean.Json.mkObj [("id", Lean.Json.str "abandon"), ("label", Lean.Json.str "Abandon")]
+  ]
+
+/-- Canonical JSON encoding of a `HardCapEscalation` (written to `kept/<id>/escalation.json` and carried in the report). -/
+def HardCapEscalation.toJson (e : HardCapEscalation) : Lean.Json :=
+  Lean.Json.mkObj [
+    ("item_id", Lean.Json.str e.itemId),
+    ("project_id", Lean.Json.str e.projectId),
+    ("patch_dir", Lean.Json.str e.patchDir),
+    ("spent_pico", Lean.toJson e.spentPico),
+    ("fuse_pico", Lean.toJson e.fusePico),
+    ("ask_id", match e.askId with | some id => Lean.Json.str id | none => Lean.Json.null)
+  ]
+
+/-- Attach `escalation` to a report JSON object (for `lung-work`'s report when a hard-cap stop occurred). -/
+def attachEscalation (report : Lean.Json) (e : HardCapEscalation) : Lean.Json :=
+  match report with
+  | .obj m => .obj (m.insert "escalation" e.toJson)
+  | other => other
+
+/-- Parameterised SQL for opening one `lung.asks` decision on hard-cap escalation (`silence_default = 'wait'`,
+`on conflict (ask_id) do nothing` so retries never duplicate the ask). Values are bound via `-v` variables. -/
+def insertEscalationAskSql : String :=
+  "insert into lung.asks " ++
+  "(ask_id, tenant_id, project_id, question, reason_code, why_yours, worst_consequence, options, silence_default, evidence_refs, status, stage, priority_rank, thread_key) " ++
+  "values (:'ask_id'::uuid, :'tenant_id'::uuid, :'project_id'::uuid, :'question', 'floor-cap', :'why_yours', " ++
+  ":'worst_consequence'::jsonb, :'options'::jsonb, 'wait', :'evidence_refs'::jsonb, 'open', 'proposed', 1, :'thread_key') " ++
+  "on conflict (ask_id) do nothing"
+
+/-- **`isFuseReport` is true when the report carries `outcome.outcome = "blocked"` and `outcome.kind = "fuse"`.** -/
+theorem isFuseReport_fuse :
+    isFuseReport (some (Lean.Json.mkObj [
+      ("outcome", Lean.Json.mkObj [("outcome", Lean.Json.str "blocked"), ("kind", Lean.Json.str "fuse")]),
+      ("spent", Lean.toJson (25000000000000 : Pico))
+    ])) = true := by decide +kernel
+
+/-- **`isFuseReport` is false for a non-fuse block or `done`.** -/
+theorem isFuseReport_done :
+    isFuseReport (some (Lean.Json.mkObj [("outcome", Lean.Json.mkObj [("outcome", Lean.Json.str "done")])])) = false := by decide +kernel
+
+/-- **`escalationOfReport` produces a well-formed `HardCapEscalation`** whenever `fusePico > 0` and `isFuseReport report = true`. -/
+theorem escalationOfReport_wellFormed (itemId projectId : String) (fusePico : Pico) (report : Option Lean.Json)
+    (askId : Option String) (hf : 0 < fusePico) (hr : isFuseReport report = true) :
+    ∃ e, escalationOfReport itemId projectId fusePico report askId = some e ∧ e.WellFormed := by
+  refine ⟨{ itemId, projectId, patchDir := "kept/" ++ itemId ++ "/",
+            spentPico := max fusePico ((reportSpent? report).getD fusePico), fusePico, askId }, ?_, ?_⟩
+  · simp [escalationOfReport, hr]
+  · exact ⟨hf, Nat.le_max_left _ _, rfl⟩
+
+/-- Non-vacuity witness: a fuse report produces a well-formed escalation with `spentPico ≥ fusePico` and `kept/<id>/`. -/
+theorem escalationOfReport_witness :
+    let rep := Lean.Json.mkObj [
+      ("outcome", Lean.Json.mkObj [("outcome", Lean.Json.str "blocked"), ("kind", Lean.Json.str "fuse")]),
+      ("spent", Lean.toJson 30000000000000)
+    ]
+    ∃ e, escalationOfReport "item-1" "proj" 25000000000000 (some rep) (some "ask-1") = some e ∧
+      e.WellFormed ∧ e.spentPico = 30000000000000 := by
+  refine ⟨_, rfl, by decide, rfl⟩
 
 end Spend
 end LungSpec
