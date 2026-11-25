@@ -1,6 +1,6 @@
 # Binary diet, study 1 of 2: slice plan and owner decisions
 
-Status: study only (no product code changed). Each slice below is sized to ~150 production lines or less, lands green on `main`, and deletes `Lean.Data.Json` (or an unnecessary `LungSpec` umbrella import) from whole modules.
+Status: **superseded in part** (study only; no product code changed). Slices **A1–A4** have landed (`skeleton` is 4.45 MB with 0 `Lean.*` importers; `vendor/vbm-json` is at `v0.2.1` with `LeanJson.Compat`). Slices **W1–W7** (and the 35-importer `lung-work` count below) are **superseded by [`docs/studies/binary-diet/replan.md`](replan.md)**: the W3 pilot run hit `blocked(contradiction)` because `Lean.Json` and `LeanJson.Compat.Json` are distinct public types across module boundaries, and `lung-work` has since grown to 63 `Lean.Data.Json` importers (78 Json-graph modules). See [`replan.md`](replan.md) for the computed Json-exchange connected components, the temporary-bridge strategy, and the revised buildable slice sequence.
 
 ## 1. Pilots and executable order
 
@@ -38,7 +38,7 @@ After `skeleton` and two small umbrella-decoupling slices (`Lung.Http` and `Lung
 | **A4** | Bump `vendor/vbm-json` to the release containing `LeanJson.Compat` in `.land/pins.lock`. | Old `vbm-json` v0.1.0 pin. | `.land/tool/bin/land-pin verify` + `lake build`. |
 | **A5** | Bump `vendor/vbm-orchestrator` (`VbmOrchestratorWire` on `LeanJson.Compat`) and `vendor/vbm-dispatcher` (`VbmDispatcherWire` on `LeanJson.Compat`). | `Lean.Data.Json` from both vendored wire modules. | `land-pin verify` + `vbm-orchestrator`/`vbm-dispatcher` vector roundtrips. |
 
-### Phase B: `lung-work` pilot (bottom-up, whole modules, ≤150 lines/slice)
+### Phase B: `lung-work` pilot (SUPERSEDED by `docs/studies/binary-diet/replan.md`)
 
 Each slice switches a small group of whole modules from `import Lean.Data.Json` to `import LeanJson.Compat` (removing `Std.Data.TreeMap.Raw.*` where applicable):
 
