@@ -10,6 +10,7 @@ import LungSpec.HealthRun
 import LungSpec.RegisterRun
 import LungSpec.ProviderConfig
 import LungSpec.StewardAgreement
+import LungSpec.DecisionsRun
 import Lung.Http
 import Std.Time
 /-! # The pool's queue port: the store's verbs over `psql`
@@ -216,6 +217,32 @@ def stewardReportPorts (c : Conn) : LungSpec.StewardAgreement.Ports IO where
   out := IO.println
   errLine := IO.eprintln
 
+private def readDecisionPath (path : String) : IO (Except String (List (String × String))) := do
+  let fp := System.FilePath.mk path
+  if ← fp.isDir then
+    try
+      let entries := ((← fp.readDir).qsort (·.fileName < ·.fileName)).toList
+      let wanted := entries.filter fun e => e.fileName.endsWith ".md" || e.fileName.endsWith ".json"
+      let pairs ← wanted.mapM fun e => do
+        let p := (fp / e.fileName).toString
+        pure (p, ← IO.FS.readFile p)
+      pure (.ok pairs)
+    catch _ => pure (.error s!"cannot read directory {path}")
+  else
+    match ← attempt (IO.FS.readFile fp) with
+    | some txt => pure (.ok [(path, txt)])
+    | none => pure (.error s!"cannot read {path}")
+
+/-- The ports of `LungSpec.DecisionsRun`: queries `lung.decisions`, reads JSON or `00*.md` file(s)/dir, and executes transactional SQL. -/
+def decisionsPorts (c : Conn) : LungSpec.DecisionsRun.Ports IO where
+  queryDecisions projOpt := do
+    pure ((← run c (LungSpec.DecisionsRun.selectBindingSql projOpt) []).map LungSpec.QueueCli.rows)
+  readPath := readDecisionPath
+  execSql sql := run c sql []
+  nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  out := IO.println
+  errLine := IO.eprintln
+
 def cancel (c : Conn) (q id : String) : IO (Except Err Bool) := yes c "select lung.cancel(:'q', :'id')" [("q", q), ("id", id)]
 def release (c : Conn) (q : String) (msg : Nat) : IO (Except Err Bool) := yes c "select lung.release(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
 def closeQueue (c : Conn) (q : String) : IO (Except Err Bool) := yes c "select lung.close_queue(:'q')" [("q", q)]
@@ -272,6 +299,8 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   providers proj := (LungSpec.ProviderConfig.runProviders (providerPorts c) proj).map Nat.toUInt32
   providersImport p := (LungSpec.ProviderConfig.runImport (providerPorts c) p).map Nat.toUInt32
   stewardReport proj := (LungSpec.StewardAgreement.runReport (stewardReportPorts c) proj).map Nat.toUInt32
+  decisions asJson proj := (LungSpec.DecisionsRun.runDecisions (decisionsPorts c) asJson proj).map Nat.toUInt32
+  decisionsImport p := (LungSpec.DecisionsRun.runImport (decisionsPorts c) p).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=

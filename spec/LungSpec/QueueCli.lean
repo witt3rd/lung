@@ -119,18 +119,20 @@ inductive Cmd where
   | providers (project : Option String)
   | providersImport (filePath : String)
   | stewardReport (project : Option String)
+  | decisions (asJson : Bool) (project : Option String)
+  | decisionsImport (path : String)
   | ping
   deriving Repr
 
 /-- The word that names the command. -/
 def Cmd.word : Cmd → String
   | .send .. => "send" | .claim .. => "claim" | .renew .. => "renew" | .finish .. => "finish" | .snapshot .. => "snapshot" | .outcomes .. => "outcomes"
-  | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .blocks .. => "blocks" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .health .. => "health" | .register .. => "register" | .registerImport .. => "register" | .providers .. => "providers" | .providersImport .. => "providers" | .stewardReport .. => "steward-report" | .ping => "ping"
+  | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .blocks .. => "blocks" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .health .. => "health" | .register .. => "register" | .registerImport .. => "register" | .providers .. => "providers" | .providersImport .. => "providers" | .stewardReport .. => "steward-report" | .decisions .. => "decisions" | .decisionsImport .. => "decisions" | .ping => "ping"
 
 /-- The verbs, in the usage text's order. -/
-def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "health", "register", "providers", "steward-report", "ping"]
+def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "health", "register", "providers", "steward-report", "decisions", "ping"]
 
-def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
+def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
 
 /-- A line the tool will not run. -/
 inductive Refusal where
@@ -164,6 +166,16 @@ def num (s : String) : Except Refusal Nat :=
   match s.toNat? with
   | some n => .ok n
   | none => .error (.notNumber s)
+
+/-- `decisions`'s words: `[--json] [PROJECT] | import FILE_OR_DIR`; anything else is a refusal. -/
+def parseDecisions : List String → Except Refusal Cmd
+  | [] => pure (.decisions false none)
+  | ["--json"] => pure (.decisions true none)
+  | ["import", p] => pure (.decisionsImport p)
+  | ["--json", p] => if p == "import" || p == "--json" then .error .usage else pure (.decisions true (some p))
+  | [p, "--json"] => if p == "import" || p == "--json" then .error .usage else pure (.decisions true (some p))
+  | [p] => if p == "import" then .error .usage else pure (.decisions false (some p))
+  | _ => .error .usage
 
 /-- `health`'s words: `[--human] [DAYS]` in either order, a number of days or none; anything else is a refusal. -/
 def parseHealth : List String → Except Refusal Cmd
@@ -216,8 +228,21 @@ def parse : List String → Except Refusal Cmd
   | ["providers", p] => pure (.providers (some p))
   | ["steward-report"] => pure (.stewardReport none)
   | ["steward-report", p] => pure (.stewardReport (some p))
+  | "decisions" :: rest => parseDecisions rest
   | ["ping"] => pure .ping
   | _ => .error .usage
+
+/-- `decisions`'s parse is a `decisions` command. -/
+theorem parseDecisions_word (rest : List String) (c : Cmd) (h : parseDecisions rest = .ok c) : c.word = "decisions" := by
+  unfold parseDecisions at h
+  split at h
+  · cases h; rfl
+  · cases h; rfl
+  · cases h; rfl
+  · split at h <;> cases h; rfl
+  · split at h <;> cases h; rfl
+  · split at h <;> cases h; rfl
+  · cases h
 
 /-- `health`'s parse is a `health` command. -/
 theorem parseHealth_word (rest : List String) (c : Cmd) (h : parseHealth rest = .ok c) : c.word = "health" := by
@@ -287,13 +312,15 @@ theorem parse_word (args : List String) (c : Cmd) (h : parse args = .ok c) : arg
   · cases h; rfl
   · cases h; rfl
   · cases h; rfl
+  · rename_i rest
+    simp [parseDecisions_word rest c h]
   · cases h; rfl
   · cases h
 
 /-- A word that names no command is a usage refusal, whatever follows it. -/
 theorem parse_unknown (w : String) (rest : List String) (h : w ∉ verbs) : parse (w :: rest) = .error .usage := by
   unfold parse
-  split <;> simp_all [verbs]
+  split <;> (first | rfl | (exfalso; apply h; simp_all [verbs]))
 
 theorem parse_ping : parse ["ping"] = .ok .ping := rfl
 theorem parse_register : parse ["register"] = .ok (.register false) := rfl
@@ -303,6 +330,11 @@ theorem parse_register_import_path : parse ["register", "import", "x.json"] = .o
 theorem parse_providers : parse ["providers"] = .ok (.providers none) := rfl
 theorem parse_providers_project : parse ["providers", "lung"] = .ok (.providers (some "lung")) := rfl
 theorem parse_providers_import : parse ["providers", "import", "p.json"] = .ok (.providersImport "p.json") := rfl
+theorem parse_decisions : parse ["decisions"] = .ok (.decisions false none) := rfl
+theorem parse_decisions_json : parse ["decisions", "--json"] = .ok (.decisions true none) := rfl
+theorem parse_decisions_json_proj : parse ["decisions", "--json", "alpha"] = .ok (.decisions true (some "alpha")) := rfl
+theorem parse_decisions_import : parse ["decisions", "import", "docs/decisions"] = .ok (.decisionsImport "docs/decisions") := rfl
+theorem parse_decisions_import_missing : parse ["decisions", "import"] = .error .usage := rfl
 theorem parse_snapshot : parse ["snapshot", "pool"] = .ok (.snapshot "pool") := rfl
 theorem parse_outcomes : parse ["outcomes", "pool"] = .ok (.outcomes "pool") := rfl
 theorem parse_open : parse ["open", "pool"] = .ok (.open_ "pool") := rfl
@@ -382,6 +414,8 @@ structure Handlers (α : Type) where
   providers : Option String → α
   providersImport : String → α
   stewardReport : Option String → α
+  decisions : Bool → Option String → α
+  decisionsImport : String → α
   ping : α
 
 def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
@@ -404,10 +438,12 @@ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .providers p => h.providers p
   | .providersImport p => h.providersImport p
   | .stewardReport p => h.stewardReport p
+  | .decisions j p => h.decisions j p
+  | .decisionsImport p => h.decisionsImport p
   | .ping => h.ping
 
 /-- The handlers that rebuild the command: a handler gets exactly the fields the line carried. -/
-def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .blocks, .fleetView, .fleetPublish, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .ping⟩
+def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .blocks, .fleetView, .fleetPublish, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .ping⟩
 
 theorem dispatch_id (c : Cmd) : c.dispatch Handlers.id = c := by
   cases c <;> rfl
