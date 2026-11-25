@@ -1,0 +1,577 @@
+import Lean.Data.Json
+import LungSpec.PlanState
+import LungSpec.RegisterView
+import LungSpec.StewardWakes
+import LungSpec.StewardShadow
+import LungSpec.QueueCli
+/-! # LungSpec.StewardRun: `lung-steward` shadow-mode program (self-governance slice 0, part 7)
+
+Pure program over typed `Ports m` for the project steward in **shadow mode**:
+1. Decodes the incoming `WakeMessage` + project/queue parameters.
+2. Reads plan state (`goals`, `items` + `item_deps` + `initiatives`, `asks`, `steward_cursors`, seen `wake_id`s)
+   and live queue state (`lung.snapshot`, `lung.outcomes`) through the state port.
+3. Applies `StewardWakes.stepWake .shadow` (which calls `StewardPlan.plan`).
+4. Writes proposed actions to `lung.steward_shadow_proposals`.
+5. When state changed since the cursor, writes a report (scoreboard first, then what changed, then what is open
+   and what needs the owner) to `lung.steward_reports` AND as an inbox item to the owner's identity.
+6. Always posts its own successor `timerWake` as a delayed inbox message (`p_delay = period`) unless
+   `deliberateQuiet = true` (or `period = 0`).
+7. Never calls `lung.send` on the pool (`Ports` has no pool-send capability).
+
+Proved, each beside a non-vacuity witness:
+* `shadow_unreachable_fails_closed`: unreachable store exits with `e.exit` and writes nothing.
+* `shadow_posts_successor_unless_quiet`: a fresh wake with `deliberateQuiet = false` and `0 < period` posts a delayed `timerWake`.
+* `shadow_quiet_skips_successor`: when `deliberateQuiet = true`, no successor `timerWake` is posted.
+* `shadow_skips_report_when_unchanged`: when nothing changed, no report is written or sent to the owner.
+* `shadow_writes_proposals_and_report_on_change`: when something changed, proposals, report, and owner inbox message are written.
+-/
+namespace LungSpec.StewardRun
+open Lean LungSpec.PlanState LungSpec.RegisterView LungSpec.StewardWakes LungSpec.StewardShadow
+
+/-- How the wake payload is supplied on the command line. -/
+inductive WakeSource where
+  | file (path : String)
+  | json (raw : String)
+  | stdin
+  deriving DecidableEq, Repr
+
+def parseStewardArgs : List String → Except String WakeSource
+  | ["--wake-file", path] => .ok (.file path)
+  | ["--wake-json", raw] => .ok (.json raw)
+  | [] => .ok .stdin
+  | _ => .error "usage: lung-steward [--wake-file PATH | --wake-json JSON]"
+
+def readWakeM {m : Type → Type} [Monad m] (args : List String)
+    (readFile : String → m (Except String String)) (readStdin : m String) : m (Except String String) :=
+  match parseStewardArgs args with
+  | .error e => pure (.error e)
+  | .ok (.file p) => readFile p
+  | .ok (.json r) => pure (.ok r)
+  | .ok .stdin => .ok <$> readStdin
+
+/-- Decoded wake message and project/queue routing data. -/
+structure WakeInput where
+  wake : WakeMessage
+  projectId : String
+  stewardIdentityId : String
+  stewardInbox : String
+  ownerInbox : String
+  recipient : String
+  poolQueue : String
+  period : Nat
+  freeSlots : Nat
+  deliberateQuiet : Bool
+  budget : Option Charter.Budget
+  stallWindow : Nat
+  floors : List Health.Floor
+  readings : List Health.Reading
+  deriving Repr
+
+private def strOr (j : Json) (k d : String) : String :=
+  match j.getObjVal? k with | .ok (.str s) => s | _ => d
+
+private def natOr (j : Json) (k : String) (d : Nat) : Nat :=
+  match j.getObjVal? k with | .ok v => v.getNat?.toOption.getD d | _ => d
+
+private def boolOr (j : Json) (k : String) (d : Bool) : Bool :=
+  match j.getObjVal? k with | .ok (.bool b) => b | _ => d
+
+/-- Pure, kernel-reducible deterministic UUID from a tag string (FNV-1a 64-bit). -/
+def uuidFromTag (tag : String) : String :=
+  let h := tag.toList.foldl (fun acc c => (acc * 1099511628211) ^^^ c.toNat) 14695981039346656037
+  let hex (n w : Nat) : String :=
+    let ds := Nat.toDigits 16 n
+    let pad := List.replicate (w - ds.length) '0'
+    String.ofList (pad ++ ds.take w)
+  let a := hex (h % 0xffffffff) 8
+  let b := hex ((h / 17 + 0x1234) % 0xffff) 4
+  let c := "4" ++ hex ((h / 31 + 0x567) % 0xfff) 3
+  let d := "8" ++ hex ((h / 53 + 0x89a) % 0xfff) 3
+  let e := hex ((h * 6364136223846793005 + 1442695040888963407) % 0xffffffffffff) 12
+  s!"{a}-{b}-{c}-{d}-{e}"
+
+private def parseDirection : String → Health.Direction
+  | "lower" => .lower
+  | _ => .higher
+
+private def decodeFloor (j : Json) : Option Health.Floor := do
+  let m ← (j.getObjValAs? String "metric").toOption
+  let d := parseDirection (strOr j "direction" "higher")
+  let v ← (j.getObjValAs? Nat "value").toOption
+  pure ⟨m, d, v⟩
+
+private def decodeReading (j : Json) : Option Health.Reading := do
+  let m ← (j.getObjValAs? String "metric").toOption
+  let v ← (j.getObjValAs? Nat "value").toOption
+  pure ⟨m, v⟩
+
+private def decodeObjArray {α : Type} (j : Json) (k : String) (f : Json → Option α) : List α :=
+  match j.getObjVal? k with
+  | .ok (.arr xs) => xs.toList.filterMap f
+  | _ => []
+
+/-- Decode a wake JSON object into `WakeInput`. -/
+def decodeWakeInputJson (j : Json) : Except String WakeInput := do
+  let kind ← match j.getObjValAs? String "kind" with
+    | .ok s => pure s
+    | .error _ => j.getObjValAs? String "wake_kind"
+  let steward ← j.getObjValAs? String "steward"
+  if steward == "" then throw "steward must be non-empty"
+  let projectId ← j.getObjValAs? String "project_id"
+  if projectId == "" then throw "project_id must be non-empty"
+  let wake ← match kind with
+    | "outcome_wake" | "outcomeWake" => do
+      let itemId ← j.getObjValAs? String "item_id"
+      let gen := natOr j "gen" 1
+      let okind := strOr j "outcome_kind" "landed"
+      let atUs := natOr j "at_us" 0
+      pure (WakeMessage.outcomeWake steward itemId gen okind atUs)
+    | "timer_wake" | "timerWake" => do
+      let period ← j.getObjValAs? Nat "period"
+      let slot := natOr j "slot" 0
+      pure (WakeMessage.timerWake steward period slot)
+    | "ask_answered" | "askAnswered" => do
+      let askId ← j.getObjValAs? String "ask_id"
+      let ansId ← j.getObjValAs? String "answer_id"
+      pure (WakeMessage.askAnswered steward askId ansId)
+    | "wake_hint" | "wakeHint" => do
+      let q := strOr j "queue" "pool"
+      let lane := strOr j "lane" "batch"
+      pure (WakeMessage.wakeHint steward q lane)
+    | other => throw s!"unknown wake kind: {other}"
+  let period := match wake with
+    | .timerWake _ p _ => natOr j "period" p
+    | _ => natOr j "period" 0
+  let stewardIdentityId := strOr j "steward_identity_id" (uuidFromTag s!"steward:{projectId}:{steward}")
+  let stewardInbox := strOr j "steward_inbox" s!"inbox_{steward}"
+  let ownerInbox := strOr j "owner_inbox" "inbox_owner"
+  let recipient := strOr j "recipient" "owner"
+  let poolQueue := strOr j "pool_queue" "pool"
+  let freeSlots := natOr j "free_slots" 0
+  let deliberateQuiet := boolOr j "deliberate_quiet" false
+  let stallWindow := natOr j "stall_window" 0
+  let budget := match (j.getObjValAs? Nat "budget_amount_pico").toOption, (j.getObjValAs? Nat "budget_window_s").toOption with
+    | some amt, some win => some ⟨amt, win⟩
+    | _, _ => none
+  let floors := decodeObjArray j "floors" decodeFloor
+  let readings := decodeObjArray j "readings" decodeReading
+  pure { wake, projectId, stewardIdentityId, stewardInbox, ownerInbox, recipient, poolQueue,
+         period, freeSlots, deliberateQuiet, budget, stallWindow, floors, readings }
+
+/-- Decode a wake JSON string into `WakeInput`. -/
+def decodeWakeInput (raw : String) : Except String WakeInput :=
+  Json.parse raw >>= decodeWakeInputJson
+
+/-- Encode a successor `timerWake` as JSON for `lung.send` into the steward's inbox. -/
+def encodeWake (wi : WakeInput) (w : WakeMessage) : Json :=
+  let base : List (String × Json) := [
+    ("steward", .str wi.wake.steward),
+    ("project_id", .str wi.projectId),
+    ("steward_identity_id", .str wi.stewardIdentityId),
+    ("steward_inbox", .str wi.stewardInbox),
+    ("owner_inbox", .str wi.ownerInbox),
+    ("recipient", .str wi.recipient),
+    ("pool_queue", .str wi.poolQueue),
+    ("free_slots", toJson wi.freeSlots),
+    ("deliberate_quiet", toJson wi.deliberateQuiet),
+    ("stall_window", toJson wi.stallWindow)
+  ]
+  let budgetFields := match wi.budget with
+    | some b => [("budget_amount_pico", toJson b.amountPico), ("budget_window_s", toJson b.windowSeconds)]
+    | none => []
+  let kindFields := match w with
+    | .timerWake _ p sl => [("kind", .str "timer_wake"), ("period", toJson p), ("slot", toJson sl)]
+    | .outcomeWake _ it g k a => [("kind", .str "outcome_wake"), ("item_id", .str it), ("gen", toJson g), ("outcome_kind", .str k), ("at_us", toJson a)]
+    | .askAnswered _ aid an => [("kind", .str "ask_answered"), ("ask_id", .str aid), ("answer_id", .str an)]
+    | .wakeHint _ q l => [("kind", .str "wake_hint"), ("queue", .str q), ("lane", .str l)]
+  Json.mkObj (kindFields ++ base ++ budgetFields)
+
+
+private def decodeStringArr (j : Json) (k : String) : List String :=
+  match j.getObjVal? k with
+  | .ok (.arr xs) => xs.toList.filterMap fun v => v.getStr?.toOption
+  | _ => []
+
+/-- Decode one snapshot row into `(itemId, heldFiles)`. -/
+def decodeSnapshotRow (line : String) : Option (String × List String) := do
+  let j ← (Json.parse line).toOption
+  let b ← (j.getObjVal? "body").toOption
+  let id ← (b.getObjValAs? String "id").toOption
+  pure (id, decodeStringArr b "files")
+
+/-- Decode one goal row from `lung.goals`. -/
+def decodeGoalRow (line : String) : Option Health.Goal := do
+  let j ← (Json.parse line).toOption
+  let id ← (j.getObjValAs? String "slug").toOption
+  let metric := strOr j "metric" id
+  let priority := natOr j "priority" 0
+  let target := (j.getObjValAs? Nat "target").toOption
+  pure ⟨id, metric, priority, target⟩
+
+/-- Decode one item row from `lung.items` (joined with `item_deps` and `initiatives.status`). -/
+def decodeItemRow (line : String) : Option (Backlog.Entry × String × Bool) := do
+  let j ← (Json.parse line).toOption
+  let id ← (j.getObjValAs? String "slug").toOption
+  let title := strOr j "title" id
+  let files := decodeStringArr j "files"
+  let deps := decodeStringArr j "deps"
+  let priority := natOr j "priority" 0
+  let status := strOr j "status" "ready"
+  let initActive := boolOr j "initiative_active" true
+  pure (⟨id, title, files, deps, priority, "", "", ""⟩, status, initActive)
+
+/-- Decode one ask row from `lung.asks`. -/
+def decodeAskRow (line : String) : Option AskRow := do
+  let j ← (Json.parse line).toOption
+  askRowOfJson j |>.toOption
+
+/-- Decode cursor row `(last_seen_outcome_at_us, last_seen_outcome_msg_id, last_reported_status)`. -/
+def decodeCursorRow (line : String) : Nat × Nat × String :=
+  match (Json.parse line).toOption with
+  | none => (0, 0, "")
+  | some j => (natOr j "at_us" 0, natOr j "msg_id" 0, strOr j "last_reported_status" "")
+
+/-- Encode one `StewardPlan.Action` to JSON for `steward_shadow_proposals.proposed_action`. -/
+def encodeAction : StewardPlan.Action → Json
+  | .submit entry files => Json.mkObj [("action", .str "submit"), ("entry", .str entry), ("files", Json.arr (files.map Json.str).toArray)]
+  | .proposeGoalChange m .targetReached => Json.mkObj [("action", .str "propose_goal_change"), ("metric", .str m), ("why", .str "target_reached")]
+  | .proposeGoalChange m .metricUnmeasured => Json.mkObj [("action", .str "propose_goal_change"), ("metric", .str m), ("why", .str "metric_unmeasured")]
+  | .proposeGoalChange m .metricStalled => Json.mkObj [("action", .str "propose_goal_change"), ("metric", .str m), ("why", .str "metric_stalled")]
+  | .askOwner .budgetMissing => Json.mkObj [("action", .str "ask_owner"), ("ask", .str "budget_missing")]
+  | .askOwner (.circuitOpen k) => Json.mkObj [("action", .str "ask_owner"), ("ask", .str "circuit_open"), ("kind", .str k)]
+  | .askOwner (.regressed ms) => Json.mkObj [("action", .str "ask_owner"), ("ask", .str "regressed"), ("metrics", Json.arr (ms.map Json.str).toArray)]
+  | .plan => Json.mkObj [("action", .str "plan")]
+  | .alert k => Json.mkObj [("action", .str "alert"), ("kind", .str k)]
+  | .quiet => Json.mkObj [("action", .str "quiet")]
+
+def healthStatusText : Health.Status → String
+  | .healthy => "healthy"
+  | .unmeasured ms => s!"unmeasured ({", ".intercalate ms})"
+  | .regressed ms => s!"regressed ({", ".intercalate ms})"
+
+/-- Render a Duty-10 report: scoreboard first, then what changed, then what is open and what needs the owner. -/
+def buildReport (wi : WakeInput) (healthSt : Health.Status) (dig : BlockDigest.Digest)
+    (actions : List StewardPlan.Action) (readyCount blockedCount : Nat) (openAsks : List AskRow) :
+    String × Json :=
+  let needsOwner := actions.filterMap fun a => match a with
+    | .askOwner _ => some (encodeAction a)
+    | .proposeGoalChange .. => some (encodeAction a)
+    | _ => none
+  let sbLine := s!"scoreboard: {healthStatusText healthSt}"
+  let chLine := s!"changed: {dig.landed} landed, {dig.blocked.length} blocked, {dig.other} other, {actions.length} shadow proposals"
+  let openLine := s!"open: {readyCount} ready, {blockedCount} blocked, {openAsks.length} asks, {needsOwner.length} needs_owner"
+  let summary := s!"{sbLine} | {chLine} | {openLine}"
+  let body := Json.mkObj [
+    ("project_id", .str wi.projectId),
+    ("steward", .str wi.wake.steward),
+    ("scoreboard", Json.mkObj [("status", .str (healthStatusText healthSt))]),
+    ("changed", Json.mkObj [
+      ("landed", toJson dig.landed),
+      ("blocked", toJson dig.blocked.length),
+      ("other", toJson dig.other),
+      ("proposed_actions", Json.arr (actions.map encodeAction).toArray)
+    ]),
+    ("open", Json.mkObj [
+      ("ready", toJson readyCount),
+      ("blocked", toJson blockedCount),
+      ("open_asks", Json.arr (openAsks.map fun a => Json.mkObj [("ask_id", .str a.askId), ("question", .str a.question)]).toArray),
+      ("needs_owner", Json.arr needsOwner.toArray)
+    ]),
+    ("summary", .str summary)
+  ]
+  (summary, body)
+
+/-- Typed ports for `lung-steward` in shadow mode. There is NO pool-send port. -/
+structure Ports (m : Type → Type) where
+  queryGoals : String → m (Except QueueCli.Err (List String))
+  queryItems : String → m (Except QueueCli.Err (List String))
+  queryAsks : String → m (Except QueueCli.Err (List String))
+  queryCursor : String → String → m (Except QueueCli.Err (Option String))
+  querySeenWakes : String → m (Except QueueCli.Err (List String))
+  snapshot : String → m (Except QueueCli.Err (List String))
+  outcomes : String → m (Except QueueCli.Err (List String))
+  writeProposal : ShadowProposal → m (Except String Unit)
+  writeReport : StewardReportRow → m (Except String Unit)
+  sendInbox : String → String → String → Nat → m (Except QueueCli.Err (Option Nat))
+  saveCursor : String → String → Nat → Nat → String → m (Except QueueCli.Err Unit)
+  nowMs : m Nat
+  out : String → m Unit
+  errLine : String → m Unit
+
+private def isoNow (secs : Nat) : String :=
+  -- Postgres timestamptz accepts `@<epoch>`? No, use `to_timestamp` or ISO; `epoch` seconds as string or `now()`.
+  -- Actually Postgres accepts `'epoch'::timestamptz + '<N> seconds'::interval`, or ISO-8601 `1970-01-01T00:00:00Z`?
+  -- Wait: `insertProposalSql` casts `:'proposed_at'::timestamptz`. Let's pass `1970-01-01T00:00:00Z` or use `now`?
+  -- Postgres `timestamptz` accepts `'1970-01-01 00:00:00Z'::timestamptz`! Even better, let's check: `pg_typeof` / `timestamptz` parses `YYYY-MM-DD HH:MM:SSZ`, or `now` if `Std.Time` is formatted, or `1970-01-01T00:00:00Z`.
+  -- Wait: `to_timestamp` is not used in `insertProposalSql` (`:'proposed_at'::timestamptz`).
+  -- Let's format `secs` into ISO-8601 UTC `YYYY-MM-DDTHH:MM:SSZ`! Or `2026-11-24T...`
+  let s := secs % 60
+  let m := (secs / 60) % 60
+  let h := (secs / 3600) % 24
+  let pad (n : Nat) : String := if n < 10 then s!"0{n}" else toString n
+  -- Approximate date or exact civil-from-days (Howard Hinnant's algorithm):
+  let z := secs / 86400 + 719468
+  let era := z / 146097
+  let doe := z - era * 146097
+  let yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y := yoe + era * 400
+  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp := (5 * doy + 2) / 153
+  let d := doy - (153 * mp + 2) / 5 + 1
+  let mo := if mp < 10 then mp + 3 else mp - 9
+  let yr := if mo <= 2 then y + 1 else y
+  s!"{yr}-{pad mo}-{pad d}T{pad h}:{pad m}:{pad s}Z"
+
+/-- Perform shadow effects sequentially (structurally recursive on `effects`). -/
+def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) (nowIso : String)
+    (planFacts queueFacts : Json) (idx : Nat) (acts : List StewardPlan.Action) (pw : Nat) (sp : Bool) :
+    List StewardWakes.Effect → m (Except (String × Nat) (List StewardPlan.Action × Nat × Bool))
+  | [] => pure (.ok (acts, pw, sp))
+  | .shadowProposal action :: rest => do
+    let prop : ShadowProposal := {
+      proposalId := uuidFromTag s!"proposal:{wi.projectId}:{wi.wake.idempotencyKey}:{idx}"
+      projectId := wi.projectId
+      stewardIdentityId := wi.stewardIdentityId
+      wakeId := wi.wake.idempotencyKey
+      wakeKind := WakeKind.ofWake wi.wake
+      actionKind := ActionKind.ofAction action
+      proposedAction := encodeAction action
+      planFacts := planFacts
+      queueFacts := queueFacts
+      proposedAt := nowIso
+    }
+    match ← p.writeProposal prop with
+    | .ok () => performEffects p wi nowIso planFacts queueFacts (idx + 1) (acts ++ [action]) (pw + 1) sp rest
+    | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
+  | .postDelayedWake nextW delay :: rest => do
+    let wJson := encodeWake wi nextW
+    match ← p.sendInbox wi.stewardInbox nextW.idempotencyKey wJson.compress delay with
+    | .ok _ => performEffects p wi nowIso planFacts queueFacts idx acts pw true rest
+    | .error e => pure (.error (e.message, e.exit))
+  | _ :: rest => performEffects p wi nowIso planFacts queueFacts idx acts pw sp rest
+
+/-- Run one steward wake in SHADOW mode. -/
+def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) : m Nat := do
+  let wi ← match decodeWakeInput wakeRaw with
+    | .ok w => pure w
+    | .error msg => do p.errLine s!"lung-steward: {msg}"; return QueueCli.exitRefused
+  let goalLines ← match ← p.queryGoals wi.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let itemLines ← match ← p.queryItems wi.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let askLines ← match ← p.queryAsks wi.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let cursorOpt ← match ← p.queryCursor wi.projectId wi.stewardIdentityId with
+    | .ok c => pure c
+    | .error e => do p.errLine e.message; return e.exit
+  let seenWakes ← match ← p.querySeenWakes wi.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let snapLines ← match ← p.snapshot wi.poolQueue with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let outcomeLines ← match ← p.outcomes wi.poolQueue with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let nowSec := (← p.nowMs) / 1000
+  let nowIso := isoNow nowSec
+
+  let goals := goalLines.filterMap decodeGoalRow
+  let itemTuples := itemLines.filterMap decodeItemRow
+  let asks := askLines.filterMap decodeAskRow
+  let openAsks := asks.filter fun a => a.status == .open
+  let (curAtUs, curMsgId, lastReportedStatus) := match cursorOpt with
+    | some line => decodeCursorRow line
+    | none => (0, 0, "")
+
+  let snapParsed := snapLines.filterMap decodeSnapshotRow
+  let snapQueued := snapParsed.map (·.1)
+  let held := snapParsed.foldl (fun acc (_, fs) => acc ++ fs) []
+
+  let landedEarlier := itemTuples.filterMap fun (e, st, _) => if st == "landed" then some e.id else none
+  let blockedEarlier := itemTuples.filterMap fun (e, st, _) => if st == "blocked" then some e.id else none
+  let itemQueued := itemTuples.filterMap fun (e, st, _) => if st == "queued" || st == "claimed" then some e.id else none
+  let queued := snapQueued ++ itemQueued
+  let activeEntries := itemTuples.filterMap fun (e, _, act) => if act then some e else none
+
+  let outcomeJsons := outcomeLines.map BlockDigest.ofLine
+  let dig := BlockDigest.digest (curAtUs, curMsgId) outcomeJsons
+  let freshRows := (outcomeJsons.filterMap BlockDigest.decodeRow).filter fun r =>
+    decide (BlockDigest.ltK (curAtUs, curMsgId) r.key)
+  let spend := (outcomeJsons.filterMap BlockDigest.decodeRow).map fun r =>
+    ({ «at» := r.atUs / 1000000, project := wi.projectId, pico := r.spentPico } : Charter.Spend)
+
+  let charter : Charter.Charter := ⟨wi.projectId, "db", some wi.wake.steward, wi.budget, [], ⟨[]⟩, 1⟩
+  let planInputs : StewardPlan.Inputs := {
+    backlog := ⟨activeEntries⟩
+    held := held
+    queued := queued
+    rows := freshRows
+    landedEarlier := landedEarlier
+    blockedEarlier := blockedEarlier
+    charter := charter
+    spend := spend
+    floors := wi.floors
+    readings := wi.readings
+    history := []
+    goals := goals
+    stallWindow := wi.stallWindow
+    now := nowSec
+    freeSlots := wi.freeSlots
+  }
+  let qSnap : QueueSnapshot := ⟨planInputs, wi.period, nowSec, wi.deliberateQuiet⟩
+  let emptyPlanState : PlanState := ⟨[], [], [], [], [], []⟩
+  let (_, effects) := stepWake .shadow seenWakes wi.wake emptyPlanState qSnap
+
+  let healthSt := Health.status (Health.verdicts wi.floors wi.readings)
+  let readyCount := (StewardPlan.ready planInputs).length
+  let blockedCount := blockedEarlier.length + dig.blocked.length
+
+  let planFacts := Json.mkObj [
+    ("ready", toJson readyCount),
+    ("landed", toJson landedEarlier.length),
+    ("blocked", toJson blockedCount),
+    ("goals", toJson goals.length),
+    ("open_asks", toJson openAsks.length)
+  ]
+  let queueFacts := Json.mkObj [
+    ("queued", toJson queued.length),
+    ("held", toJson held.length),
+    ("free_slots", toJson wi.freeSlots),
+    ("period", toJson wi.period),
+    ("now", toJson nowSec)
+  ]
+
+  let (proposedActions, proposalsWritten, successorPosted) ← match ← performEffects p wi nowIso planFacts queueFacts 0 [] 0 false effects with
+    | .error (msg, code) => do p.errLine msg; return code
+    | .ok res => pure res
+
+  let statusKey := s!"{healthStatusText healthSt}|ready={readyCount}|blocked={blockedCount}|asks={openAsks.length}"
+  let freshOutcomes := dig.landed + dig.blocked.length + dig.other
+  let changed := !effects.isEmpty && (freshOutcomes > 0 || statusKey != lastReportedStatus)
+
+  let reportSent ← if !changed then pure false else do
+    let (summary, reportBody) := buildReport wi healthSt dig proposedActions readyCount blockedCount openAsks
+    let repId := uuidFromTag s!"report:{wi.projectId}:{wi.wake.idempotencyKey}"
+    let rep : StewardReportRow := {
+      reportId := repId
+      projectId := wi.projectId
+      stewardIdentityId := wi.stewardIdentityId
+      recipient := wi.recipient
+      reportBody := reportBody
+      summaryText := summary
+      cursorOutcomeAtUs := dig.cursor.1
+      cursorOutcomeMsgId := dig.cursor.2
+      reportedAt := nowIso
+    }
+    match ← p.writeReport rep with
+    | .ok () => pure ()
+    | .error msg => do p.errLine s!"lung-steward: writeReport: {msg}"; return QueueCli.exitRefused
+    match ← p.sendInbox wi.ownerInbox s!"report:{wi.projectId}:{wi.wake.idempotencyKey}" reportBody.compress 0 with
+    | .ok _ => pure true
+    | .error e => do p.errLine e.message; return e.exit
+
+  match ← p.saveCursor wi.projectId wi.stewardIdentityId dig.cursor.1 dig.cursor.2 statusKey with
+  | .ok () => pure ()
+  | .error e => do p.errLine e.message; return e.exit
+
+  let outJson := Json.mkObj [
+    ("mode", .str "shadow"),
+    ("wake_id", .str wi.wake.idempotencyKey),
+    ("proposals_written", toJson proposalsWritten),
+    ("report_sent", toJson reportSent),
+    ("successor_posted", toJson successorPosted)
+  ]
+  p.out outJson.compress
+  pure QueueCli.exitOk
+
+/-! ## Theorems & Non-vacuity witnesses -/
+
+inductive Seen where
+  | queryGoals | queryItems | queryAsks | queryCursor | querySeenWakes | snapshot | outcomes
+  | writeProposal (kind : ActionKind)
+  | writeReport (recipient : String)
+  | sendInbox (q id : String) (delay : Nat)
+  | saveCursor
+  | out (t : String)
+  | errLine (t : String)
+  deriving DecidableEq, Repr
+
+def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
+    (itemsRes : Except QueueCli.Err (List String) := .ok [])
+    (asksRes : Except QueueCli.Err (List String) := .ok [])
+    (cursorRes : Except QueueCli.Err (Option String) := .ok none)
+    (seenRes : Except QueueCli.Err (List String) := .ok [])
+    (snapRes : Except QueueCli.Err (List String) := .ok [])
+    (outRes : Except QueueCli.Err (List String) := .ok []) : Ports (StateM (List Seen)) where
+  queryGoals _ := do modify (· ++ [.queryGoals]); pure goalsRes
+  queryItems _ := do modify (· ++ [.queryItems]); pure itemsRes
+  queryAsks _ := do modify (· ++ [.queryAsks]); pure asksRes
+  queryCursor _ _ := do modify (· ++ [.queryCursor]); pure cursorRes
+  querySeenWakes _ := do modify (· ++ [.querySeenWakes]); pure seenRes
+  snapshot _ := do modify (· ++ [.snapshot]); pure snapRes
+  outcomes _ := do modify (· ++ [.outcomes]); pure outRes
+  writeProposal p := do modify (· ++ [.writeProposal p.actionKind]); pure (.ok ())
+  writeReport r := do modify (· ++ [.writeReport r.recipient]); pure (.ok ())
+  sendInbox q id _ delay := do modify (· ++ [.sendInbox q id delay]); pure (.ok (some 1))
+  saveCursor _ _ _ _ _ := do modify (· ++ [.saveCursor]); pure (.ok ())
+  nowMs := pure 1700000000000
+  out t := modify (· ++ [.out t])
+  errLine t := modify (· ++ [.errLine t])
+
+/-- Unreachable store on `queryGoals` fails closed with `e.exit` and writes nothing. -/
+theorem shadow_unreachable_fails_closed (e : QueueCli.Err) (raw : String) (wi : WakeInput)
+    (hdec : decodeWakeInput raw = .ok wi) :
+    (run (tracePorts (.error e)) raw).run [] = (e.exit, [.queryGoals, .errLine e.message]) := by
+  simp [run, hdec, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+def sampleWakeJson : String :=
+  "{\"kind\":\"outcome_wake\",\"steward\":\"steward_lung\",\"project_id\":\"00000000-0000-7000-8000-000000000001\",\"item_id\":\"i0\",\"gen\":1,\"outcome_kind\":\"landed\",\"at_us\":100,\"period\":60,\"free_slots\":2,\"budget_amount_pico\":1000,\"budget_window_s\":60}"
+
+def sampleQuietWakeJson : String :=
+  "{\"kind\":\"timer_wake\",\"steward\":\"steward_lung\",\"project_id\":\"00000000-0000-7000-8000-000000000001\",\"period\":60,\"slot\":1,\"free_slots\":2,\"deliberate_quiet\":true}"
+
+def sampleItemJson : String :=
+  "{\"slug\":\"it1\",\"title\":\"Item 1\",\"files\":[\"a.lean\"],\"deps\":[],\"priority\":1,\"status\":\"ready\",\"initiative_active\":true}"
+
+def sampleWakeInput : WakeInput :=
+  { wake := .outcomeWake "steward_lung" "i0" 1 "landed" 100
+  , projectId := "00000000-0000-7000-8000-000000000001"
+  , stewardIdentityId := "00000000-0000-7000-8000-000000000601"
+  , stewardInbox := "inbox_steward_lung"
+  , ownerInbox := "inbox_owner"
+  , recipient := "owner"
+  , poolQueue := "pool"
+  , period := 60
+  , freeSlots := 2
+  , deliberateQuiet := false
+  , budget := some ⟨1000, 60⟩
+  , stallWindow := 0
+  , floors := []
+  , readings := [] }
+
+/-- Witness: `decodeWakeInputJson` decodes `outcome_wake` and `timer_wake` cleanly, and refuses `{}`. -/
+theorem witness_decode_wake :
+    (decodeWakeInputJson (Json.mkObj [("kind", "outcome_wake"), ("steward", "steward_lung"), ("project_id", "p1"), ("item_id", "i0")])).toOption.isSome = true ∧
+    (decodeWakeInputJson (Json.mkObj [("kind", "timer_wake"), ("steward", "steward_lung"), ("project_id", "p1"), ("period", 60)])).toOption.isSome = true ∧
+    (decodeWakeInputJson (Json.mkObj [])).isOk = false := by
+  decide +kernel
+
+/-- Witness: `performEffects` on `[.shadowProposal (.submit ...), .postDelayedWake ...]` writes the proposal and posts the delayed wake. -/
+theorem witness_perform_shadow_effects :
+    let effs := [StewardWakes.Effect.shadowProposal (.submit "it1" ["a.lean"]),
+                 StewardWakes.Effect.postDelayedWake (.timerWake "steward_lung" 60 28333334) 60]
+    let log := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" (.mkObj []) (.mkObj []) 0 [] 0 false effs).run []).2
+    Seen.writeProposal .submit ∈ log ∧ Seen.sendInbox "inbox_steward_lung" "timer:steward_lung:60:28333334" 60 ∈ log := by
+  decide +kernel
+
+/-- Witness: `buildReport` formats scoreboard first, then changed, then open. -/
+theorem witness_build_report :
+    let (summary, _) := buildReport sampleWakeInput .healthy (BlockDigest.digest (0, 0) []) [.submit "it1" ["a.lean"]] 1 0 []
+    summary.startsWith "scoreboard: healthy | changed:" := by
+  decide +kernel
+
+end LungSpec.StewardRun

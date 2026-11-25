@@ -80,6 +80,12 @@ lean_exe «lung-queue» where
   srcDir := "impl"
   moreLinkArgs := #["-s"]
 
+/-- The project steward handler in shadow mode: reads plan state & queue snapshot, runs `StewardWakes`/`StewardPlan`, writes proposals & owner report, posts delayed successor `timerWake`, never sends to `pool`. -/
+lean_exe «lung-steward» where
+  root := `Lung.StewardExe
+  srcDir := "impl"
+  moreLinkArgs := #["-s"]
+
 /-- The pool's supervised worker as a program: prepare one claimed item, run `lung-orchestrate` on it, write the typed report, keep the evidence, destroy what it made (decision 0043). -/
 lean_exe «lung-work» where
   root := `Lung.WorkExe
