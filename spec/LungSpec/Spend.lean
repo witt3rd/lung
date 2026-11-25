@@ -458,5 +458,96 @@ example : resolve Judge.Thresholds.default ⟨1, 3⟩ ⟨0, 1, 1, false⟩ 0 (.a
 example : admit 10 4 6 = true := by decide   -- tier1-allow: `admit` here is this module's function name, not a proof placeholder
 example : admit 10 5 6 = false := by decide   -- tier1-allow: `admit` here is this module's function name, not a proof placeholder
 
+/-! ## Hard-cap human escalation and salvage (`HardCapEscalation`)
+
+When a run reaches its hard ceiling (`LUNG_FUSE_USD`) with partial work in the worktree, instead of silently discarding
+the patch, the worker preserves the patch in `kept/<id>/` and emits a typed escalation record so the harness/steward
+opens a `lung.asks` decision for the owner: *approve another tranche*, *salvage & split*, or *abandon* (silence waits,
+never approves: `LungSpec.PlanState.silence_never_approves`). -/
+
+/-- Owner's decision choices for a hard-cap escalation in `lung.asks`. -/
+inductive EscalationChoice where
+  /-- Grant another spend tranche (in picodollars) and resume from the preserved patch. -/
+  | approveTranche (tranchePico : Pico)
+  /-- Salvage the preserved patch and split the remaining work into follow-up items. -/
+  | salvageAndSplit
+  /-- Abandon the task and discard the remaining work. -/
+  | abandon
+  deriving DecidableEq, Repr
+
+/-- Typed record emitted when a run hits its hard ceiling (`LUNG_FUSE_USD`) and preserves its patch. -/
+structure HardCapEscalation where
+  /-- Pool item identifier (`LUNG_INSTANCE`). -/
+  itemId : String
+  /-- Project / repository name. -/
+  projectId : String
+  /-- Relative path where the patch is preserved (expected `kept/<itemId>/...`). -/
+  patchDir : String
+  /-- Exact spend in picodollars when the fuse stopped the run. -/
+  spentPico : Pico
+  /-- Hard fuse ceiling in picodollars that was reached. -/
+  fusePico : Pico
+  /-- Identifier of the `lung.asks` decision opened for the owner (if opened). -/
+  askId : Option String := none
+  deriving DecidableEq, Repr
+
+/-- Whether an escalation is well-formed: the fuse was actually reached (`fusePico ≤ spentPico`), the fuse is positive,
+and the patch is preserved under `kept/<itemId>/`. -/
+def HardCapEscalation.WellFormed (e : HardCapEscalation) : Prop :=
+  0 < e.fusePico ∧ e.fusePico ≤ e.spentPico ∧ e.patchDir = "kept/" ++ e.itemId ++ "/"
+
+instance (e : HardCapEscalation) : Decidable e.WellFormed := by
+  unfold HardCapEscalation.WellFormed; infer_instance
+
+/-- Resolution of a hard-cap escalation given an optional owner choice (`none` = silence / unanswered ask). -/
+inductive EscalationResolution where
+  /-- Still waiting on the owner; silence never approves or abandons. -/
+  | waiting
+  /-- Resume with a new hard fuse (`fusePico + tranchePico`). -/
+  | resume (newFusePico : Pico)
+  /-- Salvage the preserved patch and split into follow-up items. -/
+  | salvage (patchDir : String)
+  /-- Close as abandoned. -/
+  | abandoned
+  deriving DecidableEq, Repr
+
+/-- Turn an optional owner choice into the next state. Silence (`none`) always yields `waiting`; a tranche approval
+must be strictly positive (`0 < tranchePico`), otherwise it stays `waiting` (fail closed). -/
+def resolveEscalation (e : HardCapEscalation) (choice : Option EscalationChoice) : EscalationResolution :=
+  match choice with
+  | none => .waiting
+  | some (.approveTranche t) => if 0 < t then .resume (e.fusePico + t) else .waiting
+  | some .salvageAndSplit => .salvage e.patchDir
+  | some .abandon => .abandoned
+
+/-- **Silence waits**: an unanswered `lung.asks` decision never approves a new tranche and never abandons the patch. -/
+theorem resolveEscalation_silence_waits (e : HardCapEscalation) :
+    resolveEscalation e none = .waiting := rfl
+
+/-- **Approving a positive tranche strictly raises the fuse** by that tranche. -/
+theorem resolveEscalation_approve_raises (e : HardCapEscalation) (t : Pico) (ht : 0 < t) :
+    resolveEscalation e (some (.approveTranche t)) = .resume (e.fusePico + t) ∧ e.fusePico < e.fusePico + t := by
+  simp [resolveEscalation, ht]
+
+/-- **Salvage & split preserves the exact `kept/<id>/` directory** from a well-formed escalation. -/
+theorem resolveEscalation_salvage_preserves_dir (e : HardCapEscalation) (hwf : e.WellFormed) :
+    resolveEscalation e (some .salvageAndSplit) = .salvage ("kept/" ++ e.itemId ++ "/") := by
+  simp [resolveEscalation, hwf.2.2]
+
+/-- **Non-vacuity witnesses for `HardCapEscalation`**: well-formed record, silence waits, positive tranche raises fuse,
+zero tranche fails closed to `waiting`, salvage keeps `kept/<id>/`, and abandon closes. -/
+theorem hardCapEscalation_witness :
+    let e : HardCapEscalation := {
+      itemId := "item-1", projectId := "proj", patchDir := "kept/item-1/",
+      spentPico := 25000000000000, fusePico := 25000000000000, askId := some "ask-1"
+    }
+    e.WellFormed ∧
+    resolveEscalation e none = .waiting ∧
+    resolveEscalation e (some (.approveTranche 0)) = .waiting ∧
+    resolveEscalation e (some (.approveTranche 10000000000000)) = .resume 35000000000000 ∧
+    resolveEscalation e (some .salvageAndSplit) = .salvage "kept/item-1/" ∧
+    resolveEscalation e (some .abandon) = .abandoned := by
+  refine ⟨by decide, rfl, rfl, rfl, rfl, rfl⟩
+
 end Spend
 end LungSpec

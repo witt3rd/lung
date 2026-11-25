@@ -66,6 +66,8 @@ structure Profile where
   window : Option Nat := none
   /-- The profile's `agent_env`, UNFILTERED: which entries reach the agent is `agentEnv`'s decision. -/
   agentEnv : List (String × String) := []
+  /-- The item's soft allowance (`allowance_usd` / `orchestrate_allowance_usd`), decimal text carried verbatim: never parsed here. Empty falls back to `fuseUsd` for legacy callers. -/
+  allowanceUsd : String := ""
   /-- The item's money fuse (`orchestrate_fuse_usd`), decimal text carried verbatim: never parsed here. -/
   fuseUsd : String := ""
   /-- The profile's `usd_per_mtok_in`, when it names one. -/
@@ -268,9 +270,13 @@ theorem routeMembers_not_task (r : Route) (kv : String × String) (h : kv ∈ ro
 /-- The session switch's member. -/
 def sessionMembers (b : Bool) : List (String × String) := if b then [("LUNG_SESSION", "1")] else []
 
-/-- The fuse itself, carried verbatim. -/
+/-- The effective soft allowance text: `allowanceUsd` when non-empty, else `fuseUsd` for legacy callers. -/
+def effectiveAllowance (p : Profile) : String :=
+  if p.allowanceUsd.isEmpty then p.fuseUsd else p.allowanceUsd
+
+/-- The fuse and soft allowance, carried verbatim. -/
 def fuseCore (i : Input) : List (String × String) :=
-  [("LUNG_ALLOWANCE_USD", i.profile.fuseUsd), ("LUNG_FUSE_USD", i.profile.fuseUsd)]
+  [("LUNG_ALLOWANCE_USD", effectiveAllowance i.profile), ("LUNG_FUSE_USD", i.profile.fuseUsd)]
 
 /-- Each price the profile names, under its own key. -/
 def priceMembers (i : Input) : List (String × String) :=
@@ -884,5 +890,30 @@ theorem oauth_witness :
   · obtain ⟨d, hd, hne⟩ := (oauth_iff _ (hn _)).1 hm
     have : "" = d := by simpa [oauthInput] using hd
     exact hne this.symm
+
+/-- **Distinct soft allowance**: when `allowanceUsd` is non-empty and the run is orchestrated with no `LUNG_ALLOWANCE_USD` in `agent_env`, `resolve` returns `allowanceUsd` (independent of `fuseUsd`). -/
+theorem allowance_distinct_from_fuse (i : Input) (ha : i.profile.allowanceUsd ≠ "") (ho : i.orchestrated = true) :
+    resolve (agentEnv i) "LUNG_ALLOWANCE_USD" = some i.profile.allowanceUsd := by
+  unfold agentEnv oauthMembers
+  have hno : ∀ l, resolve (l ++ (match i.profile.oauthDir with | some d => if d = "" then [] else [(oauthKey, d)] | none => [])) "LUNG_ALLOWANCE_USD" = resolve l "LUNG_ALLOWANCE_USD" := by
+    intro l
+    cases i.profile.oauthDir with
+    | none => simp
+    | some d => by_cases hd : d = "" <;> simp [hd, resolve, oauthKey, List.foldl]
+  rw [hno]
+  unfold agentEnvCore base resolve fuseMembers fuseCore priceMembers effectiveAllowance
+  have hne : i.profile.allowanceUsd.isEmpty = false := by
+    cases h : i.profile.allowanceUsd.isEmpty with
+    | false => rfl
+    | true => exact absurd (String.isEmpty_iff.mp h) ha
+  cases i.profile.priceIn <;> cases i.profile.priceCached <;> cases i.profile.priceOut <;>
+    simp [ho, hne, List.foldl_append, List.foldl]
+
+/-- **`allowance_distinct_from_fuse` can apply**: soft allowance `"2"` and hard fuse `"25"` emit distinct `LUNG_ALLOWANCE_USD=2` and `LUNG_FUSE_USD=25`. -/
+theorem allowance_distinct_witness :
+    let i : Input := { profile := { model := "m", callsPerHour := 60, verifyRounds := 6, allowanceUsd := "2", fuseUsd := "25" },
+                       tid := "t", mesh := "m", scratch := "s", session := false, orchestrated := true }
+    resolve (agentEnv i) "LUNG_ALLOWANCE_USD" = some "2" ∧ resolve (agentEnv i) "LUNG_FUSE_USD" = some "25" := by
+  refine ⟨allowance_distinct_from_fuse _ (by decide) rfl, by decide⟩
 
 end LungSpec.WorkEnv

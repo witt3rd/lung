@@ -206,5 +206,10 @@ print("ok" if d.get("route_class")=="fast" and d.get("route_reasoning")=="none" 
   || fail "I2: pool/task did not pass --class/--reasoning through: rc=$rc $(cat "$T/task.out")"
 rc=0; LUNG_Q="$Q" TMPDIR="$T" timeout 60 pool/task lung "a mechanical one" --done-when "it is done" --class fastt > "$T/task.out" 2>&1 || rc=$?
 [ "$rc" = 2 ] && grep -q "enqueue: refused: the item's route_class 'fastt'" "$T/task.out" && ran_case || fail "I2: pool/task accepted an unknown class: rc=$rc $(cat "$T/task.out")"
+# I4: pool/task passes --allowance-usd and --fuse-usd through
+rc=0; LUNG_Q="$Q" TMPDIR="$T" timeout 60 pool/task lung "a budgeted one" --done-when "it is done" --allowance-usd 2 --fuse-usd 25 > "$T/task.out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && python3 -c 'import json,sys
+d=json.loads(open(sys.argv[1]).read())
+print("ok" if d.get("allowance_usd")=="2" and d.get("fuse_usd")=="25" else "no: "+str(d))' "$T/sent" | grep -qx ok && ran_case   || fail "I4: pool/task did not pass --allowance-usd/--fuse-usd through: rc=$rc $(cat "$T/task.out")"
 ran_done test_route
 echo "enqueue/task refuse an unknown --class/--reasoning at admission and store a known one; route: the two routing questions about the item's own words (the harness's clause cut off), a spec-like intent high and a mechanical one low, an explicit field overriding only itself, a failed judge gives the configured default tagged default, a configured pair unchanged and an unconfigured one resolving upward, and every refusal at admission: ok"

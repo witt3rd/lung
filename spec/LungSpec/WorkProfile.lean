@@ -1,4 +1,5 @@
 import LungSpec.WorkEnv
+import LungSpec.WorkPrompt
 import LungSpec.MemoryBanks
 import Lean.Data.Json
 /-! # WorkProfile: the numbers a worker takes from the host profile, with NO defaults (decision 0043, slice 2; roadmap section 3)
@@ -40,6 +41,8 @@ inductive Refusal where
   | wrongType (key : String)
   /-- A text that must not be empty is empty (the fuse). -/
   | empty (key : String)
+  /-- Soft allowance exceeds hard fuse, or either is not a valid positive decimal dollar amount. -/
+  | badBudget (allowance fuse : String)
   deriving Repr, DecidableEq
 
 /-- A key of an object, when it is present and not `null` (`jq`'s `//` treats `null` as absent). -/
@@ -106,6 +109,42 @@ def fuseOf (j : Json) (cls : Option String) : Except Refusal String :=
   | none => match fieldOf j "orchestrate_fuse_usd" with
     | some v => textOf "orchestrate_fuse_usd" v
     | none => .error (.missing "orchestrate_fuse_usd")
+
+/-- The class's own soft allowance entry, when the item was routed to a class that names one: `classes.<cls>.allowance_usd`. -/
+def classAllowance (j : Json) (cls : Option String) : Option Json :=
+  match cls with
+  | none => none
+  | some c => ((fieldOf j "classes").bind (fun cs => fieldOf cs c)).bind (fun e => fieldOf e "allowance_usd")
+
+/-- **The soft allowance**: the class's own `allowance_usd`, else the host's `orchestrate_allowance_usd`, else `none` (when neither is configured, callers fall back to the fuse). -/
+def allowanceOf (j : Json) (cls : Option String) : Except Refusal (Option String) :=
+  match classAllowance j cls with
+  | some v => (textOf "allowance_usd" v).map some
+  | none => match fieldOf j "orchestrate_allowance_usd" with
+    | some v => (textOf "orchestrate_allowance_usd" v).map some
+    | none => .ok none
+
+/-- Check `0 < allowance ≤ fuse` in exact picodollars; fail closed (`badBudget`) when either is unparseable, `allowance = 0`, or `allowance > fuse`. -/
+def checkBudget (allowance fuse : String) : Except Refusal Unit :=
+  match WorkPrompt.picoOfUsd allowance, WorkPrompt.picoOfUsd fuse with
+  | some a, some f => if 0 < a ∧ a ≤ f then .ok () else .error (.badBudget allowance fuse)
+  | _, _ => .error (.badBudget allowance fuse)
+
+/-- **Resolve per-task + class + host budgets**, enforcing `0 < allowance ≤ fuse` in picodollars.
+Precedence: item `allowance_usd` / `fuse_usd` > class `allowance_usd` / `fuse_usd` > host `orchestrate_allowance_usd` / `orchestrate_fuse_usd`.
+When no soft allowance is configured anywhere, it falls back to the resolved fuse (preserving legacy profiles). -/
+def budgetOf (item prof : Json) (cls : Option String) : Except Refusal (String × String) := do
+  let itemFuse ← optText item "fuse_usd"
+  let fuse ← match itemFuse with
+    | some f => pure f
+    | none => fuseOf prof cls
+  let itemAllowance ← optText item "allowance_usd"
+  let allowanceOpt ← match itemAllowance with
+    | some a => pure (some a)
+    | none => allowanceOf prof cls
+  let allowance := allowanceOpt.getD fuse
+  let _ ← checkBudget allowance fuse
+  pure (allowance, fuse)
 
 /-- The profile, given the fuse its caller chose (the class's or the host's): the required keys in the order `model`, `calls_per_hour`, `verify_rounds`, then the optional ones. -/
 def profileWith (j : Json) (fuse : String) : Except Refusal WorkEnv.Profile :=
@@ -395,6 +434,7 @@ def Refusal.key : Refusal → String
   | .missing k => k
   | .wrongType k => k
   | .empty k => k
+  | .badBudget _ _ => "allowance_usd"
 
 /-- **A profile missing `orchestrate_wall_s` is refused naming it.** -/
 theorem ceilingsOf_refuses_missing_wall (j : Json) (h : fieldOf j "orchestrate_wall_s" = none) :
@@ -475,5 +515,89 @@ theorem breakerCapOf_witness (s : String) (hne : s.isEmpty = false) (hn : s.toNa
   ⟨breakerCapOf_missing none rfl,
    ⟨.empty "LUNG_CALLS_PER_HOUR", rfl, breakerCapOf_refusal_names (some "") (.empty "LUNG_CALLS_PER_HOUR") rfl⟩,
    breakerCapOf_ok s 300 hne hn⟩
+
+/-! ## Per-task and soft/hard budget invariants -/
+
+/-- **A checked budget has `0 < allowance ≤ fuse` in exact picodollars**: `checkBudget` never accepts an unparseable amount, a zero allowance, or `allowance > fuse`. -/
+theorem checkBudget_ok (a f : String) (h : checkBudget a f = .ok ()) :
+    ∃ pa pf, WorkPrompt.picoOfUsd a = some pa ∧ WorkPrompt.picoOfUsd f = some pf ∧ 0 < pa ∧ pa ≤ pf := by
+  unfold checkBudget at h
+  cases ha : WorkPrompt.picoOfUsd a with
+  | none => simp [ha] at h
+  | some pa =>
+    cases hf : WorkPrompt.picoOfUsd f with
+    | none => simp [ha, hf] at h
+    | some pf =>
+      simp only [ha, hf] at h
+      split at h
+      · rename_i hle
+        exact ⟨pa, pf, rfl, rfl, hle.1, hle.2⟩
+      · cases h
+
+/-- **Every budget accepted by `budgetOf` satisfies `0 < allowance ≤ fuse` in picodollars.** -/
+theorem budgetOf_le (item prof : Json) (cls : Option String) (a f : String)
+    (h : budgetOf item prof cls = .ok (a, f)) :
+    ∃ pa pf, WorkPrompt.picoOfUsd a = some pa ∧ WorkPrompt.picoOfUsd f = some pf ∧ 0 < pa ∧ pa ≤ pf := by
+  unfold budgetOf at h
+  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
+  split at h
+  · cases h
+  · split at h
+    · rename_i fv _
+      split at h
+      · cases h
+      · split at h
+        · rename_i av _
+          split at h
+          · cases h
+          · cases h; exact checkBudget_ok _ _ (by assumption)
+        · split at h
+          · cases h
+          · split at h
+            · cases h
+            · cases h; exact checkBudget_ok _ _ (by assumption)
+    · split at h
+      · cases h
+      · split at h
+        · cases h
+        · split at h
+          · rename_i av _
+            split at h
+            · cases h
+            · cases h; exact checkBudget_ok _ _ (by assumption)
+          · split at h
+            · cases h
+            · split at h
+              · cases h
+              · cases h; exact checkBudget_ok _ _ (by assumption)
+
+/-- **An item's `allowance_usd` and `fuse_usd` override both class and host values.** -/
+theorem budgetOf_item_wins (item prof : Json) (cls : Option String) (a f : String)
+    (ha : optText item "allowance_usd" = .ok (some a)) (hf : optText item "fuse_usd" = .ok (some f))
+    (hc : checkBudget a f = .ok ()) : budgetOf item prof cls = .ok (a, f) := by
+  unfold budgetOf
+  simp [Bind.bind, Except.bind, Pure.pure, Except.pure, ha, hf, hc]
+
+/-- **Non-vacuity witnesses for `budgetOf` and `checkBudget_ok`**:
+1. Item overrides beat class and host (`"2"` and `"25"` over class `"7.5"` and host `"5"`).
+2. Class soft/hard values beat host when item has none.
+3. Allowance exceeding fuse (`"10"` > `"5"`) is refused (`badBudget`). -/
+theorem budgetOf_witness :
+    let prof := Json.mkObj [
+      ("orchestrate_allowance_usd", Json.str "1"),
+      ("orchestrate_fuse_usd", Json.str "5"),
+      ("classes", Json.mkObj [("deep", Json.mkObj [("allowance_usd", Json.str "3"), ("fuse_usd", Json.str "10")])])
+    ]
+    let item := Json.mkObj [("allowance_usd", Json.str "2"), ("fuse_usd", Json.str "25")]
+    budgetOf item prof (some "deep") = .ok ("2", "25") ∧
+    budgetOf (Json.mkObj []) prof (some "deep") = .ok ("3", "10") ∧
+    budgetOf (Json.mkObj [("allowance_usd", Json.str "10")]) prof none = .error (.badBudget "10" "5") := by
+  refine ⟨?_, ?_, ?_⟩
+  · exact budgetOf_item_wins _ _ (some "deep") "2" "25" rfl rfl (by
+      have h1 : WorkPrompt.picoOfUsd "2" = some 2000000000000 := by decide +kernel
+      have h2 : WorkPrompt.picoOfUsd "25" = some 25000000000000 := by decide +kernel
+      simp [checkBudget, h1, h2])
+  · rfl
+  · rfl
 
 end LungSpec.WorkProfile
