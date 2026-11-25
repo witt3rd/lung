@@ -8,6 +8,7 @@ import LungSpec.FleetViewRun
 import LungSpec.FleetPublish
 import LungSpec.HealthRun
 import LungSpec.RegisterRun
+import LungSpec.ProviderConfig
 import Lung.Http
 import Std.Time
 /-! # The pool's queue port: the store's verbs over `psql`
@@ -183,6 +184,26 @@ def registerPorts (c : Conn) : LungSpec.RegisterRun.Ports IO where
   out := IO.println
   errLine := IO.eprintln
 
+/-- The ports of `LungSpec.ProviderConfig`: queries `lung.project_providers` and `lung.project_model_routes`, reads files, and executes transactional SQL. -/
+def providerPorts (c : Conn) : LungSpec.ProviderConfig.Ports IO where
+  queryProviders pidOpt := do
+    let filter := match pidOpt with
+      | some pid => s!"where p.project_id = '{pid.replace "'" "''"}'::uuid"
+      | none => ""
+    let sql := s!"select json_build_object('project_id', p.project_id::text, 'project', (select h.payload->>'project' from lung.project_provider_history h where h.project_id = p.project_id order by h.recorded_at desc, h.version desc limit 1), 'provider_ref', p.provider_ref, 'provider_kind', p.provider_kind, 'priority', p.priority, 'credential_source', p.credential_source, 'credential_ref', p.credential_ref, 'allowance_id', p.allowance_id, 'adapter', p.adapter, 'version', p.version) from lung.project_providers p {filter} order by p.project_id, p.priority"
+    pure ((← run c sql []).map LungSpec.QueueCli.rows)
+  queryRoutes pidOpt := do
+    let filter := match pidOpt with
+      | some pid => s!"where r.project_id = '{pid.replace "'" "''"}'::uuid"
+      | none => ""
+    let sql := s!"select json_build_object('project_id', r.project_id::text, 'model_class', r.model_class, 'hop_order', r.hop_order, 'provider_ref', r.provider_ref, 'model_id', r.model_id, 'reasoning', r.reasoning, 'cache_word', r.cache_word, 'is_default', r.is_default, 'version', r.version) from lung.project_model_routes r {filter} order by r.project_id, r.model_class, r.hop_order"
+    pure ((← run c sql []).map LungSpec.QueueCli.rows)
+  readFile path := attempt (IO.FS.readFile path)
+  execSql sql := run c sql []
+  nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  out := IO.println
+  errLine := IO.eprintln
+
 def cancel (c : Conn) (q id : String) : IO (Except Err Bool) := yes c "select lung.cancel(:'q', :'id')" [("q", q), ("id", id)]
 def release (c : Conn) (q : String) (msg : Nat) : IO (Except Err Bool) := yes c "select lung.release(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
 def closeQueue (c : Conn) (q : String) : IO (Except Err Bool) := yes c "select lung.close_queue(:'q')" [("q", q)]
@@ -236,6 +257,8 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   health := LungSpec.HealthRun.exit (fleetPorts c)
   register := (LungSpec.RegisterRun.runRegister (registerPorts c)).map Nat.toUInt32
   registerImport p := (LungSpec.RegisterRun.runImport (registerPorts c) p).map Nat.toUInt32
+  providers proj := (LungSpec.ProviderConfig.runProviders (providerPorts c) proj).map Nat.toUInt32
+  providersImport p := (LungSpec.ProviderConfig.runImport (providerPorts c) p).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=

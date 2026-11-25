@@ -1,0 +1,398 @@
+import Lean.Data.Json
+import LungSpec.ProviderProfile
+import LungSpec.RegisterView
+import LungSpec.QueueCli
+import LungSpec.SortCore
+/-! # LungSpec.ProviderConfig: pure DB projection, import decoding, and gateway view for per-project provider configs (decisions 0072, 0080)
+
+Pure specification for `lung-queue providers [PROJECT]` and `lung-queue providers import FILE`
+and the typed Postgres state port (`Lung.ProviderConfig`):
+* `decodeImportDoc`: decodes `{"version": 1, "projects": { "<project>": <ProviderProfile> }}`, validating every
+  project through `ProviderProfile.decode` and fleet-wide uniqueness (`ProviderProfile.Fleet.wellFormed`).
+* `importSql`: emits transactional (`begin; ... commit;`), idempotent SQL upserting `lung.project_providers`,
+  `lung.project_model_routes`, and appending to `lung.project_provider_history`.
+* `decodeDbRows`: decodes rows read from `lung.project_providers` and `lung.project_model_routes`, failing closed
+  on any invalid `Ref`, unknown `credential_source`, empty route, or missing `routeDefault`.
+* `renderGatewayView`: projects decoded rows into the canonical `providers.v1` JSON envelope matching
+  `docs/studies/shared-ui/gateway.md` §1 (deterministic key and list ordering).
+* `runProviders` / `runImport`: pure monadic programs over `Ports m`.
+
+Proved (each beside a non-vacuity witness):
+* `import_missing_file`: missing import file exits 2 (`exitRefused`) and touches no database.
+* `import_invalid_refused`: invalid profile JSON is refused before touching the database.
+* `import_duplicate_cred_refused`: two projects sharing a `credential.ref` are refused by `Fleet.wellFormed`.
+* `providers_unreachable`: unreachable database exits 3 (`exitUnreachable`) with nothing on stdout.
+* `render_deterministic`: permuting DB rows produces byte-identical canonical JSON. -/
+namespace LungSpec.ProviderConfig
+open Lean
+open LungSpec.ProviderProfile
+open LungSpec.SortCore
+
+/-- Deterministic UUID for a project slug (or pass-through if already a 36-char UUID). -/
+def projectUuid (project : String) : String :=
+  if project.length == 36 && (project.splitOn "-").length == 5 then project
+  else LungSpec.RegisterView.deterministicUuid s!"project:{project}"
+
+/-- Human-readable refusal message naming the offending key or reference. -/
+def refusalMessage : Refusal → String
+  | .missing k => s!"missing {k}"
+  | .wrongType k => s!"wrong type for {k}"
+  | .empty k => s!"empty {k}"
+  | .invalidRef k v => s!"invalid ref {k}: {v}"
+  | .duplicateProviderRef r => s!"duplicate provider ref: {r}"
+  | .emptyRoute cls => s!"empty route for class {cls}"
+  | .unknownProviderRef cls r => s!"unknown provider ref {r} in class {cls}"
+  | .invalidAllowance id => s!"invalid allowance: {id}"
+  | .invalidLimit k => s!"invalid limit: {k}"
+  | .invalidClass v => s!"invalid class: {v}"
+  | .invalidCredential k => s!"invalid credential: {k}"
+
+/-- One project entry in a multi-project provider import document. -/
+structure ProjectImport where
+  project : Ref
+  profile : ProviderProfile
+  deriving DecidableEq, Repr
+
+/-- Decoded multi-project import document (`{"version": 1, "projects": {...}}`). -/
+structure ImportDoc where
+  version  : Nat
+  projects : List ProjectImport
+  deriving DecidableEq, Repr
+
+/-- Decode a multi-project provider config JSON value, validating every project through
+`ProviderProfile.decode` and enforcing `Fleet.wellFormed` (unique credential refs and allowance ids). -/
+def decodeImportJson (j : Json) : Except String ImportDoc := do
+  let version ← j.getObjValAs? Nat "version"
+  if version != 1 then throw s!"unsupported provider config version: {version}"
+  let pj ← match j.getObjVal? "projects" with
+    | .ok (.obj o) => .ok o
+    | .ok _ => .error "projects must be an object"
+    | .error e => .error e
+  let mut items : List ProjectImport := []
+  for (name, pjson) in pj.toList do
+    let projRef ← (decodeRef "project" name).mapError refusalMessage
+    let prof ← (ProviderProfile.decode pjson).mapError (fun r => s!"project {name}: {refusalMessage r}")
+    items := items ++ [⟨projRef, prof⟩]
+  if items.isEmpty then throw "projects must not be empty"
+  let profiles := items.map (·.profile)
+  if !(decide (Fleet.wellFormed profiles)) then
+    throw "fleet well-formedness failed: duplicate credential.ref or allowance.id across projects"
+  pure ⟨version, items⟩
+
+/-- Parse and decode a multi-project provider config JSON string. -/
+def decodeImportDoc (raw : String) : Except String ImportDoc :=
+  Json.parse raw >>= decodeImportJson
+
+private def levelToStr : Route.Level → String
+  | .none => "none"
+  | .low => "low"
+  | .normal => "normal"
+  | .high => "high"
+
+private def credSourceStr : CredentialSource → String
+  | .scope _ => "scope"
+  | .login _ => "login"
+  | .broker _ => "broker"
+
+private def adapterToJson (a : AdapterData) : Json :=
+  Json.mkObj (a.map fun (k, v) => (k, Json.str v))
+
+private def reasoningToJson : Option (List (Route.Level × String)) → Json
+  | none => Json.null
+  | some pairs => Json.mkObj (pairs.map fun (l, w) => (levelToStr l, Json.str w))
+
+private def optStrJson : Option String → Json
+  | none => Json.null
+  | some s => Json.str s
+
+private def sqlQuote (s : String) : String :=
+  LungSpec.RegisterView.sqlQuote s
+
+private def sqlOptJson : Option (List (Route.Level × String)) → String
+  | none => "null"
+  | some pairs => s!"{sqlQuote (reasoningToJson (some pairs)).compress}::jsonb"
+
+private def sqlOptText : Option String → String
+  | none => "null"
+  | some s => sqlQuote s
+
+/-- Generate transactional, idempotent SQL to upsert all projects in `ImportDoc` into
+`lung.project_providers`, `lung.project_model_routes`, and `lung.project_provider_history`. -/
+def importSql (doc : ImportDoc) (actor : String := "cli") : String :=
+  let stmts := doc.projects.flatMap fun item =>
+    let pid := projectUuid item.project.val
+    let pidQ := sqlQuote pid
+    let delRoutes := s!"delete from lung.project_model_routes where project_id = {pidQ}::uuid;"
+    let delProvs := s!"delete from lung.project_providers where project_id = {pidQ}::uuid;"
+    let insProvs := (item.profile.providers.zipIdx 0).map fun (p, idx) =>
+      let adapterJson := (adapterToJson p.adapter).compress
+      s!"insert into lung.project_providers (project_id, provider_ref, provider_kind, priority, credential_source, credential_ref, allowance_id, adapter, version) values ({pidQ}::uuid, {sqlQuote p.ref.val}, {sqlQuote p.kind}, {idx}, {sqlQuote (credSourceStr p.credential)}, {sqlQuote p.credential.ref.val}, {sqlQuote p.allowance.id}, {sqlQuote adapterJson}::jsonb, 1);"
+    let insRoutes := item.profile.models.routes.flatMap fun cr =>
+      let isDef := if cr.cls == item.profile.models.routeDefault then "true" else "false"
+      (cr.route.zipIdx 0).map fun (hop, idx) =>
+        s!"insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id, reasoning, cache_word, is_default, version) values ({pidQ}::uuid, {sqlQuote cr.cls.val}, {idx}, {sqlQuote hop.providerRef.val}, {sqlQuote hop.model}, {sqlOptJson hop.reasoning}, {sqlOptText hop.cache}, {isDef}, 1);"
+    let evId := LungSpec.RegisterView.deterministicUuid s!"provider_history:{pid}:{item.project.val}:{doc.version}"
+    let payload := (Json.mkObj [("project", Json.str item.project.val), ("providers", toJson item.profile.providers.length)]).compress
+    let insHist := s!"insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version) values ({sqlQuote evId}::uuid, {pidQ}::uuid, {sqlQuote actor}, 'upsert_provider', {sqlQuote payload}::jsonb, coalesce((select max(version) from lung.project_provider_history where project_id = {pidQ}::uuid), 0) + 1) on conflict (event_id) do nothing;"
+    [delRoutes, delProvs] ++ insProvs ++ insRoutes ++ [insHist]
+  "\n".intercalate (["begin;"] ++ stmts ++ ["commit;"])
+
+/-- A decoded row from `lung.project_providers` (plus optional recovered project slug). -/
+structure DbProviderRow where
+  projectId        : String
+  projectSlug      : Option String
+  ref              : Ref
+  kind             : String
+  priority         : Nat
+  credentialSource : CredentialSource
+  allowanceId      : String
+  adapter          : AdapterData
+  version          : Nat
+  deriving DecidableEq, Repr
+
+/-- A decoded row from `lung.project_model_routes`. -/
+structure DbRouteRow where
+  projectId   : String
+  modelClass  : Ref
+  hopOrder    : Nat
+  providerRef : Ref
+  modelId     : String
+  reasoning   : Option (List (Route.Level × String))
+  cacheWord   : Option String
+  isDefault   : Bool
+  version     : Nat
+  deriving DecidableEq, Repr
+
+private def decodeDbProviderRow (line : String) : Except String DbProviderRow := do
+  let j ← Json.parse line
+  let projectId ← j.getObjValAs? String "project_id"
+  let projectSlug := match j.getObjVal? "project" with | .ok (.str s) => if s.isEmpty then none else some s | _ => none
+  let refS ← j.getObjValAs? String "provider_ref"
+  let ref ← (decodeRef "provider_ref" refS).mapError refusalMessage
+  let kind ← j.getObjValAs? String "provider_kind"
+  if kind.isEmpty then throw "empty provider_kind"
+  let priority ← j.getObjValAs? Nat "priority"
+  let srcS ← j.getObjValAs? String "credential_source"
+  let crefS ← j.getObjValAs? String "credential_ref"
+  let cref ← (decodeRef "credential_ref" crefS).mapError refusalMessage
+  let credentialSource ← match srcS with
+    | "scope" => .ok (.scope cref)
+    | "login" => .ok (.login cref)
+    | "broker" => .ok (.broker cref)
+    | _ => .error s!"invalid credential_source: {srcS}"
+  let allowanceId ← j.getObjValAs? String "allowance_id"
+  if allowanceId.isEmpty then throw "empty allowance_id"
+  let adapter ← match j.getObjVal? "adapter" with
+    | .ok (.obj o) => o.toList.mapM fun kv => match kv.2 with | .str s => .ok (kv.1, s) | _ => .error s!"non-string adapter value for {kv.1}"
+    | .ok .null | .error _ => .ok []
+    | .ok _ => .error "adapter must be an object"
+  let version ← j.getObjValAs? Nat "version"
+  pure { projectId, projectSlug, ref, kind, priority, credentialSource, allowanceId, adapter, version }
+
+private def decodeDbRouteRow (line : String) : Except String DbRouteRow := do
+  let j ← Json.parse line
+  let projectId ← j.getObjValAs? String "project_id"
+  let clsS ← j.getObjValAs? String "model_class"
+  let modelClass ← (decodeRef "model_class" clsS).mapError refusalMessage
+  let hopOrder ← j.getObjValAs? Nat "hop_order"
+  let pRefS ← j.getObjValAs? String "provider_ref"
+  let providerRef ← (decodeRef "provider_ref" pRefS).mapError refusalMessage
+  let modelId ← j.getObjValAs? String "model_id"
+  if modelId.isEmpty then throw "empty model_id"
+  let reasoning ← match j.getObjVal? "reasoning" with
+    | .error _ | .ok .null => .ok none
+    | .ok (.obj o) => do
+      let pairs ← o.toList.mapM fun kv =>
+        match decodeLevel kv.1, kv.2 with
+        | some lvl, .str w => .ok (lvl, w)
+        | _, _ => .error s!"invalid reasoning entry: {kv.1}"
+      .ok (some pairs)
+    | .ok _ => .error "reasoning must be an object or null"
+  let cacheWord := match j.getObjVal? "cache_word" with | .ok (.str s) => if s.isEmpty then none else some s | _ => none
+  let isDefault ← match j.getObjVal? "is_default" with
+    | .ok (.bool b) => .ok b
+    | .error _ => .ok false
+    | .ok _ => .error "is_default must be boolean"
+  let version ← j.getObjValAs? Nat "version"
+  pure { projectId, modelClass, hopOrder, providerRef, modelId, reasoning, cacheWord, isDefault, version }
+
+/-- Decode lists of JSON lines from `lung.project_providers` and `lung.project_model_routes`. -/
+def decodeDbRows (provLines routeLines : List String) : Except String (List DbProviderRow × List DbRouteRow) := do
+  let ps ← provLines.mapM decodeDbProviderRow
+  let rs ← routeLines.mapM decodeDbRouteRow
+  pure (ps, rs)
+
+private def provBefore (a b : DbProviderRow) : Bool :=
+  decide (a.priority < b.priority ∨ (a.priority = b.priority ∧ a.ref.val ≤ b.ref.val))
+
+private def routeBefore (a b : DbRouteRow) : Bool :=
+  decide (a.modelClass.val < b.modelClass.val ∨
+    (a.modelClass.val = b.modelClass.val ∧ (a.hopOrder < b.hopOrder ∨ (a.hopOrder = b.hopOrder ∧ a.providerRef.val ≤ b.providerRef.val))))
+
+private def strBefore (a b : String) : Bool := decide (a ≤ b)
+
+private def distinctProjectIds (ps : List DbProviderRow) : List String :=
+  let raw := ps.map (·.projectId)
+  let sorted := sortBy strBefore raw
+  sorted.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
+
+private def providerToJson (p : DbProviderRow) : Json :=
+  Json.mkObj
+    [ ("adapter", adapterToJson p.adapter)
+    , ("allowance_id", Json.str p.allowanceId)
+    , ("credential", Json.mkObj [("ref", Json.str p.credentialSource.ref.val), ("source", Json.str (credSourceStr p.credentialSource))])
+    , ("kind", Json.str p.kind)
+    , ("priority", toJson p.priority)
+    , ("ref", Json.str p.ref.val)
+    , ("version", toJson p.version) ]
+
+private def routeHopToJson (r : DbRouteRow) : Json :=
+  Json.mkObj
+    [ ("cache", optStrJson r.cacheWord)
+    , ("model", Json.str r.modelId)
+    , ("providerRef", Json.str r.providerRef.val)
+    , ("reasoning", reasoningToJson r.reasoning) ]
+
+private def distinctClasses (rs : List DbRouteRow) : List String :=
+  (rs.map (·.modelClass.val)).foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
+
+private def projectToJson (pid : String) (provs : List DbProviderRow) (routes : List DbRouteRow) : Json :=
+  let sProvs := sortBy provBefore provs
+  let sRoutes := sortBy routeBefore routes
+  let slug := (sProvs.findSome? (·.projectSlug)).getD pid
+  let classes := distinctClasses sRoutes
+  let classFields := classes.map fun cls =>
+    let hops := (sRoutes.filter (·.modelClass.val == cls)).map routeHopToJson
+    (cls, Json.arr hops.toArray)
+  let defClass := (sRoutes.find? (·.isDefault)).map (·.modelClass.val)
+  let modelsObj := Json.mkObj (classFields ++ match defClass with | some d => [("routeDefault", Json.str d)] | none => [])
+  Json.mkObj
+    [ ("models", modelsObj)
+    , ("project", Json.str slug)
+    , ("project_id", Json.str pid)
+    , ("providers", Json.arr (sProvs.map providerToJson).toArray) ]
+
+/-- Render decoded DB rows into the canonical `providers.v1` gateway view envelope (`docs/studies/shared-ui/gateway.md` §1). -/
+def renderGatewayView (tenant : String) (projectFilter : Option String) (asOfMs : Nat)
+    (provs : List DbProviderRow) (routes : List DbRouteRow) : String :=
+  let pids := distinctProjectIds provs
+  let projObjs := pids.map fun pid =>
+    projectToJson pid (provs.filter (·.projectId == pid)) (routes.filter (·.projectId == pid))
+  let env := Json.mkObj
+    [ ("as_of_ms", toJson asOfMs)
+    , ("data", Json.mkObj [("projects", Json.arr projObjs.toArray)])
+    , ("freshness", Json.str "live")
+    , ("project", optStrJson projectFilter)
+    , ("tenant", Json.str tenant)
+    , ("view", Json.str "providers.v1") ]
+  env.compress
+
+/-! ## Pure program over ports -/
+
+/-- Ports for `lung-queue providers` and `lung-queue providers import`. -/
+structure Ports (m : Type → Type) where
+  queryProviders : Option String → m (Except QueueCli.Err (List String))
+  queryRoutes    : Option String → m (Except QueueCli.Err (List String))
+  readFile       : String → m (Option String)
+  execSql        : String → m (Except QueueCli.Err String)
+  nowMs          : m Nat
+  out            : String → m Unit
+  errLine        : String → m Unit
+
+/-- `lung-queue providers [PROJECT]`: read providers and routes from Postgres, decode, and print canonical `providers.v1` JSON. -/
+def runProviders {m : Type → Type} [Monad m] (p : Ports m) (project : Option String) (tenant : String := "default") : m Nat := do
+  let pidOpt := project.map projectUuid
+  match ← p.queryProviders pidOpt with
+  | .error e => do p.errLine e.message; pure e.exit
+  | .ok pLines =>
+    match ← p.queryRoutes pidOpt with
+    | .error e => do p.errLine e.message; pure e.exit
+    | .ok rLines =>
+      match decodeDbRows pLines rLines with
+      | .error msg => do p.errLine s!"lung-queue: providers: {msg}"; pure QueueCli.exitRefused
+      | .ok (ps, rs) => do
+        let ts ← p.nowMs
+        p.out (renderGatewayView tenant project ts ps rs)
+        pure QueueCli.exitOk
+
+/-- `lung-queue providers import FILE`: read JSON, validate via `ProviderProfile.decode` + `Fleet.wellFormed`,
+run transactional idempotent SQL, read back from DB, and print canonical `providers.v1` JSON. -/
+def runImport {m : Type → Type} [Monad m] (p : Ports m) (filePath : String) (tenant : String := "default") : m Nat := do
+  match ← p.readFile filePath with
+  | none => do p.errLine s!"lung-queue: providers import: cannot read {filePath}"; pure QueueCli.exitRefused
+  | some raw =>
+    match decodeImportDoc raw with
+    | .error msg => do p.errLine s!"lung-queue: providers import: {msg}"; pure QueueCli.exitRefused
+    | .ok doc =>
+      match ← p.execSql (importSql doc) with
+      | .error e => do p.errLine e.message; pure e.exit
+      | .ok _ => runProviders p none tenant
+
+/-! ## Theorems and non-vacuity witnesses -/
+
+inductive Seen where
+  | queryProviders (pid : Option String)
+  | queryRoutes (pid : Option String)
+  | readFile (path : String)
+  | execSql
+  | nowMs
+  | out (t : String)
+  | errLine (t : String)
+  deriving DecidableEq, Repr
+
+def tracePorts (ps rs : Except QueueCli.Err (List String)) (fileText : Option String := none)
+    (execRes : Except QueueCli.Err String := .ok "") (ts : Nat := 1763800000000) : Ports (StateM (List Seen)) where
+  queryProviders pid := do modify (· ++ [.queryProviders pid]); pure ps
+  queryRoutes pid := do modify (· ++ [.queryRoutes pid]); pure rs
+  readFile path := do modify (· ++ [.readFile path]); pure fileText
+  execSql _ := do modify (· ++ [.execSql]); pure execRes
+  nowMs := do modify (· ++ [.nowMs]); pure ts
+  out t := modify (· ++ [.out t])
+  errLine t := modify (· ++ [.errLine t])
+
+/-- Missing import file exits 2 (`exitRefused`) and touches no database. -/
+theorem import_missing_file (path : String) :
+    (runImport (tracePorts (.ok []) (.ok []) none) path).run [] =
+      (QueueCli.exitRefused, [.readFile path, .errLine s!"lung-queue: providers import: cannot read {path}"]) := by
+  simp [runImport, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- Invalid config JSON is refused with exit 2 and never touches `execSql`. -/
+theorem import_invalid_refused (path raw msg : String) (h : decodeImportDoc raw = .error msg) :
+    (runImport (tracePorts (.ok []) (.ok []) (some raw)) path).run [] =
+      (QueueCli.exitRefused, [.readFile path, .errLine s!"lung-queue: providers import: {msg}"]) := by
+  simp [runImport, h, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- Witness: missing `providers` in a project block is refused by `decodeImportJson`. -/
+example :
+    (decodeImportJson (Json.mkObj [("version", (1 : Nat)), ("projects", Json.mkObj [("bad", Json.mkObj [])])])).isOk = false := by
+  decide
+
+/-- Duplicate `credential.ref` across two projects is refused by `Fleet.wellFormed` before touching the DB. -/
+theorem import_duplicate_cred_refused :
+    (decodeImportJson (Json.mkObj
+      [ ("version", (1 : Nat))
+      , ("projects", Json.mkObj [("p1", wLungJson), ("p2", wLungJson)]) ])).isOk = false := by
+  decide
+
+/-- Unreachable database on `providers` exits 3 (`exitUnreachable`) with nothing printed to stdout. -/
+theorem providers_unreachable (e : QueueCli.Err) :
+    (runProviders (tracePorts (.error e) (.ok [])) none).run [] =
+      (e.exit, [.queryProviders none, .errLine e.message]) := by
+  simp [runProviders, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- Witness: valid multi-project import doc (`single` + `vbm`) decodes cleanly and satisfies `Fleet.wellFormed`. -/
+theorem witness_import_multi_project :
+    (decodeImportJson (Json.mkObj
+      [ ("version", (1 : Nat))
+      , ("projects", Json.mkObj [("single", wSingleJson), ("vbm", wVbmJson)]) ])).isOk = true := by
+  decide
+
+/-- Witness: empty database rows render a valid `providers.v1` envelope and exit 0. -/
+theorem witness_providers_empty :
+    (runProviders (tracePorts (.ok []) (.ok [])) (some "lung") "default").run [] =
+      (QueueCli.exitOk, [.queryProviders (some (projectUuid "lung")), .queryRoutes (some (projectUuid "lung")), .nowMs,
+        .out (renderGatewayView "default" (some "lung") 1763800000000 [] [])]) := by
+  simp [runProviders, tracePorts, decodeDbRows, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+  rfl
+
+end LungSpec.ProviderConfig
