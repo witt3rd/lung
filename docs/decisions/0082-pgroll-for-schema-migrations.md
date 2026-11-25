@@ -1,6 +1,6 @@
 # 0082: Adopt `pgroll` for shared Postgres schema migrations
 
-Status: proposed (2026-11-24). Builds on `0062` (core first, then family, then product), `0080` (all state lives in the shared database), and `0081` (no feature flags; replace = delete). Study: `docs/studies/pgroll/spike.md`.
+Status: accepted (2026-11-25). Builds on `0062` (core first, then family, then product), `0080` (all state lives in the shared database), and `0081` (no feature flags; replace = delete). Study: `docs/studies/pgroll/spike.md`.
 
 ## Context
 
