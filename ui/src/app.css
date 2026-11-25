@@ -1,0 +1,27 @@
+:root {
+  --lung-bg: #0b0e14;
+  --lung-surface: #121722;
+  --lung-surface-muted: #181f2e;
+  --lung-border: #263044;
+  --lung-text: #e6edf7;
+  --lung-text-muted: #8b98b0;
+  --lung-accent: #5b9cf6;
+  --lung-status-ok: #34d399;
+  --lung-status-warn: #fbbf24;
+  --lung-status-blocked: #f87171;
+  --lung-status-running: #60a5fa;
+  --lung-radius: 8px;
+  --lung-font-sans: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --lung-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--lung-bg);
+  color: var(--lung-text);
+  font-family: var(--lung-font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+}
+code, .mono { font-family: var(--lung-font-mono); font-size: 12px; }
