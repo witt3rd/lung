@@ -3,6 +3,7 @@
     GatewayClient,
     GatewayError,
     type AskRow,
+    type ChatSessionRow,
     type DecisionsLogData,
     type FleetData,
     type HealthzResult,
@@ -17,10 +18,12 @@
   import DecisionsView from "./lib/DecisionsView.svelte";
   import ProvidersView from "./lib/ProvidersView.svelte";
   import UnderHoodView from "./lib/UnderHoodView.svelte";
+  import StewardChat from "./lib/StewardChat.svelte";
 
   type NavTab =
     | "today"
     | "needs-you"
+    | "chat"
     | "initiatives"
     | "queue"
     | "decisions"
@@ -48,6 +51,7 @@
   let decisionsLogData = $state.raw<DecisionsLogData | null>(null);
   let projectsData = $state.raw<ProjectProviders[] | null>(null);
   let healthData = $state.raw<HealthzResult | null>(null);
+  let chatSessionsData = $state.raw<ChatSessionRow[] | null>(null);
 
   let queueStatus = $state("");
   let queueQuery = $state("");
@@ -65,6 +69,7 @@
 
   const openAsksCount = $derived(asksData?.length ?? todayData?.kpis.needs_you ?? 0);
   const inFlightCount = $derived(todayData?.in_flight.length ?? 0);
+  const knownProjects = $derived((projectsData ?? []).map((p) => p.project));
 
   function setEnvelopeMeta(view: string, t: string | null, asOf: number | null, fresh: string, payload: unknown) {
     lastViewName = view;
@@ -112,6 +117,14 @@
         const res = await client.providers();
         projectsData = res.data.projects;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeTab === "chat") {
+        const [sessRes, provRes] = await Promise.all([
+          client.chatSessions(),
+          projectsData ? Promise.resolve(null) : client.providers().catch(() => null),
+        ]);
+        chatSessionsData = sessRes.data.sessions;
+        if (provRes) projectsData = provRes.data.projects;
+        setEnvelopeMeta(sessRes.view, sessRes.tenant, sessRes.as_of_ms, sessRes.freshness, sessRes);
       } else if (activeTab === "under-hood") {
         healthData = await client.healthz();
         if (healthData.as_of_ms !== null) asOfMs = healthData.as_of_ms;
@@ -120,6 +133,15 @@
       errorMsg = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
       loading = false;
+    }
+  }
+
+  async function refreshChatSessions() {
+    try {
+      const res = await client.chatSessions();
+      chatSessionsData = res.data.sessions;
+    } catch {
+      // ignore transient refresh failure
     }
   }
 
@@ -257,6 +279,17 @@
             <span class="nav-badge warn">{openAsksCount}</span>
           {/if}
         </button>
+        <button
+          type="button"
+          class="nav-item"
+          class:active={activeTab === "chat"}
+          onclick={() => (activeTab = "chat")}
+        >
+          <span>Chat</span>
+          {#if chatSessionsData && chatSessionsData.length > 0}
+            <span class="nav-badge">{chatSessionsData.length}</span>
+          {/if}
+        </button>
       </div>
 
       <div class="nav-section">
@@ -358,6 +391,13 @@
         />
       {:else if activeTab === "needs-you"}
         <NeedsYouView asks={asksData} />
+      {:else if activeTab === "chat"}
+        <StewardChat
+          {client}
+          sessions={chatSessionsData}
+          projects={knownProjects}
+          onSessionsRefresh={refreshChatSessions}
+        />
       {:else if activeTab === "initiatives"}
         <InitiativesView data={registerData} />
       {:else if activeTab === "queue"}

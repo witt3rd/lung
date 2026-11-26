@@ -1,7 +1,7 @@
 // Typed fail-closed client for the local read-only gateway (fleet.v1, register.v1, decisions.v1, providers.v1).
 // Exact pico-dollar integers are decoded as strings/bigint; missing measurements stay null, never 0.
 
-export type ViewName = "today.v1" | "fleet.v1" | "register.v1" | "decisions.v1" | "decisions-log.v1" | "providers.v1";
+export type ViewName = "today.v1" | "fleet.v1" | "register.v1" | "decisions.v1" | "decisions-log.v1" | "providers.v1" | "chat-sessions.v1" | "chat.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -228,6 +228,77 @@ export interface ProjectProviders {
 
 export interface ProvidersData {
   projects: ProjectProviders[];
+}
+
+export interface ChatUsage {
+  prompt_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  spent_pico: string | null;
+  cache_share_millionths: number | null;
+}
+
+export interface ChatSessionRow {
+  session_id: string;
+  steward: string | null;
+  project: string | null;
+  created_at_ms: number | null;
+  updated_at_ms: number;
+  message_count: number;
+  last_seq: number;
+  in_flight: boolean;
+  usage: ChatUsage;
+}
+
+export interface ChatSessionsData {
+  sessions: ChatSessionRow[];
+}
+
+export interface ChatTraceEvent {
+  seq: number;
+  turn: number;
+  kind: string;
+  text?: string | null;
+  tokens?: number | null;
+  id?: string;
+  tool?: string;
+  input?: string;
+  ok?: boolean;
+  output?: string;
+  size?: number;
+  pointer?: string | null;
+  promptTokens?: number;
+  cachedTokens?: number;
+  outputTokens?: number;
+  spentPico?: string | null;
+  outcome?: string;
+  reason?: string | null;
+}
+
+export interface ChatViewData {
+  session_id: string;
+  steward: string | null;
+  project: string | null;
+  status: "idle" | "in_flight";
+  after_seq: number;
+  last_seq: number;
+  events: ChatTraceEvent[];
+  usage: ChatUsage;
+}
+
+export interface SendChatResult {
+  accepted: boolean;
+  status: string;
+  session_id: string;
+  steward: string;
+  project: string | null;
+  mode: "new" | "continue";
+}
+
+export interface ChatStreamFrame {
+  type: "chat-event" | "idle";
+  event?: ChatTraceEvent;
+  last_seq?: number;
 }
 
 export class GatewayError extends Error {
@@ -503,6 +574,78 @@ function decodeProvidersData(raw: unknown): ProvidersData {
   return { projects };
 }
 
+function decodeChatUsage(raw: unknown): ChatUsage {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "chat usage must be object");
+  return {
+    prompt_tokens: asNum(raw.prompt_tokens, "usage.prompt_tokens"),
+    cached_tokens: asNum(raw.cached_tokens, "usage.cached_tokens"),
+    output_tokens: asNum(raw.output_tokens, "usage.output_tokens"),
+    spent_pico: asOptPico(raw.spent_pico, "usage.spent_pico"),
+    cache_share_millionths: asOptNum(raw.cache_share_millionths, "usage.cache_share_millionths"),
+  };
+}
+
+function decodeChatSessionsData(raw: unknown): ChatSessionsData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "chat-sessions.v1 data must be object");
+  const sessions = asArr(raw.sessions, "sessions").map((s, i) => {
+    if (!isObj(s)) throw new GatewayError(502, "decode_error", `sessions[${i}] invalid`);
+    return {
+      session_id: asStr(s.session_id, "session_id"),
+      steward: asOptStr(s.steward, "steward"),
+      project: asOptStr(s.project, "project"),
+      created_at_ms: asOptNum(s.created_at_ms, "created_at_ms"),
+      updated_at_ms: asNum(s.updated_at_ms, "updated_at_ms"),
+      message_count: asNum(s.message_count, "message_count"),
+      last_seq: asNum(s.last_seq, "last_seq"),
+      in_flight: Boolean(s.in_flight),
+      usage: decodeChatUsage(s.usage),
+    };
+  });
+  return { sessions };
+}
+
+function decodeChatEvent(raw: unknown, idx: number): ChatTraceEvent {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `events[${idx}] invalid`);
+  return {
+    seq: asNum(raw.seq, `events[${idx}].seq`),
+    turn: asNum(raw.turn, `events[${idx}].turn`),
+    kind: asStr(raw.kind, `events[${idx}].kind`),
+    text: raw.text === undefined ? undefined : asOptStr(raw.text, `events[${idx}].text`),
+    tokens: raw.tokens === undefined ? undefined : asOptNum(raw.tokens, `events[${idx}].tokens`),
+    id: raw.id === undefined ? undefined : asStr(raw.id, `events[${idx}].id`),
+    tool: raw.tool === undefined ? undefined : asStr(raw.tool, `events[${idx}].tool`),
+    input: raw.input === undefined ? undefined : asStr(raw.input, `events[${idx}].input`),
+    ok: raw.ok === undefined ? undefined : Boolean(raw.ok),
+    output: raw.output === undefined ? undefined : asStr(raw.output, `events[${idx}].output`),
+    size: raw.size === undefined ? undefined : asNum(raw.size, `events[${idx}].size`),
+    pointer: raw.pointer === undefined ? undefined : asOptStr(raw.pointer, `events[${idx}].pointer`),
+    promptTokens: raw.promptTokens === undefined ? undefined : asNum(raw.promptTokens, `events[${idx}].promptTokens`),
+    cachedTokens: raw.cachedTokens === undefined ? undefined : asNum(raw.cachedTokens, `events[${idx}].cachedTokens`),
+    outputTokens: raw.outputTokens === undefined ? undefined : asNum(raw.outputTokens, `events[${idx}].outputTokens`),
+    spentPico: raw.spentPico === undefined ? undefined : asOptPico(raw.spentPico, `events[${idx}].spentPico`),
+    outcome: raw.outcome === undefined ? undefined : asStr(raw.outcome, `events[${idx}].outcome`),
+    reason: raw.reason === undefined ? undefined : asOptStr(raw.reason, `events[${idx}].reason`),
+  };
+}
+
+function decodeChatViewData(raw: unknown): ChatViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "chat.v1 data must be object");
+  const status = asStr(raw.status, "status");
+  if (status !== "idle" && status !== "in_flight") {
+    throw new GatewayError(502, "decode_error", `invalid chat status: ${status}`);
+  }
+  return {
+    session_id: asStr(raw.session_id, "session_id"),
+    steward: asOptStr(raw.steward, "steward"),
+    project: asOptStr(raw.project, "project"),
+    status,
+    after_seq: asNum(raw.after_seq, "after_seq"),
+    last_seq: asNum(raw.last_seq, "last_seq"),
+    events: asArr(raw.events, "events").map(decodeChatEvent),
+    usage: decodeChatUsage(raw.usage),
+  };
+}
+
 /** Exact integer formatting from pico-dollars (1 USD = 10^12 pico-dollars), never via float. */
 export function formatPicoUsd(pico: string | null): string {
   if (pico === null) return "—";
@@ -578,6 +721,40 @@ export class GatewayClient {
   providers(params?: { tenant?: string; project?: string }) {
     return this.fetchView("providers.v1", decodeProvidersData, params);
   }
+  chatSessions(params?: { tenant?: string; project?: string }) {
+    return this.fetchView("chat-sessions.v1", decodeChatSessionsData, params);
+  }
+  async chat(sessionId: string, afterSeq = 0): Promise<ViewEnvelope<"chat.v1", ChatViewData>> {
+    const qs = new URLSearchParams({ session_id: sessionId, after_seq: String(afterSeq) });
+    const res = await fetch(`${this.baseUrl}/v1/views/chat.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "chat.v1", decodeChatViewData);
+  }
+  streamChatUrl(sessionId: string, afterSeq = 0): string {
+    const qs = new URLSearchParams({ session_id: sessionId, after_seq: String(afterSeq) });
+    return `${this.baseUrl}/v1/views/chat.v1/stream?${qs.toString()}`;
+  }
+  async sendChat(payload: { session_id: string; steward: string; project?: string | null; text: string }): Promise<SendChatResult> {
+    const raw = await this.postCommand("/v1/commands/send_chat", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "send_chat response must be object");
+    return {
+      accepted: Boolean(raw.accepted),
+      status: asStr(raw.status, "status"),
+      session_id: asStr(raw.session_id, "session_id"),
+      steward: asStr(raw.steward, "steward"),
+      project: asOptStr(raw.project, "project"),
+      mode: asStr(raw.mode, "mode") as "new" | "continue",
+    };
+  }
+
   async healthz(): Promise<HealthzResult> {
     const res = await fetch(`${this.baseUrl}/healthz`, { headers: { Accept: "application/json" } });
     const body = await res.json().catch(() => null);

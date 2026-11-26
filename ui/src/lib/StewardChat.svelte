@@ -1,0 +1,446 @@
+<script lang="ts">
+  import {
+    GatewayClient,
+    GatewayError,
+    type ChatSessionRow,
+    type ChatTraceEvent,
+    type ChatUsage,
+  } from "./gateway";
+  import Conversation from "./agent-elements/Conversation.svelte";
+  import Message from "./agent-elements/Message.svelte";
+  import Reasoning from "./agent-elements/Reasoning.svelte";
+  import ToolCall from "./agent-elements/ToolCall.svelte";
+  import ContextMeter from "./agent-elements/ContextMeter.svelte";
+
+  interface TurnGroup {
+    turn: number;
+    userText: string | null;
+    notices: string[];
+    reasoning: Array<{ seq: number; text: string | null; tokens: number | null }>;
+    tools: Array<{
+      id: string;
+      tool: string;
+      input: string;
+      status: "pending" | "ok" | "error";
+      output: string | null;
+      size: number | null;
+      pointer: string | null;
+    }>;
+    assistantParts: string[];
+    refusal: string | null;
+    outcome: string | null;
+  }
+
+  let {
+    client,
+    sessions,
+    projects,
+    onSessionsRefresh,
+  }: {
+    client: GatewayClient;
+    sessions: ChatSessionRow[] | null;
+    projects: string[];
+    onSessionsRefresh: () => Promise<void>;
+  } = $props();
+
+  function makeSessionId(): string {
+    return `chat-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  let activeSessionId = $state(makeSessionId());
+  let stewardName = $state("steward");
+  let projectName = $state("");
+  let events = $state.raw<ChatTraceEvent[]>([]);
+  let lastSeq = $state(0);
+  let turnInFlight = $state(false);
+  let sending = $state(false);
+  let draft = $state("");
+  let chatError = $state<string | null>(null);
+  let streamSource: EventSource | null = null;
+
+  const usageSummary = $derived.by((): ChatUsage => {
+    let promptTokens = 0;
+    let cachedTokens = 0;
+    let outputTokens = 0;
+    let spentSum = 0n;
+    let hasPriced = false;
+    for (const ev of events) {
+      if (ev.kind === "usage") {
+        promptTokens += ev.promptTokens ?? 0;
+        cachedTokens += ev.cachedTokens ?? 0;
+        outputTokens += ev.outputTokens ?? 0;
+        if (ev.spentPico && /^\d+$/.test(ev.spentPico)) {
+          spentSum += BigInt(ev.spentPico);
+          hasPriced = true;
+        }
+      }
+    }
+    return {
+      prompt_tokens: promptTokens,
+      cached_tokens: cachedTokens,
+      output_tokens: outputTokens,
+      spent_pico: hasPriced ? spentSum.toString() : null,
+      cache_share_millionths: promptTokens > 0 ? Math.floor((cachedTokens * 1_000_000) / promptTokens) : null,
+    };
+  });
+
+  const turns = $derived.by((): TurnGroup[] => {
+    const byTurn = new Map<number, TurnGroup>();
+    for (const ev of events) {
+      let g = byTurn.get(ev.turn);
+      if (!g) {
+        g = {
+          turn: ev.turn,
+          userText: null,
+          notices: [],
+          reasoning: [],
+          tools: [],
+          assistantParts: [],
+          refusal: null,
+          outcome: null,
+        };
+        byTurn.set(ev.turn, g);
+      }
+      if (ev.kind === "user") {
+        g.userText = ev.text ?? "";
+      } else if (ev.kind === "notice") {
+        if (ev.text) g.notices.push(ev.text);
+      } else if (ev.kind === "thinking") {
+        g.reasoning.push({ seq: ev.seq, text: ev.text ?? null, tokens: ev.tokens ?? null });
+      } else if (ev.kind === "toolCall") {
+        g.tools.push({
+          id: ev.id ?? `tool-${ev.seq}`,
+          tool: ev.tool ?? "tool",
+          input: ev.input ?? "",
+          status: "pending",
+          output: null,
+          size: null,
+          pointer: null,
+        });
+      } else if (ev.kind === "toolResult") {
+        const match = g.tools.find((t) => t.id === ev.id);
+        if (match) {
+          match.status = ev.ok ? "ok" : "error";
+          match.output = ev.output ?? "";
+          match.size = ev.size ?? null;
+          match.pointer = ev.pointer ?? null;
+        }
+      } else if (ev.kind === "assistant") {
+        if (ev.text) g.assistantParts.push(ev.text);
+      } else if (ev.kind === "refusal") {
+        g.refusal = ev.reason ?? "Run refused";
+      } else if (ev.kind === "turnEnd") {
+        g.outcome = ev.outcome ?? "answered";
+      }
+    }
+    return [...byTurn.values()].sort((a, b) => a.turn - b.turn);
+  });
+
+  function closeStream() {
+    if (streamSource) {
+      streamSource.close();
+      streamSource = null;
+    }
+  }
+
+  function appendEvents(incoming: ChatTraceEvent[]) {
+    if (incoming.length === 0) return;
+    const seen = new Set(events.map((e) => e.seq));
+    const merged = [...events];
+    let maxSeq = lastSeq;
+    for (const ev of incoming) {
+      if (!seen.has(ev.seq)) {
+        seen.add(ev.seq);
+        merged.push(ev);
+      }
+      if (ev.seq > maxSeq) maxSeq = ev.seq;
+    }
+    merged.sort((a, b) => a.seq - b.seq);
+    events = merged;
+    lastSeq = maxSeq;
+  }
+
+  function openStream(sessionId: string, afterSeq: number) {
+    closeStream();
+    const es = new EventSource(client.streamChatUrl(sessionId, afterSeq));
+    es.addEventListener("chat-event", (msg) => {
+      try {
+        const parsed = JSON.parse((msg as MessageEvent<string>).data) as { event?: ChatTraceEvent };
+        if (parsed.event) {
+          appendEvents([parsed.event]);
+          if (parsed.event.kind === "turnEnd" || parsed.event.kind === "refusal") {
+            turnInFlight = false;
+            void onSessionsRefresh();
+          }
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    });
+    es.addEventListener("idle", () => {
+      turnInFlight = false;
+    });
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) {
+        streamSource = null;
+      }
+    };
+    streamSource = es;
+  }
+
+  async function selectSession(row: ChatSessionRow) {
+    closeStream();
+    chatError = null;
+    activeSessionId = row.session_id;
+    stewardName = row.steward ?? "steward";
+    projectName = row.project ?? "";
+    events = [];
+    lastSeq = 0;
+    turnInFlight = row.in_flight;
+    try {
+      const res = await client.chat(row.session_id, 0);
+      events = res.data.events;
+      lastSeq = res.data.last_seq;
+      turnInFlight = res.data.status === "in_flight";
+      openStream(row.session_id, res.data.last_seq);
+    } catch (err) {
+      chatError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    }
+  }
+
+  function startNewSession() {
+    closeStream();
+    chatError = null;
+    activeSessionId = makeSessionId();
+    events = [];
+    lastSeq = 0;
+    turnInFlight = false;
+  }
+
+  async function sendMessage(ev: SubmitEvent) {
+    ev.preventDefault();
+    const text = draft.trim();
+    if (!text || sending || turnInFlight) return;
+    sending = true;
+    chatError = null;
+    try {
+      const res = await client.sendChat({
+        session_id: activeSessionId,
+        steward: stewardName.trim() || "steward",
+        project: projectName.trim() || null,
+        text,
+      });
+      draft = "";
+      turnInFlight = true;
+      if (res.mode === "new" || !streamSource) {
+        setTimeout(() => openStream(activeSessionId, lastSeq), 120);
+      }
+      await onSessionsRefresh();
+    } catch (err) {
+      chatError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      sending = false;
+    }
+  }
+
+  $effect(() => {
+    return () => closeStream();
+  });
+</script>
+
+<div class="chat-layout">
+  <aside class="panel chat-sessions" aria-label="Chat sessions">
+    <div class="row-between">
+      <h2>Sessions</h2>
+      <button type="button" class="btn-sm" onclick={startNewSession}>New</button>
+    </div>
+
+    {#if !sessions}
+      <p class="muted">Loading sessions…</p>
+    {:else if sessions.length === 0}
+      <p class="muted">No saved sessions yet.</p>
+    {:else}
+      <ul class="session-list">
+        {#each sessions as s (s.session_id)}
+          <li>
+            <button
+              type="button"
+              class="session-btn"
+              class:active={s.session_id === activeSessionId}
+              onclick={() => selectSession(s)}
+            >
+              <div class="row-between">
+                <span class="mono">{s.steward ?? "steward"}</span>
+                {#if s.in_flight}
+                  <span class="badge running">running</span>
+                {:else}
+                  <span class="badge">{s.message_count}</span>
+                {/if}
+              </div>
+              <div class="muted session-meta">
+                <span>{s.project ?? "no project"}</span>
+                <span>· {s.session_id}</span>
+              </div>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </aside>
+
+  <section class="panel chat-main" aria-label="Steward chat">
+    <div class="panel-head">
+      <div>
+        <h2>Steward Chat</h2>
+        <p class="muted mono">session: {activeSessionId}</p>
+      </div>
+      <div class="filters">
+        <label class="filter-field">
+          <span>Steward</span>
+          <input type="text" bind:value={stewardName} placeholder="steward" disabled={events.length > 0} />
+        </label>
+        <label class="filter-field">
+          <span>Project</span>
+          <select bind:value={projectName} disabled={events.length > 0}>
+            <option value="">(none)</option>
+            {#each projects as p (p)}
+              <option value={p}>{p}</option>
+            {/each}
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <ContextMeter
+      promptTokens={usageSummary.prompt_tokens}
+      cachedTokens={usageSummary.cached_tokens}
+      outputTokens={usageSummary.output_tokens}
+      spentPico={usageSummary.spent_pico}
+      cacheShareMillionths={usageSummary.cache_share_millionths}
+    />
+
+    {#if chatError}
+      <div class="banner-error" role="alert">{chatError}</div>
+    {/if}
+
+    <Conversation
+      itemCount={turns.length}
+      scrollKey={lastSeq}
+      emptyTitle="Start a steward conversation"
+      emptyDescription="Choose a steward and optional project, then send a read-only question."
+    >
+      {#each turns as t (t.turn)}
+        {#if t.userText !== null}
+          <Message role="user" content={t.userText} />
+        {/if}
+
+        {#each t.notices as n, i (i)}
+          <Message role="notice" content={n} />
+        {/each}
+
+        {#if t.reasoning.length > 0 || t.tools.length > 0 || t.assistantParts.length > 0 || t.refusal}
+          <Message
+            role="assistant"
+            author={stewardName || "Steward"}
+            content={t.assistantParts.join("\n\n")}
+          >
+            {#each t.reasoning as r (r.seq)}
+              <Reasoning text={r.text} tokens={r.tokens} />
+            {/each}
+            {#each t.tools as tc (tc.id)}
+              <ToolCall
+                tool={tc.tool}
+                input={tc.input}
+                status={tc.status}
+                output={tc.output}
+                size={tc.size}
+                pointer={tc.pointer}
+              />
+            {/each}
+            {#if t.refusal}
+              <div class="banner-error" role="alert">{t.refusal}</div>
+            {/if}
+          </Message>
+        {/if}
+      {/each}
+    </Conversation>
+
+    <form class="chat-composer" onsubmit={sendMessage}>
+      <textarea
+        rows="2"
+        bind:value={draft}
+        placeholder={turnInFlight ? "Turn in flight…" : "Ask the steward…"}
+        disabled={sending || turnInFlight}
+      ></textarea>
+      <div class="row-between">
+        <span class="muted">
+          {#if turnInFlight}
+            Turn in flight (read-only sandbox)…
+          {:else}
+            Read-only steward session · seq {lastSeq}
+          {/if}
+        </span>
+        <button type="submit" disabled={sending || turnInFlight || !draft.trim()}>
+          {sending ? "Sending…" : "Send"}
+        </button>
+      </div>
+    </form>
+  </section>
+</div>
+
+<style>
+  .chat-layout {
+    display: grid;
+    grid-template-columns: 260px 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+  .session-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .session-btn {
+    width: 100%;
+    text-align: left;
+    background: var(--lung-surface-muted);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    display: grid;
+    gap: 4px;
+    font-weight: 500;
+  }
+  .session-btn.active {
+    border-color: var(--lung-accent);
+  }
+  .session-meta {
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chat-composer {
+    display: grid;
+    gap: 8px;
+  }
+  .chat-composer textarea {
+    width: 100%;
+    background: var(--lung-bg);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-family: inherit;
+    font-size: 13px;
+    resize: vertical;
+  }
+  @media (max-width: 920px) {
+    .chat-layout {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
