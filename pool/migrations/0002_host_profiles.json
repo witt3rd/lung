@@ -1,0 +1,11 @@
+{
+  "name": "0002_host_profiles",
+  "operations": [
+    {
+      "sql": {
+        "up": "create table if not exists lung.host_profiles (\n  host_id           text primary key check (host_id ~ '^[A-Za-z0-9._:/-]+$'),\n  labels            text[] not null default '{}',\n  repos             text[] not null default '{}',\n  repo_urls         jsonb not null default '{}'::jsonb check (jsonb_typeof(repo_urls) = 'object'),\n  repo_url_template text check (repo_url_template is null or (repo_url_template <> '' and position('{name}' in repo_url_template) > 0)),\n  credentials       jsonb not null default '{}'::jsonb check (\n    jsonb_typeof(credentials) = 'object'\n    and not (credentials::text ~* '\"(secret|api_key|password|token|private_key)\"[[:space:]]*:')\n  ),\n  limits            jsonb not null default '{\"calls_per_hour\":300,\"http_ms\":90000,\"py_ms\":600000,\"claim_reserve_gb\":0}'::jsonb check (\n    jsonb_typeof(limits) = 'object'\n    and (limits->>'calls_per_hour') is not null and (limits->>'calls_per_hour')::bigint > 0\n    and (limits->>'http_ms') is not null and (limits->>'http_ms')::bigint > 0\n    and (limits->>'py_ms') is not null and (limits->>'py_ms')::bigint > 0\n    and ((limits->>'fuse_pico') is null or (limits->>'fuse_pico')::bigint > 0)\n    and ((limits->>'claim_reserve_gb') is null or (limits->>'claim_reserve_gb')::bigint >= 0)\n  ),\n  telemetry_sink    jsonb check (\n    telemetry_sink is null or (\n      jsonb_typeof(telemetry_sink) = 'object'\n      and coalesce(telemetry_sink->>'url', '') <> ''\n      and coalesce(telemetry_sink->>'table', '') <> ''\n      and (telemetry_sink->>'batch_size') is not null\n      and (telemetry_sink->>'batch_size')::bigint > 0\n    )\n  ),\n  judge             jsonb check (\n    judge is null or (\n      jsonb_typeof(judge) = 'object'\n      and coalesce(judge->>'model', '') <> ''\n      and coalesce(judge->>'url', '') <> ''\n      and (judge->>'timeout_ms') is not null\n      and (judge->>'timeout_ms')::bigint > 0\n      and not (judge::text ~* '\"(secret|api_key|password|token|private_key)\"[[:space:]]*:')\n    )\n  ),\n  updated_at        timestamptz not null default now()\n);",
+        "down": "drop table if exists lung.host_profiles;"
+      }
+    }
+  ]
+}

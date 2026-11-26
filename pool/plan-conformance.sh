@@ -49,7 +49,7 @@ AU_SAVED=${AU:-postgres}; AU=$OWN
 if [ -z "$own" ]; then echo "*:*:*:$OWN:$op" >> "$T/pgpass"; fi
 
 say "applying plan schema as non-superuser $OWN (rolsuper=$(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))"
-SCHEMA_VER="lung_0001_plan_init"
+SCHEMA_VER="lung_0002_host_profiles"
 USE_PGROLL=0
 if command -v pgroll >/dev/null 2>&1; then
   USE_PGROLL=1
@@ -73,6 +73,8 @@ else
   adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 1"; exit 1; }
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 2 (idempotence)"; exit 1; }
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0002_host_profiles.json" | adm >/dev/null || { echo "FAIL 0002_host_profiles apply 1"; exit 1; }
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0002_host_profiles.json" | adm >/dev/null || { echo "FAIL 0002_host_profiles apply 2 (idempotence)"; exit 1; }
 fi
 
 ok=0; bad=0
@@ -88,11 +90,11 @@ must_fail() {
   fi
 }
 
-# Read-back verification: 14 state tables in lung schema (7 plan + 3 provider_config + 2 steward_shadow + 2 decisions)
-chk "read-back: 14 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links')")" "14"
+# Read-back verification: 15 state tables in lung schema (7 plan + 3 provider_config + 2 steward_shadow + 2 decisions + 1 host_profiles)
+chk "read-back: 15 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles')")" "15"
 chk "read-back: lung.plan_migrations deleted" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name='plan_migrations'")" "0"
 if [ "$USE_PGROLL" = 1 ]; then
-  chk "read-back: pgroll.migrations recorded 0001_plan_init" "$(adm -c "select count(*) from pgroll.migrations where name='0001_plan_init' and done=true")" "1"
+  chk "read-back: pgroll.migrations recorded 0001_plan_init and 0002_host_profiles" "$(adm -c "select count(*) from pgroll.migrations where name in ('0001_plan_init','0002_host_profiles') and done=true")" "2"
   chk "read-back: versioned schema access via search_path" "$(adm -c "select set_config('search_path', '$SCHEMA_VER, public', true); select count(*) from goals")" "0"
 else
   chk "read-back: search_path set_config succeeds for lung" "$(adm -c "select set_config('search_path', 'lung, public', true); select count(*) from goals")" "0"
@@ -257,6 +259,32 @@ must_fail "N57 decisions: non-object sections refused" "insert into lung.decisio
 must_fail "N58 decision_links: self-link refused" "insert into lung.decision_links (from_decision_id, to_decision_id, link_kind) values ('$D1', '$D1', 'amends')"
 must_fail "N59 decision_links: invalid link_kind refused" "insert into lung.decision_links (from_decision_id, to_decision_id, link_kind) values ('$D3', '$D1', 'replaces')"
 must_fail "N60 decision_links: unknown target decision FK refused" "insert into lung.decision_links (from_decision_id, to_decision_id, link_kind) values ('$D1', gen_random_uuid(), 'builds_on')"
+
+# host_profiles: seed valid row + negative tests for every CHECK constraint
+adm >/dev/null <<'SQL' || { echo "FAIL seed host_profiles"; exit 1; }
+  insert into lung.host_profiles (host_id, labels, repos, repo_urls, repo_url_template, credentials, limits, telemetry_sink, judge)
+  values (
+    'worker-01',
+    array['linux', 'x86_64'],
+    array['alpha', 'beta'],
+    '{"beta":"git@forge.example:org/beta.git"}'::jsonb,
+    'git@forge.example:org/{name}.git',
+    '{"oauth-sub":{"project":"alpha","login":{"store":"/var/lib/lung/oauth-store"}},"api-scope":{"project":"alpha","scope":{"launcher":["secret-exec","run","--"],"names":["secret-exec","names"]}}}'::jsonb,
+    '{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"fuse_pico":1000000000000,"claim_reserve_gb":8}'::jsonb,
+    '{"url":"http://127.0.0.1:8443","table":"lung.events","batch_size":64}'::jsonb,
+    '{"model":"decisions-model","url":"http://127.0.0.1:8080/api","timeout_ms":100000}'::jsonb
+  );
+SQL
+chk "host_profiles valid row inserted and updated_at populated" "$(adm -c "select count(*) from lung.host_profiles where host_id='worker-01' and updated_at is not null")" "1"
+
+must_fail "N61 host_profiles: invalid host_id refused" "insert into lung.host_profiles (host_id) values ('bad host;')"
+must_fail "N62 host_profiles: non-object repo_urls refused" "insert into lung.host_profiles (host_id, repo_urls) values ('worker-02', '[]'::jsonb)"
+must_fail "N63 host_profiles: repo_url_template without {name} refused" "insert into lung.host_profiles (host_id, repo_url_template) values ('worker-02', 'git@forge.example:org/fixed.git')"
+must_fail "N64 host_profiles: raw secret key in credentials refused" 'insert into lung.host_profiles (host_id, credentials) values ('worker-02', '{"k":{"project":"alpha","api_key":"raw"}}'::jsonb)'
+must_fail "N65 host_profiles: non-positive limit in limits refused" 'insert into lung.host_profiles (host_id, limits) values ('worker-02', '{"calls_per_hour":0,"http_ms":90000,"py_ms":600000}'::jsonb)'
+must_fail "N66 host_profiles: invalid telemetry_sink (empty url) refused" 'insert into lung.host_profiles (host_id, telemetry_sink) values ('worker-02', '{"url":"","table":"lung.events","batch_size":64}'::jsonb)'
+must_fail "N67 host_profiles: invalid judge (non-positive timeout_ms) refused" 'insert into lung.host_profiles (host_id, judge) values ('worker-02', '{"model":"m","url":"http://127.0.0.1:8080/api","timeout_ms":0}'::jsonb)'
+must_fail "N68 host_profiles: raw secret key in judge refused" 'insert into lung.host_profiles (host_id, judge) values ('worker-02', '{"model":"m","url":"http://127.0.0.1:8080/api","timeout_ms":1000,"api_key":"raw"}'::jsonb)'
 
 AU=$AU_SAVED
 echo "plan-conformance: $ok passed, $bad failed"
