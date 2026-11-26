@@ -1,4 +1,3 @@
-import Lean.Data.Json
 import Lung.PoolRows
 import Lung.DispatchTick
 /-! # The differential test of the pool's chooser: `pool/pool-fold choose` (Python) against `VbmDispatcher.Pool.choose` (Lean)

@@ -1,5 +1,4 @@
 
-import Lean.Data.Json
 import LungSpec
 import LungSpec.RouteRead
 import Lung.Judge

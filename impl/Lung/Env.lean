@@ -1,4 +1,3 @@
-import Lean.Data.Json
 import LungSpec
 import Lung.Llm
 import Lung.Python

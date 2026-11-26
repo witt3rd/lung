@@ -1,4 +1,3 @@
-import Lean.Data.Json
 import LungSpec.Flow
 import LungSpec.FleetProject
 /-! # LungSpec.HealthReport: the fleet's health as proved functions over outcome rows (decisions 0070 V1-V9, 0054; `lung-queue health`)

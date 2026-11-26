@@ -1,4 +1,3 @@
-import Lean.Data.Json
 import LungSpec.Jail
 /-! # The instructions a workspace gives its agent: which files, in which order, which skill wins, what the text says
 

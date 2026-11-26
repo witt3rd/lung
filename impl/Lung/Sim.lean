@@ -14,7 +14,6 @@ import Lung.Llm
 
 import Lung.Http
 import Lung.ClassifyTest
-import Lean.Data.Json
 /-! `lung-sim`: scale and fleet simulations of the verified actor runtime (decision 0007: the agent itself is `lung-agent`, the interpreter over the proved machine).
 
 The first real LLM call through the old verified loop:

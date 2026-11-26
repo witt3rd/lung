@@ -1,4 +1,3 @@
-import Lean.Data.Json
 import LungSpec
 import LandLedger
 /-! # The obligation ledger (decision 0007, section 7)
