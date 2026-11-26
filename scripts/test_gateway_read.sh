@@ -136,12 +136,72 @@ for entry in items:
 print(json.dumps({"items": filtered[offset:offset + limit], "total": len(filtered), "limit": limit, "offset": offset}))
 PY
 ;;
+  *"with target_item as"*) python3 - "$T/item_detail" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+item_id = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("id="):
+        item_id = args[i + 1].split("=", 1)[1]
+print(json.dumps(db.get(item_id, None)))
+PY
+;;
+  *"left join lung.initiatives ini"*) python3 - "$T/initiative_detail" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+slug = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("slug="):
+        slug = args[i + 1].split("=", 1)[1]
+print(json.dumps(db.get(slug, None)))
+PY
+;;
   *"from lung.goals"*) cat "$T/goals" ;;
   *"from lung.initiatives"*) cat "$T/initiatives" ;;
+  *"insert into lung.ask_answers"*) python3 - "$T/ask_state" "\$@" <<'PY'
+import json, sys
+path = sys.argv[1]
+asks = json.load(open(path))
+vars_map = {}
+args = sys.argv[2:]
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+aid = vars_map.get("ask_id", "")
+choice = vars_map.get("choice", "")
+note = vars_map.get("note", "")
+if aid not in asks:
+    print(json.dumps({"found": False, "prior_status": None, "ok": False, "ask_id": aid, "answer_id": None, "status": None, "stage": None, "choice": None, "note": None, "version": None}))
+else:
+    cur = asks[aid]
+    if cur["status"] != "open":
+        print(json.dumps({"found": True, "prior_status": cur["status"], "ok": False, "ask_id": aid, "answer_id": None, "status": None, "stage": None, "choice": None, "note": None, "version": None}))
+    else:
+        cur["status"] = "answered"
+        cur["stage"] = "authorized"
+        cur["version"] = cur.get("version", 1) + 1
+        json.dump(asks, open(path, "w"))
+        print(json.dumps({"found": True, "prior_status": "open", "ok": True, "ask_id": aid, "answer_id": "ans-1", "status": "answered", "stage": "authorized", "choice": choice, "note": note, "version": cur["version"]}))
+PY
+;;
   *"from lung.asks"*) cat "$T/asks" ;;
   *"from lung.decisions"*) cat "$T/decisions" ;;
   *"from lung.project_providers"*) cat "$T/providers" ;;
   *"from lung.project_model_routes"*) cat "$T/routes" ;;
+  *"left join lung.incidents inc"*) python3 - "$T/incident_detail" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+inc_id = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("id="):
+        inc_id = args[i + 1].split("=", 1)[1]
+print(json.dumps(db.get(inc_id, None)))
+PY
+;;
   *"lung.cancel("*) cat "$T/cancel_ans" ;;
   *"begin;"*) cat "$T/sql_log" >/dev/null 2>&1 || true; echo "COMMIT" ;;
 esac
@@ -171,6 +231,18 @@ printf '{"decision_id":"00000000-0000-7000-8000-000000000080","decision_number":
 {"decision_id":"00000000-0000-7000-8000-000000000082","decision_number":82,"scope_type":"project","scope_id":"00000000-0000-7000-8000-000000000001","areas":["migrations"],"title":"Adopt pgroll","status":"accepted","decided_at":"2026-11-25T00:00:00Z","decided_by":"00000000-0000-7000-8000-000000002001","sections":{"context":"c","decision":"d","consequences":"q","open_questions":"","alternatives_considered":""},"design_doc_refs":[]}
 ' > "$T/decisions"
 echo "t" > "$T/cancel_ans"
+cat > "$T/item_detail" <<'JSON'
+{"a":{"item":{"id":"a","slug":"a","title":"first","status":"ready","priority":5,"files":["src/main.lean"],"initiative_slug":"I-01","initiative_title":"First","created_at":1000,"updated_at":1000},"outcome":{"msg_id":1,"host":"h1","at":1000,"outcome":"blocked","kind":"runFailed","what":"lease lapsed","landed_sha":null,"spent_pico":"12","wall_seconds":8,"cause":{"cause":"leaseLapsed"}},"lineage":[{"lineage_id":"lin-1","item_id":"a-retry","supersedes_item_id":"a","resolved_by_item_id":"a-retry","resolved_by_commit":"abc9999","remediation_note":"auto-retried","created_at":1010}],"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999"}}}
+JSON
+cat > "$T/incident_detail" <<'JSON'
+{"inc-1":{"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999","created_at":900,"resolved_at":1020},"occurrences":[{"occurrence_id":"occ-1","q":"pool","msg_id":1,"item_id":"a","created_at":1000}],"fix_item":{"item_id":"fix-1","slug":"fix-1","title":"Harden lease renewal","status":"landed"}}}
+JSON
+cat > "$T/initiative_detail" <<'JSON'
+{"I-01":{"initiative":{"initiative_id":"ini-1","slug":"I-01","goal_slug":"P0","title":"First","summary":"active","status":"waiting_decision","next_step":"wait_for_ask","next_step_note":"Waiting for decision","waiting_on_kind":"ask","waiting_on_ref":"A-1","waiting_ask_id":"A-1","priority":0,"progress_evidence":[]},"items":[{"item_id":"a","slug":"a","title":"first","status":"ready","priority":5}],"open_asks":[{"ask_id":"A-1","question":"Approve?","reason_code":"clarification","why_yours":"Policy gate","worst_consequence":{"cost":"low"},"options":[{"id":"approve","label":"Approve"}],"silence_default":"wait","status":"open","stage":"proposed","floored":false,"priority_rank":0}]}}
+JSON
+cat > "$T/ask_state" <<'JSON'
+{"A-1":{"status":"open","stage":"proposed","version":1}}
+JSON
 
 jq -n '{id:"h1", queue:{host:"x", port:6000, db:"d"}, fleet_bucket_seconds:100000000000}' > "$T/profile.json"
 
@@ -238,6 +310,28 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/decisions-log.v1?q=82")
 [ "$code" = 200 ] && jq -e '.data.total == 1 and .data.items[0].decision_number == 82' "$T/body" >/dev/null && ran_case || fail "decisions-log.v1 number filter failed ($code): $(cat "$T/body")"
 
+# 6b2. Detail views: item.v1, incident.v1, initiative.v1 (200, 400 missing param, 404 not found)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=a")
+[ "$code" = 200 ] && jq -e '.view == "item.v1" and .data.item.id == "a" and .data.outcome.kind == "runFailed" and (.data.lineage | length) == 1 and .data.lineage[0].resolved_by_commit == "abc9999" and .data.incident.incident_id == "inc-1"' "$T/body" >/dev/null && ran_case || fail "item.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "item.v1 missing id did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=missing")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "item.v1 missing item did not return 404 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/incident.v1?id=inc-1")
+[ "$code" = 200 ] && jq -e '.view == "incident.v1" and .data.incident.incident_id == "inc-1" and .data.incident.resolved_by_commit == "abc9999" and (.data.occurrences | length) == 1 and .data.fix_item.item_id == "fix-1"' "$T/body" >/dev/null && ran_case || fail "incident.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/incident.v1?id=missing")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "incident.v1 missing incident did not return 404 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/initiative.v1?slug=I-01")
+[ "$code" = 200 ] && jq -e '.view == "initiative.v1" and .data.initiative.slug == "I-01" and (.data.items | length) == 1 and (.data.open_asks | length) == 1 and .data.open_asks[0].ask_id == "A-1"' "$T/body" >/dev/null && ran_case || fail "initiative.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/initiative.v1?slug=missing")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "initiative.v1 missing slug did not return 404 ($code)"
+
 # 6c. /v1/views/today.v1
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/today.v1")
 [ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) >= 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
@@ -272,6 +366,19 @@ echo "f" > "$T/cancel_ans"
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"missing"}' "http://127.0.0.1:$PORT/v1/commands/cancel")
 [ "$code" = 409 ] && ran_case || fail "missing cancel id did not return 409 ($code)"
 echo "t" > "$T/cancel_ans"
+
+# 7b2. POST /v1/commands/answer_ask (400 missing fields, 404 unknown ask, 200 answer, 409 already answered)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"ask_id":"","choice":"approve"}' "http://127.0.0.1:$PORT/v1/commands/answer_ask")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "answer_ask empty ask_id did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"ask_id":"missing","choice":"approve"}' "http://127.0.0.1:$PORT/v1/commands/answer_ask")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "answer_ask missing ask did not return 404 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"ask_id":"A-1","choice":"approve","note":"looks good"}' "http://127.0.0.1:$PORT/v1/commands/answer_ask")
+[ "$code" = 200 ] && jq -e '.ok == true and .ask_id == "A-1" and .status == "answered" and .stage == "authorized" and .choice == "approve" and .note == "looks good" and .version == 2' "$T/body" >/dev/null && ran_case || fail "answer_ask valid failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"ask_id":"A-1","choice":"reject"}' "http://127.0.0.1:$PORT/v1/commands/answer_ask")
+[ "$code" = 409 ] && jq -e '.error == "not_applied"' "$T/body" >/dev/null && ran_case || fail "answer_ask repeat did not return 409 ($code): $(cat "$T/body")"
 
 # 7c. POST /v1/commands/providers-import (valid -> 200 providers.v1, invalid -> 400)
 cat > "$T/prov_import.json" <<'JSON'
@@ -383,7 +490,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done

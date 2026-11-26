@@ -66,6 +66,47 @@ async function runLungQueue(bin: string, args: string[], parseJson = true): Prom
   }
 }
 
+async function runPsql(sql: string, vars: Array<[string, string]>): Promise<CmdResult> {
+  const rawBin = (process.env.LUNG_POOL_PSQL || "psql").trim();
+  const parts = rawBin.split(/\s+/).filter(Boolean);
+  const cmd = parts[0] || "psql";
+  const args = [
+    ...parts.slice(1),
+    "-X",
+    "-qtA",
+    "-v",
+    "ON_ERROR_STOP=1",
+    ...vars.flatMap(([k, v]) => ["-v", `${k}=${v}`]),
+  ];
+  return new Promise((resolve) => {
+    const child = execFile(cmd, args, { maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        const e = err as { code?: number | string; message?: string };
+        const rawCode = typeof e.code === "number" ? e.code : 1;
+        const mappedCode = rawCode === 2 ? 3 : 2;
+        const msg = (stderr && stderr.trim()) || e.message || "psql failed";
+        resolve({ ok: false, code: mappedCode, error: msg });
+        return;
+      }
+      const trimmed = stdout.trim();
+      if (!trimmed) {
+        resolve({ ok: true, code: 0, json: null });
+        return;
+      }
+      try {
+        resolve({ ok: true, code: 0, json: JSON.parse(trimmed) });
+      } catch {
+        resolve({ ok: false, code: 2, error: "invalid JSON from store" });
+      }
+    });
+    child.stdin?.end(`${sql}\n`);
+  });
+}
+
+function isNonEmptyParam(v: unknown): v is string {
+  return typeof v === "string" && v.trim().length > 0 && !/[\r\n\0]/.test(v);
+}
+
 function corsHeaders(req: http.IncomingMessage, cfg: GatewayConfig): Record<string, string> {
   const origin = req.headers.origin ?? "";
   const isLocalOrigin =
@@ -398,8 +439,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
   const readCache = new Map<string, ReadCacheEntry>();
   const inFlightTurns = new Map<string, { pid: number | undefined; started_at_ms: number }>();
 
-  async function runCachedView(args: string[], refresh: boolean): Promise<CmdResult> {
-    const key = JSON.stringify(args);
+  async function runCachedWith(key: string, fn: () => Promise<CmdResult>, refresh: boolean): Promise<CmdResult> {
     const now = Date.now();
     if (!refresh) {
       const hit = readCache.get(key);
@@ -408,13 +448,21 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       }
       if (hit) readCache.delete(key);
     }
-    const r = await runLungQueue(cfg.lungQueueBin, args, true);
+    const r = await fn();
     if (r.ok) {
       readCache.set(key, { expiresAt: Date.now() + READ_CACHE_TTL_MS, result: r });
     } else {
       readCache.delete(key);
     }
     return r;
+  }
+
+  async function runCachedView(args: string[], refresh: boolean): Promise<CmdResult> {
+    return runCachedWith(JSON.stringify(args), () => runLungQueue(cfg.lungQueueBin, args, true), refresh);
+  }
+
+  async function runCachedPsql(key: string, sql: string, vars: Array<[string, string]>, refresh: boolean): Promise<CmdResult> {
+    return runCachedWith(key, () => runPsql(sql, vars), refresh);
   }
 
   return http.createServer(async (req, res) => {
@@ -656,6 +704,225 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       const r = await runCachedView(args, refresh);
       if (!r.ok) return failClosed(res, headers, "providers.v1", r);
       return sendJson(res, 200, headers, r.json);
+    }
+
+    if (url.pathname === "/v1/views/item.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const itemId = url.searchParams.get("id") ?? "";
+      if (!isNonEmptyParam(itemId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "item.v1", detail: "id is required" });
+      }
+      const sql = `with target_item as (
+  select it.item_id, it.slug, it.title, it.status, it.priority, it.files,
+    extract(epoch from it.created_at)::bigint as created_at,
+    extract(epoch from it.updated_at)::bigint as updated_at,
+    ini.slug as initiative_slug, ini.title as initiative_title
+  from lung.items it
+  left join lung.initiatives ini on ini.initiative_id = it.initiative_id
+  where it.item_id::text = :'id' or it.slug = :'id'
+  limit 1
+),
+latest_out as (
+  select o.msg_id, o.host, floor(extract(epoch from o.at))::bigint as at, o.body
+  from lung.outcome o
+  left join pgmq.a_pool a on a.msg_id = o.msg_id
+  where o.q = 'pool' and (o.msg_id::text = :'id' or coalesce(a.message->>'id', '') = :'id'
+    or exists (select 1 from target_item ti where coalesce(a.message->>'id', '') in (ti.item_id::text, ti.slug)))
+  order by o.at desc limit 1
+),
+lineage_rows as (
+  select jsonb_build_object(
+    'lineage_id', il.lineage_id::text,
+    'item_id', il.item_id::text,
+    'supersedes_item_id', il.supersedes_item_id::text,
+    'resolved_by_item_id', il.resolved_by_item_id::text,
+    'resolved_by_commit', il.resolved_by_commit,
+    'remediation_note', il.remediation_note,
+    'created_at', floor(extract(epoch from il.created_at))::bigint
+  ) as obj
+  from lung.item_lineage il
+  where il.item_id::text = :'id' or il.supersedes_item_id::text = :'id' or il.resolved_by_item_id::text = :'id'
+     or exists (select 1 from target_item ti where il.item_id = ti.item_id or il.supersedes_item_id = ti.item_id or il.resolved_by_item_id = ti.item_id)
+  order by il.created_at asc
+),
+linked_inc as (
+  select inc.incident_id::text as incident_id, inc.pattern_key, inc.title, inc.status,
+    inc.fix_item_id::text as fix_item_id, inc.resolved_by_commit
+  from lung.incident_occurrences io
+  join lung.incidents inc on inc.incident_id = io.incident_id
+  where io.item_id = :'id'
+     or exists (select 1 from target_item ti where io.item_id in (ti.item_id::text, ti.slug))
+     or exists (select 1 from latest_out lo where io.q = 'pool' and io.msg_id = lo.msg_id)
+  order by io.created_at desc limit 1
+)
+select case
+  when not exists (select 1 from target_item) and not exists (select 1 from latest_out) then null
+  else jsonb_build_object(
+    'item', coalesce(
+      (select jsonb_build_object(
+        'id', ti.item_id::text, 'slug', ti.slug, 'title', ti.title, 'status', ti.status,
+        'priority', ti.priority, 'files', ti.files,
+        'initiative_slug', ti.initiative_slug, 'initiative_title', ti.initiative_title,
+        'created_at', ti.created_at, 'updated_at', ti.updated_at
+      ) from target_item ti),
+      (select jsonb_build_object(
+        'id', :'id', 'slug', :'id',
+        'title', split_part(coalesce(nullif(lo.body->>'what', ''), lo.body->>'intent', ''), E'\n', 1),
+        'status', coalesce(lo.body->>'outcome', 'unknown'),
+        'priority', 0, 'files', '[]'::jsonb,
+        'initiative_slug', null, 'initiative_title', null,
+        'created_at', lo.at, 'updated_at', lo.at
+      ) from latest_out lo)
+    ),
+    'outcome', (select jsonb_build_object(
+      'msg_id', lo.msg_id, 'host', lo.host, 'at', lo.at,
+      'outcome', lo.body->>'outcome', 'kind', lo.body->>'kind',
+      'what', lo.body->>'what', 'landed_sha', lo.body->>'landedSha',
+      'spent_pico', lo.body->>'spentPico', 'wall_seconds', lo.body->>'wallS',
+      'cause', lo.body->'cause'
+    ) from latest_out lo),
+    'lineage', coalesce((select jsonb_agg(obj) from lineage_rows), '[]'::jsonb),
+    'incident', (select to_jsonb(li) from linked_inc li)
+  )
+end::text`;
+      const r = await runCachedPsql(JSON.stringify(["item.v1", itemId.trim()]), sql, [["id", itemId.trim()]], refresh);
+      if (!r.ok) return failClosed(res, headers, "item.v1", r);
+      if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "item.v1", detail: "item not found" });
+      return sendJson(res, 200, headers, {
+        view: "item.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: r.json,
+      });
+    }
+
+    if (url.pathname === "/v1/views/incident.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const incidentId = url.searchParams.get("id") ?? "";
+      if (!isNonEmptyParam(incidentId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "incident.v1", detail: "id is required" });
+      }
+      const sql = `select case
+  when inc.incident_id is null then null
+  else jsonb_build_object(
+    'incident', jsonb_build_object(
+      'incident_id', inc.incident_id::text,
+      'pattern_key', inc.pattern_key,
+      'title', inc.title,
+      'status', inc.status,
+      'fix_item_id', inc.fix_item_id::text,
+      'resolved_by_commit', inc.resolved_by_commit,
+      'created_at', floor(extract(epoch from inc.created_at))::bigint,
+      'resolved_at', case when inc.resolved_at is null then null else floor(extract(epoch from inc.resolved_at))::bigint end
+    ),
+    'occurrences', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'occurrence_id', io.occurrence_id::text,
+        'q', io.q,
+        'msg_id', io.msg_id,
+        'item_id', io.item_id,
+        'created_at', floor(extract(epoch from io.created_at))::bigint
+      ) order by io.created_at desc)
+      from lung.incident_occurrences io where io.incident_id = inc.incident_id
+    ), '[]'::jsonb),
+    'fix_item', (
+      select jsonb_build_object(
+        'item_id', it.item_id::text,
+        'slug', it.slug,
+        'title', it.title,
+        'status', it.status
+      )
+      from lung.items it where it.item_id = inc.fix_item_id
+    )
+  )
+end::text
+from (select null::uuid as dummy) d
+left join lung.incidents inc on inc.incident_id::text = :'id'`;
+      const r = await runCachedPsql(JSON.stringify(["incident.v1", incidentId.trim()]), sql, [["id", incidentId.trim()]], refresh);
+      if (!r.ok) return failClosed(res, headers, "incident.v1", r);
+      if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "incident.v1", detail: "incident not found" });
+      return sendJson(res, 200, headers, {
+        view: "incident.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: r.json,
+      });
+    }
+
+    if (url.pathname === "/v1/views/initiative.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const slug = url.searchParams.get("slug") ?? "";
+      if (!isNonEmptyParam(slug)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "initiative.v1", detail: "slug is required" });
+      }
+      const sql = `select case
+  when ini.initiative_id is null then null
+  else jsonb_build_object(
+    'initiative', jsonb_build_object(
+      'initiative_id', ini.initiative_id::text,
+      'slug', ini.slug,
+      'goal_slug', case when g.slug = 'unassigned' then null else g.slug end,
+      'title', ini.title,
+      'summary', ini.summary,
+      'status', ini.status,
+      'next_step', ini.next_step,
+      'next_step_note', ini.next_step_note,
+      'waiting_on_kind', ini.waiting_on_kind,
+      'waiting_on_ref', ini.waiting_on_ref,
+      'waiting_ask_id', ini.waiting_ask_id::text,
+      'priority', ini.priority,
+      'progress_evidence', ini.progress_evidence
+    ),
+    'items', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'item_id', it.item_id::text,
+        'slug', it.slug,
+        'title', it.title,
+        'status', it.status,
+        'priority', it.priority
+      ) order by it.priority asc, it.slug asc)
+      from lung.items it where it.initiative_id = ini.initiative_id
+    ), '[]'::jsonb),
+    'open_asks', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'ask_id', a.ask_id::text,
+        'question', a.question,
+        'reason_code', a.reason_code,
+        'why_yours', a.why_yours,
+        'worst_consequence', a.worst_consequence,
+        'options', a.options,
+        'silence_default', a.silence_default,
+        'status', a.status,
+        'stage', a.stage,
+        'floored', a.floored,
+        'priority_rank', a.priority_rank
+      ) order by a.priority_rank asc, a.ask_id asc)
+      from lung.asks a
+      where a.status = 'open'
+        and (a.ask_id = ini.waiting_ask_id
+             or a.evidence_refs->>'initiative_slug' = ini.slug
+             or a.evidence_refs->>'initiative_id' = ini.initiative_id::text)
+    ), '[]'::jsonb)
+  )
+end::text
+from (select null::uuid as dummy) d
+left join lung.initiatives ini on ini.slug = :'slug' or ini.initiative_id::text = :'slug'
+left join lung.goals g on g.goal_id = ini.goal_id`;
+      const r = await runCachedPsql(JSON.stringify(["initiative.v1", slug.trim()]), sql, [["slug", slug.trim()]], refresh);
+      if (!r.ok) return failClosed(res, headers, "initiative.v1", r);
+      if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "initiative.v1", detail: "initiative not found" });
+      return sendJson(res, 200, headers, {
+        view: "initiative.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: r.json,
+      });
     }
 
     if (url.pathname === "/v1/views/chat-sessions.v1") {
@@ -957,6 +1224,87 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       const r = await runLungQueue(cfg.lungQueueBin, ["cancel", queue, id], false);
       if (!r.ok) return failClosed(res, headers, "cancel", r);
       return sendJson(res, 200, headers, { ok: true, id, queue });
+    }
+
+    if (url.pathname === "/v1/commands/answer_ask") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      if (!isNonEmptyParam(b.ask_id)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "ask_id must be a non-empty string" });
+      }
+      if (!isNonEmptyParam(b.choice)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "choice must be a non-empty string" });
+      }
+      if (b.note !== undefined && b.note !== null && typeof b.note !== "string") {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "note must be a string" });
+      }
+      const askId = b.ask_id.trim();
+      const choice = b.choice.trim();
+      const note = typeof b.note === "string" ? b.note : "";
+      const sql = `with target as (
+  select ask_id, status, floored, stage
+  from lung.asks
+  where ask_id::text = :'ask_id'
+  for update
+),
+inserted as (
+  insert into lung.ask_answers (answer_id, ask_id, responder_kind, choice, note)
+  select gen_random_uuid(), t.ask_id, 'human', :'choice', :'note'
+  from target t
+  where t.status = 'open'
+  returning answer_id, ask_id, choice, note, answered_at
+),
+updated as (
+  update lung.asks a
+  set status = 'answered',
+      stage = 'authorized',
+      current_answer_id = i.answer_id,
+      version = a.version + 1,
+      updated_at = now()
+  from inserted i
+  where a.ask_id = i.ask_id
+  returning a.ask_id::text as ask_id, a.status, a.stage, a.current_answer_id::text as answer_id, a.version
+)
+select jsonb_build_object(
+  'found', exists(select 1 from target),
+  'prior_status', (select status from target limit 1),
+  'ok', exists(select 1 from updated),
+  'ask_id', coalesce((select ask_id from updated limit 1), :'ask_id'),
+  'answer_id', (select answer_id from updated limit 1),
+  'status', (select status from updated limit 1),
+  'stage', (select stage from updated limit 1),
+  'choice', (select choice from inserted limit 1),
+  'note', (select note from inserted limit 1),
+  'version', (select version from updated limit 1)
+)::text`;
+      const r = await runPsql(sql, [["ask_id", askId], ["choice", choice], ["note", note]]);
+      if (!r.ok) return failClosed(res, headers, "answer_ask", r);
+      const ans = objOf(r.json);
+      if (!ans.found) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "answer_ask", detail: "ask not found" });
+      }
+      if (!ans.ok) {
+        return sendJson(res, 409, headers, { error: "not_applied", view: "answer_ask", detail: `ask is ${String(ans.prior_status ?? "not open")}` });
+      }
+      return sendJson(res, 200, headers, {
+        ok: true,
+        ask_id: String(ans.ask_id ?? askId),
+        answer_id: String(ans.answer_id ?? ""),
+        status: String(ans.status ?? "answered"),
+        stage: String(ans.stage ?? "authorized"),
+        choice: String(ans.choice ?? choice),
+        note: String(ans.note ?? note),
+        version: typeof ans.version === "number" ? ans.version : 1,
+      });
     }
 
     if (url.pathname === "/v1/commands/providers-import") {

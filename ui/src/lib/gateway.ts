@@ -1,7 +1,18 @@
 // Typed fail-closed client for the local read-only gateway (fleet.v1, register.v1, decisions.v1, providers.v1).
 // Exact pico-dollar integers are decoded as strings/bigint; missing measurements stay null, never 0.
 
-export type ViewName = "today.v1" | "fleet.v1" | "register.v1" | "decisions.v1" | "decisions-log.v1" | "providers.v1" | "chat-sessions.v1" | "chat.v1";
+export type ViewName =
+  | "today.v1"
+  | "fleet.v1"
+  | "register.v1"
+  | "decisions.v1"
+  | "decisions-log.v1"
+  | "providers.v1"
+  | "chat-sessions.v1"
+  | "chat.v1"
+  | "item.v1"
+  | "incident.v1"
+  | "initiative.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -299,6 +310,135 @@ export interface ChatStreamFrame {
   type: "chat-event" | "idle";
   event?: ChatTraceEvent;
   last_seq?: number;
+}
+
+export interface ItemLineageEntry {
+  lineage_id: string;
+  item_id: string;
+  supersedes_item_id: string | null;
+  resolved_by_item_id: string | null;
+  resolved_by_commit: string | null;
+  remediation_note: string;
+  created_at: number;
+}
+
+export interface ItemOutcomeDetail {
+  msg_id: number;
+  host: string;
+  at: number;
+  outcome: string | null;
+  kind: string | null;
+  what: string | null;
+  landed_sha: string | null;
+  spent_pico: string | null;
+  wall_seconds: number | null;
+  cause: unknown;
+}
+
+export interface ItemLinkedIncident {
+  incident_id: string;
+  pattern_key: string;
+  title: string;
+  status: string;
+  fix_item_id: string | null;
+  resolved_by_commit: string | null;
+}
+
+export interface ItemDetailData {
+  item: {
+    id: string;
+    slug: string;
+    title: string;
+    status: string;
+    priority: number;
+    files: string[];
+    initiative_slug: string | null;
+    initiative_title: string | null;
+    created_at: number;
+    updated_at: number;
+  };
+  outcome: ItemOutcomeDetail | null;
+  lineage: ItemLineageEntry[];
+  incident: ItemLinkedIncident | null;
+}
+
+export interface IncidentOccurrenceRow {
+  occurrence_id: string;
+  q: string;
+  msg_id: number | null;
+  item_id: string;
+  created_at: number;
+}
+
+export interface IncidentDetailData {
+  incident: {
+    incident_id: string;
+    pattern_key: string;
+    title: string;
+    status: "open" | "investigating" | "fix_queued" | "resolved";
+    fix_item_id: string | null;
+    resolved_by_commit: string | null;
+    created_at: number;
+    resolved_at: number | null;
+  };
+  occurrences: IncidentOccurrenceRow[];
+  fix_item: {
+    item_id: string;
+    slug: string;
+    title: string;
+    status: string;
+  } | null;
+}
+
+export interface InitiativeAskDetail {
+  ask_id: string;
+  question: string;
+  reason_code: string;
+  why_yours: string;
+  worst_consequence: Record<string, unknown>;
+  options: unknown[];
+  silence_default: "wait" | "decline_and_park";
+  status: AskRow["status"];
+  stage: "proposed" | "authorized" | "executed" | "verified";
+  floored: boolean;
+  priority_rank: number;
+}
+
+export interface InitiativeDetailData {
+  initiative: {
+    initiative_id: string;
+    slug: string;
+    goal_slug: string | null;
+    title: string;
+    summary: string;
+    status: string;
+    next_step: string;
+    next_step_note: string;
+    waiting_on_kind: string;
+    waiting_on_ref: string;
+    waiting_ask_id: string | null;
+    priority: number;
+    progress_evidence: unknown[];
+  };
+  items: Array<{
+    item_id: string;
+    slug: string;
+    title: string;
+    status: string;
+    priority: number;
+  }>;
+  open_asks: InitiativeAskDetail[];
+}
+
+export interface AnswerAskResult {
+  ok: boolean;
+  ask_id: string;
+  answer_id: string;
+  status: string;
+  stage: string;
+  choice: string;
+  note: string;
+  version: number;
 }
 
 export class GatewayError extends Error {
@@ -628,6 +768,162 @@ function decodeChatEvent(raw: unknown, idx: number): ChatTraceEvent {
   };
 }
 
+function decodeItemDetailData(raw: unknown): ItemDetailData {
+  if (!isObj(raw) || !isObj(raw.item)) throw new GatewayError(502, "decode_error", "item.v1 data must be object");
+  const it = raw.item;
+  const outcome = raw.outcome == null
+    ? null
+    : (() => {
+        if (!isObj(raw.outcome)) throw new GatewayError(502, "decode_error", "item.v1 outcome invalid");
+        const o = raw.outcome;
+        return {
+          msg_id: asNum(o.msg_id, "outcome.msg_id"),
+          host: asStr(o.host, "outcome.host"),
+          at: asNum(o.at, "outcome.at"),
+          outcome: asOptStr(o.outcome, "outcome.outcome"),
+          kind: asOptStr(o.kind, "outcome.kind"),
+          what: asOptStr(o.what, "outcome.what"),
+          landed_sha: asOptStr(o.landed_sha, "outcome.landed_sha"),
+          spent_pico: asOptPico(o.spent_pico, "outcome.spent_pico"),
+          wall_seconds: o.wall_seconds == null ? null : typeof o.wall_seconds === "string" ? Number(o.wall_seconds) : asNum(o.wall_seconds, "outcome.wall_seconds"),
+          cause: o.cause ?? null,
+        };
+      })();
+  const lineage = asArr(raw.lineage, "lineage").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `lineage[${idx}] invalid`);
+    return {
+      lineage_id: asStr(entry.lineage_id, `lineage[${idx}].lineage_id`),
+      item_id: asStr(entry.item_id, `lineage[${idx}].item_id`),
+      supersedes_item_id: asOptStr(entry.supersedes_item_id, `lineage[${idx}].supersedes_item_id`),
+      resolved_by_item_id: asOptStr(entry.resolved_by_item_id, `lineage[${idx}].resolved_by_item_id`),
+      resolved_by_commit: asOptStr(entry.resolved_by_commit, `lineage[${idx}].resolved_by_commit`),
+      remediation_note: asStr(entry.remediation_note, `lineage[${idx}].remediation_note`),
+      created_at: asNum(entry.created_at, `lineage[${idx}].created_at`),
+    };
+  });
+  const incident = raw.incident == null
+    ? null
+    : (() => {
+        if (!isObj(raw.incident)) throw new GatewayError(502, "decode_error", "item.v1 incident invalid");
+        const inc = raw.incident;
+        return {
+          incident_id: asStr(inc.incident_id, "incident.incident_id"),
+          pattern_key: asStr(inc.pattern_key, "incident.pattern_key"),
+          title: asStr(inc.title, "incident.title"),
+          status: asStr(inc.status, "incident.status"),
+          fix_item_id: asOptStr(inc.fix_item_id, "incident.fix_item_id"),
+          resolved_by_commit: asOptStr(inc.resolved_by_commit, "incident.resolved_by_commit"),
+        };
+      })();
+  return {
+    item: {
+      id: asStr(it.id, "item.id"),
+      slug: asStr(it.slug, "item.slug"),
+      title: asStr(it.title, "item.title"),
+      status: asStr(it.status, "item.status"),
+      priority: asNum(it.priority, "item.priority"),
+      files: asArr(it.files, "item.files").map((f, idx) => asStr(f, `item.files[${idx}]`)),
+      initiative_slug: asOptStr(it.initiative_slug, "item.initiative_slug"),
+      initiative_title: asOptStr(it.initiative_title, "item.initiative_title"),
+      created_at: asNum(it.created_at, "item.created_at"),
+      updated_at: asNum(it.updated_at, "item.updated_at"),
+    },
+    outcome,
+    lineage,
+    incident,
+  };
+}
+
+function decodeIncidentDetailData(raw: unknown): IncidentDetailData {
+  if (!isObj(raw) || !isObj(raw.incident)) throw new GatewayError(502, "decode_error", "incident.v1 data must be object");
+  const inc = raw.incident;
+  const occurrences = asArr(raw.occurrences, "occurrences").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `occurrences[${idx}] invalid`);
+    return {
+      occurrence_id: asStr(entry.occurrence_id, `occurrences[${idx}].occurrence_id`),
+      q: asStr(entry.q, `occurrences[${idx}].q`),
+      msg_id: asOptNum(entry.msg_id, `occurrences[${idx}].msg_id`),
+      item_id: asStr(entry.item_id, `occurrences[${idx}].item_id`),
+      created_at: asNum(entry.created_at, `occurrences[${idx}].created_at`),
+    };
+  });
+  const fix_item = raw.fix_item == null
+    ? null
+    : (() => {
+        if (!isObj(raw.fix_item)) throw new GatewayError(502, "decode_error", "incident.v1 fix_item invalid");
+        return {
+          item_id: asStr(raw.fix_item.item_id, "fix_item.item_id"),
+          slug: asStr(raw.fix_item.slug, "fix_item.slug"),
+          title: asStr(raw.fix_item.title, "fix_item.title"),
+          status: asStr(raw.fix_item.status, "fix_item.status"),
+        };
+      })();
+  return {
+    incident: {
+      incident_id: asStr(inc.incident_id, "incident.incident_id"),
+      pattern_key: asStr(inc.pattern_key, "incident.pattern_key"),
+      title: asStr(inc.title, "incident.title"),
+      status: asStr(inc.status, "incident.status") as IncidentDetailData["incident"]["status"],
+      fix_item_id: asOptStr(inc.fix_item_id, "incident.fix_item_id"),
+      resolved_by_commit: asOptStr(inc.resolved_by_commit, "incident.resolved_by_commit"),
+      created_at: asNum(inc.created_at, "incident.created_at"),
+      resolved_at: asOptNum(inc.resolved_at, "incident.resolved_at"),
+    },
+    occurrences,
+    fix_item,
+  };
+}
+
+function decodeInitiativeDetailData(raw: unknown): InitiativeDetailData {
+  if (!isObj(raw) || !isObj(raw.initiative)) throw new GatewayError(502, "decode_error", "initiative.v1 data must be object");
+  const ini = raw.initiative;
+  const items = asArr(raw.items, "items").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `items[${idx}] invalid`);
+    return {
+      item_id: asStr(entry.item_id, `items[${idx}].item_id`),
+      slug: asStr(entry.slug, `items[${idx}].slug`),
+      title: asStr(entry.title, `items[${idx}].title`),
+      status: asStr(entry.status, `items[${idx}].status`),
+      priority: asNum(entry.priority, `items[${idx}].priority`),
+    };
+  });
+  const open_asks = asArr(raw.open_asks, "open_asks").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `open_asks[${idx}] invalid`);
+    return {
+      ask_id: asStr(entry.ask_id, `open_asks[${idx}].ask_id`),
+      question: asStr(entry.question, `open_asks[${idx}].question`),
+      reason_code: asStr(entry.reason_code, `open_asks[${idx}].reason_code`),
+      why_yours: asStr(entry.why_yours, `open_asks[${idx}].why_yours`),
+      worst_consequence: isObj(entry.worst_consequence) ? entry.worst_consequence : {},
+      options: asArr(entry.options, `open_asks[${idx}].options`),
+      silence_default: asStr(entry.silence_default, `open_asks[${idx}].silence_default`) as InitiativeAskDetail["silence_default"],
+      status: asStr(entry.status, `open_asks[${idx}].status`) as AskRow["status"],
+      stage: asStr(entry.stage, `open_asks[${idx}].stage`) as InitiativeAskDetail["stage"],
+      floored: Boolean(entry.floored),
+      priority_rank: asNum(entry.priority_rank, `open_asks[${idx}].priority_rank`),
+    };
+  });
+  return {
+    initiative: {
+      initiative_id: asStr(ini.initiative_id, "initiative.initiative_id"),
+      slug: asStr(ini.slug, "initiative.slug"),
+      goal_slug: asOptStr(ini.goal_slug, "initiative.goal_slug"),
+      title: asStr(ini.title, "initiative.title"),
+      summary: asStr(ini.summary, "initiative.summary"),
+      status: asStr(ini.status, "initiative.status"),
+      next_step: asStr(ini.next_step, "initiative.next_step"),
+      next_step_note: asStr(ini.next_step_note, "initiative.next_step_note"),
+      waiting_on_kind: asStr(ini.waiting_on_kind, "initiative.waiting_on_kind"),
+      waiting_on_ref: asStr(ini.waiting_on_ref, "initiative.waiting_on_ref"),
+      waiting_ask_id: asOptStr(ini.waiting_ask_id, "initiative.waiting_ask_id"),
+      priority: asNum(ini.priority, "initiative.priority"),
+      progress_evidence: asArr(ini.progress_evidence, "initiative.progress_evidence"),
+    },
+    items,
+    open_asks,
+  };
+}
+
 function decodeChatViewData(raw: unknown): ChatViewData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "chat.v1 data must be object");
   const status = asStr(raw.status, "status");
@@ -721,6 +1017,48 @@ export class GatewayClient {
   providers(params?: { tenant?: string; project?: string }) {
     return this.fetchView("providers.v1", decodeProvidersData, params);
   }
+  async itemDetail(id: string): Promise<ViewEnvelope<"item.v1", ItemDetailData>> {
+    const qs = new URLSearchParams({ id });
+    const res = await fetch(`${this.baseUrl}/v1/views/item.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "item.v1", decodeItemDetailData);
+  }
+  async incidentDetail(id: string): Promise<ViewEnvelope<"incident.v1", IncidentDetailData>> {
+    const qs = new URLSearchParams({ id });
+    const res = await fetch(`${this.baseUrl}/v1/views/incident.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "incident.v1", decodeIncidentDetailData);
+  }
+  async initiativeDetail(slug: string): Promise<ViewEnvelope<"initiative.v1", InitiativeDetailData>> {
+    const qs = new URLSearchParams({ slug });
+    const res = await fetch(`${this.baseUrl}/v1/views/initiative.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "initiative.v1", decodeInitiativeDetailData);
+  }
   chatSessions(params?: { tenant?: string; project?: string }) {
     return this.fetchView("chat-sessions.v1", decodeChatSessionsData, params);
   }
@@ -799,6 +1137,21 @@ export class GatewayClient {
       ok: Boolean(raw.ok),
       id: asStr(raw.id, "id"),
       queue: asStr(raw.queue, "queue"),
+    };
+  }
+
+  async answerAsk(payload: { ask_id: string; choice: string; note?: string }): Promise<AnswerAskResult> {
+    const raw = await this.postCommand("/v1/commands/answer_ask", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "answer_ask response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      ask_id: asStr(raw.ask_id, "ask_id"),
+      answer_id: asStr(raw.answer_id, "answer_id"),
+      status: asStr(raw.status, "status"),
+      stage: asStr(raw.stage, "stage"),
+      choice: asStr(raw.choice, "choice"),
+      note: asStr(raw.note, "note"),
+      version: asNum(raw.version, "version"),
     };
   }
 
