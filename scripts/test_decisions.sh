@@ -59,12 +59,13 @@ rc=0; runq decisions import docs/decisions || rc=$?
 
 jq -e '.view == "decisions.v1" and .freshness == "live" and .project == null and (.data.decisions | length) >= 1' "$T/out" >/dev/null && ran_case || fail "import output did not match decisions.v1 envelope"
 
-# Verify 0080 is present as accepted, ordered by decision_number, and proposed 0082 is excluded
+# Verify 0080 and 0082 are present as accepted, ordered by decision_number, and proposed 0083 is excluded
 jq -e '
   (.data.decisions | map(.decision_number)) as $nums |
   ($nums == ($nums | sort)) and
   ($nums | index(80) != null) and
-  ($nums | index(82) == null) and
+  ($nums | index(82) != null) and
+  ($nums | index(83) == null) and
   (.data.decisions | all(.status == "accepted"))
 ' "$T/out" >/dev/null && ran_case || fail "imported binding decisions failed ordering/status check"
 
