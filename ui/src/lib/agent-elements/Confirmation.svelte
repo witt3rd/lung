@@ -68,12 +68,17 @@
     padding: 12px 14px;
     display: grid;
     gap: 10px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .ae-confirm-head {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
+    min-width: 0;
   }
   .ae-confirm-title {
     font-size: 13px;
@@ -84,6 +89,7 @@
     font-size: 11px;
     font-weight: 600;
     border: 1px solid var(--ui-border, var(--lung-border));
+    white-space: nowrap;
   }
   .ae-confirm-pending {
     color: var(--ui-status-warn, var(--lung-status-warn));

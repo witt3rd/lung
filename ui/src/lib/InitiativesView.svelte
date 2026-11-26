@@ -135,18 +135,25 @@
   .group-stack {
     display: grid;
     gap: 20px;
+    min-width: 0;
   }
   .goal-group {
     border: 1px solid var(--lung-border);
     border-radius: 6px;
     padding: 12px 14px;
     background: var(--lung-surface-muted);
+    min-width: 0;
   }
   .goal-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
     margin-bottom: 10px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .goal-header h3 {
     margin: 0;
@@ -171,5 +178,8 @@
     flex-wrap: wrap;
     gap: 18px;
     font-size: 13px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 </style>

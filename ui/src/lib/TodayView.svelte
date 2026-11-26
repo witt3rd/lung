@@ -169,6 +169,9 @@
     text-align: left;
     display: grid;
     gap: 6px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .kpi-interactive {
     cursor: pointer;
@@ -205,12 +208,14 @@
     padding: 0;
     display: grid;
     gap: 8px;
+    min-width: 0;
   }
   .attention-row {
     width: 100%;
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
     gap: 12px;
     text-align: left;
     background: var(--lung-surface-muted);
@@ -220,6 +225,9 @@
     padding: 10px 12px;
     cursor: pointer;
     font-weight: 500;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .attention-row:hover {
     border-color: var(--lung-accent);
@@ -227,12 +235,14 @@
   .row-main {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 10px;
     min-width: 0;
+    flex: 1 1 240px;
   }
   .attention-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 </style>

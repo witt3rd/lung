@@ -72,6 +72,7 @@
     border-radius: 6px;
     background: var(--ui-bg, var(--lung-bg));
     overflow: hidden;
+    min-width: 0;
   }
   .ae-tool-head {
     width: 100%;
@@ -125,10 +126,14 @@
     border-top: 1px solid var(--ui-border, var(--lung-border));
     display: grid;
     gap: 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .ae-tool-section {
     display: grid;
     gap: 4px;
+    min-width: 0;
   }
   .ae-tool-label {
     display: flex;

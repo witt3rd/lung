@@ -65,6 +65,8 @@ input, select {
   padding: 6px 10px;
   font-family: inherit;
   font-size: 13px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .panel {
@@ -84,7 +86,11 @@ input, select {
   align-items: flex-start;
   gap: 16px;
   flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
+.panel-head > * { min-width: 0; }
 .panel-head p { margin: 0; font-size: 13px; }
 
 .filters {
@@ -92,12 +98,15 @@ input, select {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .filter-field {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 13px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .banner-error {
@@ -106,6 +115,9 @@ input, select {
   color: #fecaca;
   padding: 10px 14px;
   border-radius: var(--lung-radius);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .table-wrap {
@@ -144,8 +156,23 @@ th {
 .badge.warn { color: var(--lung-status-warn); border-color: var(--lung-status-warn); }
 .badge.ready { color: var(--lung-status-ok); border-color: var(--lung-status-ok); }
 
-.row-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.confirm-row { display: inline-flex; gap: 6px; align-items: center; }
+.row-between {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.confirm-row {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+}
 
 .pager {
   display: flex;
@@ -153,8 +180,11 @@ th {
   align-items: center;
   gap: 12px;
   padding-top: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 .pager-actions {
   display: flex;
   gap: 8px;
+  min-width: 0;
 }

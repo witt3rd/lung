@@ -53,6 +53,9 @@
     padding: 14px 16px;
     display: grid;
     gap: 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .ask-badges {
     display: flex;

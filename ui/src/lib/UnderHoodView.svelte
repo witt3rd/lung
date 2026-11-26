@@ -80,6 +80,7 @@
   .hood-grid {
     display: grid;
     gap: 16px;
+    min-width: 0;
   }
   .hood-card {
     background: var(--lung-surface-muted);
@@ -88,6 +89,9 @@
     padding: 14px 16px;
     display: grid;
     gap: 10px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .hood-card h3 {
     margin: 0;
@@ -99,12 +103,16 @@
     grid-template-columns: 120px 1fr;
     gap: 8px 12px;
     margin: 0;
+    min-width: 0;
   }
   .kv dt {
     color: var(--lung-text-muted);
   }
   .kv dd {
     margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .raw-json {
     margin: 0;
@@ -115,6 +123,7 @@
     max-height: 420px;
     overflow: auto;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
     word-break: break-word;
   }
 </style>

@@ -45,6 +45,7 @@
     border-radius: 6px;
     background: var(--ui-bg, var(--lung-bg));
     overflow: hidden;
+    min-width: 0;
   }
   .ae-disclosure-btn {
     width: 100%;

@@ -177,6 +177,8 @@
     display: flex;
     gap: 6px;
     align-items: center;
+    flex-wrap: wrap;
+    min-width: 0;
   }
   .decision-list {
     list-style: none;
@@ -184,18 +186,21 @@
     padding: 0;
     display: grid;
     gap: 8px;
+    min-width: 0;
   }
   .decision-item {
     border: 1px solid var(--lung-border);
     border-radius: 6px;
     background: var(--lung-surface-muted);
     overflow: hidden;
+    min-width: 0;
   }
   .decision-summary {
     width: 100%;
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
     gap: 12px;
     padding: 12px 14px;
     background: transparent;
@@ -204,6 +209,9 @@
     text-align: left;
     cursor: pointer;
     font-weight: 500;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .decision-summary:hover {
     background: rgba(91, 156, 246, 0.06);
@@ -211,19 +219,22 @@
   .decision-main {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 10px;
     min-width: 0;
+    flex: 1 1 240px;
   }
   .decision-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .decision-meta {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
-    flex-shrink: 0;
+    min-width: 0;
   }
   .decision-body {
     border-top: 1px solid var(--lung-border);
@@ -231,6 +242,9 @@
     padding: 14px 16px;
     display: grid;
     gap: 12px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .decision-facts {
     display: flex;
@@ -248,6 +262,8 @@
   .doc-section p {
     margin: 0;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     line-height: 1.5;
   }
 </style>

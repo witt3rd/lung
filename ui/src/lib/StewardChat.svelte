@@ -394,6 +394,7 @@
     grid-template-columns: 260px 1fr;
     gap: 16px;
     align-items: start;
+    min-width: 0;
   }
   .session-list {
     list-style: none;
@@ -401,6 +402,7 @@
     padding: 0;
     display: grid;
     gap: 8px;
+    min-width: 0;
   }
   .session-btn {
     width: 100%;
@@ -413,15 +415,18 @@
     display: grid;
     gap: 4px;
     font-weight: 500;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .session-btn.active {
     border-color: var(--lung-accent);
   }
   .session-meta {
     font-size: 11px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .chat-composer {
     display: grid;

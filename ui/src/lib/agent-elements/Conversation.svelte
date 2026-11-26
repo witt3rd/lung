@@ -67,6 +67,7 @@
     display: grid;
     gap: 12px;
     align-content: start;
+    min-width: 0;
   }
   .ae-empty {
     margin: auto;

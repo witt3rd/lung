@@ -243,6 +243,8 @@
     display: flex;
     gap: 6px;
     align-items: center;
+    flex-wrap: wrap;
+    min-width: 0;
   }
   .drawer-backdrop {
     position: fixed;
@@ -274,12 +276,15 @@
     gap: 10px 12px;
     margin: 0;
     font-size: 13px;
+    min-width: 0;
   }
   .detail-kv dt {
     color: var(--lung-text-muted);
   }
   .detail-kv dd {
     margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
     word-break: break-word;
   }
   .drawer-actions {

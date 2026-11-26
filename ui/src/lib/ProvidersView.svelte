@@ -74,6 +74,7 @@
   .project-grid {
     display: grid;
     gap: 16px;
+    min-width: 0;
   }
   .project-card {
     background: var(--lung-surface-muted);
@@ -82,6 +83,9 @@
     padding: 16px;
     display: grid;
     gap: 12px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .project-card h3 {
     margin: 0 0 2px;

@@ -559,19 +559,25 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
     gap: 16px;
     border-bottom: 1px solid var(--lung-border);
     padding-bottom: 14px;
+    min-width: 0;
   }
   .freshness-line {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     font-size: 13px;
+    min-width: 0;
   }
   .controls {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 12px;
+    min-width: 0;
   }
   .toggle {
     display: flex;
@@ -583,6 +589,7 @@
   .content {
     display: grid;
     gap: 20px;
+    min-width: 0;
   }
   .modal-backdrop {
     position: fixed;
