@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.PlanState
 import LungSpec.StewardShadow
 import LungSpec.QueueCli
@@ -20,7 +20,7 @@ And evaluates the **evidence gate** for graduating queue-feeding from shadow to 
 Note: `vbm-forecast` / `vbm-prob` are not vendored in this repository (`vendor/`), so the sequential rule is stated directly in exact integer arithmetic here.
 -/
 namespace LungSpec.StewardAgreement
-open Lean
+open LeanJson.Compat
 
 /-- What the steward proposed in shadow mode. -/
 inductive ProposedAct where

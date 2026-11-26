@@ -1,6 +1,6 @@
 
 import LungSpec.RouteRun
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # ClaimPlan: what `pool/claim` does after a claim when the host profile's `route` key is 1
 
 `pool/claim` is a bash dispatcher. This module STATES the rules its routing step decides by — what the profile's `route` key
@@ -163,47 +163,53 @@ parameter and the two sources — or, for the host's configured route, the model
 `default` and no class and no level (the router named none, so the record says none: a `null`, never a class read out of
 the profile's shell env). `pool/claim` writes this object under the event's `route` member (`{"route": {…}}`, beside
 `review`), and only when its `route` key is 1. -/
-def RouteOf.json : RouteOf → Lean.Json
+def RouteOf.json : RouteOf → LeanJson.Compat.Json
   | .router r =>
-    Lean.Json.mkObj
-      [ ("routeClass", Lean.Json.str (RouteRun.className r.class))
-      , ("routeLevel", Lean.Json.str (RouteRun.levelName r.level))
-      , ("routeModel", Lean.Json.str r.model)
-      , ("routeReasoning", r.reasoning.map Lean.Json.str |>.getD Lean.Json.null)
-      , ("routeClassSource", Lean.Json.str (RouteRun.sourceName r.classSource))
-      , ("routeLevelSource", Lean.Json.str (RouteRun.sourceName r.levelSource)) ]
+    LeanJson.Compat.Json.mkObj
+      [ ("routeClass", LeanJson.Compat.Json.str (RouteRun.className r.class))
+      , ("routeLevel", LeanJson.Compat.Json.str (RouteRun.levelName r.level))
+      , ("routeModel", LeanJson.Compat.Json.str r.model)
+      , ("routeReasoning", r.reasoning.map LeanJson.Compat.Json.str |>.getD LeanJson.Compat.Json.null)
+      , ("routeClassSource", LeanJson.Compat.Json.str (RouteRun.sourceName r.classSource))
+      , ("routeLevelSource", LeanJson.Compat.Json.str (RouteRun.sourceName r.levelSource)) ]
   | .configured m v =>
-    Lean.Json.mkObj
-      [ ("routeClass", Lean.Json.null)
-      , ("routeLevel", Lean.Json.null)
-      , ("routeModel", Lean.Json.str m)
-      , ("routeReasoning", v.map Lean.Json.str |>.getD Lean.Json.null)
-      , ("routeClassSource", Lean.Json.str "default")
-      , ("routeLevelSource", Lean.Json.str "default") ]
+    LeanJson.Compat.Json.mkObj
+      [ ("routeClass", LeanJson.Compat.Json.null)
+      , ("routeLevel", LeanJson.Compat.Json.null)
+      , ("routeModel", LeanJson.Compat.Json.str m)
+      , ("routeReasoning", v.map LeanJson.Compat.Json.str |>.getD LeanJson.Compat.Json.null)
+      , ("routeClassSource", LeanJson.Compat.Json.str "default")
+      , ("routeLevelSource", LeanJson.Compat.Json.str "default") ]
 
 /-- **The event shows the routing of a routed item**: its class, its level, its model, its parameter and each field's
 source, all of them the line's. -/
 theorem json_router (r : Routed) :
-    (RouteOf.json (.router r)).getObjVal? "routeClass" = .ok (Lean.Json.str (RouteRun.className r.class)) ∧
-      (RouteOf.json (.router r)).getObjVal? "routeLevel" = .ok (Lean.Json.str (RouteRun.levelName r.level)) ∧
-      (RouteOf.json (.router r)).getObjVal? "routeModel" = .ok (Lean.Json.str r.model) ∧
+    (RouteOf.json (.router r)).getObjVal? "routeClass" = .ok (LeanJson.Compat.Json.str (RouteRun.className r.class)) ∧
+      (RouteOf.json (.router r)).getObjVal? "routeLevel" = .ok (LeanJson.Compat.Json.str (RouteRun.levelName r.level)) ∧
+      (RouteOf.json (.router r)).getObjVal? "routeModel" = .ok (LeanJson.Compat.Json.str r.model) ∧
       (RouteOf.json (.router r)).getObjVal? "routeReasoning"
-        = .ok (r.reasoning.map Lean.Json.str |>.getD Lean.Json.null) ∧
+        = .ok (r.reasoning.map LeanJson.Compat.Json.str |>.getD LeanJson.Compat.Json.null) ∧
       (RouteOf.json (.router r)).getObjVal? "routeClassSource"
-        = .ok (Lean.Json.str (RouteRun.sourceName r.classSource)) ∧
+        = .ok (LeanJson.Compat.Json.str (RouteRun.sourceName r.classSource)) ∧
       (RouteOf.json (.router r)).getObjVal? "routeLevelSource"
-        = .ok (Lean.Json.str (RouteRun.sourceName r.levelSource)) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+        = .ok (LeanJson.Compat.Json.str (RouteRun.sourceName r.levelSource)) :=
+  by simp [RouteOf.json, LeanJson.Compat.Json.mkObj, LeanJson.Compat.Json.getObjVal?,
+    LeanJson.Compat.SMap.ofList, LeanJson.Compat.SMap.insert, LeanJson.Compat.SMap.get?,
+    LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.lookup, LeanJson.Compat.SMap.empty,
+    pure, Except.pure]
 
 /-- **An item the host's configured route ran says so**: both sources are `default`, the model is the profile's, and the
 class and the level are `null` — the router decided nothing, so the record claims nothing. -/
 theorem json_configured (m : String) (v : Option String) :
-    (RouteOf.json (.configured m v)).getObjVal? "routeClass" = .ok Lean.Json.null ∧
-      (RouteOf.json (.configured m v)).getObjVal? "routeLevel" = .ok Lean.Json.null ∧
-      (RouteOf.json (.configured m v)).getObjVal? "routeModel" = .ok (Lean.Json.str m) ∧
-      (RouteOf.json (.configured m v)).getObjVal? "routeClassSource" = .ok (Lean.Json.str "default") ∧
-      (RouteOf.json (.configured m v)).getObjVal? "routeLevelSource" = .ok (Lean.Json.str "default") :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
+    (RouteOf.json (.configured m v)).getObjVal? "routeClass" = .ok LeanJson.Compat.Json.null ∧
+      (RouteOf.json (.configured m v)).getObjVal? "routeLevel" = .ok LeanJson.Compat.Json.null ∧
+      (RouteOf.json (.configured m v)).getObjVal? "routeModel" = .ok (LeanJson.Compat.Json.str m) ∧
+      (RouteOf.json (.configured m v)).getObjVal? "routeClassSource" = .ok (LeanJson.Compat.Json.str "default") ∧
+      (RouteOf.json (.configured m v)).getObjVal? "routeLevelSource" = .ok (LeanJson.Compat.Json.str "default") :=
+  by simp [RouteOf.json, LeanJson.Compat.Json.mkObj, LeanJson.Compat.Json.getObjVal?,
+    LeanJson.Compat.SMap.ofList, LeanJson.Compat.SMap.insert, LeanJson.Compat.SMap.get?,
+    LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.lookup, LeanJson.Compat.SMap.empty,
+    pure, Except.pure]
 
 /-! ### Non-vacuity: the data a claim can hold
 
@@ -213,14 +219,14 @@ shape a claim writes, so the event's members above are shown on a value a run ca
 /-- **A run's event, shown on both shapes**: an item the router routed (its own class and level from the item, its model
 from the host's registry) and an item the host's configured route ran (`default`/`default`, no class, no level). -/
 theorem json_both_witness :
-    RouteOf.json (.router ⟨.fast, .high, "m-everyday", some "high", .item, .router⟩) = Lean.Json.mkObj
-        [ ("routeClass", Lean.Json.str "fast"), ("routeLevel", Lean.Json.str "high")
-        , ("routeModel", Lean.Json.str "m-everyday"), ("routeReasoning", Lean.Json.str "high")
-        , ("routeClassSource", Lean.Json.str "item"), ("routeLevelSource", Lean.Json.str "router") ] ∧
-      RouteOf.json (.configured "m-configured" (some "low")) = Lean.Json.mkObj
-        [ ("routeClass", Lean.Json.null), ("routeLevel", Lean.Json.null)
-        , ("routeModel", Lean.Json.str "m-configured"), ("routeReasoning", Lean.Json.str "low")
-        , ("routeClassSource", Lean.Json.str "default"), ("routeLevelSource", Lean.Json.str "default") ] :=
+    RouteOf.json (.router ⟨.fast, .high, "m-everyday", some "high", .item, .router⟩) = LeanJson.Compat.Json.mkObj
+        [ ("routeClass", LeanJson.Compat.Json.str "fast"), ("routeLevel", LeanJson.Compat.Json.str "high")
+        , ("routeModel", LeanJson.Compat.Json.str "m-everyday"), ("routeReasoning", LeanJson.Compat.Json.str "high")
+        , ("routeClassSource", LeanJson.Compat.Json.str "item"), ("routeLevelSource", LeanJson.Compat.Json.str "router") ] ∧
+      RouteOf.json (.configured "m-configured" (some "low")) = LeanJson.Compat.Json.mkObj
+        [ ("routeClass", LeanJson.Compat.Json.null), ("routeLevel", LeanJson.Compat.Json.null)
+        , ("routeModel", LeanJson.Compat.Json.str "m-configured"), ("routeReasoning", LeanJson.Compat.Json.str "low")
+        , ("routeClassSource", LeanJson.Compat.Json.str "default"), ("routeLevelSource", LeanJson.Compat.Json.str "default") ] :=
   ⟨rfl, rfl⟩
 
 end ClaimPlan
