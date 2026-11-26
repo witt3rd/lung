@@ -7,7 +7,7 @@ bytes). This suite pins both against the code this replaced, kept verbatim in `L
 call of a corpus (names x arguments x how often the call was seen), compared as a canonical string: the refusal's words, or the verb and the arguments the old
 handler passed on. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.CallsCheck
-open Lean LungSpec LungSpec.Steward LungSpec.Calls
+open LeanJson.Compat LungSpec LungSpec.Steward LungSpec.Calls
 
 namespace Legacy
 def argStr (j : Json) (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""

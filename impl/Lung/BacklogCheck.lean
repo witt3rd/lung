@@ -9,7 +9,7 @@ files). It passes only if all of that decodes, and prints `[backlog] N entries i
 Test code: not part of what `lung-agent` executes. Nothing is parsed from prose: the files are JSON against a decoder. It shows it can fail with three mutants built in memory: a dependency cycle, a dependency on an unknown
 id (each refused, the refusal naming the id) and one id in two files (each file alone decodes; only the concatenation refuses). -/
 namespace Lung.BacklogCheck
-open Lean LungSpec.Backlog
+open LeanJson.Compat LungSpec.Backlog
 
 /-- The directory of the backlog files. -/
 def dir : System.FilePath := "docs/backlog"

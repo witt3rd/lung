@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.SortCore
 /-! # LungSpec.Backlog: the steward's backlog, its readiness and its disjoint selection (decision 0053, duties 2 to 5), as a pure spec
 
@@ -24,7 +24,7 @@ Proved, each beside a non-vacuity witness: `decode_refuses_duplicate`, `decode_r
 
 Not proved: that `Facts` is the truth about the queue (the caller's typed data), what the JSON numbers and strings mean beyond the decoder's own types, and that `n` is the fleet's free capacity (the caller's data). -/
 namespace LungSpec.Backlog
-open Lean
+open LeanJson.Compat
 
 /-- One item of the backlog. -/
 structure Entry where

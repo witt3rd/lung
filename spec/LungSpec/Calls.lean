@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.CallGuard
 import LungSpec.Feasibility
 import LungSpec.Turn
@@ -28,7 +28,7 @@ copies that could drift (a verb in one and not the other). Both are one table he
 What is **not** proved: that the descriptions tell the model the truth; the JSON text -> value step (Lean's library, the toolchain); that a call's arguments
 make sense (a task id is any number; the step refuses an unknown one). The golden test (`impl/Lung/CallsCheck.lean`) pins the schema bytes and the
 parse of a corpus of calls against the code this replaces. -/
-open Lean
+open LeanJson.Compat
 namespace LungSpec.Calls
 open LungSpec
 
