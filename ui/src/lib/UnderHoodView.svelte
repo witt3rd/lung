@@ -90,8 +90,8 @@
     display: grid;
     gap: 10px;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .hood-card h3 {
     margin: 0;
@@ -111,8 +111,8 @@
   .kv dd {
     margin: 0;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .raw-json {
     margin: 0;
@@ -124,6 +124,6 @@
     overflow: auto;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    word-break: break-word;
+    word-break: break-all;
   }
 </style>

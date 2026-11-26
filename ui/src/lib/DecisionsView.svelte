@@ -210,8 +210,8 @@
     cursor: pointer;
     font-weight: 500;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .decision-summary:hover {
     background: rgba(91, 156, 246, 0.06);
@@ -226,8 +226,8 @@
   }
   .decision-title {
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .decision-meta {
     display: flex;
@@ -243,8 +243,8 @@
     display: grid;
     gap: 12px;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .decision-facts {
     display: flex;
@@ -262,8 +262,8 @@
   .doc-section p {
     margin: 0;
     white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
     line-height: 1.5;
   }
 </style>

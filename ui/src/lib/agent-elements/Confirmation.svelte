@@ -69,8 +69,8 @@
     display: grid;
     gap: 10px;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .ae-confirm-head {
     display: flex;
@@ -106,7 +106,8 @@
     margin: 0;
     font-size: 13px;
     white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .ae-confirm-meta {
     margin: 0;
@@ -124,7 +125,8 @@
   }
   .ae-confirm-meta dd {
     margin: 0;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .ae-confirm-actions {
     display: flex;

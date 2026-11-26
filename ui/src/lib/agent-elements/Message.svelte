@@ -134,8 +134,8 @@
   }
   .ae-prose {
     white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
     line-height: 1.5;
   }
   .ae-code {

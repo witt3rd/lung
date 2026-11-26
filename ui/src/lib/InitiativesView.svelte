@@ -51,6 +51,10 @@
   function toggleExpand(slug: string) {
     expandedSlug = expandedSlug === slug ? null : slug;
   }
+
+  function truncateOption(text: string, max = 48): string {
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  }
 </script>
 
 <section class="panel">
@@ -65,7 +69,7 @@
         <select bind:value={goalFilter}>
           <option value="">All goals</option>
           {#each goals as g (g.slug)}
-            <option value={g.slug}>{g.slug} — {g.title}</option>
+            <option value={g.slug} title={`${g.slug} — ${g.title}`}>{truncateOption(`${g.slug} — ${g.title}`)}</option>
           {/each}
         </select>
       </label>
@@ -74,7 +78,7 @@
         <select bind:value={statusFilter}>
           <option value="">All statuses</option>
           {#each statuses as s (s)}
-            <option value={s}>{s}</option>
+            <option value={s} title={s}>{truncateOption(s)}</option>
           {/each}
         </select>
       </label>
@@ -96,18 +100,23 @@
           <div class="table-wrap">
             <table>
             <thead>
-              <tr><th>Initiative</th><th>Status</th><th>Next step</th><th>Waiting on</th></tr>
+              <tr>
+                <th class="col-initiative">Initiative</th>
+                <th class="col-status">Status</th>
+                <th class="col-next">Next step</th>
+                <th class="col-waits">Waiting on</th>
+              </tr>
             </thead>
             <tbody>
               {#each group.items as item (item.slug)}
                 <tr class="clickable-row" onclick={() => toggleExpand(item.slug)}>
-                  <td>
+                  <td class="col-initiative">
                     <div class="row-title">{item.title}</div>
                     <div class="muted mono">{item.slug}</div>
                   </td>
-                  <td><span class="badge">{item.status}</span></td>
-                  <td>{item.next_step}</td>
-                  <td class="muted">{item.waits_on}</td>
+                  <td class="col-status">{item.status}</td>
+                  <td class="col-next">{item.next_step}</td>
+                  <td class="col-waits muted">{item.waits_on}</td>
                 </tr>
                 {#if expandedSlug === item.slug}
                   <tr class="detail-row">
@@ -152,13 +161,25 @@
     gap: 8px;
     margin-bottom: 10px;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .goal-header h3 {
     margin: 0;
     font-size: 14px;
     color: var(--lung-text);
+  }
+  .col-initiative {
+    min-width: 180px;
+  }
+  .col-status {
+    min-width: 160px;
+  }
+  .col-next {
+    min-width: 220px;
+  }
+  .col-waits {
+    min-width: 140px;
   }
   .row-title {
     font-weight: 500;
@@ -179,7 +200,7 @@
     gap: 18px;
     font-size: 13px;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 </style>

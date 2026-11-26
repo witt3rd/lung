@@ -284,8 +284,8 @@
   .detail-kv dd {
     margin: 0;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .drawer-actions {
     padding-top: 12px;

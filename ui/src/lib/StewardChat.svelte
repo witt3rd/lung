@@ -416,8 +416,8 @@
     gap: 4px;
     font-weight: 500;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .session-btn.active {
     border-color: var(--lung-accent);
@@ -425,8 +425,8 @@
   .session-meta {
     font-size: 11px;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .chat-composer {
     display: grid;

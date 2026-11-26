@@ -127,8 +127,8 @@
     display: grid;
     gap: 8px;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .ae-tool-section {
     display: grid;

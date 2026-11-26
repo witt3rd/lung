@@ -84,8 +84,8 @@
     display: grid;
     gap: 12px;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .project-card h3 {
     margin: 0 0 2px;

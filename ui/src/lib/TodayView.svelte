@@ -170,8 +170,8 @@
     display: grid;
     gap: 6px;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .kpi-interactive {
     cursor: pointer;
@@ -226,8 +226,8 @@
     cursor: pointer;
     font-weight: 500;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .attention-row:hover {
     border-color: var(--lung-accent);
@@ -242,7 +242,7 @@
   }
   .attention-title {
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 </style>
