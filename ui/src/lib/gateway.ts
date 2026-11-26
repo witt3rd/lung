@@ -1,7 +1,7 @@
 // Typed fail-closed client for the local read-only gateway (fleet.v1, register.v1, decisions.v1, providers.v1).
 // Exact pico-dollar integers are decoded as strings/bigint; missing measurements stay null, never 0.
 
-export type ViewName = "fleet.v1" | "register.v1" | "decisions.v1" | "decisions-log.v1" | "providers.v1";
+export type ViewName = "today.v1" | "fleet.v1" | "register.v1" | "decisions.v1" | "decisions-log.v1" | "providers.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -70,6 +70,62 @@ export interface FleetData {
     alerts: KeyedRow<AlertRow>[];
     queue: KeyedRow<QueueRow>[];
   };
+  items: KeyedRow<QueueRow>[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface TodayAttentionAsk {
+  kind: "ask";
+  id: string;
+  title: string;
+  reason_code: string;
+  priority_rank: number;
+}
+
+export interface TodayAttentionAlert {
+  kind: "alert";
+  id: string;
+  title: string;
+  project: string;
+  alert_kind: string;
+  since: number;
+}
+
+export interface TodayAttentionBlock {
+  kind: "block";
+  id: string;
+  title: string;
+  project: string;
+  at: number;
+  block_kind: string | null;
+}
+
+export type TodayAttentionItem = TodayAttentionAsk | TodayAttentionAlert | TodayAttentionBlock;
+
+export interface TodayInFlightItem {
+  host: string;
+  item: string;
+  age_seconds: number;
+}
+
+export interface TodayData {
+  kpis: {
+    fleet: { active: number; idle_paused: number };
+    finished_24h: { landed: number; blocked: number };
+    needs_you: number;
+    spend_24h_usd: string;
+    spend_24h_pico: string;
+  };
+  needs_attention: TodayAttentionItem[];
+  in_flight: TodayInFlightItem[];
+}
+
+export interface HealthzResult {
+  ok: boolean;
+  status: string;
+  as_of_ms: number | null;
 }
 
 export interface GoalRow {
@@ -128,6 +184,19 @@ export interface DecisionRecord {
 
 export interface DecisionsLogData {
   decisions: DecisionRecord[];
+  items: DecisionRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ListQueryParams {
+  tenant?: string;
+  project?: string;
+  limit?: number;
+  offset?: number;
+  status?: string;
+  q?: string;
 }
 
 export interface CancelResult {
@@ -213,9 +282,29 @@ function decodeSection<R>(raw: unknown, name: string, decodeRow: (r: Record<stri
   });
 }
 
+function decodeQueueRow(r: Record<string, unknown>): QueueRow {
+  return {
+    id: asStr(r.id, "id"),
+    project: asStr(r.project, "project"),
+    title: asStr(r.title, "title"),
+    state: asStr(r.state, "state") as QueueRow["state"],
+    priority: asNum(r.priority, "priority"),
+    class: asStr(r.class, "class"),
+    holder: asOptStr(r.holder, "holder"),
+    deps: asArr(r.deps, "deps").map((d, idx) => asStr(d, `deps[${idx}]`)),
+    block_kind: asOptStr(r.block_kind, "block_kind"),
+    at: asNum(r.at, "at"),
+    spent_pico: asOptPico(r.spent_pico, "spent_pico"),
+    wall_seconds: asOptNum(r.wall_seconds, "wall_seconds"),
+    landed_sha: asOptStr(r.landed_sha, "landed_sha"),
+  };
+}
+
 function decodeFleetData(raw: unknown): FleetData {
   if (!isObj(raw) || !isObj(raw.sections)) throw new GatewayError(502, "decode_error", "fleet.v1 missing sections");
   const s = raw.sections;
+  const queue = decodeSection(s.queue, "queue", decodeQueueRow);
+  const items = Array.isArray(raw.items) ? decodeSection(raw.items, "items", decodeQueueRow) : queue;
   return {
     tenant: asStr(raw.tenant, "data.tenant"),
     sections: {
@@ -245,22 +334,71 @@ function decodeFleetData(raw: unknown): FleetData {
         title: asStr(r.title, "title"),
         project: asStr(r.project, "project"),
       })),
-      queue: decodeSection(s.queue, "queue", (r) => ({
-        id: asStr(r.id, "id"),
-        project: asStr(r.project, "project"),
-        title: asStr(r.title, "title"),
-        state: asStr(r.state, "state") as QueueRow["state"],
-        priority: asNum(r.priority, "priority"),
-        class: asStr(r.class, "class"),
-        holder: asOptStr(r.holder, "holder"),
-        deps: asArr(r.deps, "deps").map((d, idx) => asStr(d, `deps[${idx}]`)),
-        block_kind: asOptStr(r.block_kind, "block_kind"),
-        at: asNum(r.at, "at"),
-        spent_pico: asOptPico(r.spent_pico, "spent_pico"),
-        wall_seconds: asOptNum(r.wall_seconds, "wall_seconds"),
-        landed_sha: asOptStr(r.landed_sha, "landed_sha"),
-      })),
+      queue,
     },
+    items,
+    total: typeof raw.total === "number" ? raw.total : queue.length,
+    limit: typeof raw.limit === "number" ? raw.limit : 20,
+    offset: typeof raw.offset === "number" ? raw.offset : 0,
+  };
+}
+
+function decodeTodayData(raw: unknown): TodayData {
+  if (!isObj(raw) || !isObj(raw.kpis)) throw new GatewayError(502, "decode_error", "today.v1 missing kpis");
+  const k = raw.kpis;
+  if (!isObj(k.fleet) || !isObj(k.finished_24h)) throw new GatewayError(502, "decode_error", "today.v1 kpis malformed");
+  const needs_attention = asArr(raw.needs_attention, "needs_attention").map((item, i) => {
+    if (!isObj(item)) throw new GatewayError(502, "decode_error", `needs_attention[${i}] invalid`);
+    const kind = asStr(item.kind, `needs_attention[${i}].kind`);
+    if (kind === "ask") {
+      return {
+        kind: "ask" as const,
+        id: asStr(item.id, "id"),
+        title: asStr(item.title, "title"),
+        reason_code: asStr(item.reason_code, "reason_code"),
+        priority_rank: asNum(item.priority_rank, "priority_rank"),
+      };
+    }
+    if (kind === "alert") {
+      return {
+        kind: "alert" as const,
+        id: asStr(item.id, "id"),
+        title: asStr(item.title, "title"),
+        project: asStr(item.project, "project"),
+        alert_kind: asStr(item.alert_kind, "alert_kind"),
+        since: asNum(item.since, "since"),
+      };
+    }
+    if (kind === "block") {
+      return {
+        kind: "block" as const,
+        id: asStr(item.id, "id"),
+        title: asStr(item.title, "title"),
+        project: asStr(item.project, "project"),
+        at: asNum(item.at, "at"),
+        block_kind: asOptStr(item.block_kind, "block_kind"),
+      };
+    }
+    throw new GatewayError(502, "decode_error", `unknown needs_attention kind: ${kind}`);
+  });
+  const in_flight = asArr(raw.in_flight, "in_flight").map((item, i) => {
+    if (!isObj(item)) throw new GatewayError(502, "decode_error", `in_flight[${i}] invalid`);
+    return {
+      host: asStr(item.host, "host"),
+      item: asStr(item.item, "item"),
+      age_seconds: asNum(item.age_seconds, "age_seconds"),
+    };
+  });
+  return {
+    kpis: {
+      fleet: { active: asNum(k.fleet.active, "fleet.active"), idle_paused: asNum(k.fleet.idle_paused, "fleet.idle_paused") },
+      finished_24h: { landed: asNum(k.finished_24h.landed, "finished_24h.landed"), blocked: asNum(k.finished_24h.blocked, "finished_24h.blocked") },
+      needs_you: asNum(k.needs_you, "needs_you"),
+      spend_24h_usd: asStr(k.spend_24h_usd, "spend_24h_usd"),
+      spend_24h_pico: asPico(k.spend_24h_pico, "spend_24h_pico"),
+    },
+    needs_attention,
+    in_flight,
   };
 }
 
@@ -330,7 +468,15 @@ function decodeDecisionRecord(r: unknown): DecisionRecord {
 
 function decodeDecisionsLogData(raw: unknown): DecisionsLogData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "decisions-log.v1 data must be object");
-  return { decisions: asArr(raw.decisions, "decisions").map(decodeDecisionRecord) };
+  const decisions = asArr(raw.decisions, "decisions").map(decodeDecisionRecord);
+  const items = Array.isArray(raw.items) ? raw.items.map(decodeDecisionRecord) : decisions;
+  return {
+    decisions,
+    items,
+    total: typeof raw.total === "number" ? raw.total : items.length,
+    limit: typeof raw.limit === "number" ? raw.limit : 20,
+    offset: typeof raw.offset === "number" ? raw.offset : 0,
+  };
 }
 
 function decodeProvidersData(raw: unknown): ProvidersData {
@@ -392,10 +538,14 @@ export class GatewayClient {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 
-  private async fetchView<V extends ViewName, D>(view: V, decodeData: (d: unknown) => D, params?: { tenant?: string; project?: string }): Promise<ViewEnvelope<V, D>> {
+  private async fetchView<V extends ViewName, D>(view: V, decodeData: (d: unknown) => D, params?: ListQueryParams): Promise<ViewEnvelope<V, D>> {
     const qs = new URLSearchParams();
     if (params?.tenant) qs.set("tenant", params.tenant);
     if (params?.project) qs.set("project", params.project);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    if (params?.status) qs.set("status", params.status);
+    if (params?.q) qs.set("q", params.q);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const res = await fetch(`${this.baseUrl}/v1/views/${view}${suffix}`, { headers: { Accept: "application/json" } });
     const body = await res.json().catch(() => null);
@@ -410,7 +560,10 @@ export class GatewayClient {
     return decodeEnvelope(body, view, decodeData);
   }
 
-  fleet(params?: { tenant?: string; project?: string }) {
+  today(params?: { tenant?: string; project?: string }) {
+    return this.fetchView("today.v1", decodeTodayData, params);
+  }
+  fleet(params?: ListQueryParams) {
     return this.fetchView("fleet.v1", decodeFleetData, params);
   }
   register(params?: { tenant?: string; project?: string }) {
@@ -419,11 +572,29 @@ export class GatewayClient {
   decisions(params?: { tenant?: string; project?: string }) {
     return this.fetchView("decisions.v1", decodeDecisionsData, params);
   }
-  decisionsLog(params?: { tenant?: string; project?: string }) {
+  decisionsLog(params?: ListQueryParams) {
     return this.fetchView("decisions-log.v1", decodeDecisionsLogData, params);
   }
   providers(params?: { tenant?: string; project?: string }) {
     return this.fetchView("providers.v1", decodeProvidersData, params);
+  }
+  async healthz(): Promise<HealthzResult> {
+    const res = await fetch(`${this.baseUrl}/healthz`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    if (!isObj(body)) throw new GatewayError(502, "decode_error", "healthz must be object");
+    return {
+      ok: Boolean(body.ok),
+      status: asStr(body.status, "status"),
+      as_of_ms: asOptNum(body.as_of_ms, "as_of_ms"),
+    };
   }
 
   private async postCommand(path: string, payload: unknown): Promise<unknown> {

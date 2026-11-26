@@ -1,0 +1,173 @@
+<script lang="ts">
+  import type { GoalRow, InitiativeRow, RegisterData } from "./gateway";
+
+  let { data }: { data: RegisterData | null } = $props();
+
+  let statusFilter = $state("");
+  let goalFilter = $state("");
+  let expandedSlug = $state<string | null>(null);
+
+  const goals = $derived(data?.goals ?? []);
+  const initiatives = $derived(data?.initiatives ?? []);
+
+  const statuses = $derived.by(() => {
+    const set = new Set<string>();
+    for (const i of initiatives) {
+      if (i.status) set.add(i.status);
+    }
+    return [...set].sort();
+  });
+
+  const filtered = $derived(
+    initiatives.filter((i) => {
+      if (statusFilter && i.status !== statusFilter) return false;
+      if (goalFilter && (i.goal_slug ?? "") !== goalFilter) return false;
+      return true;
+    }),
+  );
+
+  const grouped = $derived.by(() => {
+    const goalBySlug = new Map<string, GoalRow>();
+    for (const g of goals) goalBySlug.set(g.slug, g);
+
+    const groups = new Map<string, { goal: GoalRow | null; label: string; items: InitiativeRow[] }>();
+    for (const item of filtered) {
+      const key = item.goal_slug ?? "__unassigned__";
+      let entry = groups.get(key);
+      if (!entry) {
+        const g = item.goal_slug ? goalBySlug.get(item.goal_slug) ?? null : null;
+        entry = {
+          goal: g,
+          label: g ? `${g.slug} — ${g.title}` : item.goal_slug ?? "Unassigned goal",
+          items: [],
+        };
+        groups.set(key, entry);
+      }
+      entry.items.push(item);
+    }
+    return [...groups.values()].sort((a, b) => (a.goal?.priority ?? 999) - (b.goal?.priority ?? 999));
+  });
+
+  function toggleExpand(slug: string) {
+    expandedSlug = expandedSlug === slug ? null : slug;
+  }
+</script>
+
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Initiatives</h2>
+      <p class="muted">Register grouped by goal. Click a row to expand details.</p>
+    </div>
+    <div class="filters">
+      <label class="filter-field">
+        <span class="muted">Goal</span>
+        <select bind:value={goalFilter}>
+          <option value="">All goals</option>
+          {#each goals as g (g.slug)}
+            <option value={g.slug}>{g.slug} — {g.title}</option>
+          {/each}
+        </select>
+      </label>
+      <label class="filter-field">
+        <span class="muted">Status</span>
+        <select bind:value={statusFilter}>
+          <option value="">All statuses</option>
+          {#each statuses as s (s)}
+            <option value={s}>{s}</option>
+          {/each}
+        </select>
+      </label>
+    </div>
+  </div>
+
+  {#if !data}
+    <p class="muted">Loading register…</p>
+  {:else if grouped.length === 0}
+    <p class="muted">No initiatives match the selected filters.</p>
+  {:else}
+    <div class="group-stack">
+      {#each grouped as group (group.label)}
+        <div class="goal-group">
+          <div class="goal-header">
+            <h3>{group.label}</h3>
+            <span class="muted">{group.items.length} initiatives</span>
+          </div>
+          <table>
+            <thead>
+              <tr><th>Initiative</th><th>Status</th><th>Next step</th><th>Waiting on</th></tr>
+            </thead>
+            <tbody>
+              {#each group.items as item (item.slug)}
+                <tr class="clickable-row" onclick={() => toggleExpand(item.slug)}>
+                  <td>
+                    <div class="row-title">{item.title}</div>
+                    <div class="muted mono">{item.slug}</div>
+                  </td>
+                  <td><span class="badge">{item.status}</span></td>
+                  <td>{item.next_step}</td>
+                  <td class="muted">{item.waits_on}</td>
+                </tr>
+                {#if expandedSlug === item.slug}
+                  <tr class="detail-row">
+                    <td colspan="4">
+                      <div class="detail-grid">
+                        <div><span class="muted">Slug:</span> <code class="mono">{item.slug}</code></div>
+                        <div><span class="muted">Goal:</span> <code class="mono">{item.goal_slug ?? "—"}</code></div>
+                        <div><span class="muted">Priority:</span> p{item.priority}</div>
+                        <div><span class="muted">Waiting on:</span> {item.waits_on}</div>
+                      </div>
+                    </td>
+                  </tr>
+                {/if}
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/each}
+    </div>
+  {/if}
+</section>
+
+<style>
+  .group-stack {
+    display: grid;
+    gap: 20px;
+  }
+  .goal-group {
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 12px 14px;
+    background: var(--lung-surface-muted);
+  }
+  .goal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .goal-header h3 {
+    margin: 0;
+    font-size: 14px;
+    color: var(--lung-text);
+  }
+  .row-title {
+    font-weight: 500;
+  }
+  .clickable-row {
+    cursor: pointer;
+  }
+  .clickable-row:hover td {
+    background: rgba(91, 156, 246, 0.06);
+  }
+  .detail-row td {
+    background: var(--lung-bg);
+    padding: 12px 14px;
+  }
+  .detail-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    font-size: 13px;
+  }
+</style>

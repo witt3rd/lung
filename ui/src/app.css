@@ -22,6 +22,121 @@ body {
   color: var(--lung-text);
   font-family: var(--lung-font-sans);
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 code, .mono { font-family: var(--lung-font-mono); font-size: 12px; }
+
+h2 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
+.muted { color: var(--lung-text-muted); }
+
+button {
+  background: var(--lung-accent);
+  color: #08111f;
+  border: 0;
+  border-radius: 6px;
+  padding: 7px 14px;
+  font-weight: 600;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn-ghost {
+  background: transparent;
+  color: var(--lung-text);
+  border: 1px solid var(--lung-border);
+}
+.btn-ghost:hover:not(:disabled) { border-color: var(--lung-accent); }
+.btn-danger { background: var(--lung-status-blocked); color: #1f090a; }
+
+input, select {
+  background: var(--lung-bg);
+  color: var(--lung-text);
+  border: 1px solid var(--lung-border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.panel {
+  background: var(--lung-surface);
+  border: 1px solid var(--lung-border);
+  border-radius: var(--lung-radius);
+  padding: 20px 22px;
+  display: grid;
+  gap: 16px;
+}
+.panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.panel-head p { margin: 0; font-size: 13px; }
+
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.filter-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.banner-error {
+  background: #3b1419;
+  border: 1px solid var(--lung-status-blocked);
+  color: #fecaca;
+  padding: 10px 14px;
+  border-radius: var(--lung-radius);
+}
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td {
+  text-align: left;
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--lung-border);
+  vertical-align: top;
+}
+th {
+  color: var(--lung-text-muted);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--lung-surface-muted);
+  border: 1px solid var(--lung-border);
+  white-space: nowrap;
+}
+.badge.running { color: var(--lung-status-running); border-color: var(--lung-status-running); }
+.badge.blocked { color: var(--lung-status-blocked); border-color: var(--lung-status-blocked); }
+.badge.warn { color: var(--lung-status-warn); border-color: var(--lung-status-warn); }
+.badge.ready { color: var(--lung-status-ok); border-color: var(--lung-status-ok); }
+
+.row-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.confirm-row { display: inline-flex; gap: 6px; align-items: center; }
+
+.pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-top: 4px;
+}
+.pager-actions {
+  display: flex;
+  gap: 8px;
+}

@@ -2,66 +2,134 @@
   import {
     GatewayClient,
     GatewayError,
-    formatDuration,
-    formatPicoUsd,
-    sumPico,
     type AskRow,
-    type DecisionRecord,
+    type DecisionsLogData,
     type FleetData,
+    type HealthzResult,
     type ProjectProviders,
     type RegisterData,
+    type TodayData,
   } from "./lib/gateway";
+  import TodayView from "./lib/TodayView.svelte";
+  import NeedsYouView from "./lib/NeedsYouView.svelte";
+  import InitiativesView from "./lib/InitiativesView.svelte";
+  import QueueView from "./lib/QueueView.svelte";
+  import DecisionsView from "./lib/DecisionsView.svelte";
+  import ProvidersView from "./lib/ProvidersView.svelte";
+  import UnderHoodView from "./lib/UnderHoodView.svelte";
 
+  type NavTab =
+    | "today"
+    | "needs-you"
+    | "initiatives"
+    | "queue"
+    | "decisions"
+    | "providers"
+    | "under-hood";
+
+  const PAGE_SIZE = 20;
   const baseUrl = (import.meta.env.VITE_GATEWAY_URL as string | undefined) ?? "";
   const client = new GatewayClient(baseUrl);
 
-  let fleet = $state.raw<FleetData | null>(null);
-  let register = $state.raw<RegisterData | null>(null);
-  let asks = $state.raw<AskRow[]>([]);
-  let acceptedDecisions = $state.raw<DecisionRecord[]>([]);
-  let projects = $state.raw<ProjectProviders[]>([]);
-  let asOfMs = $state<number | null>(null);
+  let activeTab = $state<NavTab>("today");
+  let autoRefresh = $state(true);
   let loading = $state(false);
   let errorMsg = $state<string | null>(null);
-  let autoRefresh = $state(true);
-  let confirmCancelId = $state<string | null>(null);
+  let tenant = $state<string | null>(null);
+  let asOfMs = $state<number | null>(null);
+  let freshness = $state<string | null>(null);
+  let lastViewName = $state("today.v1");
+  let lastRawPayload = $state.raw<unknown>(null);
+
+  let todayData = $state.raw<TodayData | null>(null);
+  let asksData = $state.raw<AskRow[] | null>(null);
+  let registerData = $state.raw<RegisterData | null>(null);
+  let queueData = $state.raw<FleetData | null>(null);
+  let decisionsLogData = $state.raw<DecisionsLogData | null>(null);
+  let projectsData = $state.raw<ProjectProviders[] | null>(null);
+  let healthData = $state.raw<HealthzResult | null>(null);
+
+  let queueStatus = $state("");
+  let queueQuery = $state("");
+  let queueOffset = $state(0);
+
+  let decisionStatus = $state("");
+  let decisionQuery = $state("");
+  let decisionOffset = $state(0);
+
   let cancellingId = $state<string | null>(null);
   let editingProject = $state<ProjectProviders | null>(null);
   let providerJsonText = $state("");
   let providerSaving = $state(false);
   let providerSaveError = $state<string | null>(null);
 
-  const workers = $derived(fleet?.sections.workers.map((w) => w.row) ?? []);
-  const queueRows = $derived(fleet?.sections.queue.map((q) => q.row) ?? []);
-  const queued = $derived(queueRows.filter((r) => r.state === "ready" || r.state === "held"));
-  const blocked = $derived(queueRows.filter((r) => r.state === "blocked"));
-  const alerts = $derived(fleet?.sections.alerts.map((a) => a.row) ?? []);
-  const portfolio = $derived(fleet?.sections.portfolio.map((p) => p.row) ?? []);
-  const totalSpentPico = $derived(sumPico(portfolio.map((p) => p.spent_pico)));
-  const goals = $derived(register?.goals ?? []);
-  const initiatives = $derived(register?.initiatives ?? []);
+  const openAsksCount = $derived(asksData?.length ?? todayData?.kpis.needs_you ?? 0);
+  const inFlightCount = $derived(todayData?.in_flight.length ?? 0);
 
-  async function refresh() {
+  function setEnvelopeMeta(view: string, t: string | null, asOf: number | null, fresh: string, payload: unknown) {
+    lastViewName = view;
+    if (t) tenant = t;
+    asOfMs = asOf;
+    freshness = fresh;
+    lastRawPayload = payload;
+  }
+
+  async function loadActiveTab() {
     loading = true;
     errorMsg = null;
     try {
-      const [f, r, d, dl, p] = await Promise.all([
-        client.fleet(),
-        client.register(),
-        client.decisions(),
-        client.decisionsLog(),
-        client.providers(),
-      ]);
-      fleet = f.data;
-      register = r.data;
-      asks = d.data.open_asks;
-      acceptedDecisions = dl.data.decisions;
-      projects = p.data.projects;
-      asOfMs = f.as_of_ms;
+      if (activeTab === "today") {
+        const res = await client.today();
+        todayData = res.data;
+        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeTab === "needs-you") {
+        const res = await client.decisions();
+        asksData = res.data.open_asks;
+        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeTab === "initiatives") {
+        const res = await client.register();
+        registerData = res.data;
+        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeTab === "queue") {
+        const res = await client.fleet({
+          limit: PAGE_SIZE,
+          offset: queueOffset,
+          status: queueStatus || undefined,
+          q: queueQuery || undefined,
+        });
+        queueData = res.data;
+        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeTab === "decisions") {
+        const res = await client.decisionsLog({
+          limit: PAGE_SIZE,
+          offset: decisionOffset,
+          status: decisionStatus || undefined,
+          q: decisionQuery || undefined,
+        });
+        decisionsLogData = res.data;
+        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeTab === "providers") {
+        const res = await client.providers();
+        projectsData = res.data.projects;
+        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeTab === "under-hood") {
+        healthData = await client.healthz();
+        if (healthData.as_of_ms !== null) asOfMs = healthData.as_of_ms;
+      }
     } catch (err) {
       errorMsg = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
       loading = false;
+    }
+  }
+
+  async function refreshHealth() {
+    errorMsg = null;
+    try {
+      healthData = await client.healthz();
+      if (healthData.as_of_ms !== null) asOfMs = healthData.as_of_ms;
+    } catch (err) {
+      errorMsg = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     }
   }
 
@@ -70,13 +138,24 @@
     errorMsg = null;
     try {
       await client.cancelItem(id);
-      confirmCancelId = null;
-      await refresh();
+      await loadActiveTab();
     } catch (err) {
       errorMsg = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
       cancellingId = null;
     }
+  }
+
+  function handleQueueFilter(status: string, q: string) {
+    queueStatus = status;
+    queueQuery = q;
+    queueOffset = 0;
+  }
+
+  function handleDecisionFilter(status: string, q: string) {
+    decisionStatus = status;
+    decisionQuery = q;
+    decisionOffset = 0;
   }
 
   function openProviderEditor(proj: ProjectProviders) {
@@ -122,7 +201,7 @@
     }
     try {
       const updated = await client.importProviders(parsed);
-      projects = updated.data.projects;
+      projectsData = updated.data.projects;
       editingProject = null;
     } catch (err) {
       providerSaveError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
@@ -132,283 +211,378 @@
   }
 
   $effect(() => {
-    refresh();
+    void activeTab;
+    void queueStatus;
+    void queueQuery;
+    void queueOffset;
+    void decisionStatus;
+    void decisionQuery;
+    void decisionOffset;
+    loadActiveTab();
     if (!autoRefresh) return;
-    const id = setInterval(refresh, 5000);
+    const id = setInterval(loadActiveTab, 5000);
     return () => clearInterval(id);
   });
 </script>
 
-<main class="shell">
-  <header class="topbar">
-    <div>
-      <h1>Fleet Oversight</h1>
-      <span class="muted">
-        {fleet ? `tenant: ${fleet.tenant}` : "connecting…"}
+<div class="workspace">
+  <aside class="sidebar" aria-label="Primary navigation">
+    <div class="brand">
+      <div class="brand-title">Fleet Oversight</div>
+      <div class="muted">{tenant ? `tenant: ${tenant}` : "local gateway"}</div>
+    </div>
+
+    <nav class="nav-groups">
+      <div class="nav-section">
+        <div class="nav-heading">Overview</div>
+        <button
+          type="button"
+          class="nav-item"
+          class:active={activeTab === "today"}
+          onclick={() => (activeTab = "today")}
+        >
+          <span>Today</span>
+          {#if inFlightCount > 0}
+            <span class="nav-badge running">{inFlightCount}</span>
+          {/if}
+        </button>
+        <button
+          type="button"
+          class="nav-item"
+          class:active={activeTab === "needs-you"}
+          onclick={() => (activeTab = "needs-you")}
+        >
+          <span>Needs you</span>
+          {#if openAsksCount > 0}
+            <span class="nav-badge warn">{openAsksCount}</span>
+          {/if}
+        </button>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-heading">Work</div>
+        <button
+          type="button"
+          class="nav-item"
+          class:active={activeTab === "initiatives"}
+          onclick={() => (activeTab = "initiatives")}
+        >
+          <span>Initiatives</span>
+          {#if registerData}
+            <span class="nav-badge">{registerData.initiatives.length}</span>
+          {/if}
+        </button>
+        <button
+          type="button"
+          class="nav-item"
+          class:active={activeTab === "queue"}
+          onclick={() => (activeTab = "queue")}
+        >
+          <span>Queue &amp; Outcomes</span>
+          {#if queueData}
+            <span class="nav-badge">{queueData.total}</span>
+          {/if}
+        </button>
+        <button
+          type="button"
+          class="nav-item"
+          class:active={activeTab === "decisions"}
+          onclick={() => (activeTab = "decisions")}
+        >
+          <span>Decisions</span>
+          {#if decisionsLogData}
+            <span class="nav-badge">{decisionsLogData.total}</span>
+          {/if}
+        </button>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-heading">System</div>
+        <button
+          type="button"
+          class="nav-item"
+          class:active={activeTab === "providers"}
+          onclick={() => (activeTab = "providers")}
+        >
+          <span>Providers &amp; Models</span>
+          {#if projectsData}
+            <span class="nav-badge">{projectsData.length}</span>
+          {/if}
+        </button>
+        <button
+          type="button"
+          class="nav-item"
+          class:active={activeTab === "under-hood"}
+          onclick={() => (activeTab = "under-hood")}
+        >
+          <span>Under the hood</span>
+        </button>
+      </div>
+    </nav>
+  </aside>
+
+  <div class="main-column">
+    <header class="topbar">
+      <div class="freshness-line muted">
         {#if asOfMs !== null}
-          · updated {new Date(asOfMs).toLocaleTimeString()}
+          <span>Updated {new Date(asOfMs).toLocaleTimeString()}</span>
+        {:else}
+          <span>Connecting…</span>
         {/if}
-      </span>
-    </div>
-    <div class="controls">
-      <label class="toggle">
-        <input type="checkbox" bind:checked={autoRefresh} />
-        Auto-refresh (5s)
-      </label>
-      <button onclick={refresh} disabled={loading}>
-        {loading ? "Refreshing…" : "Refresh"}
-      </button>
-    </div>
-  </header>
-
-  {#if errorMsg}
-    <div class="banner-error" role="alert">Gateway error: {errorMsg}</div>
-  {/if}
-
-  <div class="grid">
-    <section class="card">
-      <h2>In-flight workers ({workers.length})</h2>
-      {#if workers.length === 0}
-        <p class="muted">No active workers.</p>
-      {:else}
-        <table>
-          <thead><tr><th>Host</th><th>Item</th><th>Phase</th><th>Age</th><th>Idle</th><th>Spend</th><th>Action</th></tr></thead>
-          <tbody>
-            {#each workers as w (`${w.host}:${w.instance}`)}
-              <tr>
-                <td class="mono">{w.host}</td>
-                <td class="mono">{w.item}</td>
-                <td><span class="badge running">{w.phase}</span></td>
-                <td>{formatDuration(w.since_seconds)}</td>
-                <td>{formatDuration(w.idle_seconds)}</td>
-                <td class="mono">{formatPicoUsd(w.spent_pico)}</td>
-                <td>
-                  {#if confirmCancelId === w.item}
-                    <span class="confirm-row">
-                      <button class="btn-danger btn-sm" onclick={() => runCancel(w.item)} disabled={cancellingId === w.item}>
-                        {cancellingId === w.item ? "Cancelling…" : "Confirm"}
-                      </button>
-                      <button class="btn-ghost btn-sm" onclick={() => (confirmCancelId = null)} disabled={cancellingId === w.item}>Keep</button>
-                    </span>
-                  {:else}
-                    <button class="btn-ghost btn-sm" onclick={() => (confirmCancelId = w.item)}>Cancel</button>
-                  {/if}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      {/if}
-    </section>
-
-    <section class="card">
-      <h2>Spend summary</h2>
-      <div class="metric">{formatPicoUsd(totalSpentPico)} <span class="muted mono">({totalSpentPico} pico)</span></div>
-      {#if portfolio.length > 0}
-        <table>
-          <thead><tr><th>Project</th><th>Spent</th><th>Budget</th><th>Ready / Held / Run / Blk</th></tr></thead>
-          <tbody>
-            {#each portfolio as p (p.project)}
-              <tr>
-                <td class="mono">{p.project}</td>
-                <td class="mono">{formatPicoUsd(p.spent_pico)}</td>
-                <td class="mono">{formatPicoUsd(p.budget_pico)}</td>
-                <td class="mono">{p.ready} / {p.held} / {p.running} / {p.blocked}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      {/if}
-    </section>
-
-    <section class="card">
-      <h2>Queue &amp; blocks ({queued.length} queued · {blocked.length} blocked)</h2>
-      {#if alerts.length > 0}
-        <ul class="list">
-          {#each alerts as a (`${a.kind}:${a.subject}`)}
-            <li><span class="badge blocked">{a.kind}</span> <code class="mono">{a.subject}</code> ({a.project}) — {a.title}</li>
-          {/each}
-        </ul>
-      {/if}
-      {#if blocked.length > 0}
-        <h3>Blocked</h3>
-        <ul class="list">
-          {#each blocked as b (b.id)}
-            <li><span class="badge blocked">{b.block_kind ?? "blocked"}</span> <code class="mono">{b.id}</code> — {b.title}</li>
-          {/each}
-        </ul>
-      {/if}
-      {#if queued.length > 0}
-        <h3>Queued</h3>
-        <ul class="list">
-          {#each queued as q (q.id)}
-            <li class="row-between">
-              <span><span class="badge {q.state}">{q.state}</span> <code class="mono">{q.id}</code> <span class="muted">[{q.project}]</span> — {q.title}</span>
-              {#if confirmCancelId === q.id}
-                <span class="confirm-row">
-                  <button class="btn-danger btn-sm" onclick={() => runCancel(q.id)} disabled={cancellingId === q.id}>
-                    {cancellingId === q.id ? "Cancelling…" : "Confirm"}
-                  </button>
-                  <button class="btn-ghost btn-sm" onclick={() => (confirmCancelId = null)} disabled={cancellingId === q.id}>Keep</button>
-                </span>
-              {:else}
-                <button class="btn-ghost btn-sm" onclick={() => (confirmCancelId = q.id)}>Cancel</button>
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-      {#if alerts.length === 0 && blocked.length === 0 && queued.length === 0}
-        <p class="muted">Queue is empty and clear.</p>
-      {/if}
-    </section>
-
-    <section class="card">
-      <h2>Decisions ({asks.length} open asks · {acceptedDecisions.length} accepted)</h2>
-      <h3>Open asks</h3>
-      {#if asks.length === 0}
-        <p class="muted">No open asks.</p>
-      {:else}
-        <ul class="list">
-          {#each asks as a (a.ask_id)}
-            <li>
-              <span class="badge warn">{a.reason_code || "ask"}</span>
-              <code class="mono">{a.ask_id}</code> (p{a.priority_rank}): {a.question}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-      <h3>Accepted decisions</h3>
-      {#if acceptedDecisions.length === 0}
-        <p class="muted">No accepted decisions.</p>
-      {:else}
-        <ul class="list">
-          {#each acceptedDecisions as d (d.decision_id)}
-            <li>
-              <span class="badge ready">#{String(d.decision_number).padStart(4, "0")}</span>
-              <span>{d.title}</span>
-              {#if d.areas.length > 0}
-                <span class="muted mono">[{d.areas.join(", ")}]</span>
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-
-    <section class="card">
-      <h2>Register ({goals.length} goals · {initiatives.length} initiatives)</h2>
-      {#if goals.length === 0 && initiatives.length === 0}
-        <p class="muted">No register entries.</p>
-      {:else}
-        {#if goals.length > 0}
-          <h3>Goals</h3>
-          <ul class="list">
-            {#each goals as g (g.slug)}
-              <li><code class="mono">{g.slug}</code> (p{g.priority}) — {g.title}</li>
-            {/each}
-          </ul>
+        {#if freshness}
+          <span>· {freshness}</span>
         {/if}
-        {#if initiatives.length > 0}
-          <h3>Initiatives</h3>
-          <table>
-            <thead><tr><th>Slug</th><th>Goal</th><th>Status</th><th>Next</th><th>Waits on</th></tr></thead>
-            <tbody>
-              {#each initiatives as i (i.slug)}
-                <tr>
-                  <td class="mono">{i.slug}</td>
-                  <td class="mono">{i.goal_slug ?? "—"}</td>
-                  <td><span class="badge">{i.status}</span></td>
-                  <td>{i.next_step}</td>
-                  <td class="muted">{i.waits_on}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-      {/if}
-    </section>
+      </div>
+      <div class="controls">
+        <label class="toggle">
+          <input type="checkbox" bind:checked={autoRefresh} />
+          Auto-refresh (5s)
+        </label>
+        <button type="button" onclick={loadActiveTab} disabled={loading}>
+          {loading ? "Refreshing…" : "Refresh"}
+        </button>
+      </div>
+    </header>
 
-    <section class="card">
-      <h2>Providers ({projects.length} projects)</h2>
-      {#if projects.length === 0}
-        <p class="muted">No provider configurations.</p>
+    {#if errorMsg}
+      <div class="banner-error" role="alert">Gateway error: {errorMsg}</div>
+    {/if}
+
+    <main class="content">
+      {#if activeTab === "today"}
+        <TodayView
+          data={todayData}
+          {cancellingId}
+          onNavigate={(tab) => (activeTab = tab)}
+          onCancel={runCancel}
+        />
+      {:else if activeTab === "needs-you"}
+        <NeedsYouView asks={asksData} />
+      {:else if activeTab === "initiatives"}
+        <InitiativesView data={registerData} />
+      {:else if activeTab === "queue"}
+        <QueueView
+          data={queueData}
+          statusFilter={queueStatus}
+          searchQuery={queueQuery}
+          offset={queueOffset}
+          limit={PAGE_SIZE}
+          {cancellingId}
+          onFilterChange={handleQueueFilter}
+          onPageChange={(nextOffset) => (queueOffset = nextOffset)}
+          onCancel={runCancel}
+        />
+      {:else if activeTab === "decisions"}
+        <DecisionsView
+          data={decisionsLogData}
+          statusFilter={decisionStatus}
+          searchQuery={decisionQuery}
+          offset={decisionOffset}
+          limit={PAGE_SIZE}
+          onFilterChange={handleDecisionFilter}
+          onPageChange={(nextOffset) => (decisionOffset = nextOffset)}
+        />
+      {:else if activeTab === "providers"}
+        <ProvidersView projects={projectsData} onEdit={openProviderEditor} />
       {:else}
-        {#each projects as proj (proj.project_id)}
-          <div class="subblock">
-            <div class="row-between">
-              <h3>{proj.project}</h3>
-              <button class="btn-ghost btn-sm" onclick={() => openProviderEditor(proj)}>Edit</button>
-            </div>
-            <div class="muted">Providers: {proj.providers.map((p) => `${p.ref} (${p.kind})`).join(", ") || "—"}</div>
-            <ul class="list">
-              {#each Object.entries(proj.models) as [cls, val] (cls)}
-                {#if Array.isArray(val)}
-                  <li><code class="mono">{cls}</code> → {val.map((h) => `${h.providerRef}/${h.model}`).join(" → ")}</li>
-                {/if}
-              {/each}
-            </ul>
-          </div>
-        {/each}
+        <UnderHoodView
+          health={healthData}
+          {asOfMs}
+          {freshness}
+          {lastViewName}
+          rawPayload={lastRawPayload}
+          onRefreshHealth={refreshHealth}
+        />
       {/if}
-    </section>
+    </main>
   </div>
+</div>
 
-  {#if editingProject}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit provider config">
-      <div class="modal">
-        <div class="row-between">
-          <h2>Edit provider config — {editingProject.project}</h2>
-          <button class="btn-ghost btn-sm" onclick={() => (editingProject = null)} disabled={providerSaving}>Close</button>
-        </div>
-        <p class="muted">Validated via <code>lung-queue providers import</code> before saving.</p>
-        {#if providerSaveError}
-          <div class="banner-error" role="alert">{providerSaveError}</div>
-        {/if}
-        <textarea class="mono editor" bind:value={providerJsonText} rows="16" spellcheck="false"></textarea>
-        <div class="modal-actions">
-          <button class="btn-ghost" onclick={() => (editingProject = null)} disabled={providerSaving}>Cancel</button>
-          <button onclick={saveProviderConfig} disabled={providerSaving}>
-            {providerSaving ? "Saving…" : "Save"}
-          </button>
-        </div>
+{#if editingProject}
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit provider config">
+    <div class="modal">
+      <div class="row-between">
+        <h2>Edit provider config — {editingProject.project}</h2>
+        <button type="button" class="btn-ghost btn-sm" onclick={() => (editingProject = null)} disabled={providerSaving}>
+          Close
+        </button>
+      </div>
+      <p class="muted">Validated via <code>lung-queue providers import</code> before saving.</p>
+      {#if providerSaveError}
+        <div class="banner-error" role="alert">{providerSaveError}</div>
+      {/if}
+      <textarea class="mono editor" bind:value={providerJsonText} rows="16" spellcheck="false"></textarea>
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" onclick={() => (editingProject = null)} disabled={providerSaving}>
+          Cancel
+        </button>
+        <button type="button" onclick={saveProviderConfig} disabled={providerSaving}>
+          {providerSaving ? "Saving…" : "Save"}
+        </button>
       </div>
     </div>
-  {/if}
-</main>
+  </div>
+{/if}
 
 <style>
-  .shell { max-width: 1280px; margin: 0 auto; padding: 20px; }
-  .topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 18px; border-bottom: 1px solid var(--lung-border); padding-bottom: 12px; }
-  h1 { margin: 0; font-size: 20px; }
-  h2 { margin: 0 0 10px; font-size: 15px; }
-  h3 { margin: 12px 0 6px; font-size: 13px; color: var(--lung-text-muted); }
-  .controls { display: flex; align-items: center; gap: 12px; }
-  .toggle { display: flex; align-items: center; gap: 6px; color: var(--lung-text-muted); cursor: pointer; }
-  button { background: var(--lung-accent); color: #08111f; border: 0; border-radius: 6px; padding: 7px 14px; font-weight: 600; cursor: pointer; }
-  button:disabled { opacity: 0.6; cursor: wait; }
-  .banner-error { background: #3b1419; border: 1px solid var(--lung-status-blocked); color: #fecaca; padding: 10px 12px; border-radius: var(--lung-radius); margin-bottom: 16px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
-  .card { background: var(--lung-surface); border: 1px solid var(--lung-border); border-radius: var(--lung-radius); padding: 14px 16px; }
-  .metric { font-size: 22px; font-weight: 700; margin-bottom: 10px; }
-  .muted { color: var(--lung-text-muted); }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--lung-border); }
-  th { color: var(--lung-text-muted); font-weight: 600; }
-  .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-  .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--lung-surface-muted); border: 1px solid var(--lung-border); }
-  .badge.running { color: var(--lung-status-running); border-color: var(--lung-status-running); }
-  .badge.blocked { color: var(--lung-status-blocked); border-color: var(--lung-status-blocked); }
-  .badge.warn { color: var(--lung-status-warn); border-color: var(--lung-status-warn); }
-  .badge.ready { color: var(--lung-status-ok); border-color: var(--lung-status-ok); }
-  .subblock + .subblock { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--lung-border); }
-  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .confirm-row { display: inline-flex; gap: 6px; align-items: center; }
-  .btn-sm { padding: 3px 8px; font-size: 12px; }
-  .btn-ghost { background: transparent; color: var(--lung-text); border: 1px solid var(--lung-border); }
-  .btn-danger { background: var(--lung-status-blocked); color: #1f090a; }
-  .modal-backdrop { position: fixed; inset: 0; background: rgba(5, 8, 13, 0.78); display: grid; place-items: center; padding: 20px; z-index: 40; }
-  .modal { width: min(760px, 100%); background: var(--lung-surface); border: 1px solid var(--lung-border); border-radius: var(--lung-radius); padding: 16px; display: grid; gap: 10px; }
-  .editor { width: 100%; background: var(--lung-bg); color: var(--lung-text); border: 1px solid var(--lung-border); border-radius: 6px; padding: 10px; resize: vertical; }
-  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .workspace {
+    min-height: 100vh;
+    display: grid;
+    grid-template-columns: 248px 1fr;
+  }
+  .sidebar {
+    background: var(--lung-surface);
+    border-right: 1px solid var(--lung-border);
+    padding: 22px 14px;
+    display: grid;
+    align-content: start;
+    gap: 24px;
+  }
+  .brand {
+    padding: 0 10px;
+    display: grid;
+    gap: 4px;
+  }
+  .brand-title {
+    font-size: 16px;
+    font-weight: 650;
+  }
+  .nav-groups {
+    display: grid;
+    gap: 20px;
+  }
+  .nav-section {
+    display: grid;
+    gap: 4px;
+  }
+  .nav-heading {
+    padding: 0 10px 4px;
+    font-size: 11px;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--lung-text-muted);
+  }
+  .nav-item {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--lung-text);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+  }
+  .nav-item:hover {
+    background: var(--lung-surface-muted);
+  }
+  .nav-item.active {
+    background: var(--lung-surface-muted);
+    border-color: var(--lung-accent);
+  }
+  .nav-badge {
+    display: inline-block;
+    min-width: 22px;
+    text-align: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--lung-bg);
+    border: 1px solid var(--lung-border);
+    color: var(--lung-text-muted);
+  }
+  .nav-badge.warn {
+    color: var(--lung-status-warn);
+    border-color: var(--lung-status-warn);
+  }
+  .nav-badge.running {
+    color: var(--lung-status-running);
+    border-color: var(--lung-status-running);
+  }
+  .main-column {
+    min-width: 0;
+    max-width: 1180px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 24px 28px 40px;
+    display: grid;
+    align-content: start;
+    gap: 20px;
+  }
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    border-bottom: 1px solid var(--lung-border);
+    padding-bottom: 14px;
+  }
+  .freshness-line {
+    display: flex;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--lung-text-muted);
+    cursor: pointer;
+  }
+  .content {
+    display: grid;
+    gap: 20px;
+  }
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 8, 13, 0.78);
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    z-index: 40;
+  }
+  .modal {
+    width: min(760px, 100%);
+    background: var(--lung-surface);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius);
+    padding: 18px;
+    display: grid;
+    gap: 12px;
+  }
+  .editor {
+    width: 100%;
+    background: var(--lung-bg);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 10px;
+    resize: vertical;
+  }
+  .modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  @media (max-width: 820px) {
+    .workspace {
+      grid-template-columns: 1fr;
+    }
+    .sidebar {
+      border-right: 0;
+      border-bottom: 1px solid var(--lung-border);
+    }
+  }
 </style>
