@@ -149,7 +149,7 @@ begin
   end if;
 end $$;
 
--- 6c. today_summary: lightweight KPIs, active workers, open asks, top 10 recent blocks, and per-project portfolio counts in Postgres.
+-- 6c. today_summary: lightweight KPIs, active workers, Human vs. System boundary (needs_you vs self_healing), and per-project portfolio counts in Postgres.
 drop function if exists lung.today_summary(text);
 create function lung.today_summary(p_q text default 'pool') returns jsonb
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
@@ -161,8 +161,14 @@ declare
   v_spend_24h_pico text := '0';
   v_open_asks_count bigint := 0;
   v_open_asks jsonb := '[]'::jsonb;
+  v_needs_you jsonb := '[]'::jsonb;
+  v_needs_you_count bigint := 0;
   v_recent_blocks jsonb := '[]'::jsonb;
+  v_self_healing jsonb := '[]'::jsonb;
   v_portfolio jsonb := '[]'::jsonb;
+  v_has_lineage boolean := (to_regclass('lung.item_lineage') is not null);
+  v_has_incidents boolean := (to_regclass('lung.incidents') is not null and to_regclass('lung.incident_occurrences') is not null);
+  v_has_items boolean := (to_regclass('lung.items') is not null);
 begin
   perform lung.qcheck(p_q);
 
@@ -179,14 +185,41 @@ begin
   ) into v_in_flight;
   v_active := coalesce(jsonb_array_length(v_in_flight), 0);
 
-  select
-    count(*) filter (where o.body->>'outcome' = 'landed'),
-    count(*) filter (where o.body->>'outcome' in ('blocked', 'done', 'needsClarification')),
-    coalesce(sum(case when (o.body->>'spentPico') ~ '^[0-9]+$' then (o.body->>'spentPico')::numeric else 0 end), 0)::text
-  into v_landed_24h, v_blocked_24h, v_spend_24h_pico
-  from lung.outcome o
-  where o.q = p_q
-    and o.at >= now() - interval '24 hours';
+  -- 24h KPIs: landed, unresolved blocks (excluding superseded/resolved items), and total spend.
+  execute format(
+    'with out_24h as (
+       select
+         o.msg_id,
+         o.body,
+         coalesce(nullif((select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), o.msg_id::text) as item_id_txt
+       from lung.outcome o
+       where o.q = %L
+         and o.at >= now() - interval ''24 hours''
+     )
+     select
+       count(*) filter (where o.body->>''outcome'' = ''landed''),
+       count(*) filter (
+         where o.body->>''outcome'' in (''blocked'', ''done'', ''needsClarification'')
+           and not (
+             $1 and exists (
+               select 1 from lung.item_lineage il
+               where il.supersedes_item_id::text = o.item_id_txt
+                  or (il.item_id::text = o.item_id_txt and (il.resolved_by_item_id is not null or il.resolved_by_commit is not null))
+             )
+           )
+           and not (
+             $2 and exists (
+               select 1 from lung.incident_occurrences io
+               join lung.incidents inc on inc.incident_id = io.incident_id
+               where ((io.q = %L and io.msg_id = o.msg_id) or io.item_id = o.item_id_txt)
+                 and inc.status in (''investigating'', ''fix_queued'', ''resolved'')
+             )
+           )
+       ),
+       coalesce(sum(case when (o.body->>''spentPico'') ~ ''^[0-9]+$'' then (o.body->>''spentPico'')::numeric else 0 end), 0)::text
+     from out_24h o',
+    'a_' || p_q, p_q, p_q
+  ) into v_landed_24h, v_blocked_24h, v_spend_24h_pico using v_has_lineage, v_has_incidents;
 
   if to_regclass('lung.asks') is not null then
     select count(*) into v_open_asks_count from lung.asks where status = 'open';
@@ -198,7 +231,8 @@ begin
         'id', ask_id::text,
         'title', question,
         'reason_code', reason_code,
-        'priority_rank', priority_rank
+        'priority_rank', priority_rank,
+        'floored', floored
       ) as row_obj
       from lung.asks
       where status = 'open'
@@ -207,24 +241,119 @@ begin
     ) sub;
   end if;
 
+  -- Human vs. System boundary:
+  -- needs_you: ONLY open lung.asks (including hard-cap escalations) and unresolved high-severity items
+  -- explicitly requiring human judgment (needsClarification, floor-*, or non-transient escalated blocks
+  -- not superseded/resolved in lung.item_lineage and not handled by an active/resolved incident).
   execute format(
-    'select coalesce(jsonb_agg(row_obj), ''[]''::jsonb) from (
-       select jsonb_build_object(
-         ''kind'', ''block'',
-         ''id'', coalesce(nullif((select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), o.msg_id::text),
-         ''title'', split_part(coalesce(nullif(o.body->>''what'', ''''), o.body->>''intent'', ''''), E''\n'', 1),
-         ''project'', coalesce(o.body->>''project'', ''''),
-         ''at'', floor(extract(epoch from o.at))::bigint,
-         ''block_kind'', coalesce(nullif(o.body->>''kind'', ''''), nullif(o.body->>''outcome'', ''''))
-       ) as row_obj
+    'with out_rows as (
+       select
+         o.msg_id,
+         o.at,
+         o.body,
+         coalesce(nullif((select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), o.msg_id::text) as item_id_txt
        from lung.outcome o
        where o.q = %L
-         and o.body->>''outcome'' in (''blocked'', ''done'', ''needsClarification'')
+         and o.body->>''outcome'' in (''blocked'', ''needsClarification'')
+     ),
+     unresolved_human_blocks as (
+       select
+         o.item_id_txt as id,
+         split_part(coalesce(nullif(o.body->>''what'', ''''), o.body->>''intent'', ''''), E''\n'', 1) as title,
+         coalesce(o.body->>''project'', '''') as project,
+         floor(extract(epoch from o.at))::bigint as at,
+         coalesce(nullif(o.body->>''kind'', ''''), nullif(o.body->>''outcome'', '''')) as block_kind
+       from out_rows o
+       where (
+         o.body->>''outcome'' = ''needsClarification''
+         or coalesce(o.body->>''kind'', '''') in (''missingInput'', ''protectedPath'', ''contradiction'', ''noAccess'', ''humanJudgment'')
+       )
+       and not (
+         $1 and exists (
+           select 1 from lung.item_lineage il
+           where il.supersedes_item_id::text = o.item_id_txt
+              or (il.item_id::text = o.item_id_txt and (il.resolved_by_item_id is not null or il.resolved_by_commit is not null))
+         )
+       )
+       and not (
+         $2 and exists (
+           select 1 from lung.incident_occurrences io
+           join lung.incidents inc on inc.incident_id = io.incident_id
+           where ((io.q = %L and io.msg_id = o.msg_id) or io.item_id = o.item_id_txt)
+             and inc.status in (''investigating'', ''fix_queued'', ''resolved'')
+         )
+       )
        order by o.at desc
        limit 10
-     ) sub',
-    'a_' || p_q, p_q
-  ) into v_recent_blocks;
+     )
+     select coalesce(jsonb_agg(jsonb_build_object(
+       ''kind'', ''block'',
+       ''id'', id,
+       ''title'', title,
+       ''project'', project,
+       ''at'', at,
+       ''block_kind'', block_kind
+     )), ''[]''::jsonb)
+     from unresolved_human_blocks',
+    'a_' || p_q, p_q, p_q
+  ) into v_recent_blocks using v_has_lineage, v_has_incidents;
+
+  v_needs_you := coalesce((
+    select jsonb_agg(elem) from (
+      select elem from jsonb_array_elements(v_open_asks) as elem
+      union all
+      select elem from jsonb_array_elements(v_recent_blocks) as elem
+      limit 10
+    ) combined_ny
+  ), '[]'::jsonb);
+  v_needs_you_count := v_open_asks_count + coalesce(jsonb_array_length(v_recent_blocks), 0);
+
+  -- self_healing: calm summary of recent auto-remediations, retries that succeeded, and open/resolved lung.incidents.
+  with sh_incidents as (
+    select
+      jsonb_build_object(
+        'kind', 'incident',
+        'incident_id', inc.incident_id::text,
+        'pattern_key', inc.pattern_key,
+        'title', inc.title,
+        'status', inc.status,
+        'occurrence_count', (select count(*)::bigint from lung.incident_occurrences io where io.incident_id = inc.incident_id),
+        'fix_item_id', inc.fix_item_id::text,
+        'resolved_by_commit', inc.resolved_by_commit,
+        'at', floor(extract(epoch from coalesce(inc.resolved_at, inc.created_at)))::bigint
+      ) as obj,
+      coalesce(inc.resolved_at, inc.created_at) as sort_at
+    from lung.incidents inc
+    where v_has_incidents
+    order by coalesce(inc.resolved_at, inc.created_at) desc
+    limit 10
+  ),
+  sh_retries as (
+    select
+      jsonb_build_object(
+        'kind', 'auto_remediation',
+        'item_id', il.item_id::text,
+        'supersedes_item_id', il.supersedes_item_id::text,
+        'resolved_by_item_id', il.resolved_by_item_id::text,
+        'resolved_by_commit', il.resolved_by_commit,
+        'remediation_note', il.remediation_note,
+        'status', case when v_has_items then coalesce((select it.status from lung.items it where it.item_id = il.item_id), 'remediated') else 'remediated' end,
+        'at', floor(extract(epoch from il.created_at))::bigint
+      ) as obj,
+      il.created_at as sort_at
+    from lung.item_lineage il
+    where v_has_lineage
+    order by il.created_at desc
+    limit 10
+  ),
+  sh_all as (
+    select obj, sort_at from sh_incidents
+    union all
+    select obj, sort_at from sh_retries
+    order by sort_at desc
+    limit 10
+  )
+  select coalesce(jsonb_agg(obj), '[]'::jsonb) into v_self_healing from sh_all;
 
   execute format(
     'with live as (
@@ -278,12 +407,15 @@ begin
     'spend_24h_pico', v_spend_24h_pico,
     'open_asks_count', v_open_asks_count,
     'open_asks', v_open_asks,
+    'needs_you_count', v_needs_you_count,
+    'needs_you', v_needs_you,
     'recent_blocks', v_recent_blocks,
+    'self_healing', v_self_healing,
     'portfolio', v_portfolio
   );
 end $$;
 
--- 6d. items_page: paginated, filtered queue + outcome items directly in Postgres using (q, at desc) index.
+-- 6d. items_page: paginated, filtered queue + outcome items directly in Postgres using (q, at desc) index, enriched with lineage metadata.
 drop function if exists lung.items_page(text, int, int, text, text, text);
 create function lung.items_page(
   p_q text default 'pool',
@@ -304,6 +436,8 @@ declare
   v_total bigint := 0;
   v_want_live boolean;
   v_want_out boolean;
+  v_has_lineage boolean := (to_regclass('lung.item_lineage') is not null);
+  v_has_incidents boolean := (to_regclass('lung.incidents') is not null and to_regclass('lung.incident_occurrences') is not null);
 begin
   perform lung.qcheck(p_q);
   v_want_live := v_status is null or v_status in ('ready', 'held', 'claimed', 'blocked');
@@ -312,6 +446,7 @@ begin
   execute format(
     'with live_rows as (
        select
+         null::bigint as msg_id,
          coalesce(nullif(q.message->>''id'', ''''), q.msg_id::text) as id,
          coalesce(q.message->>''project'', '''') as project,
          split_part(coalesce(q.message->>''intent'', ''''), E''\n'', 1) as title,
@@ -336,6 +471,7 @@ begin
      ),
      out_rows as (
        select
+         o.msg_id as msg_id,
          coalesce(nullif((select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), o.msg_id::text) as id,
          coalesce(o.body->>''project'', '''') as project,
          split_part(coalesce(nullif(o.body->>''what'', ''''), o.body->>''intent'', ''''), E''\n'', 1) as title,
@@ -381,8 +517,35 @@ begin
        select count(*)::bigint as total from filtered
      ),
      paged as (
-       select * from filtered
-       order by at desc, id asc
+       select
+         f.*,
+         case when $8 then (
+           select il.supersedes_item_id::text from lung.item_lineage il
+           where il.item_id::text = f.id and il.supersedes_item_id is not null
+           order by il.created_at desc limit 1
+         ) else null end as supersedes_item_id,
+         case when $8 then coalesce(
+           (select il.resolved_by_item_id::text from lung.item_lineage il
+            where il.item_id::text = f.id and il.resolved_by_item_id is not null
+            order by il.created_at desc limit 1),
+           (select il.item_id::text from lung.item_lineage il
+            where il.supersedes_item_id::text = f.id
+            order by il.created_at desc limit 1)
+         ) else null end as resolved_by_item_id,
+         case when $8 then (
+           select il.resolved_by_commit from lung.item_lineage il
+           where (il.item_id::text = f.id or il.supersedes_item_id::text = f.id)
+             and il.resolved_by_commit is not null
+           order by il.created_at desc limit 1
+         ) else null end as resolved_by_commit,
+         case when $9 then (
+           select io.incident_id::text from lung.incident_occurrences io
+           where (f.msg_id is not null and io.q = %L and io.msg_id = f.msg_id)
+              or io.item_id = f.id
+           order by io.created_at desc limit 1
+         ) else null end as incident_id
+       from filtered f
+       order by f.at desc, f.id asc
        limit $6 offset $7
      )
      select
@@ -402,11 +565,15 @@ begin
            ''at'', p.at,
            ''spent_pico'', p.spent_pico,
            ''wall_seconds'', p.wall_seconds,
-           ''landed_sha'', p.landed_sha
+           ''landed_sha'', p.landed_sha,
+           ''supersedes_item_id'', p.supersedes_item_id,
+           ''resolved_by_item_id'', p.resolved_by_item_id,
+           ''resolved_by_commit'', p.resolved_by_commit,
+           ''incident_id'', p.incident_id
          )
        )) from paged p), ''[]''::jsonb)',
-    'q_' || p_q, p_q, 'a_' || p_q, p_q
-  ) into v_total, v_items using v_want_live, v_want_out, v_status, v_q, v_proj, v_limit, v_offset;
+    'q_' || p_q, p_q, 'a_' || p_q, p_q, p_q
+  ) into v_total, v_items using v_want_live, v_want_out, v_status, v_q, v_proj, v_limit, v_offset, v_has_lineage, v_has_incidents;
 
   return jsonb_build_object(
     'items', coalesce(v_items, '[]'::jsonb),
