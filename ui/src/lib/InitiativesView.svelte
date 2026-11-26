@@ -1,11 +1,26 @@
 <script lang="ts">
-  import type { GoalRow, InitiativeRow, RegisterData } from "./gateway";
+  import { GatewayClient, type GoalRow, type InitiativeRow, type RegisterData } from "./gateway";
+  import InitiativeDrawer from "./InitiativeDrawer.svelte";
+  import DecisionDrawer from "./DecisionDrawer.svelte";
+  import IncidentDrawer from "./IncidentDrawer.svelte";
 
-  let { data }: { data: RegisterData | null } = $props();
+  let {
+    client,
+    data,
+    onRefresh,
+    onAskSteward,
+  }: {
+    client: GatewayClient;
+    data: RegisterData | null;
+    onRefresh: () => Promise<void>;
+    onAskSteward: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
+  } = $props();
 
   let statusFilter = $state("");
   let goalFilter = $state("");
-  let expandedSlug = $state<string | null>(null);
+  let selectedInitiative = $state<InitiativeRow | null>(null);
+  let selectedAskId = $state<string | null>(null);
+  let selectedItemId = $state<string | null>(null);
 
   const goals = $derived(data?.goals ?? []);
   const initiatives = $derived(data?.initiatives ?? []);
@@ -48,8 +63,10 @@
     return [...groups.values()].sort((a, b) => (a.goal?.priority ?? 999) - (b.goal?.priority ?? 999));
   });
 
-  function toggleExpand(slug: string) {
-    expandedSlug = expandedSlug === slug ? null : slug;
+  function openInitiative(item: InitiativeRow) {
+    selectedAskId = null;
+    selectedItemId = null;
+    selectedInitiative = item;
   }
 
   function truncateOption(text: string, max = 48): string {
@@ -61,7 +78,7 @@
   <div class="panel-head">
     <div>
       <h2>Initiatives</h2>
-      <p class="muted">Register grouped by goal. Click a row to expand details.</p>
+      <p class="muted">Register grouped by goal. Click a row to inspect details, linked items, and asks.</p>
     </div>
     <div class="filters">
       <label class="filter-field">
@@ -109,7 +126,7 @@
             </thead>
             <tbody>
               {#each group.items as item (item.slug)}
-                <tr class="clickable-row" onclick={() => toggleExpand(item.slug)}>
+                <tr class="clickable-row" onclick={() => openInitiative(item)}>
                   <td class="col-initiative">
                     <div class="row-title">{item.title}</div>
                     <div class="muted mono">{item.slug}</div>
@@ -118,18 +135,6 @@
                   <td class="col-next">{item.next_step}</td>
                   <td class="col-waits muted">{item.waits_on}</td>
                 </tr>
-                {#if expandedSlug === item.slug}
-                  <tr class="detail-row">
-                    <td colspan="4">
-                      <div class="detail-grid">
-                        <div><span class="muted">Slug:</span> <code class="mono">{item.slug}</code></div>
-                        <div><span class="muted">Goal:</span> <code class="mono">{item.goal_slug ?? "—"}</code></div>
-                        <div><span class="muted">Priority:</span> p{item.priority}</div>
-                        <div><span class="muted">Waiting on:</span> {item.waits_on}</div>
-                      </div>
-                    </td>
-                  </tr>
-                {/if}
               {/each}
             </tbody>
             </table>
@@ -139,6 +144,48 @@
     </div>
   {/if}
 </section>
+
+<InitiativeDrawer
+  {client}
+  slug={selectedInitiative?.slug ?? null}
+  summary={selectedInitiative}
+  onClose={() => (selectedInitiative = null)}
+  onSelectAsk={(askId) => {
+    selectedInitiative = null;
+    selectedAskId = askId;
+  }}
+  onSelectItem={(itemId) => {
+    selectedInitiative = null;
+    selectedItemId = itemId;
+  }}
+  onAskSteward={(ctx) => {
+    selectedInitiative = null;
+    onAskSteward(ctx);
+  }}
+/>
+
+<DecisionDrawer
+  {client}
+  askId={selectedAskId}
+  onClose={() => (selectedAskId = null)}
+  onAnswered={async () => {
+    await onRefresh();
+  }}
+  onAskSteward={(ctx) => {
+    selectedAskId = null;
+    onAskSteward(ctx);
+  }}
+/>
+
+<IncidentDrawer
+  {client}
+  itemId={selectedItemId}
+  onClose={() => (selectedItemId = null)}
+  onAskSteward={(ctx) => {
+    selectedItemId = null;
+    onAskSteward(ctx);
+  }}
+/>
 
 <style>
   .group-stack {
@@ -189,18 +236,5 @@
   }
   .clickable-row:hover td {
     background: rgba(91, 156, 246, 0.06);
-  }
-  .detail-row td {
-    background: var(--lung-bg);
-    padding: 12px 14px;
-  }
-  .detail-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 18px;
-    font-size: 13px;
-    min-width: 0;
-    overflow-wrap: break-word;
-    word-break: normal;
   }
 </style>

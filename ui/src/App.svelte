@@ -356,7 +356,12 @@
           onSessionsRefresh={refreshChatSessions}
         />
       {:else if activeTab === "initiatives"}
-        <InitiativesView data={registerData} />
+        <InitiativesView
+          {client}
+          data={registerData}
+          onRefresh={loadActiveTab}
+          onAskSteward={openStewardWithContext}
+        />
       {:else if activeTab === "queue"}
         <QueueView
           data={queueData}

@@ -1,0 +1,346 @@
+<script lang="ts">
+  import {
+    formatPicoUsd,
+    GatewayClient,
+    GatewayError,
+    sumPico,
+    type InitiativeDetailData,
+    type InitiativeRow,
+  } from "./gateway";
+
+  let {
+    client,
+    slug,
+    summary = null,
+    onClose,
+    onSelectAsk,
+    onSelectItem,
+    onAskSteward,
+  }: {
+    client: GatewayClient;
+    slug: string | null;
+    summary?: InitiativeRow | null;
+    onClose: () => void;
+    onSelectAsk?: (askId: string) => void;
+    onSelectItem?: (itemId: string) => void;
+    onAskSteward?: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
+  } = $props();
+
+  let detail = $state.raw<InitiativeDetailData | null>(null);
+  let loading = $state(false);
+  let loadError = $state<string | null>(null);
+  let totalSpentPico = $state<string | null>(null);
+
+  $effect(() => {
+    const targetSlug = slug;
+    detail = null;
+    loadError = null;
+    totalSpentPico = null;
+    if (!targetSlug) return;
+
+    let cancelled = false;
+    loading = true;
+    client
+      .initiativeDetail(targetSlug)
+      .then(async (res) => {
+        if (cancelled) return;
+        detail = res.data;
+        const itemIds = res.data.items.map((it) => it.item_id || it.slug).filter(Boolean);
+        if (itemIds.length === 0) {
+          totalSpentPico = "0";
+          return;
+        }
+        const details = await Promise.all(
+          itemIds.map((id) => client.itemDetail(id).catch(() => null)),
+        );
+        if (cancelled) return;
+        const spends = details
+          .map((d) => d?.data.outcome?.spent_pico ?? null)
+          .filter((v): v is string => v !== null);
+        totalSpentPico = spends.length > 0 ? sumPico(spends) : "0";
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          loadError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) loading = false;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  function statusBadgeClass(status: string): string {
+    if (status === "done" || status === "landed" || status === "completed") return "ready";
+    if (status === "active" || status === "in_progress" || status === "claimed") return "running";
+    if (status === "blocked" || status === "parked") return "blocked";
+    return "warn";
+  }
+
+  function handleTalkToSteward() {
+    if (!onAskSteward || !slug) return;
+    const ini = detail?.initiative;
+    const title = ini?.title ?? summary?.title ?? slug;
+    const goal = ini?.goal_slug ?? summary?.goal_slug ?? null;
+    const status = ini?.status ?? summary?.status ?? "unknown";
+    const nextStep = ini?.next_step ?? summary?.next_step ?? "";
+    const waitsOn = ini?.waiting_on_kind ?? summary?.waits_on ?? "";
+    onAskSteward({
+      label: `Initiative ${slug}`,
+      prompt: `Let's discuss initiative ${slug} ("${title}", status: ${status}${goal ? `, goal: ${goal}` : ""}${nextStep ? `, next step: ${nextStep}` : ""}${waitsOn ? `, waiting on: ${waitsOn}` : ""}).`,
+    });
+  }
+</script>
+
+{#if slug}
+  <div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Initiative details">
+    <div class="drawer">
+      <div class="panel-head">
+        <div>
+          <div class="badge-row">
+            <span class="badge {statusBadgeClass(detail?.initiative.status ?? summary?.status ?? '')}">
+              {detail?.initiative.status ?? summary?.status ?? "loading"}
+            </span>
+            <span class="badge">p{detail?.initiative.priority ?? summary?.priority ?? 0}</span>
+            {#if detail?.initiative.goal_slug ?? summary?.goal_slug}
+              <span class="badge mono">{detail?.initiative.goal_slug ?? summary?.goal_slug}</span>
+            {/if}
+          </div>
+          <h3>{detail?.initiative.title ?? summary?.title ?? slug}</h3>
+          <div class="muted mono">{slug}</div>
+        </div>
+        <button type="button" class="btn-ghost btn-sm" onclick={onClose}>Close</button>
+      </div>
+
+      {#if loading}
+        <p class="muted">Loading initiative details…</p>
+      {:else if loadError}
+        <div class="banner-error" role="alert">{loadError}</div>
+      {/if}
+
+      {#if detail}
+        {#if detail.initiative.summary}
+          <section class="drawer-section">
+            <div class="section-label">Goal &amp; summary</div>
+            <p class="section-body">{detail.initiative.summary}</p>
+          </section>
+        {/if}
+
+        <section class="drawer-section">
+          <div class="section-label">Status &amp; next step</div>
+          <dl class="detail-kv">
+            <dt>Goal</dt>
+            <dd class="mono">{detail.initiative.goal_slug ?? "—"}</dd>
+            <dt>Status</dt>
+            <dd>{detail.initiative.status}</dd>
+            <dt>Next step</dt>
+            <dd>{detail.initiative.next_step || "—"}</dd>
+            {#if detail.initiative.next_step_note}
+              <dt>Note</dt>
+              <dd>{detail.initiative.next_step_note}</dd>
+            {/if}
+            <dt>Waiting on</dt>
+            <dd>
+              {detail.initiative.waiting_on_kind || "—"}
+              {#if detail.initiative.waiting_on_ref}
+                <span class="muted mono"> ({detail.initiative.waiting_on_ref})</span>
+              {/if}
+            </dd>
+            <dt>Spend</dt>
+            <dd class="mono">{totalSpentPico === null ? "…" : formatPicoUsd(totalSpentPico)}</dd>
+          </dl>
+        </section>
+
+        <section class="drawer-section">
+          <div class="section-label">Open asks ({detail.open_asks.length})</div>
+          {#if detail.open_asks.length === 0}
+            <p class="muted">No open asks blocking this initiative.</p>
+          {:else}
+            <ul class="item-list">
+              {#each detail.open_asks as ask (ask.ask_id)}
+                <li class="ask-banner">
+                  <div class="row-between">
+                    <span class="badge warn">{ask.reason_code || "open ask"}</span>
+                    <span class="muted mono">{ask.ask_id}</span>
+                  </div>
+                  <p class="ask-question">{ask.question}</p>
+                  {#if onSelectAsk}
+                    <div class="ask-actions">
+                      <button type="button" class="btn-sm" onclick={() => onSelectAsk(ask.ask_id)}>
+                        Answer decision
+                      </button>
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+
+        <section class="drawer-section">
+          <div class="section-label">Linked queue items ({detail.items.length})</div>
+          {#if detail.items.length === 0}
+            <p class="muted">No queue items linked to this initiative yet.</p>
+          {:else}
+            <ul class="item-list">
+              {#each detail.items as item (item.item_id)}
+                <li>
+                  <button
+                    type="button"
+                    class="item-row"
+                    onclick={() => onSelectItem?.(item.item_id)}
+                    disabled={!onSelectItem}
+                  >
+                    <span class="item-main">
+                      <span class="badge {statusBadgeClass(item.status)}">{item.status}</span>
+                      <span>{item.title}</span>
+                    </span>
+                    <span class="muted mono">{item.slug} · p{item.priority}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+      {/if}
+
+      <div class="drawer-actions">
+        {#if onAskSteward}
+          <button type="button" class="btn-sm" onclick={handleTalkToSteward}>
+            Talk to Steward about this initiative
+          </button>
+        {/if}
+      </div>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 8, 13, 0.72);
+    display: flex;
+    justify-content: flex-end;
+    z-index: 40;
+  }
+  .drawer {
+    width: min(500px, 100%);
+    height: 100%;
+    overflow-y: auto;
+    background: var(--lung-surface);
+    border-left: 1px solid var(--lung-border);
+    padding: 22px;
+    display: grid;
+    align-content: start;
+    gap: 18px;
+  }
+  .drawer h3 {
+    margin: 6px 0 4px;
+    font-size: 16px;
+    color: var(--lung-text);
+  }
+  .badge-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .drawer-section {
+    display: grid;
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--lung-border);
+  }
+  .section-label {
+    font-size: 11px;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--lung-text-muted);
+  }
+  .section-body {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .detail-kv {
+    display: grid;
+    grid-template-columns: 120px 1fr;
+    gap: 8px 12px;
+    margin: 0;
+    font-size: 13px;
+    min-width: 0;
+  }
+  .detail-kv dt {
+    color: var(--lung-text-muted);
+  }
+  .detail-kv dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+  .item-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .ask-banner {
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px solid var(--lung-status-warn);
+    border-radius: 6px;
+    padding: 10px 12px;
+    display: grid;
+    gap: 8px;
+  }
+  .ask-question {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .ask-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+  .item-row {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    text-align: left;
+    background: var(--lung-surface-muted);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .item-row:hover:not(:disabled) {
+    border-color: var(--lung-accent);
+  }
+  .item-row:disabled {
+    cursor: default;
+    opacity: 1;
+  }
+  .item-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+  }
+  .drawer-actions {
+    padding-top: 12px;
+    border-top: 1px solid var(--lung-border);
+    display: flex;
+    justify-content: flex-end;
+  }
+</style>
