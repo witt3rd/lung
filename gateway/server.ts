@@ -610,6 +610,33 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
         };
       });
       const needsAttention = [...openAsks, ...recentBlocks].slice(0, 10);
+      const selfHealing = arrOf(raw.self_healing).map((entry) => {
+        const s = objOf(entry);
+        const kind = String(s.kind ?? "incident");
+        if (kind === "auto_remediation") {
+          return {
+            kind: "auto_remediation" as const,
+            item_id: String(s.item_id ?? ""),
+            supersedes_item_id: typeof s.supersedes_item_id === "string" ? s.supersedes_item_id : null,
+            resolved_by_item_id: typeof s.resolved_by_item_id === "string" ? s.resolved_by_item_id : null,
+            resolved_by_commit: typeof s.resolved_by_commit === "string" ? s.resolved_by_commit : null,
+            remediation_note: String(s.remediation_note ?? ""),
+            status: String(s.status ?? "remediated"),
+            at: typeof s.at === "number" ? s.at : 0,
+          };
+        }
+        return {
+          kind: "incident" as const,
+          incident_id: String(s.incident_id ?? ""),
+          pattern_key: String(s.pattern_key ?? ""),
+          title: String(s.title ?? ""),
+          status: String(s.status ?? "open"),
+          occurrence_count: typeof s.occurrence_count === "number" ? s.occurrence_count : 1,
+          fix_item_id: typeof s.fix_item_id === "string" ? s.fix_item_id : null,
+          resolved_by_commit: typeof s.resolved_by_commit === "string" ? s.resolved_by_commit : null,
+          at: typeof s.at === "number" ? s.at : 0,
+        };
+      });
 
       return sendJson(res, 200, headers, {
         view: "today.v1",
@@ -626,6 +653,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
             spend_24h_pico: spend24hPico.toString(),
           },
           needs_attention: needsAttention,
+          self_healing: selfHealing,
           in_flight: inFlight,
         },
       });
@@ -917,6 +945,47 @@ left join lung.goals g on g.goal_id = ini.goal_id`;
       if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "initiative.v1", detail: "initiative not found" });
       return sendJson(res, 200, headers, {
         view: "initiative.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: r.json,
+      });
+    }
+
+    if (url.pathname === "/v1/views/ask.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const askId = url.searchParams.get("id") ?? "";
+      if (!isNonEmptyParam(askId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "ask.v1", detail: "id is required" });
+      }
+      const sql = `select case
+  when a.ask_id is null then null
+  else jsonb_build_object(
+    'ask_id', a.ask_id::text,
+    'question', a.question,
+    'reason_code', a.reason_code,
+    'why_yours', a.why_yours,
+    'worst_consequence', a.worst_consequence,
+    'options', a.options,
+    'silence_default', a.silence_default,
+    'evidence_refs', a.evidence_refs,
+    'status', a.status,
+    'stage', a.stage,
+    'floored', a.floored,
+    'priority_rank', a.priority_rank,
+    'version', a.version,
+    'created_at', floor(extract(epoch from a.created_at))::bigint,
+    'updated_at', floor(extract(epoch from a.updated_at))::bigint
+  )
+end::text
+from (select null::uuid as dummy) d
+left join lung.asks a on a.ask_id::text = :'id'`;
+      const r = await runCachedPsql(JSON.stringify(["ask.v1", askId.trim()]), sql, [["id", askId.trim()]], refresh);
+      if (!r.ok) return failClosed(res, headers, "ask.v1", r);
+      if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "ask.v1", detail: "ask not found" });
+      return sendJson(res, 200, headers, {
+        view: "ask.v1",
         tenant,
         project: project ?? null,
         as_of_ms: nowMs,

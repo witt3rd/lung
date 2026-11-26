@@ -62,6 +62,8 @@
   let decisionOffset = $state(0);
 
   let cancellingId = $state<string | null>(null);
+  let chatSeedSeq = 0;
+  let chatSeed = $state<{ id: number; project?: string | null; prompt: string; label?: string } | null>(null);
   let editingProject = $state<ProjectProviders | null>(null);
   let providerJsonText = $state("");
   let providerSaving = $state(false);
@@ -178,6 +180,12 @@
     decisionStatus = status;
     decisionQuery = q;
     decisionOffset = 0;
+  }
+
+  function openStewardWithContext(ctx: { project?: string | null; prompt: string; label?: string }) {
+    chatSeedSeq += 1;
+    chatSeed = { id: chatSeedSeq, ...ctx };
+    activeTab = "chat";
   }
 
   function openProviderEditor(proj: ProjectProviders) {
@@ -384,10 +392,13 @@
     <main class="content">
       {#if activeTab === "today"}
         <TodayView
+          {client}
           data={todayData}
           {cancellingId}
           onNavigate={(tab) => (activeTab = tab)}
           onCancel={runCancel}
+          onRefresh={loadActiveTab}
+          onAskSteward={openStewardWithContext}
         />
       {:else if activeTab === "needs-you"}
         <NeedsYouView asks={asksData} />
@@ -396,6 +407,7 @@
           {client}
           sessions={chatSessionsData}
           projects={knownProjects}
+          seedContext={chatSeed}
           onSessionsRefresh={refreshChatSessions}
         />
       {:else if activeTab === "initiatives"}

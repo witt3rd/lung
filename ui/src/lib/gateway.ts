@@ -12,7 +12,8 @@ export type ViewName =
   | "chat.v1"
   | "item.v1"
   | "incident.v1"
-  | "initiative.v1";
+  | "initiative.v1"
+  | "ask.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -115,6 +116,31 @@ export interface TodayAttentionBlock {
 
 export type TodayAttentionItem = TodayAttentionAsk | TodayAttentionAlert | TodayAttentionBlock;
 
+export interface TodaySelfHealingIncident {
+  kind: "incident";
+  incident_id: string;
+  pattern_key: string;
+  title: string;
+  status: string;
+  occurrence_count: number;
+  fix_item_id: string | null;
+  resolved_by_commit: string | null;
+  at: number;
+}
+
+export interface TodaySelfHealingAutoRemediation {
+  kind: "auto_remediation";
+  item_id: string;
+  supersedes_item_id: string | null;
+  resolved_by_item_id: string | null;
+  resolved_by_commit: string | null;
+  remediation_note: string;
+  status: string;
+  at: number;
+}
+
+export type TodaySelfHealingItem = TodaySelfHealingIncident | TodaySelfHealingAutoRemediation;
+
 export interface TodayInFlightItem {
   host: string;
   item: string;
@@ -130,6 +156,7 @@ export interface TodayData {
     spend_24h_pico: string;
   };
   needs_attention: TodayAttentionItem[];
+  self_healing: TodaySelfHealingItem[];
   in_flight: TodayInFlightItem[];
 }
 
@@ -430,6 +457,31 @@ export interface InitiativeDetailData {
   open_asks: InitiativeAskDetail[];
 }
 
+export interface AskDetailOption {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface AskDetailData {
+  ask_id: string;
+  question: string;
+  reason_code: string;
+  why_yours: string;
+  worst_consequence: Record<string, unknown>;
+  options: AskDetailOption[];
+  silence_default: "wait" | "decline_and_park";
+  evidence_refs: Record<string, unknown>;
+  status: AskRow["status"];
+  stage: "proposed" | "authorized" | "executed" | "verified";
+  floored: boolean;
+  priority_rank: number;
+  version: number;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface AnswerAskResult {
   ok: boolean;
   ask_id: string;
@@ -592,6 +644,35 @@ function decodeTodayData(raw: unknown): TodayData {
     }
     throw new GatewayError(502, "decode_error", `unknown needs_attention kind: ${kind}`);
   });
+  const self_healing: TodaySelfHealingItem[] = Array.isArray(raw.self_healing)
+    ? raw.self_healing.map((item, i) => {
+        if (!isObj(item)) throw new GatewayError(502, "decode_error", `self_healing[${i}] invalid`);
+        const kind = asStr(item.kind, `self_healing[${i}].kind`);
+        if (kind === "auto_remediation") {
+          return {
+            kind: "auto_remediation" as const,
+            item_id: asStr(item.item_id, "item_id"),
+            supersedes_item_id: asOptStr(item.supersedes_item_id, "supersedes_item_id"),
+            resolved_by_item_id: asOptStr(item.resolved_by_item_id, "resolved_by_item_id"),
+            resolved_by_commit: asOptStr(item.resolved_by_commit, "resolved_by_commit"),
+            remediation_note: typeof item.remediation_note === "string" ? item.remediation_note : "",
+            status: asStr(item.status, "status"),
+            at: asNum(item.at, "at"),
+          };
+        }
+        return {
+          kind: "incident" as const,
+          incident_id: asStr(item.incident_id, "incident_id"),
+          pattern_key: asStr(item.pattern_key, "pattern_key"),
+          title: asStr(item.title, "title"),
+          status: asStr(item.status, "status"),
+          occurrence_count: asNum(item.occurrence_count, "occurrence_count"),
+          fix_item_id: asOptStr(item.fix_item_id, "fix_item_id"),
+          resolved_by_commit: asOptStr(item.resolved_by_commit, "resolved_by_commit"),
+          at: asNum(item.at, "at"),
+        };
+      })
+    : [];
   const in_flight = asArr(raw.in_flight, "in_flight").map((item, i) => {
     if (!isObj(item)) throw new GatewayError(502, "decode_error", `in_flight[${i}] invalid`);
     return {
@@ -609,6 +690,7 @@ function decodeTodayData(raw: unknown): TodayData {
       spend_24h_pico: asPico(k.spend_24h_pico, "spend_24h_pico"),
     },
     needs_attention,
+    self_healing,
     in_flight,
   };
 }
@@ -924,6 +1006,42 @@ function decodeInitiativeDetailData(raw: unknown): InitiativeDetailData {
   };
 }
 
+function decodeAskOptions(raw: unknown): AskDetailOption[] {
+  return asArr(raw, "options").map((entry, idx) => {
+    if (typeof entry === "string") return { id: entry, label: entry };
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `options[${idx}] invalid`);
+    const id = typeof entry.id === "string" ? entry.id : asStr(entry.value ?? entry.label, `options[${idx}].id`);
+    const label = typeof entry.label === "string" ? entry.label : id;
+    return {
+      id,
+      label,
+      description: typeof entry.description === "string" ? entry.description : undefined,
+      recommended: typeof entry.recommended === "boolean" ? entry.recommended : undefined,
+    };
+  });
+}
+
+function decodeAskDetailData(raw: unknown): AskDetailData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "ask.v1 data must be object");
+  return {
+    ask_id: asStr(raw.ask_id, "ask_id"),
+    question: asStr(raw.question, "question"),
+    reason_code: asStr(raw.reason_code, "reason_code"),
+    why_yours: typeof raw.why_yours === "string" ? raw.why_yours : "",
+    worst_consequence: isObj(raw.worst_consequence) ? raw.worst_consequence : {},
+    options: Array.isArray(raw.options) ? decodeAskOptions(raw.options) : [],
+    silence_default: (raw.silence_default === "decline_and_park" ? "decline_and_park" : "wait"),
+    evidence_refs: isObj(raw.evidence_refs) ? raw.evidence_refs : {},
+    status: asStr(raw.status, "status") as AskRow["status"],
+    stage: (typeof raw.stage === "string" ? raw.stage : "proposed") as AskDetailData["stage"],
+    floored: Boolean(raw.floored),
+    priority_rank: asNum(raw.priority_rank, "priority_rank"),
+    version: typeof raw.version === "number" ? raw.version : 1,
+    created_at: typeof raw.created_at === "number" ? raw.created_at : 0,
+    updated_at: typeof raw.updated_at === "number" ? raw.updated_at : 0,
+  };
+}
+
 function decodeChatViewData(raw: unknown): ChatViewData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "chat.v1 data must be object");
   const status = asStr(raw.status, "status");
@@ -1044,6 +1162,20 @@ export class GatewayClient {
       );
     }
     return decodeEnvelope(body, "incident.v1", decodeIncidentDetailData);
+  }
+  async askDetail(id: string): Promise<ViewEnvelope<"ask.v1", AskDetailData>> {
+    const qs = new URLSearchParams({ id });
+    const res = await fetch(`${this.baseUrl}/v1/views/ask.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "ask.v1", decodeAskDetailData);
   }
   async initiativeDetail(slug: string): Promise<ViewEnvelope<"initiative.v1", InitiativeDetailData>> {
     const qs = new URLSearchParams({ slug });

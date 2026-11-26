@@ -1,36 +1,98 @@
 <script lang="ts">
-  import { formatDuration, type TodayAttentionItem, type TodayData } from "./gateway";
+  import {
+    formatDuration,
+    GatewayClient,
+    type TodayAttentionItem,
+    type TodayData,
+    type TodaySelfHealingItem,
+  } from "./gateway";
+  import DecisionDrawer from "./DecisionDrawer.svelte";
+  import IncidentDrawer from "./IncidentDrawer.svelte";
 
   export type NavTarget = "needs-you" | "queue";
 
   let {
+    client,
     data,
     cancellingId,
     onNavigate,
     onCancel,
+    onRefresh,
+    onAskSteward,
   }: {
+    client: GatewayClient;
     data: TodayData | null;
     cancellingId: string | null;
     onNavigate: (tab: NavTarget) => void;
     onCancel: (id: string) => Promise<void>;
+    onRefresh: () => Promise<void>;
+    onAskSteward: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
   } = $props();
 
   let confirmCancelId = $state<string | null>(null);
+  let selectedAsk = $state<{ id: string; title: string; reason_code: string; priority_rank?: number } | null>(null);
+  let selectedIncidentId = $state<string | null>(null);
+  let selectedItemId = $state<string | null>(null);
 
-  function targetForAttention(item: TodayAttentionItem): NavTarget {
-    return item.kind === "ask" ? "needs-you" : "queue";
+  function openAttention(item: TodayAttentionItem) {
+    if (item.kind === "ask") {
+      selectedIncidentId = null;
+      selectedItemId = null;
+      selectedAsk = {
+        id: item.id,
+        title: item.title,
+        reason_code: item.reason_code,
+        priority_rank: item.priority_rank,
+      };
+      return;
+    }
+    selectedAsk = null;
+    selectedIncidentId = null;
+    selectedItemId = item.id;
+  }
+
+  function openSelfHealing(entry: TodaySelfHealingItem) {
+    selectedAsk = null;
+    if (entry.kind === "incident") {
+      selectedItemId = null;
+      selectedIncidentId = entry.incident_id;
+    } else {
+      selectedIncidentId = null;
+      selectedItemId = entry.item_id;
+    }
+  }
+
+  function openInFlightItem(itemId: string) {
+    selectedAsk = null;
+    selectedIncidentId = null;
+    selectedItemId = itemId;
   }
 
   function attentionLabel(item: TodayAttentionItem): string {
     if (item.kind === "ask") return item.reason_code || "open ask";
     if (item.kind === "alert") return item.alert_kind || "alert";
-    return item.block_kind || "stuck";
+    return item.block_kind || "escalation";
   }
 
   function attentionMeta(item: TodayAttentionItem): string {
     if (item.kind === "ask") return `priority ${item.priority_rank}`;
-    if (item.kind === "alert") return item.project;
     return item.project;
+  }
+
+  function healingBadgeClass(status: string): string {
+    if (status === "resolved" || status === "landed") return "ready";
+    if (status === "investigating" || status === "fix_queued" || status === "claimed") return "running";
+    return "warn";
+  }
+
+  function healingTitle(entry: TodaySelfHealingItem): string {
+    if (entry.kind === "incident") {
+      const fix = entry.resolved_by_commit ? ` -> fixed in ${entry.resolved_by_commit}` : "";
+      return `${entry.title} (${entry.occurrence_count}x)${fix}`;
+    }
+    const from = entry.supersedes_item_id ? `${entry.supersedes_item_id} -> ` : "";
+    const commit = entry.resolved_by_commit ? ` (${entry.resolved_by_commit})` : "";
+    return `${from}${entry.item_id}${commit}: ${entry.remediation_note || "auto-remediated"}`;
   }
 
   async function confirmCancel(id: string) {
@@ -52,7 +114,7 @@
     <div class="kpi-card">
       <div class="kpi-label">Finished (24h)</div>
       <div class="kpi-value">{data.kpis.finished_24h.landed} landed</div>
-      <div class="kpi-context">{data.kpis.finished_24h.blocked} stuck</div>
+      <div class="kpi-context">{data.kpis.finished_24h.blocked} unresolved</div>
     </div>
 
     <button
@@ -64,7 +126,7 @@
       <div class="kpi-label">Needs you</div>
       <div class="kpi-value">{data.kpis.needs_you}</div>
       <div class="kpi-context">
-        {data.kpis.needs_you === 1 ? "1 open ask" : `${data.kpis.needs_you} open asks`}
+        {data.kpis.needs_you === 1 ? "1 open decision" : `${data.kpis.needs_you} open decisions`}
       </div>
     </button>
 
@@ -75,18 +137,21 @@
     </div>
   </section>
 
-  <section class="panel">
+  <section class="panel" aria-label="Needs you">
     <div class="panel-head">
-      <h2>Needs attention</h2>
-      <span class="muted">{data.needs_attention.length} top items</span>
+      <div>
+        <h2>Needs You</h2>
+        <p class="muted">Open asks and escalations requiring your decision.</p>
+      </div>
+      <span class="muted">{data.needs_attention.length} open</span>
     </div>
     {#if data.needs_attention.length === 0}
-      <p class="muted">Nothing needs attention right now.</p>
+      <p class="muted">Nothing needs your decision right now.</p>
     {:else}
       <ul class="attention-list">
         {#each data.needs_attention as item (`${item.kind}:${item.id}`)}
           <li>
-            <button type="button" class="attention-row" onclick={() => onNavigate(targetForAttention(item))}>
+            <button type="button" class="attention-row" onclick={() => openAttention(item)}>
               <span class="row-main">
                 <span class="badge" class:warn={item.kind === "ask"} class:blocked={item.kind !== "ask"}>
                   {attentionLabel(item)}
@@ -101,9 +166,40 @@
     {/if}
   </section>
 
-  <section class="panel">
+  <section class="panel" aria-label="System self-healing and systemic fixes">
     <div class="panel-head">
-      <h2>In flight right now</h2>
+      <div>
+        <h2>System Self-Healing &amp; Systemic Fixes</h2>
+        <p class="muted">Auto-remediated failures, linked retries, and systemic incident status.</p>
+      </div>
+      <span class="muted">{data.self_healing.length} recent</span>
+    </div>
+    {#if data.self_healing.length === 0}
+      <p class="muted">No recent self-healing activity or systemic incidents.</p>
+    {:else}
+      <ul class="attention-list">
+        {#each data.self_healing as entry (entry.kind === "incident" ? `inc:${entry.incident_id}` : `rem:${entry.item_id}:${entry.at}`)}
+          <li>
+            <button type="button" class="attention-row" onclick={() => openSelfHealing(entry)}>
+              <span class="row-main">
+                <span class="badge {healingBadgeClass(entry.status)}">
+                  {entry.status}
+                </span>
+                <span class="attention-title">{healingTitle(entry)}</span>
+              </span>
+              <span class="muted mono">
+                {entry.kind === "incident" ? entry.pattern_key : "auto-retry"}
+              </span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
+  <section class="panel" aria-label="In flight right now">
+    <div class="panel-head">
+      <h2>In Flight</h2>
       <span class="muted">{data.in_flight.length} running</span>
     </div>
     {#if data.in_flight.length === 0}
@@ -111,49 +207,89 @@
     {:else}
       <div class="table-wrap">
         <table>
-        <thead>
-          <tr><th>Host</th><th>Task</th><th>Age</th><th>Action</th></tr>
-        </thead>
-        <tbody>
-          {#each data.in_flight as w (`${w.host}:${w.item}`)}
-            <tr>
-              <td class="mono">{w.host}</td>
-              <td class="mono">{w.item}</td>
-              <td>{formatDuration(w.age_seconds)}</td>
-              <td>
-                {#if confirmCancelId === w.item}
-                  <span class="confirm-row">
-                    <button
-                      type="button"
-                      class="btn-danger btn-sm"
-                      onclick={() => confirmCancel(w.item)}
-                      disabled={cancellingId === w.item}
-                    >
-                      {cancellingId === w.item ? "Cancelling…" : "Confirm"}
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-ghost btn-sm"
-                      onclick={() => (confirmCancelId = null)}
-                      disabled={cancellingId === w.item}
-                    >
-                      Keep
-                    </button>
-                  </span>
-                {:else}
-                  <button type="button" class="btn-ghost btn-sm" onclick={() => (confirmCancelId = w.item)}>
-                    Cancel
+          <thead>
+            <tr><th>Host</th><th>Task</th><th>Age</th><th>Action</th></tr>
+          </thead>
+          <tbody>
+            {#each data.in_flight as w (`${w.host}:${w.item}`)}
+              <tr>
+                <td class="mono">{w.host}</td>
+                <td>
+                  <button type="button" class="link-btn mono" onclick={() => openInFlightItem(w.item)}>
+                    {w.item}
                   </button>
-                {/if}
-              </td>
-            </tr>
-          {/each}
-        </tbody>
+                </td>
+                <td>{formatDuration(w.age_seconds)}</td>
+                <td>
+                  {#if confirmCancelId === w.item}
+                    <span class="confirm-row">
+                      <button
+                        type="button"
+                        class="btn-danger btn-sm"
+                        onclick={() => confirmCancel(w.item)}
+                        disabled={cancellingId === w.item}
+                      >
+                        {cancellingId === w.item ? "Cancelling…" : "Confirm"}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-ghost btn-sm"
+                        onclick={() => (confirmCancelId = null)}
+                        disabled={cancellingId === w.item}
+                      >
+                        Keep
+                      </button>
+                    </span>
+                  {:else}
+                    <span class="confirm-row">
+                      <button type="button" class="btn-ghost btn-sm" onclick={() => openInFlightItem(w.item)}>
+                        Inspect
+                      </button>
+                      <button type="button" class="btn-ghost btn-sm" onclick={() => (confirmCancelId = w.item)}>
+                        Cancel
+                      </button>
+                    </span>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
         </table>
       </div>
     {/if}
   </section>
 {/if}
+
+<DecisionDrawer
+  {client}
+  askId={selectedAsk?.id ?? null}
+  summary={selectedAsk}
+  onClose={() => (selectedAsk = null)}
+  onAnswered={async () => {
+    await onRefresh();
+  }}
+  onAskSteward={(ctx) => {
+    selectedAsk = null;
+    onAskSteward(ctx);
+  }}
+/>
+
+<IncidentDrawer
+  {client}
+  incidentId={selectedIncidentId}
+  itemId={selectedItemId}
+  {cancellingId}
+  onClose={() => {
+    selectedIncidentId = null;
+    selectedItemId = null;
+  }}
+  {onCancel}
+  onAskSteward={(ctx) => {
+    selectedIncidentId = null;
+    selectedItemId = null;
+    onAskSteward(ctx);
+  }}
+/>
 
 <style>
   .kpi-grid {
@@ -244,5 +380,17 @@
     min-width: 0;
     overflow-wrap: break-word;
     word-break: normal;
+  }
+  .link-btn {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: var(--lung-accent);
+    text-decoration: underline;
+    cursor: pointer;
+    font-weight: 500;
+  }
+  .link-btn:hover {
+    color: var(--lung-text);
   }
 </style>

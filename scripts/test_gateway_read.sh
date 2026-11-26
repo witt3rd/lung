@@ -187,6 +187,17 @@ else:
         print(json.dumps({"found": True, "prior_status": "open", "ok": True, "ask_id": aid, "answer_id": "ans-1", "status": "answered", "stage": "authorized", "choice": choice, "note": note, "version": cur["version"]}))
 PY
 ;;
+  *"left join lung.asks a"*) python3 - "$T/ask_detail" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+aid = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("id="):
+        aid = args[i + 1].split("=", 1)[1]
+print(json.dumps(db.get(aid, None)))
+PY
+;;
   *"from lung.asks"*) cat "$T/asks" ;;
   *"from lung.decisions"*) cat "$T/decisions" ;;
   *"from lung.project_providers"*) cat "$T/providers" ;;
@@ -213,7 +224,7 @@ printf '{"msg_id":1,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at
 printf '{"msg_id":10,"id":"d","gen":1,"host":"h1","at":1000,"body":{"outcome":"landed","kind":"verified","landedSha":"abc1234","project":"p","spentPico":5,"wallS":7}}
 ' > "$T/outcomes"
 cat > "$T/today_summary" <<'JSON'
-{"active":0,"idle_paused":0,"in_flight":[],"landed_24h":0,"blocked_24h":0,"spend_24h_pico":"0","open_asks_count":1,"open_asks":[{"kind":"ask","id":"A-1","title":"Approve?","reason_code":"clarification","priority_rank":0}],"recent_blocks":[],"portfolio":[{"key":"p","row":{"project":"p","ready":1,"held":0,"blocked":0,"running":0,"spent_pico":"0","budget_pico":null,"alerts":0}}]}
+{"active":0,"idle_paused":0,"in_flight":[],"landed_24h":0,"blocked_24h":0,"spend_24h_pico":"0","open_asks_count":1,"open_asks":[{"kind":"ask","id":"A-1","title":"Approve?","reason_code":"clarification","priority_rank":0}],"recent_blocks":[],"self_healing":[{"kind":"incident","incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","occurrence_count":1,"fix_item_id":"fix-1","resolved_by_commit":"abc9999","at":1020}],"portfolio":[{"key":"p","row":{"project":"p","ready":1,"held":0,"blocked":0,"running":0,"spent_pico":"0","budget_pico":null,"alerts":0}}]}
 JSON
 cat > "$T/items_all" <<'JSON'
 [{"key":"a","row":{"id":"a","project":"p","title":"first","state":"ready","priority":5,"class":"impl","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":null,"wall_seconds":null,"landed_sha":null}},{"key":"d","row":{"id":"d","project":"p","title":"","state":"landed","priority":0,"class":"","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":"5","wall_seconds":7,"landed_sha":"abc1234"}}]
@@ -239,6 +250,9 @@ cat > "$T/incident_detail" <<'JSON'
 JSON
 cat > "$T/initiative_detail" <<'JSON'
 {"I-01":{"initiative":{"initiative_id":"ini-1","slug":"I-01","goal_slug":"P0","title":"First","summary":"active","status":"waiting_decision","next_step":"wait_for_ask","next_step_note":"Waiting for decision","waiting_on_kind":"ask","waiting_on_ref":"A-1","waiting_ask_id":"A-1","priority":0,"progress_evidence":[]},"items":[{"item_id":"a","slug":"a","title":"first","status":"ready","priority":5}],"open_asks":[{"ask_id":"A-1","question":"Approve?","reason_code":"clarification","why_yours":"Policy gate","worst_consequence":{"cost":"low"},"options":[{"id":"approve","label":"Approve"}],"silence_default":"wait","status":"open","stage":"proposed","floored":false,"priority_rank":0}]}}
+JSON
+cat > "$T/ask_detail" <<'JSON'
+{"A-1":{"ask_id":"A-1","question":"Approve?","reason_code":"clarification","why_yours":"Policy gate","worst_consequence":{"cost":"low"},"options":[{"id":"approve","label":"Approve","recommended":true},{"id":"decline","label":"Decline"}],"silence_default":"wait","evidence_refs":{"project":"p"},"status":"open","stage":"proposed","floored":false,"priority_rank":0,"version":1,"created_at":1000,"updated_at":1000}}
 JSON
 cat > "$T/ask_state" <<'JSON'
 {"A-1":{"status":"open","stage":"proposed","version":1}}
@@ -332,9 +346,19 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/initiative.v1?slug=missing")
 [ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "initiative.v1 missing slug did not return 404 ($code)"
 
+# 6b3. /v1/views/ask.v1 (200, 400, 404)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/ask.v1?id=A-1")
+[ "$code" = 200 ] && jq -e '.view == "ask.v1" and .data.ask_id == "A-1" and .data.why_yours == "Policy gate" and (.data.options | length) == 2' "$T/body" >/dev/null && ran_case || fail "ask.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/ask.v1")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "ask.v1 missing id did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/ask.v1?id=missing")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "ask.v1 missing ask did not return 404 ($code)"
+
 # 6c. /v1/views/today.v1
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/today.v1")
-[ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) >= 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) >= 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.self_healing | length) == 1 and .data.self_healing[0].kind == "incident" and .data.self_healing[0].incident_id == "inc-1" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
 
 # 6d. Short read cache: cached within 5s, bypassed with ?refresh=1, invalidated by POST /v1/commands/*
 echo '{"slug":"P0","title":"Updated cached","priority":0}' > "$T/goals"

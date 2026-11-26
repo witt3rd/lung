@@ -35,11 +35,13 @@
     client,
     sessions,
     projects,
+    seedContext = null,
     onSessionsRefresh,
   }: {
     client: GatewayClient;
     sessions: ChatSessionRow[] | null;
     projects: string[];
+    seedContext?: { id: number; project?: string | null; prompt: string; label?: string } | null;
     onSessionsRefresh: () => Promise<void>;
   } = $props();
 
@@ -57,6 +59,8 @@
   let draft = $state("");
   let chatError = $state<string | null>(null);
   let streamSource: EventSource | null = null;
+  let lastSeedId = $state<number | null>(null);
+  let activeContextLabel = $state<string | null>(null);
 
   const usageSummary = $derived.by((): ChatUsage => {
     let promptTokens = 0;
@@ -221,7 +225,18 @@
     events = [];
     lastSeq = 0;
     turnInFlight = false;
+    activeContextLabel = null;
   }
+
+  $effect(() => {
+    if (seedContext && seedContext.id !== lastSeedId) {
+      lastSeedId = seedContext.id;
+      startNewSession();
+      projectName = seedContext.project ?? "";
+      draft = seedContext.prompt;
+      activeContextLabel = seedContext.label ?? null;
+    }
+  });
 
   async function sendMessage(ev: SubmitEvent) {
     ev.preventDefault();
@@ -299,6 +314,9 @@
       <div>
         <h2>Steward Chat</h2>
         <p class="muted mono">session: {activeSessionId}</p>
+        {#if activeContextLabel}
+          <span class="badge running">Context: {activeContextLabel}</span>
+        {/if}
       </div>
       <div class="filters">
         <label class="filter-field">
