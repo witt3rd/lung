@@ -11,6 +11,7 @@ import LungSpec.RegisterRun
 import LungSpec.ProviderConfig
 import LungSpec.StewardAgreement
 import LungSpec.DecisionsRun
+import LungSpec.HostProfileDb
 import LungSpec.StateVersion
 import Lung.Http
 import Std.Time
@@ -281,6 +282,16 @@ private def readDecisionPath (path : String) : IO (Except String (List (String �
     | some txt => pure (.ok [(path, txt)])
     | none => pure (.error s!"cannot read {path}")
 
+/-- The ports of `LungSpec.HostProfileDb`: queries `lung.host_profiles`, reads `host.json` or multi-host JSON, and executes transactional SQL. -/
+def hostsPorts (c : Conn) : LungSpec.HostProfileDb.Ports IO where
+  queryHosts hostOpt := do
+    pure ((← run c (LungSpec.HostProfileDb.selectHostsSql hostOpt) []).map LungSpec.QueueCli.rows)
+  readFile path := attempt (IO.FS.readFile path)
+  execSql sql := run c sql []
+  nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  out := IO.println
+  errLine := IO.eprintln
+
 /-- The ports of `LungSpec.DecisionsRun`: queries `lung.decisions`, reads JSON or `00*.md` file(s)/dir, and executes transactional SQL. -/
 def decisionsPorts (c : Conn) : LungSpec.DecisionsRun.Ports IO where
   queryDecisions projOpt := do
@@ -355,6 +366,8 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   stewardReport proj := (LungSpec.StewardAgreement.runReport (stewardReportPorts c) proj).map Nat.toUInt32
   decisions asJson proj := (LungSpec.DecisionsRun.runDecisions (decisionsPorts c) asJson proj).map Nat.toUInt32
   decisionsImport p := (LungSpec.DecisionsRun.runImport (decisionsPorts c) p).map Nat.toUInt32
+  hosts asJson hid := (LungSpec.HostProfileDb.runHosts (hostsPorts c) asJson hid).map Nat.toUInt32
+  hostsImport p := (LungSpec.HostProfileDb.runImport (hostsPorts c) p).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=

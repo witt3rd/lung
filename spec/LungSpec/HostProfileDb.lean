@@ -1,7 +1,10 @@
 import Lean.Data.Json
 import LungSpec.HostCredentials
 import LungSpec.JsonRead
+import LungSpec.QueueCli
+import LungSpec.RegisterView
 import LungSpec.RepoUrl
+import LungSpec.SortCore
 /-! # LungSpec.HostProfileDb: typed `lung.host_profiles` row and canonical JSON codec (decision 0080, **unwired**)
 
 Slice 1 of 2 for zero-config host bootstrap: a worker host boots with only a database pointer
@@ -890,5 +893,296 @@ example : HostProfileRow.ofJson (Json.mkObj [
     ("repo_url_template", Json.str "git@forge.example:org/fixed.git"),
     ("updated_at", Json.str "2026-11-26T00:00:00Z")]) =
     .error (.invalidTemplate "repo_url_template") := by decide
+
+
+/-! ## DB Projection, Import Decoding, and Gateway View -/
+
+open LungSpec.SortCore
+
+/-- Human-readable refusal message for `HostProfileDb.Refusal`. -/
+def refusalMessage : Refusal → String
+  | .missing k => s!"missing {k}"
+  | .wrongType k => s!"wrong type for {k}"
+  | .empty k => s!"empty {k}"
+  | .unsafeWord k => s!"invalid identifier in {k}"
+  | .invalidRepoName k n => s!"invalid repo name in {k}: {n}"
+  | .foreignCredentialProject ref proj => s!"credential {ref} references unserved project {proj}"
+  | .rawSecretForbidden k => s!"raw secret forbidden at {k}"
+  | .nonPositiveLimit k => s!"non-positive limit for {k}"
+  | .invalidTemplate k => "invalid template in " ++ k ++ " (must contain {name})"
+
+private def decodeRowStr (j : Json) : Except String HostProfileRow :=
+  (HostProfileRow.ofJson j).mapError refusalMessage
+
+/-- Decode JSON lines returned by `selectHostsSql`. -/
+def decodeDbRows (lines : List String) : Except String (List HostProfileRow) :=
+  lines.mapM fun l => Json.parse l >>= decodeRowStr
+
+private def mergeObjFields (base : List (String × Json)) (overrides : List (String × Json)) : Json :=
+  let keys := overrides.map Prod.fst
+  Json.mkObj ((base.filter fun kv => !keys.contains kv.1) ++ overrides)
+
+private def normalizeLegacyHost (j : Json) (defaultHostId : Option String := none) : Except String Json := do
+  let obj ← match j with
+    | .obj o => .ok o
+    | _ => .error "host profile must be a JSON object"
+  let kvs := obj.toList
+  let mut extras : List (String × Json) := []
+  if (fieldOf j "host_id").isNone then
+    match fieldOf j "id", defaultHostId with
+    | some v, _ => extras := extras ++ [("host_id", v)]
+    | none, some hid => extras := extras ++ [("host_id", Json.str hid)]
+    | none, none => pure ()
+  if (fieldOf j "updated_at").isNone then
+    extras := extras ++ [("updated_at", Json.str "1970-01-01T00:00:00Z")]
+  match fieldOf j "repos" with
+  | some (.obj ro) =>
+    let keys := ro.toList.map (fun kv => Json.str kv.1)
+    extras := extras ++ [("repos", Json.arr keys.toArray)]
+    if (fieldOf j "repo_urls").isNone then
+      let urlPairs := ro.toList.filterMap fun kv =>
+        match kv.2 with
+        | .str s => if s.isEmpty then none else some (kv.1, Json.str s)
+        | _ => none
+      extras := extras ++ [("repo_urls", Json.mkObj urlPairs)]
+  | _ => pure ()
+  if (fieldOf j "limits").isNone then
+    let topLimitKeys := ["calls_per_hour", "http_ms", "py_ms", "fuse_pico", "claim_reserve_gb"]
+    if topLimitKeys.any (fun k => (fieldOf j k).isSome) then
+      let defaults : HostLimits := {}
+      let cph := (fieldOf j "calls_per_hour").getD (defaults.callsPerHour : Json)
+      let hms := (fieldOf j "http_ms").getD (defaults.httpMs : Json)
+      let pms := (fieldOf j "py_ms").getD (defaults.pyMs : Json)
+      let fp := (fieldOf j "fuse_pico").getD Json.null
+      let cr := (fieldOf j "claim_reserve_gb").getD (defaults.claimReserveGb : Json)
+      extras := extras ++ [("limits", Json.mkObj [
+        ("calls_per_hour", cph), ("http_ms", hms), ("py_ms", pms),
+        ("fuse_pico", fp), ("claim_reserve_gb", cr)])]
+  pure (mergeObjFields kvs extras)
+
+/-- Decode a single host profile or multi-host JSON import document (`host.json`, array, or `{"hosts": ...}`). -/
+def decodeImportDoc (raw : String) : Except String (List HostProfileRow) := do
+  let j ← Json.parse raw
+  let rows ← match j with
+    | .arr a => a.toList.mapM fun item => normalizeLegacyHost item >>= decodeRowStr
+    | .obj _ =>
+      match j.getObjVal? "hosts" with
+      | .ok (.arr a) => a.toList.mapM fun item => normalizeLegacyHost item >>= decodeRowStr
+      | .ok (.obj o) => o.toList.mapM fun kv => normalizeLegacyHost kv.2 (some kv.1) >>= decodeRowStr
+      | .ok _ => .error "hosts must be an array or object"
+      | .error _ =>
+        let r ← normalizeLegacyHost j >>= decodeRowStr
+        .ok [r]
+    | _ => .error "expected JSON object or array"
+  if rows.isEmpty then .error "no host profiles in import"
+  pure rows
+
+private def sqlQuote (s : String) : String :=
+  LungSpec.RegisterView.sqlQuote s
+
+private def sqlTextArray (xs : List String) : String :=
+  if xs.isEmpty then "'{}'::text[]"
+  else "ARRAY[" ++ ", ".intercalate (xs.map sqlQuote) ++ "]::text[]"
+
+private def sqlOptText : Option String → String
+  | none => "null"
+  | some s => sqlQuote s
+
+private def sqlOptJson : Option Json → String
+  | none => "null"
+  | some j => s!"{sqlQuote j.compress}::jsonb"
+
+/-- SQL query selecting host profiles from `lung.host_profiles`, ordered by `host_id`. -/
+def selectHostsSql (hostIdOpt : Option String) : String :=
+  let filter := match hostIdOpt with
+    | some hid => s!" where host_id = {sqlQuote hid}"
+    | none => ""
+  "select json_build_object(" ++
+    "'host_id', host_id, " ++
+    "'labels', coalesce(to_json(labels), '[]'::json), " ++
+    "'repos', coalesce(to_json(repos), '[]'::json), " ++
+    "'repo_urls', repo_urls, " ++
+    "'repo_url_template', repo_url_template, " ++
+    "'credentials', credentials, " ++
+    "'limits', limits, " ++
+    "'telemetry_sink', telemetry_sink, " ++
+    "'judge', judge, " ++
+    "'updated_at', to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')" ++
+  s!") from lung.host_profiles{filter} order by host_id asc"
+
+/-- Generate transactional, idempotent SQL to upsert `HostProfileRow`s into `lung.host_profiles`. -/
+def importSql (rows : List HostProfileRow) : String :=
+  let stmts := rows.map fun r =>
+    let repoUrlsJson := (Json.mkObj (r.repoUrls.map fun kv => (kv.1, Json.str kv.2))).compress
+    let credsJson := (Json.mkObj (r.credentials.map fun b => (b.ref, bindingToJson b))).compress
+    let limitsJson := (limitsToJson r.limits).compress
+    let sinkOpt := r.telemetrySink.map sinkToJson
+    let judgeOpt := r.judge.map judgeToJson
+    s!"insert into lung.host_profiles (host_id, labels, repos, repo_urls, repo_url_template, credentials, limits, telemetry_sink, judge, updated_at) " ++
+    s!"values ({sqlQuote r.hostId}, {sqlTextArray r.labels}, {sqlTextArray r.repos}, {sqlQuote repoUrlsJson}::jsonb, {sqlOptText r.repoUrlTemplate}, {sqlQuote credsJson}::jsonb, {sqlQuote limitsJson}::jsonb, {sqlOptJson sinkOpt}, {sqlOptJson judgeOpt}, now()) " ++
+    "on conflict (host_id) do update set " ++
+    "labels = excluded.labels, repos = excluded.repos, repo_urls = excluded.repo_urls, " ++
+    "repo_url_template = excluded.repo_url_template, credentials = excluded.credentials, " ++
+    "limits = excluded.limits, telemetry_sink = excluded.telemetry_sink, judge = excluded.judge, " ++
+    "updated_at = now();"
+  "
+".intercalate (["begin;"] ++ stmts ++ ["commit;"])
+
+/-- Order `HostProfileRow` deterministically by `hostId`. -/
+def hostBefore (a b : HostProfileRow) : Bool :=
+  decide (a.hostId ≤ b.hostId)
+
+theorem hostBefore_totalPre : TotalPre hostBefore where
+  trans _ _ _ hab hbc := by
+    simp only [hostBefore, decide_eq_true_eq] at *
+    exact String.le_trans hab hbc
+  total a b := by
+    simp only [Bool.or_eq_true, hostBefore, decide_eq_true_eq]
+    exact String.le_total a.hostId b.hostId
+
+theorem hostBefore_antisymm {a b : HostProfileRow} (h1 : hostBefore a b = true) (h2 : hostBefore b a = true) :
+    a.hostId = b.hostId := by
+  simp only [hostBefore, decide_eq_true_eq] at *
+  exact String.le_antisymm h1 h2
+
+private def optStrJson : Option String → Json
+  | none => Json.null
+  | some s => Json.str s
+
+/-- Render sorted host profiles into the canonical `hosts.v1` gateway JSON envelope. -/
+def renderGatewayView (tenant : String) (_hostFilter : Option String) (asOfMs : Nat) (rows : List HostProfileRow) : String :=
+  let sorted := sortBy hostBefore rows
+  let arr := sorted.map HostProfileRow.toJson
+  let env := Json.mkObj
+    [ ("as_of_ms", toJson asOfMs)
+    , ("data", Json.mkObj [("hosts", Json.arr arr.toArray)])
+    , ("freshness", Json.str "live")
+    , ("project", Json.null)
+    , ("tenant", Json.str tenant)
+    , ("view", Json.str "hosts.v1") ]
+  env.compress
+
+/-- Render sorted host profiles as human-readable text. -/
+def renderText (rows : List HostProfileRow) : String :=
+  let sorted := sortBy hostBefore rows
+  let lines := if sorted.isEmpty then ["(none)"]
+    else sorted.map fun r =>
+      let lbls := if r.labels.isEmpty then "-" else ",".intercalate r.labels
+      let rps := if r.repos.isEmpty then "-" else ",".intercalate r.repos
+      s!"- {r.hostId} (labels={lbls}, repos={rps}, updated={r.updatedAt})"
+  "
+".intercalate (["# Host Profiles"] ++ lines)
+
+/-! ## Pure program over ports -/
+
+/-- Ports for `lung-queue hosts` and `lung-queue hosts import`. -/
+structure Ports (m : Type → Type) where
+  queryHosts : Option String → m (Except QueueCli.Err (List String))
+  readFile   : String → m (Option String)
+  execSql    : String → m (Except QueueCli.Err String)
+  nowMs      : m Nat
+  out        : String → m Unit
+  errLine    : String → m Unit
+
+/-- `lung-queue hosts [--json] [HOST_ID]`: read host profiles from Postgres and print canonical JSON or text. -/
+def runHosts {m : Type → Type} [Monad m] (p : Ports m) (asJson : Bool) (hostId : Option String) (tenant : String := "default") : m Nat := do
+  match ← p.queryHosts hostId with
+  | .error e => do p.errLine e.message; pure e.exit
+  | .ok lines =>
+    match decodeDbRows lines with
+    | .error msg => do p.errLine s!"lung-queue: hosts: {msg}"; pure QueueCli.exitRefused
+    | .ok rows => do
+      if asJson then
+        let ts ← p.nowMs
+        p.out (renderGatewayView tenant hostId ts rows)
+      else
+        p.out (renderText rows)
+      pure QueueCli.exitOk
+
+/-- `lung-queue hosts import FILE`: read `host.json` or multi-host JSON, validate, upsert transactionally, and print `hosts.v1` JSON. -/
+def runImport {m : Type → Type} [Monad m] (p : Ports m) (filePath : String) (tenant : String := "default") : m Nat := do
+  match ← p.readFile filePath with
+  | none => do p.errLine s!"lung-queue: hosts import: cannot read {filePath}"; pure QueueCli.exitRefused
+  | some raw =>
+    match decodeImportDoc raw with
+    | .error msg => do p.errLine s!"lung-queue: hosts import: {msg}"; pure QueueCli.exitRefused
+    | .ok rows =>
+      match ← p.execSql (importSql rows) with
+      | .error e => do p.errLine e.message; pure e.exit
+      | .ok _ => runHosts p true none tenant
+
+/-! ## Program Theorems and Non-Vacuity Witnesses -/
+
+inductive Seen where
+  | queryHosts (hostId : Option String)
+  | readFile (path : String)
+  | execSql
+  | nowMs
+  | out (t : String)
+  | errLine (t : String)
+  deriving DecidableEq, Repr
+
+def tracePorts (rows : Except QueueCli.Err (List String)) (fileText : Option String := none)
+    (execRes : Except QueueCli.Err String := .ok "") (ts : Nat := 1763800000000) : Ports (StateM (List Seen)) where
+  queryHosts hid := do modify (· ++ [.queryHosts hid]); pure rows
+  readFile path := do modify (· ++ [.readFile path]); pure fileText
+  execSql _ := do modify (· ++ [.execSql]); pure execRes
+  nowMs := do modify (· ++ [.nowMs]); pure ts
+  out t := modify (· ++ [.out t])
+  errLine t := modify (· ++ [.errLine t])
+
+/-- Missing file on `hosts import` exits 2 and touches no database. -/
+theorem import_missing_file (path : String) :
+    (runImport (tracePorts (.ok []) none) path).run [] =
+      (QueueCli.exitRefused, [.readFile path, .errLine s!"lung-queue: hosts import: cannot read {path}"]) := by
+  simp [runImport, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- Invalid JSON on `hosts import` is refused with exit 2 before touching `execSql`. -/
+theorem import_invalid_refused (path raw msg : String) (h : decodeImportDoc raw = .error msg) :
+    (runImport (tracePorts (.ok []) (some raw)) path).run [] =
+      (QueueCli.exitRefused, [.readFile path, .errLine s!"lung-queue: hosts import: {msg}"]) := by
+  simp [runImport, h, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- Unreachable database on `hosts` exits 3 (`exitUnreachable`) with nothing printed to stdout. -/
+theorem hosts_unreachable (e : QueueCli.Err) (asJson : Bool) (hid : Option String) :
+    (runHosts (tracePorts (.error e)) asJson hid).run [] =
+      (e.exit, [.queryHosts hid, .errLine e.message]) := by
+  simp [runHosts, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- Determinism: permuting DB rows with distinct `hostId` produces byte-identical canonical JSON. -/
+theorem render_deterministic (tenant : String) (hf : Option String) (ts : Nat) (a b : List HostProfileRow)
+    (hp : a.Perm b) (hnd : (a.map (·.hostId)).Nodup) :
+    renderGatewayView tenant hf ts a = renderGatewayView tenant hf ts b := by
+  have hsort : sortBy hostBefore a = sortBy hostBefore b := by
+    apply List.Perm.eq_of_pairwise (le := fun x y => hostBefore x y = true) _
+      (sortBy_sorted hostBefore_totalPre a) (sortBy_sorted hostBefore_totalPre b)
+    · exact ((sortBy_perm hostBefore a).trans hp).trans (sortBy_perm hostBefore b).symm
+    · intro x y hx hy hxy hyx
+      have hx' : x ∈ a := (sortBy_perm hostBefore a).mem_iff.1 hx
+      have hy' : y ∈ a := hp.mem_iff.2 ((sortBy_perm hostBefore b).mem_iff.1 hy)
+      have hid : x.hostId = y.hostId := hostBefore_antisymm hxy hyx
+      have inj : ∀ {l : List HostProfileRow}, (l.map (·.hostId)).Nodup →
+          ∀ {u v : HostProfileRow}, u ∈ l → v ∈ l → u.hostId = v.hostId → u = v := by
+        intro l hl u v hu hv heq
+        induction l with
+        | nil => simp at hu
+        | cons z zs ih =>
+          rw [List.map_cons, List.nodup_cons] at hl
+          rcases List.mem_cons.1 hu with hu' | hu' <;> rcases List.mem_cons.1 hv with hv' | hv'
+          · rw [hu', hv']
+          · exfalso; apply hl.1; rw [hu'] at heq; rw [heq]; exact List.mem_map_of_mem hv'
+          · exfalso; apply hl.1; rw [hv'] at heq; rw [← heq]; exact List.mem_map_of_mem hu'
+          · exact ih hl.2 hu' hv'
+      exact inj hnd hx' hy' hid
+  simp only [renderGatewayView, hsort]
+
+-- Non-vacuity witnesses for program theorems:
+example : (runHosts (tracePorts (.error (.unreachable "down"))) true none).run [] =
+    (3, [.queryHosts none, .errLine "lung-queue: queue unreachable: down"]) :=
+  hosts_unreachable (.unreachable "down") true none
+
+example : (runImport (tracePorts (.ok []) none) "missing.json").run [] =
+    (2, [.readFile "missing.json", .errLine "lung-queue: hosts import: cannot read missing.json"]) :=
+  import_missing_file "missing.json" 
 
 end LungSpec.HostProfileDb
