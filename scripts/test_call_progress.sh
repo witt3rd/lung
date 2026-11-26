@@ -65,5 +65,11 @@ run "{\"replies\":[$TOOL,{\"reset\":true}]}" 6 LUNG_CALL_PROGRESS=1
 ! grep -q "runFailed" "$T/out" && ! grep -q "report from agent" "$T/out" && [ "$(sent)" -ge 3 ] \
   && grep -q '"consecutive_transport_failures":2' "$T/home/judgments.jsonl" && ran_case \
   || fail "F: a provider that always resets did not keep resuming until the runaway ceiling"
+# G: an HTTP 200 with an empty completion (empty reply) is classified as transient (.output), resumes the same session with backoff, and completes
+run "{\"replies\":[$TOOL,\"\",$FIN_REC]}" 60 LUNG_CALL_PROGRESS=1
+grep -q "report from agent: \[done with assumptions: recovered\]" "$T/out" && [ "$(sent)" = 3 ] && cmp -s "$(chat 2)" "$(chat 3)" \
+  && grep -q '"transport_resume"' "$T/home/judgments.jsonl" && grep -q '"failure_kind":"LungSpec.ProviderClass.output"' "$T/home/judgments.jsonl" \
+  && grep -q '"consecutive_transport_failures":1' "$T/home/judgments.jsonl" && ran_case \
+  || fail "G: an empty reply mid-run did not resume the same session and complete"
 ran_done test_call_progress
-echo "call progress: a quiet provider is a progress decision (waited for, never killed by a timer, resent on stuck); transport reset resumes; off is today's: ok"
+echo "call progress: a quiet provider is a progress decision (waited for, never killed by a timer, resent on stuck); transport reset and empty reply resume; off is today's: ok"

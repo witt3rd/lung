@@ -24,7 +24,7 @@ the orchestrator's `progress` question, on purpose: there a dead end costs money
 * **The truth table** (`table`, `choose`): `resume` only from a confidently LOW answer (`choose_resume`), `wait` for everything else (`choose_failed`, `choose_nil`, `choose_band`, `table_unavailable`). It reads `Judge`'s own thresholds: this module adds none.
 * **The resume** (`Session`, `resume`, `move`): the SAME request is sent again on the SAME session. The journal and the spend are carried and never touched (`resume_journal`, `resume_spent`), the consecutive-stuck count is data (`resume_stuck`) and goes
   back to zero at the first answer that is not `stuck` (`next_not_stuck`).
-* **A transient transport failure is an observation, not a verdict** (`Event.failed`, `isTransient`, `transport_never_closes`, `transport_resumes_preserves`, `spend_accumulates_across_resumes`, `non_transient_closes`): `transport` (a reset, a failed TLS read, a closed socket) RESUMES the same session (same request, journal kept, spend accumulated); consecutive transport failures are data (`Session.transportFailures`), never a cap, and the judge may be asked whether progress is possible when they persist (failing toward waiting). Non-transient kinds (`auth`, `quota`, `invalid`, `refused`, `overflow`, `config`, `interrupted`, `off`) still close as before.
+* **A transient transport or empty-output failure is an observation, not a verdict** (`Event.failed`, `isTransient`, `transport_never_closes`, `output_never_closes`, `transport_resumes_preserves`, `output_resumes_preserves`, `spend_accumulates_across_resumes`, `non_transient_closes`): `transport` (a reset, a failed TLS read, a closed socket) and `output` (an HTTP 200 with an empty or unreadable reply) RESUME the same session (same request, journal kept, spend accumulated); consecutive failures are data (`Session.transportFailures`), never a cap, and the judge may be asked whether progress is possible when they persist (failing toward waiting). Non-transient kinds (`auth`, `quota`, `invalid`, `refused`, `overflow`, `config`, `interrupted`, `off`) still close as before.
 * **No silence ends a run** (`move_stop_iff`, `judged_never_ends`, `silence_never_ends`): the only moves that end a run are the two runaway ceilings that already exist, the money fuse and the wall budget. A judged moment is `waitMore` or `resend`, whatever
   it was told.
 * **The record** (`Record`, `Record.toJson`, `recordOf`): ONE typed line per judged moment, with the observation, the answer, the probability and the decision, so the judge's quality can be measured against what happened next
@@ -282,9 +282,9 @@ theorem resumeTransport_reqPrefix (s : Session) : (resumeTransport s).reqPrefix 
 theorem resumeTransport_spent (s : Session) : (resumeTransport s).spentPico = s.spentPico := rfl
 theorem resumeTransport_count (s : Session) : (resumeTransport s).transportFailures = s.transportFailures + 1 := rfl
 
-/-- **Whether a provider failure is transient under CallProgress**: a `transport` failure (a reset, a failed TLS read, a closed socket) is an observation to resume on, not a verdict that ends the run; non-transient kinds (`auth`, `quota`, `invalid`, `refused`, `overflow`, `config`, `interrupted`, `off`, etc.) still close as before. -/
+/-- **Whether a provider failure is transient under CallProgress**: a `transport` failure (a reset, a failed TLS read, a closed socket) or an `output` failure (e.g. an HTTP 200 with an empty reply) is an observation to resume on, not a verdict that ends the run; non-transient kinds (`auth`, `quota`, `invalid`, `refused`, `overflow`, `config`, `interrupted`, `off`, etc.) still close as before. -/
 def isTransient : ProviderClass → Bool
-  | .transport => true
+  | .transport | .output => true
   | _ => false
 
 /-- What happens at a moment of a watched call. -/
@@ -326,10 +326,10 @@ def move (s : Session) : Event → Move
   | .fuse => .stop .fuse
   | .wall => .stop .wall
 
-/-- **The session after an event**: a `stuck` verdict or `transport` failure counts; anything else breaks the run of them. -/
+/-- **The session after an event**: a `stuck` verdict or transient failure counts; anything else breaks the run of them. -/
 def next (s : Session) : Event → Session
   | .judged .stuck => resume s
-  | .failed .transport => resumeTransport s
+  | .failed cls => if isTransient cls then resumeTransport s else { s with stuck := 0, transportFailures := 0 }
   | _ => { s with stuck := 0, transportFailures := 0 }
 
 /-- **Only a ceiling or a non-transient failure ends a run**: the move is `stop` for the fuse, the wall budget, or a non-transient failure, and never for a judged moment or a `transport` failure. -/
@@ -346,9 +346,21 @@ theorem move_stop_iff (s : Session) (e : Event) (c : Cause) :
 theorem transport_never_closes (s : Session) (c : Cause) : move s (.failed .transport) ≠ .stop c := by
   simp [move, isTransient]
 
+/-- **A transient output failure (such as an empty reply) does not close the task while the ceilings allow.** -/
+theorem output_never_closes (s : Session) (c : Cause) : move s (.failed .output) ≠ .stop c := by
+  simp [move, isTransient]
+
 /-- **A transient transport failure resumes the same session, preserving the journal, request prefix, and spend.** -/
 theorem transport_resumes_preserves (s : Session) :
     move s (.failed .transport) = .resend (resumeTransport s) ∧
+      (resumeTransport s).journal = s.journal ∧
+      (resumeTransport s).reqPrefix = s.reqPrefix ∧
+      (resumeTransport s).spentPico = s.spentPico := by
+  simp [move, isTransient, resumeTransport]
+
+/-- **A transient output failure (such as an empty reply) resumes the same session, preserving the journal, request prefix, and spend.** -/
+theorem output_resumes_preserves (s : Session) :
+    move s (.failed .output) = .resend (resumeTransport s) ∧
       (resumeTransport s).journal = s.journal ∧
       (resumeTransport s).reqPrefix = s.reqPrefix ∧
       (resumeTransport s).spentPico = s.spentPico := by
@@ -395,7 +407,7 @@ theorem next_journal (s : Session) (e : Event) :
     (next s e).journal = s.journal ∧ (next s e).reqPrefix = s.reqPrefix ∧ (next s e).spentPico = s.spentPico := by
   cases e with
   | judged a => cases a <;> simp [next, resume]
-  | failed cls => cases cls <;> simp [next, resumeTransport]
+  | failed cls => cases cls <;> simp [next, isTransient, resumeTransport]
   | _ => simp [next]
 
 /-- **Typed record for a transient-failure resume**, naming the failure kind and consecutive count. -/
@@ -406,8 +418,9 @@ def transportRecord (cls : ProviderClass) (s : Session) : Json :=
      ("consecutive_transport_failures", (s.transportFailures : Json)),
      ("action", Json.str "resume")])]
 
-/-- Non-vacuity witnesses: transport resumes while preserving journal/prefix/spend; spend accumulates across resumes; auth/quota close; stuck verdicts resend; fuse stops. -/
+/-- Non-vacuity witnesses: transport and output (empty reply) resume while preserving journal/prefix/spend; spend accumulates across resumes; auth/quota close; stuck verdicts resend; fuse stops. -/
 example : move ⟨"j", "pfx", 7, 0, 0⟩ (.failed .transport) = .resend ⟨"j", "pfx", 7, 0, 1⟩ := by decide
+example : move ⟨"j", "pfx", 7, 0, 0⟩ (.failed .output) = .resend ⟨"j", "pfx", 7, 0, 1⟩ := by decide
 example : (addSpend (resumeTransport ⟨"j", "pfx", 7, 0, 0⟩) 5).spentPico = 12 := by decide
 example : move ⟨"j", "pfx", 7, 0, 0⟩ (.failed .auth) = .stop (.failure .auth) := by decide
 example : move ⟨"j", "pfx", 7, 0, 0⟩ (.failed .quota) = .stop (.failure .quota) := by decide

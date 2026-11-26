@@ -132,11 +132,29 @@ partial def chatRawWatched (cp : Option String) (base key body : String) (agentI
     | _ => throw e
   | none => chatRawWatched cp base key body agentInit kind (LungSpec.CallProgress.resume sess)
 
+/-- One watched call, decoded: an HTTP 200 whose decoded reply is an `empty reply` is a transient `.output` failure (`CallProgress.isTransient`), so it resumes the same session with backoff instead of aborting. -/
+partial def chatReplyWatched (cp : Option String) (base key body : String) (agentInit : Bool)
+    (kind : LungSpec.CallProgress.Kind) (sess : LungSpec.CallProgress.Session) : IO (Except String LungSpec.WireReply.Reply) := do
+  let text ← chatRawWatched cp base key body agentInit kind sess
+  match Lung.Native.decodeReply text with
+  | .ok rep => pure (.ok rep)
+  | .error err =>
+    if err == "empty reply" then
+      let f : LungSpec.ProviderFailure := ⟨.output, none⟩
+      match LungSpec.CallProgress.move sess (.failed f.cls) with
+      | .resend sess' =>
+        Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.CallProgress.transportRecord f.cls sess')
+        let ms := LungSpec.retryDelay (sess'.transportFailures - 1) f
+        if ms > 0 then IO.sleep ms.toUInt32
+        chatReplyWatched cp base key body agentInit kind sess'
+      | _ => pure (.error err)
+    else pure (.error err)
+
 /-- **The model call of the handler**: with `LUNG_CALL_PROGRESS=1` the watched call above, else exactly `chatReply` (today's deadline, byte for byte). -/
 def chatReplyW (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
     (kind : LungSpec.CallProgress.Kind) : IO (Except String LungSpec.WireReply.Reply) := do
   if LungSpec.CallProgress.enabledOf (← IO.getEnv "LUNG_CALL_PROGRESS") then
-    pure (Lung.Native.decodeReply (← chatRawWatched cp base key body agentInit kind ⟨"", "", 0, 0, 0⟩))
+    chatReplyWatched cp base key body agentInit kind ⟨"", "", 0, 0, 0⟩
   else chatReply cp base key body (LungSpec.CallProgress.bound false timeoutMs) agentInit
 
 
