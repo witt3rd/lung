@@ -1,5 +1,4 @@
-import Lean.Data.Json
-import LungSpec.JsonRead
+import LeanJson.Compat
 /-! # LungSpec.Decisions: typed decision records and links (decision 0080, `docs/studies/state-db/schema.md` §2.1–2.2), **unwired**
 
 Pure specification of `lung.decisions` and `lung.decision_links`:
@@ -13,8 +12,7 @@ Pure specification of `lung.decisions` and `lung.decision_links`:
 
 Nothing imports it yet; no `impl/` binds it. Generic: no project, host, or person is named. -/
 namespace LungSpec.Decisions
-open Lean
-open LungSpec.Records (mkObj_get)
+open LeanJson.Compat
 
 /-- Organisational scope of a decision. -/
 inductive ScopeType where
@@ -132,7 +130,7 @@ private def strListOfJson (j : Json) (k : String) : Except String (List String) 
 
 def DecisionRecord.fields (r : DecisionRecord) : List (String × Json) :=
   [ ("decision_id", .str r.decisionId)
-  , ("decision_number", Lean.toJson r.decisionNumber)
+  , ("decision_number", toJson r.decisionNumber)
   , ("scope_type", .str r.scopeType.toString)
   , ("scope_id", .str r.scopeId)
   , ("areas", Json.arr (r.areas.map Json.str).toArray)
@@ -219,6 +217,54 @@ theorem decisionStatus_roundtrip (s : DecisionStatus) : DecisionStatus.ofString?
 
 theorem decisionLinkKind_roundtrip (k : DecisionLinkKind) : DecisionLinkKind.ofString? k.toString = some k := by
   cases k <;> rfl
+
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} (v' : α) (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v' l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i he; subst he; simp [SMap.lookup, hne]
+      · simp only [SMap.lookup]
+        split
+        · rfl
+        · exact lookup_insertEntry_ne v' hne t
+
+private theorem foldl_insert_get?_of_mem {α : Type} :
+    ∀ (l : List (String × α)) (m : SMap α) (k : String) (v : α),
+    (l.map Prod.fst).Nodup → (k, v) ∈ l →
+    (l.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v
+  | [], _, _, _, _, hm => by simp at hm
+  | (k', v') :: t, m, k, v, hnd, hm => by
+    rw [List.map_cons, List.nodup_cons] at hnd
+    simp only [List.foldl_cons, List.mem_cons] at hm ⊢
+    rcases hm with h | hm
+    · simp only [Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      have hnotin : k ∉ t.map Prod.fst := hnd.1
+      clear hnd
+      suffices ∀ (t : List (String × α)) (m : SMap α), k ∉ t.map Prod.fst → m.get? k = some v →
+          (t.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v from
+        this t (m.insert k v) hnotin (SMap.get?_insert m k v)
+      intro t' m' hnt hm'
+      induction t' generalizing m' with
+      | nil => exact hm'
+      | cons p ps ih =>
+        simp only [List.map_cons, List.mem_cons, not_or] at hnt
+        simp only [List.foldl_cons]
+        apply ih _ hnt.2
+        show SMap.lookup k (SMap.insertEntry p.1 p.2 m'.entries) = some v
+        rw [lookup_insertEntry_ne p.2 hnt.1]
+        exact hm'
+    · exact foldl_insert_get?_of_mem t (m.insert k' v') k v hnd.2 hm
+
+private theorem mkObj_get (l : List (String × Json)) (ks : List String) (hk : l.map Prod.fst = ks) (hl : ks.Nodup)
+    {k : String} {v : Json} (hm : (k, v) ∈ l) : (Json.mkObj l).getObjVal? k = .ok v := by
+  have hnd : (l.map Prod.fst).Nodup := hk ▸ hl
+  have hg : (SMap.ofList l).get? k = some v := foldl_insert_get?_of_mem l SMap.empty k v hnd hm
+  exact Json.getObjVal?_obj (SMap.ofList l) k v hg
 
 private theorem getObjValD_of {j : Json} {k : String} {v : Json} (h : j.getObjVal? k = .ok v) : j.getObjValD k = v := by
   simp [Json.getObjValD, h, Except.toOption, Option.getD]

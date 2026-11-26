@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Decisions
 import LungSpec.QueueCli
 import LungSpec.RegisterView
@@ -22,7 +22,7 @@ Proved (each beside a non-vacuity witness):
 * `decisions_unreachable`: unreachable database exits 3 (`exitUnreachable`) with nothing on stdout.
 * `render_deterministic`: permuting DB rows with distinct `decision_number` produces byte-identical canonical JSON. -/
 namespace LungSpec.DecisionsRun
-open Lean
+open LeanJson.Compat
 open LungSpec.Decisions
 open LungSpec.SortCore
 
