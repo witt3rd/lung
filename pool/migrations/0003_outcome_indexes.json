@@ -1,0 +1,11 @@
+{
+  "name": "0003_outcome_indexes",
+  "operations": [
+    {
+      "sql": {
+        "up": "do $$\nbegin\n  if to_regclass('lung.outcome') is not null then\n    create index if not exists idx_outcome_q_at on lung.outcome (q, at desc);\n    create index if not exists idx_outcome_at on lung.outcome (at desc);\n  end if;\nend $$;",
+        "down": "drop index if exists lung.idx_outcome_at;\ndrop index if exists lung.idx_outcome_q_at;"
+      }
+    }
+  ]
+}

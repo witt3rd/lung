@@ -112,6 +112,11 @@ def outcomes (c : Conn) (q : String) : IO (Except Err (List String)) := do
   let sql := "select json_build_object('msg_id', msg_id, 'id', id, 'gen', gen, 'host', host, 'at', at, 'body', body) from lung.outcomes(:'q')"
   pure ((← run c sql [("q", q)]).map LungSpec.QueueCli.rows)
 
+/-- Recent finished messages, filtered by time window (seconds) and bounded by row limit in Postgres. -/
+def outcomesRecent (c : Conn) (q : String) (windowSecs : Nat := 604800) (limit : Nat := 500) : IO (Except Err (List String)) := do
+  let sql := "select json_build_object('msg_id', msg_id, 'id', id, 'gen', gen, 'host', host, 'at', at, 'body', body) from lung.outcomes_recent(:'q', :'w'::bigint, :'n'::int)"
+  pure ((← run c sql [("q", q), ("w", toString windowSecs), ("n", toString limit)]).map LungSpec.QueueCli.rows)
+
 /-- Saves the cursor: the pair `AT_MICROSECONDS MSGID` (`LungSpec.BlockDigest.cursorText`) to a temp file beside the cursor file, then a rename (a reader never sees half a cursor). -/
 def saveCursor (file : String) (c : Nat × Nat) : IO Unit := do
   let tmp := file ++ ".tmp"
@@ -158,7 +163,7 @@ def fleetPorts (c : Conn) : LungSpec.FleetViewRun.Ports IO where
   readFile path := attempt (IO.FS.readFile path)
   listDir dir := attempt (do pure ((← (System.FilePath.mk dir).readDir).toList.map (·.fileName)))
   snapshot := snapshot c LungSpec.BlocksProgram.queueName
-  outcomes := outcomes c LungSpec.BlocksProgram.queueName
+  outcomes := outcomesRecent c LungSpec.BlocksProgram.queueName
   mtime path := attempt (do pure (← System.FilePath.metadata path).modified.sec)
   nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   out := IO.println
@@ -313,7 +318,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   blocks f o := blocks c f o
   fleetView t := fleetView c t
   fleetPublish t := fleetPublish c t
-  health := LungSpec.HealthRun.exit (fleetPorts c)
+  health := LungSpec.HealthRun.exit { fleetPorts c with outcomes := outcomes c LungSpec.BlocksProgram.queueName }
   register asJson := (LungSpec.RegisterRun.runRegister (registerPorts c) asJson).map Nat.toUInt32
   registerImport p := (LungSpec.RegisterRun.runImport (registerPorts c) p).map Nat.toUInt32
   providers proj := (LungSpec.ProviderConfig.runProviders (providerPorts c) proj).map Nat.toUInt32

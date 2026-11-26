@@ -6,6 +6,8 @@ create schema if not exists lung;
 create table if not exists lung.sent    (q text, id text, sender text not null default session_user, at timestamptz not null default now(), primary key (q, id));        -- the id outlives the message
 create table if not exists lung.hold    (q text, msg_id bigint, gen int, host text not null, at timestamptz not null default now(), primary key (q, msg_id, gen));       -- who held which delivery
 create table if not exists lung.outcome (q text, msg_id bigint, gen int not null, host text not null, body jsonb not null, at timestamptz not null default now(), primary key (q, msg_id));
+create index if not exists idx_outcome_q_at on lung.outcome (q, at desc);
+create index if not exists idx_outcome_at on lung.outcome (at desc);
 create table if not exists lung.project_stewards (project text primary key check (project <> ''), project_id uuid not null, steward text not null check (steward <> ''), active boolean not null default true, updated_at timestamptz not null default now());
 
 -- the calling host: the LOGIN role (session_user, never a field the caller wrote), without its `h_` prefix
@@ -116,6 +118,35 @@ begin
   perform lung.qcheck(p_q);
   return query execute format('select o.msg_id, (select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), o.gen, o.host, extract(epoch from o.at)::float8, o.body
     from lung.outcome o where o.q = %L order by o.msg_id', 'a_' || p_q, p_q);
+end $$;
+
+-- 6b. outcomes_recent: recent finished messages of the queue, filtered by time window and bounded by row limit,
+-- using the (q, at desc) index so `fleet-view` never scans unbounded history.
+drop function if exists lung.outcomes_recent(text, bigint, int);
+create function lung.outcomes_recent(p_q text, p_window_secs bigint default 604800, p_limit int default 500)
+returns table(msg_id bigint, id text, gen int, host text, at double precision, body jsonb)
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+begin
+  perform lung.qcheck(p_q);
+  if p_window_secs is not null then
+    return query execute format(
+      'select o.msg_id, (select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), o.gen, o.host, extract(epoch from o.at)::float8, o.body
+       from lung.outcome o
+       where o.q = %L and o.at >= now() - make_interval(secs => $1::double precision)
+       order by o.at desc
+       limit $2',
+      'a_' || p_q, p_q)
+      using p_window_secs, p_limit;
+  else
+    return query execute format(
+      'select o.msg_id, (select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), o.gen, o.host, extract(epoch from o.at)::float8, o.body
+       from lung.outcome o
+       where o.q = %L
+       order by o.at desc
+       limit $1',
+      'a_' || p_q, p_q)
+      using p_limit;
+  end if;
 end $$;
 
 -- 7. original: the body an item was sent with, read from the queue's archive by the message id of its outcome (null when there is none). A resubmission sends it again.
