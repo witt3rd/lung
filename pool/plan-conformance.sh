@@ -49,7 +49,7 @@ AU_SAVED=${AU:-postgres}; AU=$OWN
 if [ -z "$own" ]; then echo "*:*:*:$OWN:$op" >> "$T/pgpass"; fi
 
 say "applying plan schema as non-superuser $OWN (rolsuper=$(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))"
-SCHEMA_VER="lung_0002_host_profiles"
+SCHEMA_VER="lung_0004_incidents_lineage"
 USE_PGROLL=0
 if command -v pgroll >/dev/null 2>&1; then
   USE_PGROLL=1
@@ -75,6 +75,10 @@ else
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 2 (idempotence)"; exit 1; }
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0002_host_profiles.json" | adm >/dev/null || { echo "FAIL 0002_host_profiles apply 1"; exit 1; }
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0002_host_profiles.json" | adm >/dev/null || { echo "FAIL 0002_host_profiles apply 2 (idempotence)"; exit 1; }
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0003_outcome_indexes.json" | adm >/dev/null || { echo "FAIL 0003_outcome_indexes apply 1"; exit 1; }
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0003_outcome_indexes.json" | adm >/dev/null || { echo "FAIL 0003_outcome_indexes apply 2 (idempotence)"; exit 1; }
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0004_incidents_lineage.json" | adm >/dev/null || { echo "FAIL 0004_incidents_lineage apply 1"; exit 1; }
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0004_incidents_lineage.json" | adm >/dev/null || { echo "FAIL 0004_incidents_lineage apply 2 (idempotence)"; exit 1; }
 fi
 
 ok=0; bad=0
@@ -90,11 +94,11 @@ must_fail() {
   fi
 }
 
-# Read-back verification: 15 state tables in lung schema (7 plan + 3 provider_config + 2 steward_shadow + 2 decisions + 1 host_profiles)
-chk "read-back: 15 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles')")" "15"
+# Read-back verification: 18 state tables in lung schema (7 plan + 3 provider_config + 2 steward_shadow + 2 decisions + 1 host_profiles + 3 incidents_lineage)
+chk "read-back: 18 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles','incidents','incident_occurrences','item_lineage')")" "18"
 chk "read-back: lung.plan_migrations deleted" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name='plan_migrations'")" "0"
 if [ "$USE_PGROLL" = 1 ]; then
-  chk "read-back: pgroll.migrations recorded 0001_plan_init and 0002_host_profiles" "$(adm -c "select count(*) from pgroll.migrations where name in ('0001_plan_init','0002_host_profiles') and done=true")" "2"
+  chk "read-back: pgroll.migrations recorded 0001..0004" "$(adm -c "select count(*) from pgroll.migrations where name in ('0001_plan_init','0002_host_profiles','0003_outcome_indexes','0004_incidents_lineage') and done=true")" "4"
   chk "read-back: versioned schema access via search_path" "$(adm -c "select set_config('search_path', '$SCHEMA_VER, public', true); select count(*) from goals")" "0"
 else
   chk "read-back: search_path set_config succeeds for lung" "$(adm -c "select set_config('search_path', 'lung, public', true); select count(*) from goals")" "0"
@@ -285,6 +289,37 @@ must_fail "N65 host_profiles: non-positive limit in limits refused" 'insert into
 must_fail "N66 host_profiles: invalid telemetry_sink (empty url) refused" 'insert into lung.host_profiles (host_id, telemetry_sink) values ('worker-02', '{"url":"","table":"lung.events","batch_size":64}'::jsonb)'
 must_fail "N67 host_profiles: invalid judge (non-positive timeout_ms) refused" 'insert into lung.host_profiles (host_id, judge) values ('worker-02', '{"model":"m","url":"http://127.0.0.1:8080/api","timeout_ms":0}'::jsonb)'
 must_fail "N68 host_profiles: raw secret key in judge refused" 'insert into lung.host_profiles (host_id, judge) values ('worker-02', '{"model":"m","url":"http://127.0.0.1:8080/api","timeout_ms":1000,"api_key":"raw"}'::jsonb)'
+
+# incidents, incident_occurrences, item_lineage: seed valid rows + negative tests
+INC1='00000000-0000-7000-8000-000000003001'
+INC2='00000000-0000-7000-8000-000000003002'
+adm -c "
+  insert into lung.incidents (incident_id, pattern_key, title, status, fix_item_id)
+  values ('$INC1', 'pat:fuse:alpha', 'Repeated fuse in alpha', 'fix_queued', '$IT2');
+  insert into lung.incidents (incident_id, pattern_key, title, status, fix_item_id, resolved_by_commit, resolved_at)
+  values ('$INC2', 'pat:stale:beta', 'Resolved pattern', 'resolved', '$IT1', 'abc1234', now());
+  insert into lung.incident_occurrences (incident_id, q, msg_id, item_id)
+  values ('$INC1', 'pool', 101, '$IT1');
+  insert into lung.item_lineage (item_id, supersedes_item_id, remediation_note, resolved_by_item_id, resolved_by_commit)
+  values ('$IT2', '$IT1', 'Retried with narrower scope', '$IT2', 'def5678');
+" >/dev/null || { echo "FAIL seed incidents_lineage"; exit 1; }
+chk "incidents_lineage valid rows inserted" "1" "1"
+
+# Negative tests for incidents, incident_occurrences, item_lineage:
+must_fail "N69 incidents: invalid status refused" "insert into lung.incidents (incident_id, pattern_key, title, status) values (gen_random_uuid(), 'pat:bad', 'Bad', 'closed')"
+must_fail "N70 incidents: empty pattern_key refused" "insert into lung.incidents (incident_id, pattern_key, title) values (gen_random_uuid(), '', 'Empty pat')"
+must_fail "N71 incidents: empty title refused" "insert into lung.incidents (incident_id, pattern_key, title) values (gen_random_uuid(), 'pat:notitle', '')"
+must_fail "N72 incidents: resolved without resolved_at refused" "insert into lung.incidents (incident_id, pattern_key, title, status) values (gen_random_uuid(), 'pat:noresat', 'No resolved_at', 'resolved')"
+must_fail "N73 incidents: duplicate active pattern_key refused" "insert into lung.incidents (incident_id, pattern_key, title, status) values (gen_random_uuid(), 'pat:fuse:alpha', 'Dup active', 'open')"
+must_fail "N74 incidents: unknown fix_item_id FK refused" "insert into lung.incidents (incident_id, pattern_key, title, fix_item_id) values (gen_random_uuid(), 'pat:badfk', 'Bad FK', gen_random_uuid())"
+must_fail "N75 incident_occurrences: unknown incident_id FK refused" "insert into lung.incident_occurrences (incident_id, q, msg_id, item_id) values (gen_random_uuid(), 'pool', 102, '$IT1')"
+must_fail "N76 incident_occurrences: duplicate (incident_id, q, msg_id) refused" "insert into lung.incident_occurrences (incident_id, q, msg_id, item_id) values ('$INC1', 'pool', 101, '$IT1')"
+must_fail "N77 incident_occurrences: non-positive msg_id refused" "insert into lung.incident_occurrences (incident_id, q, msg_id, item_id) values ('$INC1', 'pool', 0, '$IT1')"
+must_fail "N78 item_lineage: self-supersede refused" "insert into lung.item_lineage (item_id, supersedes_item_id) values ('$IT1', '$IT1')"
+must_fail "N79 item_lineage: empty lineage link refused" "insert into lung.item_lineage (item_id, remediation_note) values ('$IT1', 'orphan note')"
+must_fail "N80 item_lineage: unknown item_id FK refused" "insert into lung.item_lineage (item_id, supersedes_item_id) values (gen_random_uuid(), '$IT1')"
+must_fail "N81 item_lineage: unknown supersedes_item_id FK refused" "insert into lung.item_lineage (item_id, supersedes_item_id) values ('$IT1', gen_random_uuid())"
+must_fail "N82 item_lineage: duplicate (item_id, supersedes_item_id) refused" "insert into lung.item_lineage (item_id, supersedes_item_id) values ('$IT2', '$IT1')"
 
 AU=$AU_SAVED
 echo "plan-conformance: $ok passed, $bad failed"
