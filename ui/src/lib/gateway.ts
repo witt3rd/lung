@@ -257,11 +257,18 @@ export interface RouteHop {
   cache: string | null;
 }
 
+export interface ProjectLimits {
+  soft_budget_pico?: string | null;
+  fuse_pico?: string | null;
+  wall_seconds?: number | null;
+}
+
 export interface ProjectProviders {
   project: string;
   project_id: string;
   providers: ProviderEntry[];
   models: Record<string, RouteHop[] | string>;
+  limits?: ProjectLimits | null;
 }
 
 export interface ProvidersData {
@@ -786,11 +793,20 @@ function decodeProvidersData(raw: unknown): ProvidersData {
         credential: { ref: asStr(pr.credential.ref, "credential.ref"), source: asStr(pr.credential.source, "credential.source") },
       };
     });
+    const rawLimits = isObj(p.limits) ? p.limits : null;
+    const limits: ProjectLimits | null = rawLimits
+      ? {
+          soft_budget_pico: asOptPico(rawLimits.soft_budget_pico ?? rawLimits.softBudgetPico, "limits.soft_budget_pico"),
+          fuse_pico: asOptPico(rawLimits.fuse_pico ?? rawLimits.fusePico, "limits.fuse_pico"),
+          wall_seconds: asOptNum(rawLimits.wall_seconds ?? rawLimits.wallSeconds, "limits.wall_seconds"),
+        }
+      : null;
     return {
       project: asStr(p.project, "project"),
       project_id: asStr(p.project_id, "project_id"),
       providers,
       models: p.models as Record<string, RouteHop[] | string>,
+      limits,
     };
   });
   return { projects };
@@ -1072,6 +1088,24 @@ export function formatPicoUsd(pico: string | null): string {
     return `$0.00${String(sub).padStart(2, "0")}`;
   }
   return `$${whole}.${String(cents).padStart(2, "0")}`;
+}
+
+/** Parse a positive decimal USD string into exact pico-dollars (1 USD = 10^12 pico-dollars), or null if invalid. */
+export function parseUsdToPico(raw: string): string | null {
+  const s = raw.trim().replace(/^\$/, "");
+  if (!/^\d+(?:\.\d{1,12})?$/.test(s)) return null;
+  const [whole, frac = ""] = s.split(".");
+  const pico = BigInt(whole) * 1_000_000_000_000n + BigInt(frac.padEnd(12, "0"));
+  return pico > 0n ? pico.toString() : null;
+}
+
+/** Format exact pico-dollars as a plain decimal USD string for form inputs (never via float). */
+export function picoToUsdInput(pico: string | null | undefined): string {
+  if (!pico || !/^\d+$/.test(pico)) return "";
+  const v = BigInt(pico);
+  const whole = v / 1_000_000_000_000n;
+  const frac = (v % 1_000_000_000_000n).toString().padStart(12, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole.toString();
 }
 
 export function sumPico(values: readonly string[]): string {

@@ -64,10 +64,7 @@
   let cancellingId = $state<string | null>(null);
   let chatSeedSeq = 0;
   let chatSeed = $state<{ id: number; project?: string | null; prompt: string; label?: string } | null>(null);
-  let editingProject = $state<ProjectProviders | null>(null);
-  let providerJsonText = $state("");
-  let providerSaving = $state(false);
-  let providerSaveError = $state<string | null>(null);
+
 
   const openAsksCount = $derived(asksData?.length ?? todayData?.kpis.needs_you ?? 0);
   const inFlightCount = $derived(todayData?.in_flight.length ?? 0);
@@ -186,58 +183,6 @@
     chatSeedSeq += 1;
     chatSeed = { id: chatSeedSeq, ...ctx };
     activeTab = "chat";
-  }
-
-  function openProviderEditor(proj: ProjectProviders) {
-    editingProject = proj;
-    providerSaveError = null;
-    const doc = {
-      version: 1,
-      projects: {
-        [proj.project]: {
-          providers: proj.providers.map((pr) => ({
-            ref: pr.ref,
-            kind: pr.kind,
-            credential: pr.credential,
-            allowance: {
-              id: pr.allowance_id,
-              unit: "credits",
-              grant: { unlimited: true },
-              period: "none",
-              source: "counted",
-              overage: "refused",
-              check: ["claim"],
-            },
-          })),
-          models: proj.models,
-          defaults: { reasoning: null, cache: null },
-          limits: { fusePico: 1000000000000, wallSeconds: 3600 },
-        },
-      },
-    };
-    providerJsonText = JSON.stringify(doc, null, 2);
-  }
-
-  async function saveProviderConfig() {
-    providerSaving = true;
-    providerSaveError = null;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(providerJsonText);
-    } catch (err) {
-      providerSaveError = `Invalid JSON: ${err instanceof Error ? err.message : String(err)}`;
-      providerSaving = false;
-      return;
-    }
-    try {
-      const updated = await client.importProviders(parsed);
-      projectsData = updated.data.projects;
-      editingProject = null;
-    } catch (err) {
-      providerSaveError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
-    } finally {
-      providerSaving = false;
-    }
   }
 
   $effect(() => {
@@ -435,7 +380,7 @@
           onPageChange={(nextOffset) => (decisionOffset = nextOffset)}
         />
       {:else if activeTab === "providers"}
-        <ProvidersView projects={projectsData} onEdit={openProviderEditor} />
+        <ProvidersView {client} projects={projectsData} onUpdated={(next) => (projectsData = next)} />
       {:else}
         <UnderHoodView
           health={healthData}
@@ -449,32 +394,6 @@
     </main>
   </div>
 </div>
-
-{#if editingProject}
-  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit provider config">
-    <div class="modal">
-      <div class="row-between">
-        <h2>Edit provider config — {editingProject.project}</h2>
-        <button type="button" class="btn-ghost btn-sm" onclick={() => (editingProject = null)} disabled={providerSaving}>
-          Close
-        </button>
-      </div>
-      <p class="muted">Validated via <code>lung-queue providers import</code> before saving.</p>
-      {#if providerSaveError}
-        <div class="banner-error" role="alert">{providerSaveError}</div>
-      {/if}
-      <textarea class="mono editor" bind:value={providerJsonText} rows="16" spellcheck="false"></textarea>
-      <div class="modal-actions">
-        <button type="button" class="btn-ghost" onclick={() => (editingProject = null)} disabled={providerSaving}>
-          Cancel
-        </button>
-        <button type="button" onclick={saveProviderConfig} disabled={providerSaving}>
-          {providerSaving ? "Saving…" : "Save"}
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
 
 <style>
   .workspace {
@@ -602,38 +521,6 @@
     display: grid;
     gap: 20px;
     min-width: 0;
-  }
-  .modal-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(5, 8, 13, 0.78);
-    display: grid;
-    place-items: center;
-    padding: 20px;
-    z-index: 40;
-  }
-  .modal {
-    width: min(760px, 100%);
-    background: var(--lung-surface);
-    border: 1px solid var(--lung-border);
-    border-radius: var(--lung-radius);
-    padding: 18px;
-    display: grid;
-    gap: 12px;
-  }
-  .editor {
-    width: 100%;
-    background: var(--lung-bg);
-    color: var(--lung-text);
-    border: 1px solid var(--lung-border);
-    border-radius: 6px;
-    padding: 10px;
-    resize: vertical;
-  }
-  .modal-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
   }
   @media (max-width: 820px) {
     .workspace {
