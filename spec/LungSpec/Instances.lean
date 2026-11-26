@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # The instance index: what a run records about itself, what `stop` may do, and which entry a new run takes
 
 Every run records where it lives (its journal, its inbox, its role) in one file of the index. What the file says, how a new run picks the file it writes, which
@@ -18,7 +18,7 @@ directory, the inbox's `send`). They are decided here; the handler only reads an
 
 What is not proved: that the hash is spread out (a collision costs a probe, not correctness), that the lock says what is running (the OS), that the inbox
 delivers (a port with a conformance suite). -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.Instances
 
@@ -39,16 +39,19 @@ def Instance.ofJson (j : Json) : Option Instance := do
          journal := ← (j.getObjVal? "journal").toOption.bind (·.getStr?.toOption), inbox := ← (j.getObjVal? "inbox").toOption.bind (·.getStr?.toOption),
          started := (← (j.getObjVal? "started").toOption.bind (·.getNat?.toOption)) }
 
-theorem getNat_ofNat (n : Nat) : (n : Json).getNat? = .ok n := by unfold Json.getNat?; rfl
+theorem getNat_ofNat (n : Nat) : (n : Json).getNat? = .ok n := Json.getNat?_nat n
 
 /-- **Round trip.** An entry reads back as written. -/
 theorem instance_roundtrip (i : Instance) : Instance.ofJson i.toJson = some i := by
   obtain ⟨id, role, journal, inbox, started⟩ := i
-  have e1 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "id" = .ok (id : Json) := rfl
-  have e2 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "role" = .ok (role : Json) := rfl
-  have e3 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "journal" = .ok (journal : Json) := rfl
-  have e4 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "inbox" = .ok (inbox : Json) := rfl
-  have e5 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "started" = .ok (started : Json) := rfl
+  have hj : Instance.toJson ⟨id, role, journal, inbox, started⟩ =
+      Json.obj ⟨[("id", (id : Json)), ("inbox", (inbox : Json)), ("journal", (journal : Json)), ("role", (role : Json)), ("started", (started : Json))]⟩ := by
+    simp [Instance.toJson, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry]
+  have e1 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "id" = .ok (id : Json) := by rw [hj]; rfl
+  have e2 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "role" = .ok (role : Json) := by rw [hj]; rfl
+  have e3 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "journal" = .ok (journal : Json) := by rw [hj]; rfl
+  have e4 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "inbox" = .ok (inbox : Json) := by rw [hj]; rfl
+  have e5 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "started" = .ok (started : Json) := by rw [hj]; rfl
   simp only [Instance.ofJson, e1, e2, e3, e4, e5, Except.toOption, Option.bind, getNat_ofNat, Json.getStr?]
   rfl
 

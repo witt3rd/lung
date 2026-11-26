@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import Std.Time
 import Lung.Jnl
 import Lung.InboxPort
@@ -14,7 +14,7 @@ Every run records where it lives (its journal, its inbox, its role) under `$LUNG
 `stop` writes a stop request into the instance's inbox (the machine takes it as a cancel, recorded with its reason); `watch` reads a journal
 without the lock (an observer never writes). Handler, with a recorded suite (`lung-check`): what an entry says, which id a new run takes, and what `stop`/`retire`/`watch` accept are `LungSpec.Instances`'s. -/
 namespace Lung.Instances
-open Lean LungSpec.Instances LungSpec.InstancesRead
+open LeanJson.Compat LungSpec.Instances LungSpec.InstancesRead
 
 def home : IO System.FilePath := do
   pure (System.FilePath.mk (LungSpec.RoleGuard.lungHomeOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")) / "instances")

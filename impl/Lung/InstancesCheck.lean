@@ -1,8 +1,9 @@
+import LeanJson.Compat
 import Lung.Instances
 import Lung.Store
 /-! # The instance index and the excerpt, pinned to the library (decision 0007: the deciding code moved into the spec) -/
 namespace Lung.InstancesCheck
-open Lean
+open LeanJson.Compat
 
 /-- Two journal paths (in `d`) whose hashes fall in the same bucket of the index, found by search (the hash is Lean's own: deterministic). -/
 def collidingPair (d : System.FilePath) : IO (String × String) := do

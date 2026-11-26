@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec
 /-! # Reading the instance index and answering `stop`, as `Instances.lean` decided it before the spec did (`LungSpec.InstancesRead`)
 
@@ -5,7 +6,7 @@ The theorems say only the index's files are read, an entry is what a file says, 
 `entries` and `stop` as they stood. This suite writes the old choosing out (`old*`: the oracle, over the names and texts the reads returned) and compares the spec with it. Test code: not part
 of what `lung-agent` executes. -/
 namespace Lung.InstancesReadCheck
-open Lean LungSpec.Instances LungSpec.InstancesRead
+open LeanJson.Compat LungSpec.Instances LungSpec.InstancesRead
 
 /-- `entries` as it was, over the (name, text) of every file listed: the index's files, parsed, the ones that say what an entry says. -/
 def oldEntries (files : List (String × String)) : List Instance := Id.run do

@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.Instances
 /-! # Reading the instance index and answering `stop`, as functions (glue F1c: `Lung.Instances`'s deciding code)
 
@@ -13,7 +14,7 @@ and hands their texts to `readEntries`; it asks `stopPlan` and either reports th
 What is **not** proved: that the handler reads every file `indexFiles` names and in their order; that a file read is the file's text. `impl/Lung/InstancesReadCheck.lean` pins every function
 against the code `Instances.lean` held. -/
 namespace LungSpec.InstancesRead
-open Lean LungSpec.Instances
+open LeanJson.Compat LungSpec.Instances
 
 /-- The files of the index directory that are entries, by name, in the order listed. -/
 def indexFiles (names : List String) : List String := names.filter isIndexFile
