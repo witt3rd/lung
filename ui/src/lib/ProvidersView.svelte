@@ -48,7 +48,8 @@
             <button type="button" class="btn-ghost btn-sm" onclick={() => onEdit(proj)}>Edit</button>
           </div>
 
-          <table>
+          <div class="table-wrap">
+            <table>
             <thead>
               <tr><th>Class</th><th>Primary</th><th>Fallback</th></tr>
             </thead>
@@ -61,7 +62,8 @@
                 </tr>
               {/each}
             </tbody>
-          </table>
+            </table>
+          </div>
         </article>
       {/each}
     </div>

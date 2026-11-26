@@ -23,8 +23,15 @@ body {
   font-family: var(--lung-font-sans);
   font-size: 14px;
   line-height: 1.5;
+  overflow-x: hidden;
 }
-code, .mono { font-family: var(--lung-font-mono); font-size: 12px; }
+code, .mono {
+  font-family: var(--lung-font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
 
 h2 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
 .muted { color: var(--lung-text-muted); }
@@ -67,6 +74,9 @@ input, select {
   padding: 20px 22px;
   display: grid;
   gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .panel-head {
   display: flex;
@@ -98,12 +108,20 @@ input, select {
   border-radius: var(--lung-radius);
 }
 
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  min-width: 0;
+}
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td {
   text-align: left;
   padding: 10px 10px;
   border-bottom: 1px solid var(--lung-border);
   vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
 }
 th {
   color: var(--lung-text-muted);

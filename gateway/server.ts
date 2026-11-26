@@ -39,6 +39,13 @@ interface CmdResult {
   error?: string;
 }
 
+const READ_CACHE_TTL_MS = 5000;
+
+interface ReadCacheEntry {
+  expiresAt: number;
+  result: CmdResult;
+}
+
 async function runLungQueue(bin: string, args: string[], parseJson = true): Promise<CmdResult> {
   try {
     const { stdout } = await execFileAsync(bin, args, { maxBuffer: 16 * 1024 * 1024 });
@@ -146,6 +153,27 @@ function arrOf(v: unknown): unknown[] {
 }
 
 export function createGatewayServer(cfg: GatewayConfig): http.Server {
+  const readCache = new Map<string, ReadCacheEntry>();
+
+  async function runCachedView(args: string[], refresh: boolean): Promise<CmdResult> {
+    const key = JSON.stringify(args);
+    const now = Date.now();
+    if (!refresh) {
+      const hit = readCache.get(key);
+      if (hit && hit.expiresAt > now) {
+        return hit.result;
+      }
+      if (hit) readCache.delete(key);
+    }
+    const r = await runLungQueue(cfg.lungQueueBin, args, true);
+    if (r.ok) {
+      readCache.set(key, { expiresAt: Date.now() + READ_CACHE_TTL_MS, result: r });
+    } else {
+      readCache.delete(key);
+    }
+    return r;
+  }
+
   return http.createServer(async (req, res) => {
     const headers = corsHeaders(req, cfg);
     if (req.method === "OPTIONS") {
@@ -161,7 +189,12 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
     const url = new URL(req.url ?? "/", `http://${cfg.host}:${cfg.port}`);
     const tenant = url.searchParams.get("tenant") || cfg.defaultTenant;
     const project = url.searchParams.get("project");
+    const refresh = url.searchParams.get("refresh") === "1";
     const nowMs = Date.now();
+
+    if (req.method === "POST" && url.pathname.startsWith("/v1/commands/")) {
+      readCache.clear();
+    }
 
     if (url.pathname === "/healthz") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
@@ -178,7 +211,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const pg = parsePagination(url.searchParams);
       if (!pg.ok) return sendJson(res, 400, headers, { error: "bad_request", view: "fleet.v1", detail: pg.detail });
-      const r = await runLungQueue(cfg.lungQueueBin, ["fleet-view", tenant]);
+      const r = await runCachedView(["fleet-view", tenant], refresh);
       if (!r.ok) return failClosed(res, headers, "fleet.v1", r);
       const raw = objOf(r.json);
       const sections = objOf(raw.sections);
@@ -219,8 +252,8 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
     if (url.pathname === "/v1/views/today.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const [fleetRes, regRes] = await Promise.all([
-        runLungQueue(cfg.lungQueueBin, ["fleet-view", tenant]),
-        runLungQueue(cfg.lungQueueBin, ["register", "--json"]),
+        runCachedView(["fleet-view", tenant], refresh),
+        runCachedView(["register", "--json"], refresh),
       ]);
       if (!fleetRes.ok) return failClosed(res, headers, "today.v1", fleetRes);
       if (!regRes.ok) return failClosed(res, headers, "today.v1", regRes);
@@ -329,7 +362,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
 
     if (url.pathname === "/v1/views/register.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
-      const r = await runLungQueue(cfg.lungQueueBin, ["register", "--json"]);
+      const r = await runCachedView(["register", "--json"], refresh);
       if (!r.ok) return failClosed(res, headers, "register.v1", r);
       const env = r.json as Record<string, unknown>;
       return sendJson(res, 200, headers, {
@@ -344,7 +377,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
 
     if (url.pathname === "/v1/views/decisions.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
-      const r = await runLungQueue(cfg.lungQueueBin, ["register", "--json"]);
+      const r = await runCachedView(["register", "--json"], refresh);
       if (!r.ok) return failClosed(res, headers, "decisions.v1", r);
       const env = r.json as { data?: { open_asks?: unknown[] }; tenant?: string | null; project?: string | null; as_of_ms?: number | null; freshness?: string };
       return sendJson(res, 200, headers, {
@@ -362,7 +395,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       const pg = parsePagination(url.searchParams);
       if (!pg.ok) return sendJson(res, 400, headers, { error: "bad_request", view: "decisions-log.v1", detail: pg.detail });
       const args = project ? ["decisions", "--json", project] : ["decisions", "--json"];
-      const r = await runLungQueue(cfg.lungQueueBin, args);
+      const r = await runCachedView(args, refresh);
       if (!r.ok) return failClosed(res, headers, "decisions-log.v1", r);
       const env = r.json as { data?: { decisions?: unknown[] }; tenant?: string | null; project?: string | null; as_of_ms?: number | null; freshness?: string };
       const allDecisions = arrOf(env.data?.decisions);
@@ -397,7 +430,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
     if (url.pathname === "/v1/views/providers.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const args = project ? ["providers", project] : ["providers"];
-      const r = await runLungQueue(cfg.lungQueueBin, args);
+      const r = await runCachedView(args, refresh);
       if (!r.ok) return failClosed(res, headers, "providers.v1", r);
       return sendJson(res, 200, headers, r.json);
     }

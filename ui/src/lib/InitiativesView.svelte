@@ -93,7 +93,8 @@
             <h3>{group.label}</h3>
             <span class="muted">{group.items.length} initiatives</span>
           </div>
-          <table>
+          <div class="table-wrap">
+            <table>
             <thead>
               <tr><th>Initiative</th><th>Status</th><th>Next step</th><th>Waiting on</th></tr>
             </thead>
@@ -122,7 +123,8 @@
                 {/if}
               {/each}
             </tbody>
-          </table>
+            </table>
+          </div>
         </div>
       {/each}
     </div>

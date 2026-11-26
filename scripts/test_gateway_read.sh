@@ -129,6 +129,21 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/today.v1")
 [ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) >= 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
 
+# 6d. Short read cache: cached within 5s, bypassed with ?refresh=1, invalidated by POST /v1/commands/*
+echo '{"slug":"P0","title":"Updated cached","priority":0}' > "$T/goals"
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/register.v1")
+[ "$code" = 200 ] && jq -e '.data.goals[0].title == "Fleet healthy"' "$T/body" >/dev/null && ran_case || fail "expected cached register.v1 response ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/register.v1?refresh=1")
+[ "$code" = 200 ] && jq -e '.data.goals[0].title == "Updated cached"' "$T/body" >/dev/null && ran_case || fail "expected ?refresh=1 to bypass cache ($code): $(cat "$T/body")"
+
+echo '{"slug":"P0","title":"After command","priority":0}' > "$T/goals"
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"a"}' "http://127.0.0.1:$PORT/v1/commands/cancel")
+[ "$code" = 200 ] || fail "POST /v1/commands/cancel for cache invalidation failed ($code)"
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/register.v1")
+[ "$code" = 200 ] && jq -e '.data.goals[0].title == "After command"' "$T/body" >/dev/null && ran_case || fail "expected POST /v1/commands/* to invalidate cache ($code): $(cat "$T/body")"
+echo '{"slug":"P0","title":"Fleet healthy","priority":0}' > "$T/goals"
+
 # 7. Read-only views refuse POST with 405
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/v1/views/fleet.v1")
 [ "$code" = 405 ] && ran_case || fail "POST on view was not refused with 405 ($code)"

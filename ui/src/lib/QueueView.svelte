@@ -114,7 +114,8 @@
   {:else if rows.length === 0}
     <p class="muted">No tasks match the current filter.</p>
   {:else}
-    <table>
+    <div class="table-wrap">
+      <table>
       <thead>
         <tr>
           <th>Task</th>
@@ -144,7 +145,8 @@
           </tr>
         {/each}
       </tbody>
-    </table>
+      </table>
+    </div>
 
     <div class="pager">
       <span class="muted">Showing {startIdx}–{endIdx} of {total}</span>

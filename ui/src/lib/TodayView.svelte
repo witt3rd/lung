@@ -109,7 +109,8 @@
     {#if data.in_flight.length === 0}
       <p class="muted">No tasks currently running.</p>
     {:else}
-      <table>
+      <div class="table-wrap">
+        <table>
         <thead>
           <tr><th>Host</th><th>Task</th><th>Age</th><th>Action</th></tr>
         </thead>
@@ -148,7 +149,8 @@
             </tr>
           {/each}
         </tbody>
-      </table>
+        </table>
+      </div>
     {/if}
   </section>
 {/if}
