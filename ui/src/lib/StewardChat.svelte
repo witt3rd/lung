@@ -86,6 +86,7 @@
 
   const turns = $derived.by((): TurnGroup[] => {
     const byTurn = new Map<number, TurnGroup>();
+    const hiddenToolIds = new Set<string>();
     for (const ev of events) {
       let g = byTurn.get(ev.turn);
       if (!g) {
@@ -104,10 +105,14 @@
       if (ev.kind === "user") {
         g.userText = ev.text ?? "";
       } else if (ev.kind === "notice") {
-        if (ev.text) g.notices.push(ev.text);
+        // Harness finish reminders are internal session plumbing; keep them out of the chat transcript.
       } else if (ev.kind === "thinking") {
         g.reasoning.push({ seq: ev.seq, text: ev.text ?? null, tokens: ev.tokens ?? null });
       } else if (ev.kind === "toolCall") {
+        if (ev.tool === "finish") {
+          if (ev.id) hiddenToolIds.add(ev.id);
+          continue;
+        }
         g.tools.push({
           id: ev.id ?? `tool-${ev.seq}`,
           tool: ev.tool ?? "tool",
@@ -118,6 +123,7 @@
           pointer: null,
         });
       } else if (ev.kind === "toolResult") {
+        if (ev.id && hiddenToolIds.has(ev.id)) continue;
         const match = g.tools.find((t) => t.id === ev.id);
         if (match) {
           match.status = ev.ok ? "ok" : "error";

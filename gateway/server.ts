@@ -222,6 +222,41 @@ async function readChatEvents(bin: string, journalPath: string, afterSeq: number
   }
 }
 
+function buildStewardOrientMarkdown(steward: string, project: string | null): string {
+  const scope = project ? `project \`${project}\`` : "the active workspace project";
+  return [
+    `# Steward Disposition: ${steward}`,
+    "",
+    `- Identity: \`${steward}\``,
+    `- Role: read-only project steward for ${scope}`,
+    "",
+    "## Responsibilities",
+    `- Answer questions about ${scope}'s goals, initiatives, queue, decisions, and health.`,
+    "- Inspect the repository and typed views read-only; do not edit code directly.",
+    "- When a change is needed, propose an inbox item rather than editing files.",
+    "",
+    "## Conversational Style",
+    "- Direct, concise replies grounded in observed files and typed state.",
+    "",
+  ].join("\n");
+}
+
+function isInternalFinishTool(toolName: unknown): boolean {
+  return typeof toolName === "string" && toolName === "finish";
+}
+
+function isVisibleChatEvent(ev: ChatTraceEvent, hiddenToolCallIds: Set<string>): boolean {
+  if (ev.kind === "notice") return false;
+  if (ev.kind === "toolCall" && isInternalFinishTool(ev.tool)) {
+    if (typeof ev.id === "string" && ev.id) hiddenToolCallIds.add(ev.id);
+    return false;
+  }
+  if (ev.kind === "toolResult" && typeof ev.id === "string" && hiddenToolCallIds.has(ev.id)) {
+    return false;
+  }
+  return true;
+}
+
 async function readSessionMeta(metaPath: string): Promise<ChatSessionMeta | null> {
   try {
     const raw = await readFile(metaPath, "utf8");
@@ -688,10 +723,17 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
         return sendJson(res, 500, headers, { error: "chat_events_failed", view: "chat.v1", detail: evRes.error });
       }
       const allEvents = fullRes && fullRes.ok ? fullRes.events : evRes.events;
+      const hiddenFinishIds = new Set<string>();
+      for (const e of allEvents) {
+        if (e.kind === "toolCall" && isInternalFinishTool(e.tool) && typeof e.id === "string" && e.id) {
+          hiddenFinishIds.add(e.id);
+        }
+      }
+      const visibleEvents = evRes.events.filter((e) => isVisibleChatEvent(e, hiddenFinishIds));
       const summary = summarizeChatEvents(allEvents);
-      const messages = evRes.events.filter((e) => e.kind === "user" || e.kind === "assistant" || e.kind === "notice");
-      const toolCalls = evRes.events.filter((e) => e.kind === "toolCall" || e.kind === "toolResult");
-      const reasoning = evRes.events.filter((e) => e.kind === "thinking");
+      const messages = visibleEvents.filter((e) => e.kind === "user" || e.kind === "assistant");
+      const toolCalls = visibleEvents.filter((e) => e.kind === "toolCall" || e.kind === "toolResult");
+      const reasoning = visibleEvents.filter((e) => e.kind === "thinking");
       return sendJson(res, 200, headers, {
         view: "chat.v1",
         tenant,
@@ -705,7 +747,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
           status: inFlightTurns.has(sessionId) ? "in_flight" : "idle",
           after_seq: afterSeq,
           last_seq: summary.last_seq,
-          events: evRes.events,
+          events: visibleEvents,
           messages,
           tool_calls: toolCalls,
           reasoning,
@@ -742,6 +784,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       let closed = false;
       let timer: NodeJS.Timeout | undefined;
       let polling = false;
+      const hiddenFinishIds = new Set<string>();
 
       const writeEvent = (ev: ChatTraceEvent): void => {
         if (closed) return;
@@ -761,7 +804,9 @@ data: ${JSON.stringify({ event: ev, chunks })}
           if (evRes.ok) {
             for (const ev of evRes.events) {
               if (ev.seq > cursor) {
-                writeEvent(ev);
+                if (isVisibleChatEvent(ev, hiddenFinishIds)) {
+                  writeEvent(ev);
+                }
                 cursor = ev.seq;
               }
             }
@@ -827,6 +872,7 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       await mkdir(cfg.chatSessionsDir, { recursive: true });
       const journalPath = path.join(cfg.chatSessionsDir, `${sessionId}.journal`);
       const metaPath = path.join(cfg.chatSessionsDir, `${sessionId}.meta.json`);
+      const orientPath = path.join(cfg.chatSessionsDir, `${sessionId}.orient.md`);
       const logPath = path.join(cfg.chatSessionsDir, `${sessionId}.log`);
       const isContinue = await fileExists(journalPath);
 
@@ -839,14 +885,19 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         updated_at_ms: nowMs,
       };
       await writeFile(metaPath, JSON.stringify(nextMeta), "utf8");
+      if (!(await fileExists(orientPath))) {
+        await writeFile(orientPath, buildStewardOrientMarkdown(steward, nextMeta.project), "utf8");
+      }
 
       const args = isContinue ? ["--continue", journalPath, "--message", text] : [text];
+      const existingOrient = process.env.LUNG_ORIENT_FILES?.trim();
       const childEnv: NodeJS.ProcessEnv = {
         ...process.env,
         LUNG_SESSION: "1",
         LUNG_REPLY_ENDS_ROUND: "1",
         LUNG_JOURNAL: journalPath,
         LUNG_IDENTITY: steward,
+        LUNG_ORIENT_FILES: existingOrient ? `${orientPath}:${existingOrient}` : orientPath,
         LUNG_WORKDIR: cfg.chatWorkdir,
         LUNG_JAIL_WORK_RO: "1",
       };

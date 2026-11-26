@@ -57,6 +57,7 @@ with open(log_path, "a", encoding="utf-8") as lf:
         "LUNG_REPLY_ENDS_ROUND": os.environ.get("LUNG_REPLY_ENDS_ROUND"),
         "LUNG_JOURNAL": journal,
         "LUNG_IDENTITY": os.environ.get("LUNG_IDENTITY"),
+        "LUNG_ORIENT_FILES": os.environ.get("LUNG_ORIENT_FILES"),
         "LUNG_JAIL_WORK_RO": os.environ.get("LUNG_JAIL_WORK_RO"),
         "LUNG_PROJECT": os.environ.get("LUNG_PROJECT"),
     }) + "\n")
@@ -311,18 +312,24 @@ done
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=sess-1&after_seq=4")
 [ "$code" = 200 ] && jq -e '.data.last_seq == 8 and .data.after_seq == 4 and (.data.events | length) == 4 and .data.events[0].seq == 5 and .data.messages[0].text == "Follow up" and .data.messages[1].text == "Continued reply to: Follow up" and .data.usage.cached_tokens == 120' "$T/body" >/dev/null && ran_case || fail "chat.v1 incremental after_seq=4 failed ($code): $(cat "$T/body")"
 
-python3 - "$T/agent.log" "$T/chat-sessions/sess-1.journal" <<'PY' && ran_case || fail "mock-lung-agent invocation args/env mismatch"
-import json, sys
+python3 - "$T/agent.log" "$T/chat-sessions/sess-1.journal" "$T/chat-sessions/sess-1.orient.md" <<'PY' && ran_case || fail "mock-lung-agent invocation args/env mismatch"
+import json, os, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
 jpath = sys.argv[2]
+opath = sys.argv[3]
 assert len(rows) == 2, f"expected 2 invocations, got {len(rows)}"
 assert rows[0]["args"] == ["Hello steward"]
 assert rows[0]["LUNG_SESSION"] == "1"
 assert rows[0]["LUNG_JOURNAL"] == jpath
 assert rows[0]["LUNG_IDENTITY"] == "steward-alpha"
+assert rows[0]["LUNG_ORIENT_FILES"] == opath
 assert rows[0]["LUNG_JAIL_WORK_RO"] == "1"
+assert os.path.exists(opath), f"missing orient file {opath}"
+orient_text = open(opath).read()
+assert "steward-alpha" in orient_text and "project `p`" in orient_text
 assert rows[1]["args"] == ["--continue", jpath, "--message", "Follow up"]
 assert rows[1]["LUNG_JOURNAL"] == jpath
+assert rows[1]["LUNG_ORIENT_FILES"] == opath
 PY
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat-sessions.v1")
@@ -330,6 +337,30 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 
 curl -s -N --max-time 1 "http://127.0.0.1:$PORT/v1/views/chat.v1/stream?session_id=sess-1&after_seq=6" > "$T/sse.out" || true
 grep -q '^id: 7$' "$T/sse.out" && grep -q '^id: 8$' "$T/sse.out" && ! grep -q '^id: 6$' "$T/sse.out" && grep -q '^event: chat-event$' "$T/sse.out" && ran_case || fail "chat.v1/stream SSE failed: $(cat "$T/sse.out")"
+
+# 7d2. Internal finish tool calls and notice reminders are hidden from chat.v1 and chat.v1/stream
+cat > "$T/chat-sessions/sess-filter.journal" <<'JSONL'
+{"seq":1,"turn":1,"kind":"user","text":"Check status"}
+{"seq":2,"turn":1,"kind":"thinking","text":null,"tokens":42}
+{"seq":3,"turn":1,"kind":"toolCall","id":"tc-read","tool":"python","input":"print(1)"}
+{"seq":4,"turn":1,"kind":"toolResult","id":"tc-read","ok":true,"output":"1\n","size":2,"pointer":null}
+{"seq":5,"turn":1,"kind":"notice","text":"[The run is not over until you call `finish`: plain text does not end it.]"}
+{"seq":6,"turn":1,"kind":"toolCall","id":"tc-fin","tool":"finish","input":"{\"outcome\":\"done\"}"}
+{"seq":7,"turn":1,"kind":"toolResult","id":"tc-fin","ok":true,"output":"ok","size":2,"pointer":null}
+{"seq":8,"turn":1,"kind":"assistant","text":"Status looks green."}
+{"seq":9,"turn":1,"kind":"turnEnd","outcome":"answered","reason":null}
+JSONL
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=sess-filter&after_seq=0")
+[ "$code" = 200 ] && jq -e '
+  (.data.events | map(.kind) | index("notice")) == null and
+  (.data.events | map(select(.kind == "toolCall") | .tool)) == ["python"] and
+  (.data.events | map(select(.kind == "toolResult") | .id)) == ["tc-read"] and
+  (.data.tool_calls | length) == 2 and
+  (.data.reasoning | length) == 1 and
+  (.data.messages | map(.text)) == ["Check status", "Status looks green."]
+' "$T/body" >/dev/null && ran_case || fail "chat.v1 finish/notice filter failed ($code): $(cat "$T/body")"
+curl -s -N --max-time 1 "http://127.0.0.1:$PORT/v1/views/chat.v1/stream?session_id=sess-filter&after_seq=0" > "$T/sse-filter.out" || true
+! grep -q '"tool":"finish"' "$T/sse-filter.out" && ! grep -q '"kind":"notice"' "$T/sse-filter.out" && grep -q '"tool":"python"' "$T/sse-filter.out" && ran_case || fail "chat.v1/stream finish/notice filter failed: $(cat "$T/sse-filter.out")"
 
 stop_gateway
 
