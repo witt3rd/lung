@@ -113,6 +113,8 @@ inductive Cmd where
   | blocks (file : String) (o : BlocksOpts)
   | fleetView (tenant : String)
   | fleetPublish (tenant : String)
+  | todaySummary (asJson : Bool)
+  | itemsPage (limit offset : Nat) (status q project : Option String)
   | health (days : Option Nat) (human : Bool)
   | register (asJson : Bool)
   | registerImport (seedPath : String)
@@ -127,10 +129,10 @@ inductive Cmd where
 /-- The word that names the command. -/
 def Cmd.word : Cmd → String
   | .send .. => "send" | .claim .. => "claim" | .renew .. => "renew" | .finish .. => "finish" | .snapshot .. => "snapshot" | .outcomes .. => "outcomes"
-  | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .blocks .. => "blocks" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .health .. => "health" | .register .. => "register" | .registerImport .. => "register" | .providers .. => "providers" | .providersImport .. => "providers" | .stewardReport .. => "steward-report" | .decisions .. => "decisions" | .decisionsImport .. => "decisions" | .ping => "ping"
+  | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .blocks .. => "blocks" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .todaySummary .. => "today-summary" | .itemsPage .. => "items-page" | .health .. => "health" | .register .. => "register" | .registerImport .. => "register" | .providers .. => "providers" | .providersImport .. => "providers" | .stewardReport .. => "steward-report" | .decisions .. => "decisions" | .decisionsImport .. => "decisions" | .ping => "ping"
 
 /-- The verbs, in the usage text's order. -/
-def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "health", "register", "providers", "steward-report", "decisions", "ping"]
+def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "today-summary", "items-page", "health", "register", "providers", "steward-report", "decisions", "ping"]
 
 def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
 
@@ -187,6 +189,32 @@ def parseHealth : List String → Except Refusal Cmd
   | _ => .error .usage
 
 
+/-- `today-summary`'s words: `[--json]`. -/
+def parseTodaySummary : List String → Except Refusal Cmd
+  | [] => pure (.todaySummary false)
+  | ["--json"] => pure (.todaySummary true)
+  | _ => .error .usage
+
+/-- `items-page`'s flags: `[--limit N] [--offset N] [--status S] [--q Q] [--project P]`. -/
+def parseItemsPageFlags : List String → Nat → Nat → Option String → Option String → Option String → Except Refusal Cmd
+  | [], limit, offset, status, q, proj => pure (.itemsPage limit offset status q proj)
+  | "--limit" :: n :: rest, _, offset, status, q, proj => do
+    let v ← num n
+    parseItemsPageFlags rest v offset status q proj
+  | "--offset" :: n :: rest, limit, _, status, q, proj => do
+    let v ← num n
+    parseItemsPageFlags rest limit v status q proj
+  | "--status" :: s :: rest, limit, offset, _, q, proj =>
+    parseItemsPageFlags rest limit offset (if s == "" then none else some s) q proj
+  | "--q" :: qv :: rest, limit, offset, status, _, proj =>
+    parseItemsPageFlags rest limit offset status (if qv == "" then none else some qv) proj
+  | "--project" :: p :: rest, limit, offset, status, q, _ =>
+    parseItemsPageFlags rest limit offset status q (if p == "" then none else some p)
+  | _, _, _, _, _, _ => .error .usage
+
+def parseItemsPage (rest : List String) : Except Refusal Cmd :=
+  parseItemsPageFlags rest 20 0 none none none
+
 /-- The command line as a typed command or a refusal. Numbers are read left to right, so the first one that is not a number is the one named. A send's body defaults to `{}` and its delay to `0`; a claim's id `-` is the head of the queue. -/
 def parse : List String → Except Refusal Cmd
   | "send" :: q :: id :: rest => do
@@ -218,6 +246,8 @@ def parse : List String → Except Refusal Cmd
     pure (.blocks f o)
   | ["fleet-view", t] => pure (.fleetView t)
   | ["fleet-publish", t] => pure (.fleetPublish t)
+  | "today-summary" :: rest => parseTodaySummary rest
+  | "items-page" :: rest => parseItemsPage rest
   | "health" :: rest => parseHealth rest
   | ["register"] => pure (.register false)
   | ["register", "--json"] => pure (.register true)
@@ -253,6 +283,34 @@ theorem parseHealth_word (rest : List String) (c : Cmd) (h : parseHealth rest = 
   all_goals first
     | (simp only [bind, Except.bind, pure, Except.pure] at h; split at h <;> first | (cases h; rfl) | (cases h))
     | cases h
+
+/-- `today-summary`'s parse is a `today-summary` command. -/
+theorem parseTodaySummary_word (rest : List String) (c : Cmd) (h : parseTodaySummary rest = .ok c) : c.word = "today-summary" := by
+  unfold parseTodaySummary at h
+  split at h <;> cases h <;> rfl
+
+/-- `items-page`'s parse is an `items-page` command. -/
+theorem parseItemsPageFlags_word (rest : List String) (limit offset : Nat) (status q proj : Option String) (c : Cmd)
+    (h : parseItemsPageFlags rest limit offset status q proj = .ok c) : c.word = "items-page" := by
+  fun_induction parseItemsPageFlags rest limit offset status q proj with
+  | case1 => cases h; rfl
+  | case2 n rest' limit offset status q proj ih =>
+    simp only [bind, Except.bind] at h
+    split at h
+    · cases h
+    · exact ih _ h
+  | case3 n rest' limit offset status q proj ih =>
+    simp only [bind, Except.bind] at h
+    split at h
+    · cases h
+    · exact ih _ h
+  | case4 s rest' limit offset status q proj ih => exact ih h
+  | case5 qv rest' limit offset status q proj ih => exact ih h
+  | case6 p rest' limit offset status q proj ih => exact ih h
+  | case7 => cases h
+
+theorem parseItemsPage_word (rest : List String) (c : Cmd) (h : parseItemsPage rest = .ok c) : c.word = "items-page" :=
+  parseItemsPageFlags_word rest 20 0 none none none c h
 
 /-- The empty line is a usage refusal. -/
 theorem parse_nil : parse [] = .error .usage := rfl
@@ -301,6 +359,10 @@ theorem parse_word (args : List String) (c : Cmd) (h : parse args = .ok c) : arg
     · cases h; rfl
   · cases h; rfl
   · cases h; rfl
+  · rename_i rest
+    simp [parseTodaySummary_word rest c h]
+  · rename_i rest
+    simp [parseItemsPage_word rest c h]
   · rename_i rest
     simp [parseHealth_word rest c h]
   · cases h; rfl
@@ -408,6 +470,8 @@ structure Handlers (α : Type) where
   blocks : String → BlocksOpts → α
   fleetView : String → α
   fleetPublish : String → α
+  todaySummary : Bool → α
+  itemsPage : Nat → Nat → Option String → Option String → Option String → α
   health : Option Nat → Bool → α
   register : Bool → α
   registerImport : String → α
@@ -432,6 +496,8 @@ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .blocks f o => h.blocks f o
   | .fleetView t => h.fleetView t
   | .fleetPublish t => h.fleetPublish t
+  | .todaySummary j => h.todaySummary j
+  | .itemsPage l o s q p => h.itemsPage l o s q p
   | .health d t => h.health d t
   | .register j => h.register j
   | .registerImport p => h.registerImport p
@@ -443,7 +509,7 @@ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .ping => h.ping
 
 /-- The handlers that rebuild the command: a handler gets exactly the fields the line carried. -/
-def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .blocks, .fleetView, .fleetPublish, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .ping⟩
+def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .blocks, .fleetView, .fleetPublish, .todaySummary, .itemsPage, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .ping⟩
 
 theorem dispatch_id (c : Cmd) : c.dispatch Handlers.id = c := by
   cases c <;> rfl

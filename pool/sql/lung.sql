@@ -149,6 +149,274 @@ begin
   end if;
 end $$;
 
+-- 6c. today_summary: lightweight KPIs, active workers, open asks, top 10 recent blocks, and per-project portfolio counts in Postgres.
+drop function if exists lung.today_summary(text);
+create function lung.today_summary(p_q text default 'pool') returns jsonb
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare
+  v_in_flight jsonb := '[]'::jsonb;
+  v_active int := 0;
+  v_landed_24h bigint := 0;
+  v_blocked_24h bigint := 0;
+  v_spend_24h_pico text := '0';
+  v_open_asks_count bigint := 0;
+  v_open_asks jsonb := '[]'::jsonb;
+  v_recent_blocks jsonb := '[]'::jsonb;
+  v_portfolio jsonb := '[]'::jsonb;
+begin
+  perform lung.qcheck(p_q);
+
+  execute format(
+    'select coalesce(jsonb_agg(jsonb_build_object(
+        ''host'', h.host,
+        ''item'', coalesce(nullif(q.message->>''id'', ''''), q.msg_id::text),
+        ''age_seconds'', greatest(0, floor(extract(epoch from (clock_timestamp() - coalesce(h.at, q.enqueued_at))))::bigint)
+      ) order by q.msg_id), ''[]''::jsonb)
+     from pgmq.%I q
+     join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct
+     where q.vt > clock_timestamp()',
+    'q_' || p_q, p_q
+  ) into v_in_flight;
+  v_active := coalesce(jsonb_array_length(v_in_flight), 0);
+
+  select
+    count(*) filter (where o.body->>'outcome' = 'landed'),
+    count(*) filter (where o.body->>'outcome' in ('blocked', 'done', 'needsClarification')),
+    coalesce(sum(case when (o.body->>'spentPico') ~ '^[0-9]+$' then (o.body->>'spentPico')::numeric else 0 end), 0)::text
+  into v_landed_24h, v_blocked_24h, v_spend_24h_pico
+  from lung.outcome o
+  where o.q = p_q
+    and o.at >= now() - interval '24 hours';
+
+  if to_regclass('lung.asks') is not null then
+    select count(*) into v_open_asks_count from lung.asks where status = 'open';
+    select coalesce(jsonb_agg(row_obj), '[]'::jsonb)
+    into v_open_asks
+    from (
+      select jsonb_build_object(
+        'kind', 'ask',
+        'id', ask_id::text,
+        'title', question,
+        'reason_code', reason_code,
+        'priority_rank', priority_rank
+      ) as row_obj
+      from lung.asks
+      where status = 'open'
+      order by priority_rank asc, ask_id asc
+      limit 10
+    ) sub;
+  end if;
+
+  execute format(
+    'select coalesce(jsonb_agg(row_obj), ''[]''::jsonb) from (
+       select jsonb_build_object(
+         ''kind'', ''block'',
+         ''id'', coalesce(nullif((select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), o.msg_id::text),
+         ''title'', split_part(coalesce(nullif(o.body->>''what'', ''''), o.body->>''intent'', ''''), E''\n'', 1),
+         ''project'', coalesce(o.body->>''project'', ''''),
+         ''at'', floor(extract(epoch from o.at))::bigint,
+         ''block_kind'', coalesce(nullif(o.body->>''kind'', ''''), nullif(o.body->>''outcome'', ''''))
+       ) as row_obj
+       from lung.outcome o
+       where o.q = %L
+         and o.body->>''outcome'' in (''blocked'', ''done'', ''needsClarification'')
+       order by o.at desc
+       limit 10
+     ) sub',
+    'a_' || p_q, p_q
+  ) into v_recent_blocks;
+
+  execute format(
+    'with live as (
+       select
+         coalesce(q.message->>''project'', '''') as project,
+         case
+           when q.vt <= clock_timestamp() and q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int then ''blocked''
+           when q.vt <= clock_timestamp() then ''ready''
+           when h.host is not null then ''claimed''
+           else ''held''
+         end as st
+       from pgmq.%I q
+       left join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct
+     ),
+     fin as (
+       select
+         coalesce(o.body->>''project'', '''') as project,
+         o.body->>''outcome'' as outcome,
+         case when (o.body->>''spentPico'') ~ ''^[0-9]+$'' then (o.body->>''spentPico'')::numeric else 0 end as spent
+       from lung.outcome o
+       where o.q = %L and o.at >= now() - interval ''24 hours''
+     ),
+     projs as (
+       select project from live where project <> ''''
+       union
+       select project from fin where project <> ''''
+     )
+     select coalesce(jsonb_agg(jsonb_build_object(
+       ''key'', p.project,
+       ''row'', jsonb_build_object(
+         ''project'', p.project,
+         ''ready'', (select count(*) from live l where l.project = p.project and l.st = ''ready''),
+         ''held'', (select count(*) from live l where l.project = p.project and l.st = ''held''),
+         ''blocked'', (select count(*) from live l where l.project = p.project and l.st = ''blocked'') + (select count(*) from fin f where f.project = p.project and f.outcome in (''blocked'', ''done'', ''needsClarification'')),
+         ''running'', (select count(*) from live l where l.project = p.project and l.st = ''claimed''),
+         ''spent_pico'', coalesce((select sum(f.spent) from fin f where f.project = p.project), 0)::text,
+         ''budget_pico'', null,
+         ''alerts'', 0
+       )
+     ) order by p.project), ''[]''::jsonb)
+     from projs p',
+    'q_' || p_q, p_q, p_q
+  ) into v_portfolio;
+
+  return jsonb_build_object(
+    'active', v_active,
+    'idle_paused', 0,
+    'in_flight', v_in_flight,
+    'landed_24h', v_landed_24h,
+    'blocked_24h', v_blocked_24h,
+    'spend_24h_pico', v_spend_24h_pico,
+    'open_asks_count', v_open_asks_count,
+    'open_asks', v_open_asks,
+    'recent_blocks', v_recent_blocks,
+    'portfolio', v_portfolio
+  );
+end $$;
+
+-- 6d. items_page: paginated, filtered queue + outcome items directly in Postgres using (q, at desc) index.
+drop function if exists lung.items_page(text, int, int, text, text, text);
+create function lung.items_page(
+  p_q text default 'pool',
+  p_limit int default 20,
+  p_offset int default 0,
+  p_status text default null,
+  p_q_filter text default null,
+  p_project text default null
+) returns jsonb
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare
+  v_limit int := greatest(coalesce(p_limit, 20), 0);
+  v_offset int := greatest(coalesce(p_offset, 0), 0);
+  v_status text := nullif(lower(trim(coalesce(p_status, ''))), '');
+  v_q text := nullif(lower(trim(coalesce(p_q_filter, ''))), '');
+  v_proj text := nullif(trim(coalesce(p_project, '')), '');
+  v_items jsonb := '[]'::jsonb;
+  v_total bigint := 0;
+  v_want_live boolean;
+  v_want_out boolean;
+begin
+  perform lung.qcheck(p_q);
+  v_want_live := v_status is null or v_status in ('ready', 'held', 'claimed', 'blocked');
+  v_want_out  := v_status is null or v_status in ('landed', 'blocked', 'cancelled');
+
+  execute format(
+    'with live_rows as (
+       select
+         coalesce(nullif(q.message->>''id'', ''''), q.msg_id::text) as id,
+         coalesce(q.message->>''project'', '''') as project,
+         split_part(coalesce(q.message->>''intent'', ''''), E''\n'', 1) as title,
+         case
+           when q.vt <= clock_timestamp() and q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int then ''blocked''
+           when q.vt <= clock_timestamp() then ''ready''
+           when h.host is not null then ''claimed''
+           else ''held''
+         end as state,
+         case when (q.message->>''priority'') ~ ''^[0-9]+$'' then (q.message->>''priority'')::int else 0 end as priority,
+         coalesce(q.message->>''class'', '''') as class,
+         case when q.vt > clock_timestamp() then h.host else null end as holder,
+         coalesce(q.message->''deps'', ''[]''::jsonb) as deps,
+         case when q.vt <= clock_timestamp() and q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int then ''lost'' else null end as block_kind,
+         floor(extract(epoch from case when q.vt <= clock_timestamp() then (case when q.read_ct = 0 then q.enqueued_at else q.vt end) else q.enqueued_at end))::bigint as at,
+         null::text as spent_pico,
+         null::bigint as wall_seconds,
+         null::text as landed_sha
+       from pgmq.%I q
+       left join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct
+       where $1
+     ),
+     out_rows as (
+       select
+         coalesce(nullif((select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), o.msg_id::text) as id,
+         coalesce(o.body->>''project'', '''') as project,
+         split_part(coalesce(nullif(o.body->>''what'', ''''), o.body->>''intent'', ''''), E''\n'', 1) as title,
+         case
+           when o.body->>''outcome'' = ''landed'' then ''landed''
+           when o.body->>''outcome'' = ''cancelled'' then ''cancelled''
+           else ''blocked''
+         end as state,
+         0 as priority,
+         ''''::text as class,
+         null::text as holder,
+         ''[]''::jsonb as deps,
+         case
+           when o.body->>''outcome'' in (''landed'', ''cancelled'') then null
+           else coalesce(nullif(o.body->>''kind'', ''''), nullif(o.body->>''outcome'', ''''))
+         end as block_kind,
+         floor(extract(epoch from o.at))::bigint as at,
+         case when (o.body->>''spentPico'') ~ ''^[0-9]+$'' then (o.body->>''spentPico'')::text else null end as spent_pico,
+         case when (o.body->>''wallS'') ~ ''^[0-9]+$'' then (o.body->>''wallS'')::bigint else null end as wall_seconds,
+         case when o.body->>''outcome'' = ''landed'' then nullif(o.body->>''landedSha'', '''') else null end as landed_sha
+       from lung.outcome o
+       where $2 and o.q = %L
+         and ($3::text is null
+              or ($3 = ''landed'' and o.body->>''outcome'' = ''landed'')
+              or ($3 = ''cancelled'' and o.body->>''outcome'' = ''cancelled'')
+              or ($3 = ''blocked'' and o.body->>''outcome'' in (''blocked'', ''done'', ''needsClarification'')))
+         and ($5::text is null or coalesce(o.body->>''project'', '''') = $5)
+       order by o.at desc
+     ),
+     combined as (
+       select * from live_rows
+       where ($3::text is null or state = $3)
+         and ($5::text is null or project = $5)
+       union all
+       select * from out_rows
+     ),
+     filtered as (
+       select * from combined
+       where $4::text is null
+          or strpos(lower(id || '' '' || title || '' '' || project || '' '' || class), $4) > 0
+     ),
+     counted as (
+       select count(*)::bigint as total from filtered
+     ),
+     paged as (
+       select * from filtered
+       order by at desc, id asc
+       limit $6 offset $7
+     )
+     select
+       (select total from counted),
+       coalesce((select jsonb_agg(jsonb_build_object(
+         ''key'', p.id,
+         ''row'', jsonb_build_object(
+           ''id'', p.id,
+           ''project'', p.project,
+           ''title'', p.title,
+           ''state'', p.state,
+           ''priority'', p.priority,
+           ''class'', p.class,
+           ''holder'', p.holder,
+           ''deps'', p.deps,
+           ''block_kind'', p.block_kind,
+           ''at'', p.at,
+           ''spent_pico'', p.spent_pico,
+           ''wall_seconds'', p.wall_seconds,
+           ''landed_sha'', p.landed_sha
+         )
+       )) from paged p), ''[]''::jsonb)',
+    'q_' || p_q, p_q, 'a_' || p_q, p_q
+  ) into v_total, v_items using v_want_live, v_want_out, v_status, v_q, v_proj, v_limit, v_offset;
+
+  return jsonb_build_object(
+    'items', coalesce(v_items, '[]'::jsonb),
+    'total', coalesce(v_total, 0),
+    'limit', v_limit,
+    'offset', v_offset
+  );
+end $$;
+
+
 -- 7. original: the body an item was sent with, read from the queue's archive by the message id of its outcome (null when there is none). A resubmission sends it again.
 create or replace function lung.original(p_q text, p_msg bigint) returns jsonb
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$

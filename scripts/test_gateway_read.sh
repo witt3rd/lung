@@ -101,6 +101,40 @@ case "\$q" in
   *"session_user"*) echo "ok reader" ;;
   *lung.snapshot*) cat "$T/snapshot" ;;
   *lung.outcomes*) cat "$T/outcomes" ;;
+  *lung.today_summary*) cat "$T/today_summary" ;;
+  *lung.items_page*) python3 - "$T/items_all" "\$@" <<'PY'
+import json, sys
+items = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+vars_map = {}
+i = 0
+while i < len(args):
+    if args[i] == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+        i += 2
+    else:
+        i += 1
+limit = int(vars_map.get("limit", "20"))
+offset = int(vars_map.get("offset", "0"))
+status = vars_map.get("status", "").strip().lower()
+qf = vars_map.get("q_filter", "").strip().lower()
+proj = vars_map.get("project", "").strip()
+filtered = []
+for entry in items:
+    row = entry["row"]
+    if proj and row.get("project", "") != proj:
+        continue
+    if status and row.get("state", "").lower() != status:
+        continue
+    if qf:
+        hay = f"{row.get('id','')} {row.get('title','')} {row.get('project','')} {row.get('class','')}".lower()
+        if qf not in hay:
+            continue
+    filtered.append(entry)
+print(json.dumps({"items": filtered[offset:offset + limit], "total": len(filtered), "limit": limit, "offset": offset}))
+PY
+;;
   *"from lung.goals"*) cat "$T/goals" ;;
   *"from lung.initiatives"*) cat "$T/initiatives" ;;
   *"from lung.asks"*) cat "$T/asks" ;;
@@ -117,6 +151,12 @@ printf '{"msg_id":1,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at
 ' > "$T/snapshot"
 printf '{"msg_id":10,"id":"d","gen":1,"host":"h1","at":1000,"body":{"outcome":"landed","kind":"verified","landedSha":"abc1234","project":"p","spentPico":5,"wallS":7}}
 ' > "$T/outcomes"
+cat > "$T/today_summary" <<'JSON'
+{"active":0,"idle_paused":0,"in_flight":[],"landed_24h":0,"blocked_24h":0,"spend_24h_pico":"0","open_asks_count":1,"open_asks":[{"kind":"ask","id":"A-1","title":"Approve?","reason_code":"clarification","priority_rank":0}],"recent_blocks":[],"portfolio":[{"key":"p","row":{"project":"p","ready":1,"held":0,"blocked":0,"running":0,"spent_pico":"0","budget_pico":null,"alerts":0}}]}
+JSON
+cat > "$T/items_all" <<'JSON'
+[{"key":"a","row":{"id":"a","project":"p","title":"first","state":"ready","priority":5,"class":"impl","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":null,"wall_seconds":null,"landed_sha":null}},{"key":"d","row":{"id":"d","project":"p","title":"","state":"landed","priority":0,"class":"","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":"5","wall_seconds":7,"landed_sha":"abc1234"}}]
+JSON
 echo '{"project":"p","repoUrl":"u","version":1}' > "$T/charters/p.json"
 echo '{"slug":"P0","title":"Fleet healthy","priority":0}' > "$T/goals"
 echo '{"slug":"I-01","goal_slug":"P0","title":"First","status":"active","next_step":"do1","waits_on":"(none)","priority":0}' > "$T/initiatives"

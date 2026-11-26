@@ -185,6 +185,33 @@ def publishPorts (c : Conn) : LungSpec.FleetPublish.Ports IO where
     IO.FS.rename tmp path
     pure true) <|> pure false
 
+/-- `lung.today_summary`: lightweight KPIs, active workers, open asks, and top 10 recent blocks in Postgres. -/
+def todaySummary (c : Conn) (asJson : Bool) : IO UInt32 := do
+  let sql := "select lung.today_summary(:'q')::text"
+  match ← run c sql [("q", LungSpec.BlocksProgram.queueName)] with
+  | .error e => do IO.eprintln e.message; pure e.exit.toUInt32
+  | .ok raw =>
+    let _ := asJson
+    IO.println raw
+    pure 0
+
+/-- `lung.items_page`: paginated, filtered queue + outcome rows directly in Postgres SQL. -/
+def itemsPage (c : Conn) (limit offset : Nat) (status q project : Option String) : IO UInt32 := do
+  let sql := "select lung.items_page(:'q', :'limit'::int, :'offset'::int, nullif(:'status', ''), nullif(:'q_filter', ''), nullif(:'project', ''))::text"
+  let vars := [
+    ("q", LungSpec.BlocksProgram.queueName),
+    ("limit", toString limit),
+    ("offset", toString offset),
+    ("status", status.getD ""),
+    ("q_filter", q.getD ""),
+    ("project", project.getD "")
+  ]
+  match ← run c sql vars with
+  | .error e => do IO.eprintln e.message; pure e.exit.toUInt32
+  | .ok raw =>
+    IO.println raw
+    pure 0
+
 /-- `lung-queue fleet-publish TENANT`: the same view as `fleet-view`, sent to the console's edge ingest as one authenticated `PUT` (`LungSpec.FleetPublish.run`). The profile keys are `fleet_ingest_url`, `fleet_ingest_token_env` (the NAME of the variable that holds the bearer token) and `fleet_publish_timeout_ms`; the last published form is `$LUNG_HOME/fleet-published.json`. -/
 def fleetPublish (c : Conn) (tenant : String) : IO UInt32 := do
   pure (← LungSpec.FleetPublish.run (publishPorts c) tenant).toUInt32
@@ -318,6 +345,8 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   blocks f o := blocks c f o
   fleetView t := fleetView c t
   fleetPublish t := fleetPublish c t
+  todaySummary j := todaySummary c j
+  itemsPage l o s q p := itemsPage c l o s q p
   health := LungSpec.HealthRun.exit { fleetPorts c with outcomes := outcomes c LungSpec.BlocksProgram.queueName }
   register asJson := (LungSpec.RegisterRun.runRegister (registerPorts c) asJson).map Nat.toUInt32
   registerImport p := (LungSpec.RegisterRun.runImport (registerPorts c) p).map Nat.toUInt32

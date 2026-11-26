@@ -419,138 +419,118 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const pg = parsePagination(url.searchParams);
       if (!pg.ok) return sendJson(res, 400, headers, { error: "bad_request", view: "fleet.v1", detail: pg.detail });
-      const r = await runCachedView(["fleet-view", tenant], refresh);
-      if (!r.ok) return failClosed(res, headers, "fleet.v1", r);
-      const raw = objOf(r.json);
-      const sections = objOf(raw.sections);
-      const portfolio = arrOf(sections.portfolio);
-      const workers = arrOf(sections.workers);
-      const alerts = arrOf(sections.alerts);
-      const queue = arrOf(sections.queue);
-      const filteredQueue = queue.filter((entry) => {
-        const row = objOf(objOf(entry).row);
-        if (project && String(row.project ?? "") !== project) return false;
-        if (pg.value.status && String(row.state ?? "").toLowerCase() !== pg.value.status) return false;
-        if (pg.value.q) {
-          const hay = `${String(row.id ?? "")} ${String(row.title ?? "")} ${String(row.project ?? "")} ${String(row.class ?? "")}`.toLowerCase();
-          if (!hay.includes(pg.value.q)) return false;
-        }
-        return true;
+      const pageArgs = ["items-page", "--limit", String(pg.value.limit), "--offset", String(pg.value.offset)];
+      if (pg.value.status) pageArgs.push("--status", pg.value.status);
+      if (pg.value.q) pageArgs.push("--q", pg.value.q);
+      if (project) pageArgs.push("--project", project);
+      const [pageRes, summaryRes] = await Promise.all([
+        runCachedView(pageArgs, refresh),
+        runCachedView(["today-summary", "--json"], refresh),
+      ]);
+      if (!pageRes.ok) return failClosed(res, headers, "fleet.v1", pageRes);
+      if (!summaryRes.ok) return failClosed(res, headers, "fleet.v1", summaryRes);
+      const pageRaw = objOf(pageRes.json);
+      const sumRaw = objOf(summaryRes.json);
+      const items = arrOf(pageRaw.items);
+      const total = typeof pageRaw.total === "number" ? pageRaw.total : items.length;
+      const portfolio = arrOf(sumRaw.portfolio);
+      const workers = arrOf(sumRaw.in_flight).map((entry) => {
+        const w = objOf(entry);
+        const host = String(w.host ?? "");
+        const item = String(w.item ?? "");
+        const age = typeof w.age_seconds === "number" ? w.age_seconds : 0;
+        return {
+          key: item,
+          row: {
+            host,
+            instance: item,
+            item,
+            phase: "claimed",
+            spent_pico: null,
+            since_seconds: age,
+            idle_seconds: null,
+          },
+        };
       });
-      const total = filteredQueue.length;
-      const items = filteredQueue.slice(pg.value.offset, pg.value.offset + pg.value.limit);
+      const alerts = arrOf(sumRaw.recent_blocks).map((entry) => {
+        const b = objOf(entry);
+        const id = String(b.id ?? "");
+        return {
+          key: id,
+          row: {
+            kind: String(b.block_kind ?? "blocked"),
+            subject: id,
+            since: typeof b.at === "number" ? b.at : 0,
+            title: String(b.title ?? ""),
+            project: String(b.project ?? ""),
+          },
+        };
+      });
       return sendJson(res, 200, headers, {
         view: "fleet.v1",
-        tenant: (raw.tenant as string) ?? tenant,
+        tenant,
         project: project ?? null,
         as_of_ms: nowMs,
         freshness: "live",
         data: {
-          ...raw,
-          summary: { portfolio, alerts, trend: arrOf(sections.trend), digest: arrOf(sections.digest) },
+          tenant,
+          sections: { portfolio, workers, alerts, queue: items, trend: [], digest: [] },
+          summary: { portfolio, alerts, trend: [], digest: [] },
           workers,
           items,
           total,
-          limit: pg.value.limit,
-          offset: pg.value.offset,
+          limit: typeof pageRaw.limit === "number" ? pageRaw.limit : pg.value.limit,
+          offset: typeof pageRaw.offset === "number" ? pageRaw.offset : pg.value.offset,
         },
       });
     }
 
     if (url.pathname === "/v1/views/today.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
-      const [fleetRes, regRes] = await Promise.all([
-        runCachedView(["fleet-view", tenant], refresh),
-        runCachedView(["register", "--json"], refresh),
-      ]);
-      if (!fleetRes.ok) return failClosed(res, headers, "today.v1", fleetRes);
-      if (!regRes.ok) return failClosed(res, headers, "today.v1", regRes);
+      const r = await runCachedView(["today-summary", "--json"], refresh);
+      if (!r.ok) return failClosed(res, headers, "today.v1", r);
 
-      const fleetRaw = objOf(fleetRes.json);
-      const sections = objOf(fleetRaw.sections);
-      const workers = arrOf(sections.workers);
-      const alerts = arrOf(sections.alerts);
-      const queue = arrOf(sections.queue);
-      const regData = objOf(objOf(regRes.json).data);
-      const openAsks = arrOf(regData.open_asks);
-
-      const cutoff24h = Math.floor(nowMs / 1000) - 86400;
-      let active = 0;
-      let idlePaused = 0;
-      const inFlight: Array<{ host: string; item: string; age_seconds: number }> = [];
-      for (const entry of workers) {
-        const w = objOf(entry).row ? objOf(objOf(entry).row) : objOf(entry);
-        const phase = String(w.phase ?? "");
-        if (phase === "idle" || phase === "paused") {
-          idlePaused++;
-        } else {
-          active++;
-          inFlight.push({
-            host: String(w.host ?? ""),
-            item: String(w.item ?? ""),
-            age_seconds: typeof w.since_seconds === "number" ? w.since_seconds : 0,
-          });
-        }
-      }
-
-      let landed24h = 0;
-      let blocked24h = 0;
-      let spend24hPico = 0n;
-      const recentBlocks: Array<{ kind: "block"; id: string; title: string; project: string; at: number; block_kind: string | null }> = [];
-      for (const entry of queue) {
-        const q = objOf(entry).row ? objOf(objOf(entry).row) : objOf(entry);
-        const state = String(q.state ?? "");
-        const at = typeof q.at === "number" ? q.at : 0;
-        if (at >= cutoff24h) {
-          if (state === "landed") landed24h++;
-          else if (state === "blocked") blocked24h++;
-          if (state === "landed" || state === "blocked" || state === "cancelled") {
-            spend24hPico += asBigIntPico(q.spent_pico);
-          }
-        }
-        if (state === "blocked") {
-          recentBlocks.push({
-            kind: "block",
-            id: String(q.id ?? ""),
-            title: String(q.title ?? ""),
-            project: String(q.project ?? ""),
-            at,
-            block_kind: typeof q.block_kind === "string" ? q.block_kind : null,
-          });
-        }
-      }
-
-      const askAttention = openAsks
-        .map((a) => {
-          const ask = objOf(a);
-          return {
-            kind: "ask" as const,
-            id: String(ask.ask_id ?? ""),
-            title: String(ask.question ?? ""),
-            reason_code: String(ask.reason_code ?? ""),
-            priority_rank: typeof ask.priority_rank === "number" ? ask.priority_rank : 999,
-          };
-        })
-        .sort((a, b) => a.priority_rank - b.priority_rank);
-      const alertAttention = alerts.map((a) => {
-        const al = objOf(a).row ? objOf(objOf(a).row) : objOf(a);
+      const raw = objOf(r.json);
+      const active = typeof raw.active === "number" ? raw.active : 0;
+      const idlePaused = typeof raw.idle_paused === "number" ? raw.idle_paused : 0;
+      const landed24h = typeof raw.landed_24h === "number" ? raw.landed_24h : 0;
+      const blocked24h = typeof raw.blocked_24h === "number" ? raw.blocked_24h : 0;
+      const spend24hPico = asBigIntPico(raw.spend_24h_pico);
+      const openAsksCount = typeof raw.open_asks_count === "number" ? raw.open_asks_count : 0;
+      const inFlight = arrOf(raw.in_flight).map((entry) => {
+        const w = objOf(entry);
         return {
-          kind: "alert" as const,
-          id: String(al.subject ?? ""),
-          title: String(al.title ?? ""),
-          project: String(al.project ?? ""),
-          alert_kind: String(al.kind ?? ""),
-          since: typeof al.since === "number" ? al.since : 0,
+          host: String(w.host ?? ""),
+          item: String(w.item ?? ""),
+          age_seconds: typeof w.age_seconds === "number" ? w.age_seconds : 0,
         };
       });
-      recentBlocks.sort((a, b) => b.at - a.at);
-      alertAttention.sort((a, b) => b.since - a.since);
-
-      const needsAttention = [...askAttention, ...alertAttention, ...recentBlocks].slice(0, 10);
+      const openAsks = arrOf(raw.open_asks).map((entry) => {
+        const a = objOf(entry);
+        return {
+          kind: "ask" as const,
+          id: String(a.id ?? ""),
+          title: String(a.title ?? ""),
+          reason_code: String(a.reason_code ?? ""),
+          priority_rank: typeof a.priority_rank === "number" ? a.priority_rank : 999,
+        };
+      });
+      const recentBlocks = arrOf(raw.recent_blocks).map((entry) => {
+        const b = objOf(entry);
+        return {
+          kind: "block" as const,
+          id: String(b.id ?? ""),
+          title: String(b.title ?? ""),
+          project: String(b.project ?? ""),
+          at: typeof b.at === "number" ? b.at : 0,
+          block_kind: typeof b.block_kind === "string" ? b.block_kind : null,
+        };
+      });
+      const needsAttention = [...openAsks, ...recentBlocks].slice(0, 10);
 
       return sendJson(res, 200, headers, {
         view: "today.v1",
-        tenant: (fleetRaw.tenant as string) ?? tenant,
+        tenant,
         project: project ?? null,
         as_of_ms: nowMs,
         freshness: "live",
@@ -558,7 +538,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
           kpis: {
             fleet: { active, idle_paused: idlePaused },
             finished_24h: { landed: landed24h, blocked: blocked24h },
-            needs_you: openAsks.length,
+            needs_you: openAsksCount,
             spend_24h_usd: formatPicoUsd(spend24hPico),
             spend_24h_pico: spend24hPico.toString(),
           },
