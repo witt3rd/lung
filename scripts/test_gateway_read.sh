@@ -21,7 +21,78 @@ trap cleanup EXIT
 trap 'exit 143' INT TERM HUP
 
 fail() { echo "tier1: gateway_read: $1" >&2; [ ! -f "$T/srv.err" ] || sed 's/^/     | /' "$T/srv.err" >&2; exit 1; }
-mkdir -p "$T/bin" "$T/home" "$T/charters"
+mkdir -p "$T/bin" "$T/home" "$T/charters" "$T/chat-sessions"
+
+cat > "$T/bin/mock-lung-agent" <<'AGENT'
+#!/usr/bin/env python3
+import json, os, sys, time
+
+args = sys.argv[1:]
+log_path = os.environ.get("MOCK_AGENT_LOG", "")
+
+if args and args[0] == "chat-events":
+    journal = args[1]
+    after = 0
+    if "--after" in args:
+        idx = args.index("--after")
+        after = int(args[idx + 1])
+    if not os.path.exists(journal):
+        sys.stderr.write(f"chat-events: no journal at {journal}\n")
+        sys.exit(1)
+    with open(journal, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            ev = json.loads(line)
+            if ev["seq"] > after:
+                sys.stdout.write(json.dumps(ev) + "\n")
+    sys.exit(0)
+
+journal = os.environ["LUNG_JOURNAL"]
+with open(log_path, "a", encoding="utf-8") as lf:
+    lf.write(json.dumps({
+        "args": args,
+        "LUNG_SESSION": os.environ.get("LUNG_SESSION"),
+        "LUNG_REPLY_ENDS_ROUND": os.environ.get("LUNG_REPLY_ENDS_ROUND"),
+        "LUNG_JOURNAL": journal,
+        "LUNG_IDENTITY": os.environ.get("LUNG_IDENTITY"),
+        "LUNG_JAIL_WORK_RO": os.environ.get("LUNG_JAIL_WORK_RO"),
+        "LUNG_PROJECT": os.environ.get("LUNG_PROJECT"),
+    }) + "\n")
+
+delay = float(os.environ.get("MOCK_AGENT_DELAY", "0"))
+if delay > 0:
+    time.sleep(delay)
+
+existing = []
+if os.path.exists(journal):
+    with open(journal, "r", encoding="utf-8") as f:
+        existing = [json.loads(l) for l in f if l.strip()]
+
+next_seq = (existing[-1]["seq"] + 1) if existing else 1
+next_turn = (max((e["turn"] for e in existing), default=0)) + 1
+
+if args[:1] == ["--continue"]:
+    msg = args[args.index("--message") + 1]
+    reply = f"Continued reply to: {msg}"
+    cached = 120
+else:
+    msg = args[0]
+    reply = f"Initial reply to: {msg}"
+    cached = 0
+
+new_events = [
+    {"seq": next_seq, "turn": next_turn, "kind": "user", "text": msg},
+    {"seq": next_seq + 1, "turn": next_turn, "kind": "assistant", "text": reply},
+    {"seq": next_seq + 2, "turn": next_turn, "kind": "usage", "promptTokens": 150, "cachedTokens": cached, "outputTokens": 25, "spentPico": "4200000000"},
+    {"seq": next_seq + 3, "turn": next_turn, "kind": "turnEnd", "outcome": "answered", "reason": None},
+]
+with open(journal, "a", encoding="utf-8") as f:
+    for ev in new_events:
+        f.write(json.dumps(ev) + "\n")
+AGENT
+chmod +x "$T/bin/mock-lung-agent"
 
 cat > "$T/bin/psql" <<PSQL
 #!/bin/sh
@@ -64,7 +135,8 @@ jq -n '{id:"h1", queue:{host:"x", port:6000, db:"d"}, fleet_bucket_seconds:10000
 
 start_gateway() {
   local psql_bin=$1
-  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home"     LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters"     LUNG_POOL_PSQL="$psql_bin" LUNG_QUEUE_BIN="$Q"     LUNG_GATEWAY_PORT=0 LUNG_GATEWAY_TENANT=loamis     node --experimental-strip-types gateway/server.ts > "$T/srv.out" 2> "$T/srv.err" &
+  local agent_delay=${2:-0}
+  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home"     LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters"     LUNG_POOL_PSQL="$psql_bin" LUNG_QUEUE_BIN="$Q"     LUNG_AGENT_BIN="$T/bin/mock-lung-agent" LUNG_CHAT_SESSIONS_DIR="$T/chat-sessions"     MOCK_AGENT_LOG="$T/agent.log" MOCK_AGENT_DELAY="$agent_delay"     LUNG_GATEWAY_PORT=0 LUNG_GATEWAY_TENANT=loamis     node --experimental-strip-types gateway/server.ts > "$T/srv.out" 2> "$T/srv.err" &
   SRV_PID=$!
   for _ in $(seq 100); do grep -q '^PORT ' "$T/srv.out" && break; sleep 0.05; done
   PORT=$(sed -n 's/^PORT //p' "$T/srv.out")
@@ -169,6 +241,68 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: applica
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"version":1,"projects":{}}' "http://127.0.0.1:$PORT/v1/commands/providers-import")
 [ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "invalid providers-import did not return 400 ($code): $(cat "$T/body")"
+
+# 7d. Steward chat: invalid session_id/steward refused (400), turn 1 + turn 2 (--continue), chat.v1 after_seq, chat-sessions.v1, SSE stream
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"session_id":"../bad","steward":"st-1","text":"hi"}' "http://127.0.0.1:$PORT/v1/commands/send_chat")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "invalid session_id on send_chat did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=../bad")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "invalid session_id on chat.v1 did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"session_id":"sess-1","steward":"steward-alpha","project":"p","text":"Hello steward"}' "http://127.0.0.1:$PORT/v1/commands/send_chat")
+[ "$code" = 202 ] && jq -e '.accepted == true and .status == "started" and .mode == "new" and .session_id == "sess-1"' "$T/body" >/dev/null && ran_case || fail "send_chat turn 1 failed ($code): $(cat "$T/body")"
+
+for _ in $(seq 60); do
+  curl -sS "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=sess-1" | jq -e '.data.status == "idle" and .data.last_seq == 4' >/dev/null 2>&1 && break
+  sleep 0.05
+done
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=sess-1&after_seq=0")
+[ "$code" = 200 ] && jq -e '.view == "chat.v1" and .data.session_id == "sess-1" and .data.steward == "steward-alpha" and .data.project == "p" and .data.last_seq == 4 and (.data.events | length) == 4 and .data.messages[0].text == "Hello steward" and .data.usage.prompt_tokens == 150' "$T/body" >/dev/null && ran_case || fail "chat.v1 turn 1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"session_id":"sess-1","steward":"steward-alpha","project":"p","text":"Follow up"}' "http://127.0.0.1:$PORT/v1/commands/send_chat")
+[ "$code" = 202 ] && jq -e '.accepted == true and .status == "continued" and .mode == "continue"' "$T/body" >/dev/null && ran_case || fail "send_chat turn 2 failed ($code): $(cat "$T/body")"
+
+for _ in $(seq 60); do
+  curl -sS "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=sess-1" | jq -e '.data.status == "idle" and .data.last_seq == 8' >/dev/null 2>&1 && break
+  sleep 0.05
+done
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=sess-1&after_seq=4")
+[ "$code" = 200 ] && jq -e '.data.last_seq == 8 and .data.after_seq == 4 and (.data.events | length) == 4 and .data.events[0].seq == 5 and .data.messages[0].text == "Follow up" and .data.messages[1].text == "Continued reply to: Follow up" and .data.usage.cached_tokens == 120' "$T/body" >/dev/null && ran_case || fail "chat.v1 incremental after_seq=4 failed ($code): $(cat "$T/body")"
+
+python3 - "$T/agent.log" "$T/chat-sessions/sess-1.journal" <<'PY' && ran_case || fail "mock-lung-agent invocation args/env mismatch"
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+jpath = sys.argv[2]
+assert len(rows) == 2, f"expected 2 invocations, got {len(rows)}"
+assert rows[0]["args"] == ["Hello steward"]
+assert rows[0]["LUNG_SESSION"] == "1"
+assert rows[0]["LUNG_JOURNAL"] == jpath
+assert rows[0]["LUNG_IDENTITY"] == "steward-alpha"
+assert rows[0]["LUNG_JAIL_WORK_RO"] == "1"
+assert rows[1]["args"] == ["--continue", jpath, "--message", "Follow up"]
+assert rows[1]["LUNG_JOURNAL"] == jpath
+PY
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat-sessions.v1")
+[ "$code" = 200 ] && jq -e '.view == "chat-sessions.v1" and (.data.sessions | length) == 1 and .data.sessions[0].session_id == "sess-1" and .data.sessions[0].steward == "steward-alpha" and .data.sessions[0].project == "p" and .data.sessions[0].message_count == 2 and .data.sessions[0].last_seq == 8' "$T/body" >/dev/null && ran_case || fail "chat-sessions.v1 failed ($code): $(cat "$T/body")"
+
+curl -s -N --max-time 1 "http://127.0.0.1:$PORT/v1/views/chat.v1/stream?session_id=sess-1&after_seq=6" > "$T/sse.out" || true
+grep -q '^id: 7$' "$T/sse.out" && grep -q '^id: 8$' "$T/sse.out" && ! grep -q '^id: 6$' "$T/sse.out" && grep -q '^event: chat-event$' "$T/sse.out" && ran_case || fail "chat.v1/stream SSE failed: $(cat "$T/sse.out")"
+
+stop_gateway
+
+# 7e. Concurrent turn on same session_id returns 409 turnInFlight
+start_gateway "$T/bin/psql" "0.4"
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"session_id":"sess-busy","steward":"steward-alpha","text":"First"}' "http://127.0.0.1:$PORT/v1/commands/send_chat")
+[ "$code" = 202 ] || fail "sess-busy turn 1 did not return 202 ($code)"
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"session_id":"sess-busy","steward":"steward-alpha","text":"Second"}' "http://127.0.0.1:$PORT/v1/commands/send_chat")
+[ "$code" = 409 ] && jq -e '.refusal == "turnInFlight"' "$T/body" >/dev/null && ran_case || fail "concurrent send_chat did not return 409 ($code): $(cat "$T/body")"
+for _ in $(seq 60); do
+  curl -sS "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=sess-busy" | jq -e '.data.status == "idle"' >/dev/null 2>&1 && break
+  sleep 0.05
+done
 
 stop_gateway
 

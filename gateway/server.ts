@@ -1,6 +1,7 @@
 import http from "node:http";
-import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { createWriteStream } from "node:fs";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -11,6 +12,9 @@ export interface GatewayConfig {
   host: string;
   port: number;
   lungQueueBin: string;
+  lungAgentBin: string;
+  chatSessionsDir: string;
+  chatWorkdir: string;
   defaultTenant: string;
   allowedOriginPrefix: string;
 }
@@ -23,10 +27,14 @@ export function configFromEnv(argv: string[] = process.argv.slice(2)): GatewayCo
       i++;
     }
   }
+  const lungHome = process.env.LUNG_HOME ?? path.join(os.homedir(), ".lung");
   return {
     host: process.env.LUNG_GATEWAY_HOST ?? "127.0.0.1",
     port: Number.isFinite(port) && port >= 0 ? port : 8787,
     lungQueueBin: process.env.LUNG_QUEUE_BIN ?? ".lake/build/bin/lung-queue",
+    lungAgentBin: process.env.LUNG_AGENT_BIN ?? ".lake/build/bin/lung-agent",
+    chatSessionsDir: process.env.LUNG_CHAT_SESSIONS_DIR ?? path.join(lungHome, "chat-sessions"),
+    chatWorkdir: process.env.LUNG_CHAT_WORKDIR ?? process.cwd(),
     defaultTenant: process.env.LUNG_GATEWAY_TENANT ?? "default",
     allowedOriginPrefix: process.env.LUNG_GATEWAY_CORS_ORIGIN ?? "http://localhost",
   };
@@ -152,8 +160,208 @@ function arrOf(v: unknown): unknown[] {
   return Array.isArray(v) ? v : [];
 }
 
+const SAFE_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function isSafeIdent(v: unknown): v is string {
+  return typeof v === "string" && SAFE_IDENT_RE.test(v) && !v.includes("..");
+}
+
+interface ChatSessionMeta {
+  session_id: string;
+  steward: string;
+  project: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+interface ChatTraceEvent {
+  seq: number;
+  turn: number;
+  kind: string;
+  text?: string | null;
+  tokens?: number | null;
+  id?: string;
+  tool?: string;
+  input?: string;
+  ok?: boolean;
+  output?: string;
+  size?: number;
+  pointer?: string | null;
+  promptTokens?: number;
+  cachedTokens?: number;
+  outputTokens?: number;
+  spentPico?: string | null;
+  outcome?: string;
+  reason?: string | null;
+}
+
+async function fileExists(p: string): Promise<boolean> {
+  try {
+    await access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readChatEvents(bin: string, journalPath: string, afterSeq: number): Promise<{ ok: true; events: ChatTraceEvent[] } | { ok: false; code: number; error: string }> {
+  try {
+    const { stdout } = await execFileAsync(bin, ["chat-events", journalPath, "--after", String(afterSeq)], { maxBuffer: 16 * 1024 * 1024 });
+    const events: ChatTraceEvent[] = [];
+    for (const line of stdout.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      events.push(JSON.parse(trimmed) as ChatTraceEvent);
+    }
+    return { ok: true, events };
+  } catch (err: unknown) {
+    const e = err as { code?: number | string; stderr?: string; message?: string };
+    const exitCode = typeof e.code === "number" ? e.code : 1;
+    const msg = (e.stderr && e.stderr.trim()) || e.message || "lung-agent chat-events failed";
+    return { ok: false, code: exitCode, error: msg };
+  }
+}
+
+async function readSessionMeta(metaPath: string): Promise<ChatSessionMeta | null> {
+  try {
+    const raw = await readFile(metaPath, "utf8");
+    const parsed = JSON.parse(raw) as Partial<ChatSessionMeta>;
+    if (!isSafeIdent(parsed.session_id) || !isSafeIdent(parsed.steward)) return null;
+    return {
+      session_id: parsed.session_id,
+      steward: parsed.steward,
+      project: typeof parsed.project === "string" ? parsed.project : null,
+      created_at_ms: typeof parsed.created_at_ms === "number" ? parsed.created_at_ms : 0,
+      updated_at_ms: typeof parsed.updated_at_ms === "number" ? parsed.updated_at_ms : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function summarizeChatEvents(events: ChatTraceEvent[]): {
+  last_seq: number;
+  message_count: number;
+  usage: {
+    prompt_tokens: number;
+    cached_tokens: number;
+    output_tokens: number;
+    spent_pico: string | null;
+    cache_share_millionths: number | null;
+  };
+} {
+  let lastSeq = 0;
+  let messageCount = 0;
+  let promptTokens = 0;
+  let cachedTokens = 0;
+  let outputTokens = 0;
+  let spentPicoSum = 0n;
+  let hasAnyPricedUsage = false;
+  for (const ev of events) {
+    if (ev.seq > lastSeq) lastSeq = ev.seq;
+    if (ev.kind === "user") messageCount++;
+    if (ev.kind === "usage") {
+      promptTokens += typeof ev.promptTokens === "number" ? ev.promptTokens : 0;
+      cachedTokens += typeof ev.cachedTokens === "number" ? ev.cachedTokens : 0;
+      outputTokens += typeof ev.outputTokens === "number" ? ev.outputTokens : 0;
+      if (typeof ev.spentPico === "string" && /^\d+$/.test(ev.spentPico)) {
+        spentPicoSum += BigInt(ev.spentPico);
+        hasAnyPricedUsage = true;
+      }
+    }
+  }
+  const cacheShareMillionths = promptTokens > 0 ? Math.floor((cachedTokens * 1_000_000) / promptTokens) : null;
+  return {
+    last_seq: lastSeq,
+    message_count: messageCount,
+    usage: {
+      prompt_tokens: promptTokens,
+      cached_tokens: cachedTokens,
+      output_tokens: outputTokens,
+      spent_pico: hasAnyPricedUsage ? spentPicoSum.toString() : null,
+      cache_share_millionths: cacheShareMillionths,
+    },
+  };
+}
+
+function uiChunksOfEvent(ev: ChatTraceEvent): Array<Record<string, unknown>> {
+  const turn = ev.turn;
+  switch (ev.kind) {
+    case "user": {
+      const id = `turn:${turn}:user:${ev.seq}`;
+      return [
+        { type: "start", messageId: id, messageMetadata: { seq: ev.seq, turn, role: "user" } },
+        { type: "text-start", id },
+        { type: "text-delta", id, delta: ev.text ?? "" },
+        { type: "text-end", id },
+        { type: "finish", finishReason: "stop" },
+      ];
+    }
+    case "notice":
+      return [{ type: "data-notice", data: { seq: ev.seq, turn, text: ev.text ?? "" } }];
+    case "thinking": {
+      const id = `turn:${turn}:thinking:${ev.seq}`;
+      const chunks: Array<Record<string, unknown>> = [{ type: "reasoning-start", id }];
+      if (typeof ev.text === "string" && ev.text.length > 0) {
+        chunks.push({ type: "reasoning-delta", id, delta: ev.text });
+      }
+      chunks.push({ type: "reasoning-end", id });
+      chunks.push({ type: "data-thinking-tokens", data: { seq: ev.seq, turn, tokens: ev.tokens ?? null } });
+      return chunks;
+    }
+    case "toolCall":
+      return [
+        { type: "tool-input-start", toolCallId: ev.id ?? "", toolName: ev.tool ?? "" },
+        { type: "tool-input-available", toolCallId: ev.id ?? "", toolName: ev.tool ?? "", input: ev.input ?? "" },
+      ];
+    case "toolResult":
+      if (ev.ok) {
+        return [{
+          type: "tool-output-available",
+          toolCallId: ev.id ?? "",
+          output: { output: ev.output ?? "", size: ev.size ?? 0, pointer: ev.pointer ?? null },
+        }];
+      }
+      return [{ type: "tool-output-error", toolCallId: ev.id ?? "", errorText: ev.output ?? "" }];
+    case "assistant": {
+      const id = `turn:${turn}:assistant:${ev.seq}`;
+      return [
+        { type: "text-start", id },
+        { type: "text-delta", id, delta: ev.text ?? "" },
+        { type: "text-end", id },
+      ];
+    }
+    case "usage":
+      return [{
+        type: "data-usage",
+        data: {
+          seq: ev.seq,
+          turn,
+          promptTokens: ev.promptTokens ?? 0,
+          cachedTokens: ev.cachedTokens ?? 0,
+          outputTokens: ev.outputTokens ?? 0,
+          spentPico: ev.spentPico ?? null,
+        },
+      }];
+    case "turnEnd":
+      return [{
+        type: "finish",
+        finishReason: ev.outcome ?? "answered",
+        messageMetadata: { seq: ev.seq, turn, outcome: ev.outcome ?? "answered", reason: ev.reason ?? null },
+      }];
+    case "refusal":
+      return [
+        { type: "data-refusal", data: { seq: ev.seq, turn, reason: ev.reason ?? "" } },
+        { type: "error", errorText: ev.reason ?? "" },
+      ];
+    default:
+      return [{ type: `data-${ev.kind}`, data: ev }];
+  }
+}
+
 export function createGatewayServer(cfg: GatewayConfig): http.Server {
   const readCache = new Map<string, ReadCacheEntry>();
+  const inFlightTurns = new Map<string, { pid: number | undefined; started_at_ms: number }>();
 
   async function runCachedView(args: string[], refresh: boolean): Promise<CmdResult> {
     const key = JSON.stringify(args);
@@ -433,6 +641,269 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       const r = await runCachedView(args, refresh);
       if (!r.ok) return failClosed(res, headers, "providers.v1", r);
       return sendJson(res, 200, headers, r.json);
+    }
+
+    if (url.pathname === "/v1/views/chat-sessions.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const sessions: Array<Record<string, unknown>> = [];
+      if (await fileExists(cfg.chatSessionsDir)) {
+        const entries = await readdir(cfg.chatSessionsDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isFile() || !entry.name.endsWith(".journal")) continue;
+          const sessionId = entry.name.slice(0, -".journal".length);
+          if (!isSafeIdent(sessionId)) continue;
+          const journalPath = path.join(cfg.chatSessionsDir, entry.name);
+          const metaPath = path.join(cfg.chatSessionsDir, `${sessionId}.meta.json`);
+          const [meta, st, evRes] = await Promise.all([
+            readSessionMeta(metaPath),
+            stat(journalPath).catch(() => null),
+            readChatEvents(cfg.lungAgentBin, journalPath, 0),
+          ]);
+          const summary = evRes.ok ? summarizeChatEvents(evRes.events) : { last_seq: 0, message_count: 0, usage: summarizeChatEvents([]).usage };
+          sessions.push({
+            session_id: sessionId,
+            steward: meta?.steward ?? null,
+            project: meta?.project ?? null,
+            created_at_ms: meta?.created_at_ms ?? (st ? Math.floor(st.birthtimeMs) : null),
+            updated_at_ms: Math.max(meta?.updated_at_ms ?? 0, st ? Math.floor(st.mtimeMs) : 0),
+            message_count: summary.message_count,
+            last_seq: summary.last_seq,
+            in_flight: inFlightTurns.has(sessionId),
+            usage: summary.usage,
+          });
+        }
+        sessions.sort((a, b) => Number(b.updated_at_ms ?? 0) - Number(a.updated_at_ms ?? 0));
+      }
+      return sendJson(res, 200, headers, {
+        view: "chat-sessions.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: { sessions },
+      });
+    }
+
+    if (url.pathname === "/v1/views/chat.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const sessionId = url.searchParams.get("session_id") ?? "";
+      if (!isSafeIdent(sessionId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "chat.v1", detail: "invalid session_id" });
+      }
+      const rawAfter = url.searchParams.get("after_seq") ?? "0";
+      if (!/^\d+$/.test(rawAfter)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "chat.v1", detail: "after_seq must be a non-negative integer" });
+      }
+      const afterSeq = Number(rawAfter);
+      const journalPath = path.join(cfg.chatSessionsDir, `${sessionId}.journal`);
+      if (!(await fileExists(journalPath))) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "chat.v1", detail: "session not found" });
+      }
+      const [meta, evRes, fullRes] = await Promise.all([
+        readSessionMeta(path.join(cfg.chatSessionsDir, `${sessionId}.meta.json`)),
+        readChatEvents(cfg.lungAgentBin, journalPath, afterSeq),
+        afterSeq === 0 ? Promise.resolve(null) : readChatEvents(cfg.lungAgentBin, journalPath, 0),
+      ]);
+      if (!evRes.ok) {
+        return sendJson(res, 500, headers, { error: "chat_events_failed", view: "chat.v1", detail: evRes.error });
+      }
+      const allEvents = fullRes && fullRes.ok ? fullRes.events : evRes.events;
+      const summary = summarizeChatEvents(allEvents);
+      const messages = evRes.events.filter((e) => e.kind === "user" || e.kind === "assistant" || e.kind === "notice");
+      const toolCalls = evRes.events.filter((e) => e.kind === "toolCall" || e.kind === "toolResult");
+      const reasoning = evRes.events.filter((e) => e.kind === "thinking");
+      return sendJson(res, 200, headers, {
+        view: "chat.v1",
+        tenant,
+        project: meta?.project ?? project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          session_id: sessionId,
+          steward: meta?.steward ?? null,
+          project: meta?.project ?? null,
+          status: inFlightTurns.has(sessionId) ? "in_flight" : "idle",
+          after_seq: afterSeq,
+          last_seq: summary.last_seq,
+          events: evRes.events,
+          messages,
+          tool_calls: toolCalls,
+          reasoning,
+          usage: summary.usage,
+        },
+      });
+    }
+
+    if (url.pathname === "/v1/views/chat.v1/stream") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const sessionId = url.searchParams.get("session_id") ?? "";
+      if (!isSafeIdent(sessionId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "chat.v1", detail: "invalid session_id" });
+      }
+      const lastEventIdHeader = typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"].trim() : "";
+      const rawAfter = url.searchParams.get("after_seq") ?? (lastEventIdHeader || "0");
+      if (!/^\d+$/.test(rawAfter)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "chat.v1", detail: "after_seq must be a non-negative integer" });
+      }
+      let cursor = Number(rawAfter);
+      const journalPath = path.join(cfg.chatSessionsDir, `${sessionId}.journal`);
+      if (!(await fileExists(journalPath))) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "chat.v1", detail: "session not found" });
+      }
+
+      res.writeHead(200, {
+        ...headers,
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "x-vercel-ai-ui-message-stream": "v1",
+      });
+
+      let closed = false;
+      let timer: NodeJS.Timeout | undefined;
+      let polling = false;
+
+      const writeEvent = (ev: ChatTraceEvent): void => {
+        if (closed) return;
+        const chunks = uiChunksOfEvent(ev);
+        res.write(`id: ${ev.seq}
+event: chat-event
+data: ${JSON.stringify({ event: ev, chunks })}
+
+`);
+      };
+
+      const poll = async (): Promise<void> => {
+        if (closed || polling) return;
+        polling = true;
+        try {
+          const evRes = await readChatEvents(cfg.lungAgentBin, journalPath, cursor);
+          if (evRes.ok) {
+            for (const ev of evRes.events) {
+              if (ev.seq > cursor) {
+                writeEvent(ev);
+                cursor = ev.seq;
+              }
+            }
+          }
+          if (!inFlightTurns.has(sessionId)) {
+            res.write(`event: idle
+data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
+
+`);
+          }
+        } finally {
+          polling = false;
+        }
+      };
+
+      await poll();
+      if (!closed) {
+        timer = setInterval(() => {
+          void poll();
+        }, 250);
+      }
+
+      req.on("close", () => {
+        closed = true;
+        if (timer) clearInterval(timer);
+      });
+      return;
+    }
+
+    if (url.pathname === "/v1/commands/send_chat") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      if (!isSafeIdent(b.session_id)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "invalid session_id" });
+      }
+      if (!isSafeIdent(b.steward)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "unknownIdentity", detail: "invalid steward" });
+      }
+      const text = typeof b.text === "string" ? b.text.trim() : "";
+      if (!text) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "text must be non-empty" });
+      }
+      const projectVal = b.project === undefined || b.project === null ? null : typeof b.project === "string" && isSafeIdent(b.project) ? b.project : undefined;
+      if (projectVal === undefined) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "invalid project" });
+      }
+      const sessionId = b.session_id;
+      const steward = b.steward;
+
+      if (inFlightTurns.has(sessionId)) {
+        return sendJson(res, 409, headers, { error: "conflict", refusal: "turnInFlight", detail: "turn already in flight", session_id: sessionId });
+      }
+
+      await mkdir(cfg.chatSessionsDir, { recursive: true });
+      const journalPath = path.join(cfg.chatSessionsDir, `${sessionId}.journal`);
+      const metaPath = path.join(cfg.chatSessionsDir, `${sessionId}.meta.json`);
+      const logPath = path.join(cfg.chatSessionsDir, `${sessionId}.log`);
+      const isContinue = await fileExists(journalPath);
+
+      const existingMeta = await readSessionMeta(metaPath);
+      const nextMeta: ChatSessionMeta = {
+        session_id: sessionId,
+        steward,
+        project: projectVal ?? existingMeta?.project ?? null,
+        created_at_ms: existingMeta?.created_at_ms ?? nowMs,
+        updated_at_ms: nowMs,
+      };
+      await writeFile(metaPath, JSON.stringify(nextMeta), "utf8");
+
+      const args = isContinue ? ["--continue", journalPath, "--message", text] : [text];
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        LUNG_SESSION: "1",
+        LUNG_REPLY_ENDS_ROUND: "1",
+        LUNG_JOURNAL: journalPath,
+        LUNG_IDENTITY: steward,
+        LUNG_WORKDIR: cfg.chatWorkdir,
+        LUNG_JAIL_WORK_RO: "1",
+      };
+      if (nextMeta.project) {
+        childEnv.LUNG_PROJECT = nextMeta.project;
+      }
+
+      const logStream = createWriteStream(logPath, { flags: "a" });
+      const child = spawn(cfg.lungAgentBin, args, {
+        cwd: cfg.chatWorkdir,
+        env: childEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      inFlightTurns.set(sessionId, { pid: child.pid, started_at_ms: nowMs });
+      child.stdout?.pipe(logStream, { end: false });
+      child.stderr?.pipe(logStream, { end: false });
+
+      const doneTurn = async (): Promise<void> => {
+        inFlightTurns.delete(sessionId);
+        logStream.end();
+        const curMeta = await readSessionMeta(metaPath);
+        if (curMeta) {
+          await writeFile(metaPath, JSON.stringify({ ...curMeta, updated_at_ms: Date.now() }), "utf8").catch(() => {});
+        }
+      };
+      child.once("exit", () => { void doneTurn(); });
+      child.once("error", () => { void doneTurn(); });
+
+      return sendJson(res, 202, headers, {
+        accepted: true,
+        status: isContinue ? "continued" : "started",
+        session_id: sessionId,
+        steward,
+        project: nextMeta.project,
+        mode: isContinue ? "continue" : "new",
+        view_hint: "chat.v1",
+      });
     }
 
     if (url.pathname === "/v1/commands/cancel") {
