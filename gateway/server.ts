@@ -221,6 +221,8 @@ interface ChatTraceEvent {
   kind: string;
   text?: string | null;
   tokens?: number | null;
+  digest?: string | null;
+  sha256?: string | null;
   id?: string;
   tool?: string;
   input?: string;
@@ -280,6 +282,22 @@ function buildStewardOrientMarkdown(steward: string, project: string | null): st
     "- Direct, concise replies grounded in observed files and typed state.",
     "",
   ].join("\n");
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+async function hydrateThinkingEvent(ev: ChatTraceEvent, journalPath: string): Promise<ChatTraceEvent> {
+  if (ev.kind !== "thinking") return ev;
+  if (typeof ev.text === "string" && ev.text.length > 0) return ev;
+  const rawDigest = typeof ev.digest === "string" ? ev.digest : typeof ev.sha256 === "string" ? ev.sha256 : null;
+  if (!rawDigest || !SHA256_HEX_RE.test(rawDigest)) return ev;
+  const reasoningPath = path.join(`${journalPath}.reasoning`, rawDigest);
+  try {
+    const text = await readFile(reasoningPath, "utf8");
+    return { ...ev, text };
+  } catch {
+    return ev;
+  }
 }
 
 function isInternalFinishTool(toolName: unknown): boolean {
@@ -1057,7 +1075,9 @@ left join lung.asks a on a.ask_id::text = :'id'`;
           hiddenFinishIds.add(e.id);
         }
       }
-      const visibleEvents = evRes.events.filter((e) => isVisibleChatEvent(e, hiddenFinishIds));
+      const visibleEvents = await Promise.all(
+        evRes.events.filter((e) => isVisibleChatEvent(e, hiddenFinishIds)).map((e) => hydrateThinkingEvent(e, journalPath)),
+      );
       const summary = summarizeChatEvents(allEvents);
       const messages = visibleEvents.filter((e) => e.kind === "user" || e.kind === "assistant");
       const toolCalls = visibleEvents.filter((e) => e.kind === "toolCall" || e.kind === "toolResult");
@@ -1133,7 +1153,8 @@ data: ${JSON.stringify({ event: ev, chunks })}
             for (const ev of evRes.events) {
               if (ev.seq > cursor) {
                 if (isVisibleChatEvent(ev, hiddenFinishIds)) {
-                  writeEvent(ev);
+                  const hydrated = await hydrateThinkingEvent(ev, journalPath);
+                  writeEvent(hydrated);
                 }
                 cursor = ev.seq;
               }

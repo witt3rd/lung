@@ -12,21 +12,25 @@
   import ToolCall from "./agent-elements/ToolCall.svelte";
   import ContextMeter from "./agent-elements/ContextMeter.svelte";
 
+  type TurnStep =
+    | { kind: "reasoning"; seq: number; text: string | null; tokens: number | null }
+    | {
+        kind: "tool";
+        seq: number;
+        id: string;
+        tool: string;
+        input: string;
+        status: "pending" | "ok" | "error";
+        output: string | null;
+        size: number | null;
+        pointer: string | null;
+      }
+    | { kind: "assistant"; seq: number; text: string };
+
   interface TurnGroup {
     turn: number;
     userText: string | null;
-    notices: string[];
-    reasoning: Array<{ seq: number; text: string | null; tokens: number | null }>;
-    tools: Array<{
-      id: string;
-      tool: string;
-      input: string;
-      status: "pending" | "ok" | "error";
-      output: string | null;
-      size: number | null;
-      pointer: string | null;
-    }>;
-    assistantParts: string[];
+    steps: TurnStep[];
     refusal: string | null;
     outcome: string | null;
   }
@@ -94,16 +98,14 @@
   const turns = $derived.by((): TurnGroup[] => {
     const byTurn = new Map<number, TurnGroup>();
     const hiddenToolIds = new Set<string>();
-    for (const ev of events) {
+    const ordered = [...events].sort((a, b) => a.seq - b.seq);
+    for (const ev of ordered) {
       let g = byTurn.get(ev.turn);
       if (!g) {
         g = {
           turn: ev.turn,
           userText: null,
-          notices: [],
-          reasoning: [],
-          tools: [],
-          assistantParts: [],
+          steps: [],
           refusal: null,
           outcome: null,
         };
@@ -114,13 +116,15 @@
       } else if (ev.kind === "notice") {
         // Harness finish reminders are internal session plumbing; keep them out of the chat transcript.
       } else if (ev.kind === "thinking") {
-        g.reasoning.push({ seq: ev.seq, text: ev.text ?? null, tokens: ev.tokens ?? null });
+        g.steps.push({ kind: "reasoning", seq: ev.seq, text: ev.text ?? null, tokens: ev.tokens ?? null });
       } else if (ev.kind === "toolCall") {
         if (ev.tool === "finish") {
           if (ev.id) hiddenToolIds.add(ev.id);
           continue;
         }
-        g.tools.push({
+        g.steps.push({
+          kind: "tool",
+          seq: ev.seq,
           id: ev.id ?? `tool-${ev.seq}`,
           tool: ev.tool ?? "tool",
           input: ev.input ?? "",
@@ -131,7 +135,7 @@
         });
       } else if (ev.kind === "toolResult") {
         if (ev.id && hiddenToolIds.has(ev.id)) continue;
-        const match = g.tools.find((t) => t.id === ev.id);
+        const match = g.steps.find((s): s is Extract<TurnStep, { kind: "tool" }> => s.kind === "tool" && s.id === ev.id);
         if (match) {
           match.status = ev.ok ? "ok" : "error";
           match.output = ev.output ?? "";
@@ -139,12 +143,15 @@
           match.pointer = ev.pointer ?? null;
         }
       } else if (ev.kind === "assistant") {
-        if (ev.text) g.assistantParts.push(ev.text);
+        if (ev.text) g.steps.push({ kind: "assistant", seq: ev.seq, text: ev.text });
       } else if (ev.kind === "refusal") {
         g.refusal = ev.reason ?? "Run refused";
       } else if (ev.kind === "turnEnd") {
         g.outcome = ev.outcome ?? "answered";
       }
+    }
+    for (const g of byTurn.values()) {
+      g.steps.sort((a, b) => a.seq - b.seq);
     }
     return [...byTurn.values()].sort((a, b) => a.turn - b.turn);
   });
@@ -425,33 +432,29 @@
           <Message role="user" content={t.userText} />
         {/if}
 
-        {#each t.notices as n, i (i)}
-          <Message role="notice" content={n} />
+        {#each t.steps as step (step.seq)}
+          {#if step.kind === "reasoning"}
+            <Reasoning text={step.text} tokens={step.tokens} />
+          {:else if step.kind === "tool"}
+            <ToolCall
+              tool={step.tool}
+              input={step.input}
+              status={step.status}
+              output={step.output}
+              size={step.size}
+              pointer={step.pointer}
+            />
+          {:else if step.kind === "assistant"}
+            <Message
+              role="assistant"
+              author={stewardName || "Steward"}
+              content={step.text}
+            />
+          {/if}
         {/each}
 
-        {#if t.reasoning.length > 0 || t.tools.length > 0 || t.assistantParts.length > 0 || t.refusal}
-          <Message
-            role="assistant"
-            author={stewardName || "Steward"}
-            content={t.assistantParts.join("\n\n")}
-          >
-            {#each t.reasoning as r (r.seq)}
-              <Reasoning text={r.text} tokens={r.tokens} />
-            {/each}
-            {#each t.tools as tc (tc.id)}
-              <ToolCall
-                tool={tc.tool}
-                input={tc.input}
-                status={tc.status}
-                output={tc.output}
-                size={tc.size}
-                pointer={tc.pointer}
-              />
-            {/each}
-            {#if t.refusal}
-              <div class="banner-error" role="alert">{t.refusal}</div>
-            {/if}
-          </Message>
+        {#if t.refusal}
+          <div class="banner-error" role="alert">{t.refusal}</div>
         {/if}
       {/each}
       {#if pendingUserText}

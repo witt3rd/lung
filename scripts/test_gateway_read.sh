@@ -493,6 +493,28 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 curl -s -N --max-time 1 "http://127.0.0.1:$PORT/v1/views/chat.v1/stream?session_id=sess-filter&after_seq=0" > "$T/sse-filter.out" || true
 ! grep -q '"tool":"finish"' "$T/sse-filter.out" && ! grep -q '"kind":"notice"' "$T/sse-filter.out" && grep -q '"tool":"python"' "$T/sse-filter.out" && ran_case || fail "chat.v1/stream finish/notice filter failed: $(cat "$T/sse-filter.out")"
 
+# 7d3. Out-of-line reasoning hydration from <journal>.reasoning/<sha256> and rejection of non-hex digest
+valid_digest="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+mkdir -p "$T/chat-sessions/sess-reason.journal.reasoning"
+printf 'Hydrated reasoning text from sidecar.' > "$T/chat-sessions/sess-reason.journal.reasoning/$valid_digest"
+printf 'should-never-be-read' > "$T/chat-sessions/secret-escape.txt"
+cat > "$T/chat-sessions/sess-reason.journal" <<JSONL
+{"seq":1,"turn":1,"kind":"user","text":"Explain"}
+{"seq":2,"turn":1,"kind":"thinking","text":null,"tokens":15,"digest":"$valid_digest"}
+{"seq":3,"turn":1,"kind":"thinking","text":null,"tokens":7,"digest":"../secret-escape.txt"}
+{"seq":4,"turn":1,"kind":"thinking","text":null,"tokens":5,"sha256":"ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}
+{"seq":5,"turn":1,"kind":"assistant","text":"Done."}
+{"seq":6,"turn":1,"kind":"turnEnd","outcome":"answered","reason":null}
+JSONL
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=sess-reason&after_seq=0")
+[ "$code" = 200 ] && jq -e '
+  .data.reasoning[0].text == "Hydrated reasoning text from sidecar." and
+  .data.reasoning[1].text == null and
+  .data.reasoning[2].text == null
+' "$T/body" >/dev/null && ran_case || fail "chat.v1 reasoning hydration failed ($code): $(cat "$T/body")"
+curl -s -N --max-time 1 "http://127.0.0.1:$PORT/v1/views/chat.v1/stream?session_id=sess-reason&after_seq=0" > "$T/sse-reason.out" || true
+grep -q 'Hydrated reasoning text from sidecar.' "$T/sse-reason.out" && ! grep -q 'should-never-be-read' "$T/sse-reason.out" && ran_case || fail "chat.v1/stream reasoning hydration failed: $(cat "$T/sse-reason.out")"
+
 stop_gateway
 
 # 7e. Concurrent turn on same session_id returns 409 turnInFlight
