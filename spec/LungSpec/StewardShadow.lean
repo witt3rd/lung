@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.StewardPlan
 import LungSpec.StewardWakes
 /-! # LungSpec.StewardShadow: typed shadow proposals and steward reports for the state port (self-governance slice 0, part 5), **unwired**
@@ -20,7 +20,7 @@ Proved, each beside a non-vacuity witness:
 * `report_json_roundtrip`: `decodeStewardReport (encodeStewardReport r) = .ok r` for well-formed reports.
 -/
 namespace LungSpec.StewardShadow
-open Lean
+open LeanJson.Compat
 
 /-- Closed wake kind matching `StewardWakes.WakeMessage`. -/
 inductive WakeKind where

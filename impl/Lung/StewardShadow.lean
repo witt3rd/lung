@@ -6,7 +6,7 @@ Implements `LungSpec.StewardShadow.Ports IO` over `Lung.PoolQueue.Conn` using pa
 Nothing in the live steward or `lung-queue` CLI wires this yet.
 -/
 namespace Lung.StewardShadow
-open Lean Lung.PoolQueue LungSpec.StewardShadow
+open LeanJson.Compat Lung.PoolQueue LungSpec.StewardShadow
 
 private def parseRows {α : Type} (decode : Json → Except String α) (lines : List String) : Except String (List α) :=
   lines.mapM fun line => Json.parse line >>= decode

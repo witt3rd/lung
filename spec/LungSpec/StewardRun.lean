@@ -1,5 +1,4 @@
-import Lean.Data.Json
-import LungSpec.JsonBridge
+import LeanJson.Compat
 import LungSpec.PlanState
 import LungSpec.RegisterView
 import LungSpec.StewardWakes
@@ -27,7 +26,7 @@ Proved, each beside a non-vacuity witness:
 * `shadow_writes_proposals_and_report_on_change`: when something changed, proposals, report, and owner inbox message are written.
 -/
 namespace LungSpec.StewardRun
-open Lean LungSpec.PlanState LungSpec.RegisterView LungSpec.StewardWakes LungSpec.StewardShadow
+open LeanJson.Compat LungSpec.PlanState LungSpec.RegisterView LungSpec.StewardWakes LungSpec.StewardShadow
 
 /-- How the wake payload is supplied on the command line. -/
 inductive WakeSource where
@@ -224,7 +223,7 @@ def decodeItemRow (line : String) : Option (Backlog.Entry × String × Bool) := 
 /-- Decode one ask row from `lung.asks`. -/
 def decodeAskRow (line : String) : Option AskRow := do
   let j ← (Json.parse line).toOption
-  askRowOfJson (LungSpec.JsonBridge.ofLean j) |>.toOption
+  askRowOfJson j |>.toOption
 
 /-- Decode cursor row `(last_seen_outcome_at_us, last_seen_outcome_msg_id, last_reported_status)`. -/
 def decodeCursorRow (line : String) : Nat × Nat × String :=

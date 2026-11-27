@@ -7,7 +7,7 @@ Checks that:
 * Unreachable store (`exit 2`), refused query (`exit 3`), and mismatched `actual_outcome`/`actual_at` are refused cleanly.
 -/
 namespace Lung.StewardShadowCheck
-open Lean Lung.PoolQueue LungSpec.StewardShadow Lung.StewardShadow
+open LeanJson.Compat Lung.PoolQueue LungSpec.StewardShadow Lung.StewardShadow
 
 private def has (s sub : String) : Bool := (s.splitOn sub).length > 1
 
