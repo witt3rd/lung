@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Route
 /-! # LungSpec.ProviderProfile: per-project provider profiles, ordered routes and fallbacks (decision 0072, slice 1)
 
@@ -29,7 +29,7 @@ route data for the `lung` and `vbm` projects:
 * `class_entry_total`: every `Route.Class` resolves to a non-empty `Route` in any well-formed `ProviderProfile`.
 * `allowance_one_per_credential`: `Fleet.wellFormed` guarantees unique credential refs and unique allowance ids. -/
 namespace LungSpec.ProviderProfile
-open Lean
+open LeanJson.Compat
 
 /-! ## Safe reference identifier -/
 
@@ -465,7 +465,7 @@ private def checkRouteRefs (cls : String) (providers : List ProviderEntry) : Rou
     if hasProviderRef providers e.providerRef then checkRouteRefs cls providers es
     else .error (.unknownProviderRef cls e.providerRef.val)
 
-private def decodeClassRoutes (o : Std.TreeMap.Raw String Json compare) : Except Refusal (List ClassRoute) :=
+private def decodeClassRoutes (o : SMap Json) : Except Refusal (List ClassRoute) :=
   o.toList.filterMapM fun kv =>
     if kv.1 == "routeDefault" then .ok none
     else do

@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.ProviderProfile
 import LungSpec.RegisterView
 import LungSpec.QueueCli
@@ -59,6 +60,31 @@ structure ImportDoc where
   projects : List ProjectImport
   deriving DecidableEq, Repr
 
+-- TEMPORARY(until: S4b switches ProviderConfig to LeanJson.Compat): bridge Lean.Json <-> LeanJson.Compat.Json
+private def toCompatJson (fuel : Nat := 1000) : Json → LeanJson.Compat.Json
+  | .null => .null
+  | .bool b => .bool b
+  | .num n => .num ⟨n.mantissa, n.exponent⟩
+  | .str s => .str s
+  | .arr xs => match fuel with
+    | 0 => .null
+    | f + 1 => .arr (xs.map (toCompatJson f))
+  | .obj o => match fuel with
+    | 0 => .null
+    | f + 1 => LeanJson.Compat.Json.mkObj (o.toList.map fun (k, v) => (k, toCompatJson f v))
+
+private def ofCompatJson (fuel : Nat := 1000) : LeanJson.Compat.Json → Json
+  | .null => .null
+  | .bool b => .bool b
+  | .num n => .num ⟨n.mantissa, n.exponent⟩
+  | .str s => .str s
+  | .arr xs => match fuel with
+    | 0 => .null
+    | f + 1 => .arr (xs.map (ofCompatJson f))
+  | .obj o => match fuel with
+    | 0 => .null
+    | f + 1 => Json.mkObj (o.toList.map fun (k, v) => (k, ofCompatJson f v))
+
 /-- Decode a multi-project provider config JSON value, validating every project through
 `ProviderProfile.decode` and enforcing `Fleet.wellFormed` (unique credential refs and allowance ids). -/
 def decodeImportJson (j : Json) : Except String ImportDoc := do
@@ -71,7 +97,7 @@ def decodeImportJson (j : Json) : Except String ImportDoc := do
   let mut items : List ProjectImport := []
   for (name, pjson) in pj.toList do
     let projRef ← (decodeRef "project" name).mapError refusalMessage
-    let prof ← (ProviderProfile.decode pjson).mapError (fun r => s!"project {name}: {refusalMessage r}")
+    let prof ← (ProviderProfile.decode (toCompatJson 1000 pjson)).mapError (fun r => s!"project {name}: {refusalMessage r}")
     items := items ++ [⟨projRef, prof⟩]
   if items.isEmpty then throw "projects must not be empty"
   let profiles := items.map (·.profile)
@@ -405,8 +431,8 @@ example :
 theorem import_duplicate_cred_refused :
     (decodeImportJson (Json.mkObj
       [ ("version", (1 : Nat))
-      , ("projects", Json.mkObj [("p1", wLungJson), ("p2", wLungJson)]) ])).isOk = false := by
-  decide
+      , ("projects", Json.mkObj [("p1", ofCompatJson 1000 wLungJson), ("p2", ofCompatJson 1000 wLungJson)]) ])).isOk = false := by
+  decide +kernel
 
 /-- Unreachable database on `providers` exits 3 (`exitUnreachable`) with nothing printed to stdout. -/
 theorem providers_unreachable (e : QueueCli.Err) :
@@ -418,8 +444,8 @@ theorem providers_unreachable (e : QueueCli.Err) :
 theorem witness_import_multi_project :
     (decodeImportJson (Json.mkObj
       [ ("version", (1 : Nat))
-      , ("projects", Json.mkObj [("single", wSingleJson), ("vbm", wVbmJson)]) ])).isOk = true := by
-  decide
+      , ("projects", Json.mkObj [("single", ofCompatJson 1000 wSingleJson), ("vbm", ofCompatJson 1000 wVbmJson)]) ])).isOk = true := by
+  decide +kernel
 
 /-- Witness: empty database rows render a valid `providers.v1` envelope and exit 0. -/
 theorem witness_providers_empty :
