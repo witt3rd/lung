@@ -1,7 +1,6 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.SortCore
 import LungSpec.PlanState
-import LungSpec.JsonRead
 /-! # LungSpec.RegisterView: the work register rendered deterministically from plan-layer rows (self-governance slice 0, part 3)
 
 Pure, total projection from plan rows (`GoalRow`, `InitiativeRow`, `AskRow` — typed projections of `lung.goals`, `lung.initiatives`, `lung.asks`) to the work register as text:
@@ -335,7 +334,7 @@ theorem witness_open_asks :
 
 /-! ## JSON decoding for `RegisterInputs` and `Seed` (used by `lung-queue register` and `register import`) -/
 
-open Lean
+open LeanJson.Compat
 
 def strOr (j : Json) (k d : String) : String :=
   match j.getObjVal? k with
@@ -481,7 +480,7 @@ def seedImportSql (sd : SeedDoc) (projectId : String := "00000000-0000-7000-8000
     s!"insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, summary, status, next_step, next_step_note, waiting_on_kind, waiting_on_ref, priority) values ({sqlQuote iid}, {sqlQuote projectId}, (select goal_id from lung.goals where project_id = {sqlQuote projectId} and slug = {sqlQuote gSlug}), {sqlQuote i.id}, {sqlQuote i.title}, {sqlQuote i.status}, 'active', {sqlQuote nextStepVal}, {sqlQuote i.next}, {sqlQuote waitKind}, {sqlQuote i.waitsOn}, {idx}) on conflict (project_id, slug) do update set goal_id = excluded.goal_id, title = excluded.title, summary = excluded.summary, next_step_note = excluded.next_step_note, waiting_on_kind = excluded.waiting_on_kind, waiting_on_ref = excluded.waiting_on_ref, priority = excluded.priority;"
   "\n".intercalate (["begin;"] ++ goalStmts ++ extraGoal ++ initStmts ++ ["commit;"])
 
-example : (decodeSeedGoal (Json.mkObj [("id", Json.str "P0"), ("text", Json.str "T"), ("priority", toJson 0)])).toOption.isSome = true := by decide +kernel
+example : (decodeSeedGoal (Json.mkObj [("id", Json.str "P0"), ("text", Json.str "T"), ("priority", toJson (0 : Nat))])).toOption.isSome = true := by rfl
 
 /-! ## Canonical JSON encoding (`RegisterView.toJson`, `lung-queue register --json`) -/
 
@@ -533,7 +532,7 @@ def toJsonEnvelope (tenant : Option String) (project : Option String) (asOfMs : 
     [ ("view", Json.str "register.v1")
     , ("tenant", match tenant with | some t => Json.str t | none => Json.null)
     , ("project", match project with | some p => Json.str p | none => Json.null)
-    , ("as_of_ms", match asOfMs with | some ms => Lean.toJson ms | none => Json.null)
+    , ("as_of_ms", match asOfMs with | some ms => toJson ms | none => Json.null)
     , ("freshness", Json.str freshness)
     , ("data", toJsonData inp) ]
 
@@ -555,20 +554,68 @@ theorem parseAskStatus_roundtrip (s : AskStatus) : parseAskStatus (askStatusStr 
 private theorem getObjValD_of {j : Json} {k : String} {v : Json} (h : j.getObjVal? k = .ok v) : j.getObjValD k = v := by
   simp [Json.getObjValD, h, Except.toOption, Option.getD]
 
-private theorem getNat_toJson (n : Nat) : (Lean.toJson n).getNat? = .ok n := rfl
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} (v' : α) (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v' l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i he; subst he; simp [SMap.lookup, hne]
+      · simp only [SMap.lookup]
+        split
+        · rfl
+        · exact lookup_insertEntry_ne v' hne t
+
+private theorem foldl_insert_get?_of_mem {α : Type} :
+    ∀ (l : List (String × α)) (m : SMap α) (k : String) (v : α),
+    (l.map Prod.fst).Nodup → (k, v) ∈ l →
+    (l.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v
+  | [], _, _, _, _, hm => by simp at hm
+  | (k', v') :: t, m, k, v, hnd, hm => by
+    rw [List.map_cons, List.nodup_cons] at hnd
+    simp only [List.foldl_cons, List.mem_cons] at hm ⊢
+    rcases hm with h | hm
+    · simp only [Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      have hnotin : k ∉ t.map Prod.fst := hnd.1
+      clear hnd
+      suffices ∀ (t : List (String × α)) (m : SMap α), k ∉ t.map Prod.fst → m.get? k = some v →
+          (t.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v from
+        this t (m.insert k v) hnotin (SMap.get?_insert m k v)
+      intro t' m' hnt hm'
+      induction t' generalizing m' with
+      | nil => exact hm'
+      | cons p ps ih =>
+        simp only [List.map_cons, List.mem_cons, not_or] at hnt
+        simp only [List.foldl_cons]
+        apply ih _ hnt.2
+        show SMap.lookup k (SMap.insertEntry p.1 p.2 m'.entries) = some v
+        rw [lookup_insertEntry_ne p.2 hnt.1]
+        exact hm'
+    · exact foldl_insert_get?_of_mem t (m.insert k' v') k v hnd.2 hm
+
+private theorem mkObj_get (l : List (String × Json)) (ks : List String) (hk : l.map Prod.fst = ks) (hl : ks.Nodup)
+    {k : String} {v : Json} (hm : (k, v) ∈ l) : (Json.mkObj l).getObjVal? k = .ok v := by
+  have hnd : (l.map Prod.fst).Nodup := hk ▸ hl
+  have hg : (SMap.ofList l).get? k = some v := foldl_insert_get?_of_mem l SMap.empty k v hnd hm
+  exact Json.getObjVal?_obj (SMap.ofList l) k v hg
+
+private theorem getNat_toJson (n : Nat) : (LeanJson.Compat.toJson n).getNat? = .ok n := rfl
 
 theorem goalRow_roundtrip (g : GoalRow) : goalRowOfJson g.toJson = .ok g := by
   have get : ∀ {k v}, (k, v) ∈ g.fields → g.toJson.getObjVal? k = .ok v :=
-    fun hm => LungSpec.Records.mkObj_get _ ["slug", "title", "priority"] rfl (by decide) hm
+    fun hm => mkObj_get _ ["slug", "title", "priority"] rfl (by decide) hm
   have h1 : g.toJson.getObjValD "slug" = Json.str g.slug := getObjValD_of (get (by simp [GoalRow.fields]))
   have h2 : g.toJson.getObjValD "title" = Json.str g.title := getObjValD_of (get (by simp [GoalRow.fields]))
-  have h3 : g.toJson.getObjValD "priority" = Lean.toJson g.priority := getObjValD_of (get (by simp [GoalRow.fields]))
+  have h3 : g.toJson.getObjValD "priority" = LeanJson.Compat.toJson g.priority := getObjValD_of (get (by simp [GoalRow.fields]))
   simp [goalRowOfJson, Json.getObjValAs?, fromJson?, FromJson.fromJson?, Json.getStr?, h1, h2, h3, getNat_toJson,
     bind, Except.bind, pure, Except.pure]
 
 theorem initRow_roundtrip (i : InitiativeRow) : initRowOfJson i.toJson = .ok i := by
   have get : ∀ {k v}, (k, v) ∈ i.fields → i.toJson.getObjVal? k = .ok v :=
-    fun hm => LungSpec.Records.mkObj_get _ ["slug", "goal_slug", "title", "status", "next_step", "waits_on", "priority"] rfl (by decide) hm
+    fun hm => mkObj_get _ ["slug", "goal_slug", "title", "status", "next_step", "waits_on", "priority"] rfl (by decide) hm
   have h1 : i.toJson.getObjValD "slug" = Json.str i.slug := getObjValD_of (get (by simp [InitiativeRow.fields]))
   have h2 : i.toJson.getObjVal? "goal_slug" = .ok (match i.goalSlug with | some g => Json.str g | none => Json.null) :=
     get (by simp [InitiativeRow.fields])
@@ -576,7 +623,7 @@ theorem initRow_roundtrip (i : InitiativeRow) : initRowOfJson i.toJson = .ok i :
   have h4 : i.toJson.getObjVal? "status" = .ok (Json.str i.status) := get (by simp [InitiativeRow.fields])
   have h5 : i.toJson.getObjVal? "next_step" = .ok (Json.str i.nextStep) := get (by simp [InitiativeRow.fields])
   have h6 : i.toJson.getObjVal? "waits_on" = .ok (Json.str i.waitsOn) := get (by simp [InitiativeRow.fields])
-  have h7 : i.toJson.getObjVal? "priority" = .ok (Lean.toJson i.priority) := get (by simp [InitiativeRow.fields])
+  have h7 : i.toJson.getObjVal? "priority" = .ok (LeanJson.Compat.toJson i.priority) := get (by simp [InitiativeRow.fields])
   cases hg : i.goalSlug <;>
     (simp [initRowOfJson, strOr, optStr, natOr, Json.getObjValAs?, fromJson?, FromJson.fromJson?, Json.getStr?,
       h1, h2, h3, h4, h5, h6, h7, getNat_toJson, hg, bind, Except.bind, pure, Except.pure, Except.toOption, Option.getD];
@@ -584,12 +631,12 @@ theorem initRow_roundtrip (i : InitiativeRow) : initRowOfJson i.toJson = .ok i :
 
 theorem askRow_roundtrip (a : AskRow) : askRowOfJson a.toJson = .ok a := by
   have get : ∀ {k v}, (k, v) ∈ a.fields → a.toJson.getObjVal? k = .ok v :=
-    fun hm => LungSpec.Records.mkObj_get _ ["ask_id", "question", "reason_code", "status", "priority_rank"] rfl (by decide) hm
+    fun hm => mkObj_get _ ["ask_id", "question", "reason_code", "status", "priority_rank"] rfl (by decide) hm
   have h1 : a.toJson.getObjValD "ask_id" = Json.str a.askId := getObjValD_of (get (by simp [AskRow.fields]))
   have h2 : a.toJson.getObjValD "question" = Json.str a.question := getObjValD_of (get (by simp [AskRow.fields]))
   have h3 : a.toJson.getObjVal? "reason_code" = .ok (Json.str a.reasonCode) := get (by simp [AskRow.fields])
   have h4 : a.toJson.getObjVal? "status" = .ok (Json.str (askStatusStr a.status)) := get (by simp [AskRow.fields])
-  have h5 : a.toJson.getObjVal? "priority_rank" = .ok (Lean.toJson a.priorityRank) := get (by simp [AskRow.fields])
+  have h5 : a.toJson.getObjVal? "priority_rank" = .ok (LeanJson.Compat.toJson a.priorityRank) := get (by simp [AskRow.fields])
   simp [askRowOfJson, strOr, natOr, Json.getObjValAs?, fromJson?, FromJson.fromJson?, Json.getStr?,
     h1, h2, h3, h4, h5, getNat_toJson, parseAskStatus_roundtrip, bind, Except.bind, pure, Except.pure, Except.toOption, Option.getD]
 
@@ -630,7 +677,7 @@ theorem toJsonData_complete (inp : RegisterInputs) :
       ("initiatives", Json.arr ((sortInitiatives inp.initiatives).map InitiativeRow.toJson).toArray),
       ("open_asks", Json.arr ((openAsks inp.asks).map AskRow.toJson).toArray)] →
       (toJsonData inp).getObjVal? k = .ok v :=
-    fun hm => LungSpec.Records.mkObj_get _ ["goals", "initiatives", "open_asks"] rfl (by decide) hm
+    fun hm => mkObj_get _ ["goals", "initiatives", "open_asks"] rfl (by decide) hm
   refine ⟨get (by simp), get (by simp), get (by simp), ?_, ?_, ?_⟩
   · simp [sortGoals, sortBy_length]
   · simp [sortInitiatives, sortBy_length]
@@ -655,7 +702,7 @@ theorem witness_toJson_envelope :
   have get : ∀ {k v}, (k, v) ∈ [("view", Json.str "register.v1"), ("tenant", Json.null), ("project", Json.null),
       ("as_of_ms", Json.null), ("freshness", Json.str "live"), ("data", toJsonData wInp)] →
       (toJson wInp).getObjVal? k = .ok v :=
-    fun hm => LungSpec.Records.mkObj_get _ ["view", "tenant", "project", "as_of_ms", "freshness", "data"] rfl (by decide) hm
+    fun hm => mkObj_get _ ["view", "tenant", "project", "as_of_ms", "freshness", "data"] rfl (by decide) hm
   exact ⟨get (by simp), get (by simp), get (by simp)⟩
 
 end LungSpec.RegisterView

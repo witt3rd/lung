@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.JsonBridge
 import LungSpec.PlanState
 import LungSpec.RegisterView
 import LungSpec.StewardWakes
@@ -223,7 +224,7 @@ def decodeItemRow (line : String) : Option (Backlog.Entry × String × Bool) := 
 /-- Decode one ask row from `lung.asks`. -/
 def decodeAskRow (line : String) : Option AskRow := do
   let j ← (Json.parse line).toOption
-  askRowOfJson j |>.toOption
+  askRowOfJson (LungSpec.JsonBridge.ofLean j) |>.toOption
 
 /-- Decode cursor row `(last_seen_outcome_at_us, last_seen_outcome_msg_id, last_reported_status)`. -/
 def decodeCursorRow (line : String) : Nat × Nat × String :=
