@@ -103,6 +103,99 @@ case "\$q" in
   *lung.snapshot*) cat "$T/snapshot" ;;
   *lung.outcomes*) cat "$T/outcomes" ;;
   *lung.today_summary*) cat "$T/today_summary" ;;
+  *lung.goals_overview*) python3 - "$T/goals_state" <<'PY'
+import json, sys
+goals = json.load(open(sys.argv[1]))
+goals.sort(key=lambda g: (g["priority"], g["slug"]))
+print(json.dumps({"goals": goals}))
+PY
+;;
+  *"insert into lung.goals"*) python3 - "$T/goals_state" "\$@" <<'PY'
+import json, sys, uuid
+path = sys.argv[1]
+goals = json.load(open(path))
+vars_map = {}
+args = sys.argv[2:]
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+slug = vars_map["slug"]
+title = vars_map["title"]
+metric = vars_map.get("metric", "")
+horizon = vars_map.get("horizon", "")
+priority = int(vars_map["priority"])
+project_id = vars_map.get("project_id", "") or (goals[0]["project_id"] if goals else "00000000-0000-7000-8000-000000000001")
+existing = next((g for g in goals if g["slug"] == slug and g["project_id"] == project_id), None)
+if existing:
+    existing["title"] = title
+    existing["metric"] = metric
+    existing["horizon"] = horizon
+    existing["priority"] = priority
+    target = existing
+else:
+    target = {
+        "goal_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{project_id}:{slug}")),
+        "project_id": project_id,
+        "slug": slug,
+        "title": title,
+        "metric": metric,
+        "horizon": horizon,
+        "priority": priority,
+        "initiatives": {"total": 0, "by_status": {"proposed": 0, "active": 0, "waiting_decision": 0, "blocked": 0, "paused": 0, "completed": 0, "abandoned": 0}, "items": []},
+        "allocation": {"active_workers": 0, "queued_items": 0, "spend_24h_pico": "0", "spend_7d_pico": "0"},
+    }
+    goals.append(target)
+json.dump(goals, open(path, "w"))
+print(json.dumps({"ok": True, "goal_id": target["goal_id"], "project_id": target["project_id"], "slug": target["slug"], "title": target["title"], "metric": target["metric"], "horizon": target["horizon"], "priority": target["priority"]}))
+PY
+;;
+  *"update lung.goals"*) python3 - "$T/goals_state" "\$@" <<'PY'
+import json, sys
+path = sys.argv[1]
+goals = json.load(open(path))
+vars_map = {}
+args = sys.argv[2:]
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+gid = vars_map["goal_id"]
+prio = int(vars_map["priority"])
+target = next((g for g in goals if g["goal_id"] == gid), None)
+if not target:
+    print(json.dumps({"found": False, "goal": None}))
+else:
+    target["priority"] = prio
+    json.dump(goals, open(path, "w"))
+    print(json.dumps({"found": True, "goal": {"goal_id": target["goal_id"], "project_id": target["project_id"], "slug": target["slug"], "title": target["title"], "priority": target["priority"]}}))
+PY
+;;
+  *"delete from lung.goals"*) python3 - "$T/goals_state" "\$@" <<'PY'
+import json, sys
+path = sys.argv[1]
+goals = json.load(open(path))
+vars_map = {}
+args = sys.argv[2:]
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+gid = vars_map["goal_id"]
+target = next((g for g in goals if g["goal_id"] == gid), None)
+if not target:
+    print(json.dumps({"found": False, "active_initiatives": 0, "total_initiatives": 0, "ok": False, "goal_id": gid, "slug": None}))
+else:
+    total = target["initiatives"]["total"]
+    active = sum(v for k, v in target["initiatives"]["by_status"].items() if k not in ("completed", "abandoned"))
+    if total > 0:
+        print(json.dumps({"found": True, "active_initiatives": active, "total_initiatives": total, "ok": False, "goal_id": gid, "slug": target["slug"]}))
+    else:
+        goals = [g for g in goals if g["goal_id"] != gid]
+        json.dump(goals, open(path, "w"))
+        print(json.dumps({"found": True, "active_initiatives": 0, "total_initiatives": 0, "ok": True, "goal_id": gid, "slug": target["slug"]}))
+PY
+;;
   *lung.items_page*) python3 - "$T/items_all" "\$@" <<'PY'
 import json, sys
 items = json.load(open(sys.argv[1]))
@@ -257,6 +350,9 @@ JSON
 cat > "$T/ask_state" <<'JSON'
 {"A-1":{"status":"open","stage":"proposed","version":1}}
 JSON
+cat > "$T/goals_state" <<'JSON'
+[{"goal_id":"g-1","project_id":"00000000-0000-7000-8000-000000000001","slug":"P0","title":"Fleet healthy","metric":"100% green","horizon":"Q4","priority":0,"initiatives":{"total":1,"by_status":{"proposed":0,"active":1,"waiting_decision":0,"blocked":0,"paused":0,"completed":0,"abandoned":0},"items":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","priority":0}]},"allocation":{"active_workers":1,"queued_items":2,"spend_24h_pico":"1500000000000","spend_7d_pico":"5000000000000"}}]
+JSON
 
 jq -n '{id:"h1", queue:{host:"x", port:6000, db:"d"}, fleet_bucket_seconds:100000000000}' > "$T/profile.json"
 
@@ -404,6 +500,37 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: applica
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"ask_id":"A-1","choice":"reject"}' "http://127.0.0.1:$PORT/v1/commands/answer_ask")
 [ "$code" = 409 ] && jq -e '.error == "not_applied"' "$T/body" >/dev/null && ran_case || fail "answer_ask repeat did not return 409 ($code): $(cat "$T/body")"
 
+# 7b3. /v1/views/goals.v1 + goal-upsert, goal-reorder, goal-delete (and cache invalidation)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/goals.v1")
+[ "$code" = 200 ] && jq -e '.view == "goals.v1" and .freshness == "live" and (.data.goals | length) == 1 and .data.goals[0].slug == "P0" and .data.goals[0].initiatives.total == 1 and .data.goals[0].allocation.active_workers == 1 and .data.goals[0].allocation.spend_24h_pico == "1500000000000"' "$T/body" >/dev/null && ran_case || fail "goals.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"slug":"","title":"Bad","priority":0}' "http://127.0.0.1:$PORT/v1/commands/goal-upsert")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "goal-upsert empty slug did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"slug":"P1","title":"Velocity","metric":"2x throughput","horizon":"2026","priority":1}' "http://127.0.0.1:$PORT/v1/commands/goal-upsert")
+[ "$code" = 200 ] && jq -e '.ok == true and .slug == "P1" and .priority == 1' "$T/body" >/dev/null && ran_case || fail "goal-upsert create failed ($code): $(cat "$T/body")"
+P1_ID=$(jq -r '.goal_id' "$T/body")
+
+# Verify goal-upsert invalidated the read cache on goals.v1
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/goals.v1")
+[ "$code" = 200 ] && jq -e '(.data.goals | length) == 2 and .data.goals[1].slug == "P1"' "$T/body" >/dev/null && ran_case || fail "goals.v1 after upsert failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d "{\"goal_id\":\"$P1_ID\",\"priority\":0}" "http://127.0.0.1:$PORT/v1/commands/goal-reorder")
+[ "$code" = 200 ] && jq -e '.ok == true and .slug == "P1" and .priority == 0' "$T/body" >/dev/null && ran_case || fail "goal-reorder failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"goal_id":"missing","priority":2}' "http://127.0.0.1:$PORT/v1/commands/goal-reorder")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "goal-reorder missing did not return 404 ($code)"
+
+# Refuses deleting a goal with active initiatives (409)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"goal_id":"g-1"}' "http://127.0.0.1:$PORT/v1/commands/goal-delete")
+[ "$code" = 409 ] && jq -e '.error == "not_applied"' "$T/body" >/dev/null && ran_case || fail "goal-delete with active initiatives did not return 409 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d "{\"goal_id\":\"$P1_ID\"}" "http://127.0.0.1:$PORT/v1/commands/goal-delete")
+[ "$code" = 200 ] && jq -e '.ok == true and .slug == "P1"' "$T/body" >/dev/null && ran_case || fail "goal-delete empty goal failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/goals.v1")
+[ "$code" = 200 ] && jq -e '(.data.goals | length) == 1' "$T/body" >/dev/null && ran_case || fail "goals.v1 after delete failed ($code): $(cat "$T/body")"
+
 # 7c. POST /v1/commands/providers-import (valid -> 200 providers.v1, invalid -> 400)
 cat > "$T/prov_import.json" <<'JSON'
 {"version":1,"projects":{"p":{"providers":[{"ref":"api-1","kind":"api-adapter","credential":{"source":"scope","ref":"p-api"},"allowance":{"id":"p-usd","unit":"credits","grant":{"unlimited":true},"period":"none","source":"counted","overage":"refused","check":["claim"]}}],"models":{"fast":[{"providerRef":"api-1","model":"m-1"}],"everyday":[{"providerRef":"api-1","model":"m-1"}],"frontier":[{"providerRef":"api-1","model":"m-1"}],"routeDefault":"everyday"},"limits":{"fusePico":100,"wallSeconds":60}}}}
@@ -536,7 +663,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01"; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done

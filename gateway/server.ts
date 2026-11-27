@@ -741,6 +741,26 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       return sendJson(res, 200, headers, r.json);
     }
 
+    if (url.pathname === "/v1/views/goals.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const r = await runCachedPsql(
+        JSON.stringify(["goals.v1"]),
+        "select lung.goals_overview('pool')::text",
+        [],
+        refresh,
+      );
+      if (!r.ok) return failClosed(res, headers, "goals.v1", r);
+      const data = objOf(r.json);
+      return sendJson(res, 200, headers, {
+        view: "goals.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: { goals: arrOf(data.goals) },
+      });
+    }
+
     if (url.pathname === "/v1/views/item.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const itemId = url.searchParams.get("id") ?? "";
@@ -1386,6 +1406,191 @@ select jsonb_build_object(
         choice: String(ans.choice ?? choice),
         note: String(ans.note ?? note),
         version: typeof ans.version === "number" ? ans.version : 1,
+      });
+    }
+
+    if (url.pathname === "/v1/commands/goal-upsert") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      if (!isNonEmptyParam(b.slug)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "slug must be a non-empty string" });
+      }
+      if (!isNonEmptyParam(b.title)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "title must be a non-empty string" });
+      }
+      if (typeof b.priority !== "number" || !Number.isInteger(b.priority) || b.priority < 0) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "priority must be a non-negative integer" });
+      }
+      if (b.metric !== undefined && b.metric !== null && typeof b.metric !== "string") {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "metric must be a string" });
+      }
+      if (b.horizon !== undefined && b.horizon !== null && typeof b.horizon !== "string") {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "horizon must be a string" });
+      }
+      if (b.project_id !== undefined && b.project_id !== null && !isNonEmptyParam(b.project_id)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "project_id must be a non-empty string" });
+      }
+      const slug = b.slug.trim();
+      const title = b.title.trim();
+      const metric = typeof b.metric === "string" ? b.metric : "";
+      const horizon = typeof b.horizon === "string" ? b.horizon : "";
+      const priority = String(b.priority);
+      const projectId = typeof b.project_id === "string" ? b.project_id.trim() : "";
+      const sql = `with resolved_project as (
+  select coalesce(
+    nullif(:'project_id', '')::uuid,
+    (select project_id from lung.goals order by created_at asc limit 1),
+    (select project_id from lung.project_stewards where active order by updated_at desc limit 1),
+    (select project_id from lung.project_providers order by created_at asc limit 1),
+    '00000000-0000-0000-0000-000000000000'::uuid
+  ) as project_id
+)
+insert into lung.goals (goal_id, project_id, slug, title, metric, horizon, priority)
+select gen_random_uuid(), rp.project_id, :'slug', :'title', :'metric', :'horizon', :'priority'::integer
+from resolved_project rp
+on conflict (project_id, slug) do update set
+  title = excluded.title,
+  metric = excluded.metric,
+  horizon = excluded.horizon,
+  priority = excluded.priority,
+  updated_at = now()
+returning jsonb_build_object(
+  'ok', true,
+  'goal_id', goal_id::text,
+  'project_id', project_id::text,
+  'slug', slug,
+  'title', title,
+  'metric', metric,
+  'horizon', horizon,
+  'priority', priority
+)::text`;
+      const r = await runPsql(sql, [
+        ["slug", slug],
+        ["title", title],
+        ["metric", metric],
+        ["horizon", horizon],
+        ["priority", priority],
+        ["project_id", projectId],
+      ]);
+      if (!r.ok) return failClosed(res, headers, "goal-upsert", r);
+      return sendJson(res, 200, headers, r.json);
+    }
+
+    if (url.pathname === "/v1/commands/goal-reorder") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      if (!isNonEmptyParam(b.goal_id)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "goal_id must be a non-empty string" });
+      }
+      if (typeof b.priority !== "number" || !Number.isInteger(b.priority) || b.priority < 0) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "priority must be a non-negative integer" });
+      }
+      const goalId = b.goal_id.trim();
+      const priority = String(b.priority);
+      const sql = `with updated as (
+  update lung.goals
+  set priority = :'priority'::integer,
+      updated_at = now()
+  where goal_id::text = :'goal_id'
+  returning goal_id::text as goal_id, project_id::text as project_id, slug, title, priority
+)
+select jsonb_build_object(
+  'found', exists(select 1 from updated),
+  'goal', (select to_jsonb(u) from updated u limit 1)
+)::text`;
+      const r = await runPsql(sql, [["goal_id", goalId], ["priority", priority]]);
+      if (!r.ok) return failClosed(res, headers, "goal-reorder", r);
+      const ans = objOf(r.json);
+      if (!ans.found) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "goal-reorder", detail: "goal not found" });
+      }
+      const goal = objOf(ans.goal);
+      return sendJson(res, 200, headers, { ok: true, ...goal });
+    }
+
+    if (url.pathname === "/v1/commands/goal-delete") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      if (!isNonEmptyParam(b.goal_id)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "goal_id must be a non-empty string" });
+      }
+      const goalId = b.goal_id.trim();
+      const sql = `with target as (
+  select goal_id, slug
+  from lung.goals
+  where goal_id::text = :'goal_id'
+  for update
+),
+active_ini as (
+  select count(*)::bigint as cnt
+  from lung.initiatives i
+  join target t on t.goal_id = i.goal_id
+  where i.status not in ('completed', 'abandoned')
+),
+any_ini as (
+  select count(*)::bigint as cnt
+  from lung.initiatives i
+  join target t on t.goal_id = i.goal_id
+),
+deleted as (
+  delete from lung.goals g
+  using target t
+  where g.goal_id = t.goal_id
+    and (select cnt from active_ini) = 0
+    and (select cnt from any_ini) = 0
+  returning g.goal_id::text as goal_id, g.slug
+)
+select jsonb_build_object(
+  'found', exists(select 1 from target),
+  'active_initiatives', coalesce((select cnt from active_ini), 0),
+  'total_initiatives', coalesce((select cnt from any_ini), 0),
+  'ok', exists(select 1 from deleted),
+  'goal_id', coalesce((select goal_id from deleted limit 1), :'goal_id'),
+  'slug', (select slug from deleted limit 1)
+)::text`;
+      const r = await runPsql(sql, [["goal_id", goalId]]);
+      if (!r.ok) return failClosed(res, headers, "goal-delete", r);
+      const ans = objOf(r.json);
+      if (!ans.found) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "goal-delete", detail: "goal not found" });
+      }
+      if (!ans.ok) {
+        const detail = Number(ans.active_initiatives ?? 0) > 0
+          ? "goal has active initiatives"
+          : "goal still has linked initiatives";
+        return sendJson(res, 409, headers, { error: "not_applied", view: "goal-delete", detail });
+      }
+      return sendJson(res, 200, headers, {
+        ok: true,
+        goal_id: String(ans.goal_id ?? goalId),
+        slug: typeof ans.slug === "string" ? ans.slug : "",
       });
     }
 

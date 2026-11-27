@@ -576,6 +576,130 @@ begin
   );
 end $$;
 
+-- 6e. goals_overview: top-down "Why" projection for all goals (ordered by priority ASC, slug ASC),
+-- including nested initiatives (status counts + summary list) and resource allocation (active workers, queued items, 24h & 7d spend).
+drop function if exists lung.goals_overview(text);
+create function lung.goals_overview(p_q text default 'pool') returns jsonb
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare
+  v_goals jsonb := '[]'::jsonb;
+  v_has_goals boolean := (to_regclass('lung.goals') is not null);
+  v_has_initiatives boolean := (to_regclass('lung.initiatives') is not null);
+  v_has_items boolean := (to_regclass('lung.items') is not null);
+begin
+  perform lung.qcheck(p_q);
+  if not v_has_goals then
+    return jsonb_build_object('goals', '[]'::jsonb);
+  end if;
+
+  execute format(
+    'with goal_rows as (
+       select g.goal_id, g.project_id, g.slug, g.title, g.metric, g.horizon, g.priority
+       from lung.goals g
+       order by g.priority asc, g.slug asc
+     ),
+     ini_rows as (
+       select i.initiative_id, i.goal_id, i.slug, i.title, i.status, i.next_step, i.priority
+       from lung.initiatives i
+       where $1
+     ),
+     goal_items as (
+       select i.goal_id, it.item_id, it.slug as item_slug, it.status as item_status
+       from lung.items it
+       join lung.initiatives i on i.initiative_id = it.initiative_id
+       where $1 and $2
+     ),
+     live_workers as (
+       select
+         coalesce(nullif(q.message->>''id'', ''''), q.msg_id::text) as msg_key,
+         q.msg_id
+       from pgmq.%I q
+       join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct
+       where q.vt > clock_timestamp()
+     ),
+     out_7d as (
+       select
+         o.msg_id,
+         o.at,
+         coalesce(nullif((select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), o.msg_id::text) as msg_key,
+         case when (o.body->>''spentPico'') ~ ''^[0-9]+$'' then (o.body->>''spentPico'')::numeric else 0 end as spent
+       from lung.outcome o
+       where o.q = %L
+         and o.at >= now() - interval ''7 days''
+     )
+     select coalesce(jsonb_agg(jsonb_build_object(
+       ''goal_id'', gr.goal_id::text,
+       ''project_id'', gr.project_id::text,
+       ''slug'', gr.slug,
+       ''title'', gr.title,
+       ''metric'', gr.metric,
+       ''horizon'', gr.horizon,
+       ''priority'', gr.priority,
+       ''initiatives'', jsonb_build_object(
+         ''total'', (select count(*)::bigint from ini_rows ir where ir.goal_id = gr.goal_id),
+         ''by_status'', jsonb_build_object(
+           ''proposed'', (select count(*)::bigint from ini_rows ir where ir.goal_id = gr.goal_id and ir.status = ''proposed''),
+           ''active'', (select count(*)::bigint from ini_rows ir where ir.goal_id = gr.goal_id and ir.status = ''active''),
+           ''waiting_decision'', (select count(*)::bigint from ini_rows ir where ir.goal_id = gr.goal_id and ir.status = ''waiting_decision''),
+           ''blocked'', (select count(*)::bigint from ini_rows ir where ir.goal_id = gr.goal_id and ir.status = ''blocked''),
+           ''paused'', (select count(*)::bigint from ini_rows ir where ir.goal_id = gr.goal_id and ir.status = ''paused''),
+           ''completed'', (select count(*)::bigint from ini_rows ir where ir.goal_id = gr.goal_id and ir.status = ''completed''),
+           ''abandoned'', (select count(*)::bigint from ini_rows ir where ir.goal_id = gr.goal_id and ir.status = ''abandoned'')
+         ),
+         ''items'', coalesce((
+           select jsonb_agg(jsonb_build_object(
+             ''initiative_id'', ir.initiative_id::text,
+             ''slug'', ir.slug,
+             ''title'', ir.title,
+             ''status'', ir.status,
+             ''next_step'', ir.next_step,
+             ''priority'', ir.priority
+           ) order by ir.priority asc, ir.slug asc)
+           from ini_rows ir
+           where ir.goal_id = gr.goal_id
+         ), ''[]''::jsonb)
+       ),
+       ''allocation'', jsonb_build_object(
+         ''active_workers'', (
+           select count(distinct lw.msg_id)::bigint
+           from live_workers lw
+           join goal_items gi on gi.goal_id = gr.goal_id
+             and (lw.msg_key = gi.item_id::text or lw.msg_key = gi.item_slug)
+         ),
+         ''queued_items'', (
+           select count(*)::bigint
+           from goal_items gi
+           where gi.goal_id = gr.goal_id
+             and gi.item_status in (''ready'', ''queued'')
+         ),
+         ''spend_24h_pico'', coalesce((
+           select sum(o.spent)
+           from out_7d o
+           where o.at >= now() - interval ''24 hours''
+             and exists (
+               select 1 from goal_items gi
+               where gi.goal_id = gr.goal_id
+                 and (o.msg_key = gi.item_id::text or o.msg_key = gi.item_slug)
+             )
+         ), 0)::text,
+         ''spend_7d_pico'', coalesce((
+           select sum(o.spent)
+           from out_7d o
+           where exists (
+             select 1 from goal_items gi
+             where gi.goal_id = gr.goal_id
+               and (o.msg_key = gi.item_id::text or o.msg_key = gi.item_slug)
+           )
+         ), 0)::text
+       )
+     ) order by gr.priority asc, gr.slug asc), ''[]''::jsonb)
+     from goal_rows gr',
+    'q_' || p_q, p_q, 'a_' || p_q, p_q
+  ) into v_goals using v_has_initiatives, v_has_items;
+
+  return jsonb_build_object('goals', coalesce(v_goals, '[]'::jsonb));
+end $$;
+
 
 -- 7. original: the body an item was sent with, read from the queue's archive by the message id of its outcome (null when there is none). A resubmission sends it again.
 create or replace function lung.original(p_q text, p_msg bigint) returns jsonb

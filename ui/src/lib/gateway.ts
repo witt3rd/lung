@@ -13,7 +13,8 @@ export type ViewName =
   | "item.v1"
   | "incident.v1"
   | "initiative.v1"
-  | "ask.v1";
+  | "ask.v1"
+  | "goals.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -488,6 +489,75 @@ export interface AskDetailData {
   version: number;
   created_at: number;
   updated_at: number;
+}
+
+export interface GoalInitiativeSummary {
+  initiative_id: string;
+  slug: string;
+  title: string;
+  status: string;
+  next_step: string;
+  priority: number;
+}
+
+export interface GoalOverviewRow {
+  goal_id: string;
+  project_id: string;
+  slug: string;
+  title: string;
+  metric: string;
+  horizon: string;
+  priority: number;
+  initiatives: {
+    total: number;
+    by_status: Record<string, number>;
+    items: GoalInitiativeSummary[];
+  };
+  allocation: {
+    active_workers: number;
+    queued_items: number;
+    spend_24h_pico: string;
+    spend_7d_pico: string;
+  };
+}
+
+export interface GoalsViewData {
+  goals: GoalOverviewRow[];
+}
+
+export interface GoalUpsertPayload {
+  slug: string;
+  title: string;
+  metric?: string;
+  horizon?: string;
+  priority: number;
+  project_id?: string;
+}
+
+export interface GoalUpsertResult {
+  ok: boolean;
+  goal_id: string;
+  project_id: string;
+  slug: string;
+  title: string;
+  metric: string;
+  horizon: string;
+  priority: number;
+}
+
+export interface GoalReorderResult {
+  ok: boolean;
+  goal_id: string;
+  project_id: string;
+  slug: string;
+  title: string;
+  priority: number;
+}
+
+export interface GoalDeleteResult {
+  ok: boolean;
+  goal_id: string;
+  slug: string;
 }
 
 export interface AnswerAskResult {
@@ -1039,6 +1109,55 @@ function decodeAskOptions(raw: unknown): AskDetailOption[] {
   });
 }
 
+function decodeGoalsViewData(raw: unknown): GoalsViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "goals.v1 data must be object");
+  const goals = asArr(raw.goals, "goals").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `goals[${idx}] invalid`);
+    if (!isObj(entry.initiatives) || !isObj(entry.allocation)) {
+      throw new GatewayError(502, "decode_error", `goals[${idx}] missing initiatives or allocation`);
+    }
+    const ini = entry.initiatives;
+    const byStatusRaw = isObj(ini.by_status) ? ini.by_status : {};
+    const by_status: Record<string, number> = {};
+    for (const [k, v] of Object.entries(byStatusRaw)) {
+      by_status[k] = asNum(v, `goals[${idx}].initiatives.by_status.${k}`);
+    }
+    const items = asArr(ini.items, `goals[${idx}].initiatives.items`).map((it, j) => {
+      if (!isObj(it)) throw new GatewayError(502, "decode_error", `goals[${idx}].initiatives.items[${j}] invalid`);
+      return {
+        initiative_id: asStr(it.initiative_id, "initiative_id"),
+        slug: asStr(it.slug, "slug"),
+        title: asStr(it.title, "title"),
+        status: asStr(it.status, "status"),
+        next_step: asStr(it.next_step, "next_step"),
+        priority: asNum(it.priority, "priority"),
+      };
+    });
+    const alloc = entry.allocation;
+    return {
+      goal_id: asStr(entry.goal_id, `goals[${idx}].goal_id`),
+      project_id: asStr(entry.project_id, `goals[${idx}].project_id`),
+      slug: asStr(entry.slug, `goals[${idx}].slug`),
+      title: asStr(entry.title, `goals[${idx}].title`),
+      metric: typeof entry.metric === "string" ? entry.metric : "",
+      horizon: typeof entry.horizon === "string" ? entry.horizon : "",
+      priority: asNum(entry.priority, `goals[${idx}].priority`),
+      initiatives: {
+        total: asNum(ini.total, `goals[${idx}].initiatives.total`),
+        by_status,
+        items,
+      },
+      allocation: {
+        active_workers: asNum(alloc.active_workers, `goals[${idx}].allocation.active_workers`),
+        queued_items: asNum(alloc.queued_items, `goals[${idx}].allocation.queued_items`),
+        spend_24h_pico: asPico(alloc.spend_24h_pico, `goals[${idx}].allocation.spend_24h_pico`),
+        spend_7d_pico: asPico(alloc.spend_7d_pico, `goals[${idx}].allocation.spend_7d_pico`),
+      },
+    };
+  });
+  return { goals };
+}
+
 function decodeAskDetailData(raw: unknown): AskDetailData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "ask.v1 data must be object");
   return {
@@ -1170,6 +1289,9 @@ export class GatewayClient {
   }
   providers(params?: { tenant?: string; project?: string }) {
     return this.fetchView("providers.v1", decodeProvidersData, params);
+  }
+  goals(params?: { tenant?: string; project?: string }) {
+    return this.fetchView("goals.v1", decodeGoalsViewData, params);
   }
   async itemDetail(id: string): Promise<ViewEnvelope<"item.v1", ItemDetailData>> {
     const qs = new URLSearchParams({ id });
@@ -1326,5 +1448,43 @@ export class GatewayClient {
   async importProviders(doc: unknown): Promise<ViewEnvelope<"providers.v1", ProvidersData>> {
     const raw = await this.postCommand("/v1/commands/providers-import", doc);
     return decodeEnvelope(raw, "providers.v1", decodeProvidersData);
+  }
+
+  async upsertGoal(payload: GoalUpsertPayload): Promise<GoalUpsertResult> {
+    const raw = await this.postCommand("/v1/commands/goal-upsert", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "goal-upsert response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      goal_id: asStr(raw.goal_id, "goal_id"),
+      project_id: asStr(raw.project_id, "project_id"),
+      slug: asStr(raw.slug, "slug"),
+      title: asStr(raw.title, "title"),
+      metric: typeof raw.metric === "string" ? raw.metric : "",
+      horizon: typeof raw.horizon === "string" ? raw.horizon : "",
+      priority: asNum(raw.priority, "priority"),
+    };
+  }
+
+  async reorderGoal(goal_id: string, priority: number): Promise<GoalReorderResult> {
+    const raw = await this.postCommand("/v1/commands/goal-reorder", { goal_id, priority });
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "goal-reorder response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      goal_id: asStr(raw.goal_id, "goal_id"),
+      project_id: asStr(raw.project_id, "project_id"),
+      slug: asStr(raw.slug, "slug"),
+      title: asStr(raw.title, "title"),
+      priority: asNum(raw.priority, "priority"),
+    };
+  }
+
+  async deleteGoal(goal_id: string): Promise<GoalDeleteResult> {
+    const raw = await this.postCommand("/v1/commands/goal-delete", { goal_id });
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "goal-delete response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      goal_id: asStr(raw.goal_id, "goal_id"),
+      slug: asStr(raw.slug, "slug"),
+    };
   }
 }
