@@ -314,7 +314,7 @@ theorem seams_nodup (s : Seams) : ((seams s).map Prod.fst).Nodup := by
 
 /-- **The seam wins**: the value of a seam is what the environment object holds at its key, whatever the ambient names (the nulls come first). -/
 theorem seams_last_wins (names : List String) (session : Bool) (s : Seams) (k v : String) (h : (k, v) ∈ seams s) :
-    (envObject (envList names session s)).getObjVal? k = .ok (Lean.Json.str v) := by
+    (envObject (envList names session s)).getObjVal? k = .ok (Json.str v) := by
   obtain ⟨pre, post, hs⟩ := List.append_of_mem h
   have hnd := seams_nodup s
   rw [hs] at hnd
@@ -333,7 +333,7 @@ theorem seams_last_wins (names : List String) (session : Bool) (s : Seams) (k v 
   simpa [envValue] using this
 
 /-- Witness: an ambient `LUNG_TASK_BIN` (stripped to a null first) is overridden by the seam. -/
-example : (envObject (envList ["LUNG_TASK_BIN", "HOME"] false ⟨"/s", "/b", [], none, none, none, "900"⟩)).getObjVal? "LUNG_TASK_BIN" = .ok (Lean.Json.str "/b") :=
+example : (envObject (envList ["LUNG_TASK_BIN", "HOME"] false ⟨"/s", "/b", [], none, none, none, "900"⟩)).getObjVal? "LUNG_TASK_BIN" = .ok (Json.str "/b") :=
   seams_last_wins _ _ _ _ _ (by simp [seams, seamsWith, opt, launch, launchWith])
 
 /-! ## The agent's command -/

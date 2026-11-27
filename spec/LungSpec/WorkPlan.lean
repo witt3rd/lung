@@ -115,10 +115,10 @@ def planWith (envOf : List (String × String) → List (String × Option String)
             { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route } ++ mem
           let prompt := WorkPrompt.prompt it.intent it.doneWhen it.files
           .ok { branch := branchOf f.taken f.taskId, env, prompt
-                spec := JsonBridge.ofLean (WorkSpec.spec
+                spec := WorkSpec.spec
                   { fusePico := pico, deadlineMs := f.deadlineMs, workdir := f.workdir, journal := f.journal, scratch := f.scratch,
                     taskId := f.taskId, prompt, landCmd := f.landCmd, agentCommand := f.agentCommand, agentCwd := f.agentCwd,
-                    agentEnv := envOf env }) }
+                    agentEnv := envOf env } }
 
 /-- **The plan** with the spec's agent environment as the plain members (the first form of this module; `planWith` takes the builder the launch needs: `LungSpec.WorkLaunch.envList`). -/
 def plan (item : Json) (profile : Json) (cls : Option String) (f : Facts) : Except Refusal Plan :=
@@ -155,8 +155,8 @@ theorem plan_spec_carries (item profile : Json) (cls : Option String) (f : Facts
         · cases h
           unfold WorkSpec.spec WorkSpec.specWith
           refine ⟨?_, ?_⟩
-          · exact (JsonBridge.ofLean_mkObj_get _ "taskId" (Lean.Json.str f.taskId) (by simp) (by simp)).trans (by simp [JsonBridge.ofLean])
-          · exact (JsonBridge.ofLean_mkObj_get _ "prompt" (Lean.Json.str (WorkPrompt.prompt it.intent it.doneWhen it.files)) (by simp) (by simp)).trans (by simp [JsonBridge.ofLean])
+          · exact WorkSpec.mkObj_get _ "taskId" (Json.str f.taskId) (by simp) (by simp)
+          · exact WorkSpec.mkObj_get _ "prompt" (Json.str (WorkPrompt.prompt it.intent it.doneWhen it.files)) (by simp) (by simp)
 
 /-- **An item refusal is the plan's refusal**, whatever the profile and the facts. -/
 theorem plan_refuses_item (item profile : Json) (cls : Option String) (f : Facts) (r : WorkItem.Refusal)

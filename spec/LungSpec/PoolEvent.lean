@@ -237,7 +237,7 @@ def short (sha : String) : String := (sha.take 7).toString
 /-- **The cause a worker's report carries**: its `outcome.cause`, only when it decodes (`RunFailedCause.Recorded.ofJson`, fail closed), written back in the reader's own shape. -/
 def causeOfReport (rj : Option Lean.Json) : Option Lean.Json :=
   rj.bind fun j => (j.getObjVal? "outcome").toOption.bind fun o => (o.getObjVal? "cause").toOption.bind fun c =>
-    (RunFailedCause.Recorded.ofJson c).map RunFailedCause.Recorded.toJson
+    (RunFailedCause.Recorded.ofJson (JsonBridge.ofLean c)).map (fun rec => JsonBridge.toLean rec.toJson)
 
 /-- The event's `cause` member: only for a `runFailed` block, and only the one the report carried. -/
 def causeField (kind : String) (rj : Option Lean.Json) : List (String × Lean.Json) :=
@@ -251,9 +251,125 @@ theorem causeField_other (kind : String) (rj : Option Lean.Json) (h : kind ≠ "
 theorem causeField_none (kind : String) : causeField kind none = [] := by
   unfold causeField causeOfReport; split <;> simp
 
+private theorem recorded_get_bridge_compat (r : RunFailedCause.Recorded) {k : String} {v : LeanJson.Compat.Json}
+    (hm : (k, v) ∈ r.fields) (hv : JsonBridge.ofLean (JsonBridge.toLean v) = v) :
+    (JsonBridge.ofLean (JsonBridge.toLean r.toJson)).getObjVal? k = .ok v := by
+  let m := LeanJson.Compat.SMap.ofList r.fields
+  have hwf : m.WF := LeanJson.Compat.SMap.wf_ofList _
+  have hmem : (k, v) ∈ m.entries := by
+    have hg : (LeanJson.Compat.Json.obj m).getObjVal? k = .ok v := RunFailedCause.Recorded.get hm
+    simp only [LeanJson.Compat.Json.getObjVal?] at hg
+    split at hg
+    · rename_i v' hv'
+      injection hg with heqv; subst heqv
+      clear hm hwf
+      change LeanJson.Compat.SMap.lookup k m.entries = some v' at hv'
+      generalize m.entries = es at hv' ⊢
+      induction es with
+      | nil => simp [LeanJson.Compat.SMap.lookup] at hv'
+      | cons p t ih =>
+        unfold LeanJson.Compat.SMap.lookup at hv'
+        split at hv'
+        · simp at hv'; rcases hv' with rfl; simp_all
+        · exact List.mem_cons_of_mem _ (ih hv')
+    · simp at hg
+  have hmem2 : (k, JsonBridge.toLean v) ∈ JsonBridge.toLeanObj m.entries := by
+    clear hm hwf
+    generalize m.entries = es at hmem ⊢
+    induction es with
+    | nil => simp at hmem
+    | cons p t ih =>
+      rcases List.mem_cons.1 hmem with rfl | ht
+      · rw [JsonBridge.toLeanObj.eq_def]; exact List.mem_cons_self ..
+      · rw [JsonBridge.toLeanObj.eq_def]; exact List.mem_cons_of_mem _ (ih ht)
+  have hkeys : (JsonBridge.toLeanObj m.entries).map Prod.fst = m.entries.map Prod.fst := by
+    clear hm hwf hmem hmem2
+    generalize m.entries = es
+    induction es with
+    | nil => rw [JsonBridge.toLeanObj.eq_def]; rfl
+    | cons p t ih => rw [JsonBridge.toLeanObj.eq_def]; simp [ih]
+  have hdist : (JsonBridge.toLeanObj m.entries).Pairwise (fun a b => ¬ compare a.1 b.1 = .eq) := by
+    have hnd : (m.entries.map Prod.fst).Nodup := LeanJson.Compat.SMap.keys_nodup hwf
+    rw [← hkeys] at hnd
+    rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at hnd
+    exact hnd.imp fun h hc => h (Std.compare_eq_iff_eq.mp hc)
+  have hget2 := JsonBridge.ofLean_mkObj_get (JsonBridge.toLeanObj m.entries) k (JsonBridge.toLean v) hdist hmem2
+  have hto : JsonBridge.toLean r.toJson = Lean.Json.mkObj (JsonBridge.toLeanObj m.entries) := by
+    change JsonBridge.toLean (LeanJson.Compat.Json.obj m) = _
+    rw [JsonBridge.toLean.eq_def]
+  rw [hto, hget2, hv]
+
+private theorem str_bridge_compat (s : String) :
+    JsonBridge.ofLean (JsonBridge.toLean (LeanJson.Compat.Json.str s)) = LeanJson.Compat.Json.str s := by
+  rw [JsonBridge.toLean.eq_def, JsonBridge.ofLean.eq_def]
+
+private theorem nat_bridge_compat (n : Nat) :
+    JsonBridge.ofLean (JsonBridge.toLean (n : LeanJson.Compat.Json)) = (n : LeanJson.Compat.Json) := by
+  rw [JsonBridge.toLean.eq_def, JsonBridge.ofLean.eq_def]
+  rfl
+
+private theorem optJ_bridge_compat (o : Option String) :
+    JsonBridge.ofLean (JsonBridge.toLean (RunFailedCause.optJ o)) = RunFailedCause.optJ o := by
+  cases o <;> simp [RunFailedCause.optJ] <;> rw [JsonBridge.toLean.eq_def, JsonBridge.ofLean.eq_def]
+
+private theorem recorded_ofJson_bridge_compat (r : RunFailedCause.Recorded) :
+    RunFailedCause.Recorded.ofJson (JsonBridge.ofLean (JsonBridge.toLean r.toJson)) = some r := by
+  obtain ⟨c, ro⟩ := r
+  have hr := RunFailedCause.optStr_of (recorded_get_bridge_compat ⟨c, ro⟩ (k := "retryOf") (v := RunFailedCause.optJ ro)
+    (by simp [RunFailedCause.Recorded.fields]) (optJ_bridge_compat ro))
+  cases c with
+  | setupStep s e =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.setupStep s e, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "setupStep")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
+    have h2 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.setupStep s e, ro⟩ (k := "step") (v := LeanJson.Compat.Json.str (RunFailedCause.stepName s))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
+    have h3 := RunFailedCause.jnatO_of (recorded_get_bridge_compat ⟨.setupStep s e, ro⟩ (k := "exit") (v := (e : LeanJson.Compat.Json))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge_compat _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, h3, hr, RunFailedCause.stepName_ofName]
+  | badItem =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.badItem, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "badItem")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, hr]
+  | leaseLapsed d h =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.leaseLapsed d h, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "leaseLapsed")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
+    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge_compat ⟨.leaseLapsed d h, ro⟩ (k := "deliveries") (v := (d : LeanJson.Compat.Json))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge_compat _))
+    have h3 := RunFailedCause.optStr_of (recorded_get_bridge_compat ⟨.leaseLapsed d h, ro⟩ (k := "holder") (v := RunFailedCause.optJ h)
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (optJ_bridge_compat h))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, h3, hr]
+  | agentFailed k =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.agentFailed k, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "agentFailed")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
+    have h2 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.agentFailed k, ro⟩ (k := "failure") (v := LeanJson.Compat.Json.str (Outcome.failureName k))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr, RunFailedCause.failureOfName_name]
+  | commitFailed e =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.commitFailed e, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "commitFailed")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
+    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge_compat ⟨.commitFailed e, ro⟩ (k := "exit") (v := (e : LeanJson.Compat.Json))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge_compat _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr]
+  | workerLeftNoReport e =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.workerLeftNoReport e, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "workerLeftNoReport")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
+    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge_compat ⟨.workerLeftNoReport e, ro⟩ (k := "exit") (v := (e : LeanJson.Compat.Json))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge_compat _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr]
+  | orchestratorNoReport e =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.orchestratorNoReport e, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "orchestratorNoReport")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
+    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge_compat ⟨.orchestratorNoReport e, ro⟩ (k := "exit") (v := (e : LeanJson.Compat.Json))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge_compat _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr]
+  | unrecorded =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.unrecorded, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "unrecorded")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, hr]
+
 /-- **What the pool's end wrote is what the event carries**: the report of `WorkOutcome.poolEndCause` gives back exactly the cause it was given. -/
 theorem causeOfReport_poolEnd (kind : String) (r : RunFailedCause.Recorded) :
-    causeOfReport (some (JsonBridge.toLean (WorkOutcome.poolEndCause kind r))) = some r.toJson := by
+    causeOfReport (some (JsonBridge.toLean (WorkOutcome.poolEndCause kind r))) = some (JsonBridge.toLean r.toJson) := by
   have hm1 : (LeanJson.Compat.SMap.ofList [("outcome", WorkOutcome.poolEndCauseOutcome kind r), ("landed", LeanJson.Compat.Json.null)]).get? "outcome" =
       some (WorkOutcome.poolEndCauseOutcome kind r) := by
     simp [LeanJson.Compat.SMap.ofList, LeanJson.Compat.SMap.insert, LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.empty, LeanJson.Compat.SMap.get?, LeanJson.Compat.SMap.lookup]
@@ -261,12 +377,12 @@ theorem causeOfReport_poolEnd (kind : String) (r : RunFailedCause.Recorded) :
     JsonBridge.toLean_getObjVal?_of_wf _ (LeanJson.Compat.SMap.wf_ofList _) "outcome" _ hm1
   have hm2 : (LeanJson.Compat.SMap.ofList [("outcome", LeanJson.Compat.Json.str "blocked"), ("kind", LeanJson.Compat.Json.str "runFailed"),
       ("reason", LeanJson.Compat.Json.str ("the pool ended the item: " ++ kind)), ("citations", LeanJson.Compat.Json.arr #[]),
-      ("cause", JsonBridge.ofLean r.toJson)]).get? "cause" = some (JsonBridge.ofLean r.toJson) := by
+      ("cause", r.toJson)]).get? "cause" = some r.toJson := by
     simp [LeanJson.Compat.SMap.ofList, LeanJson.Compat.SMap.insert, LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.empty, LeanJson.Compat.SMap.get?, LeanJson.Compat.SMap.lookup]
-  have hc : (JsonBridge.toLean (WorkOutcome.poolEndCauseOutcome kind r)).getObjVal? "cause" = .ok (JsonBridge.toLean (JsonBridge.ofLean r.toJson)) :=
+  have hc : (JsonBridge.toLean (WorkOutcome.poolEndCauseOutcome kind r)).getObjVal? "cause" = .ok (JsonBridge.toLean r.toJson) :=
     JsonBridge.toLean_getObjVal?_of_wf _ (LeanJson.Compat.SMap.wf_ofList _) "cause" _ hm2
   unfold causeOfReport
-  simp [ho, hc, WorkOutcome.recorded_ofJson_bridge, Except.toOption]
+  simp [ho, hc, recorded_ofJson_bridge_compat, Except.toOption]
 
 /-- **The event.** The static facts of `base` are carried as they are (an object; anything else carries nothing), except the keys this function decides or measures, which it overwrites: `outcome`, `kind`, `sha`, `landedSha`, `orchestrated`, `spentPico`, `rounds`,
 `calls`, `promptTokens`, `cachedTokens`, `wallS`, (only when the worker measured them) `stagesS`, and `cause` (only for a `runFailed`, from `rj`, the worker's report as JSON, when it carried one). `wallS` is the run's wall time in seconds, measured by the supervisor. -/

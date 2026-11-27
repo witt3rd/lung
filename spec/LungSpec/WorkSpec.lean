@@ -1,6 +1,4 @@
-import Lean.Data.Json
-import Std.Data.TreeMap.Raw.Lemmas
-import Std.Data.TreeMap.Raw.WF
+import LeanJson.Compat
 /-! # LungSpec.WorkSpec: the orchestrator's input spec, from the worker's plan (decision 0043, slice 3, second part)
 
 TODAY `pool/claim` (the orchestrated block, `jq -n --argjson fuse "$fuse_pico" ...`) assembles the spec `lung-orchestrate` reads with one `jq -n` program, and the lander's argv just above it with
@@ -19,7 +17,7 @@ verbatim), `lander_prefix` (the argv starts with `mise exec --` and its tail is 
 
 Not proved: that `Lean.Json.compress` and jq print a number or a string alike (the suite compares them on the corpus), nor anything about the JSON the orchestrator then reads. -/
 namespace LungSpec.WorkSpec
-open Lean
+open LeanJson.Compat
 
 /-- Everything the shell holds when it assembles the spec: the fuse in picodollars, the deadline in milliseconds, the strings, the lander's command, and the agent's launch (argv, directory, environment). -/
 structure Plan where
@@ -55,13 +53,13 @@ def envValue : Option String → Json
   | none => Json.null
 
 /-- The map the environment folds into. -/
-abbrev EnvMap := Std.TreeMap.Raw String Json compare
+abbrev EnvMap := SMap Json
 
 /-- Add one pair: an insert, so a later pair replaces an earlier one of the same key (jq's `.[$k] = $v`). -/
 def envStep (m : EnvMap) (kv : String × Option String) : EnvMap := m.insert kv.1 (envValue kv.2)
 
 /-- The environment object: the pairs inserted in order, from the empty object. -/
-def envObject (l : List (String × Option String)) : Json := Json.obj (l.foldl envStep (∅ : EnvMap))
+def envObject (l : List (String × Option String)) : Json := Json.obj (l.foldl envStep SMap.empty)
 
 /-- A list of strings as a JSON array. -/
 def strArr (l : List String) : Json := Json.arr (l.map Json.str).toArray
@@ -80,16 +78,49 @@ def specWith (revs : List Json) (env : List (String × Option String) → Json) 
 /-- The orchestrator's input spec for a plan. -/
 def spec (p : Plan) : Json := specWith [] envObject p
 
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
 /-- A key that occurs once in a list of members is found in the object `mkObj` makes of it, with that member's value. -/
 theorem mkObj_get (l : List (String × Json)) (k : String) (v : Json)
     (distinct : l.Pairwise (fun a b => ¬ compare a.1 b.1 = .eq)) (mem : (k, v) ∈ l) :
     (Json.mkObj l).getObjVal? k = .ok v := by
-  unfold Json.mkObj Json.getObjVal?
-  have h : (Std.TreeMap.Raw.ofList l compare)[k]? = some v :=
-    Std.TreeMap.Raw.getElem?_ofList_of_mem (k := k) (k' := k) (by simp) distinct mem
-  have h2 : (Std.TreeMap.Raw.ofList l compare).get? k = some v := h
-  simp only [h2]
-  rfl
+  have hnd : (l.map Prod.fst).Nodup := by
+    rw [List.nodup_iff_pairwise_ne, List.pairwise_map]
+    exact distinct.imp fun h heq => h (Std.compare_eq_iff_eq.mpr heq)
+  have key : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest
+    induction rest generalizing m with
+    | nil => intro _ _; rfl
+    | cons p t ih =>
+      intro hnd' hne
+      rw [List.foldl_cons, ih _ (List.nodup_cons.1 hnd').2 (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (k, v) ∈ rest →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v := by
+    intro m rest hnd' hm'
+    induction rest generalizing m with
+    | nil => simp at hm'
+    | cons p t ih =>
+      rw [List.map_cons, List.nodup_cons] at hnd'
+      rcases List.mem_cons.1 hm' with rfl | ht
+      · rw [List.foldl_cons, key _ t hnd'.2 (fun q hq hqk => hnd'.1 (List.mem_map.2 ⟨q, hq, hqk⟩))]
+        exact SMap.get?_insert m k v
+      · exact ih _ hnd'.2 ht
+  exact Json.getObjVal?_obj _ k v (go SMap.empty l hnd mem)
 
 /-- The reviewers member is the empty array, whatever the plan. -/
 theorem spec_reviewers_empty (p : Plan) : (spec p).getObjVal? "reviewers" = .ok (Json.arr #[]) :=
@@ -130,37 +161,31 @@ example : (landerArgv "a  b").take 3 = ["mise", "exec", "--"] ∧ (landerArgv "a
 theorem foldl_wf (l : List (String × Option String)) (m : EnvMap) (h : m.WF) : (l.foldl envStep m).WF := by
   induction l generalizing m with
   | nil => exact h
-  | cons x xs ih => exact ih _ (Std.TreeMap.Raw.WF.insert h)
+  | cons x xs ih => exact ih _ (SMap.wf_insert h x.1 (envValue x.2))
 
 /-- Steps whose keys differ from `k` leave the value at `k` alone. -/
-theorem foldl_other (l : List (String × Option String)) (m : EnvMap) (h : m.WF) (k : String)
-    (other : ∀ q ∈ l, q.1 ≠ k) : (l.foldl envStep m)[k]? = m[k]? := by
+theorem foldl_other (l : List (String × Option String)) (m : EnvMap) (_h : m.WF) (k : String)
+    (other : ∀ q ∈ l, q.1 ≠ k) : (l.foldl envStep m).get? k = m.get? k := by
   induction l generalizing m with
   | nil => rfl
   | cons x xs ih =>
     have hx : x.1 ≠ k := other x (by simp)
     simp only [List.foldl_cons]
-    have hw : (envStep m x).WF := Std.TreeMap.Raw.WF.insert h
-    rw [ih _ hw (fun q hq => other q (by simp [hq]))]
-    unfold envStep
-    rw [Std.TreeMap.Raw.getElem?_insert h]
-    simp [hx]
+    change (xs.foldl envStep (m.insert x.1 (envValue x.2))).get? k = m.get? k
+    rw [ih _ (SMap.wf_insert _h x.1 (envValue x.2)) (fun q hq => other q (by simp [hq]))]
+    exact lookup_insertEntry_ne (Ne.symm hx) m.entries
 
 /-- A repeated key keeps the LAST value: when the pair `(k, v)` is followed only by pairs of other keys, the object holds `v` at `k`. -/
 theorem env_last_wins (pre post : List (String × Option String)) (k : String) (v : Option String)
     (last : ∀ q ∈ post, q.1 ≠ k) :
     (envObject (pre ++ (k, v) :: post)).getObjVal? k = .ok (envValue v) := by
-  have hwf : ((pre ++ (k, v) :: post).foldl envStep (∅ : EnvMap)).WF := foldl_wf _ _ Std.TreeMap.Raw.WF.empty
-  have h1 : ((pre ++ (k, v) :: post).foldl envStep (∅ : EnvMap))[k]? = some (envValue v) := by
+  have h1 : ((pre ++ (k, v) :: post).foldl envStep SMap.empty).get? k = some (envValue v) := by
     rw [List.foldl_append, List.foldl_cons]
-    have hw : (envStep (pre.foldl envStep (∅ : EnvMap)) (k, v)).WF := Std.TreeMap.Raw.WF.insert (foldl_wf _ _ Std.TreeMap.Raw.WF.empty)
+    have hw : (envStep (pre.foldl envStep SMap.empty) (k, v)).WF :=
+      SMap.wf_insert (foldl_wf _ _ SMap.wf_empty) k (envValue v)
     rw [foldl_other post _ hw k last]
-    unfold envStep
-    exact Std.TreeMap.Raw.getElem?_insert_self (foldl_wf _ _ Std.TreeMap.Raw.WF.empty)
-  unfold envObject Json.getObjVal?
-  have h2 : ((pre ++ (k, v) :: post).foldl envStep (∅ : EnvMap)).get? k = some (envValue v) := h1
-  simp only [h2]
-  rfl
+    exact SMap.get?_insert _ k (envValue v)
+  exact Json.getObjVal?_obj _ k (envValue v) h1
 
 /-- Witness: the first `A` is overwritten by the second, and a `null` after a string wins too. -/
 example : (envObject [("A", some "1"), ("B", none), ("A", some "2")]).getObjVal? "A" = .ok (Json.str "2") :=

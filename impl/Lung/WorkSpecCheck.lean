@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.WorkSpec
 /-! # WorkSpec: the spec against the real `jq -n` program of `pool/claim`
 
@@ -9,7 +10,7 @@ order (`Std.TreeMap.Raw`, `compare` on strings, which for UTF-8 is codepoint ord
 
 Two mutants must be caught (the suite fails when they are not): a spec whose reviewers member is not empty, and one that keeps the FIRST value of a repeated environment key. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.WorkSpecCheck
-open LungSpec.WorkSpec Lean
+open LungSpec.WorkSpec LeanJson.Compat
 
 /-- A case's plan with the claim's own variables: the wrapper script, the tool directory and the wall are the three the claim puts in `agent.command`. -/
 structure Case where
@@ -94,7 +95,7 @@ def mutantReviewers (p : Plan) : Json := specWith [Json.str "r1"] envObject p
 
 /-- The environment of a spec that keeps the FIRST value of a repeated key. -/
 def envFirst (l : List (String × Option String)) : Json :=
-  Json.obj (l.foldl (fun (m : EnvMap) kv => m.insertIfNew kv.1 (envValue kv.2)) (∅ : EnvMap))
+  Json.obj (l.foldl (fun (m : EnvMap) kv => if m.contains kv.1 then m else m.insert kv.1 (envValue kv.2)) SMap.empty)
 
 /-- The mutant that keeps the first value of a repeated environment key. -/
 def mutantFirstWins (p : Plan) : Json := specWith [] envFirst p

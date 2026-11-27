@@ -1,11 +1,10 @@
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonBridge
 import LungSpec.WorkSetup
 import LungSpec.WorkSteps
 import LungSpec.Actor
 import LungSpec.JsonRead
 import LungSpec.Outcome
-import Std.Data.TreeMap.Raw.Lemmas
-import Std.Data.TreeMap.Raw.WF
 /-! # RunFailedCause: the typed cause of every `blocked/runFailed`, recorded in the outcome
 
 Study `docs/studies/runfailed-2026-11` (sections 2, 3, 6): 41 outcomes in a week ended `blocked/runFailed`, median 2 seconds, and the outcome said only `runFailed`: the cause was lost on the way to it (it
@@ -18,7 +17,7 @@ was in the reason's prose). This module is the closed type that names it, the ob
 * Proved: `ofJson_toJson` (the round trip), `ofJson_unknown` (an unknown cause name is refused: fail closed), `ofBody_absent`, `ofBody_toJson`, `decodeRaw_withCause`, `withCause_ofBody`, `causeOf_injective` and `causeOf_total` (every producer maps to exactly one constructor, and no producer to `unrecorded`), a witness for each.
 
 Not proved: that the producers call it (wired in `WorkOutcome.poolEndCause`, `PoolEvent.event`, `pool/sql/lung.sql`'s `reap` and `Requeue.sends`); that `Json.compress`/`Json.parse` are inverse on text (the toolchain). -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.RunFailedCause
 open LungSpec WorkSetup
@@ -148,14 +147,54 @@ theorem Recorded.keys_nodup (r : Recorded) : r.keys.Nodup := by
   obtain ⟨c, ro⟩ := r
   cases c <;> simp [Recorded.keys, RunFailedCause.keys]
 
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
+private theorem mkObj_get_compat (l : List (String × Json)) (ks : List String) (hk : l.map Prod.fst = ks) (hl : ks.Nodup)
+    {k : String} {v : Json} (hm : (k, v) ∈ l) : (Json.mkObj l).getObjVal? k = .ok v := by
+  have hnd : (l.map Prod.fst).Nodup := hk ▸ hl
+  have key : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest
+    induction rest generalizing m with
+    | nil => intro _ _; rfl
+    | cons p t ih =>
+      intro hnd' hne
+      rw [List.foldl_cons, ih _ (List.nodup_cons.1 hnd').2 (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (k, v) ∈ rest →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v := by
+    intro m rest hnd' hm'
+    induction rest generalizing m with
+    | nil => simp at hm'
+    | cons p t ih =>
+      rw [List.map_cons, List.nodup_cons] at hnd'
+      rcases List.mem_cons.1 hm' with rfl | ht
+      · rw [List.foldl_cons, key _ t hnd'.2 (fun q hq hqk => hnd'.1 (List.mem_map.2 ⟨q, hq, hqk⟩))]
+        exact SMap.get?_insert m k v
+      · exact ih _ hnd'.2 ht
+  exact Json.getObjVal?_obj _ k v (go SMap.empty l hnd hm)
+
 theorem Recorded.get {r : Recorded} {k : String} {v : Json} (hm : (k, v) ∈ r.fields) : r.toJson.getObjVal? k = .ok v :=
-  Records.mkObj_get r.fields r.keys (by simp [Recorded.fields, Recorded.keys, List.map_append, RunFailedCause.keys_eq]) r.keys_nodup hm
+  mkObj_get_compat r.fields r.keys (by simp [Recorded.fields, Recorded.keys, List.map_append, RunFailedCause.keys_eq]) r.keys_nodup hm
 
 theorem jstrO_of {j : Json} {k s : String} (h : j.getObjVal? k = .ok (Json.str s)) : jstrO j k = some s := by
   simp [jstrO, h, Json.getStr?, Except.toOption, pure, Except.pure]
 
 theorem jnatO_of {j : Json} {k : String} {n : Nat} (h : j.getObjVal? k = .ok (n : Json)) : jnatO j k = some n := by
-  simp [jnatO, h, getNat_coe, Except.toOption]
+  simp [jnatO, h, Json.getNat?_nat, Except.toOption]
 
 theorem optStr_of {j : Json} {k : String} {o : Option String} (h : j.getObjVal? k = .ok (optJ o)) : optStr j k = some o := by
   cases o <;> simp [optJ] at h <;> simp [optStr, h]
@@ -221,45 +260,125 @@ theorem ofBody_of {body : Json} {r : Recorded} (h : body.getObjVal? "cause" = .o
 /-! ## The outcome carries it, and every old reader reads the outcome as before -/
 
 /-- The outcome's object with the cause beside its members. -/
-def withCause (o : VbmWork.Outcome) (r : Recorded) : Json := Json.mkObj (o.fields ++ [("cause", r.toJson)])
+def withCause (o : VbmWork.Outcome) (r : Recorded) : Json :=
+  Json.mkObj (o.fields.map (fun p => (p.1, JsonBridge.ofLean p.2)) ++ [("cause", r.toJson)])
 
 theorem withCause_keys_nodup (o : VbmWork.Outcome) : (o.keys ++ ["cause"]).Nodup := by
   have := o.keys_nodup
   cases o <;> simp [VbmWork.Outcome.keys]
 
 theorem withCause_get_cause (o : VbmWork.Outcome) (r : Recorded) : (withCause o r).getObjVal? "cause" = .ok r.toJson :=
-  Records.mkObj_get (o.fields ++ [("cause", r.toJson)]) (o.keys ++ ["cause"]) (by cases o <;> rfl) (withCause_keys_nodup o) (by simp)
+  mkObj_get_compat (o.fields.map (fun p => (p.1, JsonBridge.ofLean p.2)) ++ [("cause", r.toJson)]) (o.keys ++ ["cause"])
+    (by simp [List.map_append, List.map_map]; cases o <;> rfl) (withCause_keys_nodup o) (by simp)
 
 /-- Every member of the outcome's own object is found in the object with the cause beside it. -/
-theorem withCause_get (o : VbmWork.Outcome) (r : Recorded) {k : String} {v : Json} (hm : (k, v) ∈ o.fields) : (withCause o r).getObjVal? k = .ok v :=
-  Records.mkObj_get (o.fields ++ [("cause", r.toJson)]) (o.keys ++ ["cause"]) (by cases o <;> rfl) (withCause_keys_nodup o) (by simp [hm])
+theorem withCause_get (o : VbmWork.Outcome) (r : Recorded) {k : String} {v : Lean.Json} (hm : (k, v) ∈ o.fields) :
+    (withCause o r).getObjVal? k = .ok (JsonBridge.ofLean v) :=
+  mkObj_get_compat (o.fields.map (fun p => (p.1, JsonBridge.ofLean p.2)) ++ [("cause", r.toJson)]) (o.keys ++ ["cause"])
+    (by simp [List.map_append, List.map_map]; cases o <;> rfl) (withCause_keys_nodup o)
+    (List.mem_append_left _ (List.mem_map.2 ⟨(k, v), hm, rfl⟩))
+
+private theorem toLeanArr_ofLeanArr (l : List Lean.Json) (h : ∀ x ∈ l, JsonBridge.toLean (JsonBridge.ofLean x) = x) :
+    (JsonBridge.toLeanArr (JsonBridge.ofLeanArr l).toList).toList = l := by
+  induction l with
+  | nil => rw [JsonBridge.ofLeanArr.eq_def, JsonBridge.toLeanArr.eq_def]
+  | cons x xs ih =>
+    rw [JsonBridge.ofLeanArr.eq_def]
+    simp only [Array.toList_append, List.singleton_append]
+    rw [JsonBridge.toLeanArr.eq_def]
+    simp only [Array.toList_append, List.singleton_append]
+    rw [h x (List.mem_cons_self ..), ih (fun y hy => h y (List.mem_cons_of_mem _ hy))]
+
+private theorem toLean_ofLean_strArr (as : List String) :
+    JsonBridge.toLean (JsonBridge.ofLean (Lean.Json.arr (as.map Lean.Json.str).toArray)) = Lean.Json.arr (as.map Lean.Json.str).toArray := by
+  have h1 : JsonBridge.ofLean (Lean.Json.arr (as.map Lean.Json.str).toArray) = Json.arr (JsonBridge.ofLeanArr (as.map Lean.Json.str)) := by
+    rw [JsonBridge.ofLean.eq_def]
+  have h2 : JsonBridge.toLean (Json.arr (JsonBridge.ofLeanArr (as.map Lean.Json.str))) =
+      Lean.Json.arr (JsonBridge.toLeanArr (JsonBridge.ofLeanArr (as.map Lean.Json.str)).toList) := by
+    rw [JsonBridge.toLean.eq_def]
+  rw [h1, h2]
+  congr 1
+  apply Array.ext'
+  simpa using toLeanArr_ofLeanArr (as.map Lean.Json.str) (fun x hx => by
+    obtain ⟨s, _, rfl⟩ := List.mem_map.1 hx
+    rw [JsonBridge.ofLean.eq_def, JsonBridge.toLean.eq_def])
+
+private theorem toLean_ofLean_cit_get {e : VbmWork.Citation} {k : String} {v : Lean.Json}
+    (hm : (k, v) ∈ [("call", Lean.Json.str e.call), ("span", Lean.Json.str e.span)])
+    (hv : JsonBridge.toLean (JsonBridge.ofLean v) = v) :
+    (JsonBridge.toLean (JsonBridge.ofLean (VbmWork.Citation.toJson e))).getObjVal? k = .ok v := by
+  have hdist : [("call", Lean.Json.str e.call), ("span", Lean.Json.str e.span)].Pairwise (fun a b => ¬ compare a.1 b.1 = .eq) := by
+    simp only [List.pairwise_cons, List.mem_singleton, forall_eq, List.Pairwise.nil, and_true]
+    decide
+  exact (JsonBridge.toLean_ofLean_mkObj_get _ k v hdist hm).trans (by rw [hv])
+
+private theorem evidenceOf_toLean_ofLean_evJson (ev : List VbmWork.Citation)
+    {j : Lean.Json} (hget : j.getObjVal? "evidence" = .ok (JsonBridge.toLean (JsonBridge.ofLean (LungSpec.Outcome.evJson ev)))) :
+    LungSpec.Outcome.evidenceOf j = some ev := by
+  have h1 : JsonBridge.ofLean (LungSpec.Outcome.evJson ev) = Json.arr (JsonBridge.ofLeanArr (ev.map VbmWork.Citation.toJson)) := by
+    unfold LungSpec.Outcome.evJson
+    rw [JsonBridge.ofLean.eq_def]
+  have h2 : JsonBridge.toLean (Json.arr (JsonBridge.ofLeanArr (ev.map VbmWork.Citation.toJson))) =
+      Lean.Json.arr (JsonBridge.toLeanArr (JsonBridge.ofLeanArr (ev.map VbmWork.Citation.toJson)).toList) := by
+    rw [JsonBridge.toLean.eq_def]
+  unfold LungSpec.Outcome.evidenceOf
+  rw [hget, h1, h2]
+  simp only [Lean.Json.getArr?, pure, Except.pure, Except.toOption]
+  change (JsonBridge.toLeanArr (JsonBridge.ofLeanArr (ev.map VbmWork.Citation.toJson)).toList).toList.mapM LungSpec.Outcome.Evidence.ofJson = some ev
+  clear hget h1 h2 j
+  induction ev with
+  | nil => rw [List.map_nil, JsonBridge.ofLeanArr.eq_def]; simp [JsonBridge.toLeanArr.eq_def]
+  | cons e es ih =>
+    rw [List.map_cons, JsonBridge.ofLeanArr.eq_def]
+    simp only [Array.toList_append, List.singleton_append]
+    rw [JsonBridge.toLeanArr.eq_def]
+    simp only [Array.toList_append, List.singleton_append, List.mapM_cons]
+    have hc : (JsonBridge.toLean (JsonBridge.ofLean (VbmWork.Citation.toJson e))).getObjVal? "call" = .ok (Lean.Json.str e.call) :=
+      toLean_ofLean_cit_get (by simp) (by rw [JsonBridge.ofLean.eq_def, JsonBridge.toLean.eq_def])
+    have hs : (JsonBridge.toLean (JsonBridge.ofLean (VbmWork.Citation.toJson e))).getObjVal? "span" = .ok (Lean.Json.str e.span) :=
+      toLean_ofLean_cit_get (by simp) (by rw [JsonBridge.ofLean.eq_def, JsonBridge.toLean.eq_def])
+    have hev1 : LungSpec.Outcome.Evidence.ofJson (JsonBridge.toLean (JsonBridge.ofLean (VbmWork.Citation.toJson e))) = some e := by
+      simp [LungSpec.Outcome.Evidence.ofJson, LungSpec.Outcome.getS_of hc, LungSpec.Outcome.getS_of hs, pure]
+    rw [hev1, ih]
+    rfl
 
 /-- **Additive: an outcome with the `cause` member decodes to the outcome that was written** (the reader of the kind, the tag and the fields ignores the extra member). -/
-theorem decodeRaw_withCause (o : VbmWork.Outcome) (r : Recorded) : LungSpec.Outcome.decodeRaw (withCause o r) = some o := by
-  have hg : ∀ {k : String} {v : Json}, (k, v) ∈ o.fields → (withCause o r).getObjVal? k = .ok v := fun hm => withCause_get o r hm
-  have hev : LungSpec.Outcome.evidenceOf (withCause o r) = some o.evidence :=
-    LungSpec.Outcome.evidenceOf_of (hg (by cases o <;> simp [VbmWork.Outcome.fields, VbmWork.Outcome.evidence, VbmWork.Outcome.citations]))
+theorem decodeRaw_withCause (o : VbmWork.Outcome) (r : Recorded) : LungSpec.Outcome.decodeRaw (JsonBridge.toLean (withCause o r)) = some o := by
+  have hg : ∀ {k : String} {v : Lean.Json}, (k, v) ∈ o.fields →
+      (JsonBridge.toLean (withCause o r)).getObjVal? k = .ok (JsonBridge.toLean (JsonBridge.ofLean v)) := by
+    intro k v hm
+    let entries := o.fields.map (fun p => (p.1, JsonBridge.ofLean p.2)) ++ [("cause", r.toJson)]
+    have hw : (Json.obj (SMap.ofList entries)).getObjVal? k = .ok (JsonBridge.ofLean v) :=
+      withCause_get o r hm
+    simp only [Json.getObjVal?] at hw
+    split at hw
+    · rename_i v' hv'
+      injection hw with heqv; subst heqv
+      exact JsonBridge.toLean_getObjVal?_of_wf (SMap.ofList entries) (SMap.wf_ofList _) k (JsonBridge.ofLean v) hv'
+    · simp at hw
+  have hev : LungSpec.Outcome.evidenceOf (JsonBridge.toLean (withCause o r)) = some o.evidence :=
+    evidenceOf_toLean_ofLean_evJson o.evidence (hg (by cases o <;> simp [VbmWork.Outcome.fields, VbmWork.Outcome.evidence, VbmWork.Outcome.citations]))
   cases o with
   | done ev =>
-    have ho := LungSpec.Outcome.getS_of (hg (k := "outcome") (v := Json.str "done") (by simp [VbmWork.Outcome.fields]))
+    have ho := LungSpec.Outcome.getS_of (by simpa [JsonBridge.ofLean, JsonBridge.toLean] using hg (k := "outcome") (v := Lean.Json.str "done") (by simp [VbmWork.Outcome.fields]))
     rw [LungSpec.Outcome.decodeRaw_of (t := VbmWork.Tag.done) hev ho]; rfl
   | doneWithAssumptions as ev =>
-    have ho := LungSpec.Outcome.getS_of (hg (k := "outcome") (v := Json.str "done_with_assumptions") (by simp [VbmWork.Outcome.fields]))
-    have ha := LungSpec.Outcome.getL_of (hg (k := "assumptions") (v := Json.arr (as.map Json.str).toArray) (by simp [VbmWork.Outcome.fields]))
+    have ho := LungSpec.Outcome.getS_of (by simpa [JsonBridge.ofLean, JsonBridge.toLean] using hg (k := "outcome") (v := Lean.Json.str "done_with_assumptions") (by simp [VbmWork.Outcome.fields]))
+    have ha := LungSpec.Outcome.getL_of (by simpa [toLean_ofLean_strArr] using hg (k := "assumptions") (v := Lean.Json.arr (as.map Lean.Json.str).toArray) (by simp [VbmWork.Outcome.fields]))
     rw [LungSpec.Outcome.decodeRaw_of (t := VbmWork.Tag.doneWithAssumptions) hev ho]
     simp only [LungSpec.Outcome.decodeBody, ha, Option.bind_some, LungSpec.Outcome.strs_roundtrip, Option.map_some]
     rfl
   | blocked k rs ev =>
-    have ho := LungSpec.Outcome.getS_of (hg (k := "outcome") (v := Json.str "blocked") (by simp [VbmWork.Outcome.fields]))
-    have hk := LungSpec.Outcome.getS_of (hg (k := "kind") (v := Json.str k.name) (by simp [VbmWork.Outcome.fields]))
-    have hr := LungSpec.Outcome.getS_of (hg (k := "reason") (v := Json.str rs) (by simp [VbmWork.Outcome.fields]))
+    have ho := LungSpec.Outcome.getS_of (by simpa [JsonBridge.ofLean, JsonBridge.toLean] using hg (k := "outcome") (v := Lean.Json.str "blocked") (by simp [VbmWork.Outcome.fields]))
+    have hk := LungSpec.Outcome.getS_of (by simpa [JsonBridge.ofLean, JsonBridge.toLean] using hg (k := "kind") (v := Lean.Json.str k.name) (by simp [VbmWork.Outcome.fields]))
+    have hr := LungSpec.Outcome.getS_of (by simpa [JsonBridge.ofLean, JsonBridge.toLean] using hg (k := "reason") (v := Lean.Json.str rs) (by simp [VbmWork.Outcome.fields]))
     rw [LungSpec.Outcome.decodeRaw_of (t := VbmWork.Tag.blocked) hev ho]
     simp only [LungSpec.Outcome.decodeBody, hk, hr, Option.bind_some, VbmWork.Kind.ofName_name, Option.map_some]
     rfl
   | needsClarification q d ev =>
-    have ho := LungSpec.Outcome.getS_of (hg (k := "outcome") (v := Json.str "needs_clarification") (by simp [VbmWork.Outcome.fields]))
-    have hq := LungSpec.Outcome.getS_of (hg (k := "question") (v := Json.str q) (by simp [VbmWork.Outcome.fields]))
-    have hd := LungSpec.Outcome.getS_of (hg (k := "default") (v := Json.str d) (by simp [VbmWork.Outcome.fields]))
+    have ho := LungSpec.Outcome.getS_of (by simpa [JsonBridge.ofLean, JsonBridge.toLean] using hg (k := "outcome") (v := Lean.Json.str "needs_clarification") (by simp [VbmWork.Outcome.fields]))
+    have hq := LungSpec.Outcome.getS_of (by simpa [JsonBridge.ofLean, JsonBridge.toLean] using hg (k := "question") (v := Lean.Json.str q) (by simp [VbmWork.Outcome.fields]))
+    have hd := LungSpec.Outcome.getS_of (by simpa [JsonBridge.ofLean, JsonBridge.toLean] using hg (k := "default") (v := Lean.Json.str d) (by simp [VbmWork.Outcome.fields]))
     rw [LungSpec.Outcome.decodeRaw_of (t := VbmWork.Tag.needsClarification) hev ho]
     simp only [LungSpec.Outcome.decodeBody, hq, hd, Option.bind_some, Option.map_some]
     rfl
@@ -383,16 +502,12 @@ def stampRetry (orig body : String) : String :=
   | .ok j => (stamp orig j).compress
   | .error _ => body
 
-/-- **The stamp is read back**: an object (a well-formed tree, as the parser makes) carries `retryOf` = the original id after stamping, so `itemRetryOf` of the resubmitted item is the original item. -/
-theorem stamp_get (orig : String) (kvs : Std.TreeMap.Raw String Json compare) (wf : kvs.WF) : (stamp orig (.obj kvs)).getObjVal? "retryOf" = .ok (Json.str orig) := by
-  have h1 := Std.TreeMap.Raw.getElem?_insert (cmp := compare) (t := kvs) wf (a := "retryOf") (k := "retryOf") (v := Json.str orig)
-  have h2 : (kvs.insert "retryOf" (Json.str orig)).get? "retryOf" = some (Json.str orig) := by
-    rw [Std.TreeMap.Raw.get?_eq_getElem?, h1]; simp
-  simp only [stamp, Json.getObjVal?, h2]
-  rfl
+/-- **The stamp is read back**: an object (a well-formed map, as the parser makes) carries `retryOf` = the original id after stamping, so `itemRetryOf` of the resubmitted item is the original item. -/
+theorem stamp_get (orig : String) (kvs : SMap Json) (_wf : kvs.WF) : (stamp orig (.obj kvs)).getObjVal? "retryOf" = .ok (Json.str orig) :=
+  Json.getObjVal?_obj _ _ _ (SMap.get?_insert kvs "retryOf" (Json.str orig))
 
-/-- Non-vacuity of `stamp_get`'s hypothesis: an object with a member, built by `insert` into the empty tree, is well formed. -/
-example : (((∅ : Std.TreeMap.Raw String Json compare).insert "p" (Json.num 1))).WF := Std.TreeMap.Raw.WF.insert Std.TreeMap.Raw.WF.emptyc
+/-- Non-vacuity of `stamp_get`'s hypothesis: an object with a member, built by `insert` into the empty map, is well formed. -/
+example : ((SMap.empty : SMap Json).insert "p" (Json.num 1)).WF := SMap.wf_insert SMap.wf_empty "p" (Json.num 1)
 
 /-- **A body that is not an object is carried as it is.** -/
 theorem stamp_other (orig : String) (j : Json) (h : ∀ kvs, j ≠ .obj kvs) : stamp orig j = j := by

@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.WorkLaunch
 /-! # WorkLaunch: the spec against the claim's own lines for the agent's launch
 
@@ -12,7 +13,7 @@ The corpus has 20 fixed cases: no ambient variables, one, many in unsorted order
 
 Two mutants must be caught (the suite fails when they are not): the nulls assigned AFTER the seams (an ambient name that is also a seam is then null), and a launch string without the doppler tail. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.WorkLaunchCheck
-open LungSpec.WorkLaunch LungSpec.WorkSpec Lean
+open LungSpec.WorkLaunch LungSpec.WorkSpec LeanJson.Compat
 
 /-- One case: the ambient variable names of the claim's own environment, the session switch (`ses`), the seams' inputs, and the tool directory. -/
 structure Case where

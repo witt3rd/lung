@@ -93,7 +93,7 @@ def byHand (branchId : Facts → String) (decode : Lean.Json → Except WorkItem
         let sp : WorkSpec.Plan :=
           { fusePico := pico, deadlineMs := f.deadlineMs, workdir := f.workdir, journal := f.journal, scratch := f.scratch, taskId := f.taskId, prompt := pr',
             landCmd := f.landCmd, agentCommand := f.agentCommand, agentCwd := f.agentCwd, agentEnv := env.map (fun kv => (kv.1, some kv.2)) }
-        .ok { branch := WorkBranch.pick f.taken (branchId f), env, prompt := pr', spec := JsonBridge.ofLean (WorkSpec.spec sp) }
+        .ok { branch := WorkBranch.pick f.taken (branchId f), env, prompt := pr', spec := WorkSpec.spec sp }
 
 /-- The honest by-hand plan: the branch is `agent/<id>` and the item is `WorkItem.decode`. -/
 def hand : Case → Except Refusal Plan := byHand (fun f => "agent/" ++ f.taskId) WorkItem.decode
