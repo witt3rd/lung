@@ -1,9 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-
-  type TextSegment =
-    | { kind: "text"; value: string }
-    | { kind: "code"; lang: string; value: string };
+  import Markdown from "../Markdown.svelte";
 
   let {
     role,
@@ -18,37 +15,6 @@
     author?: string | null;
     children?: Snippet;
   } = $props();
-
-  const segments = $derived.by((): TextSegment[] => {
-    if (!content) return [];
-    const parts: TextSegment[] = [];
-    const lines = content.split("\n");
-    let inCode = false;
-    let codeLang = "";
-    let buf: string[] = [];
-
-    for (const line of lines) {
-      if (!inCode && line.startsWith("```")) {
-        if (buf.length > 0) {
-          parts.push({ kind: "text", value: buf.join("\n") });
-          buf = [];
-        }
-        inCode = true;
-        codeLang = line.slice(3).trim();
-      } else if (inCode && line.startsWith("```")) {
-        parts.push({ kind: "code", lang: codeLang, value: buf.join("\n") });
-        buf = [];
-        inCode = false;
-        codeLang = "";
-      } else {
-        buf.push(line);
-      }
-    }
-    if (buf.length > 0) {
-      parts.push(inCode ? { kind: "code", lang: codeLang, value: buf.join("\n") } : { kind: "text", value: buf.join("\n") });
-    }
-    return parts;
-  });
 
   const formattedTime = $derived.by(() => {
     if (timestamp === null || timestamp === undefined || timestamp === "") return null;
@@ -69,15 +35,13 @@
     {/if}
   </header>
 
-  {#if segments.length > 0}
+  {#if content}
     <div class="ae-msg-body">
-      {#each segments as seg, i (i)}
-        {#if seg.kind === "code"}
-          <pre class="ae-code"><code>{seg.value}</code></pre>
-        {:else}
-          <div class="ae-prose">{seg.value}</div>
-        {/if}
-      {/each}
+      {#if role === "assistant"}
+        <Markdown text={content} />
+      {:else}
+        <div class="ae-prose">{content}</div>
+      {/if}
     </div>
   {/if}
 

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Markdown from "../Markdown.svelte";
+
   let {
     text = null,
     tokens = null,
@@ -31,7 +33,7 @@
   {#if open}
     <div class="ae-reasoning-body">
       {#if text}
-        <pre class="ae-reasoning-text">{text}</pre>
+        <Markdown text={text} class="ae-reasoning-md" />
       {:else}
         <span class="ae-muted">Reasoning recorded out of line (digest only).</span>
       {/if}
@@ -85,11 +87,7 @@
     padding: 8px 10px 10px;
     border-top: 1px solid var(--ui-border, var(--lung-border));
   }
-  .ae-reasoning-text {
-    margin: 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font-family: var(--ui-font-mono, var(--lung-font-mono));
+  :global(.ae-reasoning-md) {
     font-size: 12px;
     color: var(--ui-text-muted, var(--lung-text-muted));
   }

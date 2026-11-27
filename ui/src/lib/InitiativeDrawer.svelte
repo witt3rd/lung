@@ -7,6 +7,7 @@
     type InitiativeDetailData,
     type InitiativeRow,
   } from "./gateway";
+  import Markdown from "./Markdown.svelte";
 
   let {
     client,
@@ -124,7 +125,7 @@
         {#if detail.initiative.summary}
           <section class="drawer-section">
             <div class="section-label">Goal &amp; summary</div>
-            <p class="section-body">{detail.initiative.summary}</p>
+            <Markdown text={detail.initiative.summary} class="section-body" />
           </section>
         {/if}
 
@@ -136,10 +137,10 @@
             <dt>Status</dt>
             <dd>{detail.initiative.status}</dd>
             <dt>Next step</dt>
-            <dd>{detail.initiative.next_step || "—"}</dd>
+            <dd><Markdown text={detail.initiative.next_step || "—"} /></dd>
             {#if detail.initiative.next_step_note}
               <dt>Note</dt>
-              <dd>{detail.initiative.next_step_note}</dd>
+              <dd><Markdown text={detail.initiative.next_step_note} /></dd>
             {/if}
             <dt>Waiting on</dt>
             <dd>

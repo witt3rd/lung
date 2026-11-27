@@ -7,6 +7,7 @@
     type AskDetailOption,
   } from "./gateway";
   import Confirmation from "./agent-elements/Confirmation.svelte";
+  import Markdown from "./Markdown.svelte";
 
   let {
     client,
@@ -159,7 +160,7 @@
       {#if detail}
         <section class="drawer-section">
           <div class="section-label">Why this is yours</div>
-          <p class="section-body">{detail.why_yours || "Requires accountable operator judgment."}</p>
+          <Markdown text={detail.why_yours || "Requires accountable operator judgment."} class="section-body" />
         </section>
 
         {#if consequenceEntries.length > 0}
@@ -168,7 +169,7 @@
             <dl class="detail-kv">
               {#each consequenceEntries as [k, v] (k)}
                 <dt>{k}</dt>
-                <dd>{v}</dd>
+                <dd><Markdown text={v} /></dd>
               {/each}
             </dl>
           </section>

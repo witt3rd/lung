@@ -7,6 +7,7 @@
     type IncidentDetailData,
     type ItemDetailData,
   } from "./gateway";
+  import Markdown from "./Markdown.svelte";
 
   interface TimelineStep {
     stage: string;
@@ -267,8 +268,8 @@
               <li class="timeline-step">
                 <span class="badge {step.tone}">{step.stage}</span>
                 <div class="timeline-content">
-                  <div class="timeline-label">{step.label}</div>
-                  <div class="muted mono">{step.detail}</div>
+                  <div class="timeline-label"><Markdown text={step.label} /></div>
+                  <div class="muted mono"><Markdown text={step.detail} /></div>
                 </div>
               </li>
             {/each}

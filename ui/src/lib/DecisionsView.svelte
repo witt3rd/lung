@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { DecisionsLogData } from "./gateway";
+  import Markdown from "./Markdown.svelte";
 
   let {
     data,
@@ -119,31 +120,31 @@
               {#if d.sections.context}
                 <div class="doc-section">
                   <h4>Context</h4>
-                  <p>{d.sections.context}</p>
+                  <Markdown text={d.sections.context} />
                 </div>
               {/if}
               {#if d.sections.decision}
                 <div class="doc-section">
                   <h4>Decision</h4>
-                  <p>{d.sections.decision}</p>
+                  <Markdown text={d.sections.decision} />
                 </div>
               {/if}
               {#if d.sections.consequences}
                 <div class="doc-section">
                   <h4>Consequences</h4>
-                  <p>{d.sections.consequences}</p>
+                  <Markdown text={d.sections.consequences} />
                 </div>
               {/if}
               {#if d.sections.alternatives_considered}
                 <div class="doc-section">
                   <h4>Alternatives considered</h4>
-                  <p>{d.sections.alternatives_considered}</p>
+                  <Markdown text={d.sections.alternatives_considered} />
                 </div>
               {/if}
               {#if d.sections.open_questions}
                 <div class="doc-section">
                   <h4>Open questions</h4>
-                  <p>{d.sections.open_questions}</p>
+                  <Markdown text={d.sections.open_questions} />
                 </div>
               {/if}
               {#if d.design_doc_refs.length > 0}
