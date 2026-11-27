@@ -1,4 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonBridge
 import LungSpec.FleetProject
 import LungSpec.QueueCli
 import LungSpec.QueueConn
@@ -24,7 +25,7 @@ Proved (each beside a non-vacuity witness): `sortSec_perm`, `sortSec_nodupKeys`,
 (absent is a refusal naming the key, zero is refused, a positive whole number is read); `chartersDirOf_env` and `chartersDirOf_none`; `chartersOf_nil`, `chartersOf_unreadable` (a `*.json` file that cannot be read is refused) and `chartersOf_ignores_other` (a file that is not `*.json` is not read);
 `viewOf_nil` (no rows, the view of no rows; the refusal theorems are `FleetProject`'s: `viewBad_rows`, `viewBad_alerts`, `viewOfParsed_refusal_irrelevant`, `viewOfParsed_alerts_nodupKeys`, and the binary's test prints a document with a malformed row); `run_no_bucket` (`run` is `runWith` that prints the document: `fleet-publish` sends it instead, `LungSpec.FleetPublish`; a profile without the key refuses with exit 2, one line on stderr, and neither reads the store nor prints). -/
 namespace LungSpec.FleetViewRun
-open Lean LungSpec.FleetView
+open LeanJson.Compat LungSpec.FleetView
 
 /-! ## The trend bucket: a typed profile field -/
 
@@ -196,17 +197,17 @@ theorem sortSec_nodupKeys (s : Section) (h : nodupKeys s) : nodupKeys (sortSec s
   exact ((sortSec_perm s).map Prod.fst).nodup_iff.2 h
 
 theorem sortSec_sorted (s : Section) : (sortSec s).Pairwise (fun a b => a.1 ≤ b.1) := by
-  have h := List.pairwise_mergeSort (le := fun a b : String × Json => decide (a.1 ≤ b.1))
+  have h := List.pairwise_mergeSort (le := fun a b : String × Lean.Json => decide (a.1 ≤ b.1))
     (fun a b c hab hbc => by simp only [decide_eq_true_eq] at *; exact String.le_trans hab hbc)
     (fun a b => by simpa using String.le_total a.1 b.1) s
   exact h.imp (fun hab => by simpa using hab)
 
 /-- Non-vacuity of the sort lemmas: a section with two keys. -/
-example : nodupKeys [("a", Json.null), ("b", Json.null)] := by decide
+example : nodupKeys [("a", Lean.Json.null), ("b", Lean.Json.null)] := by decide
 
 /-- A section as the document shows it: one `{"key":K,"row":R}` per row, in key order. -/
 def sectionJson (s : Section) : Json :=
-  Json.arr ((sortSec s).map fun p => Json.mkObj [("key", Json.str p.1), ("row", p.2)]).toArray
+  Json.arr ((sortSec s).map fun p => Json.mkObj [("key", Json.str p.1), ("row", JsonBridge.ofLean p.2)]).toArray
 
 theorem sectionJson_size (s : Section) : ∃ a, sectionJson s = Json.arr a ∧ a.size = s.length := by
   refine ⟨_, rfl, ?_⟩
@@ -250,10 +251,10 @@ def noDirText (d : String) : String := s!"lung-queue: fleet-view: the charters d
 def runWith {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) (k : String → m Nat) : m Nat := do
   let home := ServeRun.homeOf (QueueCli.nonEmpty (← p.env "LUNG_HOME")) (← p.env "HOME")
   let prof ← p.readFile (QueueConn.profilePathOf (← p.env "LUNG_HOST_PROFILE") home)
-  match bucketOf (QueueConn.profileJson (prof.getD "")) with
+  let profJ := JsonBridge.ofLean (QueueConn.profileJson (prof.getD ""))
+  match bucketOf profJ with
   | .error w => do p.errLine w; pure QueueCli.exitRefused
   | .ok bucket =>
-  let profJ := QueueConn.profileJson (prof.getD "")
   match retryKindsOf profJ, windowOf profJ with
   | .error w, _ => do p.errLine w; pure QueueCli.exitRefused
   | _, .error w => do p.errLine w; pure QueueCli.exitRefused
@@ -304,7 +305,7 @@ def tracePorts (prof : String) (names : Option (List String)) (snap outs : Excep
 
 /-- A profile without the key: exit 2, ONE line on stderr (the missing key), the store never read, nothing printed. -/
 theorem run_no_bucket (prof : String) (names snap outs ms tenant)
-    (h : bucketOf (QueueConn.profileJson prof) = .error missingText) :
+    (h : bucketOf (JsonBridge.ofLean (QueueConn.profileJson prof)) = .error missingText) :
     (run (tracePorts prof names snap outs ms) tenant).run [] = (QueueCli.exitRefused, [.env "LUNG_HOME", .env "HOME", .env "LUNG_HOST_PROFILE", .readFile "host.json", .errLine missingText]) := by
   have hp : ∀ home, QueueConn.profilePathOf (some "host.json") home = "host.json" := fun home => QueueConn.profilePathOf_env _ _ (by decide)
   simp [run, runWith, tracePorts, h, hp, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]

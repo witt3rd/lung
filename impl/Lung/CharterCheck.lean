@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec
 /-! # The charter gate: every `docs/charters/*.json` decodes, and no two files name the same project (decision 0060)
 
@@ -11,7 +12,7 @@ differ, naming the budgets left out; no sum is made across different windows.
 Test code: not part of what `lung-agent` executes. Nothing is parsed from prose: the files are JSON against a decoder. It shows it can fail with three mutants built in memory: a file with no project (refused, naming
 `project`), a budget whose amount is not a number (refused, naming `budget.amountPico`) and a project named by two files (each file alone decodes; the refusal names the project and both file names). -/
 namespace Lung.CharterCheck
-open Lean LungSpec.Charter
+open LeanJson.Compat LungSpec.Charter
 
 /-- The directory of the charter files. -/
 def dir : System.FilePath := "docs/charters"

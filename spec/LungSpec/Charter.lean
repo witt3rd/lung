@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # LungSpec.Charter: a project's mutable goals, budget and autonomy as data, with history (decisions 0053, 0055)
 
 The owner's rule (0055): budgets and goals are per-project DATA, set by the owner and mutable at any time, never fixed in code and never a default of ours. This module states the record
@@ -17,7 +17,7 @@ Proved, each beside a non-vacuity witness: `decode_refuses_missing_project`, `de
 
 Not proved: that the keys read are the ones a given writer emits, nor anything about how a number is printed. -/
 namespace LungSpec.Charter
-open Lean
+open LeanJson.Compat
 
 /-- A spend ceiling: pico-dollars per rolling window of seconds. Both are data. -/
 structure Budget where
