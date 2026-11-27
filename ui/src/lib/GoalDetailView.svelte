@@ -12,6 +12,7 @@
   import InitiativeDrawer from "./InitiativeDrawer.svelte";
   import DecisionDrawer from "./DecisionDrawer.svelte";
   import IncidentDrawer from "./IncidentDrawer.svelte";
+  import { shortTaskTitle } from "./taskTitle";
 
   let {
     client,
@@ -202,7 +203,7 @@
               <button type="button" class="detail-row" onclick={() => openItem(item.item_id)}>
                 <div class="row-left">
                   <span class="badge running">{item.host || "worker"}</span>
-                  <span class="one-line">{item.title || item.slug}</span>
+                  <span class="one-line">{shortTaskTitle(item.title) || item.slug}</span>
                 </div>
                 <div class="row-right muted mono">
                   <span>{formatDuration(item.age_seconds)}</span>
@@ -231,7 +232,7 @@
               <button type="button" class="waiting-head" onclick={() => openItem(item.item_id)}>
                 <span class="row-left">
                   <span class="badge {iniBadgeClass(item.status)}">{item.status}</span>
-                  <span class="one-line">{item.title || item.slug}</span>
+                  <span class="one-line">{shortTaskTitle(item.title) || item.slug}</span>
                 </span>
                 <span class="muted mono">{item.slug} · p{item.priority}</span>
               </button>
@@ -246,10 +247,10 @@
                             type="button"
                             class="dep-chip"
                             onclick={() => openItem(dep.item_id)}
-                            title={dep.title}
+                            title={shortTaskTitle(dep.title) || dep.slug}
                           >
                             <span class="badge {iniBadgeClass(dep.status)}">{dep.status}</span>
-                            <span class="chip-title">{dep.title || dep.slug}</span>
+                            <span class="chip-title">{shortTaskTitle(dep.title) || dep.slug}</span>
                           </button>
                         {/each}
                       </div>
@@ -264,10 +265,10 @@
                             type="button"
                             class="dep-chip"
                             onclick={() => openItem(ds.item_id)}
-                            title={ds.title}
+                            title={shortTaskTitle(ds.title) || ds.slug}
                           >
                             <span class="badge {iniBadgeClass(ds.status)}">{ds.status}</span>
-                            <span class="chip-title">{ds.title || ds.slug}</span>
+                            <span class="chip-title">{shortTaskTitle(ds.title) || ds.slug}</span>
                           </button>
                         {/each}
                       </div>

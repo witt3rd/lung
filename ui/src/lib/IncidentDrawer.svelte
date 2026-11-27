@@ -8,6 +8,7 @@
     type ItemDetailData,
   } from "./gateway";
   import Markdown from "./Markdown.svelte";
+  import { shortTaskTitle, taskBriefBody } from "./taskTitle";
 
   interface TimelineStep {
     stage: string;
@@ -98,7 +99,7 @@
       } else if (itemDetail.item.status === "claimed") {
         steps.push({
           stage: "Running",
-          label: itemDetail.item.title || itemDetail.item.id,
+          label: shortTaskTitle(itemDetail.item.title) || itemDetail.item.slug || itemDetail.item.id,
           detail: `status: ${itemDetail.item.status}`,
           tone: "running",
         });
@@ -144,13 +145,13 @@
       steps.push({
         stage: "Blocked",
         label: `${incidentDetail.occurrences.length} occurrence(s) · ${inc.pattern_key}`,
-        detail: inc.title,
+        detail: shortTaskTitle(inc.title) || inc.pattern_key,
         tone: "blocked",
       });
       if (incidentDetail.fix_item) {
         steps.push({
           stage: "Remediation",
-          label: incidentDetail.fix_item.title || incidentDetail.fix_item.slug,
+          label: shortTaskTitle(incidentDetail.fix_item.title) || incidentDetail.fix_item.slug,
           detail: `${incidentDetail.fix_item.item_id} (${incidentDetail.fix_item.status})`,
           tone: incidentDetail.fix_item.status === "landed" ? "ready" : "warn",
         });
@@ -235,7 +236,7 @@
               <span class="badge">{incidentDetail.occurrences.length} occurrences</span>
               <span class="badge mono">{incidentDetail.incident.pattern_key}</span>
             </div>
-            <h3>{incidentDetail.incident.title}</h3>
+            <h3>{shortTaskTitle(incidentDetail.incident.title) || incidentDetail.incident.incident_id}</h3>
             <div class="muted mono">{incidentDetail.incident.incident_id}</div>
           {:else if itemDetail}
             <div class="badge-row">
@@ -245,7 +246,7 @@
                 <span class="badge mono">{itemDetail.item.initiative_slug}</span>
               {/if}
             </div>
-            <h3>{itemDetail.item.title || itemDetail.item.slug}</h3>
+            <h3>{shortTaskTitle(itemDetail.item.title) || itemDetail.item.slug}</h3>
             <div class="muted mono">{itemDetail.item.id}</div>
           {:else}
             <h3>{incidentId ? `Incident ${incidentId}` : `Task ${itemId}`}</h3>
@@ -278,6 +279,18 @@
       {/if}
 
       {#if itemDetail}
+        {@const brief = taskBriefBody(itemDetail.item.title)}
+        {#if brief}
+          <section class="drawer-section">
+            <details class="brief-details">
+              <summary class="brief-summary">Task brief</summary>
+              <div class="brief-body">
+                <Markdown text={brief} />
+              </div>
+            </details>
+          </section>
+        {/if}
+
         <section class="drawer-section">
           <div class="section-label">Item details</div>
           <dl class="detail-kv">
@@ -460,6 +473,28 @@
     background: var(--lung-surface-muted);
     border: 1px solid var(--lung-border);
     font-size: 12px;
+  }
+  .brief-details {
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 8px 12px;
+  }
+  .brief-summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--lung-text-muted);
+    user-select: none;
+  }
+  .brief-details[open] .brief-summary {
+    color: var(--lung-text);
+    margin-bottom: 10px;
+  }
+  .brief-body {
+    font-size: 13px;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .drawer-actions {
     padding-top: 12px;

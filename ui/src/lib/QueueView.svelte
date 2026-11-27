@@ -1,5 +1,7 @@
 <script lang="ts">
   import { formatDuration, formatPicoUsd, type FleetData, type QueueRow } from "./gateway";
+  import Markdown from "./Markdown.svelte";
+  import { shortTaskTitle, taskBriefBody } from "./taskTitle";
 
   let {
     data,
@@ -37,15 +39,6 @@
   const endIdx = $derived(Math.min(offset + rows.length, total));
   const hasPrev = $derived(offset > 0);
   const hasNext = $derived(offset + limit < total);
-
-  function formatTaskTitle(raw: string): string {
-    const firstLine = raw.split(/\r?\n/, 1)[0] ?? "";
-    const itemIdx = firstLine.indexOf("ITEM:");
-    const clean = (itemIdx >= 0 ? firstLine.slice(0, itemIdx) : firstLine).trim();
-    const text = clean || firstLine.trim() || raw.trim();
-    if (text.length <= 100) return text;
-    return `${text.slice(0, 99).trimEnd()}…`;
-  }
 
   function stateLabel(state: QueueRow["state"]): string {
     if (state === "ready" || state === "held") return "pending";
@@ -139,7 +132,7 @@
         {#each rows as row (row.id)}
           <tr class="clickable-row" onclick={() => selectRow(row)}>
             <td>
-              <div class="row-title">{formatTaskTitle(row.title)}</div>
+              <div class="row-title">{shortTaskTitle(row.title, 100)}</div>
               <div class="muted mono">{row.id}</div>
             </td>
             <td class="mono">{row.project}</td>
@@ -176,15 +169,24 @@
     <div class="drawer">
       <div class="panel-head">
         <div>
-          <h3>{formatTaskTitle(selectedItem.title)}</h3>
+          <h3>{shortTaskTitle(selectedItem.title, 100)}</h3>
           <div class="muted mono">{selectedItem.id}</div>
         </div>
         <button type="button" class="btn-ghost btn-sm" onclick={() => (selectedItem = null)}>Close</button>
       </div>
 
+      {#if taskBriefBody(selectedItem.title)}
+        <details class="brief-details">
+          <summary class="brief-summary">Task brief</summary>
+          <div class="brief-body">
+            <Markdown text={taskBriefBody(selectedItem.title)} />
+          </div>
+        </details>
+      {/if}
+
       <dl class="detail-kv">
-        <dt>Prompt</dt>
-        <dd class="detail-prompt">{selectedItem.title || "—"}</dd>
+        <dt>Title</dt>
+        <dd>{shortTaskTitle(selectedItem.title) || "—"}</dd>
         <dt>Status</dt>
         <dd><span class="badge {stateBadgeClass(selectedItem.state)}">{selectedItem.state} ({stateLabel(selectedItem.state)})</span></dd>
         <dt>Project</dt>
@@ -298,8 +300,27 @@
     overflow-wrap: break-word;
     word-break: normal;
   }
-  .detail-prompt {
-    white-space: pre-wrap;
+  .brief-details {
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 8px 12px;
+  }
+  .brief-summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--lung-text-muted);
+    user-select: none;
+  }
+  .brief-details[open] .brief-summary {
+    color: var(--lung-text);
+    margin-bottom: 10px;
+  }
+  .brief-body {
+    font-size: 13px;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
   .drawer-actions {
     padding-top: 12px;

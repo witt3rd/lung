@@ -11,6 +11,7 @@
   } from "./gateway";
   import DecisionDrawer from "./DecisionDrawer.svelte";
   import IncidentDrawer from "./IncidentDrawer.svelte";
+  import { shortTaskTitle } from "./taskTitle";
 
   export type NavTarget = "needs-you" | "queue" | "goals";
 
@@ -122,7 +123,7 @@
   function healingTitle(entry: TodaySelfHealingItem): string {
     if (entry.kind === "incident") {
       const fix = entry.resolved_by_commit ? ` -> fixed in ${entry.resolved_by_commit}` : "";
-      return `${entry.title} (${entry.occurrence_count}x)${fix}`;
+      return `${shortTaskTitle(entry.title)} (${entry.occurrence_count}x)${fix}`;
     }
     const from = entry.supersedes_item_id ? `${entry.supersedes_item_id} -> ` : "";
     const commit = entry.resolved_by_commit ? ` (${entry.resolved_by_commit})` : "";
@@ -236,7 +237,7 @@
                 <span class="badge" class:warn={item.kind === "ask"} class:blocked={item.kind !== "ask"}>
                   {attentionLabel(item)}
                 </span>
-                <span class="attention-title">{item.title}</span>
+                <span class="attention-title">{shortTaskTitle(item.title)}</span>
               </span>
               <span class="muted mono">{item.id} · {attentionMeta(item)}</span>
             </button>
