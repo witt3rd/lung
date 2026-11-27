@@ -6,12 +6,14 @@
     type ChatSessionRow,
     type DecisionsLogData,
     type FleetData,
+    type GoalsViewData,
     type HealthzResult,
     type ProjectProviders,
     type RegisterData,
     type TodayData,
   } from "./lib/gateway";
   import TodayView from "./lib/TodayView.svelte";
+  import GoalsView from "./lib/GoalsView.svelte";
   import NeedsYouView from "./lib/NeedsYouView.svelte";
   import InitiativesView from "./lib/InitiativesView.svelte";
   import QueueView from "./lib/QueueView.svelte";
@@ -22,6 +24,7 @@
 
   type NavTab =
     | "today"
+    | "goals"
     | "needs-you"
     | "chat"
     | "initiatives"
@@ -45,6 +48,7 @@
   let lastRawPayload = $state.raw<unknown>(null);
 
   let todayData = $state.raw<TodayData | null>(null);
+  let goalsData = $state.raw<GoalsViewData | null>(null);
   let asksData = $state.raw<AskRow[] | null>(null);
   let registerData = $state.raw<RegisterData | null>(null);
   let queueData = $state.raw<FleetData | null>(null);
@@ -83,8 +87,16 @@
     errorMsg = null;
     try {
       if (activeTab === "today") {
-        const res = await client.today();
+        const [res, goalsRes] = await Promise.all([
+          client.today(),
+          client.goals().catch(() => null),
+        ]);
         todayData = res.data;
+        if (goalsRes) goalsData = goalsRes.data;
+        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeTab === "goals") {
+        const res = await client.goals();
+        goalsData = res.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
       } else if (activeTab === "needs-you") {
         const res = await client.decisions();
@@ -224,6 +236,17 @@
         <button
           type="button"
           class="nav-item"
+          class:active={activeTab === "goals"}
+          onclick={() => (activeTab = "goals")}
+        >
+          <span>Goals &amp; Priorities</span>
+          {#if goalsData && goalsData.goals.length > 0}
+            <span class="nav-badge">{goalsData.goals.length}</span>
+          {/if}
+        </button>
+        <button
+          type="button"
+          class="nav-item"
           class:active={activeTab === "needs-you"}
           onclick={() => (activeTab = "needs-you")}
         >
@@ -339,9 +362,17 @@
         <TodayView
           {client}
           data={todayData}
+          goals={goalsData}
           {cancellingId}
           onNavigate={(tab) => (activeTab = tab)}
           onCancel={runCancel}
+          onRefresh={loadActiveTab}
+          onAskSteward={openStewardWithContext}
+        />
+      {:else if activeTab === "goals"}
+        <GoalsView
+          {client}
+          data={goalsData}
           onRefresh={loadActiveTab}
           onAskSteward={openStewardWithContext}
         />

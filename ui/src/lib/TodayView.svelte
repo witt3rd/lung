@@ -1,7 +1,10 @@
 <script lang="ts">
   import {
     formatDuration,
+    formatPicoUsd,
     GatewayClient,
+    type GoalOverviewRow,
+    type GoalsViewData,
     type TodayAttentionItem,
     type TodayData,
     type TodaySelfHealingItem,
@@ -9,11 +12,12 @@
   import DecisionDrawer from "./DecisionDrawer.svelte";
   import IncidentDrawer from "./IncidentDrawer.svelte";
 
-  export type NavTarget = "needs-you" | "queue";
+  export type NavTarget = "needs-you" | "queue" | "goals";
 
   let {
     client,
     data,
+    goals = null,
     cancellingId,
     onNavigate,
     onCancel,
@@ -22,12 +26,40 @@
   }: {
     client: GatewayClient;
     data: TodayData | null;
+    goals?: GoalsViewData | null;
     cancellingId: string | null;
     onNavigate: (tab: NavTarget) => void;
     onCancel: (id: string) => Promise<void>;
     onRefresh: () => Promise<void>;
     onAskSteward: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
   } = $props();
+
+  const topGoals = $derived.by(() => {
+    const list = [...(goals?.goals ?? [])];
+    list.sort((a, b) => a.priority - b.priority || a.slug.localeCompare(b.slug));
+    return list.slice(0, 4);
+  });
+
+  const goalTotals = $derived.by(() => {
+    let workers = 0;
+    let spend24h = 0n;
+    for (const g of goals?.goals ?? []) {
+      workers += g.allocation.active_workers;
+      spend24h += BigInt(g.allocation.spend_24h_pico);
+    }
+    return { workers, spend24h };
+  });
+
+  function goalSharePct(g: GoalOverviewRow): number {
+    if (goalTotals.workers > 0) {
+      return Math.round((g.allocation.active_workers / goalTotals.workers) * 100);
+    }
+    if (goalTotals.spend24h > 0n) {
+      return Number((BigInt(g.allocation.spend_24h_pico) * 100n) / goalTotals.spend24h);
+    }
+    const count = goals?.goals.length ?? 0;
+    return count > 0 ? Math.round(100 / count) : 0;
+  }
 
   let confirmCancelId = $state<string | null>(null);
   let selectedAsk = $state<{ id: string; title: string; reason_code: string; priority_rank?: number } | null>(null);
@@ -135,6 +167,44 @@
       <div class="kpi-value">{data.kpis.spend_24h_usd}</div>
       <div class="kpi-context">dollars spent in last 24 hours</div>
     </div>
+  </section>
+
+  <section class="panel priorities-strip" aria-label="Active priorities and allocation">
+    <div class="panel-head">
+      <div>
+        <h2>Active Priorities &amp; Allocation</h2>
+        <p class="muted">Top priorities, horizon, and where active workers and 24h spend are going.</p>
+      </div>
+      <button type="button" class="link-btn" onclick={() => onNavigate("goals")}>
+        Manage Priorities →
+      </button>
+    </div>
+    {#if !goals}
+      <p class="muted">Priority allocation unavailable.</p>
+    {:else if topGoals.length === 0}
+      <p class="muted">No goals configured yet.</p>
+    {:else}
+      <div class="priorities-grid">
+        {#each topGoals as g (g.goal_id)}
+          {@const pct = goalSharePct(g)}
+          <div class="priority-pill">
+            <div class="row-between">
+              <span class="prio-tag">P{g.priority}</span>
+              <span class="muted">{g.horizon || "ongoing"}</span>
+            </div>
+            <div class="priority-title">{g.title}</div>
+            <div class="priority-bar" aria-label={`${pct}% share`}>
+              <div class="priority-fill" style={`width: ${Math.max(0, Math.min(100, pct))}%`}></div>
+            </div>
+            <div class="priority-meta muted">
+              <span>{g.allocation.active_workers} workers</span>
+              <span>· {formatPicoUsd(g.allocation.spend_24h_pico)} (24h)</span>
+              <span>· {g.initiatives.total} init</span>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </section>
 
   <section class="panel" aria-label="Needs you">
@@ -392,5 +462,51 @@
   }
   .link-btn:hover {
     color: var(--lung-text);
+  }
+  .priorities-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+  }
+  .priority-pill {
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 12px 14px;
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+  .prio-tag {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--lung-accent);
+  }
+  .priority-title {
+    font-weight: 600;
+    font-size: 13px;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .priority-bar {
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--lung-bg);
+    border: 1px solid var(--lung-border);
+    overflow: hidden;
+  }
+  .priority-fill {
+    height: 100%;
+    background: var(--lung-accent);
+    border-radius: 999px;
+  }
+  .priority-meta {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
   }
 </style>
