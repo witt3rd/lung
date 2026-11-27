@@ -208,6 +208,18 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
       | .error r => do IO.eprintln (LungSpec.ServeRun.refusalLine r); return 2
     let id := plan.id
     say me (LungSpec.ServeRun.claimedLine id plan.msg plan.gen lease)
+    let bodyJson := (j.getObjVal? "body").toOption.getD Json.null
+    if LungSpec.ServeRead.isStewardWakeBody bodyJson then
+      let wakeFile := s!"{home}/wake-{plan.msg}-{plan.gen}.json"
+      IO.FS.writeFile wakeFile (bodyJson.compress ++ "\n")
+      let envArr := if profilePath.isEmpty || profilePath == "@db" then #[] else #[("LUNG_HOST_PROFILE", some profilePath)]
+      let out ← IO.Process.output { cmd := "lung-steward", args := #["--wake-file", wakeFile], env := envArr }
+      try IO.FS.removeFile wakeFile catch _ => pure ()
+      let outcomeJson := if out.exitCode == 0 then "{\"outcome\":\"done\",\"kind\":\"steward\"}"
+        else (Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "stewardFailed"), ("what", Json.str out.stderr.trimAscii.toString)]).compress
+      discard <| Lung.PoolQueue.finish conn queue plan.msg plan.gen outcomeJson
+      say me (LungSpec.ServeRun.endedLine id out.exitCode)
+      return 0
     let runDir := LungSpec.ServeRun.recordDir home id
     let here ← System.FilePath.pathExists runDir
     if let some l := LungSpec.ServeTick.alreadySay id here then

@@ -291,6 +291,24 @@ sreset; cp "$T/show.sweep" "$T/show.out"; : > "$T/snapshot"; tick_as "$T/profile
 sreset; cp "$T/show.sweep" "$T/show.out"; touch "$T/show.fail"; : > "$T/snapshot"; tick_as "$T/profile.sweep.json" && ran_case || fail "a failed listing: serve failed"
 ! grep -q ' stop ' "$T/sysctl.log" && ran_case || fail "a listing that failed stopped a scope"
 for p in $WPIDS; do kill -KILL -- -$p 2>/dev/null || true; done; WPIDS=""
+# a steward wake item (`kind = "outcome_wake"`) is claimed by any host and invokes `lung-steward --wake-file`, then finishes the wake
+cat > "$T/bin/lung-steward" <<STW
+#!/bin/sh
+echo "\$*" > "$T/steward.args"
+[ "\$2" ] && cat "\$2" > "$T/steward.wake"
+echo '{"mode":"shadow","proposals_written":0,"report_sent":false,"successor_posted":false}'
+STW
+chmod +x "$T/bin/lung-steward"
+wake_body='{"id":"wake1","kind":"outcome_wake","to":"steward:lung","steward":"steward:lung","project":"lung","project_id":"lung","item_id":"item9","gen":1,"outcome_kind":"landed","at_us":1000,"deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":1}'
+printf '{"msg_id":99,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at":1000,"vt_at":1000,"db_now":2000,"body":%s}
+' "$wake_body" > "$T/snap.wake"
+printf '{"msg_id":99,"gen":1,"body":%s}
+' "$wake_body" > "$T/claim.wake"
+cp "$T/claim.item" "$T/claim.item.orig"
+reset; rm -f "$T/steward.args" "$T/steward.wake"; cp "$T/snap.wake" "$T/snapshot"; cp "$T/claim.wake" "$T/claim.item"
+serve && ran_case || fail "steward wake: serve failed"
+grep -q -- "--wake-file" "$T/steward.args" && [ "$(jq -r .steward "$T/steward.wake")" = "steward:lung" ] && [ "$(count lung.finish)" = 1 ] && ran_case || fail "serve did not invoke lung-steward and finish the wake"
+cp "$T/claim.item.orig" "$T/claim.item"
 # an off host reads no queue at all
 reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"
 [ ! -e "$T/log" ] && ran_case || fail "an off host read the queue"

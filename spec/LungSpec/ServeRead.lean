@@ -39,15 +39,29 @@ def natOf (j : Json) (k : String) : Except Refusal Nat :=
     | .ok n => .ok n
     | .error _ => .error (.wrongType k)
 
-/-- **The claim**: the tick's line and the host that claimed it. -/
+/-- **The claim**: the tick's line and the host that claimed it.
+    Steward wakes (`kind = "outcome_wake" | "timer_wake" | "ask_answered" | "wake_hint"`) carry `steward` and `project` without `intent`; accept them with `intent := kind`. -/
 def claimOf (host : String) (line : Json) : Except Refusal ServePlan.Claim := do
   let id ← strOf line "claimed"
   let msg ← natOf line "msg"
   let gen ← natOf line "gen"
   let some body := field line "body" | .error (.missing "body")
   let project ← strOf body "project"
-  let intent ← strOf body "intent"
+  let intent ← match field body "intent" with
+    | some _ => strOf body "intent"
+    | none =>
+      match field body "kind" with
+      | some (Json.str k) =>
+        if k == "outcome_wake" || k == "timer_wake" || k == "ask_answered" || k == "wake_hint" then .ok k
+        else .error (.missing "intent")
+      | _ => .error (.missing "intent")
   pure { id, msg, gen, project, intent, host }
+
+/-- True when a claimed item's `body` is a steward wake message rather than a worker task. -/
+def isStewardWakeBody (body : Json) : Bool :=
+  match field body "kind" with
+  | some (Json.str k) => k == "outcome_wake" || k == "timer_wake" || k == "ask_answered" || k == "wake_hint"
+  | _ => false
 
 /-- A line the tick could print. -/
 def witnessLine : Json :=
@@ -63,5 +77,11 @@ theorem claimOf_refuses_no_project :
 
 theorem claimOf_refuses_wrong_type :
     claimOf "h1" (Json.mkObj [("claimed", "i"), ("msg", "nine"), ("gen", 1)]) = .error (.wrongType "msg") := by rfl
+
+theorem claimOf_steward_wake :
+    ∃ c, claimOf "h1" (Json.mkObj [("claimed", "w1"), ("msg", 2), ("gen", 1),
+      ("body", Json.mkObj [("kind", "outcome_wake"), ("steward", "steward:proj"), ("project", "proj")])]) = .ok c ∧
+      c.intent = "outcome_wake" ∧ isStewardWakeBody (Json.mkObj [("kind", "outcome_wake")]) = true := by
+  refine ⟨⟨"w1", 2, 1, "proj", "outcome_wake", "h1"⟩, by rfl, rfl, rfl⟩
 
 end LungSpec.ServeRead

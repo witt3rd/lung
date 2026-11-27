@@ -5,9 +5,10 @@
 #   * `lung-queue finish` records the outcome AND posts exactly one `outcome_wake` to `inbox_<steward>` (idempotent on retry),
 #   * `lung.reap` on an exhausted item posts exactly one `outcome_wake` (kind `blocked`) to `inbox_<steward>`,
 #   * `lung-steward` consumes the emitted `outcome_wake` cleanly.
-# - With no steward registered for the project:
-#   * `lung-queue send pool` attaches no `reply_to`,
-#   * `lung-queue finish` posts zero wake messages.
+# - With NO steward registered for the project (implicit steward `steward:<project>`):
+#   * `lung-queue send pool` attaches `reply_to = steward:<project>`,
+#   * `lung-queue finish` unconditionally posts an `outcome_wake` to `pool` addressed to `steward:<project>`,
+#   * A second `finish` for the same project while the wake is pending coalesces (no duplicate wake).
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -81,14 +82,22 @@ runq open inbox_owner >/dev/null
 
 PROJ_ID="00000000-0000-7000-8000-000000000001"
 
-# 1. With NO steward registered: send attaches no reply_to, finish posts no wake
-runq send pool "item-no-steward" '{"project":"unreg","retries":1}' >/dev/null
-cl0=$(runq claim pool "item-no-steward" 30)
-[ "$(jq -r '.body.reply_to // "none"' <<<"$cl0")" = "none" ] && ran_case || fail "unregistered project got reply_to: $cl0"
+# 1. With NO steward registered: implicit steward `steward:<project>` is attached and woken unconditionally (coalesced)
+runq send pool "item-implicit-1" '{"project":"unreg","retries":1}' >/dev/null
+runq send pool "item-implicit-2" '{"project":"unreg","retries":1}' >/dev/null
+cl0=$(runq claim pool "item-implicit-1" 30)
+[ "$(jq -r '.body.reply_to // "none"' <<<"$cl0")" = "steward:unreg" ] && ran_case || fail "unregistered project did not get implicit steward:unreg reply_to: $cl0"
 m0=$(jq -r '.msg_id' <<<"$cl0"); g0=$(jq -r '.gen' <<<"$cl0")
 runq finish pool "$m0" "$g0" '{"outcome":"landed","kind":"verified"}' >/dev/null
-w0=$(runq snapshot inbox_steward_proj | wc -l | tr -d ' ')
-[ "$w0" = "0" ] && ran_case || fail "unregistered project finish posted $w0 wakes"
+cl0b=$(runq claim pool "item-implicit-2" 30)
+m0b=$(jq -r '.msg_id' <<<"$cl0b"); g0b=$(jq -r '.gen' <<<"$cl0b")
+runq finish pool "$m0b" "$g0b" '{"outcome":"landed","kind":"verified"}' >/dev/null
+w0=$(runq snapshot pool | jq -s '[.[] | select(.body.kind == "outcome_wake" and .body.steward == "steward:unreg")] | length')
+[ "$w0" = "1" ] && ran_case || fail "expected 1 coalesced outcome_wake for steward:unreg, got $w0"
+wk0=$(runq claim pool - 30)
+jq -e '.body.kind == "outcome_wake" and .body.to == "steward:unreg" and .body.steward == "steward:unreg" and .body.project == "unreg"' <<<"$wk0" >/dev/null && ran_case || fail "unexpected implicit outcome_wake payload: $wk0"
+wm0=$(jq -r '.msg_id' <<<"$wk0"); wg0=$(jq -r '.gen' <<<"$wk0")
+runq finish pool "$wm0" "$wg0" '{"outcome":"done","kind":"steward"}' >/dev/null
 
 # 2. Register steward for project 'proj1'
 docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c "select lung.register_steward('proj1', '$PROJ_ID'::uuid, 'steward_proj');" >/dev/null

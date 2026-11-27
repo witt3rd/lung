@@ -411,6 +411,15 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Plan:** accept, because it is our own binary built from the same tree under the same gates, and the alternative (linking the worker into the dispatcher) put the interpreter's decisions into a second binary's closure (measured: lung-dispatch 2,521 to 8,398 deciding nodes, which is also why `serve` is its own binary). The installed copy's agreement with the tree is the roll's job; a marker string check per host is how it is verified today.
 - **Covers:** `tool:lung-work`
 
+### T52. lung-steward, our own binary, run by `lung-serve`
+- **What:** `lung-serve` claims steward wake items (`kind` in `outcome_wake`, `timer_wake`, `ask_answered`, `wake_hint`) alongside regular work items and runs `lung-steward --wake-file <path>`, then finishes the wake item in `lung.finish`.
+- **Enters:** `impl/Lung/ServeMain.lean` (`serve`); `spec/LungSpec/ServeRead.lean` (`isStewardWakeBody`); `~/.lung/pool/bin/lung-steward`.
+- **Assumes:** no written contract beyond `spec/LungSpec/StewardRun.lean`: the installed `lung-steward` is built from this tree under the same gates and writes its proposals/reports to Postgres.
+- **Test:** `scripts/test_serve.sh` (a steward wake item is claimed, handed to `lung-steward --wake-file`, and finished).
+- **Owner:** this repository; captain.
+- **Plan:** accept, because it is our own binary built from the same tree under the same gates.
+- **Covers:** `tool:lung-steward`
+
 ### T49. systemctl, run by `lung-serve` to stop a worker's scope and sweep the pool slice
 - **What:** (2026-11-19) `lung-serve` runs `systemctl --user stop UNIT` for the scope of an orphan or dead worker (the unit named by the starter and recorded in the run directory's `scope` file) and, when the host profile names `orphan_scope_grace_s`, `systemctl --user show '*.scope' --timestamp=unix -p Id -p Slice -p ActiveState -p ActiveEnterTimestamp` to find the scopes of the pool slice that no run record claims. Stopping the scope kills every process in it, including the `lean` processes `lake` started in sessions of their own, which the process-group stop never reached.
 - **Enters:** `impl/Lung/ServeMain.lean` (`systemctl`, `stopScope`, `sweep`); the decisions are `spec/LungSpec/ScopeSweep.lean` and `spec/LungSpec/ServeReattach.lean`.

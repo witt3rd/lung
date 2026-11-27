@@ -59,9 +59,20 @@ def mkTimerWake (steward : String) (period now : Nat) : Except String WakeMessag
   if period = 0 then .error "period must be positive"
   else .ok (.timerWake steward period (now / period))
 
+/-- Every project implicitly has a steward identity: `steward:<project>`. -/
+def implicitSteward (project : String) : String :=
+  s!"steward:{project}"
+
 /-- Attach a steward to a worker item via `reply_to`. -/
 def attachSteward (steward : String) (addr : Addressing.Addressing) : Addressing.Addressing :=
   { addr with replyTo := some steward }
+
+/-- Resolve the target steward for a project item: explicit `reply_to` if present,
+    otherwise the project's implicit steward `steward:<project>` (when `project` is non-empty). -/
+def stewardFor (addr : Addressing.Addressing) (project : String) : Option String :=
+  match addr.replyTo with
+  | some s => some s
+  | none => if project.isEmpty then none else some (implicitSteward project)
 
 /-- Route a worker item's terminal outcome to its `reply_to` steward using `Addressing.reply`. -/
 def outcomeReply (addr : Addressing.Addressing) (itemId : String) (gen : Nat) (outcomeKind : String) (atUs : Nat) :
@@ -70,6 +81,15 @@ def outcomeReply (addr : Addressing.Addressing) (itemId : String) (gen : Nat) (o
   | none => none
   | some (replyAddr, kind) =>
     replyAddr.to.map fun s => .outcomeWake s itemId gen kind atUs
+
+/-- Unconditionally route a worker item's terminal outcome to its steward (`reply_to` or `steward:<project>`). -/
+def outcomeWakeFor (addr : Addressing.Addressing) (project itemId : String) (gen : Nat)
+    (outcomeKind : String) (atUs : Nat) : Option WakeMessage :=
+  (stewardFor addr project).map fun s => .outcomeWake s itemId gen outcomeKind atUs
+
+/-- Coalesce duplicate pending wakes: enqueue only if no unprocessed wake for `w.steward` is already pending. -/
+def shouldEnqueueWake (pendingStewards : List String) (w : WakeMessage) : Bool :=
+  !(w.steward ∈ pendingStewards)
 
 /-- Operating mode: shadow writes proposals only; live sends items to the pool. -/
 inductive Mode where
@@ -174,6 +194,20 @@ theorem attachSteward_routes_outcome (steward : String) (addr : Addressing.Addre
   refine ⟨.outcomeWake steward itemId gen kind atUs, ?_, rfl, rfl, rfl⟩
   simp [outcomeReply, attachSteward, Addressing.reply]
 
+/-- **Every non-empty project gets an unconditional `outcomeWake` to `steward:<project>` when `reply_to` is absent.** -/
+theorem implicit_steward_wake_unconditional (addr : Addressing.Addressing) (hno : addr.replyTo = none)
+    (project itemId : String) (hproj : project ≠ "") (gen : Nat) (kind : String) (atUs : Nat) :
+    outcomeWakeFor addr project itemId gen kind atUs =
+      some (.outcomeWake (implicitSteward project) itemId gen kind atUs) := by
+  have hne : project.isEmpty = false := by
+    simp [hproj]
+  simp [outcomeWakeFor, stewardFor, hno, hne]
+
+/-- **Coalescing suppresses duplicate wakes when an unprocessed wake for the same steward is pending.** -/
+theorem shouldEnqueueWake_coalesces (pending : List String) (w : WakeMessage) :
+    shouldEnqueueWake pending w = false ↔ w.steward ∈ pending := by
+  simp [shouldEnqueueWake]
+
 /-! ## Non-vacuity witnesses -/
 
 def samplePlanState : PlanState.PlanState := ⟨[], [], [], [], [], []⟩
@@ -218,5 +252,12 @@ theorem witness_attachSteward_routes_outcome :
     outcomeReply (attachSteward "steward-lung" {}) "item-1" 1 "landed" 100 =
       some (.outcomeWake "steward-lung" "item-1" 1 "landed" 100) := by
   rfl
+
+theorem witness_implicit_steward_wake :
+    outcomeWakeFor {} "proj" "item-1" 1 "landed" 100 =
+      some (.outcomeWake "steward:proj" "item-1" 1 "landed" 100) ∧
+    shouldEnqueueWake [] (.outcomeWake "steward:proj" "item-1" 1 "landed" 100) = true ∧
+    shouldEnqueueWake ["steward:proj"] (.outcomeWake "steward:proj" "item-2" 1 "landed" 101) = false := by
+  decide +kernel
 
 end LungSpec.StewardWakes

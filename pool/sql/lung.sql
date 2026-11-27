@@ -18,25 +18,55 @@ begin
 end $$;
 
 -- 1. send: once per id, ever (pending, leased or finished). Returns the msg_id, or null when the id was sent before.
--- When sending to `pool` for a project with an active registered steward (`lung.project_stewards`), attaches `reply_to` (and `project_id` if absent) per `StewardWakes.attachSteward`.
+-- Every project implicitly has a steward (`steward:<project>`, `StewardWakes.implicitSteward`): when sending to `pool` with `project` and no `reply_to`, attaches `reply_to = 'steward:' || project`.
 create or replace function lung.send(p_q text, p_id text, p_body jsonb default '{}', p_delay int default 0) returns bigint
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
-declare m bigint; v_body jsonb := p_body; v_steward text; v_proj_id uuid;
+declare m bigint; v_body jsonb := p_body; v_project text; v_steward text; v_proj_id uuid;
 begin
   perform lung.qcheck(p_q);
   if coalesce(p_id, '') = '' then raise exception 'lung: empty id'; end if;
   if jsonb_typeof(p_body) is distinct from 'object' then raise exception 'lung: the body is a JSON object'; end if;
   insert into lung.sent (q, id) values (p_q, p_id) on conflict do nothing;
   if not found then return null; end if;
-  if p_q = 'pool' and v_body ? 'project' and coalesce(v_body->>'reply_to', '') = '' then
-    select ps.steward, ps.project_id into v_steward, v_proj_id from lung.project_stewards ps where ps.project = v_body->>'project' and ps.active;
+  v_project := nullif(v_body->>'project', '');
+  if p_q = 'pool' and v_project is not null and coalesce(v_body->>'reply_to', '') = '' then
+    select ps.steward, ps.project_id into v_steward, v_proj_id from lung.project_stewards ps where ps.project = v_project and ps.active;
     if found then
       v_body := v_body || jsonb_build_object('reply_to', v_steward);
       if coalesce(v_body->>'project_id', '') = '' then v_body := v_body || jsonb_build_object('project_id', v_proj_id::text); end if;
+    else
+      v_body := v_body || jsonb_build_object('reply_to', 'steward:' || v_project);
     end if;
   end if;
   select pgmq.send(p_q, v_body || jsonb_build_object('id', p_id), jsonb_build_object('from', lung.host()), greatest(coalesce(p_delay, 0), 0)) into m;
   return m;
+end $$;
+
+-- Helper: unconditionally enqueue a coalesced `outcomeWake` on `p_q` (or `inbox_<steward>` when an explicit legacy inbox exists) for `reply_to` or implicit `steward:<project>`.
+create or replace function lung.enqueue_outcome_wake(p_q text, p_msg_row bigint, p_gen int, p_msg jsonb, p_outcome_kind text) returns void
+language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
+declare v_project text; v_steward text; v_item_id text; v_proj_id text; v_target_q text; v_at_us bigint; v_pending boolean;
+begin
+  if p_q <> 'pool' then return; end if;
+  v_project := nullif(p_msg->>'project', '');
+  v_steward := coalesce(nullif(p_msg->>'reply_to', ''), case when v_project is not null then 'steward:' || v_project else null end);
+  if v_steward is null then return; end if;
+  if v_steward !~ '^steward:' and exists (select 1 from pgmq.meta where queue_name = 'inbox_' || v_steward) then
+    v_target_q := 'inbox_' || v_steward;
+  else
+    v_target_q := p_q;
+  end if;
+  -- Coalesce: skip if an unprocessed wake for this steward is already pending in target_q.
+  execute format('select exists (select 1 from pgmq.%I where message->>''kind'' = ''outcome_wake'' and message->>''steward'' = $1)', 'q_' || v_target_q)
+    into v_pending using v_steward;
+  if v_pending then return; end if;
+  v_item_id := coalesce(nullif(p_msg->>'id', ''), p_msg_row::text);
+  v_proj_id := coalesce(nullif(p_msg->>'project_id', ''), v_project, '');
+  v_at_us := (extract(epoch from clock_timestamp()) * 1000000)::bigint;
+  perform lung.send(v_target_q, 'outcome:' || v_steward || ':' || v_item_id || ':' || p_gen::text,
+    jsonb_build_object('kind', 'outcome_wake', 'to', v_steward, 'steward', v_steward, 'project', coalesce(v_project, ''),
+      'project_id', v_proj_id, 'item_id', v_item_id, 'gen', p_gen, 'outcome_kind', coalesce(nullif(p_outcome_kind, ''), 'unknown'),
+      'at_us', v_at_us, 'deps', '[]'::jsonb, 'keys', '[]'::jsonb, 'class', 'impl', 'needs', '[]'::jsonb, 'retries', 1, 'priority', 1), 0);
 end $$;
 
 -- 2. claim: lease ONE message for p_lease seconds. p_id null: the head (an inbox, send order); else THAT item (the claimant's `choose` picked it).
@@ -70,11 +100,11 @@ begin
   get diagnostics n = row_count; return n = 1;
 end $$;
 
--- 4. finish: record the outcome, archive the message, and enqueue an `outcomeWake` to `reply_to` when present (`StewardWakes.outcomeReply`).
+-- 4. finish: record the outcome, archive the message, and unconditionally enqueue a coalesced `outcomeWake` (`StewardWakes.outcomeWakeFor`).
 -- Fenced like renew (a stale holder, or another host, is refused); a retry after a lost reply returns true again without re-waking.
 create or replace function lung.finish(p_q text, p_msg bigint, p_gen int, p_outcome jsonb) returns boolean
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
-declare n int; v_msg jsonb; v_steward text; v_item_id text; v_proj_id text; v_inbox text; v_at_us bigint;
+declare n int; v_msg jsonb;
 begin
   perform lung.qcheck(p_q);
   if jsonb_typeof(p_outcome) is distinct from 'object' then raise exception 'lung: the outcome is a JSON object'; end if;
@@ -84,18 +114,7 @@ begin
   get diagnostics n = row_count; if n <> 1 then return false; end if;
   insert into lung.outcome (q, msg_id, gen, host, body) values (p_q, p_msg, p_gen, lung.host(), p_outcome);
   perform pgmq.archive(p_q, p_msg);
-  v_steward := nullif(v_msg->>'reply_to', '');
-  if v_steward is not null then
-    v_inbox := 'inbox_' || v_steward;
-    if exists (select 1 from pgmq.meta where queue_name = v_inbox) then
-      v_item_id := coalesce(nullif(v_msg->>'id', ''), p_msg::text);
-      v_proj_id := coalesce(nullif(v_msg->>'project_id', ''), nullif(v_msg->>'project', ''), '');
-      v_at_us := (extract(epoch from clock_timestamp()) * 1000000)::bigint;
-      perform lung.send(v_inbox, 'outcome:' || v_steward || ':' || v_item_id || ':' || p_gen::text,
-        jsonb_build_object('kind', 'outcome_wake', 'steward', v_steward, 'project_id', v_proj_id,
-          'item_id', v_item_id, 'gen', p_gen, 'outcome_kind', coalesce(nullif(p_outcome->>'outcome', ''), 'unknown'), 'at_us', v_at_us), 0);
-    end if;
-  end if;
+  perform lung.enqueue_outcome_wake(p_q, p_msg, p_gen, v_msg, coalesce(nullif(p_outcome->>'outcome', ''), 'unknown'));
   return true;
 end $$;
 
@@ -862,7 +881,7 @@ end $$;
 -- reapers at once never take the same row, and the outcome's primary key refuses a second. Returns how many were reaped; idempotent, and a scan that finds none writes nothing. `claim` calls it first.
 create or replace function lung.reap(p_q text) returns int
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
-declare r record; n int := 0; v_steward text; v_item_id text; v_proj_id text; v_inbox text; v_at_us bigint;
+declare r record; n int := 0;
 begin
   perform lung.qcheck(p_q);
   for r in execute format('select msg_id, read_ct, message from pgmq.%I where vt <= clock_timestamp() and message ? ''retries'' and read_ct > (message->>''retries'')::int order by msg_id for update skip locked', 'q_' || p_q) loop
@@ -874,18 +893,7 @@ begin
                                    'holder', (select h.host from lung.hold h where h.q = p_q and h.msg_id = r.msg_id and h.gen = r.read_ct), 'retryOf', null)))
       on conflict do nothing;
     if found then
-      v_steward := nullif(r.message->>'reply_to', '');
-      if v_steward is not null then
-        v_inbox := 'inbox_' || v_steward;
-        if exists (select 1 from pgmq.meta where queue_name = v_inbox) then
-          v_item_id := coalesce(nullif(r.message->>'id', ''), r.msg_id::text);
-          v_proj_id := coalesce(nullif(r.message->>'project_id', ''), nullif(r.message->>'project', ''), '');
-          v_at_us := (extract(epoch from clock_timestamp()) * 1000000)::bigint;
-          perform lung.send(v_inbox, 'outcome:' || v_steward || ':' || v_item_id || ':' || r.read_ct::text,
-            jsonb_build_object('kind', 'outcome_wake', 'steward', v_steward, 'project_id', v_proj_id,
-              'item_id', v_item_id, 'gen', r.read_ct, 'outcome_kind', 'blocked', 'at_us', v_at_us), 0);
-        end if;
-      end if;
+      perform lung.enqueue_outcome_wake(p_q, r.msg_id, r.read_ct, r.message, 'blocked');
     end if;
     perform pgmq.archive(p_q, r.msg_id);
     n := n + 1;
