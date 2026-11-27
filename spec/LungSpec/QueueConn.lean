@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.ServeRun
 /-! # LungSpec.QueueConn: where the pool's queue lives, as host data
 
@@ -14,7 +14,7 @@ Proved, each beside a non-vacuity witness: `hostOf_env`, `portOf_env`, `dbOf_env
 (the environment's over the profile's), `userOf_verbatim` (a dotted role with a suffix survives unchanged), `sslOf_env` and `sslOf_profile` and `sslOf_env_over_profile` (precedence), `sslOf_absent` (in neither: none), `sslOf_refuses_profile` and `sslOf_refuses_env` (an unknown mode is refused, the key named),
 `clientEnv_no_ssl` (absent keys give today's environment byte for byte) and `clientEnv_ssl` (the chosen mode is the client's `PGSSLMODE`). -/
 namespace LungSpec.QueueConn
-open Lean
+open LeanJson.Compat
 
 /-- The four environment variables, as read (`none`: unset). -/
 structure Env where

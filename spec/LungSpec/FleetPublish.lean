@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.FleetViewRun
 import LungSpec.QueueCli
 import LungSpec.QueueConn
@@ -20,7 +20,7 @@ Proved (each beside a non-vacuity witness): `step_skip_iff`, `publishPlan_skips_
 `publishPlan_failure_keeps` (a failure never updates it and exits nonzero), `publishPlan_body_verbatim`, `publishPlan_congr` (a function of its inputs); `textOf_missing`, `timeoutOf_zero`, `timeoutOf_ok`, `timeoutOf_too_big`, `settingsOf_ok` (the profile's keys); `tokenOf_unset` and `tokenOf_ok`;
 `responseOf_ok`, `responseOf_rejected`, `responseOf_transport` and `responseOf_other` (the substrate's record read; their witnesses are `#guard`s, because the kernel does not evaluate `String.splitOn`). -/
 namespace LungSpec.FleetPublish
-open Lean
+open LeanJson.Compat
 
 /-! ## The profile -/
 

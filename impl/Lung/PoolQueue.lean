@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.QueueCli
 import LungSpec.QueueConn
 import LungSpec.BlockDigest
@@ -22,7 +22,7 @@ The port of the leased work queue (`VbmDispatcher.Pool`'s store laws: send once,
 (it could not connect), a query the database refused is exit code 3 (`ON_ERROR_STOP`), and nothing reads psql's words to tell them apart (the shell implementation, `pool/lung-q`, matched its error text for this).
 The store's laws are `pool/conformance.sh`'s: `LUNG_Q=.lake/build/bin/lung-queue pool/conformance.sh` runs them against this implementation through the verbs of `Lung.PoolQueue.cli`. -/
 namespace Lung.PoolQueue
-open Lean
+open LeanJson.Compat
 
 /-- How to reach the database: the client command (default `psql`, or any command that reads SQL on stdin) and the environment it runs with. -/
 structure Conn where

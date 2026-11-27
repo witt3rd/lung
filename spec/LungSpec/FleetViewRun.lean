@@ -251,7 +251,7 @@ def noDirText (d : String) : String := s!"lung-queue: fleet-view: the charters d
 def runWith {m : Type → Type} [Monad m] (p : Ports m) (tenant : String) (k : String → m Nat) : m Nat := do
   let home := ServeRun.homeOf (QueueCli.nonEmpty (← p.env "LUNG_HOME")) (← p.env "HOME")
   let prof ← p.readFile (QueueConn.profilePathOf (← p.env "LUNG_HOST_PROFILE") home)
-  let profJ := JsonBridge.ofLean (QueueConn.profileJson (prof.getD ""))
+  let profJ := QueueConn.profileJson (prof.getD "")
   match bucketOf profJ with
   | .error w => do p.errLine w; pure QueueCli.exitRefused
   | .ok bucket =>
@@ -305,7 +305,7 @@ def tracePorts (prof : String) (names : Option (List String)) (snap outs : Excep
 
 /-- A profile without the key: exit 2, ONE line on stderr (the missing key), the store never read, nothing printed. -/
 theorem run_no_bucket (prof : String) (names snap outs ms tenant)
-    (h : bucketOf (JsonBridge.ofLean (QueueConn.profileJson prof)) = .error missingText) :
+    (h : bucketOf (QueueConn.profileJson prof) = .error missingText) :
     (run (tracePorts prof names snap outs ms) tenant).run [] = (QueueCli.exitRefused, [.env "LUNG_HOME", .env "HOME", .env "LUNG_HOST_PROFILE", .readFile "host.json", .errLine missingText]) := by
   have hp : ∀ home, QueueConn.profilePathOf (some "host.json") home = "host.json" := fun home => QueueConn.profilePathOf_env _ _ (by decide)
   simp [run, runWith, tracePorts, h, hp, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
