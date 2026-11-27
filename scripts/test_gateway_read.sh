@@ -224,7 +224,7 @@ printf '{"msg_id":1,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at
 printf '{"msg_id":10,"id":"d","gen":1,"host":"h1","at":1000,"body":{"outcome":"landed","kind":"verified","landedSha":"abc1234","project":"p","spentPico":5,"wallS":7}}
 ' > "$T/outcomes"
 cat > "$T/today_summary" <<'JSON'
-{"active":0,"idle_paused":0,"in_flight":[],"landed_24h":0,"blocked_24h":0,"spend_24h_pico":"0","open_asks_count":1,"open_asks":[{"kind":"ask","id":"A-1","title":"Approve?","reason_code":"clarification","priority_rank":0}],"recent_blocks":[],"self_healing":[{"kind":"incident","incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","occurrence_count":1,"fix_item_id":"fix-1","resolved_by_commit":"abc9999","at":1020}],"portfolio":[{"key":"p","row":{"project":"p","ready":1,"held":0,"blocked":0,"running":0,"spent_pico":"0","budget_pico":null,"alerts":0}}]}
+{"active":0,"idle_paused":0,"in_flight":[],"landed_24h":0,"blocked_24h":0,"spend_24h_pico":"0","open_asks_count":1,"open_asks":[{"kind":"ask","id":"A-1","title":"Approve?","reason_code":"clarification","priority_rank":0}],"recent_blocks":[{"kind":"block","id":"b-old","title":"Old raw block","project":"p","at":999,"block_kind":"runFailed"}],"self_healing":[{"kind":"incident","incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","occurrence_count":1,"fix_item_id":"fix-1","resolved_by_commit":"abc9999","at":1020}],"portfolio":[{"key":"p","row":{"project":"p","ready":1,"held":0,"blocked":0,"running":0,"spent_pico":"0","budget_pico":null,"alerts":0}}]}
 JSON
 cat > "$T/items_all" <<'JSON'
 [{"key":"a","row":{"id":"a","project":"p","title":"first","state":"ready","priority":5,"class":"impl","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":null,"wall_seconds":null,"landed_sha":null}},{"key":"d","row":{"id":"d","project":"p","title":"","state":"landed","priority":0,"class":"","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":"5","wall_seconds":7,"landed_sha":"abc1234"}}]
@@ -243,7 +243,7 @@ printf '{"decision_id":"00000000-0000-7000-8000-000000000080","decision_number":
 ' > "$T/decisions"
 echo "t" > "$T/cancel_ans"
 cat > "$T/item_detail" <<'JSON'
-{"a":{"item":{"id":"a","slug":"a","title":"first","status":"ready","priority":5,"files":["src/main.lean"],"initiative_slug":"I-01","initiative_title":"First","created_at":1000,"updated_at":1000},"outcome":{"msg_id":1,"host":"h1","at":1000,"outcome":"blocked","kind":"runFailed","what":"lease lapsed","landed_sha":null,"spent_pico":"12","wall_seconds":8,"cause":{"cause":"leaseLapsed"}},"lineage":[{"lineage_id":"lin-1","item_id":"a-retry","supersedes_item_id":"a","resolved_by_item_id":"a-retry","resolved_by_commit":"abc9999","remediation_note":"auto-retried","created_at":1010}],"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999"}}}
+{"a":{"item":{"id":"a","slug":"a","title":"first","status":"ready","priority":5,"files":["src/main.lean"],"project":"p","initiative_slug":"I-01","initiative_title":"First","created_at":1000,"updated_at":1000},"outcome":{"msg_id":1,"host":"h1","at":1000,"outcome":"blocked","kind":"runFailed","what":"lease lapsed","landed_sha":null,"spent_pico":"12","wall_seconds":8,"cause":{"cause":"leaseLapsed"}},"lineage":[{"lineage_id":"lin-1","item_id":"a-retry","supersedes_item_id":"a","resolved_by_item_id":"a-retry","resolved_by_commit":"abc9999","remediation_note":"auto-retried","created_at":1010}],"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999"}}}
 JSON
 cat > "$T/incident_detail" <<'JSON'
 {"inc-1":{"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999","created_at":900,"resolved_at":1020},"occurrences":[{"occurrence_id":"occ-1","q":"pool","msg_id":1,"item_id":"a","created_at":1000}],"fix_item":{"item_id":"fix-1","slug":"fix-1","title":"Harden lease renewal","status":"landed"}}}
@@ -326,7 +326,7 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 
 # 6b2. Detail views: item.v1, incident.v1, initiative.v1 (200, 400 missing param, 404 not found)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=a")
-[ "$code" = 200 ] && jq -e '.view == "item.v1" and .data.item.id == "a" and .data.outcome.kind == "runFailed" and (.data.lineage | length) == 1 and .data.lineage[0].resolved_by_commit == "abc9999" and .data.incident.incident_id == "inc-1"' "$T/body" >/dev/null && ran_case || fail "item.v1 failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.view == "item.v1" and .data.item.id == "a" and .data.item.project == "p" and .data.outcome.kind == "runFailed" and (.data.lineage | length) == 1 and .data.lineage[0].resolved_by_commit == "abc9999" and .data.incident.incident_id == "inc-1"' "$T/body" >/dev/null && ran_case || fail "item.v1 failed ($code): $(cat "$T/body")"
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1")
 [ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "item.v1 missing id did not return 400 ($code)"
@@ -358,7 +358,7 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 
 # 6c. /v1/views/today.v1
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/today.v1")
-[ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) >= 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.self_healing | length) == 1 and .data.self_healing[0].kind == "incident" and .data.self_healing[0].incident_id == "inc-1" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) == 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.self_healing | length) == 1 and .data.self_healing[0].kind == "incident" and .data.self_healing[0].incident_id == "inc-1" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
 
 # 6d. Short read cache: cached within 5s, bypassed with ?refresh=1, invalidated by POST /v1/commands/*
 echo '{"slug":"P0","title":"Updated cached","priority":0}' > "$T/goals"

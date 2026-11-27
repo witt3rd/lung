@@ -200,9 +200,11 @@
 
   function handleAskSteward() {
     if (!onAskSteward) return;
-    if (incidentDetail) {
+    const itemProject = itemDetail?.item.project ?? null;
+    if (incidentDetail && !itemDetail) {
       const inc = incidentDetail.incident;
       onAskSteward({
+        project: itemProject,
         label: `Incident ${inc.incident_id}`,
         prompt: `Investigate incident ${inc.incident_id} (${inc.pattern_key}, status: ${inc.status}): "${inc.title}". Occurrences: ${incidentDetail.occurrences.length}.`,
       });
@@ -211,6 +213,7 @@
     if (itemDetail) {
       const it = itemDetail.item;
       onAskSteward({
+        project: itemProject,
         label: `Item ${it.id}`,
         prompt: `Inspect item ${it.id} (${it.slug}, status: ${it.status}): "${it.title}".`,
       });

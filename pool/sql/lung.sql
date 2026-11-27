@@ -298,15 +298,8 @@ begin
     'a_' || p_q, p_q, p_q
   ) into v_recent_blocks using v_has_lineage, v_has_incidents;
 
-  v_needs_you := coalesce((
-    select jsonb_agg(elem) from (
-      select elem from jsonb_array_elements(v_open_asks) as elem
-      union all
-      select elem from jsonb_array_elements(v_recent_blocks) as elem
-      limit 10
-    ) combined_ny
-  ), '[]'::jsonb);
-  v_needs_you_count := v_open_asks_count + coalesce(jsonb_array_length(v_recent_blocks), 0);
+  v_needs_you := v_open_asks;
+  v_needs_you_count := v_open_asks_count;
 
   -- self_healing: calm summary of recent auto-remediations, retries that succeeded, and open/resolved lung.incidents.
   with sh_incidents as (

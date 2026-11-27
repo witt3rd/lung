@@ -598,18 +598,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
           priority_rank: typeof a.priority_rank === "number" ? a.priority_rank : 999,
         };
       });
-      const recentBlocks = arrOf(raw.recent_blocks).map((entry) => {
-        const b = objOf(entry);
-        return {
-          kind: "block" as const,
-          id: String(b.id ?? ""),
-          title: String(b.title ?? ""),
-          project: String(b.project ?? ""),
-          at: typeof b.at === "number" ? b.at : 0,
-          block_kind: typeof b.block_kind === "string" ? b.block_kind : null,
-        };
-      });
-      const needsAttention = [...openAsks, ...recentBlocks].slice(0, 10);
+      const needsAttention = openAsks.slice(0, 10);
       const selfHealing = arrOf(raw.self_healing).map((entry) => {
         const s = objOf(entry);
         const kind = String(s.kind ?? "incident");
@@ -744,7 +733,8 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
   select it.item_id, it.slug, it.title, it.status, it.priority, it.files,
     extract(epoch from it.created_at)::bigint as created_at,
     extract(epoch from it.updated_at)::bigint as updated_at,
-    ini.slug as initiative_slug, ini.title as initiative_title
+    ini.slug as initiative_slug, ini.title as initiative_title,
+    (select h.payload->>'project' from lung.project_provider_history h where h.project_id = it.project_id order by h.recorded_at desc, h.version desc limit 1) as project_slug
   from lung.items it
   left join lung.initiatives ini on ini.initiative_id = it.initiative_id
   where it.item_id::text = :'id' or it.slug = :'id'
@@ -790,6 +780,7 @@ select case
       (select jsonb_build_object(
         'id', ti.item_id::text, 'slug', ti.slug, 'title', ti.title, 'status', ti.status,
         'priority', ti.priority, 'files', ti.files,
+        'project', coalesce(nullif(ti.project_slug, ''), (select nullif(lo.body->>'project', '') from latest_out lo)),
         'initiative_slug', ti.initiative_slug, 'initiative_title', ti.initiative_title,
         'created_at', ti.created_at, 'updated_at', ti.updated_at
       ) from target_item ti),
@@ -798,6 +789,7 @@ select case
         'title', split_part(coalesce(nullif(lo.body->>'what', ''), lo.body->>'intent', ''), E'\n', 1),
         'status', coalesce(lo.body->>'outcome', 'unknown'),
         'priority', 0, 'files', '[]'::jsonb,
+        'project', nullif(lo.body->>'project', ''),
         'initiative_slug', null, 'initiative_title', null,
         'created_at', lo.at, 'updated_at', lo.at
       ) from latest_out lo)

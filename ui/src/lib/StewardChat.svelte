@@ -59,6 +59,9 @@
   let draft = $state("");
   let chatError = $state<string | null>(null);
   let streamSource: EventSource | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let pollingChat = false;
+  let pendingUserText = $state<string | null>(null);
   let lastSeedId = $state<number | null>(null);
   let activeContextLabel = $state<string | null>(null);
 
@@ -153,6 +156,13 @@
     }
   }
 
+  function stopPoll() {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
   function appendEvents(incoming: ChatTraceEvent[]) {
     if (incoming.length === 0) return;
     const seen = new Set(events.map((e) => e.seq));
@@ -162,12 +172,41 @@
       if (!seen.has(ev.seq)) {
         seen.add(ev.seq);
         merged.push(ev);
+        if (ev.kind === "user" && pendingUserText !== null && (ev.text ?? "").trim() === pendingUserText) {
+          pendingUserText = null;
+        }
       }
       if (ev.seq > maxSeq) maxSeq = ev.seq;
     }
     merged.sort((a, b) => a.seq - b.seq);
     events = merged;
     lastSeq = maxSeq;
+  }
+
+  async function pollChatOnce(sessionId: string) {
+    if (pollingChat || sessionId !== activeSessionId) return;
+    pollingChat = true;
+    try {
+      const res = await client.chat(sessionId, lastSeq);
+      if (sessionId !== activeSessionId) return;
+      if (res.data.events.length > 0) {
+        appendEvents(res.data.events);
+      }
+      if (res.data.last_seq > lastSeq) {
+        lastSeq = res.data.last_seq;
+      }
+      const stillInFlight = res.data.status === "in_flight";
+      if (!stillInFlight) {
+        turnInFlight = false;
+        pendingUserText = null;
+        stopPoll();
+        void onSessionsRefresh();
+      }
+    } catch {
+      // ignore transient 404 before journal is created or brief poll failure
+    } finally {
+      pollingChat = false;
+    }
   }
 
   function openStream(sessionId: string, afterSeq: number) {
@@ -200,6 +239,8 @@
 
   async function selectSession(row: ChatSessionRow) {
     closeStream();
+    stopPoll();
+    pendingUserText = null;
     chatError = null;
     activeSessionId = row.session_id;
     stewardName = row.steward ?? "steward";
@@ -220,6 +261,8 @@
 
   function startNewSession() {
     closeStream();
+    stopPoll();
+    pendingUserText = null;
     chatError = null;
     activeSessionId = makeSessionId();
     events = [];
@@ -244,6 +287,9 @@
     if (!text || sending || turnInFlight) return;
     sending = true;
     chatError = null;
+    pendingUserText = text;
+    draft = "";
+    turnInFlight = true;
     try {
       const res = await client.sendChat({
         session_id: activeSessionId,
@@ -251,13 +297,15 @@
         project: projectName.trim() || null,
         text,
       });
-      draft = "";
-      turnInFlight = true;
       if (res.mode === "new" || !streamSource) {
         setTimeout(() => openStream(activeSessionId, lastSeq), 120);
       }
+      void pollChatOnce(activeSessionId);
       await onSessionsRefresh();
     } catch (err) {
+      pendingUserText = null;
+      turnInFlight = false;
+      draft = text;
       chatError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
       sending = false;
@@ -265,7 +313,23 @@
   }
 
   $effect(() => {
-    return () => closeStream();
+    if (!turnInFlight) {
+      stopPoll();
+      return;
+    }
+    const sessionId = activeSessionId;
+    stopPoll();
+    pollTimer = setInterval(() => {
+      void pollChatOnce(sessionId);
+    }, 1500);
+    return () => stopPoll();
+  });
+
+  $effect(() => {
+    return () => {
+      closeStream();
+      stopPoll();
+    };
   });
 </script>
 
@@ -325,8 +389,11 @@
         </label>
         <label class="filter-field">
           <span>Project</span>
-          <select bind:value={projectName} disabled={events.length > 0}>
+          <select bind:value={projectName} disabled={events.length > 0 || turnInFlight}>
             <option value="">(none)</option>
+            {#if projectName && !projects.includes(projectName)}
+              <option value={projectName}>{projectName}</option>
+            {/if}
             {#each projects as p (p)}
               <option value={p}>{p}</option>
             {/each}
@@ -348,8 +415,8 @@
     {/if}
 
     <Conversation
-      itemCount={turns.length}
-      scrollKey={lastSeq}
+      itemCount={turns.length + (pendingUserText ? 1 : 0)}
+      scrollKey={`${lastSeq}:${pendingUserText ?? ""}`}
       emptyTitle="Start a steward conversation"
       emptyDescription="Choose a steward and optional project, then send a read-only question."
     >
@@ -387,6 +454,9 @@
           </Message>
         {/if}
       {/each}
+      {#if pendingUserText}
+        <Message role="user" content={pendingUserText} />
+      {/if}
     </Conversation>
 
     <form class="chat-composer" onsubmit={sendMessage}>

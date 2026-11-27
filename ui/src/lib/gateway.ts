@@ -386,6 +386,7 @@ export interface ItemDetailData {
     status: string;
     priority: number;
     files: string[];
+    project: string | null;
     initiative_slug: string | null;
     initiative_title: string | null;
     created_at: number;
@@ -921,6 +922,7 @@ function decodeItemDetailData(raw: unknown): ItemDetailData {
       status: asStr(it.status, "item.status"),
       priority: asNum(it.priority, "item.priority"),
       files: asArr(it.files, "item.files").map((f, idx) => asStr(f, `item.files[${idx}]`)),
+      project: asOptStr(it.project, "item.project"),
       initiative_slug: asOptStr(it.initiative_slug, "item.initiative_slug"),
       initiative_title: asOptStr(it.initiative_title, "item.initiative_title"),
       created_at: asNum(it.created_at, "item.created_at"),
