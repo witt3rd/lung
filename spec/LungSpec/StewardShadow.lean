@@ -206,7 +206,7 @@ def insertReportSql : String :=
   "cursor_outcome_at_us, cursor_outcome_msg_id, reported_at) " ++
   "values (:'report_id'::uuid, :'project_id'::uuid, :'steward_identity_id'::uuid, :'recipient', " ++
   ":'report_body'::jsonb, :'summary_text', :'cursor_outcome_at_us'::bigint, :'cursor_outcome_msg_id'::bigint, " ++
-  ":'reported_at'::timestamptz)"
+  ":'reported_at'::timestamptz) on conflict (report_id) do nothing"
 
 def selectReportsSql : String :=
   "select json_build_object('report_id', report_id::text, 'project_id', project_id::text, " ++

@@ -4,6 +4,7 @@ import LungSpec.RegisterView
 import LungSpec.StewardWakes
 import LungSpec.StewardShadow
 import LungSpec.QueueCli
+import LungSpec.Requeue
 /-! # LungSpec.StewardRun: `lung-steward` shadow-mode program (self-governance slice 0, part 7)
 
 Pure program over typed `Ports m` for the project steward in **shadow mode**:
@@ -35,19 +36,28 @@ inductive WakeSource where
   | stdin
   deriving DecidableEq, Repr
 
-def parseStewardArgs : List String → Except String WakeSource
-  | ["--wake-file", path] => .ok (.file path)
-  | ["--wake-json", raw] => .ok (.json raw)
-  | [] => .ok .stdin
-  | _ => .error "usage: lung-steward [--wake-file PATH | --wake-json JSON]"
+def parseStewardArgsMode : List String → Except String (WakeSource × StewardWakes.Mode)
+  | ["--wake-file", path] => .ok (.file path, .live)
+  | ["--shadow", "--wake-file", path] => .ok (.file path, .shadow)
+  | ["--wake-file", path, "--shadow"] => .ok (.file path, .shadow)
+  | ["--wake-json", raw] => .ok (.json raw, .live)
+  | ["--shadow", "--wake-json", raw] => .ok (.json raw, .shadow)
+  | ["--wake-json", raw, "--shadow"] => .ok (.json raw, .shadow)
+  | [] => .ok (.stdin, .live)
+  | ["--shadow"] => .ok (.stdin, .shadow)
+  | _ => .error "usage: lung-steward [--shadow] [--wake-file PATH | --wake-json JSON]"
+
+def parseStewardArgs (args : List String) : Except String WakeSource :=
+  (parseStewardArgsMode args).map (·.1)
 
 def readWakeM {m : Type → Type} [Monad m] (args : List String)
-    (readFile : String → m (Except String String)) (readStdin : m String) : m (Except String String) :=
-  match parseStewardArgs args with
+    (readFile : String → m (Except String String)) (readStdin : m String) :
+    m (Except String (String × StewardWakes.Mode)) :=
+  match parseStewardArgsMode args with
   | .error e => pure (.error e)
-  | .ok (.file p) => readFile p
-  | .ok (.json r) => pure (.ok r)
-  | .ok .stdin => .ok <$> readStdin
+  | .ok (.file p, mode) => (·.map (·, mode)) <$> readFile p
+  | .ok (.json r, mode) => pure (.ok (r, mode))
+  | .ok (.stdin, mode) => (fun s => .ok (s, mode)) <$> readStdin
 
 /-- Decoded wake message and project/queue routing data. -/
 structure WakeInput where
@@ -208,17 +218,59 @@ def decodeGoalRow (line : String) : Option Health.Goal := do
   let target := (j.getObjValAs? Nat "target").toOption
   pure ⟨id, metric, priority, target⟩
 
-/-- Decode one item row from `lung.items` (joined with `item_deps` and `initiatives.status`). -/
-def decodeItemRow (line : String) : Option (Backlog.Entry × String × Bool) := do
+/-- Typed item row from `lung.items` joined with `item_deps`, `initiatives`, and `goals`. -/
+structure ItemMeta where
+  entry : Backlog.Entry
+  itemId : String
+  status : String
+  initiativeActive : Bool
+  initiativeId : String
+  initiativeSlug : String
+  goalSlug : String
+  deriving Repr
+
+/-- Decode one item row from `lung.items` (joined with `item_deps`, `initiatives`, and `goals`). -/
+def decodeItemRow (line : String) : Option ItemMeta := do
   let j ← (Json.parse line).toOption
   let id ← (j.getObjValAs? String "slug").toOption
+  let itemId := strOr j "item_id" id
   let title := strOr j "title" id
   let files := decodeStringArr j "files"
   let deps := decodeStringArr j "deps"
   let priority := natOr j "priority" 0
   let status := strOr j "status" "ready"
   let initActive := boolOr j "initiative_active" true
-  pure (⟨id, title, files, deps, priority, "", "", ""⟩, status, initActive)
+  let initiativeId := strOr j "initiative_id" ""
+  let initiativeSlug := strOr j "initiative_slug" ""
+  let goalSlug := strOr j "goal_slug" ""
+  pure { entry := ⟨id, title, files, deps, priority, "", "", ""⟩, itemId, status, initiativeActive := initActive,
+         initiativeId, initiativeSlug, goalSlug }
+
+/-- Transient/mechanical block kinds that the steward automatically self-heals with a fresh attempt. -/
+def isMechanicalBlock (kind : String) : Bool :=
+  kind == "runFailed" || kind == "readOnlyPath"
+
+/-- Encode a pool work-item body tagging `goal`, `initiative`, `item_id`, `title`, and `reply_to`. -/
+def encodePoolBody (wi : WakeInput) (itemUuid _slug : String) (title : String) (files deps : List String)
+    (priority : Nat) (goalSlug initiativeSlug replyTo : String) (retryOf : Option String := none) : Json :=
+  let base : List (String × Json) := [
+    ("project_id", .str wi.projectId),
+    ("item_id", .str itemUuid),
+    ("title", .str title),
+    ("intent", .str title),
+    ("files", Json.arr (files.map Json.str).toArray),
+    ("keys", Json.arr (files.map fun f => Json.str s!"file:{f}").toArray),
+    ("deps", Json.arr (deps.map Json.str).toArray),
+    ("priority", toJson priority),
+    ("reply_to", .str replyTo),
+    ("class", .str "impl"),
+    ("needs", Json.arr #[.str "lean"]),
+    ("retries", toJson 1)
+  ]
+  let goalF := if goalSlug == "" then [] else [("goal", .str goalSlug)]
+  let initF := if initiativeSlug == "" then [] else [("initiative", .str initiativeSlug)]
+  let retryF := match retryOf with | some r => [("retry_of", .str r)] | none => []
+  Json.mkObj (base ++ goalF ++ initF ++ retryF)
 
 /-- Decode one ask row from `lung.asks`. -/
 def decodeAskRow (line : String) : Option AskRow := do
@@ -249,16 +301,20 @@ def healthStatusText : Health.Status → String
   | .unmeasured ms => s!"unmeasured ({", ".intercalate ms})"
   | .regressed ms => s!"regressed ({", ".intercalate ms})"
 
-/-- Render a Duty-10 report: scoreboard first, then what changed, then what is open and what needs the owner. -/
+/-- Render a Duty-10 report: scoreboard first, then what changed (landed, dispatched, healed), then what is open and what needs the owner. -/
 def buildReport (wi : WakeInput) (healthSt : Health.Status) (dig : BlockDigest.Digest)
-    (actions : List StewardPlan.Action) (readyCount blockedCount : Nat) (openAsks : List AskRow) :
+    (actions : List StewardPlan.Action) (readyCount blockedCount : Nat) (openAsks : List AskRow)
+    (dispatched : List String := []) (healed : List String := []) :
     String × Json :=
   let needsOwner := actions.filterMap fun a => match a with
     | .askOwner _ => some (encodeAction a)
     | .proposeGoalChange .. => some (encodeAction a)
     | _ => none
   let sbLine := s!"scoreboard: {healthStatusText healthSt}"
-  let chLine := s!"changed: {dig.landed} landed, {dig.blocked.length} blocked, {dig.other} other, {actions.length} shadow proposals"
+  let chLine := if dispatched.isEmpty && healed.isEmpty then
+      s!"changed: {dig.landed} landed, {dig.blocked.length} blocked, {dig.other} other, {actions.length} shadow proposals"
+    else
+      s!"changed: {dig.landed} landed, {dispatched.length} dispatched, {healed.length} healed, {dig.blocked.length} blocked"
   let openLine := s!"open: {readyCount} ready, {blockedCount} blocked, {openAsks.length} asks, {needsOwner.length} needs_owner"
   let summary := s!"{sbLine} | {chLine} | {openLine}"
   let body := Json.mkObj [
@@ -267,6 +323,8 @@ def buildReport (wi : WakeInput) (healthSt : Health.Status) (dig : BlockDigest.D
     ("scoreboard", Json.mkObj [("status", .str (healthStatusText healthSt))]),
     ("changed", Json.mkObj [
       ("landed", toJson dig.landed),
+      ("dispatched", Json.arr (dispatched.map Json.str).toArray),
+      ("healed", Json.arr (healed.map Json.str).toArray),
       ("blocked", toJson dig.blocked.length),
       ("other", toJson dig.other),
       ("proposed_actions", Json.arr (actions.map encodeAction).toArray)
@@ -281,7 +339,7 @@ def buildReport (wi : WakeInput) (healthSt : Health.Status) (dig : BlockDigest.D
   ]
   (summary, body)
 
-/-- Typed ports for `lung-steward` in shadow mode. There is NO pool-send port. -/
+/-- Typed ports for `lung-steward`. -/
 structure Ports (m : Type → Type) where
   queryGoals : String → m (Except QueueCli.Err (List String))
   queryItems : String → m (Except QueueCli.Err (List String))
@@ -293,6 +351,10 @@ structure Ports (m : Type → Type) where
   writeProposal : ShadowProposal → m (Except String Unit)
   writeReport : StewardReportRow → m (Except String Unit)
   sendInbox : String → String → String → Nat → m (Except QueueCli.Err (Option Nat))
+  sendPool : String → String → String → Nat → m (Except QueueCli.Err (Option Nat))
+  updateItemStatus : String → String → String → m (Except QueueCli.Err Unit)
+  createRetryItem : String → String → String → String → String → List String → Nat → String → String → m (Except QueueCli.Err Unit)
+  recordIncident : String → String → String → String → Nat → String → m (Except QueueCli.Err Unit)
   saveCursor : String → String → Nat → Nat → String → m (Except QueueCli.Err Unit)
   nowMs : m Nat
   out : String → m Unit
@@ -322,11 +384,19 @@ private def isoNow (secs : Nat) : String :=
   let yr := if mo <= 2 then y + 1 else y
   s!"{yr}-{pad mo}-{pad d}T{pad h}:{pad m}:{pad s}Z"
 
-/-- Perform shadow effects sequentially (structurally recursive on `effects`). -/
+/-- Accumulated effect execution counts. -/
+structure EffectStats where
+  actions : List StewardPlan.Action := []
+  proposalsWritten : Nat := 0
+  dispatched : List String := []
+  successorPosted : Bool := false
+  deriving Repr
+
+/-- Perform steward effects sequentially (structurally recursive on `effects`). -/
 def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) (nowIso : String)
-    (planFacts queueFacts : Json) (idx : Nat) (acts : List StewardPlan.Action) (pw : Nat) (sp : Bool) :
-    List StewardWakes.Effect → m (Except (String × Nat) (List StewardPlan.Action × Nat × Bool))
-  | [] => pure (.ok (acts, pw, sp))
+    (items : List ItemMeta) (planFacts queueFacts : Json) (idx : Nat) (st : EffectStats) :
+    List StewardWakes.Effect → m (Except (String × Nat) EffectStats)
+  | [] => pure (.ok st)
   | .shadowProposal action :: rest => do
     let prop : ShadowProposal := {
       proposalId := uuidFromTag s!"proposal:{wi.projectId}:{wi.wake.idempotencyKey}:{idx}"
@@ -341,17 +411,87 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
       proposedAt := nowIso
     }
     match ← p.writeProposal prop with
-    | .ok () => performEffects p wi nowIso planFacts queueFacts (idx + 1) (acts ++ [action]) (pw + 1) sp rest
+    | .ok () =>
+      let st' := { st with actions := st.actions ++ [action], proposalsWritten := st.proposalsWritten + 1 }
+      performEffects p wi nowIso items planFacts queueFacts (idx + 1) st' rest
     | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
+  | .sendToPool entry files addr :: rest => do
+    let replyTo := addr.replyTo.getD wi.wake.steward
+    let body := match items.find? (·.entry.id == entry) with
+      | some m => encodePoolBody wi m.itemId entry m.entry.title files m.entry.deps m.entry.priority m.goalSlug m.initiativeSlug replyTo
+      | none => encodePoolBody wi entry entry entry files [] 0 "" "" replyTo
+    match ← p.sendPool wi.poolQueue entry body.compress 0 with
+    | .error e => pure (.error (e.message, e.exit))
+    | .ok _ =>
+      match ← p.updateItemStatus wi.projectId entry "queued" with
+      | .error e => pure (.error (e.message, e.exit))
+      | .ok () =>
+        let st' := { st with actions := st.actions ++ [.submit entry files], dispatched := st.dispatched ++ [entry] }
+        performEffects p wi nowIso items planFacts queueFacts (idx + 1) st' rest
+  | .stewardAction action :: rest =>
+    performEffects p wi nowIso items planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [action] } rest
   | .postDelayedWake nextW delay :: rest => do
     let wJson := encodeWake wi nextW
     match ← p.sendInbox wi.stewardInbox nextW.idempotencyKey wJson.compress delay with
-    | .ok _ => performEffects p wi nowIso planFacts queueFacts idx acts pw true rest
+    | .ok _ => performEffects p wi nowIso items planFacts queueFacts idx { st with successorPosted := true } rest
     | .error e => pure (.error (e.message, e.exit))
-  | _ :: rest => performEffects p wi nowIso planFacts queueFacts idx acts pw sp rest
 
-/-- Run one steward wake in SHADOW mode. -/
-def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) : m Nat := do
+/-- Sync fresh pool outcomes into `lung.items`, self-heal mechanical blocks via `item_lineage`, and group repeated patterns in `lung.incidents`. -/
+def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
+    (items : List ItemMeta) (allBlocked : List BlockDigest.Row) :
+    List BlockDigest.Row → List String → m (Except (String × Nat) (List String))
+  | [], healed => pure (.ok healed)
+  | r :: rest, healed => do
+    let itemOpt := items.find? (·.entry.id == r.id)
+    if BlockDigest.isLanded r then
+      match itemOpt with
+      | some itm =>
+        if itm.status != "landed" then
+          match ← p.updateItemStatus wi.projectId r.id "landed" with
+          | .error e => pure (.error (e.message, e.exit))
+          | .ok () => syncOutcomesAndHeal p wi items allBlocked rest healed
+        else syncOutcomesAndHeal p wi items allBlocked rest healed
+      | none => syncOutcomesAndHeal p wi items allBlocked rest healed
+    else if BlockDigest.isBlocked r then
+      match itemOpt with
+      | some itm =>
+        match ← (if itm.status != "blocked" && itm.status != "landed" then p.updateItemStatus wi.projectId r.id "blocked" else pure (.ok ())) with
+        | .error e => pure (.error (e.message, e.exit))
+        | .ok () =>
+          let patternItems := ((allBlocked.filter (·.kind == r.kind)).map (·.id)).eraseDups
+          let incErr ← if r.kind != "" && patternItems.length ≥ 2 then do
+              let patKey := s!"{wi.projectId}:{r.kind}"
+              let incId := uuidFromTag s!"incident:{patKey}"
+              let title := s!"Repeated {r.kind} blocks"
+              let rec goInc : List BlockDigest.Row → m (Except (String × Nat) Unit)
+                | [] => pure (.ok ())
+                | b :: bs => do
+                  match ← p.recordIncident incId patKey title wi.poolQueue b.msgId b.id with
+                  | .error e => pure (.error (e.message, e.exit))
+                  | .ok () => goInc bs
+              goInc (allBlocked.filter (·.kind == r.kind))
+            else pure (.ok ())
+          match incErr with
+          | .error err => pure (.error err)
+          | .ok () =>
+            let retrySlug := Requeue.retryId r.id
+            let alreadyRetried := Requeue.isRetry r.id || items.any (·.entry.id == retrySlug)
+            if isMechanicalBlock r.kind && !alreadyRetried then
+              let newItemId := uuidFromTag s!"retry:{wi.projectId}:{itm.itemId}:{r.msgId}"
+              let note := s!"auto-retry after mechanical block ({r.kind})"
+              match ← p.createRetryItem wi.projectId newItemId itm.initiativeId retrySlug itm.entry.title itm.entry.files itm.entry.priority itm.itemId note with
+              | .error e => pure (.error (e.message, e.exit))
+              | .ok () =>
+                let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id)
+                match ← p.sendPool wi.poolQueue retrySlug body.compress 0 with
+                | .error e => pure (.error (e.message, e.exit))
+                | .ok _ => syncOutcomesAndHeal p wi items allBlocked rest (healed ++ [retrySlug])
+            else syncOutcomesAndHeal p wi items allBlocked rest healed
+      | none => syncOutcomesAndHeal p wi items allBlocked rest healed
+    else syncOutcomesAndHeal p wi items allBlocked rest healed
+
+/-- Run one steward wake (default `.live`; `.shadow` writes proposals only). -/
+def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : StewardWakes.Mode := .live) : m Nat := do
   let wi ← match decodeWakeInput wakeRaw with
     | .ok w => pure w
     | .error msg => do p.errLine s!"lung-steward: {msg}"; return QueueCli.exitRefused
@@ -380,7 +520,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) : m Nat :
   let nowIso := isoNow nowSec
 
   let goals := goalLines.filterMap decodeGoalRow
-  let itemTuples := itemLines.filterMap decodeItemRow
+  let itemMetas := itemLines.filterMap decodeItemRow
   let asks := askLines.filterMap decodeAskRow
   let openAsks := asks.filter fun a => a.status == .open
   let (curAtUs, curMsgId, lastReportedStatus) := match cursorOpt with
@@ -391,18 +531,26 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) : m Nat :
   let snapQueued := snapParsed.map (·.1)
   let held := snapParsed.foldl (fun acc (_, fs) => acc ++ fs) []
 
-  let landedEarlier := itemTuples.filterMap fun (e, st, _) => if st == "landed" then some e.id else none
-  let blockedEarlier := itemTuples.filterMap fun (e, st, _) => if st == "blocked" then some e.id else none
-  let itemQueued := itemTuples.filterMap fun (e, st, _) => if st == "queued" || st == "claimed" then some e.id else none
-  let queued := snapQueued ++ itemQueued
-  let activeEntries := itemTuples.filterMap fun (e, _, act) => if act then some e else none
-
   let outcomeJsons := outcomeLines.map BlockDigest.ofLine
   let dig := BlockDigest.digest (curAtUs, curMsgId) outcomeJsons
-  let freshRows := (outcomeJsons.filterMap BlockDigest.decodeRow).filter fun r =>
-    decide (BlockDigest.ltK (curAtUs, curMsgId) r.key)
-  let spend := (outcomeJsons.filterMap BlockDigest.decodeRow).map fun r =>
+  let allDecodedRows := outcomeJsons.filterMap BlockDigest.decodeRow
+  let freshRows := allDecodedRows.filter fun r => decide (BlockDigest.ltK (curAtUs, curMsgId) r.key)
+  let allBlocked := allDecodedRows.filter BlockDigest.isBlocked
+  let spend := allDecodedRows.map fun r =>
     ({ «at» := r.atUs / 1000000, project := wi.projectId, pico := r.spentPico } : Charter.Spend)
+
+  let healed ← match mode with
+    | .shadow => pure []
+    | .live =>
+      match ← syncOutcomesAndHeal p wi itemMetas allBlocked freshRows [] with
+      | .ok hs => pure hs
+      | .error (msg, code) => do p.errLine msg; return code
+
+  let landedEarlier := itemMetas.filterMap fun m => if m.status == "landed" then some m.entry.id else none
+  let blockedEarlier := itemMetas.filterMap fun m => if m.status == "blocked" then some m.entry.id else none
+  let itemQueued := itemMetas.filterMap fun m => if m.status == "queued" || m.status == "claimed" then some m.entry.id else none
+  let queued := snapQueued ++ itemQueued ++ healed
+  let activeEntries := itemMetas.filterMap fun m => if m.initiativeActive && m.status == "ready" then some m.entry else none
 
   let charter : Charter.Charter := ⟨wi.projectId, "db", some wi.wake.steward, wi.budget, [], ⟨[]⟩, 1⟩
   let planInputs : StewardPlan.Inputs := {
@@ -424,7 +572,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) : m Nat :
   }
   let qSnap : QueueSnapshot := ⟨planInputs, wi.period, nowSec, wi.deliberateQuiet⟩
   let emptyPlanState : PlanState := ⟨[], [], [], [], [], []⟩
-  let (_, effects) := stepWake .shadow seenWakes wi.wake emptyPlanState qSnap
+  let (_, effects) := stepWake mode seenWakes wi.wake emptyPlanState qSnap
 
   let healthSt := Health.status (Health.verdicts wi.floors wi.readings)
   let readyCount := (StewardPlan.ready planInputs).length
@@ -445,16 +593,16 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) : m Nat :
     ("now", toJson nowSec)
   ]
 
-  let (proposedActions, proposalsWritten, successorPosted) ← match ← performEffects p wi nowIso planFacts queueFacts 0 [] 0 false effects with
+  let effStats ← match ← performEffects p wi nowIso itemMetas planFacts queueFacts 0 {} effects with
     | .error (msg, code) => do p.errLine msg; return code
     | .ok res => pure res
 
   let statusKey := s!"{healthStatusText healthSt}|ready={readyCount}|blocked={blockedCount}|asks={openAsks.length}"
   let freshOutcomes := dig.landed + dig.blocked.length + dig.other
-  let changed := !effects.isEmpty && (freshOutcomes > 0 || statusKey != lastReportedStatus)
+  let changed := !effects.isEmpty && (freshOutcomes > 0 || !effStats.dispatched.isEmpty || !healed.isEmpty || statusKey != lastReportedStatus)
 
   let reportSent ← if !changed then pure false else do
-    let (summary, reportBody) := buildReport wi healthSt dig proposedActions readyCount blockedCount openAsks
+    let (summary, reportBody) := buildReport wi healthSt dig effStats.actions readyCount blockedCount openAsks effStats.dispatched healed
     let repId := uuidFromTag s!"report:{wi.projectId}:{wi.wake.idempotencyKey}"
     let rep : StewardReportRow := {
       reportId := repId
@@ -478,12 +626,15 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) : m Nat :
   | .ok () => pure ()
   | .error e => do p.errLine e.message; return e.exit
 
+  let modeStr := match mode with | .shadow => "shadow" | .live => "live"
   let outJson := Json.mkObj [
-    ("mode", .str "shadow"),
+    ("mode", .str modeStr),
     ("wake_id", .str wi.wake.idempotencyKey),
-    ("proposals_written", toJson proposalsWritten),
+    ("proposals_written", toJson effStats.proposalsWritten),
+    ("dispatched", toJson effStats.dispatched.length),
+    ("healed", toJson healed.length),
     ("report_sent", toJson reportSent),
-    ("successor_posted", toJson successorPosted)
+    ("successor_posted", toJson effStats.successorPosted)
   ]
   p.out outJson.compress
   pure QueueCli.exitOk
@@ -495,6 +646,10 @@ inductive Seen where
   | writeProposal (kind : ActionKind)
   | writeReport (recipient : String)
   | sendInbox (q id : String) (delay : Nat)
+  | sendPool (q id : String)
+  | updateItemStatus (slug status : String)
+  | createRetryItem (slug oldId : String)
+  | recordIncident (patternKey itemId : String)
   | saveCursor
   | out (t : String)
   | errLine (t : String)
@@ -517,6 +672,10 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   writeProposal p := do modify (· ++ [.writeProposal p.actionKind]); pure (.ok ())
   writeReport r := do modify (· ++ [.writeReport r.recipient]); pure (.ok ())
   sendInbox q id _ delay := do modify (· ++ [.sendInbox q id delay]); pure (.ok (some 1))
+  sendPool q id _ _ := do modify (· ++ [.sendPool q id]); pure (.ok (some 1))
+  updateItemStatus _ slug st := do modify (· ++ [.updateItemStatus slug st]); pure (.ok ())
+  createRetryItem _ _ _ slug _ _ _ oldId _ := do modify (· ++ [.createRetryItem slug oldId]); pure (.ok ())
+  recordIncident _ pat _ _ _ itemId := do modify (· ++ [.recordIncident pat itemId]); pure (.ok ())
   saveCursor _ _ _ _ _ := do modify (· ++ [.saveCursor]); pure (.ok ())
   nowMs := pure 1700000000000
   out t := modify (· ++ [.out t])
@@ -564,8 +723,34 @@ theorem witness_decode_wake :
 theorem witness_perform_shadow_effects :
     let effs := [StewardWakes.Effect.shadowProposal (.submit "it1" ["a.lean"]),
                  StewardWakes.Effect.postDelayedWake (.timerWake "steward_lung" 60 28333334) 60]
-    let log := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" (.mkObj []) (.mkObj []) 0 [] 0 false effs).run []).2
+    let log := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] (.mkObj []) (.mkObj []) 0 {} effs).run []).2
     Seen.writeProposal .submit ∈ log ∧ Seen.sendInbox "inbox_steward_lung" "timer:steward_lung:60:28333334" 60 ∈ log := by
+  decide +kernel
+
+/-- Witness: `performEffects` on `.sendToPool` enqueues to `pool` and marks the item `queued`. -/
+theorem witness_perform_live_dispatch :
+    let effs := [StewardWakes.Effect.sendToPool "it1" ["a.lean"] (StewardWakes.attachSteward "steward_lung" {})]
+    let log := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] (.mkObj []) (.mkObj []) 0 {} effs).run []).2
+    Seen.sendPool "pool" "it1" ∈ log ∧ Seen.updateItemStatus "it1" "queued" ∈ log := by
+  decide +kernel
+
+/-- Witness: `syncOutcomesAndHeal` auto-retries mechanical blocks (`runFailed`, `readOnlyPath`) with `item_lineage` and groups repeated patterns in `incidents`. -/
+theorem witness_sync_outcomes_self_heal :
+    let m1 : ItemMeta := ⟨⟨"it1", "Item 1", ["a.lean"], [], 1, "", "", ""⟩, "u1", "queued", true, "", "", ""⟩
+    let m2 : ItemMeta := ⟨⟨"it2", "Item 2", ["b.lean"], [], 2, "", "", ""⟩, "u2", "queued", true, "", "", ""⟩
+    let metas := [m1, m2]
+    let b1 : BlockDigest.Row := ⟨1, "it1", "h1", "blocked", "runFailed", "build failed", 1, 1, 0, 1000⟩
+    let b2 : BlockDigest.Row := ⟨2, "it2", "h1", "blocked", "runFailed", "build failed", 1, 1, 0, 2000⟩
+    let log := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [b1, b2] []).run []).2
+    Seen.updateItemStatus "it1" "blocked" ∈ log ∧
+    Seen.createRetryItem "it1-retry" "u1" ∈ log ∧
+    Seen.sendPool "pool" "it1-retry" ∈ log ∧
+    Seen.recordIncident "00000000-0000-7000-8000-000000000001:runFailed" "it1" ∈ log := by
+  decide +kernel
+
+/-- Witness: `isMechanicalBlock` matches `runFailed` and `readOnlyPath` and excludes non-transient kinds. -/
+theorem witness_mechanical_block :
+    isMechanicalBlock "runFailed" = true ∧ isMechanicalBlock "readOnlyPath" = true ∧ isMechanicalBlock "gate" = false := by
   decide +kernel
 
 /-- Witness: `buildReport` formats scoreboard first, then changed, then open. -/

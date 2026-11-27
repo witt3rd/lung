@@ -108,7 +108,7 @@ claimed=$(runq claim inbox_steward_lung - 30)
 printf '%s\n' "$claimed" | jq -c '.body' > "$T/claimed_wake.json"
 
 # 1. Run lung-steward in shadow mode on the claimed wake
-rc=0; runs --wake-file "$T/claimed_wake.json" || rc=$?
+rc=0; runs --shadow --wake-file "$T/claimed_wake.json" || rc=$?
 [ "$rc" = 0 ] && jq -e '.mode == "shadow" and .proposals_written == 3 and .report_sent == true and .successor_posted == true' "$T/out" >/dev/null && ran_case || fail "steward shadow run failed (exit $rc, out=$(cat "$T/out"))"
 
 # 2. Verify proposals in lung.steward_shadow_proposals (2 submit + 1 propose_goal_change for unmeasured cover)
@@ -132,7 +132,7 @@ succ_cnt=$(runq snapshot inbox_steward_lung | jq -s '[.[] | select(.body.kind ==
 [ "$succ_cnt" = "1" ] && ran_case || fail "expected 1 delayed invisible timer_wake in inbox_steward_lung, got $succ_cnt"
 
 # 6. Idempotency: re-delivering the same wake writes 0 new proposals and 0 new reports
-rc=0; runs --wake-file "$T/claimed_wake.json" || rc=$?
+rc=0; runs --shadow --wake-file "$T/claimed_wake.json" || rc=$?
 pcount2=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.steward_shadow_proposals where project_id = '$PROJ';")
 rcount2=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.steward_reports where project_id = '$PROJ';")
 [ "$rc" = 0 ] && [ "$pcount2" = "3" ] && [ "$rcount2" = "1" ] && ran_case || fail "re-delivering same wake was not idempotent (p=$pcount2, r=$rcount2)"
@@ -141,7 +141,7 @@ rcount2=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) 
 cat > "$T/quiet_wake.json" <<EOF
 {"kind":"timer_wake","steward":"steward_lung","project_id":"$PROJ","period":60,"slot":999,"free_slots":2,"deliberate_quiet":true}
 EOF
-rc=0; runs --wake-file "$T/quiet_wake.json" || rc=$?
+rc=0; runs --shadow --wake-file "$T/quiet_wake.json" || rc=$?
 [ "$rc" = 0 ] && jq -e '.successor_posted == false' "$T/out" >/dev/null && ran_case || fail "deliberate_quiet still posted successor"
 
 # 8. Unreachable Postgres fails closed with exit 3 and empty stdout

@@ -25,10 +25,14 @@ def ports (c : Conn) : Ports IO where
     "select json_build_object('slug', slug, 'metric', metric, 'priority', priority, 'target', target)::text from lung.goals where project_id = :'project_id'::uuid and slug <> 'unassigned' order by priority, slug"
     [("project_id", pid)]
   queryItems pid := queryRows c
-    ("select json_build_object('slug', i.slug, 'title', i.title, 'files', coalesce(to_json(i.files), '[]'::json), " ++
+    ("select json_build_object('item_id', i.item_id::text, 'slug', i.slug, 'title', i.title, " ++
+     "'files', coalesce(to_json(i.files), '[]'::json), " ++
      "'deps', coalesce((select json_agg(d_it.slug order by d_it.slug) from lung.item_deps d join lung.items d_it on d_it.item_id = d.depends_on_item_id where d.item_id = i.item_id), '[]'::json), " ++
-     "'priority', i.priority, 'status', i.status, 'initiative_active', coalesce(ini.status = 'active', true))::text " ++
+     "'priority', i.priority, 'status', i.status, 'initiative_active', coalesce(ini.status = 'active', true), " ++
+     "'initiative_id', coalesce(i.initiative_id::text, ''), 'initiative_slug', coalesce(ini.slug, ''), " ++
+     "'goal_slug', coalesce(g.slug, ''))::text " ++
      "from lung.items i left join lung.initiatives ini on ini.initiative_id = i.initiative_id " ++
+     "left join lung.goals g on g.goal_id = ini.goal_id " ++
      "where i.project_id = :'project_id'::uuid order by i.priority, i.slug")
     [("project_id", pid)]
   queryAsks pid := queryRows c
@@ -47,6 +51,17 @@ def ports (c : Conn) : Ports IO where
   writeProposal p := writeShadowProposal c p
   writeReport r := writeStewardReport c r
   sendInbox q id body delay := send c q id body delay
+  sendPool q id body delay := send c q id body delay
+  updateItemStatus pid slug status := do
+    let sql := "with upd as (update lung.items set status = :'status', updated_at = now(), version = version + 1 where project_id = :'project_id'::uuid and slug = :'slug' returning initiative_id) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from upd where initiative_id is not null)"
+    pure ((← run c sql [("project_id", pid), ("slug", slug), ("status", status)]).map fun _ => ())
+  createRetryItem pid newId initId slug title files priority oldId note := do
+    let filesJson := (LeanJson.Compat.Json.arr (files.map LeanJson.Compat.Json.str).toArray).compress
+    let sql := "with ins as (insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority) values (:'new_id'::uuid, :'project_id'::uuid, nullif(:'initiative_id', '')::uuid, :'slug', :'title', 'queued', array(select jsonb_array_elements_text(:'files'::jsonb)), :'priority'::int) on conflict (project_id, slug) do nothing returning item_id, initiative_id), lin as (insert into lung.item_lineage (item_id, supersedes_item_id, remediation_note) select item_id, :'old_id'::uuid, :'note' from ins on conflict (item_id, supersedes_item_id) do nothing) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from ins where initiative_id is not null)"
+    pure ((← run c sql [("project_id", pid), ("new_id", newId), ("initiative_id", initId), ("slug", slug), ("title", title), ("files", filesJson), ("priority", toString priority), ("old_id", oldId), ("note", note)]).map fun _ => ())
+  recordIncident incId patKey title q msgId itemSlug := do
+    let sql := "with ins as (insert into lung.incidents (incident_id, pattern_key, title, status) values (:'incident_id'::uuid, :'pattern_key', :'title', 'open') on conflict (pattern_key) where status <> 'resolved' do nothing returning incident_id), inc as (select incident_id from ins union all select incident_id from lung.incidents where pattern_key = :'pattern_key' and status <> 'resolved' limit 1) insert into lung.incident_occurrences (incident_id, q, msg_id, item_id) select incident_id, :'q', :'msg_id'::bigint, :'item_id' from inc on conflict (incident_id, q, msg_id) do nothing"
+    pure ((← run c sql [("incident_id", incId), ("pattern_key", patKey), ("title", title), ("q", q), ("msg_id", toString msgId), ("item_id", itemSlug)]).map fun _ => ())
   saveCursor pid sid atUs msgId statusKey := do
     let sql := "insert into lung.steward_cursors (project_id, steward_identity_id, last_seen_outcome_at, last_seen_outcome_msg_id, last_reported_status, updated_at) values (:'project_id'::uuid, :'steward_id'::uuid, to_timestamp(:'at_us'::double precision / 1000000.0), :'msg_id'::bigint, :'status_key', now()) on conflict (project_id, steward_identity_id) do update set last_seen_outcome_at = excluded.last_seen_outcome_at, last_seen_outcome_msg_id = excluded.last_seen_outcome_msg_id, last_reported_at = now(), last_reported_status = excluded.last_reported_status, updated_at = now()"
     pure ((← run c sql [("project_id", pid), ("steward_id", sid), ("at_us", toString atUs), ("msg_id", toString msgId), ("status_key", statusKey)]).map fun _ => ())
@@ -59,12 +74,12 @@ private def readFileE (path : String) : IO (Except String String) := do
   catch e => pure (.error s!"cannot read wake file {path}: {e}")
 
 def main (args : List String) : IO UInt32 := do
-  let wakeRaw ← match ← readWakeM args readFileE (do (← IO.getStdin).readToEnd) with
+  let (wakeRaw, mode) ← match ← readWakeM args readFileE (do (← IO.getStdin).readToEnd) with
     | .ok r => pure r
     | .error msg => do IO.eprintln s!"lung-steward: {msg}"; return 2
   let conn ← match ← connFromHost with
     | .ok c => pure c
     | .error why => do IO.eprintln s!"lung-steward: {why}"; return 2
-  pure (← run (ports conn) wakeRaw).toUInt32
+  pure (← run (ports conn) wakeRaw mode).toUInt32
 
 end Lung.Steward

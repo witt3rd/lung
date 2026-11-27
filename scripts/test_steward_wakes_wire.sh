@@ -117,7 +117,7 @@ wk=$(runq claim inbox_steward_proj - 30)
 jq -e '.body.kind == "outcome_wake" and .body.steward == "steward_proj" and .body.item_id == "item-1" and .body.gen == 1 and .body.outcome_kind == "landed"' <<<"$wk" >/dev/null && ran_case || fail "unexpected outcome_wake payload: $wk"
 jq -c '.body' <<<"$wk" > "$T/wake.json"
 rc=0; runs --wake-file "$T/wake.json" || rc=$?
-[ "$rc" = 0 ] && jq -e '.mode == "shadow"' "$T/out" >/dev/null && ran_case || fail "lung-steward failed on emitted outcome_wake (rc=$rc)"
+[ "$rc" = 0 ] && jq -e '.mode == "live"' "$T/out" >/dev/null && ran_case || fail "lung-steward failed on emitted outcome_wake (rc=$rc)"
 wm=$(jq -r '.msg_id' <<<"$wk"); wg=$(jq -r '.gen' <<<"$wk")
 runq finish inbox_steward_proj "$wm" "$wg" '{"outcome":"done"}' >/dev/null
 

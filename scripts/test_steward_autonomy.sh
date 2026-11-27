@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Process-boundary test of `lung-steward` in autonomous (live) mode against a scratch Postgres + pgmq container:
+# - Ready item in `lung.items` whose `lung.item_deps` are all landed -> steward wake -> enqueued to `pool`
+#   (tagging `goal`, `initiative`, `item_id`, `title`) + `lung.items.status = 'queued'` + `lung.steward_reports` row written,
+# - Item with unlanded dep stays `ready` until dep lands,
+# - Landing outcome updates `lung.items.status = 'landed'`, touches `lung.initiatives.updated_at`, and dispatches the dependent item,
+# - Mechanical block (`runFailed`, `readOnlyPath`) auto-requeues a fresh attempt and records `lung.item_lineage`,
+# - Repeated block pattern across multiple items groups into `lung.incidents` and `lung.incident_occurrences`.
+export LC_ALL=C
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. .land/tool/lib/ran.sh
+
+S=$PWD/.lake/build/bin/lung-steward
+Q=$PWD/.lake/build/bin/lung-queue
+T=$(mktemp -d "${TMPDIR:-/tmp}/lung-steward-autonomy.XXXXXX")
+IMG=$(cat pool/PGIMAGE)
+IMG_PLAIN=$(cat pool/PGIMAGE.plain)
+ID="lung-steward-autonomy-$$"
+CID=
+cleanup() {
+  trap - EXIT INT TERM HUP
+  if [ -n "$CID" ]; then
+    docker rm -f -v "$ID" >/dev/null 2>&1 || true
+    docker volume rm "$ID-data" >/dev/null 2>&1 || true
+  fi
+  rm -rf -- "$T"
+}
+trap cleanup EXIT
+trap 'exit 143' INT TERM HUP
+
+fail() { echo "tier1: steward-autonomy: $1" >&2; [ ! -f "$T/err" ] || sed 's/^/     | /' "$T/err" >&2; exit 1; }
+mkdir -p "$T/bin" "$T/home"
+
+USE_IMG=
+PLAIN=
+if command -v docker >/dev/null 2>&1; then
+  if docker image inspect "$IMG" >/dev/null 2>&1; then
+    USE_IMG="$IMG"
+  elif docker image inspect "$IMG_PLAIN" >/dev/null 2>&1; then
+    USE_IMG="$IMG_PLAIN"; PLAIN=1
+  else
+    USE_IMG=$(docker images --digests --format '{{.Repository}}@{{.Digest}}' | grep -E '^(ghcr.io/pgmq/pg17-pgmq|pgvector/pgvector)@sha256:' | head -n1 || true)
+    case "$USE_IMG" in pgvector/*) PLAIN=1 ;; esac
+  fi
+fi
+
+[ -n "$USE_IMG" ] || fail "docker or image $IMG not available"
+
+pw=$(openssl rand -hex 16)
+umask 077; echo "POSTGRES_PASSWORD=$pw" > "$T/env"
+docker volume create "$ID-data" >/dev/null || fail "docker volume create failed"
+docker run -d --name "$ID" --env-file "$T/env" --memory 512m --cpus 2 --shm-size 128m -v "$ID-data:/var/lib/postgresql/data" "$USE_IMG" >/dev/null || fail "docker run failed"
+CID=1
+for _ in $(seq 120); do docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
+docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 || fail "scratch postgres failed to become ready"
+if [ -n "$PLAIN" ]; then
+  docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < pool/sql/pgmq.sql >/dev/null || fail "pgmq.sql failed"
+else
+  docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'create extension if not exists pgmq;' >/dev/null || fail "pgmq extension failed"
+fi
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < pool/sql/lung.sql >/dev/null || fail "lung.sql failed"
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < pool/sql/plan.sql >/dev/null || fail "plan.sql failed"
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < pool/sql/steward_shadow.sql >/dev/null || fail "steward_shadow.sql failed"
+python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' pool/migrations/0004_incidents_lineage.json | docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "0004_incidents_lineage failed"
+
+cat > "$T/bin/psql" <<PSQL
+#!/bin/sh
+exec docker exec -i "$ID" psql -U postgres -d postgres "\$@"
+PSQL
+chmod +x "$T/bin/psql"
+jq -n '{id:"h1", queue:{host:"localhost", port:5432, db:"postgres"}}' > "$T/profile.json"
+
+runq() { env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql" "$Q" "$@"; }
+runs() { env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql" "$S" "$@" > "$T/out" 2> "$T/err"; }
+
+runq open pool >/dev/null
+runq open inbox_steward_lung >/dev/null
+runq open inbox_owner >/dev/null
+
+PROJ="00000000-0000-7000-8000-000000000001"
+GOAL="00000000-0000-7000-8000-000000000101"
+INIT="00000000-0000-7000-8000-000000000201"
+IT1="00000000-0000-7000-8000-000000000301"
+IT2="00000000-0000-7000-8000-000000000302"
+IT3="00000000-0000-7000-8000-000000000303"
+
+# Seed goal, active initiative, and 3 items: item-1 ready, item-2 depends on item-1, item-3 ready (separate file)
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
+insert into lung.goals (goal_id, project_id, slug, title, metric, target, priority)
+values ('$GOAL', '$PROJ', 'g-cov', 'Coverage', 'cover', 90, 1);
+insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status, next_step, priority, updated_at)
+values ('$INIT', '$PROJ', '$GOAL', 'init-1', 'Initiative 1', 'active', 'dispatch_ready', 1, '2026-01-01T00:00:00Z');
+insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority)
+values
+  ('$IT1', '$PROJ', '$INIT', 'item-1', 'Item One', 'ready', array['a.lean'], 1),
+  ('$IT2', '$PROJ', '$INIT', 'item-2', 'Item Two', 'ready', array['a.lean'], 2),
+  ('$IT3', '$PROJ', '$INIT', 'item-3', 'Item Three', 'ready', array['b.lean'], 3);
+insert into lung.item_deps (project_id, item_id, depends_on_item_id)
+values ('$PROJ', '$IT2', '$IT1');
+SQL
+
+# 1. Timer wake dispatches ready items (item-1 and item-3, NOT item-2 which depends on item-1) + writes steward_reports
+cat > "$T/wake1.json" <<EOF
+{"kind":"timer_wake","steward":"steward_lung","project_id":"$PROJ","period":60,"slot":1,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake1.json" || rc=$?
+[ "$rc" = 0 ] && jq -e '.mode == "live" and .dispatched == 2 and .report_sent == true' "$T/out" >/dev/null && ran_case || fail "initial wake failed (rc=$rc, out=$(cat "$T/out"))"
+
+# Verify item-1 & item-3 enqueued to pool with goal, initiative, item_id, title; status = queued; item-2 still ready
+snap=$(runq snapshot pool)
+jq -se '[.[] | select(.body.id == "item-1" and .body.goal == "g-cov" and .body.initiative == "init-1" and .body.item_id == "'"$IT1"'" and .body.title == "Item One")] | length == 1' <<<"$snap" >/dev/null && ran_case || fail "item-1 not enqueued with expected tags: $snap"
+st1=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT1';")
+st2=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT2';")
+rcnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.steward_reports where project_id = '$PROJ';")
+[ "$st1" = "queued" ] && [ "$st2" = "ready" ] && [ "$rcnt" = "1" ] && ran_case || fail "status/report mismatch: st1=$st1 st2=$st2 rcnt=$rcnt"
+
+# 2. Claim & land item-1 -> outcomeWake -> item-1 becomes landed, item-2 is dispatched, initiatives.updated_at advances
+cl1=$(runq claim pool "item-1" 30)
+m1=$(jq -r '.msg_id' <<<"$cl1"); g1=$(jq -r '.gen' <<<"$cl1")
+runq finish pool "$m1" "$g1" '{"outcome":"landed","kind":"verified"}' >/dev/null
+cat > "$T/wake2.json" <<EOF
+{"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"item-1","gen":1,"outcome_kind":"landed","at_us":2000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake2.json" || rc=$?
+st1_after=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT1';")
+st2_after=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT2';")
+ini_upd=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select (updated_at > '2026-01-01T00:00:00Z'::timestamptz)::text from lung.initiatives where initiative_id = '$INIT';")
+[ "$rc" = 0 ] && [ "$st1_after" = "landed" ] && [ "$st2_after" = "queued" ] && [ "$ini_upd" = "true" ] && ran_case || fail "landed+dispatch failed: rc=$rc st1=$st1_after st2=$st2_after ini_upd=$ini_upd"
+
+# 3. Mechanical block (runFailed) on item-2 -> auto-requeue item-2-retry + item_lineage row
+cl2=$(runq claim pool "item-2" 30)
+m2=$(jq -r '.msg_id' <<<"$cl2"); g2=$(jq -r '.gen' <<<"$cl2")
+runq finish pool "$m2" "$g2" '{"outcome":"blocked","kind":"runFailed","what":"build failed"}' >/dev/null
+cat > "$T/wake3.json" <<EOF
+{"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"item-2","gen":1,"outcome_kind":"blocked","at_us":3000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake3.json" || rc=$?
+st2_blk=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT2';")
+lin_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.item_lineage where supersedes_item_id = '$IT2' and remediation_note like '%runFailed%';")
+retry_q=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "item-2-retry" and .body.retry_of == "item-2")] | length')
+[ "$rc" = 0 ] && jq -e '.healed == 1' "$T/out" >/dev/null && [ "$st2_blk" = "blocked" ] && [ "$lin_cnt" = "1" ] && [ "$retry_q" = "1" ] && ran_case || fail "self-heal failed: rc=$rc st2=$st2_blk lin=$lin_cnt retry_q=$retry_q out=$(cat "$T/out")"
+
+# 4. Second runFailed block on item-3 -> groups repeated pattern into lung.incidents + lung.incident_occurrences
+cl3=$(runq claim pool "item-3" 30)
+m3=$(jq -r '.msg_id' <<<"$cl3"); g3=$(jq -r '.gen' <<<"$cl3")
+runq finish pool "$m3" "$g3" '{"outcome":"blocked","kind":"runFailed","what":"build failed again"}' >/dev/null
+cat > "$T/wake4.json" <<EOF
+{"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"item-3","gen":1,"outcome_kind":"blocked","at_us":4000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake4.json" || rc=$?
+inc_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.incidents where pattern_key = '$PROJ:runFailed' and status = 'open';")
+occ_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.incident_occurrences io join lung.incidents i on i.incident_id = io.incident_id where i.pattern_key = '$PROJ:runFailed';")
+[ "$rc" = 0 ] && [ "$inc_cnt" = "1" ] && [ "$occ_cnt" = "2" ] && ran_case || fail "incident grouping failed: rc=$rc inc=$inc_cnt occ=$occ_cnt"
+
+ran_done test_steward_autonomy
