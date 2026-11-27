@@ -787,7 +787,7 @@ private theorem path_cons {deps : List ItemDep} {e : ItemDep} {x y : String}
         · rw [← hm]; exact Path.single hd
         · exact Path.step hd hm
 
-private theorem acyclic_cons {deps : List ItemDep} {e : ItemDep}
+theorem acyclic_cons {deps : List ItemDep} {e : ItemDep}
     (ha : Acyclic deps) (hne : e.itemId ≠ e.dependsOnItemId) (hnr : ¬ Path deps e.dependsOnItemId e.itemId) :
     Acyclic (e :: deps) := by
   intro x hpx

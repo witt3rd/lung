@@ -51,6 +51,7 @@ These framework invariants apply to every app. An app cannot disable them via fl
 7. **Builder/runtime separation & tenant isolation (`0056`):** A builder never holds runtime/customer credentials; a runtime agent never edits code; tenant boundaries are enforced by RLS (`StatePort`) and `Tenant` theorems.
 8. **Core first, then family, then product (`0062`):** Use Lean `Init`/`Std` first (`Rat`, `List.mergeSort`, `Std.Time`), then `vbm-*` family libraries, keeping only domain-specific specs in the app.
 9. **Protected gate & trunk-based landing (`0012`, `0019`):** Workers cannot modify `.land/*`, signing keys, or `LAND_TEST_CMD` (`exit 12`).
+10. **Project orientation by construction (`LungSpec.ProjectAdmission`):** Every project is oriented by construction: `Problem Statement -> Goals -> Initiatives/Strategies -> Causal Chains` (`restsOn` / `unlocks`). An app cannot become a project without a non-empty problem statement, at least one goal (with non-empty slug, title, and metric), initiatives linked to valid goals in that project, and acyclic causal links (`admitProject` fails closed).
 
 ### 3.2 `AGENTS.md` Rules: Framework vs. Lung-Specific
 
