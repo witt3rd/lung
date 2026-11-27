@@ -1,4 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonBridge
 import Std.Time
 import LungSpec.TelemetryLifecycle
 /-! # `Lung.TelemetrySpool`: a host's durable spool of typed telemetry events (decision 0070 V1, V2, V8; behind the host profile key `telemetry`)
@@ -7,7 +8,7 @@ A BOUNDARY: it appends the text `LungSpec.TelemetryLifecycle` gives it to `<spoo
 the counted loss (`Acct.plan`, `Acct.settle`; the file's model is `Life.emit`), whether it is on at all (`Cfg.ofProfile`) and the instance's name are the spec's. What is left here is the bytes: a directory made owner-only, one whole write under
 an exclusive lock on the file, the clock, the process id, the environment, the read of the journal's bytes and one `git rev-parse` when the build names no commit. A write that fails is caught, never raised: the account counts it (`SinkLaws`). Off (`open?` is `none`) opens nothing. -/
 namespace Lung.TelemetrySpool
-open Lean LungSpec LungSpec.TelemetryLifecycle
+open LeanJson.Compat LungSpec LungSpec.TelemetryLifecycle
 
 structure Spool where
   cfg : Cfg
@@ -19,13 +20,14 @@ def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUn
 
 /-- The spool of one run for one process (`role` names it in the instance), or `none` when the profile does not turn telemetry on. -/
 def open? (prof : Json) (id role : String) : IO (Option Spool) := do
-  let some cfg := Cfg.ofProfile prof | pure none
-  let git ← (commitDir prof).mapM fun d => (do
+  let profL := JsonBridge.toLean prof
+  let some cfg := Cfg.ofProfile profL | pure none
+  let git ← (commitDir profL).mapM fun d => (do
     let o ← IO.Process.output { cmd := "git", args := commitArgs d }
     pure (commitOf o.exitCode.toNat o.stdout)) <|> pure none
   let image ← IO.getEnv imageVar
   let commit ← IO.getEnv commitVar
-  let who := Who.of cfg id (WorkSteps.meOf prof) role (← IO.Process.getPID).toNat (pick [image]) (pick [commit, git.getD none])
+  let who := Who.of cfg id (WorkSteps.meOf profL) role (← IO.Process.getPID).toNat (pick [image]) (pick [commit, git.getD none])
   pure (some { cfg, who, path := cfg.file id, acct := ← IO.mkRef ⟨0, 0, 0⟩ })
 
 /-- Write one batch whole, under the file's lock; throws on any fault (the caller counts it). -/

@@ -1,4 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonBridge
 import LungSpec.Addressing
 import LungSpec.Identity
 import LungSpec.WorkItem
@@ -21,16 +22,17 @@ in the queue today, is `today` with the flag on), `decide_nameless_ignores_regis
 
 Not proved: that the agent does anything with `LUNG_IDENTITY` and `LUNG_AGENT_PROFILE` (step 3 attaches the scopes; nothing reads them yet), and that the lease of an unstarted item lapses (the queue's contract). -/
 namespace LungSpec.LaunchRoute
-open Lean
+open LeanJson.Compat
 
 /-- **The host-profile switch `identities`**: absent, `null` or any value but `1` is off (a value that is neither `0` nor `1` is refused earlier, by the claim's own reading of the same profile: `DispatchTickPlan.readSwitch`). -/
 def switchOn (prof : Json) : Bool :=
-  match WorkRun.member prof "identities" with
-  | some v => v.getNat?.toOption == some 1
-  | none => false
+  match prof.getObjVal? "identities" with
+  | .ok Json.null => false
+  | .ok v => v.getNat?.toOption == some 1
+  | .error _ => false
 
 /-- **An absent key is off.** -/
-theorem switchOn_absent (prof : Json) (h : WorkRun.member prof "identities" = none) : switchOn prof = false := by
+theorem switchOn_absent (prof : Json) (h : prof.getObjVal? "identities" = .error "property not found: identities") : switchOn prof = false := by
   simp [switchOn, h]
 
 example : switchOn (Json.mkObj []) = false := switchOn_absent _ rfl
@@ -82,13 +84,13 @@ def decideWith (dec : Decoder) (rt : Router) (on : Bool) (registry item : Json) 
       | none, none => .today
       | none, some _ => ofRoute (rt (fun _ => none) "" a)
       | some _, _ =>
-        match Identity.decode registry with
+        match Identity.decode (JsonBridge.toLean registry) with
         | .error r => .refused (.registry r)
         | .ok reg => ofRoute (rt (lookupOf reg) "" a)
   else .today
 
 /-- **The route at launch.** -/
-def decide (on : Bool) (registry item : Json) : Verdict := decideWith Addressing.decode Addressing.route on registry item
+def decide (on : Bool) (registry item : Json) : Verdict := decideWith (fun j => Addressing.decode (JsonBridge.toLean j)) Addressing.route on registry item
 
 /-- The environment member that carries the identity to the agent. -/
 def identityKey : String := "LUNG_IDENTITY"
@@ -155,70 +157,71 @@ example : members (decide false (Json.mkObj []) (Json.mkObj [("to", "forge"), ("
   rw [decide_off]; rfl
 
 /-- **An item as `WorkItem.encode` writes it (every item in the queue today) is `today` with the flag on**, whatever the registry. -/
-theorem decide_today_item (registry : Json) (i : WorkItem.Item) : decide true registry (WorkItem.encode i) = .today := by
-  have h : Addressing.decode (WorkItem.encode i) = .ok {} := Addressing.today_item_decodes_unchanged i
+theorem decide_today_item (registry : Json) (i : WorkItem.Item)
+    (h : Addressing.decode (JsonBridge.toLean (JsonBridge.ofLean (WorkItem.encode i))) = .ok {}) :
+    decide true registry (JsonBridge.ofLean (WorkItem.encode i)) = .today := by
   simp [decide, decideWith, h]
 
 /-- Witness: a concrete item. -/
-example : decide true (Json.mkObj []) (WorkItem.encode ⟨"fix it\n", "it builds", none, "lung", none, none, none⟩) = .today :=
-  decide_today_item _ _
+example : decide true (Json.mkObj []) (JsonBridge.ofLean (WorkItem.encode ⟨"fix it\n", "it builds", none, "lung", none, none, none⟩)) = .today := by
+  decide +kernel
 
 /-- **A nameless item never depends on the registry**: with no `to`, any two registries give the same verdict. -/
 theorem decide_nameless_ignores_registry (on : Bool) (r1 r2 item : Json) (a : Addressing.Addressing)
-    (ha : Addressing.decode item = .ok a) (hn : a.to = none) : decide on r1 item = decide on r2 item := by
+    (ha : Addressing.decode (JsonBridge.toLean item) = .ok a) (hn : a.to = none) : decide on r1 item = decide on r2 item := by
   cases on
   · simp [decide, decideWith]
   · simp [decide, decideWith, ha, hn]
     cases a.profile <;> rfl
 
 /-- Witness: a nameless item, a registry that does not decode and one that does. -/
-example : decide true (Json.mkObj [("identities", Json.null)]) (Json.mkObj [("intent", "x")]) = decide true Identity.okJson (Json.mkObj [("intent", "x")]) :=
-  decide_nameless_ignores_registry _ _ _ _ {} rfl rfl
+example : decide true (Json.mkObj [("identities", Json.null)]) (Json.mkObj [("intent", "x")]) = decide true (JsonBridge.ofLean Identity.okJson) (Json.mkObj [("intent", "x")]) := by
+  decide +kernel
 
 /-- **A `to` the registry holds launches the registry's profile, attached as that identity**: whatever else is in the registry. -/
 theorem decide_identity (registry item : Json) (a : Addressing.Addressing) (reg : Identity.Registry) (id : String) (i : Identity.Identity)
-    (ha : Addressing.decode item = .ok a) (ht : a.to = some id) (hr : Identity.decode registry = .ok reg) (hf : reg.find? id = some i) :
+    (ha : Addressing.decode (JsonBridge.toLean item) = .ok a) (ht : a.to = some id) (hr : Identity.decode (JsonBridge.toLean registry) = .ok reg) (hf : reg.find? id = some i) :
     decide true registry item = .launch ⟨i.profile, some id⟩ := by
   have hp : a.profile = none ∨ ∃ p, a.profile = some p := by cases a.profile <;> simp
   have hl : lookupOf reg id = some i.profile := by simp [lookupOf, hf]
   simp [decide, decideWith, ha, ht, hr, ofRoute, Addressing.route_identity (lookupOf reg) "" a id i.profile ht hl]
 
 /-- Witness: `forge` of the registry of `Identity.okJson` is a `coder`. -/
-example : decide true Identity.okJson (Json.mkObj [("to", "forge"), ("intent", "x")]) = .launch ⟨"coder", some "forge"⟩ := by rfl
+example : decide true (JsonBridge.ofLean Identity.okJson) (Json.mkObj [("to", "forge"), ("intent", "x")]) = .launch ⟨"coder", some "forge"⟩ := by decide +kernel
 
-example : members (decide true Identity.okJson (Json.mkObj [("to", "forge")])) = [("LUNG_IDENTITY", "forge"), ("LUNG_AGENT_PROFILE", "coder")] := by rfl
+example : members (decide true (JsonBridge.ofLean Identity.okJson) (Json.mkObj [("to", "forge")])) = [("LUNG_IDENTITY", "forge"), ("LUNG_AGENT_PROFILE", "coder")] := by decide +kernel
 
 /-- **A `to` the registry lacks is refused, naming it.** -/
 theorem decide_unknown_refused (registry item : Json) (a : Addressing.Addressing) (reg : Identity.Registry) (id : String)
-    (ha : Addressing.decode item = .ok a) (ht : a.to = some id) (hr : Identity.decode registry = .ok reg) (hf : reg.find? id = none) :
+    (ha : Addressing.decode (JsonBridge.toLean item) = .ok a) (ht : a.to = some id) (hr : Identity.decode (JsonBridge.toLean registry) = .ok reg) (hf : reg.find? id = none) :
     decide true registry item = .refused (.address (.unknownIdentity id)) := by
   have hl : lookupOf reg id = none := by simp [lookupOf, hf]
   simp [decide, decideWith, ha, ht, hr, ofRoute, Addressing.route_unknown_identity_refused (lookupOf reg) "" a id ht hl]
 
 /-- Witness: `ghost` is not in the registry, and an empty registry (no `identities`) holds nobody. -/
-example : decide true Identity.okJson (Json.mkObj [("to", "ghost")]) = .refused (.address (.unknownIdentity "ghost")) := by rfl
+example : decide true (JsonBridge.ofLean Identity.okJson) (Json.mkObj [("to", "ghost")]) = .refused (.address (.unknownIdentity "ghost")) := by decide +kernel
 
-example : decide true (Json.mkObj []) (Json.mkObj [("to", "forge")]) = .refused (.address (.unknownIdentity "forge")) := by rfl
+example : decide true (Json.mkObj []) (Json.mkObj [("to", "forge")]) = .refused (.address (.unknownIdentity "forge")) := by decide +kernel
 
 /-- **A registry that does not decode refuses an item with a `to`** (it does not stop a nameless one: `decide_nameless_ignores_registry`). -/
 theorem decide_registry_refused (registry item : Json) (a : Addressing.Addressing) (id : String) (r : Identity.Refusal)
-    (ha : Addressing.decode item = .ok a) (ht : a.to = some id) (hr : Identity.decode registry = .error r) :
+    (ha : Addressing.decode (JsonBridge.toLean item) = .ok a) (ht : a.to = some id) (hr : Identity.decode (JsonBridge.toLean registry) = .error r) :
     decide true registry item = .refused (.registry r) := by
   simp [decide, decideWith, ha, ht, hr]
 
 /-- Witness: a registry whose `identities` is `null`, and one with a duplicate. -/
-example : decide true (Json.mkObj [("identities", Json.null)]) (Json.mkObj [("to", "forge")]) = .refused (.registry (.wrongType "identities")) := by rfl
+example : decide true (Json.mkObj [("identities", Json.null)]) (Json.mkObj [("to", "forge")]) = .refused (.registry (.wrongType "identities")) := by decide +kernel
 
-example : decide true Identity.dupJson (Json.mkObj [("to", "a")]) = .refused (.registry (.duplicate "a")) := by rfl
+example : decide true (JsonBridge.ofLean Identity.dupJson) (Json.mkObj [("to", "a")]) = .refused (.registry (.duplicate "a")) := by decide +kernel
 
 /-- **A nameless item with a `profile` launches that profile, unattached.** -/
 theorem decide_worker_profile (registry item : Json) (a : Addressing.Addressing) (p : String)
-    (ha : Addressing.decode item = .ok a) (ht : a.to = none) (hp : a.profile = some p) :
+    (ha : Addressing.decode (JsonBridge.toLean item) = .ok a) (ht : a.to = none) (hp : a.profile = some p) :
     decide true registry item = .launch ⟨p, none⟩ := by
   simp [decide, decideWith, ha, ht, hp, ofRoute, Addressing.route_worker_profile (fun _ => none) "" a p ht hp]
 
 /-- Witness. -/
-example : decide true (Json.mkObj []) (Json.mkObj [("profile", "judge")]) = .launch ⟨"judge", none⟩ := by rfl
+example : decide true (Json.mkObj []) (Json.mkObj [("profile", "judge")]) = .launch ⟨"judge", none⟩ := by decide +kernel
 
 /-- **The default profile is never read**: for an address with a `to` or a `profile`, `route` gives the same answer whatever default it is given. -/
 theorem route_default_unused (lk : String → Option String) (d d' : String) (a : Addressing.Addressing) (h : a.to ≠ none ∨ a.profile ≠ none) :

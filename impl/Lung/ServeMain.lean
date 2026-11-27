@@ -16,6 +16,7 @@ import LungSpec.WorkRun
 import LungSpec.ServeRun
 import LungSpec.ServeTick
 import LungSpec.TelemetryLifecycle
+import LungSpec.JsonBridge
 import Lung.TelemetrySpool
 import Lung.HostProfileDb
 
@@ -223,7 +224,7 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
     let specFile := LungSpec.ServeRun.specFileOf home id
     IO.FS.writeFile specFile ((LungSpec.ServePlan.runSpec plan facts).compress ++ "\n")
     -- the run's telemetry (host profile key `telemetry`; absent = off, nothing is opened or written): the claim, then every event the supervisor takes
-    let spool ← Lung.TelemetrySpool.open? prof id "supervisor"
+    let spool ← Lung.TelemetrySpool.open? (LungSpec.JsonBridge.ofLean prof) id "supervisor"
     Lung.TelemetrySpool.emit spool (LungSpec.TelemetryLifecycle.mClaimed lease)
     let code ← Lung.DispatchRunCli.main conn [specFile] (Lung.TelemetrySpool.emitRun spool)
     say me (LungSpec.ServeRun.endedLine id code)

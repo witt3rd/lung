@@ -1,3 +1,5 @@
+import LeanJson.Compat
+import LungSpec.JsonBridge
 import LungSpec.WorkPlan
 /-! # WorkPlan: the plan against the landed functions called one by one
 
@@ -9,7 +11,7 @@ plus 4 refusal cases (an item that is not an object, an item without an intent, 
 Two mutants must be caught (the suite fails when they are not): a plan that takes the branch from the wrong id (the host name), and one that swallows an item refusal into a default item. Test code: not part of what
 `lung-agent` executes. -/
 namespace Lung.WorkPlanCheck
-open LungSpec LungSpec.WorkPlan Lean
+open LungSpec LungSpec.WorkPlan LeanJson.Compat
 
 /-- One case: a name, the item, the profile, the routed class and the host's facts. -/
 structure Case where
@@ -73,11 +75,11 @@ def refusals : List (Case × Refusal) :=
    (⟨"fuse-exponent", item "i" "d" "lung" [], profile (Json.str "1e3") [], none, facts "r4" [] true none⟩, .fuse "1e3")]
 
 /-- The composition written out by hand, each landed function called on its own. The branch's id and the item's decoder are open, so the mutants are two instances of it. -/
-def byHand (branchId : Facts → String) (decode : Json → Except WorkItem.Refusal WorkItem.Item) (c : Case) : Except Refusal Plan :=
-  match decode c.item with
+def byHand (branchId : Facts → String) (decode : Lean.Json → Except WorkItem.Refusal WorkItem.Item) (c : Case) : Except Refusal Plan :=
+  match decode (JsonBridge.toLean c.item) with
   | .error r => .error (.item r)
   | .ok it =>
-    match WorkProfile.profileOfClass c.profile c.cls with
+    match WorkProfile.profileOfClass (JsonBridge.toLean c.profile) c.cls with
     | .error r => .error (.profile r)
     | .ok pr =>
       match WorkPrompt.picoOfUsd pr.fuseUsd with
@@ -91,7 +93,7 @@ def byHand (branchId : Facts → String) (decode : Json → Except WorkItem.Refu
         let sp : WorkSpec.Plan :=
           { fusePico := pico, deadlineMs := f.deadlineMs, workdir := f.workdir, journal := f.journal, scratch := f.scratch, taskId := f.taskId, prompt := pr',
             landCmd := f.landCmd, agentCommand := f.agentCommand, agentCwd := f.agentCwd, agentEnv := env.map (fun kv => (kv.1, some kv.2)) }
-        .ok { branch := WorkBranch.pick f.taken (branchId f), env, prompt := pr', spec := WorkSpec.spec sp }
+        .ok { branch := WorkBranch.pick f.taken (branchId f), env, prompt := pr', spec := JsonBridge.ofLean (WorkSpec.spec sp) }
 
 /-- The honest by-hand plan: the branch is `agent/<id>` and the item is `WorkItem.decode`. -/
 def hand : Case → Except Refusal Plan := byHand (fun f => "agent/" ++ f.taskId) WorkItem.decode
@@ -99,7 +101,7 @@ def hand : Case → Except Refusal Plan := byHand (fun f => "agent/" ++ f.taskId
 /-- The mutant that takes the branch from the wrong id (the host name). -/
 def mutantWrongId : Case → Except Refusal Plan := byHand (fun f => "agent/" ++ f.host) WorkItem.decode
 
-/-- The item a swallowing mutant puts in place of a refusal. -/
+/-- The item a swallowing mutant puts in place of a default item. -/
 def defaultItem : WorkItem.Item := ⟨"", "", none, "lung", none, none, none⟩
 
 /-- The mutant that swallows an item refusal into a default item. -/

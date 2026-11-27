@@ -1,5 +1,7 @@
 import Lean.Data.Json
 import LeanJson.Compat
+import Std.Data.TreeMap.Raw.WF
+import Std.Data.TreeMap.Raw.Lemmas
 /-! # LungSpec.JsonBridge: temporary AST bridge between `Lean.Json` and `LeanJson.Compat.Json`
 
 TEMPORARY(until: all `Lean.Data.Json` importers migrate to `LeanJson.Compat` per `docs/studies/binary-diet/replan.md`).
@@ -15,22 +17,129 @@ def numOfLean (n : Lean.JsonNumber) : LeanJson.Compat.JsonNumber :=
 def numToLean (n : LeanJson.Compat.JsonNumber) : Lean.JsonNumber :=
   ⟨n.mantissa, n.exponent⟩
 
-/-- Convert `Lean.Json` to `LeanJson.Compat.Json`. -/
-partial def ofLean : Lean.Json → LeanJson.Compat.Json
+mutual
+def ofLean : Lean.Json → LeanJson.Compat.Json
   | .null => .null
   | .bool b => .bool b
   | .num n => .num (numOfLean n)
   | .str s => .str s
-  | .arr a => .arr (a.map ofLean)
-  | .obj m => .mkObj (m.toList.map fun (k, v) => (k, ofLean v))
+  | .arr a => .arr (ofLeanArr a.toList)
+  | .obj m => .mkObj (ofLeanImpl m.inner.inner)
+termination_by j => sizeOf j
+decreasing_by
+  · cases a; simp; omega
+  · cases m with | mk inner => cases inner with | mk impl => simp; omega
 
+def ofLeanArr : List Lean.Json → Array LeanJson.Compat.Json
+  | [] => #[]
+  | x :: xs => #[ofLean x] ++ ofLeanArr xs
+termination_by l => sizeOf l
+
+def ofLeanImpl : Std.DTreeMap.Internal.Impl String (fun _ => Lean.Json) → List (String × LeanJson.Compat.Json)
+  | .leaf => []
+  | .inner _ k v l r => ofLeanImpl l ++ (k, ofLean v) :: ofLeanImpl r
+termination_by t => sizeOf t
+end
+
+mutual
 /-- Convert `LeanJson.Compat.Json` to `Lean.Json`. -/
-partial def toLean : LeanJson.Compat.Json → Lean.Json
+def toLean : LeanJson.Compat.Json → Lean.Json
   | .null => .null
   | .bool b => .bool b
   | .num n => .num (numToLean n)
   | .str s => .str s
-  | .arr a => .arr (a.map toLean)
-  | .obj m => .mkObj (m.toList.map fun (k, v) => (k, toLean v))
+  | .arr a => .arr (toLeanArr a.toList)
+  | .obj m => .mkObj (toLeanObj m.entries)
+termination_by j => sizeOf j
+decreasing_by
+  · cases a; simp; omega
+  · cases m; simp; omega
+
+def toLeanArr : List LeanJson.Compat.Json → Array Lean.Json
+  | [] => #[]
+  | x :: xs => #[toLean x] ++ toLeanArr xs
+termination_by l => sizeOf l
+
+def toLeanObj : List (String × LeanJson.Compat.Json) → List (String × Lean.Json)
+  | [] => []
+  | (k, v) :: xs => (k, toLean v) :: toLeanObj xs
+termination_by l => sizeOf l
+end
+
+theorem ofLeanImpl_eq_toList (t : Std.DTreeMap.Internal.Impl String (fun _ => Lean.Json)) :
+    ofLeanImpl t = (Std.DTreeMap.Internal.Impl.Const.toList t).map (fun p => (p.1, ofLean p.2)) := by
+  have hfold : ∀ (t : Std.DTreeMap.Internal.Impl String (fun _ => Lean.Json)) (acc : List (String × Lean.Json)),
+      ofLeanImpl t ++ acc.map (fun p => (p.1, ofLean p.2)) =
+      (Std.DTreeMap.Internal.Impl.foldr (fun k v l => (k, v) :: l) acc t).map (fun p => (p.1, ofLean p.2)) := by
+    intro t
+    induction t with
+    | leaf => intro acc; simp [ofLeanImpl, Std.DTreeMap.Internal.Impl.foldr, Std.DTreeMap.Internal.Impl.foldrM]
+    | inner sz k v l r ihl ihr =>
+      intro acc
+      simp only [ofLeanImpl, Std.DTreeMap.Internal.Impl.foldr, Std.DTreeMap.Internal.Impl.foldrM, Id.run_bind, Id.run_pure, List.append_assoc, List.cons_append]
+      rw [ihr acc]
+      simpa [Std.DTreeMap.Internal.Impl.foldr, List.map_cons] using ihl ((k, v) :: Std.DTreeMap.Internal.Impl.foldr (fun k v l => (k, v) :: l) acc r)
+  simpa [Std.DTreeMap.Internal.Impl.Const.toList] using hfold t []
+
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), LeanJson.Compat.SMap.lookup k (LeanJson.Compat.SMap.insertEntry k' v l) = LeanJson.Compat.SMap.lookup k l
+  | [] => by simp [LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold LeanJson.Compat.SMap.insertEntry
+    split
+    · simp [LeanJson.Compat.SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [LeanJson.Compat.SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [LeanJson.Compat.SMap.lookup]
+        · simp [LeanJson.Compat.SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
+private theorem get?_ofList_of_nodup {α : Type} (l : List (String × α)) (k : String) (v : α)
+    (hnd : (l.map Prod.fst).Nodup) (hm : (k, v) ∈ l) : (LeanJson.Compat.SMap.ofList l).get? k = some v := by
+  have key : ∀ (m : LeanJson.Compat.SMap α) (rest : List (String × α)),
+      (rest.map Prod.fst).Nodup → (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest
+    induction rest generalizing m with
+    | nil => intro _ _; rfl
+    | cons p t ih =>
+      intro hnd' hne
+      rw [List.foldl_cons, ih _ (List.nodup_cons.1 hnd').2 (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have go : ∀ (m : LeanJson.Compat.SMap α) (rest : List (String × α)),
+      (rest.map Prod.fst).Nodup → (k, v) ∈ rest →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v := by
+    intro m rest hnd' hm'
+    induction rest generalizing m with
+    | nil => simp at hm'
+    | cons p t ih =>
+      rw [List.map_cons, List.nodup_cons] at hnd'
+      rcases List.mem_cons.1 hm' with rfl | ht
+      · rw [List.foldl_cons, key _ t hnd'.2 (fun q hq hqk => hnd'.1 (List.mem_map.2 ⟨q, hq, hqk⟩))]
+        exact LeanJson.Compat.SMap.get?_insert m k v
+      · exact ih _ hnd'.2 ht
+  exact go LeanJson.Compat.SMap.empty l hnd hm
+
+theorem ofLean_getObjVal?_of_wf (m : Std.TreeMap.Raw String Lean.Json) (hwf : m.WF) (k : String) (v : Lean.Json)
+    (hget : m[k]? = some v) : (ofLean (.obj m)).getObjVal? k = .ok (ofLean v) := by
+  rw [ofLean, ofLeanImpl_eq_toList]
+  have hmem : (k, v) ∈ m.toList := (Std.TreeMap.Raw.mem_toList_iff_getElem?_eq_some hwf).2 hget
+  have hdist := Std.TreeMap.Raw.distinct_keys_toList hwf
+  have hnd : (m.toList.map Prod.fst).Nodup := by
+    unfold List.Nodup
+    rw [List.pairwise_map]
+    exact hdist.imp (fun {a b} hab heq => hab (by simp [heq]))
+  have hnd2 : ((m.toList.map (fun p => (p.1, ofLean p.2))).map Prod.fst).Nodup := by
+    rw [List.map_map]
+    exact hnd
+  have hmem2 : (k, ofLean v) ∈ m.toList.map (fun p => (p.1, ofLean p.2)) :=
+    List.mem_map.2 ⟨(k, v), hmem, rfl⟩
+  exact LeanJson.Compat.Json.getObjVal?_obj _ _ _ (get?_ofList_of_nodup _ k (ofLean v) hnd2 hmem2)
+
+theorem ofLean_mkObj_get (l : List (String × Lean.Json)) (k : String) (v : Lean.Json)
+    (distinct : l.Pairwise (fun a b => ¬ compare a.1 b.1 = .eq)) (mem : (k, v) ∈ l) :
+    (ofLean (Lean.Json.mkObj l)).getObjVal? k = .ok (ofLean v) :=
+  ofLean_getObjVal?_of_wf (Std.TreeMap.Raw.ofList l compare) Std.TreeMap.Raw.WF.ofList k v
+    (Std.TreeMap.Raw.getElem?_ofList_of_mem (k := k) (k' := k) (by simp) distinct mem)
 
 end LungSpec.JsonBridge

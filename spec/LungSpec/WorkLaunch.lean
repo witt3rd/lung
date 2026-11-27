@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.WorkSpec
 import LungSpec.SortCore
 import LungSpec.Policy
@@ -28,7 +29,7 @@ run is OpenRouter's. The seam is now derived from the member `LUNG_MODEL` the la
 
 Not proved: that bash's `compgen -e`, `grep` and `sort` list the names as the suite's replica does (the suite runs the real ones), nor anything the agent does with the environment. -/
 namespace LungSpec.WorkLaunch
-open Lean LungSpec.WorkSpec
+open LeanJson.Compat LungSpec.WorkSpec
 
 /-- The launcher's tail for the real worker (`ltail`, with its leading space): the key is Doppler's. -/
 def tail : String := " doppler run -p fleet -c dev_work --"
@@ -313,7 +314,7 @@ theorem seams_nodup (s : Seams) : ((seams s).map Prod.fst).Nodup := by
 
 /-- **The seam wins**: the value of a seam is what the environment object holds at its key, whatever the ambient names (the nulls come first). -/
 theorem seams_last_wins (names : List String) (session : Bool) (s : Seams) (k v : String) (h : (k, v) ∈ seams s) :
-    (envObject (envList names session s)).getObjVal? k = .ok (Json.str v) := by
+    (envObject (envList names session s)).getObjVal? k = .ok (Lean.Json.str v) := by
   obtain ⟨pre, post, hs⟩ := List.append_of_mem h
   have hnd := seams_nodup s
   rw [hs] at hnd
@@ -332,7 +333,7 @@ theorem seams_last_wins (names : List String) (session : Bool) (s : Seams) (k v 
   simpa [envValue] using this
 
 /-- Witness: an ambient `LUNG_TASK_BIN` (stripped to a null first) is overridden by the seam. -/
-example : (envObject (envList ["LUNG_TASK_BIN", "HOME"] false ⟨"/s", "/b", [], none, none, none, "900"⟩)).getObjVal? "LUNG_TASK_BIN" = .ok (Json.str "/b") :=
+example : (envObject (envList ["LUNG_TASK_BIN", "HOME"] false ⟨"/s", "/b", [], none, none, none, "900"⟩)).getObjVal? "LUNG_TASK_BIN" = .ok (Lean.Json.str "/b") :=
   seams_last_wins _ _ _ _ _ (by simp [seams, seamsWith, opt, launch, launchWith])
 
 /-! ## The agent's command -/

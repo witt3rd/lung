@@ -1,5 +1,4 @@
-import Lean.Data.Json
-import LungSpec.WorkRun
+import LeanJson.Compat
 /-! # LungSpec.RepoUrl: the clone URL of a project is host data (the profile's `repo_url` template)
 
 `pool/repo-cache` used to clone `a fixed `git@<forge>:<owner>/<name>.git``: one owner was the default of a script that ships in the repository, so no one else's projects could use the pool without editing
@@ -13,7 +12,7 @@ else the refusal `neither`, which names BOTH keys (`repo_urls` and `repo_url`). 
 Proved (each with a witness beside it): `urlOf_ok` (a template with `{name}` and a plain name give the substitution), `urlOf_noPlaceholder`, `urlOf_emptyName` and `urlOf_badName` (the refusals), `urlOf_refusal_key`
 (every refusal names `repo_url`), `validName_no_slash`, `validName_not_dash` and `validName_noDots` (what a plain name is not), `mem_substL` and `urlOf_no_new_slash` (a name adds no `/` to the template: it cannot
 escape it), `substL_length` and `urlOf_injective` (distinct plain names give distinct URLs under one template), `resolve_explicit_wins`, `resolve_explicit_verbatim`, `resolve_template_fallback`, `resolve_refuses_neither`, `message_neither` (it names both keys) and `resolve_name_rule`. -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.RepoUrl
 
@@ -95,16 +94,21 @@ def resolve (urls : List (String × String)) (template : Option String) (name : 
 
 /-- The profile's `repo_urls` entries whose value is a string (reading the profile's JSON object; nothing is decided here). -/
 def urlsOf (prof : Json) : List (String × String) :=
-  match WorkRun.member prof "repo_urls" with
-  | some o =>
+  match prof.getObjVal? "repo_urls" with
+  | .ok Json.null => []
+  | .ok o =>
     match o.getObj? with
     | .ok m => m.toList.filterMap (fun kv => (kv.2.getStr?.toOption).map (fun s => (kv.1, s)))
     | .error _ => []
-  | none => []
+  | .error _ => []
 
 /-- **The URL a profile gives a project**: `resolve` of its `repo_urls` and its `repo_url`. -/
 def ofProfile (prof : Json) (name : String) : Except Refusal String :=
-  resolve (urlsOf prof) ((WorkRun.member prof "repo_url").bind (·.getStr?.toOption)) name
+  let tmpl := match prof.getObjVal? "repo_url" with
+    | .ok Json.null => none
+    | .ok v => v.getStr?.toOption
+    | .error _ => none
+  resolve (urlsOf prof) tmpl name
 
 /-- The line a refusal says (it names the key and the host profile). -/
 def message : Refusal → String
