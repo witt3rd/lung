@@ -8,9 +8,11 @@
     type FleetData,
     type GoalOverviewRow,
     type GoalsViewData,
+    type GraveyardData,
     type HealthzResult,
     type ProjectProviders,
     type RegisterData,
+    type StewardUpdateData,
     type TodayData,
   } from "./lib/gateway";
   import TodayView from "./lib/TodayView.svelte";
@@ -20,6 +22,7 @@
   import InitiativesView from "./lib/InitiativesView.svelte";
   import QueueView from "./lib/QueueView.svelte";
   import DecisionsView from "./lib/DecisionsView.svelte";
+  import GraveyardView from "./lib/GraveyardView.svelte";
   import ProvidersView from "./lib/ProvidersView.svelte";
   import UnderHoodView from "./lib/UnderHoodView.svelte";
   import StewardChat from "./lib/StewardChat.svelte";
@@ -32,6 +35,7 @@
     | "initiatives"
     | "queue"
     | "decisions"
+    | "graveyard"
     | "providers"
     | "under-hood";
 
@@ -51,6 +55,8 @@
 
   let todayData = $state.raw<TodayData | null>(null);
   let goalsData = $state.raw<GoalsViewData | null>(null);
+  let stewardUpdateData = $state.raw<StewardUpdateData | null>(null);
+  let graveyardData = $state.raw<GraveyardData | null>(null);
   let asksData = $state.raw<AskRow[] | null>(null);
   let registerData = $state.raw<RegisterData | null>(null);
   let queueData = $state.raw<FleetData | null>(null);
@@ -66,6 +72,10 @@
   let decisionStatus = $state("");
   let decisionQuery = $state("");
   let decisionOffset = $state(0);
+
+  let graveyardKind = $state("");
+  let graveyardQuery = $state("");
+  let graveyardOffset = $state(0);
 
   let cancellingId = $state<string | null>(null);
   let selectedGoal = $state<GoalOverviewRow | null>(null);
@@ -90,12 +100,14 @@
     errorMsg = null;
     try {
       if (activeTab === "today") {
-        const [res, goalsRes] = await Promise.all([
+        const [res, goalsRes, updateRes] = await Promise.all([
           client.today(),
           client.goals().catch(() => null),
+          client.stewardUpdate().catch(() => null),
         ]);
         todayData = res.data;
         if (goalsRes) goalsData = goalsRes.data;
+        if (updateRes) stewardUpdateData = updateRes.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
       } else if (activeTab === "goals") {
         const res = await client.goals();
@@ -126,6 +138,15 @@
           q: decisionQuery || undefined,
         });
         decisionsLogData = res.data;
+        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeTab === "graveyard") {
+        const res = await client.graveyard({
+          limit: PAGE_SIZE,
+          offset: graveyardOffset,
+          kind: graveyardKind || undefined,
+          q: graveyardQuery || undefined,
+        });
+        graveyardData = res.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
       } else if (activeTab === "providers") {
         const res = await client.providers();
@@ -194,6 +215,12 @@
     decisionOffset = 0;
   }
 
+  function handleGraveyardFilter(kind: string, q: string) {
+    graveyardKind = kind;
+    graveyardQuery = q;
+    graveyardOffset = 0;
+  }
+
   function openStewardWithContext(ctx: { project?: string | null; prompt: string; label?: string }) {
     chatSeedSeq += 1;
     chatSeed = { id: chatSeedSeq, ...ctx };
@@ -222,6 +249,9 @@
     void decisionStatus;
     void decisionQuery;
     void decisionOffset;
+    void graveyardKind;
+    void graveyardQuery;
+    void graveyardOffset;
     loadActiveTab();
     if (!autoRefresh) return;
     const id = setInterval(loadActiveTab, 5000);
@@ -323,6 +353,21 @@
       </div>
 
       <div class="nav-section">
+        <div class="nav-heading">Archive</div>
+        <button
+          type="button"
+          class="nav-item"
+          class:active={activeTab === "graveyard"}
+          onclick={() => selectTab("graveyard")}
+        >
+          <span>Graveyard</span>
+          {#if graveyardData}
+            <span class="nav-badge">{graveyardData.total}</span>
+          {/if}
+        </button>
+      </div>
+
+      <div class="nav-section">
         <div class="nav-heading">System</div>
         <button
           type="button"
@@ -380,6 +425,7 @@
           {client}
           data={todayData}
           goals={goalsData}
+          stewardUpdate={stewardUpdateData}
           {cancellingId}
           onNavigate={(tab) => selectTab(tab)}
           onCancel={runCancel}
@@ -444,6 +490,24 @@
           limit={PAGE_SIZE}
           onFilterChange={handleDecisionFilter}
           onPageChange={(nextOffset) => (decisionOffset = nextOffset)}
+        />
+      {:else if activeTab === "graveyard"}
+        <GraveyardView
+          {client}
+          data={graveyardData}
+          kindFilter={graveyardKind}
+          searchQuery={graveyardQuery}
+          offset={graveyardOffset}
+          limit={PAGE_SIZE}
+          onFilterChange={handleGraveyardFilter}
+          onPageChange={(nextOffset) => (graveyardOffset = nextOffset)}
+          onNavigateDecisions={(q) => {
+            decisionStatus = "";
+            decisionQuery = q;
+            decisionOffset = 0;
+            selectTab("decisions");
+          }}
+          onAskSteward={openStewardWithContext}
         />
       {:else if activeTab === "providers"}
         <ProvidersView {client} projects={projectsData} onUpdated={(next) => (projectsData = next)} />

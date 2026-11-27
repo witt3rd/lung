@@ -1193,6 +1193,228 @@ left join lung.goals g on g.goal_id = ini.goal_id`;
       });
     }
 
+    if (url.pathname === "/v1/views/steward-update.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const projParam = (project ?? "").trim();
+      const sql = `with target_report as (
+  select
+    sr.report_id::text as report_id,
+    sr.project_id::text as project_id,
+    sr.steward_identity_id::text as steward_identity_id,
+    sr.recipient,
+    sr.report_body,
+    sr.summary_text,
+    floor(extract(epoch from sr.reported_at))::bigint as reported_at,
+    coalesce(
+      (select ps.steward from lung.project_stewards ps where ps.project_id = sr.project_id and ps.active order by ps.updated_at desc limit 1),
+      nullif(sr.report_body->>'steward', ''),
+      sr.steward_identity_id::text
+    ) as steward,
+    coalesce(
+      (select ps.project from lung.project_stewards ps where ps.project_id = sr.project_id and ps.active order by ps.updated_at desc limit 1),
+      (select h.payload->>'project' from lung.project_provider_history h where h.project_id = sr.project_id order by h.recorded_at desc, h.version desc limit 1),
+      nullif(sr.report_body->>'project', '')
+    ) as project_slug
+  from lung.steward_reports sr
+  where (
+    nullif(:'project', '') is null
+    or exists (
+      select 1 from lung.project_stewards ps
+      where ps.project_id = sr.project_id and ps.project = :'project'
+    )
+    or sr.project_id::text = :'project'
+  )
+  order by sr.reported_at desc, sr.report_id desc
+  limit 1
+)
+select jsonb_build_object(
+  'report', (
+    select jsonb_build_object(
+      'report_id', tr.report_id,
+      'project_id', tr.project_id,
+      'project', tr.project_slug,
+      'steward', tr.steward,
+      'steward_identity_id', tr.steward_identity_id,
+      'recipient', tr.recipient,
+      'summary_text', tr.summary_text,
+      'narrative', coalesce(
+        nullif(tr.report_body->>'narrative', ''),
+        nullif(tr.report_body->>'summary', ''),
+        tr.summary_text
+      ),
+      'reported_at', tr.reported_at,
+      'mentioned_refs', coalesce(
+        case when jsonb_typeof(tr.report_body->'mentioned_refs') = 'array' then tr.report_body->'mentioned_refs' else null end,
+        '[]'::jsonb
+      )
+    )
+    from target_report tr
+  )
+)::text`;
+      const r = await runCachedPsql(JSON.stringify(["steward-update.v1", projParam]), sql, [["project", projParam]], refresh);
+      if (!r.ok) return failClosed(res, headers, "steward-update.v1", r);
+      const raw = objOf(r.json);
+      const rawRep = raw.report && typeof raw.report === "object" && !Array.isArray(raw.report)
+        ? (raw.report as Record<string, unknown>)
+        : null;
+      const validKinds = new Set(["initiative", "decision", "incident", "item"]);
+      const report = rawRep
+        ? {
+            report_id: String(rawRep.report_id ?? ""),
+            project_id: String(rawRep.project_id ?? ""),
+            project: typeof rawRep.project === "string" && rawRep.project ? rawRep.project : null,
+            steward: String(rawRep.steward ?? rawRep.steward_identity_id ?? "steward"),
+            steward_identity_id: String(rawRep.steward_identity_id ?? ""),
+            recipient: String(rawRep.recipient ?? "owner"),
+            summary_text: String(rawRep.summary_text ?? ""),
+            narrative: String(rawRep.narrative ?? rawRep.summary_text ?? ""),
+            reported_at: typeof rawRep.reported_at === "number" ? rawRep.reported_at : 0,
+            mentioned_refs: arrOf(rawRep.mentioned_refs)
+              .map((entry) => {
+                const m = objOf(entry);
+                const kind = String(m.kind ?? "");
+                const id = String(m.id ?? "").trim();
+                const label = String(m.label ?? id).trim();
+                if (!validKinds.has(kind) || !id) return null;
+                return { kind, id, label: label || id };
+              })
+              .filter((x): x is { kind: string; id: string; label: string } => x !== null),
+          }
+        : null;
+      return sendJson(res, 200, headers, {
+        view: "steward-update.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: { report },
+      });
+    }
+
+    if (url.pathname === "/v1/views/graveyard.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const pg = parsePagination(url.searchParams);
+      if (!pg.ok) return sendJson(res, 400, headers, { error: "bad_request", view: "graveyard.v1", detail: pg.detail });
+      const kindParam = (url.searchParams.get("kind") ?? "").trim().toLowerCase();
+      if (kindParam && kindParam !== "initiative" && kindParam !== "decision" && kindParam !== "incident") {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "graveyard.v1", detail: "kind must be initiative, decision, or incident" });
+      }
+      const sql = `with entries as (
+  select
+    'initiative' as kind,
+    ini.initiative_id::text as id,
+    ini.slug as ref,
+    ini.title as title,
+    ini.status as status,
+    coalesce(nullif(ini.next_step_note, ''), nullif(ini.summary, ''), 'Abandoned initiative') as why,
+    nullif(ini.waiting_on_ref, '') as superseded_by,
+    (select h.payload->>'project' from lung.project_provider_history h where h.project_id = ini.project_id order by h.recorded_at desc, h.version desc limit 1) as project,
+    floor(extract(epoch from ini.updated_at))::bigint as died_at
+  from lung.initiatives ini
+  where ini.status = 'abandoned'
+  union all
+  select
+    'decision' as kind,
+    d.decision_id::text as id,
+    '#' || lpad(d.decision_number::text, 4, '0') as ref,
+    d.title as title,
+    d.status as status,
+    coalesce(
+      nullif(d.sections->>'consequences', ''),
+      nullif(d.sections->>'decision', ''),
+      nullif(d.sections->>'context', ''),
+      case when d.status = 'superseded' then 'Superseded by a newer decision' else 'Rejected decision' end
+    ) as why,
+    (
+      select '#' || lpad(d2.decision_number::text, 4, '0')
+      from lung.decision_links dl
+      join lung.decisions d2 on d2.decision_id = dl.from_decision_id
+      where dl.to_decision_id = d.decision_id and dl.link_kind = 'supersedes'
+      order by d2.decision_number desc
+      limit 1
+    ) as superseded_by,
+    null::text as project,
+    floor(extract(epoch from coalesce(d.decided_at, d.updated_at)))::bigint as died_at
+  from lung.decisions d
+  where d.status in ('rejected', 'superseded')
+  union all
+  select
+    'incident' as kind,
+    inc.incident_id::text as id,
+    inc.pattern_key as ref,
+    inc.title as title,
+    inc.status as status,
+    coalesce(
+      case when inc.resolved_by_commit is not null then 'Resolved by commit ' || inc.resolved_by_commit else null end,
+      'Resolved systemic incident'
+    ) as why,
+    coalesce(inc.resolved_by_commit, inc.fix_item_id::text) as superseded_by,
+    null::text as project,
+    floor(extract(epoch from coalesce(inc.resolved_at, inc.created_at)))::bigint as died_at
+  from lung.incidents inc
+  where inc.status = 'resolved'
+),
+filtered as (
+  select *
+  from entries e
+  where (nullif(:'kind', '') is null or e.kind = :'kind')
+    and (
+      nullif(:'q', '') is null
+      or lower(e.title || ' ' || e.ref || ' ' || e.why || ' ' || e.status) like '%' || lower(:'q') || '%'
+    )
+  order by e.died_at desc, e.kind asc, e.ref asc
+)
+select jsonb_build_object(
+  'entries', coalesce((
+    select jsonb_agg(to_jsonb(p))
+    from (select * from filtered limit :'limit'::int offset :'offset'::int) p
+  ), '[]'::jsonb),
+  'total', (select count(*)::int from filtered),
+  'limit', :'limit'::int,
+  'offset', :'offset'::int
+)::text`;
+      const r = await runCachedPsql(
+        JSON.stringify(["graveyard.v1", pg.value.limit, pg.value.offset, kindParam, pg.value.q]),
+        sql,
+        [
+          ["limit", String(pg.value.limit)],
+          ["offset", String(pg.value.offset)],
+          ["kind", kindParam],
+          ["q", pg.value.q],
+        ],
+        refresh,
+      );
+      if (!r.ok) return failClosed(res, headers, "graveyard.v1", r);
+      const raw = objOf(r.json);
+      const entries = arrOf(raw.entries).map((entry) => {
+        const e = objOf(entry);
+        return {
+          kind: String(e.kind ?? "incident"),
+          id: String(e.id ?? ""),
+          ref: String(e.ref ?? ""),
+          title: String(e.title ?? ""),
+          status: String(e.status ?? ""),
+          why: String(e.why ?? ""),
+          superseded_by: typeof e.superseded_by === "string" && e.superseded_by ? e.superseded_by : null,
+          project: typeof e.project === "string" && e.project ? e.project : null,
+          died_at: typeof e.died_at === "number" ? e.died_at : 0,
+        };
+      });
+      return sendJson(res, 200, headers, {
+        view: "graveyard.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          entries,
+          total: typeof raw.total === "number" ? raw.total : entries.length,
+          limit: typeof raw.limit === "number" ? raw.limit : pg.value.limit,
+          offset: typeof raw.offset === "number" ? raw.offset : pg.value.offset,
+        },
+      });
+    }
+
     if (url.pathname === "/v1/views/ask.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const askId = url.searchParams.get("id") ?? "";

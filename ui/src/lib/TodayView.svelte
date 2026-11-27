@@ -5,20 +5,25 @@
     GatewayClient,
     type GoalOverviewRow,
     type GoalsViewData,
+    type StewardMentionRef,
+    type StewardUpdateData,
     type TodayAttentionItem,
     type TodayData,
     type TodaySelfHealingItem,
   } from "./gateway";
   import DecisionDrawer from "./DecisionDrawer.svelte";
   import IncidentDrawer from "./IncidentDrawer.svelte";
+  import InitiativeDrawer from "./InitiativeDrawer.svelte";
+  import Markdown from "./Markdown.svelte";
   import { shortTaskTitle } from "./taskTitle";
 
-  export type NavTarget = "needs-you" | "queue" | "goals";
+  export type NavTarget = "needs-you" | "queue" | "goals" | "decisions";
 
   let {
     client,
     data,
     goals = null,
+    stewardUpdate = null,
     cancellingId,
     onNavigate,
     onCancel,
@@ -29,6 +34,7 @@
     client: GatewayClient;
     data: TodayData | null;
     goals?: GoalsViewData | null;
+    stewardUpdate?: StewardUpdateData | null;
     cancellingId: string | null;
     onNavigate: (tab: NavTarget) => void;
     onCancel: (id: string) => Promise<void>;
@@ -68,6 +74,28 @@
   let selectedAsk = $state<{ id: string; title: string; reason_code: string; priority_rank?: number } | null>(null);
   let selectedIncidentId = $state<string | null>(null);
   let selectedItemId = $state<string | null>(null);
+  let selectedInitiativeSlug = $state<string | null>(null);
+
+  function openMention(ref: StewardMentionRef) {
+    selectedAsk = null;
+    selectedIncidentId = null;
+    selectedItemId = null;
+    selectedInitiativeSlug = null;
+    if (ref.kind === "initiative") {
+      selectedInitiativeSlug = ref.id;
+    } else if (ref.kind === "incident") {
+      selectedIncidentId = ref.id;
+    } else if (ref.kind === "item") {
+      selectedItemId = ref.id;
+    } else {
+      onNavigate("decisions");
+    }
+  }
+
+  function formatReportTime(epochSec: number): string {
+    if (!epochSec) return "";
+    return new Date(epochSec * 1000).toLocaleString();
+  }
 
   function openAttention(item: TodayAttentionItem) {
     if (item.kind === "ask") {
@@ -215,6 +243,57 @@
           </button>
         {/each}
       </div>
+    {/if}
+  </section>
+
+  <section class="panel steward-update-card" aria-label="Latest update from the steward">
+    <div class="panel-head">
+      <div>
+        <h2>Latest Update from the Steward</h2>
+        {#if stewardUpdate?.report}
+          <p class="muted">
+            {stewardUpdate.report.steward}
+            {#if stewardUpdate.report.project}· {stewardUpdate.report.project}{/if}
+            {#if stewardUpdate.report.reported_at}· {formatReportTime(stewardUpdate.report.reported_at)}{/if}
+          </p>
+        {:else}
+          <p class="muted">Periodic synthesis of what moved, what stalled, and what is next.</p>
+        {/if}
+      </div>
+      {#if stewardUpdate?.report}
+        <button
+          type="button"
+          class="btn-ghost btn-sm"
+          onclick={() =>
+            onAskSteward({
+              project: stewardUpdate?.report?.project ?? null,
+              label: "Steward update",
+              prompt: `Following up on the latest steward update: "${stewardUpdate?.report?.summary_text ?? ""}"`,
+            })}
+        >
+          Ask Steward
+        </button>
+      {/if}
+    </div>
+    {#if !stewardUpdate || !stewardUpdate.report}
+      <p class="muted">No steward update reported yet.</p>
+    {:else}
+      <div class="steward-narrative">
+        <Markdown text={stewardUpdate.report.narrative} />
+      </div>
+      {#if stewardUpdate.report.mentioned_refs.length > 0}
+        <div class="mention-strip">
+          <span class="muted">Mentioned in this update:</span>
+          <div class="mention-chips">
+            {#each stewardUpdate.report.mentioned_refs as ref (`${ref.kind}:${ref.id}`)}
+              <button type="button" class="mention-chip" onclick={() => openMention(ref)}>
+                <span class="badge">{ref.kind}</span>
+                <span>{ref.label}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
     {/if}
   </section>
 
@@ -368,6 +447,24 @@
   onAskSteward={(ctx) => {
     selectedIncidentId = null;
     selectedItemId = null;
+    onAskSteward(ctx);
+  }}
+/>
+
+<InitiativeDrawer
+  {client}
+  slug={selectedInitiativeSlug}
+  onClose={() => (selectedInitiativeSlug = null)}
+  onSelectAsk={(askId) => {
+    selectedInitiativeSlug = null;
+    selectedAsk = { id: askId, title: "", reason_code: "" };
+  }}
+  onSelectItem={(itemId) => {
+    selectedInitiativeSlug = null;
+    selectedItemId = itemId;
+  }}
+  onAskSteward={(ctx) => {
+    selectedInitiativeSlug = null;
     onAskSteward(ctx);
   }}
 />
@@ -528,5 +625,37 @@
     gap: 6px;
     flex-wrap: wrap;
     font-size: 12px;
+  }
+  .steward-narrative {
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 12px 14px;
+  }
+  .mention-strip {
+    display: grid;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .mention-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .mention-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--lung-surface-muted);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-border);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .mention-chip:hover {
+    border-color: var(--lung-accent);
   }
 </style>

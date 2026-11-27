@@ -15,7 +15,9 @@ export type ViewName =
   | "initiative.v1"
   | "ask.v1"
   | "goals.v1"
-  | "goal.v1";
+  | "goal.v1"
+  | "steward-update.v1"
+  | "graveyard.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -623,6 +625,52 @@ export interface GoalDeleteResult {
   ok: boolean;
   goal_id: string;
   slug: string;
+}
+
+export type StewardMentionKind = "initiative" | "decision" | "incident" | "item";
+
+export interface StewardMentionRef {
+  kind: StewardMentionKind;
+  id: string;
+  label: string;
+}
+
+export interface StewardUpdateReport {
+  report_id: string;
+  project_id: string;
+  project: string | null;
+  steward: string;
+  steward_identity_id: string;
+  recipient: string;
+  summary_text: string;
+  narrative: string;
+  reported_at: number;
+  mentioned_refs: StewardMentionRef[];
+}
+
+export interface StewardUpdateData {
+  report: StewardUpdateReport | null;
+}
+
+export type GraveyardKind = "initiative" | "decision" | "incident";
+
+export interface GraveyardEntry {
+  kind: GraveyardKind;
+  id: string;
+  ref: string;
+  title: string;
+  status: string;
+  why: string;
+  superseded_by: string | null;
+  project: string | null;
+  died_at: number;
+}
+
+export interface GraveyardData {
+  entries: GraveyardEntry[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface AnswerAskResult {
@@ -1341,6 +1389,67 @@ function decodeAskDetailData(raw: unknown): AskDetailData {
   };
 }
 
+function decodeStewardUpdateData(raw: unknown): StewardUpdateData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "steward-update.v1 data must be object");
+  if (raw.report == null) return { report: null };
+  if (!isObj(raw.report)) throw new GatewayError(502, "decode_error", "steward-update.v1 report invalid");
+  const r = raw.report;
+  const mentioned_refs = asArr(r.mentioned_refs ?? [], "mentioned_refs").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `mentioned_refs[${idx}] invalid`);
+    const kind = asStr(entry.kind, `mentioned_refs[${idx}].kind`);
+    if (kind !== "initiative" && kind !== "decision" && kind !== "incident" && kind !== "item") {
+      throw new GatewayError(502, "decode_error", `unknown mentioned_refs kind: ${kind}`);
+    }
+    return {
+      kind,
+      id: asStr(entry.id, `mentioned_refs[${idx}].id`),
+      label: asStr(entry.label, `mentioned_refs[${idx}].label`),
+    };
+  });
+  return {
+    report: {
+      report_id: asStr(r.report_id, "report.report_id"),
+      project_id: asStr(r.project_id, "report.project_id"),
+      project: asOptStr(r.project, "report.project"),
+      steward: asStr(r.steward, "report.steward"),
+      steward_identity_id: asStr(r.steward_identity_id, "report.steward_identity_id"),
+      recipient: asStr(r.recipient, "report.recipient"),
+      summary_text: asStr(r.summary_text, "report.summary_text"),
+      narrative: asStr(r.narrative, "report.narrative"),
+      reported_at: asNum(r.reported_at, "report.reported_at"),
+      mentioned_refs,
+    },
+  };
+}
+
+function decodeGraveyardData(raw: unknown): GraveyardData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "graveyard.v1 data must be object");
+  const entries = asArr(raw.entries, "entries").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `entries[${idx}] invalid`);
+    const kind = asStr(entry.kind, `entries[${idx}].kind`);
+    if (kind !== "initiative" && kind !== "decision" && kind !== "incident") {
+      throw new GatewayError(502, "decode_error", `unknown graveyard kind: ${kind}`);
+    }
+    return {
+      kind,
+      id: asStr(entry.id, `entries[${idx}].id`),
+      ref: asStr(entry.ref, `entries[${idx}].ref`),
+      title: asStr(entry.title, `entries[${idx}].title`),
+      status: asStr(entry.status, `entries[${idx}].status`),
+      why: asStr(entry.why, `entries[${idx}].why`),
+      superseded_by: asOptStr(entry.superseded_by, `entries[${idx}].superseded_by`),
+      project: asOptStr(entry.project, `entries[${idx}].project`),
+      died_at: asNum(entry.died_at, `entries[${idx}].died_at`),
+    };
+  });
+  return {
+    entries,
+    total: asNum(raw.total, "total"),
+    limit: asNum(raw.limit, "limit"),
+    offset: asNum(raw.offset, "offset"),
+  };
+}
+
 function decodeChatViewData(raw: unknown): ChatViewData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "chat.v1 data must be object");
   const status = asStr(raw.status, "status");
@@ -1454,6 +1563,30 @@ export class GatewayClient {
   }
   goals(params?: { tenant?: string; project?: string }) {
     return this.fetchView("goals.v1", decodeGoalsViewData, params);
+  }
+  stewardUpdate(params?: { tenant?: string; project?: string }) {
+    return this.fetchView("steward-update.v1", decodeStewardUpdateData, params);
+  }
+  async graveyard(params?: ListQueryParams & { kind?: string }): Promise<ViewEnvelope<"graveyard.v1", GraveyardData>> {
+    const qs = new URLSearchParams();
+    if (params?.tenant) qs.set("tenant", params.tenant);
+    if (params?.project) qs.set("project", params.project);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    if (params?.kind) qs.set("kind", params.kind);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/views/graveyard.v1${suffix}`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "graveyard.v1", decodeGraveyardData);
   }
   async goalDetail(id: string): Promise<ViewEnvelope<"goal.v1", GoalDetailData>> {
     const qs = new URLSearchParams({ id });

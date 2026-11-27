@@ -283,6 +283,32 @@ else:
 PY
 ;;
   *"from lung.goals"*) cat "$T/goals" ;;
+  *"from lung.initiatives ini"*) python3 - "$T/graveyard" "\$@" <<'PY'
+import json, sys
+entries = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+limit = int(vars_map.get("limit", "20"))
+offset = int(vars_map.get("offset", "0"))
+kind = vars_map.get("kind", "").strip().lower()
+qf = vars_map.get("q", "").strip().lower()
+filtered = []
+for e in entries:
+    if kind and e.get("kind", "").lower() != kind:
+        continue
+    if qf:
+        hay = f"{e.get('title','')} {e.get('ref','')} {e.get('why','')} {e.get('status','')}".lower()
+        if qf not in hay:
+            continue
+    filtered.append(e)
+filtered.sort(key=lambda e: (-e.get("died_at", 0), e.get("kind", ""), e.get("ref", "")))
+print(json.dumps({"entries": filtered[offset:offset + limit], "total": len(filtered), "limit": limit, "offset": offset}))
+PY
+;;
   *"from lung.initiatives"*) cat "$T/initiatives" ;;
   *"insert into lung.ask_answers"*) python3 - "$T/ask_state" "\$@" <<'PY'
 import json, sys
@@ -324,6 +350,20 @@ PY
 ;;
   *"from lung.asks"*) cat "$T/asks" ;;
   *"from lung.decisions"*) cat "$T/decisions" ;;
+  *"from lung.steward_reports"*) python3 - "$T/steward_reports" "\$@" <<'PY'
+import json, sys
+reports = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+proj = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("project="):
+        proj = args[i + 1].split("=", 1)[1]
+if proj:
+    reports = [r for r in reports if r.get("project") == proj or r.get("project_id") == proj]
+reports.sort(key=lambda r: (r.get("reported_at", 0), r.get("report_id", "")), reverse=True)
+print(json.dumps({"report": reports[0] if reports else None}))
+PY
+;;
   *"from lung.project_providers"*) cat "$T/providers" ;;
   *"from lung.project_model_routes"*) cat "$T/routes" ;;
   *"left join lung.incidents inc"*) python3 - "$T/incident_detail" "\$@" <<'PY'
@@ -386,6 +426,12 @@ cat > "$T/goals_state" <<'JSON'
 JSON
 cat > "$T/goal_details" <<'JSON'
 {"g-1":{"initiatives":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","waiting_on_kind":"none","waiting_ask_id":null,"priority":0}],"in_flight":[{"item_id":"it-run","slug":"it-run","title":"Running work item","host":"h1","age_seconds":42,"initiative_slug":"I-01"}],"waiting_items":[{"item_id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready","priority":1,"initiative_slug":"I-01","rests_on":[{"item_id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed"}],"unlocks":[{"item_id":"it-next","slug":"it-next","title":"Downstream work","status":"draft"}]}]}}
+JSON
+cat > "$T/steward_reports" <<'JSON'
+[{"report_id":"rep-1","project_id":"00000000-0000-7000-8000-000000000001","project":"p","steward":"steward-alpha","steward_identity_id":"00000000-0000-7000-8000-000000000601","recipient":"owner","summary_text":"2 landed, 1 waiting on ask","narrative":"### Summary\n- Landed `d`\n- Waiting on **A-1**","reported_at":1700000100,"mentioned_refs":[{"kind":"initiative","id":"I-01","label":"First"},{"kind":"decision","id":"80","label":"#0080"},{"kind":"incident","id":"inc-1","label":"Worker lease lapses"}]}]
+JSON
+cat > "$T/graveyard" <<'JSON'
+[{"kind":"initiative","id":"ini-old","ref":"I-00","title":"Legacy polling loop","status":"abandoned","why":"Replaced by event-driven pgmq wakes","superseded_by":"I-01","project":"p","died_at":1700000050},{"kind":"decision","id":"dec-12","ref":"#0012","title":"Ephemeral PR branches","status":"superseded","why":"Topology B direct landing eliminated PR queue contention","superseded_by":"#0013","project":null,"died_at":1700000040},{"kind":"incident","id":"inc-1","ref":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","why":"Resolved by commit abc9999","superseded_by":"abc9999","project":null,"died_at":1700000030}]
 JSON
 
 jq -n '{id:"h1", queue:{host:"x", port:6000, db:"d"}, fleet_bucket_seconds:100000000000}' > "$T/profile.json"
@@ -492,6 +538,26 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 # 6c. /v1/views/today.v1
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/today.v1")
 [ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.fleet.total_slots == 13 and .data.kpis.fleet.status == "Queue empty" and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) == 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.self_healing | length) == 1 and .data.self_healing[0].kind == "incident" and .data.self_healing[0].incident_id == "inc-1" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
+
+# 6c2. /v1/views/steward-update.v1 (latest report + empty state)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/steward-update.v1")
+[ "$code" = 200 ] && jq -e '.view == "steward-update.v1" and .data.report.report_id == "rep-1" and .data.report.steward == "steward-alpha" and (.data.report.mentioned_refs | length) == 3 and .data.report.mentioned_refs[0].kind == "initiative"' "$T/body" >/dev/null && ran_case || fail "steward-update.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/steward-update.v1?project=other")
+[ "$code" = 200 ] && jq -e '.view == "steward-update.v1" and .data.report == null' "$T/body" >/dev/null && ran_case || fail "steward-update.v1 empty state failed ($code): $(cat "$T/body")"
+
+# 6c3. /v1/views/graveyard.v1 (list, pagination, kind & q filter, bad kind -> 400)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/graveyard.v1")
+[ "$code" = 200 ] && jq -e '.view == "graveyard.v1" and .data.total == 3 and .data.limit == 20 and .data.offset == 0 and (.data.entries | length) == 3 and .data.entries[0].kind == "initiative"' "$T/body" >/dev/null && ran_case || fail "graveyard.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/graveyard.v1?limit=1&offset=1")
+[ "$code" = 200 ] && jq -e '.data.total == 3 and .data.limit == 1 and .data.offset == 1 and (.data.entries | length) == 1 and .data.entries[0].kind == "decision"' "$T/body" >/dev/null && ran_case || fail "graveyard.v1 pagination failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/graveyard.v1?kind=incident&q=abc9999")
+[ "$code" = 200 ] && jq -e '.data.total == 1 and .data.entries[0].id == "inc-1"' "$T/body" >/dev/null && ran_case || fail "graveyard.v1 filter failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/graveyard.v1?kind=bogus")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "graveyard.v1 invalid kind did not return 400 ($code)"
 
 # 6d. Short read cache: cached within 5s, bypassed with ?refresh=1, invalidated by POST /v1/commands/*
 echo '{"slug":"P0","title":"Updated cached","priority":0}' > "$T/goals"
@@ -708,7 +774,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1"; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done
