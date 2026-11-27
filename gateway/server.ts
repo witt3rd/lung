@@ -955,7 +955,7 @@ live_msg as (
   order by q.msg_id desc limit 1
 ),
 latest_out as (
-  select o.msg_id, o.host, floor(extract(epoch from o.at))::bigint as at, o.body
+  select o.msg_id, o.host, floor(extract(epoch from o.at))::bigint as at, o.body, a.message as archived_message
   from lung.outcome o
   left join pgmq.a_pool a on a.msg_id = o.msg_id
   where o.q = 'pool' and (o.msg_id::text = :'id' or coalesce(a.message->>'id', '') = :'id'
@@ -993,7 +993,9 @@ select case
   else jsonb_build_object(
     'item', coalesce(
       (select jsonb_build_object(
-        'id', ti.item_id::text, 'slug', ti.slug, 'title', ti.title, 'status', ti.status,
+        'id', ti.item_id::text, 'slug', ti.slug,
+        'title', coalesce((select nullif(lm.message->>'title', '') from live_msg lm), (select nullif(lo.archived_message->>'title', '') from latest_out lo), ti.title),
+        'status', ti.status,
         'priority', ti.priority, 'files', ti.files,
         'project', coalesce(nullif(ti.project_slug, ''), (select nullif(lm.message->>'project', '') from live_msg lm), (select nullif(lo.body->>'project', '') from latest_out lo)),
         'initiative_slug', ti.initiative_slug, 'initiative_title', ti.initiative_title,
@@ -1001,8 +1003,8 @@ select case
         'host', (select lm.holder from live_msg lm),
         'holder', (select lm.holder from live_msg lm),
         'lease_age_seconds', (select lm.lease_age_seconds from live_msg lm),
-        'prompt', (select nullif(lm.message->>'intent', '') from live_msg lm),
-        'intent', (select nullif(lm.message->>'intent', '') from live_msg lm),
+        'prompt', coalesce((select nullif(lm.message->>'intent', '') from live_msg lm), (select nullif(lo.archived_message->>'intent', '') from latest_out lo)),
+        'intent', coalesce((select nullif(lm.message->>'intent', '') from live_msg lm), (select nullif(lo.archived_message->>'intent', '') from latest_out lo)),
         'deps', coalesce((select lm.message->'deps' from live_msg lm), '[]'::jsonb),
         'class', (select nullif(lm.message->>'class', '') from live_msg lm),
         'enqueued_at', (select lm.enqueued_at from live_msg lm),
@@ -1011,7 +1013,7 @@ select case
       (select jsonb_build_object(
         'id', coalesce(nullif(lm.message->>'id', ''), :'id'),
         'slug', coalesce(nullif(lm.message->>'id', ''), :'id'),
-        'title', split_part(coalesce(lm.message->>'intent', ''), E'\n', 1),
+        'title', coalesce(nullif(lm.message->>'title', ''), split_part(coalesce(lm.message->>'intent', ''), E'\n', 1)),
         'status', lm.live_status,
         'priority', case when (lm.message->>'priority') ~ '^[0-9]+$' then (lm.message->>'priority')::int else 0 end,
         'files', '[]'::jsonb,
@@ -1030,12 +1032,14 @@ select case
       ) from live_msg lm),
       (select jsonb_build_object(
         'id', :'id', 'slug', :'id',
-        'title', split_part(coalesce(nullif(lo.body->>'what', ''), lo.body->>'intent', ''), E'\n', 1),
+        'title', coalesce(nullif(lo.archived_message->>'title', ''), split_part(coalesce(nullif(lo.body->>'what', ''), nullif(lo.body->>'intent', ''), lo.archived_message->>'intent', ''), E'\n', 1)),
         'status', coalesce(lo.body->>'outcome', 'unknown'),
         'priority', 0, 'files', '[]'::jsonb,
         'project', nullif(lo.body->>'project', ''),
         'initiative_slug', null, 'initiative_title', null,
-        'created_at', lo.at, 'updated_at', lo.at
+        'created_at', lo.at, 'updated_at', lo.at,
+        'prompt', coalesce(nullif(lo.archived_message->>'intent', ''), nullif(lo.body->>'intent', '')),
+        'intent', coalesce(nullif(lo.archived_message->>'intent', ''), nullif(lo.body->>'intent', ''))
       ) from latest_out lo)
     ),
     'outcome', (select jsonb_build_object(

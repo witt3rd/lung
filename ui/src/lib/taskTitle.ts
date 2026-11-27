@@ -8,7 +8,24 @@ export function shortTaskTitle(raw: string | null | undefined, maxChars = MAX_TI
   const clean = (itemIdx >= 0 ? firstLine.slice(0, itemIdx) : firstLine).trim();
   const text = clean || firstLine.trim() || src;
   if (text.length <= maxChars) return text;
-  return `${text.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+  const limit = Math.max(1, maxChars - 1);
+  let cut = text.slice(0, limit);
+  const lastSpace = cut.lastIndexOf(" ");
+  if (lastSpace > 0) {
+    cut = cut.slice(0, lastSpace);
+  }
+  cut = cut.replace(/[,;:\-\s]+$/, "");
+  return `${(cut || text.slice(0, limit)).trimEnd()}…`;
+}
+
+export function taskPromptBody(rawPrompt: string | null | undefined, fallbackTitle?: string | null): string {
+  const src = (rawPrompt ?? "").trim();
+  if (src) {
+    const discIdx = src.indexOf("WORK DISCIPLINE:");
+    const stripped = (discIdx >= 0 ? src.slice(0, discIdx) : src).trim();
+    return stripped || src;
+  }
+  return taskBriefBody(fallbackTitle);
 }
 
 export function taskBriefBody(raw: string | null | undefined): string {

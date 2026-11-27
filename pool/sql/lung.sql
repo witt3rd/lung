@@ -489,7 +489,14 @@ begin
          o.msg_id as msg_id,
          coalesce(nullif((select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), o.msg_id::text) as id,
          coalesce(o.body->>''project'', '''') as project,
-         split_part(coalesce(nullif(o.body->>''what'', ''''), o.body->>''intent'', ''''), E''\n'', 1) as title,
+         coalesce(
+           nullif((select a.message->>''title'' from pgmq.%I a where a.msg_id = o.msg_id), ''''),
+           split_part(coalesce(nullif(o.body->>''what'', ''''), nullif(o.body->>''intent'', ''''), (select a.message->>''intent'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), E''\n'', 1)
+         ) as title,
+         coalesce(
+           nullif((select a.message->>''intent'' from pgmq.%I a where a.msg_id = o.msg_id), ''''),
+           nullif(o.body->>''intent'', '''')
+         ) as prompt,
          case
            when o.body->>''outcome'' = ''landed'' then ''landed''
            when o.body->>''outcome'' = ''cancelled'' then ''cancelled''
@@ -515,7 +522,8 @@ begin
          null::bigint as msg_id,
          coalesce(nullif(q.message->>''id'', ''''), q.msg_id::text) as id,
          coalesce(q.message->>''project'', '''') as project,
-         coalesce(q.message->>''intent'', '''') as title,
+         coalesce(nullif(q.message->>''title'', ''''), split_part(coalesce(q.message->>''intent'', ''''), E''\n'', 1)) as title,
+         nullif(q.message->>''intent'', '''') as prompt,
          (q.vt <= clock_timestamp()) as visible,
          (q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int) as exhausted,
          (h.host is not null) as has_holder,
@@ -534,6 +542,7 @@ begin
          lr.id,
          lr.project,
          lr.title,
+         lr.prompt,
          case
            when lr.visible and lr.exhausted then ''blocked''
            when not lr.visible and lr.has_holder then ''claimed''
@@ -639,6 +648,7 @@ begin
            ''id'', p.id,
            ''project'', p.project,
            ''title'', p.title,
+           ''prompt'', p.prompt,
            ''state'', p.state,
            ''priority'', p.priority,
            ''class'', p.class,
@@ -655,7 +665,7 @@ begin
            ''incident_id'', p.incident_id
          )
        )) from paged p), ''[]''::jsonb)',
-    'a_' || p_q, p_q, 'q_' || p_q, p_q, p_q
+    'a_' || p_q, 'a_' || p_q, 'a_' || p_q, 'a_' || p_q, p_q, 'q_' || p_q, p_q, p_q
   ) into v_total, v_items using v_want_live, v_want_out, v_status, v_q, v_proj, v_limit, v_offset, v_has_lineage, v_has_incidents;
 
   return jsonb_build_object(

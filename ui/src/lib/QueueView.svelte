@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatDuration, formatPicoUsd, type FleetData, type QueueRow } from "./gateway";
   import Markdown from "./Markdown.svelte";
-  import { shortTaskTitle, taskBriefBody } from "./taskTitle";
+  import { shortTaskTitle, taskPromptBody } from "./taskTitle";
 
   let {
     data,
@@ -175,11 +175,11 @@
         <button type="button" class="btn-ghost btn-sm" onclick={() => (selectedItem = null)}>Close</button>
       </div>
 
-      {#if taskBriefBody(selectedItem.title)}
+      {#if taskPromptBody(selectedItem.prompt, selectedItem.title)}
         <details class="brief-details">
-          <summary class="brief-summary">Task brief</summary>
+          <summary class="brief-summary">Task prompt</summary>
           <div class="brief-body">
-            <Markdown text={taskBriefBody(selectedItem.title)} />
+            <Markdown text={taskPromptBody(selectedItem.prompt, selectedItem.title)} />
           </div>
         </details>
       {/if}

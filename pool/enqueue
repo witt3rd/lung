@@ -68,9 +68,13 @@ if named:
     else: sys.stderr.write("enqueue: note: %s is not built, so the item's files were not checked against the crew jail\n" % chk)
 if not b.get("done-when"): sys.exit("the brief has no done-when (every item names how it is checked)")
 DISC = " WORK DISCIPLINE: read every file this item names in ONE call; grep the page once for the retired names, edit each hit with edit() (never rewrite a page), read only what a hit points at; do not check other claims (list what you doubt in the final message); the harness commits and runs the finish check: do not run git add/commit/stash or the finish check yourself; read() returns numbered lines: use open().read() to match text."
-item = {"project": project, "intent": (g("intent") or g("title")) + DISC, "done_when": b["done-when"], "files": files, "class": g("class") or ("scout" if bk.get("kind") == "scout" else "impl"),
+raw_intent = unq(b["intent"]) if "intent" in b and b["intent"] else (unq(bk["intent"]) if bk.get("intent", "-") not in ("-", "") else "")
+raw_title = unq(b["title"]) if "title" in b and b["title"] else (unq(bk["title"]) if bk.get("title", "-") not in ("-", "") else "")
+item_intent = raw_intent or raw_title
+item = {"project": project, "intent": item_intent + DISC, "done_when": b["done-when"], "files": files, "class": g("class") or ("scout" if bk.get("kind") == "scout" else "impl"),
         "priority": prio, "deps": lst(b.get("deps") or bk.get("deps", "")), "keys": sorted(set(lst(b.get("keys", "")) + [("file:" if project == "lung" else "file:%s:" % project) + f for f in named])),
         "needs": lst(b["labels"]) if "labels" in b else ["lean"], "retries": int(b.get("retries", 1))}
+if raw_title: item["title"] = raw_title
 # the ROUTER's two fields (or none): the flags first, then the brief's own lines; a name outside its ladder is refused here, before the send, so it is never stored
 RC, RL = ("fast", "everyday", "frontier"), ("none", "low", "normal", "high")
 for key, names in (("route_class", RC), ("route_reasoning", RL)):

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # pool/task: the ONE command that enqueues a real task for any repository of ours, and reads its row back. It is the thing the firstmate harness calls.
-#   pool/task REPO "intent" --done-when "how it is checked" [--files a,b] [--priority N] [--labels a,b] [--deps id1,id2] [--class C] [--reasoning L] [--allowance-usd N] [--fuse-usd N]
+#   pool/task REPO "intent" --done-when "how it is checked" [--title "..."] [--files a,b] [--priority N] [--labels a,b] [--deps id1,id2] [--class C] [--reasoning L] [--allowance-usd N] [--fuse-usd N]
 #                                      --deps: pool ids that must have LANDED before this item is claimable (the queue's own rule): a whole plan can be queued at once and releases itself
 #                                      enqueue; prints the item id (and nothing else on stdout); exit 2 on a refusal (the words are on stderr). --class fast|everyday|frontier and
 #                                      --reasoning none|low|normal|high are the ROUTER's two fields (decisions 0030/0034): they override the host's router for this item, and an
@@ -21,7 +21,7 @@ if [ "${1:-}" = --status ]; then
   want=${2:-}; [ $# -le 2 ] || usage
   "$Q" snapshot pool > "$T/snap" || exit $?; "$Q" outcomes pool > "$T/outs" || exit $?
   rows=$(jq -rs --arg want "$want" '
-    def what: ((.intent // .what // "") | sub(" WORK DISCIPLINE:.*"; "") | .[0:70]);
+    def what: ((.title // .intent // .what // "") | sub(" WORK DISCIPLINE:.*"; "") | split("\n")[0] | .[0:70]);
     ([.[] | select(._s == "live")] | map({id: .body.id, repo: (.body.project // "-"), state: (if .visible then "pending" else "running@" + (.host // "?") end), calls: "-", secs: "-", out: "-", sha: "-", what: (.body | what)})) as $live
     | ([.[] | select(._s == "fin")] | map({id: .id, repo: (.body.project // "-"), state: "finished", calls: ((.body.calls // "-") | tostring), secs: ((.body.wallS // "-") | tostring),
         out: ((.body.outcome // "-") + (if (.body.kind // "") != "" then "(" + .body.kind + ")" else "" end)), sha: (.body.landedSha // "-" | if . == "" then "-" else . end), what: (.body | what)})) as $done
@@ -32,8 +32,9 @@ if [ "${1:-}" = --status ]; then
   { printf 'ID\tREPO\tSTATE\tCALLS\tSECONDS\tOUTCOME\tLANDED\tWHAT\n'; printf '%s\n' "$rows"; } | column -t -s "$(printf '\t')"
   exit 0
 fi
-repo=; intent=; done_when=; files=; prio=; labels=; rclass=; rlvl=; deps=; allowance_usd=; fuse_usd=
+repo=; intent=; title=; done_when=; files=; prio=; labels=; rclass=; rlvl=; deps=; allowance_usd=; fuse_usd=
 args=(); while [ $# -gt 0 ]; do case $1 in
+  --title) title=${2:?--title needs a value}; shift;;
   --done-when) done_when=${2:?--done-when needs a value}; shift;; --files) files=${2:?--files needs a value}; shift;; --priority) prio=${2:?--priority needs a number}; shift;; --labels) labels=${2:?--labels needs a list}; shift;;
   --deps) deps=${2:?--deps needs a comma-separated list of pool ids}; shift;; --class) rclass=${2:?--class needs a value}; shift;; --reasoning) rlvl=${2:?--reasoning needs a value}; shift;;
   --allowance-usd) allowance_usd=${2:?--allowance-usd needs a value}; shift;; --fuse-usd) fuse_usd=${2:?--fuse-usd needs a value}; shift;;
@@ -44,11 +45,118 @@ repo=${args[0]}; intent=${args[1]}
 [ -n "$done_when" ] || die "--done-when is required: every item names how it is checked"
 [[ -z $prio || $prio =~ ^[0-9]$ ]] || die "--priority is one digit, 0-9"
 one() { tr -s '[:space:]' ' ' <<<"$1" | sed 's/^ //; s/ $//'; }   # a brief is key: value lines: one line each
-intent=$(one "$intent"); done_when=$(one "$done_when"); [ -n "$intent" ] || die "the intent is empty"
+intent_trimmed=$(printf '%s' "$intent" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+[ -n "$intent_trimmed" ] || die "the intent is empty"
+done_when=$(one "$done_when")
 slug=$(tr '[:upper:]' '[:lower:]' <<<"$intent" | tr -cs 'a-z0-9' '\n' | head -n 6 | paste -sd- | cut -c1-40 | sed 's/-*$//')
 hex=$(printf '%s\0%s\0%s' "$repo" "$intent" "$(date +%s%N)" | sha256sum | cut -c1-6)
 id=$repo-${slug:-task}-$hex
-{ echo "project: $repo"; echo "intent: $intent"; echo "done-when: $done_when"; [ -z "$files" ] || echo "files: $files"; [ -z "$prio" ] || echo "priority: $prio"; [ -z "$labels" ] || echo "labels: $labels"; [ -z "$deps" ] || echo "deps: $deps"; [ -z "$allowance_usd" ] || echo "allowance_usd: $allowance_usd"; [ -z "$fuse_usd" ] || echo "fuse_usd: $fuse_usd"; } > "$T/brief"
+python3 - "$HERE" "$repo" "$intent" "$title" "$done_when" "$files" "$prio" "$labels" "$deps" "$allowance_usd" "$fuse_usd" > "$T/brief" <<'PY'
+import json, os, re, shutil, subprocess, sys, urllib.request
+
+here, repo, intent, given_title, done_when, files, prio, labels, deps, allowance_usd, fuse_usd = sys.argv[1:12]
+
+def word_clamp(text: str, max_len: int = 80) -> str:
+    s = re.sub(r"\s+", " ", text).strip()
+    if len(s) <= max_len:
+        return s
+    cut = s[: max_len - 1]
+    sp = cut.rfind(" ")
+    if sp > 0:
+        cut = cut[:sp]
+    cut = cut.rstrip(" ,;:-")
+    return (cut if cut else s[: max_len - 1]).rstrip() + "…"
+
+def fallback_title(src: str) -> str:
+    for line in src.splitlines():
+        line = re.sub(r"^\s*#+\s*", "", line).strip()
+        if not line:
+            continue
+        for marker in ("ITEM:", "WORK DISCIPLINE:"):
+            idx = line.find(marker)
+            if idx > 0:
+                line = line[:idx].strip()
+        if line:
+            return word_clamp(line, 80)
+    return word_clamp(src, 80)
+
+def resolve_fast_model(proj: str) -> str:
+    qbin = os.environ.get("LUNG_QUEUE_BIN") or os.path.join(here, "..", ".lake", "build", "bin", "lung-queue")
+    if os.access(qbin, os.X_OK):
+        try:
+            p = subprocess.run([qbin, "providers", proj], capture_output=True, text=True, timeout=2)
+            if p.returncode == 0 and p.stdout.strip():
+                doc = json.loads(p.stdout)
+                projs = (doc.get("data") or {}).get("projects") or []
+                if projs:
+                    fast_hops = (projs[0].get("models") or {}).get("fast") or []
+                    if fast_hops and isinstance(fast_hops[0], dict):
+                        m = (fast_hops[0].get("model") or "").strip()
+                        if m.startswith("openrouter:"):
+                            m = m[len("openrouter:"):]
+                        if m and not m.startswith("copilot:"):
+                            return m
+        except Exception:
+            pass
+    for env_key in ("LUNG_FAST_MODEL", "LUNG_MODEL"):
+        m = (os.environ.get(env_key) or "").strip()
+        if m.startswith("openrouter:"):
+            m = m[len("openrouter:"):]
+        if m and not m.startswith("copilot:"):
+            return m
+    return ""
+
+def generate_fast_title(proj: str, src: str) -> str:
+    key = (os.environ.get("LUNG_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or "").strip()
+    if not key:
+        return ""
+    model = resolve_fast_model(proj)
+    if not model:
+        return ""
+    base = (os.environ.get("LUNG_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
+    req_body = json.dumps({
+        "model": model,
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": "Write a concise, human-friendly single-line task title (50-80 characters, plain text, no quotes, no markdown, no trailing period) summarizing the task."},
+            {"role": "user", "content": src},
+        ],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/chat/completions",
+        data=req_body,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            if resp.status != 200:
+                return ""
+            data = json.loads(resp.read().decode("utf-8"))
+            content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            for line in content.splitlines():
+                line = line.strip().strip("\"'`").rstrip(".")
+                if line:
+                    return word_clamp(line, 80)
+    except Exception:
+        return ""
+    return ""
+
+title = re.sub(r"\s+", " ", given_title).strip() if given_title.strip() else ""
+if not title:
+    title = generate_fast_title(repo, intent) or fallback_title(intent)
+
+print(f"project: {repo}")
+print(f"title: {json.dumps(title)}")
+print(f"intent: {json.dumps(intent)}")
+print(f"done-when: {done_when}")
+if files: print(f"files: {files}")
+if prio: print(f"priority: {prio}")
+if labels: print(f"labels: {labels}")
+if deps: print(f"deps: {deps}")
+if allowance_usd: print(f"allowance_usd: {allowance_usd}")
+if fuse_usd: print(f"fuse_usd: {fuse_usd}")
+PY
 "$HERE/enqueue" add "$id" --brief "$T/brief" --no-backlog ${rclass:+--class "$rclass"} ${rlvl:+--reasoning "$rlvl"} > "$T/out" 2> "$T/err" || { cat "$T/err" >&2; [ ! -s "$T/out" ] || cat "$T/out" >&2; exit 2; }
 cat "$T/err" >&2
 echo "$id"

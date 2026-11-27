@@ -211,5 +211,17 @@ rc=0; LUNG_Q="$Q" TMPDIR="$T" timeout 60 pool/task lung "a budgeted one" --done-
 [ "$rc" = 0 ] && python3 -c 'import json,sys
 d=json.loads(open(sys.argv[1]).read())
 print("ok" if d.get("allowance_usd")=="2" and d.get("fuse_usd")=="25" else "no: "+str(d))' "$T/sent" | grep -qx ok && ran_case   || fail "I4: pool/task did not pass --allowance-usd/--fuse-usd through: rc=$rc $(cat "$T/task.out")"
+# I5: pool/task preserves full multiline intent with newlines and stores dedicated friendly title (--title and fallback)
+rc=0; LUNG_Q="$Q" TMPDIR="$T" timeout 60 pool/task lung $'## Heading\n\n- item one\n- item two' --title "Friendly short title" --done-when "it is done" > "$T/task.out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && python3 -c 'import json,sys
+d=json.loads(open(sys.argv[1]).read())
+ok = d.get("title")=="Friendly short title" and "## Heading\n\n- item one\n- item two" in d.get("intent","")
+print("ok" if ok else "no: "+str(d))' "$T/sent" | grep -qx ok && ran_case || fail "I5a: pool/task --title or multiline intent failed: rc=$rc $(cat "$T/task.out")"
+rc=0; LUNG_Q="$Q" LUNG_API_KEY= OPENROUTER_API_KEY= TMPDIR="$T" timeout 60 pool/task lung $'First line summary that is long enough to test word-boundary clamping without cutting mid-word\n\n## Details\n- bullet' --done-when "it is done" > "$T/task.out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && python3 -c 'import json,sys
+d=json.loads(open(sys.argv[1]).read())
+t = d.get("title","")
+ok = len(t) <= 80 and not t.endswith("mid-w…") and "## Details\n- bullet" in d.get("intent","")
+print("ok" if ok else "no: "+str(d))' "$T/sent" | grep -qx ok && ran_case || fail "I5b: pool/task fallback title or multiline intent failed: rc=$rc $(cat "$T/task.out")"
 ran_done test_route
 echo "enqueue/task refuse an unknown --class/--reasoning at admission and store a known one; route: the two routing questions about the item's own words (the harness's clause cut off), a spec-like intent high and a mechanical one low, an explicit field overriding only itself, a failed judge gives the configured default tagged default, a configured pair unchanged and an unconfigured one resolving upward, and every refusal at admission: ok"

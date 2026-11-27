@@ -8,7 +8,7 @@
     type ItemDetailData,
   } from "./gateway";
   import Markdown from "./Markdown.svelte";
-  import { shortTaskTitle, taskBriefBody } from "./taskTitle";
+  import { shortTaskTitle, taskPromptBody } from "./taskTitle";
 
   interface TimelineStep {
     stage: string;
@@ -279,13 +279,13 @@
       {/if}
 
       {#if itemDetail}
-        {@const brief = taskBriefBody(itemDetail.item.title)}
-        {#if brief}
+        {@const promptBody = taskPromptBody(itemDetail.item.prompt ?? itemDetail.item.intent, itemDetail.item.title)}
+        {#if promptBody}
           <section class="drawer-section">
             <details class="brief-details">
-              <summary class="brief-summary">Task brief</summary>
+              <summary class="brief-summary">Task prompt</summary>
               <div class="brief-body">
-                <Markdown text={brief} />
+                <Markdown text={promptBody} />
               </div>
             </details>
           </section>

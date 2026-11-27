@@ -64,6 +64,7 @@ export interface QueueRow {
   id: string;
   project: string;
   title: string;
+  prompt?: string | null;
   state: "ready" | "held" | "claimed" | "landed" | "blocked" | "cancelled";
   priority: number;
   class: string;
@@ -387,6 +388,8 @@ export interface ItemDetailData {
     id: string;
     slug: string;
     title: string;
+    prompt?: string | null;
+    intent?: string | null;
     status: string;
     priority: number;
     files: string[];
@@ -690,6 +693,7 @@ function decodeQueueRow(r: Record<string, unknown>): QueueRow {
     id: asStr(r.id, "id"),
     project: asStr(r.project, "project"),
     title: asStr(r.title, "title"),
+    prompt: r.prompt === undefined ? null : asOptStr(r.prompt, "prompt"),
     state: asStr(r.state, "state") as QueueRow["state"],
     priority: asNum(r.priority, "priority"),
     class: asStr(r.class, "class"),
@@ -1066,6 +1070,8 @@ function decodeItemDetailData(raw: unknown): ItemDetailData {
       id: asStr(it.id, "item.id"),
       slug: asStr(it.slug, "item.slug"),
       title: asStr(it.title, "item.title"),
+      prompt: it.prompt === undefined ? null : asOptStr(it.prompt, "item.prompt"),
+      intent: it.intent === undefined ? null : asOptStr(it.intent, "item.intent"),
       status: asStr(it.status, "item.status"),
       priority: asNum(it.priority, "item.priority"),
       files: asArr(it.files, "item.files").map((f, idx) => asStr(f, `item.files[${idx}]`)),
