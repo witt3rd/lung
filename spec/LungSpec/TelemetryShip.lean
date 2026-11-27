@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.JsonBridge
 import LungSpec.TelemetryEvent
 import LungSpec.TelemetryLifecycle
 import LungSpec.SinkLaws
@@ -577,12 +578,12 @@ theorem bootPlan_bad_cli :
 
 /-- Shipper instance label (`<host>/shipper/<pid>`) and `(image, commit)` provenance. -/
 def shipperMeta (prof : Json) (pid : Nat) (envImg envCom : Option String) : String × String × String :=
-  (TelemetryLifecycle.instanceName (WorkSteps.meOf prof) "shipper" pid,
+  (TelemetryLifecycle.instanceName (WorkSteps.meOf (JsonBridge.ofLean prof)) "shipper" pid,
    TelemetryLifecycle.pick [envImg],
    TelemetryLifecycle.pick [envCom])
 
 theorem shipperMeta_zero :
-    shipperMeta (Json.mkObj []) 0 none none = ("?-shipper-0", "", "") := rfl
+    shipperMeta (Json.mkObj []) 0 none none = ("?-shipper-0", "", "") := by decide +kernel
 
 /-- Run `drainFile` across all `(name, run)` pairs from `entryNames` and fold the worst exit code with `mergeExit`. -/
 def shipPassM {m : Type → Type} [Monad m]

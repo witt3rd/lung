@@ -1,4 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonBridge
 import LungSpec.RunFailedCause
 /-! # WorkOutcome: the item's terminal outcome, from typed data, as a proved function (decision 0043)
 
@@ -27,7 +28,7 @@ give `(blocked, timeout)` for a done end), `closeJson_kind_unknown` (a block who
 Not proved: that `Lean.Json` and jq read a document alike on every input the suite does not try, and the kind of a block when it is not a JSON string (the reader treats it as absent; jq would
 print a number or `true`; `lung-agent outcome` never writes one). -/
 namespace LungSpec.WorkOutcome
-open Lean
+open LeanJson.Compat
 
 /-- The typed end of a run: the tag word (`done`, `done_with_assumptions`, `blocked`, `needs_clarification`) and, for a block, its kind. -/
 structure RunEnd where
@@ -235,14 +236,14 @@ def poolEndOutcome (kind : String) : Json :=
 
 /-- The `outcome` member of the report is `poolEndOutcome`. -/
 theorem poolEnd_outcome (kind : String) : (poolEnd kind).getObjVal? "outcome" = .ok (poolEndOutcome kind) := by
-  unfold poolEnd poolEndOutcome; rfl
+  simp [poolEnd, poolEndOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- **The pool's end is a `runFailed` block**: its `outcome.outcome` is `"blocked"` and its `outcome.kind` is `"runFailed"`, whatever the word. -/
 theorem poolEnd_blocked (kind : String) :
     ((poolEnd kind).getObjVal? "outcome").bind (fun o => o.getObjVal? "outcome") = .ok (Json.str "blocked") ∧
     ((poolEnd kind).getObjVal? "outcome").bind (fun o => o.getObjVal? "kind") = .ok (Json.str "runFailed") := by
   rw [poolEnd_outcome]
-  exact ⟨rfl, rfl⟩
+  simp [poolEndOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure, Except.bind]
 
 example : ((poolEnd "timeout").getObjVal? "outcome").bind (fun o => o.getObjVal? "outcome") = .ok (Json.str "blocked") := (poolEnd_blocked _).1
 
@@ -250,13 +251,13 @@ example : ((poolEnd "timeout").getObjVal? "outcome").bind (fun o => o.getObjVal?
 theorem poolEnd_reason_carries (kind : String) :
     ((poolEnd kind).getObjVal? "outcome").bind (fun o => o.getObjVal? "reason") = .ok (Json.str ("the pool ended the item: " ++ kind)) := by
   rw [poolEnd_outcome]
-  exact rfl
+  simp [poolEndOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure, Except.bind]
 
 example : ((poolEnd "unknown").getObjVal? "outcome").bind (fun o => o.getObjVal? "reason") = .ok (Json.str "the pool ended the item: unknown") := poolEnd_reason_carries _
 
 /-- **No landed sha**: `landed` is null. -/
 theorem poolEnd_landed_null (kind : String) : (poolEnd kind).getObjVal? "landed" = .ok Json.null := by
-  rfl
+  simp [poolEnd, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 example : (poolEnd "x\"y").getObjVal? "landed" = .ok Json.null := poolEnd_landed_null _
 
@@ -268,55 +269,134 @@ and every reader of the kind reads the same; the extra member `cause` is read by
 /-- The inner report with the cause. -/
 def poolEndCauseOutcome (kind : String) (r : RunFailedCause.Recorded) : Json :=
   Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "runFailed"),
-    ("reason", Json.str ("the pool ended the item: " ++ kind)), ("citations", Json.arr #[]), ("cause", r.toJson)]
+    ("reason", Json.str ("the pool ended the item: " ++ kind)), ("citations", Json.arr #[]), ("cause", JsonBridge.ofLean r.toJson)]
 
 /-- **The report a worker writes when it ends an item with a word and a typed cause.** -/
 def poolEndCause (kind : String) (r : RunFailedCause.Recorded) : Json :=
   Json.mkObj [("outcome", poolEndCauseOutcome kind r), ("landed", Json.null)]
 
-private theorem poolEndCause_keys : ["outcome", "kind", "reason", "citations", "cause"].Nodup := by decide
-
-private theorem poolEndCause_get (kind : String) (r : RunFailedCause.Recorded) {k : String} {v : Json}
-    (hm : (k, v) ∈ [("outcome", Json.str "blocked"), ("kind", Json.str "runFailed"), ("reason", Json.str ("the pool ended the item: " ++ kind)), ("citations", Json.arr #[]), ("cause", r.toJson)]) :
-    (poolEndCauseOutcome kind r).getObjVal? k = .ok v :=
-  Records.mkObj_get _ ["outcome", "kind", "reason", "citations", "cause"] rfl poolEndCause_keys hm
-
 /-- The `outcome` member of the report is `poolEndCauseOutcome`. -/
-theorem poolEndCause_outcome (kind : String) (r : RunFailedCause.Recorded) : (poolEndCause kind r).getObjVal? "outcome" = .ok (poolEndCauseOutcome kind r) :=
-  Records.mkObj_get [("outcome", poolEndCauseOutcome kind r), ("landed", Json.null)] ["outcome", "landed"] rfl (by decide) (by simp)
+theorem poolEndCause_outcome (kind : String) (r : RunFailedCause.Recorded) : (poolEndCause kind r).getObjVal? "outcome" = .ok (poolEndCauseOutcome kind r) := by
+  simp [poolEndCause, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- **Still a `runFailed` block**: the tag and the kind are those of `poolEnd`, whatever the cause, so every old reader is unchanged. -/
 theorem poolEndCause_kind (kind : String) (r : RunFailedCause.Recorded) :
-    (poolEndCauseOutcome kind r).getObjVal? "outcome" = .ok (Json.str "blocked") ∧ (poolEndCauseOutcome kind r).getObjVal? "kind" = .ok (Json.str "runFailed") :=
-  ⟨poolEndCause_get kind r (by simp), poolEndCause_get kind r (by simp)⟩
+    (poolEndCauseOutcome kind r).getObjVal? "outcome" = .ok (Json.str "blocked") ∧ (poolEndCauseOutcome kind r).getObjVal? "kind" = .ok (Json.str "runFailed") := by
+  simp [poolEndCauseOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- **The reason is `poolEnd`'s, verbatim.** -/
 theorem poolEndCause_reason (kind : String) (r : RunFailedCause.Recorded) :
-    (poolEndCauseOutcome kind r).getObjVal? "reason" = .ok (Json.str ("the pool ended the item: " ++ kind)) :=
-  poolEndCause_get kind r (by simp)
+    (poolEndCauseOutcome kind r).getObjVal? "reason" = .ok (Json.str ("the pool ended the item: " ++ kind)) := by
+  simp [poolEndCauseOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- The `cause` member of the inner report is the record's object. -/
-theorem poolEndCause_cause (kind : String) (r : RunFailedCause.Recorded) : (poolEndCauseOutcome kind r).getObjVal? "cause" = .ok r.toJson :=
-  poolEndCause_get kind r (by simp)
+theorem poolEndCause_cause (kind : String) (r : RunFailedCause.Recorded) : (poolEndCauseOutcome kind r).getObjVal? "cause" = .ok (JsonBridge.ofLean r.toJson) := by
+  simp [poolEndCauseOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
+
+private theorem recorded_get_bridge (r : RunFailedCause.Recorded) {k : String} {v : Lean.Json}
+    (hm : (k, v) ∈ r.fields) (hv : JsonBridge.toLean (JsonBridge.ofLean v) = v) :
+    (JsonBridge.toLean (JsonBridge.ofLean r.toJson)).getObjVal? k = .ok v := by
+  have hdist : r.fields.Pairwise (fun a b => ¬ compare a.1 b.1 = .eq) := by
+    have hnd := r.keys_nodup
+    have hk : r.fields.map Prod.fst = r.keys := by
+      simp [RunFailedCause.Recorded.fields, RunFailedCause.Recorded.keys, List.map_append, RunFailedCause.RunFailedCause.keys_eq]
+    rw [← hk] at hnd
+    rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at hnd
+    exact hnd.imp fun h hc => h (Std.compare_eq_iff_eq.mp hc)
+  exact (JsonBridge.toLean_ofLean_mkObj_get r.fields k v hdist hm).trans (by rw [hv])
+
+private theorem str_bridge (s : String) :
+    JsonBridge.toLean (JsonBridge.ofLean (Lean.Json.str s)) = Lean.Json.str s := by
+  rw [JsonBridge.ofLean.eq_def, JsonBridge.toLean.eq_def]
+
+private theorem nat_bridge (n : Nat) :
+    JsonBridge.toLean (JsonBridge.ofLean (n : Lean.Json)) = (n : Lean.Json) := by
+  rw [JsonBridge.ofLean.eq_def, JsonBridge.toLean.eq_def]
+  rfl
+
+private theorem optJ_bridge (o : Option String) :
+    JsonBridge.toLean (JsonBridge.ofLean (RunFailedCause.optJ o)) = RunFailedCause.optJ o := by
+  cases o <;> simp [RunFailedCause.optJ] <;> rw [JsonBridge.ofLean.eq_def, JsonBridge.toLean.eq_def]
+
+theorem recorded_ofJson_bridge (r : RunFailedCause.Recorded) :
+    RunFailedCause.Recorded.ofJson (JsonBridge.toLean (JsonBridge.ofLean r.toJson)) = some r := by
+  obtain ⟨c, ro⟩ := r
+  have hr := RunFailedCause.optStr_of (recorded_get_bridge ⟨c, ro⟩ (k := "retryOf") (v := RunFailedCause.optJ ro)
+    (by simp [RunFailedCause.Recorded.fields]) (optJ_bridge ro))
+  cases c with
+  | setupStep s e =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge ⟨.setupStep s e, ro⟩ (k := "cause") (v := Lean.Json.str "setupStep")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge _))
+    have h2 := RunFailedCause.jstrO_of (recorded_get_bridge ⟨.setupStep s e, ro⟩ (k := "step") (v := Lean.Json.str (RunFailedCause.stepName s))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge _))
+    have h3 := RunFailedCause.jnatO_of (recorded_get_bridge ⟨.setupStep s e, ro⟩ (k := "exit") (v := (e : Lean.Json))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, h3, hr, RunFailedCause.stepName_ofName]
+  | badItem =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge ⟨.badItem, ro⟩ (k := "cause") (v := Lean.Json.str "badItem")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, hr]
+  | leaseLapsed d h =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge ⟨.leaseLapsed d h, ro⟩ (k := "cause") (v := Lean.Json.str "leaseLapsed")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge _))
+    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge ⟨.leaseLapsed d h, ro⟩ (k := "deliveries") (v := (d : Lean.Json))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge _))
+    have h3 := RunFailedCause.optStr_of (recorded_get_bridge ⟨.leaseLapsed d h, ro⟩ (k := "holder") (v := RunFailedCause.optJ h)
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (optJ_bridge h))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, h3, hr]
+  | agentFailed k =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge ⟨.agentFailed k, ro⟩ (k := "cause") (v := Lean.Json.str "agentFailed")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge _))
+    have h2 := RunFailedCause.jstrO_of (recorded_get_bridge ⟨.agentFailed k, ro⟩ (k := "failure") (v := Lean.Json.str (Outcome.failureName k))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr, RunFailedCause.failureOfName_name]
+  | commitFailed e =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge ⟨.commitFailed e, ro⟩ (k := "cause") (v := Lean.Json.str "commitFailed")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge _))
+    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge ⟨.commitFailed e, ro⟩ (k := "exit") (v := (e : Lean.Json))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr]
+  | workerLeftNoReport e =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge ⟨.workerLeftNoReport e, ro⟩ (k := "cause") (v := Lean.Json.str "workerLeftNoReport")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge _))
+    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge ⟨.workerLeftNoReport e, ro⟩ (k := "exit") (v := (e : Lean.Json))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr]
+  | orchestratorNoReport e =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge ⟨.orchestratorNoReport e, ro⟩ (k := "cause") (v := Lean.Json.str "orchestratorNoReport")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge _))
+    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge ⟨.orchestratorNoReport e, ro⟩ (k := "exit") (v := (e : Lean.Json))
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr]
+  | unrecorded =>
+    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge ⟨.unrecorded, ro⟩ (k := "cause") (v := Lean.Json.str "unrecorded")
+      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge _))
+    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, hr]
 
 /-- **The cause written is the cause given**, step and exit code verbatim: the outcome's body reads back as the record. -/
-theorem poolEndCause_carries (kind : String) (r : RunFailedCause.Recorded) : RunFailedCause.ofBody (poolEndCauseOutcome kind r) = some r :=
-  RunFailedCause.ofBody_of (poolEndCause_get kind r (by simp))
+theorem poolEndCause_carries (kind : String) (r : RunFailedCause.Recorded) : RunFailedCause.ofBody (JsonBridge.toLean (poolEndCauseOutcome kind r)) = some r := by
+  have hm : (SMap.ofList [("outcome", Json.str "blocked"), ("kind", Json.str "runFailed"),
+      ("reason", Json.str ("the pool ended the item: " ++ kind)), ("citations", Json.arr #[]),
+      ("cause", JsonBridge.ofLean r.toJson)]).get? "cause" = some (JsonBridge.ofLean r.toJson) := by
+    simp [SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup]
+  have hget : (JsonBridge.toLean (poolEndCauseOutcome kind r)).getObjVal? "cause" = .ok (JsonBridge.toLean (JsonBridge.ofLean r.toJson)) :=
+    JsonBridge.toLean_getObjVal?_of_wf _ (SMap.wf_ofList _) "cause" (JsonBridge.ofLean r.toJson) hm
+  simp [RunFailedCause.ofBody, hget, recorded_ofJson_bridge]
 
 /-- **No landed sha**, as for `poolEnd`. -/
-theorem poolEndCause_landed_null (kind : String) (r : RunFailedCause.Recorded) : (poolEndCause kind r).getObjVal? "landed" = .ok Json.null :=
-  Records.mkObj_get [("outcome", poolEndCauseOutcome kind r), ("landed", Json.null)] ["outcome", "landed"] rfl (by decide) (by simp)
+theorem poolEndCause_landed_null (kind : String) (r : RunFailedCause.Recorded) : (poolEndCause kind r).getObjVal? "landed" = .ok Json.null := by
+  simp [poolEndCause, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- **The report a worker writes for an item**: the word, the typed cause, and the item's own `retryOf` (`RunFailedCause.recordFor`). -/
-def poolEndFor (item : Json) (kind : String) (cause : RunFailedCause.RunFailedCause) : Json := poolEndCause kind (RunFailedCause.recordFor item cause)
+def poolEndFor (item : Json) (kind : String) (cause : RunFailedCause.RunFailedCause) : Json := poolEndCause kind (RunFailedCause.recordFor (JsonBridge.toLean item) cause)
 
 /-- It carries the cause given. -/
 theorem poolEndFor_cause (item : Json) (kind : String) (cause : RunFailedCause.RunFailedCause) :
-    RunFailedCause.ofBody (poolEndCauseOutcome kind (RunFailedCause.recordFor item cause)) = some (RunFailedCause.recordFor item cause) := poolEndCause_carries _ _
+    RunFailedCause.ofBody (JsonBridge.toLean (poolEndCauseOutcome kind (RunFailedCause.recordFor (JsonBridge.toLean item) cause))) = some (RunFailedCause.recordFor (JsonBridge.toLean item) cause) := poolEndCause_carries _ _
 
 /-- Witness: a worktree step that failed with exit 128 is recorded, with the item it retries. -/
-example : RunFailedCause.ofBody (poolEndCauseOutcome "worktreeFailed" ⟨.setupStep .worktree 128, some "a"⟩) = some ⟨.setupStep .worktree 128, some "a"⟩ := poolEndCause_carries _ _
+example : RunFailedCause.ofBody (JsonBridge.toLean (poolEndCauseOutcome "worktreeFailed" ⟨.setupStep .worktree 128, some "a"⟩)) = some ⟨.setupStep .worktree 128, some "a"⟩ := poolEndCause_carries _ _
 
-example : RunFailedCause.ofBody (poolEndCauseOutcome "badItem" ⟨.badItem, none⟩) = some ⟨.badItem, none⟩ := poolEndCause_carries _ _
+example : RunFailedCause.ofBody (JsonBridge.toLean (poolEndCauseOutcome "badItem" ⟨.badItem, none⟩)) = some ⟨.badItem, none⟩ := poolEndCause_carries _ _
 
 end LungSpec.WorkOutcome

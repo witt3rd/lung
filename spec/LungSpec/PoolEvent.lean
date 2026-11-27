@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.JsonBridge
 import VbmDispatcher
 import LungSpec.JsonRead
 import LungSpec.WorkOutcome
@@ -252,9 +253,20 @@ theorem causeField_none (kind : String) : causeField kind none = [] := by
 
 /-- **What the pool's end wrote is what the event carries**: the report of `WorkOutcome.poolEndCause` gives back exactly the cause it was given. -/
 theorem causeOfReport_poolEnd (kind : String) (r : RunFailedCause.Recorded) :
-    causeOfReport (some (WorkOutcome.poolEndCause kind r)) = some r.toJson := by
+    causeOfReport (some (JsonBridge.toLean (WorkOutcome.poolEndCause kind r))) = some r.toJson := by
+  have hm1 : (LeanJson.Compat.SMap.ofList [("outcome", WorkOutcome.poolEndCauseOutcome kind r), ("landed", LeanJson.Compat.Json.null)]).get? "outcome" =
+      some (WorkOutcome.poolEndCauseOutcome kind r) := by
+    simp [LeanJson.Compat.SMap.ofList, LeanJson.Compat.SMap.insert, LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.empty, LeanJson.Compat.SMap.get?, LeanJson.Compat.SMap.lookup]
+  have ho : (JsonBridge.toLean (WorkOutcome.poolEndCause kind r)).getObjVal? "outcome" = .ok (JsonBridge.toLean (WorkOutcome.poolEndCauseOutcome kind r)) :=
+    JsonBridge.toLean_getObjVal?_of_wf _ (LeanJson.Compat.SMap.wf_ofList _) "outcome" _ hm1
+  have hm2 : (LeanJson.Compat.SMap.ofList [("outcome", LeanJson.Compat.Json.str "blocked"), ("kind", LeanJson.Compat.Json.str "runFailed"),
+      ("reason", LeanJson.Compat.Json.str ("the pool ended the item: " ++ kind)), ("citations", LeanJson.Compat.Json.arr #[]),
+      ("cause", JsonBridge.ofLean r.toJson)]).get? "cause" = some (JsonBridge.ofLean r.toJson) := by
+    simp [LeanJson.Compat.SMap.ofList, LeanJson.Compat.SMap.insert, LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.empty, LeanJson.Compat.SMap.get?, LeanJson.Compat.SMap.lookup]
+  have hc : (JsonBridge.toLean (WorkOutcome.poolEndCauseOutcome kind r)).getObjVal? "cause" = .ok (JsonBridge.toLean (JsonBridge.ofLean r.toJson)) :=
+    JsonBridge.toLean_getObjVal?_of_wf _ (LeanJson.Compat.SMap.wf_ofList _) "cause" _ hm2
   unfold causeOfReport
-  simp [WorkOutcome.poolEndCause_outcome, WorkOutcome.poolEndCause_cause, RunFailedCause.ofJson_toJson, Except.toOption]
+  simp [ho, hc, WorkOutcome.recorded_ofJson_bridge, Except.toOption]
 
 /-- **The event.** The static facts of `base` are carried as they are (an object; anything else carries nothing), except the keys this function decides or measures, which it overwrites: `outcome`, `kind`, `sha`, `landedSha`, `orchestrated`, `spentPico`, `rounds`,
 `calls`, `promptTokens`, `cachedTokens`, `wallS`, (only when the worker measured them) `stagesS`, and `cause` (only for a `runFailed`, from `rj`, the worker's report as JSON, when it carried one). `wallS` is the run's wall time in seconds, measured by the supervisor. -/

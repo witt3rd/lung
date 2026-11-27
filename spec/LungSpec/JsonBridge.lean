@@ -142,4 +142,61 @@ theorem ofLean_mkObj_get (l : List (String × Lean.Json)) (k : String) (v : Lean
   ofLean_getObjVal?_of_wf (Std.TreeMap.Raw.ofList l compare) Std.TreeMap.Raw.WF.ofList k v
     (Std.TreeMap.Raw.getElem?_ofList_of_mem (k := k) (k' := k) (by simp) distinct mem)
 
+private theorem lookup_mem {α : Type} {k : String} {v : α} :
+    ∀ {xs : List (String × α)}, LeanJson.Compat.SMap.lookup k xs = some v → (k, v) ∈ xs
+  | [] => by simp [LeanJson.Compat.SMap.lookup]
+  | (k', v') :: t => by
+    unfold LeanJson.Compat.SMap.lookup
+    split
+    · intro h; simp at h; rcases h with rfl; simp_all
+    · intro h; exact List.mem_cons_of_mem _ (lookup_mem h)
+
+theorem toLean_getObjVal?_of_wf (m : LeanJson.Compat.SMap LeanJson.Compat.Json) (hwf : m.WF) (k : String) (v : LeanJson.Compat.Json)
+    (hget : m.get? k = some v) : (toLean (.obj m)).getObjVal? k = .ok (toLean v) := by
+  have hmem : (k, v) ∈ m.entries := lookup_mem hget
+  have hmem2 : (k, toLean v) ∈ toLeanObj m.entries := by
+    clear hget hwf
+    generalize m.entries = es at hmem ⊢
+    induction es with
+    | nil => simp at hmem
+    | cons p t ih =>
+      rcases List.mem_cons.1 hmem with rfl | ht
+      · rw [toLeanObj.eq_def]; exact List.mem_cons_self ..
+      · rw [toLeanObj.eq_def]; exact List.mem_cons_of_mem _ (ih ht)
+  have hkeys : (toLeanObj m.entries).map Prod.fst = m.entries.map Prod.fst := by
+    clear hget hwf hmem hmem2
+    generalize m.entries = es
+    induction es with
+    | nil => rw [toLeanObj.eq_def]; rfl
+    | cons p t ih => rw [toLeanObj.eq_def]; simp [ih]
+  have hdist : (toLeanObj m.entries).Pairwise (fun a b => ¬ compare a.1 b.1 = .eq) := by
+    have hnd : (m.entries.map Prod.fst).Nodup := LeanJson.Compat.SMap.keys_nodup hwf
+    rw [← hkeys] at hnd
+    rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at hnd
+    exact hnd.imp fun h hc => h (Std.compare_eq_iff_eq.mp hc)
+  have hget2 := Std.TreeMap.Raw.getElem?_ofList_of_mem (cmp := compare) (k := k) (k' := k) (by simp) hdist hmem2
+  simp only [toLean, Lean.Json.mkObj, Lean.Json.getObjVal?]
+  have hget3 : (Std.TreeMap.Raw.ofList (toLeanObj m.entries) compare).get? k = some (toLean v) := hget2
+  rw [hget3]; rfl
+
+theorem toLean_ofLean_mkObj_get (l : List (String × Lean.Json)) (k : String) (v : Lean.Json)
+    (distinct : l.Pairwise (fun a b => ¬ compare a.1 b.1 = .eq)) (mem : (k, v) ∈ l) :
+    (toLean (ofLean (Lean.Json.mkObj l))).getObjVal? k = .ok (toLean (ofLean v)) := by
+  rw [Lean.Json.mkObj, ofLean, ofLeanImpl_eq_toList]
+  have hwf : (Std.TreeMap.Raw.ofList l (compare : String → String → Ordering)).WF := Std.TreeMap.Raw.WF.ofList
+  have hget : (Std.TreeMap.Raw.ofList l compare)[k]? = some v :=
+    Std.TreeMap.Raw.getElem?_ofList_of_mem (k := k) (k' := k) (by simp) distinct mem
+  have hmem : (k, v) ∈ (Std.TreeMap.Raw.ofList l compare).toList := (Std.TreeMap.Raw.mem_toList_iff_getElem?_eq_some hwf).2 hget
+  have hdist := Std.TreeMap.Raw.distinct_keys_toList hwf
+  have hnd : ((Std.TreeMap.Raw.ofList l compare).toList.map Prod.fst).Nodup := by
+    unfold List.Nodup
+    rw [List.pairwise_map]
+    exact hdist.imp (fun {a b} hab heq => hab (by simp [heq]))
+  have hnd2 : (((Std.TreeMap.Raw.ofList l compare).toList.map (fun p => (p.1, ofLean p.2))).map Prod.fst).Nodup := by
+    rw [List.map_map]
+    exact hnd
+  have hmem2 : (k, ofLean v) ∈ (Std.TreeMap.Raw.ofList l compare).toList.map (fun p => (p.1, ofLean p.2)) :=
+    List.mem_map.2 ⟨(k, v), hmem, rfl⟩
+  exact toLean_getObjVal?_of_wf _ (LeanJson.Compat.SMap.wf_ofList _) k (ofLean v) (get?_ofList_of_nodup _ k (ofLean v) hnd2 hmem2)
+
 end LungSpec.JsonBridge

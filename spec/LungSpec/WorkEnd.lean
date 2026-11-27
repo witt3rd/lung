@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import LungSpec.WorkOutcome
 import LungSpec.RunFailedCause
 import LungSpec.WorkSteps
@@ -22,7 +21,7 @@ structure PoolEnd where
 def PoolEnd.log (e : PoolEnd) (id : String) : List String := e.lines ++ [s!"{id}: ended by the pool: {e.kind}"]
 
 /-- The end with a word and a typed cause (the item's own `retryOf` rides along). -/
-def endFor (item : Json) (kind : String) (cause : RunFailedCause.RunFailedCause) : PoolEnd := { kind, report := JsonBridge.ofLean (poolEndFor (JsonBridge.toLean item) kind cause) }
+def endFor (item : Json) (kind : String) (cause : RunFailedCause.RunFailedCause) : PoolEnd := { kind, report := poolEndFor item kind cause }
 
 /-- **A setup step's gate as an end**: exactly when the gate ends the item (`RunFailedCause.gateEnd`), carrying the step and its exit code. -/
 def gateEndFor (item : Json) (s : WorkSetup.Step) (code : Nat) (line : Option String := none) : Option PoolEnd := (RunFailedCause.gateEnd s code).map fun (k, c) => { endFor item k c with lines := line.toList }

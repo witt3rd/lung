@@ -1,4 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonBridge
 import LungSpec.WorkSetup
 import LungSpec.WorkRun
 import LungSpec.WorkPlan
@@ -27,7 +28,7 @@ that plan that is not an effect, as total functions with theorems and a witness 
 
 Not proved: that the real commands exit with the codes and print what these functions read (that is `scripts/test_work.sh`, which runs the real tools). -/
 namespace LungSpec.WorkSteps
-open Lean
+open LeanJson.Compat
 
 /-! ## 1. The gates -/
 
@@ -525,7 +526,7 @@ def resolveForWork (project : String) (profJson : Json) (answer : Option Json)
     (dbProfile : Except String (Option ProviderProfile.ProviderProfile))
     (obs : String → ProviderFailover.ProviderObs) (scopeNames : String → Option (List String)) :
     Except String ResolvedRoute := do
-  let host ← (ProviderReaders.hostFactsOf profJson).mapError (fun r => s!"invalid host facts: {reprStr r}")
+  let host ← (ProviderReaders.hostFactsOf (JsonBridge.toLean profJson)).mapError (fun r => s!"invalid host facts: {reprStr r}")
   let ans := answerOf answer
   let lvl := (ans.reasoning.bind ProviderProfile.decodeLevel).getD .low
   match ← resolveFromProfile project dbProfile ans.cls lvl host obs scopeNames with
@@ -535,7 +536,7 @@ def resolveForWork (project : String) (profJson : Json) (answer : Option Json)
 /-- **Missing DB profile fails closed in `resolveForWork`** (no fallback to host `model`/`classes`). -/
 theorem resolveForWork_missing_profile (project : String) (profJson : Json) (answer : Option Json)
     (host : HostCredentials.HostFacts) (obs : String → ProviderFailover.ProviderObs)
-    (sn : String → Option (List String)) (hh : ProviderReaders.hostFactsOf profJson = .ok host) :
+    (sn : String → Option (List String)) (hh : ProviderReaders.hostFactsOf (JsonBridge.toLean profJson) = .ok host) :
     resolveForWork project profJson answer (.ok none) obs sn =
       .error s!"no provider profile in database for project: {project}" := by
   simp [resolveForWork, hh, resolveFromProfile, bind, Except.bind, Except.mapError, throw, throwThe, MonadExceptOf.throw]
@@ -543,6 +544,6 @@ theorem resolveForWork_missing_profile (project : String) (profJson : Json) (ans
 example :
     resolveForWork "lung" (Json.mkObj []) none (.ok none) (fun _ => ⟨none, .ok⟩) (fun _ => none) =
       .error "no provider profile in database for project: lung" := by
-  decide
+  decide +kernel
 
 end LungSpec.WorkSteps

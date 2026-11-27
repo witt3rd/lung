@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.JsonBridge
 import VbmDispatcher
 import LungSpec.TelemetryEvent
 import LungSpec.JournalEvents
@@ -72,7 +73,7 @@ def commitVar : String := "LUNG_COMMIT"
 
 /-- The checkout the host profile names for lung (`repos.lung`), when it names one: the fallback reading of the commit. -/
 def commitDir (prof : Json) : Option String :=
-  let d := WorkSteps.repoPath prof "lung"
+  let d := WorkSteps.repoPath (JsonBridge.ofLean prof) "lung"
   if d.isEmpty then none else some d
 
 /-- The arguments of the one `git` call that reads a checkout's commit. -/

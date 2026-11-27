@@ -15,7 +15,7 @@ A third part compares `poolEnd` with the real `jq -nc --argjson b "$1" '{outcome
 (worker mode), on four argument documents; a document with no kind, or a null one, is `"unknown"` for the spec (the caller's duty). A `poolEnd` that drops the kind from its reason must be caught too.
 Test code: not part of what `lung-agent` executes. -/
 namespace Lung.WorkOutcomeCheck
-open LungSpec.WorkOutcome Lean
+open LungSpec.WorkOutcome LeanJson.Compat
 
 /-- One case: the run's end document as `lung-agent outcome` printed it (empty: it printed nothing), the exit of `scripts/task`, and the commit sha. -/
 structure Case where

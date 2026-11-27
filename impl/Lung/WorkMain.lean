@@ -64,7 +64,7 @@ def executable? (p : String) : IO Bool := do pure ((← sh "test" #["-x", p]).1 
 /-! ## The host profile and the claim: read by `LungSpec.WorkSteps` (`strKey`, `natKey`, `listOf`, ...) -/
 
 /-- A seconds setting of the host profile that guards the machine from a hung process (docs/limits.md): the profile's own value, else the one the shell has always used. -/
-def secondsOr (j : Json) (k : String) (dflt : Nat) : Nat := WorkRun.secondsOr (WorkSteps.natKey (JsonBridge.toLean j) k) dflt
+def secondsOr (j : Json) (k : String) (dflt : Nat) : Nat := WorkRun.secondsOr (WorkSteps.natKey j k) dflt
 
 structure Ctx where
   prof : Json
@@ -161,7 +161,7 @@ decoder and the router (the suite swaps in wrong ones); the real ones are `Addre
 def launchRoute (prof item : Json) (mesh : String) (dec : LaunchRoute.Decoder := fun j => Addressing.decode (JsonBridge.toLean j)) (rt : LaunchRoute.Router := Addressing.route) : IO LaunchRoute.Verdict := do
   let on := LaunchRoute.switchOn prof
   let text ← if on then readOpt mesh else pure none
-  let registry := ((WorkSteps.parseJson (text.getD "")).map JsonBridge.ofLean).getD Json.null
+  let registry := (WorkSteps.parseJson (text.getD "")).getD Json.null
   pure (LaunchRoute.decideWith dec rt on registry item)
 
 /-- Stop the item without a report when the route refused it (`LaunchRoute.stopLine`): say why, clean up what exists, leave the lease to lapse; nothing when the run goes on. -/
@@ -183,14 +183,14 @@ def endWith (c : Ctx) (m : Made) (e : PoolEnd) : IO UInt32 := do
 /-- The router's line, or nothing: a non-zero exit is a refusal and the host's configured route stands (decision 0030). -/
 def askRouter (c : Ctx) (scratch : String) : IO (Option Json) := do
   let file := s!"{scratch}/route.item.json"
-  IO.FS.writeFile file (WorkSteps.routerFile (JsonBridge.toLean c.item)).compress
-  let lungBin := (WorkSteps.strKey (JsonBridge.toLean c.prof) "lung_bin").getD ""
+  IO.FS.writeFile file (WorkSteps.routerFile c.item).compress
+  let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
   let (code, out, err) ← sh "doppler" #["run", "-p", "fleet", "-c", "dev_work", "--", lungBin, "route", file] none
     #[("LUNG_MODEL", none), ("LUNG_REASONING", none), ("LUNG_HOST_PROFILE", if c.profPath.isEmpty then none else some c.profPath)]
   if code != 0 then
     say c s!"route {c.id}: the router refused ({WorkSteps.firstLine err}): the host's configured route is used, recorded as default"
     return none
-  pure ((WorkSteps.routerAnswer out).map JsonBridge.ofLean)
+  pure (WorkSteps.routerAnswer out)
 
 /-- Stop the item at a step whose gate named a kind (`WorkSteps.gate`); nothing when the run goes on. -/
 def stopAt (c : Ctx) (made : Made) (st : WorkSetup.Step) (code : Nat) (line : Option String := none) : IO (Option UInt32) := (WorkEnd.gateEndFor c.item st code line).mapM (endWith c made)
@@ -200,14 +200,13 @@ and a gate that names a kind ends the item with it. Which steps run, what each f
 def run (c : Ctx) : IO UInt32 := do
   let tStart ← nowMs
   let project := c.project
-  let profL := JsonBridge.toLean c.prof
-  let tool := WorkSteps.repoPath profL "lung"
+  let tool := WorkSteps.repoPath c.prof "lung"
   let foreign := WorkRun.isForeign project
   let own := WorkSteps.runsPrebuild foreign
   let checkTool := WorkSteps.runsTool foreign
-  let supplied := WorkSteps.repoPath profL project
+  let supplied := WorkSteps.repoPath c.prof project
   let askCache := WorkSteps.runsCache foreign supplied
-  let prep := WorkSteps.prepOf profL project
+  let prep := WorkSteps.prepOf c.prof project
   let mut prebuildMs := 0
   let mut made : Made := { project }
   let mut x := WorkCalls.Setup.start foreign project tool prep
@@ -268,9 +267,9 @@ def run (c : Ctx) : IO UInt32 := do
   say c s!"worktree {work} (project {project}, branch {branch}, base {WorkSteps.short base})"
   for d in ["home", "journals", "tmp"] do IO.FS.createDirAll s!"{scratch}/{d}"
   -- the project's toolchain on PATH (host profile tools.<project>)
-  let xtools := WorkSteps.listOf profL "tools" project
+  let xtools := WorkSteps.listOf c.prof "tools" project
   let xpath := WorkRun.toolPath xtools
-  let xro := WorkRun.roPath xtools (WorkSteps.listOf profL "ro" project)
+  let xro := WorkRun.roPath xtools (WorkSteps.listOf c.prof "ro" project)
   let oldPath := (← IO.getEnv "PATH").getD ""
   let penv : Env := (WorkSteps.pathEnv xpath oldPath).toArray
   x := x.withEnv penv.toList (secondsOr c.prof "prep_s" 900) (secondsOr c.prof "build_s" 900)
@@ -304,7 +303,7 @@ def run (c : Ctx) : IO UInt32 := do
   let dbProfile ← match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
     | .error e => pure (.error e)
     | .ok conn => Lung.ProviderConfig.readProjectProfile conn project
-  let rr ← match WorkSteps.resolveForWork project profL (answer.map JsonBridge.toLean) dbProfile (fun _ => ⟨none, .ok⟩) (fun _ => none) with
+  let rr ← match WorkSteps.resolveForWork project c.prof answer dbProfile (fun _ => ⟨none, .ok⟩) (fun _ => none) with
     | .error err =>
       say c s!"provider config failed for {c.id}: {err}"
       return ← endWith c made (WorkEnd.endNoPlan c.item)
@@ -312,12 +311,12 @@ def run (c : Ctx) : IO UInt32 := do
   let rte := rr.route
   let cls := some rr.cls
   say c s!"route {c.id}: class {rr.cls}, model {rte.model}{rte.reasoning.map (", reasoning " ++ ·) |>.getD ""}"
-  let landCmd := WorkRun.landCmd (WorkSteps.landerOf profL project) (← executable? s!"{work}/.land/land-direct")
+  let landCmd := WorkRun.landCmd (WorkSteps.landerOf c.prof project) (← executable? s!"{work}/.land/land-direct")
   let owall := secondsOr c.prof "orchestrate_wall_s" 21600
   let deadlineMs := WorkRun.deadlineMs (← nowMs) owall
   let journal := WorkRun.journalPath scratch tid
   let mesh := (← IO.getEnv "LUNG_MESH").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung/mesh.json"
-  let lungBin := (WorkSteps.strKey profL "lung_bin").getD ""
+  let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
   let wall := toString (secondsOr c.prof "wall_s" 900)
   let facts := WorkSteps.factsOf tid mesh scratch work journal lungBin landCmd toolDir wall taken rte deadlineMs
   -- the agent's own LUNG_ and MOCK_ variables are stripped from its environment (`WorkLaunch.strip`), the harness seams set (`WorkLaunch.seams`)
@@ -348,17 +347,18 @@ def run (c : Ctx) : IO UInt32 := do
     say c s!"ORCH {c.id}: exit {code} in {((← nowMs) - t1) / 1000}s, landed {landed}"
     -- the telemetry of the orchestration (`LungSpec.TelemetryLifecycle`): the journal's projection, then the end's own events
     Lung.TelemetrySpool.emitJournal c.spool rte.model t1 journal
-    Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd report code.toNat)
+    let reportL := report.map JsonBridge.toLean
+    Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd reportL code.toNat)
     if landed then IO.FS.writeFile s!"{runDir c}/landed" "\n"
     made := { made with landed }
     let fusePico := (plan.spec.getObjValAs? Nat "fuse").toOption.getD 0
-    let escOpt := Spend.escalationOfReport c.id project fusePico report
-      (if Spend.isFuseReport report then some (RegisterView.deterministicUuid s!"hardcap:{project}:{c.id}") else none)
+    let escOpt := Spend.escalationOfReport c.id project fusePico reportL
+      (if Spend.isFuseReport reportL then some (RegisterView.deterministicUuid s!"hardcap:{project}:{c.id}") else none)
     let mut rep := WorkRun.passOn report
     if let some esc := escOpt then
       IO.FS.writeFile s!"{scratch}/escalation.json" (esc.toJson.compress ++ "\n")
       let askId := esc.askId.getD (RegisterView.deterministicUuid s!"hardcap:{project}:{c.id}")
-      let tenantId := (TelemetryLifecycle.Cfg.ofProfile profL).map (fun tc => ProviderConfig.projectUuid tc.tenant)
+      let tenantId := (TelemetryLifecycle.Cfg.ofProfile (JsonBridge.toLean c.prof)).map (fun tc => ProviderConfig.projectUuid tc.tenant)
         |>.getD (RegisterView.deterministicUuid "tenant:default")
       let projUuid := ProviderConfig.projectUuid project
       let question := s!"Item {c.id} ({project}) reached hard spend ceiling ({esc.fusePico} pico; spent {esc.spentPico} pico). Patch preserved in {esc.patchDir}change.patch."
@@ -377,12 +377,12 @@ def run (c : Ctx) : IO UInt32 := do
         match ← Lung.PoolQueue.run conn Spend.insertEscalationAskSql vars with
         | .error e => say c s!"escalation ask failed for {c.id}: {e.message}"
         | .ok _ => say c s!"escalation ask opened for {c.id}: {askId}"
-      rep := rep.map (Spend.attachEscalation · esc)
+      rep := rep.map (fun j => JsonBridge.ofLean (Spend.attachEscalation (JsonBridge.toLean j) esc))
     -- the stages (`PoolEvent.stagedReport`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
     let trace ← readOpt (OrchestrateMainRead.tracePath scratch)
     let tEnd ← nowMs
     finish c made
-    if let some r := rep then writeReport c (JsonBridge.ofLean (PoolEvent.stagedReport r setupMs prebuildMs ((← nowMs) - tEnd) trace))
+    if let some r := rep then writeReport c (JsonBridge.ofLean (PoolEvent.stagedReport (JsonBridge.toLean r) setupMs prebuildMs ((← nowMs) - tEnd) trace))
     pure 0
 
 /-- Load the host profile: when `LUNG_HOST_PROFILE` is set and non-empty, read that file;
@@ -392,7 +392,7 @@ def loadHostProfile : IO (Except String (Json × String)) := do
   | some profPath =>
     let raw ← try IO.FS.readFile profPath catch _ => pure ""
     match WorkSteps.parseJson raw with
-    | some prof => pure (.ok (JsonBridge.ofLean prof, profPath))
+    | some prof => pure (.ok (prof, profPath))
     | none => pure (.error s!"{profPath} is not JSON")
   | none =>
     match ← Lung.HostProfileDb.loadRuntimeProfileFromDb with
@@ -408,9 +408,9 @@ def runFromEnv : IO UInt32 := do
     | .ok p => pure p
     | .error err => do IO.eprintln s!"lung-work: {err}"; return 2
   let some claim := WorkSteps.parseJson (← IO.FS.readFile claimFile) | do IO.eprintln s!"lung-work: {claimFile} is not JSON"; pure 2
-  let (id, itemL) := WorkSteps.claimOf claim
-  let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf (JsonBridge.toLean prof), id, item := JsonBridge.ofLean itemL,
-                   project := WorkSteps.projectOf itemL, claimFile, reportFile,
+  let (id, item) := WorkSteps.claimOf claim
+  let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf prof, id, item,
+                   project := WorkSteps.projectOf item, claimFile, reportFile,
                    spool := ← Lung.TelemetrySpool.open? prof id "worker" }
   run c
 
@@ -420,7 +420,7 @@ def reap (id : String) : IO UInt32 := do
   let (prof, profPath) ← match ← loadHostProfile with
     | .ok p => pure p
     | .error err => do IO.eprintln s!"lung-work: {err}"; return 2
-  let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf (JsonBridge.toLean prof), id, item := Json.null, project := "", claimFile := "", reportFile := "" }
+  let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf prof, id, item := Json.null, project := "", claimFile := "", reportFile := "" }
   finish c (← loadMade home id)
   pure 0
 

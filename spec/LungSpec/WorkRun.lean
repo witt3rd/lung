@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.WorkEnv
 import LungSpec.PoolSession
 import LungSpec.SortCore
@@ -25,7 +25,7 @@ asks them and does what they answer. Six groups:
 
 Not proved: that `Lean.Json.parse` reads a line the way the orchestrator wrote it, and that the real commands do what a `Step` names (that is `scripts/test_work.sh`, which runs the real tools). -/
 namespace LungSpec.WorkRun
-open Lean
+open LeanJson.Compat
 
 /-! ## A non-null member -/
 

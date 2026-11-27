@@ -27,7 +27,7 @@ def open? (prof : Json) (id role : String) : IO (Option Spool) := do
     pure (commitOf o.exitCode.toNat o.stdout)) <|> pure none
   let image ← IO.getEnv imageVar
   let commit ← IO.getEnv commitVar
-  let who := Who.of cfg id (WorkSteps.meOf profL) role (← IO.Process.getPID).toNat (pick [image]) (pick [commit, git.getD none])
+  let who := Who.of cfg id (WorkSteps.meOf prof) role (← IO.Process.getPID).toNat (pick [image]) (pick [commit, git.getD none])
   pure (some { cfg, who, path := cfg.file id, acct := ← IO.mkRef ⟨0, 0, 0⟩ })
 
 /-- Write one batch whole, under the file's lock; throws on any fault (the caller counts it). -/
