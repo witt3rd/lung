@@ -265,6 +265,48 @@ Every journey below specifies: **Entry Point -> Screen / Drawer -> User Mental M
 
 ---
 
+## 4A. Human-Level Framing: Programs/Fronts, Steward Narrative, Causality Graph, and the Graveyard
+
+To support human oversight across multiple projects without drowning operators in raw task logs or flat tables, the shared UI and gateway contract (`gateway.md`) extend the core journeys above with five structural patterns. All data backing these views lives in typed Postgres tables (`0080`), never browser state or prose heuristics.
+
+### 4A.1 Programs / Fronts Framing & Top-Level Project Switcher
+
+- **Top-Level Project Switcher:** A persistent switcher in the application shell header lets the operator scope all views (`Today`, `Map / Rel`, `Initiatives`, `Queue`, `Graveyard`) to **All Projects** or a specific registered project (spanning framework, libraries, and products). Project entries come from the Postgres `projects` registry—never hardcoded names.
+- **Programs / Fronts:** Within a project (or across the portfolio), initiatives and items are grouped under named strategic **Programs / Fronts** (derived from typed `goals` / `program_slug` fields). Every front shows its current posture, active fronts count, and roll-up spend so the operator reasons about strategic progress rather than isolated queue rows.
+
+### 4A.2 Unit-of-Work Clarity & Causality Graph (`Rests on` / `Unlocks` + `Map / Rel`)
+
+Every step of work (item or initiative) surfaces four fields consistently in its list row, detail drawer, and graph node:
+
+1. **Open Units of Work & Active Leases:** Lists open child/peer units alongside active leases (`holder`, `lease_age`, `lease_expires_at`), ordered **newest lease first** so current ownership and staleness are immediately visible.
+2. **Steward Prose Progress:** A concise, regularly updated prose progress description authored by the project steward (`progress_summary` on `lung.initiatives` / `lung.items`), replacing raw log tails or terse slugs as the primary status readout.
+3. **"Rests on" & "Unlocks" Causality Graph:**
+   - **Rests on (upstream):** Prerequisites and blocking dependencies that must land or resolve before this work can proceed.
+   - **Unlocks (downstream):** Downstream items, initiatives, or fronts that become unblocked the moment this unit lands.
+   - Rendered as first-class clickable chips/edges inside every `ItemDetailDrawer` and `InitiativeDrawer`.
+4. **Dedicated `Map / Rel` View:** A top-level view (`MapRelView`) visualizing the `rests_on` / `unlocks` DAG across Programs/Fronts, highlighting critical paths, active leases, and where a single blocked node holds downstream work.
+
+### 4A.3 Latest Update from the Steward on `Today`
+
+`TodayView` includes a dedicated **Latest Update from the Steward** narrative card (scoped to the active project switcher selection):
+- Displays the steward's short prose synthesis of what moved, what stalled, and what is next (backed by a typed `lung.steward_updates` row with `published_at` and `steward_identity`).
+- Renders clickable chips under **"Mentioned in this update"** from a typed `mentioned_refs` array (`{ kind: 'initiative' | 'decision' | 'incident' | 'item', id, label }`), linking directly to the exact drawer. The UI never parses prose with regexes to guess entity links.
+
+### 4A.4 The Graveyard ("Every approach that died, and why")
+
+A dedicated, calm top-level view (`GraveyardView`) captures abandoned, refuted, or superseded approaches instead of leaving them to clutter active attention lists or `Initiatives`:
+- **Typed Record (`lung.graveyard_entries`):** `entry_id`, `project`, `program_slug`, `title`, `approach_summary`, `death_reason` (why it failed, was refuted, or was superseded), `evidence_refs` (linked incident, blocked item, or decision), `superseded_by_ref`, and `contraindicated_principle_id` (feeding Layer 2 contraindicated principles in the learning/impact memory so future stewards and workers do not repeat dead ends).
+- **Calm UX:** Read-only by default with filtering by Program/Front and death reason; clicking an entry opens its causal evidence (commit, incident, or decision drawer).
+
+### 4A.5 Strict Honesty Labels Everywhere
+
+Every item, initiative, front card, and `Map / Rel` node must display an explicit, typed honesty label derived from database state—never implied by prose:
+- **Checked / Landed:** Verified at Tier 1 / RC gate with a recorded `landed_sha` (or `incident.state = 'resolved'` with `resolved_by_commit`).
+- **In Flight / Leased:** Currently claimed by a worker with an active, unexpired lease.
+- **On-Paper / Planned:** Drafted spec, queued/waiting item, or unverified proposal not yet landed or checked.
+
+---
+
 ## 5. Ordered ~150-Line Implementation Slices
 
 Each slice is scoped to ~150 lines of production code, lands green on `main`, and leaves the app usable at every step.
@@ -279,6 +321,9 @@ Each slice is scoped to ~150 lines of production code, lands green on `main`, an
 | **6** | **Causal Lineage & Incident Detail Drawer** | `ui/src/lib/IncidentDrawer.svelte`, `ui/src/lib/QueueView.svelte` | Visual causal timeline (`Blocked -> Remediation -> Retry -> Landed` and `N Occurrences -> Investigation -> Fix -> Verified`), `FlightRecord` / log pointers, `Retry with override`, and `Ask Steward`. | Replaces minimal read-only `QueueView` drawer. |
 | **7** | **Initiative Detail Drawer & Contextual Steward Chat** | `ui/src/lib/InitiativeDrawer.svelte`, `ui/src/lib/InitiativesView.svelte`, `ui/src/lib/StewardChat.svelte` | Initiative drawer (linked items, blocking ask, spend); contextual **Ask Steward** launch from any drawer; wires `Confirmation.svelte` into `StewardChat` for 1-click approval of steward-proposed inbox items. | Replaces static 4-field inline expand in `InitiativesView` and unwired `Confirmation.svelte`. |
 | **8** | **Visual Providers, Models & Budgets Controls** | `ui/src/lib/ProvidersView.svelte`, `gateway/server.ts` | Exposes real `limits` and `allowances` in `providers.v1`; replaces raw JSON `<textarea>` modal in `App.svelte` with structured provider, primary/fallback route, and USD/pico budget controls. | Deletes `providerJsonText` raw JSON modal and hardcoded `fusePico` defaults in `App.svelte`. |
+| **9** | **Causality Graph (`rests_on` / `unlocks`), Leases & Honesty Labels** | `gateway/server.ts`, `ui/src/lib/gateway.ts`, `ui/src/lib/IncidentDrawer.svelte`, `ui/src/lib/InitiativeDrawer.svelte`, `ui/src/lib/MapRelView.svelte` | Adds `rests_on`, `unlocks`, `active_leases` (newest first), `progress_summary`, and `honesty_state` (`checked_landed` / `in_flight` / `on_paper`) to `item.v1` and `initiative.v1`; renders them in item/initiative drawers and the `Map / Rel` DAG view with top-level project switcher scoping. | Replaces flat `deps: string[]` text list in drawers. |
+| **10** | **Steward Update Narrative Card on `Today`** | `pool/sql/lung.sql`, `gateway/server.ts`, `ui/src/lib/TodayView.svelte` | Adds `lung.steward_updates` (`summary`, `mentioned_refs[]`) to `today.v1`; renders the Latest Update from the Steward card on `Today` with clickable *"Mentioned in this update"* chips opening the target initiative, decision, or incident drawer. | Replaces manual status hunting across tabs. |
+| **11** | **The Graveyard View & Contraindicated Linkages** | `pool/sql/lung.sql`, `gateway/server.ts`, `ui/src/lib/GraveyardView.svelte` | Adds `lung.graveyard_entries` (`graveyard.v1`) and the calm `Graveyard` tab showing abandoned/refuted approaches, why they died, evidence links, and Layer 2 contraindicated principle references, filtered by project and program/front. | Removes dead/superseded approaches from active attention and initiative lists. |
 
 ---
 
