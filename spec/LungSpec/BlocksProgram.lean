@@ -1,7 +1,7 @@
 import LungSpec.Requeue
 import LungSpec.BlockDigest
 import LungSpec.QueueCli
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # BlocksProgram: `lung-queue blocks` as a program the interpreter only performs
 
 `blocksWith` (`impl/Lung/PoolQueue.lean`) used to write the SEQUENCE of the verb: read the outcomes, read the cursor, digest, fetch the original of each wanted block one at a time, plan, send until the first failure, render, alert, settle, save the cursor. The pieces were specified (`BlockDigest`, `Requeue`); the order was not. Here the order is a value: a `Prog`, a tree whose nodes are `Act`s (what the program asks of the world, each with the type of its answer) and whose branches are the continuations on the answer. The interpreter performs the act it is shown and hands the answer to the continuation; it decides nothing. `exec` runs the same program against an ORACLE (a total function from acts to answers) and records what was done (`Seen`): the theorems are about that trace.
@@ -18,7 +18,7 @@ Theorems:
 Each has a witness over small concrete rows (`witness_*`). -/
 namespace LungSpec
 namespace BlocksProgram
-open Lean BlockDigest Requeue QueueCli
+open LeanJson.Compat BlockDigest Requeue QueueCli
 
 /-- The queue whose finished items `blocks` digests. -/
 def queueName : String := "pool"

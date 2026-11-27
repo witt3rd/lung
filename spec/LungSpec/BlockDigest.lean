@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.SortCore
 /-! # BlockDigest: the pool's blocks, reported by the harness itself
 
@@ -27,7 +27,7 @@ Theorems:
 Each has a witness over small concrete rows (`witness_*`). -/
 namespace LungSpec
 namespace BlockDigest
-open Lean
+open LeanJson.Compat
 
 /-- One finished item of the pool, as `lung-queue outcomes` prints it. -/
 structure Row where

@@ -1,7 +1,7 @@
 import LungSpec.BlockDigest
 import LungSpec.QueueCli
 import LungSpec.RunFailedCause
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # Requeue: an infrastructure block is resubmitted once, every other block is left for a person
 
 Of 53 pool outcomes in a day, 17 were blocked, and some were infrastructure rather than the change: `runFailed` (the workspace did not build, or the lander was held) and `noAccess` (a provider refused for a reason fixed on our side). Those are worth ONE automatic resubmission; a block that needs judgment needs a person, and the person must be told. `lung-queue blocks CURSORFILE --requeue` (`impl/Lung/PoolQueue.lean`, a boundary that moves bytes) performs what this module decides.
@@ -29,7 +29,7 @@ Theorems:
 Each has a witness over small concrete rows (`witness_*`). -/
 namespace LungSpec
 namespace Requeue
-open Lean BlockDigest
+open LeanJson.Compat BlockDigest
 
 /-- The outcome kinds that are the infrastructure's, not the change's: the default of the operator's `--retry-kinds`. -/
 def defaultRetryKinds : List String := ["runFailed", "noAccess"]
