@@ -22,6 +22,7 @@ import LungSpec.ProviderConfig
 import Lung.OrchestrateWorkspace
 import Lung.TelemetrySpool
 import Lung.ProviderConfig
+import Lung.HostProfileDb
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
 
@@ -184,7 +185,7 @@ def askRouter (c : Ctx) (scratch : String) : IO (Option Json) := do
   IO.FS.writeFile file (WorkSteps.routerFile c.item).compress
   let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
   let (code, out, err) ← sh "doppler" #["run", "-p", "fleet", "-c", "dev_work", "--", lungBin, "route", file] none
-    #[("LUNG_MODEL", none), ("LUNG_REASONING", none), ("LUNG_HOST_PROFILE", some c.profPath)]
+    #[("LUNG_MODEL", none), ("LUNG_REASONING", none), ("LUNG_HOST_PROFILE", if c.profPath.isEmpty then none else some c.profPath)]
   if code != 0 then
     say c s!"route {c.id}: the router refused ({WorkSteps.firstLine err}): the host's configured route is used, recorded as default"
     return none
@@ -298,7 +299,7 @@ def run (c : Ctx) : IO UInt32 := do
   Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mPrepared ((← nowMs) - tStart))
   -- THE ROUTER, then the plan (Postgres ProviderProfile only; host-file model/classes path deleted)
   let answer ← askRouter c scratch
-  let dbProfile ← match ← Lung.PoolQueue.connFromProfile c.profPath with
+  let dbProfile ← match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
     | .error e => pure (.error e)
     | .ok conn => Lung.ProviderConfig.readProjectProfile conn project
   let rr ← match WorkSteps.resolveForWork project c.prof answer dbProfile (fun _ => ⟨none, .ok⟩) (fun _ => none) with
@@ -368,7 +369,7 @@ def run (c : Ctx) : IO UInt32 := do
         ("options", Spend.escalationOptionsJson.compress), ("evidence_refs", evRefs),
         ("thread_key", s!"hardcap:{c.id}")
       ]
-      match ← Lung.PoolQueue.connFromProfile c.profPath with
+      match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
       | .error e => say c s!"escalation ask skipped for {c.id} (DB unreachable): {e}"
       | .ok conn =>
         match ← Lung.PoolQueue.run conn Spend.insertEscalationAskSql vars with
@@ -382,13 +383,28 @@ def run (c : Ctx) : IO UInt32 := do
     if let some r := rep then writeReport c (PoolEvent.stagedReport r setupMs prebuildMs ((← nowMs) - tEnd) trace)
     pure 0
 
+/-- Load the host profile: when `LUNG_HOST_PROFILE` is set and non-empty, read that file;
+otherwise load the host row from Postgres `lung.host_profiles` (fail closed if unreachable/missing). -/
+def loadHostProfile : IO (Except String (Json × String)) := do
+  match (← IO.getEnv "LUNG_HOST_PROFILE").filter (fun s => !s.isEmpty) with
+  | some profPath =>
+    let raw ← try IO.FS.readFile profPath catch _ => pure ""
+    match WorkSteps.parseJson raw with
+    | some prof => pure (.ok (prof, profPath))
+    | none => pure (.error s!"{profPath} is not JSON")
+  | none =>
+    match ← Lung.HostProfileDb.loadRuntimeProfileFromDb with
+    | .ok prof => pure (.ok (prof, ""))
+    | .error err => pure (.error err)
+
 /-- Read the claim and the host profile, then run. -/
 def runFromEnv : IO UInt32 := do
   let home := (← IO.getEnv "LUNG_HOME").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung"
-  let profPath := (← IO.getEnv "LUNG_HOST_PROFILE").getD s!"{home}/host.json"
   let some claimFile ← IO.getEnv "LUNG_CLAIM_FROM" | do IO.eprintln "lung-work: LUNG_CLAIM_FROM is not set"; pure 2
   let some reportFile ← IO.getEnv "LUNG_REPORT_FILE" | do IO.eprintln "lung-work: LUNG_REPORT_FILE is not set"; pure 2
-  let some prof := WorkSteps.parseJson (← IO.FS.readFile profPath) | do IO.eprintln s!"lung-work: {profPath} is not JSON"; pure 2
+  let (prof, profPath) ← match ← loadHostProfile with
+    | .ok p => pure p
+    | .error err => do IO.eprintln s!"lung-work: {err}"; return 2
   let some claim := WorkSteps.parseJson (← IO.FS.readFile claimFile) | do IO.eprintln s!"lung-work: {claimFile} is not JSON"; pure 2
   let (id, item) := WorkSteps.claimOf claim
   let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf prof, id, item, project := WorkSteps.projectOf item, claimFile, reportFile,
@@ -398,8 +414,9 @@ def runFromEnv : IO UInt32 := do
 /-- `lung-work reap ID`: keep and destroy what a killed worker left. -/
 def reap (id : String) : IO UInt32 := do
   let home := (← IO.getEnv "LUNG_HOME").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung"
-  let profPath := (← IO.getEnv "LUNG_HOST_PROFILE").getD s!"{home}/host.json"
-  let some prof := WorkSteps.parseJson (← IO.FS.readFile profPath) | do IO.eprintln s!"lung-work: {profPath} is not JSON"; pure 2
+  let (prof, profPath) ← match ← loadHostProfile with
+    | .ok p => pure p
+    | .error err => do IO.eprintln s!"lung-work: {err}"; return 2
   let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf prof, id, item := Json.null, project := "", claimFile := "", reportFile := "" }
   finish c (← loadMade home id)
   pure 0

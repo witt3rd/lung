@@ -36,6 +36,10 @@ case "$q" in
     printf '%s\n' "$*" >> "${ASK_LOG:-/dev/null}"
     printf '%s\n' "$q" >> "${ASK_SQL:-/dev/null}"
     ;;
+  *"from lung.host_profiles"*)
+    [ -z "${HP_EMPTY:-}" ] || exit 0
+    printf '{"host_id":"db-host-01","labels":["linux"],"repos":["lung","proj"],"repo_urls":{"lung":"%s","proj":"%s"},"repo_url_template":null,"credentials":{"proj-login":{"project":"proj","login":{"store":"%s"}}},"limits":{"calls_per_hour":60,"http_ms":90000,"py_ms":600000,"fuse_pico":1500000000000,"claim_reserve_gb":0},"telemetry_sink":null,"judge":null,"updated_at":"2026-11-26T00:00:00Z"}\n' "$HP_TOOL" "$HP_REPO" "$HP_OAUTH"
+    ;;
 esac
 PSQL
 printf '#!/bin/sh\n[ "$1" = route ] || exit 3\njq -c . "$2" >> "%s/route.log"\ncase "$ROUTE" in refuse) echo nope >&2; exit 1;; *) echo "{\\"class\\":\\"everyday\\",\\"level\\":\\"normal\\",\\"model\\":\\"routed/m\\",\\"reasoning\\":\\"low\\",\\"classSource\\":\\"router\\",\\"levelSource\\":\\"router\\"}";; esac\n' "$T" > "$T/bin/lung-agent"
@@ -48,7 +52,7 @@ jq -n --arg tool "$T/tool" --arg clone "$T/clone" --arg lb "$T/bin/lung-agent" -
     classes:{everyday:{fuse_usd:"1.5"}}, repos:{lung:$tool, proj:$clone}}' > "$T/home/host.json"
 claim() { jq -nc --arg id "$1" --arg p "$2" --arg rc "${3:-}" --arg rr "${4:-}" '{claimed:$id, msg:1, gen:1, body:({id:$id, project:$p, intent:"make the change", done_when:"it is made"} + (if $rc == "" then {} else {route_class:$rc, route_reasoning:$rr} end))}' > "$T/claim.$1.json"; }
 work() { local id=$1; shift; mkdir -p "$T/home/runs/$id"; rm -f "$T/report.$id.json"
-  env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_CLAIM_FROM="$T/claim.$id.json" LUNG_REPORT_FILE="$T/report.$id.json" LUNG_KEEP_RUN="$T/kept" "$@" "$W" run > "$T/out.$id" 2>&1; }
+  env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_POOL_PSQL="$T/bin/psql" LUNG_CLAIM_FROM="$T/claim.$id.json" LUNG_REPORT_FILE="$T/report.$id.json" LUNG_KEEP_RUN="$T/kept" "$@" "$W" run > "$T/out.$id" 2>&1; }
 leftovers() { git -C "$T/clone" worktree list | wc -l; }
 
 # a landed item: the report is the orchestrator's, the worktree and the scratch are gone, the evidence is kept
@@ -209,7 +213,7 @@ echo hi > "$T/clone.wt/agent-item7/new.txt"
 base=$(git -C "$T/clone" rev-parse origin/main)
 echo "$T/clone" > "$T/home/runs/item7/repo"; echo proj > "$T/home/runs/item7/project"; echo "$T/clone.wt/agent-item7" > "$T/home/runs/item7/work"; echo agent/item7 > "$T/home/runs/item7/branch"
 echo "$T/tmp/lung-run.dead" > "$T/home/runs/item7/scratch"; echo "$base" > "$T/home/runs/item7/base"; echo journal > "$T/tmp/lung-run.dead/journals/j"
-env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_KEEP_RUN="$T/kept" "$W" reap item7 && ran_case || fail "reap failed"
+env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_KEEP_RUN="$T/kept" "$W" reap item7 && ran_case || fail "reap failed"
 [ "$(cat "$T/kept/item7/journals/j" 2>/dev/null)" = journal ] && ran_case || fail "reap did not keep the killed worker's journals"
 grep -q new.txt "$T/kept/item7/change.patch" && ran_case || fail "reap did not keep the unsaved work as change.patch"
 [ ! -e "$T/clone.wt/agent-item7" ] && [ ! -e "$T/home/runs/item7" ] && [ ! -e "$T/tmp/lung-run.dead" ] && ran_case || fail "reap left the worktree, the run record or the scratch"
@@ -221,5 +225,12 @@ grep -q "partial salvage work" "$T/kept/fuse1/change.patch" && ran_case || fail 
 [ "$(jq -r '.outcome.kind' "$T/report.fuse1.json")" = fuse ] && [ "$(jq -r '.escalation.item_id' "$T/report.fuse1.json")" = fuse1 ] && [ "$(jq -r '.escalation.patch_dir' "$T/report.fuse1.json")" = "kept/fuse1/" ] && ran_case || fail "report did not carry typed escalation: $(cat "$T/report.fuse1.json")"
 [ "$(wc -l < "$T/fuse1.asks")" = 1 ] && [ "$(wc -l < "$T/fuse1.sql")" = 1 ] && ran_case || fail "expected exactly 1 lung.asks insert, got $(wc -l < "$T/fuse1.asks")"
 grep -q "'wait'" "$T/fuse1.sql" && grep -q "approve_tranche" "$T/fuse1.asks" && grep -q "salvage_and_split" "$T/fuse1.asks" && grep -q "abandon" "$T/fuse1.asks" && ran_case || fail "lung.asks insert lacked silence_default='wait' or the three typed choices"
+# zero-config host bootstrap (slice 3): without LUNG_HOST_PROFILE, lung-work loads from lung.host_profiles using DB pointer + LUNG_HOST and fails closed on unreachable DB or missing host row
+claim dbhost1 proj; mkdir -p "$T/home/runs/dbhost1"; rm -f "$T/report.dbhost1.json"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbhost LUNG_HOST=db-host-01 HP_TOOL="$T/tool" HP_REPO="$T/clone" HP_OAUTH="$T/oauth" LUNG_CLAIM_FROM="$T/claim.dbhost1.json" LUNG_REPORT_FILE="$T/report.dbhost1.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.dbhost1" 2>&1 && [ "$(jq -r .landed "$T/report.dbhost1.json")" = 0123456789abcdef ] && ran_case || fail "zero-config DB host profile run failed: $(cat "$T/out.dbhost1")"
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbhost LUNG_HOST=db-host-01 PG_DOWN=1 LUNG_CLAIM_FROM="$T/claim.dbhost1.json" LUNG_REPORT_FILE="$T/report.dbhost1.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.dbdown" 2>&1 || rc=$?
+[ "$rc" = 2 ] && grep -q "host profile DB unreachable" "$T/out.dbdown" && ran_case || fail "zero-config unreachable DB did not fail closed (exit $rc): $(cat "$T/out.dbdown")"
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbhost LUNG_HOST=db-host-01 HP_EMPTY=1 LUNG_CLAIM_FROM="$T/claim.dbhost1.json" LUNG_REPORT_FILE="$T/report.dbhost1.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.dbmiss" 2>&1 || rc=$?
+[ "$rc" = 2 ] && grep -q "host profile not found in lung.host_profiles" "$T/out.dbmiss" && ran_case || fail "zero-config missing host row did not fail closed (exit $rc): $(cat "$T/out.dbmiss")"
 ran_done test_work
 echo "lung-work: the worker is a program: a landed item reports the orchestrator's line and leaves nothing; a taken branch is made unique; a refusing router is the host's route; a silent run writes no report; the pool's own words are typed; reap cleans a killed worker's leavings: ok"

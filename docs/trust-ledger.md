@@ -400,7 +400,7 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Test:** `scripts/test_work.sh` (a landed run leaves no worktree, scratch or run record; `reap` keeps and destroys a killed worker's leavings) and `scripts/test_serve.sh` (a dead worker's record is reaped).
 - **Owner:** the host (coreutils); captain.
 - **Plan:** replace. Lean's own file primitives do each of these without a process (`IO.FS.removeDirAll`, `IO.FS.createTempDir`, `System.FilePath.metadata`, a copy by read and write): spawning a process to move a file is a boundary we do not need. Until then the interpreters hold no decision about them.
-- **Covers:** `tool:rm` `tool:cp` `tool:rmdir` `tool:mktemp` `tool:test` `tool:env` `tool:date`
+- **Covers:** `tool:rm` `tool:cp` `tool:rmdir` `tool:mktemp` `tool:test` `tool:env` `tool:date` `tool:hostname`
 
 ### T48. lung-work, our own binary, run by `lung-serve`
 - **What:** (2026-11-17) `lung-serve` runs `lung-work reap ID` as a process (with `LUNG_HOST_PROFILE` set to the profile it holds) for each run record whose worker is dead, and the supervised run's worker command is `lung-work run` (composed by `LungSpec.ServePlan`, started by the supervisor). The binary is built from this tree and installed in `~/.lung/pool/bin/` on each host.

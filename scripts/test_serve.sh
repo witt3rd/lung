@@ -23,6 +23,7 @@ case "\$q" in
   *lung.claim*) cat "$T/claim.item";;
   *lung.renew*) echo t;;
   *lung.finish*) echo t;;
+  *"from lung.host_profiles"*) [ -z "\$DB_DOWN" ] || exit 2; [ -z "\$DB_EMPTY" ] || exit 0; printf '{"host_id":"db-h1","labels":["lean"],"repos":["lung"],"repo_urls":{},"repo_url_template":null,"credentials":{},"limits":{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"claim_reserve_gb":0},"telemetry_sink":null,"judge":null,"updated_at":"2026-11-26T00:00:00Z"}\n';;
 esac
 PSQL
 cat > "$T/bin/lung-work" <<WORK
@@ -293,6 +294,11 @@ for p in $WPIDS; do kill -KILL -- -$p 2>/dev/null || true; done; WPIDS=""
 # an off host reads no queue at all
 reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"
 [ ! -e "$T/log" ] && ran_case || fail "an off host read the queue"
+# zero-config DB host profile lookup (@db): loads from lung.host_profiles and fails closed if unreachable or missing
+rc=0; env -i PATH="$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbh1 LUNG_HOST=db-h1 DB_DOWN=1 "$D" @db pool 120 30 > "$T/out" 2> "$T/err" || rc=$?
+[ "$rc" = 2 ] && grep -q "host profile DB unreachable" "$T/err" && ran_case || fail "serve @db with unreachable DB did not fail closed (exit $rc)"
+rc=0; env -i PATH="$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbh1 LUNG_HOST=db-h1 DB_EMPTY=1 "$D" @db pool 120 30 > "$T/out" 2> "$T/err" || rc=$?
+[ "$rc" = 2 ] && grep -q "host profile not found in lung.host_profiles" "$T/err" && ran_case || fail "serve @db with missing host row did not fail closed (exit $rc)"
 # a bad command line
 rc=0; env -i PATH="$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" LUNG_POOL_HOST=x "$D" only-one-argument >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && ran_case || fail "a bad command line did not exit 2 (exit $rc)"

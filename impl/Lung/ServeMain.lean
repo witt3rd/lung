@@ -17,6 +17,7 @@ import LungSpec.ServeRun
 import LungSpec.ServeTick
 import LungSpec.TelemetryLifecycle
 import Lung.TelemetrySpool
+import Lung.HostProfileDb
 
 /-! # `lung-dispatch serve`: one tick of a pool host, end to end (decision 0043 slice 5)
 
@@ -165,11 +166,26 @@ def sweep (me : String) (prof : Json) (claimed : List String) : IO Unit := do
 def selfStart : IO String := do
   pure (LungSpec.ServeRun.startText (← readOpt "/proc/self/stat"))
 
+/-- Load the host profile for `lung-serve`: when `profilePath` is empty (or `"@db"`),
+load from Postgres `lung.host_profiles` via `Lung.HostProfileDb.loadRuntimeProfileFromDb` (fail closed);
+otherwise read the file at `profilePath`. -/
+def loadServeProfile (profilePath : String) : IO (Except String (Json × String)) := do
+  if profilePath.isEmpty || profilePath == "@db" then
+    match ← Lung.HostProfileDb.loadRuntimeProfileFromDb with
+    | .ok prof => pure (.ok (prof, prof.compress))
+    | .error err => pure (.error s!"dispatch: {err}")
+  else
+    let profText ← (try IO.FS.readFile profilePath catch _ => pure "")
+    match LungSpec.ServeTick.parseJson profText with
+    | some prof => pure (.ok (prof, profText))
+    | none => pure (.error (LungSpec.ServeRun.profileNotJson profilePath))
+
 /-- Serve one tick. -/
 def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profilePath queue : String) (lease beat : Nat) : IO UInt32 := do
   let home ← homeEnv
-  let profText ← (try IO.FS.readFile profilePath catch _ => pure "")
-  let some prof := LungSpec.ServeTick.parseJson profText | IO.eprintln (LungSpec.ServeRun.profileNotJson profilePath); pure 2
+  let (prof, profText) ← match ← loadServeProfile profilePath with
+    | .ok p => pure p
+    | .error err => do IO.eprintln err; return 2
   let me := LungSpec.ServeRun.meOf prof
   let done ← IO.mkRef false
   let _ ← IO.asTask (prio := .dedicated) (watchdog home me (LungSpec.ServeWatch.deadline ((← IO.getEnv "LUNG_TICK_DEADLINE_S").bind natOf)) done)
@@ -215,10 +231,10 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
 
 def usage : IO UInt32 := do IO.eprintln LungSpec.ServeRun.usageText; pure 2
 
-/-- The real command: the connection from the host profile and the environment (`LungSpec.QueueConn`), the host's readings from `$LUNG_HOME` and the process's own cgroup (as `lung-dispatch tick`). -/
+/-- The real command: the connection from the host profile (or environment DB pointer when `profilePath` is empty/`@db`), the host's readings from `$LUNG_HOME` and the process's own cgroup (as `lung-dispatch tick`). -/
 def main (args : List String) : IO UInt32 := do
   let some (profilePath, queue, l, b) := LungSpec.ServeRun.parseArgs args | usage
-  let conn ← match ← Lung.PoolQueue.connFromProfile profilePath with
+  let conn ← match ← (if profilePath.isEmpty || profilePath == "@db" then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile profilePath) with
     | .ok c => pure c
     | .error why => do IO.eprintln s!"dispatch: {why}"; return 2
   let home ← homeEnv

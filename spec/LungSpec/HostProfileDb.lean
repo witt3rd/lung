@@ -1185,4 +1185,85 @@ example : (runImport (tracePorts (.ok []) none) "missing.json").run [] =
     (2, [.readFile "missing.json", .errLine "lung-queue: hosts import: cannot read missing.json"]) :=
   import_missing_file "missing.json" 
 
+/-! ## Zero-config host bootstrap: DB pointer, host resolution, and profile JSON adapter (slice 3, decision 0080) -/
+
+private def trimStr (s : String) : String :=
+  String.ofList (((s.toList.dropWhile Char.isWhitespace).reverse.dropWhile Char.isWhitespace).reverse)
+
+/-- Resolve the host identifier for zero-config DB lookup:
+`LUNG_HOST` (trimmed, non-empty) wins, else the short hostname from `hostname -s`. -/
+def resolveHostId (lungHost : Option String) (hostnameOut : String) : Except String String :=
+  match lungHost.map trimStr |>.filter (fun s => !s.isEmpty) with
+  | some h => .ok h
+  | none =>
+    let h := String.ofList ((trimStr hostnameOut).toList.takeWhile (· ≠ '.'))
+    if h.isEmpty then .error "cannot determine host id (set LUNG_HOST or ensure hostname is non-empty)"
+    else .ok h
+
+/-- Convert a `HostProfileRow` into the legacy `Json` shape expected by `WorkSteps` / `ServeRun` / `DispatchTickPlan`,
+preserving `id`, `labels`, `repos` (object of `name -> ""` when no URL or `name -> url`), `repo_urls`, `repo_url`,
+`credentials`, `calls_per_hour`, `http_ms`, `py_ms`, `fuse_pico`, `claim_reserve_gb`, `telemetry_sink`, `judge`, and `updated_at`. -/
+def HostProfileRow.toRuntimeJson (r : HostProfileRow) : Json :=
+  let urlMap := r.repoUrls
+  let reposObj := Json.mkObj (r.repos.map fun name =>
+    let u := (urlMap.find? (fun kv => kv.1 == name)).map Prod.snd |>.getD ""
+    (name, Json.str u))
+  let base : List (String × Json) :=
+    [ ("id", Json.str r.hostId)
+    , ("host_id", Json.str r.hostId)
+    , ("labels", Json.arr (r.labels.map Json.str).toArray)
+    , ("repos", reposObj)
+    , ("repo_urls", Json.mkObj (r.repoUrls.map fun kv => (kv.1, Json.str kv.2)))
+    , ("credentials", Json.mkObj (r.credentials.map fun b => (b.ref, bindingToJson b)))
+    , ("calls_per_hour", (r.limits.callsPerHour : Json))
+    , ("verify_rounds", (6 : Json))
+    , ("model", Json.str (match r.judge with | some j => j.model | none => "default"))
+    , ("http_ms", (r.limits.httpMs : Json))
+    , ("py_ms", (r.limits.pyMs : Json))
+    , ("claim_reserve_gb", (r.limits.claimReserveGb : Json))
+    , ("limits", limitsToJson r.limits)
+    , ("updated_at", Json.str r.updatedAt) ]
+  let withTmpl := match r.repoUrlTemplate with
+    | none => base
+    | some t => base ++ [("repo_url", Json.str t), ("repo_url_template", Json.str t)]
+  let withFuse := match r.limits.fusePico with
+    | none => withTmpl
+    | some f => withTmpl ++ [("fuse_pico", (f : Json)), ("orchestrate_fuse_usd", Json.str (toString (f / 1000000000000)))]
+  let withSink := match r.telemetrySink with
+    | none => withFuse
+    | some s => withFuse ++ [("telemetry_sink", sinkToJson s)]
+  let withJudge := match r.judge with
+    | none => withSink
+    | some j => withSink ++ [("judge", judgeToJson j)]
+  Json.mkObj withJudge
+
+/-- Fail-closed selection of a single `HostProfileRow` from `readHost` result:
+returns `.error` on DB unreachable/decode error or when the host row is missing (`none`). -/
+def requireHostRow (hostId : String) : Except String (Option HostProfileRow) → Except String HostProfileRow
+  | .error e => .error s!"host profile DB unreachable for {hostId}: {e}"
+  | .ok none => .error s!"host profile not found in lung.host_profiles for host_id={hostId}"
+  | .ok (some r) => .ok r
+
+/-- `resolveHostId` prefers `LUNG_HOST` over `hostname`. -/
+theorem resolveHostId_env_wins (h out : String) (hne : (trimStr h).isEmpty = false) :
+    resolveHostId (some h) out = .ok (trimStr h) := by
+  simp [resolveHostId, Option.map, Option.filter, hne]
+
+/-- `requireHostRow` fails closed when Postgres is unreachable. -/
+theorem requireHostRow_unreachable (hostId err : String) :
+    requireHostRow hostId (.error err) = .error s!"host profile DB unreachable for {hostId}: {err}" := rfl
+
+/-- `requireHostRow` fails closed when the host row is missing. -/
+theorem requireHostRow_missing (hostId : String) :
+    requireHostRow hostId (.ok none) = .error s!"host profile not found in lung.host_profiles for host_id={hostId}" := rfl
+
+-- Non-vacuity witnesses:
+example : resolveHostId (some "worker-01") "other" = .ok "worker-01" := by decide
+example : resolveHostId none "worker-02.lan\n" = .ok "worker-02" := by decide +kernel
+example : resolveHostId (some "") "" = .error "cannot determine host id (set LUNG_HOST or ensure hostname is non-empty)" := by decide +kernel
+example : requireHostRow "w1" (.ok none) = .error "host profile not found in lung.host_profiles for host_id=w1" := rfl
+example : (sampleHostProfile.toRuntimeJson.getObjValAs? String "id") = .ok "worker-01" := by decide
+example : (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "calls_per_hour") = .ok 300 := by decide
+
 end LungSpec.HostProfileDb
+

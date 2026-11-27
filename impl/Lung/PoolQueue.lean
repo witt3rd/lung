@@ -310,6 +310,24 @@ def ping (c : Conn) : IO (Except Err String) := run c "select 'ok ' || session_u
 
 /-! ## The command line: the verbs and exit codes of `pool/lung-q` -/
 
+/-- Connection built solely from environment DB pointer variables (`LUNG_POOL_HOST` / `PGHOST`,
+`LUNG_POOL_PORT` / `PGPORT`, `LUNG_POOL_DB` / `PGDATABASE`, `LUNG_POOL_USER` / `PGUSER`, `PGSSLMODE`),
+without reading any local `host.json` file (decision 0080). -/
+def connFromEnvOnly : IO (Except String Conn) := do
+  let get (k : String) : IO (Option String) := do pure (LungSpec.QueueCli.nonEmpty (← IO.getEnv k))
+  let firstEnv (a b : String) : IO (Option String) := do
+    match ← get a with
+    | some v => pure (some v)
+    | none => get b
+  let psql := LungSpec.QueueCli.clientOf (← get "LUNG_POOL_PSQL")
+  let rest := ⟨← IO.getEnv "PGCONNECT_TIMEOUT", (← get "PGPASSWORD").isSome, ← IO.getEnv "PGPASSFILE", LungSpec.ServeRun.homeOf (← get "LUNG_HOME") (← IO.getEnv "HOME")⟩
+  pure ((LungSpec.QueueConn.clientEnv Json.null
+    (← firstEnv "LUNG_POOL_HOST" "PGHOST")
+    (← firstEnv "LUNG_POOL_PORT" "PGPORT")
+    (← firstEnv "LUNG_POOL_DB" "PGDATABASE")
+    (← firstEnv "LUNG_POOL_USER" "PGUSER")
+    (← IO.getEnv "PGSSLMODE") rest).map fun env => { psql, env := env.toArray })
+
 /-- The connection, from the host profile and the environment: the address and the role are `LungSpec.QueueConn.addrOf`'s (the environment's `LUNG_POOL_HOST`, `LUNG_POOL_PORT`, `LUNG_POOL_DB`, `LUNG_POOL_USER` over the profile's `queue` and `id`; the role may be the profile's `queue.user`, and `PGSSLMODE` or `queue.sslmode` is handed to every `psql` as `PGSSLMODE`; a key in neither is
 a refusal that names it, never a default). This only reads the profile file and the environment and adds what is the operator's: the connect timeout, and the password from `PGPASSWORD` or from `PGPASSFILE` (default `$LUNG_HOME/pool.pgpass`; the secret
 store stays a port); `LUNG_POOL_PSQL` names another client command. -/
