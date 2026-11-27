@@ -169,6 +169,13 @@ declare
   v_has_lineage boolean := (to_regclass('lung.item_lineage') is not null);
   v_has_incidents boolean := (to_regclass('lung.incidents') is not null and to_regclass('lung.incident_occurrences') is not null);
   v_has_items boolean := (to_regclass('lung.items') is not null);
+  v_has_item_deps boolean := (to_regclass('lung.item_deps') is not null);
+  v_idle_paused int := 0;
+  v_total_slots int := null;
+  v_ready_unblocked bigint := 0;
+  v_q_waiting_deps bigint := 0;
+  v_waiting_deps bigint := 0;
+  v_fleet_status text := 'Queue empty';
 begin
   perform lung.qcheck(p_q);
 
@@ -391,9 +398,49 @@ begin
     'q_' || p_q, p_q, p_q
   ) into v_portfolio;
 
+  execute format(
+    'select
+       count(*) filter (
+         where q.vt <= clock_timestamp()
+           and not (q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int)
+           and jsonb_array_length(coalesce(q.message->''deps'', ''[]''::jsonb)) = 0
+       ),
+       count(*) filter (
+         where q.vt <= clock_timestamp()
+           and not (q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int)
+           and jsonb_array_length(coalesce(q.message->''deps'', ''[]''::jsonb)) > 0
+       )
+     from pgmq.%I q',
+    'q_' || p_q
+  ) into v_ready_unblocked, v_q_waiting_deps;
+  v_waiting_deps := coalesce(v_q_waiting_deps, 0);
+
+  if v_has_items and v_has_item_deps then
+    select v_waiting_deps + count(*)::bigint into v_waiting_deps
+    from lung.items it
+    where it.status in ('ready', 'queued')
+      and exists (
+        select 1 from lung.item_deps d
+        join lung.items dep on dep.item_id = d.depends_on_item_id
+        where d.item_id = it.item_id and dep.status <> 'landed'
+      );
+  end if;
+
+  if v_active > 0 then
+    v_fleet_status := 'Running';
+  elsif v_idle_paused > 0 then
+    v_fleet_status := 'Hosts paused';
+  elsif v_waiting_deps > 0 and coalesce(v_ready_unblocked, 0) = 0 then
+    v_fleet_status := 'Blocked on dependencies';
+  else
+    v_fleet_status := 'Queue empty';
+  end if;
+
   return jsonb_build_object(
     'active', v_active,
-    'idle_paused', 0,
+    'idle_paused', v_idle_paused,
+    'total_slots', v_total_slots,
+    'fleet_status', v_fleet_status,
     'in_flight', v_in_flight,
     'landed_24h', v_landed_24h,
     'blocked_24h', v_blocked_24h,

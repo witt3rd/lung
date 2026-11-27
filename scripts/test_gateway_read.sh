@@ -251,6 +251,37 @@ for i, a in enumerate(args):
 print(json.dumps(db.get(slug, None)))
 PY
 ;;
+  *"with target_goal as"*) python3 - "$T/goals_state" "$T/goal_details" "\$@" <<'PY'
+import json, sys
+goals = json.load(open(sys.argv[1]))
+details = json.load(open(sys.argv[2]))
+args = sys.argv[3:]
+gid = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("id="):
+        gid = args[i + 1].split("=", 1)[1]
+goal = next((g for g in goals if g["goal_id"] == gid or g["slug"] == gid), None)
+if not goal:
+    print("null")
+else:
+    extra = details.get(goal["goal_id"], {})
+    print(json.dumps({
+        "goal": {
+            "goal_id": goal["goal_id"],
+            "project_id": goal["project_id"],
+            "slug": goal["slug"],
+            "title": goal["title"],
+            "metric": goal.get("metric", ""),
+            "horizon": goal.get("horizon", ""),
+            "priority": goal["priority"],
+        },
+        "allocation": goal["allocation"],
+        "initiatives": extra.get("initiatives", goal["initiatives"]["items"]),
+        "in_flight": extra.get("in_flight", []),
+        "waiting_items": extra.get("waiting_items", []),
+    }))
+PY
+;;
   *"from lung.goals"*) cat "$T/goals" ;;
   *"from lung.initiatives"*) cat "$T/initiatives" ;;
   *"insert into lung.ask_answers"*) python3 - "$T/ask_state" "\$@" <<'PY'
@@ -317,7 +348,7 @@ printf '{"msg_id":1,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at
 printf '{"msg_id":10,"id":"d","gen":1,"host":"h1","at":1000,"body":{"outcome":"landed","kind":"verified","landedSha":"abc1234","project":"p","spentPico":5,"wallS":7}}
 ' > "$T/outcomes"
 cat > "$T/today_summary" <<'JSON'
-{"active":0,"idle_paused":0,"in_flight":[],"landed_24h":0,"blocked_24h":0,"spend_24h_pico":"0","open_asks_count":1,"open_asks":[{"kind":"ask","id":"A-1","title":"Approve?","reason_code":"clarification","priority_rank":0}],"recent_blocks":[{"kind":"block","id":"b-old","title":"Old raw block","project":"p","at":999,"block_kind":"runFailed"}],"self_healing":[{"kind":"incident","incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","occurrence_count":1,"fix_item_id":"fix-1","resolved_by_commit":"abc9999","at":1020}],"portfolio":[{"key":"p","row":{"project":"p","ready":1,"held":0,"blocked":0,"running":0,"spent_pico":"0","budget_pico":null,"alerts":0}}]}
+{"active":0,"idle_paused":0,"total_slots":13,"fleet_status":"Queue empty","in_flight":[],"landed_24h":0,"blocked_24h":0,"spend_24h_pico":"0","open_asks_count":1,"open_asks":[{"kind":"ask","id":"A-1","title":"Approve?","reason_code":"clarification","priority_rank":0}],"recent_blocks":[{"kind":"block","id":"b-old","title":"Old raw block","project":"p","at":999,"block_kind":"runFailed"}],"self_healing":[{"kind":"incident","incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","occurrence_count":1,"fix_item_id":"fix-1","resolved_by_commit":"abc9999","at":1020}],"portfolio":[{"key":"p","row":{"project":"p","ready":1,"held":0,"blocked":0,"running":0,"spent_pico":"0","budget_pico":null,"alerts":0}}]}
 JSON
 cat > "$T/items_all" <<'JSON'
 [{"key":"a","row":{"id":"a","project":"p","title":"first","state":"ready","priority":5,"class":"impl","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":null,"wall_seconds":null,"landed_sha":null}},{"key":"d","row":{"id":"d","project":"p","title":"","state":"landed","priority":0,"class":"","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":"5","wall_seconds":7,"landed_sha":"abc1234"}}]
@@ -352,6 +383,9 @@ cat > "$T/ask_state" <<'JSON'
 JSON
 cat > "$T/goals_state" <<'JSON'
 [{"goal_id":"g-1","project_id":"00000000-0000-7000-8000-000000000001","slug":"P0","title":"Fleet healthy","metric":"100% green","horizon":"Q4","priority":0,"initiatives":{"total":1,"by_status":{"proposed":0,"active":1,"waiting_decision":0,"blocked":0,"paused":0,"completed":0,"abandoned":0},"items":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","priority":0}]},"allocation":{"active_workers":1,"queued_items":2,"spend_24h_pico":"1500000000000","spend_7d_pico":"5000000000000"}}]
+JSON
+cat > "$T/goal_details" <<'JSON'
+{"g-1":{"initiatives":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","waiting_on_kind":"none","waiting_ask_id":null,"priority":0}],"in_flight":[{"item_id":"it-run","slug":"it-run","title":"Running work item","host":"h1","age_seconds":42,"initiative_slug":"I-01"}],"waiting_items":[{"item_id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready","priority":1,"initiative_slug":"I-01","rests_on":[{"item_id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed"}],"unlocks":[{"item_id":"it-next","slug":"it-next","title":"Downstream work","status":"draft"}]}]}}
 JSON
 
 jq -n '{id:"h1", queue:{host:"x", port:6000, db:"d"}, fleet_bucket_seconds:100000000000}' > "$T/profile.json"
@@ -454,7 +488,7 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 
 # 6c. /v1/views/today.v1
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/today.v1")
-[ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) == 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.self_healing | length) == 1 and .data.self_healing[0].kind == "incident" and .data.self_healing[0].incident_id == "inc-1" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.fleet.total_slots == 13 and .data.kpis.fleet.status == "Queue empty" and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) == 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.self_healing | length) == 1 and .data.self_healing[0].kind == "incident" and .data.self_healing[0].incident_id == "inc-1" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
 
 # 6d. Short read cache: cached within 5s, bypassed with ?refresh=1, invalidated by POST /v1/commands/*
 echo '{"slug":"P0","title":"Updated cached","priority":0}' > "$T/goals"
@@ -500,7 +534,15 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: applica
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"ask_id":"A-1","choice":"reject"}' "http://127.0.0.1:$PORT/v1/commands/answer_ask")
 [ "$code" = 409 ] && jq -e '.error == "not_applied"' "$T/body" >/dev/null && ran_case || fail "answer_ask repeat did not return 409 ($code): $(cat "$T/body")"
 
-# 7b3. /v1/views/goals.v1 + goal-upsert, goal-reorder, goal-delete (and cache invalidation)
+# 7b3. /v1/views/goals.v1 + /v1/views/goal.v1 + goal-upsert, goal-reorder, goal-delete (and cache invalidation)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/goal.v1?id=g-1")
+[ "$code" = 200 ] && jq -e '.view == "goal.v1" and .data.goal.slug == "P0" and (.data.initiatives | length) == 1 and (.data.in_flight | length) == 1 and .data.in_flight[0].host == "h1" and (.data.waiting_items | length) == 1 and (.data.waiting_items[0].rests_on | length) == 1 and (.data.waiting_items[0].unlocks | length) == 1' "$T/body" >/dev/null && ran_case || fail "goal.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/goal.v1")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "goal.v1 missing id did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/goal.v1?id=missing")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "goal.v1 missing did not return 404 ($code)"
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/goals.v1")
 [ "$code" = 200 ] && jq -e '.view == "goals.v1" and .freshness == "live" and (.data.goals | length) == 1 and .data.goals[0].slug == "P0" and .data.goals[0].initiatives.total == 1 and .data.goals[0].allocation.active_workers == 1 and .data.goals[0].allocation.spend_24h_pico == "1500000000000"' "$T/body" >/dev/null && ran_case || fail "goals.v1 failed ($code): $(cat "$T/body")"
 
@@ -663,7 +705,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done

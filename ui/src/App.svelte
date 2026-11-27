@@ -6,6 +6,7 @@
     type ChatSessionRow,
     type DecisionsLogData,
     type FleetData,
+    type GoalOverviewRow,
     type GoalsViewData,
     type HealthzResult,
     type ProjectProviders,
@@ -14,6 +15,7 @@
   } from "./lib/gateway";
   import TodayView from "./lib/TodayView.svelte";
   import GoalsView from "./lib/GoalsView.svelte";
+  import GoalDetailView from "./lib/GoalDetailView.svelte";
   import NeedsYouView from "./lib/NeedsYouView.svelte";
   import InitiativesView from "./lib/InitiativesView.svelte";
   import QueueView from "./lib/QueueView.svelte";
@@ -66,6 +68,7 @@
   let decisionOffset = $state(0);
 
   let cancellingId = $state<string | null>(null);
+  let selectedGoal = $state<GoalOverviewRow | null>(null);
   let chatSeedSeq = 0;
   let chatSeed = $state<{ id: number; project?: string | null; prompt: string; label?: string } | null>(null);
 
@@ -197,6 +200,20 @@
     activeTab = "chat";
   }
 
+  function openGoalDetail(goal: GoalOverviewRow) {
+    selectedGoal = goal;
+    activeTab = "goals";
+  }
+
+  function selectTab(tab: NavTab) {
+    if (tab !== "goals") {
+      selectedGoal = null;
+    } else if (activeTab === "goals") {
+      selectedGoal = null;
+    }
+    activeTab = tab;
+  }
+
   $effect(() => {
     void activeTab;
     void queueStatus;
@@ -226,7 +243,7 @@
           type="button"
           class="nav-item"
           class:active={activeTab === "today"}
-          onclick={() => (activeTab = "today")}
+          onclick={() => selectTab("today")}
         >
           <span>Today</span>
           {#if inFlightCount > 0}
@@ -237,7 +254,7 @@
           type="button"
           class="nav-item"
           class:active={activeTab === "goals"}
-          onclick={() => (activeTab = "goals")}
+          onclick={() => selectTab("goals")}
         >
           <span>Goals &amp; Priorities</span>
           {#if goalsData && goalsData.goals.length > 0}
@@ -248,7 +265,7 @@
           type="button"
           class="nav-item"
           class:active={activeTab === "needs-you"}
-          onclick={() => (activeTab = "needs-you")}
+          onclick={() => selectTab("needs-you")}
         >
           <span>Needs you</span>
           {#if openAsksCount > 0}
@@ -259,7 +276,7 @@
           type="button"
           class="nav-item"
           class:active={activeTab === "chat"}
-          onclick={() => (activeTab = "chat")}
+          onclick={() => selectTab("chat")}
         >
           <span>Chat</span>
           {#if chatSessionsData && chatSessionsData.length > 0}
@@ -274,7 +291,7 @@
           type="button"
           class="nav-item"
           class:active={activeTab === "initiatives"}
-          onclick={() => (activeTab = "initiatives")}
+          onclick={() => selectTab("initiatives")}
         >
           <span>Initiatives</span>
           {#if registerData}
@@ -285,7 +302,7 @@
           type="button"
           class="nav-item"
           class:active={activeTab === "queue"}
-          onclick={() => (activeTab = "queue")}
+          onclick={() => selectTab("queue")}
         >
           <span>Queue &amp; Outcomes</span>
           {#if queueData}
@@ -296,7 +313,7 @@
           type="button"
           class="nav-item"
           class:active={activeTab === "decisions"}
-          onclick={() => (activeTab = "decisions")}
+          onclick={() => selectTab("decisions")}
         >
           <span>Decisions</span>
           {#if decisionsLogData}
@@ -311,7 +328,7 @@
           type="button"
           class="nav-item"
           class:active={activeTab === "providers"}
-          onclick={() => (activeTab = "providers")}
+          onclick={() => selectTab("providers")}
         >
           <span>Providers &amp; Models</span>
           {#if projectsData}
@@ -322,7 +339,7 @@
           type="button"
           class="nav-item"
           class:active={activeTab === "under-hood"}
-          onclick={() => (activeTab = "under-hood")}
+          onclick={() => selectTab("under-hood")}
         >
           <span>Under the hood</span>
         </button>
@@ -364,18 +381,31 @@
           data={todayData}
           goals={goalsData}
           {cancellingId}
-          onNavigate={(tab) => (activeTab = tab)}
+          onNavigate={(tab) => selectTab(tab)}
           onCancel={runCancel}
           onRefresh={loadActiveTab}
           onAskSteward={openStewardWithContext}
+          onSelectGoal={openGoalDetail}
         />
       {:else if activeTab === "goals"}
-        <GoalsView
-          {client}
-          data={goalsData}
-          onRefresh={loadActiveTab}
-          onAskSteward={openStewardWithContext}
-        />
+        {#if selectedGoal}
+          <GoalDetailView
+            {client}
+            goalId={selectedGoal.goal_id}
+            summary={selectedGoal}
+            onBack={() => (selectedGoal = null)}
+            onRefresh={loadActiveTab}
+            onAskSteward={openStewardWithContext}
+          />
+        {:else}
+          <GoalsView
+            {client}
+            data={goalsData}
+            onRefresh={loadActiveTab}
+            onAskSteward={openStewardWithContext}
+            onSelectGoal={openGoalDetail}
+          />
+        {/if}
       {:else if activeTab === "needs-you"}
         <NeedsYouView asks={asksData} />
       {:else if activeTab === "chat"}

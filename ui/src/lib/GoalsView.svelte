@@ -17,11 +17,13 @@
     data,
     onRefresh,
     onAskSteward,
+    onSelectGoal,
   }: {
     client: GatewayClient;
     data: GoalsViewData | null;
     onRefresh: () => Promise<void>;
     onAskSteward: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
+    onSelectGoal?: (goal: GoalOverviewRow) => void;
   } = $props();
 
   let busyGoalId = $state<string | null>(null);
@@ -256,7 +258,13 @@
                   <span class="badge">{goal.horizon}</span>
                 {/if}
               </div>
-              <h3>{goal.title}</h3>
+              {#if onSelectGoal}
+                <button type="button" class="goal-title-btn" onclick={() => onSelectGoal(goal)}>
+                  <h3>{goal.title}</h3>
+                </button>
+              {:else}
+                <h3>{goal.title}</h3>
+              {/if}
               {#if goal.metric}
                 <p class="goal-metric">
                   <span class="muted">Done looks like:</span> {goal.metric}
@@ -267,6 +275,15 @@
             </div>
 
             <div class="goal-controls">
+              {#if onSelectGoal}
+                <button
+                  type="button"
+                  class="btn-ghost btn-sm"
+                  onclick={() => onSelectGoal(goal)}
+                >
+                  Open →
+                </button>
+              {/if}
               <button
                 type="button"
                 class="btn-ghost btn-sm"
@@ -550,6 +567,18 @@
     background: rgba(91, 156, 246, 0.16);
     color: var(--lung-accent);
     border: 1px solid var(--lung-accent);
+  }
+  .goal-title-btn {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    text-align: left;
+    color: var(--lung-text);
+    cursor: pointer;
+  }
+  .goal-title-btn:hover h3 {
+    color: var(--lung-accent);
   }
   h3 {
     margin: 0;

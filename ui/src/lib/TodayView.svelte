@@ -23,6 +23,7 @@
     onCancel,
     onRefresh,
     onAskSteward,
+    onSelectGoal,
   }: {
     client: GatewayClient;
     data: TodayData | null;
@@ -32,6 +33,7 @@
     onCancel: (id: string) => Promise<void>;
     onRefresh: () => Promise<void>;
     onAskSteward: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
+    onSelectGoal?: (goal: GoalOverviewRow) => void;
   } = $props();
 
   const topGoals = $derived.by(() => {
@@ -139,8 +141,12 @@
   <section class="kpi-grid" aria-label="Fleet status summary">
     <div class="kpi-card">
       <div class="kpi-label">Fleet</div>
-      <div class="kpi-value">{data.kpis.fleet.active} active</div>
-      <div class="kpi-context">{data.kpis.fleet.idle_paused} idle or paused</div>
+      <div class="kpi-value">
+        {data.kpis.fleet.total_slots !== null
+          ? `${data.kpis.fleet.active} / ${data.kpis.fleet.total_slots} slots`
+          : `${data.kpis.fleet.active} active`}
+      </div>
+      <div class="kpi-context">{data.kpis.fleet.status}</div>
     </div>
 
     <div class="kpi-card">
@@ -187,7 +193,11 @@
       <div class="priorities-grid">
         {#each topGoals as g (g.goal_id)}
           {@const pct = goalSharePct(g)}
-          <div class="priority-pill">
+          <button
+            type="button"
+            class="priority-pill"
+            onclick={() => (onSelectGoal ? onSelectGoal(g) : onNavigate("goals"))}
+          >
             <div class="row-between">
               <span class="prio-tag">P{g.priority}</span>
               <span class="muted">{g.horizon || "ongoing"}</span>
@@ -201,7 +211,7 @@
               <span>· {formatPicoUsd(g.allocation.spend_24h_pico)} (24h)</span>
               <span>· {g.initiatives.total} init</span>
             </div>
-          </div>
+          </button>
         {/each}
       </div>
     {/if}
@@ -476,6 +486,15 @@
     display: grid;
     gap: 6px;
     min-width: 0;
+    width: 100%;
+    text-align: left;
+    color: var(--lung-text);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .priority-pill:hover {
+    border-color: var(--lung-accent);
   }
   .prio-tag {
     font-size: 11px;

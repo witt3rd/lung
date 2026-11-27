@@ -14,7 +14,8 @@ export type ViewName =
   | "incident.v1"
   | "initiative.v1"
   | "ask.v1"
-  | "goals.v1";
+  | "goals.v1"
+  | "goal.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -148,9 +149,11 @@ export interface TodayInFlightItem {
   age_seconds: number;
 }
 
+export type FleetStatus = "Running" | "Hosts paused" | "Blocked on dependencies" | "Queue empty";
+
 export interface TodayData {
   kpis: {
-    fleet: { active: number; idle_paused: number };
+    fleet: { active: number; idle_paused: number; total_slots: number | null; status: FleetStatus };
     finished_24h: { landed: number; blocked: number };
     needs_you: number;
     spend_24h_usd: string;
@@ -525,6 +528,65 @@ export interface GoalsViewData {
   goals: GoalOverviewRow[];
 }
 
+export interface GoalDetailDependencyRef {
+  item_id: string;
+  slug: string;
+  title: string;
+  status: string;
+}
+
+export interface GoalDetailInitiative {
+  initiative_id: string;
+  slug: string;
+  title: string;
+  status: string;
+  next_step: string;
+  waiting_on_kind: string;
+  waiting_ask_id: string | null;
+  priority: number;
+}
+
+export interface GoalDetailInFlightItem {
+  item_id: string;
+  slug: string;
+  title: string;
+  host: string;
+  age_seconds: number;
+  initiative_slug: string | null;
+}
+
+export interface GoalDetailWaitingItem {
+  item_id: string;
+  slug: string;
+  title: string;
+  status: string;
+  priority: number;
+  initiative_slug: string | null;
+  rests_on: GoalDetailDependencyRef[];
+  unlocks: GoalDetailDependencyRef[];
+}
+
+export interface GoalDetailData {
+  goal: {
+    goal_id: string;
+    project_id: string;
+    slug: string;
+    title: string;
+    metric: string;
+    horizon: string;
+    priority: number;
+  };
+  allocation: {
+    active_workers: number;
+    queued_items: number;
+    spend_24h_pico: string;
+    spend_7d_pico: string;
+  };
+  initiatives: GoalDetailInitiative[];
+  in_flight: GoalDetailInFlightItem[];
+  waiting_items: GoalDetailWaitingItem[];
+}
+
 export interface GoalUpsertPayload {
   slug: string;
   title: string;
@@ -759,9 +821,24 @@ function decodeTodayData(raw: unknown): TodayData {
       age_seconds: asNum(item.age_seconds, "age_seconds"),
     };
   });
+  const active = asNum(k.fleet.active, "fleet.active");
+  const idlePaused = asNum(k.fleet.idle_paused, "fleet.idle_paused");
+  const totalSlots = k.fleet.total_slots === undefined ? null : asOptNum(k.fleet.total_slots, "fleet.total_slots");
+  const rawFleetStatus = typeof k.fleet.status === "string" ? k.fleet.status : "";
+  const fleetStatus: FleetStatus =
+    rawFleetStatus === "Running" ||
+    rawFleetStatus === "Hosts paused" ||
+    rawFleetStatus === "Blocked on dependencies" ||
+    rawFleetStatus === "Queue empty"
+      ? rawFleetStatus
+      : active > 0
+        ? "Running"
+        : idlePaused > 0
+          ? "Hosts paused"
+          : "Queue empty";
   return {
     kpis: {
-      fleet: { active: asNum(k.fleet.active, "fleet.active"), idle_paused: asNum(k.fleet.idle_paused, "fleet.idle_paused") },
+      fleet: { active, idle_paused: idlePaused, total_slots: totalSlots, status: fleetStatus },
       finished_24h: { landed: asNum(k.finished_24h.landed, "finished_24h.landed"), blocked: asNum(k.finished_24h.blocked, "finished_24h.blocked") },
       needs_you: asNum(k.needs_you, "needs_you"),
       spend_24h_usd: asStr(k.spend_24h_usd, "spend_24h_usd"),
@@ -1158,6 +1235,85 @@ function decodeGoalsViewData(raw: unknown): GoalsViewData {
   return { goals };
 }
 
+function decodeGoalDepRef(raw: unknown, label: string): GoalDetailDependencyRef {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `${label} invalid`);
+  return {
+    item_id: asStr(raw.item_id, `${label}.item_id`),
+    slug: asStr(raw.slug, `${label}.slug`),
+    title: asStr(raw.title, `${label}.title`),
+    status: asStr(raw.status, `${label}.status`),
+  };
+}
+
+function decodeGoalDetailData(raw: unknown): GoalDetailData {
+  if (!isObj(raw) || !isObj(raw.goal) || !isObj(raw.allocation)) {
+    throw new GatewayError(502, "decode_error", "goal.v1 data malformed");
+  }
+  const g = raw.goal;
+  const alloc = raw.allocation;
+  const initiatives = asArr(raw.initiatives, "initiatives").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `initiatives[${idx}] invalid`);
+    return {
+      initiative_id: asStr(entry.initiative_id, `initiatives[${idx}].initiative_id`),
+      slug: asStr(entry.slug, `initiatives[${idx}].slug`),
+      title: asStr(entry.title, `initiatives[${idx}].title`),
+      status: asStr(entry.status, `initiatives[${idx}].status`),
+      next_step: typeof entry.next_step === "string" ? entry.next_step : "",
+      waiting_on_kind: typeof entry.waiting_on_kind === "string" ? entry.waiting_on_kind : "none",
+      waiting_ask_id: asOptStr(entry.waiting_ask_id, `initiatives[${idx}].waiting_ask_id`),
+      priority: asNum(entry.priority, `initiatives[${idx}].priority`),
+    };
+  });
+  const in_flight = asArr(raw.in_flight, "in_flight").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `in_flight[${idx}] invalid`);
+    return {
+      item_id: asStr(entry.item_id, `in_flight[${idx}].item_id`),
+      slug: asStr(entry.slug, `in_flight[${idx}].slug`),
+      title: typeof entry.title === "string" ? entry.title : "",
+      host: typeof entry.host === "string" ? entry.host : "",
+      age_seconds: asNum(entry.age_seconds, `in_flight[${idx}].age_seconds`),
+      initiative_slug: asOptStr(entry.initiative_slug, `in_flight[${idx}].initiative_slug`),
+    };
+  });
+  const waiting_items = asArr(raw.waiting_items, "waiting_items").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `waiting_items[${idx}] invalid`);
+    return {
+      item_id: asStr(entry.item_id, `waiting_items[${idx}].item_id`),
+      slug: asStr(entry.slug, `waiting_items[${idx}].slug`),
+      title: typeof entry.title === "string" ? entry.title : "",
+      status: asStr(entry.status, `waiting_items[${idx}].status`),
+      priority: asNum(entry.priority, `waiting_items[${idx}].priority`),
+      initiative_slug: asOptStr(entry.initiative_slug, `waiting_items[${idx}].initiative_slug`),
+      rests_on: asArr(entry.rests_on, `waiting_items[${idx}].rests_on`).map((d, j) =>
+        decodeGoalDepRef(d, `waiting_items[${idx}].rests_on[${j}]`),
+      ),
+      unlocks: asArr(entry.unlocks, `waiting_items[${idx}].unlocks`).map((d, j) =>
+        decodeGoalDepRef(d, `waiting_items[${idx}].unlocks[${j}]`),
+      ),
+    };
+  });
+  return {
+    goal: {
+      goal_id: asStr(g.goal_id, "goal.goal_id"),
+      project_id: asStr(g.project_id, "goal.project_id"),
+      slug: asStr(g.slug, "goal.slug"),
+      title: asStr(g.title, "goal.title"),
+      metric: typeof g.metric === "string" ? g.metric : "",
+      horizon: typeof g.horizon === "string" ? g.horizon : "",
+      priority: asNum(g.priority, "goal.priority"),
+    },
+    allocation: {
+      active_workers: asNum(alloc.active_workers, "allocation.active_workers"),
+      queued_items: asNum(alloc.queued_items, "allocation.queued_items"),
+      spend_24h_pico: asPico(alloc.spend_24h_pico, "allocation.spend_24h_pico"),
+      spend_7d_pico: asPico(alloc.spend_7d_pico, "allocation.spend_7d_pico"),
+    },
+    initiatives,
+    in_flight,
+    waiting_items,
+  };
+}
+
 function decodeAskDetailData(raw: unknown): AskDetailData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "ask.v1 data must be object");
   return {
@@ -1292,6 +1448,20 @@ export class GatewayClient {
   }
   goals(params?: { tenant?: string; project?: string }) {
     return this.fetchView("goals.v1", decodeGoalsViewData, params);
+  }
+  async goalDetail(id: string): Promise<ViewEnvelope<"goal.v1", GoalDetailData>> {
+    const qs = new URLSearchParams({ id });
+    const res = await fetch(`${this.baseUrl}/v1/views/goal.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "goal.v1", decodeGoalDetailData);
   }
   async itemDetail(id: string): Promise<ViewEnvelope<"item.v1", ItemDetailData>> {
     const qs = new URLSearchParams({ id });

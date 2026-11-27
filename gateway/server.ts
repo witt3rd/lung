@@ -594,6 +594,15 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       const raw = objOf(r.json);
       const active = typeof raw.active === "number" ? raw.active : 0;
       const idlePaused = typeof raw.idle_paused === "number" ? raw.idle_paused : 0;
+      const totalSlots = typeof raw.total_slots === "number" ? raw.total_slots : null;
+      const validFleetStatuses = new Set(["Running", "Hosts paused", "Blocked on dependencies", "Queue empty"]);
+      const fleetStatus = typeof raw.fleet_status === "string" && validFleetStatuses.has(raw.fleet_status)
+        ? raw.fleet_status
+        : active > 0
+          ? "Running"
+          : idlePaused > 0
+            ? "Hosts paused"
+            : "Queue empty";
       const landed24h = typeof raw.landed_24h === "number" ? raw.landed_24h : 0;
       const blocked24h = typeof raw.blocked_24h === "number" ? raw.blocked_24h : 0;
       const spend24hPico = asBigIntPico(raw.spend_24h_pico);
@@ -653,7 +662,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
         freshness: "live",
         data: {
           kpis: {
-            fleet: { active, idle_paused: idlePaused },
+            fleet: { active, idle_paused: idlePaused, total_slots: totalSlots, status: fleetStatus },
             finished_24h: { landed: landed24h, blocked: blocked24h },
             needs_you: openAsksCount,
             spend_24h_usd: formatPicoUsd(spend24hPico),
@@ -758,6 +767,157 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
         as_of_ms: nowMs,
         freshness: "live",
         data: { goals: arrOf(data.goals) },
+      });
+    }
+
+    if (url.pathname === "/v1/views/goal.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const id = url.searchParams.get("id") ?? "";
+      if (!isNonEmptyParam(id)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "goal.v1", detail: "id is required" });
+      }
+      const sql = `with target_goal as (
+  select g.goal_id, g.project_id, g.slug, g.title, g.metric, g.horizon, g.priority
+  from lung.goals g
+  where g.goal_id::text = :'id' or g.slug = :'id'
+  order by g.priority asc, g.slug asc
+  limit 1
+),
+goal_inis as (
+  select i.initiative_id, i.slug, i.title, i.status, i.next_step, i.waiting_on_kind, i.waiting_ask_id, i.priority
+  from lung.initiatives i
+  join target_goal tg on tg.goal_id = i.goal_id
+  order by i.priority asc, i.slug asc
+),
+goal_items as (
+  select
+    it.item_id, it.slug, it.title, it.status, it.priority,
+    ini.slug as initiative_slug, ini.title as initiative_title
+  from lung.items it
+  join goal_inis ini on ini.initiative_id = it.initiative_id
+),
+live_q as (
+  select
+    q.msg_id,
+    coalesce(nullif(q.message->>'id', ''), q.msg_id::text) as msg_key,
+    h.host,
+    q.vt,
+    q.read_ct,
+    q.message,
+    greatest(0, floor(extract(epoch from (clock_timestamp() - coalesce(h.at, q.enqueued_at))))::bigint) as age_seconds
+  from pgmq.q_pool q
+  left join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
+),
+out_7d as (
+  select
+    o.at,
+    coalesce(nullif((select a.message->>'id' from pgmq.a_pool a where a.msg_id = o.msg_id), ''), o.msg_id::text) as msg_key,
+    case when (o.body->>'spentPico') ~ '^[0-9]+$' then (o.body->>'spentPico')::numeric else 0 end as spent
+  from lung.outcome o
+  where o.q = 'pool' and o.at >= now() - interval '7 days'
+),
+in_flight_rows as (
+  select
+    gi.item_id::text as item_id,
+    gi.slug,
+    split_part(coalesce(nullif(gi.title, ''), lq.message->>'intent', ''), E'\n', 1) as title,
+    coalesce(lq.host, '') as host,
+    lq.age_seconds,
+    gi.initiative_slug
+  from goal_items gi
+  join live_q lq on (lq.msg_key = gi.item_id::text or lq.msg_key = gi.slug)
+  where lq.vt > clock_timestamp()
+  order by lq.age_seconds desc, gi.priority asc, gi.slug asc
+),
+waiting_rows as (
+  select
+    gi.item_id::text as item_id,
+    gi.slug,
+    split_part(gi.title, E'\n', 1) as title,
+    gi.status,
+    gi.priority,
+    gi.initiative_slug,
+    coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'item_id', dep.item_id::text,
+        'slug', dep.slug,
+        'title', split_part(dep.title, E'\n', 1),
+        'status', dep.status
+      ) order by dep.priority asc, dep.slug asc)
+      from lung.item_deps d
+      join lung.items dep on dep.item_id = d.depends_on_item_id
+      where d.item_id = gi.item_id
+    ), '[]'::jsonb) as rests_on,
+    coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'item_id', ds.item_id::text,
+        'slug', ds.slug,
+        'title', split_part(ds.title, E'\n', 1),
+        'status', ds.status
+      ) order by ds.priority asc, ds.slug asc)
+      from lung.item_deps d
+      join lung.items ds on ds.item_id = d.item_id
+      where d.depends_on_item_id = gi.item_id
+    ), '[]'::jsonb) as unlocks
+  from goal_items gi
+  where gi.status in ('draft', 'ready', 'queued', 'blocked')
+  order by gi.priority asc, gi.slug asc
+)
+select case
+  when not exists (select 1 from target_goal) then null
+  else (
+    select jsonb_build_object(
+      'goal', jsonb_build_object(
+        'goal_id', tg.goal_id::text,
+        'project_id', tg.project_id::text,
+        'slug', tg.slug,
+        'title', tg.title,
+        'metric', tg.metric,
+        'horizon', tg.horizon,
+        'priority', tg.priority
+      ),
+      'allocation', jsonb_build_object(
+        'active_workers', (select count(*)::bigint from in_flight_rows),
+        'queued_items', (select count(*)::bigint from goal_items gi where gi.status in ('ready', 'queued')),
+        'spend_24h_pico', coalesce((
+          select sum(o.spent) from out_7d o
+          where o.at >= now() - interval '24 hours'
+            and exists (select 1 from goal_items gi where o.msg_key = gi.item_id::text or o.msg_key = gi.slug)
+        ), 0)::text,
+        'spend_7d_pico', coalesce((
+          select sum(o.spent) from out_7d o
+          where exists (select 1 from goal_items gi where o.msg_key = gi.item_id::text or o.msg_key = gi.slug)
+        ), 0)::text
+      ),
+      'initiatives', coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'initiative_id', ini.initiative_id::text,
+          'slug', ini.slug,
+          'title', ini.title,
+          'status', ini.status,
+          'next_step', ini.next_step,
+          'waiting_on_kind', ini.waiting_on_kind,
+          'waiting_ask_id', ini.waiting_ask_id::text,
+          'priority', ini.priority
+        ) order by ini.priority asc, ini.slug asc)
+        from goal_inis ini
+      ), '[]'::jsonb),
+      'in_flight', coalesce((select jsonb_agg(to_jsonb(ifr)) from in_flight_rows ifr), '[]'::jsonb),
+      'waiting_items', coalesce((select jsonb_agg(to_jsonb(wr)) from waiting_rows wr), '[]'::jsonb)
+    )
+    from target_goal tg
+  )
+end::text`;
+      const r = await runCachedPsql(JSON.stringify(["goal.v1", id.trim()]), sql, [["id", id.trim()]], refresh);
+      if (!r.ok) return failClosed(res, headers, "goal.v1", r);
+      if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "goal.v1", detail: "goal not found" });
+      return sendJson(res, 200, headers, {
+        view: "goal.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: r.json,
       });
     }
 
