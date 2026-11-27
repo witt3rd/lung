@@ -938,6 +938,22 @@ end::text`;
   where it.item_id::text = :'id' or it.slug = :'id'
   limit 1
 ),
+live_msg as (
+  select q.msg_id, q.read_ct as gen, q.message,
+    h.host as holder,
+    case when h.at is not null then greatest(0, floor(extract(epoch from (clock_timestamp() - h.at))))::bigint else null end as lease_age_seconds,
+    floor(extract(epoch from q.enqueued_at))::bigint as enqueued_at,
+    floor(extract(epoch from q.vt))::bigint as vt,
+    case
+      when q.vt > clock_timestamp() and h.host is not null then 'claimed'
+      else 'pending'
+    end as live_status
+  from pgmq.q_pool q
+  left join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
+  where coalesce(q.message->>'id', '') = :'id' or q.msg_id::text = :'id'
+     or exists (select 1 from target_item ti where coalesce(q.message->>'id', '') in (ti.item_id::text, ti.slug))
+  order by q.msg_id desc limit 1
+),
 latest_out as (
   select o.msg_id, o.host, floor(extract(epoch from o.at))::bigint as at, o.body
   from lung.outcome o
@@ -969,19 +985,49 @@ linked_inc as (
   where io.item_id = :'id'
      or exists (select 1 from target_item ti where io.item_id in (ti.item_id::text, ti.slug))
      or exists (select 1 from latest_out lo where io.q = 'pool' and io.msg_id = lo.msg_id)
+     or exists (select 1 from live_msg lm where io.q = 'pool' and io.msg_id = lm.msg_id)
   order by io.created_at desc limit 1
 )
 select case
-  when not exists (select 1 from target_item) and not exists (select 1 from latest_out) then null
+  when not exists (select 1 from target_item) and not exists (select 1 from live_msg) and not exists (select 1 from latest_out) then null
   else jsonb_build_object(
     'item', coalesce(
       (select jsonb_build_object(
         'id', ti.item_id::text, 'slug', ti.slug, 'title', ti.title, 'status', ti.status,
         'priority', ti.priority, 'files', ti.files,
-        'project', coalesce(nullif(ti.project_slug, ''), (select nullif(lo.body->>'project', '') from latest_out lo)),
+        'project', coalesce(nullif(ti.project_slug, ''), (select nullif(lm.message->>'project', '') from live_msg lm), (select nullif(lo.body->>'project', '') from latest_out lo)),
         'initiative_slug', ti.initiative_slug, 'initiative_title', ti.initiative_title,
-        'created_at', ti.created_at, 'updated_at', ti.updated_at
+        'created_at', ti.created_at, 'updated_at', ti.updated_at,
+        'host', (select lm.holder from live_msg lm),
+        'holder', (select lm.holder from live_msg lm),
+        'lease_age_seconds', (select lm.lease_age_seconds from live_msg lm),
+        'prompt', (select nullif(lm.message->>'intent', '') from live_msg lm),
+        'intent', (select nullif(lm.message->>'intent', '') from live_msg lm),
+        'deps', coalesce((select lm.message->'deps' from live_msg lm), '[]'::jsonb),
+        'class', (select nullif(lm.message->>'class', '') from live_msg lm),
+        'enqueued_at', (select lm.enqueued_at from live_msg lm),
+        'vt', (select lm.vt from live_msg lm)
       ) from target_item ti),
+      (select jsonb_build_object(
+        'id', coalesce(nullif(lm.message->>'id', ''), :'id'),
+        'slug', coalesce(nullif(lm.message->>'id', ''), :'id'),
+        'title', split_part(coalesce(lm.message->>'intent', ''), E'\n', 1),
+        'status', lm.live_status,
+        'priority', case when (lm.message->>'priority') ~ '^[0-9]+$' then (lm.message->>'priority')::int else 0 end,
+        'files', '[]'::jsonb,
+        'project', nullif(lm.message->>'project', ''),
+        'initiative_slug', null, 'initiative_title', null,
+        'created_at', lm.enqueued_at, 'updated_at', lm.enqueued_at,
+        'host', lm.holder,
+        'holder', lm.holder,
+        'lease_age_seconds', lm.lease_age_seconds,
+        'prompt', nullif(lm.message->>'intent', ''),
+        'intent', nullif(lm.message->>'intent', ''),
+        'deps', coalesce(lm.message->'deps', '[]'::jsonb),
+        'class', nullif(lm.message->>'class', ''),
+        'enqueued_at', lm.enqueued_at,
+        'vt', lm.vt
+      ) from live_msg lm),
       (select jsonb_build_object(
         'id', :'id', 'slug', :'id',
         'title', split_part(coalesce(nullif(lo.body->>'what', ''), lo.body->>'intent', ''), E'\n', 1),
