@@ -11,7 +11,7 @@ cleanup() { for p in "${pids[@]+"${pids[@]}"}"; do kill "$p" 2>/dev/null || true
 trap cleanup EXIT
 fail() { echo "tier1: roll-host: $1" >&2; exit 1; }
 mkdir -p "$T/fbin" "$T/home/.lung/pgmq" "$T/home/.lung/pool/bin" "$T/tmp"
-bins=(lung-serve lung-dispatch lung-work lung-orchestrate lung-agent lung-queue lung-protected lung-telemetry)
+bins=(lung-serve lung-dispatch lung-work lung-orchestrate lung-agent lung-queue lung-steward lung-protected lung-telemetry)
 for b in "${bins[@]}"; do printf 'old-%s\n' "$b" > "$T/home/.lung/pool/bin/$b"; chmod +x "$T/home/.lung/pool/bin/$b"; done
 cat > "$T/home/.lung/host.json" <<'EOF'
 {"id":"h1","model":"m0"}
@@ -26,7 +26,7 @@ set -euo pipefail
 echo "$PWD" >> "$TEST_LOG/builds"
 [ ! -f "$TEST_LOG/fail_build" ] || { echo "build failed" >&2; exit 1; }
 mkdir -p .lake/build/bin
-for b in lung-serve lung-dispatch lung-work lung-orchestrate lung-agent lung-queue lung-protected lung-telemetry; do
+for b in lung-serve lung-dispatch lung-work lung-orchestrate lung-agent lung-queue lung-steward lung-protected lung-telemetry; do
   [ "$b" = "${OMIT_BIN:-}" ] && continue
   printf '#!/bin/sh\necho new-%s\n' "$b" > ".lake/build/bin/$b" && chmod +x ".lake/build/bin/$b"
 done

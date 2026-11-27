@@ -10,7 +10,7 @@ lung_home=${LUNG_HOME:-$HOME/.lung/pgmq}
 profile=${LUNG_HOST_PROFILE:-$HOME/.lung/host.json}
 pool_bin=${LUNG_POOL_BIN:-$HOME/.lung/pool/bin}
 unit=${LUNG_LOOP_UNIT:-lung-pool-loop}
-bins=(lung-serve lung-dispatch lung-work lung-orchestrate lung-agent lung-queue lung-protected lung-telemetry)
+bins=(lung-serve lung-dispatch lung-work lung-orchestrate lung-agent lung-queue lung-steward lung-protected lung-telemetry)
 filter=; dry=0
 while [ $# -gt 0 ]; do
   case $1 in

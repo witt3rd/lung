@@ -1206,22 +1206,17 @@ left join lung.goals g on g.goal_id = ini.goal_id`;
     sr.summary_text,
     floor(extract(epoch from sr.reported_at))::bigint as reported_at,
     coalesce(
-      (select ps.steward from lung.project_stewards ps where ps.project_id = sr.project_id and ps.active order by ps.updated_at desc limit 1),
       nullif(sr.report_body->>'steward', ''),
       sr.steward_identity_id::text
     ) as steward,
     coalesce(
-      (select ps.project from lung.project_stewards ps where ps.project_id = sr.project_id and ps.active order by ps.updated_at desc limit 1),
       (select h.payload->>'project' from lung.project_provider_history h where h.project_id = sr.project_id order by h.recorded_at desc, h.version desc limit 1),
       nullif(sr.report_body->>'project', '')
     ) as project_slug
   from lung.steward_reports sr
   where (
     nullif(:'project', '') is null
-    or exists (
-      select 1 from lung.project_stewards ps
-      where ps.project_id = sr.project_id and ps.project = :'project'
-    )
+    or sr.report_body->>'project' = :'project'
     or sr.project_id::text = :'project'
   )
   order by sr.reported_at desc, sr.report_id desc
