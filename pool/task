@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # pool/task: the ONE command that enqueues a real task for any repository of ours, and reads its row back. It is the thing the firstmate harness calls.
-#   pool/task REPO "intent" --done-when "how it is checked" [--title "..."] [--files a,b] [--priority N] [--labels a,b] [--deps id1,id2] [--class C] [--reasoning L] [--allowance-usd N] [--fuse-usd N]
+#   pool/task REPO "intent" --done-when "how it is checked" [--title "..."] [--files a,b] [--priority N] [--labels a,b] [--deps id1,id2] [--class C] [--reasoning L] [--allowance-usd N] [--fuse-usd N] [--goal SLUG] [--initiative SLUG]
 #                                      --deps: pool ids that must have LANDED before this item is claimable (the queue's own rule): a whole plan can be queued at once and releases itself
 #                                      enqueue; prints the item id (and nothing else on stdout); exit 2 on a refusal (the words are on stderr). --class fast|everyday|frontier and
 #                                      --reasoning none|low|normal|high are the ROUTER's two fields (decisions 0030/0034): they override the host's router for this item, and an
@@ -32,12 +32,13 @@ if [ "${1:-}" = --status ]; then
   { printf 'ID\tREPO\tSTATE\tCALLS\tSECONDS\tOUTCOME\tLANDED\tWHAT\n'; printf '%s\n' "$rows"; } | column -t -s "$(printf '\t')"
   exit 0
 fi
-repo=; intent=; title=; done_when=; files=; prio=; labels=; rclass=; rlvl=; deps=; allowance_usd=; fuse_usd=
+repo=; intent=; title=; done_when=; files=; prio=; labels=; rclass=; rlvl=; deps=; allowance_usd=; fuse_usd=; goal=; initiative=
 args=(); while [ $# -gt 0 ]; do case $1 in
   --title) title=${2:?--title needs a value}; shift;;
   --done-when) done_when=${2:?--done-when needs a value}; shift;; --files) files=${2:?--files needs a value}; shift;; --priority) prio=${2:?--priority needs a number}; shift;; --labels) labels=${2:?--labels needs a list}; shift;;
   --deps) deps=${2:?--deps needs a comma-separated list of pool ids}; shift;; --class) rclass=${2:?--class needs a value}; shift;; --reasoning) rlvl=${2:?--reasoning needs a value}; shift;;
   --allowance-usd) allowance_usd=${2:?--allowance-usd needs a value}; shift;; --fuse-usd) fuse_usd=${2:?--fuse-usd needs a value}; shift;;
+  --goal) goal=${2:?--goal needs a value}; shift;; --initiative) initiative=${2:?--initiative needs a value}; shift;;
   -h|--help) usage;; -*) die "unknown flag $1";; *) args+=("$1");; esac; shift; done
 [ ${#args[@]} -eq 2 ] || usage
 repo=${args[0]}; intent=${args[1]}
@@ -51,10 +52,10 @@ done_when=$(one "$done_when")
 slug=$(tr '[:upper:]' '[:lower:]' <<<"$intent" | tr -cs 'a-z0-9' '\n' | head -n 6 | paste -sd- | cut -c1-40 | sed 's/-*$//')
 hex=$(printf '%s\0%s\0%s' "$repo" "$intent" "$(date +%s%N)" | sha256sum | cut -c1-6)
 id=$repo-${slug:-task}-$hex
-python3 - "$HERE" "$repo" "$intent" "$title" "$done_when" "$files" "$prio" "$labels" "$deps" "$allowance_usd" "$fuse_usd" > "$T/brief" <<'PY'
+python3 - "$HERE" "$repo" "$intent" "$title" "$done_when" "$files" "$prio" "$labels" "$deps" "$allowance_usd" "$fuse_usd" "$goal" "$initiative" > "$T/brief" <<'PY'
 import json, os, re, shutil, subprocess, sys, urllib.request
 
-here, repo, intent, given_title, done_when, files, prio, labels, deps, allowance_usd, fuse_usd = sys.argv[1:12]
+here, repo, intent, given_title, done_when, files, prio, labels, deps, allowance_usd, fuse_usd, goal, initiative = sys.argv[1:14]
 
 def word_clamp(text: str, max_len: int = 80) -> str:
     s = re.sub(r"\s+", " ", text).strip()
@@ -156,6 +157,8 @@ if labels: print(f"labels: {labels}")
 if deps: print(f"deps: {deps}")
 if allowance_usd: print(f"allowance_usd: {allowance_usd}")
 if fuse_usd: print(f"fuse_usd: {fuse_usd}")
+if goal.strip(): print(f"goal: {goal.strip()}")
+if initiative.strip(): print(f"initiative: {initiative.strip()}")
 PY
 "$HERE/enqueue" add "$id" --brief "$T/brief" --no-backlog ${rclass:+--class "$rclass"} ${rlvl:+--reasoning "$rlvl"} > "$T/out" 2> "$T/err" || { cat "$T/err" >&2; [ ! -s "$T/out" ] || cat "$T/out" >&2; exit 2; }
 cat "$T/err" >&2

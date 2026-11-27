@@ -678,6 +678,11 @@ end $$;
 
 -- 6e. goals_overview: top-down "Why" projection for all goals (ordered by priority ASC, slug ASC),
 -- including nested initiatives (status counts + summary list) and resource allocation (active workers, queued items, 24h & 7d spend).
+-- Links live workers, pending queue items, and 7d outcomes to a goal via:
+--   1. lung.items -> lung.initiatives -> lung.goals, OR
+--   2. message->>'goal' = g.slug, OR
+--   3. message->>'initiative' = i.slug (resolved to i.goal_id).
+-- Unlinked items roll up into the 'unassigned' goal (when present) so active workers across all goals match the fleet's active worker count.
 drop function if exists lung.goals_overview(text);
 create function lung.goals_overview(p_q text default 'pool') returns jsonb
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
@@ -698,6 +703,13 @@ begin
        from lung.goals g
        order by g.priority asc, g.slug asc
      ),
+     unassigned_goal as (
+       select gr.goal_id
+       from goal_rows gr
+       where gr.slug = ''unassigned''
+       order by gr.priority asc
+       limit 1
+     ),
      ini_rows as (
        select i.initiative_id, i.goal_id, i.slug, i.title, i.status, i.next_step, i.priority
        from lung.initiatives i
@@ -709,23 +721,56 @@ begin
        join lung.initiatives i on i.initiative_id = it.initiative_id
        where $1 and $2
      ),
-     live_workers as (
+     live_msgs as (
        select
+         q.msg_id,
          coalesce(nullif(q.message->>''id'', ''''), q.msg_id::text) as msg_key,
-         q.msg_id
+         nullif(q.message->>''goal'', '''') as msg_goal,
+         nullif(q.message->>''initiative'', '''') as msg_ini,
+         (h.host is not null and q.vt > clock_timestamp()) as is_active,
+         (q.vt <= clock_timestamp() and not (q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int)) as is_pending
        from pgmq.%I q
-       join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct
-       where q.vt > clock_timestamp()
+       left join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct
+     ),
+     live_matched as (
+       select
+         lm.msg_id,
+         lm.msg_key,
+         lm.is_active,
+         lm.is_pending,
+         coalesce(
+           (select gi.goal_id from goal_items gi where lm.msg_key = gi.item_id::text or lm.msg_key = gi.item_slug limit 1),
+           (select gr.goal_id from goal_rows gr where lm.msg_goal is not null and gr.slug = lm.msg_goal limit 1),
+           (select ir.goal_id from ini_rows ir where lm.msg_ini is not null and ir.slug = lm.msg_ini limit 1),
+           (select ug.goal_id from unassigned_goal ug)
+         ) as goal_id
+       from live_msgs lm
      ),
      out_7d as (
        select
          o.msg_id,
          o.at,
-         coalesce(nullif((select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), o.msg_id::text) as msg_key,
+         coalesce(nullif(a.message->>''id'', ''''), o.msg_id::text) as msg_key,
+         nullif(a.message->>''goal'', '''') as msg_goal,
+         nullif(a.message->>''initiative'', '''') as msg_ini,
          case when (o.body->>''spentPico'') ~ ''^[0-9]+$'' then (o.body->>''spentPico'')::numeric else 0 end as spent
        from lung.outcome o
+       left join pgmq.%I a on a.msg_id = o.msg_id
        where o.q = %L
          and o.at >= now() - interval ''7 days''
+     ),
+     out_matched as (
+       select
+         o.msg_id,
+         o.at,
+         o.spent,
+         coalesce(
+           (select gi.goal_id from goal_items gi where o.msg_key = gi.item_id::text or o.msg_key = gi.item_slug limit 1),
+           (select gr.goal_id from goal_rows gr where o.msg_goal is not null and gr.slug = o.msg_goal limit 1),
+           (select ir.goal_id from ini_rows ir where o.msg_ini is not null and ir.slug = o.msg_ini limit 1),
+           (select ug.goal_id from unassigned_goal ug)
+         ) as goal_id
+       from out_7d o
      )
      select coalesce(jsonb_agg(jsonb_build_object(
        ''goal_id'', gr.goal_id::text,
@@ -761,35 +806,35 @@ begin
        ),
        ''allocation'', jsonb_build_object(
          ''active_workers'', (
-           select count(distinct lw.msg_id)::bigint
-           from live_workers lw
-           join goal_items gi on gi.goal_id = gr.goal_id
-             and (lw.msg_key = gi.item_id::text or lw.msg_key = gi.item_slug)
+           select count(distinct lm.msg_id)::bigint
+           from live_matched lm
+           where lm.is_active and lm.goal_id = gr.goal_id
          ),
          ''queued_items'', (
-           select count(*)::bigint
-           from goal_items gi
-           where gi.goal_id = gr.goal_id
-             and gi.item_status in (''ready'', ''queued'')
+           (select count(*)::bigint from goal_items gi where gi.goal_id = gr.goal_id and gi.item_status in (''ready'', ''queued''))
+           + (
+             select count(distinct lm.msg_id)::bigint
+             from live_matched lm
+             where lm.is_pending
+               and lm.goal_id = gr.goal_id
+               and not exists (
+                 select 1 from goal_items gi
+                 where gi.goal_id = gr.goal_id
+                   and gi.item_status in (''ready'', ''queued'')
+                   and (lm.msg_key = gi.item_id::text or lm.msg_key = gi.item_slug)
+               )
+           )
          ),
          ''spend_24h_pico'', coalesce((
-           select sum(o.spent)
-           from out_7d o
-           where o.at >= now() - interval ''24 hours''
-             and exists (
-               select 1 from goal_items gi
-               where gi.goal_id = gr.goal_id
-                 and (o.msg_key = gi.item_id::text or o.msg_key = gi.item_slug)
-             )
+           select sum(om.spent)
+           from out_matched om
+           where om.at >= now() - interval ''24 hours''
+             and om.goal_id = gr.goal_id
          ), 0)::text,
          ''spend_7d_pico'', coalesce((
-           select sum(o.spent)
-           from out_7d o
-           where exists (
-             select 1 from goal_items gi
-             where gi.goal_id = gr.goal_id
-               and (o.msg_key = gi.item_id::text or o.msg_key = gi.item_slug)
-           )
+           select sum(om.spent)
+           from out_matched om
+           where om.goal_id = gr.goal_id
          ), 0)::text
        )
      ) order by gr.priority asc, gr.slug asc), ''[]''::jsonb)

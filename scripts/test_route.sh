@@ -223,5 +223,10 @@ d=json.loads(open(sys.argv[1]).read())
 t = d.get("title","")
 ok = len(t) <= 80 and not t.endswith("mid-w…") and "## Details\n- bullet" in d.get("intent","")
 print("ok" if ok else "no: "+str(d))' "$T/sent" | grep -qx ok && ran_case || fail "I5b: pool/task fallback title or multiline intent failed: rc=$rc $(cat "$T/task.out")"
+# I6: pool/task passes --goal and --initiative through
+rc=0; LUNG_Q="$Q" TMPDIR="$T" timeout 60 pool/task lung "a goal-linked one" --done-when "it is done" --goal reliability --initiative durable-queue > "$T/task.out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && python3 -c 'import json,sys
+d=json.loads(open(sys.argv[1]).read())
+print("ok" if d.get("goal")=="reliability" and d.get("initiative")=="durable-queue" else "no: "+str(d))' "$T/sent" | grep -qx ok && ran_case || fail "I6: pool/task did not pass --goal/--initiative through: rc=$rc $(cat "$T/task.out")"
 ran_done test_route
 echo "enqueue/task refuse an unknown --class/--reasoning at admission and store a known one; route: the two routing questions about the item's own words (the harness's clause cut off), a spec-like intent high and a mechanical one low, an explicit field overriding only itself, a failed judge gives the configured default tagged default, a configured pair unchanged and an unconfigured one resolving upward, and every refusal at admission: ok"

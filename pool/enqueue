@@ -82,7 +82,7 @@ for key, names in (("route_class", RC), ("route_reasoning", RL)):
     if given:
         if given not in names: sys.exit("enqueue: refused: the item's %s '%s' is not one of %s (the router's ladder; the item's WORK class is `class`)" % (key, given, ", ".join(names)))
         item[key] = given
-for key in ("allowance_usd", "fuse_usd"):
+for key in ("allowance_usd", "fuse_usd", "goal", "initiative"):
     if b.get(key): item[key] = b[key]
 if b.get("mock"): item["mock"] = b["mock"]
 if not item["intent"]: sys.exit("the brief has no intent")

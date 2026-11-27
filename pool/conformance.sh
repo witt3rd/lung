@@ -206,5 +206,29 @@ if need restart "L17 durability across a server restart"; then
   docker restart -t 5 "$ID" >/dev/null 2>&1; for _ in $(seq 120); do adm -c 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
   chk "L17 after a restart the pending item is claimable, the held one is still held (its lease survived), and the outcomes are intact" "$(rc as b claim $QP dur1 30),$(rc as b claim $QP dur2 30),$(as b outcomes $QP | wc -l | tr -d ' ')" "0,10,$(adm -c "select count(*) from lung.outcome where q='$QP'")"
 fi
-echo "conformance: $ok passed, $bad failed, $skip skipped ($(basename "$LUNG_Q"))"
+# ---- L20 goals_overview: goal/initiative/unassigned rollup from queued/active/finished messages (disposable DB only)
+if [ -z "$LIVE" ]; then
+  adm -f "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL L20 plan.sql apply"; bad=$((bad+1)); }
+  adm >/dev/null <<'SQL'
+    insert into lung.goals (goal_id, project_id, slug, title, priority) values
+      ('00000000-0000-7000-8000-000000009001', '00000000-0000-7000-8000-000000009000', 'g-rel', 'Reliability', 1),
+      ('00000000-0000-7000-8000-000000009002', '00000000-0000-7000-8000-000000009000', 'unassigned', 'Unassigned', 99);
+    insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title) values
+      ('00000000-0000-7000-8000-000000009011', '00000000-0000-7000-8000-000000009000', '00000000-0000-7000-8000-000000009001', 'i-dur', 'Durable Queue');
+SQL
+  as door send $QP go1 '{"goal":"g-rel"}' >/dev/null
+  as door send $QP go2 '{"initiative":"i-dur"}' >/dev/null
+  as door send $QP go3 '{}' >/dev/null
+  as a claim $QP go2 60 >/dev/null
+  mg1=$(as a claim $QP go1 60 | jq -r .msg_id)
+  as a finish $QP "$mg1" 1 '{"outcome":"landed","spentPico":"42000"}' >/dev/null
+  as door send $QP go4 '{"goal":"g-rel"}' >/dev/null
+  ov=$(as b snapshot $QP >/dev/null; adm -c "select lung.goals_overview('$QP')::text")
+  got_ov=$(python3 -c 'import json,sys
+d = {g["slug"]: g["allocation"] for g in json.loads(sys.argv[1])["goals"]}
+gr, gu = d.get("g-rel", {}), d.get("unassigned", {})
+print(f"{gr.get("active_workers")},{gr.get("queued_items")},{gr.get("spend_7d_pico")},{gu.get("queued_items")}")' "$ov")
+  chk "L20 goals_overview rolls up goal/initiative tags and unassigned items" "$got_ov" "1,1,42000,1"
+fi
+echo "conformance: $ok passed, $bad failed, $skip skipped ($(basename "$LUNG_Q"))" 
 [ "$bad" = 0 ] && [ "$ok" -gt 0 ]
