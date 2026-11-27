@@ -38,6 +38,15 @@
   const hasPrev = $derived(offset > 0);
   const hasNext = $derived(offset + limit < total);
 
+  function formatTaskTitle(raw: string): string {
+    const firstLine = raw.split(/\r?\n/, 1)[0] ?? "";
+    const itemIdx = firstLine.indexOf("ITEM:");
+    const clean = (itemIdx >= 0 ? firstLine.slice(0, itemIdx) : firstLine).trim();
+    const text = clean || firstLine.trim() || raw.trim();
+    if (text.length <= 100) return text;
+    return `${text.slice(0, 99).trimEnd()}…`;
+  }
+
   function stateLabel(state: QueueRow["state"]): string {
     if (state === "ready" || state === "held") return "pending";
     if (state === "blocked") return "stuck";
@@ -130,7 +139,7 @@
         {#each rows as row (row.id)}
           <tr class="clickable-row" onclick={() => selectRow(row)}>
             <td>
-              <div class="row-title">{row.title}</div>
+              <div class="row-title">{formatTaskTitle(row.title)}</div>
               <div class="muted mono">{row.id}</div>
             </td>
             <td class="mono">{row.project}</td>
@@ -167,13 +176,15 @@
     <div class="drawer">
       <div class="panel-head">
         <div>
-          <h3>{selectedItem.title}</h3>
+          <h3>{formatTaskTitle(selectedItem.title)}</h3>
           <div class="muted mono">{selectedItem.id}</div>
         </div>
         <button type="button" class="btn-ghost btn-sm" onclick={() => (selectedItem = null)}>Close</button>
       </div>
 
       <dl class="detail-kv">
+        <dt>Prompt</dt>
+        <dd class="detail-prompt">{selectedItem.title || "—"}</dd>
         <dt>Status</dt>
         <dd><span class="badge {stateBadgeClass(selectedItem.state)}">{selectedItem.state} ({stateLabel(selectedItem.state)})</span></dd>
         <dt>Project</dt>
@@ -286,6 +297,9 @@
     min-width: 0;
     overflow-wrap: break-word;
     word-break: normal;
+  }
+  .detail-prompt {
+    white-space: pre-wrap;
   }
   .drawer-actions {
     padding-top: 12px;

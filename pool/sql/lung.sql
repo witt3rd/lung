@@ -484,32 +484,7 @@ begin
   v_want_out  := v_status is null or v_status in ('landed', 'blocked', 'cancelled');
 
   execute format(
-    'with live_rows as (
-       select
-         null::bigint as msg_id,
-         coalesce(nullif(q.message->>''id'', ''''), q.msg_id::text) as id,
-         coalesce(q.message->>''project'', '''') as project,
-         split_part(coalesce(q.message->>''intent'', ''''), E''\n'', 1) as title,
-         case
-           when q.vt <= clock_timestamp() and q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int then ''blocked''
-           when q.vt <= clock_timestamp() then ''ready''
-           when h.host is not null then ''claimed''
-           else ''held''
-         end as state,
-         case when (q.message->>''priority'') ~ ''^[0-9]+$'' then (q.message->>''priority'')::int else 0 end as priority,
-         coalesce(q.message->>''class'', '''') as class,
-         case when q.vt > clock_timestamp() then h.host else null end as holder,
-         coalesce(q.message->''deps'', ''[]''::jsonb) as deps,
-         case when q.vt <= clock_timestamp() and q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int then ''lost'' else null end as block_kind,
-         floor(extract(epoch from case when q.vt <= clock_timestamp() then (case when q.read_ct = 0 then q.enqueued_at else q.vt end) else q.enqueued_at end))::bigint as at,
-         null::text as spent_pico,
-         null::bigint as wall_seconds,
-         null::text as landed_sha
-       from pgmq.%I q
-       left join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct
-       where $1
-     ),
-     out_rows as (
+    'with out_all as (
        select
          o.msg_id as msg_id,
          coalesce(nullif((select a.message->>''id'' from pgmq.%I a where a.msg_id = o.msg_id), ''''), o.msg_id::text) as id,
@@ -533,13 +508,81 @@ begin
          case when (o.body->>''wallS'') ~ ''^[0-9]+$'' then (o.body->>''wallS'')::bigint else null end as wall_seconds,
          case when o.body->>''outcome'' = ''landed'' then nullif(o.body->>''landedSha'', '''') else null end as landed_sha
        from lung.outcome o
-       where $2 and o.q = %L
-         and ($3::text is null
-              or ($3 = ''landed'' and o.body->>''outcome'' = ''landed'')
-              or ($3 = ''cancelled'' and o.body->>''outcome'' = ''cancelled'')
-              or ($3 = ''blocked'' and o.body->>''outcome'' in (''blocked'', ''done'', ''needsClarification'')))
-         and ($5::text is null or coalesce(o.body->>''project'', '''') = $5)
-       order by o.at desc
+       where o.q = %L
+     ),
+     live_raw as (
+       select
+         null::bigint as msg_id,
+         coalesce(nullif(q.message->>''id'', ''''), q.msg_id::text) as id,
+         coalesce(q.message->>''project'', '''') as project,
+         coalesce(q.message->>''intent'', '''') as title,
+         (q.vt <= clock_timestamp()) as visible,
+         (q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int) as exhausted,
+         (h.host is not null) as has_holder,
+         case when (q.message->>''priority'') ~ ''^[0-9]+$'' then (q.message->>''priority'')::int else 0 end as priority,
+         coalesce(q.message->>''class'', '''') as class,
+         case when q.vt > clock_timestamp() then h.host else null end as holder,
+         coalesce(q.message->''deps'', ''[]''::jsonb) as deps,
+         floor(extract(epoch from case when q.vt <= clock_timestamp() then (case when q.read_ct = 0 then q.enqueued_at else q.vt end) else q.enqueued_at end))::bigint as at
+       from pgmq.%I q
+       left join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct
+       where $1
+     ),
+     live_rows as (
+       select
+         lr.msg_id,
+         lr.id,
+         lr.project,
+         lr.title,
+         case
+           when lr.visible and lr.exhausted then ''blocked''
+           when not lr.visible and lr.has_holder then ''claimed''
+           when exists (
+             select 1 from jsonb_array_elements_text(lr.deps) d(dep_id)
+             join out_all oa on oa.id = d.dep_id
+             where oa.state in (''blocked'', ''cancelled'')
+           ) then ''blocked''
+           when not lr.visible then ''held''
+           when exists (
+             select 1 from jsonb_array_elements_text(lr.deps) d(dep_id)
+             where not exists (
+               select 1 from out_all oa where oa.id = d.dep_id and oa.state = ''landed''
+             )
+           ) then ''held''
+           else ''ready''
+         end as state,
+         lr.priority,
+         lr.class,
+         lr.holder,
+         lr.deps,
+         case
+           when lr.visible and lr.exhausted then ''lost''
+           when (not (lr.visible and lr.exhausted)) and not (not lr.visible and lr.has_holder) and exists (
+             select 1 from jsonb_array_elements_text(lr.deps) d(dep_id)
+             join out_all oa on oa.id = d.dep_id
+             where oa.state in (''blocked'', ''cancelled'')
+           ) then ''depFailed''
+           else null
+         end as block_kind,
+         lr.at,
+         null::text as spent_pico,
+         null::bigint as wall_seconds,
+         null::text as landed_sha
+       from live_raw lr
+       where not (
+         $8 and exists (
+           select 1 from lung.item_lineage il
+           where il.supersedes_item_id::text = lr.id
+              or (il.item_id::text = lr.id and (il.resolved_by_item_id is not null or il.resolved_by_commit is not null))
+         )
+       )
+     ),
+     out_rows as (
+       select * from out_all oa
+       where $2
+         and ($3::text is null or oa.state = $3)
+         and ($5::text is null or oa.project = $5)
+       order by oa.at desc
      ),
      combined as (
        select * from live_rows
@@ -612,7 +655,7 @@ begin
            ''incident_id'', p.incident_id
          )
        )) from paged p), ''[]''::jsonb)',
-    'q_' || p_q, p_q, 'a_' || p_q, p_q, p_q
+    'a_' || p_q, p_q, 'q_' || p_q, p_q, p_q
   ) into v_total, v_items using v_want_live, v_want_out, v_status, v_q, v_proj, v_limit, v_offset, v_has_lineage, v_has_incidents;
 
   return jsonb_build_object(
