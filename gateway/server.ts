@@ -921,6 +921,215 @@ end::text`;
       });
     }
 
+    if (url.pathname === "/v1/views/causality.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const projParam = (project ?? "").trim();
+      const goalParam = (url.searchParams.get("goal") ?? "").trim();
+      const sql = `with target_goals as (
+  select
+    g.goal_id,
+    g.project_id,
+    g.slug,
+    g.title,
+    g.priority,
+    (select h.payload->>'project' from lung.project_provider_history h where h.project_id = g.project_id order by h.recorded_at desc, h.version desc limit 1) as project_slug
+  from lung.goals g
+),
+filtered_goals as (
+  select *
+  from target_goals tg
+  where (nullif(:'project', '') is null or tg.project_slug = :'project' or tg.project_id::text = :'project')
+    and (nullif(:'goal', '') is null or tg.goal_id::text = :'goal' or tg.slug = :'goal')
+),
+target_inis as (
+  select
+    i.initiative_id,
+    i.project_id,
+    i.goal_id,
+    i.slug,
+    i.title,
+    i.status,
+    i.next_step,
+    i.waiting_on_kind,
+    i.waiting_on_ref,
+    i.waiting_ask_id,
+    i.priority,
+    fg.slug as goal_slug,
+    fg.title as goal_title,
+    coalesce(fg.project_slug, (select h.payload->>'project' from lung.project_provider_history h where h.project_id = i.project_id order by h.recorded_at desc, h.version desc limit 1)) as project_slug
+  from lung.initiatives i
+  join filtered_goals fg on fg.goal_id = i.goal_id
+),
+live_q as (
+  select
+    q.msg_id,
+    coalesce(nullif(q.message->>'id', ''), q.msg_id::text) as msg_key,
+    h.host,
+    q.vt,
+    q.read_ct,
+    greatest(0, floor(extract(epoch from (clock_timestamp() - coalesce(h.at, q.enqueued_at))))::bigint) as age_seconds
+  from pgmq.q_pool q
+  left join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
+),
+target_items as (
+  select
+    it.item_id,
+    it.project_id,
+    it.initiative_id,
+    it.slug,
+    split_part(it.title, E'\n', 1) as title,
+    it.status,
+    it.priority,
+    ti.slug as initiative_slug,
+    ti.title as initiative_title,
+    ti.goal_slug,
+    ti.project_slug,
+    (select lq.host from live_q lq where lq.msg_key in (it.item_id::text, it.slug) and lq.vt > clock_timestamp() order by lq.age_seconds asc limit 1) as active_host,
+    (select lq.age_seconds from live_q lq where lq.msg_key in (it.item_id::text, it.slug) and lq.vt > clock_timestamp() order by lq.age_seconds asc limit 1) as lease_age_seconds
+  from lung.items it
+  join target_inis ti on ti.initiative_id = it.initiative_id
+),
+edges_raw as (
+  select
+    d.item_id,
+    d.depends_on_item_id
+  from lung.item_deps d
+  join target_items src on src.item_id = d.depends_on_item_id
+  join target_items dst on dst.item_id = d.item_id
+),
+ini_edges_raw as (
+  select distinct
+    src.initiative_id as from_ini_id,
+    dst.initiative_id as to_ini_id
+  from edges_raw e
+  join target_items src on src.item_id = e.depends_on_item_id
+  join target_items dst on dst.item_id = e.item_id
+  where src.initiative_id <> dst.initiative_id
+)
+select jsonb_build_object(
+  'goals', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'goal_id', fg.goal_id::text,
+      'slug', fg.slug,
+      'title', fg.title,
+      'priority', fg.priority,
+      'project', fg.project_slug
+    ) order by fg.priority asc, fg.slug asc)
+    from filtered_goals fg
+  ), '[]'::jsonb),
+  'initiatives', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'initiative_id', ti.initiative_id::text,
+      'slug', ti.slug,
+      'title', ti.title,
+      'status', ti.status,
+      'next_step', ti.next_step,
+      'waiting_on_kind', ti.waiting_on_kind,
+      'waiting_on_ref', ti.waiting_on_ref,
+      'waiting_ask_id', ti.waiting_ask_id::text,
+      'priority', ti.priority,
+      'goal_slug', ti.goal_slug,
+      'goal_title', ti.goal_title,
+      'project', ti.project_slug,
+      'rests_on', coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'kind', 'initiative',
+          'id', src.initiative_id::text,
+          'slug', src.slug,
+          'title', src.title,
+          'status', src.status
+        ) order by src.priority asc, src.slug asc)
+        from ini_edges_raw ie
+        join target_inis src on src.initiative_id = ie.from_ini_id
+        where ie.to_ini_id = ti.initiative_id
+      ), '[]'::jsonb),
+      'unlocks', coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'kind', 'initiative',
+          'id', dst.initiative_id::text,
+          'slug', dst.slug,
+          'title', dst.title,
+          'status', dst.status
+        ) order by dst.priority asc, dst.slug asc)
+        from ini_edges_raw ie
+        join target_inis dst on dst.initiative_id = ie.to_ini_id
+        where ie.from_ini_id = ti.initiative_id
+      ), '[]'::jsonb)
+    ) order by ti.priority asc, ti.slug asc)
+    from target_inis ti
+  ), '[]'::jsonb),
+  'items', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'item_id', it.item_id::text,
+      'slug', it.slug,
+      'title', it.title,
+      'status', it.status,
+      'priority', it.priority,
+      'initiative_id', it.initiative_id::text,
+      'initiative_slug', it.initiative_slug,
+      'goal_slug', it.goal_slug,
+      'project', it.project_slug,
+      'holder', it.active_host,
+      'lease_age_seconds', it.lease_age_seconds,
+      'rests_on', coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'kind', 'item',
+          'id', dep.item_id::text,
+          'slug', dep.slug,
+          'title', dep.title,
+          'status', dep.status
+        ) order by dep.priority asc, dep.slug asc)
+        from edges_raw e
+        join target_items dep on dep.item_id = e.depends_on_item_id
+        where e.item_id = it.item_id
+      ), '[]'::jsonb),
+      'unlocks', coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'kind', 'item',
+          'id', ds.item_id::text,
+          'slug', ds.slug,
+          'title', ds.title,
+          'status', ds.status
+        ) order by ds.priority asc, ds.slug asc)
+        from edges_raw e
+        join target_items ds on ds.item_id = e.item_id
+        where e.depends_on_item_id = it.item_id
+      ), '[]'::jsonb)
+    ) order by it.priority asc, it.slug asc)
+    from target_items it
+  ), '[]'::jsonb),
+  'edges', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'from_id', e.depends_on_item_id::text,
+      'to_id', e.item_id::text,
+      'kind', 'rests_on'
+    ) order by e.depends_on_item_id::text, e.item_id::text)
+    from edges_raw e
+  ), '[]'::jsonb)
+)::text`;
+      const r = await runCachedPsql(
+        JSON.stringify(["causality.v1", projParam, goalParam]),
+        sql,
+        [["project", projParam], ["goal", goalParam]],
+        refresh,
+      );
+      if (!r.ok) return failClosed(res, headers, "causality.v1", r);
+      const raw = objOf(r.json);
+      return sendJson(res, 200, headers, {
+        view: "causality.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          goals: arrOf(raw.goals),
+          initiatives: arrOf(raw.initiatives),
+          items: arrOf(raw.items),
+          edges: arrOf(raw.edges),
+        },
+      });
+    }
+
     if (url.pathname === "/v1/views/item.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const itemId = url.searchParams.get("id") ?? "";

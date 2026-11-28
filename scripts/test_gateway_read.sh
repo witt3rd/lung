@@ -251,6 +251,26 @@ for i, a in enumerate(args):
 print(json.dumps(db.get(slug, None)))
 PY
 ;;
+  *"with target_goals as"*) python3 - "$T/causality" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+proj = vars_map.get("project", "").strip()
+goal = vars_map.get("goal", "").strip()
+goals = [g for g in db["goals"] if (not proj or g.get("project") == proj) and (not goal or g.get("slug") == goal or g.get("goal_id") == goal)]
+g_slugs = {g["slug"] for g in goals}
+inis = [i for i in db["initiatives"] if (not proj or i.get("project") == proj) and (not goal or i.get("goal_slug") in g_slugs)]
+items = [it for it in db["items"] if (not proj or it.get("project") == proj) and (not goal or it.get("goal_slug") in g_slugs)]
+item_ids = {it["item_id"] for it in items}
+edges = [e for e in db["edges"] if e["from_id"] in item_ids and e["to_id"] in item_ids]
+print(json.dumps({"goals": goals, "initiatives": inis, "items": items, "edges": edges}))
+PY
+;;
   *"with target_goal as"*) python3 - "$T/goals_state" "$T/goal_details" "\$@" <<'PY'
 import json, sys
 goals = json.load(open(sys.argv[1]))
@@ -424,6 +444,9 @@ JSON
 cat > "$T/goals_state" <<'JSON'
 [{"goal_id":"g-1","project_id":"00000000-0000-7000-8000-000000000001","slug":"P0","title":"Fleet healthy","metric":"100% green","horizon":"Q4","priority":0,"initiatives":{"total":1,"by_status":{"proposed":0,"active":1,"waiting_decision":0,"blocked":0,"paused":0,"completed":0,"abandoned":0},"items":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","priority":0}]},"allocation":{"active_workers":1,"queued_items":2,"spend_24h_pico":"1500000000000","spend_7d_pico":"5000000000000"}}]
 JSON
+cat > "$T/causality" <<'JSON'
+{"goals":[{"goal_id":"g-1","slug":"P0","title":"Fleet healthy","priority":0,"project":"p"}],"initiatives":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","waiting_on_kind":"none","waiting_on_ref":"","waiting_ask_id":null,"priority":0,"goal_slug":"P0","goal_title":"Fleet healthy","project":"p","rests_on":[],"unlocks":[{"kind":"initiative","id":"ini-2","slug":"I-02","title":"Second","status":"proposed"}]},{"initiative_id":"ini-2","slug":"I-02","title":"Second","status":"proposed","next_step":"wait_for_upstream","waiting_on_kind":"upstream_project","waiting_on_ref":"I-01","waiting_ask_id":null,"priority":1,"goal_slug":"P0","goal_title":"Fleet healthy","project":"p","rests_on":[{"kind":"initiative","id":"ini-1","slug":"I-01","title":"First","status":"active"}],"unlocks":[]}],"items":[{"item_id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed","priority":0,"initiative_id":"ini-1","initiative_slug":"I-01","goal_slug":"P0","project":"p","holder":"h1","lease_age_seconds":42,"rests_on":[],"unlocks":[{"kind":"item","id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready"}]},{"item_id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready","priority":1,"initiative_id":"ini-2","initiative_slug":"I-02","goal_slug":"P0","project":"p","holder":null,"lease_age_seconds":null,"rests_on":[{"kind":"item","id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed"}],"unlocks":[]}],"edges":[{"from_id":"it-dep","to_id":"it-wait","kind":"rests_on"}]}
+JSON
 cat > "$T/goal_details" <<'JSON'
 {"g-1":{"initiatives":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","waiting_on_kind":"none","waiting_ask_id":null,"priority":0}],"in_flight":[{"item_id":"it-run","slug":"it-run","title":"Running work item","host":"h1","age_seconds":42,"initiative_slug":"I-01"}],"waiting_items":[{"item_id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready","priority":1,"initiative_slug":"I-01","rests_on":[{"item_id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed"}],"unlocks":[{"item_id":"it-next","slug":"it-next","title":"Downstream work","status":"draft"}]}]}}
 JSON
@@ -534,6 +557,13 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/ask.v1?id=missing")
 [ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "ask.v1 missing ask did not return 404 ($code)"
+
+# 6b4. /v1/views/causality.v1 (full graph + project/goal filter)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/causality.v1")
+[ "$code" = 200 ] && jq -e '.view == "causality.v1" and (.data.goals | length) == 1 and (.data.initiatives | length) == 2 and (.data.items | length) == 2 and (.data.edges | length) == 1 and .data.items[0].rests_on == [] and .data.items[0].unlocks[0].slug == "it-wait" and .data.items[1].rests_on[0].slug == "it-dep" and .data.initiatives[0].unlocks[0].slug == "I-02"' "$T/body" >/dev/null && ran_case || fail "causality.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/causality.v1?project=other")
+[ "$code" = 200 ] && jq -e '.view == "causality.v1" and (.data.goals | length) == 0 and (.data.items | length) == 0 and (.data.edges | length) == 0' "$T/body" >/dev/null && ran_case || fail "causality.v1 project filter failed ($code): $(cat "$T/body")"
 
 # 6c. /v1/views/today.v1
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/today.v1")
@@ -774,7 +804,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1"; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done

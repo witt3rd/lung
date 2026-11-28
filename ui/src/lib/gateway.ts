@@ -17,7 +17,8 @@ export type ViewName =
   | "goals.v1"
   | "goal.v1"
   | "steward-update.v1"
-  | "graveyard.v1";
+  | "graveyard.v1"
+  | "causality.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -590,6 +591,68 @@ export interface GoalDetailData {
   initiatives: GoalDetailInitiative[];
   in_flight: GoalDetailInFlightItem[];
   waiting_items: GoalDetailWaitingItem[];
+}
+
+export interface CausalityNodeRef {
+  kind: "item" | "initiative";
+  id: string;
+  slug: string;
+  title: string;
+  status: string;
+}
+
+export interface CausalityGoal {
+  goal_id: string;
+  slug: string;
+  title: string;
+  priority: number;
+  project: string | null;
+}
+
+export interface CausalityInitiative {
+  initiative_id: string;
+  slug: string;
+  title: string;
+  status: string;
+  next_step: string;
+  waiting_on_kind: string;
+  waiting_on_ref: string;
+  waiting_ask_id: string | null;
+  priority: number;
+  goal_slug: string;
+  goal_title: string;
+  project: string | null;
+  rests_on: CausalityNodeRef[];
+  unlocks: CausalityNodeRef[];
+}
+
+export interface CausalityItem {
+  item_id: string;
+  slug: string;
+  title: string;
+  status: string;
+  priority: number;
+  initiative_id: string;
+  initiative_slug: string;
+  goal_slug: string;
+  project: string | null;
+  holder: string | null;
+  lease_age_seconds: number | null;
+  rests_on: CausalityNodeRef[];
+  unlocks: CausalityNodeRef[];
+}
+
+export interface CausalityEdge {
+  from_id: string;
+  to_id: string;
+  kind: string;
+}
+
+export interface CausalityData {
+  goals: CausalityGoal[];
+  initiatives: CausalityInitiative[];
+  items: CausalityItem[];
+  edges: CausalityEdge[];
 }
 
 export interface GoalUpsertPayload {
@@ -1368,6 +1431,86 @@ function decodeGoalDetailData(raw: unknown): GoalDetailData {
   };
 }
 
+function decodeCausalityNodeRef(raw: unknown, label: string): CausalityNodeRef {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `${label} invalid`);
+  const kind = raw.kind === "initiative" ? "initiative" : "item";
+  return {
+    kind,
+    id: asStr(raw.id, `${label}.id`),
+    slug: asStr(raw.slug, `${label}.slug`),
+    title: typeof raw.title === "string" ? raw.title : "",
+    status: asStr(raw.status, `${label}.status`),
+  };
+}
+
+function decodeCausalityData(raw: unknown): CausalityData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "causality.v1 data must be object");
+  const goals = asArr(raw.goals, "goals").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `goals[${idx}] invalid`);
+    return {
+      goal_id: asStr(entry.goal_id, `goals[${idx}].goal_id`),
+      slug: asStr(entry.slug, `goals[${idx}].slug`),
+      title: asStr(entry.title, `goals[${idx}].title`),
+      priority: asNum(entry.priority, `goals[${idx}].priority`),
+      project: asOptStr(entry.project, `goals[${idx}].project`),
+    };
+  });
+  const initiatives = asArr(raw.initiatives, "initiatives").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `initiatives[${idx}] invalid`);
+    return {
+      initiative_id: asStr(entry.initiative_id, `initiatives[${idx}].initiative_id`),
+      slug: asStr(entry.slug, `initiatives[${idx}].slug`),
+      title: asStr(entry.title, `initiatives[${idx}].title`),
+      status: asStr(entry.status, `initiatives[${idx}].status`),
+      next_step: typeof entry.next_step === "string" ? entry.next_step : "",
+      waiting_on_kind: typeof entry.waiting_on_kind === "string" ? entry.waiting_on_kind : "none",
+      waiting_on_ref: typeof entry.waiting_on_ref === "string" ? entry.waiting_on_ref : "",
+      waiting_ask_id: asOptStr(entry.waiting_ask_id, `initiatives[${idx}].waiting_ask_id`),
+      priority: asNum(entry.priority, `initiatives[${idx}].priority`),
+      goal_slug: typeof entry.goal_slug === "string" ? entry.goal_slug : "",
+      goal_title: typeof entry.goal_title === "string" ? entry.goal_title : "",
+      project: asOptStr(entry.project, `initiatives[${idx}].project`),
+      rests_on: asArr(entry.rests_on ?? [], `initiatives[${idx}].rests_on`).map((r, j) =>
+        decodeCausalityNodeRef(r, `initiatives[${idx}].rests_on[${j}]`),
+      ),
+      unlocks: asArr(entry.unlocks ?? [], `initiatives[${idx}].unlocks`).map((r, j) =>
+        decodeCausalityNodeRef(r, `initiatives[${idx}].unlocks[${j}]`),
+      ),
+    };
+  });
+  const items = asArr(raw.items, "items").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `items[${idx}] invalid`);
+    return {
+      item_id: asStr(entry.item_id, `items[${idx}].item_id`),
+      slug: asStr(entry.slug, `items[${idx}].slug`),
+      title: typeof entry.title === "string" ? entry.title : "",
+      status: asStr(entry.status, `items[${idx}].status`),
+      priority: asNum(entry.priority, `items[${idx}].priority`),
+      initiative_id: asStr(entry.initiative_id, `items[${idx}].initiative_id`),
+      initiative_slug: asStr(entry.initiative_slug, `items[${idx}].initiative_slug`),
+      goal_slug: typeof entry.goal_slug === "string" ? entry.goal_slug : "",
+      project: asOptStr(entry.project, `items[${idx}].project`),
+      holder: asOptStr(entry.holder, `items[${idx}].holder`),
+      lease_age_seconds: asOptNum(entry.lease_age_seconds, `items[${idx}].lease_age_seconds`),
+      rests_on: asArr(entry.rests_on ?? [], `items[${idx}].rests_on`).map((r, j) =>
+        decodeCausalityNodeRef(r, `items[${idx}].rests_on[${j}]`),
+      ),
+      unlocks: asArr(entry.unlocks ?? [], `items[${idx}].unlocks`).map((r, j) =>
+        decodeCausalityNodeRef(r, `items[${idx}].unlocks[${j}]`),
+      ),
+    };
+  });
+  const edges = asArr(raw.edges ?? [], "edges").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `edges[${idx}] invalid`);
+    return {
+      from_id: asStr(entry.from_id, `edges[${idx}].from_id`),
+      to_id: asStr(entry.to_id, `edges[${idx}].to_id`),
+      kind: typeof entry.kind === "string" ? entry.kind : "rests_on",
+    };
+  });
+  return { goals, initiatives, items, edges };
+}
+
 function decodeAskDetailData(raw: unknown): AskDetailData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "ask.v1 data must be object");
   return {
@@ -1560,6 +1703,24 @@ export class GatewayClient {
   }
   providers(params?: { tenant?: string; project?: string }) {
     return this.fetchView("providers.v1", decodeProvidersData, params);
+  }
+  async causality(params?: { tenant?: string; project?: string; goal?: string }): Promise<ViewEnvelope<"causality.v1", CausalityData>> {
+    const qs = new URLSearchParams();
+    if (params?.tenant) qs.set("tenant", params.tenant);
+    if (params?.project) qs.set("project", params.project);
+    if (params?.goal) qs.set("goal", params.goal);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/views/causality.v1${suffix}`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "causality.v1", decodeCausalityData);
   }
   goals(params?: { tenant?: string; project?: string }) {
     return this.fetchView("goals.v1", decodeGoalsViewData, params);

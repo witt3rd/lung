@@ -3,6 +3,7 @@
     GatewayClient,
     GatewayError,
     type AskRow,
+    type CausalityData,
     type ChatSessionRow,
     type DecisionsLogData,
     type FleetData,
@@ -18,6 +19,7 @@
   import TodayView from "./lib/TodayView.svelte";
   import GoalsView from "./lib/GoalsView.svelte";
   import GoalDetailView from "./lib/GoalDetailView.svelte";
+  import MapRelView from "./lib/MapRelView.svelte";
   import NeedsYouView from "./lib/NeedsYouView.svelte";
   import InitiativesView from "./lib/InitiativesView.svelte";
   import QueueView from "./lib/QueueView.svelte";
@@ -30,6 +32,7 @@
   type NavTab =
     | "today"
     | "goals"
+    | "map-rel"
     | "needs-you"
     | "chat"
     | "initiatives"
@@ -55,6 +58,7 @@
 
   let todayData = $state.raw<TodayData | null>(null);
   let goalsData = $state.raw<GoalsViewData | null>(null);
+  let causalityData = $state.raw<CausalityData | null>(null);
   let stewardUpdateData = $state.raw<StewardUpdateData | null>(null);
   let graveyardData = $state.raw<GraveyardData | null>(null);
   let asksData = $state.raw<AskRow[] | null>(null);
@@ -76,6 +80,9 @@
   let graveyardKind = $state("");
   let graveyardQuery = $state("");
   let graveyardOffset = $state(0);
+
+  let mapProject = $state("");
+  let mapGoal = $state("");
 
   let cancellingId = $state<string | null>(null);
   let selectedGoal = $state<GoalOverviewRow | null>(null);
@@ -112,6 +119,13 @@
       } else if (activeTab === "goals") {
         const res = await client.goals();
         goalsData = res.data;
+        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeTab === "map-rel") {
+        const res = await client.causality({
+          project: mapProject || undefined,
+          goal: mapGoal || undefined,
+        });
+        causalityData = res.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
       } else if (activeTab === "needs-you") {
         const res = await client.decisions();
@@ -221,6 +235,11 @@
     graveyardOffset = 0;
   }
 
+  function handleMapFilter(nextProject: string, nextGoal: string) {
+    mapProject = nextProject;
+    mapGoal = nextGoal;
+  }
+
   function openStewardWithContext(ctx: { project?: string | null; prompt: string; label?: string }) {
     chatSeedSeq += 1;
     chatSeed = { id: chatSeedSeq, ...ctx };
@@ -252,6 +271,8 @@
     void graveyardKind;
     void graveyardQuery;
     void graveyardOffset;
+    void mapProject;
+    void mapGoal;
     loadActiveTab();
     if (!autoRefresh) return;
     const id = setInterval(loadActiveTab, 5000);
@@ -317,6 +338,17 @@
 
       <div class="nav-section">
         <div class="nav-heading">Work</div>
+        <button
+          type="button"
+          class="nav-item"
+          class:active={activeTab === "map-rel"}
+          onclick={() => selectTab("map-rel")}
+        >
+          <span>Map / Rel</span>
+          {#if causalityData}
+            <span class="nav-badge">{causalityData.edges.length}</span>
+          {/if}
+        </button>
         <button
           type="button"
           class="nav-item"
@@ -461,6 +493,16 @@
           projects={knownProjects}
           seedContext={chatSeed}
           onSessionsRefresh={refreshChatSessions}
+        />
+      {:else if activeTab === "map-rel"}
+        <MapRelView
+          {client}
+          data={causalityData}
+          projectFilter={mapProject}
+          goalFilter={mapGoal}
+          onFilterChange={handleMapFilter}
+          onRefresh={loadActiveTab}
+          onAskSteward={openStewardWithContext}
         />
       {:else if activeTab === "initiatives"}
         <InitiativesView
