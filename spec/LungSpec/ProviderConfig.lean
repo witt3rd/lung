@@ -116,10 +116,9 @@ private def sqlOptText : Option String → String
   | none => "null"
   | some s => sqlQuote s
 
-/-- Generate transactional, idempotent SQL to upsert all projects in `ImportDoc` into
-`lung.project_providers`, `lung.project_model_routes`, and `lung.project_provider_history`. -/
-def importSql (doc : ImportDoc) (actor : String := "cli") : String :=
-  let stmts := doc.projects.flatMap fun item =>
+/-- Generate idempotent SQL statements (without transaction wrapper) to upsert all projects in `ImportDoc`. -/
+def importStmts (doc : ImportDoc) (actor : String := "cli") : List String :=
+  doc.projects.flatMap fun item =>
     let pid := projectUuid item.project.val
     let pidQ := sqlQuote pid
     let delRoutes := s!"delete from lung.project_model_routes where project_id = {pidQ}::uuid;"
@@ -135,7 +134,11 @@ def importSql (doc : ImportDoc) (actor : String := "cli") : String :=
     let payload := (Json.mkObj [("project", Json.str item.project.val), ("providers", toJson item.profile.providers.length)]).compress
     let insHist := s!"insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version) values ({sqlQuote evId}::uuid, {pidQ}::uuid, {sqlQuote actor}, 'upsert_provider', {sqlQuote payload}::jsonb, coalesce((select max(version) from lung.project_provider_history where project_id = {pidQ}::uuid), 0) + 1) on conflict (event_id) do nothing;"
     [delRoutes, delProvs] ++ insProvs ++ insRoutes ++ [insHist]
-  "\n".intercalate (["begin;"] ++ stmts ++ ["commit;"])
+
+/-- Generate transactional, idempotent SQL to upsert all projects in `ImportDoc` into
+`lung.project_providers`, `lung.project_model_routes`, and `lung.project_provider_history`. -/
+def importSql (doc : ImportDoc) (actor : String := "cli") : String :=
+  "\n".intercalate (["begin;"] ++ importStmts doc actor ++ ["commit;"])
 
 /-- A decoded row from `lung.project_providers` (plus optional recovered project slug). -/
 structure DbProviderRow where

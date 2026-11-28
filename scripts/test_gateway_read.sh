@@ -110,6 +110,7 @@ goals.sort(key=lambda g: (g["priority"], g["slug"]))
 print(json.dumps({"goals": goals}))
 PY
 ;;
+  *"insert into lung.projects"*) echo "COMMIT" ;;
   *"insert into lung.goals"*) python3 - "$T/goals_state" "\$@" <<'PY'
 import json, sys, uuid
 path = sys.argv[1]
@@ -681,6 +682,16 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: applica
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"version":1,"projects":{}}' "http://127.0.0.1:$PORT/v1/commands/providers-import")
 [ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "invalid providers-import did not return 400 ($code): $(cat "$T/body")"
+
+# 7c2. POST /v1/commands/project-init (valid -> 200, missing problem_statement -> 400)
+cat > "$T/proj_init.json" <<'JSON'
+{"slug":"beta","name":"Beta Repo","repo_url":"git@forge.example:org/beta.git","problem_statement":"Ship beta cleanly","goals":[{"slug":"g1","title":"Goal 1","metric":"100%","priority":0}],"initiatives":[{"slug":"i1","goal_slug":"g1","title":"Init 1","priority":0}],"causal_links":[{"from_id":"i1","to_id":"g1","kind":"unlocks"}],"provider_profile":{"providers":[{"ref":"api-1","kind":"openrouter","credential":{"source":"scope","ref":"beta-cred"},"allowance":{"id":"beta-usd","unit":"credits","grant":{"unlimited":true},"period":"none","source":"counted","overage":"refused","check":["claim"]}}],"models":{"fast":[{"providerRef":"api-1","model":"m-1"}],"everyday":[{"providerRef":"api-1","model":"m-1"}],"frontier":[{"providerRef":"api-1","model":"m-1"}],"routeDefault":"everyday"},"limits":{"fusePico":100,"wallSeconds":60}}}
+JSON
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" --data-binary @"$T/proj_init.json" "http://127.0.0.1:$PORT/v1/commands/project-init")
+[ "$code" = 200 ] && jq -e '.ok == true and .slug == "beta" and .repo_url == "git@forge.example:org/beta.git" and .has_provider_profile == true and .orientation.goal_count == 1 and .orientation.initiative_count == 1' "$T/body" >/dev/null && ran_case || fail "POST /v1/commands/project-init failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"slug":"beta","problem_statement":"   ","goals":[]}' "http://127.0.0.1:$PORT/v1/commands/project-init")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "invalid project-init did not return 400 ($code): $(cat "$T/body")"
 
 # 7d. Steward chat: invalid session_id/steward refused (400), turn 1 + turn 2 (--continue), chat.v1 after_seq, chat-sessions.v1, SSE stream
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"session_id":"../bad","steward":"st-1","text":"hi"}' "http://127.0.0.1:$PORT/v1/commands/send_chat")

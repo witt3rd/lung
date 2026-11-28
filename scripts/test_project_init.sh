@@ -27,11 +27,12 @@ jq -n '{id:"h1", queue:{host:"x", port:6000, db:"d"}}' > "$T/profile.json"
 
 runq() { env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql" "$Q" "$@" > "$T/out" 2> "$T/err"; }
 
-# 1. Valid project-init JSON
+# 1. Valid project-init JSON (with repo_url + provider_profile)
 cat > "$T/valid.json" <<'EOF'
 {
   "slug": "alpha",
   "name": "Alpha Project",
+  "repo_url": "git@forge.example:org/alpha.git",
   "problem_statement": "Eliminate dropped messages under failover",
   "goals": [
     { "slug": "reliability", "title": "Zero dropped messages", "metric": "drop_rate", "target": 0, "priority": 1, "horizon": "q1" }
@@ -41,14 +42,31 @@ cat > "$T/valid.json" <<'EOF'
   ],
   "causal_links": [
     { "from_id": "durable-queue", "to_id": "reliability", "kind": "unlocks" }
-  ]
+  ],
+  "provider_profile": {
+    "providers": [
+      {
+        "ref": "api-1",
+        "kind": "openrouter",
+        "credential": { "source": "scope", "ref": "alpha-cred" },
+        "allowance": { "id": "alpha-usd", "unit": "credits", "grant": { "unlimited": true }, "period": "none", "source": "counted", "overage": "refused", "check": ["claim"] }
+      }
+    ],
+    "models": {
+      "fast": [{ "providerRef": "api-1", "model": "m-fast" }],
+      "everyday": [{ "providerRef": "api-1", "model": "m-everyday" }],
+      "frontier": [{ "providerRef": "api-1", "model": "m-frontier" }],
+      "routeDefault": "everyday"
+    },
+    "limits": { "fusePico": 1000000000000, "wallSeconds": 3600 }
+  }
 }
 EOF
 
 rm -f "$T/sql.out"
 rc=0; runq project-init "$T/valid.json" || rc=$?
-[ "$rc" = 0 ] && jq -e '.ok == true and .slug == "alpha" and .name == "Alpha Project" and .orientation.goal_count == 1 and .orientation.initiative_count == 1 and (.orientation.causal_links | length) == 1' "$T/out" >/dev/null && ran_case || fail "valid project-init failed (exit $rc)"
-grep -q '^begin;$' "$T/sql.out" && grep -q 'insert into lung.projects' "$T/sql.out" && grep -q 'insert into lung.goals' "$T/sql.out" && grep -q 'insert into lung.initiatives' "$T/sql.out" && grep -q '^commit;$' "$T/sql.out" && ran_case || fail "valid project-init SQL missing transactional upserts"
+[ "$rc" = 0 ] && jq -e '.ok == true and .slug == "alpha" and .name == "Alpha Project" and .repo_url == "git@forge.example:org/alpha.git" and .has_provider_profile == true and .orientation.goal_count == 1 and .orientation.initiative_count == 1 and (.orientation.causal_links | length) == 1' "$T/out" >/dev/null && ran_case || fail "valid project-init failed (exit $rc)"
+grep -q '^begin;$' "$T/sql.out" && grep -q 'insert into lung.projects' "$T/sql.out" && grep -q 'git@forge.example:org/alpha.git' "$T/sql.out" && grep -q 'insert into lung.goals' "$T/sql.out" && grep -q 'insert into lung.initiatives' "$T/sql.out" && grep -q 'insert into lung.project_providers' "$T/sql.out" && grep -q 'insert into lung.project_model_routes' "$T/sql.out" && grep -q '^commit;$' "$T/sql.out" && ran_case || fail "valid project-init SQL missing transactional upserts"
 
 # 2. Refuses empty problem_statement (exit 2, psql untouched)
 jq '.problem_statement = "   "' "$T/valid.json" > "$T/empty_prob.json"

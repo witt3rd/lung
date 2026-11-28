@@ -2257,6 +2257,29 @@ select jsonb_build_object(
       }
     }
 
+    if (url.pathname === "/v1/commands/project-init") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), "lung-gw-proj-"));
+      try {
+        const tmpFile = path.join(tmpDir, "project.json");
+        await writeFile(tmpFile, JSON.stringify(body), "utf8");
+        const r = await runLungQueue(cfg.lungQueueBin, ["project-init", tmpFile], true);
+        if (!r.ok) return failClosed(res, headers, "project-init", r);
+        return sendJson(res, 200, headers, r.json);
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    }
+
     if (req.method !== "GET") {
       return sendJson(res, 405, headers, { error: "method_not_allowed" });
     }

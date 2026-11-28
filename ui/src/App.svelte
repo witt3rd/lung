@@ -28,6 +28,7 @@
   import ProvidersView from "./lib/ProvidersView.svelte";
   import UnderHoodView from "./lib/UnderHoodView.svelte";
   import StewardChat from "./lib/StewardChat.svelte";
+  import NewProjectModal from "./lib/NewProjectModal.svelte";
 
   type NavTab =
     | "today"
@@ -86,6 +87,8 @@
 
   let cancellingId = $state<string | null>(null);
   let selectedGoal = $state<GoalOverviewRow | null>(null);
+  let newProjectOpen = $state(false);
+  let noticeMsg = $state<string | null>(null);
   let chatSeedSeq = 0;
   let chatSeed = $state<{ id: number; project?: string | null; prompt: string; label?: string } | null>(null);
 
@@ -437,16 +440,22 @@
         {/if}
       </div>
       <div class="controls">
+        <button type="button" onclick={() => { noticeMsg = null; newProjectOpen = true; }}>
+          + New Project
+        </button>
         <label class="toggle">
           <input type="checkbox" bind:checked={autoRefresh} />
           Auto-refresh (5s)
         </label>
-        <button type="button" onclick={loadActiveTab} disabled={loading}>
+        <button type="button" class="btn-ghost" onclick={loadActiveTab} disabled={loading}>
           {loading ? "Refreshing…" : "Refresh"}
         </button>
       </div>
     </header>
 
+    {#if noticeMsg}
+      <div class="banner-ok" role="status">{noticeMsg}</div>
+    {/if}
     {#if errorMsg}
       <div class="banner-error" role="alert">Gateway error: {errorMsg}</div>
     {/if}
@@ -566,6 +575,21 @@
     </main>
   </div>
 </div>
+
+<NewProjectModal
+  {client}
+  open={newProjectOpen}
+  onClose={() => (newProjectOpen = false)}
+  onCreated={async (res) => {
+    newProjectOpen = false;
+    noticeMsg = `Admitted project ${res.slug} (${res.orientation.goal_count} goal, ${res.orientation.initiative_count} initiative).`;
+    const [provRes] = await Promise.all([
+      client.providers().catch(() => null),
+      loadActiveTab(),
+    ]);
+    if (provRes) projectsData = provRes.data.projects;
+  }}
+/>
 
 <style>
   .workspace {
@@ -693,6 +717,14 @@
   .content {
     display: grid;
     gap: 20px;
+    min-width: 0;
+  }
+  .banner-ok {
+    background: var(--lung-status-ok-bg);
+    border: 1px solid var(--lung-status-ok);
+    color: var(--lung-status-ok-text);
+    padding: 10px 14px;
+    border-radius: var(--lung-radius);
     min-width: 0;
   }
   @media (max-width: 820px) {

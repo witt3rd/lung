@@ -751,6 +751,66 @@ export interface AnswerAskResult {
   version: number;
 }
 
+export interface ProjectInitPayload {
+  slug: string;
+  name?: string;
+  repo_url?: string;
+  problem_statement: string;
+  goals: Array<{
+    slug: string;
+    title: string;
+    metric: string;
+    target?: number | null;
+    priority?: number;
+    horizon?: string;
+  }>;
+  initiatives?: Array<{
+    slug: string;
+    goal_slug: string;
+    title: string;
+    priority?: number;
+  }>;
+  causal_links?: Array<{
+    from_id: string;
+    to_id: string;
+    kind: "rests_on" | "unlocks";
+  }>;
+  provider_profile?: {
+    providers: Array<{
+      ref: string;
+      kind: string;
+      credential: { source: "scope" | "login" | "broker"; ref: string };
+      allowance: {
+        id: string;
+        unit: string;
+        grant: { unlimited: true };
+        period: string;
+        source: string;
+        overage: string;
+        check: string[];
+      };
+    }>;
+    models: Record<string, unknown>;
+    defaults?: { reasoning: null; cache: null };
+    limits: { fusePico: number; softBudgetPico?: number; wallSeconds: number };
+  };
+}
+
+export interface ProjectInitResult {
+  ok: boolean;
+  project_id: string;
+  slug: string;
+  name: string;
+  repo_url: string;
+  has_provider_profile: boolean;
+  orientation: {
+    problem_statement: string;
+    goal_count: number;
+    initiative_count: number;
+    causal_links: Array<{ from_id: string; to_id: string; kind: string }>;
+  };
+}
+
 export class GatewayError extends Error {
   readonly status: number;
   readonly code: string;
@@ -1963,6 +2023,34 @@ export class GatewayClient {
       ok: Boolean(raw.ok),
       goal_id: asStr(raw.goal_id, "goal_id"),
       slug: asStr(raw.slug, "slug"),
+    };
+  }
+
+  async initProject(payload: ProjectInitPayload): Promise<ProjectInitResult> {
+    const raw = await this.postCommand("/v1/commands/project-init", payload);
+    if (!isObj(raw) || !isObj(raw.orientation)) {
+      throw new GatewayError(502, "decode_error", "project-init response must be object");
+    }
+    return {
+      ok: Boolean(raw.ok),
+      project_id: asStr(raw.project_id, "project_id"),
+      slug: asStr(raw.slug, "slug"),
+      name: asStr(raw.name, "name"),
+      repo_url: typeof raw.repo_url === "string" ? raw.repo_url : "",
+      has_provider_profile: Boolean(raw.has_provider_profile),
+      orientation: {
+        problem_statement: asStr(raw.orientation.problem_statement, "orientation.problem_statement"),
+        goal_count: asNum(raw.orientation.goal_count, "orientation.goal_count"),
+        initiative_count: asNum(raw.orientation.initiative_count, "orientation.initiative_count"),
+        causal_links: asArr(raw.orientation.causal_links, "orientation.causal_links").map((l, idx) => {
+          if (!isObj(l)) throw new GatewayError(502, "decode_error", `causal_links[${idx}] invalid`);
+          return {
+            from_id: asStr(l.from_id, `causal_links[${idx}].from_id`),
+            to_id: asStr(l.to_id, `causal_links[${idx}].to_id`),
+            kind: asStr(l.kind, `causal_links[${idx}].kind`),
+          };
+        }),
+      },
     };
   }
 }
