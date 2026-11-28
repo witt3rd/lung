@@ -39,19 +39,29 @@ def outFile (scratch : String) : String := s!"{scratch}/agent.out"
 /-- Where the feedback of a resume round is written. -/
 def feedbackPath (scratch : String) (round : Nat) : String := s!"{scratch}/feedback-{round}.txt"
 
+/-- Standing sandbox rule included in every repair-round preamble: `.git` is read-only inside the jail, and the lander handles rebasing. -/
+def readOnlyGitNote : String :=
+  "IMPORTANT: `.git` is mounted read-only in this sandbox, and the lander handles rebasing. Never run `git fetch`, `git rebase`, `git commit`, or any git command that writes to `.git` (you may run read-only `git status` / `git diff` / `git log` / `git show` only). Edit the working-tree files and call `finish`; the harness commits and the lander rebases.\n\n"
+
 /-- What the worker is told BEFORE the failure's own words when a gate is red. The same for every cause: the change does not land until the gate is green, whoever caused the failure, and "this is not mine" is never a reason to stop. -/
 def checksPreamble : String :=
   "The lander ran the checks on your commit and they FAILED. Your change does not land until they pass, and that holds whoever caused the failure. Fix it, whatever the cause:\n" ++
   "- If your change broke something, repair your change.\n" ++
   "- If the failure is in something you did not touch (a check that depends on the machine's load or the clock, a generated file that is stale on the base, a flaky test), it is still yours to resolve: re-run what failed to see whether it reproduces, and if it does, fix its cause. Tests, scripts and generated files are ordinary code here and you may change them.\n" ++
   "- If it does not reproduce on a re-run, say so in your finish report and finish without changes: the same commit is validated again at once.\n" ++
-  "Never finish by saying that a failure is not yours and leaving it. The lander's report, whole, follows.\n\n"
+  "Never finish by saying that a failure is not yours and leaving it.\n" ++
+  readOnlyGitNote ++
+  "The lander's report, whole, follows.\n\n"
 
 def conflictPreamble : String :=
-  "Your commit conflicts with the base (someone landed in the same place). Rebase your work onto the current base and resolve the conflict, keeping the intent of both changes, then finish. The lander's report, whole, follows.\n\n"
+  "Your commit conflicts with the base (someone landed in the same place). Inspect the conflicted files and the base in your working tree (using read-only commands or file reads) and edit the files in your working tree so they integrate both changes cleanly, then finish.\n" ++
+  readOnlyGitNote ++
+  "The lander's report, whole, follows.\n\n"
 
 def findingsPreamble : String :=
-  "Reviewers found defects in your change. Fix each one, or say in your finish report why a finding does not apply. The findings, whole, follow.\n\n"
+  "Reviewers found defects in your change. Fix each one, or say in your finish report why a finding does not apply.\n" ++
+  readOnlyGitNote ++
+  "The findings, whole, follow.\n\n"
 
 /-- The words of a resume round: the preamble of the failure's typed kind, then the failure whole. -/
 def framed : Feedback → String
