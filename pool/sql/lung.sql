@@ -48,7 +48,7 @@ language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
 declare v_project text; v_steward text; v_item_id text; v_proj_id text; v_target_q text; v_at_us bigint; v_pending boolean;
 begin
   if p_q <> 'pool' then return; end if;
-  if coalesce(p_msg->>'kind', '') in ('outcome_wake', 'timer_wake')
+  if coalesce(p_msg->>'kind', '') in ('outcome_wake', 'timer_wake', 'ask_answered', 'wake_hint')
      or coalesce(p_msg->>'id', '') like 'outcome:steward:%' then
     return;
   end if;

@@ -20,9 +20,11 @@ Proved, each beside a non-vacuity witness:
 * `successor_wake_posted`: unless `deliberateQuiet = true` (or `period = 0`), a new wake always posts its delayed successor `timerWake` to the same steward.
 * `shadow_never_sends_to_pool`: in `Mode.shadow`, no effect is ever `sendToPool`.
 * `attachSteward_routes_outcome`: attaching `reply_to = some steward` routes `outcomeReply` to `steward` with `replyTo = none`.
+* `wakeFor_wakeAsMsg_none`: `wakeFor (wakeAsMsg w) = none` for every `WakeMessage` (a wake can never trigger another wake).
 
 Not proved: that `pgmq` delivers the message or honours `p_delay` (the queue port's contract), or that `PlanState` and `Snapshot` match Postgres (the `StatePort` contract). -/
 namespace LungSpec.StewardWakes
+open LeanJson.Compat
 
 /-- Typed wake messages a project steward receives through its inbox. -/
 inductive WakeMessage where
@@ -86,6 +88,48 @@ def outcomeReply (addr : Addressing.Addressing) (itemId : String) (gen : Nat) (o
 def outcomeWakeFor (addr : Addressing.Addressing) (project itemId : String) (gen : Nat)
     (outcomeKind : String) (atUs : Nat) : Option WakeMessage :=
   (stewardFor addr project).map fun s => .outcomeWake s itemId gen outcomeKind atUs
+
+/-- Closed set of wake `kind` strings that must never trigger another wake. -/
+def isWakeKind (k : String) : Bool :=
+  k == "outcome_wake" || k == "timer_wake" || k == "ask_answered" || k == "wake_hint"
+
+/-- Serialize a `WakeMessage` as a queue message JSON object (matching `lung.enqueue_outcome_wake` / `StewardRun.encodeWake`). -/
+def wakeAsMsg (w : WakeMessage) : Json :=
+  let kindStr := match w with
+    | .outcomeWake .. => "outcome_wake"
+    | .timerWake .. => "timer_wake"
+    | .askAnswered .. => "ask_answered"
+    | .wakeHint .. => "wake_hint"
+  let extra : List (String × Json) := match w with
+    | .outcomeWake _ itemId gen okind atUs =>
+      [("item_id", .str itemId), ("gen", toJson gen), ("outcome_kind", .str okind), ("at_us", toJson atUs)]
+    | .timerWake _ period slot =>
+      [("period", toJson period), ("slot", toJson slot)]
+    | .askAnswered _ askId ansId =>
+      [("ask_id", .str askId), ("answer_id", .str ansId)]
+    | .wakeHint _ q lane =>
+      [("queue", .str q), ("lane", .str lane)]
+  Json.mkObj ([("id", .str w.idempotencyKey), ("kind", .str kindStr), ("to", .str w.steward), ("steward", .str w.steward)] ++ extra)
+
+/-- Read an optional string field from a JSON object, returning `""` when absent or non-string. -/
+private def strField (msg : Json) (k : String) : String :=
+  match (msg.getObjVal? k).toOption with
+  | some (.str s) => s
+  | _ => ""
+
+/-- Pure model of `lung.enqueue_outcome_wake`: given a finished/reaped pool message `msg`,
+    returns `none` if `msg` is itself a wake (by `kind` or `id` prefix) or has no target steward,
+    and `some steward` otherwise. -/
+def wakeFor (msg : Json) : Option String :=
+  let kindStr := strField msg "kind"
+  let idStr := strField msg "id"
+  if isWakeKind kindStr || idStr.startsWith "outcome:steward:" then
+    none
+  else
+    let replyToRaw := strField msg "reply_to"
+    let replyTo := if replyToRaw.isEmpty then none else some replyToRaw
+    let project := strField msg "project"
+    stewardFor { replyTo } project
 
 /-- Coalesce duplicate pending wakes: enqueue only if no unprocessed wake for `w.steward` is already pending. -/
 def shouldEnqueueWake (pendingStewards : List String) (w : WakeMessage) : Bool :=
@@ -208,6 +252,13 @@ theorem shouldEnqueueWake_coalesces (pending : List String) (w : WakeMessage) :
     shouldEnqueueWake pending w = false ↔ w.steward ∈ pending := by
   simp [shouldEnqueueWake]
 
+/-- **Wake non-recursion**: a wake message can never trigger another wake. -/
+theorem wakeFor_wakeAsMsg_none (w : WakeMessage) : wakeFor (wakeAsMsg w) = none := by
+  cases w <;>
+    simp [wakeFor, wakeAsMsg, isWakeKind, strField, Json.mkObj, SMap.ofList, SMap.insert,
+      SMap.insertEntry, SMap.empty, Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption,
+      pure, Except.pure]
+
 /-! ## Non-vacuity witnesses -/
 
 def samplePlanState : PlanState.PlanState := ⟨[], [], [], [], [], []⟩
@@ -259,5 +310,18 @@ theorem witness_implicit_steward_wake :
     shouldEnqueueWake [] (.outcomeWake "steward:proj" "item-1" 1 "landed" 100) = true ∧
     shouldEnqueueWake ["steward:proj"] (.outcomeWake "steward:proj" "item-2" 1 "landed" 101) = false := by
   decide +kernel
+
+/-- Non-vacuity witness for `wakeFor_wakeAsMsg_none`: all four `WakeMessage` variants yield `none`,
+    even when `project`/`reply_to` are present, whereas a regular work item yields its steward. -/
+theorem witness_wakeFor_wakeAsMsg_none :
+    wakeFor (wakeAsMsg (.outcomeWake "steward:proj" "item-1" 1 "landed" 100)) = none ∧
+    wakeFor (wakeAsMsg (.timerWake "steward:proj" 60 2)) = none ∧
+    wakeFor (wakeAsMsg (.askAnswered "steward:proj" "ask-1" "ans-1")) = none ∧
+    wakeFor (wakeAsMsg (.wakeHint "steward:proj" "pool" "batch")) = none ∧
+    wakeFor (Json.mkObj [("kind", .str "outcome_wake"), ("project", .str "proj"), ("reply_to", .str "steward_proj")]) = none ∧
+    wakeFor (Json.mkObj [("id", .str "item-1"), ("project", .str "proj")]) = some "steward:proj" ∧
+    wakeFor (Json.mkObj [("id", .str "item-1"), ("project", .str "proj"), ("reply_to", .str "steward_proj")]) = some "steward_proj" := by
+  refine ⟨wakeFor_wakeAsMsg_none _, wakeFor_wakeAsMsg_none _, wakeFor_wakeAsMsg_none _,
+    wakeFor_wakeAsMsg_none _, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 end LungSpec.StewardWakes

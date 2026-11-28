@@ -100,6 +100,8 @@ wk0=$(runq claim pool - 30)
 jq -e '.body.kind == "outcome_wake" and .body.to == "steward:unreg" and .body.steward == "steward:unreg" and .body.project == "unreg"' <<<"$wk0" >/dev/null && ran_case || fail "unexpected implicit outcome_wake payload: $wk0"
 wm0=$(jq -r '.msg_id' <<<"$wk0"); wg0=$(jq -r '.gen' <<<"$wk0")
 runq finish pool "$wm0" "$wg0" '{"outcome":"done","kind":"steward"}' >/dev/null
+w0_after=$(runq snapshot pool | jq -s '[.[] | select(.body.kind == "outcome_wake" and .body.steward == "steward:unreg")] | length')
+[ "$w0_after" = "0" ] && ran_case || fail "finishing outcome_wake triggered recursive wake: $w0_after" 
 
 # 2. Register steward for project 'proj1'
 docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c "select lung.register_steward('proj1', '$PROJ_ID'::uuid, 'steward_proj');" >/dev/null
@@ -132,5 +134,23 @@ reaped=$(docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_S
 [ "$reaped" = "1" ] && ran_case || fail "expected reap=1, got $reaped"
 wk2=$(runq claim inbox_steward_proj - 30)
 jq -e '.body.kind == "outcome_wake" and .body.steward == "steward_proj" and .body.item_id == "item-reap" and .body.gen == 1 and .body.outcome_kind == "blocked"' <<<"$wk2" >/dev/null && ran_case || fail "unexpected reap outcome_wake: $wk2"
+wm2=$(jq -r '.msg_id' <<<"$wk2"); wg2=$(jq -r '.gen' <<<"$wk2")
+runq finish inbox_steward_proj "$wm2" "$wg2" '{"outcome":"done"}' >/dev/null
+
+# 6. Conformance check: lung.enqueue_outcome_wake against StewardWakes.wakeFor_wakeAsMsg_none
+#    None of the four WakeMessage kinds (outcome_wake, timer_wake, ask_answered, wake_hint) may ever trigger another wake,
+#    even when project and reply_to are present.
+for wkind in outcome_wake timer_wake ask_answered wake_hint; do
+  docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c     "select lung.enqueue_outcome_wake('pool', 9999, 1, jsonb_build_object('id', '${wkind}:steward_proj:1', 'kind', '${wkind}', 'to', 'steward_proj', 'steward', 'steward_proj', 'project', 'proj1', 'reply_to', 'steward_proj'), 'landed');" >/dev/null
+done
+w_rec_pool=$(runq snapshot pool | jq -s '[.[] | select(.body.kind == "outcome_wake")] | length')
+w_rec_inbox=$(runq snapshot inbox_steward_proj | jq -s 'length')
+[ "$w_rec_pool" = "0" ] && [ "$w_rec_inbox" = "0" ] && ran_case || fail "wake triggered recursive wake (pool=$w_rec_pool inbox=$w_rec_inbox)"
+
+# Positive control: a non-wake item with project='proj1' does trigger an outcome_wake in inbox_steward_proj
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  "select lung.enqueue_outcome_wake('pool', 9998, 1, jsonb_build_object('id', 'work-pos-1', 'project', 'proj1', 'reply_to', 'steward_proj'), 'landed');" >/dev/null
+w_pos=$(runq snapshot inbox_steward_proj | jq -s '[.[] | select(.body.kind == "outcome_wake" and .body.item_id == "work-pos-1")] | length')
+[ "$w_pos" = "1" ] && ran_case || fail "positive control enqueue_outcome_wake failed (w_pos=$w_pos)"
 
 ran_done test_steward_wakes_wire
