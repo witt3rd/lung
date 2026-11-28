@@ -158,7 +158,7 @@ def meshPath : IO String := do pure ((← IO.getEnv "LUNG_MESH").getD s!"{(← I
 
 /-- The route of an item: `LungSpec.LaunchRoute.decide` over the host profile's `identities` switch, the mesh file (read only for an item with a `to`; a file that is missing or not JSON is `null`, a registry with no identity) and the item. `dec` and `rt` are the
 decoder and the router (the suite swaps in wrong ones); the real ones are `Addressing.decode` and `Addressing.route`. -/
-def launchRoute (prof item : Json) (mesh : String) (dec : LaunchRoute.Decoder := fun j => Addressing.decode (JsonBridge.toLean j)) (rt : LaunchRoute.Router := Addressing.route) : IO LaunchRoute.Verdict := do
+def launchRoute (prof item : Json) (mesh : String) (dec : LaunchRoute.Decoder := Addressing.decode) (rt : LaunchRoute.Router := Addressing.route) : IO LaunchRoute.Verdict := do
   let on := LaunchRoute.switchOn prof
   let text ← if on then readOpt mesh else pure none
   let registry := (WorkSteps.parseJson (text.getD "")).getD Json.null

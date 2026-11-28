@@ -99,7 +99,7 @@ def branchOf (taken : List String) (taskId : String) : String := WorkBranch.pick
 
 /-- **The plan**: decode the item, read the profile for the class, read the fuse as picodollars, and assemble the rest from the landed functions. The first refusal is the answer. -/
 def planWith (envOf : List (String × String) → List (String × Option String)) (item : Json) (profile : Json) (cls : Option String) (f : Facts) : Except Refusal Plan :=
-  match WorkItem.decode (JsonBridge.toLean item) with
+  match WorkItem.decode item with
   | .error r => .error (.item r)
   | .ok it =>
     match WorkProfile.profileOfClass (JsonBridge.toLean profile) cls with
@@ -160,12 +160,12 @@ theorem plan_spec_carries (item profile : Json) (cls : Option String) (f : Facts
 
 /-- **An item refusal is the plan's refusal**, whatever the profile and the facts. -/
 theorem plan_refuses_item (item profile : Json) (cls : Option String) (f : Facts) (r : WorkItem.Refusal)
-    (h : WorkItem.decode (JsonBridge.toLean item) = .error r) : plan item profile cls f = .error (.item r) := by
+    (h : WorkItem.decode item = .error r) : plan item profile cls f = .error (.item r) := by
   unfold plan planWith; rw [h]
 
 /-- **A profile refusal is the plan's refusal** when the item decodes, whatever the facts. -/
 theorem plan_refuses_profile (item profile : Json) (cls : Option String) (f : Facts) (it : WorkItem.Item) (r : WorkProfile.Refusal)
-    (hi : WorkItem.decode (JsonBridge.toLean item) = .ok it) (h : WorkProfile.profileOfClass (JsonBridge.toLean profile) cls = .error r) :
+    (hi : WorkItem.decode item = .ok it) (h : WorkProfile.profileOfClass (JsonBridge.toLean profile) cls = .error r) :
     plan item profile cls f = .error (.profile r) := by
   unfold plan planWith; rw [hi]; simp only []; rw [h]
 
@@ -202,7 +202,7 @@ theorem memoryMembersOf_no_harness (profile : Json) (project : String) (ms : Lis
 
 /-- **What the plan's environment is**: for every plan that was made, the item decoded, the profile was read for the class, the memory members were read, and the environment is `WorkEnv.agentEnv` followed by them. -/
 theorem plan_env (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p) :
-    ∃ it pr mem, WorkItem.decode (JsonBridge.toLean item) = .ok it ∧ WorkProfile.profileOfClass (JsonBridge.toLean profile) cls = .ok pr ∧ memoryMembersOf profile it.project = .ok mem ∧
+    ∃ it pr mem, WorkItem.decode item = .ok it ∧ WorkProfile.profileOfClass (JsonBridge.toLean profile) cls = .ok pr ∧ memoryMembersOf profile it.project = .ok mem ∧
       p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route } ++ mem := by
   unfold plan planWith at h
   split at h
@@ -263,8 +263,7 @@ def witnessFacts : Facts :=
 
 /-- `plan` answers on the witness inputs. -/
 private theorem witnessItem_decode :
-    WorkItem.decode (JsonBridge.toLean witnessItem) = .ok ⟨"fix it\n", "it builds", none, "lung", none, none, none⟩ := by
-  simp [witnessItem, JsonBridge.toLean, JsonBridge.toLeanObj, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty]
+    WorkItem.decode witnessItem = .ok ⟨"fix it\n", "it builds", none, "lung", none, none, none⟩ := by
   rfl
 
 private theorem witnessProfile_decode :
@@ -303,7 +302,6 @@ theorem plan_refuses_item_witness :
     plan (Json.mkObj [("done_when", Json.str "d"), ("project", Json.str "lung")]) witnessProfile none witnessFacts
       = .error (.item (.missing "intent")) := by
   apply plan_refuses_item
-  simp [JsonBridge.toLean, JsonBridge.toLeanObj, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty]
   rfl
 
 /-- **`plan_refuses_profile` can apply**: a good item with a profile that lacks `calls_per_hour` is refused as the profile is. -/

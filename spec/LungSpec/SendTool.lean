@@ -1,4 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonBridge
 import LungSpec.WorkItem
 import LungSpec.Addressing
 import LungSpec.ToolPorts
@@ -26,7 +27,7 @@ Proved, each beside a non-vacuity witness: `decodeSend_encodeSend`, `decodeSend_
 Not proved: that the queue stores the object as written, that the id `send` answers is the queue's, that the recorded outcome is the item's (the handler's data), and that a model sends what its schema says
 (the machine refuses what does not decode). -/
 namespace LungSpec.SendTool
-open Lean
+open LeanJson.Compat
 
 /-- Why a tool call is refused. -/
 inductive Refusal where
@@ -127,14 +128,36 @@ theorem raw_mem (l : List (String × Json)) (nd : (l.map Prod.fst).Nodup) (k : S
   rw [WorkItem.mkObj_get l k v (pairwise_of_nodup l nd) mem]
   rfl
 
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
 /-- A key that is in no member is read as absent. -/
 theorem raw_none (l : List (String × Json)) (k : String) (absent : k ∉ l.map Prod.fst) :
     WorkItem.raw (Json.mkObj l) k = none := by
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest hne
+    induction rest generalizing m with
+    | nil => rfl
+    | cons p t ih =>
+      rw [List.foldl_cons, ih _ (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have h1 : (SMap.ofList l).get? k = none := by
+    rw [SMap.ofList, go SMap.empty l (fun p hp heq => absent (List.mem_map.2 ⟨p, hp, heq⟩))]
+    rfl
   unfold WorkItem.raw Json.mkObj Json.getObjVal?
-  have h : (Std.TreeMap.Raw.ofList l compare)[k]? = none :=
-    Std.TreeMap.Raw.getElem?_ofList_of_contains_eq_false (by simpa using absent)
-  have h2 : (Std.TreeMap.Raw.ofList l compare).get? k = none := h
-  simp only [h2]
+  simp only [h1]
   rfl
 
 /-- Reading a key of the first part of an object built from two parts. -/
@@ -296,7 +319,7 @@ example : (workMembers ⟨"i", "d", none, "lung", none, none, none⟩).map Prod.
     (addrMembers ⟨some "a", none, some "b", some "c", some "d"⟩).map Prod.fst = ["to", "reply_to", "about", "thread"] := ⟨rfl, rfl⟩
 
 /-- A call with none of the five address keys decodes to the all-none address: a nameless worker, today's items. -/
-theorem decodeSend_worker_default (m : Std.TreeMap.Raw String Json compare) (none5 : ∀ k ∈ Addressing.known, Addressing.raw (Json.obj m) k = none)
+theorem decodeSend_worker_default (m : SMap Json) (none5 : ∀ k ∈ Addressing.known, Addressing.raw (Json.obj m) k = none)
     (i : WorkItem.Item) (hi : WorkItem.decode (Json.obj m) = .ok i) : decodeSend (Json.obj m) = .ok ⟨i, {}⟩ := by
   unfold decodeSend
   rw [hi, Addressing.decode_empty_object m none5]
@@ -372,7 +395,7 @@ def tools : Json := Json.arr #[sendSchema, outcomeSchema]
 def toolNames : List String := ["send", "outcome"]
 
 /-- The declared set names exactly `toolNames`, in order. -/
-theorem tools_names : ToolPorts.portNames tools = toolNames := by decide +kernel
+theorem tools_names : ToolPorts.portNames (JsonBridge.toLean tools) = toolNames := by decide +kernel
 
 /-- The names a schema lists as required. -/
 def requiredOf (schema : Json) : List String :=
@@ -501,8 +524,11 @@ def outcomeText (kind : String) (outcome : Json) : String :=
 /-- **The reason is in the answer, verbatim and last**, for every record with a tag and a reason (with or without a landed sha). -/
 theorem outcomeText_carries_reason (kind tag reason sha : String) :
     (∃ pre, outcomeText kind (Json.mkObj [("outcome", Json.str tag), ("reason", Json.str reason)]) = pre ++ (", reason: " ++ reason)) ∧
-    (∃ pre, outcomeText kind (Json.mkObj [("outcome", Json.str tag), ("landedSha", Json.str sha), ("reason", Json.str reason)]) = pre ++ (", reason: " ++ reason)) :=
-  ⟨⟨_, rfl⟩, ⟨_, rfl⟩⟩
+    (∃ pre, outcomeText kind (Json.mkObj [("outcome", Json.str tag), ("landedSha", Json.str sha), ("reason", Json.str reason)]) = pre ++ (", reason: " ++ reason)) := by
+  refine ⟨⟨"outcome: " ++ tag ++ ", kind: " ++ kind, ?_⟩, ⟨"outcome: " ++ tag ++ ", kind: " ++ kind ++ ", landed: " ++ sha, ?_⟩⟩ <;>
+    simp [outcomeText, strField, WorkItem.raw, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
+      Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption, pure, Except.pure, throw, throwThe, MonadExceptOf.throw,
+      String.append_assoc]
 
 /-- Witness: a landed item. -/
 example : outcomeText "verified" (Json.mkObj [("outcome", "landed"), ("landedSha", "abc1234"), ("reason", "all green")]) =

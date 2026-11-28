@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Addressing
 /-! # LungSpec.AddressedRows: the claim reads the address (mesh wiring step 1, docs/studies/mesh-wiring/README.md; decision 0029)
 
@@ -17,7 +17,7 @@ or its address decodes and is served), `filter_keeps_exactly` (with the flag on,
 
 Not proved: that the store's `visible` column is the truth about a lease (`PoolRowsRead.snapEntry` refuses a row that disagrees with its own clocks, later in the same tick), and that the process prints what `refusalLine` says (the suite runs it). -/
 namespace LungSpec.AddressedRows
-open Lean
+open LeanJson.Compat
 
 /-- A snapshot row as the filter reads it. -/
 structure Row where

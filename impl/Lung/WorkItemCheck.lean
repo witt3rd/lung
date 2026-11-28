@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.WorkItem
 /-! # WorkItem: the spec's decoding against the real `jq` expressions of `pool/claim`
 
@@ -13,7 +14,7 @@ change in either side is seen. A non-object item is `notObject` (jq's `.intent` 
 Two mutants must be caught (the suite fails when they are not): a decoder that accepts a missing intent (as the empty string), and one that keeps `files: false` as `some "false"`. Test code: not part
 of what `lung-agent` executes. -/
 namespace Lung.WorkItemCheck
-open LungSpec.WorkItem Lean
+open LungSpec.WorkItem LeanJson.Compat
 
 /-- One fixture: the item's JSON text; `none` when decode must agree with jq everywhere, or the refusal decode must give and what each jq expression prints instead (the intended difference). -/
 structure Case where

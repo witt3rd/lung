@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import Lung.WorkMain
 /-! # The route at launch against the real reader (mesh wiring step 2, flag `identities`)
 
@@ -11,7 +10,7 @@ Test code: not part of what `lung-agent` executes. -/
 namespace Lung.IdentityCheck
 open LeanJson.Compat LungSpec
 
-def mesh : String := (JsonBridge.ofLean Identity.okJson).compress
+def mesh : String := Identity.okJson.compress
 
 /-- A corpus: (name, flag, mesh file text (none: no file), item, wanted verdict). -/
 def corpus : List (String × Bool × Option String × Json × LaunchRoute.Verdict) :=
@@ -26,7 +25,7 @@ def corpus : List (String × Bool × Option String × Json × LaunchRoute.Verdic
    ("flag on, a to the registry lacks", true, some mesh, Json.mkObj [("to", "ghost")], .refused (.address (.unknownIdentity "ghost"))),
    ("flag on, a to and no mesh file: the empty registry, so unknown", true, none, Json.mkObj [("to", "forge")], .refused (.address (.unknownIdentity "forge"))),
    ("flag on, a to and a registry that is null", true, some "{\"identities\": null}", Json.mkObj [("to", "forge")], .refused (.registry (.wrongType "identities"))),
-   ("flag on, a to and a registry with a duplicate", true, some (JsonBridge.ofLean Identity.dupJson).compress, Json.mkObj [("to", "a")], .refused (.registry (.duplicate "a"))),
+   ("flag on, a to and a registry with a duplicate", true, some Identity.dupJson.compress, Json.mkObj [("to", "a")], .refused (.registry (.duplicate "a"))),
    ("flag on, a profile alone", true, some mesh, Json.mkObj [("profile", "judge")], .launch ⟨"judge", none⟩),
    ("flag on, a profile with a to", true, some mesh, Json.mkObj [("to", "forge"), ("profile", "judge")], .refused (.address .profileWithTo)),
    ("flag on, a to that is a number", true, some mesh, Json.mkObj [("to", (7 : Nat))], .refused (.address (.wrongType "to")))]
@@ -36,7 +35,7 @@ def ignoresTo : LaunchRoute.Router := fun lk d a => Addressing.route lk d { a wi
 
 /-- Mutant: a decoder that does not refuse a `profile` beside a `to` (it reads the address without the `profile` member, then puts the item's `profile` back). -/
 def laxDecode : LaunchRoute.Decoder := fun j =>
-  match Addressing.decode (match JsonBridge.toLean j with | Lean.Json.obj m => Lean.Json.obj (m.erase "profile") | o => o) with
+  match Addressing.decode (match j with | Json.obj m => Json.obj ⟨m.entries.filter (·.1 != "profile")⟩ | o => o) with
   | .ok a => .ok { a with profile := ((j.getObjVal? "profile").toOption.bind (·.getStr?.toOption)) }
   | .error r => .error r
 
@@ -66,9 +65,8 @@ def failures (dec : LaunchRoute.Decoder) (rt : LaunchRoute.Router) : IO (List St
 
 def selfTest : IO UInt32 := do
   let mut bad := 0
-  let realDec : LaunchRoute.Decoder := fun j => Addressing.decode (JsonBridge.toLean j)
-  for l in (← failures realDec Addressing.route) do IO.eprintln s!"[identity] {l}"; bad := bad + 1
-  if (← failures realDec ignoresTo).isEmpty then IO.eprintln "[identity] a route that ignores `to` passes (the suite cannot fail)"; bad := bad + 1
+  for l in (← failures Addressing.decode Addressing.route) do IO.eprintln s!"[identity] {l}"; bad := bad + 1
+  if (← failures Addressing.decode ignoresTo).isEmpty then IO.eprintln "[identity] a route that ignores `to` passes (the suite cannot fail)"; bad := bad + 1
   if (← failures laxDecode itemProfileWins).isEmpty then IO.eprintln "[identity] a route that lets the item's profile override an identity's passes (the suite cannot fail)"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)
 

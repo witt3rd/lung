@@ -1,7 +1,5 @@
 import LungSpec.Actor
-import Lean.Data.Json
-import Std.Data.TreeMap.Raw.Lemmas
-import Std.Data.TreeMap.Raw.WF
+import LeanJson.Compat
 /-! # Work-item lifecycle (docs/plan.md S5-19)
 
 STATUS: standing design, not wired into System or lung-agent (as of 2026-11-03); disposition pending: wire / keep as design / retire
@@ -104,7 +102,7 @@ fields changes nothing), `files_false_is_none` and `project_refused_with_slash`,
 
 Not proved: that `Lean.Json.parse` and jq read a text alike (the suite compares them on the corpus). -/
 namespace LungSpec.WorkItem
-open Lean
+open LeanJson.Compat
 
 /-- Why an item is refused. -/
 inductive Refusal where
@@ -208,16 +206,49 @@ def build (i : Item) (files : Json) : Json :=
 /-- An item as the object `decode` reads back. -/
 def encode (i : Item) : Json := build i (optJson i.files)
 
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
 /-- A key that occurs once in a list of members is found in the object `mkObj` makes of it, with that member's value. -/
 theorem mkObj_get (l : List (String × Json)) (k : String) (v : Json)
     (distinct : l.Pairwise (fun a b => ¬ compare a.1 b.1 = .eq)) (mem : (k, v) ∈ l) :
     (Json.mkObj l).getObjVal? k = .ok v := by
-  unfold Json.mkObj Json.getObjVal?
-  have h : (Std.TreeMap.Raw.ofList l compare)[k]? = some v :=
-    Std.TreeMap.Raw.getElem?_ofList_of_mem (k := k) (k' := k) (by simp) distinct mem
-  have h2 : (Std.TreeMap.Raw.ofList l compare).get? k = some v := h
-  simp only [h2]
-  rfl
+  have hnd : (l.map Prod.fst).Nodup := by
+    rw [List.nodup_iff_pairwise_ne, List.pairwise_map]
+    exact distinct.imp fun h heq => h (Std.compare_eq_iff_eq.mpr heq)
+  have key : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest
+    induction rest generalizing m with
+    | nil => intro _ _; rfl
+    | cons p t ih =>
+      intro hnd' hne
+      rw [List.foldl_cons, ih _ (List.nodup_cons.1 hnd').2 (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (k, v) ∈ rest →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v := by
+    intro m rest hnd' hm'
+    induction rest generalizing m with
+    | nil => simp at hm'
+    | cons p t ih =>
+      rw [List.map_cons, List.nodup_cons] at hnd'
+      rcases List.mem_cons.1 hm' with rfl | ht
+      · rw [List.foldl_cons, key _ t hnd'.2 (fun q hq hqk => hnd'.1 (List.mem_map.2 ⟨q, hq, hqk⟩))]
+        exact SMap.get?_insert m k v
+      · exact ih _ hnd'.2 ht
+  exact Json.getObjVal?_obj _ k v (go SMap.empty l hnd mem)
 
 /-- The item's object holds each of its members under its name. -/
 theorem raw_build (i : Item) (fj : Json) :
@@ -282,25 +313,22 @@ example : decode (Json.mkObj [("intent", Json.null), ("done_when", Json.str "d")
   rfl
 
 /-- Adding a member that is none of the seven the worker reads changes nothing. -/
-theorem decode_ignores_unknown_keys (m : Std.TreeMap.Raw String Json compare) (wf : m.WF) (k : String) (v : Json)
+theorem decode_ignores_unknown_keys (m : SMap Json) (_wf : m.WF) (k : String) (v : Json)
     (unknown : k ∉ known) : decode (Json.obj (m.insert k v)) = decode (Json.obj m) := by
   have same : ∀ a ∈ known, raw (Json.obj (m.insert k v)) a = raw (Json.obj m) a := by
     intro a ha
     have hne : k ≠ a := fun h => unknown (h ▸ ha)
-    have hcmp : compare k a ≠ .eq := fun h => hne (Std.LawfulEqCmp.eq_of_compare h)
     unfold raw Json.getObjVal?
-    have h1 : (m.insert k v).get? a = m.get? a := by
-      have := Std.TreeMap.Raw.getElem?_insert (cmp := compare) (t := m) wf (a := a) (k := k) (v := v)
-      simpa [hcmp] using this
+    have h1 : (m.insert k v).get? a = m.get? a := lookup_insertEntry_ne (Ne.symm hne) m.entries
     simp only [h1]
   unfold decode decodeFields
   rw [same "intent" (by simp [known]), same "done_when" (by simp [known]), same "files" (by simp [known]), same "project" (by simp [known]),
     same "mock" (by simp [known]), same "route_class" (by simp [known]), same "route_reasoning" (by simp [known])]
 
 /-- Witness: a concrete object, the extra key `class` (the work class, which `pool/enqueue` writes and the worker never reads). -/
-example : decode (Json.obj ((∅ : Std.TreeMap.Raw String Json compare).insert "class" (Json.str "impl"))) =
-    decode (Json.obj (∅ : Std.TreeMap.Raw String Json compare)) :=
-  decode_ignores_unknown_keys _ Std.TreeMap.Raw.WF.empty "class" _ (by decide)
+example : decode (Json.obj ((SMap.empty : SMap Json).insert "class" (Json.str "impl"))) =
+    decode (Json.obj (SMap.empty : SMap Json)) :=
+  decode_ignores_unknown_keys _ SMap.wf_empty "class" _ (by decide)
 
 /-- A `files` member of false reads as no files, as jq's `.files // "discover"` does. -/
 theorem files_false_is_none (i : Item) (hv : validProject i.project = true) :

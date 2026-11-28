@@ -1,6 +1,4 @@
-import Lean.Data.Json
-import Std.Data.TreeMap.Raw.Lemmas
-import Std.Data.TreeMap.Raw.WF
+import LeanJson.Compat
 import LungSpec.WorkItem
 /-! # LungSpec.Addressing: the address of an inbox item (decision 0029, "The inbox"; 0028), as a pure spec
 
@@ -26,7 +24,7 @@ Proved, each beside a non-vacuity witness: `decode_encode`, `decode_empty_object
 
 Not proved: that the queue stores the object as written (the pool's contract), and that `running` is the true set of items now worked (the caller's data). -/
 namespace LungSpec.Addressing
-open Lean
+open LeanJson.Compat
 
 /-- The address of an item: five optional fields. -/
 structure Addressing where
@@ -104,7 +102,10 @@ def Addressing.valid (a : Addressing) : Bool := !(a.to.isSome && a.profile.isSom
 /-- The round trip: an accepted address is decoded back from its encoding. -/
 theorem decode_encode (a : Addressing) (hv : a.valid = true) : decode (encode a) = .ok a := by
   obtain ⟨t, p, r, b, h⟩ := a
-  cases t <;> cases p <;> cases r <;> cases b <;> cases h <;> first | rfl | (simp [Addressing.valid] at hv)
+  cases t <;> cases p <;> cases r <;> cases b <;> cases h <;>
+    first
+    | (simp [Addressing.valid] at hv; done)
+    | simp [decode, encode, decodeFields, raw, member, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, Json.getObjVal?, SMap.get?, SMap.lookup, optStr, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw, Except.toOption]
 
 /-- Witness: an address with every field a valid one allows, and the all-none one. -/
 example : decode (encode ⟨none, some "worker", some "chief", some "item7", some "t1"⟩) = .ok ⟨none, some "worker", some "chief", some "item7", some "t1"⟩ :=
@@ -116,7 +117,7 @@ example : decode (encode ⟨some "cookie", none, some "chief", none, some "t1"�
 example : decode (encode {}) = .ok {} := decode_encode _ (by decide)
 
 /-- An object holding none of the five members (today's items) decodes to the all-none address. -/
-theorem decode_empty_object (m : Std.TreeMap.Raw String Json compare) (none5 : ∀ k ∈ known, raw (Json.obj m) k = none) :
+theorem decode_empty_object (m : SMap Json) (none5 : ∀ k ∈ known, raw (Json.obj m) k = none) :
     decode (Json.obj m) = .ok {} := by
   unfold decode decodeFields
   rw [none5 "to" (by simp [known]), none5 "profile" (by simp [known]), none5 "reply_to" (by simp [known]),
@@ -128,33 +129,45 @@ example : decode (Json.mkObj []) = .ok {} := rfl
 
 example : decode (Json.mkObj [("to", Json.null), ("thread", Json.null)]) = .ok {} := rfl
 
-example : decode (Json.obj (∅ : Std.TreeMap.Raw String Json compare)) = .ok {} :=
+example : decode (Json.obj (SMap.empty : SMap Json)) = .ok {} :=
   decode_empty_object _ (by intro k _; rfl)
 
 /-- Today's pool items, as `WorkItem.encode` writes them, decode to the all-none address. -/
 theorem today_item_decodes_unchanged (i : WorkItem.Item) : decode (WorkItem.encode i) = .ok {} := by
-  rfl
+  simp [WorkItem.encode, WorkItem.build, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
+    decode, decodeFields, raw, Json.getObjVal?, SMap.get?, SMap.lookup, optStr, bind, Except.bind, pure, Except.pure,
+    throw, throwThe, MonadExceptOf.throw, Except.toOption]
+
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
 
 /-- Adding a member that is none of the five changes nothing. -/
-theorem decode_ignores_other_keys (m : Std.TreeMap.Raw String Json compare) (wf : m.WF) (k : String) (v : Json)
+theorem decode_ignores_other_keys (m : SMap Json) (_wf : m.WF) (k : String) (v : Json)
     (unknown : k ∉ known) : decode (Json.obj (m.insert k v)) = decode (Json.obj m) := by
   have same : ∀ a ∈ known, raw (Json.obj (m.insert k v)) a = raw (Json.obj m) a := by
     intro a ha
     have hne : k ≠ a := fun h => unknown (h ▸ ha)
-    have hcmp : compare k a ≠ .eq := fun h => hne (Std.LawfulEqCmp.eq_of_compare h)
     unfold raw Json.getObjVal?
-    have h1 : (m.insert k v).get? a = m.get? a := by
-      have := Std.TreeMap.Raw.getElem?_insert (cmp := compare) (t := m) wf (a := a) (k := k) (v := v)
-      simpa [hcmp] using this
+    have h1 : (m.insert k v).get? a = m.get? a := lookup_insertEntry_ne (Ne.symm hne) m.entries
     simp only [h1]
   unfold decode decodeFields
   rw [same "to" (by simp [known]), same "profile" (by simp [known]), same "reply_to" (by simp [known]),
     same "about" (by simp [known]), same "thread" (by simp [known])]
 
 /-- Witness: the extra key `intent` changes nothing. -/
-example : decode (Json.obj ((∅ : Std.TreeMap.Raw String Json compare).insert "intent" (Json.str "x"))) =
-    decode (Json.obj (∅ : Std.TreeMap.Raw String Json compare)) :=
-  decode_ignores_other_keys _ Std.TreeMap.Raw.WF.empty "intent" _ (by decide)
+example : decode (Json.obj ((SMap.empty : SMap Json).insert "intent" (Json.str "x"))) =
+    decode (Json.obj (SMap.empty : SMap Json)) :=
+  decode_ignores_other_keys _ SMap.wf_empty "intent" _ (by decide)
 
 theorem optStr_ok (k : String) (o : Option Json) (h : bad o = false) : ∃ x, optStr k o = .ok x := by
   rcases o with _ | _ | _ | _ | _ | _ | _ <;> simp [bad, optStr] at h ⊢

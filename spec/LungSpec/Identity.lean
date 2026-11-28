@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.WorkItem
 /-! # LungSpec.Identity: an identity is a name for a memory (decision 0028, with the registry of 0029)
 
@@ -17,7 +17,7 @@ Proved, each beside a non-vacuity witness: `make_refuses_duplicate`, `make_carri
 
 Not proved: what a scope's bank holds (the memory port, a later slice); that the orientation path exists. -/
 namespace LungSpec.Identity
-open Lean
+open LeanJson.Compat
 
 /-- One registered identity: its name, the profile its instances run, its memory banks, the path of its `AGENTS.md`. -/
 structure Identity where

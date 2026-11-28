@@ -75,8 +75,8 @@ def refusals : List (Case × Refusal) :=
    (⟨"fuse-exponent", item "i" "d" "lung" [], profile (Json.str "1e3") [], none, facts "r4" [] true none⟩, .fuse "1e3")]
 
 /-- The composition written out by hand, each landed function called on its own. The branch's id and the item's decoder are open, so the mutants are two instances of it. -/
-def byHand (branchId : Facts → String) (decode : Lean.Json → Except WorkItem.Refusal WorkItem.Item) (c : Case) : Except Refusal Plan :=
-  match decode (JsonBridge.toLean c.item) with
+def byHand (branchId : Facts → String) (decode : Json → Except WorkItem.Refusal WorkItem.Item) (c : Case) : Except Refusal Plan :=
+  match decode c.item with
   | .error r => .error (.item r)
   | .ok it =>
     match WorkProfile.profileOfClass (JsonBridge.toLean c.profile) c.cls with
