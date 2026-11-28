@@ -137,7 +137,11 @@ export interface TodaySelfHealingIncident {
 export interface TodaySelfHealingAutoRemediation {
   kind: "auto_remediation";
   item_id: string;
+  item_slug: string | null;
+  item_title: string | null;
   supersedes_item_id: string | null;
+  supersedes_item_slug: string | null;
+  supersedes_item_title: string | null;
   resolved_by_item_id: string | null;
   resolved_by_commit: string | null;
   remediation_note: string;
@@ -907,7 +911,11 @@ function decodeTodayData(raw: unknown): TodayData {
           return {
             kind: "auto_remediation" as const,
             item_id: asStr(item.item_id, "item_id"),
+            item_slug: asOptStr(item.item_slug, "item_slug"),
+            item_title: asOptStr(item.item_title, "item_title"),
             supersedes_item_id: asOptStr(item.supersedes_item_id, "supersedes_item_id"),
+            supersedes_item_slug: asOptStr(item.supersedes_item_slug, "supersedes_item_slug"),
+            supersedes_item_title: asOptStr(item.supersedes_item_title, "supersedes_item_title"),
             resolved_by_item_id: asOptStr(item.resolved_by_item_id, "resolved_by_item_id"),
             resolved_by_commit: asOptStr(item.resolved_by_commit, "resolved_by_commit"),
             remediation_note: typeof item.remediation_note === "string" ? item.remediation_note : "",

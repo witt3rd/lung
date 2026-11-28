@@ -148,14 +148,29 @@
     return "warn";
   }
 
+  function friendlyItemLabel(
+    title: string | null | undefined,
+    slug: string | null | undefined,
+    id: string,
+  ): string {
+    const cleanTitle = shortTaskTitle(title);
+    if (cleanTitle) return cleanTitle;
+    if (slug && slug.trim()) return slug.trim();
+    return id;
+  }
+
   function healingTitle(entry: TodaySelfHealingItem): string {
     if (entry.kind === "incident") {
       const fix = entry.resolved_by_commit ? ` -> fixed in ${entry.resolved_by_commit}` : "";
       return `${shortTaskTitle(entry.title)} (${entry.occurrence_count}x)${fix}`;
     }
-    const from = entry.supersedes_item_id ? `${entry.supersedes_item_id} -> ` : "";
+    const targetLabel = friendlyItemLabel(entry.item_title, entry.item_slug, entry.item_id);
+    const fromLabel = entry.supersedes_item_id
+      ? friendlyItemLabel(entry.supersedes_item_title, entry.supersedes_item_slug, entry.supersedes_item_id)
+      : null;
+    const lineage = fromLabel && fromLabel !== targetLabel ? `${fromLabel} -> ${targetLabel}` : targetLabel;
     const commit = entry.resolved_by_commit ? ` (${entry.resolved_by_commit})` : "";
-    return `${from}${entry.item_id}${commit}: ${entry.remediation_note || "auto-remediated"}`;
+    return `${lineage}${commit}: ${entry.remediation_note || "auto-remediated"}`;
   }
 
   async function confirmCancel(id: string) {
@@ -348,7 +363,7 @@
                 <span class="attention-title">{healingTitle(entry)}</span>
               </span>
               <span class="muted mono">
-                {entry.kind === "incident" ? entry.pattern_key : "auto-retry"}
+                {entry.kind === "incident" ? entry.pattern_key : (entry.item_slug || "auto-retry")}
               </span>
             </button>
           </li>

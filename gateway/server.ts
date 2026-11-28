@@ -633,7 +633,11 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
           return {
             kind: "auto_remediation" as const,
             item_id: String(s.item_id ?? ""),
+            item_slug: typeof s.item_slug === "string" ? s.item_slug : null,
+            item_title: typeof s.item_title === "string" ? s.item_title : null,
             supersedes_item_id: typeof s.supersedes_item_id === "string" ? s.supersedes_item_id : null,
+            supersedes_item_slug: typeof s.supersedes_item_slug === "string" ? s.supersedes_item_slug : null,
+            supersedes_item_title: typeof s.supersedes_item_title === "string" ? s.supersedes_item_title : null,
             resolved_by_item_id: typeof s.resolved_by_item_id === "string" ? s.resolved_by_item_id : null,
             resolved_by_commit: typeof s.resolved_by_commit === "string" ? s.resolved_by_commit : null,
             remediation_note: String(s.remediation_note ?? ""),

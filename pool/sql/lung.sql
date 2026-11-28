@@ -356,7 +356,11 @@ begin
       jsonb_build_object(
         'kind', 'auto_remediation',
         'item_id', il.item_id::text,
+        'item_slug', case when v_has_items then (select it.slug from lung.items it where it.item_id = il.item_id) else null end,
+        'item_title', case when v_has_items then (select it.title from lung.items it where it.item_id = il.item_id) else null end,
         'supersedes_item_id', il.supersedes_item_id::text,
+        'supersedes_item_slug', case when v_has_items and il.supersedes_item_id is not null then (select it.slug from lung.items it where it.item_id = il.supersedes_item_id) else null end,
+        'supersedes_item_title', case when v_has_items and il.supersedes_item_id is not null then (select it.title from lung.items it where it.item_id = il.supersedes_item_id) else null end,
         'resolved_by_item_id', il.resolved_by_item_id::text,
         'resolved_by_commit', il.resolved_by_commit,
         'remediation_note', il.remediation_note,
