@@ -5,6 +5,7 @@ import LungSpec.StewardWakes
 import LungSpec.StewardShadow
 import LungSpec.QueueCli
 import LungSpec.Requeue
+import LungSpec.WorkItem
 /-! # LungSpec.StewardRun: `lung-steward` shadow-mode program (self-governance slice 0, part 7)
 
 Pure program over typed `Ports m` for the project steward in **shadow mode**:
@@ -820,6 +821,156 @@ theorem witness_plain_outcome_wake_dispatches :
     budget = some ⟨1000000, 3600⟩ ∧
     freeSlots = 2 ∧
     .sendToPool "it1" ["a.lean"] (StewardWakes.attachSteward "steward_lung" {}) ∈ (stepWake .live [] (.outcomeWake "steward_lung" "i0" 1 "landed" 100) ⟨[], [], [], [], [], []⟩ snap).2 := by
+  decide +kernel
+
+
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
+private theorem pool_raw_mem (l : List (String × Json)) (nd : (l.map Prod.fst).Nodup) (k : String) (v : Json) (mem : (k, v) ∈ l) :
+    WorkItem.raw (Json.mkObj l) k = some v := by
+  have hp : l.Pairwise (fun a b => ¬ compare a.1 b.1 = .eq) := by
+    have := List.pairwise_map.mp nd
+    exact this.imp fun hne heq => hne (Std.LawfulEqCmp.eq_of_compare heq)
+  unfold WorkItem.raw
+  rw [WorkItem.mkObj_get l k v hp mem]
+  rfl
+
+private theorem pool_raw_none (l : List (String × Json)) (k : String) (absent : k ∉ l.map Prod.fst) :
+    WorkItem.raw (Json.mkObj l) k = none := by
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest hne
+    induction rest generalizing m with
+    | nil => rfl
+    | cons p t ih =>
+      rw [List.foldl_cons, ih _ (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have h1 : (SMap.ofList l).get? k = none := by
+    rw [SMap.ofList, go SMap.empty l (fun p hp heq => absent (List.mem_map.2 ⟨p, hp, heq⟩))]
+    rfl
+  unfold WorkItem.raw Json.mkObj Json.getObjVal?
+  simp only [h1]
+  rfl
+
+/-- Formal seam proof: `encodePoolBody` always produces a JSON object that `WorkItem.decode` accepts when `projSlug` is a valid project name. -/
+theorem decode_encodePoolBody (wi : WakeInput) (itemUuid slug title : String) (files deps : List String)
+    (priority : Nat) (goalSlug initiativeSlug replyTo : String) (retryOf : Option String := none)
+    (hproj : WorkItem.validProject (if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung") = true) :
+    WorkItem.decode (encodePoolBody wi itemUuid slug title files deps priority goalSlug initiativeSlug replyTo retryOf) =
+      .ok { intent := title
+          , doneWhen := "implemented cleanly, zero warnings, Tier 1 green"
+          , files := some (if files.isEmpty then "discover" else ",".intercalate files)
+          , project := if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung"
+          , mock := none
+          , routeClass := none
+          , routeReasoning := none } := by
+  unfold encodePoolBody
+  dsimp only
+  let projSlug := if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung"
+  let filesStr := if files.isEmpty then "discover" else ",".intercalate files
+  let filesJson : Json := if files.isEmpty then .str "discover" else .str (",".intercalate files)
+  have hfilesJson : filesJson = .str filesStr := by
+    dsimp [filesJson, filesStr]
+    split <;> rfl
+  let base : List (String × Json) := [
+    ("project", .str projSlug),
+    ("project_id", .str wi.projectId),
+    ("item_id", .str itemUuid),
+    ("title", .str title),
+    ("intent", .str title),
+    ("done_when", .str "implemented cleanly, zero warnings, Tier 1 green"),
+    ("files", filesJson),
+    ("keys", Json.arr (files.map fun f => Json.str s!"file:{f}").toArray),
+    ("deps", Json.arr (deps.map Json.str).toArray),
+    ("priority", toJson priority),
+    ("reply_to", .str replyTo),
+    ("class", .str "impl"),
+    ("needs", Json.arr #[.str "lean"]),
+    ("retries", toJson 1)
+  ]
+  let goalF : List (String × Json) := if goalSlug == "" then [] else [("goal", .str goalSlug)]
+  let initF : List (String × Json) := if initiativeSlug == "" then [] else [("initiative", .str initiativeSlug)]
+  let retryF : List (String × Json) := match retryOf with | some r => [("retry_of", .str r)] | none => []
+  let members := base ++ goalF ++ initF ++ retryF
+  have hkeys_eq : members.map Prod.fst =
+      ["project", "project_id", "item_id", "title", "intent", "done_when", "files", "keys", "deps", "priority", "reply_to", "class", "needs", "retries"] ++
+      (if goalSlug == "" then [] else ["goal"]) ++
+      (if initiativeSlug == "" then [] else ["initiative"]) ++
+      (match retryOf with | some _ => ["retry_of"] | none => []) := by
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;>
+      simp [members, base, goalF, initF, retryF, hg, hi]
+  have hnd : (members.map Prod.fst).Nodup := by
+    rw [hkeys_eq]
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> simp [hg, hi] <;> decide
+  have h_intent : WorkItem.raw (Json.mkObj members) "intent" = some (Json.str title) :=
+    pool_raw_mem members hnd "intent" (Json.str title) (by simp [members, base])
+  have h_done : WorkItem.raw (Json.mkObj members) "done_when" = some (Json.str "implemented cleanly, zero warnings, Tier 1 green") :=
+    pool_raw_mem members hnd "done_when" _ (by simp [members, base])
+  have h_proj : WorkItem.raw (Json.mkObj members) "project" = some (Json.str projSlug) :=
+    pool_raw_mem members hnd "project" (Json.str projSlug) (by simp [members, base])
+  have h_files : WorkItem.raw (Json.mkObj members) "files" = some (Json.str filesStr) := by
+    rw [← hfilesJson]
+    exact pool_raw_mem members hnd "files" filesJson (by simp [members, base])
+  have h_mock : WorkItem.raw (Json.mkObj members) "mock" = none := by
+    apply pool_raw_none members "mock"
+    rw [hkeys_eq]
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> simp [hg, hi]
+  have h_rc : WorkItem.raw (Json.mkObj members) "route_class" = none := by
+    apply pool_raw_none members "route_class"
+    rw [hkeys_eq]
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> simp [hg, hi]
+  have h_rr : WorkItem.raw (Json.mkObj members) "route_reasoning" = none := by
+    apply pool_raw_none members "route_reasoning"
+    rw [hkeys_eq]
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> simp [hg, hi]
+  change WorkItem.decode (Json.mkObj members) = _
+  have hobj : WorkItem.decode (Json.mkObj members) = WorkItem.decodeFields (WorkItem.raw (Json.mkObj members)) := rfl
+  rw [hobj]
+  unfold WorkItem.decodeFields
+  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr]
+  simp only [WorkItem.reqStr, WorkItem.reqProject, WorkItem.optStr, projSlug, filesStr, hproj]
+  rfl
+
+/-- Non-vacuity witness: `encodePoolBody` with files, goal, initiative, `retry_of`, and `steward:lung` decodes via `WorkItem.decode`. -/
+theorem witness_decode_encodePoolBody_full :
+    let wi : WakeInput := { sampleWakeInput with wake := .outcomeWake "steward:lung" "i0" 1 "landed" 100 }
+    WorkItem.decode (encodePoolBody wi "u1" "it1" "Item 1" ["a.lean", "b.lean"] ["d1"] 1 "g1" "init1" "steward:lung" (some "r0")) =
+      .ok { intent := "Item 1"
+          , doneWhen := "implemented cleanly, zero warnings, Tier 1 green"
+          , files := some "a.lean,b.lean"
+          , project := "lung"
+          , mock := none
+          , routeClass := none
+          , routeReasoning := none } := by
+  dsimp only
+  rw [decode_encodePoolBody _ "u1" "it1" "Item 1" ["a.lean", "b.lean"] ["d1"] 1 "g1" "init1" "steward:lung" (some "r0") (by decide +kernel)]
+  simp
+  decide +kernel
+
+/-- Non-vacuity witness: `encodePoolBody` with empty files, empty goal/initiative, `retryOf = none`, and non-prefixed steward decodes to `files := some "discover"` and `project := "lung"`. -/
+theorem witness_decode_encodePoolBody_minimal :
+    WorkItem.decode (encodePoolBody sampleWakeInput "u1" "it1" "Item 1" [] [] 0 "" "" "steward_lung" none) =
+      .ok { intent := "Item 1"
+          , doneWhen := "implemented cleanly, zero warnings, Tier 1 green"
+          , files := some "discover"
+          , project := "lung"
+          , mock := none
+          , routeClass := none
+          , routeReasoning := none } := by
+  rw [decode_encodePoolBody sampleWakeInput "u1" "it1" "Item 1" [] [] 0 "" "" "steward_lung" none (by decide +kernel)]
+  simp [sampleWakeInput]
   decide +kernel
 
 end LungSpec.StewardRun
