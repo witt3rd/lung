@@ -68,7 +68,7 @@ def ports (c : Conn) : Ports IO where
     let sql :=
       "select json_build_object('free_slots', greatest(0, " ++
       "coalesce((select sum(greatest(1, coalesce((hp.limits->>'slots')::int, (hp.limits->>'lanes')::int, 1))) from lung.host_profiles hp), 0) - " ++
-      "(select count(*)::int from lung.hold h where h.q = :'q')))::text"
+      "(select count(*)::int from pgmq.q_pool q join lung.hold h on h.q = :'q' and h.msg_id = q.msg_id and h.gen = q.read_ct where q.vt > clock_timestamp())))::text"
     match ← run c sql [("q", q)] with
     | .error e => pure (.error e)
     | .ok out => pure (.ok (LungSpec.QueueCli.rows out).head?)

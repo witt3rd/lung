@@ -255,12 +255,16 @@ def isMechanicalBlock (kind : String) : Bool :=
 /-- Encode a pool work-item body tagging `goal`, `initiative`, `item_id`, `title`, and `reply_to`. -/
 def encodePoolBody (wi : WakeInput) (itemUuid _slug : String) (title : String) (files deps : List String)
     (priority : Nat) (goalSlug initiativeSlug replyTo : String) (retryOf : Option String := none) : Json :=
+  let projSlug := if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung"
+  let filesJson : Json := if files.isEmpty then .str "discover" else .str (",".intercalate files)
   let base : List (String × Json) := [
+    ("project", .str projSlug),
     ("project_id", .str wi.projectId),
     ("item_id", .str itemUuid),
     ("title", .str title),
     ("intent", .str title),
-    ("files", Json.arr (files.map Json.str).toArray),
+    ("done_when", .str "implemented cleanly, zero warnings, Tier 1 green"),
+    ("files", filesJson),
     ("keys", Json.arr (files.map fun f => Json.str s!"file:{f}").toArray),
     ("deps", Json.arr (deps.map Json.str).toArray),
     ("priority", toJson priority),
