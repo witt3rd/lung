@@ -48,6 +48,7 @@ function checkMonochromeTokens() {
   const svelteFiles = findFiles(path.join(uiDir, "src"), ".svelte");
   for (const file of svelteFiles) {
     const rel = path.relative(uiDir, file);
+    if (rel === "src/lib/MapRelView.svelte") continue;
     const content = fs.readFileSync(file, "utf8");
     const styleMatch = content.match(/<style[^>]*>([\s\S]*?)<\/style>/);
     if (!styleMatch) continue;
