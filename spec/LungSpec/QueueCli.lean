@@ -126,18 +126,19 @@ inductive Cmd where
   | hosts (asJson : Bool) (hostId : Option String)
   | hostsImport (filePath : String)
   | projectInit (filePath : String)
+  | doctor (asJson : Bool)
   | ping
   deriving Repr
 
 /-- The word that names the command. -/
 def Cmd.word : Cmd → String
   | .send .. => "send" | .claim .. => "claim" | .renew .. => "renew" | .finish .. => "finish" | .snapshot .. => "snapshot" | .outcomes .. => "outcomes"
-  | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .blocks .. => "blocks" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .todaySummary .. => "today-summary" | .itemsPage .. => "items-page" | .health .. => "health" | .register .. => "register" | .registerImport .. => "register" | .providers .. => "providers" | .providersImport .. => "providers" | .stewardReport .. => "steward-report" | .decisions .. => "decisions" | .decisionsImport .. => "decisions" | .hosts .. => "hosts" | .hostsImport .. => "hosts" | .projectInit .. => "project-init" | .ping => "ping"
+  | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .blocks .. => "blocks" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .todaySummary .. => "today-summary" | .itemsPage .. => "items-page" | .health .. => "health" | .register .. => "register" | .registerImport .. => "register" | .providers .. => "providers" | .providersImport .. => "providers" | .stewardReport .. => "steward-report" | .decisions .. => "decisions" | .decisionsImport .. => "decisions" | .hosts .. => "hosts" | .hostsImport .. => "hosts" | .projectInit .. => "project-init" | .doctor .. => "doctor" | .ping => "ping"
 
 /-- The verbs, in the usage text's order. -/
-def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "today-summary", "items-page", "health", "register", "providers", "steward-report", "decisions", "hosts", "project-init", "ping"]
+def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "today-summary", "items-page", "health", "register", "providers", "steward-report", "decisions", "hosts", "project-init", "doctor", "ping"]
 
-def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | hosts [--json] [HOST_ID] | hosts import FILE | project-init FILE | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
+def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | hosts [--json] [HOST_ID] | hosts import FILE | project-init FILE | doctor [--json] | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
 
 /-- A line the tool will not run. -/
 inductive Refusal where
@@ -274,6 +275,8 @@ def parse : List String → Except Refusal Cmd
   | "decisions" :: rest => parseDecisions rest
   | "hosts" :: rest => parseHosts rest
   | ["project-init", p] => pure (.projectInit p)
+  | ["doctor"] => pure (.doctor false)
+  | ["doctor", "--json"] => pure (.doctor true)
   | ["ping"] => pure .ping
   | _ => .error .usage
 
@@ -407,6 +410,8 @@ theorem parse_word (args : List String) (c : Cmd) (h : parse args = .ok c) : arg
     simp [parseHosts_word rest c h]
   · cases h; rfl
   · cases h; rfl
+  · cases h; rfl
+  · cases h; rfl
   · cases h
 
 /-- A word that names no command is a usage refusal, whatever follows it. -/
@@ -434,6 +439,9 @@ theorem parse_hosts_import : parse ["hosts", "import", "host.json"] = .ok (.host
 theorem parse_hosts_import_missing : parse ["hosts", "import"] = .error .usage := rfl
 theorem parse_project_init : parse ["project-init", "proj.json"] = .ok (.projectInit "proj.json") := rfl
 theorem parse_project_init_missing : parse ["project-init"] = .error .usage := rfl
+theorem parse_doctor : parse ["doctor"] = .ok (.doctor false) := rfl
+theorem parse_doctor_json : parse ["doctor", "--json"] = .ok (.doctor true) := rfl
+theorem parse_doctor_bad : parse ["doctor", "--bogus"] = .error .usage := rfl
 theorem parse_snapshot : parse ["snapshot", "pool"] = .ok (.snapshot "pool") := rfl
 theorem parse_outcomes : parse ["outcomes", "pool"] = .ok (.outcomes "pool") := rfl
 theorem parse_open : parse ["open", "pool"] = .ok (.open_ "pool") := rfl
@@ -520,6 +528,7 @@ structure Handlers (α : Type) where
   hosts : Bool → Option String → α
   hostsImport : String → α
   projectInit : String → α
+  doctor : Bool → α
   ping : α
 
 def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
@@ -549,10 +558,11 @@ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .hosts j hid => h.hosts j hid
   | .hostsImport p => h.hostsImport p
   | .projectInit p => h.projectInit p
+  | .doctor j => h.doctor j
   | .ping => h.ping
 
 /-- The handlers that rebuild the command: a handler gets exactly the fields the line carried. -/
-def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .blocks, .fleetView, .fleetPublish, .todaySummary, .itemsPage, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .hosts, .hostsImport, .projectInit, .ping⟩
+def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .blocks, .fleetView, .fleetPublish, .todaySummary, .itemsPage, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .hosts, .hostsImport, .projectInit, .doctor, .ping⟩
 
 theorem dispatch_id (c : Cmd) : c.dispatch Handlers.id = c := by
   cases c <;> rfl

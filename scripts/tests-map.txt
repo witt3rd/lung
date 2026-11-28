@@ -9,6 +9,7 @@ scripts/test_core_gate.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-ser
 scripts/test_core_recover.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_decisions.sh: .land/tool/lib/ran.sh bin:lung-queue docs/decisions/ pool/PGIMAGE.plain pool/sql/decisions.sql
+scripts/test_doctor.sh: .land/tool/lib/ran.sh bin:lung-queue
 scripts/test_fleet_publish.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/mock-serve.sh
 scripts/test_fleet_view.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/golden/ scripts/golden/fleet_view.json
 scripts/test_gateway_read.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-queue gateway/server.ts

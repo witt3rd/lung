@@ -13,6 +13,7 @@ import LungSpec.StewardAgreement
 import LungSpec.DecisionsRun
 import LungSpec.HostProfileDb
 import LungSpec.ProjectInit
+import LungSpec.Doctor
 import LungSpec.StateVersion
 import Lung.Http
 import Std.Time
@@ -310,6 +311,32 @@ def projectInitPorts (c : Conn) : LungSpec.ProjectInit.Ports IO where
   out := IO.println
   errLine := IO.eprintln
 
+private def hasCopilotLoginFile : IO Bool := do
+  let prof := (LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_AUTH_PROFILE")).getD "default"
+  let home := LungSpec.ServeRun.homeOf (LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_HOME")) (← IO.getEnv "HOME")
+  let oauthDir := (LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_OAUTH_DIR")).getD s!"{home}/oauth"
+  let path := System.FilePath.mk s!"{oauthDir}/{prof}.json"
+  path.pathExists
+
+private def readDoctorHostId : IO (Option String) := do
+  match LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_HOST") with
+  | some h => pure (some h)
+  | none =>
+    let out ← (do pure (some (← IO.Process.output { cmd := "hostname", args := #["-s"] }).stdout)) <|> pure none
+    pure (out.bind fun s => LungSpec.QueueCli.nonEmpty (some s.trimAscii.toString))
+
+/-- The ports of `LungSpec.Doctor`: runs one read-only diagnostic SQL query and inspects credential env/OAuth existence. -/
+def doctorPorts (c : Conn) : LungSpec.Doctor.Ports IO where
+  probeDb := run c LungSpec.Doctor.probeSql []
+  readCredEnv := do
+    let hasLung := (LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_API_KEY")).isSome
+    let hasOr := (LungSpec.QueueCli.nonEmpty (← IO.getEnv "OPENROUTER_API_KEY")).isSome
+    let hasCopilot ← hasCopilotLoginFile
+    pure (hasLung, hasOr, hasCopilot)
+  readHostId := readDoctorHostId
+  out := IO.println
+  errLine := IO.eprintln
+
 def cancel (c : Conn) (q id : String) : IO (Except Err Bool) := yes c "select lung.cancel(:'q', :'id')" [("q", q), ("id", id)]
 def release (c : Conn) (q : String) (msg : Nat) : IO (Except Err Bool) := yes c "select lung.release(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
 def closeQueue (c : Conn) (q : String) : IO (Except Err Bool) := yes c "select lung.close_queue(:'q')" [("q", q)]
@@ -395,6 +422,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   hosts asJson hid := (LungSpec.HostProfileDb.runHosts (hostsPorts c) asJson hid).map Nat.toUInt32
   hostsImport p := (LungSpec.HostProfileDb.runImport (hostsPorts c) p).map Nat.toUInt32
   projectInit p := (LungSpec.ProjectInit.runProjectInit (projectInitPorts c) p).map Nat.toUInt32
+  doctor asJson := (LungSpec.Doctor.runDoctor (doctorPorts c) asJson).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=
