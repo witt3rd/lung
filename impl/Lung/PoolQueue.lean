@@ -12,6 +12,7 @@ import LungSpec.ProviderConfig
 import LungSpec.StewardAgreement
 import LungSpec.DecisionsRun
 import LungSpec.HostProfileDb
+import LungSpec.ProjectInit
 import LungSpec.StateVersion
 import Lung.Http
 import Std.Time
@@ -302,6 +303,13 @@ def decisionsPorts (c : Conn) : LungSpec.DecisionsRun.Ports IO where
   out := IO.println
   errLine := IO.eprintln
 
+/-- The ports of `LungSpec.ProjectInit`: reads a project-init JSON file and executes transactional SQL. -/
+def projectInitPorts (c : Conn) : LungSpec.ProjectInit.Ports IO where
+  readFile path := attempt (IO.FS.readFile path)
+  execSql sql := run c sql []
+  out := IO.println
+  errLine := IO.eprintln
+
 def cancel (c : Conn) (q id : String) : IO (Except Err Bool) := yes c "select lung.cancel(:'q', :'id')" [("q", q), ("id", id)]
 def release (c : Conn) (q : String) (msg : Nat) : IO (Except Err Bool) := yes c "select lung.release(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
 def closeQueue (c : Conn) (q : String) : IO (Except Err Bool) := yes c "select lung.close_queue(:'q')" [("q", q)]
@@ -386,6 +394,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   decisionsImport p := (LungSpec.DecisionsRun.runImport (decisionsPorts c) p).map Nat.toUInt32
   hosts asJson hid := (LungSpec.HostProfileDb.runHosts (hostsPorts c) asJson hid).map Nat.toUInt32
   hostsImport p := (LungSpec.HostProfileDb.runImport (hostsPorts c) p).map Nat.toUInt32
+  projectInit p := (LungSpec.ProjectInit.runProjectInit (projectInitPorts c) p).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=
