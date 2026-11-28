@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Clean-room end-to-end test:
+# 1. Spin up blank Postgres container (destroyed in trap),
+# 2. Run one-command db bootstrap (`pool/db-bootstrap`: migrations + grants + queues),
+# 3. Verify idempotency of `pool/db-bootstrap` and least-privilege role grants (`h_worker` in `lung_host`),
+# 4. Seed 1 ready item (+ project, goal, active initiative, host_profiles, provider budget),
+# 5. Fire `lung-steward` on a wake -> dispatches the ready item to `pool` and marks it `queued`,
+# 6. Fire `lung-dispatch tick` as `h_worker` -> claims the dispatched item cleanly with valid `WorkItem` body.
+export LC_ALL=C
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. .land/tool/lib/ran.sh
+
+D=$PWD/.lake/build/bin/lung-dispatch
+Q=$PWD/.lake/build/bin/lung-queue
+S=$PWD/.lake/build/bin/lung-steward
+T=$(mktemp -d "${TMPDIR:-/tmp}/lung-cleanroom-db-bootstrap.XXXXXX")
+IMG=$(cat pool/PGIMAGE)
+IMG_PLAIN=$(cat pool/PGIMAGE.plain)
+ID="lung-cleanroom-db-$$"
+CID=
+cleanup() {
+  trap - EXIT INT TERM HUP
+  if [ -n "$CID" ]; then
+    docker rm -f -v "$ID" >/dev/null 2>&1 || true
+    docker volume rm "$ID-data" >/dev/null 2>&1 || true
+  fi
+  rm -rf -- "$T"
+}
+trap cleanup EXIT
+trap 'exit 143' INT TERM HUP
+
+fail() { echo "tier1: cleanroom-db-bootstrap: $1" >&2; [ ! -f "$T/err" ] || sed 's/^/     | /' "$T/err" >&2; exit 1; }
+mkdir -p "$T/bin" "$T/home"
+
+USE_IMG=
+if command -v docker >/dev/null 2>&1; then
+  if docker image inspect "$IMG" >/dev/null 2>&1; then
+    USE_IMG="$IMG"
+  elif docker image inspect "$IMG_PLAIN" >/dev/null 2>&1; then
+    USE_IMG="$IMG_PLAIN"
+  else
+    USE_IMG=$(docker images --digests --format '{{.Repository}}@{{.Digest}}' | grep -E '^(ghcr.io/pgmq/pg17-pgmq|pgvector/pgvector)@sha256:' | head -n1 || true)
+  fi
+fi
+[ -n "$USE_IMG" ] || fail "docker or pinned Postgres image not available"
+
+pw=$(openssl rand -hex 16)
+umask 077; echo "POSTGRES_PASSWORD=$pw" > "$T/env"
+docker volume create "$ID-data" >/dev/null || fail "docker volume create failed"
+docker run -d --name "$ID" --env-file "$T/env" --memory 512m --cpus 2 --shm-size 128m -v "$ID-data:/var/lib/postgresql/data" "$USE_IMG" >/dev/null || fail "docker run failed"
+CID=1
+for _ in $(seq 120); do docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
+docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 || fail "scratch postgres failed to become ready"
+
+cat > "$T/bin/psql-admin" <<PSQL
+#!/bin/sh
+exec docker exec -i "$ID" psql -U postgres -d postgres "\$@"
+PSQL
+chmod +x "$T/bin/psql-admin"
+
+# 1. One-command db bootstrap (migrations + grants + queues) and idempotent re-run
+LUNG_POOL_HOST=localhost LUNG_POOL_DB=postgres LUNG_POOL_USER=postgres LUNG_POOL_PSQL="$T/bin/psql-admin"   pool/db-bootstrap >/dev/null && ran_case || fail "pool/db-bootstrap failed on blank Postgres"
+LUNG_POOL_HOST=localhost LUNG_POOL_DB=postgres LUNG_POOL_USER=postgres LUNG_POOL_PSQL="$T/bin/psql-admin"   pool/db-bootstrap >/dev/null && ran_case || fail "pool/db-bootstrap second run (idempotency) failed"
+
+# Verify tables, grants, and queues exist
+tbl_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles','incidents','incident_occurrences','item_lineage','projects');")
+[ "$tbl_cnt" = "19" ] && ran_case || fail "expected 19 tables in lung schema, got $tbl_cnt"
+
+# Create non-superuser worker role `h_worker` in `lung_host`
+worker_pw=$(openssl rand -hex 12)
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null <<SQL
+create role h_worker login password '$worker_pw' in role lung_host;
+SQL
+
+cat > "$T/bin/psql-worker" <<PSQL
+#!/bin/sh
+exec docker exec -i "$ID" env PGPASSWORD="$worker_pw" psql -U h_worker -d postgres "\$@"
+PSQL
+chmod +x "$T/bin/psql-worker"
+
+# Verify least-privilege: worker cannot read lung.items directly, but can ping/snapshot
+if docker exec "$ID" env PGPASSWORD="$worker_pw" psql -X -qtA -U h_worker -d postgres -c "select count(*) from lung.items;" >/dev/null 2>&1; then
+  fail "h_worker should not have direct SELECT on lung.items"
+fi
+ran_case
+
+# 2. Seed 1 ready item (+ project, goal, active initiative, host_profiles, budget)
+PROJ="00000000-0000-7000-8000-000000000001"
+GOAL="00000000-0000-7000-8000-000000000101"
+INIT="00000000-0000-7000-8000-000000000201"
+IT1="00000000-0000-7000-8000-000000000301"
+
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
+insert into lung.projects (project_id, slug, name, problem_statement)
+values ('$PROJ', 'lung', 'Lung', 'Verify cleanroom db bootstrap end-to-end');
+insert into lung.host_profiles (host_id, limits)
+values ('worker', '{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"slots":2,"claim_reserve_gb":0}'::jsonb);
+insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version)
+values ('00000000-0000-7000-8000-000000000701', '$PROJ', 'operator', 'upsert_provider', '{"budget_amount_pico":1000000,"budget_window_s":3600}'::jsonb, 1);
+insert into lung.goals (goal_id, project_id, slug, title, metric, target, priority)
+values ('$GOAL', '$PROJ', 'g-boot', 'Cleanroom Bootstrap', 'boot', 1, 1);
+insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status, next_step, priority)
+values ('$INIT', '$PROJ', '$GOAL', 'init-boot', 'Bootstrap Initiative', 'active', 'dispatch_ready', 1);
+insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority)
+values ('$IT1', '$PROJ', '$INIT', 'item-ready-1', 'Ready Item One', 'ready', array['spec/LungSpec/StewardRun.lean'], 1);
+SQL
+ran_case
+
+# 3. Fire lung-steward on a wake -> dispatches the 1 ready item to `pool`
+jq -n '{id:"worker", queue:{host:"localhost", port:5432, db:"postgres"}, labels:["lean"], quantum:600, patience:120, pressureCeil:1000000, memCeil:1000000, diskFloorGB:0, memFloorGB:0, sysCpuCeil:1000000, sysMemCeil:1000000, claim_reserve_gb:0}' > "$T/profile.json"
+cat > "$T/wake.json" <<EOF
+{"kind":"timer_wake","steward":"steward:lung","project_id":"$PROJ","period":60,"slot":1,"deliberate_quiet":true}
+EOF
+
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-admin" "$S" --wake-file "$T/wake.json" > "$T/out" 2> "$T/err" || rc=$?
+[ "$rc" = 0 ] && jq -e '.mode == "live" and .dispatched == 1' "$T/out" >/dev/null && ran_case || fail "lung-steward failed to dispatch ready item (rc=$rc, out=$(cat "$T/out"))"
+
+st1=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT1';")
+[ "$st1" = "queued" ] && ran_case || fail "expected item status 'queued', got '$st1'"
+
+# 4. Fire lung-dispatch tick as h_worker -> claims the item cleanly
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-worker" "$D" tick "$T/profile.json" pool 120 > "$T/claim.out" 2> "$T/err" || rc=$?
+[ "$rc" = 0 ] && jq -e '.claimed == "item-ready-1" and .host == "worker" and .gen == 1 and .body.item_id == "'"$IT1"'" and .body.project == "lung"' "$T/claim.out" >/dev/null && ran_case || fail "lung-dispatch failed to claim item cleanly (rc=$rc, out=$(cat "$T/claim.out"))"
+
+# Verify snapshot shows item held by worker (invisible)
+vis=$(env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-worker" "$Q" snapshot pool | jq -r 'select(.body.id == "item-ready-1") | (.host + "/" + (.visible|tostring))')
+[ "$vis" = "worker/false" ] && ran_case || fail "expected worker/false in snapshot, got '$vis'"
+
+ran_done test_cleanroom_db_bootstrap

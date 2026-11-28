@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# pool/db-bootstrap: one-command clean-room Postgres bootstrap (migrations + grants + queues).
+# Usage:
+#   LUNG_POOL_HOST=... [LUNG_POOL_PORT=5432] [LUNG_POOL_DB=lungpool] [LUNG_POOL_USER=postgres] \
+#   [LUNG_POOL_PSQL=...] [LUNG_BOOTSTRAP_PLAIN=1] [LUNG_BOOTSTRAP_QUEUES="pool inbox_owner"] \
+#   pool/db-bootstrap
+# Idempotent: safe to re-run against an existing database.
+# Applies:
+#   1. pgmq (create extension pgmq, or pool/sql/pgmq.sql when extension is unavailable or --plain / LUNG_BOOTSTRAP_PLAIN=1)
+#   2. pool/sql/lung.sql, plan.sql, provider_config.sql, steward_shadow.sql, decisions.sql, projects.sql
+#   3. pool/migrations/0002_host_profiles.json, 0003_outcome_indexes.json, 0004_incidents_lineage.json, 0005_projects.json
+#   4. pool/sql/grants.sql (overridable host_grp/door_grp/admin_grp/view_grp)
+#   5. lung.open_queue(q) for each queue in LUNG_BOOTSTRAP_QUEUES (default: "pool inbox_owner")
+export LC_ALL=C
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+PLAIN=${LUNG_BOOTSTRAP_PLAIN:-}
+QUEUES=${LUNG_BOOTSTRAP_QUEUES:-"pool inbox_owner"}
+for a in "$@"; do
+  case "$a" in
+    --plain) PLAIN=1 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    *) echo "db-bootstrap: unknown argument: $a" >&2; exit 2 ;;
+  esac
+done
+
+HOME_=${LUNG_HOME:-$HOME/.lung}
+[ ! -r "$HOME_/pool.env" ] || . "$HOME_/pool.env"
+export PGHOST=${LUNG_POOL_HOST:-${PGHOST:-}}
+export PGPORT=${LUNG_POOL_PORT:-${PGPORT:-5432}}
+export PGDATABASE=${LUNG_POOL_DB:-${PGDATABASE:-lungpool}}
+export PGUSER=${LUNG_POOL_USER:-${PGUSER:-postgres}}
+export PGCONNECT_TIMEOUT=${PGCONNECT_TIMEOUT:-5}
+[ -n "${PGPASSWORD:-}" ] || [ -z "${PGPASSFILE:-$HOME_/pool.pgpass}" ] || [ ! -r "${PGPASSFILE:-$HOME_/pool.pgpass}" ] || export PGPASSFILE=${PGPASSFILE:-$HOME_/pool.pgpass}
+
+[ -n "$PGHOST" ] || [ -n "${LUNG_POOL_PSQL:-}" ] || { echo "db-bootstrap: no database host: set LUNG_POOL_HOST or PGHOST (or LUNG_POOL_PSQL)" >&2; exit 2; }
+read -r -a PSQL <<<"${LUNG_POOL_PSQL:-psql}"
+run_psql() { "${PSQL[@]}" -X -qtA -v ON_ERROR_STOP=1 "$@"; }
+
+# 1. pgmq (extension when available unless --plain; plain SQL fallback otherwise; idempotent if pgmq.meta already exists)
+has_pgmq=$(run_psql -c "select count(*) from pg_tables where schemaname = 'pgmq' and tablename = 'meta';" || echo 0)
+if [ "$has_pgmq" = "0" ]; then
+  if [ -n "$PLAIN" ]; then
+    run_psql < "$HERE/sql/pgmq.sql" >/dev/null
+  else
+    has_ext=$(run_psql -c "select count(*) from pg_available_extensions where name = 'pgmq';" || echo 0)
+    if [ "$has_ext" = "1" ]; then
+      run_psql -c "create extension if not exists pgmq;" >/dev/null
+    else
+      run_psql < "$HERE/sql/pgmq.sql" >/dev/null
+    fi
+  fi
+fi
+
+# 2. Core SQL schemas & functions
+for f in lung.sql plan.sql provider_config.sql steward_shadow.sql decisions.sql projects.sql; do
+  run_psql < "$HERE/sql/$f" >/dev/null
+done
+
+# 3. Additive JSON migrations (beyond 0001_plan_init which plan.sql covers)
+for m in "$HERE"/migrations/000[2-9]_*.json "$HERE"/migrations/00[1-9][0-9]_*.json; do
+  [ -e "$m" ] || continue
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$m" | run_psql >/dev/null
+done
+
+# 4. Role & function grants
+grant_vars=()
+[ -z "${LUNG_HOST_GRP:-}" ] || grant_vars+=(-v "host_grp=$LUNG_HOST_GRP")
+[ -z "${LUNG_DOOR_GRP:-}" ] || grant_vars+=(-v "door_grp=$LUNG_DOOR_GRP")
+[ -z "${LUNG_ADMIN_GRP:-}" ] || grant_vars+=(-v "admin_grp=$LUNG_ADMIN_GRP")
+[ -z "${LUNG_VIEW_GRP:-}" ] || grant_vars+=(-v "view_grp=$LUNG_VIEW_GRP")
+run_psql "${grant_vars[@]}" < "$HERE/sql/grants.sql" >/dev/null
+
+# 5. Queues
+for q in $QUEUES; do
+  printf '%s\n' "select lung.open_queue(:'q');" | run_psql -v "q=$q" >/dev/null
+done
