@@ -62,6 +62,8 @@ fi
 docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < pool/sql/lung.sql >/dev/null || fail "lung.sql failed"
 docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < pool/sql/plan.sql >/dev/null || fail "plan.sql failed"
 docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < pool/sql/steward_shadow.sql >/dev/null || fail "steward_shadow.sql failed"
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < pool/sql/provider_config.sql >/dev/null || fail "provider_config.sql failed"
+python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' pool/migrations/0002_host_profiles.json | docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "0002_host_profiles failed"
 python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' pool/migrations/0004_incidents_lineage.json | docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "0004_incidents_lineage failed"
 
 cat > "$T/bin/psql" <<PSQL
@@ -85,8 +87,14 @@ IT1="00000000-0000-7000-8000-000000000301"
 IT2="00000000-0000-7000-8000-000000000302"
 IT3="00000000-0000-7000-8000-000000000303"
 
-# Seed goal, active initiative, and 3 items: item-1 ready, item-2 depends on item-1, item-3 ready (separate file)
+# Seed host_profiles, provider history budget, goal, active initiative, and 3 items: item-1 ready, item-2 depends on item-1, item-3 ready (separate file)
 docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
+insert into lung.host_profiles (host_id, limits)
+values
+  ('h1', '{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"slots":2,"claim_reserve_gb":0}'::jsonb),
+  ('h2', '{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"slots":2,"claim_reserve_gb":0}'::jsonb);
+insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version)
+values ('00000000-0000-7000-8000-000000000701', '$PROJ', 'operator', 'upsert_provider', '{"budget_amount_pico":1000000,"budget_window_s":3600}'::jsonb, 1);
 insert into lung.goals (goal_id, project_id, slug, title, metric, target, priority)
 values ('$GOAL', '$PROJ', 'g-cov', 'Coverage', 'cover', 90, 1);
 insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status, next_step, priority, updated_at)
@@ -115,18 +123,18 @@ st2=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from l
 rcnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.steward_reports where project_id = '$PROJ';")
 [ "$st1" = "queued" ] && [ "$st2" = "ready" ] && [ "$rcnt" = "1" ] && ran_case || fail "status/report mismatch: st1=$st1 st2=$st2 rcnt=$rcnt"
 
-# 2. Claim & land item-1 -> outcomeWake -> item-1 becomes landed, item-2 is dispatched, initiatives.updated_at advances
+# 2. Claim & land item-1 -> plain outcome_wake (NO budget_amount_pico or free_slots in wake JSON) -> reads Postgres budget & live fleet free_slots -> item-1 becomes landed, item-2 is dispatched, initiatives.updated_at advances
 cl1=$(runq claim pool "item-1" 30)
 m1=$(jq -r '.msg_id' <<<"$cl1"); g1=$(jq -r '.gen' <<<"$cl1")
 runq finish pool "$m1" "$g1" '{"outcome":"landed","kind":"verified"}' >/dev/null
 cat > "$T/wake2.json" <<EOF
-{"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"item-1","gen":1,"outcome_kind":"landed","at_us":2000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+{"kind":"outcome_wake","to":"steward_lung","steward":"steward_lung","project":"lung","project_id":"$PROJ","item_id":"item-1","gen":1,"outcome_kind":"landed","at_us":2000,"deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":1}
 EOF
 rc=0; runs --wake-file "$T/wake2.json" || rc=$?
 st1_after=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT1';")
 st2_after=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT2';")
 ini_upd=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select (updated_at > '2026-01-01T00:00:00Z'::timestamptz)::text from lung.initiatives where initiative_id = '$INIT';")
-[ "$rc" = 0 ] && [ "$st1_after" = "landed" ] && [ "$st2_after" = "queued" ] && [ "$ini_upd" = "true" ] && ran_case || fail "landed+dispatch failed: rc=$rc st1=$st1_after st2=$st2_after ini_upd=$ini_upd"
+[ "$rc" = 0 ] && jq -e '.dispatched == 1' "$T/out" >/dev/null && [ "$st1_after" = "landed" ] && [ "$st2_after" = "queued" ] && [ "$ini_upd" = "true" ] && ran_case || fail "landed+dispatch failed: rc=$rc st1=$st1_after st2=$st2_after ini_upd=$ini_upd out=$(cat "$T/out")"
 
 # 3. Mechanical block (runFailed) on item-2 -> auto-requeue item-2-retry + item_lineage row
 cl2=$(runq claim pool "item-2" 30)

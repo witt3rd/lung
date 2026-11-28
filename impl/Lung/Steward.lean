@@ -46,6 +46,32 @@ def ports (c : Conn) : Ports IO where
   querySeenWakes pid := queryRows c
     "select distinct wake_id from lung.steward_shadow_proposals where project_id = :'project_id'::uuid"
     [("project_id", pid)]
+  queryProjectBudget pid := do
+    let sql :=
+      "select json_build_object(" ++
+      "'amount_pico', coalesce(" ++
+      "(select (h.payload->>'budget_amount_pico')::bigint from lung.project_provider_history h where h.project_id = :'project_id'::uuid and (h.payload->>'budget_amount_pico') ~ '^[0-9]+$' order by h.recorded_at desc, h.version desc limit 1), " ++
+      "(select (p.adapter->>'budget_amount_pico')::bigint from lung.project_providers p where p.project_id = :'project_id'::uuid and (p.adapter->>'budget_amount_pico') ~ '^[0-9]+$' order by p.priority asc limit 1), " ++
+      "(select max((hp.limits->>'fuse_pico')::bigint) from lung.host_profiles hp where (hp.limits->>'fuse_pico') ~ '^[0-9]+$'), " ++
+      "500000000000000), " ++
+      "'window_s', coalesce(" ++
+      "(select (h.payload->>'budget_window_s')::bigint from lung.project_provider_history h where h.project_id = :'project_id'::uuid and (h.payload->>'budget_window_s') ~ '^[0-9]+$' order by h.recorded_at desc, h.version desc limit 1), " ++
+      "(select (p.adapter->>'budget_window_s')::bigint from lung.project_providers p where p.project_id = :'project_id'::uuid and (p.adapter->>'budget_window_s') ~ '^[0-9]+$' order by p.priority asc limit 1), " ++
+      "604800))::text " ++
+      "where exists (select 1 from lung.project_providers where project_id = :'project_id'::uuid) " ++
+      "or exists (select 1 from lung.project_provider_history where project_id = :'project_id'::uuid) " ++
+      "or exists (select 1 from lung.goals where project_id = :'project_id'::uuid)"
+    match ← run c sql [("project_id", pid)] with
+    | .error e => pure (.error e)
+    | .ok out => pure (.ok (LungSpec.QueueCli.rows out).head?)
+  queryFreeSlots q := do
+    let sql :=
+      "select json_build_object('free_slots', greatest(0, " ++
+      "coalesce((select sum(greatest(1, coalesce((hp.limits->>'slots')::int, (hp.limits->>'lanes')::int, 1))) from lung.host_profiles hp), 0) - " ++
+      "(select count(*)::int from lung.hold h where h.q = :'q')))::text"
+    match ← run c sql [("q", q)] with
+    | .error e => pure (.error e)
+    | .ok out => pure (.ok (LungSpec.QueueCli.rows out).head?)
   snapshot q := snapshot c q
   outcomes q := outcomes c q
   writeProposal p := writeShadowProposal c p

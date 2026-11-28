@@ -69,7 +69,7 @@ structure WakeInput where
   recipient : String
   poolQueue : String
   period : Nat
-  freeSlots : Nat
+  freeSlots : Option Nat
   deliberateQuiet : Bool
   budget : Option Charter.Budget
   stallWindow : Nat
@@ -157,7 +157,7 @@ def decodeWakeInputJson (j : Json) : Except String WakeInput := do
   let ownerInbox := strOr j "owner_inbox" "inbox_owner"
   let recipient := strOr j "recipient" "owner"
   let poolQueue := strOr j "pool_queue" "pool"
-  let freeSlots := natOr j "free_slots" 0
+  let freeSlots := (j.getObjValAs? Nat "free_slots").toOption
   let deliberateQuiet := boolOr j "deliberate_quiet" false
   let stallWindow := natOr j "stall_window" 0
   let budget := match (j.getObjValAs? Nat "budget_amount_pico").toOption, (j.getObjValAs? Nat "budget_window_s").toOption with
@@ -182,10 +182,12 @@ def encodeWake (wi : WakeInput) (w : WakeMessage) : Json :=
     ("owner_inbox", .str wi.ownerInbox),
     ("recipient", .str wi.recipient),
     ("pool_queue", .str wi.poolQueue),
-    ("free_slots", toJson wi.freeSlots),
     ("deliberate_quiet", toJson wi.deliberateQuiet),
     ("stall_window", toJson wi.stallWindow)
   ]
+  let freeSlotsFields := match wi.freeSlots with
+    | some n => [("free_slots", toJson n)]
+    | none => []
   let budgetFields := match wi.budget with
     | some b => [("budget_amount_pico", toJson b.amountPico), ("budget_window_s", toJson b.windowSeconds)]
     | none => []
@@ -194,7 +196,7 @@ def encodeWake (wi : WakeInput) (w : WakeMessage) : Json :=
     | .outcomeWake _ it g k a => [("kind", .str "outcome_wake"), ("item_id", .str it), ("gen", toJson g), ("outcome_kind", .str k), ("at_us", toJson a)]
     | .askAnswered _ aid an => [("kind", .str "ask_answered"), ("ask_id", .str aid), ("answer_id", .str an)]
     | .wakeHint _ q l => [("kind", .str "wake_hint"), ("queue", .str q), ("lane", .str l)]
-  Json.mkObj (kindFields ++ base ++ budgetFields)
+  Json.mkObj (kindFields ++ base ++ freeSlotsFields ++ budgetFields)
 
 
 private def decodeStringArr (j : Json) (k : String) : List String :=
@@ -283,6 +285,26 @@ def decodeCursorRow (line : String) : Nat × Nat × String :=
   | none => (0, 0, "")
   | some j => (natOr j "at_us" 0, natOr j "msg_id" 0, strOr j "last_reported_status" "")
 
+/-- Decode a parsed project budget JSON object `{"amount_pico": N, "window_s": W}`. -/
+def decodeBudgetJson (j : Json) : Option Charter.Budget := do
+  let amt ← (j.getObjValAs? Nat "amount_pico").toOption
+  let win ← (j.getObjValAs? Nat "window_s").toOption
+  if amt > 0 && win > 0 then some ⟨amt, win⟩ else none
+
+/-- Decode one project budget row `{"amount_pico": N, "window_s": W}`. -/
+def decodeBudgetRow (line : String) : Option Charter.Budget :=
+  (Json.parse line).toOption >>= decodeBudgetJson
+
+/-- Decode a parsed free-slots JSON object `{"free_slots": N}`. -/
+def decodeFreeSlotsJson (j : Json) : Nat :=
+  natOr j "free_slots" 0
+
+/-- Decode one free-slots row `{"free_slots": N}`. -/
+def decodeFreeSlotsRow (line : String) : Nat :=
+  match (Json.parse line).toOption with
+  | some j => decodeFreeSlotsJson j
+  | none => 0
+
 /-- Encode one `StewardPlan.Action` to JSON for `steward_shadow_proposals.proposed_action`. -/
 def encodeAction : StewardPlan.Action → Json
   | .submit entry files => Json.mkObj [("action", .str "submit"), ("entry", .str entry), ("files", Json.arr (files.map Json.str).toArray)]
@@ -346,6 +368,8 @@ structure Ports (m : Type → Type) where
   queryAsks : String → m (Except QueueCli.Err (List String))
   queryCursor : String → String → m (Except QueueCli.Err (Option String))
   querySeenWakes : String → m (Except QueueCli.Err (List String))
+  queryProjectBudget : String → m (Except QueueCli.Err (Option String))
+  queryFreeSlots : String → m (Except QueueCli.Err (Option String))
   snapshot : String → m (Except QueueCli.Err (List String))
   outcomes : String → m (Except QueueCli.Err (List String))
   writeProposal : ShadowProposal → m (Except String Unit)
@@ -516,6 +540,20 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
   let outcomeLines ← match ← p.outcomes wi.poolQueue with
     | .ok ls => pure ls
     | .error e => do p.errLine e.message; return e.exit
+  let budget ← match wi.budget with
+    | some b => pure (some b)
+    | none =>
+      match ← p.queryProjectBudget wi.projectId with
+      | .ok (some line) => pure (decodeBudgetRow line)
+      | .ok none => pure none
+      | .error e => do p.errLine e.message; return e.exit
+  let freeSlots ← match wi.freeSlots with
+    | some n => pure n
+    | none =>
+      match ← p.queryFreeSlots wi.poolQueue with
+      | .ok (some line) => pure (decodeFreeSlotsRow line)
+      | .ok none => pure 0
+      | .error e => do p.errLine e.message; return e.exit
   let nowSec := (← p.nowMs) / 1000
   let nowIso := isoNow nowSec
 
@@ -552,7 +590,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
   let queued := snapQueued ++ itemQueued ++ healed
   let activeEntries := itemMetas.filterMap fun m => if m.initiativeActive && m.status == "ready" then some m.entry else none
 
-  let charter : Charter.Charter := ⟨wi.projectId, "db", some wi.wake.steward, wi.budget, [], ⟨[]⟩, 1⟩
+  let charter : Charter.Charter := ⟨wi.projectId, "db", some wi.wake.steward, budget, [], ⟨[]⟩, 1⟩
   let planInputs : StewardPlan.Inputs := {
     backlog := ⟨activeEntries⟩
     held := held
@@ -568,7 +606,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
     goals := goals
     stallWindow := wi.stallWindow
     now := nowSec
-    freeSlots := wi.freeSlots
+    freeSlots := freeSlots
   }
   let qSnap : QueueSnapshot := ⟨planInputs, wi.period, nowSec, wi.deliberateQuiet⟩
   let emptyPlanState : PlanState := ⟨[], [], [], [], [], []⟩
@@ -588,7 +626,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
   let queueFacts := Json.mkObj [
     ("queued", toJson queued.length),
     ("held", toJson held.length),
-    ("free_slots", toJson wi.freeSlots),
+    ("free_slots", toJson freeSlots),
     ("period", toJson wi.period),
     ("now", toJson nowSec)
   ]
@@ -642,7 +680,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
 /-! ## Theorems & Non-vacuity witnesses -/
 
 inductive Seen where
-  | queryGoals | queryItems | queryAsks | queryCursor | querySeenWakes | snapshot | outcomes
+  | queryGoals | queryItems | queryAsks | queryCursor | querySeenWakes | queryProjectBudget | queryFreeSlots | snapshot | outcomes
   | writeProposal (kind : ActionKind)
   | writeReport (recipient : String)
   | sendInbox (q id : String) (delay : Nat)
@@ -661,12 +699,16 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
     (cursorRes : Except QueueCli.Err (Option String) := .ok none)
     (seenRes : Except QueueCli.Err (List String) := .ok [])
     (snapRes : Except QueueCli.Err (List String) := .ok [])
-    (outRes : Except QueueCli.Err (List String) := .ok []) : Ports (StateM (List Seen)) where
+    (outRes : Except QueueCli.Err (List String) := .ok [])
+    (budgetRes : Except QueueCli.Err (Option String) := .ok none)
+    (freeSlotsRes : Except QueueCli.Err (Option String) := .ok none) : Ports (StateM (List Seen)) where
   queryGoals _ := do modify (· ++ [.queryGoals]); pure goalsRes
   queryItems _ := do modify (· ++ [.queryItems]); pure itemsRes
   queryAsks _ := do modify (· ++ [.queryAsks]); pure asksRes
   queryCursor _ _ := do modify (· ++ [.queryCursor]); pure cursorRes
   querySeenWakes _ := do modify (· ++ [.querySeenWakes]); pure seenRes
+  queryProjectBudget _ := do modify (· ++ [.queryProjectBudget]); pure budgetRes
+  queryFreeSlots _ := do modify (· ++ [.queryFreeSlots]); pure freeSlotsRes
   snapshot _ := do modify (· ++ [.snapshot]); pure snapRes
   outcomes _ := do modify (· ++ [.outcomes]); pure outRes
   writeProposal p := do modify (· ++ [.writeProposal p.actionKind]); pure (.ok ())
@@ -705,7 +747,7 @@ def sampleWakeInput : WakeInput :=
   , recipient := "owner"
   , poolQueue := "pool"
   , period := 60
-  , freeSlots := 2
+  , freeSlots := some 2
   , deliberateQuiet := false
   , budget := some ⟨1000, 60⟩
   , stallWindow := 0
@@ -757,6 +799,23 @@ theorem witness_mechanical_block :
 theorem witness_build_report :
     let (summary, _) := buildReport sampleWakeInput .healthy (BlockDigest.digest (0, 0) []) [.submit "it1" ["a.lean"]] 1 0 []
     summary.startsWith "scoreboard: healthy | changed:" := by
+  decide +kernel
+
+/-- Witness: `decodeBudgetRow` and `decodeFreeSlotsRow` decode Postgres budget/slots rows, and `StewardPlan.plan` dispatches ready items with them. -/
+theorem witness_plain_outcome_wake_dispatches :
+    let wakeJ := Json.mkObj [("kind", "outcome_wake"), ("steward", "steward_lung"), ("project_id", "p1"), ("item_id", "i0")]
+    let wiOk := match decodeWakeInputJson wakeJ with
+      | .ok wi => wi.budget.isNone && wi.freeSlots.isNone
+      | .error _ => false
+    let budget := decodeBudgetJson (Json.mkObj [("amount_pico", 1000000), ("window_s", 3600)])
+    let freeSlots := decodeFreeSlotsJson (Json.mkObj [("free_slots", 2)])
+    let ch : Charter.Charter := ⟨"p1", "db", some "steward_lung", budget, [], ⟨[]⟩, 1⟩
+    let item : Backlog.Entry := ⟨"it1", "Item 1", ["a.lean"], [], 1, "", "", ""⟩
+    let snap : QueueSnapshot := ⟨⟨⟨[item]⟩, [], [], [], [], [], ch, [], [], [], [], [], 0, 100, freeSlots⟩, 60, 100, false⟩
+    wiOk = true ∧
+    budget = some ⟨1000000, 3600⟩ ∧
+    freeSlots = 2 ∧
+    .sendToPool "it1" ["a.lean"] (StewardWakes.attachSteward "steward_lung" {}) ∈ (stepWake .live [] (.outcomeWake "steward_lung" "i0" 1 "landed" 100) ⟨[], [], [], [], [], []⟩ snap).2 := by
   decide +kernel
 
 end LungSpec.StewardRun
