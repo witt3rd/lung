@@ -266,7 +266,7 @@
   .drawer-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(5, 8, 13, 0.72);
+    background: var(--lung-backdrop);
     display: flex;
     justify-content: flex-end;
     z-index: 40;
@@ -351,7 +351,7 @@
     font-size: 12px;
   }
   .answered-box {
-    background: rgba(52, 211, 153, 0.08);
+    background: var(--lung-status-ok-bg);
     border: 1px solid var(--lung-status-ok);
     border-radius: 6px;
     padding: 12px;

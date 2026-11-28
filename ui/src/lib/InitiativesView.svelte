@@ -235,6 +235,6 @@
     cursor: pointer;
   }
   .clickable-row:hover td {
-    background: rgba(91, 156, 246, 0.06);
+    background: var(--lung-hover-tint);
   }
 </style>

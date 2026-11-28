@@ -250,7 +250,7 @@
     cursor: pointer;
   }
   .clickable-row:hover td {
-    background: rgba(91, 156, 246, 0.06);
+    background: var(--lung-hover-tint);
   }
   .search-form {
     display: flex;
@@ -262,7 +262,7 @@
   .drawer-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(5, 8, 13, 0.72);
+    background: var(--lung-backdrop);
     display: flex;
     justify-content: flex-end;
     z-index: 40;

@@ -215,7 +215,7 @@
     word-break: normal;
   }
   .decision-summary:hover {
-    background: rgba(91, 156, 246, 0.06);
+    background: var(--lung-hover-tint);
   }
   .decision-main {
     display: flex;

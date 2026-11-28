@@ -222,7 +222,7 @@
   .drawer-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(5, 8, 13, 0.72);
+    background: var(--lung-backdrop);
     display: flex;
     justify-content: flex-end;
     z-index: 40;
@@ -292,7 +292,7 @@
     gap: 8px;
   }
   .ask-banner {
-    background: rgba(251, 191, 36, 0.08);
+    background: var(--lung-status-warn-bg);
     border: 1px solid var(--lung-status-warn);
     border-radius: 6px;
     padding: 10px 12px;

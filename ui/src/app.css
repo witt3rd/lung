@@ -1,18 +1,39 @@
 :root {
-  --lung-bg: #0b0e14;
-  --lung-surface: #121722;
-  --lung-surface-muted: #181f2e;
-  --lung-border: #263044;
-  --lung-text: #e6edf7;
-  --lung-text-muted: #8b98b0;
-  --lung-accent: #5b9cf6;
-  --lung-status-ok: #34d399;
-  --lung-status-warn: #fbbf24;
-  --lung-status-blocked: #f87171;
-  --lung-status-running: #60a5fa;
-  --lung-radius: 8px;
+  /* Monochrome quiet surface & border ramp (Orca-inspired) */
+  --lung-bg: #09090b;
+  --lung-surface: #111113;
+  --lung-surface-muted: #18181b;
+  --lung-border: #27272a;
+  --lung-border-strong: #3f3f46;
+  --lung-backdrop: rgba(9, 9, 11, 0.78);
+
+  /* Typography & ink */
+  --lung-text: #f4f4f5;
+  --lung-text-muted: #a1a1aa;
+  --lung-text-subtle: #71717a;
   --lung-font-sans: ui-sans-serif, system-ui, -apple-system, sans-serif;
   --lung-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* High-contrast monochrome primary action & hover tint */
+  --lung-accent: #fafafa;
+  --lung-accent-fg: #09090b;
+  --lung-hover-tint: rgba(255, 255, 255, 0.04);
+
+  /* Earned semantic status colors only */
+  --lung-status-ok: #34d399;
+  --lung-status-ok-bg: rgba(52, 211, 153, 0.10);
+  --lung-status-ok-text: #a7f3d0;
+  --lung-status-warn: #eab308;
+  --lung-status-warn-bg: rgba(234, 179, 8, 0.10);
+  --lung-status-blocked: #ef4444;
+  --lung-status-blocked-bg: rgba(239, 68, 68, 0.12);
+  --lung-status-blocked-text: #fecaca;
+  --lung-status-running: #60a5fa;
+  --lung-status-running-bg: rgba(96, 165, 250, 0.10);
+
+  /* Geometry & spacing */
+  --lung-radius: 8px;
+  --lung-radius-sm: 6px;
 }
 
 * { box-sizing: border-box; }
@@ -24,10 +45,12 @@ body {
   font-size: 14px;
   line-height: 1.5;
   overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
 }
 code, .mono {
   font-family: var(--lung-font-mono);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   word-break: break-all;
   min-width: 0;
@@ -72,7 +95,7 @@ code, .mono {
 .markdown blockquote {
   margin: 0;
   padding: 4px 12px;
-  border-left: 3px solid var(--lung-border);
+  border-left: 3px solid var(--lung-border-strong);
   color: var(--lung-text-muted);
 }
 .markdown code {
@@ -87,7 +110,7 @@ code, .mono {
   padding: 10px 12px;
   background: var(--lung-bg);
   border: 1px solid var(--lung-border);
-  border-radius: 6px;
+  border-radius: var(--lung-radius-sm);
   overflow-x: auto;
   max-width: 100%;
 }
@@ -100,40 +123,61 @@ code, .mono {
   word-break: normal;
 }
 .markdown a {
-  color: var(--lung-accent);
+  color: var(--lung-text);
   text-decoration: underline;
+  text-decoration-color: var(--lung-border-strong);
   text-underline-offset: 2px;
 }
+.markdown a:hover {
+  text-decoration-color: var(--lung-text);
+}
 
-h2 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
+h2 { margin: 0 0 4px; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
 .muted { color: var(--lung-text-muted); }
 
 button {
   background: var(--lung-accent);
-  color: #08111f;
-  border: 0;
-  border-radius: 6px;
+  color: var(--lung-accent-fg);
+  border: 1px solid var(--lung-accent);
+  border-radius: var(--lung-radius-sm);
   padding: 7px 14px;
   font-weight: 600;
   font-family: inherit;
   font-size: 13px;
   cursor: pointer;
 }
-button:disabled { opacity: 0.55; cursor: not-allowed; }
+button:hover:not(:disabled) {
+  opacity: 0.9;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--lung-border-strong);
+  outline-offset: 1px;
+}
+button:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn-sm { padding: 4px 10px; font-size: 12px; }
 .btn-ghost {
   background: transparent;
   color: var(--lung-text);
   border: 1px solid var(--lung-border);
 }
-.btn-ghost:hover:not(:disabled) { border-color: var(--lung-accent); }
-.btn-danger { background: var(--lung-status-blocked); color: #1f090a; }
+.btn-ghost:hover:not(:disabled) {
+  background: var(--lung-surface-muted);
+  border-color: var(--lung-border-strong);
+  opacity: 1;
+}
+.btn-danger {
+  background: var(--lung-status-blocked);
+  border-color: var(--lung-status-blocked);
+  color: var(--lung-accent-fg);
+}
 
 input, select {
   background: var(--lung-bg);
   color: var(--lung-text);
   border: 1px solid var(--lung-border);
-  border-radius: 6px;
+  border-radius: var(--lung-radius-sm);
   padding: 6px 10px;
   font-family: inherit;
   font-size: 13px;
@@ -193,9 +237,9 @@ input, select {
 }
 
 .banner-error {
-  background: #3b1419;
+  background: var(--lung-status-blocked-bg);
   border: 1px solid var(--lung-status-blocked);
-  color: #fecaca;
+  color: var(--lung-status-blocked-text);
   padding: 10px 14px;
   border-radius: var(--lung-radius);
   min-width: 0;
@@ -208,7 +252,7 @@ input, select {
   overflow-x: auto;
   min-width: 0;
 }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 th, td {
   text-align: left;
   padding: 10px 10px;
@@ -233,12 +277,13 @@ th {
   font-weight: 600;
   background: var(--lung-surface-muted);
   border: 1px solid var(--lung-border);
+  color: var(--lung-text-muted);
   white-space: nowrap;
 }
-.badge.running { color: var(--lung-status-running); border-color: var(--lung-status-running); }
-.badge.blocked { color: var(--lung-status-blocked); border-color: var(--lung-status-blocked); }
-.badge.warn { color: var(--lung-status-warn); border-color: var(--lung-status-warn); }
-.badge.ready { color: var(--lung-status-ok); border-color: var(--lung-status-ok); }
+.badge.running { color: var(--lung-status-running); border-color: var(--lung-status-running); background: var(--lung-status-running-bg); }
+.badge.blocked { color: var(--lung-status-blocked); border-color: var(--lung-status-blocked); background: var(--lung-status-blocked-bg); }
+.badge.warn { color: var(--lung-status-warn); border-color: var(--lung-status-warn); background: var(--lung-status-warn-bg); }
+.badge.ready { color: var(--lung-status-ok); border-color: var(--lung-status-ok); background: var(--lung-status-ok-bg); }
 
 .row-between {
   display: flex;

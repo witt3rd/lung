@@ -497,7 +497,7 @@
   }
   .kpi-accent {
     border-color: var(--lung-status-warn);
-    background: rgba(251, 191, 36, 0.08);
+    background: var(--lung-status-warn-bg);
   }
   .kpi-label {
     font-size: 12px;

@@ -375,7 +375,7 @@
   .drawer-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(5, 8, 13, 0.72);
+    background: var(--lung-backdrop);
     display: flex;
     justify-content: flex-end;
     z-index: 40;

@@ -564,7 +564,7 @@
     border-radius: 999px;
     font-size: 11px;
     font-weight: 700;
-    background: rgba(91, 156, 246, 0.16);
+    background: var(--lung-surface-muted);
     color: var(--lung-accent);
     border: 1px solid var(--lung-accent);
   }
@@ -698,7 +698,7 @@
   .modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(5, 8, 13, 0.72);
+    background: var(--lung-backdrop);
     display: grid;
     place-items: center;
     padding: 20px;

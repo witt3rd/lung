@@ -510,16 +510,16 @@
   .meta-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--lung-text-muted); }
   .cred-list { display: flex; flex-wrap: wrap; gap: 6px; }
   .banner-ok {
-    background: #0d2e22;
+    background: var(--lung-status-ok-bg);
     border: 1px solid var(--lung-status-ok);
-    color: #a7f3d0;
+    color: var(--lung-status-ok-text);
     padding: 10px 14px;
     border-radius: var(--lung-radius);
   }
   .drawer-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(5, 8, 13, 0.78);
+    background: var(--lung-backdrop);
     display: flex;
     justify-content: flex-end;
     z-index: 40;

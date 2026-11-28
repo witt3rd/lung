@@ -623,10 +623,11 @@
   }
   .nav-item:hover {
     background: var(--lung-surface-muted);
+    border-color: var(--lung-border);
   }
   .nav-item.active {
     background: var(--lung-surface-muted);
-    border-color: var(--lung-accent);
+    border-color: var(--lung-border-strong);
   }
   .nav-badge {
     display: inline-block;
