@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec
 /-! # One strike of the Python executor as the handler decided it before the spec did (`LungSpec.PyStrike`)
 
@@ -5,7 +6,7 @@ The theorems say only a strike over its limit kills the guest, a refused strike 
 of `Python.Sandbox.strike`, `Reply.ofJson`, `Reply.render` and `gitCommonDir` before the spec decided. This suite writes the old code out as it stood (`old*`: the oracle) and compares the
 spec's functions with it over the shapes a strike meets. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.PyStrikeCheck
-open Lean LungSpec.PyStrike
+open LeanJson.Compat LungSpec.PyStrike
 
 /-- `Reply.ofJson` as it was. -/
 def oldOfJson (j : Json) : Reply :=

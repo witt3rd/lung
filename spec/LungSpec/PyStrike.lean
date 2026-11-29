@@ -1,5 +1,5 @@
-import Lean.Data.Json
-import LungSpec.JsonBridge
+import LeanJson.Compat
+import LungSpec.JsonRead
 import LungSpec.Outcome
 /-! # One strike of the Python executor: what is sent, what came back and what becomes of the guest, as functions (glue D2b)
 
@@ -20,8 +20,8 @@ The handler spawns the guest, writes the line, waits, and performs the verdict: 
 What is **not** proved: that the guest does what it says (it is a CPython process in a jail: `docs/trust-boundary.md`); that the wait loop polls the clock (the handler's `while`);
 that a killed guest is gone (`c.kill`). `impl/Lung/PyStrikeCheck.lean` pins every function against the handler code it replaced. -/
 namespace LungSpec.PyStrike
-open Lean LungSpec
-open LungSpec.LeanRecords (jstr jbool mkObj_get jstr_of jbool_of)
+open LeanJson.Compat LungSpec
+open LungSpec.Records (mkObj_get jstr_of jbool_of)
 
 /-! ### What the model sees -/
 
@@ -38,7 +38,7 @@ def Reply.ofJson (j : Json) : Reply :=
     error := (j.getObjVal? "error").toOption.bind fun v => v.getStr?.toOption }
 
 theorem ofJson_ok (j : Json) (b : Bool) (h : j.getObjVal? "ok" = .ok (Json.bool b)) : (Reply.ofJson j).ok = b := by
-  simp [Reply.ofJson, LeanRecords.jbool_of h]
+  simp [Reply.ofJson, jbool_of h]
 
 theorem ofJson_stdout (j : Json) (s : String) (h : j.getObjVal? "stdout" = .ok (Json.str s)) : (Reply.ofJson j).stdout = s := by
   simp [Reply.ofJson, jstr_of h]
