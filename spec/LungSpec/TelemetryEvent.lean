@@ -1,5 +1,4 @@
-import Lean.Data.Json
-import LungSpec.JsonRead
+import LeanJson.Compat
 /-! # LungSpec.TelemetryEvent: the typed event every part of the harness emits, with its encoding and proofs (decision 0070 V1, V2, V9; 0054 principle 1)
 
 One event is an **envelope** (who, where, when: tenant, run, item, instance, image digest, lung commit, a 1-based `seq` within the run, an epoch-millisecond `at`) and one **kind** from a CLOSED list (a state change, a tool call, a model call, a gate step, a lease event, a resource
@@ -42,7 +41,7 @@ Keys: `version tenant run item instance image commit seq at kind`, then by kind:
 | **V9** every change attributable: image digest and lung commit in every event | `Envelope.image`, `Envelope.commit` (required fields of every event: `decode` refuses an event that lacks one, `missing`) | That the strings ARE a digest and a commit: they are carried, not checked |
 
 incubating: none (specific to lung's telemetry; the `vbm-*` family has no event type of this shape). -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.TelemetryEvent
 
@@ -453,30 +452,67 @@ theorem lookup_mem : ∀ (l : Members) (k : String) (v : Json), l.lookup k = som
     · simp [hk] at h
       exact List.mem_cons_of_mem _ (lookup_mem t k v h)
 
-theorem lookup_none_contains : ∀ (l : Members) (k : String), l.lookup k = none → (l.map Prod.fst).contains k = false
-  | [], k, _ => by simp
-  | (k0, v0) :: t, k, h => by
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', _) :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
+private theorem foldl_insert_get?_of_ne {α : Type} (k : String) :
+    ∀ (rest : List (String × α)) (m : SMap α), (∀ p ∈ rest, p.1 ≠ k) →
+    (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k
+  | [], m, _ => rfl
+  | p :: t, m, hne => by
+    rw [List.foldl_cons, foldl_insert_get?_of_ne k t _ (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+    exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+
+private theorem get?_ofList_of_nodup {α : Type} (l : List (String × α)) (k : String) (v : α)
+    (hnd : (l.map Prod.fst).Nodup) (hm : (k, v) ∈ l) : (SMap.ofList l).get? k = some v := by
+  have go : ∀ (m : SMap α) (rest : List (String × α)),
+      (rest.map Prod.fst).Nodup → (k, v) ∈ rest →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v := by
+    intro m rest hnd' hm'
+    induction rest generalizing m with
+    | nil => simp at hm'
+    | cons p t ih =>
+      rw [List.map_cons, List.nodup_cons] at hnd'
+      rcases List.mem_cons.1 hm' with rfl | ht
+      · rw [List.foldl_cons, foldl_insert_get?_of_ne k t _ (fun q hq hqk => hnd'.1 (List.mem_map.2 ⟨q, hq, hqk⟩))]
+        exact SMap.get?_insert m k v
+      · exact ih _ hnd'.2 ht
+  exact go SMap.empty l hnd hm
+
+theorem lookup_none_ne : ∀ (l : Members) (k : String), l.lookup k = none → ∀ p ∈ l, p.1 ≠ k
+  | [], k, _, p, hp => by simp at hp
+  | (k0, v0) :: t, k, h, p, hp => by
     simp only [List.lookup] at h
     by_cases hk : (k == k0) = true
     · simp [hk] at h
     · simp only [hk] at h
-      have := lookup_none_contains t k (by simpa using h)
-      simp only [List.map_cons, List.contains_cons, this]
-      simp at hk
-      simp [hk]
+      rcases List.mem_cons.1 hp with rfl | ht
+      · simp at hk; exact Ne.symm hk
+      · exact lookup_none_ne t k (by simpa using h) p ht
 
 /-- Reading an object made by `Json.mkObj` from a list of distinct keys is looking the key up in the list. -/
 theorem raw_mkObj (l : Members) (hnd : (l.map Prod.fst).Nodup) (k : String) : raw (Json.mkObj l) k = l.lookup k := by
   cases h : l.lookup k with
   | some v =>
     have hm := lookup_mem l k v h
-    simp [raw, LungSpec.Records.mkObj_get l _ rfl hnd hm, Except.toOption]
+    simp [raw, Json.mkObj, Json.getObjVal?, get?_ofList_of_nodup l k v hnd hm, pure, Except.pure, Except.toOption]
   | none =>
-    have hc := lookup_none_contains l k h
-    simp only [raw, Json.mkObj, Json.getObjVal?]
-    have := Std.TreeMap.Raw.getElem?_ofList_of_contains_eq_false (cmp := compare) hc
-    have h2 : (Std.TreeMap.Raw.ofList l compare).get? k = none := this
-    rw [h2]; rfl
+    have hne := lookup_none_ne l k h
+    have hg : (SMap.ofList l).get? k = none := by
+      unfold SMap.ofList
+      rw [foldl_insert_get?_of_ne k l SMap.empty hne]
+      rfl
+    simp [raw, Json.mkObj, Json.getObjVal?, hg, throw, throwThe, MonadExceptOf.throw, Except.toOption]
 
 /-- The decoder over an object made of distinct keys reads the list. -/
 theorem decode_mkObj (l : Members) (hnd : (l.map Prod.fst).Nodup) : decode (Json.mkObj l) = decodeWith (fun k => l.lookup k) := by
@@ -505,7 +541,7 @@ theorem keys_envelope_prefix (e : Event) :
     e.keys.take 10 = ["version", "tenant", "run", "item", "instance", "image", "commit", "seq", "at", "kind"] := by
   simp [keys_eq]
 
-theorem getNat_coe' (n : Nat) : (n : Json).getNat? = .ok n := LungSpec.getNat_coe n
+theorem getNat_coe' (n : Nat) : (n : Json).getNat? = .ok n := Json.getNat?_nat n
 
 /-- The members of an event: its envelope's, then the kind's. -/
 theorem MemOp.ofName_name (x : MemOp) : MemOp.ofName x.name = some x := by cases x <;> rfl

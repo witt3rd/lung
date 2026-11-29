@@ -272,7 +272,7 @@ def wholeLines (content : String) : List String :=
 
 /-- Decode one JSONL line to a typed event. -/
 def decodeLine (l : String) : Option TelEvent :=
-  match Json.parse l with
+  match LeanJson.Compat.Json.parse l with
   | .ok j => (TelemetryEvent.decode j).toOption
   | .error _ => none
 
