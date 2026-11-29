@@ -1,0 +1,76 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-binary-diet-p3-agent-proc-progress-comp10",
+      "title": "Binary diet P0 (Comp 10): switch LungSpec.ProcProgress and LungSpec.AgentProgress from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/ProcProgress.lean",
+        "spec/LungSpec/AgentProgress.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-scoreboard-format",
+      "title": "Binary diet P0 (Singleton): switch LungSpec.ScoreboardFormat from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/ScoreboardFormat.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-tick-event",
+      "title": "Binary diet P0 (Telemetry): switch LungSpec.TickEvent from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/TickEvent.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-memory-obs",
+      "title": "Binary diet P0 (Singleton): switch LungSpec.MemoryObs from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/MemoryObs.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-copilot-login-check",
+      "title": "Binary diet P0 (Copilot): switch LungSpec.CopilotLogin, Lung.Copilot, and Lung.CopilotLoginCheck to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/CopilotLogin.lean",
+        "spec/LungSpec/CopilotNetRead.lean",
+        "impl/Lung/Copilot.lean",
+        "impl/Lung/CopilotLoginCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-device-flow-work-prompt-checks",
+      "title": "Binary diet P0 (Checks): switch Lung.DeviceFlowCheck and Lung.WorkPromptCheck from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "impl/Lung/DeviceFlowCheck.lean",
+        "impl/Lung/WorkPromptCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-pystrike",
+      "title": "Binary diet P0 (Python): switch LungSpec.PyStrike and Lung.PyStrikeCheck from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/PyStrike.lean",
+        "impl/Lung/PyStrikeCheck.lean",
+        "impl/Lung/Ports.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    }
+  ]
+}
