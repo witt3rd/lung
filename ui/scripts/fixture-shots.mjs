@@ -705,7 +705,7 @@ async function runChromiumChecks(baseUrl, outDir) {
     "--remote-debugging-port=0",
     `--user-data-dir=${userDataDir}`,
     baseUrl,
-  ], { stdio: ["ignore", "pipe", "pipe"], env: chromeEnv });
+  ], { stdio: ["ignore", "pipe", "pipe"], env: chromeEnv, detached: true });
 
   let ws = null;
   try {
@@ -860,10 +860,12 @@ async function runChromiumChecks(baseUrl, outDir) {
       await new Promise((resolve) => {
         const t = setTimeout(resolve, 2000);
         chrome.once("exit", () => { clearTimeout(t); resolve(); });
-        chrome.kill("SIGKILL");
+        try { process.kill(-chrome.pid, "SIGKILL"); } catch { chrome.kill("SIGKILL"); }
       });
+    } else if (chrome.pid) {
+      try { process.kill(-chrome.pid, "SIGKILL"); } catch {}
     }
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
