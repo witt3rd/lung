@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec
 import Lung.Breaker
 import Lung.Http
@@ -7,12 +7,13 @@ import Lung.CopilotNet
 import LungSpec.Policy
 import LungSpec.ChatRequest
 import Lung.Native
+import LungSpec.JsonBridge
 import Lung.Judge
 import Std.Internal.UV.Timer
 /-! The model-call plumbing shared by every driver: the chat-completions request body, the call (with the Copilot bearer
 and the machine-wide breaker), reply parsing, and the compaction prompts. Moved out of `Main.lean` (decision 0007: the
 driver shrinks to handlers). -/
-open LungSpec Lean
+open LungSpec LeanJson.Compat
 
 namespace Lung.Llm
 
@@ -73,12 +74,12 @@ def judgeMoment (obs : LungSpec.CallProgress.Obs) (asked : Nat) (sess : LungSpec
   let st := LungSpec.CallProgress.stateOf obs (← latencies.get)
   let reply ← match cfg.deadline with
     | none => pure none
-    | some b => match LungSpec.JudgeSteps.callOf b cfg.model cfg.key st LungSpec.CallProgress.questions with
+    | some b => match LungSpec.JudgeSteps.callOf b cfg.model cfg.key (LungSpec.JsonBridge.toLean st) LungSpec.CallProgress.questions with
       | none => pure none
       | some (b', body) => Lung.Judge.send cfg.url cfg.key b' (some body)
   let js := LungSpec.JudgeSteps.judgmentsOfReply reply LungSpec.CallProgress.questions
   let t := LungSpec.Judge.Thresholds.default
-  Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.CallProgress.recordOf t obs asked js sess).toJson
+  Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.JsonBridge.toLean (LungSpec.CallProgress.recordOf t obs asked js sess).toJson)
   pure (LungSpec.CallProgress.move sess (.judged (LungSpec.CallProgress.answerOf t js)))
 
 /-- Wait for the call's task, asking the judge at the spec's moments. `some r`: the call finished with `r`; `none`: the judge said `stuck` and the attempt was abandoned (the caller sends the same request again). -/
@@ -125,7 +126,7 @@ partial def chatRawWatched (cp : Option String) (base key body : String) (agentI
     let (f, _) := Lung.classifyError (toString e)
     match LungSpec.CallProgress.move sess (.failed f.cls) with
     | .resend sess' =>
-      Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.CallProgress.transportRecord f.cls sess')
+      Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.JsonBridge.toLean (LungSpec.CallProgress.transportRecord f.cls sess'))
       let ms := LungSpec.retryDelay (sess'.transportFailures - 1) f
       if ms > 0 then IO.sleep ms.toUInt32
       chatRawWatched cp base key body agentInit kind sess'
@@ -143,7 +144,7 @@ partial def chatReplyWatched (cp : Option String) (base key body : String) (agen
       let f : LungSpec.ProviderFailure := ⟨.output, none⟩
       match LungSpec.CallProgress.move sess (.failed f.cls) with
       | .resend sess' =>
-        Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.CallProgress.transportRecord f.cls sess')
+        Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.JsonBridge.toLean (LungSpec.CallProgress.transportRecord f.cls sess'))
         let ms := LungSpec.retryDelay (sess'.transportFailures - 1) f
         if ms > 0 then IO.sleep ms.toUInt32
         chatReplyWatched cp base key body agentInit kind sess'
@@ -178,7 +179,7 @@ def selfTest : IO UInt32 := do
   ok := (← chk "no max_tokens unless one was asked for (lung does not limit what a model may produce)" ((get b "max_tokens").isNone)) && ok
   ok := (← chk "streaming is on by default, with usage included" ((get b "stream") == some (Json.bool true) && (get b "stream_options").isSome)) && ok
   ok := (← chk "no tools are declared unless given" ((get b "tools").isNone)) && ok
-  let b2 := j (chatBody "m" (some 4000) msgs (LungSpec.WireRequest.toolList Lung.Native.parseData (some (LungSpec.JsonBridge.ofLean (Json.arr #[Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "f")])]])))) true false)
+  let b2 := j (chatBody "m" (some 4000) msgs (LungSpec.WireRequest.toolList Lung.Native.parseData (some (Json.arr #[Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "f")])]]))) true false)
   ok := (← chk "an asked-for max_tokens is sent" ((get b2 "max_tokens") == some (Json.num 4000))) && ok
   ok := (← chk "tools are declared, and tool_choice none on the final or a compaction call" ((get b2 "tools").isSome && (get b2 "tool_choice") == some (Json.str "none") && (get b2 "stream").isNone)) && ok
   let usage := "{\"choices\":[{\"message\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":120,\"prompt_tokens_details\":{\"cached_tokens\":100}}}"

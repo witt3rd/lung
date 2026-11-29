@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LeanJson.Parse
 import VbmLlm.OpenAI.Render
 import LungSpec.WireReply
@@ -15,7 +15,7 @@ become (`render`: every `tool_call` answered by exactly one `tool` message direc
 plain text, a placeholder for a call nobody answered, the rendered prefix stable when the context is extended by a reply)
 are the spec (`LungSpec.Stored`, with their theorems). What is left here is the one native tool declaration and the bytes of the reply and the stream (read by the pinned library); the request's
 messages are written by the library too (`LungSpec.WireRequest`). -/
-open Lean LungSpec
+open LeanJson.Compat LungSpec
 
 namespace Lung.Native
 

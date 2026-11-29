@@ -27,7 +27,7 @@ def schemaName (entry : Json) : String := LungSpec.ToolPorts.schemaName entry
 /-- The one native tool of a coder: Python in the jail. -/
 def pythonPort (sb : Lung.Py.Sandbox) (stop : IO.Ref (Option VbmWork.Outcome)) : ToolPort where
   name := "python"
-  schema := LungSpec.ToolPorts.firstDeclared Lung.Native.tools
+  schema := LungSpec.ToolPorts.firstDeclared (LungSpec.JsonBridge.toLean Lung.Native.tools)
   valid := LungSpec.ToolPorts.pyValid
   run args := do
     let r ← sb.strike (LungSpec.ToolPorts.pyCode args)

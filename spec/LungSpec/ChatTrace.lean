@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Codec
 import LungSpec.CallNumbers
 import LungSpec.ReasoningLog
@@ -49,7 +49,7 @@ The harness gives ONE reminder when a turn ends without `finish`: it journals a 
 feed the store: a `put` before the first message is how the message is read). A `cancel` event in a turn makes its end `aborted`.
 
 incubating: none (specific to lung's journal). -/
-open Lean LungSpec.System
+open LeanJson.Compat LungSpec.System
 
 namespace LungSpec.ChatTrace
 
@@ -144,7 +144,7 @@ def inputOf (tool args : String) : String :=
 `Reply.storedText`). `none`: the envelope does not read. -/
 def readReply (text : String) (calls : List ToolCall) : Option (String × List Stored.Call) :=
   if calls.isEmpty then some (text, [])
-  else (LeanJson.Compat.Json.parse text).toOption.bind fun j => (Stored.asstOfJson j).map fun r => (r.1, r.2.toList)
+  else (Json.parse text).toOption.bind fun j => (Stored.asstOfJson j).map fun r => (r.1, r.2.toList)
 
 /-- A reply's events: its text (when it has any), then each call. -/
 def replyBodies (content : String) (cs : List Stored.Call) : List Body :=
@@ -152,7 +152,7 @@ def replyBodies (content : String) (cs : List Stored.Call) : List Body :=
 
 /-- A tool result's stored envelope, read: the provider's id and the content the model saw. -/
 def readResult (text : String) : Option (String × String) :=
-  (LeanJson.Compat.Json.parse text).toOption.bind Stored.toolOfJson
+  (Json.parse text).toOption.bind Stored.toolOfJson
 
 /-- **A call's `usage` body, priced**: the call's usage under the route's prices by `Spend.callCost`, the function a worker's account uses (the cost the journal recorded, `pico`, is the `reported` one and wins),
 as exact integer picodollars in decimal; `none` when the function refuses (no prices and no recorded cost, or `cached > prompt`). A failed call (`ok = false`) has no usage to price: only what the journal recorded. -/
@@ -162,7 +162,7 @@ def usageBody (prices : Option Spend.Prices) (n : CallNumbers.Call) : Body :=
 
 /-- The record of a usage: one `usage` event; remembers the reasoning count for the `thinking` that follows. -/
 def usageRec (c : Ctx) (j : String) : Ctx × List Body :=
-  match (LeanJson.Compat.Json.parse j).toOption.bind CallNumbers.Call.ofJson with
+  match (Json.parse j).toOption.bind CallNumbers.Call.ofJson with
   | some n => ({ c with reasoning := n.reasoning }, [usageBody c.prices n])
   | none => (c, [])
 
@@ -174,7 +174,7 @@ def reasoningRec (c : Ctx) (j : String) : List Body :=
 
 /-- A round-end or run-end record: the turn's end, once. -/
 def endRec (c : Ctx) (j : String) : Ctx × List Body :=
-  match (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode with
+  match (Json.parse j).toOption.bind LungSpec.Outcome.decode with
   | some o => if c.ended then (c, []) else ({ c with ended := true }, [endBody o c.cancelled])
   | none => (c, [])
 
@@ -435,7 +435,7 @@ theorem resume (prices : Option Spend.Prices) (rs ss : List Entry) :
 /-- A usage record never makes an end body. -/
 theorem usageRec_not_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ (usageRec c j).2) : b.isEnd = false := by
   unfold usageRec at hb
-  cases h : (LeanJson.Compat.Json.parse j).toOption.bind CallNumbers.Call.ofJson with
+  cases h : (Json.parse j).toOption.bind CallNumbers.Call.ofJson with
   | none => rw [h] at hb; simp at hb
   | some n =>
     rw [h] at hb
@@ -454,9 +454,9 @@ theorem reasoningRec_not_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ reaso
 
 /-- A body of an end record is the end of the typed outcome its text decodes to, read with the context's `cancelled` flag. -/
 theorem endRec_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ (endRec c j).2) :
-    ∃ o, (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode = some o ∧ b = endBody o c.cancelled := by
+    ∃ o, (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o ∧ b = endBody o c.cancelled := by
   unfold endRec at hb
-  cases h : (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode with
+  cases h : (Json.parse j).toOption.bind LungSpec.Outcome.decode with
   | none => rw [h] at hb; simp at hb
   | some o =>
     rw [h] at hb
@@ -486,7 +486,7 @@ theorem bodies_record (c : Ctx) (k j : String) : bodies c (.record k j) =
 
 /-- **A turn ends only from the journal's typed outcome record**: an end body (`turnEnd` or `refusal`) comes only from a record of a round-end or outcome kind whose body decodes as a typed outcome, and is that outcome's `endBody`; never from text, a model reply, a tool result, a usage record or a reasoning record. -/
 theorem bodies_end (c : Ctx) (e : Entry) (b : Body) (hb : b ∈ (bodies c e).2) (he : b.isEnd = true) :
-    ∃ k j o, e = .record k j ∧ isEndKind k = true ∧ (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode = some o ∧ b = endBody o c.cancelled := by
+    ∃ k j o, e = .record k j ∧ isEndKind k = true ∧ (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o ∧ b = endBody o c.cancelled := by
   cases e with
   | put h t => simp [bodies] at hb
   | header _ => simp [bodies] at hb
@@ -535,7 +535,7 @@ theorem bodies_end (c : Ctx) (e : Entry) (b : Body) (hb : b ∈ (bodies c e).2) 
 
 /-- **Non-vacuity**: a round-end record whose body decodes as a typed outcome `o` does produce its end body (so the hypothesis of `bodies_end` can be met). -/
 theorem bodies_roundEnd_witness (c : Ctx) (j : String) (o : VbmWork.Outcome) (hc : c.ended = false)
-    (h : (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
+    (h : (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
     (bodies c (Entry.record Session.roundKind j)).2 = [endBody o c.cancelled] := by
   rw [bodies_record]
   have h1 : (Session.roundKind == CallNumbers.usageKind) = false := by decide
@@ -546,7 +546,7 @@ theorem bodies_roundEnd_witness (c : Ctx) (j : String) (o : VbmWork.Outcome) (hc
 /-- The witness's hypotheses hold for a concrete record: the round end of the outcome `done` (its text reads back, as in `Session.endReads`, the toolchain's JSON text functions). -/
 theorem bodies_roundEnd_done (hp : Session.endReads (VbmWork.Outcome.done [])) (hok : (VbmWork.Outcome.done []).ok = true) :
     (bodies {} (Session.roundRecord (VbmWork.Outcome.done []))).2 = [.turnEnd .answered none] := by
-  have h : (LeanJson.Compat.Json.parse (LeanJson.Compat.Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
+  have h : (Json.parse (Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
       = some (VbmWork.Outcome.done []) := by
     simp only [Session.endReads] at hp
     rw [hp]

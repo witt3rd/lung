@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import VbmOrchestrator
 import LungSpec.Actor
 import LungSpec.Judge
@@ -35,7 +35,7 @@ the orchestrator's `progress` question, on purpose: there a dead end costs money
 Pure: no I/O, no clock, no float, no word list. Not proved, said: that the judge's answer is right (the record exists to measure it), and that the substrate's counters (`bytes`, `connected`, `status`) are filled where it can observe them. -/
 namespace LungSpec
 namespace CallProgress
-open Lean VbmOrchestrator
+open LeanJson.Compat VbmOrchestrator
 
 /-! ## The observations -/
 
