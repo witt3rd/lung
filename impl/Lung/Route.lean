@@ -1,6 +1,7 @@
 
 import LungSpec
 import LungSpec.RouteRead
+import LungSpec.JsonBridge
 import Lung.Judge
 /-! `lung-agent route ITEM-JSON-FILE`: the router at claim time (decisions 0030 section 4 and 0034), the truth table of
 `LungSpec.RouteRun` over the two questions of `LungSpec.RouteQuestions`.
@@ -55,6 +56,6 @@ def run (itemFile : String) : IO UInt32 := do
       let some bound := cfg.deadline
         | return ← say RouteRead.usage
       let reply ← Lung.Judge.send cfg.url cfg.key bound (RouteRead.askBody cfg.key cfg.model state)
-      say (RouteRead.finish host explicit (RouteRead.answersOfReply reply))
+      say (RouteRead.finish host explicit (RouteRead.answersOfReply (reply.map JsonBridge.ofLean)))
 
 end Lung.Route

@@ -2,7 +2,8 @@
 import LungSpec.Route
 import LungSpec.RouteQuestions
 import LungSpec.JudgeWire
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonBridge
 /-! # RouteRun: `lung-agent route ITEM-JSON-FILE`, the router at claim time (decisions 0030 section 4 and 0034)
 
 `LungSpec.Route` is the truth table (the judge's answers and the item's explicit values in, a class, a level and each
@@ -35,6 +36,7 @@ check (`scripts/test_route.sh` is the boundary check). Pure: no I/O, no float, n
 heuristic, no numeric limit. -/
 namespace LungSpec
 namespace RouteRun
+open LeanJson.Compat
 
 /-! ## The item's own words: the intent, without the harness's clause -/
 
@@ -219,16 +221,16 @@ theorem intentOf_twoMarkers_witness :
 
 /-- **The state the questions are asked about**: the item's own words, under the key
 `RouteQuestions.stateKey` (`"task"`), and no other member. -/
-def stateOf (i : String) : Lean.Json := Lean.Json.mkObj [(RouteQuestions.stateKey, Lean.Json.str (intentOf i))]
+def stateOf (i : String) : Json := Json.mkObj [(RouteQuestions.stateKey, Json.str (intentOf i))]
 
 /-- **The state is one member**: the intent under the questions' own state key — there is no second key for the
 harness's instructions, the worker's brief or this specification to ride in on. -/
 theorem stateOf_shape (i : String) :
-    stateOf i = Lean.Json.mkObj [(RouteQuestions.stateKey, Lean.Json.str (intentOf i))] := rfl
+    stateOf i = Json.mkObj [(RouteQuestions.stateKey, Json.str (intentOf i))] := rfl
 
 /-- **The state carries the item's own words under the key the questions name**. -/
 theorem stateOf_intent (i : String) :
-    (stateOf i).getObjVal? RouteQuestions.stateKey = .ok (Lean.Json.str (intentOf i)) := rfl
+    (stateOf i).getObjVal? RouteQuestions.stateKey = .ok (Json.str (intentOf i)) := rfl
 
 /-- **The questions' state key is `task`**: the member above is the one `RouteQuestions` asks about. -/
 theorem stateKey_eq : RouteQuestions.stateKey = "task" := rfl
@@ -349,8 +351,8 @@ theorem questions_keys_are_values :
 /-- **The reply's `reasoning` judgement**: the four `score` probabilities in the ladder's order, or `none` when the
 reply does not decode, the answer is not a `score`, or it does not hold one probability per level — the failed judgement
 `Route.Answers.levelP` needs. -/
-def levelAnswer (reply : Lean.Json) : Option (List Nat) :=
-  match JudgeWire.decode ⟨"", Lean.Json.mkObj [], questions⟩ reply with
+def levelAnswer (reply : Json) : Option (List Nat) :=
+  match JudgeWire.decode ⟨"", Lean.Json.mkObj [], questions⟩ (JsonBridge.toLean reply) with
   | .error _ => none
   | .ok as => match JudgeWire.lookupAnswer as RouteQuestions.reasoning.key with
     | some (.score ps) => if ps.length = Route.Level.all.length then some ps else none
@@ -359,8 +361,8 @@ def levelAnswer (reply : Lean.Json) : Option (List Nat) :=
 /-- **The reply's `class` judgement**: the three `choice` probabilities in the ladder's order (the wire's map keys are
 the options' own names, so `readProbabilities` hands them back in the QUESTION's order), or `none` when the reply does
 not decode, the answer is not a `choice`, or it does not hold one probability per class. -/
-def classAnswer (reply : Lean.Json) : Option (List Nat) :=
-  match JudgeWire.decode ⟨"", Lean.Json.mkObj [], questions⟩ reply with
+def classAnswer (reply : Json) : Option (List Nat) :=
+  match JudgeWire.decode ⟨"", Lean.Json.mkObj [], questions⟩ (JsonBridge.toLean reply) with
   | .error _ => none
   | .ok as => match JudgeWire.lookupAnswer as RouteQuestions.«class».key with
     | some (.choice _ ps) => if (ps.map Prod.snd).length = Route.Class.all.length then some (ps.map Prod.snd) else none
@@ -368,13 +370,13 @@ def classAnswer (reply : Lean.Json) : Option (List Nat) :=
 
 /-- **The judge's reply as `Route.Answers`**: `none` is a failed judgement (decision 0026), and a list that is not one
 probability per option is a failed judgement too (`Route.Answers.classIndex`). -/
-def answersOf (reply : Lean.Json) : Route.Answers :=
+def answersOf (reply : Json) : Route.Answers :=
   { classP := classAnswer reply, levelP := levelAnswer reply }
 
 /-- **A reply that does not decode is a failed judgement, both fields**: `answersOf` of any reply the wire refuses holds
 `none` for the class and for the level — never a default read into the answer, never a truncated list. -/
-theorem answersOf_none {reply : Lean.Json} {e : JudgeWire.DecodeError}
-    (h : JudgeWire.decode ⟨"", Lean.Json.mkObj [], questions⟩ reply = .error e) :
+theorem answersOf_none {reply : Json} {e : JudgeWire.DecodeError}
+    (h : JudgeWire.decode ⟨"", Lean.Json.mkObj [], questions⟩ (JsonBridge.toLean reply) = .error e) :
     (answersOf reply).classP = none ∧ (answersOf reply).levelP = none := by
   unfold answersOf classAnswer levelAnswer
   rw [h]
@@ -394,25 +396,25 @@ theorem sourceName_witness :
 
 /-- **The line's fields, as the JSON spells them**: the decided class and its source, the decided level and its source,
 and the route the host's registry serves for that pair — its model and its provider reasoning parameter. -/
-def json (d : Route.Decision) (r : Route.Route) : Lean.Json :=
-  Lean.Json.mkObj
-    [ ("class", Lean.Json.str (className d.class))
-    , ("level", Lean.Json.str (levelName d.level))
-    , ("model", Lean.Json.str r.model)
-    , ("reasoning", r.reasoning.map Lean.Json.str |>.getD Lean.Json.null)
-    , ("classSource", Lean.Json.str (sourceName d.classSource))
-    , ("levelSource", Lean.Json.str (sourceName d.levelSource)) ]
+def json (d : Route.Decision) (r : Route.Route) : Json :=
+  Json.mkObj
+    [ ("class", Json.str (className d.class))
+    , ("level", Json.str (levelName d.level))
+    , ("model", Json.str r.model)
+    , ("reasoning", r.reasoning.map Json.str |>.getD Json.null)
+    , ("classSource", Json.str (sourceName d.classSource))
+    , ("levelSource", Json.str (sourceName d.levelSource)) ]
 
 /-- **The object's shape is exactly six members**: the class and its source, the level and its source, the model and the
 parameter — no sentence, no status, no error field. -/
 theorem json_shape (d : Route.Decision) (r : Route.Route) :
-    json d r = Lean.Json.mkObj
-      [ ("class", Lean.Json.str (className d.class))
-      , ("level", Lean.Json.str (levelName d.level))
-      , ("model", Lean.Json.str r.model)
-      , ("reasoning", r.reasoning.map Lean.Json.str |>.getD Lean.Json.null)
-      , ("classSource", Lean.Json.str (sourceName d.classSource))
-      , ("levelSource", Lean.Json.str (sourceName d.levelSource)) ] := rfl
+    json d r = Json.mkObj
+      [ ("class", Json.str (className d.class))
+      , ("level", Json.str (levelName d.level))
+      , ("model", Json.str r.model)
+      , ("reasoning", r.reasoning.map Json.str |>.getD Json.null)
+      , ("classSource", Json.str (sourceName d.classSource))
+      , ("levelSource", Json.str (sourceName d.levelSource)) ] := rfl
 
 /-- **The one line of `lung-agent route`**: `json` compressed — what the command prints, ONE line, whose six members
 are `json_shape`'s (no sentence, no status, no error field). -/
@@ -420,65 +422,75 @@ def line (d : Route.Decision) (r : Route.Route) : String := (json d r).compress
 
 /-- **The line names the decided class**, under `class`, beside its source. -/
 theorem line_class (d : Route.Decision) (r : Route.Route) :
-    (json d r).getObjVal? "class" = .ok (Lean.Json.str (className d.class)) := rfl
+    (json d r).getObjVal? "class" = .ok (Json.str (className d.class)) :=
+  by simp [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
+    SMap.insertEntry, SMap.lookup, SMap.empty, pure, Except.pure]
 
 /-- **The line names the decided level**, under `level`, beside its source. -/
 theorem line_level (d : Route.Decision) (r : Route.Route) :
-    (json d r).getObjVal? "level" = .ok (Lean.Json.str (levelName d.level)) := rfl
+    (json d r).getObjVal? "level" = .ok (Json.str (levelName d.level)) :=
+  by simp [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
+    SMap.insertEntry, SMap.lookup, SMap.empty, pure, Except.pure]
 
 /-- **The line names the route's model**, under `model`. -/
 theorem line_model (d : Route.Decision) (r : Route.Route) :
-    (json d r).getObjVal? "model" = .ok (Lean.Json.str r.model) := rfl
+    (json d r).getObjVal? "model" = .ok (Json.str r.model) :=
+  by simp [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
+    SMap.insertEntry, SMap.lookup, SMap.empty, pure, Except.pure]
 
 /-- **The line names the provider's reasoning parameter, or JSON `null` when the registry sets none** — an absent
 parameter is written as absent, never as an empty string a provider would be sent. -/
 theorem line_reasoning (d : Route.Decision) (r : Route.Route) :
-    (json d r).getObjVal? "reasoning" = .ok (r.reasoning.map Lean.Json.str |>.getD Lean.Json.null) := rfl
+    (json d r).getObjVal? "reasoning" = .ok (r.reasoning.map Json.str |>.getD Json.null) :=
+  by simp [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
+    SMap.insertEntry, SMap.lookup, SMap.empty, pure, Except.pure]
 
 /-- **The line says where each field came from**: `item`, `router` or `default`, so a run the configured default routed
 can be told from one the judgement routed. -/
 theorem line_sources (d : Route.Decision) (r : Route.Route) :
-    (json d r).getObjVal? "classSource" = .ok (Lean.Json.str (sourceName d.classSource)) ∧
-      (json d r).getObjVal? "levelSource" = .ok (Lean.Json.str (sourceName d.levelSource)) := ⟨rfl, rfl⟩
+    (json d r).getObjVal? "classSource" = .ok (Json.str (sourceName d.classSource)) ∧
+      (json d r).getObjVal? "levelSource" = .ok (Json.str (sourceName d.levelSource)) :=
+  by simp [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
+    SMap.insertEntry, SMap.lookup, SMap.empty, pure, Except.pure]
 
 /-- **A line, shown**: the six members of an item the router put on the `everyday` route at `normal`, in the JSON's own
 sorted order — the shape a caller of `lung-agent route` reads. -/
 theorem line_witness :
     json ⟨.everyday, .normal, .router, .router⟩ ⟨"m1", some "normal"⟩
-      = Lean.Json.mkObj
-        [ ("class", Lean.Json.str "everyday"), ("level", Lean.Json.str "normal"), ("model", Lean.Json.str "m1")
-        , ("reasoning", Lean.Json.str "normal"), ("classSource", Lean.Json.str "router")
-        , ("levelSource", Lean.Json.str "router") ] := rfl
+      = Json.mkObj
+        [ ("class", Json.str "everyday"), ("level", Json.str "normal"), ("model", Json.str "m1")
+        , ("reasoning", Json.str "normal"), ("classSource", Json.str "router")
+        , ("levelSource", Json.str "router") ] := rfl
 
 /-! ## The item as the queue carries it, and the host's own registry -/
 
 /-- **A string field of an object**: `none` when it is absent or is not a string. -/
-def strField (j : Lean.Json) (k : String) : Option String :=
+def strField (j : Json) (k : String) : Option String :=
   match j.getObjVal? k with
   | .ok (.str s) => some s
   | _ => none
 
 /-- **An object field of an object**: `none` when it is absent or is not an object. -/
-def objField (j : Lean.Json) (k : String) : Option Lean.Json :=
+def objField (j : Json) (k : String) : Option Json :=
   match j.getObjVal? k with
   | .ok o@(.obj _) => some o
   | _ => none
 
 /-- **The item's own words, from the item's JSON** — `stateOf` of the item's `intent`. An item with no `intent` string
 is not a task and there is nothing to ask about: `error`, never an empty state the judge would be asked about. -/
-def stateOfItem (item : Lean.Json) : Except String Lean.Json :=
+def stateOfItem (item : Json) : Except String Json :=
   match strField item "intent" with
   | some i => .ok (stateOf i)
   | none => .error "the item has no intent: there is nothing to ask the decision model about"
 
 /-- **The state of an item is the state of its intent**: the item's own words, under the questions' state key. -/
-theorem stateOfItem_ok (item : Lean.Json) (i : String) (h : strField item "intent" = some i) :
+theorem stateOfItem_ok (item : Json) (i : String) (h : strField item "intent" = some i) :
     stateOfItem item = .ok (stateOf i) := by
   unfold stateOfItem
   rw [h]
 
 /-- **An item with no intent is refused**: no state is invented for it. -/
-theorem stateOfItem_none (item : Lean.Json) (h : strField item "intent" = none) :
+theorem stateOfItem_none (item : Json) (h : strField item "intent" = none) :
     ∃ e, stateOfItem item = .error e := by
   refine ⟨"the item has no intent: there is nothing to ask the decision model about", ?_⟩
   unfold stateOfItem
@@ -488,7 +500,7 @@ theorem stateOfItem_none (item : Lean.Json) (h : strField item "intent" = none) 
 something the ladder does not hold — a name that is not a value is not a value, and is never read as absent. The item's
 `class` key is NOT this one: in the pool it holds the WORK class of a backlog item (`docs`, `impl`, `spec`, `scout`, set
 by `pool/enqueue` from the backlog's kind), a different vocabulary, so the router's two fields are named apart from it. -/
-def classField (item : Lean.Json) : Except String (Option Route.Class) :=
+def classField (item : Json) : Except String (Option Route.Class) :=
   match strField item "route_class" with
   | none => .ok none
   | some s => match classOf s with
@@ -497,7 +509,7 @@ def classField (item : Lean.Json) : Except String (Option Route.Class) :=
 
 /-- **The item's `route_reasoning`, as a value of the ladder**, by the same rule (and named apart from the item's work
 class for the same reason). -/
-def levelField (item : Lean.Json) : Except String (Option Route.Level) :=
+def levelField (item : Json) : Except String (Option Route.Level) :=
   match strField item "route_reasoning" with
   | none => .ok none
   | some s => match levelOf s with
@@ -506,7 +518,7 @@ def levelField (item : Lean.Json) : Except String (Option Route.Level) :=
 
 /-- **The item's explicit fields**, each read on its own: a refusal in either is the whole item's refusal (nothing is
 routed from an item half of whose fields could not be read). -/
-def explicitOf (item : Lean.Json) : Except String Route.Explicit :=
+def explicitOf (item : Json) : Except String Route.Explicit :=
   match classField item, levelField item with
   | .ok c, .ok l => .ok ⟨c, l⟩
   | .error e, _ => .error e
@@ -514,7 +526,7 @@ def explicitOf (item : Lean.Json) : Except String Route.Explicit :=
 
 /-- **An item's explicit class is read as itself** (and `Route.decide_explicit_class` then makes it the decision's, with
 source `item`). -/
-theorem explicitOf_class {item : Lean.Json} {c : Route.Class} {e : Route.Explicit}
+theorem explicitOf_class {item : Json} {c : Route.Class} {e : Route.Explicit}
     (hc : classField item = .ok (some c)) (h : explicitOf item = .ok e) : e.class = some c := by
   unfold explicitOf at h
   cases hl : levelField item with
@@ -522,7 +534,7 @@ theorem explicitOf_class {item : Lean.Json} {c : Route.Class} {e : Route.Explici
   | ok l => rw [hc, hl] at h; cases h; rfl
 
 /-- **An item's explicit level is read as itself** (and `Route.decide_explicit_level` then makes it the decision's). -/
-theorem explicitOf_level {item : Lean.Json} {l : Route.Level} {e : Route.Explicit}
+theorem explicitOf_level {item : Json} {l : Route.Level} {e : Route.Explicit}
     (hl : levelField item = .ok (some l)) (h : explicitOf item = .ok e) : e.level = some l := by
   unfold explicitOf at h
   cases hc : classField item with
@@ -530,7 +542,7 @@ theorem explicitOf_level {item : Lean.Json} {l : Route.Level} {e : Route.Explici
   | ok c => rw [hc, hl] at h; cases h; rfl
 
 /-- **An item that names nothing has no explicit field**: both fields absent, and the router decides both. -/
-theorem explicitOf_none {item : Lean.Json} {e : Route.Explicit}
+theorem explicitOf_none {item : Json} {e : Route.Explicit}
     (hc : classField item = .ok none) (hl : levelField item = .ok none) (h : explicitOf item = .ok e) :
     e.class = none ∧ e.level = none := by
   unfold explicitOf at h
@@ -540,7 +552,7 @@ theorem explicitOf_none {item : Lean.Json} {e : Route.Explicit}
 
 /-- **A `route_class` the ladder does not hold is refused**, never silently absent: an item whose `route_class` is
 `fastt` is an error, not a field the router decides. -/
-theorem classField_bad {item : Lean.Json} {s : String} (hs : strField item "route_class" = some s)
+theorem classField_bad {item : Json} {s : String} (hs : strField item "route_class" = some s)
     (hc : classOf s = none) :
     classField item = .error s!"the item's route_class '{s}' is not a class (fast, everyday, frontier)" := by
   unfold classField
@@ -549,7 +561,7 @@ theorem classField_bad {item : Lean.Json} {s : String} (hs : strField item "rout
   rw [hc]
 
 /-- **A `route_reasoning` the ladder does not hold is refused**, likewise. -/
-theorem levelField_bad {item : Lean.Json} {s : String} (hs : strField item "route_reasoning" = some s)
+theorem levelField_bad {item : Json} {s : String} (hs : strField item "route_reasoning" = some s)
     (hl : levelOf s = none) :
     levelField item = .error s!"the item's route_reasoning '{s}' is not a level (none, low, normal, high)" := by
   unfold levelField
@@ -561,7 +573,7 @@ theorem levelField_bad {item : Lean.Json} {s : String} (hs : strField item "rout
 parameter the class's `levels` object gives for the level. `none` when the object has no such class, no such level for
 it, or no `model` — a registry entry is a model AND a parameter or it is not an entry, and the host's profile is the only
 place either is spelled. -/
-def routeAt (classes : Lean.Json) (c l : String) : Option Route.Route :=
+def routeAt (classes : Json) (c l : String) : Option Route.Route :=
   match objField classes c with
   | none => none
   | some co =>
@@ -572,14 +584,14 @@ def routeAt (classes : Lean.Json) (c l : String) : Option Route.Route :=
 /-- **The host's registry, from its profile's `classes` object**: one entry per (class, level) the object spells, asked
 of the two ladders and nothing else. The profile is DATA (decision 0030 section 4): this spec names no model and no
 parameter, and a pair the object does not spell is not an entry (which is what makes `Route.resolve` walk up). -/
-def registryOf (classes : Lean.Json) : Route.Registry :=
+def registryOf (classes : Json) : Route.Registry :=
   Route.Class.all.flatMap fun c =>
     Route.Level.all.filterMap fun l =>
       (routeAt classes (className c) (levelName l)).map fun r => (c, l, r)
 
 /-- **An entry of the registry is a pair the profile spells**: `registryOf` invents nothing — every entry comes from the
 profile's own `classes` object, at the class's own name and the level's own name. -/
-theorem mem_registryOf {classes : Lean.Json} {c : Route.Class} {l : Route.Level} {r : Route.Route} :
+theorem mem_registryOf {classes : Json} {c : Route.Class} {l : Route.Level} {r : Route.Route} :
     (c, l, r) ∈ registryOf classes ↔ routeAt classes (className c) (levelName l) = some r := by
   unfold registryOf
   rw [List.mem_flatMap]
@@ -598,7 +610,7 @@ theorem mem_registryOf {classes : Lean.Json} {c : Route.Class} {l : Route.Level}
 
 /-- **The registry answers only what the profile spells**: `Route.lookup`'s route for a pair is the profile's own entry
 at that pair (`Route.lookup_sound` read through `mem_registryOf`). -/
-theorem lookup_registryOf {classes : Lean.Json} {c : Route.Class} {l : Route.Level} {r : Route.Route}
+theorem lookup_registryOf {classes : Json} {c : Route.Class} {l : Route.Level} {r : Route.Route}
     (h : (registryOf classes).lookup c l = some r) :
     routeAt classes (className c) (levelName l) = some r :=
   (mem_registryOf).mp (Route.lookup_sound (registryOf classes) c l r h)
@@ -607,12 +619,12 @@ theorem lookup_registryOf {classes : Lean.Json} {c : Route.Class} {l : Route.Lev
 that class's `normal` pair its own model and parameter, gives NO entry for a class the profile does not spell
 (`fast`), and `Route.resolve` walks UP over exactly that gap to the nearest class it does spell. -/
 theorem registryOf_witness :
-    let classes := Lean.Json.mkObj
-      [("everyday", Lean.Json.mkObj
-        [("model", Lean.Json.str "m-everyday"),
-         ("levels", Lean.Json.mkObj
-           [("none", Lean.Json.str "none"), ("low", Lean.Json.str "low"),
-            ("normal", Lean.Json.str "low"), ("high", Lean.Json.str "high")])])]
+    let classes := Json.mkObj
+      [("everyday", Json.mkObj
+        [("model", Json.str "m-everyday"),
+         ("levels", Json.mkObj
+           [("none", Json.str "none"), ("low", Json.str "low"),
+            ("normal", Json.str "low"), ("high", Json.str "high")])])]
     (registryOf classes).lookup .everyday .normal = some ⟨"m-everyday", some "low"⟩ ∧
       (registryOf classes).lookup .fast .normal = none ∧
       (registryOf classes).resolve .fast .normal = some (.everyday, ⟨"m-everyday", some "low"⟩) := by
@@ -636,7 +648,7 @@ def HostConfig.config (h : HostConfig) : Route.Config := ⟨h.class, h.level⟩
 
 /-- **The host's configuration from its profile**: `classes`, `route_default_class` and `route_default_level`, each read
 as a value of its ladder. Anything unreadable is `none`, and nothing is invented in its place. -/
-def hostOf (prof : Lean.Json) : Option HostConfig :=
+def hostOf (prof : Json) : Option HostConfig :=
   match objField prof "classes", strField prof "route_default_class", strField prof "route_default_level" with
   | some cs, some c, some l =>
     match classOf c, levelOf l with
@@ -645,12 +657,12 @@ def hostOf (prof : Lean.Json) : Option HostConfig :=
   | _, _, _ => none
 
 /-- **A host that spells no registry has no router**: `hostOf` invents no `classes` object. -/
-theorem hostOf_no_classes (prof : Lean.Json) (h : objField prof "classes" = none) : hostOf prof = none := by
+theorem hostOf_no_classes (prof : Json) (h : objField prof "classes" = none) : hostOf prof = none := by
   unfold hostOf
   rw [h]
 
 /-- **A host whose fallback class is not a class has no router**: `fastt` is refused, never read as `fast`. -/
-theorem hostOf_bad_class (prof : Lean.Json) (cs : Lean.Json) (s l : String)
+theorem hostOf_bad_class (prof : Json) (cs : Json) (s l : String)
     (hc : objField prof "classes" = some cs) (hs : strField prof "route_default_class" = some s)
     (hl : strField prof "route_default_level" = some l) (hbad : classOf s = none) : hostOf prof = none := by
   unfold hostOf
@@ -660,7 +672,7 @@ theorem hostOf_bad_class (prof : Lean.Json) (cs : Lean.Json) (s l : String)
 
 /-- **A host whose fallback LEVEL is not a level has no router** either: `lots` is refused, never read as a level (its
 `route_default_class` is perfectly good here, so this is the level's own refusal). -/
-theorem hostOf_bad_level (prof : Lean.Json) (cs : Lean.Json) (s l : String)
+theorem hostOf_bad_level (prof : Json) (cs : Json) (s l : String)
     (hc : objField prof "classes" = some cs) (hs : strField prof "route_default_class" = some s)
     (hl : strField prof "route_default_level" = some l) (hgood : classOf s ≠ none) (hbad : levelOf l = none) :
     hostOf prof = none := by
@@ -776,25 +788,25 @@ Each `…_witness` beside a conditional theorem pairs that theorem's hypothesis 
 statement here is about an item, a profile or an answer that cannot exist. -/
 
 /-- **A concrete item**: three fields of a `pool/enqueue` body, the harness's clause included in its intent. -/
-def wItem : Lean.Json := Lean.Json.mkObj
-  [("id", Lean.Json.str "r1"),
-   ("intent", Lean.Json.str "delete the unused import WORK DISCIPLINE: read every file"),
-   ("route_class", Lean.Json.str "fast"), ("route_reasoning", Lean.Json.str "high")]
+def wItem : Json := Json.mkObj
+  [("id", Json.str "r1"),
+   ("intent", Json.str "delete the unused import WORK DISCIPLINE: read every file"),
+   ("route_class", Json.str "fast"), ("route_reasoning", Json.str "high")]
 
 /-- **A concrete host profile**: one class with a model and a parameter per level, and the two fallbacks. -/
-def wProfile : Lean.Json := Lean.Json.mkObj
-  [("id", Lean.Json.str "h1"), ("model", Lean.Json.str "m-configured"),
-   ("route_default_class", Lean.Json.str "everyday"), ("route_default_level", Lean.Json.str "normal"),
-   ("classes", Lean.Json.mkObj
-     [("everyday", Lean.Json.mkObj
-       [("model", Lean.Json.str "m-everyday"),
-        ("levels", Lean.Json.mkObj
-          [("none", Lean.Json.str "none"), ("low", Lean.Json.str "low"),
-           ("normal", Lean.Json.str "low"), ("high", Lean.Json.str "high")])])])]
+def wProfile : Json := Json.mkObj
+  [("id", Json.str "h1"), ("model", Json.str "m-configured"),
+   ("route_default_class", Json.str "everyday"), ("route_default_level", Json.str "normal"),
+   ("classes", Json.mkObj
+     [("everyday", Json.mkObj
+       [("model", Json.str "m-everyday"),
+        ("levels", Json.mkObj
+          [("none", Json.str "none"), ("low", Json.str "low"),
+           ("normal", Json.str "low"), ("high", Json.str "high")])])])]
 
 /-- **The classes object of `wProfile`**: the profile's own, read back (a total read: an absent object is the empty one,
 which has no entry — the `none` of `hostOf`). -/
-def wClasses : Lean.Json := (objField wProfile "classes").getD (Lean.Json.mkObj [])
+def wClasses : Json := (objField wProfile "classes").getD (Json.mkObj [])
 
 /-- **The host of `wProfile`**, for the truth-table witnesses. -/
 def wHost : HostConfig := ⟨registryOf wClasses, .everyday, .normal⟩
@@ -806,7 +818,7 @@ def wAnswersR : Route.Answers := ⟨some [900, 60, 40], some [10, 20, 30, 940]�
 is refused (`stateOfItem_none`'s) — no state is invented for it. -/
 theorem stateOfItem_witness :
     stateOfItem wItem = .ok (stateOf "delete the unused import WORK DISCIPLINE: read every file") ∧
-      stateOfItem (Lean.Json.mkObj []) = .error "the item has no intent: there is nothing to ask the decision model about" :=
+      stateOfItem (Json.mkObj []) = .error "the item has no intent: there is nothing to ask the decision model about" :=
   ⟨stateOfItem_ok wItem _ rfl, rfl⟩
 
 /-- **The explicit-field theorems' hypotheses are met**: `wItem`'s `route_class` is `fast` and its `route_reasoning` is
@@ -815,14 +827,14 @@ refused (`classField_bad`'s conclusion) instead of being read as absent. -/
 theorem explicitOf_witness :
     (classField wItem = .ok (some .fast)) ∧ (levelField wItem = .ok (some .high)) ∧
       (explicitOf wItem = .ok ⟨some .fast, some .high⟩) ∧
-      (explicitOf (Lean.Json.mkObj [("id", Lean.Json.str "r2")]) = .ok ⟨none, none⟩) ∧
-      (classField (Lean.Json.mkObj [("route_class", Lean.Json.str "fastt")])
+      (explicitOf (Json.mkObj [("id", Json.str "r2")]) = .ok ⟨none, none⟩) ∧
+      (classField (Json.mkObj [("route_class", Json.str "fastt")])
         = .error "the item's route_class 'fastt' is not a class (fast, everyday, frontier)") ∧
-      (levelField (Lean.Json.mkObj [("route_reasoning", Lean.Json.str "lots")])
+      (levelField (Json.mkObj [("route_reasoning", Json.str "lots")])
         = .error "the item's route_reasoning 'lots' is not a level (none, low, normal, high)") := by
   refine ⟨rfl, rfl, rfl, rfl, ?_, ?_⟩
-  · exact classField_bad (item := Lean.Json.mkObj [("route_class", Lean.Json.str "fastt")]) rfl (by decide)
-  · exact levelField_bad (item := Lean.Json.mkObj [("route_reasoning", Lean.Json.str "lots")]) rfl (by decide)
+  · exact classField_bad (item := Json.mkObj [("route_class", Json.str "fastt")]) rfl (by decide)
+  · exact levelField_bad (item := Json.mkObj [("route_reasoning", Json.str "lots")]) rfl (by decide)
 
 /-- **`hostOf`'s positive hypothesis is met**: `wProfile` is a host with a registry of the four `everyday` pairs and the
 two configured fallbacks, recorded as they are spelled. -/
@@ -833,12 +845,12 @@ theorem hostOf_witness :
 no router (never the class `fast`), and one whose `route_default_class` is good but whose `route_default_level` is `lots`
 has none either (never a level read out of a word). -/
 theorem hostOf_bad_class_witness :
-    hostOf (Lean.Json.mkObj
-      [("classes", Lean.Json.mkObj [("everyday", Lean.Json.mkObj [("model", Lean.Json.str "m")])]),
-       ("route_default_class", Lean.Json.str "fastt"), ("route_default_level", Lean.Json.str "normal")]) = none ∧
-      hostOf (Lean.Json.mkObj
-      [("classes", Lean.Json.mkObj [("everyday", Lean.Json.mkObj [("model", Lean.Json.str "m")])]),
-       ("route_default_class", Lean.Json.str "everyday"), ("route_default_level", Lean.Json.str "lots")]) = none :=
+    hostOf (Json.mkObj
+      [("classes", Json.mkObj [("everyday", Json.mkObj [("model", Json.str "m")])]),
+       ("route_default_class", Json.str "fastt"), ("route_default_level", Json.str "normal")]) = none ∧
+      hostOf (Json.mkObj
+      [("classes", Json.mkObj [("everyday", Json.mkObj [("model", Json.str "m")])]),
+       ("route_default_class", Json.str "everyday"), ("route_default_level", Json.str "lots")]) = none :=
   ⟨hostOf_bad_class _ _ "fastt" "normal" rfl rfl rfl (by decide),
    hostOf_bad_level _ _ "everyday" "lots" rfl rfl rfl (by decide) (by decide)⟩
 
