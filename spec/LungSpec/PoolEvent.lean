@@ -1,7 +1,5 @@
-import Lean.Data.Json
-import LungSpec.JsonBridge
+import LeanJson.Compat
 import VbmDispatcher
-import LungSpec.JsonRead
 import LungSpec.WorkOutcome
 /-! # LungSpec.PoolEvent: the event a finished item is recorded as
 
@@ -20,7 +18,7 @@ part that DECIDES, as proved functions of the worker's typed report (`VbmDispatc
 
 Decision 0042. -/
 namespace LungSpec.PoolEvent
-open VbmWork VbmDispatcher
+open LeanJson.Compat VbmWork VbmDispatcher
 
 /-- The outcome word and the kind the pool records for a worker's report. -/
 def word (r : Report) : String × String :=
@@ -86,25 +84,39 @@ theorem Stages.ofMs_within (a b c d e f wallMs : Nat) (h : a + b + c + d + e + f
 example : (Stages.ofMs 1500 0 3000 500 0 0).within (5200 / 1000) 0 = true := Stages.ofMs_within _ _ _ _ _ _ _ (by decide)
 example : ({ prepare := 9, prebuild := 0, agent := 0, validate := 0, push := 0, cleanup := 0 } : Stages).within 5 0 = false := by decide
 
-/-- An optional whole number as JSON: none is `null`. -/
-def Stages.optNat : Option Nat → Lean.Json
-  | some n => (n : Lean.Json)
-  | none => Lean.Json.null
+private def jreq (j : Json) (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
+private def jnat (j : Json) (k : String) : Nat := ((j.getObjVal? k).toOption.bind (·.getNat?.toOption)).getD 0
 
-theorem Stages.jreq_optNat (j : Lean.Json) (k : String) (q : Option Nat) (h : j.getObjVal? k = .ok (Stages.optNat q)) : jreq j k = q := by
+private theorem jreq_of {j : Json} {k : String} {n : Nat} (h : j.getObjVal? k = .ok (n : Json)) : jreq j k = some n := by
+  simp [jreq, h, Json.getNat?_nat, Except.toOption]
+
+private theorem mkObj_get_compat (l : List (String × Json)) (ks : List String) (hk : l.map Prod.fst = ks) (hl : ks.Nodup)
+    {k : String} {v : Json} (hm : (k, v) ∈ l) : (Json.mkObj l).getObjVal? k = .ok v := by
+  have hp : l.Pairwise (fun a b => ¬ compare a.1 b.1 = .eq) := by
+    subst hk
+    rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at hl
+    exact hl.imp fun h hc => h (Std.compare_eq_iff_eq.mp hc)
+  exact WorkSpec.mkObj_get l k v hp hm
+
+/-- An optional whole number as JSON: none is `null`. -/
+def Stages.optNat : Option Nat → Json
+  | some n => (n : Json)
+  | none => Json.null
+
+theorem Stages.jreq_optNat (j : Json) (k : String) (q : Option Nat) (h : j.getObjVal? k = .ok (Stages.optNat q)) : jreq j k = q := by
   cases q with
-  | none => simp [Stages.optNat] at h; simp [jreq, h, Lean.Json.getNat?, Except.toOption]; rfl
-  | some n => exact Records.jreq_of h
+  | none => simp [Stages.optNat] at h; simp [jreq, h, Json.getNat?, Except.toOption]; rfl
+  | some n => exact jreq_of h
 
 /-- The members of the `stagesS` object: always the seven keys. -/
-def Stages.fields (s : Stages) : List (String × Lean.Json) :=
-  [("prepare", (s.prepare : Lean.Json)), ("prebuild", (s.prebuild : Lean.Json)), ("agent", (s.agent : Lean.Json)), ("validate", (s.validate : Lean.Json)),
-   ("push", (s.push : Lean.Json)), ("cleanup", (s.cleanup : Lean.Json)), ("queueWait", Stages.optNat s.queueWait)]
+def Stages.fields (s : Stages) : List (String × Json) :=
+  [("prepare", (s.prepare : Json)), ("prebuild", (s.prebuild : Json)), ("agent", (s.agent : Json)), ("validate", (s.validate : Json)),
+   ("push", (s.push : Json)), ("cleanup", (s.cleanup : Json)), ("queueWait", Stages.optNat s.queueWait)]
 
-def Stages.toJson (s : Stages) : Lean.Json := Lean.Json.mkObj s.fields
+def Stages.toJson (s : Stages) : Json := Json.mkObj s.fields
 
 /-- **The decoder**: the six run stages must be whole numbers; `queueWait` is a whole number or none (`null` or absent). -/
-def Stages.ofJson (j : Lean.Json) : Option Stages := do
+def Stages.ofJson (j : Json) : Option Stages := do
   let a ← jreq j "prepare"
   let b ← jreq j "prebuild"
   let c ← jreq j "agent"
@@ -114,62 +126,61 @@ def Stages.ofJson (j : Lean.Json) : Option Stages := do
   pure ⟨a, b, c, d, e, f, jreq j "queueWait"⟩
 
 /-- **A body's stages**: its `stagesS` member read by the decoder; a body without one (every outcome written before this field) has none. -/
-def Stages.ofBody (body : Lean.Json) : Option Stages :=
+def Stages.ofBody (body : Json) : Option Stages :=
   match body.getObjVal? "stagesS" with
   | .ok v => Stages.ofJson v
   | .error _ => none
 
-theorem Stages.get (s : Stages) {k : String} {v : Lean.Json} (hm : (k, v) ∈ s.fields) : s.toJson.getObjVal? k = .ok v :=
-  Records.mkObj_get s.fields ["prepare", "prebuild", "agent", "validate", "push", "cleanup", "queueWait"] rfl (by decide) hm
+theorem Stages.get (s : Stages) {k : String} {v : Json} (hm : (k, v) ∈ s.fields) : s.toJson.getObjVal? k = .ok v :=
+  mkObj_get_compat s.fields ["prepare", "prebuild", "agent", "validate", "push", "cleanup", "queueWait"] rfl (by decide) hm
 
 /-- **The encoding round-trips**: what `toJson` writes, `ofJson` reads back as the same stages. -/
 theorem Stages.roundtrip (s : Stages) : Stages.ofJson s.toJson = some s := by
   obtain ⟨a, b, c, d, e, f, q⟩ := s
-  have e1 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "prepare" = .ok (a : Lean.Json) := Stages.get _ (by simp [Stages.fields])
-  have e2 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "prebuild" = .ok (b : Lean.Json) := Stages.get _ (by simp [Stages.fields])
-  have e3 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "agent" = .ok (c : Lean.Json) := Stages.get _ (by simp [Stages.fields])
-  have e4 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "validate" = .ok (d : Lean.Json) := Stages.get _ (by simp [Stages.fields])
-  have e5 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "push" = .ok (e : Lean.Json) := Stages.get _ (by simp [Stages.fields])
-  have e6 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "cleanup" = .ok (f : Lean.Json) := Stages.get _ (by simp [Stages.fields])
+  have e1 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "prepare" = .ok (a : Json) := Stages.get _ (by simp [Stages.fields])
+  have e2 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "prebuild" = .ok (b : Json) := Stages.get _ (by simp [Stages.fields])
+  have e3 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "agent" = .ok (c : Json) := Stages.get _ (by simp [Stages.fields])
+  have e4 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "validate" = .ok (d : Json) := Stages.get _ (by simp [Stages.fields])
+  have e5 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "push" = .ok (e : Json) := Stages.get _ (by simp [Stages.fields])
+  have e6 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "cleanup" = .ok (f : Json) := Stages.get _ (by simp [Stages.fields])
   have e7 : (Stages.toJson ⟨a, b, c, d, e, f, q⟩).getObjVal? "queueWait" = .ok (Stages.optNat q) := Stages.get _ (by simp [Stages.fields])
   have hq := Stages.jreq_optNat _ _ q e7
-  simp only [Stages.ofJson, Records.jreq_of e1, Records.jreq_of e2, Records.jreq_of e3, Records.jreq_of e4, Records.jreq_of e5, Records.jreq_of e6, hq]
+  simp only [Stages.ofJson, jreq_of e1, jreq_of e2, jreq_of e3, jreq_of e4, jreq_of e5, jreq_of e6, hq]
   rfl
 
 /-- **An old outcome still decodes**: a body with no `stagesS` has no stages (and nothing else about it changes). -/
-theorem Stages.ofBody_absent (body : Lean.Json) (e : String) (h : body.getObjVal? "stagesS" = .error e) : Stages.ofBody body = none := by
+theorem Stages.ofBody_absent (body : Json) (e : String) (h : body.getObjVal? "stagesS" = .error e) : Stages.ofBody body = none := by
   simp [Stages.ofBody, h]
 
 /-- A body that carries the stages is read back as them. -/
-theorem Stages.ofBody_present (body : Lean.Json) (s : Stages) (h : body.getObjVal? "stagesS" = .ok s.toJson) : Stages.ofBody body = some s := by
+theorem Stages.ofBody_present (body : Json) (s : Stages) (h : body.getObjVal? "stagesS" = .ok s.toJson) : Stages.ofBody body = some s := by
   simp [Stages.ofBody, h, Stages.roundtrip]
 
 /-- Non-vacuity: an outcome of before this field has none; one with the field is read. -/
-example : Stages.ofBody (Lean.Json.mkObj [("outcome", "landed"), ("wallS", 7)]) = none := by decide
-example : Stages.ofBody (Lean.Json.mkObj [("wallS", 7), ("stagesS", (Stages.ofMs 1000 0 2000 0 0 0).toJson)]) = some (Stages.ofMs 1000 0 2000 0 0 0) :=
-  Stages.ofBody_present _ _ (Records.mkObj_get _ ["wallS", "stagesS"] rfl (by decide) (by simp))
+example : Stages.ofBody (Json.mkObj [("outcome", "landed"), ("wallS", 7)]) = none := by decide
+example : Stages.ofBody (Json.mkObj [("wallS", 7), ("stagesS", (Stages.ofMs 1000 0 2000 0 0 0).toJson)]) = some (Stages.ofMs 1000 0 2000 0 0 0) :=
+  Stages.ofBody_present _ _ (mkObj_get_compat _ ["wallS", "stagesS"] rfl (by decide) (by simp))
 
 /-- The report with `stagesS` set (an object only; any other value is left as it is, since it is no report). -/
-def Stages.into (report : Lean.Json) (s : Stages) : Lean.Json :=
+def Stages.into (report : Json) (s : Stages) : Json :=
   match report with
   | .obj m => .obj (m.insert "stagesS" s.toJson)
   | other => other
 
 /-- **The stages are set on a report**, and read back as written. -/
-theorem Stages.into_get (m : Std.TreeMap.Raw String Lean.Json compare) (wf : m.WF) (s : Stages) : Stages.ofBody (Stages.into (.obj m) s) = some s := by
+theorem Stages.into_get (m : SMap Json) (s : Stages) : Stages.ofBody (Stages.into (.obj m) s) = some s := by
   apply Stages.ofBody_present
-  simp [Stages.into, Lean.Json.getObjVal?, Std.TreeMap.Raw.get?_eq_getElem?, Std.TreeMap.Raw.getElem?_insert_self wf]
-  rfl
+  exact Json.getObjVal?_obj _ _ _ (SMap.get?_insert m "stagesS" s.toJson)
 
 /-- The harness's own trace line (one per action of the orchestrator: `{"action": {"action": NAME, ..}, "ms": N, ..}`) as the action's name and its milliseconds; any other value is none. -/
-def spanOf (j : Lean.Json) : Option (String × Nat) :=
+def spanOf (j : Json) : Option (String × Nat) :=
   match (j.getObjVal? "action").toOption.bind (fun a => (a.getObjVal? "action").toOption.bind (·.getStr?.toOption)) with
   | some name => some (name, jnat j "ms")
   | none => none
 
 /-- The spans of a trace file: one JSON object a line; a line that is not one is no span. -/
 def spansOfText (text : String) : List (String × Nat) :=
-  (text.splitOn "\n").filterMap fun l => (Lean.Json.parse l).toOption.bind spanOf
+  (text.splitOn "\n").filterMap fun l => (Json.parse l).toOption.bind spanOf
 
 /-- The milliseconds the trace spent in the actions of one name. -/
 def spanMs (spans : List (String × Nat)) (name : String) : Nat := ((spans.filter (·.1 == name)).map (·.2)).sum
@@ -181,7 +192,7 @@ theorem spanMs_append (a b : List (String × Nat)) (name : String) : spanMs (a +
   simp [spanMs, List.filter_append]
 
 example : spanMs [("runAgent", 4000), ("validate", 90000), ("runAgent", 2500)] "runAgent" = 6500 := by decide
-example : spanOf (Lean.Json.mkObj [("action", Lean.Json.mkObj [("action", "push")]), ("ms", 12)]) = some ("push", 12) := by decide
+example : spanOf (Json.mkObj [("action", Json.mkObj [("action", "push")]), ("ms", 12)]) = some ("push", 12) := by decide
 
 /-- **The six stages of a run from what the worker's clock and the orchestrator's trace say**: the setup (everything before the orchestrator starts, the prebuild inside it), the prebuild, the trace's `runAgent`, `validate` and `push` spans, and the worker's end (`finish`),
 all in milliseconds. `prepare` is the setup without its prebuild. -/
@@ -202,17 +213,17 @@ example : (Stages.ofRun 10000 4000 1000 [("runAgent", 3000), ("validate", 2000),
 example : Stages.ofRun 10000 4000 1000 [("runAgent", 3000), ("validate", 2000), ("push", 1000)] = ⟨6, 4, 3, 2, 1, 1, none⟩ := by decide
 
 /-- **The report as the worker writes it**: it carries the stages of the run (`Stages.ofRun` over the trace's text, an unreadable trace being no spans). -/
-def stagedReport (report : Lean.Json) (setupMs prebuildMs cleanupMs : Nat) (trace : Option String) : Lean.Json :=
+def stagedReport (report : Json) (setupMs prebuildMs cleanupMs : Nat) (trace : Option String) : Json :=
   Stages.into report (Stages.ofRun setupMs prebuildMs cleanupMs (spansOfText (trace.getD "")))
 
-theorem stagedReport_has_stages (m : Std.TreeMap.Raw String Lean.Json compare) (wf : m.WF) (a b c : Nat) (t : Option String) :
+theorem stagedReport_has_stages (m : SMap Json) (a b c : Nat) (t : Option String) :
     Stages.ofBody (stagedReport (.obj m) a b c t) = some (Stages.ofRun a b c (spansOfText (t.getD ""))) :=
-  Stages.into_get m wf _
+  Stages.into_get m _
 
-example : Stages.ofBody (stagedReport (.obj ∅) 1000 0 2000 none) = some (Stages.ofRun 1000 0 2000 (spansOfText "")) := stagedReport_has_stages _ Std.TreeMap.Raw.WF.empty _ _ _ _
+example : Stages.ofBody (stagedReport (.obj ∅) 1000 0 2000 none) = some (Stages.ofRun 1000 0 2000 (spansOfText "")) := stagedReport_has_stages _ _ _ _ _
 
 /-- The members the stages add to an event: the one `stagesS`, or nothing when the worker reported none. -/
-def stageFields : Option Stages → List (String × Lean.Json)
+def stageFields : Option Stages → List (String × Json)
   | some s => [("stagesS", s.toJson)]
   | none => []
 
@@ -235,168 +246,45 @@ structure Telemetry where
 def short (sha : String) : String := (sha.take 7).toString
 
 /-- **The cause a worker's report carries**: its `outcome.cause`, only when it decodes (`RunFailedCause.Recorded.ofJson`, fail closed), written back in the reader's own shape. -/
-def causeOfReport (rj : Option Lean.Json) : Option Lean.Json :=
+def causeOfReport (rj : Option Json) : Option Json :=
   rj.bind fun j => (j.getObjVal? "outcome").toOption.bind fun o => (o.getObjVal? "cause").toOption.bind fun c =>
-    (RunFailedCause.Recorded.ofJson (JsonBridge.ofLean c)).map (fun rec => JsonBridge.toLean rec.toJson)
+    (RunFailedCause.Recorded.ofJson c).map (·.toJson)
 
 /-- The event's `cause` member: only for a `runFailed` block, and only the one the report carried. -/
-def causeField (kind : String) (rj : Option Lean.Json) : List (String × Lean.Json) :=
+def causeField (kind : String) (rj : Option Json) : List (String × Json) :=
   if kind = "runFailed" then ((causeOfReport rj).map fun c => ("cause", c)).toList else []
 
 /-- **No other kind carries a cause** (a `landed` item or a `checksFailed` block has no `runFailed` cause to name). -/
-theorem causeField_other (kind : String) (rj : Option Lean.Json) (h : kind ≠ "runFailed") : causeField kind rj = [] := by
+theorem causeField_other (kind : String) (rj : Option Json) (h : kind ≠ "runFailed") : causeField kind rj = [] := by
   simp [causeField, h]
 
 /-- **A report that has no cause gives none.** -/
 theorem causeField_none (kind : String) : causeField kind none = [] := by
   unfold causeField causeOfReport; split <;> simp
 
-private theorem recorded_get_bridge_compat (r : RunFailedCause.Recorded) {k : String} {v : LeanJson.Compat.Json}
-    (hm : (k, v) ∈ r.fields) (hv : JsonBridge.ofLean (JsonBridge.toLean v) = v) :
-    (JsonBridge.ofLean (JsonBridge.toLean r.toJson)).getObjVal? k = .ok v := by
-  let m := LeanJson.Compat.SMap.ofList r.fields
-  have hwf : m.WF := LeanJson.Compat.SMap.wf_ofList _
-  have hmem : (k, v) ∈ m.entries := by
-    have hg : (LeanJson.Compat.Json.obj m).getObjVal? k = .ok v := RunFailedCause.Recorded.get hm
-    simp only [LeanJson.Compat.Json.getObjVal?] at hg
-    split at hg
-    · rename_i v' hv'
-      injection hg with heqv; subst heqv
-      clear hm hwf
-      change LeanJson.Compat.SMap.lookup k m.entries = some v' at hv'
-      generalize m.entries = es at hv' ⊢
-      induction es with
-      | nil => simp [LeanJson.Compat.SMap.lookup] at hv'
-      | cons p t ih =>
-        unfold LeanJson.Compat.SMap.lookup at hv'
-        split at hv'
-        · simp at hv'; rcases hv' with rfl; simp_all
-        · exact List.mem_cons_of_mem _ (ih hv')
-    · simp at hg
-  have hmem2 : (k, JsonBridge.toLean v) ∈ JsonBridge.toLeanObj m.entries := by
-    clear hm hwf
-    generalize m.entries = es at hmem ⊢
-    induction es with
-    | nil => simp at hmem
-    | cons p t ih =>
-      rcases List.mem_cons.1 hmem with rfl | ht
-      · rw [JsonBridge.toLeanObj.eq_def]; exact List.mem_cons_self ..
-      · rw [JsonBridge.toLeanObj.eq_def]; exact List.mem_cons_of_mem _ (ih ht)
-  have hkeys : (JsonBridge.toLeanObj m.entries).map Prod.fst = m.entries.map Prod.fst := by
-    clear hm hwf hmem hmem2
-    generalize m.entries = es
-    induction es with
-    | nil => rw [JsonBridge.toLeanObj.eq_def]; rfl
-    | cons p t ih => rw [JsonBridge.toLeanObj.eq_def]; simp [ih]
-  have hdist : (JsonBridge.toLeanObj m.entries).Pairwise (fun a b => ¬ compare a.1 b.1 = .eq) := by
-    have hnd : (m.entries.map Prod.fst).Nodup := LeanJson.Compat.SMap.keys_nodup hwf
-    rw [← hkeys] at hnd
-    rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at hnd
-    exact hnd.imp fun h hc => h (Std.compare_eq_iff_eq.mp hc)
-  have hget2 := JsonBridge.ofLean_mkObj_get (JsonBridge.toLeanObj m.entries) k (JsonBridge.toLean v) hdist hmem2
-  have hto : JsonBridge.toLean r.toJson = Lean.Json.mkObj (JsonBridge.toLeanObj m.entries) := by
-    change JsonBridge.toLean (LeanJson.Compat.Json.obj m) = _
-    rw [JsonBridge.toLean.eq_def]
-  rw [hto, hget2, hv]
-
-private theorem str_bridge_compat (s : String) :
-    JsonBridge.ofLean (JsonBridge.toLean (LeanJson.Compat.Json.str s)) = LeanJson.Compat.Json.str s := by
-  rw [JsonBridge.toLean.eq_def, JsonBridge.ofLean.eq_def]
-
-private theorem nat_bridge_compat (n : Nat) :
-    JsonBridge.ofLean (JsonBridge.toLean (n : LeanJson.Compat.Json)) = (n : LeanJson.Compat.Json) := by
-  rw [JsonBridge.toLean.eq_def, JsonBridge.ofLean.eq_def]
-  rfl
-
-private theorem optJ_bridge_compat (o : Option String) :
-    JsonBridge.ofLean (JsonBridge.toLean (RunFailedCause.optJ o)) = RunFailedCause.optJ o := by
-  cases o <;> simp [RunFailedCause.optJ] <;> rw [JsonBridge.toLean.eq_def, JsonBridge.ofLean.eq_def]
-
-private theorem recorded_ofJson_bridge_compat (r : RunFailedCause.Recorded) :
-    RunFailedCause.Recorded.ofJson (JsonBridge.ofLean (JsonBridge.toLean r.toJson)) = some r := by
-  obtain ⟨c, ro⟩ := r
-  have hr := RunFailedCause.optStr_of (recorded_get_bridge_compat ⟨c, ro⟩ (k := "retryOf") (v := RunFailedCause.optJ ro)
-    (by simp [RunFailedCause.Recorded.fields]) (optJ_bridge_compat ro))
-  cases c with
-  | setupStep s e =>
-    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.setupStep s e, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "setupStep")
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
-    have h2 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.setupStep s e, ro⟩ (k := "step") (v := LeanJson.Compat.Json.str (RunFailedCause.stepName s))
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
-    have h3 := RunFailedCause.jnatO_of (recorded_get_bridge_compat ⟨.setupStep s e, ro⟩ (k := "exit") (v := (e : LeanJson.Compat.Json))
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge_compat _))
-    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, h3, hr, RunFailedCause.stepName_ofName]
-  | badItem =>
-    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.badItem, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "badItem")
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
-    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, hr]
-  | leaseLapsed d h =>
-    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.leaseLapsed d h, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "leaseLapsed")
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
-    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge_compat ⟨.leaseLapsed d h, ro⟩ (k := "deliveries") (v := (d : LeanJson.Compat.Json))
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge_compat _))
-    have h3 := RunFailedCause.optStr_of (recorded_get_bridge_compat ⟨.leaseLapsed d h, ro⟩ (k := "holder") (v := RunFailedCause.optJ h)
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (optJ_bridge_compat h))
-    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, h3, hr]
-  | agentFailed k =>
-    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.agentFailed k, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "agentFailed")
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
-    have h2 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.agentFailed k, ro⟩ (k := "failure") (v := LeanJson.Compat.Json.str (Outcome.failureName k))
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
-    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr, RunFailedCause.failureOfName_name]
-  | commitFailed e =>
-    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.commitFailed e, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "commitFailed")
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
-    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge_compat ⟨.commitFailed e, ro⟩ (k := "exit") (v := (e : LeanJson.Compat.Json))
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge_compat _))
-    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr]
-  | workerLeftNoReport e =>
-    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.workerLeftNoReport e, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "workerLeftNoReport")
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
-    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge_compat ⟨.workerLeftNoReport e, ro⟩ (k := "exit") (v := (e : LeanJson.Compat.Json))
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge_compat _))
-    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr]
-  | orchestratorNoReport e =>
-    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.orchestratorNoReport e, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "orchestratorNoReport")
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
-    have h2 := RunFailedCause.jnatO_of (recorded_get_bridge_compat ⟨.orchestratorNoReport e, ro⟩ (k := "exit") (v := (e : LeanJson.Compat.Json))
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (nat_bridge_compat _))
-    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, h2, hr]
-  | unrecorded =>
-    have h1 := RunFailedCause.jstrO_of (recorded_get_bridge_compat ⟨.unrecorded, ro⟩ (k := "cause") (v := LeanJson.Compat.Json.str "unrecorded")
-      (by simp [RunFailedCause.Recorded.fields, RunFailedCause.RunFailedCause.fields]) (str_bridge_compat _))
-    simp [RunFailedCause.Recorded.ofJson, RunFailedCause.ofCore, h1, hr]
-
 /-- **What the pool's end wrote is what the event carries**: the report of `WorkOutcome.poolEndCause` gives back exactly the cause it was given. -/
 theorem causeOfReport_poolEnd (kind : String) (r : RunFailedCause.Recorded) :
-    causeOfReport (some (JsonBridge.toLean (WorkOutcome.poolEndCause kind r))) = some (JsonBridge.toLean r.toJson) := by
-  have hm1 : (LeanJson.Compat.SMap.ofList [("outcome", WorkOutcome.poolEndCauseOutcome kind r), ("landed", LeanJson.Compat.Json.null)]).get? "outcome" =
-      some (WorkOutcome.poolEndCauseOutcome kind r) := by
-    simp [LeanJson.Compat.SMap.ofList, LeanJson.Compat.SMap.insert, LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.empty, LeanJson.Compat.SMap.get?, LeanJson.Compat.SMap.lookup]
-  have ho : (JsonBridge.toLean (WorkOutcome.poolEndCause kind r)).getObjVal? "outcome" = .ok (JsonBridge.toLean (WorkOutcome.poolEndCauseOutcome kind r)) :=
-    JsonBridge.toLean_getObjVal?_of_wf _ (LeanJson.Compat.SMap.wf_ofList _) "outcome" _ hm1
-  have hm2 : (LeanJson.Compat.SMap.ofList [("outcome", LeanJson.Compat.Json.str "blocked"), ("kind", LeanJson.Compat.Json.str "runFailed"),
-      ("reason", LeanJson.Compat.Json.str ("the pool ended the item: " ++ kind)), ("citations", LeanJson.Compat.Json.arr #[]),
-      ("cause", r.toJson)]).get? "cause" = some r.toJson := by
-    simp [LeanJson.Compat.SMap.ofList, LeanJson.Compat.SMap.insert, LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.empty, LeanJson.Compat.SMap.get?, LeanJson.Compat.SMap.lookup]
-  have hc : (JsonBridge.toLean (WorkOutcome.poolEndCauseOutcome kind r)).getObjVal? "cause" = .ok (JsonBridge.toLean r.toJson) :=
-    JsonBridge.toLean_getObjVal?_of_wf _ (LeanJson.Compat.SMap.wf_ofList _) "cause" _ hm2
+    causeOfReport (some (WorkOutcome.poolEndCause kind r)) = some r.toJson := by
+  have ho : (WorkOutcome.poolEndCause kind r).getObjVal? "outcome" = .ok (WorkOutcome.poolEndCauseOutcome kind r) := by
+    simp [WorkOutcome.poolEndCause, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+  have hc : (WorkOutcome.poolEndCauseOutcome kind r).getObjVal? "cause" = .ok r.toJson := by
+    simp [WorkOutcome.poolEndCauseOutcome, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
   unfold causeOfReport
-  simp [ho, hc, recorded_ofJson_bridge_compat, Except.toOption]
+  simp [ho, hc, RunFailedCause.ofJson_toJson, Except.toOption]
 
 /-- **The event.** The static facts of `base` are carried as they are (an object; anything else carries nothing), except the keys this function decides or measures, which it overwrites: `outcome`, `kind`, `sha`, `landedSha`, `orchestrated`, `spentPico`, `rounds`,
 `calls`, `promptTokens`, `cachedTokens`, `wallS`, (only when the worker measured them) `stagesS`, and `cause` (only for a `runFailed`, from `rj`, the worker's report as JSON, when it carried one). `wallS` is the run's wall time in seconds, measured by the supervisor. -/
-def event (base : Lean.Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Lean.Json := none) : Lean.Json :=
+def event (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json := none) : Json :=
   let (o, k) := word r
-  let num : Option Nat → Lean.Json := fun n => match n with | some v => Lean.toJson v | none => Lean.Json.null
-  let ours : List (String × Lean.Json) :=
-    [("outcome", Lean.Json.str o), ("kind", Lean.Json.str k), ("sha", match t.commit with | some c => Lean.Json.str (short c) | none => Lean.Json.null),
-     ("landedSha", match r.landed with | some c => Lean.Json.str (short c) | none => Lean.Json.null), ("orchestrated", Lean.Json.bool true),
+  let num : Option Nat → Json := fun n => match n with | some v => toJson v | none => Json.null
+  let ours : List (String × Json) :=
+    [("outcome", Json.str o), ("kind", Json.str k), ("sha", match t.commit with | some c => Json.str (short c) | none => Json.null),
+     ("landedSha", match r.landed with | some c => Json.str (short c) | none => Json.null), ("orchestrated", Json.bool true),
      ("spentPico", num t.spent), ("rounds", num t.rounds), ("calls", num t.calls), ("promptTokens", num t.promptTokens),
-     ("cachedTokens", num t.cachedTokens), ("wallS", Lean.toJson wallS)] ++ stageFields t.stages ++ causeField k rj
-  let carried : List (String × Lean.Json) := match base with
+     ("cachedTokens", num t.cachedTokens), ("wallS", (wallS : Json))] ++ stageFields t.stages ++ causeField k rj
+  let carried : List (String × Json) := match base with
     | .obj kvs => kvs.toList.filter fun (k, _) => !(ours.any fun (k', _) => k' == k)
     | _ => []
-  Lean.Json.mkObj (carried ++ ours)
+  Json.mkObj (carried ++ ours)
 
 end LungSpec.PoolEvent

@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.PoolEvent
+import LungSpec.JsonBridge
 /-! # RunSpecRead: reading the run spec of `lung-dispatch run` (decision 0042; roadmap section 3, decision 0047)
 
 `lung-dispatch run SPEC.json` takes one typed JSON spec from the supervisor. Until now the CLI (`Lung.DispatchRunCli`) decoded it inline: which fields are required, which refusal a missing or ill-typed one earns, how the worker's
@@ -80,10 +81,11 @@ def telemetryOf (j : Option Json) : LungSpec.PoolEvent.Telemetry :=
   | some j =>
     { spent := numField j "spent", rounds := numField j "rounds", calls := numField j "calls", promptTokens := numField j "promptTokens",
       cachedTokens := numField j "cachedTokens", commit := match j.getObjVal? "commit" with | .ok (.str s) => some s | _ => none,
-      stages := LungSpec.PoolEvent.Stages.ofBody j }
+      stages := LungSpec.PoolEvent.Stages.ofBody (LungSpec.JsonBridge.ofLean j) }
 
 /-- **The event a finished item is recorded as**: the static facts, the worker's report, its own numbers and its `cause` (`PoolEvent.event`), from the report's JSON as the supervisor read it. -/
-def eventOf (base : Json) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : Json := LungSpec.PoolEvent.event base r (telemetryOf tj) wall tj
+def eventOf (base : Json) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : Json :=
+  LungSpec.JsonBridge.toLean (LungSpec.PoolEvent.event (LungSpec.JsonBridge.ofLean base) r (telemetryOf tj) wall (tj.map LungSpec.JsonBridge.ofLean))
 
 /-- The worker's part of the spec: what to run, where, with what added to its environment, where its pid and typed report go. -/
 structure Worker where
@@ -216,7 +218,7 @@ example : refusalOf (match sample with | .obj o => .obj (o.erase "queue") | j =>
 example : refusalOf (match sample with | .obj o => .obj (o.erase "worker") | j => j) = some (.missing "worker") := by decide +kernel
 example : refusalOf (Json.mkObj [("worker", Json.num 1)]) = some (.missing "env") := by decide +kernel
 
-example : (telemetryOf (some (Json.mkObj [("rounds", 2), ("calls", "x")]))) = { rounds := some 2 } := by decide
+example : (telemetryOf (some (Json.mkObj [("rounds", 2), ("calls", "x")]))) = { rounds := some 2 } := by decide +kernel
 example : (telemetryOf (some (Json.mkObj []))).spent = none := by decide
 
 end LungSpec.RunSpecRead

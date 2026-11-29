@@ -1,5 +1,4 @@
-import Lean.Data.Json
-import LungSpec.JsonBridge
+import LeanJson.Compat
 import VbmDispatcher
 import LungSpec.TelemetryEvent
 import LungSpec.JournalEvents
@@ -18,7 +17,7 @@ Proved: `ofProfile_absent`, `ofProfile_false`, `file_ok`; `seq_stamp`, `stamp_ok
 Not proved: that the file's lines are written whole and its line count read under the file's lock (the boundary's contract); that an event's line holds no newline (`Json.compress` escapes it, the toolchain's); that a `RunEvent` of the supervisor is the only account of why a worker went (`workerGone` carries no reason: it is the explicit `unknown`).
 
 incubating: none (specific to lung's telemetry). -/
-open Lean LungSpec.TelemetryEvent
+open LeanJson.Compat LungSpec.TelemetryEvent
 
 namespace LungSpec.TelemetryLifecycle
 
@@ -73,7 +72,7 @@ def commitVar : String := "LUNG_COMMIT"
 
 /-- The checkout the host profile names for lung (`repos.lung`), when it names one: the fallback reading of the commit. -/
 def commitDir (prof : Json) : Option String :=
-  let d := WorkSteps.repoPath (JsonBridge.ofLean prof) "lung"
+  let d := WorkSteps.repoPath prof "lung"
   if d.isEmpty then none else some d
 
 /-- The arguments of the one `git` call that reads a checkout's commit. -/
@@ -320,7 +319,7 @@ theorem endKinds_costOk (r : Option Json) (c : Nat) : ∀ k ∈ endKinds r c, k.
 
 /-- Non-vacuity: a clean exit and a landed report is one `landed`; a killed one with no report is the exit's reason; a clean one with no report says nothing. -/
 example : endKinds (some (Json.mkObj [("landed", Json.str "abc")])) 0 = [.landed "abc"] := by
-  simp [endKinds, strOf, Json.getObjVal?, Json.mkObj]; rfl
+  simp [endKinds, strOf, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
 example : endKinds none 124 = [.infraFailure .timedOut] := by simp [endKinds, reasonOfExit]
 example : endKinds none 0 = [] := rfl
 

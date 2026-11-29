@@ -3,6 +3,7 @@ import Std.Time
 import LungSpec.TelemetryShip
 import LungSpec.TelemetryLifecycle
 import Lung.SinkClickHouse
+import LungSpec.JsonBridge
 /-! # `Lung.TelemetryShip`: `lung-telemetry ship` — the spool shipper boundary (decision 0070 V1, V2, V8; 0054 principles 4 and 6)
 
 A BOUNDARY over `LungSpec.TelemetryShip`:
@@ -60,7 +61,7 @@ def shipReady (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipRead
 
 /-- One pass from a parsed host profile JSON (used by the conformance suite and `--once`). -/
 def shipOnceWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO UInt32 := do
-  let some sc := Cfg.ofProfile prof | return 0
+  let some sc := Cfg.ofProfile (JsonBridge.ofLean prof) | return 0
   match ← Lung.SinkClickHouse.openWith tr prof with
   | .error r =>
     IO.eprintln r.message

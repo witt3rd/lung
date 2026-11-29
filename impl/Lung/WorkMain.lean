@@ -348,7 +348,7 @@ def run (c : Ctx) : IO UInt32 := do
     -- the telemetry of the orchestration (`LungSpec.TelemetryLifecycle`): the journal's projection, then the end's own events
     Lung.TelemetrySpool.emitJournal c.spool rte.model t1 journal
     let reportL := report.map JsonBridge.toLean
-    Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd reportL code.toNat)
+    Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd report code.toNat)
     if landed then IO.FS.writeFile s!"{runDir c}/landed" "\n"
     made := { made with landed }
     let fusePico := (plan.spec.getObjValAs? Nat "fuse").toOption.getD 0
@@ -358,7 +358,7 @@ def run (c : Ctx) : IO UInt32 := do
     if let some esc := escOpt then
       IO.FS.writeFile s!"{scratch}/escalation.json" (esc.toJson.compress ++ "\n")
       let askId := esc.askId.getD (RegisterView.deterministicUuid s!"hardcap:{project}:{c.id}")
-      let tenantId := (TelemetryLifecycle.Cfg.ofProfile (JsonBridge.toLean c.prof)).map (fun tc => ProviderConfig.projectUuid tc.tenant)
+      let tenantId := (TelemetryLifecycle.Cfg.ofProfile c.prof).map (fun tc => ProviderConfig.projectUuid tc.tenant)
         |>.getD (RegisterView.deterministicUuid "tenant:default")
       let projUuid := ProviderConfig.projectUuid project
       let question := s!"Item {c.id} ({project}) reached hard spend ceiling ({esc.fusePico} pico; spent {esc.spentPico} pico). Patch preserved in {esc.patchDir}change.patch."
@@ -382,7 +382,7 @@ def run (c : Ctx) : IO UInt32 := do
     let trace ← readOpt (OrchestrateMainRead.tracePath scratch)
     let tEnd ← nowMs
     finish c made
-    if let some r := rep then writeReport c (JsonBridge.ofLean (PoolEvent.stagedReport (JsonBridge.toLean r) setupMs prebuildMs ((← nowMs) - tEnd) trace))
+    if let some r := rep then writeReport c (PoolEvent.stagedReport r setupMs prebuildMs ((← nowMs) - tEnd) trace)
     pure 0
 
 /-- Load the host profile: when `LUNG_HOST_PROFILE` is set and non-empty, read that file;

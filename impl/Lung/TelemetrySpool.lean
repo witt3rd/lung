@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import Std.Time
 import LungSpec.TelemetryLifecycle
 /-! # `Lung.TelemetrySpool`: a host's durable spool of typed telemetry events (decision 0070 V1, V2, V8; behind the host profile key `telemetry`)
@@ -20,9 +19,8 @@ def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUn
 
 /-- The spool of one run for one process (`role` names it in the instance), or `none` when the profile does not turn telemetry on. -/
 def open? (prof : Json) (id role : String) : IO (Option Spool) := do
-  let profL := JsonBridge.toLean prof
-  let some cfg := Cfg.ofProfile profL | pure none
-  let git ← (commitDir profL).mapM fun d => (do
+  let some cfg := Cfg.ofProfile prof | pure none
+  let git ← (commitDir prof).mapM fun d => (do
     let o ← IO.Process.output { cmd := "git", args := commitArgs d }
     pure (commitOf o.exitCode.toNat o.stdout)) <|> pure none
   let image ← IO.getEnv imageVar

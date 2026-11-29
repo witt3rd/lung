@@ -3,6 +3,7 @@ import LungSpec.PoolRowsRead
 import LungSpec.Charter
 import LungSpec.Requeue
 import LungSpec.PoolEvent
+import LungSpec.JsonBridge
 /-! # LungSpec.FleetProject: the projection from the pool's rows to the console's `FleetView` sections (decisions 0054 principle 2, 0055 consequence 4), as a pure spec
 
 `FleetView` says what a view IS (keyed sections, a delta between two views); this module says what the pool's rows MAKE of it, as
@@ -154,7 +155,7 @@ def finishedOf (j : Json) : Except String Finished := do
   let what ← text? b "what"
   let intent ← text? b "intent"
   return { msg := o.msg, id := o.id, host := o.host, tick := o.tick, fate := fateOfEnding o.ending kind sha, project := ← text? b "project",
-           spentPico := ← number? b "spentPico", wallS := ← number? b "wallS", intent := what.orElse fun _ => intent, stages := PoolEvent.Stages.ofBody b }
+           spentPico := ← number? b "spentPico", wallS := ← number? b "wallS", intent := what.orElse fun _ => intent, stages := PoolEvent.Stages.ofBody (JsonBridge.ofLean b) }
 
 /-- A landed ending carries exactly the sha the outcome named, present or absent: the reader refuses nothing for want of one. -/
 theorem fateOfEnding_landed (k : Option String) (sha : Option String) : fateOfEnding .landed k sha = .landed sha := rfl
@@ -456,7 +457,7 @@ def QueueRow.toRow (r : QueueRow) : String × Json :=
   (r.id, Json.mkObj ([("id", Json.str r.id), ("project", Json.str r.project), ("title", Json.str r.title), ("state", Json.str r.state.name),
     ("priority", num r.priority), ("class", Json.str r.cls), ("holder", optStr r.holder),
     ("deps", Json.arr (r.deps.map Json.str).toArray), ("block_kind", optStr r.blockKind), ("at", num r.«at»),
-    ("spent_pico", optNum r.spentPico), ("wall_seconds", optNum r.wallSeconds), ("landed_sha", optStr r.landedSha)] ++ PoolEvent.stageFields r.stages))
+    ("spent_pico", optNum r.spentPico), ("wall_seconds", optNum r.wallSeconds), ("landed_sha", optStr r.landedSha)] ++ (PoolEvent.stageFields r.stages).map (fun p => (p.1, JsonBridge.toLean p.2))))
 
 /-- One line of the digest, per project. Key = `project`. -/
 structure DigestLine where

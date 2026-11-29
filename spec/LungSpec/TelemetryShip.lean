@@ -561,7 +561,7 @@ def bootPlan (args : List String) (explicitProf : Option String → Option Strin
     match (explicitProf (some path)).bind (fun txt => (Json.parse txt).toOption) with
     | none => .error (some "lung-telemetry: host profile is missing or not valid JSON", 2)
     | some prof =>
-      match TelemetryLifecycle.Cfg.ofProfile prof with
+      match TelemetryLifecycle.Cfg.ofProfile (JsonBridge.ofLean prof) with
       | none => .error (none, 0)
       | some sc =>
         match SinkCfg.ofProfile prof with
@@ -610,7 +610,7 @@ def bootM {m : Type → Type} [Monad m]
     match (← readFileOpt path).bind (fun txt => (Json.parse txt).toOption) with
     | none => pure (.error (some "lung-telemetry: host profile is missing or not valid JSON", 2))
     | some prof =>
-      match TelemetryLifecycle.Cfg.ofProfile prof with
+      match TelemetryLifecycle.Cfg.ofProfile (JsonBridge.ofLean prof) with
       | none => pure (.error (none, 0))
       | some sc =>
         match SinkCfg.ofProfile prof with
