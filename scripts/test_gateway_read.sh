@@ -591,6 +591,8 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 [ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "graveyard.v1 invalid kind did not return 400 ($code)"
 
 # 6d. Short read cache: cached within 5s, bypassed with ?refresh=1, invalidated by POST /v1/commands/*
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/register.v1?refresh=1")
+[ "$code" = 200 ] && jq -e '.data.goals[0].title == "Fleet healthy"' "$T/body" >/dev/null || fail "cache prime for register.v1 failed ($code): $(cat "$T/body")"
 echo '{"slug":"P0","title":"Updated cached","priority":0}' > "$T/goals"
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/register.v1")
 [ "$code" = 200 ] && jq -e '.data.goals[0].title == "Fleet healthy"' "$T/body" >/dev/null && ran_case || fail "expected cached register.v1 response ($code): $(cat "$T/body")"
