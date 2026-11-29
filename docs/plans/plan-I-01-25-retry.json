@@ -1,0 +1,60 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-roll-version-sha-stamp",
+      "title": "Stamp build commit SHA in lung-agent --version and verify rolled commit in scripts/roll-host.sh",
+      "files": [
+        "spec/LungSpec/CliPlan.lean",
+        "impl/Lung/CoreMain.lean",
+        "scripts/test_cli.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-roll-verify-installed-bins",
+      "title": "Verify installed binary executability and rollback hint after atomic install in scripts/roll-host.sh",
+      "files": [
+        "scripts/roll-host.sh",
+        "scripts/test_roll_host.sh",
+        "docs/fleet-operations.md"
+      ],
+      "deps": [
+        "i01-roll-version-sha-stamp"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i01-doctor-required-migrations-sync",
+      "title": "Sync LungSpec.Doctor.requiredMigrations with pool/migrations/0005_fractal_scopes and update doctor boundary test",
+      "files": [
+        "spec/LungSpec/Doctor.lean",
+        "scripts/test_doctor.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-deployment-manifest-telemetry-and-doctor-sync",
+      "title": "Align DeploymentManifest.requiredQueues and DeploymentManifestCheck with Doctor.requiredQueues and telemetry migration checks",
+      "files": [
+        "spec/LungSpec/DeploymentManifest.lean",
+        "impl/Lung/DeploymentManifestCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-migrate-leanjson-compat",
+      "title": "Binary diet P0: switch LungSpec.TelemetryMigrate and Lung.TelemetryMigrate from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/TelemetryMigrate.lean",
+        "impl/Lung/TelemetryMigrate.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
