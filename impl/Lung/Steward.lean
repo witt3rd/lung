@@ -24,6 +24,13 @@ def ports (c : Conn) : Ports IO where
   queryGoals pid := queryRows c
     "select json_build_object('slug', slug, 'metric', metric, 'priority', priority, 'target', target)::text from lung.goals where project_id = :'project_id'::uuid and slug <> 'unassigned' order by priority, slug"
     [("project_id", pid)]
+  queryInitiatives pid := queryRows c
+    ("select json_build_object('initiative_id', i.initiative_id::text, 'slug', i.slug, 'title', i.title, " ++
+     "'summary', i.summary, 'status', i.status, 'next_step', i.next_step, 'next_step_note', i.next_step_note, " ++
+     "'priority', i.priority, 'goal_slug', coalesce(g.slug, ''), 'goal_title', coalesce(g.title, ''))::text " ++
+     "from lung.initiatives i left join lung.goals g on g.goal_id = i.goal_id " ++
+     "where i.project_id = :'project_id'::uuid and i.status = 'active' order by i.priority, i.slug")
+    [("project_id", pid)]
   queryItems pid := queryRows c
     ("select json_build_object('item_id', i.item_id::text, 'slug', i.slug, 'title', i.title, " ++
      "'files', coalesce(to_json(i.files), '[]'::json), " ++

@@ -162,4 +162,30 @@ inc_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) 
 occ_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.incident_occurrences io join lung.incidents i on i.incident_id = io.incident_id where i.pattern_key = '$PROJ:runFailed';")
 [ "$rc" = 0 ] && [ "$inc_cnt" = "1" ] && [ "$occ_cnt" = "2" ] && ran_case || fail "incident grouping failed: rc=$rc inc=$inc_cnt occ=$occ_cnt"
 
+# 5. Dry queue (free slots with no ready lung.items) -> Pace.decide emits .plan -> dispatches planning task for highest-priority active initiative
+#    and deduplicates while the planning task is still in-flight in pool.
+cl2r=$(runq claim pool "item-2-retry" 30)
+m2r=$(jq -r '.msg_id' <<<"$cl2r"); g2r=$(jq -r '.gen' <<<"$cl2r")
+runq finish pool "$m2r" "$g2r" '{"outcome":"landed","kind":"verified"}' >/dev/null
+
+INIT2="00000000-0000-7000-8000-000000000202"
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
+insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, summary, status, next_step, priority)
+values ('$INIT2', '$PROJ', '$GOAL', 'init-0', 'High Prio Initiative', 'Plan next wave', 'active', 'plan_items', 0);
+SQL
+
+cat > "$T/wake5.json" <<EOF
+{"kind":"timer_wake","steward":"steward_lung","project_id":"$PROJ","period":60,"slot":5,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake5.json" || rc=$?
+plan_snap=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "plan-init-0-0" and .body.initiative == "init-0" and .body.task_kind == "plan_wave")]')
+[ "$rc" = 0 ] && jq -e '.plan_dispatched == 1' "$T/out" >/dev/null && [ "$(jq 'length' <<<"$plan_snap")" = "1" ] && ran_case || fail "plan dispatch failed: rc=$rc out=$(cat "$T/out") snap=$plan_snap"
+
+# Re-waking while plan-init-0-0 is still pending in pool does not dispatch a duplicate planning task
+cat > "$T/wake6.json" <<EOF
+{"kind":"timer_wake","steward":"steward_lung","project_id":"$PROJ","period":60,"slot":6,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake6.json" || rc=$?
+[ "$rc" = 0 ] && jq -e '.plan_dispatched == 0' "$T/out" >/dev/null && ran_case || fail "duplicate plan task dispatched while in-flight: rc=$rc out=$(cat "$T/out")"
+
 ran_done test_steward_autonomy
