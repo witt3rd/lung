@@ -1,0 +1,81 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-binary-diet-p3-telemetry-ship",
+      "title": "Binary diet P0 (Telemetry): switch LungSpec.TelemetryShip, Lung.SinkClickHouse, Lung.TelemetryShip, and TelemetryShipCheck from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/TelemetryShip.lean",
+        "impl/Lung/SinkClickHouse.lean",
+        "impl/Lung/TelemetryShip.lean",
+        "impl/Lung/TelemetryShipCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-judge-wire",
+      "title": "Binary diet P0 (Judge): switch LungSpec.JudgeWire from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/JudgeWire.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-memory-wire",
+      "title": "Binary diet P0 (Memory): switch LungSpec.MemoryWire and LungSpec.MemoryWiring from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/MemoryWire.lean",
+        "spec/LungSpec/MemoryWiring.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-spend-workmain",
+      "title": "Binary diet P0 (Spend): switch LungSpec.Spend from Lean.Data.Json to LeanJson.Compat and drop JsonBridge calls in Lung.WorkMain",
+      "files": [
+        "spec/LungSpec/Spend.lean",
+        "impl/Lung/WorkMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-runlimits-limits",
+      "title": "Binary diet P0 (Limits): switch LungSpec.RunLimits, Lung.Limits, LimitsCheck, RebuildCheck, and InterpPlanCheck to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/RunLimits.lean",
+        "impl/Lung/Limits.lean",
+        "impl/Lung/LimitsCheck.lean",
+        "impl/Lung/RebuildCheck.lean",
+        "impl/Lung/InterpPlanCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-jnl-interpplan",
+      "title": "Binary diet P0 (Core): drop dead Lean.Data.Json from Lung.Jnl and switch LungSpec.InterpPlan to LeanJson.Compat",
+      "files": [
+        "impl/Lung/Jnl.lean",
+        "spec/LungSpec/InterpPlan.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-judge-run",
+      "title": "Binary diet P0 (Judge): switch LungSpec.JudgeRun from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/JudgeRun.lean"
+      ],
+      "deps": [
+        "i01-binary-diet-p3-judge-wire"
+      ],
+      "priority": 2
+    }
+  ]
+}
