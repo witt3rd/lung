@@ -1,0 +1,108 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-binary-diet-p3-judge-shadow",
+      "title": "Binary diet P0 (Judge): switch LungSpec.JudgeShadow from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/JudgeShadow.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-judge-read-round-report",
+      "title": "Binary diet P0 (Judge): switch LungSpec.JudgeRead, LungSpec.JudgeRound, and LungSpec.JudgeReport to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/JudgeRead.lean",
+        "spec/LungSpec/JudgeRound.lean",
+        "spec/LungSpec/JudgeReport.lean"
+      ],
+      "deps": [
+        "i01-binary-diet-p3-judge-shadow"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-orchestrate-main",
+      "title": "Binary diet P0 (Orchestrate): switch LungSpec.OrchestrateMainRead, Lung.OrchestrateMain, and Lung.OrchestrateJudge to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "impl/Lung/OrchestrateMain.lean",
+        "impl/Lung/OrchestrateJudge.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-orchestrate-lander-spend",
+      "title": "Binary diet P0 (Orchestrate/Spend): switch OrchestrateLanderRead, OrchestrateLander, SpendRead, Lung.Spend, and Lung.Judge to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/OrchestrateLanderRead.lean",
+        "impl/Lung/OrchestrateLander.lean",
+        "spec/LungSpec/SpendRead.lean",
+        "impl/Lung/Spend.lean",
+        "impl/Lung/Judge.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-dispatch-serve-tick",
+      "title": "Binary diet P0 (Dispatch/Serve): switch LungSpec.DispatchTickPlan and LungSpec.ServeTick from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/DispatchTickPlan.lean",
+        "spec/LungSpec/ServeTick.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-route-run-read",
+      "title": "Binary diet P0 (Route): switch LungSpec.RouteRun and LungSpec.RouteRead from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/RouteRun.lean",
+        "spec/LungSpec/RouteRead.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-memory-tools-ports",
+      "title": "Binary diet P0 (Memory/Tools): switch LungSpec.MemoryRun, LungSpec.MemoryTools, and LungSpec.ToolPorts to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/MemoryRun.lean",
+        "spec/LungSpec/MemoryTools.lean",
+        "spec/LungSpec/ToolPorts.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-chat-trace-native-llm",
+      "title": "Binary diet P0 (Agent): switch ReasoningLog, ChatTrace, CallProgress, Lung.Native, and Lung.Llm to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/ReasoningLog.lean",
+        "spec/LungSpec/ChatTrace.lean",
+        "spec/LungSpec/CallProgress.lean",
+        "impl/Lung/Native.lean",
+        "impl/Lung/Llm.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-mesh-deploy-telemetry-migrate",
+      "title": "Binary diet P0 (Mesh/Deploy/Telemetry): switch MeshConfig, Deployment, TelemetryMigrate, and Lung.TelemetryMigrate to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/MeshConfig.lean",
+        "spec/LungSpec/Deployment.lean",
+        "spec/LungSpec/TelemetryMigrate.lean",
+        "impl/Lung/TelemetryMigrate.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    }
+  ]
+}
