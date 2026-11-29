@@ -1,4 +1,5 @@
 import Lung.DispatchTick
+import LeanJson.Compat
 /-! # The dispatcher's tick against a fake queue
 
 The queue is a fake psql that serves the snapshot, the outcomes and the claim by the query it reads (and logs every call), the host's readings come from fixture files, and the profile is real JSON. Checked: a tick claims exactly the item
@@ -6,7 +7,7 @@ The queue is a fake psql that serves the snapshot, the outcomes and the claim by
 each end `storeUnreachable`; a profile missing a number is refused by name; and the command line's exit codes. The suite shows it can fail: a tick that ignores the off switch and one that asks the wrong queue are each caught.
 Test code: not part of what `lung-agent` executes. -/
 namespace Lung.DispatchTickCheck
-open Lean VbmDispatcher Lung.DispatchTick
+open LeanJson.Compat VbmDispatcher Lung.DispatchTick
 
 def has (s sub : String) : Bool := (s.splitOn sub).length > 1
 def count (s sub : String) : Nat := (s.splitOn sub).length - 1

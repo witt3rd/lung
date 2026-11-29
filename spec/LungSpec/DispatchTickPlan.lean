@@ -1,7 +1,7 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import Std.Data.String.ToNat
 import VbmDispatcher
-import LungSpec.JsonBridge
+import LungSpec.JsonRead
 /-! # DispatchTickPlan: what `lung-dispatch tick` decides, as proved functions (decision 0043, roadmap section 3)
 
 `Lung.DispatchTick` binds the dispatcher machine (`VbmDispatcher.Tick.step`) to the host's readings and the queue. What was still decided there, in hand-written Lean, is stated here and proved:
@@ -17,9 +17,9 @@ enqueue time and the host do not move it), `settle_started_out` (a started tick 
 verbatim), `readNat_missing` (a missing key is refused naming it), `readProfile_key` (every refusal of a profile names one of its keys, required or the optional switch), `readProfile_ok_keys` (a profile that is accepted carries every required key), `readProfile_witness`
 (a profile with only three keys is refused naming `patience`), `parseArgs_tick` and `parseArgs_lease` (the command line's two shapes), `codes_distinct` (the four codes are four different numbers).
 
-Not proved here: that `Lung.DispatchTick` prints and exits as `settle` says (it does exactly that, and `Lung.DispatchTickCheck` runs it against a fake queue), and that `Lean.Json.parse` reads JSON (it is the library's decoder). -/
+Not proved here: that `Lung.DispatchTick` prints and exits as `settle` says (it does exactly that, and `Lung.DispatchTickCheck` runs it against a fake queue), and that `LeanJson.Compat.Json.parse` reads JSON (it is the library's decoder). -/
 namespace LungSpec.DispatchTickPlan
-open Lean VbmDispatcher
+open LeanJson.Compat VbmDispatcher
 
 /-! ## The command line -/
 
@@ -375,7 +375,7 @@ private theorem claimLine_get (host name : String) (msg gen : Nat) (enq : Option
     (hm : (k, v) ∈ [("claimed", Json.str name), ("host", Json.str host), ("msg", toJson msg), ("gen", toJson gen),
       ("enq", match enq with | some n => toJson n | none => Json.null), ("body", body)]) :
     (claimLine host name msg gen enq body).getObjVal? k = .ok v :=
-  LeanRecords.mkObj_get _ ["claimed", "host", "msg", "gen", "enq", "body"] rfl (by decide) hm
+  LungSpec.Records.mkObj_get _ ["claimed", "host", "msg", "gen", "enq", "body"] rfl (by decide) hm
 
 /-- **The claim carries the item's name verbatim.** -/
 theorem claimLine_name (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) :

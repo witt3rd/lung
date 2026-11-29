@@ -1,5 +1,4 @@
-import Lean.Data.Json
-import LungSpec.JsonBridge
+import LeanJson.Compat
 import Std.Time
 import LungSpec.AddressedRows
 import LungSpec.DispatchTickPlan
@@ -15,7 +14,7 @@ are `VbmDispatcher.Tick.step` over `VbmDispatcher.Pool`. The host's numbers are 
 the tick `storeUnreachable` (fail-stop: nothing started). The command line is `lung-dispatch tick PROFILE.json QUEUE LEASE_S`: exit 0 and the claim as one JSON line when this host won an item, 10 when it started nothing (no headroom, nothing to choose), 3 when the
 store could not be reached, 2 for a usage error. Not wired into `lung-agent`. Decision 0042. -/
 namespace Lung.DispatchTick
-open Lean VbmDispatcher Lung.Dispatch
+open LeanJson.Compat VbmDispatcher Lung.Dispatch
 
 /-- The host profile (`LungSpec.DispatchTickPlan.Profile`): the numbers and names the tick needs, each required. -/
 abbrev Profile := LungSpec.DispatchTickPlan.Profile
@@ -52,11 +51,11 @@ structure Env where
 /-- What a tick leaves: how it ended, and when it started something, the item's name and body as the store has them. -/
 structure Result where
   ended : TickResult
-  claimed : Option (String × Lean.Json)
+  claimed : Option (String × Json)
   /-- When the item was enqueued, whole seconds of the database's clock (telemetry: the queue wait). -/
   enq : Option Nat := none
 
-def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (Option (String × Lean.Json))) (enq : IO.Ref (Option Nat)) (ended : IO.Ref (Option TickResult)) : TickPorts where
+def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (Option (String × Json))) (enq : IO.Ref (Option Nat)) (ended : IO.Ref (Option TickResult)) : TickPorts where
   readHost := do pure (.readings (← Lung.DispatchHost.readLocal { e.paths with now := ← e.clock, reserveGb := some e.profile.claimReserveGb }))
   readQueue := do
     match ← Lung.PoolQueue.snapshot e.conn e.queue with
@@ -79,7 +78,7 @@ def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (O
     | .error _ => pure .storeDown
     | .ok none => pure .claimLost
     | .ok (some cl) =>
-      won.set (some (name, LungSpec.JsonBridge.toLean cl.body))
+      won.set (some (name, cl.body))
       enq.set ((r.live.find? (·.1 == cl.msg)).map (·.2.enq))
       pure (.claimWon cl.msg cl.gen)
   endTick := fun r => ended.set (some r)

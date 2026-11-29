@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.ServeRun
 /-! # LungSpec.ServeTick: what the tick of `lung-serve` decides, as small pure functions (decision 0043, slice 5, second pass)
 
@@ -14,7 +14,7 @@ Proved, each beside a non-vacuity witness: `parseJson_none_of_not_json` (a text 
 
 Not moved: the `if`s that only sequence effects (a directory that is absent, an entry that is not a directory); they decide nothing about the data. -/
 namespace LungSpec.ServeTick
-open Lean
+open LeanJson.Compat
 open LungSpec.ServeRun
 
 /-! ## Reading JSON -/

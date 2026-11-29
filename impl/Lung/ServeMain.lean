@@ -179,7 +179,7 @@ def loadServeProfile (profilePath : String) : IO (Except String (Json × String)
   else
     let profText ← (try IO.FS.readFile profilePath catch _ => pure "")
     match LungSpec.ServeTick.parseJson profText with
-    | some prof => pure (.ok (prof, profText))
+    | some prof => pure (.ok (LungSpec.JsonBridge.toLean prof, profText))
     | none => pure (.error (LungSpec.ServeRun.profileNotJson profilePath))
 
 /-- Serve one tick. -/
@@ -205,13 +205,13 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
     if let some e := x.err then IO.eprintln e
     let some line := x.out | pure 0
     let some j := LungSpec.ServeTick.parseJson line | IO.eprintln (LungSpec.ServeRun.claimNotJson line); pure 2
-    let plan ← match LungSpec.ServeRead.claimOf me (LungSpec.JsonBridge.ofLean j) with
+    let plan ← match LungSpec.ServeRead.claimOf me j with
       | .ok p => pure p
       | .error r => do IO.eprintln (LungSpec.ServeRun.refusalLine r); return 2
     let id := plan.id
     say me (LungSpec.ServeRun.claimedLine id plan.msg plan.gen lease)
-    let bodyJson := (j.getObjVal? "body").toOption.getD Json.null
-    if LungSpec.ServeRead.isStewardWakeBody (LungSpec.JsonBridge.ofLean bodyJson) then
+    let bodyJson := (j.getObjVal? "body").toOption.getD LeanJson.Compat.Json.null
+    if LungSpec.ServeRead.isStewardWakeBody bodyJson then
       let wakeFile := s!"{home}/wake-{plan.msg}-{plan.gen}.json"
       IO.FS.writeFile wakeFile (bodyJson.compress ++ "\n")
       let envArr := if profilePath.isEmpty || profilePath == "@db" then #[] else #[("LUNG_HOST_PROFILE", some profilePath)]

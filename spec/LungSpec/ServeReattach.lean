@@ -1,7 +1,6 @@
 import LungSpec.ServeTick
 import LungSpec.DispatchHostRead
 import LungSpec.DispatchRunWorld
-import LungSpec.JsonBridge
 
 /-! # LungSpec.ServeReattach: the re-attach of `lung-serve` as a plan the interpreter performs (decision 0043, slice 5; decision 0047)
 
@@ -36,7 +35,7 @@ structure Facts where
 def procPathOf (pidText : Option String) : Option String := (ServeRun.natOfFile pidText).map ServeRun.procStatPath
 
 /-- The lease a `claimed.json` text names (none: no file, not JSON, or no message and delivery numbers). -/
-def leaseOfText (claimed : Option String) : Option Reattach.Lease := (claimed.bind ServeTick.parseJson).bind (fun j => ServeRun.leaseOfJson (JsonBridge.ofLean j))
+def leaseOfText (claimed : Option String) : Option Reattach.Lease := (claimed.bind ServeTick.parseJson).bind ServeRun.leaseOfJson
 
 /-- The facts of a record from the texts of its files and its age. -/
 def factsOf (dir id : String) (pidText startText : Option String) (age : Nat) (stat claimed : Option String) (scopeText : Option String := none)
