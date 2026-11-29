@@ -125,7 +125,7 @@ theorem surface_ok {p q : Plan} (h : surface p = .ok q) : q.refusal = none := by
 instance's knobs). Every refusal is in words: not JSON, a field the reader refuses, a problem of the configuration, a boot that is refused, a
 profile with no kit. -/
 def bootFromConfig (text inst : String) (pool : Option String) (home : String) (e : Env) (cwd : String) : Except String (Boot × Plan) := do
-  let j ← (Lean.Json.parse text).mapError (s!"not JSON: {·}")
+  let j ← (LeanJson.Compat.Json.parse text).mapError (s!"not JSON: {·}")
   let m ← meshOf j
   if !m.problems.isEmpty then throw ("; ".intercalate m.problems)
   let b ← m.boot home (match pool with | some p => .pool p inst | none => .inst inst)

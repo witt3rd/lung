@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.TelemetryShip
 /-! # LungSpec.TelemetryMigrate: the pure plan of the telemetry store's migrations and the decisions of `lung-telemetry migrate` (decision 0070)
 
@@ -18,7 +18,7 @@ Specified here, nothing else: no I/O, no JSON, no hashing (a hash is carried tex
 -/
 
 namespace LungSpec.TelemetryMigrate
-open Lean
+open LeanJson.Compat
 
 /-- A migration: its number and the hash of its content (carried text, compared for equality). The store records an applied one in the same shape. -/
 structure Migration where

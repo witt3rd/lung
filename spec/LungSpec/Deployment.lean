@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # LungSpec.Deployment: a deployment is a typed binding of the product's ports to adapters, with secrets only by name
 
 Decision 0056 (one product, many deployments) and 0007 section 11 (everything outside the core is a port): lung names no backend. What a run uses for its queue, its state, its sinks, its model, its executor and the rest is the
@@ -22,7 +22,7 @@ Proved, each beside a non-vacuity witness: `validate_complete_ports` (an accepte
 `validate_adapter_matches_port` (every binding's adapter is in the registry and for the binding's port), `validate_refuses_missing_key`, `validate_refuses_double_binding`, `validate_refuses_unknown_adapter`,
 `secretNames_complete` (every `secretRef` of an accepted deployment is listed) and `decode_refuses_unknown_port` (the refusal names the port). -/
 namespace LungSpec.Deployment
-open Lean
+open LeanJson.Compat
 
 /-- The ports of the product. Everything outside the core is one of these. -/
 inductive Port where

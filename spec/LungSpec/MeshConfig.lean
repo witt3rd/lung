@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Mesh
 /-! # Reading the mesh's configuration: JSON in, a `Mesh` or the reason it was refused
 
@@ -6,7 +6,7 @@ The configuration is the deployment's (which profiles, pools, durable instances 
 unknown word, a missing required field or a field of the wrong type is refused with its path, never defaulted. `problems` checks what a reader cannot
 see field by field (ids unique, every base, pool and instance names a profile that exists, pools are bound to spawnable profiles, the principal is an
 instance), and **a configuration with no problems boots every pool** (`pool_boots`): a commission never fails for a reason in the configuration. -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.Mesh
 

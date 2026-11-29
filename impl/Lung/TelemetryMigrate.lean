@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.TelemetryMigrate
 import LungSpec.QueueConn
 import LungSpec.ServeRun
@@ -8,7 +8,7 @@ import Lung.SinkClickHouse
 
 A BOUNDARY: it reads the host profile, the migration directory and the named credential variable, sends each statement as one HTTP request to the store (`Lung.SinkClickHouse.Transport`) and records a migration in `schema_migrations` only after the server accepted all its statements. It decides NOTHING: the plan, the refusals (a different credential than the shipper's, never in `agent_env`), the statements, the actions and every printed line are `LungSpec.TelemetryMigrate`'s. The digest is `Lung.sha256Hex`. A failed request stops the run at once and says which migration. No number of ours: the request deadline is the profile's `telemetry.migrate.timeout_ms` (harm: a hung connection holding the command). -/
 namespace Lung.TelemetryMigrate
-open Lean LungSpec LungSpec.TelemetryMigrate
+open LeanJson.Compat LungSpec LungSpec.TelemetryMigrate
 
 abbrev M := ExceptT Failure IO
 
