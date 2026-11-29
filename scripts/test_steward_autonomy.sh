@@ -134,7 +134,8 @@ rc=0; runs --wake-file "$T/wake2.json" || rc=$?
 st1_after=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT1';")
 st2_after=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT2';")
 ini_upd=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select (updated_at > '2026-01-01T00:00:00Z'::timestamptz)::text from lung.initiatives where initiative_id = '$INIT';")
-[ "$rc" = 0 ] && jq -e '.dispatched == 1' "$T/out" >/dev/null && [ "$st1_after" = "landed" ] && [ "$st2_after" = "queued" ] && [ "$ini_upd" = "true" ] && ran_case || fail "landed+dispatch failed: rc=$rc st1=$st1_after st2=$st2_after ini_upd=$ini_upd out=$(cat "$T/out")"
+it2_deps=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "item-2")][0].body.deps | length')
+[ "$rc" = 0 ] && jq -e '.dispatched == 1' "$T/out" >/dev/null && [ "$st1_after" = "landed" ] && [ "$st2_after" = "queued" ] && [ "$ini_upd" = "true" ] && [ "$it2_deps" = "0" ] && ran_case || fail "landed+dispatch failed: rc=$rc st1=$st1_after st2=$st2_after ini_upd=$ini_upd it2_deps=$it2_deps out=$(cat "$T/out")"
 
 # 3. Mechanical block (runFailed) on item-2 -> auto-requeue item-2-retry + item_lineage row
 cl2=$(runq claim pool "item-2" 30)
