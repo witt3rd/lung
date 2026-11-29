@@ -199,6 +199,19 @@ theorem toLean_ofLean_mkObj_get (l : List (String × Lean.Json)) (k : String) (v
     List.mem_map.2 ⟨(k, v), hmem, rfl⟩
   exact toLean_getObjVal?_of_wf _ (LeanJson.Compat.SMap.wf_ofList _) k (ofLean v) (get?_ofList_of_nodup _ k (ofLean v) hnd2 hmem2)
 
+theorem toLean_mkObj_get (l : List (String × LeanJson.Compat.Json)) (ks : List String) (hk : l.map Prod.fst = ks) (hl : ks.Nodup)
+    {k : String} {v : LeanJson.Compat.Json} (hm : (k, v) ∈ l) :
+    (toLean (LeanJson.Compat.Json.mkObj l)).getObjVal? k = .ok (toLean v) :=
+  toLean_getObjVal?_of_wf _ (LeanJson.Compat.SMap.wf_ofList l) k v (get?_ofList_of_nodup l k v (hk ▸ hl) hm)
+
+theorem toLeanArr_map_str (l : List String) :
+    toLeanArr (l.map LeanJson.Compat.Json.str) = (l.map Lean.Json.str).toArray := by
+  induction l with
+  | nil => rw [List.map_nil, toLeanArr.eq_1]; rfl
+  | cons x xs ih =>
+    rw [List.map_cons, toLeanArr.eq_2, ih, toLean.eq_4]
+    simp [List.map_cons]
+
 end LungSpec.JsonBridge
 
 namespace LungSpec.LeanRecords

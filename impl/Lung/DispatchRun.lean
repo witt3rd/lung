@@ -65,7 +65,8 @@ def start (sp : Spec) : IO Live := do
 
 /-- The typed report the worker wrote (a file that is missing, or does not decode, is no report), and the JSON it was read from (the worker's own numbers ride in it). -/
 def readReport (file : String) : IO (Option Report × Option Json) := do
-  pure (reportRead (← (try pure (some (← IO.FS.readFile file)) catch _ => pure none)))
+  let (r, j) := reportRead (← (try pure (some (← IO.FS.readFile file)) catch _ => pure none))
+  pure (r, j.map LungSpec.JsonBridge.toLean)
 
 /-- Signal the worker's whole session: TERM, then KILL after the grace. -/
 def stopSession (sp : Spec) (w : Live) : IO Unit := do
@@ -91,11 +92,11 @@ def worldEvent (sp : Spec) (w : Live) : IO (Option RunEvent) := do
   let mut gone := none
   if !exited then
     if let some _ ← w.child.tryWait then gone := some (← readReport sp.reportFile)
-  let l := worldLook exited (← w.deadlineFired.get) (← w.lastBeat.get) gone (← nowMs) sp.deadlineMs sp.beatMs
+  let l := worldLook exited (← w.deadlineFired.get) (← w.lastBeat.get) (gone.map fun (r, j) => (r, j.map LungSpec.JsonBridge.ofLean)) (← nowMs) sp.deadlineMs sp.beatMs
   w.exited.set l.world.exited
   w.deadlineFired.set l.world.fired
   w.lastBeat.set l.world.lastBeat
-  if let some j := l.json then w.lastJson.set j
+  if let some j := l.json then w.lastJson.set (j.map LungSpec.JsonBridge.toLean)
   pure l.event
 
 /-- Wait for a world event (`waitStep`: the answer, or sleep and look again). -/

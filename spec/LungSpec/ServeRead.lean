@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.ServePlan
 /-! # LungSpec.ServeRead: the claim `lung-serve` is handed, decoded with typed refusals
 
@@ -7,7 +7,7 @@ string "null" or an empty one. This reads the four the run needs (the id, the tw
 cannot be understood is never run under a made-up id. Pure; `host` is the caller's (the profile's `id`). Proved: `claimOf_carries` (an accepted claim holds the line's own values), `claimOf_refuses_no_id` and
 `claimOf_refuses_no_project`, each beside a non-vacuity witness. -/
 namespace LungSpec.ServeRead
-open Lean
+open LeanJson.Compat
 
 /-- Why a claim is not understood: the field that is absent, or present with the wrong type. -/
 inductive Refusal where

@@ -10,7 +10,7 @@ the impl only signals, looks at the child, reads the report file and sleeps (`Lu
 
 Not proved: that `kill` and the child's `tryWait` do what their names say, and the I/O around them. -/
 namespace LungSpec.DispatchRunWorld
-open Lean VbmDispatcher LungSpec.DispatchRunRead
+open LeanJson.Compat VbmDispatcher LungSpec.DispatchRunRead
 
 /-! ## The stop -/
 

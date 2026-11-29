@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LungSpec.JsonBridge
 import Std.Time
 import LungSpec.AddressedRows
 import LungSpec.DispatchTickPlan
@@ -78,7 +79,7 @@ def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (O
     | .error _ => pure .storeDown
     | .ok none => pure .claimLost
     | .ok (some cl) =>
-      won.set (some (name, cl.body))
+      won.set (some (name, LungSpec.JsonBridge.toLean cl.body))
       enq.set ((r.live.find? (·.1 == cl.msg)).map (·.2.enq))
       pure (.claimWon cl.msg cl.gen)
   endTick := fun r => ended.set (some r)

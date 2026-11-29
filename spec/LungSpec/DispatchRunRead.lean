@@ -1,4 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonBridge
 import VbmDispatcherWire
 /-! # DispatchRunRead: what the run supervisor's ports decide, as proved functions (decision 0042, 0043; roadmap section 3, decision 0047)
 
@@ -14,13 +15,13 @@ function of typed data, and the impl only reads the file, runs the process, slee
 
 Not proved: that `Json.parse` reads the file as the grammar says, that `setsid` and `kill` do what their names say, and the I/O around them (the suite runs them against fake workers). -/
 namespace LungSpec.DispatchRunRead
-open Lean VbmDispatcher
+open LeanJson.Compat VbmDispatcher
 
 /-! ## The report -/
 
 /-- The report in parsed JSON, and the JSON itself (the worker's own numbers ride in it, report or not). -/
 def reportOfJson (j : Json) : Option Report × Option Json :=
-  ((VbmDispatcher.Wire.reportOf j).toOption, some j)
+  ((VbmDispatcher.Wire.reportOf (JsonBridge.toLean j)).toOption, some j)
 
 /-- The typed report in a report file's text and the JSON it was read from: a missing file, or text that does not parse, is neither; JSON that is no report is no report but keeps its JSON (the worker's numbers ride in it). -/
 def reportRead (text : Option String) : Option Report × Option Json :=
@@ -105,12 +106,12 @@ theorem reportRead_noJson (t : String) (e : String) (h : Json.parse t = .error e
   simp [reportRead, h]
 
 /-- Text that parses but is no report: no report, and the JSON is still carried. -/
-theorem reportRead_noReport (t : String) (j : Json) (e : String) (h : Json.parse t = .ok j) (hr : VbmDispatcher.Wire.reportOf j = .error e) :
+theorem reportRead_noReport (t : String) (j : Json) (e : String) (h : Json.parse t = .ok j) (hr : VbmDispatcher.Wire.reportOf (JsonBridge.toLean j) = .error e) :
     reportRead (some t) = (none, some j) := by
   simp [reportRead, reportOfJson, h, hr]; rfl
 
 /-- A report in a file is read, with its JSON. -/
-theorem reportRead_ok (t : String) (j : Json) (r : Report) (h : Json.parse t = .ok j) (hr : VbmDispatcher.Wire.reportOf j = .ok r) :
+theorem reportRead_ok (t : String) (j : Json) (r : Report) (h : Json.parse t = .ok j) (hr : VbmDispatcher.Wire.reportOf (JsonBridge.toLean j) = .ok r) :
     reportRead (some t) = (some r, some j) := by
   simp [reportRead, reportOfJson, h, hr]; rfl
 

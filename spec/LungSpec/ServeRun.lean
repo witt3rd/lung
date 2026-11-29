@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Reattach
 import LungSpec.ServePlan
 import LungSpec.ServeRead
@@ -27,7 +27,7 @@ Proved, each beside a non-vacuity witness: `natOfText_none_of_not_number` (text 
 
 Not proved: that the layout the files hold is what `lung-work` reads back (`scripts/test_serve.sh` runs both programs against each other), and one difference from the interpreter's old `String.toNat?`: a number written with `_` separators (`1_0`) is now `none` (no pid, start or lease was ever written so). -/
 namespace LungSpec.ServeRun
-open Lean
+open LeanJson.Compat
 
 /-! ## Numbers read from a file or an argument -/
 

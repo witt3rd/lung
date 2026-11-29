@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # QueueCli: what `lung-queue` decides, as typed data
 
 `impl/Lung/PoolQueue.lean` is a boundary: it starts `psql` and moves bytes. What it used to decide inline is here, pure and proved: the command line read as a typed command (or a refusal), the failure kind and the exit code each answer of the
@@ -17,7 +17,7 @@ Theorems:
 * `nonEmpty_empty`, `nonEmpty_some`, `readBool_t`, `readBool_f`, `readBool_empty`, `readBool_other`, `readMsg_empty`, `readClaim_empty`, `readClaim_not_json`, `ofJson_ok`, `ofJson_lacks_body`, `ofJson_example`: the readings of the store's answers, with the claim's row read only when it has all three fields. -/
 namespace LungSpec
 namespace QueueCli
-open Lean
+open LeanJson.Compat
 
 /-! ## Exit codes -/
 
