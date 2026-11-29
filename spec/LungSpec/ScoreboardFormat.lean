@@ -1,8 +1,8 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.SortCore
 /-! # ScoreboardFormat: the wire contract of the scoreboard library (decision 0058, order of work item 2)
 
-UNWIRED: nothing in `impl/` imports this module, and it imports only `Lean.Data.Json` and `LungSpec.SortCore` (the baseline order is `SortCore.sortBy`, core's merge sort). The types `Reading`, `Floor` and `Entry` below are the MINIMAL LOCAL structures of the core (`LungSpec.Scoreboard` had not landed when this was written), with the field names the decision gives (`metric`, `value`, `unit`; `metric`, `direction`, `floor`; the history entry's `at` is written `at_` because `at` is a Lean keyword): when the core lands they are replaced by its types, a rename and nothing more. No project, language or metric is named here: these formats are GENERIC.
+UNWIRED: nothing in `impl/` imports this module, and it imports only `LeanJson.Compat` and `LungSpec.SortCore` (the baseline order is `SortCore.sortBy`, core's merge sort). The types `Reading`, `Floor` and `Entry` below are the MINIMAL LOCAL structures of the core (`LungSpec.Scoreboard` had not landed when this was written), with the field names the decision gives (`metric`, `value`, `unit`; `metric`, `direction`, `floor`; the history entry's `at` is written `at_` because `at` is a Lean keyword): when the core lands they are replaced by its types, a rename and nothing more. No project, language or metric is named here: these formats are GENERIC.
 
 Three text formats, each one JSON object per line, each carrying `"v": 1` (the protocol version: a decoder refuses a version it does not know, typed, `Why.unknownVersion`):
 
@@ -10,9 +10,9 @@ Three text formats, each one JSON object per line, each carrying `"v": 1` (the p
 * the BASELINE FILE `{"v":1,"metric":M,"direction":"higher"|"lower","floor":N}`: `decodeBaseline`, `encodeBaseline` (in the order of the metric's name, `sortFloors`);
 * the HISTORY FILE `{"v":1,"at":N,"metric":M,"event":"banked"|"added"|"reset","before":N|null,"after":N|null,"reason":S|null,"author":S|null}`: `decodeHistory`, `encodeHistory`, in the order given (a series).
 
-A blank line is skipped. A line that does not decode is a typed `Refusal`: the 1-based line number and WHAT is wrong (`Why`: not JSON, not an object, a missing key, a wrong type, an unknown version, an unknown word, a duplicate metric). The text is cut into lines by a structural function (`splitLines`), and a line is read by `Lean.Json.parse` (a format WE define), reached through the decoders' parameter `p` so that the theorems are over any parser (and `decodeReadings` and the others are the instance `Lean.Json.parse`).
+A blank line is skipped. A line that does not decode is a typed `Refusal`: the 1-based line number and WHAT is wrong (`Why`: not JSON, not an object, a missing key, a wrong type, an unknown version, an unknown word, a duplicate metric). The text is cut into lines by a structural function (`splitLines`), and a line is read by `Json.parse` (a format WE define), reached through the decoders' parameter `p` so that the theorems are over any parser (and `decodeReadings` and the others are the instance `Json.parse`).
 
-**What is proved and what is trusted.** `Lean.Json.parse` and `Lean.Json.compress` are opaque to the kernel, so the text round trips cannot be proved of them. They are proved of ANY parser and renderer that are faithful on the objects the encoder writes (`LineOK`: the parser reads back what the renderer wrote, the written line has no newline and is not blank); the faithfulness of the real pair is the one trusted fact (a boundary), checked below by `#guard` on the real pair for concrete values. Everything else (the objects, the keys, the refusals, the line numbers, the order) is proved. The round trips at the object level (`readingOfJson_readingJson`, `floorOfJson_floorJson`, `entryOfJson_entryJson`) need no hypothesis.
+**What is proved and what is trusted.** `Json.parse` and `Json.compress` are opaque to the kernel, so the text round trips cannot be proved of them. They are proved of ANY parser and renderer that are faithful on the objects the encoder writes (`LineOK`: the parser reads back what the renderer wrote, the written line has no newline and is not blank); the faithfulness of the real pair is the one trusted fact (a boundary), checked below by `#guard` on the real pair for concrete values. Everything else (the objects, the keys, the refusals, the line numbers, the order) is proved. The round trips at the object level (`readingOfJson_readingJson`, `floorOfJson_floorJson`, `entryOfJson_entryJson`) need no hypothesis.
 
 **The migration** `fromLegacy` reads today's `scripts/scoreboard-baseline.txt` (`name share deciding`, whitespace-separated, `#` comments, blank lines skipped) into the floors `NAME.specified` (higher) and `NAME.deciding` (lower), in file order, refusing a duplicate name. `fromLegacy_example` pins it with the file's actual text.
 
@@ -25,9 +25,9 @@ Theorems (each has a witness, an `example` whose hypothesis holds):
 * `encodeBaseline_sorted` (the encoding is in metric order, so the file is diff-friendly), `sortFloors_perm` (and loses no floor).
 * `fromLegacy_example`.
 
-Not proved: that `Lean.Json.parse` reads back `Lean.Json.compress` (see above), and nothing is said about `String` functions for general strings. -/
+Not proved: that `Json.parse` reads back `Json.compress` (see above), and nothing is said about `String` functions for general strings. -/
 namespace LungSpec.ScoreboardFormat
-open Lean
+open LeanJson.Compat
 
 /-! ## Types -/
 
@@ -438,25 +438,65 @@ def entryOfJson (j : Json) : Except Why Entry :=
                   | .error e => .error e
                   | .ok au => .ok { at_ := t, metric := m, event := ev, before := b, after := a, reason := rs, author := au }
 
+private theorem getNat?_natJ (n : Nat) : (natJ n).getNat? = .ok n := rfl
+private theorem getNat?_num_ofNat (n : Nat) : (Json.num ⟨(n : Int), 0⟩).getNat? = .ok n := rfl
+
+private theorem optField_obj_none (k : String) (m : SMap Json)
+    (h : m.get? k = none) : optField (Json.obj m) k = .ok none := by
+  simp [optField, Json.getObjVal?, h]; rfl
+
 theorem readingOfJson_readingJson (r : Reading) : readingOfJson (readingJson r) = .ok r := by
   obtain ⟨m, v, u⟩ := r
-  cases u <;> rfl
+  cases u
+  · have hunit : optField (Json.obj { entries := [("metric", Json.str m), ("v", natJ 1), ("value", natJ v)] }) "unit" = .ok none :=
+      optField_obj_none "unit" _ rfl
+    simp [readingOfJson, readingJson, checkVersion, natField, strField, optStrField,
+      field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+      SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, getNat?_natJ, Json.getStr?,
+      pure, Except.pure, hunit]
+  · simp [readingOfJson, readingJson, checkVersion, natField, strField, optStrField,
+      field, optField, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+      SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, getNat?_natJ, Json.getStr?,
+      pure, Except.pure]
 
 theorem floorOfJson_floorJson (f : Floor) : floorOfJson (floorJson f) = .ok f := by
   obtain ⟨m, d, n⟩ := f
-  cases d <;> rfl
+  cases d <;> simp [floorOfJson, floorJson, checkVersion, natField, strField, field,
+    directionWord, directionOf, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+    SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, getNat?_natJ, Json.getStr?,
+    pure, Except.pure]
 
 theorem entryOfJson_entryJson (e : Entry) : entryOfJson (entryJson e) = .ok e := by
   obtain ⟨t, m, ev, b, a, r, au⟩ := e
-  have hv : natField (entryJson ⟨t, m, ev, b, a, r, au⟩) "v" = .ok 1 := rfl
-  have ht : natField (entryJson ⟨t, m, ev, b, a, r, au⟩) "at" = .ok t := rfl
-  have hm : strField (entryJson ⟨t, m, ev, b, a, r, au⟩) "metric" = .ok m := rfl
-  have he : strField (entryJson ⟨t, m, ev, b, a, r, au⟩) "event" = .ok (eventWord ev) := rfl
+  have hv : natField (entryJson ⟨t, m, ev, b, a, r, au⟩) "v" = .ok 1 := by
+    simp [entryJson, natField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+      SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, getNat?_natJ, pure, Except.pure]
+  have ht : natField (entryJson ⟨t, m, ev, b, a, r, au⟩) "at" = .ok t := by
+    simp [entryJson, natField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+      SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, getNat?_natJ, pure, Except.pure]
+  have hm : strField (entryJson ⟨t, m, ev, b, a, r, au⟩) "metric" = .ok m := by
+    simp [entryJson, strField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+      SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, Json.getStr?, pure, Except.pure]
+  have he : strField (entryJson ⟨t, m, ev, b, a, r, au⟩) "event" = .ok (eventWord ev) := by
+    simp [entryJson, strField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+      SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, Json.getStr?, pure, Except.pure]
   have hev : eventOf (eventWord ev) = some ev := by cases ev <;> rfl
-  have hb : optNatField (entryJson ⟨t, m, ev, b, a, r, au⟩) "before" = .ok b := by cases b <;> rfl
-  have ha : optNatField (entryJson ⟨t, m, ev, b, a, r, au⟩) "after" = .ok a := by cases a <;> rfl
-  have hr : optStrField (entryJson ⟨t, m, ev, b, a, r, au⟩) "reason" = .ok r := by cases r <;> rfl
-  have hu : optStrField (entryJson ⟨t, m, ev, b, a, r, au⟩) "author" = .ok au := by cases au <;> rfl
+  have hb : optNatField (entryJson ⟨t, m, ev, b, a, r, au⟩) "before" = .ok b := by
+    cases b <;> simp [entryJson, optNatField, optField, optNatJ, natJ, JsonNumber.fromNat, version,
+      Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, Json.getObjVal?, SMap.get?,
+      SMap.lookup, getNat?_num_ofNat, pure, Except.pure]
+  have ha : optNatField (entryJson ⟨t, m, ev, b, a, r, au⟩) "after" = .ok a := by
+    cases a <;> simp [entryJson, optNatField, optField, optNatJ, natJ, JsonNumber.fromNat, version,
+      Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, Json.getObjVal?, SMap.get?,
+      SMap.lookup, getNat?_num_ofNat, pure, Except.pure]
+  have hr : optStrField (entryJson ⟨t, m, ev, b, a, r, au⟩) "reason" = .ok r := by
+    cases r <;> simp [entryJson, optStrField, optField, optStrJ, version, Json.mkObj, SMap.ofList,
+      SMap.insert, SMap.empty, SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, Json.getStr?,
+      pure, Except.pure]
+  have hu : optStrField (entryJson ⟨t, m, ev, b, a, r, au⟩) "author" = .ok au := by
+    cases au <;> simp [entryJson, optStrField, optField, optStrJ, version, Json.mkObj, SMap.ofList,
+      SMap.insert, SMap.empty, SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, Json.getStr?,
+      pure, Except.pure]
   simp only [entryOfJson, checkVersion, hv, ht, hm, he, hev, hb, ha, hr, hu, version]
   simp
 
