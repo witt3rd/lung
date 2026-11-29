@@ -1,0 +1,86 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-binary-diet-w11a-runspec-poolrows",
+      "title": "Binary diet P0 (W11a): switch LungSpec.RunSpecRead and LungSpec.PoolRowsRead to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/RunSpecRead.lean",
+        "spec/LungSpec/PoolRowsRead.lean",
+        "impl/Lung/DispatchRunCli.lean",
+        "spec/LungSpec/DispatchRunCliRead.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-w11b-fleet-health",
+      "title": "Binary diet P0 (W11b): switch LungSpec.FleetView, FleetProject, and HealthRun to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/FleetView.lean",
+        "spec/LungSpec/FleetProject.lean",
+        "spec/LungSpec/HealthRun.lean"
+      ],
+      "deps": [
+        "i01-binary-diet-w11a-runspec-poolrows"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-w12a-permille-review",
+      "title": "Binary diet P0 (W12a): switch LungSpec.Permille and LungSpec.ReviewWire to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/Permille.lean",
+        "spec/LungSpec/ReviewWire.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-w12b-review-questions-reply",
+      "title": "Binary diet P0 (W12b): switch LungSpec.ReviewTool, Questions, and Reply to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/ReviewTool.lean",
+        "spec/LungSpec/Questions.lean",
+        "spec/LungSpec/Reply.lean"
+      ],
+      "deps": [
+        "i01-binary-diet-w12a-permille-review"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-wire-tick-hang-events",
+      "title": "Telemetry P0 (G2): wire LungSpec.TickEvent and structured hang JSON lines into DispatchTick and ServeMain",
+      "files": [
+        "impl/Lung/DispatchTick.lean",
+        "impl/Lung/ServeMain.lean",
+        "scripts/test_serve.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-wire-supervisor-run-events",
+      "title": "Telemetry P0 (N5): emit typed JSON RunEvent lines from Lung.DispatchRun",
+      "files": [
+        "impl/Lung/DispatchRun.lean",
+        "spec/LungSpec/DispatchRunWorld.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-area-split-select-tests-pin-roots",
+      "title": "Area split P0: fix unresolved vendor prefixes in scripts/select-tests.py and scripts/pin-roots.txt",
+      "files": [
+        "scripts/select-tests.py",
+        "scripts/pin-roots.txt",
+        "scripts/tests-map.txt"
+      ],
+      "deps": [],
+      "priority": 2
+    }
+  ]
+}
