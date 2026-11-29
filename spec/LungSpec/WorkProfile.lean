@@ -1,7 +1,7 @@
 import LungSpec.WorkEnv
 import LungSpec.WorkPrompt
 import LungSpec.MemoryBanks
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # WorkProfile: the numbers a worker takes from the host profile, with NO defaults (decision 0043, slice 2; roadmap section 3)
 
 TODAY `pool/claim` defaults numbers silently, in `jq` reads of the host profile (`~/.lung/host.json`), inside the orchestrated path:
@@ -29,7 +29,7 @@ STATES the reading of the profile that keeps the rule. **Nothing calls it** (dec
 Proved: `fuseOf_class_wins`, `fuseOf_host_when_class_has_none`, `fuseOf_refuses_when_neither` (the old default 2 is gone), `profileOf_refuses_missing_calls_per_hour`, `profileOf_carries_model`; each has a
 concrete non-vacuity witness beside it (`fuseOf_class_wins_witness`, `fuseOf_host_when_class_has_none_witness`, `fuseOf_refuses_when_neither_witness`,
 `profileOf_refuses_missing_calls_per_hour_witness`, `profileOf_carries_model_witness`). What is NOT proved: that `jq` and `Lean.Json` read every profile alike (the suite tries a fixed corpus). -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.WorkProfile
 
@@ -361,7 +361,7 @@ theorem memoryOf_ok (j : Json) (r : MemoryBanks.Rule) (h : memoryOf j = .ok (som
     | _ => simp at h
 
 /-- The good memory object of the documentation (commented in `docs/pool-hosts.md`; no profile of the repository carries it). -/
-noncomputable def witnessMemory : Json :=
+def witnessMemory : Json :=
   Json.mkObj [("url", Json.str "http://memory:8080/memory"), ("token_env", Json.str "MEMORY_TOKEN"), ("timeout_ms", (30000 : Nat)), ("zdr", Json.bool true), ("profile", Json.str "coder"),
               ("class_prefix", Json.str "lung-class-"), ("domain_prefix", Json.str "lung-domain-")]
 

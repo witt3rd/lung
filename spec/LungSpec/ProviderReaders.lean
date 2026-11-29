@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.ProviderResolve
 import LungSpec.HostCredentials
 /-! # ProviderReaders: JSON readers for charter `provider` blocks and host credential facts
@@ -24,7 +24,7 @@ Unwired spec module: imported by nothing in `impl/`.
 namespace LungSpec
 namespace ProviderReaders
 
-open Lean ProviderResolve HostCredentials
+open LeanJson.Compat ProviderResolve HostCredentials
 
 /-- Typed refusal for charter `provider` or host credential decoding, naming the offending key. -/
 inductive ReadRefusal where

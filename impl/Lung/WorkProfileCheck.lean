@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.WorkProfile
 /-! # WorkProfile: the spec's reading of the host profile against the real `jq` reads `pool/claim` makes
 
@@ -12,7 +13,7 @@ falls back to 2 and one that prefers the host's fuse over the class's.
 
 The five hosts (x, chef, et, mcfeely, roger) are fixtures this file writes, in the shape `docs/pool-hosts.md` documents for `~/.lung/host.json` (id, labels, model, the ceilings); the real
 `~/.lung` files are not read. The suite reports, per host, which required keys that shape lacks. Test code: not part of what `lung-agent` executes. -/
-open Lean LungSpec.WorkProfile
+open LeanJson.Compat LungSpec.WorkProfile
 
 namespace Lung.WorkProfileCheck
 

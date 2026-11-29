@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import LungSpec.WorkItem
 import LungSpec.WorkProfile
 import LungSpec.WorkBranch
@@ -86,7 +85,7 @@ structure Plan where
 /-- **The memory members for an item**: the profile's `memory` rule (`WorkProfile.memoryOf`) attached to the item's project (`MemoryBanks.attach`: class, domain, identity), as the two members; none for no rule. An identity bank
 that is the class or the domain bank (the same bank twice) refuses, naming `memory.identity_bank`. -/
 def memoryMembersOf (profile : Json) (project : String) : Except WorkProfile.Refusal (List (String × String)) :=
-  match WorkProfile.memoryOf (JsonBridge.toLean profile) with
+  match WorkProfile.memoryOf profile with
   | .error r => .error r
   | .ok none => .ok []
   | .ok (some r) =>
@@ -102,7 +101,7 @@ def planWith (envOf : List (String × String) → List (String × Option String)
   match WorkItem.decode item with
   | .error r => .error (.item r)
   | .ok it =>
-    match WorkProfile.profileOfClass (JsonBridge.toLean profile) cls with
+    match WorkProfile.profileOfClass profile cls with
     | .error r => .error (.profile r)
     | .ok pr =>
       match WorkPrompt.picoOfUsd pr.fuseUsd with
@@ -165,7 +164,7 @@ theorem plan_refuses_item (item profile : Json) (cls : Option String) (f : Facts
 
 /-- **A profile refusal is the plan's refusal** when the item decodes, whatever the facts. -/
 theorem plan_refuses_profile (item profile : Json) (cls : Option String) (f : Facts) (it : WorkItem.Item) (r : WorkProfile.Refusal)
-    (hi : WorkItem.decode item = .ok it) (h : WorkProfile.profileOfClass (JsonBridge.toLean profile) cls = .error r) :
+    (hi : WorkItem.decode item = .ok it) (h : WorkProfile.profileOfClass profile cls = .error r) :
     plan item profile cls f = .error (.profile r) := by
   unfold plan planWith; rw [hi]; simp only []; rw [h]
 
@@ -178,9 +177,9 @@ theorem plan_deterministic (item item' profile profile' : Json) (cls cls' : Opti
 /-! ## Memory -/
 
 /-- **No `memory` key, no memory members** (and no refusal), whatever the project. -/
-theorem memoryMembersOf_absent (profile : Json) (project : String) (h : WorkProfile.fieldOf (JsonBridge.toLean profile) "memory" = none) : memoryMembersOf profile project = .ok [] := by
+theorem memoryMembersOf_absent (profile : Json) (project : String) (h : WorkProfile.fieldOf profile "memory" = none) : memoryMembersOf profile project = .ok [] := by
   unfold memoryMembersOf
-  rw [WorkProfile.memoryOf_absent (JsonBridge.toLean profile) h]
+  rw [WorkProfile.memoryOf_absent profile h]
 
 /-- **The memory members are no harness key**: `LUNG_MEMORY` and `LUNG_MEMORY_PROFILE`, never `LUNG_TASK_…`. -/
 theorem memoryMembersOf_no_harness (profile : Json) (project : String) (ms : List (String × String)) (h : memoryMembersOf profile project = .ok ms) :
@@ -202,7 +201,7 @@ theorem memoryMembersOf_no_harness (profile : Json) (project : String) (ms : Lis
 
 /-- **What the plan's environment is**: for every plan that was made, the item decoded, the profile was read for the class, the memory members were read, and the environment is `WorkEnv.agentEnv` followed by them. -/
 theorem plan_env (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p) :
-    ∃ it pr mem, WorkItem.decode item = .ok it ∧ WorkProfile.profileOfClass (JsonBridge.toLean profile) cls = .ok pr ∧ memoryMembersOf profile it.project = .ok mem ∧
+    ∃ it pr mem, WorkItem.decode item = .ok it ∧ WorkProfile.profileOfClass profile cls = .ok pr ∧ memoryMembersOf profile it.project = .ok mem ∧
       p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route } ++ mem := by
   unfold plan planWith at h
   split at h
@@ -221,8 +220,8 @@ theorem plan_env (item profile : Json) (cls : Option String) (f : Facts) (p : Pl
 
 /-- **Off is today**: a plan for a profile with no `memory` key has exactly `WorkEnv.agentEnv` as its environment, byte for byte what it was before slice 10. -/
 theorem plan_env_off (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p)
-    (hm : WorkProfile.fieldOf (JsonBridge.toLean profile) "memory" = none) :
-    ∃ pr, WorkProfile.profileOfClass (JsonBridge.toLean profile) cls = .ok pr ∧
+    (hm : WorkProfile.fieldOf profile "memory" = none) :
+    ∃ pr, WorkProfile.profileOfClass profile cls = .ok pr ∧
       p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route } := by
   obtain ⟨it, pr, mem, _, hpr, hmem, he⟩ := plan_env item profile cls f p h
   rw [memoryMembersOf_absent profile it.project hm] at hmem
@@ -267,13 +266,11 @@ private theorem witnessItem_decode :
   rfl
 
 private theorem witnessProfile_decode :
-    WorkProfile.profileOfClass (JsonBridge.toLean witnessProfile) none = .ok { model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.5" } := by
-  simp [witnessProfile, JsonBridge.toLean, JsonBridge.toLeanObj, JsonBridge.numToLean, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty]
+    WorkProfile.profileOfClass witnessProfile none = .ok { model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.5" } := by
   rfl
 
 private theorem witnessProfile_no_memory :
-    WorkProfile.fieldOf (JsonBridge.toLean witnessProfile) "memory" = none := by
-  simp [witnessProfile, JsonBridge.toLean, JsonBridge.toLeanObj, JsonBridge.numToLean, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty]
+    WorkProfile.fieldOf witnessProfile "memory" = none := by
   rfl
 
 theorem plan_ok_witness : ∃ p, plan witnessItem witnessProfile none witnessFacts = .ok p := by
@@ -309,7 +306,6 @@ theorem plan_refuses_profile_witness :
     plan witnessItem (Json.mkObj [("model", Json.str "m"), ("orchestrate_fuse_usd", Json.str "5")]) none witnessFacts
       = .error (.profile (.missing "calls_per_hour")) := by
   apply plan_refuses_profile _ _ _ _ _ _ witnessItem_decode
-  simp [JsonBridge.toLean, JsonBridge.toLeanObj, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty]
   rfl
 
 /-- **`plan_deterministic` can apply**: the witness inputs equal themselves, so two runs answer alike. -/
@@ -320,8 +316,8 @@ theorem plan_deterministic_witness :
 /-! ## Memory witnesses: on, off, refused -/
 
 /-- The witness profile with the documented memory object (`WorkProfile.witnessMemory`; the documentation's example, in no host profile of the repository). -/
-noncomputable def witnessMemoryProfile : Json :=
-  Json.mkObj [("model", Json.str "m"), ("calls_per_hour", (60 : Nat)), ("verify_rounds", (6 : Nat)), ("orchestrate_fuse_usd", Json.str "2.5"), ("memory", JsonBridge.ofLean WorkProfile.witnessMemory)]
+def witnessMemoryProfile : Json :=
+  Json.mkObj [("model", Json.str "m"), ("calls_per_hour", (60 : Nat)), ("verify_rounds", (6 : Nat)), ("orchestrate_fuse_usd", Json.str "2.5"), ("memory", WorkProfile.witnessMemory)]
 
 /-- **`plan_env_on` can apply**: the plan for the documented memory profile ends its environment with `LUNG_MEMORY` and `LUNG_MEMORY_PROFILE`, in that order. -/
 example : (match plan witnessItem witnessMemoryProfile none witnessFacts with
@@ -344,14 +340,11 @@ example : plan witnessItem (Json.mkObj [("model", Json.str "m"), ("calls_per_hou
     = .error (.profile (.wrongType "memory.token_env")) := by
   unfold plan planWith
   rw [witnessItem_decode]
-  have hp : WorkProfile.profileOfClass (JsonBridge.toLean (Json.mkObj [("model", Json.str "m"), ("calls_per_hour", Json.num (JsonNumber.fromNat 60)), ("verify_rounds", Json.num (JsonNumber.fromNat 6)), ("orchestrate_fuse_usd", Json.str "2.5"),
-    ("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "sk-secret"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-")])])) none = .ok { model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.5" } := by
-    simp [JsonBridge.toLean, JsonBridge.toLeanObj, JsonBridge.numToLean, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty]
-    rfl
+  have hp : WorkProfile.profileOfClass (Json.mkObj [("model", Json.str "m"), ("calls_per_hour", Json.num (JsonNumber.fromNat 60)), ("verify_rounds", Json.num (JsonNumber.fromNat 6)), ("orchestrate_fuse_usd", Json.str "2.5"),
+    ("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "sk-secret"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-")])]) none = .ok { model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.5" } := by rfl
   simp only [hp]
   have hu : WorkPrompt.picoOfUsd "2.5" = some 2500000000000 := by decide +kernel
   simp only [hu]
-  simp [memoryMembersOf, JsonBridge.toLean, JsonBridge.toLeanObj, JsonBridge.numToLean, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty]
   rfl
 
 end LungSpec.WorkPlan

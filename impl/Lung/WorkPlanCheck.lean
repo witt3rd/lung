@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import LungSpec.WorkPlan
 /-! # WorkPlan: the plan against the landed functions called one by one
 
@@ -79,7 +78,7 @@ def byHand (branchId : Facts → String) (decode : Json → Except WorkItem.Refu
   match decode c.item with
   | .error r => .error (.item r)
   | .ok it =>
-    match WorkProfile.profileOfClass (JsonBridge.toLean c.profile) c.cls with
+    match WorkProfile.profileOfClass c.profile c.cls with
     | .error r => .error (.profile r)
     | .ok pr =>
       match WorkPrompt.picoOfUsd pr.fuseUsd with
