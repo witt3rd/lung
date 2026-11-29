@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Judge
 import LungSpec.JudgeWire
 import LungSpec.OrchJudge
@@ -33,7 +33,7 @@ Pure: no I/O, no clock, no float, no word list. Unwired (`impl/` does not import
 five numbers follow in the wiring step. -/
 namespace LungSpec
 namespace ProcProgress
-open Lean
+open LeanJson.Compat
 
 /-! ## Command kinds and samples -/
 
