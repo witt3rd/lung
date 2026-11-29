@@ -11,8 +11,10 @@ const execFileAsync = promisify(execFile);
 export interface GatewayConfig {
   host: string;
   port: number;
+  lungHome: string;
   lungQueueBin: string;
   lungAgentBin: string;
+  sshBin: string;
   chatSessionsDir: string;
   chatWorkdir: string;
   defaultTenant: string;
@@ -31,8 +33,10 @@ export function configFromEnv(argv: string[] = process.argv.slice(2)): GatewayCo
   return {
     host: process.env.LUNG_GATEWAY_HOST ?? "127.0.0.1",
     port: Number.isFinite(port) && port >= 0 ? port : 8787,
+    lungHome,
     lungQueueBin: process.env.LUNG_QUEUE_BIN ?? ".lake/build/bin/lung-queue",
     lungAgentBin: process.env.LUNG_AGENT_BIN ?? ".lake/build/bin/lung-agent",
+    sshBin: process.env.LUNG_SSH_BIN ?? "ssh",
     chatSessionsDir: process.env.LUNG_CHAT_SESSIONS_DIR ?? path.join(lungHome, "chat-sessions"),
     chatWorkdir: process.env.LUNG_CHAT_WORKDIR ?? process.cwd(),
     defaultTenant: process.env.LUNG_GATEWAY_TENANT ?? "default",
@@ -451,6 +455,416 @@ function uiChunksOfEvent(ev: ChatTraceEvent): Array<Record<string, unknown>> {
     default:
       return [{ type: `data-${ev.kind}`, data: ev }];
   }
+}
+
+
+interface CaseNarrativeStage {
+  stage: string;
+  tone: "ready" | "running" | "warn" | "blocked" | "neutral";
+  title: string;
+  detail: string;
+  at: number | null;
+}
+
+interface CaseNarrativeMention {
+  kind: "initiative" | "incident" | "item" | "commit";
+  id: string;
+  label: string;
+}
+
+interface CaseNarrative {
+  headline: string;
+  summary: string;
+  stages: CaseNarrativeStage[];
+  mentions: CaseNarrativeMention[];
+}
+
+function shortFirstLine(text: unknown): string {
+  if (typeof text !== "string") return "";
+  return text.split(/\r?\n/, 1)[0].trim();
+}
+
+function hydrateItemCaseNarrative(raw: Record<string, unknown>): CaseNarrative {
+  const it = objOf(raw.item);
+  const out = raw.outcome && typeof raw.outcome === "object" && !Array.isArray(raw.outcome)
+    ? (raw.outcome as Record<string, unknown>)
+    : null;
+  const lineage = arrOf(raw.lineage).map((entry) => objOf(entry));
+  const inc = raw.incident && typeof raw.incident === "object" && !Array.isArray(raw.incident)
+    ? (raw.incident as Record<string, unknown>)
+    : null;
+
+  const id = String(it.id ?? "");
+  const slug = String(it.slug ?? id);
+  const title = shortFirstLine(it.title) || slug || id;
+  const status = String(it.status ?? "unknown");
+  const project = typeof it.project === "string" && it.project ? it.project : null;
+  const initSlug = typeof it.initiative_slug === "string" && it.initiative_slug ? it.initiative_slug : null;
+  const initTitle = typeof it.initiative_title === "string" && it.initiative_title ? it.initiative_title : null;
+  const holder = typeof it.holder === "string" && it.holder ? it.holder : (typeof it.host === "string" && it.host ? it.host : null);
+  const leaseAge = typeof it.lease_age_seconds === "number" ? it.lease_age_seconds : null;
+  const createdAt = typeof it.created_at === "number" ? it.created_at : null;
+  const promptText = typeof it.prompt === "string" && it.prompt.trim()
+    ? it.prompt.trim()
+    : typeof it.intent === "string" && it.intent.trim()
+      ? it.intent.trim()
+      : "";
+
+  const stages: CaseNarrativeStage[] = [];
+  const mentions: CaseNarrativeMention[] = [];
+  const bullets: string[] = [];
+
+  const scopeBits: string[] = [];
+  if (project) scopeBits.push(`project \`${project}\``);
+  if (initSlug) {
+    scopeBits.push(`initiative \`${initSlug}\`${initTitle ? ` (${initTitle})` : ""}`);
+    mentions.push({ kind: "initiative", id: initSlug, label: initTitle ? `${initSlug}: ${initTitle}` : initSlug });
+  }
+  const scopeText = scopeBits.length > 0 ? ` in ${scopeBits.join(" / ")}` : "";
+  bullets.push(`**Case:** \`${slug}\` (${status})${scopeText} — ${title}`);
+
+  stages.push({
+    stage: "Queued",
+    tone: "neutral",
+    title,
+    detail: promptText ? shortFirstLine(promptText) : `Item ${slug}${scopeText}`,
+    at: createdAt,
+  });
+
+  if (status === "claimed" && holder) {
+    const ageLabel = leaseAge !== null ? ` (${leaseAge}s elapsed)` : "";
+    bullets.push(`**In Flight:** Claimed by worker on \`${holder}\`${ageLabel}.`);
+    stages.push({
+      stage: "Running",
+      tone: "running",
+      title: `Active on ${holder}`,
+      detail: leaseAge !== null ? `Lease held for ${leaseAge}s` : "Worker lease active",
+      at: null,
+    });
+  }
+
+  if (out) {
+    const outKind = typeof out.kind === "string" && out.kind ? out.kind : String(out.outcome ?? "unknown");
+    const outHost = typeof out.host === "string" && out.host ? out.host : "unknown";
+    const outWhat = typeof out.what === "string" && out.what ? out.what : "";
+    const outAt = typeof out.at === "number" ? out.at : null;
+    const spent = out.spent_pico !== null && out.spent_pico !== undefined ? formatPicoUsd(asBigIntPico(out.spent_pico)) : null;
+    const landedSha = typeof out.landed_sha === "string" && out.landed_sha ? out.landed_sha : null;
+    const isBlocked = out.outcome === "blocked" || out.outcome === "needsClarification";
+    const costBit = spent ? `, spend ${spent}` : "";
+    if (landedSha) {
+      bullets.push(`**Outcome:** \`${String(out.outcome ?? "landed")}\` (${outKind}) on \`${outHost}\`${costBit}, landed commit \`${landedSha}\`.`);
+      mentions.push({ kind: "commit", id: landedSha, label: landedSha });
+    } else {
+      bullets.push(`**Outcome:** \`${String(out.outcome ?? "unknown")}\` (${outKind}) on \`${outHost}\`${costBit}${outWhat ? ` — ${outWhat}` : ""}.`);
+    }
+    stages.push({
+      stage: isBlocked ? "Blocked" : landedSha ? "Landed" : "Outcome",
+      tone: isBlocked ? "blocked" : landedSha ? "ready" : "neutral",
+      title: outKind,
+      detail: outWhat || (landedSha ? `commit ${landedSha}` : `host ${outHost}`),
+      at: outAt,
+    });
+  }
+
+  for (const lin of lineage) {
+    const note = typeof lin.remediation_note === "string" && lin.remediation_note ? lin.remediation_note : "Auto-remediated";
+    const resolvedByItem = typeof lin.resolved_by_item_id === "string" && lin.resolved_by_item_id ? lin.resolved_by_item_id : null;
+    const resolvedByCommit = typeof lin.resolved_by_commit === "string" && lin.resolved_by_commit ? lin.resolved_by_commit : null;
+    const supersedesId = typeof lin.supersedes_item_id === "string" && lin.supersedes_item_id ? lin.supersedes_item_id : null;
+    const linAt = typeof lin.created_at === "number" ? lin.created_at : null;
+    const linParts = [note];
+    if (resolvedByItem) {
+      linParts.push(`retried via \`${resolvedByItem}\``);
+      mentions.push({ kind: "item", id: resolvedByItem, label: resolvedByItem });
+    }
+    if (supersedesId && supersedesId !== id) {
+      mentions.push({ kind: "item", id: supersedesId, label: supersedesId });
+    }
+    if (resolvedByCommit) {
+      linParts.push(`resolved by \`${resolvedByCommit}\``);
+      mentions.push({ kind: "commit", id: resolvedByCommit, label: resolvedByCommit });
+    }
+    bullets.push(`**Lineage:** ${linParts.join(" · ")}.`);
+    stages.push({
+      stage: "Remediation",
+      tone: resolvedByCommit ? "ready" : "warn",
+      title: note,
+      detail: resolvedByCommit ? `commit ${resolvedByCommit}` : (resolvedByItem ?? slug),
+      at: linAt,
+    });
+  }
+
+  if (inc) {
+    const incId = String(inc.incident_id ?? "");
+    const incPattern = String(inc.pattern_key ?? "");
+    const incTitle = String(inc.title ?? incPattern);
+    const incStatus = String(inc.status ?? "open");
+    const fixItemId = typeof inc.fix_item_id === "string" && inc.fix_item_id ? inc.fix_item_id : null;
+    const resolvedCommit = typeof inc.resolved_by_commit === "string" && inc.resolved_by_commit ? inc.resolved_by_commit : null;
+    bullets.push(`**Linked Incident:** \`${incPattern}\` (${incStatus}) — ${incTitle}${resolvedCommit ? ` (commit \`${resolvedCommit}\`)` : ""}.`);
+    if (incId) mentions.push({ kind: "incident", id: incId, label: incTitle || incId });
+    if (fixItemId) mentions.push({ kind: "item", id: fixItemId, label: fixItemId });
+    stages.push({
+      stage: "Incident",
+      tone: incStatus === "resolved" ? "ready" : "warn",
+      title: incTitle,
+      detail: `${incPattern} (${incStatus})`,
+      at: null,
+    });
+  }
+
+  return {
+    headline: `${title} (${status})`,
+    summary: bullets.map((b) => `- ${b}`).join("\n"),
+    stages,
+    mentions,
+  };
+}
+
+function hydrateIncidentCaseNarrative(raw: Record<string, unknown>): CaseNarrative {
+  const inc = objOf(raw.incident);
+  const occurrences = arrOf(raw.occurrences).map((entry) => objOf(entry));
+  const fixItem = raw.fix_item && typeof raw.fix_item === "object" && !Array.isArray(raw.fix_item)
+    ? (raw.fix_item as Record<string, unknown>)
+    : null;
+
+  const incId = String(inc.incident_id ?? "");
+  const patternKey = String(inc.pattern_key ?? "");
+  const title = shortFirstLine(inc.title) || patternKey || incId;
+  const status = String(inc.status ?? "open");
+  const createdAt = typeof inc.created_at === "number" ? inc.created_at : null;
+  const resolvedAt = typeof inc.resolved_at === "number" ? inc.resolved_at : null;
+  const resolvedCommit = typeof inc.resolved_by_commit === "string" && inc.resolved_by_commit ? inc.resolved_by_commit : null;
+
+  const stages: CaseNarrativeStage[] = [];
+  const mentions: CaseNarrativeMention[] = [];
+  const bullets: string[] = [];
+
+  bullets.push(`**Incident:** \`${patternKey}\` (${status}) — ${title} across **${occurrences.length}** occurrence(s).`);
+  stages.push({
+    stage: "Detected",
+    tone: "blocked",
+    title: `${occurrences.length} occurrence(s)`,
+    detail: patternKey,
+    at: createdAt,
+  });
+
+  for (const occ of occurrences.slice(0, 5)) {
+    const itemId = String(occ.item_id ?? "");
+    if (itemId) mentions.push({ kind: "item", id: itemId, label: itemId });
+  }
+
+  if (fixItem) {
+    const fixId = String(fixItem.item_id ?? "");
+    const fixSlug = String(fixItem.slug ?? fixId);
+    const fixTitle = shortFirstLine(fixItem.title) || fixSlug;
+    const fixStatus = String(fixItem.status ?? "queued");
+    bullets.push(`**Remediation:** Fix item \`${fixSlug}\` (${fixStatus}) — ${fixTitle}.`);
+    if (fixId) mentions.push({ kind: "item", id: fixId, label: fixSlug });
+    stages.push({
+      stage: "Remediation",
+      tone: fixStatus === "landed" ? "ready" : "warn",
+      title: fixTitle,
+      detail: `${fixSlug} (${fixStatus})`,
+      at: null,
+    });
+  } else if (status === "investigating" || status === "fix_queued") {
+    bullets.push(`**Remediation:** ${status === "investigating" ? "Investigator active" : "Fix item queued"}.`);
+    stages.push({
+      stage: "Remediation",
+      tone: "warn",
+      title: status === "investigating" ? "Investigator running" : "Fix queued",
+      detail: patternKey,
+      at: null,
+    });
+  }
+
+  if (status === "resolved" || resolvedCommit) {
+    bullets.push(`**Resolution:** ${resolvedCommit ? `Verified & resolved by commit \`${resolvedCommit}\`.` : "Verified & resolved."}`);
+    if (resolvedCommit) mentions.push({ kind: "commit", id: resolvedCommit, label: resolvedCommit });
+    stages.push({
+      stage: "Resolved",
+      tone: "ready",
+      title: resolvedCommit ?? "Resolved",
+      detail: "Verified & resolved",
+      at: resolvedAt,
+    });
+  }
+
+  return {
+    headline: `${title} (${status})`,
+    summary: bullets.map((b) => `- ${b}`).join("\n"),
+    stages,
+    mentions,
+  };
+}
+
+function computeScopeSmells(
+  rootId: string | null,
+  nodes: Array<Record<string, unknown>>,
+  edges: Array<Record<string, unknown>>,
+  rollups: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const smells: Array<Record<string, unknown>> = [];
+  const childrenMap = new Map<string, string[]>();
+  const hasIncoming = new Set<string>();
+  for (const e of edges) {
+    const p = String(e.parent_scope_id ?? "");
+    const c = String(e.child_scope_id ?? "");
+    if (!p || !c) continue;
+    hasIncoming.add(c);
+    const list = childrenMap.get(p) ?? [];
+    list.push(c);
+    childrenMap.set(p, list);
+  }
+  const reachableFromRoot = new Set<string>();
+  if (rootId) {
+    const queue = [rootId];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (reachableFromRoot.has(cur)) continue;
+      reachableFromRoot.add(cur);
+      for (const nxt of childrenMap.get(cur) ?? []) {
+        if (!reachableFromRoot.has(nxt)) queue.push(nxt);
+      }
+    }
+  }
+  const rollupById = new Map<string, Record<string, unknown>>();
+  for (const r of rollups) {
+    const sid = String(r.scope_id ?? "");
+    if (sid) rollupById.set(sid, r);
+  }
+  for (const n of nodes) {
+    const sid = String(n.scope_id ?? "");
+    if (!sid) continue;
+    if (rootId && sid !== rootId && (!hasIncoming.has(sid) || !reachableFromRoot.has(sid))) {
+      smells.push({ kind: "unlinked_scope", scope_id: sid });
+    }
+    const r = rollupById.get(sid);
+    const slotCap = typeof n.slot_cap === "number" ? n.slot_cap : null;
+    const activeSlots = r && typeof r.active_slots === "number" ? r.active_slots : 0;
+    if (slotCap !== null && activeSlots > slotCap) {
+      smells.push({ kind: "misaligned_allocation", scope_id: sid, reason: "slot_cap_exceeded" });
+    }
+  }
+  return smells;
+}
+
+function isLocalWorkerHost(host: string): boolean {
+  if (process.env.LUNG_FORCE_SSH === "1") return false;
+  const h = host.trim().toLowerCase();
+  if (!h) return false;
+  if (h === "localhost" || h === "127.0.0.1") return true;
+  const lungHost = (process.env.LUNG_HOST ?? "").trim().toLowerCase();
+  if (lungHost && h === lungHost) return true;
+  const osHost = os.hostname().trim().toLowerCase();
+  const osShort = osHost.split(".")[0];
+  return h === osHost || h === osShort;
+}
+
+async function resolveLocalWorkerJournal(lungHome: string, itemId: string): Promise<string | null> {
+  const runDir = path.join(lungHome, "runs", itemId);
+  const scratchRaw = await readFile(path.join(runDir, "scratch"), "utf8").catch(() => "");
+  const scratch = scratchRaw.trim();
+  const branchRaw = await readFile(path.join(runDir, "branch"), "utf8").catch(() => "");
+  const branch = branchRaw.trim();
+  const tid = branch.startsWith("agent/") ? branch.slice("agent/".length) : itemId;
+  const candidates: string[] = [];
+  if (scratch) {
+    candidates.push(path.join(scratch, "journals", `task-${tid}.journal`));
+    candidates.push(path.join(scratch, "journals", `task-${itemId}.journal`));
+  }
+  candidates.push(path.join(lungHome, "kept", itemId, "journals", `task-${tid}.journal`));
+  candidates.push(path.join(lungHome, "kept", itemId, "journals", `task-${itemId}.journal`));
+  candidates.push(path.join(lungHome, "journals", `task-${itemId}.journal`));
+  candidates.push(path.join(lungHome, "journals", `${itemId}.journal`));
+  for (const c of candidates) {
+    if (await fileExists(c)) return c;
+  }
+  return null;
+}
+
+function buildRemoteJournalTailCmd(itemId: string, afterSeq: number): string {
+  // itemId is already validated by isSafeIdent, afterSeq by non-negative integer check
+  return [
+    "sh -c '",
+    `id="${itemId}"; after=${afterSeq}; `,
+    'home="${LUNG_HOME:-$HOME/.lung}"; ',
+    'rundir="$home/runs/$id"; ',
+    'scratch=""; [ -r "$rundir/scratch" ] && scratch=$(tr -d "\r\n" < "$rundir/scratch"); ',
+    'branch=""; [ -r "$rundir/branch" ] && branch=$(tr -d "\r\n" < "$rundir/branch"); ',
+    'case "$branch" in agent/*) tid="${branch#agent/}" ;; *) tid="$id" ;; esac; ',
+    'j=""; ',
+    'for cand in ',
+    '"${scratch:+$scratch/journals/task-$tid.journal}" ',
+    '"${scratch:+$scratch/journals/task-$id.journal}" ',
+    '"$home/kept/$id/journals/task-$tid.journal" ',
+    '"$home/kept/$id/journals/task-$id.journal" ',
+    '"$home/journals/task-$id.journal"; do ',
+    '[ -n "$cand" ] && [ -f "$cand" ] && { j="$cand"; break; }; ',
+    'done; ',
+    '[ -n "$j" ] || exit 3; ',
+    'bin="${LUNG_AGENT_BIN:-}"; ',
+    '[ -n "$bin" ] || { command -v lung-agent >/dev/null 2>&1 && bin="lung-agent" || bin="$HOME/.local/bin/lung-agent"; }; ',
+    '"$bin" chat-events "$j" --after "$after" | ',
+    'if command -v python3 >/dev/null 2>&1; then python3 -c ',
+    '"import json, os, re, sys; j=sys.argv[1]; rx=re.compile(r\"^[0-9a-f]{64}$\"); ',
+    'for l in sys.stdin:\n l=l.strip()\n if not l: continue\n ev=json.loads(l)\n ',
+    ' if ev.get(\"kind\")==\"thinking\" and not ev.get(\"text\"):\n  d=ev.get(\"digest\") or ev.get(\"sha256\") or \"\"\n  ',
+    'if rx.match(d):\n   p=os.path.join(j+\".reasoning\", d)\n   if os.path.isfile(p): ev[\"text\"]=open(p,encoding=\"utf-8\").read()\n ',
+    ' print(json.dumps(ev))" "$j"; else cat; fi',
+    "'",
+  ].join("");
+}
+
+async function readRemoteWorkerEvents(
+  sshBin: string,
+  host: string,
+  itemId: string,
+  afterSeq: number,
+): Promise<{ ok: true; events: ChatTraceEvent[] } | { ok: false; pending: boolean; error: string }> {
+  const remoteCmd = buildRemoteJournalTailCmd(itemId, afterSeq);
+  try {
+    const { stdout } = await execFileAsync(
+      sshBin,
+      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, remoteCmd],
+      { maxBuffer: 16 * 1024 * 1024, timeout: 15000 },
+    );
+    const events: ChatTraceEvent[] = [];
+    for (const line of stdout.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      events.push(JSON.parse(trimmed) as ChatTraceEvent);
+    }
+    return { ok: true, events };
+  } catch (err: unknown) {
+    const e = err as { code?: number | string; stderr?: string; message?: string };
+    const code = typeof e.code === "number" ? e.code : 1;
+    const msg = (e.stderr && e.stderr.trim()) || e.message || "ssh journal read failed";
+    return { ok: false, pending: code === 3, error: msg };
+  }
+}
+
+async function readWorkerTailEvents(
+  cfg: GatewayConfig,
+  host: string,
+  itemId: string,
+  afterSeq: number,
+): Promise<{ ok: true; events: ChatTraceEvent[] } | { ok: false; pending: boolean; error: string }> {
+  if (isLocalWorkerHost(host)) {
+    const journalPath = await resolveLocalWorkerJournal(cfg.lungHome, itemId);
+    if (!journalPath) {
+      return { ok: false, pending: true, error: `journal not yet created for ${itemId}` };
+    }
+    const evRes = await readChatEvents(cfg.lungAgentBin, journalPath, afterSeq);
+    if (!evRes.ok) {
+      return { ok: false, pending: false, error: evRes.error };
+    }
+    const hydrated = await Promise.all(evRes.events.map((e) => hydrateThinkingEvent(e, journalPath)));
+    return { ok: true, events: hydrated };
+  }
+  return readRemoteWorkerEvents(cfg.sshBin, host, itemId, afterSeq);
 }
 
 export function createGatewayServer(cfg: GatewayConfig): http.Server {
@@ -1134,6 +1548,260 @@ select jsonb_build_object(
       });
     }
 
+    if (url.pathname === "/v1/views/scope.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const rawId = url.searchParams.get("id");
+      const idParam = rawId === null ? "" : rawId.trim();
+      if (rawId !== null && !isNonEmptyParam(rawId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "scope.v1", detail: "id must be non-empty" });
+      }
+      const sql = `with target_scope as (
+  select s.scope_id
+  from lung.scopes s
+  where nullif(:'id', '') is not null
+    and (s.scope_id::text = :'id' or s.slug = :'id')
+  limit 1
+)
+select case
+  when nullif(:'id', '') is not null and not exists (select 1 from target_scope) then null
+  else (
+    select lung.scope_projection(
+      case when nullif(:'id', '') is not null then (select scope_id from target_scope) else null end,
+      'pool'
+    )::text
+  )
+end`;
+      const r = await runCachedPsql(JSON.stringify(["scope.v1", idParam]), sql, [["id", idParam]], refresh);
+      if (!r.ok) return failClosed(res, headers, "scope.v1", r);
+      if (r.json === null) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "scope.v1", detail: "scope not found" });
+      }
+      const raw = objOf(r.json);
+      const rootScopeId = typeof raw.root_scope_id === "string" && raw.root_scope_id ? raw.root_scope_id : null;
+      const nodes = arrOf(raw.nodes).map((n) => objOf(n));
+      const edges = arrOf(raw.edges).map((e) => objOf(e));
+      const objectiveLinks = arrOf(raw.objective_links).map((l) => objOf(l));
+      const rollups = arrOf(raw.rollups).map((rp) => objOf(rp));
+      const deliverables = arrOf(raw.deliverables).map((d) => objOf(d));
+      const smells = Array.isArray(raw.smells)
+        ? raw.smells.map((s) => objOf(s))
+        : computeScopeSmells(rootScopeId, nodes, edges, rollups);
+      const selectedScope = idParam
+        ? (nodes.find((n) => String(n.scope_id ?? "") === idParam || String(n.slug ?? "") === idParam) ?? null)
+        : (rootScopeId ? (nodes.find((n) => String(n.scope_id ?? "") === rootScopeId) ?? null) : null);
+      const selectedScopeId = selectedScope ? String(selectedScope.scope_id ?? "") : rootScopeId;
+      return sendJson(res, 200, headers, {
+        view: "scope.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          root_scope_id: rootScopeId,
+          selected_scope_id: selectedScopeId,
+          selected_scope: selectedScope,
+          nodes,
+          edges,
+          objective_links: objectiveLinks,
+          rollups,
+          deliverables,
+          smells,
+          pgmq_attached: Boolean(raw.pgmq_attached),
+        },
+      });
+    }
+
+    if (url.pathname === "/v1/views/worker-tail.v1/stream") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const rawId = url.searchParams.get("id") ?? "";
+      if (!isSafeIdent(rawId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "worker-tail.v1", detail: "invalid id" });
+      }
+      const rawHost = url.searchParams.get("host");
+      if (rawHost !== null && rawHost !== "" && !isSafeIdent(rawHost)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "worker-tail.v1", detail: "invalid host" });
+      }
+      const lastEventIdHeader = typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"].trim() : "";
+      const rawAfter = url.searchParams.get("after_seq") ?? (lastEventIdHeader || "0");
+      if (!/^\d+$/.test(rawAfter)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "worker-tail.v1", detail: "after_seq must be a non-negative integer" });
+      }
+      let cursor = Number(rawAfter);
+      const hostOverride = rawHost && rawHost.trim() ? rawHost.trim() : null;
+
+      let targetHost = hostOverride;
+      let resolvedItemId = rawId.trim();
+      let workerStatus = "unknown";
+
+      if (!targetHost) {
+        const sql = `with target_item as (
+  select it.item_id, it.slug, it.status
+  from lung.items it
+  where it.item_id::text = :'id' or it.slug = :'id'
+  limit 1
+),
+live_msg as (
+  select q.msg_id, coalesce(nullif(q.message->>'id', ''), q.msg_id::text) as msg_key,
+    h.host, q.vt
+  from pgmq.q_pool q
+  left join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
+  where coalesce(q.message->>'id', '') = :'id' or q.msg_id::text = :'id'
+     or exists (select 1 from target_item ti where coalesce(q.message->>'id', '') in (ti.item_id::text, ti.slug))
+  order by q.msg_id desc limit 1
+),
+latest_out as (
+  select o.msg_id, o.host, o.body
+  from lung.outcome o
+  left join pgmq.a_pool a on a.msg_id = o.msg_id
+  where o.q = 'pool' and (o.msg_id::text = :'id' or coalesce(a.message->>'id', '') = :'id'
+    or exists (select 1 from target_item ti where coalesce(a.message->>'id', '') in (ti.item_id::text, ti.slug)))
+  order by o.at desc limit 1
+)
+select case
+  when not exists (select 1 from target_item) and not exists (select 1 from live_msg) and not exists (select 1 from latest_out) then null
+  else jsonb_build_object(
+    'item_id', coalesce((select msg_key from live_msg), (select slug from target_item), :'id'),
+    'host', coalesce((select host from live_msg), (select host from latest_out)),
+    'status', coalesce(
+      (select case when lm.vt > clock_timestamp() and lm.host is not null then 'claimed' else 'pending' end from live_msg lm),
+      (select ti.status from target_item ti),
+      (select lo.body->>'outcome' from latest_out lo),
+      'unknown'
+    )
+  )
+end::text`;
+        const r = await runPsql(sql, [["id", rawId.trim()]]);
+        if (!r.ok) return failClosed(res, headers, "worker-tail.v1", r);
+        if (r.json === null) {
+          return sendJson(res, 404, headers, { error: "not_found", view: "worker-tail.v1", detail: "worker item not found" });
+        }
+        const resolved = objOf(r.json);
+        targetHost = typeof resolved.host === "string" && resolved.host.trim() ? resolved.host.trim() : null;
+        if (typeof resolved.item_id === "string" && isSafeIdent(resolved.item_id)) {
+          resolvedItemId = resolved.item_id;
+        }
+        if (typeof resolved.status === "string" && resolved.status) {
+          workerStatus = resolved.status;
+        }
+        if (!targetHost) {
+          return sendJson(res, 404, headers, { error: "not_found", view: "worker-tail.v1", detail: "no active or recorded worker host for item" });
+        }
+      } else {
+        workerStatus = "claimed";
+      }
+
+      res.writeHead(200, {
+        ...headers,
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "x-vercel-ai-ui-message-stream": "v1",
+      });
+
+      let closed = false;
+      let timer: NodeJS.Timeout | undefined;
+      let polling = false;
+      const hiddenFinishIds = new Set<string>();
+      let promptTokens = 0;
+      let cachedTokens = 0;
+      let outputTokens = 0;
+      let spentPicoSum = 0n;
+      let hasPricedUsage = false;
+      let terminalReached = false;
+
+      const writeWorkerEvent = (ev: ChatTraceEvent): void => {
+        if (closed) return;
+        if (ev.kind === "usage") {
+          promptTokens += typeof ev.promptTokens === "number" ? ev.promptTokens : 0;
+          cachedTokens += typeof ev.cachedTokens === "number" ? ev.cachedTokens : 0;
+          outputTokens += typeof ev.outputTokens === "number" ? ev.outputTokens : 0;
+          if (typeof ev.spentPico === "string" && /^\d+$/.test(ev.spentPico)) {
+            spentPicoSum += BigInt(ev.spentPico);
+            hasPricedUsage = true;
+          }
+        }
+        if (ev.kind === "turnEnd" || ev.kind === "refusal") {
+          terminalReached = true;
+        }
+        const chunks = uiChunksOfEvent(ev);
+        const spentPico = hasPricedUsage ? spentPicoSum.toString() : null;
+        const spentUsd = hasPricedUsage ? formatPicoUsd(spentPicoSum) : null;
+        res.write(`id: ${ev.seq}
+event: worker-event
+data: ${JSON.stringify({
+          item_id: resolvedItemId,
+          host: targetHost,
+          event: ev,
+          chunks,
+          spend: {
+            prompt_tokens: promptTokens,
+            cached_tokens: cachedTokens,
+            output_tokens: outputTokens,
+            spent_pico: spentPico,
+            spent_usd: spentUsd,
+          },
+        })}
+
+`);
+      };
+
+      const poll = async (): Promise<void> => {
+        if (closed || polling) return;
+        polling = true;
+        try {
+          const evRes = await readWorkerTailEvents(cfg, targetHost!, resolvedItemId, cursor);
+          if (evRes.ok) {
+            for (const ev of evRes.events) {
+              if (ev.seq > cursor) {
+                if (isVisibleChatEvent(ev, hiddenFinishIds)) {
+                  writeWorkerEvent(ev);
+                }
+                cursor = ev.seq;
+              }
+            }
+            if (terminalReached || (workerStatus !== "claimed" && workerStatus !== "unknown")) {
+              res.write(`event: idle
+data: ${JSON.stringify({
+                item_id: resolvedItemId,
+                host: targetHost,
+                status: workerStatus,
+                last_seq: cursor,
+                spend: {
+                  prompt_tokens: promptTokens,
+                  cached_tokens: cachedTokens,
+                  output_tokens: outputTokens,
+                  spent_pico: hasPricedUsage ? spentPicoSum.toString() : null,
+                  spent_usd: hasPricedUsage ? formatPicoUsd(spentPicoSum) : null,
+                },
+              })}
+
+`);
+            }
+          } else {
+            res.write(`event: ${evRes.pending ? "waiting" : "worker-error"}
+data: ${JSON.stringify({ item_id: resolvedItemId, host: targetHost, detail: evRes.error })}
+
+`);
+          }
+        } finally {
+          polling = false;
+        }
+      };
+
+      await poll();
+      if (!closed) {
+        timer = setInterval(() => {
+          void poll();
+        }, 500);
+      }
+
+      req.on("close", () => {
+        closed = true;
+        if (timer) clearInterval(timer);
+      });
+      return;
+    }
+
     if (url.pathname === "/v1/views/item.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const itemId = url.searchParams.get("id") ?? "";
@@ -1269,13 +1937,17 @@ end::text`;
       const r = await runCachedPsql(JSON.stringify(["item.v1", itemId.trim()]), sql, [["id", itemId.trim()]], refresh);
       if (!r.ok) return failClosed(res, headers, "item.v1", r);
       if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "item.v1", detail: "item not found" });
+      const itemData = objOf(r.json);
       return sendJson(res, 200, headers, {
         view: "item.v1",
         tenant,
         project: project ?? null,
         as_of_ms: nowMs,
         freshness: "live",
-        data: r.json,
+        data: {
+          ...itemData,
+          case_narrative: hydrateItemCaseNarrative(itemData),
+        },
       });
     }
 
@@ -1324,13 +1996,17 @@ left join lung.incidents inc on inc.incident_id::text = :'id'`;
       const r = await runCachedPsql(JSON.stringify(["incident.v1", incidentId.trim()]), sql, [["id", incidentId.trim()]], refresh);
       if (!r.ok) return failClosed(res, headers, "incident.v1", r);
       if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "incident.v1", detail: "incident not found" });
+      const incData = objOf(r.json);
       return sendJson(res, 200, headers, {
         view: "incident.v1",
         tenant,
         project: project ?? null,
         as_of_ms: nowMs,
         freshness: "live",
-        data: r.json,
+        data: {
+          ...incData,
+          case_narrative: hydrateIncidentCaseNarrative(incData),
+        },
       });
     }
 

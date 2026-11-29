@@ -261,7 +261,40 @@
         <div class="banner-error" role="alert">{loadError}</div>
       {/if}
 
-      {#if timelineSteps.length > 0}
+      {@const activeNarrative = incidentDetail?.case_narrative ?? itemDetail?.case_narrative ?? null}
+      {#if activeNarrative}
+        <section class="drawer-section">
+          <div class="section-label">Case narrative</div>
+          <div class="narrative-box">
+            <div class="narrative-headline">{activeNarrative.headline}</div>
+            {#if activeNarrative.summary}
+              <div class="muted"><Markdown text={activeNarrative.summary} /></div>
+            {/if}
+            {#if activeNarrative.mentions.length > 0}
+              <div class="badge-row">
+                {#each activeNarrative.mentions as m (`${m.kind}-${m.id}`)}
+                  <span class="badge mono">{m.kind}: {m.label}</span>
+                {/each}
+              </div>
+            {/if}
+          </div>
+          {#if activeNarrative.stages.length > 0}
+            <ol class="timeline">
+              {#each activeNarrative.stages as step, idx (`${step.stage}-${idx}`)}
+                <li class="timeline-step">
+                  <span class="badge {step.tone === 'neutral' ? '' : step.tone}">{step.stage}</span>
+                  <div class="timeline-content">
+                    <div class="timeline-label"><Markdown text={step.title} /></div>
+                    {#if step.detail}
+                      <div class="muted mono"><Markdown text={step.detail} /></div>
+                    {/if}
+                  </div>
+                </li>
+              {/each}
+            </ol>
+          {/if}
+        </section>
+      {:else if timelineSteps.length > 0}
         <section class="drawer-section">
           <div class="section-label">Causal timeline</div>
           <ol class="timeline">
@@ -495,6 +528,19 @@
     font-size: 13px;
     overflow-wrap: break-word;
     word-break: normal;
+  }
+  .narrative-box {
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    display: grid;
+    gap: 8px;
+  }
+  .narrative-headline {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--lung-text);
   }
   .drawer-actions {
     padding-top: 12px;

@@ -18,7 +18,9 @@ export type ViewName =
   | "goal.v1"
   | "steward-update.v1"
   | "graveyard.v1"
-  | "causality.v1";
+  | "causality.v1"
+  | "scope.v1"
+  | "worker-tail.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -390,6 +392,27 @@ export interface ItemLinkedIncident {
   resolved_by_commit: string | null;
 }
 
+export interface CaseNarrativeStage {
+  stage: string;
+  tone: "ready" | "running" | "warn" | "blocked" | "neutral";
+  title: string;
+  detail: string;
+  at: number | null;
+}
+
+export interface CaseNarrativeMention {
+  kind: "initiative" | "incident" | "item" | "commit";
+  id: string;
+  label: string;
+}
+
+export interface CaseNarrative {
+  headline: string;
+  summary: string;
+  stages: CaseNarrativeStage[];
+  mentions: CaseNarrativeMention[];
+}
+
 export interface ItemDetailData {
   item: {
     id: string;
@@ -405,10 +428,14 @@ export interface ItemDetailData {
     initiative_title: string | null;
     created_at: number;
     updated_at: number;
+    host?: string | null;
+    holder?: string | null;
+    lease_age_seconds?: number | null;
   };
   outcome: ItemOutcomeDetail | null;
   lineage: ItemLineageEntry[];
   incident: ItemLinkedIncident | null;
+  case_narrative?: CaseNarrative | null;
 }
 
 export interface IncidentOccurrenceRow {
@@ -437,6 +464,7 @@ export interface IncidentDetailData {
     title: string;
     status: string;
   } | null;
+  case_narrative?: CaseNarrative | null;
 }
 
 export interface InitiativeAskDetail {
@@ -650,6 +678,93 @@ export interface CausalityEdge {
   from_id: string;
   to_id: string;
   kind: string;
+}
+
+
+export interface ScopeNode {
+  scope_id: string;
+  kind: "portfolio" | "org_unit" | "project" | "shared_lib";
+  slug: string;
+  title: string;
+  project_id: string | null;
+  budget_pico: string | null;
+  slot_cap: number | null;
+  status: "active" | "archived";
+}
+
+export interface ScopeEdge {
+  parent_scope_id: string;
+  child_scope_id: string;
+  edge_kind: string;
+}
+
+export interface ScopeObjectiveLink {
+  child_goal_id: string;
+  parent_goal_id: string;
+  child_scope_id: string | null;
+  parent_scope_id: string | null;
+  link_kind: string;
+  weight: number;
+}
+
+export interface ScopeRollup {
+  scope_id: string;
+  reachable_count: number;
+  queued_items: number;
+  active_slots: number;
+  deliverables_count: number;
+}
+
+export interface WorkDeliverable {
+  deliverable_id: string;
+  item_id: string | null;
+  scope_id: string | null;
+  project_id: string | null;
+  commit_sha: string;
+  commit_summary: string;
+  files_changed: string[];
+  docs_updated: string[];
+  unlocked_items: string[];
+  recorded_at: string;
+}
+
+export interface ScopeSmell {
+  kind: "unlinked_scope" | "orphan_initiative" | "misaligned_allocation";
+  scope_id: string;
+  initiative_id?: string;
+  reason?: string;
+}
+
+export interface ScopeViewData {
+  root_scope_id: string | null;
+  selected_scope_id: string | null;
+  selected_scope: ScopeNode | null;
+  nodes: ScopeNode[];
+  edges: ScopeEdge[];
+  objective_links: ScopeObjectiveLink[];
+  rollups: ScopeRollup[];
+  deliverables: WorkDeliverable[];
+  smells: ScopeSmell[];
+  pgmq_attached: boolean;
+}
+
+export interface WorkerTailSpend {
+  prompt_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  spent_pico: string | null;
+  spent_usd: string | null;
+}
+
+export interface WorkerTailFrame {
+  item_id: string;
+  host: string;
+  event?: ChatTraceEvent;
+  chunks?: Array<Record<string, unknown>>;
+  spend?: WorkerTailSpend;
+  status?: string;
+  last_seq?: number;
+  detail?: string;
 }
 
 export interface CausalityData {
@@ -1259,10 +1374,49 @@ function decodeItemDetailData(raw: unknown): ItemDetailData {
       initiative_title: asOptStr(it.initiative_title, "item.initiative_title"),
       created_at: asNum(it.created_at, "item.created_at"),
       updated_at: asNum(it.updated_at, "item.updated_at"),
+      host: it.host === undefined ? null : asOptStr(it.host, "item.host"),
+      holder: it.holder === undefined ? null : asOptStr(it.holder, "item.holder"),
+      lease_age_seconds: it.lease_age_seconds === undefined ? null : asOptNum(it.lease_age_seconds, "item.lease_age_seconds"),
     },
     outcome,
     lineage,
     incident,
+    case_narrative: raw.case_narrative === undefined || raw.case_narrative === null ? null : decodeCaseNarrative(raw.case_narrative),
+  };
+}
+
+function decodeCaseNarrative(raw: unknown): CaseNarrative {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "case_narrative invalid");
+  const stages = asArr(raw.stages ?? [], "case_narrative.stages").map((s, idx) => {
+    if (!isObj(s)) throw new GatewayError(502, "decode_error", `case_narrative.stages[${idx}] invalid`);
+    const t = asStr(s.tone, `case_narrative.stages[${idx}].tone`);
+    const tone: CaseNarrativeStage["tone"] =
+      t === "ready" || t === "running" || t === "warn" || t === "blocked" ? t : "neutral";
+    return {
+      stage: asStr(s.stage, `case_narrative.stages[${idx}].stage`),
+      tone,
+      title: asStr(s.title, `case_narrative.stages[${idx}].title`),
+      detail: typeof s.detail === "string" ? s.detail : "",
+      at: asOptNum(s.at, `case_narrative.stages[${idx}].at`),
+    };
+  });
+  const mentions = asArr(raw.mentions ?? [], "case_narrative.mentions").map((m, idx) => {
+    if (!isObj(m)) throw new GatewayError(502, "decode_error", `case_narrative.mentions[${idx}] invalid`);
+    const kind = asStr(m.kind, `case_narrative.mentions[${idx}].kind`);
+    if (kind !== "initiative" && kind !== "incident" && kind !== "item" && kind !== "commit") {
+      throw new GatewayError(502, "decode_error", `unknown case_narrative mention kind: ${kind}`);
+    }
+    return {
+      kind,
+      id: asStr(m.id, `case_narrative.mentions[${idx}].id`),
+      label: asStr(m.label, `case_narrative.mentions[${idx}].label`),
+    };
+  });
+  return {
+    headline: asStr(raw.headline, "case_narrative.headline"),
+    summary: asStr(raw.summary, "case_narrative.summary"),
+    stages,
+    mentions,
   };
 }
 
@@ -1303,6 +1457,7 @@ function decodeIncidentDetailData(raw: unknown): IncidentDetailData {
     },
     occurrences,
     fix_item,
+    case_narrative: raw.case_narrative === undefined || raw.case_narrative === null ? null : decodeCaseNarrative(raw.case_narrative),
   };
 }
 
@@ -1508,6 +1663,103 @@ function decodeCausalityNodeRef(raw: unknown, label: string): CausalityNodeRef {
     slug: asStr(raw.slug, `${label}.slug`),
     title: typeof raw.title === "string" ? raw.title : "",
     status: asStr(raw.status, `${label}.status`),
+  };
+}
+
+
+function decodeScopeNode(raw: unknown, label: string): ScopeNode {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `${label} invalid`);
+  const kind = asStr(raw.kind, `${label}.kind`);
+  if (kind !== "portfolio" && kind !== "org_unit" && kind !== "project" && kind !== "shared_lib") {
+    throw new GatewayError(502, "decode_error", `unknown scope kind: ${kind}`);
+  }
+  const status = asStr(raw.status, `${label}.status`);
+  if (status !== "active" && status !== "archived") {
+    throw new GatewayError(502, "decode_error", `unknown scope status: ${status}`);
+  }
+  return {
+    scope_id: asStr(raw.scope_id, `${label}.scope_id`),
+    kind,
+    slug: asStr(raw.slug, `${label}.slug`),
+    title: asStr(raw.title, `${label}.title`),
+    project_id: asOptStr(raw.project_id, `${label}.project_id`),
+    budget_pico: asOptPico(raw.budget_pico, `${label}.budget_pico`),
+    slot_cap: asOptNum(raw.slot_cap, `${label}.slot_cap`),
+    status,
+  };
+}
+
+function decodeScopeViewData(raw: unknown): ScopeViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "scope.v1 data must be object");
+  const nodes = asArr(raw.nodes, "nodes").map((n, idx) => decodeScopeNode(n, `nodes[${idx}]`));
+  const edges = asArr(raw.edges, "edges").map((e, idx) => {
+    if (!isObj(e)) throw new GatewayError(502, "decode_error", `edges[${idx}] invalid`);
+    return {
+      parent_scope_id: asStr(e.parent_scope_id, `edges[${idx}].parent_scope_id`),
+      child_scope_id: asStr(e.child_scope_id, `edges[${idx}].child_scope_id`),
+      edge_kind: typeof e.edge_kind === "string" ? e.edge_kind : "contains",
+    };
+  });
+  const objective_links = asArr(raw.objective_links ?? [], "objective_links").map((l, idx) => {
+    if (!isObj(l)) throw new GatewayError(502, "decode_error", `objective_links[${idx}] invalid`);
+    return {
+      child_goal_id: asStr(l.child_goal_id, `objective_links[${idx}].child_goal_id`),
+      parent_goal_id: asStr(l.parent_goal_id, `objective_links[${idx}].parent_goal_id`),
+      child_scope_id: asOptStr(l.child_scope_id, `objective_links[${idx}].child_scope_id`),
+      parent_scope_id: asOptStr(l.parent_scope_id, `objective_links[${idx}].parent_scope_id`),
+      link_kind: typeof l.link_kind === "string" ? l.link_kind : "contributes_to",
+      weight: typeof l.weight === "number" ? l.weight : Number(l.weight ?? 1),
+    };
+  });
+  const rollups = asArr(raw.rollups ?? [], "rollups").map((r, idx) => {
+    if (!isObj(r)) throw new GatewayError(502, "decode_error", `rollups[${idx}] invalid`);
+    return {
+      scope_id: asStr(r.scope_id, `rollups[${idx}].scope_id`),
+      reachable_count: asNum(r.reachable_count, `rollups[${idx}].reachable_count`),
+      queued_items: asNum(r.queued_items, `rollups[${idx}].queued_items`),
+      active_slots: asNum(r.active_slots, `rollups[${idx}].active_slots`),
+      deliverables_count: asNum(r.deliverables_count, `rollups[${idx}].deliverables_count`),
+    };
+  });
+  const deliverables = asArr(raw.deliverables ?? [], "deliverables").map((d, idx) => {
+    if (!isObj(d)) throw new GatewayError(502, "decode_error", `deliverables[${idx}] invalid`);
+    return {
+      deliverable_id: asStr(d.deliverable_id, `deliverables[${idx}].deliverable_id`),
+      item_id: asOptStr(d.item_id, `deliverables[${idx}].item_id`),
+      scope_id: asOptStr(d.scope_id, `deliverables[${idx}].scope_id`),
+      project_id: asOptStr(d.project_id, `deliverables[${idx}].project_id`),
+      commit_sha: asStr(d.commit_sha, `deliverables[${idx}].commit_sha`),
+      commit_summary: asStr(d.commit_summary, `deliverables[${idx}].commit_summary`),
+      files_changed: asArr(d.files_changed ?? [], `deliverables[${idx}].files_changed`).map((f, j) => asStr(f, `files_changed[${j}]`)),
+      docs_updated: asArr(d.docs_updated ?? [], `deliverables[${idx}].docs_updated`).map((f, j) => asStr(f, `docs_updated[${j}]`)),
+      unlocked_items: asArr(d.unlocked_items ?? [], `deliverables[${idx}].unlocked_items`).map((f, j) => asStr(f, `unlocked_items[${j}]`)),
+      recorded_at: asStr(d.recorded_at, `deliverables[${idx}].recorded_at`),
+    };
+  });
+  const smells = asArr(raw.smells ?? [], "smells").map((s, idx) => {
+    if (!isObj(s)) throw new GatewayError(502, "decode_error", `smells[${idx}] invalid`);
+    const kind = asStr(s.kind, `smells[${idx}].kind`);
+    if (kind !== "unlinked_scope" && kind !== "orphan_initiative" && kind !== "misaligned_allocation") {
+      throw new GatewayError(502, "decode_error", `unknown smell kind: ${kind}`);
+    }
+    return {
+      kind,
+      scope_id: asStr(s.scope_id, `smells[${idx}].scope_id`),
+      initiative_id: s.initiative_id === undefined ? undefined : asStr(s.initiative_id, `smells[${idx}].initiative_id`),
+      reason: s.reason === undefined ? undefined : asStr(s.reason, `smells[${idx}].reason`),
+    };
+  });
+  return {
+    root_scope_id: asOptStr(raw.root_scope_id, "root_scope_id"),
+    selected_scope_id: asOptStr(raw.selected_scope_id, "selected_scope_id"),
+    selected_scope: raw.selected_scope == null ? null : decodeScopeNode(raw.selected_scope, "selected_scope"),
+    nodes,
+    edges,
+    objective_links,
+    rollups,
+    deliverables,
+    smells,
+    pgmq_attached: Boolean(raw.pgmq_attached),
   };
 }
 
@@ -1903,6 +2155,27 @@ export class GatewayClient {
       );
     }
     return decodeEnvelope(body, "chat.v1", decodeChatViewData);
+  }
+  async scopeView(id?: string): Promise<ViewEnvelope<"scope.v1", ScopeViewData>> {
+    const qs = new URLSearchParams();
+    if (id) qs.set("id", id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/views/scope.v1${suffix}`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "scope.v1", decodeScopeViewData);
+  }
+  streamWorkerTailUrl(id: string, afterSeq = 0, host?: string): string {
+    const qs = new URLSearchParams({ id, after_seq: String(afterSeq) });
+    if (host) qs.set("host", host);
+    return `${this.baseUrl}/v1/views/worker-tail.v1/stream?${qs.toString()}`;
   }
   streamChatUrl(sessionId: string, afterSeq = 0): string {
     const qs = new URLSearchParams({ session_id: sessionId, after_seq: String(afterSeq) });

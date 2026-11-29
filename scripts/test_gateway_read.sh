@@ -95,6 +95,49 @@ with open(journal, "a", encoding="utf-8") as f:
 AGENT
 chmod +x "$T/bin/mock-lung-agent"
 
+cat > "$T/bin/mock-ssh" <<'SSH'
+#!/usr/bin/env python3
+import json, os, sys
+
+# Args: -o BatchMode=yes -o ConnectTimeout=5 <host> <remoteCmd>
+host = sys.argv[-2]
+cmd = sys.argv[-1]
+log_path = os.environ.get("MOCK_SSH_LOG", "")
+if log_path:
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"host": host, "cmd": cmd}) + "\n")
+
+# Extract itemId and afterSeq from remoteCmd
+import re
+m_id = re.search(r"""(?:ITEM_ID=|id=)["']([^"']+)["']""", cmd)
+m_after = re.search(r"""(?:AFTER_SEQ=|after=)["']?(\d+)["']?""", cmd)
+item_id = m_id.group(1) if m_id else ""
+after_seq = int(m_after.group(1)) if m_after else 0
+
+remote_dir = os.environ.get("MOCK_SSH_JOURNALS", "")
+jpath = os.path.join(remote_dir, f"{item_id}.journal")
+if not os.path.exists(jpath):
+    sys.stderr.write("PENDING\n")
+    sys.exit(0)
+
+rdir = jpath + ".reasoning"
+with open(jpath, "r", encoding="utf-8") as f:
+    for line in f:
+        line = line.strip()
+        if not line:
+            continue
+        ev = json.loads(line)
+        if ev.get("seq", 0) > after_seq:
+            if ev.get("kind") == "thinking" and not ev.get("text"):
+                dig = ev.get("digest") or ev.get("sha256") or ""
+                if re.fullmatch(r"[0-9a-f]{64}", dig):
+                    rp = os.path.join(rdir, dig)
+                    if os.path.exists(rp):
+                        ev["text"] = open(rp, "r", encoding="utf-8").read()
+            sys.stdout.write(json.dumps(ev) + "\n")
+SSH
+chmod +x "$T/bin/mock-ssh"
+
 cat > "$T/bin/psql" <<PSQL
 #!/bin/sh
 q=\$(cat)
@@ -228,6 +271,24 @@ for entry in items:
             continue
     filtered.append(entry)
 print(json.dumps({"items": filtered[offset:offset + limit], "total": len(filtered), "limit": limit, "offset": offset}))
+PY
+;;
+  *"'item_id', coalesce((select msg_key from live_msg)"*) python3 - "$T/item_detail" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+item_id = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("id="):
+        item_id = args[i + 1].split("=", 1)[1]
+entry = db.get(item_id)
+if not entry:
+    print("null")
+else:
+    it = entry["item"]
+    out = entry.get("outcome")
+    host = it.get("host") or (out.get("host") if out else None)
+    print(json.dumps({"item_id": it.get("slug") or it.get("id") or item_id, "host": host, "status": it.get("status") or "unknown"}))
 PY
 ;;
   *"with target_item as"*) python3 - "$T/item_detail" "\$@" <<'PY'
@@ -398,6 +459,20 @@ for i, a in enumerate(args):
 print(json.dumps(db.get(inc_id, None)))
 PY
 ;;
+  *"lung.scope_projection"*) python3 - "$T/scope_data" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+sid = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("id="):
+        sid = args[i + 1].split("=", 1)[1]
+if sid and not any(n["scope_id"] == sid or n["slug"] == sid for n in db["nodes"]):
+    print("null")
+else:
+    print(json.dumps(db))
+PY
+;;
   *"lung.cancel("*) cat "$T/cancel_ans" ;;
   *"begin;"*) cat "$T/sql_log" >/dev/null 2>&1 || true; echo "COMMIT" ;;
 esac
@@ -457,13 +532,16 @@ JSON
 cat > "$T/graveyard" <<'JSON'
 [{"kind":"initiative","id":"ini-old","ref":"I-00","title":"Legacy polling loop","status":"abandoned","why":"Replaced by event-driven pgmq wakes","superseded_by":"I-01","project":"p","died_at":1700000050},{"kind":"decision","id":"dec-12","ref":"#0012","title":"Ephemeral PR branches","status":"superseded","why":"Topology B direct landing eliminated PR queue contention","superseded_by":"#0013","project":null,"died_at":1700000040},{"kind":"incident","id":"inc-1","ref":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","why":"Resolved by commit abc9999","superseded_by":"abc9999","project":null,"died_at":1700000030}]
 JSON
+cat > "$T/scope_data" <<'JSON'
+{"root_scope_id":"sc-root","nodes":[{"scope_id":"sc-root","kind":"portfolio","slug":"fleet","title":"Fleet Portfolio","project_id":null,"budget_pico":"10000000000000","slot_cap":12,"status":"active"},{"scope_id":"sc-proj","kind":"project","slug":"p","title":"Project P","project_id":"00000000-0000-7000-8000-000000000001","budget_pico":"5000000000000","slot_cap":6,"status":"active"},{"scope_id":"sc-orphan","kind":"shared_lib","slug":"orphan-lib","title":"Orphan Lib","project_id":null,"budget_pico":null,"slot_cap":null,"status":"active"}],"edges":[{"parent_scope_id":"sc-root","child_scope_id":"sc-proj","edge_kind":"contains"}],"objective_links":[{"child_goal_id":"g-1","parent_goal_id":"g-root","child_scope_id":"sc-proj","parent_scope_id":"sc-root","link_kind":"contributes_to","weight":1.0}],"rollups":[{"scope_id":"sc-root","reachable_count":2,"queued_items":3,"active_slots":1,"deliverables_count":1},{"scope_id":"sc-proj","reachable_count":1,"queued_items":3,"active_slots":1,"deliverables_count":1},{"scope_id":"sc-orphan","reachable_count":1,"queued_items":0,"active_slots":0,"deliverables_count":0}],"deliverables":[{"deliverable_id":"del-1","item_id":"d","scope_id":"sc-proj","project_id":"00000000-0000-7000-8000-000000000001","commit_sha":"abc1234","commit_summary":"Shipped feature d","files_changed":["impl/Main.lean"],"docs_updated":["docs/plan.md"],"unlocked_items":["e"],"recorded_at":"2026-11-25T00:00:00Z"}],"pgmq_attached":true}
+JSON
 
 jq -n '{id:"h1", queue:{host:"x", port:6000, db:"d"}, fleet_bucket_seconds:100000000000}' > "$T/profile.json"
 
 start_gateway() {
   local psql_bin=$1
   local agent_delay=${2:-0}
-  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home"     LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters"     LUNG_POOL_PSQL="$psql_bin" LUNG_QUEUE_BIN="$Q"     LUNG_AGENT_BIN="$T/bin/mock-lung-agent" LUNG_CHAT_SESSIONS_DIR="$T/chat-sessions"     MOCK_AGENT_LOG="$T/agent.log" MOCK_AGENT_DELAY="$agent_delay"     LUNG_GATEWAY_PORT=0 LUNG_GATEWAY_TENANT=loamis     node --experimental-strip-types gateway/server.ts > "$T/srv.out" 2> "$T/srv.err" &
+  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home"     LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters"     LUNG_POOL_PSQL="$psql_bin" LUNG_QUEUE_BIN="$Q"     LUNG_AGENT_BIN="$T/bin/mock-lung-agent" LUNG_SSH_BIN="$T/bin/mock-ssh" MOCK_SSH_LOG="$T/ssh.log" MOCK_SSH_JOURNALS="$T/remote-journals" LUNG_CHAT_SESSIONS_DIR="$T/chat-sessions"     MOCK_AGENT_LOG="$T/agent.log" MOCK_AGENT_DELAY="$agent_delay"     LUNG_GATEWAY_PORT=0 LUNG_GATEWAY_TENANT=loamis     node --experimental-strip-types gateway/server.ts > "$T/srv.out" 2> "$T/srv.err" &
   SRV_PID=$!
   for _ in $(seq 100); do grep -q '^PORT ' "$T/srv.out" && break; sleep 0.05; done
   PORT=$(sed -n 's/^PORT //p' "$T/srv.out")
@@ -528,6 +606,9 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=a")
 [ "$code" = 200 ] && jq -e '.view == "item.v1" and .data.item.id == "a" and .data.item.project == "p" and .data.outcome.kind == "runFailed" and (.data.lineage | length) == 1 and .data.lineage[0].resolved_by_commit == "abc9999" and .data.incident.incident_id == "inc-1"' "$T/body" >/dev/null && ran_case || fail "item.v1 failed ($code): $(cat "$T/body")"
 
+# 6b2b. Case narrative hydration on item.v1 and incident.v1
+jq -e '.data.case_narrative.headline != "" and (.data.case_narrative.stages | length) >= 4 and (.data.case_narrative.mentions | map(.kind) | index("incident")) != null and (.data.case_narrative.mentions | map(.kind) | index("commit")) != null' "$T/body" >/dev/null && ran_case || fail "item.v1 case_narrative missing/invalid: $(cat "$T/body")" 
+
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=live-claimed")
 [ "$code" = 200 ] && jq -e '.view == "item.v1" and .data.item.id == "live-claimed" and .data.item.status == "claimed" and .data.item.holder == "worker-1" and .data.item.priority == 2 and .data.item.project == "p" and (.data.item.deps == ["dep-1"]) and .data.item.class == "impl" and .data.item.enqueued_at == 1500 and .data.item.vt == 2100 and .data.item.prompt == "Implement live item lookup\nFull details here" and .data.outcome == null' "$T/body" >/dev/null && ran_case || fail "item.v1 live claimed item failed ($code): $(cat "$T/body")"
 
@@ -539,6 +620,7 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/incident.v1?id=inc-1")
 [ "$code" = 200 ] && jq -e '.view == "incident.v1" and .data.incident.incident_id == "inc-1" and .data.incident.resolved_by_commit == "abc9999" and (.data.occurrences | length) == 1 and .data.fix_item.item_id == "fix-1"' "$T/body" >/dev/null && ran_case || fail "incident.v1 failed ($code): $(cat "$T/body")"
+jq -e '.data.case_narrative.headline != "" and (.data.case_narrative.stages | length) >= 3 and (.data.case_narrative.mentions | map(.kind) | index("item")) != null' "$T/body" >/dev/null && ran_case || fail "incident.v1 case_narrative missing/invalid: $(cat "$T/body")" 
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/incident.v1?id=missing")
 [ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "incident.v1 missing incident did not return 404 ($code)"
@@ -565,6 +647,63 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/causality.v1?project=other")
 [ "$code" = 200 ] && jq -e '.view == "causality.v1" and (.data.goals | length) == 0 and (.data.items | length) == 0 and (.data.edges | length) == 0' "$T/body" >/dev/null && ran_case || fail "causality.v1 project filter failed ($code): $(cat "$T/body")"
+
+
+# 6b5. /v1/views/scope.v1 (root, ?id=p, ?id= -> 400, ?id=missing -> 404, smells & rollups)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/scope.v1")
+[ "$code" = 200 ] && jq -e '.view == "scope.v1" and .data.root_scope_id == "sc-root" and .data.selected_scope_id == "sc-root" and (.data.nodes | length) == 3 and (.data.edges | length) == 1 and (.data.objective_links | length) == 1 and (.data.deliverables | length) == 1 and .data.pgmq_attached == true and (.data.smells | map(.scope_id) | index("sc-orphan")) != null' "$T/body" >/dev/null && ran_case || fail "scope.v1 root failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/scope.v1?id=p")
+[ "$code" = 200 ] && jq -e '.view == "scope.v1" and .data.selected_scope_id == "sc-proj" and .data.selected_scope.slug == "p"' "$T/body" >/dev/null && ran_case || fail "scope.v1 id=p failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/scope.v1?id=")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "scope.v1 empty id did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/scope.v1?id=missing")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "scope.v1 missing did not return 404 ($code)"
+
+# 6b6. /v1/views/worker-tail.v1/stream (400/404 validation, local journal SSE + reasoning hydration + spend, remote SSH SSE)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/worker-tail.v1/stream?id=../bad")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "worker-tail.v1 bad id did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/worker-tail.v1/stream?id=a&after_seq=abc")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "worker-tail.v1 bad after_seq did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/worker-tail.v1/stream?id=missing")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "worker-tail.v1 missing item did not return 404 ($code)"
+
+# Local worker journal SSE
+mkdir -p "$T/home/journals/local-item.journal.reasoning"
+local_dig="abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+printf 'Local worker reasoning step.' > "$T/home/journals/local-item.journal.reasoning/$local_dig"
+cat > "$T/home/journals/local-item.journal" <<JSONL
+{"seq":1,"turn":1,"kind":"thinking","text":null,"tokens":12,"digest":"$local_dig"}
+{"seq":2,"turn":1,"kind":"toolCall","id":"tc-1","tool":"python","input":"print(1)"}
+{"seq":3,"turn":1,"kind":"toolResult","id":"tc-1","ok":true,"output":"1\n","size":2,"pointer":null}
+{"seq":4,"turn":1,"kind":"notice","text":"[internal reminder]"}
+{"seq":5,"turn":1,"kind":"toolCall","id":"tc-fin","tool":"finish","input":"{\"outcome\":\"done\"}"}
+{"seq":6,"turn":1,"kind":"toolResult","id":"tc-fin","ok":true,"output":"ok","size":2,"pointer":null}
+{"seq":7,"turn":1,"kind":"usage","promptTokens":200,"cachedTokens":50,"outputTokens":40,"spentPico":"1500000000"}
+{"seq":8,"turn":1,"kind":"assistant","text":"Finished local item."}
+{"seq":9,"turn":1,"kind":"turnEnd","outcome":"answered","reason":null}
+JSONL
+curl -s -N --max-time 1 "http://127.0.0.1:$PORT/v1/views/worker-tail.v1/stream?id=local-item&host=localhost&after_seq=0" > "$T/worker-local.sse" || true
+grep -q 'event: worker-event' "$T/worker-local.sse" && grep -q 'Local worker reasoning step.' "$T/worker-local.sse" && grep -q '"tool":"python"' "$T/worker-local.sse" && grep -q '"spent_pico":"1500000000"' "$T/worker-local.sse" && ! grep -q '"tool":"finish"' "$T/worker-local.sse" && ! grep -q '"kind":"notice"' "$T/worker-local.sse" && ran_case || fail "worker-tail.v1 local SSE failed: $(cat "$T/worker-local.sse")"
+
+# Remote worker journal SSE via mock-ssh (resolved via DB host=worker-1 on live-claimed)
+mkdir -p "$T/remote-journals/live-claimed.journal.reasoning"
+remote_dig="1111111111111111111111111111111111111111111111111111111111111111"
+printf 'Remote worker reasoning step.' > "$T/remote-journals/live-claimed.journal.reasoning/$remote_dig"
+cat > "$T/remote-journals/live-claimed.journal" <<JSONL
+{"seq":1,"turn":1,"kind":"thinking","text":null,"tokens":20,"digest":"$remote_dig"}
+{"seq":2,"turn":1,"kind":"toolCall","id":"tc-r1","tool":"python","input":"ls()"}
+{"seq":3,"turn":1,"kind":"usage","promptTokens":300,"cachedTokens":100,"outputTokens":60,"spentPico":"2500000000"}
+JSONL
+curl -s -N --max-time 1 "http://127.0.0.1:$PORT/v1/views/worker-tail.v1/stream?id=live-claimed&after_seq=0" > "$T/worker-remote.sse" || true
+grep -q 'event: worker-event' "$T/worker-remote.sse" && grep -q '"host":"worker-1"' "$T/worker-remote.sse" && grep -q 'Remote worker reasoning step.' "$T/worker-remote.sse" && grep -q '"spent_pico":"2500000000"' "$T/worker-remote.sse" && ran_case || fail "worker-tail.v1 remote SSE failed: $(cat "$T/worker-remote.sse")"
+
+curl -s -N --max-time 1 -H "Last-Event-ID: 2" "http://127.0.0.1:$PORT/v1/views/worker-tail.v1/stream?id=live-claimed" > "$T/worker-remote-resume.sse" || true
+grep -q '^id: 3$' "$T/worker-remote-resume.sse" && ! grep -q '^id: 2$' "$T/worker-remote-resume.sse" && ran_case || fail "worker-tail.v1 Last-Event-ID resume failed: $(cat "$T/worker-remote-resume.sse")"
 
 # 6c. /v1/views/today.v1
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/today.v1")
@@ -817,7 +956,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done
