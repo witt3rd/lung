@@ -1,0 +1,100 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-binary-diet-w15a-route-run",
+      "title": "Binary diet P0 (W15a): switch LungSpec.RouteRun from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/RouteRun.lean",
+        "spec/LungSpec/RouteRead.lean",
+        "spec/LungSpec/ClaimPlan.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-w15b-orchestrate-main-read",
+      "title": "Binary diet P0 (W15b): switch LungSpec.OrchestrateMainRead to LeanJson.Compat and drop VbmOrchestratorWire bridge",
+      "files": [
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "impl/Lung/OrchestrateMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-orchestrate-lander-comp8",
+      "title": "Binary diet P0 (Comp 8): switch LungSpec.OrchestrateLanderRead and Lung.OrchestrateLanderCheck to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/OrchestrateLanderRead.lean",
+        "impl/Lung/OrchestrateLanderCheck.lean",
+        "impl/Lung/OrchestrateLander.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-mesh-comp12",
+      "title": "Binary diet P0 (Comp 12): switch LungSpec.MeshConfig and LungSpec.MeshPlan from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/MeshConfig.lean",
+        "spec/LungSpec/MeshPlan.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-singletons-deploy-spendread",
+      "title": "Binary diet P0 (Singletons): switch LungSpec.Deployment and LungSpec.SpendRead to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/Deployment.lean",
+        "spec/LungSpec/SpendRead.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-g1-claim-enq-dbnow-spec",
+      "title": "Telemetry P0 (G1): add dbNow and queue/enqAtS/claimedAtS to DispatchTickPlan.claimLine, ServeRead.claimOf, and ServePlan.runSpecWith",
+      "files": [
+        "spec/LungSpec/DispatchTickPlan.lean",
+        "spec/LungSpec/ServeRead.lean",
+        "spec/LungSpec/ServePlan.lean",
+        "impl/Lung/ServePlanCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-telemetry-n9-n6-tokens-spent-exact",
+      "title": "Telemetry P0 (N9/N6): carry completionTokens, reasoningTokens, and spentExact into PoolEvent.event",
+      "files": [
+        "spec/LungSpec/PoolEvent.lean",
+        "impl/Lung/PoolEventCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-g5-alerts-spec",
+      "title": "Telemetry P0 (G5): add LungSpec.Alerts pure predicates over Metrics and TickEvent (idle-with-ready, hung tick, silent host)",
+      "files": [
+        "spec/LungSpec/Alerts.lean",
+        "spec/LungSpec.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    },
+    {
+      "slug": "i01-telemetry-g3-scoreboard-series",
+      "title": "Telemetry P0 (G3/N7): emit typed JSON from ClosureGate and append scoreboard series lines in scripts/scoreboard.sh",
+      "files": [
+        "scripts/ClosureGate.lean",
+        "scripts/scoreboard.sh"
+      ],
+      "deps": [],
+      "priority": 2
+    }
+  ]
+}
