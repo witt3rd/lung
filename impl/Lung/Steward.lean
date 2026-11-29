@@ -19,8 +19,33 @@ open Lung.PoolQueue Lung.StewardShadow LungSpec.StewardRun
 private def queryRows (c : Conn) (sql : String) (vars : List (String × String)) : IO (Except Err (List String)) := do
   pure ((← run c sql vars).map LungSpec.QueueCli.rows)
 
+private def gitShowAt (repo rev relPath : String) : IO (Option String) := do
+  let out ← IO.Process.output { cmd := "git", args := #["-C", repo, "show", s!"{rev}:{relPath}"] }
+  pure (if out.exitCode == 0 then some out.stdout else none)
+
+private def readPlanFromRepo (repo relPath : String) : List String → IO (Option String)
+  | [] => pure none
+  | rev :: rest => do
+    match ← gitShowAt repo rev relPath with
+    | some txt => pure (some txt)
+    | none => readPlanFromRepo repo relPath rest
+
+private def readPlanFromRepos (relPath : String) (revs : List String) : List String → IO (Except String (Option String))
+  | [] => pure (.ok none)
+  | repo :: rest => do
+    let ex ← System.FilePath.pathExists repo
+    if !ex then readPlanFromRepos relPath revs rest
+    else
+      match ← readPlanFromRepo repo relPath revs with
+      | some txt => pure (.ok (some txt))
+      | none =>
+        discard <| IO.Process.output { cmd := "git", args := #["-C", repo, "fetch", "origin", "main"] }
+        match ← readPlanFromRepo repo relPath revs with
+        | some txt => pure (.ok (some txt))
+        | none => readPlanFromRepos relPath revs rest
+
 /-- `LungSpec.StewardRun.Ports IO` backed by `Lung.PoolQueue.Conn`. -/
-def ports (c : Conn) : Ports IO where
+def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String := "") : Ports IO where
   queryGoals pid := queryRows c
     "select json_build_object('slug', slug, 'metric', metric, 'priority', priority, 'target', target)::text from lung.goals where project_id = :'project_id'::uuid and slug <> 'unassigned' order by priority, slug"
     [("project_id", pid)]
@@ -92,6 +117,15 @@ def ports (c : Conn) : Ports IO where
     let filesJson := (LeanJson.Compat.Json.arr (files.map LeanJson.Compat.Json.str).toArray).compress
     let sql := "with ins as (insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority) values (:'new_id'::uuid, :'project_id'::uuid, nullif(:'initiative_id', '')::uuid, :'slug', :'title', 'queued', array(select jsonb_array_elements_text(:'files'::jsonb)), :'priority'::int) on conflict (project_id, slug) do nothing returning item_id, initiative_id), lin as (insert into lung.item_lineage (item_id, supersedes_item_id, remediation_note) select item_id, :'old_id'::uuid, :'note' from ins on conflict (item_id, supersedes_item_id) do nothing) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from ins where initiative_id is not null)"
     pure ((← run c sql [("project_id", pid), ("new_id", newId), ("initiative_id", initId), ("slug", slug), ("title", title), ("files", filesJson), ("priority", toString priority), ("old_id", oldId), ("note", note)]).map fun _ => ())
+  createPlannedItem pid itemId initId slug title files priority := do
+    let filesJson := (LeanJson.Compat.Json.arr (files.map LeanJson.Compat.Json.str).toArray).compress
+    let sql := "with ins as (insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority) values (:'item_id'::uuid, :'project_id'::uuid, nullif(:'initiative_id', '')::uuid, :'slug', :'title', 'ready', array(select jsonb_array_elements_text(:'files'::jsonb)), :'priority'::int) on conflict (project_id, slug) do nothing returning initiative_id) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from ins where initiative_id is not null)"
+    pure ((← run c sql [("project_id", pid), ("item_id", itemId), ("initiative_id", initId), ("slug", slug), ("title", title), ("files", filesJson), ("priority", toString priority)]).map fun _ => ())
+  addPlannedItemDep pid itemSlug depSlug := do
+    let sql := "insert into lung.item_deps (project_id, item_id, depends_on_item_id) select :'project_id'::uuid, i.item_id, d.item_id from lung.items i join lung.items d on d.project_id = :'project_id'::uuid and d.slug = :'dep_slug' where i.project_id = :'project_id'::uuid and i.slug = :'item_slug' and i.item_id <> d.item_id on conflict (item_id, depends_on_item_id) do nothing"
+    pure ((← run c sql [("project_id", pid), ("item_slug", itemSlug), ("dep_slug", depSlug)]).map fun _ => ())
+  readPlanFile projSlug shaOpt relPath :=
+    readPlanFromRepos relPath (gitRevCandidates shaOpt) (repoCandidates profJson home projSlug)
   recordIncident incId patKey title q msgId itemSlug := do
     let sql := "with ins as (insert into lung.incidents (incident_id, pattern_key, title, status) values (:'incident_id'::uuid, :'pattern_key', :'title', 'open') on conflict (pattern_key) where status <> 'resolved' do nothing returning incident_id), inc as (select incident_id from ins union all select incident_id from lung.incidents where pattern_key = :'pattern_key' and status <> 'resolved' limit 1) insert into lung.incident_occurrences (incident_id, q, msg_id, item_id) select incident_id, :'q', :'msg_id'::bigint, :'item_id' from inc on conflict (incident_id, q, msg_id) do nothing"
     pure ((← run c sql [("incident_id", incId), ("pattern_key", patKey), ("title", title), ("q", q), ("msg_id", toString msgId), ("item_id", itemSlug)]).map fun _ => ())
@@ -110,9 +144,13 @@ def main (args : List String) : IO UInt32 := do
   let (wakeRaw, mode) ← match ← readWakeM args readFileE (do (← IO.getStdin).readToEnd) with
     | .ok r => pure r
     | .error msg => do IO.eprintln s!"lung-steward: {msg}"; return 2
+  let home := LungSpec.ServeRun.homeOf (LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_HOME")) (← IO.getEnv "HOME")
+  let profPath := LungSpec.QueueConn.profilePathOf (← IO.getEnv "LUNG_HOST_PROFILE") home
+  let profText ← (try IO.FS.readFile profPath catch _ => pure "")
+  let profJson := LungSpec.QueueConn.profileJson profText
   let conn ← match ← connFromHost with
     | .ok c => pure c
     | .error why => do IO.eprintln s!"lung-steward: {why}"; return 2
-  pure (← run (ports conn) wakeRaw mode).toUInt32
+  pure (← run (ports conn profJson home) wakeRaw mode).toUInt32
 
 end Lung.Steward

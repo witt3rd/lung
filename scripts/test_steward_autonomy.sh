@@ -178,7 +178,7 @@ cat > "$T/wake5.json" <<EOF
 {"kind":"timer_wake","steward":"steward_lung","project_id":"$PROJ","period":60,"slot":5,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
 EOF
 rc=0; runs --wake-file "$T/wake5.json" || rc=$?
-plan_snap=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "plan-init-0-0" and .body.initiative == "init-0" and .body.task_kind == "plan_wave")]')
+plan_snap=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "plan-init-0-0" and .body.initiative == "init-0" and .body.task_kind == "plan_wave" and .body.files == "docs/plans/plan-init-0-0.json")]')
 [ "$rc" = 0 ] && jq -e '.plan_dispatched == 1' "$T/out" >/dev/null && [ "$(jq 'length' <<<"$plan_snap")" = "1" ] && ran_case || fail "plan dispatch failed: rc=$rc out=$(cat "$T/out") snap=$plan_snap"
 
 # Re-waking while plan-init-0-0 is still pending in pool does not dispatch a duplicate planning task
@@ -187,5 +187,31 @@ cat > "$T/wake6.json" <<EOF
 EOF
 rc=0; runs --wake-file "$T/wake6.json" || rc=$?
 [ "$rc" = 0 ] && jq -e '.plan_dispatched == 0' "$T/out" >/dev/null && ran_case || fail "duplicate plan task dispatched while in-flight: rc=$rc out=$(cat "$T/out")"
+
+# 6. Offline planning worker commits docs/plans/plan-init-0-0.json to git and lands; lung-steward imports items + deps and dispatches ready wave-1
+mkdir -p "$T/repo/docs/plans"
+git -C "$T/repo" init -q -b main
+git -C "$T/repo" config user.name "Test"
+git -C "$T/repo" config user.email "test@example.com"
+cat > "$T/repo/docs/plans/plan-init-0-0.json" <<EOF
+{"initiative_id":"$INIT2","initiative_slug":"init-0","items":[{"slug":"wave-1","title":"Wave One","files":["w1.lean"],"deps":[],"priority":1},{"slug":"wave-2","title":"Wave Two","files":["w2.lean"],"deps":["wave-1"],"priority":2}]}
+EOF
+git -C "$T/repo" add docs/plans/plan-init-0-0.json
+git -C "$T/repo" commit -q -m "plan: init-0 wave"
+plan_sha=$(git -C "$T/repo" rev-parse --short=7 HEAD)
+jq -n --arg repo "$T/repo" '{id:"h1", queue:{host:"localhost", port:5432, db:"postgres"}, repos:{lung:$repo}}' > "$T/profile.json"
+
+clp=$(runq claim pool "plan-init-0-0" 30)
+mp=$(jq -r '.msg_id' <<<"$clp"); gp=$(jq -r '.gen' <<<"$clp")
+runq finish pool "$mp" "$gp" '{"outcome":"landed","kind":"verified","landedSha":"'"$plan_sha"'"}' >/dev/null
+
+cat > "$T/wake7.json" <<EOF
+{"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"plan-init-0-0","gen":1,"outcome_kind":"landed","at_us":7000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake7.json" || rc=$?
+w1_st=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where project_id = '$PROJ' and slug = 'wave-1';")
+w2_st=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where project_id = '$PROJ' and slug = 'wave-2';")
+w_dep=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.item_deps d join lung.items i on i.item_id = d.item_id join lung.items dep on dep.item_id = d.depends_on_item_id where d.project_id = '$PROJ' and i.slug = 'wave-2' and dep.slug = 'wave-1';")
+[ "$rc" = 0 ] && jq -e '.plans_imported == 1 and .dispatched == 1' "$T/out" >/dev/null && [ "$w1_st" = "queued" ] && [ "$w2_st" = "ready" ] && [ "$w_dep" = "1" ] && ran_case || fail "plan import failed: rc=$rc w1=$w1_st w2=$w2_st dep=$w_dep out=$(cat "$T/out")"
 
 ran_done test_steward_autonomy
