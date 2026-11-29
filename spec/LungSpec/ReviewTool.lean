@@ -1,3 +1,5 @@
+import Lean.Data.Json
+import LungSpec.JsonRead
 import LungSpec.ReviewWire
 import LungSpec.Stored
 import LungSpec.Codec

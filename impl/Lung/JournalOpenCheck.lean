@@ -19,14 +19,14 @@ def oldRead (lines : List String) : Except String (Array LungSpec.Entry × Array
   let mut i := 0
   for l in lines do
     i := i + 1
-    let j ← match Json.parse l with
+    let j ← match LeanJson.Compat.Json.parse l with
       | .ok j => pure j
       | .error err => throw s!"journal: unparseable record {i} ({err})"
-    let c ← match j.getObjVal? "c" >>= Json.getStr? with
+    let c ← match j.getObjVal? "c" >>= LeanJson.Compat.Json.getStr? with
       | .ok c => pure c
       | .error _ => throw s!"journal: record {i} has no chain hash"
     let body := match j with
-      | .obj kvs => Json.mkObj (kvs.toList.filter (fun kv => kv.1 != "c"))
+      | .obj kvs => LeanJson.Compat.Json.mkObj (kvs.toList.filter (fun kv => kv.1 != "c"))
       | other => other
     if Lung.sha256Hex (chain ++ "\n" ++ body.compress) != c then
       throw s!"journal: chain broken at record {i} (edited, reordered, or missing record)"
@@ -75,7 +75,7 @@ def selfTest : IO UInt32 := do
   -- pinned words
   let want := fun (ls : List String) (m : String) => match readAll' ls with | .error x => x == m | .ok _ => false
   if !want (good.set 1 (flip (good.getD 1 ""))) "journal: chain broken at record 2 (edited, reordered, or missing record)" then fail "chain words"; bad := bad + 1
-  if !want ["hello"] s!"journal: unparseable record 1 ({match Json.parse "hello" with | .error e => e | .ok _ => "?"})" then fail "unparseable words"; bad := bad + 1
+  if !want ["hello"] s!"journal: unparseable record 1 ({match LeanJson.Compat.Json.parse "hello" with | .error e => e | .ok _ => "?"})" then fail "unparseable words"; bad := bad + 1
   if !want [good.getD 0 "", noHash] "journal: record 2 has no chain hash" then fail "no hash words"; bad := bad + 1
   if !want [unkLine] "journal: bad record 1 (unknown journal record kind zz)" then fail "bad record words"; bad := bad + 1
   -- the mode: the old branches over every (writer, fresh, signed)

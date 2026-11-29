@@ -1,3 +1,4 @@
+import Lean.Data.Json
 import LungSpec.Stored
 import LungSpec.RoleGuard
 import LungSpec.Turn

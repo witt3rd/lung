@@ -816,7 +816,7 @@ theorem witness_plain_reply :
 /-- A reply with a tool call is not plain: the switch leaves its end alone. The reply is stored as `encodeAssistant`'s envelope with one call; reading it back
 is `Stored.decodeAssistant_encode`, whose two hypotheses are the toolchain's own (its JSON text functions), as in `ReviewTool`. -/
 theorem witness_reply_with_call (c : Stored.Call)
-    (hp : Json.parse (Stored.encodeAssistant "" #[c]) = .ok (Stored.asstJson "" #[c]))
+    (hp : LeanJson.Compat.Json.parse (Stored.encodeAssistant "" #[c]) = .ok (Stored.asstJson "" #[c]))
     (hs : (Stored.encodeAssistant "" #[c]).startsWith "{\"calls\"" = true) :
     plainReply #["system", Stored.encodeAssistant "" #[c]] false (.ref 1 5) = false := by
   have hd := Stored.decodeAssistant_encode "" #[c] hp hs

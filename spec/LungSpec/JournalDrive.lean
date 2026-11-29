@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.Codec
 import VbmJournal
 /-! # What lung decides around the journal library's driver (journal migration, slice 3)
@@ -19,7 +20,7 @@ state says, what an append has achieved, and what the signature's verdict means 
 
 Not proved here: that Lean's `Json.parse` reads what `Json.compress` wrote (the toolchain's), that the library's driver does what its model says (the library's theorems and its tests), and
 that the driver is the one called (`Lung.Jnl` over the table of real shims; `Lung.Jnl.conformance` and the differential on recorded journals). -/
-open Lean VbmJournal
+open LeanJson.Compat VbmJournal
 
 namespace LungSpec.JournalDrive
 

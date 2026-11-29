@@ -144,7 +144,7 @@ def inputOf (tool args : String) : String :=
 `Reply.storedText`). `none`: the envelope does not read. -/
 def readReply (text : String) (calls : List ToolCall) : Option (String × List Stored.Call) :=
   if calls.isEmpty then some (text, [])
-  else (Json.parse text).toOption.bind fun j => (Stored.asstOfJson j).map fun r => (r.1, r.2.toList)
+  else (LeanJson.Compat.Json.parse text).toOption.bind fun j => (Stored.asstOfJson j).map fun r => (r.1, r.2.toList)
 
 /-- A reply's events: its text (when it has any), then each call. -/
 def replyBodies (content : String) (cs : List Stored.Call) : List Body :=
@@ -152,7 +152,7 @@ def replyBodies (content : String) (cs : List Stored.Call) : List Body :=
 
 /-- A tool result's stored envelope, read: the provider's id and the content the model saw. -/
 def readResult (text : String) : Option (String × String) :=
-  (Json.parse text).toOption.bind Stored.toolOfJson
+  (LeanJson.Compat.Json.parse text).toOption.bind Stored.toolOfJson
 
 /-- **A call's `usage` body, priced**: the call's usage under the route's prices by `Spend.callCost`, the function a worker's account uses (the cost the journal recorded, `pico`, is the `reported` one and wins),
 as exact integer picodollars in decimal; `none` when the function refuses (no prices and no recorded cost, or `cached > prompt`). A failed call (`ok = false`) has no usage to price: only what the journal recorded. -/

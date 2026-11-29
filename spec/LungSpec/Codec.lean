@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.System
 /-! # The journal's codec for the machine's events, with its round-trip theorem
 
@@ -7,7 +7,7 @@ suite); it is the spec now, because **recovery is only as good as the codec**: `
 `sevent_roundtrip` proves it, at the level of JSON values (turning a JSON value into bytes and back is Lean's library, the toolchain).
 
 The wire format is unchanged from the driver's: existing journals read the same. -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec
 
@@ -117,6 +117,65 @@ def SEvent.ofJson (j : Json) : Except String SEvent := do
 
 /-! ## Round trips -/
 
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
+private theorem mkObj_get_compat (l : List (String × Json)) (ks : List String) (hk : l.map Prod.fst = ks) (hl : ks.Nodup)
+    {k : String} {v : Json} (hm : (k, v) ∈ l) : (Json.mkObj l).getObjVal? k = .ok v := by
+  have hnd : (l.map Prod.fst).Nodup := hk ▸ hl
+  have key : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest
+    induction rest generalizing m with
+    | nil => intro _ _; rfl
+    | cons p t ih =>
+      intro hnd' hne
+      rw [List.foldl_cons, ih _ (List.nodup_cons.1 hnd').2 (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (k, v) ∈ rest →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v := by
+    intro m rest hnd' hm'
+    induction rest generalizing m with
+    | nil => simp at hm'
+    | cons p t ih =>
+      rw [List.map_cons, List.nodup_cons] at hnd'
+      rcases List.mem_cons.1 hm' with rfl | ht
+      · rw [List.foldl_cons, key _ t hnd'.2 (fun q hq hqk => hnd'.1 (List.mem_map.2 ⟨q, hq, hqk⟩))]
+        exact SMap.get?_insert m k v
+      · exact ih _ hnd'.2 ht
+  exact Json.getObjVal?_obj _ k v (go SMap.empty l hnd hm)
+
+private theorem mkObj_get_none (l : List (String × Json)) (k : String)
+    (hne : ∀ p ∈ l, p.1 ≠ k) : (SMap.ofList l).get? k = none := by
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      m.get? k = none → (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = none := by
+    intro m rest hm hne'
+    induction rest generalizing m with
+    | nil => exact hm
+    | cons p t ih =>
+      rw [List.foldl_cons]
+      apply ih
+      · change SMap.lookup k (SMap.insertEntry p.1 p.2 m.entries) = none
+        rw [lookup_insertEntry_ne (Ne.symm (hne' p (List.mem_cons_self ..)))]
+        exact hm
+      · intro q hq; exact hne' q (List.mem_cons_of_mem _ hq)
+  exact go SMap.empty l rfl hne
+
+private theorem getNat_fromNat (n : Nat) : (Json.num (JsonNumber.fromNat n)).getNat? = .ok n := rfl
+
 theorem failureKind_roundtrip (k : FailureKind) : ofName "failure kind" failureKinds (nameOf failureKinds k) = .ok k := by
   cases k <;> rfl
 
@@ -128,19 +187,57 @@ theorem channel_roundtrip (c : System.Channel) : ofName "channel" channels (name
 
 theorem payload_roundtrip (p : Payload) : Payload.ofJson (Payload.toJson p) = .ok p := by
   cases p with
-  | ref h s => rfl
-  | failure k => simp only [Payload.toJson, Payload.ofJson]; exact (by
-      show (do pure (Payload.failure (← ofName "failure kind" failureKinds (nameOf failureKinds k)))) = _
-      rw [failureKind_roundtrip]; rfl)
+  | ref h s =>
+    have h0 : (Payload.toJson (.ref h s)).getObjVal? "ref" = .ok (h : Json) :=
+      mkObj_get_compat _ ["ref", "size"] rfl (by decide) (by simp)
+    have h1 : (Payload.toJson (.ref h s)).getObjVal? "size" = .ok (s : Json) :=
+      mkObj_get_compat _ ["ref", "size"] rfl (by decide) (by simp)
+    simp [Payload.ofJson, h0, h1, getNat_fromNat, bind, Except.bind, pure, Except.pure]
+  | failure k =>
+    have h0 : (Payload.toJson (.failure k)).getObjVal? "ref" = .error "property not found: ref" := rfl
+    have h1 : (Payload.toJson (.failure k)).getObjVal? "failure" = .ok (Json.str (nameOf failureKinds k)) :=
+      mkObj_get_compat _ ["failure"] rfl (by decide) (by simp)
+    simp [Payload.ofJson, h0, h1, Json.getStr?, failureKind_roundtrip, bind, Except.bind, pure, Except.pure]
 
 theorem completion_failed_roundtrip (f : ProviderFailure) : Completion.ofJson (Completion.toJson (.failed f)) = .ok (.failed f) := by
   obtain ⟨c, r⟩ := f
-  cases c <;> cases r <;> rfl
+  cases r with
+  | none =>
+    have h0 : (Completion.toJson (.failed ⟨c, none⟩)).getObjVal? "reply" = .error "property not found: reply" := by
+      cases c <;> rfl
+    have h1 : (Completion.toJson (.failed ⟨c, none⟩)).getObjVal? "failed" =
+        .ok (Json.mkObj [("cls", (nameOf providerClasses c : Json)), ("retry_after_ms", Json.null)]) :=
+      mkObj_get_compat _ ["failed"] rfl (by decide) (by simp)
+    have hcls : (Json.mkObj [("cls", (nameOf providerClasses c : Json)), ("retry_after_ms", Json.null)]).getObjVal? "cls" =
+        .ok (Json.str (nameOf providerClasses c)) :=
+      mkObj_get_compat _ ["cls", "retry_after_ms"] rfl (by decide) (by simp)
+    have hra : (Json.mkObj [("cls", (nameOf providerClasses c : Json)), ("retry_after_ms", Json.null)]).getObjVal? "retry_after_ms" =
+        .ok Json.null :=
+      mkObj_get_compat _ ["cls", "retry_after_ms"] rfl (by decide) (by simp)
+    simp [Completion.ofJson, h0, h1, hcls, hra, Json.getStr?, providerClass_roundtrip, bind, Except.bind, pure, Except.pure]
+  | some n =>
+    have h0 : (Completion.toJson (.failed ⟨c, some n⟩)).getObjVal? "reply" = .error "property not found: reply" := by
+      cases c <;> rfl
+    have h1 : (Completion.toJson (.failed ⟨c, some n⟩)).getObjVal? "failed" =
+        .ok (Json.mkObj [("cls", (nameOf providerClasses c : Json)), ("retry_after_ms", Json.num n)]) :=
+      mkObj_get_compat _ ["failed"] rfl (by decide) (by simp)
+    have hcls : (Json.mkObj [("cls", (nameOf providerClasses c : Json)), ("retry_after_ms", Json.num n)]).getObjVal? "cls" =
+        .ok (Json.str (nameOf providerClasses c)) :=
+      mkObj_get_compat _ ["cls", "retry_after_ms"] rfl (by decide) (by simp)
+    have hra : (Json.mkObj [("cls", (nameOf providerClasses c : Json)), ("retry_after_ms", Json.num n)]).getObjVal? "retry_after_ms" =
+        .ok (Json.num n) :=
+      mkObj_get_compat _ ["cls", "retry_after_ms"] rfl (by decide) (by simp)
+    simp [Completion.ofJson, h0, h1, hcls, hra, Json.getStr?, getNat_fromNat, providerClass_roundtrip, bind, Except.bind, pure, Except.pure]
+    rfl
 
 theorem outcome_roundtrip (o : ToolOutcome) : outcomeOfJson (outcomeJson o) = .ok o := by
-  cases o <;> rfl
+  cases o <;> simp [outcomeJson, outcomeOfJson, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getStr?, getNat_fromNat, bind, Except.bind, pure, Except.pure]
 
-theorem call_roundtrip (c : ToolCall) : callOfJson (callJson c) = .ok c := rfl
+theorem call_roundtrip (c : ToolCall) : callOfJson (callJson c) = .ok c := by
+  have h0 : (callJson c).getObjVal? "id" = .ok (c.id : Json) := mkObj_get_compat _ ["id", "tool", "args"] rfl (by decide) (by simp)
+  have h1 : (callJson c).getObjVal? "tool" = .ok (c.tool : Json) := mkObj_get_compat _ ["id", "tool", "args"] rfl (by decide) (by simp)
+  have h2 : (callJson c).getObjVal? "args" = .ok (c.args : Json) := mkObj_get_compat _ ["id", "tool", "args"] rfl (by decide) (by simp)
+  simp [callOfJson, h0, h1, h2, getNat_fromNat, bind, Except.bind, pure, Except.pure]
 
 theorem calls_roundtrip (cs : List ToolCall) : (cs.toArray.map callJson).toList.mapM callOfJson = .ok cs := by
   rw [Array.toList_map, List.toList_toArray]
@@ -155,28 +252,75 @@ theorem sevent_roundtrip (e : SEvent) : SEvent.ofJson (SEvent.toJson e) = .ok e 
   cases e with
   | deliver ch env =>
     obtain ⟨s, p⟩ := env
-    have h1 : ∀ c : Channel, ofName "channel" channels (nameOf channels c) = .ok c → SEvent.ofJson (SEvent.toJson (.deliver c ⟨s, p⟩)) =
-        (Payload.ofJson (Payload.toJson p)).bind (fun p' => pure (.deliver c ⟨s, p'⟩)) := by
-      intro c hc
-      simp only [SEvent.toJson, SEvent.ofJson]
-      cases c <;> rfl
-    rw [h1 ch (channel_roundtrip ch), payload_roundtrip]; rfl
+    have hk : (SEvent.toJson (.deliver ch ⟨s, p⟩)).getObjVal? "k" = .ok (Json.str "deliver") :=
+      mkObj_get_compat _ ["k", "ch", "s", "p"] rfl (by decide) (by simp)
+    have hch : (SEvent.toJson (.deliver ch ⟨s, p⟩)).getObjVal? "ch" = .ok (Json.str (nameOf channels ch)) :=
+      mkObj_get_compat _ ["k", "ch", "s", "p"] rfl (by decide) (by simp)
+    have hs : (SEvent.toJson (.deliver ch ⟨s, p⟩)).getObjVal? "s" = .ok (s : Json) :=
+      mkObj_get_compat _ ["k", "ch", "s", "p"] rfl (by decide) (by simp)
+    have hp : (SEvent.toJson (.deliver ch ⟨s, p⟩)).getObjVal? "p" = .ok (Payload.toJson p) :=
+      mkObj_get_compat _ ["k", "ch", "s", "p"] rfl (by decide) (by simp)
+    simp [SEvent.ofJson, hk, hch, hs, hp, Json.getStr?, getNat_fromNat, channel_roundtrip, payload_roundtrip, bind, Except.bind, pure, Except.pure]
   | llmReply t u cs tr =>
-    have h1 : SEvent.ofJson (SEvent.toJson (.llmReply t u cs tr)) =
-        ((cs.toArray.map callJson).toList.mapM callOfJson).bind (fun cs' => (Payload.ofJson (Payload.toJson t)).bind fun t' => pure (.llmReply t' u cs' tr)) := by
-      cases tr <;> rfl
-    rw [h1, calls_roundtrip, payload_roundtrip]; rfl
+    have hk : (SEvent.toJson (.llmReply t u cs tr)).getObjVal? "k" = .ok (Json.str "llm_reply") :=
+      mkObj_get_compat _ ["k", "t", "u", "trunc", "calls"] rfl (by decide) (by simp)
+    have ht : (SEvent.toJson (.llmReply t u cs tr)).getObjVal? "t" = .ok (Payload.toJson t) :=
+      mkObj_get_compat _ ["k", "t", "u", "trunc", "calls"] rfl (by decide) (by simp)
+    have hu : (SEvent.toJson (.llmReply t u cs tr)).getObjVal? "u" = .ok (u : Json) :=
+      mkObj_get_compat _ ["k", "t", "u", "trunc", "calls"] rfl (by decide) (by simp)
+    have htr : (SEvent.toJson (.llmReply t u cs tr)).getObjVal? "trunc" = .ok (Json.bool tr) :=
+      mkObj_get_compat _ ["k", "t", "u", "trunc", "calls"] rfl (by decide) (by simp)
+    have hcs : (SEvent.toJson (.llmReply t u cs tr)).getObjVal? "calls" = .ok (Json.arr (cs.toArray.map callJson)) :=
+      mkObj_get_compat _ ["k", "t", "u", "trunc", "calls"] rfl (by decide) (by simp)
+    have hcalls : List.mapM (callOfJson ∘ callJson) cs = .ok cs := by
+      have h := calls_roundtrip cs
+      rwa [Array.toList_map, List.toList_toArray, List.mapM_map] at h
+    simp [SEvent.ofJson, hk, ht, hu, htr, hcs, Json.getStr?, getNat_fromNat, Json.getBool?, Json.getArr?, payload_roundtrip, hcalls, bind, Except.bind, pure, Except.pure]
   | llmFailed f =>
-    have h1 : SEvent.ofJson (SEvent.toJson (.llmFailed f)) = (Completion.ofJson (Completion.toJson (.failed f))).bind
-        (fun | .failed f' => pure (.llmFailed f') | .reply .. => throw "llm_failed record holds a reply") := rfl
-    rw [h1, completion_failed_roundtrip]; rfl
+    have hk : (SEvent.toJson (.llmFailed f)).getObjVal? "k" = .ok (Json.str "llm_failed") :=
+      mkObj_get_compat _ ["k", "f"] rfl (by decide) (by simp)
+    have hf : (SEvent.toJson (.llmFailed f)).getObjVal? "f" = .ok (Completion.toJson (.failed f)) :=
+      mkObj_get_compat _ ["k", "f"] rfl (by decide) (by simp)
+    simp [SEvent.ofJson, hk, hf, Json.getStr?, completion_failed_roundtrip, bind, Except.bind, pure, Except.pure]
   | toolDone r h n =>
     obtain ⟨id, o⟩ := r
-    have h1 : SEvent.ofJson (SEvent.toJson (.toolDone ⟨id, o⟩ h n)) = (outcomeOfJson (outcomeJson o)).bind (fun o' => pure (.toolDone ⟨id, o'⟩ h n)) := rfl
-    rw [h1, outcome_roundtrip]; rfl
-  | memoryReply k h n => rfl
-  | gateDone pass h n => cases pass <;> rfl
-  | tick now => rfl
+    have hk : (SEvent.toJson (.toolDone ⟨id, o⟩ h n)).getObjVal? "k" = .ok (Json.str "tool_done") :=
+      mkObj_get_compat _ ["k", "id", "r", "h", "sz"] rfl (by decide) (by simp)
+    have hid : (SEvent.toJson (.toolDone ⟨id, o⟩ h n)).getObjVal? "id" = .ok (id : Json) :=
+      mkObj_get_compat _ ["k", "id", "r", "h", "sz"] rfl (by decide) (by simp)
+    have hr : (SEvent.toJson (.toolDone ⟨id, o⟩ h n)).getObjVal? "r" = .ok (outcomeJson o) :=
+      mkObj_get_compat _ ["k", "id", "r", "h", "sz"] rfl (by decide) (by simp)
+    have hh : (SEvent.toJson (.toolDone ⟨id, o⟩ h n)).getObjVal? "h" = .ok (h : Json) :=
+      mkObj_get_compat _ ["k", "id", "r", "h", "sz"] rfl (by decide) (by simp)
+    have hsz : (SEvent.toJson (.toolDone ⟨id, o⟩ h n)).getObjVal? "sz" = .ok (n : Json) :=
+      mkObj_get_compat _ ["k", "id", "r", "h", "sz"] rfl (by decide) (by simp)
+    simp [SEvent.ofJson, hk, hid, hr, hh, hsz, Json.getStr?, getNat_fromNat, outcome_roundtrip, bind, Except.bind, pure, Except.pure]
+  | memoryReply k h n =>
+    have hk : (SEvent.toJson (.memoryReply k h n)).getObjVal? "k" = .ok (Json.str "memory_reply") :=
+      mkObj_get_compat _ ["k", "key", "h", "sz"] rfl (by decide) (by simp)
+    have hkey : (SEvent.toJson (.memoryReply k h n)).getObjVal? "key" = .ok (k : Json) :=
+      mkObj_get_compat _ ["k", "key", "h", "sz"] rfl (by decide) (by simp)
+    have hh : (SEvent.toJson (.memoryReply k h n)).getObjVal? "h" = .ok (h : Json) :=
+      mkObj_get_compat _ ["k", "key", "h", "sz"] rfl (by decide) (by simp)
+    have hsz : (SEvent.toJson (.memoryReply k h n)).getObjVal? "sz" = .ok (n : Json) :=
+      mkObj_get_compat _ ["k", "key", "h", "sz"] rfl (by decide) (by simp)
+    simp [SEvent.ofJson, hk, hkey, hh, hsz, Json.getStr?, getNat_fromNat, bind, Except.bind, pure, Except.pure]
+  | gateDone pass h n =>
+    have hk : (SEvent.toJson (.gateDone pass h n)).getObjVal? "k" = .ok (Json.str "gate_done") :=
+      mkObj_get_compat _ ["k", "pass", "h", "sz"] rfl (by decide) (by simp)
+    have hp : (SEvent.toJson (.gateDone pass h n)).getObjVal? "pass" = .ok (Json.bool pass) :=
+      mkObj_get_compat _ ["k", "pass", "h", "sz"] rfl (by decide) (by simp)
+    have hh : (SEvent.toJson (.gateDone pass h n)).getObjVal? "h" = .ok (h : Json) :=
+      mkObj_get_compat _ ["k", "pass", "h", "sz"] rfl (by decide) (by simp)
+    have hsz : (SEvent.toJson (.gateDone pass h n)).getObjVal? "sz" = .ok (n : Json) :=
+      mkObj_get_compat _ ["k", "pass", "h", "sz"] rfl (by decide) (by simp)
+    simp [SEvent.ofJson, hk, hp, hh, hsz, Json.getStr?, getNat_fromNat, Json.getBool?, bind, Except.bind, pure, Except.pure]
+  | tick now =>
+    have hk : (SEvent.toJson (.tick now)).getObjVal? "k" = .ok (Json.str "tick") :=
+      mkObj_get_compat _ ["k", "now"] rfl (by decide) (by simp)
+    have hn : (SEvent.toJson (.tick now)).getObjVal? "now" = .ok (now : Json) :=
+      mkObj_get_compat _ ["k", "now"] rfl (by decide) (by simp)
+    simp [SEvent.ofJson, hk, hn, Json.getStr?, getNat_fromNat, bind, Except.bind, pure, Except.pure]
   | cancel => rfl
 
 /-! ## The journal's records -/
@@ -206,12 +350,49 @@ def Entry.ofJson (j : Json) : Except String Entry := do
 theorem entry_roundtrip (e : Entry) : Entry.ofJson (Entry.toJson e) = .ok e := by
   cases e with
   | ev ev src =>
-    have h1 : ∀ s : Option String, Entry.ofJson (Entry.toJson (.ev ev s)) = (SEvent.ofJson (SEvent.toJson ev)).bind (fun e' => pure (.ev e' s)) := by
-      intro s; cases s <;> rfl
-    rw [h1, sevent_roundtrip]; rfl
-  | put h t => rfl
-  | header t => rfl
-  | record k j => rfl
+    cases src with
+    | none =>
+      have hk : (Entry.toJson (.ev ev none)).getObjVal? "k" = .ok (Json.str "ev") :=
+        mkObj_get_compat _ ["k", "e"] rfl (by decide) (by simp)
+      have he : (Entry.toJson (.ev ev none)).getObjVal? "e" = .ok (SEvent.toJson ev) :=
+        mkObj_get_compat _ ["k", "e"] rfl (by decide) (by simp)
+      have hsrc : (Entry.toJson (.ev ev none)).getObjVal? "src" = .error "property not found: src" := by
+        have hnone := mkObj_get_none [("k", Json.str "ev"), ("e", SEvent.toJson ev)] "src" (by
+          intro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with rfl | rfl <;> simp)
+        change (match (SMap.ofList [("k", Json.str "ev"), ("e", SEvent.toJson ev)]).get? "src" with
+          | some v => pure v | none => throw s!"property not found: src") = Except.error "property not found: src"
+        rw [hnone]; rfl
+      simp [Entry.ofJson, hk, he, hsrc, Json.getStr?, sevent_roundtrip, Except.toOption, bind, Except.bind, pure, Except.pure]
+    | some s =>
+      have hk : (Entry.toJson (.ev ev (some s))).getObjVal? "k" = .ok (Json.str "ev") :=
+        mkObj_get_compat _ ["k", "e", "src"] rfl (by decide) (by simp)
+      have he : (Entry.toJson (.ev ev (some s))).getObjVal? "e" = .ok (SEvent.toJson ev) :=
+        mkObj_get_compat _ ["k", "e", "src"] rfl (by decide) (by simp)
+      have hsrc : (Entry.toJson (.ev ev (some s))).getObjVal? "src" = .ok (Json.str s) :=
+        mkObj_get_compat _ ["k", "e", "src"] rfl (by decide) (by simp)
+      simp [Entry.ofJson, hk, he, hsrc, Json.getStr?, sevent_roundtrip, Except.toOption, bind, Except.bind, pure, Except.pure]
+  | put h t =>
+    have hk : (Entry.toJson (.put h t)).getObjVal? "k" = .ok (Json.str "put") :=
+      mkObj_get_compat _ ["k", "h", "t"] rfl (by decide) (by simp)
+    have hh : (Entry.toJson (.put h t)).getObjVal? "h" = .ok (h : Json) :=
+      mkObj_get_compat _ ["k", "h", "t"] rfl (by decide) (by simp)
+    have ht : (Entry.toJson (.put h t)).getObjVal? "t" = .ok (Json.str t) :=
+      mkObj_get_compat _ ["k", "h", "t"] rfl (by decide) (by simp)
+    simp [Entry.ofJson, hk, hh, ht, Json.getStr?, getNat_fromNat, bind, Except.bind, pure, Except.pure]
+  | header t =>
+    have hk : (Entry.toJson (.header t)).getObjVal? "k" = .ok (Json.str "meta") :=
+      mkObj_get_compat _ ["k", "t"] rfl (by decide) (by simp)
+    have ht : (Entry.toJson (.header t)).getObjVal? "t" = .ok (Json.str t) :=
+      mkObj_get_compat _ ["k", "t"] rfl (by decide) (by simp)
+    simp [Entry.ofJson, hk, ht, Json.getStr?, bind, Except.bind, pure, Except.pure]
+  | record k j =>
+    have hk : (Entry.toJson (.record k j)).getObjVal? "k" = .ok (Json.str "rec") :=
+      mkObj_get_compat _ ["k", "kind", "j"] rfl (by decide) (by simp)
+    have hkind : (Entry.toJson (.record k j)).getObjVal? "kind" = .ok (Json.str k) :=
+      mkObj_get_compat _ ["k", "kind", "j"] rfl (by decide) (by simp)
+    have hj : (Entry.toJson (.record k j)).getObjVal? "j" = .ok (Json.str j) :=
+      mkObj_get_compat _ ["k", "kind", "j"] rfl (by decide) (by simp)
+    simp [Entry.ofJson, hk, hkind, hj, Json.getStr?, bind, Except.bind, pure, Except.pure]
 
 /-- **Schema evolution fails closed**: a record of a kind this reader does not know is refused, never guessed at or skipped (a journal written by
 a newer version is not silently misread by an older one). -/

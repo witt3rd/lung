@@ -1,7 +1,5 @@
-import Lean.Data.Json
-import Std.Data.TreeMap.Raw.Lemmas
+import LeanJson.Compat
 import LungSpec.Actor
-import LungSpec.JsonRead
 /-! # What the context stores for a tool turn, and how it is shown to the model (glue inventory rows 16a, 16b)
 
 The agent's context is a list of text blocks. A reply that makes tool calls is stored as one assistant block whose text is a small JSON envelope
@@ -24,7 +22,7 @@ stays a boundary (`Lung.Native.Msg.toPair`); this module decides only the *seque
 
 What is not proved: that the provider accepts the messages (a boundary); that `Json.compress`/`Json.parse` are inverse on text (the toolchain);
 that call ids in a context are distinct (the machine allocates them as `base + i`; the pairing above is positional, so it holds either way). -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.Stored
 
@@ -81,9 +79,49 @@ def decodeToolResult (text : String) : Option (String × String) := do
 theorem guard_true' : (guard True : Option Unit) = some () := rfl
 theorem guard_false' : (guard False : Option Unit) = none := rfl
 
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
+private theorem mkObj_get_compat (l : List (String × Json)) (ks : List String) (hk : l.map Prod.fst = ks) (hl : ks.Nodup)
+    {k : String} {v : Json} (hm : (k, v) ∈ l) : (Json.mkObj l).getObjVal? k = .ok v := by
+  have hnd : (l.map Prod.fst).Nodup := hk ▸ hl
+  have key : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest
+    induction rest generalizing m with
+    | nil => intro _ _; rfl
+    | cons p t ih =>
+      intro hnd' hne
+      rw [List.foldl_cons, ih _ (List.nodup_cons.1 hnd').2 (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (k, v) ∈ rest →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v := by
+    intro m rest hnd' hm'
+    induction rest generalizing m with
+    | nil => simp at hm'
+    | cons p t ih =>
+      rw [List.map_cons, List.nodup_cons] at hnd'
+      rcases List.mem_cons.1 hm' with rfl | ht
+      · rw [List.foldl_cons, key _ t hnd'.2 (fun q hq hqk => hnd'.1 (List.mem_map.2 ⟨q, hq, hqk⟩))]
+        exact SMap.get?_insert m k v
+      · exact ih _ hnd'.2 ht
+  exact Json.getObjVal?_obj _ k v (go SMap.empty l hnd hm)
+
 theorem Call.get {c : Call} {k : String} {v : Json} (hm : (k, v) ∈ [("id", (c.id : Json)), ("name", (c.name : Json)), ("args", (c.args : Json))]) :
     c.toJson.getObjVal? k = .ok v :=
-  Records.mkObj_get _ ["id", "name", "args"] rfl (by decide) hm
+  mkObj_get_compat _ ["id", "name", "args"] rfl (by decide) hm
 
 /-- A call reads back from what it is stored as. -/
 theorem Call.ofJson_toJson (c : Call) : Call.ofJson c.toJson = some c := by
@@ -101,12 +139,12 @@ theorem filterMap_ofJson_toJson (cs : Array Call) : (cs.map Call.toJson).filterM
 theorem asst_get {content : String} {calls : Array Call} {k : String} {v : Json}
     (hm : (k, v) ∈ [("lung", (Json.str "asst")), ("content", (Json.str content)), ("calls", Json.arr (calls.map Call.toJson))]) :
     (asstJson content calls).getObjVal? k = .ok v :=
-  Records.mkObj_get _ ["lung", "content", "calls"] rfl (by decide) hm
+  mkObj_get_compat _ ["lung", "content", "calls"] rfl (by decide) hm
 
 theorem tool_get {id content : String} {k : String} {v : Json}
     (hm : (k, v) ∈ [("lung", (Json.str "tool")), ("id", (Json.str id)), ("content", (Json.str content))]) :
     (toolJson id content).getObjVal? k = .ok v :=
-  Records.mkObj_get _ ["lung", "id", "content"] rfl (by decide) hm
+  mkObj_get_compat _ ["lung", "id", "content"] rfl (by decide) hm
 
 /-- **An assistant turn reads back from what it is stored as**: its content and every call, field for field, in order. -/
 theorem asst_roundtrip (content : String) (calls : Array Call) : asstOfJson (asstJson content calls) = some (content, calls) := by

@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.Codec
 /-! # Opening a journal: the mode, the chain's verdict and the signature's, as data (decision 0007, the plan-record design)
 
@@ -20,6 +21,8 @@ every hash; that a hash is collision resistant is the implementation's assumptio
 What is **not** proved: that the handler performs the plan as written; the world reads (the log's lines, the signature file); the hash. `Lung.JournalOpenCheck` pins
 the chain's words against the loop `Journal.open` held before, line for line. -/
 open Lean
+
+open LeanJson.Compat
 
 namespace LungSpec.JournalOpen
 open LungSpec
