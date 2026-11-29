@@ -1,13 +1,13 @@
 import LungSpec
 import LeanJson.Parse
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # The device-flow replies as `CopilotNet.login` read them before the pinned parser (`LungSpec.DeviceFlow`)
 
 The theorems say what `grant` and `step` answer for a `LeanJson.Value`. They do not say the pair (`LeanJson.parseFast`, then the function) answers what the `Lean.Json` code answered. This suite
 writes the old code out (`oldGrant`, `oldStep`: the oracle) and compares over replies of every shape. Success and the named failures (an untrusted URL, a refused flow) must agree exactly; where the
 old code failed with a `Lean.Json` message (a missing property, text that is not JSON) the new one must fail with its own wording (`badReply`, `notJson`). Test code: not part of what `lung-agent` executes. -/
 namespace Lung.DeviceFlowCheck
-open Lean LungSpec DeviceFlow
+open LeanJson.Compat LungSpec DeviceFlow
 
 /-- The grant `login` read from the first reply, as it was: the fields, then the default numbers, then the URL check. -/
 def oldGrant (dev : String) : Except String (String × String × String × Nat × Nat) := do

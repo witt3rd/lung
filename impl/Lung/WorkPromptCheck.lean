@@ -1,5 +1,5 @@
 import LungSpec.WorkPrompt
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # The worker's prompt and the dollar amount, against the real bash and jq of `pool/claim`
 
 `LungSpec.WorkPrompt.prompt` is compared byte for byte with the assembly of `pool/claim` (the variable `prompt=` after "PREBUILD (S1 finding)"), run as a process: a JSON item is built, and
@@ -12,7 +12,7 @@ shows the difference (if a future jq were exact the fixture would say so and fai
 
 The suite shows it can fail: a prompt that keeps trailing newlines and a `picoOfUsd` that truncates the fraction at 6 digits must each be caught. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.WorkPromptCheck
-open LungSpec.WorkPrompt
+open LeanJson.Compat LungSpec.WorkPrompt
 
 /-- The claim script's assembly, verbatim: three `$(jq -r ...)` substitutions and the literal layout, then `printf '%s'`. -/
 def bashScript : String :=
@@ -31,13 +31,13 @@ def Files.spec : Files → Option String
   | .text s => some s
 
 def itemJson (intent doneWhen : String) (f : Files) : String :=
-  let base := [("intent", Lean.Json.str intent), ("done_when", Lean.Json.str doneWhen)]
+  let base := [("intent", Json.str intent), ("done_when", Json.str doneWhen)]
   let fs := match f with
-    | .null => [("files", Lean.Json.null)]
+    | .null => [("files", Json.null)]
     | .absent => []
-    | .no => [("files", Lean.Json.bool false)]
-    | .text s => [("files", Lean.Json.str s)]
-  (Lean.Json.mkObj (base ++ fs)).compress
+    | .no => [("files", Json.bool false)]
+    | .text s => [("files", Json.str s)]
+  (Json.mkObj (base ++ fs)).compress
 
 def run (cmd : String) (args : Array String) : IO String := do
   let o ← IO.Process.output { cmd := cmd, args := args }
