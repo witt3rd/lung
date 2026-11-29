@@ -1,4 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonRead
 import LungSpec.MemoryWire
 
 /-! # MemoryObs: the typed record of one provider call (S1; spec, unwired)
@@ -15,10 +16,10 @@ which operation (`recall | search | retain`), which bank, the SETTLED outcome (`
 
 **Unwired**: nothing in `impl/` or `LungSpec.TelemetryEvent` imports this module yet. Pure: no I/O, no heuristic, no numeric limit. -/
 
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.MemoryObs
-open LungSpec.LeanRecords (mkObj_get)
+open LungSpec.Records (mkObj_get)
 open LungSpec.MemoryWire (Reason Attestation Outcome RetainOutcome RecallReply RetainReply)
 
 /-- The fixed journal record kind for one provider call. -/
@@ -325,13 +326,13 @@ theorem ofJson_toJson (o : Obs) (hwf : o.wf) : Obs.ofJson o.toJson = .ok o := by
     simp [decodeRetention, reqStr, hg, Retention.ofWord_word]
   have hrecs : reqNat o.toJson "records" = .ok o.records := by
     have hg := obs_get (o := o) (k := "records") (v := (o.records : Json)) (by simp [Obs.fields])
-    simp [reqNat, hg, LeanRecords.getNat_coe]
+    simp [reqNat, hg, LungSpec.getNat_coe]
   have hbytes : reqNat o.toJson "bytes" = .ok o.bytes := by
     have hg := obs_get (o := o) (k := "bytes") (v := (o.bytes : Json)) (by simp [Obs.fields])
-    simp [reqNat, hg, LeanRecords.getNat_coe]
+    simp [reqNat, hg, LungSpec.getNat_coe]
   have hms : reqNat o.toJson "ms" = .ok o.ms := by
     have hg := obs_get (o := o) (k := "ms") (v := (o.ms : Json)) (by simp [Obs.fields])
-    simp [reqNat, hg, LeanRecords.getNat_coe]
+    simp [reqNat, hg, LungSpec.getNat_coe]
   have hrsn_dec : decodeReason o.toJson = .ok o.reason := by
     have hg := obs_get (o := o) (k := "reason") (v := match o.reason with | some r => Json.str r.word | none => Json.null) (by simp [Obs.fields])
     cases hr : o.reason with
