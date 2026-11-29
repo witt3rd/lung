@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import VbmOrchestrator
 import LungSpec.Judge
 import LungSpec.JudgeRun
@@ -6,6 +6,7 @@ import LungSpec.JudgeShadow
 import LungSpec.JudgeSteps
 import LungSpec.OrchJudge
 import LungSpec.JsonBridge
+import LungSpec.JsonRead
 /-! # JudgeRound: what a judged round WOULD decide, and the one typed record it leaves
 
 **The cause this module names (found by reading the code; no `judgments.jsonl` was on the box that wrote it).** `LungSpec.OrchJudge.answerOf` turns the progress judgment into `VbmOrchestrator.JudgeAnswer`, which has three words: `progressing`,
@@ -25,7 +26,7 @@ probabilities present, `"judge":"unavailable"` and `"would_decide":"abstain"` is
 Pure: no I/O, no clock, no float, no regex, no word list. -/
 namespace LungSpec
 namespace JudgeRound
-open Lean
+open LeanJson.Compat
 
 /-- **A judgment read with its band kept.** -/
 inductive Reading where
@@ -135,10 +136,11 @@ theorem prob_readingOf (t : Judge.Thresholds) (j : Judge.Judgment) :
 
 /-- **The host profile's thresholds**: `judge_thresholds` with `lo_permille` and `hi_permille`; absent is the captain's default; present and not a band (or not two whole numbers) is `none`. -/
 def thresholdsOfProfile (prof : Option Json) : Option Judge.Thresholds :=
-  match prof.bind (fun p => JudgeRun.field? p "judge_thresholds") with
+  match prof.bind (fun p => (p.getObjVal? "judge_thresholds").toOption) with
   | none => some Judge.Thresholds.default
   | some j =>
-    match JudgeRun.natField? j "lo_permille", JudgeRun.natField? j "hi_permille" with
+    match (j.getObjVal? "lo_permille").toOption.bind (·.getNat?.toOption),
+          (j.getObjVal? "hi_permille").toOption.bind (·.getNat?.toOption) with
     | some lo, some hi => if lo < hi ∧ hi ≤ 1000 then some ⟨lo, hi⟩ else none
     | _, _ => none
 
@@ -196,7 +198,7 @@ def modelJson (t : Option Judge.Thresholds) (judge : VbmOrchestrator.JudgeAnswer
   | none => Json.null
   | some (asked, d) =>
     let r := shadowReading t d
-    Json.mkObj [("answers", JsonBridge.toLean (JudgeShadow.shadowJson asked 0 judge (some stateHash) JudgeShadow.Thresholds.default d)), ("reading", Json.str r.name), ("would_decide", Json.str r.decision.name)]
+    Json.mkObj [("answers", JudgeShadow.shadowJson asked 0 judge (some stateHash) JudgeShadow.Thresholds.default d), ("reading", Json.str r.name), ("would_decide", Json.str r.decision.name)]
 
 /-- The thresholds the record says were read. -/
 def thresholdsJson : Option Judge.Thresholds → Json
@@ -225,7 +227,7 @@ theorem roundBody_facts (f : Facts) (t : Option Judge.Thresholds) (j : Judge.Jud
     (roundBody f t j m e).getObjVal? "feedback_kind" = .ok (Json.str f.kind.name) ∧ (roundBody f t j m e).getObjVal? "spent_pico" = .ok (f.spent : Json) ∧
       (roundBody f t j m e).getObjVal? "task" = .ok (Json.str f.task) ∧ (roundBody f t j m e).getObjVal? "judge" = .ok (judgeJson t j e) := by
   refine ⟨?_, ?_, ?_, ?_⟩ <;>
-  exact LeanRecords.mkObj_get _ roundKeys rfl (by decide) (by simp)
+  exact Records.mkObj_get _ roundKeys rfl (by decide) (by simp)
 
 /-- **The record carries what the Judge would decide**, next to the event the machine was given. -/
 theorem judgeJson_fields (t : Option Judge.Thresholds) (j : Judge.Judgment) (e : VbmOrchestrator.JudgeAnswer) :
@@ -233,19 +235,19 @@ theorem judgeJson_fields (t : Option Judge.Thresholds) (j : Judge.Judgment) (e :
       (judgeJson t j e).getObjVal? "event" = .ok (Json.str (JudgeShadow.judgeName e)) ∧
       (judgeJson t j e).getObjVal? "reading" = .ok (Json.str (readingOfSetting t j).name) := by
   refine ⟨?_, ?_, ?_⟩ <;>
-  exact LeanRecords.mkObj_get _ ["permille", "reading", "would_decide", "event"] rfl (by decide) (by simp)
+  exact Records.mkObj_get _ ["permille", "reading", "would_decide", "event"] rfl (by decide) (by simp)
 
 /-- **Everything one judged round appends to the trail, in order**: the Judge's own record (`JudgeRun.record`), the decision model's record when it was asked (`JudgeShadow.recordOf`, joined by the state hash) and the round record. A list built here so
 the port only appends it. -/
 def trailOf (f : Facts) (t : Option Judge.Thresholds) (js : List (String × Judge.Judgment)) (u : JudgeRun.Usage) (model : Option (String × JudgeShadow.Decoded)) (event : VbmOrchestrator.JudgeAnswer) : List Json :=
   let judge := JudgeSteps.answerOfJudgments js
-  [JudgeRun.record "orchestrator" (some f.stateHash) js u]
-    ++ (model.map fun m => JsonBridge.toLean (JudgeShadow.recordOf m.1 f.round judge (some f.stateHash) JudgeShadow.Thresholds.default m.2)).toList
+  [JsonBridge.ofLean (JudgeRun.record "orchestrator" (some f.stateHash) js u)]
+    ++ (model.map fun m => JudgeShadow.recordOf m.1 f.round judge (some f.stateHash) JudgeShadow.Thresholds.default m.2).toList
     ++ [roundJson f t (OrchJudge.judgmentOf js OrchJudge.progress.key) model event]
 
 /-- **The round record is the last of the trail, and the Judge's own record the first**: the shadow's, when there is one, is between. -/
 theorem trailOf_shape (f : Facts) (t : Option Judge.Thresholds) (js : List (String × Judge.Judgment)) (u : JudgeRun.Usage) (model : Option (String × JudgeShadow.Decoded)) (e : VbmOrchestrator.JudgeAnswer) :
-    (trailOf f t js u model e).head? = some (JudgeRun.record "orchestrator" (some f.stateHash) js u) ∧
+    (trailOf f t js u model e).head? = some (JsonBridge.ofLean (JudgeRun.record "orchestrator" (some f.stateHash) js u)) ∧
       (trailOf f t js u model e).getLast? = some (roundJson f t (OrchJudge.judgmentOf js OrchJudge.progress.key) model e) ∧
       (trailOf f t js u model e).length = 2 + model.isSome.toNat := by
   cases model <;> simp [trailOf, Bool.toNat]
@@ -266,7 +268,7 @@ def endJson (task : String) (o : VbmWork.Outcome) (landed : Option String) (roun
 theorem endBody_fields (task : String) (o : VbmWork.Outcome) (l : Option String) (r s : Nat) :
     (endBody task o l r s).getObjVal? "task" = .ok (Json.str task) ∧ (endBody task o l r s).getObjVal? "outcome" = .ok (Json.str o.tag.name) := by
   refine ⟨?_, ?_⟩ <;>
-  exact LeanRecords.mkObj_get _ ["task", "outcome", "kind", "landed", "rounds", "spent_pico"] rfl (by decide) (by simp)
+  exact Records.mkObj_get _ ["task", "outcome", "kind", "landed", "rounds", "spent_pico"] rfl (by decide) (by simp)
 
 /-! ## Non-vacuity -/
 
@@ -301,7 +303,7 @@ example : (shadowReading none (.ok JudgeShadow.sampleAnswer)) = .unreached := rf
 def sampleFacts : Facts := ⟨"t1", 2, .checksFailed, 4495500000, "h"⟩
 example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} none .unavailable).length = 2 := by decide +kernel
 example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} (some ("m", .ok JudgeShadow.sampleAnswer)) .unavailable).length = 3 := by decide +kernel
-example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} none .unavailable).head? = some (JudgeRun.record "orchestrator" (some "h") [(OrchJudge.progress.key, .answer 330)] {}) :=
+example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} none .unavailable).head? = some (JsonBridge.ofLean (JudgeRun.record "orchestrator" (some "h") [(OrchJudge.progress.key, .answer 330)] {})) :=
   (trailOf_shape _ _ _ _ _ _).1
 example : (roundBody sampleFacts (some Judge.Thresholds.default) (.answer 330) none .unavailable).getObjVal? "feedback_kind" = .ok (Json.str "checksFailed") :=
   (roundBody_facts _ _ _ _ _).1

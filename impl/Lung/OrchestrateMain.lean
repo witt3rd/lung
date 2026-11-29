@@ -56,7 +56,7 @@ def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : I
     report := fun o l => do
       let spent ← prev.get
       -- the task's one end record, beside its round records (`LungSpec.JudgeRound.endJson`); a trail that cannot be written is not a reason to fail the report
-      judge.trail.forM (Lung.Judge.appendRecord · (LungSpec.JudgeRound.endJson sp.agent.taskId o l (← rounds.get) spent))
+      judge.trail.forM (Lung.Judge.appendRecord · (LungSpec.JsonBridge.toLean (LungSpec.JudgeRound.endJson sp.agent.taskId o l (← rounds.get) spent)))
       IO.println (LungSpec.OrchestrateMainRead.reportLine o l spent (← rounds.get) (← totals sp.agent.journal (some s!"{sp.agent.scratch}/home")) (← commit.get))
     external := pure (LungSpec.OrchestrateMainRead.externalEvent sp.deadlineMs (← nowMs))
     trace := fun a e ms => do

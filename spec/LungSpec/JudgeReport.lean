@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.JudgeRound
 import LungSpec.JudgeRun
 import LungSpec.CliPlan
@@ -16,7 +16,7 @@ numbers next to each other are the cost of promotion. Reading a line is parsing 
 Pure: no I/O, no clock, no float, no numeric limit. -/
 namespace LungSpec
 namespace JudgeReport
-open Lean
+open LeanJson.Compat
 
 /-- What became of a task. -/
 inductive Fate where
@@ -47,27 +47,31 @@ structure End where
   landed : Bool
   deriving DecidableEq, Repr
 
+private def field? (j : Json) (k : String) : Option Json := (j.getObjVal? k).toOption
+private def strField? (j : Json) (k : String) : Option String := (field? j k).bind fun x => x.getStr?.toOption
+private def natField? (j : Json) (k : String) : Option Nat := (field? j k).bind fun x => x.getNat?.toOption
+
 /-- The `would_decide` of a part of the record (`judge` or `decision_model`), if the part is an object that has one. -/
 def wouldOf (j : Json) (part : String) : Option JudgeRound.Decision :=
-  (JudgeRun.field? j part).bind fun p => (JudgeRun.strField? p "would_decide").bind JudgeRound.Decision.ofName?
+  (field? j part).bind fun p => (strField? p "would_decide").bind JudgeRound.Decision.ofName?
 
 /-- **A judged round**, read from a trail line: only a `{"round": {...}}` line with its task, round and kind is one. -/
 def rowOf (j : Json) : Option Row :=
-  (JudgeRun.field? j "round").bind fun b =>
-    (JudgeRun.strField? b "task").bind fun task =>
-      (JudgeRun.natField? b "round").bind fun round =>
-        (JudgeRun.strField? b "feedback_kind").map fun kind =>
+  (field? j "round").bind fun b =>
+    (strField? b "task").bind fun task =>
+      (natField? b "round").bind fun round =>
+        (strField? b "feedback_kind").map fun kind =>
           { task, round, kind, judge := wouldOf b "judge", model := wouldOf b "decision_model" }
 
 /-- **A task's end**, read from a trail line: only a `{"end": {...}}` line with its task and outcome is one. -/
 def endOf (j : Json) : Option End :=
-  (JudgeRun.field? j "end").bind fun b =>
-    (JudgeRun.strField? b "task").bind fun task =>
-      (JudgeRun.strField? b "outcome").map fun outcome =>
-        { task, outcome, kind := JudgeRun.strField? b "kind", landed := (JudgeRun.strField? b "landed").isSome }
+  (field? j "end").bind fun b =>
+    (strField? b "task").bind fun task =>
+      (strField? b "outcome").map fun outcome =>
+        { task, outcome, kind := strField? b "kind", landed := (strField? b "landed").isSome }
 
 /-- **A line that is not a round is not read.** -/
-theorem rowOf_none (j : Json) (h : JudgeRun.field? j "round" = none) : rowOf j = none := by simp [rowOf, h]
+theorem rowOf_none (j : Json) (h : (j.getObjVal? "round").toOption = none) : rowOf j = none := by simp [rowOf, field?, h]
 
 /-- **The fate an end states**: a landing is `landed`; a block is its kind; any other end is `other`. -/
 def fateOf (e : End) : Fate :=

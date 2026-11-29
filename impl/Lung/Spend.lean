@@ -119,7 +119,7 @@ def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent 
       | none => pure (judgments none)
       | some bound => do
         let st' := state intent step.account.spent st.allowance recent
-        let reply ← Lung.Judge.send cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (some st') questions)
+        let reply ← Lung.Judge.send cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (some (JsonBridge.ofLean st')) questions)
         -- the audit record of this call, as `lung-agent judge` writes it: the set's name, the answers, the usage and the
         -- hash of the state (never the state itself). A failed append is ignored (a read-only home must not turn a good
         -- judgement into a failed one), and the record is written whether the reply decoded or not

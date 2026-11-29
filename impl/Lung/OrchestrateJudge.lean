@@ -69,7 +69,7 @@ def askWith (combine : List (String × LungSpec.Judge.Judgment) → LungSpec.Jud
   let event := combine js (LungSpec.JudgeRound.decodedOf shadow)
   -- the trail: the Judge's record, the decision model's when it was asked, and ONE typed round record (`LungSpec.JudgeRound.trailOf`)
   c.trail.forM fun t =>
-    (LungSpec.JudgeRound.trailOf ⟨c.taskId, round, fb.kind, spent, h⟩ c.thresholds js (LungSpec.JudgeSteps.usageOfReply reply) shadow event).forM (Lung.Judge.appendRecord t)
+    (LungSpec.JudgeRound.trailOf ⟨c.taskId, round, fb.kind, spent, h⟩ c.thresholds js (LungSpec.JudgeSteps.usageOfReply reply) shadow event).forM (fun j => Lung.Judge.appendRecord t (LungSpec.JsonBridge.toLean j))
   pure (.judged event)
 
 /-- **Ask the decision model**, and decide with the spec's table. `task` is the item's intent; `fb` the failure the last round was given (carried whole); `spent` the task's picodollars so far. The shadow, when the profile turns it on, is recorded and
@@ -78,7 +78,7 @@ def ask (c : Config) (task : String) (round : Nat) (fb : Feedback) (spent : Nat)
   askWith LungSpec.JudgeShadow.decisionOf c task round fb spent
 
 /-- The host profile's JSON, or none when it cannot be read or is not JSON (then the shadow is OFF). -/
-def readProfile : IO (Option Lean.Json) := do
+def readProfile : IO (Option LeanJson.Compat.Json) := do
   let path := LungSpec.RouteRead.profilePath (← IO.getEnv "LUNG_HOST_PROFILE") (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")
   pure ((← Lung.Judge.readText? path).bind LungSpec.JudgeRead.parseJson)
 
@@ -87,7 +87,7 @@ def configFromEnv (taskId : String) : IO Config := do
   let cfg ← Lung.Judge.config
   let prof ← readProfile
   pure { model := cfg.model, url := cfg.url, key := cfg.key, bound := LungSpec.SpendRead.bound cfg.deadline, trail := some (← Lung.Spend.trail),
-         shadowModel := LungSpec.JudgeShadow.modelOfProfile (prof.map LungSpec.JsonBridge.ofLean),
+         shadowModel := LungSpec.JudgeShadow.modelOfProfile prof,
          thresholds := LungSpec.JudgeRound.thresholdsOfProfile prof, taskId }
 
 end Lung.OrchestrateJudge
