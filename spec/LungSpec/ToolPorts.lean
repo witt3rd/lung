@@ -1,5 +1,5 @@
-import Lean.Data.Json
-import LungSpec.JsonBridge
+import LeanJson.Compat
+import LungSpec.JsonRead
 /-! # The tool ports' words: what a port's arguments say, what `recall` answers and what a verb port logs, as functions (glue F2b)
 
 A tool is a port (decision 0007 section 11): a name, the schema the model sees, a cheap check that the arguments fit, and a runner. `Lung.Ports` built the three ports and decided, in I/O code, what each
@@ -16,8 +16,9 @@ function. The handler holds the store, runs the Python in the jail or calls the 
 What is **not** proved: that the model's arguments fit the schema (the machine refuses what does not, `valid`), that the Python ran in the jail, that the fleet's verb did what it answered (`Lung.Fleet`, `Lung.Chief`).
 `impl/Lung/ToolPortsCheck.lean` pins every function against the handler code it replaced. -/
 namespace LungSpec.ToolPorts
-open Lean LungSpec
-open LungSpec.LeanRecords (jstr jnat jreq mkObj_get jstr_of jreq_of jnat_of)
+open LeanJson.Compat LungSpec
+open LungSpec (jstr jnat jreq)
+open LungSpec.Records (mkObj_get jstr_of jreq_of jnat_of)
 
 /-! ### The names -/
 

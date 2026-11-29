@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec
 /-! # MemoryRun: what the memory handler does with the provider's bytes, as functions (slice 6 of the Prospecta-as-memory plan)
 
@@ -18,7 +18,7 @@ every decision between "the bytes of a request" and "the typed outcome of a reca
 
 A leaf: this module imports the umbrella, so the umbrella does not import it; `lung-agent` links it through `Lung.Memory` (slice 7). NOT proved: that the substrate writes the tagged error for the failure it saw (the C boundary,
 H4), that the provider's order is its ranking, that the provider reports a bank, a source or its retention truthfully (a confidentiality assumption of the trust ledger). No limit of ours on any text. Pure: no I/O, no heuristic. -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.MemoryRun
 open LungSpec.MemoryWire (Record Reason Request RetainOutcome RecallReply RetainReply Attestation settleRetain decodeText decodeRetain)
@@ -140,7 +140,7 @@ def recallReplyOf : Except String String → RecallReply
 def retainReplyOf : Except String String → RetainReply
   | .ok body =>
     match Json.parse body with
-    | .ok j => decodeRetain j
+    | .ok j => decodeRetain (JsonBridge.toLean j)
     | .error _ => ⟨.unavailable .malformed, .unattested⟩
   | .error e => ⟨.unavailable (reasonOfError e), .unattested⟩
 
@@ -252,7 +252,7 @@ theorem askOutcome_error (c : Config) (rs : List (Except String String)) (e : St
   | some r => exact ⟨r, by simp⟩
 
 /-- **A body that is not JSON is `unavailable malformed`**, as a recall's only reply. -/
-theorem askOutcome_garbage (c : Config) (s e : String) (h : Json.parse s = .error e) : askOutcome c [.ok s] = MemoryWire.Outcome.unavailable .malformed := by
+theorem askOutcome_garbage (c : Config) (s e : String) (h : Lean.Json.parse s = .error e) : askOutcome c [.ok s] = MemoryWire.Outcome.unavailable .malformed := by
   simp [askOutcome, recallOutcome, MemoryPlan.combine, recallReplyOf, MemoryWire.decodeText_error s e h, MemoryWire.bad, lookupOf, MemoryPlan.settleLookup,
     MemoryWire.settle, MemoryPlan.Lookup.outcome, MemoryPlan.Lookup.reason?]
 

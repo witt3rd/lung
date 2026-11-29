@@ -151,7 +151,7 @@ def toolClauses (m : Mutant) : IO (List String) := do
   let retain := Lung.Memory.retainPort conn (cfg) "run-t" count put append (hookRuns.modify (· + 1))
   let q (k v : String) : String := (Json.mkObj [(k, v)]).compress
   -- declared names and arguments that fail closed
-  bad := chk "tool-names" (search.name == "memory_search" && retain.name == "memory_retain" && LungSpec.ToolPorts.schemaName search.schema == search.name && LungSpec.ToolPorts.schemaName retain.schema == retain.name) bad
+  bad := chk "tool-names" (search.name == "memory_search" && retain.name == "memory_retain" && LungSpec.ToolPorts.schemaName (LungSpec.JsonBridge.ofLean search.schema) == search.name && LungSpec.ToolPorts.schemaName (LungSpec.JsonBridge.ofLean retain.schema) == retain.name) bad
   bad := chk "args-fail-closed" (search.valid (Json.mkObj [("query", "x")]) && !search.valid (Json.mkObj []) && !search.valid (Json.mkObj [("query", "")]) && retain.valid (Json.mkObj [("text", "x")]) && !retain.valid (Json.mkObj [("query", "x")])) bad
   -- a retain writes once, under the note's key and the run's name, journals the intent after the text and before the terminal record, and says retained
   let (ran1, line1) ← retain.run (q "text" "the build host is mcfeely")

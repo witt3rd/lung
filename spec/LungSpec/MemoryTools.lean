@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec
 import LungSpec.ToolPorts
 import LungSpec.InterpPlan
@@ -27,11 +27,11 @@ it reads the bearer, posts, stores a text and appends a record.
 
 NOT proved: that the handler performs this (`Lung.MemoryCheck` runs the ports against a fake provider with mutants; `scripts/test_core_recover.sh` runs the real binary against the mock provider), that the provider reports a bank truthfully or keeps what it acknowledges
 (the trust ledger, `module:Lung.Memory`), that a model obeys a quotation as data. Pure: no I/O, no heuristic. A leaf like `MemoryRun`: nothing imports it but the handler. -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.MemoryTools
 open LungSpec LungSpec.MemoryWire LungSpec.MemoryPlan LungSpec.MemoryWiring LungSpec.MemoryRun LungSpec.MemoryRetain
-open LungSpec.LeanRecords (mkObj_get)
+open LungSpec.Records (mkObj_get)
 
 def searchName : String := "memory_search"
 def retainName : String := "memory_retain"
@@ -83,8 +83,16 @@ theorem toolsOf_on {α : Type} (w : Option Wiring) (search retain : Wiring → �
 
 /-! ## What the model sees, and what the arguments say -/
 
+private def strArg (j : Json) (k : String) : Option String :=
+  match j.getObjVal? k with
+  | .ok (.str s) => some s
+  | _ => none
+
+private theorem strArg_of {j : Json} {k s : String} (h : j.getObjVal? k = .ok (.str s)) : strArg j k = some s := by
+  simp [strArg, h]
+
 /-- A non-empty text under a key of the arguments; an absent key, a number, an object or the empty text is none. -/
-def textArg (j : Json) (k : String) : Option String := (str j k).filter (· ≠ "")
+def textArg (j : Json) (k : String) : Option String := (strArg j k).filter (· ≠ "")
 
 def queryKey : String := "query"
 def textKey : String := "text"
@@ -108,11 +116,11 @@ theorem textOf_of (args : String) (j : Json) (hp : Json.parse args = .ok j) : te
 
 /-- **A query is what the arguments say, whole**: any non-empty text, of any length, is a query (no bound of ours). -/
 theorem textArg_of (j : Json) (k s : String) (h : j.getObjVal? k = .ok (.str s)) (hs : s ≠ "") : textArg j k = some s := by
-  simp [textArg, str_of h, hs]
+  simp [textArg, strArg_of h, hs]
 
 /-- **Fail closed**: an absent key, an empty text, or a value that is not text is no argument. -/
-theorem textArg_absent (j : Json) (k e : String) (h : j.getObjVal? k = .error e) : textArg j k = none := by simp [textArg, str, h]
-theorem textArg_empty (j : Json) (k : String) (h : j.getObjVal? k = .ok (.str "")) : textArg j k = none := by simp [textArg, str_of h]
+theorem textArg_absent (j : Json) (k e : String) (h : j.getObjVal? k = .error e) : textArg j k = none := by simp [textArg, strArg, h]
+theorem textArg_empty (j : Json) (k : String) (h : j.getObjVal? k = .ok (.str "")) : textArg j k = none := by simp [textArg, strArg_of h]
 
 /-- Non-vacuity of the decoder: a good argument object is valid and read whole, an empty, a numeric and a missing one are not. -/
 example : searchValid (Json.mkObj [(queryKey, "what did we decide?")]) = true ∧ textArg (Json.mkObj [(queryKey, "what did we decide?")]) queryKey = some "what did we decide?" := by decide +kernel
@@ -171,7 +179,7 @@ theorem searchReply_found (rs : List Record) :
 def toolUnavailableKind : String := "memory.tool_unavailable"
 
 /-- The record of a tool call that failed, with its typed reason: the model sees the fixed line, the operator and the journal see this (the provider's `detail` included). -/
-def toolUnavailableRec (tool : String) (r : Reason) : Entry := .record toolUnavailableKind (Json.mkObj (("tool", Json.str tool) :: r.fields)).compress
+def toolUnavailableRec (tool : String) (r : Reason) : Entry := .record toolUnavailableKind (Json.mkObj (("tool", Json.str tool) :: r.fields.map (fun p => (p.1, JsonBridge.ofLean p.2)))).compress
 
 /-- The one line on standard error for a failed tool call, the recall's `[memory] not consulted: <reason>[: <detail>]` with the tool named. -/
 def sayToolFailure (tool : String) (r : Reason) : String := s!"[memory] {tool} failed: {r.say}"
@@ -187,7 +195,7 @@ theorem toolFailure_unavailable (tool : String) (r : Reason) : toolFailure tool 
 /-- Words and fields: the provider's detail is in the line and in the record; no detail is the line and the fields of the reason alone. -/
 example : sayToolFailure searchName ⟨.scope, "unknown bank: nope"⟩ = "[memory] memory_search failed: scope: unknown bank: nope" := by decide +kernel
 example : sayToolFailure retainName .transport = "[memory] memory_retain failed: transport" := by decide +kernel
-example : (("tool", Json.str searchName) :: (Reason.transport).fields).map Prod.fst = ["tool", "reason"] ∧ (("tool", Json.str searchName) :: (Reason.scope).fields).length = 2 := by decide +kernel
+example : (("tool", Json.str searchName) :: (Reason.transport).fields.map (fun p => (p.1, JsonBridge.ofLean p.2))).map Prod.fst = ["tool", "reason"] ∧ (("tool", Json.str searchName) :: (Reason.scope).fields.map (fun p => (p.1, JsonBridge.ofLean p.2))).length = 2 := by decide +kernel
 
 /-- **A failed search is one fixed line**, typed, with no provider text in it. -/
 theorem searchReply_unavailable (r : Reason) : searchReply (MemoryWire.Outcome.unavailable r) = (false, s!"(memory was not consulted: {r.word})") := rfl

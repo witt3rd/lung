@@ -55,8 +55,8 @@ is the spec's (`MemoryTools.search`, `retainCall`); the port reads the bearer, p
 /-- **`memory_search`**: the attached banks asked for the query (`MemoryTools.search`), the outcome the spec settles, rendered in the recall's fence. `conn` makes the call (`connect`: the bearer read when the tool runs, never before). -/
 def searchPort (conn : IO Post) (c : MemoryPlan.Config) (append : Entry → IO Unit) : Lung.Ports.ToolPort where
   name := MemoryTools.searchName
-  schema := MemoryTools.searchSchema
-  valid := MemoryTools.searchValid
+  schema := LungSpec.JsonBridge.toLean MemoryTools.searchSchema
+  valid j := MemoryTools.searchValid (LungSpec.JsonBridge.ofLean j)
   run args := do
     try MemoryTools.search (← conn) append IO.eprintln c args
     catch _ => pure (false, MemoryTools.failedLine)
@@ -66,8 +66,8 @@ the run's own (the text stored, the journal's records), `hook` is the interprete
 def retainPort (conn : IO Post) (c : MemoryPlan.Config) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
     (append : Entry → IO Unit) (hook : IO Unit) : Lung.Ports.ToolPort where
   name := MemoryTools.retainName
-  schema := MemoryTools.retainSchema
-  valid := MemoryTools.retainValid
+  schema := LungSpec.JsonBridge.toLean MemoryTools.retainSchema
+  valid j := MemoryTools.retainValid (LungSpec.JsonBridge.ofLean j)
   run args := do
     try MemoryTools.retainCall store append (do count.modify (· + 1); hook) (← conn) IO.eprintln c runId (← count.get) args
     catch _ => pure (false, MemoryTools.failedLine)

@@ -395,7 +395,7 @@ def tools : Json := Json.arr #[sendSchema, outcomeSchema]
 def toolNames : List String := ["send", "outcome"]
 
 /-- The declared set names exactly `toolNames`, in order. -/
-theorem tools_names : ToolPorts.portNames (JsonBridge.toLean tools) = toolNames := by decide +kernel
+theorem tools_names : ToolPorts.portNames tools = toolNames := by decide +kernel
 
 /-- The names a schema lists as required. -/
 def requiredOf (schema : Json) : List String :=

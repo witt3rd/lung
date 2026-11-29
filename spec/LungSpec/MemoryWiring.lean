@@ -104,7 +104,7 @@ structure Wiring where
 
 /-- The wiring of a profile: the first key that is wrong refuses. The write bank is the profile's, when it names one (slice 8). -/
 def wiringOf (prof : Json) : Except String Wiring := do
-  let settings ← settingsOf prof
+  let settings ← settingsOf (JsonBridge.ofLean prof)
   let banks ← banksOf prof
   let zdr ← zdrOf prof
   let writeBank ← writeBankOf prof banks
@@ -123,7 +123,7 @@ theorem writeBankOf_attached (prof : Json) (banks : List String) (b : String) (h
 /-- **A write bank is an attached bank**: whatever the profile, a wiring that was made has a write bank only among its banks. -/
 theorem wiringOf_write_attached (prof : Json) (w : Wiring) (h : wiringOf prof = .ok w) (b : String) (hb : w.config.writeBank = some b) : b ∈ w.config.banks := by
   unfold wiringOf at h
-  cases h1 : settingsOf prof with
+  cases h1 : settingsOf (JsonBridge.ofLean prof) with
   | error e => simp [h1, bind, Except.bind] at h
   | ok s =>
     cases h2 : banksOf prof with
@@ -349,7 +349,7 @@ theorem banks_profile_accepted :
     simp only [JsonBridge.toLeanObj.eq_2, JsonBridge.toLeanObj.eq_1, JsonBridge.toLean.eq_5, JsonBridge.toLean.eq_4,
       JsonBridge.toLean.eq_3, JsonBridge.toLean.eq_2, JsonBridge.toLeanArr.eq_2, JsonBridge.toLeanArr.eq_1,
       JsonBridge.numToLean]
-    rfl
+    decide +kernel
   · rw [ha2]
     have hp : MemoryBanks.profileJson { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false }
           ⟨["lung-class-coder", "lung-domain-lung", "cookie"], "lung-domain-lung"⟩ =
@@ -363,6 +363,6 @@ theorem banks_profile_accepted :
     rw [JsonBridge.toLean.eq_6]
     simp only [JsonBridge.toLeanObj.eq_2, JsonBridge.toLeanObj.eq_1, JsonBridge.toLean.eq_5, JsonBridge.toLean.eq_4,
       JsonBridge.toLean.eq_2, JsonBridge.toLeanArr.eq_2, JsonBridge.toLeanArr.eq_1]
-    rfl
+    decide +kernel
 
 end LungSpec.MemoryWiring

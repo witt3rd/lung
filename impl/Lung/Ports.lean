@@ -22,13 +22,13 @@ structure ToolPort where
 
 instance : Inhabited ToolPort := ⟨{ name := "", schema := Json.null, valid := fun _ => false, run := fun _ => pure (false, "") }⟩
 
-def schemaName (entry : Json) : String := LungSpec.ToolPorts.schemaName entry
+def schemaName (entry : Json) : String := LungSpec.ToolPorts.schemaName (LungSpec.JsonBridge.ofLean entry)
 
 /-- The one native tool of a coder: Python in the jail. -/
 def pythonPort (sb : Lung.Py.Sandbox) (stop : IO.Ref (Option VbmWork.Outcome)) : ToolPort where
   name := "python"
-  schema := LungSpec.ToolPorts.firstDeclared (LungSpec.JsonBridge.toLean Lung.Native.tools)
-  valid := LungSpec.ToolPorts.pyValid
+  schema := LungSpec.JsonBridge.toLean (LungSpec.ToolPorts.firstDeclared Lung.Native.tools)
+  valid j := LungSpec.ToolPorts.pyValid (LungSpec.JsonBridge.ofLean j)
   run args := do
     let r ← sb.strike (LungSpec.ToolPorts.pyCode args)
     -- the first write the jail refuses, read from the strike's STRUCTURE (its uncaught exception, a failed command's output), never from text that quotes the words: the spec's report ends the run (`Interp.drive`)
@@ -59,8 +59,8 @@ one is bounded at admission, not here). Every profile has it: context management
 is answered is `LungSpec.ToolPorts`. -/
 def recallPort (store : IO.Ref (Array String)) : ToolPort where
   name := "recall"
-  schema := LungSpec.ToolPorts.recallSchema
-  valid := LungSpec.ToolPorts.recallValid
+  schema := LungSpec.JsonBridge.toLean LungSpec.ToolPorts.recallSchema
+  valid j := LungSpec.ToolPorts.recallValid (LungSpec.JsonBridge.ofLean j)
   run args := do
     let h := LungSpec.ToolPorts.recallArgs args
     pure (LungSpec.ToolPorts.readBack (← store.get) h)

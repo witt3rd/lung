@@ -5,7 +5,7 @@ The theorems say the whole stored text is served exactly for a handle that exist
 `pythonPort` and `verbPorts`. This suite writes that code out as it stands (`old*`: the oracle) and compares the spec over stored texts of every length that matters (empty, a character, the length a
 page used to be, several of them, text outside ASCII), handles that exist and handles that do not, arguments that fit and arguments that do not. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.ToolPortsCheck
-open Lean LungSpec.ToolPorts
+open LeanJson.Compat LungSpec.ToolPorts
 
 /-- `recallPort`'s runner, over the stored texts: the handle, and the whole text it names. -/
 def oldRecall (st : Array String) (args : String) : Bool × String :=
