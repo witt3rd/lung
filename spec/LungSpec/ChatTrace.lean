@@ -162,7 +162,7 @@ def usageBody (prices : Option Spend.Prices) (n : CallNumbers.Call) : Body :=
 
 /-- The record of a usage: one `usage` event; remembers the reasoning count for the `thinking` that follows. -/
 def usageRec (c : Ctx) (j : String) : Ctx × List Body :=
-  match (Json.parse j).toOption.bind CallNumbers.Call.ofJson with
+  match (LeanJson.Compat.Json.parse j).toOption.bind CallNumbers.Call.ofJson with
   | some n => ({ c with reasoning := n.reasoning }, [usageBody c.prices n])
   | none => (c, [])
 
@@ -435,7 +435,7 @@ theorem resume (prices : Option Spend.Prices) (rs ss : List Entry) :
 /-- A usage record never makes an end body. -/
 theorem usageRec_not_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ (usageRec c j).2) : b.isEnd = false := by
   unfold usageRec at hb
-  cases h : (Json.parse j).toOption.bind CallNumbers.Call.ofJson with
+  cases h : (LeanJson.Compat.Json.parse j).toOption.bind CallNumbers.Call.ofJson with
   | none => rw [h] at hb; simp at hb
   | some n =>
     rw [h] at hb

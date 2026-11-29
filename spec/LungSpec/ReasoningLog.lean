@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 import LungSpec.Codec
 import LungSpec.CallNumbers
 import LungSpec.ReasoningText
@@ -17,7 +17,8 @@ reads it: it is no block of the context, no event, no handle in the store, so th
 * **How long it lives** is `LungSpec.ReasoningTier`.
 
 What is **not** proved: that the hash function is SHA-256 (the substrate's, a boundary), that the file written is the text (the handler), that the archive host keeps the bytes. -/
-open Lean LungSpec.Records
+open Lean
+open LungSpec.LeanRecords (jstr jnat jnat_of)
 
 namespace LungSpec.ReasoningLog
 
@@ -34,26 +35,26 @@ def Rec.toJson : Rec → Json
   | .absent => Json.mkObj [("s", "absent")]
 
 def Rec.ofJson (j : Json) : Option Rec :=
-  match jstr j "s" with
-  | "stored" => some (.stored (jstr j "h") (jnat j "n"))
+  match LeanRecords.jstr j "s" with
+  | "stored" => some (.stored (LeanRecords.jstr j "h") (LeanRecords.jnat j "n"))
   | "absent" => some .absent
   | _ => none
 
-theorem jstr_of {j : Json} {k : String} {s : String} (h : j.getObjVal? k = .ok (Json.str s)) : jstr j k = s := by
-  simp [jstr, h, Json.getStr?, Except.toOption, pure, Except.pure]
+theorem jstr_of {j : Json} {k : String} {s : String} (h : j.getObjVal? k = .ok (Json.str s)) : LeanRecords.jstr j k = s :=
+  LeanRecords.jstr_of h
 
 theorem rec_roundtrip (r : Rec) : Rec.ofJson r.toJson = some r := by
   cases r with
   | stored h b =>
     have g : ∀ {k : String} {v : Json}, (k, v) ∈ [("s", Json.str "stored"), ("h", Json.str h), ("n", (b : Json))] →
-        (Rec.toJson (.stored h b)).getObjVal? k = .ok v := fun hm => Records.mkObj_get _ ["s", "h", "n"] rfl (by decide) hm
+        (Rec.toJson (.stored h b)).getObjVal? k = .ok v := fun hm => LeanRecords.mkObj_get _ ["s", "h", "n"] rfl (by decide) hm
     have e0 : (Rec.toJson (.stored h b)).getObjVal? "s" = .ok (Json.str "stored") := g (by simp)
     have e1 : (Rec.toJson (.stored h b)).getObjVal? "h" = .ok (Json.str h) := g (by simp)
     have e2 : (Rec.toJson (.stored h b)).getObjVal? "n" = .ok (b : Json) := g (by simp)
-    simp [Rec.ofJson, jstr_of e0, jstr_of e1, jnat_of e2]
+    simp [Rec.ofJson, jstr_of e0, jstr_of e1, LeanRecords.jnat_of e2]
   | absent =>
     have g : ∀ {k : String} {v : Json}, (k, v) ∈ [("s", Json.str "absent")] →
-        (Rec.toJson .absent).getObjVal? k = .ok v := fun hm => Records.mkObj_get _ ["s"] rfl (by decide) hm
+        (Rec.toJson .absent).getObjVal? k = .ok v := fun hm => LeanRecords.mkObj_get _ ["s"] rfl (by decide) hm
     have e0 : (Rec.toJson .absent).getObjVal? "s" = .ok (Json.str "absent") := g (by simp)
     simp [Rec.ofJson, jstr_of e0]
 

@@ -129,7 +129,7 @@ def stateOf (task failure : String) (round spent : Nat) : Lean.Json :=
 /-- **The state carries the failure whole**, under `failure`. -/
 theorem stateOf_failure (task failure : String) (round spent : Nat) :
     (stateOf task failure round spent).getObjVal? "failure" = .ok (Lean.Json.str failure) := by
-  have := Records.mkObj_get [(taskKey.name, Lean.Json.str task), (failureKey.name, Lean.Json.str failure), (roundKey.name, Lean.Json.str (toString round)), (spentKey.name, Lean.Json.str (Money.toDecimal spent))]
+  have := LeanRecords.mkObj_get [(taskKey.name, Lean.Json.str task), (failureKey.name, Lean.Json.str failure), (roundKey.name, Lean.Json.str (toString round)), (spentKey.name, Lean.Json.str (Money.toDecimal spent))]
     ["task", "failure", "round", "spent"] rfl (by decide) (k := "failure") (v := Lean.Json.str failure) (by simp [failureKey])
   exact this
 

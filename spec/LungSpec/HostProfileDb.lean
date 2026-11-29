@@ -1,6 +1,6 @@
 import Lean.Data.Json
 import LungSpec.HostCredentials
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 import LungSpec.QueueCli
 import LungSpec.RegisterView
 import LungSpec.RepoUrl
@@ -37,7 +37,7 @@ namespace LungSpec.HostProfileDb
 
 open Lean
 open LungSpec.HostCredentials (isSafeWord launcherSafe BindingKind CredentialBinding)
-open LungSpec.Records (mkObj_get)
+open LungSpec.LeanRecords (mkObj_get)
 
 /-- Typed refusal reasons for `HostProfileRow.ofJson`, naming the offending field. -/
 inductive Refusal where

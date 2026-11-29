@@ -2,7 +2,7 @@ import Lean.Data.Json
 import LungSpec.Policy
 import LungSpec.SpendRun
 import LungSpec.CacheMark
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 import LungSpec.WireReply
 /-! # The limits of a run, and where each comes from, as functions (glue F1a: `Lung.Limits`'s deciding code)
 
@@ -25,7 +25,7 @@ fails is no window (the handler's `try`). `impl/Lung/LimitsCheck.lean` pins ever
 set_option maxHeartbeats 1000000
 
 namespace LungSpec.RunLimits
-open Lean LungSpec LungSpec.Records
+open Lean LungSpec LungSpec.LeanRecords
 open VbmLlm.OpenAI (Usage)
 
 /-! ### The limits -/
@@ -158,7 +158,7 @@ def Limits.toJson (l : Limits) : Json := Json.mkObj l.fields
 
 /-- A key of a header reads back its value, when the keys are distinct. -/
 theorem Limits.get {l : Limits} {k : String} {v : Json} (hm : (k, v) ∈ l.fields) : l.toJson.getObjVal? k = .ok v :=
-  Records.mkObj_get l.fields Limits.keys (by simp [Limits.fields, Limits.keys]) (by decide) hm
+  LeanRecords.mkObj_get l.fields Limits.keys (by simp [Limits.fields, Limits.keys]) (by decide) hm
 
 /-- **The header's allowance is the run's**: the number a `spend` object carries under `allowance_pico` reads back as
 exactly the picodollars the settings hold. -/

@@ -1,7 +1,7 @@
 import Lean.Data.Json
 import VbmOrchestrator
 import LungSpec.Money
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 import LungSpec.Judge
 import LungSpec.JudgeRun
 import LungSpec.JudgeSteps
@@ -99,12 +99,12 @@ def requestBody (model : String) (f : Facts) : String := (requestJson model f).c
 
 /-- The request names the model it was given. -/
 theorem requestJson_model (model : String) (f : Facts) : (requestJson model f).getObjVal? "model" = .ok (Json.str model) :=
-  Records.mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
+  LeanRecords.mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
 
 /-- **The request's `state` is exactly the state strings** (so the failure text is in the body, unchanged). -/
 theorem requestJson_state (model : String) (f : Facts) :
     (requestJson model f).getObjVal? "state" = .ok (Json.arr ((stateTexts f).map Json.str).toArray) :=
-  Records.mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
+  LeanRecords.mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
 
 /-! ## The answer: typed, in millionths, or a refusal that names the field -/
 
@@ -543,7 +543,7 @@ theorem record_refused (asked : String) (round : Nat) (judge : VbmOrchestrator.J
     (shadowJson asked round judge h t (.refused r)).getObjVal? "would_decide" = .ok (Json.str "stuck") ∧
     (shadowJson asked round judge h t (.refused r)).getObjVal? "converging_millionths" = .ok Json.null := by
   refine ⟨?_, ?_, ?_⟩ <;>
-  exact Records.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
+  exact LeanRecords.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
     rfl (by decide) (by simp [wouldDecide, Verdict.name])
 
 /-- **An answer is recorded with its decoded numbers**, and no refusal. -/
@@ -551,14 +551,14 @@ theorem record_ok (asked : String) (round : Nat) (judge : VbmOrchestrator.JudgeA
     (shadowJson asked round judge h t (.ok a)).getObjVal? "converging_millionths" = .ok (a.converging : Json) ∧
     (shadowJson asked round judge h t (.ok a)).getObjVal? "refused" = .ok Json.null := by
   refine ⟨?_, ?_⟩ <;>
-  exact Records.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
+  exact LeanRecords.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
     rfl (by decide) (by simp)
 
 /-- **The record names the Judge's own answer beside the shadow's**, so the two can be compared with what happened later. -/
 theorem record_judge (asked : String) (round : Nat) (judge : VbmOrchestrator.JudgeAnswer) (h : Option String) (t : Thresholds) (d : Decoded) :
     (shadowJson asked round judge h t d).getObjVal? "judge" = .ok (Json.str (judgeName judge)) := by
   cases d <;>
-  exact Records.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
+  exact LeanRecords.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
     rfl (by decide) (by simp)
 
 /-! ## Off by default: whether a call is made -/
@@ -584,7 +584,7 @@ theorem modelOfProfile_none : modelOfProfile none = none := rfl
 /-- A profile that sets the key turns the shadow on. -/
 theorem modelOfProfile_set (m : String) (h : m ≠ "") : modelOfProfile (some (Json.mkObj [("judge_shadow_model", Json.str m)])) = some m := by
   have hg : (Json.mkObj [("judge_shadow_model", Json.str m)]).getObjVal? "judge_shadow_model" = .ok (Json.str m) :=
-    Records.mkObj_get [("judge_shadow_model", Json.str m)] ["judge_shadow_model"] rfl (by decide) (by simp)
+    LeanRecords.mkObj_get [("judge_shadow_model", Json.str m)] ["judge_shadow_model"] rfl (by decide) (by simp)
   simp [modelOfProfile, JudgeRun.strField?, JudgeRun.field?, settingOf, hg, Json.getStr?, Except.toOption, pure, Except.pure, h]
 
 /-- **The call to make**: the model, the request body, the bound. -/

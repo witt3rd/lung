@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.WorkItem
 /-! # MemoryBanks: the pool hands a worker its memory as data (slice 10 of the Prospecta-as-memory plan, decision 0073)
 
@@ -18,7 +18,7 @@ and sets the variables; it decides nothing (`lung-work` performs `LungSpec.WorkP
 * **Not proved**: that the provider holds the banks it is asked for (an unknown bank is the provider's typed `unavailable scope`, loud, and the run goes on without memory); that `Json.compress` of the profile has no space (the launch
   string is split on spaces; every text in it is restricted to visible ASCII without a quote, a backslash or a space by `urlOk`, `wellFormed`, `envNameOk`, and `scripts/test_work.sh` runs it through the worker); that the agent accepts
   the object (`MemoryWiring.banks_profile_accepted`, on witnesses). Pure: no I/O, no heuristic, no limit of ours on any text. -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.MemoryBanks
 
@@ -287,7 +287,7 @@ theorem members_keys (r : Option Rule) (a : Option Attached) : (members r a).map
 /-! ## Witnesses -/
 
 /-- A rule of the documented shape (docs/pool-hosts.md): the example is in the documentation only, no host profile of the repository carries one. -/
-noncomputable def witnessRule : Rule :=
+def witnessRule : Rule :=
   { url := "http://memory:8080/memory", tokenEnv := "MEMORY_TOKEN", timeoutMs := some 30000, zdr := true, profile := "coder",
     classPrefix := "lung-class-", domainPrefix := "lung-domain-", identity := none }
 

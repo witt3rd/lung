@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 /-! # The Copilot credential store and its bearer cache, as functions (glue F2c)
 
 A Copilot login is a long-lived GitHub token exchanged on demand for a short-lived Copilot bearer (renewed five minutes before it expires) that also names the API host. `Lung.Copilot` kept the login's file
@@ -24,7 +24,7 @@ What is **not** proved: that the file is owner-only and the rename is atomic (th
 the handler code it replaced. -/
 namespace LungSpec.CopilotLogin
 open Lean LungSpec
-open LungSpec.Records (mkObj_get jstr_of jnat_of jreq_of)
+open LungSpec.LeanRecords (jstr jnat jreq mkObj_get jstr_of jnat_of jreq_of)
 
 /-- The public editor-client app id (rung and pi use the same). -/
 def clientId : String := "Iv1.b507a08c87ecfe98"
@@ -251,7 +251,7 @@ theorem parseMint_bad_json (body e : String) (h : Json.parse body = .error e) : 
 
 theorem parseMint_ok (body : String) (j : Json) (t : String) (exp : Nat) (hp : Json.parse body = .ok j) (ht : j.getObjVal? "token" = .ok (Json.str t))
     (he : j.getObjVal? "expires_at" = .ok (exp : Json)) : parseMint body = .ok (t, exp * 1000 - 5 * 60 * 1000) := by
-  simp [parseMint, hp, ht, he, Json.getStr?, LungSpec.getNat_coe, pure, Except.pure, Except.bind]
+  simp [parseMint, hp, ht, he, Json.getStr?, LeanRecords.getNat_coe, pure, Except.pure, Except.bind]
 
 /-! ### pi's store -/
 

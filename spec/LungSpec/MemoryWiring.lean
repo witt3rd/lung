@@ -3,6 +3,7 @@ import LungSpec.MemoryRun
 import LungSpec.CoreMainRead
 import LungSpec.MemoryBanks
 import LungSpec.MemoryBlock
+import LungSpec.JsonBridge
 /-! # MemoryWiring: automatic recall, behind `LUNG_MEMORY=1` (slice 7 of the Prospecta-as-memory plan)
 
 `MemoryPlan` is WHEN and WHERE, `MemoryRun` is what the handler does with the provider's bytes, `MemoryBlock` is what the agent machine does with a recalled block (`memoryReply`). This module is what binds them in the
@@ -323,13 +324,45 @@ theorem banks_keys_agree :
 /-- **The agent accepts what the pool builds** (witnesses): the documented rule, with and without a deadline and an identity bank, gives a wiring whose settings, banks, ZDR flag and write bank are the rule's, and whose
 write bank is the domain bank. -/
 theorem banks_profile_accepted :
-    ((MemoryBanks.attach MemoryBanks.witnessRule "lung").map fun a => (wiringOf (MemoryBanks.profileJson MemoryBanks.witnessRule a)).map
+    ((MemoryBanks.attach MemoryBanks.witnessRule "lung").map fun a => (wiringOf (JsonBridge.toLean (MemoryBanks.profileJson MemoryBanks.witnessRule a))).map
         fun w => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank))
       = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung"], true, some "lung-domain-lung")) ∧
     ((MemoryBanks.attach { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } "lung").map fun a =>
-        (wiringOf (MemoryBanks.profileJson { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } a)).map
+        (wiringOf (JsonBridge.toLean (MemoryBanks.profileJson { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } a))).map
         fun w => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank))
       = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung", "cookie"], false, some "lung-domain-lung")) := by
-  constructor <;> rfl
+  have ha1 : MemoryBanks.attach MemoryBanks.witnessRule "lung" = some ⟨["lung-class-coder", "lung-domain-lung"], "lung-domain-lung"⟩ := by decide +kernel
+  have ha2 : MemoryBanks.attach { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } "lung" =
+      some ⟨["lung-class-coder", "lung-domain-lung", "cookie"], "lung-domain-lung"⟩ := by decide +kernel
+  constructor
+  · rw [ha1]
+    have hp : MemoryBanks.profileJson MemoryBanks.witnessRule ⟨["lung-class-coder", "lung-domain-lung"], "lung-domain-lung"⟩ =
+        LeanJson.Compat.Json.obj ⟨[
+          ("memory_banks", LeanJson.Compat.Json.arr #[LeanJson.Compat.Json.str "lung-class-coder", LeanJson.Compat.Json.str "lung-domain-lung"]),
+          ("memory_timeout_ms", LeanJson.Compat.Json.num 30000),
+          ("memory_token_env", LeanJson.Compat.Json.str "MEMORY_TOKEN"),
+          ("memory_url", LeanJson.Compat.Json.str "http://memory:8080/memory"),
+          ("memory_write_bank", LeanJson.Compat.Json.str "lung-domain-lung"),
+          ("memory_zdr", LeanJson.Compat.Json.bool true)]⟩ := by rfl
+    simp only [Option.map_some, hp]
+    rw [JsonBridge.toLean.eq_6]
+    simp only [JsonBridge.toLeanObj.eq_2, JsonBridge.toLeanObj.eq_1, JsonBridge.toLean.eq_5, JsonBridge.toLean.eq_4,
+      JsonBridge.toLean.eq_3, JsonBridge.toLean.eq_2, JsonBridge.toLeanArr.eq_2, JsonBridge.toLeanArr.eq_1,
+      JsonBridge.numToLean]
+    rfl
+  · rw [ha2]
+    have hp : MemoryBanks.profileJson { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false }
+          ⟨["lung-class-coder", "lung-domain-lung", "cookie"], "lung-domain-lung"⟩ =
+        LeanJson.Compat.Json.obj ⟨[
+          ("memory_banks", LeanJson.Compat.Json.arr #[LeanJson.Compat.Json.str "lung-class-coder", LeanJson.Compat.Json.str "lung-domain-lung", LeanJson.Compat.Json.str "cookie"]),
+          ("memory_token_env", LeanJson.Compat.Json.str "MEMORY_TOKEN"),
+          ("memory_url", LeanJson.Compat.Json.str "http://memory:8080/memory"),
+          ("memory_write_bank", LeanJson.Compat.Json.str "lung-domain-lung"),
+          ("memory_zdr", LeanJson.Compat.Json.bool false)]⟩ := by rfl
+    simp only [Option.map_some, hp]
+    rw [JsonBridge.toLean.eq_6]
+    simp only [JsonBridge.toLeanObj.eq_2, JsonBridge.toLeanObj.eq_1, JsonBridge.toLean.eq_5, JsonBridge.toLean.eq_4,
+      JsonBridge.toLean.eq_2, JsonBridge.toLeanArr.eq_2, JsonBridge.toLeanArr.eq_1]
+    rfl
 
 end LungSpec.MemoryWiring

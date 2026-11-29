@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 import LungSpec.ReviewWire
 import LungSpec.Stored
 import LungSpec.Codec
@@ -85,11 +85,11 @@ def schema : Json := Json.mkObj [("type", "function"), ("function", functionObj)
 /-- **The declaration's parameters are the wire's schema**: the same value, not a copy, so the shape the model is sent and the shape `decode` accepts cannot
 drift apart. -/
 theorem schema_parameters : functionObj.getObjVal? "parameters" = .ok ReviewWire.schema :=
-  LungSpec.Records.mkObj_get _ functionKeys rfl (by decide) (by simp)
+  LungSpec.LeanRecords.mkObj_get _ functionKeys rfl (by decide) (by simp)
 
 /-- **The declaration names `report_findings`**: the name the reader looks for is the name the model is given. -/
 theorem schema_name : functionObj.getObjVal? "name" = .ok (Json.str reportName) :=
-  LungSpec.Records.mkObj_get _ functionKeys rfl (by decide) (by simp)
+  LungSpec.LeanRecords.mkObj_get _ functionKeys rfl (by decide) (by simp)
 
 /-! ## The arguments: what a call says, and whether it is a report -/
 
@@ -503,7 +503,7 @@ typed records alone — no word of an agent's is read to find it. (That the line
 theorem verdictLine_verdict (es : List Entry) :
     (Json.mkObj [("verdict", verdictName (verdictOfJournal es)), ("findings", findingsJson es)]).getObjVal? "verdict" =
       .ok (Json.str (verdictName (verdictOfJournal es))) :=
-  LungSpec.Records.mkObj_get _ ["verdict", "findings"] rfl (by decide) (by simp)
+  LungSpec.LeanRecords.mkObj_get _ ["verdict", "findings"] rfl (by decide) (by simp)
 
 /-- **An unreviewed journal's line says `unreviewed` and reports no finding.** -/
 theorem verdictLine_unreviewed {es : List Entry} (h : reportedReview es = none) :

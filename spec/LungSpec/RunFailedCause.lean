@@ -2,7 +2,6 @@ import LeanJson.Compat
 import LungSpec.WorkSetup
 import LungSpec.WorkSteps
 import LungSpec.Actor
-import LungSpec.JsonRead
 import LungSpec.Outcome
 /-! # RunFailedCause: the typed cause of every `blocked/runFailed`, recorded in the outcome
 

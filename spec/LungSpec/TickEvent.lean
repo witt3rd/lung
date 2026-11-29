@@ -1,6 +1,6 @@
 import Lean.Data.Json
 import VbmDispatcher
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 /-! # LungSpec.TickEvent: a tick's facts as one typed event, with a round trip (telemetry audit item 5, G2; UNWIRED)
 
 A tick (`VbmDispatcher.Tick`) ends in a `TickResult`, and the prose line it prints says only `skipped`, `idle`, `unreachable` or the claim: not WHICH guard refused, not how much was waiting, not when, not where
@@ -242,9 +242,9 @@ def resultOf (j : Json) : Option TickResult :=
   | none => none
   | some w =>
     if w == "started" then do
-      let i ← jreq j "item"
-      let m ← jreq j "msg"
-      let g ← jreq j "gen"
+      let i ← LeanRecords.jreq j "item"
+      let m ← LeanRecords.jreq j "msg"
+      let g ← LeanRecords.jreq j "gen"
       pure (.started i m g)
     else if w == "skipped" then some .skipped
     else if w == "idle" then some .idle
@@ -262,12 +262,12 @@ def TickEvent.ofJson (j : Json) : Option TickEvent := do
   let ev ← reqStr j "ev"
   if ev == "tick" then
     let host ← reqStr j "host"
-    let t ← jreq j "t"
+    let t ← LeanRecords.jreq j "t"
     let did ← resultOf j
     let failing ← failingOf j
-    let claimable ← jreq j "claimable"
-    let held ← jreq j "held"
-    let claimed ← jreq j "claimed"
+    let claimable ← LeanRecords.jreq j "claimable"
+    let held ← LeanRecords.jreq j "held"
+    let claimed ← LeanRecords.jreq j "claimed"
     pure ⟨host, t, failing, ⟨claimable, held, claimed⟩, did⟩
   else none
 
@@ -278,7 +278,7 @@ def TickEvent.ofLine (s : String) : Option TickEvent :=
   | .error _ => none
 
 theorem TickEvent.get {e : TickEvent} {k : String} {v : Json} (hm : (k, v) ∈ e.fields) : e.toJson.getObjVal? k = .ok v :=
-  Records.mkObj_get e.fields TickEvent.keys rfl (by decide) hm
+  LeanRecords.mkObj_get e.fields TickEvent.keys rfl (by decide) hm
 
 theorem reqStr_of {j : Json} {k s : String} (h : j.getObjVal? k = .ok (Json.str s)) : reqStr j k = some s := by
   unfold reqStr; rw [h]; rfl
@@ -306,7 +306,7 @@ theorem resultOf_end (did : TickResult) (j : Json) (hend : j.getObjVal? "end" = 
   cases did with
   | started i m g =>
     simp only [numOrNull, itemOf, msgOf, genOf] at hi hm hg
-    simp [resultOf, hs, endName, Records.jreq_of hi, Records.jreq_of hm, Records.jreq_of hg]
+    simp [resultOf, hs, endName, LeanRecords.jreq_of hi, LeanRecords.jreq_of hm, LeanRecords.jreq_of hg]
   | skipped => simp [resultOf, hs, endName]
   | idle => simp [resultOf, hs, endName]
   | storeUnreachable => simp [resultOf, hs, endName]
@@ -327,8 +327,8 @@ theorem event_roundtrip (e : TickEvent) : TickEvent.ofJson e.toJson = some e := 
   have h10 : e.toJson.getObjVal? "claimed" = .ok (e.counts.claimed : Json) := TickEvent.get (by simp [TickEvent.fields])
   have hr := resultOf_end e.did e.toJson h3 h4 h5 h6
   have hf := failingOf_of h7
-  simp only [TickEvent.ofJson, reqStr_of h0, reqStr_of h2, Records.jreq_of h1, Records.jreq_of h8, Records.jreq_of h9,
-    Records.jreq_of h10, hr, hf, bind, Option.bind, pure]
+  simp only [TickEvent.ofJson, reqStr_of h0, reqStr_of h2, LeanRecords.jreq_of h1, LeanRecords.jreq_of h8, LeanRecords.jreq_of h9,
+    LeanRecords.jreq_of h10, hr, hf, bind, Option.bind, pure]
   obtain ⟨host, t, failing, ⟨c1, c2, c3⟩, did⟩ := e
   simp
 

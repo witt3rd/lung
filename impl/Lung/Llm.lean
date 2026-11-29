@@ -178,7 +178,7 @@ def selfTest : IO UInt32 := do
   ok := (← chk "no max_tokens unless one was asked for (lung does not limit what a model may produce)" ((get b "max_tokens").isNone)) && ok
   ok := (← chk "streaming is on by default, with usage included" ((get b "stream") == some (Json.bool true) && (get b "stream_options").isSome)) && ok
   ok := (← chk "no tools are declared unless given" ((get b "tools").isNone)) && ok
-  let b2 := j (chatBody "m" (some 4000) msgs (LungSpec.WireRequest.toolList Lung.Native.parseData (some (Json.arr #[Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "f")])]]))) true false)
+  let b2 := j (chatBody "m" (some 4000) msgs (LungSpec.WireRequest.toolList Lung.Native.parseData (some (LungSpec.JsonBridge.ofLean (Json.arr #[Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "f")])]])))) true false)
   ok := (← chk "an asked-for max_tokens is sent" ((get b2 "max_tokens") == some (Json.num 4000))) && ok
   ok := (← chk "tools are declared, and tool_choice none on the final or a compaction call" ((get b2 "tools").isSome && (get b2 "tool_choice") == some (Json.str "none") && (get b2 "stream").isNone)) && ok
   let usage := "{\"choices\":[{\"message\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":120,\"prompt_tokens_details\":{\"cached_tokens\":100}}}"

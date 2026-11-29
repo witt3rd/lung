@@ -1,4 +1,3 @@
-import LungSpec.JsonRead
 /-! # A member's plan: the generic records through which a verb asks for processes
 
 Generic, for every agent core: a `Proc` (which member, its command line, its environment) and a `Plan` (the reply a verb gave, and the effects it asks for: the state to

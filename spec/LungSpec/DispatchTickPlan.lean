@@ -1,7 +1,7 @@
 import Lean.Data.Json
 import Std.Data.String.ToNat
 import VbmDispatcher
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 /-! # DispatchTickPlan: what `lung-dispatch tick` decides, as proved functions (decision 0043, roadmap section 3)
 
 `Lung.DispatchTick` binds the dispatcher machine (`VbmDispatcher.Tick.step`) to the host's readings and the queue. What was still decided there, in hand-written Lean, is stated here and proved:
@@ -375,7 +375,7 @@ private theorem claimLine_get (host name : String) (msg gen : Nat) (enq : Option
     (hm : (k, v) ∈ [("claimed", Json.str name), ("host", Json.str host), ("msg", toJson msg), ("gen", toJson gen),
       ("enq", match enq with | some n => toJson n | none => Json.null), ("body", body)]) :
     (claimLine host name msg gen enq body).getObjVal? k = .ok v :=
-  Records.mkObj_get _ ["claimed", "host", "msg", "gen", "enq", "body"] rfl (by decide) hm
+  LeanRecords.mkObj_get _ ["claimed", "host", "msg", "gen", "enq", "body"] rfl (by decide) hm
 
 /-- **The claim carries the item's name verbatim.** -/
 theorem claimLine_name (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) :

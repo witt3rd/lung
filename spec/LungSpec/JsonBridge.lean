@@ -200,3 +200,44 @@ theorem toLean_ofLean_mkObj_get (l : List (String × Lean.Json)) (k : String) (v
   exact toLean_getObjVal?_of_wf _ (LeanJson.Compat.SMap.wf_ofList _) k (ofLean v) (get?_ofList_of_nodup _ k (ofLean v) hnd2 hmem2)
 
 end LungSpec.JsonBridge
+
+namespace LungSpec.LeanRecords
+
+/-- A string field, `""` if it is missing or not a string (temporary `Lean.Json` copy for unmigrated callers). -/
+def jstr (j : Lean.Json) (k : String) : String := ((j.getObjVal? k).toOption.bind (·.getStr?.toOption)).getD ""
+
+/-- A natural-number field, `0` if it is missing or not a natural number (temporary `Lean.Json` copy for unmigrated callers). -/
+def jnat (j : Lean.Json) (k : String) : Nat := ((j.getObjVal? k).toOption.bind (·.getNat?.toOption)).getD 0
+
+/-- A boolean field, `false` if it is missing or not a boolean (temporary `Lean.Json` copy for unmigrated callers). -/
+def jbool (j : Lean.Json) (k : String) : Bool := ((j.getObjVal? k).toOption.bind (·.getBool?.toOption)).getD false
+
+/-- A required natural-number field (temporary `Lean.Json` copy for unmigrated callers). -/
+def jreq (j : Lean.Json) (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
+
+theorem getNat_coe (n : Nat) : (n : Lean.Json).getNat? = .ok n := by unfold Lean.Json.getNat?; rfl
+
+theorem mkObj_get (l : List (String × Lean.Json)) (ks : List String) (hk : l.map Prod.fst = ks) (hl : ks.Nodup)
+    {k : String} {v : Lean.Json} (hm : (k, v) ∈ l) : (Lean.Json.mkObj l).getObjVal? k = .ok v := by
+  have hp : l.Pairwise (fun a b => ¬ compare a.1 b.1 = .eq) := by
+    subst hk
+    rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at hl
+    exact hl.imp fun h hc => h (Std.compare_eq_iff_eq.mp hc)
+  have := Std.TreeMap.Raw.getElem?_ofList_of_mem (cmp := compare) (k := k) (k' := k) (by simp) hp hm
+  simp only [Lean.Json.mkObj, Lean.Json.getObjVal?]
+  have h2 : (Std.TreeMap.Raw.ofList l compare).get? k = some v := this
+  rw [h2]; rfl
+
+theorem jstr_of {j : Lean.Json} {k s : String} (h : j.getObjVal? k = .ok (Lean.Json.str s)) : jstr j k = s := by
+  simp [jstr, h, Lean.Json.getStr?, Except.toOption, pure, Except.pure]
+
+theorem jnat_of {j : Lean.Json} {k : String} {n : Nat} (h : j.getObjVal? k = .ok (n : Lean.Json)) : jnat j k = n := by
+  simp [jnat, h, getNat_coe, Except.toOption]
+
+theorem jbool_of {j : Lean.Json} {k : String} {b : Bool} (h : j.getObjVal? k = .ok (Lean.Json.bool b)) : jbool j k = b := by
+  simp [jbool, h, Lean.Json.getBool?, Except.toOption, pure, Except.pure]
+
+theorem jreq_of {j : Lean.Json} {k : String} {n : Nat} (h : j.getObjVal? k = .ok (n : Lean.Json)) : jreq j k = some n := by
+  simp [jreq, h, getNat_coe, Except.toOption]
+
+end LungSpec.LeanRecords

@@ -1,5 +1,4 @@
-import Lean.Data.Json
-import Std.Data.TreeMap.Raw.Lemmas
+import LeanJson.Compat
 import LungSpec.JsonRead
 import LungSpec.Codec
 import LungSpec.WireReply
@@ -26,7 +25,7 @@ is not a number (`ofEntry_other`); and **the numbers weigh to the units the mach
 `units = weightedCost` of them under the run's weights).
 
 What is **not** proved: that the clocks are right (a boundary: the handler's monotonic reads), that the provider's counts are what it consumed, or that `Json.compress` and `Json.parse` are inverse (the toolchain). -/
-open Lean LungSpec.Records
+open LeanJson.Compat LungSpec.Records
 
 namespace LungSpec.CallNumbers
 

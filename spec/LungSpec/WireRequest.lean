@@ -1,5 +1,5 @@
 import VbmLlm.OpenAI.Request
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Stored
 /-! # The chat-completions request of a call: lung's context in, the pinned library's request out (lane R3)
 
@@ -47,17 +47,17 @@ theorem message_asst_calls (c : String) (calls : Array Stored.Call) :
     message (.asst c calls) = .assistant (if c.isEmpty then none else some c) (calls.toList.map fun k => ⟨k.id, k.name, k.args⟩) := rfl
 
 /-- One entry of the tools array as a declaration of the library: a function with its name, description and parameters; any other entry is none. -/
-def toolOf (parse : String → Option Value) (j : Lean.Json) : Option Tool :=
+def toolOf (parse : String → Option Value) (j : LeanJson.Compat.Json) : Option Tool :=
   (parse j.compress).bind fun v => (decodeTool v).toOption
 
 /-- The declarations of the tools lung offers: the entries that are declarations, in order (a value that is not an array declares none). Written ONCE for a run (`Lung.Interp.Env.toolDecls`), not per call. -/
-def toolList (parse : String → Option Value) : Option Lean.Json → List Tool
+def toolList (parse : String → Option Value) : Option LeanJson.Compat.Json → List Tool
   | some (.arr xs) => xs.toList.filterMap (toolOf parse)
   | _ => []
 
 theorem toolList_none (parse : String → Option Value) : toolList parse none = [] := rfl
 
-theorem toolList_length (parse : String → Option Value) (xs : Array Lean.Json) : (toolList parse (some (.arr xs))).length ≤ xs.size := by
+theorem toolList_length (parse : String → Option Value) (xs : Array LeanJson.Compat.Json) : (toolList parse (some (.arr xs))).length ≤ xs.size := by
   simp only [toolList]
   exact Nat.le_trans (List.length_filterMap_le _ _) (by simp)
 

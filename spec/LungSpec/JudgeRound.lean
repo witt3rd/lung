@@ -5,7 +5,7 @@ import LungSpec.JudgeRun
 import LungSpec.JudgeShadow
 import LungSpec.JudgeSteps
 import LungSpec.OrchJudge
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 /-! # JudgeRound: what a judged round WOULD decide, and the one typed record it leaves
 
 **The cause this module names (found by reading the code; no `judgments.jsonl` was on the box that wrote it).** `LungSpec.OrchJudge.answerOf` turns the progress judgment into `VbmOrchestrator.JudgeAnswer`, which has three words: `progressing`,
@@ -225,7 +225,7 @@ theorem roundBody_facts (f : Facts) (t : Option Judge.Thresholds) (j : Judge.Jud
     (roundBody f t j m e).getObjVal? "feedback_kind" = .ok (Json.str f.kind.name) ∧ (roundBody f t j m e).getObjVal? "spent_pico" = .ok (f.spent : Json) ∧
       (roundBody f t j m e).getObjVal? "task" = .ok (Json.str f.task) ∧ (roundBody f t j m e).getObjVal? "judge" = .ok (judgeJson t j e) := by
   refine ⟨?_, ?_, ?_, ?_⟩ <;>
-  exact Records.mkObj_get _ roundKeys rfl (by decide) (by simp)
+  exact LeanRecords.mkObj_get _ roundKeys rfl (by decide) (by simp)
 
 /-- **The record carries what the Judge would decide**, next to the event the machine was given. -/
 theorem judgeJson_fields (t : Option Judge.Thresholds) (j : Judge.Judgment) (e : VbmOrchestrator.JudgeAnswer) :
@@ -233,7 +233,7 @@ theorem judgeJson_fields (t : Option Judge.Thresholds) (j : Judge.Judgment) (e :
       (judgeJson t j e).getObjVal? "event" = .ok (Json.str (JudgeShadow.judgeName e)) ∧
       (judgeJson t j e).getObjVal? "reading" = .ok (Json.str (readingOfSetting t j).name) := by
   refine ⟨?_, ?_, ?_⟩ <;>
-  exact Records.mkObj_get _ ["permille", "reading", "would_decide", "event"] rfl (by decide) (by simp)
+  exact LeanRecords.mkObj_get _ ["permille", "reading", "would_decide", "event"] rfl (by decide) (by simp)
 
 /-- **Everything one judged round appends to the trail, in order**: the Judge's own record (`JudgeRun.record`), the decision model's record when it was asked (`JudgeShadow.recordOf`, joined by the state hash) and the round record. A list built here so
 the port only appends it. -/
@@ -266,7 +266,7 @@ def endJson (task : String) (o : VbmWork.Outcome) (landed : Option String) (roun
 theorem endBody_fields (task : String) (o : VbmWork.Outcome) (l : Option String) (r s : Nat) :
     (endBody task o l r s).getObjVal? "task" = .ok (Json.str task) ∧ (endBody task o l r s).getObjVal? "outcome" = .ok (Json.str o.tag.name) := by
   refine ⟨?_, ?_⟩ <;>
-  exact Records.mkObj_get _ ["task", "outcome", "kind", "landed", "rounds", "spent_pico"] rfl (by decide) (by simp)
+  exact LeanRecords.mkObj_get _ ["task", "outcome", "kind", "landed", "rounds", "spent_pico"] rfl (by decide) (by simp)
 
 /-! ## Non-vacuity -/
 

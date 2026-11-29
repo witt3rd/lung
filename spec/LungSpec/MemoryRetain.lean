@@ -216,7 +216,7 @@ def settledKey : Entry → Option String
 /-- **The write-ahead record reads back as written** (its JSON; the text round trip of `compress` and `parse` is the toolchain's, as everywhere in the journal's records). -/
 theorem intent_roundtrip (n : Note) (h : Nat) : Intent.ofJson (intentJson n h) = some ⟨n.key, n.bank, h⟩ := by
   have g : ∀ {k : String} {v : Json}, (k, v) ∈ ([("key", Json.str n.key), ("scope", Json.str n.bank), ("text", Json.num (JsonNumber.fromNat h))] : List (String × Json)) →
-      (intentJson n h).getObjVal? k = .ok v := fun hm => LungSpec.Records.mkObj_get _ ["key", "scope", "text"] rfl (by decide) hm
+      (intentJson n h).getObjVal? k = .ok v := fun hm => LungSpec.LeanRecords.mkObj_get _ ["key", "scope", "text"] rfl (by decide) hm
   have e1 := getS_of (g (k := "key") (v := Json.str n.key) (by simp))
   have e2 := getS_of (g (k := "scope") (v := Json.str n.bank) (by simp))
   have e3 := g (k := "text") (v := Json.num (JsonNumber.fromNat h)) (by simp)

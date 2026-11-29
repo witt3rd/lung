@@ -1,7 +1,7 @@
 
 import LungSpec.Judge
 import LungSpec.Permille
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 import Lean.Data.Json
 /-! # JudgeWire: the WIRE CONTRACT of the Judge port (decision 0026)
 
@@ -153,7 +153,7 @@ theorem map_fst_questionsOf (r : Request) : (questionsOf r).map Prod.fst = names
 holding its own wire object (the object maps each key once, so one question per name). -/
 theorem questions_get {r : Request} (hnd : (names r).Nodup) {name : String} {q : Question}
     (h : (name, q) ∈ r.questions) : (questionsJson r).getObjVal? name = .ok q.toJson :=
-  Records.mkObj_get (questionsOf r) (names r) (map_fst_questionsOf r) hnd
+  LeanRecords.mkObj_get (questionsOf r) (names r) (map_fst_questionsOf r) hnd
     (List.mem_map.mpr ⟨(name, q), h, rfl⟩)
 
 /-- **(a)** **The request carries every question under its name, with its type**: when the request's names are

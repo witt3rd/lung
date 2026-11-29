@@ -31,7 +31,7 @@ open Lean
 
 namespace LungSpec.MemoryTools
 open LungSpec LungSpec.MemoryWire LungSpec.MemoryPlan LungSpec.MemoryWiring LungSpec.MemoryRun LungSpec.MemoryRetain
-open LungSpec.Records (mkObj_get)
+open LungSpec.LeanRecords (mkObj_get)
 
 def searchName : String := "memory_search"
 def retainName : String := "memory_retain"

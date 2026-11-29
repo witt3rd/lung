@@ -28,7 +28,7 @@ def oldBody (model : String) (maxTokens : Option Nat) (msgs : Array (String × S
 
 /-- The new body: the library's bytes through the pinned parser. -/
 def newBody (model : String) (maxTokens : Option Nat) (msgs : Array LungSpec.Stored.Msg) (tools : Option Json) (toolsOff stream : Bool) : String :=
-  LungSpec.WireRequest.body model maxTokens msgs (LungSpec.WireRequest.toolList Lung.Native.parseData tools) toolsOff stream
+  LungSpec.WireRequest.body model maxTokens msgs (LungSpec.WireRequest.toolList Lung.Native.parseData (tools.map LungSpec.JsonBridge.ofLean)) toolsOff stream
 
 /-- Two bodies are the same request: the same JSON value. -/
 def sameJson (a b : String) : Bool :=
@@ -75,7 +75,7 @@ def selfTest : IO UInt32 := do
             bad := bad + (← chk s!"body of {ctx.size} blocks, max {mt}, tools {t.isSome}, off {off}, stream {s}" (sameJson (newBody "m" mt ctx t off s) (oldBody "m" mt (ctx.map Lung.ReplyCheck.msgPair) t off s)))
   -- every tool lung ships is a declaration the library writes: none is left out
   n := n + 1
-  bad := bad + (← chk "every shipped tool is declared" ((LungSpec.WireRequest.toolList Lung.Native.parseData (some (Json.arr shipped))).length == shipped.size))
+  bad := bad + (← chk "every shipped tool is declared" ((LungSpec.WireRequest.toolList Lung.Native.parseData (some (LungSpec.JsonBridge.ofLean (Json.arr shipped)))).length == shipped.size))
   -- the order is the library's, fixed: the model, then the messages
   n := n + 1
   bad := bad + (← chk "the members come in the library's order" ((newBody "m" none contexts[1]! none false true).startsWith "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"sys\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"))

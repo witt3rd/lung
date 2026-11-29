@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import LungSpec.JsonRead
+import LungSpec.JsonBridge
 /-! # MemoryWire: the wire protocol of a REMOTE, UNTRUSTED memory provider (Prospecta), as a pure spec
 
 `LungSpec.MemoryPort` is lung's port for memory (notes, scopes, append-only writes). This module is the PROTOCOL a remote provider speaks to it, written the way `JudgeWire` writes the Judge's:
@@ -24,7 +24,7 @@ quotation as data (the jail, the verifier and the lander still judge every chang
 open Lean
 
 namespace LungSpec.MemoryWire
-open LungSpec.Records (mkObj_get)
+open LungSpec.LeanRecords (mkObj_get)
 
 /-! # PART A: the general, wire-neutral contract (candidate vbm-memory M2) -/
 
