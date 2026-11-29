@@ -1,5 +1,5 @@
 import LungSpec.PathGuard
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Stored
 import LungSpec.Codec
 import VbmWork
@@ -25,7 +25,7 @@ paragraph: a requester learns *done or not, and why* from the constructor and it
 
 What is **not** proved: that `Json.compress` and `Json.parse` are inverse on text (the toolchain); that the harness calls `finalize` at the run's end (`Interp.drive`); that a quoted span occurs in the result it cites
 (the harness checks that a cited call exists, `unknownRefs`, not what it said). -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.Outcome
 
@@ -205,9 +205,49 @@ theorem parse_byModel {j : Json} {k : Kind} {r : String} {ev : List Evidence} (h
 
 theorem evJson_get (ev : List Evidence) : (evJson ev).getArr? = .ok (ev.map Citation.toJson).toArray := rfl
 
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', _) :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
+private theorem mkObj_get_compat (l : List (String × Json)) (ks : List String) (hk : l.map Prod.fst = ks) (hl : ks.Nodup)
+    {k : String} {v : Json} (hm : (k, v) ∈ l) : (Json.mkObj l).getObjVal? k = .ok v := by
+  have hnd : (l.map Prod.fst).Nodup := hk ▸ hl
+  have key : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest
+    induction rest generalizing m with
+    | nil => intro _ _; rfl
+    | cons p t ih =>
+      intro hnd' hne
+      rw [List.foldl_cons, ih _ (List.nodup_cons.1 hnd').2 (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (k, v) ∈ rest →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v := by
+    intro m rest hnd' hm'
+    induction rest generalizing m with
+    | nil => simp at hm'
+    | cons p t ih =>
+      rw [List.map_cons, List.nodup_cons] at hnd'
+      rcases List.mem_cons.1 hm' with rfl | ht
+      · rw [List.foldl_cons, key _ t hnd'.2 (fun q hq hqk => hnd'.1 (List.mem_map.2 ⟨q, hq, hqk⟩))]
+        exact SMap.get?_insert m k v
+      · exact ih _ hnd'.2 ht
+  exact Json.getObjVal?_obj _ k v (go SMap.empty l hnd hm)
+
 theorem Evidence.ofJson_toJson (e : Evidence) : Evidence.ofJson e.toJson = some e := by
-  have h0 : (Citation.toJson e).getObjVal? "call" = .ok (Json.str e.call) := Records.mkObj_get _ ["call", "span"] rfl (by decide) (by simp)
-  have h1 : (Citation.toJson e).getObjVal? "span" = .ok (Json.str e.span) := Records.mkObj_get _ ["call", "span"] rfl (by decide) (by simp)
+  have h0 : (Citation.toJson e).getObjVal? "call" = .ok (Json.str e.call) := mkObj_get_compat _ ["call", "span"] rfl (by decide) (by simp)
+  have h1 : (Citation.toJson e).getObjVal? "span" = .ok (Json.str e.span) := mkObj_get_compat _ ["call", "span"] rfl (by decide) (by simp)
   simp [Evidence.ofJson, getS, h0, h1, Json.getStr?, Except.toOption, pure, Except.pure]
 
 theorem evidence_roundtrip (ev : List Evidence) : (ev.map Citation.toJson).mapM Evidence.ofJson = some ev := by
@@ -224,7 +264,7 @@ def _root_.VbmWork.Outcome.keys : Outcome → List String
 theorem _root_.VbmWork.Outcome.keys_nodup (o : Outcome) : o.keys.Nodup := by cases o <;> simp [Outcome.keys]
 
 theorem toJson_get (o : Outcome) {k : String} {v : Json} (hm : (k, v) ∈ o.fields) : o.toJson.getObjVal? k = .ok v :=
-  Records.mkObj_get o.fields o.keys (by cases o <;> rfl) o.keys_nodup hm
+  mkObj_get_compat o.fields o.keys (by cases o <;> rfl) o.keys_nodup hm
 
 theorem evidenceOf_of {j : Json} {ev : List Evidence} (h : j.getObjVal? "evidence" = .ok (evJson ev)) : evidenceOf j = some ev := by
   simp only [evidenceOf, h, evJson]

@@ -190,10 +190,14 @@ structure Intent where
   deriving DecidableEq, Repr
 
 /-- A whole-number field of a record; anything else is `none`. -/
+private def getS (j : Json) (k : String) : Option String := (j.getObjVal? k).toOption.bind (·.getStr?.toOption)
+private theorem getS_of {j : Json} {k s : String} (h : j.getObjVal? k = .ok (Json.str s)) : getS j k = some s := by
+  simp [getS, h, Json.getStr?, Except.toOption, pure, Except.pure]
+
 def getN (j : Json) (k : String) : Option Nat := (j.getObjVal? k).toOption.bind (·.getNat?.toOption)
 
 def Intent.ofJson (j : Json) : Option Intent := do
-  pure ⟨← LungSpec.Outcome.getS j "key", ← LungSpec.Outcome.getS j "scope", ← getN j "text"⟩
+  pure ⟨← getS j "key", ← getS j "scope", ← getN j "text"⟩
 
 def intentOf : Entry → Option Intent
   | .record k j => if k = intentKind ∨ k = noteIntentKind then (Json.parse j).toOption.bind Intent.ofJson else none
@@ -206,15 +210,15 @@ def autoIntent : Entry → Bool
 
 /-- The key a terminal record settles. -/
 def settledKey : Entry → Option String
-  | .record k j => if k = retainedKind ∨ k = unretainedKind then (Json.parse j).toOption.bind (LungSpec.Outcome.getS · "key") else none
+  | .record k j => if k = retainedKind ∨ k = unretainedKind then (Json.parse j).toOption.bind (getS · "key") else none
   | _ => none
 
 /-- **The write-ahead record reads back as written** (its JSON; the text round trip of `compress` and `parse` is the toolchain's, as everywhere in the journal's records). -/
 theorem intent_roundtrip (n : Note) (h : Nat) : Intent.ofJson (intentJson n h) = some ⟨n.key, n.bank, h⟩ := by
   have g : ∀ {k : String} {v : Json}, (k, v) ∈ ([("key", Json.str n.key), ("scope", Json.str n.bank), ("text", Json.num (JsonNumber.fromNat h))] : List (String × Json)) →
       (intentJson n h).getObjVal? k = .ok v := fun hm => LungSpec.Records.mkObj_get _ ["key", "scope", "text"] rfl (by decide) hm
-  have e1 := LungSpec.Outcome.getS_of (g (k := "key") (v := Json.str n.key) (by simp))
-  have e2 := LungSpec.Outcome.getS_of (g (k := "scope") (v := Json.str n.bank) (by simp))
+  have e1 := getS_of (g (k := "key") (v := Json.str n.key) (by simp))
+  have e2 := getS_of (g (k := "scope") (v := Json.str n.bank) (by simp))
   have e3 := g (k := "text") (v := Json.num (JsonNumber.fromNat h)) (by simp)
   have e4 : getN (intentJson n h) "text" = some h := by simp only [getN, e3]; rfl
   simp [Intent.ofJson, e1, e2, e4]

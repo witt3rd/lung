@@ -48,7 +48,7 @@ def contexts : List (Array LungSpec.Stored.Msg) :=
 
 /-- Every tool declaration lung ships (the python tool, the finish tool, recall; the fleet's and the chief's verbs were retired with their handlers: decision 0049), and the sets of them. -/
 def shipped : Array Json :=
-  (Lung.Native.tools.getArr?.toOption.getD #[]) ++ #[LungSpec.Outcome.schema, LungSpec.ToolPorts.recallSchema]
+  (Lung.Native.tools.getArr?.toOption.getD #[]) ++ #[(LungSpec.JsonBridge.toLean LungSpec.Outcome.schema), LungSpec.ToolPorts.recallSchema]
 
 def toolSets : List (Option Json) := [none, some (Json.arr shipped), some (Json.arr #[shipped[0]!]), some Lung.Native.tools]
 

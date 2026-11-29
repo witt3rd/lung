@@ -122,7 +122,7 @@ theorem roundEndOut_none : roundEndOut [] = CliPlan.roundSay none := by
   simp [roundEndOut, SessionRound.roundOutcomeOf_nil]
 
 theorem roundEndOut_some (es : List Entry) (j : String) (o : VbmWork.Outcome)
-    (h : (Lean.Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
+    (h : (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
     roundEndOut (es ++ [Entry.record Session.roundKind j]) = CliPlan.roundSay (some o) := by
   simp [roundEndOut, SessionRound.roundOutcomeOf_snoc_round es j o h]
 

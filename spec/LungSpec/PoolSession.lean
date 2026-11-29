@@ -33,7 +33,7 @@ is the journal's own round trip). -/
 namespace LungSpec
 namespace PoolSession
 
-open Lean LungSpec
+open LungSpec
 
 /-! ## The switch -/
 

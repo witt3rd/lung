@@ -174,7 +174,7 @@ def reasoningRec (c : Ctx) (j : String) : List Body :=
 
 /-- A round-end or run-end record: the turn's end, once. -/
 def endRec (c : Ctx) (j : String) : Ctx × List Body :=
-  match (Json.parse j).toOption.bind LungSpec.Outcome.decode with
+  match (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode with
   | some o => if c.ended then (c, []) else ({ c with ended := true }, [endBody o c.cancelled])
   | none => (c, [])
 
@@ -454,9 +454,9 @@ theorem reasoningRec_not_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ reaso
 
 /-- A body of an end record is the end of the typed outcome its text decodes to, read with the context's `cancelled` flag. -/
 theorem endRec_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ (endRec c j).2) :
-    ∃ o, (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o ∧ b = endBody o c.cancelled := by
+    ∃ o, (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode = some o ∧ b = endBody o c.cancelled := by
   unfold endRec at hb
-  cases h : (Json.parse j).toOption.bind LungSpec.Outcome.decode with
+  cases h : (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode with
   | none => rw [h] at hb; simp at hb
   | some o =>
     rw [h] at hb
@@ -486,7 +486,7 @@ theorem bodies_record (c : Ctx) (k j : String) : bodies c (.record k j) =
 
 /-- **A turn ends only from the journal's typed outcome record**: an end body (`turnEnd` or `refusal`) comes only from a record of a round-end or outcome kind whose body decodes as a typed outcome, and is that outcome's `endBody`; never from text, a model reply, a tool result, a usage record or a reasoning record. -/
 theorem bodies_end (c : Ctx) (e : Entry) (b : Body) (hb : b ∈ (bodies c e).2) (he : b.isEnd = true) :
-    ∃ k j o, e = .record k j ∧ isEndKind k = true ∧ (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o ∧ b = endBody o c.cancelled := by
+    ∃ k j o, e = .record k j ∧ isEndKind k = true ∧ (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode = some o ∧ b = endBody o c.cancelled := by
   cases e with
   | put h t => simp [bodies] at hb
   | header _ => simp [bodies] at hb
@@ -535,7 +535,7 @@ theorem bodies_end (c : Ctx) (e : Entry) (b : Body) (hb : b ∈ (bodies c e).2) 
 
 /-- **Non-vacuity**: a round-end record whose body decodes as a typed outcome `o` does produce its end body (so the hypothesis of `bodies_end` can be met). -/
 theorem bodies_roundEnd_witness (c : Ctx) (j : String) (o : VbmWork.Outcome) (hc : c.ended = false)
-    (h : (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
+    (h : (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
     (bodies c (Entry.record Session.roundKind j)).2 = [endBody o c.cancelled] := by
   rw [bodies_record]
   have h1 : (Session.roundKind == CallNumbers.usageKind) = false := by decide
@@ -546,7 +546,7 @@ theorem bodies_roundEnd_witness (c : Ctx) (j : String) (o : VbmWork.Outcome) (hc
 /-- The witness's hypotheses hold for a concrete record: the round end of the outcome `done` (its text reads back, as in `Session.endReads`, the toolchain's JSON text functions). -/
 theorem bodies_roundEnd_done (hp : Session.endReads (VbmWork.Outcome.done [])) (hok : (VbmWork.Outcome.done []).ok = true) :
     (bodies {} (Session.roundRecord (VbmWork.Outcome.done []))).2 = [.turnEnd .answered none] := by
-  have h : (Json.parse (Lean.Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
+  have h : (LeanJson.Compat.Json.parse (LeanJson.Compat.Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
       = some (VbmWork.Outcome.done []) := by
     simp only [Session.endReads] at hp
     rw [hp]

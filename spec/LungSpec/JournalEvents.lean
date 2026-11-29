@@ -51,7 +51,7 @@ def classify : Entry → Seen
     match CallNumbers.Rec.ofEntry (.record k j) with
     | some (.call c) => .usage c
     | _ =>
-      match (Lean.Json.parse j).toOption.bind Outcome.decode with
+      match (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode with
       | some o => if k == Session.roundKind then .roundEnd o else if k == "outcome" then .outcome o else .other ("rec:" ++ k)
       | none => .other ("rec:" ++ k)
   | .put .. => .other "put"

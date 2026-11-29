@@ -1,6 +1,7 @@
 
 import LungSpec.Host
 import LungSpec.Outcome
+import LeanJson.Compat
 /-! # A task is one session: the context, hibernated and resumed (decision 0030)
 
 The process that ran a round ends; the session is the agent's context, hibernated. Its **hibernation image is the journal**,
@@ -75,7 +76,7 @@ def deliver (s : Session) (e : SEvent) : Session := { s with log := s.log ++ [En
 def roundKind : String := "roundEnd"
 
 /-- **A round end**: one round's "done", the payload an outcome has, under a kind that is not the run's end. -/
-def roundRecord (o : Outcome) : Entry := Entry.record roundKind (Lean.Json.compress (Outcome.toJson o))
+def roundRecord (o : Outcome) : Entry := Entry.record roundKind (LeanJson.Compat.Json.compress (Outcome.toJson o))
 
 /-- `Bool` or, sticky: once `true`, `true`. -/
 def sticky : Bool → Bool → Bool
@@ -104,9 +105,9 @@ theorem mark_ev (v : SEvent) (src : Option String) : mark (Entry.ev v src) = fal
 theorem mark_put (h : Nat) (t : String) : mark (Entry.put h t) = false := rfl
 theorem mark_header (t : String) : mark (Entry.header t) = false := rfl
 theorem mark_record_outcome (j : String) :
-    mark (Entry.record "outcome" j) = ((Lean.Json.parse j).toOption.bind decode).isSome := by
+    mark (Entry.record "outcome" j) = ((LeanJson.Compat.Json.parse j).toOption.bind decode).isSome := by
   simp only [mark, outcomeOf, List.findSome?_cons, List.findSome?_nil]
-  cases (Lean.Json.parse j).toOption.bind decode <;> rfl
+  cases (LeanJson.Compat.Json.parse j).toOption.bind decode <;> rfl
 theorem mark_record_ne {k : String} (h : k ≠ "outcome") (j : String) : mark (Entry.record k j) = false := by
   simp only [mark, outcomeOf, List.findSome?_cons, List.findSome?_nil]
   split <;> simp_all
@@ -452,7 +453,7 @@ theorem witness_observer : Not (inputEvent witnessObserver) := by decide
 /-- The journal's end reads: `Outcome.outcomeOf_record`'s own hypothesis, which this Lean does not prove (the toolchain's JSON
 text functions). The witnesses below that need a run end's record to read take it as a hypothesis; none of the round-end ones
 does. -/
-def endReads (o : Outcome) : Prop := Lean.Json.parse o.toJson.compress = .ok o.toJson
+def endReads (o : Outcome) : Prop := LeanJson.Compat.Json.parse o.toJson.compress = .ok o.toJson
 
 /-- **A well-formed outcome whose record reads leaves the mark of the run's end**: `outcomeOf [Outcome.record o] = some o`, by
 `Outcome.decode_toJson`. -/

@@ -4,6 +4,7 @@ import Lung.Python
 import Lung.Verifier
 import LungSpec.ToolPorts
 import LungSpec.ReviewTool
+import LungSpec.JsonBridge
 /-! # Tool ports (decision 0007 section 11): what a profile's tools are
 
 A tool is a port: a name, the schema the model sees, a cheap check that the arguments fit, and a runner. The machine decides whether a
@@ -38,8 +39,8 @@ def pythonPort (sb : Lung.Py.Sandbox) (stop : IO.Ref (Option VbmWork.Outcome)) :
 /-- The tool that ends a run with its typed outcome (`LungSpec.Outcome`): the arguments are the outcome; it ran, and so ends the run, iff they read and cite only calls the run made (`LungSpec.Outcome.finishRun`). -/
 def finishPort (calls : IO.Ref (Array Lung.Native.Call)) : ToolPort where
   name := LungSpec.Outcome.finishName
-  schema := LungSpec.Outcome.schema
-  valid j := (LungSpec.Outcome.parse j).isSome
+  schema := LungSpec.JsonBridge.toLean LungSpec.Outcome.schema
+  valid j := (LungSpec.Outcome.parse (LungSpec.JsonBridge.ofLean j)).isSome
   run args := do pure (LungSpec.Outcome.finishRun ((← calls.get).toList.map (·.id)) args)
 
 /-- The tool that ends a reviewer's run with its typed result (`LungSpec.ReviewTool`, decision 0031): the arguments are a `ReviewWire` review. It ran, and so

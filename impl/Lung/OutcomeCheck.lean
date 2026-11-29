@@ -1,4 +1,5 @@
 import LungSpec
+import LeanJson.Compat
 /-! # The typed outcome across the boundaries the proofs stop at (`LungSpec.Outcome`)
 
 The proofs cover the reader on JSON *values* (`decodeRaw_tag`, `parse_ok`, `parse_byModel`), the record's round trip on values (`decode_toJson`) and the stored envelope on values (`Stored.asst_roundtrip`). They assume the
@@ -7,7 +8,7 @@ checks exactly that, on real text: the arguments a provider sends (compact JSON 
 Admission (the new-test discipline): oracle is the toolchain's own text codec and the recorded shape of a provider's call and arbitrarily large text (no cap exists, so the whole must survive); scripts/mock_llm.py emits `json.dumps` arguments, as providers do; every case here fails if
 the codec or the escapes change behaviour, and no theorem covers it. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.OutcomeCheck
-open LungSpec LungSpec.Outcome Lean
+open LungSpec LungSpec.Outcome LeanJson.Compat
 open VbmWork (Outcome)   -- the vocabulary package's typed outcome (decision 0037)
 
 def selfTest : IO UInt32 := do

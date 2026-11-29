@@ -416,7 +416,7 @@ def closeVerdict (log : List Entry) (json : Option String) : CloseVerdict :=
   match Outcome.outcomeOf log with
   | some o => .alreadyEnded o
   | none =>
-    match json.bind fun j => (Json.parse j).toOption.bind Outcome.decode with
+    match json.bind fun j => (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode with
     | none => .badOutcome
     | some o => if Session.phase log = Session.Phase.roundEnded then .closed o else .noRoundEnd
 
@@ -427,19 +427,19 @@ theorem closeVerdict_ended (log : List Entry) (o : VbmWork.Outcome) (json : Opti
 
 /-- **An outcome JSON that does not decode is refused** (and a well-formedness rule of `Outcome.decode` is the spec's, not a word list). -/
 theorem closeVerdict_bad (log : List Entry) (json : Option String) (h : Outcome.outcomeOf log = none)
-    (hj : json.bind (fun j => (Json.parse j).toOption.bind Outcome.decode) = none) : closeVerdict log json = .badOutcome := by
+    (hj : json.bind (fun j => (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode) = none) : closeVerdict log json = .badOutcome := by
   simp [closeVerdict, h, hj]
 
 /-- **A journal whose phase is not a round end is refused**: there is no round to close. -/
 theorem closeVerdict_noRound (log : List Entry) (json : Option String) (o : VbmWork.Outcome)
-    (h : Outcome.outcomeOf log = none) (hj : json.bind (fun j => (Json.parse j).toOption.bind Outcome.decode) = some o)
+    (h : Outcome.outcomeOf log = none) (hj : json.bind (fun j => (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode) = some o)
     (hp : Session.phase log ≠ Session.Phase.roundEnded) : closeVerdict log json = .noRoundEnd := by
   simp [closeVerdict, h, hj, hp]
 
 /-- **A journal at a round end, with an outcome JSON that decodes, is closed with that outcome**: the decision is `closed o` (the record it
 names is `Outcome.record o`, `closeRecord_eq`; that appending it ends the run is `close_closes`). -/
 theorem closeVerdict_closed (log : List Entry) (json : Option String) (o : VbmWork.Outcome)
-    (h : Outcome.outcomeOf log = none) (hj : json.bind (fun j => (Json.parse j).toOption.bind Outcome.decode) = some o)
+    (h : Outcome.outcomeOf log = none) (hj : json.bind (fun j => (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode) = some o)
     (hp : Session.phase log = Session.Phase.roundEnded) : closeVerdict log json = .closed o := by
   simp [closeVerdict, h, hj, hp]
 
@@ -687,7 +687,7 @@ def roundOutcomeOf (es : List Entry) : Option VbmWork.Outcome :=
     match e with
     | .record k j =>
       if k = Session.roundKind then
-        (match (Json.parse j).toOption.bind LungSpec.Outcome.decode with | some o => some o | none => acc)
+        (match (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode with | some o => some o | none => acc)
       else acc
     | _ => acc) none
 
@@ -699,7 +699,7 @@ theorem roundOutcomeOf_append (es ys : List Entry) :
         match e with
         | .record k j =>
           if k = Session.roundKind then
-            (match (Json.parse j).toOption.bind LungSpec.Outcome.decode with | some o => some o | none => acc)
+            (match (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode with | some o => some o | none => acc)
           else acc
         | _ => acc) (roundOutcomeOf es) :=
   List.foldl_append
@@ -712,7 +712,7 @@ theorem roundOutcomeOf_snoc_other (es : List Entry) (k : String) (j : String) (h
 
 /-- **The last round end's record answers**, its payload read by the spec's own decoder. -/
 theorem roundOutcomeOf_snoc_round (es : List Entry) (j : String) (o : VbmWork.Outcome)
-    (h : (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
+    (h : (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) :
     roundOutcomeOf (es ++ [Entry.record Session.roundKind j]) = some o := by
   rw [roundOutcomeOf_append]
   simp [roundOutcomeOf, h]
@@ -725,7 +725,7 @@ theorem roundOutcomeOf_run_end (es : List Entry) (o : VbmWork.Outcome) :
 
 /-- **A task's journal holds the round's outcome after the round, and still after the harness closed the run**. -/
 theorem roundOutcomeOf_survives_close (es : List Entry) (j : String) (o : VbmWork.Outcome)
-    (h : (Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) (oc : VbmWork.Outcome) :
+    (h : (LeanJson.Compat.Json.parse j).toOption.bind LungSpec.Outcome.decode = some o) (oc : VbmWork.Outcome) :
     roundOutcomeOf (es ++ [Entry.record Session.roundKind j, LungSpec.Outcome.record oc]) = some o := by
   have h1 : roundOutcomeOf (es ++ [Entry.record Session.roundKind j]) = some o := roundOutcomeOf_snoc_round es j o h
   have h2 : roundOutcomeOf ((es ++ [Entry.record Session.roundKind j]) ++ [LungSpec.Outcome.record oc]) = some o := by
@@ -740,7 +740,7 @@ theorem witness_roundOutcome (hp : Session.endReads (VbmWork.Outcome.done []))
     (hok : (VbmWork.Outcome.done []).ok = true) :
     roundOutcomeOf (Session.roundRecord (VbmWork.Outcome.done []) :: [LungSpec.Outcome.record (VbmWork.Outcome.done [])])
       = some (VbmWork.Outcome.done []) := by
-  have h : (Json.parse (Lean.Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
+  have h : (LeanJson.Compat.Json.parse (LeanJson.Compat.Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
       = some (VbmWork.Outcome.done []) := by
     simp only [Session.endReads] at hp
     rw [hp]
@@ -826,7 +826,7 @@ theorem witness_reply_with_call (c : Stored.Call)
 `Session.endReads`'s own hypothesis (the toolchain's JSON text functions), as `witness_roundOutcome`. -/
 theorem plain_roundOutcome (hp : Session.endReads (VbmWork.Outcome.done [])) (hok : (VbmWork.Outcome.done []).ok = true) :
     roundOutcomeOf [Session.roundRecord (VbmWork.Outcome.done [])] = some (VbmWork.Outcome.done []) := by
-  have h : (Json.parse (Lean.Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
+  have h : (LeanJson.Compat.Json.parse (LeanJson.Compat.Json.compress ((VbmWork.Outcome.done []).toJson))).toOption.bind LungSpec.Outcome.decode
       = some (VbmWork.Outcome.done []) := by
     simp only [Session.endReads] at hp
     rw [hp]
