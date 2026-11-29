@@ -53,7 +53,7 @@ def shadowStep (c : Config) (facts : LungSpec.JudgeShadow.Facts) : IO (Option (S
   | some call =>
     let d ← (do
       let reply ← Lung.Judge.send c.url c.key call.bound (some call.body)
-      pure (LungSpec.JudgeShadow.decodeReply reply)) <|> pure LungSpec.JudgeShadow.noReply
+      pure (LungSpec.JudgeShadow.decodeReply (reply.map LungSpec.JsonBridge.ofLean))) <|> pure LungSpec.JudgeShadow.noReply
     pure (some (call.model, d))
 
 /-- **Ask the decision model**, with `combine` as the one place the Judge's judgments and the shadow's answer meet. `ask` is this with `LungSpec.JudgeShadow.decisionOf`; the suite runs it with a `combine` that lets the shadow decide, to see its cases fail. -/
@@ -87,7 +87,7 @@ def configFromEnv (taskId : String) : IO Config := do
   let cfg ← Lung.Judge.config
   let prof ← readProfile
   pure { model := cfg.model, url := cfg.url, key := cfg.key, bound := LungSpec.SpendRead.bound cfg.deadline, trail := some (← Lung.Spend.trail),
-         shadowModel := LungSpec.JudgeShadow.modelOfProfile prof,
+         shadowModel := LungSpec.JudgeShadow.modelOfProfile (prof.map LungSpec.JsonBridge.ofLean),
          thresholds := LungSpec.JudgeRound.thresholdsOfProfile prof, taskId }
 
 end Lung.OrchestrateJudge

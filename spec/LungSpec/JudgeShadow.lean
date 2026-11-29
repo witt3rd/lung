@@ -1,7 +1,7 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import VbmOrchestrator
 import LungSpec.Money
-import LungSpec.JsonBridge
+import LungSpec.JsonRead
 import LungSpec.Judge
 import LungSpec.JudgeRun
 import LungSpec.JudgeSteps
@@ -37,7 +37,7 @@ acted on**: the record is evidence, `wouldDecide` is a column in it, and the mac
 **Wired** by `impl/Lung/OrchestrateJudge.lean` behind the host profile key. Pure: no I/O, no clock, no float, no regex, no word list. -/
 namespace LungSpec
 namespace JudgeShadow
-open Lean
+open LeanJson.Compat
 
 /-- One million: a probability of 1 in millionths. -/
 def whole : Nat := 1000000
@@ -99,12 +99,12 @@ def requestBody (model : String) (f : Facts) : String := (requestJson model f).c
 
 /-- The request names the model it was given. -/
 theorem requestJson_model (model : String) (f : Facts) : (requestJson model f).getObjVal? "model" = .ok (Json.str model) :=
-  LeanRecords.mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
+  Records.mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
 
 /-- **The request's `state` is exactly the state strings** (so the failure text is in the body, unchanged). -/
 theorem requestJson_state (model : String) (f : Facts) :
     (requestJson model f).getObjVal? "state" = .ok (Json.arr ((stateTexts f).map Json.str).toArray) :=
-  LeanRecords.mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
+  Records.mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
 
 /-! ## The answer: typed, in millionths, or a refusal that names the field -/
 
@@ -333,8 +333,14 @@ def question (j : Json) (k : String) : Except Refusal Json :=
   | .ok a => member "answers" a k
 
 /-- The cost a reply reports, in picodollars: `none` when it reports none (never zero) or a number finer than a picodollar. -/
-def costOfJson (j : Json) : Option Nat :=
-  (JudgeRun.numField? ((JudgeRun.field? j "usage").getD Json.null) "cost").bind JudgeRun.picodollarsOf
+private def numOrNull : Option Nat → Json
+  | some n => Json.num n
+  | none => Json.null
+
+private def costOfJson (j : Json) : Option Nat :=
+  let u := (j.getObjVal? "usage").toOption.getD Json.null
+  ((u.getObjVal? "cost").toOption.bind fun x => x.getNum?.toOption).bind fun n =>
+    if 0 ≤ n.mantissa ∧ n.exponent ≤ 12 then some (n.mantissa.toNat * 10 ^ (12 - n.exponent)) else none
 
 /-- **Decode a reply**: the `converging` answer, then the `cause` answer, then the model snapshot and the cost. The first problem, in that order, is the refusal. -/
 def decodeE (j : Json) : Except Refusal Answer :=
@@ -347,7 +353,7 @@ def decodeE (j : Json) : Except Refusal Answer :=
       | .ok kj => match decodeChoice "answers.cause" kj with
         | .error e => .error e
         | .ok c => .ok
-            { model := JudgeRun.strField? j "model", converging := conv, cause := c.cause, pChange := c.pChange, pEnvironment := c.pEnvironment,
+            { model := (j.getObjVal? "model").toOption.bind fun x => x.getStr?.toOption, converging := conv, cause := c.cause, pChange := c.pChange, pEnvironment := c.pEnvironment,
               pUnclear := c.pUnclear, confidence := c.confidence, cost := costOfJson j }
 
 /-- **The decode**: an answer or a typed refusal. -/
@@ -524,7 +530,7 @@ def shadowJson (asked : String) (round : Nat) (judge : VbmOrchestrator.JudgeAnsw
     Json.mkObj
       [ ("model", Json.str (a.model.getD asked)), ("round", round), ("judge", Json.str (judgeName judge))
       , ("converging_millionths", a.converging), ("cause", Json.str a.cause.name), ("cause_millionths", causeJson a)
-      , ("confidence_millionths", a.confidence), ("cost_pico", JudgeRun.numOrNull a.cost)
+      , ("confidence_millionths", a.confidence), ("cost_pico", numOrNull a.cost)
       , ("would_decide", Json.str (wouldDecide t d).name), ("state_hash", stateHash.map Json.str |>.getD Json.null), ("refused", Json.null) ]
   | .refused r =>
     Json.mkObj
@@ -543,7 +549,7 @@ theorem record_refused (asked : String) (round : Nat) (judge : VbmOrchestrator.J
     (shadowJson asked round judge h t (.refused r)).getObjVal? "would_decide" = .ok (Json.str "stuck") ∧
     (shadowJson asked round judge h t (.refused r)).getObjVal? "converging_millionths" = .ok Json.null := by
   refine ⟨?_, ?_, ?_⟩ <;>
-  exact LeanRecords.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
+  exact Records.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
     rfl (by decide) (by simp [wouldDecide, Verdict.name])
 
 /-- **An answer is recorded with its decoded numbers**, and no refusal. -/
@@ -551,14 +557,14 @@ theorem record_ok (asked : String) (round : Nat) (judge : VbmOrchestrator.JudgeA
     (shadowJson asked round judge h t (.ok a)).getObjVal? "converging_millionths" = .ok (a.converging : Json) ∧
     (shadowJson asked round judge h t (.ok a)).getObjVal? "refused" = .ok Json.null := by
   refine ⟨?_, ?_⟩ <;>
-  exact LeanRecords.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
+  exact Records.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
     rfl (by decide) (by simp)
 
 /-- **The record names the Judge's own answer beside the shadow's**, so the two can be compared with what happened later. -/
 theorem record_judge (asked : String) (round : Nat) (judge : VbmOrchestrator.JudgeAnswer) (h : Option String) (t : Thresholds) (d : Decoded) :
     (shadowJson asked round judge h t d).getObjVal? "judge" = .ok (Json.str (judgeName judge)) := by
   cases d <;>
-  exact LeanRecords.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
+  exact Records.mkObj_get _ ["model", "round", "judge", "converging_millionths", "cause", "cause_millionths", "confidence_millionths", "cost_pico", "would_decide", "state_hash", "refused"]
     rfl (by decide) (by simp)
 
 /-! ## Off by default: whether a call is made -/
@@ -576,7 +582,8 @@ theorem settingOf_empty : settingOf (some "") = none := by simp [settingOf]
 theorem settingOf_some (m : String) (h : m ≠ "") : settingOf (some m) = some m := by simp [settingOf, h]
 
 /-- **The setting from the host profile** (`judge_shadow_model`): no profile, a profile without the key, a key that is not a string and an empty one are each OFF. -/
-def modelOfProfile (prof : Option Json) : Option String := settingOf (prof.bind fun p => JudgeRun.strField? p "judge_shadow_model")
+def modelOfProfile (prof : Option Json) : Option String :=
+  settingOf (prof.bind fun p => (p.getObjVal? "judge_shadow_model").toOption.bind fun x => x.getStr?.toOption)
 
 /-- No profile is OFF. -/
 theorem modelOfProfile_none : modelOfProfile none = none := rfl
@@ -584,8 +591,8 @@ theorem modelOfProfile_none : modelOfProfile none = none := rfl
 /-- A profile that sets the key turns the shadow on. -/
 theorem modelOfProfile_set (m : String) (h : m ≠ "") : modelOfProfile (some (Json.mkObj [("judge_shadow_model", Json.str m)])) = some m := by
   have hg : (Json.mkObj [("judge_shadow_model", Json.str m)]).getObjVal? "judge_shadow_model" = .ok (Json.str m) :=
-    LeanRecords.mkObj_get [("judge_shadow_model", Json.str m)] ["judge_shadow_model"] rfl (by decide) (by simp)
-  simp [modelOfProfile, JudgeRun.strField?, JudgeRun.field?, settingOf, hg, Json.getStr?, Except.toOption, pure, Except.pure, h]
+    Records.mkObj_get [("judge_shadow_model", Json.str m)] ["judge_shadow_model"] rfl (by decide) (by simp)
+  simp [modelOfProfile, settingOf, hg, Json.getStr?, Except.toOption, pure, Except.pure, h]
 
 /-- **The call to make**: the model, the request body, the bound. -/
 structure Call where

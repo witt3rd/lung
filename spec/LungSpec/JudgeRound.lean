@@ -196,7 +196,7 @@ def modelJson (t : Option Judge.Thresholds) (judge : VbmOrchestrator.JudgeAnswer
   | none => Json.null
   | some (asked, d) =>
     let r := shadowReading t d
-    Json.mkObj [("answers", JudgeShadow.shadowJson asked 0 judge (some stateHash) JudgeShadow.Thresholds.default d), ("reading", Json.str r.name), ("would_decide", Json.str r.decision.name)]
+    Json.mkObj [("answers", JsonBridge.toLean (JudgeShadow.shadowJson asked 0 judge (some stateHash) JudgeShadow.Thresholds.default d)), ("reading", Json.str r.name), ("would_decide", Json.str r.decision.name)]
 
 /-- The thresholds the record says were read. -/
 def thresholdsJson : Option Judge.Thresholds → Json
@@ -240,7 +240,7 @@ the port only appends it. -/
 def trailOf (f : Facts) (t : Option Judge.Thresholds) (js : List (String × Judge.Judgment)) (u : JudgeRun.Usage) (model : Option (String × JudgeShadow.Decoded)) (event : VbmOrchestrator.JudgeAnswer) : List Json :=
   let judge := JudgeSteps.answerOfJudgments js
   [JudgeRun.record "orchestrator" (some f.stateHash) js u]
-    ++ (model.map fun m => JudgeShadow.recordOf m.1 f.round judge (some f.stateHash) JudgeShadow.Thresholds.default m.2).toList
+    ++ (model.map fun m => JsonBridge.toLean (JudgeShadow.recordOf m.1 f.round judge (some f.stateHash) JudgeShadow.Thresholds.default m.2)).toList
     ++ [roundJson f t (OrchJudge.judgmentOf js OrchJudge.progress.key) model event]
 
 /-- **The round record is the last of the trail, and the Judge's own record the first**: the shadow's, when there is one, is between. -/
