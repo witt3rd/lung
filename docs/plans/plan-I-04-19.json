@@ -1,0 +1,32 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-17 cover all pure-Lean *Check.lean deletions, pure-Lean selfTest removals from Native, Llm, Ports, and Verifier, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile), RoleGuard/Fleetwork decoupling, and .land/areas.json splits for area-owned specs, ports, and boundary *Check suites. Two cleanups remain on disk: (1) `impl/Lung/Store.lean` lines 37-83 define a pure in-memory `selfTest` (`IO.mkRef`, `memLog`, `mirror := none`, zero OS/FS/process/network I/O) that re-asserts `LungSpec.Policy.redactText`, `VbmContext.fits`, `VbmContext.excerpt`, and `LungSpec.Policy.excerptBytesOf` while embedding test string literals in `lung-agent`; and (2) `impl/Lung/Jnl.lean` line 1 still carries `import LungSpec` (umbrella), pulling the entire `LungSpec` tree into `provider-limits` and `lung-agent`.",
+    "rationale": "Removing the pure in-memory `selfTest` from `impl/Lung/Store.lean` eliminates redundant test code and closed string literals from `lung-agent` and `lung-check` in a small, file-disjoint, zero-dependency commit. Replacing `import LungSpec` in `impl/Lung/Jnl.lean` with direct module imports (serialized after wave 14's `i04-delete-log-file-duplicate`) removes the last non-test `import LungSpec` umbrella import in `impl/Lung/` without merge conflicts.",
+    "priorities": "P0: (1) drop pure-Lean in-memory `selfTest` from `impl/Lung/Store.lean`, and (2) replace `import LungSpec` in `impl/Lung/Jnl.lean` with direct module imports after `i04-delete-log-file-duplicate`.",
+    "risks": "Editing `impl/Lung/Jnl.lean` concurrently with wave 14's `i04-delete-log-file-duplicate` would cause a merge conflict; the explicit dep on `i04-delete-log-file-duplicate` serializes it cleanly. Removing `selfTest` from `impl/Lung/Store.lean` is safe because `scripts/gen-aggregates.sh` regenerates `impl/Lung/Registry.lean` automatically and `spec/LungSpec/Policy.lean` and `VbmContext` already prove redaction and excerpt sizing."
+  },
+  "items": [
+    {
+      "slug": "i04-store-drop-pure-selftest",
+      "title": "Area split P0 (Store): remove pure in-memory selfTest from impl/Lung/Store.lean",
+      "files": [
+        "impl/Lung/Store.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-direct-imports-jnl",
+      "title": "Area split P0 (Jnl): replace LungSpec umbrella import in impl/Lung/Jnl.lean with direct module imports",
+      "files": [
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [
+        "i04-delete-log-file-duplicate"
+      ],
+      "priority": 0
+    }
+  ]
+}
