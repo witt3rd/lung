@@ -68,11 +68,14 @@ for b in "${bins[@]}"; do
   [ ! -e "$pool_bin/$b" ] || cp -pf "$pool_bin/$b" "$pool_bin/$b.prev"
   install -m 0755 "$wt_dir/.lake/build/bin/$b" "$pool_bin/.$b.new.$$"
   mv -f "$pool_bin/.$b.new.$$" "$pool_bin/$b"
+  [ -x "$pool_bin/$b" ] || { echo "roll-host: installed binary not executable: $pool_bin/$b" >&2; exit 1; }
 done
+"$pool_bin/lung-agent" --version >/dev/null
 # (e) keep the old profile as host.json.prev and rename the validated copy into place
 if [ -n "$ptmp" ]; then cp -pf "$profile" "${profile}.prev"; mv -f "$ptmp" "$profile"; fi
-# (f) restart the loop unit, lift the drain we created, print verification
+# (f) restart the loop unit, lift the drain we created, print verification and rollback hint
 systemctl --user restart "$unit"
 if [ "$set_drain" = 1 ]; then rm -f "$lung_home/pool.off"; set_drain=0; fi
 echo "rolled $sha into $pool_bin"
 echo "verify: systemctl --user is-active $unit && tail -n 20 $lung_home/loop.log"
+echo "rollback: touch $lung_home/pool.off && for b in ${bins[*]}; do [ -e $pool_bin/\$b.prev ] && mv -f $pool_bin/\$b.prev $pool_bin/\$b; done && systemctl --user restart $unit"

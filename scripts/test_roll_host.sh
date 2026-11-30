@@ -87,7 +87,21 @@ out=$(run_roll --profile-jq '.model = "m2"')
 [ "$("$T/home/.lung/pool/bin/lung-agent")" = "new-lung-agent" ] && [ "$(cat "$T/home/.lung/pool/bin/lung-agent.prev")" = "old-lung-agent" ] && ran_case || fail "binaries or .prev wrong"
 grep -q '"m2"' "$T/home/.lung/host.json" && grep -q '"m0"' "$T/home/.lung/host.json.prev" && ran_case || fail "profile or host.json.prev wrong"
 [ "$(cat "$T/log/systemctl")" = "--user restart lung-pool-loop" ] && [ ! -e "$T/home/.lung/pgmq/pool.off" ] &&
-  grep -q "rolled $c2" <<<"$out" && grep -q "verify:" <<<"$out" && ran_case || fail "restart, drain lift or output wrong"
+  grep -q "rolled $c2" <<<"$out" && grep -q "verify:" <<<"$out" && grep -q "rollback:" <<<"$out" &&
+  grep -q "\.prev" <<<"$out" && ran_case || fail "restart, drain lift or output wrong"
+
+# 4b. Unexecutable installed binary (or failing installed lung-agent --version) fails before restarting unit and leaves drain lifted.
+reset_log
+cat > "$T/fbin/install" <<'EOF'
+#!/bin/sh
+src=$2; dst=$3
+cp "$src" "$dst"
+chmod 0644 "$dst"
+EOF
+chmod +x "$T/fbin/install"
+must_fail "non-executable installed binary" run_roll
+[ ! -e "$T/log/systemctl" ] && [ ! -e "$T/home/.lung/pgmq/pool.off" ] && ran_case || fail "non-executable install restarted unit or left drain"
+rm -f "$T/fbin/install"
 
 # 5. Pre-existing pool.off is preserved; interrupted run lifts the drain it set and removes its worktree.
 reset_log; : > "$T/home/.lung/pgmq/pool.off"
