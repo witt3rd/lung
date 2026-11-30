@@ -4,6 +4,7 @@
 #   scripts/scoreboard.sh --check    exit 1 if any binary's UNSPECIFIED MASS rose against its file scripts/scoreboard/<binary>.txt (a floor that only falls) or its deciding mass is above 0; it first runs the --selftest
 #   scripts/scoreboard.sh --write    record improvements (and new binaries) in the binary's own file, touching only the files that changed; it never records a higher unspecified mass, and always banks deciding 0
 #   scripts/scoreboard.sh --selftest the decision functions on synthetic numbers, each shown able to fail (no build): a planted rise of unspecified mass fails, a deletion of spec mass with it unchanged PASSES, a rise of deciding mass fails
+# When LUNG_SCOREBOARD_SERIES names a file (operator port, no default), appends one JSON line per binary: {"ev":"scoreboard","t":<utc_ms>,"commit":<sha>,"binary":<name>,"unspecified":<n>,"specifiedHundredths":<n>,"deciding":<n>}.
 # The SIZE of each shipped executable is a second metric, `exe-bytes-<name>` (unit bytes, lower is better): the byte size of `.lake/build/bin/<name>`, an exact integer read by `stat`. It has the same kind of floor (the fourth column of its baseline file; it only falls; --write banks a fall and never a rise).
 # A binary that is not built is a typed refusal of that metric (printed as `refused`, red under --check, never recorded as zero or as a floor). docs/scorecard.md says why the size is measured.
 # A binary's numbers are scripts/ClosureGate.lean over that binary's own entry (the gate had only ever been pointed at lung-agent). The FLOOR is (a) deciding mass 0 and (b) the ABSOLUTE UNSPECIFIED MASS: refined + handler +
@@ -48,7 +49,24 @@ selftest() {
   head -c 2001 /dev/zero > "$tmp/exe"
   t fail within "$(exe_bytes "$tmp/exe")" 2000      # the planted binary one byte over its floor
   t fail exe_bytes "$tmp/not-built"                 # not built: a refusal
+  # parse_closure_json + format_series_line: typed JSON decoding (no prose parsing) and series line emission
+  local cj sl
+  cj=$(printf 'noise\n{"ev":"closure","module":"Lung.Skeleton","entry":"main","spec":551,"refined":1389,"handler":0,"boundary":0,"unverified":3277,"total":5217,"deciding":4504,"decidingDefs":7,"specifiedHundredths":1056,"unspecified":4666}\n')
+  [ "$(parse_closure_json "$cj")" = "4666 4504 1056 5217" ] || { echo "scoreboard selftest: parse_closure_json failed on valid JSON" >&2; bad=1; }
+  ! parse_closure_json "closure gate: spec 551 | unspecified 4666" >/dev/null 2>&1 || { echo "scoreboard selftest: parse_closure_json accepted prose" >&2; bad=1; }
+  sl=$(series_line 1700000000000 abc1234 lung-agent 66607 8370 0)
+  jq -e '.ev == "scoreboard" and .t == 1700000000000 and .commit == "abc1234" and .binary == "lung-agent" and .unspecified == 66607 and .specifiedHundredths == 8370 and .deciding == 0' <<<"$sl" >/dev/null 2>&1 || { echo "scoreboard selftest: series_line failed to decode: $sl" >&2; bad=1; }
   return $bad
+}
+# parse_closure_json OUTPUT : decode the typed `{"ev":"closure",...}` JSON line from ClosureGate --json into "unspecified deciding specifiedHundredths total"
+parse_closure_json() {
+  jq -Rr 'fromjson? | select(type == "object" and .ev == "closure") | "\(.unspecified) \(.deciding) \(.specifiedHundredths) \(.total)"' <<<"$1" 2>/dev/null | head -1 | grep -E '^[0-9]+ [0-9]+ [0-9]+ [0-9]+$'
+}
+# fmt_pct HUNDREDTHS TOTAL : format hundredths of a percent as two-decimal percentage or n/a when total is 0
+fmt_pct() { if [ "$2" -eq 0 ]; then echo "n/a"; else printf '%d.%02d' "$(($1 / 100))" "$(($1 % 100))"; fi; }
+# series_line T_MS COMMIT BINARY UNSPECIFIED SPECIFIED_HUNDREDTHS DECIDING : emit one typed scoreboard series JSON line
+series_line() {
+  jq -nc --argjson t "$1" --arg c "$2" --arg b "$3" --argjson u "$4" --argjson s "$5" --argjson d "$6"     '{ev:"scoreboard",t:$t,commit:$c,binary:$b,unspecified:$u,specifiedHundredths:$s,deciding:$d}'
 }
 if [ "$mode" = --selftest ]; then selftest && { echo "scoreboard: selftest ok"; exit 0; }; exit 1; fi
 if [ "$mode" = --check ]; then selftest || exit 1; fi
@@ -59,16 +77,26 @@ declare -A bex
 for f in "$basedir"/*.txt; do [ -f "$f" ] || continue; while read -r n u _ x; do [ -z "${n:-}" ] || [[ $n == \#* ]] || { bun[$n]=$u; bex[$n]=${x:--}; }; done < "$f"; done
 printf '%-18s %12s %10s %10s %10s\n' binary "unspecified" "deciding" "(floor)" "share"
 fail=0; declare -A nun
+series_file=${LUNG_SCOREBOARD_SERIES:-}
+series_t= series_sha=
+if [ -n "$series_file" ]; then
+  series_t=$(($(date -u +%s) * 1000))
+  series_sha=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+  mkdir -p "$(dirname "$series_file")"
+fi
 for e in "${entries[@]}"; do read -r n m en <<<"$e"
-  line=$(mise exec -- lake env lean --run scripts/ClosureGate.lean --module "$m" --entry "$en" 2>&1 | grep -E '^closure gate: spec [0-9]' | head -1)
-  [ -n "$line" ] || { echo "scoreboard: no measurement for $n ($m)" >&2; exit 2; }
-  sh=$(sed -E 's/.*specified share ([0-9.]+)%.*/\1/' <<<"$line")   # reported only
-  u=$(sed -E 's/.*\| unspecified ([0-9]+)$/\1/' <<<"$line")
-  d=$(sed -E 's/.*deciding ([0-9]+) \(.*/\1/' <<<"$line")
+  out=$(mise exec -- lake env lean --run scripts/ClosureGate.lean --module "$m" --entry "$en" --json 2>&1)
+  parsed=$(parse_closure_json "$out") || true
+  [ -n "$parsed" ] || { echo "scoreboard: no typed JSON measurement for $n ($m)" >&2; exit 2; }
+  read -r u d sh_h tot <<<"$parsed"
+  sh=$(fmt_pct "$sh_h" "$tot")
   nun[$n]=$u
   fl=${bun[$n]:--}
   mark=""; held "$u" "$d" "$fl" || { mark="  BELOW FLOOR"; fail=1; }
   printf '%-18s %12s %10s %10s %9s%%%s\n' "$n" "$u" "$d" "$fl" "$sh" "$mark"
+  if [ -n "$series_file" ]; then
+    series_line "$series_t" "$series_sha" "$n" "$u" "$sh_h" "$d" >> "$series_file"
+  fi
 done
 echo; printf '%-30s %14s %14s\n' "metric (bytes, lower is better)" "size" "(floor)"
 declare -A nex

@@ -500,6 +500,23 @@ def report (m : Measure) (args : List String) : IO UInt32 := do
   let dm := m.deciding.foldl (fun a d => a + d.2.2.1) 0
   IO.println "closure gate: DEFINITIONS: executed mass = expression nodes of every definition reachable from Lung.CoreMain, classes spec+refined+handler+boundary+UNVERIFIED (toolchain, C substrate, Python guest excluded); specified share = spec mass / executed mass (a diagnostic); unspecified = executed mass - spec mass (the floor)"
   IO.println s!"closure gate: spec {sm} | refined {mass.getD "refined" 0} | handler {mass.getD "handler" 0} | boundary {mass.getD "boundary" 0} | unverified {mass.getD "UNVERIFIED" 0} | total {em} | deciding {dm} ({m.deciding.size} defs, {pct dm em} of executed) | specified share {pct sm em} | unspecified {um}"
+  if args.contains "--json" then
+    let j := Lean.Json.mkObj [
+      ("ev", .str "closure"),
+      ("module", .str (arg "--module" "Lung.CoreMain")),
+      ("entry", .str (arg "--entry" "main")),
+      ("spec", Lean.toJson sm),
+      ("refined", Lean.toJson (mass.getD "refined" 0)),
+      ("handler", Lean.toJson (mass.getD "handler" 0)),
+      ("boundary", Lean.toJson (mass.getD "boundary" 0)),
+      ("unverified", Lean.toJson (mass.getD "UNVERIFIED" 0)),
+      ("total", Lean.toJson em),
+      ("deciding", Lean.toJson dm),
+      ("decidingDefs", Lean.toJson m.deciding.size),
+      ("specifiedHundredths", Lean.toJson (if em == 0 then 0 else sm * 10000 / em)),
+      ("unspecified", Lean.toJson um)
+    ]
+    IO.println j.compress
   for (r, st, why, pm, cl) in m.pinned do
     IO.println s!"closure gate: pinned library {r}: {st}{if st == "ok" then " (the vendored tree matches .land/pins.lock)" else if st == "absent" then " (in the lock, not adopted)" else s!" ({why})"}; reached mass {pm}, counted as {if pm == 0 then "nothing" else cl}{if pm > 0 && cl != "spec" then " (unverified glue: the ratchets fail)" else ""}"
   IO.println s!"  specified share (reported, never a floor) = spec mass {sm} / executed mass {em} (spec+refined+handler+boundary+UNVERIFIED; the toolchain's {mass.getD "toolchain" 0} is outside it; with it: {pct sm (em + mass.getD "toolchain" 0)}). Not counted at all: the C substrate and the Python guest."
@@ -616,6 +633,19 @@ def selfTests (env : Environment) (pre : Pre) (m : Measure) : IO UInt32 := do
   let um := unspecOf m.mass
   let (_, o) ← run []
   expect := expect ++ [(has o s!"spec {sm} | " && has o s!"| total {em} | deciding {m.deciding.foldl (fun a d => a + d.2.2.1) 0} (" && has o s!"specified share {pct sm em} | ", "the closure gate prints a bare percentage (the parts, the deciding mass and the reported share are required)")]
+  -- `--json` emits a valid JSON line with the typed measurement
+  let (_, oj) ← run ["--json"]
+  let jLine := (oj.splitOn "\n").find? (·.startsWith "{\"")
+  let jOk := match jLine.bind (fun l => (Lean.Json.parse l).toOption) with
+    | some j =>
+      j.getObjValAs? String "ev" == .ok "closure" &&
+      j.getObjValAs? Nat "spec" == .ok sm &&
+      j.getObjValAs? Nat "total" == .ok em &&
+      j.getObjValAs? Nat "unspecified" == .ok um &&
+      j.getObjValAs? Nat "deciding" == .ok (m.deciding.foldl (fun a d => a + d.2.2.1) 0) &&
+      j.getObjValAs? Nat "specifiedHundredths" == .ok (if em == 0 then 0 else sm * 10000 / em)
+    | none => false
+  expect := expect ++ [(jOk, "ClosureGate --json did not emit a valid typed JSON line matching the measurement")]
   -- the relabelings (A, B: measured at the top of this function, in tasks; C is arithmetic on the measured mass)
   let mA ← awaitM pre.mA
   let mB ← awaitM mBT
