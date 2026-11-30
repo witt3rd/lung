@@ -1,0 +1,33 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-23 cover all pure-Lean *Check.lean deletions, pure-Lean selfTest removals from production modules (Native, Llm, Ports, Verifier, Store), LungSpec umbrella removals through Jnl.lean, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile), RoleGuard/Fleetwork decoupling, boundary conformance extractions from InboxPort, Instances, Copilot, Python, and Jnl, and .land/areas.json splits through wave 23 (provider-limits, memory, work-launch provider specs, and dispatch-serve host/db/roll). Two remaining area-split bottlenecks are visible on disk: (1) spec/LungSpec/SortCore.lean (280L) still falls into agent-core in .land/areas.json despite having zero agent-core reverse-importers (its 14 importers live strictly in dispatch-serve, work-launch, and telemetry), and (2) scripts/test_gateway_read.sh (gateway area) falsely pulls bin:lung-agent in scripts/tests-map.txt because its mock script is named mock-lung-agent.",
+    "rationale": "Moving spec/LungSpec/SortCore.lean out of agent-core into dispatch-serve, work-launch, and telemetry in .land/areas.json (chained after wave 23's i04-areas-json-move-dispatch-host-db-and-roll) prevents edits to SortCore from triggering full agent-core rebuilds. Renaming mock-lung-agent to mock-agent in scripts/test_gateway_read.sh and regenerating scripts/tests-map.txt eliminates a false bin:lung-agent dependency from the gateway test (per synthesis.md \u00a75 item 3).",
+    "priorities": "P0: (1) assign spec/LungSpec/SortCore.lean to dispatch-serve, work-launch, and telemetry out of agent-core in .land/areas.json, and (2) decouple scripts/test_gateway_read.sh and scripts/tests-map.txt from bin:lung-agent.",
+    "risks": "Editing .land/areas.json concurrently with wave 23's i04-areas-json-move-dispatch-host-db-and-roll would cause a merge conflict; the explicit dep serializes it cleanly. Editing scripts/test_gateway_read.sh without regenerating scripts/tests-map.txt would fail Tier 1's --check-map gate, so both files are grouped in one small item."
+  },
+  "items": [
+    {
+      "slug": "i04-areas-json-move-sort-core",
+      "title": "Area split P0 (.land/areas.json): move SortCore to dispatch-serve, work-launch, and telemetry out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-dispatch-host-db-and-roll"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i04-test-gateway-read-decouple-lung-agent",
+      "title": "Area split P0 (gateway): rename mock-lung-agent to mock-agent in scripts/test_gateway_read.sh and update scripts/tests-map.txt to drop false bin:lung-agent dependency",
+      "files": [
+        "scripts/test_gateway_read.sh",
+        "scripts/tests-map.txt"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
