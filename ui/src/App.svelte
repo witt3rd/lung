@@ -13,50 +13,28 @@
     type HealthzResult,
     type ProjectProviders,
     type RegisterData,
+    type ScopeViewData,
     type StewardUpdateData,
     type TodayData,
   } from "./lib/gateway";
-  import TodayView from "./lib/TodayView.svelte";
-  import GoalsView from "./lib/GoalsView.svelte";
-  import GoalDetailView from "./lib/GoalDetailView.svelte";
-  import MapRelView from "./lib/MapRelView.svelte";
-  import NeedsYouView from "./lib/NeedsYouView.svelte";
-  import InitiativesView from "./lib/InitiativesView.svelte";
-  import QueueView from "./lib/QueueView.svelte";
-  import DecisionsView from "./lib/DecisionsView.svelte";
-  import GraveyardView from "./lib/GraveyardView.svelte";
-  import ProvidersView from "./lib/ProvidersView.svelte";
-  import UnderHoodView from "./lib/UnderHoodView.svelte";
-  import StewardChat from "./lib/StewardChat.svelte";
+  import UnfoldingCanvas, { type UtilitySection } from "./lib/UnfoldingCanvas.svelte";
+  import StewardDrawer from "./lib/StewardDrawer.svelte";
   import NewProjectModal from "./lib/NewProjectModal.svelte";
-
-  type NavTab =
-    | "today"
-    | "goals"
-    | "map-rel"
-    | "needs-you"
-    | "chat"
-    | "initiatives"
-    | "queue"
-    | "decisions"
-    | "graveyard"
-    | "providers"
-    | "under-hood";
 
   const PAGE_SIZE = 20;
   const baseUrl = (import.meta.env.VITE_GATEWAY_URL as string | undefined) ?? "";
   const client = new GatewayClient(baseUrl);
 
-  let activeTab = $state<NavTab>("today");
   let autoRefresh = $state(true);
   let loading = $state(false);
   let errorMsg = $state<string | null>(null);
   let tenant = $state<string | null>(null);
   let asOfMs = $state<number | null>(null);
   let freshness = $state<string | null>(null);
-  let lastViewName = $state("today.v1");
+  let lastViewName = $state("scope.v1");
   let lastRawPayload = $state.raw<unknown>(null);
 
+  let scopeData = $state.raw<ScopeViewData | null>(null);
   let todayData = $state.raw<TodayData | null>(null);
   let goalsData = $state.raw<GoalsViewData | null>(null);
   let causalityData = $state.raw<CausalityData | null>(null);
@@ -69,6 +47,12 @@
   let projectsData = $state.raw<ProjectProviders[] | null>(null);
   let healthData = $state.raw<HealthzResult | null>(null);
   let chatSessionsData = $state.raw<ChatSessionRow[] | null>(null);
+
+  let selectedScopeId = $state<string | null>(null);
+  let selectedGoal = $state<GoalOverviewRow | null>(null);
+  let selectedInitiativeSlug = $state<string | null>(null);
+  let selectedWorkUnitId = $state<string | null>(null);
+  let activeUtility = $state<UtilitySection>("none");
 
   let queueStatus = $state("");
   let queueQuery = $state("");
@@ -86,16 +70,29 @@
   let mapGoal = $state("");
 
   let cancellingId = $state<string | null>(null);
-  let selectedGoal = $state<GoalOverviewRow | null>(null);
   let newProjectOpen = $state(false);
+  let stewardOpen = $state(false);
   let noticeMsg = $state<string | null>(null);
   let chatSeedSeq = 0;
   let chatSeed = $state<{ id: number; project?: string | null; prompt: string; label?: string } | null>(null);
 
-
   const openAsksCount = $derived(asksData?.length ?? todayData?.kpis.needs_you ?? 0);
   const inFlightCount = $derived(todayData?.in_flight.length ?? 0);
   const knownProjects = $derived((projectsData ?? []).map((p) => p.project));
+
+  const scopeLabel = $derived.by(() => {
+    const parts = ["Root Portfolio"];
+    const activeNode = selectedScopeId
+      ? scopeData?.nodes.find((n) => n.scope_id === selectedScopeId || n.slug === selectedScopeId)
+      : scopeData?.selected_scope;
+    if (activeNode && activeNode.kind !== "portfolio") {
+      parts.push(activeNode.title || activeNode.slug);
+    }
+    if (selectedGoal) parts.push(selectedGoal.slug);
+    if (selectedInitiativeSlug) parts.push(selectedInitiativeSlug);
+    if (selectedWorkUnitId) parts.push(selectedWorkUnitId);
+    return parts.join(" → ");
+  });
 
   function setEnvelopeMeta(view: string, t: string | null, asOf: number | null, fresh: string, payload: unknown) {
     lastViewName = view;
@@ -105,40 +102,36 @@
     lastRawPayload = payload;
   }
 
-  async function loadActiveTab() {
+  async function loadCanvas() {
     loading = true;
     errorMsg = null;
     try {
-      if (activeTab === "today") {
-        const [res, goalsRes, updateRes] = await Promise.all([
-          client.today(),
-          client.goals().catch(() => null),
-          client.stewardUpdate().catch(() => null),
-        ]);
-        todayData = res.data;
-        if (goalsRes) goalsData = goalsRes.data;
-        if (updateRes) stewardUpdateData = updateRes.data;
-        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
-      } else if (activeTab === "goals") {
-        const res = await client.goals();
-        goalsData = res.data;
-        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
-      } else if (activeTab === "map-rel") {
-        const res = await client.causality({
-          project: mapProject || undefined,
-          goal: mapGoal || undefined,
-        });
+      const [scopeRes, todayRes, goalsRes, updateRes, regRes, decRes] = await Promise.all([
+        client.scopeView(selectedScopeId ?? undefined).catch(() => null),
+        client.today(),
+        client.goals().catch(() => null),
+        client.stewardUpdate().catch(() => null),
+        client.register().catch(() => null),
+        client.decisions().catch(() => null),
+      ]);
+      todayData = todayRes.data;
+      if (scopeRes) scopeData = scopeRes.data;
+      if (goalsRes) goalsData = goalsRes.data;
+      if (updateRes) stewardUpdateData = updateRes.data;
+      if (regRes) registerData = regRes.data;
+      if (decRes) asksData = decRes.data.open_asks;
+
+      if (scopeRes) {
+        setEnvelopeMeta(scopeRes.view, scopeRes.tenant, scopeRes.as_of_ms, scopeRes.freshness, scopeRes);
+      } else {
+        setEnvelopeMeta(todayRes.view, todayRes.tenant, todayRes.as_of_ms, todayRes.freshness, todayRes);
+      }
+
+      if (activeUtility === "causality") {
+        const res = await client.causality({ project: mapProject || undefined, goal: mapGoal || undefined });
         causalityData = res.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
-      } else if (activeTab === "needs-you") {
-        const res = await client.decisions();
-        asksData = res.data.open_asks;
-        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
-      } else if (activeTab === "initiatives") {
-        const res = await client.register();
-        registerData = res.data;
-        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
-      } else if (activeTab === "queue") {
+      } else if (activeUtility === "queue") {
         const res = await client.fleet({
           limit: PAGE_SIZE,
           offset: queueOffset,
@@ -147,7 +140,7 @@
         });
         queueData = res.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
-      } else if (activeTab === "decisions") {
+      } else if (activeUtility === "decisions") {
         const res = await client.decisionsLog({
           limit: PAGE_SIZE,
           offset: decisionOffset,
@@ -156,7 +149,7 @@
         });
         decisionsLogData = res.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
-      } else if (activeTab === "graveyard") {
+      } else if (activeUtility === "graveyard") {
         const res = await client.graveyard({
           limit: PAGE_SIZE,
           offset: graveyardOffset,
@@ -165,19 +158,11 @@
         });
         graveyardData = res.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
-      } else if (activeTab === "providers") {
+      } else if (activeUtility === "providers") {
         const res = await client.providers();
         projectsData = res.data.projects;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
-      } else if (activeTab === "chat") {
-        const [sessRes, provRes] = await Promise.all([
-          client.chatSessions(),
-          projectsData ? Promise.resolve(null) : client.providers().catch(() => null),
-        ]);
-        chatSessionsData = sessRes.data.sessions;
-        if (provRes) projectsData = provRes.data.projects;
-        setEnvelopeMeta(sessRes.view, sessRes.tenant, sessRes.as_of_ms, sessRes.freshness, sessRes);
-      } else if (activeTab === "under-hood") {
+      } else if (activeUtility === "under-hood") {
         healthData = await client.healthz();
         if (healthData.as_of_ms !== null) asOfMs = healthData.as_of_ms;
       }
@@ -190,8 +175,12 @@
 
   async function refreshChatSessions() {
     try {
-      const res = await client.chatSessions();
-      chatSessionsData = res.data.sessions;
+      const [sessRes, provRes] = await Promise.all([
+        client.chatSessions(),
+        projectsData ? Promise.resolve(null) : client.providers().catch(() => null),
+      ]);
+      chatSessionsData = sessRes.data.sessions;
+      if (provRes) projectsData = provRes.data.projects;
     } catch {
       // ignore transient refresh failure
     }
@@ -212,7 +201,7 @@
     errorMsg = null;
     try {
       await client.cancelItem(id);
-      await loadActiveTab();
+      await loadCanvas();
     } catch (err) {
       errorMsg = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
@@ -220,51 +209,18 @@
     }
   }
 
-  function handleQueueFilter(status: string, q: string) {
-    queueStatus = status;
-    queueQuery = q;
-    queueOffset = 0;
-  }
-
-  function handleDecisionFilter(status: string, q: string) {
-    decisionStatus = status;
-    decisionQuery = q;
-    decisionOffset = 0;
-  }
-
-  function handleGraveyardFilter(kind: string, q: string) {
-    graveyardKind = kind;
-    graveyardQuery = q;
-    graveyardOffset = 0;
-  }
-
-  function handleMapFilter(nextProject: string, nextGoal: string) {
-    mapProject = nextProject;
-    mapGoal = nextGoal;
-  }
-
-  function openStewardWithContext(ctx: { project?: string | null; prompt: string; label?: string }) {
-    chatSeedSeq += 1;
-    chatSeed = { id: chatSeedSeq, ...ctx };
-    activeTab = "chat";
-  }
-
-  function openGoalDetail(goal: GoalOverviewRow) {
-    selectedGoal = goal;
-    activeTab = "goals";
-  }
-
-  function selectTab(tab: NavTab) {
-    if (tab !== "goals") {
-      selectedGoal = null;
-    } else if (activeTab === "goals") {
-      selectedGoal = null;
+  function openStewardWithContext(ctx?: { project?: string | null; prompt: string; label?: string }) {
+    if (ctx) {
+      chatSeedSeq += 1;
+      chatSeed = { id: chatSeedSeq, ...ctx };
     }
-    activeTab = tab;
+    stewardOpen = true;
+    void refreshChatSessions();
   }
 
   $effect(() => {
-    void activeTab;
+    void selectedScopeId;
+    void activeUtility;
     void queueStatus;
     void queueQuery;
     void queueOffset;
@@ -276,305 +232,143 @@
     void graveyardOffset;
     void mapProject;
     void mapGoal;
-    loadActiveTab();
+    loadCanvas();
     if (!autoRefresh) return;
-    const id = setInterval(loadActiveTab, 5000);
+    const id = setInterval(loadCanvas, 5000);
     return () => clearInterval(id);
   });
 </script>
 
-<div class="workspace">
-  <aside class="sidebar" aria-label="Primary navigation">
-    <div class="brand">
+<div class="canvas-shell">
+  <header class="topbar">
+    <div class="brand-group">
       <div class="brand-title">Fleet Oversight</div>
-      <div class="muted">{tenant ? `tenant: ${tenant}` : "local gateway"}</div>
-    </div>
-
-    <nav class="nav-groups">
-      <div class="nav-section">
-        <div class="nav-heading">Overview</div>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "today"}
-          onclick={() => selectTab("today")}
-        >
-          <span>Today</span>
-          {#if inFlightCount > 0}
-            <span class="nav-badge running">{inFlightCount}</span>
-          {/if}
-        </button>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "goals"}
-          onclick={() => selectTab("goals")}
-        >
-          <span>Goals &amp; Priorities</span>
-          {#if goalsData && goalsData.goals.length > 0}
-            <span class="nav-badge">{goalsData.goals.length}</span>
-          {/if}
-        </button>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "needs-you"}
-          onclick={() => selectTab("needs-you")}
-        >
-          <span>Needs you</span>
-          {#if openAsksCount > 0}
-            <span class="nav-badge warn">{openAsksCount}</span>
-          {/if}
-        </button>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "chat"}
-          onclick={() => selectTab("chat")}
-        >
-          <span>Chat</span>
-          {#if chatSessionsData && chatSessionsData.length > 0}
-            <span class="nav-badge">{chatSessionsData.length}</span>
-          {/if}
-        </button>
-      </div>
-
-      <div class="nav-section">
-        <div class="nav-heading">Work</div>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "map-rel"}
-          onclick={() => selectTab("map-rel")}
-        >
-          <span>Map / Rel</span>
-          {#if causalityData}
-            <span class="nav-badge">{causalityData.edges.length}</span>
-          {/if}
-        </button>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "initiatives"}
-          onclick={() => selectTab("initiatives")}
-        >
-          <span>Initiatives</span>
-          {#if registerData}
-            <span class="nav-badge">{registerData.initiatives.length}</span>
-          {/if}
-        </button>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "queue"}
-          onclick={() => selectTab("queue")}
-        >
-          <span>Queue &amp; Outcomes</span>
-          {#if queueData}
-            <span class="nav-badge">{queueData.total}</span>
-          {/if}
-        </button>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "decisions"}
-          onclick={() => selectTab("decisions")}
-        >
-          <span>Decisions</span>
-          {#if decisionsLogData}
-            <span class="nav-badge">{decisionsLogData.total}</span>
-          {/if}
-        </button>
-      </div>
-
-      <div class="nav-section">
-        <div class="nav-heading">Archive</div>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "graveyard"}
-          onclick={() => selectTab("graveyard")}
-        >
-          <span>Graveyard</span>
-          {#if graveyardData}
-            <span class="nav-badge">{graveyardData.total}</span>
-          {/if}
-        </button>
-      </div>
-
-      <div class="nav-section">
-        <div class="nav-heading">System</div>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "providers"}
-          onclick={() => selectTab("providers")}
-        >
-          <span>Providers &amp; Models</span>
-          {#if projectsData}
-            <span class="nav-badge">{projectsData.length}</span>
-          {/if}
-        </button>
-        <button
-          type="button"
-          class="nav-item"
-          class:active={activeTab === "under-hood"}
-          onclick={() => selectTab("under-hood")}
-        >
-          <span>Under the hood</span>
-        </button>
-      </div>
-    </nav>
-  </aside>
-
-  <div class="main-column">
-    <header class="topbar">
-      <div class="freshness-line muted">
+      <span class="badge mono">{tenant ? `tenant: ${tenant}` : "local gateway"}</span>
+      {#if inFlightCount > 0}
+        <span class="badge running">{inFlightCount} running</span>
+      {/if}
+      {#if openAsksCount > 0}
+        <span class="badge cost">{openAsksCount} needs you</span>
+      {/if}
+      <span class="freshness-line muted">
         {#if asOfMs !== null}
-          <span>Updated {new Date(asOfMs).toLocaleTimeString()}</span>
+          Updated {new Date(asOfMs).toLocaleTimeString()}
         {:else}
-          <span>Connecting…</span>
+          Connecting…
         {/if}
         {#if freshness}
-          <span>· {freshness}</span>
+          · {freshness}
         {/if}
-      </div>
-      <div class="controls">
-        <button type="button" onclick={() => { noticeMsg = null; newProjectOpen = true; }}>
-          + New Project
-        </button>
-        <label class="toggle">
-          <input type="checkbox" bind:checked={autoRefresh} />
-          Auto-refresh (5s)
-        </label>
-        <button type="button" class="btn-ghost" onclick={loadActiveTab} disabled={loading}>
-          {loading ? "Refreshing…" : "Refresh"}
-        </button>
-      </div>
-    </header>
+      </span>
+    </div>
 
-    {#if noticeMsg}
-      <div class="banner-ok" role="status">{noticeMsg}</div>
-    {/if}
-    {#if errorMsg}
-      <div class="banner-error" role="alert">Gateway error: {errorMsg}</div>
-    {/if}
+    <div class="controls">
+      <button type="button" class="btn-ghost" onclick={() => openStewardWithContext()}>
+        Steward Chat
+      </button>
+      <button type="button" onclick={() => { noticeMsg = null; newProjectOpen = true; }}>
+        + New Project
+      </button>
+      <label class="toggle">
+        <input type="checkbox" bind:checked={autoRefresh} />
+        Auto-refresh (5s)
+      </label>
+      <button type="button" class="btn-ghost" onclick={loadCanvas} disabled={loading}>
+        {loading ? "Refreshing…" : "Refresh"}
+      </button>
+    </div>
+  </header>
 
-    <main class="content">
-      {#if activeTab === "today"}
-        <TodayView
-          {client}
-          data={todayData}
-          goals={goalsData}
-          stewardUpdate={stewardUpdateData}
-          {cancellingId}
-          onNavigate={(tab) => selectTab(tab)}
-          onCancel={runCancel}
-          onRefresh={loadActiveTab}
-          onAskSteward={openStewardWithContext}
-          onSelectGoal={openGoalDetail}
-        />
-      {:else if activeTab === "goals"}
-        {#if selectedGoal}
-          <GoalDetailView
-            {client}
-            goalId={selectedGoal.goal_id}
-            summary={selectedGoal}
-            onBack={() => (selectedGoal = null)}
-            onRefresh={loadActiveTab}
-            onAskSteward={openStewardWithContext}
-          />
-        {:else}
-          <GoalsView
-            {client}
-            data={goalsData}
-            onRefresh={loadActiveTab}
-            onAskSteward={openStewardWithContext}
-            onSelectGoal={openGoalDetail}
-          />
-        {/if}
-      {:else if activeTab === "needs-you"}
-        <NeedsYouView asks={asksData} />
-      {:else if activeTab === "chat"}
-        <StewardChat
-          {client}
-          sessions={chatSessionsData}
-          projects={knownProjects}
-          seedContext={chatSeed}
-          onSessionsRefresh={refreshChatSessions}
-        />
-      {:else if activeTab === "map-rel"}
-        <MapRelView
-          {client}
-          data={causalityData}
-          projectFilter={mapProject}
-          goalFilter={mapGoal}
-          onFilterChange={handleMapFilter}
-          onRefresh={loadActiveTab}
-          onAskSteward={openStewardWithContext}
-        />
-      {:else if activeTab === "initiatives"}
-        <InitiativesView
-          {client}
-          data={registerData}
-          onRefresh={loadActiveTab}
-          onAskSteward={openStewardWithContext}
-        />
-      {:else if activeTab === "queue"}
-        <QueueView
-          data={queueData}
-          statusFilter={queueStatus}
-          searchQuery={queueQuery}
-          offset={queueOffset}
-          limit={PAGE_SIZE}
-          {cancellingId}
-          onFilterChange={handleQueueFilter}
-          onPageChange={(nextOffset) => (queueOffset = nextOffset)}
-          onCancel={runCancel}
-        />
-      {:else if activeTab === "decisions"}
-        <DecisionsView
-          data={decisionsLogData}
-          statusFilter={decisionStatus}
-          searchQuery={decisionQuery}
-          offset={decisionOffset}
-          limit={PAGE_SIZE}
-          onFilterChange={handleDecisionFilter}
-          onPageChange={(nextOffset) => (decisionOffset = nextOffset)}
-        />
-      {:else if activeTab === "graveyard"}
-        <GraveyardView
-          {client}
-          data={graveyardData}
-          kindFilter={graveyardKind}
-          searchQuery={graveyardQuery}
-          offset={graveyardOffset}
-          limit={PAGE_SIZE}
-          onFilterChange={handleGraveyardFilter}
-          onPageChange={(nextOffset) => (graveyardOffset = nextOffset)}
-          onNavigateDecisions={(q) => {
-            decisionStatus = "";
-            decisionQuery = q;
-            decisionOffset = 0;
-            selectTab("decisions");
-          }}
-          onAskSteward={openStewardWithContext}
-        />
-      {:else if activeTab === "providers"}
-        <ProvidersView {client} projects={projectsData} onUpdated={(next) => (projectsData = next)} />
-      {:else}
-        <UnderHoodView
-          health={healthData}
-          {asOfMs}
-          {freshness}
-          {lastViewName}
-          rawPayload={lastRawPayload}
-          onRefreshHealth={refreshHealth}
-        />
-      {/if}
-    </main>
-  </div>
+  {#if noticeMsg}
+    <div class="banner-ok" role="status">{noticeMsg}</div>
+  {/if}
+  {#if errorMsg}
+    <div class="banner-error" role="alert">Gateway error: {errorMsg}</div>
+  {/if}
+
+  <main class="content">
+    <UnfoldingCanvas
+      {client}
+      {scopeData}
+      {todayData}
+      {goalsData}
+      stewardUpdate={stewardUpdateData}
+      {registerData}
+      {asksData}
+      {queueData}
+      {decisionsLogData}
+      {graveyardData}
+      {projectsData}
+      {causalityData}
+      {healthData}
+      {asOfMs}
+      {freshness}
+      {lastViewName}
+      {lastRawPayload}
+      {selectedScopeId}
+      {selectedGoal}
+      {selectedInitiativeSlug}
+      {selectedWorkUnitId}
+      {activeUtility}
+      {cancellingId}
+      {queueStatus}
+      {queueQuery}
+      {queueOffset}
+      {decisionStatus}
+      {decisionQuery}
+      {decisionOffset}
+      {graveyardKind}
+      {graveyardQuery}
+      {graveyardOffset}
+      {mapProject}
+      {mapGoal}
+      pageSize={PAGE_SIZE}
+      onSelectScope={(id) => (selectedScopeId = id)}
+      onSelectGoal={(g) => (selectedGoal = g)}
+      onSelectInitiative={(slug) => (selectedInitiativeSlug = slug)}
+      onSelectWorkUnit={(id) => (selectedWorkUnitId = id)}
+      onSetUtility={(u) => (activeUtility = u)}
+      onCancel={runCancel}
+      onRefresh={loadCanvas}
+      onAskSteward={openStewardWithContext}
+      onQueueFilter={(status, q) => {
+        queueStatus = status;
+        queueQuery = q;
+        queueOffset = 0;
+      }}
+      onQueuePage={(next) => (queueOffset = next)}
+      onDecisionFilter={(status, q) => {
+        decisionStatus = status;
+        decisionQuery = q;
+        decisionOffset = 0;
+      }}
+      onDecisionPage={(next) => (decisionOffset = next)}
+      onGraveyardFilter={(kind, q) => {
+        graveyardKind = kind;
+        graveyardQuery = q;
+        graveyardOffset = 0;
+      }}
+      onGraveyardPage={(next) => (graveyardOffset = next)}
+      onMapFilter={(p, g) => {
+        mapProject = p;
+        mapGoal = g;
+      }}
+      onProjectsUpdated={(next) => (projectsData = next)}
+      onRefreshHealth={refreshHealth}
+    />
+  </main>
 </div>
+
+<StewardDrawer
+  {client}
+  open={stewardOpen}
+  sessions={chatSessionsData}
+  projects={knownProjects}
+  seedContext={chatSeed}
+  {scopeLabel}
+  onClose={() => (stewardOpen = false)}
+  onSessionsRefresh={refreshChatSessions}
+/>
 
 <NewProjectModal
   {client}
@@ -585,126 +379,52 @@
     noticeMsg = `Admitted project ${res.slug} (${res.orientation.goal_count} goal, ${res.orientation.initiative_count} initiative).`;
     const [provRes] = await Promise.all([
       client.providers().catch(() => null),
-      loadActiveTab(),
+      loadCanvas(),
     ]);
     if (provRes) projectsData = provRes.data.projects;
   }}
 />
 
 <style>
-  .workspace {
+  .canvas-shell {
     min-height: 100vh;
-    display: grid;
-    grid-template-columns: 248px 1fr;
-  }
-  .sidebar {
-    background: var(--lung-surface);
-    border-right: 1px solid var(--lung-border);
-    padding: 22px 14px;
-    display: grid;
-    align-content: start;
-    gap: 24px;
-  }
-  .brand {
-    padding: 0 10px;
-    display: grid;
-    gap: 4px;
-  }
-  .brand-title {
-    font-size: 16px;
-    font-weight: 650;
-  }
-  .nav-groups {
-    display: grid;
-    gap: 20px;
-  }
-  .nav-section {
-    display: grid;
-    gap: 4px;
-  }
-  .nav-heading {
-    padding: 0 10px 4px;
-    font-size: 11px;
-    font-weight: 650;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--lung-text-muted);
-  }
-  .nav-item {
-    width: 100%;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    padding: 9px 10px;
-    border-radius: 6px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--lung-text);
-    font-weight: 500;
-    text-align: left;
-    cursor: pointer;
-  }
-  .nav-item:hover {
-    background: var(--lung-surface-muted);
-    border-color: var(--lung-border);
-  }
-  .nav-item.active {
-    background: var(--lung-surface-muted);
-    border-color: var(--lung-border-strong);
-  }
-  .nav-badge {
-    display: inline-block;
-    min-width: 22px;
-    text-align: center;
-    padding: 1px 7px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 600;
-    background: var(--lung-bg);
-    border: 1px solid var(--lung-border);
-    color: var(--lung-text-muted);
-  }
-  .nav-badge.warn {
-    color: var(--lung-status-warn);
-    border-color: var(--lung-status-warn);
-  }
-  .nav-badge.running {
-    color: var(--lung-status-running);
-    border-color: var(--lung-status-running);
-  }
-  .main-column {
-    min-width: 0;
-    max-width: 1180px;
+    max-width: 1280px;
     width: 100%;
     margin: 0 auto;
-    padding: 24px 28px 40px;
+    padding: 20px 24px 44px;
     display: grid;
     align-content: start;
-    gap: 20px;
+    gap: 18px;
   }
   .topbar {
     display: flex;
     justify-content: space-between;
     align-items: center;
     flex-wrap: wrap;
-    gap: 16px;
+    gap: 14px;
     border-bottom: 1px solid var(--lung-border);
     padding-bottom: 14px;
     min-width: 0;
   }
-  .freshness-line {
+  .brand-group {
     display: flex;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
-    font-size: 13px;
+    gap: 10px;
     min-width: 0;
+  }
+  .brand-title {
+    font-size: 16px;
+    font-weight: 650;
+  }
+  .freshness-line {
+    font-size: 12px;
   }
   .controls {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     min-width: 0;
   }
   .toggle {
@@ -713,10 +433,11 @@
     gap: 6px;
     color: var(--lung-text-muted);
     cursor: pointer;
+    font-size: 13px;
   }
   .content {
     display: grid;
-    gap: 20px;
+    gap: 18px;
     min-width: 0;
   }
   .banner-ok {
@@ -726,14 +447,5 @@
     padding: 10px 14px;
     border-radius: var(--lung-radius);
     min-width: 0;
-  }
-  @media (max-width: 820px) {
-    .workspace {
-      grid-template-columns: 1fr;
-    }
-    .sidebar {
-      border-right: 0;
-      border-bottom: 1px solid var(--lung-border);
-    }
   }
 </style>

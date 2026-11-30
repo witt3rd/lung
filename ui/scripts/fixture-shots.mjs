@@ -426,11 +426,94 @@ const FIXTURES = {
       fix_item: { item_id: "fix-lease-43", slug: "fix-lease-43", title: "Harden lease renewal", status: "landed" },
     },
   },
+  scope: {
+    view: "scope.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      root_scope_id: "scope-root",
+      selected_scope_id: "scope-root",
+      selected_scope: {
+        scope_id: "scope-root",
+        kind: "portfolio",
+        slug: "root",
+        title: "Root Portfolio",
+        project_id: null,
+        budget_pico: null,
+        slot_cap: 8,
+        status: "active",
+      },
+      nodes: [
+        {
+          scope_id: "scope-root",
+          kind: "portfolio",
+          slug: "root",
+          title: "Root Portfolio",
+          project_id: null,
+          budget_pico: null,
+          slot_cap: 8,
+          status: "active",
+        },
+        {
+          scope_id: "scope-lung",
+          kind: "project",
+          slug: "lung",
+          title: "lung",
+          project_id: "proj-1",
+          budget_pico: "25000000000000",
+          slot_cap: 4,
+          status: "active",
+        },
+      ],
+      edges: [
+        { parent_scope_id: "scope-root", child_scope_id: "scope-lung", edge_kind: "contains" },
+      ],
+      objective_links: [
+        {
+          child_goal_id: "g-1",
+          parent_goal_id: "g-0",
+          child_scope_id: "scope-lung",
+          parent_scope_id: "scope-root",
+          link_kind: "contributes_to",
+          weight: 1,
+        },
+      ],
+      rollups: [
+        { scope_id: "scope-root", reachable_count: 2, queued_items: 3, active_slots: 2, deliverables_count: 1 },
+        { scope_id: "scope-lung", reachable_count: 1, queued_items: 3, active_slots: 2, deliverables_count: 1 },
+      ],
+      deliverables: [
+        {
+          deliverable_id: "del-1",
+          item_id: "fix-lease-43",
+          scope_id: "scope-lung",
+          project_id: "proj-1",
+          commit_sha: "9a8b7c6d5e4f",
+          commit_summary: "Harden lease renewal heartbeat under load",
+          files_changed: ["impl/Lung/Queue.lean", "spec/LungSpec/Lease.lean"],
+          docs_updated: ["docs/decisions/0048-lease.md"],
+          unlocked_items: ["agent-ui-styleguide-and-fixture-shots-001"],
+          recorded_at: "2026-11-28T12:00:00Z",
+        },
+      ],
+      smells: [
+        { kind: "unlinked_scope", scope_id: "scope-orphan", reason: "No incoming edge from root" },
+      ],
+      pgmq_attached: true,
+    },
+  },
 };
 
 function buildOfflineHarnessHtml() {
   const appCss = fs.readFileSync(path.join(uiDir, "src/app.css"), "utf8");
   const appShellCss = extractScopedStyle("src/App.svelte");
+  const canvasCss = extractScopedStyle("src/lib/UnfoldingCanvas.svelte");
+  const deliverableCss = extractScopedStyle("src/lib/DeliverableViewer.svelte");
+  const caseCss = extractScopedStyle("src/lib/CaseNarrativeCard.svelte");
+  const tailCss = extractScopedStyle("src/lib/WorkerTailViewer.svelte");
+  const stewardDrawerCss = extractScopedStyle("src/lib/StewardDrawer.svelte");
   const todayCss = extractScopedStyle("src/lib/TodayView.svelte");
   const queueCss = extractScopedStyle("src/lib/QueueView.svelte");
   const graveyardCss = extractScopedStyle("src/lib/GraveyardView.svelte");
@@ -445,6 +528,11 @@ function buildOfflineHarnessHtml() {
   <title>Fleet Oversight — Fixture Harness</title>
   <style>${appCss}
 ${appShellCss}
+${canvasCss}
+${deliverableCss}
+${caseCss}
+${tailCss}
+${stewardDrawerCss}
 ${todayCss}
 ${queueCss}
 ${graveyardCss}
@@ -478,8 +566,23 @@ ${decisionsCss}
     function renderMain(view) {
       if (view === "today") {
         const d = FIXTURES.today.data;
+        const sc = FIXTURES.scope.data;
+        const g = FIXTURES.goals.data.goals[0];
+        const deliv = sc.deliverables[0];
         const rep = FIXTURES.stewardUpdate.data.report;
         return \`
+          <nav class="scope-breadcrumbs" aria-label="Scope zoom breadcrumbs">
+            <button type="button" class="crumb-btn active">Root Portfolio</button>
+            <span class="crumb-sep">→</span>
+            <button type="button" class="crumb-btn">lung</button>
+            <div class="utility-pills">
+              <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('queue')">Queue (2)</button>
+              <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('decisions')">Decisions</button>
+              <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('graveyard')">Graveyard</button>
+              <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('providers')">Providers</button>
+              <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('under-hood')">Hood</button>
+            </div>
+          </nav>
           <section class="kpi-grid" aria-label="Fleet status summary">
             <div class="kpi-card">
               <div class="kpi-label">Fleet</div>
@@ -522,10 +625,19 @@ ${decisionsCss}
             </ul>
           </section>
           <section class="panel">
-            <div class="panel-head"><h2>In Flight</h2><span class="muted">\${d.in_flight.length} running</span></div>
-            <div class="table-wrap"><table><thead><tr><th>Host</th><th>Task</th><th>Age</th><th>Action</th></tr></thead><tbody>
-              \${d.in_flight.map(w => \`<tr><td class="mono">\${esc(w.host)}</td><td class="mono">\${esc(w.item)}</td><td>3m 5s</td><td><button type="button" class="btn-ghost btn-sm">Inspect</button></td></tr>\`).join("")}
+            <div class="panel-head"><h2>OKR Ladder &amp; Smells</h2><span class="badge failure">\${sc.smells.length} structural smells</span></div>
+            <div class="smells-strip"><button type="button" class="smell-chip"><span class="badge failure">unlinked_scope</span><span>Unlinked scope: scope-orphan</span></button></div>
+            <div class="okr-node"><div class="okr-goal-head"><span class="okr-goal-title">\${esc(g.title)}</span><span class="badge cost">$12.34 (24h)</span></div></div>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><h2>In Flight &amp; Live Worker Tail</h2><span class="badge running">\${d.in_flight.length} running</span></div>
+            <div class="table-wrap"><table><thead><tr><th>Host</th><th>Work Unit</th><th>Age</th><th>Action</th></tr></thead><tbody>
+              \${d.in_flight.map(w => \`<tr><td class="mono">\${esc(w.host)}</td><td class="mono">\${esc(w.item)}</td><td>3m 5s</td><td><button type="button" class="btn-ghost btn-sm">Live Tail</button></td></tr>\`).join("")}
             </tbody></table></div>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><h2>Deliverables</h2><span class="badge progress">1 recorded</span></div>
+            <div class="deliverable-card"><div class="deliverable-head"><span class="badge progress mono">\${esc(deliv.commit_sha.slice(0,8))}</span><span class="deliverable-title">\${esc(deliv.commit_summary)}</span></div></div>
           </section>\`;
       }
       if (view === "needs-you") {
@@ -596,7 +708,16 @@ ${decisionsCss}
         return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Incident details">
           <div class="drawer">
             <div class="panel-head"><div><h3>\${esc(inc.title)}</h3><div class="muted mono">\${esc(inc.incident_id)}</div></div><button type="button" class="btn-ghost btn-sm" onclick="window.__openDrawer(null)">Close</button></div>
+            <div class="case-card"><div class="case-head"><span class="badge insight">Self-Healing Case</span><span>Symptom → Root Cause → Action → Prevention</span></div></div>
             <p class="muted">Pattern: <code class="mono">\${esc(inc.pattern_key)}</code> · Fixed in <code class="mono">\${esc(inc.resolved_by_commit)}</code></p>
+          </div>
+        </div>\`;
+      }
+      if (drawerMode === "steward") {
+        return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Contextual Steward Chat">
+          <div class="steward-drawer">
+            <div class="panel-head"><div><span class="badge insight">Steward</span><h3>Contextual Steward Chat</h3></div><button type="button" class="btn-ghost btn-sm" onclick="window.__openDrawer(null)">Close</button></div>
+            <p class="muted">Scope: Root Portfolio</p>
           </div>
         </div>\`;
       }
@@ -605,19 +726,10 @@ ${decisionsCss}
 
     function render() {
       document.getElementById("root").innerHTML = \`
-        <aside class="sidebar" aria-label="Primary navigation">
-          <div class="brand"><div class="brand-title">Fleet Oversight</div><div class="muted">tenant: fixture</div></div>
-          <nav class="nav-groups">
-            <div class="nav-section">
-              <div class="nav-heading">Overview</div>
-              \${TABS.map(t => \`<button type="button" class="nav-item \${currentView === t.id ? 'active' : ''}" onclick="window.__setView('\${t.id}')"><span>\${t.label}</span>\${t.badge ? \`<span class="nav-badge \${t.cls}">\${t.badge}</span>\` : ''}</button>\`).join("")}
-            </div>
-          </nav>
-        </aside>
-        <div class="main-column">
+        <div class="canvas-shell">
           <header class="topbar">
-            <div class="freshness-line muted"><span>Updated 12:00:00</span><span>· live</span></div>
-            <div class="controls"><label class="toggle"><input type="checkbox" checked /> Auto-refresh (5s)</label><button type="button">Refresh</button></div>
+            <div class="brand-group"><div class="brand-title">Fleet Oversight</div><span class="badge mono">tenant: fixture</span><span class="freshness-line muted">Updated 12:00:00 · live</span></div>
+            <div class="controls"><button type="button" class="btn-ghost" onclick="window.__openDrawer('steward')">Steward Chat</button><label class="toggle"><input type="checkbox" checked /> Auto-refresh (5s)</label><button type="button">Refresh</button></div>
           </header>
           <main class="content">\${renderMain(currentView)}</main>
         </div>
@@ -647,6 +759,7 @@ function startFixtureServer() {
     if (u.pathname.startsWith("/v1/views/")) {
       const name = u.pathname.slice("/v1/views/".length);
       const map = {
+        "scope.v1": FIXTURES.scope,
         "today.v1": FIXTURES.today,
         "goals.v1": FIXTURES.goals,
         "steward-update.v1": FIXTURES.stewardUpdate,

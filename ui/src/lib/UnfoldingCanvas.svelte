@@ -1,0 +1,1209 @@
+<script lang="ts">
+  import {
+    formatDuration,
+    formatPicoUsd,
+    GatewayClient,
+    type AskRow,
+    type CausalityData,
+    type DecisionsLogData,
+    type FleetData,
+    type GoalOverviewRow,
+    type GoalsViewData,
+    type GraveyardData,
+    type HealthzResult,
+    type InitiativeRow,
+    type ProjectProviders,
+    type QueueRow,
+    type RegisterData,
+    type ScopeNode,
+    type ScopeSmell,
+    type ScopeViewData,
+    type StewardMentionRef,
+    type StewardUpdateData,
+    type TodayAttentionItem,
+    type TodayData,
+    type TodaySelfHealingItem,
+  } from "./gateway";
+  import DecisionDrawer from "./DecisionDrawer.svelte";
+  import DeliverableViewer from "./DeliverableViewer.svelte";
+  import GoalDetailView from "./GoalDetailView.svelte";
+  import IncidentDrawer from "./IncidentDrawer.svelte";
+  import InitiativeDrawer from "./InitiativeDrawer.svelte";
+  import Markdown from "./Markdown.svelte";
+  import QueueView from "./QueueView.svelte";
+  import DecisionsView from "./DecisionsView.svelte";
+  import GraveyardView from "./GraveyardView.svelte";
+  import ProvidersView from "./ProvidersView.svelte";
+  import UnderHoodView from "./UnderHoodView.svelte";
+  import MapRelView from "./MapRelView.svelte";
+  import WorkerTailViewer from "./WorkerTailViewer.svelte";
+  import { shortTaskTitle } from "./taskTitle";
+
+  export type ZoomLevel = "portfolio" | "project" | "initiative" | "work-unit";
+  export type UtilitySection =
+    | "none"
+    | "causality"
+    | "queue"
+    | "decisions"
+    | "graveyard"
+    | "providers"
+    | "under-hood";
+
+  let {
+    client,
+    scopeData,
+    todayData,
+    goalsData,
+    stewardUpdate,
+    registerData,
+    asksData,
+    queueData,
+    decisionsLogData,
+    graveyardData,
+    projectsData,
+    causalityData,
+    healthData,
+    asOfMs,
+    freshness,
+    lastViewName,
+    lastRawPayload,
+    selectedScopeId,
+    selectedGoal,
+    selectedInitiativeSlug,
+    selectedWorkUnitId,
+    activeUtility,
+    cancellingId,
+    queueStatus,
+    queueQuery,
+    queueOffset,
+    decisionStatus,
+    decisionQuery,
+    decisionOffset,
+    graveyardKind,
+    graveyardQuery,
+    graveyardOffset,
+    mapProject,
+    mapGoal,
+    pageSize,
+    onSelectScope,
+    onSelectGoal,
+    onSelectInitiative,
+    onSelectWorkUnit,
+    onSetUtility,
+    onCancel,
+    onRefresh,
+    onAskSteward,
+    onQueueFilter,
+    onQueuePage,
+    onDecisionFilter,
+    onDecisionPage,
+    onGraveyardFilter,
+    onGraveyardPage,
+    onMapFilter,
+    onProjectsUpdated,
+    onRefreshHealth,
+  }: {
+    client: GatewayClient;
+    scopeData: ScopeViewData | null;
+    todayData: TodayData | null;
+    goalsData: GoalsViewData | null;
+    stewardUpdate: StewardUpdateData | null;
+    registerData: RegisterData | null;
+    asksData: AskRow[] | null;
+    queueData: FleetData | null;
+    decisionsLogData: DecisionsLogData | null;
+    graveyardData: GraveyardData | null;
+    projectsData: ProjectProviders[] | null;
+    causalityData: CausalityData | null;
+    healthData: HealthzResult | null;
+    asOfMs: number | null;
+    freshness: string | null;
+    lastViewName: string;
+    lastRawPayload: unknown;
+    selectedScopeId: string | null;
+    selectedGoal: GoalOverviewRow | null;
+    selectedInitiativeSlug: string | null;
+    selectedWorkUnitId: string | null;
+    activeUtility: UtilitySection;
+    cancellingId: string | null;
+    queueStatus: string;
+    queueQuery: string;
+    queueOffset: number;
+    decisionStatus: string;
+    decisionQuery: string;
+    decisionOffset: number;
+    graveyardKind: string;
+    graveyardQuery: string;
+    graveyardOffset: number;
+    mapProject: string;
+    mapGoal: string;
+    pageSize: number;
+    onSelectScope: (scopeId: string | null) => void;
+    onSelectGoal: (goal: GoalOverviewRow | null) => void;
+    onSelectInitiative: (slug: string | null) => void;
+    onSelectWorkUnit: (itemId: string | null) => void;
+    onSetUtility: (section: UtilitySection) => void;
+    onCancel: (id: string) => Promise<void>;
+    onRefresh: () => Promise<void>;
+    onAskSteward: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
+    onQueueFilter: (status: string, q: string) => void;
+    onQueuePage: (offset: number) => void;
+    onDecisionFilter: (status: string, q: string) => void;
+    onDecisionPage: (offset: number) => void;
+    onGraveyardFilter: (kind: string, q: string) => void;
+    onGraveyardPage: (offset: number) => void;
+    onMapFilter: (project: string, goal: string) => void;
+    onProjectsUpdated: (next: ProjectProviders[]) => void;
+    onRefreshHealth: () => Promise<void>;
+  } = $props();
+
+  let selectedAsk = $state<{ id: string; title: string; reason_code: string; priority_rank?: number } | null>(null);
+  let selectedIncidentId = $state<string | null>(null);
+  let selectedItemId = $state<string | null>(null);
+  let drawerInitiative = $state<InitiativeRow | null>(null);
+  let tailItem = $state<{ id: string; host: string | null } | null>(null);
+  let confirmCancelId = $state<string | null>(null);
+
+  const scopeNodes = $derived(scopeData?.nodes ?? []);
+  const scopeEdges = $derived(scopeData?.edges ?? []);
+  const scopeSmells = $derived(scopeData?.smells ?? []);
+  const deliverables = $derived(scopeData?.deliverables ?? []);
+  const objectiveLinks = $derived(scopeData?.objective_links ?? []);
+
+  const rollupByScope = $derived.by(() => {
+    const map = new Map<string, { reachable: number; queued: number; active: number; deliverables: number }>();
+    for (const r of scopeData?.rollups ?? []) {
+      map.set(r.scope_id, {
+        reachable: r.reachable_count,
+        queued: r.queued_items,
+        active: r.active_slots,
+        deliverables: r.deliverables_count,
+      });
+    }
+    return map;
+  });
+
+  const activeScopeNode = $derived.by((): ScopeNode | null => {
+    if (selectedScopeId) {
+      return scopeNodes.find((n) => n.scope_id === selectedScopeId || n.slug === selectedScopeId) ?? null;
+    }
+    if (scopeData?.selected_scope) return scopeData.selected_scope;
+    if (scopeData?.root_scope_id) {
+      return scopeNodes.find((n) => n.scope_id === scopeData.root_scope_id) ?? null;
+    }
+    return scopeNodes[0] ?? null;
+  });
+
+  const childScopes = $derived.by((): ScopeNode[] => {
+    const curId = activeScopeNode?.scope_id ?? scopeData?.root_scope_id ?? null;
+    if (!curId) return scopeNodes.filter((n) => n.kind === "project" || n.kind === "org_unit");
+    const childIds = new Set(
+      scopeEdges.filter((e) => e.parent_scope_id === curId).map((e) => e.child_scope_id),
+    );
+    return scopeNodes.filter((n) => childIds.has(n.scope_id));
+  });
+
+  const scopePath = $derived.by((): ScopeNode[] => {
+    if (!activeScopeNode) return [];
+    const parentByChild = new Map<string, string>();
+    for (const e of scopeEdges) {
+      parentByChild.set(e.child_scope_id, e.parent_scope_id);
+    }
+    const byId = new Map(scopeNodes.map((n) => [n.scope_id, n]));
+    const chain: ScopeNode[] = [];
+    const seen = new Set<string>();
+    let cur: ScopeNode | undefined = activeScopeNode;
+    while (cur && !seen.has(cur.scope_id)) {
+      seen.add(cur.scope_id);
+      chain.unshift(cur);
+      const pid = parentByChild.get(cur.scope_id);
+      cur = pid ? byId.get(pid) : undefined;
+    }
+    return chain;
+  });
+
+  const zoomLevel = $derived.by((): ZoomLevel => {
+    if (selectedWorkUnitId) return "work-unit";
+    if (selectedInitiativeSlug) return "initiative";
+    if (selectedScopeId && activeScopeNode && activeScopeNode.kind !== "portfolio") return "project";
+    return "portfolio";
+  });
+
+  const sortedGoals = $derived.by(() => {
+    const list = [...(goalsData?.goals ?? [])];
+    list.sort((a, b) => a.priority - b.priority || a.slug.localeCompare(b.slug));
+    if (activeScopeNode?.project_id) {
+      const scoped = list.filter((g) => g.project_id === activeScopeNode.project_id);
+      if (scoped.length > 0) return scoped;
+    }
+    return list;
+  });
+
+  const goalTotals = $derived.by(() => {
+    let workers = 0;
+    let spend24h = 0n;
+    for (const g of sortedGoals) {
+      workers += g.allocation.active_workers;
+      spend24h += BigInt(g.allocation.spend_24h_pico);
+    }
+    return { workers, spend24h };
+  });
+
+  function goalSharePct(g: GoalOverviewRow): number {
+    if (goalTotals.workers > 0) return Math.round((g.allocation.active_workers / goalTotals.workers) * 100);
+    if (goalTotals.spend24h > 0n) return Number((BigInt(g.allocation.spend_24h_pico) * 100n) / goalTotals.spend24h);
+    return sortedGoals.length > 0 ? Math.round(100 / sortedGoals.length) : 0;
+  }
+
+  function smellLabel(s: ScopeSmell): string {
+    if (s.kind === "unlinked_scope") return `Unlinked scope: ${s.scope_id}`;
+    if (s.kind === "orphan_initiative") return `Orphan initiative: ${s.initiative_id ?? s.scope_id}`;
+    return `Misaligned allocation on ${s.scope_id}${s.reason ? ` (${s.reason})` : ""}`;
+  }
+
+  function healingBadgeClass(status: string): string {
+    if (status === "resolved" || status === "landed") return "progress";
+    if (status === "investigating" || status === "fix_queued" || status === "claimed") return "running";
+    return "cost";
+  }
+
+  function healingTitle(entry: TodaySelfHealingItem): string {
+    if (entry.kind === "incident") {
+      const fix = entry.resolved_by_commit ? ` -> fixed in ${entry.resolved_by_commit}` : "";
+      return `${shortTaskTitle(entry.title)} (${entry.occurrence_count}x)${fix}`;
+    }
+    const target = shortTaskTitle(entry.item_title) || entry.item_slug || entry.item_id;
+    const commit = entry.resolved_by_commit ? ` (${entry.resolved_by_commit})` : "";
+    return `${target}${commit}: ${entry.remediation_note || "auto-remediated"}`;
+  }
+
+  function openAttention(item: TodayAttentionItem) {
+    if (item.kind === "ask") {
+      selectedIncidentId = null;
+      selectedItemId = null;
+      selectedAsk = {
+        id: item.id,
+        title: item.title,
+        reason_code: item.reason_code,
+        priority_rank: item.priority_rank,
+      };
+      return;
+    }
+    selectedAsk = null;
+    selectedIncidentId = null;
+    selectedItemId = item.id;
+  }
+
+  function openSelfHealing(entry: TodaySelfHealingItem) {
+    selectedAsk = null;
+    if (entry.kind === "incident") {
+      selectedItemId = null;
+      selectedIncidentId = entry.incident_id;
+    } else {
+      selectedIncidentId = null;
+      selectedItemId = entry.item_id;
+    }
+  }
+
+  function openMention(ref: StewardMentionRef) {
+    if (ref.kind === "initiative") {
+      onSelectInitiative(ref.id);
+    } else if (ref.kind === "incident") {
+      selectedIncidentId = ref.id;
+    } else if (ref.kind === "item") {
+      onSelectWorkUnit(ref.id);
+    } else {
+      onSetUtility("decisions");
+    }
+  }
+
+  async function confirmCancel(id: string) {
+    await onCancel(id);
+    confirmCancelId = null;
+  }
+
+  const initiativesList = $derived(registerData?.initiatives ?? []);
+  const openAsks = $derived(asksData ?? []);
+</script>
+
+<div class="unfolding-canvas">
+  <!-- Breadcrumb Scope Zoom Bar -->
+  <nav class="scope-breadcrumbs" aria-label="Scope zoom breadcrumbs">
+    <button
+      type="button"
+      class="crumb-btn"
+      class:active={zoomLevel === "portfolio" && activeUtility === "none" && !selectedGoal}
+      onclick={() => {
+        onSelectScope(null);
+        onSelectGoal(null);
+        onSelectInitiative(null);
+        onSelectWorkUnit(null);
+        onSetUtility("none");
+      }}
+    >
+      Root Portfolio
+    </button>
+
+    {#each scopePath as node (node.scope_id)}
+      {#if node.kind !== "portfolio"}
+        <span class="crumb-sep" aria-hidden="true">→</span>
+        <button
+          type="button"
+          class="crumb-btn"
+          class:active={zoomLevel === "project" && activeScopeNode?.scope_id === node.scope_id}
+          onclick={() => {
+            onSelectScope(node.scope_id);
+            onSelectGoal(null);
+            onSelectInitiative(null);
+            onSelectWorkUnit(null);
+            onSetUtility("none");
+          }}
+        >
+          {node.title || node.slug}
+        </button>
+      {/if}
+    {/each}
+
+    {#if selectedGoal}
+      <span class="crumb-sep" aria-hidden="true">→</span>
+      <button
+        type="button"
+        class="crumb-btn"
+        class:active={!selectedInitiativeSlug && !selectedWorkUnitId}
+        onclick={() => {
+          onSelectInitiative(null);
+          onSelectWorkUnit(null);
+        }}
+      >
+        {selectedGoal.slug}
+      </button>
+    {/if}
+
+    {#if selectedInitiativeSlug}
+      <span class="crumb-sep" aria-hidden="true">→</span>
+      <button
+        type="button"
+        class="crumb-btn"
+        class:active={zoomLevel === "initiative"}
+        onclick={() => onSelectWorkUnit(null)}
+      >
+        {selectedInitiativeSlug}
+      </button>
+    {/if}
+
+    {#if selectedWorkUnitId}
+      <span class="crumb-sep" aria-hidden="true">→</span>
+      <span class="crumb-btn active mono">{selectedWorkUnitId}</span>
+    {/if}
+
+    <div class="utility-pills">
+      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "causality"} onclick={() => onSetUtility(activeUtility === "causality" ? "none" : "causality")}>
+        Causality
+      </button>
+      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "queue"} onclick={() => onSetUtility(activeUtility === "queue" ? "none" : "queue")}>
+        Queue ({queueData?.total ?? 0})
+      </button>
+      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "decisions"} onclick={() => onSetUtility(activeUtility === "decisions" ? "none" : "decisions")}>
+        Decisions
+      </button>
+      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "graveyard"} onclick={() => onSetUtility(activeUtility === "graveyard" ? "none" : "graveyard")}>
+        Graveyard
+      </button>
+      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "providers"} onclick={() => onSetUtility(activeUtility === "providers" ? "none" : "providers")}>
+        Providers
+      </button>
+      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "under-hood"} onclick={() => onSetUtility(activeUtility === "under-hood" ? "none" : "under-hood")}>
+        Hood
+      </button>
+    </div>
+  </nav>
+
+  <!-- Selective Utility Lens (when toggled) -->
+  {#if activeUtility === "causality"}
+    <MapRelView
+      {client}
+      data={causalityData}
+      projectFilter={mapProject}
+      goalFilter={mapGoal}
+      onFilterChange={onMapFilter}
+      {onRefresh}
+      {onAskSteward}
+    />
+  {:else if activeUtility === "queue"}
+    <QueueView
+      data={queueData}
+      statusFilter={queueStatus}
+      searchQuery={queueQuery}
+      offset={queueOffset}
+      limit={pageSize}
+      {cancellingId}
+      onFilterChange={onQueueFilter}
+      onPageChange={onQueuePage}
+      {onCancel}
+    />
+  {:else if activeUtility === "decisions"}
+    <DecisionsView
+      data={decisionsLogData}
+      statusFilter={decisionStatus}
+      searchQuery={decisionQuery}
+      offset={decisionOffset}
+      limit={pageSize}
+      onFilterChange={onDecisionFilter}
+      onPageChange={onDecisionPage}
+    />
+  {:else if activeUtility === "graveyard"}
+    <GraveyardView
+      {client}
+      data={graveyardData}
+      kindFilter={graveyardKind}
+      searchQuery={graveyardQuery}
+      offset={graveyardOffset}
+      limit={pageSize}
+      onFilterChange={onGraveyardFilter}
+      onPageChange={onGraveyardPage}
+      onNavigateDecisions={(q) => {
+        onDecisionFilter("", q);
+        onSetUtility("decisions");
+      }}
+      {onAskSteward}
+    />
+  {:else if activeUtility === "providers"}
+    <ProvidersView {client} projects={projectsData} onUpdated={onProjectsUpdated} />
+  {:else if activeUtility === "under-hood"}
+    <UnderHoodView
+      health={healthData}
+      {asOfMs}
+      {freshness}
+      {lastViewName}
+      rawPayload={lastRawPayload}
+      onRefreshHealth={onRefreshHealth}
+    />
+  {:else if selectedGoal}
+    <GoalDetailView
+      {client}
+      goalId={selectedGoal.goal_id}
+      summary={selectedGoal}
+      onBack={() => onSelectGoal(null)}
+      {onRefresh}
+      {onAskSteward}
+    />
+  {:else}
+    <!-- Primary Unfolding Canvas -->
+
+    <!-- 1. 5-Second Telemetry Strip -->
+    {#if todayData}
+      <section class="kpi-grid" aria-label="Fleet status summary">
+        <div class="kpi-card">
+          <div class="kpi-label">Fleet</div>
+          <div class="kpi-value">
+            {todayData.kpis.fleet.total_slots !== null
+              ? `${todayData.kpis.fleet.active} / ${todayData.kpis.fleet.total_slots} slots`
+              : `${todayData.kpis.fleet.active} active`}
+          </div>
+          <div class="kpi-context">{todayData.kpis.fleet.status}</div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-label">Progress (24h)</div>
+          <div class="kpi-value kpi-progress">{todayData.kpis.finished_24h.landed} landed</div>
+          <div class="kpi-context">
+            {#if todayData.kpis.finished_24h.blocked > 0}
+              <span class="kpi-failure">{todayData.kpis.finished_24h.blocked} blocked</span>
+            {:else}
+              0 blocked
+            {/if}
+          </div>
+        </div>
+
+        <div class="kpi-card" class:kpi-warn-card={todayData.kpis.needs_you > 0}>
+          <div class="kpi-label">Needs You</div>
+          <div class="kpi-value">{todayData.kpis.needs_you}</div>
+          <div class="kpi-context">
+            {todayData.kpis.needs_you === 1 ? "1 open decision" : `${todayData.kpis.needs_you} open decisions`}
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-label">Cost (24h)</div>
+          <div class="kpi-value kpi-cost">{todayData.kpis.spend_24h_usd}</div>
+          <div class="kpi-context">exact pico-USD spend</div>
+        </div>
+      </section>
+    {:else}
+      <section class="panel"><p class="muted">Loading fleet overview…</p></section>
+    {/if}
+
+    <!-- 2. Scope Zoom Grid & Structural Smells -->
+    {#if scopeNodes.length > 0 || scopeSmells.length > 0}
+      <section class="panel" aria-label="Scope hierarchy and structural smells">
+        <div class="panel-head">
+          <div>
+            <h2>{activeScopeNode ? activeScopeNode.title : "Portfolio Scope"}</h2>
+            <p class="muted">
+              Zoom into a project or library scope, inspect OKR objective links, and resolve structural smells.
+            </p>
+          </div>
+          <div class="scope-meta-badges">
+            {#if scopeData?.pgmq_attached}
+              <span class="badge progress">pgmq attached</span>
+            {/if}
+            {#if scopeSmells.length > 0}
+              <span class="badge failure">{scopeSmells.length} structural smells</span>
+            {:else}
+              <span class="badge progress">0 smells</span>
+            {/if}
+          </div>
+        </div>
+
+        {#if scopeSmells.length > 0}
+          <div class="smells-strip" role="region" aria-label="Structural smells">
+            {#each scopeSmells as smell, idx (`${smell.kind}-${smell.scope_id}-${idx}`)}
+              <button
+                type="button"
+                class="smell-chip"
+                onclick={() => onSelectScope(smell.scope_id)}
+              >
+                <span class="badge failure">{smell.kind}</span>
+                <span>{smellLabel(smell)}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        {#if childScopes.length > 0}
+          <div class="scope-grid">
+            {#each childScopes as node (node.scope_id)}
+              {@const rollup = rollupByScope.get(node.scope_id)}
+              <button
+                type="button"
+                class="scope-card"
+                onclick={() => onSelectScope(node.scope_id)}
+              >
+                <div class="row-between">
+                  <span class="badge">{node.kind}</span>
+                  <span class="muted mono">{node.slug}</span>
+                </div>
+                <div class="scope-title">{node.title}</div>
+                <div class="scope-stats muted">
+                  <span>{rollup?.active ?? 0} active</span>
+                  <span>· {rollup?.queued ?? 0} queued</span>
+                  <span class="kpi-progress">· {rollup?.deliverables ?? 0} deliverables</span>
+                </div>
+                {#if node.budget_pico}
+                  <div class="muted mono">Budget: {formatPicoUsd(node.budget_pico)}</div>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
+
+    <!-- 3. OKR Ladder (Goals + Objective Links + Initiatives) -->
+    <section class="panel" aria-label="OKR ladder">
+      <div class="panel-head">
+        <div>
+          <h2>OKR Ladder</h2>
+          <p class="muted">
+            Prioritized objectives, resource share, and linked initiatives. Click any goal or initiative to zoom in.
+          </p>
+        </div>
+        <span class="muted">{sortedGoals.length} goals · {objectiveLinks.length} links</span>
+      </div>
+
+      {#if sortedGoals.length === 0}
+        <p class="muted">No goals configured in this scope.</p>
+      {:else}
+        <div class="okr-ladder">
+          {#each sortedGoals as g (g.goal_id)}
+            {@const pct = goalSharePct(g)}
+            {@const linkedInis = initiativesList.filter((i) => i.goal_slug === g.slug)}
+            <div class="okr-node">
+              <div class="okr-goal-head">
+                <button type="button" class="okr-goal-btn" onclick={() => onSelectGoal(g)}>
+                  <span class="badge">P{g.priority}</span>
+                  <span class="mono muted">{g.slug}</span>
+                  <span class="okr-goal-title">{g.title}</span>
+                </button>
+                <div class="okr-goal-metrics muted">
+                  <span class="kpi-progress">{g.allocation.active_workers} workers ({pct}%)</span>
+                  <span class="kpi-cost mono">{formatPicoUsd(g.allocation.spend_24h_pico)} (24h)</span>
+                  <span>{g.horizon || "ongoing"}</span>
+                </div>
+              </div>
+              <div class="okr-bar" aria-label={`${pct}% share`}>
+                <div class="okr-bar-fill" style={`width: ${Math.max(0, Math.min(100, pct))}%`}></div>
+              </div>
+              {#if g.initiatives.items.length > 0 || linkedInis.length > 0}
+                <div class="okr-children">
+                  {#each g.initiatives.items as ini (ini.initiative_id)}
+                    <button
+                      type="button"
+                      class="okr-ini-chip"
+                      onclick={() => {
+                        onSelectInitiative(ini.slug);
+                        drawerInitiative = {
+                          slug: ini.slug,
+                          goal_slug: g.slug,
+                          title: ini.title,
+                          status: ini.status,
+                          next_step: ini.next_step,
+                          waits_on: "",
+                          priority: ini.priority,
+                        };
+                      }}
+                    >
+                      <span class="badge {ini.status === 'active' ? 'running' : ini.status === 'completed' ? 'progress' : 'cost'}">
+                        {ini.status}
+                      </span>
+                      <span>{ini.title}</span>
+                      <span class="muted mono">{ini.slug}</span>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    <!-- 4. Needs You & Steward Insight -->
+    {#if (todayData?.needs_attention.length ?? 0) > 0 || openAsks.length > 0 || stewardUpdate?.report}
+      <div class="two-col-grid">
+        <section class="panel" aria-label="Needs you">
+          <div class="panel-head">
+            <div>
+              <h2>Needs You</h2>
+              <p class="muted">Open operator decisions.</p>
+            </div>
+            <span class="badge cost">{todayData?.needs_attention.length ?? openAsks.length} open</span>
+          </div>
+          {#if todayData && todayData.needs_attention.length > 0}
+            <ul class="attention-list">
+              {#each todayData.needs_attention as item (`${item.kind}:${item.id}`)}
+                <li>
+                  <button type="button" class="attention-row" onclick={() => openAttention(item)}>
+                    <span class="row-main">
+                      <span class="badge" class:cost={item.kind === "ask"} class:failure={item.kind !== "ask"}>
+                        {item.kind === "ask" ? item.reason_code || "ask" : item.kind}
+                      </span>
+                      <span class="attention-title">{shortTaskTitle(item.title)}</span>
+                    </span>
+                    <span class="muted mono">{item.id}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {:else if openAsks.length > 0}
+            <ul class="attention-list">
+              {#each openAsks as ask (ask.ask_id)}
+                <li>
+                  <button
+                    type="button"
+                    class="attention-row"
+                    onclick={() => (selectedAsk = { id: ask.ask_id, title: ask.question, reason_code: ask.reason_code, priority_rank: ask.priority_rank })}
+                  >
+                    <span class="row-main">
+                      <span class="badge cost">{ask.reason_code || "ask"}</span>
+                      <span class="attention-title">{ask.question}</span>
+                    </span>
+                    <span class="muted mono">{ask.ask_id}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="muted">No open decisions waiting on you.</p>
+          {/if}
+        </section>
+
+        <section class="panel" aria-label="Steward insight">
+          <div class="panel-head">
+            <div>
+              <h2>Steward Insight</h2>
+              <p class="muted">
+                {#if stewardUpdate?.report}
+                  {stewardUpdate.report.steward}{stewardUpdate.report.project ? ` · ${stewardUpdate.report.project}` : ""}
+                {:else}
+                  Periodic synthesis of fleet movement.
+                {/if}
+              </p>
+            </div>
+            {#if stewardUpdate?.report}
+              <button
+                type="button"
+                class="btn-ghost btn-sm"
+                onclick={() =>
+                  onAskSteward({
+                    project: stewardUpdate?.report?.project ?? null,
+                    label: "Steward insight",
+                    prompt: `Following up on the latest steward update: "${stewardUpdate?.report?.summary_text ?? ""}"`,
+                  })}
+              >
+                Ask Steward
+              </button>
+            {/if}
+          </div>
+          {#if stewardUpdate?.report}
+            <div class="insight-box">
+              <Markdown text={stewardUpdate.report.narrative} />
+            </div>
+            {#if stewardUpdate.report.mentioned_refs.length > 0}
+              <div class="mention-chips">
+                {#each stewardUpdate.report.mentioned_refs as ref (`${ref.kind}:${ref.id}`)}
+                  <button type="button" class="btn-ghost btn-sm" onclick={() => openMention(ref)}>
+                    <span class="badge insight">{ref.kind}</span>
+                    <span>{ref.label}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          {:else}
+            <p class="muted">No steward update reported yet.</p>
+          {/if}
+        </section>
+      </div>
+    {/if}
+
+    <!-- 5. In-Flight Work & Live Worker Tail -->
+    {#if todayData}
+      <section class="panel" aria-label="In flight right now">
+        <div class="panel-head">
+          <div>
+            <h2>In Flight &amp; Live Worker Tail</h2>
+            <p class="muted">Active worker leases. Click Tail to stream live journal events.</p>
+          </div>
+          <span class="badge running">{todayData.in_flight.length} running</span>
+        </div>
+
+        {#if todayData.in_flight.length === 0}
+          <p class="muted">No tasks currently running.</p>
+        {:else}
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Host</th><th>Work Unit</th><th>Age</th><th>Actions</th></tr>
+              </thead>
+              <tbody>
+                {#each todayData.in_flight as w (`${w.host}:${w.item}`)}
+                  <tr>
+                    <td class="mono">{w.host}</td>
+                    <td>
+                      <button type="button" class="link-btn mono" onclick={() => { selectedItemId = w.item; onSelectWorkUnit(w.item); }}>
+                        {w.item}
+                      </button>
+                    </td>
+                    <td>{formatDuration(w.age_seconds)}</td>
+                    <td>
+                      <span class="confirm-row">
+                        <button
+                          type="button"
+                          class="btn-ghost btn-sm"
+                          onclick={() => (tailItem = tailItem?.id === w.item ? null : { id: w.item, host: w.host })}
+                        >
+                          {tailItem?.id === w.item ? "Hide Tail" : "Live Tail"}
+                        </button>
+                        <button type="button" class="btn-ghost btn-sm" onclick={() => { selectedItemId = w.item; onSelectWorkUnit(w.item); }}>
+                          Inspect
+                        </button>
+                        {#if confirmCancelId === w.item}
+                          <button type="button" class="btn-danger btn-sm" onclick={() => confirmCancel(w.item)} disabled={cancellingId === w.item}>
+                            {cancellingId === w.item ? "Cancelling…" : "Confirm"}
+                          </button>
+                          <button type="button" class="btn-ghost btn-sm" onclick={() => (confirmCancelId = null)}>Keep</button>
+                        {:else}
+                          <button type="button" class="btn-ghost btn-sm" onclick={() => (confirmCancelId = w.item)}>Cancel</button>
+                        {/if}
+                      </span>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+
+        {#if tailItem}
+          <WorkerTailViewer
+            {client}
+            itemId={tailItem.id}
+            host={tailItem.host}
+            onClose={() => (tailItem = null)}
+          />
+        {/if}
+      </section>
+    {/if}
+
+    <!-- 6. Self-Healing Narrative Cases -->
+    {#if todayData && todayData.self_healing.length > 0}
+      <section class="panel" aria-label="Self-healing narrative cases">
+        <div class="panel-head">
+          <div>
+            <h2>Self-Healing Cases</h2>
+            <p class="muted">Symptom → Root Cause → Action → Prevention. Click any case to inspect full narrative.</p>
+          </div>
+          <span class="badge insight">{todayData.self_healing.length} cases</span>
+        </div>
+        <ul class="attention-list">
+          {#each todayData.self_healing as entry (entry.kind === "incident" ? `inc:${entry.incident_id}` : `rem:${entry.item_id}:${entry.at}`)}
+            <li>
+              <button type="button" class="attention-row" onclick={() => openSelfHealing(entry)}>
+                <span class="row-main">
+                  <span class="badge {healingBadgeClass(entry.status)}">{entry.status}</span>
+                  <span class="attention-title">{healingTitle(entry)}</span>
+                </span>
+                <span class="muted mono">{entry.kind === "incident" ? entry.pattern_key : (entry.item_slug || "auto-retry")}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+
+    <!-- 7. Deliverable Viewer -->
+    <DeliverableViewer
+      {deliverables}
+      onSelectItem={(id) => {
+        selectedItemId = id;
+        onSelectWorkUnit(id);
+      }}
+      {onAskSteward}
+    />
+  {/if}
+</div>
+
+<DecisionDrawer
+  {client}
+  askId={selectedAsk?.id ?? null}
+  summary={selectedAsk}
+  onClose={() => (selectedAsk = null)}
+  onAnswered={onRefresh}
+  onAskSteward={(ctx) => {
+    selectedAsk = null;
+    onAskSteward(ctx);
+  }}
+/>
+
+<IncidentDrawer
+  {client}
+  incidentId={selectedIncidentId}
+  itemId={selectedItemId}
+  {cancellingId}
+  onClose={() => {
+    selectedIncidentId = null;
+    selectedItemId = null;
+    onSelectWorkUnit(null);
+  }}
+  {onCancel}
+  onAskSteward={(ctx) => {
+    selectedIncidentId = null;
+    selectedItemId = null;
+    onAskSteward(ctx);
+  }}
+/>
+
+<InitiativeDrawer
+  {client}
+  slug={selectedInitiativeSlug}
+  summary={drawerInitiative}
+  onClose={() => {
+    drawerInitiative = null;
+    onSelectInitiative(null);
+  }}
+  onSelectAsk={(askId) => {
+    drawerInitiative = null;
+    onSelectInitiative(null);
+    selectedAsk = { id: askId, title: "", reason_code: "" };
+  }}
+  onSelectItem={(itemId) => {
+    drawerInitiative = null;
+    onSelectInitiative(null);
+    selectedItemId = itemId;
+    onSelectWorkUnit(itemId);
+  }}
+  onAskSteward={(ctx) => {
+    drawerInitiative = null;
+    onSelectInitiative(null);
+    onAskSteward(ctx);
+  }}
+/>
+
+<style>
+  .unfolding-canvas {
+    display: grid;
+    gap: 18px;
+    min-width: 0;
+  }
+  .scope-breadcrumbs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 14px;
+    background: var(--lung-surface);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius);
+    min-width: 0;
+  }
+  .crumb-btn {
+    background: transparent;
+    color: var(--lung-text-muted);
+    border: 1px solid transparent;
+    padding: 4px 8px;
+    border-radius: var(--lung-radius-sm);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .crumb-btn:hover {
+    background: var(--lung-surface-muted);
+    color: var(--lung-text);
+  }
+  .crumb-btn.active {
+    background: var(--lung-surface-muted);
+    border-color: var(--lung-border-strong);
+    color: var(--lung-text);
+    font-weight: 600;
+  }
+  .crumb-sep {
+    color: var(--lung-text-subtle);
+    font-size: 12px;
+  }
+  .utility-pills {
+    margin-left: auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .pill-active {
+    background: var(--lung-surface-muted);
+    border-color: var(--lung-border-strong);
+    color: var(--lung-text);
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 14px;
+  }
+  .kpi-card {
+    background: var(--lung-surface);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius);
+    padding: 16px 18px;
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .kpi-warn-card {
+    border-color: var(--lung-semantic-cost);
+    background: var(--lung-semantic-cost-bg);
+  }
+  .kpi-label {
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--lung-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .kpi-value {
+    font-size: 26px;
+    font-weight: 650;
+    line-height: 1.15;
+    color: var(--lung-text);
+  }
+  .kpi-context {
+    font-size: 12px;
+    color: var(--lung-text-muted);
+  }
+  .kpi-progress { color: var(--lung-semantic-progress); }
+  .kpi-cost { color: var(--lung-semantic-cost); }
+  .kpi-failure { color: var(--lung-semantic-failure); }
+  .scope-meta-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .smells-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .smell-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--lung-semantic-failure-bg);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-semantic-failure);
+    border-radius: var(--lung-radius-sm);
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .scope-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+  }
+  .scope-card {
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    padding: 12px 14px;
+    display: grid;
+    gap: 6px;
+    text-align: left;
+    color: var(--lung-text);
+    font: inherit;
+    font-weight: 500;
+  }
+  .scope-card:hover {
+    border-color: var(--lung-border-strong);
+  }
+  .scope-title {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .scope-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .okr-ladder {
+    display: grid;
+    gap: 10px;
+  }
+  .okr-node {
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    padding: 12px 14px;
+    display: grid;
+    gap: 8px;
+  }
+  .okr-goal-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .okr-goal-btn {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: var(--lung-text);
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    text-align: left;
+    font: inherit;
+    font-weight: 600;
+  }
+  .okr-goal-title {
+    font-size: 14px;
+  }
+  .okr-goal-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .okr-bar {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--lung-bg);
+    overflow: hidden;
+  }
+  .okr-bar-fill {
+    height: 100%;
+    background: var(--lung-semantic-progress);
+  }
+  .okr-children {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .okr-ini-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--lung-bg);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    padding: 4px 8px;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .okr-ini-chip:hover {
+    border-color: var(--lung-border-strong);
+  }
+  .two-col-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 16px;
+    min-width: 0;
+  }
+  .attention-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .attention-row {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    text-align: left;
+    background: var(--lung-surface-muted);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    padding: 10px 12px;
+    font-weight: 500;
+  }
+  .attention-row:hover {
+    border-color: var(--lung-border-strong);
+  }
+  .row-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 200px;
+  }
+  .attention-title {
+    min-width: 0;
+    overflow-wrap: break-word;
+  }
+  .insight-box {
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    padding: 10px 12px;
+  }
+  .mention-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .link-btn {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: var(--lung-text);
+    text-decoration: underline;
+    font-weight: 500;
+  }
+</style>

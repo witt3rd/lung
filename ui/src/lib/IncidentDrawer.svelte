@@ -7,7 +7,9 @@
     type IncidentDetailData,
     type ItemDetailData,
   } from "./gateway";
+  import CaseNarrativeCard from "./CaseNarrativeCard.svelte";
   import Markdown from "./Markdown.svelte";
+  import WorkerTailViewer from "./WorkerTailViewer.svelte";
   import { shortTaskTitle, taskPromptBody } from "./taskTitle";
 
   interface TimelineStep {
@@ -40,6 +42,7 @@
   let loading = $state(false);
   let loadError = $state<string | null>(null);
   let confirmCancel = $state(false);
+  let tailOpen = $state(false);
 
   const isOpen = $derived(Boolean(incidentId || itemId));
 
@@ -50,6 +53,7 @@
     itemDetail = null;
     loadError = null;
     confirmCancel = false;
+    tailOpen = false;
     if (!incId && !itId) return;
 
     let cancelled = false;
@@ -265,35 +269,7 @@
 
       {#if activeNarrative}
         <section class="drawer-section">
-          <div class="section-label">Case narrative</div>
-          <div class="narrative-box">
-            <div class="narrative-headline">{activeNarrative.headline}</div>
-            {#if activeNarrative.summary}
-              <div class="muted"><Markdown text={activeNarrative.summary} /></div>
-            {/if}
-            {#if activeNarrative.mentions.length > 0}
-              <div class="badge-row">
-                {#each activeNarrative.mentions as m (`${m.kind}-${m.id}`)}
-                  <span class="badge mono">{m.kind}: {m.label}</span>
-                {/each}
-              </div>
-            {/if}
-          </div>
-          {#if activeNarrative.stages.length > 0}
-            <ol class="timeline">
-              {#each activeNarrative.stages as step, idx (`${step.stage}-${idx}`)}
-                <li class="timeline-step">
-                  <span class="badge {step.tone === 'neutral' ? '' : step.tone}">{step.stage}</span>
-                  <div class="timeline-content">
-                    <div class="timeline-label"><Markdown text={step.title} /></div>
-                    {#if step.detail}
-                      <div class="muted mono"><Markdown text={step.detail} /></div>
-                    {/if}
-                  </div>
-                </li>
-              {/each}
-            </ol>
-          {/if}
+          <CaseNarrativeCard narrative={activeNarrative} />
         </section>
       {:else if timelineSteps.length > 0}
         <section class="drawer-section">
@@ -366,7 +342,23 @@
         </section>
       {/if}
 
+      {#if tailOpen && itemDetail}
+        <section class="drawer-section">
+          <WorkerTailViewer
+            {client}
+            itemId={itemDetail.item.id}
+            host={itemDetail.item.host ?? itemDetail.outcome?.host ?? null}
+            onClose={() => (tailOpen = false)}
+          />
+        </section>
+      {/if}
+
       <div class="drawer-actions">
+        {#if itemDetail}
+          <button type="button" class="btn-ghost btn-sm" onclick={() => (tailOpen = !tailOpen)}>
+            {tailOpen ? "Hide Live Tail" : "Live Worker Tail"}
+          </button>
+        {/if}
         {#if canCancelItem && itemDetail}
           {#if confirmCancel}
             <span class="confirm-row">

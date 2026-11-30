@@ -19,15 +19,29 @@
   --lung-accent-fg: #09090b;
   --lung-hover-tint: rgba(255, 255, 255, 0.04);
 
-  /* Earned semantic status colors only */
-  --lung-status-ok: #34d399;
-  --lung-status-ok-bg: rgba(52, 211, 153, 0.10);
-  --lung-status-ok-text: #a7f3d0;
+  /* Selective semantic color system (progress / cost / insight / failure) */
+  --lung-semantic-progress: #34d399;
+  --lung-semantic-progress-bg: rgba(52, 211, 153, 0.10);
+  --lung-semantic-progress-text: #a7f3d0;
+  --lung-semantic-cost: #f59e0b;
+  --lung-semantic-cost-bg: rgba(245, 158, 11, 0.10);
+  --lung-semantic-cost-text: #fde68a;
+  --lung-semantic-insight: #a78bfa;
+  --lung-semantic-insight-bg: rgba(167, 139, 250, 0.10);
+  --lung-semantic-insight-text: #ddd6fe;
+  --lung-semantic-failure: #ef4444;
+  --lung-semantic-failure-bg: rgba(239, 68, 68, 0.12);
+  --lung-semantic-failure-text: #fecaca;
+
+  /* Earned semantic status aliases */
+  --lung-status-ok: var(--lung-semantic-progress);
+  --lung-status-ok-bg: var(--lung-semantic-progress-bg);
+  --lung-status-ok-text: var(--lung-semantic-progress-text);
   --lung-status-warn: #eab308;
   --lung-status-warn-bg: rgba(234, 179, 8, 0.10);
-  --lung-status-blocked: #ef4444;
-  --lung-status-blocked-bg: rgba(239, 68, 68, 0.12);
-  --lung-status-blocked-text: #fecaca;
+  --lung-status-blocked: var(--lung-semantic-failure);
+  --lung-status-blocked-bg: var(--lung-semantic-failure-bg);
+  --lung-status-blocked-text: var(--lung-semantic-failure-text);
   --lung-status-running: #60a5fa;
   --lung-status-running-bg: rgba(96, 165, 250, 0.10);
 
@@ -284,6 +298,12 @@ th {
 .badge.blocked { color: var(--lung-status-blocked); border-color: var(--lung-status-blocked); background: var(--lung-status-blocked-bg); }
 .badge.warn { color: var(--lung-status-warn); border-color: var(--lung-status-warn); background: var(--lung-status-warn-bg); }
 .badge.ready { color: var(--lung-status-ok); border-color: var(--lung-status-ok); background: var(--lung-status-ok-bg); }
+/* Selective semantic badge & pill variants */
+.badge.progress { color: var(--lung-semantic-progress); border-color: var(--lung-semantic-progress); background: var(--lung-semantic-progress-bg); }
+.badge.cost { color: var(--lung-semantic-cost); border-color: var(--lung-semantic-cost); background: var(--lung-semantic-cost-bg); }
+.badge.insight { color: var(--lung-semantic-insight); border-color: var(--lung-semantic-insight); background: var(--lung-semantic-insight-bg); }
+.badge.failure { color: var(--lung-semantic-failure); border-color: var(--lung-semantic-failure); background: var(--lung-semantic-failure-bg); }
+
 
 .row-between {
   display: flex;
