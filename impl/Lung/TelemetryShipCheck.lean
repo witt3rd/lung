@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import Lung.TelemetryShip
 import LungSpec.SinkLaws
 /-! # `Lung.TelemetryShipCheck`: offline conformance suite of `Lung.SinkClickHouse` and `Lung.TelemetryShip` (`lung-check`)
@@ -11,7 +12,7 @@ Exercises the HTTP sink adapter and the spool shipper over a stateful mock `Tran
 6. **Permanent batch rejection (HTTP 400)**: retried up to `max_attempts`, then cursor advances and ONE counted `loss` event (`sink:rejected`, `count = goodCount`) is flushed to the sink (`SinkLaws.measure` conserved).
 7. **Mutants caught**: (a) a server/adapter without deduplication duplicates replayed events; (b) a cursor update that moves on transient failure violates conservation. -/
 namespace Lung.TelemetryShipCheck
-open Lean LungSpec LungSpec.TelemetryShip LungSpec.SinkLaws
+open LeanJson.Compat LungSpec LungSpec.TelemetryShip LungSpec.SinkLaws
 
 private def has (s sub : String) : Bool := (s.splitOn sub).length > 1
 

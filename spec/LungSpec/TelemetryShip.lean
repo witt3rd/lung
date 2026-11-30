@@ -1,5 +1,4 @@
-import Lean.Data.Json
-import LungSpec.JsonBridge
+import LeanJson.Compat
 import LungSpec.TelemetryEvent
 import LungSpec.TelemetryLifecycle
 import LungSpec.SinkLaws
@@ -21,7 +20,7 @@ The pure specification of the telemetry sink port's HTTP adapter and the spool s
 
 incubating: none (specific to lung's telemetry). -/
 namespace LungSpec.TelemetryShip
-open Lean
+open LeanJson.Compat
 
 abbrev TelEvent := TelemetryEvent.Event
 
@@ -272,7 +271,7 @@ def wholeLines (content : String) : List String :=
 
 /-- Decode one JSONL line to a typed event. -/
 def decodeLine (l : String) : Option TelEvent :=
-  match LeanJson.Compat.Json.parse l with
+  match Json.parse l with
   | .ok j => (TelemetryEvent.decode j).toOption
   | .error _ => none
 
@@ -561,7 +560,7 @@ def bootPlan (args : List String) (explicitProf : Option String → Option Strin
     match (explicitProf (some path)).bind (fun txt => (Json.parse txt).toOption) with
     | none => .error (some "lung-telemetry: host profile is missing or not valid JSON", 2)
     | some prof =>
-      match TelemetryLifecycle.Cfg.ofProfile (JsonBridge.ofLean prof) with
+      match TelemetryLifecycle.Cfg.ofProfile prof with
       | none => .error (none, 0)
       | some sc =>
         match SinkCfg.ofProfile prof with
@@ -578,7 +577,7 @@ theorem bootPlan_bad_cli :
 
 /-- Shipper instance label (`<host>/shipper/<pid>`) and `(image, commit)` provenance. -/
 def shipperMeta (prof : Json) (pid : Nat) (envImg envCom : Option String) : String × String × String :=
-  (TelemetryLifecycle.instanceName (WorkSteps.meOf (JsonBridge.ofLean prof)) "shipper" pid,
+  (TelemetryLifecycle.instanceName (WorkSteps.meOf prof) "shipper" pid,
    TelemetryLifecycle.pick [envImg],
    TelemetryLifecycle.pick [envCom])
 
@@ -610,7 +609,7 @@ def bootM {m : Type → Type} [Monad m]
     match (← readFileOpt path).bind (fun txt => (Json.parse txt).toOption) with
     | none => pure (.error (some "lung-telemetry: host profile is missing or not valid JSON", 2))
     | some prof =>
-      match TelemetryLifecycle.Cfg.ofProfile (JsonBridge.ofLean prof) with
+      match TelemetryLifecycle.Cfg.ofProfile prof with
       | none => pure (.error (none, 0))
       | some sc =>
         match SinkCfg.ofProfile prof with

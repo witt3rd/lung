@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.TelemetryShip
 import Lung.Http
 /-! # `Lung.SinkClickHouse`: the ClickHouse HTTP sink adapter for the telemetry port (decision 0070 amendment B, V1-V9; 0054 principle 4)
@@ -8,7 +8,7 @@ A BOUNDARY: inserts batches of `LungSpec.TelemetryEvent.Event` as `JSONEachRow` 
 * **Secrets stay out of files, logs and errors**: `connect` reads the credential from the named environment variable once and passes it only in the HTTP header (`X-ClickHouse-User` / `X-ClickHouse-Key`); `SinkCfg` and `Refusal` hold only the variable's NAME (`credOf_no_secret`).
 * **Decides nothing**: URL construction, deduplication token derivation, `JSONEachRow` formatting and error classification live in `LungSpec.TelemetryShip`. -/
 namespace Lung.SinkClickHouse
-open Lean LungSpec LungSpec.TelemetryShip
+open LeanJson.Compat LungSpec LungSpec.TelemetryShip
 
 /-- Transport seam (`method -> url -> headers -> ctype -> body -> timeoutMs -> IO String`) so offline suites and the Tier 2 live-server conformance suite exercise the exact same boundary. -/
 abbrev Transport := String → String → String → String → String → UInt32 → IO String
