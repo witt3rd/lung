@@ -50,7 +50,7 @@ spec's own answer is the one the model reads. Arguments that are no JSON at all 
 refuses the call as bad arguments (`LungSpec.Reply.callCheck`, `LungSpec.ModelPlan.callCheck_refused`). -/
 def reportPort : ToolPort where
   name := LungSpec.ReviewTool.reportName
-  schema := LungSpec.ReviewTool.schema
+  schema := LungSpec.JsonBridge.toLean LungSpec.ReviewTool.schema
   valid := fun _ => true
   run args := do pure (LungSpec.ReviewTool.reportRun args)
 
