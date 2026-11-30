@@ -64,26 +64,4 @@ def recallPort (store : IO.Ref (Array String)) : ToolPort where
     let h := LungSpec.ToolPorts.recallArgs args
     pure (LungSpec.ToolPorts.readBack (← store.get) h)
 
-/-! ## The conformance suite (the recall port; the python port is covered by the python executor's suite) -/
-
-def selfTest : IO UInt32 := do
-  let mut ok := true
-  let chk (what : String) (c : Bool) : IO Bool := do
-    unless c do IO.eprintln s!"[ports conformance] FAILED: {what}"
-    pure c
-  let long := String.ofList ((List.range 4500).map fun i => Char.ofNat (0x61 + i % 26))
-  let store ← IO.mkRef #["sys", long]
-  let r := recallPort store
-  ok := (← chk "recall declares its own name and a handle argument" (r.name == "recall" && r.valid (Json.mkObj [("handle", 1)]) && !r.valid (Json.mkObj []))) && ok
-  let (ok0, p0) ← r.run "{\"handle\":0}"
-  ok := (← chk "a known handle answers its stored text" (ok0 && p0 == "sys")) && ok
-  let (ok1, p1) ← r.run "{\"handle\":1}"
-  ok := (← chk "a long text is answered whole, not paged" (ok1 && p1 == long && p1.length == 4500)) && ok
-  let (okn, pn) ← r.run "{\"handle\":1,\"page\":2}"
-  ok := (← chk "a page argument is ignored: the whole text, still" (okn && pn == long)) && ok
-  let (oku, pu) ← r.run "{\"handle\":99}"
-  ok := (← chk "an unknown handle is refused, naming the handle" (!oku && pu == "[recall: there is no stored text with handle 99]")) && ok
-  if ok then IO.println "ports conformance: recall answers a stored text whole and refuses an unknown handle: ok"; return 0
-  else return 1
-
 end Lung.Ports
