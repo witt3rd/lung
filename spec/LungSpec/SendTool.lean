@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import LungSpec.WorkItem
 import LungSpec.Addressing
 import LungSpec.ToolPorts
