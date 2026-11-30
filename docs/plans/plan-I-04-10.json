@@ -1,0 +1,55 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4 and 6-8 plus I-01-49 cover all pure-Lean *Check deletions, LungSpec umbrella removals, JailGolden/CopilotLoginCheck/InstancesCheck trims, dead spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles), and .land/areas.json splits through Chief, Decisions, and test_call_progress.sh. Remaining on disk in agent-core outside those waves: (1) four area-owned specs with zero agent-core importers (RunSpecRead for dispatch-serve; ScopeMinimal, HostCredentials, ProcProgress for work-launch), (2) spec/LungSpec/JnlRead.lean (74L, K12 duplicate of VbmJournal whose only remaining caller after JournalOpenCheck's deletion is impl/Lung/Jnl.lean), (3) an unused `import LungSpec.Calls` in spec/LungSpec/Preamble.lean that couples Preamble and impl/Lung/Roles.lean to the legacy Calls/CallGuard/Steward graph, and (4) retired spec/LungSpec/RoleQueue.lean (62L, K04-e) used only by 3 one-line wrappers in impl/Lung/Roles.lean.",
+    "rationale": "Moving the four remaining area-owned specs out of agent-core in .land/areas.json (serialized after wave 8), deleting duplicate JnlRead.lean (serialized after JournalOpenCheck's deletion and I-01-49's Jnl.lean edit), dropping the unused Calls import from Preamble.lean, and retiring RoleQueue.lean into Roles.lean cleanly shrink agent-core and decouple live modules from legacy specs in bite-sized, file-disjoint commits.",
+    "priorities": "P0: (1) assign RunSpecRead (dispatch-serve) and ScopeMinimal/HostCredentials/ProcProgress (work-launch) out of agent-core in .land/areas.json, (2) drop unused `import LungSpec.Calls` from Preamble.lean, (3) inline RoleQueue's 3 helpers into Roles.lean and delete spec/LungSpec/RoleQueue.lean, and (4) move JnlRead's 6 host-lock/message helpers into Jnl.lean and delete spec/LungSpec/JnlRead.lean.",
+    "risks": "Editing .land/areas.json concurrently with wave 8 or editing Jnl.lean concurrently with JournalOpenCheck/I-01-49 would cause merge conflicts or broken imports; explicit deps on i04-areas-json-move-chief-decisions-call-progress-test, i04-delete-pure-checks-batch-2, and i01-area-split-direct-imports-jnl-env serialize those edges."
+  },
+  "items": [
+    {
+      "slug": "i04-areas-json-move-run-spec-and-work-specs",
+      "title": "Area split P0 (.land/areas.json): move spec/LungSpec/RunSpecRead.lean to dispatch-serve, and ScopeMinimal/HostCredentials/ProcProgress to work-launch, out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-chief-decisions-call-progress-test"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i04-preamble-drop-unused-calls-import",
+      "title": "Area split P0 (Preamble): remove unused `import LungSpec.Calls` from spec/LungSpec/Preamble.lean to decouple Preamble and Roles from legacy Calls/Steward",
+      "files": [
+        "spec/LungSpec/Preamble.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-role-queue-duplicate",
+      "title": "Area split P0 (RoleQueue): inline the 3 queue-record helpers into impl/Lung/Roles.lean and delete retired spec/LungSpec/RoleQueue.lean",
+      "files": [
+        "spec/LungSpec/RoleQueue.lean",
+        "impl/Lung/Roles.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-jnl-read-duplicate",
+      "title": "Area split P0 (JnlRead): move openPlan/lockPath/message helpers into impl/Lung/Jnl.lean and delete duplicate spec/LungSpec/JnlRead.lean",
+      "files": [
+        "spec/LungSpec/JnlRead.lean",
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [
+        "i04-delete-pure-checks-batch-2",
+        "i01-area-split-direct-imports-jnl-env"
+      ],
+      "priority": 1
+    }
+  ]
+}
