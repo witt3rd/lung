@@ -1,8 +1,7 @@
 
 import LungSpec.Judge
 import LungSpec.Permille
-import LungSpec.JsonBridge
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # JudgeWire: the WIRE CONTRACT of the Judge port (decision 0026)
 
 Decision 0026 is *the model judges, the code decides*: a Judge is a decision model asked one typed question, its answer
@@ -38,19 +37,60 @@ request's order. (d) `judgmentOf_error`, `judgmentOf_absent`, `judgmentOf_choice
 `judgmentOf_answer_iff`, `judgmentOf_ne_failed`, `judge_failed_of_error`, `judge_failed_of_not_noul`: `failed` for
 every decode error, every absent name and every wrong-typed answer, `answer p` for a decoded `noul` and for nothing
 else. (e) `live`, `live_judge`, `live_names`: the captured response of 2026-11-08 decodes to its three answers, by
-`rfl` on a hand-built `Lean.Json` value. Also: `decodeScore_count` (a score with the wrong set of probabilities is
+`rfl` on a hand-built `Json` value. Also: `decodeScore_count` (a score with the wrong set of probabilities is
 `count`, never repaired), `decode_notObject`, and `decode_noul_ends` (0, 1 and 0.96 print as 0, 1000 and 960
 permille). Every theorem with a hypothesis has a named `…_witness` beside it in the witness section.
 
 What is **not** proved: that the endpoint answers at all, that its probabilities are calibrated, and that a host
 serves this codec over `substrate/http.c` (the provider's contract, `docs/trust-boundary.md`); that a JSON object
-holding one key twice cannot be built (`Lean.Json` objects are the toolchain's sorted maps, which hold each key once).
+holding one key twice cannot be built (`Json` objects are the toolchain's sorted maps, which hold each key once).
 Pure: no I/O, no heuristic, no float, no numeric limit. The
 question wording lives in `LungSpec.Questions` (`RouteQuestions.lean` is merged into it by a later change). -/
 
 namespace LungSpec
 namespace JudgeWire
-open Lean (JsonNumber)
+open LeanJson.Compat
+
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
+private theorem mkObj_get (l : List (String × Json)) (ks : List String) (hk : l.map Prod.fst = ks) (hl : ks.Nodup)
+    {k : String} {v : Json} (hm : (k, v) ∈ l) : (Json.mkObj l).getObjVal? k = .ok v := by
+  have hnd : (l.map Prod.fst).Nodup := hk ▸ hl
+  have key : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest
+    induction rest generalizing m with
+    | nil => intro _ _; rfl
+    | cons p t ih =>
+      intro hnd' hne
+      rw [List.foldl_cons, ih _ (List.nodup_cons.1 hnd').2 (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (rest.map Prod.fst).Nodup → (k, v) ∈ rest →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = some v := by
+    intro m rest hnd' hm'
+    induction rest generalizing m with
+    | nil => simp at hm'
+    | cons p t ih =>
+      rw [List.map_cons, List.nodup_cons] at hnd'
+      rcases List.mem_cons.1 hm' with rfl | ht
+      · rw [List.foldl_cons, key _ t hnd'.2 (fun q hq hqk => hnd'.1 (List.mem_map.2 ⟨q, hq, hqk⟩))]
+        exact SMap.get?_insert m k v
+      · exact ih _ hnd'.2 ht
+  exact Json.getObjVal?_obj _ k v (go SMap.empty l hnd hm)
+
 
 /-! ## The typed question -/
 
@@ -83,27 +123,27 @@ def typeName : Question → String
 
 /-- The `criteria` of a question: the two criteria of a `noul` under `true` and `false`, an object of (key,
 criterion) for a `choice`, and the array of labels for a `score`. -/
-def criteria : Question → Lean.Json
-  | .noul _ t f => Lean.Json.mkObj [("true", .str t), ("false", .str f)]
-  | .choice _ os => Lean.Json.mkObj (os.map fun o => (o.1, Lean.Json.str o.2))
-  | .score _ ls => Lean.Json.arr ((ls.map Lean.Json.str).toArray)
+def criteria : Question → Json
+  | .noul _ t f => Json.mkObj [("true", .str t), ("false", .str f)]
+  | .choice _ os => Json.mkObj (os.map fun o => (o.1, Json.str o.2))
+  | .score _ ls => Json.arr ((ls.map Json.str).toArray)
 
 /-- **A question on the wire**: an object built from exactly the three members `type`, `instructions` and
 `criteria` (`toJson_type`, `toJson_instructions` and `toJson_criteria` read each of them back). -/
-def toJson (q : Question) : Lean.Json :=
-  Lean.Json.mkObj [("type", .str q.typeName), ("instructions", .str q.instructions), ("criteria", q.criteria)]
+def toJson (q : Question) : Json :=
+  Json.mkObj [("type", .str q.typeName), ("instructions", .str q.instructions), ("criteria", q.criteria)]
 
 /-- **(a)** A question's wire object carries its **type** under `type`. -/
-theorem toJson_type (q : Question) : q.toJson.getObjVal? "type" = .ok (.str q.typeName) := by
-  cases q <;> rfl
+theorem toJson_type (q : Question) : q.toJson.getObjVal? "type" = .ok (.str q.typeName) :=
+  mkObj_get _ ["type", "instructions", "criteria"] rfl (by decide) (by simp)
 
 /-- **(a)** A question's wire object carries its **wording** under `instructions`. -/
-theorem toJson_instructions (q : Question) : q.toJson.getObjVal? "instructions" = .ok (.str q.instructions) := by
-  cases q <;> rfl
+theorem toJson_instructions (q : Question) : q.toJson.getObjVal? "instructions" = .ok (.str q.instructions) :=
+  mkObj_get _ ["type", "instructions", "criteria"] rfl (by decide) (by simp)
 
 /-- A question's wire object carries its criteria under `criteria`. -/
-theorem toJson_criteria (q : Question) : q.toJson.getObjVal? "criteria" = .ok q.criteria := by
-  cases q <;> rfl
+theorem toJson_criteria (q : Question) : q.toJson.getObjVal? "criteria" = .ok q.criteria :=
+  mkObj_get _ ["type", "instructions", "criteria"] rfl (by decide) (by simp)
 
 end Question
 
@@ -115,7 +155,7 @@ structure Request where
   /-- The model name on the wire, e.g. `typesafe/jev-1.14`. -/
   model : String
   /-- The free-form JSON object the questions are asked about. -/
-  state : Lean.Json
+  state : Json
   /-- The named questions, in the order they are asked and answered. -/
   questions : List (String × Question)
 
@@ -126,24 +166,27 @@ answers in this order. -/
 def names (r : Request) : List String := r.questions.map Prod.fst
 
 /-- The questions as JSON members: each under its name, its own wire object as the value. -/
-def questionsOf (r : Request) : List (String × Lean.Json) := r.questions.map fun p => (p.1, p.2.toJson)
+def questionsOf (r : Request) : List (String × Json) := r.questions.map fun p => (p.1, p.2.toJson)
 
 /-- The `questions` object of a request. -/
-def questionsJson (r : Request) : Lean.Json := Lean.Json.mkObj (questionsOf r)
+def questionsJson (r : Request) : Json := Json.mkObj (questionsOf r)
 
 /-- **A request on the wire**: an object built from the three members the endpoint takes — `model`, `state` and
 `questions` (`toJson_model`, `toJson_state` and `toJson_questions` read them back). -/
-def toJson (r : Request) : Lean.Json :=
-  Lean.Json.mkObj [("model", .str r.model), ("state", r.state), ("questions", questionsJson r)]
+def toJson (r : Request) : Json :=
+  Json.mkObj [("model", .str r.model), ("state", r.state), ("questions", questionsJson r)]
 
 /-- The request's wire object carries its questions under `questions`. -/
-theorem toJson_questions (r : Request) : r.toJson.getObjVal? "questions" = .ok (questionsJson r) := rfl
+theorem toJson_questions (r : Request) : r.toJson.getObjVal? "questions" = .ok (questionsJson r) :=
+  mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
 
 /-- The request's wire object carries the model's name under `model`. -/
-theorem toJson_model (r : Request) : r.toJson.getObjVal? "model" = .ok (.str r.model) := rfl
+theorem toJson_model (r : Request) : r.toJson.getObjVal? "model" = .ok (.str r.model) :=
+  mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
 
 /-- The request's wire object carries the state under `state`. -/
-theorem toJson_state (r : Request) : r.toJson.getObjVal? "state" = .ok r.state := rfl
+theorem toJson_state (r : Request) : r.toJson.getObjVal? "state" = .ok r.state :=
+  mkObj_get _ ["model", "state", "questions"] rfl (by decide) (by simp)
 
 /-- The names `questionsOf` writes are the request's asked names, in its order. -/
 theorem map_fst_questionsOf (r : Request) : (questionsOf r).map Prod.fst = names r := by
@@ -153,7 +196,7 @@ theorem map_fst_questionsOf (r : Request) : (questionsOf r).map Prod.fst = names
 holding its own wire object (the object maps each key once, so one question per name). -/
 theorem questions_get {r : Request} (hnd : (names r).Nodup) {name : String} {q : Question}
     (h : (name, q) ∈ r.questions) : (questionsJson r).getObjVal? name = .ok q.toJson :=
-  LeanRecords.mkObj_get (questionsOf r) (names r) (map_fst_questionsOf r) hnd
+  mkObj_get (questionsOf r) (names r) (map_fst_questionsOf r) hnd
     (List.mem_map.mpr ⟨(name, q), h, rfl⟩)
 
 /-- **(a)** **The request carries every question under its name, with its type**: when the request's names are
@@ -221,33 +264,33 @@ end DecodeError
 /-! ## Concrete reply values, built by name (used by the theorems and their witnesses) -/
 
 /-- A `noul` answer on the wire. -/
-def noulJson (n : JsonNumber) : Lean.Json := Lean.Json.mkObj [("type", .str "noul"), ("noul", .num n)]
+def noulJson (n : JsonNumber) : Json := Json.mkObj [("type", .str "noul"), ("noul", .num n)]
 
 /-- A `choice` answer on the wire. -/
-def choiceJson (key : String) (ps : List (String × Lean.Json)) : Lean.Json :=
-  Lean.Json.mkObj [("type", .str "choice"), ("choice", .str key), ("probabilities", Lean.Json.mkObj ps)]
+def choiceJson (key : String) (ps : List (String × Json)) : Json :=
+  Json.mkObj [("type", .str "choice"), ("choice", .str key), ("probabilities", Json.mkObj ps)]
 
 /-- A `score` answer on the wire: its probabilities keyed by label position. -/
-def scoreJson (ps : List (String × Lean.Json)) : Lean.Json :=
-  Lean.Json.mkObj [("type", .str "score"), ("probabilities", Lean.Json.mkObj ps)]
+def scoreJson (ps : List (String × Json)) : Json :=
+  Json.mkObj [("type", .str "score"), ("probabilities", Json.mkObj ps)]
 
 /-- A reply carrying the answers under `answers`. -/
-def replyWith (ps : List (String × Lean.Json)) : Lean.Json := Lean.Json.mkObj [("answers", Lean.Json.mkObj ps)]
+def replyWith (ps : List (String × Json)) : Json := Json.mkObj [("answers", Json.mkObj ps)]
 
 /-- A one-question request. -/
-def oneRequest (name : String) (q : Question) : Request := ⟨"m", Lean.Json.mkObj [], [(name, q)]⟩
+def oneRequest (name : String) (q : Question) : Request := ⟨"m", Json.mkObj [], [(name, q)]⟩
 
 /-! ## Reading a reply -/
 
 /-- The `answers` object of a reply, or `none` when the reply has none. -/
-def answersOf (reply : Lean.Json) : Option (Std.TreeMap.Raw String Lean.Json compare) :=
+def answersOf (reply : Json) : Option (SMap Json) :=
   match reply.getObjVal? "answers" with
   | .ok (.obj t) => some t
   | _ => none
 
 /-- The names of an object's members. The object is a **sorted** map, so this is its order, never the asker's: `(c)`
 compares names as a set and answers in the request's order. -/
-def objectNames (t : Std.TreeMap.Raw String Lean.Json compare) : List String := t.toList.map Prod.fst
+def objectNames (t : SMap Json) : List String := t.toList.map Prod.fst
 
 /-- **Are the names exactly the asked ones, as SETS?** Every name of one list is in the other and back; the result
 says nothing about either list's order, which is the point. -/
@@ -290,25 +333,25 @@ theorem namesMatch_comm {ks asked : List String} : namesMatch ks asked = namesMa
   rw [Bool.and_comm]
 
 /-- The `type` of an answer is the asked question's: the wire type read off the answer, `false` when it has none. -/
-def hasType (j : Lean.Json) (s : String) : Bool :=
+def hasType (j : Json) (s : String) : Bool :=
   match j.getObjVal? "type" with
   | .ok (.str t) => t == s
   | _ => false
 
 /-- A JSON number field: `none` when it is absent or is no number. -/
-def numberField? (j : Lean.Json) (k : String) : Option JsonNumber :=
+def numberField? (j : Json) (k : String) : Option JsonNumber :=
   match j.getObjVal? k with
   | .ok (.num n) => some n
   | _ => none
 
 /-- A JSON string field: `none` when it is absent or is no string. -/
-def stringField? (j : Lean.Json) (k : String) : Option String :=
+def stringField? (j : Json) (k : String) : Option String :=
   match j.getObjVal? k with
   | .ok (.str s) => some s
   | _ => none
 
 /-- The `probabilities` object of an answer: a probability per offered key or label. -/
-def probabilitiesOf (j : Lean.Json) : Option (Std.TreeMap.Raw String Lean.Json compare) :=
+def probabilitiesOf (j : Json) : Option (SMap Json) :=
   match j.getObjVal? "probabilities" with
   | .ok (.obj t) => some t
   | _ => none
@@ -319,24 +362,20 @@ def indexNames (n : Nat) : List String := (List.range n).map toString
 
 /-- **A one-member object reads its member by name**: the member `(k, v)` of a map built from one pair is found under
 `k`. (No parser takes part: the map is built by name.) -/
-theorem get_ofList_single (k : String) (v : Lean.Json) :
-    (Std.TreeMap.Raw.ofList [(k, v)]).get? k = some v := by
-  have hp : List.Pairwise (fun a b => ¬ compare a.1 b.1 = Ordering.eq) ([(k, v)] : List (String × Lean.Json)) := by
-    simp
-  have h := Std.TreeMap.Raw.getElem?_ofList_of_mem (cmp := compare) (l := [(k, v)]) (k := k) (k' := k)
-    (by simp) hp (v := v) (by simp)
-  simpa [Std.TreeMap.Raw.get?_eq_getElem?] using h
+theorem get_ofList_single (k : String) (v : Json) :
+    (SMap.ofList [(k, v)]).get? k = some v :=
+  SMap.get?_insert SMap.empty k v
 
 /-- **One probability per name, read by the number rule**: for each name in order, its number read as a permille by
 `Permille.permilleOf`. A name that is absent or no number is `DecodeError.shape`; a number the rule rejects is
 `DecodeError.probability`, **never a clamp**. -/
 def readProbabilities :
-    List String → Std.TreeMap.Raw String Lean.Json compare → Except DecodeError (List (String × Nat))
+    List String → SMap Json → Except DecodeError (List (String × Nat))
   | [], _ => .ok []
   | k :: ks, t =>
       match t.get? k with
       | some (.num n) =>
-          match Permille.permilleOf (JsonBridge.numOfLean n) with
+          match Permille.permilleOf n with
           | some p =>
               match readProbabilities ks t with
               | .ok ps => .ok ((k, p) :: ps)
@@ -347,13 +386,13 @@ def readProbabilities :
 /-- A rejected number at the head of a probability list makes the reading fail: `DecodeError.probability`, never a
 clamped or defaulted one. (`(b)`'s two statements about the whole decode are `decode_rejects_noul_probability` and
 `decode_rejects_choice_probability`.) -/
-theorem readProbabilities_none {ks : List String} {t : Std.TreeMap.Raw String Lean.Json compare} {k : String}
-    {n : JsonNumber} (hget : t.get? k = some (.num n)) (h : Permille.permilleOf (JsonBridge.numOfLean n) = none) :
+theorem readProbabilities_none {ks : List String} {t : SMap Json} {k : String}
+    {n : JsonNumber} (hget : t.get? k = some (.num n)) (h : Permille.permilleOf n = none) :
     readProbabilities (k :: ks) t = .error DecodeError.probability := by
   simp only [readProbabilities, hget, h]
 
 /-- A missing probability is `DecodeError.shape`, not a zero. -/
-theorem readProbabilities_absent {ks : List String} {t : Std.TreeMap.Raw String Lean.Json compare} {k : String}
+theorem readProbabilities_absent {ks : List String} {t : SMap Json} {k : String}
     (hget : t.get? k = none) : readProbabilities (k :: ks) t = .error DecodeError.shape := by
   simp only [readProbabilities, hget]
 
@@ -363,20 +402,20 @@ theorem readProbabilities_absent {ks : List String} {t : Std.TreeMap.Raw String 
 /-- A `noul` answer: its `type` must be `noul`, its `noul` field a number, and that number read by the number rule.
 Anything else is a `DecodeError`: a type that is not the question's is `wrongType`, a missing or non-numeric field is
 `shape`, and a number the rule rejects is `probability` (`(b)`). -/
-def decodeNoul (j : Lean.Json) : Except DecodeError Answer :=
+def decodeNoul (j : Json) : Except DecodeError Answer :=
   if hasType j "noul" then
     match numberField? j "noul" with
     | some n =>
-        match Permille.permilleOf (JsonBridge.numOfLean n) with
+        match Permille.permilleOf n with
         | some p => .ok (.noul p)
         | none => .error DecodeError.probability
     | none => .error DecodeError.shape
   else .error DecodeError.wrongType
 
 /-- A rejected number in a `noul` answer makes that answer's decoding fail, with `DecodeError.probability`. -/
-theorem decodeNoul_probability {j : Lean.Json} {n : JsonNumber}
+theorem decodeNoul_probability {j : Json} {n : JsonNumber}
     (ht : hasType j "noul" = true) (hn : numberField? j "noul" = some n)
-    (h : Permille.permilleOf (JsonBridge.numOfLean n) = none) : decodeNoul j = .error DecodeError.probability := by
+    (h : Permille.permilleOf n = none) : decodeNoul j = .error DecodeError.probability := by
   unfold decodeNoul
   rw [ite_eq_left ht, hn]
   simp only
@@ -385,7 +424,7 @@ theorem decodeNoul_probability {j : Lean.Json} {n : JsonNumber}
 /-- A `choice` answer: its `type` must be `choice`, its `choice` field a key that was **offered** (a key that was not
 is `DecodeError.key`, never a guess), and its `probabilities` one number per offered key, in the question's order. A
 number the rule rejects is `probability` (`(b)`), never a clamp. -/
-def decodeChoice (options : List (String × String)) (j : Lean.Json) : Except DecodeError Answer :=
+def decodeChoice (options : List (String × String)) (j : Json) : Except DecodeError Answer :=
   if hasType j "choice" then
     match stringField? j "choice", probabilitiesOf j with
     | some k, some t =>
@@ -401,7 +440,7 @@ def decodeChoice (options : List (String × String)) (j : Lean.Json) : Except De
 
 /-- A `choice` answer whose key is not one of the offered keys is `DecodeError.key`, whatever its probabilities:
 the decoder never accepts an option the question did not put to the model. -/
-theorem decodeChoice_key {options : List (String × String)} {j : Lean.Json} {k : String} {t : Std.TreeMap.Raw String Lean.Json compare}
+theorem decodeChoice_key {options : List (String × String)} {j : Json} {k : String} {t : SMap Json}
     (ht : hasType j "choice" = true) (hk : stringField? j "choice" = some k)
     (hp : probabilitiesOf j = some t) (hno : (options.map Prod.fst).contains k = false) :
     decodeChoice options j = .error DecodeError.key := by
@@ -412,18 +451,30 @@ theorem decodeChoice_key {options : List (String × String)} {j : Lean.Json} {k 
 
 /-- A `choice` answer offering the two keys `a` and `b`, whose `a` probability the number rule refuses, does not
 decode: `DecodeError.probability`, never a clamped entry. -/
-theorem decodeChoice_probability {v : JsonNumber} (h : Permille.permilleOf (JsonBridge.numOfLean v) = none) :
+theorem decodeChoice_probability {v : JsonNumber} (h : Permille.permilleOf v = none) :
     decodeChoice [("a", "A"), ("b", "B")] (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)])
       = .error DecodeError.probability := by
-  have ht : hasType (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)]) "choice" = true := rfl
-  have hk : stringField? (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)]) "choice" = some "a" := rfl
+  have htype_get : (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)]).getObjVal? "type" = .ok (.str "choice") :=
+    mkObj_get _ ["type", "choice", "probabilities"] rfl (by decide) (by simp)
+  have hch_get : (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)]).getObjVal? "choice" = .ok (.str "a") :=
+    mkObj_get _ ["type", "choice", "probabilities"] rfl (by decide) (by simp)
+  have hprob_get : (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)]).getObjVal? "probabilities" =
+      .ok (Json.mkObj [("a", Json.num v), ("b", Json.num ⟨1, 0⟩)]) :=
+    mkObj_get _ ["type", "choice", "probabilities"] rfl (by decide) (by simp)
+  have ht : hasType (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)]) "choice" = true := by
+    simp [hasType, htype_get]
+  have hk : stringField? (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)]) "choice" = some "a" := by
+    simp [stringField?, hch_get]
   have hp : probabilitiesOf (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)]) =
-      some (Std.TreeMap.Raw.ofList [("a", Lean.Json.num v), ("b", Lean.Json.num ⟨1, 0⟩)]) := rfl
+      some (SMap.ofList [("a", Json.num v), ("b", Json.num ⟨1, 0⟩)]) := by
+    simp [probabilitiesOf, hprob_get, Json.mkObj]
   have hc : (["a", "b"] : List String).contains "a" = true := rfl
-  have hnm : namesMatch (objectNames (Std.TreeMap.Raw.ofList [("a", Lean.Json.num v), ("b", Lean.Json.num ⟨1, 0⟩)]))
-      ["a", "b"] = true := rfl
-  have hget : (Std.TreeMap.Raw.ofList [("a", Lean.Json.num v), ("b", Lean.Json.num ⟨1, 0⟩)]).get? "a"
-      = some (.num v) := rfl
+  have hnm : namesMatch (objectNames (SMap.ofList [("a", Json.num v), ("b", Json.num ⟨1, 0⟩)]))
+      ["a", "b"] = true := by
+    simp [namesMatch, objectNames, SMap.toList, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry]
+  have hget : (SMap.ofList [("a", Json.num v), ("b", Json.num ⟨1, 0⟩)]).get? "a"
+      = some (.num v) := by
+    simp [SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup]
   unfold decodeChoice
   simp only [List.map]
   rw [ite_eq_left ht]
@@ -434,7 +485,7 @@ theorem decodeChoice_probability {v : JsonNumber} (h : Permille.permilleOf (Json
 /-- A `score` answer: its `type` must be `score`, and its `probabilities` one number per label of the scale, keyed by
 label position in order. A number the rule rejects is `probability` (`(b)`); a wrong set of labels is `count`, never
 a reindexing. -/
-def decodeScore (labels : List String) (j : Lean.Json) : Except DecodeError Answer :=
+def decodeScore (labels : List String) (j : Json) : Except DecodeError Answer :=
   if hasType j "score" then
     match probabilitiesOf j with
     | some t =>
@@ -453,9 +504,9 @@ theorem decodeScore_count :
         (scoreJson [("0", .num ⟨0, 0⟩), ("1", .num ⟨1, 0⟩)]) = .error DecodeError.count := by
   have ht : hasType (scoreJson [("0", .num ⟨0, 0⟩), ("1", .num ⟨1, 0⟩)]) "score" = true := rfl
   have hp : probabilitiesOf (scoreJson [("0", .num ⟨0, 0⟩), ("1", .num ⟨1, 0⟩)])
-      = some (Std.TreeMap.Raw.ofList [("0", Lean.Json.num ⟨0, 0⟩), ("1", Lean.Json.num ⟨1, 0⟩)]) := rfl
-  have hnm : namesMatch (objectNames (Std.TreeMap.Raw.ofList [("0", Lean.Json.num ⟨0, 0⟩),
-      ("1", Lean.Json.num ⟨1, 0⟩)])) (indexNames ["low", "middle", "high"].length) = false := rfl
+      = some (SMap.ofList [("0", Json.num ⟨0, 0⟩), ("1", Json.num ⟨1, 0⟩)]) := rfl
+  have hnm : namesMatch (objectNames (SMap.ofList [("0", Json.num ⟨0, 0⟩),
+      ("1", Json.num ⟨1, 0⟩)])) (indexNames ["low", "middle", "high"].length) = false := rfl
   unfold decodeScore
   rw [ite_eq_left ht, hp]
   simp only
@@ -463,7 +514,7 @@ theorem decodeScore_count :
 
 /-- **The answer to one question**, decoded by the question's own type: a `choice` is read against the keys it
 offered and a `score` against the labels it names, so an answer to another type is `DecodeError.wrongType` (`(d)`). -/
-def decodeAnswer (q : Question) (j : Lean.Json) : Except DecodeError Answer :=
+def decodeAnswer (q : Question) (j : Json) : Except DecodeError Answer :=
   match q with
   | .noul _ _ _ => decodeNoul j
   | .choice _ os => decodeChoice os j
@@ -471,13 +522,13 @@ def decodeAnswer (q : Question) (j : Lean.Json) : Except DecodeError Answer :=
 
 /-- An answer of **another type** does not decode: a `choice` answer put to a `noul` question is
 `DecodeError.wrongType`, never a probability. (`(d)`'s `judgmentOf` turns that error into `.failed`.) -/
-theorem decodeAnswer_noul_wrongType {i t f : String} {j : Lean.Json} (h : hasType j "noul" = false) :
+theorem decodeAnswer_noul_wrongType {i t f : String} {j : Json} (h : hasType j "noul" = false) :
     decodeAnswer (.noul i t f) j = .error DecodeError.wrongType := by
   unfold decodeAnswer decodeNoul
   rw [ite_eq_right (by rw [h]; exact Bool.false_ne_true)]
 
 /-- An answer of another type to a `choice` question is likewise `wrongType`. -/
-theorem decodeAnswer_choice_wrongType {i : String} {os : List (String × String)} {j : Lean.Json}
+theorem decodeAnswer_choice_wrongType {i : String} {os : List (String × String)} {j : Json}
     (h : hasType j "choice" = false) : decodeAnswer (.choice i os) j = .error DecodeError.wrongType := by
   simp only [decodeAnswer, decodeChoice]
   rw [ite_eq_right (by rw [h]; exact Bool.false_ne_true)]
@@ -486,21 +537,21 @@ theorem decodeAnswer_choice_wrongType {i : String} {os : List (String × String)
 
 /-- One named question's answer from the reply's `answers` object: an absent name is `DecodeError.absent`, never a
 default and never another question's answer. -/
-def answerFor (t : Std.TreeMap.Raw String Lean.Json compare) (name : String) (q : Question) :
+def answerFor (t : SMap Json) (name : String) (q : Question) :
     Except DecodeError Answer :=
   match t.get? name with
   | none => .error DecodeError.absent
   | some a => decodeAnswer q a
 
 /-- **An answer read from a one-member reply's object**: a map built from one pair answers its own name. -/
-theorem answerFor_ofList_single (name : String) (a : Lean.Json) (q : Question) :
-    answerFor (Std.TreeMap.Raw.ofList [(name, a)]) name q = decodeAnswer q a := by
+theorem answerFor_ofList_single (name : String) (a : Json) (q : Question) :
+    answerFor (SMap.ofList [(name, a)]) name q = decodeAnswer q a := by
   unfold answerFor
   rw [get_ofList_single]
 
 /-- Every asked question's answer, in the **request's order** (the reply's own order is its map's and is never read as
 the answer order): the first failure stops the decoding and is returned. -/
-def decodeAnswers (t : Std.TreeMap.Raw String Lean.Json compare) :
+def decodeAnswers (t : SMap Json) :
     List (String × Question) → Except DecodeError (List (String × Answer))
   | [] => .ok []
   | p :: ps =>
@@ -513,7 +564,7 @@ def decodeAnswers (t : Std.TreeMap.Raw String Lean.Json compare) :
 
 /-- **A failing answer fails the whole decoding**: the first question whose answer does not read stops `decodeAnswers`
 with that error, whatever the questions after it. -/
-theorem decodeAnswers_head {t : Std.TreeMap.Raw String Lean.Json compare} {name : String} {q : Question}
+theorem decodeAnswers_head {t : SMap Json} {name : String} {q : Question}
     {rest : List (String × Question)} {e : DecodeError} (h : answerFor t name q = .error e) :
     decodeAnswers t ((name, q) :: rest) = .error e := by
   rw [decodeAnswers]
@@ -524,7 +575,7 @@ sets (`namesMatch`: the toolchain's maps are sorted, so name ORDER is not the as
 answer must decode as the question it answers; then the answers come back **in the request's order**. A reply with no
 `answers` object is `notObject`, a wrong set of names is `names`, and any other fault is that answer's `DecodeError`.
 Never a repair, never a default. -/
-def decode (r : Request) (reply : Lean.Json) : Except DecodeError (List (String × Answer)) :=
+def decode (r : Request) (reply : Json) : Except DecodeError (List (String × Answer)) :=
   match answersOf reply with
   | none => .error DecodeError.notObject
   | some t =>
@@ -533,7 +584,7 @@ def decode (r : Request) (reply : Lean.Json) : Except DecodeError (List (String 
 
 /-- **A failing answer makes `decode` fail**: on a reply whose names are exactly the asked names, the **first** asked
 question's answer not reading is the decoding's error — never a hole filled with a default. -/
-theorem decode_answer_fails {r : Request} {reply : Lean.Json} {t : Std.TreeMap.Raw String Lean.Json compare}
+theorem decode_answer_fails {r : Request} {reply : Json} {t : SMap Json}
     {name : String} {q : Question} {rest : List (String × Question)} {e : DecodeError}
     (ha : answersOf reply = some t) (hm : namesMatch (objectNames t) (Request.names r) = true)
     (hqs : r.questions = (name, q) :: rest) (h : answerFor t name q = .error e) :
@@ -544,7 +595,7 @@ theorem decode_answer_fails {r : Request} {reply : Lean.Json} {t : Std.TreeMap.R
 
 /-- A successful `decodeAnswers` answers exactly the asked names, in the asked order: the reply's order is never the
 answers' order. -/
-theorem decodeAnswers_names {t : Std.TreeMap.Raw String Lean.Json compare} :
+theorem decodeAnswers_names {t : SMap Json} :
     ∀ {qs : List (String × Question)} {as : List (String × Answer)},
       decodeAnswers t qs = .ok as → as.map Prod.fst = qs.map Prod.fst
   | [], as, h => by
@@ -568,7 +619,7 @@ theorem decodeAnswers_names {t : Std.TreeMap.Raw String Lean.Json compare} :
 
 /-- **(c)** **A decoded reply answers exactly the asked names**: `decode` succeeds only on a reply whose answer names
 are exactly the asked names (compared as sets, so in any order) and whose answers come back in the request's order. -/
-theorem decode_ok_names {r : Request} {reply : Lean.Json} {answers : List (String × Answer)}
+theorem decode_ok_names {r : Request} {reply : Json} {answers : List (String × Answer)}
     (h : decode r reply = .ok answers) :
     ∃ t, answersOf reply = some t ∧ namesMatch (objectNames t) (Request.names r) = true ∧
       answers.map Prod.fst = Request.names r := by
@@ -586,7 +637,7 @@ theorem decode_ok_names {r : Request} {reply : Lean.Json} {answers : List (Strin
 
 /-- **(c)** The other half: a reply whose answer names are **not** exactly the asked names is never decoded —
 whatever the answers hold, the decoder answers `DecodeError.names`. -/
-theorem decode_names_mismatch {r : Request} {reply : Lean.Json} {t : Std.TreeMap.Raw String Lean.Json compare}
+theorem decode_names_mismatch {r : Request} {reply : Json} {t : SMap Json}
     (ha : answersOf reply = some t) (h : namesMatch (objectNames t) (Request.names r) = false) :
     decode r reply = .error DecodeError.names := by
   rw [decode, ha]
@@ -596,13 +647,13 @@ theorem decode_names_mismatch {r : Request} {reply : Lean.Json} {t : Std.TreeMap
 /-- **(b)** **A `noul` probability the number rule rejects makes `decode` fail**: the reply's `noul` answer to a
 question of the request is read by `Permille.permilleOf`, and a number it refuses — a negative one, or one above 1 —
 is `DecodeError.probability`, **never clamped** to 0 or 1000. -/
-theorem decode_rejects_noul_probability {r : Request} {reply : Lean.Json}
-    {t : Std.TreeMap.Raw String Lean.Json compare} {name i tf ff : String}
-    {rest : List (String × Question)} {a : Lean.Json} {n : JsonNumber}
+theorem decode_rejects_noul_probability {r : Request} {reply : Json}
+    {t : SMap Json} {name i tf ff : String}
+    {rest : List (String × Question)} {a : Json} {n : JsonNumber}
     (ha : answersOf reply = some t) (hm : namesMatch (objectNames t) (Request.names r) = true)
     (hqs : r.questions = (name, .noul i tf ff) :: rest) (hget : t.get? name = some a)
     (ht : hasType a "noul" = true) (hn : numberField? a "noul" = some n)
-    (h : Permille.permilleOf (JsonBridge.numOfLean n) = none) :
+    (h : Permille.permilleOf n = none) :
     decode r reply = .error DecodeError.probability := by
   refine decode_answer_fails ha hm hqs ?_
   unfold answerFor
@@ -614,7 +665,7 @@ theorem decode_rejects_noul_probability {r : Request} {reply : Lean.Json}
 two keys `a` and `b` and gives `a` a number `Permille.permilleOf` refuses does not decode — it is
 `DecodeError.probability`, never a clamped entry, and the other entry's 1 cannot save it. -/
 theorem decode_rejects_choice_probability {name i : String} {v : JsonNumber}
-    (h : Permille.permilleOf (JsonBridge.numOfLean v) = none) :
+    (h : Permille.permilleOf v = none) :
     decode (oneRequest name (.choice i [("a", "A"), ("b", "B")]))
         (replyWith [(name, choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)])])
       = .error DecodeError.probability := by
@@ -644,7 +695,7 @@ def judgmentOf (answers : Except DecodeError (List (String × Answer))) (name : 
       | _ => .failed
 
 /-- **`judge` — the wire call as a judgment**: decode the reply, then read one question's answer out of it. -/
-def judge (r : Request) (reply : Lean.Json) (name : String) : Judge.Judgment :=
+def judge (r : Request) (reply : Json) (name : String) : Judge.Judgment :=
   judgmentOf (decode r reply) name
 
 /-- A decoded reply's judgment, unfolded: the lookup's `noul` is the only answer. -/
@@ -695,7 +746,7 @@ theorem judgmentOf_ne_failed {as : List (String × Answer)} {name : String} :
 
 /-- **(d)** **A call that did not decode is never an answer**: `judge` of a failing decode is `.failed`, whatever the
 error. -/
-theorem judge_failed_of_error {r : Request} {reply : Lean.Json} {name : String} {e : DecodeError}
+theorem judge_failed_of_error {r : Request} {reply : Json} {name : String} {e : DecodeError}
     (h : decode r reply = .error e) : judge r reply name = .failed := by
   unfold judge
   rw [h]
@@ -703,7 +754,7 @@ theorem judge_failed_of_error {r : Request} {reply : Lean.Json} {name : String} 
 
 /-- **(d)** **A name the reply does not answer is never an answer**: a reply that decodes to answers holding no
 `noul` under the name — absent, or another type — is `failed`. -/
-theorem judge_failed_of_not_noul {r : Request} {reply : Lean.Json} {as : List (String × Answer)} {name : String}
+theorem judge_failed_of_not_noul {r : Request} {reply : Json} {as : List (String × Answer)} {name : String}
     (hdec : decode r reply = .ok as) (h : ∀ p, lookupAnswer as name ≠ some (.noul p)) :
     judge r reply name = .failed := by
   unfold judge
@@ -735,7 +786,7 @@ theorem lookupAnswer_some_of_mem :
 
 /-- **A successful decode judges its `noul` answer**: for a reply that decodes to answers holding `noul p` under the
 name, the judgment of that name is `.answer p`. -/
-theorem judge_answer_of_decode {r : Request} {reply : Lean.Json} {as : List (String × Answer)}
+theorem judge_answer_of_decode {r : Request} {reply : Json} {as : List (String × Answer)}
     {name : String} {p : Nat} (hdec : decode r reply = .ok as)
     (hnd : (as.map Prod.fst).Nodup) (h : (name, .noul p) ∈ as) : judge r reply name = .answer p := by
   unfold judge
@@ -760,9 +811,9 @@ def notProbability : JsonNumber := ⟨-1, 0⟩
 def aboveOne : JsonNumber := ⟨15, 1⟩
 
 /-- The rule refuses the negative mantissa `-1`: it is not a probability. -/
-theorem notProbability_refused : Permille.permilleOf (JsonBridge.numOfLean notProbability) = none := by decide
+theorem notProbability_refused : Permille.permilleOf notProbability = none := by decide
 /-- The rule refuses 1.5: a number above a whole is not a probability, and it is not clamped to a whole. -/
-theorem aboveOne_refused : Permille.permilleOf (JsonBridge.numOfLean aboveOne) = none := by decide
+theorem aboveOne_refused : Permille.permilleOf aboveOne = none := by decide
 
 /-! ### Witnesses for the hypotheses above -/
 
@@ -783,13 +834,13 @@ theorem toJson_instructions_witness :
     (Question.noul "Is it a defect?" "broken behaviour" "a question").toJson.getObjVal? "instructions"
         = .ok (.str "Is it a defect?") ∧
       (Question.noul "Is it a defect?" "broken behaviour" "a question").toJson.getObjVal? "criteria"
-        = .ok (Lean.Json.mkObj [("true", .str "broken behaviour"), ("false", .str "a question")]) :=
+        = .ok (Json.mkObj [("true", .str "broken behaviour"), ("false", .str "a question")]) :=
   ⟨Question.toJson_instructions _, Question.toJson_criteria _⟩
 
 /-- `Request.toJson_questions`, `toJson_model` and `toJson_state` at the one-question request. -/
 theorem toJson_questions_witness :
     askNoul.toJson.getObjVal? "model" = .ok (.str "m") ∧
-      askNoul.toJson.getObjVal? "state" = .ok (Lean.Json.mkObj []) ∧
+      askNoul.toJson.getObjVal? "state" = .ok (Json.mkObj []) ∧
       (askNoul.toJson.getObjVal? "questions").toOption.isSome = true :=
   ⟨rfl, rfl, rfl⟩
 
@@ -804,8 +855,8 @@ theorem namesMatch_self_comm_witness :
 
 /-- `get_ofList_single` and `answerFor_ofList_single` at a concrete one-member reply's object. -/
 theorem answerFor_ofList_single_witness :
-    (Std.TreeMap.Raw.ofList [("is_bug", noulJson ⟨96, 2⟩)]).get? "is_bug" = some (noulJson ⟨96, 2⟩) ∧
-      answerFor (Std.TreeMap.Raw.ofList [("is_bug", noulJson ⟨96, 2⟩)]) "is_bug" (.noul "i" "t" "f")
+    (SMap.ofList [("is_bug", noulJson ⟨96, 2⟩)]).get? "is_bug" = some (noulJson ⟨96, 2⟩) ∧
+      answerFor (SMap.ofList [("is_bug", noulJson ⟨96, 2⟩)]) "is_bug" (.noul "i" "t" "f")
         = .ok (Answer.noul 960) :=
   ⟨get_ofList_single "is_bug" _, answerFor_ofList_single "is_bug" _ _⟩
 
@@ -846,7 +897,7 @@ theorem toJson_carries_question_witness :
 /-- A witness that `decodeAnswers_names`'s hypothesis can hold: one `noul` answer under one asked name decodes, and
 the decoded answer carries exactly that name. -/
 theorem decodeAnswers_names_witness :
-    decodeAnswers (Std.TreeMap.Raw.ofList [("is_bug", noulJson ⟨96, 2⟩)]) [("is_bug", .noul "i" "t" "f")]
+    decodeAnswers (SMap.ofList [("is_bug", noulJson ⟨96, 2⟩)]) [("is_bug", .noul "i" "t" "f")]
         = .ok [("is_bug", Answer.noul 960)] ∧
       ([("is_bug", Answer.noul 960)].map Prod.fst) = ["is_bug"] :=
   ⟨rfl, rfl⟩
@@ -854,19 +905,19 @@ theorem decodeAnswers_names_witness :
 /-- A witness that `readProbabilities_none`'s hypotheses can hold: the first of two probabilities is a number the
 rule refuses, and the reading fails with `DecodeError.probability`. -/
 theorem readProbabilities_none_witness :
-    (Std.TreeMap.Raw.ofList [("a", Lean.Json.num notProbability), ("b", Lean.Json.num ⟨22, 2⟩)]).get? "a"
+    (SMap.ofList [("a", Json.num notProbability), ("b", Json.num ⟨22, 2⟩)]).get? "a"
         = some (.num notProbability) ∧
       readProbabilities ["a", "b"]
-        (Std.TreeMap.Raw.ofList [("a", Lean.Json.num notProbability), ("b", Lean.Json.num ⟨22, 2⟩)])
+        (SMap.ofList [("a", Json.num notProbability), ("b", Json.num ⟨22, 2⟩)])
         = .error DecodeError.probability :=
   ⟨rfl, readProbabilities_none rfl notProbability_refused⟩
 
 /-- A witness that `readProbabilities_absent`'s hypothesis can hold: a probability map that has no `a`, and the
 reading fails with `DecodeError.shape` (no zero is invented). -/
 theorem readProbabilities_absent_witness :
-    (Std.TreeMap.Raw.ofList [("b", Lean.Json.num ⟨22, 2⟩)]).get? "a" = none ∧
+    (SMap.ofList [("b", Json.num ⟨22, 2⟩)]).get? "a" = none ∧
       readProbabilities ["a"]
-        (Std.TreeMap.Raw.ofList [("b", Lean.Json.num ⟨22, 2⟩)]) = .error DecodeError.shape :=
+        (SMap.ofList [("b", Json.num ⟨22, 2⟩)]) = .error DecodeError.shape :=
   ⟨rfl, readProbabilities_absent rfl⟩
 
 /-- A witness that `decodeNoul_probability`'s hypotheses can hold: a `noul` answer carrying -1 does not decode. -/
@@ -891,7 +942,7 @@ theorem decodeChoice_key_witness :
 /-- A witness that `decodeChoice_probability`'s hypothesis can hold: the number 1.5 is `none` and a `choice` answer
 carrying it for the offered key `a` does not decode. -/
 theorem decodeChoice_probability_witness :
-    Permille.permilleOf (JsonBridge.numOfLean aboveOne) = none ∧
+    Permille.permilleOf aboveOne = none ∧
       decodeChoice [("a", "A"), ("b", "B")] (choiceJson "a" [("a", .num aboveOne), ("b", .num ⟨1, 0⟩)])
         = .error DecodeError.probability :=
   ⟨aboveOne_refused, decodeChoice_probability aboveOne_refused⟩
@@ -923,9 +974,9 @@ theorem decodeAnswer_choice_wrongType_witness :
 /-- A witness that `decodeAnswers_head`'s hypothesis can hold: a missing answer stops the reading at the first
 question. -/
 theorem decodeAnswers_head_witness :
-    answerFor (Std.TreeMap.Raw.ofList (α := String) (β := Lean.Json) (cmp := compare) []) "is_bug"
+    answerFor (SMap.ofList (α := Json) []) "is_bug"
         (.noul "i" "t" "f") = .error DecodeError.absent ∧
-      decodeAnswers (Std.TreeMap.Raw.ofList (α := String) (β := Lean.Json) (cmp := compare) [])
+      decodeAnswers (SMap.ofList (α := Json) [])
         [("is_bug", .noul "i" "t" "f")] = .error DecodeError.absent :=
   ⟨rfl, decodeAnswers_head rfl⟩
 
@@ -933,10 +984,10 @@ theorem decodeAnswers_head_witness :
 it with -1 where a probability belongs; `decode` fails with that answer's error, never with a default. -/
 theorem decode_answer_fails_witness :
     answersOf (replyWith [("is_bug", noulJson notProbability)])
-        = some (Std.TreeMap.Raw.ofList [("is_bug", noulJson notProbability)]) ∧
-      namesMatch (objectNames (Std.TreeMap.Raw.ofList [("is_bug", noulJson notProbability)]))
+        = some (SMap.ofList [("is_bug", noulJson notProbability)]) ∧
+      namesMatch (objectNames (SMap.ofList [("is_bug", noulJson notProbability)]))
         (Request.names askNoul) = true ∧
-      answerFor (Std.TreeMap.Raw.ofList [("is_bug", noulJson notProbability)]) "is_bug"
+      answerFor (SMap.ofList [("is_bug", noulJson notProbability)]) "is_bug"
         (.noul "Is it a defect?" "broken behaviour" "a question") = .error DecodeError.probability ∧
       decode askNoul (replyWith [("is_bug", noulJson notProbability)])
         = .error DecodeError.probability := by
@@ -951,12 +1002,12 @@ theorem decode_answer_fails_witness :
 /-- A witness that `decode_names_mismatch`'s hypotheses can hold: a reply answering `is_bug` to a request that also
 asks `team` does not match. -/
 theorem decode_names_mismatch_witness :
-    ∃ (r : Request) (reply : Lean.Json) (t : Std.TreeMap.Raw String Lean.Json compare),
+    ∃ (r : Request) (reply : Json) (t : SMap Json),
       answersOf reply = some t ∧ namesMatch (objectNames t) (Request.names r) = false ∧
         decode r reply = .error DecodeError.names := by
   refine ⟨⟨"m", .mkObj [], [("is_bug", .noul "i" "t" "f"), ("team", .choice "c" [("payments", "p")])]⟩,
     replyWith [("is_bug", noulJson ⟨96, 2⟩)],
-    Std.TreeMap.Raw.ofList [("is_bug", noulJson ⟨96, 2⟩)], rfl, by decide, ?_⟩
+    SMap.ofList [("is_bug", noulJson ⟨96, 2⟩)], rfl, by decide, ?_⟩
   exact decode_names_mismatch rfl (by decide)
 
 /-- A witness that `decode_rejects_noul_probability`'s hypotheses can hold. -/
@@ -967,7 +1018,7 @@ theorem decode_rejects_noul_probability_witness :
 /-- A witness that `decode_rejects_choice_probability`'s hypothesis can hold: a `choice` answer whose `a` probability
 is 1.5 — a number above a whole — does not decode. -/
 theorem decode_rejects_choice_probability_witness :
-    Permille.permilleOf (JsonBridge.numOfLean aboveOne) = none ∧
+    Permille.permilleOf aboveOne = none ∧
       decode (oneRequest "team" (.choice "Which team?" [("a", "A"), ("b", "B")]))
         (replyWith [("team", choiceJson "a" [("a", .num aboveOne), ("b", .num ⟨1, 0⟩)])])
       = .error DecodeError.probability :=
@@ -1013,7 +1064,7 @@ theorem lookupAnswer_some_of_mem_witness :
 score, exactly as they were sent to `POST https://openrouter.ai/api/alpha/decisions`. -/
 def liveRequest : Request where
   model := "typesafe/jev-1.14"
-  state := Lean.Json.mkObj
+  state := Json.mkObj
     [ ("customer_tier", .str "enterprise")
     , ("ticket", .str "My checkout page shows a blank screen after I click Pay.") ]
   questions :=
@@ -1030,45 +1081,45 @@ def liveRequest : Request where
         .score "How urgent is this ticket?"
           [ "Can wait for the next release", "Should be fixed this week", "Blocking revenue right now" ]) ]
 
-/-- The live response of 2026-11-08, hand built as a `Lean.Json` value: the answers under `answers`, each with the
+/-- The live response of 2026-11-08, hand built as a `Json` value: the answers under `answers`, each with the
 model's `probabilities`, and the `id`, `provider` and `usage` fields the endpoint also returns (which this contract
 neither needs nor reads). -/
-def liveReply : Lean.Json :=
-  Lean.Json.mkObj
+def liveReply : Json :=
+  Json.mkObj
     [ ("id", .str "gen-dec-1790015143-AIaTutprXsJ5EwohRSjb")
     , ("model", .str "typesafe/jev-1.13-20260917")
     , ("provider", .str "TypeSafe")
     , ("answers",
-        Lean.Json.mkObj
-          [ ("is_bug", Lean.Json.mkObj [("type", .str "noul"), ("noul", .num ⟨96, 2⟩)])
+        Json.mkObj
+          [ ("is_bug", Json.mkObj [("type", .str "noul"), ("noul", .num ⟨96, 2⟩)])
           , ("team",
-              Lean.Json.mkObj
+              Json.mkObj
                 [ ("type", .str "choice")
                 , ("choice", .str "payments")
                 , ("confidence", .num ⟨67, 2⟩)
                 , ("probabilities",
-                    Lean.Json.mkObj
+                    Json.mkObj
                       [ ("payments", .num ⟨78, 2⟩), ("frontend", .num ⟨22, 2⟩), ("account", .num ⟨0, 0⟩) ]) ])
           , ("urgency",
-              Lean.Json.mkObj
+              Json.mkObj
                 [ ("type", .str "score")
                 , ("score", .num ⟨199, 2⟩)
                 , ("confidence", .num ⟨99, 2⟩)
                 , ("probabilities",
-                    Lean.Json.mkObj [ ("0", .num ⟨0, 0⟩), ("1", .num ⟨0, 0⟩), ("2", .num ⟨1, 0⟩) ])
+                    Json.mkObj [ ("0", .num ⟨0, 0⟩), ("1", .num ⟨0, 0⟩), ("2", .num ⟨1, 0⟩) ])
                 , ("legend",
-                    Lean.Json.mkObj
+                    Json.mkObj
                       [ ("0", .str "Can wait for the next release")
                       , ("1", .str "Should be fixed this week")
                       , ("2", .str "Blocking revenue right now") ]) ]) ])
     , ("usage",
-        Lean.Json.mkObj
+        Json.mkObj
           [ ("input_tokens", .num ⟨476, 0⟩), ("output_tokens", .num ⟨70, 0⟩), ("cost", .num ⟨19992, 8⟩) ]) ]
 
 /-- **(e)** **The live response decodes, and decodes to what it says.** For the live request above, the live response
 of 2026-11-08 reads as three answers, in the request's order: `is_bug` a `noul` of **960** permille (the model's
 0.96), `team` the choice **payments** with 780, 220 and 0, and `urgency` a score of **0, 0, 1000**. Hand built as a
-`Lean.Json` value and read by `rfl`: no parser and no native evaluation take part. -/
+`Json` value and read by `rfl`: no parser and no native evaluation take part. -/
 theorem live :
     decode liveRequest liveReply = .ok
       [ ("is_bug", .noul 960)
@@ -1102,7 +1153,7 @@ theorem live_names :
 request's order decodes to the same two answers, **in the request's order** — the map's sorting is never the asker's
 order. (The general statement is `decode_ok_names`.) -/
 theorem decode_order_insensitive :
-    decode ⟨"m", Lean.Json.mkObj [], [("is_bug", .noul "i" "t" "f"), ("team", .choice "c" [("payments", "p")])]⟩
+    decode ⟨"m", Json.mkObj [], [("is_bug", .noul "i" "t" "f"), ("team", .choice "c" [("payments", "p")])]⟩
         (replyWith [("team", choiceJson "payments" [("payments", .num ⟨78, 2⟩)]),
           ("is_bug", noulJson ⟨96, 2⟩)])
       = .ok [("is_bug", Answer.noul 960), ("team", Answer.choice "payments" [("payments", 780)])] := rfl
@@ -1152,15 +1203,15 @@ theorem judge_failed_of_not_noul_witness :
 
 /-- **A reply with no `answers` object does not decode**: `DecodeError.notObject` — there is nothing to read, so
 there is no answer and no default. -/
-theorem decode_notObject {r : Request} {reply : Lean.Json} (h : answersOf reply = none) :
+theorem decode_notObject {r : Request} {reply : Json} (h : answersOf reply = none) :
     decode r reply = .error DecodeError.notObject := by
   rw [decode, h]
 
 /-- **A witness that `decode_notObject`'s hypothesis can hold**: an object with no `answers` key, and a list where an
 object belongs. -/
 theorem decode_notObject_witness :
-    answersOf (Lean.Json.mkObj []) = none ∧ answersOf (.arr #[]) = none ∧
-      decode askNoul (Lean.Json.mkObj []) = .error DecodeError.notObject :=
+    answersOf (Json.mkObj []) = none ∧ answersOf (.arr #[]) = none ∧
+      decode askNoul (Json.mkObj []) = .error DecodeError.notObject :=
   ⟨rfl, rfl, decode_notObject rfl⟩
 
 /-- **A witness that `decode_ok_names`' hypothesis can hold**: the live response decodes, and the names it answers are

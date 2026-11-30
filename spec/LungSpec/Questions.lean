@@ -1,5 +1,6 @@
 import LungSpec.Judge
 import LungSpec.JudgeWire
+import LeanJson.Compat
 /-! # Questions: the wording of the Judge's questions, in one module
 
 Decision 0026 keeps **every question's wording in one place**: what the decision model is asked is data, never prose
@@ -27,6 +28,7 @@ table (`LungSpec.Judge`) is what decides. `LungSpec.RouteQuestions` holds the ro
 merged into this module by a later change; neither it nor this file is wired into anything yet. -/
 namespace LungSpec
 namespace Questions
+open LeanJson.Compat
 
 /-! ## The state the questions are asked about -/
 
@@ -47,8 +49,8 @@ theorem stateKeys_mem_witness : "brief" ∈ stateKeys ∧ "final_message" ∈ st
 
 /-- **The finish check's state, concretely**: the brief, the files the run changed, the size of the change and the final
 message — the four keys `stateKeys` names. -/
-def stateExample : Lean.Json :=
-  Lean.Json.mkObj
+def stateExample : Json :=
+  Json.mkObj
     [ ("brief", .str "Replace README.md with a link to AGENTS.md.")
     , ("changed_files", .arr #[.str "README.md"])
     , ("lines", .str "+1 -120")
@@ -185,7 +187,7 @@ theorem absent_is_failed :
 the error is the name mismatch `DecodeError.names` and not an accident of the lookup. -/
 theorem absent_is_failed_witness :
     JudgeWire.namesMatch
-        (JudgeWire.objectNames (Std.TreeMap.Raw.ofList [("scratchLeft", JudgeWire.noulJson ⟨2, 2⟩)]))
+        (JudgeWire.objectNames (SMap.ofList [("scratchLeft", JudgeWire.noulJson ⟨2, 2⟩)]))
         (JudgeWire.Request.names (request "briefSatisfied" briefSatisfied)) = false ∧
       JudgeWire.judge (request "briefSatisfied" briefSatisfied)
         (JudgeWire.replyWith [("scratchLeft", JudgeWire.noulJson ⟨2, 2⟩)]) "briefSatisfied" = .failed :=

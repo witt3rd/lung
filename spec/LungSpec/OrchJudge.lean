@@ -408,8 +408,10 @@ def judgeReplyJudgments (reply : Lean.Json) : List (String × Judge.Judgment) :=
 /-- **A reply that does not decode is `unavailable`**: the reading of the set's judgments for a reply with no `answers`
 object is nothing but `failed`, and the table turns that into `unavailable` (never a default `progressing`). -/
 theorem answerOf_unavailable (t : Judge.Thresholds) :
-    answerOf t (judgeReplyJudgments (Lean.Json.mkObj [])) = VbmOrchestrator.JudgeAnswer.unavailable :=
-  answerOf_failed_entry t []
+    answerOf t (judgeReplyJudgments (Lean.Json.mkObj [])) = VbmOrchestrator.JudgeAnswer.unavailable := by
+  have h : judgeReplyJudgments (Lean.Json.mkObj []) = [(progress.key, .failed)] := by decide +kernel
+  rw [h]
+  exact answerOf_failed_entry t []
 
 /-! ## Non-vacuity: each of the three answers CAN be produced
 
@@ -485,7 +487,7 @@ example : answerOf Judge.Thresholds.default [(progress.key, .failed)]
   answerOf_cases _ _
 
 -- `answerOf_unavailable`: the reading of a reply that does not decode, and the table's answer to it
-example : judgeReplyJudgments (Lean.Json.mkObj []) = [(progress.key, .failed)] := rfl
+example : judgeReplyJudgments (Lean.Json.mkObj []) = [(progress.key, .failed)] := by decide +kernel
 example : answerOf Judge.Thresholds.default (judgeReplyJudgments (Lean.Json.mkObj []))
     = VbmOrchestrator.JudgeAnswer.unavailable := answerOf_unavailable _
 

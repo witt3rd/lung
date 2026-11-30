@@ -103,7 +103,7 @@ example : callBound 0 = none := callBound_zero
 example : callBound 5000 = some 5000 := callBound_pos (b := 5000) (by decide)
 example : usageOfReply none = {} := usageOfReply_none
 example : (usageOfReply (some (Lean.Json.mkObj []))).cost = none := rfl
-example : judgmentsOfReply none [] = [(OrchJudge.progress.key, .failed)] := rfl
+example : judgmentsOfReply none [] = [(OrchJudge.progress.key, .failed)] := by decide +kernel
 example : answerOfJudgments [(OrchJudge.progress.key, .answer 900)] = VbmOrchestrator.JudgeAnswer.progressing := rfl
 example : answerOfJudgments [(OrchJudge.progress.key, .answer 50)] = VbmOrchestrator.JudgeAnswer.stuck := rfl
 example : answerOfJudgments [(OrchJudge.progress.key, .answer 500)] = VbmOrchestrator.JudgeAnswer.progressing := rfl

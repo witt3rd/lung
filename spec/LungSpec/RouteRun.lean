@@ -3,7 +3,6 @@ import LungSpec.Route
 import LungSpec.RouteQuestions
 import LungSpec.JudgeWire
 import LeanJson.Compat
-import LungSpec.JsonBridge
 /-! # RouteRun: `lung-agent route ITEM-JSON-FILE`, the router at claim time (decisions 0030 section 4 and 0034)
 
 `LungSpec.Route` is the truth table (the judge's answers and the item's explicit values in, a class, a level and each
@@ -352,7 +351,7 @@ theorem questions_keys_are_values :
 reply does not decode, the answer is not a `score`, or it does not hold one probability per level — the failed judgement
 `Route.Answers.levelP` needs. -/
 def levelAnswer (reply : Json) : Option (List Nat) :=
-  match JudgeWire.decode ⟨"", Lean.Json.mkObj [], questions⟩ (JsonBridge.toLean reply) with
+  match JudgeWire.decode ⟨"", Json.mkObj [], questions⟩ reply with
   | .error _ => none
   | .ok as => match JudgeWire.lookupAnswer as RouteQuestions.reasoning.key with
     | some (.score ps) => if ps.length = Route.Level.all.length then some ps else none
@@ -362,7 +361,7 @@ def levelAnswer (reply : Json) : Option (List Nat) :=
 the options' own names, so `readProbabilities` hands them back in the QUESTION's order), or `none` when the reply does
 not decode, the answer is not a `choice`, or it does not hold one probability per class. -/
 def classAnswer (reply : Json) : Option (List Nat) :=
-  match JudgeWire.decode ⟨"", Lean.Json.mkObj [], questions⟩ (JsonBridge.toLean reply) with
+  match JudgeWire.decode ⟨"", Json.mkObj [], questions⟩ reply with
   | .error _ => none
   | .ok as => match JudgeWire.lookupAnswer as RouteQuestions.«class».key with
     | some (.choice _ ps) => if (ps.map Prod.snd).length = Route.Class.all.length then some (ps.map Prod.snd) else none
@@ -376,7 +375,7 @@ def answersOf (reply : Json) : Route.Answers :=
 /-- **A reply that does not decode is a failed judgement, both fields**: `answersOf` of any reply the wire refuses holds
 `none` for the class and for the level — never a default read into the answer, never a truncated list. -/
 theorem answersOf_none {reply : Json} {e : JudgeWire.DecodeError}
-    (h : JudgeWire.decode ⟨"", Lean.Json.mkObj [], questions⟩ (JsonBridge.toLean reply) = .error e) :
+    (h : JudgeWire.decode ⟨"", Json.mkObj [], questions⟩ reply = .error e) :
     (answersOf reply).classP = none ∧ (answersOf reply).levelP = none := by
   unfold answersOf classAnswer levelAnswer
   rw [h]

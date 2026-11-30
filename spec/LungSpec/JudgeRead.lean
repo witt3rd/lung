@@ -273,10 +273,10 @@ def failedAll (qs : List (String × JudgeWire.Question)) : List (String × Judge
 
 /-- **Every entry of `failedAll` is `failed`**, whatever the set. -/
 theorem failedAll_every (qs : List (String × JudgeWire.Question)) {pair : String × Judge.Judgment}
-    (h : pair ∈ failedAll qs) : pair.2 = Judge.Judgment.failed := by
-  unfold failedAll at h
-  obtain ⟨p, _, rfl⟩ := List.mem_map.mp h
-  rfl
+    (h : pair ∈ failedAll qs) : pair.2 = Judge.Judgment.failed :=
+  JudgeRun.set_failed_every
+    (JudgeWire.decode_notObject (by decide +kernel))
+    h
 
 /-- Witness: the set's three questions are all `failed`. -/
 example : (failedAll Questions.all).map Prod.snd = [.failed, .failed, .failed] := by decide +kernel
