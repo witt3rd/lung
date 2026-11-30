@@ -152,10 +152,19 @@ def blocksPorts (c : Conn) (out : String → IO Unit) (save : String → Nat × 
   alert := alertRun
   save := save
 
-/-- `lung-queue blocks`: the queue `pool`'s outcomes, digested since the cursor in `file` (`LungSpec.BlockDigest`: the pair (finish instant, message id); a missing file, or an old one-integer file that is migrated with one line, means from now). With `--requeue`, each new block is planned by `planner` (`LungSpec.Requeue.plan`) and an infrastructure block is sent again, its original body unchanged, under `retryId`. The text goes to `out`; the alert command (`--alert`) runs when the exit code would be 10; only then, and only if the alert did not fail, the new cursor goes to `save` (`LungSpec.Requeue.settle`). The exit code is the spec's. -/
+/-- `lung-queue blocks`: the queue `pool`'s outcomes, digested since the cursor in `file` (`LungSpec.BlockDigest`: the pair (finish instant, message id); a missing file, or an old one-integer file that is migrated with one line, means from now). With `--requeue`, each new block is planned by `planner` (`LungSpec.Requeue.plan`) and an infrastructure block is sent again, its original body unchanged, under `retryId`. Exhausted live snapshot items (`exhausted = true`, which leave no outcome; telemetry audit N2) are also surfaced via `snapshot` and `LungSpec.BlockDigest.exhaustedRows`. The text goes to `out`; the alert command (`--alert`) runs when the exit code would be 10; only then, and only if the alert did not fail, the new cursor goes to `save` (`LungSpec.Requeue.settle`). The exit code is the spec's. -/
 def blocksWith (planner : List String → LungSpec.BlockDigest.Row → Bool → LungSpec.Requeue.Plan) (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts)
-    (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor) (alertRun : String → String → IO Bool := runAlert) : IO UInt32 :=
-  (LungSpec.BlocksProgram.Prog.run (blocksPorts c out save alertRun) (LungSpec.BlocksProgram.blocks planner file o)).map Nat.toUInt32
+    (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor) (alertRun : String → String → IO Bool := runAlert) : IO UInt32 := do
+  let baseCode ← LungSpec.BlocksProgram.Prog.run (blocksPorts c out save alertRun) (LungSpec.BlocksProgram.blocks planner file o)
+  if baseCode == 2 || baseCode == 3 || baseCode == 11 then
+    pure baseCode.toUInt32
+  else
+    let exhausted ← match ← snapshot c LungSpec.BlocksProgram.queueName with
+      | .error _ => pure []
+      | .ok lines => pure (LungSpec.BlockDigest.exhaustedRows (lines.map LungSpec.BlockDigest.ofLine))
+    for r in exhausted do
+      out (LungSpec.BlockDigest.exhaustedLine r)
+    pure (LungSpec.BlockDigest.exitWithExhausted baseCode exhausted).toUInt32
 def blocks (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor)
     (alertRun : String → String → IO Bool := runAlert) : IO UInt32 :=
   blocksWith LungSpec.Requeue.plan c file o out save alertRun

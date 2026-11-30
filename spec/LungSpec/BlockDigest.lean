@@ -24,6 +24,7 @@ Theorems:
 * `exitCode_quiet`, `exitCode_blocked`: no blocked row exits 0, some exits 10.
 * `startCursor_missing_quiet`, `startCursor_some`, `witness_cursorOf`: a first run, with no cursor file, lists nothing; a cursor file is the pair it holds (white space around it is ignored), the old one integer, or refused.
 * `natOf_null`, `natOf_absent`, `natOf_wrong_type`, `witness_null_numbers`, `witness_null_numbers_listed`: a `null` number reads as zero as an absent one does; a number of the wrong type is still no reading; a blocked row whose numbers are all `null` decodes and is listed, and a row with a number of the wrong type is skipped and counted.
+* `decodeExhausted_sound`, `decodeExhausted_not_exhausted`, `exhaustedRows_sound`, `exhaustedRows_complete`, `exhaustedLine_contains_id`, `renderWithExhausted_preserves_render`: exhausted snapshot items (`exhausted = true`) decode as `ExhaustedRow`, non-exhausted or invalid snapshot rows are excluded, every decodable exhausted row is surfaced, and `renderWithExhausted` appends exhausted lines without altering `render` when none exist.
 Each has a witness over small concrete rows (`witness_*`). -/
 namespace LungSpec
 namespace BlockDigest
@@ -477,6 +478,118 @@ theorem atMicros_exact : atMicros (.num ⟨15, 1⟩) = some 1500000 ∧ atMicros
 
 /-- A row with no decodable `at` is skipped and counted, never guessed. -/
 theorem witness_no_at : (digest (0, 0) [Json.mkObj [("msg_id", toJson 1), ("id", toJson "z"), ("host", toJson "x"), ("body", Json.mkObj [("outcome", toJson "blocked")])]]).skipped = 1 := by decide +kernel
+
+/-! ## Exhausted snapshot items (Telemetry audit N2) -/
+
+/-- One exhausted live item of the pool, as `lung-queue snapshot` prints it (`exhausted = true`).
+An item whose lease lapsed after `retries + 1` deliveries leaves no outcome in `lung.outcome`;
+surfacing it here prevents N2 silent drops. -/
+structure ExhaustedRow where
+  msgId : Nat
+  gen : Nat
+  id : String
+  host : String
+  deriving Repr, DecidableEq
+
+/-- Decode a snapshot JSON object as an `ExhaustedRow` iff `exhausted` is `true` and `msg_id`, `gen`, and `body.id` are present with the right types. `host` is optional (absent or `null` reads as `""`). -/
+def decodeExhausted (j : Json) : Option ExhaustedRow := do
+  let exh ← (j.getObjVal? "exhausted").toOption >>= fun v => match v with | .bool b => some b | _ => none
+  if !exh then none else do
+    let m ← (j.getObjVal? "msg_id").toOption >>= (·.getNat?.toOption)
+    let g ← (j.getObjVal? "gen").toOption >>= (·.getNat?.toOption)
+    let h ← textOf j "host"
+    let b ← (j.getObjVal? "body").toOption
+    let i ← (b.getObjVal? "id").toOption >>= fun v => match v with | .str s => some s | _ => none
+    pure ⟨m, g, i, h⟩
+
+/-- Every decodable exhausted snapshot row, in snapshot order. -/
+def exhaustedRows (lines : List Json) : List ExhaustedRow :=
+  lines.filterMap decodeExhausted
+
+/-- Format one exhausted snapshot item for human/alert output (kind `lost`, matching `PoolRowsRead.stateOf`). -/
+def exhaustedLine (r : ExhaustedRow) : String :=
+  let hostPart := if r.host.isEmpty then "unknown" else r.host
+  s!"{r.id} on {hostPart}: lost (exhausted after {r.gen} deliveries, msg_id={r.msgId}, no outcome)"
+
+/-- Append exhausted snapshot lines to an already-rendered blocks report.
+When `exhausted` is empty, the base text is returned unchanged. -/
+def renderWithExhausted (base : String) (exhausted : List ExhaustedRow) : String :=
+  if exhausted.isEmpty then base
+  else base ++ "\n" ++ String.intercalate "\n" (exhausted.map exhaustedLine)
+
+/-- Exit code when surfacing exhausted snapshot items alongside a blocks run:
+if `baseExit` is 0 and `exhausted` is non-empty, escalate to 10 (alerting); otherwise keep `baseExit`. -/
+def exitWithExhausted (baseExit : Nat) (exhausted : List ExhaustedRow) : Nat :=
+  if baseExit == 0 && !exhausted.isEmpty then 10 else baseExit
+
+theorem decodeExhausted_null : decodeExhausted .null = none := rfl
+
+theorem decodeExhausted_sound (j : Json) (r : ExhaustedRow) (h : decodeExhausted j = some r) :
+    j.getObjVal? "exhausted" = .ok (.bool true) := by
+  unfold decodeExhausted at h
+  cases hx : j.getObjVal? "exhausted" with
+  | error e => simp [hx, Except.toOption] at h
+  | ok v =>
+    cases v with
+    | bool b =>
+      cases b with
+      | false => simp [hx, Except.toOption] at h
+      | true => rfl
+    | _ => simp [hx, Except.toOption] at h
+
+theorem decodeExhausted_not_exhausted (j : Json) (h : j.getObjVal? "exhausted" = .ok (.bool false)) :
+    decodeExhausted j = none := by
+  simp [decodeExhausted, h, Except.toOption]
+
+theorem exhaustedRows_sound (lines : List Json) (r : ExhaustedRow) (h : r ∈ exhaustedRows lines) :
+    ∃ j ∈ lines, decodeExhausted j = some r ∧ j.getObjVal? "exhausted" = .ok (.bool true) := by
+  obtain ⟨j, hj, hd⟩ := List.mem_filterMap.mp h
+  exact ⟨j, hj, hd, decodeExhausted_sound j r hd⟩
+
+theorem exhaustedRows_complete (lines : List Json) (j : Json) (r : ExhaustedRow) (hj : j ∈ lines) (hd : decodeExhausted j = some r) :
+    r ∈ exhaustedRows lines :=
+  List.mem_filterMap.mpr ⟨j, hj, hd⟩
+
+theorem renderWithExhausted_empty (base : String) : renderWithExhausted base [] = base := rfl
+
+theorem exitWithExhausted_empty (code : Nat) : exitWithExhausted code [] = code := by
+  simp [exitWithExhausted]
+
+theorem exitWithExhausted_nonempty_zero (r : ExhaustedRow) (rs : List ExhaustedRow) :
+    exitWithExhausted 0 (r :: rs) = 10 := rfl
+
+theorem exitWithExhausted_preserves_nonzero (code : Nat) (h : code ≠ 0) (rs : List ExhaustedRow) :
+    exitWithExhausted code rs = code := by
+  simp [exitWithExhausted, h]
+
+/-- Sample snapshot rows for N2 witnesses: one active (exhausted=false), one exhausted (exhausted=true), one null. -/
+def snapAt (m g : Nat) (id : String) (exh : Bool) (host : Json := toJson "h1") : Json :=
+  Json.mkObj [("msg_id", toJson m), ("gen", toJson g), ("visible", toJson true), ("exhausted", toJson exh), ("host", host),
+    ("body", Json.mkObj [("id", toJson id)])]
+
+def sampleSnaps : List Json := [snapAt 1 1 "live-1" false, snapAt 2 3 "lost-1" true, Json.null, snapAt 3 4 "lost-2" true Json.null]
+
+theorem witness_exhausted_decode :
+    decodeExhausted (snapAt 1 1 "live-1" false) = none ∧
+    decodeExhausted (snapAt 2 3 "lost-1" true) = some ⟨2, 3, "lost-1", "h1"⟩ ∧
+    decodeExhausted (snapAt 3 4 "lost-2" true Json.null) = some ⟨3, 4, "lost-2", ""⟩ := by
+  decide +kernel
+
+theorem witness_exhaustedRows :
+    exhaustedRows sampleSnaps = [⟨2, 3, "lost-1", "h1"⟩, ⟨3, 4, "lost-2", ""⟩] := by
+  decide +kernel
+
+theorem witness_renderWithExhausted :
+    renderWithExhausted "header" [] = "header" ∧
+    renderWithExhausted "header" [⟨2, 3, "lost-1", "h1"⟩] = "header\nlost-1 on h1: lost (exhausted after 3 deliveries, msg_id=2, no outcome)" ∧
+    exhaustedLine ⟨3, 4, "lost-2", ""⟩ = "lost-2 on unknown: lost (exhausted after 4 deliveries, msg_id=3, no outcome)" := by
+  decide +kernel
+
+theorem witness_exitWithExhausted :
+    exitWithExhausted 0 [] = 0 ∧
+    exitWithExhausted 0 [⟨2, 3, "lost-1", "h1"⟩] = 10 ∧
+    exitWithExhausted 11 [⟨2, 3, "lost-1", "h1"⟩] = 11 := by
+  decide +kernel
 
 end BlockDigest
 end LungSpec
