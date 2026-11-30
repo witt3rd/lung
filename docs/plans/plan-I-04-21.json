@@ -1,0 +1,45 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-20 cover all pure-Lean *Check.lean deletions, pure-Lean selfTest removals from Native, Llm, Ports, Verifier, and Store, LungSpec umbrella removals through Jnl.lean, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile), RoleGuard/Fleetwork decoupling, conformance extractions from InboxPort, Instances, and Copilot, and .land/areas.json splits through work-launch provider specs and orchestrate workspace. Remaining on disk: (1) `impl/Lung/Python.lean` (lines 140-344) and `impl/Lung/Jnl.lean` (lines 171-268) still embed boundary `conformance`/`selfTest` suites directly inside production modules imported by `lung-agent`; and (2) `spec/LungSpec/Metrics.lean`, `spec/LungSpec/TickEvent.lean` (`dispatch-serve`), `spec/LungSpec/Money.lean`, `spec/LungSpec/OneMoney.lean` (`judge-route-spend`), and `spec/LungSpec/OrchestrateResume.lean` (`orchestrate`) still fall into `agent-core` in `.land/areas.json` despite having zero `agent-core` reverse-importers.",
+    "rationale": "Extracting the embedded `selfTest` suites out of `impl/Lung/Python.lean` (into `impl/Lung/PythonCheck.lean`) and `impl/Lung/Jnl.lean` (into `impl/Lung/JnlCheck.lean`, serialized after wave 19's `i04-direct-imports-jnl`) completes the removal of all embedded `selfTest` suites from production modules in `lung-agent`. Moving `Metrics`, `TickEvent`, `Money`, `OneMoney`, and `OrchestrateResume` out of `agent-core` in `.land/areas.json` (serialized after wave 17's `i04-areas-json-move-work-providers-and-orchestrate-ws`) keeps each diff small, file-disjoint, and prevents edits to those specs from triggering full `agent-core` rebuilds.",
+    "priorities": "P0: (1) extract `gitJailSelfTest`/`skillJailSelfTest`/`oauthJailSelfTest`/`selfTest` from `impl/Lung/Python.lean` into `impl/Lung/PythonCheck.lean`, (2) extract `Hooks`/`conformance`/`selfTest` from `impl/Lung/Jnl.lean` into `impl/Lung/JnlCheck.lean` (keeping `memLines`/`memLog` in `Jnl.lean` for `ReasoningCheck.lean`, serialized after `i04-direct-imports-jnl`), and (3) move `Metrics`/`TickEvent` to `dispatch-serve`, `Money`/`OneMoney` to `judge-route-spend`, and `OrchestrateResume` to `orchestrate` in `.land/areas.json`.",
+    "risks": "Editing `impl/Lung/Jnl.lean` concurrently with wave 19's `i04-direct-imports-jnl` or `.land/areas.json` concurrently with wave 17's `i04-areas-json-move-work-providers-and-orchestrate-ws` would cause merge conflicts; explicit deps serialize both cleanly. `scripts/gen-aggregates.sh` auto-discovers `def selfTest : IO UInt32` in `PythonCheck.lean` and `JnlCheck.lean`, updating `impl/Lung/Registry.lean` without hand edits."
+  },
+  "items": [
+    {
+      "slug": "i04-python-extract-selftest-to-check",
+      "title": "Area split P0 (Python): extract jail/executor selfTest from impl/Lung/Python.lean into impl/Lung/PythonCheck.lean",
+      "files": [
+        "impl/Lung/Python.lean",
+        "impl/Lung/PythonCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-jnl-extract-conformance-to-check",
+      "title": "Area split P0 (Jnl): extract conformance/selfTest from impl/Lung/Jnl.lean into impl/Lung/JnlCheck.lean",
+      "files": [
+        "impl/Lung/Jnl.lean",
+        "impl/Lung/JnlCheck.lean"
+      ],
+      "deps": [
+        "i04-direct-imports-jnl"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-areas-json-move-metrics-money-resume",
+      "title": "Area split P0 (.land/areas.json): move Metrics/TickEvent to dispatch-serve, Money/OneMoney to judge-route-spend, and OrchestrateResume to orchestrate",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-work-providers-and-orchestrate-ws"
+      ],
+      "priority": 1
+    }
+  ]
+}
